@@ -13,10 +13,10 @@ When enabled, a running session can start another session, delegate a task to it
 
 | User action | Agent action |
 |---|---|
-| Enable "Starting sessions from sessions" in Settings | Sessions started afterward can launch child sessions |
-| Ask to delegate work (e.g., "have a codex session write the tests in parallel"), or let the parent decide | Starts a child session in a new worktree and informs you of the purpose |
-| Answer the child's question, permission, and plan cards | The child sends one result message to its parent when finished |
-| Delete or archive unneeded child sessions | Before its final turn, the parent lists any remaining child sessions and their state |
+| Enable "Starting sessions from sessions" in Settings. | Sessions started afterward can launch child sessions. |
+| Ask to delegate work (e.g., "have a codex session write the tests in parallel"), or let the parent decide. | Starts a child session in a new worktree and informs you of the purpose. |
+| Answer the child's question, permission, and plan cards. | The child sends one result message to its parent when finished. |
+| Delete or archive unneeded child sessions. | Before its final turn, the parent lists any remaining child sessions and their state. |
 
 To send a short note between existing sessions without delegating a full task, see [Let sessions message each other](messages.md).
 
@@ -42,11 +42,11 @@ A parent session can start a child automatically when it determines a task can b
 
 | Option | Rule |
 |---|---|
-| Agent | Any kind except `shell` and `ssm`. For example, a `claude` session can start a `codex` child |
-| Model | Any model not excluded in hidden models |
-| Effort | Chosen by the parent. When a model is specified, the effort level is chosen from that model's supported values |
-| Permission mode | Cannot be chosen by the parent; follows the per-kind default in **Settings → Agents** |
-| Working directory | A new Git worktree, or a new space if the parent runs in a space. A directory in use by another session cannot be assigned, except the parent's own directory or a child's directory when explicitly requested |
+| Agent | Any kind except `shell` and `ssm`. For example, a `claude` session can start a `codex` child. |
+| Model | Any model not excluded in hidden models. |
+| Effort | Chosen by the parent. When a model is specified, the effort level is chosen from that model's supported values. |
+| Permission mode | Cannot be chosen by the parent; follows the per-kind default in **Settings → Agents**. |
+| Working directory | A new Git worktree, or a new space if the parent runs in a space. A directory in use by another session cannot be assigned, except the parent's own directory or a child's directory when explicitly requested. |
 
 To check which agent kinds support starting children, see the "Starts child sessions and messages other sessions" row in the [Agents reference](../../ref/agents.md).
 
@@ -57,7 +57,7 @@ A space is a folder without a Git repository, so a Git worktree cannot be create
 - To start a child in an existing space, the parent passes its folder name (`space` argument). A space that does not exist or is being deleted is rejected, as in the Console.
 - A space where another session is running is rejected, just like any other working directory in use.
 - Requesting a worktree from a space is rejected with an error naming the `space` argument.
-- In the **Spaces** section of the Sessions view, the child's space is nested under the parent's space with a family color line (just as a child worktree appears under its parent's directory). If the parent's space is hidden by a filter or deleted, the child's space appears at the top level.
+- In the **Spaces** section of the Sessions view, the child's space is nested under the parent's space with a family color line (just as a child worktree appears under its parent's directory). If the parent's space is hidden by a search or a working set, or deleted, the child's space appears at the top level.
 - Nesting is display-only: the folders remain side by side under `~/spaces`, and renaming or deleting the parent's space leaves the child's space intact.
 
 ### Share the parent's working directory with a child
@@ -105,9 +105,9 @@ A parent can start a child in the working directory of another child it created�
 
 ## Notifications to the parent
 
-- **Single result message**: By default, a child sends one completion message to its parent when done, without progress updates. If **Messages between sessions** is off, the message is not delivered and the parent checks the child's state and output directly.
+- **Single result message**: A child is asked to send one completion message to its parent when done, without progress updates. If **Messages between sessions** is off, the message is not delivered and the parent checks the child's state and output directly.
 - **Stalled-tree notice**: When a running parent and all its live children remain idle for 15 minutes with no background tasks or in-flight messages, the parent receives one notice naming the idle children so it can check for deadlocks. The message carries the **Stalled-tree notice** badge.
-- **Missing-tools notice** (Managed Codex children): If a child's Agent Fleet tools fail to initialize, the child cannot message its parent. Agent Fleet attempts once to notify the parent immediately and the child once its first turn starts (unless stopped, awaiting input, or scheduled to stop). The parent reads the child's output directly, and the message carries the **Notice** badge.
+- **Missing-tools notice** (Managed Codex children): If a child's Agent Fleet tools fail to initialize, the child cannot message its parent. The Agent attempts once to notify the parent immediately and the child once its first turn starts (unless stopped, awaiting input, or scheduled to stop). The parent reads the child's output directly, and the message carries the **Notice** badge.
 
 ### Stalled-tree notice details
 

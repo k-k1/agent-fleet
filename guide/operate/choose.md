@@ -23,12 +23,12 @@ For a complete feature matrix by target, see [Deployment targets](../ref/deploy-
 
 | Condition | Target | Rationale and constraints |
 |---|---|---|
-| Docker cannot be installed on the host | **native** | Runs without containers. **Single user only**: without a container boundary, it refuses to start in shared mode |
-| Host is an Apple Silicon Mac | **compose** (macOS overlay) or **native** in a Linux VM | **Single user only**, bound to `127.0.0.1`. Verified with Colima, OrbStack, and Docker Desktop, and natively inside Lima and OrbStack VMs. Intel Macs are unsupported. See [Run on an Apple Silicon Mac](compose/macos.md) |
-| AWS deployment, small team, cost-focused | **ec2-single** | Runs `compose` on a single EC2 VM rather than a separate container runtime |
-| Task-level isolation, per-member fault isolation, and rolling image updates required | **ecs** | Provides workload isolation rather than cost savings |
-| All `ecs` benefits plus fast workspace starts and persistent disk performance | **ecs-ec2** | Uses an EC2 instance pool with a persistent EBS volume per member |
-| Kubernetes or Google Cloud platform with scale-to-zero workspaces | **kubernetes** (preview) | Runs each workspace as a pod with a persistent volume per member. GKE Standard is the primary target |
+| Docker cannot be installed on the host | **native** | Runs without containers. **Single user only**: without a container boundary, it refuses to start in shared mode. |
+| Host is an Apple Silicon Mac | **compose** (macOS overlay) or **native** in a Linux VM | **Single user only**, bound to `127.0.0.1`. Verified with Colima, OrbStack, and Docker Desktop, and natively inside Lima and OrbStack VMs. Intel Macs are unsupported. See [Run on an Apple Silicon Mac](compose/macos.md). |
+| AWS deployment, small team, cost-focused | **ec2-single** | Runs `compose` on a single EC2 VM rather than a separate container runtime. |
+| Task-level isolation, per-member fault isolation, and rolling image updates required | **ecs** | Provides workload isolation rather than cost savings. |
+| All `ecs` benefits plus fast workspace starts and persistent disk performance | **ecs-ec2** | Uses an EC2 instance pool with a persistent EBS volume per member. |
+| Kubernetes or Google Cloud platform with scale-to-zero workspaces | **kubernetes** (preview) | Runs each workspace as a pod with a persistent volume per member. GKE Standard is the primary target. |
 
 ## Choose on AWS cost
 
@@ -36,10 +36,10 @@ ECS carries a higher baseline cost than a single EC2 instance. Approximate month
 
 | Team size | `ec2-single` | ECS (weekdays, 8 hours/day) | Recommendation |
 |---|---|---|---|
-| Up to 5 | **$87** (`t3.large`, 30 GB disk, static IP) | $154 | **`ec2-single`**. ECS has a ~$110/month baseline floor that cannot be offset at this size |
-| Up to 15 | $283 (8 vCPU / 32 GB) | $240 | Roughly even; decide based on operational effort and isolation requirements |
-| 20 | $283–$368 | **$285** | Break-even point; decide on operational and isolation needs |
-| 20 (running 24/7) | $283 | $830 | A single VM is significantly cheaper when workloads do not go idle |
+| Up to 5 | **$87** (`t3.large`, 30 GB disk, static IP) | $154 | **`ec2-single`**. ECS has a ~$110/month baseline floor that cannot be offset at this size. |
+| Up to 15 | $283 (8 vCPU / 32 GB) | $240 | Roughly even; decide based on operational effort and isolation requirements. |
+| 20 | $283–$368 | **$285** | Break-even point; decide on operational and isolation needs. |
+| 20 (running 24/7) | $283 | $830 | A single VM is significantly cheaper when workloads do not go idle. |
 
 - **ECS rarely reduces cost.** Choose ECS for task-level isolation, per-member fault isolation, rolling image replacement, and stricter instance-metadata and IAM role boundaries.
 - Scale-to-zero offsets part of the ECS baseline premium rather than making ECS cheaper than a VM—reaching rough parity only around 20 weekday users.
@@ -59,8 +59,8 @@ If workspaces start frequently, choose **`ecs-ec2`**:
 
 | Start condition | Image pull and NAT behavior |
 |---|---|
-| Existing slot with the same cached image | No layers pulled; roughly 65 MiB of NAT traffic in total |
-| New slot, recreated slot, cache miss, or updated image | Pulls the image again, but workspace subnets route S3 layer fetches through a free S3 VPC endpoint rather than the NAT gateway (verified in a test deployment only) |
+| Existing slot with the same cached image | No layers pulled; roughly 65 MiB of NAT traffic in total. |
+| New slot, recreated slot, cache miss, or updated image | Pulls the image again, but workspace subnets route S3 layer fetches through a free S3 VPC endpoint rather than the NAT gateway (verified in a test deployment only). |
 
 - Golden snapshots are separate: they shorten CLI installation time, not NAT image-pull traffic.
 - Workspaces can also route outbound traffic through an egress gateway instead of the NAT gateway (see below).
@@ -72,14 +72,14 @@ If workspaces start frequently, choose **`ecs-ec2`**:
 
 | Aspect | NAT gateway (`nat-gateway`, default) | Egress gateway (`gateway`) |
 |---|---|---|
-| Recording | None. The **Admin → Egress** tab stays empty | Records every workspace connection by hostname and IP, attributed to the workspace. **Egress** shows per-host counts; attributed events are available at `GET /api/admin/egress/events` |
-| Allowlist | Not enforced | Supports `log-only` or `enforce` mode |
-| Hourly cost | NAT gateway only | NAT gateway (still used by Control Plane and hosts), plus one small EC2 instance and its Elastic IP |
-| Per-GB cost | NAT data processing fee on all workspace traffic, including S3 | No NAT processing fee for workspace traffic; standard data transfer rates apply |
-| Operations | Managed by AWS | Requires maintaining the gateway instance; workspaces lose outbound connectivity for a few minutes during instance replacement |
-| Availability | AWS-managed within one Availability Zone | Single instance in one Availability Zone, replaced automatically |
-| Non-HTTP traffic (SSH Git, databases) | Allowed | In `enforce` mode, only administrator-configured destination/port pairs (`tcp:` entries) pass. Recorded in both modes |
-| Addresses for external allowlists | NAT gateway IP only | Two addresses: NAT gateway IP (Control Plane and hosts) and egress gateway IP (workspaces; can be allocated and registered before switching) |
+| Recording | None. The **Admin → Egress** tab stays empty. | Records every workspace connection by hostname and IP, attributed to the workspace. **Egress** shows per-host counts; attributed events are available at `GET /api/admin/egress/events`. |
+| Allowlist | Not enforced. | Supports `log-only` or `enforce` mode. |
+| Hourly cost | NAT gateway only. | NAT gateway (still used by Control Plane and hosts), plus one small EC2 instance and its Elastic IP. |
+| Per-GB cost | NAT data processing fee on all workspace traffic, including S3. | No NAT processing fee for workspace traffic; standard data transfer rates apply. |
+| Operations | Managed by AWS. | Requires maintaining the gateway instance; workspaces lose outbound connectivity for a few minutes during instance replacement. |
+| Availability | AWS-managed within one Availability Zone. | Single instance in one Availability Zone, replaced automatically. |
+| Non-HTTP traffic (SSH Git, databases) | Allowed. | In `enforce` mode, only administrator-configured destination/port pairs (`tcp:` entries) pass. Recorded in both modes. |
+| Addresses for external allowlists | NAT gateway IP only. | Two addresses: NAT gateway IP (Control Plane and hosts) and egress gateway IP (workspaces; can be allocated and registered before switching). |
 
 - The egress gateway has been verified in a test deployment only and has not been validated in production.
 - `pause.sh` stops the egress gateway as well and restores it with the same source IP address.
@@ -98,7 +98,7 @@ If workspaces start frequently, choose **`ecs-ec2`**:
 
 **Requirements and overhead:**
 
-- Requires familiarity with Terraform and Kustomize.
+- Learning Terraform and Kustomize, if you do not use them yet.
 - Carries baseline infrastructure costs similar to ECS (a node pool, managed database, and load balancer).
 - Requires verifying every cluster isolation precondition listed in the Kubernetes runbook.
 
@@ -114,9 +114,9 @@ Workspace home directories reside in a single zone and are not covered by backup
 
 | Setting | Impact |
 |---|---|
-| `AF_MASTER_KEY` | Losing this key makes all stored credentials permanently undecryptable. Store it in a secret vault separate from application data, never inside backups |
-| Absolute `DATA_DIR` path | Restores depend on its directory basename. Relocating it requires a migration procedure rather than a simple config edit |
-| Upgrades | Upgrades are one-way with no downgrade path; always take a backup before upgrading |
+| `AF_MASTER_KEY` | Losing this key makes all stored credentials permanently undecryptable. Store it in a secret vault separate from application data, never inside backups. |
+| Absolute `DATA_DIR` path | Restores depend on its directory basename. Relocating it requires a migration procedure rather than a simple config edit. |
+| Upgrades | Upgrades are one-way with no downgrade path; always take a backup before upgrading. |
 
 Sign-in methods, limits, and sizing can be changed normally later. The domain name can also be changed, though doing so requires updating IdP redirect URIs, TLS certificates, and the URLs distributed to members ([Deployment decisions](../ref/deploy-decisions.md)).
 

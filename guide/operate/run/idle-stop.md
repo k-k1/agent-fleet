@@ -66,7 +66,7 @@ A stopped workspace comes back when a member presses "**Start**". Two more thing
 | What | How long it keeps the workspace up |
 |---|---|
 | Background work (a dev server or a `run_in_background` task started by an idle session) | Up to the background hold limit. Past it, it no longer keeps the workspace up |
-| A Terminal session shown as "working" | Only while it shows signs of life. With no change for the "no sign of life" limit ([Fixed in the product](../../ref/limits.md#product-limits)) it stops counting |
+| A Terminal session shown as "working" | Only while it shows signs of life. With no change for the "no sign of life" limit ([Product limits](../../ref/limits.md#product-limits)) it stops counting |
 | The "Keep awake" pin | No limit. Use it for genuinely long jobs |
 
 The "no sign of life" limit caps time without change, not total working time. What counts as a sign of life depends on the agent.

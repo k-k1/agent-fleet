@@ -12,7 +12,7 @@ This guide covers the steps from signing in to the Console to receiving the firs
 ## 1. Sign in
 
 1. Open the Console URL provided by your administrator in a browser.
-2. Sign in with your organization account (such as Google or Microsoft) using the sign-in button.
+2. Sign in with your organization account using the sign-in button (such as Google or Microsoft).
 
 If multiple sign-in buttons appear, use the one specified by your administrator. Only authorized accounts can access the Console.
 
@@ -37,15 +37,15 @@ Select one of the two options under **Where do you want to start?** Both options
 
 | Option | Next step |
 |---|---|
-| Ask AI a question or for a translation | **Start chatting** opens an assistant chat. Neither Git nor a terminal is required |
-| Develop in a repository | **Go to dev setup** opens the two setup steps below |
+| Ask AI a question or for a translation | **Start chatting** opens an assistant chat. Neither Git nor a terminal is required. |
+| Develop in a repository | **Go to dev setup** opens the two setup steps below. |
 
 The **Develop in a repository** path includes the following steps:
 
 | Step | Action |
 |---|---|
-| Connect a git provider (optional) | Connect GitHub or Bitbucket if you need to clone or push private repositories ([Connect a Git service](../code/connect-git.md)) |
-| Clone a repository and start a session | Clone a repository and launch a session together from **Start** ([Start a session](../sessions/start.md)) |
+| Connect a git provider (optional) | Connect GitHub or Bitbucket if you need to clone or push private repositories ([Connect a Git service](../code/connect-git.md)). |
+| Clone a repository and start a session | Clone a repository and launch a session together from **Start** ([Start a session](../sessions/start.md)). |
 
 To clone a repository beforehand, or if you do not have a repository yet, see [Clone a repository](../code/clone.md).
 
@@ -60,7 +60,7 @@ Send a message in the chat or session, and the agent writes a reply.
 
 Press **Later** at the bottom right of the card to close it.
 
-- Dismissing the card is saved per tenant membership, so it stays hidden when you sign in from another browser or device. It still appears in other tenants where you have not dismissed it.
+- Dismissing the card is saved per tenant membership, so it stays hidden when you sign in from another browser or device. It appears again in other tenants you belong to.
 - You can reopen the checklist at any time from **Getting-started guide** in the account menu.
 
 Each onboarding step corresponds to a permanent location in the Console:

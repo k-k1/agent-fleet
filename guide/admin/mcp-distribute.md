@@ -56,9 +56,9 @@ If you registered a client for Agent Fleet on the server's authorization server,
 
 | Field | Value |
 |---|---|
-| **"Client ID registered by the tenant"** | Registered client ID. If left empty, each member's sign-in registers its own client |
-| **"Authorization server (issuer)"** | Issuer `https://` URL of the authorization server where the client is registered |
-| **"Client secret"** | Required only for a confidential client; leave empty for a public client |
+| **"Client ID registered by the tenant"** | Registered client ID. If left empty, each member's sign-in registers its own client. |
+| **"Authorization server (issuer)"** | Issuer `https://` URL of the authorization server where the client is registered. |
+| **"Client secret"** | Required only for a confidential client; leave empty for a public client. |
 
 - The client secret is stored encrypted and never sent to workspaces. Because the Control Plane performs token requests, confirm with the deployment administrator that the Control Plane can reach the authorization server.
 - Changing the issuer or client ID clears the stored secret and prompts for it again.
@@ -100,7 +100,7 @@ Distributions sharing the same client ID at the same authorization server (both 
 
 The following changes invalidate members' existing sign-ins and require re-authentication:
 
-- Changing the URL, switching away from OAuth, or deleting the distribution (takes effect at the next fetch; for shared sign-ins, only that entry is disconnected until the last one is removed).
+- Changing the URL, switching away from OAuth, or deleting the distribution (takes effect at the next fetch; for shared sign-ins, only that entry is disconnected, and deleting the last one ends the shared sign-in).
 - Changing or removing the client configuration (shared sign-in ends when no distribution retains that client; for confidential clients, prior tokens cannot be revoked and remain valid at the old authorization server until expiry).
 - Switching a server with distributed header values to OAuth deletes the stored header values.
 
@@ -122,7 +122,7 @@ The following changes invalidate members' existing sign-ins and require re-authe
    | Tasks, People, Universal Search | Shown in preset | None required |
 
    - A service whose product API is disabled can still sign in and list tools, but Google rejects tool calls (for example, Slides fails until `slides.googleapis.com` is enabled, whereas Docs, Sheets, Chat, and Tasks work with the MCP service alone).
-   - Once members sign in, such refusals appear on the server entry (`"… is not enabled in the Cloud project"` or `"The sign-in lacks …"`) and in the connection test whether Google returns HTTP 403 or an error payload. Recognized reasons use Agent Fleet wording; unrecognized refusals pass through verbatim.
+   - Once members sign in, such refusals appear on the server entry ("… is not enabled in the Cloud project" or "The sign-in lacks …") and in the connection test whether Google returns HTTP 403 or an error payload. Recognized reasons use Agent Fleet wording; unrecognized refusals pass through verbatim.
    - Configure the OAuth consent screen and add the scopes shown in Agent Fleet's preset under Google Auth Platform → **Data Access** ([Google Workspace MCP setup](https://developers.google.com/workspace/guides/configure-mcp-servers)).
 
 2. **Create an OAuth client:**
@@ -131,7 +131,7 @@ The following changes invalidate members' existing sign-ins and require re-authe
 
 3. **Select services and scopes in the preset:**
    Open Tenant settings → **Operations** → **MCP distribution** → **Google Workspace preset**. Enter the client ID and secret, select the services, and review the requested scopes.
-   - **Read-only** is selected by default. **Standard** adds write scopes for Gmail drafts, Drive files, Docs, Sheets, Slides, Calendar events, and Chat messages. Google restricts available tools on the endpoints used by the preset.
+   - **Read-only** is selected by default. **Standard** adds selected write scopes for Gmail drafts, Drive files, Docs, Sheets, Slides, Calendar events, and Chat messages. Google restricts available tools on the endpoints used by the preset.
 
 4. **Test the connection:**
    Press **Test connection** on a selected service to verify connectivity from your current workspace. When Google publishes both a public tool list and OAuth metadata, the test reports both **Connected** and **OAuth metadata found**.
@@ -145,7 +145,7 @@ The following changes invalidate members' existing sign-ins and require re-authe
 
 The preset uses `/mcp/v1self` where available; People API and Google Classroom use `/mcp/v1` with read-only scopes in both bundles. People API, Google Classroom, and Universal Search require Google's Developer Preview access ([Supported products and endpoints](https://developers.google.com/workspace/guides/configure-mcp-servers#supported-products)).
 
-If outbound traffic is restricted, allow the exact service hostnames shown in the form plus `accounts.google.com` for OAuth discovery. The Control Plane also uses `oauth2.googleapis.com` for token requests. (For example, Gmail uses `gmailmcp.googleapis.com` and People uses `people.googleapis.com`.)
+If outbound traffic is restricted, allow the exact service hostnames shown in the form plus `accounts.google.com` for OAuth discovery (for example, Gmail uses `gmailmcp.googleapis.com` and People uses `people.googleapis.com`). The Control Plane also uses `oauth2.googleapis.com` for token requests.
 
 For Google's terms of use and app publishing instructions, see [Check Google's terms before you distribute Google Workspace](google-workspace-mcp.md).
 
@@ -185,11 +185,11 @@ Open Tenant settings → **Operations** → **"MCP call counts"** to view tool c
 
 | Field | Description |
 |---|---|
-| **Sent** | Tool calls sent by the workspace, including **assumed** calls (calls sent without a confirmed response) |
-| **Refused by limit** | Calls blocked by the daily call limit ([Limit each member's daily calls](#limit-each-members-daily-calls)) |
-| **Closure** | **Open**: the day's total may still change. **Closed**: the day has ended with no pending calls |
-| **Coverage** | **Partial**: the recorded count may be lower than actual calls sent (for example, after an unclean workspace stop) |
-| **Not collected** | No data was received by the Control Plane for that day (does not mean zero calls) |
+| **Sent** | Tool calls sent by the workspace, including **assumed** calls (calls sent without a confirmed response). |
+| **Refused by limit** | Calls blocked by the daily call limit ([Limit each member's daily calls](#limit-each-members-daily-calls)). |
+| **Closure** | **Open**: the day's total may still change. **Closed**: the day has ended with no pending calls. |
+| **Coverage** | **Partial**: the recorded count may be lower than actual calls sent (for example, after an unclean workspace stop). |
+| **Not collected** | No data was received by the Control Plane for that day (does not mean zero calls). |
 
 - This view reports call counts, not monetary cost. For Google servers, it links to Google's cost estimator and project billing usage. Counts never match billing figures exactly because Agent Fleet counts sent tool calls while Google bills successful requests (and one tool call can trigger multiple requests).
 - Members with no collected data during the period are omitted. Self-registered servers are never counted here.
@@ -204,7 +204,7 @@ Open Tenant settings → **Operations** → **"MCP call counts"** to view tool c
 
 Allowed outbound destinations are controlled by the deployment administrator, outside Tenant settings. Both distributed servers and personal registrations fail if the destination host is not on the outbound allowlist.
 
-If the form or server entry shows `"This destination (…) is not on the outbound allowlist, so the workspace cannot reach it."`, press **"Request access"**, enter the reason, and press **"Send request"**. The entry stays marked as awaiting administrator approval until approved.
+If the form or server entry shows "This destination (…) is not on the outbound allowlist, so the workspace cannot reach it.", press **"Request access"**, enter the reason, and press **"Send request"**. The entry stays marked as awaiting administrator approval until approved.
 
 ### Asking the deployment administrator
 

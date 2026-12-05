@@ -32,11 +32,11 @@ These limits are fixed in the product and do not vary by deployment.
 | Pending question, plan, or permission on a stopped session | 14 days | The pending card is discarded ([Reply to a session](../user/sessions/reply.md#answer-the-cards-a-stopped-session-left)). |
 | Agent memory: single memory | 200 KiB body, 2,000-character description | Refused ([Read and correct agent memory](../user/memory/overview.md)). |
 | Agent memory: session index | 24 KiB default for described entries (`memory_index` `budget`: 4–64 KiB), descriptions truncated at 150 characters; names-only tail up to 8 KiB | Entries beyond the names budget are summarized only as a count (`"and N more"`). |
-| Agent memory: Changes / Forgotten lists | Console Changes shows newest 100 (memory history: 300) with **Load older changes** paging back to the beginning; `af-memory changes` defaults to 30 (`--limit` up to 300); Forgotten shows 300 at a time with **Load older forgotten memories** | All entries remain reachable in the Console; `af-memory changes` does not paginate. |
+| Agent memory: Changes / Forgotten lists | Console: newest 100 Changes (300 history), 300 Forgotten per page; `af-memory changes`: 30 default (max 300) | **Load older changes** and **Load older forgotten memories** page back to the beginning, so all entries remain reachable in the Console (`af-memory changes` does not paginate). |
 | Jumping to an older turn from a search hit | 8,000 transcript positions back, up to 4 requests | Target turn is not reached; a notice states it is too far back, and scrolling up loads it manually. |
 
 > [!NOTE]
-> **Why the session title limit is enforced uniformly:** When handoff proposals accepted 512 bytes while session creation enforced 80 bytes, failures surfaced only at launch as `"failed to start worktree: title is too long"`. Enforcing the same 80-character limit across all layers prevents deferred failures.
+> **Uniform session title enforcement:** Every layer enforces the same 80-character limit, so a title cannot pass one layer and fail at session creation.
 
 ## Memo auto-run
 
@@ -58,7 +58,7 @@ Applies to [Run memos automatically](../user/chat/memo-auto-run.md). Ranges are 
 | Runs per day | 1 to 200 (default: 20), counted over the last 24 hours | Automatic runs wait until older runs age past 24 hours. **"Run now"** is not blocked, but its runs count toward the total. |
 | Overdue threshold (hours) | 1 to 72 (default: 12) | Marks the run **Overdue** and sends a notification. If none of its sessions shows activity for 1 hour, those sessions are stopped. |
 | Consecutive failed runs that pause auto-run | 2 | The category switches to **Paused**. Pressing **"Resume"** clears the pause and resets the failure count. |
-| Cooldown after a "Not sent" run | 5 minutes, doubling per consecutive failure up to 4 hours | Automatic runs wait during cooldown. **"Run now"** is not blocked. |
+| Cooldown after a "Not sent" run | 5 minutes, doubling with each consecutive "Not sent" run up to 4 hours | Automatic runs wait during cooldown. **"Run now"** is not blocked. |
 | End-of-run completion checks | 2 consecutive checks (~1 minute apart) with nothing holding the session | The run transitions to **Done** and its session stops. |
 | Run history | Latest 50 runs, refreshed every 10 seconds | Older runs are not displayed. |
 
@@ -66,27 +66,27 @@ Applies to [Run memos automatically](../user/chat/memo-auto-run.md). Ranges are 
 
 Defaults live in the Control Plane; `deploy/compose/.env.example` documents most variables.
 
-| Limit | Default | Configured by |
-|---|---|---|
-| Workspace memory | 1g (Compose example and local scripts set 5g; ECS uses `WsTaskMemory`, default 2048 MiB) | `WS_MEMORY` |
-| Workspace working disk (Fargate) | 50 GiB | `AF_ECS_WS_DISK_GB` |
-| Per-user home volume (EC2 target) | 50 GiB | `AF_ECS_EC2_HOME_GB` |
-| Graceful stop timeout | 30 s | `AF_STOP_GRACE_SEC` |
-| Start timeout (AWS targets) | 300 s | `AF_ECS_START_TIMEOUT_SEC` |
-| Stopped session retention in list | 7 days | User **Settings → Sessions** (1, 3, 7, 14, 30 days, or off); `AF_SESSION_STOPPED_TTL` sets the deployment default. After retention, sessions move to archive (never deleted; working directory preserved). Sessions locked against deletion stay in the list. |
-| Cloud-cost aggregation window | 7 days | `AF_CLOUD_COST_WINDOW_DAYS` |
-| Stalled-tree notice delay (parent and all live children idle) | 15 minutes | `AF_STALLED_TREE_MINUTES` in workspace environment (`0` disables). |
-| Idle sweep | Enabled | `AF_IDLE_SWEEP_INTERVAL` (`0` disables the reaper completely so nothing stops for idleness). |
-| Memory import bundle or `.tar.gz` size | 64 MiB (max 128 MiB) | `AF_MEMORY_IMPORT_MAX` (bytes) in workspace environment. Larger values clamp to 128 MiB with an Agent log warning because the Control Plane spools at most 130 MiB and returns HTTP 413 beyond it; oversized uploads fail with `"too large"` ([Restore memory from a snapshot](../user/memory/snapshots.md#import)). |
-| Idle session halt timeout | 1 hour | `AF_SESSION_IDLE_TIMEOUT` (`0` disables). |
-| Session awaiting decision (question/approval) halt timeout | Matches session timeout | `AF_INTERACTION_IDLE_TIMEOUT` |
-| Idle workspace stop timeout | 2 hours | `AF_WS_IDLE_TIMEOUT` (`0` disables). |
-| Background work hold limit | 2 hours | `AF_BACKGROUND_HOLD_MAX` (`0` = unbounded). |
-| Terminal presence timeout without keystrokes | 30 minutes | `AF_PRESENCE_IDLE_TIMEOUT` |
-| Startup timeout for stuck workspace starts | 30 minutes | `AF_WORKSPACE_START_DEADLINE` (`0` disables; [Use idle stop and force-stop](../operate/run/idle-stop.md#stop-starts-that-never-finish)). |
-| Silent-Agent workspace stop timeout | Disabled | `AF_AGENT_SILENT_STOP_AFTER` (minimum `10m`; [Use idle stop and force-stop](../operate/run/idle-stop.md#stop-a-silent-agent-automatically)). |
-| Home and state volumes (Kubernetes) | 50 GiB and 5 GiB | `AF_K8S_HOME_GIB`, `AF_K8S_STATE_GIB` |
-| Raw egress event retention (per workspace connection via egress gateway) | 30 days | `AF_EGRESS_EVENT_RETENTION_DAYS` (`0` keeps indefinitely; daily per-host counts are always kept). On AWS, set `EgressEventRetentionDays` in `30-ingress` (empty keeps 30; [Control outbound traffic](../operate/secure/egress.md#keep-the-records)). |
+| Limit | Default | Configured by | Notes |
+|---|---|---|---|
+| Workspace memory | 1g | `WS_MEMORY` | The Compose example and local scripts set 5g; ECS uses `WsTaskMemory` (default 2048 MiB). |
+| Workspace working disk (Fargate) | 50 GiB | `AF_ECS_WS_DISK_GB` | — |
+| Per-user home volume (EC2 target) | 50 GiB | `AF_ECS_EC2_HOME_GB` | — |
+| Graceful stop timeout | 30 s | `AF_STOP_GRACE_SEC` | — |
+| Start timeout (AWS targets) | 300 s | `AF_ECS_START_TIMEOUT_SEC` | — |
+| Stopped session retention in list | 7 days | User **Settings → Sessions** (1, 3, 7, 14, 30 days, or Off); `AF_SESSION_STOPPED_TTL` | `AF_SESSION_STOPPED_TTL` sets the deployment default for users who leave it at **Default**. After retention, sessions move to archive (never deleted; working directory preserved). Sessions locked against deletion stay in the list. |
+| Cloud-cost aggregation window | 7 days | `AF_CLOUD_COST_WINDOW_DAYS` | — |
+| Stalled-tree notice delay (parent and all live children idle) | 15 minutes | `AF_STALLED_TREE_MINUTES` (workspace env) | `0` disables the notice. |
+| Idle sweep | Enabled | `AF_IDLE_SWEEP_INTERVAL` | `0` disables the reaper completely, so nothing stops for idleness. |
+| Memory import bundle or `.tar.gz` size | 64 MiB (max 128 MiB) | `AF_MEMORY_IMPORT_MAX` (bytes, workspace env) | Values above 128 MiB clamp to 128 MiB with an Agent log warning because the Control Plane spools at most 130 MiB and returns HTTP 413 beyond it. Oversized uploads fail with "too large" ([Restore memory from a snapshot](../user/memory/snapshots.md#import)). |
+| Idle session halt timeout | 1 hour | `AF_SESSION_IDLE_TIMEOUT` | `0` disables. |
+| Session awaiting decision (question/approval) halt timeout | Matches session timeout | `AF_INTERACTION_IDLE_TIMEOUT` | — |
+| Idle workspace stop timeout | 2 hours | `AF_WS_IDLE_TIMEOUT` | `0` disables. |
+| Background work hold limit | 2 hours | `AF_BACKGROUND_HOLD_MAX` | `0` makes the hold unbounded. |
+| Terminal presence timeout without keystrokes | 30 minutes | `AF_PRESENCE_IDLE_TIMEOUT` | — |
+| Startup timeout for stuck workspace starts | 30 minutes | `AF_WORKSPACE_START_DEADLINE` | `0` disables ([Use idle stop and force-stop](../operate/run/idle-stop.md#stop-starts-that-never-finish)). |
+| Silent-Agent workspace stop timeout | Disabled | `AF_AGENT_SILENT_STOP_AFTER` | Minimum `10m` ([Use idle stop and force-stop](../operate/run/idle-stop.md#stop-a-silent-agent-automatically)). |
+| Home and state volumes (Kubernetes) | 50 GiB and 5 GiB | `AF_K8S_HOME_GIB`, `AF_K8S_STATE_GIB` | — |
+| Raw egress event retention (per workspace connection via egress gateway) | 30 days | `AF_EGRESS_EVENT_RETENTION_DAYS` | `0` keeps events indefinitely (daily per-host counts are always kept). On AWS, set `EgressEventRetentionDays` in `30-ingress` (empty keeps 30; [Control outbound traffic](../operate/secure/egress.md#keep-the-records)). |
 
 Self-hosted engine auto-stop is configured separately per role (`llm` / `image`) via **Stop after** under **Admin → Inference engines**; a saved value overrides the engine stack's default on the next controller pass ([Run inference engines on your own GPUs](../operate/engines/gpu.md#set-the-idle-stop)).
 
@@ -94,9 +94,9 @@ Self-hosted engine auto-stop is configured separately per role (`llm` / `image`)
 
 Tenant-level limits vary per tenant and are configured by the deployment administrator; check the Console for active values.
 
-- **Tenant administrators**: Under **Tenant settings → Limits & idle**, view workspaces per tenant, default open auto-runs per member, and sessions per member (**"Limits — Workspace: X / Session: Y"**, where `∞` means unlimited), plus default auto-run limits.
+- **Tenant administrators**: Under **Tenant settings → Limits & idle**, view workspaces per tenant, default open auto-runs per member, and sessions per member (**"Limits — Workspace: X / Session: Y"**, where `∞` means unlimited).
   - Where supported by the deployment, select the tenant's **Default machine** on the same screen.
-  - Contact the deployment administrator for the remaining settings below ([Set session limits](../admin/resources/session-limits.md#check-the-tenant-wide-limits)).
+  - The other values below are not shown on their screen; ask the deployment administrator ([Set session limits](../admin/resources/session-limits.md#check-the-tenant-wide-limits)).
 - **Deployment administrators**: View and edit tenant-wide limits on the same screen. Per-member workspace size is configured on each member's detail view ([Set the workspace size](../admin/resources/workspace-size.md#change-the-size)).
 
 Configurable per-tenant settings:
@@ -122,7 +122,7 @@ The limit board (**⚙ Settings → Limit board**, [Show each other where you st
 | Antigravity (`agy`) | Not collected (requires scraping agent screen) | Terminal (CLI) sessions only |
 | Other agents | Unknown | Unknown |
 
-Session limit states are: **limit reached** (with scheduled auto-resume time when booked), **spend limit** (no resume time, as waiting does not clear it), **blocked**, and **sign-in needed**. A session hitting a limit does not imply other models or agents are affected. For `agy`, a recognized quota banner (including banners with an `Error ID` line) displays **Waiting for limit reset**; if auto-resume is enabled and the banner provides a reset time, the session resumes after reset.
+Session limit states are: **hit a limit** (with scheduled auto-resume time when booked), **spend limit** (no resume time, as waiting does not clear it), **blocked**, and **needs sign-in**. A session hitting a limit does not imply other models or agents are affected. For `agy`, a recognized quota banner (including banners with an `Error ID` line) displays **Waiting for limit reset**; if auto-resume is enabled and the banner provides a reset time, the session resumes after reset.
 
 Automatic resume scheduling behavior:
 
@@ -131,9 +131,9 @@ Automatic resume scheduling behavior:
 
 | Item | Specification |
 |---|---|
-| Value meaning | Last observed provider lower bound (`at least X% (N min ago)`) |
+| Value meaning | Last observed provider lower bound ("at least X% (N min ago)") |
 | Staleness threshold | 60 minutes |
-| Past reset time | `reset not yet observed` (never `0%`) |
+| Past reset time | "reset not yet observed" (never 0%) |
 | Usage bands | Under 50%, under 80%, under 95%, 95% or more (per unit, never combined) |
 | Roster page size | 50 members (max 100) |
 | Members per audience | 100 |

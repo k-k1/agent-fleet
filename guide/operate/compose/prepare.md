@@ -43,7 +43,7 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 | What | What changing it means |
 |---|---|
 | `AF_MASTER_KEY` (D-09) | Lose it and the credentials stored encrypted under it are unreadable. A restore needs the same key |
-| The absolute path of `DATA_DIR` (D-10) | It must be the same path inside and outside the Control Plane's container, and not under `/tmp`. A restore depends on its last directory name, so moving it is a procedure, not a settings change ([What is painful to change later](../choose.md#settings-with-migration-cost)) |
+| The absolute path of `DATA_DIR` (D-10) | It must be the same path inside and outside the Control Plane's container, and not under `/tmp`. A restore depends on its last directory name, so moving it is a procedure, not a settings change ([Settings with migration cost](../choose.md#settings-with-migration-cost)) |
 | The version, once upgraded (D-14) | There is no downgrade. Going back means restoring the backup taken before the upgrade |
 
 ## What to decide
