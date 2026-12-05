@@ -25,6 +25,22 @@
 #   - master-key and cookie-secret are generated only when SSM does not have them. An existing
 #     value is never overwritten: a new master-key would make every stored secret unreadable.
 #
+# The rest of an ECS deployment's life runs through the same file, with the same bundle download
+# and checksum, the same private AWS config and the same account and region:
+#
+#   curl -fsSL <this script> | bash -s -- pause [--fast] [--keep-db] [--keep-nat] [--yes]
+#   curl -fsSL <this script> | bash -s -- resume
+#   curl -fsSL <this script> | bash -s -- teardown [--purge-retained] [--purge-secrets] [--yes]
+#
+# They run the bundle's pause.sh, pause.sh --up and teardown.sh. Without --yes a run prints the
+# plan and stops. The account and region are printed before anything is changed; a teardown with
+# a terminal also asks for the FQDN to be typed. When the rebuild record (capture-env.sh's) is
+# missing, as it is once CloudShell reclaims the home directory, it is made again from the live
+# stacks first. A run cut off by the CloudShell session (the waits take up to 35 minutes) is run
+# again with the same command and carries on from what AWS holds; pause --fast shortens the waits.
+# ecs only (ec2-single has no pause and no teardown script). The stack prefix and the region come
+# from AF_INSTALL_STACK_PREFIX and AF_INSTALL_REGION as in a build.
+#
 # Answers come from the terminal (/dev/tty, so `curl | bash` can ask), from the AF_INSTALL_*
 # variables below, or from a file of AF_INSTALL_*=value lines (AF_INSTALL_ANSWERS). As soon as
 # one answer is given that way the run never prompts: a missing answer is an error (exit 2).
@@ -271,12 +287,55 @@ need() {
   ask "$@"
 }
 
+# ---- subcommand -------------------------------------------------------------
+# No argument is a build or an upgrade, as before. The lifecycle flags are the deploy scripts' own;
+# the destructive ones are never taken from AF_INSTALL_YES, which a build's answers file may hold.
+SUBCMD="" LC_YES=0 LC_FAST=0 LC_KEEP_DB=0 LC_KEEP_NAT=0 LC_PURGE_RETAINED=0 LC_PURGE_SECRETS=0
+lifecycle_usage() {
+  cat >&2 <<'EOF'
+usage: install-ecs.sh                     build or upgrade (answers: see the top of this script)
+       install-ecs.sh pause [--fast] [--keep-db] [--keep-nat] [--yes]
+       install-ecs.sh resume
+       install-ecs.sh teardown [--purge-retained] [--purge-secrets] [--yes]
+  --yes             do it (without it the plan is printed and nothing is changed)
+  --fast            pause: stop the slots and the engines' GPU boxes directly instead of waiting
+                    for the Control Plane to put them to sleep (saves up to 35 minutes)
+  --keep-db         pause: leave the database running
+  --keep-nat        pause: leave the NAT gateway in place
+  --purge-retained  teardown: also delete what Persistence=retain kept (final snapshot, EFS, backups)
+  --purge-secrets   teardown: also delete the SSM secrets under the deployment's prefix
+EOF
+}
+if [ $# -gt 0 ]; then
+  case "$1" in
+    pause|resume|teardown) SUBCMD="$1"; shift ;;
+    -h|--help) lifecycle_usage; exit 0 ;;
+    *) lifecycle_usage; die_usage "unknown argument '$1' (a build takes none; the subcommands are pause, resume and teardown)" ;;
+  esac
+  while [ $# -gt 0 ]; do
+    case "$SUBCMD:$1" in
+      *:-h|*:--help) lifecycle_usage; exit 0 ;;
+      pause:--yes|teardown:--yes) LC_YES=1 ;;
+      pause:--fast) LC_FAST=1 ;;
+      pause:--keep-db) LC_KEEP_DB=1 ;;
+      pause:--keep-nat) LC_KEEP_NAT=1 ;;
+      teardown:--purge-retained) LC_PURGE_RETAINED=1 ;;
+      teardown:--purge-secrets) LC_PURGE_SECRETS=1 ;;
+      *) lifecycle_usage; die_usage "$SUBCMD does not take '$1'" ;;
+    esac
+    shift
+  done
+fi
+
 # ---- mode -------------------------------------------------------------------
 if [ -n "${AF_INSTALL_ANSWERS:-}" ]; then load_answers_file "$AF_INSTALL_ANSWERS"; fi
 if any_answer_given; then
   INTERACTIVE=0
 elif have_tty; then
   INTERACTIVE=1
+elif [ -n "$SUBCMD" ]; then
+  # Every question has a default (the region the session runs in, af-ecs).
+  INTERACTIVE=0
 else
   die_usage "no terminal to ask on and no AF_INSTALL_* answers given (see the top of this script)"
 fi
@@ -306,7 +365,14 @@ if [ -z "$PROFILE" ]; then
   OWN_CONFIG=1
 fi
 profile_region="$(aws configure get region --profile "$PROFILE" 2>/dev/null || true)"
-need TARGET "what to build: ecs (ECS, several stacks) or ec2-single (one instance running Docker Compose)" ecs valid_target
+if [ -n "$SUBCMD" ]; then
+  # Only the ECS scripts pause and tear down; ec2-single would be read as an ECS deployment.
+  [ -n "$(ans TARGET)" ] || set_ans TARGET ecs
+  check_one TARGET valid_target
+  [ "$(ans TARGET)" = ecs ] || die_usage "$SUBCMD works on an ecs deployment only (ec2-single has no pause or teardown script)"
+else
+  need TARGET "what to build: ecs (ECS, several stacks) or ec2-single (one instance running Docker Compose)" ecs valid_target
+fi
 TARGET="$(ans TARGET)"
 # ec2-single hands these URLs to the instance, where they are readable in the stack's parameters
 # and the Run Command's. Checked before anything prints them, and never echoed back: the URL
@@ -377,7 +443,7 @@ fi
 ECS="$AWS_DIR/ecs"
 
 # crane is for the ECS image copy; ec2-single pulls its images on the instance.
-if [ "$TARGET" = ecs ] && ! command -v crane >/dev/null 2>&1; then
+if [ "$TARGET" = ecs ] && [ -z "$SUBCMD" ] && ! command -v crane >/dev/null 2>&1; then
   if [ ! -x "$HOME_DIR/bin/crane" ]; then
     arch="$(uname -m)"; case "$arch" in aarch64) arch=arm64 ;; esac
     want="$(crane_sha256 "$arch")"
@@ -472,14 +538,20 @@ ssm_secure() {
   local t; t="$(ssm_type "$1")"
   [ "$t" = SecureString ] || die "SSM $1 is ${t:-missing}, not a SecureString; fix it by hand (guide/operate/aws-ecs/install.md)"
 }
+# record_dir: where the rebuild record of $STACK lives. The name is env.sh's af_state_dir: pause.sh
+# and teardown.sh look for the record there.
+record_dir() {
+  local key="$PROFILE.$REGION"
+  [ "$STACK" = af-ecs-ingress ] || key="$key.$STACK"
+  printf '%s/%s' "${AF_DEPLOY_STATE_DIR:-$HOME/.config/agent-fleet/deploy}" "$key"
+}
 # capture <force>: record the deployment for teardown and rebuild (capture-env.sh). It is written
 # to a directory of its own and moved over the record only when complete: capture-env.sh writes
 # in place, and a read that fails part way would leave a record with a file emptied. Until it
 # succeeds, a marker makes the next run try again.
 capture() {
-  local key="$PROFILE.$REGION" root real tmp why=""
-  [ "$STACK" = af-ecs-ingress ] || key="$key.$STACK"
-  root="${AF_DEPLOY_STATE_DIR:-$HOME/.config/agent-fleet/deploy}"; real="$root/$key"
+  local key root real tmp why=""
+  real="$(record_dir)"; root="${real%/*}"; key="${real##*/}"
   # A swap cut off between its two moves leaves only the old record, under .old.
   [ -e "$real" ] || [ ! -e "$real.old" ] || mv "$real.old" "$real"
   if [ "$1" != force ] && [ -e "$real/env" ] && [ ! -e "$CAPTURE_PENDING" ]; then return 0; fi
@@ -774,6 +846,98 @@ awk "
 " "$log"
 echo "AF-LOG=$log"
 exit "$rc"'
+
+# ---- pause / resume / teardown ----------------------------------------------
+# The bundle's own scripts do the work (the order of the waits and of the deletions lives there);
+# this only brings them the bundle, the profile and the stack, and makes the rebuild record that a
+# teardown cannot do without.
+if [ -n "$SUBCMD" ]; then
+  for f in pause.sh teardown.sh capture-env.sh; do
+    [ -x "$ECS/$f" ] || die "agent-fleet $VER has no $f; use a newer AF_VERSION"
+  done
+  st="$(stack_status "$STACK")"
+  rec="$(record_dir)"
+  # live: the ingress stack holds a deployment now. A teardown cut off after it was deleted has
+  # only the record to go by.
+  live=1
+  case "$st" in ""|REVIEW_IN_PROGRESS|DELETE_*) live=0 ;; esac
+  if [ "$SUBCMD" = teardown ]; then
+    if [ "$live" = 0 ]; then
+      [ -r "$rec/params/30-ingress" ] \
+        || die "nothing to tear down: $STACK is ${st:-absent} in account $ACCOUNT, $REGION, and there is no record of it under $rec"
+      say "==> $STACK is ${st:-gone}; carrying on with what an earlier teardown left"
+    fi
+  else
+    case "$st" in
+      "") die "$STACK does not exist in account $ACCOUNT, $REGION. A deployment that was torn down is built again by running this script without a subcommand" ;;
+      REVIEW_IN_PROGRESS|DELETE_*) die "$STACK is $st; there is nothing to $SUBCMD" ;;
+      *_IN_PROGRESS) die "$STACK is $st (a deploy is still going on AWS); run this again once it settles" ;;
+    esac
+  fi
+  if [ "$live" = 1 ]; then
+    fqdn="$(stack_param "$STACK" Fqdn)"
+  else
+    fqdn="$(sed -n 's/^Fqdn=//p' "$rec/params/30-ingress" | tail -1)"
+  fi
+  say "==> $SUBCMD ${fqdn:-$STACK} ($STACK) in account $ACCOUNT, region $REGION"
+
+  # The record a rebuild needs. It is missing once CloudShell has reclaimed the home directory;
+  # made again here from the live stacks, which also tells pause.sh and teardown.sh where it is. A
+  # teardown makes it fresh and stops without one: the parameters are unreadable after the delete.
+  if [ "$live" = 1 ] && [ "$SUBCMD" != resume ]; then
+    if [ "$SUBCMD" = teardown ]; then capture force; else capture missing; fi
+    if [ "$SUBCMD" = teardown ] && [ -e "$CAPTURE_PENDING" ]; then
+      die "the rebuild record could not be made, and the parameters are unreadable once the stacks are gone. Nothing was deleted; fix the error above and run this again"
+    fi
+  fi
+
+  yes=()
+  if [ "$LC_YES" = 1 ]; then
+    if [ "$SUBCMD" = teardown ]; then
+      if have_tty; then
+        say ""
+        say "This deletes $fqdn ($STACK) in account $ACCOUNT, $REGION, and the contents of every home. It cannot be undone."
+        printf 'Type the FQDN to go on: ' >&2
+        if [ "$INTERACTIVE" = 1 ]; then IFS= read -r -u 3 typed || die "no answer on the terminal"
+        else IFS= read -r typed < "$TTY" || die "no answer on the terminal"; fi
+        [ "$typed" = "$fqdn" ] || die "'$typed' is not $fqdn; nothing was deleted"
+      else
+        say "(no terminal to ask on: --yes is taken as the confirmation)"
+      fi
+    fi
+    yes=(--yes)
+  fi
+  cmd=("$ECS/pause.sh" --profile "$PROFILE" --region "$REGION" --stack "$STACK")
+  case "$SUBCMD" in
+    pause)
+      [ "$LC_FAST" = 0 ] || cmd+=(--fast)
+      [ "$LC_KEEP_DB" = 0 ] || cmd+=(--keep-db)
+      [ "$LC_KEEP_NAT" = 0 ] || cmd+=(--keep-nat) ;;
+    resume) cmd+=(--up) ;;
+    teardown)
+      cmd=("$ECS/teardown.sh" --profile "$PROFILE" --region "$REGION" --stack "$STACK")
+      [ "$LC_PURGE_RETAINED" = 0 ] || cmd+=(--purge-retained)
+      [ "$LC_PURGE_SECRETS" = 0 ] || cmd+=(--purge-secrets) ;;
+  esac
+  cmd+=("${yes[@]}")
+  rc=0
+  "${cmd[@]}" </dev/null || rc=$?
+  if [ "$rc" != 0 ]; then
+    say ""
+    say "==> $SUBCMD stopped with exit $rc. Run the same command again: it carries on from what AWS holds now."
+    exit "$rc"
+  fi
+  case "$SUBCMD" in
+    pause)
+      if [ "$LC_YES" = 1 ]; then say "==> paused. Run this script with resume to bring it back."
+      else say "(plan only: add --yes to pause)"; fi ;;
+    resume) say "==> resumed: https://$fqdn" ;;
+    teardown)
+      if [ "$LC_YES" = 1 ]; then say "==> torn down. The record for a rebuild is in $rec; running this script without a subcommand builds it again."
+      else say "(plan only: add --yes to delete)"; fi ;;
+  esac
+  exit 0
+fi
 
 # ---- ec2-single: one instance running the Docker Compose edition -------------
 # One stack (deploy/aws/ec2-single/cfn.yaml). Its first boot installs the release with

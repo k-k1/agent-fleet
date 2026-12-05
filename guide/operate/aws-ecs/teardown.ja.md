@@ -12,6 +12,8 @@ ECS のデプロイメントを、途中で止まらない順番ですべて消�
 
 ## 削除オプション
 
+AWS CloudShell からは、`curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash -s -- teardown [--yes]` で、リリースのバンドルにあるスクリプトを実行できます。FQDN の確認と記録の作成は、インストーラーが引き受けます（[AWS CloudShell から一時停止、再開、撤去する](lifecycle.ja.md#aws-cloudshell-から一時停止再開撤去する)）。
+
 再構築に備える場合は、`capture-env.sh` でデプロイメントのパラメータを保存します。`teardown.sh` で対象リソースと実行計画を確認できます。`--yes` を指定すると、手順 1〜11 を順に実行します。
 
 保持されたデータリソースを削除するには `--purge-retained`、Control Plane のシークレット（デフォルトでは `/af-cp/*`）を削除するには `--purge-secrets` を指定します。撤去を完了するには、スクリプトの終了後に保持された Elastic IP を解放し、S3 Bucket を手動で削除します。

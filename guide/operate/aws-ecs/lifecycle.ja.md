@@ -40,6 +40,29 @@ source_of_truth: "`deploy/aws/ecs/capture-env.sh`、`pause.sh`、`teardown.sh`�
 
 - `--yes` を受け付けるスクリプトをターミナルで実行すると、FQDN の入力も求められます。
 
+## AWS CloudShell から一時停止、再開、撤去する
+
+[CloudShell からの構築](install.ja.md#aws-cloudshell-から構築する)に使うインストーラーで、ライフサイクルの残りも実行できます。同じリリースをダウンロードして `SHA256SUMS` で検証し、同じ `agent-fleet-cloudshell` プロファイルを使い、バンドルの `pause.sh` と `teardown.sh` を代わりに実行します。展開済みのバンドルを探したり、AWS の設定を手で読み込んだりする必要はありません。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash -s -- pause [--fast] [--keep-db] [--keep-nat] [--yes]
+curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash -s -- resume
+curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash -s -- teardown [--purge-retained] [--purge-secrets] [--yes]
+```
+
+| コマンド | 実行するもの | 補足 |
+|---|---|---|
+| `pause` | `pause.sh` | `--yes` なしでは計画を表示して終わります。`--fast`、`--keep-db`、`--keep-nat` はスクリプトのオプションそのものです。 |
+| `resume` | `pause.sh --up` | `--up` と同じく、すぐに再開します。 |
+| `teardown` | `teardown.sh` | `--yes` なしでは、消えるものの一覧と計画を表示して終わります。`--purge-retained` と `--purge-secrets` は、別々に明示するオプションのままです。 |
+
+- 何かを変更する前に、アカウント ID とリージョン（`==> account <id>, region <r>`）と、操作するデプロイメントを表示します。確認してください。CloudShell では、コンソールのセッションのものです。
+- 変更には、上の表のとおり `--yes` が必要です。構築用の `AF_INSTALL_YES=1` は読みません。
+- `--yes` を付けた撤去は、端末があれば（CloudShell にはあります）FQDN の入力を求めます。端末がないときは `--yes` だけで確認したものとみなします。
+- スタック名のプレフィックスとリージョンのデフォルト値は、`af-ecs` と CloudShell セッションのリージョンです。別のデプロイメントには `AF_INSTALL_STACK_PREFIX` と `AF_INSTALL_REGION` を、リリースの固定には `AF_VERSION=<v>` を指定します。対象は ECS のデプロイメントだけです。`ec2-single` には一時停止も撤去のスクリプトもありません。
+- [記録](#最初に-capture-envsh-を実行する)がない場合（CloudShell がホームディレクトリを回収した後など）、インストーラーが動いているスタックから作り直します。撤去は必ず先に記録を更新し、できなければ何も削除しません。一時停止は記録できなくても警告だけで続けます。
+- 一時停止は、スロットとエンジンが眠るまで最大 35 分ほど待ちます。その間に CloudShell のセッションが切れることがあります。同じコマンドをもう一度実行してください。どちらのスクリプトも AWS の現在の状態を読んで続きから進めます。`pause --fast` は、スロットを直接停止し、GPU インスタンスを直接終了して待ちを省くので、セッションが持たないおそれがあるときに向いています。
+
 ## 最初に `capture-env.sh` を実行する
 
 各スタックに渡したパラメータを `~/.config/agent-fleet/deploy/<profile>.<region>/` に書きます。値はアカウントに固有なので、リポジトリの外に置きます。

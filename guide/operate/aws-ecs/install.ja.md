@@ -45,6 +45,7 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 | 中断後の再開 | CloudShell は使っていないセッションを終了しますが、スタックのデプロイは続きます。同じコマンドをもう一度実行すると、進行中のスタックを待ってから、保存済みのディレクトリを使って再開します。 |
 | アップグレード | ingress のスタックがもうあるとき、新しい `AF_VERSION` で実行すると、確かめたあとでイメージを ECR にコピーして `update.sh` を実行します。途中で止まった更新は、同じコマンドをもう一度実行すると最後まで進みます。それ以外は、同じバージョンなら Console のアドレスを再表示します。 |
 | デプロイメント設定の記録 | 構築のあとで、[手順 4](#パラメータファイルから構築する) と同じように `capture-env.sh` を実行します。 |
+| 一時停止、再開、撤去 | `bash -s -- pause`、`resume`、`teardown` で、バンドルの `pause.sh` と `teardown.sh` を同じプロファイルで実行します。[AWS CloudShell から一時停止、再開、撤去する](lifecycle.ja.md#aws-cloudshell-から一時停止再開撤去する)を参照してください。 |
 
 - IdP にリダイレクト URI `https://<fqdn>/oauth2/callback` を登録します（[手順 2](#2-idp-にリダイレクト-uri-を登録する)）。最後にスクリプトが表示します。
 - ECR リポジトリ名が固定されているため、各 AWS アカウントで構築できるデプロイメントは、リージョンごとに 1 つです。

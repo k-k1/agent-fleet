@@ -45,6 +45,7 @@ It writes a [parameter directory](#build-from-a-parameter-file) under `~/agent-f
 | Resume after interruption | CloudShell ends idle sessions, but the stacks keep deploying. Run the same command again: it waits for a stack still in progress and continues from the directory it wrote. |
 | Upgrades | With the ingress stack already built, a run with a newer `AF_VERSION` copies the images into ECR and runs `update.sh` after you confirm. An upgrade that stopped part way is finished by running the same command again. Otherwise the same version only prints the Console's address again. |
 | Deployment configuration capture | It runs `capture-env.sh` after the build, as in [step 4](#build-from-a-parameter-file). |
+| Pause, resume and tear down | `bash -s -- pause`, `resume` or `teardown` runs the bundle's `pause.sh` and `teardown.sh` with the same profile. See [Pause, resume and tear down from AWS CloudShell](lifecycle.md#pause-resume-and-tear-down-from-aws-cloudshell). |
 
 - Register the redirect URI `https://<fqdn>/oauth2/callback` with your IdP ([step 2](#2-register-the-redirect-uri-with-your-idp)). The script prints it at the end.
 - Each AWS account can host one deployment per Region because ECR repository names are fixed.
