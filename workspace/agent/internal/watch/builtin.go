@@ -25,8 +25,9 @@ import (
 //     failure superseded by a push is no longer owed;
 //   - a session's own watch on the same subject and type tells it first, and the built-in then
 //     stays quiet (coverLocked, settleBuiltinsLocked, noteUserDeliveryLocked), so a session is
-//     not told twice. The built-in takes as told only what that watch told; while the watch may
-//     still tell it, the built-in waits, and it tells what is still owed once the watch is gone.
+//     not told twice. Of a head's condition the built-in takes as told only what that watch told;
+//     while the watch may still tell it, the built-in waits, and it tells what is still owed once
+//     the watch is gone. Review feedback is covered by type while the watch lives.
 
 // Delivery routes of a built-in subscription.
 const (
@@ -280,11 +281,6 @@ func (e *Engine) pruneBuiltinLocked(now time.Time) bool {
 			changed = true
 		}
 	}
-	for k := range e.absent {
-		if !live[k.subject] {
-			delete(e.absent, k)
-		}
-	}
 	for k, t := range e.state.Tombs {
 		if now.Sub(t.At) >= tombWindow {
 			delete(e.state.Tombs, k)
@@ -302,13 +298,6 @@ func (e *Engine) pruneBuiltinLocked(now time.Time) bool {
 // observe answers ok false when it has nothing to go on (the cache has not answered): nothing
 // changes then, so a baseline is taken only from a real first sight.
 func (e *Engine) ObserveBuiltin(subject SubjectID, observe func(cursor json.RawMessage) ([]Event, json.RawMessage, bool)) {
-	e.ObserveBuiltinAsOf(subject, time.Time{}, observe)
-}
-
-// ObserveBuiltinAsOf is ObserveBuiltin for a read that reflects the subject as of asOf (when the
-// call that answered was sent; zero: unknown). A condition the read does not show was absent at
-// asOf, which ends what a session's own watch told of it before then (absentLocked).
-func (e *Engine) ObserveBuiltinAsOf(subject SubjectID, asOf time.Time, observe func(cursor json.RawMessage) ([]Event, json.RawMessage, bool)) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.load()
@@ -339,9 +328,6 @@ func (e *Engine) ObserveBuiltinAsOf(subject SubjectID, asOf time.Time, observe f
 		changed = true
 	}
 	now := e.now()
-	if !asOf.IsZero() && e.absentLocked(subject, events, asOf) {
-		changed = true
-	}
 	for i := range e.state.Subs {
 		s := &e.state.Subs[i]
 		if s.Builtin == "" || s.Subject != subject {
@@ -431,80 +417,6 @@ type Tomb struct {
 	At      time.Time `json:"at"`
 	Version string    `json:"version,omitempty"`
 	Count   int       `json:"count,omitempty"`
-	// Seen is when the watch's read showed what it told (zero: unknown). A tomb of a type matched
-	// by type alone stands for the condition the watch saw, which a built-in's read as of a later
-	// time that no longer shows it has seen end (absentLocked).
-	Seen time.Time `json:"seen,omitzero"`
-}
-
-// absentKey names one type of one subject in Engine.absent.
-type absentKey struct {
-	subject SubjectID
-	typ     string
-}
-
-// episodic reports a type whose tomb stands for any next state of the type (standsFor): its
-// versions are a built-in's episode counts against a watch's review IDs or head pairs, which
-// cannot be compared. A head's condition is matched by its head, and needs no end.
-func episodic(typ string) bool {
-	switch typ {
-	case typeChecksFailed, typeReady, typeChecksFailing, typeChecksCompleted:
-		return false
-	}
-	return true
-}
-
-// absentLocked takes in a built-in read of subject as of asOf: each episodic type a live built-in
-// selects that the read does not show had ended by asOf. That ends the tombs of it from a watch
-// read made no later: the condition the watch told is over, and the next one a built-in sees
-// (a new change request, threads after all were resolved) is news. Without it a tomb of a type
-// matched by type alone takes a later change request that nobody told. The latest such time is
-// kept in memory for a tomb made after it from an older read (noteUserDeliveryLocked).
-//
-// A read whose cache trails the watch's own (a cache refreshed before the change request came)
-// shows the condition absent as of its own, earlier time, so it does not end a tomb of a later
-// watch read: that is the lag the tombs exist for.
-func (e *Engine) absentLocked(subject SubjectID, events []Event, asOf time.Time) bool {
-	shown := map[string]bool{}
-	for _, ev := range events {
-		if ev.Subject == subject {
-			shown[ev.Type] = true
-		}
-	}
-	changed := false
-	for _, s := range e.state.Subs {
-		if s.Builtin == "" || s.Subject != subject {
-			continue
-		}
-		for _, typ := range s.Types {
-			if !episodic(typ) || strings.HasSuffix(typ, ".*") || shown[typ] {
-				continue
-			}
-			k := absentKey{subject, typ}
-			if e.absent == nil {
-				e.absent = map[absentKey]time.Time{}
-			}
-			if asOf.After(e.absent[k]) {
-				e.absent[k] = asOf
-			}
-			for tk, t := range e.state.Tombs {
-				if strings.HasSuffix(tk, "|"+string(subject)+"|"+typ) && !t.seen().After(asOf) {
-					delete(e.state.Tombs, tk)
-					changed = true
-				}
-			}
-		}
-	}
-	return changed
-}
-
-// seen is when the watch's read showed what the tomb stands for; a tomb from before Seen was
-// kept, or from a source that stamps no read time, has only its delivery time, which is later.
-func (t Tomb) seen() time.Time {
-	if !t.Seen.IsZero() {
-		return t.Seen
-	}
-	return t.At
 }
 
 // tombKey joins with "|", which neither a session name, a subject (a header token) nor a type
@@ -593,17 +505,23 @@ const (
 	// not offer it: the watch's notice settles it (settleBuiltinsLocked), and if the watch ends
 	// first, the built-in tells what is still owed then.
 	coverWait
+	// coverType: a live watch of the owner selects a type whose versions the built-in cannot
+	// compare with the watch's (review feedback). The built-in takes it as told at its own claim
+	// and tells nothing of it while the watch lives: the watch tells every new one it reads (a
+	// new review ID, a rise in threads).
+	coverType
 )
 
 // coverLocked decides, for a built-in's pending ev to owner, from owner's live watches on its
-// subject. A watch that selects the type covers ev only once it told it: its Told of ev's own
-// type is of the same head, for a head's condition (failed checks, ready). Nothing else is
-// evidence: a Told of pr.checks.completed does not say whether that run failed, and review
-// feedback's versions (review IDs, thread episodes against the built-in's episode counts) cannot
-// be compared, so an earlier change request would stand for a new one. A watch that has not told
-// it only makes the built-in wait, and its notice settles the built-in in its claim
-// (settleBuiltinsLocked): the condition can end before the watch reads it (a new head), and a
-// built-in that took it as told at once then lost it for good.
+// subject. For a head's condition (failed checks, ready) a watch that selects the type covers ev
+// only once it told it: its Told of ev's own type is of the same head. A Told of
+// pr.checks.completed is no evidence (it does not say whether that run failed). A watch that has
+// not told it only makes the built-in wait, and its notice settles the built-in in its claim
+// (settleBuiltinsLocked): the head can move before the watch reads it, and a built-in that took
+// it as told at once then lost it for good. Any other type keeps the cover by type alone
+// (coverType): its versions cannot be compared (review IDs and head pairs against the built-in's
+// episode counts), so neither a watch's Told nor the order of the two reads says which change
+// request the watch told, and a rule that guesses tells one twice or loses one.
 func (e *Engine) coverLocked(owner string, ev Event, now time.Time) cover {
 	out := coverNone
 	for _, s := range e.state.Subs {
@@ -614,6 +532,9 @@ func (e *Engine) coverLocked(owner string, ev Event, now time.Time) cover {
 			if !selects(s.Types, t) {
 				continue
 			}
+			if !headKeyed(ev.Type) {
+				return coverType
+			}
 			if v, ok := s.Told[t]; ok && t == ev.Type && headTold(v, ev) {
 				return coverTold
 			}
@@ -622,6 +543,10 @@ func (e *Engine) coverLocked(owner string, ev Event, now time.Time) cover {
 	}
 	return out
 }
+
+// headKeyed reports a built-in type whose version is the PR's head, which a watch's version of
+// the same type starts with.
+func headKeyed(typ string) bool { return typ == typeChecksFailed || typ == typeReady }
 
 // headTold reports whether a watch's told version v of ev's type is ev, a head's condition.
 func headTold(v string, ev Event) bool {
@@ -637,12 +562,16 @@ func spent(s Subscription) bool { return s.Builtin != "" && s.Max > 0 && s.Sent 
 
 // offersOwnerLocked reports whether built-in b has something for its owner's session now: an
 // offered event no watch of the owner told or may still tell. Otherwise b takes no turn of the
-// owner's, and the owner's other notices go first.
+// owner's, and the owner's other notices go first. An event covered by type alone is offered:
+// its claim is where it is taken as told (coverType).
 func (e *Engine) offersOwnerLocked(b Subscription, now time.Time) bool {
 	if spent(b) {
 		return false
 	}
-	return slices.ContainsFunc(b.offer(), func(ev Event) bool { return e.coverLocked(b.Owner, ev, now) == coverNone })
+	return slices.ContainsFunc(b.offer(), func(ev Event) bool {
+		c := e.coverLocked(b.Owner, ev, now)
+		return c == coverNone || c == coverType
+	})
 }
 
 // settleCoveredLocked takes as told, on every tick, what the owners' own watches told of their
@@ -784,7 +713,10 @@ func (e *Engine) unreachableLocked(owner string) bool {
 // noteUserDeliveryLocked runs after a session's own watch told its owner evs. A built-in to the
 // same owner that has the same type pending takes it as told (unless its claim already did:
 // settled); one that has not seen it yet (its cache trails the watch) gets a tomb that stands in
-// for its next notice of that type within tombWindow.
+// for its next notice of that type within tombWindow. A built-in that told the owner within that
+// window keeps no tomb of a type matched by type alone (review feedback): the watch may be the
+// late one, and the next condition is news. A head's tomb stands for that head only, so it is
+// kept.
 func (e *Engine) noteUserDeliveryLocked(owner string, evs []Event, settled map[string]bool, now time.Time) {
 	for _, ev := range evs {
 		typ := toldAs(ev)
@@ -814,6 +746,9 @@ func (e *Engine) noteUserDeliveryLocked(owner string, evs []Event, settled map[s
 				e.addTombLocked(owner, typ, ev, now)
 				continue
 			}
+			if !headKeyed(typ) && !s.SentAt.IsZero() && now.Sub(s.SentAt) < tombWindow {
+				continue
+			}
 			e.addTombLocked(owner, typ, ev, now)
 		}
 		if !matched {
@@ -824,19 +759,9 @@ func (e *Engine) noteUserDeliveryLocked(owner string, evs []Event, settled map[s
 	}
 }
 
-// addTombLocked keeps what a watch told for owner's built-in of typ. An episodic type a built-in
-// read already showed ended at or after the watch's read is no tomb: the watch told a condition
-// that is over (a late copy of one the built-in told), and it would take the next one.
 func (e *Engine) addTombLocked(owner, typ string, ev Event, now time.Time) {
-	k := tombKey(owner, ev.Subject, typ)
-	if episodic(typ) && !ev.At.IsZero() {
-		if a, ok := e.absent[absentKey{ev.Subject, typ}]; ok && !ev.At.After(a) {
-			delete(e.state.Tombs, k)
-			return
-		}
-	}
 	if e.state.Tombs == nil {
 		e.state.Tombs = map[string]Tomb{}
 	}
-	e.state.Tombs[k] = Tomb{At: now.UTC(), Version: ev.Version, Count: ev.Count, Seen: ev.At.UTC()}
+	e.state.Tombs[tombKey(owner, ev.Subject, typ)] = Tomb{At: now.UTC(), Version: ev.Version, Count: ev.Count}
 }

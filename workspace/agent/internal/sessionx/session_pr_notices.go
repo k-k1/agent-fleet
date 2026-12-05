@@ -112,7 +112,7 @@ func syncPRNotices(holds []prNoticeHold, now time.Time) {
 	e.SyncBuiltins(prNoticesPurpose, specs)
 	for _, h := range fed {
 		subject, pr := prSubject(h.provider, h.key), h.pr
-		e.ObserveBuiltinAsOf(subject, prObservedAt(pr), func(cur json.RawMessage) ([]watch.Event, json.RawMessage, bool) {
+		e.ObserveBuiltin(subject, func(cur json.RawMessage) ([]watch.Event, json.RawMessage, bool) {
 			return watch.PRConditions(subject, pr, cur, now)
 		})
 	}

@@ -826,20 +826,11 @@ func prFeedbackTick(now time.Time) {
 	e.SyncBuiltins(prFeedbackConflictPurpose, conflict)
 	for _, w := range watched {
 		subject, pr := prSubject(w.provider, w.linkKey), w.pr
-		e.ObserveBuiltinAsOf(subject, prObservedAt(pr), func(cur json.RawMessage) ([]watch.Event, json.RawMessage, bool) {
+		e.ObserveBuiltin(subject, func(cur json.RawMessage) ([]watch.Event, json.RawMessage, bool) {
 			return watch.PRConditions(subject, pr, cur, now)
 		})
 	}
 	recordWatchedLinkStates(watched, now)
-}
-
-// prObservedAt is when the read behind pr was sent, zero for no read: what the engine takes as the
-// time a condition pr does not show was absent.
-func prObservedAt(pr *branchpr.PR) time.Time {
-	if pr == nil {
-		return time.Time{}
-	}
-	return pr.ObservedAt
 }
 
 // prFeedbackSettled reports whether pr is merged or closed. Such a PR has no CI, review or

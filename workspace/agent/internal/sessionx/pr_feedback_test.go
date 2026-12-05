@@ -677,34 +677,27 @@ func TestPRFeedbackLeavesAPRTheSessionWatchesToItsWatch(t *testing.T) {
 	}
 }
 
-// A session's watch whose first notice repeats the change request PR feedback told leaves no tomb
-// for the next one once the cache's read shows the request withdrawn: the next change request is
-// told. The engine gets the time of that read from the PR's ObservedAt, on the engine's own clock.
+// A session's watch whose first notice repeats the change request PR feedback told just before
+// leaves no tomb: once the request is withdrawn and the watch is gone, the next one is told.
 func TestPRFeedbackTellsTheNextChangeRequestAfterAWatchRepeatedTheLast(t *testing.T) {
 	f := newFeedbackFixture(t)
 	f.session("a", prLink(1, session.LinkCreated, ""))
 	pr := f.pr(1, "h1")
-	ticks := func(n int) {
-		for range n {
-			pr.ObservedAt = time.Now()
-			f.tick()
-		}
-	}
 	pr.ChangesRequested = true
-	ticks(2)
+	f.ticks(2)
 	if fb := f.feedback(); len(fb) != 1 || !strings.Contains(fb[0], "requested changes") {
 		t.Fatalf("sent %v, want the change request told", f.sent)
 	}
 	id := f.watch("a", "github", "o/r#1", "pr.review.changes_requested")
-	ticks(3)
+	f.ticks(3)
 	if len(f.sent) != 2 {
 		t.Fatalf("sent %v, want the watch to tell the change request it saw", f.sent)
 	}
 	pr.ChangesRequested = false
-	ticks(1)
+	f.ticks(1)
 	f.e.Unsubscribe("a", id)
 	pr.ChangesRequested = true
-	ticks(3)
+	f.ticks(3)
 	if fb := f.feedback(); len(fb) != 2 || !strings.Contains(fb[1], "requested changes") {
 		t.Fatalf("sent %v, want the next change request told", f.sent)
 	}

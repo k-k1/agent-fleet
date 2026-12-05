@@ -138,10 +138,6 @@ type Engine struct {
 	inflight map[string]int
 	// sights follows the observations of built-ins settled by watch notices in flight (builtin.go).
 	sights map[string]*sights
-	// absent is, per subject and episodic type, the latest built-in read that did not show it
-	// (absentLocked). In memory only: after a restart, a tomb made from a watch read older than
-	// such a read is ended only by the next one.
-	absent map[absentKey]time.Time
 	// reading holds, for each subject of a StaleJudge whose read has been sent and not yet taken
 	// in, the Seed of each watch Subscribe made on it meanwhile, by subscription ID. readingMu
 	// guards it and is never held while waiting for mu, so a read does not wait for mu, which is
@@ -1135,7 +1131,7 @@ func (e *Engine) deliver(cands []candidate, now time.Time) {
 			var left []Event
 			for _, ev := range evs {
 				switch e.coverLocked(s.Owner, ev, now) {
-				case coverTold:
+				case coverTold, coverType:
 					s.setTold(ev)
 					s.dropPending(ev.Type)
 					changed = true

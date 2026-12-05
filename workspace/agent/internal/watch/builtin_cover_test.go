@@ -21,12 +21,12 @@ type coverRig struct {
 
 func newCoverRig(t *testing.T) *coverRig {
 	src := &fakeSource{hint: Hint{After: time.Minute}, types: []string{
-		"pr.checks.completed", "pr.checks.failing", "pr.checks.failed", "pr.review.changes_requested", typeThreads,
+		"pr.checks.completed", "pr.checks.failing", "pr.checks.failed", "pr.review.changes_requested", typeThreads, typeReady,
 	}}
 	sink := &fakeSink{answer: Wait}
 	e, _, c := newTestEngine(src, sink)
 	e.SyncBuiltins("ci", []BuiltinSpec{ciSpec("a")})
-	e.SyncBuiltins("review", []BuiltinSpec{{Subject: bSubject, Owner: "a", Types: []string{"pr.review.changes_requested", typeThreads}, Combine: true}})
+	e.SyncBuiltins("review", []BuiltinSpec{reviewSpec()})
 	return &coverRig{t, src, sink, e, c}
 }
 
@@ -58,6 +58,24 @@ func (r *coverRig) builtin(purpose string) Subscription {
 		return cloneSub(r.e.state.Subs[i])
 	}
 	return cloneSub(r.e.state.Retired[BuiltinID(purpose, bSubject)])
+}
+
+// after makes purpose's built-in anew after the session's watches, from its retired record, so
+// a watch's notice is offered before it: the order in which a watch's claim settles it.
+func (r *coverRig) after(purpose string, spec BuiltinSpec) {
+	r.e.SyncBuiltins(purpose, nil)
+	r.e.SyncBuiltins(purpose, []BuiltinSpec{spec})
+}
+
+// reviewSpec is the rig's review built-in.
+func reviewSpec() BuiltinSpec {
+	return BuiltinSpec{Subject: bSubject, Owner: "a", Types: []string{"pr.review.changes_requested", typeThreads}, Combine: true}
+}
+
+// headSpec is a Combine built-in of two head conditions to session a, capped at max deliveries:
+// a part of it can wait for a watch while the other goes out.
+func headSpec(max int) BuiltinSpec {
+	return BuiltinSpec{Subject: bSubject, Owner: "a", Types: []string{typeChecksFailed, typeReady}, Combine: true, Max: max}
 }
 
 func (r *coverRig) told() string { return strings.Join(r.sink.told, ",") }
@@ -307,23 +325,22 @@ func TestBuiltinThatWaitsDoesNotHoldBackTheOwnersOtherNotices(t *testing.T) {
 }
 
 // A Combine built-in whose parts all wait for a watch takes no turn: the owner's other notice goes
-// out in the same tick. A change request the watch told before is no evidence for the built-in's,
-// a later episode, which waits.
+// out in the same tick.
 func TestBuiltinWithNothingForTheSessionTakesNoTurn(t *testing.T) {
 	r := newCoverRig(t)
-	r.src.events = []Event{ev("pr.review.changes_requested", "777")}
-	r.sink.answer = Ready
-	r.watch(UntilDeadline, "pr.review.changes_requested", typeThreads)
-	r.tick() // the watch tells the change request
-	r.c.add(tombWindow)
-	observe(r.e, ev("pr.review.changes_requested", "1"), threads("1", 2))
+	r.e.SyncBuiltins("ci", nil)
+	r.e.SyncBuiltins("review", []BuiltinSpec{headSpec(0)})
+	observe(r.e, ev(typeChecksFailed, "h1"), ev(typeReady, "h1"))
+	r.c.add(time.Minute)
+	r.watch(UntilDeadline, typeChecksFailed, typeReady)
 	if _, err := r.e.Subscribe(context.Background(), Request{Owner: "a", Source: "fake", Ref: "o/r#2", Types: []string{"pr.checks.completed"}, Until: UntilDeadline}); err != nil {
 		t.Fatal(err)
 	}
 	r.src.errFor = map[SubjectID]error{bSubject: errors.New("provider down")}
 	r.src.eventsFor = map[SubjectID][]Event{"fake:o/r#2": {{Source: "fake", Subject: "fake:o/r#2", Type: "pr.checks.completed", Version: "x:fp", Summary: "s"}}}
+	r.sink.answer = Ready
 	r.tick()
-	if got := r.told(); got != "a:pr.review.changes_requested:777,a:pr.checks.completed:x:fp" {
+	if got := r.told(); got != "a:pr.checks.completed:x:fp" {
 		t.Fatalf("told = %s", got)
 	}
 	if b := r.builtin("review"); len(b.Told) != 0 || len(b.Pending) != 2 {
@@ -331,16 +348,17 @@ func TestBuiltinWithNothingForTheSessionTakesNoTurn(t *testing.T) {
 	}
 }
 
-// The last delivery a review built-in may make leaves nothing pending, so a part that waited for
-// a watch neither goes out past Max nor holds an idle owner; a last delivery that fails keeps it.
+// The last delivery a built-in may make leaves nothing pending, so a part that waited for a watch
+// neither goes out past Max nor holds an idle owner; a last delivery that fails keeps it.
 func TestBuiltinWaitingPartDoesNotGoPastMax(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		r := newCoverRig(t)
-		r.e.SyncBuiltins("review", []BuiltinSpec{{Subject: bSubject, Owner: "a", Types: []string{"pr.review.changes_requested", typeThreads}, Combine: true, Max: 1}})
-		observe(r.e, ev("pr.review.changes_requested", "1"), threads("1", 2))
+		r.e.SyncBuiltins("ci", nil)
+		r.e.SyncBuiltins("review", []BuiltinSpec{headSpec(1)})
+		observe(r.e, ev(typeChecksFailed, "h1"), ev(typeReady, "h1"))
 		r.c.add(time.Minute)
-		w := r.watch(UntilDeadline, typeThreads)
-		r.src.err = errors.New("provider down") // the threads wait for the watch
+		w := r.watch(UntilDeadline, typeReady)
+		r.src.err = errors.New("provider down") // ready waits for the watch
 		r.sink.answer = Ready
 		if fail {
 			r.sink.injectErr = errors.New("pane gone")
@@ -353,12 +371,12 @@ func TestBuiltinWaitingPartDoesNotGoPastMax(t *testing.T) {
 			}
 			continue
 		}
-		if r.told() != "a:pr.review.changes_requested:1" || len(b.Pending) != 0 {
+		if r.told() != "a:pr.checks.failed:h1" || len(b.Pending) != 0 {
 			t.Fatalf("told %s, built-in %+v", r.told(), b)
 		}
 		r.e.Unsubscribe("a", w.ID)
 		r.ticks(2)
-		if r.told() != "a:pr.review.changes_requested:1" {
+		if r.told() != "a:pr.checks.failed:h1" {
 			t.Fatalf("told past Max: %s", r.told())
 		}
 	}
@@ -402,13 +420,13 @@ func TestBuiltinUndoKeepsARecordThatMovedOn(t *testing.T) {
 	}
 }
 
-// A watch's notice that settled the built-in's change request leaves no tomb: the next change
-// request, which that until-first watch no longer tells, is the built-in's to tell.
+// A watch's notice that settled the built-in's change request in its claim leaves no tomb: the
+// next change request, which that until-first watch no longer tells, is the built-in's to tell.
 func TestBuiltinSettledByAWatchLeavesNoTombForTheNextState(t *testing.T) {
 	r := newCoverRig(t)
-	observe(r.e, ev("pr.review.changes_requested", "1"))
-	r.c.add(tombWindow)
 	r.watch(UntilFirst, "pr.review.changes_requested")
+	r.after("review", reviewSpec())
+	observe(r.e, ev("pr.review.changes_requested", "1"))
 	r.src.events = []Event{ev("pr.review.changes_requested", "777")}
 	r.sink.answer = Ready
 	r.ticks(2)
@@ -517,16 +535,17 @@ func TestBuiltinThatWaitsFallsBackForAnUnreachableOwner(t *testing.T) {
 // delivery saw both parts again.
 func TestBuiltinFailedLastDeliveryKeepsWhatAnObservationSawMeanwhile(t *testing.T) {
 	r := newCoverRig(t)
-	r.e.SyncBuiltins("review", []BuiltinSpec{{Subject: bSubject, Owner: "a", Types: []string{"pr.review.changes_requested", typeThreads}, Combine: true, Max: 1}})
-	observe(r.e, ev("pr.review.changes_requested", "1"), threads("1", 2))
+	r.e.SyncBuiltins("ci", nil)
+	r.e.SyncBuiltins("review", []BuiltinSpec{headSpec(1)})
+	observe(r.e, ev(typeChecksFailed, "h1"), ev(typeReady, "h1"))
 	r.c.add(time.Minute)
-	r.watch(UntilDeadline, typeThreads)
+	r.watch(UntilDeadline, typeReady)
 	r.src.err = errors.New("provider down")
 	r.sink.answer = Ready
 	r.sink.injectErr = errors.New("pane gone")
 	r.sink.onInject = func() {
 		r.sink.onInject = nil
-		observe(r.e, ev("pr.review.changes_requested", "1"), threads("1", 2))
+		observe(r.e, ev(typeChecksFailed, "h1"), ev(typeReady, "h1"))
 	}
 	r.tick()
 	if b := r.builtin("review"); len(b.Pending) != 2 || b.Sent != 0 {
@@ -552,9 +571,10 @@ func TestSpentBuiltinWithAPartLeftDoesNotHoldItsOwner(t *testing.T) {
 // the count the claim settled: resolving threads keeps the episode's version.
 func TestBuiltinUndoGivesBackTheLatestObservedState(t *testing.T) {
 	r := newCoverRig(t)
+	r.watch(UntilDeadline, typeThreads)
+	r.after("review", reviewSpec())
 	observe(r.e, threads("1", 3))
 	r.c.add(time.Minute)
-	r.watch(UntilDeadline, typeThreads)
 	r.src.events = []Event{threads("t9", 3)}
 	r.sink.answer = Ready
 	r.sink.injectErr = errors.New("pane gone")
@@ -640,9 +660,10 @@ func TestSpentBuiltinTellsNothingWhicheverRoute(t *testing.T) {
 // for.
 func TestBuiltinUndoGivesNothingBackOfATypeNoLongerAsked(t *testing.T) {
 	r := newCoverRig(t)
+	r.watch(UntilDeadline, typeThreads)
+	r.after("review", reviewSpec())
 	observe(r.e, threads("1", 3))
 	r.c.add(time.Minute)
-	r.watch(UntilDeadline, typeThreads)
 	r.src.events = []Event{threads("t9", 3)}
 	r.sink.answer = Ready
 	r.sink.injectErr = errors.New("pane gone")
@@ -769,110 +790,6 @@ func TestBuiltinSettledAtItsClaimAsksNoReadiness(t *testing.T) {
 	}
 }
 
-const typeCR = "pr.review.changes_requested"
-
-// observeAt is a built-in read of the subject as of at, the time its call was sent.
-func observeAt(e *Engine, at time.Time, evs ...Event) {
-	e.ObserveBuiltinAsOf(bSubject, at, func(cur json.RawMessage) ([]Event, json.RawMessage, bool) { return evs, cur, true })
-}
-
-// readAt is ev as a watch's read at at reports it.
-func readAt(ev Event, at time.Time) Event {
-	ev.At = at
-	return ev
-}
-
-// A deadline watch made after the built-in told R0 tells R1 as its first notice, within tombWindow
-// of the built-in's notice and before the built-in's cache shows R1: the built-in takes R1 from
-// the tomb and does not tell it again once the watch ends. A cache refreshed before the watch's
-// read still shows no change request; that is lag, not an end.
-func TestBuiltinChangeRequestAWatchToldAsItsFirstNoticeIsToldOnce(t *testing.T) {
-	r := newCoverRig(t)
-	r.sink.answer = Ready
-	observeAt(r.e, r.c.now(), ev(typeCR, "1"))
-	r.tick()
-	r.c.add(time.Minute)
-	observeAt(r.e, r.c.now()) // R0 ended
-	w := r.watch(UntilDeadline, typeCR)
-	r.src.events = []Event{readAt(ev(typeCR, "701"), r.c.now().Add(time.Minute))}
-	r.tick()
-	observeAt(r.e, r.c.now().Add(-30*time.Second))
-	r.tick()
-	observeAt(r.e, r.c.now(), ev(typeCR, "2"))
-	r.ticks(2)
-	r.e.Unsubscribe("a", w.ID)
-	r.ticks(2)
-	if got := r.told(); got != "a:"+typeCR+":1,a:"+typeCR+":701" {
-		t.Fatalf("told = %s", got)
-	}
-}
-
-// A watch's first notice that is a late copy of the change request the built-in told leaves no
-// tomb for the next one: a built-in read sent after the watch's that shows it ended ends the tomb,
-// also when that read is taken in after the watch's delivery, and a tomb is not made from a watch
-// read older than such a read (a delivery that waited for its owner).
-func TestBuiltinLateCopyOfAToldChangeRequestDoesNotTakeTheNext(t *testing.T) {
-	for _, order := range []string{"read after delivery", "read before delivery", "older read after delivery"} {
-		r := newCoverRig(t)
-		r.sink.answer = Ready
-		observeAt(r.e, r.c.now(), ev(typeCR, "1"))
-		r.tick()
-		r.watch(UntilFirst, typeCR)
-		read := r.c.now().Add(time.Minute)
-		r.src.events = []Event{readAt(ev(typeCR, "700"), read)} // still R0
-		switch order {
-		case "read after delivery":
-			r.tick()
-			r.c.add(time.Minute)
-			observeAt(r.e, r.c.now()) // R0 ended
-		case "read before delivery":
-			r.sink.answer = Wait
-			r.tick()
-			r.c.add(time.Minute)
-			observeAt(r.e, r.c.now())
-			r.sink.answer = Ready
-			r.tick()
-		default:
-			r.sink.answer = Wait
-			r.ticks(3)
-			r.sink.answer = Ready
-			r.tick()
-			observeAt(r.e, read.Add(30*time.Second))
-		}
-		r.ticks(2)
-		observeAt(r.e, r.c.now(), ev(typeCR, "2"))
-		r.ticks(2)
-		if got := r.told(); got != "a:"+typeCR+":1,a:"+typeCR+":700,a:"+typeCR+":2" {
-			t.Fatalf("%s: told = %s", order, got)
-		}
-	}
-}
-
-// A watch that told a change request before tells R1 and ends; the built-in's reads then show R1
-// withdrawn and another change request, R2. The tomb kept for R1 ended with it, so R2 is told.
-func TestBuiltinTombOfAWatchThatToldBeforeEndsWithItsChangeRequest(t *testing.T) {
-	r := newCoverRig(t)
-	r.sink.answer = Ready
-	w := r.watch(UntilDeadline, typeCR)
-	r.src.events = []Event{readAt(ev(typeCR, "700"), r.c.now().Add(time.Minute))}
-	r.tick()
-	observeAt(r.e, r.c.now(), ev(typeCR, "1"), threads("1", 2))
-	r.tick() // the tomb of 700 takes R0; the built-in tells the threads
-	r.c.add(time.Minute)
-	observeAt(r.e, r.c.now(), threads("1", 2)) // R0 ended
-	r.src.events = []Event{readAt(ev(typeCR, "701"), r.c.now().Add(time.Minute))}
-	r.tick()
-	r.e.Unsubscribe("a", w.ID)
-	r.c.add(time.Minute)
-	observeAt(r.e, r.c.now(), threads("1", 2)) // R1 withdrawn
-	observeAt(r.e, r.c.now().Add(time.Minute), ev(typeCR, "2"), threads("1", 2))
-	r.ticks(2)
-	want := "a:" + typeCR + ":700,a:" + typeThreads + ":1,a:" + typeCR + ":701,a:" + typeCR + ":2"
-	if got := r.told(); got != want {
-		t.Fatalf("told = %s", got)
-	}
-}
-
 // A built-in with a member fallback whose owner is gone (Ready answers Gone; Unreachable does not
 // say so) goes to nobody, though the owner's watch told it: only an owner that exists and can take
 // no notice falls back to the member.
@@ -888,5 +805,51 @@ func TestBuiltinOfAGoneOwnerDoesNotGoToTheMember(t *testing.T) {
 	r.ticks(2)
 	if len(r.sink.member) != 0 {
 		t.Fatalf("member = %v", r.sink.member)
+	}
+}
+
+// #5980, case 1: a deadline watch made after the built-in told R0 tells R1 as its first notice,
+// within tombWindow of the built-in's notice and before the built-in's cache shows R1. No tomb is
+// kept (it may be a late copy of R0), and the built-in takes R1 as told at its claim while the
+// watch lives, by type: once the watch ends, R1 is not told again.
+func TestBuiltinChangeRequestAWatchToldAsItsFirstNoticeIsToldOnce(t *testing.T) {
+	r := newCoverRig(t)
+	r.sink.answer = Ready
+	observe(r.e, ev("pr.review.changes_requested", "1"))
+	r.tick()
+	w := r.watch(UntilDeadline, "pr.review.changes_requested")
+	r.src.events = []Event{ev("pr.review.changes_requested", "701")}
+	r.tick()
+	observe(r.e, ev("pr.review.changes_requested", "2"))
+	r.ticks(2)
+	r.e.Unsubscribe("a", w.ID)
+	r.ticks(2)
+	if got := r.told(); got != "a:pr.review.changes_requested:1,a:pr.review.changes_requested:701" {
+		t.Fatalf("told = %s", got)
+	}
+	if b := r.builtin("review"); b.Told["pr.review.changes_requested"] != "2" || len(b.Pending) != 0 {
+		t.Fatalf("built-in = %+v", b)
+	}
+}
+
+// #5980, case 2: a watch that told a change request before tells R1 and ends, within tombWindow of
+// the built-in's notice of threads; the built-in's next read already shows another change request,
+// R2. No tomb stands for R1 (it would take R2 by type), so R2 is told.
+func TestBuiltinChangeRequestAfterAWatchThatToldBeforeEndedIsTold(t *testing.T) {
+	r := newCoverRig(t)
+	r.sink.answer = Ready
+	w := r.watch(UntilDeadline, "pr.review.changes_requested")
+	r.src.events = []Event{ev("pr.review.changes_requested", "700")}
+	r.tick()
+	observe(r.e, ev("pr.review.changes_requested", "1"), threads("1", 2))
+	r.tick() // the tomb of 700 takes R0; the built-in tells the threads
+	r.src.events = []Event{ev("pr.review.changes_requested", "701")}
+	r.tick()
+	r.e.Unsubscribe("a", w.ID)
+	observe(r.e, ev("pr.review.changes_requested", "2"), threads("1", 2))
+	r.ticks(2)
+	want := "a:pr.review.changes_requested:700,a:" + typeThreads + ":1,a:pr.review.changes_requested:701,a:pr.review.changes_requested:2"
+	if got := r.told(); got != want {
+		t.Fatalf("told = %s", got)
 	}
 }
