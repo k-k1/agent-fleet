@@ -7,17 +7,14 @@ source_of_truth: "`deploy/aws/ecs/cfn/30-ingress.yaml` and `10-data.yaml` for th
 
 English | [日本語](options.ja.md)
 
-Turn on, through stack parameters, the features an ECS deployment leaves off by default: preview subdomains, keys at rest on KMS, remote MCP, provided routes, timers and outside engines, and WAF.
-Left at its default, every parameter here adds nothing and leaves an existing stack unchanged.
+Use stack parameters to enable optional ECS features, including preview subdomains, KMS encryption at rest, remote MCP, provided routes, timers, external engines, and AWS WAF.
+These features are disabled by default. The default values leave existing stacks unchanged and add no resources.
 
-## How it works
+## Feature parameters
 
-| What you do | What happens |
-|---|---|
-| Deploy `30-ingress` naming only that parameter | Only the parameters you name change; every other one keeps its previous value. The Control Plane's service is replaced |
-| Move to a new release with `update.sh` | It does not touch these parameters. What you turned on stays on, what is off stays off |
+A targeted `30-ingress` deployment replaces the Control Plane service and changes only the parameters supplied. Release updates through `update.sh` preserve the settings for these optional features.
 
-| Parameter | Stack | What it turns on |
+| Parameter | Stack | Feature |
 |---|---|---|
 | `PreviewDomain` | `30-ingress` | Serve the services in a workspace at the root of a per-start subdomain |
 | `CustodianKmsKey` / `CustodianKmsKeyArn` | `10-data` / `30-ingress` | Protect the secrets the Control Plane stores with a KMS key |
@@ -27,12 +24,12 @@ Left at its default, every parameter here adds nothing and leaves an existing st
 | Timers, GitHub sign-in, outside engines | `30-ingress` | The Control Plane's timers, extra settings for GitHub sign-in, engines on your LAN or in another deployment |
 | `WafRateLimitPer5Min` / `WafIpReputation` | `30-ingress` | Put AWS WAF in front of the ALB |
 
-## Change a parameter
+## Update stack parameters
 
 `update.sh` overrides only `ImageTag` and the facts it reads from the other stacks (`EfsBackup`, `WorkspaceSubnets`, `EgressProxyAddr`, `EgressTokenSecretArn`, `EgressArchiveBucket`).
 
-- Every other parameter keeps its previous value
-- A parameter the stack has never had takes the template default. A release that adds a parameter turns nothing on
+- Every other parameter keeps its previous value.
+- A parameter the stack has never had takes the template default. A release that adds a parameter turns nothing on.
 
 So turn these features on with a targeted deploy of `30-ingress`.
 
@@ -41,9 +38,9 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
   --capabilities CAPABILITY_NAMED_IAM --parameter-overrides McpEnabled=on McpOAuth=on
 ```
 
-- `CFN_BUCKET` is `20-platform`'s output `CfnTemplatesBucket` ([Build on ECS](install.md#3-deploy-30-ingress))
-- Name only the parameters you want to change in `--parameter-overrides`
-- `--parameter-overrides Key=` does not make a value empty again. Use `clear-params.sh` ([Clear a parameter](upgrade.md#clear-a-parameter))
+- `CFN_BUCKET` is `20-platform`'s output `CfnTemplatesBucket` ([Build on ECS](install.md#3-deploy-30-ingress)).
+- Name only the parameters you want to change in `--parameter-overrides`.
+- `--parameter-overrides Key=` does not make a value empty again. Use `clear-params.sh` ([Clear a parameter](upgrade.md#clear-a-parameter)).
 
 ## Use preview subdomains
 
@@ -53,11 +50,11 @@ Serve the services a member runs in their workspace at a per-start URL.
 --parameter-overrides PreviewDomain=pv.example.com ...
 ```
 
-- Every start mints a random label, and the allow-listed ports (default `3000, 8080`) become reachable at `https://{slug}-{port}.pv.example.com/`
-- **At the root**, so apps that do not work under the `/preview/{port}` sub-path, such as a React, Next.js or Spring Boot pair, can be previewed
-- Empty (the default) creates none of it, and the sub-path preview is the only mode
+- Each workspace start generates a random label, and the allow-listed ports (default `3000, 8080`) become reachable at `https://{slug}-{port}.pv.example.com/`.
+- **At the root**, so apps that do not work under the `/preview/{port}` sub-path, such as a React, Next.js or Spring Boot pair, can be previewed.
+- Empty (the default) creates none of it, and the sub-path preview is the only mode.
 
-| What the parameter adds | Details |
+| Resource | Configuration |
 |---|---|
 | ACM certificate | `*.{PreviewDomain}` |
 | `ListenerCertificate` | Attaches that certificate to the existing 443 listener (SNI) |
@@ -71,9 +68,9 @@ Nothing is written to DNS per workspace. One wildcard record and one certificate
 
 | Where it sits | Example | `PreviewHostedZoneId` |
 |---|---|---|
-| Inside the Console's zone | `pv.af.example.com` | Leave it empty. No DNS work |
-| A sibling of the Console, in the same zone | `pv.example.com` (zone `example.com`) | Leave it empty |
-| A sibling of the Console, whose zone is delegated for the Console's name alone | `pv.example.com` (zone `af.example.com`) | Create a separate hosted zone for the sibling, delegate it from the parent with `NS`, and pass that zone's id |
+| Inside the Console's zone | `pv.af.example.com` | Leave it empty. No DNS work. |
+| A sibling of the Console, in the same zone | `pv.example.com` (zone `example.com`) | Leave it empty. |
+| A sibling of the Console, whose zone is delegated for the Console's name alone | `pv.example.com` (zone `af.example.com`) | Create a separate hosted zone for the sibling, delegate it from the parent with `NS`, and pass that zone's id. |
 
 ```bash
 # sibling, delegated zone
@@ -82,13 +79,13 @@ Nothing is written to DNS per workspace. One wildcard record and one certificate
 --parameter-overrides PreviewDomain=pv.af.example.com ...
 ```
 
-- The zone you use must **contain** `PreviewDomain`. Otherwise ACM's DNS validation never completes and the stack sits there: a stall, not a failure
-- Prefer a **sibling** of the Console FQDN (`pv.example.com` next to `af.example.com`) over a child (`*.af.example.com`). A previewed app is the member's own code, and as a child it could write a `.af.example.com` cookie
-- Even a sibling can write `.example.com` while both share one registrable domain. Full separation needs a different registered domain ([Other operational controls](../secure/controls.md#put-the-preview-domain-on-a-separate-domain))
+- The hosted zone must **contain** `PreviewDomain`. Otherwise ACM's DNS validation never completes and the stack sits there: a stall, not a failure.
+- Prefer a **sibling** of the Console FQDN (`pv.example.com` next to `af.example.com`) over a child (`*.af.example.com`). A previewed app is the member's own code, and as a child it could write a `.af.example.com` cookie.
+- Even a sibling can write `.example.com` while both share one registrable domain. Full separation needs a different registered domain ([Other operational controls](../secure/controls.md#put-the-preview-domain-on-a-separate-domain)).
 
 Members choose which ports are exposed, whether the URL stays the same across starts, and whether it is readable without signing in (off by default, and back to off on every start).
 
-## Keep keys at rest on KMS
+## Configure KMS encryption at rest
 
 Protect the secrets the Control Plane seals with a KMS key instead of a key derived from `AF_MASTER_KEY`. What changes and what to watch is in [Put the keys at rest on AWS KMS](../keys/kms.md); this section has the parameters only.
 
@@ -99,8 +96,8 @@ Protect the secrets the Control Plane seals with a KMS key instead of a key deri
 --parameter-overrides CustodianKmsKeyArn=arn:aws:kms:<region>:<account>:key/<key-id> ...
 ```
 
-1. Deploy `10-data` with `CustodianKmsKey=create`. The key follows `Persistence`, like RDS
-2. Pass `10-data`'s output `CustodianKmsKeyArn` to `30-ingress`'s `CustodianKmsKeyArn`
+1. Deploy `10-data` with `CustodianKmsKey=create`. The key follows `Persistence`, like RDS.
+2. Pass `10-data`'s output `CustodianKmsKeyArn` to `30-ingress`'s `CustodianKmsKeyArn`.
 
 ### Give each home its own key
 
@@ -109,9 +106,9 @@ Protect the secrets the Control Plane seals with a KMS key instead of a key deri
 --parameter-overrides CustodianKmsKeyArn=arn:aws:kms:<region>:<account>:key/<key-id> WorkspaceDekRandom=on ...
 ```
 
-- `WorkspaceDekRandom=on` without `CustodianKmsKeyArn` makes the template's Rule fail the stack operation and roll it back. A change set can still be created; the failure shows in the stack events
-- What to check before turning it on, and what happens when you turn it off, is in [Give each home its own key](../keys/home-keys.md)
-- The per-workspace SSM parameter `secret-key-next` sits under `/af-ws/*`, which the Control Plane's role and the workspace execution role already cover
+- `WorkspaceDekRandom=on` without `CustodianKmsKeyArn` makes the template's Rule fail the stack operation and roll it back. A change set can still be created; the failure shows in the stack events.
+- What to check before turning it on, and what happens when you turn it off, is in [Give each home its own key](../keys/home-keys.md).
+- The per-workspace SSM parameter `secret-key-next` sits under `/af-ws/*`, which the Control Plane's role and the workspace execution role already cover.
 
 ### Run `af-cp` commands against the Control Plane's database
 
@@ -138,9 +135,9 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 
 | Parameter | Details |
 |---|---|
-| `McpEnabled=on` | Serve `/mcp` |
-| `McpOAuth=on` | Let hosted MCP clients sign in with OAuth. Needs `McpEnabled=on`; otherwise the template's Rule fails the operation |
-| `McpOAuthTrustedHosts` | The fallback list of trusted client hosts (comma-separated). Empty means the Control Plane's default |
+| `McpEnabled=on` | Serve `/mcp`. |
+| `McpOAuth=on` | Enables OAuth sign-in for hosted MCP clients. Requires `McpEnabled=on` to pass template validation. |
+| `McpOAuthTrustedHosts` | Specifies a comma-separated fallback list of trusted client hosts. Leave it empty to use the Control Plane default. |
 
 All three default to off (empty). What to expose and which hosts to trust is in [Operate MCP and external-connection sign-in](../secure/mcp.md).
 
@@ -156,18 +153,18 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 
 `ProvidedRoutes=on` does four things.
 
-| What it does | Details |
+| Operation | Behavior |
 |---|---|
-| The Control Plane's switch | Turns provided routes on |
-| Creates the route role | It can only invoke Bedrock models, and only the Control Plane's task role with the member's session tags can assume it |
-| Grants the Control Plane | The task role may assume that role |
-| Opens the internal path | Service Connect `af-cp-internal:8098`, which the Agent's model calls take, with timeouts longer than the 15-minute deadline, never the 60-second ALB |
+| The Control Plane's switch | Turns provided routes on. |
+| Creates the route role | It can only invoke Bedrock models, and only the Control Plane's task role with the member's session tags can assume it. |
+| Grants the Control Plane | The task role may assume that role. |
+| Opens the internal path | Routes Agent model calls through Service Connect at `af-cp-internal:8098`. Its timeouts exceed the 15-minute deadline, bypassing the ALB's 60-second limit. |
 
 Once it is on:
 
-1. Register the stack output `DeploymentRouteRoleArn` with `PUT /api/admin/provided-routes/deployment`
-2. Grant tenants and set budgets over REST. Until a tenant is granted with a ceiling and its members have a budget, nobody can use the route
-3. Stop and start the running workspaces. They keep the environment they started with, so they cannot use the route until then
+1. Register the stack output `DeploymentRouteRoleArn` with `PUT /api/admin/provided-routes/deployment`.
+2. Grant tenants and set budgets over REST. Until a tenant is granted with a ceiling and its members have a budget, nobody can use the route.
+3. Stop and start the running workspaces. They keep the environment they started with, so they cannot use the route until then.
 
 Off adds nothing. How to size budgets and the registration body are in [`cfn/PARAMETERS.md`, "Provided routes"](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#provided-routes).
 
@@ -175,7 +172,7 @@ Off adds nothing. How to size budgets and the registration body are in [`cfn/PAR
 
 From the release that unsets claude's `DISABLE_TELEMETRY` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` by default, a deployment that wants them kept needs `ClaudeKeepTelemetryGates=1`. The parameter exists only in that release's `30-ingress.yaml`, and `update.sh` introduces it **empty**, so set it before the update:
 
-1. In the checkout of the new release, read the live `ImageTag`: `aws cloudformation describe-stacks --stack-name <ingress stack> --query "Stacks[0].Parameters[?ParameterKey=='ImageTag'].ParameterValue" --output text`
+1. In the checkout of the new release, read the live `ImageTag`: `aws cloudformation describe-stacks --stack-name <ingress stack> --query "Stacks[0].Parameters[?ParameterKey=='ImageTag'].ParameterValue" --output text`.
 2. Deploy the new template at that same tag, with the opt-out. The image tag stays, but the new template can still change other resources, so review the change set first (add `--no-execute-changeset`, read it, then run the command again without it):
 
 ```bash
@@ -184,8 +181,8 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
   --parameter-overrides ImageTag=<the tag from step 1> ClaudeKeepTelemetryGates=1
 ```
 
-3. Run `update.sh` as usual. It does not touch the parameter, so the value stays
-4. Stop and start the workspaces; they keep the environment they started with
+3. Run `update.sh` as usual. It preserves the parameter value.
+4. Stop and start the workspaces; they keep the environment they started with.
 
 Check it with `describe-stacks` (the parameter reads `1`).
 
@@ -211,7 +208,7 @@ Each Control Plane variable the operator guide calls configurable has a paramete
 
 What the timers mean and their defaults are in [Use idle stop and force-stop](../run/idle-stop.md) and [Limits and defaults](../../ref/limits.md).
 
-### Secrets are read behind a switch
+### SSM parameters for optional secrets
 
 The four secrets are read from SSM SecureString parameters only when their own switch is `on`. **Create the SSM parameter first**, then turn the switch on: a switch pointing at a parameter that does not exist stops the task from starting.
 
@@ -222,13 +219,13 @@ The four secrets are read from SSM SecureString parameters only when their own s
 | `RemoteEngineToken` | `<SsmPrefix>/remote-engine-token` |
 | `WebPush` | `<SsmPrefix>/web-push-vapid-key` |
 
-- `SsmPrefix` defaults to `/af-cp`, which the execution role already reads. If you move it outside `/af-cp/` and `/af-ws/`, widen the execution role's `ssm-read` policy to that prefix
-- An engine on your LAN needs a route from the VPC (VPN, peering, Transit Gateway). The stacks do not create one
-- `WS_ENV` is deliberately not exposed, so that no secret ends up in a task definition in plain text
+- `SsmPrefix` defaults to `/af-cp`, which the execution role already reads. If you move it outside `/af-cp/` and `/af-ws/`, widen the execution role's `ssm-read` policy to that prefix.
+- An engine on your LAN needs a route from the VPC (VPN, peering, Transit Gateway). The stacks do not create one.
+- `WS_ENV` is deliberately not exposed, so that no secret ends up in a task definition in plain text.
 
 Details are in [`cfn/PARAMETERS.md`, "Control Plane timers, GitHub sign-in extras and LAN / borrowed engines"](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#control-plane-timers-github-sign-in-extras-and-lan--borrowed-engines).
 
-## Put WAF in front
+## Configure AWS WAF
 
 `30-ingress` can put an AWS WAF web ACL in front of the ALB. Two knobs, and only two on purpose.
 
@@ -238,19 +235,19 @@ Details are in [`cfn/PARAMETERS.md`, "Control Plane timers, GitHub sign-in extra
 
 | Parameter | Details |
 |---|---|
-| `WafRateLimitPer5Min` | Requests per 5 minutes from one IP before WAF blocks it. `0` (the default) creates no web ACL. It counts every request including Console polling, so keep it far above what a whole office behind one NAT produces |
-| `WafIpReputation` | AWS's managed IP reputation list. It matches on the source, not on the body. Usable only when `WafRateLimitPer5Min` is above 0 |
+| `WafRateLimitPer5Min` | Requests per 5 minutes from one IP before WAF blocks it. `0` (the default) creates no web ACL. It counts every request including Console polling, so set the limit well above the combined traffic of users behind one NAT. |
+| `WafIpReputation` | AWS's managed IP reputation list. It matches on the source, not on the body. Available only when `WafRateLimitPer5Min` is above 0. |
 
-- With the limit at 100, a 150-request burst got `403` within about 45 seconds. Raising the limit releases the IP on the next evaluation
-- Within minutes of being switched on, the IP reputation list blocked the scanners probing `/.env` and the like
+- With the limit at 100, a 150-request burst got `403` within about 45 seconds. Raising the limit releases the IP on the next evaluation.
+- Within minutes of being switched on, the IP reputation list blocked the scanners probing `/.env` and the like.
 
-### Signature rule sets are not offered
+### Excluded signature rules
 
 The Core rule set, SQLi, XSS and LFI rule sets are deliberately not offered.
 
-- This product carries source code and shell commands in ordinary request bodies: chat messages, file writes, terminal input. `'; DROP TABLE`, `../../etc/passwd` and `<script>` are legitimate traffic here
-- Those rules would 403 real work at random, and it would look like a product bug long before anyone suspects the WAF
-- WAF inspects only the first 8 KB of a body by default, so a signature set buys less than it appears to
+- This product carries source code and shell commands in ordinary request bodies: chat messages, file writes, terminal input. `'; DROP TABLE`, `../../etc/passwd` and `<script>` are legitimate traffic here.
+- Those rules would 403 real work at random, and it would look like a product bug long before anyone suspects the WAF.
+- WAF inspects only the first 8 KB of a body by default, so a signature set buys less than it appears to.
 
 For a private deployment the cheaper and stronger control is upstream: set `00-network`'s `AlbIngressCidr` to your own range and the traffic never reaches the ALB.
 

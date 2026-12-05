@@ -8,7 +8,7 @@ source_of_truth: "`deploy/aws/ecs/cfn/30-ingress.yaml` and `deploy/aws/ecs/cfn/P
 English | [日本語](kms.ja.md)
 
 This is for AWS deployments (`ecs` / `ecs-ec2`) only. The secrets the Control Plane seals and stores can be protected by an AWS KMS key instead of a key derived from `AF_MASTER_KEY`.
-Disabling the KMS key then makes what it sealed unreadable at once. The parameters are in [Turn on optional features with stack parameters](../aws-ecs/options.md#keep-keys-at-rest-on-kms).
+Disabling the KMS key then makes what it sealed unreadable at once. The parameters are in [Turn on optional features with stack parameters](../aws-ecs/options.md#configure-kms-encryption-at-rest).
 
 ## How it works
 
@@ -129,4 +129,4 @@ It changes only who can read the stored value. The value itself must not change 
 - [Give each home its own key](home-keys.md)
 - [Rotate the bridge tokens](bridge-tokens.md)
 - The threats this answers are in [Understand the threat model and residual risks](../secure/threat-model.md#prepare-for-the-remaining-risks)
-- [Turn on optional features with stack parameters](../aws-ecs/options.md#keep-keys-at-rest-on-kms)
+- [Turn on optional features with stack parameters](../aws-ecs/options.md#configure-kms-encryption-at-rest)
