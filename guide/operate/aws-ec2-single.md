@@ -199,7 +199,7 @@ Workspaces that were already running keep their old container and environment un
 curl -s -o /dev/null -m 3 -w '%{http_code}' -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token
 ```
 
-The other targets are in [Other operational controls](secure/controls.md#keep-the-hosts-cloud-identity-from-workspaces).
+The other targets are in [Other operational controls](secure/controls.md#restrict-access-to-host-cloud-credentials).
 
 ## 4. Tear it down
 

@@ -85,7 +85,7 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 
 ### Outbound traffic
 
-- [ ] D-13 Workspaces leave from the Cloud NAT's static address. What can be recorded and restricted on GKE is in [What it can hold](../secure/egress.md#what-it-can-hold): a restriction cannot be enforced. Keeping the Control Plane's egress events in Cloud Storage is a separate option (`egress_archive`, and Terraform's `egress_archive_env` in `cp.env`; [Archive egress events](gke.md#archive-egress-events-optional)). It keeps the per-connection events the Control Plane receives, and the standard GKE setup has nothing that sends them, so turning it on alone records no connections
+- [ ] D-13 Workspaces leave from the Cloud NAT's static address. What can be recorded and restricted on GKE is in [What it can hold](../secure/egress.md#controls-by-deployment-type): a restriction cannot be enforced. Keeping the Control Plane's egress events in Cloud Storage is a separate option (`egress_archive`, and Terraform's `egress_archive_env` in `cp.env`; [Archive egress events](gke.md#archive-egress-events-optional)). It keeps the per-connection events the Control Plane receives, and the standard GKE setup has nothing that sends them, so turning it on alone records no connections
 
 ### Images
 

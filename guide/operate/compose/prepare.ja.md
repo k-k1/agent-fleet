@@ -35,7 +35,7 @@ Docker Compose で Agent Fleet を立てる前に、ほかの人に頼むもの�
 | サインインに使う IdP のクライアント | IdP の管理者 | リダイレクト URI `https://<Console の名前>/oauth2/callback`。IdP ごとにほかに伝えることは [サインインの方法を設定する](../signin/overview.ja.md) | `.env` の IdP の項目 |
 | ホストから外への通信 | ネットワークの管理者 | イメージのレジストリ（既定は `ghcr.io`、またはミラー）と、エージェントが使うサービス。外へまったく出られないなら [閉じたネットワークにインストールする](../run/air-gapped.ja.md) | `REGISTRY` |
 | ホストのアドレスの許可（相手側に許可リストがあるとき） | 社内のファイアウォールや SaaS の管理者 | ホストの外向きのアドレス（D-13） | 構築の前 |
-| バックアップの置き場所 | ストレージの管理者 | 別のボリュームかリモートのストレージ。アーカイブにはメンバーの Claude のサインイン情報が平文で入るため、読める人を絞る（[アーカイブに入るもの](../run/backup-restore.ja.md#アーカイブに入るもの)） | `backup.sh` の `OUT_DIR` |
+| バックアップの置き場所 | ストレージの管理者 | 別のボリュームかリモートのストレージ。アーカイブにはメンバーの Claude のサインイン情報が平文で入るため、読める人を絞る（[アーカイブに入るもの](../run/backup-restore.ja.md#バックアップの対象)） | `backup.sh` の `OUT_DIR` |
 | キーの保管庫 | パスワード保管庫やシークレットマネージャーの担当者 | データやバックアップとは別の場所 | `AF_MASTER_KEY` |
 
 ## あとから変えられないもの
@@ -57,7 +57,7 @@ Docker Compose で Agent Fleet を立てる前に、ほかの人に頼むもの�
 ### 名前と入口
 
 - [ ] D-01 Console の名前（`PUBLIC_DOMAIN` と、`https://<PUBLIC_DOMAIN>` にする `PUBLIC_BASE_URL`）
-- [ ] D-02 証明書の取り方。Let's Encrypt（既定）、閉じたネットワークなら `tls internal`、または自前のプロキシで終端する（[`tls internal` を使うか](../install-decisions.ja.md#tls-internal-を使うか)）。自前のプロキシにすると `caddy` サービスを外すため、`backup.sh` は Control Plane だけを止める（[自前のプロキシを前に置いているとき](../run/backup-restore.ja.md#自前のプロキシを前に置いているとき)）
+- [ ] D-02 証明書の取り方。Let's Encrypt（既定）、閉じたネットワークなら `tls internal`、または自前のプロキシで終端する（[`tls internal` を使うか](../install-decisions.ja.md#tls-internal-を使うか)）。自前のプロキシにすると `caddy` サービスを外すため、`backup.sh` は Control Plane だけを止める（[自前のプロキシを前に置いているとき](../run/backup-restore.ja.md#外部リバースプロキシを使う場合)）
 - [ ] D-12 プレビュー用サブドメインを使うか（`AF_PREVIEW_DOMAIN`）。ワイルドカードの DNS レコードと証明書に加えて、`*.<AF_PREVIEW_DOMAIN>` を受けて元の `Host` のまま Control Plane に渡す TLS の終端も自分で用意する。同梱の `Caddyfile` は Console の名前しか受けず、ワイルドカードの証明書も発行しない（[プレビュー用ドメインを別のドメインに置く](../secure/controls.ja.md#プレビュー用ドメインを別のドメインに置く)）
 
 ### サインイン
@@ -77,7 +77,7 @@ Docker Compose で Agent Fleet を立てる前に、ほかの人に頼むもの�
 
 ### 外向きの通信
 
-- [ ] D-13 ワークスペースの外向きの通信を記録・制限するか。ワークスペースはホストのアドレスから出る。プロキシだけを出口にするなら柵を有効にする（`.env` に 4 行。既定は無効。[Docker Compose でワークスペースを柵で囲う](../secure/egress.ja.md#docker-compose-でワークスペースを柵で囲う)）
+- [ ] D-13 ワークスペースの外向きの通信を記録・制限するか。ワークスペースはホストのアドレスから出る。プロキシだけを出口にするなら柵を有効にする（`.env` に 4 行。既定は無効。[Docker Compose でワークスペースを柵で囲う](../secure/egress.ja.md#docker-compose-の通信を制限する)）
 
 ### イメージ
 
@@ -88,7 +88,7 @@ Docker Compose で Agent Fleet を立てる前に、ほかの人に頼むもの�
 1. ヘルパー（[公開リリースから始める](install.ja.md#1-公開リリースから始める)）か、[同じ手順を手作業で](install.ja.md#同じ手順を手作業で)実行します。終わると Control Plane が動いた状態で次に進めます。
 2. ホストで `curl -s http://127.0.0.1:8099/healthz` が `ok` を返すこと、`https://<PUBLIC_DOMAIN>` に `SUPER_ADMIN_EMAILS` のアカウントでサインインできることを確かめます。
 3. ワークスペースを 1 つ起動します。`WS_IMAGE` を先に `docker pull` しておくと、最初の人が数分待たずに済みます。
-4. バックアップを cron に入れて一度動かし（自前のプロキシなら [自前のプロキシを前に置いているとき](../run/backup-restore.ja.md#自前のプロキシを前に置いているとき) のコマンドで）、[バックアップを確かめる](../run/backup-restore.ja.md#バックアップを確かめる) のとおりに確かめます。
+4. バックアップを cron に入れて一度動かし（自前のプロキシなら [自前のプロキシを前に置いているとき](../run/backup-restore.ja.md#外部リバースプロキシを使う場合) のコマンドで）、[バックアップを確かめる](../run/backup-restore.ja.md#バックアップを検証する) のとおりに確かめます。
 5. `.env` の控えを、データとバックアップとは別の場所に置きます。ec2-single ではインスタンスの外に置きます（`.env` は、出荷時のように `DATA_DIR` の外にある限りバックアップに入りません）。中のシークレットは保管庫に入れます。
 6. ホストの外向きのアドレスを調べ、許可リストを管理する人に渡します。
 

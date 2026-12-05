@@ -85,7 +85,7 @@ GKE に構築する前に、ほかの人に頼むもの、あとから変えら�
 
 ### 外向きの通信
 
-- [ ] D-13 ワークスペースは Cloud NAT の固定アドレスから出る。GKE で何を記録・制限できるかは [縛れる範囲](../secure/egress.ja.md#縛れる範囲) にあり、制限は強制できない。Control Plane の外向き通信のイベントを Cloud Storage に残すのは別の設定（`egress_archive` と、Terraform の `egress_archive_env` を `cp.env` に入れる。[外向き通信のイベントを保存する](gke.ja.md#外向き通信のイベントを保存する任意)）。残すのは Control Plane が受け取った接続ごとのイベントで、標準の GKE の構成にはそれを送るものがないため、有効にしただけでは接続は記録されない
+- [ ] D-13 ワークスペースは Cloud NAT の固定アドレスから出る。GKE で何を記録・制限できるかは [縛れる範囲](../secure/egress.ja.md#デプロイ形態ごとの制御範囲) にあり、制限は強制できない。Control Plane の外向き通信のイベントを Cloud Storage に残すのは別の設定（`egress_archive` と、Terraform の `egress_archive_env` を `cp.env` に入れる。[外向き通信のイベントを保存する](gke.ja.md#外向き通信のイベントを保存する任意)）。残すのは Control Plane が受け取った接続ごとのイベントで、標準の GKE の構成にはそれを送るものがないため、有効にしただけでは接続は記録されない
 
 ### イメージ
 

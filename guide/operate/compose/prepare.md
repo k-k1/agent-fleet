@@ -35,7 +35,7 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 | A client at the sign-in IdP | The IdP administrator | The redirect URI `https://<Console name>/oauth2/callback`. What else to tell each IdP is in [Set up how people sign in](../signin/overview.md) | The IdP keys in `.env` |
 | Outbound access from the host | The network administrator | The image registry (`ghcr.io` by default, or your mirror) and the services the agents use. With no way out at all, see [Install into a closed network](../run/air-gapped.md) | `REGISTRY` |
 | Allowing the host's address (when the other side has an allowlist) | The administrator of the corporate firewall or the SaaS | The host's outbound address (D-13) | Before the build |
-| Somewhere to keep the backups | The storage administrator | Another volume or remote storage. The archives hold members' Claude sign-in data in plaintext, so restrict who can read it ([What the archive holds](../run/backup-restore.md#what-the-archive-holds)) | `backup.sh`'s `OUT_DIR` |
+| Somewhere to keep the backups | The storage administrator | Another volume or remote storage. The archives hold members' Claude sign-in data in plaintext, so restrict who can read it ([What the archive holds](../run/backup-restore.md#backup-contents)) | `backup.sh`'s `OUT_DIR` |
 | A vault for the keys | Whoever runs the password vault or secret manager | A place kept apart from the data and the backups | `AF_MASTER_KEY` |
 
 ## What cannot change later
@@ -57,7 +57,7 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 ### Names and the way in
 
 - [ ] D-01 The Console's name (`PUBLIC_DOMAIN`, and `PUBLIC_BASE_URL` = `https://<PUBLIC_DOMAIN>`)
-- [ ] D-02 How the certificate is obtained: Let's Encrypt (default), `tls internal` for a closed network, or terminated by a proxy of your own ([Whether to use `tls internal`](../install-decisions.md#whether-to-use-tls-internal)). With your own proxy, the `caddy` service is dropped and `backup.sh` stops only the Control Plane ([When your own proxy fronts it](../run/backup-restore.md#when-your-own-proxy-fronts-it))
+- [ ] D-02 How the certificate is obtained: Let's Encrypt (default), `tls internal` for a closed network, or terminated by a proxy of your own ([Whether to use `tls internal`](../install-decisions.md#whether-to-use-tls-internal)). With your own proxy, the `caddy` service is dropped and `backup.sh` stops only the Control Plane ([When your own proxy fronts it](../run/backup-restore.md#deployments-with-an-external-reverse-proxy))
 - [ ] D-12 Whether to use preview subdomains (`AF_PREVIEW_DOMAIN`). You provide the wildcard DNS record and certificate, and a TLS endpoint that takes `*.<AF_PREVIEW_DOMAIN>` and passes it to the Control Plane with the original `Host`. The bundled `Caddyfile` serves the Console's name only and issues no wildcard certificate ([Put the preview domain on a separate domain](../secure/controls.md#put-the-preview-domain-on-a-separate-domain))
 
 ### Sign-in
@@ -77,7 +77,7 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 
 ### Outbound traffic
 
-- [ ] D-13 Whether to record or restrict the workspaces' outbound traffic. Workspaces leave from the host's address. To leave the proxy as the only way out, turn on the fence (four lines in `.env`, off by default; [Fence workspaces on Docker Compose](../secure/egress.md#fence-workspaces-on-docker-compose))
+- [ ] D-13 Whether to record or restrict the workspaces' outbound traffic. Workspaces leave from the host's address. To leave the proxy as the only way out, turn on the fence (four lines in `.env`, off by default; [Fence workspaces on Docker Compose](../secure/egress.md#restrict-workspace-traffic-on-docker-compose))
 
 ### Images
 
@@ -88,7 +88,7 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 1. Run the helper ([Start from a published release](install.md#1-start-from-a-published-release)), or the [same steps by hand](install.md#the-same-steps-by-hand). It leaves you at the next step with a running Control Plane
 2. Check that `curl -s http://127.0.0.1:8099/healthz` on the host prints `ok`, and that a `SUPER_ADMIN_EMAILS` account can sign in at `https://<PUBLIC_DOMAIN>`
 3. Start one workspace. Pulling `WS_IMAGE` beforehand (`docker pull`) spares the first person a wait of several minutes
-4. Put the backup in cron (with your own proxy, the command in [When your own proxy fronts it](../run/backup-restore.md#when-your-own-proxy-fronts-it)), run it once, and check it as in [Check a backup](../run/backup-restore.md#check-a-backup)
+4. Put the backup in cron (with your own proxy, the command in [When your own proxy fronts it](../run/backup-restore.md#deployments-with-an-external-reverse-proxy)), run it once, and check it as in [Check a backup](../run/backup-restore.md#verify-a-backup)
 5. Keep a copy of `.env` apart from the data and the backups, and off the instance on ec2-single (the backup does not hold `.env` as long as it sits outside `DATA_DIR`, as shipped). Its secrets go in the vault
 6. Look up the host's outbound address and hand it to whoever keeps the allowlists
 
