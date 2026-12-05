@@ -1,10 +1,18 @@
-# Deploy on a single EC2 VM with CloudFormation
+# Deploy with Docker Compose on a single EC2 instance
 
-`cfn.yaml` stands up one Ubuntu 24.04 EC2 instance (Docker installed by cloud-init), an
-Elastic IP, a Route 53 A record and an imported SSH key pair, to run the Docker Compose
-deployment (`deploy/compose`) on it.
+For a release installation, follow [Build from AWS CloudShell](../../../guide/operate/aws-ec2-single.md#build-from-aws-cloudshell)
+and select `ec2-single` in the installer. This route is available since v0.54.0.
+The [Japanese instructions](../../../guide/operate/aws-ec2-single.ja.md#aws-cloudshell-から構築する)
+cover the same route.
 
-| Page | What it covers |
+The CloudFormation template (`cfn.yaml`) provisions an Ubuntu EC2 instance with Docker,
+a separate data volume, an Elastic IP, a Route 53 record, and an instance role for AWS
+Systems Manager.
+
+| Guide | What it covers |
 |---|---|
-| [Deploy on a single EC2 instance](../../../guide/operate/aws-ec2-single.md) | The stack's parameters, shipping the release bundle, starting it, instance metadata (IMDS), tearing it down |
-| [Deploy with Docker Compose](../../../guide/operate/compose/install.md) | What `.env` holds on the instance |
+| [Deploy on a single EC2 instance](../../../guide/operate/aws-ec2-single.md) | Prerequisites, architecture, and operating the deployment |
+| [Create the stack manually](../../../guide/operate/aws-ec2-single.md#1-create-the-stack) | Applying the template directly and installing the bundle on the instance |
+| [Deploy with Docker Compose](../../../guide/operate/compose/install.md) | Compose configuration on the instance |
+| [Protect the instance metadata](../../../guide/operate/aws-ec2-single.md#protect-the-instance-metadata) | IMDSv2 and workspace access to instance metadata |
+| [Delete the stack](../../../guide/operate/aws-ec2-single.md#4-delete-the-stack) | Teardown and data retention |

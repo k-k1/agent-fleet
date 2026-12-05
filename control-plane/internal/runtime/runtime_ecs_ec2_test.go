@@ -832,9 +832,13 @@ func (f *fakeEC2) TerminateInstances(ctx context.Context, in *ec2.TerminateInsta
 type fakeSSMCmd struct {
 	mu sync.Mutex
 	// commands is what each script runs on the slot, by its helper line (ssmHelperLine);
-	// scripts is the full text sent.
+	// scripts is the full text sent, without the start guard every send puts before it;
+	// sent is every SendCommand input taken.
 	commands []string
 	scripts  []string
+	sent     []*ssm.SendCommandInput
+	// sentOpts are the options each SendCommand was given, in step with sent.
+	sentOpts [][]func(*ssm.Options)
 	fail     map[string]bool // substring of the command -> fail it
 	// statusErr, when set, is the stderr a failed command reports instead of "boom".
 	statusErr string
@@ -848,6 +852,8 @@ type fakeSSMCmd struct {
 	onList func()
 	// status, when set and non-empty for a command, is the invocation status reported for it.
 	status func(cmd string) string
+	// invocation, when set and non-nil for a command, is the whole invocation reported for it.
+	invocation func(cmd string) *ssm.GetCommandInvocationOutput
 	// unfinished are the commands ListCommands reports as Pending; cancelled collects the
 	// ids CancelCommand was given. online is the SSM ping state per instance (absent =
 	// not listed), and infoErr makes DescribeInstanceInformation fail.
@@ -942,10 +948,11 @@ func (f *fakeSSMCmd) DescribeInstanceInformation(_ context.Context, in *ssm.Desc
 	return out, nil
 }
 
-func (f *fakeSSMCmd) SendCommand(_ context.Context, in *ssm.SendCommandInput, _ ...func(*ssm.Options)) (*ssm.SendCommandOutput, error) {
+func (f *fakeSSMCmd) SendCommand(_ context.Context, in *ssm.SendCommandInput, opts ...func(*ssm.Options)) (*ssm.SendCommandOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	script := in.Parameters["commands"][0]
+	lines := in.Parameters["commands"]
+	script := lines[len(lines)-1]
 	cmd := ssmHelperLine(script)
 	// The CP role's SsmSlotCommandInstances (cfn/20-platform.yaml) allows SendCommand only
 	// on af-role=slot. Without this a step that re-tags a box and then commands it passes
@@ -972,6 +979,8 @@ func (f *fakeSSMCmd) SendCommand(_ context.Context, in *ssm.SendCommandInput, _ 
 	}
 	f.scripts = append(f.scripts, script)
 	f.commands = append(f.commands, cmd)
+	f.sent = append(f.sent, in)
+	f.sentOpts = append(f.sentOpts, opts)
 	if f.sink != nil {
 		f.sink.log("SSM %s", cmd)
 	}
@@ -999,6 +1008,11 @@ func (f *fakeSSMCmd) GetCommandInvocation(_ context.Context, in *ssm.GetCommandI
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	cmd := aws.ToString(in.CommandId)
+	if f.invocation != nil {
+		if inv := f.invocation(cmd); inv != nil {
+			return inv, nil
+		}
+	}
 	if f.status != nil {
 		if st := f.status(cmd); st != "" {
 			return &ssm.GetCommandInvocationOutput{Status: ssmtypes.CommandInvocationStatus(st)}, nil
