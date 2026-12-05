@@ -61,13 +61,14 @@ The Console is available in English and Japanese. Each member can choose their d
 ## Self-hosting and security
 
 Each organization runs its own deployment. Agent Fleet stores deployment and workspace
-data on infrastructure the operator manages. Agent and integration features can connect
+data on infrastructure that organization manages. Agent and integration features can connect
 to external services, including model providers, Git hosts, and chat services, depending
 on the accounts and configuration in use.
 
-Workspace isolation depends on the target. Docker Compose uses per-member containers,
-ECS uses tasks, and Kubernetes uses pods. The single-user native package uses a
-bubblewrap sandbox. A compromise of the Control Plane or its infrastructure breaks
+Workspace isolation depends on the target. Docker Compose uses per-member containers
+with cgroup CPU and memory limits. ECS uses tasks, and Kubernetes uses pods.
+The single-user native package uses a bubblewrap sandbox without cgroup limits.
+A compromise of the Control Plane or its infrastructure breaks
 workspace isolation within that deployment. On AWS, use a separate AWS account for
 each organization’s deployment.
 See the [threat model](guide/operate/secure/threat-model.md) and
@@ -79,7 +80,7 @@ See the [threat model](guide/operate/secure/threat-model.md) and
 |---|---|
 | Members | [User guide](guide/user/README.md) |
 | Team administrators | [Tenant administration guide](guide/admin/README.md) |
-| Deployment operators | [Self-hosting and operations guide](guide/operate/README.md) |
+| Deployment administrators | [Self-hosting and operations guide](guide/operate/README.md) |
 | Contributors | [Contributing](CONTRIBUTING.md) and [developer documentation](docs/README.md) |
 
 See [Terms and the big picture](guide/user/start/concepts.md) for workspaces, sessions,

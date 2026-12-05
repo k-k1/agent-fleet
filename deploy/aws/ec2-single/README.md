@@ -14,3 +14,5 @@ Systems Manager.
 | [Deploy on a single EC2 instance](../../../guide/operate/aws-ec2-single.md) | Prerequisites, architecture, and operating the deployment |
 | [Create the stack manually](../../../guide/operate/aws-ec2-single.md#1-create-the-stack) | Applying the template directly and installing the bundle on the instance |
 | [Deploy with Docker Compose](../../../guide/operate/compose/install.md) | Compose configuration on the instance |
+| [Protect the instance metadata](../../../guide/operate/aws-ec2-single.md#protect-the-instance-metadata) | IMDSv2 and workspace access to instance metadata |
+| [Delete the stack](../../../guide/operate/aws-ec2-single.md#4-delete-the-stack) | Teardown and data retention |
