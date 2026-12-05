@@ -28,7 +28,7 @@ Draining a node leaves the workspace at `replicas: 1`, so the StatefulSet immedi
    kubectl -n "$PREFIX-ws" get pods -l agent-fleet.io/workspace --field-selector spec.nodeName=<node> \
      -o custom-columns=POD:.metadata.name,WORKSPACE:.metadata.labels.agent-fleet\\.io/workspace
    ```
-   and use **"Force-stop the workspace"** in each member's detail ([Force-stop a workspace](../../admin/resources/idle-stop.md#force-stop-a-workspace)). Wait until the list is empty: the CP's Stop returns only when the pod is gone
+   Use **"Force-stop the workspace"** in each member's details ([Force-stop a workspace](../../admin/resources/idle-stop.md#force-stop-a-workspace)). Wait until the list is empty. The CP stop operation only completes after the pod is gone.
 3. **Drain**.
    ```bash
    kubectl drain <node> --ignore-daemonsets --delete-emptydir-data

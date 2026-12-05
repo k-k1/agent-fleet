@@ -12,6 +12,7 @@ Pause and resume an idle GKE deployment while preserving its data. Review the co
 ## Prerequisites
 
 Set the [GKE shell variables](gke.md#shell-variables) and verify that the `kubectl` context points to the target cluster.
+
 ## Pause and resume
 
 Run `deploy/gcp/gke/pause.sh` against the target cluster ([Configure kubectl](gke.md#3-configure-the-kubectl-context)).
@@ -116,7 +117,7 @@ A running workspace requires a workspace node.
 
 ### Workspace pool costs after creation
 
-The pool started with one node per zone because the configuration did not specify its initial size. The one-node initial size is a test observation, independent of GKE's documented settings.
+The configuration leaves the initial size unset, so GKE uses its default. In testing, this created one node per zone. This count comes from observation rather than the GKE documentation.
 
 - In one test of the single-zone small profile, the autoscaler removed the idle node about 12 minutes after pool creation. Until removal, the hourly rate for one node applies (about ¥39/hour for `n2-standard-4`). A two-zone deployment incurs twice that cost.
 - In other tests, the node remained after 20 minutes and after 70 minutes. While the system pool was starting, about 15 `kube-system` pods, including `kube-dns`, `metrics-server`, and `konnectivity-agent`, landed on the workspace node. The autoscaler did not move them, and the first workspace pod was scheduled on the same node.
@@ -134,7 +135,7 @@ The measurements exclude egress (negligible in testing), Cloud Logging volume un
 
 ## Small profile costs
 
-An estimate for [A small profile for a trial](gke.md#small-trial-profile), from the unit prices measured above (asia-northeast1, JPY), running with no workspace, per day.
+An estimate for [Small trial profile](gke.md#small-trial-profile), from the unit prices measured above (asia-northeast1, JPY), running with no workspace, per day.
 
 - The measured prices are before credits; the Small column assumes GKE's free tier (a monthly credit per billing account) is still unspent, so the management fee is 0.
 - If it is used up by another zonal or Autopilot cluster, add ~¥377/day.

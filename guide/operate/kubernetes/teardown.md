@@ -14,13 +14,13 @@ Remove a GKE deployment, including its database, cluster, and network, and clean
 Set the [GKE shell variables](gke.md#shell-variables) and verify that the `kubectl` context points to the target cluster.
 
 > [!WARNING]
-> Teardown deletes the workspace and Control Plane (CP) disks. Back up any data you need to retain first. Cloud SQL, the cluster, and the KMS key have deletion protection enabled.
+> Teardown deletes the workspace and Control Plane (CP) disks, the Cloud SQL instance, and the data it contains. Back up any data you need to retain first. Cloud SQL, the cluster, and the KMS key have deletion protection enabled.
 
 ## Teardown procedure
 
 1. In the Console, use **Destroy workspace** for every member. The disks are deleted with their claims.
 2. To retain data, follow [CP upgrade step 2](upgrade.md#upgrade) to take backups. Deleting the overlay removes claim `af-cp-data`. The `Delete` reclaim policy removes its disk.
-3. Follow [Find the CP's disk](backup.md#find-the-cps-disk) and record the disk name. StorageClass-provisioned disks are named after the volume rather than the `af-cp-data` claim.
+3. Follow [Find the CP's disk](backup.md#find-the-cps-disk) and record the disk name before deleting the overlay. StorageClass-provisioned disks use their volume name rather than the `af-cp-data` claim name. Use the recorded name to verify disk deletion afterward.
 
    Delete the overlay to remove the namespaces, CP, and disk. Check for remaining volumes and disks. A `Retain` volume from an interrupted restore keeps its disk (`$PREFIX-cp-data-…`). Delete any remaining resources.
    ```bash

@@ -54,7 +54,7 @@ Restore the previous image together with the backups from upgrade step 2. Runnin
    gcloud sql backups list --instance "$PREFIX-pg" --project "$PROJECT"
    gcloud sql backups restore <backup-id> --restore-instance "$PREFIX-pg" --project "$PROJECT"
    ```
-3. Restore the CP disk if the internal Git provider was used after the snapshot. Otherwise, continue to step 4. The `af-cp-data` claim stays bound to the current disk.
+3. Restore the CP disk if the internal Git provider was used after the snapshot. Otherwise, leave the `af-cp-data` claim bound to the current disk and continue to step 4.
 
    Keep the current disk while following [Create a disk and volume from a snapshot](backup.md#create-a-disk-and-volume-from-a-snapshot). Rebind the claim only after the disk is created. If disk creation fails, the existing disk and claim are unchanged.
    ```bash
@@ -65,7 +65,7 @@ Restore the previous image together with the backups from upgrade step 2. Runnin
    kubectl -n "$PREFIX-cp" delete pvc af-cp-data
    # ... the volume part of "Make a disk and a volume from a snapshot" ...
    ```
-   To back out before step 4: delete the new volume, then recreate the claim bound to the old one (`kubectl patch pv "$OLD_PV" -p '{"spec":{"claimRef":null}}'`, then a claim `af-cp-data` with `volumeName: $OLD_PV`)
+   To stop before step 4, delete the new volume and rebind the claim to the old one. Run `kubectl patch pv "$OLD_PV" -p '{"spec":{"claimRef":null}}'`, then recreate the `af-cp-data` claim with `volumeName: $OLD_PV`.
 4. Set the previous tag in the overlay and apply it with `kubectl apply -k`. If you ran step 3, the recreated claim binds to the restored volume. If you skipped step 3, the claim remains bound to the original volume.
 
    Check the claim's binding and confirm that the CP runs in the same zone as the disk.
@@ -101,7 +101,7 @@ In the current layout, each workspace home directory is `.af-home` inside the ho
 | Action under the earlier CP | Impact |
 |---|---|
 | Start a workspace | The pod mounts the claim root as its home directory. The member sees an almost empty home, with files still in `.af-home`. |
-| **Clean home** (member or administrator) | This removes `.af-home`, including the migrated home directory and login state. |
+| **Clean** (member) or **Clean home** (administrator) | This removes `.af-home`, including the migrated home directory and login state. |
 | **Recreate** | This removes `repos` from the claim root only. The migrated `~/repos` remains hidden in `.af-home`. |
 
 1. Stop all workspaces. Until the home directories are restored, do not start, recreate, or clean them from the earlier CP.

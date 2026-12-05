@@ -56,8 +56,8 @@ OVERLAY="deploy/kubernetes/overlays/$PREFIX"   # your overlay; point it at the c
 
 | Source | Setting |
 |---|---|
-| Your own Artifact Registry repository | Push `control-plane` and `workspace` and set `artifact_registry_repository`, so the node pool and the CP get reader on it |
-| The public registry (`ghcr.io/k-k1/agent-fleet/…`) | Leave `artifact_registry_repository` `null` |
+| Administrator-provided Artifact Registry repository | Push `control-plane` and `workspace`, then set `artifact_registry_repository` to grant the node pool and CP read access to the repository. |
+| Public registry (`ghcr.io/k-k1/agent-fleet/…`) | Leave `artifact_registry_repository` set to `null`. |
 
 ## 2. Apply Terraform
 
@@ -238,7 +238,7 @@ Configure the copied overlay as follows.
 
 | File | Configuration |
 |---|---|
-| `cp.env` | `PUBLIC_BASE_URL` and `PUBLIC_DOMAIN` (the `fqdn`), `AF_PREVIEW_DOMAIN` (Terraform's `preview_domain`, or empty), the sign-in settings, `SUPER_ADMIN_EMAILS`. Keep `AF_TRUSTED_PROXY_HOPS=2` ([7. Know the load balancer](#7-review-load-balancer-connection-limits)) |
+| `cp.env` | `PUBLIC_BASE_URL` and `PUBLIC_DOMAIN` (the `fqdn`), `AF_PREVIEW_DOMAIN` (Terraform's `preview_domain`, or empty), the sign-in settings, `SUPER_ADMIN_EMAILS`. Keep `AF_TRUSTED_PROXY_HOPS=2` ([7. Review load balancer connection limits](#7-review-load-balancer-connection-limits)) |
 | `kustomization.yaml` | `images:` — the CP image and the release tag |
 | `base/cp-data.yaml` | Asks 20 GiB for the CP's own disk; patch it in the copy if the internal Git provider will hold more |
 

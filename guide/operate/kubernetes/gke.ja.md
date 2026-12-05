@@ -56,8 +56,8 @@ OVERLAY="deploy/kubernetes/overlays/$PREFIX"   # 自分のオーバーレイ。�
 
 | 取得元 | 設定 |
 |---|---|
-| 自分の Artifact Registry のリポジトリ | `control-plane` と `workspace` をプッシュし、`artifact_registry_repository` を設定する。ノードプールと CP にそのリポジトリの読み取り権限が付く |
-| 公開レジストリ（`ghcr.io/k-k1/agent-fleet/…`） | `artifact_registry_repository` は `null` のまま |
+| 管理者が用意した Artifact Registry リポジトリ | `control-plane` と `workspace` をプッシュし、`artifact_registry_repository` を設定します。ノードプールと CP にリポジトリの読み取り権限が付与されます。 |
+| 公開レジストリ（`ghcr.io/k-k1/agent-fleet/…`） | `artifact_registry_repository` は `null` のままにします。 |
 
 ## 2. Terraform を適用する
 
@@ -238,7 +238,7 @@ $TF output -raw kustomize_deployment > "$OVERLAY/deployment.yaml"
 
 | ファイル | 設定内容 |
 |---|---|
-| `cp.env` | `PUBLIC_BASE_URL` と `PUBLIC_DOMAIN`（`fqdn`）、`AF_PREVIEW_DOMAIN`（Terraform の `preview_domain`、または空）、サインインの設定、`SUPER_ADMIN_EMAILS`。`AF_TRUSTED_PROXY_HOPS=2` はそのまま（[7. ロードバランサーを知る](#7-ロードバランサーの接続制限を確認する)） |
+| `cp.env` | `PUBLIC_BASE_URL` と `PUBLIC_DOMAIN`（`fqdn`）、`AF_PREVIEW_DOMAIN`（Terraform の `preview_domain`、または空）、サインインの設定、`SUPER_ADMIN_EMAILS`。`AF_TRUSTED_PROXY_HOPS=2` はそのまま（[7. ロードバランサーの接続制限を確認する](#7-ロードバランサーの接続制限を確認する)） |
 | `kustomization.yaml` | `images:` の CP のイメージとリリースのタグ |
 | `base/cp-data.yaml` | CP 自身のディスクとして 20 GiB を要求する。内部の Git プロバイダーにそれ以上のデータを置くなら、コピーの中でパッチを当てる |
 
@@ -421,11 +421,11 @@ stat -c '%U:%G %A' /home/dev    # dev:dev drwxr-sr-x。グループとその他�
 
 | 症状 | 原因と対処 |
 |---|---|
-| CP の Pod が `CreateContainerConfigError` のまま | `af-cp-secrets` が未作成です。[手順 6](#6-オーバーレイを適用しsecret-を作る)で作成すると Pod が自動で起動します。 |
+| CP の Pod が `CreateContainerConfigError` のままの場合 | `af-cp-secrets` が未作成です。[手順 6](#6-オーバーレイを適用しsecret-を作る)で作成すると Pod が自動で起動します。 |
 | `curl https://<fqdn>/readyz` が `000` を返した場合 | ロードバランサーの準備中です。準備には数分かかるため、[手順 8](#8-デプロイメントを検証する)のループで待ちます。 |
 | 証明書が `ACTIVE` にならない場合 | DNS の認証レコードをまだ名前解決できません。通常は 1 時間以内に `ACTIVE` になります。 |
 | ワークスペースの Pod が `Pending` のままで、スケールアップが `QUOTA_EXCEEDED` になった場合 | SSD クォータを使い切っています。[GKE のディスククォータ](overview.ja.md#ディスククォータgke)を参照してください。 |
-| ワークスペースの Pod が `Init` で停止 | `kubectl logs <pod> -c home-layout` で原因を確認します。ロールバック後は[旧ホームディレクトリレイアウトへ戻す](upgrade.ja.md#旧ホームディレクトリレイアウトへ戻す)も参照してください。 |
+| ワークスペースの Pod が `Init` で停止した場合 | `kubectl logs <pod> -c home-layout` で原因を確認します。ロールバック後は[ホームディレクトリの配置より前のバージョンに戻す](upgrade.ja.md#ホームディレクトリの配置より前のバージョンに戻す)も参照してください。 |
 | ワークスペースからの名前解決がすべて失敗した場合 | NodeLocal DNSCache が有効になっています（P11）。 |
 | `kubectl kustomize` が `new root '…' cannot be absolute` を返した場合 | オーバーレイが絶対パスを指定しています。[オーバーレイのパス設定](#リポジトリ外にオーバーレイを保存する)を参照してください。 |
 

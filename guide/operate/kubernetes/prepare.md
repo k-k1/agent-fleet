@@ -20,6 +20,7 @@ When the checklist is complete, follow [Build on GKE](gke.md) or see [Preparatio
 2. Finalize the settings that require rebuilding the deployment to change.
 3. Record the values for `terraform.tfvars`, the overlay's `cp.env`, and the Secret.
 4. On deployment day, configure Control Plane disk backups and share the outbound IP address with the allowlist owners.
+
 The numbers on the items (D-01 and so on) are those in [Deployment decisions](../../ref/deploy-decisions.md); how to choose is reached from there.
 
 ## Prerequisite resources
@@ -51,12 +52,12 @@ The domain determines the DNS records, certificate, and redirect URI. After choo
 
 ### Deployment profile and sizing
 
-- [ ] The defaults (a regional cluster, nodes in two zones, Cloud SQL `REGIONAL`) or the small profile for a trial, which gives up high availability ([A small profile for a trial](gke.md#small-trial-profile))
+- [ ] The defaults (a regional cluster, nodes in two zones, Cloud SQL `REGIONAL`) or the small profile for a trial, which gives up high availability ([Small trial profile](gke.md#small-trial-profile))
 - [ ] The zones in that region (`node_zones`, required). A zonal cluster takes exactly one. `workspace_max_nodes` is a limit per zone
 - [ ] The workspace nodes (`workspace_machine_type`, `workspace_max_nodes`, `workspace_boot_disk_gb`). A workspace pod's limits must fit on one node
 - [ ] The default disk sizes of a new workspace (`AF_K8S_HOME_GIB`, `AF_K8S_STATE_GIB` in `cp.env`; 50 and 5 GiB when unset). They count against the quota above
 - [ ] When GKE may upgrade nodes (`maintenance_window`). An upgrade cuts the running workspaces ([Replace nodes and recover workspaces](nodes.md))
-- [ ] Know that workspaces here have no browser features ([No browser features](overview.md#browser-feature-limitations))
+- [ ] Know that workspaces here have no browser features ([Browser feature limitations](overview.md#browser-feature-limitations))
 
 ### Domains and ingress
 
@@ -68,7 +69,7 @@ The domain determines the DNS records, certificate, and redirect URI. After choo
 
 Both bundled examples set a preview value. The standard Terraform configuration uses the same `dns_zone`. To use a separate registrable domain for stronger isolation, extend Terraform to handle a second DNS zone.
 
-The first `terraform apply` creates the VPC and connects to the cluster endpoint in the same run. For a public endpoint, list the source addresses in `authorized_networks`. The default is empty, allowing no access. Exclude the pod address range.
+The first `terraform apply` creates the VPC and connects to the cluster endpoint in the same run. For this single-apply procedure, deploy with the public endpoint and list the source addresses in `authorized_networks`. The default is empty, allowing no access. Exclude the pod address range.
 
 To use `enable_private_endpoint` on the initial deployment, provision the VPC and a route into it first. A single `apply` cannot prepare that access.
 
@@ -85,7 +86,7 @@ To use `enable_private_endpoint` on the initial deployment, provision the VPC an
 
 - [ ] D-09 Generate `AF_MASTER_KEY` and `AF_COOKIE_SECRET`, put them in the Secret `af-cp-secrets`, and put `AF_MASTER_KEY` in the vault
 - [ ] D-10 The database (Cloud SQL; `sql_tier`, `sql_availability_type`) and the Control Plane's disk `af-cp-data` (20 GiB). Every disk is made by the StorageClass Terraform creates, with `reclaimPolicy: Delete`: deleting a claim deletes its disk ([Tear down a GKE deployment](teardown.md))
-- [ ] D-11 How many days of database backups and point-in-time recovery (`sql_backup_retention_days`, 1–7, default 7), and a snapshot schedule for `af-cp-data` after the first start. The two run at different moments; a backup consistent across both is taken with the Control Plane stopped. Members' homes are not backed up ([What has to survive](backup.md#backup-scope))
+- [ ] D-11 How many days of database backups and point-in-time recovery (`sql_backup_retention_days`, 1–7, default 7), and a snapshot schedule for `af-cp-data` after the first start. The two run at different moments; a backup consistent across both is taken with the Control Plane stopped. Members' homes are not backed up ([Backup scope](backup.md#backup-scope))
 
 ### Outbound traffic
 
@@ -112,7 +113,7 @@ The bundled examples use Artifact Registry for both images.
 
 1. Right after `apply`, read the outbound address (`$TF output -raw nat_address`, with `TF` from [Build on GKE](gke.md#shell-variables)) and hand it to whoever keeps the allowlists. Check the services behind those allowlists (an IdP among them) once it is in.
 2. Check that the certificate is `ACTIVE`, that `https://<fqdn>` opens, and that a `SUPER_ADMIN_EMAILS` account can sign in. To start a workspace in step 8 of [Build on GKE](gke.md#8-verify-the-deployment), add the account to a tenant first.
-3. Keep `terraform.tfvars` and the overlay copy in your own repository or vault, not in a clone of this one ([Keep it outside the clone](gke.md#store-the-overlay-outside-the-repository)).
+3. Keep `terraform.tfvars` and the overlay copy in your own repository or vault, not in a clone of this one ([Store the overlay outside the repository](gke.md#store-the-overlay-outside-the-repository)).
 4. Give `af-cp-data` its snapshot schedule ([Schedule snapshots](backup.md#schedule-snapshots)).
 
 ## Preparation for other clusters

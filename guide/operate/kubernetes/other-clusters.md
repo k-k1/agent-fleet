@@ -46,7 +46,7 @@ cp -r deploy/kubernetes/overlays/generic "$OVERLAY"
    # edit it as above, add `- cp-networkpolicy.yaml` under resources: in kustomization.yaml, then:
    kubectl kustomize "$OVERLAY" | grep -A3 'name: cp-ingress'   # namespace: your cpNamespace
    ```
-4. Apply the overlay. It creates the two namespaces, the CP, RBAC and the NetworkPolicies, the CP's ingress policy included; the CP pod waits in `CreateContainerConfigError` until step 5
+4. Apply the overlay. It creates the two namespaces, the CP, RBAC, and the NetworkPolicies, including the CP ingress policy. The CP pod stays in `CreateContainerConfigError` until step 5.
    ```bash
    kubectl config current-context                # the cluster you mean
    kubectl apply -k "$OVERLAY"
