@@ -854,3 +854,34 @@ func TestBuiltinIsNotCoveredByASuccessTheWatchToldWhileItsOwnerIsReady(t *testin
 		t.Fatalf("told = %s", got)
 	}
 }
+
+// A watch saved by an earlier agent, which told a run under pr.checks.completed and kept no record
+// of its failure, covers the built-in's failure of that head once a read shows the run it told
+// failed; a run it told that succeeded covers nothing.
+func TestBuiltinIsCoveredByAFailedRunASavedWatchTold(t *testing.T) {
+	for _, failed := range []bool{true, false} {
+		r := newCoverRig(t)
+		r.sink.answer = Ready
+		w := r.watch(UntilDeadline, typeChecksCompleted)
+		run := ev(typeChecksCompleted, "h1:ok")
+		if failed {
+			run = ev(typeChecksCompleted, "h1:fp")
+			run.Failed = true
+		}
+		i := r.e.subIndexLocked(w.ID)
+		r.e.state.Subs[i].Told = map[string]string{typeChecksCompleted: run.Version} // told before the upgrade
+		r.src.events = []Event{run}
+		r.tick()
+		observe(r.e, ev(typeChecksFailed, "h1"))
+		r.ticks(2)
+		r.e.Unsubscribe("a", w.ID)
+		r.ticks(2)
+		want := ""
+		if !failed {
+			want = "a:pr.checks.failed:h1"
+		}
+		if got := r.told(); got != want {
+			t.Fatalf("failed %v: told = %s", failed, got)
+		}
+	}
+}

@@ -1439,6 +1439,7 @@ func (e *Engine) matchLocked(id SubjectID, events []Event, stale func(Subscripti
 			if !ev.Occurred.IsZero() && !ev.Occurred.After(s.Created) {
 				continue // it happened before this subscription was made: history for it
 			}
+			recallFailureTold(s, ev)
 			if stale != nil && stale(*s, ev) {
 				continue
 			}

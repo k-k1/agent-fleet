@@ -565,6 +565,21 @@ func (e *Engine) offersOwnerLocked(b Subscription, now time.Time) bool {
 	return slices.ContainsFunc(b.offer(), func(ev Event) bool { return e.coverLocked(b.Owner, ev, now) != coverWait })
 }
 
+// recallFailureTold gives watch s, which told run ev under pr.checks.completed before
+// noteFailureToldLocked kept a record of the failure it told (a watch saved by an earlier agent),
+// that record once a read shows the run it told failed: the version it told is the run's, so a
+// failed read of the same version is the run it told. Without it a built-in that sees the failure
+// later waits on that watch and tells it again once the watch ends. The record is read only while
+// the watch lives, at the built-in's own claim, so one taken from a notice still in flight is no
+// more than a cover by type.
+func recallFailureTold(s *Subscription, ev Event) {
+	if ev.Type != typeChecksCompleted || !ev.Failed || ev.Version == "" || s.Told[typeChecksCompleted] != ev.Version ||
+		s.Told[typeChecksFailed] == ev.Version || selects(s.Types, typeChecksFailed) {
+		return
+	}
+	s.Told[typeChecksFailed] = ev.Version
+}
+
 // noteFailureToldLocked records, once a session's watch id told evs, a failed run it told under
 // pr.checks.completed as a told pr.checks.failed of that head, unless the watch keeps its own
 // record of that type: its notice told the failure a built-in holds (coverLocked), while a
