@@ -1,5 +1,5 @@
 ---
-audience: "anyone who wants to connect claude.ai, ChatGPT, Claude Code or Codex to their workspace"
+audience: "anyone who wants to connect claude.ai, ChatGPT, Claude Code, or Codex to their workspace"
 source_of_truth: "the connection's consent page, and the Console's Settings > \"MCP tokens & apps\" screen"
 ---
 
@@ -7,128 +7,115 @@ source_of_truth: "the connection's consent page, and the Console's Settings > \"
 
 English | [日本語](oauth-client.ja.md)
 
-claude.ai, ChatGPT, Claude Code and Codex can connect to your workspace without a token.
-Sign in to the Console from the client and allow it on the consent page; that is all.
-
-## How it works
-
-| What you do | What the client does |
-|---|---|
-| Add your workspace's address to the client | Opens the Console's sign-in and the consent page |
-| Choose a tenant and a scope on the consent page, and allow | Receives a short-lived access token and calls the MCP tools, renewing it on its own |
-| Revoke a connection you no longer need | Is refused from its next call |
+Connect `claude.ai`, ChatGPT, Claude Code, or Codex to your workspace without issuing a token manually. Sign in to the Console from the client and approve access on the consent page.
 
 > [!NOTE]
-> This works only where an administrator has enabled it for the deployment. Otherwise the client asks for a token:
-> use one from [Drive your workspace from an external Claude](external-claude.md#issue-a-token).
+> This method is available only when enabled by an administrator on the deployment. Otherwise, the client prompts for a token; issue one as described in [Drive your workspace from an external Claude](external-claude.md#issue-a-token).
 
 ## Connect
 
-1. In the client, add a custom connector or remote MCP server, with one of these addresses. Leave any client ID and secret fields empty
+1. In the client, add a custom connector or remote MCP server using one of the following URLs. Leave any client ID and client secret fields empty.
 
-   | Address | What it reaches |
+   | Address | Access scope |
    |---|---|
-   | `https://<your Console address>/mcp` | The session tools and memory |
+   | `https://<your Console address>/mcp` | Session tools and memory |
    | `https://<your Console address>/mcp/memory` | Agent Fleet memory only |
 
-2. The client opens the Console. Sign in if you are not signed in, and the consent page opens
-3. Check the consent page (table below) and press "Allow". To decline, press "Cancel": the app is told you refused
+2. The client opens the Console. Sign in if prompted, and the consent page appears.
+3. Verify the consent page details (see below) and click "**Allow**". To decline, click "**Cancel**" to notify the app that access was refused.
 
 > [!IMPORTANT]
-> **For claude.ai, use `/mcp/memory`.** claude.ai hands the connectors you add there to this workspace's sessions too, so a
-> connector to `/mcp` would give those sessions your full authority ([A memory-only connector](../memory/external.md#use-mcpmemory-for-claudeai)).
+> **Use `/mcp/memory` for `claude.ai`.** Because `claude.ai` forwards its connectors to sessions running in this workspace, connecting to `/mcp` would expose your full member authority to those sessions ([A memory-only connector](../memory/external.md#use-mcpmemory-for-claudeai)).
 
-To connect Claude Code, register the server for your user, then choose `/mcp` → `agent-fleet` → **Authenticate** inside Claude Code.
+To connect Claude Code, register the server at user scope and select `/mcp` → `agent-fleet` → **Authenticate** inside Claude Code:
 
 ```sh
 claude mcp add --transport http --scope user agent-fleet https://<your Console address>/mcp
 ```
 
-## Check the consent page
+## Verify the consent page
 
-The consent page opens under the heading "An app wants to connect to Agent Fleet", or "An app wants to connect to your Agent Fleet memory" for `/mcp/memory`.
+The consent page opens with the heading "An app wants to connect to Agent Fleet" (or "An app wants to connect to your Agent Fleet memory" for `/mcp/memory`).
 
-| Field | What to look at |
+| Field | What to verify |
 |---|---|
-| After connecting, you are sent back to | The host in large type (`claude.ai`, `chatgpt.com`, or "this computer itself" for a command-line client). This is what tells you whether you started the connection |
-| Registered by | A registration checked against a document the app's publisher published (CIMD), or dynamic client registration (DCR), which anyone can do |
-| App name | Marked "declared by the app itself, not verified". The app chose it freely, so do not rely on it |
-| Tenant to connect | One of the tenants you belong to. The connection is fixed to it |
-| What to allow | `read` or `write` |
+| After connecting, you are sent back to | Redirect host in large type (`claude.ai`, `chatgpt.com`, or "this computer itself" for a CLI client). Use this to verify you initiated the connection. |
+| Registered by | Either a verified registration checked against the publisher's published metadata (CIMD), or dynamic client registration (DCR), which anyone can submit. |
+| App name | Marked "declared by the app itself, not verified". Because the app chooses this string freely, do not rely on it for trust decisions. |
+| Tenant to connect | Select one of your tenants; the connection is bound to that tenant. |
+| What to allow | Choose `read` or `write`. |
 
-The scopes are:
+Available permission scopes:
 
-| Scope | What it allows |
+| Scope | Permissions |
 |---|---|
-| `read` | Read session status and output. List, search and read memory |
-| `write` | Read, plus act: send to sessions and similar. Save and forget memory |
+| `read` | Read session status and output; list, search, and read memory. |
+| `write` | All `read` permissions plus actions such as sending prompts to sessions, saving memory, and forgetting memory. |
 
-- `read` starts selected. `write` is offered only when the app asked for `write`. You can always choose less than the app asked for
-- Memory is reachable only once you have [allowed outside use of memory](../memory/external.md#prerequisites) and your tenant administrator has not blocked it
-- `admin:dangerous` is never granted this way. Use a token if you need it
+- `read` is selected by default. `write` is available only when requested by the app, and you may grant fewer permissions than requested.
+- Memory is accessible only when you have [allowed outside use of memory](../memory/external.md#prerequisites) and your tenant administrator has not blocked it.
+- `admin:dangerous` cannot be granted via OAuth; issue an API token if you need it.
 
-Once you allow it, the client receives an access token that expires after an hour and renews it on its own to stay connected. You are not asked again.
+After approval, the client receives a 1-hour access token and refreshes it automatically to maintain the connection without further prompts.
 
-## How long a connection lasts
+## Connection lifetime
 
-| It ends when | Then |
+| Expiration condition | Outcome |
 |---|---|
-| It has not been used for 30 days | The app asks you to sign in and allow it again |
-| 90 days have passed since you allowed it | Same |
-| You leave the tenant | It is refused from the next call |
-| A tenant administrator turns MCP OAuth off | Every connection in that tenant is revoked and no new one can be made. Tokens keep working |
+| Unused for 30 days | The app prompts you to sign in and approve again. |
+| 90 days after approval | The app prompts you to sign in and approve again. |
+| You leave the tenant | Subsequent requests are rejected. |
+| A tenant administrator disables MCP OAuth | All existing connections in that tenant are revoked and new ones are blocked. API tokens continue to work. |
 
-What a connection does is recorded in the audit log as an action over MCP.
+Actions performed over an OAuth connection are recorded in the audit log as MCP actions.
 
 ## Check and revoke connected apps
 
-In **⚙Settings → "MCP tokens & apps"**, "**Connected apps**" appears below the token list. The section is shown only when the deployment offers MCP OAuth.
+In **⚙ Settings** → "**MCP tokens & apps**", "**Connected apps**" appears below the token list when the deployment supports MCP OAuth.
 
 ![The "Connected apps" section: a read connection from claude.ai to /mcp/memory and a write connection to /mcp from this computer itself (127.0.0.1), with the second one's "Recent calls" open on tools/call, tools/list and other requests](../../assets/outside-apps-en-light.webp)
 
-| Column | Contents |
+| Column | Description |
 |---|---|
-| App | The app's name, marked "**Self-declared name (unverified)**" |
-| Redirect host | Where you were sent back to when you allowed it |
-| Tenant | The tenant it is connected to |
-| Endpoint | `/mcp (full)` or `/mcp/memory (memory only)` |
-| Scope | `read` or `write` |
-| Connected and Last used | The day you allowed it, and the day it was last used |
+| App | App name, labeled "**Self-declared name (unverified)**". |
+| Redirect host | Redirect host authorized during consent. |
+| Tenant | Target tenant for the connection. |
+| Endpoint | `/mcp (full)` or `/mcp/memory (memory only)`. |
+| Scope | `read` or `write`. |
+| Connected and Last used | Approval date and most recent request date. |
 
-Press "**Revoke**" and confirm, and the connection stops working at once, refresh token included. To use it again, connect again from the app.
+Click "**Revoke**" and confirm to invalidate the connection immediately, including its refresh token. To reconnect later, initiate the flow again from the app.
 
-## When it goes wrong
+## Troubleshooting
 
 ### Connected but no tools appear
 
-Open "**Recent calls**" on a connected app's or a token's row to see the last 50 requests that came in on that connection.
+Open "**Recent calls**" on a connected app or token entry to inspect the last 50 requests received on that connection.
 
-| Column | Contents |
+| Column | Description |
 |---|---|
-| Time and Status | When it arrived, and the HTTP method and status |
-| JSON-RPC | The method (per element in a batch). The number of tools returned for `tools/list`, or the error code |
-| Protocol | The protocol era and version |
-| Client | The client's name and version |
-| Headers | `MCP-Protocol-Version`, whether `Mcp-Method` / `Mcp-Name` were sent, and `Accept` |
-| Latency | The time to answer |
+| Time and Status | Request timestamp, HTTP method, and status code. |
+| JSON-RPC | Method name (per item in a batch), tool count returned for `tools/list`, or error code. |
+| Protocol | Protocol era and version. |
+| Client | Client name and version. |
+| Headers | `MCP-Protocol-Version`, presence of `Mcp-Method` / `Mcp-Name`, and `Accept`. |
+| Latency | Time taken to respond. |
 
-- Tokens, authorization headers, and tool arguments and results are not recorded
-- The list lives only in the Control Plane's memory and is lost on restart
-- With several Control Planes, each keeps its own list, so you see only what the one that answered received. Press "**Refresh**" a few times, or ask an operator to check the Control Plane's log: it records every request, including those refused before sign-in
+- Tokens, authorization headers, and tool arguments and results are never logged.
+- This list is stored only in Control Plane memory and is cleared on restart.
+- With multiple Control Plane instances, each instance maintains its own list, so you see only requests handled by the instance serving your view. Click "**Refresh**" a few times or ask an operator to check Control Plane logs, which record every request including those rejected before sign-in.
 
-### An error page appears instead of the sign-in
+### An error page appears instead of sign-in
 
-Only addresses the deployment approved may receive the sign-in result. By default those are `claude.ai`, `claude.com`, `chatgpt.com`,
-and command-line clients on your own computer (`127.0.0.1`, `localhost`). A client asking to be sent back anywhere else is refused
-with an error page, and no code is sent. To use another client, talk to your administrator.
+Only redirect destinations approved by the deployment can receive the sign-in callback. By default, these are `claude.ai`, `claude.com`, `chatgpt.com`, and local CLI callbacks (`127.0.0.1`, `localhost`). Clients requesting any other redirect destination are rejected with an error page and no authorization code is issued. Contact your administrator to request additional clients.
 
-### A connection that used to work asks you to sign in
+### A previously working connection prompts for sign-in again
 
-It was not used for 30 days, or 90 days have passed since you allowed it. Follow the app's prompt, sign in and allow it again.
+Either 30 days elapsed without activity or 90 days elapsed since approval. Follow the app's prompt to sign in and re-authorize it.
 
 ## Related
 
-- [Drive your workspace from an external Claude](external-claude.md): connect with a token; how an instruction looks to the session
-- [Move work from your own Claude Code into the workspace](move-work-in.md): move work from a Claude Code connected by signing in
-- [Stop outside apps from connecting with OAuth](../../admin/mcp-distribute.md#stop-outside-apps-from-connecting-with-oauth): an administrator enables MCP OAuth
+- [Drive your workspace from an external Claude](external-claude.md): connect with a token and see how instructions appear in sessions
+- [Move work from your own Claude Code into the workspace](move-work-in.md): transfer work from a signed-in Claude Code client
+- [Stop outside apps from connecting with OAuth](../../admin/mcp-distribute.md#stop-outside-apps-from-connecting-with-oauth): how administrators configure MCP OAuth
 - [Handle credentials safely](../security/credentials.md)

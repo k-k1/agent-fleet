@@ -1,5 +1,5 @@
 ---
-audience: "anyone who wants to see and try a web app they started in the workspace"
+audience: "anyone who wants to preview and interact with a web app started in the workspace"
 source_of_truth: "\"Preview\" in the Console's workspace bar, and the browser pane"
 ---
 
@@ -7,117 +7,102 @@ source_of_truth: "\"Preview\" in the Console's workspace bar, and the browser pa
 
 English | [日本語](browser-pane.ja.md)
 
-Open a dev server or web app started inside the workspace right where it is, without exposing a port or recreating the
-container. Use the browser pane to try the screen by hand, and the lightweight preview to look at an HTTP response once.
+Preview dev servers and web apps running inside the workspace without exposing external ports or recreating the container. Use the browser pane to interact with the UI directly, or use the lightweight preview to inspect a single HTTP response.
 
-## How it works
-
-| What you do | What the agent does |
-|---|---|
-| Ask for the dev server to be started | Starts it inside the workspace and tells you the port |
-| Enter the port under "Preview" and open it | ― |
-| Try the screen that opens | ― |
-
-Agents have no tool to open or see your browser pane. What the pane shows is yours to check.
+Agents have no tool to open or view your browser pane; verifying what appears in the pane is up to you.
 
 ## Choose how to open it
 
-| Way | Button | Good for |
+| Method | Button | Best for |
 |---|---|---|
-| Preview subdomain | "**Open in new tab**" | The most natural way. The app is served at its own root and behaves like any website. Only where they are issued ([Use preview subdomains](subdomains.md)) |
-| Browser pane | "**Open in pane**" | Screens you try by hand. HMR, WebSocket, SSE, cookies, redirects and absolute-path assets behave as on a normal localhost |
-| Lightweight preview | "**Lightweight preview**" | A one-off look at an HTTP response, such as JSON or a health check |
+| Preview subdomain | "**Open in new tab**" | Serves the app at its own root so it behaves like a standard website. Available only on deployments that issue subdomains ([Use preview subdomains](subdomains.md)). |
+| Browser pane | "**Open in pane**" | Interactive UI testing. HMR, WebSocket, SSE, cookies, redirects, and absolute-path assets work just like on local `localhost`. |
+| Lightweight preview | "**Lightweight preview**" | One-off inspection of HTTP responses such as JSON or health checks. |
 
-When in doubt, use the subdomain if there is one, otherwise the browser pane. The detailed difference between the two
-routes is in [Browser pane — the usage contract](../../ref/browser-pane.md).
+When in doubt, use a preview subdomain if available, or otherwise the browser pane. For the technical differences between the two paths, see [Browser pane — the usage contract](../../ref/browser-pane.md).
 
-The lightweight preview's URL is a sub-path, `/preview/<port>/`, so an app that uses absolute paths such as
-`/static/...`, or a screen that relies on the root path or the cookie path, breaks.
+The lightweight preview serves under a `/preview/<port>/` subpath, which breaks apps that rely on root-relative paths such as `/static/...` or root-scoped cookies.
 
-- Where there is a preview domain, the lightweight preview forwards to the preview subdomain as well
-- Where there is none, the page cannot keep its own cookies or storage, and its own WebSocket is refused.
-  Plain HTML and ordinary scripts work, but open an app such as Vite or Next.js with "Open in pane"
+- Where a preview domain is configured, the lightweight preview also redirects to the preview subdomain.
+- Without a preview domain, pages in the lightweight preview cannot persist their own cookies or web storage, and self-targeted WebSockets are rejected. Plain HTML and simple scripts work, but apps such as Vite or Next.js should be opened with "**Open in pane**".
 
 ## Open it
 
-1. Have a shell or an agent start the dev server. Make it listen on `127.0.0.1` (or on every interface) inside the workspace
-2. Open "**Preview**" in the workspace bar
-3. Enter the port number under "**Open a specific port**". Add a path starting with `/` if you need one
-4. The prominent button, or Enter, opens it the default way. The buttons beside it pick another way
+1. Start your dev server in a shell or through an agent, listening on `127.0.0.1` (or all interfaces) inside the workspace.
+2. Open "**Preview**" in the workspace bar.
+3. Enter the port number under "**Open a specific port**", and optionally add a path starting with `/`.
+4. Click the primary button or press Enter to open with the default method, or click one of the adjacent buttons to pick another method.
 
 ![The Preview popover: port 5173 and path / under "Open a specific port", the Open in new tab, Open in pane and Lightweight preview buttons, and below them the :3000 and :8080 entries of "Preview URLs (this start)"](../../assets/preview-pop-en-light.webp)
 
-- The default is the subdomain when preview URLs have been issued, otherwise the browser pane, and the lightweight preview where there is no browser pane. Ways you cannot use are greyed out
-- Ports from 1 to 65535 are accepted. 7700 is Agent Fleet's own and cannot be opened. A host name or an outside URL cannot be entered
-- All of them work only while the workspace is running
-- On a phone the workspace bar has no "Preview". Open **⋯** at the right end for the same fields and buttons
+- The default method is the preview subdomain if issued, otherwise the browser pane, and the lightweight preview where no browser pane is supported. Unavailable methods are disabled.
+- Valid ports are `1`–`65535`, excluding `7700` (reserved by Agent Fleet). Hostnames and external URLs are not accepted.
+- All preview methods require the workspace to be running.
+- On mobile screens, open **⋯** at the right end of the workspace bar to access the same fields and buttons.
 
-There are other ways in, too.
+Additional entry points:
 
-- **A port on a session row**: ports being listened on show on the session's row. Click to open the default way; the ⋯ beside it (or right-click, or long-press) picks the way
-- **A link in a document**: a URL such as `http://127.0.0.1:3000/` in a reply or document opens in the lightweight preview (the subdomain if issued); how to open it in the pane instead is in [View documents and diagrams](../files/view.md#links-in-documents)
+- **Session entry ports**: Listening ports appear on the session entry. Click to open with the default method, or use **⋯** (right-click or long-press) to choose a method.
+- **Links in documents**: Clicking a URL such as `http://127.0.0.1:3000/` in a message or document opens it in the lightweight preview (or subdomain if issued). To open it in the browser pane instead, see [View documents and diagrams](../files/view.md#links-in-documents).
 
 ## Examples by setup
 
-| Setup | What to enter | Way to open |
+| Setup | Port and path | Recommended method |
 |---|---|---|
-| Node, Vite | `5173` and `/` | HMR uses a WebSocket, so the browser pane |
-| Spring Boot | `8080` and `/` or `/actuator/health` | Screens with redirects or cookies in the browser pane. Just the health JSON, the lightweight preview |
-| API only | `8080` and `/api/health` | Checking JSON, the lightweight preview. With SSE, cookies or redirects, the browser pane |
-| Frontend and API (two ports) | `5173` and `8080` | The subdomain if you have one (each port gets its URL). Otherwise open `5173` in the browser pane; fetch, WebSocket and SSE to `8080` work from there (with CORS set up, as in any browser) |
+| Node / Vite | `5173` and `/` | Browser pane, because HMR requires WebSocket. |
+| Spring Boot | `8080` and `/` or `/actuator/health` | Browser pane for screens with redirects or cookies; lightweight preview for inspecting health JSON. |
+| API only | `8080` and `/api/health` | Lightweight preview for checking JSON; browser pane if using SSE, cookies, or redirects. |
+| Frontend and API (two ports) | `5173` and `8080` | Preview subdomain if available (each port gets its own URL); otherwise open `5173` in the browser pane, from which `fetch`, WebSocket, and SSE to `8080` work with standard CORS configuration. |
 
-For Spring Boot links and redirects to resolve correctly, set `server.forward-headers-strategy=framework` (or `native`) in the app.
+For Spring Boot to resolve links and redirects accurately, set `server.forward-headers-strategy=framework` (or `native`).
 
 ## Operate the browser pane
 
-Inside the pane you can click, scroll, type (Japanese too), go back and forward, reload and change the path.
-The pane's "Console" lets you read and copy the page's `error` and `warn` logs.
+Inside the pane you can click, scroll, type text (including Japanese IME input), navigate back/forward, reload, and change the URL path. The "**Console**" button in the pane header opens the log drawer to view and copy page `error` and `warn` logs.
 
-On a touch screen such as a tablet:
+Touch devices such as tablets support the following gestures:
 
-| Gesture | What it does |
+| Gesture | Action |
 |---|---|
-| Swipe | Scroll |
-| Tap | Click |
-| Long-press and drag | Select text, move a slider |
-| Two-finger pinch | Zoom. The page is redrawn at the narrower width, so text stays readable at full size |
-| Double-tap | Toggle between fit-to-width and 100% |
+| Swipe | Scroll. |
+| Tap | Click. |
+| Long-press and drag | Select text or drag sliders. |
+| Two-finger pinch | Zoom (reflows the page to the narrower viewport so text remains crisp at full size). |
+| Double-tap | Toggle between fit-to-width and 100% scale. |
 
-A tap does not bring up the keyboard. To type into a field, tap the field, then open the keyboard with the keyboard
-button at the bottom left of the pane.
+Tapping an input field does not open the on-screen keyboard automatically. Tap the field first, then tap the keyboard button at the bottom left of the pane.
 
-## Good to know
+## Notes
 
-- There are limits on how many panes can be open, the view size and the frame rate ([Limits and defaults](../../ref/limits.md#product-limits)). It is not meant for video or fast-moving screens
-- Switching the pane to another view or putting it in the background stops drawing, and the page is kept for a while. Come back soon and it is as you left it; later, it reopens from the same port and path
-- Stopping and starting the workspace, reloading the Console, or "**Reconnect**" reopens it from the same port and path automatically, but cookies and half-typed input do not come back
-- It is not a browser for outside URLs; it opens the workspace's ports only. Nor is it a replacement for developer tools
+- Open pane count, display resolution, and frame rate are capped ([Limits and defaults](../../ref/limits.md#product-limits)). The browser pane is not intended for video playback or high-frame-rate views.
+- Switching away from a pane or moving it to the background pauses rendering and preserves page state temporarily. Returning quickly restores the state; after a longer timeout, it reloads the same port and path.
+- Stopping and starting the workspace, reloading the Console, or clicking "**Reconnect**" automatically reopens the same port and path, without preserving cookies or unsaved form input.
+- The pane only opens workspace-local ports and is not a general-purpose browser or replacement for browser developer tools.
 
-## When it goes wrong
+## Troubleshooting
 
 ### The pane shows a state instead of the page
 
-| State | Meaning | What to do |
+| State | Meaning | Resolution |
 |---|---|---|
-| `target-unreachable` | Nothing answers at that port and path yet. Waiting for the dev server to start looks like this too | Check the port, the path and that the server is listening; once it is up, "**Reload**". If it stays, "**Reconnect**" |
-| `target-unreachable` (does not speak HTTP) | Something listens on the port, but it is not a web server | Check that it is not a database or debugger port |
-| `target-unreachable` (running HTTPS) | The dev server serves HTTPS | Turn HTTPS off in the dev server, then "**Reconnect**" |
-| `disconnected` | The connection to the pane dropped | Check that the workspace is running and the network is back, then "**Reconnect**" |
-| `crashed` | The browser inside the workspace crashed | "**Reconnect**". If it repeats, check the workspace's memory use and the app you opened |
+| `target-unreachable` | Nothing is responding on that port and path yet (also shown while a dev server starts up). | Verify the port, path, and server status, then click "**Reload**" once running. If it persists, click "**Reconnect**". |
+| `target-unreachable` (does not speak HTTP) | A process is listening on the port, but it is not an HTTP server. | Confirm the port does not belong to a database or debugger. |
+| `target-unreachable` (running HTTPS) | The dev server is serving HTTPS. | Disable HTTPS on the dev server and click "**Reconnect**". |
+| `disconnected` | Connection to the pane dropped. | Confirm the workspace is running and network connectivity is restored, then click "**Reconnect**". |
+| `crashed` | The browser process inside the workspace crashed. | Click "**Reconnect**". If it recurs, check workspace memory usage and the target app. |
 
-Opening it while the workspace is stopped or starting says so. Open it again once it is running.
+Opening the pane while the workspace is stopped or starting displays that status; reopen once the workspace is running.
 
 ### "Open in pane" cannot be pressed
 
-A deployment that runs workspaces on Kubernetes (a preview) or ECS Fargate has no browser pane. Chromium's sandbox
-cannot start in its restricted container, and the tooltip and hint say so.
+Deployments running workspaces on Kubernetes (preview) or ECS Fargate do not include the browser pane because Chromium's sandbox cannot run inside restricted containers. The tooltip and hint explain this limitation.
 
-- The lightweight preview works. Ports on session rows open in the lightweight preview too
-- A browser pane left in a saved layout shows the reason and a button that opens the same page in the lightweight preview
+- The lightweight preview remains available, and ports on session entries open in the lightweight preview as well.
+- Any browser pane left over in a saved layout shows the reason along with a button to open the same page in the lightweight preview.
 
 ## Related
 
-- [Use preview subdomains](subdomains.md): open the app at its own root URL, show it to others
-- [Try Google sign-in on a preview](dev-signin.md): try sign-in on a preview URL
-- [Operate a browser the agent opened](agent-browser.md): log in and the like in the agent's browser for it
-- [Browser pane — the usage contract](../../ref/browser-pane.md): the detailed difference between the two routes
+- [Use preview subdomains](subdomains.md): open the app at its own root URL and share it with others
+- [Try Google sign-in on a preview](dev-signin.md): test sign-in on preview URLs
+- [Operate a browser the agent opened](agent-browser.md): complete login or consent steps in an agent's browser
+- [Browser pane — the usage contract](../../ref/browser-pane.md): detailed comparison of the two preview paths

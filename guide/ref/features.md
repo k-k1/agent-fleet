@@ -69,7 +69,7 @@ This catalog lists Agent Fleet features, the minimum [role](roles.md) required t
 | `.drawio` diagrams | member | Files → a `.drawio` file | [View documents and diagrams](../user/files/view.md) |
 | PDF and Office document preview | member | Files → that document | [View documents and diagrams](../user/files/view.md) |
 | Image generation — make pictures in bulk without an agent | member | activity bar → Images, or leader `g i` | [Generate images](../user/images/generate.md) |
-| Edit and inpaint — reference pictures, a mask file, instruction-edit models | member | image generation → Advanced → Operation | [Generate images](../user/images/generate.md#edit-a-picture-you-have) |
+| Edit and inpaint — reference pictures, a mask file, instruction-edit models | member | image generation → Details → Operation | [Generate images](../user/images/generate.md#edit-a-picture-you-have) |
 | LoRAs with their trigger words, shown before you pick one | member | image generation → LoRAs | [Generate images](../user/images/generate.md#write-the-prompt) |
 | Image studio — refine the draft by talking to an agent, a person presses generate (edit history, versions, picture history) | member | image generation → Attach an agent | [Finish an image in the studio](../user/images/studio.md) |
 | Image knowledge notes — four sections per model and per family, in `~/imagegen-knowledge/` | member | image generation → Notes, or the file tree | [Finish an image in the studio](../user/images/studio.md#grow-the-knowledge-notes) |

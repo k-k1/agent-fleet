@@ -1,5 +1,5 @@
 ---
-audience: "anyone who wants an agent to make pictures during a conversation"
+audience: "anyone who wants an agent to generate images during a conversation"
 source_of_truth: "the Console's Settings > \"Image generation\", and the session's generate_image tool"
 ---
 
@@ -7,54 +7,52 @@ source_of_truth: "the Console's Settings > \"Image generation\", and the session
 
 English | [日本語](from-session.ja.md)
 
-Turn image generation on in Settings and a session makes pictures for you from a prompt.
-Use it for what text cannot carry: a rough sketch for a diagram, a stand-in picture for a mock-up, an illustration for a README.
+Enable image generation in Settings to let a session generate images from prompts. Use this for assets that cannot be conveyed in text alone, such as rough architecture sketches, mock-up placeholders, or README illustrations.
 
-## How it works
+## Overview
 
-| What you do | What the agent does |
+| User action | Agent action |
 |---|---|
-| Turn "Image generation" on in Settings | Gets the `generate_image` tool in sessions started from then on |
-| Ask for what you want drawn | Writes the prompt and makes the picture with the first usable provider in your order |
-| Name a provider (optional) | Makes it with that provider only |
-| Look at the picture | Shows it as a card in the conversation, noting anything that did not come out as asked |
+| Turn on "**Image generation**" in Settings. | Gains access to the `generate_image` tool in sessions started afterward. |
+| Request an image in conversation. | Writes a prompt and generates the image using the first available provider in your priority order. |
+| Specify a provider (optional). | Generates the image using only the specified provider. |
+| Review the generated image. | Displays the result as a card in the conversation and notes any differences from the request. |
 
-## Before you start
+## Prerequisites
 
-- This deployment has an image engine, or you have connected the Codex or Antigravity CLI
-- With no usable provider at all, the feature does not appear
+- This deployment has an image engine configured, or you are logged in to the Codex or Antigravity CLI.
+- If no usable provider is available, this feature does not appear.
 
-## Turn it on
+## Enable image generation
 
-Turn on "**Image generation**" under **⚙ Settings → "Image generation"**. It is off by default.
+Open **⚙ Settings** → "**Image generation**" and turn on "**Image generation**". It is off by default.
 
 ![The Settings "Image generation" page. "Image generation" is on, and under it "Image provider order" lists 1 comfy (ComfyUI), 2 Antigravity, 3 Codex, each with up and down arrows](../../assets/images-settings-en-light.webp)
 
-- It applies to **sessions started from then on**. A running session stays as it is until restarted
-- When an administrator enables or disables a model or a LoRA, running sessions learn of it within about a minute; no restart is needed
+- The setting applies **starting with the next session launched**. Running sessions keep their previous behavior until restarted.
+- When an administrator enables or disables a model or LoRA, running sessions pick up the change within about a minute without restarting.
 
-### Set the provider order
+### Provider order
 
-With it on, "**Image provider order**" appears. It lists the providers this workspace can use; reorder them with the arrows.
+When enabled, "**Image provider order**" appears, listing the providers available to this workspace. Use the arrows to reorder them.
 
-| Row | Provider | What it spends |
+| Item | Provider | Resource consumed |
 |---|---|---|
-| The engine's name (ComfyUI or OpenAI-compatible) | An engine this deployment runs itself | A GPU the deployment pays for. None of your plans |
-| Antigravity | The Antigravity CLI | Your Gemini / Antigravity plan's usage |
-| Codex | The Codex CLI | Your ChatGPT plan's usage |
+| Engine name (ComfyUI or OpenAI-compatible) | An engine operated by this deployment | Deployment GPU (no user plan quota consumed) |
+| Antigravity | Antigravity CLI | Your Gemini / Antigravity plan quota |
+| Codex | Codex CLI | Your ChatGPT plan quota |
 
-- The first usable one is used. **A failed call falls through to the next provider**
-- By default the deployment's engines come first and external services after them
-- A provider added later is placed the same way (deployment engines at the front, external services at the back) without moving anything you ranked
-- While the workspace is stopped, only the default order is shown
+- Providers are tried from top to bottom. **If a call fails, it falls back to the next provider.**
+- By default, deployment engines are placed first, followed by external services.
+- When a new provider is added later, deployment engines are added to the front and external services to the back without altering your existing order.
+- While the workspace is stopped, only the default order is displayed.
 
 > [!IMPORTANT]
-> A picture made through a CLI provider spends that plan's usage, picture by picture, three to five times faster than text does.
-> Which plan is spent follows the order, so if you do not want to spend one of them, move it down.
+> Images generated through a CLI provider consume that plan's quota on every image, roughly three to five times faster than text interactions. Which plan is consumed follows the priority order; reorder the list if you want to avoid spending a specific plan's quota.
 
-## Ask
+## Request an image
 
-Just ask as usual.
+Ask in a prompt as usual:
 
 > Make a rough sketch for this architecture diagram
 
@@ -62,67 +60,67 @@ Just ask as usual.
 
 > I want to compare the same prompt on the deployment's engine and on Antigravity
 
-- **You can name a provider.** Say "use Codex", or a name shown in the order, and the agent picks that provider
-- A named provider does not fall through to the next one when it fails, so a service you did not choose is never charged. If it is not ready, you get its own error (not logged in, for example)
-- A comparison spends one picture's worth on each provider
-- Without a name, the order decides
+- **Specify a provider**: Naming a provider (such as "use Codex" or a name shown in the order) restricts generation to that provider.
+- A specified provider does not fall back to the next one if it fails, preventing charges or quota usage on services you did not choose. If it is not ready, its own error is returned (for example, not logged in).
+- Comparing multiple providers consumes one image worth of quota on each provider.
+- Without a provider name, the configured priority order is used.
 
-### Sessions that can use it
+### Supported sessions
 
-| Session | Providers it can use |
+| Session | Available providers |
 |---|---|
-| claude, opencode and other sessions | Everything in the order |
-| A codex session | All but Codex. Codex's pictures come from codex's built-in image generation |
-| An agy session | All but Antigravity. Antigravity's pictures come from agy's own image generation |
-| A session attached to a studio | None ([Finish an image in the studio](studio.md)) |
+| `claude`, `opencode`, and other sessions | All providers in the configured order |
+| `codex` sessions | All except Codex (use `codex`'s built-in image generation for Codex images) |
+| `agy` sessions | All except Antigravity (use `agy`'s built-in image generation for Antigravity images) |
+| Sessions attached to a studio | None (see [Finish an image in the studio](studio.md)) |
 
-A session's own CLI is left out so the same tool is not started again and its usage paid twice. A session left with no usable provider does not get the tool at all.
+A session excludes its own CLI provider to avoid launching the same CLI again and double-counting quota. If no usable provider remains for a session, the tool is omitted.
 
-## What you can ask for
+## Supported parameters
 
-| Request | Deployment engine | Codex | Antigravity |
+| Parameter | Deployment engine | Codex | Antigravity |
 |---|---|---|---|
-| Size | Yes | Passed on as a wish; a different size can come back | No exact size |
-| Aspect ratio | Given through the size | No | 1:1, 2:3, 3:2, 3:4, 4:3, 9:16, 16:9 |
-| steps, cfg, sampler, scheduler, seed, negative, LoRA strength | Yes | — | — |
-| clip skip, guidance, shift | Yes, on a model of that family | — | — |
+| Size | Supported. | Passed as a hint; a different size may be returned. | Exact size cannot be selected. |
+| Aspect ratio | Specified via size. | Not supported. | 1:1, 2:3, 3:2, 3:4, 4:3, 9:16, 16:9. |
+| steps, cfg, sampler, scheduler, seed, negative, LoRA strength | Supported. | — | — |
+| clip skip, guidance, shift | Supported on matching model families. | — | — |
 
-- **Size, background and count are wishes, not guarantees.** The agent is told what actually came back. When the finished size matters, check the picture yourself
-- **On a deployment engine**, a field left out uses the model's published value. A setting the model's family does not read (cfg on FLUX.1, for example) is not silently dropped: the result names it as not applied
-- **When you ask for a LoRA**, the tool gives the agent each adapter's trigger words and asks it to put one in the prompt. A LoRA used without its trigger word is noted in the result
+- **Size, background, and count are treated as requests rather than guarantees.** The agent is informed of what was actually returned. Check the generated image directly when exact dimensions matter.
+- **On a deployment engine**, omitted parameters use the model's published defaults. Settings ignored by the model family (such as `cfg` on FLUX.1) are not silently dropped; they are listed by name as not applied in the result.
+- **When using a LoRA**, the tool supplies each adapter's trigger words to the agent and prompts it to include one. A LoRA used without its trigger word is noted in the result.
 
-## See the picture
+## View generated images
 
-- The picture appears as a card in the conversation. Click to enlarge it, or open it in a pane
-- When something did not come out as asked, a note above the card says so, such as a size that differs from the one requested
-- Cards appear in claude, opencode and GitHub Copilot sessions. In other sessions the agent gets the file's path and no picture shows in the conversation
-- Which provider made it is kept in the picture's record
+- Generated images appear as cards in the conversation. Click a card to enlarge it or open it in a pane.
+- If any parameter differed from the request (such as actual size vs. requested size), a note appears above the card.
+- Cards appear in `claude`, `opencode`, and GitHub Copilot sessions. In other sessions, the agent receives the file path and no image card is shown in the conversation.
+- The provider used is recorded in the image metadata.
 
-Pictures go into a folder per session and are deleted automatically after 30 days. Open them in the [image gallery](gallery.md#see-the-pictures-a-session-made) from "**Generated images (N)**" in the session's right-click menu.
+Generated images are stored in a per-session folder and automatically deleted after 30 days. Open them in the [image gallery](gallery.md#see-the-pictures-a-session-made) from "**Generated images (N)**" in the session's right-click menu.
 
-## Use it more safely
+## Security and quota notes
 
-- **The prompt is sent to the provider** (OpenAI, Google, or the deployment's engine). Do not have pictures made from instructions that contain anything confidential
-- To keep your plans' usage untouched, put the deployment's engine first, or ask the agent not to name a CLI provider
+- **Prompts are sent to the provider** (OpenAI, Google, or the deployment's engine). Do not generate images from prompts containing confidential data.
+- To preserve personal plan quotas, place the deployment's engine first in the priority order or instruct the agent not to select a CLI provider.
 
-## When it goes wrong
+## Troubleshooting
 
 ### The session has no image generation tool
 
-- The session started before you turned "Image generation" on. Restart it
-- The session is attached to a studio. In a studio, pictures are made with the buttons
-- The session has no usable provider: the deployment has no engine and no other CLI is connected
+- The session started before **Image generation** was enabled. Restart the session.
+- The session is attached to a studio. Use the studio pane buttons instead.
+- The session has no usable provider because the deployment has no image engine and no other CLI is logged in.
 
-### The picture came back at a different size
+### The generated image has a different size
 
-On Codex and Antigravity the size is only passed on as a wish. The card's note gives the actual size. To decide the size, have it made on the deployment's engine.
+On Codex and Antigravity, size is passed only as a preference. The card's note reports the actual dimensions. Use the deployment's engine when exact dimensions are required.
 
-### A plan's usage dropped more than expected
+### Plan quota dropped faster than expected
 
-A CLI provider is being used. Put the deployment's engine first in the order, or name it when you ask.
+A CLI provider was used. Place the deployment's engine at the top of the priority order, or specify the deployment's engine in your prompt.
 
 ## Related
 
-- [Generate images](generate.md): make pictures in bulk without an agent
+- [Generate images](generate.md): generate images in bulk without an agent
 - [Finish an image in the studio](studio.md): refine the draft by talking to an agent
-- [Use the image gallery](gallery.md): look through the pictures sessions made
+- [Use the image gallery](gallery.md): browse generated images in one place
