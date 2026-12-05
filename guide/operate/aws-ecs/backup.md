@@ -133,27 +133,35 @@ aws backup describe-restore-job --restore-job-id <id>    # wait for COMPLETED
 
 The restored copy is outside every access point, so no workspace can see it. Putting it back needs a mount of the file system root. The template provides one role for that: the home task's (`HomeOpsEfsRoleArn`, an output of `10-data`), which the file system policy allows to mount the root with IAM authorization and TLS. A task role without an EFS client grant of its own fails to mount.
 
-So the copy-back runs as a one-off Fargate task built from the home task's definition, `af-<ingress stack>-home-ops`, which already has that role and the volume (the root `/` at `/mnt/efs`, transit encryption and IAM authorization on). It needs a definition of its own: the image's entrypoint is the Control Plane, and `--overrides` replaces the command but never the entrypoint. The image's `sh` is dash, so the scripts must be plain POSIX `sh` (no `<(…)`, no arrays).
+So the copy-back runs as a one-off Fargate task built from the home task's definition, `af-<ingress stack>-home-ops`, which already has that role and the volume (the root `/` at `/mnt/efs`, transit encryption and IAM authorization on). It needs a definition of its own: the image's entrypoint is the Control Plane, and `--overrides` replaces the command but never the entrypoint. The image's `sh` is dash, so the scripts must be plain POSIX `sh` (no `<(…)`, no arrays). `TD` keeps the exact revision registered here, so `runops` and the cleanup never pick up another deployment's or another run's definition.
 
 ```bash
 INGRESS=<ingress stack>
 aws ecs describe-task-definition --task-definition "af-$INGRESS-home-ops" --query taskDefinition \
-  | jq '{family: "af-restore-oneoff", taskRoleArn, executionRoleArn, networkMode,
+  | jq --arg f "af-$INGRESS-restore" '{family: $f, taskRoleArn, executionRoleArn, networkMode,
          requiresCompatibilities, cpu, memory, runtimePlatform, volumes,
          containerDefinitions: [.containerDefinitions[0]
            | {name: "ops", image, essential, user, mountPoints, logConfiguration,
               entryPoint: ["sh", "-c"]}]}' > restore-td.json
-aws ecs register-task-definition --cli-input-json file://restore-td.json \
-  --query 'taskDefinition.taskDefinitionArn' --output text
+TD=$(aws ecs register-task-definition --cli-input-json file://restore-td.json \
+  --query 'taskDefinition.taskDefinitionArn' --output text); echo "$TD"
 ```
 
-`runops` runs a script file in it as root, waits until the task has stopped, and fails unless the script exited 0. The task runs in the private subnets (the `PrivateSubnets` output of `00-network`) with the home task's security group (the `HomeOpsSgId` output of `10-data`; the workspace security group no longer reaches the file system once `EfsWorkspaceIngress=deny`). The cluster is the `ClusterName` output of `20-platform`. The script's output goes to the log group `/af/<ingress stack>/ws`, stream `home-ops/ops/<task id>`.
+Set the restore's inputs once, in the same shell. `runops` puts them at the top of every script it runs, so the scripts below are used as they are on both runtimes.
+
+```bash
+M=<membership>; TS=<ts>                  # the restore lands in /aws-backup-restore_<ts>
+DIRS="claude-config home-keep"           # ecs: DIRS="claude-config home"
+```
+
+`runops` runs a script file in the task as root, waits until the task has stopped, and fails unless the script exited 0. The task runs in the private subnets (the `PrivateSubnets` output of `00-network`) with the home task's security group (the `HomeOpsSgId` output of `10-data`; the workspace security group no longer reaches the file system once `EfsWorkspaceIngress=deny`). The cluster is the `ClusterName` output of `20-platform`. The script's output goes to the log group `/af/<ingress stack>/ws`, stream `home-ops/ops/<task id>`.
 
 ```bash
 runops() {
-  t=$(aws ecs run-task --cluster <cluster> --launch-type FARGATE --task-definition af-restore-oneoff \
+  s=$(printf 'M=%s; TS=%s; DIRS="%s"\n' "$M" "$TS" "$DIRS"; cat "$1")
+  t=$(aws ecs run-task --cluster <cluster> --launch-type FARGATE --task-definition "$TD" \
     --network-configuration 'awsvpcConfiguration={subnets=[<subnet-a>,<subnet-b>],securityGroups=[<home-ops sg>],assignPublicIp=DISABLED}' \
-    --overrides "$(jq -n --rawfile s "$1" '{containerOverrides: [{name: "ops", command: [$s]}]}')" \
+    --overrides "$(jq -n --arg s "$s" '{containerOverrides: [{name: "ops", command: [$s]}]}')" \
     --query 'tasks[0].taskArn' --output text) || return
   echo "task ${t##*/}, log stream home-ops/ops/${t##*/}"
   aws ecs wait tasks-stopped --cluster <cluster> --tasks "$t" || return   # gives up after 10 minutes: run the wait again
@@ -162,46 +170,52 @@ runops() {
 }
 ```
 
-The scripts below name the member's directories once, in `DIRS`: `claude-config home-keep` on `ecs-ec2`, `claude-config home` on `ecs`.
+For each directory, `swap.sh` first writes a record beside it, `<membership>.restore-state`: `had` when the member had the directory, `none` when they did not. `rollback.sh` reads it, so it returns every directory to how it was from any point the swap reached: it puts a moved-aside original back, and removes a directory the swap created. `clean.sh` deletes the records with the rest.
 
 1. Stop that member's workspace and ask them not to start it, so nothing writes to the directory while it is replaced
-2. Swap the directories. The script checks every directory before it changes anything, and copies them all before it moves a live one, so a failure up to the copy leaves the live directories as they were; read the log, fix the cause and run it again. A directory the member no longer has is simply restored. Ownership comes back as it was backed up, which is the access point's uid/gid
+2. Swap the directories. The script checks every directory before it changes anything, and copies them all before it moves a live one. If it fails, run `rollback.sh` (step 3), fix the cause and run it again. Ownership comes back as it was backed up, which is the access point's uid/gid
 
    ```bash
    cat > swap.sh <<'EOF'
    set -eu
-   M=<membership>; R=/mnt/efs/aws-backup-restore_<ts>
-   DIRS="claude-config home-keep"
+   R=/mnt/efs/aws-backup-restore_$TS
    cd /mnt/efs
    for d in $DIRS; do
      [ -d "$R/$d/$M" ] || { echo "no restored copy at $R/$d/$M"; exit 1; }
-     [ ! -e "$d/$M.before-restore" ] || { echo "$d/$M.before-restore exists: roll back or clean up the earlier run first"; exit 1; }
+     if [ -e "$d/$M.restore-state" ] || [ -e "$d/$M.before-restore" ]; then
+       echo "$d/$M: an earlier run is not rolled back or cleaned up"; exit 1
+     fi
+   done
+   for d in $DIRS; do
+     if [ -e "$d/$M" ]; then echo had > "$d/$M.restore-state"; else echo none > "$d/$M.restore-state"; fi
    done
    for d in $DIRS; do rm -rf "$d/$M.restoring"; cp -a "$R/$d/$M" "$d/$M.restoring"; done
    for d in $DIRS; do
      if [ -e "$d/$M" ]; then mv "$d/$M" "$d/$M.before-restore"; fi
      mv "$d/$M.restoring" "$d/$M"
    done
-   for d in $DIRS; do ls -lnd "$d/$M"*; done
+   for d in $DIRS; do echo "$d/$M: $(cat "$d/$M.restore-state")"; ls -lnd "$d/$M"; done
    EOF
    runops swap.sh
    ```
 
-   If it failed after the copy (in the moves), run `rollback.sh` from step 3 before anything else
-3. Start the workspace and have the member confirm. If something is wrong, stop the workspace again, wait until it shows as stopped, and put the moved-aside directories back; start it only after `runops` has returned 0
+3. Start the workspace and have the member confirm. If something is wrong, stop the workspace again, wait until it shows as stopped, and roll back; start it only after `runops` has returned 0
 
    ```bash
    cat > rollback.sh <<'EOF'
    set -eu
-   M=<membership>; DIRS="claude-config home-keep"
    cd /mnt/efs
    for d in $DIRS; do
+     [ -e "$d/$M.restore-state" ] || continue
      rm -rf "$d/$M.restoring"
-     [ -e "$d/$M.before-restore" ] || continue
-     rm -rf "$d/$M"
-     mv "$d/$M.before-restore" "$d/$M"
+     case "$(cat "$d/$M.restore-state")" in
+       had)  if [ -e "$d/$M.before-restore" ]; then rm -rf "$d/$M"; mv "$d/$M.before-restore" "$d/$M"; fi ;;
+       none) rm -rf "$d/$M" ;;
+       *)    echo "$d/$M.restore-state: unknown"; exit 1 ;;
+     esac
+     rm -f "$d/$M.restore-state"
+     if [ -e "$d/$M" ]; then ls -lnd "$d/$M"; else echo "$d/$M: absent, as before"; fi
    done
-   for d in $DIRS; do ls -lnd "$d/$M"*; done
    EOF
    runops rollback.sh
    ```
@@ -211,14 +225,13 @@ The scripts below name the member's directories once, in `DIRS`: `claude-config 
    ```bash
    cat > clean.sh <<'EOF'
    set -eu
-   M=<membership>; DIRS="claude-config home-keep"
    cd /mnt/efs
-   for d in $DIRS; do rm -rf "$d/$M.before-restore" "$d/$M.restoring"; done
-   rm -rf aws-backup-restore_<ts>
+   for d in $DIRS; do rm -rf "$d/$M.before-restore" "$d/$M.restoring" "$d/$M.restore-state"; done
+   rm -rf "aws-backup-restore_$TS"
    EOF
    runops clean.sh
-   aws ecs deregister-task-definition --task-definition af-restore-oneoff:<revision>
-   aws ecs delete-task-definitions --task-definitions af-restore-oneoff:<revision>
+   aws ecs deregister-task-definition --task-definition "$TD"
+   aws ecs delete-task-definitions --task-definitions "$TD"
    ```
 
 Measured on an `ecs-ec2` deployment: the restore job for one member took about 90 seconds, and the swapped-in directories matched the originals in type, owner, mode, size and path.
