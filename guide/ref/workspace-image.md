@@ -54,7 +54,7 @@ The tables list the tools provided by the workspace image, their versions, and t
 | [Codex CLI (`codex`)](https://github.com/openai/codex) | OpenAI's coding agent | `0.174.0` | [Apache-2.0](https://github.com/openai/codex/blob/rust-v0.174.0/LICENSE) |
 | [opencode](https://github.com/anomalyco/opencode) | An open-source coding agent that works with many model providers | `2.4.5` | [MIT](https://github.com/anomalyco/opencode/blob/v2.4.5/LICENSE) |
 | [GitHub Copilot CLI (`copilot`)](https://github.com/github/copilot-cli) | GitHub's coding agent | `1.0.121` | [Vendor terms](https://github.com/github/copilot-cli/blob/v1.0.121/LICENSE.md) |
-| [Antigravity CLI (`agy`)](https://antigravity.google/) | Google's coding agent | `1.5.24` | [Vendor terms](https://antigravity.google/terms) |
+| [Antigravity CLI (`agy`)](https://antigravity.google/) | Google's coding agent | `1.5.25` | [Vendor terms](https://antigravity.google/terms) |
 | [Cursor CLI (`cursor-agent`)](https://cursor.com/) | Cursor's coding agent | `2026.12.01-2cce722` | [Vendor terms](https://cursor.com/terms-of-service) |
 | [Kiro CLI (`kiro-cli`)](https://kiro.dev/cli/) | Kiro's coding agent, from AWS | `3.8.1` | [Vendor terms](https://kiro.dev/license/) |
 | [Muse Code (`muse`)](https://dev.meta.ai/) | Meta's coding agent | `1.4.25-R9361.1` | [Vendor terms](https://dev.meta.ai/legal) |
