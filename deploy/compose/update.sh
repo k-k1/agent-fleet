@@ -186,7 +186,8 @@ CP_ID="$(docker compose ps -a -q cp 2>/dev/null)" \
 CP_ID="${CP_ID%%$'\n'*}"
 # Compose reads COMPOSE_FILE from the env files it selects: COMPOSE_ENV_FILES (comma separated,
 # the last one wins), else the default .env unless COMPOSE_DISABLE_ENV_FILE is true (a Go
-# ParseBool value). It accepts the `KEY: value` spelling as well as `KEY=value`.
+# ParseBool value). It accepts `KEY: value` and blanks around `=` as well as `KEY=value`
+# (update.sh refuses those only in the default .env).
 env_compose_file() {
   local files f v out=""
   if [ -n "${COMPOSE_ENV_FILES:-}" ]; then
@@ -199,7 +200,7 @@ env_compose_file() {
     [ -f "$f" ] || continue
     v="$(envval COMPOSE_FILE "$f")"
     if [ -z "$v" ]; then
-      v="$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE[[:space:]]*:[[:space:]]*//p' "$f" | tail -n 1)"
+      v="$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE[[:space:]]*[=:][[:space:]]*//p' "$f" | tail -n 1)"
       v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}"; v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
     fi
     [ -z "$v" ] || out="$v"

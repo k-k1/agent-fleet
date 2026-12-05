@@ -420,6 +420,12 @@ for envs in "COMPOSE_DISABLE_ENV_FILE=0" "COMPOSE_DISABLE_ENV_FILE=false" "COMPO
   [ "$RC" = 0 ] && ! grep -q "config_files" "$LOG" || fail "$envs: rc=$RC"
 done
 
+echo "== case 31f: a later explicit env file may set COMPOSE_FILE with blanks around = =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+echo "A=1" > "$DEP/first.env"; echo "COMPOSE_FILE = docker-compose.yml" > "$DEP/other.env"
+COMPOSE_ENV_FILES=first.env,other.env STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] && ! grep -q "config_files" "$LOG" || fail "blanks around = in an explicit env file: rc=$RC"
+
 echo "== case 32: a running proxy (even one a profile enabled) is stopped and brought back by name; an unlistable project stops the run =="
 new_deploy 0.53.0; make_release 0.54.0 >/dev/null
 AF_VERSION=0.54.0 run
