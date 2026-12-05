@@ -205,7 +205,7 @@ Using a profile for claude's Amazon Bedrock model calls (the "Model route" mark 
 
 ## Read-only lookups with `aws --profile`
 
-Use `af-aws-exec` for deployments, writes, build tools, SDK programs and scripts. The wrapper provides the following behavior.
+Use `af-aws-exec` for deployments, writes, build tools, SDK programs and scripts. The following safeguards are specific to the wrapper.
 
 - It verifies the account with `--account`.
 - It passes temporary credentials to tools whose SDK cannot read an SSO profile (older SDKs such as the AWS SDK for

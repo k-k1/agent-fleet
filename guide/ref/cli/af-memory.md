@@ -219,7 +219,7 @@ af-memory lint [--user | --project <id or name>] [--json] [--apply]
 | `restates-document` | Most of the body is already in a document it anchors (advice, never a reason) |
 
 - Without `--apply` nothing is written, and reading does not count as a use of a memory.
-- The command reads the ref for the default branch on `origin`. The worktree is outside the check’s scope. It does not fetch, so a stale clone produces results for an older revision.
+- The command reads the ref for the default branch on `origin`. The check reads the committed tree directly. It does not fetch, so a stale clone produces results for an older revision.
 - In a partial clone (`git clone --filter`) the symbol check is skipped unless the default branch's files are all present (a checkout of it fetches them).
 - Proposed retired terms may be listed. Whether one goes on your list is decided in the Console.
 - The exit status is 0 when the command succeeds, even if it finds issues.
@@ -297,7 +297,7 @@ A memory of those kinds that does not qualify is listed as `held`, with what it 
 | `changed-recently` | Its current revision is younger than N days. |
 
 - Archived and superseded memories, and the kinds `state` and `log`, are not listed.
-- The repository is read the way `lint` reads it: by ref from `origin`'s default branch, never through a worktree and without a fetch.
+- The repository is read the way `lint` reads it: by ref from `origin`'s default branch, never through a checkout and without a fetch.
 - Reading does not count as a use of a memory. The exit status says whether the command worked.
 
 ## promote-proposal
@@ -337,14 +337,14 @@ diff --git a/AGENTS.md b/AGENTS.md
 ### Proposal checks
 
 1. Agent Fleet scans the text, heading and filename for secrets. A finding withholds both the text and the patch.
-2. The repository’s pre-commit hook runs on the patch in a temporary clone of the default branch. The command uses the hook that Git would run in the worktree, as configured by `core.hooksPath` or the repository’s `hooks/` when unset. The hook receives no Agent credentials or `GIT_*` variables, and its output is shown only on failure. A repository with no applicable hook skips this step.
+2. The repository’s pre-commit hook runs on the patch in a temporary clone of the default branch. The command uses the hook that Git would run in the working directory, as configured by `core.hooksPath` or the repository’s `hooks/` when unset. The hook receives no Agent credentials or `GIT_*` variables, and its output is shown only on failure. A repository with no applicable hook skips this step.
 
 A proposal is ready when the checks pass and the hook leaves the change intact. A hook that reformats the change prevents the proposal from being marked ready. The command displays the input patch in either case.
 
 ### Patch and source revision
 
 - The patch applies to the default branch's revision shown (`[origin/main @ …]`). Nothing is
-  written to the memory store or to a worktree, and nothing is fetched. One proposal runs at a
+  written to the memory store or to a checkout, and nothing is fetched. One proposal runs at a
   time; the hook is stopped after 3 minutes.
 - `from:` names the memory and the revision the text was taken from (`--json` also gives a digest
   of the text). After the merge, the memory is superseded by the document only while it still has

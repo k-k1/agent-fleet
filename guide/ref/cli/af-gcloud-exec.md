@@ -38,7 +38,7 @@ Give only one of `--login` and `--no-login`: when both are given, the last one w
 
 | Status | Meaning |
 |---|---|
-| Command exit status | Returns the exit status of the command if it ran. |
+| Command exit status | Exit status returned by the command if it ran |
 | 1 | Any other refusal or failure (the project differs from `--project`, no token could be minted, for example) |
 | 2 | Usage error |
 | 3 | A login was needed and did not happen (`--no-login`, no login in the Console in time, Ctrl-C while waiting, or the token ended during the run and the login has to be done again) |
