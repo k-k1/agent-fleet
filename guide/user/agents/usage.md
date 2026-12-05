@@ -1,70 +1,66 @@
 ---
 audience: "anyone who wants to check what agents cost and how much they used"
-source_of_truth: "the usage chips on the Console's WS bar, and Settings > Agent usage"
+source_of_truth: "the usage chips on the Console's workspace toolbar, and Settings > Agent usage"
 ---
 
 # Check prices and usage
 
 English | [日本語](usage.ja.md)
 
-Inside the Console you can check model list prices, what is left of your plan's allowance, how long the current conversation is, and what your tokens went on.
-Turn on RTK to use fewer tokens.
+Use the Console to view model list prices, remaining plan quota, conversation context usage and token usage by source. Enable RTK to reduce token usage from command output.
 
-## How it works
+## Usage metrics
 
-| What you want to see | Where to look |
+| Metric | Location |
 |---|---|
-| A model's list price | The model lists of the launch dialog and the settings |
-| How much of your plan's allowance is left | The usage chips on the WS bar |
-| How much context the current conversation uses | The "Context" gauge in the session view |
-| What your tokens went on | ⚙Settings → Agent usage |
-| How much RTK saved | "rtk savings" in ⚙Settings → Agent usage |
+| Model list price | The model lists of the launch dialog and the settings |
+| Remaining plan quota | The usage chips on the workspace toolbar |
+| Conversation context usage | The "Context" gauge in the session view |
+| Token usage breakdown | ⚙Settings → Agent usage |
+| RTK token savings | "rtk savings" in ⚙Settings → Agent usage |
 
-## See model list prices
+## Model list prices
 
 Model lists show each model's **API list price** (input / output per million tokens) and its context length.
 Under the selected model, the cache-read rate and the release date appear too.
 
-- The figures are what models.dev publishes: **the list price when you pay for the API per use**
-- They are not what claude, codex or agy bill you on a subscription. For opencode they are the prices opencode actually charges
-- Models codex has announced it will retire, and models models.dev marks deprecated, carry "**Retiring**"
-- They are not shown for cursor, muse and lcpp models, or for claude tier names (Opus and so on). A full claude ID you registered does show them
+- The list prices come from models.dev and apply to metered API usage.
+- For Claude, Codex and Antigravity subscriptions, these prices do not reflect subscription charges. For OpenCode, the prices reflect OpenCode's rates.
+- Models codex has announced it will retire, and models models.dev marks deprecated, carry "**Retiring**".
+- They are not shown for cursor, muse and lcpp models, or for claude tier names (Opus and so on). A full claude ID you registered does show them.
 
-## See what is left of your allowance
+## Remaining quota
 
-Agents whose account allowance can be read get a **usage chip** on the WS bar. Which ones do is the "Usage / remaining-quota chip" row of the
-[Agents reference](../../ref/agents.md).
+Agents that report account quota have a **usage chip** on the workspace toolbar. For supported agents, see the "Usage / remaining-quota chip" row in the [Agents reference](../../ref/agents.md).
 
-- Only the two most recently used stay on the bar. The rest fold into "**+N**" on the right; press it to open them
-- A folded chip keeps reading its usage, so opening "+N" costs no fresh fetch
-- A chip nearing its cap (95% or more, say) or holding a Full reset comes out even if you have not used that agent lately
-- On a phone they stack inside "⋯" and do not fold
+- By default, the toolbar keeps the two most recently used agents visible. Open "**+N**" on the right to see the remaining usage chips.
+- Folded chips continue to update, so opening "+N" does not trigger another fetch.
+- An agent near its quota limit (for example, 95% or more) or with a pending Full reset can appear even if it was not used recently.
+- On a phone they stack inside "⋯" and do not fold.
 
 Choose how a chip is shown under "**On the WS bar**" in its dropdown.
 
-| Choice | How it is shown |
+| Option | Display behavior |
 |---|---|
-| Always show | Always on the bar, even when not used lately |
-| Auto (default) | On the bar only while it is one of the recently used agents |
-| Always fold | Always inside "+N". It does not come out even near its cap |
+| Always show | Shows the chip on the toolbar, including when the agent has not been used recently. |
+| Auto (default) | Shows the chip on the toolbar only while the agent is among the most recently used. |
+| Always fold | Keeps the chip inside "+N", including when the agent approaches the quota limit. |
 
 To keep a third chip on the bar all the time, choose "**Always show**".
 
-## See how long the conversation is
+## Context usage
 
 Agents with a context gauge show a "**Context**" gauge (`ctx` when narrow) at the top of the session view.
 
-- Hover it for the tokens in use and the limit, broken down into cache reuse, new cache and uncached
-- Near the limit it warns "**May be auto-compacted soon**"
-- The chat view also shows how token use moved turn by turn
+- Hover it for the tokens in use and the limit, broken down into cache reuse, new cache and uncached.
+- Near the limit it warns "**May be auto-compacted soon**".
+- The chat view also shows how token use moved turn by turn.
 
-If, in a long piece of work, the agent suddenly seems to have forgotten earlier context, look here.
-Which agents have the gauge is the "Context usage gauge" row of the [Agents reference](../../ref/agents.md).
+Check the gauge if an agent appears to lose earlier context during a long task. See the "Context usage gauge" row in the [Agents reference](../../ref/agents.md) for supported agents.
 
-## See what your tokens went on
+## Token usage breakdown
 
-**⚙Settings → Agent usage** is the ledger of what your tokens went on. Besides the sessions themselves, it lists on the same scale
-what Agent Fleet calls behind the scenes (title suggestions, summarised handoffs, reply suggestions and so on).
+**⚙Settings → Agent usage** reports token use for sessions and background features, including title suggestions, summarized handoffs and reply suggestions. Both use the same metrics.
 
 ![Agent usage: the period, split and metric choices, the totals such as tokens spent, a time series by feature, and breakdowns by feature, agent and model](../../assets/agents-usage-en-light.webp)
 
@@ -74,27 +70,26 @@ what Agent Fleet calls behind the scenes (title suggestions, summarised handoffs
 | Split by | Feature, Agent, Model, Session origin, Trigger |
 | Metric | Tokens spent, Calls, Cache read, API-equivalent cost (est.) |
 
-- Click a series in the chart to filter to it. There is also a "**Feature × model**" table
-- "**What is measurable**" lists calls that report no tokens as counted only. That does not mean they used nothing
+- Click a series in the chart to filter to it. There is also a "**Feature × model**" table.
+- "**What is measurable**" lists calls that report no tokens as counted only. That does not mean they used nothing.
 
-### Read the API-equivalent cost
+### API-equivalent cost
 
-The **API-equivalent cost (est.)** is a guide: tokens times each model's published API rate, shown with a `≈`.
-**It is not what a subscription bills you.** It shows what this use would have cost on the API.
+The **API-equivalent cost (est.)**, marked with `≈`, estimates the cost of metered API usage by applying each model's published rate to the recorded tokens. Subscription billing is separate.
 
-- Cache writes are priced at 1.25 times the rate, cache reads at 0.1 times
-- Rates for Anthropic models come from a built-in table, the rest from the models.dev catalog. The Agent fetches the catalog once a day; where it cannot, it reads the copy opencode keeps. Use through opencode is priced at opencode's rates
-- Hover an amount to see which rate was used and where it came from. For claude's auxiliary calls and opencode sessions, the amount the agent reported appears too (it is not added to the estimate)
-- Models missing from the catalog are not estimated. It says "N% of the consumption (… tokens) runs on models with no price on file", and that share is left out of the estimate
-- The catalog's date shows too. A newer catalog changes past estimates as well
+- Cache writes are priced at 1.25 times the rate, cache reads at 0.1 times.
+- Rates for Anthropic models come from a built-in table, the rest from the models.dev catalog. The Agent fetches the catalog daily and falls back to OpenCode's local copy if the fetch fails. Use through opencode is priced at opencode's rates.
+- Hover an amount to see which rate was used and where it came from. For claude's auxiliary calls and opencode sessions, the amount the agent reported appears too (it is not added to the estimate).
+- Models missing from the catalog are not estimated. It says "N% of the consumption (… tokens) runs on models with no price on file", and that share is left out of the estimate.
+- The catalog's date shows too. A newer catalog changes past estimates as well.
 
-### Cursor's tokens
+### Cursor token tracking
 
 Terminal (CLI) cursor sessions record their tokens per turn and show "**Tokens: partial**".
 
-- The figures are cursor's own report
-- A turn on Auto is recorded under the model name `default`
-- Managed cursor sessions are not counted
+- The figures are cursor's own report.
+- A turn on Auto is recorded under the model name `default`.
+- Managed cursor sessions are not counted.
 
 ## Save tokens with RTK
 
@@ -103,13 +98,13 @@ so that their output uses fewer tokens.
 
 How it works differs by agent.
 
-- Agents whose commands are rewritten every time: it always applies
-- Agents that are only asked to use rtk through `AGENTS.md`: whether they do is up to the agent (best effort)
+- With command rewriting, RTK applies to every command.
+- With an instruction in `AGENTS.md`, the agent decides whether to use rtk for each command (best effort).
 
-Which agent is which is in the "RTK (token savings)" row of the [Agents reference](../../ref/agents.md) and its footnote.
+For the behavior of each agent, see the "RTK (token savings)" row of the [Agents reference](../../ref/agents.md) and its footnote.
 
-- When the workspace image has no RTK, it says "**This workspace has no rtk.**"
-- See the savings under "**rtk savings**" in ⚙Settings → Agent usage: the total, the average saving rate and the number of commands, by day, week or month
+- When the workspace image has no RTK, it says "**This workspace has no rtk.**".
+- See the savings under "**rtk savings**" in ⚙Settings → Agent usage: the total, the average saving rate and the number of commands, by day, week or month.
 
 ## Related
 

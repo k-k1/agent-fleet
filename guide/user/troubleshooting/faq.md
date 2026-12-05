@@ -89,7 +89,7 @@ On the opencode card in ⚙ Settings → Model credentials, both of these must h
 | **"Zen (metered)"** | An opencode.ai account login or an API key |
 | **"None (my own keys)"** | Your own provider's API key, or the deployment's own engine |
 
-The details are in [Connect OpenCode](../agents/opencode.md#choose-the-billing).
+The details are in [Connect OpenCode](../agents/opencode.md#configure-opencodeai-billing).
 
 ## Does putting a model in "Models to exclude" prevent charges?
 

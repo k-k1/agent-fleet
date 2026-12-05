@@ -48,7 +48,7 @@ source_of_truth: "個人/テナント設定は Console、配備の変数は `dep
 | AI 補助 | タイトル・ブランチ名・返信候補・編集提案・計画更新・翻訳の既定エージェントとモデル、機能ごとのオン／オフ・エージェント・モデルの上書き | [AI 補助を設定する](../user/chat/purpose-assistants.ja.md#ai-補助を設定する) |
 | 画像生成 | セッションの画像生成（`generate_image` ツール）と画像生成の優先順位 | [セッションに画像を作らせる](../user/images/from-session.ja.md) |
 | エージェントへの指示 | このワークスペースで起動する全エージェントに足される文 | [作業のしかたを一度だけ書いておく](../user/agents/instructions.ja.md) |
-| スキル | 各エージェント（Claude・Codex・OpenCode・Muse）の個人スキル。読み込まれるフォルダ、どれが優先されるか、各ファイルの中身。読み取り専用 | [手元の Claude Code の設定を持ち込む](../user/agents/bring-claude-setup.ja.md#スキルを確かめる) |
+| スキル | 各エージェント（Claude・Codex・OpenCode・Muse）の個人スキル。読み込まれるフォルダ、どれが優先されるか、各ファイルの中身。読み取り専用 | [手元の Claude Code の設定を持ち込む](../user/agents/bring-claude-setup.ja.md#スキルの確認) |
 | エージェントメモリ | Agent Fleet 自身の共有メモリ。4 つの表示: メモリ（閲覧・検索・作成・編集・ピン留め・忘れさせる・忘却を取り消す・履歴の消去）、変更（変更一覧と元に戻す・忘れさせる）、取り込み・書き出し（カードのハブ：Claude Code・muse・メモリのバンドルからの取り込み、Claude Code への書き戻し、プロジェクトの移動）、設定（セッション用スイッチと同期の状態、外部からの利用） | [エージェントのメモリを見る・直す](../user/memory/overview.ja.md) |
 | メモリのスナップショット | エージェント自身のメモリ（各エージェントの種類が持つメモリ）のバージョン管理。3 つの表示: 履歴（この時点に戻すつき。Agent Fleet のメモリの書き込みは頼まない限り隠す）、対象（対象のルートディレクトリ・codex のメモリ・自動スナップショット）、書き出し・取り込み | [スナップショットでメモリを戻す](../user/memory/snapshots.ja.md) |
 | モデルの認証情報 | 各エージェントのログイン・API キー・接続先。行き先ごとにまとまる（Anthropic・OpenAI・opencode.ai・Google・Meta・GitHub・Cursor・Kiro・その他のプロバイダ・Amazon Bedrock・セルフホスト）。カードごとに使えるエージェントを表示。プロバイダーの API キーはそのプロバイダーのカード、印を付けた AWS プロファイルと配備のエンジンは読み取り専用：Claude、Codex、Cursor、GitHub Copilot、Kiro、Antigravity、OpenCode（アカウント・キー・課金）、自分の llama-server の接続先、Muse Code。組織のポリシーで使えない保存済みの認証情報の削除 | [エージェントを選ぶ](../user/agents/choose.ja.md#接続する)、[認証情報を安全に扱う](../user/security/credentials.ja.md) |
@@ -61,7 +61,7 @@ source_of_truth: "個人/テナント設定は Console、配備の変数は `dep
 | AWS プロファイル/SSM | AWS プロファイルとリモートログイン先 | [AWS SSO を使う](../user/integrations/aws-sso.ja.md)・[SSM で EC2 にログインする](../user/integrations/aws-ssm.ja.md) |
 | Google Cloud | `af-gcloud-exec` がコマンドの実行に使う Google Cloud のプロファイル | [Google Cloud を使う](../user/integrations/gcloud.ja.md) |
 | MCP トークン・接続アプリ | 外部から自分のセッションを動かすためのトークン。エージェントメモリの設定と合わせれば、外部のエージェントから自分の Agent Fleet のメモリを使うためにも使う | [外部の Claude からワークスペースを動かす](../user/outside/external-claude.ja.md)・[リモートの MCP クライアントをサインインでつなぐ](../user/outside/oauth-client.ja.md) |
-| エージェント使用量 | 自分のトークン消費（機能別・エージェント別・モデル別） | [料金と使用量を確かめる](../user/agents/usage.ja.md#何にトークンを使ったかを見る) |
+| エージェント使用量 | 自分のトークン消費（機能別・エージェント別・モデル別） | [料金と使用量を確かめる](../user/agents/usage.ja.md#トークン使用量の内訳) |
 | サブスク使用量 | 各サブスクリプション枠の残りの推移（エージェント別） | [使用量の上限の状況を見せ合う](../user/team/usage-limits.ja.md) |
 | クラウド費用 | 配備のクラウド費用のうち自分の分 | [稼働時間とクラウド費用を見る](../user/workspace/cost.ja.md#クラウド費用を見る) |
 | 稼働時間 | 自分のワークスペースが動いていた時間（24 時間 × 日付のヒートマップ） | [稼働時間とクラウド費用を見る](../user/workspace/cost.ja.md#稼働時間を見る) |

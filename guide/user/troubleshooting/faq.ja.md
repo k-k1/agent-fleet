@@ -89,7 +89,7 @@ source_of_truth: "Console そのものと、各ページの説明"
 | 「**Zen（従量）**」 | opencode.ai のアカウントのログインか API キー |
 | 「**使わない（自分の鍵だけ）**」 | 自分のプロバイダーの API キーか、配備の自前エンジン |
 
-詳しくは [OpenCode を接続する](../agents/opencode.ja.md#課金のしかたを選ぶ) にあります。
+詳しくは [OpenCode を接続する](../agents/opencode.ja.md#opencodeai-の課金設定) にあります。
 
 ## 「使わないモデル」に入れれば、課金を防げる？
 

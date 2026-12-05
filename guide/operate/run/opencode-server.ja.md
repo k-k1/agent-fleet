@@ -18,7 +18,7 @@ opencode のターミナル（CLI）セッションは、ワークスペース�
 | `AF_OPENCODE_TUI_STANDALONE=1` を設定して Workspace Agent を起動する | 以後に起動するターミナルのセッションが、それぞれ専用のサーバーで動く |
 | 2.x の以前のバージョンを指定してイメージをビルドし直す | 問題のあるバージョンを避けられる |
 
-メンバーから見た違いは [OpenCode を接続する](../../user/agents/opencode.ja.md#知っておくこと) にあります。
+メンバーから見た違いは [OpenCode を接続する](../../user/agents/opencode.ja.md#セッションでの使用) にあります。
 
 ## 専用サーバーに切り替える
 
