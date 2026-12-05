@@ -46,13 +46,13 @@ The **"What would you like done?"** input acts as one shared draft across sectio
 
 The dialog configures the prompt, execution environment, location, and details from top to bottom:
 
-1. Optionally enter an instruction in **First prompt (optional)**. It is sent once automatically as soon as the session is ready (if blank, the session opens without sending a prompt).
+1. Optionally enter an instruction in **"First prompt (optional)"**. It is sent once automatically as soon as the session is ready (if blank, the session opens without sending a prompt).
 2. Confirm the agent, model route, and model in the **run-with strip** beneath the prompt ([Run with](#run-with)).
-3. **Location** displays where the session will run (a new worktree by default); press **"Change"** only to modify it.
-4. While collapsed, **Details** summarizes settings such as reasoning effort, start mode, and permissions including defaults (e.g., `"effort default · Normal start · Approvals skipped"`). Press **"Change"** to customize them ([Details](#details)).
+3. **"Location"** displays where the session will run (a new worktree by default); press **"Change"** only to modify it.
+4. While collapsed, **"Details"** summarizes settings such as reasoning effort, start mode, and permissions including defaults (e.g., `"effort default · Normal start · Approvals skipped"`). Press **"Change"** to customize them ([Details](#details)).
 5. Press the launch button (for example, **"Start in a worktree with Claude Code · Opus"**, or **"Start with Claude Code · Opus"** when starting directly in the working copy).
 
-Your last used agent in that repository and its last used model are preselected, so most launches only require typing a prompt. **Details** stays open across launches once opened; it opens automatically only if a field inside it blocks launch (such as an invalid budget), whereas agent, route, or model issues are reported in the strip.
+Your last used agent in that repository and its last used model are preselected, so most launches only require typing a prompt. **"Details"** stays open across launches once opened; it opens automatically only if a field inside it blocks launch (such as an invalid budget), whereas agent, route, or model issues are reported in the strip.
 
 If no agent can be listed, the dialog explains why in one line: **No model route is available to you. Ask your administrator.** when your organization disallows all routes, or **You have switched off every agent.** with **"Reset my settings"** if you disabled all agents in **⚙ Settings → Agents**.
 
@@ -91,7 +91,7 @@ By default, each session creates and launches in a new worktree (an isolated wor
 
 ### Details
 
-Agent, route, and model are configured in the [run-with strip](#run-with) above. **Details** shows only options supported by the chosen agent:
+Agent, route, and model are configured in the [run-with strip](#run-with) above. **"Details"** shows only options supported by the chosen agent:
 
 | Item | Configuration |
 |---|---|
@@ -123,7 +123,7 @@ See [Agents — what each kind can do](../../ref/agents.md) for per-kind capabil
 
 ## Choose the execution method
 
-For kinds supporting both Managed and Terminal (CLI), pick **Execution method** under **Details**. Conversation storage and working directory are identical in both modes.
+For kinds supporting both Managed and Terminal (CLI), pick **"Execution method"** under **"Details"**. Conversation storage and working directory are identical in both modes.
 
 | Execution method | When to use |
 |---|---|
@@ -162,7 +162,7 @@ Both actions live in the session's ⋯ menu (or right-click menu):
 If a tenant administrator configured launch defaults (agent, model, execution method, permissions, and budget), the dialog opens prefilled with those values. **Start** lists team repositories first with a `"Team"` badge; uncloned team repositories can also be picked to clone and start directly (offered only when exactly one of GitHub or Bitbucket is connected; with both or neither connected, use **"Clone a new repository…"**).
 
 - **Personal choices take precedence.** Your last choice in that repository and values in **⚙ Settings → Agents** override team defaults (Settings values matching Agent Fleet's built-in defaults count as unset; save them explicitly with **"Use as my default"** to override team defaults).
-- In **Details**, **"Use as my default"** saves the current agent, model (per agent), execution method, permissions, and budget as personal defaults (blank model or budget fields fall back to team values).
+- In **"Details"**, **"Use as my default"** saves the current agent, model (per agent), execution method, permissions, and budget as personal defaults (blank model or budget fields fall back to team values).
   - Server-disallowed values (unlisted agents, budgets over `$10000`) disable the button with an explanation. **"Clear my default"** restores team defaults without changing Settings.
 - Cached defaults remain saved in your browser from the last Agent Fleet response and continue applying while the workspace is stopped or unreachable.
 
