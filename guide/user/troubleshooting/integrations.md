@@ -18,7 +18,7 @@ Inspect **⚙ Settings → MCP servers (used by sessions)** from top to bottom:
 3. Check for the warning **"These personal registrations are unused because a tenant-distributed server has the same name: …"** (tenant-distributed servers take precedence over identically named personal entries).
 4. Select **"Test connection"** and verify that a server name and tool count are returned.
 
-Changes take effect starting with the next launched session; running sessions keep their configuration until restarted. See [Add an MCP server to your sessions](../integrations/mcp-servers.md#when-it-goes-wrong) for missing fields or requesting outbound access.
+Changes take effect starting with the next launched session; running sessions keep their configuration until restarted. See [Add an MCP server to your sessions](../integrations/mcp-servers.md#troubleshooting) for missing fields or requesting outbound access.
 
 ## The connection test passes, but the session says `Session not found`
 
@@ -86,7 +86,7 @@ See [Use AWS SSO](../integrations/aws-sso.md#unable-to-locate-credentials) for t
 
 ## `af-gcloud-exec` exited with status 3
 
-Status 3 indicates a login requirement only when the wrapper prints a login prompt ("the login was requested in the Agent Fleet Console …" or "Google Cloud login required …"). Sign in from the toast or **⚙ Settings**, or run the printed terminal command, then retry. Otherwise, status 3 comes from the wrapped command itself; inspect that command's error output ([Use Google Cloud](../integrations/gcloud.md#when-it-goes-wrong)).
+Status 3 indicates a login requirement only when the wrapper prints a login prompt ("the login was requested in the Agent Fleet Console …" or "Google Cloud login required …"). Sign in from the toast or **⚙ Settings**, or run the printed terminal command, then retry. Otherwise, status 3 comes from the wrapped command itself; inspect that command's error output ([Use Google Cloud](../integrations/gcloud.md#troubleshooting)).
 
 ## Related
 
