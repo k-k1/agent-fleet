@@ -128,18 +128,20 @@ func (j *Jira) MaxSubscriptions() int { return jiraMaxSubscriptions }
 // MinPollInterval implements MinIntervaler.
 func (j *Jira) MinPollInterval() time.Duration { return jiraMinPoll }
 
-// Stale implements StaleJudge. Jira runs one read at a time, and each answer carries its place in
-// that order (Seq), so a read numbered before the watch's own Resolve observed the ticket before
-// it. The ticket's `updated` is no such proof: it is Jira's clock, which can step back. A target or
-// a resolution that did not hold in that Resolve answer had then ended before the watch was made.
-// A status move is left to Occurred, and an unknown order or field proves nothing.
+// Stale implements StaleJudge. A read proves it observed an older ticket than the watch's own
+// Resolve only when both orders agree: it was numbered before that Resolve (Seq: Jira runs one
+// read at a time), and its `updated` is before the Resolve answer's. Neither is proof alone. A
+// Resolve sent later can still get a lagging answer, older than the read; and `updated` is Jira's
+// clock, which can step back. A target or a resolution that did not hold in that Resolve answer
+// had then ended before the watch was made. A status move is left to Occurred, and an unknown,
+// equal or reversed order, or an unknown field, proves nothing.
 func (*Jira) Stale(ev Event, raw, seed json.RawMessage) bool {
 	var cur jiraCursor
 	var s jiraSeed
 	if json.Unmarshal(raw, &cur) != nil || cur.Last == nil || json.Unmarshal(seed, &s) != nil || s.Ticket.StatusID == "" {
 		return false
 	}
-	if cur.Last.Seq == 0 || s.Ticket.Seq == 0 || cur.Last.Seq >= s.Ticket.Seq {
+	if cur.Last.Seq == 0 || s.Ticket.Seq == 0 || cur.Last.Seq >= s.Ticket.Seq || !jiraBefore(cur.Last.Updated, s.Ticket.Updated) {
 		return false
 	}
 	t := s.Ticket

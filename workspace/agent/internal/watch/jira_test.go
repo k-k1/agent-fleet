@@ -1069,9 +1069,11 @@ func TestJiraReadInFlightTellsALateWatchWhatHeldAfterItWasMade(t *testing.T) {
 
 // Stale proves staleness or answers false.
 func TestJiraStaleNeedsAnEarlierReadAndAConditionThatDidNotHold(t *testing.T) {
+	// A ticket's `updated` follows its read's place in the order unless a case says otherwise.
 	ticket := func(seq uint64, status, cat string, resolved bool) jiraTicket {
-		return jiraTicket{Seq: seq, StatusID: status, Category: cat, Updated: jiraAt(int(10 - seq)), Resolved: resolved}
+		return jiraTicket{Seq: seq, StatusID: status, Category: cat, Updated: jiraAt(int(seq)), Resolved: resolved}
 	}
+	updated := func(t jiraTicket, at string) jiraTicket { t.Updated = at; return t }
 	cursor := func(t jiraTicket) json.RawMessage { b, _ := json.Marshal(jiraCursor{Last: &t}); return b }
 	seed := func(t jiraTicket) json.RawMessage { b, _ := json.Marshal(jiraSeed{Ticket: t}); return b }
 	done := Event{Type: EventJiraStatusChanged, Subject: "jira:acme.atlassian.net/PROJ-7/category/done"}
@@ -1085,19 +1087,25 @@ func TestJiraStaleNeedsAnEarlierReadAndAConditionThatDidNotHold(t *testing.T) {
 		cur, seed json.RawMessage
 		wantStale bool
 	}{
-		// Read 1 before Resolve 2, whose `updated` is older: the order of reads decides.
+		// Read 1 before Resolve 2, and its `updated` is older too.
 		{done, cursor(read), todo, true},
 		{status, cursor(read), todo, true},
 		{resolved, cursor(read), todo, true},
-		{moved, cursor(read), todo, false},                                  // Occurred decides
-		{done, cursor(ticket(3, "4", "done", true)), todo, false},           // read after the Resolve
-		{done, cursor(ticket(2, "4", "done", true)), todo, false},           // not before
-		{done, cursor(ticket(0, "4", "done", true)), todo, false},           // order unknown
-		{done, cursor(read), seed(ticket(0, "1", "new", false)), false},     // order unknown
-		{done, cursor(read), seed(ticket(2, "5", "done", false)), false},    // still done
-		{done, cursor(read), seed(ticket(2, "1", "", false)), false},        // category unread
-		{status, cursor(read), seed(ticket(2, "4", "done", false)), false},  // still in the status
-		{resolved, cursor(read), seed(ticket(2, "4", "done", true)), false}, // still resolved
+		// Resolve 2 got a lagging answer, older than read 1's: it proves nothing about the read.
+		{done, cursor(updated(read, jiraAt(3))), todo, false},
+		{resolved, cursor(read), seed(updated(ticket(2, "1", "new", false), jiraAt(0))), false},
+		{done, cursor(updated(read, jiraAt(2))), todo, false},                        // same `updated`
+		{done, cursor(updated(read, "")), todo, false},                               // read's `updated` unknown
+		{done, cursor(read), seed(updated(ticket(2, "1", "new", false), "")), false}, // Resolve's unknown
+		{moved, cursor(read), todo, false},                                           // Occurred decides
+		{done, cursor(ticket(3, "4", "done", true)), todo, false},                    // read after the Resolve
+		{done, cursor(ticket(2, "4", "done", true)), todo, false},                    // not before
+		{done, cursor(ticket(0, "4", "done", true)), todo, false},                    // order unknown
+		{done, cursor(read), seed(ticket(0, "1", "new", false)), false},              // order unknown
+		{done, cursor(read), seed(ticket(2, "5", "done", false)), false},             // still done
+		{done, cursor(read), seed(ticket(2, "1", "", false)), false},                 // category unread
+		{status, cursor(read), seed(ticket(2, "4", "done", false)), false},           // still in the status
+		{resolved, cursor(read), seed(ticket(2, "4", "done", true)), false},          // still resolved
 		{resolved, cursor(read), seed(jiraTicket{Seq: 2, StatusID: "1", ResolutionUnread: true}), false},
 		{done, nil, todo, false},
 		{done, cursor(read), nil, false},
@@ -1122,6 +1130,30 @@ func TestJiraReadAfterTheResolveTellsTheLateWatchWhateverUpdatedSays(t *testing.
 		jiraSub(t, e, "b", "PROJ-7:done", UntilDeadline, EventJiraStatusChanged)
 		f.set("4", "Done", "done", jiraAt(4))
 	}
+	e.Tick(ctx)
+	if toldTo(sink) != "a,b" {
+		t.Fatalf("told = %v, want a and b", sink.told)
+	}
+}
+
+// The read in flight saw done; the late watch's Resolve, sent after it, got a lagging answer that
+// still showed To Do, and the ticket was reopened before the next read. The read's done held after
+// the watch was made as far as anything shows, so it tells that watch: no later read would.
+func TestJiraLaggingResolveDoesNotHideADoneTheReadSaw(t *testing.T) {
+	f := newJiraFake()
+	e, j, sink, clk := jiraHookedEngine(f)
+	ctx := context.Background()
+	jiraSub(t, e, "a", "PROJ-7:done", UntilDeadline, EventJiraStatusChanged)
+	e.Tick(ctx)
+	clk.add(3 * time.Minute)
+	j.before = func() { f.set("4", "Done", "done", jiraAt(2)) }
+	j.after = func() {
+		f.set("1", "To Do", "new", jiraAt(1)) // only b's Resolve gets this older answer
+		jiraSub(t, e, "b", "PROJ-7:done", UntilDeadline, EventJiraStatusChanged)
+	}
+	e.Tick(ctx)
+	f.set("1", "To Do", "new", jiraAt(9)) // reopened before the next read
+	clk.add(3 * time.Minute)
 	e.Tick(ctx)
 	if toldTo(sink) != "a,b" {
 		t.Fatalf("told = %v, want a and b", sink.told)
