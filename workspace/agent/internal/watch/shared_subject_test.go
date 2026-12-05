@@ -356,3 +356,26 @@ func TestTagsCoverCountsOnlyWhatTheNoticeShowsWhole(t *testing.T) {
 		t.Fatal("a name the notice cuts was taken as told")
 	}
 }
+
+func TestTagsTwinWithTheSameNoticeIsToldOnceEvenWhenItsTagsAreLeftOut(t *testing.T) {
+	r := newTagEngineRig(t, "v1.0")
+	r.watch("s")
+	if _, err := r.e.Subscribe(context.Background(), Request{Owner: "s", Source: TagsKind, Ref: "o/r:tags", Types: []string{EventTagCreated}}); err != nil {
+		t.Fatal(err)
+	}
+	r.tick()
+	// Twelve tags in one read: both watches hold one notice whose last item is left out.
+	names := []string{"v1.0"}
+	for i := 0; i < 12; i++ {
+		names = append(names, fmt.Sprintf("a%02d", i))
+	}
+	r.list(names...)
+	r.tick()
+	r.tick()
+	if len(r.sink.notices) != 1 || !strings.Contains(r.sink.notices[0], "1 more") {
+		t.Fatalf("notices = %q", r.sink.notices)
+	}
+	if len(r.e.List("s")) != 1 {
+		t.Fatal("the until first twin did not end with the notice that told it")
+	}
+}

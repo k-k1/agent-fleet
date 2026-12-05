@@ -601,36 +601,37 @@ func (a *GitHubTags) Rebase(ev Event, raw, own json.RawMessage) (Event, bool) {
 
 const tagAlsoPrefix = "Also created: "
 
-// tagsCover reports whether the notice of tag event ev shows, whole, every tag that p tells.
+// tagsCover reports whether the notice of tag event ev shows, whole, every tag that p's own
+// notice would show: a twin consumed by ev's notice must lose nothing its own would have said.
 // Both must come from one read (the same At, which Rebase keeps): a tag of another read with the
-// same name may be a deleted and recreated one. A name the notice leaves out ("… n more") or
-// cuts is not told by it.
+// same name may be a deleted and recreated one.
 func tagsCover(ev, p Event) bool {
 	if !ev.At.Equal(p.At) {
 		return false
 	}
-	newest := func(e Event) string { return strings.SplitN(e.Version, "#", 2)[0] } // tag names hold no '#'
-	var shown []string
-	if shownWhole(ev.Summary, noticeSummaryMax) {
-		shown = append(shown, newest(ev))
-	}
-	for _, d := range ev.Data[:dataShown(ev.Data)] {
-		if n, ok := strings.CutPrefix(d.Text, tagAlsoPrefix); ok && shownWhole(d.Text, noticeTextMax) {
-			shown = append(shown, n)
-		}
-	}
-	told := []string{newest(p)}
-	for _, d := range p.Data {
-		if n, ok := strings.CutPrefix(d.Text, tagAlsoPrefix); ok {
-			told = append(told, n)
-		}
-	}
-	for _, n := range told {
+	shown := shownTags(ev)
+	for _, n := range shownTags(p) {
 		if !slices.Contains(shown, n) {
 			return false
 		}
 	}
 	return true
+}
+
+// shownTags are the tags the notice of e shows whole: the newest in the summary, and the
+// "Also created" items within the notice's limits. One that is left out ("… n more") or cut
+// is not told by it.
+func shownTags(e Event) []string {
+	var out []string
+	if shownWhole(e.Summary, noticeSummaryMax) {
+		out = append(out, strings.SplitN(e.Version, "#", 2)[0]) // tag names hold no '#'
+	}
+	for _, d := range e.Data[:dataShown(e.Data)] {
+		if n, ok := strings.CutPrefix(d.Text, tagAlsoPrefix); ok && shownWhole(d.Text, noticeTextMax) {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // tagEvent tells the created tags fresh (sorted) of repo.
