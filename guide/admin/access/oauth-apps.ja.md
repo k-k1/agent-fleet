@@ -7,19 +7,14 @@ source_of_truth: "Console のテナント設定 >「連携 › 連携アプリ�
 
 [English](oauth-apps.md) | 日本語
 
-メンバーの接続画面に出る「OAuth で接続」が、どの OAuth アプリを使うかを決めます。
-登録しておくと、メンバーはトークンを自分で作らずに、GitHub・Bitbucket・Jira を接続できます。
+GitHub、Bitbucket、Jira について、メンバーが「**OAuth で接続**」を選んだときに使うアプリを設定します。OAuth を使う場合、メンバーがアクセストークンを発行する必要はありません。
 
-## 全体像
+## 設定の適用範囲
 
-| あなたがやること | Agent Fleet がやること |
-|---|---|
-| GitHub で使うアプリを選ぶ。Bitbucket・Jira はアプリを作って登録する | メンバーの接続画面に「OAuth で接続」を出す |
-| メンバーに接続してもらう | 認可を受けて、トークンをメンバー本人のワークスペースに入れる |
-
-- 登録しなくても、メンバーはトークンを貼り付けて接続できます。
-- 保存した時点で有効になります。承認は要りません。
-- 設定はプロバイダーごと・テナントごとです。メンバーがそのプロバイダーでできることは広がりません。アプリのスコープと、メンバー本人のプロバイダー側での権限で決まります。
+- GitHub に使用するアプリを選択します。Bitbucket と Jira には個別のアプリを作成して登録します。
+- 設定は承認不要で、保存後すぐに適用されます。メンバーが「**OAuth で接続**」から認可すると、Agent Fleet はトークンをそのメンバーのワークスペースに保存します。
+- アプリが未登録の場合も、メンバーはトークンを貼り付けて接続できます。
+- 設定はプロバイダーとテナントの組み合わせごとに適用されます。接続時に利用できる操作は、アプリのスコープとプロバイダー側のメンバー権限で決まります。
 
 ## GitHub で使うアプリを選ぶ
 
@@ -27,45 +22,54 @@ source_of_truth: "Console のテナント設定 >「連携 › 連携アプリ�
 
 ![GitHub のカード。「メンバーが接続に使う GitHub のアプリ」に、組み込みの OAuth App・組み込みの GitHub App・自前のアプリ・使わないの 4 つの選択肢が並ぶ](../../assets/admin-oauth-github-ja-light.webp)
 
-| 選択肢 | メンバーがすること | 向いている使い方 |
+| 選択肢 | メンバーの操作 | 用途 |
 |---|---|---|
-| 組み込みの OAuth App | 1 回の認可で接続します。トークンは、メンバーがアクセスできる全リポジトリを読み書きできます（scope: `repo`・`workflow`） | 個人や小さなチーム。配備の最初のテナントでは既定です |
-| 組み込みの GitHub App | アプリを自分のアカウントや組織にインストールし、リポジトリを選んでから認可します | リポジトリごとに権限を絞りたいチーム。組織ではオーナーしかインストールできません |
-| 自前のアプリ | 自社で登録した OAuth App か GitHub App のとおりに接続します | 自社のアプリを使いたい組織 |
-| 使わない | 「OAuth で接続」は出ません。アクセストークンを貼り付けて接続します | |
+| 組み込みの OAuth App | メンバーが 1 回認可します。トークンは `repo` と `workflow` のスコープで、メンバーがアクセス可能なすべてのリポジトリを読み書きできます。 | デプロイメントの最初のテナントでのデフォルトです。個人や小規模チームに適しています。 |
+| 組み込みの GitHub App | メンバーがアカウントまたは組織にアプリをインストールし、リポジトリを選択して認可します。 | リポジトリごとに権限を制限する場合に使用します。組織へのインストールはオーナーのみ実行できます。 |
+| 自前のアプリ | メンバーが登録済みの OAuth App または GitHub App 経由で接続します。 | 組織が管理するアプリを使用する場合に選択します。 |
+| 「使わない」 | 「OAuth で接続」は表示されません。メンバーはアクセストークンを貼り付けて接続します。 | |
 
-- 組み込みのアプリは、登録が要りません。GitHub のデバイスフローは secret を使わず、トークンはメンバー本人のワークスペースにだけ入るので、ほかの人がトークンを見ることはできません。
-- 配備管理者が組み込みのアプリを止めている配備では、カードにそう出ます。
-- **既定に戻す**で、選んだものを消せます。
+- 組み込みアプリの登録は不要です。GitHub のデバイスフローではクライアントシークレットを使用しません。トークンは該当メンバーのワークスペースにのみ保存され、ほかのメンバーは参照できません。
+- デプロイメント管理者が組み込みアプリを無効にしている場合は、カードにその旨が表示されます。
+- 「**デフォルトに戻す**」を選択すると、保存済みの選択が解除されます。
 
 ### 自前のアプリを使う
 
-1. GitHub の組織にアプリを登録し、**Enable Device Flow**にチェックを入れます。入れないと保存で断られます。
-2. **自前のアプリ**を選び、client_id を貼ります。
+1. GitHub の組織にアプリを登録し、**Enable Device Flow**にチェックを入れます。保存にはデバイスフローの有効化が必要です。
+2. **自前のアプリ**を選び、クライアント ID を入力します。
 3. GitHub App のときは、**インストールページ（GitHub App のみ）** にアプリのページ（`https://github.com/apps/<アプリ名>`）を入れます。OAuth App なら空のままにします。
 4. **保存**を押します。
 
-- OAuth App か GitHub App かは、保存時に GitHub に問い合わせて見分け、「判別結果」に出します。GitHub に届かないときは client_id の形から推定し、最初のメンバーの接続で確定します。
-- GitHub App は、インストールされたリポジトリにしか届きません。メンバーはインストールページに案内され、どこにもインストールされていなければ接続後に注意が出ます。
-- GitHub App では **Expire user authorization tokens**をオンのままにできます。Agent Fleet がクライアントシークレットなしでトークンを更新します。認可が取り消されたり、refresh token が約 6 か月使われずに切れたりしたメンバーには、接続し直すよう案内が出ます。
+- Agent Fleet は保存時に GitHub にアプリの種類を問い合わせ、「判別結果」に表示します。GitHub に接続できない場合はクライアント ID の形式から推定し、最初のメンバー接続時に確定します。
+- GitHub App は、インストールされたリポジトリにのみアクセスできます。メンバーにはインストールページが案内されます。インストール先がない場合は、接続後に警告が表示されます。
+- GitHub App では **Expire user authorization tokens**をオンのままにできます。Agent Fleet がクライアントシークレットなしでトークンを更新します。認可が取り消されたり、refresh token が約 6 か月間未使用で失効したメンバーには、接続し直すよう案内が出ます。
 
 ## Bitbucket と Jira のアプリを登録する
 
-1. プロバイダーの側で、自分の組織に OAuth アプリを作ります。作る場所はカードの「アプリの登録先:」に出ます。
-2. カードに出ている **コールバック URL**を、そのアプリに設定します。完全に一致していないと、承認のときにプロバイダーの分かりにくいエラーで戻ってきます。
+1. プロバイダー側で組織の OAuth アプリを作成します。登録ページはカードの「アプリの登録先:」に表示されます。
+2. カードに出ている **コールバック URL**を、そのアプリに設定します。URL が完全に一致しない場合は、認可時にプロバイダーがエラーを返します。
 3. client_id と client_secret をカードに貼ります。Bitbucket では Key と Secret と呼ばれています。
 4. **保存**を押します。
 
 - client_secret は保存時に暗号化され、二度と表示されません。あとで編集するとき、空のままにすれば保存済みの値を使います。変えるときだけ入れてください。
 - **登録を削除**すると「OAuth で接続」が消えます。トークンで接続しているメンバーには影響しません。
-- Bitbucket や Jira のトークン交換に失敗したときは、Control Plane が失敗 1 回につき、`oauth token exchange failed: provider=… tenant=…` で始まる 1 行をログに出します。続きは応答に応じて、ステータスとプロバイダーの `error`・`error_description`、ステータスと本文を読めなかった理由、または通信エラーです。配備管理者に見てもらってください。client_secret やコールバック URL の誤りなど、原因はたいてい `error` に出ます。
-- カードに、配備の公開アドレスが設定されていないと出たときは、コールバック URL を作れません。配備管理者に設定を頼んでください（カードに設定名が出ます）。
+#### OAuth アプリ登録のトラブルシューティング
 
-### Bitbucket の Permissions
+カードにデプロイメントの公開アドレスが未設定と表示された場合、コールバック URL を発行できません。カードに表示された項目を設定するよう、デプロイメント管理者に依頼してください。
+
+Bitbucket または Jira のトークン交換に失敗すると、Control Plane は `oauth token exchange failed: provider=… tenant=…` で始まるログを 1 件出力します。ログには次のいずれかが続きます。
+
+- ステータスとプロバイダーの `error` および `error_description` が記録されます。
+- ステータスとレスポンス本文を読み取れなかった理由が記録されます。
+- 通信エラーが記録されます。
+
+該当ログをデプロイメント管理者に依頼してください。クライアントシークレットやコールバック URL の不一致など、通常は `error` で原因を確認できます。
+
+### Bitbucket の権限
 
 Bitbucket は認可 URL にスコープを載せないので、コンシューマの Permissions がそのまま全メンバーのトークンの権限になります。
 
-| Permissions | 使い道 |
+| Permissions | 用途 |
 |---|---|
 | Account: Read、Repositories: Read と Write | clone と push |
 | Pull requests: Read と Write | セッションの `bkt pr create`、コメント、課題管理の一覧 |
@@ -75,24 +79,24 @@ Bitbucket は認可 URL にスコープを載せないので、コンシュー�
 - 足りないと、読み取りは通るのに、それらのコマンドが `403 Forbidden: Your credentials lack one or more required privilege scopes` で失敗します。
 - あとから足したときは、接続済みのメンバーに Bitbucket を接続し直してもらいます。古い権限がトークンに残っているためです。
 
-### Jira のアプリ
+### Jira アプリの設定
 
 Jira は Atlassian の 3LO アプリで、Bitbucket のコンシューマとは別に登録します。
 
 - アプリを作るときの Access type は、Resource-level を勧めます。認可したサイト 1 つだけに権限が絞られます。
-- Permissions に Jira API を足し、`read:jira-work`・`read:jira-user`・`write:jira-work` を許可します。`offline_access` は Agent Fleet が認可 URL に付けるので、設定は要りません。
+- Permissions に Jira API を足し、`read:jira-work`・`read:jira-user`・`write:jira-work` を許可します。`offline_access` は Agent Fleet が認可 URL に付けるので、個別の設定は不要です。
 - **Distribution で Sharing を有効にします。** 有効にするまでアプリは「開発中」で、作った本人しか認可できません。
 
 > [!WARNING]
 > Sharing を有効にしないと、自分で試すと通るのに、ほかのメンバーは Atlassian の「You don't have access to this app」で止まります。
 > この画面は認可より手前なので Agent Fleet には何も返らず、エラーも出ないまま接続されません。
 
-- Sharing の有効化には Vendor name・Contact link・Privacy policy URL が要り、認可するメンバーに見えます。個人名や私用のアドレスではなく、会社名と問い合わせ窓口を入れてください。
+- Sharing の有効化には Vendor name、Contact link、Privacy policy URL が必要です。これらは認可画面でメンバーに表示されます。個人名や私用のアドレスではなく、会社名と問い合わせ窓口を入れてください。
 - Atlassian Marketplace には載りません。メンバーには「Atlassian の審査を受けていない」旨の注意が出ますが、自分で登録したアプリなら正常です。
 
 ### Jira のボード・スプリント・エピックを使えるようにする
 
-メンバーのセッションの `jira` でボード・スプリント・エピックを扱うには、Jira Software のスコープが要ります。**順番が大事です。**
+Jira CLI でボード、スプリント、エピックを扱うには、Jira Software のスコープが必要です。Atlassian 側でスコープを付与してから、Agent Fleet で有効にします。
 
 1. Developer Console で、アプリの **Permissions → Jira API → Configure → Granular scopes → Edit Scopes**を開き、下の 8 つを選びます。クラシックスコープはそのまま残します。
 2. そのあとで、Jira のカードの「このアプリに Jira Software のスコープ（ボード・スプリント・エピック）も許可済み」にチェックを入れて **保存**を押します。
@@ -109,8 +113,8 @@ Jira は Atlassian の 3LO アプリで、Bitbucket のコンシューマとは�
 | View issue details | `read:issue-details:jira` |
 | View JQL | `read:jql:jira` |
 
-- コードの列で確かめてください。View board configuration（`read:board-scope.admin:jira-software`）は 1 行目と似ていますが別のスコープで、要りません。
-- 先にチェックを入れると、全メンバーが接続できなくなります。アプリにないスコープを求める認可を Atlassian が断り、その画面から Agent Fleet に戻れないためです。
+- コード列でスコープを照合してください。View board configuration（`read:board-scope.admin:jira-software`）は、この設定では不要です。
+- 先にチェックを入れると、全メンバーが接続できなくなります。Atlassian が未付与のスコープを含む認可リクエストを拒否し、エラー画面には Agent Fleet に戻るリンクが表示されません。
 - メンバーの Jira のカードに「ボード・スプリント・エピック: 利用できません」と出ていれば、そのメンバーはこれらのスコープなしで接続しています。
 
 ### Confluence を使えるようにする
@@ -126,10 +130,10 @@ Jira は Atlassian の 3LO アプリで、Bitbucket のコンシューマとは�
 | クラシック | `read:confluence-content.all`、`read:confluence-content.summary`、`read:confluence-space.summary`、`search:confluence`、`write:confluence-content`、`readonly:content.attachment:confluence`、`write:confluence-file` |
 | 細粒度（granular） | `read:page:confluence`、`write:page:confluence`、`read:space:confluence`、`read:content.metadata:confluence`、`read:blogpost:confluence`、`read:folder:confluence`、`write:folder:confluence`、`read:hierarchical-content:confluence` |
 
-- 細粒度のスコープは、Confluence Cloud の現行 API でページを操作するのに要ります。ないと 401「scope does not match」になります。削除のスコープは求めないので、エージェントはページを削除できません。
-- **Confluence を設定済みのアプリには、これらを要求するバージョンへ Agent Fleet を上げる前に、新しい細粒度スコープを足しておいてください。** 足さないと、Jira を接続・再接続するメンバーが Atlassian の同意画面で断られます。それまでに作った接続はそのまま動きます。
+- 細粒度のスコープは、Confluence Cloud の現行 API でページを操作するために必要です。未付与の場合は HTTP 401「scope does not match」になります。削除のスコープは求めないので、エージェントはページを削除できません。
+- **Confluence を設定済みのアプリには、これらを要求するバージョンへ Agent Fleet を上げる前に、新しい細粒度スコープを足しておいてください。** 足さないと、Jira を接続・再接続するメンバーが Atlassian の同意画面で拒否されます。既存の接続は引き続き利用できます。
 - メンバーが接続し直すまで、カードには「Confluence: 検索は使えますが…」と出て、ページの操作は 1 行の案内を出します。
-- チェックを入れないテナントは今までどおり動き、メンバーが `confluence` を使えないだけです。
+- チェックを入れていないテナントでは、メンバーは引き続き Jira を利用できますが、`confluence` は利用できません。
 - メンバーの Jira のカードに「Confluence: 利用できません」と出ていれば、そのメンバーはこれらのスコープなしで接続しています。
 
 ## 関連

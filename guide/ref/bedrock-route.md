@@ -74,7 +74,7 @@ ID as `model` with the route.
 
 This applies when the deployment itself provides the Bedrock route: the deployment administrator grants it to a tenant
 with a **tenant's monthly pool**, and the tenant administrator sets a monthly budget per member
-([Choose which models members may use](../admin/access/model-access.md#give-the-team-amazon-bedrock-with-budgets)).
+([Choose which models members may use](../admin/access/model-access.md#configure-amazon-bedrock-budgets)).
 The Control Plane's API and messages call the pool the tenant's ceiling (`ceiling_micro`).
 
 - **Reservation**: before a call is sent, the gateway reserves its pre-call upper bound: the model's whole context

@@ -7,66 +7,66 @@ source_of_truth: "the Console's tenant settings — if a screen disagrees with t
 
 English | [日本語](README.ja.md)
 
-Each page covers one thing you want to do as the person managing the team.
-For your own work, see [Find what you want to do](../user/README.md).
+Use this guide to manage tenant members, access, resources, defaults, and integrations.
+For member workflows, see [Find what you want to do](../user/README.md).
 
 ## Getting started
 
-| Page | What you can do |
+| Page | Tasks |
 |---|---|
-| [What a tenant administrator does](overview.md) | Learn how to open tenant settings, where your job ends and the deployment administrator's begins, and what to look at on your first day |
+| [Tenant administration overview](overview.md) | Access to Tenant settings, administrator responsibilities, and initial checks |
 
 ## Members
 
-| Page | What you can do |
+| Page | Tasks |
 |---|---|
-| [Check on your members](members/roster.md) | See workspaces, disks, sessions and what needs attention, on the roster and in the member detail |
-| [Add a member](members/add.md) | Put someone on the roster by email address, and know invite-only from auto-join |
-| [Remove a member](members/remove.md) | Offboard someone: stop their access, erase their home and backups, delete them from the roster |
-| [Replace a member's Git token](members/git-token.md) | Replace an internal Git token that may have leaked |
+| [Check on your members](members/roster.md) | Workspace, disk, and session status in the roster and member details |
+| [Add a member](members/add.md) | Roster enrollment by email address, invite-only access, and automatic enrollment |
+| [Remove a member](members/remove.md) | Offboarding, access revocation, home and backup deletion, and roster removal |
+| [Replace a member's Git token](members/git-token.md) | Replacement of a potentially exposed built-in Git token |
 
 ## Sign-in
 
-| Page | What you can do |
+| Page | Tasks |
 |---|---|
-| [Choose how people sign in](access/signin-methods.md) | Register your company's IdP or a GitHub organisation, and read the sign-in rules |
-| [Limit the networks people sign in from](access/networks.md) | Narrow where your tenant can be used from to a set of address ranges |
-| [Choose the OAuth apps for integrations](access/oauth-apps.md) | Decide which app "Connect with OAuth" uses for GitHub, Bitbucket and Jira |
-| [Choose which models members may use](access/model-access.md) | See what members can use and who stops the rest; restrict by type of credential and where prompts go; approve self-hosted servers; set budgets for provided models |
+| [Configure sign-in methods](access/signin-methods.md) | IdP or GitHub organization registration and sign-in rules |
+| [Restrict tenant access by network](access/networks.md) | Allowed source address ranges |
+| [Choose the OAuth apps for integrations](access/oauth-apps.md) | OAuth app selection for GitHub, Bitbucket, and Jira |
+| [Choose which models members may use](access/model-access.md) | Model availability and policy owners, credential and prompt destination restrictions, self-hosted server approval, and provided-model budgets |
 
 ## Resources
 
-| Page | What you can do |
+| Page | Tasks |
 |---|---|
-| [See how resources are used](resources/overview.md) | See members' resources and the sessions running now, and narrow down the cause when things are slow |
-| [Set session limits](resources/session-limits.md) | Set each member's session limit, and check the tenant-wide limits and the limit board |
-| [Choose who may use the inference engines and which models](resources/engines.md) | Choose the members who may use the self-hosted engines, and take models in when allowed |
-| [Set the workspace size](resources/workspace-size.md) | Set memory, CPU, disk and the machine, and grow a home |
-| [Stop workspaces left idle](resources/idle-stop.md) | Read the idle-stop outlook, and force-stop a workspace that runs away |
-| [Start the workspace at sign-in](resources/start-at-signin.md) | Have a stopped workspace start when its member opens the Console |
+| [See how resources are used](resources/overview.md) | Member resources, active sessions, and performance troubleshooting |
+| [Set session limits](resources/session-limits.md) | Per-member session limits, tenant-wide limits, and the limit board |
+| [Choose who may use the inference engines and which models](resources/engines.md) | Member access to self-hosted engines and model imports where permitted |
+| [Set the workspace size](resources/workspace-size.md) | Memory, CPU, disk, machine selection, and home volume expansion |
+| [Stop workspaces left idle](resources/idle-stop.md) | Idle-stop status and force-stop controls |
+| [Start the workspace at sign-in](resources/start-at-signin.md) | Automatic workspace startup when a member opens the Console |
 
 ## Team defaults
 
-| Page | What you can do |
+| Page | Tasks |
 |---|---|
-| [Set the branch naming rules](defaults/branch-rules.md) | Line up the branch names and starting branches proposed when work starts from an issue |
-| [Set member defaults](defaults/members.md) | Decide which agent new members are pointed at |
-| [Allow memo auto-run](defaults/memo-auto-run.md) | Decide whether members may run their memos automatically, and when it is safe to turn on |
+| [Set the branch naming rules](defaults/branch-rules.md) | Proposed branch names and base branches for issue-based work |
+| [Set member defaults](defaults/members.md) | Default agent for new members |
+| [Allow memo auto-run](defaults/memo-auto-run.md) | Member access to memo auto-run and conditions for enabling it |
 
 ## Audit and usage
 
-| Page | What you can do |
+| Page | Tasks |
 |---|---|
-| [Read the audit log](audit.md) | Check when, who, against what and what kind of change was made in your tenant |
-| [Read running time and cloud cost](usage.md) | See each member's running time and cloud cost for a period and by month, and export it as CSV |
+| [Read the audit log](audit.md) | Tenant change records by time, actor, target, and action |
+| [Read running time and cloud cost](usage.md) | Per-member running time and cloud cost by date range and month, with CSV export |
 
 ## Outside connections
 
-| Page | What you can do |
+| Page | Tasks |
 |---|---|
-| [Distribute an MCP server to everyone](mcp-distribute.md) | Hand a shared MCP server to every member of the tenant, and stop outside apps' OAuth connections |
-| [Check Google's terms before you distribute Google Workspace](google-workspace-mcp.md) | Read what Google's terms for AI tools ask of your tenant, and decide app publishing, memory and deletion |
-| [Allow memory use from outside](memory-outside.md) | Decide whether members may use memory from agents outside Agent Fleet |
-| [Allow MCP servers as watch sources](watch-sources.md) | Decide whether members may make their own MCP servers a source for the `watch` tool |
+| [Distribute an MCP server to everyone](mcp-distribute.md) | Tenant-wide MCP server distribution and OAuth access controls for external apps |
+| [Check Google's terms before you distribute Google Workspace](google-workspace-mcp.md) | Google's AI tool requirements for app publishing, memory, and deletion |
+| [Allow memory use from outside](memory-outside.md) | Member access to memory from external agents |
+| [Allow MCP servers as watch sources](watch-sources.md) | Member MCP servers as sources for the `watch` tool |
 
-What each role may do is in [Roles and what they may do](../ref/roles.md).
+For a complete permissions reference, see [Roles and what they may do](../ref/roles.md).
