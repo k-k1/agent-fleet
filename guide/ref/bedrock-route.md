@@ -26,7 +26,7 @@ The following setup was observed in testing with one account. Check the current 
 
 In the claude launch dialog, select **Amazon Bedrock** under **Model route**. The option is available when at least one profile has **Model route** enabled. See [Claude model routes](agents.md#claude-model-routes).
 
-OpenCode supports the same route with both **Terminal (CLI)** and **Managed** execution. Select an `amazon-bedrock/…` model. See [OpenCode Amazon Bedrock route](agents.md#opencode-amazon-bedrock-route).
+For opencode, select the same route in **Terminal (CLI)** or **Managed** execution, then select an `amazon-bedrock/…` model. See [opencode Amazon Bedrock route](agents.md#opencode-amazon-bedrock-route).
 
 ### Claude model IDs
 
@@ -73,7 +73,7 @@ The **floor** is the lowest reservation across the listed models with one output
 | Condition | Result |
 |---|---|
 | Saving a positive member or default budget below the floor, or a positive pool below the floor with the grant enabled | The save returns HTTP 400 because no call would fit. Set an amount at or above the floor to allow usage. |
-| Saving zero | A budget of zero disables use. The tenant pool must be positive when the grant is enabled. With the grant disabled, the pool is unused, accepts zero, and is exempt from the floor check. |
+| Saving zero | A budget of zero disables use. A zero pool is rejected when the grant is enabled because the grant requires a positive tenant pool. This validation is separate from the floor check. With the grant disabled, the pool is unused, accepts zero, and is exempt from the floor check. |
 | Saving an amount at or above the floor but below a model's full-output reservation | The save succeeds with a warning. Calls fit only with a small enough requested output limit. |
 | The reservation exceeds the remaining monthly budget or pool | The gateway returns HTTP 503 (`route_budget_exhausted`) and records no usage. If current usage is zero, the error says the budget is below the reservation for one call. Ask the tenant administrator to increase the budget. |
 

@@ -84,7 +84,7 @@ The browser reads the file locally. Agent Fleet skips execution, display, transm
 
 The importer accepts a single static form.
 
-- A `Host` with one literal hostname
+- A `Host` with **one literal hostname**
 - A `ProxyCommand` of `aws ssm start-session` (optionally wrapped as `sh -c "…"`)
 - Only these options, each at most once:
   - `--target`: an instance ID (`i-…` / `mi-…`), or `%h`. `%h` is the entry's `HostName`, or the `Host` name itself

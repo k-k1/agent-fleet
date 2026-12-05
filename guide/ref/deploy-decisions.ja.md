@@ -22,12 +22,12 @@ source_of_truth: "設定先の名前は `deploy/compose/.env.example`、`deploy/
 
 | 番号 | 決定項目 | 選択肢とデフォルト | 変更時の影響 | 参照先 |
 |---|---|---|:--:|---|
-| D-01 | Console ドメイン、DNS 管理先 | 公開 DNS で名前解決できる名前を 1 つ指定します。閉域の Compose で `tls internal` を利用する場合は内部 DNS で名前解決できます。 | △ | [インストールガイド](../operate/install.ja.md)、[リダイレクト URI の登録](../operate/signin/overview.ja.md#リダイレクト-uri-を登録する) |
+| D-01 | Console ドメイン、DNS 管理先 | 公開 DNS で名前解決できる名前を 1 つ指定します。閉域の Compose で `tls internal` を利用する場合は内部 DNS で名前解決できます。 | △ | 「[インストールする](../operate/install.ja.md)」、[リダイレクト URI の登録](../operate/signin/overview.ja.md#リダイレクト-uri-を登録する) |
 | D-02 | TLS 証明書の取得方法 | デフォルトでは公開 CA から自動取得します。Compose では自己署名（`tls internal`、公開 DNS は不要）と前段プロキシでの TLS 終端も選択できます。 | ○ | [TLS 証明書の選択肢](../operate/install-decisions.ja.md#tls-証明書の選択肢) |
-| D-03 | 認証を処理するコンポーネント | Control Plane（`oauth`）を推奨します。Compose では前段の認証ゲートウェイ（`proxy`）も選択できます。 | ○ | [インストールガイド](../operate/install.ja.md) |
-| D-04 | IdP、クライアント登録の担当者 | Google、OIDC（Entra ID、Okta、Keycloak、Auth0、Cognito、GitLab）、GitHub から任意の数を選択できます。 | ○ | [サインイン方法の設定](../operate/signin/overview.ja.md) |
-| D-05 | サインインを許可するメールアドレスとドメイン | 最初のデプロイメント管理者が、選んだ方法でサインインできるよう設定します。メールの許可リストがすべて空で招待がない場合、Google と OIDC では最初の管理者もサインインできません。GitHub は許可する組織で判定します。 | ○ | [インストールガイド](../operate/install.ja.md) |
-| D-06 | 最初のデプロイメント管理者 | メールアドレスを指定します。 | ○ | [インストールガイド](../operate/install.ja.md) |
+| D-03 | 認証を処理するコンポーネント | Control Plane（`oauth`）を推奨します。Compose では前段の認証ゲートウェイ（`proxy`）も選択できます。 | ○ | 「[インストールする](../operate/install.ja.md)」 |
+| D-04 | IdP、クライアント登録の担当者 | Google、OIDC（Entra ID、Okta、Keycloak、Auth0、Cognito、GitLab）、GitHub から任意の数を選択できます。 | ○ | 「[サインインの方法を設定する](../operate/signin/overview.ja.md)」 |
+| D-05 | サインインを許可するメールアドレスとドメイン | 最初のデプロイメント管理者が、選んだ方法でサインインできるよう設定します。メールの許可リストがすべて空で招待がない場合、Google と OIDC では最初の管理者もサインインできません。GitHub は許可する組織で判定します。 | ○ | 「[インストールする](../operate/install.ja.md)」 |
+| D-06 | 最初のデプロイメント管理者 | メールアドレスを指定します。 | ○ | 「[インストールする](../operate/install.ja.md)」 |
 | D-07 | メンバー一覧にもテナントの自動参加ドメインにも該当しないユーザーのアクセス | `invite` はアクセスを拒否します。`auto` は許可リストを通過したユーザーをデフォルトテナントに追加します。 | ○ | [プロビジョニングモード](../operate/install-decisions.ja.md#プロビジョニングモード) |
 | D-08 | テナント数 | 1 つ（デフォルト）または複数のテナントを利用できます。 | ○ | [テナントの分離](../operate/install-decisions.ja.md#テナントの分離) |
 | D-09 | `AF_MASTER_KEY` の生成、バックアップ先 | キーを生成し、控えをデータとは別のパスワード保管庫やシークレットマネージャーに格納します。保管先は変更できます。キーの値は固定で、紛失しても復元できません。 | × | [デプロイメントキーの管理](../operate/secure/deployment-keys.ja.md) |
@@ -49,7 +49,7 @@ Docker Compose と `ec2-single` では同じ `.env` 変数を使用します。`
 | 番号 | Docker Compose | ECS | Kubernetes（GKE） |
 |---|---|---|---|
 | D-01 | `PUBLIC_DOMAIN` と `PUBLIC_BASE_URL` を設定します。A、AAAA レコードは任意の DNS で管理できます。ec2-single スタックには `Fqdn` と `HostedZoneName` を設定します。 | `30-ingress` の `Fqdn` と `HostedZoneId` を設定します（同じアカウントの Route 53）。 | Terraform の `fqdn` と `dns_zone`（同じプロジェクトの Cloud DNS）、`cp.env` の `PUBLIC_DOMAIN` と `PUBLIC_BASE_URL` を設定します。 |
-| D-02 | `Caddyfile` を設定します。標準手順ではポート 80 と 443 を外部からアクセス可能にします。 | ACM が DNS 検証で発行します。 | Certificate Manager が発行します。 |
+| D-02 | `Caddyfile` を設定します。標準手順ではポート 80 と 443 を外部からアクセス可能にします。 | ACM が DNS 検証で発行します。発行元の選択は不要です。 | Certificate Manager が発行します。発行元の選択は不要です。 |
 | D-03 | `AUTH` を設定します。 | `AuthMode` は `oauth` のみ対応しています。 | `cp.env` の `AUTH` を設定します。 |
 | D-04 | 必要に応じて `GOOGLE_OAUTH_*`、`AF_OIDC_*`、`AF_GITHUB_*`、`GITHUB_OAUTH_*` を設定します。 | 必要に応じて `GoogleClientId`、`Oidc*`（OIDC の IdP は 1 つまで）、`Github*` を設定します。クライアントシークレットは SSM（`/af-cp/…`）に格納します。 | ID は `cp.env`、クライアントシークレットは Secret `af-cp-secrets` に設定します。 |
 | D-05 | 必要に応じて `AF_OAUTH_ALLOWED_EMAILS`、`AF_OAUTH_ALLOWED_DOMAINS`、`AF_OAUTH_ALLOWED_EMAILS_FILE` を設定します。 | 必要に応じて `AllowedEmails` と `AllowedDomains` を設定します。 | `cp.env` の `AF_OAUTH_ALLOWED_*` を設定します。 |

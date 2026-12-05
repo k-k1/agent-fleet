@@ -71,11 +71,11 @@ Chromium の利用にはサンドボックスが必要です。`docker` と `ecs
 
 ### デプロイメントが提供するエンジン
 
-⁴ ネットワーク内で稼働している ComfyUI を環境変数 1 つで指定するか、LAN 内の ComfyUI、外部から借りたエンジン、OpenAI 互換サーバーをエンジンとして登録します。[独自の ComfyUI で画像を生成する](../operate/engines/comfyui.ja.md)を参照してください。
+⁴ ネットワーク内で稼働している ComfyUI を環境変数 1 つで指定するか、LAN 内の ComfyUI、外部から借りたエンジン、OpenAI 互換サーバーをエンジンとして登録します。[自前の ComfyUI で画像を生成する](../operate/engines/comfyui.ja.md)を参照してください。
 
 ⁵ `ecs-ec2` はデプロイメントが利用する GPU をオンデマンドで調達します。Fargate に同等の機能はありません。メンバーの CLI プラン（Codex または Antigravity）を使う画像生成は、すべての形態でセッションから利用できます。
 
-⁶ `ecs-ec2` のチャットはデプロイメントの GPU を使用します。`docker`、`native`、`kubernetes` はネットワーク内で稼働する llama.cpp を環境変数 1 つで指定します。[LAN 内の llama.cpp でチャットする](../operate/engines/llama-cpp.ja.md)を参照してください。
+⁶ `ecs-ec2` のチャットはデプロイメントの GPU を使用します。`docker`、`native`、`kubernetes` はネットワーク内で稼働する llama.cpp を環境変数 1 つで指定します。[LAN の llama.cpp でチャットする](../operate/engines/llama-cpp.ja.md)を参照してください。
 
 ### ワークスペースの作り直しとホームのクリーンアップ
 

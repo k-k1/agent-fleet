@@ -75,7 +75,7 @@ The deployment requires sandboxed Chromium. Both `docker` and `ecs-ec2` provide 
 
 ⁵ `ecs-ec2` provisions GPU capacity for the deployment on demand. Fargate has no equivalent. Members can use their own CLI plans (Codex or Antigravity) to generate images from sessions on every target.
 
-⁶ `ecs-ec2` uses the deployment’s own GPU capacity for chat. On `docker`, `native`, and `kubernetes`, configure a running llama.cpp instance on your network with one environment variable. See [Chat on a llama.cpp on your LAN](../operate/engines/llama-cpp.md).
+⁶ `ecs-ec2` uses the deployment's own GPU capacity for chat. On `docker`, `native`, and `kubernetes`, configure a running llama.cpp instance on your network with one environment variable. See [Chat on a llama.cpp on your LAN](../operate/engines/llama-cpp.md).
 
 ### Workspace recreation and home cleanup
 
