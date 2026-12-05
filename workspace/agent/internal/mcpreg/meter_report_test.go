@@ -969,3 +969,59 @@ func TestMeterStartReadsTheClockOnce(t *testing.T) {
 		t.Fatalf("open date %s, from a second read of the clock", open)
 	}
 }
+
+// A confirmed owed date whose record cannot be read at the start keeps its stored Closed and
+// Confirmed once the record can be read: the placeholder owed state held while it is unread
+// must not replace them.
+func TestMeterOwedDateKeepsItsStoredStateAcrossAnUnreadStart(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file whatever its mode")
+	}
+	old := meterRetention
+	meterRetention = 2
+	t.Cleanup(func() { meterRetention = old })
+	clock := withMeterHome(t, at("2027-01-10", "12:00"))
+	m := startMeter()
+	hung := reserve(t, m, "t1", OriginTenant)
+	tickTo(m, clock, at("2027-01-14", "12:00"))
+	m.settle(hung, true, false)
+	tickTo(m, clock, at("2027-01-15", "12:00"))
+	m.stop()
+	m.seal()
+	clock.set(at("2027-01-16", "12:00"))
+	m2 := startMeter()
+	if _, err := m2.applyCollected(MeterCollected{Run: m2.run, Days: []MeterCollectedDay{}, Owed: []string{"2027-01-10"}}); err != nil {
+		t.Fatal(err)
+	}
+	m2.stop()
+	m2.seal()
+
+	rec := filepath.Join(meterDir(), "2027-01-10.json")
+	if err := os.Chmod(rec, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(rec, 0o600) })
+	clock.set(at("2027-01-21", "12:00"))
+	m3 := startMeter()
+	m3.mu.Lock()
+	unread := m3.unread["2027-01-10"]
+	m3.mu.Unlock()
+	if !unread {
+		t.Fatal("the test does not reach the unread case")
+	}
+	if err := os.Chmod(rec, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m3.applyCollected(MeterCollected{Run: m3.run, Days: []MeterCollectedDay{}}); err != nil {
+		t.Fatal(err)
+	}
+	m3.mu.Lock()
+	o := m3.owed["2027-01-10"]
+	m3.mu.Unlock()
+	if o == nil || !o.confirmed || o.closed != "2027-01-14" {
+		t.Fatalf("the stored state was replaced: %+v", o)
+	}
+	if d := diskDay(t, "2027-01-10"); d.Owed == nil || !d.Owed.Confirmed || d.Owed.Closed != "2027-01-14" {
+		t.Fatalf("the stored state on disk: %+v", d.Owed)
+	}
+}

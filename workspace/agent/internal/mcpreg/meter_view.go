@@ -175,6 +175,11 @@ func (m *meterStore) viewSnapshot() (open, tz string, held map[string]MeterViewD
 	}
 	held = make(map[string]MeterViewDay, len(m.days))
 	for date, d := range m.days {
+		if m.unread[date] {
+			// The held record is only what this run added; the original cannot be read now.
+			held[date] = MeterViewDay{Date: date, Unreadable: true, Defs: []MeterViewDef{}}
+			continue
+		}
 		held[date] = d.viewDay(m.open, m.run)
 	}
 	return m.open, m.loc.String(), held, true
