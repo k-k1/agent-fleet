@@ -86,8 +86,9 @@ else die "neither curl nor wget is available"; fi
 envval() {
   local v t
   # A file argument of `-` reads stdin (no /dev/stdin reopen, which not every system offers).
+  # The expansion below is guarded: Bash 3.2 (macOS) fails an empty array under `set -u`.
   local src=("${2:-.env}"); [ "${src[0]}" != "-" ] || src=()
-  v="$(sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1=//p" "${src[@]}" | tail -n 1)" || return 1
+  v="$(sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1=//p" ${src[@]+"${src[@]}"} | tail -n 1)" || return 1
   t="${v#"${v%%[![:space:]]*}"}"
   case "$t" in \#*) [ "$t" = "$v" ] || t="" ;; esac   # `KEY= # note` is empty, as bash read it
   v="$t"
