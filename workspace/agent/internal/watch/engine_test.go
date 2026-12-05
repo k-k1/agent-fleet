@@ -686,7 +686,7 @@ func TestOnReadReportsViewsOfSuccessfulReadsWithTheirAge(t *testing.T) {
 }
 
 // seedingSource records each Resolve's seed in the cursor, as the Jira and tags sources do, and
-// answers a read with the cursor it was given: a read that began before a seed predates it.
+// answers a read with the cursor it was given plus "read".
 type seedingSource struct {
 	fakeSource
 	seeds int
@@ -706,7 +706,45 @@ func (*seedingSource) SeedCursor(raw, seed json.RawMessage) json.RawMessage {
 	return out
 }
 
-func TestAWatchMadeDuringAReadWaitsForTheNextRead(t *testing.T) {
+func (s *seedingSource) Poll(ctx context.Context, id SubjectID, raw json.RawMessage, want []string) ([]Event, json.RawMessage, Hint, error) {
+	evs, _, hint, err := s.fakeSource.Poll(ctx, id, raw, want)
+	var cur []string
+	_ = json.Unmarshal(raw, &cur)
+	out, _ := json.Marshal(append(cur, "read"))
+	return evs, out, hint, err
+}
+
+// onceSource tells each event once and then forgets it, the way a cursor consumes a resolved
+// incident or a lifted usage limit: the next read does not report it again.
+type onceSource struct {
+	fakeSource
+	queued []Event
+}
+
+func (o *onceSource) Poll(ctx context.Context, id SubjectID, raw json.RawMessage, want []string) ([]Event, json.RawMessage, Hint, error) {
+	_, _, hint, err := o.fakeSource.Poll(ctx, id, raw, want)
+	var told int
+	_ = json.Unmarshal(raw, &told)
+	evs := o.queued[min(told, len(o.queued)):]
+	out, _ := json.Marshal(len(o.queued))
+	return evs, out, hint, err
+}
+
+// subscribeDuringRead makes owner's watch while the next read of the subject is in flight.
+func subscribeDuringRead(t *testing.T, e *Engine, f *fakeSource, owner string, types ...string) *Subscription {
+	t.Helper()
+	var sub Subscription
+	f.onPoll = func() {
+		f.onPoll = nil
+		var err error
+		if sub, err = e.Subscribe(context.Background(), Request{Owner: owner, Source: "fake", Ref: "o/r#1", Types: types}); err != nil {
+			t.Error(err)
+		}
+	}
+	return &sub
+}
+
+func TestAReadInFlightWhenAWatchIsMadeIsSetAside(t *testing.T) {
 	src := &fakeSource{events: []Event{ev("pr.merged", "m1")}, hint: Hint{After: time.Hour}}
 	sink := &fakeSink{answer: Ready}
 	e, _, _ := newTestEngine(src, sink)
@@ -714,20 +752,13 @@ func TestAWatchMadeDuringAReadWaitsForTheNextRead(t *testing.T) {
 	if _, err := e.Subscribe(ctx, Request{Owner: "a", Source: "fake", Ref: "o/r#1", Types: []string{"pr.merged"}}); err != nil {
 		t.Fatal(err)
 	}
-	var late Subscription
-	src.onPoll = func() {
-		src.onPoll = nil
-		var err error
-		if late, err = e.Subscribe(ctx, Request{Owner: "b", Source: "fake", Ref: "o/r#1", Types: []string{"pr.merged"}}); err != nil {
-			t.Error(err)
-		}
-	}
+	late := subscribeDuringRead(t, e, src, "b", "pr.merged")
 	e.Tick(ctx)
-	if strings.Join(sink.told, ",") != "a:pr.merged:m1" {
-		t.Fatalf("told = %v, want only the watch that predates the read", sink.told)
+	if len(sink.told) != 0 {
+		t.Fatalf("told = %v, want nothing from a read that began before b's watch", sink.told)
 	}
-	if got := e.List("b"); len(got) != 1 || got[0].ID != late.ID || !got[0].NextPoll.IsZero() {
-		t.Fatalf("the late watch should be waiting for a read on the next tick: %+v", got)
+	if got := e.List("b"); len(got) != 1 || got[0].ID != late.ID || !got[0].NextPoll.IsZero() || got[0].LastPoll.IsZero() {
+		t.Fatalf("the subject should be due again at once, its read counted: %+v", got)
 	}
 	e.Tick(ctx) // the clock has not moved: only the read the late watch asked for is due
 	if src.polls != 2 || strings.Join(sink.told, ",") != "a:pr.merged:m1,b:pr.merged:m1" {
@@ -743,47 +774,73 @@ func TestAReadInFlightKeepsTheSeedOfAWatchMadeDuringIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src.onPoll = func() {
-		src.onPoll = nil
-		if _, err := e.Subscribe(ctx, Request{Owner: "b", Source: "fake", Ref: "o/r#1", Types: []string{"pr.merged"}}); err != nil {
-			t.Error(err)
-		}
-	}
+	subscribeDuringRead(t, e, &src.fakeSource, "b", "pr.merged")
 	e.Tick(ctx)
 	if got := string(e.state.Subjects[first.Subject].Cursor); got != `["seed1","seed2"]` {
-		t.Fatalf("cursor after the read = %s, want both seeds", got)
+		t.Fatalf("cursor after the set-aside read = %s, want both seeds and no read", got)
 	}
-	// The next read starts from no late watch: its answer is the cursor as it is.
 	e.Tick(ctx)
-	if got := string(e.state.Subjects[first.Subject].Cursor); got != `["seed1","seed2"]` || src.polls != 2 {
+	if got := string(e.state.Subjects[first.Subject].Cursor); got != `["seed1","seed2","read"]` || src.polls != 2 {
 		t.Fatalf("cursor = %s polls = %d", got, src.polls)
 	}
 }
 
-func TestAFailedReadDoesNotPostponeTheReadALateWatchAskedFor(t *testing.T) {
-	src := &fakeSource{err: errors.New("boom")}
-	e, _, _ := newTestEngine(src, &fakeSink{answer: Ready})
+func TestAnEventTheCursorConsumesReachesAWatchMadeDuringTheRead(t *testing.T) {
+	src := &onceSource{fakeSource: fakeSource{hint: Hint{After: time.Hour}}}
+	sink := &fakeSink{answer: Ready}
+	e, _, c := newTestEngine(src, sink)
 	ctx := context.Background()
 	if _, err := e.Subscribe(ctx, Request{Owner: "a", Source: "fake", Ref: "o/r#1", Types: []string{"pr.merged"}}); err != nil {
 		t.Fatal(err)
 	}
-	src.onPoll = func() {
-		src.onPoll = nil
-		if _, err := e.Subscribe(ctx, Request{Owner: "b", Source: "fake", Ref: "o/r#1", Types: []string{"pr.merged"}}); err != nil {
-			t.Error(err)
-		}
-	}
+	e.Tick(ctx) // nothing yet
+	c.add(2 * time.Hour)
+	subscribeDuringRead(t, e, &src.fakeSource, "b", "pr.merged")
+	src.queued = []Event{ev("pr.merged", "m1")} // happens after b's watch, seen by the read in flight
 	e.Tick(ctx)
-	if got := e.List("b"); len(got) != 1 || !got[0].NextPoll.IsZero() || got[0].LastErr != "boom" {
-		t.Fatalf("after a failed read with a late watch: %+v", got)
-	}
 	e.Tick(ctx)
-	if src.polls != 2 {
-		t.Fatalf("polls = %d, want the late watch's read", src.polls)
+	if strings.Join(sink.told, ",") != "a:pr.merged:m1,b:pr.merged:m1" {
+		t.Fatalf("told = %v, want both watches told the event the cursor consumes", sink.told)
 	}
-	// With no late watch the backoff holds again.
+}
+
+func TestAFailedReadInFlightCountsNothingAgainstAWatchMadeDuringIt(t *testing.T) {
+	src := &fakeSource{err: &ErrGone{"deleted"}}
+	sink := &fakeSink{answer: Ready}
+	e, _, c := newTestEngine(src, sink)
+	ctx := context.Background()
+	if _, err := e.Subscribe(ctx, Request{Owner: "a", Source: "fake", Ref: "o/r#1", Types: []string{"pr.merged"}}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < goneConfirm-1; i++ {
+		e.Tick(ctx)
+		c.add(time.Hour)
+	}
+	subscribeDuringRead(t, e, src, "b", "pr.merged")
+	e.Tick(ctx) // would be the confirming read, but b's watch was made while it was in flight
+	if len(sink.told) != 0 || len(e.List("a")) != 1 || len(e.List("b")) != 1 {
+		t.Fatalf("a set-aside read ended watches: told %v", sink.told)
+	}
+	if got := e.List("b")[0]; !got.NextPoll.IsZero() || e.state.Subjects[got.Subject].Gone != goneConfirm-1 {
+		t.Fatalf("after a set-aside failed read: %+v gone %d", got, e.state.Subjects[got.Subject].Gone)
+	}
+	e.Tick(ctx) // the read b asked for confirms it
+	if len(sink.told) != 2 || !strings.HasPrefix(sink.told[0], "a:watch.ended:") || !strings.HasPrefix(sink.told[1], "b:watch.ended:") {
+		t.Fatalf("told = %v, want both watches ended by the read b asked for", sink.told)
+	}
+}
+
+func TestARateLimitStillHoldsASubjectAWatchWasMadeOnDuringTheRead(t *testing.T) {
+	src := &fakeSource{}
+	e, _, c := newTestEngine(src, &fakeSink{})
+	ctx := context.Background()
+	if _, err := e.Subscribe(ctx, Request{Owner: "a", Source: "fake", Ref: "o/r#1", Types: []string{"pr.merged"}}); err != nil {
+		t.Fatal(err)
+	}
+	src.err = &ErrRateLimited{Until: c.t.Add(40 * time.Minute)}
+	subscribeDuringRead(t, e, src, "b", "pr.merged")
 	e.Tick(ctx)
-	if src.polls != 2 {
-		t.Fatalf("polls = %d, read inside the backoff", src.polls)
+	if got := e.List("b")[0].NextPoll; !got.Equal(c.t.Add(40 * time.Minute)) {
+		t.Fatalf("next poll %v", got)
 	}
 }
