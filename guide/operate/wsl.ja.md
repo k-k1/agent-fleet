@@ -50,13 +50,13 @@ sudo service docker start                        # WSL では systemd がなく�
 # 新しいシェルを開く。`docker info` が通れば準備完了
 ```
 
-- systemd を有効にすると（`/etc/wsl.conf` の `[boot]` に `systemd=true`）、`dockerd` が自動で起動し、手で起動する手間が省けます
+- systemd を有効にすると（`/etc/wsl.conf` の `[boot]` に `systemd=true`）、`dockerd` が自動で起動し、手で起動する手間が省けます。
 
 ```bash
 stat -fc %T /sys/fs/cgroup     # cgroup2fs と出れば OK
 ```
 
-- `cgroup2fs` と出なければ、Windows の側で `wsl --update` を実行して WSL を新しくします
+- `cgroup2fs` と出なければ、Windows の側で `wsl --update` を実行して WSL を新しくします。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
@@ -72,15 +72,15 @@ deploy/local/run-dev.sh wsl        # 前の wsl-quickstart.sh はこれを呼ぶ
 
 スクリプトがすることは次のとおりです。
 
-1. 事前チェックをします（docker に接続できるか、cgroup v2、go、npm）
-2. 共有の JDK を `~/.local/share/agent-fleet/shared/jvm` に 1 回だけ展開し、bind mount で渡します（`WS_JDK=0` で省けます）
-3. ワークスペースのイメージをビルドします
-4. Console（Vite）と Control Plane（Go）をビルドします
-5. `AUTH=dev`・`AF_RUNTIME=local` で Control Plane を起動します
+1. 事前チェックをします（docker に接続できるか、cgroup v2、go、npm）。
+2. 共有の JDK を `~/.local/share/agent-fleet/shared/jvm` に 1 回だけ展開し、bind mount で渡します（`WS_JDK=0` で省けます）。
+3. ワークスペースのイメージをビルドします。
+4. Console（Vite）と Control Plane（Go）をビルドします。
+5. `AUTH=dev`・`AF_RUNTIME=local` で Control Plane を起動します。
 
-- 初回は、イメージのビルドと JDK の展開に時間がかかります
-- イメージはエージェントの CLI を含まない軽量版です。CLI は、ワークスペースの初回の起動のときに決められたバージョンが入ります。`BAKE_AGENT_CLIS=1` を付けると、CLI をイメージに組み込んでビルドし、初回の起動を速くできます
-- 古い `deploy/local/wsl-quickstart.sh` は、同じものを呼ぶだけの互換のためのスクリプトです
+- 初回は、イメージのビルドと JDK の展開に時間がかかります。
+- イメージはエージェントの CLI を含まない軽量版です。CLI は、ワークスペースの初回の起動のときに決められたバージョンが入ります。`BAKE_AGENT_CLIS=1` を付けると、CLI をイメージに組み込んでビルドし、初回の起動を速くできます。
+- 古い `deploy/local/wsl-quickstart.sh` は、同じものを呼ぶだけの互換のためのスクリプトです。
 
 `run-dev.sh` は、サブコマンドで動作を選びます。
 
@@ -93,20 +93,20 @@ deploy/local/run-dev.sh wsl        # 前の wsl-quickstart.sh はこれを呼ぶ
 
 ## 3. ブラウザで開く
 
-Control Plane は `http://localhost:8099` で待ち受けます。WSL2 の localhostForwarding で、**Windows の側のブラウザから** そのまま開けます。
+Control Plane は `http://localhost:8099` で待ち受けます。WSL2 の localhostForwarding で、**Windows の側のブラウザから**そのまま開けます。
 開いたら、Console でリポジトリをクローンし、Claude のセッションを始めます。
 
 ## GitHub とつなぐ
 
 GitHub のクローンとプッシュを OAuth のデバイスフローで使うには、GitHub の OAuth App の `client_id` を Console に登録します。環境変数は使いません。
 
-1. GitHub（Settings → Developer settings → OAuth Apps）で OAuth App を作り、**Enable Device Flow をオン**にします
-2. Console のテナント設定で、その `client_id` を登録します（[連携に使う OAuth アプリを選ぶ](../admin/access/oauth-apps.ja.md)）。`client_id` はシークレットではありません
-3. ワークスペースから GitHub の連携を始めます。デバイスコードと確認の URL が案内されます。`gh auth login` は要りません
+1. GitHub（Settings → Developer settings → OAuth Apps）で OAuth App を作り、**Enable Device Flow をオン**にします。
+2. Console のテナント設定で、その `client_id` を登録します（[連携に使う OAuth アプリを選ぶ](../admin/access/oauth-apps.ja.md)）。`client_id` はシークレットではありません。
+3. ワークスペースから GitHub の連携を始めます。デバイスコードと確認の URL が案内されます。`gh auth login` は要りません。
 
-- この構成は 1 人に固定で、`AUTH` は常に `dev` です。`oauth.env` に `AUTH=oauth` と書いても使われません
-- 固定ユーザーは配備管理者（super_admin）なので、テナント設定の画面に入れます
-- トークン（PAT）を貼り付けても動きます。そのときは何も登録しなくてかまいません
+- この構成は 1 人に固定で、`AUTH` は常に `dev` です。`oauth.env` に `AUTH=oauth` と書いても使われません。
+- 固定ユーザーは配備管理者（super_admin）なので、テナント設定の画面に入れます。
+- トークン（PAT）を貼り付けても動きます。そのときは何も登録しなくてかまいません。
 
 ## rtk と JDK
 
@@ -121,9 +121,9 @@ GitHub のクローンとプッシュを OAuth のデバイスフローで使う
 workspace-agent install-jdk 21     # 最新の GA の Temurin を ~/.local/share/agent-fleet/jvm に入れる
 ```
 
-- Console の **設定 → ツールチェーン** で Java のバージョンを選ぶと、足りないバージョンを次のコンテナの起動で入れ、各セッションに `JAVA_HOME` を渡します（[ツールチェーンを選ぶ](../user/workspace/toolchains.ja.md)）
-- `WS_JDK=0` で起動すると、共有の JDK を用意せず、この入れ方だけに頼ります
-- エージェントの CLI と rtk を最新版に追従させる設定も同じタブにあります（[エージェントの CLI を最新にする](../user/workspace/toolchains.ja.md#エージェントの-cli-を最新にする)）
+- Console の **設定 → ツールチェーン**で Java のバージョンを選ぶと、足りないバージョンを次のコンテナの起動で入れ、各セッションに `JAVA_HOME` を渡します（[ツールチェーンを選ぶ](../user/workspace/toolchains.ja.md)）。
+- `WS_JDK=0` で起動すると、共有の JDK を用意せず、この入れ方だけに頼ります。
+- エージェントの CLI と rtk を最新版に追従させる設定も同じタブにあります（[エージェントの CLI を最新にする](../user/workspace/toolchains.ja.md#エージェントの-cli-を最新にする)）。
 
 ## 止める・消す・ビルドし直す
 
@@ -145,10 +145,10 @@ WSL2 にどうしても Docker を入れられないときは、ワークスペ�
 deploy/local/run-dev.sh native
 ```
 
-- コンテナの隔離・メモリの上限・エントリポイントの初期化（claude の自動インストールなど）はありません。承知のうえでのトレードオフです
-- ワークスペースの HOME は `~/.local/share/agent-fleet/dev/home` に分かれていて、自分の `~` には触れません。Windows のエクスプローラーから `\\wsl.localhost\<distro>\...` で見えます
-- Docker を使えるなら、[1. 必要なものを入れる](#1-必要なものを入れる) の構成を選びます
-- ビルドツールを入れずに Docker なしで使うなら、[ネイティブパッケージ](native/install.ja.md) もあります
+- コンテナの隔離・メモリの上限・エントリポイントの初期化（claude の自動インストールなど）はありません。承知のうえでのトレードオフです。
+- ワークスペースの HOME は `~/.local/share/agent-fleet/dev/home` に分かれていて、自分の `~` には触れません。Windows のエクスプローラーから `\\wsl.localhost\<distro>\...` で見えます。
+- Docker を使えるなら、[1. 必要なものを入れる](#1-必要なものを入れる) の構成を選びます。
+- ビルドツールを入れずに Docker なしで使うなら、[ネイティブパッケージ](native/install.ja.md) もあります。
 
 ## うまくいかないとき
 

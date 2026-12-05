@@ -34,7 +34,7 @@ source_of_truth: "Console の設定 >「AWS プロファイル/SSM」、claude �
   読み取りから 15 分までで、その後はすべての呼び出しを拒否します。
 - **「使用前に確認」を付けたプロファイル**は、セッションの開始時に確認を求め、以後もモデル呼び出しのたびに
   確認し直します。許可するまで、呼び出しは理由とともにすぐ失敗します。
-- **使いかた**: claude のセッションの起動ダイアログで、**モデルのルート** の **Amazon Bedrock** を選びます
+- **使いかた**: claude のセッションの起動ダイアログで、**モデルのルート**の **Amazon Bedrock** を選びます
   （[claude の経路](agents.ja.md#claude-api-キー経路) を参照）。印の付いたプロファイルが 1 つ以上あるときだけ選べます。
 - **opencode**: ターミナル（CLI）でもマネージドでも、同じように選べます。モデルは **amazon-bedrock/…** から選びます
   （[opencode の Amazon Bedrock ルート](agents.ja.md#opencode-amazon-bedrock-ルート)）。

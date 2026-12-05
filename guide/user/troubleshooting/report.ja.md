@@ -28,9 +28,9 @@ Agent Fleet そのものの不具合や、ほしい機能を、GitHub の Issue 
 
 ## Issue を登録する
 
-1. <https://github.com/k-k1/agent-fleet/issues> を開きます
-2. 起きたこと、期待していたこと、出たメッセージを書きます
-3. 登録します
+1. <https://github.com/k-k1/agent-fleet/issues> を開きます。
+2. 起きたこと、期待していたこと、出たメッセージを書きます。
+3. 登録します。
 
 セッションの中からなら、エージェントに「この不具合を Issue にして」と頼むこともできます。
 

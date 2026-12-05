@@ -31,8 +31,8 @@ ECS の配備で、既定ではオフの機能をスタックのパラメータ�
 
 `update.sh` が上書きするのは、`ImageTag` と、ほかのスタックから読む値（`EfsBackup`・`WorkspaceSubnets`・`EgressProxyAddr`・`EgressTokenSecretArn`・`EgressArchiveBucket`）だけです。
 
-- ほかのパラメータは前の値のままです
-- スタックにまだないパラメータは、テンプレートの既定の値になります。新しいパラメータを足したリリースに上げても、何もオンになりません
+- ほかのパラメータは前の値のままです。
+- スタックにまだないパラメータは、テンプレートの既定の値になります。新しいパラメータを足したリリースに上げても、何もオンになりません。
 
 そのため、ここの機能は `30-ingress` を個別にデプロイしてオンにします。
 
@@ -41,9 +41,9 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
   --capabilities CAPABILITY_NAMED_IAM --parameter-overrides McpEnabled=on McpOAuth=on
 ```
 
-- `CFN_BUCKET` は `20-platform` の出力 `CfnTemplatesBucket` です（[ECS に構築する](install.ja.md#3-30-ingress-をデプロイする)）
-- `--parameter-overrides` には、変えたいパラメータだけを書きます
-- 値を空に戻すときは、`--parameter-overrides Key=` では空になりません。`clear-params.sh` を使います（[パラメータを空に戻す](upgrade.ja.md#パラメータを空に戻す)）
+- `CFN_BUCKET` は `20-platform` の出力 `CfnTemplatesBucket` です（[ECS に構築する](install.ja.md#3-30-ingress-をデプロイする)）。
+- `--parameter-overrides` には、変えたいパラメータだけを書きます。
+- 値を空に戻すときは、`--parameter-overrides Key=` では空になりません。`clear-params.sh` を使います（[パラメータを空に戻す](upgrade.ja.md#パラメータを空に戻す)）。
 
 ## プレビュー用のサブドメインを使う
 
@@ -53,9 +53,9 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 --parameter-overrides PreviewDomain=pv.example.com ...
 ```
 
-- 起動のたびにランダムなラベルができ、許可したポート（既定は `3000, 8080`）が `https://{slug}-{port}.pv.example.com/` で届きます
-- **ルートで届く**ので、React・Next.js・Spring Boot の組み合わせのように、サブパスの `/preview/{port}` では動かないアプリも見せられます
-- 空（既定）なら何も作らず、プレビューはサブパスだけです
+- 起動のたびにランダムなラベルができ、許可したポート（既定は `3000, 8080`）が `https://{slug}-{port}.pv.example.com/` で届きます。
+- **ルートで届く**ので、React・Next.js・Spring Boot の組み合わせのように、サブパスの `/preview/{port}` では動かないアプリも見せられます。
+- 空（既定）なら何も作らず、プレビューはサブパスだけです。
 
 | パラメータが足すもの | 中身 |
 |---|---|
@@ -82,9 +82,9 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 --parameter-overrides PreviewDomain=pv.af.example.com ...
 ```
 
-- 使うゾーンは、`PreviewDomain` を**含む**必要があります。含まないと ACM の DNS 検証が終わらず、スタックは失敗せずに止まったままになります
-- Console の FQDN の子（`*.af.example.com`）ではなく、**兄弟**（`af.example.com` の隣の `pv.example.com`）にしてください。プレビューのアプリはメンバー自身のコードで、子に置くと、そのアプリが `.af.example.com` の cookie を書けてしまいます
-- 兄弟でも、登録可能ドメインが同じなら、`.example.com` の cookie は書けます。完全に分けるには、別の登録ドメインを使います（[そのほかの運用上の制御](../secure/controls.ja.md#プレビュー用ドメインを別のドメインに置く)）
+- 使うゾーンは、`PreviewDomain` を**含む**必要があります。含まないと ACM の DNS 検証が終わらず、スタックは失敗せずに止まったままになります。
+- Console の FQDN の子（`*.af.example.com`）ではなく、**兄弟**（`af.example.com` の隣の `pv.example.com`）にしてください。プレビューのアプリはメンバー自身のコードで、子に置くと、そのアプリが `.af.example.com` の cookie を書けてしまいます。
+- 兄弟でも、登録可能ドメインが同じなら、`.example.com` の cookie は書けます。完全に分けるには、別の登録ドメインを使います（[そのほかの運用上の制御](../secure/controls.ja.md#プレビュー用ドメインを別のドメインに置く)）。
 
 どのポートを見せるか、URL を起動をまたいで同じにするか、サインインなしで見せるか（既定はオフで、起動のたびにオフに戻ります）は、メンバーが決めます。
 
@@ -99,8 +99,8 @@ Control Plane が暗号化して保存するシークレットを、`AF_MASTER_K
 --parameter-overrides CustodianKmsKeyArn=arn:aws:kms:<region>:<account>:key/<key-id> ...
 ```
 
-1. `10-data` を `CustodianKmsKey=create` でデプロイします。キーは RDS と同じく `Persistence` に従います
-2. `10-data` の出力 `CustodianKmsKeyArn` を、`30-ingress` の `CustodianKmsKeyArn` に渡します
+1. `10-data` を `CustodianKmsKey=create` でデプロイします。キーは RDS と同じく `Persistence` に従います。
+2. `10-data` の出力 `CustodianKmsKeyArn` を、`30-ingress` の `CustodianKmsKeyArn` に渡します。
 
 ### ホームごとにキーを分ける
 
@@ -109,9 +109,9 @@ Control Plane が暗号化して保存するシークレットを、`AF_MASTER_K
 --parameter-overrides CustodianKmsKeyArn=arn:aws:kms:<region>:<account>:key/<key-id> WorkspaceDekRandom=on ...
 ```
 
-- `CustodianKmsKeyArn` なしで `WorkspaceDekRandom=on` にすると、テンプレートのルールがスタックの操作を失敗させ、ロールバックします。変更セットは作れて、失敗はスタックのイベントに出ます
-- オンにする前に確かめることと、オフに戻したときに起きることは、[ホームごとにキーを分ける](../keys/home-keys.ja.md) にあります
-- ワークスペースごとの SSM パラメータ `secret-key-next` は `/af-ws/*` の下にあり、Control Plane のロールとワークスペースの実行ロールがすでに読めます
+- `CustodianKmsKeyArn` なしで `WorkspaceDekRandom=on` にすると、テンプレートのルールがスタックの操作を失敗させ、ロールバックします。変更セットは作れて、失敗はスタックのイベントに出ます。
+- オンにする前に確かめることと、オフに戻したときに起きることは、[ホームごとにキーを分ける](../keys/home-keys.ja.md) にあります。
+- ワークスペースごとの SSM パラメータ `secret-key-next` は `/af-ws/*` の下にあり、Control Plane のロールとワークスペースの実行ロールがすでに読めます。
 
 ### Control Plane のデータベースに対して `af-cp` を実行する
 
@@ -165,9 +165,9 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 
 オンにしたら、次のことをします。
 
-1. スタックの出力 `DeploymentRouteRoleArn` を、`PUT /api/admin/provided-routes/deployment` で登録します
-2. テナントに許可を与え、予算を REST で設定します。テナントに上限を付けて許可し、メンバーに予算を設定するまで、誰も使えません
-3. 動いているワークスペースを停止して起動し直します。起動したときの環境のままなので、そのままではルートを使えません
+1. スタックの出力 `DeploymentRouteRoleArn` を、`PUT /api/admin/provided-routes/deployment` で登録します。
+2. テナントに許可を与え、予算を REST で設定します。テナントに上限を付けて許可し、メンバーに予算を設定するまで、誰も使えません。
+3. 動いているワークスペースを停止して起動し直します。起動したときの環境のままなので、そのままではルートを使えません。
 
 オフなら何も足しません。予算の決めかたと、登録のリクエスト本文は、[`cfn/PARAMETERS.md` の「Provided routes」](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#provided-routes) にあります。
 
@@ -184,8 +184,8 @@ aws cloudformation deploy --stack-name <ingress スタック> --template-file cf
   --parameter-overrides ImageTag=<手順 1 のタグ> ClaudeKeepTelemetryGates=1
 ```
 
-3. いつもどおり `update.sh` を実行します。`update.sh` はこのパラメーターに触れないので、値は残ります
-4. ワークスペースを停止して開始します。ワークスペースは起動時の環境を保ちます
+3. いつもどおり `update.sh` を実行します。`update.sh` はこのパラメーターに触れないので、値は残ります。
+4. ワークスペースを停止して開始します。ワークスペースは起動時の環境を保ちます。
 
 `describe-stacks` でパラメーターが `1` になっていることを確かめます。
 
@@ -222,9 +222,9 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 | `RemoteEngineToken` | `<SsmPrefix>/remote-engine-token` |
 | `WebPush` | `<SsmPrefix>/web-push-vapid-key` |
 
-- `SsmPrefix` の既定は `/af-cp` で、実行ロールはすでにこの下を読めます。`/af-cp/` と `/af-ws/` の外に変えたときは、実行ロールの `ssm-read` ポリシーをそのプレフィックスに広げます
-- LAN のエンジンには、VPC からの経路（VPN・ピアリング・Transit Gateway）が要ります。スタックは作りません
-- `WS_ENV` はあえて公開していません。タスク定義に平文でシークレットが入るのを避けるためです
+- `SsmPrefix` の既定は `/af-cp` で、実行ロールはすでにこの下を読めます。`/af-cp/` と `/af-ws/` の外に変えたときは、実行ロールの `ssm-read` ポリシーをそのプレフィックスに広げます。
+- LAN のエンジンには、VPC からの経路（VPN・ピアリング・Transit Gateway）が要ります。スタックは作りません。
+- `WS_ENV` はあえて公開していません。タスク定義に平文でシークレットが入るのを避けるためです。
 
 詳細は [`cfn/PARAMETERS.md` の「Control Plane timers, GitHub sign-in extras and LAN / borrowed engines」](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#control-plane-timers-github-sign-in-extras-and-lan--borrowed-engines) にあります。
 
@@ -241,16 +241,16 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 | `WafRateLimitPer5Min` | 1 つの IP から 5 分間に何回のリクエストでブロックするか。`0`（既定）なら Web ACL を作らない。Console のポーリングも含めて数えるので、1 つの NAT の裏にいるオフィス全体が出す量よりずっと上にする |
 | `WafIpReputation` | AWS が管理する IP の評価リスト。本文ではなく送信元で判定する。`WafRateLimitPer5Min` が 0 より大きいときだけ使える |
 
-- 上限を 100 にして 150 回のリクエストを送ると、約 45 秒で `403` になりました。上限を上げると、次の評価でその IP のブロックが解除されます
-- IP の評価リストは、オンにして数分で、`/.env` などを探るスキャナーを止めました
+- 上限を 100 にして 150 回のリクエストを送ると、約 45 秒で `403` になりました。上限を上げると、次の評価でその IP のブロックが解除されます。
+- IP の評価リストは、オンにして数分で、`/.env` などを探るスキャナーを止めました。
 
 ### シグネチャのルールは使わない
 
 Core rule set・SQLi・XSS・LFI のルールは、あえて用意していません。
 
-- この製品では、チャットのメッセージ、ファイルの書き込み、ターミナルの入力など、ふつうのリクエストの本文にソースコードやシェルのコマンドが入ります。`'; DROP TABLE`・`../../etc/passwd`・`<script>` は正しい通信です
-- これらのルールは、実際の作業をランダムに 403 で拒否します。誰かが WAF を疑うより先に、製品の不具合に見えてしまいます
-- WAF は既定で本文の先頭 8 KB しか見ないので、シグネチャのルールは見た目ほどの効果がありません
+- この製品では、チャットのメッセージ、ファイルの書き込み、ターミナルの入力など、ふつうのリクエストの本文にソースコードやシェルのコマンドが入ります。`'; DROP TABLE`・`../../etc/passwd`・`<script>` は正しい通信です。
+- これらのルールは、実際の作業をランダムに 403 で拒否します。誰かが WAF を疑うより先に、製品の不具合に見えてしまいます。
+- WAF は既定で本文の先頭 8 KB しか見ないので、シグネチャのルールは見た目ほどの効果がありません。
 
 閉じた配備では、上流で絞る方が安く確実です。`00-network` の `AlbIngressCidr` を自社の範囲にすれば、通信は ALB に届きません。
 

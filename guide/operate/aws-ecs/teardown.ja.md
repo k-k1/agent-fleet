@@ -82,8 +82,8 @@ EC2 のインスタンスが消えたあとも、クラスターがそれを一�
 
 `describe-access-points --file-system-id <efs>` で一覧し、1 つずつ消します。
 
-- **これを忘れると、`delete-stack af-ecs-data` が止まります**
-- ファイルシステムの ID は `af-ecs-data` の出力 `EfsId` です。`FileSystemId` ではありません。間違った名前で ID を引く点検のスクリプトは、エラーを出さずに何も消さないまま終わります
+- **これを忘れると、`delete-stack af-ecs-data` が止まります**。
+- ファイルシステムの ID は `af-ecs-data` の出力 `EfsId` です。`FileSystemId` ではありません。間違った名前で ID を引く点検のスクリプトは、エラーを出さずに何も消さないまま終わります。
 
 ### 6. SSM の `/af-ws/*` を消す
 
@@ -128,10 +128,10 @@ done
 > **1 つずつ消して、待ちます。** CloudFormation は、export しているスタックの削除を、import しているスタックが残っているあいだは**取り消します**（`Cannot delete export … as it is in use by …`）。まとめて消すと、最後のほうは何も起きず、待つループだけが、もう取り消された削除を待ち続けます。
 
 - 順番は `teardown.sh` と同じです。ingress → 推論エンジン（`60-engines`）→ 読み上げ（`50-tts`）→ スロットのプール（`40-ec2-pool`）→ platform → data → network
-- 推論エンジン・読み上げ・プールのスタックは任意です。`af-ecs-engines` は推論エンジンを足したときだけ、`af-ecs-tts` は読み上げを有効にしたときだけ、`af-ecs-pool` は `ecs-ec2` のときだけあります。ループが飛ばすのは、CloudFormation が存在しないと答えたスタック（`does not exist`）だけです。それ以外の `describe-stacks` のエラー（認証情報の期限切れ・権限不足・通信の障害）は表示して止まるので、確かめていないスタックを「飛ばした」と報告することはありません
-- 上の名前は既定の例です。実際のスタック名（`60-engines.yaml` / `50-tts.yaml` / `40-ec2-pool.yaml` などをデプロイしたときの名前）に置き換えます。`teardown.sh` は名前を配備から読みます
-- `50-tts` を消す前に、エンジンのサービスを 0 台にしておきます。タスクが登録されているあいだは Cloud Map のサービスを消せず、停止処理中のタスクもまだ登録されている扱いです
-- かかる時間は、`delete` で約 10 分、`retain` で約 16 分（RDS のスナップショットを取るため）です
+- 推論エンジン・読み上げ・プールのスタックは任意です。`af-ecs-engines` は推論エンジンを足したときだけ、`af-ecs-tts` は読み上げを有効にしたときだけ、`af-ecs-pool` は `ecs-ec2` のときだけあります。ループが飛ばすのは、CloudFormation が存在しないと答えたスタック（`does not exist`）だけです。それ以外の `describe-stacks` のエラー（認証情報の期限切れ・権限不足・通信の障害）は表示して止まるので、確かめていないスタックを「飛ばした」と報告することはありません。
+- 上の名前は既定の例です。実際のスタック名（`60-engines.yaml` / `50-tts.yaml` / `40-ec2-pool.yaml` などをデプロイしたときの名前）に置き換えます。`teardown.sh` は名前を配備から読みます。
+- `50-tts` を消す前に、エンジンのサービスを 0 台にしておきます。タスクが登録されているあいだは Cloud Map のサービスを消せず、停止処理中のタスクもまだ登録されている扱いです。
+- かかる時間は、`delete` で約 10 分、`retain` で約 16 分（RDS のスナップショットを取るため）です。
 
 ### 9. `retain` の配備で残ったものを消す
 
@@ -156,16 +156,16 @@ aws backup delete-backup-vault --backup-vault-name <vault>                      
 
 料金はかかりませんが、どのスタックよりも長く残ります。
 
-- `list-task-definitions --family-prefix af-ws` は、ACTIVE のリビジョンが 9 つあるのに 0 と答えたことがあります。接頭辞なしで一覧して数えます
-- ACTIVE のリビジョンをすべて登録解除し、そのあと INACTIVE のものを 10 個ずつ `delete-task-definitions` で消します
-- `--max-items` を `--output text` と使うと、ページ送りのトークン（`None`）が 1 行として付きます。それを `delete-task-definitions` に渡すと、まとめて失敗します。`grep '^arn:'` で絞ります
+- `list-task-definitions --family-prefix af-ws` は、ACTIVE のリビジョンが 9 つあるのに 0 と答えたことがあります。接頭辞なしで一覧して数えます。
+- ACTIVE のリビジョンをすべて登録解除し、そのあと INACTIVE のものを 10 個ずつ `delete-task-definitions` で消します。
+- `--max-items` を `--output text` と使うと、ページ送りのトークン（`None`）が 1 行として付きます。それを `delete-task-definitions` に渡すと、まとめて失敗します。`grep '^arn:'` で絞ります。
 
 ### 11. ACM の検証用 CNAME を消す
 
 `30-ingress` は証明書と ALB のエイリアスのレコードを消しますが、`_<hash>.<fqdn>` はホストゾーンにずっと残ります。
 
-- 害はありません。ただ、残すと次の配備の証明書が、自分で作っていないレコードで検証されてしまい、発行の不具合に気づけません
-- `change-resource-record-sets` で消します。DELETE には**正確な** TTL と値が要ります。TTL は 300 です
+- 害はありません。ただ、残すと次の配備の証明書が、自分で作っていないレコードで検証されてしまい、発行の不具合に気づけません。
+- `change-resource-record-sets` で消します。DELETE には**正確な** TTL と値が要ります。TTL は 300 です。
 
 ## 撤去しても残るもの
 
@@ -180,9 +180,9 @@ aws backup delete-backup-vault --backup-vault-name <vault>                      
 | **通信の記録の S3 Bucket**（`EgressArchiveBucket`、`EgressArchive=create` のとき） | 中身をスタックより長く残すため |
 | `60-engines` のモデルの S3 Bucket | 同上。大きなモデルを Hugging Face から取り直すと時間が読めない |
 
-- どれも `Retain` で、`teardown.sh` は触りません
-- 付いていない EIP は、解放するまで 1 つあたり月 $3.6 ほどかかります。S3 Bucket は中身の分がかかります
-- 配備を完全にやめるときは、アドレスと S3 Bucket ごとに 1 手順ずつ足します
+- どれも `Retain` で、`teardown.sh` は触りません。
+- 付いていない EIP は、解放するまで 1 つあたり月 $3.6 ほどかかります。S3 Bucket は中身の分がかかります。
+- 配備を完全にやめるときは、アドレスと S3 Bucket ごとに 1 手順ずつ足します。
 
   ```bash
   aws ec2 release-address --allocation-id eipalloc-...   # EIP ごとに

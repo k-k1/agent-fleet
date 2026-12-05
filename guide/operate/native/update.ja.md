@@ -29,17 +29,17 @@ af update --check   # 新しいリリースがあるかを表示する（ダウ�
 af update           # 最新版（または AF_VERSION の版）を取得・検証して用意する
 ```
 
-- `--yes` を付けると、取得前の確認を省きます
-- `af update` は、インストーラーで入れた配置（`~/.local/bin/af` のリンク）でだけ使えます。tar を手で展開したものでは実行を拒否されるので、下の [tar で入れ替える](#tar-で入れ替える) の手順を使います
+- `--yes` を付けると、取得前の確認を省きます。
+- `af update` は、インストーラーで入れた配置（`~/.local/bin/af` のリンク）でだけ使えます。tar を手で展開したものでは実行を拒否されるので、下の [tar で入れ替える](#tar-で入れ替える) の手順を使います。
 
 ### 毎日のタイマー
 
 インストーラーは、`af update` を毎日実行する **ユーザータイマー**（`agent-fleet-update.timer`）を有効にします。用意するだけで、切り替えはしません。
 
-- 有効にするのは、`systemctl` があり、ユーザーの systemd に接続できるときだけです。有効にできたときは、インストーラーが `auto-update: daily 'af update' timer enabled` と表示します
-- 表示されなかったとき（WSL で systemd が無効など）は、タイマーはありません。上の `af update` を自分で実行して更新します。WSL で systemd を有効にする方法は [systemd でサービスとして動かす](service.ja.md#うまくいかないとき) にあります
-- インストール時に無効にしておくなら `AF_NO_AUTOUPDATE=1` を付けます
-- あとから止めるときや、次に動く時刻を見るときは次のとおりです
+- 有効にするのは、`systemctl` があり、ユーザーの systemd に接続できるときだけです。有効にできたときは、インストーラーが `auto-update: daily 'af update' timer enabled` と表示します。
+- 表示されなかったとき（WSL で systemd が無効など）は、タイマーはありません。上の `af update` を自分で実行して更新します。WSL で systemd を有効にする方法は [systemd でサービスとして動かす](service.ja.md#うまくいかないとき) にあります。
+- インストール時に無効にしておくなら `AF_NO_AUTOUPDATE=1` を付けます。
+- あとから止めるときや、次に動く時刻を見るときは次のとおりです。
 
 ```bash
 systemctl --user disable --now agent-fleet-update.timer   # 新しいバージョンの自動取得を止める
@@ -75,10 +75,10 @@ tar xzf agent-fleet-native-<v'>-linux-<arch>.tar.gz   # 新しいバージョン
 cd agent-fleet-native-<v'>-linux-<arch> && ./af start
 ```
 
-- データ（`WS_DATA`）はパッケージの外にあるので、そのまま使われます
-- DB の移行は起動のときに自動で行われ、前にしか進みません。**ダウングレードはできません**。更新の前に `WS_DATA` を tar でバックアップしておくことをおすすめします
-- rootfs のバージョンが同じリリースどうしなら、rootfs を取り直しません
-- 古いパッケージのディレクトリは、いらなくなったら消します
+- データ（`WS_DATA`）はパッケージの外にあるので、そのまま使われます。
+- DB の移行は起動のときに自動で行われ、前にしか進みません。**ダウングレードはできません**。更新の前に `WS_DATA` を tar でバックアップしておくことをおすすめします。
+- rootfs のバージョンが同じリリースどうしなら、rootfs を取り直しません。
+- 古いパッケージのディレクトリは、いらなくなったら消します。
 
 ## 手で持ち込む
 
@@ -89,8 +89,8 @@ cd agent-fleet-native-<v'>-linux-<arch> && ./af start
 | rootfs を同梱したパッケージを使う | `--bundle-rootfs` で作った `-bundle` の tar は rootfs を含み、何も取得せずに起動します |
 | rootfs の tar を渡す | 通常のパッケージでも、別のホストで取得した rootfs の tar を `./af start --rootfs <tar.zst>` で渡せます。同じ sha256 の検証を行います |
 
-- ネットワークが要るのは、初回のエージェントの CLI の自動インストールだけです
-- CLI まで完全にオフラインで使うなら、リポジトリの Dockerfile から `BAKE_AGENT_CLIS=1` で自分でビルドした Docker の形態を使います。CLI を組み込んだビルドは、ライセンスの都合で配布できません
+- ネットワークが要るのは、初回のエージェントの CLI の自動インストールだけです。
+- CLI まで完全にオフラインで使うなら、リポジトリの Dockerfile から `BAKE_AGENT_CLIS=1` で自分でビルドした Docker の形態を使います。CLI を組み込んだビルドは、ライセンスの都合で配布できません。
 
 ## 関連
 

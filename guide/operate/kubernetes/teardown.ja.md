@@ -24,9 +24,9 @@ Cloud SQL、クラスター、KMS キーには、意図的に削除保護をか�
 
 ## 撤去の手順
 
-1. Console で、すべてのメンバーのワークスペースを先に破棄します。ディスクが claim と一緒に消えます
-2. あとで要るかもしれないものがあれば、[CP をアップグレードする](upgrade.ja.md#上げる) の手順 2 のバックアップを取ります。オーバーレイを消すと claim `af-cp-data` が消え、`reclaimPolicy: Delete` なのでそのディスクも消えます
-3. 先に CP のディスクの名前を控えます（[CP のディスクを探す](backup.ja.md#cp-のディスクを探す)）。StorageClass が作ったディスクには `af-cp-data` ではなくボリュームの名前が付くので、控えた名前でしか見つけられません。それからオーバーレイを消し、配備のボリュームとディスクが残っていないことを確かめます。終わっていない復元の `Retain` のボリュームがあると、そのディスク（名前は `$PREFIX-cp-data-…`）が残ります。残っていたら消します
+1. Console で、すべてのメンバーのワークスペースを先に破棄します。ディスクが claim と一緒に消えます。
+2. あとで要るかもしれないものがあれば、[CP をアップグレードする](upgrade.ja.md#上げる) の手順 2 のバックアップを取ります。オーバーレイを消すと claim `af-cp-data` が消え、`reclaimPolicy: Delete` なのでそのディスクも消えます。
+3. 先に CP のディスクの名前を控えます（[CP のディスクを探す](backup.ja.md#cp-のディスクを探す)）。StorageClass が作ったディスクには `af-cp-data` ではなくボリュームの名前が付くので、控えた名前でしか見つけられません。それからオーバーレイを消し、配備のボリュームとディスクが残っていないことを確かめます。終わっていない復元の `Retain` のボリュームがあると、そのディスク（名前は `$PREFIX-cp-data-…`）が残ります。残っていたら消します。
    ```bash
    # 先に「CP のディスクを探す」のブロックで PV・HANDLE・ZONE・DISK を読む
    kubectl delete -k "$OVERLAY"
@@ -34,7 +34,7 @@ Cloud SQL、クラスター、KMS キーには、意図的に削除保護をか�
    gcloud compute disks describe "$DISK" --zone "$ZONE" --project "$PROJECT"   # "not found" と出るはず
    gcloud compute disks list --project "$PROJECT" --filter="name~$PREFIX-cp-data"   # 復元やリハーサルのディスク
    ```
-4. Terraform が設定した削除保護をすべて外し、適用してから destroy します
+4. Terraform が設定した削除保護をすべて外し、適用してから destroy します。
 
 | リソース | 外すもの |
 |---|---|
@@ -58,8 +58,8 @@ Google Cloud のふるまいで destroy が止まらないように、3 つの�
 
 `ABANDON` は、全体の destroy に限らず、Terraform がそのリソースを消すときにはいつも API の呼び出しを省きます。
 
-- インスタンスを残したままデータベースやユーザーを設定から消す、それだけを destroy する、または名前を変える（置き換えになる）と、古いデータベースとそのデータ、古い IAM データベースユーザーが、Terraform の管理から外れて Cloud SQL に残ります
-- 意図して消すときは、オーナーと依存関係を解消し、`deletion_policy = "DELETE"` にして先に適用するか、手で片付けます（また管理するなら `terraform import`）
+- インスタンスを残したままデータベースやユーザーを設定から消す、それだけを destroy する、または名前を変える（置き換えになる）と、古いデータベースとそのデータ、古い IAM データベースユーザーが、Terraform の管理から外れて Cloud SQL に残ります。
+- 意図して消すときは、オーナーと依存関係を解消し、`deletion_policy = "DELETE"` にして先に適用するか、手で片付けます（また管理するなら `terraform import`）。
 
 これらの設定より前に作った配備は、`$TF destroy` の前に上の `$TF apply` で設定をステートに記録します。それでもピアリングのせいで VPC の削除が拒まれたら、手で消して destroy し直します。
 
@@ -71,16 +71,16 @@ gcloud compute networks peerings delete servicenetworking-googleapis-com --netwo
 
 ゾーンクラスター 1 つ、小さな構成での撤去で見たことです。
 
-- 上の削除の設定があると、destroy はデータベースとユーザーを飛ばし（0 秒）、Cloud SQL のインスタンスを約 2.5 分で消し、サービスネットワーキングの接続、アドレス範囲、サブネット、VPC を、長く待たされることも、手でピアリングを削除することもなく消しました
-- 最初の `$TF destroy` が、`google_certificate_manager_certificate_map` で 1 回失敗することがあります（ターゲット HTTPS プロキシに "already being used by"）。Gateway のコントローラーが、クラスターが消えたあと非同期にそのプロキシを消すためです。1 分ほどおいて `$TF destroy` をもう一度実行します。タイミングによるもので、3 回の撤去のうち 1 回で起き、残りは 1 回の destroy で終わりました
-- `terraform init` も、プロバイダーのダウンロード中に "connection reset by peer" で 1 回失敗することがあります。もう一度実行します
-- ワークスペースの Namespace を先に消していると、`kubectl delete -k` がその Namespace のネットワークポリシーについて `NotFound` で終了コード 1 を返します。何も残らないので問題ありません
-- KMS のキーリングとキーの名前は、destroy のあと使い直せません。キーのバージョンは破棄がスケジュールされる（30 日後。`kms.tf` は `destroy_scheduled_duration` を設定しないので、Cloud KMS の既定値です）だけで、キーリングは削除できないためです。同じ `name_prefix` でスタックを作り直すと、`kms.tf` で "already exists" になります。別の接頭辞を使うか、キーリングとキーを新しいステートに import します
+- 上の削除の設定があると、destroy はデータベースとユーザーを飛ばし（0 秒）、Cloud SQL のインスタンスを約 2.5 分で消し、サービスネットワーキングの接続、アドレス範囲、サブネット、VPC を、長く待たされることも、手でピアリングを削除することもなく消しました。
+- 最初の `$TF destroy` が、`google_certificate_manager_certificate_map` で 1 回失敗することがあります（ターゲット HTTPS プロキシに "already being used by"）。Gateway のコントローラーが、クラスターが消えたあと非同期にそのプロキシを消すためです。1 分ほどおいて `$TF destroy` をもう一度実行します。タイミングによるもので、3 回の撤去のうち 1 回で起き、残りは 1 回の destroy で終わりました。
+- `terraform init` も、プロバイダーのダウンロード中に "connection reset by peer" で 1 回失敗することがあります。もう一度実行します。
+- ワークスペースの Namespace を先に消していると、`kubectl delete -k` がその Namespace のネットワークポリシーについて `NotFound` で終了コード 1 を返します。何も残らないので問題ありません。
+- KMS のキーリングとキーの名前は、destroy のあと使い直せません。キーのバージョンは破棄がスケジュールされる（30 日後。`kms.tf` は `destroy_scheduled_duration` を設定しないので、Cloud KMS の既定値です）だけで、キーリングは削除できないためです。同じ `name_prefix` でスタックを作り直すと、`kms.tf` で "already exists" になります。別の接頭辞を使うか、キーリングとキーを新しいステートに import します。
 
 ## 手で消すもの
 
-- KMS キーは Google Cloud が消さず、バージョンの破棄がスケジュールされるだけです
-- CP のディスクのスナップショットとスナップショットの予定は、destroy のあとも残ります。いらなくなったら `gcloud compute snapshots delete` と `gcloud compute resource-policies delete` で消します
+- KMS キーは Google Cloud が消さず、バージョンの破棄がスケジュールされるだけです。
+- CP のディスクのスナップショットとスナップショットの予定は、destroy のあとも残ります。いらなくなったら `gcloud compute snapshots delete` と `gcloud compute resource-policies delete` で消します。
 
 手で消すものはこれだけです。データベースとユーザーはインスタンスと一緒に消え、Private Service Access の予約アドレス範囲は Terraform のリソースなので destroy が消します。
 

@@ -23,22 +23,22 @@ Control Plane がデータベースにつながらなくなったとき、メー
 
 データベースに届かなくなっても、外からは何も異常に見えません。
 
-- `/healthz` はデータベースに触らないので、`ok` を返し続けます
-- そのため ALB のターゲットは正常、ECS のサービスは安定、CloudFormation にもドリフトはありません
-- RDS は管理するマスターパスワードを定期的に入れ替えます。ECS はタスク定義の `secrets` を**タスクの起動時に 1 回だけ**解決するので、動き続けている Control Plane は古いパスワードを使い続けます
+- `/healthz` はデータベースに触らないので、`ok` を返し続けます。
+- そのため ALB のターゲットは正常、ECS のサービスは安定、CloudFormation にもドリフトはありません。
+- RDS は管理するマスターパスワードを定期的に入れ替えます。ECS はタスク定義の `secrets` を**タスクの起動時に 1 回だけ**解決するので、動き続けている Control Plane は古いパスワードを使い続けます。
 
 Control Plane は、Postgres に拒否されるとシークレットを読み直します。このアラームは、それすら効かなかったときに知らせるものです。
 
 ## 設定する
 
-1. `30-ingress` に `CpAlarmEmail` を設定してデプロイします（[パラメータを変える](options.ja.md#パラメータを変える)）
+1. `30-ingress` に `CpAlarmEmail` を設定してデプロイします（[パラメータを変える](options.ja.md#パラメータを変える)）。
 
    ```bash
    --parameter-overrides CpAlarmEmail=oncall@example.com ...
    ```
 
-2. 届いた SNS の確認メールで、購読を承認します。**承認していない購読は、アラームがないのと同じです**
-3. `20-platform` をデプロイし直します（下を参照）
+2. 届いた SNS の確認メールで、購読を承認します。**承認していない購読は、アラームがないのと同じです**。
+3. `20-platform` をデプロイし直します（下を参照）。
 
 `CpAlarmEmail` の既定は空です。その場合、メトリクスはあっても誰にも通知されません。
 
@@ -46,8 +46,8 @@ Control Plane は、Postgres に拒否されるとシークレットを読み直
 
 `30-ingress` だけでは足りません。パスワードの読み直しは `CpTaskRole` で動き、そのロールに `secretsmanager:GetSecretValue` の権限が要ります。
 
-- 実行ロールにある同じ権限は、起動時に変数を入れるためだけのものです
-- タスクロールの権限がなくても、Control Plane は起動時に渡されたパスワードで問題なく動きます。ただし、それも次の入れ替えまでです
+- 実行ロールにある同じ権限は、起動時に変数を入れるためだけのものです。
+- タスクロールの権限がなくても、Control Plane は起動時に渡されたパスワードで問題なく動きます。ただし、それも次の入れ替えまでです。
 
 読み直しが失敗していないかは、次のコマンドで確かめます。何も出なければ問題ありません。
 
@@ -58,8 +58,8 @@ aws logs filter-log-events --log-group-name "/af/<ingress-stack>/cp" \
 
 ## アラームが鳴ったとき
 
-1. 上のコマンドで `DB_SECRET_REFRESH_FAILED` を探します。出ていれば、`CpTaskRole` の `secretsmanager:GetSecretValue` がない可能性が高いので、`20-platform` をデプロイし直します
-2. それでも戻らないときの最後の手段は、Control Plane のサービスを新しくデプロイし直すことです。ブルー/グリーンなので止まらず、約 4 分で終わります
+1. 上のコマンドで `DB_SECRET_REFRESH_FAILED` を探します。出ていれば、`CpTaskRole` の `secretsmanager:GetSecretValue` がない可能性が高いので、`20-platform` をデプロイし直します。
+2. それでも戻らないときの最後の手段は、Control Plane のサービスを新しくデプロイし直すことです。ブルー/グリーンなので止まらず、約 4 分で終わります。
 
    ```bash
    aws ecs update-service --cluster <cluster> --service <cp-service> --force-new-deployment

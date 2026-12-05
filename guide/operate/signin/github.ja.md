@@ -23,12 +23,12 @@ GitHub にはユーザーのサインインに使う OIDC がないので、専�
 
 ## GitHub で OAuth App を作る
 
-1. **OAuth App** を作ります（GitHub App ではありません）。**Settings → Developer settings → OAuth Apps → New OAuth App** です。個人ではなく組織の所有にしたいなら、組織の側で作ります
-2. **Authorization callback URL** に `https://<PUBLIC_DOMAIN>/oauth2/callback` を入れます（[リダイレクト URI を登録する](overview.ja.md#リダイレクト-uri-を登録する)）。**Homepage URL** は Console の URL でかまいません
-3. **client secret** を作って控えます（一度しか表示されません）
-4. 組織がサードパーティの OAuth App を制限しているなら、**組織のオーナーがこの OAuth App を承認します**（組織の設定の、サードパーティ アプリケーションのアクセス ポリシーの欄です）。承認されるまでは、設定がすべて正しくても全員が拒否されます
+1. **OAuth App** を作ります（GitHub App ではありません）。**Settings → Developer settings → OAuth Apps → New OAuth App** です。個人ではなく組織の所有にしたいなら、組織の側で作ります。
+2. **Authorization callback URL** に `https://<PUBLIC_DOMAIN>/oauth2/callback` を入れます（[リダイレクト URI を登録する](overview.ja.md#リダイレクト-uri-を登録する)）。**Homepage URL** は Console の URL でかまいません。
+3. **client secret** を作って控えます（一度しか表示されません）。
+4. 組織がサードパーティの OAuth App を制限しているなら、**組織のオーナーがこの OAuth App を承認します**（組織の設定の、サードパーティ アプリケーションのアクセス ポリシーの欄です）。承認されるまでは、設定がすべて正しくても全員が拒否されます。
 
-Console の GitHub の **接続** が使う OAuth App（`GITHUB_OAUTH_CLIENT_ID`）を、そのまま使ってもかまいません。コールバック URL を足すだけです。
+Console の GitHub の **接続**が使う OAuth App（`GITHUB_OAUTH_CLIENT_ID`）を、そのまま使ってもかまいません。コールバック URL を足すだけです。
 スコープは認可のたびに渡すので、1 つのアプリで git の接続（`repo`）とサインイン（`read:org user:email`）の両方に使えます。
 組織の承認を 1 回で両方に効かせたくないなら、別のアプリにします。
 
@@ -48,9 +48,9 @@ AF_GITHUB_ALLOWED_DOMAINS=example.com      # 強くすすめます
 | `AF_GITHUB_LOGIN_CLIENT_ID`・`_SECRET` | サインイン専用の OAuth App を使うときだけ。`GITHUB_OAUTH_*` より優先されます |
 | `AF_GITHUB_ALLOWED_DOMAINS` | 受け入れるメールアドレスのドメイン |
 
-- **ボタンを有効にするのは `AF_GITHUB_ALLOWED_ORGS` です。** client id ではありません。git の接続のためだけに `GITHUB_OAUTH_CLIENT_ID` を使っている配備は、そのまま動きます
-- **`AF_GITHUB_ALLOWED_DOMAINS` も設定します。** GitHub が渡すのは、アカウントの主アドレスで確認済みのもの 1 件で、個人用のアドレスであることがよくあります。アドレスが違えば別の人として扱うので、その人はいつものワークスペースではなく**新しい空のワークスペース**に入ってしまいます。入口で断るほうが親切です
-- メールアドレスの一覧をどこにも設定しないと、組織だけが入口の条件になります。Control Plane は起動時にそのことをログに出します
+- **ボタンを有効にするのは `AF_GITHUB_ALLOWED_ORGS` です。** client id ではありません。git の接続のためだけに `GITHUB_OAUTH_CLIENT_ID` を使っている配備は、そのまま動きます。
+- **`AF_GITHUB_ALLOWED_DOMAINS` も設定します。** GitHub が渡すのは、アカウントの主アドレスで確認済みのもの 1 件で、個人用のアドレスであることがよくあります。アドレスが違えば別の人として扱うので、その人はいつものワークスペースではなく**新しい空のワークスペース**に入ってしまいます。入口で断るほうが親切です。
+- メールアドレスの一覧をどこにも設定しないと、組織だけが入口の条件になります。Control Plane は起動時にそのことをログに出します。
 
 書いたら Control Plane を起動し直し、[動いたことを確かめる](overview.ja.md#動いたことを確かめる) の手順で確認します。
 
@@ -94,8 +94,8 @@ third-party OAuth apps, an org owner must approve this OAuth app before anyone c
 
 ### 特定の人だけ拒否される
 
-- その人の GitHub の主アドレス（確認済み）が `AF_GITHUB_ALLOWED_DOMAINS` の外にある：会社のアドレスを GitHub で確認して主アドレスにしてもらうか、別のボタンでサインインしてもらいます
-- 組織のメンバーシップが招待中（pending）のまま：招待を承諾してもらいます
+- その人の GitHub の主アドレス（確認済み）が `AF_GITHUB_ALLOWED_DOMAINS` の外にある：会社のアドレスを GitHub で確認して主アドレスにしてもらうか、別のボタンでサインインしてもらいます。
+- 組織のメンバーシップが招待中（pending）のまま：招待を承諾してもらいます。
 
 ### the GitHub account has no primary verified email address と出る
 

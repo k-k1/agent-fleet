@@ -27,8 +27,8 @@ python3 -m venv ~/.local/ministack && ~/.local/ministack/bin/pip install minista
 GATEWAY_PORT=14566 ~/.local/ministack/bin/ministack
 ```
 
-- ポートはほかのセッションと共有です。空いている番号を選んでください。既定の 4566 は使われていることがあります
-- 使い終わったら、サーバーを止めてください
+- ポートはほかのセッションと共有です。空いている番号を選んでください。既定の 4566 は使われていることがあります。
+- 使い終わったら、サーバーを止めてください。
 
 ## 専用のプロファイルを作る
 
@@ -99,12 +99,12 @@ MiniStack は `af-aws-exec` を通しては使いません。`af-aws-exec` は�
 
 ## できないこと
 
-- **RDS・ElastiCache・ECS は動きません。** これらは本物の Docker コンテナを起動しますが、ワークスペースには Docker がありません
+- **RDS・ElastiCache・ECS は動きません。** これらは本物の Docker コンテナを起動しますが、ワークスペースには Docker がありません。
 - それでも RDS は `available` と答え、`localhost:5432` のようなエンドポイントを返します。そこにあなたのデータベースはなく、
   ワークスペースの別の PostgreSQL が待ち受けていることがあります。データベースが要るときは [`af-db`](../../ref/cli/af-db.ja.md) を使ってください
   （[データベースを使うテストを動かす](databases.ja.md)）
 - **エミュレーターです。** ここで動いたテンプレートや IAM ポリシーが、AWS では失敗することがあります。
-  試行錯誤に使い、頼る前に本物の AWS で `af-aws-exec` を使って確かめてください
+  試行錯誤に使い、頼る前に本物の AWS で `af-aws-exec` を使って確かめてください。
 
 ## 状態を残す
 

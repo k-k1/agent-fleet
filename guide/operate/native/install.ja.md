@@ -70,10 +70,10 @@ cd agent-fleet-native-<v>-linux-<arch>
 
 ## 2. 起動して開く
 
-- 初回の `af start` は、`rootfs.json` に書かれた rootfs を URL と sha256 で取得します。**2 回目からはオフラインで起動できます**（展開した rootfs を使い回します）
-- `af start` はフォアグラウンドで動きます。止めるときは Ctrl-C です。サービスとして動かすときは [systemd でサービスとして動かす](service.ja.md) を参照してください
-- ブラウザで `http://localhost:8099` を開きます。WSL2 なら、Windows の側のブラウザからそのまま開けます
-- `af status` で、Control Plane とワークスペースが動いているかを確かめられます
+- 初回の `af start` は、`rootfs.json` に書かれた rootfs を URL と sha256 で取得します。**2 回目からはオフラインで起動できます**（展開した rootfs を使い回します）。
+- `af start` はフォアグラウンドで動きます。止めるときは Ctrl-C です。サービスとして動かすときは [systemd でサービスとして動かす](service.ja.md) を参照してください。
+- ブラウザで `http://localhost:8099` を開きます。WSL2 なら、Windows の側のブラウザからそのまま開けます。
+- `af status` で、Control Plane とワークスペースが動いているかを確かめられます。
 
 サインインの画面はありません。`AUTH=dev` の固定のユーザー 1 人で動き、そのユーザーは配備管理者（super_admin）です。
 テナント設定の画面にも、`af start` の直後から入れます。
@@ -95,12 +95,12 @@ cd agent-fleet-native-<v>-linux-<arch>
 | すべてのデータ（DB・ワークスペースの home・claude-config・展開した rootfs） | `~/.local/share/agent-fleet`。`WS_DATA` で変えられます |
 | パッケージそのもの | 展開したディレクトリ。データは持たないので、消してもかまいません |
 
-- 配置は Docker の形態と同じなので、同じ `WS_DATA` を docker と native の間で移せます
-- Windows のエクスプローラーからは `\\wsl.localhost\<distro>\home\<user>\.local\share\agent-fleet` で見えます
+- 配置は Docker の形態と同じなので、同じ `WS_DATA` を docker と native の間で移せます。
+- Windows のエクスプローラーからは `\\wsl.localhost\<distro>\home\<user>\.local\share\agent-fleet` で見えます。
 
 ## リポジトリを OAuth でつなぐ
 
-非公開のリポジトリをクローン・プッシュするには、Console の **設定 → Git ホスティング** から GitHub か Bitbucket をつなぎます。
+非公開のリポジトリをクローン・プッシュするには、Console の **設定 → Git ホスティング**から GitHub か Bitbucket をつなぎます。
 トークンを貼り付けるだけなら、何も設定しなくても動きます。
 
 ワンクリックの「OAuth で接続」も使いたいときは、OAuth アプリを Console のテナントの設定で登録します（[連携に使う OAuth アプリを選ぶ](../../admin/access/oauth-apps.ja.md)）。環境変数はありません。
@@ -128,15 +128,15 @@ bubblewrap の下では SUID のサンドボックスを使えず、環境によ
 WS_ENV=AF_CHROMIUM_NO_SANDBOX=1 af start
 ```
 
-- この変数は `WS_ENV`（カンマ区切りの `KEY=VAL` の並び）でワークスペースに渡します。`af start` にそのまま付けると、Control Plane にしか届きません
-- ブラウザペインは localhost にしかつながないので、この用途なら許容できるトレードオフです。信頼できないサイトを見るのには使わないでください
+- この変数は `WS_ENV`（カンマ区切りの `KEY=VAL` の並び）でワークスペースに渡します。`af start` にそのまま付けると、Control Plane にしか届きません。
+- ブラウザペインは localhost にしかつながないので、この用途なら許容できるトレードオフです。信頼できないサイトを見るのには使わないでください。
 
 ### worktree 間で Go のビルドキャッシュを共有する
 
 ワークスペースのイメージには `GOFLAGS=-trimpath` が設定されており、パスの違う worktree でも `~/.cache/go-build` のエントリを共有できます（worktree ごとにコピーが増えません）。この設定がネイティブのワークスペースに届くかどうかは、Control Plane がワークスペースをどう起動するかで変わります。
 
-- **rootfs あり**（`AF_NATIVE_ROOTFS`。`af start` は常にこちら）: セッションはイメージの環境変数を引き継いで起動します。この設定を含むリリースへ[更新](update.ja.md)して Control Plane を再起動し、動いていたワークスペースを停止してから起動し直すと反映されます。更新前に有効にしたい場合は `WS_ENV` で渡せます
-- **rootfs なし**（`deploy/local/run-dev.sh native` など、ホストの `workspace-agent` とホストの Go を使う形）: イメージの環境変数は使われず、ワークスペースの環境変数は一から組み立てられます。Control Plane を起動するシェルで `GOFLAGS` を export してもセッションには届かないので、`WS_ENV` で渡してください
+- **rootfs あり**（`AF_NATIVE_ROOTFS`。`af start` は常にこちら）: セッションはイメージの環境変数を引き継いで起動します。この設定を含むリリースへ[更新](update.ja.md)して Control Plane を再起動し、動いていたワークスペースを停止してから起動し直すと反映されます。更新前に有効にしたい場合は `WS_ENV` で渡せます。
+- **rootfs なし**（`deploy/local/run-dev.sh native` など、ホストの `workspace-agent` とホストの Go を使う形）: イメージの環境変数は使われず、ワークスペースの環境変数は一から組み立てられます。Control Plane を起動するシェルで `GOFLAGS` を export してもセッションには届かないので、`WS_ENV` で渡してください。
 
 ```bash
 WS_ENV=GOFLAGS=-trimpath af start                          # rootfs あり: 更新前に有効にする／上書きする場合

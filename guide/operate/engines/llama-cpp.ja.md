@@ -49,9 +49,9 @@ llama-server -hf <repo>:<quant> --alias <モデルの id> -c <窓> -ngl 99 --jin
 | `--api-key` | **付けないと、LAN に認証なしで開きます** |
 | `--jinja` | 既定でオンですが、古いビルドのために明示します |
 
-- アクセス制限（gated）のある Hugging Face のリポジトリには `HF_TOKEN=...`（または `-hft <token>`）が要ります
-- `--sleep-idle-seconds <N>` で、使われていないときにモデルを降ろして VRAM を返せます
-- 動作を確かめたファミリーは Qwen3・GPT-OSS・Gemma です。`llama-3.1` はツール呼び出しが通らないので、ツールを使わない用途に限ってください
+- アクセス制限（gated）のある Hugging Face のリポジトリには `HF_TOKEN=...`（または `-hft <token>`）が要ります。
+- `--sleep-idle-seconds <N>` で、使われていないときにモデルを降ろして VRAM を返せます。
+- 動作を確かめたファミリーは Qwen3・GPT-OSS・Gemma です。`llama-3.1` はツール呼び出しが通らないので、ツールを使わない用途に限ってください。
 
 ## Control Plane に場所を教える
 
@@ -67,8 +67,8 @@ Control Plane が起動のときに 1 回だけ読みます。変えたら Contr
 | compose / docker | compose ファイルの隣の `.env` |
 | native | `af start` の環境、または systemd unit の `Environment=`（[systemd でサービスとして動かす](../native/service.ja.md)） |
 
-- `AF_LLM_URL` は近道です。`AF_ENGINES_JSON`（AWS ならエンジンのスタックの表）に `lifecycle: "external"` の `llm` 行を自分で書いても同じになります
-- キーはどちらの書き方でも `AF_ENGINE_API_KEY_LLM` から読みます。`AF_LLM_API_KEY` という変数はありません
+- `AF_LLM_URL` は近道です。`AF_ENGINES_JSON`（AWS ならエンジンのスタックの表）に `lifecycle: "external"` の `llm` 行を自分で書いても同じになります。
+- キーはどちらの書き方でも `AF_ENGINE_API_KEY_LLM` から読みます。`AF_LLM_API_KEY` という変数はありません。
 
 ## モデルを登録する
 
@@ -110,8 +110,8 @@ Control Plane は自分が持っていないエンジンを待ちません。lla
 
 ここまでは配備全体の設定です。これとは別に、メンバーは設定 → モデルの認証情報 → llama.cpp の「**自分の接続先**」で、自分の llama-server に直接つなげます（[lcpp を使う](../../user/agents/lcpp.ja.md)）。
 
-- 設定すると、そのメンバーのセッションでは配備の `llm` エンジンより優先されます
-- Control Plane を通らないので、テナント管理者がチャットの推論をオフにしていても止められません。メンバーが自分のネットワークのサーバーにほかのツールを向けるのを止められないのと同じで、意図した動作です
+- 設定すると、そのメンバーのセッションでは配備の `llm` エンジンより優先されます。
+- Control Plane を通らないので、テナント管理者がチャットの推論をオフにしていても止められません。メンバーが自分のネットワークのサーバーにほかのツールを向けるのを止められないのと同じで、意図した動作です。
 
 ## 関連
 
