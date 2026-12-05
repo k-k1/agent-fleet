@@ -280,6 +280,19 @@ func (e *Engine) ObserveBuiltin(subject SubjectID, observe func(cursor json.RawM
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.load()
+	if e.savesRefusedLocked() {
+		if e.heldObs == nil {
+			e.heldObs = map[SubjectID]func(json.RawMessage) ([]Event, json.RawMessage, bool){}
+		}
+		e.heldObs[subject] = observe
+	}
+	if e.observeBuiltinLocked(subject, observe) {
+		e.save()
+	}
+}
+
+// observeBuiltinLocked is ObserveBuiltin under the lock, and reports a change to save.
+func (e *Engine) observeBuiltinLocked(subject SubjectID, observe func(cursor json.RawMessage) ([]Event, json.RawMessage, bool)) bool {
 	live := false
 	for _, s := range e.state.Subs {
 		if s.Builtin != "" && s.Subject == subject {
@@ -288,11 +301,11 @@ func (e *Engine) ObserveBuiltin(subject SubjectID, observe func(cursor json.RawM
 		}
 	}
 	if !live {
-		return
+		return false
 	}
 	events, next, ok := observe(e.state.Cursors[subject])
 	if !ok {
-		return
+		return false
 	}
 	changed := false
 	if !bytes.Equal(next, e.state.Cursors[subject]) {
@@ -313,9 +326,7 @@ func (e *Engine) ObserveBuiltin(subject SubjectID, observe func(cursor json.RawM
 			changed = true
 		}
 	}
-	if changed {
-		e.save()
-	}
+	return changed
 }
 
 // matchBuiltinLocked sets s's pending events to the conditions that hold now and were not told,

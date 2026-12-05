@@ -317,6 +317,92 @@ func TestABuiltinFedWhileTheStateCannotBeReadIsToldOnce(t *testing.T) {
 	}
 }
 
+// storedBuiltinEngine is an engine over a stored state that cannot be read yet, made by prep on a
+// readable one, and its sink.
+func storedBuiltinEngine(t *testing.T, prep func(prev *Engine)) (*Engine, *flakyStore, *clock, *fakeSink) {
+	t.Helper()
+	prev, saved, c := newTestEngine(&fakeSource{}, &fakeSink{answer: Wait})
+	_ = saved.Save(State{}) // a valid state with nothing in it
+	prep(prev)
+	st := &flakyStore{memStore: *saved, broken: true}
+	sink := &fakeSink{answer: Ready}
+	e := New(st, sink, &fakeSource{})
+	e.now = c.now
+	return e, st, c, sink
+}
+
+func failedOn(head string) Event {
+	return Event{Source: "fake", Subject: bSubject, Type: "pr.checks.failed", Version: head, Summary: "s"}
+}
+
+// A stored built-in owes a CI failure; while the state cannot be read its feature sees the next
+// head pass. The read that passes must not tell the superseded failure.
+func TestAStoredBuiltinTakesTheObservationMadeWhileUnreadable(t *testing.T) {
+	e, st, c, sink := storedBuiltinEngine(t, func(prev *Engine) {
+		prev.SyncBuiltins("ci", []BuiltinSpec{ciSpec("a")})
+		observe(prev, failedOn("h1"))
+	})
+	ctx := context.Background()
+	e.SyncBuiltins("ci", []BuiltinSpec{ciSpec("a")})
+	observe(e) // h2 passed
+	st.broken = false
+	c.add(loadRetryEvery)
+	e.Tick(ctx)
+	if e.loadFailed {
+		t.Fatal("setup: the read did not pass")
+	}
+	if len(sink.told)+len(sink.member) != 0 {
+		t.Fatalf("told a superseded failure: %v %v", sink.told, sink.member)
+	}
+}
+
+// A stored PR notice sees the merge only while the state cannot be read, and its session drops
+// out of the sweeps before the read passes: the merge is still told, once.
+func TestAStoredBuiltinTellsAMergeSeenWhileUnreadable(t *testing.T) {
+	sp := BuiltinSpec{Subject: bSubject, Owner: "a", Types: []string{"pr.merged"}, Notify: NotifyMember}
+	e, st, c, sink := storedBuiltinEngine(t, func(prev *Engine) {
+		prev.SyncBuiltins("n", []BuiltinSpec{sp})
+		observe(prev) // open
+	})
+	ctx := context.Background()
+	e.SyncBuiltins("n", []BuiltinSpec{sp})
+	observe(e, ev("pr.merged", "t"))
+	e.SyncBuiltins("n", nil) // the session was archived
+	st.broken = false
+	c.add(loadRetryEvery)
+	e.Tick(ctx)
+	for range 2 {
+		e.SyncBuiltins("n", nil)
+		c.add(time.Minute)
+		e.Tick(ctx)
+	}
+	if strings.Join(sink.member, ",") != "a:pr.merged:t" {
+		t.Fatalf("member = %v", sink.member)
+	}
+}
+
+// What the read that passes takes in is saved then, not at the next claim: the owner may not be
+// ready, and an Agent restarted meanwhile must still owe the notice.
+func TestWhatTheReadThatPassesTakesInIsSaved(t *testing.T) {
+	e, st, c, sink := storedBuiltinEngine(t, func(*Engine) {})
+	sink.answer = Wait
+	ctx := context.Background()
+	e.SyncBuiltins("ci", []BuiltinSpec{ciSpec("a")})
+	observe(e, failedOn("h1"))
+	st.broken = false
+	c.add(loadRetryEvery)
+	e.Tick(ctx)
+	if len(sink.told) != 0 || e.loadFailed {
+		t.Fatalf("setup: told=%v failed=%v", sink.told, e.loadFailed)
+	}
+	after := New(&st.memStore, &fakeSink{answer: Ready}, &fakeSource{})
+	after.now = c.now
+	after.Tick(ctx)
+	if got := strings.Join(after.sink.(*fakeSink).told, ","); got != "a:pr.checks.failed:h1" {
+		t.Fatalf("after a restart: told = %q", got)
+	}
+}
+
 func TestNoOwnerIsAskedWhileSavesAreRefused(t *testing.T) {
 	e, _, _ := flakyEngine(t)
 	sink := e.sink.(*fakeSink)
