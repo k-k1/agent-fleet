@@ -18,7 +18,7 @@ When you would rather have isolation than memory, switch to a dedicated server p
 | Start the Workspace Agent with `AF_OPENCODE_TUI_STANDALONE=1` | Terminal sessions started from then on each run on a dedicated server |
 | Rebuild the image with an earlier 2.x release | You avoid the release that misbehaves |
 
-What members see differently is in [Connect OpenCode](../../user/agents/opencode.md#good-to-know).
+What members see differently is in [Connect OpenCode](../../user/agents/opencode.md#terminal-cli-servers).
 
 ## Switch to dedicated servers
 

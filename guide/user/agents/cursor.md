@@ -1,48 +1,42 @@
 ---
 audience: "anyone who wants to run the Cursor CLI in sessions"
-source_of_truth: "the Cursor card in the Console's Settings > Model credentials, and its behaviour in Settings > Agents"
+source_of_truth: "the Cursor card in the Console's Settings > Model credentials, and its behavior in Settings > Agents"
 ---
 
 # Connect Cursor
 
 English | [日本語](cursor.ja.md)
 
-Sign in with your Cursor account and sessions can run the Cursor CLI (cursor).
-You only approve in the browser; there is no code to paste.
-
-## How it works
-
-| What you do | What happens |
-|---|---|
-| Sign in on the Cursor card and approve in the browser | The card turns "Connected" by itself, and cursor appears among the kinds of a new session |
-| Choose the behavior | cursor sessions started afterwards use it |
-| Re-authenticate when the sign-in expires | You go through the sign-in steps again |
+Sign in with a Cursor account to run the Cursor CLI (cursor) in sessions. Complete authorization in the browser. There is no code to paste.
 
 ## Connect
 
 ![The Cursor card before signing in: the "Sign in to Cursor" button and the note that a Cursor account is needed](../../assets/agents-cursor-en-light.webp)
 
-1. Press "**Sign in to Cursor**" on the **Cursor** card in **⚙Settings → Model credentials**
-2. An authorization link opens; approve in the browser
+1. Press "**Sign in to Cursor**" on the **Cursor** card in **⚙Settings → Model credentials**.
+2. Approve the authorization in the browser tab that opens.
 
-Once you approve, the card turns "**Connected**" by itself. You need a Cursor account. An API key cannot connect it.
+Once you approve, the card automatically shows "**Connected**". You need a Cursor account. An API key cannot connect it.
+
+After connecting, Cursor is available when you start a session. If authentication expires, repeat the connection steps.
 
 ## Behavior
 
-The items under "**Behavior**" on the **Cursor** card in **⚙Settings → Agents** are [the ones every agent shares](choose.md#choose-the-behavior). It has no RTK setting.
+The items under "**Behavior**" on the **Cursor** card in **⚙Settings → Agents** are [the common agent settings](choose.md#choose-the-behavior). It has no RTK setting. These settings apply to new sessions.
 
-## Good to know
+## Notes
 
-- **The models on offer are the ones that account can use, as they are.** The model cannot be changed after the session starts
-- Check the plan's remaining allowance on the Cursor dashboard. There is no usage chip on the WS bar
-- **Agent instructions do not reach it.** Cursor keeps User Rules on the Cursor account, and the workspace has no place for them
-- **As the assistant, it runs read-only**
-- **Terminal (CLI) sessions record their tokens per turn.** They appear in ⚙Settings → Agent usage as "partial" ([Check prices and usage](usage.md#see-what-your-tokens-went-on))
-- To record them, Agent Fleet adds a `stop` entry to `~/.cursor/hooks.json`. The other entries in that file are left as they are
-- A stopped Managed session cannot show its conversation history. Start it in Terminal (CLI) if you want a history you can read
-- **When you ask for AWS or Google Cloud commands, name the tool.** Cursor alone does not know `af-aws-exec` and `af-gcloud-exec` from the start ([Use AWS SSO](../integrations/aws-sso.md), [Use Google Cloud](../integrations/gcloud.md))
+- Select a model available to the account when starting a session. The model is fixed for that session.
+- Check the remaining quota on the Cursor dashboard. There is no usage chip on the workspace toolbar.
+- Cursor stores User Rules in the account, with no workspace-level location for them. Agent instructions do not apply.
+- Cursor runs read-only when used as the assistant.
+- **Terminal (CLI) sessions record their tokens per turn.** They appear in ⚙Settings → Agent usage as "partial" ([Check prices and usage](usage.md#token-usage-breakdown)).
+- To record them, Agent Fleet adds a `stop` entry to `~/.cursor/hooks.json`. Agent Fleet preserves other entries in the file.
+- A stopped Managed session cannot show its conversation history. Start it in Terminal (CLI) if you need to access conversation history after stopping.
 
-## When it goes wrong
+Specify the tool when requesting AWS or Google Cloud operations. Cursor does not receive instructions for `af-aws-exec` and `af-gcloud-exec` by default. See [Use AWS SSO](../integrations/aws-sso.md) and [Use Google Cloud](../integrations/gcloud.md).
+
+## Troubleshooting
 
 ### The card says "Not available in this container image"
 
@@ -50,7 +44,7 @@ The workspace image does not include cursor. Ask your administrator.
 
 ### "Failed to start Cursor sign-in" appears
 
-Press "**Sign in to Cursor**" again. If it keeps happening, check that the workspace can reach the outside.
+Press "**Sign in to Cursor**" again. If it keeps happening, check that the workspace has external network access.
 
 ## Related
 

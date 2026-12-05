@@ -7,42 +7,35 @@ source_of_truth: "the issues of Agent Fleet's GitHub repository"
 
 English | [日本語](report.ja.md)
 
-Tell the Agent Fleet project about a bug in Agent Fleet itself, or a feature you want, with a GitHub issue.
+Report bugs in Agent Fleet itself or request new features by opening a GitHub issue.
 
-## How it works
+## Choose where to report
 
-| What you do | What the agent does |
+| Issue | Where to report |
 |---|---|
-| Write down the symptom and the message you saw | If you ask, drafts the issue and files it |
-| Remove what must not leave your organization before you paste | If you ask, strips secrets from logs and error text |
+| Logins, connections, permissions, machine size, or tenant settings | Your team administrator or IT staff |
+| Unexpected behavior in Agent Fleet itself (unrelated to team settings) | A GitHub issue |
+| Feature requests | A GitHub issue |
 
-## First decide who to ask
-
-| What is wrong | Who to ask |
-|---|---|
-| Logins, connections, permissions, machine size, tenant settings | Your team's administrator or IT staff |
-| Agent Fleet itself misbehaves, not your team's settings | A GitHub issue |
-| You want a feature | A GitHub issue |
-
-If the symptom pages (listed under Related in [Frequently asked questions](faq.md)) do not solve it, ask with the symptom and the message you saw.
+If the symptom pages (listed under Related in [Frequently asked questions](faq.md)) do not resolve the problem, include the observed symptoms and any error messages when reporting.
 
 ## File an issue
 
-1. Open <https://github.com/k-k1/agent-fleet/issues>
-2. Write what happened, what you expected, and the message you saw
-3. Submit it
+1. Open <https://github.com/k-k1/agent-fleet/issues>.
+2. Describe what happened, what you expected, and the exact messages displayed.
+3. Submit the issue.
 
-From inside a session, you can also ask the agent to "file this bug as an issue".
+From within a session, you can also ask the agent to "file this bug as an issue".
 
-## What to remove before you paste
+## Information to remove before posting
 
-**The repository is public.** Before you paste logs, screenshots or error text, always remove what must not leave your organization:
+**The repository is public.** Before pasting logs, screenshots, or error text, always redact sensitive organizational data. If you ask an agent to file the issue, you can instruct it to strip secrets from logs and error messages first.
 
-- Secrets (tokens, passwords, keys)
+- Secrets (tokens, passwords, and keys such as API keys or private keys)
 - Internal hostnames and URLs
 - Tenant and customer names
 
-Describe your environment in general words instead of real names (for example "a deployment on AWS ECS").
+Describe your environment generically instead of using real identifiers (for example, "a deployment running on AWS ECS").
 
 ## Related
 

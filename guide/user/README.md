@@ -1,5 +1,5 @@
 ---
-audience: "anyone running agents from the Console"
+audience: "users running agents from the Console"
 source_of_truth: "the Console itself (when the screen and this guide disagree, the screen is right)"
 ---
 
@@ -7,25 +7,25 @@ source_of_truth: "the Console itself (when the screen and this guide disagree, t
 
 English | [日本語](README.ja.md)
 
-Each page covers one thing you want to do.
+Each page covers one task or workflow.
 
 ## Getting started
 
-| Page | What you can do |
+| Page | Covers |
 |---|---|
-| [What you can do with Agent Fleet](start/overview.md) | Learn what it does and which page to read first |
-| [Start your first session](start/quickstart.md) | Go from signing in to the first reply |
-| [Terms and the big picture](start/concepts.md) | See how tenants, workspaces, sessions and agents relate |
-| [Find your way around the screen](start/console-tour.md) | Know what sits where on the top bar, the workspace action bar, the activity bar, the left pane and the main area |
-| [Use the keyboard and the command palette](start/shortcuts.md) | Drive the Console without the mouse, with shortcuts and the command palette |
-| [Split the screen into panes](start/panes.md) | Lay out sessions and files in panes, and choose the layout |
-| [Use it on a phone](start/phone.md) | Check progress and reply from a phone |
-| [Stop the workspace at the end of the day](start/end-of-day.md) | Stop the workspace with your work kept, and deal with Restart needed |
-| [Start here if you don't use the terminal](start/without-terminal.md) | Use only chat, reading and progress checks |
+| [What you can do with Agent Fleet](start/overview.md) | Core capabilities and where to start reading |
+| [Start your first session](start/quickstart.md) | Signing in, starting a workspace, and receiving the first agent reply |
+| [Terms and the big picture](start/concepts.md) | How tenants, workspaces, sessions, and agents relate |
+| [Find your way around the screen](start/console-tour.md) | Layout of the top bar, workspace action bar, activity bar, left pane, and main area |
+| [Use the keyboard and the command palette](start/shortcuts.md) | Driving the Console with keyboard shortcuts and the command palette |
+| [Split the screen into panes](start/panes.md) | Arranging sessions and files side by side in panes and choosing a layout |
+| [Use it on a phone](start/phone.md) | Checking progress and replying from a mobile browser |
+| [Stop the workspace at the end of the day](start/end-of-day.md) | Stopping the workspace while keeping work, and handling Restart needed |
+| [Start here if you don't use the terminal](start/without-terminal.md) | Using chat, file viewing, and progress checks without a terminal |
 
 ## Sessions
 
-| Page | What you can do |
+| Page | Covers |
 |---|---|
 | [Start a session](sessions/start.md) | Launch a session from Start, choosing the agent, the model and a first prompt |
 | [Start work in a space](sessions/spaces.md) | Give work that has no repository a folder of its own under `~/spaces`, and start it from Start |
@@ -42,13 +42,13 @@ Each page covers one thing you want to do.
 | [Read an answer in your own language](sessions/translate.md) | Read an answer in a language you do not read, translated without using a turn |
 | [Stop and resume a session](sessions/stop-resume.md) | Pause a session and later carry on from where it stopped |
 | [Stop when done, or keep a session awake](sessions/auto-stop.md) | Have a session stop once its work is done, or keep a long job from being stopped |
-| [Clear away finished sessions](sessions/cleanup.md) | Archive sessions and delete working copies and branches you no longer need, and restore them from the trash |
+| [Clear away finished sessions](sessions/cleanup.md) | Archive sessions, delete unneeded worktrees and branches, and restore items from the trash |
 | [Stop a session that spends too much with a budget](sessions/budget.md) | Stop a session when its estimated spend reaches a budget |
 | [Hand off to another session or agent](sessions/handoff.md) | Continue a conversation in a new session or with another kind of agent |
 
 ## Code
 
-| Page | What you can do |
+| Page | Covers |
 |---|---|
 | [Connect a Git service](code/connect-git.md) | Connect GitHub or Bitbucket to clone and push private repositories |
 | [Clone a repository](code/clone.md) | Bring a repository into the workspace, or start from nothing |
@@ -60,7 +60,7 @@ Each page covers one thing you want to do.
 
 ## Files and terminal
 
-| Page | What you can do |
+| Page | Covers |
 |---|---|
 | [See and download files](files/browse.md) | Walk the workspace's files, open them, and download files and folders |
 | [View documents and diagrams](files/view.md) | Read Markdown, slides, `.drawio` diagrams, PDFs and Office documents in the Console |
@@ -70,7 +70,7 @@ Each page covers one thing you want to do.
 
 ## Preview
 
-| Page | What you can do |
+| Page | Covers |
 |---|---|
 | [See a web app you started](preview/browser-pane.md) | Open a web app started in the workspace in the browser pane or the lightweight preview |
 | [Use preview subdomains](preview/subdomains.md) | Open the app at its own root URL and show it to colleagues or outsiders |
@@ -79,7 +79,7 @@ Each page covers one thing you want to do.
 
 ## Agents
 
-| Page | What you can do |
+| Page | Covers |
 |---|---|
 | [Choose an agent](agents/choose.md) | Pick and connect the agents that match your subscriptions, and set default and excluded models |
 | [Connect Claude](agents/claude.md) | Run Claude Code in sessions, and use Remote control |
@@ -97,7 +97,7 @@ Each page covers one thing you want to do.
 
 ## Fleet
 
-| Page | What you can do |
+| Page | Covers |
 |---|---|
 | [View sessions as cards](fleet/overview.md) | Lay out the running sessions as cards and spot the ones waiting for you |
 | [See how sessions relate over time](fleet/graph.md) | See on a time axis which session started which, and what passed between them |
@@ -113,7 +113,7 @@ Each page covers one thing you want to do.
 
 ## Integrations
 
-| Page | What you can do |
+| Page | Covers |
 |---|---|
 | [Use AWS SSO](integrations/aws-sso.md) | Have agents run AWS commands with your permissions |
 | [Log in to EC2 with SSM](integrations/aws-ssm.md) | Log in to an EC2 host from a terminal in your browser |
@@ -129,7 +129,7 @@ Each page covers one thing you want to do.
 
 ## Images
 
-| Page | What you can do |
+| Page | Covers |
 |---|---|
 | [Use the image gallery](images/gallery.md) | Look through a folder's pictures as cards |
 | [Generate images](images/generate.md) | Make pictures in bulk on the deployment's engine, without an agent |
@@ -138,7 +138,7 @@ Each page covers one thing you want to do.
 
 ## Workspace
 
-| Page | What you can do |
+| Page | Covers |
 |---|---|
 | [Recreate the workspace](workspace/recreate.md) | Rebuild a broken environment from the latest image |
 | [See your machine and its usage](workspace/machine.md) | Check the machine's size and how memory and disk are used, and free disk space |
@@ -150,7 +150,7 @@ Each page covers one thing you want to do.
 
 ## Team
 
-| Page | What you can do |
+| Page | Covers |
 |---|---|
 | [Hand a session to a member](team/hand-over.md) | Have a member you share a session with carry it on |
 | [Ask a teammate through the inbox](team/inbox.md) | Send members a message or a request; whoever takes it starts a session |
@@ -159,7 +159,7 @@ Each page covers one thing you want to do.
 
 ## Chat
 
-| Page | What you can do |
+| Page | Covers |
 |---|---|
 | [Ask an assistant](chat/assistant.md) | Ask questions without a repository; compact a long conversation and keep a work plan |
 | [Use translation and purpose-built assistants](chat/purpose-assistants.md) | Translate or summarize a file, make your own assistant, and choose features in [Settings › AI assistance](chat/purpose-assistants.md#set-up-ai-assistance) |
@@ -169,7 +169,7 @@ Each page covers one thing you want to do.
 
 ## Memory
 
-| Page | What you can do |
+| Page | Covers |
 |---|---|
 | [Choose which memory your agents use](memory/which-memory.md) | Tell instruction files, the agent's own memory and Agent Fleet memory apart, and choose which to use |
 | [Read and correct agent memory](memory/overview.md) | Read, rewrite, pin and forget what agents remember |
@@ -183,7 +183,7 @@ Each page covers one thing you want to do.
 
 ## Outside access
 
-| Page | What you can do |
+| Page | Covers |
 |---|---|
 | [Drive your workspace from an external Claude](outside/external-claude.md) | Drive sessions from your own Claude Code or Claude Desktop with a token |
 | [Connect a remote MCP client by signing in](outside/oauth-client.md) | Connect claude.ai, ChatGPT, Claude Code or Codex without a token |
@@ -191,7 +191,7 @@ Each page covers one thing you want to do.
 
 ## Settings
 
-| Page | What you can do |
+| Page | Covers |
 |---|---|
 | [Change the display and your account](settings/display.md) | Change language, time zone, theme and fonts; add a sign-in method |
 | [Get notified](settings/notifications.md) | Choose the unread dot, the OS notification and read-aloud for each kind of notification |
@@ -199,13 +199,13 @@ Each page covers one thing you want to do.
 
 ## Security
 
-| Page | What you can do |
+| Page | Covers |
 |---|---|
 | [Handle credentials safely](security/credentials.md) | Know where tokens and keys belong, and where never to write them |
 
 ## Troubleshooting
 
-| Page | What you can do |
+| Page | Covers |
 |---|---|
 | [Fix a workspace that will not start or has stopped](troubleshooting/workspace.md) | Find the fix from the badge beside the power button, or a start or disk message |
 | [Find a missing session or one that will not resume](troubleshooting/sessions.md) | Fix sessions that vanished, will not resume or stopped partway, and sharing or scheduled runs that misbehave |

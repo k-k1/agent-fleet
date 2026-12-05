@@ -7,139 +7,124 @@ source_of_truth: "the Console's screen (top bar, workspace action bar, activity 
 
 English | [日本語](console-tour.ja.md)
 
-The Console's screen has five areas. Knowing what sits where makes "in the left pane…" and "on the workspace action bar…"
-on the other pages easy to find.
+The Console screen is divided into five areas: the top bar, the workspace action bar, the activity bar, the left pane, and the main area. Knowing what sits where makes instructions such as "in the left pane" or "on the workspace action bar" easier to follow.
 
-## How it works
+## Screen layout
 
-| Area | What is there |
+| Area | Contents |
 |---|---|
-| Top bar | Inbox, notifications, Appearance, the account menu |
-| Workspace action bar | Workspace start and stop, Start, pane splitting |
-| Activity bar | The column of icons at the left edge. It chooses what the left pane shows, and opens Home and other panes |
-| Left pane | One view at a time: sessions, Terminals, Assistants, the issue tracker, the memo queue, auto-run, memory, schedules or files |
-| Main area | What you opened: sessions, files, the commit graph and more. It can be split into panes |
+| Top bar | Inbox, notifications, Appearance, and the account menu. |
+| Workspace action bar | Workspace start and stop, Start, pane splitting, and Preview. |
+| Activity bar | The vertical column of icons along the left edge. Selects the left-pane view and opens Home and other panes. |
+| Left pane | Shows one view at a time: Sessions, Active, Shared sessions, Terminals, Assistants, Issue tracker, Memo queue, Auto-run, Memory, Schedules, or Files. |
+| Main area | Displays open sessions, files, and the commit graph. Can be split into multiple panes. |
 
 ![The Console. The top bar and the workspace action bar across the top, the activity bar and the left pane (the Sessions view) on the left, and in the main area a session's conversation and the commit graph in two panes](../../assets/start-tour-en-light.webp)
 
 ## Field help (ⓘ)
 
-A form keeps a field's explanation behind an **ⓘ** next to the label. Hover over it or focus it to read it. Text under a field is for the current state, such as a warning. See [Icons, badges and menus](../../ref/console-ui.md#field-help-the-mark).
+Forms place field descriptions behind an **ⓘ** icon next to the label. Hover over or focus the icon to read the explanation. Text displayed directly below a field reports current state, such as warnings ([Icons, badges and menus](../../ref/console-ui.md#field-help-the-mark)).
 
 ## Top bar
 
-| Item | What it does |
+| Item | Function |
 |---|---|
-| ≡ (the button at the left end) | Shows or hides the left pane; the activity bar stays. A double-click switches how the left pane appears (push or overlay) |
-| Inbox | Requests and messages from other members |
-| Notifications (the bell) | Notifications such as a finished turn or a question |
-| Appearance | Language, main area layout, theme and colours |
-| Account menu (your address at the right end) | **Tenant** switching, **User guide**, **Getting-started guide**, **Settings**, **Sign out** |
+| ≡ (leftmost button) | Shows or hides the left pane while keeping the activity bar visible. Double-click to switch how the left pane opens (push or overlay). |
+| Inbox | Views requests and messages from other members. |
+| Notifications (bell) | Views notifications such as finished turns and questions. |
+| Appearance | Changes language, main area layout, theme, and colors. |
+| Account menu (address at top right) | Switches **Tenant** and opens **User guide**, **Getting-started guide**, **Settings**, and **Sign out**. |
 
-What this guide calls "⚙ Settings" is the screen that **Settings** in the account menu opens. **User guide** opens
-this guide on the docs site in a new browser tab.
+References to "⚙ Settings" in this guide refer to the screen opened from **Settings** in the account menu. Selecting **User guide** opens this guide on the documentation site in a new browser tab.
 
 ## Workspace action bar
 
-| Item | What it does |
+| Item | Function |
 |---|---|
-| Power button and state | Starts and stops the workspace. The state reads "Running", "Starting…", "Stopped" and so on |
-| ＋ Start | Starts a session, a chat or a shell ([Start a session](../sessions/start.md)) |
-| Split right, Split down, Close all | The three icons after Start. Adds or closes panes in the main area ([Split the screen into panes](panes.md)) |
-| Preview | Shows an app you run in the workspace in the browser |
+| Power button and state | Starts and stops the workspace. Status appears as "Running", "Starting…", "Stopped", and similar states. |
+| ＋ Start | Starts a session, chat, or shell ([Start a session](../sessions/start.md)). |
+| Split right, Split down, Close all | Three icons next to Start that add or close panes in the main area ([Split the screen into panes](panes.md)). |
+| Preview | Opens a web app running in the workspace in the browser. |
 
 ## Activity bar
 
-The icons in the upper group choose the view the left pane shows. Hover over an icon to read its name.
+The upper group of icons selects which view appears in the left pane. Hover over an icon to see its name.
 
-| Icon | What the left pane shows |
+| Icon | Left pane contents |
 |---|---|
-| Sessions | The cloned repositories with the sessions running under them, then **Other sessions** (agents running in home). Shells and SSM sessions are not listed here; they are in **Terminals**. Runs that memo auto-run started are not listed here either; they are in **Auto-run** |
-| Active | The sessions that are running or still need you, as cards under their repository or space. Child sessions fold under their parent, every heading folds, and the **Auto-run** and **Schedules** groups at the end list running unattended runs ([In the left pane: the Active view](../fleet/overview.md#in-the-left-pane-the-active-view)) |
-| Shared sessions | The conversations other members shared with you, and handoffs waiting for your decision (a number on the icon) |
-| Terminals | Every shell, under the place it was opened in (home, a repository, a space), and every SSM session, under the machine it logs in to. The header starts a shell or an SSM session and tidies the stopped ones ([Find your shells and SSM sessions](../sessions/terminals.md)) |
-| Assistants | The list of chats that use no repository, and **+** |
-| Issue tracker | Issues from the Jira or GitHub you connected ([Connect an issue tracker](../integrations/issue-tracker.md)) |
-| Memo queue | The instructions you jotted down |
-| Auto-run | One row per run of a memo auto-run category: its state, the work item, the pull request and how long it has run. Press a row to open its session ([See the runs](../chat/memo-auto-run.md#see-the-runs)) |
-| Memory | Agent memory: the tidy-up's suggestions and the memories, with search and filters ([Read and correct agent memory](../memory/overview.md)) |
-| Schedules | Sessions set to run at a fixed time, and the sessions they started. Shown only where the deployment offers it, or while sessions a schedule started still exist |
-| Files | The workspace's file tree |
+| Sessions | Lists cloned repositories with their sessions, followed by **Other sessions** (agents running in home). Shells and SSM sessions appear under **Terminals**, and memo auto-run executions appear under **Auto-run**. |
+| Active | Lists running sessions and sessions needing attention as cards grouped by repository or space. Child sessions collapse under their parent, all headings collapse, and the **Auto-run** and **Schedules** groups at the bottom list active unattended runs ([In the left pane: the Active view](../fleet/overview.md#in-the-left-pane-the-active-view)). |
+| Shared sessions | Lists conversations shared by other members and handoffs waiting for a decision (count shown on the icon). |
+| Terminals | Lists all shells under their opening location (home, repository, or space) and all SSM sessions under their target host. Use the header to start a shell or SSM session and tidy stopped entries ([Find your shells and SSM sessions](../sessions/terminals.md)). |
+| Assistants | Lists chats that do not use a repository, along with **+**. |
+| Issue tracker | Lists issues from connected Jira or GitHub accounts ([Connect an issue tracker](../integrations/issue-tracker.md)). |
+| Memo queue | Lists recorded instructions. |
+| Auto-run | Lists one entry per run for each memo auto-run category, showing state, work item, pull request, and elapsed time. Click an entry to open its session ([See the runs](../chat/memo-auto-run.md#see-the-runs)). |
+| Memory | Displays agent memory, including tidy-up suggestions, memory entries, search, and filters ([Read and correct agent memory](../memory/overview.md)). |
+| Schedules | Displays scheduled session runs and sessions launched by them. Shown only when enabled on the deployment or while scheduled sessions still exist. |
+| Files | Displays the workspace file tree. |
 
-- Press the icon of the view on screen to fold the left pane away. Press any icon to bring it back
-- A mark on an icon tells you about a view you are not looking at:
+- Click the active view's icon to collapse the left pane. Click any icon to restore it.
+- Badges on activity bar icons indicate activity in views that are not currently open.
 
-| Mark | Meaning |
+| Badge or icon | Meaning |
 |---|---|
-| Amber number on Sessions | Sessions waiting for your answer. It stays until you answer |
-| Red dot on Sessions or Assistants | Something there is unread |
-| Amber number on Shared sessions | Handoffs waiting for your decision |
-| Red number on Issue tracker | Issues or pull requests that moved since you last opened the view |
-| Red dot on Schedules | The latest run of a schedule failed |
-| Amber number on Schedules | Sessions a schedule started that wait for your answer |
-| Amber number on Auto-run | Runs whose session waits for your answer. It stays until you answer |
-| Red dot on Auto-run | A run ended as failed. It clears when you open the view |
-| Amber number on Memo queue | Memos waiting for your approval in an auto-run category. It stays until you approve or delete them ([Run memos automatically](../chat/memo-auto-run.md#approve)) |
-| Amber number on Memory | Memory suggestions waiting for your decision. It stays until you approve or reject them |
-| Small sparkle at the lower right of the icon | The view lists sessions: Sessions, Shared sessions, Auto-run and Schedules. It is part of the icon and not a notice |
+| Amber number on Sessions | Number of sessions waiting for a reply. Remains until answered. |
+| Red dot on Sessions or Assistants | Indicates unread items. |
+| Amber number on Shared sessions | Number of handoffs waiting for a decision. |
+| Red number on Issue tracker | Number of issues or pull requests updated since the view was last opened. |
+| Red dot on Schedules | Indicates that the latest run of a schedule failed. |
+| Amber number on Schedules | Number of schedule-launched sessions waiting for a reply. |
+| Amber number on Auto-run | Number of runs whose session is waiting for a reply. Remains until answered. |
+| Red dot on Auto-run | Indicates a run ended in failure. Clears when the view is opened. |
+| Amber number on Memo queue | Number of memos waiting for approval in an auto-run category. Remains until approved or deleted ([Run memos automatically](../chat/memo-auto-run.md#approve)). |
+| Amber number on Memory | Number of memory suggestions waiting for a decision. Remains until approved or rejected. |
+| Small sparkle at lower right of icon | Part of the icon for session-listing views (Sessions, Shared sessions, Auto-run, and Schedules); not a notification. |
 
-The other icons open a pane in the main area and leave the left pane as it is: **Home** at the top, and
-**Sessions overview**, **Images** and **Open generated images** at the foot. Images appears only where the deployment
-has an image engine.
+The remaining icons open a pane in the main area without changing the left pane: **Home** at the top, and **Sessions overview**, **Images**, and **Open generated images** at the bottom. **Images** appears only when the deployment has an image engine.
 
 ### Choose which icons the bar shows
 
-Right-click the activity bar (long-press it on a phone, or press the context-menu key on an icon) to open a list of
-the views with a check beside each icon that is shown. Pick a view to turn its icon off or on. The choice is saved with
-your other display settings, so it follows you to other browsers.
+Right-click the activity bar (long-press on a phone, or press the context-menu key on an icon) to open a list of views with checkmarks next to visible icons. Select a view to toggle its icon on or off. The selection is saved with your display settings and applies across browsers.
 
-- The view on screen and the last icon left cannot be turned off. A view this deployment cannot use (Schedules, where
-  there is no scheduler) is listed greyed out with the reason beside it
-- **Reset to the default icons** turns every icon back on
-- On a phone, the vertical swipe steps through the icons that are shown only. With the keyboard, Up and Down move
-  focus over the icons that are shown
-- A view whose icon is off can still be reached: anything that reveals a row in it brings it on screen, and its icon
-  shows while it is on screen
-- If a view whose icon is off has something waiting for you (a session stopped on your answer, a handoff, a memo or a
-  suggestion waiting for a decision), a small amber dot appears at the foot of the icons. Press it to open the list;
-  the view's row names what waits. Updates that only tell you something moved ("new" and "unread" marks) are not shown
-  for a view whose icon is off
+- The currently open view and the last remaining icon cannot be hidden. Views unavailable on the current deployment (such as Schedules when no scheduler exists) appear greyed out with the reason.
+- **Reset to the default icons** restores all default icons.
+- Vertical swipes on a phone and Up/Down keys on a keyboard move only through visible icons.
+- Hidden views remain reachable: any action that reveals an entry in a hidden view opens the view and temporarily shows its icon while open.
+- When a hidden view has items waiting for action (sessions paused for input, or handoffs, memos, or suggestions waiting for a decision), a small amber dot appears below the icon column. Click it to open the list showing what is waiting in each view. Activity-only marks ("new" and "unread") are not shown for hidden views.
 
 ## Left pane
 
-The left pane shows the view chosen on the activity bar.
+The left pane displays the view selected on the activity bar.
 
-- The **Sessions**, **Terminals**, **Assistants**, **Schedules** and **Files** views start with the working-set bar ("All"). It narrows
-  what is listed to a named group; "All" shows everything. The marks on the activity bar count only what the chosen
-  group lists
-- In the Sessions view, click the **Other sessions** heading to fold or unfold it. The Shared sessions view says so when nothing is shared with you
+- The **Sessions**, **Terminals**, **Assistants**, **Schedules**, and **Files** views begin with the working-set bar ("All"). Select a named group to filter items, or "All" to show everything. Activity bar badges count only items in the selected working set.
+- In the Sessions view, click the **Other sessions** heading to collapse or expand it. The Shared sessions view displays a message when nothing is shared.
 
-While the workspace is stopped, **Session history** takes the place of Other sessions in the Sessions view and lists every
-session in one list. You can look at it; acting on a session waits until the workspace is started.
+While the workspace is stopped, **Session history** replaces **Other sessions** in the Sessions view and displays all sessions in a single list. You can browse the list, though acting on a session requires starting the workspace.
 
-The marks on a session row are explained in [Read a session's state](../sessions/status.md).
+Session status badges are documented in [Read a session's state](../sessions/status.md).
 
 ## Main area
 
-What you open is shown in a pane of the main area. When nothing is open, **Home** is shown.
+Opened items appear as panes in the main area. When no pane is open, **Home** is displayed.
 
 ### Home
 
-| Heading | What it lists |
+| Heading | Contents |
 |---|---|
-| Waiting for you | Sessions waiting for an answer, a permission or a plan approval |
-| Continue | Sessions you can pick up again, most recent first |
-| At a glance | Tiles for the machine, running time, agents, model usage and usage limits. Each tile opens its detailed view |
-| Start something | Start and Start chatting |
+| Waiting for you | Sessions waiting for an answer, permission, or plan approval. |
+| Continue | Sessions you can resume, ordered most recent first. |
+| At a glance | Tiles for machine specs, running time, agents, model usage, and usage limits. Each tile opens its detailed view. |
+| Start something | Quick buttons for Start and Start chatting. |
 
-- The first time, the "Welcome to Agent Fleet" card sits on top ([Start your first session](quickstart.md))
-- "At a glance" can be folded. Whether it is folded is kept in this browser. On a phone it starts folded
-- Closing every pane brings you back to Home. **Home** at the top of the activity bar, or the leader key followed by `g` `h`, opens it too
+- On first use, the "Welcome to Agent Fleet" card appears at the top ([Start your first session](quickstart.md)).
+- "At a glance" can be collapsed, and its state is saved in this browser. On a phone, it starts collapsed.
+- Closing all panes returns to Home. You can also open Home via **Home** at the top of the activity bar or leader key followed by `g` `h`.
 
 ## Related
 
 - [Use the keyboard and the command palette](shortcuts.md)
 - [Split the screen into panes](panes.md)
 - [Use it on a phone](phone.md)
-- [Icons, badges and menus](../../ref/console-ui.md): what the marks on screen mean
-- [Settings](../../ref/settings.md): every settings tab
+- [Icons, badges and menus](../../ref/console-ui.md): meanings of screen marks and menus
+- [Settings](../../ref/settings.md): full list of settings tabs

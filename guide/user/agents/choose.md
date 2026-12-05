@@ -7,24 +7,17 @@ source_of_truth: "the Console's Settings > Model credentials and Settings > Agen
 
 English | [日本語](choose.ja.md)
 
-Agent Fleet runs nine kinds of coding agent, Claude, Codex and OpenCode among them.
-Connect one or more to match the services you already pay for, and they appear among the kinds a new session can start.
+Agent Fleet supports nine coding agents, including Claude, Codex and OpenCode. Connect one or more agents for your accounts and requirements, then select one when starting a session.
 
-## How it works
+## Prerequisites
 
-| What you do | What happens |
-|---|---|
-| Connect an agent in ⚙Settings → Model credentials | That agent appears among the kinds of a new session |
-| Pick a default model and the like under the card's Behavior in ⚙Settings → Agents | Sessions started afterwards use it |
-| Exclude the models you do not want | They can no longer be picked, and a launch that names one is refused |
+Connections and settings use the agent CLIs inside the workspace. If the workspace is stopped, start it first.
 
-Connections and settings go through the agent CLIs inside the workspace. If the workspace is stopped, start it first.
+## Available agents
 
-## Which one to choose
+Select an agent that supports your existing subscription or account.
 
-**Choose by the subscription you already pay for.** That is the safe bet.
-
-| Subscription or account you have | Agent | Page |
+| Required subscription or account | Agent | Page |
 |---|---|---|
 | An Anthropic (Claude) account | claude | [Connect Claude](claude.md) |
 | A ChatGPT subscription, an OpenAI API key | codex | [Connect Codex](codex.md) |
@@ -36,63 +29,64 @@ Connections and settings go through the agent CLIs inside the workspace. If the 
 | A Meta account, a Meta API key | muse | [Connect Muse Code](muse.md) |
 | None (uses the deployment's llama.cpp engine) | lcpp | [Use lcpp](lcpp.md) |
 
-What usually decides it is the context gauge, image paste, and whether you need Managed.
-What each kind can do is in the tables of the [Agents reference](../../ref/agents.md).
+Compare support for context gauges, pasted images and Managed execution.
+See the feature matrix in the [Agents reference](../../ref/agents.md).
 The difference between Managed and Terminal (CLI) is in [Start a session](../sessions/start.md#choose-the-execution-method).
 
-Two kinds have no agent at all.
+Two additional session types run without a coding agent.
 
-- **shell**: a plain shell in the workspace
-- **ssm**: a terminal logged in to EC2 over AWS SSM ([Log in to EC2 with SSM](../integrations/aws-ssm.md))
+- **shell** is a shell in the workspace.
+- **ssm** is a terminal logged in to EC2 over AWS SSM ([Log in to EC2 with SSM](../integrations/aws-ssm.md)).
 
 Both are terminal only, with no conversation, states or notifications.
 
 ## Connect
 
 Open **⚙Settings → Model credentials** and connect on the card of the agent you want. The steps differ per card, so follow each page in the table above.
-The cards are grouped by where the sign-in or key goes: Anthropic, OpenAI, opencode.ai, Google, Meta, "GitHub, Cursor, Kiro", Other providers, Amazon Bedrock and Self-hosted. The provider API keys sit on their providers' cards (the Anthropic key under Anthropic, and so on), each card says which agents can use it ("**Usable by**"), and AWS profiles marked as a model route and the deployment's engine are shown read-only.
-A card appears only while the workspace is running and your organisation's policy allows that agent.
+Model credentials groups cards by provider or destination: Anthropic, OpenAI, opencode.ai, Google, Meta, "GitHub, Cursor, Kiro", Other providers, Amazon Bedrock and Self-hosted. Each provider's card contains its API key and lists the agents that can use it under "**Usable by**". AWS profiles designated as model routes and the deployment's engine appear as read-only entries.
+A card appears only while the workspace is running and your organization's policy allows that agent.
 
-- A connected card reads "**Connected**". claude and codex also show the account's email and plan
-- A change to a connection takes effect at once
-- A sign-in with an expiry shows "**Expires in N day(s)**" once fewer than three days are left
-- "**Some stored credentials cannot be used under your organisation's policy.**" means a sign-in or key is saved for an agent your organisation does not allow. "**Remove them**" deletes just those, after a confirmation
-- "**Some agents or credentials are hidden by your own settings.**" means you hid them yourself. "**Reset my settings**" shows them again
+- A connected card reads "**Connected**". claude and codex also show the account's email and plan.
+- A change to a connection takes effect at once.
+- A sign-in with an expiry shows "**Expires in N day(s)**" once fewer than three days are left.
+- "**Some stored credentials cannot be used under your organisation's policy.**" means a sign-in or key is saved for an agent your organization does not allow. "**Remove them**" deletes just those, after a confirmation.
+- "**Some agents or credentials are hidden by your own settings.**" means you hid them yourself. "**Reset my settings**" shows them again.
 
 ### Sign in again
 
 The connected cards of claude, codex, Antigravity, Cursor, Kiro and Muse Code have "**Re-authenticate**" next to "**Disconnect**".
 
-1. Press "**Re-authenticate**"
-2. Go on in the confirmation; it reopens the sign-in page
-3. Sign in the usual way
+1. Press "**Re-authenticate**".
+2. Confirm to reopen the sign-in page.
+3. Follow the sign-in procedure for the agent.
 
-Running sessions are not stopped. The current sign-in stays in use until the new one completes: if that sign-in fails, or you press "**Back**" or "**Cancel**", the old one is kept.
+Running sessions continue. The current sign-in remains active until the new sign-in succeeds. If the new sign-in fails or you press "**Back**" or "**Cancel**", the current sign-in remains active.
 
 ## Choose the behavior
 
-In **⚙Settings → Agents**, each card's "**Behavior**" sets the initial values for new sessions. If a repository has settings you last used, those win.
+In **⚙Settings → Agents**, each card's "**Behavior**" sets the initial values for new sessions. The last-used settings for a repository take precedence.
 
-Each card in **⚙Settings → Agents** also opens with three rows:
+Each card in **⚙Settings → Agents** also includes the following controls and information.
 
-- "**Use this agent**": off hides the agent from every launch and refuses a launch that names it. "**Reset my settings**" at the top of the page brings it back (llama.cpp has its own "**Use llama.cpp**" instead)
-- "**Default route**": where a session started without a route of its own runs while your organisation restricts routes. Only the routes you may use are offered; a Bedrock default is saved with the marked AWS profile, a llama.cpp one with your endpoint. If the default cannot be used when you launch, the launch is refused rather than moved to another route
-- "**Runs on**": the routes the agent can use now, with a link to Model credentials
+- "**Use this agent**": off hides the agent from every launch and refuses a launch that names it. "**Reset my settings**" at the top of the page brings it back (llama.cpp has its own "**Use llama.cpp**" instead).
+- "**Default route**" applies to sessions started without an explicit route when the organization restricts routes. Only allowed routes are offered.
+- "**Runs on**": the routes the agent can use now, with a link to Model credentials.
+
+A Bedrock default stores the designated AWS profile. A llama.cpp default stores the custom endpoint. If the default route is unavailable at launch, the launch fails without switching routes.
 
 ![The Behavior block of the GitHub Copilot card, open: Default model, Default effort, Models to exclude (+ Add a model), Start mode, Tool permissions and RTK (token savings)](../../assets/agents-behavior-en-light.webp)
 
-| Item | What it decides |
+| Setting | Behavior |
 |---|---|
-| Default model | The model selected when a session starts |
-| Default effort | The initial reasoning effort, for agents that offer one |
-| Start mode | "Normal" or "Plan" |
-| Tool permissions | Whether the agent asks for approval before each tool run. On asks; off skips the prompts (the default) |
-| Models to exclude | Models you do not want picked ([next section](#exclude-models)) |
-| Show thinking expanded | Whether the session view opens "thinking" from the start. Display only |
-| RTK (token savings) | Whether commands are rewritten to save tokens ([Check prices and usage](usage.md#save-tokens-with-rtk)) |
+| Default model | Sets the initial model for a new session. |
+| Default effort | Sets the initial reasoning effort for agents that support it. |
+| Start mode | Selects "Normal" or "Plan". |
+| Tool permissions | When on, the agent asks for approval before each tool run. The default is off. |
+| Models to exclude | Excludes models from selection at launch ([next section](#exclude-models)). |
+| Show thinking expanded | When on, the session view initially expands "thinking". This setting affects only display. |
+| RTK (token savings) | When on, RTK token savings are enabled ([Check prices and usage](usage.md#save-tokens-with-rtk)). |
 
-Some agents do not have every item. What a card has, and the settings only that agent has, are on each agent's page.
-When a change takes effect differs per item and is written on the card. For most, it is the next session started.
+Available settings vary by agent. See the agent's guide for its supported and agent-specific settings. The card indicates when each change takes effect. Most changes apply to new sessions.
 
 ### Exclude models
 
@@ -101,26 +95,26 @@ Pick a model from "+ Add a model" under "**Models to exclude**", and it disappea
 - the model lists of the launch dialog and the settings
 - the list an assistant picks from (MCP `list_models`)
 
-A launch that names it is refused too, including a schedule's model field and a launch through the assistant. It also leaves the "Default model" and each repository's last-used value at once.
-The setting is there so that a model your plan bills extra for is not picked by mistake.
+Explicit launches using the model are also rejected, including launches from a schedule or the assistant. The model is removed immediately from "Default model" and any repository's last-used selection.
+Use this setting to prevent accidental selection at launch, for example if your plan charges extra for a model.
 
-- It excludes only the model you pick. Excluding `gpt-5.4` leaves `gpt-5.4-mini`
-- A claude tier name (`fable` and so on) is an alias, so excluding it also excludes the full model names that contain it
-- It cannot stop a switch inside the CLI, such as typing `/model` in the terminal. It is not a billing guard
+- It excludes only the model you pick. Excluding `gpt-5.4` leaves `gpt-5.4-mini`.
+- A claude tier name (`fable` and so on) is an alias, so excluding it also excludes the full model names that contain it.
+- It cannot stop a switch inside the CLI, such as typing `/model` in the terminal. It is not a billing guard.
 
-## Use it more safely
+## Security
 
 Agents run commands, edit files and push on your behalf.
-Scheduled runs do it unattended, and with "Tool permissions" off they do it without asking each time. Some of it cannot be undone.
+Scheduled runs do it unattended, and with "Tool permissions" off they do it without asking each time. Some operations are irreversible.
 
-- Keep backups and use credentials with narrow permissions
-- For work you want to check step by step, turn "**Tool permissions**" on. The agent then waits for approval before every edit or command, from the permission card in the session view or the terminal. That does not suit unattended scheduled runs
-- A muse session never asks to approve a tool. Treat it like shell: it can run anything
-- shell and ssm sessions run what you send exactly as sent
+- Keep backups and use credentials with narrow permissions.
+- For work you want to check step by step, turn "**Tool permissions**" on. The agent then waits for approval before every edit or command, from the permission card in the session view or the terminal. Unattended scheduled runs can be left waiting for approval.
+- A muse session never asks to approve a tool. Treat it like a shell session with the ability to execute any workspace operation.
+- shell and ssm sessions run what you send exactly as sent.
 
 When you run many sessions at once, see also [View sessions as cards](../fleet/overview.md).
 
-## When it goes wrong
+## Troubleshooting
 
 ### "Settings run inside the workspace" appears
 
@@ -144,4 +138,4 @@ The details are in [Fix an agent's login or a missing model](../troubleshooting/
 
 - [Agents reference](../../ref/agents.md): what each kind can do, how it signs in, the states it shows
 - [Check prices and usage](usage.md)
-- [Write down how you work, once](instructions.md)
+- [Configure agent instructions](instructions.md)
