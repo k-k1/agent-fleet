@@ -47,7 +47,7 @@ steps that use them:
 
 | Topic | Page |
 |---|---|
-| The measured cost of the defaults, against ECS, and what bills while paused | [Pause and see the bill](../../../guide/operate/kubernetes/pause.md#what-the-defaults-cost) |
+| The measured cost of the defaults, against ECS, and what bills while paused | [Pause and see the bill](../../../guide/operate/kubernetes/pause.md#default-profile-costs) |
 | The `egress_archive*` variables and the `cp.env` line | [Build on GKE, "Archive egress events"](../../../guide/operate/kubernetes/gke.md#archive-egress-events-optional) |
-| The small profile: its settings and what it gives up | [Build on GKE, "A small profile for a trial"](../../../guide/operate/kubernetes/gke.md#a-small-profile-for-a-trial) |
-| The small profile's estimated cost | [Pause and see the bill](../../../guide/operate/kubernetes/pause.md#what-the-small-profile-costs) |
+| The small profile: its settings and what it gives up | [Build on GKE, "A small profile for a trial"](../../../guide/operate/kubernetes/gke.md#small-trial-profile) |
+| The small profile's estimated cost | [Pause and see the bill](../../../guide/operate/kubernetes/pause.md#small-profile-costs) |

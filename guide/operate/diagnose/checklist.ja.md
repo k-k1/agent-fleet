@@ -38,7 +38,7 @@ source_of_truth: "コマンドは `deploy/` 配下の runbook とスクリプト
 | 起動エラー `AF_WORKSPACE_DEK=random needs AF_KEY_CUSTODIAN=kms` | ホームごとのキーには KMS のキー管理が必要です。`AF_KEY_CUSTODIAN=kms`（と `AF_KMS_KEY_ID`）を設定するか、`AF_WORKSPACE_DEK` を外します（[ホームごとにキーを分ける](../keys/home-keys.ja.md)）。 |
 | ワークスペース起動エラー `open the home's credential-store key` | KMS に届かないか、キーが無効か、拒否されています。master キーにフォールバックする経路はありません。KMS へのアクセスを直してから起動し直します（[ホームごとにキーを分ける](../keys/home-keys.ja.md)）。 |
 | 復元後の認証情報の書き込み拒否とログの `unreadable` | ストアがホームディレクトリのキーに移る前の状態から復元されています。Control Plane と同じ環境で `af-cp home-dek-status --remigrate <membership-id>` を実行し、ワークスペースを起動し直します（[ホームごとにキーを分ける](../keys/home-keys.ja.md#移す前の写しを戻したとき)）。 |
-| ワークスペースログの `[entrypoint] WARN: npm boot-install failed (retrying next start)` | CLI のインストールに失敗しました（ホームディレクトリが満杯・ネットワーク・チェックサム）。次の起動でやり直します。名簿のカードには「直近の起動で CLI のインストールに失敗しました」と出ます（[メンバーの状況を見る](../../admin/members/roster.ja.md#要対応のカードに手を打つ)）。 |
+| ワークスペースログの `[entrypoint] WARN: npm boot-install failed (retrying next start)` | CLI のインストールに失敗しました（ホームディレクトリが満杯・ネットワーク・チェックサム）。次の起動でやり直します。名簿のカードには「直近の起動で CLI のインストールに失敗しました」と出ます（[メンバーの状況を見る](../../admin/members/roster.ja.md#要対応の条件)）。 |
 
 ## Docker ホストの要件
 

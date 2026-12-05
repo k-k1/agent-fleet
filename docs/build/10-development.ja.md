@@ -476,7 +476,7 @@ Pod（cordon するノード上のメンバーのワークスペースなど）�
 - `TestKubernetesLivePlannedUpgrade` は、テストのあいだ `AF_K8S_LIVE_CORDON_NODES`（カンマ区切り）を cordon し、
   起動がほかのノードに着くことを確かめる。drain はしない。
 - `TestKubernetesLiveNodeUnreachable` は、ワークスペースが着いたノードを切り離し、「応答しなくなったノード」
-  （[ガイド](../../guide/operate/kubernetes/nodes.ja.md#応答しなくなったノード)）の手順をたどる。オートスケーラーが
+  （[ガイド](../../guide/operate/kubernetes/nodes.ja.md#応答しないノードから復旧する)）の手順をたどる。オートスケーラーが
   そのためにノードを足すよう、ほかのワークスペースのノードはすべて `AF_K8S_LIVE_CORDON_NODES` で cordon する。
   テストは始まる前に作られたノードを拒み、Pod を確かめる前にそのノードを自分で cordon する。そのノード上の Pod は
   すべて、ハーネス自身のもの、DaemonSet のもの、static Pod、または `AF_K8S_LIVE_NODE_ALLOW_PODS`

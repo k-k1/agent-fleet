@@ -367,11 +367,11 @@ admin/README.md#getting-in	admin/overview.md#open-tenant-settings
 admin/README.md#what-is-yours-and-what-is-not	admin/overview.md#administrator-responsibilities
 admin/README.md#your-first-day-as-an-administrator	admin/overview.md#initial-checks
 admin/01-members.md#finding-your-way-around	admin/members/roster.md#open-the-roster
-admin/01-members.md#the-roster-cards	admin/members/roster.md#read-a-card
-admin/01-members.md#needs-attention	admin/members/roster.md#act-on-cards-that-need-attention
-admin/01-members.md#notifications-to-tenant-admins	admin/members/roster.md#hear-about-it-by-notification
-admin/01-members.md#where-the-numbers-come-from	admin/members/roster.md#how-fresh-the-figures-are
-admin/01-members.md#member-detail	admin/members/roster.md#look-at-the-member-detail
+admin/01-members.md#the-roster-cards	admin/members/roster.md#card-fields
+admin/01-members.md#needs-attention	admin/members/roster.md#attention-conditions
+admin/01-members.md#notifications-to-tenant-admins	admin/members/roster.md#administrator-notifications
+admin/01-members.md#where-the-numbers-come-from	admin/members/roster.md#data-freshness
+admin/01-members.md#member-detail	admin/members/roster.md#member-details
 admin/01-members.md#adding-a-member	admin/members/add.md
 admin/01-members.md#how-email-addresses-relate-to-internal-identifiers	admin/members/add.md#email-addresses-and-user-keys
 admin/01-members.md#auto-join-and-invite-only	admin/members/add.md#invite-only-and-auto-join
