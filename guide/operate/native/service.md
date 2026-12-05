@@ -1,24 +1,15 @@
 ---
 audience: "someone who wants the native Agent Fleet to keep running after the terminal closes"
-source_of_truth: "`deploy/native/af` and the distribution repo's `install.sh` (a contradiction is a bug in this page)"
+source_of_truth: "`deploy/native/af` and the distribution repo's `install.sh`"
 ---
 
-# Run it as a systemd service
+# Run Agent Fleet as a systemd service
 
 English | [日本語](service.ja.md)
 
-Instead of keeping `af start` in the foreground, make it a systemd **user** service.
-It restarts when it fails and survives your shell. systemd is on by default in WSL2.
+Configure `af start` as a systemd user service. The service restarts on failure and starts at each login. WSL2 enables systemd by default.
 
-## How it works
-
-| What you do | What happens |
-|---|---|
-| Write the unit file | `af start` becomes a user service |
-| Enable it with `systemctl --user enable --now` | It starts now, and at every login |
-| Enable linger if you need it | It keeps running after you close the WSL session |
-
-## 1. Write the unit
+## 1. Create the user service unit
 
 Create `~/.config/systemd/user/agent-fleet.service`:
 
@@ -37,12 +28,12 @@ Environment=AF_SYSTEMD_UNIT=%N
 WantedBy=default.target
 ```
 
-- `%h` is your home directory. The `ExecStart` path matches an installer install (the `~/.local/bin/af` symlink)
-- If you extracted the tar by hand, point it at that copy, e.g. `ExecStart=%h/agent-fleet-native-<v>-linux-<arch>/af start`. `readlink -f "$(command -v af)"` finds the real path
-- `AF_SYSTEMD_UNIT` lets the Console's "**Restart to apply**" find this unit ([Update the native package](update.md#switch-to-the-staged-version))
-- Environment variables for read-aloud, images or borrowed engines go into `[Service]` as `Environment=` lines (e.g. `Environment=AF_VOICEVOX_URL=...`)
+- `%h` is your home directory. The example uses the installer’s `~/.local/bin/af` symlink.
+- If you extracted the archive manually, set `ExecStart` to the extracted executable, for example `ExecStart=%h/agent-fleet-native-<v>-linux-<arch>/af start`. Use `readlink -f "$(command -v af)"` to resolve its path.
+- `AF_SYSTEMD_UNIT` lets the Console's "**Restart to apply**" find this unit ([Update the native package](update.md#switch-to-the-staged-version)).
+- Environment variables for read-aloud, images or borrowed engines go into `[Service]` as `Environment=` entries, for example `Environment=AF_VOICEVOX_URL=...`.
 
-## 2. Enable it
+## 2. Enable and start the service
 
 Stop the foreground `af start` first if it is still running. Otherwise the service fails to bind port 8099.
 
@@ -51,9 +42,9 @@ systemctl --user daemon-reload && systemctl --user enable --now agent-fleet
 systemctl --user status agent-fleet          # expect: Active: active (running)
 ```
 
-## 3. Keep it running after you close the session
+## 3. Keep the service running after logout
 
-To keep it running after you close the WSL session, enable linger.
+Enable linger to keep the service running after the WSL session closes.
 
 ```bash
 loginctl enable-linger "$USER"
@@ -65,13 +56,13 @@ loginctl enable-linger "$USER"
 journalctl --user -u agent-fleet -f
 ```
 
-## When it goes wrong
+## Troubleshooting
 
-| Symptom | Where to look |
+| Symptom | Resolution |
 |---|---|
-| `systemctl --user` reports `Failed to connect to bus` | User systemd is not running. On WSL2, set `systemd=true` under `[boot]` in `/etc/wsl.conf`, then `wsl.exe --shutdown` and reopen |
-| The service fails right after it starts | Is a foreground `af start` still holding port 8099? |
-| The `ExecStart` command is not found | If you extracted the tar by hand, use the path `readlink -f "$(command -v af)"` prints |
+| `systemctl --user` reports `Failed to connect to bus` | User systemd is not running. On WSL2, set `systemd=true` under `[boot]` in `/etc/wsl.conf`, then `wsl.exe --shutdown` and reopen WSL. |
+| The service fails right after it starts | Check whether a foreground `af start` is using port 8099. |
+| The `ExecStart` command is not found | If you extracted the tar by hand, use the path printed by `readlink -f "$(command -v af)"`. |
 
 ## Related
 

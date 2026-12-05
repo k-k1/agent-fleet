@@ -1,24 +1,15 @@
 ---
 audience: "ネイティブパッケージの Agent Fleet を、ターミナルを閉じても動き続けるようにしたい人"
-source_of_truth: "`deploy/native/af` と配布リポジトリの `install.sh`（食い違ったらこのページのバグ）"
+source_of_truth: "`deploy/native/af` と配布リポジトリの `install.sh`"
 ---
 
-# systemd でサービスとして動かす
+# systemd で Agent Fleet をサービスとして実行する
 
 [English](service.md) | 日本語
 
-`af start` をフォアグラウンドで動かし続ける代わりに、systemd の**ユーザー**サービスにします。
-落ちたら再起動し、シェルを閉じても動き続けます。WSL2 では systemd が既定で有効です。
+`af start` を systemd のユーザーサービスとして実行する手順を説明します。サービスは障害時に再起動し、ログイン時にも起動します。WSL2 では systemd がデフォルトで有効です。
 
-## 全体像
-
-| あなたがやること | 起きること |
-|---|---|
-| unit ファイルを書く | `af start` がユーザーサービスになる |
-| `systemctl --user enable --now` で有効にする | いますぐ起動し、ログインのたびに起動する |
-| 必要なら linger を有効にする | WSL のセッションを閉じても動き続ける |
-
-## 1. unit を書く
+## 1. ユーザーサービスのユニットを作成する
 
 `~/.config/systemd/user/agent-fleet.service` を次の内容で作ります。
 
@@ -37,41 +28,41 @@ Environment=AF_SYSTEMD_UNIT=%N
 WantedBy=default.target
 ```
 
-- `%h` はホームディレクトリです。`ExecStart` のパスは、インストーラーで入れたとき（`~/.local/bin/af` のリンク）のものです。
-- tar を手で展開したときは、展開した場所の `af` を指定します。例: `ExecStart=%h/agent-fleet-native-<v>-linux-<arch>/af start`。本当のパスは `readlink -f "$(command -v af)"` でわかります。
-- `AF_SYSTEMD_UNIT` は、Console の「**再起動して適用**」がこの unit を見つけるためのものです（[ネイティブパッケージを更新する](update.ja.md#用意したバージョンに切り替える)）。
-- 読み上げ・画像・エンジンを借りるための環境変数は、`[Service]` に `Environment=` の行で足します（例: `Environment=AF_VOICEVOX_URL=...`）。
+- `%h` はホームディレクトリです。`ExecStart` のパスは、インストーラーが作成するシンボリックリンク（`~/.local/bin/af`）を指定しています。
+- tar を手動で展開した場合は、`ExecStart=%h/agent-fleet-native-<v>-linux-<arch>/af start` のように展開先の `af` を指定します。`readlink -f "$(command -v af)"` で実体のパスを確認できます。
+- `AF_SYSTEMD_UNIT` は、Console の「**再起動して適用**」がこのユニットを特定するために使用します（[ネイティブパッケージを更新する](update.ja.md#用意したバージョンに切り替える)）。
+- 読み上げ、画像生成、借用エンジンの環境変数は、`Environment=AF_VOICEVOX_URL=...` のように `[Service]` へ追加します。
 
-## 2. 有効にする
+## 2. サービスを有効化して起動する
 
-フォアグラウンドの `af start` がまだ動いていたら、先に止めます。動いていると、サービスがポート 8099 に bind できずに失敗します。
+フォアグラウンドで `af start` を実行している場合は先に停止します。ポート 8099 が使用中の場合、サービスの起動に失敗します。
 
 ```bash
 systemctl --user daemon-reload && systemctl --user enable --now agent-fleet
 systemctl --user status agent-fleet          # Active: active (running) と出れば OK
 ```
 
-## 3. 閉じても動き続けるようにする
+## 3. ログアウト後もサービスを実行する
 
-WSL のセッションを閉じたあとも動かしておくなら、linger を有効にします。
+WSL セッション終了後もサービスを実行するには、linger を有効にします。
 
 ```bash
 loginctl enable-linger "$USER"
 ```
 
-## ログを見る
+## ログを確認する
 
 ```bash
 journalctl --user -u agent-fleet -f
 ```
 
-## うまくいかないとき
+## トラブルシューティング
 
-| 症状 | 見るところ |
+| 症状 | 対処方法 |
 |---|---|
-| `systemctl --user` が `Failed to connect to bus` と出る | ユーザーの systemd が動いていません。WSL2 では `/etc/wsl.conf` の `[boot]` に `systemd=true` を書き、`wsl.exe --shutdown` してから開き直します |
-| サービスが起動してすぐ失敗する | フォアグラウンドの `af start` が残っていて、ポート 8099 が使われていないか |
-| `ExecStart` のコマンドが見つからない | tar を手で展開したなら、`readlink -f "$(command -v af)"` のパスに書き換えます |
+| `systemctl --user` の `Failed to connect to bus` エラー | ユーザーの systemd が動いていません。WSL2 では `/etc/wsl.conf` の `[boot]` に `systemd=true` を書き、`wsl.exe --shutdown` してからWSL を開き直します。 |
+| サービスの起動直後のエラー | フォアグラウンドの `af start` がポート 8099 を使用していないか確認します。 |
+| `ExecStart` のコマンド未検出 | tar を手動で展開した場合は、`readlink -f "$(command -v af)"` が出力するパスに変更します。 |
 
 ## 関連
 

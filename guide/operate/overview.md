@@ -7,87 +7,83 @@ source_of_truth: "the runbooks under `deploy/` for commands; this shelf for what
 
 English | [日本語](overview.ja.md)
 
-What Agent Fleet does when you run it on your own infrastructure, what you need for it, and what the people running it are responsible for.
-Read this before you decide to adopt it, and before your first install.
+Review the requirements, architecture, security boundaries, and operator responsibilities for self-hosting Agent Fleet.
 
-## How it works
+## Operating responsibilities
 
-| What the operator does | What Agent Fleet does |
-|---|---|
-| Prepares a host, decides the settings and secrets, and starts it | The Control Plane handles sign-in, tenants and members, and starting and stopping workspaces |
-| Decides the sign-in methods and who may enter | Lets in nobody who is outside the allowlist and the roster |
-| Takes backups, guards the keys, upgrades | Keeps all persistent data under `DATA_DIR` |
-| Welcomes members | Gives each member an isolated workspace; each member logs in to their agent seat themselves |
+Deployment administrators prepare the host, configuration, and secrets, then start the deployment. They configure sign-in and admission rules, secure the keys, run backups, apply upgrades, and add members.
 
-## What it can do
+The Control Plane authenticates users, applies allowlist and roster rules according to the provisioning mode, and manages tenant membership and workspace lifecycle. It stores persistent data under `DATA_DIR` and provides an isolated workspace to each member. Members sign in to their own agent seats.
+
+## Capabilities
 
 - Your team uses CLI coding agents from a browser
-- Each member has an isolated environment (a dedicated container), clones repositories, and runs agent and shell sessions
-- There is a chat-centred way of working for people who would rather not touch a terminal
+- Each member has an isolated environment (a dedicated container), clones repositories, and runs agent and shell sessions.
+- Chat is available for workflows that do not require a terminal.
 - Administrators add members, set limits, see usage and audit logs, and observe outbound destinations, all from the browser
-- Splitting departments into **tenants** isolates their workspaces completely. The default is one tenant
+- Splitting departments into **tenants** isolates their workspaces completely. The default is one tenant.
 
-## What you need
+## Prerequisites
 
-| What | For |
+| Requirement | Details |
 |---|---|
-| A Linux host running Docker (Docker Engine and `docker compose`) | One host is enough |
-| A public domain, with DNS pointing at it | The TLS certificate is obtained automatically. An internal-only deployment that cannot have public DNS has a self-signed alternative ([Choose the tenant and provisioning model](install-decisions.md#whether-to-use-tls-internal)) |
-| A sign-in provider | A Google OAuth client, or an OIDC app at Entra ID, Okta, Keycloak, Auth0, Cognito or GitLab. However many you enable, you register one redirect URI |
-| Agent seats | Each member brings their own. After the first start, each person logs in with their own seat. Company Team / Enterprise seats are preferable to personal plans |
+| A Linux host running Docker (Docker Engine and `docker compose`) | One host is sufficient. |
+| A public domain, with DNS pointing at it | The TLS certificate is obtained automatically. An internal-only deployment that cannot have public DNS has a self-signed alternative ([Choose the tenant and provisioning model](install-decisions.md#tls-certificate-options)). |
+| A sign-in provider | A Google OAuth client, or an OIDC app at Entra ID, Okta, Keycloak, Auth0, Cognito or GitLab. However many you enable, register one redirect URI. |
+| Agent seats | Each member brings their own. After the first start, each person logs in with their own seat. Company Team / Enterprise seats are recommended over personal plans. |
 
 The other targets (AWS, Kubernetes, a machine without Docker) are chosen in [Choose where to deploy](choose.md).
 
-## One company, one deployment
+## Deployment isolation
 
 - Each company builds an independent deployment on its own infrastructure
-- Isolation between companies comes from **separate deployments**, not from boundaries inside a process. A compromise stays inside that one deployment
-- On AWS, that holds only when each deployment has its own AWS account ([Understand the threat model and residual risks](secure/threat-model.md))
-- The boundaries inside a workspace assume the agent **executes arbitrary code**. They protect other users' data, the Control Plane and the host, and the secrets, and guard against exfiltration
+- Isolation between companies comes from **separate deployments**, not from boundaries inside a process. A compromise stays inside that one deployment.
+- On AWS, that holds only when each deployment has its own AWS account ([Understand the threat model and residual risks](secure/threat-model.md)).
+- The boundaries inside a workspace assume the agent **executes arbitrary code**. They protect other users' data, the Control Plane and the host, and the secrets, and guard against exfiltration.
 
-### Risks to read before you adopt it
+### Security risks
 
-Four risks remain. They are in [Understand the threat model and residual risks](secure/threat-model.md) and in `SECURITY.md`; read them before you decide.
+Review these four risks before adopting Agent Fleet. See [Understand the threat model and residual risks](secure/threat-model.md) and `SECURITY.md`.
 
 | Risk | What it means |
 |---|---|
-| `docker.sock` | Whoever can touch it can do what host root can |
-| Losing `AF_MASTER_KEY` | Every stored credential becomes permanently undecryptable |
-| Backups | Their contents are sensitive |
-| Host access | It amounts to every permission there is |
+| `docker.sock` | Access to the socket is equivalent to root access on the host. |
+| Losing `AF_MASTER_KEY` | Every stored credential becomes permanently undecryptable. |
+| Backups | Backup archives contain sensitive data. |
+| Host access | Host access grants full permissions. |
 
-## The minimal model to keep in your head
+## Docker Compose architecture
 
 On one host, `docker compose` manages just two services.
 
 | Service | Role |
 |---|---|
-| Control Plane | Authenticates sign-ins, manages tenants and members, starts and stops workspaces, relays every API call |
-| Caddy | The front door. Obtains and renews the TLS certificate and forwards to the Control Plane behind it |
+| Control Plane | Authenticates sign-ins, manages tenants and members, starts and stops workspaces, and relays all API calls. |
+| Caddy | Obtains and renews the TLS certificate and forwards requests to the Control Plane. |
 
 **Members' workspace containers are not managed by compose.** The Control Plane starts them at runtime, which means:
 
-- `docker compose down`, or restarting the Control Plane, does not stop workspaces. Members are not disconnected
-- Pausing the Control Plane for a backup does not affect running workspaces
-- Stopping compose does not stop everything. Forcibly stopping every workspace is a separate operation ([Use idle stop and force-stop](run/idle-stop.md#force-stop-a-workspace))
+- `docker compose down`, or restarting the Control Plane, does not stop workspaces. Members are not disconnected.
+- Pausing the Control Plane for a backup does not affect running workspaces.
+- Use the separate force-stop operation to stop workspaces ([Use idle stop and force-stop](run/idle-stop.md#force-stop-a-workspace)).
 
-### Where the data lives
+### Data storage
 
-- All persistent data is under `DATA_DIR`: the database, each member's home, the encrypted credentials, Caddy's certificates
-- That directory is what you back up
-- The one exception is `AF_MASTER_KEY`, which goes in neither `DATA_DIR` nor the backup
+- All persistent data is under `DATA_DIR`: the database, each member's home, the encrypted credentials, Caddy's certificates.
+- That directory is what you back up.
+- The one exception is `AF_MASTER_KEY`, which goes in neither `DATA_DIR` nor the backup.
 
-### Three constraints that break things silently
+### Docker host requirements
 
-Because a container drives the host's Docker, three things must hold. The compose definition keeps them; take care when you change it by hand.
+The Control Plane container uses Docker on the host. Preserve these three requirements when editing the Compose configuration.
 
 - Host networking
 - The same absolute `DATA_DIR` path on the host and in the container
 - The docker group GID
 
-[Find the cause from the symptom](diagnose/checklist.md#three-constraints-of-driving-docker-from-a-container) reads them from the symptom side.
+[Find the cause from the symptom](diagnose/checklist.md#docker-host-requirements) reads them from the symptom side.
 
-## Responsibility checklist
+## Operator checklist
 
 - [ ] `AF_MASTER_KEY` is in a vault **separate from the data**, and backed up on its own. Losing it makes every stored credential undecryptable
 - [ ] `backup.sh` runs on a schedule, and its archive location is protected by permissions and encryption
@@ -99,7 +95,7 @@ Because a container drives the host's Docker, three things must hold. The compos
 - [ ] If you introduce egress control, you understand the stages: observe in log-only first, then enforce
 - [ ] You know how to report a vulnerability (`SECURITY.md`)
 
-## Where the commands are
+## Deployment procedures
 
 The commands are on each target's procedure pages. The README in each `deploy/` directory is an index of those pages.
 Inside a workspace that index is staged under `operate/runbooks/`, so it can be read from the container too.
@@ -113,16 +109,16 @@ Inside a workspace that index is staged under `operate/runbooks/`, so it can be 
 | ec2-single | [Deploy on a single EC2 instance](aws-ec2-single.md) |
 | kubernetes (preview) | [deploy/kubernetes/README.md](../../deploy/kubernetes/README.md) |
 
-If this shelf and a script disagree, the script is right.
+The deployment scripts are the reference for exact command behavior.
 
-## Agents act on their own
+## Unattended execution and liability
 
-- Agents run commands, edit files, and commit and push on members' behalf
-- They also act when nobody is watching (scheduled runs that wake a stopped workspace), in modes that skip permission prompts, and in shell or SSM sessions that run the strings they receive verbatim
-- Those actions can be destructive or irreversible, and can incur charges on the connected AI provider and cloud accounts
-- The operator and each member are responsible for the workspaces, credentials, repositories and infrastructure they connect, and for checking what the agents did. Use least-privilege credentials, keep backups, and put an approval in front of destructive actions
-- Agent Fleet is distributed under the Apache License 2.0, without warranty. The authors accept no liability for damage, data loss, downtime or cost arising from its use. See `LICENSE`, and `NOTICE` for the bundled open-source notices
-- Official releases come only from <https://github.com/k-k1/agent-fleet-dist>. If you pass a bundle or package on, Apache-2.0 §4(d) requires you to keep the notices in `NOTICE` with it, that URL included, so the next recipient can find the original
+- Agents run commands, edit files, and commit and push on members' behalf.
+- Agents can also run unattended through scheduled jobs that start stopped workspaces, modes that skip permission prompts, and shell or SSM sessions that execute the commands they receive verbatim.
+- Those actions can be destructive or irreversible, and can incur charges on the connected AI provider and cloud accounts.
+- The operator and each member are responsible for the workspaces, credentials, repositories and infrastructure they connect, and for checking what the agents did. Use least-privilege credentials, keep backups, and put an approval in front of destructive actions.
+- Agent Fleet is distributed under the Apache License 2.0, without warranty. The authors accept no liability for damage, data loss, downtime or cost arising from its use. See `LICENSE`, and `NOTICE` for the bundled open-source notices.
+- Official releases come only from <https://github.com/k-k1/agent-fleet-dist>. If you pass a bundle or package on, Apache-2.0 §4(d) requires you to keep the notices in `NOTICE` with it, that URL included, so the next recipient can find the original.
 
 ## Related
 

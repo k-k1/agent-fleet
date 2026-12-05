@@ -23,8 +23,8 @@ Agent Fleet を稼働させるデプロイ先を選定します。後からデ�
 
 | 条件 | デプロイ形態 | 選定理由と制約 |
 |---|---|---|
-| ホストに Docker をインストールできない | **native** | コンテナを使用しません。**シングルユーザー専用**であり、コンテナ境界がないため共有モードでは起動を拒否します。 |
-| ホストが Apple Silicon Mac | macOS 用オーバーレイ付きの **compose**、または Linux VM 内の **native** | **シングルユーザー専用**で、`127.0.0.1` で動作します。Colima、OrbStack、Docker Desktop、および Lima・OrbStack の VM 上の `native` で動作確認済みです。Intel Mac は対象外です。手順は[macOS（Apple Silicon）で動かす](compose/macos.ja.md)を参照してください。 |
+| ホストへの Docker インストール不可 | **native** | コンテナを使用しません。**シングルユーザー専用**であり、コンテナ境界がないため共有モードでは起動を拒否します。 |
+| ホストが Apple Silicon Mac | macOS 用オーバーレイ付きの **compose**、または Linux VM 内の **native** | **シングルユーザー専用**で、`127.0.0.1` で動作します。Colima、OrbStack、Docker Desktop、および Lima・OrbStack の VM 上の `native` で動作確認済みです。Intel Mac は対象外です。手順は[Apple Silicon Mac で実行する](compose/macos.ja.md)を参照してください。 |
 | AWS 上で少人数・低コストで運用したい | **ec2-single** | 独立したコンテナランタイムではなく、EC2 VM 1 台の上で `compose` を動かします。 |
 | タスク単位の隔離、メンバーごとの障害分離、イメージのローリング更新が必要 | **ecs** | 費用削減ではなく、ワークロードの隔離を目的として選択します。 |
 | 上記に加えて、高速な起動とディスク性能が必要 | **ecs-ec2** | EC2 インスタンスのプールと、メンバーごとの永続 EBS ボリュームを使用します。 |
@@ -122,7 +122,7 @@ ECS は単一 VM より安くなると思われがちですが、実際には固
 
 ## 関連
 
-- [セルフホストの全体像](overview.ja.md#コマンドの場所)：形態ごとの構築手順
+- [セルフホストの全体像](overview.ja.md#デプロイ手順)：形態ごとの構築手順
 - [インストールする](install.ja.md)
 - [デプロイ形態リファレンス](../ref/deploy-targets.ja.md)
 - [デプロイに関する決定事項](../ref/deploy-decisions.ja.md)：形態選定後の決定事項と設定箇所

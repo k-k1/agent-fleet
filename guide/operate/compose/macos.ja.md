@@ -1,32 +1,26 @@
 ---
 audience: "Apple Silicon の Mac で Agent Fleet を 1 人で動かす人"
-source_of_truth: "`deploy/compose/docker-compose.macos.yml` と `deploy/macos/acceptance.sh` の確認項目（食い違ったらこのページのバグ）"
+source_of_truth: "`deploy/compose/docker-compose.macos.yml` と `deploy/macos/acceptance.sh` の確認項目"
 ---
 
-# macOS（Apple Silicon）で動かす
+# Apple Silicon Mac で実行する
 
 [English](macos.md) | 日本語
 
-Apple Silicon の Mac で、Agent Fleet を 1 人で使えるように動かします。
-Docker のエンジン（colima・OrbStack・Docker Desktop）で動かすか、Linux の VM の中でネイティブパッケージを動かすかを選べます。
+Apple Silicon Mac で Agent Fleet をシングルユーザー構成で実行します。macOS 用オーバーレイを適用した Docker、または Linux VM 内のネイティブパッケージを使用できます。
 
-## 全体像
+## 対応環境
 
-| あなたがやること | 起きること |
+| 環境 | 対応状況 |
 |---|---|
-| `.env` に Mac 用の値を書く | Control Plane が 1 人用（`AUTH=dev`）で起動する |
-| オーバーレイのファイル `docker-compose.macos.yml` を足して起動する | Control Plane がブリッジネットワークで動き、`host.docker.internal` でワークスペースに届く |
-| Mac のブラウザで `http://127.0.0.1:8099` を開く | Console が開き、ワークスペースを起動できる |
+| Apple Silicon Mac | `AUTH=dev` でシングルユーザー構成を使用します。Intel Mac はサポート対象外です。 |
+| Colima、OrbStack、Docker Desktop | `docker-compose.macos.yml` を使用します。Control Plane はブリッジネットワークで動作し、`host.docker.internal` を経由してワークスペースと通信します。 |
+| Lima または OrbStack の Linux VM | ネイティブパッケージを使用します。 |
+| Apple の `container` ツール | Control Plane が必要とする Docker デーモンがないため、サポート対象外です。 |
 
-対象と対象外は次のとおりです。
+Mac のブラウザから `http://127.0.0.1:8099` を開くと、Console でワークスペースを起動できます。この構成は 1 人でのローカル利用が対象です。チーム利用や一般公開に必要な Caddy と IdP は動作しません。
 
-| 対象 | 対象外 |
-|---|---|
-| Apple Silicon の Mac で、1 人で使う | Intel の Mac（動かしたことがありません） |
-| colima・OrbStack・Docker Desktop | チームや公開の配備（この構成には Caddy も IdP もありません） |
-| Lima・OrbStack のマシンの中のネイティブパッケージ | Apple の `container` ツール（Docker のデーモンではないので、Control Plane が動かせません） |
-
-## Docker のエンジンで動かす
+## Docker で実行する
 
 イメージは `linux/arm64` でも公開されていて、Mac は合うほうを取ります。Linux と違うのは、コンテナから Docker を動かすときの配線です。
 
@@ -35,9 +29,9 @@ colima・OrbStack・Docker Desktop のそれぞれで、ワークスペースの
 - colima は `colima start --vm-type vz --mount-type virtiofs` で起動したものです。
 - OrbStack と Docker Desktop は、Mac にログインした画面から 1 回起動しておく必要があります。そのあとは、どのターミナルからでも下のコマンドが動きます。
 
-### 1. `.env` を書く
+### 1. `.env` を設定する
 
-[Docker Compose で構築する](install.ja.md#同じ手順を手作業で) のシークレットに加えて、次を書きます。
+[Docker Compose で構築する](install.ja.md#手動インストール) のシークレットに加えて、次を書きます。
 
 ```bash
 AUTH=dev                                  # one fixed user, no IdP
@@ -68,9 +62,9 @@ docker compose -f docker-compose.yml -f docker-compose.macos.yml up -d
 
 Mac のブラウザで `http://127.0.0.1:8099` を開きます。
 
-### オーバーレイが変えること
+### オーバーレイの動作
 
-[コンテナから Docker を動かす 3 つの制約](../diagnose/checklist.ja.md#コンテナから-docker-を動かす-3-つの制約) のうち、Mac で変わるところです。
+[コンテナから Docker を動かす 3 つの制約](../diagnose/checklist.ja.md#docker-ホストの要件) のうち、Mac で変わるところです。
 
 | 制約 | Mac での扱い |
 |---|---|
@@ -78,11 +72,11 @@ Mac のブラウザで `http://127.0.0.1:8099` を開きます。
 | B. `DATA_DIR` の絶対パス | home は、エンジンが VM と共有するディレクトリに置かれます。colima と virtiofs では、ファイルは uid 1000 と権限（`~/.ssh` は 700、新しいファイルは 600）を保ち、書き込みもコンテナ自身のディスクより遅くありませんでした。ほかのエンジンのファイル共有は振る舞いが違うことがあります |
 | C. ユーザーと docker グループ | 上の `DOCKER_GID` |
 
-まだ確かめていない別の方法もあります。Docker Desktop 4.34 以降はホストネットワーキングを有効にでき（Settings → Resources → Network）、OrbStack は `network_mode: host` に対応しています。これを使えば、`docker-compose.yml` をそのまま使えるかもしれません。
+Docker Desktop 4.34 以降では **Settings → Resources → Network**でホストネットワークを有効にできます。OrbStack は `network_mode: host` に対応しています。これらの設定で標準の `docker-compose.yml` を使用する構成は、動作確認の対象外です。
 
 ## Linux の VM でネイティブパッケージを動かす
 
-macOS には bubblewrap も Linux のユーザー名前空間もなく、ワークスペースの rootfs は Linux です。そのため macOS 用のパッケージはなく、`install.sh` は Mac では実行を断ります。
+macOS には bubblewrap も Linux のユーザー名前空間もなく、ワークスペースの rootfs は Linux です。そのため macOS 用のパッケージはなく、`install.sh` は macOS で実行するとエラーで終了します。
 
 1. Linux の VM を用意します（Lima、OrbStack のマシン（`orb create ubuntu`）など）。
 2. VM の中で `linux-arm64` のパッケージを入れ、`af start` します（[ネイティブパッケージを入れる](../native/install.ja.md)）。
@@ -91,14 +85,14 @@ macOS には bubblewrap も Linux のユーザー名前空間もなく、ワー�
 - Lima の Ubuntu LTS のテンプレートと、OrbStack のマシンで、インストール・起動・ワークスペースの起動・停止→起動を確かめてあります。OrbStack のマシンのポートは、Mac の `localhost` にも届きます。
 - Ubuntu の VM は、ほかの Ubuntu 23.10 以降と同じく、特権のないユーザー名前空間を制限しています。先に [AppArmor の設定](../native/install.ja.md#ubuntu-2310-以降で-apparmor-が止めるとき) をしておきます。
 
-## うまくいかないとき
+## トラブルシューティング
 
-| 症状 | 見るところ |
+| 症状 | 確認項目 |
 |---|---|
-| Control Plane が `AUTH=dev` を拒んで起動しない | `AF_ALLOW_INSECURE_DEV_AUTH=1` |
-| サインインしても、どのテナントにも入れない | `AF_PROVISION=auto` |
-| docker のソケットで permission denied | `DOCKER_GID` を、使っているエンジンで測り直したか |
-| エンジンを切り替えたら、前のデータが見える・ポートが衝突する | エンジンごとに `DATA_DIR` を分け、前のエンジンを止めてから `docker context use <名前>` で切り替えます |
+| `AUTH=dev` による Control Plane の起動エラー | `AF_ALLOW_INSECURE_DEV_AUTH=1` を設定します。 |
+| サインイン後にテナントへの所属なし | `AF_PROVISION=auto` を設定します。 |
+| docker のソケットで permission denied | 使用中のエンジンで `DOCKER_GID` を測定して設定します。 |
+| エンジン切り替え後のデータ混在またはポート競合 | エンジンごとに `DATA_DIR` を分け、前のエンジンを止めてから `docker context use <名前>` で切り替えます。 |
 
 ## 関連
 

@@ -74,7 +74,7 @@ GKE に構築する前に、ほかの人に頼むもの、あとから変えら�
 - [ ] D-04 使う IdP。クライアントの ID は `cp.env` に、クライアントシークレットは Secret `af-cp-secrets` に入れる
 - [ ] D-05 サインインを許すアドレスとドメイン（`cp.env` の `AF_OAUTH_ALLOWED_*`）。新しい配備では、最初の配備管理者が、使うサインインの方法で通ること。GitHub は `AF_GITHUB_ALLOWED_ORGS` があって初めて有効になる（[サインインの方法を設定する](../signin/overview.ja.md)）
 - [ ] D-06 最初の配備管理者（`cp.env` の `SUPER_ADMIN_EMAILS`）
-- [ ] D-07 名簿にもテナントの自動参加ドメインにもない人を入れるか。同梱の `cp.env` には `AF_PROVISION` がなく、書かないと既定の `auto` になる。そういう人を入れないなら `AF_PROVISION=invite` を足す（[`AF_PROVISION` を `invite` にするか `auto` にするか](../install-decisions.ja.md#afprovision-を-invite-にするか-auto-にするか)）
+- [ ] D-07 名簿にもテナントの自動参加ドメインにもない人を入れるか。同梱の `cp.env` には `AF_PROVISION` がなく、書かないと既定の `auto` になる。そういう人を入れないなら `AF_PROVISION=invite` を足す（[`AF_PROVISION` を `invite` にするか `auto` にするか](../install-decisions.ja.md#プロビジョニングモード)）
 - [ ] D-08 テナントを分けるか（構築したあと、Console の **管理**で）
 
 ### データとキー

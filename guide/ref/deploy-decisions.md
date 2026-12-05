@@ -25,13 +25,13 @@ How to choose is on the page in each row's "Details" column; this table does not
 | No. | Decide | Options and default | Later | Details |
 |---|---|---|:--:|---|
 | D-01 | The Console's domain, and where its DNS is managed | One name, resolvable in public DNS (internal DNS is enough for a closed compose with `tls internal`) | △ | [Install Agent Fleet](../operate/install.md), [Set up how people sign in](../operate/signin/overview.md#register-the-redirect-uri) |
-| D-02 | How the certificate is obtained | Automatically from a public CA (default). On compose, also self-signed (`tls internal`, no public DNS needed) or terminated by a proxy in front | ○ | [Whether to use `tls internal`](../operate/install-decisions.md#whether-to-use-tls-internal) |
+| D-02 | How the certificate is obtained | Automatically from a public CA (default). On compose, also self-signed (`tls internal`, no public DNS needed) or terminated by a proxy in front | ○ | [Whether to use `tls internal`](../operate/install-decisions.md#tls-certificate-options) |
 | D-03 | Who does the sign-in | The Control Plane itself (`oauth`, recommended). On compose, also an authentication gateway in front (`proxy`) | ○ | [Install Agent Fleet](../operate/install.md) |
 | D-04 | Which IdPs, and who creates their clients | Google, OIDC (Entra ID, Okta, Keycloak, Auth0, Cognito, GitLab), GitHub. Any number of them | ○ | [Set up how people sign in](../operate/signin/overview.md) |
 | D-05 | The addresses and domains allowed to sign in | On a new deployment, the first deployment administrator passes with the method they will use. With every email allowlist empty and nobody invited, not even they get in through Google or OIDC (GitHub is decided by the allowed organizations) | ○ | [Install Agent Fleet](../operate/install.md) |
 | D-06 | The first deployment administrator | An email address | ○ | [Install Agent Fleet](../operate/install.md) |
-| D-07 | Whether people on no roster and in no tenant's auto-join domain get in | `invite` (they do not), `auto` (whoever passes the allowlist joins the default tenant) | ○ | [`AF_PROVISION`: `invite` or `auto`](../operate/install-decisions.md#afprovision-invite-or-auto) |
-| D-08 | Whether to split tenants | One (default), several | ○ | [One tenant, or several](../operate/install-decisions.md#one-tenant-or-several) |
+| D-07 | Whether people on no roster and in no tenant's auto-join domain get in | `invite` (they do not), `auto` (whoever passes the allowlist joins the default tenant) | ○ | [`AF_PROVISION`: `invite` or `auto`](../operate/install-decisions.md#provisioning-modes) |
+| D-08 | Whether to split tenants | One (default), several | ○ | [One tenant, or several](../operate/install-decisions.md#tenant-isolation) |
 | D-09 | Generating `AF_MASTER_KEY`, and where its copy is kept | A vault separate from the data (a password vault or secret manager). The vault can move; the key's value cannot change, and once lost it is gone | × | [Handle the deployment keys](../operate/secure/deployment-keys.md) |
 | D-10 | Where the data lives, and whether it survives removing the deployment | Differs by target (table below) | Depends on the target | Each cell of the table below |
 | D-11 | How backups are taken | Differs by target (table below) | ○ | Each cell of the table below |
