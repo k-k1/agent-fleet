@@ -1,22 +1,17 @@
 ---
-audience: "everyone; the index the other tables hang off"
+audience: "All readers"
 source_of_truth: "this table for \"does it exist and who can use it\"; the linked page for how"
 ---
 
-# Features — the catalogue
+# Feature catalog
 
 English | [日本語](features.ja.md)
 
-One row per thing the product does, grouped by where the reader meets it. **Who** is
-the smallest role that can use it ([roles.md](roles.md)); **Where** is the screen,
-named as the Console names it.
+This catalog lists Agent Fleet features, the minimum [role](roles.md) required to use each one, and its location in the Console.
 
-If a feature ships and does not appear here, it is not done
-(`docs/CONVENTIONS.md` §8).
+## Sessions
 
-## Working with a session
-
-| Feature | Who | Where | Details |
+| Feature | Required role | Console location | Details |
 |---|---|---|---|
 | Start a session — agent, model, effort, start mode | member | workspace action bar → Start | [Start a session](../user/sessions/start.md) |
 | Start in a space — a folder of its own under `~/spaces` for work with no repository, launched straight from Start | member | workspace action bar → Start → Start in a space | [Start work in a space](../user/sessions/spaces.md) |
@@ -32,7 +27,7 @@ If a feature ships and does not appear here, it is not done
 | Ctrl+C / Ctrl+V copy and paste in the terminal | member | terminal | [Use the terminal](../user/files/terminal.md#copy-and-paste) |
 | Terminals view — every shell by the place it was opened in, every SSM session by machine, as cards with the window title, command, folder and last use; Duplicate; the shell / SSM start and tidy | member | activity bar → Terminals; the terminal count chip on a repository or space row of Sessions | [Find your shells and SSM sessions](../user/sessions/terminals.md) |
 | Resume a stopped session | member | left pane → the session | [Stop and resume a session](../user/sessions/stop-resume.md) |
-| Home — what waits for you, where you left off, at a glance, and the first-run setup | member | the empty main area, activity bar → Home, or leader `g h` | [Find your way around the screen](../user/start/console-tour.md#home) |
+| Home (pending responses, recent work, summary, and first-run setup) | member | empty main area, activity bar → Home, or leader `g h` | [Find your way around the screen](../user/start/console-tour.md#home) |
 | Sessions overview — every running session as a card | member | activity bar → Sessions overview, or leader `g s` | [View sessions as cards](../user/fleet/overview.md) |
 | Active view — running sessions as cards in the left pane, by repository and space, child sessions folded | member | activity bar → Active | [Active view in the left pane](../user/fleet/overview.md#active-view-in-the-left-pane) |
 | Fleet graph — one lane per session, time left to right | member | sessions overview → Graph, or leader `g f` | [See how sessions relate over time](../user/fleet/graph.md) |
@@ -51,9 +46,9 @@ If a feature ships and does not appear here, it is not done
 | Start a session from a session (child sessions) — hand a task to another agent, look after what it started | member | Settings → Sessions, then any session, by asking | [Start child sessions from a session](../user/fleet/child-sessions.md) |
 | Abort detection and auto-resume | member | automatic | [A turn was cut off partway](../user/troubleshooting/sessions.md#a-turn-was-cut-off-partway) |
 
-## Working with code
+## Code and files
 
-| Feature | Who | Where | Details |
+| Feature | Required role | Console location | Details |
 |---|---|---|---|
 | Import a repository | member | Repositories → Clone | [Clone a repository](../user/code/clone.md) |
 | Start from an empty folder | member | Repositories → new folder | [Clone a repository](../user/code/clone.md#start-from-nothing) |
@@ -74,7 +69,7 @@ If a feature ships and does not appear here, it is not done
 | `.drawio` diagrams | member | Files → a `.drawio` file | [View documents and diagrams](../user/files/view.md) |
 | PDF and Office document preview | member | Files → that document | [View documents and diagrams](../user/files/view.md) |
 | Image generation — make pictures in bulk without an agent | member | activity bar → Images, or leader `g i` | [Generate images](../user/images/generate.md) |
-| Edit and inpaint — reference pictures, a mask file, instruction-edit models | member | image generation → Advanced → Operation | [Generate images](../user/images/generate.md#edit-a-picture-you-have) |
+| Edit and inpaint — reference pictures, a mask file, instruction-edit models | member | image generation → Details → Operation | [Generate images](../user/images/generate.md#edit-a-picture-you-have) |
 | LoRAs with their trigger words, shown before you pick one | member | image generation → LoRAs | [Generate images](../user/images/generate.md#write-the-prompt) |
 | Image studio — refine the draft by talking to an agent, a person presses generate (edit history, versions, picture history) | member | image generation → Attach an agent | [Finish an image in the studio](../user/images/studio.md) |
 | Image knowledge notes — four sections per model and per family, in `~/imagegen-knowledge/` | member | image generation → Notes, or the file tree | [Finish an image in the studio](../user/images/studio.md#grow-the-knowledge-notes) |
@@ -85,9 +80,9 @@ If a feature ships and does not appear here, it is not done
 | Sign in with Google on a preview URL (development OIDC IdP) | member | Settings → Preview subdomains | [Try Google sign-in on a preview](../user/preview/dev-signin.md) |
 | Attach to a Chromium the agent owns | member | a link the agent hands you | [Operate a browser the agent opened](../user/preview/agent-browser.md) |
 
-## Organising the work
+## Work management
 
-| Feature | Who | Where | Details |
+| Feature | Required role | Console location | Details |
 |---|---|---|---|
 | Working sets | member | top of the Sessions, Assistants, Schedules and Files views | [Narrow the view with working sets](../user/fleet/working-sets.md) |
 | Memo queue | member | Memo queue | [Collect memos and hand them over](../user/chat/memos.md) |
@@ -115,10 +110,9 @@ If a feature ships and does not appear here, it is not done
 
 ## Personal settings
 
-Every row is under **Settings**; the tab is the "Where".
-[settings.md](settings.md) lists the tabs and the page that explains each.
+Open these options from their tabs in **Settings**. See the [settings reference](settings.md) for the complete tab list.
 
-| Feature | Who | Where |
+| Feature | Required role | Console location |
 |---|---|---|
 | Agent connections (sign-ins, API keys, endpoints) | member | Model credentials |
 | Agent behaviour (launch defaults, models you don't use, per-agent options) | member | Agents |
@@ -137,22 +131,21 @@ Every row is under **Settings**; the tab is the "Where".
 | Sign in to a registered MCP server that needs OAuth (Sign in, sign in again, approve extra permission) | member | MCP servers (used by sessions) → Authentication → OAuth ([Add an MCP server to your sessions](../user/integrations/mcp-servers.md#sign-in-to-an-oauth-server)) |
 | Issue-tracker connections | member | Issue tracker |
 | Usage | member | Agent usage |
-| Limit board: publish where you stand on usage limits, and see what teammates publish to you | member | Limit board |
+| Limit board (share usage-limit status and view status shared by teammates) | member | Limit board |
 | Cloud cost | member | Cloud cost |
 | AI assistance (per-feature on/off, agent, model) | member | AI assistance |
 | Display, language and keys | member | Display / Keyboard |
 | Export / import settings | member | Export / import |
 | Toolchains | member | Toolchains |
 | Databases (Postgres / MySQL — install, start, stop, reset) | member | Databases |
-| Preview-subdomain settings | member | Preview subdomains (only where they are issued) |
+| Preview-subdomain settings | member | Preview subdomains (on supported deployments) |
 | Destructive actions | member | Danger zone (Recreate, Clean home; only where the deployment can perform them — [deploy-targets.md](deploy-targets.md)) |
 
 ## Tenant administration
 
-Every row is under **Tenant settings**. [admin/](../admin/README.md) is the shelf;
-[roles.md](roles.md) says what is read-only for whom.
+Open these features from **Tenant settings**. See the [tenant administration guide](../admin/README.md) for procedures and [Roles](roles.md) for read-only access by role.
 
-| Feature | Who | Where | Details |
+| Feature | Required role | Console location | Details |
 |---|---|---|---|
 | Members | tenant admin | Members | [Check on your members](../admin/members/roster.md) |
 | Deleting a member's home backups (where the deployment keeps them) | tenant admin | Members → the member | [Remove a member](../admin/members/remove.md#4-delete-the-backups) |
@@ -176,9 +169,9 @@ Every row is under **Tenant settings**. [admin/](../admin/README.md) is the shel
 | Running time | tenant admin | Running time | [Read running time and cloud cost](../admin/usage.md#read-running-time) |
 | Cloud cost, per member (AWS only) | tenant admin | Cloud cost | [Read running time and cloud cost](../admin/usage.md#read-cloud-cost) |
 
-## Operating a deployment
+## Deployment operations
 
-| Feature | Who | Where | Details |
+| Feature | Required role | Console location | Details |
 |---|---|---|---|
 | Deployment targets | deployment admin | before start | [deploy-targets.md](deploy-targets.md) |
 | Install, upgrade, back up, restore | deployment admin | a shell | [Install Agent Fleet](../operate/install.md) / [Upgrade](../operate/run/upgrade.md) / [Back up and restore](../operate/run/backup-restore.md) |
@@ -200,7 +193,7 @@ Every row is under **Tenant settings**. [admin/](../admin/README.md) is the shel
 | Model names, example images and family categories in the catalogue | deployment admin (super_admin), or a tenant admin who was allowed | Admin → Inference engines → Model catalogue → Registered | [Take models into the inference engines](../operate/engines/models.md#tidy-the-registered-rows) |
 | A repository's quantisations, with what fits the GPU class | deployment admin (super_admin), or a tenant admin who was allowed | Admin → Inference engines → Model catalogue → Registered | [Take models into the inference engines](../operate/engines/models.md#switch-to-another-size-or-version) |
 | Hugging Face and Civitai tokens for gated downloads | deployment admin (super_admin) | Admin → API tokens | [Take models into the inference engines](../operate/engines/models.md#register-the-tokens) |
-| Civitai Red (the NSFW sister domain) as a search source | deployment admin (super_admin), where the deployment was given it | Admin → API tokens | [Take models into the inference engines](../operate/engines/models.md#register-the-tokens) |
+| Civitai Red search (Civitai’s separate domain for NSFW content) | deployment admin (super_admin), when enabled for the deployment | Admin → API tokens | [Take models into the inference engines](../operate/engines/models.md#register-the-tokens) |
 | The speech engine and the shared pronunciation dictionary | deployment admin (super_admin) | Admin → Read aloud | [Run the read-aloud engine](../operate/engines/read-aloud.md) |
 | Image generation on a ComfyUI of your own | deployment admin (super_admin) | a shell, then Admin → Inference engines | [Generate images on your own ComfyUI](../operate/engines/comfyui.md) |
 | Borrowing another deployment's llm / image engines | deployment admin (super_admin) | a shell, plus a membership on the far deployment | [Borrow another deployment's engines](../operate/engines/borrow.md) |

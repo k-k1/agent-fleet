@@ -90,7 +90,7 @@ The memory of Claude Code on your own computer comes across by having that Claud
 
 1. In **⚙ Settings → Agent memory → Settings**, turn on "Let sessions use Agent Fleet memory", so the workspace's sessions read what you bring in.
 2. On the same screen, set "Use Agent Fleet memory from outside Agent Fleet" to "Read and write".
-3. Connect Claude Code on your computer to `/mcp` with the `write` scope, by signing in or with a token ([commands](../outside/move-work-in.md#before-you-start)).
+3. Connect Claude Code on your computer to `/mcp` with the `write` scope, by signing in or with a token ([commands](../outside/move-work-in.md#prerequisites)).
 4. Clone the repository under `~/repos` in the workspace. A clone that holds no memory yet is started as a project by the first save.
 
 ### Save the skill

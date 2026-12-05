@@ -1,2 +1,9 @@
 # Bold-and-quoted text in guide/user and guide/admin that is not a Console label
 # (check_labels). One `<repo path>: <text>` per line. Say in a comment why it is exempt.
+
+# Rendered by the Control Plane OAuth consent HTML page (control-plane/mcp_oauth_authorize.go).
+guide/user/outside/oauth-client.ja.md: 許可する
+
+# Exact strings in locales/{en,ja}/imggen.ts start with "+ "/"＋ ", which LABEL_ICON_RE strips before lookup.
+guide/user/images/studio.md: + New studio
+guide/user/images/studio.ja.md: ＋ 新しいスタジオ
