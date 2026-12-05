@@ -195,6 +195,10 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 		dirOf[s.Name] = s.Dir
 	}
 	var notices []prNoticeHold
+	// While the watch state cannot be read the engine takes no notice input, so a held link keeps
+	// the state the engine last saw: recorded now, the change would be history to the poll after
+	// the read passes, and never told (watch.Engine.TakesBuiltins).
+	takes := prNoticesEngine().TakesBuiltins()
 	for i := range sessions {
 		s := &sessions[i]
 		if s.PR == nil || s.PR.Number <= 0 {
@@ -211,6 +215,9 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 		state := prLinkState(s.PR)
 		facts := prLinkFacts(s.PR)
 		cur, held := heldLink(s.Links, provider, key)
+		if held && !takes {
+			continue
+		}
 		// An answer older than the read the link holds says nothing new and must not prompt a
 		// notice or a write (session.PRReadStale).
 		if held && session.PRReadStale(cur.Facts, facts) {

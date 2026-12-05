@@ -75,6 +75,21 @@ type BuiltinSpec struct {
 	Cursor json.RawMessage
 }
 
+// TakesBuiltins reports whether SyncBuiltins and ObserveBuiltin take their input now. They take
+// none while the stored state could not be read and saves are refused: applied to the fallback,
+// what they fed would be lost with it once the read passes, and fed again to the state read
+// back it would be judged against cursors and records it was never observed with. The state
+// read back is then where an Agent restart would leave it, and the next sweep observes the
+// subjects afresh. A feature that keeps its own record of what it fed (the PR notices' link
+// states) must not move that record on meanwhile, or the next sweep takes the change it never
+// fed for history.
+func (e *Engine) TakesBuiltins() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.load()
+	return !e.savesRefusedLocked()
+}
+
 // BuiltinID is the ID of purpose's subscription to subject.
 func BuiltinID(purpose string, subject SubjectID) string {
 	return "b:" + purpose + ":" + string(subject)
@@ -90,6 +105,9 @@ func (e *Engine) SyncBuiltins(purpose string, specs []BuiltinSpec) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.load()
+	if e.savesRefusedLocked() {
+		return // TakesBuiltins
+	}
 	now := e.now()
 	want := map[string]BuiltinSpec{}
 	var order []string
@@ -281,18 +299,8 @@ func (e *Engine) ObserveBuiltin(subject SubjectID, observe func(cursor json.RawM
 	defer e.mu.Unlock()
 	e.load()
 	if e.savesRefusedLocked() {
-		if e.heldObs == nil {
-			e.heldObs = map[SubjectID]func(json.RawMessage) ([]Event, json.RawMessage, bool){}
-		}
-		e.heldObs[subject] = observe
+		return // TakesBuiltins
 	}
-	if e.observeBuiltinLocked(subject, observe) {
-		e.save()
-	}
-}
-
-// observeBuiltinLocked is ObserveBuiltin under the lock, and reports a change to save.
-func (e *Engine) observeBuiltinLocked(subject SubjectID, observe func(cursor json.RawMessage) ([]Event, json.RawMessage, bool)) bool {
 	live := false
 	for _, s := range e.state.Subs {
 		if s.Builtin != "" && s.Subject == subject {
@@ -301,11 +309,11 @@ func (e *Engine) observeBuiltinLocked(subject SubjectID, observe func(cursor jso
 		}
 	}
 	if !live {
-		return false
+		return
 	}
 	events, next, ok := observe(e.state.Cursors[subject])
 	if !ok {
-		return false
+		return
 	}
 	changed := false
 	if !bytes.Equal(next, e.state.Cursors[subject]) {
@@ -326,7 +334,9 @@ func (e *Engine) observeBuiltinLocked(subject SubjectID, observe func(cursor jso
 			changed = true
 		}
 	}
-	return changed
+	if changed {
+		e.save()
+	}
 }
 
 // matchBuiltinLocked sets s's pending events to the conditions that hold now and were not told,

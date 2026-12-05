@@ -281,42 +281,6 @@ func TestAFailedReadThatTurnsOutDamageAllowsSaves(t *testing.T) {
 	}
 }
 
-// A PR notice fed while the state cannot be read is told once the read passes, although its
-// feature has meanwhile recorded the merge and names it as history from then on.
-func TestABuiltinFedWhileTheStateCannotBeReadIsToldOnce(t *testing.T) {
-	e, st, c := flakyEngine(t)
-	sink := e.sink.(*fakeSink)
-	ctx := context.Background()
-	saved := st.saved
-	sp := BuiltinSpec{Subject: bSubject, Owner: "a", Types: []string{"pr.merged"}, Notify: NotifyMember}
-	e.SyncBuiltins("n", []BuiltinSpec{sp})
-	observe(e) // first seen open
-	observe(e, ev("pr.merged", "t"))
-	e.Tick(ctx)
-	if len(sink.member) != 0 || st.saved != saved {
-		t.Fatalf("while unreadable: member=%v saves=%d", sink.member, st.saved-saved)
-	}
-	st.broken = false
-	c.add(loadRetryEvery)
-	e.Tick(ctx)
-	if strings.Join(sink.member, ",") != "a:pr.merged:t" {
-		t.Fatalf("after the read passed: member = %v", sink.member)
-	}
-	sp.Baseline = []string{"pr.merged"}
-	for range 2 {
-		e.SyncBuiltins("n", []BuiltinSpec{sp})
-		observe(e, ev("pr.merged", "t"))
-		c.add(time.Minute)
-		e.Tick(ctx)
-	}
-	if strings.Join(sink.member, ",") != "a:pr.merged:t" {
-		t.Fatalf("later sweeps: member = %v", sink.member)
-	}
-	if w, _, ok := e.Wakers("a"); !ok || w != 1 {
-		t.Fatalf("the stored watch: watches=%d ok=%v", w, ok)
-	}
-}
-
 // storedBuiltinEngine is an engine over a stored state that cannot be read yet, made by prep on a
 // readable one, and its sink.
 func storedBuiltinEngine(t *testing.T, prep func(prev *Engine)) (*Engine, *flakyStore, *clock, *fakeSink) {
@@ -331,86 +295,55 @@ func storedBuiltinEngine(t *testing.T, prep func(prev *Engine)) (*Engine, *flaky
 	return e, st, c, sink
 }
 
-func failedOn(head string) Event {
-	return Event{Source: "fake", Subject: bSubject, Type: "pr.checks.failed", Version: head, Summary: "s"}
-}
-
-// A stored built-in owes a CI failure; while the state cannot be read its feature sees the next
-// head pass. The read that passes must not tell the superseded failure.
-func TestAStoredBuiltinTakesTheObservationMadeWhileUnreadable(t *testing.T) {
-	e, st, c, sink := storedBuiltinEngine(t, func(prev *Engine) {
-		prev.SyncBuiltins("ci", []BuiltinSpec{ciSpec("a")})
-		observe(prev, failedOn("h1"))
-	})
-	ctx := context.Background()
-	e.SyncBuiltins("ci", []BuiltinSpec{ciSpec("a")})
-	observe(e) // h2 passed
-	st.broken = false
-	c.add(loadRetryEvery)
-	e.Tick(ctx)
-	if e.loadFailed {
-		t.Fatal("setup: the read did not pass")
-	}
-	if len(sink.told)+len(sink.member) != 0 {
-		t.Fatalf("told a superseded failure: %v %v", sink.told, sink.member)
-	}
-}
-
-// A stored PR notice sees the merge only while the state cannot be read, and its session drops
-// out of the sweeps before the read passes: the merge is still told, once.
-func TestAStoredBuiltinTellsAMergeSeenWhileUnreadable(t *testing.T) {
+// While saves are refused the built-ins take no input: nothing is made on the fallback, and the
+// state read back is observed afresh by the next sweep, as after a restart. A merge the stored
+// record has not seen is told once, to the holder that sweep names.
+func TestBuiltinsTakeNoInputWhileSavesAreRefused(t *testing.T) {
 	sp := BuiltinSpec{Subject: bSubject, Owner: "a", Types: []string{"pr.merged"}, Notify: NotifyMember}
 	e, st, c, sink := storedBuiltinEngine(t, func(prev *Engine) {
 		prev.SyncBuiltins("n", []BuiltinSpec{sp})
 		observe(prev) // open
 	})
 	ctx := context.Background()
+	if e.TakesBuiltins() {
+		t.Fatal("takes built-in input while saves are refused")
+	}
 	e.SyncBuiltins("n", []BuiltinSpec{sp})
 	observe(e, ev("pr.merged", "t"))
-	e.SyncBuiltins("n", nil) // the session was archived
+	e.Tick(ctx)
+	for _, s := range e.state.Subs {
+		if s.Builtin != "" {
+			t.Fatalf("a built-in was made on the fallback: %+v", s)
+		}
+	}
 	st.broken = false
 	c.add(loadRetryEvery)
 	e.Tick(ctx)
+	if !e.TakesBuiltins() || len(sink.member) != 0 {
+		t.Fatalf("after the read passed: takes=%v member=%v", e.TakesBuiltins(), sink.member)
+	}
+	sp.Owner = "b"
 	for range 2 {
-		e.SyncBuiltins("n", nil)
+		e.SyncBuiltins("n", []BuiltinSpec{sp})
+		observe(e, ev("pr.merged", "t"))
 		c.add(time.Minute)
 		e.Tick(ctx)
 	}
-	if strings.Join(sink.member, ",") != "a:pr.merged:t" {
-		t.Fatalf("member = %v", sink.member)
+	if strings.Join(sink.member, ",") != "b:pr.merged:t" {
+		t.Fatalf("member = %v, want the merge told once to b", sink.member)
 	}
 }
 
-// What the read that passes takes in is saved then, not at the next claim: the owner may not be
-// ready, and an Agent restarted meanwhile must still owe the notice.
-func TestWhatTheReadThatPassesTakesInIsSaved(t *testing.T) {
-	e, st, c, sink := storedBuiltinEngine(t, func(*Engine) {})
-	sink.answer = Wait
-	ctx := context.Background()
-	e.SyncBuiltins("ci", []BuiltinSpec{ciSpec("a")})
-	observe(e, failedOn("h1"))
-	st.broken = false
-	c.add(loadRetryEvery)
-	e.Tick(ctx)
-	if len(sink.told) != 0 || e.loadFailed {
-		t.Fatalf("setup: told=%v failed=%v", sink.told, e.loadFailed)
-	}
-	after := New(&st.memStore, &fakeSink{answer: Ready}, &fakeSource{})
-	after.now = c.now
-	after.Tick(ctx)
-	if got := strings.Join(after.sink.(*fakeSink).told, ","); got != "a:pr.checks.failed:h1" {
-		t.Fatalf("after a restart: told = %q", got)
-	}
-}
-
-func TestNoOwnerIsAskedWhileSavesAreRefused(t *testing.T) {
-	e, _, _ := flakyEngine(t)
-	sink := e.sink.(*fakeSink)
-	e.SyncBuiltins("ci", []BuiltinSpec{ciSpec("a")})
-	observe(e, Event{Source: "fake", Subject: bSubject, Type: "pr.checks.failed", Version: "h1", Summary: "s"})
-	e.Tick(context.Background())
-	if sink.asked["a"] != 0 {
-		t.Fatalf("asked a %d times for a notice that could not be claimed", sink.asked["a"])
+func TestBuiltinsTakeInputOnceTheUnreadableStateIsGoneOrDamaged(t *testing.T) {
+	for _, gone := range []bool{true, false} {
+		e, st, c := flakyEngine(t)
+		e.Wakers("a") // the first read, which fails
+		st.broken, st.gone, st.damaged = false, gone, !gone
+		c.add(loadRetryEvery)
+		e.Tick(context.Background())
+		if !e.TakesBuiltins() {
+			t.Fatalf("gone=%v: refuses built-in input although saves are allowed", gone)
+		}
 	}
 }
 

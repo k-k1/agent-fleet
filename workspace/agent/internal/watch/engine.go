@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -128,10 +127,7 @@ type Engine struct {
 	// a fallback and not a fact (Wakers). retryLoadLocked reads again while it is set
 	// (loadTriedAt: when the last read was). loadDamaged: the last read found the state damaged
 	// rather than failing, so save may replace it; otherwise save refuses while loadFailed is set
-	// (saveRefusedLogged: that refusal has been logged since the read failed). heldObs is the
-	// latest ObserveBuiltin per subject made while save refused, fed again to the state a later
-	// read finds: what a built-in owes is what holds at its latest observation.
-	heldObs           map[SubjectID]func(json.RawMessage) ([]Event, json.RawMessage, bool)
+	// (saveRefusedLogged: that refusal has been logged since the read failed).
 	loadFailed        bool
 	loadDamaged       bool
 	saveRefusedLogged bool
@@ -245,58 +241,16 @@ func (e *Engine) retryLoadLocked() {
 	switch got {
 	case stateFailed, stateDamaged:
 		e.loadDamaged = got == stateDamaged
-		if !e.savesRefusedLocked() {
-			e.heldObs = nil // saved over with the fallback, which took them in
-		}
 		return // still the fallback already in use
 	case stateAbsent:
 		// Gone since: nothing is stored, so the state in use is all there is.
 		log.Printf("watch: the stored state is gone; keeping the state in use")
-		e.loadFailed, e.saveRefusedLogged, e.heldObs = false, false, nil
+		e.loadFailed, e.saveRefusedLogged = false, false
 		return
 	}
 	log.Printf("watch: the stored state can be read again")
-	fallback, held := e.state, e.heldObs
-	e.state, e.loadFailed, e.saveRefusedLogged, e.heldObs = st, false, false, nil
+	e.state, e.loadFailed, e.saveRefusedLogged = st, false, false
 	e.normalizeLocked()
-	changed := false
-	for _, subject := range slices.Sorted(maps.Keys(held)) {
-		if e.observeBuiltinLocked(subject, held[subject]) {
-			changed = true
-		}
-	}
-	if e.adoptBuiltinsLocked(fallback) {
-		changed = true
-	}
-	if changed {
-		e.save()
-	}
-}
-
-// adoptBuiltinsLocked keeps the built-ins made on the fallback that the state just read has no
-// record of, live or retired, with their subject's cursor when the state read has none, and
-// reports whether it kept any. Their feature moves on as it observes (a PR notice's link records
-// the merge it fed), so a pending event dropped with the fallback would be taken for history on
-// the next sweep and never told. A built-in the state read already has keeps its own record, and
-// the latest observation made meanwhile is fed to it again first (heldObs).
-func (e *Engine) adoptBuiltinsLocked(fallback State) bool {
-	adopted := false
-	for _, s := range fallback.Subs {
-		if s.Builtin == "" || s.Done || e.subIndexLocked(s.ID) >= 0 {
-			continue
-		}
-		if _, retired := e.state.Retired[s.ID]; retired {
-			continue
-		}
-		e.state.Subs = append(e.state.Subs, cloneSub(s))
-		adopted = true
-		if cur, ok := fallback.Cursors[s.Subject]; ok {
-			if _, has := e.state.Cursors[s.Subject]; !has {
-				e.state.Cursors[s.Subject] = append(json.RawMessage(nil), cur...)
-			}
-		}
-	}
-	return adopted
 }
 
 // normalizeLocked prepares a state just read for use.
@@ -945,11 +899,7 @@ func (e *Engine) Tick(ctx context.Context) {
 	if dirty {
 		e.save()
 	}
-	var cands []candidate
-	if !e.savesRefusedLocked() {
-		// A claim could not be saved: asking the owners would only start stopped ones for nothing.
-		cands = e.candidatesLocked()
-	}
+	cands := e.candidatesLocked()
 	onRead := e.OnRead
 	e.mu.Unlock()
 

@@ -616,3 +616,48 @@ func TestTwoPollsDoNotBaselineAMergeTheOtherIsAboutToTell(t *testing.T) {
 		t.Fatalf("sent %+v, want the one pr-merged", *f.sent)
 	}
 }
+
+// brokenWatchStore is a stored watch state whose reads fail while broken (an I/O error).
+type brokenWatchStore struct {
+	memWatchStore
+	broken bool
+}
+
+func (b *brokenWatchStore) LoadState() (watch.State, bool, error) {
+	if b.broken {
+		return watch.State{}, false, errTest{}
+	}
+	st, ok := b.memWatchStore.Load()
+	return st, ok, nil
+}
+
+// A merge polled while the watch state cannot be read is not recorded on the link, so the poll
+// after the read passes still tells it, once.
+func TestAMergeSeenWhileTheWatchStateCannotBeReadIsToldAfter(t *testing.T) {
+	f := newPRNoticeFixture(t)
+	store := &brokenWatchStore{}
+	restart := func() {
+		f.e = watch.New(store, newWatchSink())
+		prNoticesSent.Clear()
+	}
+	restart()
+	session.WriteMeta(session.Meta{Name: "a", Dir: "/wt", Kind: session.KindClaude,
+		Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: "working", State: "open"}}})
+	open := &branchpr.PR{Number: 7, State: "open", URL: "https://github.com/o/r/pull/7", Checks: "pending", Mergeable: "MERGEABLE", Head: "h1"}
+	merged := &branchpr.PR{Number: 7, State: "merged", URL: "https://github.com/o/r/pull/7", ClosedAt: "2026-11-01T00:00:00Z"}
+	f.poll(prRowsOf(open, "a"))
+
+	store.broken = true
+	restart()
+	f.poll(prRowsOf(merged, "a"))
+	if m, _ := session.ReadMeta("a"); len(*f.sent) != 0 || m.Links[0].State != "open" {
+		t.Fatalf("while unreadable: sent %+v, link state %q, want nothing sent and open kept", *f.sent, m.Links[0].State)
+	}
+	store.broken = false
+	restart()
+	f.poll(prRowsOf(merged, "a"))
+	f.poll(prRowsOf(merged, "a"))
+	if len(*f.sent) != 1 || (*f.sent)[0].ev.Kind != prMergedNotice {
+		t.Fatalf("sent %+v, want the merge told once", *f.sent)
+	}
+}
