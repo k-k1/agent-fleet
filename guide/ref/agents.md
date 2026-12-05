@@ -406,7 +406,7 @@ Integration tools require approval before execution. Agent Fleet runs the tools 
 
 ¹⁹ lcpp lists models from the configured llama.cpp server and requires an explicit choice at launch. The same task can incur different costs for different models. In one measurement it took 29 turns on one family and 164 on another, and both completed correctly. Switching models reuses the instance. See [lcpp hardware measurements](#lcpp-hardware-measurements).
 
-²⁰ codex and opencode can normally fork only in Managed execution because their CLI launch commands cannot pass a fork point. lcpp and muse always run Managed. An opencode 2 Terminal (CLI) session can also fork when attached to a shared server, which accepts the fork point. A Terminal session on a private server cannot fork.
+²⁰ Forking requires Managed execution for codex and opencode because their CLI launch commands cannot pass a fork point. lcpp and muse always run Managed. An opencode 2 Terminal (CLI) session can also fork when attached to a shared server, which accepts the fork point. A Terminal session on a private server cannot fork.
 
 ²¹ Set copilot Plan mode at launch or switch it in the Managed settings.
 
