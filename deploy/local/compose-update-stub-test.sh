@@ -26,6 +26,15 @@ grep -qF 'echo "==> done: $(du -h "$ARCHIVE" | cut -f1)  $ARCHIVE"' "$SRC/backup
 # The bundle must ship the script, or the guide's first command does not exist.
 grep -qE 'update\.sh' "$SRC/release.sh" || fail "release.sh does not copy update.sh into the bundle"
 
+REAL_SED="$(command -v sed)"
+cat > "$STUB/sed" <<FAKE
+#!/usr/bin/env bash
+# Fails only the colon-form COMPOSE_FILE read when STUB_SED_FAIL is set; otherwise the real sed.
+case "\${STUB_SED_FAIL:-}\$*" in 1*COMPOSE_FILE*"[=:]"*) exit 2 ;; esac
+exec "$REAL_SED" "\$@"
+FAKE
+chmod +x "$STUB/sed"
+
 cat > "$STUB/docker" <<'FAKE'
 #!/usr/bin/env bash
 # State: $STUB_STATE/tag is the version the control plane "runs" (empty = not running);
@@ -467,6 +476,12 @@ if [ "$(id -u)" != 0 ]; then   # root reads a mode-000 file
   COMPOSE_ENV_FILES=dir.env AF_VERSION=0.54.0 run
   [ "$RC" != 0 ] && ! called 'config_files|compose (pull|stop|up)' || fail "unreadable env file: rc=$RC"
 fi
+
+echo "== case 31k: a failing sed on the COMPOSE_FILE read stops the run before the label, pull, stop or up =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+echo "COMPOSE_FILE: docker-compose.yml" > "$DEP/other.env"
+STUB_SED_FAIL=1 COMPOSE_ENV_FILES=other.env STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
+[ "$RC" != 0 ] && ! called 'config_files|compose (pull|stop|up)' || fail "failing sed: rc=$RC"
 
 echo "== case 32: a running proxy (even one a profile enabled) is stopped and brought back by name; an unlistable project stops the run =="
 new_deploy 0.53.0; make_release 0.54.0 >/dev/null
