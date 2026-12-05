@@ -56,6 +56,14 @@ async function settle(): Promise<void> {
   for (let i = 0; i < 5; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
 }
 
+// Polls until `cond` holds. The default route is seeded from preferences and profiles that load
+// asynchronously, so a fixed number of timer turns (settle) can end before the seed under load.
+async function waitFor(cond: () => boolean, what: string): Promise<void> {
+  for (let i = 0; i < 200 && !cond(); i++) await act(async () => void (await new Promise((r) => setTimeout(r, 10))));
+  if (!cond()) throw new Error(`timed out waiting for ${what}`);
+}
+const routeIs = (v: string) => () => routeSelect()?.value === v;
+
 async function render(kinds: string[], a: LaunchAccess, extra: { settling?: boolean; claudeExpired?: boolean } = {}): Promise<void> {
   await act(async () => {
     root!.render(
@@ -147,6 +155,7 @@ describe("route step", () => {
   it("preselects the member's default route", async () => {
     setDefault("claude", { route: "anthropic-api" });
     await render(["claude"], access([{ kind: "claude", routes: ["anthropic-api", "anthropic-subscription"], usableRoutes: ["anthropic-api", "anthropic-subscription"] }]));
+    await waitFor(routeIs("anthropic-api"), "the default route to be selected");
     expect(routeSelect()!.value).toBe("anthropic-api");
     await click(launchBtn());
     expect(launchedWith().route).toBe("anthropic-api");
@@ -156,7 +165,7 @@ describe("route step", () => {
     setDefault("claude", { route: "anthropic-api" });
     const k: LiveKindAccess = { kind: "claude", routes: ["anthropic-api", "anthropic-subscription"], usableRoutes: ["anthropic-api", "anthropic-subscription"] };
     await render(["claude", "codex"], access([k, { kind: "codex" }]));
-    expect(routeSelect()!.value).toBe("anthropic-api");
+    await waitFor(routeIs("anthropic-api"), "the default route to be selected");
     const claudeBtn = [...document.querySelectorAll<HTMLButtonElement>("button.seg-btn")].find((b) => b.classList.contains("seg-btn--active"))!;
     await click(claudeBtn);
     expect(routeSelect()!.value).toBe("anthropic-api");
@@ -170,8 +179,7 @@ describe("route step", () => {
     await render(["claude"], access([{ kind: "claude", routes: ["anthropic-api", "anthropic-subscription"], usableRoutes: ["anthropic-api", "anthropic-subscription"] }]));
     expect(routeSelect()!.value).toBe("");
     await act(async () => void setDefault("claude", { route: "anthropic-api" }));
-    await settle();
-    expect(routeSelect()!.value).toBe("anthropic-api");
+    await waitFor(routeIs("anthropic-api"), "the synced default to be applied");
   });
 
   it("applies the default when the catalogue arrives after the prefs", async () => {
@@ -179,7 +187,7 @@ describe("route step", () => {
     expect(routeSelect()).toBeUndefined();
     await act(async () => void setDefault("claude", { route: "anthropic-api" }));
     await render(["claude"], access([{ kind: "claude", routes: ["anthropic-api", "anthropic-subscription"], usableRoutes: ["anthropic-api", "anthropic-subscription"] }]));
-    expect(routeSelect()!.value).toBe("anthropic-api");
+    await waitFor(routeIs("anthropic-api"), "the default after the catalogue arrives");
   });
 
   it("does not override a route the member chose before the prefs arrived", async () => {
@@ -194,6 +202,7 @@ describe("route step", () => {
     ssmProfiles = [{ id: "p-marked", label: "Bedrock invoke", region: "eu-west-1", modelRoute: true }];
     setDefault("claude", { route: "bedrock", connection: "p-marked@us-west-2" });
     await render(["claude"], access([{ kind: "claude", routes: ["anthropic-subscription", "bedrock"], usableRoutes: ["bedrock"] }]));
+    await waitFor(routeIs("bedrock"), "the Bedrock default to be selected");
     expect(routeSelect()!.value).toBe("bedrock");
     expect(document.querySelector<HTMLInputElement>('input[aria-label="Region"]')!.value).toBe("us-west-2");
     expect(document.body.textContent).not.toContain("Your default route cannot be used now");
@@ -203,8 +212,8 @@ describe("route step", () => {
     ssmProfiles = [{ id: "p-other", label: "Other", region: "eu-west-1", modelRoute: true }];
     setDefault("claude", { route: "bedrock", connection: "p-marked@eu-west-1" });
     await render(["claude"], access([{ kind: "claude", routes: ["anthropic-subscription", "bedrock"], usableRoutes: ["bedrock"] }]));
+    await waitFor(() => !!document.body.textContent?.includes("Your default route cannot be used now"), "the unusable-default warning");
     expect(routeSelect()!.value).toBe("");
-    expect(document.body.textContent).toContain("Your default route cannot be used now");
   });
 
   it("never swaps a default that cannot be used for another route", async () => {
@@ -293,6 +302,7 @@ describe("the strip explains the route", () => {
   it("accents a route other than the default, because the billed account changes", async () => {
     setDefault("claude", { route: "anthropic-api" });
     await render(["claude"], access([{ kind: "claude", routes: ["anthropic-api", "anthropic-subscription"], usableRoutes: ["anthropic-api", "anthropic-subscription"] }]));
+    await waitFor(() => !!routeChip()?.className.includes("run-chip--accent"), "the route chip to show the API default");
     expect(routeChip()!.className).toContain("run-chip--accent");
     expect(routeChip()!.textContent).toContain("Anthropic API");
   });
@@ -309,6 +319,7 @@ describe("the strip explains the route", () => {
   it("does not warn about an expired Claude login when the launch runs on an API key", async () => {
     setDefault("claude", { route: "anthropic-api" });
     await render(["claude"], access([{ kind: "claude", routes: ["anthropic-api", "anthropic-subscription"], usableRoutes: ["anthropic-api", "anthropic-subscription"] }]), { claudeExpired: true });
+    await waitFor(routeIs("anthropic-api"), "the default route to be selected");
     expect(document.body.textContent).not.toContain("Claude login has expired");
   });
 });
