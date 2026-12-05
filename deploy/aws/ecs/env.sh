@@ -564,22 +564,26 @@ af_engine_tools_copy() {
 # goes to a private directory that is removed on exit and never to ~/.docker. The user's own
 # config.json is copied in first so a GHCR login of theirs still reaches the copy.
 af_ecr_login() {
-  local host="$1"  # the eval below rewrites the positional parameters
-  if [ -z "${AF_DOCKER_CONFIG_TMP:-}" ]; then
-    local prev cmd=af_docker_config_cleanup
-    AF_DOCKER_CONFIG_TMP="$(mktemp -d)" || return 1
-    # Armed before anything is written to it. A trap the script already owns is kept and runs
-    # after the cleanup, so the directory is removed whoever set the EXIT trap first. A trap set
-    # AFTER this call replaces the cleanup: do not re-arm EXIT once af_ecr_login has run.
-    prev="$(trap -p EXIT)"
-    if [ -n "$prev" ]; then eval "set -- $prev"; cmd="af_docker_config_cleanup; $3"; fi
-    trap "$cmd" EXIT
-    chmod 700 "$AF_DOCKER_CONFIG_TMP"
-    local src="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
-    [ ! -f "$src" ] || cp "$src" "$AF_DOCKER_CONFIG_TMP/config.json"
-    export DOCKER_CONFIG="$AF_DOCKER_CONFIG_TMP"
-  fi
+  local host="$1"
+  af_docker_config_private || return 1
   "${AWS[@]}" ecr get-login-password | crane auth login "$host" -u AWS --password-stdin
+}
+# af_docker_config_private — point DOCKER_CONFIG at a private copy removed on exit, once per process.
+# Any registry login (crane or docker) made afterwards lands there and never in ~/.docker.
+af_docker_config_private() {
+  [ -z "${AF_DOCKER_CONFIG_TMP:-}" ] || return 0
+  local prev cmd=af_docker_config_cleanup
+  AF_DOCKER_CONFIG_TMP="$(mktemp -d)" || return 1
+  # Armed before anything is written to it. A trap the script already owns is kept and runs
+  # after the cleanup, so the directory is removed whoever set the EXIT trap first. A trap set
+  # AFTER this call replaces the cleanup: do not re-arm EXIT once it has run.
+  prev="$(trap -p EXIT)"
+  if [ -n "$prev" ]; then eval "set -- $prev"; cmd="af_docker_config_cleanup; $3"; fi
+  trap "$cmd" EXIT
+  chmod 700 "$AF_DOCKER_CONFIG_TMP"
+  local src="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
+  [ ! -f "$src" ] || cp "$src" "$AF_DOCKER_CONFIG_TMP/config.json"
+  export DOCKER_CONFIG="$AF_DOCKER_CONFIG_TMP"
 }
 af_docker_config_cleanup() { [ -z "${AF_DOCKER_CONFIG_TMP:-}" ] || rm -rf "$AF_DOCKER_CONFIG_TMP"; }
 

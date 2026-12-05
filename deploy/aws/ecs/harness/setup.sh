@@ -110,6 +110,9 @@ echo "EFS=$EFS"
 # --- ECR plus a copy of the same image production uses (no docker needed — crane) ---
 aws ecr create-repository --repository-name $N-ws >/dev/null 2>&1 || true
 ECR="$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com/$N-ws"
+# Private DOCKER_CONFIG so the 12-hour ECR token never reaches ~/.docker/config.json.
+DOCKER_CONFIG="$(mktemp -d)"; export DOCKER_CONFIG
+trap 'rm -rf "$DOCKER_CONFIG"' EXIT
 aws ecr get-login-password | crane auth login "$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com" -u AWS --password-stdin
 crane copy ghcr.io/k-k1/agent-fleet/workspace:0.8.0 "$ECR:dev"
 echo "ECR=$ECR:dev"

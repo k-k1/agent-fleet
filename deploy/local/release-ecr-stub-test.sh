@@ -43,6 +43,8 @@ cat > "$STUB/docker" <<'FAKE'
 #!/usr/bin/env bash
 echo "docker $*" >> "$STUB_LOG"
 if [ "$1" = login ]; then cat >/dev/null; fi
+# Where the login / push would write its token: a private dir, never the real ~/.docker.
+case "$1" in login|push) echo "${DOCKER_CONFIG:-$HOME/.docker}" >> "$STUB_LOG.dockercfg" ;; esac
 FAKE
 # fake crane: the engine tools image never passes through the local docker (it is baked to GHCR
 # by engine-tools-image.yml), so it travels registry-to-registry. `manifest` is how "is it in
@@ -107,6 +109,11 @@ expect_order "docker image inspect agent-fleet/control-plane:1.2.3" "docker tag 
 expect_order "docker login" "docker push $H/af-control-plane:1.2.3"
 expect_order "docker tag agent-fleet/control-plane:1.2.3" "docker push $H/af-control-plane:1.2.3"
 grep -q "ImageTag=1.2.3" "$WORK/out1.txt" || fail "next-step hint missing"
+# docker login/push ran under one private DOCKER_CONFIG that is gone after exit (#5940)
+[ "$(sort -u "$LOG.dockercfg" | wc -l)" = 1 ] || fail "login/push did not share one DOCKER_CONFIG"
+cfg="$(head -1 "$LOG.dockercfg")"
+[ "$cfg" != "$HOME/.docker" ] || fail "docker login used the real ~/.docker"
+[ ! -e "$cfg" ] || fail "private DOCKER_CONFIG left behind: $cfg"
 echo "ok"
 
 echo "== case 2: --account + --images-tar (air-gap B; no sts) =="
