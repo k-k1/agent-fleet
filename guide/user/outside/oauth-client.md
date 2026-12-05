@@ -64,7 +64,7 @@ The scopes are:
 | `write` | Read, plus act: send to sessions and similar. Save and forget memory |
 
 - `read` starts selected. `write` is offered only when the app asked for `write`. You can always choose less than the app asked for
-- Memory is reachable only once you have [allowed outside use of memory](../memory/external.md#before-you-start) and your tenant administrator has not blocked it
+- Memory is reachable only once you have [allowed outside use of memory](../memory/external.md#prerequisites) and your tenant administrator has not blocked it
 - `admin:dangerous` is never granted this way. Use a token if you need it
 
 Once you allow it, the client receives an access token that expires after an hour and renews it on its own to stay connected. You are not asked again.

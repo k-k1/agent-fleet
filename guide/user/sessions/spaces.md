@@ -17,7 +17,7 @@ spreadsheet, researching a question. What the agent writes stays there, apart fr
 | Write what you want done under **Start in a space** and press **Start in a new space** | A new folder is made under `~/spaces` and the agent starts in it with your text as its first prompt |
 | Look in the Sessions view | The session is listed under **Spaces**, below the space's name |
 | Delete the space | The folder and its sessions go to the trash, and **Clean up → "Trash (restore)"** brings them back ([Delete a space](#delete-a-space)) |
-| Recreate the workspace | The space is kept: Recreate deletes only `~/repos` ([Recreate the workspace](../workspace/recreate.md#what-stays-and-what-goes)) |
+| Recreate the workspace | The space is kept: Recreate deletes only `~/repos` ([Recreate the workspace](../workspace/recreate.md#data-retention)) |
 
 ## Start in a new space
 
@@ -127,7 +127,7 @@ If a file cannot be copied into the space, it is not attached, and the launch sa
 ### "This workspace's Agent is too old to start in a space"
 
 The workspace runs an older Agent, which would start the session in home instead. Stop the workspace and start it
-again: it starts from the latest image ([Pick up a new image](../workspace/recreate.md#pick-up-a-new-image)). Until then, start in a
+again: it starts from the latest image ([Pick up a new image](../workspace/recreate.md#start-from-the-latest-image)). Until then, start in a
 repository or use **Other → Launch an agent in home**.
 
 ### "This space no longer exists"
