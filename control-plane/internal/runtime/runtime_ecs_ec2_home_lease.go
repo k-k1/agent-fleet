@@ -363,16 +363,21 @@ func (e *ecsEC2Runtime) settleSlotCommands(g *homeLockGuard, alive context.Conte
 			if g.store && g.check() != nil {
 				return false
 			}
-			inv, err := e.ssmc.GetCommandInvocation(ctx, &ssm.GetCommandInvocationInput{
-				CommandId: aws.String(id), InstanceId: aws.String(c.instanceID),
-			})
-			if err == nil && ssmCommandEnded(inv.Status) {
+			left := c.until.Sub(e.now())
+			if left <= 0 {
+				log.Printf("ecs-ec2: slot command %s on %s for %s was not seen ending; its bounds have passed, "+
+					"so it can no longer run", id, c.instanceID, e.base.name)
 				g.ended(id)
 				break
 			}
-			if !e.now().Before(c.until) {
-				log.Printf("ecs-ec2: slot command %s on %s for %s was not seen ending; its bounds have passed, "+
-					"so it can no longer run", id, c.instanceID, e.base.name)
+			// Bounded by the command's own bound too: a call that never answers must not
+			// keep the lock, renewed, past the time the command can run.
+			pctx, cancel := context.WithTimeout(ctx, min(left, slotCommandPollTimeout))
+			inv, err := e.ssmc.GetCommandInvocation(pctx, &ssm.GetCommandInvocationInput{
+				CommandId: aws.String(id), InstanceId: aws.String(c.instanceID),
+			})
+			cancel()
+			if err == nil && ssmCommandEnded(inv.Status) {
 				g.ended(id)
 				break
 			}
@@ -398,10 +403,13 @@ func (e *ecsEC2Runtime) settleSlotCommands(g *homeLockGuard, alive context.Conte
 }
 
 // ssmCommandEnded is a GetCommandInvocation status after which the command runs no more.
+// TimedOut is not one: SSM reports it at its own total timeout, which a command that
+// started late by the slot's clock, or a `timeout` child out of the agent's reach, can
+// outlive (slotCommandLimits).
 func ssmCommandEnded(s ssmtypes.CommandInvocationStatus) bool {
 	switch s {
 	case ssmtypes.CommandInvocationStatusSuccess, ssmtypes.CommandInvocationStatusFailed,
-		ssmtypes.CommandInvocationStatusCancelled, ssmtypes.CommandInvocationStatusTimedOut:
+		ssmtypes.CommandInvocationStatusCancelled:
 		return true
 	}
 	return false

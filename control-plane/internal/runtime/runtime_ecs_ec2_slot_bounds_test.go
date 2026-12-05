@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -13,6 +16,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
 	"github.com/aws/smithy-go"
@@ -149,28 +153,58 @@ func TestECSEC2SlotCommandsCarryTheirBounds(t *testing.T) {
 	}
 }
 
-// A command that ended without running (SSM gave up delivering it, or the guard refused it)
-// is sent again; one that never runs leaves nothing sent.
+// A command the guard refused, or one SSM gave up delivering, is sent again; any other
+// final status is the answer. Only the guard's refusal proves nothing ran: SSM also reports
+// a delivery timeout for a command whose answer it never got.
 func TestECSEC2UndeliveredSlotCommandIsSentAgain(t *testing.T) {
-	for name, undelivered := range map[string]*ssm.GetCommandInvocationOutput{
-		"delivery timed out": {Status: ssmtypes.CommandInvocationStatusTimedOut, StatusDetails: aws.String("DeliveryTimedOut")},
-		"refused as late": {Status: ssmtypes.CommandInvocationStatusFailed,
-			StandardErrorContent: aws.String(slotCommandExpiredMarker + ": not started by 1")},
+	timedOut := func(details string) *ssm.GetCommandInvocationOutput {
+		return &ssm.GetCommandInvocationOutput{Status: ssmtypes.CommandInvocationStatusTimedOut, StatusDetails: aws.String(details)}
+	}
+	failed := func(code int32, stderr string) *ssm.GetCommandInvocationOutput {
+		return &ssm.GetCommandInvocationOutput{Status: ssmtypes.CommandInvocationStatusFailed, ResponseCode: code,
+			StandardErrorContent: aws.String(stderr)}
+	}
+	refused := failed(slotCommandExpiredCode, slotCommandExpiredMarker+": not started by 1\n")
+	for name, tc := range map[string]struct {
+		inv      *ssm.GetCommandInvocationOutput
+		resent   bool
+		provedNo bool // nothing ran: errSlotCommandNotSent once the caller gives up
+	}{
+		"delivery timed out":                 {timedOut("Delivery Timed Out"), true, false},
+		"delivery timed out, other spelling": {timedOut("DeliveryTimedOut"), true, false},
+		"refused as late":                    {refused, true, true},
+		"execution timed out":                {timedOut("Execution Timed Out"), false, false},
+		"a failure that names the marker":    {failed(1, "boom: "+slotCommandExpiredMarker), false, false},
+		"exit 97 without the marker":         {failed(slotCommandExpiredCode, "boom"), false, false},
+		"the guard's line with another exit": {failed(1, slotCommandExpiredMarker+": not started by 1"), false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newEC2Harness(t)
 			var asked atomic.Int32
 			h.ssmc.invocation = func(string) *ssm.GetCommandInvocationOutput {
 				if asked.Add(1) == 1 {
-					return undelivered
+					return tc.inv
 				}
 				return nil
 			}
-			if err := h.rt.runOnSlot(context.Background(), "i-hot", "xfs_growfs /af-home/M-1"); err != nil {
-				t.Fatalf("runOnSlot = %v, want the second send's success", err)
+			var waited time.Duration
+			h.rt.sleep = func(_ context.Context, d time.Duration) error { waited = max(waited, d); return nil }
+			t0 := time.Now()
+			err := h.rt.runOnSlot(context.Background(), "i-hot", "xfs_growfs /af-home/M-1")
+			// After a delivery timeout the next send waits until the first's start has
+			// passed by the slot's clock too, so the two cannot both start.
+			if tc.resent && !tc.provedNo {
+				if start := sentStart(t, h.ssmc.sent[0]); t0.Add(waited).Before(start.Add(slotClockSkew - time.Second)) {
+					t.Errorf("sent again after %s; the first could start until %s past", waited, start.Sub(t0)+slotClockSkew)
+				}
 			}
-			if n := len(h.ssmc.sent); n != 2 {
-				t.Errorf("sends = %d, want 2", n)
+			if n := len(h.ssmc.sent); tc.resent && (err != nil || n != 2) {
+				t.Fatalf("runOnSlot = %v after %d sends, want the second send's success", err, n)
+			} else if !tc.resent && (err == nil || n != 1) {
+				t.Fatalf("runOnSlot = %v after %d sends, want the first send's failure", err, n)
+			}
+			if !tc.resent {
+				return
 			}
 
 			h = newEC2Harness(t)
@@ -179,19 +213,115 @@ func TestECSEC2UndeliveredSlotCommandIsSentAgain(t *testing.T) {
 			asked.Store(0)
 			h.ssmc.invocation = func(string) *ssm.GetCommandInvocationOutput {
 				if asked.Add(1) == 3 {
-					cancel() // the third ended undelivered too, and the caller gives up
+					cancel() // the third ended the same way, and the caller gives up
 				}
-				return undelivered
+				return tc.inv
 			}
 			h.rt.sleep = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
-			err := h.rt.runOnSlot(ctx, "i-hot", "xfs_growfs /af-home/M-1")
-			if !errors.Is(err, errSlotCommandNotSent) {
-				t.Errorf("runOnSlot = %v, want errSlotCommandNotSent: nothing ran", err)
+			err = h.rt.runOnSlot(ctx, "i-hot", "xfs_growfs /af-home/M-1")
+			if got := errors.Is(err, errSlotCommandNotSent); got != tc.provedNo {
+				t.Errorf("runOnSlot = %v; errSlotCommandNotSent = %v, want %v", err, got, tc.provedNo)
 			}
 			if n := len(h.ssmc.sent); n != 3 {
 				t.Errorf("sends = %d, want 3", n)
 			}
 		})
+	}
+}
+
+// numberedSSM gives every accepted command an id of its own (the fake's is its text), so a
+// command sent again is a second record.
+type numberedSSM struct {
+	*fakeSSMCmd
+	n atomic.Int32
+}
+
+func (s *numberedSSM) SendCommand(ctx context.Context, in *ssm.SendCommandInput, opts ...func(*ssm.Options)) (*ssm.SendCommandOutput, error) {
+	out, err := s.fakeSSMCmd.SendCommand(ctx, in, opts...)
+	if err == nil {
+		out.Command.CommandId = aws.String(fmt.Sprintf("%s#%d", aws.ToString(out.Command.CommandId), s.n.Add(1)))
+	}
+	return out, err
+}
+
+// Under a lock, a command that timed out stays recorded until its bounds: SSM's total
+// timeout is no proof the slot has stopped it. One the guard refused is ended at once.
+func TestECSEC2TimedOutSlotCommandStaysOnTheLock(t *testing.T) {
+	for name, tc := range map[string]struct {
+		inv  *ssm.GetCommandInvocationOutput
+		kept bool
+	}{
+		"execution timed out": {&ssm.GetCommandInvocationOutput{Status: ssmtypes.CommandInvocationStatusTimedOut,
+			StatusDetails: aws.String("Execution Timed Out")}, true},
+		"delivery timed out": {&ssm.GetCommandInvocationOutput{Status: ssmtypes.CommandInvocationStatusTimedOut,
+			StatusDetails: aws.String("Delivery Timed Out")}, true},
+		"refused as late": {&ssm.GetCommandInvocationOutput{Status: ssmtypes.CommandInvocationStatusFailed,
+			ResponseCode: slotCommandExpiredCode, StandardErrorContent: aws.String(slotCommandExpiredMarker + ": not started by 1")}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newEC2Harness(t)
+			t.Cleanup(func() { homeMountLocks.Delete("af-ws-acme-alice") })
+			h.rt.ssmc = &numberedSSM{fakeSSMCmd: h.ssmc}
+			h.ssmc.invocation = func(id string) *ssm.GetCommandInvocationOutput {
+				if strings.HasSuffix(id, "#1") {
+					return tc.inv
+				}
+				return nil
+			}
+			lctx, unlock, err := h.rt.lockHome(context.Background(), homeLockMount)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = h.rt.runOnSlot(lctx, "i-hot", "af-umount /af-home/M-1")
+			g := homeGuardOf(lctx)
+			cmds, _ := g.open()
+			if _, kept := cmds["af-umount /af-home/M-1#1"]; kept != tc.kept || len(cmds) > 1 {
+				t.Errorf("recorded on the lock: %v, want the first send kept = %v and nothing else", cmds, tc.kept)
+			}
+			g.ended("af-umount /af-home/M-1#1")
+			unlock()
+		})
+	}
+}
+
+// SendCommand is not repeated by the SDK: a repeat after a lost answer runs a second
+// command whose first copy nobody recorded.
+func TestECSEC2SendCommandHasNoSDKRetry(t *testing.T) {
+	h := newEC2Harness(t)
+	if err := h.rt.runOnSlot(context.Background(), "i-hot", "xfs_growfs /af-home/M-1"); err != nil {
+		t.Fatal(err)
+	}
+	o := ssm.Options{Retryer: retry.NewStandard()}
+	for _, fn := range h.ssmc.sentOpts[0] {
+		fn(&o)
+	}
+	if _, nop := o.Retryer.(aws.NopRetryer); !nop {
+		t.Errorf("SendCommand's retryer = %T, want aws.NopRetryer", o.Retryer)
+	}
+}
+
+// The EFS mount runs under its own limits: the helper's install and two mounts, each under
+// a `timeout` whose child the agent's kill does not reach.
+func TestECSEC2EFSMountCarriesItsOwnLimits(t *testing.T) {
+	if got, want := (&ecsEC2Runtime{}).slotCommandRunBound(efsMountLimits),
+		10*time.Minute+efsHelperInstallTimeoutSec*time.Second+slotCommandKillMargin; got != want {
+		t.Errorf("run bound = %s, want %s", got, want)
+	}
+	if efsMountLimits.exec < (efsHelperInstallTimeoutSec+2*efsMountTimeoutSec)*time.Second+time.Minute {
+		t.Errorf("exec %s leaves the script's own timeouts no room", efsMountLimits.exec)
+	}
+	h := newEC2Harness(t)
+	homeOnSlot(h)
+	t.Cleanup(func() { homeMountLocks.Delete("af-ws-acme-alice") })
+	h.rt.base.cfg.efsFileSystem = "fs-1"
+	h.rt.base.membershipID = "M-1"
+	err := h.rt.mountMemberEFS(context.Background(), ec2Placement{volumeID: "vol-1", instanceID: "i-hot"},
+		ec2Prep{claudeAP: "fsap-1", keepAP: "fsap-2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := h.ssmc.sent[0].Parameters["executionTimeout"]; len(got) != 1 || got[0] != "600" {
+		t.Errorf("executionTimeout = %q, want 600", got)
 	}
 }
 
@@ -350,5 +480,152 @@ func TestECSEC2LostSendAnswerKeepsTheLockUntilItsBounds(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the lock was never given back after the lost send's bounds passed")
+	}
+}
+
+// hungSSM never answers GetCommandInvocation for a command containing hold: the call
+// returns only when its context ends.
+type hungSSM struct {
+	*fakeSSMCmd
+	hold string
+}
+
+func (s *hungSSM) GetCommandInvocation(ctx context.Context, in *ssm.GetCommandInvocationInput, opts ...func(*ssm.Options)) (*ssm.GetCommandInvocationOutput, error) {
+	if strings.Contains(aws.ToString(in.CommandId), s.hold) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return s.fakeSSMCmd.GetCommandInvocation(ctx, in, opts...)
+}
+
+// An SSM API that stops answering does not keep the lease, renewed, past the command's
+// bounds: each poll is cut off at them.
+func TestECSEC2HungInvocationPollDoesNotKeepTheLease(t *testing.T) {
+	ctx := context.Background()
+	h, a, b, _ := twoReplicas(t)
+	homeOnSlot(h)
+	a.ssmc = &hungSSM{fakeSSMCmd: h.ssmc, hold: "af-mount"}
+	a.sleep = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+	a.leaseTTL = 150 * time.Millisecond
+	a.clockSkew = time.Millisecond
+	a.runBound = 600 * time.Millisecond
+
+	mctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	err := a.mountHome(mctx, ec2Placement{volumeID: "vol-1", instanceID: "i-hot"})
+	cancel()
+	if err == nil {
+		t.Fatal("mountHome returned nil although its af-mount was never answered for")
+	}
+	released := make(chan error, 1)
+	go func() { released <- b.releaseSlot(ctx) }()
+	select {
+	case err := <-released:
+		if err != nil {
+			t.Fatalf("B's release after A's mount's bounds: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("B's release never ran: a hung poll kept A's lease past the mount's bounds")
+	}
+}
+
+// fakeDate is a PATH directory whose `date` prints at as the time.
+func fakeDate(t *testing.T, at time.Time) string {
+	t.Helper()
+	dir := t.TempDir()
+	script := "#!/bin/sh\necho " + strconv.FormatInt(at.Unix(), 10) + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "date"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// The payload a CP sent before it died, delivered while the next holder's release is
+// between its umount and its detach, does nothing on the slot: its start was drawn in to the
+// dead CP's lease, which the next holder can only have taken after. Run with the slot's
+// clock right and with it behind by the whole skew.
+func TestECSEC2LateMountFromADeadCPDoesNothing(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	ctx := context.Background()
+	h, a, b, st := twoReplicas(t)
+	homeOnSlot(h)
+	a.ssmc = &pendingSSM{fakeSSMCmd: h.ssmc, hold: "af-mount"}
+	a.sleep = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+	a.leaseTTL = time.Second
+	a.clockSkew = 500 * time.Millisecond
+	// A dies: from here on no renewal of the mount lock is confirmed, so its lease lapses.
+	st.renewals = func(_ context.Context, name, _ string) (bool, error) {
+		if strings.HasPrefix(name, homeLockMount) {
+			return false, errors.New("the CP is gone")
+		}
+		return true, nil
+	}
+
+	mctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	err = a.mountHome(mctx, ec2Placement{volumeID: "vol-1", instanceID: "i-hot"})
+	cancel()
+	if err == nil {
+		t.Fatal("mountHome returned nil although its af-mount never left Pending")
+	}
+	h.ssmc.mu.Lock()
+	late := h.ssmc.sent[0].Parameters["commands"]
+	h.ssmc.mu.Unlock()
+	if !strings.Contains(late[1], "af-mount") {
+		t.Fatalf("the first command sent is %q, want A's af-mount", late[1])
+	}
+	payload := late[0] + "\necho MOUNTED\n"
+
+	ran := 0
+	h.ssmc.onSend = func(cmd string) {
+		if !strings.HasPrefix(cmd, "af-umount") {
+			return
+		}
+		now := time.Now()
+		for name, slot := range map[string]time.Time{"clock right": now, "clock behind by the skew": now.Add(-a.clockSkew)} {
+			ran++
+			c := exec.Command(sh, "-c", payload)
+			c.Env = []string{"PATH=" + fakeDate(t, slot)}
+			out, err := c.Output()
+			var ee *exec.ExitError
+			if !errors.As(err, &ee) || ee.ExitCode() != slotCommandExpiredCode || strings.Contains(string(out), "MOUNTED") {
+				t.Errorf("%s: A's late af-mount during B's release: %v, stdout %q; want it refused", name, err, out)
+			}
+		}
+	}
+	if err := b.releaseSlot(ctx); err != nil {
+		t.Fatalf("B's release: %v", err)
+	}
+	if ran == 0 {
+		t.Fatal("B's release sent no af-umount")
+	}
+	if calls := ec2Calls(h); firstCall(calls, "DetachVolume") < 0 {
+		t.Fatalf("B's release did not detach: %q", calls)
+	}
+}
+
+// A command SSM reported undelivered may have run: when the sends after it are all refused,
+// the error does not claim that nothing was sent.
+func TestECSEC2DeliveryTimeoutCountsAsMaybeSent(t *testing.T) {
+	h := newEC2Harness(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h.ssmc.invocation = func(string) *ssm.GetCommandInvocationOutput {
+		return &ssm.GetCommandInvocationOutput{Status: ssmtypes.CommandInvocationStatusTimedOut,
+			StatusDetails: aws.String("Delivery Timed Out")}
+	}
+	var sends atomic.Int32
+	h.ssmc.refuse = func(string) bool {
+		if sends.Add(1) == 1 {
+			return false
+		}
+		cancel() // the slot's agent is gone, and the caller gives up
+		return true
+	}
+	h.rt.sleep = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+	err := h.rt.runOnSlot(ctx, "i-hot", "af-umount /af-home/M-1")
+	if err == nil || errors.Is(err, errSlotCommandNotSent) {
+		t.Fatalf("runOnSlot = %v, want an error that leaves the first send possibly run", err)
 	}
 }

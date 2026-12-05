@@ -200,34 +200,52 @@ const (
 	// itself (slotCommandGuard), so a command is harmless after it even when SSM's own count
 	// differs, or the CP that sent it is gone.
 	slotCommandDeliveryBound = 30 * time.Second
-	// slotCommandExecBound is the executionTimeout of a command sent under a home lock: the
-	// longest one may run once started. af-mount waits up to 30 s for the device and then
-	// formats a fresh home; measured, a mount runs in 3 s at most (docs/log/64 §64.38).
-	slotCommandExecBound = 5 * time.Minute
 	// slotClockSkew is how far the slot's clock may be off the CP's. Both follow the
 	// Amazon Time Sync Service, which keeps them within milliseconds.
 	slotClockSkew = 5 * time.Second
 	// slotCommandKillMargin covers the agent's kill and report after executionTimeout.
 	slotCommandKillMargin = 30 * time.Second
-	// slotCommandExpiredMarker is what slotCommandGuard prints when it refuses.
+	// slotCommandExpiredMarker is what slotCommandGuard prints when it refuses, and
+	// slotCommandExpiredCode the status it exits with.
 	slotCommandExpiredMarker = "af-slot-command-expired"
+	slotCommandExpiredCode   = 97
+	// slotCommandPollTimeout bounds one GetCommandInvocation, so a call that never answers
+	// cannot keep a lock past its command's bounds.
+	slotCommandPollTimeout = 20 * time.Second
 )
+
+// slotCommandLimits is how long a command sent under a home lock may run once started.
+type slotCommandLimits struct {
+	// exec is the command's executionTimeout: the agent kills the script's process group then.
+	exec time.Duration
+	// tail is how long a child may outlive that kill: `timeout` puts the command it runs in a
+	// process group of its own, out of the agent's reach, so such a child ends only at its
+	// own limit. The longest `timeout` the script runs; 0 when it runs none.
+	tail time.Duration
+}
+
+// homeCommandLimits is for af-mount, af-umount and the checks around them: af-mount waits up
+// to 30 s for the device and then formats a fresh home; measured, a mount runs in 3 s at
+// most (docs/log/64 §64.38).
+var homeCommandLimits = slotCommandLimits{exec: 5 * time.Minute}
 
 // slotCommandBounds are the times one send of a slot command is held to.
 type slotCommandBounds struct {
 	// start is the last moment the script may begin, by the slot's clock.
 	start time.Time
 	// until is when the command can no longer run at all, by the CP's clock: start, the
-	// execution bound, the skew and the kill margin. A home lock is kept until then.
+	// run bound (slotCommandRunBound) and the skew. A home lock is kept until then.
 	until time.Time
 }
 
 // slotCommandBoundsAt is the bounds of a command sent at now under the leases of gs, given
-// the clock skew and the run bound (slotCommandExecBound and the kill margin). The
-// start is drawn in to the earliest lease's deadline less the clock skew: a CP that dies
-// right after the send stops renewing, and the next holder takes the lease at that
-// deadline, so a late start must already be refused by then. ok is false when no start is
-// left before that (the lease is about to run out: wait for its renewal).
+// the clock skew and the run bound. The start is drawn in to the earliest lease's deadline
+// less the clock skew: a CP that dies right after the send stops renewing, and the next
+// holder takes the lease at that deadline, so a late start must already be refused by then.
+// ok is false when no start is left before that (the lease is about to run out: wait for
+// its renewal). Only the start is held within the lease: a command that passed its guard
+// before a dead CP's lease lapsed can still run past it, for up to its run bound, as no
+// other CP knows of it.
 func slotCommandBoundsAt(now time.Time, skew, run time.Duration, gs ...*homeLockGuard) (b slotCommandBounds, ok bool) {
 	b.start = now.Add(slotCommandDeliveryBound)
 	for _, g := range gs {
@@ -239,24 +257,32 @@ func slotCommandBoundsAt(now time.Time, skew, run time.Duration, gs ...*homeLock
 	return b, b.start.After(now)
 }
 
-// slotCommandGuard is the line a slot script starts with: past start by the slot's clock,
-// or with no clock to read, it exits before anything else runs.
+// slotCommandGuard is the line a slot script starts with: at or past start by the slot's
+// clock (to the second, rounded down), or with no clock to read, it exits before anything
+// else runs.
 func slotCommandGuard(start time.Time) string {
 	at := start.Unix()
-	return fmt.Sprintf(`[ "$(date +%%s)" -lt %d ] 2>/dev/null || { echo "%s: not started by %d" >&2; exit 97; }`,
-		at, slotCommandExpiredMarker, at)
+	return fmt.Sprintf(`[ "$(date +%%s)" -lt %d ] 2>/dev/null || { echo "%s: not started by %d" >&2; exit %d; }`,
+		at, slotCommandExpiredMarker, at, slotCommandExpiredCode)
 }
 
-// slotCommandUndelivered reports an invocation that ended without its command running:
-// SSM gave up delivering it, or the guard refused it as too late.
-func slotCommandUndelivered(inv *ssm.GetCommandInvocationOutput) bool {
-	switch inv.Status {
-	case ssmtypes.CommandInvocationStatusTimedOut:
-		return aws.ToString(inv.StatusDetails) == "DeliveryTimedOut"
-	case ssmtypes.CommandInvocationStatusFailed:
-		return strings.Contains(aws.ToString(inv.StandardErrorContent), slotCommandExpiredMarker)
+// slotCommandRefusedLate reports an invocation the guard refused: nothing else in the
+// script ran. Its exit status and its marker both, so a failure whose output only happens
+// to mention the marker is not taken for one.
+func slotCommandRefusedLate(inv *ssm.GetCommandInvocationOutput) bool {
+	return inv.Status == ssmtypes.CommandInvocationStatusFailed && inv.ResponseCode == slotCommandExpiredCode &&
+		strings.HasPrefix(strings.TrimSpace(aws.ToString(inv.StandardErrorContent)), slotCommandExpiredMarker+":")
+}
+
+// slotCommandDeliveryTimedOut reports an invocation SSM gave up delivering. SSM says the same
+// when it delivered the command and never heard back, so it is no proof that nothing ran.
+// The API documents the detail with spaces; the other spelling is accepted as well.
+func slotCommandDeliveryTimedOut(inv *ssm.GetCommandInvocationOutput) bool {
+	if inv.Status != ssmtypes.CommandInvocationStatusTimedOut {
+		return false
 	}
-	return false
+	d := aws.ToString(inv.StatusDetails)
+	return d == "Delivery Timed Out" || d == "DeliveryTimedOut"
 }
 
 func (e *ecsEC2Runtime) slotClockSkew() time.Duration {
@@ -266,31 +292,42 @@ func (e *ecsEC2Runtime) slotClockSkew() time.Duration {
 	return slotClockSkew
 }
 
-func (e *ecsEC2Runtime) slotCommandRunBound() time.Duration {
+// slotCommandRunBound is how long after its start a command under limits can still run.
+func (e *ecsEC2Runtime) slotCommandRunBound(limits slotCommandLimits) time.Duration {
 	if e.runBound > 0 {
 		return e.runBound
 	}
-	return slotCommandExecBound + slotCommandKillMargin
+	return limits.exec + limits.tail + slotCommandKillMargin
 }
 
-// runOnSlot sends one shell command through SSM and waits for it. SendCommand is
+// noSDKRetry turns the SDK's own retries off for one call. A SendCommand the service
+// accepted and whose answer was lost would otherwise be sent again under the same input,
+// and only the second command's id come back: the first runs unrecorded.
+func noSDKRetry(o *ssm.Options) { o.Retryer = aws.NopRetryer{} }
+
+// runOnSlot is runOnSlotWithin for the home's own commands (homeCommandLimits).
+func (e *ecsEC2Runtime) runOnSlot(ctx context.Context, instanceID, command string) error {
+	return e.runOnSlotWithin(ctx, instanceID, command, homeCommandLimits)
+}
+
+// runOnSlotWithin sends one shell command through SSM and waits for it. SendCommand is
 // retried for a while because a freshly booted slot registers with SSM a little after
 // it registers with ECS, and an InvalidInstanceId there is a timing artifact rather
 // than a failure.
 //
 // Every send is bounded (slotCommandBounds): it starts within slotCommandDeliveryBound or
-// not at all, and one that ended undelivered is sent again, so a slot whose agent is away
-// is waited for as long as ctx lasts, each command harmless once its own bound has passed.
+// not at all. One the guard refused is sent again; so is one SSM gave up delivering, once
+// its start has passed, so a slot whose agent is away is waited for as long as ctx lasts.
 //
 // Under a home lock (homeGuardOf) each send is preceded by the lock's check, its start is
-// held within the lease, it runs for at most slotCommandExecBound, and it is recorded on the
-// lock until it is seen ending or its bounds pass, so the lock is not let go while it may
-// still run. A second lock the caller holds (withAlsoHeld) is checked, and bounds the
-// start, too.
+// held within the lease, it runs for at most limits.exec, and it is recorded on the lock
+// until it is seen ending or its bounds pass, so the lock is not let go while it may still
+// run. A timed-out command is not seen ending: the agent may not have stopped it yet. A
+// second lock the caller holds (withAlsoHeld) is checked, and bounds the start, too.
 //
-// An error that leaves no command possibly accepted on the slot (every send was refused,
-// ended undelivered, or none was made) matches errSlotCommandNotSent.
-func (e *ecsEC2Runtime) runOnSlot(ctx context.Context, instanceID, command string) error {
+// An error that leaves no command possibly run on the slot (every send was refused or
+// refused by the guard, or none was made) matches errSlotCommandNotSent.
+func (e *ecsEC2Runtime) runOnSlotWithin(ctx context.Context, instanceID, command string, limits slotCommandLimits) error {
 	g := homeGuardOf(ctx)
 	also := alsoHeldOf(ctx)
 	maybeSent := false
@@ -300,13 +337,10 @@ func (e *ecsEC2Runtime) runOnSlot(ctx context.Context, instanceID, command strin
 		}
 		return slotCommandNotSent{err}
 	}
-	params := map[string][]string{}
-	if g != nil {
-		params["executionTimeout"] = []string{fmt.Sprint(int(slotCommandExecBound / time.Second))}
-	}
 	attempt := 0
 	for {
 		var cmdID string
+		var b slotCommandBounds
 		for {
 			attempt++
 			if err := g.check(); err != nil {
@@ -315,10 +349,15 @@ func (e *ecsEC2Runtime) runOnSlot(ctx context.Context, instanceID, command strin
 			if err := also.check(); err != nil {
 				return notSent(fmt.Errorf("ssm send %q to %s: %w", slotCommandLabel(command), instanceID, err))
 			}
-			b, ok := slotCommandBoundsAt(e.now(), e.slotClockSkew(), e.slotCommandRunBound(), g, also)
+			var ok bool
+			b, ok = slotCommandBoundsAt(e.now(), e.slotClockSkew(), e.slotCommandRunBound(limits), g, also)
 			var err error
 			if ok {
-				params["commands"] = []string{slotCommandGuard(b.start), command}
+				// A map per send: the input is not to be changed once handed over.
+				params := map[string][]string{"commands": {slotCommandGuard(b.start), command}}
+				if g != nil {
+					params["executionTimeout"] = []string{fmt.Sprint(int(limits.exec / time.Second))}
+				}
 				var out *ssm.SendCommandOutput
 				out, err = e.ssmc.SendCommand(ctx, &ssm.SendCommandInput{
 					DocumentName:   aws.String("AWS-RunShellScript"),
@@ -326,7 +365,7 @@ func (e *ecsEC2Runtime) runOnSlot(ctx context.Context, instanceID, command strin
 					Parameters:     params,
 					TimeoutSeconds: aws.Int32(int32(slotCommandDeliveryBound / time.Second)),
 					Comment:        aws.String(slotVolumeCommandComment),
-				})
+				}, noSDKRetry)
 				if err == nil && out.Command != nil {
 					cmdID = aws.ToString(out.Command.CommandId)
 					g.sent(cmdID, instanceID, b.until)
@@ -355,25 +394,40 @@ func (e *ecsEC2Runtime) runOnSlot(ctx context.Context, instanceID, command strin
 		if err != nil {
 			return err
 		}
-		if slotCommandUndelivered(inv) {
+		switch {
+		case slotCommandRefusedLate(inv):
+		case slotCommandDeliveryTimedOut(inv):
+			// It stays recorded until its bounds pass (waitSlotCommand did not end it), and
+			// the next send waits until its start is past by the slot's clock too, so the
+			// two cannot both start.
+			maybeSent = true
+			wait := max(3*time.Second, b.start.Add(e.slotClockSkew()).Sub(e.now()))
 			if attempt%5 == 1 {
-				log.Printf("ecs-ec2: %q was not started on %s within its bound (attempt %d, %s %s); sending it again",
-					slotCommandLabel(command), instanceID, attempt, inv.Status, aws.ToString(inv.StatusDetails))
+				log.Printf("ecs-ec2: %q was not delivered to %s within its bound (attempt %d); sending it again in %s",
+					slotCommandLabel(command), instanceID, attempt, wait.Round(time.Second))
 			}
-			if err := e.sleep(ctx, 3*time.Second); err != nil {
-				return notSent(fmt.Errorf("ssm send %q to %s: %w", slotCommandLabel(command), instanceID, err))
+			if err := e.sleep(ctx, wait); err != nil {
+				return fmt.Errorf("ssm send %q to %s: %w", slotCommandLabel(command), instanceID, err)
 			}
 			continue
-		}
-		if inv.Status == ssmtypes.CommandInvocationStatusSuccess {
+		case inv.Status == ssmtypes.CommandInvocationStatusSuccess:
 			return nil
+		default:
+			return fmt.Errorf("%q on %s: %s: %s", slotCommandLabel(command), instanceID, inv.Status,
+				strings.TrimSpace(aws.ToString(inv.StandardErrorContent)))
 		}
-		return fmt.Errorf("%q on %s: %s: %s", slotCommandLabel(command), instanceID, inv.Status,
-			strings.TrimSpace(aws.ToString(inv.StandardErrorContent)))
+		if attempt%5 == 1 {
+			log.Printf("ecs-ec2: %q was not started on %s within its bound (attempt %d); sending it again",
+				slotCommandLabel(command), instanceID, attempt)
+		}
+		if err := e.sleep(ctx, 3*time.Second); err != nil {
+			return notSent(fmt.Errorf("ssm send %q to %s: %w", slotCommandLabel(command), instanceID, err))
+		}
 	}
 }
 
-// waitSlotCommand polls one sent command until it ends, and returns its last invocation.
+// waitSlotCommand polls one sent command until SSM reports it final, and returns its last
+// invocation. It is ended on g only when that also means it has stopped (ssmCommandEnded).
 //
 // Poll on a ramp rather than a flat 2s, and ask EARLY. Measured on the production
 // deployment's pool (docs/log/64 §64.38, n=37 mounts over 5 days): `af-mount` itself runs
@@ -398,15 +452,19 @@ func (e *ecsEC2Runtime) waitSlotCommand(ctx context.Context, g *homeLockGuard, c
 				delay = 2 * time.Second
 			}
 		}
-		inv, err := e.ssmc.GetCommandInvocation(ctx, &ssm.GetCommandInvocationInput{
+		pctx, cancel := context.WithTimeout(ctx, slotCommandPollTimeout)
+		inv, err := e.ssmc.GetCommandInvocation(pctx, &ssm.GetCommandInvocationInput{
 			CommandId:  aws.String(cmdID),
 			InstanceId: aws.String(instanceID),
 		})
+		cancel()
 		if err != nil {
 			continue // InvocationDoesNotExist right after SendCommand is normal
 		}
 		if ssmCommandEnded(inv.Status) {
 			g.ended(cmdID)
+		}
+		if ssmCommandEnded(inv.Status) || inv.Status == ssmtypes.CommandInvocationStatusTimedOut {
 			return inv, nil
 		}
 	}

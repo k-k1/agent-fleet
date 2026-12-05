@@ -837,6 +837,8 @@ type fakeSSMCmd struct {
 	commands []string
 	scripts  []string
 	sent     []*ssm.SendCommandInput
+	// sentOpts are the options each SendCommand was given, in step with sent.
+	sentOpts [][]func(*ssm.Options)
 	fail     map[string]bool // substring of the command -> fail it
 	// statusErr, when set, is the stderr a failed command reports instead of "boom".
 	statusErr string
@@ -946,7 +948,7 @@ func (f *fakeSSMCmd) DescribeInstanceInformation(_ context.Context, in *ssm.Desc
 	return out, nil
 }
 
-func (f *fakeSSMCmd) SendCommand(_ context.Context, in *ssm.SendCommandInput, _ ...func(*ssm.Options)) (*ssm.SendCommandOutput, error) {
+func (f *fakeSSMCmd) SendCommand(_ context.Context, in *ssm.SendCommandInput, opts ...func(*ssm.Options)) (*ssm.SendCommandOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	lines := in.Parameters["commands"]
@@ -978,6 +980,7 @@ func (f *fakeSSMCmd) SendCommand(_ context.Context, in *ssm.SendCommandInput, _ 
 	f.scripts = append(f.scripts, script)
 	f.commands = append(f.commands, cmd)
 	f.sent = append(f.sent, in)
+	f.sentOpts = append(f.sentOpts, opts)
 	if f.sink != nil {
 		f.sink.log("SSM %s", cmd)
 	}

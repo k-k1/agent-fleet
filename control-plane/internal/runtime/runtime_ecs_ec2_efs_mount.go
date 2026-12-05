@@ -35,6 +35,11 @@ const efsMountTimeoutSec = 90
 // image does not carry it.
 const efsHelperInstallTimeoutSec = 120
 
+// efsMountLimits bounds the mount script under the home's lock: the helper's install and
+// one mount per access point, each under its own `timeout`, with room to spare. Those
+// children are what tail covers.
+var efsMountLimits = slotCommandLimits{exec: 10 * time.Minute, tail: efsHelperInstallTimeoutSec * time.Second}
+
 // efsUmountBudget bounds the best-effort unmount on a release or a quarantine.
 const efsUmountBudget = 45 * time.Second
 
@@ -133,7 +138,7 @@ func (e *ecsEC2Runtime) mountMemberEFS(ctx context.Context, p ec2Placement, prep
 	if err != nil {
 		return fmt.Errorf("%w: %w", errEFSMount, err)
 	}
-	if err := homeGuardOf(lctx).outcome(e.runOnSlot(lctx, p.instanceID, cmd)); err != nil {
+	if err := homeGuardOf(lctx).outcome(e.runOnSlotWithin(lctx, p.instanceID, cmd, efsMountLimits)); err != nil {
 		if errors.Is(err, errHomeLockLost) {
 			return err
 		}
