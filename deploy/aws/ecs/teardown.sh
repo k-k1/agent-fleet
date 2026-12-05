@@ -327,6 +327,7 @@ if [ "$AF_DRY" != 1 ]; then
         CP_UNCONFIRMED=1
         echo "⚠️ could not confirm that the CP's task is STOPPED: it may still raise a slot or a workspace service after the residue below is read." >&2
         echo "   Carrying on; this run will exit non-zero, and a re-run of teardown.sh --yes once the CP has stopped deletes what it raised." >&2
+        echo "   An unreadable task (see above) can also be a missing ecs:ListTasks / ecs:DescribeTasks permission, which a re-run does not fix." >&2
       fi ;;
   esac
   echo "==> 1b. re-reading the residue now that the CP is down"
