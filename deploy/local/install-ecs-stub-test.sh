@@ -552,6 +552,8 @@ run otherstack AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_YES=1 STUB_STACK_ID=id2 ||
 hasnt "update.sh"
 grep -q "already runs $VER" "$W/out.otherstack" || fail "a marker of another stack was followed"
 rm -f "$mk"
+run nomarker AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_YES=1 || fail "the run without a marker failed"
+! grep -q "\.upgrading" "$W/out.nomarker" || fail "a missing upgrade marker leaked a shell error"
 
 echo "== 6c: an ECR tag that holds something else than the release is refused, not deployed =="
 echo 9.9.8 > "$STATE/stack"; echo sha256:2222 > "$STATE/ecr_af-control-plane"

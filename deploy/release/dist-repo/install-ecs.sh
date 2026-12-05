@@ -1127,7 +1127,9 @@ case "$status" in
     # The marker counts only for the stack it was written for (a stack deleted and built again
     # under the same name is another deployment), and never overrides the version order.
     pending=""
-    if read -r pv pid < "$UPGRADING" 2>/dev/null && [ "$pid" = "$stack_id" ]; then pending="$pv"; fi
+    # Test readability first: the shell reports a failed `<` before a trailing `2>/dev/null` takes
+    # effect, so a missing marker (the normal case) would print "No such file" on every re-run.
+    if [ -r "$UPGRADING" ] && read -r pv pid < "$UPGRADING" && [ "$pid" = "$stack_id" ]; then pending="$pv"; fi
     ! ver_gt "$cur" "$VER" || die "$STACK runs $cur, which is newer than $VER; going back means restoring a backup (guide/operate/run/upgrade.md)"
     if [ "$cur" = "$VER" ] && [ "$pending" != "$VER" ]; then
       say "==> $STACK already runs $VER"
