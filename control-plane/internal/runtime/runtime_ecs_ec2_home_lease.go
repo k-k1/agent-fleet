@@ -84,16 +84,13 @@ func localSem(m *sync.Map, key string) homeSem {
 	return v.(homeSem)
 }
 
-// homeSettleBudget bounds how long a lock whose work left a slot command running is kept
-// after its caller gave up, waiting to see that command end.
-const homeSettleBudget = 5 * time.Minute
-
 // homeLockGuard is one hold of a home lock as the work under it sees it. Every
 // irreversible step asks check() right before it is sent — a DetachVolume, a slot command,
 // a claim delete — because the lock's context is ended by a timer, and a goroutine resumed
 // from a pause past the deadline can run before that timer's callback has. It also records
-// the slot commands sent under the lock that have not been seen to end: the lock is not
-// given up while one of them may still run on the slot.
+// the slot commands sent under the lock that have not been seen to end, each with the time
+// past which it can no longer run (slotCommandBounds): the lock is not given up while one
+// of them may still run on the slot.
 type homeLockGuard struct {
 	e     *ecsEC2Runtime
 	store bool // false: no lease, only the process-local lock
@@ -101,11 +98,18 @@ type homeLockGuard struct {
 	mu   sync.Mutex
 	held time.Time // the lease's deadline by this process's count (store only)
 	lost bool
-	// pending holds the slot commands sent under the lock and not yet seen ending:
-	// command id -> instance id. unknown is a SendCommand whose answer was lost, which
-	// may have been accepted under an id nobody knows.
-	pending map[string]string
-	unknown bool
+	// pending holds the slot commands sent under the lock and not yet seen ending, by
+	// command id. unknownUntil is the latest bound of a SendCommand whose answer was lost,
+	// which may have been accepted under an id nobody knows; zero when there was none.
+	pending      map[string]pendingSlotCommand
+	unknownUntil time.Time
+}
+
+// pendingSlotCommand is a slot command sent under a lock: where it runs, and when it can
+// run no more however late SSM delivers it (slotCommandBounds.until).
+type pendingSlotCommand struct {
+	instanceID string
+	until      time.Time
 }
 
 type homeLockKey struct{}
@@ -167,21 +171,32 @@ func (g *homeLockGuard) deadline() time.Time {
 	return g.held
 }
 
-func (g *homeLockGuard) sent(cmdID, instanceID string) {
+// leaseDeadline is the lease's deadline by this process's count; false without a lease
+// (nil, or only the process-local lock), whose holder cannot outlive this process.
+func (g *homeLockGuard) leaseDeadline() (time.Time, bool) {
+	if g == nil || !g.store {
+		return time.Time{}, false
+	}
+	return g.deadline(), true
+}
+
+func (g *homeLockGuard) sent(cmdID, instanceID string, until time.Time) {
 	if g == nil {
 		return
 	}
 	g.mu.Lock()
-	g.pending[cmdID] = instanceID
+	g.pending[cmdID] = pendingSlotCommand{instanceID: instanceID, until: until}
 	g.mu.Unlock()
 }
 
-func (g *homeLockGuard) sendUnknown() {
+func (g *homeLockGuard) sendUnknown(until time.Time) {
 	if g == nil {
 		return
 	}
 	g.mu.Lock()
-	g.unknown = true
+	if until.After(g.unknownUntil) {
+		g.unknownUntil = until
+	}
 	g.mu.Unlock()
 }
 
@@ -194,15 +209,16 @@ func (g *homeLockGuard) ended(cmdID string) {
 	g.mu.Unlock()
 }
 
-// open lists the commands still pending; unknown says one may exist that cannot be asked.
-func (g *homeLockGuard) open() (cmds map[string]string, unknown bool) {
+// open lists the commands still pending; unknownUntil, when not zero, is how long one that
+// cannot be asked about may still run.
+func (g *homeLockGuard) open() (cmds map[string]pendingSlotCommand, unknownUntil time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	cmds = make(map[string]string, len(g.pending))
+	cmds = make(map[string]pendingSlotCommand, len(g.pending))
 	for k, v := range g.pending {
 		cmds[k] = v
 	}
-	return cmds, g.unknown
+	return cmds, g.unknownUntil
 }
 
 // lockHome takes one of the workspace's two home locks (homeLockMount, homeLockClaim): the
@@ -216,10 +232,10 @@ func (g *homeLockGuard) open() (cmds map[string]string, unknown bool) {
 // the request was sent, so it is never later than the database's.
 //
 // unlock returns at once. A slot command the work sent and did not see end (its caller
-// gave up waiting) keeps the lock — renewed, for at most homeSettleBudget — until it is
-// seen ending, and one that cannot be asked about keeps the lease until it expires: giving
-// the lock up earlier lets another holder umount and detach while that command can still
-// mount.
+// gave up waiting) keeps the lock, renewed, until it is seen ending or its bounds have
+// passed (slotCommandBounds), and one that cannot be asked about keeps it until its bounds
+// have passed: giving the lock up earlier lets another holder umount and detach while that
+// command can still mount.
 func (e *ecsEC2Runtime) lockHome(ctx context.Context, which string) (context.Context, func(), error) {
 	return e.lockSubject(ctx, which, e.base.name)
 }
@@ -233,7 +249,7 @@ func (e *ecsEC2Runtime) lockSubject(ctx context.Context, which, subject string) 
 	case <-ctx.Done():
 		return nil, nil, fmt.Errorf("%w: %s%s: %w", errHomeLockLost, which, subject, ctx.Err())
 	}
-	g := &homeLockGuard{e: e, store: e.leases != nil, pending: map[string]string{}}
+	g := &homeLockGuard{e: e, store: e.leases != nil, pending: map[string]pendingSlotCommand{}}
 	if e.leases == nil {
 		lctx, cancel := context.WithCancel(context.WithValue(ctx, homeLockKey{}, g))
 		var once sync.Once
@@ -333,42 +349,49 @@ func (e *ecsEC2Runtime) lockSubject(ctx context.Context, which, subject string) 
 	return lctx, unlock, nil
 }
 
-// settleSlotCommands waits, for at most homeSettleBudget, until every slot command sent
-// under g has been seen ending, and reports whether that is known. A lease lost meanwhile
-// ends the wait: whoever holds it now is no longer kept out by this one.
+// settleSlotCommands waits until every slot command sent under g has been seen ending or
+// can no longer run (its bounds have passed), and reports whether that is known. A lease
+// lost meanwhile ends the wait: whoever holds it now is no longer kept out by this one.
 func (e *ecsEC2Runtime) settleSlotCommands(g *homeLockGuard, alive context.Context) bool {
-	cmds, unknown := g.open()
-	if unknown {
-		log.Printf("ecs-ec2: a slot command for %s may have been sent with its answer lost; its home lock "+
-			"is kept until the lease expires", e.base.name)
-		return false
-	}
-	if len(cmds) == 0 {
-		return true
-	}
-	parent := context.Background()
+	ctx := context.Background()
 	if alive != nil {
-		parent = alive
+		ctx = alive
 	}
-	ctx, cancel := context.WithTimeout(parent, homeSettleBudget)
-	defer cancel()
-	for id, instanceID := range cmds {
+	cmds, unknownUntil := g.open()
+	for id, c := range cmds {
 		for {
 			if g.store && g.check() != nil {
 				return false
 			}
 			inv, err := e.ssmc.GetCommandInvocation(ctx, &ssm.GetCommandInvocationInput{
-				CommandId: aws.String(id), InstanceId: aws.String(instanceID),
+				CommandId: aws.String(id), InstanceId: aws.String(c.instanceID),
 			})
 			if err == nil && ssmCommandEnded(inv.Status) {
 				g.ended(id)
 				break
 			}
+			if !e.now().Before(c.until) {
+				log.Printf("ecs-ec2: slot command %s on %s for %s was not seen ending; its bounds have passed, "+
+					"so it can no longer run", id, c.instanceID, e.base.name)
+				g.ended(id)
+				break
+			}
 			if werr := waitCtx(ctx, e.homeLeasePoll()); werr != nil {
-				log.Printf("ecs-ec2: slot command %s on %s for %s was not seen ending within %s; its home "+
-					"lock is let go", id, instanceID, e.base.name, homeSettleBudget)
 				return false
 			}
+		}
+	}
+	if unknownUntil.IsZero() {
+		return true
+	}
+	log.Printf("ecs-ec2: a slot command for %s may have been sent with its answer lost; its home lock "+
+		"is kept until %s, when it can no longer run", e.base.name, unknownUntil.Format(time.RFC3339))
+	for e.now().Before(unknownUntil) {
+		if g.store && g.check() != nil {
+			return false
+		}
+		if werr := waitCtx(ctx, e.homeLeasePoll()); werr != nil {
+			return false
 		}
 	}
 	return true

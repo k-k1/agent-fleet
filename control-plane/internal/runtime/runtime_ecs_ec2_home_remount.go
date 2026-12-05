@@ -305,7 +305,7 @@ type homeRemountWant struct {
 // out; the claim lock keeps a Start's or Stop's count and a rescue's marker from moving
 // between the re-check and a send, so a rescue that lists the slot's commands sees every one
 // this sends. Every command is sent on the mount lock's guard, so a command still running
-// when this gives up keeps the mount lock (homeSettleBudget) and a release cannot umount and
+// when this gives up keeps the mount lock (slotCommandBounds) and a release cannot umount and
 // detach under it; the claim lock is only checked before each send, and is let go as soon as
 // this returns.
 //

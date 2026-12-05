@@ -400,7 +400,7 @@ func TestRemountRecordsAFailureWhenItsTimeRunsOut(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	rt := f.runtimeForVolume(h.ec2.volumes["vol-1"])
-	// The mount left running keeps the home's locks until it is seen ending (homeSettleBudget):
+	// The mount left running keeps the home's locks until it is seen ending (slotCommandBounds):
 	// end it, and wait for the locks, so no later test of this workspace waits them out.
 	t.Cleanup(func() {
 		h.ssmc.mu.Lock()
