@@ -53,7 +53,7 @@ For detailed settings, supported notification types, and removing a device, see 
 
 ## Action bar and notifications
 
-- On narrow screens, **"Split down"** and **"Close all"** move from the workspace action bar into its **"⋯"** menu.
+- On narrow screens, **"Split down"** and **"Close all"** move from the workspace action bar into its **⋯** menu.
 - **Home**, **Sessions overview**, and **Images** appear on the activity bar that slides out with the left pane.
 - Notifications appear directly below the top bar without covering the input box. Tap outside to dismiss them; notifications with action buttons such as **"Update"** close only with **×**.
 - **At a glance** on Home starts collapsed by default.

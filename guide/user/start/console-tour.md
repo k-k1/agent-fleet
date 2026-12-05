@@ -119,7 +119,7 @@ Opened items appear as panes in the main area. When no pane is open, **Home** is
 
 - On first use, the "Welcome to Agent Fleet" card appears at the top ([Start your first session](quickstart.md)).
 - "At a glance" can be collapsed, and its state is saved in this browser. On a phone, it starts collapsed.
-- Closing all panes returns to Home. You can also open Home via **Home** at the top of the activity bar or leader key followed by `g` `h`.
+- Closing all panes returns to Home. You can also open Home via **"Home"** at the top of the activity bar or leader key followed by `g` `h`.
 
 ## Related
 
