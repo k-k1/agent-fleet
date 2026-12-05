@@ -38,7 +38,7 @@ An issue affecting all members usually indicates a deployment problem. For an is
 | Exits at startup with `AF_WORKSPACE_DEK=random needs AF_KEY_CUSTODIAN=kms` | A key per home needs the KMS custodian. Set `AF_KEY_CUSTODIAN=kms` (and `AF_KMS_KEY_ID`), or unset `AF_WORKSPACE_DEK` ([Give each home its own key](../keys/home-keys.md)). |
 | A workspace start fails with `open the home's credential-store key` | KMS is unreachable, the key is disabled, or access to the key is denied. There is no fallback to the master key. Fix access to KMS, then start it again ([Give each home its own key](../keys/home-keys.md)). |
 | After a restore, a workspace refuses to write credentials and the log says its credential store is `unreadable` | The home was restored from before the store moved to the home's key. Run `af-cp home-dek-status --remigrate <membership-id>` where the Control Plane runs, then restart the workspace ([Give each home its own key](../keys/home-keys.md#restoring-a-copy-from-before-the-move)). |
-| The workspace log has `[entrypoint] WARN: npm boot-install failed (retrying next start)` | Installing a CLI failed (a full home, the network, a checksum). It retries at the next start, and the member's roster card says "A CLI failed to install at the last start" ([Check on your members](../../admin/members/roster.md#act-on-cards-that-need-attention)). |
+| The workspace log has `[entrypoint] WARN: npm boot-install failed (retrying next start)` | Installing a CLI failed (a full home, the network, a checksum). It retries at the next start, and the member's roster card says "A CLI failed to install at the last start" ([Check on your members](../../admin/members/roster.md#attention-conditions)). |
 
 ## Docker host requirements
 
