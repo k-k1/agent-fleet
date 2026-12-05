@@ -14,7 +14,7 @@ Store a memo category's [auto-run](memo-auto-run.md) settings in `.agent-fleet/a
 | User action | Agent Fleet action |
 |---|---|
 | Commit `.agent-fleet/autorun.yaml` to the repository's default branch with entries keyed by category name. | Takes no action yet. The file is read only when you check it or when deployment-level periodic re-reading is enabled. |
-| Open the category's **Auto-run settings** and click **Check the file**. | Your workspace reads the file from the remote default branch and lists every differing setting, with all rows checked by default. |
+| Open the category's "**Auto-run settings**" and click "**Check the file**". | Your workspace reads the file from the remote default branch and lists every differing setting, with all rows checked by default. |
 | Uncheck any setting you do not want to apply and approve the rest. | Saves the file's values for checked settings to your category and records the approved commit. |
 
 - Settings remain per member. Each member with a matching category name in that repository approves changes for themselves; one member's approval never modifies another's settings.
@@ -24,14 +24,14 @@ Store a memo category's [auto-run](memo-auto-run.md) settings in `.agent-fleet/a
 
 ## Prerequisites
 
-- The category must belong to a repository. Categories without a repository do not display **Repository settings file**.
+- The category must belong to a repository. Categories without a repository do not display "**Repository settings file**".
 - Your workspace must be running during both checking and approval, as the file is read there each time.
-- If the deployment disables this feature, **Repository settings file** is hidden ([deployment variables](../../ref/settings.md#deployment-variables)).
+- If the deployment disables this feature, "**Repository settings file**" is hidden ([deployment variables](../../ref/settings.md#deployment-variables)).
 - To approve changes, a tenant administrator must have enabled memo auto-run ([Allow memo auto-run](../../admin/defaults/memo-auto-run.md)). Until then, you can inspect diffs but cannot approve them.
 
 ## Write the file
 
-To start from an existing category, click **Export as YAML** inside **Auto-run settings**, then **Copy** or **Download**. The export contains only that single category.
+To start from an existing category, click "**Export as YAML**" inside "**Auto-run settings**", then "**Copy**" or "**Download**". The export contains only that single category.
 
 - If the repository has no settings file yet, commit the export as `.agent-fleet/autorun.yaml` through your standard review flow.
 - If the file already exists, copy only that category's entry under `categories`. Overwriting the entire file with a single-category export deletes other categories' entries.
@@ -71,8 +71,8 @@ categories:
 | `spend_cap_usd` | Spend limit (USD); `0` means unlimited. |
 | `max_active` | Sessions at the same time. |
 | `batch` | Memos per session. |
-| `open_cron`, `open_minutes`, `tz` | **When it runs** time window settings: start cron expression, length in minutes, and time zone. |
-| `open_after` | **When it runs** threshold: number of waiting memos before starting. |
+| `open_cron`, `open_minutes`, `tz` | "**When it runs**" time window settings: start cron expression, length in minutes, and time zone. |
+| `open_after` | "**When it runs**" threshold: number of waiting memos before starting. |
 | `max_fires_per_day` | Runs per day. |
 | `max_task_hours` | Overdue after (hours). |
 | `worktree` | Run each time in a new worktree. Only `true` can be specified in the file. |
@@ -110,7 +110,7 @@ These settings remain Console-only regardless of file contents. Setting them pro
 | In the file | Reason it is Console-only |
 |---|---|
 | `enabled` | Turns auto-run on or off. |
-| `accept_own_sessions` | **Accept notes from sessions I started without approval** bypasses approval. |
+| `accept_own_sessions` | "**Accept notes from sessions I started without approval**" bypasses approval. |
 | `tidy_destinations` | Lists destination queues a tidy may move memos into while keeping them ready to run. |
 | `worktree: false` | Runs in the base working directory instead of a worktree. |
 | `tidy: true` | Enables automatic memo tidying before runs. |
@@ -124,26 +124,26 @@ This check is a heuristic net rather than a complete scanner; it misses unfamili
 
 ## Approve the difference
 
-1. In the **Memo queue** view, open the category's **Auto-run settings**.
-2. Under **Repository settings file**, click **Check the file**. The card shows the branch and commit read, along with your previously approved commit.
-3. Under **Repository settings differ**, each row shows your current value, the file's value, and the line number. **All rows start checked**.
-4. Uncheck any rows you do not want to apply, then click **Approve N selected** (`N` counts settings rather than rows; **When it runs** can count as multiple settings).
+1. In the "**Memo queue**" view, open the category's "**Auto-run settings**".
+2. Under "**Repository settings file**", click "**Check the file**". The card shows the branch and commit read, along with your previously approved commit.
+3. Under "**Repository settings differ**", each row shows your current value, the file's value, and the line number. **All rows start checked**.
+4. Uncheck any rows you do not want to apply, then click "**Approve N selected**" (`N` counts settings rather than rows; "**When it runs**" can count as multiple settings).
 
 - Rows marked **Increase** raise a limit (higher or unlimited spend cap, more concurrent sessions, more follow-ups, or more runs per day). Uncheck them unless intended.
-- **When it runs** appears as a single row; window and threshold settings are approved or skipped together.
+- "**When it runs**" appears as a single row; window and threshold settings are approved or skipped together.
 - Approving a subset that produces an invalid combination in the Console (such as an agent paired with a route exclusive to another agent) is rejected. Check related rows together.
 - Approval re-reads the file and applies the exact diff displayed. If a new commit lands on the default branch (even touching other files), or your settings or category name change after checking, approval is rejected and the card reloads. **The refreshed diff starts with every row checked again**; uncheck unwanted items before approving.
 - Save or cancel any unsaved manual edits in the dialog before approving.
-- If the category was renamed (for example, in another tab), the card notifies you and blocks approval; close and reopen **Auto-run settings**.
+- If the category was renamed (for example, in another tab), the card notifies you and blocks approval; close and reopen "**Auto-run settings**".
 - After approval, the dialog closes. Reopen it to verify the saved settings.
 
-If the file as a whole or the category entry has syntax or validation errors, the card displays **The file cannot be applied. Your current settings stay in force.** with a list of errors and line numbers. Errors in other categories do not block comparison for yours. While the file as a whole or your entry has an error, nothing is compared until it is fixed on the default branch. When the file cannot be read at all, the card shows the read errors in the troubleshooting table below.
+If the file as a whole or the category entry has syntax or validation errors, the card displays "**The file cannot be applied. Your current settings stay in force.**" with a list of errors and line numbers. Errors in other categories do not block comparison for yours. While the file as a whole or your entry has an error, nothing is compared until it is fixed on the default branch. When the file cannot be read at all, the card shows the read errors in the troubleshooting table below.
 
 ## See that the file changed
 
-A category with saved auto-run settings retains the result of its most recent completed file read. When that read detected a diff or an error, the category header in the Memo queue displays an indicator, and **Auto-run settings** shows when and at which commit it was read. Categories without saved settings retain no read state.
+A category with saved auto-run settings retains the result of its most recent completed file read. When that read detected a diff or an error, the category header in the Memo queue displays an indicator, and "**Auto-run settings**" shows when and at which commit it was read. Categories without saved settings retain no read state.
 
-This state updates when you click **Check the file** and, if enabled by the deployment, during periodic re-reads of running workspaces for categories with **Run by itself** enabled. Periodic re-reads never start a stopped workspace and never apply changes automatically.
+This state updates when you click "**Check the file**" and, if enabled by the deployment, during periodic re-reads of running workspaces for categories with "**Run by itself**" enabled. Periodic re-reads never start a stopped workspace and never apply changes automatically.
 
 The indicator reflects the **last completed read**, not necessarily the live remote file:
 
@@ -152,7 +152,7 @@ The indicator reflects the **last completed read**, not necessarily the live rem
 - Failed reads (unreachable remote, oversized file, or non-UTF-8 content) preserve the previous record as-is.
 - New commits to the file are not detected until the next manual check or periodic re-read.
 
-Click **Check the file** (**Check again** after the first check) to read the current commit.
+Click "**Check the file**" ("**Check again**" after the first check) to read the current commit.
 
 ## Troubleshooting
 
@@ -164,7 +164,7 @@ Click **Check the file** (**Check again** after the first check) to read the cur
 | `The settings file could not be read from the repository's default branch. Your current settings stay as they are.` | A read failure (unreachable remote, file over 64 KiB or not UTF-8, missing clone in workspace, or an Agent too old for `instruction_file`). If the workspace shows [Restart needed](../troubleshooting/workspace.md#restart-needed-appears-beside-the-power-button), restart it; otherwise ask your deployment administrator whether workspace updates are deployed, then check again. |
 | Error on `instruction_file` | Verify the file exists in that commit, is a regular UTF-8 text file within 16 KiB with no NUL bytes, holds no credential-like strings, and uses a valid relative path. |
 | `a queue opens in a window or after a number of messages, not both` | Overlaying the file onto your settings left both triggers active: the file sets one while your settings use the other, or the file sets both. Explicitly disable the unused trigger in the file ([When it runs](#when-it-runs)). |
-| `The repository settings file or your settings changed since you looked at the difference. Check again before approving.` | The default branch or your settings changed after checking. Review the reloaded diff and re-approve; if the category was renamed, reopen **Auto-run settings** first. |
+| `The repository settings file or your settings changed since you looked at the difference. Check again before approving.` | The default branch or your settings changed after checking. Review the reloaded diff and re-approve; if the category was renamed, reopen "**Auto-run settings**" first. |
 
 ## Related
 

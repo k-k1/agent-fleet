@@ -7,7 +7,7 @@ source_of_truth: "the Console's Assistants view in the left pane, and the Settin
 
 English | [日本語](assistant.ja.md)
 
-Use the **Assistants** view in the left pane to chat with an AI without attaching a repository. Assistant chats are suited for quick questions, translating or summarizing text, and checking how Agent Fleet works.
+Use the "**Assistants**" view in the left pane to chat with an AI without attaching a repository. Assistant chats are suited for quick questions, translating or summarizing text, and checking how Agent Fleet works.
 
 ## Choose between a chat and a session
 
@@ -20,7 +20,7 @@ An assistant chat has no working directory and does not create or edit files. Fo
 
 ## Start a chat
 
-1. Click **+** (**New chat**) in the header of the **Assistants** view.
+1. Click **+** ("**New chat**") in the header of the "**Assistants**" view.
 2. Select an assistant. The conversation is not saved until you send the first message.
 
 ![The "New chat" list opened from "+" in the Assistants view: Agent Fleet Assistant, Fleet Operator and SRE Assistant marked "Built-in", the member's own Release-notes translator, and "Create assistant" at the bottom](../../assets/chatpages-picker-en-light.webp)
@@ -33,11 +33,11 @@ Three built-in assistants are available out of the box (marked **Built-in** in t
 | Fleet Operator | Manages sessions from chat—launching, instructing, and stopping sessions, as well as reading and sending the memo queue ([the Fleet Operator](../fleet/operator.md)). |
 | SRE Assistant | Assists with incident response and monitoring. When PagerDuty, Grafana, CloudWatch, or similar integrations are connected, it reads live operational state (read-only). |
 
-To create custom assistants for translation or other recurring tasks, select **Create assistant** at the bottom of the same list ([Use translation and purpose-built assistants](purpose-assistants.md)).
+To create custom assistants for translation or other recurring tasks, select "**Create assistant**" at the bottom of the same list ([Use translation and purpose-built assistants](purpose-assistants.md)).
 
 ## Send a question
 
-- Enter your message and press **Ctrl+Enter** (⌘+Enter on macOS) by default. To send with Enter alone, change **Send key** under **⚙ Settings → Keyboard**.
+- Enter your message and press **Ctrl+Enter** (⌘+Enter on macOS) by default. To send with Enter alone, change "**Send key**" under **⚙ Settings → Keyboard**.
 - Paste images directly into the input field to send screenshots alongside your question.
 - While the assistant generates a response, **Thinking…** is displayed.
 - Each response displays the model that generated it (for example, `sonnet 5`). Earlier responses retain their model label if you switch models or agents later. When a CLI does not report a model name (such as Cursor Auto), the label remains blank.
@@ -47,7 +47,7 @@ To create custom assistants for translation or other recurring tasks, select **C
 Click the agent chip in the chat header (such as `Claude ▾`) and choose another CLI.
 
 - Previous messages are preserved. The full history is sent to the new agent on **your next message**, which increases token usage for that turn.
-- The model switches to the one configured for that CLI under **Assistant models** in **⚙ Settings → Assistant**.
+- The model switches to the one configured for that CLI under "**Assistant models**" in **⚙ Settings → Assistant**.
 - Switching back resumes the original agent from its last response, passing only the messages exchanged while it was inactive.
 - Unconnected CLIs cannot be selected. You also cannot switch while a response is generating; stop generation first.
 
@@ -59,23 +59,23 @@ After the first response, a **Context** bar (`used / limit, %`) appears under th
 
 | Method | Behavior |
 |---|---|
-| Click **Compact** at the right end of the bar | Summarizes the conversation and carries only the summary into a new underlying session within the same chat. On-screen history remains visible. Summarization consumes one turn's worth of tokens. |
+| Click "**Compact**" at the right end of the bar | Summarizes the conversation and carries only the summary into a new underlying session within the same chat. On-screen history remains visible. Summarization consumes one turn's worth of tokens. |
 | Start a new chat | Copy only the essential points manually into a new chat. At a natural topic boundary, this is the cleanest option. |
 
 Automatic safeguards prevent context overflow if you continue without compacting manually:
 
 - Sending a message past **90%** usage triggers automatic compaction before generating the reply.
-- Exceeding the **Auto-compact threshold** (150k tokens by default) also triggers automatic compaction even below 90%.
-- If a request hits the context limit before compaction, the chat compacts automatically and retries the reply. If recovery still fails, a notice prompts you to use **Compact** or start a new chat.
+- Exceeding the "**Auto-compact threshold**" (150k tokens by default) also triggers automatic compaction even below 90%.
+- If a request hits the context limit before compaction, the chat compacts automatically and retries the reply. If recovery still fails, a notice prompts you to use "**Compact**" or start a new chat.
 
 ## Put what must not be forgotten in the work plan
 
-Click **Work plan** in the header to open the work plan panel. Content written here is never summarized and carries over verbatim across compactions and into new chats.
+Click "**Work plan**" in the header to open the work plan panel. Content written here is never summarized and carries over verbatim across compactions and into new chats.
 
 - Record **constraints** (rules that continue to hold), **givens** (decisions the next step depends on), and **next steps** (ordering and dependencies).
-- Click **Edit** to modify the plan directly, or **Refresh** to regenerate it from recent messages—useful right after a change in direction.
+- Click "**Edit**" to modify the plan directly, or "**Refresh**" to regenerate it from recent messages—useful right after a change in direction.
 - Compaction automatically updates the work plan to reflect recent conversation.
-- Click **Clear** to empty the plan; conversation history and summaries remain intact.
+- Click "**Clear**" to empty the plan; conversation history and summaries remain intact.
 - Keep it focused on what would cause the next step to go wrong if omitted rather than listing completed work.
 
 ## Choose the reply language and the models
@@ -84,14 +84,14 @@ Configure defaults for new chats under **⚙ Settings → Assistant**:
 
 | Setting | Description |
 |---|---|
-| Reply language | **Match input** replies in the language of your prompt. Choosing Japanese or English forces replies in that language regardless of input. Does not affect **Translate with assistant** on files. |
+| Reply language | "**Match input**" replies in the language of your prompt. Choosing Japanese or English forces replies in that language regardless of input. Does not affect "**Translate with assistant**" on files. |
 | Agent priority | New chats start on the first connected CLI from the top and stay on that CLI. |
-| Assistant models | Selects the model built-in assistants use per CLI for new chats. **Recommended (currently: …)** shows the resolved model. |
+| Assistant models | Selects the model built-in assistants use per CLI for new chats. "**Recommended (currently: …)**" shows the resolved model. |
 | Auto-compact chat context | Enables or disables automatic compaction above 90% usage. |
 | Auto-compact threshold (tokens) | Compacts automatically once token usage exceeds this value (default: 150k). Lower values save tokens but compact more frequently. |
 | Appearance | Theme and background color for the assistant view, stored in this browser only. |
 
-When set to **Recommended**, each agent defaults to a fast, low-cost conversational model:
+When set to "**Recommended**", each agent defaults to a fast, low-cost conversational model:
 
 | Agent | Default model |
 |---|---|
@@ -113,11 +113,11 @@ The remaining settings on this tab (auto-responding to session reports, auto-pil
 
 ### "Your Claude login has expired"
 
-The chat runs on `claude` and the workspace's Claude login has expired. Click **Re-authenticate** in the notice to log in again, then click **Retry** to resend the message ([An agent stopped with "your login has expired"](../troubleshooting/agents.md#the-agent-stopped-saying-its-login-has-expired)).
+The chat runs on `claude` and the workspace's Claude login has expired. Click "**Re-authenticate**" in the notice to log in again, then click "**Retry**" to resend the message ([An agent stopped with "your login has expired"](../troubleshooting/agents.md#the-agent-stopped-saying-its-login-has-expired)).
 
 ### A different agent answered
 
-If the conversation's CLI fails before streaming any output due to a usage or rate limit, the next available CLI in **Agent priority** answers that turn once and a notice appears in the conversation.
+If the conversation's CLI fails before streaming any output due to a usage or rate limit, the next available CLI in "**Agent priority**" answers that turn once and a notice appears in the conversation.
 
 - The conversation's assigned agent does not change; once the limit lifts, subsequent turns return to the original CLI.
 - When a limit is close to resetting, no fallback occurs and the turn ends with an error.
