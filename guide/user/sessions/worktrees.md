@@ -23,7 +23,7 @@ The **Location** row in **Start working** summarizes where the session will star
 
 ## Choose the branch
 
-With **New worktree** selected, choose under **Branch** whether to cut a new branch or check out an existing one.
+With **"New worktree"** selected, choose under **"Branch"** whether to cut a new branch or check out an existing one.
 
 | Choice | Inputs | Behavior |
 |---|---|---|
@@ -55,7 +55,7 @@ In these cases, **New worktree** is unavailable and the session launches directl
 
 ## Launch inside a folder of the repository
 
-For monorepo tasks touching only a subdirectory such as `console/` or `apps/web`, restrict the agent's starting directory via **Working folder** under Location.
+For monorepo tasks touching only a subdirectory such as `console/` or `apps/web`, restrict the agent's starting directory via **"Working folder"** under Location.
 
 - Type a relative path directly or select one with **"Browse"** (leave empty for the repository root).
 - When combined with **New worktree**, the same relative path is resolved **inside the new worktree**.

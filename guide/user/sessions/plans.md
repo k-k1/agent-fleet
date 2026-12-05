@@ -52,7 +52,7 @@ On a revised claude plan card, **"Review again in ‹reviewer›"** appears as l
 
 ### Have it review again automatically
 
-On a claude plan card, **Review automatically, up to N rounds** sits beside **"Review again in …"**. It is off by default; `N` ranges from `1` to `10` (default: `3`).
+On a claude plan card, **"Review automatically, up to"** `N` rounds sits beside **"Review again in …"**. It is off by default; `N` ranges from `1` to `10` (default: `3`).
 
 When enabled, the revised plan is sent back to the same reviewer automatically whenever both conditions hold:
 
@@ -66,7 +66,7 @@ When enabled, the revised plan is sent back to the same reviewer automatically w
 | Parsed section | Reads only the **Verdict** section of the reviewer's reply, ignoring findings text. |
 | Active status | Card displays `auto-review 2/3`. |
 | Stopped status | Card displays `auto-review stopped at 2/3: ‹reason›`. |
-| When the count resets to 0 | When you switch to a different reviewer for that plan, or toggle auto-review off and back on. |
+| Counter reset | Resets to 0 when you switch to a different reviewer for that plan, or toggle auto-review off and back on. |
 
 Auto-review stops under any of the following conditions:
 

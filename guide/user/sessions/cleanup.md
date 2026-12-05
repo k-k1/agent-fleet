@@ -86,7 +86,7 @@ Each candidate carries a safety rating and reason:
 | **Keep** | Running, has uncommitted or unpushed changes, or is locked against deletion; skipped by cleanup. |
 
 - When every pull request of a stopped session is finished and at least one is merged, the reason displays **"PRs merged"** (based on the last fetch).
-- To clear a **Keep** item, stop the session or push its changes first.
+- To clear a **Keep** item, stop the session, commit and push changes, or unlock it depending on the reason ([A "Keep" row cannot be cleared](#a-keep-row-cannot-be-cleared)).
 - Archived sessions are excluded from cleanup candidates.
 
 > [!WARNING]
@@ -154,7 +154,7 @@ Locked items are skipped by cleanup and by automatic archiving of stopped sessio
 
 ### A "Keep" row cannot be cleared
 
-The row has a running session, uncommitted or unpushed changes, or a deletion lock. Stop the session, commit and push changes, or unlock the item depending on the reason, then survey again. To force deletion anyway, right-click the working copy row, choose **"Delete the working copy"**, and tick that row.
+The row has a running session, uncommitted or unpushed changes, or a deletion lock. Stop a running session, commit uncommitted changes, push unpushed changes, or unlock a locked item depending on the reason, then survey again. To force deletion anyway, unlock any locked row first, then right-click the working copy row, choose **"Delete the working copy"**, and tick that row.
 
 ### A locked session blocks worktree deletion
 

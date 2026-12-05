@@ -54,7 +54,7 @@ The dialog configures the prompt, execution environment, location, and details f
 
 Your last used agent in that repository and its last used model are preselected, so most launches only require typing a prompt. **Details** stays open across launches once opened; it opens automatically only if a field inside it blocks launch (such as an invalid budget), whereas agent, route, or model issues are reported in the strip.
 
-If no agent can be listed, the dialog explains why in one line: **No model route is available to you. Ask your administrator.** when your organization disallows all routes, or **You have switched off every agent.** with **Reset my settings** if you disabled all agents in **⚙ Settings → Agents**.
+If no agent can be listed, the dialog explains why in one line: **No model route is available to you. Ask your administrator.** when your organization disallows all routes, or **You have switched off every agent.** with **"Reset my settings"** if you disabled all agents in **⚙ Settings → Agents**.
 
 Inside the First prompt box, you can also:
 
@@ -155,11 +155,11 @@ Both actions live in the session's ⋯ menu (or right-click menu):
 - Branch prefixes can be swapped via buttons from repository naming rules (`feature/`, `fix/`, `hotfix/`, etc. by default); non-conforming names show a warning only.
 - Useful for replacing temporary `temp/…` branch names with descriptive names later.
 
-**Menu of repository {name}** in the same menu opens the parent repository's menu for quick commits or branch switching.
+**"Menu of repository ‹name›"** in the same menu opens the parent repository's menu for quick commits or branch switching.
 
 ## Start from your team's defaults
 
-If a tenant administrator configured launch defaults (agent, model, execution method, permissions, and budget), the dialog opens prefilled with those values. **Start** lists team repositories first with a `"Team"` badge; uncloned team repositories can also be picked to clone and start directly (offered only when exactly one of GitHub or Bitbucket is connected; with both or neither connected, use **Clone a new repository…**).
+If a tenant administrator configured launch defaults (agent, model, execution method, permissions, and budget), the dialog opens prefilled with those values. **Start** lists team repositories first with a `"Team"` badge; uncloned team repositories can also be picked to clone and start directly (offered only when exactly one of GitHub or Bitbucket is connected; with both or neither connected, use **"Clone a new repository…"**).
 
 - **Personal choices take precedence.** Your last choice in that repository and values in **⚙ Settings → Agents** override team defaults (Settings values matching Agent Fleet's built-in defaults count as unset; save them explicitly with **"Use as my default"** to override team defaults).
 - In **Details**, **"Use as my default"** saves the current agent, model (per agent), execution method, permissions, and budget as personal defaults (blank model or budget fields fall back to team values).

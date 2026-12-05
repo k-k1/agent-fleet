@@ -36,9 +36,9 @@ The chat's context row displays the cumulative spend against the budget, such as
 
 ## When it stops
 
-When a session stops at its budget, its row displays the **"paused: budget"** mark and the notification center shows **"Stopped by its budget"**.
+When a session stops at its budget, its row displays the **"paused: budget"** mark and the notification center shows **"Stopped after its turn: budget reached"** (or **"Halted mid-turn: far past its budget"** for a mid-turn halt).
 
-1. Click **"Raise budget & resume…"** in the row's ⋯ menu or on the notification.
+1. Click **"Raise budget & resume…"** in the row's ⋯ menu or **"Raise budget & resume"** on the notification.
 2. Check the spend so far and enter a higher budget (or enter `0` / leave blank to remove the budget).
 3. Press **"Raise & resume"**.
 

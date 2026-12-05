@@ -22,7 +22,7 @@ Opening a shell opens it in the main area without switching away from your curre
 | Group | Contents |
 |---|---|
 | **Home** | Shells opened in home, including shells opened by **Settings → Databases** to connect to a database, and shells whose folder is neither a repository nor a space (such as a deleted repository). |
-| Repository / worktree | Shells opened in that working directory (launched via **Open shell here** on a file-tree folder). |
+| Repository / worktree | Shells opened in that working directory (launched via **"Open shell here"** on a file-tree folder). |
 | Space | Shells opened in that space, listed under the space's display name. |
 
 Within each group, shells are ordered newest first.

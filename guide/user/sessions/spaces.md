@@ -15,7 +15,7 @@ A **space** is a dedicated folder under `~/spaces` for work that has no reposito
 2. Describe the task under **"What would you like done?"** (this text is sent as the first prompt). Paste, drag and drop, or attach files with **＋**.
 3. Under **Place**, **"New space"** is selected. Enter an optional display name (if omitted, the folder name is shown).
 4. **Details** remains collapsed with a summary of the selected agent, model, and options. Expand it only to change the agent, model route, model, execution method, reasoning effort, start mode, or tool permissions (no branch field exists because a space is not a repository).
-5. Press the launch button (labeled **"Start in a new space with ‹agent› · ‹model›"**, or **Start · ‹agent› · ‹model›** on narrow screens; you can also press `Ctrl+Enter` inside the box, or `Enter` depending on your send-key preference). If files are attached, select an agent that supports attachments or remove the files first.
+5. Press the launch button (labeled **"Start in a new space with ‹agent›"**, or **"Start in a new space with ‹agent› · ‹model›"** when a model name is displayed; on narrow screens both new and existing spaces use **Start · ‹agent›** or **Start · ‹agent› · ‹model›** with the full place label shown in the tooltip; you can also press `Ctrl+Enter` inside the box, or `Enter` depending on your send-key preference). If files are attached, select an agent that supports attachments or remove the files first.
 
 The session opens in the chat view.
 
@@ -26,11 +26,11 @@ The session opens in the chat view.
 
 ## Start in a space you used before
 
-To continue multi-day work in an existing space, open **Place** and select a previous space instead of **New space** (otherwise each launch creates a new space).
+To continue multi-day work in an existing space, open **"Place"** and select a previous space instead of **"New space"** (otherwise each launch creates a new space).
 
-- **Recent** lists the five spaces where you most recently started a session (spaces without sessions are ordered by creation time).
-- **All spaces** lists older spaces.
-- Selecting an existing space hides the name field (names are set at creation) and changes the button to **"Start in this space with ‹agent› · ‹model›"** (or **Start · ‹agent› · ‹model›** on narrow screens). The agent starts in that folder with access to files left by previous sessions.
+- **"Recent"** lists the five spaces where you most recently started a session (spaces without sessions are ordered by creation time).
+- **"All spaces"** lists older spaces.
+- Selecting an existing space hides the name field (names are set at creation) and changes the button to **"Start in this space with ‹agent›"** (or **"Start in this space with ‹agent› · ‹model›"** when a model name is displayed; on narrow screens the short label stays **Start · ‹agent›** / **Start · ‹agent› · ‹model›** while the tooltip keeps the full place label). The agent starts in that folder with access to files left by previous sessions.
 
 ### Concurrent-session protection
 
@@ -48,7 +48,7 @@ In the **Spaces** section of the Sessions view, hover over a space row, click th
 
 - Renaming updates only the Console display name; the folder path, files, and sessions remain unchanged.
 - A space appears in the Sessions view only while it contains at least one session or shell; deleting the last one hides the row while keeping the space and files on disk.
-- To rename a space with no remaining sessions, open **Place** on the Start screen (press **All spaces** if not listed under Recent) and click the pencil icon beside the space.
+- To rename a space with no remaining sessions, open **"Place"** on the Start screen (press **"All spaces"** if not listed under **"Recent"**) and click the pencil icon beside the space.
 
 ## Delete a space
 

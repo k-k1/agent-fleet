@@ -43,7 +43,7 @@ To populate the list, save a query first ([Connect an issue tracker](../integrat
 When more than 10 rows are listed, a **Find in this list** box appears to filter visible items by key, title, assignee, label, or repository.
 
 - Clear the filter with `×` or `Escape`.
-- When no rows match or a query only fetched a subset of results, click **"Search the tracker for …"** to query the tracker directly (available only while the workspace is running).
+- When no rows match or a query only fetched a subset of results, click **"Search the tracker for “‹query›”"** to query the tracker directly (available only while the workspace is running).
 
 ### When it refreshes
 
@@ -56,8 +56,8 @@ Click a row to open its detail view, showing state, type, source, assignee, sour
 
 ![The detail of GitHub issue demo/webshop#312. Below its state, assignee and labels are "Sessions already on this" and "Comment the work back", and under "Start this ticket" the Repository and "Where to work" choices with a Start button](../../assets/sessions-issue-en-light.webp)
 
-1. Under **Start this ticket**, pick the **Repository** to work in. The query's default repository or the issue's source repository is preselected (Jira issues carry no repository metadata, so verify the selection here).
-2. Choose an option under **Where to work**.
+1. Under **Start this ticket**, pick the **"Repository"** to work in. The query's default repository or the issue's source repository is preselected (Jira issues carry no repository metadata, so verify the selection here).
+2. Choose an option under **"Where to work"**.
 
    | Choice | Behavior |
    |---|---|
@@ -119,7 +119,7 @@ In addition to the originating ticket, sessions are linked to tickets and pull r
 
 - Linked items appear on the session row (click to open detail) and persist even if the session switches branches.
 - An item's detail lists linked sessions with their link role (`started for`, `created`, `working on`, `reviewing`, `watching`).
-- Archived sessions can be inspected and restored from **Sessions already on this**: clicking one opens a restore confirmation dialog, and approving it restores the session to the list and opens it (if its working folder is missing, the conversation is read-only and cannot resume). Deleted sessions are marked "Deleted".
+- Archived sessions can be inspected and restored from **Sessions already on this**: clicking one opens a restore confirmation dialog, and approving it restores the session and opens it once it appears in the refreshed list (if only the restored toast appears, it opens after the list refreshes; if its working folder is missing, the conversation is read-only and cannot resume). Deleted sessions are marked "Deleted".
 - Pull requests merged or closed as of the last read appear dimmed at the end of the row.
 - While the workspace is stopped, links are shown as of the last time it ran.
 
@@ -159,7 +159,7 @@ GitHub and Bitbucket pull requests that the connection has permission to merge d
 
 ### Start a review
 
-**Review this pull request** is collapsed by default. Expand it and press **"Start review"** to launch a review session.
+**"Review this pull request"** is collapsed by default. Expand it and press **"Start review"** to launch a review session.
 
 - The new worktree checks out the pull request's head branch instead of cutting a new branch.
 - The initial prompt requests a code review rather than an implementation plan.
