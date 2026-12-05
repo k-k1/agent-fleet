@@ -51,7 +51,7 @@ Node / Vite、Spring Boot、API のみ、フロントエンドと API を組み�
 
 `kubernetes` ランタイム（プレビュー版）と `ecs`（Fargate）では、ブラウザペイン、エージェント向けの Chromium 接続、ヘッドレス Chromium を利用できません。`ecs-ec2`、`docker`、`native` はこれらの機能に対応しています。詳細は[デプロイ形態](deploy-targets.ja.md)を参照してください。
 
-Chromium の実行にはサンドボックスが必要です。Kubernetes では、Pod Security の `restricted` レベルで NoNewPrivs が有効になり、setuid の `chrome-sandbox` が権限を昇格できません。デフォルトの seccomp プロファイルもユーザー名前空間の作成を拒否します。Fargate タスクには `SYS_ADMIN` を追加できず、デフォルトの seccomp プロファイルが setuid ヘルパーによる名前空間の作成を拒否します。Agent Fleet はサンドボックスを有効にした状態で Chromium を実行します。
+Chromium の実行にはサンドボックスが必要です。Kubernetes では、Pod Security の `restricted` レベルで NoNewPrivs が有効になり、setuid の `chrome-sandbox` が権限を昇格できません。デフォルトの seccomp プロファイルもユーザー名前空間の作成を拒否します。Fargate タスクには `SYS_ADMIN` を追加できず、デフォルトの seccomp プロファイルが setuid ヘルパーによる名前空間の作成を拒否します。Agent Fleet で Chromium を実行するには、サンドボックスが有効である必要があります。
 
 ブラウザ機能に対応していないデプロイメントでは、以下の動作が全メンバーに適用されます。ワークスペースの停止中も同じです。
 
@@ -64,4 +64,6 @@ Chromium の実行にはサンドボックスが必要です。Kubernetes では
 
 Console のペインはメンバーが操作します。エージェントには、ペインを開く、操作する、表示を確認するツールはありません。正確なポートとパスを伝え、**プレビュー** → **ペインで開く**へ案内してください。
 
-画面を検証する場合は、別のヘッドレス Chromium を操作し、確認方法を明記してください。`AF_BROWSER_UNAVAILABLE` が設定されている場合は、ブラウザペインもヘッドレス Chromium も利用できません。テストと HTTP で動作を確認し、メンバーには軽量プレビューを案内して、画面表示は確認できなかったことを伝えてください。詳細は[デプロイ形態ごとの対応](#デプロイ形態ごとの対応)を参照してください。
+画面の検証結果は、自分で表示を確認したページに基づいて報告してください。別のヘッドレス Chromium を操作し、確認方法を明記してください。
+
+`AF_BROWSER_UNAVAILABLE` が設定されている場合は、ブラウザペインもヘッドレス Chromium も利用できません。テストと HTTP で動作を確認し、メンバーには軽量プレビューを案内して、画面表示は確認できなかったことを伝えてください。詳細は[デプロイ形態ごとの対応](#デプロイ形態ごとの対応)を参照してください。

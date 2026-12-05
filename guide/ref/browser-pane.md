@@ -64,4 +64,6 @@ When the workspace runtime lacks browser support, all members of the deployment 
 
 The member operates the Console pane. Agents have no tool to open, control, or view it. Provide the exact port and path and direct the member to **Preview** → **Open in pane**.
 
-For visual verification, operate a separate headless Chromium instance and identify how the UI was checked. If `AF_BROWSER_UNAVAILABLE` is set, the workspace has neither a browser pane nor headless Chromium. Verify with tests and HTTP checks, direct the member to lightweight preview, and state that visual verification was unavailable. See [deployment support](#deployment-support).
+Base visual verification reports on a page you have inspected directly. Operate a separate headless Chromium instance and identify how the UI was checked.
+
+If `AF_BROWSER_UNAVAILABLE` is set, the workspace has neither a browser pane nor headless Chromium. Verify with tests and HTTP checks, direct the member to lightweight preview, and state that visual verification was unavailable. See [deployment support](#deployment-support).

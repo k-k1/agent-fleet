@@ -41,7 +41,7 @@ This page lists supported repository sources and the operations available in the
 
 ³ Connecting GitHub also connects the Copilot agent. Disconnecting GitHub disconnects Copilot.
 
-⁴ Local includes working directories with no remote managed by this feature, such as folders created in the workspace and manually cloned repositories. The Console does not push local repositories.
+⁴ **Local** refers to a working copy without a remote, such as a new workspace folder or a manually cloned working copy without a remote. Local working copies have no push destination.
 
 ⁵ SVN checkouts are flat working copies. The Git branch, worktree, and commit graph views do not apply. SVN repositories offer read-only **Show log** for a linear list of revisions and per-revision diffs. **Local changes** displays the results of `svn status`.
 

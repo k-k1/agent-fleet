@@ -31,7 +31,7 @@ Each session in the left pane has a status icon at the end of its entry. Hover o
 | Awaiting permission | It waits for permission to run a command or make an edit. |
 | Waiting for limit reset · 19:50 | A usage limit stopped the turn. The time appears when automatic resume is scheduled. |
 | Limit reached — action needed | The session is paused in the usage-limit menu. Continue in the terminal. |
-| Spend limit — needs a raise | The session reached a spend or balance limit. Raise the limit or add credits to continue. |
+| Spend limit — needs a raise | The session reached a spend or balance limit and stays paused until you raise the limit or add credits. |
 | Login expired — sign in again | The agent's sign-in expired. Sending a message cannot start a turn ([Fix an agent's login or a missing model](../user/troubleshooting/agents.md#login-expired-sign-in-again-and-sending-starts-nothing)). |
 | Running | A shell or SSM session, which reports no state, is running. |
 
@@ -74,7 +74,7 @@ The watch count comes from the chat watch list and includes timers. It excludes 
 | Speaker | This session's reply is being read aloud. |
 | Wand | The session is attached to an image studio. Select it to open the studio ([Finish an image in the studio](../user/images/studio.md)). |
 | Inbox | The session started from an inbox request. Hover to see the sender ([Ask a teammate through the inbox](../user/team/inbox.md)). |
-| Lock | The session is locked against deletion. Automatic cleanup excludes it ([Clear away finished sessions](../user/sessions/cleanup.md#lock-something-against-deletion)). |
+| Lock | A deletion lock protects the session from manual deletion and automatic cleanup ([Clear away finished sessions](../user/sessions/cleanup.md#lock-something-against-deletion)). |
 | Pause mark | **Keep awake** is active. Hover to see the remaining time ([Stop when done, or keep a session awake](../user/sessions/auto-stop.md)). |
 | Stop mark | The session is scheduled to stop when the current turn ends ([Stop when done, or keep a session awake](../user/sessions/auto-stop.md)). |
 | Pulse | The session stopped when its estimated spend reached its budget ([Stop a session that spends too much with a budget](../user/sessions/budget.md#when-it-stops)). |
@@ -87,10 +87,10 @@ Related links can appear below the session name.
 
 | Shown | Meaning |
 |---|---|
-| Pull request | The pull request of the branch the session works on. The icon shows open, draft, merged or closed, and an open one also shows its CI result. Press it to open it on GitHub or Bitbucket. |
-| Linked items | Tickets linked to the session. Press one to open its details ([Start from an issue or a ticket](../user/sessions/from-issues.md#how-sessions-and-tickets-are-linked)). |
-| Merged | Every pull request of the session is finished (at least one merged) and the session is not working. Press it to archive the session after a confirmation. |
-| A port such as `:5173` | A port the session's processes listen on. Press it to open it in a preview ([See a web app you started](../user/preview/browser-pane.md)). |
+| Pull request | The pull request of the branch the session works on. The icon shows open, draft, merged or closed, and an open one also shows its CI result. Select it to open the pull request on GitHub or Bitbucket. |
+| Linked items | Tickets linked to the session. Select a ticket to open its details ([Start from an issue or a ticket](../user/sessions/from-issues.md#how-sessions-and-tickets-are-linked)). |
+| Merged | Every pull request of the session is finished (at least one merged) and the session is not working. Select it to archive the session after confirmation. |
+| A port such as `:5173` | A port the session's processes listen on. Select it to open a preview ([See a web app you started](../user/preview/browser-pane.md)). |
 | Moved to … · Move to … unfinished | A session moved to another agent ([Hand off to another session or agent](../user/sessions/handoff.md#move-to-another-agent)). |
 
 - The pull request appears only when origin is github.com or bitbucket.org and that service is connected under ⚙Settings → "Connections". It does not appear on the default branch.
@@ -155,7 +155,7 @@ The status and its details can also show the following information.
 | Shown | Where | Meaning |
 |---|---|---|
 | AWS and Google Cloud marks | Workspace action bar | The login state of your profiles ([AWS profiles reference](aws-profiles.md#aws-badge), [Use Google Cloud](../user/integrations/gcloud.md#the-google-cloud-badge-in-the-ws-bar)) |
-| Restart needed | Beside the power button | The workspace still runs the version from before an update. Press it for "**Restart now**" ([Stop the workspace at the end of the day](../user/start/end-of-day.md#a-new-version-is-available-and-restart-needed)) |
+| Restart needed | Beside the power button | The workspace still runs the version from before an update. Select it to display **Restart now** ([Stop the workspace at the end of the day](../user/start/end-of-day.md#a-new-version-is-available-and-restart-needed)) |
 | Moves to a new slot | Beside the power button | An administrator marked this workspace's machine for replacement. The next start is a little slower; files and logins carry over |
 | Not responding | Beside the power button | The Agent has not answered for several minutes ([Fix a workspace that will not start or has stopped](../user/troubleshooting/workspace.md#not-responding-appears-beside-the-power-button)) |
 | Number on the inbox button | Top of the screen | New inbox items plus handoffs waiting for you to accept them ([Ask a teammate through the inbox](../user/team/inbox.md)) |
@@ -238,16 +238,20 @@ The session's **⋯**, right-click, the session tab, and cards in the sessions o
 
 See [Launch a session from a repository](../user/code/launch-from-repo.md#right-click-menu).
 
-| Group | Git menu items |
+The Git menu can include the following items. The groups follow the menu's separators.
+
+| Menu group | Items |
 |---|---|
-| View and edit | Open commit graph, Open the folder, Commit changes, Switch branch |
-| Names and updates | Copy the branch name, Copy the directory name, Fast-Forward, Initialize Git Flow |
-| Settings and sharing | Project settings…, Skills…, Share… |
-| Sessions | Launch Shell, Start an image studio, Working sets, Stop the sessions below, Archive all stopped sessions, Archived sessions of this working copy |
+| Repository | Open commit graph, Open the folder, Commit changes, Switch branch, Copy the branch name, Copy the directory name, Fast-Forward, Initialize Git Flow, Project settings…, Skills…, Share… |
+| Shell | Launch Shell |
+| Image studio | Start an image studio |
+| Working sets | Working sets |
+| Session management | Stop the sessions below, Archive all stopped sessions, Archived sessions of this working copy |
 | Deletion | Lock against deletion, Delete the working copy |
 
-- Subversion working copies offer **Show log**, **Local changes**, **Update (svn)**, **Clean up lock (svn)**, and **Re-authenticate (svn)** ([Use a Subversion repository](../user/code/svn.md)).
-- Select a repository entry to expand or collapse it. Ctrl/⌘+click or middle-click opens its commit graph in a new pane.
+Subversion working copies have a provider-specific set of items in place of the Git operations. It includes **Show log**, **Local changes**, **Update (svn)**, **Clean up lock (svn)**, and **Re-authenticate (svn)**. See [using a Subversion repository](../user/code/svn.md).
+
+Select a repository entry to expand or collapse it. Ctrl/⌘+click or middle-click opens its commit graph in a new pane.
 
 ### Files and folders
 

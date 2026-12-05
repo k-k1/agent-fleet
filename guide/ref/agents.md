@@ -47,7 +47,7 @@ Agent Fleet provides 11 session kinds. Nine are for coding agents. lcpp and muse
 
 ² cursor and agy encode reasoning effort in the model name and have no separate control.
 
-³ Managed cursor sessions keep no local conversation log, so a stopped session has no history to display. The live mirror works while the session runs, with simplified tool output. Terminal (CLI) sessions persist readable history. kiro persists readable history under Managed execution as well.
+³ Managed cursor sessions keep no local conversation log, so a stopped session has no history to display. The live mirror works while the session runs, with simplified tool output. Terminal (CLI) cursor sessions persist readable history. kiro persists readable history under Managed execution as well.
 
 ⁴ The picker lists the skills and commands that the CLI can discover and launch. This mechanism is unverified for copilot, kiro, agy, and lcpp. lcpp runs without a CLI. Skills from a repository's `SKILL.md` tree written for another convention reach these kinds through instruction injection.
 
@@ -153,7 +153,7 @@ See [stopping a turn with queued messages](../user/sessions/queue.md#stop-a-turn
 
 ### Terminal (CLI)
 
-**Stop** sends the CLI interrupt key. Most CLIs receive Esc. opencode receives Esc twice, and cursor and copilot receive Ctrl+C during an active turn. When no turn is running, cursor and copilot return a message indicating that state.
+**Stop** sends the CLI interrupt key. Most CLIs receive Esc. opencode receives Esc twice, and cursor and copilot receive Ctrl+C during an active turn. For cursor and copilot, **Stop** reports that no turn is running when the session is idle.
 
 The following results were measured once per CLI with a prompt entered during a turn. Behavior may change with CLI updates.
 
@@ -248,7 +248,7 @@ Agent Fleet stops the session when it detects settings it cannot pin. These incl
 This route is available when at least one profile under **Settings** → **AWS profiles/SSM** has **Model route** enabled. The operator does not need to enable a separate setting. See [Amazon Bedrock route](bedrock-route.md).
 
 1. Select **Amazon Bedrock** under **Model route** and choose a profile. If you leave the region blank, the profile supplies it.
-2. Enter the **Bedrock model ID** using the Bedrock format for a model ID or system inference profile ID, such as `anthropic.…` or `us.anthropic.…`. Names such as `opus` or `claude-…`, and ARNs, are invalid.
+2. Enter the required **Bedrock model ID** using the Bedrock format for a model ID or system inference profile ID, such as `anthropic.…` or `us.anthropic.…`. Names such as `opus` or `claude-…`, and ARNs, are invalid.
 
 Claude sets that ID using `--model` and its `ANTHROPIC_*_MODEL` variables. Subagents use the same ID and fallback to another model is disabled. The CLI header displays **Amazon Bedrock**.
 
@@ -268,7 +268,7 @@ When the API key's account runs out of credit, the turn fails with `Credit balan
 
 **Continue on the API route** appears when a session explicitly started on `anthropic-subscription` is **Waiting for limit reset** and a saved API key can start it. Sessions created without an explicit route and sessions in the **Spend limit** state are ineligible. Waiting or switching routes cannot clear a spend limit.
 
-The confirmation explains per-token billing. The first response may be slower and cost more if the prompt cache is unavailable on the new route. The dialog also links to the alternative claude.ai usage-credit setting, which applies to all sessions on that sign-in. Agent Fleet leaves this setting unchanged. Usage beyond the window is billed at API rates.
+The confirmation explains per-token billing. The first response may be slower and cost more if the prompt cache is unavailable on the new route. The dialog also links to the alternative claude.ai usage-credit setting, which applies to all sessions on that sign-in. Agent Fleet leaves this setting unchanged. With usage credits, usage beyond the window is billed at API rates.
 
 On confirmation, Agent Fleet cancels the scheduled automatic resume, stops the old process, saves the new route, and restarts the session. It submits one “carry on” message as ordinary user input. Later turns are recorded as metered `anthropic-api` usage. Earlier turns retain their original route.
 
@@ -319,7 +319,7 @@ Choose an agent based on the accounts or authentication methods you already use 
 | muse | Meta account or Meta Model API key |
 | lcpp | Deployment engine or network llama-server, without a vendor sign-in or subscription limit |
 
-The coding agents support viewing conversations, replying from the mirror, and handing off to another agent. See the capability table for image paste and Managed execution support. The context gauge is available on claude, codex, opencode, kiro, lcpp, and muse. Codex and opencode can share processes under Managed execution, limiting process overhead when multiple sessions run at once.
+The coding agents support viewing conversations, replying from the mirror, and handing off to another agent. See the capability table for image paste and Managed execution support. The context gauge is available on claude, codex, opencode, kiro, lcpp, and muse. Codex and opencode normally run without a dedicated process for each Managed session, reducing overhead when multiple sessions run at once.
 
 ## lcpp hardware measurements
 
@@ -327,8 +327,8 @@ The coding agents support viewing conversations, replying from the mirror, and h
 
 ### Startup and context
 
-- Provisioning and starting a stopped engine instance took roughly 3.5 to 7 minutes. Most measured starts took 4 to 5 minutes, and one timed out at 302 seconds. Later turns respond quickly while the instance stays running.
-- Use a context window of at least 8,000 tokens. At 3,500 tokens, Gemma and Qwen3-Coder compacted repeatedly and the harness stopped to prevent an infinite loop. Both completed at 8,000 tokens, and compaction did not occur at 24,000 tokens.
+- The first turn waits for the engine to provision and start an instance if it is stopped. This took roughly 3.5 to 7 minutes. Most measured starts took 4 to 5 minutes, and one timed out at 302 seconds. Later turns respond quickly while the instance stays running.
+- Use a context window of at least 8,000 tokens. At 3,500 tokens, Gemma and Qwen3-Coder compacted repeatedly and the harness deliberately stopped to prevent an infinite loop. Both completed at 8,000 tokens, and compaction did not occur at 24,000 tokens.
 - Changing models on the same engine did not cause another cold start. Only the initial instance provisioning incurred that startup cost.
 
 ### Model families and turn counts
@@ -378,15 +378,15 @@ The muse assistant uses one headless run per turn and retains the conversation a
 
 ¹² Agent Fleet captures the muse conversation while the session runs so it can display history after the session stops. Muse Code's own session file is an internal runtime log and is unused for the displayed history.
 
-¹³ muse does not request tool approval and has no skip-approval control. The container security profile prevents Muse Code from creating its sandbox. The flag used to disable the sandbox also removes filesystem and local network restrictions. Policy allows calls before approval is considered. In testing, muse wrote a file outside its working directory without confirmation. A muse session has the same container access as `shell`, and the warning above applies.
+¹³ The dash for muse in **Choosing to skip permission prompts** indicates that tools run without an approval gate. muse has no skip-approval control. The container security profile prevents Muse Code from creating its sandbox. The flag used to disable the sandbox also removes filesystem and local network restrictions. Policy allows calls before approval is considered. In testing, muse wrote a file outside its working directory without confirmation. A muse session has the same container access as `shell`, and the warning above applies.
 
 ¹⁴ When **Contributor mode** is enabled, Meta may use conversations, including cross-session messages, for product improvement. Agent Fleet sets the mode explicitly on each muse process that handles conversations. It is off by default. Enable it under **Settings** → **Agents** → **Muse Code** → **Behaviour**.
 
 Existing sessions retain the mode set at creation across stops, starts, Agent restarts, forks, and recreations. Changes apply to new sessions and the next assistant chat or AI assist turn. Only the Console can enable this setting.
 
-Muse Code 1.3 offered a `-contributor` version of each model and defaulted to that version. If the host still lists these variants, Agent Fleet configured to **Default** chooses the newest model without the contributor clause. The variants remain available for explicit selection. Configure the default model and reasoning effort (`none` through `ultra`) in the same **Behaviour** settings.
+Muse Code 1.3 offered a `-contributor` version of each model and defaulted to that version. If the host still lists these variants, a session launched on **Default** runs on the newest model without the contributor clause. The variants remain available for explicit selection. Configure the default model and reasoning effort (`none` through `ultra`) in the same **Behaviour** settings.
 
-Under **Settings** → **AI**, the recommended assistant selects the newest model without the contributor clause. If Agent Fleet cannot read the model list, it rejects the turn without falling back to Muse Code's default.
+When the recommended assistant model is selected under **Settings** → **AI**, the assistant uses the newest model without the contributor clause. If Agent Fleet cannot read the model list, it rejects the turn without falling back to Muse Code's default.
 
 ¹⁵ The muse chip displays the last subscription usage reading received from a running session. Muse Code reports usage over its session protocol after a turn finishes. Agent Fleet cannot fetch it directly. Before the first reading, “—” means that usage has not been observed.
 
@@ -406,7 +406,7 @@ Integration tools require approval before execution. Agent Fleet runs the tools 
 
 ¹⁹ lcpp lists models from the configured llama.cpp server and requires an explicit choice at launch. The same task can incur different costs for different models. In one measurement it took 29 turns on one family and 164 on another, and both completed correctly. Switching models reuses the instance. See [lcpp hardware measurements](#lcpp-hardware-measurements).
 
-²⁰ codex and opencode support forks in Managed execution because their CLI launch commands cannot pass a fork point. lcpp and muse always run Managed. An opencode 2 Terminal (CLI) session can also fork when attached to a shared server, which accepts the fork point. A Terminal session on a private server cannot fork.
+²⁰ codex and opencode can normally fork only in Managed execution because their CLI launch commands cannot pass a fork point. lcpp and muse always run Managed. An opencode 2 Terminal (CLI) session can also fork when attached to a shared server, which accepts the fork point. A Terminal session on a private server cannot fork.
 
 ²¹ Set copilot Plan mode at launch or switch it in the Managed settings.
 

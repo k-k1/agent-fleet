@@ -6,7 +6,7 @@ af-clean	af	af-clean	af-clean	cli/af-clean.md	Apache-2.0	https://github.com/k-k1
 af-db	af	af-db	af-db	cli/af-db.md	Apache-2.0	https://github.com/k-k1/agent-fleet/blob/main/LICENSE	release	Running PostgreSQL and MySQL in the workspace and displaying connection URLs	ワークスペース内での PostgreSQL と MySQL の実行、接続 URL の表示
 af-gcloud-exec	af	af-gcloud-exec	af-gcloud-exec	cli/af-gcloud-exec.md	Apache-2.0	https://github.com/k-k1/agent-fleet/blob/main/LICENSE	release	Single-command execution with a Google Cloud profile token	Google Cloud プロファイルのトークンによる単一コマンドの実行
 af-memory	af	af-memory	af-memory	cli/af-memory.md	Apache-2.0	https://github.com/k-k1/agent-fleet/blob/main/LICENSE	release	Listing, importing, writing back, and linting Agent Fleet memory from a terminal	ターミナルからの Agent Fleet メモリの一覧表示、取り込み、書き戻し、リント
-af-scratch	af	af-scratch	af-scratch	cli/af-scratch.md	Apache-2.0	https://github.com/k-k1/agent-fleet/blob/main/LICENSE	release	Moving build output to the working disk on deployments that provide one	作業ディスクを備えたデプロイメントでのビルド成果物の移動
+af-scratch	af	af-scratch	af-scratch	cli/af-scratch.md	Apache-2.0	https://github.com/k-k1/agent-fleet/blob/main/LICENSE	release	Moving build output to the working disk on deployments that provide one	ビルド成果物の作業ディスクへの移動（作業ディスクを備えたデプロイメント）
 af-watch-hook	af	af-watch-hook	af-watch-hook	cli/af-watch-hook.md	Apache-2.0	https://github.com/k-k1/agent-fleet/blob/main/LICENSE	release	Private repository webhooks for notifying watches	ウォッチへの通知に使うプライベートリポジトリの Webhook の追加
 gh	signin	gh	GitHub CLI (`gh`)	https://github.com/cli/cli	MIT	https://github.com/cli/cli/blob/v{version}/LICENSE	arg:GH_VERSION	GitHub command-line access with the Git hosting connection	Git ホスティング接続による GitHub のコマンドライン操作
 bkt	signin	bkt	Bitbucket CLI (`bkt`)	https://github.com/avivsinai/bitbucket-cli	MIT	https://github.com/avivsinai/bitbucket-cli/blob/v{version}/LICENSE	arg:BKT_VERSION	Bitbucket pull requests and pipelines with the Git hosting connection	Git ホスティング接続による Bitbucket のプルリクエストとパイプラインの操作
@@ -35,7 +35,7 @@ bat	util	bat	bat	https://github.com/sharkdp/bat	MIT OR Apache-2.0	https://github
 jq	util		jq	https://jqlang.org/	MIT	https://github.com/jqlang/jq/blob/master/COPYING	apt:jq	JSON processor	JSON の処理
 uv	util		uv	https://github.com/astral-sh/uv	MIT OR Apache-2.0	https://github.com/astral-sh/uv#license	latest:uv	Python package and tool manager (`uv`, `uvx`)	Python パッケージとツールの管理（`uv`、`uvx`）
 npm	util		npm	https://github.com/npm/cli	Artistic-2.0	https://github.com/npm/cli/blob/v{version}/LICENSE	arg:NPM_VERSION	Node.js package manager	Node.js のパッケージマネージャー
-gitleaks	util	gitleaks	gitleaks	https://github.com/gitleaks/gitleaks	MIT	https://github.com/gitleaks/gitleaks/blob/v{version}/LICENSE	arg:GITLEAKS_VERSION	Pre-push scan for committed credentials	push 前にコミット済みの認証情報を検出するスキャン
+gitleaks	util	gitleaks	gitleaks	https://github.com/gitleaks/gitleaks	MIT	https://github.com/gitleaks/gitleaks/blob/v{version}/LICENSE	arg:GITLEAKS_VERSION	Scan for committed credentials before pushing	push 前のコミット済み認証情報の検査
 rtk	util	rtk	rtk	https://github.com/rtk-ai/rtk	Apache-2.0	https://github.com/rtk-ai/rtk/blob/v{version}/LICENSE	arg:RTK_VERSION	Shorter command output to reduce agent token usage	エージェントのトークン使用量を減らすコマンド出力の短縮
 node	runtime		Node.js	https://nodejs.org/	MIT	https://github.com/nodejs/node/blob/main/LICENSE	from:node;select	JavaScript runtime	JavaScript のランタイム
 go	runtime		Go	https://go.dev/	BSD-3-Clause	https://github.com/golang/go/blob/go{version}/LICENSE	arg:GO_VERSION;select	Go toolchain	Go のツールチェーン
