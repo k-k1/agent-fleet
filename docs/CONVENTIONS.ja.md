@@ -7,7 +7,7 @@
 
 ```
 python3 scripts/docs-check.py           # CI が走らせるもの
-python3 scripts/docs-check.py --strict  # warn を error に格上げ
+python3 scripts/docs-check.py --strict  # guide ページで旧語彙の規則も強制する。サイズ警告は warn のまま
 ```
 
 ## 1. 1 ファイルに寿命は 1 つ

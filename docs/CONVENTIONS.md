@@ -7,7 +7,7 @@ mechanical parts; run it before you push.
 
 ```
 python3 scripts/docs-check.py           # what CI runs
-python3 scripts/docs-check.py --strict  # warnings become errors
+python3 scripts/docs-check.py --strict  # also enforce legacy vocabulary rules on guide pages; size warnings stay warnings
 ```
 
 ## 1. One lifetime per file
