@@ -32,10 +32,9 @@ Control Plane を停止してから `af reset` を実行します。Control Plan
 # 1. systemd のユーザー unit を設定したなら、先に止めて消す
 systemctl --user disable --now agent-fleet 2>/dev/null
 systemctl --user disable --now agent-fleet-update.timer 2>/dev/null   # 自動更新のタイマー
-rm -rf ~/.config/systemd/user/agent-fleet.service \
-      ~/.config/systemd/user/agent-fleet-update.service \
-      ~/.config/systemd/user/agent-fleet-update.service.d \
-      ~/.config/systemd/user/agent-fleet-update.timer
+U="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+rm -f -- "$U/agent-fleet.service" "$U/agent-fleet-update.service" "$U/agent-fleet-update.timer"
+rm -rf -- "$U/agent-fleet.service.d" "$U/agent-fleet-update.service.d"   # version-pin drop-ins
 # 設定していなければ、`af start` を Ctrl-C で止めるだけ
 
 # 2. データを全部消す（残すなら飛ばす。データはプログラムとは別の場所にある）

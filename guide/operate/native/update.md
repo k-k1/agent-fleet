@@ -53,7 +53,7 @@ Restart the main service from the Console or a shell to apply the staged version
 
 ## Pin a version
 
-Set `AF_VERSION=<v>` in **both** the `agent-fleet` and the `agent-fleet-update` units, as a systemd drop-in so the setting survives rerunning `install.sh`:
+Pin the daily timer with a systemd drop-in on `agent-fleet-update.service`, so the setting survives rerunning `install.sh`:
 
 ```bash
 systemctl --user edit agent-fleet-update.service   # add the two lines below, then save
@@ -64,12 +64,15 @@ systemctl --user edit agent-fleet-update.service   # add the two lines below, th
 Environment=AF_VERSION=<v>
 ```
 
-Do the same for `agent-fleet.service`. Check the result with `systemctl --user show agent-fleet-update.service -p Environment`.
+Check the result with `systemctl --user show agent-fleet-update.service -p Environment`. The drop-in is stored in `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/agent-fleet-update.service.d/`.
 
-`af update` uses the pinned version as its target and skips the update when that version is already installed. See [Configure the systemd service](service.md) for the unit format.
+`af update` uses the pinned version as its target and skips the update when that version is already installed.
 
 > [!WARNING]
-> Do not edit `agent-fleet-update.service` itself. The installer rewrites that file on every run and discards the change; the drop-in under `~/.config/systemd/user/agent-fleet-update.service.d/` is never touched.
+> Do not edit `agent-fleet-update.service` itself. Whenever it sets up auto-update, the installer rewrites that file and discards the change; the drop-in directory is never touched.
+
+> [!NOTE]
+> The pin applies to the daily timer only. `agent-fleet.service` runs whatever the `af` symlink points to, and rerunning `install.sh` moves it to the latest release. To stay on one version, also pass `AF_VERSION=<v>` when you rerun the installer and when you run `af update` from a shell.
 
 ## Replace it from a tar
 

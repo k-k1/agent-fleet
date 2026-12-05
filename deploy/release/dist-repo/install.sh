@@ -125,7 +125,7 @@ if [ "${AF_NO_AUTOUPDATE:-}" != 1 ] \
   && systemctl --user show-environment >/dev/null 2>&1; then
   UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
   mkdir -p "$UNIT_DIR"
-  # The two unit files below are rewritten on every run. A version pin therefore lives in a
+  # The two unit files below are rewritten on every run that reaches this block. A version pin therefore lives in a
   # drop-in (agent-fleet-update.service.d/*.conf), a directory this script never writes or
   # removes; an Environment=AF_VERSION= edited into the unit itself would be lost on a rerun
   # and the daily timer would stage the latest release again.

@@ -53,7 +53,7 @@ systemctl --user list-timers agent-fleet-update.timer     # 次に動く時刻
 
 ## バージョンを固定する
 
-`agent-fleet` と `agent-fleet-update` の両ユニットに `AF_VERSION=<v>` を、`install.sh` を再実行しても消えないよう systemd の drop-in として設定します。
+日次タイマーは、`agent-fleet-update.service` への systemd の drop-in で固定します。`install.sh` を再実行しても消えません。
 
 ```bash
 systemctl --user edit agent-fleet-update.service   # 下の 2 行を追加して保存
@@ -64,12 +64,15 @@ systemctl --user edit agent-fleet-update.service   # 下の 2 行を追加して
 Environment=AF_VERSION=<v>
 ```
 
-`agent-fleet.service` にも同じ設定をします。`systemctl --user show agent-fleet-update.service -p Environment` で反映を確認できます。
+`systemctl --user show agent-fleet-update.service -p Environment` で反映を確認できます。drop-in は `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/agent-fleet-update.service.d/` に保存されます。
+
+`af update` は固定バージョンを取得対象とし、インストール済みの場合は更新を省略します。
 
 > [!WARNING]
-> `agent-fleet-update.service` 本体は編集しないでください。インストーラーが実行のたびに書き直し、変更が失われます。`~/.config/systemd/user/agent-fleet-update.service.d/` の drop-in は書き換えられません。
+> `agent-fleet-update.service` 本体は編集しないでください。インストーラーは自動更新を設定するたびにこのファイルを書き直し、変更が失われます。drop-in のディレクトリは書き換えられません。
 
-`af update` は固定バージョンを取得対象とし、インストール済みの場合は更新を省略します。ユニットの形式は [systemd サービスの設定](service.ja.md)を参照してください。
+> [!NOTE]
+> 固定の対象は日次タイマーだけです。`agent-fleet.service` は `af` のシンボリックリンクの指す版を起動し、`install.sh` を再実行すると最新版に移ります。同じ版を保つには、インストーラーの再実行時とシェルから `af update` を実行するときにも `AF_VERSION=<v>` を付けてください。
 
 ## tar で入れ替える
 
