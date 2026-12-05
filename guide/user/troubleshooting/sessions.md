@@ -7,157 +7,145 @@ source_of_truth: "the session rows in the Console's left pane and the messages t
 
 English | [日本語](sessions.ja.md)
 
-Find the cause and the fix when a session has vanished from the list, will not resume, stopped partway, or when sharing or a scheduled run does not work.
+Diagnose and resolve issues when a session disappears from the list, fails to resume, stops partway through a turn, or when sharing or scheduled runs do not behave as expected.
 
 ## Sessions or repositories have vanished from the left pane
 
-First check that the bar at the very top of the Sessions view says **"All"**.
-With a working set selected, repositories, conversations and sessions outside that set are not shown. Nothing was deleted: switch back to "All" and they return.
+First, verify that the filter bar at the top of the **Sessions** view is set to **"All"**. When a working set is selected, repositories, conversations, and sessions outside that set are hidden. Nothing is deleted; switching back to **"All"** restores them.
 
-If it is still missing, check these:
+If the item is still missing, check the following:
 
-- **Was it archived?** You can restore it from the archive list
-- **Was it tidied away by cleanup?** A deleted session can be brought back from the trash
+- **Archived**: Restore it from the archive list.
+- **Removed by cleanup**: Recover deleted sessions from the trash.
 
-Both are explained in [Clear away finished sessions](../sessions/cleanup.md#archive-and-restore).
+Both procedures are described in [Clear away finished sessions](../sessions/cleanup.md#archive-and-restore).
 
 ## "Couldn't refresh the list — showing the last known one"
 
-This appears under **"Repositories"** in the Sessions view. Nothing is gone: the repository list could not be read just now, so the last one is shown.
+This message appears under **"Repositories"** in the **Sessions** view. No data is lost; the latest repository list could not be fetched, so the most recent cached list is shown.
 
-- If the workspace simply could not be reached, the Console keeps retrying and the list comes back by itself
-- If the workspace answered with an error, nothing retries. With no list to show, it says **"Couldn't load the repository list"**. Reload the page, or check your access to this workspace
+- If the workspace was temporarily unreachable, the Console continues retrying and refreshes the list automatically.
+- If the workspace returned an error, automatic retries stop. When no cached list is available, **"Couldn't load the repository list"** appears. Reload the page or verify your access permissions for the workspace.
 
 ## "Folder missing — can't resume"
 
-The working folder the session was started in is gone. This usually follows deleting a working copy together with its worktree.
-You can recreate the lost worktree at its old path and bring the sessions back: see [Stop and resume a session](../sessions/stop-resume.md#folder-missing-cant-resume-and-the-row-will-not-open).
+The working directory where the session started no longer exists, typically after deleting a repository along with its worktree. Recreating the missing worktree at its original path allows the session to resume. See [Stop and resume a session](../sessions/stop-resume.md#folder-missing-cant-resume-and-the-row-will-not-open).
 
 ## A claude session will not resume because its conversation log was deleted
 
-Pressing Resume shows **"This session's conversation log was deleted, so it can't be resumed. …"** and **"Start a new conversation"**.
-claude's conversation log is gone, and Agent Fleet has no backup of it either.
+Selecting **"Resume"** displays **"This session's conversation log was deleted, so it can't be resumed. …"** alongside **"Start a new conversation"**. Both claude's conversation log and Agent Fleet's backup are absent.
 
-This is rare, because Agent Fleet protects conversations in two ways:
+Under normal operation, Agent Fleet protects conversation logs in two ways:
 
-- The workspace's claude settings stop claude from deleting old logs by age
-- Agent Fleet keeps a backup of each stopped session's log and puts it back on resume when the log is gone. The conversation then says **"This conversation was recovered from the Agent's backup because its log was deleted. …"**
+- Workspace claude configuration disables age-based deletion of old logs.
+- Agent Fleet backs up stopped session logs and restores them upon resume if missing, displaying **"This conversation was recovered from the Agent's backup because its log was deleted. …"**.
 
-The message appears when the log vanished before the first backup, or when you lowered `cleanupPeriodDays` in your own claude `settings.json`.
-Setting `cleanupPeriodDays` to `0` makes claude stop saving conversations at all.
+This error occurs if the log was deleted before the first backup was taken, or if you lowered `cleanupPeriodDays` in your personal claude `settings.json` (setting `cleanupPeriodDays` to `0` stops claude from saving conversations altogether).
 
-- **"Start a new conversation"** continues in the same session without the old context. Any old log or backup that was left is set aside, not deleted
-- If you lowered `cleanupPeriodDays` yourself, remove it
+- Select **"Start a new conversation"** to continue in the same session without prior context. Any remaining old log or backup is moved aside rather than deleted.
+- If you lowered `cleanupPeriodDays` yourself, remove that setting.
 
-How to resume is in [Stop and resume a session](../sessions/stop-resume.md#resume-a-session).
+See [Stop and resume a session](../sessions/stop-resume.md#resume-a-session) for resume steps.
 
-An old session for which Agent Fleet has no record of a finished turn cannot be told apart. It starts with an empty conversation without a warning, even if its log is gone.
+> [!NOTE]
+> For older sessions without a recorded completed turn, Agent Fleet cannot detect a missing log; they start with an empty conversation without warning.
 
 ## "Couldn't restore the conversation log from the backup"
 
-There is a backup, but putting it back failed: an unreadable folder, a full disk, or another log that appeared meanwhile.
-The backup is kept, so fix the cause and resume again.
-An empty log that was in the way may have been moved aside as `.superseded.<number>`.
+A backup exists, but restoring it failed due to an unreadable folder, insufficient disk space, or a newly created log occupying the path. The backup remains preserved; resolve the underlying issue and resume again. Any obstructing empty log may have been moved aside as `.superseded.<number>`.
 
 ## A turn was cut off partway
 
-A provider error, a dropped connection or a usage limit can end a turn partway. You get a notification, so the conversation is not left half-done without you knowing.
+A provider error, dropped connection, or usage limit can interrupt a turn mid-execution. A notification is sent so interruptions do not go unnoticed.
 
-A cut-off that time will cure is resumed from where it stopped by these settings. All of them are on by default ([Connect Claude](../agents/claude.md#behavior), [Connect Codex](../agents/codex.md#behavior)).
+Transient interruptions are resumed automatically by the settings below, all of which are on by default ([Connect Claude](../agents/claude.md#behavior), [Connect Codex](../agents/codex.md#behavior)).
 
-| Setting | What it resumes |
+| Setting | Resumed targets |
 |---|---|
-| **"Auto-resume a cut-off turn"** in ⚙ Settings → Agents | A Claude turn cut off by a dropped connection, a temporary rate limit or a timeout. Up to twice in a row |
-| **"Auto-resume after a usage limit resets"** in ⚙ Settings → Agents | [Claude](../agents/claude.md) offers AF scheduling, Claude's own continuation, or manual resume. Codex (Managed) can schedule one resume at the reset. A scheduled resume that ran while the session was stopped or moving is not scheduled again right away (only after 12 hours): send the session something to carry on |
-| **"Auto-resume interrupted turns"** in ⚙ Settings → Assistant | A turn of a session the assistant directed. Up to twice in a row |
+| **"Auto-resume a cut-off turn"** in **⚙ Settings → Agents** | Resumes Claude turns interrupted by a dropped connection, temporary rate limit, or timeout (up to twice consecutively). |
+| **"Auto-resume after a usage limit resets"** in **⚙ Settings → Agents** | [Claude](../agents/claude.md) supports AF scheduling, Claude's built-in continuation, or manual resume. Codex (Managed) can schedule one resume at reset time. A scheduled resume executed while the session was stopped or moving is not re-scheduled for 12 hours; send a message to continue. |
+| **"Auto-resume interrupted turns"** in **⚙ Settings → Assistant** | Resumes turns of a session directed by the assistant (up to twice consecutively). |
 
-A cut-off caused by the request itself, an exhausted balance or an over-long prompt fails again if repeated, so nothing resumes it.
-Read the notification or the error, fix the cause, then send again.
+Interruptions caused by the request content itself, exhausted credits, or oversized prompts fail identically on retry and are not auto-resumed. Check the notification or error message, fix the cause, and resend.
 
 ## "The first prompt for … was not sent"
 
-A session started with a first instruction (from the launch dialog, an issue, a schedule or another session) can come up without receiving it. A toast says so once, with the reason when there is one.
+A session started with an initial prompt (from the launch dialog, an issue, a schedule, or another session) can come up without receiving that prompt. A toast notification reports the failure once along with the cause if known.
 
-| The toast says | What to do |
+| Toast message | Action |
 |---|---|
-| "…this workspace's Claude login has expired" (or another agent's) | Re-authenticate that agent ([Fix an agent's login](agents.md#the-agent-stopped-saying-its-login-has-expired)), then send the task again |
-| "…the session did not become ready in time" | Wait until the session is running, then send the task again |
-| "…was not sent. Send the task again." | Send the task again in the session |
+| "…this workspace's Claude login has expired" (or another agent's) | Re-authenticate that agent ([Fix an agent's login](agents.md#the-agent-stopped-saying-its-login-has-expired)), then resend the prompt. |
+| "…the session did not become ready in time" | Wait until the session is running, then resend the prompt. |
+| "…was not sent. Send the task again." | Open the session and resend the prompt. |
 
-The session itself keeps running; only the instruction is missing.
+The session itself remains running; only the initial prompt needs to be sent again.
 
 ## A session cannot be moved to another agent
 
-A session that is working, or that has a question, plan or approval waiting for you, cannot be moved. Let the turn end or stop it, and answer first.
+A session that is actively working or waiting on a question, plan, or permission prompt cannot be handed off. Wait for the turn to complete or stop it, and answer any pending cards first.
 
-- A stopped Managed Cursor session cannot be moved, because its conversation is gone
-- shell and ssm sessions have no conversation to move
+- Stopped Managed Cursor sessions cannot be moved because their conversation state is not retained.
+- `shell` and `ssm` sessions have no conversation to hand off.
 
-Which sessions can be moved is in [Hand off to another session or agent](../sessions/handoff.md#which-sessions-can-be-moved).
+See [Hand off to another session or agent](../sessions/handoff.md#which-sessions-can-be-moved) for eligibility criteria.
 
 ## Cleanup will not remove something
 
-Cleanup leaves alone the candidates rated **"Keep"**. The row says why.
+Cleanup leaves candidates rated **"Keep"** untouched. The reason is displayed next to each entry.
 
-| Reason | What to do |
+| Reason | Action |
 |---|---|
-| Running | Stop the session first |
-| Uncommitted or unpushed | Commit or push, and it becomes "Safe" or "Review" |
-| Delete-locked | Clear the lock from the session's ⋯ menu |
+| Running | Stop the session first. |
+| Uncommitted or unpushed | Commit or push changes so the rating changes to **"Safe"** or **"Review"**. |
+| Delete-locked | Remove the delete lock from the session's ⋯ menu. |
 
-How to remove it anyway, and how to bring back what you removed, is in [Clear away finished sessions](../sessions/cleanup.md#when-it-goes-wrong).
+See [Clear away finished sessions](../sessions/cleanup.md#when-it-goes-wrong) for force-removal and recovery steps.
 
 ## You shared it, but the recipient sees nothing or only old conversations
 
-- **Check the scope you shared.** A session share covers that one session. If you give each session its own worktree, share at **project** scope (the base and the sessions in the worktrees under it) so everything shows
-- **Archived sessions drop off the recipient's list.** The share itself remains, so restoring the session from the archive makes it visible again
-- **While your workspace is stopped, the recipient cannot read the history.** Their screen says so
-- The list refreshes now and then. To update it right away, press **"Refresh"** in the shared session
+- **Verify the shared scope.** A session share exposes only that single session. If each session uses its own worktree, share at **project** scope (the base repository and its child worktree sessions) so recipients can view everything.
+- **Archived sessions drop from the recipient's list.** The share permission persists, so restoring the session from the archive makes it visible again.
+- **Recipients cannot read history while your workspace is stopped.** Their screen displays a notice to that effect.
+- Lists refresh periodically. Select **"Refresh"** in the shared session to update immediately.
 
-How to share is in [Share a conversation](../team/share.md).
+See [Share a conversation](../team/share.md) for sharing instructions.
 
 ## You sent something from a shared session, but the agent does nothing
 
-With **"Can propose"**, what you type **does not reach the agent until the owner approves it**.
-The owner's shared session shows **"N pending approval(s)"**: ask them to check it and press **"Approve and send"**.
-With **"View only"** there is no composer at all.
+With **"Can propose"** permission, submitted prompts **do not reach the agent until approved by the owner**. The owner's shared session view shows **"N pending approval(s)"**; ask the owner to review and select **"Approve and send"**. With **"View only"** permission, no input composer is shown.
 
-If a send could not be confirmed, it is not sent again automatically, so it cannot arrive twice. Use **"Check result"** to see where it stands ([Share a conversation](../team/share.md)).
+If delivery could not be confirmed, the prompt is not automatically retried to prevent duplicates. Use **"Check result"** to inspect delivery status ([Share a conversation](../team/share.md)).
 
 ## A scheduled run does not fire
 
-Check its row in the **"Schedules"** view.
+Inspect the entry in the **"Schedules"** view.
 
-| You see | What it means and what to do |
+| Indicator | Cause and action |
 |---|---|
-| A **"Paused"** tag | It is paused. **"Resume"** in the row menu brings it back |
-| **"Skipped"** in the **"Run history"** | It was passed over: the previous run was still going, the target conversation was busy or gone, the tenant had reached the number it may run at once, and so on. Hover over the row to see the reason |
-| **"Failed"** in the **"Run history"**, and the reason starts with `resume 409 session_retired` | The session the schedule keeps using was stopped by auto-run. Start the session, then use **"Run now"** ([Run at a set time](../fleet/schedules.md)) |
-| The time or the prompt is wrong | Fix it under **"Details / edit"** in the row menu |
-| There is no "Schedules" view | Scheduled runs are disabled on this deployment |
+| **"Paused"** tag | The schedule is paused. Select **"Resume"** from the entry menu. |
+| **"Skipped"** in **"Run history"** | The run was skipped because the previous run was still active, the target conversation was busy or missing, or the tenant reached its concurrency limit. Hover over the entry to view the exact reason. |
+| **"Failed"** in **"Run history"** starting with `resume 409 session_retired` | The session reused by the schedule was stopped by auto-run. Start the session manually, then select **"Run now"** ([Run at a set time](../fleet/schedules.md)). |
+| Wrong time or prompt | Edit the schedule under **"Details / edit"** in the entry menu. |
+| No **"Schedules"** view | Scheduled runs are disabled on this deployment. |
 
-**"Run now"** checks that it works the same way a timed run does. It can take about a minute to start.
-The details are in [Run at a set time](../fleet/schedules.md).
+Select **"Run now"** to test execution through the same path as a timed trigger; startup can take about a minute. See [Run at a set time](../fleet/schedules.md) for details.
 
 ## No notifications arrive
 
-- Check that the browser allows notifications from the Console
-- While that session's screen is open, its notifications are not shown
-- shell and ssm sessions do not send state notifications
-- A window showing **"Live updates paused — click to resume"** stopped updating after a while with no activity. Click it to resume
+- Verify that your browser allows notifications from the Console.
+- Notifications are suppressed while the target session is open in the active screen.
+- `shell` and `ssm` sessions do not emit state notifications.
+- A window displaying **"Live updates paused — click to resume"** has paused updates due to inactivity. Click the banner to resume.
 
-Turning kinds of notification on and off is in [Read a session's state](../sessions/status.md#get-notifications).
+Per-kind notification toggles are covered in [Read a session's state](../sessions/status.md#get-notifications).
 
 ## claude does not know `/list-agents`, or says it cannot message another session
 
-Claude Code's own messaging between sessions is turned off in Agent Fleet, because turning it on also brings back Claude's usage telemetry.
+Claude Code's native cross-session messaging is disabled in Agent Fleet because enabling it also re-enables Claude's usage telemetry.
 
-Use Agent Fleet's instead: turn on **"Messages between sessions"** in ⚙ Settings → Sessions (off by default).
-It reaches other kinds of agent, and stopped sessions too.
+Use Agent Fleet's built-in messaging instead: enable **"Messages between sessions"** in **⚙ Settings → Sessions** (off by default). This works across different agent kinds and reaches stopped sessions as well.
 
-If it still does not work, check whether the session was already running before you turned it on.
-The setting applies to sessions started afterwards, so a running session does not change until it restarts.
-The full comparison is in [Let sessions message each other](../fleet/messages.md#do-not-use-claude-codes-own-version).
+If it still fails after enabling, check whether the session was already running before the toggle changed. Because the setting applies starting with the next launched session, restart running sessions to apply it. See [Let sessions message each other](../fleet/messages.md#do-not-use-claude-codes-own-version) for a full comparison.
 
 ## Related
 

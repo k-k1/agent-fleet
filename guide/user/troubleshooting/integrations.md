@@ -7,96 +7,86 @@ source_of_truth: "the Console's Settings > MCP servers (used by sessions), Issue
 
 English | [日本語](integrations.ja.md)
 
-Find the cause and the fix when a registered MCP server is not available, an AWS or Google Cloud command stops, `jira` ends with an error, or an app connected from outside shows no tools.
+Diagnose and resolve failures when a registered MCP server is unavailable, AWS or Google Cloud commands fail, `jira` exits with an error, or an external client displays no tools.
 
 ## An MCP server you registered is not available in sessions or assistants
 
-Work through ⚙ Settings → MCP servers (used by sessions) from the top.
+Inspect **⚙ Settings → MCP servers (used by sessions)** from top to bottom:
 
-1. Is the server **enabled**?
-2. Do the **targets** under Advanced include sessions or assistants, and are the **target agents** not narrowed too far?
-3. Does it say **"These personal registrations are unused because a tenant-distributed server has the same name: …"**? The tenant's server of the same name wins
-4. Press **"Test connection"**: do a server name and a tool count come back?
+1. Confirm the server is **enabled**.
+2. Check under Advanced that **targets** include sessions or assistants, and that **target agents** are not overly restricted.
+3. Check for the warning **"These personal registrations are unused because a tenant-distributed server has the same name: …"** (tenant-distributed servers take precedence over identically named personal entries).
+4. Select **"Test connection"** and verify that a server name and tool count are returned.
 
-A change applies to the sessions you start next. A running session does not change until it restarts.
-Missing values, and asking for outbound access, are in [Add an MCP server to your sessions](../integrations/mcp-servers.md#when-it-goes-wrong).
+Changes take effect starting with the next launched session; running sessions keep their configuration until restarted. See [Add an MCP server to your sessions](../integrations/mcp-servers.md#when-it-goes-wrong) for missing fields or requesting outbound access.
 
 ## The connection test passes, but the session says `Session not found`
 
-This happens when a server that keeps MCP sessions in memory (a stateful Streamable HTTP server) **runs as several instances without session affinity**.
-One instance issues the session ID, and the next request lands on another that has never heard of it.
-When the connection test finds this, it says **"The server rejected the session ID it just issued. …"**.
+This occurs when an MCP server that holds session state in memory (stateful Streamable HTTP) **runs across multiple instances without session affinity**. A session ID issued by one instance is unknown to another instance receiving subsequent requests. When the connection test detects this, it displays **"The server rejected the session ID it just issued. …"**.
 
-Agent Fleet cannot fix it on its side. Change the server to one of these:
+Because Agent Fleet cannot resolve this client-side, update the server deployment using one of the following options:
 
-- Make it stateless (a stateless Streamable HTTP mode, for example)
-- Run a single instance
-- Route every request with the same `Mcp-Session-Id` to the same instance
+- Switch to stateless mode (such as stateless Streamable HTTP).
+- Run a single server instance.
+- Route all requests sharing the same `Mcp-Session-Id` header to the same instance.
 
-Load-balancer cookie stickiness does not help, because Claude Code does not send cookies back on MCP requests.
-Once the server is fixed, restart the session. The connection test is described in [Add an MCP server to your sessions](../integrations/mcp-servers.md#check-it-with-a-connection-test).
+Cookie-based sticky sessions on a load balancer do not work because Claude Code does not return cookies on MCP requests. Restart the session after updating the server. See [Add an MCP server to your sessions](../integrations/mcp-servers.md#check-it-with-a-connection-test) for connection test details.
 
 ## An MCP server's row says "Sign in again" or "More permission needed"
 
-These are the states of an OAuth server's row. An OAuth server is handed to sessions and assistants only while you are signed in.
+These states appear on OAuth servers, which are passed to sessions and assistants only while signed in.
 
-| The row says | What it means | What to do |
+| Row state | Meaning | Action |
 |---|---|---|
-| **"Sign in again"** | The saved sign-in can no longer be renewed | Press **"Sign in again"**. Until you do, sessions you start are not given the server |
-| **"More permission needed"** | You have not yet granted a permission a tool needs | Press **"Approve the extra permission"**. It signs you in again, adding that permission to what you granted |
-| A note that the sign-in has not finished | A sign-in was started and never came back | Retry as described in [Add an MCP server to your sessions](../integrations/mcp-servers.md#the-sign-in-never-finishes) |
-| **"The last call was refused: …"**, the API is not enabled | A Google API the server needs is off in the Cloud project | Ask the project's administrator to enable the API it names. Signing in again does not help |
-| **"The last call was refused: …"**, the sign-in lacks a permission | Your sign-in does not include a permission the call needs | Approve the extra permission, or sign in again |
-| **"The last call was refused: …"**, a permission your administrator does not distribute | The call needs a scope outside what the administrator distributed for this server | Ask your tenant administrator. Signing in again does not help |
-| **"The last call was refused: …"**, this account has no permission | The account you signed in with may not do this | Signing in again does not help. Use an account that has the permission, or ask whoever manages it |
+| **"Sign in again"** | Saved sign-in credentials can no longer be refreshed. | Select **"Sign in again"**. New sessions do not receive the server until sign-in completes. |
+| **"More permission needed"** | A permission required by a tool has not been granted yet. | Select **"Approve the extra permission"** to sign in again and add the requested permission. |
+| Notice that sign-in has not finished | A sign-in flow was started without completing. | Retry following [Add an MCP server to your sessions](../integrations/mcp-servers.md#the-sign-in-never-finishes). |
+| **"The last call was refused: …"** (API not enabled) | A required Google API is disabled in the Cloud project. | Ask the project administrator to enable the named API. Signing in again does not resolve this. |
+| **"The last call was refused: …"** (sign-in lacks permission) | Your sign-in does not include a permission required by the call. | Approve the extra permission or sign in again. |
+| **"The last call was refused: …"** (scope not distributed by admin) | The call requires a scope beyond what the administrator distributed for this server. | Contact your tenant administrator. Signing in again does not resolve this. |
+| **"The last call was refused: …"** (account lacks permission) | The signed-in account lacks permission for the operation. | Signing in again does not resolve this. Use an authorized account or contact the account administrator. |
 
-The refusal stays on the row until a later call goes through. See [Check it with a connection test](../integrations/mcp-servers.md#check-it-with-a-connection-test).
+The refusal state stays visible on the entry until a subsequent call succeeds. See also [Check it with a connection test](../integrations/mcp-servers.md#check-it-with-a-connection-test).
 
 ## An app connected from outside shows no tools
 
-In ⚙ Settings → MCP tokens & apps, open **"Recent calls"** for that app under **"Connected apps"**.
-Check the HTTP status of its requests and how many tools `tools/list` returned.
+In **⚙ Settings → MCP tokens & apps**, open **"Recent calls"** for the target app under **"Connected apps"**. Inspect the HTTP status of its requests and the tool count returned by `tools/list`.
 
-- If the list looks empty, refresh it
-- If needed, connect again from the app
+- Refresh the list if it appears empty.
+- Reconnect from the external app if necessary.
 
-The details are in [Connect a remote MCP client by signing in](../outside/oauth-client.md#connected-but-no-tools-appear).
+See [Connect a remote MCP client by signing in](../outside/oauth-client.md#connected-but-no-tools-appear) for details.
 
 ## Jira says boards, sprints and epics are "not available"
 
-The OAuth connection lacks the Jira Software scopes. The Jira card in ⚙ Settings → Issue tracker says **"Boards, sprints and epics: not available. …"**, and `jira init` and the board commands fail with an authorization error.
+The OAuth connection lacks Jira Software scopes. The Jira card under **⚙ Settings → Issue tracker** displays **"Boards, sprints and epics: not available. …"**, and `jira init` or board commands fail with authorization errors.
 
-1. Ask your tenant administrator to add the scopes to the Atlassian app and tick the Jira Software option on the tenant's Jira card
-2. Then reconnect Jira once
+1. Ask your tenant administrator to add the scopes to the Atlassian app and enable the Jira Software option on the tenant's Jira card.
+2. Reconnect Jira once those changes are made.
 
-Retrying `jira init` before that changes nothing. Viewing, listing, creating and commenting on issues do not need these scopes ([Use Jira](../integrations/jira.md#use-boards-sprints-and-epics)).
+Retrying `jira init` beforehand has no effect. Viewing, listing, creating, and commenting on issues do not require these scopes ([Use Jira](../integrations/jira.md#use-boards-sprints-and-epics)).
 
 ## `jira issue create` or `comment add` exited with status 124
 
-The wrapper cut the command off at its time limit. **The issue or comment may already exist**, so do not run it again straight away.
-Check in Jira first, and create it again only if it is not there. How to check is in [Use Jira](../integrations/jira.md#a-write-exited-with-status-124).
+The wrapper terminated the command at its timeout. **The issue or comment may already exist**, so do not immediately re-run the command. Check Jira first and re-run only if nothing was created. See [Use Jira](../integrations/jira.md#a-write-exited-with-status-124) for verification steps.
 
 ## `jira` exited with status 3
 
-`jira issue create` or `jira issue edit -b` could not set the description, and nothing else failed.
-After a `create` the issue exists, so do not create it again. Set the description with `jira issue edit` ([Use Jira](../integrations/jira.md#creating-an-issue-exited-with-status-3)).
+`jira issue create` or `jira issue edit -b` failed only while setting the description; all other fields succeeded. After a `create`, the issue already exists, so do not create it again—set the description with `jira issue edit` ([Use Jira](../integrations/jira.md#creating-an-issue-exited-with-status-3)).
 
 ## An AWS command says "Unable to locate credentials"
 
-The command found no credentials of yours. The workspace's own permissions are not handed to your shell.
-Do not configure credentials: use a profile from ⚙ Settings and run the command through `af-aws-exec`.
+The command found no credentials. The workspace's own IAM role or permissions are withheld from your shell. Do not configure credentials manually; use a profile from **⚙ Settings** and run the command through `af-aws-exec`:
 
 ```
 af-aws-exec --profile <name> --account <id> -- <command>
 ```
 
-The fix is in [Use AWS SSO](../integrations/aws-sso.md#unable-to-locate-credentials), and every option is in [af-aws-exec](../../ref/cli/af-aws-exec.md).
+See [Use AWS SSO](../integrations/aws-sso.md#unable-to-locate-credentials) for the procedure and [af-aws-exec](../../ref/cli/af-aws-exec.md) for all options.
 
 ## `af-gcloud-exec` exited with status 3
 
-Status 3 means a login only when the wrapper says so ("the login was requested in the Agent Fleet Console …", "Google Cloud login required …").
-Log in from the toast or ⚙ Settings, or run the terminal command it printed, then run the command again.
-Otherwise the status is the command's own: read that command's error ([Use Google Cloud](../integrations/gcloud.md#when-it-goes-wrong)).
+Status 3 indicates a login requirement only when the wrapper prints a login prompt ("the login was requested in the Agent Fleet Console …" or "Google Cloud login required …"). Sign in from the toast or **⚙ Settings**, or run the printed terminal command, then retry. Otherwise, status 3 comes from the wrapped command itself; inspect that command's error output ([Use Google Cloud](../integrations/gcloud.md#when-it-goes-wrong)).
 
 ## Related
 
