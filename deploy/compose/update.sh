@@ -85,7 +85,9 @@ else die "neither curl nor wget is available"; fi
 # the last assignment, with a quoted value unquoted and an unquoted one cut at an inline " #".
 envval() {
   local v t
-  v="$(sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1=//p" "${2:-.env}" | tail -n 1)"
+  # A file argument of `-` reads stdin (no /dev/stdin reopen, which not every system offers).
+  local src=("${2:-.env}"); [ "${src[0]}" != "-" ] || src=()
+  v="$(sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1=//p" "${src[@]}" | tail -n 1)" || return 1
   t="${v#"${v%%[![:space:]]*}"}"
   case "$t" in \#*) [ "$t" = "$v" ] || t="" ;; esac   # `KEY= # note` is empty, as bash read it
   v="$t"
@@ -188,8 +190,26 @@ CP_ID="${CP_ID%%$'\n'*}"
 # the last one wins), else the default .env unless COMPOSE_DISABLE_ENV_FILE is true (a Go
 # ParseBool value). It accepts `KEY: value` and blanks around `=` as well as `KEY=value`
 # (update.sh refuses those only in the default .env).
+# Prints a compose env file without the continuation lines of a quoted multi-line value:
+# compose reads those as part of that value, so a `COMPOSE_FILE: x` line in one is not a
+# setting. The opener line (`KEY=` or `KEY:` form, with a quote that does not close) stays.
+env_without_multiline() {
+  # Read through stdin: a file name containing `=` would be taken by awk as an assignment.
+  # Both quote kinds honour a backslash escape (compose-go), and the key may be any
+  # `name[0]`-style text up to the first `=` or `:`; a leading UTF-8 BOM is dropped.
+  awk -v sq="'" '
+    FNR == 1 { sub(/^\357\273\277/, "") }
+    inq != "" { t = $0; gsub(/\\./, "", t); if (index(t, inq) > 0) inq = ""; next }
+    { print
+      # compose-go also counts NBSP, NEL, VT, form feed and CR as blanks: match on a copy where they are spaces.
+      m = $0; gsub(/\302\240|\302\205|[\013\014\015]/, " ", m)
+      if (match(m, /^[ \t]*(export[ \t]+)?[^ \t#=:][^=:]*[=:]/)) {
+        v = substr(m, RLENGTH + 1); sub(/^[ \t]+/, "", v); c = substr(v, 1, 1); t = substr(v, 2)
+        gsub(/\\./, "", t)
+        if ((c == "\"" || c == sq) && index(t, c) == 0) inq = c } }' < "$1"
+}
 env_compose_file() {
-  local files f v out=""
+  local files f v filtered out=""
   if [ -n "${COMPOSE_ENV_FILES:-}" ]; then
     IFS=, read -r -a files <<< "$COMPOSE_ENV_FILES"
   else
@@ -198,16 +218,21 @@ env_compose_file() {
   fi
   for f in "${files[@]}"; do
     [ -f "$f" ] || continue
-    v="$(envval COMPOSE_FILE "$f")"
+    # Capture first: a failure inside a process substitution would not stop the script.
+    filtered="$(env_without_multiline "$f")" || die "cannot read $f to look for COMPOSE_FILE: nothing was changed"
+    v="$(envval COMPOSE_FILE - <<< "$filtered")" || return 1
     if [ -z "$v" ]; then
-      v="$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE[[:space:]]*[=:][[:space:]]*//p' "$f" | tail -n 1)"
+      v="$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE[[:space:]]*[=:][[:space:]]*//p' <<< "$filtered" | tail -n 1)" || return 1
       v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}"; v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
     fi
     [ -z "$v" ] || out="$v"
   done
   printf '%s' "$out"
 }
-if [ -z "${COMPOSE_FILE:-}" ] && [ -z "$(env_compose_file)" ] && [ -n "$CP_ID" ]; then
+ENV_CF=""
+# A failed read must stop the run: inside $(...) a die would only end the subshell.
+[ -n "${COMPOSE_FILE:-}" ] || ENV_CF="$(env_compose_file)" || exit 1
+if [ -z "${COMPOSE_FILE:-}" ] && [ -z "$ENV_CF" ] && [ -n "$CP_ID" ]; then
   cf="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.config_files" }}' "$CP_ID" 2>/dev/null)" \
     || die "cannot read which compose files the Control Plane container was started with (docker inspect failed). Recreating it blind could drop an overlay: try again, or set COMPOSE_FILE=<the files, colon separated> yourself"
   case "$cf" in

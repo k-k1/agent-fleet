@@ -26,6 +26,15 @@ grep -qF 'echo "==> done: $(du -h "$ARCHIVE" | cut -f1)  $ARCHIVE"' "$SRC/backup
 # The bundle must ship the script, or the guide's first command does not exist.
 grep -qE 'update\.sh' "$SRC/release.sh" || fail "release.sh does not copy update.sh into the bundle"
 
+REAL_SED="$(command -v sed)"
+cat > "$STUB/sed" <<FAKE
+#!/usr/bin/env bash
+# Fails only the colon-form COMPOSE_FILE read when STUB_SED_FAIL is set; otherwise the real sed.
+case "\${STUB_SED_FAIL:-}\$*" in 1*COMPOSE_FILE*"[=:]"*|2*"COMPOSE_FILE="*) exit 2 ;; 3*"/dev/stdin"*) exit 2 ;; esac
+exec "$REAL_SED" "\$@"
+FAKE
+chmod +x "$STUB/sed"
+
 cat > "$STUB/docker" <<'FAKE'
 #!/usr/bin/env bash
 # State: $STUB_STATE/tag is the version the control plane "runs" (empty = not running);
@@ -425,6 +434,64 @@ new_deploy 0.53.0; make_release 0.54.0 >/dev/null
 echo "A=1" > "$DEP/first.env"; echo "COMPOSE_FILE = docker-compose.yml" > "$DEP/other.env"
 COMPOSE_ENV_FILES=first.env,other.env STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
 [ "$RC" = 0 ] && ! grep -q "config_files" "$LOG" || fail "blanks around = in an explicit env file: rc=$RC"
+
+echo "== case 31g: a COMPOSE_FILE-looking line inside another key's multi-line quoted value is not a setting =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+printf 'A=1\nNOTE="first\nCOMPOSE_FILE: docker-compose.yml\nCOMPOSE_FILE=docker-compose.yml\nend"\n' > "$DEP/other.env"
+COMPOSE_ENV_FILES=other.env STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/docker-compose.macos.yml" AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] && grep -qF "composefile $DEP/docker-compose.yml:$DEP/docker-compose.macos.yml" "$LOG" || fail "multi-line value hid a fake COMPOSE_FILE: rc=$RC"
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+printf 'NOTE: "first\nCOMPOSE_FILE: docker-compose.yml\nend"\nCOMPOSE_FILE: docker-compose.yml\n' > "$DEP/other.env"
+COMPOSE_ENV_FILES=other.env STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] && ! grep -q "config_files" "$LOG" || fail "a real COMPOSE_FILE after a multi-line value was missed: rc=$RC"
+
+echo "== case 31h: escaped quotes, bracketed keys, a BOM, and a file name holding = =="
+for body in "NOTE='it\\\\'s open\nCOMPOSE_FILE: docker-compose.yml\nend'" 'NOTE="a\\"b\nCOMPOSE_FILE: docker-compose.yml\nend"' \
+            'NOTE:\v"first\nCOMPOSE_FILE: docker-compose.yml\nend"' 'NOTE:\xc2\x85"first\nCOMPOSE_FILE: docker-compose.yml\nend"' \
+            'NOTE:\xc2\xa0"first\nCOMPOSE_FILE: docker-compose.yml\nend"' \
+            'NOTE[0]="first\nCOMPOSE_FILE: docker-compose.yml\nend"' '\xef\xbb\xbfNOTE="first\nCOMPOSE_FILE: docker-compose.yml\nend"'; do
+  new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+  printf "$body\n" > "$DEP/other.env"
+  COMPOSE_ENV_FILES=other.env STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/docker-compose.macos.yml" AF_VERSION=0.54.0 run
+  [ "$RC" = 0 ] && grep -qF "composefile $DEP/docker-compose.yml:$DEP/docker-compose.macos.yml" "$LOG" || fail "31h ($body): rc=$RC"
+done
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+echo "COMPOSE_FILE=docker-compose.yml" > "$DEP/env=prod"
+COMPOSE_ENV_FILES='env=prod' STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] && ! grep -q "config_files" "$LOG" || fail "31h: a file named env=prod was not read: rc=$RC"
+
+echo "== case 31i: an NBSP-led comment is skipped and the real setting after it wins =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+for lead in '\xc2\xa0' '\v' '\r' '\xc2\x85'; do
+  new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+  printf "$lead# NOTE=\"example\nCOMPOSE_FILE=docker-compose.yml\n" > "$DEP/other.env"
+  COMPOSE_ENV_FILES=other.env STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
+  [ "$RC" = 0 ] && ! grep -q "config_files" "$LOG" || fail "a blank-led comment ($lead) hid a real setting: rc=$RC"
+done
+
+echo "== case 31j: an unreadable env file stops the run before the label, pull, stop or up =="
+if [ "$(id -u)" != 0 ]; then   # root reads a mode-000 file
+  new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+  echo "A=1" > "$DEP/dir.env"; chmod 000 "$DEP/dir.env"
+  COMPOSE_ENV_FILES=dir.env AF_VERSION=0.54.0 run
+  [ "$RC" != 0 ] && ! called 'config_files|compose (pull|stop|up)' || fail "unreadable env file: rc=$RC"
+fi
+
+echo "== case 31k: a failing sed on the COMPOSE_FILE read stops the run before the label, pull, stop or up =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+echo "COMPOSE_FILE: docker-compose.yml" > "$DEP/other.env"
+STUB_SED_FAIL=1 COMPOSE_ENV_FILES=other.env STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
+[ "$RC" != 0 ] && ! called 'config_files|compose (pull|stop|up)' || fail "failing sed: rc=$RC"
+
+echo "== case 31l: a failing first-stage sed stops the run; a system without /dev/stdin still reads the file =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+echo "COMPOSE_FILE=docker-compose.yml" > "$DEP/other.env"
+STUB_SED_FAIL=2 COMPOSE_ENV_FILES=other.env STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
+[ "$RC" != 0 ] && ! called 'config_files|compose (pull|stop|up)' || fail "failing first-stage sed: rc=$RC"
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+echo "COMPOSE_FILE=docker-compose.yml" > "$DEP/other.env"
+STUB_SED_FAIL=3 COMPOSE_ENV_FILES=other.env STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] && ! grep -q "config_files" "$LOG" || fail "no /dev/stdin: the file was not read: rc=$RC"
 
 echo "== case 32: a running proxy (even one a profile enabled) is stopped and brought back by name; an unlistable project stops the run =="
 new_deploy 0.53.0; make_release 0.54.0 >/dev/null
