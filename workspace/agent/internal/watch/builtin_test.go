@@ -212,12 +212,23 @@ func TestBuiltinIsQuietWhileALiveWatchCoversIt(t *testing.T) {
 	e.SyncBuiltins("ci", []BuiltinSpec{ciSpec("a")})
 	e.SyncBuiltins("ci-b", []BuiltinSpec{{Subject: bSubject, Owner: "b", Types: []string{"pr.checks.failed"}}})
 	observe(e, ev("pr.checks.failed", "h1"))
+	c.add(time.Minute)
+	e.Tick(context.Background())
+	// "b" has no watch of its own and is told; "a"'s built-in waits for its watch to tell it.
+	if strings.Join(sink.told, ",") != "b:pr.checks.failed:h1" {
+		t.Fatalf("told = %v", sink.told)
+	}
+	src.events = []Event{ev("pr.checks.failed", "h1:fp")}
+	src.hint = Hint{After: time.Minute}
+	e.mu.Lock()
+	e.state.Subjects[bSubject] = SubjectState{} // due now
+	e.mu.Unlock()
 	for i := 0; i < 2; i++ {
 		c.add(time.Minute)
 		e.Tick(context.Background())
 	}
-	// "b" has no watch of its own and is told; "a" hears it from its watch.
-	if strings.Join(sink.told, ",") != "b:pr.checks.failed:h1" {
+	// The watch tells the failure, and "a" hears it from its watch alone.
+	if strings.Join(sink.told, ",") != "b:pr.checks.failed:h1,a:pr.checks.failed:h1:fp" {
 		t.Fatalf("told = %v", sink.told)
 	}
 	if s := e.state.Subs[e.subIndexLocked(BuiltinID("ci", bSubject))]; s.Told["pr.checks.failed"] != "h1" {
