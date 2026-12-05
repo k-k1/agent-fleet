@@ -40,6 +40,39 @@ Specify the deployment by **AWS profile**, as with `update.sh`. The scripts disc
 
 - Where `--yes` applies, running it on a terminal also makes you type the FQDN.
 
+## Pause, resume and tear down from AWS CloudShell
+
+The installer that [builds from CloudShell](install.md#build-from-aws-cloudshell) also runs the rest of the lifecycle. It downloads the same release (the latest one, unless `AF_VERSION=<v>` pins it), verifies it against `SHA256SUMS`, uses the same `agent-fleet-cloudshell` profile, and runs the bundle's `pause.sh` and `teardown.sh` for you, so there is no extracted bundle to find or AWS config to load by hand.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash -s -- pause
+curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash -s -- teardown
+```
+
+These print the plan and change nothing. Add `--yes` after the subcommand to do it, for example `bash -s -- pause --yes`. Resuming has no plan step: this starts the deployment, and the database, the NAT gateway and the Control Plane bill again from then on.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash -s -- resume
+```
+
+| Command | Runs | Options |
+|---|---|---|
+| `pause` | `pause.sh` | `--yes`, `--fast`, `--keep-db`, `--keep-nat`, as the script's own. |
+| `resume` | `pause.sh --up` | None: it resumes straight away, as `--up` does. |
+| `teardown` | `teardown.sh` | `--yes`; `--purge-retained` and `--purge-secrets` stay separate, explicit options. |
+
+- The installer prints the account ID and Region (`==> account <id>, region <r>`) and the deployment it will act on before anything changes. Check them: in CloudShell they are those of the console session, unless you name a profile with `AF_PROFILE`.
+- `pause` and `teardown` change nothing without `--yes`, as above. `AF_INSTALL_YES=1`, the build's answer, is not read.
+- A teardown with `--yes` shows the plan, then asks you to type the FQDN when there is a terminal, which CloudShell has. Without a terminal, `--yes` alone confirms. It waits for a deletion still going on AWS, and stops while a deploy is. If the stack changes while the plan is on the screen, it deletes nothing.
+- The stack name prefix and the Region default to `af-ecs` and the CloudShell session's Region (you are asked when no `AF_INSTALL_*` answer names them); set `AF_INSTALL_STACK_PREFIX` and `AF_INSTALL_REGION` for another deployment. ECS deployments only: `ec2-single` has no pause or teardown script.
+- When the [capture](#run-capture-envsh-first) is missing, as it is once CloudShell reclaims the home directory, the installer makes it again from the live stacks. A teardown refreshes it first and deletes nothing if it cannot; a pause that cannot record only warns.
+- A pause waits up to about 35 minutes for the slots and engines to fall asleep, and CloudShell can end the session meanwhile. Run the same command again: both scripts read what AWS holds now and carry on. `pause --yes --fast` skips the wait by stopping the slots and ending the GPU instances directly, which suits a session that may not last.
+- What a run does with the ingress stack's state:
+  - A deploy or update still going (`*_IN_PROGRESS`) stops any of the three before anything changes.
+  - A teardown waits for a deletion still going, then goes on with what is left.
+  - A failed deletion (`DELETE_FAILED`) is carried on by a teardown from the earlier record, which is not made again; `pause` and `resume` refuse it.
+  - With the ingress stack gone, only a teardown this installer began and could not finish is carried on, by running the same command again. A rebuild record alone is not a reason to delete.
+
 ## Run `capture-env.sh` first
 
 It writes the parameters each stack was deployed with to `~/.config/agent-fleet/deploy/<profile>.<region>/`. The values are account-specific, so they live outside the repository.
@@ -121,6 +154,18 @@ The race with `--up` is bounded, not excluded, because RDS has no compare-and-st
 
 - The teardown steps, and what survives a teardown, are in [Tear a deployment down](teardown.md). `teardown.sh` runs exactly those steps.
 - `standup.sh` builds the stacks from the recorded parameters. It builds read-aloud (`params/50-tts`) and the inference engines (`params/60-engines`) only when their file exists ([Add Japanese read-aloud](tts.md), [Add inference engines](engines.md)).
+
+### Rebuild from the record in CloudShell
+
+Running the installer again without a subcommand is a new build: it asks its questions, or continues the answers saved under `~/agent-fleet-ecs/`, and does not read the capture. To rebuild from the capture a teardown kept, run the bundle's `standup.sh` with the installer's own settings, in the same Region and for the same stack as the teardown:
+
+```bash
+export AWS_CONFIG_FILE=~/agent-fleet-ecs/aws/config AWS_SHARED_CREDENTIALS_FILE=~/agent-fleet-ecs/aws/credentials
+export PATH=~/agent-fleet-ecs/bin:$PATH   # crane, fetched by the first build; install it if the directory is gone
+~/agent-fleet-ecs/agent-fleet-<version>/aws/ecs/standup.sh --profile agent-fleet-cloudshell --region <r> --stack <prefix>-ingress
+```
+
+The capture is read from `~/.config/agent-fleet/deploy/agent-fleet-cloudshell.<r>[.<prefix>-ingress]` (the stack name is part of the directory name unless it is the default `af-ecs-ingress`). Add `--yes` to build. If the home directory was reclaimed after the teardown, the capture is gone with it: start from a new build.
 
 ## Related
 

@@ -40,6 +40,39 @@ source_of_truth: "`deploy/aws/ecs/capture-env.sh`、`pause.sh`、`teardown.sh`�
 
 - `--yes` を受け付けるスクリプトをターミナルで実行すると、FQDN の入力も求められます。
 
+## AWS CloudShell から一時停止、再開、撤去する
+
+[CloudShell からの構築](install.ja.md#aws-cloudshell-から構築する)に使うインストーラーで、ライフサイクルの残りも実行できます。同じリリース（`AF_VERSION=<v>` で固定しなければ最新）をダウンロードして `SHA256SUMS` で検証し、同じ `agent-fleet-cloudshell` プロファイルを使い、バンドルの `pause.sh` と `teardown.sh` を代わりに実行します。展開済みのバンドルを探したり、AWS の設定を手で読み込んだりする必要はありません。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash -s -- pause
+curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash -s -- teardown
+```
+
+この 2 つは計画を表示するだけで、何も変更しません。実行するには、サブコマンドのあとに `--yes` を付けます（例: `bash -s -- pause --yes`）。再開には計画の段階がありません。次のコマンドはデプロイメントをそのまま起動し、データベース、NAT ゲートウェイ、Control Plane の課金がそこから再開します。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash -s -- resume
+```
+
+| コマンド | 実行するもの | オプション |
+|---|---|---|
+| `pause` | `pause.sh` | `--yes`、`--fast`、`--keep-db`、`--keep-nat`（スクリプトのオプションそのもの） |
+| `resume` | `pause.sh --up` | なし。`--up` と同じく、すぐに再開します。 |
+| `teardown` | `teardown.sh` | `--yes`。`--purge-retained` と `--purge-secrets` は、別々に明示するオプションのままです。 |
+
+- 何かを変更する前に、アカウント ID とリージョン（`==> account <id>, region <r>`）と、操作するデプロイメントを表示します。確認してください。CloudShell では、`AF_PROFILE` でプロファイルを指定しない限り、コンソールのセッションのものです。
+- `pause` と `teardown` は、上のとおり `--yes` がなければ何も変更しません。構築用の `AF_INSTALL_YES=1` は読みません。
+- `--yes` を付けた撤去は、計画を表示したあと、端末があれば（CloudShell にはあります）FQDN の入力を求めます。端末がないときは `--yes` だけで確認したものとみなします。AWS で削除が進行中ならその完了を待ち、デプロイが進行中なら始めずに止まります。計画を表示している間にスタックが変わった場合は、何も削除しません。
+- スタック名のプレフィックスとリージョンのデフォルトは、`af-ecs` と CloudShell セッションのリージョンです（`AF_INSTALL_*` の回答で指定しなければ、質問します）。別のデプロイメントには `AF_INSTALL_STACK_PREFIX` と `AF_INSTALL_REGION` を指定します。対象は ECS のデプロイメントだけです。`ec2-single` には一時停止も撤去のスクリプトもありません。
+- [記録](#最初に-capture-envsh-を実行する)がない場合（CloudShell がホームディレクトリを回収した後など）、インストーラーが動いているスタックから作り直します。撤去は先に記録を更新し、できなければ何も削除しません。一時停止は記録できなくても警告だけで続けます。
+- 一時停止は、スロットとエンジンが眠るまで最大 35 分ほど待ちます。その間に CloudShell のセッションが切れることがあります。同じコマンドをもう一度実行してください。どちらのスクリプトも AWS の現在の状態を読んで続きから進めます。`pause --yes --fast` は、スロットを直接停止し、GPU インスタンスを直接終了して待ちを省くので、セッションが持たないおそれがあるときに向いています。
+- ingress スタックの状態ごとの扱いは次のとおりです。
+  - デプロイや更新が進行中（`*_IN_PROGRESS`）なら、3 つのどのコマンドも、何かを変更する前に止まります。
+  - 撤去は、進行中の削除を待ってから、残りを続けます。
+  - 削除に失敗した状態（`DELETE_FAILED`）は、撤去が以前の記録から続けます。記録は作り直しません。`pause` と `resume` は受け付けません。
+  - ingress スタックがすでに消えているときは、このインストーラーが始めて終えられなかった撤去だけが、同じコマンドをもう一度実行すると続きから進みます。再構築用の記録があるだけでは、削除する理由になりません。
+
 ## 最初に `capture-env.sh` を実行する
 
 各スタックに渡したパラメータを `~/.config/agent-fleet/deploy/<profile>.<region>/` に書きます。値はアカウントに固有なので、リポジトリの外に置きます。
@@ -121,6 +154,18 @@ NAT ゲートウェイには「停止」がないので、消します。**`dele
 
 - 撤去の手順と、撤去しても残るものは [撤去する](teardown.ja.md) にあります。`teardown.sh` はその手順をそのまま実行します。
 - `standup.sh` は、記録したパラメータでスタックを構築します。読み上げ（`params/50-tts`）と推論エンジン（`params/60-engines`）は、そのファイルがあるときだけ構築します（[日本語の読み上げを足す](tts.ja.md)・[推論エンジンを追加する](engines.ja.md)）。
+
+### CloudShell で記録から再構築する
+
+サブコマンドなしでインストーラーをもう一度実行すると、新規の構築になります。質問をするか、`~/agent-fleet-ecs/` に保存した回答を引き継ぎ、記録は読みません。撤去のあとに残った記録から再構築するには、インストーラーと同じ設定で、バンドルの `standup.sh` を実行します。リージョンと対象のスタックは、撤去したときと同じにしてください。
+
+```bash
+export AWS_CONFIG_FILE=~/agent-fleet-ecs/aws/config AWS_SHARED_CREDENTIALS_FILE=~/agent-fleet-ecs/aws/credentials
+export PATH=~/agent-fleet-ecs/bin:$PATH   # 最初の構築で取得した crane。ディレクトリがなければ自分で入れる
+~/agent-fleet-ecs/agent-fleet-<version>/aws/ecs/standup.sh --profile agent-fleet-cloudshell --region <r> --stack <prefix>-ingress
+```
+
+記録は `~/.config/agent-fleet/deploy/agent-fleet-cloudshell.<r>[.<prefix>-ingress]` から読みます（スタック名は、デフォルトの `af-ecs-ingress` でない限りディレクトリ名に含まれます）。構築するには `--yes` を付けます。撤去のあとにホームディレクトリが回収された場合は、記録も一緒に消えているので、新規の構築から始めます。
 
 ## 関連
 
