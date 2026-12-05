@@ -19,10 +19,18 @@ type fakeSource struct {
 	// pokedSince is what the last Poll's context said about a poke (the zero time for none).
 	pokedSince time.Time
 	onPoll     func()
+	// types, when set, replaces the types the source offers; eventsFor and errFor, when they hold
+	// the subject, replace events and err for it.
+	types     []string
+	eventsFor map[SubjectID][]Event
+	errFor    map[SubjectID]error
 }
 
 func (f *fakeSource) Kind() string { return "fake" }
 func (f *fakeSource) Types() []string {
+	if f.types != nil {
+		return f.types
+	}
 	return []string{"pr.checks.completed", "pr.checks.failing", "pr.checks.failed", "pr.merged"}
 }
 func (f *fakeSource) Resolve(_ context.Context, ref, _ string) (Resolved, error) {
@@ -38,7 +46,14 @@ func (f *fakeSource) Poll(ctx context.Context, id SubjectID, cur json.RawMessage
 	if f.onPoll != nil {
 		f.onPoll()
 	}
-	return f.events, cur, f.hint, f.err
+	evs, err := f.events, f.err
+	if v, ok := f.eventsFor[id]; ok {
+		evs = v
+	}
+	if v, ok := f.errFor[id]; ok {
+		err = v
+	}
+	return evs, cur, f.hint, err
 }
 
 type memStore struct {

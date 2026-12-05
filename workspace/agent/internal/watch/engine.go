@@ -533,9 +533,9 @@ func (e *Engine) extendExistingLocked(i int, expires time.Time) (Subscription, e
 }
 
 // answerOf is s as a watch answer carries it: without the baseline bookkeeping (Own), which
-// lists tag names the session never asked about.
+// lists tag names the session never asked about, or what its reads saw for the built-ins (Seen).
 func answerOf(s Subscription) Subscription {
-	s.Own = nil
+	s.Own, s.Seen = nil, nil
 	return s
 }
 
@@ -698,6 +698,8 @@ func (e *Engine) Tick(ctx context.Context) {
 		// source is the kind that read it and started when the read began.
 		source  string
 		started time.Time
+		// want is the types the read was asked for.
+		want []string
 	}
 	var results []polled
 	batches := map[string][]dueSubject{}
@@ -728,7 +730,7 @@ func (e *Engine) Tick(ctx context.Context) {
 		if err != nil && ctx.Err() != nil {
 			break // cut off by the tick's deadline, not the provider's fault: no backoff
 		}
-		results = append(results, polled{d.id, evs, cur, hint, err, d.pokedAt, d.source, started})
+		results = append(results, polled{d.id, evs, cur, hint, err, d.pokedAt, d.source, started, d.want})
 	}
 	// A batch source reads up to MaxBatch subjects in one call, least recently read first (the
 	// order of due).
@@ -768,7 +770,7 @@ func (e *Engine) Tick(ctx context.Context) {
 				if !ok {
 					r = PollResult{Subject: d.id, Err: errors.New("the source did not answer for this subject")}
 				}
-				results = append(results, polled{d.id, r.Events, r.Cursor, r.Hint, r.Err, d.pokedAt, kind, started})
+				results = append(results, polled{d.id, r.Events, r.Cursor, r.Hint, r.Err, d.pokedAt, kind, started, d.want})
 			}
 		}
 	}
@@ -858,11 +860,12 @@ func (e *Engine) Tick(ctx context.Context) {
 			}
 		}
 		e.matchLocked(p.id, p.events, stale, rebase, settle, late)
+		e.noteSightsLocked(p.id, p.events, p.want, p.hint, p.started)
 	}
 	if dirty {
 		e.save()
 	}
-	cands := e.candidatesLocked()
+	cands := e.candidatesLocked(now)
 	onRead := e.OnRead
 	e.mu.Unlock()
 
@@ -960,7 +963,7 @@ func eventsKey(evs []Event) string {
 // candidatesLocked picks, per owner, the offer of its oldest subscription to that session that
 // has one: one notice per owner per tick, the next waits for the turn the first one starts.
 // What goes to the member waits for no turn, so every such subscription offers.
-func (e *Engine) candidatesLocked() []candidate {
+func (e *Engine) candidatesLocked(now time.Time) []candidate {
 	seen := map[string]bool{}
 	var out []candidate
 	for _, s := range e.state.Subs {
@@ -973,6 +976,9 @@ func (e *Engine) candidatesLocked() []candidate {
 		}
 		if seen[s.Owner] {
 			continue
+		}
+		if s.Builtin != "" && e.waitsLocked(s, now) {
+			continue // the owner's own watch may still tell all of it; its next read decides
 		}
 		seen[s.Owner] = true
 		out = append(out, candidate{s.ID, s.Owner, eventsKey(s.offer()), false})
@@ -1046,15 +1052,18 @@ func (e *Engine) deliver(cands []candidate, now time.Time) {
 		}
 		evs := append([]Event(nil), s.offer()...)
 		if s.Builtin != "" && !member {
-			// The session's own watch tells it these; recorded as told so they do not come again
-			// once that watch ends.
+			// What the session's own watch holds or told is recorded as told, so it does not come
+			// again once that watch ends. What that watch may still tell waits for its next read.
 			var left []Event
 			for _, ev := range evs {
-				if e.coveredLocked(s.Owner, s.Subject, ev.Type, now) {
+				switch e.coverLocked(s.Owner, ev, now) {
+				case coverTold:
 					s.setTold(ev)
 					s.dropPending(ev.Type)
 					changed = true
-				} else {
+				case coverWait:
+					// Stays pending, not offered: the watch's next read decides.
+				default:
 					left = append(left, ev)
 				}
 			}
@@ -1228,6 +1237,12 @@ func cloneSub(s Subscription) Subscription {
 		c.Told = make(map[string]string, len(s.Told))
 		for k, v := range s.Told {
 			c.Told[k] = v
+		}
+	}
+	if s.Seen != nil {
+		c.Seen = make(map[string]Sight, len(s.Seen))
+		for k, v := range s.Seen {
+			c.Seen[k] = v
 		}
 	}
 	return c

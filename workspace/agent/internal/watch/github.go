@@ -315,6 +315,7 @@ func (g *GitHub) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 		_ = json.Unmarshal(raw, &cur)
 	}
 	unserved := false // a poked read whose thread count could not be refreshed
+	var unread []string
 	// The pull request itself missing or unreadable is ErrGone (the Actions source's definition:
 	// 404, 403 that is not a rate limit, 410; a 5xx or a rate limit never is). The other reads
 	// stay plain errors: a 404 on a head SHA's checks is a force-push, not a vanished PR.
@@ -433,6 +434,7 @@ func (g *GitHub) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 			if cur.ThreadFails == 1 {
 				log.Printf("watch: unresolved threads of %s: %v", ref, err)
 			}
+			unread = []string{typeThreads}
 			goto done
 		}
 		cur.ThreadFails = 0
@@ -457,7 +459,7 @@ func (g *GitHub) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 
 done:
 	out, _ := json.Marshal(cur)
-	hint := Hint{After: ghOpenAfter, PokeUnserved: unserved, View: ghOpenView(pr, checks)}
+	hint := Hint{After: ghOpenAfter, PokeUnserved: unserved, View: ghOpenView(pr, checks), Unread: unread}
 	if pr.State != "open" {
 		// Neither merged nor closed nor open (the answer had no state): there is no row to show.
 		hint.View = nil

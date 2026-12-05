@@ -24,7 +24,10 @@ import (
 //   - Pending is the conditions that hold at the latest observation and were not told: a CI
 //     failure superseded by a push is no longer owed;
 //   - a session's own watch on the same subject and type tells it first, and the built-in then
-//     stays quiet (coveredLocked, noteUserDeliveryLocked), so a session is not told twice.
+//     stays quiet (coverLocked, noteUserDeliveryLocked), so a session is not told twice. That is
+//     judged by what the watch's own reads showed, not by its types alone: a built-in waits for
+//     the watch's first read since it saw the condition, and tells it itself when that read
+//     showed the watch will not.
 
 // Delivery routes of a built-in subscription.
 const (
@@ -342,6 +345,12 @@ func (e *Engine) matchBuiltinLocked(s *Subscription, events []Event, now time.Ti
 			s.setTold(ev)
 			continue
 		}
+		// At is when this state was first seen pending, in the engine's clock: a session's
+		// watch covers it only with a read made after that (coverLocked).
+		ev.At = now.UTC()
+		if j := slices.IndexFunc(before.Pending, func(p Event) bool { return p.Type == ev.Type && p.Version == ev.Version }); j >= 0 {
+			ev.At = before.Pending[j].At
+		}
 		pending = append(pending, ev)
 	}
 	s.Pending = pending
@@ -459,20 +468,137 @@ func toldAs(ev Event) string {
 	return ev.Type
 }
 
-// coveredLocked reports whether owner has a live watch of its own that tells typ on subject:
-// that watch tells it, so the built-in does not.
-func (e *Engine) coveredLocked(owner string, subject SubjectID, typ string, now time.Time) bool {
+// cover is what a session's own watches mean for one pending event of a built-in.
+type cover int
+
+const (
+	// coverNone: no watch of the owner tells it; the built-in does.
+	coverNone cover = iota
+	// coverTold: a watch's read since showed it, and the watch told it; the built-in takes it as
+	// told.
+	coverTold
+	// coverWait: a watch may still tell it and has not read since the built-in saw it.
+	coverWait
+)
+
+// builtinTypes are the types a built-in may tell, the keys of Subscription.Seen.
+var builtinTypes = []string{
+	typeChecksFailed, typeReady, "pr.review.changes_requested", typeThreads, "pr.conflict", "pr.merged", "pr.closed",
+}
+
+// coverLocked decides, for a built-in's pending ev to owner, from what owner's live watches on
+// its subject saw in a read that began after the built-in first saw ev (ev.At; the same instant
+// does not count). A watch whose such read showed the same condition and that told it covers
+// ev; one that holds it still pending will tell it, and its delivery takes the built-in's as
+// told (noteUserDeliveryLocked), so the built-in waits: a pending event can still be replaced by
+// a newer state before it goes out. A watch whose such read did not show it (a newer head, the
+// condition gone) will not tell ev, and the built-in does. A watch with no such read yet may
+// still tell it, so the built-in waits for that read; the condition can end before it, and then
+// neither would tell it. A watch that never reads again keeps the built-in waiting while it
+// lives, as a watch that merely selected the type always did.
+func (e *Engine) coverLocked(owner string, ev Event, now time.Time) cover {
+	out := coverNone
 	for _, s := range e.state.Subs {
-		if s.Builtin != "" || s.Done || s.Owner != owner || s.Subject != subject || !now.Before(s.Expires) {
+		if !coversType(s, owner, ev.Subject, ev.Type, now) {
 			continue
 		}
-		for _, t := range coverTypes(typ) {
-			if selects(s.Types, t) {
-				return true
-			}
+		sight, ok := s.Seen[ev.Type]
+		if !ok || !sight.At.After(ev.At) {
+			out = coverWait
+			continue
+		}
+		if !sight.showed(ev) {
+			continue // read past it: this watch will not tell it
+		}
+		if slices.ContainsFunc(coverTypes(ev.Type), func(t string) bool {
+			return selects(s.Types, t) && s.Told[t] == sight.Version
+		}) {
+			return coverTold
+		}
+		out = coverWait
+	}
+	return out
+}
+
+// showed reports whether a read that showed version (of a watch's event, "" for none) after the
+// built-in first saw ev showed ev's condition: for a head (failed checks, ready) the same head;
+// for the rest the condition holding at all, as what the watch read is the newer state of it.
+func (sg Sight) showed(ev Event) bool {
+	if sg.Version == "" {
+		return false
+	}
+	switch ev.Type {
+	case typeChecksFailed, typeReady:
+		return sg.Version == ev.Version || strings.HasPrefix(sg.Version, ev.Version+":")
+	}
+	return true
+}
+
+// coversType reports whether s is a live watch of owner's own on subject that tells what a
+// built-in tells as typ.
+func coversType(s Subscription, owner string, subject SubjectID, typ string, now time.Time) bool {
+	if s.Builtin != "" || s.Done || endedPending(s) || s.Owner != owner || s.Subject != subject || !now.Before(s.Expires) {
+		return false
+	}
+	return slices.ContainsFunc(coverTypes(typ), func(t string) bool { return selects(s.Types, t) })
+}
+
+// waitsLocked reports whether every event b offers waits for a watch's read, so b offers nothing
+// this tick and does not hold back its owner's other notices.
+func (e *Engine) waitsLocked(b Subscription, now time.Time) bool {
+	if b.Notify == NotifyMember {
+		return false
+	}
+	for _, ev := range b.offer() {
+		if e.coverLocked(b.Owner, ev, now) != coverWait {
+			return false
 		}
 	}
-	return false
+	return true
+}
+
+// noteSightsLocked records, on each watch of subject that a successful read was made for, what
+// that read showed of each type a built-in may tell. A read that began before the watch was made
+// was not made for it; one not asked for a type, or that could not observe it (Hint.Unread),
+// says nothing of that type. at is when the read began, or the source's own read time when it
+// answered from an older cached answer.
+func (e *Engine) noteSightsLocked(subject SubjectID, events []Event, want []string, hint Hint, started time.Time) {
+	at := started
+	if v := hint.View; v != nil && !v.ReadAt.IsZero() && v.ReadAt.Before(at) {
+		at = v.ReadAt
+	}
+	for i := range e.state.Subs {
+		s := &e.state.Subs[i]
+		if s.Subject != subject || s.Done || s.Builtin != "" || endedPending(*s) || started.Before(s.Created) {
+			continue
+		}
+		for _, b := range builtinTypes {
+			read := false
+			for _, t := range coverTypes(b) {
+				if slices.Contains(hint.Unread, t) {
+					read = false
+					break
+				}
+				if selects(s.Types, t) && selects(want, t) {
+					read = true
+				}
+			}
+			if !read {
+				continue
+			}
+			sight := Sight{At: at.UTC()}
+			for _, ev := range events {
+				if ev.Subject == subject && selects(s.Types, ev.Type) && toldAs(ev) == b {
+					sight.Version = ev.Version
+					break
+				}
+			}
+			if s.Seen == nil {
+				s.Seen = map[string]Sight{}
+			}
+			s.Seen[b] = sight
+		}
+	}
 }
 
 // noteUserDeliveryLocked runs after a session's own watch told its owner evs. A built-in to the

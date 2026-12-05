@@ -473,9 +473,17 @@ func TestGitHubThreadsFailureKeepsTheRestOfThePoll(t *testing.T) {
 	f.bodies[reviewsPath] = []any{}
 	g := newTestGitHub(t, f)
 	g.Threads = func(context.Context, string, int) (int, error) { return 0, errors.New("graphql down") }
-	evs, cur, _, err := g.Poll(context.Background(), "github:o/r#7", nil, []string{"pr.*"})
+	evs, cur, hint, err := g.Poll(context.Background(), "github:o/r#7", nil, []string{"pr.*"})
 	if err != nil || types(evs) != "pr.conflict" || len(cur) == 0 {
 		t.Fatalf("a threads failure lost the REST answers: %v %s", err, types(evs))
+	}
+	// No thread event is then no observation of none (a built-in waits on it).
+	if strings.Join(hint.Unread, ",") != typeThreads {
+		t.Fatalf("unread = %v", hint.Unread)
+	}
+	g.Threads = func(context.Context, string, int) (int, error) { return 0, nil }
+	if _, _, hint, _ = g.Poll(context.Background(), "github:o/r#7", cur, []string{"pr.*"}); len(hint.Unread) != 0 {
+		t.Fatalf("a whole read says unread %v", hint.Unread)
 	}
 }
 
