@@ -120,6 +120,11 @@ if [ -z "${STUB_INNER:-}" ] && [[ "$args" == *"cloudformation describe-stacks --
   # shellcheck disable=SC2086 # the arguments are words without spaces
   if STUB_INNER=1 "$0" $base > /dev/null 2>&1; then
     name="${base##* }"
+    # STUB_NET_RACE=<file>: t-network is complete when first read and being updated from then on.
+    if [ -n "${STUB_NET_RACE:-}" ] && [ "$name" = t-network ]; then
+      if [ ! -e "$STUB_NET_RACE" ]; then : > "$STUB_NET_RACE"; echo CREATE_COMPLETE; else echo UPDATE_IN_PROGRESS; fi
+      exit 0
+    fi
     case "${STUB_STACK_STATUS:-}" in "$name="*) echo "${STUB_STACK_STATUS#*=}" ;; *) echo CREATE_COMPLETE ;; esac
     exit 0
   fi
@@ -1041,6 +1046,19 @@ hasnt "delete-stack"; hasnt "release-address"
 nat_reset; rc=0; td_nat out2n13c STUB_NAT_EIP=owned STUB_NAT_OUT=error -- --yes || rc=$?
 [ "$rc" = 1 ] || fail "a keep that could not record its address went on ($rc)"
 hasnt "delete-stack"
+# The network stack names no address and the capture names none either. Complete: an older template,
+# nothing to record, the teardown goes on. Being updated, whether seen at once or only on a second read
+# (an update that began between the two), it waits: the address would be left allocated and unrecorded.
+nat_reset; td_nat out2n14a STUB_NAT_EIP=owned STUB_NAT_OUT=none -- --yes || { cat "$WORK/out2n14a"; fail "an older template without the output stopped the teardown"; }
+has "delete-stack --stack-name t-network"; hasnt "release-address"
+nat_reset; rc=0; td_nat out2n14b STUB_NAT_EIP=owned STUB_NAT_OUT=none STUB_STACK_STATUS=t-network=UPDATE_IN_PROGRESS -- --yes || rc=$?
+{ [ "$rc" = 1 ] && grep -q "names no NAT Elastic IP yet" "$WORK/out2n14b"; } || { cat "$WORK/out2n14b"; fail "an updating network stack with no address went on ($rc)"; }
+hasnt "delete-stack"
+rm -f "$WORK/net-race"; nat_reset; rc=0; td_nat out2n14c STUB_NAT_EIP=owned STUB_NAT_OUT=none STUB_NET_RACE="$WORK/net-race" -- --yes || rc=$?
+{ [ "$rc" = 1 ] && grep -q "names no NAT Elastic IP yet" "$WORK/out2n14c"; } || { cat "$WORK/out2n14c"; fail "an update that began between the reads went on ($rc)"; }
+hasnt "delete-stack"
+# A stack being deleted will name nothing, and a re-run of a cut-off deletion is not held up by that.
+nat_reset; td_nat out2n14d STUB_NAT_EIP=owned STUB_NAT_OUT=none STUB_STACK_STATUS=t-network=DELETE_IN_PROGRESS -- --yes || { cat "$WORK/out2n14d"; fail "a network stack being deleted stopped the teardown"; }
 # A parameter file whose last line has no newline: the key is added on a line of its own.
 nat_reset; printf 'VpcCidr=10.20.0.0/16' > "$STATE/params/00-network"
 td_nat out2n13d STUB_NAT_EIP=owned -- --yes || fail "the keep with an unterminated parameter file failed"
