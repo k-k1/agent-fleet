@@ -360,8 +360,11 @@ func TestEFSMountTimeoutLeavesNoChildBehind(t *testing.T) {
 	if err != nil {
 		t.Skip("no sh")
 	}
-	if _, err := exec.LookPath("timeout"); err != nil {
-		t.Skip("no timeout")
+	// What is checked is GNU coreutils' group kill, what the slots (Amazon Linux) run.
+	// Another `timeout` (uutils', on newer Ubuntu runners) signals only its child.
+	if v, err := exec.Command("timeout", "--version").Output(); err != nil || !strings.Contains(string(v), "GNU coreutils") {
+		first, _, _ := strings.Cut(string(v), "\n")
+		t.Skipf("timeout here is not GNU coreutils' (%q, %v)", first, err)
 	}
 	script, err := efsMountCommand("fs-1", []string{"fsap-1"}, ec2EFSMountBase+"/M-1", slotMountInfo)
 	if err != nil {

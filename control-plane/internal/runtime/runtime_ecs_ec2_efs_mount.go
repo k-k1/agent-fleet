@@ -42,7 +42,8 @@ const efsHelperInstallTimeoutSec = 120
 // executionTimeout misses, so each `timeout` has to end its whole group itself. The mounts'
 // send SIGKILL to the group at their limit (-s KILL): with TERM first, a mount that exits on
 // it ends `timeout` and its kill-after, and a mount.nfs4 below it that ignored TERM could
-// still complete the mount later.
+// still complete the mount later. The group kill is GNU coreutils' `timeout`, which the slots
+// (Amazon Linux) run; uutils' signals only its child.
 const efsTimeoutKillAfterSec = 10
 
 // efsMountLimits bounds the mount script under the home's lock: the helper's install and
