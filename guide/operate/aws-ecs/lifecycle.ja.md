@@ -46,11 +46,14 @@ source_of_truth: "`deploy/aws/ecs/capture-env.sh`、`pause.sh`、`teardown.sh`�
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash -s -- pause
-curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash -s -- resume
 curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash -s -- teardown
 ```
 
-どれも計画を表示するだけで、何も変更しません。実行するには、サブコマンドのあとに `--yes` を付けます（例: `bash -s -- pause --yes`）。
+この 2 つは計画を表示するだけで、何も変更しません。実行するには、サブコマンドのあとに `--yes` を付けます（例: `bash -s -- pause --yes`）。再開には計画の段階がありません。次のコマンドはデプロイメントをそのまま起動し、データベース、NAT ゲートウェイ、Control Plane の課金がそこから再開します。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash -s -- resume
+```
 
 | コマンド | 実行するもの | オプション |
 |---|---|---|
@@ -60,7 +63,7 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 
 - 何かを変更する前に、アカウント ID とリージョン（`==> account <id>, region <r>`）と、操作するデプロイメントを表示します。確認してください。CloudShell では、`AF_PROFILE` でプロファイルを指定しない限り、コンソールのセッションのものです。
 - 変更には、上のとおり `--yes` が必要です。構築用の `AF_INSTALL_YES=1` は読みません。
-- `--yes` を付けた撤去は、計画を表示したあと、端末があれば（CloudShell にはあります）FQDN の入力を求めます。端末がないときは `--yes` だけで確認したものとみなします。デプロイや削除が AWS で進行中の間は、始めずに止まります。
+- `--yes` を付けた撤去は、計画を表示したあと、端末があれば（CloudShell にはあります）FQDN の入力を求めます。端末がないときは `--yes` だけで確認したものとみなします。AWS で削除が進行中ならその完了を待ち、デプロイが進行中なら始めずに止まります。計画を表示している間にスタックが変わった場合は、何も削除しません。
 - スタック名のプレフィックスとリージョンのデフォルトは、`af-ecs` と CloudShell セッションのリージョンです（`AF_INSTALL_*` の回答で指定しなければ、質問します）。別のデプロイメントには `AF_INSTALL_STACK_PREFIX` と `AF_INSTALL_REGION` を指定します。対象は ECS のデプロイメントだけです。`ec2-single` には一時停止も撤去のスクリプトもありません。
 - [記録](#最初に-capture-envsh-を実行する)がない場合（CloudShell がホームディレクトリを回収した後など）、インストーラーが動いているスタックから作り直します。撤去は先に記録を更新し、できなければ何も削除しません。一時停止は記録できなくても警告だけで続けます。
 - 一時停止は、スロットとエンジンが眠るまで最大 35 分ほど待ちます。その間に CloudShell のセッションが切れることがあります。同じコマンドをもう一度実行してください。どちらのスクリプトも AWS の現在の状態を読んで続きから進めます。`pause --yes --fast` は、スロットを直接停止し、GPU インスタンスを直接終了して待ちを省くので、セッションが持たないおそれがあるときに向いています。

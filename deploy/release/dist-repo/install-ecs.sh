@@ -330,10 +330,10 @@ fi
 # ---- mode -------------------------------------------------------------------
 if [ -n "${AF_INSTALL_ANSWERS:-}" ]; then load_answers_file "$AF_INSTALL_ANSWERS"; fi
 # A subcommand asks only what names the deployment: another answer left in the environment by a
-# build (AF_INSTALL_YES=1 among them) must not decide that the questions are skipped.
+# build (AF_INSTALL_YES=1, AF_INSTALL_TARGET=ecs ...) must not decide that the questions are skipped.
 lifecycle_answer_given() {
   local k
-  for k in TARGET REGION STACK_PREFIX; do [ -z "$(ans "$k")" ] || return 0; done
+  for k in REGION STACK_PREFIX; do [ -z "$(ans "$k")" ] || return 0; done
   return 1
 }
 if [ -n "$SUBCMD" ]; then
@@ -406,7 +406,7 @@ else
 fi
 REGION="$(ans REGION)"; PREFIX="$(ans STACK_PREFIX)"; STACK="$PREFIX-ingress"
 [ "$TARGET" != ec2-single ] || STACK="$PREFIX"
-[ -z "$(ans PARAMS_DIR)" ] || check_one PARAMS_DIR valid_dir
+[ -n "$SUBCMD" ] || [ -z "$(ans PARAMS_DIR)" ] || check_one PARAMS_DIR valid_dir
 
 # ---- release files ----------------------------------------------------------
 mkdir -p "$HOME_DIR/bin"
@@ -504,6 +504,14 @@ stack_param() {
   case "$out" in ""|None) die "stack $1 has no $2" ;; esac
   printf '%s' "$out"
 }
+# stack_identity <stack>: its ID and last update time, which change when it is replaced or when
+# any parameter is.
+stack_identity() {
+  local out
+  out="$("${AWS[@]}" cloudformation describe-stacks --stack-name "$1" --query 'Stacks[0].[StackId,LastUpdatedTime]' --output text 2>&1)" \
+    || die "cannot read stack $1: $out"
+  printf '%s' "$out"
+}
 # wait_settled <stack>: a run that was cut off left the stack deploying on AWS.
 wait_settled() {
   local s i
@@ -512,7 +520,7 @@ wait_settled() {
     # REVIEW_IN_PROGRESS is a stack whose first change set was never executed: nothing to wait for.
     case "$s" in REVIEW_IN_PROGRESS) printf '%s' "$s"; return 0 ;; *_IN_PROGRESS) ;; *) printf '%s' "$s"; return 0 ;; esac
     [ "$i" != 1 ] || say "==> $1 is $s (an earlier run's deploy is still going on AWS); waiting for it"
-    sleep 10
+    sleep "${AF_STACK_POLL_SEC:-10}"
   done
   die "$1 is still $s after an hour; run this script again once it settles"
 }
@@ -917,7 +925,9 @@ if [ -n "$SUBCMD" ]; then
       fqdn="$(head -n 1 "$TEARDOWN_MARK")"
       say "==> $STACK is ${st:-gone}; carrying on with the teardown an earlier run began" ;;
   esac
-  valid_fqdn "$fqdn" || die "no usable FQDN for $STACK (${fqdn:-none}); nothing was changed"
+  # Only what the confirmation needs: something to type, in one piece. The stack's own value is
+  # taken as it is (a name in punycode, xn--p1ai, is a valid one).
+  { [ -n "$fqdn" ] && [[ "$fqdn" != *[[:space:][:cntrl:]]* ]]; } || die "no usable FQDN for $STACK (${fqdn:-none}); nothing was changed"
   say "==> $SUBCMD $fqdn ($STACK) in account $ACCOUNT, region $REGION"
 
   # The record a rebuild needs. It is missing once CloudShell has reclaimed the home directory;
@@ -949,7 +959,9 @@ if [ -n "$SUBCMD" ]; then
   if [ "$LC_YES" = 1 ] && [ "$SUBCMD" = teardown ]; then
     if have_tty; then
       # The inventory and the plan come first: the warnings in them (an image only ECR still
-      # holds) are what the FQDN is typed against.
+      # holds) are what the FQDN is typed against. The stack is read before and after: a run of
+      # teardown.sh reads its settings afresh, and what it deletes must be what was shown.
+      sid0=""; [ "$kind" = gone ] || sid0="$(stack_identity "$STACK")"
       "${cmd[@]}" </dev/null || { say "==> the plan could not be shown (exit $?); nothing was deleted"; exit 1; }
       say ""
       say "This deletes $fqdn ($STACK) in account $ACCOUNT, $REGION, and the contents of every home. It cannot be undone."
@@ -957,6 +969,8 @@ if [ -n "$SUBCMD" ]; then
       if [ "$INTERACTIVE" = 1 ]; then IFS= read -r -u 3 typed || die "no answer on the terminal"
       else IFS= read -r typed < "$TTY" || die "no answer on the terminal"; fi
       [ "$typed" = "$fqdn" ] || die "'$typed' is not $fqdn; nothing was deleted"
+      [ "$kind" = gone ] || [ "$(stack_identity "$STACK")" = "$sid0" ] \
+        || die "$STACK changed while you were asked (replaced or updated); nothing was deleted. Run this again to see the new plan"
     else
       say "(no terminal to ask on: --yes is taken as the confirmation)"
     fi
@@ -978,7 +992,11 @@ if [ -n "$SUBCMD" ]; then
     teardown)
       if [ "$LC_YES" = 1 ]; then
         rm -f "$TEARDOWN_MARK"
-        say "==> torn down. What a rebuild needs is recorded in $rec; run this script without a subcommand to build it again (it asks its questions again)."
+        say "==> torn down. What a rebuild needs is recorded in $rec. To build it again from the record:"
+        cfgpfx=""
+        [ "$OWN_CONFIG" = 0 ] || cfgpfx="$(printf 'AWS_CONFIG_FILE=%q AWS_SHARED_CREDENTIALS_FILE=%q ' "$AWS_CONFIG_FILE" "$AWS_SHARED_CREDENTIALS_FILE")"
+        say "    ${cfgpfx}$(printf '%q ' "$ECS/standup.sh" --profile "$PROFILE" --region "$REGION" --stack "$STACK")--yes"
+        say "    (or run this script without a subcommand: it asks its questions again, or continues the answers saved in $HOME_DIR)"
       else say "(plan only: add --yes to delete)"; fi ;;
   esac
   exit 0
