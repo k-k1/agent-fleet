@@ -119,7 +119,7 @@ In addition to the originating ticket, sessions are linked to tickets and pull r
 
 - Linked items appear on the session row (click to open detail) and persist even if the session switches branches.
 - An item's detail lists linked sessions with their link role (`started for`, `created`, `working on`, `reviewing`, `watching`).
-- Archived sessions can be inspected and restored from **Sessions already on this**: clicking one opens a restore confirmation dialog, and approving it restores the session and opens it once it appears in the refreshed list (if only the restored toast appears, it opens after the list refreshes; if its working folder is missing, the conversation is read-only and cannot resume). Deleted sessions are marked "Deleted".
+- Archived sessions can be inspected and restored from **Sessions already on this**: clicking one opens a restore confirmation dialog, and approving it restores the session and opens it once it appears in the refreshed list (if only the confirmation toast appears, open the session from the list once it has refreshed; if its working folder is missing, the conversation is read-only and cannot resume). Deleted sessions are marked "Deleted".
 - Pull requests merged or closed as of the last read appear dimmed at the end of the row.
 - While the workspace is stopped, links are shown as of the last time it ran.
 

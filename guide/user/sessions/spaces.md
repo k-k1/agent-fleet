@@ -15,9 +15,16 @@ A **space** is a dedicated folder under `~/spaces` for work that has no reposito
 2. Describe the task under **"What would you like done?"** (this text is sent as the first prompt). Paste, drag and drop, or attach files with **＋**.
 3. Under **Place**, **"New space"** is selected. Enter an optional display name (if omitted, the folder name is shown).
 4. **Details** remains collapsed with a summary of the selected agent, model, and options. Expand it only to change the agent, model route, model, execution method, reasoning effort, start mode, or tool permissions (no branch field exists because a space is not a repository).
-5. Press the launch button (labeled **"Start in a new space with ‹agent›"**, or **"Start in a new space with ‹agent› · ‹model›"** when a model name is displayed; on narrow screens both new and existing spaces use **Start · ‹agent›** or **Start · ‹agent› · ‹model›** with the full place label shown in the tooltip; you can also press `Ctrl+Enter` inside the box, or `Enter` depending on your send-key preference). If files are attached, select an agent that supports attachments or remove the files first.
+5. Press the launch button (or press `Ctrl+Enter` inside the box, or `Enter` depending on your send-key preference). If files are attached, select an agent that supports attachments or remove the files first.
 
-The session opens in the chat view.
+The session opens in the chat view. The launch button includes `· ‹model›` only when a model name is displayed:
+
+| Screen width | New space | Existing space |
+|---|---|---|
+| Standard | **"Start in a new space with ‹agent›"** | **"Start in this space with ‹agent›"** |
+| Narrow | **"Start · ‹agent›"** (full place label in tooltip) | **"Start · ‹agent›"** (full place label in tooltip) |
+
+Behavior after launch depends on the agent:
 
 | Agent | Behavior in a space |
 |---|---|
@@ -30,7 +37,7 @@ To continue multi-day work in an existing space, open **"Place"** and select a p
 
 - **"Recent"** lists the five spaces where you most recently started a session (spaces without sessions are ordered by creation time).
 - **"All spaces"** lists older spaces.
-- Selecting an existing space hides the name field (names are set at creation) and changes the button to **"Start in this space with ‹agent›"** (or **"Start in this space with ‹agent› · ‹model›"** when a model name is displayed; on narrow screens the short label stays **Start · ‹agent›** / **Start · ‹agent› · ‹model›** while the tooltip keeps the full place label). The agent starts in that folder with access to files left by previous sessions.
+- Selecting an existing space hides the name field (names are set at creation) and updates the launch button to the existing-space label. The agent starts in that folder with access to files left by previous sessions.
 
 ### Concurrent-session protection
 
@@ -55,7 +62,7 @@ In the **Spaces** section of the Sessions view, hover over a space row, click th
 In the **Spaces** section of the Sessions view, hover over a space row and click the trash icon (on a touch screen, the trash icon is always visible; for spaces with no row, use the trash icon beside the space under **Place** on the Start screen). The confirmation dialog lists everything that will move: the folder and all files move to the trash, while sessions move just like [deleting a working copy](cleanup.md#delete-one-jobs-working-copies) (stopped AI sessions to the archive, shells and SSM sessions to the trash).
 
 - **Running or deletion-locked sessions block deletion.** The dialog lists blocking sessions and disables the delete button until you stop or unlock them.
-- **Files are not permanently deleted immediately.** The folder moves to the trash with contents and modification times intact. Choose **Clean up → "Trash (restore)" → "Restore"** to restore the folder under its original name in `~/spaces` and unarchive its AI sessions so they resume where they left off.
+- **Files are not permanently deleted immediately.** The folder moves to the trash with contents and modification times intact. Choose **Clean up → "Trash (restore)" → "Restore"** to restore the folder under its original name in `~/spaces` and return its archived AI sessions to the session list, where you can resume them.
 - Shell and SSM sessions appear as separate entries in the trash and restore individually. Shell scrollback moves to the trash and restores only when terminal history retention is enabled on the workspace and within the retention period.
 - Restore is refused if an entry already exists at that folder name under `~/spaces`; move or delete the conflicting entry first.
 - **"Delete permanently"** on the trash entry removes the folder and all files for good (displayed size is the folder size; `"or more"` indicates the measurement cap was reached so the shown size is a lower bound; shell scrollback stays archived until the entry is deleted). The trash never empties automatically and continues using disk space until then.

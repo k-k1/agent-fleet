@@ -29,7 +29,7 @@ Once armed, the session displays the **"Stops when the running turn ends (resuma
 
 - An Agent notice (a watch event, a notice when a parent session and all its children are idle, or a notice when background work finishes) does not clear the stop reservation, and no notice is delivered to a session armed to stop.
 - A watch keeps its notice while the watch remains active and delivers it after the reservation is cleared or the session has stopped (the watch starts a stopped session).
-- Idle or stalled-tree notices and background-work completion notices may be skipped.
+- Notices about an idle parent session and its idle children, as well as background-work completion notices, may be skipped.
 
 > [!NOTE]
 > This feature is for tidying up, not cost control. An idle session that has finished its turn does not keep the workspace awake, so stopping it does not change when the workspace stops. You free its memory right away and make finished sessions clearly appear as stopped in the list. Idle auto-stop performs the same stop later, but it skips sessions you have open, so only this option stops a session while you are viewing it.
