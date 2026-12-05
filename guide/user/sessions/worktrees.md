@@ -1,5 +1,5 @@
 ---
-audience: "anyone running several pieces of work in one repository at the same time"
+audience: "Anyone running multiple concurrent tasks in the same repository"
 source_of_truth: "Location in the Console's Start working dialog"
 search_keywords: "worktree, git worktree, working copy, parallel work, separate branch"
 ---
@@ -8,91 +8,78 @@ search_keywords: "worktree, git worktree, working copy, parallel work, separate 
 
 English | [日本語](worktrees.ja.md)
 
-Give each session its own working copy (a worktree), and several agents can work in the same repository at once without
-their changes colliding. Choose where to work, and on which branch, under **Location** in **Start working**.
-
-## How it works
-
-| What you do | What the agent does |
-|---|---|
-| Choose "New worktree" under Location, and set the base branch and the branch name | Works only inside its own worktree |
-| If needed, set a folder of the repository as the "Working folder" | Starts in that folder |
-
-Agent Fleet creates the worktree.
+Giving each session its own Git worktree (an isolated working copy) allows multiple agents to work in the same repository simultaneously without conflicting edits. Configure the working location and branch under **Location** in the **Start working** dialog (Agent Fleet creates the worktree automatically).
 
 ## Choose the location
 
-The **Location** row of Start working says in one line where the session will start. Press **Change** to open it.
+The **Location** row in **Start working** summarizes where the session will start; press **"Change"** to expand options.
 
 ![Location opened: the "New worktree" / "Directly in this copy" switch, the working folder with Browse, the "New branch" / "Existing branch" switch, and the Base branch and Branch name (optional) fields](../../assets/sessions-location-en-light.webp)
 
-| Choice | What happens |
+| Choice | Behavior |
 |---|---|
-| New worktree (default) | Creates a working copy for this session alone and starts there. Branch switches in other sessions do not touch it |
-| Directly in this copy | Starts in the working copy you picked, on its current branch |
+| **"New worktree"** (default) | Creates a dedicated worktree for this session; isolated from branch switches in other sessions. |
+| **"Directly in this copy"** | Starts in the currently selected working copy on its current branch. |
 
 ## Choose the branch
 
-With "New worktree", choose under **Branch** whether to cut a new branch or use one that exists.
+With **"New worktree"** selected, choose under **"Branch"** whether to cut a new branch or check out an existing one.
 
-| Choice | What you enter | What happens |
+| Choice | Inputs | Behavior |
 |---|---|---|
-| New branch | The base branch, and a branch name (optional) | Cuts a new branch from the base. With no name, it starts under a temporary name `temp/…` |
-| Existing branch | The branch to use | Checks out the selected branch in a new working copy and applies remote updates when it can before starting |
+| **"New branch"** | Base branch, optional branch name | Cuts a new branch from the base (if left empty, starts with a temporary `temp/…` name). |
+| **"Existing branch"** | Branch to use | Checks out the selected branch in a new worktree and pulls remote updates if reachable before starting. |
 
-Once the existing branch is checked out, the session can start from that checkout even if the remote is unreachable or the local and remote branches have diverged.
+Once an existing branch is checked out, the session can start even if the remote is unreachable or local and remote branches have diverged.
 
-- The worktree's folder name is made from the branch name
-- A session started under a temporary name can be named later with **Rename the branch** in its ⋯ menu ([Start a session](start.md#rename-a-session-or-its-branch))
-- When the repository has branch naming rules (git-flow and the like), the branch name and the base come from them. A name outside the rules only gets a warning and can still be used
+- The worktree's folder name is derived automatically from the branch name.
+- Sessions started with a temporary name (`temp/…`) can be renamed later via **"Rename the branch"** in the session's ⋯ menu ([Start a session](start.md#rename-a-session-or-its-branch)).
+- If the repository has branch naming rules (such as git-flow), the branch name and base branch prefill accordingly; non-conforming names show a warning only and remain usable.
 
 ### The base follows origin's tip
 
-A new branch is cut from the tip of the same-named base branch on `origin`. Starting from an old clone does not mean
-starting from a commit weeks old.
+New branches are cut from the tip of the matching base branch on `origin`, so starting from an older local clone does not branch off stale commits.
 
-- Only the new worktree is moved. The original working copy is left alone
-- When your local base branch is ahead of `origin` or has diverged, or `origin` has no branch of that name, the branch is cut from the local base
+- Only the new worktree is updated; the original working copy remains untouched.
+- If your local base branch is ahead of `origin`, has diverged, or `origin` has no branch of that name, the branch is cut from your local base branch.
 
 ### When a new worktree cannot be made
 
-In these cases "New worktree" is not offered and the session starts directly in that working copy; the dialog says so.
+In these cases, **New worktree** is unavailable and the session launches directly in the selected working copy (noted in the dialog):
 
-| Case | What to do |
+| Case | Resolution |
 |---|---|
-| You opened it from an existing worktree's row | Create new worktrees from the original repository's row |
-| A Subversion working copy | It starts directly |
-| A repository with no commit yet | After the first commit you can choose it |
+| Launched from an existing worktree row | Create new worktrees from the base repository row instead. |
+| Subversion working copy | Starts directly in that working copy. |
+| Repository with no commits yet | Becomes selectable after the first commit. |
 
 ## Launch inside a folder of the repository
 
-For work that only touches `console/` or `apps/web` in a monorepo, narrow where the agent starts with **Working folder**
-under Location.
+For monorepo tasks touching only a subdirectory such as `console/` or `apps/web`, restrict the agent's starting directory via **"Working folder"** under Location.
 
-- Type the path, or pick it by walking the repository's folders with **Browse**. Empty means the repository root
-- Combined with "New worktree", the same relative path is looked up **inside the new worktree**
-- If the folder does not exist on that branch, the launch is refused and nothing is created
-- The folder you last started in for that repository is remembered and filled in next time
+- Type a relative path directly or select one with **"Browse"** (leave empty for the repository root).
+- When combined with **New worktree**, the same relative path is resolved **inside the new worktree**.
+- If that folder does not exist on the target branch, launch is refused and nothing is created.
+- The last starting folder used for that repository is remembered and prefilled on future launches.
 
-The session itself still belongs to the working copy. It is listed under the same repository in the left pane, and
-branch switches and tidying up work as before.
+Even when started in a subfolder, the session belongs to its working copy, sits under the same repository in the left pane, and follows normal branch switching and cleanup behavior.
 
-## When it goes wrong
+## Troubleshooting
 
 ### "A local branch named … already exists"
 
-Choose another branch name.
+Choose a different branch name.
 
 ### "A remote branch named … exists"
 
-It is a name used before. Choose another name, or press **Work on that existing branch** to start on that branch.
+That branch name was used previously. Pick a different name or press **"Work on that existing branch"** to start on the existing branch.
 
 ### "Branch … is in use by working copy …"
 
-git cannot check one branch out into two working copies. Choose another branch, or launch from that working copy's row.
+Git does not allow the same branch to be checked out in two working copies simultaneously. Pick another branch or launch from that working copy's row.
 
 ## Related
 
-- [Start a session](start.md): Start and Start working as a whole
-- [Clone a repository](../code/clone.md): creating a working copy with "Add" in the Sessions view, switching branches
-- [Clear away finished sessions](cleanup.md): clearing away finished worktrees
+- [Start a session](start.md): overall Start and Start working flow
+- [Clone a repository](../code/clone.md): adding working copies and switching branches
+- [Clear away finished sessions](cleanup.md): removing finished worktrees

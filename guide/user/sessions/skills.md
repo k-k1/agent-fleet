@@ -1,95 +1,84 @@
 ---
-audience: "anyone who wants to use skills or slash commands from a session's input box"
-source_of_truth: "the input box in the Console's chat view of a session (the mirror)"
+audience: "Anyone who wants to invoke skills or slash commands from a session's input box"
+source_of_truth: "The input box in the Console's chat view of a session (the mirror)"
 ---
 
 # Call a skill or a command
 
 English | [日本語](skills.ja.md)
 
-From a session's input box you can pick from the skills and commands that session can actually call.
-You do not need to remember their names: insert one while reading its description.
-
-## How it works
-
-| What you do | What the agent does |
-|---|---|
-| Pick a skill or a command from the list, add arguments, send | Takes it like any prompt, and runs that skill or command |
-| Pick a skill written for another agent | Gets "read that file and follow its instructions", reads it and follows it |
+From a session's input box, you can browse and insert any skill or command available to that session. Rather than memorizing names, you can read descriptions and argument hints while picking an item.
 
 ## Open the list
 
-The button to the left of the input box opens the list. It shows the trigger character.
+Click the button to the left of the input box to open the picker. The button icon reflects the agent's trigger character:
 
-| Agent | Button | Typed at the head of the input box |
+| Agent | Button | Prefix typed at the start of input |
 |---|---|---|
-| One with a trigger character | **`/`** or **`$`** | The same character. The full-width `／` and `＄` a Japanese IME produces are accepted too |
-| One without | **✦** | None (open it from the button) |
+| Kinds with a trigger character | **`/`** or **`$`** | Same character (full-width `／` and `＄` from Japanese IMEs are also accepted). |
+| Kinds without a trigger character | **✦** | None (open via the button). |
 
 ![The list opened from the "/" button to the left of the input box. /handoff and /proofread are listed with their descriptions, followed by "Show 8 more bundled with the CLI"](../../assets/conv-skills-en-light.webp)
 
-- Each entry carries its description, an argument hint, and where it came from: **user**, **CLI** or **shared**
-- The ones bundled with the CLI are folded away; "Show N more bundled with the CLI" opens them
-- Which kinds offer the list is in the "Skill / command picker" row of the [Agents reference](../../ref/agents.md)
+- Each item displays a description, argument hint, and source (**user**, **CLI**, or **shared**).
+- Items bundled with the CLI are collapsed initially; press **"Show N more bundled with the CLI"** to expand them.
+- Check the "Skill / command picker" row of the [Agents reference](../../ref/agents.md) to see which agent kinds provide this picker.
 
-## Pick one and send it
+## Pick and send
 
-Picking one **only inserts it into the input box; nothing is sent.** Add the arguments, then send.
+Selecting an entry **only inserts it into the input box without sending.** Add any required arguments, then submit.
 
-| Key | What it does |
+| Key | Behavior |
 |---|---|
-| **↑↓** | Move |
-| **Enter** (or **Tab**) | Insert into the input box |
-| **Esc** | Close the list |
+| **↑↓** | Move through items. |
+| **Enter** (or **Tab**) | Insert into the input box. |
+| **Esc** | Close the picker. |
 
 ## Use a skill written for another agent
 
-Skills written for another agent and left in the repository are listed too.
-Picking one inserts "Read ‹file› and follow that skill's instructions.",
-so even an agent with no skill mechanism of its own can use the content.
+Skills in the repository written for a different agent kind are included in the list. Selecting one inserts `"Read ‹file› and follow that skill's instructions."`, enabling agents without native skill loading to follow the same instructions.
 
-## Skills Agent Fleet puts in
+## Skills Agent Fleet installs
 
-The skills folders of claude, codex, opencode and muse hold skills whose names start with `af-`. They are the procedures of the workspace policy, turned into skills so that an agent can read the right one when it needs it. The agent reads them on its own judgement; they are not something you call from the list.
+The skills folders for claude, codex, opencode, and muse contain built-in skills starting with `af-`. These package the workspace policy procedures so agents can consult the relevant guide automatically when needed (they are read by the agent on its own judgment, not invoked manually by you from the picker).
 
 | Skill | When the agent reads it |
 |---|---|
-| `af-environment` | Checking how the workspace behaves (what survives a stop or a recreate, the memory limit, tools that are not installed) |
-| `af-worktrees` | Touching another session's working copy, or sharing dependencies |
-| `af-build` | Running a JVM or Node build or test suite, or after one ran out of memory |
-| `af-browser` | Checking a screen, taking a screenshot, or handing a browser to you |
-| `af-aws` | Running an AWS command as your profile |
-| `af-gcp` | Running a Google Cloud command as your profile |
-| `af-agent-fleet` | Starting sessions, sending messages, handing off, adding MCP servers and similar |
+| `af-environment` | Checking workspace behavior (what survives stop/recreate, memory limits, missing tools) |
+| `af-worktrees` | Touching another session's working directory or sharing dependencies |
+| `af-build` | Running JVM or Node builds/tests or recovering from out-of-memory failures |
+| `af-browser` | Inspecting UI screens, taking screenshots, or handing off a browser |
+| `af-aws` | Running AWS commands under your profile |
+| `af-gcp` | Running Google Cloud commands under your profile |
+| `af-agent-fleet` | Starting sessions, sending messages, handoffs, adding MCP servers, and similar operations |
 
-- Their content is the workspace policy itself. Read the policy under ⚙ Settings → "Agent instructions" → **"Read the policy"**
-- They are rewritten when the workspace starts and when you save your agent instructions. An edit is undone, so put the way you want things done in [your agent instructions](../agents/instructions.md)
-- Your own skills are left alone, including your own skills whose names start with `af-`
-- They are not the skills an agent writes itself (names starting with `afa-`); see the next section
+- These skills mirror the workspace policy, readable in full under **⚙ Settings → "Agent instructions" → "Read the policy"**.
+- They are rewritten on workspace start and whenever you save agent instructions, so manual edits are overwritten. Customize procedures in [your agent instructions](../agents/instructions.md) instead.
+- Your own skills—including personal skills starting with `af-`—are never touched.
+- These are separate from agent-authored skills starting with `afa-`.
 
-## Bring back a skill the Agent archived
+## Restore an archived agent skill
 
-Skills an agent wrote itself (folder names starting with `afa-`) can be archived by the Agent when nobody has used them for 30 days. This only happens when the skill curator is switched on, and it never touches skills you wrote. An archived skill is moved to `.archive/` inside the skills folder; nothing is deleted.
+Skills authored by an agent itself (folder names starting with `afa-`) may be archived by the Agent if unused for 30 days (active only when skill curation is enabled; user-written skills are never touched). Archived skills are moved to `.archive/` inside the skills folder rather than deleted.
 
-To get one back, ask any session: "list the archived skills" and then "restore afa-foo". The session uses the `skill_restore` tool:
+To restore one, ask any session to `"list the archived skills"` and then `"restore afa-foo"`. The session uses the `skill_restore` tool:
 
-| You ask | What happens |
+| Request | Action |
 |---|---|
-| List | Each archived skill is shown with its name, when it was archived and the skills folder it came from |
-| Restore | The skill moves back under its old name and counts as just used, so the next pass does not archive it again at once |
+| List | Displays each archived skill's name, archive timestamp, and source skills folder. |
+| Restore | Moves the skill back under its original name and marks it recently used so the next curation pass does not re-archive it immediately. |
 
-Restore only touches your own skills folders. It refuses, and changes nothing, when a skill with the same name already exists: rename or remove that one first, then ask again.
+Restore operates only on your own skills folders. If a skill with the same name already exists, it refuses without modifying anything; rename or delete the existing skill first, then try again.
 
-## When it goes wrong
+## Troubleshooting
 
 ### The list is empty
 
-"No skills/commands for this session" means nothing can be called from that session.
-Add your own skills in **⚙ Settings → "Skills"**.
+`"No skills/commands for this session"` means no skills or commands are available to that session. Add personal skills in **⚙ Settings → "Skills"**.
 
-### There is no button
+### No trigger button appears
 
-That kind does not offer the list. Check the "Skill / command picker" row of the [Agents reference](../../ref/agents.md).
+That agent kind does not support the picker. Check the "Skill / command picker" row of the [Agents reference](../../ref/agents.md).
 
 ## Related
 
