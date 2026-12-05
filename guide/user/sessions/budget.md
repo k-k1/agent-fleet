@@ -1,5 +1,5 @@
 ---
-audience: "People who want a session stopped before it spends too much"
+audience: "People who want a session stopped automatically before its spend exceeds a limit"
 source_of_truth: "The Console's start dialog (\"Budget (USD)\"), the session ⋯ menu's \"Spend budget…\", and Settings > \"Sessions\""
 ---
 
@@ -7,70 +7,63 @@ source_of_truth: "The Console's start dialog (\"Budget (USD)\"), the session ⋯
 
 English | [日本語](budget.ja.md)
 
-Give a session a budget in US dollars and it stops when its estimated spend reaches the budget.
-Once it has stopped, you can raise the budget and carry on.
+Assigning a US dollar budget to a session stops it automatically when its estimated spend reaches that limit. A stopped session keeps its conversation, so you can raise the budget and resume from where it stopped.
 
-## How it works
+- **Normal stop**: When estimated spend reaches the budget, the session stops once the current turn ends.
+- **Mid-turn halt**: If the session's cumulative estimated spend is detected reaching **twice** the budget while a turn is running, the session halts immediately mid-turn and sends the notification "Halted mid-turn: far past its budget".
 
-| What you do | What the agent does |
-|---|---|
-| Give the session a budget | Works as usual |
-| — | When its estimated spend reaches the budget, stops once the current turn ends |
-| Raise the budget and resume | Carries on from where it stopped |
-
-If one turn alone runs on to **twice** the budget, the session is stopped at once, mid-turn. The notification then reads "Halted mid-turn: far past its budget".
-Both stops are **the resumable stop**, which keeps the conversation.
+Both stops are resumable and preserve the conversation.
 
 ## Set a budget
 
 | Where | How |
 |---|---|
-| When you start it | **"More"** → **"Budget (USD)"** in the start dialog |
-| After it has started | **"Spend budget…"** in the session's ⋯ menu, or press the spend shown in the chat |
-| For every new session | **"Budget for new sessions"** in **⚙ Settings → "Sessions"** |
+| At launch | Enter an amount in **"Budget (USD)"** under **"Details"** in the start dialog. |
+| After launch | Choose **"Spend budget…"** in the session's ⋯ menu, or click the spend indicator in the chat. |
+| For all new sessions (default) | Set **"Budget for new sessions"** under **⚙ Settings → "Sessions"**. |
 
-- "Budget for new sessions" applies to every session started without a budget of its own, including sessions started by `create_session` and by schedules
-- 0 or empty means no budget
-- You can give it to the cent
+- **"Budget for new sessions"** applies to every session launched without its own explicit budget, including sessions started by `create_session` or schedules.
+- Enter `0` or leave the field blank for no budget.
+- Amounts can be specified to the cent.
 
-## See the spend
+## View current spend
 
-The chat's context row shows the spend so far against the budget, as **"≈$1.84 / $5.00"**.
+The chat's context row displays the cumulative spend against the budget, such as **"≈$1.84 / $5.00"**.
 
-- It turns amber from 80% of the budget and red when the budget is reached
-- Press it to open the dialog that changes the budget
-- For a session that started child sessions with `create_session`, the children's spend sits beside it, as "children ≈$0.42".
-  The children's spend is only shown here and is not counted against this session's budget: each child has its own
+- The indicator turns amber at 80% of the budget and red once the budget is reached.
+- Click the indicator to open the budget dialog.
+- If a session started child sessions with `create_session`, their spend appears beside it as `children ≈$0.42`. Child spend is shown for visibility only and does not count against the parent's budget; each child has its own budget.
 
 ## When it stops
 
-A session stopped by its budget shows the **"paused: budget"** mark on its row, and the notification centre says **"Stopped by its budget"**.
+When a session stops at its budget, its row displays the **"paused: budget"** mark and the notification center shows **"Stopped after its turn: budget reached"** (or **"Halted mid-turn: far past its budget"** for a mid-turn halt).
 
-1. Press **"Raise budget & resume…"** in the row's ⋯ menu or on the notification
-2. Check the spend so far and enter a new budget
-3. Press **"Raise & resume"**
+1. Click **"Raise budget & resume…"** in the row's ⋯ menu or **"Raise budget & resume"** on the notification.
+2. Check the spend so far and enter a higher budget (or enter `0` / leave blank to remove the budget).
+3. Press **"Raise & resume"**.
 
 ![The "Raise budget & resume" dialog: it says the session stopped because its estimated spend reached its budget of $5.00, shows the spend so far as ≈$5.18, and has a field for the new budget](../../assets/sessions-budget-en-light.webp)
 
-- Only a budget above the spend so far is accepted
-- Resuming without raising the budget gives the session one more turn, after which it stops again
+- When setting a positive budget, only an amount strictly greater than the spend so far is accepted.
+- To remove the budget and resume, enter `0` or leave the field blank and press **"Raise & resume"**. If the spend so far cannot be loaded, only removing the budget (`0` or blank) can resume.
+- Resuming the session separately without raising or removing the budget allows one more turn before the session stops again.
 
-## What the figure is
+## Cost estimation and exclusions
 
-The spend is **an estimate** and **not your bill**.
+Displayed spend is an **estimate** and **not your bill**.
 
-- It is an estimate at list price from the session's own transcript, or the CLI's own reported cost where it gives one (opencode)
-- On a subscription plan, it is what the same use would cost through the API
-- For Claude Code, it includes the session's subagents and Workflow agents. The usage view's totals include them too
-- A fork starts from $0: the history it copied is not charged to it
+- Spend is estimated at list price from the session's transcript, or taken from the CLI's reported cost where available (such as opencode).
+- On a subscription plan, the estimate reflects the equivalent API cost for that usage.
+- For Claude Code, the estimate includes subagents and Workflow agents, matching the totals in the usage view.
+- A forked session starts at $0 and does not include the cost of copied history.
 
-Some sessions are never stopped by a budget.
+Budgets do not stop the following sessions:
 
-| Case | Why |
+| Case | Reason |
 |---|---|
-| A model with no price | It cannot be estimated, so the budget has no effect (the dialog says so) |
-| Kiro, Cursor, Antigravity | Their transcripts carry no token counts |
-| The self-hosted engine | Its spend is $0 |
+| Model without pricing | Spend cannot be estimated, so the budget has no effect (noted in the dialog). |
+| Kiro, Cursor, Antigravity | Transcripts do not include token counts. |
+| Self-hosted engine | Spend is $0. |
 
 ## Related
 

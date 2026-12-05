@@ -1,28 +1,25 @@
 ---
-audience: "everyone; the axis features.md resolves \"who\" against"
-source_of_truth: "this table (maintained by hand); which shelves a role receives is decided in one place in the Control Plane"
+audience: "All readers"
+source_of_truth: "This table for permissions and the Control Plane for guide distribution"
 ---
 
-# Roles — who may do what
+# Roles
 
 English | [日本語](roles.ja.md)
 
-Three roles. An unknown role is treated as the least privileged one, deliberately: a
-new role must be granted reach explicitly, never inherit it.
+Agent Fleet defines three roles. Unknown roles receive the lowest privileges. New roles require an explicit access scope.
 
-| Role | Shown as | Reach |
+| Role | Console display | Access scope |
 |---|---|---|
 | member | — (the default; no badge) | their own workspace |
 | tenant administrator | "Tenant admin (tenant_admin)" | everyone in one tenant |
 | deployment administrator | "super_admin (whole deployment)" | every tenant, and the host |
 
-A tenant administrator is usually also a working member, and the two hats are entered
-from different places: personal work from **Settings**, the team from **Tenant
-settings**. Only a deployment administrator sees the shield-icon **Admin** item.
+Tenant administrators usually also work as members. Use **Settings** for personal settings and **Tenant settings** for team administration. The shield-icon **Admin** item appears only for deployment administrators.
 
-## What each may do
+## Permissions by role
 
-| | member | tenant admin | deployment admin |
+| Operation | member | tenant admin | deployment admin |
 |---|:--:|:--:|:--:|
 | Own sessions, repositories and files | ✓ | ✓ | ✓ |
 | Own connections and settings | ✓ | ✓ | ✓ |
@@ -52,44 +49,32 @@ settings**. Only a deployment administrator sees the shield-icon **Admin** item.
 | Install, upgrade, back up, restore | — | — | ✓ |
 | A shell on the host | — | — | ✓ |
 
-¹ Visible, but read-only. The panel exists so an administrator can see *why* something
-was refused without having to ask.
+¹ Read-only. Tenant administrators can inspect effective values and the reason an operation was rejected.
 
-² Registering is not enough: a deployment administrator approves it, and a later
-change (adding an organisation, changing how the same account is recognised) sends the
-row back for approval.
+² Registration requires deployment administrator approval. Adding an organization or changing how accounts are matched returns the sign-in method to pending approval.
 
-³ Taking models in can be granted to a tenant's administrators by the deployment
-administrator (the ingest grant in the tenant's limits); enabling a model, the engine
-modes, the use gate and the API tokens stay with the deployment administrator.
+³ A deployment administrator can grant model import to tenant administrators through the tenant limits. Model activation, engine modes, engine access, and API tokens remain restricted to deployment administrators.
 
 ## Adding administrators
 
 Only a deployment administrator can make someone a tenant administrator.
 
-- The deployment administrator presses **Make an admin of this tenant** under **Permissions** in the member detail, and **Revoke admin** to take it away again
-- The rights they grant apply inside that tenant only; other tenants are not affected
-- A tenant administrator adding people with "Add member" can add plain members (`member`) only
-- A removed administrator who is added back returns as a plain member; only a deployment administrator can make them an administrator again
-- Deployment administrators are set in the deployment's configuration (`SUPER_ADMIN_EMAILS`) and carry a star on the roster
+- The deployment administrator presses **Make an admin of this tenant** under **Permissions** in the member detail, and **Revoke admin** to take it away again.
+- The rights they grant apply inside that tenant only; other tenants are not affected.
+- A tenant administrator adding people with "Add member" can add plain members (`member`) only.
+- A removed administrator who is added back returns as a plain member; only a deployment administrator can make them an administrator again.
+- Deployment administrators are set in the deployment's configuration (`SUPER_ADMIN_EMAILS`) and carry a star on the roster.
 
-## Where a tenant administrator has to ask
+## Administrator responsibilities
 
-The split follows blast radius. Anything whose
-effect crosses tenants, or that could lock people out of the deployment, sits with the
-deployment administrator (creating tenants, granting rights, the sign-in rules,
-approving a sign-in method, egress). Anything scoped to one team sits with its own
-administrator, including the whole offboarding sequence.
+Deployment administrators handle operations that affect multiple tenants or could lock users out of the deployment. These include tenant creation, permission grants, sign-in rules, sign-in method approvals, and egress controls.
 
-Backups, upgrades and host incident response are the deployment administrator's too,
-and in most organisations that is the same person as IT or SRE.
+Tenant administrators handle operations within their tenant, including offboarding. The sequence is member removal, workspace shutdown, and home directory cleanup.
 
-## Which documentation each role receives
+Deployment administrators also handle backups, upgrades, and host incident response. In many organizations, IT or SRE staff hold this role.
 
-The same guide, whatever the role: every container receives [user/](../user/README.md),
-[admin/](../admin/README.md), [operate/](../operate/README.md) and [ref/](README.md).
-The shelves are cut by reader so that each reader knows where to start, not to hide
-anything. A link inside the guide has to work for everyone who follows it.
+## Guide distribution
 
-The developer documentation (design notes, decision records, work journals) is shipped
-to nobody.
+Every container receives the same guide. The [user](../user/README.md), [tenant administration](../admin/README.md), [operations](../operate/README.md), and [reference](README.md) sections provide starting points by audience. All roles can follow links within the guide.
+
+Developer documentation, including design notes, decision records, and work journals, is excluded from the distribution.

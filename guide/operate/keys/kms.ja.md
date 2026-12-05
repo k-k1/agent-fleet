@@ -8,7 +8,7 @@ source_of_truth: "パラメータは `deploy/aws/ecs/cfn/30-ingress.yaml` と `d
 [English](kms.md) | 日本語
 
 AWS の配備（`ecs` / `ecs-ec2`）だけの機能です。Control Plane が暗号化して保存するシークレットを、`AF_MASTER_KEY` から導出したキーではなく AWS KMS のキーで守れます。
-KMS キーを無効にすれば、暗号化した値をまとめて読めなくできます。パラメータは [パラメータで任意の機能をオンにする](../aws-ecs/options.ja.md#保存時のキーを-kms-にする) にあります。
+KMS キーを無効にすれば、暗号化した値をまとめて読めなくできます。パラメータは [パラメータで任意の機能をオンにする](../aws-ecs/options.ja.md#保存データの-kms-暗号化を設定する) にあります。
 
 ## 全体像
 
@@ -128,5 +128,5 @@ Control Plane は動かしたままで構いません。ただし次の保存は
 
 - [ホームごとにキーを分ける](home-keys.ja.md)
 - [ブリッジトークンを入れ替える](bridge-tokens.ja.md)
-- この機能が答える脅威は [脅威モデルと残るリスクを知る](../secure/threat-model.ja.md#残るリスクに備える) にあります。
-- [パラメータで任意の機能をオンにする](../aws-ecs/options.ja.md#保存時のキーを-kms-にする)
+- この機能が答える脅威は [脅威モデルと残るリスクを知る](../secure/threat-model.ja.md#残存リスクを軽減する) にあります。
+- [パラメータで任意の機能をオンにする](../aws-ecs/options.ja.md#保存データの-kms-暗号化を設定する)

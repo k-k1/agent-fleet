@@ -1,5 +1,5 @@
 ---
-audience: "People who show a session's conversation to members of the same tenant, or read one shown to them"
+audience: "anyone who wants to share a session conversation with members of the same tenant or read a shared conversation"
 source_of_truth: "The Console's session ⋯ menu \"Share…\" and the \"Shared sessions\" view"
 ---
 
@@ -7,97 +7,84 @@ source_of_truth: "The Console's session ⋯ menu \"Share…\" and the \"Shared s
 
 English | [日本語](share.ja.md)
 
-You can let members of the same tenant read a session's conversation. Use it to hand something over: "keep an eye on the rest
-of this investigation", "follow how we got here while you review". Only the conversation is shared: nobody enters your workspace.
+Share a session's conversation with members of the same tenant for reviews or status visibility. Sharing exposes only the conversation view (and optional prompt proposals); recipients never gain access to your workspace.
 
-## How it works
+Shared session entries display a "**Shared**" badge so you can always see what is shared.
 
-| What you do | What your teammate and the agent do |
-|---|---|
-| Choose a recipient and a permission with "**Share…**" in the ⋯ menu | The conversation appears, read-only, in the "**Shared sessions**" view of their left pane |
-| "**Approve and send**" a proposal from someone you shared with "**Can propose**" | Until you approve, their proposal does not reach the agent |
-| "**Unshare**" when it is no longer needed | It leaves their list. A copy they already saved cannot be recalled |
+## Configure sharing
 
-The row of a shared session carries the "**Shared**" badge, so you can always tell what you show and to whom.
-
-## Share
-
-1. Open the "**Share**" dialog from one of these
-   - "**Share…**" in a session row's ⋯ menu (the menu is pictured in [Stop and resume a session](../sessions/stop-resume.md))
-   - "**Share…**" in a repository row's ⋯ menu
-   - ⚙ ("**Shares**") in the "**Shared sessions**" view → "**New share…** (the ⚙ appears once something is shared with you or by you; use the ⋯ menus above before that)"
-2. Choose the "**Share target**"
-3. Search for the "**Recipient**" by e-mail address and pick them
-4. Choose the "**Permission**" and press "**Share**"
+1. Open the "**Share**" dialog from one of these locations:
+   - "**Share…**" in a session entry's **⋯** menu (pictured in [Stop and resume a session](../sessions/stop-resume.md))
+   - "**Share…**" in a repository entry's **⋯** menu
+   - ⚙ ("**Shares**") in the "**Shared sessions**" view → "**New share…**" (⚙ appears once at least one item is shared by or with you; use the **⋯** menus above before that)
+2. Choose the "**Share target**".
+3. Search for the "**Recipient**" by email address and select them.
+4. Select the "**Permission**" level and click "**Share**".
 
 ![The Share dialog: a warning that the full conversation is shared, the share target "Session: Checkout input validation", the recipient hanako@example.com, and "Can propose" chosen with "owner approval required"](../../assets/team-share-en-light.webp)
 
-| Share target | What it covers |
+| Share target | Scope |
 |---|---|
-| Session | That one session |
-| Project | The base working copy and the sessions of every worktree under it. If you make a worktree per session, this is the usual choice |
-| WT | That one worktree |
+| Session | Only the selected session. |
+| Project | The base repository and all Git worktree sessions under it (recommended if you use one worktree per session). |
+| WT | Only sessions in the selected worktree. |
 
-| Permission | What the recipient can do |
+| Permission | Allowed recipient actions |
 |---|---|
-| View only | Read |
-| Can propose | Propose what to send. Nothing reaches the agent until you approve it |
+| View only | Read the conversation. |
+| Can propose | Read the conversation and propose messages (nothing reaches the agent until you approve). |
 
 > [!WARNING]
-> Sharing shows the full conversation (prompts, agent replies and tool output). Secrets in a conversation cannot be detected automatically.
-> The recipient can save what they see, so **unsharing does not recall their copy**. Check what the conversation shows before you share it.
+> Sharing exposes the entire conversation, including prompts, agent replies, and tool output. Secrets in a conversation are not detected automatically. Because recipients can copy or save anything displayed, **unsharing does not recall copies already saved**. Review the conversation before sharing.
 
-Highlights drawn on the conversation are shared too. A "Can propose" recipient can draw their own, and those appear without approval
-(they never reach the agent). The sign-in ID of whoever drew a highlight is shown to you and to every other recipient.
+Highlights added to the conversation are also shared. Recipients with "**Can propose**" can add highlights, which appear immediately without approval (and are never sent to the agent). The sign-in ID of whoever drew a highlight is shown to you and all other recipients.
 
 ## Read a conversation shared with you
 
-The "**Shared sessions**" view lists them by owner and by project. Click one to open the conversation read-only.
-It opens independently of your own workspace, so you can read it without having the repository.
+The "**Shared sessions**" view lists shared items grouped by owner and project. Click an entry to open the conversation read-only. It opens independently of your workspace, so you do not need the repository cloned locally.
 
-- The scroll position works as in a session's mirror. The first time it opens at the latest message (the bottom); after you read part of it and leave, it reopens where you were. Reloading the browser goes back to the latest
-- The list refreshes by itself. To update it right away, press "**Refresh**"
-- While the owner's workspace is stopped the history cannot be read. A notice says so: ask the owner to start it
-- When the agent is stopped on a question, its choices are visible too. Only the owner can answer
-- When the owner's session has proposed a handoff, that card is visible too. Only the owner can edit, discard or launch it
+- Scroll behavior matches a regular session mirror: it opens at the latest message on first visit, restores your last scroll position when returning mid-conversation, and jumps back to the bottom when reloading the browser.
+- The list refreshes automatically; click "**Refresh**" to update immediately.
+- While the owner's workspace is stopped, conversation history cannot load and a notice is displayed; ask the owner to start their workspace.
+- When the agent pauses on a question, its options are visible, though only the owner can submit an answer.
+- Handoff proposal cards in the conversation are visible, though only the owner can edit, discard, or launch them.
 
-### Propose to the owner
+### Propose input to the owner
 
-Only with "**Can propose**" can you "**Propose to owner**" from the input box. Before sending it says "Nothing is sent to the agent until the owner reviews and approves it."
+With "**Can propose**" permission, you can use "**Propose to owner**" from the input box. Before submission, a notice confirms: "Nothing is sent to the agent until the owner reviews and approves it."
 
-- You can propose text and replies only. Files cannot be attached
-- Shell and SSM terminal sessions do not take proposals
-- To answer the agent's question, send the answer as a proposal and wait for approval
-- A proposal expires after 24 hours
+- Proposals support text messages and replies only; files cannot be attached.
+- Shell and SSM terminal sessions do not accept proposals.
+- To suggest an answer to an agent's question, submit it as a proposal for the owner to approve.
+- Pending proposals expire after 24 hours.
 
-## Approve a proposal
+## Approve proposals
 
-On the owner's side, "**N pending approval(s)**" appears in the "**Shared sessions**" view. Open it to see the session, the action,
-the text and who proposed it, and choose "**Approve and send**" or "**Reject**".
+On the owner's side, "**N pending approval(s)**" appears in the "**Shared sessions**" view. Open it to inspect the target session, action, message text, and proposer, then click "**Approve and send**" or "**Reject**".
 
 ## Unshare
 
-In "**Shares**", press "**Unshare**" on the share to remove. The recipient can no longer open that session or repository.
+In "**Shares**", click "**Unshare**" on the share entry to remove access immediately.
 
-- An archived session leaves the recipient's list. The share itself stays, so restoring the session shows it again
-- Shell and SSM terminal sessions have no conversation and cannot be shared
+- Archived sessions disappear from recipients' lists, while the share configuration itself remains so restoring the session makes it visible again.
+- Shell and SSM terminal sessions have no conversation history and cannot be shared.
 
-## When it goes wrong
+## Troubleshooting
 
-### "The owner's workspace is stopped" and the history does not load
+### "The owner's workspace is stopped" prevents reading
 
-A shared conversation is read from the owner's workspace. Ask the owner to start it.
+Shared conversations are streamed from the owner's workspace. Ask the owner to start their workspace.
 
-### The person is not among the recipients
+### The recipient does not appear in search results
 
-You can share only with members of the same tenant. Check with an administrator that they are in the tenant.
+Sharing is limited to members of the same tenant. Verify with your administrator that the person belongs to the tenant.
 
-### You shared it but it is not in their list
+### Shared item does not appear in the recipient's list
 
-Have them press "**Refresh**". Archived sessions are not listed.
+Ask the recipient to click "**Refresh**". Archived sessions are excluded from the list.
 
 ## Related
 
-- [Hand a session to a member](hand-over.md): ask someone you share with to carry on the work
-- [Ask a teammate through the inbox](inbox.md): share a session by attaching it to a message
-- [Read a session's state](../sessions/status.md): what the row marks and badges mean
+- [Hand a session to a member](hand-over.md): hand off active work to a teammate you share with
+- [Ask a teammate through the inbox](inbox.md): share a session by attaching it to an inbox item
+- [Read a session's state](../sessions/status.md): reference for entry indicators and badges

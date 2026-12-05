@@ -10,16 +10,13 @@ English | [日本語](iam.ja.md)
 Decide which permissions to give the person (or CI) who runs `release-ecr.sh` and `cloudformation deploy`.
 The runtime roles the tasks use are created by `20-platform` and are not listed here.
 
-## How it works
+## Permission scope
 
-| What you do | What happens |
-|---|---|
-| Try it in a throwaway sandbox | Broad create rights for VPC, ECS, EFS, RDS, ALB, IAM, ECR and SSM are fine |
-| Deploy in a production account | Narrow it to the per-service permissions below. Scope resources by the `af-` name prefix where the service supports it |
+A disposable sandbox can use broad create permissions for VPC, ECS, EFS, RDS, ALB, IAM, ECR, and SSM. In production, use the service permissions below and scope resources to the `af-` name prefix where the service supports it.
 
 ## Permissions by service
 
-| Service | Why | Actions (summary) |
+| Service | Purpose | Actions (summary) |
 |---|---|---|
 | cloudformation | Stack create, update and delete | Create/Update/Delete/Describe stacks and change sets |
 | ec2 | `00-network` (VPC, subnets, NAT, SG, S3 gateway endpoint; the egress gateway with `EgressRoute=gateway`) | Create/Delete/Describe VPC, subnets, IGW, NAT, EIP, route tables and routes, security groups, VPC endpoints (the S3 gateway endpoint with its policy: `ec2:CreateVpcEndpoint`/`ModifyVpcEndpoint`/`DeleteVpcEndpoints`). For the gateway also network interfaces, `AssociateAddress`/`DisassociateAddress` (its Elastic IP, `DescribeAddresses` for a handed-in one), launch templates (`CreateLaunchTemplate`/`CreateLaunchTemplateVersion`/`DeleteLaunchTemplate`), and `RunInstances`/`CreateTags` (checked when the Auto Scaling group is created from the launch template) |
@@ -41,7 +38,7 @@ The runtime roles the tasks use are created by `20-platform` and are not listed 
 | ssm | Control Plane secrets (created outside the stacks); the egress gateway's readiness and drain checks (`pause.sh`, `standup.sh`, `EgressRoute=gateway` only) | PutParameter/DeleteParameter under `/af-cp/*`; `SendCommand` on `arn:aws:ssm:<region>::document/AWS-RunShellScript` and on instances tagged `af-egress-gateway=<network stack>` (`ssm:resourceTag/af-egress-gateway`), and `GetCommandInvocation` |
 | sts | Account resolution in `release-ecr.sh` | GetCallerIdentity |
 
-## Policy limits on the Control Plane's task role
+## Control Plane task role policy limits
 
 What to know before you add permissions to the Control Plane's task role (`CpTaskRole`).
 
@@ -50,11 +47,11 @@ What to know before you add permissions to the Control Plane's task role (`CpTas
 | Inline policies | A role's inline policies may total 10,240 characters (whitespace not counted). `20-platform`'s inline `cp-runtime` uses about 7,000 of them |
 | Managed policies | 6,144 characters each. How many a role may carry is an adjustable quota |
 
-- The grants other stacks add (`40-ec2-pool`'s slot launch, `60-engines`' ingest, `30-ingress`'s home operations) are each an `AWS::IAM::ManagedPolicy` of their own. Inline they go over the limit and `30-ingress` rolls back with `ServiceLimitExceeded`
-- Managed policy names are account-wide, so they carry the region (`af-<stack>-cp-ingest-<region>` and so on)
+- The grants other stacks add (`40-ec2-pool`'s slot launch, `60-engines`' ingest, `30-ingress`'s home operations) are each an `AWS::IAM::ManagedPolicy` of their own. Inline they go over the limit and `30-ingress` rolls back with `ServiceLimitExceeded`.
+- Managed policy names are account-wide, so they carry the region (`af-<stack>-cp-ingest-<region>` and so on).
 
 ## Related
 
 - [Build on ECS](install.md)
-- [Understand the ECS layout](overview.md)
+- [ECS deployment architecture](overview.md)
 - [Keep templates under the size limit](template-size.md)

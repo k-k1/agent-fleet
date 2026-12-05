@@ -1,41 +1,38 @@
 ---
-audience: "全員（4 人の読者が共有する唯一のセクション）"
+audience: "すべての利用者"
 source_of_truth: "能力の事実についてはこのセクション（軸はコードと突き合わせている）"
 ---
 
-# リファレンス — Agent Fleet にできること
+# リファレンス
 
 [English](README.md) | 日本語
 
-ほかのセクションは「何に対応しているか」を繰り返し書かず、ここへリンクします。
-どの事実もここに 1 か所だけあり、4 つの方向から引けます。
+Agent Fleet の機能、設定、上限を確認できます。機能の対応状況は、機能、エージェント、リポジトリ種別、デプロイ形態の 4 つの観点から参照できます。
 
-| 表 | 知りたいこと |
+| ページ | 内容 |
 |---|---|
-| [features.md](features.ja.md) | どんな機能があり、どのロールで使えるか |
-| [agents.md](agents.ja.md) | このエージェントでできる？ |
-| [repos.md](repos.ja.md) | このリポジトリ種別に対してできる？ |
-| [deploy-targets.md](deploy-targets.ja.md) | この配備形態にある？ |
-| [deploy-decisions.md](deploy-decisions.ja.md) | 配備を立てる前に何を決める？ この形態ではどこで設定する？ |
-| [roles.md](roles.ja.md) | このロールに許されている？ |
-| [settings.md](settings.ja.md) | どこで設定する？ 変数名は？ |
-| [limits.md](limits.ja.md) | 既定はいくつ？ 上限は？ |
-| [cli/](cli/README.ja.md) | この `af-` コマンドは何をする？ オプションは？ |
-| [workspace-image.ja.md](workspace-image.ja.md) | ワークスペースにどのツールが、どのバージョンとライセンスで入っている？ |
-| [mcp/](mcp/README.ja.md) | この MCP ツールは何をする？ セッション・アシスタント・外部のどこで使える？ |
-| [aws-profiles.md](aws-profiles.ja.md) | AWS プロファイルの取り込み・共有サインイン・ロールの細かい規則は？ |
-| [aws-ssm.md](aws-ssm.ja.md) | SSM ホストのリージョンの決まりかた、AWS からの検索、~/.ssh/config の取り込みの規則は？ |
-| [bedrock-route.md](bedrock-route.ja.md) | AWS のプロファイルで claude や opencode を Amazon Bedrock 上で動かすには？ 呼び出しが拒否された理由は？ |
-| [glossary.md](glossary.ja.md) | この言葉は画面とコードで何を指す？ |
-| [browser-pane.md](browser-pane.ja.md) | 動いている Web アプリを人にどう見せる？ |
-| [console-ui.md](console-ui.ja.md) | 画面のこの印やメニューの項目は何？ |
-| [更新履歴](../../deploy/release/notes/SUMMARY.ja.md) | いつ入った？ どのバージョンで直った？ |
+| [機能カタログ](features.ja.md) | 機能一覧と利用できるロール |
+| [エージェント](agents.ja.md) | エージェントごとの対応機能 |
+| [リポジトリ種別](repos.ja.md) | リポジトリ種別ごとの対応機能 |
+| [デプロイ形態](deploy-targets.ja.md) | デプロイ形態ごとの対応機能 |
+| [デプロイ前の確認項目](deploy-decisions.ja.md) | 構築前の選択項目と形態ごとの設定先 |
+| [ロール](roles.ja.md) | ロールごとの権限 |
+| [設定](settings.ja.md) | 設定画面と環境変数 |
+| [上限とデフォルト値](limits.ja.md) | 機能ごとの上限とデフォルト値 |
+| [CLI コマンド](cli/README.ja.md) | `af-` コマンドの用途とオプション |
+| [ワークスペースイメージ](workspace-image.ja.md) | 同梱ツール、バージョン、ライセンス |
+| [MCP ツール](mcp/README.ja.md) | 各ツールの用途と利用元（セッション、アシスタント、外部クライアント） |
+| [AWS プロファイル](aws-profiles.ja.md) | プロファイルの取り込み、共有サインイン、ロール |
+| [SSM](aws-ssm.ja.md) | リージョンの解決、AWS からの検索、`~/.ssh/config` の取り込み |
+| [Amazon Bedrock の経路](bedrock-route.ja.md) | AWS プロファイルを使った Claude Code と OpenCode の実行、呼び出しが拒否される条件 |
+| [用語](glossary.ja.md) | 画面上の用語と実装上の対応 |
+| [ブラウザペイン](browser-pane.ja.md) | 起動中の Web アプリの表示と共有 |
+| [アイコン、バッジ、メニュー](console-ui.ja.md) | Console の状態表示とメニュー項目 |
+| [更新履歴](../../deploy/release/notes/SUMMARY.ja.md) | 機能の追加や修正が含まれるバージョン |
 
 ## 表の読み方
 
-**ほかのページの本文とこの表が食い違ったら、表が正です。**
+ほかのガイドページからも参照される表です。機能の対応状況について、ほかのページの本文と表の記載が異なる場合は、表の内容を優先します。
 
-- **推測の数字は書きません。** 誰も計測していない上限には、それらしい既定値を
-  置かず「画面を見てください」と書いています（[limits.md](limits.ja.md)）。
-- **「—」は「できない」とは限りません。** [features.md](features.ja.md) の詳細欄の「—」は
-  「手順を書いたページがまだない」であって、機能がないという意味ではありません。
+- 計測されていない上限は、画面で確認するよう案内します。[上限とデフォルト値](limits.ja.md)を参照してください。
+- [機能カタログ](features.ja.md)の「詳細」にある「—」は、手順を説明するページが未作成であることを示します。機能の利用条件と必要なロールは、該当する行を参照してください。

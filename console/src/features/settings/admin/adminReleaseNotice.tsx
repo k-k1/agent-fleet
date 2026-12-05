@@ -27,7 +27,7 @@ function UpgradeGuideLink({ target }: { target: ReleaseNoticeStatus["target"] })
   let props;
   if (target === "compose") {
     // i18n-exempt: the Japanese heading id on the docs site, a link target and never shown
-    props = guideLinkProps("operate/run/upgrade", { en: "upgrade-docker-compose", ja: "docker-compose-で上げる" });
+    props = guideLinkProps("operate/run/upgrade", { en: "upgrade-docker-compose", ja: "docker-compose-をアップグレードする" });
   } else if (target === "ecs") {
     props = guideLinkProps("operate/aws-ecs/upgrade");
   } else if (target === "kubernetes") {

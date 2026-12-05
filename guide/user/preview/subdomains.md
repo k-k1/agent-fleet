@@ -1,5 +1,5 @@
 ---
-audience: "anyone who wants to open the app they are building at its own root URL, or show it to others"
+audience: "anyone who wants to open their app at a root URL or share a preview with others"
 source_of_truth: "the Console's ⚙ Settings \"Preview subdomains\" and \"Preview\" in the workspace bar"
 ---
 
@@ -7,106 +7,91 @@ source_of_truth: "the Console's ⚙ Settings \"Preview subdomains\" and \"Previe
 
 English | [日本語](subdomains.ja.md)
 
-Every time the workspace starts, it is issued a URL per port. The app is served at its own root and behaves like any
-website, and you can show it to colleagues in your tenant or to people outside it. Only on deployments that have a
-preview domain set.
+By default, every time your workspace starts, a preview URL is issued for each configured port. Because the app is served at its own root, it behaves like a standard website and can be shared with teammates in your tenant or external viewers. Available only on deployments configured with a preview domain.
 
-## How it works
-
-| What you do | What the agent does |
-|---|---|
-| Decide which ports to expose | ― |
-| Open or copy a URL from "Preview" | ― |
-| If the app needs to know its own URL, ask for it | Passes `AF_PREVIEW_URL_<port>` from inside the container to the app |
-| Widen who may open it when you show it to someone | ― |
+For configured exposed ports, the container receives `AF_PREVIEW_URL_<port>` so applications can read their own public URL from the environment.
 
 ## Open a URL
 
-Open "**Preview**" in the workspace bar and the URLs are listed per port under "**Preview URLs (this start)**".
-Click one to open it in a new tab; "**Copy**" takes the URL.
+Open "**Preview**" in the workspace bar to view the per-port URLs under "**Preview URLs (this start)**". Click a URL to open it in a new tab, or click "**Copy**" to copy it.
 
 ```
-https://k7f2q9x1w3ub5nzt0abc-3000.pv.example.com/   → port 3000 (React, Next.js and the like)
-https://k7f2q9x1w3ub5nzt0abc-8080.pv.example.com/   → port 8080 (Spring Boot and the like)
+https://k7f2q9x1w3ub5nzt0abc-3000.pv.example.com/   → port 3000 (React, Next.js, etc.)
+https://k7f2q9x1w3ub5nzt0abc-8080.pv.example.com/   → port 8080 (Spring Boot, etc.)
 ```
 
-- **They change with every start.** Once stopped they no longer open (the old URL answers 404). A document you paste one into goes stale quickly
-- **Sign-in is required by default.** The first time, you pass through the Console's sign-in once and come back
-- Several ports, such as 3000 and 8080, can be open at once
+- **URLs rotate on each start by default.** While the workspace is stopped, the URLs are unreachable; on restart with "**Keep the URL stable**" off (default), new URLs are issued and previous raw URLs return 404, so links pasted into external notes go stale.
+- **Sign-in is required by default.** First access redirects through Console sign-in and back.
+- Multiple ports (such as `3000` and `8080`) can be open simultaneously.
 
-## Set it up
+## Configuration
 
-Decide under ⚙ Settings, "**Preview subdomains**". The tab only exists on a deployment that issues preview subdomains.
+Configure preview settings under **⚙ Settings** → "**Preview subdomains**". This tab appears only on deployments that issue preview subdomains.
 
 ![⚙ Settings, Preview subdomains: two current URLs, exposed ports "3000, 8080", the on/off switches for Keep the URL stable, Show it to your tenant, Open without signing in and Allow calls between ports, and "Discard and mint a new one"](../../assets/preview-settings-en-light.webp)
 
-| Item | What it sets |
+| Setting | Description |
 |---|---|
-| Current URL | The URLs issued for this start. While stopped it says none are issued, with the domain to be used below it |
-| Exposed ports | The ports whose subdomain can be opened. Up to 8, comma-separated. The default is `3000, 8080` |
-| Keep the URL stable | Off by default: a new URL with every start. Turn it on only when you register a redirect URI with an outside IdP. The string stays random either way |
-| Show it to your tenant | See [Show it to others](#show-it-to-others) |
-| Open without signing in | See [Show it to others](#show-it-to-others) |
-| Allow calls between ports | Off by default. Turn it on only when the screen on 3000 calls 8080 directly ([below](#what-the-app-has-to-get-right)) |
-| Re-issue the URL | "**Discard and mint a new one**" makes the current URLs unusable at once |
+| Current URL | URLs issued for the current start. While stopped, displays that none are issued along with the base domain. |
+| Exposed ports | Comma-separated list of up to 8 ports allowed to open subdomains. Default is `3000, 8080`. |
+| "**Keep the URL stable**" | Off by default (new URLs per start). Enable only when registering a redirect URI with an external IdP; when on, the same raw URL resumes across restarts. The string remains random either way. |
+| "**Show it to your tenant**" | See [Show it to others](#show-it-to-others). |
+| "**Open without signing in**" | See [Show it to others](#show-it-to-others). |
+| "**Allow calls between ports**" | Off by default. Enable only when an app on port `3000` calls port `8080` directly (see [Application configuration](#application-configuration)). |
+| Re-issue URLs | Click "**Discard and mint a new one**" to invalidate current URLs immediately and generate new ones. |
 
-## Open a port that is not in the list
+## Open an unlisted port
 
-A port the workspace listens on but that is not in the list (Vite on `5173`, a throwaway server on `4000`) also opens on
-a subdomain without changing the settings. Opened this way it is **yours alone**.
+Listening ports not listed under "**Exposed ports**" (such as Vite on `5173` or a temporary server on `4000`) can still be opened on a subdomain without changing settings. URLs opened this way are accessible **only to you**.
 
-- Click the port on the session row, or use "**Open a specific port**" under "Preview". The ⋯ beside it also offers the browser pane and the lightweight preview
-- It is not covered by the public setting or by sharing with your tenant
-- It closes when that server stops, and also when the workspace stops or restarts or the URL is re-issued
-- Up to 16 ports per workspace can be open this way. Past that it says too many ports are temporarily open; stop a server or add the port to the list
-- The port has to answer plain HTTP. A database, SSH, or a dev server that only speaks HTTPS is refused with the reason
-- `AF_PREVIEW_URL_<port>` is not set for it
+- Click the port on the session entry or use "**Open a specific port**" under "**Preview**". Use **⋯** beside it to select the browser pane or lightweight preview instead.
+- Unlisted ports are excluded from public access and tenant sharing.
+- The temporary URL closes when the server stops, the workspace stops or restarts, or URLs are re-issued.
+- Up to 16 temporary ports can be open concurrently per workspace. Exceeding this limit triggers a "too many ports are temporarily open" message; stop an unused server or add the port to "**Exposed ports**".
+- The port must speak plain HTTP; databases, SSH, and HTTPS-only dev servers are rejected with the reason.
+- `AF_PREVIEW_URL_<port>` is not set for unlisted ports.
 
-When the app needs to know its own URL, or you want others to see it or sign in to it, add it to the list with
-"**Expose this port…**" in the menu.
+When an app needs to know its own URL, or needs to be shared or signed in to, add it to the list using "**Expose this port…**" in the menu.
 
-## What the app has to get right
+## Application configuration
 
-- **Do not hard-code `http://localhost:8080` as the API to call.** To the browser, `localhost` is the PC of whoever is looking.
-  Route `/api` to 8080 with the dev server's proxy (Vite's `server.proxy`, Next.js's `rewrites()`) and the same settings work on your own PC and on the preview
-- **Leave the proxy's target at `http://127.0.0.1:8080`.** Rewriting it to the preview URL makes every API call answer 401
-  (`preview requires sign-in`). The development server's request does not carry the browser's preview authentication cookie
-- If the screen on 3000 must call 8080 directly, turn on "**Allow calls between ports**". Then a third party's page that knows the URL can also call it through your browser
-- **Spring Boot**: set `server.forward-headers-strategy=framework`
-- **Next.js** needs `allowedDevOrigins`. Without it, access to `/_next/*` from another origin is blocked, and only the
-  layout's frame draws, with no data. If the dev server's log says `⚠ Blocked cross-origin request to Next.js dev resource`, this is it. The URL changes with every start, so use a wildcard
+- **Do not hardcode `http://localhost:8080` as the API target**: To the viewer's browser, `localhost` refers to their local machine. Proxy `/api` to `8080` via your dev server (Vite `server.proxy` or Next.js `rewrites()`) so the same configuration works locally and on previews.
+- **Keep the proxy target as `http://127.0.0.1:8080`**: Changing the target to the preview URL strips the browser's preview auth cookie from server-side requests, causing all API calls to return HTTP 401 (`preview requires sign-in`).
+- **Cross-port calls**: If port `3000` calls `8080` directly from the browser, enable "**Allow calls between ports**". Note that any third-party page knowing the URL can then also call it through your browser.
+- **Spring Boot**: Set `server.forward-headers-strategy=framework`.
+- **Next.js**: Configure `allowedDevOrigins`. Otherwise, cross-origin requests to `/_next/*` are blocked (logged as `⚠ Blocked cross-origin request to Next.js dev resource`), leaving only the layout shell rendered. Use a wildcard since subdomains rotate per start:
 
   ```ts
   // next.config.ts
   allowedDevOrigins: ["127.0.0.1", "*.pv.example.com"],  // the domain is AF_PREVIEW_DOMAIN
   ```
-- **Vite**'s HMR works with neither `hmr` nor `allowedHosts` set. But the load balancer drops a WebSocket that has been quiet for a while (60 seconds in one environment).
-  Vite pings every 30 seconds so it normally stays open, but set `server.ws.timeout` longer than that and a dropped connection reloads the whole page and loses its state
-- The container has `AF_PREVIEW_URL_3000`, `AF_PREVIEW_URL_8080` and `AF_PREVIEW_DOMAIN`. Pass them to an app that reads its own public URL from the environment, such as `NEXTAUTH_URL`
+
+- **Vite**: HMR works without configuring `hmr` or `allowedHosts`. However, load balancers drop idle WebSockets after a timeout (60 seconds in some environments). Vite sends pings every 30 seconds to keep connections alive; increasing `server.ws.timeout` beyond the idle limit causes dropped connections to reload the entire page.
+- **Environment variables**: `AF_PREVIEW_URL_3000`, `AF_PREVIEW_URL_8080`, and `AF_PREVIEW_DOMAIN` are injected into the container. Pass these to apps that read their public URL from the environment, such as `NEXTAUTH_URL`.
 
 ## Show it to others
 
-What you use depends on who should see it. Each row opens it wider.
+Choose the sharing level based on your audience; each option below grants broader access.
 
-| Who | What to do | Good to know |
+| Audience | Configuration | Behavior and caveats |
 |---|---|---|
-| Only you | Nothing (the default) | ― |
-| Colleagues in your tenant | Turn on "**Show it to your tenant**" | They sign in to the Console to open it. Stopping or restarting does not turn it off, so turn it off yourself when you are done |
-| People outside your tenant | Turn on "**Open without signing in**" | Anyone with the URL can open it. Stopping or restarting always turns it off, and the URL changes |
+| Only you | Default (all sharing options off). | Only you can access the URL. |
+| Teammates in your tenant | Turn on "**Show it to your tenant**". | Viewers sign in to the Console. Remains enabled across stop/start, so turn it off manually when finished. |
+| People outside your tenant | Turn on "**Open without signing in**". | Anyone with the URL can access it. Always resets to off on stop/restart (under default settings the URL rotates too, though when "**Keep the URL stable**" is on, the same raw URL resumes working after restart). |
 
-When you show it to colleagues:
+When sharing with teammates in your tenant:
 
-- Give them the link copied with "**Share**" under "Preview". That link keeps working across starts; the raw URL answers 404 after every restart
-- It appears in their "Preview" under "**Shared with you**". While your workspace is stopped it says "Stopped" and does not open. They cannot start it, so they may ask you to
-- While they have it open, your workspace does not stop by itself, and the running cost is yours. If they merely leave the screen open, it still stops in the end
+- Copy the link using "**Share**" under "**Preview**". This share link continues working across workspace restarts, whereas raw URLs return 404 after a restart by default.
+- Shared previews appear in teammates' "**Preview**" popover under "**Shared with you**". While your workspace is stopped, it shows as stopped and cannot be opened; teammates cannot start your workspace.
+- While a teammate is actively viewing the preview, your workspace does not auto-stop and running costs accrue to your account. If they only leave the tab idle, auto-stop eventually triggers.
 
-If you gave the URL to the wrong person, press "**Discard and mint a new one**".
+If you shared a raw URL with an unintended recipient and want to revoke the URL itself—not just turn off public access, especially when "**Keep the URL stable**" is enabled—click "**Discard and mint a new one**":
 
-- Your open tabs, and those of anyone you shared with, answer 404 at once. It cannot be undone
-- The running container is not rebuilt, so the `AF_PREVIEW_URL_*` inside it stay stale until the next start
-- Pressed while stopped, it does nothing, as there is no URL to discard. The next start brings a new URL anyway
+- All open tabs for both you and anyone you shared with immediately return 404. This cannot be undone.
+- The running container is not recreated, so `AF_PREVIEW_URL_*` inside the container retains the old value until the next start.
+- Pressing it while stopped does not immediately mint or display a new URL on screen, but it discards any reserved fixed URL so the next start mints a new URL.
 
 ## Related
 
-- [See a web app you started](browser-pane.md): the browser pane and the lightweight preview
-- [Try Google sign-in on a preview](dev-signin.md): try sign-in on a preview URL
+- [See a web app you started](browser-pane.md): browser pane and lightweight preview
+- [Try Google sign-in on a preview](dev-signin.md): test sign-in on preview URLs

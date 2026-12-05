@@ -1,26 +1,21 @@
 ---
-audience: "whoever manages the cost of a GKE deployment (an SRE with admin rights on the Google Cloud project and the cluster)"
-source_of_truth: "`deploy/gcp/gke/pause.sh` and the Terraform under `deploy/gcp/gke/` (they win where this page disagrees)"
+audience: "SREs who manage GKE deployment costs and have Google Cloud project and cluster administrator access"
+source_of_truth: "`deploy/gcp/gke/pause.sh` and Terraform in `deploy/gcp/gke/`"
 ---
 
-# Pause and see the bill
+# Pause a GKE deployment
 
 English | [日本語](pause.ja.md)
 
-Put an idle GKE deployment to sleep with its data kept, and wake it again. This page also shows what the bill is made of and what keeps billing while paused.
-The commands assume the shell variables of [Build on GKE](gke.md#shell-variables) and that `kubectl` points at this cluster.
+Pause and resume an idle GKE deployment while preserving its data. Review the costs of running the deployment and the resources billed while it is paused.
 
-## How it works
+## Prerequisites
 
-| What you do | What happens |
-|---|---|
-| `pause.sh --status` | Prints what is running and what still bills; changes nothing |
-| `pause.sh --yes` | The CP to 0 replicas, the workspace pods gone, the workspace pool to 0 nodes, the system pool to 0, Cloud SQL stopped |
-| `pause.sh --up` | Reverses it: Cloud SQL, system pool, workspace pool autoscaling, CP |
+Set the [GKE shell variables](gke.md#shell-variables) and verify that the `kubectl` context points to the target cluster.
 
-## Pause
+## Pause and resume
 
-`deploy/gcp/gke/pause.sh` does it in the order that matters, in a shell whose kubectl points at this cluster ([3. Point kubectl at this cluster](gke.md#3-point-kubectl-at-this-cluster)):
+Run `deploy/gcp/gke/pause.sh` against the target cluster ([Configure kubectl](gke.md#3-configure-the-kubectl-context)).
 
 ```bash
 deploy/gcp/gke/pause.sh --project "$PROJECT" --location "$LOCATION" --prefix "$PREFIX" --status
@@ -28,34 +23,40 @@ deploy/gcp/gke/pause.sh --project "$PROJECT" --location "$LOCATION" --prefix "$P
 deploy/gcp/gke/pause.sh --project "$PROJECT" --location "$LOCATION" --prefix "$PREFIX" --up
 ```
 
-| Option | Meaning |
+| Option | Behavior |
 |---|---|
-| `--project` | Google Cloud project (Terraform's `project_id`) |
-| `--location` | The cluster's location: its region, or its zone for a zonal cluster (`zonal_cluster = true`) |
-| `--prefix` | Terraform's `name_prefix` |
-| `--status` | Print what is running and what still bills; change nothing |
-| `--yes` | Actually pause. Without it, the pause only prints the plan |
-| `--up` | Resume. Starts at once, with no `--yes` |
-| `--dry-run` | Print every write without making it (reads still run) |
-| `--stop-workspaces` | Scale the running workspaces to 0 (their sessions end). Without it a running workspace makes the pause refuse |
-| `--keep-db` | Leave Cloud SQL running (it is stopped by default) |
-| `--system-nodes N` | (`--up`) System nodes per zone when no record exists (Terraform's `system_node_count`) |
-| `--workspace-min N` / `--workspace-max N` | (`--up`) Autoscaling minimum and maximum per zone when no record exists (default 0 and 4) |
-| `--wait SEC` | How long to wait for workspace pods to go away (default 900) |
+| `--project` | Specify the Google Cloud project matching Terraform's `project_id`. |
+| `--location` | Specify the cluster region. For `zonal_cluster = true`, specify the zone. |
+| `--prefix` | Specify Terraform's `name_prefix`. |
+| `--status` | List running resources and ongoing charges. This makes no changes. |
+| `--yes` | Execute the pause. Without this option, the script prints the plan only. |
+| `--up` | Resume immediately without requiring `--yes`. |
+| `--dry-run` | Print write operations and perform reads only. |
+| `--stop-workspaces` | Scale running workspaces to 0 and end their sessions. The script refuses to pause with running workspaces unless you set this option. |
+| `--keep-db` | Keep Cloud SQL running. The default is to stop it. |
+| `--system-nodes N` | Set the number of system nodes per zone for `--up` if no record exists. This corresponds to Terraform's `system_node_count`. |
+| `--workspace-min N` / `--workspace-max N` | Set the autoscaling minimum and maximum per zone for `--up` if no record exists. The defaults are 0 and 4. |
+| `--wait SEC` | Set the time to wait for workspace pod deletion, in seconds. The default is 900 seconds. |
 
-- It stops before any write when a read fails, or when the kubectl context's server and CA are not this cluster's. Run `get-credentials` first; a DNS-endpoint context is refused
-- Cloud SQL, unlike RDS, does not restart itself after 7 days
+With `--yes`, the script scales the CP to 0 replicas, removes workspace pods, scales the workspace pool and then the system pool to zero nodes, and stops Cloud SQL. With `--up`, it restores Cloud SQL, the system pool, workspace pool autoscaling, and the CP in that order.
 
-### What happens while paused
+> [!NOTE]
+> The script exits before writing if a read fails or if the server and CA in the kubectl context do not match the target cluster. Run `get-credentials` first. DNS endpoint contexts are unsupported.
+> Unlike RDS, Cloud SQL does not restart automatically after 7 days.
 
-- **The workspace pool has no taint.** With the system pool at 0 the autoscaler would start a workspace node for kube-system's pending pods, so the script switches that pool's autoscaling off and resizes it to 0 itself
-- While paused, `terraform plan` shows the pool's autoscaling and the system pool's size as drift; `--up` closes it
-- The node counts (per zone) are read from the pools' instance groups and recorded once in annotations on the CP namespace (`agent-fleet.io/pause-*`). An existing record is never overwritten, so pausing again after an interruption keeps the original sizes
-- `--up` restores them in full, finishing a half-done resize, and removes the record once the CP is back. If the namespace was deleted, `--up` needs `--system-nodes N` (and optionally `--workspace-min` / `--workspace-max`)
+### Behavior while paused
 
-### What keeps billing while paused
+The workspace pool has no taint. If the system pool reaches zero, the autoscaler could start a workspace node for `Pending` pods in `kube-system`. The script prevents this by disabling workspace pool autoscaling before scaling that pool to zero.
 
-Only deletion stops these:
+While paused, `terraform plan` shows drift in workspace pool autoscaling and the system pool size. Running `--up` resolves this drift.
+
+On the first pause, the script records the per-zone node counts from the pools' instance groups in annotations on the CP namespace (`agent-fleet.io/pause-*`). It preserves that record on retry, so an interrupted pause keeps the original sizes.
+
+`--up` restores the recorded configuration, completes any interrupted resize, and removes the record after the CP resumes. If the namespace was deleted, pass `--system-nodes N` and, if needed, `--workspace-min` and `--workspace-max`.
+
+### Resources billed while paused
+
+These resources continue to incur charges while paused until you delete them.
 
 - the GKE management fee
 - the load balancer's forwarding rule
@@ -64,23 +65,25 @@ Only deletion stops these:
 - persistent disks (every workspace's two claims, the CP's `af-cp-data`)
 - Cloud SQL storage
 
-To delete them, [Tear down](teardown.md).
+To delete them, [Tear down a GKE deployment](teardown.md).
 
-## The shape of the bill
+## Cost components
 
-| Part | What |
+| Cost component | Basis |
 |---|---|
-| **A floor** | The cluster management fee, the system pool, Cloud SQL, Cloud NAT and its address, the load balancer |
-| **Per-workspace capacity while running** | The workspace pool scales with the running workspaces |
-| **Two persistent disks per workspace** | They bill while stopped, as an EBS home does |
+| Fixed costs | Cluster management, system pool, Cloud SQL, Cloud NAT and its address, and load balancer |
+| Workspace compute | Node pool capacity that scales with running workspaces |
+| Two persistent disks per workspace | Storage charges that continue while stopped, as with EBS home directories |
 
-A cluster you already run removes the cluster from the floor.
+When using an existing cluster, exclude the cluster cost from the deployment's additional fixed costs.
 
-## What the defaults cost
+## Default profile costs
 
-Measured with `deploy/gcp/gke`'s defaults: asia-northeast1, list prices, JPY before credits. Per-day figures are the hourly rate of a clean window × 24 (running: four hours with the CP up and no workspace node; paused: sixteen hours with everything below at zero). Other regions and currencies scale with their rates.
+The measurements use the default `deploy/gcp/gke` configuration in asia-northeast1. Costs are list prices in JPY before credits. Use the applicable rates for other regions and currencies.
 
-The shape measured:
+Daily costs are the hourly costs from an otherwise idle measurement window multiplied by 24. The running window was 4 hours with the CP running and no workspace nodes. The paused window was 16 hours with all paused resources scaled to zero or stopped.
+
+The measured configuration was as follows.
 
 - a regional cluster with nodes in two zones
 - the system pool at one e2-standard-2 per zone
@@ -103,57 +106,56 @@ The shape measured:
 | DNS, KMS, Secret Manager, BigQuery, Cloud Storage | ~1 | ~1 |
 | **Total** | **~2,140** | **~600** |
 
-Over 30 days that is **~¥64,000 running with no workspace** and **~¥18,000 paused**, of which the management fee alone is ~¥11,300.
+Over 30 days, the deployment costs **about ¥64,000 without running workspaces** or **about ¥18,000 while paused**. The cluster management fee accounts for about ¥11,300 in either case.
 
-**A running workspace** puts a workspace node up.
+A running workspace requires a workspace node.
 
-- One n2-standard-8 is **~¥78/hour** (8 core-hours at ¥6.385 plus 32 GiB-hours at ¥0.852), plus its 200 GB boot disk while the node exists
-- The node is billed whole, whether one workspace runs on it or as many as its allocatable resources hold; the pool goes back to zero nodes when none runs
-- Every member's two claims (50 GB home, 5 GB state, pd-balanced) bill **always**, stopped or not
-- A full acceptance day with a workspace node up about 18.5 hours came to ¥2,325
+- One `n2-standard-8` node costs **about ¥78/hour** (8 core-hours at ¥6.385 and 32 GiB-hours at ¥0.852), plus the 200 GB boot disk while the node exists.
+- The full node rate applies regardless of how many workspaces fit on it. The workspace pool scales back to zero when no workspaces are running.
+- Each member's two `pd-balanced` claims (50 GB for home and 5 GB for state) incur charges even when the workspace is stopped.
+- One day of acceptance testing cost ¥2,325 with a workspace node running for about 18.5 hours.
 
-### At creation the workspace pool is not at zero
+### Workspace pool costs after creation
 
-- The pool is created with a node (the configuration sets no initial size, so GKE's default of one per zone applies; observed, not traced in GKE's documentation)
-- The autoscaler removes the idle node only after a delay: on the small profile (one zone) it has scaled to 0 about 12 minutes after the pool came up
-- Until then one workspace node bills at the hourly rate above (~¥39/hour for `n2-standard-4`); with nodes in two zones, twice that
-- The delay is not a fixed 12 minutes. The node has also still been there after 20 minutes and after 70, because about 15 `kube-system` pods (`kube-dns`, `metrics-server`, `konnectivity-agent` and others) had been scheduled onto it while the system pool was still coming up, and the autoscaler did not move them. The first workspace pod was scheduled onto that node
-- Treat it as standing cost for the length of a trial; `pause.sh` takes the pool to 0 explicitly
+The configuration leaves the initial size unset, so GKE uses its default. In testing, this created one node per zone. This count comes from observation rather than the GKE documentation.
 
-`kubectl get nodes -L agent-fleet.io/pool` shows whether it has gone.
+- In one test of the single-zone small profile, the autoscaler removed the idle node about 12 minutes after pool creation. Until removal, the hourly rate for one node applies (about ¥39/hour for `n2-standard-4`). A two-zone deployment incurs twice that cost.
+- In other tests, the node remained after 20 minutes and after 70 minutes. While the system pool was starting, about 15 `kube-system` pods, including `kube-dns`, `metrics-server`, and `konnectivity-agent`, landed on the workspace node. The autoscaler did not move them, and the first workspace pod was scheduled on the same node.
 
-Not measured: egress (negligible in the test), Cloud Logging volume under real use, and the growth of the CP disk's snapshots.
+Include this compute cost for the duration of a trial. To scale the pool to zero explicitly, use `pause.sh`. Verify node removal with `kubectl get nodes -L agent-fleet.io/pool`.
 
-### Against ECS
+The measurements exclude egress (negligible in testing), Cloud Logging volume under production use, and CP disk snapshot growth.
 
-- The ECS deployment's standing cost is ~$107/month in the Tokyo region. Converted at ¥150 to the dollar (an assumption, not part of the measurement) that is ~¥16,000/month, so the GKE defaults cost roughly four times as much idle
-- The gap is the high-availability choices, not Kubernetes itself: Cloud SQL `REGIONAL`, a system node in each of two zones, the regional cluster's management fee (one zonal cluster per billing account falls under GKE's free tier)
-- The workspace pool's whole-node billing adds to it, where ECS bills each workspace's own Fargate task (1 vCPU + 2 GB)
-- Most of it is a variable (`zonal_cluster`, `sql_availability_type`, `sql_tier`, `system_machine_type`, `node_zones`, `workspace_machine_type`, `managed_prometheus`); a workspace pod must still fit on one node
+### Comparison with ECS
 
-## What the small profile costs
+- The ECS deployment's standing cost is ~$107/month in the Tokyo region. Converted at ¥150 to the dollar (an assumption, not part of the measurement) that is ~¥16,000/month, so the GKE defaults cost roughly four times as much idle.
+- The gap is the high-availability choices, not Kubernetes itself: Cloud SQL `REGIONAL`, a system node in each of two zones, the regional cluster's management fee (one zonal cluster per billing account falls under GKE's free tier).
+- The workspace pool's whole-node billing adds to it, where ECS bills each workspace's own Fargate task (1 vCPU + 2 GB).
+- Most of it is a variable (`zonal_cluster`, `sql_availability_type`, `sql_tier`, `system_machine_type`, `node_zones`, `workspace_machine_type`, `managed_prometheus`); a workspace pod must still fit on one node.
 
-An estimate for [A small profile for a trial](gke.md#a-small-profile-for-a-trial), from the unit prices measured above (asia-northeast1, JPY), running with no workspace, per day.
+## Small profile costs
 
-- The measured prices are before credits; the Small column assumes GKE's free tier (a monthly credit per billing account) is still unspent, so the management fee is 0
-- If it is used up by another zonal or Autopilot cluster, add ~¥377/day
+An estimate for [Small trial profile](gke.md#small-trial-profile), from the unit prices measured above (asia-northeast1, JPY), running with no workspace, per day.
+
+- The measured prices are before credits; the Small column assumes GKE's free tier (a monthly credit per billing account) is still unspent, so the management fee is 0.
+- If it is used up by another zonal or Autopilot cluster, add ~¥377/day.
 
 | Item | Defaults | Small | Basis |
 |---|---:|---:|---|
-| System pool | 649 | ~325 | one e2-standard-2 instead of two |
-| Cloud SQL vCPU + RAM | 663 | ~331 | `ZONAL` is half of `REGIONAL` |
-| GKE management fee | 377 | 0 | one zonal cluster per billing account is free; a second one pays |
-| Managed Prometheus samples | 58 | 0 | off |
-| Everything else | 393 | 393 | left unchanged: disks and SQL storage shrink a little, not counted |
+| System pool | 649 | ~325 | One `e2-standard-2` node instead of two |
+| Cloud SQL vCPU + RAM | 663 | ~331 | `ZONAL` at half the `REGIONAL` rate |
+| GKE management fee | 377 | 0 | Free tier for one zonal cluster per billing account, standard rate for a second cluster |
+| Managed Prometheus samples | 58 | 0 | Disabled |
+| Everything else | 393 | 393 | Unchanged estimate excluding small reductions in disk and SQL storage |
 | **Total** | **~2,140** | **~1,050** | |
 
-- That is about ¥31,500 per 30 days against ¥64,000, and still roughly twice the ECS standing cost (~¥16,000 at the conversion above)
-- Paused, the management fee goes too: about ¥220 per day
-- A workspace node on `n2-standard-4` is about ¥39/hour (half of n2-standard-8, as the machine's core-hours and GiB-hours scale)
-- The Cloud SQL and system pool figures are scaled from the measured ones, not billed. The Network Intelligence Center charge (~¥23/day) has no variable
+- That is about ¥31,500 per 30 days against ¥64,000, and still roughly twice the ECS standing cost (~¥16,000 at the conversion above).
+- Paused, the management fee goes too: about ¥220 per day.
+- A workspace node on `n2-standard-4` is about ¥39/hour (half of n2-standard-8, as the machine's core-hours and GiB-hours scale).
+- The Cloud SQL and system pool figures are scaled from the measured ones, not billed. The Network Intelligence Center charge (~¥23/day) has no variable.
 
 ## Related
 
 - [Use idle stop and force-stop](../run/idle-stop.md): pausing the deployment and stopping workspaces automatically
-- [Tear down](teardown.md)
+- [Tear down a GKE deployment](teardown.md)
 - [Choose where to deploy](../choose.md)

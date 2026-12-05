@@ -122,7 +122,7 @@ Sign-in methods, limits, and sizing can be changed normally later. The domain na
 
 ## Related
 
-- [Self-hosting at a glance](overview.md#where-the-commands-are): deployment procedures by target
+- [Self-hosting at a glance](overview.md#deployment-procedures): deployment procedures by target
 - [Install Agent Fleet](install.md)
 - [Deployment targets](../ref/deploy-targets.md)
 - [Deployment decisions](../ref/deploy-decisions.md): post-selection configuration choices per target

@@ -1,36 +1,30 @@
 ---
-audience: "AWS の EC2 1 台に、Docker Compose の配備を構築する人"
-source_of_truth: "`deploy/aws/ec2-single/cfn.yaml`・`deploy/release/dist-repo/install-ecs.sh`・`deploy/compose/release.sh`（食い違ったらこのページのバグ）"
+audience: "AWS の EC2 1 台に、Docker Compose のデプロイメントを構築する人"
+source_of_truth: "`deploy/aws/ec2-single/cfn.yaml`・`deploy/release/dist-repo/install-ecs.sh`・`deploy/compose/release.sh`（記述と実装が異なる場合は実装が正）"
 ---
 
 # EC2 1 台に構築する
 
 [English](aws-ec2-single.md) | 日本語
 
-CloudFormation で EC2 インスタンスを 1 台構築し、その上で Docker Compose の配備を動かします。
-要るのは AWS CLI だけで、Terraform は使いません。片付けもコマンド 1 つです。
-やり方は 2 つあります。値を尋ねてリリースを入れ、あとでアップグレードもする [AWS CloudShell の 1 コマンド](#aws-cloudshell-から構築する) と、自分で作ったバンドルを送る [テンプレートを手で使う方法](#1-スタックを構築する) です。
-前もって準備し、決めておくことは [Docker Compose での配備を準備する](compose/prepare.ja.md#ec2-1-台で立てるとき) にあります。
+CloudFormation と AWS CLI を使用し、EC2 インスタンス 1 台に Agent Fleet を Docker Compose でデプロイします。[AWS CloudShell インストーラー](#aws-cloudshell-から構築する)で対話形式の設定と更新を行うか、ビルドしたバンドルを転送して[テンプレートを手動でデプロイ](#1-スタックを構築する)します。
 
-## 全体像
+## 構成
 
-| あなたがやること | 起きること |
-|---|---|
-| CloudShell でインストーラを実行するか、自分でスタックをデプロイする | Ubuntu 24.04 のインスタンス（cloud-init で Docker 入り）、`/srv/agent-fleet` の独立したデータボリューム、Elastic IP、Route 53 の A レコード、Systems Manager 用のインスタンスロールができる。インストーラなら、初回の起動でリリースも入る |
-| 手で使うとき: 手元でリリースのバンドルとイメージを作って送り、`.env` を書いて `docker compose up -d` する | インスタンスで git をクローンせずに、バンドルだけで配備を構築できる |
-| 初回の起動を待つ | Caddy が Let's Encrypt の証明書を取り、Console が `https://<Fqdn>` で開く |
-| いらなくなったらスタックを消す | スタックの中のものがすべて消える |
+スタックは Ubuntu 24.04 インスタンス、`/srv/agent-fleet` にマウントする独立したデータボリューム、Elastic IP、Route 53 の A レコード、Systems Manager 用のインスタンスロールを作成します。Docker は cloud-init がインストールします。インストーラーを利用した場合は初回起動時にリリースもインストールされます。
 
-ECS の配備ではなく、1 台の VM の上の Docker Compose です。ECS は [デプロイ先を選ぶ](choose.ja.md) で比べます。
+手動デプロイに必要なファイルはリリースバンドルとイメージに含まれます。インスタンスに転送し、`.env` を設定して `docker compose up -d` を実行します。インスタンスでの Git クローンは不要です。初回起動時に Caddy が Let's Encrypt 証明書を取得し、Console が `https://<Fqdn>` で利用可能になります。
 
-## 始める前に
+スタックの作成と削除には AWS CLI を使用します。Terraform は不要です。保持できるリソースは削除手順を参照してください。事前の決定事項は[EC2 の準備](compose/prepare.ja.md#ec2-1-台にデプロイする場合の要件)、ECS との比較は[デプロイ先を選ぶ](choose.ja.md)を参照してください。
 
-| 用意するもの | 補足 |
+## 前提条件
+
+| 前提条件 | 補足 |
 |---|---|
 | AWS CLI と、デプロイに使う IAM 権限 | EC2・Route 53・CloudFormation・IAM。スタックはインスタンスロールを作り（`CAPABILITY_IAM`）、`AWS::LanguageExtensions` 変換を使います（`CAPABILITY_AUTO_EXPAND`）。インストーラは SSM Parameter Store にシークレットを書き（`/agent-fleet/*` への `ssm:PutParameter` と `ssm:GetParameter`）、Run Command も送ります（`ssm:SendCommand`・`ssm:GetCommandInvocation`・`ssm:DescribeInstanceInformation`）。CloudShell には AWS CLI が入っています |
-| Route 53 のパブリックホストゾーン | ドメインがそのゾーンに委任されていないときは、下の [DNS の注意](#dns-の注意) |
+| Route 53 のパブリックホストゾーン | ドメインがそのゾーンに委任されていないときは、下の [DNS の注意](#dns-の委任) |
 | 手で使うときだけ: x86_64（amd64）のマシンの Docker | リリースのバンドルとイメージを作ります。インスタンスは amd64 なので、Apple Silicon などの arm64 のマシンで作ったイメージは動きません。インストーラはリリースをダウンロードします |
-| サインイン用の IdP のクライアント | [サインインの方法を設定する](signin/overview.ja.md) |
+| サインイン用の IdP のクライアント | [サインインの設定手順](signin/overview.ja.md)を参照してください。 |
 
 ## AWS CloudShell から構築する
 
@@ -40,34 +34,74 @@ ECS の配備ではなく、1 台の VM の上の Docker Compose です。ECS �
 curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash
 ```
 
-最新のリリースをダウンロードし（`AF_VERSION=<v>` で固定できます）、リリースの `SHA256SUMS` と照らします。続いて、スタック名（既定は `af-single`）、Console の DNS 名、その Route 53 のゾーン（合うパブリックゾーンを候補に出します）、管理者、サインインできる人、IdP のクライアント、`Persistence`、インスタンスタイプを尋ね、計画を見せ、確認のあと構築します。何かを書く前に、インスタンス上の `install-compose.sh` と同じ基準で答えを確かめます（空白・引用符・`$` を含むシークレットは断り、管理者はサインインできる人に含まれていなければなりません）。スタックは数分でできます。そのあと初回の起動で Docker を入れ、イメージを取り、証明書を取ります。スクリプトは `https://<fqdn>/healthz` が `ok` と応えるまで待ちます。全部で 5〜15 分です。入れられるのはリリースの版（`x.y.z`）だけです。`update.sh` はそれ以外を更新しません。
+インストーラーは最新リリース、または `AF_VERSION=<v>` で指定したリリースをダウンロードし、リリースの `SHA256SUMS` で検証します。対応するバージョン形式は `x.y.z` です。`update.sh` もリリース版のみを更新します。
 
-| すること | 中身 |
+| 入力項目 | 設定内容 |
 |---|---|
-| シークレットを SSM に置く | `/agent-fleet/<stack>/master-key` と `cookie-secret` を、SSM に無いときだけ生成します。IdP のクライアントシークレット（`google-client-secret` か `oidc-client-secret`）も置きます。保存済みのものと置き換えるシークレットは、スタックを作る前に、このビルド専用の名前（`google-client-secret.b<時刻>`）に書き、スタックはその名前を読みます。作成の直後に実行が切れても、そのシークレットで構築され、スタック名の取り合いに負けた実行は何も変えません。生成したマスターキーは端末に 1 度だけ表示します。パスワード保管庫に控えてください。インスタンスロールが読めるのはこの接頭辞の下だけです（すべてのパラメータを読める `AmazonSSMManagedInstanceCore` は付けません）。スタックのパラメータにもユーザーデータにも、秘密は入りません |
-| 初回の起動でリリースを入れる | ユーザーデータは `agent-fleet-boot.service` を書いて起動するだけです。このサービスが、データボリュームが空なら初期化して `/srv/agent-fleet` にマウントし、Docker を入れ、シークレットを読み、`install-compose.sh` を質問なしで実行します。compose のディレクトリは `/srv/agent-fleet/agent-fleet-<version>`（`/srv/agent-fleet/current` からリンク）、`DATA_DIR` は `/srv/agent-fleet/data` です。ログは `sudo journalctl -u agent-fleet-boot` で読めます。サービスは起動のたびに動くので、失敗した手順（パッケージの取得や SSM の読み取り）は再起動かインストーラの再実行でやり直されます。ボリューム上の配備は、Control Plane を起動したときの compose ファイルで起動します（自分のオーバーレイを常に使うなら `.env` に `COMPOSE_FILE` を書きます）。Docker はボリュームがマウントされるまで起動しません |
-| 使われている名前を断る | ゾーンにその名前のレコードがもうあるとき、別の実行がその間にスタックを作ったときは止まります（スタックは作るだけで、更新はしません） |
-| データを守る | データボリュームは独立したリソースで、スタックには [`stack-policy.json`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ec2-single/stack-policy.json) を付けます。インスタンスやボリュームを置き換える更新は断られます |
-| アップグレードする | スタックができていれば、新しい `AF_VERSION` での実行はインスタンスに入っている版を読み、確認のあと、そのリリースの `update.sh` を Systems Manager の Run Command でインスタンス上で実行します（SSH は使いません）。まず試し実行、次にアップグレードで、アップグレードは何かを変える前にバックアップを取ります（[アップグレードする](run/upgrade.ja.md)）。リリースが `docker-compose.yml`・`Caddyfile` を変えたり `.env.example` にキーを足したりしているときは、何も変えずに止まり、2 つのリリースの間の差分を表示します。インスタンス自身のファイルとの差分はファイル名だけを示し、出力の全体はインスタンスに残します（`/var/lib/agent-fleet/logs/`、root だけが読めます）。そこでのあなたの編集に秘密が含まれることがあるからです。読んだら `AF_INSTALL_BUNDLE_REVIEWED=1` を付けてもう一度実行します（対話の実行なら尋ねます）。dry run とアップグレードの間に、入っている版・インスタンス上の compose ファイル・リリースが変わったら、何も変えずに止まります。古い版には戻しません。インスタンスで同時に動くコマンドは 1 つだけです。スタック自体は更新しません |
-| 続きをする | 同じ版なら、Control Plane がその版で動き、Console がホスト上と公開の名前の両方で応えていれば、Console のアドレスを表示し直すだけです。そうでなければ続きをします。終わらなかった初回の起動はやり直し、アップグレードが止めたままの Control Plane やプロキシは起動します（そのアップグレードが取ったバックアップは残ります）。CloudShell のセッションが切れたら、同じコマンドをもう一度実行します。Run Command の ID は送るときに表示し、`~/agent-fleet-ecs/state/` に残します |
+| スタック名 | デフォルトは `af-single` |
+| Console | DNS 名と Route 53 ホストゾーン（該当するパブリックゾーンを候補として表示） |
+| サインイン | 管理者、許可するユーザー、IdP クライアント |
+| EC2 | `Persistence` とインスタンスタイプ |
 
-- リダイレクト URI `https://<fqdn>/oauth2/callback` を IdP に登録します。スクリプトが最後に表示します。
-- インスタンスのシェルに SSH の鍵は要りません。`aws ssm start-session --target <instance-id>`（出力の `SessionCommand`）で入れます。`PublicKey` を空にすれば 22 番は閉じたままです。
-- 質問なしで構築するときは、答えをすべて `AF_INSTALL_*` の変数（`AF_INSTALL_TARGET=ec2-single`・`AF_INSTALL_FQDN`・`AF_INSTALL_ADMIN`・IdP のクライアントなど）か、`AF_INSTALL_ANSWERS` で指定したファイルで渡し、`AF_INSTALL_YES=1` を付けます。答えを 1 つでもそうして渡すと、何も尋ねず、足りない答えがあれば止まります。変数の一覧は[スクリプトの冒頭](https://github.com/k-k1/agent-fleet/blob/main/deploy/release/dist-repo/install-ecs.sh)にあります。
-- **アップグレードのためにスタックを更新しないでください。** インストーラを実行し直します。スタックを更新すると AMI を引き直し、新しければインスタンスが置き換わります。スタックポリシーがその更新を断ります。
-- 再実行で `AF_INSTALL_FQDN` を渡すなら、そのスタックの名前と同じでなければなりません。同じスタック名で別の名前を渡すと、ほかの人の配備を更新せずに止まります。
+インストーラーは、インスタンス上の `install-compose.sh` と同じ条件で事前に入力値を検証します。シークレットに空白、引用符、`$` を含めることはできません。管理者はサインイン許可リストに含めてください。計画を確認すると構築が開始されます。
+
+スタック作成には数分かかります。初回起動時に Docker をインストールし、イメージと証明書を取得します。`https://<fqdn>/healthz` が `ok` を返すまで、処理全体で 5〜15 分かかります。
+
+### シークレットの保存
+
+Systems Manager Parameter Store の `/agent-fleet/<stack>/` に `master-key`、`cookie-secret` と IdP クライアントシークレット（`google-client-secret` または `oidc-client-secret`）を保存します。マスターキーと Cookie シークレットは、SSM に存在しない場合にのみ生成します。生成したマスターキーは端末に 1 回だけ表示されるため、シークレット保管庫に保管してください。
+
+IdP クライアントシークレットを差し替える場合は、スタック作成前にビルド固有の名前（例: `google-client-secret.b<time>`）で保存し、スタックから参照します。作成直後に実行が中断しても、その値で構築を継続できます。他の実行が先にスタックを作成した場合も、先行するスタックのシークレットは変わりません。
+
+インスタンスロールが読み取れるのはこのプレフィックスに限られます。すべてのパラメータを読み取れる `AmazonSSMManagedInstanceCore` は付与されません。スタックパラメータとユーザーデータにはシークレットを含めません。
+
+### インスタンスの初回起動
+
+ユーザーデータは `agent-fleet-boot.service` を作成して起動します。サービスは空のデータボリュームをフォーマットして `/srv/agent-fleet` にマウントし、Docker をインストールします。続いてシークレットを読み取り、`install-compose.sh` を非対話モードで実行します。
+
+Compose ディレクトリは `/srv/agent-fleet/agent-fleet-<version>` で、`/srv/agent-fleet/current` がそこを指します。`DATA_DIR` は `/srv/agent-fleet/data` です。ログは `sudo journalctl -u agent-fleet-boot` で確認できます。Docker はデータボリュームがマウントされている場合のみ起動します。
+
+サービスは起動のたびに実行されます。パッケージ取得や SSM の読み取りに失敗した場合は、再起動またはインストーラーの再実行で再試行できます。Control Plane を起動した Compose ファイルで再起動します。独自のオーバーレイを保持するには、`.env` に `COMPOSE_FILE` を設定します。
+
+### 名前の競合とスタックポリシー
+
+ゾーンに同名のレコードが存在する場合や、別の実行が先にスタックを作成した場合は停止します。インストーラーはスタックの作成のみを行い、更新は行いません。データボリュームは独立したリソースで、[`stack-policy.json`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ec2-single/stack-policy.json) がインスタンスまたはデータボリュームを置き換える更新を拒否します。
+
+### インストーラーで更新する
+
+CloudFormation スタックが作成済みの場合は、新しい `AF_VERSION` でインストーラーを再実行し、Agent Fleet のリリースを更新します。インストーラーがインストール済みのバージョンを確認し、承認後に Systems Manager Run Command 経由で新しいリリースの `update.sh` を実行します。SSH は不要です。ドライランの後に更新し、変更前にバックアップを取得します。[アップグレードする](run/upgrade.ja.md)を参照してください。
+
+リリースで `docker-compose.yml` または `Caddyfile` が変更された場合や、`.env.example` にキーが追加された場合は、デプロイメントを変更せずに停止し、リリース間の差分を表示します。インスタンスのファイルとの差分は、機密情報の表示を避けるためファイル名のみを表示します。完全な出力はインスタンス上の `/var/lib/agent-fleet/logs/` にあり、root のみが読めます。差分の確認後に `AF_INSTALL_BUNDLE_REVIEWED=1` を指定して再実行します。対話実行では確認が表示されます。
+
+ドライランと更新の間にインストール済みバージョン、インスタンス上の Compose ファイル、または対象リリースが変わると、更新せずに停止します。ダウングレードには対応しません。インスタンス上で同時に実行できるコマンドは 1 つです。
+
+> [!WARNING]
+> リリースの更新にはインストーラーを使用してください。CloudFormation スタックを更新するたびに AMI が再解決され、新しい AMI があるとインスタンスの置き換えが必要になります。スタックポリシーは置き換えを拒否します。
+
+### 中断した処理を再開する
+
+同じバージョンで再実行した場合、Control Plane がそのバージョンで動作し、ホストと公開名の両方で Console が応答していれば、Console の URL を再表示します。それ以外の場合は、未完了の初回起動を再試行するか、更新中に停止した Control Plane やプロキシを起動します。更新時のバックアップは保持されます。
+
+CloudShell セッションが終了した場合は、同じコマンドを再実行してください。Run Command の ID は送信時に表示され、`~/agent-fleet-ecs/state/` に保存されます。再実行時に `AF_INSTALL_FQDN` を指定する場合は、既存スタックの FQDN と一致させます。異なる場合は誤更新を防ぐため停止します。
+
+### 接続と非対話型インストール
+
+- インストーラーの最後に表示される `https://<fqdn>/oauth2/callback` を IdP に登録します。
+- インスタンスのシェルに接続するには、出力の `SessionCommand` にある `aws ssm start-session --target <instance-id>` を使用します。`PublicKey` を空にすると、SSH キーを使わず、ポート 22 は閉じたままです。
+- 非対話型インストールでは、`AF_INSTALL_TARGET=ec2-single`、`AF_INSTALL_FQDN`、`AF_INSTALL_ADMIN`、IdP クライアントなど、必要な値を環境変数または `AF_INSTALL_ANSWERS` で指定するファイルで渡します。`AF_INSTALL_YES=1` も設定します。
+- 1 つでも回答を指定すると、入力確認は行われません。必須項目が不足すると停止します。変数一覧は[スクリプトのヘッダー](https://github.com/k-k1/agent-fleet/blob/main/deploy/release/dist-repo/install-ecs.sh)を参照してください。
 
 ### データボリュームのスナップショットから復元する
 
 1. データボリューム（出力の `DataVolumeId`）のスナップショットを取り、`completed` になるまで待ちます: `aws ec2 create-snapshot --volume-id <id>`
 2. 古いスタックを消すか、別のスタック名と FQDN にします。DNS の名前は空いていなければなりません。
-3. `AF_INSTALL_DATA_SNAPSHOT=snap-…` を付けて構築します（手で使うときは `DataSnapshotId` と、スナップショット以上の `DataVolumeSizeGb`、空の `Version`。インストーラは両方を自分で合わせます）。シークレットは書かず、新しくインストールもしません。配備は自分の `.env` を使い続けます。
-4. 初回の起動は `/srv/agent-fleet/current` の配備を、版にかかわらずそのまま起動します。新しい `AF_VERSION` でインストーラを実行し直せばアップグレードします。`current` の無いボリューム（リンクを作らなかった手作業のインストール）は何も起動せず、インストーラは止まります。シェルを開き、`sudo ln -sfn /srv/agent-fleet/agent-fleet-<version> /srv/agent-fleet/current` と `sudo systemctl restart agent-fleet-boot` を実行してから、インストーラをもう一度実行します。
+3. `AF_INSTALL_DATA_SNAPSHOT=snap-…` を付けて構築します（手で使うときは `DataSnapshotId` と、スナップショット以上の `DataVolumeSizeGb`、空の `Version`。インストーラは両方を自分で合わせます）。シークレットは書かず、新しくインストールもしません。デプロイメントは自分の `.env` を使い続けます。
+4. 初回の起動は `/srv/agent-fleet/current` のデプロイメントを、版にかかわらずそのまま起動します。新しい `AF_VERSION` でインストーラを実行し直せばアップグレードします。`current` のないボリューム（リンクを作らなかった手作業のインストール）は何も起動せず、インストーラは止まります。シェルを開き、`sudo ln -sfn /srv/agent-fleet/agent-fleet-<version> /srv/agent-fleet/current` と `sudo systemctl restart agent-fleet-boot` を実行してから、インストーラをもう一度実行します。
 5. 別の FQDN で復元すると、復元した `.env` は古い名前のままなので、インストーラはそこで止まります。シェルで `/srv/agent-fleet/current/.env` の `PUBLIC_DOMAIN=<新しい fqdn>` と `PUBLIC_BASE_URL=https://<新しい fqdn>` を書き換え（`sudo`）、`sudo systemctl restart agent-fleet-boot` を実行し、`https://<新しい fqdn>/oauth2/callback` を IdP のクライアントに登録してから、インストーラをもう一度実行します。
 
 ## 1. スタックを構築する
 
-ここから [3. インスタンスで起動する](#3-インスタンスで起動する) までが手で使う方法です。`Version` を空にすると、初回の起動は Docker を入れてデータボリュームをマウントするだけです。最初のデプロイの直後にスタックポリシーを付けます。`cloudformation deploy` では付けられません。
+ここから [3. インスタンスで起動する](#3-インスタンスで-agent-fleet-を起動する) までが手で使う方法です。`Version` を空にすると、初回の起動は Docker を入れてデータボリュームをマウントするだけです。最初のデプロイの直後にスタックポリシーを付けます。`cloudformation deploy` では付けられません。
 
 SSH のキーは手元で作ります。秘密鍵は手元から出ません。取り込むのは公開鍵だけです。
 
@@ -92,14 +126,14 @@ aws cloudformation describe-stacks --stack-name agent-fleet-test \
 
 コマンドは `deploy/aws/ec2-single/` で実行します。
 
-| パラメータ | 既定 | 意味 |
+| パラメータ | デフォルト | 意味 |
 |---|---|---|
 | `HostedZoneName` | 空 | 既存の Route 53 のパブリックホストゾーン。末尾のドットを付けます（`example.com.`）。これか `HostedZoneId` を渡します |
-| `HostedZoneId` | 空 | ゾーンの ID。名前より優先します。同じ名前のプライベートゾーンがあるときに要ります |
+| `HostedZoneId` | 空 | ゾーンの ID。名前より優先します。同名のプライベートゾーンがある場合に必要です。 |
 | `Fqdn` | （必須） | Console のホスト名。TLS と OAuth のリダイレクトに使います |
 | `SSHLocation` | `0.0.0.0/0` | SSH を許す CIDR。自分の `<ip>/32` にして絞ります |
 | `PublicKey` | 空 | 取り込む SSH の公開鍵（`*.pub` の中身）。空ならキーペアも 22 番も作らず、Session Manager で入ります |
-| `InstanceType` | `t3.large` | `t3.medium`・`t3.large`・`t3.xlarge`・`t3.2xlarge`。`t3.medium`（4 GB）なら下の [メモリの小さいインスタンス](#メモリの小さいインスタンス) |
+| `InstanceType` | `t3.large` | `t3.medium`・`t3.large`・`t3.xlarge`・`t3.2xlarge`。`t3.medium`（4 GB）なら下の [メモリの小さいインスタンス](#メモリ容量が小さいインスタンス) |
 | `VolumeSizeGb` | `30` | ルートボリューム（OS・Docker・イメージ）のサイズ。インスタンスと一緒に消えます |
 | `AvailabilityZone` | リージョンの最初のゾーン | インスタンスとデータボリュームのゾーン。ボリュームを動かさずに済むよう固定します |
 | `DataVolumeSizeGb` | `50` | `/srv/agent-fleet` にマウントする、暗号化したデータボリューム。`DATA_DIR` と compose のディレクトリをここに置きます |
@@ -110,7 +144,7 @@ aws cloudformation describe-stacks --stack-name agent-fleet-test \
 
 出力には `PublicIp`・`InstanceId`・`DataVolumeId`・`Fqdn`・`ConsoleUrl`・`OAuthRedirectUri`・`SessionCommand` と、鍵があれば `SshCommand` が出ます。セキュリティグループは 80 番と 443 番を全体に、`PublicKey` があれば 22 番を `SSHLocation` に開きます。
 
-### DNS の注意
+### DNS の委任
 
 Route 53 の A レコードが効くのは、ドメインがそのホストゾーンに委任されているときだけです（レジストラの NS レコードが、ゾーンの `awsdns-*` のサーバーを指している状態）。
 ドメインをほかの DNS で管理しているときは、次のどちらかにします。
@@ -118,7 +152,7 @@ Route 53 の A レコードが効くのは、ドメインがそのホストゾ�
 - その DNS に A レコードを足します。
 - DNS を使わず、Elastic IP の **sslip.io**を使います。`Fqdn`・`PUBLIC_DOMAIN` を `<ダッシュ区切りの IP>.sslip.io`（例: `203-0-113-7.sslip.io`）にすると、設定なしでその IP に解決され、本物の Let's Encrypt の証明書も取れます。
 
-## 2. バンドルをインスタンスに送る
+## 2. バンドルをインスタンスに転送する
 
 手元でイメージとバンドルを作り、インスタンスにコピーします。インスタンスでは git をクローンしません。
 
@@ -136,7 +170,7 @@ scp -i deploy/aws/ec2-single/agent-fleet-test-key \
 > [!IMPORTANT]
 > **x86_64（amd64）のマシンで実行してください。** `--save` は、実行したマシンのアーキテクチャのイメージだけを書き出します（複数のアーキテクチャを指定すると、`--save` は実行を拒否します）。テンプレートの AMI は amd64 の Ubuntu なので、arm64 のマシンで作ったイメージはインスタンスで動きません。
 
-## 3. インスタンスで起動する
+## 3. インスタンスで Agent Fleet を起動する
 
 ```bash
 ssh -i deploy/aws/ec2-single/agent-fleet-test-key ubuntu@<public-ip>
@@ -157,7 +191,7 @@ docker compose up -d
 docker compose logs -f caddy cp
 ```
 
-- `.env` の各値の意味とシークレットの作り方は [Docker Compose で構築する](compose/install.ja.md#同じ手順を手作業で) と同じです。
+- `.env` の各値の意味とシークレットの作り方は [Docker Compose で構築する](compose/install.ja.md#手動インストール) と同じです。
 - 80 番と 443 番が開いているので、Caddy が `<Fqdn>` の本物の Let's Encrypt の証明書を取ります。
 - IdP のクライアントに `https://<Fqdn>/oauth2/callback` を登録します。有効にするどの IdP でも、この 1 つで足ります。
 - `https://<Fqdn>` を開いてサインインします。
@@ -166,9 +200,9 @@ docker compose logs -f caddy cp
 
 - 最初の管理者を通すのは `AF_OAUTH_ALLOWED_DOMAINS` です。そのあとは、管理パネルでテナントに招待した人は、そこに入っていなくてもサインインできます。
 - テナント専用のサインインページは `https://<Fqdn>/login/<slug>` です。
-- `SUPER_ADMIN_EMAILS` は起動のときに 1 回だけ読まれ、配備管理者を決めるのはこの値だけです。アドレスを外して再起動すると、データベース上のロールも外れます。
+- `SUPER_ADMIN_EMAILS` は起動のときに 1 回だけ読まれ、デプロイメント管理者を決めるのはこの値だけです。アドレスを外して再起動すると、データベース上のロールも外れます。
 
-### メモリの小さいインスタンス
+### メモリ容量が小さいインスタンス
 
 `t3.medium`（4 GB）では、ワークスペースを起動する前に `.env` の `WS_MEMORY` を下げます（例: `2g`）。下げないと、Claude のインストールの途中でインスタンスがメモリ不足になります。
 
@@ -178,7 +212,7 @@ docker compose logs -f caddy cp
 
 - インスタンスプロファイル（Systems Manager と、スタックのシークレットの読み取り）は、ホストとホストネットワークで動く Control Plane（1 ホップ）からは届き、docker ブリッジ上のワークスペース（2 ホップ）からは届きません。
 - ワークスペースは `AWS_EC2_METADATA_DISABLED=true` 付きで起動します。Control Plane に `AF_WS_WORKLOAD_AWS=1` があるときは付けませんが、ホップ数の制限は外れないので、どちらでもインスタンスプロファイルには届きません。
-- このテンプレートは、配備が費用を払う Bedrock のルート（provided routes）を提供しません。Control Plane がルート用のロールを引き受けるための AWS の ID がないからです。代わりに ECS のスタックの `ProvidedRoutes=on` を使います。
+- このテンプレートは、デプロイメントが費用を払う Bedrock のルート（provided routes）を提供しません。Control Plane がルート用のロールを引き受けるための AWS の ID がないからです。代わりに ECS のスタックの `ProvidedRoutes=on` を使います。
 
 この設定より前に作ったスタックには、スタックを更新するのではなく、動いているインスタンスに直接適用します。`LatestUbuntuAmi` は更新のたびに解決し直され、新しい AMI ならインスタンスが作り直されるからです。データボリュームが独立する前のテンプレートで作ったスタックは、データをインスタンス自身のボリュームに置いています。このテンプレートで更新しないでください（インスタンスが置き換わります）。新しいスタックを作り、バックアップを復元します。
 
@@ -189,7 +223,7 @@ aws ec2 modify-instance-metadata-options --instance-id <id> \
 
 動いていたワークスペースは、Console で停止して起動するまで、古いコンテナと環境のままです（`docker compose up -d` では作り直されません）。停止して起動したあと、ワークスペースのシェルで確かめます。
 
-| 確かめること | `AF_WS_WORKLOAD_AWS` がオフ（既定） | `AF_WS_WORKLOAD_AWS=1` |
+| 確かめること | `AF_WS_WORKLOAD_AWS` がオフ（デフォルト） | `AF_WS_WORKLOAD_AWS=1` |
 |---|---|---|
 | `echo ${AWS_EC2_METADATA_DISABLED:-unset}` | `true` と出る | `unset`（意図どおり） |
 | プロファイルなしの `aws sts get-caller-identity` | 「Unable to locate credentials」で失敗する | — |
@@ -199,11 +233,11 @@ aws ec2 modify-instance-metadata-options --instance-id <id> \
 curl -s -o /dev/null -m 3 -w '%{http_code}' -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token
 ```
 
-ほかの形態の扱いは [そのほかの運用上の制御](secure/controls.ja.md#ワークスペースにホストのクラウドの-id-を渡さない) にあります。
+ほかの形態の扱いは [そのほかの運用上の制御](secure/controls.ja.md#ホストのクラウド認証情報へのアクセスを制限する) にあります。
 
-## 4. 片付ける
+## 4. スタックを削除する
 
-スタックの中のものは、すべて消えます。
+CloudFormation スタックを削除し、必要に応じて保持されたリソースを削除します。
 
 ```bash
 aws cloudformation delete-stack --stack-name agent-fleet-test
@@ -212,11 +246,25 @@ aws cloudformation wait stack-delete-complete --stack-name agent-fleet-test
 
 Elastic IP・セキュリティグループ・インスタンス・インスタンスロール・Route 53 のレコード・キーペアが、スタックと一緒に消えます。
 
-- `Persistence=retain`（既定）なら、データボリュームは外れた状態で残り、費用もかかり続けます。`Name` タグ `agent-fleet-<stack>-data` で探し、データが要るならスナップショットを取ってから消します: `aws ec2 delete-volume --volume-id <id>`
-- インストーラのシークレットはスタックの外にあります。そのスタックをもう作らないなら消します（`ssm:GetParametersByPath` と `ssm:DeleteParameters` が要ります。1 回で消せるのは 10 個までです）: `aws ssm get-parameters-by-path --path /agent-fleet/<stack> --query 'Parameters[].Name' --output text | tr '\t' '\n' | xargs -n 10 aws ssm delete-parameters --names`。ボリュームから復元した配備は、シークレットを自分の `.env` に持っています。それでもマスターキーは保管庫に控えておきます。
-試験に使った **サインインの IdP のクライアント**（Google Cloud Console の OAuth クライアントや、Entra・Okta などのアプリの登録）も消します。そのシークレットは試験のあいだ使われていました。
+### 保持したデータボリュームとシークレットを削除する
 
-### キーペアが消えずに `DELETE_FAILED` になるとき
+`Persistence=retain`（デフォルト）ではデータボリュームが切り離された状態で残り、課金が継続します。`Name` タグ `agent-fleet-<stack>-data` で検索し、必要ならスナップショットを作成してから削除します。
+
+```bash
+aws ec2 delete-volume --volume-id <id>
+```
+
+インストーラーが作成したシークレットはスタックの外部にあります。同じスタックを再作成しない場合は削除します。`ssm:GetParametersByPath` と `ssm:DeleteParameters` が必要です。1 回の呼び出しで削除できるパラメータは最大 10 件です。
+
+```bash
+aws ssm get-parameters-by-path --path /agent-fleet/<stack> --query 'Parameters[].Name' --output text | tr '\t' '\n' | xargs -n 10 aws ssm delete-parameters --names
+```
+
+データボリュームから復元したデプロイメントでは、シークレットがそのデプロイメントの `.env` に保存されます。マスターキーは別途シークレット保管庫に保存してください。
+
+検証に使用したサインイン IdP クライアントも削除してください。対象には Google Cloud Console の OAuth クライアントや、Entra、Okta などのアプリ登録が含まれます。クライアントシークレットは検証時に使用されています。
+
+### インポートしたキーペアの `DELETE_FAILED` を解消する
 
 `AWS::EC2::KeyPair` のハンドラーは、取り込んだキーでも SSM の Parameter Store に触れます。デプロイしたユーザーに `ssm:*` がない（`AmazonSSMReadOnlyAccess` だけなど）と、キーペアが `InternalFailure` で消えず、スタックが `DELETE_FAILED` になります。
 そのリソースだけ残してスタックを消し、キーペアを直接消します。

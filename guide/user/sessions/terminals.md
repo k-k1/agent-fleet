@@ -7,87 +7,69 @@ source_of_truth: "The Console's Terminals view (activity bar), and the count chi
 
 English | [日本語](terminals.ja.md)
 
-The **Terminals** view lists every shell and every SSM session in one place. The Sessions view lists agent sessions only,
-so a shell never sits among the conversations.
+The **Terminals** view lists all shells and SSM sessions in one place. Because the left pane's **Sessions** view lists only agent sessions, shells never clutter your conversation list.
 
-## How it works
+- Press **"Terminals"** on the activity bar to view shells grouped by launch location and SSM sessions grouped by target machine.
+- Press **"+"** at the top of the view to open **"Start a terminal"**, where you can launch a shell in home, a repository base clone, or a space, or start an SSM session on a registered machine (worktrees do not appear here; use **"Open shell here"** on their row instead).
+- Press the SSM icon at the top of the view to open the Start screen directly on the SSM host list.
 
-| What you do | What happens |
-|---|---|
-| Press **Terminals** on the activity bar | The left pane lists your shells under the place each was opened in, and your SSM sessions under the machine each logs in to |
-| Press the number on a repository or space row in Sessions | The left pane switches to Terminals and brings that place's shells into view |
-| Press **+** at the top of the view | Opens **Start a terminal**: a shell in home, a repository's base clone or a space, or an SSM session on a registered machine. Worktrees are not listed here; use **Open shell here** on their row |
-| Press the SSM icon at the top of the view | Opens the Start screen on the SSM host list |
-
-Opening a shell opens it in the main area. It does not change what the left pane shows.
+Opening a shell opens it in the main area without switching away from your current left-pane view.
 
 ![The "Start a terminal" dialog: a Shell part with Home, the repositories and the space Trip planning, and an SSM part that says no host is registered yet and links to Settings, with a profile picker and a Search AWS button for the online instances](../../assets/terminals-new-en-light.webp)
 
 ## Shells: grouped by place
 
-| Group | Holds |
+| Group | Contents |
 |---|---|
-| **Home** | Shells opened in your home folder, including the ones **Settings → Databases** opens to connect to a database. Also shells whose folder is neither a repository nor a space (for example a repository that was removed) |
-| A repository or worktree | Shells opened in that working copy ("Open shell here" on a folder in the file tree starts one) |
-| A space | Shells opened in that space, under the space's name |
+| **Home** | Shells opened in home, including shells opened by **Settings → Databases** to connect to a database, and shells whose folder is neither a repository nor a space (such as a deleted repository). |
+| Repository / worktree | Shells opened in that working directory (launched via **"Open shell here"** on a file-tree folder). |
+| Space | Shells opened in that space, listed under the space's display name. |
 
-Each group lists its shells newest first.
+Within each group, shells are ordered newest first.
 
 ## What a card shows
 
-Each shell and SSM session is a card, so you can tell what it is doing without opening it.
+Each shell and SSM session renders as a card showing live status without opening the terminal:
 
-| Part | Shows |
+| Field | Contents |
 |---|---|
-| Name | The name you gave it. When you have not renamed it and a program in the terminal sets a window title (for example `printf '\e]2;Build\a'`, or a tool that sets one itself), that title. Otherwise the default name. The title never replaces a name you set, and the original name stays in the tooltip |
-| Second line, shell | The command running in the foreground and the current folder, relative to the place it was opened in |
-| Second line, SSM | The profile and the run-as document |
-| Time | When you last used it (opened it or typed in it); for a stopped one, when it stopped. Output alone does not count as use |
-| Dot | Lit for about 10 seconds after the terminal printed something |
+| Name | Your custom name; if unset and a program sets the window title (such as `printf '\e]2;Build\a'` or title-setting tools), that title; otherwise the default name (program titles never overwrite a custom name, and the original name stays in the tooltip). |
+| Second line (shell) | Foreground command and current directory relative to the location where the shell started. |
+| Second line (SSM) | AWS profile and run-as document. |
+| Time | Last active time (opened or typed in), or stop time for stopped sessions (terminal output alone does not update active time). |
+| Dot | Illuminated for roughly 10 seconds after the terminal emits output. |
 
-A value that is the same on every card (for example every shell runs `bash`) is left out of the card and kept in the
-tooltip. A stopped card has no command or folder and shows on one line.
+Values identical across every card (such as all shells running `bash`) are omitted from the cards and kept in tooltips. Stopped cards omit command and folder details, rendering on one line.
 
 ## Duplicate a terminal
 
-Right-click a card, or press **⋯**, and choose **Duplicate**.
+Right-click a card or press **⋯**, then select **"Duplicate"**.
 
-- A shell opens in the same place. When its current folder is inside that place, the new shell starts in that folder;
-  otherwise at the top of the place. A stopped shell can be duplicated too.
-- An SSM session logs in again to the same registered host, with the same profile and run-as document. When no
-  registered host matches (it was removed in Settings, or two hosts match), **Duplicate** is greyed out and says why.
-- Command history, environment variables and what is on the screen are not copied.
+- Shells reopen in the same location: if the current folder lies within that location, the duplicate starts in that folder; otherwise at the top of that location (stopped shells can also be duplicated).
+- SSM sessions reconnect to the same registered host using the same profile and run-as document. If no unique registered host matches (deleted from Settings or multiple matches), **Duplicate** is disabled with an explanation.
+- Command history, environment variables, and terminal scrollback are not copied.
 
 ## SSM sessions: grouped by machine
 
-An SSM group is one machine: the same account, region and instance id. The group is named after the host you registered
-for that instance in **Settings → "AWS profiles/SSM"**; when no registered host points at it, it is named by the instance id.
+An SSM group represents one machine (same AWS account, region, and instance ID). The group uses the host alias registered under **Settings → "AWS profiles/SSM"**, or falls back to the instance ID when unregistered.
 
-Two logins to one machine through different profiles, or with a different run-as document, stay in one group. The
-profile and the document are written on the card.
+Multiple logins to the same machine using different profiles or run-as documents remain in the same group, with each card displaying its profile and document.
 
-## Find a place's shells from the Sessions view
+## Jump to shells from the Sessions view
 
-A repository row, and a space row, in the Sessions view show a small terminal icon with a count when shells were opened
-there. Press it to switch to Terminals; the group is scrolled into view and highlighted. **Open shell here** stays on the
-right-click menu of the file tree.
+Repository and space rows in the Sessions view display a small terminal icon with a count whenever shells are open there. Click it to switch to **Terminals**, scroll the matching group into view, and briefly highlight it (**"Open shell here"** also remains in the file tree's context menu).
 
 ## Tidy up
 
-The archive icon at the top of the view deletes every stopped shell and SSM session after you confirm. They go to the
-trash, where they can be restored. A session you locked against deletion is left alone, and so is one that is still
-running.
+Pressing the archive icon at the top of the view deletes all stopped shells and SSM sessions after confirmation, moving them to the trash where they can be restored. Deletion-locked sessions and running sessions are left untouched.
 
-## Things to know
+## Notes
 
-- While the workspace is stopped the view says it starts when the workspace is running. Stopped shells and SSM
-  sessions appear again once it is.
-- A working set narrows the view the same way it narrows Sessions.
-- Only the Sessions view of the left pane leaves shells out. The sessions overview and the command palette still list running shells and SSM sessions.
-- The command, folder, title and last-used time come from a running workspace. While the workspace is stopped, or
-  with an Agent older than these cards, a card shows only its name.
-- A session list read while the workspace was stopped, or from an Agent older than this view, carries no SSM target.
-  Those SSM sessions are listed together under **Unknown machine** until the list is read again.
+- While the workspace is stopped, the view indicates it becomes available once the workspace starts; stopped shells and SSM sessions reappear after startup.
+- Working sets filter the Terminals view in the same way they filter Sessions.
+- Only the left pane's Sessions view excludes shells; the sessions overview and command palette continue listing active shells and SSM sessions.
+- Command, folder, title, and last-used timestamps come from a running workspace; while stopped or on older Agents, cards display only their names.
+- Lists read while the workspace was stopped or returned by an older Agent omit SSM targets, grouping those SSM sessions under **Unknown machine** until refreshed.
 
 ## Related
 
