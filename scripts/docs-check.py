@@ -767,7 +767,9 @@ STYLE_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 STYLE_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 STYLE_HTML_RE = re.compile(r"<[^>]+>")
 # Innermost quotation; applied until nothing changes, so nested quotes go too.
-STYLE_QUOTE_RE = re.compile(r'「[^「」]*」|『[^『』]*』|“[^“”]*”|"[^"\n]*"')
+STYLE_QUOTE_RE = re.compile(r"「[^「」]*」|『[^『』]*』")
+STYLE_LITERAL_RE = re.compile(STYLE_QUOTE_RE.pattern + r'|“[^“”]*”|"[^"\n]*"')
+STYLE_QUOTE_PREFIX_RE = re.compile(r"^(?: {0,3}>[ \t]?)+", re.M)
 STYLE_TRAIL_PAREN_RE = re.compile(r"(?:（[^（）]*）|\([^()]*\))$")
 # Sentences that stay in the short form on purpose, keyed by guide-relative path and a
 # fragment of the sentence's end. Each one says why.
@@ -780,13 +782,13 @@ def style_source(body: str) -> str:
     """Prose outside front matter, comments and fences, with physical lines preserved."""
     body = FM_RE.sub(lambda m: "\n" * m.group().count("\n"), body, count=1)
     body = re.sub(r"<!--.*?-->", lambda m: "\n" * m.group().count("\n"), body, flags=re.S)
-    body = re.sub(r"^(?: {0,3}>[ \t]?)+", "", body, flags=re.M)
-    return strip_fenced_blocks(body)
+    body = strip_fenced_blocks(body, quoted=True)
+    return STYLE_QUOTE_PREFIX_RE.sub("", body)
 
 
-def unquote_style(text: str, replacement: str) -> str:
+def unquote_style(text: str, replacement: str, quotes: re.Pattern[str] = STYLE_QUOTE_RE) -> str:
     while True:
-        cleaned = STYLE_QUOTE_RE.sub(lambda m: replacement + "\n" * m.group().count("\n"), text)
+        cleaned = quotes.sub(lambda m: replacement + "\n" * m.group().count("\n"), text)
         if cleaned == text:
             return cleaned
         text = cleaned
@@ -824,7 +826,8 @@ SECOND_WAVE_WORDING = tuple((re.compile(pattern), prefer) for pattern, prefer in
 
 def warn_japanese_wording(src: str, body: str, f: Findings) -> None:
     body = CODE_SPAN_RE.sub(lambda m: "\n" * m.group().count("\n") + " ", style_source(body))
-    body = unquote_style(body, "Q")
+    body = "".join(unquote_style(block, "Q", STYLE_LITERAL_RE)
+                   for block in re.split(r"(\n[ \t]*\n)", body))
     for line, raw in enumerate(body.splitlines(), 1):
         prose = STYLE_IMAGE_RE.sub(" ", raw)
         prose = STYLE_LINK_RE.sub(r"\1", prose)
@@ -2070,25 +2073,36 @@ INLINE_RE = re.compile(r"`[^`\n]*`")
 FENCE_OPEN_RE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 
 
-def strip_fenced_blocks(body: str) -> str:
+def strip_fenced_blocks(body: str, *, quoted: bool = False) -> str:
     """Blank out CommonMark fenced code blocks line by line (``` or ~~~, closed by a
     run of the same character at least as long; an unclosed fence runs to the end)."""
     out: list[str] = []
     fence = ""
+    fence_depth = 0
     for line in body.splitlines(keepends=True):
         text = line.rstrip("\r\n")
+        prefix = STYLE_QUOTE_PREFIX_RE.match(text) if quoted else None
+        depth = prefix.group().count(">") if prefix else 0
+        content = text[prefix.end():] if prefix else text
+        # A fenced block inside a quote ends with its container. Quotes inside the
+        # fence are literal code, so only its own depth can close the fence.
+        if depth < fence_depth:
+            fence, fence_depth = "", 0
         if not fence:
-            m = FENCE_OPEN_RE.fullmatch(text)
+            m = FENCE_OPEN_RE.fullmatch(content)
             # A backtick fence's info string cannot contain a backtick; such a line is
             # an inline code span, not a fence.
             if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
                 fence = m.group(1)
+                fence_depth = depth
                 out.append("\n")
             else:
                 out.append(line)
             continue
-        if re.fullmatch(r" {0,3}" + re.escape(fence[0]) + "{%d,}[ \t]*" % len(fence), text):
-            fence = ""
+        if depth == fence_depth and re.fullmatch(
+            r" {0,3}" + re.escape(fence[0]) + "{%d,}[ \t]*" % len(fence), content
+        ):
+            fence, fence_depth = "", 0
         out.append("\n")
     return "".join(out)
 
@@ -2156,7 +2170,10 @@ _TABLE_CELL_SEP = re.compile(r"(?<!\\)\|")
 _TABLE_DASHES = re.compile(r":?-+:?")
 # A single kana can end a noun (e.g. 影響の広がり or 値は一つ). Require a recognizable
 # predicate ending before warning on a punctuation-free cell.
-_TABLE_PLAIN_END = re.compile(r"(?:である|する|できる|ない|かった|した|[一-鿿][ぁ-ゖ]*[うくすぬむぶぐる]|[一-鿿](?<!一)[ぁ-ゖ]*つ)$")
+_TABLE_PLAIN_END = re.compile(
+    r"(?:である|する|できる|ない|かった|した|[一-鿿][ぁ-ゖ]*[うくすぬむぶぐる]"
+    r"|[一-鿿](?<![一二三四五六七八九十幾])[ぁ-ゖ]*つ)$"
+)
 
 
 def table_cells(line: str) -> list[str]:
@@ -2519,7 +2536,8 @@ def check_console_guide(f: Findings) -> None:
 # Kana attached to the preceding bold text. A separate Latin word, number or
 # Japanese label still needs its normal spacing.
 BOLD_TRAILING_SPACE_RE = re.compile(
-    r"[ \t]+(?:を|が|の|に|で|へ|と|は|も|や|から|まで|より|なら|だけ|"
+    r"[ \t]+(?!(?:もし|のちほど|とにかく))"
+    r"(?:を|が|の|に|で|へ|と|は|も|や|から|まで|より|なら|だけ|"
     r"する|し(?:ます|た|て|ない)|され|でき|ください|です)"
 )
 
@@ -2576,7 +2594,7 @@ def check_emphasis(files: list[str], f: Findings) -> None:
         body = re.sub(r"\\[*_`\\]", "xx", body)  # an escaped character is text
         for start, block_end in md_blocks(body):
             block = body[start:block_end]
-            quotes = list(STYLE_QUOTE_RE.finditer(block)) if ja_guide else []
+            quotes = list(STYLE_LITERAL_RE.finditer(block)) if ja_guide else []
             openers: list[int] = []
             for m in STRONG_RE.finditer(block):
                 i = m.start()

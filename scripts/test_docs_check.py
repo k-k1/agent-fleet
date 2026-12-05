@@ -1409,6 +1409,25 @@ class JapaneseGuideStyleTests(unittest.TestCase):
         )
         self.assertEqual(self.findings(body, check.check_polite).errors, [])
 
+    def test_quote_markers_inside_fences_remain_literal(self):
+        body = (
+            "```markdown\n> ```\n> 保存する。\n> - 保存します\n"
+            "> **保存** を押します。\n> 既定の設定です。\n> ```\n```\n\n"
+            "> ~~~markdown\n> > ~~~\n> > - 保存します\n> > ~~~\n> ~~~\n"
+        )
+        for rule in (check.check_polite, check.check_emphasis, check.check_size,
+                     lambda files, f: check.check_vocab(files, f, strict=False)):
+            with self.subTest(rule=rule):
+                self.assertEqual(self.findings(body, rule), check.Findings())
+        f = self.findings(body + "> - 保存します\n", check.check_polite)
+        self.assertEqual(len(f.errors), 1, f)
+        self.assertIn("polite list item lacks a final 。", f.errors[0])
+
+    def test_inches_do_not_hide_a_plain_sentence(self):
+        f = self.findings('サイズは 5" で、次に保存する。続きは "ok です。\n', check.check_polite)
+        self.assertEqual(len(f.errors), 1, f)
+        self.assertIn("a sentence in the plain style", f.errors[0])
+
     def test_unnecessary_spaces_after_bold_are_errors(self):
         body = (
             "**保存** を選びます。\n"
@@ -1426,6 +1445,9 @@ class JapaneseGuideStyleTests(unittest.TestCase):
             "**保存**を選びます。\n"
             "**保存。** という表示です。\n"
             "**PDF** ファイルを選びます。\n"
+            "**注意** もし失敗したら、再試行します。\n"
+            "**例** のちほど実行します。\n"
+            "**手順** とにかく確認します。\n"
             "「**保存** を選択」と表示します。\n"
             "本文で `**保存** を` と書きます。\n"
             "~~~markdown\n**保存** を選びます。\n~~~\n"
@@ -1446,7 +1468,7 @@ class JapaneseGuideStyleTests(unittest.TestCase):
         body = (
             "| 設定 | 説明 |\n|---|---|\n| A | 設定を保存する |\n\n"
             "| 設定 | 説明 |\n|---|---|\n| B | 設定を保存します。 |\n"
-            "| C | 設定画面 |\n| D | 「設定を保存する」 |\n| E | `停止する` |\n\n"
+            "| C | 値は二つ |\n| D | 「設定を保存する」 |\n| E | `停止する` |\n\n"
             "~~~\n| 設定 | 説明 |\n|---|---|\n| F | 開始する |\n| G | 開始します。 |\n~~~\n"
         )
         f = self.findings(body, check.check_tables)
@@ -1492,6 +1514,9 @@ class JapaneseGuideStyleTests(unittest.TestCase):
         self.assertEqual(self.findings(body, vocab), check.Findings())
         note = "| 画面 | 備考 |\n|---|---|\n| デフォルト | 旧版は既定と呼びます。 |\n"
         self.assertEqual(self.findings(note, vocab, "guide/ref/glossary.ja.md"), check.Findings())
+        f = self.findings("「開始\n\nここは既定です。\n\n終了」\n", vocab)
+        self.assertEqual(len(f.warns), 1, f)
+        self.assertIn(":3: deprecated wording (既定)", f.warns[0])
 
     def test_monolithic_list_item_warns_across_wrapped_lines(self):
         body = f"- {'あ' * 125}\n  {'い' * 126}\n"
