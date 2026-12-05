@@ -27,7 +27,7 @@ After connecting, Claude Code is available when you start a session.
 
 ## Behavior
 
-"**Behavior**" on the **Claude Code** card in **⚙Settings → Agents** has, besides [the common agent settings](choose.md#choose-the-behavior), the following. These settings apply to new sessions.
+"**Behavior**" on the **Claude Code** card in **⚙Settings → Agents** has, besides [the common agent settings](choose.md#choose-the-behavior), the following.
 
 | Setting | Behavior |
 |---|---|
@@ -77,9 +77,9 @@ If Remote control is enabled and still cannot connect, check the following setti
 | Condition | Resolution |
 |---|---|
 | `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` is in the `env` of a Claude `settings.json` (user, project, local or managed) | Remove the variable from the settings file. Its presence alone disables Remote control. The toggle does not modify settings files. |
-| `DISABLE_TELEMETRY` is in such an `env` | On Claude Code 2.1.283 or later it blocks Remote control only where your organisation requires Trusted Devices. Delete the line if it does. |
+| `DISABLE_TELEMETRY` is in such an `env` | On Claude Code 2.1.283 or later it blocks Remote control only where your organization requires Trusted Devices. Delete the line if it does. |
 | A project or local settings file overrides `remoteControlAtStartup` | Update the settings file that contains the override. |
-| Your organisation requires Trusted Devices | The device has to be registered and signed in again before it connects. Ask your administrator ([Claude Code requirements](https://code.claude.com/docs/en/remote-control#requirements)). |
+| Your organization requires Trusted Devices | The device has to be registered and signed in again before it connects. Ask your administrator ([Claude Code requirements](https://code.claude.com/docs/en/remote-control#requirements)). |
 
 ## Notes
 

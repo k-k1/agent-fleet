@@ -7,7 +7,7 @@ source_of_truth: "the Cursor card in the Console's Settings > Model credentials,
 
 English | [日本語](cursor.ja.md)
 
-Sign in with a Cursor account to run the Cursor CLI (cursor) in sessions. Complete authorization in the browser. No code is required.
+Sign in with a Cursor account to run the Cursor CLI (cursor) in sessions. Complete authorization in the browser. There is no code to paste.
 
 ## Connect
 
@@ -29,7 +29,7 @@ The items under "**Behavior**" on the **Cursor** card in **⚙Settings → Agent
 - Select a model available to the account when starting a session. The model is fixed for that session.
 - Check the remaining quota on the Cursor dashboard. There is no usage chip on the workspace toolbar.
 - Cursor stores User Rules in the account, with no workspace-level location for them. Agent instructions do not apply.
-- **Cursor runs read-only when used as the assistant.**.
+- Cursor runs read-only when used as the assistant.
 - **Terminal (CLI) sessions record their tokens per turn.** They appear in ⚙Settings → Agent usage as "partial" ([Check prices and usage](usage.md#token-usage-breakdown)).
 - To record them, Agent Fleet adds a `stop` entry to `~/.cursor/hooks.json`. Agent Fleet preserves other entries in the file.
 - A stopped Managed session cannot show its conversation history. Start it in Terminal (CLI) if you need to access conversation history after stopping.

@@ -21,7 +21,7 @@ The Kiro CLI is approximately 855 MB. Most deployments omit it from the workspac
 
 Before installation, the Kiro card in Model credentials shows the installation status and links to the Agents page. The sign-in button appears after installation.
 
-Skip installation if the workspace image includes Kiro.
+If the workspace image includes Kiro, the installation step does not appear.
 
 ## Connect
 

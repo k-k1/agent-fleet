@@ -22,7 +22,7 @@ Set workspace-wide user instructions for report language and tone, when to reque
 Open **⚙Settings → Agent instructions**. The instructions are files inside the workspace, so you can edit them only while the workspace is running.
 
 1. Check that "**Use my instructions**" is on (it is by default).
-2. Write in "**Instructions (Markdown)**". For example, "Report in English. Always confirm before anything destructive.".
+2. Write in "**Instructions (Markdown)**". For example, "Report in English. Always confirm before anything destructive."
 3. Press "**Save**".
 
 After saving, the screen shows "**Saved (applies to new sessions; lcpp from its next turn)**".
@@ -52,7 +52,7 @@ The workspace policy can be read with "**Read the policy**" on the same screen.
 
 ![The "Where it goes" list: Claude, Codex, Antigravity and others show the file written and "In effect"; Cursor reads "Unsupported (no user-level place to put it)" and llama.cpp "Added to the system prompt every turn"](../../assets/agents-instructions-en-light.webp)
 
-| Status | Description |
+| Display | Description |
 |---|---|
 | Dedicated file, Composed into a shared file, Referenced from config | Shows the delivery method and the destination file path. |
 | Added to the system prompt every turn (running sessions too) | lcpp receives instructions in its system prompt. It does not use a file. |

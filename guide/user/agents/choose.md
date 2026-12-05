@@ -44,12 +44,12 @@ Both are terminal only, with no conversation, states or notifications.
 
 Open **⚙Settings → Model credentials** and connect on the card of the agent you want. The steps differ per card, so follow each page in the table above.
 Model credentials groups cards by provider or destination: Anthropic, OpenAI, opencode.ai, Google, Meta, "GitHub, Cursor, Kiro", Other providers, Amazon Bedrock and Self-hosted. Each provider's card contains its API key and lists the agents that can use it under "**Usable by**". AWS profiles designated as model routes and the deployment's engine appear as read-only entries.
-A card appears only while the workspace is running and your organisation's policy allows that agent.
+A card appears only while the workspace is running and your organization's policy allows that agent.
 
 - A connected card reads "**Connected**". claude and codex also show the account's email and plan.
 - A change to a connection takes effect at once.
 - A sign-in with an expiry shows "**Expires in N day(s)**" once fewer than three days are left.
-- "**Some stored credentials cannot be used under your organisation's policy.**" means a sign-in or key is saved for an agent your organisation does not allow. "**Remove them**" deletes just those, after a confirmation.
+- "**Some stored credentials cannot be used under your organisation's policy.**" means a sign-in or key is saved for an agent your organization does not allow. "**Remove them**" deletes just those, after a confirmation.
 - "**Some agents or credentials are hidden by your own settings.**" means you hid them yourself. "**Reset my settings**" shows them again.
 
 ### Sign in again

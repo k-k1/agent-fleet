@@ -42,14 +42,14 @@ After connecting, Codex is available when you start a session.
 
 | Setting | Behavior |
 |---|---|
-| Auto-resume after a usage limit resets | Whether a Managed codex turn stopped by a usage limit gets one "carry on" when the limit lifts. On by default. |
-| Model-switch nudge at usage limits | Whether Codex shows its suggestion to switch to a lighter model as a usage limit nears. On by default. |
+| Auto-resume after a usage limit resets | Sends one prompt to continue when the limit resets after a Managed Codex turn stops at a usage limit. On by default. |
+| Model-switch nudge at usage limits | Shows a suggestion to switch to a lighter model when a usage limit approaches. On by default. |
 | Remember Codex's own model and reasoning level | When off, starting a new Managed or Terminal (CLI) session clears these two saved values from Codex's main user configuration. On by default. |
 
 - **Auto-resume** applies to Managed Codex sessions. Archiving the session cancels a booked resume, and restoring it does not book again.
 - With the **nudge** on, following it may switch you to a lighter model. Turn it off if you do not want the model to change.
 - With **remember** off, the change also affects Terminal launches that share the user configuration. Project and profile settings still apply.
-- Enabling **RTK** adds an instruction in `AGENTS.md` to use rtk. The agent decides whether to rewrite commands ([Check prices and usage](usage.md#save-tokens-with-rtk)).
+- Enabling **RTK** adds an instruction in `AGENTS.md` to use rtk. The agent decides whether to use rtk (best effort) ([Check prices and usage](usage.md#save-tokens-with-rtk)).
 
 ### Saved model and reasoning level
 

@@ -112,7 +112,7 @@ member/09-agents.md#claude	user/agents/claude.md
 member/09-agents.md#codex	user/agents/codex.md
 member/09-agents.md#opencode	user/agents/opencode.md
 member/09-agents.md#when-the-provider-returns-an-error	user/agents/opencode.md#troubleshooting
-member/09-agents.md#how-opencode-2-differs	user/agents/opencode.md#session-usage
+member/09-agents.md#how-opencode-2-differs	user/agents/opencode.md#behavior-in-sessions
 member/09-agents.md#github-copilot	user/agents/copilot.md
 member/09-agents.md#cursor	user/agents/cursor.md
 member/09-agents.md#kiro	user/agents/kiro.md

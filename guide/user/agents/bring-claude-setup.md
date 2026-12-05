@@ -1,6 +1,6 @@
 ---
 audience: "anyone who wants their own Claude Code skills, hooks and subagents in the workspace too"
-source_of_truth: "the workspace's Claude Code configuration folder ($CLAUDE_CONFIG_DIR), and the Console's Settings > Skills"
+source_of_truth: "the workspace's Claude Code configuration directory ($CLAUDE_CONFIG_DIR), and the Console's Settings > Skills"
 ---
 
 # Bring your Claude Code setup
@@ -17,9 +17,9 @@ Use Console settings or files, depending on the configuration type.
 |---|---|
 | The global `CLAUDE.md` | ⚙Settings → Agent instructions ([Configure agent instructions](instructions.md)) |
 | MCP server configuration | ⚙Settings → MCP servers (used by sessions) ([Add an MCP server to your sessions](../integrations/mcp-servers.md)) |
-| Skills, subagents, hooks | Files in the configuration folder (the table below) |
+| Skills, subagents, hooks | Files in the configuration directory (the table below) |
 
-The configuration folder is `/var/lib/af/claude`. It can differ per deployment, so check by running `echo $CLAUDE_CONFIG_DIR` in a shell.
+The configuration directory is `/var/lib/af/claude`. It can differ per deployment, so check by running `echo $CLAUDE_CONFIG_DIR` in a shell.
 It is the counterpart of `~/.claude` on your own machine.
 
 | Configuration | Location | Shared with the team |

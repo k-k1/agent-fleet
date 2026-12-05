@@ -28,7 +28,7 @@ After connecting, select "**Launch Antigravity**" from the launch menu. If authe
 
 The options under "**Behavior**" on the **Antigravity** card in **⚙Settings → Agents** are [the common agent settings](choose.md#choose-the-behavior). These settings apply to new sessions.
 
-- Enabling **RTK** adds an instruction in `AGENTS.md` to use rtk. The agent decides whether to rewrite commands ([Check prices and usage](usage.md#save-tokens-with-rtk)).
+- Enabling **RTK** adds an instruction in `AGENTS.md` to use rtk. The agent decides whether to use rtk (best effort) ([Check prices and usage](usage.md#save-tokens-with-rtk)).
 
 ## Execution method and models
 

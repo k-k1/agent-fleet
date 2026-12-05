@@ -29,7 +29,7 @@ A new workspace starts with "**Use opencode**" off. The workspace connects to op
 
 | Option | Available opencode.ai models | Prerequisites |
 |---|---|---|
-| None (my own keys) | No opencode.ai models are shown. OpenCode omits `OPENCODE_API_KEY` even if a key is saved. | Your own provider's API key, or the deployment's own engine |
+| None (my own keys) | No opencode.ai models are shown. Agent Fleet does not pass `OPENCODE_API_KEY` even if a key is saved. | Your own provider's API key, or the deployment's own engine |
 | Free models only | Free models are available without authentication, subject to availability and free-tier limits. | Nothing |
 | Go (subscription) | Subscription models (`opencode-go/…`) are shown. | An opencode.ai API key (account sign-in optional) |
 | Zen (metered) | Metered models (`opencode/…`) are shown. With a Go subscription, both sets are shown. | Either an account sign-in or an API key |
@@ -67,7 +67,7 @@ Instead of an API key, or alongside one, you can sign in with an opencode.ai acc
 1. Press "**Sign in to opencode**" and an authorization link opens.
 2. Approve in the browser. There is nothing to paste back into the Console.
 
-Once signed in, the models your organisation can use join the launch list.
+Once signed in, the models your organization can use join the launch list.
 Running Managed sessions see them from their next turn; Terminal (CLI) sessions after a restart.
 
 ### Link to Go usage
@@ -87,9 +87,9 @@ A restart briefly waits for active OpenCode turns to finish and interrupts any s
 The items under "**Behavior**" on the **OpenCode** card in **⚙Settings → Agents** are [the common agent settings](choose.md#choose-the-behavior).
 RTK rewrites commands every time ([Check prices and usage](usage.md#save-tokens-with-rtk)).
 
-## Session usage
+## Behavior in sessions
 
-### Instructions files
+### Instruction files
 
 - **OpenCode reads only `AGENTS.md`.** In a repository that has only `CLAUDE.md`, opencode gets nothing. Put what opencode must follow in the repository's `AGENTS.md`.
 - **Your agent instructions do reach it.** They are written into a marked block of opencode's global `AGENTS.md`. The block is rewritten on every save, so do not edit it by hand ([Configure agent instructions](instructions.md)).

@@ -103,7 +103,7 @@ How it works differs by agent.
 
 For the behavior of each agent, see the "RTK (token savings)" row of the [Agents reference](../../ref/agents.md) and its footnote.
 
-- When the workspace image has no RTK, it says "**This workspace has no rtk.**".
+- A workspace image without RTK displays "**This workspace has no rtk.**"
 - See the savings under "**rtk savings**" in ⚙Settings → Agent usage: the total, the average saving rate and the number of commands, by day, week or month.
 
 ## Related
