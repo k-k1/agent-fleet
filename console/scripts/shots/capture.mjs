@@ -1536,6 +1536,7 @@ const SCENES = [
       for (let i = 0; i < 50 && !document.querySelector(".clean-modal .clean-row"); i++) await new Promise((r) => setTimeout(r, 200));
     })()`,
     settle: 2500,
+    verify: "!!document.querySelector('.clean-modal .clean-row')",
   },
   {
     // "Raise budget & resume" on a session its spend budget stopped (SHOT_SESSIONS_GUIDE).

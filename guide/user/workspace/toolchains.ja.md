@@ -26,7 +26,7 @@ source_of_truth: "Console の設定 >「ツールチェーン」"
 
 **⚙設定 →「ツールチェーン」** の「**言語ランタイムとタイムゾーン**」で選びます。ワークスペースが起動しているときだけ変更できます。
 
-![「言語ランタイムとタイムゾーン」。タイムゾーンは Asia/Tokyo、Node.js は v22、Go は既定、Java は Temurin 21 が選ばれ、Java の行に「21.0.12+7 に更新」のボタンがある](../../assets/ws-toolchains-ja-light.webp)
+![「言語ランタイムとタイムゾーン」。タイムゾーンは Asia/Tokyo、Node.js は v22、Go はデフォルト、Java は Temurin 21 が選ばれ、Java の行に「21.0.12+7 に更新」のボタンがある](../../assets/ws-toolchains-ja-light.webp)
 
 | 項目 | 選べるもの |
 |---|---|
