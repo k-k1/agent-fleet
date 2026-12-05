@@ -38,15 +38,15 @@ func TestWatchThreadsAfterAPokeSkipsTheCachedCount(t *testing.T) {
 	sessionPRs = c
 	defer func() { sessionPRs = old }()
 
-	if n, err := watchThreads(context.Background(), "o/r", 9); err != nil || n != 1 {
+	if n, _, err := watchThreads(context.Background(), "o/r", 9); err != nil || n != 1 {
 		t.Fatalf("first read = %d, %v", n, err)
 	}
 	unresolved.Store(2)
-	if n, _ := watchThreads(context.Background(), "o/r", 9); n != 1 || calls.Load() != 1 {
+	if n, _, _ := watchThreads(context.Background(), "o/r", 9); n != 1 || calls.Load() != 1 {
 		t.Fatalf("a scheduled read should use the cache: n=%d calls=%d", n, calls.Load())
 	}
 	time.Sleep(2 * time.Millisecond)
-	n, err := watchThreads(watch.WithPokedSince(context.Background(), time.Now()), "o/r", 9)
+	n, _, err := watchThreads(watch.WithPokedSince(context.Background(), time.Now()), "o/r", 9)
 	if err != nil || n != 2 || calls.Load() != 2 {
 		t.Fatalf("poked read = %d, %v, calls=%d: answered from the cache", n, err, calls.Load())
 	}

@@ -429,12 +429,12 @@ func TestGitHubThreadsOnlyWhenAskedAndOnlyOnARise(t *testing.T) {
 		t.Fatal("threads offered without a reader")
 	}
 	count, reads := 0, 0
-	g.Threads = func(_ context.Context, repo string, n int) (int, error) {
+	g.Threads = func(_ context.Context, repo string, n int) (int, time.Time, error) {
 		reads++
 		if repo != "o/r" || n != 7 {
 			t.Errorf("threads asked for %s#%d", repo, n)
 		}
-		return count, nil
+		return count, time.Time{}, nil
 	}
 	if !strings.Contains(strings.Join(g.Types(), ","), typeThreads) {
 		t.Fatal("threads not offered with a reader")
@@ -472,7 +472,9 @@ func TestGitHubThreadsFailureKeepsTheRestOfThePoll(t *testing.T) {
 	f.bodies[statusPath] = map[string]any{"total_count": 0, "statuses": []any{}}
 	f.bodies[reviewsPath] = []any{}
 	g := newTestGitHub(t, f)
-	g.Threads = func(context.Context, string, int) (int, error) { return 0, errors.New("graphql down") }
+	g.Threads = func(context.Context, string, int) (int, time.Time, error) {
+		return 0, time.Time{}, errors.New("graphql down")
+	}
 	evs, cur, hint, err := g.Poll(context.Background(), "github:o/r#7", nil, []string{"pr.*"})
 	if err != nil || types(evs) != "pr.conflict" || len(cur) == 0 {
 		t.Fatalf("a threads failure lost the REST answers: %v %s", err, types(evs))
@@ -481,7 +483,7 @@ func TestGitHubThreadsFailureKeepsTheRestOfThePoll(t *testing.T) {
 	if strings.Join(hint.Unread, ",") != typeThreads {
 		t.Fatalf("unread = %v", hint.Unread)
 	}
-	g.Threads = func(context.Context, string, int) (int, error) { return 0, nil }
+	g.Threads = func(context.Context, string, int) (int, time.Time, error) { return 0, time.Time{}, nil }
 	if _, _, hint, _ = g.Poll(context.Background(), "github:o/r#7", cur, []string{"pr.*"}); len(hint.Unread) != 0 {
 		t.Fatalf("a whole read says unread %v", hint.Unread)
 	}
@@ -495,11 +497,11 @@ func TestGitHubPersistentThreadsFailureFailsTheRead(t *testing.T) {
 	f.bodies[reviewsPath] = []any{}
 	g := newTestGitHub(t, f)
 	fail := true
-	g.Threads = func(context.Context, string, int) (int, error) {
+	g.Threads = func(context.Context, string, int) (int, time.Time, error) {
 		if fail {
-			return 0, errors.New("graphql down")
+			return 0, time.Time{}, errors.New("graphql down")
 		}
-		return 0, nil
+		return 0, time.Time{}, nil
 	}
 	var cur json.RawMessage
 	for i := 1; i < ghThreadFailLimit; i++ {
@@ -584,12 +586,27 @@ func TestGitHubThreadsFailureOnAPokedReadKeepsThePoke(t *testing.T) {
 	f.bodies[statusPath] = map[string]any{"total_count": 0, "statuses": []any{}}
 	f.bodies[reviewsPath] = []any{}
 	g := newTestGitHub(t, f)
-	g.Threads = func(context.Context, string, int) (int, error) { return 0, errors.New("graphql down") }
+	g.Threads = func(context.Context, string, int) (int, time.Time, error) {
+		return 0, time.Time{}, errors.New("graphql down")
+	}
 	poked := WithPokedSince(context.Background(), time.Now())
 	if _, _, h, err := g.Poll(poked, "github:o/r#7", nil, []string{"pr.*"}); err != nil || !h.PokeUnserved {
 		t.Fatalf("poked read: err=%v PokeUnserved=%v", err, h.PokeUnserved)
 	}
 	if _, _, h, err := g.Poll(context.Background(), "github:o/r#7", nil, []string{"pr.*"}); err != nil || h.PokeUnserved {
 		t.Fatalf("scheduled read: err=%v PokeUnserved=%v", err, h.PokeUnserved)
+	}
+}
+
+func TestGitHubChecksLeftUnverifiedAreUnread(t *testing.T) {
+	f := newFakeGitHub()
+	f.bodies[pullPath] = openPull(boolp(true), "clean")
+	f.bodies[runsPath] = map[string]any{}
+	f.bodies[statusPath] = map[string]any{"total_count": 0, "statuses": []any{}}
+	f.bodies[reviewsPath] = []any{}
+	g := newTestGitHub(t, f)
+	_, _, hint, err := g.Poll(context.Background(), "github:o/r#7", nil, []string{"pr.*"})
+	if err != nil || !strings.Contains(strings.Join(hint.Unread, ","), typeChecksFailed) {
+		t.Fatalf("an answer without its check runs: err %v, unread %v", err, hint.Unread)
 	}
 }

@@ -144,25 +144,26 @@ func StartWatchEngine() {
 
 // watchThreads reads a PR's unresolved review threads through the session list's PR cache: the
 // answer refreshes the row's entry too, so the list does not ask GitHub for the same PR again
-// (ADR 0133 rule 6.2).
-func watchThreads(ctx context.Context, repo string, number int) (int, error) {
+// (ADR 0133 rule 6.2). It says when that answer was read: a cached one can be older than the
+// watch's poll.
+func watchThreads(ctx context.Context, repo string, number int) (int, time.Time, error) {
 	k := branchpr.Key{Repo: repo, Number: number}
 	got, err := sessionPRs.FetchSince(ctx, []branchpr.Key{k}, watch.PokedSince(ctx))
 	switch {
 	case branchpr.ErrNotConnected(err):
-		return 0, &watch.ErrRefused{Reason: "GitHub is not connected (Settings > Connections)"}
+		return 0, time.Time{}, &watch.ErrRefused{Reason: "GitHub is not connected (Settings > Connections)"}
 	case err != nil:
-		return 0, err
+		return 0, time.Time{}, err
 	}
 	pr, ok := got[k]
 	if !ok {
-		return 0, errors.New("GitHub did not answer for the PR's review threads")
+		return 0, time.Time{}, errors.New("GitHub did not answer for the PR's review threads")
 	}
 	if pr == nil {
 		// Not "no threads": GitHub could not show the PR, which must not reset the count.
-		return 0, errors.New("GitHub did not return the PR for its review threads")
+		return 0, time.Time{}, errors.New("GitHub did not return the PR for its review threads")
 	}
-	return pr.UnresolvedThreads, nil
+	return pr.UnresolvedThreads, pr.ObservedAt, nil
 }
 
 // watchBitbucketPR reads one Bitbucket PR through the session list's Bitbucket cache, so a watch

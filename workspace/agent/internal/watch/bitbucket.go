@@ -258,8 +258,9 @@ func (b *Bitbucket) Poll(ctx context.Context, subject SubjectID, raw json.RawMes
 	view := bbOpenView(pr, &cur)
 	out, _ := json.Marshal(cur)
 	hint := Hint{After: bbOpenAfter, View: view}
-	if pr.ChecksCount.ReadFailed {
-		// The statuses could not be read: no CI result is an observation of none.
+	if pr.ChecksCount.ReadFailed || view.Checks.Partial {
+		// The statuses could not be read, or a page of them was left unread: no CI result is no
+		// observation of one.
 		hint.Unread = []string{typeChecksFailing, typeChecksCompleted, typeChecksFailed}
 	}
 	return events, out, hint, nil

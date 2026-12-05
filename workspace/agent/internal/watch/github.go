@@ -58,8 +58,9 @@ type GitHub struct {
 	// Renew returns a fresh token after GitHub rejected the given one.
 	Renew func(rejected string) (string, error)
 	// Threads counts a PR's unresolved review threads. It is read only for a subject whose
-	// watches ask for pr.review.threads_unresolved, and each read is one counted request.
-	Threads func(ctx context.Context, repo string, number int) (int, error)
+	// watches ask for pr.review.threads_unresolved, and each read is one counted request. at is
+	// when the answer was read, for one taken from a cache (zero: read now).
+	Threads func(ctx context.Context, repo string, number int) (count int, at time.Time, err error)
 	// API is the REST base; tests point it at a local server.
 	API    string
 	Client *http.Client
@@ -316,6 +317,7 @@ func (g *GitHub) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 	}
 	unserved := false // a poked read whose thread count could not be refreshed
 	var unread []string
+	var readAt map[string]time.Time
 	// The pull request itself missing or unreadable is ErrGone (the Actions source's definition:
 	// 404, 403 that is not a rate limit, 410; a 5xx or a rate limit never is). The other reads
 	// stay plain errors: a 404 on a head SHA's checks is a force-push, not a vanished PR.
@@ -391,6 +393,11 @@ func (g *GitHub) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 		// No head to read checks for: the row's CI is unconfirmed, not "no CI".
 		checks = ViewChecks{Unverified: true}
 	}
+	if checks.Partial || checks.Unverified {
+		// Checks left unread or an answer that was not whole: no CI result is no observation of
+		// one.
+		unread = append(unread, typeChecksFailing, typeChecksCompleted, typeChecksFailed)
+	}
 	pair := head + ":" + pr.Base.SHA
 	if pr.Mergeable != nil {
 		if *pr.Mergeable {
@@ -421,7 +428,7 @@ func (g *GitHub) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 			fmt.Sprintf("Changes were requested on %s.", ref), data))
 	}
 	if g.Threads != nil && selects(want, typeThreads) {
-		count, err := g.Threads(ctx, repo, n)
+		count, at, err := g.Threads(ctx, repo, n)
 		if err != nil {
 			// The REST answers and their ETags stay good: only the threads are unknown this
 			// round. A failure that persists fails the whole read, so it shows in
@@ -434,8 +441,11 @@ func (g *GitHub) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 			if cur.ThreadFails == 1 {
 				log.Printf("watch: unresolved threads of %s: %v", ref, err)
 			}
-			unread = []string{typeThreads}
+			unread = append(unread, typeThreads)
 			goto done
+		}
+		if !at.IsZero() {
+			readAt = map[string]time.Time{typeThreads: at}
 		}
 		cur.ThreadFails = 0
 		g.charge()
@@ -459,7 +469,7 @@ func (g *GitHub) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 
 done:
 	out, _ := json.Marshal(cur)
-	hint := Hint{After: ghOpenAfter, PokeUnserved: unserved, View: ghOpenView(pr, checks), Unread: unread}
+	hint := Hint{After: ghOpenAfter, PokeUnserved: unserved, View: ghOpenView(pr, checks), Unread: unread, ReadAt: readAt}
 	if pr.State != "open" {
 		// Neither merged nor closed nor open (the answer had no state): there is no row to show.
 		hint.View = nil
