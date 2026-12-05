@@ -128,7 +128,7 @@ The source banner is absent if the Control Plane version does not supply source 
 3. In **Each member's grant and budget**, tick a member to grant them, or enter a budget of their own (leave it empty for the default), then press **Save** on that row.
 
 A member whose budget is zero cannot use the route, and their row says so; with a default of zero, only members with a budget of their own can. Each member's row shows this month against their budget. Amounts are estimates at Bedrock's list price and reset at the start of each month (UTC).
-A budget so small that no single call fits is refused, with the reason beside the button; one that fits only calls with a small output is saved with a warning ([Budgets and reservations](../../ref/bedrock-route.md#budgets-and-reservations-the-deployments-bedrock-route)).
+A budget so small that no single call fits is refused, with the reason beside the button; one that fits only calls with a small output is saved with a warning ([Budgets and reservations](../../ref/bedrock-route.md#budgets-and-reservations)).
 
 ## Policy propagation
 
@@ -195,5 +195,5 @@ To find out why a tenant's members cannot see something, open the tenant and rea
 ## Related
 
 - [Read the audit log](../audit.md)
-- [Budgets and reservations of the deployment's Bedrock route](../../ref/bedrock-route.md#budgets-and-reservations-the-deployments-bedrock-route)
+- [Budgets and reservations of the deployment's Bedrock route](../../ref/bedrock-route.md#budgets-and-reservations)
 - [Choose who may use the inference engines and which models](../resources/engines.md)

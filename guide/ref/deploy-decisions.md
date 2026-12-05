@@ -1,74 +1,72 @@
 ---
-audience: "whoever stands up a new deployment (operator, deployment administrator), and the people they ask to prepare parts of it"
+audience: "operators, deployment administrators, and contributors preparing a new deployment"
 search_keywords: "prepare, preparation, checklist, prerequisites, requirements"
-source_of_truth: "for the knob names, `deploy/compose/.env.example`, `deploy/aws/ecs/cfn/*.yaml`, `deploy/gcp/gke/variables.tf` and `deploy/kubernetes/overlays/gke/cp.env` (a contradiction is a bug in this page)"
+source_of_truth: "for the knob names, `deploy/compose/.env.example`, `deploy/aws/ecs/cfn/*.yaml`, `deploy/gcp/gke/variables.tf` and `deploy/kubernetes/overlays/gke/cp.env`"
 ---
 
-# Deployment decisions — the list every target shares
+# Deployment decisions
 
 English | [日本語](deploy-decisions.ja.md)
 
-What to decide before standing up a deployment, numbered the same way for every target (D-01 and so on).
-The per-target preparation pages, [Prepare a Docker Compose deployment](../operate/compose/prepare.md), [Prepare an ECS deployment](../operate/aws-ecs/prepare.md) and [Prepare a Kubernetes deployment](../operate/kubernetes/prepare.md), refer to items by these numbers.
-How to choose is on the page in each row's "Details" column; this table does not repeat it.
+Use the D-01 through D-14 checklist to plan a new deployment. The same identifiers appear in the preparation guides for [Docker Compose](../operate/compose/prepare.md), [ECS](../operate/aws-ecs/prepare.md), and [Kubernetes](../operate/kubernetes/prepare.md). The **Details** column links to guidance on each choice.
 
-## Can it change later
+## Change impact
 
-| Mark | Meaning |
+| Indicator | Meaning |
 |---|---|
-| ○ | It can change later (sometimes with work on the other side, such as at the IdP) |
-| △ | It can change, but it brings notices to other people or rebuilding along with it |
-| × | It cannot change without rebuilding the deployment. Things that cannot be recovered once lost are here too |
+| ○ | The setting can change. Some changes require work in another system, such as the IdP. |
+| △ | The setting can change, with additional work such as notifying members or rebuilding components. |
+| × | Changing the setting requires rebuilding the deployment. This indicator also covers values that cannot be recovered if lost. |
 
-## The decisions
+## Deployment checklist
 
-| No. | Decide | Options and default | Later | Details |
+| ID | Decision | Options and defaults | Change impact | Details |
 |---|---|---|:--:|---|
-| D-01 | The Console's domain, and where its DNS is managed | One name, resolvable in public DNS (internal DNS is enough for a closed compose with `tls internal`) | △ | [Install Agent Fleet](../operate/install.md), [Set up how people sign in](../operate/signin/overview.md#register-the-redirect-uri) |
-| D-02 | How the certificate is obtained | Automatically from a public CA (default). On compose, also self-signed (`tls internal`, no public DNS needed) or terminated by a proxy in front | ○ | [Whether to use `tls internal`](../operate/install-decisions.md#tls-certificate-options) |
-| D-03 | Who does the sign-in | The Control Plane itself (`oauth`, recommended). On compose, also an authentication gateway in front (`proxy`) | ○ | [Install Agent Fleet](../operate/install.md) |
-| D-04 | Which IdPs, and who creates their clients | Google, OIDC (Entra ID, Okta, Keycloak, Auth0, Cognito, GitLab), GitHub. Any number of them | ○ | [Set up how people sign in](../operate/signin/overview.md) |
-| D-05 | The addresses and domains allowed to sign in | On a new deployment, the first deployment administrator passes with the method they will use. With every email allowlist empty and nobody invited, not even they get in through Google or OIDC (GitHub is decided by the allowed organizations) | ○ | [Install Agent Fleet](../operate/install.md) |
-| D-06 | The first deployment administrator | An email address | ○ | [Install Agent Fleet](../operate/install.md) |
-| D-07 | Whether people on no roster and in no tenant's auto-join domain get in | `invite` (they do not), `auto` (whoever passes the allowlist joins the default tenant) | ○ | [`AF_PROVISION`: `invite` or `auto`](../operate/install-decisions.md#provisioning-modes) |
-| D-08 | Whether to split tenants | One (default), several | ○ | [One tenant, or several](../operate/install-decisions.md#tenant-isolation) |
-| D-09 | Generating `AF_MASTER_KEY`, and where its copy is kept | A vault separate from the data (a password vault or secret manager). The vault can move; the key's value cannot change, and once lost it is gone | × | [Handle the deployment keys](../operate/secure/deployment-keys.md) |
-| D-10 | Where the data lives, and whether it survives removing the deployment | Differs by target (table below) | Depends on the target | Each cell of the table below |
-| D-11 | How backups are taken | Differs by target (table below) | ○ | Each cell of the table below |
-| D-12 | Whether to use preview subdomains, and on which domain | Not used (default), a registrable domain other than the Console's (recommended), a sibling of the Console | △ | [Put the preview domain on a separate domain](../operate/secure/controls.md#put-the-preview-domain-on-a-separate-domain) |
-| D-13 | Which address outbound traffic leaves from, and whether it is recorded and restricted | Differs by target (table below) | △ | [Control outbound traffic](../operate/secure/egress.md) |
-| D-14 | Where images come from, and which version | The public registry, your own registry. Moving to a newer version is an upgrade; going back means restoring the backup taken before it | △ | [Upgrade](../operate/run/upgrade.md) |
+| D-01 | Console domain and DNS provider | Use one name that resolves in public DNS. Internal DNS is sufficient for a private Compose deployment using `tls internal`. | △ | [Install Agent Fleet](../operate/install.md), [Register the redirect URI](../operate/signin/overview.md#register-the-redirect-uri) |
+| D-02 | TLS certificate source | The default is automatic issuance from a public CA. Compose also supports a self-signed certificate (`tls internal`, no public DNS required) or TLS termination at an upstream proxy. | ○ | [TLS certificate options](../operate/install-decisions.md#tls-certificate-options) |
+| D-03 | Authentication handler | The recommended option is the Control Plane (`oauth`). Compose also supports an upstream authentication gateway (`proxy`). | ○ | [Install Agent Fleet](../operate/install.md) |
+| D-04 | Identity providers and client registration owners | Choose any number of Google, OIDC (Entra ID, Okta, Keycloak, Auth0, Cognito, GitLab), and GitHub providers. | ○ | [Configure sign-in](../operate/signin/overview.md) |
+| D-05 | Email and domain allowlists | Ensure the first deployment administrator can sign in using their selected method. With empty email allowlists and no invitations, Google and OIDC deny access even to this administrator. GitHub uses the allowed organizations. | ○ | [Install Agent Fleet](../operate/install.md) |
+| D-06 | First deployment administrator | Specify an email address. | ○ | [Install Agent Fleet](../operate/install.md) |
+| D-07 | Access for users absent from member lists and tenant auto-join domains | With `invite`, these users are denied access. With `auto`, users who pass the allowlist join the default tenant. | ○ | [Provisioning modes](../operate/install-decisions.md#provisioning-modes) |
+| D-08 | Number of tenants | Use one tenant (default) or multiple tenants. | ○ | [Tenant isolation](../operate/install-decisions.md#tenant-isolation) |
+| D-09 | `AF_MASTER_KEY` generation and backup | Generate the key and store a copy apart from deployment data in a password vault or secret manager. The storage location can change. The key value is fixed and cannot be recovered if lost. | × | [Handle the deployment keys](../operate/secure/deployment-keys.md) |
+| D-10 | Data location and retention after deployment removal | The options depend on the target. | Target-dependent | [Settings by deployment target](#settings-by-deployment-target) |
+| D-11 | Backup method | The options depend on the target. | ○ | [Settings by deployment target](#settings-by-deployment-target) |
+| D-12 | Preview subdomains and their domain | Preview subdomains are disabled by default. Choose a separate registrable domain (recommended) or a sibling of the Console domain. | △ | [Put the preview domain on a separate domain](../operate/secure/controls.md#put-the-preview-domain-on-a-separate-domain) |
+| D-13 | Egress IP address, logging, and restrictions | The options depend on the target. | △ | [Control outbound traffic](../operate/secure/egress.md) |
+| D-14 | Image registry and version | Use the public registry or your own registry. Upgrade to move to a newer version. To return to an earlier version, restore the pre-upgrade backup. | △ | [Upgrade](../operate/run/upgrade.md) |
 
-- D-01 fixes the redirect URI you register at the IdP (`https://<domain>/oauth2/callback`). Ask the IdP's administrator only after it is decided
-- D-01 is more than a setting. Changing it means redoing the IdP's redirect URI, the certificate and DNS, and the URLs members were given (including each tenant's `/login/<slug>`)
-- Lose the D-09 key and the credentials stored encrypted under it are permanently unreadable. A restore from backup needs the same key
+### Domain and key requirements
 
-## Where each target sets it
+- Finalize D-01 before asking the IdP administrator to register `https://<domain>/oauth2/callback`. If the domain changes, update the redirect URI, certificate, DNS, and URLs distributed to members, including tenant-specific `/login/<slug>` URLs.
+- Keep the D-09 key for backup restores. Losing it permanently prevents access to credentials encrypted with that key.
 
-The compose column holds `.env` variables. A single EC2 instance (ec2-single) uses the same `.env`, and D-01 also goes into the stack's `Fqdn`.
-The Kubernetes column is for GKE: Terraform variables, and the overlay's `cp.env`.
+## Settings by deployment target
 
-| No. | compose | ECS | Kubernetes (GKE) |
+Docker Compose and `ec2-single` use the same `.env` variables. For `ec2-single`, also set the stack's `Fqdn` for D-01. Kubernetes settings apply to GKE and use Terraform variables and the overlay's `cp.env`.
+
+| ID | Docker Compose | ECS | Kubernetes (GKE) |
 |---|---|---|---|
-| D-01 | `PUBLIC_DOMAIN`, `PUBLIC_BASE_URL`. The A / AAAA records can be managed anywhere. The ec2-single stack takes `Fqdn` and `HostedZoneName` | `30-ingress`'s `Fqdn`, `HostedZoneId` (Route 53 in the same account) | Terraform's `fqdn`, `dns_zone` (Cloud DNS in the same project). `PUBLIC_DOMAIN`, `PUBLIC_BASE_URL` in `cp.env` |
-| D-02 | The `Caddyfile`. The standard steps make ports 80 and 443 reachable from outside | ACM issues it with DNS validation (nothing to decide) | Certificate Manager issues it (nothing to decide) |
-| D-03 | `AUTH` | `AuthMode` (`oauth` only) | `AUTH` in `cp.env` |
-| D-04 | `GOOGLE_OAUTH_*`, `AF_OIDC_*`, `AF_GITHUB_*`, `GITHUB_OAUTH_*` | `GoogleClientId`, `Oidc*` (one OIDC IdP at most), `Github*`. Client secrets in SSM (`/af-cp/…`) | The IDs in `cp.env`, client secrets in the Secret `af-cp-secrets` |
-| D-05 | `AF_OAUTH_ALLOWED_EMAILS`, `AF_OAUTH_ALLOWED_DOMAINS`, `AF_OAUTH_ALLOWED_EMAILS_FILE` | `AllowedEmails`, `AllowedDomains` | `AF_OAUTH_ALLOWED_*` in `cp.env` |
-| D-06 | `SUPER_ADMIN_EMAILS` | `SuperAdminEmails` | `SUPER_ADMIN_EMAILS` in `cp.env` |
-| D-07 | `AF_PROVISION` | `AfProvision` (default `invite`) | Add `AF_PROVISION` to `cp.env` (the shipped `cp.env` has none, and without it the default is `auto`) |
-| D-08 | **Admin** in the Console | **Admin** in the Console | **Admin** in the Console |
-| D-09 | `AF_MASTER_KEY` in `.env`, with a copy in the vault | SSM `/af-cp/master-key`, with a copy in the vault | The Secret `af-cp-secrets`, with a copy in the vault |
-| D-10 | `DATA_DIR` (moving its absolute path is a procedure; [Settings with migration cost](../operate/choose.md#settings-with-migration-cost)) | `10-data`'s `Persistence` ([Data retention](../operate/aws-ecs/cost.md#data-retention)) | The Cloud SQL instance Terraform creates, and the Control Plane's disk (`af-cp-data`). Per-member volumes are created by the cluster from the StorageClass Terraform creates (`reclaimPolicy: Delete`) |
-| D-11 | Run `backup.sh` on a schedule ([Back up and restore](../operate/run/backup-restore.md)) | EFS and RDS backups under `Persistence=retain` ([Back up and restore EFS](../operate/aws-ecs/backup.md)) | Terraform's `sql_backup_retention_days`; give the Control Plane's disk (`af-cp-data`) a snapshot schedule separately. Homes are not backed up ([Back up and restore](../operate/kubernetes/backup.md#backup-scope)) |
-| D-12 | `AF_PREVIEW_DOMAIN`. You provide the wildcard DNS name and certificate | `PreviewDomain`, `PreviewHostedZoneId` | Terraform's `preview_domain` (inside `dns_zone`), `AF_PREVIEW_DOMAIN` in `cp.env` |
-| D-13 | The host's address. Recording and restricting: [Fence workspaces on Docker Compose](../operate/secure/egress.md#restrict-workspace-traffic-on-docker-compose) | `00-network`'s `EgressRoute`, `NatEipAllocationId`, and `GatewayEipAllocationId` with `GatewayEipAddress` for the gateway | The static address of the Cloud NAT Terraform creates. Recording works; restricting cannot be enforced ([What it can hold](../operate/secure/egress.md#controls-by-deployment-type)) |
-| D-14 | `REGISTRY`, `VERSION`, and `WS_IMAGE` for workspaces | `ImageTag` (the same version for the Control Plane and workspaces), pushed to ECR | The Control Plane in `images:` of `kustomization.yaml`, workspaces in Terraform's `workspace_image`; `artifact_registry_repository` for your own registry |
+| D-01 | Set `PUBLIC_DOMAIN` and `PUBLIC_BASE_URL`. Manage A and AAAA records with any DNS provider. Set `Fqdn` and `HostedZoneName` on the ec2-single stack. | Set `Fqdn` and `HostedZoneId` on `30-ingress` (Route 53 in the same account). | Set Terraform's `fqdn` and `dns_zone` (Cloud DNS in the same project), and `PUBLIC_DOMAIN` and `PUBLIC_BASE_URL` in `cp.env`. |
+| D-02 | Configure the `Caddyfile`. The standard procedure exposes ports 80 and 443. | ACM issues the certificate using DNS validation. | Certificate Manager issues the certificate. |
+| D-03 | Set `AUTH`. | Set `AuthMode` to `oauth`, the only supported value. | Set `AUTH` in `cp.env`. |
+| D-04 | Set `GOOGLE_OAUTH_*`, `AF_OIDC_*`, `AF_GITHUB_*`, and `GITHUB_OAUTH_*` as applicable. | Set `GoogleClientId`, `Oidc*` (at most one OIDC IdP), and `Github*` as applicable. Store client secrets in SSM (`/af-cp/…`). | Set client IDs in `cp.env` and client secrets in the Secret `af-cp-secrets`. |
+| D-05 | Set `AF_OAUTH_ALLOWED_EMAILS`, `AF_OAUTH_ALLOWED_DOMAINS`, or `AF_OAUTH_ALLOWED_EMAILS_FILE` as applicable. | Set `AllowedEmails` and `AllowedDomains` as applicable. | Set `AF_OAUTH_ALLOWED_*` in `cp.env`. |
+| D-06 | Set `SUPER_ADMIN_EMAILS`. | Set `SuperAdminEmails`. | Set `SUPER_ADMIN_EMAILS` in `cp.env`. |
+| D-07 | Set `AF_PROVISION`. | Set `AfProvision` (default: `invite`). | Add `AF_PROVISION` to `cp.env`. The supplied file omits it, which defaults to `auto`. |
+| D-08 | Use **Admin** in the Console. | Use **Admin** in the Console. | Use **Admin** in the Console. |
+| D-09 | Set `AF_MASTER_KEY` in `.env` and keep a copy in the vault. | Set SSM `/af-cp/master-key` and keep a copy in the vault. | Set the key in the Secret `af-cp-secrets` and keep a copy in the vault. |
+| D-10 | Set `DATA_DIR`. Moving its absolute path requires [migration](../operate/choose.md#settings-with-migration-cost). | Set `Persistence` on `10-data`. See [Data retention](../operate/aws-ecs/cost.md#data-retention). | Data resides in the Cloud SQL instance created by Terraform and the Control Plane disk (`af-cp-data`). The cluster creates per-member volumes from the Terraform-managed StorageClass (`reclaimPolicy: Delete`). |
+| D-11 | Schedule `backup.sh`. See [Back up and restore](../operate/run/backup-restore.md). | Back up EFS and RDS with `Persistence=retain`. See [Back up and restore EFS](../operate/aws-ecs/backup.md). | Set Terraform's `sql_backup_retention_days` and configure a separate snapshot schedule for `af-cp-data`. Member homes are outside the [backup scope](../operate/kubernetes/backup.md#backup-scope). |
+| D-12 | Set `AF_PREVIEW_DOMAIN` and provide a wildcard DNS record and certificate. | Set `PreviewDomain` and `PreviewHostedZoneId`. | Set Terraform's `preview_domain` within `dns_zone`, and `AF_PREVIEW_DOMAIN` in `cp.env`. |
+| D-13 | Egress uses the host's IP address. See [Restrict workspace traffic on Docker Compose](../operate/secure/egress.md#restrict-workspace-traffic-on-docker-compose) for logging and restrictions. | Set `EgressRoute` and `NatEipAllocationId` on `00-network`. For the gateway, set `GatewayEipAllocationId` and `GatewayEipAddress`. | Egress uses the static IP address of the Cloud NAT created by Terraform. Logging is supported. Traffic restrictions cannot be enforced. See [Controls by deployment type](../operate/secure/egress.md#controls-by-deployment-type). |
+| D-14 | Set `REGISTRY`, `VERSION`, and `WS_IMAGE` for workspaces. | Set `ImageTag` to the shared Control Plane and workspace version and push the images to ECR. | Set Control Plane images in `images:` in `kustomization.yaml`, and the Terraform `workspace_image` for workspaces. Use `artifact_registry_repository` for your own registry. |
 
-The native package and personal use on WSL or a Mac serve one person on `127.0.0.1`, so most of this table does not apply to them.
+Most settings in this table are unnecessary for the native package or personal use on WSL or Mac, which serve one user on `127.0.0.1`.
 
 ## Related
 
-- [Settings — where things are configured](settings.md): what each variable means
-- [Deployment targets](deploy-targets.md): what each target can do
+- [Settings reference](settings.md)
+- [Deployment targets](deploy-targets.md)
 - [Choose where to deploy](../operate/choose.md)
