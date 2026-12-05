@@ -685,7 +685,7 @@ case "$args" in
   *"efs describe-file-systems --file-system-id"*)
     case "${STUB_EFS_ID_MODE:-}" in
       gone) echo "An error occurred (FileSystemNotFound) when calling the DescribeFileSystems operation: gone" >&2; exit 254 ;;
-      mixed) case "$args" in *"--file-system-id fs-1 "*) echo "An error occurred (AccessDeniedException) when calling the DescribeFileSystems operation: denied" >&2 ;;
+      mixed) case "$args" in *"--file-system-id fs-1 "*) echo "An error occurred (AccessDeniedException) when calling the DescribeFileSystems operation: role FileSystemNotFoundReadRole is not allowed" >&2 ;;
                               *) echo "An error occurred (FileSystemNotFound) when calling the DescribeFileSystems operation: gone" >&2 ;; esac; exit 254 ;;
       warn) case "$args" in *"--file-system-id fs-1 "*) echo "WARNING: this CLI version is old" >&2; echo "fs-1" ;;
                             *) echo "An error occurred (FileSystemNotFound) when calling the DescribeFileSystems operation: gone" >&2; exit 254 ;; esac ;;
@@ -3087,6 +3087,8 @@ grep -q "efs (kept by retain) *4$" "$WORK/out7e" || fail "the sweep did not coun
 # Found by CloudFormation's own tags, never by a Name.
 has "aws:cloudformation:stack-name"
 has "aws:cloudformation:logical-id"
+# A response may leave Tags out altogether; join() of that is a type error, so rows without Tags go first.
+has "FileSystems[?Tags].["
 ! grep -F "efs describe-file-systems" "$LOG" | grep -qF "Name" || fail "an EFS lookup used a Name"
 
 echo "== case 7f: retain + --purge-retained — the earlier file systems go too, the decoys never, the sweep says 0 only when they are gone (#5877) =="
@@ -3136,13 +3138,37 @@ echo "== case 7l: a lookup by ID tells 'not found' from 'could not look', and ig
 : > "$LOG"
 STUB_EFS_ID_MODE=mixed \
   "$ECS/teardown.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out7l" 2>&1 </dev/null
-# fs-1 was refused (still counted, count unknown), fs-cp was not found (gone).
-grep -q "efs (kept by retain) *unknown (1 confirmed" "$WORK/out7l" || fail "a refused lookup was taken for a deleted file system"
+# fs-1 was refused, and its message even contains the word FileSystemNotFound (a role name): not
+# confirmed, not gone, count unknown. fs-cp was really not found (gone).
+grep -q "efs (kept by retain) *unknown (0 confirmed there, could not check: fs-1;" "$WORK/out7l" || fail "a refused lookup was taken for a deleted or a confirmed file system"
 : > "$LOG"
 STUB_EFS_ID_MODE=warn \
   "$ECS/teardown.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out7m" 2>&1 </dev/null
 # One real file system plus a CLI warning on stderr: one, not two, and nothing unknown.
 grep -q "efs (kept by retain) *1$" "$WORK/out7m" || fail "a CLI warning on stderr was counted as a file system"
+
+echo "== case 7n: the real EFS query on raw responses — Tags left out, empty, the text None (#5877) =="
+# The stub returns rows already shaped by the query, so it cannot catch a type error in the query
+# itself. Where the jmespath module exists, run the query teardown.sh sends on raw responses.
+if python3 -c 'import jmespath' 2>/dev/null; then
+  python3 - "$ECS/teardown.sh" <<'PY' || fail "the EFS query failed or selected the wrong rows on raw responses"
+import re, sys, jmespath
+m = re.search(r'--query "(FileSystems\[\?Tags\]\.\[[^"]*)"', open(sys.argv[1]).read())
+assert m, "query not found"
+tag = lambda k, v: {"Key": k, "Value": v}
+resp = {"FileSystems": [
+  {"FileSystemId": "fs-a", "Tags": [tag("aws:cloudformation:stack-name", "t-data"), tag("aws:cloudformation:logical-id", "FileSystem")]},
+  {"FileSystemId": "fs-notags"},
+  {"FileSystemId": "fs-empty", "Tags": []},
+  {"FileSystemId": "fs-none", "Tags": [tag("aws:cloudformation:stack-name", "None"), tag("aws:cloudformation:logical-id", "FileSystem")]},
+  {"FileSystemId": "fs-nameonly", "Tags": [tag("Name", "af-t-data-efs")]},
+]}
+rows = jmespath.search(m.group(1), resp)
+assert rows == [["fs-a", "t-data", "FileSystem"], ["fs-none", "None", "FileSystem"], ["fs-nameonly", "", ""]], rows
+PY
+else
+  echo "    (skipped: python3 has no jmespath module)"
+fi
 
 echo "== case 7h: persistence=delete — an earlier retain period's file systems are named and counted, never deleted (#5877) =="
 : > "$LOG"

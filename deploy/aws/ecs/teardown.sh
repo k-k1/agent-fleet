@@ -194,11 +194,13 @@ efs_describe() {
 #     retained file system has another logical ID (Archive, say) and is left for a person.
 # The comparison is done here, not in the --query, so the exact match (`af-ecs-data` is not
 # `af-ecs-data2`) is one visible `=`. join() makes a missing tag an empty string, not the text
-# "None", which is also a legal stack name. Fails (non-zero, reason on stderr) when the listing
+# "None", which is also a legal stack name. `[?Tags]` drops a file system whose response has no
+# Tags at all first: join() of a missing property is a type error that would fail the whole
+# listing, and such a file system cannot match anyway. Fails (non-zero, reason on stderr) when the listing
 # itself fails: an empty answer must never mean "could not look".
 list_efs() {
   local id stack logical
-  efs_describe --output text --query "FileSystems[].[FileSystemId,join('',Tags[?Key=='aws:cloudformation:stack-name'].Value),join('',Tags[?Key=='aws:cloudformation:logical-id'].Value)]" \
+  efs_describe --output text --query "FileSystems[?Tags].[FileSystemId,join('',Tags[?Key=='aws:cloudformation:stack-name'].Value),join('',Tags[?Key=='aws:cloudformation:logical-id'].Value)]" \
     || { printf '%s\n' "$EFS_ERR" | tail -1 >&2; return 1; }
   while IFS=$'\t' read -r id stack logical; do
     [ "$stack" = "$AF_STACK_DATA" ] || continue
@@ -661,21 +663,24 @@ left "log groups /af" "$("${AWS[@]}" logs describe-log-groups --log-group-name-p
 # are not residue, so say which of the two it is.
 # The planned IDs are looked up one by one (a file system whose tags were lost is still found),
 # and the CloudFormation-tag listing is read again for ones the plan never saw.
-# Only "not found" means gone. Any other failure keeps the ID in the list and makes the count
-# unknown: a number printed after a lookup that could not run would read as a verified one.
+# Only "not found" means gone. Any other failure leaves the ID unchecked, and an unchecked ID
+# makes the count unknown: a number printed after a lookup that could not run would read as a
+# verified one. "Not found" is the error code and operation of the CLI's own heading, never a
+# substring of the message (a role name can contain the word).
 efs_unknown=0
+efs_unchecked=""
 efs_fresh="$(list_efs)" || efs_unknown=1
 efs_left=""
 for fs in $RETAINED_EFS; do
   if efs_describe --file-system-id "$fs" --query 'FileSystems[].FileSystemId' --output text; then
     efs_left="$efs_left${efs_left:+$'\n'}$EFS_OUT"
-  elif ! printf '%s' "$EFS_ERR" | grep -q FileSystemNotFound; then
-    efs_left="$efs_left${efs_left:+$'\n'}$fs"; efs_unknown=1
+  elif ! printf '%s' "$EFS_ERR" | grep -q '(FileSystemNotFound) when calling the DescribeFileSystems operation'; then
+    efs_unchecked="$efs_unchecked${efs_unchecked:+ }$fs"; efs_unknown=1
   fi
 done
 efs_left="$(printf '%s\n' "$efs_left" "$efs_fresh" | txt | sort -u)"
 efs_count="$(count "$efs_left")"
-[ "$efs_unknown" = 0 ] || efs_count="unknown ($efs_count confirmed there; the lookup failed, check by hand)"
+[ "$efs_unknown" = 0 ] || efs_count="unknown ($efs_count confirmed there${efs_unchecked:+, could not check: $efs_unchecked}; the lookup failed, check by hand)"
 rds_left="$("${AWS[@]}" rds describe-db-instances \
   --query "DBInstances[?starts_with(DBInstanceIdentifier,'$AF_STACK_DATA')].DBInstanceIdentifier" \
   --output text 2>/dev/null | txt || true)"
