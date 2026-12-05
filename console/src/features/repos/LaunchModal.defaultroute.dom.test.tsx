@@ -9,7 +9,11 @@ import { act } from "react";
 import type { MutableRefObject } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
+// The server copy of the prefs agrees with the fixture: a settings re-read in a slow run (the form
+// retries it) must not bring back a copy without the saved default and take the route away.
+const serverPrefs = { agentLaunchDefaults: { claude: { route: { route: "anthropic-api" } } } };
 const apiMock = vi.fn(async (url: string) => {
+  if (url.includes("api/env/ui-prefs")) return serverPrefs;
   if (url.includes("api/ssm/profiles")) return [];
   if (url.includes("api/me/ui-state")) return {};
   return { branches: [] };
