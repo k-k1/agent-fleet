@@ -33,8 +33,16 @@ ECS のデプロイメントを、途中で止まらない順番ですべて消�
 
 ```bash
 CL=af-af-ecs-platform      # クラスター = af-<platform のスタック名>
-aws ecs update-service --cluster $CL --service af-af-ecs-ingress-cp --desired-count 0
+CP=af-af-ecs-ingress-cp
+# 停止を始めたタスクは RUNNING ではなく STOPPED の一覧に出ます
+TASKS=$(for st in RUNNING STOPPED; do
+  aws ecs list-tasks --cluster $CL --service-name $CP --desired-status $st --query 'taskArns' --output text
+done | tr '\t' '\n' | grep '^arn:' | tr '\n' ' ')
+aws ecs update-service --cluster $CL --service $CP --desired-count 0
+[ -z "$TASKS" ] || aws ecs wait tasks-stopped --cluster $CL --tasks $TASKS
 ```
+
+タスクが停止するまで待ってから次に進んでください。`aws ecs wait tasks-stopped` が（10 分ほどで）打ち切られたら、上のコマンドをもう一度実行してください。サービスの実行中の数はタスクが停止を始めた時点で 0 になりますが、Control Plane はコンテナが終了するまで動き続け、その間にスロットを起動したり、ワークスペースのサービスを起動したりすることがあります。スロットを数えたあとで起動されたスロットが残ると、プールのスタックを削除できません。`teardown.sh` は、サービスのすべてのタスクが停止するまで待ちます。停止を確かめられなかったときは、そのまま続けたうえでエラーで終わります。もう一度実行すると、Control Plane が起動したものを片付けます。
 
 `teardown.sh` は、このあと読み上げのエンジンと推論エンジンのサービスも 0 台にします。
 

@@ -118,11 +118,12 @@ if [ -z "${STUB_INNER:-}" ] && [[ "$args" == *"cloudformation describe-stacks --
   echo "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id ${base##* } does not exist" >&2
   exit 254
 fi
-# The CP is gone for the stub once its desired 0 was written and, with STUB_CP_TASK=stopping,
+# The CP is gone for the stub once its desired 0 was written and, with STUB_CP_TASK=stopping(-stopped),
 # its task has been read as STOPPED: late resources appear only then.
 cp_gone() {
   grep -q "af-t-ingress-cp --desired-count 0" "$STUB_LOG" || return 1
-  [ "${STUB_CP_TASK:-none}" != stopping ] || [ "$(grep -c "describe-tasks.*cptask1.*lastStatus" "$STUB_LOG")" -ge 2 ]
+  case "${STUB_CP_TASK:-none}" in stopping|stopping-stopped) ;; *) return 0 ;; esac
+  [ "$(grep -c "describe-tasks.*cptask1.*lastStatus" "$STUB_LOG")" -ge 2 ]
 }
 # af_cfn_clear_params (env.sh) reads every value back after its change set. A stack's live value
 # is "None" once such a change set ran on it, unless STUB_CLEAR_STICKS=1 (CloudFormation kept
@@ -534,18 +535,31 @@ case "$args" in
   # workspace service; STUB_WS_TASKS: gone (default), stuck, late (alive on the first look),
   # fail (the read is refused).
   # STUB_CP_TASK=stopping: the CP service's task is STOPPING for one read, then STOPPED;
+  # stopping-stopped: the same, listed only under desired status STOPPED (what real ECS does
+  # once desired 0 is written);
   # stuck: it never stops; fail: it cannot be read. Unset: the CP service has no task.
+  # STUB_CP_SERVICE=gone / inactive / nocluster: the CP service (or its cluster) is already
+  # deleted, as on a teardown re-run from the middle;
+  # throttle: setting desired 0 fails for another reason, so the CP may still be up.
+  *"ecs update-service --cluster t-cluster --service af-t-ingress-cp --desired-count 0"*)
+    case "${STUB_CP_SERVICE:-up}" in
+      gone) echo "An error occurred (ServiceNotFoundException) when calling the UpdateService operation: Service not found." >&2; exit 254 ;;
+      inactive) echo "An error occurred (ServiceNotActiveException) when calling the UpdateService operation: Service was not ACTIVE." >&2; exit 254 ;;
+      nocluster) echo "An error occurred (ClusterNotFoundException) when calling the UpdateService operation: Cluster not found." >&2; exit 254 ;;
+      throttle) echo "An error occurred (ThrottlingException) when calling the UpdateService operation: Rate exceeded" >&2; exit 254 ;;
+    esac ;;
   *"ecs list-tasks"*"--service-name af-t-ingress-cp"*"--desired-status RUNNING"*)
     case "${STUB_CP_TASK:-none}" in
-      none) echo "None" ;;
+      none|stopping-stopped) echo "None" ;;
       fail) echo "An error occurred (Throttling)" >&2; exit 254 ;;
       *) echo "arn:aws:ecs:x:1:task/t-cluster/cptask1" ;;
     esac ;;
-  *"ecs list-tasks"*"--service-name af-t-ingress-cp"*) echo "None" ;;
+  *"ecs list-tasks"*"--service-name af-t-ingress-cp"*)
+    [ "${STUB_CP_TASK:-none}" = stopping-stopped ] && echo "arn:aws:ecs:x:1:task/t-cluster/cptask1" || echo "None" ;;
   *"ecs describe-tasks"*"cptask1"*"failures[].arn"*) echo "None" ;;
   *"ecs describe-tasks"*"cptask1"*)
     case "${STUB_CP_TASK:-none}" in
-      stopping) [ "$(grep -c "describe-tasks.*cptask1.*lastStatus" "$STUB_LOG")" -ge 2 ] && echo "None" || echo "arn:aws:ecs:x:1:task/t-cluster/cptask1" ;;
+      stopping|stopping-stopped) [ "$(grep -c "describe-tasks.*cptask1.*lastStatus" "$STUB_LOG")" -ge 2 ] && echo "None" || echo "arn:aws:ecs:x:1:task/t-cluster/cptask1" ;;
       *) echo "arn:aws:ecs:x:1:task/t-cluster/cptask1" ;;
     esac ;;
   *"ecs list-tasks"*"--desired-status RUNNING"*) echo "arn:aws:ecs:x:1:task/t-cluster/t1" ;;
@@ -827,6 +841,54 @@ hasnt "ssm delete-parameter --name /af-cp"
 # 7. ACM's validation CNAME is sent back with the TTL and value matching exactly
 has '"TTL":300'
 has "val.acm-validations.aws."
+
+echo "== case 2-cpwait: teardown counts the residue only once the CP's task is STOPPED =="
+# runningCount reads 0 as soon as the task starts stopping, and the stopping CP still raised a
+# slot after the count (measured). With STUB_CP_TASK=stopping the late slot exists only once the
+# task has been read as STOPPED, so a count taken earlier misses it.
+# stopping-stopped lists the task only under desired STOPPED, the way ECS does after desired 0.
+for task in stopping stopping-stopped; do
+  : > "$LOG"
+  STUB_CP_TASK=$task STUB_SLOTS_LATE=1 \
+    "$ECS/teardown.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out2w" </dev/null
+  [ "$(grep -c "describe-tasks.*cptask1.*lastStatus" "$LOG")" -ge 2 ] || fail "$task: teardown did not read the CP's task until STOPPED"
+  order_again "cptask1 --query tasks[?lastStatus" "ec2 describe-instances"
+  has "ec2 terminate-instances --instance-ids i-late-slot"
+done
+# Setting desired 0 failed for a reason other than the service being gone: still waited on.
+: > "$LOG"
+STUB_CP_SERVICE=throttle STUB_CP_TASK=stopping STUB_SLOTS_LATE=1 \
+  "$ECS/teardown.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out2w1" 2>&1 </dev/null
+has "ec2 terminate-instances --instance-ids i-late-slot"
+grep -q "could not set af-t-ingress-cp to desired 0" "$WORK/out2w1" || fail "a failed desired 0 was not reported: $(tail -3 "$WORK/out2w1")"
+# A task that never stops, or one that cannot be read: the cleanup still runs (a re-run needs
+# it to), but the run fails and says to re-run once the CP has stopped.
+for knob in STUB_CP_TASK=stuck STUB_CP_TASK=fail; do
+  : > "$LOG"
+  if env "$knob" AF_CP_TASK_WAIT_SEC=0 \
+       "$ECS/teardown.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out2w2" 2>&1 </dev/null; then
+    fail "$knob: teardown reported success without a confirmed-stopped CP"
+  fi
+  grep -q "could not confirm that the CP's task is STOPPED" "$WORK/out2w2" || fail "$knob: no warning at step 1: $(tail -3 "$WORK/out2w2")"
+  grep -q "re-run: deploy/aws/ecs/teardown.sh --profile p --region ap-northeast-1 --stack t-ingress --yes" "$WORK/out2w2" \
+    || fail "$knob: the failed run did not say how to re-run: $(tail -3 "$WORK/out2w2")"
+  has "cloudformation delete-stack --stack-name t-network"
+done
+# A re-run after the CP service (or the cluster) is gone has no task to wait for and succeeds.
+for svc in gone inactive nocluster; do
+  : > "$LOG"
+  STUB_CP_SERVICE=$svc STUB_CP_TASK=stuck AF_CP_TASK_WAIT_SEC=0 \
+    "$ECS/teardown.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out2w3" 2>&1 </dev/null \
+    || fail "$svc: teardown failed after the CP service was already gone: $(tail -3 "$WORK/out2w3")"
+  hasnt "list-tasks --cluster t-cluster --service-name af-t-ingress-cp"
+  grep -q "no CP service left to stop" "$WORK/out2w3" || fail "$svc: a gone CP service was not reported: $(tail -3 "$WORK/out2w3")"
+done
+# --dry-run writes nothing, so there is no stop to wait for.
+: > "$LOG"
+STUB_CP_TASK=stuck AF_CP_TASK_WAIT_SEC=0 \
+  "$ECS/teardown.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes --dry-run > "$WORK/out2w4" 2>&1 </dev/null \
+  || fail "a dry run failed on the CP wait: $(tail -3 "$WORK/out2w4")"
+hasnt "list-tasks --cluster t-cluster --service-name af-t-ingress-cp"
 
 echo "== case 2a: an SsmPrefix inside /af-ws/ survives the sweep unless --purge-secrets (#4894) =="
 # The default prefix: --purge-secrets deletes /af-cp/*, and without it case 2 above showed

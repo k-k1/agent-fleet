@@ -32,8 +32,16 @@ Everything in steps 2–7 is the Control Plane's bookkeeping, and it launches sl
 
 ```bash
 CL=af-af-ecs-platform      # cluster = af-<platform stack name>
-aws ecs update-service --cluster $CL --service af-af-ecs-ingress-cp --desired-count 0
+CP=af-af-ecs-ingress-cp
+# A task that is already stopping is listed under STOPPED, not RUNNING
+TASKS=$(for st in RUNNING STOPPED; do
+  aws ecs list-tasks --cluster $CL --service-name $CP --desired-status $st --query 'taskArns' --output text
+done | tr '\t' '\n' | grep '^arn:' | tr '\n' ' ')
+aws ecs update-service --cluster $CL --service $CP --desired-count 0
+[ -z "$TASKS" ] || aws ecs wait tasks-stopped --cluster $CL --tasks $TASKS
 ```
+
+Wait for the tasks to stop before you go on. If `aws ecs wait tasks-stopped` gives up (after about 10 minutes), run the block again. The service's running count drops to 0 as soon as the task starts stopping, but the Control Plane keeps working until its container exits, and in that time it can still launch a slot or start a workspace service. A slot launched after you counted the slots keeps the pool stack from being deleted. `teardown.sh` waits until every task of the service has stopped; if it cannot confirm that, it carries on and exits with an error, and running it again cleans up what the Control Plane launched.
 
 `teardown.sh` also scales the read-aloud engine and the inference engine services to 0 here.
 
