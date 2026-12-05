@@ -610,13 +610,18 @@ func (e *Engine) builtinLocked(id string) (s *Subscription, put func()) {
 
 // settleBuiltinsLocked runs as a session's own watch's notice of evs to owner is claimed, so it is
 // saved with the claim: a crash after the delivery must not leave the built-in owing it. A
-// built-in to the same owner that holds the same thing pending takes it as told. It returns the
-// settled built-in types (keyed "id|type") and how to undo them should the delivery fail; the
-// undo keeps whatever an observation or a sweep recorded meanwhile.
+// built-in to the same owner that holds the same head's condition pending takes it as told. It
+// returns the settled built-in types (keyed "id|type") and how to undo them should the delivery
+// fail; the undo keeps whatever an observation or a sweep recorded meanwhile.
+//
+// Review feedback is left to noteUserDeliveryLocked, after the injection succeeded: a crash
+// between the claim and the injection, which loses the watch's notice, then leaves the built-in
+// owing it, and a rise in threads the built-in observes during the injection is matched against
+// what the watch told.
 func (e *Engine) settleBuiltinsLocked(owner string, evs []Event) (settled map[string]bool, undo, finish []func()) {
 	for _, ev := range evs {
 		typ := toldAs(ev)
-		if typ == "" {
+		if typ == "" || !headKeyed(typ) {
 			continue
 		}
 		told := Tomb{Version: ev.Version, Count: ev.Count}

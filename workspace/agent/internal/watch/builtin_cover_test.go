@@ -567,23 +567,24 @@ func TestSpentBuiltinWithAPartLeftDoesNotHoldItsOwner(t *testing.T) {
 	}
 }
 
-// A failed watch notice gives back the threads the built-in's latest observation showed, not
-// the count the claim settled: resolving threads keeps the episode's version.
+// A failed watch notice gives back the failure as the built-in's latest observation showed it,
+// not as the claim settled it: the failed checks can change within one head.
 func TestBuiltinUndoGivesBackTheLatestObservedState(t *testing.T) {
 	r := newCoverRig(t)
-	r.watch(UntilDeadline, typeThreads)
-	r.after("review", reviewSpec())
-	observe(r.e, threads("1", 3))
+	observe(r.e, ev(typeChecksFailed, "h1"))
 	r.c.add(time.Minute)
-	r.src.events = []Event{threads("t9", 3)}
+	r.watch(UntilDeadline, typeChecksFailed)
+	r.src.events = []Event{ev(typeChecksFailed, "h1:fp")}
 	r.sink.answer = Ready
 	r.sink.injectErr = errors.New("pane gone")
 	r.sink.onInject = func() {
 		r.sink.onInject = nil
-		observe(r.e, threads("1", 1))
+		later := ev(typeChecksFailed, "h1")
+		later.Summary = "two checks failed"
+		observe(r.e, later)
 	}
 	r.tick()
-	if b := r.builtin("review"); len(b.Pending) != 1 || b.Pending[0].Count != 1 || len(b.Told) != 0 {
+	if b := r.builtin("ci"); len(b.Pending) != 1 || b.Pending[0].Summary != "two checks failed" || len(b.Told) != 0 {
 		t.Fatalf("built-in = %+v", b)
 	}
 }
@@ -660,19 +661,20 @@ func TestSpentBuiltinTellsNothingWhicheverRoute(t *testing.T) {
 // for.
 func TestBuiltinUndoGivesNothingBackOfATypeNoLongerAsked(t *testing.T) {
 	r := newCoverRig(t)
-	r.watch(UntilDeadline, typeThreads)
-	r.after("review", reviewSpec())
-	observe(r.e, threads("1", 3))
+	observe(r.e, ev(typeChecksFailed, "h1"))
 	r.c.add(time.Minute)
-	r.src.events = []Event{threads("t9", 3)}
+	r.watch(UntilDeadline, typeChecksFailed)
+	r.src.events = []Event{ev(typeChecksFailed, "h1:fp")}
 	r.sink.answer = Ready
 	r.sink.injectErr = errors.New("pane gone")
 	r.sink.onInject = func() {
 		r.sink.onInject = nil
-		r.e.SyncBuiltins("review", []BuiltinSpec{{Subject: bSubject, Owner: "a", Types: []string{"pr.review.changes_requested"}, Combine: true}})
+		sp := ciSpec("a")
+		sp.Types = []string{typeReady}
+		r.e.SyncBuiltins("ci", []BuiltinSpec{sp})
 	}
 	r.tick()
-	if b := r.builtin("review"); len(b.Pending) != 0 {
+	if b := r.builtin("ci"); len(b.Pending) != 0 {
 		t.Fatalf("built-in = %+v", b)
 	}
 }
@@ -817,6 +819,7 @@ func TestBuiltinChangeRequestAWatchToldAsItsFirstNoticeIsToldOnce(t *testing.T) 
 	r.sink.answer = Ready
 	observe(r.e, ev("pr.review.changes_requested", "1"))
 	r.tick()
+	observe(r.e) // R0 withdrawn
 	w := r.watch(UntilDeadline, "pr.review.changes_requested")
 	r.src.events = []Event{ev("pr.review.changes_requested", "701")}
 	r.tick()
@@ -834,7 +837,8 @@ func TestBuiltinChangeRequestAWatchToldAsItsFirstNoticeIsToldOnce(t *testing.T) 
 
 // #5980, case 2: a watch that told a change request before tells R1 and ends, within tombWindow of
 // the built-in's notice of threads; the built-in's next read already shows another change request,
-// R2. No tomb stands for R1 (it would take R2 by type), so R2 is told.
+// R2 (R1 came and went between its reads). No tomb stands for R1 (it would take R2 by type), so R2
+// is told.
 func TestBuiltinChangeRequestAfterAWatchThatToldBeforeEndedIsTold(t *testing.T) {
 	r := newCoverRig(t)
 	r.sink.answer = Ready
@@ -842,14 +846,67 @@ func TestBuiltinChangeRequestAfterAWatchThatToldBeforeEndedIsTold(t *testing.T) 
 	r.src.events = []Event{ev("pr.review.changes_requested", "700")}
 	r.tick()
 	observe(r.e, ev("pr.review.changes_requested", "1"), threads("1", 2))
-	r.tick() // the tomb of 700 takes R0; the built-in tells the threads
+	// The tomb of 700 takes R0; the built-in tells the threads.
+	r.tick()
+	observe(r.e, threads("1", 2)) // R0 withdrawn
 	r.src.events = []Event{ev("pr.review.changes_requested", "701")}
 	r.tick()
 	r.e.Unsubscribe("a", w.ID)
-	observe(r.e, ev("pr.review.changes_requested", "2"), threads("1", 2))
+	observe(r.e, ev("pr.review.changes_requested", "2"), threads("1", 2)) // R1 withdrawn, R2 made
 	r.ticks(2)
 	want := "a:pr.review.changes_requested:700,a:" + typeThreads + ":1,a:pr.review.changes_requested:701,a:pr.review.changes_requested:2"
 	if got := r.told(); got != want {
+		t.Fatalf("told = %s", got)
+	}
+}
+
+// A watch's notice of a change request the built-in also holds is claimed alone: a crash after the
+// claim and before the injection, which loses the watch's notice, leaves the built-in owing it.
+func TestBuiltinChangeRequestSurvivesACrashBeforeAWatchsInjection(t *testing.T) {
+	r := newCoverRig(t)
+	r.watch(UntilFirst, "pr.review.changes_requested")
+	r.after("review", reviewSpec())
+	observe(r.e, ev("pr.review.changes_requested", "1"))
+	r.src.events = []Event{ev("pr.review.changes_requested", "777")}
+	r.sink.answer = Ready
+	st := r.e.store.(*memStore)
+	var snap State
+	r.sink.onInject = func() {
+		r.sink.onInject = nil
+		b, _ := json.Marshal(st.st) // what a restart finds: the claim, saved before the injection
+		_ = json.Unmarshal(b, &snap)
+	}
+	r.tick()
+	sink := &fakeSink{answer: Ready}
+	again, _, c := newTestEngine(&fakeSource{err: errors.New("provider down")}, sink)
+	c.t = r.c.now()
+	again.store.(*memStore).st, again.store.(*memStore).saved = snap, 1
+	for range 3 {
+		c.add(time.Minute)
+		again.Tick(context.Background())
+	}
+	if got := strings.Join(sink.told, ","); got != "a:pr.review.changes_requested:1" {
+		t.Fatalf("told after the restart: %s", got)
+	}
+}
+
+// Threads that rise while a watch's notice of them is injected, and that the built-in observes
+// meanwhile, are matched against what the watch told once the injection succeeded: told once.
+func TestBuiltinThreadsThatRiseDuringAWatchsInjectionAreToldOnce(t *testing.T) {
+	r := newCoverRig(t)
+	w := r.watch(UntilDeadline, typeThreads)
+	r.after("review", reviewSpec())
+	observe(r.e, threads("1", 2))
+	r.src.events = []Event{threads("t9", 3)}
+	r.sink.answer = Ready
+	r.sink.onInject = func() {
+		r.sink.onInject = nil
+		observe(r.e, threads("2", 3))
+	}
+	r.tick()
+	r.e.Unsubscribe("a", w.ID)
+	r.ticks(2)
+	if got := r.told(); got != "a:"+typeThreads+":t9" {
 		t.Fatalf("told = %s", got)
 	}
 }
