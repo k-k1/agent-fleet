@@ -97,7 +97,7 @@ member/06-code.md#submodules-and-git-lfs	user/code/clone.md#submodules-and-git-l
 member/06-code.md#the-built-in-git-provider-internal-git	user/code/internal-git.md
 member/06-code.md#launch-a-session-from-a-repository-row	user/code/launch-from-repo.md
 member/06-code.md#first-prompt-templates	user/code/launch-from-repo.md#use-first-prompt-templates
-member/06-code.md#what-you-can-do-with-right-click	user/code/launch-from-repo.md#what-you-can-do-with-right-click
+member/06-code.md#what-you-can-do-with-right-click	user/code/launch-from-repo.md#right-click-menu
 member/06-code.md#initialize-git-flow	user/code/git-flow.md
 member/06-code.md#commit-in-the-commit-graph-view	user/code/commit.md
 member/06-code.md#changes--stage--commit	user/code/commit.md#stage-and-commit-changes
