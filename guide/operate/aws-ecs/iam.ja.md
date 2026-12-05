@@ -50,7 +50,7 @@ Control Plane のタスクロール（`CpTaskRole`）に権限を足すときに
 | インラインポリシー | ロールのインラインポリシーは合計 10,240 文字まで（空白は数えない）。`20-platform` のインラインの `cp-runtime` が約 7,000 を使う |
 | 管理ポリシー | 1 つにつき 6,144 文字まで。ロールに付けられる数はクォータで決まり、引き上げられる |
 
-- ほかのスタックが足す権限（`40-ec2-pool` のスロットの起動、`60-engines` の取り込み、`30-ingress` のホームの操作）は、それぞれ別の `AWS::IAM::ManagedPolicy` です。インラインに入れると上限を超え、`30-ingress` が `ServiceLimitExceeded` でロールバックします
+- ほかのスタックが足す権限（`40-ec2-pool` のスロットの起動、`60-engines` の取り込み、`30-ingress` のホームの操作）は、それぞれ別の `AWS::IAM::ManagedPolicy` です。インラインに入れると上限を超え、`30-ingress` が `ServiceLimitExceeded` でロールバックします。
 - 管理ポリシーの名前はアカウント全体で一意なので、リージョンを含みます（`af-<stack>-cp-ingest-<region>` など）
 
 ## 関連

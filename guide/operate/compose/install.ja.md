@@ -35,9 +35,9 @@ source_of_truth: "`deploy/compose/` の `docker-compose.yml`・`.env.example`・
 
 リリースのイメージは GHCR に公開されています。
 
-- `ghcr.io/k-k1/agent-fleet/control-plane:<版>` と `ghcr.io/k-k1/agent-fleet/workspace:<版>` です
-- `.env` の `REGISTRY` と `VERSION` で決まります。公開のパッケージなので、レジストリへのログインはいりません
-- 社内のミラーから取るときは、`REGISTRY` をそこに向けます
+- `ghcr.io/k-k1/agent-fleet/control-plane:<版>` と `ghcr.io/k-k1/agent-fleet/workspace:<版>` です。
+- `.env` の `REGISTRY` と `VERSION` で決まります。公開のパッケージなので、レジストリへのログインはいりません。
+- 社内のミラーから取るときは、`REGISTRY` をそこに向けます。
 
 ## 始める前に
 
@@ -55,8 +55,8 @@ SAML しかない IdP（HENNGE One・TrustLogin・CloudGate など）は、oauth
 
 `agy`（Antigravity CLI）は FIPS のビルドで、CPU の RDRAND 命令がないと起動の時点で止まります。`grep -w rdrand /proc/cpuinfo` で確かめます。
 
-- カーネルが命令を取り下げているホスト（RDRAND が定数を返す AMD Ryzen Embedded など）では、Agent が OpenSSL の CPU 検出から RDRAND を外して agy を動かします。このとき乱数は CPU ではなくカーネルから取り、Console の agy のカードにそう出ます
-- FIPS モジュール自身のエントロピー源を必須とする配備では、`AF_AGY_RDRAND_MASK=0` を設定します。そのときは、エージェントの選択肢から `agy` が消えます
+- カーネルが命令を取り下げているホスト（RDRAND が定数を返す AMD Ryzen Embedded など）では、Agent が OpenSSL の CPU 検出から RDRAND を外して agy を動かします。このとき乱数は CPU ではなくカーネルから取り、Console の agy のカードにそう出ます。
+- FIPS モジュール自身のエントロピー源を必須とする配備では、`AF_AGY_RDRAND_MASK=0` を設定します。そのときは、エージェントの選択肢から `agy` が消えます。
 
 ## 1. 公開リリースから始める
 
@@ -86,10 +86,10 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 | ほかの人を招待で入れるか、自動で入れるか（既定は `invite`） | `AF_PROVISION` |
 | データのディレクトリ（既定は `.env.example` の値） | `DATA_DIR` |
 
-- `AF_MASTER_KEY` は、生成したときに **1 度だけ** 表示されます。パスワードマネージャーに控えるまでヘルパーは待ちます。`DATA_DIR` にもバックアップにも入りません（[配備のキーを扱う](../secure/deployment-keys.ja.md)）
-- **すでにある `.env` は上書きしません。** 設定済みのディレクトリで再実行しても、`.env` は何も変わりません
-- サインインの提供元としての GitHub と、ほかのキーはたずねません。`none` を選ぶか、あとから `.env` を編集します。各変数の意味は `.env.example` に書いてあります
-- IdP に登録するのは `https://<PUBLIC_DOMAIN>/oauth2/callback` です（[手順 3](#3-サインインの-idp-を書く)）。提供元をたずねるときにヘルパーが表示します
+- `AF_MASTER_KEY` は、生成したときに **1 度だけ**表示されます。パスワードマネージャーに控えるまでヘルパーは待ちます。`DATA_DIR` にもバックアップにも入りません（[配備のキーを扱う](../secure/deployment-keys.ja.md)）
+- **すでにある `.env` は上書きしません。** 設定済みのディレクトリで再実行しても、`.env` は何も変わりません。
+- サインインの提供元としての GitHub と、ほかのキーはたずねません。`none` を選ぶか、あとから `.env` を編集します。各変数の意味は `.env.example` に書いてあります。
+- IdP に登録するのは `https://<PUBLIC_DOMAIN>/oauth2/callback` です（[手順 3](#3-サインインの-idp-を書く)）。提供元をたずねるときにヘルパーが表示します。
 - Mac ではヘルパーは取得だけを行います。Mac の構成には固有の値があるためです（[Apple Silicon の Mac で動かす](macos.ja.md)）
 
 ### ターミナルなしで実行する
@@ -147,13 +147,13 @@ docker compose logs -f cp
 ```
 
 - `AF_MASTER_KEY` は、作ったその場でパスワードマネージャーに控えます。`DATA_DIR` にもバックアップにも入りません（[配備のキーを扱う](../secure/deployment-keys.ja.md)）
-- `DOCKER_GID` を間違えると、docker のソケットで permission denied になります
-- 各変数の意味は `.env.example` 自体に書いてあります。何を選ぶかは [インストールする](../install.ja.md) の手順 1〜4 です
+- `DOCKER_GID` を間違えると、docker のソケットで permission denied になります。
+- 各変数の意味は `.env.example` 自体に書いてあります。何を選ぶかは [インストールする](../install.ja.md) の手順 1〜4 です。
 
 ワークスペースのイメージは **compose のサービスではありません**。Control Plane がメンバーごとに `docker run` で起動するので、`docker compose pull` では取れません。
 
-- 先に取っておかなくても、最初のワークスペースの起動で取得されます
-- 先に取っておくと、最初に「起動」を押した人が数分待たずに済みます
+- 先に取っておかなくても、最初のワークスペースの起動で取得されます。
+- 先に取っておくと、最初に「起動」を押した人が数分待たずに済みます。
 
 ## 2. ソースからビルドする（開発者向け）
 
@@ -188,14 +188,14 @@ https://<PUBLIC_DOMAIN>/oauth2/callback
 
 ## 4. 最初の管理者としてサインインする
 
-1. `https://<PUBLIC_DOMAIN>` を開きます
-2. `SUPER_ADMIN_EMAILS` に書いたアカウントでサインインします
-3. ワークスペースを起動します
+1. `https://<PUBLIC_DOMAIN>` を開きます。
+2. `SUPER_ADMIN_EMAILS` に書いたアカウントでサインインします。
+3. ワークスペースを起動します。
 
-- `SUPER_ADMIN_EMAILS` は起動のときに 1 回だけ読まれ、配備管理者を決めるのはこの値だけです。リストから外して再起動すると、その人の配備管理者のロールも外れます
-- `.env.example` は `AF_PROVISION=invite` で始まります。管理者が追加するまで、ほかの人にはワークスペースができません。追加された人は、`AF_OAUTH_ALLOWED_*` に入っていなくてもサインインできます
-- テナント・メンバー・テナント専用のサインインページ（`<PUBLIC_BASE_URL>/login/<slug>`）の決め方は [テナントとプロビジョニングの方式を決める](../install-decisions.ja.md) にあります
-- 人を外す方法は [アクセスを取り消す・super_admin を引き継ぐ](../secure/offboarding.ja.md) にあります
+- `SUPER_ADMIN_EMAILS` は起動のときに 1 回だけ読まれ、配備管理者を決めるのはこの値だけです。リストから外して再起動すると、その人の配備管理者のロールも外れます。
+- `.env.example` は `AF_PROVISION=invite` で始まります。管理者が追加するまで、ほかの人にはワークスペースができません。追加された人は、`AF_OAUTH_ALLOWED_*` に入っていなくてもサインインできます。
+- テナント・メンバー・テナント専用のサインインページ（`<PUBLIC_BASE_URL>/login/<slug>`）の決め方は [テナントとプロビジョニングの方式を決める](../install-decisions.ja.md) にあります。
+- 人を外す方法は [アクセスを取り消す・super_admin を引き継ぐ](../secure/offboarding.ja.md) にあります。
 
 ## うまくいかないとき
 

@@ -56,7 +56,7 @@ docker compose up -d
 既定のワークスペースのイメージは軽量版で、エージェントの CLI を含まず、コンテナの起動時に、イメージの `versions.json` で固定されたバージョンを入れます。外に出られないホストでは、これが失敗します。
 
 1. CLI を組み込んだイメージをビルドします（`BAKE_AGENT_CLIS=1`）
-2. `WS_ENV` で `CLAUDE_INSTALL=0` を渡し、起動時に Claude を取りに行かないようにします
+2. `WS_ENV` で `CLAUDE_INSTALL=0` を渡し、起動時に Claude を取りに行かないようにします。
 
 ## 図のアイコンを入れておく
 
@@ -66,17 +66,17 @@ docker compose up -d
 避けるには、持ち込んだディレクトリからキャッシュを埋めておきます。
 
 1. 外に出られるマシンで、drawio のリポジトリを 1 回クローンします（`v31.1.8`）
-2. `drawio/src/main/webapp/stencils` を持ち込みます
-3. Control Plane のホストで `control-plane drawio-preseed --from <ディレクトリ>` を実行します
+2. `drawio/src/main/webapp/stencils` を持ち込みます。
+3. Control Plane のホストで `control-plane drawio-preseed --from <ディレクトリ>` を実行します。
 
 ```sh
 control-plane drawio-preseed --from /path/to/stencils        # 既定のセット：49 件、17.0 MB
 control-plane drawio-preseed --from /path/to/stencils --all  # 全部：203 件、40.8 MB
 ```
 
-- 既定のセットは、クラウドとインフラの図、一般の作図に使うものです。何が入り何が入らないかは、`--list` で先に確かめられます
-- 1 件ずつ、同梱のマニフェストにある SHA-256 と照合してから置くので、持ち込みの経路が信用できなくても中身は保証されます
-- キャッシュは内容からファイル名が決まる方式（コンテンツアドレス）で、インデックスファイルはありません。埋めたディレクトリを tar にして別のホストに運んでも同じです
+- 既定のセットは、クラウドとインフラの図、一般の作図に使うものです。何が入り何が入らないかは、`--list` で先に確かめられます。
+- 1 件ずつ、同梱のマニフェストにある SHA-256 と照合してから置くので、持ち込みの経路が信用できなくても中身は保証されます。
+- キャッシュは内容からファイル名が決まる方式（コンテンツアドレス）で、インデックスファイルはありません。埋めたディレクトリを tar にして別のホストに運んでも同じです。
 
 ## 関連
 

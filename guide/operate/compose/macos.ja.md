@@ -32,8 +32,8 @@ Docker のエンジン（colima・OrbStack・Docker Desktop）で動かすか、
 
 colima・OrbStack・Docker Desktop のそれぞれで、ワークスペースの起動、`linux/arm64`、共有ディレクトリの home の所有者と権限、headless Chromium、停止→起動で home が残ることを確かめてあります。
 
-- colima は `colima start --vm-type vz --mount-type virtiofs` で起動したものです
-- OrbStack と Docker Desktop は、Mac にログインした画面から 1 回起動しておく必要があります。そのあとは、どのターミナルからでも下のコマンドが動きます
+- colima は `colima start --vm-type vz --mount-type virtiofs` で起動したものです。
+- OrbStack と Docker Desktop は、Mac にログインした画面から 1 回起動しておく必要があります。そのあとは、どのターミナルからでも下のコマンドが動きます。
 
 ### 1. `.env` を書く
 
@@ -86,10 +86,10 @@ macOS には bubblewrap も Linux のユーザー名前空間もなく、ワー�
 
 1. Linux の VM を用意します（Lima、OrbStack のマシン（`orb create ubuntu`）など）
 2. VM の中で `linux-arm64` のパッケージを入れ、`af start` します（[ネイティブパッケージを入れる](../native/install.ja.md)）
-3. Mac のブラウザから、VM のポートフォワードで `http://localhost:8099` を開きます
+3. Mac のブラウザから、VM のポートフォワードで `http://localhost:8099` を開きます。
 
-- Lima の Ubuntu LTS のテンプレートと、OrbStack のマシンで、インストール・起動・ワークスペースの起動・停止→起動を確かめてあります。OrbStack のマシンのポートは、Mac の `localhost` にも届きます
-- Ubuntu の VM は、ほかの Ubuntu 23.10 以降と同じく、特権のないユーザー名前空間を制限しています。先に [AppArmor の設定](../native/install.ja.md#ubuntu-2310-以降で-apparmor-が止めるとき) をしておきます
+- Lima の Ubuntu LTS のテンプレートと、OrbStack のマシンで、インストール・起動・ワークスペースの起動・停止→起動を確かめてあります。OrbStack のマシンのポートは、Mac の `localhost` にも届きます。
+- Ubuntu の VM は、ほかの Ubuntu 23.10 以降と同じく、特権のないユーザー名前空間を制限しています。先に [AppArmor の設定](../native/install.ja.md#ubuntu-2310-以降で-apparmor-が止めるとき) をしておきます。
 
 ## うまくいかないとき
 

@@ -41,28 +41,28 @@ OVERLAY="deploy/kubernetes/overlays/$PREFIX"   # 自分のオーバーレイ。�
 
 ## 1. プロジェクトを準備する（最初の 1 回）
 
-1. 2 回ログインします。下のコマンド用の `gcloud` と、Terraform のプロバイダー用の Application Default Credentials です
+1. 2 回ログインします。下のコマンド用の `gcloud` と、Terraform のプロバイダー用の Application Default Credentials です。
    ```bash
    gcloud auth login
    gcloud auth application-default login
    gcloud auth application-default set-quota-project "$PROJECT"
    ```
-2. Terraform が使う API を有効にします
+2. Terraform が使う API を有効にします。
    ```bash
    gcloud services enable container.googleapis.com compute.googleapis.com \
      sqladmin.googleapis.com servicenetworking.googleapis.com certificatemanager.googleapis.com \
      dns.googleapis.com cloudkms.googleapis.com artifactregistry.googleapis.com iam.googleapis.com \
      --project "$PROJECT"
    ```
-3. リージョンの SSD の割り当てを、配備が使いうる量と比べます。足りなければここで引き上げます（[ディスクの割り当て（GKE）](overview.ja.md#ディスクの割り当てgke)）。新しいプロジェクトの 500 GB では、既定値のままだと 2 台めのワークスペースノードを追加できません
+3. リージョンの SSD の割り当てを、配備が使いうる量と比べます。足りなければここで引き上げます（[ディスクの割り当て（GKE）](overview.ja.md#ディスクの割り当てgke)）。新しいプロジェクトの 500 GB では、既定値のままだと 2 台めのワークスペースノードを追加できません。
 4. ドメインの Cloud DNS マネージドゾーンが、プロジェクトにすでにあることを確かめます（P13）
-5. ステート用バケットがなければ、バージョニングをオンにして作ります
+5. ステート用バケットがなければ、バージョニングをオンにして作ります。
    ```bash
    gcloud storage buckets create gs://<state-bucket> --project "$PROJECT" --location "$REGION" \
      --uniform-bucket-level-access
    gcloud storage buckets update gs://<state-bucket> --versioning --project "$PROJECT"
    ```
-6. イメージの取得元を決めます
+6. イメージの取得元を決めます。
 
 | 取得元 | 設定 |
 |---|---|
@@ -118,15 +118,15 @@ gcloud certificate-manager certificates describe $PREFIX-cert --project "$PROJEC
 
 失うもの:
 
-- **コントロールプレーンの高可用性。** ゾーンクラスターの API サーバーは、アップグレードのあいだ使えません。動いているワークスペースは動き続けますが、操作できません
-- **データベースの高可用性。** Cloud SQL の `ZONAL` には待機系がありません。ゾーンの障害やメンテナンスの再起動のあいだ、CP は止まります。バックアップとポイントインタイムリカバリはオンのままです
-- **ゾーン障害への耐性すべて。** CP、そのディスク、ワークスペースのボリュームとノードが、すべて 1 つのゾーンにあります。ゾーンが落ちると、動いているワークスペースも止まります
+- **コントロールプレーンの高可用性。** ゾーンクラスターの API サーバーは、アップグレードのあいだ使えません。動いているワークスペースは動き続けますが、操作できません。
+- **データベースの高可用性。** Cloud SQL の `ZONAL` には待機系がありません。ゾーンの障害やメンテナンスの再起動のあいだ、CP は止まります。バックアップとポイントインタイムリカバリはオンのままです。
+- **ゾーン障害への耐性すべて。** CP、そのディスク、ワークスペースのボリュームとノードが、すべて 1 つのゾーンにあります。ゾーンが落ちると、動いているワークスペースも止まります。
 
 `zonal_cluster` を変えるとクラスターが作り直されます。最初の `apply` の前に決めてください。既存の配備をこの構成に移すには、再構築が必要です。
 
-- ワークスペースの Pod の上限は、`n2-standard-4` の約 4 vCPU / 16 GiB に収める必要があります
-- システムノードが e2-medium 1 台だと、割り当て可能な CPU が約 0.94 vCPU しかなく、CP が `Pending`（"Insufficient cpu"）のままになり、その claim も `Pending` のままです。そのため、この構成では `e2-standard-2` を使います。動いているクラスターで `system_machine_type` を変えると、ノードプールがその場で更新され、約 6 分かかります
-- この構成はゾーンクラスターで一度構築しただけです（最初の `apply` に約 18 分、オーバーレイを適用してから CP が健全になるまで約 14 分）。ほかのゾーン、リージョン版、ほかのリージョンは試していません。共有コアの Cloud SQL の階層（`db-g1-small`）も試していません
+- ワークスペースの Pod の上限は、`n2-standard-4` の約 4 vCPU / 16 GiB に収める必要があります。
+- システムノードが e2-medium 1 台だと、割り当て可能な CPU が約 0.94 vCPU しかなく、CP が `Pending`（"Insufficient cpu"）のままになり、その claim も `Pending` のままです。そのため、この構成では `e2-standard-2` を使います。動いているクラスターで `system_machine_type` を変えると、ノードプールがその場で更新され、約 6 分かかります。
+- この構成はゾーンクラスターで一度構築しただけです（最初の `apply` に約 18 分、オーバーレイを適用してから CP が健全になるまで約 14 分）。ほかのゾーン、リージョン版、ほかのリージョンは試していません。共有コアの Cloud SQL の階層（`db-g1-small`）も試していません。
 
 費用の見積もりは [一時停止する・費用を見る](pause.ja.md#小さな構成の費用) にあります。
 
@@ -146,8 +146,8 @@ kubectl get nodes -L agent-fleet.io/pool      # system と workspace のプー�
 
 CP のデータベースユーザーは、パスワードのない IAM ユーザーで、最初は何の権限もありません。組み込みの `postgres` ユーザーとして、クラスター内の一時的な Pod から、このユーザーにデータベースの所有権を渡します。
 
-- インスタンスは非公開 IP だけで、ワークスペースは VPC の外にあり、`cloud-sql-proxy` も入っていません。そのため、権限付与はクラスターのノード上の Pod（制限されたセキュリティコンテキストで動く、一時的な `postgres:17-alpine`）から実行します
-- `postgres` のパスワードは、ここではなくシークレットストアに保管します
+- インスタンスは非公開 IP だけで、ワークスペースは VPC の外にあり、`cloud-sql-proxy` も入っていません。そのため、権限付与はクラスターのノード上の Pod（制限されたセキュリティコンテキストで動く、一時的な `postgres:17-alpine`）から実行します。
+- `postgres` のパスワードは、ここではなくシークレットストアに保管します。
 
 ### ターミナルがあるとき
 
@@ -164,13 +164,13 @@ kubectl -n default run psql-grant -it --rm --restart=Never --image=postgres:17-a
   -- psql "host=$DBHOST user=postgres dbname=agentfleet sslmode=require" -W
 ```
 
-1. `Password:` のプロンプトで `postgres` のパスワードを入力します
-2. `psql` のプロンプトに、表示された文を貼り付けます。`GRANT ROLE`、`ALTER DATABASE`、`ALTER SCHEMA` が返れば成功です。`ERROR` が 1 つでも出たら、権限は付いていません
-3. `\q` で抜けます
+1. `Password:` のプロンプトで `postgres` のパスワードを入力します。
+2. `psql` のプロンプトに、表示された文を貼り付けます。`GRANT ROLE`、`ALTER DATABASE`、`ALTER SCHEMA` が返れば成功です。`ERROR` が 1 つでも出たら、権限は付いていません。
+3. `\q` で抜けます。
 
-- 対話の `psql` は SQL のエラーで終わらないので、返答を読んでください
-- パスワードは Pod のターミナルを通して `psql` に渡るだけで、コマンドライン・Pod の定義・API オブジェクトのどこにも残りません
-- Pod は抜けると消えます（`--rm`）。接続が切れて残ったときは `kubectl -n default delete pod psql-grant` で消します
+- 対話の `psql` は SQL のエラーで終わらないので、返答を読んでください。
+- パスワードは Pod のターミナルを通して `psql` に渡るだけで、コマンドライン・Pod の定義・API オブジェクトのどこにも残りません。
+- Pod は抜けると消えます（`--rm`）。接続が切れて残ったときは `kubectl -n default delete pod psql-grant` で消します。
 
 ### ターミナルがないとき（スクリプト、CI、エージェントのシェル）
 
@@ -211,11 +211,11 @@ kubectl -n default wait --for=jsonpath='{.status.phase}'=Succeeded pod/psql-gran
 kubectl -n default logs psql-grant        # GRANT ROLE、ALTER DATABASE、ALTER SCHEMA と出れば OK
 ```
 
-- `EXIT` の trap は、先にパスワードのファイルを消し、それから削除を 1 つずつ試します。`kubectl delete` が 1 つ失敗しても（ログインの期限切れ、接続なし）残りは飛ばしません。Secret を消せなかったときはそう表示するので、手で消します
-- trap は `wait` が時間切れになっても、`set -e` でコマンドが失敗しても動きます。`|| echo` があるので、trap が動く前に `logs` で `ERROR` を読めます
-- パスワードのファイルは、実行中だけ手元のモード 700 のディレクトリに置かれます。それが受け入れられないなら、FIFO かシークレットストアのファイルの仕組みを使います
-- Pod が `Failed` で終わったら、`logs` に `ERROR` が出ていて、権限は付いていません
-- 終わったら `postgres` のパスワードを新しくします（`gcloud sql users set-password … --prompt-for-password`、または保管しないランダムな値）。古い値は、実行中ずっと Secret オブジェクトに入っていたためです
+- `EXIT` の trap は、先にパスワードのファイルを消し、それから削除を 1 つずつ試します。`kubectl delete` が 1 つ失敗しても（ログインの期限切れ、接続なし）残りは飛ばしません。Secret を消せなかったときはそう表示するので、手で消します。
+- trap は `wait` が時間切れになっても、`set -e` でコマンドが失敗しても動きます。`|| echo` があるので、trap が動く前に `logs` で `ERROR` を読めます。
+- パスワードのファイルは、実行中だけ手元のモード 700 のディレクトリに置かれます。それが受け入れられないなら、FIFO かシークレットストアのファイルの仕組みを使います。
+- Pod が `Failed` で終わったら、`logs` に `ERROR` が出ていて、権限は付いていません。
+- 終わったら `postgres` のパスワードを新しくします（`gcloud sql users set-password … --prompt-for-password`、または保管しないランダムな値）。古い値は、実行中ずっと Secret オブジェクトに入っていたためです。
 
 この形のまま実行して確かめたのは、ターミナルがないときの方法だけです（`read` の行を生成したパスワードに置き換えて実行しました）。ターミナルがあるときの `-it … -W` の形は、そのまま実行して確かめてはいません。
 
@@ -238,9 +238,9 @@ $TF output -raw kustomize_deployment > "$OVERLAY/deployment.yaml"
 
 このコピーは、このリポジトリの作業コピーではなく、自分のリポジトリかシークレットストアに置きます。クローンの外に出すと、`kustomization.yaml` の 2 か所を変える必要があります。
 
-- **パス。** `resources: ../../base`、`components: ../../components/gke` と `../../components/params` は、リポジトリの中の `deploy/kubernetes/overlays/<name>/` からの相対パスで、外では何も指しません。オーバーレイからクローンの `deploy/kubernetes/base` と `deploy/kubernetes/components/…` への**相対**パスに書き換えます。`kubectl kustomize` は絶対パスのディレクトリ参照を拒みます（`new root '…' cannot be absolute`）。適用する前に `kubectl kustomize <your overlay>` で確かめます
-- **`OVERLAY`。** シェルごとに、移したコピーのパスにします（`OVERLAY=<your overlay>`）。これらのページでオーバーレイを読む・適用するコマンドはすべて `$OVERLAY` を使うので、クローンの中のコピーには触りません
-- **`newName`。** コピーした `images:` には、仮の `newName`（Artifact Registry のパス）が入っています。公開イメージ（`ghcr.io/k-k1/agent-fleet/…`）を使うなら `newName` の行を消して `newTag` を残し、名前を公開のままにします。自分の Artifact Registry を使うなら、`newName` をそのリポジトリにします
+- **パス。** `resources: ../../base`、`components: ../../components/gke` と `../../components/params` は、リポジトリの中の `deploy/kubernetes/overlays/<name>/` からの相対パスで、外では何も指しません。オーバーレイからクローンの `deploy/kubernetes/base` と `deploy/kubernetes/components/…` への**相対**パスに書き換えます。`kubectl kustomize` は絶対パスのディレクトリ参照を拒みます（`new root '…' cannot be absolute`）。適用する前に `kubectl kustomize <your overlay>` で確かめます。
+- **`OVERLAY`。** シェルごとに、移したコピーのパスにします（`OVERLAY=<your overlay>`）。これらのページでオーバーレイを読む・適用するコマンドはすべて `$OVERLAY` を使うので、クローンの中のコピーには触りません。
+- **`newName`。** コピーした `images:` には、仮の `newName`（Artifact Registry のパス）が入っています。公開イメージ（`ghcr.io/k-k1/agent-fleet/…`）を使うなら `newName` の行を消して `newTag` を残し、名前を公開のままにします。自分の Artifact Registry を使うなら、`newName` をそのリポジトリにします。
 
 ### 外向き通信のイベントを保存する（任意）
 
@@ -254,10 +254,10 @@ CP は、生の外向き通信のイベントを消す前に、終わった日�
 | `egress_archive_location` | `""` | 作るバケットの場所。空なら `region` |
 | `egress_archive_retention_days` | `null` | 保存したオブジェクトをこの日数で消す（作ったバケットだけ）。`null` なら消さない。イベントが消されたあとは、保存したものが唯一のコピーになる |
 
-- 作るバケットは、均一なバケットレベルのアクセスと公開アクセスの防止が強制され、`force_destroy = false` です。保存した日のデータが残っているバケットがあると、破棄はそこで止まります
-- CP の既存の Google サービスアカウント（Workload Identity のもの。2 つめの ID は作りません）に、**そのバケットだけについて** `roles/storage.objectCreator` と `roles/storage.objectViewer` が付きます
-- 閲覧のロールは省けません。次の実行は、すでに書いた日を読み返して確かめます。それがないと読み返しが 403 になり、その日で削除が止まります
-- 指定したバケットは、その 2 つの IAM メンバー以外は変更しません。公開アクセスの防止は自分でオンのままにします
+- 作るバケットは、均一なバケットレベルのアクセスと公開アクセスの防止が強制され、`force_destroy = false` です。保存した日のデータが残っているバケットがあると、破棄はそこで止まります。
+- CP の既存の Google サービスアカウント（Workload Identity のもの。2 つめの ID は作りません）に、**そのバケットだけについて** `roles/storage.objectCreator` と `roles/storage.objectViewer` が付きます。
+- 閲覧のロールは省けません。次の実行は、すでに書いた日を読み返して確かめます。それがないと読み返しが 403 になり、その日で削除が止まります。
+- 指定したバケットは、その 2 つの IAM メンバー以外は変更しません。公開アクセスの防止は自分でオンのままにします。
 
 `cp.env` は、`terraform output` が成功したときだけ書き換えます。古いキーを消し、出力に行があるときだけ現在の行を足します。出力が空なら保存はオフです。このときキーを残すと、権限のなくなったバケットに CP が書き込み続けます。
 
@@ -270,8 +270,8 @@ else
 fi
 ```
 
-- 読み取りの失敗（バックエンドのエラー、`-chdir` の間違い、出力がまだない）を「オフ」と取り違えないためです。取り違えるとキーが消え、次の適用で保存せずにイベントが消されます。読み取りに失敗するとブロックは 0 以外で終わるので、そのときは適用し直さないでください
-- 終わったらオーバーレイを適用し直します。`kustomize` はキーが重なった `cp.env` を拒むので、2 回足さないでください
+- 読み取りの失敗（バックエンドのエラー、`-chdir` の間違い、出力がまだない）を「オフ」と取り違えないためです。取り違えるとキーが消え、次の適用で保存せずにイベントが消されます。読み取りに失敗するとブロックは 0 以外で終わるので、そのときは適用し直さないでください。
+- 終わったらオーバーレイを適用し直します。`kustomize` はキーが重なった `cp.env` を拒むので、2 回足さないでください。
 
 ## 6. オーバーレイを適用し、Secret を作る
 
@@ -286,11 +286,11 @@ kubectl -n "$PREFIX-cp" create secret generic af-cp-secrets \
   --from-literal=GOOGLE_OAUTH_CLIENT_SECRET="$(cat google-client-secret)"
 ```
 
-- Secret ができるまで、CP の Pod は `CreateContainerConfigError` で待ち、できると自分で起動します
+- Secret ができるまで、CP の Pod は `CreateContainerConfigError` で待ち、できると自分で起動します。
 - `AF_MASTER_KEY` は `head -c 32 /dev/urandom | base64` で作ります（compose と同じです）。Kubernetes の Secret や手元のファイルだけでなく、このクラスターより長く残る場所（Secret Manager やシークレットストア）に保管します（P14）
-- CP を作り直すとき（新しいクラスター、`af-cp-secrets` の削除）にまた要ります。違うキーでは、古いキーで暗号化したものを読めません
-- ほかのサインインのシークレット（`AF_OIDC_<ID>_CLIENT_SECRET`、`GITHUB_OAUTH_CLIENT_SECRET`）も同じ Secret に入れます
-- 1 つを入れ替えるときは、`kubectl create secret … --dry-run=client -o yaml | kubectl apply -f -` のあと `kubectl -n "$PREFIX-cp" rollout restart deployment/af-cp` を実行します
+- CP を作り直すとき（新しいクラスター、`af-cp-secrets` の削除）にまた要ります。違うキーでは、古いキーで暗号化したものを読めません。
+- ほかのサインインのシークレット（`AF_OIDC_<ID>_CLIENT_SECRET`、`GITHUB_OAUTH_CLIENT_SECRET`）も同じ Secret に入れます。
+- 1 つを入れ替えるときは、`kubectl create secret … --dry-run=client -o yaml | kubectl apply -f -` のあと `kubectl -n "$PREFIX-cp" rollout restart deployment/af-cp` を実行します。
 
 キーの要件は [配備のキーを扱う](../secure/deployment-keys.ja.md) にあります。
 
@@ -304,17 +304,17 @@ Gateway `af-cp`（`components/gke/gateway.yaml`）が、GKE に**グローバル
 | 使用中 | `timeoutSec` にかかわらず 24 時間のあと。設定では無効にできないので、Console が再接続する |
 
 - `timeoutSec` を変えるには、そのファイルで値を変え、オーバーレイを `kubectl apply -k` します。GKE は数分でバックエンドサービスを更新します（`gcloud compute backend-services list --project "$PROJECT"` に値が出ます）
-- Console は同じソケットで、5 秒ごとの往復の ping と 15 秒ごとのハートビートを送ります。誰も入力していないターミナルが、`timeoutSec` の 3600 秒を過ぎてから 67 分以上つながったままだった例があります。ping によって、接続がアイドルと見なされなかったためです
-- 隠れたタブ、凍結したページ、スリープしたマシンではブラウザがタイマーを遅らせたり止めたりすることがあり、そのときどうなるかは確かめていません
-- 24 時間の切断は、実際に 24 時間待っては確かめていません。強制的な切断（CP の再起動）は確かめています。ターミナルペインに `[disconnected]` と出て、クリックするとページを再読み込みせずに数秒で再接続し、シェルとその tmux セッションはそのまま残ります。ロードバランサーによる切断もブラウザには同じ不正な切断として届くので、同じように戻ります
+- Console は同じソケットで、5 秒ごとの往復の ping と 15 秒ごとのハートビートを送ります。誰も入力していないターミナルが、`timeoutSec` の 3600 秒を過ぎてから 67 分以上つながったままだった例があります。ping によって、接続がアイドルと見なされなかったためです。
+- 隠れたタブ、凍結したページ、スリープしたマシンではブラウザがタイマーを遅らせたり止めたりすることがあり、そのときどうなるかは確かめていません。
+- 24 時間の切断は、実際に 24 時間待っては確かめていません。強制的な切断（CP の再起動）は確かめています。ターミナルペインに `[disconnected]` と出て、クリックするとページを再読み込みせずに数秒で再接続し、シェルとその tmux セッションはそのまま残ります。ロードバランサーによる切断もブラウザには同じ不正な切断として届くので、同じように戻ります。
 
 ### `AF_TRUSTED_PROXY_HOPS` は 2 のまま
 
 ロードバランサーは、受け取った `X-Forwarded-For` に `<client>, <load balancer>` を足し、CP は右から数えます。ロードバランサーの前に何もなければ、2 で実際のクライアントを指します。
 
-- 前に CDN やプロキシを置いて値を上げてよいのは、ロードバランサーにそのプロキシからしか届かず（たとえばプロキシのアドレスだけを通す Cloud Armor のポリシー）、**かつ**プロキシがどのエントリを足すか置き換えるかを確かめたときだけです
-- そうでないと、自分で `X-Forwarded-For` を付けてロードバランサーに直接送ったクライアントが、CP から見えるアドレスを自由に選べ、テナントのネットワーク制限をすり抜けられます
-- この構成は、ロードバランサーの前のプロキシをサポートしません
+- 前に CDN やプロキシを置いて値を上げてよいのは、ロードバランサーにそのプロキシからしか届かず（たとえばプロキシのアドレスだけを通す Cloud Armor のポリシー）、**かつ**プロキシがどのエントリを足すか置き換えるかを確かめたときだけです。
+- そうでないと、自分で `X-Forwarded-For` を付けてロードバランサーに直接送ったクライアントが、CP から見えるアドレスを自由に選べ、テナントのネットワーク制限をすり抜けられます。
+- この構成は、ロードバランサーの前のプロキシをサポートしません。
 
 ## 8. 確かめる
 
@@ -328,8 +328,8 @@ curl -sS https://<fqdn>/readyz
 
 **`PROGRAMMED True` では足りません。`/readyz` そのものを待ちます。** ロールアウトが終わっても、ロードバランサーの準備ができたとは限りません。
 
-- CP の準備ができてから `/readyz` が 200 を返すまで、5〜6 分かかったことがあります。そのあいだ、DNS はすでに新しいアドレスを指していても、`curl` は `000`（接続なし）を返しました
-- Gateway が `PROGRAMMED True` になってからも、`/readyz` が約 4 分 `000` を返し続けたことがあります
+- CP の準備ができてから `/readyz` が 200 を返すまで、5〜6 分かかったことがあります。そのあいだ、DNS はすでに新しいアドレスを指していても、`curl` は `000`（接続なし）を返しました。
+- Gateway が `PROGRAMMED True` になってからも、`/readyz` が約 4 分 `000` を返し続けたことがあります。
 
 応答するまでくり返します。
 
@@ -375,8 +375,8 @@ kubectl -n "$PREFIX-ws" exec <pod> -- getent hosts github.com     # 空ではな
 
 ワークスペースからは、自分のノードも含め、どのノードにも届かないはずです（P15）。Pod 自身が `open` か `closed` を報告します。
 
-- ノードの行はすべて `closed`、最後の対照の行は `open` になるはずです
-- `ERROR` の行が出る、またはノードの行が 1 つもないときは、何も確かめられていません
+- ノードの行はすべて `closed`、最後の対照の行は `open` になるはずです。
+- `ERROR` の行が出る、またはノードの行が 1 つもないときは、何も確かめられていません。
 
 ```bash
 nodes=$(kubectl get nodes -o jsonpath='{.items[*].status.addresses[?(@.type=="InternalIP")].address}') \
@@ -398,8 +398,8 @@ probe 1.1.1.1 443
 stat -c '%U:%G %A' /home/dev    # dev:dev drwxr-sr-x。グループとその他に w がない（s は fsGroup によるもので問題ない）
 ```
 
-- ホームディレクトリは、ホームディレクトリ用の claim の中のディレクトリ `.af-home` です。`dev` として動く init コンテナが、エージェントの起動前にそれを作り、以前のホームディレクトリのファイルをそこへ移します
-- claim のルートは、kubelet が残したとおり `root:dev` でグループ書き込みつきのままです
+- ホームディレクトリは、ホームディレクトリ用の claim の中のディレクトリ `.af-home` です。`dev` として動く init コンテナが、エージェントの起動前にそれを作り、以前のホームディレクトリのファイルをそこへ移します。
+- claim のルートは、kubelet が残したとおり `root:dev` でグループ書き込みつきのままです。
 
 ## 困ったとき
 

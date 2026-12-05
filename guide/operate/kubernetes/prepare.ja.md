@@ -75,7 +75,7 @@ GKE に構築する前に、ほかの人に頼むもの、あとから変えら�
 - [ ] D-05 サインインを許すアドレスとドメイン（`cp.env` の `AF_OAUTH_ALLOWED_*`）。新しい配備では、最初の配備管理者が、使うサインインの方法で通ること。GitHub は `AF_GITHUB_ALLOWED_ORGS` があって初めて有効になる（[サインインの方法を設定する](../signin/overview.ja.md)）
 - [ ] D-06 最初の配備管理者（`cp.env` の `SUPER_ADMIN_EMAILS`）
 - [ ] D-07 名簿にもテナントの自動参加ドメインにもない人を入れるか。同梱の `cp.env` には `AF_PROVISION` がなく、書かないと既定の `auto` になる。そういう人を入れないなら `AF_PROVISION=invite` を足す（[`AF_PROVISION` を `invite` にするか `auto` にするか](../install-decisions.ja.md#afprovision-を-invite-にするか-auto-にするか)）
-- [ ] D-08 テナントを分けるか（構築したあと、Console の **管理** で）
+- [ ] D-08 テナントを分けるか（構築したあと、Console の **管理**で）
 
 ### データとキー
 
@@ -93,8 +93,8 @@ GKE に構築する前に、ほかの人に頼むもの、あとから変えら�
 
 ## 構築した日にすること
 
-1. `apply` の直後に外向きのアドレス（`$TF output -raw nat_address`。`TF` は [GKE に構築する](gke.ja.md#シェル変数) のもの）を調べ、許可リストを管理する人に渡します。許可リストの奥のサービス（IdP を含む）は、許可が入ってから確かめます
-2. 証明書が `ACTIVE` になり、`https://<fqdn>` が開き、`SUPER_ADMIN_EMAILS` のアカウントでサインインできることを確かめます。[GKE に構築する](gke.ja.md#8-確かめる) の手順 8 でワークスペースを起動するため、先にそのアカウントをテナントに追加します
+1. `apply` の直後に外向きのアドレス（`$TF output -raw nat_address`。`TF` は [GKE に構築する](gke.ja.md#シェル変数) のもの）を調べ、許可リストを管理する人に渡します。許可リストの奥のサービス（IdP を含む）は、許可が入ってから確かめます。
+2. 証明書が `ACTIVE` になり、`https://<fqdn>` が開き、`SUPER_ADMIN_EMAILS` のアカウントでサインインできることを確かめます。[GKE に構築する](gke.ja.md#8-確かめる) の手順 8 でワークスペースを起動するため、先にそのアカウントをテナントに追加します。
 3. `terraform.tfvars` とオーバーレイのコピーを、このリポジトリのクローンではなく、自分のリポジトリか保管庫に置きます（[クローンの外に置く](gke.ja.md#クローンの外に置く)）
 4. `af-cp-data` にスナップショットの予定を入れます（[スナップショットの予定を入れる](backup.ja.md#スナップショットの予定を入れる)）
 
@@ -102,9 +102,9 @@ GKE に構築する前に、ほかの人に頼むもの、あとから変えら�
 
 Terraform を使わないため、GKE で Terraform がしていることを自分でします（[ほかのクラスターに構築する](other-clusters.ja.md)）。
 
-- [前提条件](overview.ja.md#前提条件) のうち、自分のクラスターに当てはまるものを自分で確かめます（P7 と P13 の状態バケットは GKE のものです）。欠けると Control Plane が起動しない・動かないものもあれば、動いたままワークスペースが隔離されないものもあります。Control Plane が動いていても、隔離されている証拠にはなりません
+- [前提条件](overview.ja.md#前提条件) のうち、自分のクラスターに当てはまるものを自分で確かめます（P7 と P13 の状態バケットは GKE のものです）。欠けると Control Plane が起動しない・動かないものもあれば、動いたままワークスペースが隔離されないものもあります。Control Plane が動いていても、隔離されている証拠にはなりません。
 - Postgres とその DSN（`AF_DATABASE_URL`、Secret `af-cp-secrets` に入れます）、そのバックアップ、DNS のゾーンと証明書、Control Plane の前に置く入口、StorageClass、外向きの経路を用意します。Control Plane への入口は、最初に適用する前に [ほかのクラスターに構築する](other-clusters.ja.md#手順) の手順 3 のとおりに絞ります（base にはそのためのポリシーがありません）
-- 上の決めることはそのまま当てはまります。`terraform.tfvars` は使いません。サインイン・キー・入れ方はオーバーレイの `cp.env` と Secret に、Control Plane のイメージは `kustomization.yaml` に、ワークスペースのイメージは `deployment.yaml` の `workspaceImage` に入れます
+- 上の決めることはそのまま当てはまります。`terraform.tfvars` は使いません。サインイン・キー・入れ方はオーバーレイの `cp.env` と Secret に、Control Plane のイメージは `kustomization.yaml` に、ワークスペースのイメージは `deployment.yaml` の `workspaceImage` に入れます。
 
 ## 記入例
 

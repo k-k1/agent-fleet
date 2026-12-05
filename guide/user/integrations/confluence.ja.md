@@ -24,8 +24,8 @@ Confluence のための設定やログインは要りません。
 
 **⚙設定 →「課題管理」** で Jira を接続します。手順は [課題管理サービスを接続する](issue-tracker.ja.md#jira-を接続する) にあります。
 
-- API トークンで接続していれば、ほかに準備は要りません
-- OAuth で接続しているときは、テナントの Atlassian アプリに Confluence のスコープが要ります。足りないと Jira のカードに注意が出ます
+- API トークンで接続していれば、ほかに準備は要りません。
+- OAuth で接続しているときは、テナントの Atlassian アプリに Confluence のスコープが要ります。足りないと Jira のカードに注意が出ます。
 
 | Jira のカードの表示 | 使えないもの |
 |---|---|
@@ -54,9 +54,9 @@ Confluence のための設定やログインは要りません。
 | ページを作る | `confluence create "タイトル" SPACE --content "…"` |
 | ページを更新する | `confluence update PAGE_ID …` |
 
-- **書き込みはあなたの名前で残ります。** できることは、あなたの Atlassian アカウントに許されている範囲までです
-- **Markdown で読み書きできます。** 日本語・絵文字・表・リスト、日本語の隣の `code` や **太字** も、そのまま保たれます
-- **ほかの人の編集を上書きしません。** 読んだあとでほかの人が同じページを変えていると、更新は断られます。エージェントはページを読み直してからやり直します
+- **書き込みはあなたの名前で残ります。** できることは、あなたの Atlassian アカウントに許されている範囲までです。
+- **Markdown で読み書きできます。** 日本語・絵文字・表・リスト、日本語の隣の `code` や **太字**も、そのまま保たれます。
+- **ほかの人の編集を上書きしません。** 読んだあとでほかの人が同じページを変えていると、更新は断られます。エージェントはページを読み直してからやり直します。
 
 ## 自分で使う
 
@@ -83,8 +83,8 @@ confluence --help
 
 ページの操作は、Atlassian の新しい API に自動で切り替わります。次のものはまだ失敗します。
 
-- 「410」（Atlassian が廃止した API をまだ使っている）: コメントの一覧、フッターコメントの追加と `--inline-properties`・`--inline-original-selection`・`--inline-marker-ref` を使うインラインコメントの追加、添付ファイル、ページのバージョン、プロパティ（front matter）。`export` には `--skip-attachments` を付けてください
-- OAuth の接続で「401」や「403」（あえて権限を要求していない）: `delete`、コメントへの返信（`--parent`）、`--inline-selection` だけを指定したインラインコメント、`comment-resolve`。API トークンの接続は、トークンの権限に従います
+- 「410」（Atlassian が廃止した API をまだ使っている）: コメントの一覧、フッターコメントの追加と `--inline-properties`・`--inline-original-selection`・`--inline-marker-ref` を使うインラインコメントの追加、添付ファイル、ページのバージョン、プロパティ（front matter）。`export` には `--skip-attachments` を付けてください。
+- OAuth の接続で「401」や「403」（あえて権限を要求していない）: `delete`、コメントへの返信（`--parent`）、`--inline-selection` だけを指定したインラインコメント、`comment-resolve`。API トークンの接続は、トークンの権限に従います。
 
 `info` や `create-child` などが 401 になり、`confluence` が新しいスコープについて 1 行表示するときは、接続がそれより前のものです。上の Jira のカードの説明を見てください。
 

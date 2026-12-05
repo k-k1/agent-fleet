@@ -51,19 +51,19 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 | アップグレードする | スタックができていれば、新しい `AF_VERSION` での実行はインスタンスに入っている版を読み、確認のあと、そのリリースの `update.sh` を Systems Manager の Run Command でインスタンス上で実行します（SSH は使いません）。まず試し実行、次にアップグレードで、アップグレードは何かを変える前にバックアップを取ります（[アップグレードする](run/upgrade.ja.md)）。リリースが `docker-compose.yml`・`Caddyfile` を変えたり `.env.example` にキーを足したりしているときは、何も変えずに止まり、2 つのリリースの間の差分を表示します。インスタンス自身のファイルとの差分はファイル名だけを示し、出力の全体はインスタンスに残します（`/var/lib/agent-fleet/logs/`、root だけが読めます）。そこでのあなたの編集に秘密が含まれることがあるからです。読んだら `AF_INSTALL_BUNDLE_REVIEWED=1` を付けてもう一度実行します（対話の実行なら尋ねます）。dry run とアップグレードの間に、入っている版・インスタンス上の compose ファイル・リリースが変わったら、何も変えずに止まります。古い版には戻しません。インスタンスで同時に動くコマンドは 1 つだけです。スタック自体は更新しません |
 | 続きをする | 同じ版なら、Control Plane がその版で動き、Console がホスト上と公開の名前の両方で応えていれば、Console のアドレスを表示し直すだけです。そうでなければ続きをします。終わらなかった初回の起動はやり直し、アップグレードが止めたままの Control Plane やプロキシは起動します（そのアップグレードが取ったバックアップは残ります）。CloudShell のセッションが切れたら、同じコマンドをもう一度実行します。Run Command の ID は送るときに表示し、`~/agent-fleet-ecs/state/` に残します |
 
-- リダイレクト URI `https://<fqdn>/oauth2/callback` を IdP に登録します。スクリプトが最後に表示します
-- インスタンスのシェルに SSH の鍵は要りません。`aws ssm start-session --target <instance-id>`（出力の `SessionCommand`）で入れます。`PublicKey` を空にすれば 22 番は閉じたままです
-- 質問なしで構築するときは、答えをすべて `AF_INSTALL_*` の変数（`AF_INSTALL_TARGET=ec2-single`・`AF_INSTALL_FQDN`・`AF_INSTALL_ADMIN`・IdP のクライアントなど）か、`AF_INSTALL_ANSWERS` で指定したファイルで渡し、`AF_INSTALL_YES=1` を付けます。答えを 1 つでもそうして渡すと、何も尋ねず、足りない答えがあれば止まります。変数の一覧は[スクリプトの冒頭](https://github.com/k-k1/agent-fleet/blob/main/deploy/release/dist-repo/install-ecs.sh)にあります
-- **アップグレードのためにスタックを更新しないでください。** インストーラを実行し直します。スタックを更新すると AMI を引き直し、新しければインスタンスが置き換わります。スタックポリシーがその更新を断ります
-- 再実行で `AF_INSTALL_FQDN` を渡すなら、そのスタックの名前と同じでなければなりません。同じスタック名で別の名前を渡すと、ほかの人の配備を更新せずに止まります
+- リダイレクト URI `https://<fqdn>/oauth2/callback` を IdP に登録します。スクリプトが最後に表示します。
+- インスタンスのシェルに SSH の鍵は要りません。`aws ssm start-session --target <instance-id>`（出力の `SessionCommand`）で入れます。`PublicKey` を空にすれば 22 番は閉じたままです。
+- 質問なしで構築するときは、答えをすべて `AF_INSTALL_*` の変数（`AF_INSTALL_TARGET=ec2-single`・`AF_INSTALL_FQDN`・`AF_INSTALL_ADMIN`・IdP のクライアントなど）か、`AF_INSTALL_ANSWERS` で指定したファイルで渡し、`AF_INSTALL_YES=1` を付けます。答えを 1 つでもそうして渡すと、何も尋ねず、足りない答えがあれば止まります。変数の一覧は[スクリプトの冒頭](https://github.com/k-k1/agent-fleet/blob/main/deploy/release/dist-repo/install-ecs.sh)にあります。
+- **アップグレードのためにスタックを更新しないでください。** インストーラを実行し直します。スタックを更新すると AMI を引き直し、新しければインスタンスが置き換わります。スタックポリシーがその更新を断ります。
+- 再実行で `AF_INSTALL_FQDN` を渡すなら、そのスタックの名前と同じでなければなりません。同じスタック名で別の名前を渡すと、ほかの人の配備を更新せずに止まります。
 
 ### データボリュームのスナップショットから復元する
 
 1. データボリューム（出力の `DataVolumeId`）のスナップショットを取り、`completed` になるまで待ちます: `aws ec2 create-snapshot --volume-id <id>`
-2. 古いスタックを消すか、別のスタック名と FQDN にします。DNS の名前は空いていなければなりません
-3. `AF_INSTALL_DATA_SNAPSHOT=snap-…` を付けて構築します（手で使うときは `DataSnapshotId` と、スナップショット以上の `DataVolumeSizeGb`、空の `Version`。インストーラは両方を自分で合わせます）。シークレットは書かず、新しくインストールもしません。配備は自分の `.env` を使い続けます
-4. 初回の起動は `/srv/agent-fleet/current` の配備を、版にかかわらずそのまま起動します。新しい `AF_VERSION` でインストーラを実行し直せばアップグレードします。`current` の無いボリューム（リンクを作らなかった手作業のインストール）は何も起動せず、インストーラは止まります。シェルを開き、`sudo ln -sfn /srv/agent-fleet/agent-fleet-<version> /srv/agent-fleet/current` と `sudo systemctl restart agent-fleet-boot` を実行してから、インストーラをもう一度実行します
-5. 別の FQDN で復元すると、復元した `.env` は古い名前のままなので、インストーラはそこで止まります。シェルで `/srv/agent-fleet/current/.env` の `PUBLIC_DOMAIN=<新しい fqdn>` と `PUBLIC_BASE_URL=https://<新しい fqdn>` を書き換え（`sudo`）、`sudo systemctl restart agent-fleet-boot` を実行し、`https://<新しい fqdn>/oauth2/callback` を IdP のクライアントに登録してから、インストーラをもう一度実行します
+2. 古いスタックを消すか、別のスタック名と FQDN にします。DNS の名前は空いていなければなりません。
+3. `AF_INSTALL_DATA_SNAPSHOT=snap-…` を付けて構築します（手で使うときは `DataSnapshotId` と、スナップショット以上の `DataVolumeSizeGb`、空の `Version`。インストーラは両方を自分で合わせます）。シークレットは書かず、新しくインストールもしません。配備は自分の `.env` を使い続けます。
+4. 初回の起動は `/srv/agent-fleet/current` の配備を、版にかかわらずそのまま起動します。新しい `AF_VERSION` でインストーラを実行し直せばアップグレードします。`current` の無いボリューム（リンクを作らなかった手作業のインストール）は何も起動せず、インストーラは止まります。シェルを開き、`sudo ln -sfn /srv/agent-fleet/agent-fleet-<version> /srv/agent-fleet/current` と `sudo systemctl restart agent-fleet-boot` を実行してから、インストーラをもう一度実行します。
+5. 別の FQDN で復元すると、復元した `.env` は古い名前のままなので、インストーラはそこで止まります。シェルで `/srv/agent-fleet/current/.env` の `PUBLIC_DOMAIN=<新しい fqdn>` と `PUBLIC_BASE_URL=https://<新しい fqdn>` を書き換え（`sudo`）、`sudo systemctl restart agent-fleet-boot` を実行し、`https://<新しい fqdn>/oauth2/callback` を IdP のクライアントに登録してから、インストーラをもう一度実行します。
 
 ## 1. スタックを構築する
 
@@ -115,8 +115,8 @@ aws cloudformation describe-stacks --stack-name agent-fleet-test \
 Route 53 の A レコードが効くのは、ドメインがそのホストゾーンに委任されているときだけです（レジストラの NS レコードが、ゾーンの `awsdns-*` のサーバーを指している状態）。
 ドメインをほかの DNS で管理しているときは、次のどちらかにします。
 
-- その DNS に A レコードを足します
-- DNS を使わず、Elastic IP の **sslip.io** を使います。`Fqdn`・`PUBLIC_DOMAIN` を `<ダッシュ区切りの IP>.sslip.io`（例: `203-0-113-7.sslip.io`）にすると、設定なしでその IP に解決され、本物の Let's Encrypt の証明書も取れます
+- その DNS に A レコードを足します。
+- DNS を使わず、Elastic IP の **sslip.io** を使います。`Fqdn`・`PUBLIC_DOMAIN` を `<ダッシュ区切りの IP>.sslip.io`（例: `203-0-113-7.sslip.io`）にすると、設定なしでその IP に解決され、本物の Let's Encrypt の証明書も取れます。
 
 ## 2. バンドルをインスタンスに送る
 
@@ -157,16 +157,16 @@ docker compose up -d
 docker compose logs -f caddy cp
 ```
 
-- `.env` の各値の意味とシークレットの作り方は [Docker Compose で構築する](compose/install.ja.md#同じ手順を手作業で) と同じです
-- 80 番と 443 番が開いているので、Caddy が `<Fqdn>` の本物の Let's Encrypt の証明書を取ります
-- IdP のクライアントに `https://<Fqdn>/oauth2/callback` を登録します。有効にするどの IdP でも、この 1 つで足ります
-- `https://<Fqdn>` を開いてサインインします
+- `.env` の各値の意味とシークレットの作り方は [Docker Compose で構築する](compose/install.ja.md#同じ手順を手作業で) と同じです。
+- 80 番と 443 番が開いているので、Caddy が `<Fqdn>` の本物の Let's Encrypt の証明書を取ります。
+- IdP のクライアントに `https://<Fqdn>/oauth2/callback` を登録します。有効にするどの IdP でも、この 1 つで足ります。
+- `https://<Fqdn>` を開いてサインインします。
 
 最初の管理者については次のとおりです。
 
-- 最初の管理者を通すのは `AF_OAUTH_ALLOWED_DOMAINS` です。そのあとは、管理パネルでテナントに招待した人は、そこに入っていなくてもサインインできます
-- テナント専用のサインインページは `https://<Fqdn>/login/<slug>` です
-- `SUPER_ADMIN_EMAILS` は起動のときに 1 回だけ読まれ、配備管理者を決めるのはこの値だけです。アドレスを外して再起動すると、データベース上のロールも外れます
+- 最初の管理者を通すのは `AF_OAUTH_ALLOWED_DOMAINS` です。そのあとは、管理パネルでテナントに招待した人は、そこに入っていなくてもサインインできます。
+- テナント専用のサインインページは `https://<Fqdn>/login/<slug>` です。
+- `SUPER_ADMIN_EMAILS` は起動のときに 1 回だけ読まれ、配備管理者を決めるのはこの値だけです。アドレスを外して再起動すると、データベース上のロールも外れます。
 
 ### メモリの小さいインスタンス
 
@@ -176,9 +176,9 @@ docker compose logs -f caddy cp
 
 インスタンスは、ホップ数 1 の IMDSv2 を必須にしています（`cfn.yaml` の `MetadataOptions`）。
 
-- インスタンスプロファイル（Systems Manager と、スタックのシークレットの読み取り）は、ホストとホストネットワークで動く Control Plane（1 ホップ）からは届き、docker ブリッジ上のワークスペース（2 ホップ）からは届きません
-- ワークスペースは `AWS_EC2_METADATA_DISABLED=true` 付きで起動します。Control Plane に `AF_WS_WORKLOAD_AWS=1` があるときは付けませんが、ホップ数の制限は外れないので、どちらでもインスタンスプロファイルには届きません
-- このテンプレートは、配備が費用を払う Bedrock のルート（provided routes）を提供しません。Control Plane がルート用のロールを引き受けるための AWS の ID がないからです。代わりに ECS のスタックの `ProvidedRoutes=on` を使います
+- インスタンスプロファイル（Systems Manager と、スタックのシークレットの読み取り）は、ホストとホストネットワークで動く Control Plane（1 ホップ）からは届き、docker ブリッジ上のワークスペース（2 ホップ）からは届きません。
+- ワークスペースは `AWS_EC2_METADATA_DISABLED=true` 付きで起動します。Control Plane に `AF_WS_WORKLOAD_AWS=1` があるときは付けませんが、ホップ数の制限は外れないので、どちらでもインスタンスプロファイルには届きません。
+- このテンプレートは、配備が費用を払う Bedrock のルート（provided routes）を提供しません。Control Plane がルート用のロールを引き受けるための AWS の ID がないからです。代わりに ECS のスタックの `ProvidedRoutes=on` を使います。
 
 この設定より前に作ったスタックには、スタックを更新するのではなく、動いているインスタンスに直接適用します。`LatestUbuntuAmi` は更新のたびに解決し直され、新しい AMI ならインスタンスが作り直されるからです。データボリュームが独立する前のテンプレートで作ったスタックは、データをインスタンス自身のボリュームに置いています。このテンプレートで更新しないでください（インスタンスが置き換わります）。新しいスタックを作り、バックアップを復元します。
 

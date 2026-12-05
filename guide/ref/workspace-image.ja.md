@@ -13,11 +13,11 @@ source_of_truth: "バージョンは workspace/Dockerfile、それ以外は scri
 
 - **バージョン**: 「選択式」は、メンバーが ⚙設定 →「ツールチェーン」でバージョンを選べるものです
   （[ツールチェーンを選ぶ](../user/workspace/toolchains.ja.md)）。選ぶまではイメージの既定が使われます。
-  エージェントの CLI の多くも、同じタブで起動時に最新版へ更新できます
-- エージェントの CLI、rtk、Google Cloud CLI、データベースのサーバーなどは、初回の起動時か初めて使うときに、ここに書いたバージョンがホームにダウンロードされます
+  エージェントの CLI の多くも、同じタブで起動時に最新版へ更新できます。
+- エージェントの CLI、rtk、Google Cloud CLI、データベースのサーバーなどは、初回の起動時か初めて使うときに、ここに書いたバージョンがホームにダウンロードされます。
 - ブラウザのない配備には Chromium がありません（[配備形態](deploy-targets.ja.md)）
-- エージェントの CLI は、それぞれの提供元のライセンスか規約に従うサードパーティのソフトウェアです。メンバーはそれぞれ自分のアカウントでサインインします
-- ほかのツールは、自分で `~/.local` に入れられます
+- エージェントの CLI は、それぞれの提供元のライセンスか規約に従うサードパーティのソフトウェアです。メンバーはそれぞれ自分のアカウントでサインインします。
+- ほかのツールは、自分で `~/.local` に入れられます。
 
 ## Agent Fleet のコマンド
 
@@ -111,7 +111,7 @@ source_of_truth: "バージョンは workspace/Dockerfile、それ以外は scri
 
 ## ライセンス
 
-- Agent Fleet 自体のライセンスは [Apache License 2.0](https://github.com/k-k1/agent-fleet/blob/main/LICENSE) です
-- Agent Fleet に同梱しているサードパーティのコンポーネントとそのライセンスは、[NOTICE](https://github.com/k-k1/agent-fleet/blob/main/NOTICE) にあります
+- Agent Fleet 自体のライセンスは [Apache License 2.0](https://github.com/k-k1/agent-fleet/blob/main/LICENSE) です。
+- Agent Fleet に同梱しているサードパーティのコンポーネントとそのライセンスは、[NOTICE](https://github.com/k-k1/agent-fleet/blob/main/NOTICE) にあります。
 - このページのツールは、それぞれ自分のライセンスに従います。ライセンスの列に書いてあります。「提供元の規約」は、
-  提供元の規約のもとで使うプロプライエタリなツールです
+  提供元の規約のもとで使うプロプライエタリなツールです。

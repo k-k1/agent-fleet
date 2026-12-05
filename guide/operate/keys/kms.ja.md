@@ -36,8 +36,8 @@ KMS キーを無効にすれば、暗号化した値をまとめて読めなく�
 
 ## 有効にする
 
-1. `10-data` を `CustodianKmsKey=create` でデプロイし、出力の `CustodianKmsKeyArn` を読みます。同じアカウントにある自前の対称 KMS キーを使っても構いません
-2. `30-ingress` を `CustodianKmsKeyArn=<その ARN>` でデプロイします
+1. `10-data` を `CustodianKmsKey=create` でデプロイし、出力の `CustodianKmsKeyArn` を読みます。同じアカウントにある自前の対称 KMS キーを使っても構いません。
+2. `30-ingress` を `CustodianKmsKeyArn=<その ARN>` でデプロイします。
 
 Control Plane には `AF_KEY_CUSTODIAN=kms` と `AF_KMS_KEY_ID` が渡ります。タスクロールに付くのは、そのキーに対する `kms:GenerateDataKey` と `kms:Decrypt` だけで、Control Plane の暗号化コンテキストが付いた呼び出しに限られます。
 
@@ -55,9 +55,9 @@ Control Plane には `AF_KEY_CUSTODIAN=kms` と `AF_KMS_KEY_ID` が渡ります�
 
 各ワークスペースの認証情報ストア（`secrets.enc`）のキーは、`AF_MASTER_KEY` とメンバーから導かれます（`HMAC(master, userKey)`）。
 
-- KMS がラップするのは、切り替えたあとに初めてキーを保存するワークスペースのキーだけです。すでにキーを持つワークスペースは、再起動しても `AF_MASTER_KEY` でラップしたままです
-- どちらにしても、`AF_MASTER_KEY` を持つ人はキーを導いてストアを開けます。KMS キーを無効にしても、メンバーが保存した認証情報は消えません
-- この経路から `AF_MASTER_KEY` を外すのが、[ホームごとにキーを分ける](home-keys.ja.md) です
+- KMS がラップするのは、切り替えたあとに初めてキーを保存するワークスペースのキーだけです。すでにキーを持つワークスペースは、再起動しても `AF_MASTER_KEY` でラップしたままです。
+- どちらにしても、`AF_MASTER_KEY` を持つ人はキーを導いてストアを開けます。KMS キーを無効にしても、メンバーが保存した認証情報は消えません。
+- この経路から `AF_MASTER_KEY` を外すのが、[ホームごとにキーを分ける](home-keys.ja.md) です。
 
 ## KMS キーを無効にする
 
@@ -72,20 +72,20 @@ Control Plane には `AF_KEY_CUSTODIAN=kms` と `AF_KMS_KEY_ID` が渡ります�
 
 `af-cp rewrap-keys` は、切り替える前に `AF_MASTER_KEY` で暗号化した値を、すべて KMS で暗号化し直します。対象は [KMS が守るもの](#kms-が守るもの) の全部です。実行したあとは、KMS キーを無効にするとこれらも読めなくなります。
 
-1. Control Plane が `AF_KEY_CUSTODIAN=kms` で動いていることを確かめます。`local` では実行を拒否します。`local` の Control Plane は、このコマンドが書いた値を開けません
-2. Control Plane と同じ環境（同じ `AF_MASTER_KEY`・`AF_KMS_KEY_ID`・データベースの設定・タスクロール）で、まず `--dry-run` を付けて実行します。ECS では Control Plane のタスク定義を使う単発のタスクとして動かします。貼り付けるコマンドは [Control Plane のデータベースに対して af-cp を実行する](../aws-ecs/options.ja.md#control-plane-のデータベースに対して-af-cp-を実行する) にあります
-3. `--dry-run` を外して実行します。終了コード 0 になるまで繰り返します
-4. 終わったら、もう一度 `--dry-run` で確かめます
+1. Control Plane が `AF_KEY_CUSTODIAN=kms` で動いていることを確かめます。`local` では実行を拒否します。`local` の Control Plane は、このコマンドが書いた値を開けません。
+2. Control Plane と同じ環境（同じ `AF_MASTER_KEY`・`AF_KMS_KEY_ID`・データベースの設定・タスクロール）で、まず `--dry-run` を付けて実行します。ECS では Control Plane のタスク定義を使う単発のタスクとして動かします。貼り付けるコマンドは [Control Plane のデータベースに対して af-cp を実行する](../aws-ecs/options.ja.md#control-plane-のデータベースに対して-af-cp-を実行する) にあります。
+3. `--dry-run` を外して実行します。終了コード 0 になるまで繰り返します。
+4. 終わったら、もう一度 `--dry-run` で確かめます。
 
 `--dry-run` は何も変えず、KMS も呼びません。置き場所ごとに、KMS で暗号化した数・古い形式の数・暗号化せずに保存された数を出します。暗号化せずに保存された値は、`AF_MASTER_KEY` のない Control Plane が書いたもので、コマンドは触りません。
 
 ### 書き直しのしかた
 
-- 値ごとに `AF_MASTER_KEY` で開き、KMS で暗号化し、KMS でもう一度開けることを確かめてから書きます
-- 1 行ずつ書き、その間に行が変わっていたら書きません
-- 中断・KMS のエラー・`Decrypt` の拒否では、その行を書く前に止まります。どの行も古い形式か KMS で暗号化したかのどちらかで、どちらも開けます
-- 書き直したあと、何も変えずにすべての置き場所をもう一度見ます。終了コードはこの最後の確認で決まります
-- やることが残っていない実行は、何も変えません
+- 値ごとに `AF_MASTER_KEY` で開き、KMS で暗号化し、KMS でもう一度開けることを確かめてから書きます。
+- 1 行ずつ書き、その間に行が変わっていたら書きません。
+- 中断・KMS のエラー・`Decrypt` の拒否では、その行を書く前に止まります。どの行も古い形式か KMS で暗号化したかのどちらかで、どちらも開けます。
+- 書き直したあと、何も変えずにすべての置き場所をもう一度見ます。終了コードはこの最後の確認で決まります。
+- やることが残っていない実行は、何も変えません。
 
 | 終了コード | 意味 |
 |---|---|
@@ -108,17 +108,17 @@ Control Plane は動かしたままで構いません。ただし次の保存は
 
 暗号化し直した値は、`AF_MASTER_KEY` だけでは開けなくなります。それでも `AF_MASTER_KEY` は外せず、変えてもいけません。
 
-- 認証情報ストアのキーは、今もこのキーから導けます。コマンドが KMS に移すのはキーをラップした写しだけです
-- 初めて起動するワークスペースも、同じ導きかたでキーを得ます
-- ワークスペースが Control Plane を呼び出すときのトークン（Git の認証情報、Git OAuth、メモ、スケジュール、エンジン、ブランチ規則、AWS と Google Cloud のプロファイル、ドキュメント、MCP）は、このキーから導出したキーで署名されます
-- `AF_KEY_CUSTODIAN=kms` で `AF_MASTER_KEY` がないと、Control Plane は起動を拒否します
+- 認証情報ストアのキーは、今もこのキーから導けます。コマンドが KMS に移すのはキーをラップした写しだけです。
+- 初めて起動するワークスペースも、同じ導きかたでキーを得ます。
+- ワークスペースが Control Plane を呼び出すときのトークン（Git の認証情報、Git OAuth、メモ、スケジュール、エンジン、ブランチ規則、AWS と Google Cloud のプロファイル、ドキュメント、MCP）は、このキーから導出したキーで署名されます。
+- `AF_KEY_CUSTODIAN=kms` で `AF_MASTER_KEY` がないと、Control Plane は起動を拒否します。
 
 ## `AF_MASTER_KEY` のパラメータを自前のキーで暗号化する
 
 上の KMS による保管とは別の設定です。ECS では `AF_MASTER_KEY` の値は SSM の SecureString `/af-cp/master-key` にあり、指定しなければ AWS マネージドの `aws/ssm` キーで暗号化されます。
 
-1. `20-platform` の `MasterKeyKmsKeyArn` に自前のキーの ARN を設定します
-2. そのあとで、`--key-id` を付けてパラメータを入れ直します
+1. `20-platform` の `MasterKeyKmsKeyArn` に自前のキーの ARN を設定します。
+2. そのあとで、`--key-id` を付けてパラメータを入れ直します。
 
 この順番を守ってください。ECS はこの値を**実行ロール**で復号するので、キーポリシーで許可するのはタスクロールではなく実行ロールです。テンプレートが付けるのは、そのキーに対する `kms:Decrypt` だけで、SSM を経由する呼び出しに限られます。手順・キーポリシー・元に戻す手順は `deploy/aws/ecs/cfn/PARAMETERS.md` の「`MasterKeyKmsKeyArn`」にあります。
 
@@ -128,5 +128,5 @@ Control Plane は動かしたままで構いません。ただし次の保存は
 
 - [ホームごとにキーを分ける](home-keys.ja.md)
 - [ブリッジトークンを入れ替える](bridge-tokens.ja.md)
-- この機能が答える脅威は [脅威モデルと残るリスクを知る](../secure/threat-model.ja.md#残るリスクに備える) にあります
+- この機能が答える脅威は [脅威モデルと残るリスクを知る](../secure/threat-model.ja.md#残るリスクに備える) にあります。
 - [パラメータで任意の機能をオンにする](../aws-ecs/options.ja.md#保存時のキーを-kms-にする)

@@ -70,7 +70,7 @@ ECS に構築を始める前に、ほかの人に頼むもの、あとから変�
 - [ ] D-05 サインインを許すアドレスとドメイン（`AllowedEmails`・`AllowedDomains`）
 - [ ] D-06 最初の配備管理者（`SuperAdminEmails`）
 - [ ] D-07 名簿にない人を入れるか（`AfProvision`。既定は `invite`）
-- [ ] D-08 テナントを分けるか（構築したあと、Console の **管理** で）
+- [ ] D-08 テナントを分けるか（構築したあと、Console の **管理**で）
 
 ### データとキー
 

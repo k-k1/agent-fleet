@@ -28,9 +28,9 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
   --capabilities CAPABILITY_NAMED_IAM --parameter-overrides ...
 ```
 
-- `CFN_BUCKET` は、`20-platform` の出力 `CfnTemplatesBucket` です
-- 上の S3 Bucket は `20-platform` が作ります。`30-ingress` はいつも `20-platform` のあとにデプロイするので、S3 Bucket はすでにあります
-- S3 Bucket に置いたテンプレートは、7 日で消えます
+- `CFN_BUCKET` は、`20-platform` の出力 `CfnTemplatesBucket` です。
+- 上の S3 Bucket は `20-platform` が作ります。`30-ingress` はいつも `20-platform` のあとにデプロイするので、S3 Bucket はすでにあります。
+- S3 Bucket に置いたテンプレートは、7 日で消えます。
 - デプロイする人には、この S3 Bucket への `s3:PutObject` と `s3:GetObject` が要ります（[デプロイに必要な IAM 権限](iam.ja.md)）
 
 ほかのテンプレートは上限を超えないサイズに保っているので、S3 を経由せずに渡せます。
@@ -49,8 +49,8 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 
 上限はテンプレートの本文全体にかかります。パラメータの `Description:` も YAML のコメントも、同じように数に入ります。
 
-- そのため、テンプレートの `Description:` は 1〜2 行だけにしています
-- 測った値・トレードオフ・落とし穴は [`cfn/PARAMETERS.md`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md) にあります
+- そのため、テンプレートの `Description:` は 1〜2 行だけにしています。
+- 測った値・トレードオフ・落とし穴は [`cfn/PARAMETERS.md`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md) にあります。
 
 ## うまくいかないとき
 

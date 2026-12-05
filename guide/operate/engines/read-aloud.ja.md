@@ -32,9 +32,9 @@ VOICEVOX のエンジンはパッケージに含まれていません。形態�
 | native・WSL | Windows の VOICEVOX か、Linux の VOICEVOX ENGINE を動かす（下の [native と WSL で用意する](#native-と-wsl-で用意する)） |
 | そのほか | Control Plane から HTTP で届く VOICEVOX ENGINE を動かす |
 
-- エンジンの場所は Control Plane の `AF_VOICEVOX_URL` で指定します。既定は `http://127.0.0.1:50021` です
-- Polly を使うときは、`AF_POLLY_REGION` と、Control Plane のプロセスから見える AWS の認証情報を用意します
-- エンジンが止まっているあいだも、失敗するのは声だけです。エンジンが戻れば、次の文から読み上げが戻ります
+- エンジンの場所は Control Plane の `AF_VOICEVOX_URL` で指定します。既定は `http://127.0.0.1:50021` です。
+- Polly を使うときは、`AF_POLLY_REGION` と、Control Plane のプロセスから見える AWS の認証情報を用意します。
+- エンジンが止まっているあいだも、失敗するのは声だけです。エンジンが戻れば、次の文から読み上げが戻ります。
 
 ### native と WSL で用意する
 
@@ -48,8 +48,8 @@ WSL や Linux の側に、音声の設定は要りません。**再生**はブ�
 
 A のとき、WSL2 のネットワークのモードで変わります。
 
-- **ミラーモード**（`%UserProfile%\.wslconfig` の `[wsl2]` に `networkingMode=mirrored`、Windows 11 22H2 以降）なら、WSL から `localhost:50021` で届くので、**`af start` のまま設定は要りません**
-- 既定の **NAT モード**では、WSL から Windows のループバックに届きません。単体のエンジン（VOICEVOX ENGINE の Windows 版）を `run.exe --host 0.0.0.0` で起動し、WSL から見た Windows のホストの IP（`ip route | awk '/^default/{print $3}'`）を指します。Windows のファイアウォールで、vEthernet（WSL）のインターフェースからの受信を許可します
+- **ミラーモード**（`%UserProfile%\.wslconfig` の `[wsl2]` に `networkingMode=mirrored`、Windows 11 22H2 以降）なら、WSL から `localhost:50021` で届くので、**`af start` のまま設定は要りません**。
+- 既定の **NAT モード**では、WSL から Windows のループバックに届きません。単体のエンジン（VOICEVOX ENGINE の Windows 版）を `run.exe --host 0.0.0.0` で起動し、WSL から見た Windows のホストの IP（`ip route | awk '/^default/{print $3}'`）を指します。Windows のファイアウォールで、vEthernet（WSL）のインターフェースからの受信を許可します。
 
 ```bash
 AF_VOICEVOX_URL=http://<windows-host-ip>:50021 af start
@@ -75,9 +75,9 @@ systemd で動かしているときは、unit の `[Service]` に `Environment=A
 | **オンデマンド** | 読み上げの需要（5 分間で 2,000 文字）がたまると自動で起動し、30 分だれも読み上げなければ自動で止まります |
 | **常時稼働** | エンジンを止めません |
 
-- 起動には 1〜2 分かかります。準備が整うまで、日本語の読み上げは Polly が代読します。Polly を設定していなければ、そのあいだ音声は出ません
-- 自動の起動と停止は、すべて監査ログに残ります
-- 「**エンジン:**」の行には、エンジンの状態と、ECS 管理か外部管理か、Polly を使えるかが出ます
+- 起動には 1〜2 分かかります。準備が整うまで、日本語の読み上げは Polly が代読します。Polly を設定していなければ、そのあいだ音声は出ません。
+- 自動の起動と停止は、すべて監査ログに残ります。
+- 「**エンジン:**」の行には、エンジンの状態と、ECS 管理か外部管理か、Polly を使えるかが出ます。
 
 ECS の管理下にないエンジン（単独で動かしている VOICEVOX など）の画面は、次のように変わります。
 
@@ -96,9 +96,9 @@ agent-fleet=エージェントフリート
 Webshop=ウェブショップ
 ```
 
-- 1 行に 1 件、「表記=読み」の形で書きます。`#` で始まる行はコメントです
-- 全メンバーの読み上げに効きます。メンバーが自分の辞書に同じ表記を書いていると、メンバーのほうが優先されます
-- 保存した変更は、ほかのメンバーには次に Console を読み込んだときから効きます
+- 1 行に 1 件、「表記=読み」の形で書きます。`#` で始まる行はコメントです。
+- 全メンバーの読み上げに効きます。メンバーが自分の辞書に同じ表記を書いていると、メンバーのほうが優先されます。
+- 保存した変更は、ほかのメンバーには次に Console を読み込んだときから効きます。
 
 読み間違いが続く言葉は、テナント管理者やメンバーから追加を頼まれることがあります。
 
