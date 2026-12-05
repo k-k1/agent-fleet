@@ -147,43 +147,65 @@ TD=$(aws ecs register-task-definition --cli-input-json file://restore-td.json \
   --query 'taskDefinition.taskDefinitionArn' --output text); echo "$TD"
 ```
 
-復元の入力は、同じシェルで一度だけ設定します。`runops` はこれをスクリプトの先頭に入れて実行するので、下のスクリプトはどちらのランタイムでもそのまま使えます。
+復元の入力は、同じシェルで一度だけ設定します。`runops` はこれを確かめてから、シェルのコードとしてではなく環境変数としてタスクに渡します。そのため、下のスクリプトはどちらのランタイムでもそのまま使えます。
 
 ```bash
 M=<membership>; TS=<ts>                  # 復元先は /aws-backup-restore_<ts>
 DIRS="claude-config home-keep"           # ecs: DIRS="claude-config home"
 ```
 
-`runops` は、スクリプトファイルをタスクの中で root として実行し、タスクが止まるまで待ちます。スクリプトの終了コードが 0 でなければ失敗を返します。タスクはプライベートサブネット（`00-network` の出力 `PrivateSubnets`）で、Home タスクのセキュリティグループ（`10-data` の出力 `HomeOpsSgId`）を付けて動きます。`EfsWorkspaceIngress=deny` にしたあとは、ワークスペースのセキュリティグループからはファイルシステムに届きません。クラスターは `20-platform` の出力 `ClusterName` です。スクリプトの出力は、ロググループ `/af/<ingress スタック>/ws` のストリーム `home-ops/ops/<タスク ID>` に出ます。
+`runops` は、スクリプトファイルをタスクの中で root として実行し、タスクが止まるまで待ちます。タスクはプライベートサブネット（`00-network` の出力 `PrivateSubnets`）で、Home タスクのセキュリティグループ（`10-data` の出力 `HomeOpsSgId`）を付けて動きます。`EfsWorkspaceIngress=deny` にしたあとは、ワークスペースのセキュリティグループからはファイルシステムに届きません。クラスターは `20-platform` の出力 `ClusterName` です。スクリプトの出力は、ロググループ `/af/<ingress スタック>/ws` のストリーム `home-ops/ops/<タスク ID>` に出ます。
 
 ```bash
 runops() {
-  s=$(printf 'M=%s; TS=%s; DIRS="%s"\n' "$M" "$TS" "$DIRS"; cat "$1")
-  t=$(aws ecs run-task --cluster <cluster> --launch-type FARGATE --task-definition "$TD" \
+  [ -r "$1" ] && s=$(cat "$1") && [ -n "$s" ] || { echo "cannot read $1: no task started"; return 2; }
+  case "$M" in ''|[!A-Za-z0-9]*|*[!A-Za-z0-9_-]*) echo "bad M: no task started"; return 2 ;; esac
+  case "$TS" in ''|*[!A-Za-z0-9-]*) echo "bad TS: no task started"; return 2 ;; esac
+  case "$DIRS" in "claude-config home-keep"|"claude-config home") ;; *) echo "bad DIRS: no task started"; return 2 ;; esac
+  T=$(aws ecs run-task --cluster <cluster> --launch-type FARGATE --task-definition "$TD" \
     --network-configuration 'awsvpcConfiguration={subnets=[<subnet-a>,<subnet-b>],securityGroups=[<home-ops sg>],assignPublicIp=DISABLED}' \
-    --overrides "$(jq -n --arg s "$s" '{containerOverrides: [{name: "ops", command: [$s]}]}')" \
-    --query 'tasks[0].taskArn' --output text) || return
-  echo "task ${t##*/}, log stream home-ops/ops/${t##*/}"
-  aws ecs wait tasks-stopped --cluster <cluster> --tasks "$t" || return   # 10 分で待つのをやめる。そのときはもう一度 wait する
-  rc=$(aws ecs describe-tasks --cluster <cluster> --tasks "$t" --query 'tasks[0].containers[0].exitCode' --output text)
-  echo "exit $rc"; [ "$rc" = 0 ]
+    --overrides "$(jq -n --arg s "$s" --arg m "$M" --arg ts "$TS" --arg d "$DIRS" \
+      '{containerOverrides: [{name: "ops", command: [$s], environment: [
+         {name: "M", value: $m}, {name: "TS", value: $ts}, {name: "DIRS", value: $d}]}]}')" \
+    --query 'tasks[0].taskArn' --output text) && [ -n "$T" ] && [ "$T" != None ] \
+    || { echo "run-task failed: no task started"; return 2; }
+  echo "task ${T##*/}, log stream home-ops/ops/${T##*/}"
+  opswait
+}
+# opswait: $T のタスクを待つ。3 が返ったらもう一度実行する。これ自身は何も起動しない
+opswait() {
+  aws ecs wait tasks-stopped --cluster <cluster> --tasks "$T" \
+    || { echo "task ${T##*/} has not stopped yet: run opswait again"; return 3; }
+  rc=$(aws ecs describe-tasks --cluster <cluster> --tasks "$T" --query 'tasks[0].containers[0].exitCode' --output text)
+  echo "task ${T##*/} exit $rc"
+  case "$rc" in 0) return 0 ;; 4) return 4 ;; ''|None) return 2 ;; *) return 1 ;; esac
 }
 ```
 
-`swap.sh` は、ディレクトリごとに、まずその隣に記録 `<membership>.restore-state` を書きます。メンバーにそのディレクトリがあったなら `had`、なかったなら `none` です。`rollback.sh` はこの記録を読みます。そのため、入れ替えがどこまで進んでいても、すべてのディレクトリを元の状態に戻せます。退避した元のディレクトリは戻し、入れ替えで作ったディレクトリは消します。記録は、ほかのものと一緒に `clean.sh` が消します。
+`runops`（と `opswait`）が返す値:
+
+| 値 | 意味 | すること |
+|---|---|---|
+| 0 | スクリプトが最後まで終わった | 次へ進みます |
+| 1 | スクリプトが途中で失敗した | `swap.sh` なら元に戻します（手順 3）。ほかのスクリプトなら、ログを読んでからもう一度実行します |
+| 2 | 何も実行されていない。`run-task` の前に入力かスクリプトが拒まれたか、コンテナが起動しなかった | メッセージかタスクの `stoppedReason` を読み、直してからもう一度実行します |
+| 3 | タスクがまだ止まっていない（waiter は 10 分で待つのをやめる） | ほかの値が返るまで `opswait` を繰り返します。それまでは、これらのディレクトリに対してほかに何も実行せず、ワークスペースも起動しません |
+| 4 | `swap.sh` が、何も変えないうちに断った | 何も変わっていません。元に戻してはいけません。手順 2 を見てください |
+
+`swap.sh` は、何かを変える前に、ディレクトリごとにその隣に記録 `<membership>.restore-state` を書きます。メンバーにそのディレクトリがあったなら `had`、なかったなら `none` です。`rollback.sh` はこの記録を読みます。そのため、入れ替えがどこまで進んでいても、すべてのディレクトリを元の状態に戻せます。退避した元のディレクトリは戻し、入れ替えで作ったディレクトリは消します。記録は、ほかのものと一緒に `clean.sh` が消します。
 
 1. そのメンバーのワークスペースを止め、起動しないよう頼みます。置き換えるあいだに、だれもディレクトリに書かないようにします
-2. ディレクトリを入れ替えます。スクリプトは、何かを変える前にすべてのディレクトリを確かめ、動いているディレクトリを動かす前にすべてをコピーします。失敗したときは `rollback.sh`（手順 3）を実行し、原因を直してからもう一度実行します。所有者はバックアップしたときのまま、つまりアクセスポイントの uid/gid で戻ります
+2. ディレクトリを入れ替えます。スクリプトは、何かを変える前にすべてのディレクトリを確かめ、動いているディレクトリを動かす前にすべてをコピーします。1 が返ったら元に戻し（手順 3）、原因を直してからもう一度実行します。4 なら何も変わっていません。復元したコピーが見つからなかったか、前の復元が残した記録か `.before-restore` があったということです。このときは元に戻してはいけません。その記録は前の復元のもので、メンバーがその後に書き込んでいるかもしれないからです。ディレクトリを見てから、前の復元を片付けるか（手順 4）、元に戻すか（手順 3）を自分で決めて行い、そのあとでもう一度入れ替えます。所有者はバックアップしたときのまま、つまりアクセスポイントの uid/gid で戻ります
 
    ```bash
    cat > swap.sh <<'EOF'
    set -eu
-   R=/mnt/efs/aws-backup-restore_$TS
+   R="/mnt/efs/aws-backup-restore_$TS"
    cd /mnt/efs
    for d in $DIRS; do
-     [ -d "$R/$d/$M" ] || { echo "no restored copy at $R/$d/$M"; exit 1; }
+     [ -d "$R/$d/$M" ] || { echo "no restored copy at $R/$d/$M"; exit 4; }
      if [ -e "$d/$M.restore-state" ] || [ -e "$d/$M.before-restore" ]; then
-       echo "$d/$M: an earlier run is not rolled back or cleaned up"; exit 1
+       echo "$d/$M: an earlier restore is not rolled back or cleaned up"; exit 4
      fi
    done
    for d in $DIRS; do

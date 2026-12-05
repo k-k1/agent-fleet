@@ -147,43 +147,65 @@ TD=$(aws ecs register-task-definition --cli-input-json file://restore-td.json \
   --query 'taskDefinition.taskDefinitionArn' --output text); echo "$TD"
 ```
 
-Set the restore's inputs once, in the same shell. `runops` puts them at the top of every script it runs, so the scripts below are used as they are on both runtimes.
+Set the restore's inputs once, in the same shell. `runops` checks them and hands them to the task as environment variables, never as shell code, so the scripts below are used as they are on both runtimes.
 
 ```bash
 M=<membership>; TS=<ts>                  # the restore lands in /aws-backup-restore_<ts>
 DIRS="claude-config home-keep"           # ecs: DIRS="claude-config home"
 ```
 
-`runops` runs a script file in the task as root, waits until the task has stopped, and fails unless the script exited 0. The task runs in the private subnets (the `PrivateSubnets` output of `00-network`) with the home task's security group (the `HomeOpsSgId` output of `10-data`; the workspace security group no longer reaches the file system once `EfsWorkspaceIngress=deny`). The cluster is the `ClusterName` output of `20-platform`. The script's output goes to the log group `/af/<ingress stack>/ws`, stream `home-ops/ops/<task id>`.
+`runops` runs a script file in the task as root and waits until the task has stopped. The task runs in the private subnets (the `PrivateSubnets` output of `00-network`) with the home task's security group (the `HomeOpsSgId` output of `10-data`; the workspace security group no longer reaches the file system once `EfsWorkspaceIngress=deny`). The cluster is the `ClusterName` output of `20-platform`. The script's output goes to the log group `/af/<ingress stack>/ws`, stream `home-ops/ops/<task id>`.
 
 ```bash
 runops() {
-  s=$(printf 'M=%s; TS=%s; DIRS="%s"\n' "$M" "$TS" "$DIRS"; cat "$1")
-  t=$(aws ecs run-task --cluster <cluster> --launch-type FARGATE --task-definition "$TD" \
+  [ -r "$1" ] && s=$(cat "$1") && [ -n "$s" ] || { echo "cannot read $1: no task started"; return 2; }
+  case "$M" in ''|[!A-Za-z0-9]*|*[!A-Za-z0-9_-]*) echo "bad M: no task started"; return 2 ;; esac
+  case "$TS" in ''|*[!A-Za-z0-9-]*) echo "bad TS: no task started"; return 2 ;; esac
+  case "$DIRS" in "claude-config home-keep"|"claude-config home") ;; *) echo "bad DIRS: no task started"; return 2 ;; esac
+  T=$(aws ecs run-task --cluster <cluster> --launch-type FARGATE --task-definition "$TD" \
     --network-configuration 'awsvpcConfiguration={subnets=[<subnet-a>,<subnet-b>],securityGroups=[<home-ops sg>],assignPublicIp=DISABLED}' \
-    --overrides "$(jq -n --arg s "$s" '{containerOverrides: [{name: "ops", command: [$s]}]}')" \
-    --query 'tasks[0].taskArn' --output text) || return
-  echo "task ${t##*/}, log stream home-ops/ops/${t##*/}"
-  aws ecs wait tasks-stopped --cluster <cluster> --tasks "$t" || return   # gives up after 10 minutes: run the wait again
-  rc=$(aws ecs describe-tasks --cluster <cluster> --tasks "$t" --query 'tasks[0].containers[0].exitCode' --output text)
-  echo "exit $rc"; [ "$rc" = 0 ]
+    --overrides "$(jq -n --arg s "$s" --arg m "$M" --arg ts "$TS" --arg d "$DIRS" \
+      '{containerOverrides: [{name: "ops", command: [$s], environment: [
+         {name: "M", value: $m}, {name: "TS", value: $ts}, {name: "DIRS", value: $d}]}]}')" \
+    --query 'tasks[0].taskArn' --output text) && [ -n "$T" ] && [ "$T" != None ] \
+    || { echo "run-task failed: no task started"; return 2; }
+  echo "task ${T##*/}, log stream home-ops/ops/${T##*/}"
+  opswait
+}
+# opswait: wait for the task in $T. Run it again after a 3; it never starts anything.
+opswait() {
+  aws ecs wait tasks-stopped --cluster <cluster> --tasks "$T" \
+    || { echo "task ${T##*/} has not stopped yet: run opswait again"; return 3; }
+  rc=$(aws ecs describe-tasks --cluster <cluster> --tasks "$T" --query 'tasks[0].containers[0].exitCode' --output text)
+  echo "task ${T##*/} exit $rc"
+  case "$rc" in 0) return 0 ;; 4) return 4 ;; ''|None) return 2 ;; *) return 1 ;; esac
 }
 ```
 
-For each directory, `swap.sh` first writes a record beside it, `<membership>.restore-state`: `had` when the member had the directory, `none` when they did not. `rollback.sh` reads it, so it returns every directory to how it was from any point the swap reached: it puts a moved-aside original back, and removes a directory the swap created. `clean.sh` deletes the records with the rest.
+What `runops` (and `opswait`) return:
+
+| Code | Meaning | What to do |
+|---|---|---|
+| 0 | The script finished | Go on |
+| 1 | The script failed part way | For `swap.sh`, roll back (step 3); for the others, read the log and run it again |
+| 2 | Nothing ran: an input or the script was refused before `run-task`, or the container never started | Read the message or the task's `stoppedReason`, fix it, run again |
+| 3 | The task has not stopped yet (the waiter gives up after 10 minutes) | `opswait` again, until it returns another code. Run nothing else on these directories before that, and do not start the workspace |
+| 4 | `swap.sh` refused before changing anything | Nothing changed. Never roll back on it, see step 2 |
+
+For each directory, `swap.sh` writes a record beside it, `<membership>.restore-state`, before it changes anything: `had` when the member had the directory, `none` when they did not. `rollback.sh` reads it, so it returns every directory to how it was from any point that swap reached: it puts a moved-aside original back, and removes a directory the swap created. `clean.sh` deletes the records with the rest.
 
 1. Stop that member's workspace and ask them not to start it, so nothing writes to the directory while it is replaced
-2. Swap the directories. The script checks every directory before it changes anything, and copies them all before it moves a live one. If it fails, run `rollback.sh` (step 3), fix the cause and run it again. Ownership comes back as it was backed up, which is the access point's uid/gid
+2. Swap the directories. The script checks every directory before it changes anything, and copies them all before it moves a live one. On 1, roll back (step 3), fix the cause and run it again. On 4 nothing changed. It found no restored copy, or a record or `.before-restore` left by an earlier restore. Do not roll back on that: the record describes that earlier restore, and the member may have written since. Look at the directories, then either clean up the earlier restore (step 4) or roll it back (step 3), deliberately, before you swap again. Ownership comes back as it was backed up, which is the access point's uid/gid
 
    ```bash
    cat > swap.sh <<'EOF'
    set -eu
-   R=/mnt/efs/aws-backup-restore_$TS
+   R="/mnt/efs/aws-backup-restore_$TS"
    cd /mnt/efs
    for d in $DIRS; do
-     [ -d "$R/$d/$M" ] || { echo "no restored copy at $R/$d/$M"; exit 1; }
+     [ -d "$R/$d/$M" ] || { echo "no restored copy at $R/$d/$M"; exit 4; }
      if [ -e "$d/$M.restore-state" ] || [ -e "$d/$M.before-restore" ]; then
-       echo "$d/$M: an earlier run is not rolled back or cleaned up"; exit 1
+       echo "$d/$M: an earlier restore is not rolled back or cleaned up"; exit 4
      fi
    done
    for d in $DIRS; do
@@ -199,7 +221,7 @@ For each directory, `swap.sh` first writes a record beside it, `<membership>.res
    runops swap.sh
    ```
 
-3. Start the workspace and have the member confirm. If something is wrong, stop the workspace again, wait until it shows as stopped, and roll back; start it only after `runops` has returned 0
+3. Start the workspace and have the member confirm. If something is wrong, stop the workspace again, wait until it shows as stopped, and roll back. Start it only after `runops` has returned 0
 
    ```bash
    cat > rollback.sh <<'EOF'
