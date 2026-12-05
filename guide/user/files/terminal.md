@@ -31,7 +31,7 @@ Pasting multi-line text into an interactive prompt such as a shell executes each
 
 - The dialog shows the character and line counts and warns that multi-line input may execute immediately.
 - Click **Paste** to proceed, or cancel to discard the paste.
-- Short single-line pastes and pastes into programs that handle bracketed paste safely (agent CLIs, vim, and most shell input lines) proceed without prompting.
+- Short single-line pastes and pastes into programs that accept pastes safely (agent CLIs, vim, and most shell input lines) proceed without prompting.
 
 ### Programmatic clipboard writes
 

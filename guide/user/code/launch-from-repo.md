@@ -89,7 +89,7 @@ Right-click a repository entry to open its action menu. Available items depend o
 | Fast-Forward | Fast-forwards to upstream. On a worktree, this becomes **Fast-forward from origin/develop** (or **Fast-forward from parent** when no upstream exists). |
 | Initialize Git Flow | Opens [Initialize Git Flow](git-flow.md). Shown on the base working directory only. |
 | Project settings… | Inspects MCP definitions committed to the repository ([Add an MCP server to your sessions](../integrations/mcp-servers.md#which-agents-get-it)). |
-| Skills… | Inspects skills provided to each agent by the repository ([Bring your Claude Code setup](../agents/bring-claude-setup.md#check-your-skills)). |
+| Skills… | Inspects skills provided to each agent by the repository ([Bring your Claude Code setup](../agents/bring-claude-setup.md#inspect-skills)). |
 | Share… | Shares sessions from this working directory with other members ([Share a conversation](../team/share.md)). |
 | Launch Shell | Opens a shell session in that working directory. |
 | Start an image studio | Starts an image studio in that working directory ([Finish an image in the studio](../images/studio.md)). Shown only while the workspace is running and image generation is available. |

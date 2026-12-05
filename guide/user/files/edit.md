@@ -42,7 +42,7 @@ Press Ctrl+S (⌘+S on macOS) or click **Save**. The status indicator at the top
 - Proposals are never applied automatically.
 - If the file changes after a proposal is generated, that proposal can no longer be applied. Generate a new proposal instead.
 - This button appears only when **Edit suggestions (editor)** is enabled under **⚙ Settings → AI assistance**.
-- Token usage is recorded under **⚙ Settings → Agent usage** as `Edit suggestions (editor)` ([Check prices and usage](../agents/usage.md#see-what-your-tokens-went-on)).
+- Token usage is recorded under **⚙ Settings → Agent usage** as `Edit suggestions (editor)` ([Check prices and usage](../agents/usage.md#token-usage-breakdown)).
 
 ## Troubleshooting
 

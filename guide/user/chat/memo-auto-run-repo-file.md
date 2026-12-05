@@ -137,7 +137,7 @@ This check is a heuristic net rather than a complete scanner; it misses unfamili
 - If the category was renamed (for example, in another tab), the card notifies you and blocks approval; close and reopen **Auto-run settings**.
 - After approval, the dialog closes. Reopen it to verify the saved settings.
 
-If the file as a whole or the category entry has syntax or validation errors, the card displays **The file cannot be applied. Your current settings stay in force.** with a list of errors and line numbers. Errors in other categories do not block comparison for yours, though unreadable files show the read errors in the troubleshooting table below.
+If the file as a whole or the category entry has syntax or validation errors, the card displays **The file cannot be applied. Your current settings stay in force.** with a list of errors and line numbers. Errors in other categories do not block comparison for yours; nothing is compared until the errors are fixed on the default branch. When the file cannot be read at all, the card shows the read errors in the troubleshooting table below.
 
 ## See that the file changed
 
@@ -160,10 +160,10 @@ Click **Check the file** (**Check again** after the first check) to read the cur
 |---|---|
 | `The owner's workspace must be running.` | Start your workspace and check again. |
 | `The default branch has no .agent-fleet/autorun.yaml.` | Merge the file onto the remote default branch; working branches are never read. |
-| `The file has no entry for "…".` | Ensure `categories` contains a key matching the exact category name. |
+| `The file has no entry for “…”.”` | Ensure `categories` contains a key matching the exact category name. |
 | `The settings file could not be read from the repository's default branch. Your current settings stay as they are.` | A read failure (unreachable remote, file over 64 KiB or not UTF-8, missing clone in workspace, or an Agent too old for `instruction_file`). If the workspace shows [Restart needed](../troubleshooting/workspace.md#restart-needed-appears-beside-the-power-button), restart it; otherwise ask your deployment administrator whether workspace updates are deployed, then check again. |
 | Error on `instruction_file` | Verify the file exists in that commit, is a regular UTF-8 text file within 16 KiB with no NUL bytes, holds no credential-like strings, and uses a valid relative path. |
-| `a queue opens in a window or after a number of messages, not both` | Overlaying the file onto your settings left both triggers active. Explicitly disable the unused trigger in the file ([When it runs](#when-it-runs)). |
+| `a queue opens in a window or after a number of messages, not both` | Overlaying the file onto your settings left both triggers active: the file sets one while your settings use the other, or the file sets both. Explicitly disable the unused trigger in the file ([When it runs](#when-it-runs)). |
 | `The repository settings file or your settings changed since you looked at the difference. Check again before approving.` | The default branch or your settings changed after checking. Review the reloaded diff and re-approve; if the category was renamed, reopen **Auto-run settings** first. |
 
 ## Related

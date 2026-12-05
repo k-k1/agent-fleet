@@ -35,7 +35,7 @@ Right-click any file to have an assistant translate or summarize it, or create c
 | Field | Value |
 |---|---|
 | Name | Display name shown in the assistant list. |
-| Description (greeting shown at start) | Short summary shown before the conversation starts. |
+| Description (greeting shown at start) | Self-introduction shown before the conversation starts. Summarize in one line what it can do. |
 | Icon | Icon shown in the assistant list. |
 | Agent | CLI used to generate responses. |
 | Model (optional) | When empty, uses the model configured for that agent under **Assistant models** in **⚙ Settings → Assistant**. |
@@ -84,7 +84,7 @@ Configure workspace-wide assistance features across session chats, assistants, a
 | Reply suggestions (chat) | The ✨ button in the assistant input box (configured independently of sessions). |
 | Edit suggestions (editor) | Suggests replacement diffs in the file editor from a selection and prompt. |
 | Work-plan update | The **Refresh** button in an assistant's work plan. |
-| Answer translation (mirror) | The **Translate** button on session replies written in another language ([Read an answer in your own language](../sessions/translate.md)). |
+| Answer translation (mirror) | The **Translate** button on session replies written in a language other than your display language ([Read an answer in your own language](../sessions/translate.md)). |
 
 - Each card can override the agent (default: **Auto (priority order)**). Selecting a specific agent also unlocks model selection for that feature.
 - **Currently uses: …** shows the active agent and model for that card.

@@ -45,7 +45,7 @@ If a feature ships and does not appear here, it is not done
 | Share a session read-only | member | Shared sessions | [Share a conversation](../user/team/share.md) |
 | Highlights | member | mirror, on a selection | [Reply to a session](../user/sessions/reply.md#highlight-a-line-in-the-conversation) |
 | Changed files | member | strip under the mirror header | [See what a session changed](../user/sessions/changes.md) |
-| Context usage gauge | member | session header | [Check prices and usage](../user/agents/usage.md#see-how-long-the-conversation-is) |
+| Context usage gauge | member | session header | [Check prices and usage](../user/agents/usage.md#context-usage) |
 | Read an answer in your own language (translation, no turn spent) | member | mirror, under an answer | [Read an answer in your own language](../user/sessions/translate.md) |
 | Have a session generate an image (`generate_image`) | member | any session not attached to a studio, by asking | [Have a session make images](../user/images/from-session.md) |
 | Start a session from a session (child sessions) — hand a task to another agent, look after what it started | member | Settings → Sessions, then any session, by asking | [Start child sessions from a session](../user/fleet/child-sessions.md) |
@@ -111,7 +111,7 @@ If a feature ships and does not appear here, it is not done
 | Cleanup and the trash | member | Clean up | [Clear away finished sessions](../user/sessions/cleanup.md#tidy-up-in-bulk-cleanup) |
 | Keyboard system | member | Settings → Keyboard | [Use the keyboard and the command palette](../user/start/shortcuts.md) |
 | Text-to-speech | member | Settings → Read aloud | [Use read-aloud](../user/settings/read-aloud.md) |
-| Skills views — each agent's skills, read-only: personal (Settings) and a repository's (project tree → Skills…) | member | Settings → Skills; repository row menu → Skills… | [Bring your Claude Code setup](../user/agents/bring-claude-setup.md#check-your-skills) |
+| Skills views — each agent's skills, read-only: personal (Settings) and a repository's (project tree → Skills…) | member | Settings → Skills; repository row menu → Skills… | [Bring your Claude Code setup](../user/agents/bring-claude-setup.md#inspect-skills) |
 
 ## Personal settings
 

@@ -22,12 +22,12 @@ In addition to Git, you can check out Subversion (SVN) repositories and work in 
 
 | Field | Value |
 |---|---|
-| Repository URL | URL of the repository. |
-| Path (optional) | Subtree to check out (such as `trunk` or `branches/x`). Leave empty for the full URL. |
-| Username (optional), Password (optional) | Credentials for HTTP Basic authentication. |
+| Repository URL | Enter the URL of the repository. |
+| Path (optional) | Specify the subtree to check out (such as `trunk` or `branches/x`). Leave empty for the full URL. |
+| Username (optional), Password (optional) | Enter credentials for HTTP Basic authentication. |
 | Save credentials | Appears once a username is entered. Check to store credentials encrypted and reuse them for future updates. |
 | Trust self-signed certificate | Disables TLS certificate verification for that server. |
-| Folder name | Directory name for the working copy. |
+| Folder name | Specify the directory name for the working copy. |
 
 - To work on multiple tasks in parallel, check out another path into a separate folder. Each checkout is isolated like separate Git clones.
 - Passwords never appear in process arguments or plaintext caches.
@@ -77,7 +77,7 @@ Saved credentials apply automatically to `svn` commands inside sessions. `svn up
 
 Password prompts occur only in two cases:
 
-- Running `svn commit` without `-m` (because `svn` opens an interactive editor, run it in a terminal).
+- Running `svn commit` without `-m` (`svn` opens an editor, so the prompt appears in the terminal).
 - Explicitly passing `--username` or `--password` on the command line (explicit flags override saved credentials).
 
 ## Troubleshooting

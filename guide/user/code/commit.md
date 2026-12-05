@@ -45,7 +45,7 @@ The top bar shows the current branch and the following controls (collapsed under
 
 The **Changes** pane displays the active commit author. Click it to open **Change committer (override for this repo)** and set a name and email specific to that repository.
 
-- Author identity resolves in this order: repository override → provider default → global default.
+- Author identity resolves in this order: `"Repo override"` → `"Provider default"` → `"Global default"`.
 - Click **Clear** to revert to the provider default.
 - Provider and global defaults are configured under **⚙ Settings → Git hosting** ([Connect a Git service](connect-git.md#choose-the-commit-author)).
 

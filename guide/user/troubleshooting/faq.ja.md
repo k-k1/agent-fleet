@@ -86,7 +86,7 @@ source_of_truth: "Console そのものと、各ページの説明"
 | 「**Zen（従量）**」 | opencode.ai アカウントへのログインまたは API キーが必要です。 |
 | 「**使わない（自分の鍵だけ）**」 | 自身のプロバイダーの API キー、またはデプロイメントの自前エンジンが必要です。 |
 
-詳細は[OpenCode を接続する](../agents/opencode.ja.md#課金のしかたを選ぶ)を参照してください。
+詳細は[OpenCode を接続する](../agents/opencode.ja.md#opencodeai-の課金設定)を参照してください。
 
 ## 「使わないモデル」と課金制限
 

@@ -61,7 +61,7 @@ Choose one trigger under **When it runs**:
 | Option | Behavior |
 |---|---|
 | At any time | Approved memos run as soon as a slot is free. |
-| In a time window | Runs only between **Window starts (cron)** and **Window length (minutes)** (`1`–`1,440` minutes). Blank **Time zone** uses UTC; defaults to your browser time zone. |
+| In a time window | Runs only from **Window starts (cron)** for **Window length (minutes)** (`1`–`1,440` minutes). Blank **Time zone** uses UTC; defaults to your browser time zone. |
 | Once notes are waiting | Starts once **Notes waiting to run** (`1`–`100`) is reached with no new memo added for 1 minute, continuing until the queue empties. |
 
 - **Runs per day** counts runs created in the past 24 hours (excluding workspace starts solely for checking prerequisite PRs). **Run now** runs count toward the total, though **Run now** itself is never blocked by this limit.
@@ -81,13 +81,13 @@ Click **Remove settings** to revert the category to a standard memo category. Ex
 | A session (`add_memo`) or an `/mcp` connection (external assistants) | Enters **Waits for approval** until approved. |
 | A run in this category adding a follow-up for the same work item | Enters **Waiting to run** marked **Follow-up K of M, accepted without approval** while covered ([Follow-ups of an approved memo](#follow-ups-of-an-approved-memo)); otherwise **Waits for approval**. |
 
-- Sessions in auto-run categories can only add and edit memos; sending, deleting, renaming, merging, or deleting categories are Console-only user actions.
+- Sessions in auto-run categories can only add and edit memos; sending or deleting memos, and renaming, merging, or deleting the category, are Console-only user actions.
 - If a session edits an approved (**Waiting to run**) memo, it reverts to **Waits for approval**. User edits keep it **Waiting to run** (except when **Accept notes from sessions I started without approval** is on; see [Skip the approval for your own sessions](#skip-the-approval-for-your-own-sessions)).
 - Editing a **Waits for approval** memo yourself does not approve it.
 - Approval cards group memos by adding session (or `/mcp` connection). Multi-memo cards provide per-memo checkboxes (all checked initially) so you can approve a subset (`Approve 2 of 3`) while leaving others pending.
 - Memos added from worktree sessions are filed under the **parent repository** category (existing memos under a worktree group stay there until dragged).
 - Memos added by a [space](../sessions/spaces.md) session with its folder name go under `spaces/<folder>` rather than a same-named repository (no repo → unfiled; another repo → that repo).
-- **Add category** lists repositories, not spaces. To create a space's first category, have a session call `add_memo` with `repo` set to `spaces/<folder>` and the category name; drag any older memos from a same-named repo if needed. If the space is missing or being deleted at run time, the run ends as **Not sent** and memos return to **Waiting to run**.
+- **Add category** lists repositories, not spaces. To create a space's first category, have a session call `add_memo` with `repo` set to `spaces/<folder>` and the category name; drag any older memos from a same-named repo if needed. Auto-run on a space's category runs in that space with the same checks as launching there from the Console: if the space is missing or being deleted, the run ends as **Not sent** and memos return to **Waiting to run**.
 - Session-added memos are capped at 16 KB, cannot start with `[agent-fleet:`, and are rate-limited to 30 per minute across all categories.
 
 ### Add a work item
@@ -115,7 +115,7 @@ Add a link to an issue, ticket, or pull request—optionally with a note—from 
 
 - The session receives the memo text along with the item key and URL; it reads the item via `gh`, `jira`, or `bkt`.
 - A run is linked to a work item only when it receives **exactly one** linked memo (0 or 2+ leave it unlinked).
-- With **Run each time in a new worktree** on, the branch follows the repository's [branch naming rules](../sessions/from-issues.md#branch-names) (default `feature/<number>`), reusing an existing branch of that name or falling back to a temporary branch if checked out elsewhere or unnamed.
+- When a run is linked to a single work item and **Run each time in a new worktree** is on, the branch follows the repository's [branch naming rules](../sessions/from-issues.md#branch-names) (default `feature/<number>`), reusing an existing branch of that name or falling back to a temporary branch if checked out elsewhere or unnamed.
 
 ### Run a memo with its own agent, model or effort
 
@@ -136,16 +136,16 @@ A memo can wait for other memos in the same auto-run category, running only afte
 1. Open the memo's edit view.
 2. Under **Waits for (other memos of this category, earlier or later)**, search and select prerequisite memos, then click **Save** (click **×** on a chip to remove it).
 
-- **Search and cycles**: Filters by key, work-item title, and text (top 8 newest matches; displays key/title or first line, state, date, `Follow-up N`, and hover full text). Any unreplaced memo in the category (earlier or later) can be chosen except cycles. Unavailable chips (deleted, moved, tidied) stay until removed.
+- **Search and cycles**: Filters by key, work-item title, and text (top 8 newest matches; focus the empty field to list them, and use ↑/↓, Enter, and Esc). Displays key/title (or first line when unlinked/unknown), state, date, `Follow-up N`, distinguishing prefix when needed, and hover full text. Any unreplaced memo in the category (earlier or later) can be chosen except cycles. Unavailable chips (deleted, moved, tidied) stay until removed.
 - **Session API**: Sessions specify `after` in `add_memo` / `update_memo` by memo ID or work-item key (`owner/repo#12` resolves to the newest unreplaced memo for that item). Changing `after` on an approved memo returns it to **Waits for approval**.
-- **Ordering**: Waiting memos do not consume **Sessions at the same time** slots or count toward **Notes waiting to run**, allowing later memos to run first, and never batch with prerequisites. Rows show status such as `Waits for acme/app#12: running`.
+- **Ordering**: Waiting memos do not consume **Sessions at the same time** slots or count toward **Notes waiting to run** until what they wait for has ended well, allowing later memos to run first, and never batch with prerequisites. Rows show status such as `Waits for acme/app#12: running`.
 
 Auto-run verifies prerequisite completion under these rules (the prerequisite run must be queue-delivered, end as **Done**, and not be stopped as overdue):
 
-- **Runs with pull requests**: Checks PRs from the run branch and PRs opened/worked on by the run (excluding reviewer-session PRs) every 10 minutes while the workspace runs. Once all PRs merge, the prerequisite counts as done even if its first turn failed or was unrecorded.
-- **Runs without pull requests**: Counts as done only when the recorded first turn satisfies the [first-turn rule](#pause-and-resume) and the **first line of the session's last answer starts with `Done:`** (case-insensitive, ignoring bold/code formatting; lines inside quotes, lists, or code blocks are excluded), read while the workspace runs for up to 1 day.
+- **Runs with pull requests**: Checks PRs from the run branch and PRs opened/worked on by the run (excluding reviewer-session PRs) every 10 minutes while the workspace runs, showing status such as `Waits for acme/app#12: waiting for PR #57 to merge`. Once all PRs merge, the prerequisite counts as done even if its first turn failed or was unrecorded (run history keeps the original first-turn result).
+- **Runs without pull requests**: Counts as done only when the recorded first turn satisfies the [first-turn rule](#pause-and-resume) and the **first line of the session's last answer starts with `Done:`** (case-insensitive, ignoring bold/code formatting; lines inside quotes, lists, or code blocks are excluded), read while the workspace runs for up to 1 day. While unread, the row shows `ended without a pull request: waiting for a Done: answer` and keeps waiting.
 - **Other outcomes**: Answers starting with `Partial:`, `Held:`, `Deferred:`, `Too large:`, `Stopped at part`, unreadable answers, or 1-day timeouts send waiting memos back to **Waits for approval** showing the first line read.
-- **Stopped workspaces**: When waiting memos only await PRs or last answers, auto-run wakes a stopped workspace at most once per hour (up to 24 times/day, excluded from **Runs per day**). After 1 day with no PR changes, wake-ups stop with one notice. Older workspaces unable to report PRs require a restart to update.
+- **Stopped workspaces**: When waiting memos only await PRs or last answers, auto-run wakes a stopped workspace at most once per hour (up to 24 times/day, excluded from **Runs per day**). After 1 day with no PR changes, wake-ups stop with one notice, while the memo keeps waiting and checks continue whenever the workspace runs. Older workspaces unable to report PRs require a restart to update.
 - **Standing instruction**: Instruct runs to conclude non-PR work with `Done:` ([Write the standing instruction for nobody watching](../fleet/memo-auto-run-practices.md#write-the-standing-instruction-for-nobody-watching)). Check parsed last answers in [Read the run history](#read-the-run-history).
 
 If a prerequisite can no longer succeed, waiting memos revert to **Waits for approval** with one of these reasons:
@@ -157,14 +157,15 @@ If a prerequisite can no longer succeed, waiting memos revert to **Waits for app
 | `its run went overdue and was stopped` | The prerequisite run was stopped for being overdue. |
 | `a pull request of its run was closed without merging` | A PR from the run was closed unmerged. |
 | `its run's session was deleted before its pull requests could be read` | The session was deleted before PR state could be read. |
-| `ended without a pull request, and no Done: answer was confirmed — held`, `ended without a pull request and without Done: — held (its last answer: "…")` | No PRs were opened and the last answer lacked `Done:` or could not be read within 1 day. |
+| `ended without a pull request, and no Done: answer was confirmed — held`, `ended without a pull request and without Done: — held (its last answer: “…”)` | No PRs were opened and the last answer lacked `Done:` or could not be read within 1 day. |
 | `its run opened no pull request, and nothing records how its first turn went` | No PRs and no first-turn record after 1 day. |
 | `no record of how its first turn went` | Returned under an older version before PR checking was added. |
 | `was deleted`, `was moved out of this category`, `was replaced by a tidy`, `may or may not have started` | The prerequisite memo left the category or became **Needs a look**. |
 | `was sent by hand` | You sent the prerequisite memo manually. |
 
+- Check the prerequisite memo, then approve the waiting memo again (it waits once more) or change what it waits for. A prerequisite still in **Waits for approval** or **Waiting to run** simply keeps the dependent memo waiting.
 - Memos returned under an older version due to first-turn failure can be re-approved with the same prerequisite to trigger PR checking.
-- If you manually verify completion when auto-run cannot confirm it, click **Confirm completion** beside that prerequisite on the waiting memo row (applies to queue-delivered finished runs, preserves links/history, and applies only to that run; re-approve any memos already in **Waits for approval**).
+- If you manually verify completion when auto-run cannot confirm it, click **Confirm completion** beside that prerequisite on the waiting memo row. It applies to a memo delivered by a finished queue run, satisfies that prerequisite for every memo waiting for it while keeping links and original run history, and applies only to that run (re-approve any memos already in **Waits for approval**; re-running the prerequisite requires new completion evidence).
 - Memos waiting or waited on are untouched by tidies, retained past 7 days until no memo depends on them, and trigger a one-time notice if waiting longer than **Overdue after (hours)** while **Waiting to run**.
 
 ### Run a memo no earlier than a given time
@@ -186,7 +187,7 @@ Pending memos appear in approval cards grouped by adding session or `/mcp` conne
 When **Memo queue** is closed, an amber count on its activity-bar icon tracks pending memos (including **Changed** ones), remaining visible until approved or deleted (excludes **Waiting to run** memos and ignores working sets).
 
 - **Approval covers only what is displayed**: text, referenced file paths, work-item links, and attachment metadata (contents of referenced files or images are not pinned).
-- If a session edits a memo while the card is open, it gets a **Changed** tag and the button becomes **I have read the change** before **Approve** is enabled.
+- If a session edits a memo while the card is open, it gets a **Changed** tag and the button becomes **I have read the change**; clicking it shows `"Approving runs the text shown now"` before **Approve** is enabled.
 - If content changes again as you click approve, approval aborts atomically and reloads the latest text.
 
 ### Follow-ups of an approved memo
@@ -203,7 +204,7 @@ All of the following must hold for a follow-up to skip approval (otherwise it en
 
 Behavior and safeguards:
 
-- Rows show **Follow-up K of M, accepted without approval**. Past `M`, follow-ups wait on the approval card; approving one starts a new chain of up to `M`.
+- Rows show **Follow-up K of M, accepted without approval**, and the approval card notes that approving a memo with a work item covers up to `M` follow-ups. Past `M`, follow-ups wait on the approval card; approving one starts a new chain of up to `M`.
 - Stop a chain via **Stop chain** in the **⋯** or right-click menu of a follow-up or root memo, by setting `M` to `0`, deleting the waiting follow-up, or pausing the category.
 - Session edits to a follow-up revert it to **Waits for approval** while keeping `K` consumed. Tidies leave follow-ups untouched; hand-backs preserve the chain. **Runs per day** and pause rules apply normally.
 - **Guardrail, not a security boundary**: the workspace reports which run adds a memo, so a process inside the workspace can impersonate that run within the bound of `M` memos for the approved work item in that category. Set `M` to `0` if unacceptable.
@@ -220,7 +221,7 @@ Enable **Accept notes from sessions I started without approval** in a category's
 
 - When such a session edits a memo it added, it stays **Waiting to run** and re-records approval (user-approved memos and other session types still revert to **Waits for approval**).
 - Moving a memo to a category without this setting reverts it to **Waits for approval**. Toggling the setting does not retroactively alter existing memos.
-- **Guardrail, not a security boundary**: workspace processes can impersonate a user-launched session, so enable this only on trusted categories. Size/rate/prefix limits, **Runs per day**, and auto-pause still apply, and only you can change this setting in the Console.
+- **Guardrail, not a security boundary**: workspace processes can impersonate a user-launched session, so enable this only on trusted categories. Size/rate/duplicate/prefix limits (`identical memos`, `[agent-fleet:`), **Runs per day**, and auto-pause still apply, and only you can change this setting in the Console.
 
 ### Tidy the memos before a run
 
@@ -233,16 +234,16 @@ Enable **Tidy the waiting memos before a run** (off by default) to let an in-wor
 | Destination category | Resulting state |
 |---|---|
 | Auto-run category listed under **Auto-run categories a tidy may move memos to** | **Waiting to run**, marked `Accepted without approval (tidy)`. |
-| Unlisted auto-run category | **Waits for approval**, marked `Moved from "…" by a tidy` on its approval card. |
+| Unlisted auto-run category | **Waits for approval**, marked `Moved from “…” by a tidy` on its approval card. |
 | Non-auto-run category | Ordinary memo. |
 
 Already-pending memos stay **Waits for approval**; moved memos run under the destination category's instruction and budget.
 
 **Visibility and undo**
 
-- Tidied memos show origin notices (`Tidied from N memos you added`, `Moved from "…" by a tidy`); replaced memos link to **Open the run history**.
-- Run history includes **Tidy before a run** showing status (`Tidying…`, `Tidied`, `No change`, `Not applied`, `Skipped`, `Failed`, `Undone`), automatic/manual trigger, operation summary, and usage out of 10 automatic tidies per 24 hours. Failed, skipped, or unapplied tidies leave memos unchanged.
-- Click **Undo** on a tidy in run history to atomically restore originals, delete generated memos, and revert moves (restoring **Waiting to run** only if approval matches). Refused if any result was taken into a run, sent manually, edited, deleted, used by a later tidy, or would duplicate a work item.
+- Tidied memos show origin notices (`Tidied from N memos you added`, `Moved from “…” by a tidy`); replaced memos link to **Open the run history**.
+- Run history includes **Tidy before a run** showing status (`Tidying…`, `Tidied`, `No change`, `Not applied` [memos changed mid-tidy or output broke rules], `Skipped` [workspace/model unreachable or needs restart], `Failed` [call error or timeout], `Undone`), automatic/manual trigger, operation summary, and usage out of 10 automatic tidies per 24 hours. Failed, skipped, or unapplied tidies leave memos unchanged.
+- Click **Undo** on a tidy in run history to atomically restore originals, delete generated memos, and revert moves (restoring **Waiting to run** only if approval matches). Refused with count and reason if any result was taken into a run, sent manually, edited, deleted, used by a later tidy (undo the newer tidy first), or would duplicate a work item (edit or delete one first).
 
 **Limits and trust**
 
@@ -263,28 +264,30 @@ Already-pending memos stay **Waits for approval**; moved memos run under the des
 
 ### Run one memo now
 
-Open a waiting or held memo's **⋯** (or right-click) menu in an auto-run category and click **Run now** to launch a session with that single memo regardless of **Memos per session**. Works with **Run by itself** off; disabled with a reason if held for approval, waiting on prerequisites/time, or out of slots.
+Open a waiting or held memo's **⋯** (or right-click) menu in an auto-run category and click **Run now** to launch a session with that single memo regardless of **Memos per session**. Works with **Run by itself** off; disabled with a reason if held for approval, waiting on prerequisites/time, or out of slots. Control Plane decides on click, and a memo that cannot run is refused rather than replaced by another memo.
 
 ### Put a memo first
 
-Open a waiting or held memo's **⋯** (or right-click) menu and choose **Run next** to add a **Run next** badge and prioritize it (oldest first among badged memos) when a slot frees (**Clear run next** reverts it; dragging memos does not change run order).
+Open a waiting or held memo's **⋯** (or right-click) menu and choose **Run next** to add a **Run next** badge and prioritize it (oldest first among badged memos, followed by other memos oldest first) when a slot frees (**Clear run next** reverts it; dragging memos does not change run order).
 
-- Only affects queue order; approval, prerequisites, start time, time windows, daily caps, concurrency limits, and recipe isolation still apply, and blocked badged memos do not hold slots. For immediate execution, use [Run one memo now](#run-one-memo-now).
+- Only affects queue order; approval, prerequisites, start time, time windows, daily caps, concurrency limits, and recipe isolation still apply (a badged memo with its own agent/model/effort fixes that run's recipe, and handed-back memos keep their mark active again). Blocked badged memos do not hold slots; for immediate execution, use [Run one memo now](#run-one-memo-now).
 - Sessions can pass `runNext: true` on `add_memo` (and Console API create), though existing duplicate/same-item memos are returned unchanged and `update_memo`/non-auto-run categories cannot set it.
 - Moving categories or session edits clear the badge; renaming categories or manual user edits preserve it.
 
 ### See the runs
 
-The **Auto-run** view in the left pane (icon after **Memo queue**) lists all auto-run category runs (one row per run) with **open runs / your limit** in the header (including child/reviewer sessions and unaffected by filters/working sets). The activity-bar icon shows open count plus an amber dot for waiting input and a red dot for unseen failures.
+The **Auto-run** view in the left pane (icon after **Memo queue**) lists all auto-run category runs (one row per run) with **open runs / your limit** in the header, unaffected by filters or working sets. Each run consumes one slot until the queue closes it, including runs waiting for an answer or review; child sessions it started, such as reviewers, share that same slot. The activity-bar icon shows open count plus an amber dot for waiting input and a red dot for unseen failures.
 
-- **Filtering and working sets**: Filter case-insensitively by category, work item (title, key, `#N`, `PROJ-12`), or session/child name, slug, branch, or worktree (**Esc**/× clears, **Enter** jumps to first row; expands **Ended N** while filtering). Follows your selected [working set](../fleet/working-sets.md) (repoless and uncategorized runs always show).
-- **Grouping and rows**: Runs stay under their originating category (or **Other runs** if deleted/unrecorded), split into **Running / waiting N** and folded **Ended N**. Rows show state, work item, PR status, elapsed time, and nested child sessions; right-click or press Menu for session actions. Manually resumed/taken-over runs show a **resumed** tag under **Running / waiting**.
-- **Stopping, deleting, and clearing**: Row **...** offers **Stop this run's sessions** (stops only the run and its children) and **Delete the worktree** (hidden for base clones or worktrees recorded as owned by another session; falls back to first listed session for older worktrees). **Clear finished runs** at the top archives stopped sessions of ended runs and offers created worktrees (including children's) for deletion (clean remote-reachable worktrees pre-checked; uncommitted/unpushed or user-session worktrees excluded; child worktrees deleted before parents).
+- **Filtering and working sets**: Filter case-insensitively by category, work item (title, key, `#N`, `PROJ-12`), or session/child name, slug, branch, or worktree (**Esc**/× clears, **Enter** jumps to first row; expands **Ended N** while filtering; shows `No runs match the filter.` when none match). Follows your selected [working set](../fleet/working-sets.md) (repoless and uncategorized runs always show).
+- **Grouping and rows**: Runs stay under their originating category (or **Other runs** if deleted/unrecorded), whose **...** menu offers **Run now**, **Run history**, and **Show in Memo queue**, split into **Running / waiting N** and folded **Ended N**. Rows show state, work item, PR status, elapsed time, and nested child sessions; right-click or press Menu for session actions. Manually resumed/taken-over runs show a **resumed** tag under **Running / waiting**.
+- **Stopping, deleting, and clearing**: Row **...** offers **Stop this run's sessions** (stops only the run and its children) and **Delete the worktree** (hidden for base clones or worktrees recorded as owned by another session; falls back to first listed session for older worktrees). **Clear finished runs** at the top archives stopped sessions of ended runs and offers created worktrees (including children's) for deletion: clean remote-reachable worktrees are pre-checked, uncommitted/unpushed worktrees are listed unticked, worktrees holding your own sessions are excluded, and child worktrees delete before parents.
 - **Tree separation**: Auto-run worktrees and sessions are hidden from the **Sessions** tree, though stopping/deleting a repository in the tree still includes them under **Listed elsewhere**.
 
 ### Read the run history
 
 **Run history** shows up to 50 newest runs plus all still-open runs, refreshing every 10 seconds (**Refresh** updates immediately). Any active non-start reason appears at the top.
+
+![The "Run history" screen: "2 waiting to run" and "Refresh" on top, with the runs below. A running row shows "Started by itself" and "Not finished: working", and a finished row shows "First turn: finished"](../../assets/chatpages-autorun-history-en-light.webp)
 
 | Column / label | Meaning |
 |---|---|
@@ -362,7 +365,7 @@ To free a slot held by an open run without archiving its session as **Stopped**,
 In categories with **Memos per session** set to `1`, a run-started session can call `defer_queue_item` when blocked (such as an unmerged dependency) to re-queue its memo for a later run.
 
 - Applies only when the run finishes cleanly as **Done** and its session stops (user takeover or further turns cancel the hand-back).
-- Marks the run **Handed back** and returns the memo to **Waiting to run** with **Waits until** *time* (10 minutes to 7 days, default 1 hour), blocking even **Run now** until then. Reasons appear in run history and under the memo, not in the next session's prompt.
+- Marks the run **Handed back** and returns the memo to **Waiting to run** with `Waits until <time>: its run handed it back` (10 minutes to 7 days, default 1 hour), blocking even **Run now** until then. Reasons appear in run history and under the memo, not in the next session's prompt.
 - Re-runs count toward **Runs per day**; a third hand-back returns the memo to **Waits for approval** (re-approval resets the count). Hand-backs never trigger or clear auto-pause.
 
 | Row message | Meaning |
@@ -394,7 +397,7 @@ The initial prompt is assembled in this order:
 4. Each memo under its origin line (Console user, adding session, or `/mcp` connection) with quoted text.
 
 - Memos specify *what* to work on and cannot expand scope or act as user approval for questions, permissions, or plans; quoted commands remain plain text.
-- If the memo payload exceeds 8 KB or contains images, memos are written to a file in the session's work folder and referenced from the prompt.
+- If the memo payload (including Agent Fleet's origin lines and quotation marks) exceeds 8 KB or contains images, memos are written to a file in the session's work folder and referenced from the prompt.
 - Each run accepts up to 20 memos, 64 KB text per memo, and 20 images per memo (oversized memos are rejected on **Run now**).
 
 ## Pause and resume
@@ -447,17 +450,17 @@ When waiting memos do not start, check the status line below the category header
 |---|---|
 | `Auto-run is turned off for your organization, so nothing starts by itself.` | Disabled by tenant admin (**Run now** is also blocked). Ask an admin to allow it ([Allow memo auto-run](../../admin/defaults/memo-auto-run.md)). |
 | `Auto-run is off for this category. The memos wait until you press “Run now”.` | **Run by itself** is off; enable it in settings to trigger automatically. |
-| `It is outside the time set for auto-run…` | Outside the configured cron window; wait for the next window or click **Run now**. |
-| `Waiting for more memos: n of m so far…` | Waiting memo count is below **Notes waiting to run** (prerequisite-blocked memos are excluded); add memos or click **Run now**. |
-| `Every waiting memo (n) waits for other memos of this category to finish first.` | All waiting memos depend on prerequisites ([Make a memo wait for another](#make-a-memo-wait-for-another)). |
-| `Every waiting memo (n) was handed back by its run…` | Deferred until the hand-back timestamp; even **Run now** waits ([A run hands its memo back](#a-run-hands-its-memo-back)). |
-| `Every waiting memo (n) waits for its start time…` | Held until **Do not run before**; clear the timestamp to run sooner ([Run a memo no earlier than a given time](#run-a-memo-no-earlier-than-a-given-time)). |
-| `A memo was just added. Runs start once nothing new has come in for a minute…` | Debouncing for 1 minute without new memo additions. |
-| `The number of runs allowed per day has been reached…` | Reached **Runs per day** in the past 24 hours; wait or raise the limit (**Run now** still works). |
-| `The last run could not be sent, so auto-run is waiting…` | Exponential backoff from 5 minutes up to 4 hours after send failures; inspect **Not sent** runs in history. |
+| `It is outside the time set for auto-run, so nothing starts by itself.`<br>`It is outside the time set for auto-run. The next run can start at <time>.` | Outside the configured cron window; wait for the next window or click **Run now**. |
+| `Waiting for more memos: <n> of <m> so far. Runs start once <m> are waiting.`<br>`Waiting for more memos: <n> of <m> ready so far, and <k> more waiting for the memos they depend on. …` | Waiting memo count is below **Notes waiting to run** (prerequisite-blocked memos are excluded until prerequisites end well; see [Make a memo wait for another](#make-a-memo-wait-for-another)); add memos or click **Run now**. |
+| `Every waiting memo (<n>) waits for other memos of this category to finish first.` | All waiting memos depend on prerequisites ([Make a memo wait for another](#make-a-memo-wait-for-another)). |
+| `Every waiting memo (<n>) was handed back by its run and waits for its time.`<br>`Every waiting memo (<n>) was handed back by its run. The next may run at <time>.` | Deferred until the hand-back timestamp; even **Run now** waits ([A run hands its memo back](#a-run-hands-its-memo-back)). |
+| `Every waiting memo (<n>) waits for its start time.`<br>`Every waiting memo (<n>) waits for its start time. The next may run at <time>.` | Held until **Do not run before**; clear the timestamp to run sooner ([Run a memo no earlier than a given time](#run-a-memo-no-earlier-than-a-given-time)). |
+| `A memo was just added. Runs start once nothing new has come in for a minute.`<br>`A memo was just added. Runs start once nothing new has come in for a minute, at <time>.` | Debouncing for 1 minute without new memo additions. |
+| `The number of runs allowed per day has been reached, so nothing starts by itself.`<br>`The number of runs allowed per day has been reached. The next run can start at <time>.` | Reached **Runs per day** in the past 24 hours; wait or raise the limit (**Run now** still works). |
+| `The last run could not be sent, so auto-run is waiting a while before it tries again.`<br>`The last run could not be sent, so auto-run is waiting until <time> before it tries again.` | Exponential backoff from 5 minutes up to 4 hours after send failures; inspect **Not sent** runs in history. |
 | `A session is waiting for the <agent> usage limit to lift, so no new run starts.` | Another run on the same agent awaits a usage-limit reset. |
-| `This category is already running as many memos at once as it may…` | Reached **Sessions at the same time**; wait or raise up to 6. |
-| `Your limit is N open auto-runs across all categories…` | Reached your global concurrent auto-run cap; wait for an open run to finish. |
+| `This category is already running as many memos at once as it may. The next one starts when a run finishes.` | Reached **Sessions at the same time**; wait or raise up to 6. |
+| `Your limit is <N> open auto-runs across all categories. New runs can start when the open count drops below it.` | Reached your global concurrent auto-run cap; wait for an open run to finish. |
 
 #### When another notice shows
 
@@ -478,7 +481,7 @@ Pause, workspace restart, and tidy notices appear alongside status lines:
 | Situation | Resolution |
 |---|---|
 | Only **Waits for approval** memos exist | Approve them on the card before they enter **Waiting to run**. |
-| Next memo cannot be sent as-is | Exceeds 64 KB, 20 images, or has an invalid attachment path; click **Run now** to view the error and edit the memo. |
+| Next memo cannot be sent as-is | Exceeds 64 KB, 20 images, or has an invalid attachment path; click **Run now** to see `A memo in this category cannot be sent to a session as it is (too long, too many attachments, or an unusable attachment path). Edit the memo and try again.` and edit the memo. |
 | At your global session limit | Stop or clear unused sessions so new auto-run sessions can start. |
 
 ### A run stays open
@@ -486,7 +489,7 @@ Pause, workspace restart, and tidy notices appear alongside status lines:
 Check **Not finished** in run history:
 
 - `waiting for you`: Answer pending prompts (use **Answer and resume** on stopped cards without restarting first; starting without answering leaves it waiting).
-- `waiting on a watch or a timer`: Shows up to 5 watch IDs/sources (such as `w_42 (github)`); stop unneeded watches/timers inside the session.
+- `waiting on a watch or a timer`: Shows up to 5 watch IDs/sources (such as `w_42 (github)`), or simply `waiting on a watch or a timer` when recorded without names; stop unneeded watches/timers inside the session.
 - `waiting for a usage limit`: Resumes automatically once the limit lifts.
 - `working`: Session or child is active (overdue runs auto-stop after 1 hour of inactivity).
 - To close any open run manually, see [End a run yourself](#end-a-run-yourself).

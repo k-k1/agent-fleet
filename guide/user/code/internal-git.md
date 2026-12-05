@@ -9,7 +9,7 @@ English | [日本語](internal-git.ja.md)
 
 Host Git repositories inside your tenant without using GitHub or Bitbucket. No external account is required, and tenant members can clone and push between themselves. This works well for prototypes and internal-only code.
 
-Authentication is handled automatically without a separate connection step. Because the Control Plane serves this tab directly, you can manage internal repositories even while your workspace is stopped.
+Authentication is handled automatically without a separate connection step, and agents run `git push` and `git fetch` without prompting for a token. Because the Control Plane serves this tab directly, you can manage internal repositories even while your workspace is stopped.
 
 ## Create a repository
 
@@ -34,7 +34,7 @@ In both cases, follow the steps in [Clone a repository](clone.md).
 
 Click **Browse** to inspect files across branches without cloning.
 
-- Oversized files, binary files, and Git LFS files are not displayed in the browser preview; clone the repository to view them.
+- Oversized files, binary files, and Git LFS files are not displayed under **Browse**; clone the repository to view them.
 
 ## Rename or delete
 

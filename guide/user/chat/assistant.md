@@ -95,17 +95,17 @@ When set to **Recommended**, each agent defaults to a fast, low-cost conversatio
 
 | Agent | Default model |
 |---|---|
-| claude | Sonnet 5. Administrators can override the deployment-wide default. |
-| codex | Newest Luna in the model list. |
-| opencode | `opencode-go/glm-5.2` if available, otherwise `opencode/nemotron-3-ultra-free`. |
-| agy | Gemini 3.5 Flash. |
-| cursor | Cursor's own default (`Auto`). |
-| muse | Newest non-contributor model. |
+| claude | Uses Sonnet 5. Administrators can override the deployment-wide default. |
+| codex | Uses the newest Luna in the model list. |
+| opencode | Uses `opencode-go/glm-5.2` if available, otherwise `opencode/nemotron-3-ultra-free`. |
+| agy | Uses Gemini 3.5 Flash. |
+| cursor | Uses Cursor's own default (`Auto`). |
+| muse | Uses the newest non-contributor model. |
 
 - Hidden models are never selected. If no matching model is available, the CLI's own default is used.
 - Changing these settings does not affect already-started conversations.
 - To check which agent kinds support assistant chat, see the `Usable as the assistant chat` row in [Agents — what each kind can do](../../ref/agents.md). A cursor assistant runs read-only.
-- Model pricing and context limits are listed in [Check prices and usage](../agents/usage.md#see-model-list-prices).
+- Model pricing and context limits are listed in [Check prices and usage](../agents/usage.md#model-list-prices).
 
 The remaining settings on this tab (auto-responding to session reports, auto-pilot, auto-resuming interrupted turns, and the session output fetch limit) control Fleet Operator behavior ([Adjust the automatic replies](../fleet/operator.md#adjust-the-automatic-replies)).
 

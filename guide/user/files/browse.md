@@ -73,13 +73,13 @@ Inside the zip archive, everything is placed under a top-level `<folder name>/` 
 
 The tree refreshes automatically, so manual reloads are rarely necessary.
 
-- When a session finishes a turn and waits for input.
-- While a session is active (a running session's working directory updates every 20 seconds).
-- When returning to the browser tab or window.
-- When reopening a collapsed folder.
-- Immediately after cloning a repository, and after starting or stopping the workspace.
+- When a session finishes a turn and waits for input
+- While a session is active (running working directories refresh every 20 seconds)
+- When returning to the browser tab or window
+- When reopening a collapsed folder
+- Immediately after cloning or after starting or stopping the workspace
 
-Automatically added file entries are highlighted briefly. If none of these triggers apply, click the ⟳ button in the header to refresh manually.
+Automatically added file entries are highlighted for a few seconds. If none of these triggers apply, click the ⟳ button in the header to refresh manually.
 
 ## Troubleshooting
 

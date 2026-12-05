@@ -35,7 +35,7 @@ To clone a repository without a configured connection, set **Source** to **Enter
 
 | Field | Value |
 |---|---|
-| Clone URL | Repository URL in `https://…` or `git@…` format. |
+| Clone URL | Enter the repository URL in `https://…` or `git@…` format. |
 | Branch (optional) | Leave empty to use the default branch. |
 
 ## Start on a new branch

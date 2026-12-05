@@ -41,7 +41,7 @@ Stopped sessions cannot receive messages directly. Resume the session first or c
 
 Enter a **Category (when adding to the queue; optional)** and click **Add to queue** to hold the selection in the memo queue instead of sending immediately. Queued memos can be dispatched together by category ([Collect memos and hand them over](../chat/memos.md)).
 
-If added to a category with auto-run enabled, the memo waits to be executed by a session ([Run memos automatically](../chat/memo-auto-run.md)).
+If added to a category with auto-run settings, the memo waits to be executed by a session ([Run memos automatically](../chat/memo-auto-run.md)).
 
 For files inside a worktree without a known base repository, **Repository (when adding to the queue)** is also shown. Unless specified, the memo is placed under Common.
 
