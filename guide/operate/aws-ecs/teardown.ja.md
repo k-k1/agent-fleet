@@ -176,7 +176,7 @@ aws backup delete-backup-vault --backup-vault-name <vault>                      
 | ホストゾーン | 配備のものではない |
 | `/af-cp/*` のシークレット（残したとき） | 同じアカウントに再構築するため。`--purge-secrets` で消える |
 | **NAT ゲートウェイの Elastic IP** | 再構築しても同じアドレスから外へ出られるようにするため（[外向きの IP アドレスを固定する](egress-ip.ja.md)） |
-| **egress ゲートウェイの Elastic IP**（`GatewayEip`、`EgressRoute=gateway` でスタックが割り当てたとき） | 同上（[外向きの通信をゲートウェイで制御する](egress-gateway.ja.md#作り直しても残る)） |
+| **egress ゲートウェイの Elastic IP**（`GatewayEip`、`EgressRoute=gateway` でスタックが割り当てたとき） | 同上（[外向きの通信をゲートウェイで制御する](egress-gateway.ja.md#elastic-ip-の保持)） |
 | **通信の記録の S3 Bucket**（`EgressArchiveBucket`、`EgressArchive=create` のとき） | 中身をスタックより長く残すため |
 | `60-engines` のモデルの S3 Bucket | 同上。大きなモデルを Hugging Face から取り直すと時間が読めない |
 
