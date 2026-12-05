@@ -30,7 +30,7 @@ REAL_SED="$(command -v sed)"
 cat > "$STUB/sed" <<FAKE
 #!/usr/bin/env bash
 # Fails only the colon-form COMPOSE_FILE read when STUB_SED_FAIL is set; otherwise the real sed.
-case "\${STUB_SED_FAIL:-}\$*" in 1*COMPOSE_FILE*"[=:]"*) exit 2 ;; esac
+case "\${STUB_SED_FAIL:-}\$*" in 1*COMPOSE_FILE*"[=:]"*|2*"COMPOSE_FILE="*) exit 2 ;; 3*"/dev/stdin"*) exit 2 ;; esac
 exec "$REAL_SED" "\$@"
 FAKE
 chmod +x "$STUB/sed"
@@ -482,6 +482,16 @@ new_deploy 0.53.0; make_release 0.54.0 >/dev/null
 echo "COMPOSE_FILE: docker-compose.yml" > "$DEP/other.env"
 STUB_SED_FAIL=1 COMPOSE_ENV_FILES=other.env STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
 [ "$RC" != 0 ] && ! called 'config_files|compose (pull|stop|up)' || fail "failing sed: rc=$RC"
+
+echo "== case 31l: a failing first-stage sed stops the run; a system without /dev/stdin still reads the file =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+echo "COMPOSE_FILE=docker-compose.yml" > "$DEP/other.env"
+STUB_SED_FAIL=2 COMPOSE_ENV_FILES=other.env STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
+[ "$RC" != 0 ] && ! called 'config_files|compose (pull|stop|up)' || fail "failing first-stage sed: rc=$RC"
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+echo "COMPOSE_FILE=docker-compose.yml" > "$DEP/other.env"
+STUB_SED_FAIL=3 COMPOSE_ENV_FILES=other.env STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] && ! grep -q "config_files" "$LOG" || fail "no /dev/stdin: the file was not read: rc=$RC"
 
 echo "== case 32: a running proxy (even one a profile enabled) is stopped and brought back by name; an unlistable project stops the run =="
 new_deploy 0.53.0; make_release 0.54.0 >/dev/null

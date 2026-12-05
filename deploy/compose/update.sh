@@ -85,7 +85,9 @@ else die "neither curl nor wget is available"; fi
 # the last assignment, with a quoted value unquoted and an unquoted one cut at an inline " #".
 envval() {
   local v t
-  v="$(sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1=//p" "${2:-.env}" | tail -n 1)" || return 1
+  # A file argument of `-` reads stdin (no /dev/stdin reopen, which not every system offers).
+  local src=("${2:-.env}"); [ "${src[0]}" != "-" ] || src=()
+  v="$(sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1=//p" "${src[@]}" | tail -n 1)" || return 1
   t="${v#"${v%%[![:space:]]*}"}"
   case "$t" in \#*) [ "$t" = "$v" ] || t="" ;; esac   # `KEY= # note` is empty, as bash read it
   v="$t"
@@ -218,7 +220,7 @@ env_compose_file() {
     [ -f "$f" ] || continue
     # Capture first: a failure inside a process substitution would not stop the script.
     filtered="$(env_without_multiline "$f")" || die "cannot read $f to look for COMPOSE_FILE: nothing was changed"
-    v="$(envval COMPOSE_FILE /dev/stdin <<< "$filtered")" || return 1
+    v="$(envval COMPOSE_FILE - <<< "$filtered")" || return 1
     if [ -z "$v" ]; then
       v="$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE[[:space:]]*[=:][[:space:]]*//p' <<< "$filtered" | tail -n 1)" || return 1
       v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}"; v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
