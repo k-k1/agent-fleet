@@ -11,12 +11,12 @@ When a member reports that their home is full, some deployments let you grow it 
 
 ## How it works
 
-| User action | Agent action |
+| Action | Result |
 |---|---|
-| Set the size under **Size and limits** in the member detail | The workspace has that size from its next start |
-| Make the home disk bigger | On some deployments the home grows on the spot, while it runs |
-| Choose the machine | From the next start, the workspace lands on that kind of instance |
-| Allow boost | Members can raise their own next start one size up for a while |
+| Set the size under **Size and limits** in the member detail | The workspace has that size from its next start. |
+| Make the home disk bigger | On some deployments the home grows on the spot, while it runs. |
+| Choose the machine | From the next start, the workspace lands on that kind of instance. |
+| Allow boost | Members can raise their own next start one size up for a while. |
 
 ## Change the size
 
@@ -51,9 +51,9 @@ What the disk field refers to depends on the deployment. The field's name and th
 
 | Field name | What it is |
 |---|---|
-| **Workspace working disk** | A working disk for build intermediates and caches. **Its contents are wiped when the workspace stops** |
-| **Workspace home (persistent)** | The home (`~`) itself. Raising it grows the home they already have |
-| Workspace working disk (with "Reported for reference only; nothing enforces it.") | A figure for reference only. The disk size does not change |
+| **Workspace working disk** | A working disk for build intermediates and caches. **Its contents are wiped when the workspace stops.** |
+| **Workspace home (persistent)** | The home (`~`) itself. Raising it grows the home they already have. |
+| Workspace working disk (with "Reported for reference only; nothing enforces it.") | A figure for reference only. The disk size does not change. |
 
 On a deployment with a working disk, the workspace puts regenerable output there by itself:
 
@@ -88,7 +88,7 @@ The bigger size reaches the member's screen within a few tens of seconds. Nothin
 | "The home could not be grown" | One disk can only be changed once every 6 hours. The setting is saved, so save again later |
 | "There is no home yet" | It has never started. The home is created at that size |
 
-- Making the home smaller means discarding it. Contact the deployment administrator..
+- Making the home smaller means discarding it. Contact the deployment administrator.
 - A member whose home is nearly full, or whose last start could not install a CLI, appears under **Needs attention** in the roster ([Needs attention](../members/roster.md#attention-conditions)).
 - How members free up space themselves is in [See your machine and its usage](../../user/workspace/machine.md#free-up-the-home-disk).
 
@@ -120,11 +120,11 @@ Choosing a machine of a different CPU family, such as Intel and Arm, shows a war
 
 - The home is kept. What in it was built for one family is reinstalled automatically at start.
   - Reinstalled: the agent CLIs, Chromium, the selected JDK and node, and what the member installed (`pip install --user`, `uv tool`, `npm i -g`) as far as it is detected, normally at the same versions.
-- Not restored automatically:
-  - `node_modules` / `target` / `.venv` under `~/repos`. They are kept, but must be reinstalled with `npm ci` and the like.
-  - Binaries placed straight in `~/.local/bin`.
-  - A notification names the ones it detects, but detection has limits.
-  - A failed reinstall is retried at up to 3 later starts and named in the notification only after that ([af-arch-repair](../../ref/cli/af-arch-repair.md)).
+- The following are not restored automatically:
+  - `node_modules` / `target` / `.venv` under `~/repos` are kept, but must be reinstalled with `npm ci` and the like.
+  - Binaries placed straight in `~/.local/bin` are not restored automatically.
+- A notification names the items that were not restored and are detected. Detection has limits.
+- A failed reinstall is retried at up to 3 later starts and named in the notification only after that ([af-arch-repair](../../ref/cli/af-arch-repair.md)).
 - JDK and node versions that are not selected are not restored either. The member reinstalls them from [Toolchains](../../user/workspace/toolchains.md) if needed.
 
 ## Let members boost
@@ -137,7 +137,7 @@ Open **Tenant settings → Limits & idle**; the **Boost** card is under the defa
 |---|---|
 | **Allow members to boost** | Off initially. Nothing can be boosted while it is off. |
 | **Highest size a boost may reach** | The largest size a boost can land on. **The top of the class** puts no cap below the class's largest. |
-| **Monthly budget per member** | Boosted running hours per month. 0 means no budget. |
+| **Monthly budget per member** | Boosted running hours per month. Set this to 0 for no monthly limit. |
 
 ### How the monthly budget is counted
 

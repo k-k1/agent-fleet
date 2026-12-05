@@ -10,19 +10,19 @@ Set, per member, how many sessions they may run at once. The deployment administ
 
 ## How it works
 
-| User action | Agent action |
+| Action | Result |
 |---|---|
-| Set **Max sessions** in a member's detail | It applies from that member's next new session |
-| Check the tenant-wide limits under **Limits & idle** | The values in force appear. The deployment administrator changes them |
-| Decide whether to use the limit board | Whether members may show each other where they stand on usage limits |
+| Set **Max sessions** in a member's detail | It applies from that member's next new session. |
+| Check the tenant-wide limits under **Limits & idle** | The values in force appear. The deployment administrator changes them. |
+| Decide whether to use the limit board | Whether members may show each other where they stand on usage limits. |
 
 There are two kinds of limit: **tenant-wide** and **per member**.
 
 | Limit | Who sets it | What it counts |
 |---|---|---|
-| Max workspaces | Deployment administrator | Workspaces running at once in the tenant |
-| Max sessions (tenant) | Deployment administrator | Sessions one member runs at once. Applies to members with no limit of their own |
-| Max sessions (member) | **Tenant administrator** | Sessions that member runs at once |
+| Max workspaces | Deployment administrator | Workspaces running at once in the tenant. |
+| Max sessions (tenant) | Deployment administrator | Sessions one member runs at once. Applies to members with no limit of their own. |
+| Max sessions (member) | **Tenant administrator** | Sessions that member runs at once. |
 
 ## Set a member's limit
 

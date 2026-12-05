@@ -11,11 +11,11 @@ This page also describes where to look first when a member reports slowness or a
 
 ## How it works
 
-| User action | Agent action |
+| Action | Result |
 |---|---|
-| Open a member's detail | That member's workspace state and the memory, CPU and disk meters appear |
-| Open **Operations › Sessions** | The sessions running in the tenant right now, across members |
-| Revisit a limit or stop a workspace | A new limit applies to whatever starts next. A stopped workspace can be started again by the member |
+| Open a member's detail | That member's workspace state and the memory, CPU and disk meters appear. |
+| Open **Operations › Sessions** | The sessions running in the tenant right now, across members. |
+| Revisit a limit or stop a workspace | A new limit applies to whatever starts next. A stopped workspace can be started again by the member. |
 
 All of it is in **Tenant settings** (the account menu at the top right).
 
@@ -28,11 +28,11 @@ and three meters under **Workspace resources**.
 
 | Meter | What it shows |
 |---|---|
-| Memory | Use, the limit and the percentage |
-| CPU | Utilization. "1 core = 100%", so 200% means two cores' worth |
-| Disk | Home use and the allocation |
+| Memory | Use, the limit and the percentage. |
+| CPU | Utilization. "1 core = 100%", so 200% means two cores' worth. |
+| Disk | Home use and the allocation. |
 
-- The values change every few seconds. As usage rises a meter turns to a warning colour, then to a danger colour.
+- The values change every few seconds. As usage rises a meter turns to a warning color, then to a danger color.
 - **"–" means "cannot be measured right now", not zero.** CPU needs two readings, so it stays "–" for a few seconds after a start.
 - A stopped workspace shows disk use only. On AWS the values are read from inside the workspace, so a stopped one shows no meters at all, disk included.
 
@@ -78,7 +78,7 @@ Members can continue once they stop some of what is running. If a member reaches
 ## When someone says it is heavy or slow
 
 1. **Look at the whole picture in Operations › Sessions.** How many things are running, and is one person or repository dominating?
-2. **Open the likely member's detail and read the meters.** If memory or disk has changed colour, that workspace is the cause. CPU spikes briefly, so judge by whether it stays high.
+2. **Open the likely member's detail and read the meters.** If memory or disk has changed color, that workspace is the cause. CPU spikes briefly, so judge by whether it stays high.
 3. **Act.** For a one-off runaway, ask the member to stop the session. Only when they cannot be reached, or it is clearly running away, [force-stop the workspace](idle-stop.md#force-stop-a-workspace).
 4. **If it keeps happening, adjust a limit.** For one person, [the session limit](session-limits.md) or [the workspace size](workspace-size.md). For the whole tenant, ask the deployment administrator to revisit the tenant limits or [idle auto-stop](idle-stop.md).
 

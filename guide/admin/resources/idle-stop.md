@@ -11,11 +11,11 @@ and you can force-stop a workspace that is running away.
 
 ## How it works
 
-| User action | Agent action |
+| Action | Result |
 |---|---|
-| Read **Idle-stop outlook** in the member detail | When it will stop, or what is holding it open |
-| Press **Force-stop the workspace** | The workspace stops. The home is kept and the member can start it again |
-| To change how long until it stops, ask the deployment administrator | The deployment administrator changes the tenant's idle auto-stop |
+| Read **Idle-stop outlook** in the member detail | It shows when the workspace will stop, or what is holding it open. |
+| Press **Force-stop the workspace** | The workspace stops. The home is kept and the member can start it again. |
+| To change how long until it stops, ask the deployment administrator | The deployment administrator changes the tenant's idle auto-stop. |
 
 Stopping keeps everything in the home. The member just starts it again from the Console next time.
 
@@ -66,18 +66,18 @@ You can stop a workspace with a runaway session, or one left using resources.
 2. In the confirmation dialog, press **Stop**.
 
 - It can be pressed while the workspace is running or starting. A start that never finishes can be called off this way too.
-- **The home is kept.** The member can start it again from the Console. It only pauses the workspace.
+- **The home is kept.** The member can start it again from the Console. The workspace stops, and the home is kept.
 
 ### When it says Not responding
 
 When a running workspace's Agent has not answered for several minutes, **Not responding** appears next to the state in the member detail, and the Console sends a notification.
-The usual cause is running out of memory. Force-stop resolves it; the Control Plane does not stop it by itself (unless the deployment has turned that stop on).
+The usual cause is running out of memory. Force-stop stops the unresponsive workspace; the Control Plane does not stop it by itself (unless the deployment has turned that stop on).
 The force-stop button works even when the Agent is stuck.
 
 ### Actions that cannot be undone
 
 Under **Operations**, **Cannot be undone** holds **Clean home**, **Delete backups**, **Remove member**, **Destroy workspace** and **Delete this member**.
-Unlike force-stop, these cannot be reversed. Before pressing one, read what the confirmation dialog says it keeps and deletes.
+Tenant administrators can run all of them, but unlike force-stop they cannot be reversed. Before pressing one, read what the confirmation dialog says it keeps and deletes.
 How to use them is in [Remove a member](../members/remove.md).
 
 When something needs fixing on the host, such as a broken container that a restart does not fix, ask the deployment administrator.
