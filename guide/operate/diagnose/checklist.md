@@ -102,11 +102,11 @@ A flag indicates a mapping to investigate. Verify the mapping with the affected 
 ### Loss of `AF_MASTER_KEY`
 
 Every stored credential and **every past backup become permanently undecryptable**. There is no way back.
-Keep it in a vault separate from the data, and back it up separately ([Understand the threat model and residual risks](../secure/threat-model.md#prepare-for-the-remaining-risks)).
+Keep it in a vault separate from the data, and back it up separately ([Understand the threat model and residual risks](../secure/threat-model.md#mitigate-residual-risks)).
 
 ### Backup contents
 
-The database, every user's home, the plaintext Claude state and Caddy's certificates. Not `shared/jvm` (it can be fetched again) and not `AF_MASTER_KEY` ([Back up and restore](../run/backup-restore.md#what-the-archive-holds)).
+The database, every user's home, the plaintext Claude state and Caddy's certificates. Not `shared/jvm` (it can be fetched again) and not `AF_MASTER_KEY` ([Back up and restore](../run/backup-restore.md#backup-contents)).
 
 ### Offline deployments
 

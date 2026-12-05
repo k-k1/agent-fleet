@@ -167,7 +167,7 @@ source_of_truth: "個人/テナント設定は Console、デプロイメント�
 | 読み上げ | 音声エンジンのモードと、共通の読み仮名辞書 | [読み上げエンジンを動かす](../operate/engines/read-aloud.ja.md) |
 | 見た目 | このデプロイメントの色とラベル。ほかのデプロイメントと見分けるため | [複数のデプロイメントを見分ける](../operate/run/deployment-label.ja.md) |
 | 開発用ログイン | プレビュー用サブドメイン上のアプリ向けの、開発用 OIDC IdP のスイッチ | [開発用サインインを使う](../operate/secure/dev-signin.ja.md#開発用-oidc-idp-をオンオフする) |
-| 新リリースの通知 | 新しいリリースが出たことを知らせるお知らせのスイッチ（デプロイメント管理者だけ。オフにすると問い合わせない） | [新しいリリースに気づく](../operate/run/upgrade.ja.md#新しいリリースに気づく) |
+| 新リリースの通知 | 新しいリリースが出たことを知らせるお知らせのスイッチ（デプロイメント管理者だけ。オフにすると問い合わせない） | [新しいリリースに気づく](../operate/run/upgrade.ja.md#新リリースの通知) |
 | モデルの利用 | だれが決めているか（運用者の設定は読むだけ）、全テナント共通の制限、テナントの一覧（各テナントのページでそのテナントへの制限と提供モデルの許可を変える）、提供モデルの接続元 | [メンバーが使えるモデルを決める](../admin/access/model-access.ja.md#デプロイメント管理者向けの設定) |
 | 推論エンジン | 自前エンジンのモード・GPU クラス・モデルカタログ・状態と稼働実績 | [自前の GPU で推論エンジンを動かす](../operate/engines/gpu.ja.md) |
 | API トークン | モデル取り込み用の Hugging Face と Civitai のトークン、Civitai Red のスイッチ | [推論エンジンにモデルを取り込む](../operate/engines/models.ja.md#トークンを登録する) |
@@ -197,7 +197,7 @@ source_of_truth: "個人/テナント設定は Console、デプロイメント�
 | `AF_WEB_PUSH`・`AF_WEB_PUSH_VAPID_PRIVATE_KEY`・`AF_WEB_PUSH_SUBJECT`・`AF_WEB_PUSH_ENDPOINT_HOSTS`・`AF_NOTIFICATION_DRAIN_INTERVAL` | メンバーのスマートフォンやコンピュータへの Web Push。`true` のときだけオンになり、そのときは VAPID の秘密鍵と `mailto:` か `https:` の連絡先が必須です。どちらかが欠けているか形式が違うと、Control Plane は警告をログに出して Web Push なしで動きます。デフォルトはオフです（[Web Push をオンにする](../operate/run/web-push.ja.md)）。 |
 | `AF_MCP_OAUTH_TRUSTED_HOSTS` | MCP OAuth が信頼するクライアントのホスト、または `https://host/path` の URL プレフィックス（カンマ区切り。ホスト名だけなら全パス）。デフォルトは `https://claude.ai/api/mcp/auth_callback`・`claude.com`・`chatgpt.com`、`none` でループバックのクライアントだけ。管理モーダルの **MCP ログイン許可ホスト**で保存した一覧がこの変数に優先します（[MCP のサインインを運用する](../operate/secure/mcp.ja.md#信頼するクライアントのホストを決める)）。 |
 | `AF_DATA_DURABLE_REQUIRED` | Control Plane のデータ領域の永続性チェックを制御します。[内部 Git の永続ストレージ](#内部-git-の永続ストレージ)を参照してください。 |
-| `AF_EFS_BACKUP` | 手動設定は不要です。`ecs` / `ecs-ec2` で `update.sh` と `standup.sh` が ingress スタックの `EfsBackup` パラメータ（`present`・`off`・`missing`）から設定します。`missing` なら管理画面に「日次の EFS バックアップがない」バナーが表示されます（[アップグレードする](../operate/run/upgrade.ja.md#efs-バックアップがないという通知)）。 |
+| `AF_EFS_BACKUP` | 手動設定は不要です。`ecs` / `ecs-ec2` で `update.sh` と `standup.sh` が ingress スタックの `EfsBackup` パラメータ（`present`・`off`・`missing`）から設定します。`missing` なら管理画面に「日次の EFS バックアップがない」バナーが表示されます（[アップグレードする](../operate/run/upgrade.ja.md#efs-バックアップの警告)）。 |
 | `AF_SESSION_IDLE_TIMEOUT`・`AF_WS_IDLE_TIMEOUT`・`AF_BACKGROUND_HOLD_MAX`・`AF_WORKSPACE_START_DEADLINE` | アイドル状態のセッションとワークスペースを停止するまでの時間です。[上限とデフォルト値](limits.ja.md#デプロイメントで設定する上限)と[アイドル停止と強制停止を使う](../operate/run/idle-stop.ja.md#アイドル自動停止の時間を決める)を参照してください。 |
 | `AF_MEMO_QUEUE_REPO_SETTINGS` | メンバーが、メモのカテゴリの自動実行の設定をリポジトリの `.agent-fleet/autorun.yaml` と比べ、違いを承認し、自分の設定を YAML で書き出せるか（[自動実行の設定をリポジトリに置く](../user/chat/memo-auto-run-repo-file.ja.md)）。デフォルトではオンです。`0`、`false`、`no`、`off` で無効化できます。無効時は Console にカードが表示されず、API は HTTP 404 を返します。承認済みの設定は保持されます。それ以外の値ではデフォルトを使用します。 |
 | `AF_MEMO_QUEUE_REPO_RECHECK` | リポジトリにある自動実行の設定ファイルの再確認間隔を指定します。[自動実行の設定ファイルの再確認](#自動実行の設定ファイルの再確認)を参照してください。 |

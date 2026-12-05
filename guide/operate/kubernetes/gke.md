@@ -254,7 +254,7 @@ Keep the overlay in an administrator-managed repository or secret store outside 
 
 ### Archive egress events (optional)
 
-The CP can write each past UTC day of raw egress events to Cloud Storage before it purges them (`AF_EGRESS_ARCHIVE_URL`; [Control outbound traffic](../secure/egress.md#keep-the-records)). It is off by default: with `egress_archive = false` the plan has no bucket, no grant and no new setting for the CP.
+The CP can write each past UTC day of raw egress events to Cloud Storage before it purges them (`AF_EGRESS_ARCHIVE_URL`; [Control outbound traffic](../secure/egress.md#log-retention-and-archiving)). It is off by default: with `egress_archive = false` the plan has no bucket, no grant and no new setting for the CP.
 
 | Variable | Default | Meaning |
 |---|---|---|

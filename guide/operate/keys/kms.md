@@ -128,5 +128,5 @@ It changes only who can read the stored value. The value itself must not change 
 
 - [Give each home its own key](home-keys.md)
 - [Rotate the bridge tokens](bridge-tokens.md)
-- The threats this answers are in [Understand the threat model and residual risks](../secure/threat-model.md#prepare-for-the-remaining-risks)
+- The threats this answers are in [Understand the threat model and residual risks](../secure/threat-model.md#mitigate-residual-risks)
 - [Turn on optional features with stack parameters](../aws-ecs/options.md#configure-kms-encryption-at-rest)

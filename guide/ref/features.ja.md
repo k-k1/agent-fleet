@@ -178,11 +178,11 @@ Agent Fleet の機能、必要なロール、Console 上の場所を確認でき
 | 入口・TLS・サインイン方法 | デプロイメント管理者 | シェル | [サインイン](../operate/signin/overview.ja.md) |
 | 監査ログと egress 統制 | デプロイメント管理者 | 管理 | [外向きの通信を制御する](../operate/secure/egress.ja.md) |
 | MCP OAuth が信頼するクライアントのホスト | デプロイメント管理者（super_admin）| 管理 → MCP ログイン許可ホスト | [MCP のサインインを運用する](../operate/secure/mcp.ja.md#信頼するクライアントのホストを決める) |
-| 新しいリリースが出たことのお知らせ（Compose・ECS・Kubernetes） | デプロイメント管理者（super_admin）| 管理 → デプロイメント全体 → 新リリースの通知 | [新しいリリースに気づく](../operate/run/upgrade.ja.md#新しいリリースに気づく) |
+| 新しいリリースが出たことのお知らせ（Compose・ECS・Kubernetes） | デプロイメント管理者（super_admin）| 管理 → デプロイメント全体 → 新リリースの通知 | [新しいリリースに気づく](../operate/run/upgrade.ja.md#新リリースの通知) |
 | プレビュー URL 用の開発用 OIDC IdP | デプロイメント管理者（super_admin）| 管理 → 開発用ログイン | [開発用サインインを使う](../operate/secure/dev-signin.ja.md#開発用-oidc-idp-をオンオフする) |
 | AWS KMS による保存時のキーと、ホームごとの専用キー | デプロイメント管理者 | スタックのパラメータ → シェル | [保存時のキーを AWS KMS にする](../operate/keys/kms.ja.md)・[ホームごとにキーを分ける](../operate/keys/home-keys.ja.md) |
 | このデプロイメントの色とラベル（見た目）| デプロイメント管理者（super_admin）| 管理 → 見た目 | [複数のデプロイメントを見分ける](../operate/run/deployment-label.ja.md) |
-| 使わない間のデプロイメントの一時停止 | デプロイメント管理者 | シェル | [アイドル停止と強制停止を使う](../operate/run/idle-stop.ja.md#使わないあいだ配備を一時停止する) |
+| 使わない間のデプロイメントの一時停止 | デプロイメント管理者 | シェル | [アイドル停止と強制停止を使う](../operate/run/idle-stop.ja.md#デプロイメントを一時停止する) |
 | 監視連携 | デプロイメント管理者 | 設定 → 運用・監視 | [監視ツールとつなぐ](../user/integrations/ops-monitoring.ja.md) |
 | スロットのプールとインスタンス種別 | デプロイメント管理者 | 管理 | [deploy-targets.md](deploy-targets.ja.md) |
 | 起動テンプレート変更後のスロットの入れ替え | デプロイメント管理者（super_admin）| 管理 → スロット | [スロットを入れ替える・止める](../operate/aws-ecs/slot-maintenance.ja.md#古いスロット) |

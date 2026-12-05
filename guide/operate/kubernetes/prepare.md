@@ -93,7 +93,7 @@ To use `enable_private_endpoint` on the initial deployment, provision the VPC an
 - [ ] D-13 Identify the Cloud NAT static IP address used by workspaces for outbound traffic
 - [ ] If archiving is required, enable `egress_archive` and add Terraform's `egress_archive_env` to `cp.env`
 
-See [Egress capabilities and limits](../secure/egress.md#what-it-can-hold) for what GKE can log. GKE does not enforce egress restrictions.
+See [Egress capabilities and limits](../secure/egress.md#controls-by-deployment-type) for what GKE can log. GKE does not enforce egress restrictions.
 
 [Archiving to Cloud Storage](gke.md#archive-egress-events-optional) is a separate setting. The archive stores the per-connection events received by the Control Plane. The standard GKE configuration has no event sender, so enabling the archive alone does not record connections.
 
