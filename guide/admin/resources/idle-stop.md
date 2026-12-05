@@ -11,7 +11,7 @@ and you can force-stop a workspace that is running away.
 
 ## How it works
 
-| What you do | What happens |
+| User action | Agent action |
 |---|---|
 | Read **Idle-stop outlook** in the member detail | When it will stop, or what is holding it open |
 | Press **Force-stop the workspace** | The workspace stops. The home is kept and the member can start it again |
@@ -21,7 +21,7 @@ Stopping keeps everything in the home. The member just starts it again from the 
 
 ## How idle auto-stop works
 
-The deployment administrator sets idle auto-stop per tenant. The values do not appear on your screen, so ask the deployment administrator if you need them.
+The deployment administrator sets idle auto-stop per tenant. The values do not appear on this screen. Ask the deployment administrator if you need them.
 
 | Setting | What it stops | Deployment default |
 |---|---|---|
@@ -30,10 +30,10 @@ The deployment administrator sets idle auto-stop per tenant. The values do not a
 | **Max hold by background work** | How long background work started by an idle session (a dev server, a `run_in_background` task) may keep the workspace up | 2 hours |
 | **Workspace stop after** | A workspace nobody is connected to and with no running session. The whole container stops | 2 hours |
 
-- Times are written like `30m` (minutes), `2h` (hours), `90s` (seconds). Empty follows the deployment default; `0` never stops (the hold is unbounded)
-- Each deployment can change its defaults. The exact values are in [Limits and defaults](../../ref/limits.md#deployment-defaults-and-limits)
-- A session awaiting a decision does not hold off **Workspace stop after**
-- A stopped session moves to the archive after 7 days. It is not deleted, and its working copy stays. Members can change the period in their own settings
+- Times are written like `30m` (minutes), `2h` (hours), `90s` (seconds). Empty follows the deployment default; `0` never stops (the hold is unbounded).
+- Each deployment can change its defaults. The exact values are in [Limits and defaults](../../ref/limits.md#deployment-defaults-and-limits).
+- A session awaiting a decision does not hold off **Workspace stop after**.
+- A stopped session moves to the archive after 7 days. It is not deleted, and its working copy stays. Members can change the period in their own settings.
 
 When a member wants a long job to keep running, they pin the session with "Keep awake" ([Stop when done, or keep a session awake](../../user/sessions/auto-stop.md)).
 
@@ -59,25 +59,25 @@ The values are what the last sweep observed, so they can lag by up to one sweep 
 
 You can stop a workspace with a runaway session, or one left using resources.
 
-1. Under **Operations** in the member detail, press **Force-stop the workspace**
+1. Under **Operations** in the member detail, press **Force-stop the workspace**.
 
    ![The member detail's Operations: the Force-stop the workspace and Rotate git token buttons, and under the rule, Cannot be undone with Remove member](../../assets/admin-res-stop-en-light.webp)
 
-2. In the confirmation dialog, press **Stop**
+2. In the confirmation dialog, press **Stop**.
 
-- It can be pressed while the workspace is running or starting. A start that never finishes can be called off this way too
-- **The home is kept.** The member can start it again from the Console. It only pauses things
+- It can be pressed while the workspace is running or starting. A start that never finishes can be called off this way too.
+- **The home is kept.** The member can start it again from the Console. It only pauses the workspace.
 
 ### When it says Not responding
 
 When a running workspace's Agent has not answered for several minutes, **Not responding** appears next to the state in the member detail, and the Console sends a notification.
-The usual cause is running out of memory. Force-stop is the way out; the Control Plane does not stop it by itself (unless the deployment has turned that stop on).
+The usual cause is running out of memory. Force-stop resolves it; the Control Plane does not stop it by itself (unless the deployment has turned that stop on).
 The force-stop button works even when the Agent is stuck.
 
 ### Actions that cannot be undone
 
 Under **Operations**, **Cannot be undone** holds **Clean home**, **Delete backups**, **Remove member**, **Destroy workspace** and **Delete this member**.
-You can run all of them, but unlike force-stop they cannot be reversed. Before pressing one, read what the confirmation dialog says it keeps and deletes.
+Unlike force-stop, these cannot be reversed. Before pressing one, read what the confirmation dialog says it keeps and deletes.
 How to use them is in [Remove a member](../members/remove.md).
 
 When something needs fixing on the host, such as a broken container that a restart does not fix, ask the deployment administrator.

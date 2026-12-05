@@ -6,12 +6,12 @@ audience: "Tenant administrators who decide a member's workspace memory, CPU, di
 
 English | [日本語](workspace-size.ja.md)
 
-Decide, per member, the workspace's memory, CPU and disk, and on some deployments the kind of machine.
-When someone says their home is full, some deployments let you grow it on the spot.
+Set, per member, the workspace's memory, CPU and disk, and on some deployments the kind of machine.
+When a member reports that their home is full, some deployments let you grow it on the spot.
 
 ## How it works
 
-| What you do | What happens |
+| User action | Agent action |
 |---|---|
 | Set the size under **Size and limits** in the member detail | The workspace has that size from its next start |
 | Make the home disk bigger | On some deployments the home grows on the spot, while it runs |
@@ -20,9 +20,9 @@ When someone says their home is full, some deployments let you grow it on the sp
 
 ## Change the size
 
-1. Pick a member under **Tenant settings → Members** to open the member detail
-2. On the **Size and limits** card, press **Change**
-3. Enter the values under **Workspace size** and press **Save**
+1. Pick a member under **Tenant settings → Members** to open the member detail.
+2. On the **Size and limits** card, press **Change**.
+3. Enter the values under **Workspace size** and press **Save**.
 
 ![Size and limits with Change opened: under Workspace size, the Workspace memory (required) and Workspace home (persistent) fields and the 8 GiB and 16 GiB size buttons, then the Session limit field and the Save button](../../assets/admin-res-size-en-light.webp)
 
@@ -32,11 +32,11 @@ When someone says their home is full, some deployments let you grow it on the sp
 | CPU | 1024 = 1 vCPU | Deployment default |
 | Disk | GB | Deployment default |
 
-- The three are set independently. The **Size** buttons (S / M / L / XL / 2XL) are a shortcut that fills all three at once
-- On a deployment where a workspace gets a whole instance, there is no CPU field and the memory field reads **Workspace memory (required)**. The size buttons become the memory steps, and the amount you enter picks the instance
-- On AWS Fargate only certain memory and CPU pairs exist. A pair that does not fit is raised, at start, to the smallest valid size that holds it. That is why raising CPU can raise memory too
-- A value above the deployment's or the tenant's ceiling stops at the ceiling. CPU or disk above the deployment's ceiling is refused when you save
-- **Session limit** on the same form is in [Set session limits](session-limits.md#set-a-members-limit)
+- The three are set independently. The **Size** buttons (S / M / L / XL / 2XL) are a shortcut that fills all three at once.
+- On a deployment where a workspace gets a whole instance, there is no CPU field and the memory field reads **Workspace memory (required)**. The size buttons become the memory steps, and the amount you enter picks the instance.
+- On AWS Fargate only certain memory and CPU pairs exist. A pair that does not fit is raised, at start, to the smallest valid size that holds it. That is why raising CPU can raise memory too.
+- A value above the deployment's or the tenant's ceiling stops at the ceiling. CPU or disk above the deployment's ceiling is refused when you save.
+- **Session limit** on the same form is in [Set session limits](session-limits.md#set-a-members-limit).
 
 ### When it takes effect
 
@@ -75,9 +75,9 @@ before this was added) are in [af-scratch](../../ref/cli/af-scratch.md#where-thi
 
 When someone asks for more home space, a deployment whose disk field reads **Workspace home (persistent)** lets you grow it on the spot. There is no need to ask the deployment administrator.
 
-1. Open **Size and limits → Change** in the member detail
-2. Enter a bigger number (GB) than now in **Workspace home (persistent)** and save
-3. When the card shows something like **Growing the home from 50 to 80 GiB. The workspace keeps running.**, it has been accepted
+1. Open **Size and limits → Change** in the member detail.
+2. Enter a bigger number (GB) than now in **Workspace home (persistent)** and save.
+3. When the card shows something like **Growing the home from 50 to 80 GiB. The workspace keeps running.**, it has been accepted.
 
 The bigger size reaches the member's screen within a few tens of seconds. Nothing in the home is lost.
 
@@ -88,39 +88,44 @@ The bigger size reaches the member's screen within a few tens of seconds. Nothin
 | "The home could not be grown" | One disk can only be changed once every 6 hours. The setting is saved, so save again later |
 | "There is no home yet" | It has never started. The home is created at that size |
 
-- Making it smaller means throwing the home away. Talk to the deployment administrator
-- A member whose home is nearly full, or whose last start could not install a CLI, appears under **Needs attention** in the roster ([Needs attention](../members/roster.md#attention-conditions))
-- How members free up space themselves is in [See your machine and its usage](../../user/workspace/machine.md#free-up-the-home-disk)
+- Making the home smaller means discarding it. Contact the deployment administrator..
+- A member whose home is nearly full, or whose last start could not install a CLI, appears under **Needs attention** in the roster ([Needs attention](../members/roster.md#attention-conditions)).
+- How members free up space themselves is in [See your machine and its usage](../../user/workspace/machine.md#free-up-the-home-disk).
 
 ## Choose the machine
 
 On some deployments, **Machine** appears at the top of **Workspace size**. It picks the kind of instance, not a size.
-Each kind has its own price and speed, and the names and what they mean are the deployment administrator's. When unsure, the default is fine.
+Each kind has its own price and speed, and the names and what they mean are set by the deployment administrator. When unsure, keep the default.
 
 | Where you choose | What it affects |
 |---|---|
 | **Default machine** under **Tenant settings → Limits & idle** | Every member who has not chosen a machine |
 | **Machine** in the member detail | That member only. **Tenant default** follows the tenant's default |
 
-- A member's own choice wins over the tenant default. Changing the tenant default does not affect members with their own machine
-- The roster card shows the instance type the member lands on at their next start. Hover for the machine's name
-- The memory number means the same whatever the machine. The machine picks the set of steps, and memory picks the step within it
+- A member's own choice wins over the tenant default. Changing the tenant default does not affect members with their own machine.
+- The roster card shows the instance type the member lands on at their next start. Hover for the machine's name.
+- The memory number means the same whatever the machine. The machine picks the set of steps, and memory picks the step within it.
 
 **A machine that is cheaper per hour is not necessarily cheaper.** You pay for the time the instance runs, so a slower machine takes longer for the same work.
 
 | How the member spends their time | Machine that suits |
 |---|---|
-| Running builds and tests all the time | A fast one. A cheap one loses the saving to the extra time |
-| Mostly reading, thinking, waiting for the agent | A cheap one. It really is cheaper by that much |
-| Hard to say | One that wins on both, if there is one. Otherwise the default |
+| Running builds and tests all the time | A fast one. A cheap one loses the saving to the extra time. |
+| Mostly reading, thinking, waiting for the agent | A cheap one. It is cheaper by that much. |
+| Hard to say | One that wins on both, if there is one. Otherwise the default. |
 
 ### When the CPU family changes
 
 Choosing a machine of a different CPU family, such as Intel and Arm, shows a warning on the form and makes the next start a few minutes longer.
 
-- The home is kept. What in it was built for one family is reinstalled automatically at start: the agent CLIs, Chromium, the selected JDK and node, and what the member installed (`pip install --user`, `uv tool`, `npm i -g`) as far as it is detected, normally at the same versions
-- Not restored automatically: `node_modules` / `target` / `.venv` under `~/repos` (kept, but reinstall them with `npm ci` and the like) and binaries placed straight in `~/.local/bin`. A notification names the ones it detects; detection has limits. A failed reinstall is retried at up to 3 later starts and named in the notification only after that ([af-arch-repair](../../ref/cli/af-arch-repair.md))
-- JDK and node versions that are not selected are not restored either. The member reinstalls them from [Toolchains](../../user/workspace/toolchains.md) if needed
+- The home is kept. What in it was built for one family is reinstalled automatically at start.
+  - Reinstalled: the agent CLIs, Chromium, the selected JDK and node, and what the member installed (`pip install --user`, `uv tool`, `npm i -g`) as far as it is detected, normally at the same versions.
+- Not restored automatically:
+  - `node_modules` / `target` / `.venv` under `~/repos`. They are kept, but must be reinstalled with `npm ci` and the like.
+  - Binaries placed straight in `~/.local/bin`.
+  - A notification names the ones it detects, but detection has limits.
+  - A failed reinstall is retried at up to 3 later starts and named in the notification only after that ([af-arch-repair](../../ref/cli/af-arch-repair.md)).
+- JDK and node versions that are not selected are not restored either. The member reinstalls them from [Toolchains](../../user/workspace/toolchains.md) if needed.
 
 ## Let members boost
 
@@ -130,16 +135,27 @@ Open **Tenant settings → Limits & idle**; the **Boost** card is under the defa
 
 | Field | Meaning |
 |---|---|
-| **Allow members to boost** | Off to begin with. Nothing can be boosted while it is off |
-| **Highest size a boost may reach** | The largest size a boost can land on. **The top of the class** puts no cap below the class's largest |
-| **Monthly budget per member** | Boosted running hours per month, 0 for none. They are the hours a member's workspace ran on a boosted size this month (UTC), from the start (its boot included) to the stop, including hours after the boost ended while it kept running; hours granted but never started, and a start that never came up, do not count. With `AF_USAGE_SAMPLE_INTERVAL=0` the hours are not counted and the budget is not enforced. Once they reach the budget, the member cannot boost or extend a boost until next month. A boost already on still applies until it ends, and a running workspace is not stopped |
+| **Allow members to boost** | Off initially. Nothing can be boosted while it is off. |
+| **Highest size a boost may reach** | The largest size a boost can land on. **The top of the class** puts no cap below the class's largest. |
+| **Monthly budget per member** | Boosted running hours per month. 0 means no budget. |
 
-- A boost applies at the member's next start only. A running workspace is never restarted or shrunk by it
-- It is checked again at every start; when it no longer fits (the tenant switched it off, the class changed, the size is above a ceiling), it is not applied and the member's usual size is used
-- The roster card shows **boosted** next to the size a member's next start uses
-- Under the fields, the card lists this month's boosted running hours (UTC) of every member who has any, most first, against the budget. A member at the budget is marked **budget reached**, and one past it **over by** the hours: a workspace already running on a boosted size is not stopped at the budget, so the hours can pass it. The list stays after boost is switched off, for the hours run earlier in the month. Where the hours are not counted it is not shown
-- The member detail shows the same member's hours as a **Boost this month** line under the cloud cost card
-- On a deployment with no machine sizes to boost between, the card says so and there is nothing to set
+### How the monthly budget is counted
+
+- It counts the hours a member's workspace ran on a boosted size this month (UTC), from the start (its boot included) to the stop. This includes hours after the boost ended while the workspace kept running.
+- Hours granted but never started, and a start that never came up, do not count.
+- With `AF_USAGE_SAMPLE_INTERVAL=0` the hours are not counted and the budget is not enforced.
+- Once the hours reach the budget, the member cannot boost or extend a boost until next month. A boost already on still applies until it ends, and a running workspace is not stopped.
+
+### Boost behavior and display
+
+- A boost applies at the member's next start only. A running workspace is never restarted or shrunk by it.
+- It is checked again at every start; when it no longer fits (the tenant switched it off, the class changed, the size is above a ceiling), it is not applied and the member's usual size is used.
+- The roster card shows **boosted** next to the size a member's next start uses.
+- Under the fields, the card lists this month's boosted running hours (UTC) of every member who has any, most first, against the budget. A member at the budget is marked **budget reached**, and one past it **over by** the hours.
+- A workspace already running on a boosted size is not stopped at the budget, so the hours can pass it.
+- The list stays after boost is switched off, for the hours run earlier in the month. Where the hours are not counted it is not shown.
+- The member detail shows the same member's hours as a **Boost this month** line under the cloud cost card.
+- On a deployment with no machine sizes to boost between, the card says so and there is nothing to set.
 
 ## Related
 
