@@ -198,13 +198,15 @@ env_without_multiline() {
   # Read through stdin: a file name containing `=` would be taken by awk as an assignment.
   # Both quote kinds honour a backslash escape (compose-go), and the key may be any
   # `name[0]`-style text up to the first `=` or `:`; a leading UTF-8 BOM is dropped.
+  # `#` is excluded from the whole key: a comment indented with a blank this filter does not
+  # know (U+2003, say) must not read as a key, or its `# NOTE="x` would open a quote.
   awk -v sq="'" '
     FNR == 1 { sub(/^\357\273\277/, "") }
     inq != "" { t = $0; gsub(/\\./, "", t); if (index(t, inq) > 0) inq = ""; next }
     { print
       # compose-go also counts NBSP, NEL, VT, form feed and CR as blanks: match on a copy where they are spaces.
       m = $0; gsub(/\302\240|\302\205|[\013\014\015]/, " ", m)
-      if (match(m, /^[ \t]*(export[ \t]+)?[^ \t#=:][^=:]*[=:]/)) {
+      if (match(m, /^[ \t]*(export[ \t]+)?[^ \t#=:][^#=:]*[=:]/)) {
         v = substr(m, RLENGTH + 1); sub(/^[ \t]+/, "", v); c = substr(v, 1, 1); t = substr(v, 2)
         gsub(/\\./, "", t)
         if ((c == "\"" || c == sq) && index(t, c) == 0) inq = c } }' < "$1"
@@ -230,10 +232,17 @@ env_compose_file() {
   done
   printf '%s' "$out"
 }
-ENV_CF=""
+# Reuse the container's label only when neither the shell nor an env file sets COMPOSE_FILE.
+# A function with a local keeps the lookup's result out of the global namespace: an exported
+# ENV_CF that a compose file interpolates must not change between `compose ps` and `up`.
 # A failed read must stop the run: inside $(...) a die would only end the subshell.
-[ -n "${COMPOSE_FILE:-}" ] || ENV_CF="$(env_compose_file)" || exit 1
-if [ -z "${COMPOSE_FILE:-}" ] && [ -z "$ENV_CF" ] && [ -n "$CP_ID" ]; then
+reuse_label_wanted() {
+  local env_cf
+  [ -z "${COMPOSE_FILE:-}" ] || return 1
+  env_cf="$(env_compose_file)" || exit 1
+  [ -z "$env_cf" ]
+}
+if reuse_label_wanted && [ -n "$CP_ID" ]; then
   cf="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.config_files" }}' "$CP_ID" 2>/dev/null)" \
     || die "cannot read which compose files the Control Plane container was started with (docker inspect failed). Recreating it blind could drop an overlay: try again, or set COMPOSE_FILE=<the files, colon separated> yourself"
   case "$cf" in

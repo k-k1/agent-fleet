@@ -460,9 +460,12 @@ echo "COMPOSE_FILE=docker-compose.yml" > "$DEP/env=prod"
 COMPOSE_ENV_FILES='env=prod' STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
 [ "$RC" = 0 ] && ! grep -q "config_files" "$LOG" || fail "31h: a file named env=prod was not read: rc=$RC"
 
+echo "== case 31h2: the env-file lookup leaves no ENV_CF global behind =="
+! grep -qE '^ENV_CF=|\$ENV_CF' "$SRC/update.sh" || fail "31h2: update.sh sets a global ENV_CF again"
+
 echo "== case 31i: an NBSP-led comment is skipped and the real setting after it wins =="
 new_deploy 0.53.0; make_release 0.54.0 >/dev/null
-for lead in '\xc2\xa0' '\v' '\r' '\xc2\x85'; do
+for lead in '\xc2\xa0' '\v' '\r' '\xc2\x85' '\xe2\x80\x83'; do
   new_deploy 0.53.0; make_release 0.54.0 >/dev/null
   printf "$lead# NOTE=\"example\nCOMPOSE_FILE=docker-compose.yml\n" > "$DEP/other.env"
   COMPOSE_ENV_FILES=other.env STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
