@@ -7,7 +7,7 @@ source_of_truth: "The Console's Start screen (Start in a space) and the Spaces s
 
 English | [日本語](spaces.ja.md)
 
-A **space** is a dedicated folder under `~/spaces` for work that has no repository, such as drafting documents, summarizing spreadsheets, or conducting research. Files created by the agent stay inside the space without cluttering your home folder, and survive workspace recreation because Recreate deletes only `~/repos` ([Recreate the workspace](../workspace/recreate.md#what-stays-and-what-goes)).
+A **space** is a dedicated folder under `~/spaces` for work that has no repository, such as drafting documents, summarizing spreadsheets, or conducting research. Files created by the agent stay inside the space without cluttering your home folder, and survive workspace recreation because Recreate deletes only `~/repos` ([Recreate the workspace](../workspace/recreate.md#data-retention)).
 
 ## Start in a new space
 
@@ -94,7 +94,7 @@ Files attached to a space session are copied into the space's `attachments` fold
 
 ### "This workspace's Agent is too old to start in a space"
 
-The workspace is running an outdated Agent that would launch the session in home instead. Stop and start the workspace to pick up the latest image ([Pick up a new image](../workspace/recreate.md#pick-up-a-new-image)). Until then, launch in a repository or use **Other → Launch an agent in home**.
+The workspace is running an outdated Agent that would launch the session in home instead. Stop and start the workspace to pick up the latest image ([Pick up a new image](../workspace/recreate.md#start-from-the-latest-image)). Until then, launch in a repository or use **Other → Launch an agent in home**.
 
 ### "This space no longer exists"
 
