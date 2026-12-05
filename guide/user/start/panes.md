@@ -12,8 +12,8 @@ Split the main area into panes to view sessions, files, and the commit graph sid
 ## Open in a new pane
 
 - **Ctrl+click** (or middle-click) a session, repository, or file to open it in a new pane without replacing the current pane.
-- Right-click an assistant chat and select **Open in a new pane** to open it separately.
-- **Split right** and **Split down** on the workspace action bar add an empty pane.
+- Right-click an assistant chat and select **"Open in a new pane"** to open it separately.
+- **"Split right"** and **"Split down"** on the workspace action bar add an empty pane.
 
 ## Rearrange and close panes
 
@@ -22,11 +22,11 @@ Split the main area into panes to view sessions, files, and the commit graph sid
 | Swap | Drag the handle at the top of a pane onto another pane. |
 | Resize | Drag the border between panes. |
 | Close | Click the pane's close button. Middle-click or Ctrl+click closes it without confirmation. |
-| Close all | Click **Close all** on the workspace action bar to close all panes and return to Home. |
+| Close all | Click **"Close all"** on the workspace action bar to close all panes and return to Home. |
 
 ## Choose the layout
 
-Switch layouts from **Appearance** on the top bar (the paint bucket icon) or from **Main area layout** in **⚙ Settings → Display**.
+Switch layouts from **"Appearance"** on the top bar (the paint bucket icon) or from **"Main area layout"** in **⚙ Settings → Display**.
 
 ![The top bar's Appearance menu, open. Under Language is "Main area layout" with a switch between "Split panes" and "Tabbed grid"](../../assets/start-appearance-en-light.webp)
 
@@ -51,13 +51,13 @@ Pane limits by screen size:
 
 Click the detach button at the top right of a pane to move it to a separate browser tab. It is removed from the original screen.
 
-- The detached tab shows a thin title bar with **Expand to full console** to restore the full Console layout.
+- The detached tab shows a thin title bar with **"Expand to full console"** to restore the full Console layout.
 - Useful for keeping a single session visible on a secondary display.
 - Panes that cannot be detached display "This pane cannot be moved to its own tab".
 
 ## Switch between chat and terminal
 
-A session running in Terminal (CLI) switches between the conversation and terminal views using **Chat** and **Terminal** at the top of the pane. Managed sessions provide the chat view only ([Start a session](../sessions/start.md#choose-the-execution-method)).
+A session running in Terminal (CLI) switches between the conversation and terminal views using **"Chat"** and **"Terminal"** at the top of the pane. Managed sessions provide the chat view only ([Start a session](../sessions/start.md#choose-the-execution-method)).
 
 ## Related
 

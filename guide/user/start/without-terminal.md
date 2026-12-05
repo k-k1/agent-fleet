@@ -23,7 +23,7 @@ Use Agent Fleet through buttons and input fields in the Console without running 
 
 | Order | Page | Covers |
 |---|---|---|
-| 1 | [Start your first session](quickstart.md) | Signing in, starting the workspace, and connecting an agent (select **Start chatting** under "Where do you want to start?") |
+| 1 | [Start your first session](quickstart.md) | Signing in, starting the workspace, and connecting an agent (select **"Start chatting"** under "Where do you want to start?") |
 | 2 | [Find your way around the screen](console-tour.md) | Names and layout of each Console area |
 | 3 | [Ask an assistant](../chat/assistant.md#start-a-chat) | Requesting answers, translations, and summaries, and how chats differ from sessions |
 | 4 | [Use translation and purpose-built assistants](../chat/purpose-assistants.md) | Translating files and using task-specific assistants |
@@ -35,7 +35,7 @@ Use Agent Fleet through buttons and input fields in the Console without running 
 | 10 | [Use it on a phone](phone.md) | Checking progress and replying from a mobile browser |
 
 - You can skip the "Develop in a repository" steps (connecting a Git service and launching repository sessions) if you do not need them.
-- You can stop the workspace when finished and press **Start** next time to resume ([Stop the workspace at the end of the day](end-of-day.md)).
+- You can stop the workspace when finished and press **"Start"** next time to resume ([Stop the workspace at the end of the day](end-of-day.md)).
 
 ## Troubleshooting
 
