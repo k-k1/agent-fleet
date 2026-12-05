@@ -18,7 +18,7 @@ Switch sessions, navigate panes, and execute commands from the keyboard without 
 | **Alt** + one key | Trigger frequent actions with a single keypress. |
 | **?** | Open the keyboard shortcut list. |
 
-These two keys never trigger the browser's print dialog (Ctrl+P) or search box (Ctrl+K), even in dialogs or when focus is inside a terminal or draw.io diagram. If you rebind the palette to another key, Ctrl+P resumes printing. On macOS only **⌘** is bound, so Ctrl+P and Ctrl+K retain their standard behavior in text fields.
+These two keys never trigger the browser's print dialog (Ctrl+P) or search box (Ctrl+K), even where the Console does nothing with them, such as in dialogs or when focus is inside a terminal or a draw.io diagram. If you rebind the palette to another key, Ctrl+P resumes printing. On macOS only **⌘** is bound, so Ctrl+P and Ctrl+K retain their standard behavior in text fields.
 
 ## Find and open with the command palette
 
@@ -66,7 +66,7 @@ Press **Ctrl+K** (**⌘K** on macOS), then press the sequence letters. Pausing b
 | v | View | `v p` Markdown display mode, `v r` read-aloud view |
 
 - **Backspace** steps back one level and **Esc** cancels.
-- `;` also opens the command palette when focus is inside a terminal that intercepts Ctrl+P.
+- `;` also opens the command palette; use it when focus is inside a terminal that receives Ctrl+P.
 
 ## One-press actions with Alt
 
@@ -94,7 +94,7 @@ Additional global shortcuts:
 | ? | Open the shortcut list |
 
 > [!NOTE]
-> In fullscreen mode, browser-reserved keys such as Ctrl+W pass through to the terminal. Esc remains handled by the Console so you can always exit fullscreen with Esc.
+> In fullscreen mode, browser-reserved keys such as Ctrl+W pass through to the terminal. Esc is not captured, so the browser still uses it to exit fullscreen.
 
 ## Change the keys
 

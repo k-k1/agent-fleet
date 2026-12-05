@@ -41,7 +41,7 @@ The basic workflow works as follows:
 | Agent | The coding AI running in a session (such as Claude Code, Codex, or OpenCode). |
 | Execution method | How a session runs: Managed (operated from the chat view) or Terminal (CLI) (operating the agent's interactive screen in a terminal). |
 | Working directory | The repository folder inside the workspace that is actually edited (Subversion checkouts are referred to as working copies). |
-| Worktree | An independent working directory checked out from the same Git repository. Assigning one per session keeps parallel work from colliding. |
+| Worktree | An independent working directory that checks out a branch from the same Git repository. Assigning one per session keeps parallel work from colliding. |
 | Assistant | A purpose-built chat that uses no repository. It is distinct from a session. |
 | Memo queue | A place to record instructions and send them to a session together later. |
 | Connection | Credentials registered in the Console (for agents, Git services, issue trackers, and similar). |

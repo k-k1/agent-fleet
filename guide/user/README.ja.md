@@ -16,7 +16,7 @@ source_of_truth: "Console の画面（記述と画面が異なる場合は画面
 | [Agent Fleet でできること](start/overview.ja.md) | 主な機能と最初に読むページの案内 |
 | [最初のセッションを始める](start/quickstart.ja.md) | サインインから最初の応答を受け取るまでの手順 |
 | [用語と全体像](start/concepts.ja.md) | テナント、ワークスペース、セッション、エージェントの階層関係 |
-| [Console の画面構成](start/console-tour.ja.md) | 上部バー、ワークスペース操作バー、アクティビティバー、左ペイン、メイン領域の配置 |
+| [Console の画面構成を確認する](start/console-tour.ja.md) | 上部バー、ワークスペース操作バー、アクティビティバー、左ペイン、メイン領域の配置 |
 | [キーボードとコマンドパレットで操作する](start/shortcuts.ja.md) | ショートカットとコマンドパレットを使ったキーボード操作 |
 | [画面を分けて並べる](start/panes.ja.md) | ペイン分割によるセッションやファイルの並列表示と配置の選択 |
 | [スマートフォンで使う](start/phone.ja.md) | モバイルブラウザでの進捗確認と応答手順 |

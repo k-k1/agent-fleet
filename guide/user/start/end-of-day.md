@@ -13,7 +13,7 @@ You can stop the workspace when you finish work. Stopping interrupts any running
 
 - Commit and push important changes. Uncommitted changes exist only inside the workspace ([Connect a Git service](../code/connect-git.md#push)).
 - To let an active turn finish, wait until it completes before stopping the workspace.
-- On deployments with a working disk, copy any needed files from `/scratch` to your home directory before stopping. If `target` or `build` points into `/scratch`, rebuild after starting ([af-scratch](../../ref/cli/af-scratch.md)).
+- On deployments with a working disk, stopping deletes the contents of `/scratch`. Copy any needed files from `/scratch` to your home directory before stopping. If `target` or `build` points into `/scratch`, rebuild after starting ([af-scratch](../../ref/cli/af-scratch.md)).
 
 ## Stop the workspace
 

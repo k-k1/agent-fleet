@@ -13,7 +13,7 @@ You can open the Console in a mobile browser to check session progress, answer p
 
 ## Open the left pane
 
-- Press **≡** at the top left to open the left pane. Selecting an item closes it automatically.
+- Press **≡** at the top left to open the left pane. Selecting an item closes it automatically and the session fills the screen.
 - Swipe right from the left edge of the screen to open it; swipe left while open to close it.
 - The browser's back gesture opens it again.
 

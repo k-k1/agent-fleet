@@ -59,5 +59,5 @@ Agent Fleet の各要素は次のように入れ子で構成されています�
 ## 関連
 
 - [用語集](../../ref/glossary.ja.md)：画面用語と実装用語の対応表
-- [Console の画面構成](console-tour.ja.md)
+- [Console の画面構成を確認する](console-tour.ja.md)
 - [セッションを始める](../sessions/start.ja.md)
