@@ -154,48 +154,55 @@ M=<membership>; TS=<ts>                  # the restore lands in /aws-backup-rest
 DIRS="claude-config home-keep"           # ecs: DIRS="claude-config home"
 ```
 
-`runops` runs a script file in the task as root and waits until the task has stopped. The task runs in the private subnets (the `PrivateSubnets` output of `00-network`) with the home task's security group (the `HomeOpsSgId` output of `10-data`; the workspace security group no longer reaches the file system once `EfsWorkspaceIngress=deny`). The cluster is the `ClusterName` output of `20-platform`. The script's output goes to the log group `/af/<ingress stack>/ws`, stream `home-ops/ops/<task id>`.
+`runops <script> <label>` runs a script file in the task as root and waits until the task has stopped. The label names one attempt (`swap-1`, `rollback-1`, …) and makes the request's client token: running the same command again after an unclear answer returns the task that attempt already started instead of starting a second one, and a new attempt takes a new label. The task runs in the private subnets (the `PrivateSubnets` output of `00-network`) with the home task's security group (the `HomeOpsSgId` output of `10-data`; the workspace security group no longer reaches the file system once `EfsWorkspaceIngress=deny`). The cluster is the `ClusterName` output of `20-platform`. The script's output goes to the log group `/af/<ingress stack>/ws`, stream `home-ops/ops/<task id>`.
 
 ```bash
 runops() {
+  [ -n "$2" ] || { echo "usage: runops <script> <label>"; return 2; }
   [ -r "$1" ] && s=$(cat "$1") && [ -n "$s" ] || { echo "cannot read $1: no task started"; return 2; }
   case "$M" in ''|[!A-Za-z0-9]*|*[!A-Za-z0-9_-]*) echo "bad M: no task started"; return 2 ;; esac
   case "$TS" in ''|*[!A-Za-z0-9-]*) echo "bad TS: no task started"; return 2 ;; esac
   case "$DIRS" in "claude-config home-keep"|"claude-config home") ;; *) echo "bad DIRS: no task started"; return 2 ;; esac
+  tok=$(printf '%s\n' "$TD" "$M" "$TS" "$2" | sha256sum | cut -c1-64)
   T=$(aws ecs run-task --cluster <cluster> --launch-type FARGATE --task-definition "$TD" \
+    --client-token "$tok" \
     --network-configuration 'awsvpcConfiguration={subnets=[<subnet-a>,<subnet-b>],securityGroups=[<home-ops sg>],assignPublicIp=DISABLED}' \
     --overrides "$(jq -n --arg s "$s" --arg m "$M" --arg ts "$TS" --arg d "$DIRS" \
       '{containerOverrides: [{name: "ops", command: [$s], environment: [
          {name: "M", value: $m}, {name: "TS", value: $ts}, {name: "DIRS", value: $d}]}]}')" \
     --query 'tasks[0].taskArn' --output text) && [ -n "$T" ] && [ "$T" != None ] \
-    || { echo "run-task failed: no task started"; return 2; }
+    || { echo "not known whether a task started: run the same runops command again"; return 5; }
   echo "task ${T##*/}, log stream home-ops/ops/${T##*/}"
   opswait
 }
-# opswait: wait for the task in $T. Run it again after a 3; it never starts anything.
+# opswait: find out how the task in $T ended. It never starts anything; run it again after a 3.
 opswait() {
   aws ecs wait tasks-stopped --cluster <cluster> --tasks "$T" \
-    || { echo "task ${T##*/} has not stopped yet: run opswait again"; return 3; }
-  rc=$(aws ecs describe-tasks --cluster <cluster> --tasks "$T" --query 'tasks[0].containers[0].exitCode' --output text)
-  echo "task ${T##*/} exit $rc"
-  case "$rc" in 0) return 0 ;; 4) return 4 ;; ''|None) return 2 ;; *) return 1 ;; esac
+    || { echo "task ${T##*/}: not known to have stopped: run opswait again"; return 3; }
+  st=$(aws ecs describe-tasks --cluster <cluster> --tasks "$T" \
+    --query 'tasks[0].[lastStatus, containers[0].exitCode]' --output text) \
+    || { echo "task ${T##*/}: could not read its result: run opswait again"; return 3; }
+  set -- $st
+  [ "$1" = STOPPED ] || { echo "task ${T##*/}: $1: run opswait again"; return 3; }
+  echo "task ${T##*/} exit $2"
+  case "$2" in 0) return 0 ;; 4) return 4 ;; None) return 2 ;; *) return 1 ;; esac
 }
 ```
 
-What `runops` (and `opswait`) return:
+**Anything other than 0 means stop.** Run nothing else on these directories, do not start the workspace, and find out what happened first:
 
-| Code | Meaning | What to do |
+| Code | Meaning | How to find out more |
 |---|---|---|
-| 0 | The script finished | Go on |
-| 1 | The script failed part way | For `swap.sh`, roll back (step 3); for the others, read the log and run it again |
-| 2 | Nothing ran: an input or the script was refused before `run-task`, or the container never started | Read the message or the task's `stoppedReason`, fix it, run again |
-| 3 | The task has not stopped yet (the waiter gives up after 10 minutes) | `opswait` again, until it returns another code. Run nothing else on these directories before that, and do not start the workspace |
-| 4 | `swap.sh` refused before changing anything | Nothing changed. Never roll back on it, see step 2 |
+| 1 | The script failed part way | Read the log. For `swap.sh`, roll back (step 3) |
+| 2 | Nothing ran: `runops` refused before `run-task`, or the container never started | Read the message, or the task's `stoppedReason` |
+| 3 | Not known yet: the waiter gave up after 10 minutes, or the task's result could not be read | `opswait`, until it returns another code |
+| 4 | `swap.sh` refused before changing anything | Step 2 |
+| 5 | Not known whether `run-task` started a task (its answer was lost) | The same `runops` command, with the same label |
 
-For each directory, `swap.sh` writes a record beside it, `<membership>.restore-state`, before it changes anything: `had` when the member had the directory, `none` when they did not. `rollback.sh` reads it, so it returns every directory to how it was from any point that swap reached: it puts a moved-aside original back, and removes a directory the swap created. `clean.sh` deletes the records with the rest.
+For each directory, `swap.sh` writes a record beside it, `<membership>.restore-state`, before it changes anything: `had` when the member had the directory, `none` when they did not. `rollback.sh` reads it, so it returns every directory to how it was from any point that swap reached: it puts a moved-aside original back, and removes a directory the swap created.
 
 1. Stop that member's workspace and ask them not to start it, so nothing writes to the directory while it is replaced
-2. Swap the directories. The script checks every directory before it changes anything, and copies them all before it moves a live one. On 1, roll back (step 3), fix the cause and run it again. On 4 nothing changed. It found no restored copy, or a record or `.before-restore` left by an earlier restore. Do not roll back on that: the record describes that earlier restore, and the member may have written since. Look at the directories, then either clean up the earlier restore (step 4) or roll it back (step 3), deliberately, before you swap again. Ownership comes back as it was backed up, which is the access point's uid/gid
+2. Swap the directories. The script checks every directory before it changes anything, and copies them all before it moves a live one. Ownership comes back as it was backed up, which is the access point's uid/gid. On 1, roll back (step 3), fix the cause and swap again with a new label. On 4 nothing changed: either there is no restored copy, or an earlier restore left a record or a `.before-restore`. Do not roll back on that: the record describes the earlier restore, and the member may have written since. Look at the directories and decide: roll the earlier restore back (step 3), or, when the member's current directories are the ones to keep, discard its leftovers (`discard.sh` below). Then swap again with a new label
 
    ```bash
    cat > swap.sh <<'EOF'
@@ -205,7 +212,7 @@ For each directory, `swap.sh` writes a record beside it, `<membership>.restore-s
    for d in $DIRS; do
      [ -d "$R/$d/$M" ] || { echo "no restored copy at $R/$d/$M"; exit 4; }
      if [ -e "$d/$M.restore-state" ] || [ -e "$d/$M.before-restore" ]; then
-       echo "$d/$M: an earlier restore is not rolled back or cleaned up"; exit 4
+       echo "$d/$M: an earlier restore is not rolled back or discarded"; exit 4
      fi
    done
    for d in $DIRS; do
@@ -218,7 +225,19 @@ For each directory, `swap.sh` writes a record beside it, `<membership>.restore-s
    done
    for d in $DIRS; do echo "$d/$M: $(cat "$d/$M.restore-state")"; ls -lnd "$d/$M"; done
    EOF
-   runops swap.sh
+   runops swap.sh swap-1
+   ```
+
+   `discard.sh` touches only an earlier restore's leftovers beside the member's directories. It keeps the restored copy and the task definition this restore uses
+
+   ```bash
+   cat > discard.sh <<'EOF'
+   set -eu
+   cd /mnt/efs
+   for d in $DIRS; do rm -rf "$d/$M.before-restore" "$d/$M.restoring" "$d/$M.restore-state"; done
+   for d in $DIRS; do ls -lnd "$d/$M"* 2>/dev/null || echo "$d/$M: absent"; done
+   EOF
+   runops discard.sh discard-1
    ```
 
 3. Start the workspace and have the member confirm. If something is wrong, stop the workspace again, wait until it shows as stopped, and roll back. Start it only after `runops` has returned 0
@@ -239,10 +258,10 @@ For each directory, `swap.sh` writes a record beside it, `<membership>.restore-s
      if [ -e "$d/$M" ]; then ls -lnd "$d/$M"; else echo "$d/$M: absent, as before"; fi
    done
    EOF
-   runops rollback.sh
+   runops rollback.sh rollback-1
    ```
 
-4. Clean up once the member has confirmed. EFS bills the moved-aside directories and the restored copy until they are deleted
+4. Clean up once the member has confirmed: the moved-aside directories, the records and the restored copy. EFS bills them until they are deleted
 
    ```bash
    cat > clean.sh <<'EOF'
@@ -251,7 +270,12 @@ For each directory, `swap.sh` writes a record beside it, `<membership>.restore-s
    for d in $DIRS; do rm -rf "$d/$M.before-restore" "$d/$M.restoring" "$d/$M.restore-state"; done
    rm -rf "aws-backup-restore_$TS"
    EOF
-   runops clean.sh
+   runops clean.sh clean-1
+   ```
+
+5. Only after `runops clean.sh` returned 0, delete the task definition. Until then it is what `opswait` and a repeated `clean.sh` need
+
+   ```bash
    aws ecs deregister-task-definition --task-definition "$TD"
    aws ecs delete-task-definitions --task-definitions "$TD"
    ```
