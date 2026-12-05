@@ -240,7 +240,12 @@ EOF
 cat > "$W/bin/crane" <<'EOF'
 #!/usr/bin/env bash
 # GHCR's tags have $GHCR_DIGEST; an ECR tag has what was copied there ($STUB_STATE/ecr_<repo>).
-[ "$1" != auth ] || cat >/dev/null
+# Like the real one, `auth login` stores the token in $DOCKER_CONFIG (default ~/.docker).
+if [ "$1" = auth ]; then
+  cat >/dev/null
+  d="${DOCKER_CONFIG:-$HOME/.docker}"; mkdir -p "$d"; echo '{"auths":{"ecr":{}}}' > "$d/config.json"
+  echo "login-config-dir=$d" >> "$STUB_LOG"
+fi
 echo "crane $*" >> "$STUB_LOG"
 case "$1" in
   digest) case "$2" in ghcr.io/*) echo "$GHCR_DIGEST" ;; *) echo "unexpected: crane digest $2" >&2; exit 1 ;; esac ;;
@@ -489,6 +494,11 @@ has "crane copy ghcr.io/k-k1/agent-fleet/control-plane@$GHCR_DIGEST $ACCT.dkr.ec
 has "crane copy ghcr.io/k-k1/agent-fleet/workspace@$GHCR_DIGEST $ACCT.dkr.ecr.ap-northeast-3.amazonaws.com/af-workspace:$VER"
 has "update.sh VERSION=$VER stdin=redirected --profile agent-fleet-cloudshell --region ap-northeast-3 --stack afb-ingress"
 grep -qx "AF_IMAGE_TAG=$VER" "$REC/env" || fail "the record does not name the new tag after the upgrade"
+# The ECR token must not outlive the run: not in ~/.docker, and the private directory is gone.
+has "login-config-dir="
+[ ! -e "$W/home/.docker/config.json" ] || fail "the ECR login was left in ~/.docker/config.json"
+ldir="$(sed -n 's/^login-config-dir=//p' "$LOG" | head -1)"
+[ "$ldir" != "$W/home/.docker" ] && [ ! -e "$ldir" ] || fail "the login directory $ldir was not removed on exit"
 hasnt "standup.sh"
 [ "$(grep -n "crane copy" "$LOG" | head -1 | cut -d: -f1)" -lt "$(grep -n "update.sh" "$LOG" | cut -d: -f1)" ] \
   || fail "update.sh ran before the images were in ECR"

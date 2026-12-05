@@ -517,6 +517,24 @@ af_engine_tools_copy() {
   af_run crane copy "$AF_GHCR_DEFAULT/engine-tools:$tag" "$host/af-engine-tools:$tag"
 }
 
+# af_ecr_login <host> — log crane in to ECR for this process only. `crane auth login` writes the
+# token to $DOCKER_CONFIG/config.json in plain text and it stays valid for 12 hours, so the login
+# goes to a private directory that is removed on exit and never to ~/.docker. The user's own
+# config.json is copied in first so a GHCR login of theirs still reaches the copy.
+af_ecr_login() {
+  if [ -z "${AF_DOCKER_CONFIG_TMP:-}" ]; then
+    AF_DOCKER_CONFIG_TMP="$(mktemp -d)" || return 1
+    chmod 700 "$AF_DOCKER_CONFIG_TMP"
+    local src="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
+    [ ! -f "$src" ] || cp "$src" "$AF_DOCKER_CONFIG_TMP/config.json"
+    export DOCKER_CONFIG="$AF_DOCKER_CONFIG_TMP"
+    # A script that already owns an EXIT trap calls af_docker_config_cleanup from it.
+    [ -n "$(trap -p EXIT)" ] || trap af_docker_config_cleanup EXIT
+  fi
+  "${AWS[@]}" ecr get-login-password | crane auth login "$1" -u AWS --password-stdin
+}
+af_docker_config_cleanup() { [ -z "${AF_DOCKER_CONFIG_TMP:-}" ] || rm -rf "$AF_DOCKER_CONFIG_TMP"; }
+
 # af_engine_tools_ensure <ecr-host> <tag> — make sure af-engine-tools:<tag> is in ECR.
 #   0 = it is there (already, or copied just now)
 #   1 = GHCR has not got it either — nothing here can produce it, the caller says so
@@ -533,7 +551,7 @@ af_engine_tools_ensure() {
   [ "$ghcr" = 2 ] && return 2
   [ "$ghcr" = 0 ] || return 1
   if [ "${AF_DRY:-0}" != 1 ]; then
-    "${AWS[@]}" ecr get-login-password | crane auth login "$host" -u AWS --password-stdin
+    af_ecr_login "$host"
   fi
   af_engine_tools_copy "$host" "$tag"
 }
@@ -599,7 +617,7 @@ af_comfy_ensure() {
     # The read-back goes through crane and needs ECR auth. No crane means nothing to read with,
     # which af_ecr_pin_verify already reports; it must not turn a present image into an error.
     if [ "${AF_DRY:-0}" != 1 ] && command -v crane >/dev/null 2>&1; then
-      "${AWS[@]}" ecr get-login-password | crane auth login "$host" -u AWS --password-stdin
+      af_ecr_login "$host"
     fi
   else
     src="$AF_GHCR_DEFAULT/comfyui:$tag"
@@ -608,7 +626,7 @@ af_comfy_ensure() {
     [ "$ghcr" = 2 ] && return 2
     [ "$ghcr" = 0 ] || return 1
     if [ "${AF_DRY:-0}" != 1 ]; then
-      "${AWS[@]}" ecr get-login-password | crane auth login "$host" -u AWS --password-stdin
+      af_ecr_login "$host"
     fi
     echo "    · crane copy $src"
     af_run crane copy "$src" "$host/af-comfyui:$tag" || return 3

@@ -260,7 +260,7 @@ ecr_digest() {  # repo tag -> digest ("" when absent)
 }
 echo "==> crane auth login $ECR_HOST"
 if [ "$DRY" != 1 ]; then
-  "${AWS[@]}" ecr get-login-password | crane auth login "$ECR_HOST" -u AWS --password-stdin
+  af_ecr_login "$ECR_HOST"
 fi
 echo "==> crane copy control-plane (index and all)"
 run crane copy "$GHCR/control-plane:$TAG" "$ECR_HOST/af-control-plane:$TAG"
