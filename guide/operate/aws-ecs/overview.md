@@ -3,41 +3,38 @@ audience: "Deployment administrators who build and run a deployment on AWS ECS (
 source_of_truth: "`deploy/aws/ecs/cfn/*.yaml` for the templates, `deploy/aws/ecs/cfn/PARAMETERS.md` for the parameters in detail"
 ---
 
-# Understand the ECS layout
+# ECS deployment architecture
 
 English | [日本語](overview.ja.md)
 
-Learn which stacks an AWS ECS deployment (`ecs` / `ecs-ec2`) is made of, and in which order to build them.
+This page describes the CloudFormation stacks in an AWS ECS deployment (`ecs` or `ecs-ec2`) and their deployment order.
 Each workspace is one ECS service, and stopping it sets its `desiredCount` to 0 (scale to zero). The Control Plane reaches it over Service Connect.
 
-If you only want an easy self-hosted deployment on AWS, pick compose on a single EC2 instance instead. The difference is in [Choose where to deploy](../choose.md).
+For a simpler self-hosted AWS deployment, consider compose on a single EC2 instance. See [Choose where to deploy](../choose.md) for the comparison.
 
-## How it works
+## Resource lifecycle
 
-| What you do | What happens |
-|---|---|
-| Deploy the CloudFormation stacks in order | The VPC, EFS, RDS, ECR, the ECS cluster, the ALB and the Control Plane's service are built, once per deployment |
-| A member starts a workspace | The Control Plane creates that workspace's ECS service, task definition, EFS access point and SSM SecureString parameters under deterministic names. The stacks do not change |
-| Move to a new release | Redeploy only `30-ingress` with a new `ImageTag` ([Upgrade](upgrade.md)) |
-| Tear it down | Delete the stacks with `delete-stack` |
+CloudFormation provisions the VPC, EFS, RDS, ECR, ECS cluster, ALB, and Control Plane service once per deployment. When a member starts a workspace, the Control Plane creates its ECS service, task definition, EFS access point, and SSM SecureString parameters under deterministic names. The CloudFormation stacks remain unchanged.
 
-All you need is the AWS CLI. No Terraform, no CDK. Run the commands from `deploy/aws/ecs/` in the repository.
+To upgrade, redeploy only `30-ingress` with the new `ImageTag` ([Upgrade](upgrade.md)). To remove the deployment stacks, use `delete-stack`.
 
-## What CloudFormation builds and what the Control Plane builds
+Run the AWS CLI commands from `deploy/aws/ecs/` in the repository. Terraform and CDK are unnecessary.
+
+## Resource ownership
 
 | Layer | Built by | Resources |
 |---|---|---|
-| Static substrate | CloudFormation (`deploy/aws/ecs/cfn/`) | VPC, subnets, NAT, security groups, the EFS file system, RDS, ECR, the ECS cluster, the Service Connect namespace, IAM roles, the ALB (ACM, TLS termination only), the Control Plane and Console service |
+| Deployment infrastructure | CloudFormation (`deploy/aws/ecs/cfn/`) | VPC, subnets, NAT, security groups, the EFS file system, RDS, ECR, the ECS cluster, the Service Connect namespace, IAM roles, the ALB (ACM, TLS termination only), the Control Plane and Console service |
 | Per workspace | The running Control Plane | ECS service, task definition, EFS access point, SSM SecureString parameters |
 
-- The Control Plane finds a workspace's resources by deterministic name and tag. It keeps no state of its own about them
-- The stacks are deployed once per deployment. Workspaces come and go without any change to the stacks
+- The Control Plane finds a workspace's resources by deterministic name and tag. It keeps no state of its own about them.
+- The stacks are deployed once per deployment. Workspaces come and go without any change to the stacks.
 
-## How the stacks are split
+## Stack layout
 
 The stacks are layered so that the network, which is slow to rebuild, can outlive the parts you change often.
 
-| Template | When you need it | Contents |
+| Template | Deployment condition | Resources |
 |---|---|---|
 | `cfn/00-network.yaml` | Always | VPC, public and private subnets in two AZs, internet gateway, NAT, the base security groups (`alb` / `cp` / `ws`) |
 | `cfn/10-data.yaml` | Always | The EFS file system and its mount targets, a second EFS file system that only the Control Plane mounts (its data root: the internal git repositories), RDS (Postgres, single-AZ, `db.t4g.micro` by default, master password managed by RDS). With `CustodianKmsKey=create`, also the KMS key for the Control Plane's keys |
@@ -47,7 +44,7 @@ The stacks are layered so that the network, which is slow to rebuild, can outliv
 | `cfn/60-engines.yaml` | Only for self-hosted inference | The GPU services of llama.cpp (`llm`) and ComfyUI (`image`), the launch templates of the instances the Control Plane launches with EC2 Fleet, the S3 bucket that holds the models, the ingest task |
 | `cfn/30-ingress.yaml` | Always | The ACM certificate (DNS-validated), the ALB, the Control Plane and Console Fargate service, the Route 53 alias |
 
-### Deploy order
+### Deployment order
 
 Each stack reads the earlier stacks' exports. Deploy them in this order.
 
@@ -62,7 +59,7 @@ Each stack reads the earlier stacks' exports. Deploy them in this order.
 Most of the parameters a deployment tunes are in `30-ingress.yaml`. Their `Description:` fields are one or two lines; the measurements, trade-offs and traps are in [`cfn/PARAMETERS.md`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md). The parameters of `60-engines` are in [`cfn/PARAMETERS-60-engines.md`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS-60-engines.md).
 Why the descriptions live outside the templates is in [Keep templates under the size limit](template-size.md).
 
-## Naming
+## Naming conventions
 
 Every resource name starts with `af-`. In an account shared with other work, searching for `af-` finds the deployment's resources and nothing else, so they are safe to sweep.
 

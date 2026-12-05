@@ -176,7 +176,7 @@ None of the steps above deletes these.
 | The hosted zone | It is not the deployment's |
 | The `/af-cp/*` secrets, if you kept them | To redeploy into the same account. `--purge-secrets` deletes them |
 | **The NAT gateway's Elastic IP** | So a rebuild egresses from the same address ([Pin the outbound IP address](egress-ip.md)) |
-| **The egress gateway's Elastic IP** (`GatewayEip`, when the stack allocated it for `EgressRoute=gateway`) | The same ([Control outbound traffic with a gateway](egress-gateway.md#it-survives-a-rebuild)) |
+| **The egress gateway's Elastic IP** (`GatewayEip`, when the stack allocated it for `EgressRoute=gateway`) | The same ([Control outbound traffic with a gateway](egress-gateway.md#elastic-ip-retention)) |
 | **The egress record bucket** (`EgressArchiveBucket`, with `EgressArchive=create`) | So what it holds outlives the stacks |
 | The `60-engines` models bucket | The same. Fetching a large model from Hugging Face again takes an unpredictable time |
 

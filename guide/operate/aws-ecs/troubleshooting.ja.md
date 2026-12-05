@@ -22,15 +22,15 @@ ECS の配備で、構築・アップグレード・ワークスペースの起�
 
 | 症状 | 原因と対処 |
 |---|---|
-| クラスターの作成が「ECS Service Linked Role is not ready」で失敗する | 新しいアカウントに `AWSServiceRoleForECS` がありません。サービスにリンクされたロールを作ります（[ECS に構築する](install.ja.md#サービスにリンクされたロールを作る)） |
+| クラスターの作成が「ECS Service Linked Role is not ready」で失敗する | 新しいアカウントに `AWSServiceRoleForECS` がありません。サービスにリンクされたロールを作ります（[ECS に構築する](install.ja.md#サービスリンクロールを作る)） |
 | 変更セットが `InsufficientCapabilitiesException … Requires capabilities` で拒否される | `--capabilities` が足りません（[スタックに必要な capabilities](install.ja.md#スタックに必要な-capabilities)） |
 | `aws cloudformation deploy` がテンプレートのサイズのエラーで終わり、スタックのイベントに何もない | `30-ingress` を S3 経由で渡していません（[テンプレートのサイズの上限に気をつける](template-size.ja.md)） |
-| `30-ingress` が `ServiceLimitExceeded` でロールバックする | Control Plane のタスクロールのインラインポリシーが上限を超えました。追加した権限は管理ポリシーにします（[デプロイに必要な IAM 権限](iam.ja.md#control-plane-のタスクロールのポリシーの上限)） |
+| `30-ingress` が `ServiceLimitExceeded` でロールバックする | Control Plane のタスクロールのインラインポリシーが上限を超えました。追加した権限は管理ポリシーにします（[デプロイに必要な IAM 権限](iam.ja.md#control-plane-タスクロールのポリシー上限)） |
 | `20-platform` をデプロイすると AlreadyExists で失敗する | ECR のリポジトリをスタックの外で作りました。リポジトリは `20-platform` が作ります |
 | `30-ingress` をデプロイしても進まず、失敗もしない | プレビュー用のゾーンが `PreviewDomain` を含んでおらず、ACM の DNS 検証が終わりません（[プレビュー用のサブドメインを使う](options.ja.md#ドメインとゾーンを決める)） |
 | Entra ID で Control Plane が起動しない | `OidcIssuer` が `/common/` や `/organizations/` です。テナントの GUID で固定します |
 | `AuthMode=dev` で構築したスタックが更新できない | `AuthMode=dev` はもうありません。https の URL の裏では、Control Plane が開発用のサインインを拒否します。`AuthMode=oauth` に切り替えます（[開発用サインインを使う](../secure/dev-signin.ja.md)） |
-| コスト配分タグの有効化が `ValidationException: Tag keys not found` で拒否される | AWS がまだそのタグキーを検出していません。ワークスペースを 1 つ起動し、最大 24 時間待ちます（[費用をメンバーごとに分ける](install.ja.md#費用をメンバーごとに分ける任意)） |
+| コスト配分タグの有効化が `ValidationException: Tag keys not found` で拒否される | AWS がまだそのタグキーを検出していません。ワークスペースを 1 つ起動し、最大 24 時間待ちます（[費用をメンバーごとに分ける](install.ja.md#メンバー別のコスト配分を有効にする)） |
 | ポリシーがあるのに、`CpTaskRole` の `ce:GetCostAndUsage` がすべて失敗する | ロールの実際の権限と、アカウントの Cost Explorer の設定を確かめます。管理アカウントで Cost Explorer を有効にしたか、メンバーアカウントに使わせているか（「Linked account access」）、サービスコントロールポリシーや権限の境界が `ce:` のアクションを締め出していないか（[Cost Explorer を使えるようにする](install.ja.md#cost-explorer-を使えるようにする任意)）。「IAM ユーザーとロールによる請求情報へのアクセス」の設定は API には効きません |
 
 ## パラメータを変えるとき
@@ -38,9 +38,9 @@ ECS の配備で、構築・アップグレード・ワークスペースの起�
 | 症状 | 原因と対処 |
 |---|---|
 | `--parameter-overrides Key=` で空にしたのに「No changes」になる | この方法では空になりません。`clear-params.sh` を使います（[パラメータを空に戻す](upgrade.ja.md#パラメータを空に戻す)） |
-| `ComfyApiKey=on` などのスイッチを入れたら、Control Plane のタスクが起動しない | スイッチが読む SSM パラメータがありません。先に作ります（[シークレットはスイッチで読む](options.ja.md#シークレットはスイッチで読む)） |
+| `ComfyApiKey=on` などのスイッチを入れたら、Control Plane のタスクが起動しない | スイッチが読む SSM パラメータがありません。先に作ります（[任意のシークレット用 SSM パラメータ](options.ja.md#任意のシークレット用-ssm-パラメータ)） |
 | `WorkspaceDekRandom=on` でデプロイするとロールバックする | `CustodianKmsKeyArn` がありません。両方を一緒に渡します（[ホームごとにキーを分ける](options.ja.md#ホームごとにキーを分ける)） |
-| 新しいリリースに上げたのに、新しいパラメータの機能がオンにならない | `update.sh` は、これらのパラメータに触りません。`30-ingress` を個別にデプロイします（[パラメータを変える](options.ja.md#パラメータを変える)） |
+| 新しいリリースに上げたのに、新しいパラメータの機能がオンにならない | `update.sh` は、これらのパラメータに触りません。`30-ingress` を個別にデプロイします（[スタックパラメータを更新する](options.ja.md#スタックパラメータを更新する)） |
 
 ## アップグレードするとき
 
@@ -56,7 +56,7 @@ ECS の配備で、構築・アップグレード・ワークスペースの起�
 
 | 症状 | 原因と対処 |
 |---|---|
-| `/api/` がすべて 500 を返すのに、`/healthz` は `ok`、ALB のターゲットも正常 | Control Plane がデータベースに届いていません。多くは、RDS がパスワードをローテーションしたことが原因です（[データベースに届かないときのアラームを設定する](alarms.ja.md#アラームが鳴ったとき)） |
+| `/api/` がすべて 500 を返すのに、`/healthz` は `ok`、ALB のターゲットも正常 | Control Plane がデータベースに届いていません。多くは、RDS がパスワードをローテーションしたことが原因です（[データベースに届かないときのアラームを設定する](alarms.ja.md#トラブルシューティング)） |
 
 ## ワークスペースの起動
 

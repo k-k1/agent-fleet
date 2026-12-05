@@ -224,7 +224,7 @@ Control Plane は、内部 git のリポジトリとその LFS オブジェク�
 
    - 期待するのは `CpDataEfsSg`、`CpDataFileSystem`、`CpDataAccessPoint`、`CpDataMountTarget0`、`CpDataMountTarget1` の *Add*
    - バックアップがすでにある `retain` では、`EfsBackupSelection` の *Modify* も出ます（置き換えになることもあります）。復旧ポイントはボールトに残るので問題ありません。
-   - v0.26.0 より前のデータスタック（出力に `EfsBackupVaultName` がない）の `retain` では、`EfsBackup*` の 4 つの *Add* も出ます（[動いている配備でバックアップを有効にする](backup.ja.md#動いている配備でバックアップを有効にする)）。
+   - v0.26.0 より前のデータスタック（出力に `EfsBackupVaultName` がない）の `retain` では、`EfsBackup*` の 4 つの *Add* も出ます（[既存のデプロイメントでバックアップを有効にする](backup.ja.md#既存のデプロイメントでバックアップを有効にする)）。
    - `FileSystem` か `Db` に何か出たら、またはそれ以外のものが出たら、実行せずに止めます。
    - それ以外なら実行して待ちます。
 
