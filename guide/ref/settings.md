@@ -1,28 +1,25 @@
 ---
-audience: "everyone, but written for whoever is looking for a knob and cannot find it"
+audience: "All readers"
 source_of_truth: "the Console for personal and tenant settings; `deploy/compose/.env.example` for deployment variables"
 ---
 
-# Settings — where things are configured
+# Settings
 
 English | [日本語](settings.ja.md)
 
-Three layers set behaviour, and confusing them is the usual reason a change appears to
-have no effect. From narrowest to widest:
+Find where to configure personal, tenant, and deployment settings, and when changes take effect.
 
-| Layer | Set by | Where | Takes effect |
+| Scope | Set by | Location | Applies to or takes effect |
 |---|---|---|---|
-| Personal | you | account menu → **Settings** | immediately, or from your next session |
-| Tenant | a tenant administrator | account menu → **Tenant settings** | on the members of that tenant |
-| Deployment | whoever operates the deployment | environment, before start | on restart |
+| Personal | Member | account menu → **Settings** | immediately, or from your next session |
+| Tenant | Tenant administrator | account menu → **Tenant settings** | on the members of that tenant |
+| Deployment | Deployment operator | environment, before start | on restart |
 
-**A narrower layer cannot widen a wider one.** A personal setting cannot exceed a
-tenant limit, and a tenant setting cannot exceed what the deployment allows. When a
-value you set is not the value in force, look one layer out.
+Tenant limits constrain personal settings. Deployment limits constrain tenant settings. If the effective value differs from the configured value, check the next broader scope.
 
 ## Personal settings
 
-Open it with **⚙ Settings** in the account menu of the top bar. The left rail is split into four groups, and the table below follows the same order.
+Open **Settings** from the account menu in the top bar. The navigation contains four groups.
 
 | Group | Tabs |
 |---|---|
@@ -34,9 +31,9 @@ Open it with **⚙ Settings** in the account menu of the top bar. The left rail 
 - It remembers the tab you opened last and reopens there.
 - On a phone it opens as a list, then the tab. Back returns to the list; back again closes it.
 - Some tabs need the workspace running, because the setting itself lives inside the workspace. While it is stopped the tab says so and offers a "Start workspace" button.
-- Which settings are kept in this browser only and which follow you to another PC is in [Change the display and your account](../user/settings/display.md#where-it-is-saved).
+- See [Where settings are saved](../user/settings/display.md#where-it-is-saved) for browser-local settings and settings that apply on another computer.
 
-| Tab | Configures | Page |
+| Tab | Settings | Page |
 |---|---|---|
 | Display | language, region format, time zone, theme, density | [Change the display and your account](../user/settings/display.md) |
 | Account | sign-in methods linked to your account | [Change the display and your account](../user/settings/display.md#add-a-sign-in-method) |
@@ -75,20 +72,18 @@ Open it with **⚙ Settings** in the account menu of the top bar. The left rail 
 | Export / import | take your settings to another deployment | [Export and import your settings](../user/workspace/export-import.md) |
 | Danger zone | destructive actions on your own workspace | [Recreate the workspace](../user/workspace/recreate.md) |
 
-### When a change takes effect
+### When settings take effect
 
-Getting this wrong is what makes a setting look like it "didn't work".
-
-| Timing | What |
+| Timing | Settings |
 |---|---|
 | Immediately | Display, keys, speech, notifications; adding and removing connections; the stopped-session archive period (on the next session-list refresh); start at sign-in and automatic image refresh on Toolchains |
 | From the next session you start | Agent behaviour settings, agent instructions, session-to-session messaging, starting sessions from sessions, past-session search (turning it off also refuses running sessions' searches at once), Agent Fleet memory (likewise), image generation, MCP servers |
 | From the next chat message | Assistant settings; ops & monitoring connections (when used from an assistant) |
 | After stopping and starting the workspace | Toolchains (time zone, language versions); Machine (a size or class your admin changed) |
 
-### What you want to do → which tab
+### Find a settings tab
 
-| What you want | Tab |
+| Goal | Tab |
 |---|---|
 | Text is too small / change the colours | Display |
 | Sign in with another method too | Account |
@@ -131,7 +126,7 @@ Getting this wrong is what makes a setting look like it "didn't work".
 
 ## Tenant settings
 
-| Tab | Configures |
+| Tab | Settings |
 |---|---|
 | Members | the roster; per-member resources, sessions and operations |
 | Engine access | per role (chat `llm`, image generation `image`) of the deployment's self-hosted engines: every member, or only the members you tick, within what the deployment administrator allows the tenant |
@@ -157,10 +152,11 @@ Getting this wrong is what makes a setting look like it "didn't work".
 
 ## Admin modal
 
-The shield-icon **Admin** item, which only a deployment administrator sees ([roles.md](roles.md)). The
-rail has three groups: **Tenants**, **Deployment** and **Across tenants**. Some items exist only where
-the deployment supports them: **Slots** on the `ecs-ec2` target, **Inference engines** and **API tokens**
-wherever the Control Plane serves the engine panel, **Cloud cost** on AWS.
+Deployment administrators can open the shield-icon **Admin** item. See [Roles](roles.md). The navigation contains **Tenants**, **Deployment**, and **Across tenants**.
+
+- **Slots** is available on `ecs-ec2`.
+- **Inference engines** and **API tokens** are available where the Control Plane serves the engine panel.
+- **Cloud cost** is available on AWS deployments.
 
 | Section | Configures | Details |
 |---|---|---|
@@ -180,18 +176,16 @@ wherever the Control Plane serves the engine panel, **Cloud cost** on AWS.
 
 ## Deployment variables
 
-Set before the Control Plane starts. The annotated list is
-`deploy/compose/.env.example`, which covers most variables but not all; these are the ones that decide the shape of
-everything else:
+Set environment variables before starting the Control Plane. This section lists the main configuration variables. See the annotated `deploy/compose/.env.example` for most variables.
 
-| Variable | Decides |
+| Variable | Behavior |
 |---|---|
 | `AF_RUNTIME` | the deployment target; see [deploy-targets.md](deploy-targets.md). Rejected at boot if unknown |
 | `AUTH` | how people sign in: `oauth` (the Control Plane's own), `proxy` (an upstream gateway), `dev` (no sign-in, single user). **No default: the Control Plane refuses to start without it** (the native runtime takes `dev`). `dev` on Docker or a cloud runtime also needs `AF_ALLOW_INSECURE_DEV_AUTH=1`, and is refused when `PUBLIC_BASE_URL` is https |
 | `DATA_DIR` | where all persistent state lives (the thing to back up) |
 | `AF_MASTER_KEY` | the root of at-rest encryption. Lose it and the stored credentials are unrecoverable |
 | `AF_KEY_CUSTODIAN` | who holds the at-rest keys: `local` (the default, derived from `AF_MASTER_KEY`) or `kms` (AWS KMS, with `AF_KMS_KEY_ID`; [Put the keys at rest on AWS KMS](../operate/keys/kms.md)). Rejected at boot if unknown or incomplete |
-| `AF_WORKSPACE_DEK` | `derived` (the default) or `random`: a KMS-sealed key of its own for each member's home, so a credential store that has moved to it no longer opens with a key derived from `AF_MASTER_KEY` and the Control Plane cannot unwrap it once the KMS key is disabled (copies already handed to the workspace and its runtime still open it). `random` needs `AF_KEY_CUSTODIAN=kms`; turning it off does not undo it ([Give each home its own key](../operate/keys/home-keys.md)) |
+| `AF_WORKSPACE_DEK` | Data encryption keys per home directory ([details](#per-home-encryption-keys)) |
 | `SUPER_ADMIN_EMAILS` | who is a deployment administrator |
 | `PUBLIC_BASE_URL` | the address people reach, and what OAuth callbacks are built from |
 | `WS_MEMORY` | the default memory ceiling for a workspace |
@@ -202,11 +196,44 @@ everything else:
 | `AF_GITHUB_WEBHOOK_SECRET` | The webhook secret of this deployment's GitHub App. Set, the Control Plane accepts the App's deliveries at `/webhooks/github` (set the App's webhook URL to `<PUBLIC_BASE_URL>/webhooks/github`) and uses them only to tell running workspaces to check a public repository's pull request sooner; unset, that endpoint does not exist and watches rely on polling alone. Deliveries about private repositories are ignored on this path. Nothing of a delivery is passed on. |
 | `AF_WEB_PUSH`, `AF_WEB_PUSH_VAPID_PRIVATE_KEY`, `AF_WEB_PUSH_SUBJECT`, `AF_WEB_PUSH_ENDPOINT_HOSTS`, `AF_NOTIFICATION_DRAIN_INTERVAL` | Web Push to members' phones and computers. Only `true` turns it on, and then the VAPID private key and a `mailto:` or `https:` contact are required; with either missing or malformed the Control Plane logs a warning and runs without it. Off by default ([Switch on Web Push](../operate/run/web-push.md)) |
 | `AF_MCP_OAUTH_TRUSTED_HOSTS` | the client hosts or `https://host/path` URL prefixes MCP OAuth trusts, comma-separated (a bare host means any path); the default is `https://claude.ai/api/mcp/auth_callback`, `claude.com` and `chatgpt.com`, and `none` leaves loopback clients only. A list saved in the Admin modal (**MCP sign-in hosts**) wins over this variable ([Operate MCP sign-in](../operate/secure/mcp.md#decide-which-client-hosts-to-trust)) |
-| `AF_DATA_DURABLE_REQUIRED` | `1` says this deployment must keep the Control Plane's data directory (`WS_DATA`) on durable storage. When it is set and the directory is under `/tmp` or on a `tmpfs` or container-root (`overlay`) filesystem, the internal git provider is turned off: creating a repository and everything under `/git/` (clone, push, LFS) answer 503 `git_data_not_durable`, and the Internal repos tab shows that message. Console and sessions are not affected, and the Control Plane still starts, logging a warning. Unset, nothing is checked. The ECS stacks set it when they provide a durable data file system. At start the Control Plane also logs, on every runtime, the internal repositories that are still listed but whose bare repository is missing from disk (it deletes nothing) |
+| `AF_DATA_DURABLE_REQUIRED` | Durability check for the Control Plane data directory ([details](#durable-storage-for-internal-git)) |
 | `AF_EFS_BACKUP` | not set by hand: on `ecs` / `ecs-ec2`, `update.sh` and `standup.sh` fill it from the ingress stack's `EfsBackup` parameter (`present`, `off` or `missing`), and `missing` raises the Admin screen's "no daily EFS backup" banner ([Upgrade](../operate/run/upgrade.md#the-missing-efs-backup-notice)) |
 | `AF_SESSION_IDLE_TIMEOUT`, `AF_WS_IDLE_TIMEOUT`, `AF_BACKGROUND_HOLD_MAX`, `AF_WORKSPACE_START_DEADLINE` | when idle sessions and workspaces are stopped; the defaults are in [limits](limits.md#deployment-defaults-and-limits) and the behaviour in [Use idle stop and force-stop](../operate/run/idle-stop.md#set-the-idle-auto-stop-times) |
 | `AF_MEMO_QUEUE_REPO_SETTINGS` | whether members can compare a memo category's auto-run settings with the repository's `.agent-fleet/autorun.yaml`, approve the difference and export their settings as YAML ([Keep auto-run settings in the repository](../user/chat/memo-auto-run-repo-file.md)). On by default; `0`, `false`, `no` or `off` turns it off: the Console hides the card and the routes answer 404, and the settings already approved stay as they are. Anything else keeps the default |
-| `AF_MEMO_QUEUE_REPO_RECHECK` | how often the Control Plane re-reads that file for the categories with "Run by itself" on, so the Console can mark one whose file differs from the member's settings or has errors. A Go duration (`6h`); unset, `0` or a value that does not parse leaves it **off**, the default. The file is fetched once per member and repository, in the member's workspace; a stopped workspace is skipped, never started, and so is a category checked less than half an interval ago against its current name and settings, or in a tenant where memo auto-run is blocked. Nothing is applied, and a failed read keeps the earlier record, so no mark does not prove the file matches. It needs `AF_MEMO_QUEUE_REPO_SETTINGS` on. Members are read side by side: at most six reads at once, and at most two against each Git host, the host of the remote the repository's last answered read named; the repositories without one yet (since the Control Plane started) share one more such pair. A read waiting for a busy host takes none of the six. A member still being read when the next interval comes is left out of that pass, not waited for |
+| `AF_MEMO_QUEUE_REPO_RECHECK` | Recheck interval for repository auto-run settings files ([details](#auto-run-settings-file-rechecks)) |
+
+### Per-home encryption keys
+
+`AF_WORKSPACE_DEK` defaults to `derived`. Set it to `random` to use a dedicated AWS KMS-encrypted key for each member's home directory. The `random` mode requires `AF_KEY_CUSTODIAN=kms`.
+
+After migration, the credential store cannot be opened with a key derived from `AF_MASTER_KEY`. Disabling the KMS key prevents the Control Plane from unwrapping the dedicated key. Copies already handed to the workspace and its runtime can still open the store.
+
+> [!WARNING]
+> Disabling `random` does not reverse migration. See [Give each home its own key](../operate/keys/home-keys.md).
+
+### Durable storage for internal Git
+
+`AF_DATA_DURABLE_REQUIRED=1` enables a durability check for the Control Plane data directory (`WS_DATA`). ECS stacks set it when provisioning a durable data filesystem. The check is disabled when the variable is unset.
+
+The internal Git provider is disabled if the directory is under `/tmp`, on `tmpfs`, or on the container root filesystem (`overlay`). Repository creation and operations under `/git/` (clone, push, and LFS) return HTTP 503 with `git_data_not_durable`. The Internal repos tab shows the error.
+
+The Control Plane logs a warning and starts normally. Console and sessions remain available. On every runtime, the Control Plane logs any listed internal repository whose bare repository is missing from disk at startup. It leaves repository data intact.
+
+### Auto-run settings file rechecks
+
+Set `AF_MEMO_QUEUE_REPO_RECHECK` to a Go duration such as `6h`. An unset value, `0`, or an invalid duration disables the recheck. This setting requires `AF_MEMO_QUEUE_REPO_SETTINGS` to be enabled.
+
+For categories with "Run by itself" enabled, the Control Plane fetches the settings file once per member and repository in the member's workspace. It skips a fetch or recheck in the following cases.
+
+- The workspace is stopped. The recheck leaves it stopped.
+- The category was checked less than half an interval ago with its current name and settings.
+- The tenant blocks memo auto-run.
+- A read for the member is still running when the next interval begins. The next pass proceeds without waiting for it.
+
+Members are checked concurrently, with at most six active reads overall and at most two per Git host. The host comes from the remote in the last response for that repository. Repositories without a response since the Control Plane started share a separate limit of two. Reads waiting for host capacity do not count toward the six active reads.
+
+> [!NOTE]
+> Rechecks leave the saved settings unchanged. The Console can mark a category when the file differs or contains errors. A failed read keeps the previous record, so the absence of a mark does not confirm a match.
 
 ### On AWS ECS
 

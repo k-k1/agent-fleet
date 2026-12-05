@@ -1,42 +1,38 @@
 ---
-audience: "everyone — this is the one shelf all four readers share"
+audience: "All readers"
 source_of_truth: "this shelf, for capability facts (the axes are checked against the code)"
 ---
 
-# Reference — what Agent Fleet can do
+# Reference
 
 English | [日本語](README.ja.md)
 
-Every other shelf links here instead of restating what the product supports, so each
-fact has one copy, readable from four directions.
+Look up supported features, settings, and limits. Capability tables are organized by feature, agent, repository provider, and deployment target.
 
-| Table | Ask it |
+| Page | Contents |
 |---|---|
-| [features.md](features.md) | What can it do at all, and who can do it? |
-| [agents.md](agents.md) | Can *this agent* do it? |
-| [repos.md](repos.md) | Can it do it against *this repository provider*? |
-| [deploy-targets.md](deploy-targets.md) | Is it there on *this deployment target*? |
-| [deploy-decisions.md](deploy-decisions.md) | What must be decided before standing up a deployment, and where does *this target* set it? |
-| [roles.md](roles.md) | May *this role* do it? |
-| [settings.md](settings.md) | Where is it configured, and what is the variable? |
-| [limits.md](limits.md) | What is the default, and what is the ceiling? |
-| [cli/](cli/README.md) | What does this `af-` command do, and what are its options? |
-| [workspace-image.md](workspace-image.md) | Which tools does a workspace have, at which version, and under which licence? |
-| [mcp/](mcp/README.md) | Which MCP tool does what, and is it offered to a session, an assistant or an outside client? |
-| [aws-profiles.md](aws-profiles.md) | What are the detailed rules for importing AWS profiles, shared sign-ins and roles? |
-| [aws-ssm.md](aws-ssm.md) | How is an SSM host's region chosen, and what are the rules for searching AWS and importing ~/.ssh/config? |
-| [bedrock-route.md](bedrock-route.md) | How do I run claude or opencode on Amazon Bedrock with an AWS profile, and why was a call refused? |
-| [glossary.md](glossary.md) | What is this word, on screen and in the code? |
-| [browser-pane.md](browser-pane.md) | How do I show a running web app to a person? |
-| [console-ui.md](console-ui.md) | What does this mark or menu item on the screen mean? |
-| [Release history](../../deploy/release/notes/SUMMARY.md) | When did it ship? Which release fixed it? |
+| [Features](features.md) | Available features and required roles |
+| [Agents](agents.md) | Capabilities by agent |
+| [Repository providers](repos.md) | Capabilities by repository provider |
+| [Deployment targets](deploy-targets.md) | Capabilities by deployment target |
+| [Deployment decisions](deploy-decisions.md) | Pre-installation choices and settings by target |
+| [Roles](roles.md) | Permissions by role |
+| [Settings](settings.md) | Settings locations and environment variables |
+| [Limits and defaults](limits.md) | Limits and defaults by feature |
+| [CLI commands](cli/README.md) | Purpose and options of each `af-` command |
+| [Workspace image](workspace-image.md) | Bundled tools, versions, and licenses |
+| [MCP tools](mcp/README.md) | Tool purpose and availability to sessions, assistants, and external clients |
+| [AWS profiles](aws-profiles.md) | Profile imports, shared sign-in, and roles |
+| [SSM](aws-ssm.md) | Region resolution, AWS discovery, and `~/.ssh/config` imports |
+| [Amazon Bedrock routes](bedrock-route.md) | Running Claude Code and OpenCode with AWS profiles, and reasons for rejected calls |
+| [Glossary](glossary.md) | Correspondence between UI and implementation terms |
+| [Browser pane](browser-pane.md) | Viewing and sharing running web apps |
+| [Icons, badges, and menus](console-ui.md) | Console status indicators and menu items |
+| [Release history](../../deploy/release/notes/SUMMARY.md) | Versions that introduced or fixed a feature |
 
 ## How to read these tables
 
-**When another page's prose and one of these tables disagree, the table wins.**
+Use the reference tables as the source for product capabilities. Other guide pages link to the same tables.
 
-- **They do not invent numbers.** A limit nobody measures is written as "read the
-  screen", never as a plausible-looking default ([limits.md](limits.md)).
-- **A dash is not always "impossible".** In [features.md](features.md) a dash in the
-  Details column means no page describes the steps yet, not that the feature is
-  missing.
+- For limits that have not been measured, see the relevant screen. See [Limits and defaults](limits.md) for details.
+- A dash in the Details column of the [feature catalog](features.md) indicates that a procedure page is unavailable.
