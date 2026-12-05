@@ -37,10 +37,10 @@ The Control Plane gets `AF_KEY_CUSTODIAN=kms` and `AF_KMS_KEY_ID`. Its task role
 | Condition | Behavior |
 |---|---|
 | `AF_MASTER_KEY` stays required | Values stored before the switch open with it, and other keys are derived from it. Keep it exactly as before. |
-| Nothing is re-sealed on its own | Values stored before the switch stay readable and stay protected by `AF_MASTER_KEY` alone. Until you [re-seal them](#re-seal-values-stored-before-the-switch), KMS protects only what is stored after the switch. |
-| No fallback | If KMS cannot be reached or refuses, sealing and opening fail with an error that names KMS. A value KMS sealed is never quietly handled with `AF_MASTER_KEY`. |
-| Opened keys are cached for 5 minutes | Change it with `AF_KMS_DATA_KEY_CACHE_TTL`; `0` turns the cache off. Disabling the KMS key takes effect within that time, not at once. |
-| Do not go back to `local` | While values sealed by KMS exist, a `local` Control Plane refuses them with an error that says why. |
+| Re-encryption of existing data | Values stored before the switch stay readable and stay protected by `AF_MASTER_KEY` alone. Until you [re-seal them](#re-seal-values-stored-before-the-switch), KMS protects only what is stored after the switch. |
+| KMS errors | If KMS cannot be reached or refuses, sealing and opening fail with an error that names KMS. A value KMS sealed is never quietly handled with `AF_MASTER_KEY`. |
+| Data key cache (5 minutes by default) | Change it with `AF_KMS_DATA_KEY_CACHE_TTL`; `0` turns the cache off. Disabling the KMS key takes effect within that time, not at once. |
+| Rollback to `local` | While values sealed by KMS exist, a `local` Control Plane refuses them with an error that says why. |
 
 ### Member credential stores
 

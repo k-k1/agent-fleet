@@ -22,7 +22,7 @@ Deploy `30-ingress` with `WorkspaceDekRandom=on` together with `CustodianKmsKeyA
 - `AF_WORKSPACE_DEK=random` is accepted only with `AF_KEY_CUSTODIAN=kms`. Any other combination, or another value, stops the Control Plane at boot.
 - The existing grants on `/af-ws/*` provide the required permissions.
 
-### Check before you turn it on
+### Per-home encryption considerations
 
 | Condition | Behavior |
 |---|---|
@@ -59,7 +59,7 @@ The workspace's `/healthz` reports the outcome, never a key.
 - If the 15 minutes run out, or the Control Plane restarts while it waits, the home stays migrating and is confirmed at a later start.
 - A workspace that is already running keeps both keys in its environment until it is restarted.
 
-`af-cp home-dek-status` counts migrating homes, confirmed homes, and homes that have not started since enablement. On ECS, run it as a one-off task the same way as `rewrap-keys` ([Run af-cp commands against the Control Plane's database](../aws-ecs/options.md#run-af-cp-commands-against-the-control-planes-database)).
+`af-cp home-dek-status` counts homes with migrating or confirmed keys and reports how many workspaces have a home without its own key. On ECS, run it as a one-off task the same way as `rewrap-keys` ([Run af-cp commands against the Control Plane's database](../aws-ecs/options.md#run-af-cp-commands-against-the-control-planes-database)).
 
 ## When a home's key is removed
 
@@ -91,7 +91,7 @@ Remove orphaned keys manually when automatic removal does not apply. Examples in
 2. A listed key is a candidate, not a proof: a home can outlive its workspace row. Check that the home is gone (the EFS directories, the EBS volume and snapshots, the cluster claims, the data directory).
 3. Remove it with `af-cp home-dek-status --remove-orphan <membership-id> --force`.
 
-`--force` confirms that the home has been deleted. The command cannot verify deletion through the runtime. Even with `--force` it refuses a key a workspace row names, and a key whose membership has a workspace operation in progress.
+By passing `--force`, the operator confirms that they verified the home was deleted. The command cannot verify deletion through the runtime. Even with `--force` it refuses a key a workspace row names, and a key whose membership has a workspace operation in progress.
 
 | Exit status | Meaning |
 |---|---|
@@ -118,11 +118,11 @@ Perform all three steps manually to make the credential store unreadable while r
 2. Stop the workspace.
 3. Remove those runtime copies yourself.
 
-Destroy removes the runtime copies and attempts to delete the home directory. On an `ecs` stack without the home task, it removes the access points and leaves the home's EFS directories.
+Use the three steps above to retain the home without relying on the outcome of Destroy. Destroy removes the runtime copies and attempts to delete the home directory. On an `ecs` stack without the home task, it removes the access points and leaves the home's EFS directories.
 
 ### What stays readable
 
-- A home not started since you turned it on. It is still on the derived key. `af-cp home-dek-status` counts them.
+- Homes that have never started with this setting still use the derived key. Check the count of workspaces whose home has no per-home key with `af-cp home-dek-status`.
 - Copies of a home made before its store was re-sealed (`ecs-ec2` snapshots, backups). They hold the old file, which `AF_MASTER_KEY` opens.
 
 ## Restoring a copy from before the move
