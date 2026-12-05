@@ -20,7 +20,7 @@ When you add a server under "**Operations → MCP distribution**", it appears in
 
 ## Distribute a server
 
-1. In Tenant settings, open **Operations → "MCP distribution"** and press **"Distribute an MCP server"**.
+1. In Tenant settings, open "**Operations**" → "**MCP distribution**" and press **"Distribute an MCP server"**.
 2. Enter the **"Display name"** and URL. **"ID"** is derived automatically from the display name until edited.
 3. Choose **"Credentials"** and **"Authentication"** ([Decide how credentials are handled](#decide-how-credentials-are-handled)).
 4. Optionally adjust **"Used by"**, **"Agents"**, and **"Enabled"** under **"Advanced"** (the collapsed header summarizes the current values).
@@ -181,7 +181,7 @@ Re-enabling this setting does not restore revoked connections; members must reco
 
 ## Read the MCP call counts
 
-Open Tenant settings → "**Operations**" → **"MCP call counts"** to view tool calls sent by each member's workspace to distributed servers, grouped by day and server. The Control Plane collects counts from running workspaces roughly every five minutes, plus before stopping and after starting, and retains records for 400 days.
+Open Tenant settings → "**Operations**" → "**MCP call counts**" to view tool calls sent by each member's workspace to distributed servers, grouped by day and server. The Control Plane collects counts from running workspaces roughly every five minutes, plus before stopping and after starting, and retains records for 400 days.
 
 | Field | Description |
 |---|---|
