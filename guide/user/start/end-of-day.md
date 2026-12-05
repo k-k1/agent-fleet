@@ -1,5 +1,5 @@
 ---
-audience: "someone wrapping up for the day"
+audience: "users wrapping up work for the day"
 source_of_truth: "the Console's workspace action bar (the power button and the Restart needed badge)"
 ---
 
@@ -7,60 +7,52 @@ source_of_truth: "the Console's workspace action bar (the power button and the R
 
 English | [日本語](end-of-day.ja.md)
 
-When you are done, you can stop your workspace. Stopping interrupts any running turns. Repositories and changes in your home directory and your session histories are kept.
-
-## How it works
-
-| What you do | What happens |
-|---|---|
-| Commit and push the changes that matter | The changes also exist outside the workspace |
-| Stop it with the power button on the workspace action bar | Running sessions stop. On deployments with a working disk, the contents of `/scratch` are deleted |
-| Start it with the power button the next day | You can open and resume stopped sessions |
+You can stop the workspace when you finish work. Stopping interrupts any running turns, while repositories and uncommitted changes in your home directory and your session histories are preserved.
 
 ## Before you stop
 
-- Commit and push the changes that matter. Uncommitted changes exist only inside the workspace ([Connect a Git service](../code/connect-git.md#push))
-- To let a running turn finish, wait for it to end before stopping the workspace
-- On deployments with a working disk, copy any files you need from `/scratch` to your home directory before stopping. If `target` or `build` points into `/scratch`, run the build again after starting ([af-scratch](../../ref/cli/af-scratch.md))
+- Commit and push important changes. Uncommitted changes exist only inside the workspace ([Connect a Git service](../code/connect-git.md#push)).
+- To let an active turn finish, wait until it completes before stopping the workspace.
+- On deployments with a working disk, stopping deletes the contents of `/scratch`. Copy any needed files from `/scratch` to your home directory before stopping. If `target` or `build` points into `/scratch`, rebuild after starting ([af-scratch](../../ref/cli/af-scratch.md)).
 
 ## Stop the workspace
 
-1. Press the power button on the workspace action bar
-2. Press **Stop** in the confirmation
+1. Press the power button on the workspace action bar.
+2. Press **Stop** in the confirmation dialog.
 
-When it is stopped, these stay.
+When stopped, the following data is preserved:
 
-| What stays | At the next start |
+| Preserved data | On next start |
 |---|---|
-| Cloned repositories and uncommitted changes | Ready to use |
-| The session list and history | Open a stopped row and press **Resume and continue** ([Stop and resume a session](../sessions/stop-resume.md)) |
-| Logins to agents and Git services | Ready to use |
+| Cloned repositories and uncommitted changes | Ready to use. |
+| Session list and history | Open a stopped session and press **Resume and continue** ([Stop and resume a session](../sessions/stop-resume.md)). |
+| Logins to agents and Git services | Ready to use. |
 
-- While the workspace is stopped, **Session history** in the left pane still lists the sessions. Acting on them waits until it is started
-- Previews and opencode web are disconnected
+- While the workspace is stopped, **Session history** in the left pane still lists all sessions. Start the workspace to act on them.
+- Previews and opencode web are disconnected.
 
 > [!TIP]
-> Forgetting to stop it is fine. Where the tenant has auto-stop on, the workspace stops by itself after a while without activity.
-> To keep a long job from being stopped, see [Stop when done, or keep a session awake](../sessions/auto-stop.md).
+> If auto-stop is enabled on your tenant, the workspace stops automatically after a period of inactivity.
+> To keep a long-running job from stopping automatically, see [Stop when done, or keep a session awake](../sessions/auto-stop.md).
 
 ## "A new version is available" and "Restart needed"
 
-When the Console is updated, an **A new version is available** notification appears.
+When the Console updates, an **A new version is available** notification appears.
 
-- **Update** on the notification only reloads the browser. Running sessions do not stop
-- When the update includes the workspace side as well, a **Restart needed** badge appears on the workspace action bar
+- **Update** on the notification only reloads the browser; running sessions do not stop.
+- When the update also includes workspace changes, a **Restart needed** badge appears on the workspace action bar.
 
 ![The Restart needed badge on the workspace action bar, pressed. It explains that the workspace runs on the backend from before the update, with Restart now and Later buttons](../../assets/start-restart-en-light.webp)
 
-Press **Restart needed** and choose **Restart now** to stop the workspace and start it again.
+Press **Restart needed** and choose **Restart now** to stop and restart the workspace.
 
-- As with stopping and starting, running sessions stop and can be resumed after startup. The contents of your home directory are kept. On deployments with a working disk, the contents of `/scratch` are deleted
-- There is no hurry. Stopping at the end of the day and starting the next day applies it too. The badge goes away once the workspace starts on the new version
+- As with manual stop and start, running sessions stop and can be resumed afterward. Your home directory is preserved, and on deployments with a working disk, `/scratch` is cleared.
+- You do not need to restart immediately. Stopping at the end of the day and starting the next day applies the update as well, and the badge disappears once the workspace starts on the new version.
 
-What changed is in the [release history](../../../deploy/release/notes/SUMMARY.md).
+See the [release history](../../../deploy/release/notes/SUMMARY.md) for changes in each release.
 
 ## Related
 
 - [Stop and resume a session](../sessions/stop-resume.md)
 - [Stop when done, or keep a session awake](../sessions/auto-stop.md)
-- [Recreate the workspace](../workspace/recreate.md): when stopping and starting does not fix it
+- [Recreate the workspace](../workspace/recreate.md): when stopping and starting does not resolve an issue

@@ -48,5 +48,5 @@ Agent Fleet は、Claude Code や Codex などのコーディングエージェ�
 ## 関連
 
 - [最初のセッションを始める](quickstart.ja.md)
-- [Console の画面構成](console-tour.ja.md)
+- [Console の画面構成を確認する](console-tour.ja.md)
 - [やりたいことから探す](../README.ja.md)
