@@ -13,8 +13,8 @@ Members no longer need to press Start and wait.
 
 | Action | Result |
 |---|---|
-| Ask the deployment administrator to turn on the tenant's **Start at sign-in** | When a member opens the Console and uses it, their stopped workspace starts. |
-| Tell members they can turn it off for themselves | Members who prefer to start it themselves switch it off in Settings. |
+| Ask the deployment administrator to turn on the tenant's **Start at sign-in**. | When a member opens the Console and uses it, their stopped workspace starts. |
+| Tell members they can turn it off for themselves. | Members who prefer to start it themselves switch it off in Settings. |
 
 Every start uses resources, so it is off by default.
 

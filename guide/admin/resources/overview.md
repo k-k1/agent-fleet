@@ -13,9 +13,9 @@ This page also describes where to look first when a member reports slowness or a
 
 | Action | Result |
 |---|---|
-| Open a member's detail | That member's workspace state and the memory, CPU and disk meters appear. |
-| Open **Operations › Sessions** | The sessions running in the tenant right now, across members. |
-| Revisit a limit or stop a workspace | A new limit applies to whatever starts next. A stopped workspace can be started again by the member. |
+| Open a member's detail. | That member's workspace state and the memory, CPU and disk meters appear. |
+| Open **Operations › Sessions**. | It lists the sessions running in the tenant right now, across members. |
+| Revisit a limit or stop a workspace. | A new limit applies to whatever starts next. A stopped workspace can be started again by the member. |
 
 All of it is in **Tenant settings** (the account menu at the top right).
 
@@ -28,9 +28,9 @@ and three meters under **Workspace resources**.
 
 | Meter | What it shows |
 |---|---|
-| Memory | Use, the limit and the percentage. |
-| CPU | Utilization. "1 core = 100%", so 200% means two cores' worth. |
-| Disk | Home use and the allocation. |
+| Memory | Shows use, the limit and the percentage. |
+| CPU | Shows utilization. "1 core = 100%", so 200% means two cores' worth. |
+| Disk | Shows home use and the allocation. |
 
 - The values change every few seconds. As usage rises a meter turns to a warning color, then to a danger color.
 - **"–" means "cannot be measured right now", not zero.** CPU needs two readings, so it stays "–" for a few seconds after a start.

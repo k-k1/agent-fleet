@@ -13,15 +13,15 @@ If the deployment administrator allows it, you can also take engine models in.
 
 | Action | Result |
 |---|---|
-| Under **Engine access**, choose who may use each role | The role disappears from the launch menu and the catalog of members who lose it. |
-| If allowed, take models in under **Inference engine models** | The model enters the deployment's catalog. Making it selectable for members is the deployment administrator's job. |
+| Under **Engine access**, choose who may use each role. | The role disappears from the launch menu and the catalog of members who lose it. |
+| If allowed, take models in under **Inference engine models**. | The model enters the deployment's catalog. Making it selectable for members is the deployment administrator's job. |
 
 Whether someone may use an engine is decided in two layers.
 
 | Layer | Who decides | What |
 |---|---|---|
-| Tenant | Deployment administrator | Whether this tenant may use each role (llm / image). Both are allowed by default. |
-| Member | **Tenant administrator** | Whether a role the tenant may use is open to every member or to granted members only. |
+| Tenant | Deployment administrator | The setting determines whether this tenant may use each role (llm / image). Both are allowed by default. |
+| Member | **Tenant administrator** | The setting determines whether a role the tenant may use is open to every member or to granted members only. |
 
 GPU instances are billed by the hour, so this setting affects cost. Both layers work per role, not per model.
 

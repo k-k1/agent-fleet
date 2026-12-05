@@ -13,9 +13,9 @@ and you can force-stop a workspace that is running away.
 
 | Action | Result |
 |---|---|
-| Read **Idle-stop outlook** in the member detail | It shows when the workspace will stop, or what is holding it open. |
-| Press **Force-stop the workspace** | The workspace stops. The home is kept and the member can start it again. |
-| To change how long until it stops, ask the deployment administrator | The deployment administrator changes the tenant's idle auto-stop. |
+| Read **Idle-stop outlook** in the member detail. | It shows when the workspace will stop, or what is holding it open. |
+| Press **Force-stop the workspace**. | The workspace stops. The home is kept and the member can start it again. |
+| To change how long until it stops, ask the deployment administrator. | The deployment administrator changes the tenant's idle auto-stop. |
 
 Stopping keeps everything in the home. The member just starts it again from the Console next time.
 
