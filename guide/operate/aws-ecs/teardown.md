@@ -137,7 +137,7 @@ Under `Persistence=retain` the data stack's delete leaves three things behind. D
 aws rds delete-db-snapshot --db-snapshot-identifier af-ecs-data-snapshot-db-<suffix>  # DeletionPolicy: Snapshot leaves one
 aws efs delete-file-system --file-system-id <efs>                                     # DeletionPolicy: Retain keeps it
 # file systems kept by an earlier teardown of the same data stack name are not in its outputs; find them by tag:
-aws efs describe-file-systems --query "FileSystems[?Tags[?Key=='aws:cloudformation:stack-name'&&Value=='af-ecs-data']].FileSystemId"
+aws efs describe-file-systems --query "FileSystems[?Tags[?Key=='aws:cloudformation:stack-name'&&Value=='af-ecs-data']&&Tags[?Key=='aws:cloudformation:logical-id'&&(Value=='FileSystem'||Value=='CpDataFileSystem')]].FileSystemId"
 # each EFS backup vault (DeletionPolicy: Retain) cannot be deleted until its recovery points are:
 aws backup list-backup-vaults --query "BackupVaultList[?starts_with(BackupVaultName,'af-ecs-data-efs-')].BackupVaultName"
 for rp in $(aws backup list-recovery-points-by-backup-vault --backup-vault-name <vault> \
@@ -147,7 +147,7 @@ done
 aws backup delete-backup-vault --backup-vault-name <vault>                            # once the points are gone
 ```
 
-`teardown.sh` removes the deletion protection before step 8, but deletes the final snapshot, the EFS and the backup vault only with `--purge-retained`. The EFS it deletes is the live stack's own plus every file system whose `aws:cloudformation:stack-name` tag is exactly this data stack's name, including those an earlier teardown of the same name kept. The sweep counts the same set. A `Name` tag is never used to pick a file system for deletion. When the file system list cannot be read, `--purge-retained` stops before it deletes anything, and the sweep marks its count as unverified instead of printing 0. When the deployment is on `Persistence=delete` now, `--purge-retained` does not apply: the plan names the file systems an earlier `retain` period left, and you delete them by hand after checking each ID with the command above. Without it, the vault's recovery points expire on their own after `EfsBackupRetentionDays`.
+`teardown.sh` removes the deletion protection before step 8, but deletes the final snapshot, the EFS and the backup vault only with `--purge-retained`. The EFS it deletes is the live stack's own plus every file system whose `aws:cloudformation:stack-name` tag is exactly this data stack's name and whose `aws:cloudformation:logical-id` tag is `FileSystem` or `CpDataFileSystem`, including those an earlier teardown of the same name kept. A file system with that stack name but another logical ID (an unrelated app that once used the same stack name) is left alone. The sweep counts the same set. A `Name` tag is never used to pick a file system for deletion. When the file system list cannot be read, `--purge-retained` stops before it deletes anything, and the sweep shows its count as `unknown` instead of printing 0. When the deployment is on `Persistence=delete` now, `--purge-retained` does not apply: the plan names the file systems an earlier `retain` period left, and you delete them by hand after checking each ID with the command above. Without it, the vault's recovery points expire on their own after `EfsBackupRetentionDays`.
 
 ### 10. Delete the task definitions
 

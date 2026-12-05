@@ -138,7 +138,7 @@ done
 aws rds delete-db-snapshot --db-snapshot-identifier af-ecs-data-snapshot-db-<suffix>  # DeletionPolicy: Snapshot で 1 つ残る
 aws efs delete-file-system --file-system-id <efs>                                     # DeletionPolicy: Retain で残る
 # 同じ名前のデータスタックを過去に削除したときに残った EFS は、現在のスタックの出力に含まれないので、タグで探す:
-aws efs describe-file-systems --query "FileSystems[?Tags[?Key=='aws:cloudformation:stack-name'&&Value=='af-ecs-data']].FileSystemId"
+aws efs describe-file-systems --query "FileSystems[?Tags[?Key=='aws:cloudformation:stack-name'&&Value=='af-ecs-data']&&Tags[?Key=='aws:cloudformation:logical-id'&&(Value=='FileSystem'||Value=='CpDataFileSystem')]].FileSystemId"
 # EFS のバックアップボールト（DeletionPolicy: Retain）は、中の復旧ポイントを消すまで消せない:
 aws backup list-backup-vaults --query "BackupVaultList[?starts_with(BackupVaultName,'af-ecs-data-efs-')].BackupVaultName"
 for rp in $(aws backup list-recovery-points-by-backup-vault --backup-vault-name <vault> \
@@ -148,7 +148,7 @@ done
 aws backup delete-backup-vault --backup-vault-name <vault>                            # 復旧ポイントが消えてから
 ```
 
-`teardown.sh` は手順 8 の前に削除保護を外しますが、最後のスナップショット・EFS・バックアップのボールトは、`--purge-retained` を付けたときだけ消します。消す EFS は、現在のスタックのものと、`aws:cloudformation:stack-name` タグがこのデータスタック名と完全に一致するものすべてで、同じ名前で前に片付けたときに残ったものも含みます。最後の確認の集計も同じ範囲で数えます。`Name` タグだけでは削除対象を選びません。EFS の一覧を読めないときは、`--purge-retained` は何も消す前に止まり、集計も 0 とは表示せず「確認できない」と示します。いまのデプロイが `Persistence=delete` のときは `--purge-retained` の対象外です。計画に過去の `retain` の期間に残った EFS が表示されるので、上のコマンドで ID を確かめてから手で消します。付けなければ、ボールトの復旧ポイントは `EfsBackupRetentionDays` のとおりに自然に期限切れになります。
+`teardown.sh` は手順 8 の前に削除保護を外しますが、最後のスナップショット・EFS・バックアップのボールトは、`--purge-retained` を付けたときだけ消します。消す EFS は、現在のスタックのものと、`aws:cloudformation:stack-name` タグがこのデータスタック名と完全に一致し、`aws:cloudformation:logical-id` タグが `FileSystem` か `CpDataFileSystem` のものすべてで、同じ名前で前に片付けたときに残ったものも含みます。同じスタック名でも論理 ID が違うもの（同じスタック名を昔使った別のアプリのもの）には手を付けません。最後の確認の集計も同じ範囲で数えます。`Name` タグだけでは削除対象を選びません。EFS の一覧を読めないときは、`--purge-retained` は何も消す前に止まり、集計も 0 とは表示せず `unknown` と示します。いまのデプロイが `Persistence=delete` のときは `--purge-retained` の対象外です。計画に過去の `retain` の期間に残った EFS が表示されるので、上のコマンドで ID を確かめてから手で消します。付けなければ、ボールトの復旧ポイントは `EfsBackupRetentionDays` のとおりに自然に期限切れになります。
 
 ### 10. タスク定義を消す
 

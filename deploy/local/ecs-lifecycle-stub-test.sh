@@ -661,21 +661,36 @@ case "$args" in
       echo "${STUB_DB_STATUS:-available}"
     fi ;;
   *"rds describe-db-instances"*) echo "" ;;
-  # The tag listing teardown reads every file system through (id, stack-name tag; None = untagged).
-  # It answers raw rows, so the selection of the right stack is teardown's own and is tested.
+  # The listing teardown reads every file system through: rows of (id, stack-name tag, logical-id
+  # tag), an empty string where a tag is missing (the query joins them). It answers raw rows, so
+  # the selection of the right stack is teardown's own and is tested.
   # STUB_EARLIER_EFS=1: two earlier retain cycles left fs-old1 and fs-old2 behind, next to the live
-  # stack's fs-1 / fs-cp, and three that belong to nobody here: fs-other1 (stack t-data2, a name
-  # that merely starts like ours), fs-other2 (no stack tag), fs-other3 (stack af-t-data). Each is
-  # listed until teardown deletes it. STUB_LIVE_EFS_GONE=1: the live stack's own two went with
-  # its stack (Persistence=delete). STUB_EFS_LIST_FAIL=1: the listing is refused.
-  *"efs describe-file-systems"*"aws:cloudformation:stack-name"*)
+  # stack's fs-1 / fs-cp, and decoys that belong to nobody here: fs-other1 (stack t-data2, a name
+  # that merely starts like ours), fs-other2 (no tags), fs-other3 (stack af-t-data), fs-other4
+  # (stack t-data reused by an unrelated app: logical ID Archive), fs-other5 (the text None).
+  # Each is listed until teardown deletes it. STUB_LIVE_EFS_GONE=1: the live stack's own two went
+  # with its stack (Persistence=delete). STUB_EFS_LIST_FAIL=1: the listing is refused.
+  *"efs describe-file-systems"*"aws:cloudformation:logical-id"*)
     [ "${STUB_EFS_LIST_FAIL:-0}" != 1 ] || { echo "An error occurred (AccessDeniedException) when calling the DescribeFileSystems operation: denied" >&2; exit 254; }
     [ "${STUB_EARLIER_EFS:-0}" = 1 ] || exit 0
-    for row in "fs-1 t-data" "fs-cp t-data" "fs-old1 t-data" "fs-old2 t-data" "fs-other1 t-data2" "fs-other2 None" "fs-other3 af-t-data"; do
-      fs="${row% *}"
+    for row in "fs-1|t-data|FileSystem" "fs-cp|t-data|CpDataFileSystem" "fs-old1|t-data|FileSystem" "fs-old2|t-data|CpDataFileSystem" \
+      "fs-other1|t-data2|FileSystem" "fs-other2||" "fs-other3|af-t-data|FileSystem" "fs-other4|t-data|Archive" "fs-other5|None|FileSystem"; do
+      fs="${row%%|*}"
       case "$fs" in fs-1|fs-cp) [ "${STUB_LIVE_EFS_GONE:-0}" != 1 ] || continue ;; esac
-      grep -q "efs delete-file-system --file-system-id $fs\$" "$STUB_LOG" || printf '%s\t%s\n' "$fs" "${row#* }"
+      grep -q "efs delete-file-system --file-system-id $fs\$" "$STUB_LOG" || printf '%s\n' "$row" | tr '|' '\t'
     done ;;
+  # A lookup by ID. STUB_EFS_ID_MODE: unset = exists-and-empty answer; gone = every ID is
+  # FileSystemNotFound; mixed = fs-1 is refused (AccessDenied) and fs-cp is not found; warn = fs-1
+  # exists and the CLI also prints a warning on stderr, fs-cp is not found.
+  *"efs describe-file-systems --file-system-id"*)
+    case "${STUB_EFS_ID_MODE:-}" in
+      gone) echo "An error occurred (FileSystemNotFound) when calling the DescribeFileSystems operation: gone" >&2; exit 254 ;;
+      mixed) case "$args" in *"--file-system-id fs-1 "*) echo "An error occurred (AccessDeniedException) when calling the DescribeFileSystems operation: denied" >&2 ;;
+                              *) echo "An error occurred (FileSystemNotFound) when calling the DescribeFileSystems operation: gone" >&2 ;; esac; exit 254 ;;
+      warn) case "$args" in *"--file-system-id fs-1 "*) echo "WARNING: this CLI version is old" >&2; echo "fs-1" ;;
+                            *) echo "An error occurred (FileSystemNotFound) when calling the DescribeFileSystems operation: gone" >&2; exit 254 ;; esac ;;
+      *) echo "" ;;
+    esac ;;
   *"efs describe-file-systems"*) echo "" ;;   # checking after deletion, so empty
   # One vault a retain period left, found by the "<data stack>-efs-" prefix whatever the
   # deployment's persistence is now; gone once teardown has deleted it. STUB_VAULT_ABSENT is
@@ -3065,12 +3080,13 @@ STUB_EARLIER_EFS=1 \
   "$ECS/teardown.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out7e" </dev/null
 hasnt "efs delete-file-system"
 # The plan names every file system of this stack, the live stack's first and then the earlier cycles'
-# (never the three that belong to other stacks or to none).
+# (never the decoys: other stacks, no tags, a reused stack name with another logical ID, the text None).
 grep -q "EFS fs-1 fs-cp fs-old1 fs-old2 are kept" "$WORK/out7e" || fail "the plan did not name exactly this stack's file systems"
 # The sweep counted the earlier ones too, not the live stack's two alone, and not the decoys.
 grep -q "efs (kept by retain) *4$" "$WORK/out7e" || fail "the sweep did not count exactly the four file systems kept by retain"
-# Found by CloudFormation's own stack-name tag, never by a Name.
+# Found by CloudFormation's own tags, never by a Name.
 has "aws:cloudformation:stack-name"
+has "aws:cloudformation:logical-id"
 ! grep -F "efs describe-file-systems" "$LOG" | grep -qF "Name" || fail "an EFS lookup used a Name"
 
 echo "== case 7f: retain + --purge-retained — the earlier file systems go too, the decoys never, the sweep says 0 only when they are gone (#5877) =="
@@ -3080,7 +3096,8 @@ STUB_EARLIER_EFS=1 \
 for fs in fs-1 fs-cp fs-old1 fs-old2; do
   order "cloudformation wait stack-delete-complete --stack-name t-network" "efs delete-file-system --file-system-id $fs"
 done
-# Another stack's file system, an untagged one, and a stack whose name only starts like ours stay.
+# Another stack's file system, an untagged one, a stack whose name only starts like ours, a reused
+# stack name with another logical ID: all stay.
 hasnt "--file-system-id fs-other"
 grep -q "efs filesystems *0$" "$WORK/out7f" || fail "the sweep did not report 0 after every file system of this stack was deleted"
 # With --dry-run nothing is deleted, so the sweep must still see all four rather than say 0.
@@ -3107,12 +3124,25 @@ STUB_EARLIER_EFS=1 STUB_EFS_LIST_FAIL=1 \
 grep -q "refusing --purge-retained without the EFS list" "$WORK/out7j" || fail "the refusal did not say why"
 hasnt "delete-stack"
 hasnt "efs delete-file-system"
-# Without the purge the run goes on, says the plan is incomplete, and never prints a trusted 0.
+# Without the purge the run goes on, says the plan is incomplete, and the sweep, whose listing fails
+# too while every known ID is "not found", shows the count as unknown rather than 0.
 : > "$LOG"
-STUB_EARLIER_EFS=1 STUB_EFS_LIST_FAIL=1 \
+STUB_EARLIER_EFS=1 STUB_EFS_LIST_FAIL=1 STUB_EFS_ID_MODE=gone \
   "$ECS/teardown.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out7k" 2>&1 </dev/null
 grep -q "could not list the EFS file systems" "$WORK/out7k" || fail "the incomplete plan was not announced"
-grep -q "efs (kept by retain) .*could not be verified" "$WORK/out7k" || fail "the sweep showed a count it could not verify as if it were one"
+grep -q "efs (kept by retain) *unknown (0 confirmed" "$WORK/out7k" || fail "the sweep printed a number for a count it could not verify"
+
+echo "== case 7l: a lookup by ID tells 'not found' from 'could not look', and ignores stderr (#5877) =="
+: > "$LOG"
+STUB_EFS_ID_MODE=mixed \
+  "$ECS/teardown.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out7l" 2>&1 </dev/null
+# fs-1 was refused (still counted, count unknown), fs-cp was not found (gone).
+grep -q "efs (kept by retain) *unknown (1 confirmed" "$WORK/out7l" || fail "a refused lookup was taken for a deleted file system"
+: > "$LOG"
+STUB_EFS_ID_MODE=warn \
+  "$ECS/teardown.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out7m" 2>&1 </dev/null
+# One real file system plus a CLI warning on stderr: one, not two, and nothing unknown.
+grep -q "efs (kept by retain) *1$" "$WORK/out7m" || fail "a CLI warning on stderr was counted as a file system"
 
 echo "== case 7h: persistence=delete — an earlier retain period's file systems are named and counted, never deleted (#5877) =="
 : > "$LOG"

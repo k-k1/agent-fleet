@@ -172,24 +172,38 @@ list_vaults() {
     --query "BackupVaultList[?starts_with(BackupVaultName,'$VAULT_PREFIX')].BackupVaultName" \
     --output text 2>/dev/null | txt || true
 }
-# Every file system the data stack of this name made, found by the aws:cloudformation:stack-name
-# tag CloudFormation stamped on it, not by the live stack's outputs. Under retain each
-# build-and-teardown cycle leaves its file systems behind, and the stack that made them is gone,
-# so its outputs name only the newest ones: a sweep keyed on those reported 0 while 4 of 6 were
-# still billing (measured). Only that tag counts: `aws:` tags cannot be set by a user, so an exact
-# match is CloudFormation's own record of the owner, whereas a Name tag is free text any other
-# file system can carry — and this list feeds an irreversible delete. The comparison is done here,
-# not in a --query, so the exact match (`af-ecs-data` is not `af-ecs-data2`) is one visible `=`.
-# Fails (non-zero, reason on stderr) when the listing itself fails: an empty answer must never
-# mean "could not look".
+# One EFS describe call with stdout and stderr kept apart: IDs and rows come from stdout only (a
+# CLI warning on stderr is not a file system), and stderr is what tells "not found" from "could
+# not look". Sets EFS_OUT / EFS_ERR and returns the CLI's status.
+efs_describe() {
+  local errf rc=0
+  errf="$(mktemp)"
+  EFS_OUT="$("${AWS[@]}" efs describe-file-systems "$@" 2>"$errf")" || rc=$?
+  EFS_ERR="$(cat "$errf")"; rm -f "$errf"
+  return "$rc"
+}
+# Every file system the data stack of this name made, found by what CloudFormation stamped on it
+# (not by the live stack's outputs): the stack-name tag equal to the data stack's name and the
+# logical ID of one of 10-data's two file systems. Under retain each build-and-teardown cycle
+# leaves its file systems behind, and the stack that made them is gone, so its outputs name only
+# the newest ones: a sweep keyed on those reported 0 while 4 of 6 were still billing (measured).
+# Why this much and no less — the list feeds an irreversible delete:
+#   - `aws:` tags cannot be set by a user, so they are CloudFormation's own record; a Name tag is
+#     free text any file system can carry and is never used.
+#   - a stack name can be reused by an unrelated app, so the stack name alone is not enough: its
+#     retained file system has another logical ID (Archive, say) and is left for a person.
+# The comparison is done here, not in the --query, so the exact match (`af-ecs-data` is not
+# `af-ecs-data2`) is one visible `=`. join() makes a missing tag an empty string, not the text
+# "None", which is also a legal stack name. Fails (non-zero, reason on stderr) when the listing
+# itself fails: an empty answer must never mean "could not look".
 list_efs() {
-  local rows id stack
-  rows="$("${AWS[@]}" efs describe-file-systems --output text \
-    --query "FileSystems[].[FileSystemId,Tags[?Key=='aws:cloudformation:stack-name'].Value|[0]]" 2>&1)" \
-    || { printf '%s\n' "$rows" | tail -1 >&2; return 1; }
-  while IFS=$'\t' read -r id stack; do
-    [ "$stack" = "$AF_STACK_DATA" ] && echo "$id"
-  done <<< "$rows"
+  local id stack logical
+  efs_describe --output text --query "FileSystems[].[FileSystemId,join('',Tags[?Key=='aws:cloudformation:stack-name'].Value),join('',Tags[?Key=='aws:cloudformation:logical-id'].Value)]" \
+    || { printf '%s\n' "$EFS_ERR" | tail -1 >&2; return 1; }
+  while IFS=$'\t' read -r id stack logical; do
+    [ "$stack" = "$AF_STACK_DATA" ] || continue
+    case "$logical" in FileSystem|CpDataFileSystem) echo "$id" ;; esac
+  done <<< "$EFS_OUT"
   return 0
 }
 list_recovery_points() {  # list_recovery_points <vault>
@@ -642,28 +656,26 @@ left "task definitions" "$("${AWS[@]}" ecs list-task-definitions --status ACTIVE
   --output text 2>/dev/null | txt | grep -E '/(af-ws-|af-.*-cp|af-.*-voicevox)' || true)"
 left "log groups /af" "$("${AWS[@]}" logs describe-log-groups --log-group-name-prefix /af \
   --query 'logGroups[].logGroupName' --output text 2>/dev/null | txt || true)"
-# EFS and RDS are the only resources that can outlive the stacks (Persistence=retain), so
-# go as far as counting them — every cycle's, not just the live stack's. Kept on purpose by retain they are not residue, so say which
-# of the two it is.
-# The planned IDs are looked up one by one (a file system without the tags is still found), and
-# the tag/Name listing is read again for ones that appeared or that the plan never saw.
-# Only "not found" means gone; any other failure keeps the ID in the count and flags the line.
+# EFS and RDS are the only resources that can outlive the stacks (Persistence=retain), so go as
+# far as counting them — every cycle's, not just the live stack's. Kept on purpose by retain they
+# are not residue, so say which of the two it is.
+# The planned IDs are looked up one by one (a file system whose tags were lost is still found),
+# and the CloudFormation-tag listing is read again for ones the plan never saw.
+# Only "not found" means gone. Any other failure keeps the ID in the list and makes the count
+# unknown: a number printed after a lookup that could not run would read as a verified one.
 efs_unknown=0
 efs_fresh="$(list_efs)" || efs_unknown=1
 efs_left=""
 for fs in $RETAINED_EFS; do
-  rc=0
-  out="$("${AWS[@]}" efs describe-file-systems --file-system-id "$fs" \
-    --query 'FileSystems[].FileSystemId' --output text 2>&1)" || rc=$?
-  if [ "$rc" = 0 ]; then
-    efs_left="$efs_left${efs_left:+$'\n'}$(printf '%s\n' "$out" | txt)"
-  elif ! printf '%s' "$out" | grep -q FileSystemNotFound; then
+  if efs_describe --file-system-id "$fs" --query 'FileSystems[].FileSystemId' --output text; then
+    efs_left="$efs_left${efs_left:+$'\n'}$EFS_OUT"
+  elif ! printf '%s' "$EFS_ERR" | grep -q FileSystemNotFound; then
     efs_left="$efs_left${efs_left:+$'\n'}$fs"; efs_unknown=1
   fi
 done
 efs_left="$(printf '%s\n' "$efs_left" "$efs_fresh" | txt | sort -u)"
-efs_note=""
-[ "$efs_unknown" = 0 ] || efs_note="  (could not be verified: the lookup failed — check by hand)"
+efs_count="$(count "$efs_left")"
+[ "$efs_unknown" = 0 ] || efs_count="unknown ($efs_count confirmed there; the lookup failed, check by hand)"
 rds_left="$("${AWS[@]}" rds describe-db-instances \
   --query "DBInstances[?starts_with(DBInstanceIdentifier,'$AF_STACK_DATA')].DBInstanceIdentifier" \
   --output text 2>/dev/null | txt || true)"
@@ -672,12 +684,12 @@ snap_left="$("${AWS[@]}" rds describe-db-snapshots --snapshot-type manual \
   --output text 2>/dev/null | txt || true)"
 vault_left="$(list_vaults)"
 if [ "$AF_PERSISTENCE" = retain ] && [ "$PURGE_RETAINED" != 1 ]; then
-  printf '    %-22s %s%s\n' "efs (kept by retain)" "$(count "$efs_left")" "$efs_note"
+  printf '    %-22s %s\n' "efs (kept by retain)" "$efs_count"
   printf '    %-22s %s\n' "rds snap (retain)" "$(count "$snap_left")"
   printf '    %-22s %s\n' "efs vault (retain)" "$(count "$vault_left")"
   left "rds instances" "$rds_left"
 else
-  printf '    %-22s %s%s\n' "efs filesystems" "$(count "$efs_left")" "$efs_note"
+  printf '    %-22s %s\n' "efs filesystems" "$efs_count"
   left "rds instances" "$rds_left"
   left "rds snapshots" "$snap_left"
   left "efs backup vaults" "$vault_left"
