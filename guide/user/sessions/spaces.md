@@ -37,7 +37,7 @@ To continue multi-day work in an existing space, open **"Place"** and select a p
 
 - **"Recent"** lists the five spaces where you most recently started a session (spaces without sessions are ordered by creation time).
 - **"All spaces"** lists older spaces.
-- Selecting an existing space hides the name field (names are set at creation) and updates the launch button to the existing-space label. The agent starts in that folder with access to files left by previous sessions.
+- Selecting an existing space hides the name field (names are set at creation) and switches the existing-space label on the button in standard width or in the tooltip on narrow screens. The agent starts in that folder with access to files left by previous sessions.
 
 ### Concurrent-session protection
 
