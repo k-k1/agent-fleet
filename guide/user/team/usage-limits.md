@@ -52,7 +52,7 @@ For the exact metrics collected per agent, see "**What is collected**" on the ta
 
 ## See how your own limits moved over time
 
-"**Subscription limits**" under **⚙ Settings → Subscription usage** (a dedicated tab next to **Agent usage**) graphs remaining quota over time per provider account for Claude, Codex, Muse, and Antigravity. Open it directly from the "**Limit history**" link on the quota chip. This history is private to you and excluded from the limit board, shares, and exports.
+"**Subscription limits**" under **⚙ Settings → "Subscription usage"** (a dedicated tab next to "**Agent usage**") graphs remaining quota over time per provider account for Claude, Codex, Muse, and Antigravity. Open it directly from the "**Limit history**" link on the quota chip. This history is private to you and excluded from the limit board, shares, and exports.
 
 - **Levels and resets**: Flat segments represent stretches with one observed value, connected by dotted steps between observations (unobserved intervals). Lines break with a reset marker at each window reset; hatched intervals indicate periods when the limit board was disabled.
 - **Multiple provider accounts**: Signing in with a different provider account creates a new line series, with the active account marked. Series are labeled by your nickname ("**Rename**"), otherwise a masked account name from the workspace (such as `k1***@example.com`), or `Account 1`, `Account 2` in order of appearance. Recreating the workspace starts new series.

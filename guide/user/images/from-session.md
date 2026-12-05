@@ -96,7 +96,7 @@ A session excludes its own CLI provider to avoid launching the same CLI again an
 - Cards appear in `claude`, `opencode`, and GitHub Copilot sessions. In other sessions, the agent receives the file path and no image card is shown in the conversation.
 - The provider used is recorded in the image metadata.
 
-Generated images are stored in a per-session folder and automatically deleted after 30 days. Open them in the [image gallery](gallery.md#view-images-generated-by-sessions) from "**Generated images (N)**" in the session's right-click menu.
+Generated images are stored in a per-session folder and automatically deleted after 30 days. Open them in the [image gallery](gallery.md#see-the-pictures-a-session-made) from "**Generated images (N)**" in the session's right-click menu.
 
 ## Security and quota notes
 

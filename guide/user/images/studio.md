@@ -138,7 +138,7 @@ Each image in "**This studio's pictures**" provides three buttons:
 
 Create as many studios as needed and switch between them using "**Studio**" at the top of the pane.
 
-- "+ New studio" ("**New image studio**" in the command palette) opens an empty studio in an adjacent pane (or the current pane on mobile).
+- "**+ New studio**" ("**New image studio**" in the command palette) opens an empty studio in an adjacent pane (or the current pane on mobile).
 - Unnamed studios are labeled with their creation timestamp (for example, `Studio 9/27 14:05`). Rename studios from the gear menu.
 - "**Delete studio**" deletes the draft, edit history, and versions. **Generated images are preserved.**
 - Results and trial slots display only jobs triggered from the active studio.

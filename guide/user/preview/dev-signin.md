@@ -123,7 +123,7 @@ To test role-based access such as `admin` or `viewer`, add virtual identities un
 - The selection prompt is valid once within 5 minutes. Canceling returns an `access_denied` error to the app.
 - Requests with `prompt=none` pass through silently as your real account. Workspaces with no personas never show the selection prompt.
 
-## Use from a local machine
+## Use it from an app on your own machine
 
 Apps running on `http://localhost:<port>` on your local machine can authenticate against the same IdP, even while the workspace is stopped.
 
@@ -158,7 +158,7 @@ The development IdP is disabled on the deployment or the environment has no prev
 
 ### An error page appears after signing in
 
-The redirect URL was rejected. Confirm you are not using a stale URL from before a restart (when "**Keep the URL stable**" is off) or an unlisted port, and re-derive the app URL from `AF_PREVIEW_URL_<port>`.
+The redirect URL was rejected. Confirm you are not using a stale URL from before a restart (when "**Keep the URL stable**" is off) or an unlisted port, and re-derive the app URL from `AF_PREVIEW_URL_<port>`. Note that immediately after clicking "**Discard and mint a new one**" while the workspace is running, `AF_PREVIEW_URL_<port>` inside the container keeps the previous value until the next start—use the current URL shown under **⚙ Settings → "Preview subdomains"** or restart the workspace before re-reading the environment variables.
 
 ## Related
 

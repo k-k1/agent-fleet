@@ -22,7 +22,7 @@ Connect `claude.ai`, ChatGPT, Claude Code, or Codex to your workspace without is
    | `https://<your Console address>/mcp/memory` | Agent Fleet memory only |
 
 2. The client opens the Console. Sign in if prompted, and the consent page appears.
-3. Verify the consent page details (see below) and click **Allow**. To decline, click **Cancel** to notify the app that access was refused.
+3. Verify the consent page details (see below) and click "**Allow**". To decline, click "**Cancel**" to notify the app that access was refused.
 
 > [!IMPORTANT]
 > **Use `/mcp/memory` for `claude.ai`.** Because `claude.ai` forwards its connectors to sessions running in this workspace, connecting to `/mcp` would expose your full member authority to those sessions ([A memory-only connector](../memory/external.md#use-mcpmemory-for-claudeai)).

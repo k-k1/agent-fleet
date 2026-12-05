@@ -20,7 +20,7 @@ Agents can neither read nor send inbox items; nothing reaches an agent until you
 
 ![The inbox's New tab: Request chosen as the kind, suggested recipients, the message, and "Attach a recipe" ticked with the prompt, agent, model, effort and repository fields, then an optional "Attach a session" field below the recipe, left empty in the example](../../assets/team-inbox-compose-en-light.webp)
 
-- When delivered, recipients see an inbox badge increment and a new-item toast notification (unless "**Do not disturb**" is enabled).
+- When delivered, a recipient sees a new-item toast notification if the inbox is closed and the unread badge count increases after initial load (unless "**Do not disturb**" is enabled).
 - Delivery is atomic: either every recipient receives the item or none does. If any recipient does not accept items from you, sending fails and names those recipients.
 - To have an agent draft a request, let it write a memo and paste that text into the message body.
 
@@ -47,7 +47,7 @@ Use "**Attach a session (optional)**" to attach one of your own sessions or a se
 
 ## Read received items
 
-New arrivals increment the inbox badge and show a toast notification unless "**Do not disturb**" is enabled. The "**Received**" tab groups incoming items in the following order:
+A toast notification appears when the unread badge count increases after initial load while the inbox is closed (no toast appears if the inbox is already open or on initial load after switching tenants or accounts; "**Do not disturb**" suppresses both the badge and toasts). The "**Received**" tab groups incoming items in the following order:
 
 | Section | Contents |
 |---|---|

@@ -89,7 +89,7 @@ If you shared a raw URL with an unintended recipient and want to revoke the URL 
 
 - All open tabs for both you and anyone you shared with immediately return 404. This cannot be undone.
 - The running container is not recreated, so `AF_PREVIEW_URL_*` inside the container retains the old value until the next start.
-- Pressing it while stopped has no effect because no URLs are active (when URL stability is off, the next start issues fresh URLs regardless).
+- Pressing it while stopped does not immediately mint or display a new URL on screen, but it discards any reserved fixed URL so the next start mints a new URL.
 
 ## Related
 

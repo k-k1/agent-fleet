@@ -152,7 +152,7 @@ member/14-preview-browser.md#examples-by-setup	user/preview/browser-pane.md#exam
 member/14-preview-browser.md#status-display-and-recovery	user/preview/browser-pane.md#the-pane-shows-a-state-instead-of-the-page
 member/14-preview-browser.md#limits-and-transience-good-to-know	user/preview/browser-pane.md#notes
 member/14-preview-browser.md#signing-in-with-google-on-a-preview-url-development-oidc-idp	user/preview/dev-signin.md
-member/14-preview-browser.md#using-it-from-an-app-on-your-own-machine	user/preview/dev-signin.md#use-from-a-local-machine
+member/14-preview-browser.md#using-it-from-an-app-on-your-own-machine	user/preview/dev-signin.md#use-it-from-an-app-on-your-own-machine
 member/14-preview-browser.md#operating-a-browser-the-agent-opened	user/preview/agent-browser.md
 member/20-settings.md#preview-subdomains	user/preview/subdomains.md
 member/11-many-sessions.md#seeing-every-running-session-at-once-the-sessions-overview	user/fleet/overview.md
