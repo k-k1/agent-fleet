@@ -640,6 +640,7 @@ cat > "$NOCURL/wget" <<'W'
 #!/usr/bin/env bash
 case "$*" in
   *api.github.com/repos/*/releases/latest*)
+    echo "wget latest" >> "$STUB_LOG"
     echo '{"tag_name": "v0.54.0",'
     i=0; while [ "$i" -lt 20000 ]; do echo "\"tag_name\": \"v0.1.$i\", \"padding\": \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\""; i=$((i+1)); done ;;
   *) exit 1 ;;
@@ -647,8 +648,9 @@ esac
 W
 chmod +x "$NOCURL/wget"
 new_deploy 0.54.0
-RUN_PATH="$NOCURL" run
+AF_VERSION= RUN_PATH="$NOCURL" run
 unset RUN_PATH
+called '^wget latest$' || fail "wget latest tag: the latest-release lookup never ran (AF_VERSION set?)"
 [ "$RC" = 0 ] && grep -q "already on 0.54.0" "$WORK/out.txt" || fail "wget latest tag: rc=$RC"
 
 echo "OK"
