@@ -29,10 +29,10 @@ A new workspace starts with "**Use opencode**" off. The workspace connects to op
 
 | Option | Available opencode.ai models | Prerequisites |
 |---|---|---|
-| None (my own keys) | No opencode.ai models are shown. Agent Fleet does not pass `OPENCODE_API_KEY` even if a key is saved. | Your own provider's API key, or the deployment's own engine |
-| Free models only | Free models are available without authentication, subject to availability and free-tier limits. | Nothing |
-| Go (subscription) | Subscription models (`opencode-go/…`) are shown. | An opencode.ai API key (account sign-in optional) |
-| Zen (metered) | Metered models (`opencode/…`) are shown. With a Go subscription, both sets are shown. | Either an account sign-in or an API key |
+| "**None (my own keys)**" | No opencode.ai models are shown. Agent Fleet does not pass `OPENCODE_API_KEY` even if a key is saved. | Your own provider's API key, or the deployment's own engine |
+| "**Free models only**" | Free models are available without authentication, subject to availability and free-tier limits. | Nothing |
+| "**Go (subscription)**" | Subscription models (`opencode-go/…`) are shown. | An opencode.ai API key (account sign-in optional) |
+| "**Zen (metered)**" | Metered models (`opencode/…`) are shown. With a Go subscription, both sets are shown. | Either an account sign-in or an API key |
 
 If the selected mode has no models, the launch dialog falls back to Zen and the card reports the fallback. This can occur when Go is selected without a Go subscription.
 If you want to be billed on the route you chose, check your authentication or subscription.
@@ -56,7 +56,7 @@ Configure each API key on its provider's card in **⚙Settings → Model credent
 
 - There is no limit on registered keys. At launch, select a model from a connected provider.
 - Each card says which agents can use its key ("**Usable by**").
-- On "None (my own keys)" or "Free models only" the opencode.ai key is not passed. The OpenCode card keeps the saved key and marks it "**not injected on this route**".
+- On "**None (my own keys)**" or "**Free models only**" the opencode.ai key is not passed. The OpenCode card keeps the saved key and marks it "**not injected on this route**".
 - An opencode.ai key is issued from the billing settings once you sign in to opencode.ai. Go and Zen use the same key.
 - OpenCode uses a changed key after it restarts: restart it on the OpenCode card.
 

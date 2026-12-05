@@ -36,7 +36,7 @@ After connecting, Kiro is available when you start a session.
 
 When a newer pinned version is available, the **Kiro** card in **⚙Settings → Agents** shows "**A newer version is available**" and "**Update Kiro**".
 
-- The installed version remains active until you press **Update Kiro**.
+- The installed version remains active until you press "**Update Kiro**".
 - Running sessions continue during the update. The new version applies the next time a session starts.
 - Terminal (CLI) sessions update to the pinned version at launch.
 
