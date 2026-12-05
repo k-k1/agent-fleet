@@ -71,6 +71,8 @@ type JiraAnswer struct {
 	// Sent counts the requests that left (2 when a rejected token was renewed and the read made
 	// again).
 	Sent int
+	// seq is the read's place in this process's order of reads (read sets it; one runs at a time).
+	seq uint64
 }
 
 // Jira status categories by their keys, the only category words that may reach a summary.
@@ -114,6 +116,7 @@ type Jira struct {
 	spent       int           // requests in the current minute, a read's possible renewal included
 	inflight    int           // requests the running read reserved and has not given back
 	running     chan struct{} // set while a Get runs, perhaps detached from a caller that gave up on it; closed when it ends
+	reads       uint64        // reads started; the last one's number (JiraAnswer.seq)
 }
 
 func (j *Jira) Kind() string    { return JiraKind }
@@ -125,18 +128,18 @@ func (j *Jira) MaxSubscriptions() int { return jiraMaxSubscriptions }
 // MinPollInterval implements MinIntervaler.
 func (j *Jira) MinPollInterval() time.Duration { return jiraMinPoll }
 
-// Stale implements StaleJudge. Jira answers one read at a time and stamps every answer with the
-// ticket's `updated`, so a read whose answer is older than the watch's own Resolve answer was
-// observed before it. A target or a resolution that did not hold in that Resolve answer had then
-// ended before the watch was made. A status move is left to Occurred, and an answer whose time
-// or field cannot be read proves nothing.
+// Stale implements StaleJudge. Jira runs one read at a time, and each answer carries its place in
+// that order (Seq), so a read numbered before the watch's own Resolve observed the ticket before
+// it. The ticket's `updated` is no such proof: it is Jira's clock, which can step back. A target or
+// a resolution that did not hold in that Resolve answer had then ended before the watch was made.
+// A status move is left to Occurred, and an unknown order or field proves nothing.
 func (*Jira) Stale(ev Event, raw, seed json.RawMessage) bool {
 	var cur jiraCursor
 	var s jiraSeed
 	if json.Unmarshal(raw, &cur) != nil || cur.Last == nil || json.Unmarshal(seed, &s) != nil || s.Ticket.StatusID == "" {
 		return false
 	}
-	if !jiraBefore(cur.Last.Updated, s.Ticket.Updated) {
+	if cur.Last.Seq == 0 || s.Ticket.Seq == 0 || cur.Last.Seq >= s.Ticket.Seq {
 		return false
 	}
 	t := s.Ticket
@@ -185,6 +188,7 @@ var errJiraBusy = errors.New("the previous Jira read has not finished yet")
 func (j *Jira) read(ctx context.Context, path string, wait bool) (JiraAnswer, error) {
 	const reserve = 2
 	var done chan struct{}
+	var seq uint64
 	for done == nil {
 		now := j.clock()
 		j.mu.Lock()
@@ -215,6 +219,8 @@ func (j *Jira) read(ctx context.Context, path string, wait bool) (JiraAnswer, er
 		j.inflight = reserve
 		done = make(chan struct{})
 		j.running = done
+		j.reads++
+		seq = j.reads
 		j.mu.Unlock()
 	}
 
@@ -248,6 +254,7 @@ func (j *Jira) read(ctx context.Context, path string, wait bool) (JiraAnswer, er
 	}()
 	select {
 	case r := <-out:
+		r.a.seq = seq
 		return r.a, r.err
 	case <-ctx.Done():
 		return JiraAnswer{}, ctx.Err()
@@ -358,6 +365,10 @@ type jiraTicket struct {
 	Updated         string `json:"updated,omitempty"`
 	// ResolutionUnread: the answer had no resolution field. Category "" is likewise unread.
 	ResolutionUnread bool `json:"resolution_unread,omitempty"`
+	// Seq is the answer's place in this process's order of reads (JiraAnswer.seq); 0 = unknown.
+	// The count starts again with the process: an answer kept from before a restart may seem
+	// newer than one read since, which only keeps Stale from answering true.
+	Seq uint64 `json:"seq,omitempty"`
 }
 
 func (is jiraIssue) ticket() (jiraTicket, error) {
@@ -440,6 +451,7 @@ func (j *Jira) Resolve(ctx context.Context, ref, _ string) (Resolved, error) {
 	if err != nil {
 		return Resolved{}, err
 	}
+	t.Seq = a.seq
 	key := r.key
 	// A moved ticket answers under its new key.
 	if k := strings.ToUpper(is.Key); jiraKeyRE.MatchString(k) {
@@ -651,6 +663,7 @@ func (j *Jira) Poll(ctx context.Context, subject SubjectID, raw json.RawMessage,
 	if err != nil {
 		return nil, raw, Hint{}, err
 	}
+	t.Seq = a.seq
 	if cur.Floor != "" && jiraBefore(t.Updated, cur.Floor) {
 		// A lagging answer changes nothing. The last answer stands only when it is not older than
 		// the floor either: a later watch's Resolve may have moved the floor past it.
