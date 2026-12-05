@@ -147,7 +147,7 @@ done
 aws backup delete-backup-vault --backup-vault-name <vault>                            # once the points are gone
 ```
 
-`teardown.sh` removes the deletion protection before step 8, but deletes the final snapshot, the EFS and the backup vault only with `--purge-retained`. The EFS it deletes is every file system tagged with this data stack's name, including those an earlier teardown of the same name kept, and the sweep counts them the same way. Without it, the vault's recovery points expire on their own after `EfsBackupRetentionDays`.
+`teardown.sh` removes the deletion protection before step 8, but deletes the final snapshot, the EFS and the backup vault only with `--purge-retained`. The EFS it deletes is the live stack's own plus every file system whose `aws:cloudformation:stack-name` tag is exactly this data stack's name, including those an earlier teardown of the same name kept. The sweep counts the same set. A `Name` tag is never used to pick a file system for deletion. When the file system list cannot be read, `--purge-retained` stops before it deletes anything, and the sweep marks its count as unverified instead of printing 0. When the deployment is on `Persistence=delete` now, `--purge-retained` does not apply: the plan names the file systems an earlier `retain` period left, and you delete them by hand after checking each ID with the command above. Without it, the vault's recovery points expire on their own after `EfsBackupRetentionDays`.
 
 ### 10. Delete the task definitions
 

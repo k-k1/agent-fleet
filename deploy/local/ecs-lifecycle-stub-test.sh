@@ -245,7 +245,7 @@ case "$args" in
   *"logical-resource-id GatewayEni"*) echo "eni-gw" ;;
   *"--profile p2"*"describe-stack-resource"*) echo "t-db" ;;
   *"describe-stack-resource"*) echo "None" ;;
-  *"cloudformation describe-stacks"*"Outputs[?OutputKey=='EfsId']"*) echo "fs-1" ;;
+  *"cloudformation describe-stacks"*"Outputs[?OutputKey=='EfsId']"*) [ "${STUB_NO_EFS_ID:-0}" = 1 ] || echo "fs-1" ;;
   # 10-data's HomeOpsEfsRoleArn (EFS file-system policy). STUB_NO_HOME_ROLE=1 = a data stack older than it.
   *"cloudformation describe-stacks"*"Outputs[?OutputKey=='HomeOpsEfsRoleArn']"*)
     [ "${STUB_NO_HOME_ROLE:-0}" = 1 ] || echo "arn:aws:iam::111122223333:role/t-data-HomeOpsEfsRole-X" ;;
@@ -661,15 +661,20 @@ case "$args" in
       echo "${STUB_DB_STATUS:-available}"
     fi ;;
   *"rds describe-db-instances"*) echo "" ;;
-  # The file systems a data stack of this name made, found by its stack-name tag or Name (not by
-  # the live stack's outputs). STUB_EARLIER_EFS=1: two earlier retain cycles left fs-old1 and
-  # fs-old2 behind, next to the live stack's fs-1 / fs-cp; each is listed until teardown deletes
-  # it. STUB_LIVE_EFS_GONE=1: the live stack's own two went with its stack (Persistence=delete).
-  *"efs describe-file-systems"*"aws:cloudformation:stack-name"*"Value=='t-data'"*)
+  # The tag listing teardown reads every file system through (id, stack-name tag; None = untagged).
+  # It answers raw rows, so the selection of the right stack is teardown's own and is tested.
+  # STUB_EARLIER_EFS=1: two earlier retain cycles left fs-old1 and fs-old2 behind, next to the live
+  # stack's fs-1 / fs-cp, and three that belong to nobody here: fs-other1 (stack t-data2, a name
+  # that merely starts like ours), fs-other2 (no stack tag), fs-other3 (stack af-t-data). Each is
+  # listed until teardown deletes it. STUB_LIVE_EFS_GONE=1: the live stack's own two went with
+  # its stack (Persistence=delete). STUB_EFS_LIST_FAIL=1: the listing is refused.
+  *"efs describe-file-systems"*"aws:cloudformation:stack-name"*)
+    [ "${STUB_EFS_LIST_FAIL:-0}" != 1 ] || { echo "An error occurred (AccessDeniedException) when calling the DescribeFileSystems operation: denied" >&2; exit 254; }
     [ "${STUB_EARLIER_EFS:-0}" = 1 ] || exit 0
-    for fs in fs-1 fs-cp fs-old1 fs-old2; do
+    for row in "fs-1 t-data" "fs-cp t-data" "fs-old1 t-data" "fs-old2 t-data" "fs-other1 t-data2" "fs-other2 None" "fs-other3 af-t-data"; do
+      fs="${row% *}"
       case "$fs" in fs-1|fs-cp) [ "${STUB_LIVE_EFS_GONE:-0}" != 1 ] || continue ;; esac
-      grep -q "efs delete-file-system --file-system-id $fs\$" "$STUB_LOG" || echo "$fs"
+      grep -q "efs delete-file-system --file-system-id $fs\$" "$STUB_LOG" || printf '%s\t%s\n' "$fs" "${row#* }"
     done ;;
   *"efs describe-file-systems"*) echo "" ;;   # checking after deletion, so empty
   # One vault a retain period left, found by the "<data stack>-efs-" prefix whatever the
@@ -3059,30 +3064,55 @@ echo "== case 7e: retain — file systems an earlier teardown kept are planned a
 STUB_EARLIER_EFS=1 \
   "$ECS/teardown.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out7e" </dev/null
 hasnt "efs delete-file-system"
-# The plan names every file system, the live stack's and the earlier cycles'.
-grep -q "EFS fs-1 fs-cp fs-old1 fs-old2 are kept" "$WORK/out7e" || fail "the plan did not name the earlier file systems"
-# The sweep counted the earlier ones too, not the live stack's two alone.
-grep -q "efs (kept by retain) *4" "$WORK/out7e" || fail "the sweep did not count the earlier file systems kept by retain"
-# Found by the data stack's tag / Name, exactly: not by a name prefix.
-has "Tags[?Key=='aws:cloudformation:stack-name'&&Value=='t-data']"
-has "Name=='af-t-data-efs'"
-hasnt "starts_with(Name"
+# The plan names every file system of this stack, the live stack's first and then the earlier cycles'
+# (never the three that belong to other stacks or to none).
+grep -q "EFS fs-1 fs-cp fs-old1 fs-old2 are kept" "$WORK/out7e" || fail "the plan did not name exactly this stack's file systems"
+# The sweep counted the earlier ones too, not the live stack's two alone, and not the decoys.
+grep -q "efs (kept by retain) *4$" "$WORK/out7e" || fail "the sweep did not count exactly the four file systems kept by retain"
+# Found by CloudFormation's own stack-name tag, never by a Name.
+has "aws:cloudformation:stack-name"
+! grep -F "efs describe-file-systems" "$LOG" | grep -qF "Name" || fail "an EFS lookup used a Name"
 
-echo "== case 7f: retain + --purge-retained — the earlier file systems go too, and the sweep says 0 only when they are gone (#5877) =="
+echo "== case 7f: retain + --purge-retained — the earlier file systems go too, the decoys never, the sweep says 0 only when they are gone (#5877) =="
 : > "$LOG"
 STUB_EARLIER_EFS=1 \
   "$ECS/teardown.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --yes --purge-retained > "$WORK/out7f" </dev/null
 for fs in fs-1 fs-cp fs-old1 fs-old2; do
   order "cloudformation wait stack-delete-complete --stack-name t-network" "efs delete-file-system --file-system-id $fs"
 done
-grep -q "efs filesystems *0" "$WORK/out7f" || fail "the sweep did not report 0 after every file system was deleted"
+# Another stack's file system, an untagged one, and a stack whose name only starts like ours stay.
+hasnt "--file-system-id fs-other"
+grep -q "efs filesystems *0$" "$WORK/out7f" || fail "the sweep did not report 0 after every file system of this stack was deleted"
 # With --dry-run nothing is deleted, so the sweep must still see all four rather than say 0.
 : > "$LOG"
 STUB_EARLIER_EFS=1 \
   "$ECS/teardown.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --yes --purge-retained --dry-run > "$WORK/out7g" </dev/null
 hasnt "efs delete-file-system"
 grep -q "DRY: efs delete-file-system --file-system-id fs-old1" "$WORK/out7g" || fail "dry-run did not print the earlier file system's deletion"
-grep -q "efs filesystems *4" "$WORK/out7g" || fail "the dry-run sweep did not count the file systems still there"
+grep -q "efs filesystems *4$" "$WORK/out7g" || fail "the dry-run sweep did not count the file systems still there"
+
+echo "== case 7i: a rerun after the stack is gone (no EfsId, no CpDataEfsId) still finds them by tag (#5877) =="
+: > "$LOG"
+STUB_EARLIER_EFS=1 STUB_NO_EFS_ID=1 STUB_NO_CP_DATA=1 \
+  "$ECS/teardown.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --yes --purge-retained > "$WORK/out7i" </dev/null
+for fs in fs-1 fs-cp fs-old1 fs-old2; do has "efs delete-file-system --file-system-id $fs"; done
+hasnt "--file-system-id fs-other"
+
+echo "== case 7j: a failed EFS listing is not an empty one (#5877) =="
+: > "$LOG"
+rc=0
+STUB_EARLIER_EFS=1 STUB_EFS_LIST_FAIL=1 \
+  "$ECS/teardown.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --yes --purge-retained > "$WORK/out7j" 2>&1 </dev/null || rc=$?
+[ "$rc" != 0 ] || fail "--purge-retained went on without being able to list the file systems"
+grep -q "refusing --purge-retained without the EFS list" "$WORK/out7j" || fail "the refusal did not say why"
+hasnt "delete-stack"
+hasnt "efs delete-file-system"
+# Without the purge the run goes on, says the plan is incomplete, and never prints a trusted 0.
+: > "$LOG"
+STUB_EARLIER_EFS=1 STUB_EFS_LIST_FAIL=1 \
+  "$ECS/teardown.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out7k" 2>&1 </dev/null
+grep -q "could not list the EFS file systems" "$WORK/out7k" || fail "the incomplete plan was not announced"
+grep -q "efs (kept by retain) .*could not be verified" "$WORK/out7k" || fail "the sweep showed a count it could not verify as if it were one"
 
 echo "== case 7h: persistence=delete — an earlier retain period's file systems are named and counted, never deleted (#5877) =="
 : > "$LOG"
@@ -3090,7 +3120,7 @@ STUB_EARLIER_EFS=1 STUB_LIVE_EFS_GONE=1 \
   "$ECS/teardown.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes --purge-retained > "$WORK/out7h" </dev/null
 hasnt "efs delete-file-system"
 grep -q "efs kept *: fs-old1 fs-old2 .*persistence=delete" "$WORK/out7h" || fail "the plan did not name the earlier file systems and how to delete them"
-grep -q "efs filesystems *2" "$WORK/out7h" || fail "the sweep did not count the earlier file systems"
+grep -q "efs filesystems *2$" "$WORK/out7h" || fail "the sweep did not count the earlier file systems"
 
 echo "== case 8: a first build from deploy/aws/ecs/example/ (#5743) =="
 # The examples are the only parameter set a first build has, so they are held to what the
