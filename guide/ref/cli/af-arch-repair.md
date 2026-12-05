@@ -60,12 +60,11 @@ reported, and a fixed one is no longer reported the next time it runs.
 
 ## Detection limits
 
-Automatic recovery and reporting cover the following locations and file types.
+The command repairs or reports only items it detects. Detection is subject to the following limits.
 
 - A pip package is found only through native extension files whose names carry the architecture, and only when its
   name and version can be read. Others are not reinstalled.
-- Under `~/repos` it looks only at `node_modules`, `target` and `.venv` directly inside each Git worktree, not in
-  subprojects deeper down. It judges each by the first `.node` file (`node_modules`) or `.so` file (`target`, `.venv`)
+- For each directory directly under `~/repos`, including clones and Git worktrees, it checks only the immediate `node_modules`, `target` and `.venv` directories. It skips nested subprojects. It judges each by the first `.node` file (`node_modules`) or `.so` file (`target`, `.venv`)
   it finds, so a directory with a mix can go unreported, and programs built there are not checked.
 - In `~/.local/bin` it looks only at programs placed there directly.
 

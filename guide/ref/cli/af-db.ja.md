@@ -7,7 +7,7 @@ source_of_truth: "af-db の使用方法の表示（ワークスペースの work
 
 [English](af-db.md) | 日本語
 
-`af-db` はワークスペース内で PostgreSQL と MySQL を実行し、接続 URL を表示します。初回利用時にサーバーをインストールして起動し、Git ワークツリーごとにデータベースを用意します。テストと Console での利用方法は
+`af-db` はワークスペース内で PostgreSQL と MySQL を実行し、接続 URL を表示します。初回利用時にサーバーをインストールして起動し、作業ディレクトリごとにデータベースを用意します。テストと Console での利用方法は
 [データベースを使うテストを動かす](../../user/workspace/databases.ja.md) にあります。
 
 ## 書式
@@ -52,7 +52,7 @@ PostgreSQL のサーバーが 2 つ並んで動きます。
 
 | オプション | 使えるサブコマンド | 動作 |
 |---|---|---|
-| `--db=NAME` | `url`、`env`、`connect`、`create`、`drop`、`reset` | Git ワークツリーのデータベースの代わりに `NAME` を使います。`create` と `drop` では必須です。 |
+| `--db=NAME` | `url`、`env`、`connect`、`create`、`drop`、`reset` | 作業ディレクトリのデータベースの代わりに `NAME` を使います。`create` と `drop` では必須です。 |
 | `--tcp` | `url`、`env` | Unix ソケットの代わりに、`127.0.0.1` の TCP でつなぐ URL を出します。 |
 | `--format=go-dsn` | `url` | `go-sql-driver/mysql` の形で出します。PostgreSQL では同じ URL になります。 |
 | `--durable` | `up` | コミットのたびにディスクへ書き切ります（PostgreSQL は `fsync`、MySQL はコミットごとのフラッシュ）。 |
@@ -70,22 +70,20 @@ PostgreSQL のサーバーが 2 つ並んで動きます。
 
 ## データベースの選択
 
-`--db` を付けないときは、Git ワークツリーのデータベースを使います。名前は `af_<ディレクトリ名>_<16 進 6 桁>` で、たとえば
+`--db` を付けないときは、作業ディレクトリのデータベースを使います。名前は `af_<ディレクトリ名>_<16 進 6 桁>` で、たとえば
 `af_webshop_3f9a1c` です。対象ディレクトリは次の優先順で決まります。
 
-1. コマンドを実行したセッションのワークツリー。
-2. 現在のディレクトリを含む Git リポジトリのルート。
-3. 現在のディレクトリ。
+1. コマンドを実行したセッションの作業ディレクトリ
+2. 現在のディレクトリを含む Git リポジトリのルート
+3. 現在のディレクトリ
 
-同じワークツリーの 2 つのセッションは、同じデータベースを使用します。
+同じ作業ディレクトリを使用するセッションは、データベースを共有します。
 
 ### データベースのクリーンアップ
 
-ワークツリーのディレクトリがなくなると、`af-db` は、次にサーバーが起動中に `up`、`url`、`env`、`connect`、`status` のいずれかを実行した際に対応するデータベースの削除を試みます。`engine` を省略した `status --json` は対象外です。PostgreSQL で接続が残っている場合など、削除に失敗すると警告を表示し、次の機会に再試行します。
+作業ディレクトリがなくなると、`af-db` は、次にサーバーが起動中に `up`、`url`、`env`、`connect`、`status` のいずれかを実行した際に対応するデータベースの削除を試みます。`engine` を省略した `status --json` は対象外です。PostgreSQL で接続が残っている場合など、削除に失敗すると警告を表示し、次の機会に再試行します。
 
-`create --db` や `url --db` で作ったデータベースはどの Git ワークツリーにも属さず、この方法では削除されません。ただし例外が
-1 つあります。名前が Git ワークツリーのデフォルトの名前と同じなら、その Git ワークツリーで `--db` なしの `url`、`env`、`connect` か、
-`connect --db=<名前>` を実行すると、その Git ワークツリーのデータベースに戻ります。そのあとは、ディレクトリがなくなれば削除されます。
+`create --db` や `url --db` で作ったデータベースは作業ディレクトリにひも付かないため、このクリーンアップの対象外です。データベース名がディレクトリのデフォルト名と一致する場合は、そのディレクトリで `--db` なしの `url`、`env`、`connect` のいずれかを実行するか、`connect --db=<名前>` を実行すると再びひも付きます。その後は、ディレクトリがなくなると削除の対象になります。
 
 ### データベース名
 
@@ -128,7 +126,7 @@ export DATABASE_URL="postgres://postgres:…@/af_webshop_3f9a1c?host=…&port=54
 
 | エンジン | 変数 |
 |---|---|
-| PostgreSQL | `PGHOST`、`PGPORT`、`PGUSER`、`PGPASSWORD`。Git ワークツリーにデータベースがあれば `PGDATABASE` と `AF_DB_URL_POSTGRES` も入ります。 |
+| PostgreSQL | `PGHOST`、`PGPORT`、`PGUSER`、`PGPASSWORD`。作業ディレクトリにデータベースがあれば `PGDATABASE` と `AF_DB_URL_POSTGRES` も入ります。 |
 | MySQL | `MYSQL_UNIX_PORT`、`MYSQL_TCP_PORT`、`MYSQL_PWD`。データベースを指す変数はないので、`mysql <db>` で開きます。 |
 
 サーバーを起動する前に開いたシェルには、どれも入っていません。`af-db connect` はどのシェルからでも使えます。
@@ -147,9 +145,9 @@ postgres-17: running  port=5432  sock=/home/dev/.local/state/af-db/run/postgres-
 
 `--json` に engine を付けると、一度も起動していないエンジンでは `{"state":"not-configured"}` だけを出します。それ以外では
 `engine`、`major`、`state`（`running` か `stopped`）、`pid`、`port`、
-`sockdir`、`datadir`、`databases`（名前 → Git ワークツリー。名前を付けたものは空）、`lastUsedAt` を出し、動いている間は
+`sockdir`、`datadir`、`databases`（名前 → 作業ディレクトリ。名前を付けたものは空）、`lastUsedAt` を出し、動いている間は
 `version` と `rssBytes` も出します。engine を省くと `instances` を出し、サーバーごとの行に `engine`、`major`、`state`、
-`port`、`datadir` が入り、動いている間は `version` と `rssBytes` も入ります。この形では、なくなった Git ワークツリーの
+`port`、`datadir` が入り、動いている間は `version` と `rssBytes` も入ります。この形では、なくなった作業ディレクトリの
 データベースは削除しません。
 
 ## ファイルの保存先

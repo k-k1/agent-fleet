@@ -38,7 +38,7 @@ af-gcloud-exec --version
 
 | コード | 意味 |
 |---|---|
-| コマンドの終了コード | 実行したコマンドの終了コードをそのまま返します |
+| コマンドの終了コード | 実行したコマンドの終了コードをそのまま返します。 |
 | 1 | その他の拒否や失敗を示します。たとえば、プロジェクトの不一致やトークンの発行失敗です。 |
 | 2 | 使用方法に誤りがあります。 |
 | 3 | ログインが完了していません。`--no-login` の指定、Console でのタイムアウト、待機中の Ctrl-C、実行中のトークン失効による再ログインが該当します。 |
@@ -153,7 +153,7 @@ af-gcloud-exec --profile prod --project acme-shop-prod -- kubectl get pods
 
 実行中は `af-gcloud-exec` が有効期限の約 8 分前にトークンファイルを更新します。更新後に起動した `gcloud`、`bq`、GKE 認証プラグインは新しいトークンを読み込むため、スクリプトからこれらを再度呼び出すと処理が続きます。
 
-起動時のトークンを保持するプロセスは、そのトークンの期限が切れると失敗します。長時間実行する `gcloud` や、`terraform apply` のように `GOOGLE_OAUTH_ACCESS_TOKEN` を一度だけ読み込むプログラムが該当します。長時間の処理は短い実行に分割してください。`kubectl` のウォッチやオープンな接続を維持できるかは、プラグインの再実行と再接続に依存します。この動作は未検証です。
+起動時のトークンを保持するプロセスは、そのトークンの期限が切れると失敗します。長時間実行する `gcloud` や、長時間実行する `terraform apply` のように `GOOGLE_OAUTH_ACCESS_TOKEN` を一度だけ読み込むプログラムが該当します。長時間の処理は短い実行に分割してください。`kubectl` のウォッチやオープンな接続を維持できるかは、プラグインの再実行と再接続に依存します。この動作は未検証です。
 
 ### 更新の失敗
 
@@ -221,7 +221,7 @@ Google Cloud の VM の上で直接動くワークスペースでは、gcloud �
 
 | メッセージ | 原因 | 対処方法 |
 |---|---|---|
-| 終了コード 3、`the login was requested in the Agent Fleet Console and is waiting …` | ログインがまだないか、Google が保存済みのログインを拒否され、待つのをやめました。 | トーストか設定からログインし、もう一度実行します。 |
+| 終了コード 3、`the login was requested in the Agent Fleet Console and is waiting …` | 未ログインか、Google が保存済みのログインを拒否したため、待機を終了しました。 | トーストか設定からログインし、もう一度実行します。 |
 | 終了コード 3、`the token of profile … has ended and could not be renewed, so the command was stopped: …` | 実行中にトークンが切れ、ログインし直しが必要です。 | メッセージにターミナルのコマンドがあればそれを実行し、なければ Console でログインします。 |
 | 終了コード 3、`the login request was cancelled in the Agent Fleet Console` | 依頼を取り消しました。 | ログインするなら設定から行います。 |
 | 終了コード 3、`Google Cloud login required … log in from a terminal with:` | Console に頼めませんでした（`--no-login`、ワークスペースの外）。 | 表示されたコマンドを自分のターミナルで実行します。 |

@@ -24,7 +24,7 @@ Agent Fleet のコマンドは、ワークスペース内のターミナルか�
 
 次のコマンドは、設定で登録した接続を使用します。セッションとターミナルの両方で、すべてのエージェントが同じ接続を利用できます。CLI は使用時に有効期限が近いトークンを更新します。サービスへの接続は設定で登録してください。AWS と Google Cloud ではプロファイルへのログインも必要です。サービスの CLI に対する個別のターミナルログインは不要です。
 
-| コマンド | 接続 | リファレンス |
+| コマンド | 接続 | ガイド |
 |---|---|---|
 | `git` | **Git ホスティング**（GitHub、Bitbucket） | [Git のサービスを接続する](../../user/code/connect-git.ja.md) |
 | `gh` | **Git ホスティング**の GitHub | [GitHub の CLI を使う](../../user/integrations/github-cli.ja.md) |
@@ -34,7 +34,7 @@ Agent Fleet のコマンドは、ワークスペース内のターミナルか�
 | `af-aws-exec --profile <名前> -- <コマンド>` | **AWS プロファイル/SSM**（プロファイルへのログイン後） | [af-aws-exec](af-aws-exec.ja.md) |
 | `af-gcloud-exec --profile <名前> -- <コマンド>` | **Google Cloud**（プロファイルへのログイン後） | [af-gcloud-exec](af-gcloud-exec.ja.md) |
 
-エージェントは Bitbucket では `bkt` を使用し、Jira ではデフォルトで `jira` を使用します。これらの CLI は呼び出しのたびに保存済みの接続を読み込むため、有効期限が切れた接続をセッションの再起動なしで更新できます。MCP コネクタはログインの有効期限が切れるとセッションの再起動が必要です。
+エージェントへの指示では、Bitbucket に `bkt`、Jira にデフォルトで `jira` を指定します。これらの CLI は呼び出しのたびに保存済みの接続を読み込みます。設定で接続を再認証した場合は、セッションを再起動せずに次の CLI 呼び出しから利用できます。MCP コネクタはログインの有効期限が切れるとセッションの再起動が必要です。
 Jira で Atlassian の MCP ツールを優先させたいときは、[Jira を使う](../../user/integrations/jira.ja.md#atlassian-の-mcp-ツールを使わせたいとき)を見てください。
 
 ワークスペースに入っているほかのツールと、そのバージョンやライセンスは、[ワークスペースに入っているもの](../workspace-image.ja.md)にあります。

@@ -7,7 +7,7 @@ source_of_truth: "af-db's usage, from the workspace-agent in the workspace"
 
 English | [日本語](af-db.ja.md)
 
-`af-db` runs PostgreSQL and MySQL in the workspace and prints connection URLs. On first use, it installs and starts the server and provides a database per Git worktree. For test and Console workflows, see
+`af-db` runs PostgreSQL and MySQL in the workspace and prints connection URLs. On first use, it installs and starts the server and provides a database per working directory. For test and Console workflows, see
 [Run database-backed tests](../../user/workspace/databases.md).
 
 ## Synopsis
@@ -53,7 +53,7 @@ servers side by side.
 
 | Option | Subcommands | Behavior |
 |---|---|---|
-| `--db=NAME` | `url`, `env`, `connect`, `create`, `drop`, `reset` | Uses the database `NAME` instead of the worktree's own. Required for `create` and `drop`. |
+| `--db=NAME` | `url`, `env`, `connect`, `create`, `drop`, `reset` | Uses the database `NAME` instead of the working directory’s default database. Required for `create` and `drop`. |
 | `--tcp` | `url`, `env` | Prints a URL that connects over TCP on `127.0.0.1` instead of the Unix socket. |
 | `--format=go-dsn` | `url` | Prints the `go-sql-driver/mysql` form. For PostgreSQL the output is the same URL. |
 | `--durable` | `up` | Flushes every commit to disk (`fsync` on PostgreSQL, a flush at each commit on MySQL). |
@@ -71,24 +71,23 @@ servers side by side.
 
 ## Database selection
 
-Without `--db`, af-db uses the worktree's database, named `af_<directory>_<6 hex digits>`, for example
-`af_webshop_3f9a1c`. The worktree is, in order:
+Without `--db`, af-db uses the working directory’s database, named `af_<directory>_<6 hex digits>`, for example
+`af_webshop_3f9a1c`. It selects that directory in the following order.
 
-1. the worktree of the session the command runs in,.
-2. the root of the Git repository containing the current directory,.
-3. the current directory.
+1. The working directory of the session running the command
+2. The root of the Git repository containing the current directory
+3. The current directory
 
-Two sessions on the same worktree share its database.
+Sessions using the same working directory share its database.
 
 ### Database cleanup
 
-When a worktree’s directory no longer exists, af-db tries to drop its database the next time `up`, `url`, `env`,
+When a working directory no longer exists, af-db tries to drop its database the next time `up`, `url`, `env`,
 `connect` or `status` (but not `status --json` without an engine) finds the server running. A drop that fails (on PostgreSQL, while something is connected
 to it) is printed as a warning and tried again next time.
+
 A database created with `create --db` or `url --db` belongs
-to no worktree and is not dropped this way, with one exception: if its name is a worktree's own default name,
-running `url`, `env` or `connect` without `--db` in that worktree, or `connect --db=<name>`, ties it to the working
-copy again, and it is dropped once that worktree's directory is gone.
+to no working directory and is excluded from this cleanup. If its name matches the default name of a working directory, running `url`, `env` or `connect` without `--db` in that directory, or running `connect --db=<name>`, associates it with the directory again. Cleanup can then drop it if the directory is removed.
 
 ### Database names
 
@@ -133,7 +132,7 @@ arguments:
 
 | Engine | Variables |
 |---|---|
-| PostgreSQL | `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, and `PGDATABASE` and `AF_DB_URL_POSTGRES` once the worktree has a database. |
+| PostgreSQL | `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, and `PGDATABASE` and `AF_DB_URL_POSTGRES` once the working directory has a database. |
 | MySQL | `MYSQL_UNIX_PORT`, `MYSQL_TCP_PORT`, `MYSQL_PWD`. There is no variable for the database: run `mysql <db>`. |
 
 A shell opened before the server started has none of them. `af-db connect` works from any shell.
@@ -152,10 +151,9 @@ postgres-17: running  port=5432  sock=/home/dev/.local/state/af-db/run/postgres-
 
 `--json` with an engine prints `{"state":"not-configured"}` alone for an engine never started. Otherwise it prints
 `engine`, `major`, `state` (`running` or `stopped`), `pid`, `port`,
-`sockdir`, `datadir`, `databases` (name → worktree, empty for a named one) and `lastUsedAt`, plus `version` and
+`sockdir`, `datadir`, `databases` (name → working directory, empty for a named one) and `lastUsedAt`, plus `version` and
 `rssBytes` while running. Without an engine it prints `instances`, one row per server with `engine`, `major`, `state`,
-`port` and `datadir`, plus `version` and `rssBytes` while running. This form does not drop the databases of removed
-working copies.
+`port` and `datadir`, plus `version` and `rssBytes` while running. This form does not drop the databases of removed working directories.
 
 ## File locations
 

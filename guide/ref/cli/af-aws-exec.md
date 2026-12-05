@@ -164,7 +164,7 @@ af-aws-exec --profile <name> --account <id> --region <region> -- ./gradlew uploa
 
 ## Run history
 
-Each `af-aws-exec` invocation records an entry in the session conversation. It records the profile, account, role, region and command summary (for example, `aws s3 ls` or just the program name), or the reason it declined to run. Arguments that could contain secrets are excluded.
+Each `af-aws-exec` invocation records an entry in the session conversation. It records the profile, account, role, region and command summary (for example, `aws s3 ls` or just the program name), or the reason it declined to run. It omits all command arguments because they can contain secrets.
 
 - Entries appear under the shell call in the turn. Multiple invocations in a call collapse into one entry with a count. Expand it to see each invocation. A red count indicates refused invocations.
 - Entries without a matching shell call, such as a background process or a session type whose conversation has no timestamps, are grouped between turns by their start time.
@@ -205,15 +205,14 @@ Using a profile for claude's Amazon Bedrock model calls (the "Model route" mark 
 
 ## Read-only lookups with `aws --profile`
 
-Deployments, writes, build tools, SDK programs and scripts stay with `af-aws-exec`, because it does what a plain
-`aws --profile` does not:
+Use `af-aws-exec` for deployments, writes, build tools, SDK programs and scripts. The wrapper provides the following behavior.
 
-- checks the account (`--account`).
-- hands short-lived credentials to tools whose SDK cannot read an SSO profile (older SDKs such as the AWS SDK for
+- It verifies the account with `--account`.
+- It passes temporary credentials to tools whose SDK cannot read an SSO profile (older SDKs such as the AWS SDK for
   Java v1, common in Gradle/Maven plugins).
-- asks you in the Console when a login is missing.
-- refuses a profile name that means different identities to different tools.
-- pins the region with `--region` and removes endpoint overrides.
+- It requests a login in the Console when required.
+- It refuses a profile name that resolves to different identities across tools.
+- It sets the region with `--region` and removes endpoint overrides.
 
 A quick look-up with the AWS CLI itself (`describe-*`, `list-*`, `s3 ls`) may name one of your Settings profiles
 directly, but only in a shell where this check prints `isolated`. It prints one word and nothing of the environment
@@ -234,8 +233,8 @@ then echo isolated; else echo not-isolated; fi; unset err st
 account:
 
 - `AWS_EC2_METADATA_DISABLED=true` is exported, so the CLI does not ask instance metadata.
-- the environment holds no workload credentials and no AWS config-file or endpoint overrides.
-- the CLI's default chain (with `AWS_PROFILE` set aside and configured endpoints ignored) ended in its own "no
+- The environment holds no workload credentials and no AWS config-file or endpoint overrides.
+- The CLI's default chain (with `AWS_PROFILE` set aside and configured endpoints ignored) ended in its own "no
   credentials" error (exit status 253).
 
 **`not-isolated`** is anything else: your own default credentials, an expired session, a failing
@@ -267,9 +266,9 @@ Agents in the workspace follow the same rule.
 
 - The profile's **short-lived** credentials, through that one command's environment only. `af-aws-exec` itself writes
   them nowhere and prints nothing but the identity the command runs as. (The AWS CLI keeps its own login and role
-  caches under `~/.aws`, as it always does.).
+  caches under `~/.aws`, as it always does.)
 - **No way to the workload role.** If the login is missing or expired, the command fails instead of falling back.
-  Inside a workspace, at a terminal too, it asks you in the Console ([When the login is missing](#login-requirements));
+  Inside a workspace, at a terminal too, it asks you in the Console ([Login prompts](#login-prompts));
   `--login` runs the device-code login in that terminal instead.
 - **Credentials last** as long as the SSO role session, or the assumed role's session (often one hour). A longer
   command fails when they expire rather than switching identity.
@@ -322,18 +321,16 @@ credentials in that account (and, for a role, as a session of that role).
 
 Credential resolution stops before fetching credentials in these cases.
 
-- the profile, or any profile in its `source_profile` chain (a `[DEFAULT]` section included), sets
+- The profile, or any profile in its `source_profile` chain (including a `[DEFAULT]` section), sets
   `credential_source` (that takes the workspace's own credentials), `web_identity_token_file`, `login_session` or
   `mfa_serial` (nobody can answer the MFA prompt when an agent runs the command).
-- a profile in the chain names more than one way to get credentials, for example keys (even only a session token, or
-  keys in `~/.aws/config`) beside a `credential_process` or on a role profile: the AWS CLI and other SDKs would not
-  agree on which to use.
-- the SSO profile the chain ends in is incomplete, or the chain is broken.
+- A profile in the chain specifies multiple credential sources. For example, a `credential_process` or role profile also defines keys. A session token alone or keys in `~/.aws/config` also count. The AWS CLI and other SDKs can choose different sources.
+- The SSO profile at the end of the chain is incomplete, or the chain is broken.
 
 Keep one way per profile: keys go in a profile of their own, named as `source_profile`. The one exception is a role
 profile you name that is its own `source_profile` and holds the keys itself.
 
-## Login requirements
+## Login prompts
 
 When a command needs the login (an agent's, or yours in a shell session's terminal), it asks you in the Console. This
 covers your Settings profiles; for a profile you defined yourself, or with `--no-login`, the command exits with status 3
@@ -390,9 +387,11 @@ credentials), no credentials file, and no `AWS_ENDPOINT_URL*` overrides.
 
 ## Region
 
-1. `--region`, if you give it.
-2. otherwise a region already exported in your shell: `AWS_REGION`, then `AWS_DEFAULT_REGION`.
-3. otherwise the profile's.
+The region is selected in this order.
+
+1. The `--region` option
+2. The shell environment (`AWS_REGION`, then `AWS_DEFAULT_REGION`)
+3. The profile’s region
 
 The command gets it in both `AWS_REGION` and `AWS_DEFAULT_REGION`, and the "running as" line shows it. A stale
 `AWS_REGION` in your shell beats the profile's region, so give `--region` for deployments.

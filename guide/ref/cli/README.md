@@ -24,7 +24,7 @@ Agent Fleet commands are available to users and agents in the workspace terminal
 
 These commands use connections configured in Settings. The same connections apply in sessions and terminals across all agent types. The CLI renews expiring tokens on use. Set up service connections in Settings. AWS and Google Cloud profiles also require a profile login. The service CLIs need no separate terminal login.
 
-| Command | Connection | Reference |
+| Command | Connection | Guide |
 |---|---|---|
 | `git` | **Git hosting** (GitHub, Bitbucket) | [Connect a Git service](../../user/code/connect-git.md) |
 | `gh` | **Git hosting**, GitHub | [Use the GitHub CLI](../../user/integrations/github-cli.md) |
@@ -34,7 +34,7 @@ These commands use connections configured in Settings. The same connections appl
 | `af-aws-exec --profile <name> -- <command>` | **AWS profiles/SSM**, after you log in to the profile | [af-aws-exec](af-aws-exec.md) |
 | `af-gcloud-exec --profile <name> -- <command>` | **Google Cloud**, after you log in to the profile | [af-gcloud-exec](af-gcloud-exec.md) |
 
-Agents use `bkt` for Bitbucket and default to `jira` for Jira. These CLIs read the saved connection on each call, so they can renew it after expiration without restarting the session. An MCP connector with an expired login requires a session restart.
+Agent instructions select `bkt` for Bitbucket and `jira` by default for Jira. These CLIs read the saved connection on each call. If a connection must be reauthorized in Settings, the next CLI call uses it without restarting the session. An MCP connector with an expired login requires a session restart.
 To have agents prefer an Atlassian MCP tool for Jira, see [Use Jira](../../user/integrations/jira.md#have-agents-use-the-atlassian-mcp-tool).
 
 The other tools in a workspace, with their versions and licences, are in [What's in the workspace](../workspace-image.md).

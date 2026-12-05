@@ -137,8 +137,8 @@ af-memory muse-import --scope personal --into-user [--dry-run]
 
 | Store | Reads | Pass to `--dir` | Imports into |
 |---|---|---|---|
-| `project` | The worktree's `.agents/memory` | The worktree's directory name | That worktree's project |
-| `personal_project` | muse's folder per worktree under `~/.local/share/muse/memory/projects` | The name `muse-import-sources` prints | The matching worktree's project |
+| `project` | The checkout’s `.agents/memory` | The checkout directory’s name | The checkout’s project |
+| `personal_project` | The checkout-specific folder under muse’s `~/.local/share/muse/memory/projects` | The name `muse-import-sources` prints | The matching checkout’s project |
 | `personal` | `~/.local/share/muse/memory/personal` | Nothing | Your user-wide memory |
 
 - The statuses are those of `import`, plus `diverged` (Agent Fleet has its own version; not imported).
@@ -302,7 +302,7 @@ A memory of those kinds that does not qualify is listed as `held`, with what it 
 
 ## promote-proposal
 
-Generates a repository documentation patch for one `promote-candidates` result. Applying the patch, committing, pushing and opening a pull request are separate operations. The user can apply the patch and open the pull request directly or ask a session to do so.
+Generates a repository documentation patch for one `promote-candidates` result. The command only generates the proposal. It performs no patch application, commit, push or pull request creation. The user can apply the patch and open the pull request directly or ask a session to do so.
 
 ```sh
 af-memory promote-proposal --project <id or name> --name <memory> [--file <path.md>] [--section <heading>] [--days N] [--json | --patch]
@@ -352,9 +352,6 @@ A proposal is ready when the checks pass and the hook leaves the change intact. 
 
 ### Heading and content constraints
 
-A section heading must read back as itself: a trailing `#` closes an ATX heading, so `Release #`
-  is refused. Only a top-level heading is a target (not one inside a list or a quote). The text has
-  to stand as its own blocks in the section: an unclosed code fence before it or in it, a heading in
-  it at the section's level or higher, or a heading without text in the document refuses the proposal.
-  So does a text that defines a link reference (`[label]: url`): it could change where an existing
-  link of the document points
+A target heading must be at the document level, outside lists and quotes, and parse to the same text after the addition. A trailing `#` closes an ATX heading, so a heading such as `Release #` is refused.
+
+The inserted text must form standalone blocks within the section. The command refuses an unclosed code fence before or within the inserted text, a heading in the inserted text at the section’s level or higher, or a heading with no text in the document. It also refuses an inserted link reference definition (`[label]: url`) because it could change the destination of an existing link.

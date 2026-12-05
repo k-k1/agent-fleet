@@ -65,7 +65,7 @@ A link stays dangling after a start, and needs `af-scratch <dir>` (or `af-scratc
 - The list has more valid dangling links than `AF_SCRATCH_REPAIR_MAX` (default 500), or more entries than
   `AF_SCRATCH_REPAIR_SCAN` (default 5000): the rest stay on the list, the start log says how many, and the next
   `--repair` continues. Links that point outside the working disk are dropped from the list and do not count.
-- The link predates the list and `--seed` has not reached it or cannot find it.
+- The link predates the list and `--seed` has not reached it or cannot find it. See [`--repair` and `--seed`](#--repair-and---seed).
 
 ## Manual relocation
 

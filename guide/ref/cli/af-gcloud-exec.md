@@ -38,7 +38,7 @@ Give only one of `--login` and `--no-login`: when both are given, the last one w
 
 | Status | Meaning |
 |---|---|
-| The command's own | When the command ran, its own exit status is returned as is |
+| Command exit status | Returns the exit status of the command if it ran. |
 | 1 | Any other refusal or failure (the project differs from `--project`, no token could be minted, for example) |
 | 2 | Usage error |
 | 3 | A login was needed and did not happen (`--no-login`, no login in the Console in time, Ctrl-C while waiting, or the token ended during the run and the login has to be done again) |
@@ -110,14 +110,14 @@ Every `CLOUDSDK_*`, `GOOGLE_*`, `GCLOUD_*` and `GCE_METADATA_*` variable of your
 
 ## Tool compatibility
 
-| Tool | Uses the token |
+| Tool | Authentication |
 |---|---|
 | `gcloud` (`gcloud storage` included) | Uses the token. |
-| `kubectl` against a GKE cluster | Yes (through the GKE auth plugin; see [Use kubectl](#use-kubectl)). |
-| Terraform's Google provider | Yes (with the quota project; renewals during the run do not reach it). |
-| `bq` | Yes. It is in the SDK but not on `PATH`: run it as `~/.local/share/agent-fleet/google-cloud-sdk/bin/bq`. |
-| `gsutil` | **No**. It ignores the token. Use `gcloud storage` instead. |
-| Google's client libraries (Go, Python, Node and the rest) | Only when the program hands them the token ([Use a client library](#use-a-client-library)). |
+| `kubectl` against a GKE cluster | Uses the token through the GKE auth plugin. See [Use kubectl](#use-kubectl). |
+| Terraform's Google provider | Uses the token with the quota project. Token renewals during the run do not take effect. |
+| `bq` | Uses the token. The SDK includes it without adding it to `PATH`. Run it as `~/.local/share/agent-fleet/google-cloud-sdk/bin/bq`. |
+| `gsutil` | Ignores the token. Use `gcloud storage` for token authentication. |
+| Google's client libraries (Go, Python, Node and the rest) | Use the token when the program passes it explicitly. See [Use a client library](#use-a-client-library). |
 
 With no boto configuration of your own, `gsutil` sends its requests **without credentials**. A public bucket answers,
 so a read can look as if it worked. With a configuration, it can run as the other identity in it.
@@ -170,7 +170,7 @@ If the run could request login through the Console at startup, the login request
 
 Stopping or killing `af-gcloud-exec` sends SIGTERM to the command it started. The command can ignore the signal. The signal does not reach processes the command spawned. If the wrapper is killed, the token file remains until expiration and a later invocation removes it.
 
-## Login requirements
+## Login prompts
 
 What happens when the profile has no login, or Google refuses the stored one, depends on where the run comes from.
 

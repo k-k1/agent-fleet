@@ -137,8 +137,8 @@ af-memory muse-import --scope personal --into-user [--dry-run]
 
 | 保存先 | 読むところ | `--dir` に渡すもの | 取り込み先 |
 |---|---|---|---|
-| `project` | Git ワークツリーの `.agents/memory` | Git ワークツリーのディレクトリ名 | その Git ワークツリーのプロジェクト |
-| `personal_project` | `~/.local/share/muse/memory/projects` の Git ワークツリー別のフォルダ | `muse-import-sources` が表示する名前 | 対応する Git ワークツリーのプロジェクト |
+| `project` | チェックアウト内の `.agents/memory` | チェックアウトのディレクトリ名 | チェックアウトに対応するプロジェクト |
+| `personal_project` | `~/.local/share/muse/memory/projects` 内のチェックアウト別フォルダ | `muse-import-sources` が表示する名前 | チェックアウトに対応するプロジェクト |
 | `personal` | `~/.local/share/muse/memory/personal` | なし | ユーザー全体のメモリ |
 
 - 状態は `import` と同じで、ほかに `diverged`（Agent Fleet 側に独自のバージョンがあり、取り込みません）があります。
@@ -302,7 +302,7 @@ af-memory promote-candidates [--project <ID か名前>] [--days N] [--json]
 
 ## promote-proposal
 
-`promote-candidates` の候補 1 件からリポジトリの文書を変更するパッチを生成します。パッチの適用、コミット、push、プルリクエストの作成は別の操作です。パッチの適用とプルリクエストの作成はユーザー自身で実行するか、セッションに依頼できます。
+`promote-candidates` の候補 1 件からリポジトリの文書を変更するパッチを生成します。コマンドは変更案の生成のみを行います。パッチの適用、コミット、push、プルリクエストの作成は行いません。パッチの適用とプルリクエストの作成はユーザー自身で実行するか、セッションに依頼できます。
 
 ```sh
 af-memory promote-proposal --project <ID か名前> --name <メモリ> [--file <path.md>] [--section <見出し>] [--days N] [--json | --patch]

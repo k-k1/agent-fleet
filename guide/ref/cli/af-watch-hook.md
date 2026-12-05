@@ -41,7 +41,7 @@ af-watch-hook --help
 - Repository administrator permissions are required. On Bitbucket Cloud, the token needs `read:webhook:bitbucket` and `write:webhook:bitbucket` for `add`, and `delete:webhook:bitbucket` for `rm`.
 - If the token lacks the required scopes, `add` exits with status 1, lists the required scopes and leaves no Control Plane hook.
 - Running `add` again for the same repository prints the existing hook ID without changing the hook.
-- `rm` always retires the Control Plane hook, including when deletion at the repository fails because of a missing token or insufficient permissions. In that case, the warning provides the URL for manual deletion. The remaining webhook can no longer pass verification.
+- `rm` always retires the Control Plane hook, including when deletion at the repository fails because of a missing token or insufficient permissions. In that case, the warning provides the URL for manual deletion. Verification rejects any notifications from the remaining webhook until it is removed.
 - Each member can register up to 20 hooks.
 
 ## Exit status
