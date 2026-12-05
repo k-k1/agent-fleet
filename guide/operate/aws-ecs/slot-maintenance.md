@@ -66,7 +66,7 @@ How to verify the result is in [Move slots onto new user data](#move-slots-onto-
 
 The workspace task adds `SYS_ADMIN` so Chromium's setuid `chrome-sandbox` can create its namespaces. The slot settings below go with it, and **each applies only to slots launched after the template carries it**. A slot launched earlier is not protected until it is replaced: a new launch template version, then the steps below.
 
-| Setting | What it does | On an older slot |
+| Setting | Behavior | On an older slot |
 |---|---|---|
 | `user.max_user_namespaces=0` | No unprivileged user namespaces, so `SYS_ADMIN` stays reachable only through the setuid helper. Persisted in `/etc/sysctl.d/99-af-userns.conf` and applied before the ECS agent configures; the user data stops on failure, and an `ecs.service` drop-in refuses to start the ECS agent unless the value is 0, also after a reboot | The task keeps the default limit and can create user namespaces |
 | The home volume mounted `nosuid,nodev` by `af-mount` | Setuid binaries and device files on the home do nothing | An already mounted home keeps its old options until it is unmounted and mounted again (a slot move does that) |
@@ -94,7 +94,7 @@ To finish the move:
    - The home volume is never deleted.
    - Do not terminate slot instances by hand while a home is attached.
    - `Ec2SlotTerminateAfterSec` is not for this; it is a standing cost trade-off ([Three limits](slot-pool.md#three-limits)).
-4. **Verify from a shell in a workspace on a new slot**
+4. **Verify from a shell in a workspace on a new slot.**
    - The IMDSv2 token request must not answer `200` (it times out: `000`), also with a clean environment (`env -i`).
 
      ```bash
@@ -226,7 +226,7 @@ A slot is considered dark when all of these hold:
 
 With `AF_ECS_EC2_DARK_SLOT_ACTION=quarantine` the sweeper does everything `rescue` does and, in two cases, also **quarantines** the slot. It writes an instance tag `af-quarantine-<home volume>-<count>`, whose value holds a token, a reason and a time. The instance **keeps `af-role=slot`**: SSM, "Stop (force)" and every other action still reach it. A quarantined slot is held out of the pool: nobody is placed on it, the pool does not count it, and no sweeper stops, replaces or terminates it. Its root volume keeps billing until you terminate it. Nothing changes for a deployment that does not set `quarantine`. This is separate from the quarantine of a slot that failed to mount a home, which sets `af-role=quarantined`.
 
-| Case | When | What is different |
+| Case | When | Behavior |
 |---|---|---|
 | Dark again | A dark slot's rescue begins within `AF_ECS_EC2_DARK_REPEAT_WINDOW_SEC` (86400, one day, by default) of the previous dark episode on the same instance | The rescue runs as usual. The slot is quarantined after the instance has stopped and before the home is detached, so no other workspace can be placed on it in between. The reason starts `repeat` |
 | Blocked | A rescue has been blocked for `AF_ECS_EC2_RESCUE_BLOCKED_AFTER_SEC` (1800 seconds by default) | The slot is quarantined where it stands. The rescue keeps being retried every sweep, so the home still comes off once the instance stops. The reason starts `rescue-blocked` |
@@ -268,7 +268,7 @@ The same sweep looks for the opposite shape: a slot whose ECS agent is connected
 
 A slot is considered wedged when it holds a home, no start is in flight, EC2 says `running` (launched more than the boot grace ago), its ECS agent is connected, and either:
 
-- a task of its workspace has been `STOPPING` for longer than 7 minutes (the 120-second ceiling of the stop timeout plus 5 minutes), or.
+- a task of its workspace has been `STOPPING` for longer than 7 minutes (the 120-second ceiling of the stop timeout plus 5 minutes), or
 - the workspace Agent drops the Control Plane's health probe while ECS reports the task `HEALTHY`. The probe is made only when every task of the service is on that slot; during a task replacement it is unknown and counts for nothing.
 
 | Stage | Behavior |

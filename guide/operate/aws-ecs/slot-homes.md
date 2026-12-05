@@ -15,12 +15,12 @@ Both are triggered by the idle-stop sweeper. **`AF_IDLE_SWEEP_INTERVAL=0` turns 
 
 ## Set them per tenant
 
-1. Under **Admin** → **Tenants**, open the tenant and pick **Limits & idle**
+1. Under **Admin** → **Tenants**, open the tenant and pick **Limits & idle**.
 2. Write a duration in **Hibernate after** under **Hibernate unused homes**, and in **Copy every** under **Keep a spare copy of each home** (`720h`, `24h` and so on).
 
    ![Limits & idle with 720h in "Hibernate unused homes" and 24h in "Keep a spare copy of each home". Leaving either empty follows the deploy default](../../assets/operate-slot-homes-en-light.webp)
 
-3. Press **Save**
+3. Press **Save**.
 
 | Value | Meaning |
 |---|---|
@@ -43,7 +43,7 @@ An EBS home bills for the size it is **provisioned** at, whether or not anyone o
 - It is a third idle timer: the person goes idle → the workspace stops → the slot sleeps → (days later) the home becomes a snapshot. Set it in days, not minutes.
 - A snapshot of a 45 GiB home takes 30–40 minutes. The sweeper advances one step per pass and keeps its state entirely in AWS tags, so a Control Plane restart midway resumes rather than strands.
 - If the owner comes back first, the hibernation is abandoned and the volume is simply reattached.
-- The homes list on the **Slots** page shows **hibernating (…)** and **hibernated (snapshot)**
+- The homes list on the **Slots** page shows **hibernating (…)** and **hibernated (snapshot)**.
 
 ### Set the deployment default
 
@@ -56,7 +56,7 @@ The value for a tenant that has not chosen is `Ec2HibernateAfterSec` on `30-ingr
 
 An EBS home lives in exactly one AZ and cannot be evacuated, so losing that AZ loses the home with it. Snapshots are regional, which makes them the only copy outside the AZ.
 
-| Environment variable | Default | What it does |
+| Environment variable | Default | Behavior |
 |---|---|---|
 | `AF_ECS_EC2_BACKUP_EVERY_SEC` | `0` (off) | The deployment default interval. The tenant's **Keep a spare copy of each home** wins over it |
 | `AF_ECS_EC2_BACKUP_KEEP` | `3` | How many completed copies to keep per home. Snapshots are incremental, so the second copy costs only what changed |
@@ -123,7 +123,7 @@ For the initial AZ outage response, see [When you lose an AZ](slot-pool.md#when-
 
 Destroying a workspace **cannot be undone**. It deletes the home and every per-member resource.
 
-| What goes on `ecs-ec2` |
+| Resources deleted on `ecs-ec2` |
 |---|
 | The EBS home volume |
 | Hibernation snapshots and spare copies |

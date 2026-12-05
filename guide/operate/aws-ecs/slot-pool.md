@@ -9,17 +9,17 @@ English | [日本語](slot-pool.ja.md)
 
 Configure an ECS deployment to run workspaces in an EC2 slot pool (`WsRuntime=ecs-ec2`). EBS homes improve small-file I/O, and EC2 supports larger workspaces than Fargate. Fargate (`WsRuntime=ecs`) is the default.
 
-The `40-ec2-pool` stack creates the launch template and roles. Setting `WsRuntime=ecs-ec2` in `30-ingress` enables pool placement. The first workspace start creates a slot and attaches the user’s EBS home. Idle slots stop. To switch the runtime back to Fargate, set `WsRuntime=ecs` in `30-ingress`.
+The `40-ec2-pool` stack creates the launch template and roles. It does not launch instances. Setting `WsRuntime=ecs-ec2` in `30-ingress` enables pool placement. The first workspace start creates a slot and attaches the user’s EBS home. Idle slots stop. Switching the runtime back to Fargate requires a single change in `30-ingress`, setting `WsRuntime=ecs`.
 
-The pool shares slots across users. On every start the Control Plane picks a free slot, attaches that user's volume at `/dev/sdf`, mounts it over SSM and pins the task to that instance. One slot serves one user at a time.
+The pool assigns slots at workspace start. On every start the Control Plane picks a free slot, attaches that user's volume at `/dev/sdf`, mounts it over SSM and pins the task to that instance. One slot serves one user at a time.
 
 ## Compare it with Fargate
 
-The slot pool improves small-file I/O, provides persistent EBS homes, and supports larger workspaces. Warm start times are comparable.
+The slot pool improves small-file I/O, provides persistent EBS homes, and supports larger workspaces. Warm start times are comparable, so base the runtime decision on I/O, storage, and size requirements.
 
 | | Fargate (`ecs`) | EC2 pool (`ecs-ec2`) |
 |---|---|---|
-| Warm start | about 105 s | 84–110 s. Not a difference worth switching for |
+| Warm start | about 105 s | 84–110 s. Comparable to Fargate |
 | Home | EFS. Small files are 8–30× slower | EBS gp3. 2,000 small files in 0.04 s (30.7 s on EFS) |
 | Size | Fixed CPU and memory pairs only, up to 16 vCPU and 120 GiB | Set by the instance type. The task reserves nothing and gets the instance |
 | Resources per workspace | 2 (the service and the EFS access points) | 6 (also the instance, the volume, the container-instance registration and the task definition) |
@@ -29,7 +29,7 @@ The slot pool improves small-file I/O, provides persistent EBS homes, and suppor
 
 An EBS home cannot leave its AZ. The Control Plane starts a slot in the AZ that user's home is in.
 
-| Rule | What it means |
+| Rule | Description |
 |---|---|
 | Every AZ needs an EFS mount target | Logins live on EFS, so a task landing in an AZ with no mount target never comes up |
 | New homes are spread across the AZs | Homes go to the AZ with the fewest homes first, so losing one AZ does not take out everybody. In exchange a home cannot use free slots in another AZ, and the pool tends to grow |
@@ -71,7 +71,7 @@ How to move someone to another AZ, and what to do when you lose one, is in [Move
 
 These are `30-ingress` parameters. Rows marked "—" are Control Plane environment variables only.
 
-| Parameter | Environment variable | Default | What it does |
+| Parameter | Environment variable | Default | Behavior |
 |---|---|---|---|
 | `WsRuntime` | `AF_RUNTIME` | `ecs` | `ecs-ec2` switches the adapter. Rolling back is this value |
 | `Ec2SlotLaunchTemplate` | `AF_ECS_EC2_LAUNCH_TEMPLATE` | — | The `SlotLaunchTemplateId` output of `40-ec2-pool`. Required on this profile |
@@ -228,7 +228,7 @@ You cannot name the target AZ. To move one person to a named AZ, rebuild the vol
 
 ### When you lose an AZ
 
-EBS home volumes are tied to their AZ. Before an AZ outage, enable [home backups](slot-homes.md#keep-a-spare-copy-of-each-home).
+EBS home volumes are tied to their AZ. Before an AZ outage, enable [spare copies](slot-homes.md#keep-a-spare-copy-of-each-home).
 
 | Who or what | Behavior |
 |---|---|

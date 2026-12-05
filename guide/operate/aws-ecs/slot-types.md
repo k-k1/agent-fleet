@@ -91,16 +91,16 @@ For members whose agents mostly read, edit and run small commands, a 4 GiB insta
 ;burst-x86|Burstable (Intel)|x86_64|t3.medium:4096:2,t3.large:8192:2
 ```
 
-**Append them to the value you already run (the `…`); do not replace it.** The first class is the default when `Ec2DefaultSlotClass` is empty, so a value that starts with a light class would put every member who chose nothing on it. The `arm64` ones need the arm64 steps in [Add a Graviton (arm64) class](#add-a-graviton-arm64-class). For more memory per vCPU, give `r8g.medium:8192:1` a class of its own. Do not put it on the `light-arm` ladder: it ties `m8g.large:8192` on memory, and the order of tied rungs is not defined
+**Append them to the value you already run (the `…`); do not replace it.** The first class is the default when `Ec2DefaultSlotClass` is empty, so a value that starts with a light class would put every member who chose nothing on it. The `arm64` ones need the arm64 steps in [Add a Graviton (arm64) class](#add-a-graviton-arm64-class). For more memory per vCPU, give `r8g.medium:8192:1` a class of its own. Do not put it on the `light-arm` ladder: it ties `m8g.large:8192` on memory, and the order of tied rungs is not defined.
 
 - **A light rung is always its own class. Never add it under an existing class.** A member whose size is 0 (no memory request) lands on the smallest rung of their class.
 
-  Put `m8g.medium` under `arm` and every member of that class who never chose a size changes to 4 GiB without notification.
+  Put `m8g.medium` under `arm` and every member of that class who never chose a size is silently downsized to 4 GiB.
 
   A tenant default of `arm` with no choice of its own keeps starting on `m8g.large`, the smallest rung of `arm`, not on a light class.
 - **A 4 GiB rung gives the workspace 2048 MiB.** The reserve is a flat 2 GiB off every rung at the default `Ec2HostReserveMb` of `auto` ([What a workspace actually gets](slot-pool.md#what-a-workspace-actually-gets)), so a 4 GiB rung leaves half.
   - That is enough for light agent work. Measured on `m8g.medium` and `t4g.medium`: clone and `go vet` finished on both, `npm ci` and `tsc --noEmit` finished on `t4g.medium` (not run on `m8g.medium`), and the agent CLI and the Agent both stayed up.
-  - It is not enough for a large Go build. `go build ./...` of this repository was OOM-killed on both, one `compile` of the AWS EC2 SDK needing about 1.7 GiB on its own. **Members who build big projects start at 8 GiB**
+  - It is not enough for a large Go build. `go build ./...` of this repository was OOM-killed on both, one `compile` of the AWS EC2 SDK needing about 1.7 GiB on its own. **Members who build big projects start at 8 GiB.**
 - **Burstable classes run in `unlimited` credit mode (`t4g` measured, `t3` the account default).** A `t4g` slot the Control Plane launched was measured as `unlimited`, and the account default is `unlimited` for both `t4g` and `t3`; the `t3` credit mode on a launched slot was not measured.
 
   Sustained CPU on them bills surplus credits on top of the hourly price, so a member who keeps the CPU busy can cost more than on `m8g`. Whether a long build actually spends surplus credits was not measured.
@@ -133,7 +133,7 @@ Tenant administrators choose with the tenant's **Default machine** and the membe
 
 Moving across architectures is safe but not free.
 
-| What stays | What is reinstalled |
+| Preserved data | Components to reinstall |
 |---|---|
 | The home itself | Architecture-dependent contents such as the CLIs in `~/.local`, nvm's node and Chromium. Reinstalled automatically on the next start |
 | What is under `~/repos` | What the member built, such as `node_modules`, `target` and `.venv`. The member reinstalls these; [af-arch-repair](../../ref/cli/af-arch-repair.md) names the ones it detects in a notification |
