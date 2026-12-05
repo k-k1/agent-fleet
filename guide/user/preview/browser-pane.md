@@ -15,22 +15,22 @@ Agents have no tool to open or view your browser pane; verifying what appears in
 
 | Method | Button | Best for |
 |---|---|---|
-| Preview subdomain | **Open in new tab** | Serves the app at its own root so it behaves like a standard website. Available only on deployments that issue subdomains ([Use preview subdomains](subdomains.md)). |
-| Browser pane | **Open in pane** | Interactive UI testing. HMR, WebSocket, SSE, cookies, redirects, and absolute-path assets work just like on local `localhost`. |
-| Lightweight preview | **Lightweight preview** | One-off inspection of HTTP responses such as JSON or health checks. |
+| Preview subdomain | "**Open in new tab**" | Serves the app at its own root so it behaves like a standard website. Available only on deployments that issue subdomains ([Use preview subdomains](subdomains.md)). |
+| Browser pane | "**Open in pane**" | Interactive UI testing. HMR, WebSocket, SSE, cookies, redirects, and absolute-path assets work just like on local `localhost`. |
+| Lightweight preview | "**Lightweight preview**" | One-off inspection of HTTP responses such as JSON or health checks. |
 
 When in doubt, use a preview subdomain if available, or otherwise the browser pane. For the technical differences between the two paths, see [Browser pane — the usage contract](../../ref/browser-pane.md).
 
 The lightweight preview serves under a `/preview/<port>/` subpath, which breaks apps that rely on root-relative paths such as `/static/...` or root-scoped cookies.
 
 - Where a preview domain is configured, the lightweight preview also redirects to the preview subdomain.
-- Without a preview domain, pages in the lightweight preview cannot persist their own cookies or web storage, and self-targeted WebSockets are rejected. Plain HTML and simple scripts work, but apps such as Vite or Next.js should be opened with **Open in pane**.
+- Without a preview domain, pages in the lightweight preview cannot persist their own cookies or web storage, and self-targeted WebSockets are rejected. Plain HTML and simple scripts work, but apps such as Vite or Next.js should be opened with "**Open in pane**".
 
 ## Open it
 
 1. Start your dev server in a shell or through an agent, listening on `127.0.0.1` (or all interfaces) inside the workspace.
-2. Open **Preview** in the workspace bar.
-3. Enter the port number under **Open a specific port**, and optionally add a path starting with `/`.
+2. Open "**Preview**" in the workspace bar.
+3. Enter the port number under "**Open a specific port**", and optionally add a path starting with `/`.
 4. Click the primary button or press Enter to open with the default method, or click one of the adjacent buttons to pick another method.
 
 ![The Preview popover: port 5173 and path / under "Open a specific port", the Open in new tab, Open in pane and Lightweight preview buttons, and below them the :3000 and :8080 entries of "Preview URLs (this start)"](../../assets/preview-pop-en-light.webp)
@@ -58,7 +58,7 @@ For Spring Boot to resolve links and redirects accurately, set `server.forward-h
 
 ## Operate the browser pane
 
-Inside the pane you can click, scroll, type text (including Japanese IME input), navigate back/forward, reload, and change the URL path. The pane's **Console** tab displays page `error` and `warn` logs with copy support.
+Inside the pane you can click, scroll, type text (including Japanese IME input), navigate back/forward, reload, and change the URL path. The "**Console**" button in the pane header opens the log drawer to view and copy page `error` and `warn` logs.
 
 Touch devices such as tablets support the following gestures:
 
@@ -76,7 +76,7 @@ Tapping an input field does not open the on-screen keyboard automatically. Tap t
 
 - Open pane count, display resolution, and frame rate are capped ([Limits and defaults](../../ref/limits.md#product-limits)). The browser pane is not intended for video playback or high-frame-rate views.
 - Switching away from a pane or moving it to the background pauses rendering and preserves page state temporarily. Returning quickly restores the state; after a longer timeout, it reloads the same port and path.
-- Stopping and starting the workspace, reloading the Console, or clicking **Reconnect** automatically reopens the same port and path, without preserving cookies or unsaved form input.
+- Stopping and starting the workspace, reloading the Console, or clicking "**Reconnect**" automatically reopens the same port and path, without preserving cookies or unsaved form input.
 - The pane only opens workspace-local ports and is not a general-purpose browser or replacement for browser developer tools.
 
 ## Troubleshooting
@@ -85,11 +85,11 @@ Tapping an input field does not open the on-screen keyboard automatically. Tap t
 
 | State | Meaning | Resolution |
 |---|---|---|
-| `target-unreachable` | Nothing is responding on that port and path yet (also shown while a dev server starts up). | Verify the port, path, and server status, then click **Reload** once running. If it persists, click **Reconnect**. |
+| `target-unreachable` | Nothing is responding on that port and path yet (also shown while a dev server starts up). | Verify the port, path, and server status, then click "**Reload**" once running. If it persists, click "**Reconnect**". |
 | `target-unreachable` (does not speak HTTP) | A process is listening on the port, but it is not an HTTP server. | Confirm the port does not belong to a database or debugger. |
-| `target-unreachable` (running HTTPS) | The dev server is serving HTTPS. | Disable HTTPS on the dev server and click **Reconnect**. |
-| `disconnected` | Connection to the pane dropped. | Confirm the workspace is running and network connectivity is restored, then click **Reconnect**. |
-| `crashed` | The browser process inside the workspace crashed. | Click **Reconnect**. If it recurs, check workspace memory usage and the target app. |
+| `target-unreachable` (running HTTPS) | The dev server is serving HTTPS. | Disable HTTPS on the dev server and click "**Reconnect**". |
+| `disconnected` | Connection to the pane dropped. | Confirm the workspace is running and network connectivity is restored, then click "**Reconnect**". |
+| `crashed` | The browser process inside the workspace crashed. | Click "**Reconnect**". If it recurs, check workspace memory usage and the target app. |
 
 Opening the pane while the workspace is stopped or starting displays that status; reopen once the workspace is running.
 

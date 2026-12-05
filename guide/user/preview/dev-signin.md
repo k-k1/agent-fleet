@@ -7,7 +7,7 @@ source_of_truth: "the \"Development OIDC IdP\" block of the Console's ⚙ Settin
 
 English | [日本語](dev-signin.ja.md)
 
-Google OAuth clients accept only pre-registered redirect URIs, whereas preview URLs change on every workspace start. During development, the Control Plane provides a development OIDC IdP that stands in for Google sign-in. Update your app's `issuer`, `client id`, and `client secret` settings without changing application code or registering URLs in the Google Cloud console.
+Google OAuth clients accept only pre-registered redirect URIs, whereas preview URLs change on every workspace start by default (unless "**Keep the URL stable**" is enabled). During development, the Control Plane provides a development OIDC IdP that stands in for Google sign-in. Update your app's `issuer`, `client id`, and `client secret` settings without changing application code or registering URLs in the Google Cloud console.
 
 The workspace automatically injects the following environment variables on each start:
 
@@ -20,21 +20,21 @@ The workspace automatically injects the following environment variables on each 
 
 ## Check availability
 
-If **⚙ Settings → Preview subdomains** shows **Development OIDC IdP (stands in for Google sign-in)**, the feature is available. There is no per-workspace toggle.
+If **⚙ Settings → "Preview subdomains"** shows "**Development OIDC IdP (stands in for Google sign-in)**", the feature is available. There is no per-workspace toggle.
 
 ![Development OIDC IdP (stands in for Google sign-in): Issuer, Discovery URL and Client ID with a Copy button each, and "Issue a new secret…" on the Client secret row](../../assets/preview-devidp-en-light.webp)
 
-- Available on deployments that issue preview subdomains unless an administrator disabled **Serve the development OIDC IdP** (enabled by default).
+- Available on deployments that issue preview subdomains unless an administrator disabled "**Serve the development OIDC IdP**" (enabled by default).
 - The client secret is never shown in the UI; read `AF_DEV_IDP_CLIENT_SECRET` inside the container.
 - Both `client id` and `client secret` persist across workspace restarts.
 
 ## Configure the app
 
-**App configuration examples** generates snippets for Spring Boot, Auth.js, Go, Better Auth, and raw environment variables.
+"**App configuration examples**" generates snippets for Spring Boot, Auth.js, Go, Better Auth, and raw environment variables.
 
 | Option | Behavior |
 |---|---|
-| Form | Choose the template style (for example, Spring Boot **dev profile (recommended)**, **One file with defaults**, or **Environment only**; Auth.js **Auth.js v5** or **next-auth v4**). |
+| Form | Choose the template style (for example, Spring Boot "**dev profile (recommended)**", "**One file with defaults**", or "**Environment only**"; Auth.js "**Auth.js v5**" or "**next-auth v4**"). |
 | Port | Select from the list of exposed ports. |
 | Include preview settings | Include configuration needed for preview URLs. |
 | Values | Reference environment variables or embed static values (`client secret` always references its variable). |
@@ -101,9 +101,9 @@ Triggering sign-in in your app authenticates you as your currently signed-in Con
 | Signed in with Google | Your real Google `sub` and email address, matching existing app users. |
 | Any other method | Your Console email address and a stable `sub` of the form `af-…`. |
 
-Colleagues opening a shared preview ([Use preview subdomains](subdomains.md#share-a-preview)) sign in as themselves.
+Colleagues opening a shared preview ([Use preview subdomains](subdomains.md#show-it-to-others)) sign in as themselves.
 
-Only the following redirect destinations are accepted after sign-in. Any other URL—including stale URLs from before a restart—renders an error page instead of redirecting:
+Only the following redirect destinations are accepted after sign-in. Any other URL—including stale URLs from before a restart when "**Keep the URL stable**" is off—renders an error page instead of redirecting:
 
 - Ports of your current preview URL included in the exposed ports list
 - Ports temporarily opened for yourself without being listed (while open, and only when you sign in)
@@ -113,9 +113,9 @@ Set the app's public URL (such as `AUTH_URL`) from `AF_PREVIEW_URL_<port>` so th
 
 ## Test with personas
 
-To test role-based access such as `admin` or `viewer`, add virtual identities under **Test personas**.
+To test role-based access such as `admin` or `viewer`, add virtual identities under "**Test personas**".
 
-1. Enter a **Handle** and an optional **Display name**, then click **Add**.
+1. Enter a "**Handle**" and an optional "**Display name**", then click "**Add**".
 2. When signing in to the app, a selection prompt appears where you can choose yourself or any persona.
 
 - Persona email addresses use `<handle>@example.test` and `sub` starts with `persona:`, preventing collisions with real members.
@@ -134,11 +134,11 @@ Apps running on `http://localhost:<port>` on your local machine can authenticate
 
 - Treat the client secret like a password and keep it out of Git, chat, and screenshots.
 - While the workspace is stopped, only redirects to `localhost` and `127.0.0.1` are accepted. Preview URL redirects work only while the workspace is running.
-- To share the same configuration between your local machine and workspace, choose the environment-variable snippet under **App configuration examples**. For Spring Boot, isolate settings in the `devidp` profile (`SPRING_PROFILES_ACTIVE=devidp`) so production never references the development issuer.
+- To share the same configuration between your local machine and workspace, choose the environment-variable snippet under "**App configuration examples**". For Spring Boot, isolate settings in the `devidp` profile (`SPRING_PROFILES_ACTIVE=devidp`) so production never references the development issuer.
 
 ## Rotate the secret
 
-Click **Issue a new secret…** to regenerate both the client ID and client secret.
+Click "**Issue a new secret…**" to regenerate both the client ID and client secret.
 
 - The previous pair stops working immediately, including copies configured on your local machine.
 - The new pair takes effect in the container on the next start; stop and start the workspace, and update both variables on your local machine.
@@ -147,7 +147,7 @@ Click **Issue a new secret…** to regenerate both the client ID and client secr
 
 - Only authentication is replaced. No Google API access tokens (Calendar, Drive, etc.) are issued, and no `picture` claim is included.
 - Tokens expire after 10 minutes; authorization codes expire after 60 seconds.
-- Sign-in requests with a `prompt` other than `none`, `max_age`, or a `response_mode` other than `query` fail with `invalid_request`. Remove `prompt: "consent"` if copied from Google examples.
+- Sign-in requests only accept `prompt` omitted or set to `none`, `response_mode` omitted or set to `query`, and do not support `max_age` at all (any `max_age` value, including `max_age=0`, returns `invalid_request`). Remove `prompt: "consent"` if copied from Google examples.
 - Signing keys rotate every 30 days, and previous keys remain in the JWKS for 24 hours. Avoid pinning keys; let your OIDC library fetch them from the discovery URL.
 
 ## Troubleshooting
@@ -158,7 +158,7 @@ The development IdP is disabled on the deployment or the environment has no prev
 
 ### An error page appears after signing in
 
-The redirect URL was rejected. Confirm you are not using a stale URL from before a restart or an unlisted port, and re-derive the app URL from `AF_PREVIEW_URL_<port>`.
+The redirect URL was rejected. Confirm you are not using a stale URL from before a restart (when "**Keep the URL stable**" is off) or an unlisted port, and re-derive the app URL from `AF_PREVIEW_URL_<port>`.
 
 ## Related
 

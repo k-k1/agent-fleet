@@ -13,19 +13,20 @@ Agents can neither read nor send inbox items; nothing reaches an agent until you
 
 ## Send a request or message
 
-1. Open the inbox and select **New**.
-2. Choose **Request** or **Message** under **Kind**.
-3. Search for recipients under **To** and write the **Message**.
-4. Click **Send**.
+1. Open the inbox and select "**New**".
+2. Choose "**Request**" or "**Message**" under "**Kind**".
+3. Search for recipients under "**To**", select them from the results, and write the "**Message**".
+4. Click "**Send**".
 
 ![The inbox's New tab: Request chosen as the kind, suggested recipients, the message, and "Attach a recipe" ticked with the prompt, agent, model, effort and repository fields, then an optional "Attach a session" field below the recipe, left empty in the example](../../assets/team-inbox-compose-en-light.webp)
 
+- When delivered, recipients see an inbox badge increment and a new-item toast notification (unless "**Do not disturb**" is enabled).
 - Delivery is atomic: either every recipient receives the item or none does. If any recipient does not accept items from you, sending fails and names those recipients.
 - To have an agent draft a request, let it write a memo and paste that text into the message body.
 
 ### Attach a recipe
 
-Tick **Attach a recipe** to bundle session launch parameters with your item:
+Tick "**Attach a recipe**" to bundle session launch parameters with your item:
 
 | Field | Value |
 |---|---|
@@ -37,7 +38,7 @@ Recipients see the repository metadata separately from the prompt; nothing is fe
 
 ### Attach a session
 
-Use **Attach a session (optional)** to attach one of your own sessions or a session shared with you.
+Use "**Attach a session (optional)**" to attach one of your own sessions or a session shared with you.
 
 - When attaching your own session, you can share it read-only with all recipients. The entire conversation is shared, including subsequent updates.
 - Sharing and sending occur atomically; neither succeeds without the other.
@@ -46,7 +47,7 @@ Use **Attach a session (optional)** to attach one of your own sessions or a sess
 
 ## Read received items
 
-The **Received** tab groups incoming items in the following order:
+New arrivals increment the inbox badge and show a toast notification unless "**Do not disturb**" is enabled. The "**Received**" tab groups incoming items in the following order:
 
 | Section | Contents |
 |---|---|
@@ -59,16 +60,16 @@ The **Received** tab groups incoming items in the following order:
 
 ## Take and manage a request
 
-Each recipient of a request can choose **Take it** or **Decline**. A request has a single assignee—the first recipient to click **Take it**.
+Each recipient of a request can choose "**Take it**" or "**Decline**". A request has a single assignee—the first recipient to click "**Take it**". Once taken, other recipients also see who took it.
 
 The assignee can perform the following actions:
 
 | Action | Behavior |
 |---|---|
-| Hand back | Returns the request to **Waiting for someone**. |
-| Start a session | Select a working copy and launch the session in your own workspace after reviewing the parameters. |
-| Record a PR | Enter **PR URL** and **Final branch**, then click **Record**. |
-| Mark done | Closes the request. |
+| "**Hand back**" | Returns the request to "**Waiting for someone**". |
+| "**Start a session**" | Select a working copy and launch the session in your own workspace on your account after reviewing the parameters (its usage cost is yours). |
+| Record a PR | Enter "**PR URL**" and "**Final branch**", then click "**Record**". |
+| "**Mark done**" | Closes the request. |
 
 - Sessions launched from a request display an inbox indicator in the left pane ("Started from an inbox request (sender: …)").
 - If the connection drops mid-launch and you cannot confirm whether a session was created, do not launch another immediately. Check your session list first; to retry, hand the request back and take it again.
@@ -83,11 +84,11 @@ The assignee can perform the following actions:
 | Declined by everyone | All recipients declined, or no eligible member remains in the tenant. |
 | Withdrawn | Withdrawn by the sender (already-started work does not stop). |
 
-The sender can click **Withdraw** while a request is **Waiting for someone** or **Taken**. Requests still open after 14 days display an **Open for 14+ days** badge.
+The sender can click "**Withdraw**" while a request is "**Waiting for someone**" or "**Taken**". Requests still open after 14 days display an "**Open for 14+ days**" badge.
 
 ## Import a recipe into memos
 
-On any item with a recipe, click **Take into my memos** to copy the recipe into your personal memo queue.
+On any item with a recipe, click "**Take into my memos**" to copy the recipe into your personal memo queue.
 
 - Only the assignee can import a request's recipe; any recipient can import a message's recipe.
 - Clicking the button again keeps the same memo without creating duplicates.
@@ -95,15 +96,15 @@ On any item with a recipe, click **Take into my memos** to copy the recipe into 
 
 ## Configure receiving preferences
 
-Configure preferences in the **Receiving** tab:
+Configure preferences in the "**Receiving**" tab:
 
 | Setting | Behavior |
 |---|---|
-| Accept from | Choose **Everyone in the tenant** or **Chosen members only**. |
-| Do not disturb | Suppresses the badge and toast notifications only; items still arrive and are not marked declined. |
-| Blocked | Lists users blocked via **Block this sender**; click **Unblock** to allow them again. |
+| "**Accept from**" | Choose "**Everyone in the tenant**" or "**Chosen members only**". |
+| "**Do not disturb**" | Suppresses the badge and toast notifications only; items still arrive and are not marked declined. |
+| "**Blocked**" | Lists users blocked via "**Block this sender**"; click "**Unblock**" to allow them again. |
 
-Handoffs from members bypass these receiving preferences: they can be sent only by members with whom you share a session, and they still increment the inbox badge when **Do not disturb** is enabled.
+Handoffs from members bypass these receiving preferences: they can be sent only by members with whom you share a session, and they still increment the inbox badge when "**Do not disturb**" is enabled.
 
 ## Limits and retention
 
@@ -117,7 +118,7 @@ Handoffs from members bypass these receiving preferences: they can be sent only 
 | Message retention | Deleted 90 days after sending |
 | Request retention | Deleted 90 days after closing |
 
-Message bodies are stored encrypted when the deployment configures a tenant key, though operators can decrypt them (if no key is configured, **Receiving** notes this). Administrators receive audit logs of sender, recipients, kind, lifecycle transitions (take, decline, hand back, done, withdraw, PR recorded, imported, launched), and block/unblock events; message text itself is not logged.
+Message bodies are stored encrypted when the deployment configures a tenant key, though operators can decrypt them (if no key is configured, "**Receiving**" notes this). Administrators receive audit logs of sender, recipients, kind, lifecycle transitions (take, decline, hand back, done, withdraw, PR recorded, imported, launched), and block/unblock events; message text itself is not logged.
 
 ## Troubleshooting
 

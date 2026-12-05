@@ -9,17 +9,17 @@ English | [日本語](share.ja.md)
 
 Share a session's conversation with members of the same tenant for reviews or status visibility. Sharing exposes only the conversation view (and optional prompt proposals); recipients never gain access to your workspace.
 
-Shared session entries display a **Shared** badge so you can always see what is shared.
+Shared session entries display a "**Shared**" badge so you can always see what is shared.
 
 ## Configure sharing
 
-1. Open the **Share** dialog from one of these locations:
-   - **Share…** in a session entry's **⋯** menu (pictured in [Stop and resume a session](../sessions/stop-resume.md))
-   - **Share…** in a repository entry's **⋯** menu
-   - ⚙ (**Shares**) in the **Shared sessions** view → **New share…** (⚙ appears once at least one item is shared by or with you; use the **⋯** menus above before that)
-2. Choose the **Share target**.
-3. Search for the **Recipient** by email address and select them.
-4. Select the **Permission** level and click **Share**.
+1. Open the "**Share**" dialog from one of these locations:
+   - "**Share…**" in a session entry's **⋯** menu (pictured in [Stop and resume a session](../sessions/stop-resume.md))
+   - "**Share…**" in a repository entry's **⋯** menu
+   - ⚙ ("**Shares**") in the "**Shared sessions**" view → "**New share…**" (⚙ appears once at least one item is shared by or with you; use the **⋯** menus above before that)
+2. Choose the "**Share target**".
+3. Search for the "**Recipient**" by email address and select them.
+4. Select the "**Permission**" level and click "**Share**".
 
 ![The Share dialog: a warning that the full conversation is shared, the share target "Session: Checkout input validation", the recipient hanako@example.com, and "Can propose" chosen with "owner approval required"](../../assets/team-share-en-light.webp)
 
@@ -37,21 +37,21 @@ Shared session entries display a **Shared** badge so you can always see what is 
 > [!WARNING]
 > Sharing exposes the entire conversation, including prompts, agent replies, and tool output. Secrets in a conversation are not detected automatically. Because recipients can copy or save anything displayed, **unsharing does not recall copies already saved**. Review the conversation before sharing.
 
-Highlights added to the conversation are also shared. Recipients with **Can propose** can add highlights, which appear immediately without approval (and are never sent to the agent). The sign-in ID of whoever drew a highlight is shown to you and all other recipients.
+Highlights added to the conversation are also shared. Recipients with "**Can propose**" can add highlights, which appear immediately without approval (and are never sent to the agent). The sign-in ID of whoever drew a highlight is shown to you and all other recipients.
 
 ## Read a conversation shared with you
 
-The **Shared sessions** view lists shared items grouped by owner and project. Click an entry to open the conversation read-only. It opens independently of your workspace, so you do not need the repository cloned locally.
+The "**Shared sessions**" view lists shared items grouped by owner and project. Click an entry to open the conversation read-only. It opens independently of your workspace, so you do not need the repository cloned locally.
 
 - Scroll behavior matches a regular session mirror: it opens at the latest message on first visit, restores your last scroll position when returning mid-conversation, and jumps back to the bottom when reloading the browser.
-- The list refreshes automatically; click **Refresh** to update immediately.
+- The list refreshes automatically; click "**Refresh**" to update immediately.
 - While the owner's workspace is stopped, conversation history cannot load and a notice is displayed; ask the owner to start their workspace.
 - When the agent pauses on a question, its options are visible, though only the owner can submit an answer.
 - Handoff proposal cards in the conversation are visible, though only the owner can edit, discard, or launch them.
 
 ### Propose input to the owner
 
-With **Can propose** permission, you can use **Propose to owner** from the input box. Before submission, a notice confirms: "Nothing is sent to the agent until the owner reviews and approves it."
+With "**Can propose**" permission, you can use "**Propose to owner**" from the input box. Before submission, a notice confirms: "Nothing is sent to the agent until the owner reviews and approves it."
 
 - Proposals support text messages and replies only; files cannot be attached.
 - Shell and SSM terminal sessions do not accept proposals.
@@ -60,11 +60,11 @@ With **Can propose** permission, you can use **Propose to owner** from the input
 
 ## Approve proposals
 
-On the owner's side, **N pending approval(s)** appears in the **Shared sessions** view. Open it to inspect the target session, action, message text, and proposer, then click **Approve and send** or **Reject**.
+On the owner's side, "**N pending approval(s)**" appears in the "**Shared sessions**" view. Open it to inspect the target session, action, message text, and proposer, then click "**Approve and send**" or "**Reject**".
 
 ## Unshare
 
-In **Shares**, click **Unshare** on the share entry to remove access immediately.
+In "**Shares**", click "**Unshare**" on the share entry to remove access immediately.
 
 - Archived sessions disappear from recipients' lists, while the share configuration itself remains so restoring the session makes it visible again.
 - Shell and SSM terminal sessions have no conversation history and cannot be shared.
@@ -81,7 +81,7 @@ Sharing is limited to members of the same tenant. Verify with your administrator
 
 ### Shared item does not appear in the recipient's list
 
-Ask the recipient to click **Refresh**. Archived sessions are excluded from the list.
+Ask the recipient to click "**Refresh**". Archived sessions are excluded from the list.
 
 ## Related
 

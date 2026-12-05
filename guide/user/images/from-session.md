@@ -13,7 +13,7 @@ Enable image generation in Settings to let a session generate images from prompt
 
 | User action | Agent action |
 |---|---|
-| Turn on **Image generation** in Settings. | Gains access to the `generate_image` tool in sessions started afterward. |
+| Turn on "**Image generation**" in Settings. | Gains access to the `generate_image` tool in sessions started afterward. |
 | Request an image in conversation. | Writes a prompt and generates the image using the first available provider in your priority order. |
 | Specify a provider (optional). | Generates the image using only the specified provider. |
 | Review the generated image. | Displays the result as a card in the conversation and notes any differences from the request. |
@@ -25,7 +25,7 @@ Enable image generation in Settings to let a session generate images from prompt
 
 ## Enable image generation
 
-Open **⚙ Settings → "Image generation"** and turn on **Image generation**. It is off by default.
+Open **⚙ Settings → "Image generation"** and turn on "**Image generation**". It is off by default.
 
 ![The Settings "Image generation" page. "Image generation" is on, and under it "Image provider order" lists 1 comfy (ComfyUI), 2 Antigravity, 3 Codex, each with up and down arrows](../../assets/images-settings-en-light.webp)
 
@@ -34,7 +34,7 @@ Open **⚙ Settings → "Image generation"** and turn on **Image generation**. I
 
 ### Provider order
 
-When enabled, **Image provider order** appears, listing the providers available to this workspace. Use the arrows to reorder them.
+When enabled, "**Image provider order**" appears, listing the providers available to this workspace. Use the arrows to reorder them.
 
 | Item | Provider | Resource consumed |
 |---|---|---|

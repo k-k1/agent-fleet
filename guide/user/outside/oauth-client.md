@@ -71,26 +71,26 @@ Actions performed over an OAuth connection are recorded in the audit log as MCP 
 
 ## Check and revoke connected apps
 
-In **⚙ Settings → "MCP tokens & apps"**, **Connected apps** appears below the token list when the deployment supports MCP OAuth.
+In **⚙ Settings → "MCP tokens & apps"**, "**Connected apps**" appears below the token list when the deployment supports MCP OAuth.
 
 ![The "Connected apps" section: a read connection from claude.ai to /mcp/memory and a write connection to /mcp from this computer itself (127.0.0.1), with the second one's "Recent calls" open on tools/call, tools/list and other requests](../../assets/outside-apps-en-light.webp)
 
 | Column | Description |
 |---|---|
-| App | App name, labeled **Self-declared name (unverified)**. |
+| App | App name, labeled "**Self-declared name (unverified)**". |
 | Redirect host | Redirect host authorized during consent. |
 | Tenant | Target tenant for the connection. |
 | Endpoint | `/mcp (full)` or `/mcp/memory (memory only)`. |
 | Scope | `read` or `write`. |
 | Connected and Last used | Approval date and most recent request date. |
 
-Click **Revoke** and confirm to invalidate the connection immediately, including its refresh token. To reconnect later, initiate the flow again from the app.
+Click "**Revoke**" and confirm to invalidate the connection immediately, including its refresh token. To reconnect later, initiate the flow again from the app.
 
 ## Troubleshooting
 
 ### Connected but no tools appear
 
-Open **Recent calls** on a connected app or token entry to inspect the last 50 requests received on that connection.
+Open "**Recent calls**" on a connected app or token entry to inspect the last 50 requests received on that connection.
 
 | Column | Description |
 |---|---|
@@ -103,7 +103,7 @@ Open **Recent calls** on a connected app or token entry to inspect the last 50 r
 
 - Tokens, authorization headers, and tool arguments and results are never logged.
 - This list is stored only in Control Plane memory and is cleared on restart.
-- With multiple Control Plane instances, each instance maintains its own list, so you see only requests handled by the instance serving your view. Click **Refresh** a few times or ask an operator to check Control Plane logs, which record every request including those rejected before sign-in.
+- With multiple Control Plane instances, each instance maintains its own list, so you see only requests handled by the instance serving your view. Click "**Refresh**" a few times or ask an operator to check Control Plane logs, which record every request including those rejected before sign-in.
 
 ### An error page appears instead of sign-in
 

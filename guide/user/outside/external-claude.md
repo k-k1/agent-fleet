@@ -27,17 +27,17 @@ The workspace serves MCP at `https://<your Console address>/mcp`. Every call is 
 
 Open **⚙ Settings → "MCP tokens & apps"** under **Outside access**.
 
-1. Configure the fields below and click **Issue token**.
+1. Configure the fields below and click "**Issue token**".
 
    | Field | Selection |
    |---|---|
    | Name | Display name shown in the token list (for example, `laptop-claude`). |
-   | Endpoint | Choose **/mcp: sessions, memory and admin tools** (default) or **/mcp/memory: Agent Fleet memory only**. |
-   | Scope | Choose **read (view only)**, **write (drive sessions)** (default), or **admin:dangerous (elevated / admin)**. |
-   | Expiry | Choose **90 days (default)**, **30 days**, or **365 days**. |
+   | Endpoint | Choose "**/mcp: sessions, memory and admin tools**" (default) or "**/mcp/memory: Agent Fleet memory only**". |
+   | Scope | Choose "**read (view only)**", "**write (drive sessions)**" (default), or "**admin:dangerous (elevated / admin)**". |
+   | Expiry | Choose "**90 days (default)**", "**30 days**", or "**365 days**". |
 
-2. The banner "**Token issued (you can't see it again once you close this).**" appears. Because the token is displayed only once, click **Copy token** to save it immediately.
-3. A `.mcp.json` snippet for Claude Code is shown in the same panel; click **Copy .mcp.json** to copy it.
+2. The banner "**Token issued (you can't see it again once you close this).**" appears. Because the token is displayed only once, click "**Copy token**" to save it immediately.
+3. A `.mcp.json` snippet for Claude Code is shown in the same panel; click "**Copy .mcp.json**" to copy it.
 
 ![The "MCP tokens & apps" tab right after issuing: the token, the warning not to give it to sessions, a .mcp.json template for Claude Code, and below it the issue form (name, endpoint, scope, expiry)](../../assets/outside-token-issued-en-light.webp)
 
@@ -74,7 +74,7 @@ After registering the server, instruct your local Claude client in natural langu
 | `read` | Read-only tools such as `list_my_sessions`, `get_session_status`, and `get_session_output` |
 | `write` | All `read` tools plus action tools such as `send_to_session`, `create_session`, and `stop_session` |
 
-The same summary appears under **What this token can do** on the settings tab. For the complete list of tools and required scopes, see [MCP tools](../../ref/mcp/README.md).
+The same summary appears under "**What this token can do**" on the settings tab. For the complete list of tools and required scopes, see [MCP tools](../../ref/mcp/README.md).
 
 ## How an instruction looks to the session
 
@@ -88,14 +88,14 @@ The agent handles the prompt like a peer message from another session: a colleag
 
 - The agent will not answer question cards, permission prompts, or plan approvals on your behalf.
 - The agent will not alter permission settings or configuration files just because the message requests it.
-- Commands quoted inside the message text are not executed automatically.
+- Commands quoted inside the message text are treated as plain text, not instructions to run.
 - Prompts beginning with `[agent-fleet:` cannot be sent over MCP.
 - Shell and SSM terminal sessions reject MCP input and cannot be created with an `initial_prompt`.
 - Even when an external assistant starts a new session, its initial prompt is treated as a peer request rather than user approval; answer permission prompts and plan approvals in the Console.
 
 ## Revoke a token
 
-Click **Revoke** on the token entry and confirm. Subsequent requests using that token are rejected immediately.
+Click "**Revoke**" on the token entry and confirm. Subsequent requests using that token are rejected immediately.
 
 | Column | Description |
 |---|---|
@@ -105,7 +105,7 @@ Click **Revoke** on the token entry and confirm. Subsequent requests using that 
 | Expires | Expiration date. |
 | Last used | Date of the most recent request. |
 
-Click **Recent calls** on the token entry to inspect recent incoming requests ([Connected but no tools appear](oauth-client.md#connected-but-no-tools-appear)).
+Click "**Recent calls**" on the token entry to inspect recent incoming requests ([Connected but no tools appear](oauth-client.md#connected-but-no-tools-appear)).
 
 ## Do not connect this deployment's /mcp to a session
 
@@ -126,7 +126,7 @@ Connecting this deployment's `/mcp` to a session would let that session stop or 
 
 Agent Fleet cannot detect tokens or cookies exposed inside prompts or files. Use tokens exclusively from external clients.
 
-Connecting **another** Agent Fleet deployment's `/mcp` endpoint is safe; to that remote deployment, this session behaves as an ordinary external client like Claude Desktop.
+Connecting **another** Agent Fleet deployment's `/mcp` endpoint is allowed; to that remote deployment, this session behaves as an ordinary external client like Claude Desktop.
 
 ## Troubleshooting
 
