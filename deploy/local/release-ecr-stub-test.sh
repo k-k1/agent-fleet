@@ -247,4 +247,21 @@ d8="$(sed -n 's/^dir=//p' "$LL8" | head -1)"
 [ ! -e "$d8" ] || fail "the private login directory was left behind under a caller's EXIT trap"
 echo "ok"
 
+echo "== case 9: the private copy keeps GHCR auth and contexts, takes ECR off any shared store, and fails loudly =="
+SRC9="$WORK/src9"; mkdir -p "$SRC9/contexts/meta"
+echo '{"auths":{"ghcr.io":{"auth":"sentinel-ghcr"}},"credsStore":"shared","currentContext":"c1"}' > "$SRC9/config.json"
+out9="$(DOCKER_CONFIG="$SRC9" bash -c '
+  set -euo pipefail
+  . "$1/deploy/aws/ecs/env.sh"
+  af_docker_config_private host.example
+  jq -r ".auths[\"ghcr.io\"].auth, .credHelpers[\"host.example\"], .credsStore, .currentContext" "$DOCKER_CONFIG/config.json"
+  [ -d "$DOCKER_CONFIG/contexts/meta" ] && echo ctx-ok
+' _ "$ROOT")" || fail "case 9: private copy failed"
+[ "$out9" = "$(printf 'sentinel-ghcr\n\nshared\nc1\nctx-ok')" ] || fail "case 9: unexpected copy: $out9"
+echo '{bad json' > "$SRC9/config.json"
+if DOCKER_CONFIG="$SRC9" bash -c '. "$1/deploy/aws/ecs/env.sh"; af_docker_config_private host.example || exit 7' _ "$ROOT" >/dev/null 2>&1; then
+  fail "case 9: a failed copy must not go on to log in"
+fi
+echo "ok"
+
 echo "== release-ecr stub test OK =="

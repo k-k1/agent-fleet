@@ -110,11 +110,27 @@ echo "EFS=$EFS"
 # --- ECR plus a copy of the same image production uses (no docker needed — crane) ---
 aws ecr create-repository --repository-name $N-ws >/dev/null 2>&1 || true
 ECR="$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com/$N-ws"
-# Private DOCKER_CONFIG so the 12-hour ECR token never reaches ~/.docker/config.json.
-DOCKER_CONFIG="$(mktemp -d)"; export DOCKER_CONFIG
-trap 'rm -rf "$DOCKER_CONFIG"' EXIT
-aws ecr get-login-password | crane auth login "$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com" -u AWS --password-stdin
-crane copy ghcr.io/k-k1/agent-fleet/workspace:0.8.0 "$ECR:dev"
+# Login and copy share one private DOCKER_CONFIG (a copy of the user's, so a GHCR login still
+# reaches `crane copy`) removed when the subshell exits; the 12-hour ECR token never reaches
+# ~/.docker/config.json. credHelpers[<ecr-host>]="" keeps it out of any shared credential store.
+(
+  set -e
+  ECR_HOST="$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com"
+  SRC="${DOCKER_CONFIG:-$HOME/.docker}"
+  DOCKER_CONFIG="$(mktemp -d)"; export DOCKER_CONFIG
+  trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+  if [ -d "$SRC/contexts" ]; then ln -s "$SRC/contexts" "$DOCKER_CONFIG/contexts"; fi
+  if [ -f "$SRC/config.json" ]; then
+    python3 -c 'import json, sys
+c = json.load(open(sys.argv[1]))
+c.setdefault("credHelpers", {})[sys.argv[3]] = ""
+json.dump(c, open(sys.argv[2], "w"))' "$SRC/config.json" "$DOCKER_CONFIG/config.json" "$ECR_HOST"
+  else
+    printf '{"credHelpers":{"%s":""}}\n' "$ECR_HOST" > "$DOCKER_CONFIG/config.json"
+  fi
+  aws ecr get-login-password | crane auth login "$ECR_HOST" -u AWS --password-stdin
+  crane copy ghcr.io/k-k1/agent-fleet/workspace:0.8.0 "$ECR:dev"
+)
 echo "ECR=$ECR:dev"
 
 # --- ECS cluster plus the Service Connect namespace ---

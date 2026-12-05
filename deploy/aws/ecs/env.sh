@@ -565,25 +565,43 @@ af_engine_tools_copy() {
 # config.json is copied in first so a GHCR login of theirs still reaches the copy.
 af_ecr_login() {
   local host="$1"
-  af_docker_config_private || return 1
+  af_docker_config_private "$host" || return 1
   "${AWS[@]}" ecr get-login-password | crane auth login "$host" -u AWS --password-stdin
 }
-# af_docker_config_private — point DOCKER_CONFIG at a private copy removed on exit, once per process.
-# Any registry login (crane or docker) made afterwards lands there and never in ~/.docker.
+# af_docker_config_private <ecr-host> — point DOCKER_CONFIG at a private copy removed on exit, once
+# per process. Any registry login (crane or docker) made afterwards lands there, never in ~/.docker.
+# The copy keeps the user's other logins and docker contexts (a named context holds the daemon
+# address, so a bare config.json would lose the daemon), and sets credHelpers[<ecr-host>] to "" so
+# the ECR token goes to the copy's file and not into a shared credsStore/credHelper that outlives it.
+# Callers sit on the left of ||, where errexit is off, so every step returns its own failure.
 af_docker_config_private() {
   [ -z "${AF_DOCKER_CONFIG_TMP:-}" ] || return 0
-  local prev cmd=af_docker_config_cleanup
-  AF_DOCKER_CONFIG_TMP="$(mktemp -d)" || return 1
+  local host="$1" src="${DOCKER_CONFIG:-$HOME/.docker}" prev cmd=af_docker_config_cleanup
+  AF_DOCKER_CONFIG_TMP="$(mktemp -d)" || { AF_DOCKER_CONFIG_TMP=""; return 1; }
   # Armed before anything is written to it. A trap the script already owns is kept and runs
   # after the cleanup, so the directory is removed whoever set the EXIT trap first. A trap set
   # AFTER this call replaces the cleanup: do not re-arm EXIT once it has run.
   prev="$(trap -p EXIT)"
   if [ -n "$prev" ]; then eval "set -- $prev"; cmd="af_docker_config_cleanup; $3"; fi
   trap "$cmd" EXIT
-  chmod 700 "$AF_DOCKER_CONFIG_TMP"
-  local src="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
-  [ ! -f "$src" ] || cp "$src" "$AF_DOCKER_CONFIG_TMP/config.json"
+  if ! chmod 700 "$AF_DOCKER_CONFIG_TMP" || ! af_docker_config_copy "$src" "$AF_DOCKER_CONFIG_TMP" "$host"; then
+    af_docker_config_cleanup; AF_DOCKER_CONFIG_TMP=""
+    return 1
+  fi
   export DOCKER_CONFIG="$AF_DOCKER_CONFIG_TMP"
+}
+# af_docker_config_copy <src-dir> <dst-dir> <host> — see af_docker_config_private.
+af_docker_config_copy() {
+  local src="$1" dst="$2" host="$3"
+  if [ -d "$src/contexts" ]; then ln -s "$src/contexts" "$dst/contexts" || return 1; fi
+  if [ -f "$src/config.json" ]; then
+    python3 -c 'import json, sys
+c = json.load(open(sys.argv[1]))
+c.setdefault("credHelpers", {})[sys.argv[3]] = ""
+json.dump(c, open(sys.argv[2], "w"))' "$src/config.json" "$dst/config.json" "$host" || return 1
+  else
+    printf '{"credHelpers":{"%s":""}}\n' "$host" > "$dst/config.json" || return 1
+  fi
 }
 af_docker_config_cleanup() { [ -z "${AF_DOCKER_CONFIG_TMP:-}" ] || rm -rf "$AF_DOCKER_CONFIG_TMP"; }
 
