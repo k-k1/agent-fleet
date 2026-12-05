@@ -32,7 +32,10 @@ mk_release() { # mk_release <dir> <version> [noupdate]: noupdate leaves the comp
 # a recording stand-in; standup.sh's real one takes --params-dir
 printf '%s VERSION=%s stdin=%s %s\n' "$(basename "$0")" "${VERSION:-}" "$([ -t 0 ] && echo tty || echo redirected)" "$*" >> "$STUB_LOG"
 # STUB_LC_FAIL=1: pause.sh and teardown.sh stop part way (a lost session, a failed wait).
-case "$(basename "$0")" in pause.sh|teardown.sh) [ "${STUB_LC_FAIL:-0}" != 1 ] || exit 7 ;; esac
+# Its stdin must be /dev/null: under curl | bash it would be the script itself.
+case "$(basename "$0")" in pause.sh|teardown.sh)
+  [ "$(readlink /proc/self/fd/0 2>/dev/null)" != /dev/null ] || echo "$(basename "$0") stdin-devnull" >> "$STUB_LOG"
+  [ "${STUB_LC_FAIL:-0}" != 1 ] || exit 7 ;; esac
 # STUB_UPDATE_FAIL=1: update.sh moves the ingress stack's ImageTag, then fails on a later stack.
 if [ "$(basename "$0")" = update.sh ]; then
   echo "$VERSION" > "$STUB_STATE/stack"
@@ -57,6 +60,7 @@ if [ "$(basename "$0")" = capture-env.sh ]; then
     [ "$f" = "${STUB_CAPTURE_SKIP:-}" ] && { rm -f "$d/params/$f"; continue; }
     echo "Key=$f" > "$d/params/$f"
   done
+  echo "Fqdn=af.example.test" >> "$d/params/30-ingress"
   # STUB_LT: the ingress stack's Ec2SlotLaunchTemplate; STUB_CAPTURE_POOL=1 also records a pool stack.
   [ -z "${STUB_LT:-}" ] || echo "Ec2SlotLaunchTemplate=$STUB_LT" >> "$d/params/30-ingress"
   [ "${STUB_CAPTURE_POOL:-0}" != 1 ] || echo "Key=pool" > "$d/params/40-ec2-pool"
@@ -982,9 +986,10 @@ runc() { # runc <name> [VAR=value ...] -- <installer arguments>: run the install
 }
 LC_ARGS="--profile agent-fleet-cloudshell --region ap-northeast-3 --stack afb-ingress"
 LC_ENV=(AF_INSTALL_STACK_PREFIX=afb)
-rm -rf "$W/deploy-state" "$PDIR"; rm -f "$STATE"/ssm_*; echo "$VER" > "$STATE/stack"
+MARK="$W/home/agent-fleet-ecs/state/$ACCT-ap-northeast-3-afb-ingress.teardown"
+rm -rf "$W/deploy-state" "$PDIR"; rm -f "$STATE"/ssm_* "$MARK"; echo "$VER" > "$STATE/stack"
 # Arguments the installer does not know, and the ones of another subcommand, change nothing.
-for bad in "bogus" "pause --purge-secrets" "resume --yes" "teardown --fast" "pause --nope"; do
+for bad in "bogus" "pause --purge-secrets" "resume --yes" "teardown --fast" "pause --nope" "pause [--yes]"; do
   : > "$LOG"; rc=0
   # shellcheck disable=SC2086 # the words are the arguments
   runc lcbad "${LC_ENV[@]}" -- $bad || rc=$?
@@ -1006,6 +1011,7 @@ grep -q "==> account $ACCT, region ap-northeast-3" "$W/out.lcplan" || fail "the 
 grep -q "==> pause af.example.test (afb-ingress) in account $ACCT, region ap-northeast-3" "$W/out.lcplan" || fail "the target was not printed"
 has "capture-env.sh VERSION= stdin=redirected $LC_ARGS --force"
 has "pause.sh VERSION= stdin=redirected $LC_ARGS"
+has "pause.sh stdin-devnull"
 hasnt "--yes"; hasnt "--fast"; hasnt "standup.sh"; hasnt "crane "; hasnt "ssm put-parameter"
 grep -q "plan only: add --yes to pause" "$W/out.lcplan" || fail "the pause plan did not say how to go on"
 [ -s "$REC/params/30-ingress" ] || fail "the missing record was not made"
@@ -1016,9 +1022,11 @@ runc lcpause "${LC_ENV[@]}" -- pause --yes --fast --keep-db --keep-nat || { cat 
 has "pause.sh VERSION= stdin=redirected $LC_ARGS --fast --keep-db --keep-nat --yes"
 hasnt "capture-env.sh"
 grep -q "paused" "$W/out.lcpause" || fail "pause --yes did not say it is paused"
-# The answers file's AF_INSTALL_YES is a build's, never a pause's or a teardown's.
+# The answers file's AF_INSTALL_YES is a build's, never a pause's or a teardown's: the child is
+# started for its plan alone.
 runc lcenvyes "${LC_ENV[@]}" AF_INSTALL_YES=1 -- teardown || fail "teardown with AF_INSTALL_YES failed"
-hasnt "teardown.sh VERSION= stdin=redirected $LC_ARGS --yes"
+grep -q "teardown.sh .*afb-ingress$" "$LOG" || fail "teardown did not start in plan mode"
+hasnt "--yes"
 
 runc lcresume "${LC_ENV[@]}" -- resume || { cat "$W/out.lcresume"; fail "resume failed"; }
 has "pause.sh VERSION= stdin=redirected $LC_ARGS --up"
@@ -1031,16 +1039,21 @@ has "capture-env.sh VERSION= stdin=redirected $LC_ARGS --force"
 has "teardown.sh VERSION= stdin=redirected $LC_ARGS"
 hasnt "--yes"; hasnt "--purge"
 grep -q "plan only: add --yes to delete" "$W/out.lctd" || fail "the teardown plan did not say how to go on"
+[ ! -e "$MARK" ] || fail "a plan left a teardown mark"
 runc lctdy "${LC_ENV[@]}" -- teardown --yes --purge-retained --purge-secrets || { cat "$W/out.lctdy"; fail "teardown --yes failed"; }
 has "teardown.sh VERSION= stdin=redirected $LC_ARGS --purge-retained --purge-secrets --yes"
+has "teardown.sh stdin-devnull"
 grep -q "no terminal to ask on: --yes is taken as the confirmation" "$W/out.lctdy" || fail "an unattended teardown did not say what confirmed it"
+[ ! -e "$MARK" ] || fail "a finished teardown left its mark"
 
 echo "== 24c: with a terminal, a teardown asks for the FQDN; a wrong one deletes nothing =="
 printf 'wrong.example.test\n' > "$W/tty-wrong"; printf 'af.example.test\n' > "$W/tty-right"
 rc=0; runc lctty1 "${LC_ENV[@]}" AF_TTY="$W/tty-wrong" -- teardown --yes || rc=$?
 [ "$rc" = 1 ] || fail "a wrong FQDN did not stop the teardown ($rc)"
-hasnt "teardown.sh"
+hasnt "--yes"
+has "teardown.sh VERSION= stdin=redirected $LC_ARGS"   # the plan is shown before the question
 grep -q "Type the FQDN" "$W/out.lctty1" || fail "the FQDN was not asked for"
+[ ! -e "$MARK" ] || fail "a refused teardown left its mark"
 runc lctty2 "${LC_ENV[@]}" AF_TTY="$W/tty-right" -- teardown --yes || { cat "$W/out.lctty2"; fail "the right FQDN did not go on"; }
 has "teardown.sh VERSION= stdin=redirected $LC_ARGS --yes"
 # A pause is not irreversible: no question.
@@ -1050,6 +1063,32 @@ has "pause.sh VERSION= stdin=redirected $LC_ARGS --yes"
 printf '\nafb\naf.example.test\n' > "$W/tty-asked"
 runc lctty4 AF_TTY="$W/tty-asked" -- teardown --yes || { cat "$W/out.lctty4"; fail "teardown on a terminal without answers failed"; }
 has "teardown.sh VERSION= stdin=redirected $LC_ARGS --yes"
+# A build's AF_INSTALL_YES left in the environment is not an answer: the questions are asked, and
+# a pause is not aimed at the default stack unasked. On a real terminal, through curl | bash.
+cat > "$W/pty-lc.sh" <<'SH'
+#!/usr/bin/env bash
+# pty-lc.sh <installer> <args...>: the installer on stdin, as under curl | bash
+inst="$1"; shift
+cat "$inst" | bash -s -- "$@"
+SH
+: > "$LOG"
+python3 -I "$W/pty.py" "|afb" \
+  env -i "${run_env[@]}" STUB_STATE="$STATE" AF_TTY=/dev/tty AF_INSTALL_YES=1 bash "$W/pty-lc.sh" "$INSTALL" pause --yes > "$W/out.lcpty1" 2>&1 \
+  || { cat "$W/out.lcpty1"; fail "pause on a terminal with a leftover AF_INSTALL_YES failed"; }
+grep -q "stack name prefix .*\]: afb" "$W/out.lcpty1" || fail "the stack prefix was not asked for (AF_INSTALL_YES counted as an answer)"
+has "pause.sh VERSION= stdin=redirected $LC_ARGS --yes"
+# The FQDN typed on a real terminal, the script on stdin: wrong first, then right.
+: > "$LOG"; rc=0
+python3 -I "$W/pty.py" "wrong.example.test" \
+  env -i "${run_env[@]}" STUB_STATE="$STATE" AF_TTY=/dev/tty "${LC_ENV[@]}" bash "$W/pty-lc.sh" "$INSTALL" teardown --yes > "$W/out.lcpty2" 2>&1 || rc=$?
+[ "$rc" = 1 ] || { cat "$W/out.lcpty2"; fail "a wrong FQDN on a terminal did not stop the teardown ($rc)"; }
+hasnt "--yes"
+: > "$LOG"
+python3 -I "$W/pty.py" "af.example.test" \
+  env -i "${run_env[@]}" STUB_STATE="$STATE" AF_TTY=/dev/tty "${LC_ENV[@]}" bash "$W/pty-lc.sh" "$INSTALL" teardown --yes > "$W/out.lcpty3" 2>&1 \
+  || { cat "$W/out.lcpty3"; fail "the right FQDN on a terminal did not go on"; }
+has "teardown.sh VERSION= stdin=redirected $LC_ARGS --yes"
+has "teardown.sh stdin-devnull"
 
 echo "== 24d: no record and no way to make one: a teardown deletes nothing =="
 rm -rf "$W/deploy-state"
@@ -1061,30 +1100,76 @@ grep -q "rebuild record could not be made" "$W/out.lccapfail" || fail "the missi
 runc lccappause "${LC_ENV[@]}" STUB_CAPTURE_FAIL=1 -- pause --yes || { cat "$W/out.lccappause"; fail "a pause stopped on a record that could not be made"; }
 has "pause.sh VERSION= stdin=redirected $LC_ARGS --yes"
 grep -q "WARNING: the deployment was not recorded" "$W/out.lccappause" || fail "the failed record was not reported"
+# The record cannot even be staged (a file where its directory goes): the same, not a silent exit.
+: > "$W/statefile"
+rc=0; runc lcnostage "${LC_ENV[@]}" AF_DEPLOY_STATE_DIR="$W/statefile" -- teardown --yes || rc=$?
+{ [ "$rc" = 1 ] && grep -q "rebuild record could not be made" "$W/out.lcnostage"; } || fail "an unwritable record directory did not stop the teardown cleanly ($rc)"
+hasnt "teardown.sh"
+runc lcnostage2 "${LC_ENV[@]}" AF_DEPLOY_STATE_DIR="$W/statefile" -- pause --yes || { cat "$W/out.lcnostage2"; fail "an unwritable record directory stopped a pause"; }
+has "pause.sh VERSION= stdin=redirected $LC_ARGS --yes"
+grep -q "WARNING: the deployment was not recorded" "$W/out.lcnostage2" || fail "the unwritable record directory was not reported"
 
-echo "== 24e: a script that stops part way: its exit status, and run again =="
-runc lcfail "${LC_ENV[@]}" STUB_LC_FAIL=1 -- pause --yes && fail "a failed pause.sh was taken for success"
+echo "== 24e: a script that stops part way: its exit status, then a re-run that finishes =="
+rm -rf "$W/deploy-state"
 rc=0; runc lcfail "${LC_ENV[@]}" STUB_LC_FAIL=1 -- pause --yes || rc=$?
 [ "$rc" = 7 ] || fail "the exit status of pause.sh was lost ($rc)"
 grep -q "Run the same command again" "$W/out.lcfail" || fail "a stopped run did not say to run again"
+rc=0; runc lcfailtd "${LC_ENV[@]}" STUB_LC_FAIL=1 -- teardown --yes || rc=$?
+[ "$rc" = 7 ] || fail "the exit status of teardown.sh was lost ($rc)"
+[ -r "$MARK" ] || fail "a teardown that stopped part way left no mark to carry on from"
+runc lcfail2 "${LC_ENV[@]}" -- teardown --yes || { cat "$W/out.lcfail2"; fail "the re-run after the failure did not finish"; }
+[ ! -e "$MARK" ] || fail "a finished re-run left the mark"
 
-echo "== 24f: what is not there, and what is still changing =="
+echo "== 24f: what is not there, what is still changing, what a record alone is not =="
 rc=0; runc lcstatus "${LC_ENV[@]}" STUB_STATUS=UPDATE_IN_PROGRESS -- pause --yes || rc=$?
 { [ "$rc" = 1 ] && grep -q "UPDATE_IN_PROGRESS" "$W/out.lcstatus"; } || fail "a stack in the middle of a deploy was paused ($rc)"
 hasnt "pause.sh"
-rm -f "$STATE/stack"
+# A teardown does not start under a deploy either: it would stop the Control Plane and fail on the stack.
+rc=0; runc lcstatus2 "${LC_ENV[@]}" STUB_STATUS=UPDATE_IN_PROGRESS -- teardown --yes || rc=$?
+{ [ "$rc" = 1 ] && grep -q "UPDATE_IN_PROGRESS" "$W/out.lcstatus2"; } || fail "a stack in the middle of a deploy was torn down ($rc)"
+hasnt "teardown.sh"; hasnt "capture-env.sh"
+# A deletion that failed is carried on from the earlier record, which is not made again.
+rc=0; runc lcdelfail "${LC_ENV[@]}" STUB_STATUS=DELETE_FAILED -- teardown --yes || rc=$?
+[ "$rc" = 0 ] || { cat "$W/out.lcdelfail"; fail "a teardown over a DELETE_FAILED stack did not go on ($rc)"; }
+hasnt "capture-env.sh"; has "teardown.sh VERSION= stdin=redirected $LC_ARGS --yes"
+rc=0; runc lcdelfail2 "${LC_ENV[@]}" STUB_STATUS=DELETE_FAILED -- pause --yes || rc=$?
+[ "$rc" = 1 ] || fail "a DELETE_FAILED stack was paused ($rc)"
+rm -f "$STATE/stack" "$MARK"
 rc=0; runc lcgone "${LC_ENV[@]}" -- resume || rc=$?
 { [ "$rc" = 1 ] && grep -q "does not exist" "$W/out.lcgone"; } || fail "a deployment that is not there was resumed ($rc)"
 hasnt "pause.sh"
-# A teardown that was cut off after the ingress stack went: the record has the FQDN, and the
-# run carries on without reading stacks that are gone.
+# The record of a deployment that is gone is not a reason to delete in its name: it is made
+# for rebuilding. Another deployment may stand where it stood, and teardown.sh sweeps by account.
+[ -r "$REC/params/30-ingress" ] || fail "the test has no record to refuse"
+rc=0; runc lcnomark "${LC_ENV[@]}" -- teardown --yes || rc=$?
+{ [ "$rc" = 1 ] && grep -q "nothing to tear down" "$W/out.lcnomark"; } || fail "a record alone restarted a teardown ($rc)"
+hasnt "teardown.sh"
+# A mark of another account is not this deployment's.
+printf 'af.example.test\n' > "$W/home/agent-fleet-ecs/state/999999999999-ap-northeast-3-afb-ingress.teardown"
+rc=0; runc lcnomark2 "${LC_ENV[@]}" -- teardown --yes || rc=$?
+[ "$rc" = 1 ] || fail "another account's mark restarted a teardown ($rc)"
+hasnt "teardown.sh"
+# A mark and a record, and no FQDN in the mark: nothing is confirmed against an empty name.
+: > "$MARK"
+rc=0; runc lcnofqdn AF_TTY="$W/tty-right" "${LC_ENV[@]}" -- teardown --yes || rc=$?
+{ [ "$rc" = 1 ] && grep -q "no usable FQDN" "$W/out.lcnofqdn"; } || fail "a teardown with no FQDN went on ($rc)"
+hasnt "teardown.sh"
+# The teardown an earlier run began: the mark and the record are what it goes on from.
+printf 'af.example.test\n' > "$MARK"
 runc lcgone2 "${LC_ENV[@]}" -- teardown --yes || { cat "$W/out.lcgone2"; fail "the re-run of a cut-off teardown failed"; }
 has "teardown.sh VERSION= stdin=redirected $LC_ARGS --yes"
 hasnt "capture-env.sh"
-grep -q "carrying on with what an earlier teardown left" "$W/out.lcgone2" || fail "the re-run did not say it carries on"
+grep -q "carrying on with the teardown an earlier run began" "$W/out.lcgone2" || fail "the re-run did not say it carries on"
+[ ! -e "$MARK" ] || fail "the re-run left the mark"
 rm -rf "$W/deploy-state"
 rc=0; runc lcnorec "${LC_ENV[@]}" -- teardown --yes || rc=$?
 { [ "$rc" = 1 ] && grep -q "nothing to tear down" "$W/out.lcnorec"; } || fail "a teardown of nothing did not say so ($rc)"
 hasnt "teardown.sh"
+
+echo "== 24g: a profile with a slash keeps its record where capture-env.sh writes it =="
+rm -rf "$W/deploy-state"; echo "$VER" > "$STATE/stack"
+runc lcslash AF_PROFILE=team/prod AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_YES=1 -- || { cat "$W/out.lcslash"; fail "the run with a slash in the profile failed"; }
+[ -s "$W/deploy-state/team/prod.ap-northeast-3.afb-ingress/env" ] || fail "the record of a profile with a slash was not published"
+! grep -q "WARNING" "$W/out.lcslash" || fail "the record of a profile with a slash was judged incomplete"
 
 echo "OK: install-ecs stub test passed"

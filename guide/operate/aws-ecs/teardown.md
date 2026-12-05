@@ -13,7 +13,7 @@ Remove an ECS deployment with `./teardown.sh --profile <p> --region <r>`. If the
 
 Record the deployment parameters with `capture-env.sh` if you may need to rebuild. Run `teardown.sh` to list the affected resources and preview the plan. With `--yes`, the script performs steps 1–11 in order.
 
-From AWS CloudShell, `curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash -s -- teardown [--yes]` runs the script from the release bundle, with the FQDN confirmation and the capture handled for you ([Pause, resume and tear down from AWS CloudShell](lifecycle.md#pause-resume-and-tear-down-from-aws-cloudshell)).
+From AWS CloudShell, `curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash -s -- teardown` shows the plan, and `... | bash -s -- teardown --yes` deletes, running the script from the release bundle with the FQDN confirmation and the capture handled for you ([Pause, resume and tear down from AWS CloudShell](lifecycle.md#pause-resume-and-tear-down-from-aws-cloudshell)).
 
 Use `--purge-retained` to remove retained data resources and `--purge-secrets` to remove Control Plane secrets (under `/af-cp/*` by default). After the script finishes, release retained Elastic IP addresses and delete retained S3 buckets manually to complete the removal.
 

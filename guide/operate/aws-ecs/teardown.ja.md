@@ -12,7 +12,7 @@ ECS のデプロイメントを、途中で止まらない順番ですべて消�
 
 ## 削除オプション
 
-AWS CloudShell からは、`curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash -s -- teardown [--yes]` で、リリースのバンドルにあるスクリプトを実行できます。FQDN の確認と記録の作成は、インストーラーが引き受けます（[AWS CloudShell から一時停止、再開、撤去する](lifecycle.ja.md#aws-cloudshell-から一時停止再開撤去する)）。
+AWS CloudShell からは、`curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash -s -- teardown` で計画を表示し、`... | bash -s -- teardown --yes` で削除します。リリースのバンドルにあるスクリプトを実行し、FQDN の確認と記録の作成は、インストーラーが引き受けます（[AWS CloudShell から一時停止、再開、撤去する](lifecycle.ja.md#aws-cloudshell-から一時停止再開撤去する)）。
 
 再構築に備える場合は、`capture-env.sh` でデプロイメントのパラメータを保存します。`teardown.sh` で対象リソースと実行計画を確認できます。`--yes` を指定すると、手順 1〜11 を順に実行します。
 

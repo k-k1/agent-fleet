@@ -329,13 +329,22 @@ fi
 
 # ---- mode -------------------------------------------------------------------
 if [ -n "${AF_INSTALL_ANSWERS:-}" ]; then load_answers_file "$AF_INSTALL_ANSWERS"; fi
-if any_answer_given; then
+# A subcommand asks only what names the deployment: another answer left in the environment by a
+# build (AF_INSTALL_YES=1 among them) must not decide that the questions are skipped.
+lifecycle_answer_given() {
+  local k
+  for k in TARGET REGION STACK_PREFIX; do [ -z "$(ans "$k")" ] || return 0; done
+  return 1
+}
+if [ -n "$SUBCMD" ]; then
+  # Every question has a default (the region the session runs in, af-ecs).
+  if lifecycle_answer_given; then INTERACTIVE=0
+  elif have_tty; then INTERACTIVE=1
+  else INTERACTIVE=0; fi
+elif any_answer_given; then
   INTERACTIVE=0
 elif have_tty; then
   INTERACTIVE=1
-elif [ -n "$SUBCMD" ]; then
-  # Every question has a default (the region the session runs in, af-ecs).
-  INTERACTIVE=0
 else
   die_usage "no terminal to ask on and no AF_INSTALL_* answers given (see the top of this script)"
 fi
@@ -538,40 +547,57 @@ ssm_secure() {
   local t; t="$(ssm_type "$1")"
   [ "$t" = SecureString ] || die "SSM $1 is ${t:-missing}, not a SecureString; fix it by hand (guide/operate/aws-ecs/install.md)"
 }
-# record_dir: where the rebuild record of $STACK lives. The name is env.sh's af_state_dir: pause.sh
-# and teardown.sh look for the record there.
-record_dir() {
+# record_key / record_root: where the rebuild record of $STACK lives, under the name env.sh's
+# af_state_dir gives it: pause.sh and teardown.sh look for the record there. The key is the
+# profile as given, so a profile name with a slash nests, as it does for capture-env.sh.
+record_root() { printf '%s' "${AF_DEPLOY_STATE_DIR:-$HOME/.config/agent-fleet/deploy}"; }
+record_key() {
   local key="$PROFILE.$REGION"
   [ "$STACK" = af-ecs-ingress ] || key="$key.$STACK"
-  printf '%s/%s' "${AF_DEPLOY_STATE_DIR:-$HOME/.config/agent-fleet/deploy}" "$key"
+  printf '%s' "$key"
 }
 # capture <force>: record the deployment for teardown and rebuild (capture-env.sh). It is written
 # to a directory of its own and moved over the record only when complete: capture-env.sh writes
 # in place, and a read that fails part way would leave a record with a file emptied. Until it
 # succeeds, a marker makes the next run try again.
+# It never stops the run: a failure of any step, the staging included, is a warning, and sets
+# CAPTURE_FAILED=1 for a caller that cannot go on without the record (a teardown). Every step is
+# checked on its own: wrapping the call in a condition would switch errexit off inside it.
+CAPTURE_FAILED=0
 capture() {
-  local key root real tmp why=""
-  real="$(record_dir)"; root="${real%/*}"; key="${real##*/}"
+  local key root real tmp="" why=""
+  CAPTURE_FAILED=0
+  root="$(record_root)"; key="$(record_key)"; real="$root/$key"
   # A swap cut off between its two moves leaves only the old record, under .old.
-  [ -e "$real" ] || [ ! -e "$real.old" ] || mv "$real.old" "$real"
+  [ -e "$real" ] || [ ! -e "$real.old" ] || mv "$real.old" "$real" 2>/dev/null || true
   if [ "$1" != force ] && [ -e "$real/env" ] && [ ! -e "$CAPTURE_PENDING" ]; then return 0; fi
-  : > "$CAPTURE_PENDING"
+  : > "$CAPTURE_PENDING" 2>/dev/null || why="cannot write $CAPTURE_PENDING"
   # Staged beside the record, so that publishing it is a rename: a move across file systems is
   # a copy, and one cut off part way would leave a half record under the real name.
-  mkdir -p "$root"
-  tmp="$(mktemp -d "$root/.capture.XXXXXX")"; CLEANUP+=("$tmp")
-  # The old record goes in first: capture-env.sh carries its AF_DEV_DEPLOY mark over (--force).
-  mkdir -p "$tmp/$key"; [ ! -r "$real/env" ] || cp "$real/env" "$tmp/$key/env"
-  if ! AF_DEPLOY_STATE_DIR="$tmp" "$ECS/capture-env.sh" --profile "$PROFILE" --region "$REGION" --stack "$STACK" --force </dev/null >&2; then
+  if [ -z "$why" ]; then
+    mkdir -p "$root" 2>/dev/null && tmp="$(mktemp -d "$root/.capture.XXXXXX" 2>/dev/null)" || tmp=""
+    if [ -z "$tmp" ]; then
+      why="cannot stage the record under $root"
+    else
+      CLEANUP+=("$tmp")
+      # The old record goes in first: capture-env.sh carries its AF_DEV_DEPLOY mark over (--force).
+      { mkdir -p "$tmp/$key" && { [ ! -r "$real/env" ] || cp "$real/env" "$tmp/$key/env"; }; } 2>/dev/null \
+        || why="cannot stage the record under $root"
+    fi
+  fi
+  if [ -n "$why" ]; then
+    :
+  elif ! AF_DEPLOY_STATE_DIR="$tmp" "$ECS/capture-env.sh" --profile "$PROFILE" --region "$REGION" --stack "$STACK" --force </dev/null >&2; then
     why="capture-env.sh failed"
   else
     why="$(capture_incomplete "$tmp/$key")" || why="the stack could not be read to check the record"
   fi
   if [ -z "$why" ]; then
-    rm -rf "$real.old"
-    [ ! -e "$real" ] || mv "$real" "$real.old"
-    mv "$tmp/$key" "$real"; rm -rf "$real.old" "$CAPTURE_PENDING"
-  else
+    { mkdir -p "${real%/*}" && rm -rf "$real.old" && { [ ! -e "$real" ] || mv "$real" "$real.old"; } && mv "$tmp/$key" "$real" && rm -rf "$real.old" "$CAPTURE_PENDING"; } 2>/dev/null \
+      || why="cannot publish the record in $real"
+  fi
+  if [ -n "$why" ]; then
+    CAPTURE_FAILED=1
     say "WARNING: the deployment was not recorded ($why); run this script again to retry (the record in $real is unchanged)"
   fi
 }
@@ -855,58 +881,58 @@ if [ -n "$SUBCMD" ]; then
   for f in pause.sh teardown.sh capture-env.sh; do
     [ -x "$ECS/$f" ] || die "agent-fleet $VER has no $f; use a newer AF_VERSION"
   done
+  # crane, fetched by an earlier build, tells capture-env.sh and teardown.sh whether the images
+  # can still be had from GHCR; without it the answer is always "unknown".
+  [ ! -x "$HOME_DIR/bin/crane" ] || command -v crane >/dev/null 2>&1 || { PATH="$HOME_DIR/bin:$PATH"; export PATH; }
+  # A teardown that was confirmed leaves this behind until teardown.sh has finished. A run that
+  # finds the ingress stack gone carries on only for it: a record alone proves nothing about what
+  # is deleted now (another deployment may have been built since, in this account or another).
+  TEARDOWN_MARK="$STATE_DIR/$ACCOUNT-$REGION-$STACK.teardown"
   st="$(stack_status "$STACK")"
-  rec="$(record_dir)"
-  # live: the ingress stack holds a deployment now. A teardown cut off after it was deleted has
-  # only the record to go by.
-  live=1
-  case "$st" in ""|REVIEW_IN_PROGRESS|DELETE_*) live=0 ;; esac
-  if [ "$SUBCMD" = teardown ]; then
-    if [ "$live" = 0 ]; then
-      [ -r "$rec/params/30-ingress" ] \
-        || die "nothing to tear down: $STACK is ${st:-absent} in account $ACCOUNT, $REGION, and there is no record of it under $rec"
-      say "==> $STACK is ${st:-gone}; carrying on with what an earlier teardown left"
-    fi
-  else
-    case "$st" in
-      "") die "$STACK does not exist in account $ACCOUNT, $REGION. A deployment that was torn down is built again by running this script without a subcommand" ;;
-      REVIEW_IN_PROGRESS|DELETE_*) die "$STACK is $st; there is nothing to $SUBCMD" ;;
-      *_IN_PROGRESS) die "$STACK is $st (a deploy is still going on AWS); run this again once it settles" ;;
+  # A deletion in flight is waited for: pause.sh and teardown.sh read a stack in DELETE_IN_PROGRESS
+  # as live, and one that finishes between their reads would leave them with nothing.
+  if [ "$SUBCMD" = teardown ] && [ "$st" = DELETE_IN_PROGRESS ]; then st="$(wait_settled "$STACK")"; fi
+  # kind: live (a deployment to read), partial (a deletion that failed, the stacks half gone) or
+  # gone (nothing live: an earlier teardown's leftovers).
+  case "$st" in
+    ""|REVIEW_IN_PROGRESS) kind=gone ;;
+    *_IN_PROGRESS) die "$STACK is $st (a deploy or a deletion is still going on AWS); run this again once it settles" ;;
+    DELETE_FAILED) kind=partial ;;
+    DELETE_COMPLETE) kind=gone ;;
+    *) kind=live ;;
+  esac
+  rec="$(record_root)/$(record_key)"
+  fqdn=""
+  if [ "$SUBCMD" != teardown ]; then
+    case "$kind" in
+      gone) die "$STACK does not exist in account $ACCOUNT, $REGION. A deployment that was torn down is built again by running this script without a subcommand" ;;
+      partial) die "$STACK is $st; there is nothing to $SUBCMD" ;;
     esac
   fi
-  if [ "$live" = 1 ]; then
-    fqdn="$(stack_param "$STACK" Fqdn)"
-  else
-    fqdn="$(sed -n 's/^Fqdn=//p' "$rec/params/30-ingress" | tail -1)"
-  fi
-  say "==> $SUBCMD ${fqdn:-$STACK} ($STACK) in account $ACCOUNT, region $REGION"
+  case "$kind" in
+    live|partial) fqdn="$(stack_param "$STACK" Fqdn)" ;;
+    gone)
+      [ -r "$TEARDOWN_MARK" ] && [ -r "$rec/params/30-ingress" ] \
+        || die "nothing to tear down: $STACK is ${st:-absent} in account $ACCOUNT, $REGION, and no teardown of it is waiting to be finished here"
+      fqdn="$(head -n 1 "$TEARDOWN_MARK")"
+      say "==> $STACK is ${st:-gone}; carrying on with the teardown an earlier run began" ;;
+  esac
+  valid_fqdn "$fqdn" || die "no usable FQDN for $STACK (${fqdn:-none}); nothing was changed"
+  say "==> $SUBCMD $fqdn ($STACK) in account $ACCOUNT, region $REGION"
 
   # The record a rebuild needs. It is missing once CloudShell has reclaimed the home directory;
   # made again here from the live stacks, which also tells pause.sh and teardown.sh where it is. A
   # teardown makes it fresh and stops without one: the parameters are unreadable after the delete.
-  if [ "$live" = 1 ] && [ "$SUBCMD" != resume ]; then
-    if [ "$SUBCMD" = teardown ]; then capture force; else capture missing; fi
-    if [ "$SUBCMD" = teardown ] && [ -e "$CAPTURE_PENDING" ]; then
-      die "the rebuild record could not be made, and the parameters are unreadable once the stacks are gone. Nothing was deleted; fix the error above and run this again"
-    fi
-  fi
+  # A half-deleted deployment cannot be read again: its earlier record is what there is.
+  case "$SUBCMD:$kind" in
+    pause:live) capture missing ;;
+    teardown:live) capture force ;;
+    teardown:partial|teardown:gone)
+      [ -r "$rec/params/30-ingress" ] || die "$STACK is ${st:-gone} and there is no record of it under $rec to carry on from" ;;
+  esac
+  [ "$SUBCMD:$CAPTURE_FAILED" != teardown:1 ] \
+    || die "the rebuild record could not be made, and the parameters are unreadable once the stacks are gone. Nothing was deleted; fix the error above and run this again"
 
-  yes=()
-  if [ "$LC_YES" = 1 ]; then
-    if [ "$SUBCMD" = teardown ]; then
-      if have_tty; then
-        say ""
-        say "This deletes $fqdn ($STACK) in account $ACCOUNT, $REGION, and the contents of every home. It cannot be undone."
-        printf 'Type the FQDN to go on: ' >&2
-        if [ "$INTERACTIVE" = 1 ]; then IFS= read -r -u 3 typed || die "no answer on the terminal"
-        else IFS= read -r typed < "$TTY" || die "no answer on the terminal"; fi
-        [ "$typed" = "$fqdn" ] || die "'$typed' is not $fqdn; nothing was deleted"
-      else
-        say "(no terminal to ask on: --yes is taken as the confirmation)"
-      fi
-    fi
-    yes=(--yes)
-  fi
   cmd=("$ECS/pause.sh" --profile "$PROFILE" --region "$REGION" --stack "$STACK")
   case "$SUBCMD" in
     pause)
@@ -919,7 +945,24 @@ if [ -n "$SUBCMD" ]; then
       [ "$LC_PURGE_RETAINED" = 0 ] || cmd+=(--purge-retained)
       [ "$LC_PURGE_SECRETS" = 0 ] || cmd+=(--purge-secrets) ;;
   esac
-  cmd+=("${yes[@]}")
+
+  if [ "$LC_YES" = 1 ] && [ "$SUBCMD" = teardown ]; then
+    if have_tty; then
+      # The inventory and the plan come first: the warnings in them (an image only ECR still
+      # holds) are what the FQDN is typed against.
+      "${cmd[@]}" </dev/null || { say "==> the plan could not be shown (exit $?); nothing was deleted"; exit 1; }
+      say ""
+      say "This deletes $fqdn ($STACK) in account $ACCOUNT, $REGION, and the contents of every home. It cannot be undone."
+      printf 'Type the FQDN to go on: ' >&2
+      if [ "$INTERACTIVE" = 1 ]; then IFS= read -r -u 3 typed || die "no answer on the terminal"
+      else IFS= read -r typed < "$TTY" || die "no answer on the terminal"; fi
+      [ "$typed" = "$fqdn" ] || die "'$typed' is not $fqdn; nothing was deleted"
+    else
+      say "(no terminal to ask on: --yes is taken as the confirmation)"
+    fi
+    printf '%s\n' "$fqdn" > "$TEARDOWN_MARK"
+  fi
+  [ "$LC_YES" = 0 ] || cmd+=(--yes)
   rc=0
   "${cmd[@]}" </dev/null || rc=$?
   if [ "$rc" != 0 ]; then
@@ -933,7 +976,9 @@ if [ -n "$SUBCMD" ]; then
       else say "(plan only: add --yes to pause)"; fi ;;
     resume) say "==> resumed: https://$fqdn" ;;
     teardown)
-      if [ "$LC_YES" = 1 ]; then say "==> torn down. The record for a rebuild is in $rec; running this script without a subcommand builds it again."
+      if [ "$LC_YES" = 1 ]; then
+        rm -f "$TEARDOWN_MARK"
+        say "==> torn down. What a rebuild needs is recorded in $rec; run this script without a subcommand to build it again (it asks its questions again)."
       else say "(plan only: add --yes to delete)"; fi ;;
   esac
   exit 0
