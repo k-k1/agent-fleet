@@ -24,12 +24,12 @@ source_of_truth: "`deploy/aws/ecs/cfn/30-ingress.yaml` のパラメータと、C
 |---|---|---|---|
 | `SchedulerInterval` | `AF_SCHEDULER_INTERVAL` | `1m` | スケジューラーがスケジュールを確認する間隔です。`0` で完全に無効になり、何も起動せず、Console の「スケジュール」も非表示になります。 |
 | `ScheduleWakeTimeout` | `AF_SCHEDULE_WAKE_TIMEOUT` | `300s` | 1 回の実行で、起動した Agent の応答を待つ時間です。下の注意を参照してください。 |
-| `ScheduleSettle` | `AF_SCHEDULE_SETTLE` | `5m` | 起動前から数えてアイドル停止を防ぐ時間です。ターンの途中でアイドル停止されないようにします。 |
+| `ScheduleSettle` | `AF_SCHEDULE_SETTLE` | `5m` | 起動前から数えてアイドル停止を防ぐ時間です。ターンの途中で停止されないようにします。 |
 | `ScheduleJitter` | `AF_SCHEDULE_JITTER` | `2m` | cron の実行を指定された幅の中で、スケジュールごとに決まった量だけずらします。9 時ちょうどに全員のワークスペースが一斉に起動することを防ぎます。`0` では時刻どおりに実行します。 |
 
 ## `ecs-ec2` で待ち時間を短くしない
 
-`ecs-ec2` では、測らずに `ScheduleWakeTimeout` を下げないでください。待ち時間を延ばす場合は、`ScheduleSettle` がその待ち時間より十分長いことも確認してください。
+`ecs-ec2` では、測らずに `ScheduleWakeTimeout` を下げないでください。`ScheduleSettle` は待ち時間より十分長く設定してください。デフォルトでは両方とも 5 分です。
 
 - 待ち時間は**起動を指示した時点**から数えます。スロットの起動、ECS への登録、ホームのマウントはバックグラウンドで進むので、計測は Control Plane のログの `Agent healthy Ns after Start` より 20 秒ほど前に始まっています。
 - あるデプロイメントでは、同じワークスペース、同じスケジュール、同じスロットで、5 日続けて朝の起動に **65〜131 秒**かかりました。90 秒の待ち時間では、5 回のうち 3 回が知らせもなく実行されませんでした。

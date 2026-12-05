@@ -24,12 +24,12 @@ For instructions on creating and using schedules, see [Run at a set time](../../
 |---|---|---|---|
 | `SchedulerInterval` | `AF_SCHEDULER_INTERVAL` | `1m` | Interval between scheduler checks. `0` disables the scheduler entirely: nothing fires, and the Console hides "Schedules". |
 | `ScheduleWakeTimeout` | `AF_SCHEDULE_WAKE_TIMEOUT` | `300s` | Time each scheduled run waits for the woken Agent. See the warning below. |
-| `ScheduleSettle` | `AF_SCHEDULE_SETTLE` | `5m` | Time the workspace is held against idle stop, counted from before the wake, to prevent idle stop during a turn. |
+| `ScheduleSettle` | `AF_SCHEDULE_SETTLE` | `5m` | Time the workspace is held against idle stop, counted from before the wake, so a turn is not interrupted. |
 | `ScheduleJitter` | `AF_SCHEDULE_JITTER` | `2m` | Deterministic offset within this range for each cron schedule, preventing simultaneous wakes at 09:00. `0` runs at the scheduled time. |
 
 ## Do not shorten the wait on `ecs-ec2`
 
-On `ecs-ec2`, do not lower `ScheduleWakeTimeout` without measuring. When increasing it, also make sure `ScheduleSettle` is long enough to cover the wait.
+On `ecs-ec2`, do not lower `ScheduleWakeTimeout` without measuring. Set `ScheduleSettle` comfortably longer than the wait. Both default to five minutes.
 
 - Its clock starts at the **wake**, roughly 20 seconds before the Control Plane's own `Agent healthy Ns after Start` log line: the slot's start, ECS registration and home mount all run in the background.
 - On one deployment the same workspace, on the same schedule and the same slot, took **65 to 131 seconds** on five consecutive mornings. A 90-second budget silently dropped three of the five.
