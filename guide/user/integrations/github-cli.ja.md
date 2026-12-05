@@ -83,4 +83,4 @@ gh api -X PATCH repos/<owner>/<repo>/pulls/<N> -f title="新しいタイトル"
 - [Bitbucket の CLI を使う](bitbucket-cli.ja.md)：Bitbucket Cloud での同様の操作
 - [Git のサービスを接続する](../code/connect-git.ja.md)：GitHub の接続、clone、push
 - [課題管理サービスを接続する](issue-tracker.ja.md)：プルリクエストや Issue を「課題管理」ビューに表示する
-- [コマンド](../../ref/cli/README.ja.md#サインイン済みの-cli)：接続を使用する CLI の一覧
+- [コマンド](../../ref/cli/README.ja.md#cli-の認証)：接続を使用する CLI の一覧

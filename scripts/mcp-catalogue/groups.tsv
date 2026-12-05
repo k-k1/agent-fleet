@@ -1,11 +1,11 @@
 group	en	ja
-finish	Finish and stop	完了と停止
-view	See sessions	セッションを見る
-drive	Start and drive sessions	セッションを起動して操作する
+finish	Completion and stopping	完了と停止
+view	Session inspection	セッション情報
+drive	Session lifecycle	セッションの起動と操作
 peer	Messages between sessions	セッション間メッセージ
 memo	Memos	メモ
 schedule	Schedules	定時実行
-cleanup	Clean-up	掃除
+cleanup	Cleanup	クリーンアップ
 memory	Agent Fleet memory	エージェントメモリ
 snapshot	Memory snapshots	メモリのスナップショット
 browser	Browser (Chromium)	ブラウザ（Chromium）

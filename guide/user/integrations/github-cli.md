@@ -83,4 +83,4 @@ No connection exists, or the connection is no longer valid. Check that the GitHu
 - [Use the Bitbucket CLI](bitbucket-cli.md): the equivalent workflow for Bitbucket Cloud
 - [Connect a Git service](../code/connect-git.md): connecting GitHub, cloning, and pushing
 - [Connect an issue tracker](issue-tracker.md): list pull requests and issues in the Issue tracker view
-- [Commands](../../ref/cli/README.md#clis-that-are-already-signed-in): all CLIs that use a saved connection
+- [Commands](../../ref/cli/README.md#cli-authentication): all CLIs that use a saved connection

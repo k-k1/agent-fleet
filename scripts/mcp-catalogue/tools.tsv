@@ -1,91 +1,91 @@
 tool	group	en	ja
-af_report	finish	Report once that an instruction carrying an `[agent-fleet]` note is fully done	`[agent-fleet]` 付きの指示が完全に終わったことを一度だけ報告します
-af_stop_after_turn	finish	Schedule this session to stop at the end of its turn, or cancel that	このターンの終わりに自分自身を停止するよう予約します。予約の取り消しもできます
-propose_session_handoff	finish	Propose to you the first prompt of a follow-up session; it starts nothing itself	続きの作業用のセッションの最初のプロンプトを利用者に提案します。自分では何も起動しません
-list_my_sessions	view	List the workspace's sessions with their kind, state and working directory	ワークスペースのセッションを、種類・状態・作業ディレクトリ付きで一覧します
-get_session_status	view	Show a session's state (working, idle, asking, waiting for plan approval) and its pending question	セッションの今の状態（作業中・待機中・質問中・プラン待ち）と保留中の質問を返します
-get_session_output	view	Read a session's recent output. In a session or an assistant it continues from the last read; from outside, pass the returned cursor as `since` to continue, or each call returns the latest tail. A session may read only its own children	セッションの最近の出力を読みます。セッションとアシスタントからは前回の続きから読みます。外部からは、返ってきたカーソルを `since` に渡すと続きを、渡さなければ毎回最新の末尾を返します。セッションから使うときは自分の子だけです
-get_session_usage	view	Show each session's context use and cumulative token use	セッションごとのコンテキスト使用量と累積トークン使用量を返します
-get_agent_usage	view	Show each agent CLI's subscription usage and rate limits	各エージェント CLI のサブスクリプション使用量とレート制限を返します
-search_sessions	view	Full-text search over what was said in this workspace's past sessions, stopped and archived ones included	このワークスペースの過去のセッション（停止中・アーカイブ済みを含む）の会話を全文検索します
-create_session	drive	Start a new session and hand it its first task	新しいセッションを起動して、最初の作業を渡します
-list_child_sessions	drive	List the child sessions this session started, with their state and the slots left	自分が起動した子セッションを、状態と残りの枠付きで一覧します
-rename_child_session	drive	Rename a child session this session started	自分が起動した子セッションのタイトルを付け直します
-list_repos	drive	List the git working copies in the workspace (`~/repos`)	ワークスペースの git 作業コピー（`~/repos`）を一覧します
-list_models	drive	List the models each agent can use right now	エージェントごとに今選べるモデルを一覧します
-send_to_session	drive	Send a prompt to a session to run, resuming it first when it is stopped	セッションにプロンプトを送って実行させます。停止中なら再開してから送ります
-answer_session_question	drive	Answer a session's pending question by choosing an option	セッションが出している質問に、選択肢を選んで答えます
-respond_session_plan	drive	Approve or reject a plan a session is waiting on (claude only)	セッションが承認を待っているプランを承認または却下します（claude のみ）
-stop_session	drive	Stop a session; its conversation and working copy stay and it can be resumed. A session may stop only its own children	セッションを停止します。会話と作業コピーは残り、再開できます。セッションから使うときは自分の子だけです
-stop_session_after_turn	drive	Stop a session once its current turn ends, without interrupting it. A session may do this only to its own children	今のターンが終わったら止まるよう予約します（中断はしません）。セッションから使うときは自分の子だけです
-resume_session	drive	Resume a stopped session with its conversation kept. A session may resume only its own children	停止中のセッションを、会話を保ったまま再開します。セッションから使うときは自分の子だけです
-list_peer_sessions	peer	List the other sessions in the same workspace	同じワークスペースのほかのセッションを一覧します
-send_to_peer_session	peer	Send a short message to another session; a stopped one is resumed to receive it	ほかのセッションに短いメッセージを送ります。停止中なら再開してから届きます
-peek_session_output	peer	Read another session's recent output, read-only	ほかのセッションの最近の出力を読み取り専用で見ます
-list_memos	memo	List your memo queue	利用者のメモキューを一覧します
-add_memo	memo	Add one memo to your memo queue; in an auto-run category it waits for your approval; an optional `reference` points at a work item without copying it, an optional `startAfter` keeps it from running before that time, and optional `agentKind`, `model`, `effort` and `route` choose what it runs on instead of the category's setting	利用者のメモキューにメモを 1 件追加します。自動実行のカテゴリでは、利用者の承認を待ちます。任意の `reference` は作業項目を写さずに指し、任意の `startAfter` はその時刻より前に実行させません。任意の `agentKind`・`model`・`effort`・`route` はカテゴリの設定の代わりに実行先を選びます
-update_memo	memo	Edit a memo; only the fields passed change (`reference`: leave out to keep it, `{}` to remove it). Editing an approved auto-run memo sends it back for approval	既存のメモを編集します。渡した項目だけが変わります（`reference` は省略で据え置き、`{}` で外す）。承認ずみの自動実行のメモを編集すると、承認待ちに戻ります
-defer_queue_item	memo	Hand the auto-run memo that started this session back to its queue, to run again later; applied only when the run ends, and dropped when the session worked on or has an open or merged pull request	このセッションを起動した自動実行のメモをキューに差し戻し、あとでもう一度実行させます。実行が終わるときにだけ行われ、セッションが作業を続けたときや、作成中かマージ済みの PR があるときは取り消されます
-delete_memo	memo	Delete a memo by its id; refused in an auto-run category	メモを id で削除します。自動実行のカテゴリでは断られます
-list_memo_queues	memo	Read the auto-run categories and their settings; settings are changed only in the Console	自動実行のカテゴリと設定を読みます。設定の変更は Console だけでできます
-get_memo_queue_runs	memo	Read an auto-run category's run history	自動実行カテゴリの実行履歴を読みます
-flush_memos	memo	Send the chosen memos to a session as one message; refused in an auto-run category	選んだメモを 1 通にまとめてセッションへ送ります。自動実行のカテゴリでは断られます
-list_schedules	schedule	List the schedules	定時実行のスケジュールを一覧します
-get_schedule_runs	schedule	Show a schedule's latest 50 runs	スケジュールの実行履歴（最新 50 件）を返します
-create_schedule	schedule	Register a schedule; it waits for the member's approval before it runs	定時実行のスケジュールを登録します。メンバーが承認するまで動きません
-update_schedule	schedule	Edit a schedule	既存のスケジュールを編集します
-delete_schedule	schedule	Delete a schedule	スケジュールを削除します
-pause_schedule	schedule	Pause a schedule	スケジュールを一時停止します
-resume_schedule	schedule	Resume a paused schedule	一時停止したスケジュールを再開します
-run_schedule_now	schedule	Fire a schedule now, to try it	スケジュールを今すぐ実行します（動作確認用）
-list_cleanup_candidates	cleanup	Inspect and list sessions and worktrees that could be cleaned up	セッションと worktree を点検し、掃除できるものを一覧します
-list_cleanup_archives	cleanup	List the archives clean-up set aside	掃除で退避したアーカイブを一覧します
-archive_session	cleanup	Archive a finished session to hide it from the list; it can be restored	終わったセッションをアーカイブして一覧から隠します（復元できます）
-delete_worktree	cleanup	Delete a worktree that is no longer needed; refused while it has uncommitted or unpushed work	不要な worktree を削除します。未コミットや未 push の変更があると拒否されます
-delete_session	cleanup	Delete a session for good to reclaim its disk, after setting it aside in an archive it can be restored from	セッションを完全に削除して容量を回収します。復元できるアーカイブに退避してから削除します
-delete_branch	cleanup	Delete a merged local branch	マージ済みのローカルブランチを削除します
-restore_cleanup_archive	cleanup	Restore a session or branch from a clean-up archive	退避したアーカイブからセッションやブランチを復元します
-purge_cleanup_archive	cleanup	Delete an archive for good; it cannot be restored afterwards	アーカイブを完全に削除します（復元できなくなります）
-memory_index	memory	List the shared memories, without their bodies	共有メモリ（全エージェント共通）を本文なしで一覧します
-memory_search	memory	Full-text search over the shared memory	共有メモリを全文検索します
-memory_read	memory	Read one memory with its body	共有メモリを 1 件、本文付きで読みます
-memory_save	memory	Create or update a memory; it is published at once, and a secret is refused	共有メモリを作成・更新します。すぐに公開され、シークレットは拒否されます
-memory_patch	memory	Change part of a memory without sending it again whole	共有メモリの一部だけを、全文を送り直さずに書き換えます
-memory_feedback	memory	Report that a memory you relied on is wrong or out of date	頼ったメモリが間違っている・古くなっていることを報告します
-memory_forget	memory	Take a memory out of use; its history stays	共有メモリを公開から外します（履歴は残ります）
-memory_projects	memory	List the memory's projects with their id, repository and memory count	メモリのプロジェクトを、id・リポジトリ・件数付きで一覧します
-list_memory_snapshots	snapshot	List the snapshots of the agents' own memory, newest first	エージェント自身のメモリの変更履歴（スナップショット）を新しい順に返します
-get_memory_snapshot	snapshot	Show the agents' own memory as of a snapshot, with the difference	指定した時点のエージェント自身のメモリの中身と差分を返します
-restore_memory_snapshot	snapshot	Put the agents' own memory back to a snapshot; the range must be given	エージェント自身のメモリを指定した時点に戻します（範囲の指定が必須です）
-list_chromium_targets	browser	List the pages on a loopback Chromium debugging port	ループバックの Chromium デバッグポートにあるページを一覧します
-get_chromium_attachment	browser	Show a Chromium attachment's state, control mode and outcome	Chromium 接続の状態・操作モード・結果を確認します
-attach_chromium	browser	Attach to an existing page so you can see it; it starts view-only, and input needs a control-mode switch	既存のページに接続して、利用者に見せます。接続直後は表示のみで、入力するには操作モードの切り替えが要ります
-detach_chromium	browser	Drop the attachment only; the page and the browser stay open	Chromium との接続だけを切ります（ページやブラウザは閉じません）
-request_browser_action	browser	Ask you to do something on the page, such as signing in, or update that request	利用者にログインなどの操作を引き渡す依頼を作成・更新します
-get_browser_action_result	browser	Read what you reported for that request: done, cancelled or pending	その依頼について利用者が報告した結果（完了・取り消し・保留）を確認します
-set_chromium_control_mode	browser	Switch the attachment between view-only, your control and locked	接続の入力モード（閲覧のみ・利用者が操作・ロック）を切り替えます
-generate_image	image	Generate an image from a prompt and return the file paths; it spends your plan's usage. Offered only while an image provider other than the session's own agent CLI is ready, and never in a session working in the image studio	プロンプトから画像を生成し、ファイルのパスを返します。利用者のプランの枠を消費します。そのセッション自身のエージェント CLI 以外の画像の提供元が使える状態のときだけ出て、画像スタジオで作業しているセッションには出ません
-get_image_studio	image	Read the image studio draft you are working on together	利用者と一緒に作業しているスタジオの下書きを読みます
-set_image_draft	image	Change fields of the studio draft	スタジオの下書きの項目を変更します
-add_image_knowledge	image	Add a note to the studio's knowledge for its model or model family, only when you ask for it	スタジオのモデルや系統の知識メモに 1 行追記します（利用者が頼んだときだけ）
-run_image_trial	image	Make one trial image from the draft as it is; refused unless "Let the agent run a trial" is on in the studio	下書きのままテスト生成の画像を 1 枚作ります。スタジオで「エージェントのテスト生成を許す」がオンでないと拒否されます
-branch_name	work	Decide a branch name and its base from your branch naming rules; called before creating or renaming a branch	利用者のブランチ命名規則に沿ったブランチ名とベースを決めます。ブランチを作る・改名する前に呼びます
-link_work_item	work	Link this session to an issue, ticket or pull request, shown on its row in the Console	自分のセッションを Issue・チケット・PR に紐づけます。Console の行に表示されます
-watch	watch	Get a notice in this session when a pull request or another watched subject changes, instead of polling	PR などの監視対象が変わったときに、ポーリングせずにこのセッションで通知を受け取ります
-unwatch	watch	End one of this session's watches	このセッションのウォッチを 1 つ終わらせます
-list_watches	watch	List this session's watches with their expiry and the last read of each subject	このセッションのウォッチを、期限と対象ごとの最後の読み取り結果付きで一覧します
-skill_restore	skill	List or bring back an agent-written skill that was archived as unused	使われずにアーカイブされた、エージェントが書いたスキルを一覧・復元します
-get_chat_plan	chat	Read the work plan pinned to this conversation	この会話に固定された作業計画を読みます
-set_chat_plan	chat	Replace this conversation's work plan as a whole	この会話の作業計画を全文置き換えます
-list_assistants	chat	List the assistants you can consult, built-in and your own	相談できるアシスタント（組み込みと自作）を一覧します
-ask_assistant	chat	Ask another assistant for advice, read-only and for one turn	別のアシスタントに助言を求めます（読み取り専用で 1 ターンだけ）
-list_workspaces	admin	List the tenant's members with the state of their workspace	テナントのメンバーと、そのワークスペースの状態を一覧します
-get_usage	admin	Show the tenant's resource use: members, running workspaces and limits	テナントのリソース使用量（メンバー数・稼働数・上限）を返します
-list_sessions	admin	List sessions across the tenant, or of one member	テナント全体、またはメンバー 1 人のセッションを一覧します
-stop_workspace	admin	Force-stop a member's workspace; the home stays	メンバーのワークスペースを強制停止します（ホームディレクトリは残ります）
-stop_user_session	admin	Stop a session in a member's workspace; it can be resumed	メンバーのワークスペースのセッションを停止します（再開できます）
-set_user_quota	admin	Set a member's quota: sessions, CPU, memory and disk	メンバーごとの利用上限（セッション数・CPU・メモリ・ディスク）を設定します
-get_egress_stats	admin	Show outbound traffic by destination host (deployment administrators)	外向き通信を送信先ホストごとに返します（配備管理者）
-list_allowlist	admin	List the egress allowlist entries (deployment administrators)	外向き通信の許可リストを一覧します（配備管理者）
-propose_allowlist_change	admin	Propose an allowlist addition; it takes effect only once an administrator approves it in the Console (deployment administrators)	許可リストへの追加を提案します。管理者が Console で承認するまで有効になりません（配備管理者）
-tail_audit	admin	Show recent audit-log entries	直近の監査ログを返します
+af_report	finish	Report complete execution of an instruction with an `[agent-fleet]` note. Report once per instruction.	`[agent-fleet]` 付きの指示をすべて完了したことを、指示ごとに一度だけ報告します。
+af_stop_after_turn	finish	Schedule the current session to stop at the end of its turn, or cancel that scheduled stop.	現在のターンが終了した時点でこのセッションを停止するよう予約します。予約は取り消せます。
+propose_session_handoff	finish	Propose an initial prompt for a follow-up session. The tool only prepares the proposal, and the user starts the session.	作業を引き継ぐセッションの初回プロンプトをユーザーに提案します。このツールの処理はプロンプトの提案までです。セッションはユーザーが起動します。
+list_my_sessions	view	List workspace sessions with their kind, state and working directory.	ワークスペースのセッションについて、種類、状態、作業ディレクトリを一覧表示します。
+get_session_status	view	Return the session state (working, idle, awaiting an answer or awaiting plan approval) and any pending question.	セッションの状態（作業中、待機中、質問中、プラン承認待ち）と保留中の質問を返します。
+get_session_output	view	Read recent output. In a session or assistant chat, resume from the previous read. On outside connections, pass the returned cursor as `since` to resume, or omit it for the latest output. Sessions can read only their own children.	最近の出力を読み取ります。セッションとアシスタントでは前回の位置から再開します。外部からは `since` に返されたカーソルを指定すると再開し、省略すると最新の末尾を返します。セッションからの読み取りは自分が起動した子セッションに限ります。
+get_session_usage	view	Show each session's context use and cumulative token use.	セッションごとのコンテキスト使用量と累積トークン使用量を返します。
+get_agent_usage	view	Show each agent CLI's subscription usage and rate limits.	各エージェント CLI のサブスクリプション使用量とレート制限を返します。
+search_sessions	view	Search workspace session conversations by full text, including stopped and archived sessions.	停止中やアーカイブ済みのセッションを含め、このワークスペースの会話を全文検索します。
+create_session	drive	Start a session and provide its initial task.	セッションを起動して、最初の作業を渡します。
+list_child_sessions	drive	List child sessions started by the current session, their states, and the remaining slots.	現在のセッションが起動した子セッションとその状態、および残りのスロット数を表示します。
+rename_child_session	drive	Change the title of a child session started by the current session.	現在のセッションが起動した子セッションのタイトルを変更します。
+list_repos	drive	List Git checkouts (clones and worktrees) under `~/repos`.	`~/repos` 内の Git チェックアウト（クローンとワークツリー）を一覧表示します。
+list_models	drive	List the models currently available to each agent type.	エージェントの種類ごとに、現在選択できるモデルを一覧表示します。
+send_to_session	drive	Send a prompt for a session to execute. If the session is stopped, resume it first.	セッションにプロンプトを送信して実行します。停止中のセッションは先に再開します。
+answer_session_question	drive	Answer a pending session question by selecting an option.	選択肢を指定して、セッションの保留中の質問に回答します。
+respond_session_plan	drive	Approve or reject a pending plan in a Claude session.	Claude セッションの承認待ちのプランを承認または却下します。
+stop_session	drive	Stop a session. The session can resume with its conversation and working directory preserved. Sessions can stop only their own children.	セッションを停止します。会話と作業ディレクトリを保持したまま再開できます。セッションから停止できるのは自分が起動した子セッションだけです。
+stop_session_after_turn	drive	Schedule a stop for the end of the session’s current turn. The current turn continues to completion. Sessions can schedule a stop only for their own children.	現在のターンの完了時にセッションを停止するよう予約します。実行中のターンは完了まで継続します。セッションから停止を予約できるのは自分が起動した子セッションだけです。
+resume_session	drive	Resume a stopped session and keep its conversation. Sessions can resume only their own children.	会話を保持したまま停止中のセッションを再開します。セッションから再開できるのは自分が起動した子セッションだけです。
+list_peer_sessions	peer	List the other sessions in the same workspace.	同じワークスペースのほかのセッションを一覧します。
+send_to_peer_session	peer	Send a short message to another session. If the recipient is stopped, resume it before delivery.	ほかのセッションに短いメッセージを送信します。送信先が停止中の場合は先に再開します。
+peek_session_output	peer	Read recent output from another session with read-only access.	ほかのセッションの最近の出力に読み取り専用でアクセスします。
+list_memos	memo	List the member’s memo queue.	メンバーのメモキューを一覧表示します。
+add_memo	memo	Add a memo to the member’s queue. Auto-run categories require approval. The optional `reference` links a work item without copying it, and `startAfter` sets the earliest run time. Optional `agentKind`, `model`, `effort` and `route` override the category’s execution settings.	メンバーのメモキューに 1 件追加します。自動実行カテゴリでは承認を待ちます。`reference` は作業項目のコピーを作らずに参照し、`startAfter` は実行可能になる時刻を指定します。`agentKind`、`model`、`effort`、`route` はカテゴリの実行設定に優先します。これらの引数は任意です。
+update_memo	memo	Update only the supplied memo fields. Omit `reference` to retain it, or pass `{}` to remove it. Editing an approved auto-run memo returns it to pending approval.	指定したフィールドだけを更新します。`reference` は省略すると保持され、`{}` を指定すると削除されます。承認済みの自動実行メモを編集すると承認待ちに戻ります。
+defer_queue_item	memo	Return the auto-run memo that launched this session to the queue for a later run. The deferral applies at run completion. It is cancelled if the session continues working or has an open or merged pull request.	セッションを起動した自動実行メモをキューに戻し、後で再実行します。差し戻しは実行の終了時に適用します。セッションが作業を続けた場合や、オープン中またはマージ済みのプルリクエストがある場合は取り消します。
+delete_memo	memo	Delete a memo by ID. Auto-run categories reject deletion through this tool.	メモを ID で削除します。自動実行カテゴリでは、このツールによる削除は拒否されます。
+list_memo_queues	memo	Read auto-run categories and their settings. These settings can be changed only in the Console.	自動実行カテゴリとその設定を取得します。設定の変更は Console でのみ行えます。
+get_memo_queue_runs	memo	Read an auto-run category's run history.	自動実行カテゴリの実行履歴を読みます。
+flush_memos	memo	Send selected memos to a session in one message. Auto-run categories reject this operation.	選択したメモを 1 通のメッセージにまとめてセッションに送信します。自動実行カテゴリではこの操作は拒否されます。
+list_schedules	schedule	List the schedules.	定時実行のスケジュールを一覧します。
+get_schedule_runs	schedule	Show a schedule's latest 50 runs.	スケジュールの実行履歴（最新 50 件）を返します。
+create_schedule	schedule	Register a schedule. It starts running after the member approves it.	定時実行のスケジュールを登録します。メンバーが承認すると実行を開始します。
+update_schedule	schedule	Edit a schedule.	既存のスケジュールを編集します。
+delete_schedule	schedule	Delete a schedule.	スケジュールを削除します。
+pause_schedule	schedule	Pause a schedule.	スケジュールを一時停止します。
+resume_schedule	schedule	Resume a paused schedule.	一時停止したスケジュールを再開します。
+run_schedule_now	schedule	Run a schedule immediately to verify its behavior.	動作確認のためにスケジュールを即時実行します。
+list_cleanup_candidates	cleanup	Inspect sessions and worktrees and list eligible cleanup items.	セッションとワークツリーを点検し、クリーンアップの対象を一覧表示します。
+list_cleanup_archives	cleanup	List archives retained during cleanup.	クリーンアップで作成したアーカイブを一覧表示します。
+archive_session	cleanup	Archive a finished session to remove it from the session list. The session remains restorable.	終了したセッションをアーカイブして一覧から非表示にします。アーカイブしたセッションは復元できます。
+delete_worktree	cleanup	Delete an unused worktree. Uncommitted or unpushed changes block deletion.	不要なワークツリーを削除します。未コミットまたは未 push の変更がある場合は削除が拒否されます。
+delete_session	cleanup	Save a restorable archive, then delete the session to reclaim disk space.	復元可能なアーカイブを作成した後、セッションを完全に削除して空き容量を確保します。
+delete_branch	cleanup	Delete a merged local branch.	マージ済みのローカルブランチを削除します。
+restore_cleanup_archive	cleanup	Restore a session or branch from a cleanup archive.	クリーンアップで作成したアーカイブからセッションやブランチを復元します。
+purge_cleanup_archive	cleanup	Permanently delete a cleanup archive. This deletion is irreversible.	クリーンアップで作成したアーカイブを完全に削除します。削除後は復元できません。
+memory_index	memory	List memories shared by all agent types, omitting their bodies.	すべてのエージェントで共有するメモリについて、本文を省略して一覧表示します。
+memory_search	memory	Search shared memories by full text.	共有メモリを全文検索します。
+memory_read	memory	Read one memory with its body.	共有メモリを 1 件、本文付きで読みます。
+memory_save	memory	Create or update a shared memory and publish it immediately. Content containing secrets is rejected.	共有メモリを作成または更新し、即時に公開します。シークレットを含む内容は拒否されます。
+memory_patch	memory	Update part of a memory without resending the full body.	共有メモリの全文を再送せず、一部を更新します。
+memory_feedback	memory	Report a relied-on memory as incorrect or outdated.	参照したメモリの誤りや情報の古さを報告します。
+memory_forget	memory	Remove a memory from the published set and retain its history.	共有メモリを公開対象から外し、履歴を保持します。
+memory_projects	memory	List memory projects with their ID, repository and memory count.	メモリのプロジェクトについて、ID、リポジトリ、件数を一覧表示します。
+list_memory_snapshots	snapshot	List the snapshots of the agents' own memory, newest first.	エージェント自身のメモリの変更履歴（スナップショット）を新しい順に返します。
+get_memory_snapshot	snapshot	Show the agents' own memory as of a snapshot, with the difference.	指定した時点のエージェント自身のメモリの中身と差分を返します。
+restore_memory_snapshot	snapshot	Restore the agents’ own memory to the selected point in time. A scope is required.	エージェント自身のメモリを指定時点に復元します。復元範囲の指定が必要です。
+list_chromium_targets	browser	List the pages on a loopback Chromium debugging port.	ループバックの Chromium デバッグポートにあるページを一覧します。
+get_chromium_attachment	browser	Return the state, control mode and outcome of a Chromium attachment.	Chromium 接続の状態、操作モード、結果を返します。
+attach_chromium	browser	Attach to an existing page and display it to the user. The initial mode is "View only". Switch control modes to enable input.	既存のページに接続してユーザーに表示します。接続直後のモードは「閲覧のみ」です。入力には操作モードの切り替えが必要です。
+detach_chromium	browser	Detach from Chromium and leave the page and browser open.	Chromium との接続を解除します。ページとブラウザは開いたままです。
+request_browser_action	browser	Create or update a request for the user to interact with the page, for example to sign in.	ログインなどのページ操作をユーザーに依頼します。既存の依頼も更新できます。
+get_browser_action_result	browser	Return the result reported by the user (completed, cancelled or pending).	ユーザーが報告した結果（完了、取り消し、保留）を返します。
+set_chromium_control_mode	browser	Set the attachment control mode to "View only", "User control" or "Locked".	接続の操作モードを「閲覧のみ」「ユーザー操作」「ロック中」のいずれかに切り替えます。
+generate_image	image	Generate an image from a prompt, return the file paths, and consume usage from the user’s plan. The tool is available outside image studio sessions when a provider other than the session’s own agent CLI is ready.	プロンプトから画像を生成してファイルのパスを返し、ユーザーのプランの利用量を消費します。画像スタジオで作業中のセッションは対象外です。利用には、セッション自身のエージェント CLI 以外に利用可能な画像プロバイダーが必要です。
+get_image_studio	image	Read the image studio draft the user and agent are working on.	ユーザーとエージェントが作業中の画像スタジオの下書きを読み取ります。
+set_image_draft	image	Change fields of the studio draft.	スタジオの下書きの項目を変更します。
+add_image_knowledge	image	Add one line to the knowledge note for a model or model family in the image studio. Use this only at the user’s request.	画像スタジオのモデルまたはモデル系統の知識メモに 1 行追記します。ユーザーから依頼された場合にのみ使用します。
+run_image_trial	image	Generate one trial image using the current draft. Enable "Let the agent run a trial" in the image studio to use this tool.	現在の下書きからテスト画像を 1 枚生成します。利用するには、画像スタジオで「エージェントのテスト生成を許す」をオンにします。
+branch_name	work	Determine the branch name and base from the user’s naming rules. Call before creating or renaming a branch.	ユーザーのブランチ命名規則に従ってブランチ名とベースを決めます。ブランチの作成や名前変更の前に呼び出します。
+link_work_item	work	Link the current session to an issue, ticket or pull request. The link appears on the session entry in the Console.	現在のセッションを Issue、チケット、プルリクエストのいずれかに関連付けます。リンクは Console のセッション項目に表示されます。
+watch	watch	Subscribe to change notifications in the current session for a pull request or another watched subject. Notifications remove the need to poll.	プルリクエストなどの監視対象に変更があったとき、このセッションで通知を受け取ります。ポーリングは不要です。
+unwatch	watch	End one watch for the current session.	現在のセッションのウォッチを 1 件終了します。
+list_watches	watch	List the current session’s watches with their expiry and each subject’s last read result.	現在のセッションのウォッチについて、有効期限と対象ごとの最終取得結果を一覧表示します。
+skill_restore	skill	List or restore agent-authored skills archived due to inactivity.	使用されずにアーカイブされたエージェント作成のスキルを一覧表示または復元します。
+get_chat_plan	chat	Read the work plan pinned to this conversation.	この会話に固定された作業計画を読みます。
+set_chat_plan	chat	Replace this conversation's work plan as a whole.	この会話の作業計画を全文置き換えます。
+list_assistants	chat	List the built-in and custom assistants available for consultation.	相談できる組み込みアシスタントとカスタムアシスタントを一覧表示します。
+ask_assistant	chat	Ask another assistant for advice, read-only and for one turn.	別のアシスタントに助言を求めます（読み取り専用で 1 ターンだけ）。
+list_workspaces	admin	List the tenant's members with the state of their workspace.	テナントのメンバーと、そのワークスペースの状態を一覧します。
+get_usage	admin	Return tenant resource usage, including member count, running workspace count and limits.	テナントのリソース使用量（メンバー数、稼働中のワークスペース数、上限）を返します。
+list_sessions	admin	List sessions across the tenant, or of one member.	テナント全体、またはメンバー 1 人のセッションを一覧します。
+stop_workspace	admin	Force-stop a member’s workspace. The home directory is preserved.	メンバーのワークスペースを強制停止します。ホームディレクトリは保持します。
+stop_user_session	admin	Stop a session in a member’s workspace. It can be resumed.	メンバーのワークスペースのセッションを停止します。停止したセッションは再開できます。
+set_user_quota	admin	Set a member’s limits for sessions, CPU, memory and disk.	メンバーごとにセッション数、CPU、メモリ、ディスクの上限を設定します。
+get_egress_stats	admin	Return outbound traffic by destination host. Deployment administrators only.	外向き通信のデータを送信先ホストごとに返します。利用できるのはデプロイメント管理者のみです。
+list_allowlist	admin	List outbound traffic allowlist entries. Deployment administrators only.	外向き通信の許可リストの項目を表示します。利用できるのはデプロイメント管理者のみです。
+propose_allowlist_change	admin	Propose an allowlist addition for approval by an administrator in the Console. The addition takes effect after approval. Deployment administrators only.	許可リストへの追加を提案します。管理者が Console で承認すると追加が有効になります。利用できるのはデプロイメント管理者のみです。
+tail_audit	admin	Show recent audit-log entries.	直近の監査ログを返します。
