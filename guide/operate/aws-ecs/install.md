@@ -8,21 +8,21 @@ source_of_truth: "`deploy/aws/ecs/cfn/*.yaml` for the templates, `deploy/aws/ecs
 English | [日本語](install.ja.md)
 
 Build Agent Fleet on AWS ECS, start the Control Plane, and get to the point where you can sign in with your IdP.
-The stacks and their order are in [Understand the ECS layout](overview.md). What to decide and ask others for beforehand is in [Prepare an ECS deployment](prepare.md).
+The stacks and their order are in [ECS deployment architecture](overview.md). What to decide and ask others for beforehand is in [Prepare an ECS deployment](prepare.md).
 
-## How it works
+## Deployment sequence
 
-| What you do | What happens |
-|---|---|
-| Once per account, create the service-linked roles. If you will split spend, also make sure Cost Explorer is available to the account | ECS clusters can be created. The Control Plane can read spend |
-| Deploy `00-network`, `10-data` and `20-platform` | The network, EFS and RDS, ECR, the cluster and the IAM roles are built |
-| Push the images to ECR | ECS can pull them |
-| If you use them, deploy `40-ec2-pool`, `50-tts` and `60-engines` | The slot pool, speech and your own inference engines are built |
-| Put the Control Plane's secrets in SSM and register the redirect URI with your IdP | The Control Plane can read its secrets, and the IdP can send sign-ins back |
-| Deploy `30-ingress` | The certificate, ALB, DNS and Control Plane service are built, and you can sign in to the Console |
-| If you split spend, start one workspace on the day you build | The Control Plane writes the tags; once AWS discovers the keys (up to 24 hours), the Control Plane activates the cost allocation tags |
+1. Create the service-linked roles once per account so ECS can create clusters. For per-member cost attribution, also verify Cost Explorer access so the Control Plane can read spending data.
+2. Deploy `00-network`, `10-data`, and `20-platform` to create the network, EFS and RDS, ECR, the ECS cluster, and IAM roles.
+3. Push the images to ECR so ECS can pull them.
+4. Deploy any required optional stacks for the EC2 slot pool (`40-ec2-pool`), speech (`50-tts`), and self-hosted inference (`60-engines`).
+5. Store the Control Plane secrets in SSM and register the redirect URI with the IdP for sign-in callbacks.
+6. Deploy `30-ingress` to create the certificate, ALB, DNS, and Control Plane service. Verify that you can sign in to the Console.
+7. For per-member cost attribution, start one workspace on the day of deployment. The Control Plane applies the tags and activates them for cost allocation after AWS discovers the keys, which can take up to 24 hours.
 
-Run the commands from `deploy/aws/ecs/` in the repository. `standup.sh` builds in the same order. By default it **rebuilds** from the parameters `capture-env.sh` saved from an existing deployment (`params/30-ingress` and the rest), and in a new environment without them it exits at once. For a first build you have three ways: [one command in AWS CloudShell](#build-from-aws-cloudshell) that asks for the values, [a filled-in copy of `deploy/aws/ecs/example/`](#build-from-a-parameter-file) handed to `standup.sh`, or the steps below, typed one stack at a time.
+Run the commands from `deploy/aws/ecs/` in the repository. `standup.sh` follows the sequence above. By default, it rebuilds an existing deployment using parameters saved by `capture-env.sh`, such as `params/30-ingress`. It exits immediately if no saved parameters exist.
+
+For a first deployment, use [AWS CloudShell](#build-from-aws-cloudshell) to enter the parameters interactively, [supply a parameter directory](#build-from-a-parameter-file) to `standup.sh`, or deploy each stack manually using the sections below.
 
 ## Build from AWS CloudShell
 
@@ -32,56 +32,62 @@ Open CloudShell in the account and region to build in, and run:
 curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash
 ```
 
-Its first question is what to build: `ecs` (this page, the default) or `ec2-single`, one EC2 instance running Docker Compose ([Deploy on a single EC2 instance](../aws-ec2-single.md#build-from-aws-cloudshell)). It downloads the latest release (pin one with `AF_VERSION=<v>`), checks it against the release's `SHA256SUMS`, and fetches `crane`. It then asks for a stack name prefix, the Console's DNS name, its Route 53 zone (it offers the public zone that matches), the administrator, who may sign in, the IdP client, `Persistence` and whether to use the EC2 slot pool. From the answers it writes a [parameter directory](#build-from-a-parameter-file) under `~/agent-fleet-ecs/` and hands it to `standup.sh`, which shows its plan; the build starts after you confirm. It takes about 30 minutes.
+Select `ecs` (the default) or `ec2-single`, which runs Docker Compose on one EC2 instance. See [Deploy on a single EC2 instance](../aws-ec2-single.md#build-from-aws-cloudshell) for the latter. The installer downloads the latest release, verifies it against the release's `SHA256SUMS`, and downloads `crane`. Set `AF_VERSION=<v>` to pin the release.
 
-| It does | Detail |
+The installer prompts for the stack name prefix, Console DNS name, Route 53 zone, administrator, sign-in allowlist, IdP client, `Persistence`, and whether to deploy the EC2 slot pool. It offers the matching public zone when selecting Route 53.
+
+It writes a [parameter directory](#build-from-a-parameter-file) under `~/agent-fleet-ecs/` and runs `standup.sh`. Review and confirm the plan to start deployment. Allow about 30 minutes.
+
+| Operation | Behavior |
 |---|---|
-| Puts the secrets in SSM | It generates `cookie-secret` and `master-key` and stores the IdP client secret, each only when SSM does not have it. It never overwrites the keys. It shows the generated master key once, on the terminal: keep it in your password vault. An unattended run prints the command that reads it instead. An IdP client secret already in SSM is kept. When you give one that differs, the run stops; `AF_INSTALL_REPLACE_SECRET=1` replaces it (an interactive run asks instead) |
-| Uses the console session's credentials | It writes a profile named `agent-fleet-cloudshell` that holds only the region, in a config file of its own under `~/agent-fleet-ecs/aws/`: a profile of yours in `~/.aws` is not read. Outside CloudShell, set `AF_PROFILE=<profile>` |
-| Continues | CloudShell ends idle sessions, but the stacks keep deploying. Run the same command again: it waits for a stack still in progress and continues from the directory it wrote |
-| Upgrades | With the ingress stack already built, a run with a newer `AF_VERSION` copies the images into ECR and runs `update.sh` after you confirm. An upgrade that stopped part way is finished by running the same command again. Otherwise the same version only prints the Console's address again |
-| Records the deployment | It runs `capture-env.sh` after the build, as in [step 4](#build-from-a-parameter-file) |
+| SSM secrets | It generates `cookie-secret` and `master-key` and stores the IdP client secret, each only when SSM does not have it. It never overwrites the keys. It shows the generated master key once, on the terminal: keep it in your password vault. An unattended run prints the command that reads it instead. An IdP client secret already in SSM is kept. When you give one that differs, the run stops; `AF_INSTALL_REPLACE_SECRET=1` replaces it (an interactive run asks instead). |
+| CloudShell session credentials | It writes a profile named `agent-fleet-cloudshell` that holds only the region, in a config file of its own under `~/agent-fleet-ecs/aws/`: a profile of yours in `~/.aws` is not read. Outside CloudShell, set `AF_PROFILE=<profile>`. |
+| Resume after interruption | CloudShell ends idle sessions, but the stacks keep deploying. Run the same command again: it waits for a stack still in progress and continues from the directory it wrote. |
+| Upgrades | With the ingress stack already built, a run with a newer `AF_VERSION` copies the images into ECR and runs `update.sh` after you confirm. An upgrade that stopped part way is finished by running the same command again. Otherwise the same version only prints the Console's address again. |
+| Deployment configuration capture | It runs `capture-env.sh` after the build, as in [step 4](#build-from-a-parameter-file). |
 
-- Register the redirect URI `https://<fqdn>/oauth2/callback` with your IdP ([step 2](#2-register-the-redirect-uri-with-your-idp)). The script prints it at the end
-- A region holds one deployment: the ECR repositories have fixed names. Build a second deployment of the same account in another region, under another stack name prefix (`af-ecs` by default; the stacks become `<prefix>-network` … `<prefix>-ingress`), because IAM role names carry the stack name and no region. `standup.sh` stops before building anything when the repositories or a role of the same name belong to another deployment
-- To build without questions, give every answer as an `AF_INSTALL_*` variable, or in a file named by `AF_INSTALL_ANSWERS`, and add `AF_INSTALL_YES=1`. [The script's header](https://github.com/k-k1/agent-fleet/blob/main/deploy/release/dist-repo/install-ecs.sh) lists them
-- To set a parameter the questions do not cover, fill in a copy of `deploy/aws/ecs/example/` and pass it with `AF_INSTALL_PARAMS_DIR=<dir>`
+- Register the redirect URI `https://<fqdn>/oauth2/callback` with your IdP ([step 2](#2-register-the-redirect-uri-with-your-idp)). The script prints it at the end.
+- Each AWS account can host one deployment per Region because ECR repository names are fixed.
+  - For a second deployment in the same account, use a different Region and stack name prefix. The default prefix is `af-ecs`, and stack names range from `<prefix>-network` to `<prefix>-ingress`. IAM role names include the stack name and omit the Region.
+  - If another deployment owns the repositories or an IAM role with the same name, `standup.sh` exits before creating resources.
+- To build without questions, give every answer as an `AF_INSTALL_*` variable, or in a file named by `AF_INSTALL_ANSWERS`, and add `AF_INSTALL_YES=1`. [The script's header](https://github.com/k-k1/agent-fleet/blob/main/deploy/release/dist-repo/install-ecs.sh) lists them.
+- To set a parameter the questions do not cover, fill in a copy of `deploy/aws/ecs/example/` and pass it with `AF_INSTALL_PARAMS_DIR=<dir>`.
 
 ## Build from a parameter file
 
-`deploy/aws/ecs/example/` holds the parameters of a first build, one file per stack, in the format `capture-env.sh` writes. Copy it, fill it in and hand it to `standup.sh`, and the stacks are built in the order of this page with the images copied into ECR in between. The values in the repository are fictional. A value only you know is written `<fill-in: …>`, and `standup.sh` refuses to build while one is left.
+`deploy/aws/ecs/example/` holds the parameters of a first build, one file per stack, in the format `capture-env.sh` writes. Copy it, fill it in and hand it to `standup.sh`, and the stacks are built in the order of this page with the images copied into ECR in between. The values in the repository are fictional. An environment-specific value is marked `<fill-in: …>`, and `standup.sh` refuses to build while one is left.
 
-| File | Holds |
+| File | Contents |
 |---|---|
 | `env` | The network, data and platform stack names. All defaults. The ingress stack is named with `--stack` |
 | `params/00-network`, `10-data`, `20-platform` | The parameters people change. The rest take the template's default |
 | `params/30-ingress` | The Console's name and zone, who may sign in, the IdP. The `<fill-in: …>` lines are here |
 | `optional/40-ec2-pool`, `50-tts`, `60-engines` | Copy one into `params/` to build that layer. Its presence is the request. For the pool also set `WsRuntime=ecs-ec2` in `params/30-ingress` |
 
-1. Do [the service-linked roles](#before-you-start-once-per-account) and [put the secrets in SSM](#1-put-the-control-planes-secrets-in-ssm) (the preflight checks that they exist), and have `crane` installed. Register the redirect URI with your IdP ([step 2](#2-register-the-redirect-uri-with-your-idp))
-2. From the repository root, copy the directory out of the repository and fill it in. Keep your copy outside the repository, as it holds your zone and addresses
+1. Do [the service-linked roles](#account-prerequisites) and [put the secrets in SSM](#1-put-the-control-planes-secrets-in-ssm) (the preflight checks that they exist), and have `crane` installed. Register the redirect URI with your IdP ([step 2](#2-register-the-redirect-uri-with-your-idp)).
+2. From the repository root, copy the directory out of the repository and fill it in. Keep your copy outside the repository, as it holds your zone and addresses.
 
    ```bash
    cp -r deploy/aws/ecs/example ~/af-first-build
    $EDITOR ~/af-first-build/params/30-ingress
    ```
 
-3. Read the plan, then build (also from the repository root)
+3. Read the plan, then build (also from the repository root).
 
    ```bash
    deploy/aws/ecs/standup.sh --profile <p> --region <r> --params-dir ~/af-first-build --image-tag <v>
    deploy/aws/ecs/standup.sh --profile <p> --region <r> --params-dir ~/af-first-build --image-tag <v> --yes
    ```
 
-4. [Check that it works](#4-check-that-it-works), then record what was built so that teardown and rebuild have it: `deploy/aws/ecs/capture-env.sh --profile <p> --region <r>` (add the same `--stack <name>` if you named the ingress stack)
+4. [Check that it works](#4-verify-the-deployment), then record what was built so that teardown and rebuild have it: `deploy/aws/ecs/capture-env.sh --profile <p> --region <r>` (add the same `--stack <name>` if you named the ingress stack).
 
-- `--image-tag` is required: a first build has no recorded tag. It is the same release version the images are published under
-- The tool reads the directory and writes nothing into it. A later `standup.sh` without `--params-dir` reads what `capture-env.sh` saved
-- To rename the network, data or platform stack, change its name in `env` only: `standup.sh` passes the names on to the stacks that import from them. Name the ingress stack with `--stack`. A second deployment in the same account goes in another region (the ECR repositories have fixed names) and needs stack names of its own (IAM role names carry the stack name and no region); `standup.sh` stops when another deployment holds either
-- `Persistence` is a parameter of `params/10-data`; decide it there before the first build
-- A parameter you leave out takes the template's default. Every parameter is in [`cfn/PARAMETERS.md`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md) and the pages for each option
+- `--image-tag` is required: a first build has no recorded tag. It is the same release version the images are published under.
+- The tool reads the directory and writes nothing into it. A later `standup.sh` without `--params-dir` reads what `capture-env.sh` saved.
+- To rename the network, data or platform stack, change its name in `env` only: `standup.sh` passes the names on to the stacks that import from them. Name the ingress stack with `--stack`. A second deployment in the same account goes in another region (the ECR repositories have fixed names) and needs stack names of its own (IAM role names carry the stack name and no region); `standup.sh` stops when another deployment holds either.
+- `Persistence` is a parameter of `params/10-data`; decide it there before the first build.
+- A parameter you leave out takes the template's default. Every parameter is in [`cfn/PARAMETERS.md`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md) and the pages for each option.
 
-## Before you start (once per account)
+## Account prerequisites
 
 ### Create the service-linked roles
 
@@ -104,7 +110,7 @@ For a deployment that declares a `spot` offer, run the third line too.
 
 If you will split spend per member, the Control Plane reads it through the Cost Explorer API (`ce:GetCostAndUsage`) as `CpTaskRole`. The templates grant that permission. Whether the call succeeds also depends on these, which the templates cannot set:
 
-| What | Who sets it | Notes |
+| Requirement | Who configures it | Notes |
 |---|---|---|
 | Cost Explorer is enabled | The management (payer) account, once: in the Billing and Cost Management console, open Cost Explorer and choose **Launch Cost Explorer**. AWS documents this step for the management account's root user | The API cannot enable it. Enabling it in the management account enables it for the member accounts too |
 | Member accounts may use Cost Explorer | The management account, in the Cost Management preferences ("Linked account access") | Only when the deployment runs in a member account. It applies to all member accounts or none, and not to a member account in an AWS Billing Conductor billing group. A member account sees only its own spend |
@@ -112,11 +118,11 @@ If you will split spend per member, the Control Plane reads it through the Cost 
 
 "IAM user and role access to Billing information" in the Billing console is not one of these. It decides whether IAM users and roles (SSO roles included) can open the Billing and Cost Management console pages; it does not apply to the Cost Explorer API. Turn it on only if people need those pages.
 
-Activating the cost allocation tags comes after the build ([Split spend per member](#split-spend-per-member-optional)).
+Activating the cost allocation tags comes after the build ([Split spend per member](#enable-per-member-cost-attribution)).
 
 ## Deploy the base stacks
 
-### Capabilities each stack needs
+### Required stack capabilities
 
 | Stack | `--capabilities` | Why |
 |---|---|---|
@@ -129,7 +135,7 @@ Without them the change set is refused with `InsufficientCapabilitiesException �
 
 ### Deploy in order
 
-1. Deploy `00-network`
+1. Deploy `00-network`.
 
    ```bash
    aws cloudformation deploy --stack-name af-ecs-network --template-file cfn/00-network.yaml \
@@ -137,7 +143,7 @@ Without them the change set is refused with `InsufficientCapabilitiesException �
      --profile af-sandbox --region ap-northeast-1
    ```
 
-2. Deploy `10-data`. For a deployment whose data must survive, use `Persistence=retain`
+2. Deploy `10-data`. For a deployment whose data must survive, use `Persistence=retain`.
 
    ```bash
    aws cloudformation deploy --stack-name af-ecs-data \
@@ -146,7 +152,7 @@ Without them the change set is refused with `InsufficientCapabilitiesException �
      --profile af-sandbox --region ap-northeast-1
    ```
 
-3. Deploy `20-platform`
+3. Deploy `20-platform`.
 
    ```bash
    aws cloudformation deploy --stack-name af-ecs-platform \
@@ -170,11 +176,11 @@ VERSION=<v> ./release-ecr.sh --profile af-sandbox --region <region> \
     --images-tar agent-fleet-images-<v>.tar.gz
 ```
 
-- The first form is for images built on this machine by `deploy/release/build.sh`, the second for pushing from the images tar made on another machine
-- `release-ecr.sh` copies `af-engine-tools` into ECR only when a `60-engines` stack **already exists** (an upgrade). For the first `60-engines`, copy it yourself in [Deploy the optional stacks](#deploy-the-optional-stacks) below
-- `af-engine-tools` exists only in GHCR and is never built locally or shipped, so it is copied registry to registry with `crane copy` rather than tagged and pushed. If neither ECR nor GHCR has that tag, the script stops. Run `engine-tools-image.yml` with that tag first
+- The first form is for images built on this machine by `deploy/release/build.sh`, the second for pushing from the images tar made on another machine.
+- `release-ecr.sh` copies `af-engine-tools` into ECR only when a `60-engines` stack **already exists** (an upgrade). For the first `60-engines`, copy it yourself in [Deploy the optional stacks](#deploy-the-optional-stacks) below.
+- `af-engine-tools` exists only in GHCR and is never built locally or shipped, so it is copied registry to registry with `crane copy` rather than tagged and pushed. If neither ECR nor GHCR has that tag, the script stops. Run `engine-tools-image.yml` with that tag first.
 
-### Push by hand
+### Push images manually
 
 The script is a transcription of these commands.
 
@@ -192,15 +198,15 @@ docker push <acct>.dkr.ecr.<region>.amazonaws.com/af-workspace:<tag>
 
 After the images are pushed and before `30-ingress`, deploy only what you use, in this order: `40-ec2-pool` (`ecs-ec2`), `50-tts` (speech), `60-engines` (self-hosted inference).
 
-- The `50-tts` and `60-engines` services cannot start without their engine images in ECR (`af-voicevox`; `af-engine-tools`, `af-llamacpp`, `af-comfyui`), and the stack then sits in `CREATE_IN_PROGRESS`. Put them in ECR **before** the stack
-- For the first `60-engines`, copy `af-engine-tools` from GHCR under `60-engines`' `EngineToolsImageTag`
+- The `50-tts` and `60-engines` services cannot start without their engine images in ECR (`af-voicevox`; `af-engine-tools`, `af-llamacpp`, `af-comfyui`), and the stack then sits in `CREATE_IN_PROGRESS`. Put them in ECR **before** the stack.
+- For the first `60-engines`, copy `af-engine-tools` from GHCR under `60-engines`' `EngineToolsImageTag`.
 
   ```bash
   crane copy ghcr.io/k-k1/agent-fleet/engine-tools:<EngineToolsImageTag> <acct>.dkr.ecr.<region>.amazonaws.com/af-engine-tools:<EngineToolsImageTag>
   ```
 
-- `standup.sh` copies the images in this order before deploying, but only when rebuilding from saved parameters. For a first build, copy them by hand: `af-voicevox` for speech is under "Turn it on" in [Add Japanese read-aloud](tts.md#turn-it-on), and `af-llamacpp` / `af-comfyui` for the inference engines are step 3 of ["Turn it on" in Add inference engines](engines.md#turn-it-on)
-- Each stack's parameters and images are in [Start using the EC2 slot pool](slot-pool.md), [Add Japanese read-aloud](tts.md) and [Add inference engines](engines.md)
+- `standup.sh` copies the images in this order before deploying, but only when rebuilding from saved parameters. For a first build, copy them by hand: `af-voicevox` for speech is under "Turn it on" in [Add Japanese read-aloud](tts.md#turn-it-on), and `af-llamacpp` / `af-comfyui` for the inference engines are step 4 under [Inference engine prerequisites](engines.md#prerequisites).
+- Each stack's parameters and images are in [Start using the EC2 slot pool](slot-pool.md), [Add Japanese read-aloud](tts.md) and [Add inference engines](engines.md).
 
 ## Start the Control Plane (`30-ingress`)
 
@@ -226,9 +232,9 @@ aws ssm put-parameter --profile af-sandbox --region $RG --type SecureString \
   --name /af-cp/github-client-secret --value "<GITHUB_OAUTH_CLIENT_SECRET>"
 ```
 
-- GitHub sign-in also takes `30-ingress`'s `GithubAllowedOrgs` (which turns the button on) and `GithubClientId`, and `GithubAllowedDomains` is recommended ([`GithubAllowedOrgs` in `cfn/PARAMETERS.md`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#githuballowedorgs)). The secret above is for the default `GithubLoginSecret=off`; a separate sign-in app uses `github-login-client-secret` instead ([GitHub sign-in extras](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#github-sign-in-extras))
-- Put only the secrets of the IdPs you use. Type the values in your own terminal, never on a shared screen
-- To encrypt `master-key` with your own KMS key instead of `aws/ssm`, add `--key-id <key ARN>` to its `put-parameter` and set `20-platform`'s `MasterKeyKmsKeyArn` to the same ARN **first**: the execution role's `kms:Decrypt` must exist before the Control Plane task starts. Details are in [Put the keys at rest on AWS KMS](../keys/kms.md#encrypt-the-afmasterkey-parameter-with-your-own-key)
+- GitHub sign-in also takes `30-ingress`'s `GithubAllowedOrgs` (which turns the button on) and `GithubClientId`, and `GithubAllowedDomains` is recommended ([`GithubAllowedOrgs` in `cfn/PARAMETERS.md`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#githuballowedorgs)). The secret above is for the default `GithubLoginSecret=off`; a separate sign-in app uses `github-login-client-secret` instead ([GitHub sign-in extras](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#github-sign-in-extras)).
+- Put only the secrets of the IdPs you use. Type the values in your own terminal, never on a shared screen.
+- To encrypt `master-key` with your own KMS key instead of `aws/ssm`, add `--key-id <key ARN>` to its `put-parameter` and set `20-platform`'s `MasterKeyKmsKeyArn` to the same ARN **first**: the execution role's `kms:Decrypt` must exist before the Control Plane task starts. Details are in [Put the keys at rest on AWS KMS](../keys/kms.md#encrypt-the-afmasterkey-parameter-with-your-own-key).
 
 The GitHub and Bitbucket OAuth apps for integrations (cloning and pull requests) are not deployment configuration. There is no CloudFormation parameter and no SSM entry for them; a tenant administrator registers them in the Console ([Choose the OAuth apps for integrations](../../admin/access/oauth-apps.md)).
 
@@ -274,31 +280,31 @@ For a Microsoft Entra ID deployment (or Okta, Keycloak and the like), pass the `
 
 ACM's DNS validation and the Route 53 alias are automated. Certificate issuance adds a few minutes to the first deploy.
 
-### 4. Check that it works
+### 4. Verify the deployment
 
-1. Check that `https://<your-fqdn>/readyz` answers 200. `/healthz` answers 200 even with a dead database, so `/readyz` is the one to check
-2. Open the Console and sign in as one of the `SuperAdminEmails`
-3. If you split spend per member, start one workspace now ([Split spend per member](#split-spend-per-member-optional))
+1. Check that `https://<your-fqdn>/readyz` answers 200. `/healthz` answers 200 even with a dead database, so `/readyz` is the one to check.
+2. Open the Console and sign in as one of the `SuperAdminEmails`.
+3. If you split spend per member, start one workspace now ([Split spend per member](#enable-per-member-cost-attribution)).
 
-## Split spend per member (optional)
+## Enable per-member cost attribution
 
 Optional. If you want it, start on the day you build: spend can be split only for days when the resources already carried the tags.
 
 **Deploying the stacks does none of this.** The templates carry only the IAM permission (`ce:GetCostAndUsage` on `CpTaskRole`). The tags are written by the running Control Plane, and there is no CloudFormation resource that activates a cost allocation tag. The order is:
 
-1. Before the build, make sure Cost Explorer is available ([Make Cost Explorer available](#make-cost-explorer-available-optional))
-2. Deploy the stacks and start the Control Plane (the steps above on this page)
-3. **Start one workspace.** The Control Plane writes the tags onto resources. Start it on the day you build, even if nobody uses it yet
-4. Wait for AWS to discover the tag keys (up to 24 hours)
-5. Activate the cost allocation tags. **Normally the Control Plane does this for you** (see below)
+1. Before the build, make sure Cost Explorer is available ([Make Cost Explorer available](#make-cost-explorer-available-optional)).
+2. Deploy the stacks and start the Control Plane (the steps above on this page).
+3. **Start one workspace.** The Control Plane writes the tags onto resources. Start it on the day you build, even if nobody uses it yet.
+4. Wait for AWS to discover the tag keys (up to 24 hours).
+5. Activate the cost allocation tags. **Normally the Control Plane does this for you** (see below).
 
 | Point | Details |
 |---|---|
-| Only tagged days | Spend from days before the Control Plane wrote the tags can never be attributed to anyone. Activation counts from the moment it is made; the days between the first tag and activation, the wait included, come back only with a backfill (below) |
-| Once per key per account | Activation is keyed on the tag key alone, with no value dimension. New tenants and members need nothing |
-| Payer account only | Under AWS Organizations only the management (payer) account can activate |
-| An unseen key cannot be activated | A key AWS has never seen on a real resource is refused with `ValidationException: Tag keys not found` |
-| Do not activate `af-workspace` | Its value is derived from the member's email address, and activating it copies that into the billing data (CUR, Cost Explorer, invoice CSVs). The Control Plane joins on `af-membership`, an opaque random id |
+| Only tagged days | Spend from days before the Control Plane wrote the tags can never be attributed to anyone. Activation counts from the moment it is made; the days between the first tag and activation, the wait included, come back only with a backfill (below). |
+| Once per key per account | Activation is keyed on the tag key alone, with no value dimension. New tenants and members need nothing. |
+| Payer account only | Under AWS Organizations only the management (payer) account can activate. |
+| Tag key discovery | A key AWS has never seen on a real resource is refused with `ValidationException: Tag keys not found`. |
+| Exclude `af-workspace` | Do not activate this key. Its value is derived from the member's email address, and activating it copies that into the billing data (CUR, Cost Explorer, invoice CSVs). The Control Plane joins on `af-membership`, an opaque random id. |
 
 The Control Plane retries activation on every poller tick until AWS has discovered each key. It skips `af-workspace` and leaves alone any tag a person switched off.
 
@@ -325,7 +331,7 @@ Cost Explorer shows the result at its first daily refresh after the backfill rea
 ## Related
 
 - [Prepare an ECS deployment](prepare.md)
-- [Understand the ECS layout](overview.md)
+- [ECS deployment architecture](overview.md)
 - [Set up the alarm for an unreachable database](alarms.md): set it right after building
 - [Turn on optional features with stack parameters](options.md)
 - [IAM permissions for deploying](iam.md)

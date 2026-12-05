@@ -23,14 +23,14 @@ Diagnosis common to every deployment form is in [Find the cause from the symptom
 | Symptom | Cause and fix |
 |---|---|
 | Creating the cluster fails with "ECS Service Linked Role is not ready" | A fresh account has no `AWSServiceRoleForECS`. Create the service-linked roles ([Build on ECS](install.md#create-the-service-linked-roles)) |
-| The change set is refused with `InsufficientCapabilitiesException … Requires capabilities` | `--capabilities` is missing a capability ([Capabilities each stack needs](install.md#capabilities-each-stack-needs)) |
+| The change set is refused with `InsufficientCapabilitiesException … Requires capabilities` | `--capabilities` is missing a capability ([Required stack capabilities](install.md#required-stack-capabilities)) |
 | `aws cloudformation deploy` ends with a template size error and the stack events show nothing | `30-ingress` was not handed over through S3 ([Keep templates under the size limit](template-size.md)) |
-| `30-ingress` rolls back with `ServiceLimitExceeded` | The inline policies on the Control Plane's task role went over the limit. Make an added grant a managed policy ([IAM permissions for deploying](iam.md#policy-limits-on-the-control-planes-task-role)) |
+| `30-ingress` rolls back with `ServiceLimitExceeded` | The inline policies on the Control Plane's task role went over the limit. Make an added grant a managed policy ([IAM permissions for deploying](iam.md#control-plane-task-role-policy-limits)) |
 | The `20-platform` deploy fails with AlreadyExists | The ECR repositories were created outside the stack. `20-platform` creates them |
 | The `30-ingress` deploy makes no progress, and does not fail either | The preview zone does not contain `PreviewDomain`, so ACM's DNS validation never completes ([Use preview subdomains](options.md#choose-the-domain-and-the-zone)) |
 | With Entra ID the Control Plane does not start | `OidcIssuer` is `/common/` or `/organizations/`. Pin it to your tenant GUID |
 | A stack built with `AuthMode=dev` cannot be updated | `AuthMode=dev` no longer exists: behind an https URL the Control Plane refuses development sign-in. Switch to `AuthMode=oauth` ([Use development sign-in](../secure/dev-signin.md)) |
-| Activating a cost allocation tag is refused with `ValidationException: Tag keys not found` | AWS has not seen the key yet. Start one workspace and wait up to 24 hours ([Split spend per member](install.md#split-spend-per-member-optional)) |
+| Activating a cost allocation tag is refused with `ValidationException: Tag keys not found` | AWS has not seen the key yet. Start one workspace and wait up to 24 hours ([Split spend per member](install.md#enable-per-member-cost-attribution)) |
 | Every `ce:GetCostAndUsage` call by `CpTaskRole` fails although the policy is attached | Check the role's effective permissions and the account's Cost Explorer settings: Cost Explorer launched in the management account, member-account access ("Linked account access"), and no service control policy or permissions boundary that keeps `ce:` actions out ([Make Cost Explorer available](install.md#make-cost-explorer-available-optional)). The "IAM user and role access to Billing information" switch does not affect the API |
 
 ## When changing parameters
@@ -38,9 +38,9 @@ Diagnosis common to every deployment form is in [Find the cause from the symptom
 | Symptom | Cause and fix |
 |---|---|
 | Clearing a value with `--parameter-overrides Key=` reports "No changes" | That does not clear it. Use `clear-params.sh` ([Clear a parameter](upgrade.md#clear-a-parameter)) |
-| After turning on a switch such as `ComfyApiKey=on`, the Control Plane task does not start | The SSM parameter the switch reads does not exist. Create it first ([Secrets are read behind a switch](options.md#secrets-are-read-behind-a-switch)) |
+| After turning on a switch such as `ComfyApiKey=on`, the Control Plane task does not start | The SSM parameter the switch reads does not exist. Create it first ([SSM parameters for optional secrets](options.md#ssm-parameters-for-optional-secrets)) |
 | A deploy with `WorkspaceDekRandom=on` rolls back | `CustodianKmsKeyArn` is missing. Pass both together ([Give each home its own key](options.md#give-each-home-its-own-key)) |
-| After moving to a new release, the feature behind a new parameter is not on | `update.sh` does not touch these parameters. Deploy `30-ingress` on its own ([Change a parameter](options.md#change-a-parameter)) |
+| After moving to a new release, the feature behind a new parameter is not on | `update.sh` does not touch these parameters. Deploy `30-ingress` on its own ([Update stack parameters](options.md#update-stack-parameters)) |
 
 ## When upgrading
 
@@ -56,7 +56,7 @@ Diagnosis common to every deployment form is in [Find the cause from the symptom
 
 | Symptom | Cause and fix |
 |---|---|
-| Every `/api/` call answers 500 while `/healthz` is `ok` and the ALB target is healthy | The Control Plane cannot reach its database, usually after RDS rotated the password ([Set up the alarm for an unreachable database](alarms.md#when-the-alarm-fires)) |
+| Every `/api/` call answers 500 while `/healthz` is `ok` and the ALB target is healthy | The Control Plane cannot reach its database, usually after RDS rotated the password ([Set up the alarm for an unreachable database](alarms.md#troubleshooting)) |
 
 ## Starting a workspace
 
