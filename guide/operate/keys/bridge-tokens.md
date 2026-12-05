@@ -10,7 +10,7 @@ English | [日本語](bridge-tokens.ja.md)
 Invalidate the tokens a workspace uses to call the Control Plane, for one member or for everyone at once.
 Rotation works the same across deployment forms. Bulk rotation is primarily for AWS deployments (`ecs` / `ecs-ec2`), to invalidate tokens left in old task definitions and logs.
 
-## Rotation methods
+## Rotation overview
 
 | Action | Behavior |
 |---|---|
@@ -59,7 +59,7 @@ On ECS, run `af-cp` as a one-off task of the Control Plane's task definition. Th
 | Value | Root |
 |---|---|
 | Unset, or `0` | The deployment's `AF_MASTER_KEY` |
-| `1` and up | A root of their own, derived from `AF_MASTER_KEY`. The token keys are separate from the keys that seal stored credentials |
+| `1` and up | A dedicated root derived from `AF_MASTER_KEY`, with token keys separate from the keys that encrypt stored credentials |
 
 - Changing the value invalidates every token without touching a stored credential. Restart every workspace after each change.
 - A value that is not a non-negative integer stops the Control Plane from starting.
