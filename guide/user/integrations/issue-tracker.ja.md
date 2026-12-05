@@ -30,7 +30,7 @@ Jira を接続してクエリを保存すると、左ペインの「**課題管�
 | OAuth で接続 | 別のタブで Atlassian の承認画面が開きます。承認すると、カードが**接続済み**に変わります。 |
 | API トークンで接続 | サイトの URL（`https://….atlassian.net`）、Atlassian アカウントのメールアドレス、API トークンを入力して「**接続**」を押します。 |
 
-- API トークンは、Atlassian のアカウント設定で「Create API token」から発行します。「Create API token with scopes」で作成したトークンは「Jira rejected the credentials」で拒否されます（Agent Fleet はサイトの URL に接続し、classic トークンのみ受け付けます）。
+- API トークンは、Atlassian のアカウント設定で「Create API token」から発行します。「Create API token with scopes」で作成したトークンは「Jira rejected the credentials」で拒否されます（Agent Fleet はサイトの URL に接続しますが、サイトの URL は classic トークンのみ受け付けます）。
 - 「**OAuth で接続**」が押せない場合は、テナントに Jira の OAuth アプリが登録されていません。テナント管理者に登録を依頼するか、API トークンで接続してください。
 - 1 回の承認で複数のサイトにアクセスできる場合は、カードの「**対象のサイト**」から課題を取得するサイトを選択します。
 - 接続を解除する場合は、カードの「**切断**」を押します。保存された認証情報はワークスペースから削除されます。

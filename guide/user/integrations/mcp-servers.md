@@ -103,7 +103,7 @@ Setup is complete when the entry reads "**Connected**", displaying access token 
 | More permission needed | A tool requested an ungranted permission, or an administrator added a server, address, or scope to a shared sign-in. Select "**Approve the extra permission**" to re-authenticate. |
 
 - **About "More permission needed"**: Permissions requested by one server's tool appear only on that server's entry—not on sibling servers in a shared sign-in—and are cleared on disconnect or after 30 days. For servers distributed with explicit scopes, permissions outside those scopes are not offered; the entry notes that the tool requires a permission your administrator does not distribute.
-- **Delivered only while signed in**: As with all servers, changes apply from the next session you start.
+- **Delivered only while signed in**: the server is handed to sessions and assistants only while you are signed in. As with all servers, it takes effect from the next session you start.
 - Sessions access the sign-in through a workspace relay; tokens are never written into agent configurations.
 - When the authorization server lacks automatic registration, the UI displays "**A client ID is needed**". Enter the manually registered client ID (and secret if required), then select "**Save and sign in**".
 - Selecting "**Disconnect**" deletes the stored sign-in and revokes it at the authorization server when supported.

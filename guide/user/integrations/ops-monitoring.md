@@ -99,7 +99,7 @@ Tools without a dedicated card (such as Zabbix) can be registered as [MCP server
 - **Alert payloads and logs can contain untrusted external input.** Keep connections read-only during normal triage.
 - When testing write operations, use a dedicated assistant or session and ask explicitly.
 - Read-only keys for PagerDuty and Viewer tokens for Grafana are recommended. Agent Fleet also launches Grafana with write and admin tools disabled, and PagerDuty with write tools disabled.
-- To simply read CloudWatch Logs without configuring a connection, have an agent run `aws logs tail` through [af-aws-exec](../../ref/cli/af-aws-exec.md) with a profile that has log read permissions only.
+- To simply read CloudWatch Logs without configuring a connection, have an agent run `aws logs tail` through [af-aws-exec](../../ref/cli/af-aws-exec.md) with a profile. The profile needs only permission to read logs.
 
 ## Troubleshooting
 

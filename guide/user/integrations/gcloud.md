@@ -18,7 +18,7 @@ Register a Google Cloud profile and log in so agents can run `gcloud`, `kubectl`
 `af-gcloud-exec` runs a single command using a short-lived token for the specified profile. Agents already know how to use it, so prompts such as "list the Cloud Run services in staging" are sufficient.
 
 > [!NOTE]
-> **Cursor does not recognize this tool by default.** When asking Cursor, include the tool and arguments explicitly, such as "run it with `af-gcloud-exec --profile staging --project acme-shop-staging`".
+> **Cursor is the only agent that does not know this tool.** When asking Cursor, include the tool and arguments explicitly, such as "run it with `af-gcloud-exec --profile staging --project acme-shop-staging`".
 
 ## Register a profile
 
@@ -70,7 +70,7 @@ Select "**Log in**" on the profile entry to open the login window.
 Setup is complete when the window reads "**Logged in.**" and the entry shows "**Logged in as …**".
 
 > [!WARNING]
-> **Paste a code only into a login you started yourself.** Nothing proves who initiated a login. Never paste a code into a field, terminal, or chat message presented by someone else (including an agent).
+> **Paste a code only into a login you started yourself, just now.** Nothing proves who initiated a login. Never paste a code into a field, terminal, or chat message presented by someone else (including an agent).
 
 - If the workspace already holds a login for that account, the login completes immediately without a sign-in page.
 - A login not finished within 15 minutes stops. Select "**Start again**" to begin a new one.
@@ -101,7 +101,7 @@ There is no default profile. All logged-in profiles are usable concurrently, and
 
 Google rejects a stored login when it is revoked or when your organization requires periodic re-authentication. The workspace **cannot warn you in advance**; the next command requests a login (via the toast in [Ask an agent](#ask-an-agent)).
 
-However, commands continue to succeed until an already issued token has less than 10 minutes left, so the login prompt can appear up to about 50 minutes after the session ended.
+However, commands continue to succeed until an already issued token has less than 10 minutes left, so the login prompt can appear up to about 50 minutes after the login ended.
 
 ### Log out
 

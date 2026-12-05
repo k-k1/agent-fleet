@@ -18,7 +18,7 @@ Google Cloud のプロファイルを登録してログインしておくと、�
 `af-gcloud-exec` は、指定したプロファイルの有効期限が短いトークンでコマンドを 1 つ実行するツールです。エージェントは初期状態で使い方を認識しているため、「staging の Cloud Run のサービスを一覧して」と指示するだけで使用します。
 
 > [!NOTE]
-> **Cursor はこのツールを標準では認識しません。** Cursor に依頼する場合は、「`af-gcloud-exec --profile staging --project acme-shop-staging` で実行して」のようにツール名と引数を明記してください。
+> **このツールを認識しないのは Cursor だけです。** Cursor に依頼する場合は、「`af-gcloud-exec --profile staging --project acme-shop-staging` で実行して」のようにツール名と引数を明記してください。
 
 ## プロファイルを登録する
 

@@ -108,7 +108,7 @@ With "**Reply to steer (two-way)**" enabled, two commands work inside a session 
 
 With "**Reply to steer (two-way)**" enabled, a standing thread named "🛰 Fleet Operator" is created. Posting there lets you converse with the same [Fleet Operator](../fleet/operator.md) as in the Console to check status, start sessions, or issue instructions.
 
-Destructive or state-changing operations requested from chat (such as deletions) pause at an "Approve / Reject" button before executing:
+Destructive operations requested from chat, such as deletions, pause at an "Approve / Reject" button before executing:
 
 | Reply after pressing | Meaning |
 |---|---|

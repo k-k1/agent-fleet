@@ -18,7 +18,7 @@ Register AWS SSO (IAM Identity Center) profiles and log in so agents can run AWS
 `af-aws-exec` runs a single command with the permissions of the specified profile. Agents already know how to use it, so prompts such as "cdk deploy to staging" are sufficient.
 
 > [!NOTE]
-> **Cursor does not recognize this tool by default.** When asking Cursor, include the tool and profile explicitly, such as "run it with `af-aws-exec --profile Staging`".
+> **Cursor is the only agent that does not know this tool.** When asking Cursor, include the tool and profile explicitly, such as "run it with `af-aws-exec --profile Staging`".
 
 ## Register a profile
 
@@ -145,7 +145,7 @@ Select "**Export as ~/.aws/config**" below the list to download registered profi
 
 - **Turn on "Confirm before use"**: Available in the profile form and recommended for production profiles. When enabled, a session about to use the profile for the first time prompts "**This session wants to use an AWS profile that asks for confirmation**".
   - Selecting "**Allow for this session**" grants access for 8 hours or until the session ends.
-  - The card displays the command (`aws` shows service and operation without arguments); when shown as a notification, clicking the session name opens that session.
+  - The card displays the command (`aws` shows the service and operation when the CLI knows them, never the arguments); when shown as a notification, clicking the session name opens that session.
 - **Add `--account`**: Aborts without executing anything if the account ID does not match. Include it in deploy runbooks and agent instructions.
 
   ```sh
