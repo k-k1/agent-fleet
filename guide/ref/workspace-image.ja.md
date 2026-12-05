@@ -52,7 +52,7 @@ source_of_truth: "バージョンは workspace/Dockerfile、それ以外は scri
 |---|---|---|---|
 | [Claude Code (`claude`)](https://github.com/anthropics/claude-code) | Anthropic のコーディングエージェント | `2.1.337` | [提供元の規約](https://www.anthropic.com/legal/commercial-terms) |
 | [Codex CLI (`codex`)](https://github.com/openai/codex) | OpenAI のコーディングエージェント | `0.174.0` | [Apache-2.0](https://github.com/openai/codex/blob/rust-v0.174.0/LICENSE) |
-| [opencode](https://github.com/anomalyco/opencode) | 多くのモデル提供元で動く、オープンソースのコーディングエージェント | `2.4.4` | [MIT](https://github.com/anomalyco/opencode/blob/v2.4.4/LICENSE) |
+| [opencode](https://github.com/anomalyco/opencode) | 多くのモデル提供元で動く、オープンソースのコーディングエージェント | `2.4.5` | [MIT](https://github.com/anomalyco/opencode/blob/v2.4.5/LICENSE) |
 | [GitHub Copilot CLI (`copilot`)](https://github.com/github/copilot-cli) | GitHub のコーディングエージェント | `1.0.121` | [提供元の規約](https://github.com/github/copilot-cli/blob/v1.0.121/LICENSE.md) |
 | [Antigravity CLI (`agy`)](https://antigravity.google/) | Google のコーディングエージェント | `1.5.24` | [提供元の規約](https://antigravity.google/terms) |
 | [Cursor CLI (`cursor-agent`)](https://cursor.com/) | Cursor のコーディングエージェント | `2026.12.01-2cce722` | [提供元の規約](https://cursor.com/terms-of-service) |
