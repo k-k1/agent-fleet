@@ -205,11 +205,13 @@ func (s *watchSink) OwnerExists(owner string) bool {
 	return ok && !m.Archived
 }
 
-// Unreachable reports, without starting anything, an owner Ready would answer Gone or
-// Unreachable for: its built-ins fall back to the member even while its watches wait.
+// Unreachable reports, without starting anything, an owner Ready would answer Unreachable for:
+// its built-ins fall back to the member even while its watches wait. An owner whose meta is gone
+// or cannot be read is not one: Ready answers Gone for it, and a built-in of a gone owner goes to
+// nobody until its feature retires it.
 func (s *watchSink) Unreachable(name string) bool {
 	m, ok := session.ReadMeta(name)
-	return !ok || m.Archived || !peerTargetAllowed(NormalizeKind(m.Kind)) || isRetired(m)
+	return ok && (m.Archived || !peerTargetAllowed(NormalizeKind(m.Kind)) || isRetired(m))
 }
 
 func (s *watchSink) Ready(name string, now time.Time) watch.Readiness {

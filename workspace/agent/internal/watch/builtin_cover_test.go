@@ -768,3 +768,125 @@ func TestBuiltinSettledAtItsClaimAsksNoReadiness(t *testing.T) {
 		t.Fatalf("asked %d -> %d, built-in %+v", asked, r.sink.asked["a"], b)
 	}
 }
+
+const typeCR = "pr.review.changes_requested"
+
+// observeAt is a built-in read of the subject as of at, the time its call was sent.
+func observeAt(e *Engine, at time.Time, evs ...Event) {
+	e.ObserveBuiltinAsOf(bSubject, at, func(cur json.RawMessage) ([]Event, json.RawMessage, bool) { return evs, cur, true })
+}
+
+// readAt is ev as a watch's read at at reports it.
+func readAt(ev Event, at time.Time) Event {
+	ev.At = at
+	return ev
+}
+
+// A deadline watch made after the built-in told R0 tells R1 as its first notice, within tombWindow
+// of the built-in's notice and before the built-in's cache shows R1: the built-in takes R1 from
+// the tomb and does not tell it again once the watch ends. A cache refreshed before the watch's
+// read still shows no change request; that is lag, not an end.
+func TestBuiltinChangeRequestAWatchToldAsItsFirstNoticeIsToldOnce(t *testing.T) {
+	r := newCoverRig(t)
+	r.sink.answer = Ready
+	observeAt(r.e, r.c.now(), ev(typeCR, "1"))
+	r.tick()
+	r.c.add(time.Minute)
+	observeAt(r.e, r.c.now()) // R0 ended
+	w := r.watch(UntilDeadline, typeCR)
+	r.src.events = []Event{readAt(ev(typeCR, "701"), r.c.now().Add(time.Minute))}
+	r.tick()
+	observeAt(r.e, r.c.now().Add(-30*time.Second))
+	r.tick()
+	observeAt(r.e, r.c.now(), ev(typeCR, "2"))
+	r.ticks(2)
+	r.e.Unsubscribe("a", w.ID)
+	r.ticks(2)
+	if got := r.told(); got != "a:"+typeCR+":1,a:"+typeCR+":701" {
+		t.Fatalf("told = %s", got)
+	}
+}
+
+// A watch's first notice that is a late copy of the change request the built-in told leaves no
+// tomb for the next one: a built-in read sent after the watch's that shows it ended ends the tomb,
+// also when that read is taken in after the watch's delivery, and a tomb is not made from a watch
+// read older than such a read (a delivery that waited for its owner).
+func TestBuiltinLateCopyOfAToldChangeRequestDoesNotTakeTheNext(t *testing.T) {
+	for _, order := range []string{"read after delivery", "read before delivery", "older read after delivery"} {
+		r := newCoverRig(t)
+		r.sink.answer = Ready
+		observeAt(r.e, r.c.now(), ev(typeCR, "1"))
+		r.tick()
+		r.watch(UntilFirst, typeCR)
+		read := r.c.now().Add(time.Minute)
+		r.src.events = []Event{readAt(ev(typeCR, "700"), read)} // still R0
+		switch order {
+		case "read after delivery":
+			r.tick()
+			r.c.add(time.Minute)
+			observeAt(r.e, r.c.now()) // R0 ended
+		case "read before delivery":
+			r.sink.answer = Wait
+			r.tick()
+			r.c.add(time.Minute)
+			observeAt(r.e, r.c.now())
+			r.sink.answer = Ready
+			r.tick()
+		default:
+			r.sink.answer = Wait
+			r.ticks(3)
+			r.sink.answer = Ready
+			r.tick()
+			observeAt(r.e, read.Add(30*time.Second))
+		}
+		r.ticks(2)
+		observeAt(r.e, r.c.now(), ev(typeCR, "2"))
+		r.ticks(2)
+		if got := r.told(); got != "a:"+typeCR+":1,a:"+typeCR+":700,a:"+typeCR+":2" {
+			t.Fatalf("%s: told = %s", order, got)
+		}
+	}
+}
+
+// A watch that told a change request before tells R1 and ends; the built-in's reads then show R1
+// withdrawn and another change request, R2. The tomb kept for R1 ended with it, so R2 is told.
+func TestBuiltinTombOfAWatchThatToldBeforeEndsWithItsChangeRequest(t *testing.T) {
+	r := newCoverRig(t)
+	r.sink.answer = Ready
+	w := r.watch(UntilDeadline, typeCR)
+	r.src.events = []Event{readAt(ev(typeCR, "700"), r.c.now().Add(time.Minute))}
+	r.tick()
+	observeAt(r.e, r.c.now(), ev(typeCR, "1"), threads("1", 2))
+	r.tick() // the tomb of 700 takes R0; the built-in tells the threads
+	r.c.add(time.Minute)
+	observeAt(r.e, r.c.now(), threads("1", 2)) // R0 ended
+	r.src.events = []Event{readAt(ev(typeCR, "701"), r.c.now().Add(time.Minute))}
+	r.tick()
+	r.e.Unsubscribe("a", w.ID)
+	r.c.add(time.Minute)
+	observeAt(r.e, r.c.now(), threads("1", 2)) // R1 withdrawn
+	observeAt(r.e, r.c.now().Add(time.Minute), ev(typeCR, "2"), threads("1", 2))
+	r.ticks(2)
+	want := "a:" + typeCR + ":700,a:" + typeThreads + ":1,a:" + typeCR + ":701,a:" + typeCR + ":2"
+	if got := r.told(); got != want {
+		t.Fatalf("told = %s", got)
+	}
+}
+
+// A built-in with a member fallback whose owner is gone (Ready answers Gone; Unreachable does not
+// say so) goes to nobody, though the owner's watch told it: only an owner that exists and can take
+// no notice falls back to the member.
+func TestBuiltinOfAGoneOwnerDoesNotGoToTheMember(t *testing.T) {
+	r := newCoverRig(t)
+	r.watch(UntilDeadline, typeChecksFailed)
+	r.src.events = []Event{ev(typeChecksFailed, "h1:fp")}
+	r.sink.answer = Ready
+	r.tick()
+	r.c.add(tombWindow)
+	observe(r.e, ev(typeChecksFailed, "h1"))
+	r.sink.answer = Gone
+	r.ticks(2)
+	if len(r.sink.member) != 0 {
+		t.Fatalf("member = %v", r.sink.member)
+	}
+}

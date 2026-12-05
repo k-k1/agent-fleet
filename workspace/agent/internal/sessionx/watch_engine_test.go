@@ -558,14 +558,18 @@ func TestWatchRoutesAReleasesReferenceToItsSource(t *testing.T) {
 	}
 }
 
-// Unreachable agrees with Ready on who can take no notice, and starts nobody.
+// Unreachable agrees with Ready on who can take no notice, and starts nobody. A gone owner (no
+// meta) is Gone, not Unreachable: its built-ins do not go to the member.
 func TestWatchSinkUnreachableStartsNobody(t *testing.T) {
 	f := newWatchFixture(t)
 	session.WriteMeta(session.Meta{Name: "a", Kind: session.KindClaude, Dir: t.TempDir()})
 	session.WriteMeta(session.Meta{Name: "old", Kind: session.KindClaude, Dir: t.TempDir(), Archived: true})
 	s := newWatchSink()
-	if s.Unreachable("a") || !s.Unreachable("old") || !s.Unreachable("missing") {
+	if s.Unreachable("a") || !s.Unreachable("old") || s.Unreachable("missing") {
 		t.Fatalf("a %v, old %v, missing %v", s.Unreachable("a"), s.Unreachable("old"), s.Unreachable("missing"))
+	}
+	if r := s.Ready("missing", time.Now()); r != watch.Gone {
+		t.Fatalf("Ready(missing) = %v", r)
 	}
 	if len(f.started) != 0 {
 		t.Fatalf("started %v", f.started)
