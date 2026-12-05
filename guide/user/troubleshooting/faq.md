@@ -18,7 +18,7 @@ Initial troubleshooting checks and brief answers to common questions. For specif
 
 ## Restoring a removed session
 
-Yes, sessions can be restored depending on how they were removed.
+Removed sessions can be restored; the method depends on how they were removed.
 
 | Action | Recovery method |
 |---|---|
@@ -53,7 +53,7 @@ You can monitor progress and send short replies from a phone; open the left pane
 
 ## Using Agent Fleet without the terminal
 
-Yes. Giving instructions to sessions, answering prompts, reading files, and committing changes all work through Console buttons and input fields.
+You can use Agent Fleet without opening the terminal. Giving instructions to sessions, answering prompts, reading files, and committing changes all work through Console buttons and input fields.
 
 ## Differences between assistant chat and sessions
 
@@ -70,7 +70,7 @@ Memos are never delivered automatically. When you trigger delivery, they are sen
 
 ## Running multiple tasks in parallel
 
-Yes. Giving each session its own worktree prevents edits from colliding. A separate worktree is created by default ([Work in parallel with worktrees](../sessions/worktrees.md)).
+You can run multiple tasks concurrently. Giving each session its own worktree prevents edits from colliding. A separate worktree is created by default ([Work in parallel with worktrees](../sessions/worktrees.md)).
 
 ## opencode does not appear under new session kinds
 
@@ -88,13 +88,13 @@ Both of the following conditions must be met on the `opencode` card under **⚙ 
 
 See [Connect OpenCode](../agents/opencode.md#choose-the-billing) for details.
 
-## Whether "Models to exclude" prevents billing
+## Models to exclude and billing
 
-No. This setting prevents accidental selection rather than enforcing billing blocks. Excluded models disappear from the launch dialog, settings, and assistant lists, and launches specifying them by name are refused, but direct CLI commands inside a terminal (such as `/model`) are not blocked ([Choose an agent](../agents/choose.md#exclude-models)).
+This setting does not prevent billing; it prevents accidental selection. Excluded models disappear from the launch dialog, settings, and assistant lists, and launches specifying them by name are refused, but direct CLI commands inside a terminal (such as `/model`) are not blocked ([Choose an agent](../agents/choose.md#exclude-models)).
 
 ## Recipient access after stopping a share
 
-No. Stopping a share revokes future access only; anything the recipient already viewed or saved cannot be recalled. Always confirm a conversation contains no secrets before sharing, as nothing detects them automatically ([Share a conversation](../team/share.md)).
+Stopping a share revokes future access only; anything the recipient already viewed or saved cannot be recalled. Always confirm a conversation contains no secrets before sharing, as nothing detects them automatically ([Share a conversation](../team/share.md)).
 
 ## Builds fail or freeze due to out-of-memory errors
 

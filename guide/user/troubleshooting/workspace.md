@@ -28,7 +28,7 @@ The workspace is running, but the Agent inside it has not responded for several 
 - Running sessions become stopped and can be resumed afterward.
 - If the Agent recovers on its own, the badge clears automatically.
 - Tenant administrators are also notified and can force-stop the workspace from the member details screen.
-- On deployments where automatic stop is enabled, a workspace that remains unresponsive for the configured duration stops automatically with the notification **"Your workspace was stopped because it stopped responding"**. Start it again to continue.
+- On deployments where the operator has enabled automatic stop, a workspace that remains unresponsive for the configured duration stops automatically with the notification **"Your workspace was stopped because it stopped responding"**. Start it again to continue.
 
 To prevent out-of-memory conditions, inspect memory consumption in [See your machine and its usage](../workspace/machine.md) and reduce the number of concurrent builds.
 

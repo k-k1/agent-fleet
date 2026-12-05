@@ -48,7 +48,7 @@ This error occurs if the log was deleted before the first backup was taken, or i
 See [Stop and resume a session](../sessions/stop-resume.md#resume-a-session) for resume steps.
 
 > [!NOTE]
-> Older sessions without a recorded completed turn in Agent Fleet cannot detect a missing log and start with an empty conversation without warning.
+> For older sessions without a recorded completed turn, Agent Fleet cannot detect a missing log; they start with an empty conversation without warning.
 
 ## "Couldn't restore the conversation log from the backup"
 
@@ -66,7 +66,7 @@ Transient interruptions are resumed automatically by the settings below, all of 
 | **"Auto-resume after a usage limit resets"** in **⚙ Settings → Agents** | [Claude](../agents/claude.md) supports AF scheduling, Claude's built-in continuation, or manual resume. Codex (Managed) can schedule one resume at reset time. A scheduled resume executed while the session was stopped or moving is not re-scheduled for 12 hours; send a message to continue. |
 | **"Auto-resume interrupted turns"** in **⚙ Settings → Assistant** | Resumes turns of a session directed by the assistant (up to twice consecutively). |
 
-Interruptions caused by invalid requests, exhausted credits, or oversized prompts fail identically on retry and are not auto-resumed. Check the notification or error message, fix the cause, and resend.
+Interruptions caused by the request content itself, exhausted credits, or oversized prompts fail identically on retry and are not auto-resumed. Check the notification or error message, fix the cause, and resend.
 
 ## "The first prompt for … was not sent"
 

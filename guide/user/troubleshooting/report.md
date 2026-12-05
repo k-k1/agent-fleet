@@ -25,13 +25,13 @@ If the symptom pages (listed under Related in [Frequently asked questions](faq.m
 2. Describe what happened, what you expected, and the exact messages displayed.
 3. Submit the issue.
 
-From within a session, you can also ask the agent to draft and file the issue for you.
+From within a session, you can also ask the agent to "file this bug as an issue".
 
 ## Information to remove before posting
 
 **The repository is public.** Before pasting logs, screenshots, or error text, always redact sensitive organizational data. If you ask an agent to file the issue, you can instruct it to strip secrets from logs and error messages first.
 
-- Secrets (tokens, passwords, API keys)
+- Secrets (tokens, passwords, and keys such as API keys or private keys)
 - Internal hostnames and URLs
 - Tenant and customer names
 

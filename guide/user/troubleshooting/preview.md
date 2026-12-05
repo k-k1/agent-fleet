@@ -73,7 +73,7 @@ To skip app configuration or isolate the cause, use **"Open in pane"**. Because 
 |---|---|
 | `disconnected` | Usually indicates a transient network drop. Confirm the workspace is running and select **"Reconnect"**. |
 | `crashed` | The browser process inside the workspace exited. Select **"Reconnect"** to reopen it. |
-| Repeatedly exits within a short period | Insufficient memory. Reduce heavy builds, file watchers, and open browser panes (keep at most two open concurrently). |
+| Repeatedly exits within a short period | Insufficient memory. Reduce heavy builds, file watchers, and open browser panes (at most two can be open at once). |
 
 Inspect workspace memory usage in [See your machine and its usage](../workspace/machine.md#see-the-usage).
 

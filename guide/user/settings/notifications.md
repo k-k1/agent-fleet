@@ -41,12 +41,12 @@ Open **⚙ Settings → "Notifications"**. The "**What each notification does**"
 | Pull requests | Sent when a session's pull request becomes ready to merge, is merged or closed, hits a merge conflict, or receives CI or review feedback that could not be delivered directly to the session. |
 | Rate limit | Sent when a session hits a rate limit or resumes after one. |
 | Scheduled runs | Sent when a scheduled run finishes, fails, or is skipped. |
-| Handoffs | Sent when a handoff is offered, accepted, expired, or launches a session from one you returned. |
+| Handoffs | Sent when a handoff is offered, accepted, or expired, or when a session starts from a handoff you returned. |
 | Cloud sign-in | Sent when AWS or Google Cloud requires sign-in, or an SSO session is about to expire. |
 | Terminal notifications | Sent when a program inside a session emits an OSC 9, 99, or 777 notification. |
 | Budget stops | Sent when a session stops because its estimated spend reached the budget limit. |
 | Auto-run | Sent when a run is overdue, auto-run pauses or waits for input, or a run could not be confirmed ([Run memos automatically](../chat/memo-auto-run.md#notifications)). |
-| Other notices | Sent for assistant chat pauses or context-limit warnings, submodule syncs, stop-after-turn events, aborted starts, and other notice kinds. |
+| Other notices | Sent for assistant chat pauses or context-limit warnings, submodule syncs, stop-after-turn events, aborted starts, and any new notice kinds. |
 
 "**Needs your answer**", "**Handoffs**", "**Cloud sign-in**", and "**Budget stops**" require user action, so their unread dots cannot be turned off.
 
@@ -126,7 +126,7 @@ Open the bell icon at the top of the screen to view the **notification center**,
 - If the "**Push to this device**" section is missing, Web Push is disabled on this deployment. Contact the deployment administrator.
 - On an iPhone, push notifications work only on iOS 16.4 or later when the Console is opened from its Home Screen icon.
 - Confirm that "**Push notifications on this device**" is on, the relevant kind and origin switches are enabled, and the device appears under "**Devices**".
-- Sessions open on another device are not pushed. Close the session or navigate away on the other device; active-screen reports expire 45 seconds after the last heartbeat. Suppressed pushes are not queued for later delivery.
+- Sessions open on another device are not pushed. Close the session or navigate away on the other device; active-screen reports expire 45 seconds after the last heartbeat. Suppressed pushes are not sent later; delivery resumes with the next notification.
 
 ### Voice notifications stay silent
 
@@ -135,7 +135,7 @@ Open the bell icon at the top of the screen to view the **notification center**,
 
 ## Related
 
-- [Read a session's state](../sessions/status.md): entry marks and the red dot
+- [Read a session's state](../sessions/status.md): state marks and the red dot
 - [Connect Discord and Slack](../integrations/chat-bridge.md)
 - [Use read-aloud](read-aloud.md)
 - [Use it on a phone](../start/phone.md)
