@@ -481,6 +481,10 @@ func HandleWatchCreate(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteErr(w, http.StatusBadRequest, "refused", ref.Reason)
 			return
 		}
+		if errors.Is(err, watch.ErrStateUnreadable) {
+			httpx.WriteErr(w, http.StatusServiceUnavailable, "state_unreadable", err.Error())
+			return
+		}
 		httpx.WriteErr(w, http.StatusBadGateway, "source_failed", err.Error())
 		return
 	}

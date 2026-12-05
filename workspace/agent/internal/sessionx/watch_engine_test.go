@@ -584,3 +584,21 @@ func TestWatchDiskStoreTellsDamageFromAFailedRead(t *testing.T) {
 		t.Fatalf("a failed read: found=%v err=%v, want an error that is not ErrStateDamaged", found, err)
 	}
 }
+
+// A watch asked for while the state cannot be read is answered as a passing failure of this
+// Workspace, not of the provider, so the caller knows to try again.
+func TestWatchCreateWhileTheStateCannotBeReadIsUnavailable(t *testing.T) {
+	newWatchFixture(t)
+	session.WriteMeta(session.Meta{Name: "a", Kind: session.KindClaude, Dir: t.TempDir()})
+	if err := os.MkdirAll(watchStateStore.Path(watchStateKey), 0o700); err != nil { // a read that fails
+		t.Fatal(err)
+	}
+	useWatchEngine(t, watch.New(watchDiskStore{}, newWatchSink(), stubSource{}))
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/sessions/a/watches", strings.NewReader(`{"ref":"o/r#1","types":["pr.merged"]}`))
+	req.SetPathValue("name", "a")
+	HandleWatchCreate(rec, req)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "state_unreadable") {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+}

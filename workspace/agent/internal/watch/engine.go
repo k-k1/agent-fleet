@@ -249,8 +249,33 @@ func (e *Engine) retryLoadLocked() {
 		return
 	}
 	log.Printf("watch: the stored state can be read again")
+	fallback := e.state
 	e.state, e.loadFailed, e.saveRefusedLogged = st, false, false
 	e.normalizeLocked()
+	e.adoptBuiltinsLocked(fallback)
+}
+
+// adoptBuiltinsLocked keeps the built-ins made on the fallback that the state just read has no
+// record of, live or retired, with their subject's cursor when the state read has none. Their
+// feature moves on as it observes (a PR notice's link records the merge it fed), so a pending
+// event dropped with the fallback would be taken for history on the next sweep and never told.
+// A built-in the state read already has keeps its own record: its older cursor makes the next
+// observation find the change again.
+func (e *Engine) adoptBuiltinsLocked(fallback State) {
+	for _, s := range fallback.Subs {
+		if s.Builtin == "" || s.Done || e.subIndexLocked(s.ID) >= 0 {
+			continue
+		}
+		if _, retired := e.state.Retired[s.ID]; retired {
+			continue
+		}
+		e.state.Subs = append(e.state.Subs, cloneSub(s))
+		if cur, ok := fallback.Cursors[s.Subject]; ok {
+			if _, has := e.state.Cursors[s.Subject]; !has {
+				e.state.Cursors[s.Subject] = append(json.RawMessage(nil), cur...)
+			}
+		}
+	}
 }
 
 // normalizeLocked prepares a state just read for use.
@@ -279,6 +304,14 @@ func (e *Engine) normalizeLocked() {
 	}
 }
 
+// ErrStateUnreadable is Subscribe's answer while the stored state could not be read and saves are
+// refused: nothing was booked or recorded, and the same call can succeed once a read passes.
+var ErrStateUnreadable = errors.New("the watch state cannot be read right now, so nothing was recorded; try again in a minute")
+
+// savesRefusedLocked reports whether save refuses now: the last read failed, and not because the
+// state is damaged.
+func (e *Engine) savesRefusedLocked() bool { return e.loadFailed && !e.loadDamaged }
+
 // save writes the state, and reports whether it is on disk. While the stored state could not be
 // read it refuses, unless that read found the state damaged: the state in use is then the
 // fallback plus what changed since, and writing it would replace every watch and timer the
@@ -286,7 +319,7 @@ func (e *Engine) normalizeLocked() {
 // save to every caller, as a full disk is: what changed stays in memory, and the next read that
 // succeeds replaces it with the stored state.
 func (e *Engine) save() bool {
-	if e.loadFailed && !e.loadDamaged {
+	if e.savesRefusedLocked() {
 		if !e.saveRefusedLogged {
 			log.Printf("watch: not saving over a stored state that could not be read")
 			e.saveRefusedLogged = true
@@ -367,7 +400,10 @@ func (e *Engine) Subscribe(ctx context.Context, r Request) (Subscription, error)
 	e.mu.Lock()
 	e.load()
 	var err error
-	if !e.mayRepeatLocked(r, until) {
+	if e.savesRefusedLocked() {
+		// Before Resolve and a wake booking: neither could be recorded.
+		err = ErrStateUnreadable
+	} else if !e.mayRepeatLocked(r, until) {
 		if err = e.limitsLocked(r.Owner); err == nil {
 			if err = e.requesterLimitLocked(r.maker()); err == nil {
 				err = e.sourceLimitLocked(src)
@@ -464,6 +500,9 @@ func (e *Engine) Subscribe(ctx context.Context, r Request) (Subscription, error)
 	if !e.save() {
 		e.state.Subs = e.state.Subs[:len(e.state.Subs)-1]
 		e.dropUnwatchedLocked()
+		if e.savesRefusedLocked() {
+			return Subscription{}, ErrStateUnreadable
+		}
 		return Subscription{}, errors.New("the watch could not be saved")
 	}
 	e.readingMu.Lock()
@@ -885,7 +924,11 @@ func (e *Engine) Tick(ctx context.Context) {
 	if dirty {
 		e.save()
 	}
-	cands := e.candidatesLocked()
+	var cands []candidate
+	if !e.savesRefusedLocked() {
+		// A claim could not be saved: asking the owners would only start stopped ones for nothing.
+		cands = e.candidatesLocked()
+	}
 	onRead := e.OnRead
 	e.mu.Unlock()
 
