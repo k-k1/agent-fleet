@@ -92,8 +92,18 @@ af start
   `AF_NO_AUTOUPDATE=1 bash install.sh`.
 - To install a specific release, put `AF_VERSION=x.y.z` before `bash` on the
   right side of the pipe. Replace `x.y.z` with the release number, omitting the
-  leading `v`. To pin updates too, set `Environment=AF_VERSION=x.y.z` in both the
-  `agent-fleet.service` and `agent-fleet-update.service` user units.
+  leading `v`. To pin the daily timer too, run `systemctl --user edit agent-fleet-update.service`
+  and save these two lines as a drop-in (it survives rerunning the installer; editing
+  the unit file itself does not):
+
+  ```ini
+  [Service]
+  Environment=AF_VERSION=x.y.z
+  ```
+
+  Check it with `systemctl --user show agent-fleet-update.service -p Environment`.
+  The pin covers the timer only: to stay on one release, also pass `AF_VERSION=x.y.z`
+  when you rerun the installer and when you run `af update` yourself.
 - For details (host requirements, air-gap installs, running as a service,
   optional text-to-speech with VOICEVOX / Zundamon, limitations) see the
   `README.md` bundled inside the tar.

@@ -32,9 +32,12 @@ Stop the Control Plane before running `af reset`. The command exits with an erro
 # 1. If you set up the systemd user unit, stop and remove it first
 systemctl --user disable --now agent-fleet 2>/dev/null
 systemctl --user disable --now agent-fleet-update.timer 2>/dev/null   # auto-update timer
-rm -f ~/.config/systemd/user/agent-fleet.service \
-      ~/.config/systemd/user/agent-fleet-update.service \
-      ~/.config/systemd/user/agent-fleet-update.timer
+# Units created by the guide live in ~/.config; the installer's units and drop-ins live in
+# ${XDG_CONFIG_HOME:-$HOME/.config} as it was when you ran install.sh (set it the same way here).
+rm -f -- ~/.config/systemd/user/agent-fleet.service
+U="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+rm -f -- "$U/agent-fleet-update.service" "$U/agent-fleet-update.timer"
+rm -rf -- "$U/agent-fleet.service.d" "$U/agent-fleet-update.service.d"   # drop-ins of these units (everything in them)
 # otherwise just stop `af start` with Ctrl-C
 
 # 2. Wipe all data (skip to keep it — data is separate from the program)
