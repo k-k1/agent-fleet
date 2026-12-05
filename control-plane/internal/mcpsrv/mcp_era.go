@@ -266,9 +266,17 @@ func (a API) identity(ctx context.Context) ServerIdentity {
 // serverInfo is emitted BOTH top-level (SEP-2575's DiscoverResult schema) and under
 // `_meta` (the draft docs' example) because the two disagree and extra fields are
 // harmless — a client reading either shape finds it.
+//
+// ttlMs / cacheScope are required as on the list results: the discover result is
+// cacheable in 2026-07-28. codex 0.173's client reads an answer as a DiscoverResult only
+// when both are present and otherwise fails the server without falling back to
+// initialize (measured over stdio against the Workspace's own server, #5803).
+// private matches tools/list: nothing here needs a shared cache to be correct.
 func mcpDiscoverResult(info map[string]any, instructions string) map[string]any {
 	res := map[string]any{
 		"resultType":        "complete",
+		"ttlMs":             60000,
+		"cacheScope":        "private",
 		"supportedVersions": mcpSupportedVersions,
 		"capabilities":      map[string]any{"tools": map[string]any{}},
 		"serverInfo":        info,

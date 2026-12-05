@@ -70,6 +70,12 @@ func TestMCPDiscoverAdvertisesBothEras(t *testing.T) {
 	if res["resultType"] != "complete" {
 		t.Fatalf("resultType = %v (new-era clients read it as required)", res["resultType"])
 	}
+	if ms, ok := res["ttlMs"].(int); !ok || ms < 0 {
+		t.Fatalf("ttlMs = %v, want a non-negative number: codex 0.173 cannot read the answer without it (#5835)", res["ttlMs"])
+	}
+	if res["cacheScope"] != "private" {
+		t.Fatalf("cacheScope = %v, want \"private\" (required by codex 0.173, #5835)", res["cacheScope"])
+	}
 	vers, _ := res["supportedVersions"].([]string)
 	if len(vers) == 0 || vers[0] != mcpVersionStateless {
 		t.Fatalf("supportedVersions = %v, want newest-first starting %q", vers, mcpVersionStateless)
