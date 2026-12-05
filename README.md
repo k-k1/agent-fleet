@@ -65,9 +65,11 @@ data on infrastructure that organization manages. Agent and integration features
 to external services, including model providers, Git hosts, and chat services, depending
 on the accounts and configuration in use.
 
-Workspace isolation depends on the target. Docker Compose uses per-member containers
-with cgroup CPU and memory limits. ECS uses tasks, and Kubernetes uses pods.
+Workspace isolation depends on the target. Docker Compose uses per-member containers,
+ECS uses tasks, and Kubernetes uses pods. All three set CPU and memory limits per workspace.
 The single-user native package uses a bubblewrap sandbox without cgroup limits.
+See [Deployment targets](guide/ref/deploy-targets.md) for the differences.
+
 A compromise of the Control Plane or its infrastructure breaks
 workspace isolation within that deployment. On AWS, use a separate AWS account for
 each organization’s deployment.

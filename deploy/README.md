@@ -4,13 +4,14 @@ This directory contains deployment templates, local development helpers, and rel
 tooling for Agent Fleet. For a published release, start with the installation guide
 for your target. See [Choose where to deploy](../guide/operate/choose.md) for the
 target comparison and [Develop from source](../README.md#develop-from-source) for local development.
+Docker Compose, ECS, and Kubernetes all set CPU and memory limits per workspace.
 
 | Path | Purpose |
 |------|---------|
-| [`compose/`](compose/README.md) | Docker Compose on one Linux host, with cgroup CPU and memory limits per workspace. [Install with Docker Compose](../guide/operate/compose/install.md). |
+| [`compose/`](compose/README.md) | Docker Compose on one Linux host. [Install with Docker Compose](../guide/operate/compose/install.md). |
 | [`aws/ec2-single/`](aws/ec2-single/README.md) | Docker Compose on one AWS EC2 instance. [Install from AWS CloudShell](../guide/operate/aws-ec2-single.md#build-from-aws-cloudshell) and select `ec2-single`. |
 | [`aws/ecs/`](aws/ecs/README.md) | Amazon ECS with task-level workspace isolation. Includes CloudFormation templates and `release-ecr.sh` for publishing images to Amazon ECR. [Build on ECS](../guide/operate/aws-ecs/install.md). |
-| [`native/`](native/README.md) | Single-user Linux or WSL2 with a bubblewrap workspace sandbox and no cgroup CPU or memory limits. [Install the native package](../guide/operate/native/install.md). |
+| [`native/`](native/README.md) | Single-user Linux or WSL2 without Docker. Workspaces use a bubblewrap sandbox without cgroup CPU or memory limits. [Install the native package](../guide/operate/native/install.md). |
 | [`kubernetes/`](kubernetes/README.md) | Kustomize base and overlays for the Control Plane, RBAC, and NetworkPolicies. GKE Standard is the primary target for `AF_RUNTIME=kubernetes`. |
 | [`gcp/gke/`](gcp/gke/README.md) | Terraform around a GKE cluster for the `kubernetes` profile (VPC, cluster, Cloud SQL, NAT, load balancer certificate, IAM). |
 | [`release/`](release/) | Release build & publish tooling: `build.sh` (artifact orchestrator), `publish-dist.sh` (GitHub Releases publish), `dist-repo/` (seed of the public distribution repo incl. `install.sh`). |
