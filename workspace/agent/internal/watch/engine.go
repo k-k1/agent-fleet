@@ -677,13 +677,20 @@ func (e *Engine) Tick(ctx context.Context) {
 			batches[d.source] = append(batches[d.source], d)
 			continue
 		}
+		var readers map[string]bool
+		if reportsLevels(src) {
+			// Taken before the read's own deadline starts: waiting for the lock is not reading.
+			e.mu.Lock()
+			readers = e.readersLocked(d.id)
+			e.mu.Unlock()
+			if ctx.Err() != nil {
+				break
+			}
+		}
 		pctx, cancel := context.WithTimeout(ctx, e.pollTimeout)
 		if !d.freshSince.IsZero() {
 			pctx = WithPokedSince(pctx, d.freshSince)
 		}
-		e.mu.Lock()
-		readers := e.readersLocked(d.id)
-		e.mu.Unlock()
 		started := e.now()
 		evs, cur, hint, err := src.Poll(pctx, d.id, d.cursor, d.want)
 		cancel()
@@ -710,11 +717,13 @@ func (e *Engine) Tick(ctx context.Context) {
 				req[i] = PollItem{Subject: d.id, Cursor: d.cursor, Want: d.want}
 			}
 			readers := make([]map[string]bool, len(chunk))
-			e.mu.Lock()
-			for i, d := range chunk {
-				readers[i] = e.readersLocked(d.id)
+			if reportsLevels(src) {
+				e.mu.Lock()
+				for i, d := range chunk {
+					readers[i] = e.readersLocked(d.id)
+				}
+				e.mu.Unlock()
 			}
-			e.mu.Unlock()
 			pctx, cancel := context.WithTimeout(ctx, e.pollTimeout)
 			started := e.now()
 			got := bp.PollBatch(pctx, req)
@@ -800,14 +809,8 @@ func (e *Engine) Tick(ctx context.Context) {
 		}
 		ss.NextPoll = now.Add(after)
 		var late map[string]bool
-		if src, ok := e.Source(p.source); ok {
-			if lr, ok := src.(LevelReporter); ok && lr.ReportsLevels() {
-				late = e.lateLocked(p.id, p.readers)
-			}
-		}
-		if len(late) > 0 {
-			// The read the late watches asked for (Subscribe zeroed NextPoll) is still owed.
-			ss.NextPoll = time.Time{}
+		if src, ok := e.Source(p.source); ok && reportsLevels(src) {
+			late = e.lateLocked(p.id, p.readers)
 		}
 		e.state.Subjects[p.id] = ss
 		e.matchLocked(p.id, p.events, late)
@@ -1298,6 +1301,12 @@ func (e *Engine) dueLocked(now time.Time) []dueSubject {
 	return out
 }
 
+// reportsLevels says whether src is a LevelReporter that reports levels.
+func reportsLevels(src Source) bool {
+	lr, ok := src.(LevelReporter)
+	return ok && lr.ReportsLevels()
+}
+
 // readersLocked returns the IDs of the subscriptions a read of id that starts now is for.
 func (e *Engine) readersLocked(id SubjectID) map[string]bool {
 	out := map[string]bool{}
@@ -1328,16 +1337,26 @@ func (e *Engine) lateLocked(id SubjectID, readers map[string]bool) map[string]bo
 // matchLocked queues, for every subscription to id, the events it selects and was not told in
 // that version. A newer state of a type replaces an older one still pending, so a session that
 // could not be told for a while hears the latest state per type, not the whole history. The
-// subscriptions in late were made while the read was in flight and wait for the next one.
+// subscriptions in late were made while the read was in flight: of a level, they are told only
+// what began after they were made (LevelReporter).
 func (e *Engine) matchLocked(id SubjectID, events []Event, late map[string]bool) {
 	for i := range e.state.Subs {
 		s := &e.state.Subs[i]
-		if s.Subject != id || s.Done || s.Builtin != "" || endedPending(*s) || late[s.ID] {
+		if s.Subject != id || s.Done || s.Builtin != "" || endedPending(*s) {
 			continue // an ended notice is the last thing that subscription hears
 		}
 		for _, ev := range events {
 			if !selects(s.Types, ev.Type) || !TokenOK(ev.Type) {
 				continue
+			}
+			if late[s.ID] {
+				began := ev.Since
+				if began.IsZero() {
+					began = ev.Occurred
+				}
+				if !began.After(s.Created) {
+					continue // it may have ended before this subscription was made
+				}
 			}
 			if !ev.Occurred.IsZero() && !ev.Occurred.After(s.Created) {
 				continue // it happened before this subscription was made: history for it

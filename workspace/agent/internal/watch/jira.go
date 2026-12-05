@@ -127,6 +127,7 @@ func (j *Jira) MinPollInterval() time.Duration { return jiraMinPoll }
 
 // ReportsLevels implements LevelReporter: every read reports the status, target and resolution
 // that hold on the ticket now, versioned by the cursor's entry counts, and consumes none of them.
+// A target and a resolution carry their entry time as Since; the status move carries Occurred.
 func (*Jira) ReportsLevels() bool { return true }
 
 func (j *Jira) clock() time.Time {
@@ -659,12 +660,14 @@ func (j *Jira) Poll(ctx context.Context, subject SubjectID, raw json.RawMessage,
 			}
 		case "category":
 			if jiraCategories[target] && t.Category == target {
-				ev = &Event{Version: "e" + strconv.Itoa(cur.CategoryEntries),
+				ev = &Event{Version: "e" + strconv.Itoa(cur.CategoryEntries), Since: jiraTimeOrZero(t.CategoryChanged),
 					Summary: fmt.Sprintf("%s reached the %s status category.", ref, target)}
 			}
 		case "status":
 			if t.StatusID == target {
-				ev = &Event{Version: "e" + strconv.Itoa(cur.StatusEntries),
+				// StatusSince is the `updated` of the first answer in this status: never before the
+				// move, so a late watch is never kept from a move made after it.
+				ev = &Event{Version: "e" + strconv.Itoa(cur.StatusEntries), Since: jiraTimeOrZero(cur.StatusSince),
 					Summary: fmt.Sprintf("%s reached the watched status (%s category).", ref, category)}
 			}
 		}
@@ -675,7 +678,8 @@ func (j *Jira) Poll(ctx context.Context, subject SubjectID, raw json.RawMessage,
 	}
 	if wants(EventJiraResolved) && t.Resolved {
 		events = append(events, Event{Source: JiraKind, Subject: subject, Type: EventJiraResolved, Version: "e" + strconv.Itoa(cur.ResolveEntries),
-			Summary: ref + " was resolved.", Data: []DataItem{{Text: "resolution: " + t.Resolution}, statusData}, At: at})
+			Summary: ref + " was resolved.", Data: []DataItem{{Text: "resolution: " + t.Resolution}, statusData}, At: at,
+			Since: jiraTimeOrZero(t.ResolutionDate)})
 	}
 	out, _ := json.Marshal(cur)
 	return events, out, Hint{After: jiraPollAfter}, nil
@@ -689,6 +693,12 @@ func jiraTime(s string) (time.Time, bool) {
 		}
 	}
 	return time.Time{}, false
+}
+
+// jiraTimeOrZero is jiraTime's instant, or zero when s does not parse.
+func jiraTimeOrZero(s string) time.Time {
+	t, _ := jiraTime(s)
+	return t.UTC()
 }
 
 // jiraSame reports whether a and b are the same instant; a string compare when either does not parse.

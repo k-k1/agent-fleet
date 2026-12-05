@@ -923,14 +923,18 @@ func TestJiraReadEndingInTheNextMinuteCountsThere(t *testing.T) {
 	}
 }
 
-// jiraAfterPoll is the Jira source with a hook that runs once a read has its answer and before
-// the engine takes it: what happens there happens while the read is in flight.
-type jiraAfterPoll struct {
+// jiraHooked is the Jira source with hooks that run once, before a read is sent and after it has
+// its answer, both before the engine takes it: what they do happens while the read is in flight.
+type jiraHooked struct {
 	*Jira
-	after func()
+	before, after func()
 }
 
-func (j *jiraAfterPoll) Poll(ctx context.Context, subject SubjectID, raw json.RawMessage, want []string) ([]Event, json.RawMessage, Hint, error) {
+func (j *jiraHooked) Poll(ctx context.Context, subject SubjectID, raw json.RawMessage, want []string) ([]Event, json.RawMessage, Hint, error) {
+	if do := j.before; do != nil {
+		j.before = nil
+		do()
+	}
 	evs, cur, hint, err := j.Jira.Poll(ctx, subject, raw, want)
 	if do := j.after; do != nil {
 		j.after = nil
@@ -939,17 +943,22 @@ func (j *jiraAfterPoll) Poll(ctx context.Context, subject SubjectID, raw json.Ra
 	return evs, cur, hint, err
 }
 
-// The ticket was reopened while a read that still saw it done was in flight: a :done watch made
-// after the reopen is not told "reached done" by that read, nor by the next one.
-func TestJiraLevelFromAReadInFlightIsNotToldToAWatchMadeDuringIt(t *testing.T) {
-	f := newJiraFake()
-	f.set("4", "Done", "done", jiraAt(-30))
-	j := &jiraAfterPoll{Jira: newJira(f)}
+func jiraHookedEngine(f *jiraFake) (*Engine, *jiraHooked, *fakeSink, *clock) {
+	j := &jiraHooked{Jira: newJira(f)}
 	clk := &clock{t: jiraT0}
 	j.Now = clk.now
 	sink := &fakeSink{answer: Ready}
 	e := New(&memStore{}, sink, j)
 	e.now = clk.now
+	return e, j, sink, clk
+}
+
+// The ticket was reopened while a read that still saw it done was in flight: a :done watch made
+// after the reopen is not told "reached done" by that read, nor by its own.
+func TestJiraLevelFromAReadInFlightIsNotToldToAWatchMadeDuringIt(t *testing.T) {
+	f := newJiraFake()
+	f.set("4", "Done", "done", jiraAt(-30))
+	e, j, sink, clk := jiraHookedEngine(f)
 	ctx := context.Background()
 	jiraSub(t, e, "a", "PROJ-7:done", UntilDeadline, EventJiraStatusChanged)
 	e.Tick(ctx)
@@ -960,14 +969,85 @@ func TestJiraLevelFromAReadInFlightIsNotToldToAWatchMadeDuringIt(t *testing.T) {
 		f.set("1", "To Do", "new", jiraAt(4))
 		jiraSub(t, e, "b", "PROJ-7:done", UntilDeadline, EventJiraStatusChanged)
 	}
-	clk.add(3 * time.Minute)
+	clk.add(5 * time.Minute)
 	e.Tick(ctx)
 	if got := e.List("b"); len(got) != 1 {
 		t.Fatalf("b's watch: %+v", got)
 	}
+	gets := len(f.gets)
 	clk.add(3 * time.Minute)
 	e.Tick(ctx)
-	if len(sink.told) != 1 || len(f.gets) < 4 {
-		t.Fatalf("told = %v gets = %d, want nothing for b after its own read", sink.told, len(f.gets))
+	if len(sink.told) != 1 || len(f.gets) != gets+1 {
+		t.Fatalf("told = %v reads = %d, want b's own read to tell it nothing", sink.told, len(f.gets)-gets)
+	}
+}
+
+// The ticket entered done after a :done watch was made, seen only by a read already in flight,
+// and was reopened before the next read: that read tells the late watch too.
+func TestJiraLevelThatBeganAfterAWatchMadeDuringTheReadIsToldToIt(t *testing.T) {
+	f := newJiraFake()
+	e, j, sink, clk := jiraHookedEngine(f)
+	ctx := context.Background()
+	jiraSub(t, e, "a", "PROJ-7:done", UntilDeadline, EventJiraStatusChanged)
+	e.Tick(ctx)
+	clk.add(3 * time.Minute)
+	j.before = func() {
+		jiraSub(t, e, "b", "PROJ-7:done", UntilDeadline, EventJiraStatusChanged)
+		clk.add(2 * time.Minute)
+		f.set("4", "Done", "done", jiraAt(4)) // after b's watch (minute 3)
+	}
+	e.Tick(ctx)
+	if len(sink.told) != 2 || !strings.HasPrefix(sink.told[0], "a:jira.status.changed:") || !strings.HasPrefix(sink.told[1], "b:jira.status.changed:") {
+		t.Fatalf("told = %v, want both", sink.told)
+	}
+	f.set("1", "To Do", "new", jiraAt(6))
+	clk.add(3 * time.Minute)
+	e.Tick(ctx)
+	if len(sink.told) != 2 {
+		t.Fatalf("told = %v", sink.told)
+	}
+}
+
+// A target and a resolution carry when they began to hold: what a watch made during the read
+// is judged by (LevelReporter).
+func TestJiraLevelsCarryWhenTheyBegan(t *testing.T) {
+	ctx := context.Background()
+	at := func(min int) time.Time { t, _ := jiraTime(jiraAt(min)); return t.UTC() }
+	since := func(evs []Event, typ string) time.Time {
+		for _, ev := range evs {
+			if ev.Type == typ {
+				return ev.Since
+			}
+		}
+		return time.Time{}
+	}
+	for _, subj := range []SubjectID{"jira:acme.atlassian.net/PROJ-7/category/indeterminate", "jira:acme.atlassian.net/PROJ-7/status/3", "jira:acme.atlassian.net/PROJ-7"} {
+		f := newJiraFake()
+		j := newJira(f)
+		_, cur, _, err := j.Poll(ctx, subj, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.set("3", "In Review", "indeterminate", jiraAt(5))
+		f.resolution, f.resolvedAt = "Fixed", jiraAt(7)
+		f.updated = jiraAt(8) // a later edit than the move; a target keeps the move's own time
+		evs, _, _, err := j.Poll(ctx, subj, cur, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := at(5)
+		if strings.HasSuffix(string(subj), "/status/3") {
+			want = at(8) // the `updated` of the first answer in the status: never before the move
+		}
+		if strings.HasSuffix(string(subj), "/PROJ-7") {
+			if got := since(evs, EventJiraStatusChanged); !got.IsZero() {
+				t.Fatalf("%s: a status move carries Occurred, not Since: %v", subj, got)
+			}
+		} else if got := since(evs, EventJiraStatusChanged); !got.Equal(want) {
+			t.Fatalf("%s: since %v, want %v (%+v)", subj, got, want, evs)
+		}
+		if got := since(evs, EventJiraResolved); !got.Equal(at(7)) {
+			t.Fatalf("%s: resolved since %v", subj, got)
+		}
 	}
 }

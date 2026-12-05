@@ -39,6 +39,9 @@ type Event struct {
 	// shared by watches made at different times. A subscription created at or after it treats the
 	// event as history and is not told. Zero means the event is about the present.
 	Occurred time.Time `json:"occurred,omitempty"`
+	// Since is, for a LevelReporter's event, when the condition began to hold; zero when the
+	// source cannot tell. Only a watch made while the read was in flight looks at it.
+	Since time.Time `json:"since,omitempty"`
 	// Count is the number of unresolved review threads on a pr.review.threads_unresolved, so a
 	// watch that told two threads stands in for a built-in's two and not for its three.
 	Count int `json:"count,omitempty"`
@@ -201,10 +204,11 @@ type CursorSeeder interface {
 
 // LevelReporter is a Source whose every event reports a condition that holds now: each read
 // reports it again, in the same version, for as long as it holds, and no cursor consumes it. A
-// watch made while such a source's read was in flight is not matched against that read, which
-// began before the watch existed and can report a state that had ended by then; the subject is
-// read again on the next tick for it. Every other source's read is matched against every watch,
-// because an event its cursor consumed would never come again.
+// read began before a watch made while it was in flight, and can report a state that had ended
+// by the time the watch was made: that read tells such a watch only an event that began after
+// the watch was made (Since, else Occurred), and its next scheduled read tells it the rest. Every
+// other source's read is matched against every watch, because an event its cursor consumed would
+// never come again.
 type LevelReporter interface {
 	ReportsLevels() bool
 }

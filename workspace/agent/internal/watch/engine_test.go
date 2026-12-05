@@ -734,31 +734,46 @@ func TestALevelReadInFlightIsNotMatchedAgainstAWatchMadeDuringIt(t *testing.T) {
 	if strings.Join(sink.told, ",") != "a:pr.merged:m1" {
 		t.Fatalf("told = %v, want only the watch the read was made for", sink.told)
 	}
-	if got := e.List("b"); len(got) != 1 || !got[0].NextPoll.IsZero() {
-		t.Fatalf("the late watch's read should be due at once: %+v", got)
+	if got := e.List("b"); len(got) != 1 || !got[0].NextPoll.Equal(c.t.Add(time.Hour)) {
+		t.Fatalf("the subject keeps the read's schedule: %+v", got)
 	}
-	e.Tick(ctx) // the clock has not moved: only the read the late watch asked for is due
+	c.add(time.Hour)
+	e.Tick(ctx)
 	if src.polls != 2 || strings.Join(sink.told, ",") != "a:pr.merged:m1,b:pr.merged:m1" {
 		t.Fatalf("polls = %d told = %v", src.polls, sink.told)
 	}
-	c.add(30 * time.Minute)
+}
+
+func TestALevelThatBeganAfterALateWatchWasMadeIsToldByTheReadInFlight(t *testing.T) {
+	src := &levelSource{fakeSource{hint: Hint{After: time.Hour}}}
+	sink := &fakeSink{answer: Ready}
+	e, _, c := newTestEngine(src, sink)
+	ctx := context.Background()
+	watchFor(t, e, "a", "o/r#1", "pr.merged")
+	duringRead(&src.fakeSource, func() {
+		watchFor(t, e, "b", "o/r#1", "pr.merged")
+		merged := ev("pr.merged", "m1")
+		merged.Since = c.t.Add(time.Second) // after b's watch; the read in flight sees it
+		src.events = []Event{merged}
+	})
 	e.Tick(ctx)
-	if src.polls != 2 {
-		t.Fatalf("polls = %d, want the source's own schedule back", src.polls)
+	if strings.Join(sink.told, ",") != "a:pr.merged:m1,b:pr.merged:m1" {
+		t.Fatalf("told = %v, want b told a level that began after its watch", sink.told)
 	}
 }
 
 func TestALevelThatEndedBeforeTheLateWatchsReadIsNotToldToIt(t *testing.T) {
 	src := &levelSource{fakeSource{events: []Event{ev("pr.checks.failing", "h1")}, hint: Hint{After: time.Hour}}}
 	sink := &fakeSink{answer: Ready}
-	e, _, _ := newTestEngine(src, sink)
+	e, _, c := newTestEngine(src, sink)
 	ctx := context.Background()
 	watchFor(t, e, "a", "o/r#1", "pr.checks.failing")
 	duringRead(&src.fakeSource, func() { watchFor(t, e, "b", "o/r#1", "pr.checks.failing") })
 	e.Tick(ctx)
 	src.events = nil
+	c.add(time.Hour)
 	e.Tick(ctx)
-	if strings.Join(sink.told, ",") != "a:pr.checks.failing:h1" {
+	if src.polls != 2 || strings.Join(sink.told, ",") != "a:pr.checks.failing:h1" {
 		t.Fatalf("told = %v", sink.told)
 	}
 }
@@ -800,21 +815,57 @@ func TestAWatchMadeBeforeItsSubjectsReadStartsIsMatchedByIt(t *testing.T) {
 	}
 }
 
-func TestAWatchMadeAndEndedDuringAReadLeavesTheScheduleAlone(t *testing.T) {
-	src := &levelSource{fakeSource{events: []Event{ev("pr.merged", "m1")}, hint: Hint{After: time.Hour}}}
-	sink := &fakeSink{answer: Ready}
-	e, _, c := newTestEngine(src, sink)
-	ctx := context.Background()
-	a := watchFor(t, e, "a", "o/r#1", "pr.merged")
-	duringRead(&src.fakeSource, func() {
-		b := watchFor(t, e, "b", "o/r#1", "pr.merged")
-		e.Unsubscribe("b", b.ID)
-	})
-	e.Tick(ctx)
-	if got := e.state.Subjects[a.Subject].NextPoll; !got.Equal(c.t.Add(time.Hour)) {
-		t.Fatalf("next poll %v", got)
+// slowStore holds its next Save for delay, after saying on saving that it has started.
+type slowStore struct {
+	memStore
+	delay  time.Duration
+	saving chan struct{}
+}
+
+func (s *slowStore) Save(st State) error {
+	if d := s.delay; d > 0 {
+		s.delay = 0
+		close(s.saving)
+		time.Sleep(d)
 	}
-	if strings.Join(sink.told, ",") != "a:pr.merged:m1" {
-		t.Fatalf("told = %v", sink.told)
+	return s.memStore.Save(st)
+}
+
+// deadlineSource is a levelSource whose read fails when its deadline has passed.
+type deadlineSource struct{ levelSource }
+
+func (d *deadlineSource) Poll(ctx context.Context, id SubjectID, cur json.RawMessage, want []string) ([]Event, json.RawMessage, Hint, error) {
+	evs, out, hint, err := d.levelSource.Poll(ctx, id, cur, want)
+	if ctx.Err() != nil {
+		return nil, cur, Hint{}, ctx.Err()
+	}
+	return evs, out, hint, err
+}
+
+func TestWaitingForTheLockIsNotTakenFromAReadsDeadline(t *testing.T) {
+	src := &deadlineSource{levelSource{fakeSource{events: []Event{ev("pr.merged", "m1")}, hint: Hint{After: time.Hour}}}}
+	st := &slowStore{saving: make(chan struct{})}
+	e := New(st, &fakeSink{answer: Ready}, src)
+	c := &clock{t: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
+	e.now = c.now
+	e.pollTimeout = 50 * time.Millisecond
+	watchFor(t, e, "a", "o/r#1", "pr.merged")
+	watchFor(t, e, "c", "o/r#2", "pr.merged")
+	done := make(chan struct{})
+	duringRead(&src.fakeSource, func() {
+		// A watch whose save holds the engine's lock past the next read's whole deadline.
+		st.delay = 200 * time.Millisecond
+		go func() {
+			defer close(done)
+			if _, err := e.Subscribe(context.Background(), Request{Owner: "b", Source: "fake", Ref: "o/r#3", Types: []string{"pr.merged"}}); err != nil {
+				t.Error(err)
+			}
+		}()
+		<-st.saving
+	})
+	e.Tick(context.Background())
+	<-done
+	if got := e.List("c"); len(got) != 1 || got[0].LastErr != "" {
+		t.Fatalf("the second read lost its deadline to the lock: %+v", got)
 	}
 }
