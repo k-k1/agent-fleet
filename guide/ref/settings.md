@@ -160,7 +160,7 @@ The shield-icon **Admin** item appears only for deployment administrators. See [
 
 | Section | Configures | Details |
 |---|---|---|
-| Tenants | creating tenants; each tenant's limits and idle auto-stop, its use of the self-hosted engines and its model-ingest grant, its members | [Install Agent Fleet](../operate/install.md#7-welcome-members) |
+| Tenants | creating tenants; each tenant's limits and idle auto-stop, its use of the self-hosted engines and its model-ingest grant, its members | [Install Agent Fleet](../operate/install.md#7-add-members) |
 | Sign-in method register | approving the sign-in methods tenants define for themselves | [Approve a tenant's own sign-in](../operate/signin/tenant-idp.md) |
 | Egress | outbound traffic from workspaces: observe (log-only) or enforce, the allowlist, members' proposals | [Control outbound traffic](../operate/secure/egress.md) |
 | MCP sign-in hosts | which client hosts the MCP OAuth server trusts (deployment-wide) | [Operate MCP sign-in](../operate/secure/mcp.md#decide-which-client-hosts-to-trust) |

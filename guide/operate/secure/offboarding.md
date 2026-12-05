@@ -74,7 +74,7 @@ Review ownership of schedules and repositories before removing a member.
 
 When you need to invalidate everybody's sessions right now (a leaked cookie, a lost device, an account you cannot reach), the only switch that works on the spot is changing the cookie signing key.
 
-1. Generate a new random value ([Deploy with Docker Compose](../compose/install.md#the-same-steps-by-hand) has a one-liner for `AF_COOKIE_SECRET`).
+1. Generate a new random value ([Deploy with Docker Compose](../compose/install.md#manual-installation) has a one-liner for `AF_COOKIE_SECRET`).
 2. Put it in `AF_COOKIE_SECRET` (`.env`, `oauth.env`, the SSM parameter).
 3. Restart the Control Plane.
 
