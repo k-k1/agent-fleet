@@ -15,6 +15,7 @@ LOG="$W/log"; export STUB_LOG="$LOG"
 STATE="$W/aws-state"; mkdir -p "$STATE"
 
 fail() { echo "NG: $1"; echo "--- log ---"; cat "$LOG" 2>/dev/null || true; exit 1; }
+hasx() { grep -qxF -- "$1" "$LOG" || fail "expected as a whole line in the log: $1"; }
 has() { grep -qF -- "$1" "$LOG" || fail "expected in the log: $1"; }
 hasnt() { ! grep -qF -- "$1" "$LOG" || fail "not expected in the log: $1"; }
 VER=9.9.9
@@ -36,6 +37,8 @@ case "$(basename "$0")" in pause.sh|teardown.sh) [ "$(readlink /proc/self/fd/0 2
 printf '%s VERSION=%s stdin=%s %s\n' "$(basename "$0")" "${VERSION:-}" "$kind" "$*" >> "$STUB_LOG"
 # STUB_REPLACE_ON_PLAN=1: another operator replaces the stack while teardown's plan is shown.
 if [ "$(basename "$0")" = teardown.sh ] && [ "${STUB_REPLACE_ON_PLAN:-0}" = 1 ] && [[ " $* " != *" --yes "* ]]; then echo arn:replaced > "$STUB_STATE/stackid"; fi
+# STUB_UPDATE_ON_PLAN=1: the same stack is updated (say, its SsmPrefix) while the plan is shown.
+if [ "$(basename "$0")" = teardown.sh ] && [ "${STUB_UPDATE_ON_PLAN:-0}" = 1 ] && [[ " $* " != *" --yes "* ]]; then date +%s%N > "$STUB_STATE/stackupd"; fi
 # STUB_LC_FAIL=1: pause.sh and teardown.sh stop part way (a lost session, a failed wait).
 case "$(basename "$0")" in pause.sh|teardown.sh) [ "${STUB_LC_FAIL:-0}" != 1 ] || exit 7 ;; esac
 # STUB_UPDATE_FAIL=1: update.sh moves the ingress stack's ImageTag, then fails on a later stack.
@@ -205,7 +208,9 @@ case "$args" in
           if [ "$l" = GONE ]; then echo "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id x does not exist" >&2; exit 254; fi
           echo "$l"
         else echo "${STUB_STATUS:-UPDATE_COMPLETE}"; fi ;;
-      *StackId*) if [ -s "$STUB_STATE/stackid" ]; then cat "$STUB_STATE/stackid"; else echo "arn:aws:cloudformation:ap-northeast-3:123456789012:stack/x/${STUB_STACK_ID:-id1}"; fi ;;
+      # StackId, and with the [StackId,LastUpdatedTime] query also the time ($STATE/stackupd).
+      *StackId*) if [ -s "$STUB_STATE/stackid" ]; then id="$(cat "$STUB_STATE/stackid")"; else id="arn:aws:cloudformation:ap-northeast-3:123456789012:stack/x/${STUB_STACK_ID:-id1}"; fi
+        case "$args" in *LastUpdatedTime*) printf '%s\t%s\n' "$id" "$(cat "$STUB_STATE/stackupd" 2>/dev/null || echo None)" ;; *) echo "$id" ;; esac ;;
       *"'ImageTag'"*) [ -z "${STUB_PARAM_ERROR:-}" ] || { echo "$STUB_PARAM_ERROR" >&2; exit 254; }; cat "$STUB_STATE/stack" ;;
       *"'Fqdn'"*) echo "${STUB_FQDN:-af.example.test}" ;;
       *"'Ec2SlotLaunchTemplate'"*) echo "${STUB_LT:-}" ;;
@@ -1051,7 +1056,7 @@ runc lctdy "${LC_ENV[@]}" -- teardown --yes --purge-retained --purge-secrets || 
 has "teardown.sh VERSION= stdin=devnull $LC_ARGS --purge-retained --purge-secrets --yes"
 grep -q "no terminal to ask on: --yes is taken as the confirmation" "$W/out.lctdy" || fail "an unattended teardown did not say what confirmed it"
 [ ! -e "$MARK" ] || fail "a finished teardown left its mark"
-grep -q "standup.sh --profile agent-fleet-cloudshell --region ap-northeast-3 --stack afb-ingress --yes" "$W/out.lctdy" || fail "the rebuild command was not shown"
+grep -q "Tear down and rebuild" "$W/out.lctdy" || fail "the rebuild pointer was not shown"
 
 echo "== 24c: with a terminal, a teardown asks for the FQDN; a wrong one deletes nothing =="
 printf 'wrong.example.test\n' > "$W/tty-wrong"; printf 'af.example.test\n' > "$W/tty-right"
@@ -1094,7 +1099,8 @@ hasnt "--yes"
 python3 -I "$W/pty.py" "af.example.test" \
   env -i "${run_env[@]}" STUB_STATE="$STATE" AF_TTY=/dev/tty "${LC_ENV[@]}" bash "$W/pty-lc.sh" "$INSTALL" teardown --yes > "$W/out.lcpty3" 2>&1 \
   || { cat "$W/out.lcpty3"; fail "the right FQDN on a terminal did not go on"; }
-has "teardown.sh VERSION= stdin=devnull $LC_ARGS --yes"
+hasx "teardown.sh VERSION= stdin=devnull $LC_ARGS"          # the plan, with its own stdin
+hasx "teardown.sh VERSION= stdin=devnull $LC_ARGS --yes"    # the deletion, with its own
 # The stack is replaced (or updated) while the plan is on the screen: what was confirmed is not
 # what would be deleted.
 rm -f "$STATE/stackid"; : > "$LOG"; rc=0
@@ -1104,6 +1110,21 @@ python3 -I "$W/pty.py" "af.example.test" \
 hasnt "--yes"
 [ ! -e "$MARK" ] || fail "a refused teardown left its mark"
 rm -f "$STATE/stackid"
+# The same stack, updated while the plan is shown (the ID is the same: the update time is not).
+: > "$LOG"; rc=0
+python3 -I "$W/pty.py" "af.example.test" \
+  env -i "${run_env[@]}" STUB_STATE="$STATE" AF_TTY=/dev/tty STUB_UPDATE_ON_PLAN=1 "${LC_ENV[@]}" bash "$W/pty-lc.sh" "$INSTALL" teardown --yes > "$W/out.lcpty4b" 2>&1 || rc=$?
+{ [ "$rc" = 1 ] && grep -q "changed while you were asked" "$W/out.lcpty4b"; } || { cat "$W/out.lcpty4b"; fail "a stack updated after the plan was deleted anyway ($rc)"; }
+hasnt "--yes"
+rm -f "$STATE/stackupd"
+# A teardown carried on after the ingress stack is gone: it comes back (built again under the
+# same name) while the plan is shown. The stack was absent when the plan was made; it is not now.
+printf 'GONE\nCREATE_COMPLETE\n' > "$STATE/status-seq"; printf 'af.example.test\n' > "$MARK"; : > "$LOG"; rc=0
+python3 -I "$W/pty.py" "af.example.test" \
+  env -i "${run_env[@]}" STUB_STATE="$STATE" AF_TTY=/dev/tty "${LC_ENV[@]}" bash "$W/pty-lc.sh" "$INSTALL" teardown --yes > "$W/out.lcpty4c" 2>&1 || rc=$?
+{ [ "$rc" = 1 ] && grep -q "exists again" "$W/out.lcpty4c"; } || { cat "$W/out.lcpty4c"; fail "a stack built again during the plan was deleted ($rc)"; }
+hasnt "--yes"
+rm -f "$STATE/status-seq" "$MARK"
 # Leftovers of a build in the environment that are not the region or the prefix do not skip the
 # questions either (a target of ecs, a parameter directory since deleted).
 : > "$LOG"
@@ -1175,6 +1196,8 @@ hasnt "teardown.sh"
 printf 'DELETE_IN_PROGRESS\nDELETE_IN_PROGRESS\nGONE\n' > "$STATE/status-seq"; printf 'af.example.test\n' > "$MARK"
 runc lcdelgone2 "${LC_ENV[@]}" AF_STACK_POLL_SEC=0 -- teardown --yes || { cat "$W/out.lcdelgone2"; fail "a deletion that finished with its mark was not carried on"; }
 grep -q "carrying on with the teardown an earlier run began" "$W/out.lcdelgone2" || fail "the finished deletion was not carried on from the mark"
+hasx "teardown.sh VERSION= stdin=devnull $LC_ARGS --yes"
+[ "$(grep -n StackStatus "$LOG" | tail -1 | cut -d: -f1)" -lt "$(grep -n 'teardown.sh VERSION' "$LOG" | head -1 | cut -d: -f1)" ] || fail "teardown.sh started before the deletion settled"
 rm -f "$STATE/status-seq" "$MARK"
 rm -f "$STATE/stack" "$MARK"
 rc=0; runc lcgone "${LC_ENV[@]}" -- resume || rc=$?

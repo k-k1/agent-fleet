@@ -911,6 +911,9 @@ if [ -n "$SUBCMD" ]; then
   esac
   rec="$(record_root)/$(record_key)"
   fqdn=""
+  # What the confirmation is about is fixed before anything is shown: the stack as it is now (its
+  # ID and last update, read ahead of its FQDN), or that it is gone.
+  sid0=""; [ "$kind" = gone ] || sid0="$(stack_identity "$STACK")"
   if [ "$SUBCMD" != teardown ]; then
     case "$kind" in
       gone) die "$STACK does not exist in account $ACCOUNT, $REGION. A deployment that was torn down is built again by running this script without a subcommand" ;;
@@ -961,7 +964,6 @@ if [ -n "$SUBCMD" ]; then
       # The inventory and the plan come first: the warnings in them (an image only ECR still
       # holds) are what the FQDN is typed against. The stack is read before and after: a run of
       # teardown.sh reads its settings afresh, and what it deletes must be what was shown.
-      sid0=""; [ "$kind" = gone ] || sid0="$(stack_identity "$STACK")"
       "${cmd[@]}" </dev/null || { say "==> the plan could not be shown (exit $?); nothing was deleted"; exit 1; }
       say ""
       say "This deletes $fqdn ($STACK) in account $ACCOUNT, $REGION, and the contents of every home. It cannot be undone."
@@ -969,8 +971,12 @@ if [ -n "$SUBCMD" ]; then
       if [ "$INTERACTIVE" = 1 ]; then IFS= read -r -u 3 typed || die "no answer on the terminal"
       else IFS= read -r typed < "$TTY" || die "no answer on the terminal"; fi
       [ "$typed" = "$fqdn" ] || die "'$typed' is not $fqdn; nothing was deleted"
-      [ "$kind" = gone ] || [ "$(stack_identity "$STACK")" = "$sid0" ] \
-        || die "$STACK changed while you were asked (replaced or updated); nothing was deleted. Run this again to see the new plan"
+      if [ "$kind" = gone ]; then
+        [ -z "$(stack_status "$STACK")" ] || die "$STACK exists again; nothing was deleted. Run this again to see the new plan"
+      else
+        [ "$(stack_identity "$STACK")" = "$sid0" ] \
+          || die "$STACK changed while you were asked (replaced or updated); nothing was deleted. Run this again to see the new plan"
+      fi
     else
       say "(no terminal to ask on: --yes is taken as the confirmation)"
     fi
@@ -992,11 +998,8 @@ if [ -n "$SUBCMD" ]; then
     teardown)
       if [ "$LC_YES" = 1 ]; then
         rm -f "$TEARDOWN_MARK"
-        say "==> torn down. What a rebuild needs is recorded in $rec. To build it again from the record:"
-        cfgpfx=""
-        [ "$OWN_CONFIG" = 0 ] || cfgpfx="$(printf 'AWS_CONFIG_FILE=%q AWS_SHARED_CREDENTIALS_FILE=%q ' "$AWS_CONFIG_FILE" "$AWS_SHARED_CREDENTIALS_FILE")"
-        say "    ${cfgpfx}$(printf '%q ' "$ECS/standup.sh" --profile "$PROFILE" --region "$REGION" --stack "$STACK")--yes"
-        say "    (or run this script without a subcommand: it asks its questions again, or continues the answers saved in $HOME_DIR)"
+        say "==> torn down. What a rebuild needs is recorded in $rec."
+        say "    To build it again, run this script without a subcommand (it asks its questions again), or see \"Tear down and rebuild\" in guide/operate/aws-ecs/lifecycle.md (the bundle is in $HOME_DIR)."
       else say "(plan only: add --yes to delete)"; fi ;;
   esac
   exit 0

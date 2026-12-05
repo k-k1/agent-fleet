@@ -62,12 +62,16 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 | `teardown` | `teardown.sh` | `--yes`; `--purge-retained` and `--purge-secrets` stay separate, explicit options. |
 
 - The installer prints the account ID and Region (`==> account <id>, region <r>`) and the deployment it will act on before anything changes. Check them: in CloudShell they are those of the console session, unless you name a profile with `AF_PROFILE`.
-- `--yes` is required to change anything, as above. `AF_INSTALL_YES=1`, the build's answer, is not read.
+- `pause` and `teardown` change nothing without `--yes`, as above. `AF_INSTALL_YES=1`, the build's answer, is not read.
 - A teardown with `--yes` shows the plan, then asks you to type the FQDN when there is a terminal, which CloudShell has. Without a terminal, `--yes` alone confirms. It waits for a deletion still going on AWS, and stops while a deploy is. If the stack changes while the plan is on the screen, it deletes nothing.
 - The stack name prefix and the Region default to `af-ecs` and the CloudShell session's Region (you are asked when no `AF_INSTALL_*` answer names them); set `AF_INSTALL_STACK_PREFIX` and `AF_INSTALL_REGION` for another deployment. ECS deployments only: `ec2-single` has no pause or teardown script.
 - When the [capture](#run-capture-envsh-first) is missing, as it is once CloudShell reclaims the home directory, the installer makes it again from the live stacks. A teardown refreshes it first and deletes nothing if it cannot; a pause that cannot record only warns.
 - A pause waits up to about 35 minutes for the slots and engines to fall asleep, and CloudShell can end the session meanwhile. Run the same command again: both scripts read what AWS holds now and carry on. `pause --yes --fast` skips the wait by stopping the slots and ending the GPU instances directly, which suits a session that may not last.
-- A teardown the installer began and could not finish is carried on by running the same command again, also after the ingress stack is gone. Nothing else restarts one: a rebuild record alone is not a reason to delete.
+- What a run does with the ingress stack's state:
+  - A deploy or update still going (`*_IN_PROGRESS`) stops any of the three before anything changes.
+  - A teardown waits for a deletion still going, then goes on with what is left.
+  - A failed deletion (`DELETE_FAILED`) is carried on by a teardown from the earlier record, which is not made again; `pause` and `resume` refuse it.
+  - With the ingress stack gone, only a teardown this installer began and could not finish is carried on, by running the same command again. A rebuild record alone is not a reason to delete.
 
 ## Run `capture-env.sh` first
 
