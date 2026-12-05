@@ -8,7 +8,7 @@ source_of_truth: "the Console's tenant settings, Operations › Members"
 English | [日本語](roster.ja.md)
 
 The roster shows workspace status, disk usage, session capacity, and members who need attention.
-Administrators also receive notifications about conditions that need attention.
+Administrators also receive notifications about conditions that need attention, without opening the roster.
 
 ## Overview
 
@@ -26,8 +26,8 @@ The following controls appear above the cards:
 | Control | Description |
 |---|---|
 | Counts | "N of M running" and "N need attention". Starting workspaces count as running. |
-| Filter | All, Running, Needs attention, Stopped, Removed. |
-| Sort | Needs attention first (the default), Name, Disk usage, Last active. |
+| Filter | Filter by All, Running, Needs attention, Stopped, or Removed. |
+| Sort | Sort by Needs attention first (the default), Name, Disk usage, or Last active. |
 | Search | "Search e-mail or user key". It matches the email address and the user key only. |
 
 ## Card fields
@@ -36,7 +36,7 @@ The following controls appear above the cards:
 |---|---|
 | Email address and user key | The user key (`user_key`) is an internal identifier made from the email address. It also appears in the audit log and session lists. |
 | Role | `member` or `tenant_admin`; "removed" for someone you removed. |
-| State | Running, Starting, Stopped, Never started, Stopped automatically, Removed. |
+| State | Displays Running, Starting, Stopped, Never started, Stopped automatically, or Removed. |
 | Sessions | "3 live / 5 total". A member with a session limit also gets the limit and a thin bar. |
 | Disk | Home usage, for example "Disk 19.0 / 20.0 GiB (95%)". |
 | Idle-stop outlook and machine size | When it will stop on its own, and the size it runs at. |

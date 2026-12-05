@@ -45,7 +45,7 @@ How a new person gets into this tenant is decided by the deployment's settings a
 | Auto-join | Everyone allowed to sign in joins the default tenant at first sign-in | deployment administrator |
 | Auto-join domains (sign-in rules) | People with an address in the domain join this tenant at first sign-in | deployment administrator |
 
-- Existing members join according to their roster membership, regardless of the join policy.
+- Anyone already on the roster joins according to that roster, regardless of the join policy.
 - Under invite-only, someone not added still signs in and sees a "You haven't been invited yet" page. It shows the address they signed in with; when they ask to be added, use that address. It is not necessarily their display name or the address they usually give out.
 - The active policy is shown under **Tenant settings → Sign-in → Sign-in rules**. It is read-only for you.
 - Which addresses may sign in at all is also the deployment administrator's decision. Someone outside that range cannot sign in even when you add them.
