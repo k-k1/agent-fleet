@@ -846,3 +846,92 @@ func TestIssueWindowFullOfOneSecondIsNotALag(t *testing.T) {
 		}
 	}
 }
+
+// Three reopens, or eleven label additions, in one second: the reads answer the older window, then
+// the newer one, then a lagging read the older one again. Its newest event is one the held answer
+// had before its newest, so it is refused and that event is not told a second time.
+func TestIssueSameSecondWindowRewindIsRefused(t *testing.T) {
+	const at = "2026-11-08T12:00:30Z"
+	var older, newer [][2]string
+	var names []string
+	for i := 0; i <= issueLabeledWindow; i++ {
+		n := fmt.Sprintf("x%02d", i)
+		names = append(names, n)
+		if i < issueLabeledWindow {
+			older = append(older, [2]string{at, n})
+		}
+		if i > 0 {
+			newer = append(newer, [2]string{at, n})
+		}
+	}
+	for _, c := range []struct {
+		typ          string
+		older, newer gqlFix
+		first, last  string
+	}{
+		{EventIssueLabeled, gqlFix{labeled: older}, gqlFix{labeled: newer}, "LE_" + at + "x09", "LE_" + at + "x10"},
+		{EventIssueReopened, gqlFix{reopens: [][2]string{{at, "RE_p"}, {at, "RE_a"}}}, gqlFix{reopens: [][2]string{{at, "RE_a"}, {at, "RE_b"}}}, "RE_a", "RE_b"},
+	} {
+		f := newFakeGitHub()
+		f.bodies[issuePath3] = issueBody("open", "reopened", "", names...)
+		f.bodies[gqlPath] = c.older.body()
+		a := NewGitHubIssues(newTestGitHub(t, f))
+		sink := &fakeSink{answer: Ready}
+		e, _, clk := newTestEngine(a, sink)
+		a.GH.now = clk.now
+		if _, err := e.Subscribe(context.Background(), Request{Owner: "s", Source: IssuesKind, Ref: "o/r#3", Types: []string{c.typ}, Until: UntilDeadline}); err != nil {
+			t.Fatal(err)
+		}
+		e.Tick(context.Background())
+		// Each step changes REST's answer, so the detail is read afresh rather than confirmed.
+		for i, ans := range []gqlFix{c.newer, c.older, c.newer} {
+			clk.add(2 * time.Minute)
+			f.set(issuePath3, updated(issueBody("open", "reopened", "", names...), fmt.Sprintf("2026-11-08T12:0%d:30Z", i+1)))
+			f.set(gqlPath, ans.body())
+			e.Tick(context.Background())
+		}
+		if n := f.count(gqlPath); n != 4 {
+			t.Fatalf("%s: %d GraphQL reads, want 4", c.typ, n)
+		}
+		want := []string{"s:" + c.typ + ":" + c.first, "s:" + c.typ + ":" + c.last}
+		if strings.Join(sink.told, " ") != strings.Join(want, " ") {
+			t.Errorf("%s: told %v, want %v", c.typ, sink.told, want)
+		}
+	}
+}
+
+// Labels confirmed while the closer still lags: re-reads made for the closer keep the confirmation,
+// so once the close watch is gone a label-only poll of the same REST answer reads nothing more.
+func TestIssueCloserReReadKeepsLabelsConfirmed(t *testing.T) {
+	f := newFakeGitHub()
+	f.bodies[issuePath3] = issueBody("closed", "completed", "2026-11-08T12:00:00Z", "a")
+	f.bodies[gqlPath] = gqlFix{closedAt: "2026-11-08T11:00:00Z", labeled: [][2]string{{"2026-11-08T12:00:00Z", "a"}}}.body()
+	a := NewGitHubIssues(newTestGitHub(t, f))
+	clk := &clock{t: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
+	a.GH.now = clk.now
+	subj := issueSubject("o/r", 3)
+	both := []string{EventIssueClosed, EventIssueLabeled}
+	var cur json.RawMessage
+	for i := 1; i <= 3; i++ {
+		_, next, _, err := a.Poll(context.Background(), subj, cur, both)
+		if err != nil {
+			t.Fatalf("poll %d: %v", i, err)
+		}
+		cur = next
+		clk.add(2 * time.Minute)
+	}
+	// The first read, its confirmation, and one more for the closer.
+	if f.count(gqlPath) != 3 {
+		t.Fatalf("GraphQL reads: %d, want 3", f.count(gqlPath))
+	}
+	var held issueCursor
+	if err := json.Unmarshal(cur, &held); err != nil || !held.Confirmed {
+		t.Fatalf("the closer re-read cleared the confirmation: %+v %v", held, err)
+	}
+	if _, _, _, err := a.Poll(context.Background(), subj, cur, []string{EventIssueLabeled}); err != nil {
+		t.Fatal(err)
+	}
+	if f.count(gqlPath) != 3 {
+		t.Fatalf("a label-only poll of the same REST answer read GraphQL again: %d reads", f.count(gqlPath))
+	}
+}
