@@ -34,7 +34,7 @@ After connecting, Claude Code is available when you start a session.
 | Additional Claude models | Adds full model IDs such as `claude-opus-4-8` to the selector. |
 | Stream replies in the chat view | Selects "**Typewriter**" (default), "**Line by line**" or "**Off**" for reply display. |
 | Auto-resume a cut-off turn | Automatically continues turns interrupted by a transient issue, such as a dropped connection. The default is on. |
-| Auto-resume after a usage limit resets | Selects **Resume with AF** (default), **Continue with Claude** or **Off** for subscription sessions. |
+| Auto-resume after a usage limit resets | Selects "**Resume with AF**" (default), "**Continue with Claude**" or "**Off**" for subscription sessions. |
 | Remote control | Enables control of a running session from a compatible client such as the Claude app ([Use Remote control](#use-remote-control)). |
 | Notifications | Sends a notification when the session state changes. |
 | Idle compaction | Lets Claude Code automatically compact long idle conversations. The default is on. |
@@ -54,9 +54,9 @@ The context gauge estimates the compaction point from user settings and environm
 
 ### Resume after a usage limit
 
-- **Resume with AF** schedules one continuation if the reset time is known. The workspace can stop while waiting and start again for delivery.
-- **Continue with Claude** uses Claude Code's own wait mechanism. The session and workspace must stay running. Long waits may require manual action.
-- **Off** requires a manual continuation. Claude Code applies the setting at its next launch.
+- "**Resume with AF**" schedules one continuation if the reset time is known. The workspace can stop while waiting and start again for delivery.
+- "**Continue with Claude**" uses Claude Code's own wait mechanism. The session and workspace must stay running. Long waits may require manual action.
+- "**Off**" requires a manual continuation. Claude Code applies the setting at its next launch.
 
 Archiving a session cancels its scheduled AF continuation. Restoring the session does not restore the reservation. A later usage limit can schedule a new continuation. If AF cannot deliver a scheduled continuation because the session is stopped or moving, it waits 12 hours before scheduling another continuation for the same interruption. Send a message to the session to continue ([Usage limits](../../ref/limits.md)).
 

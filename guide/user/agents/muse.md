@@ -39,7 +39,7 @@ After connecting, Muse Code appears in the launch menu.
 
 When a newer pinned version is available, the **Muse Code** card in **⚙Settings → Agents** shows "**A newer version is available**" and "**Update Muse Code**".
 
-- The installed version remains active until you press **Update Muse Code**.
+- The installed version remains active until you press "**Update Muse Code**".
 - Running Muse Code sessions use the previous version until they restart.
 
 ## Behavior
