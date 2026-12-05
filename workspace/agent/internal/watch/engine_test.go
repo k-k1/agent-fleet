@@ -684,3 +684,106 @@ func TestOnReadReportsViewsOfSuccessfulReadsWithTheirAge(t *testing.T) {
 		t.Fatalf("OnRead = %+v after a failed read and a view-less one", got)
 	}
 }
+
+// seedingSource records each Resolve's seed in the cursor, as the Jira and tags sources do, and
+// answers a read with the cursor it was given: a read that began before a seed predates it.
+type seedingSource struct {
+	fakeSource
+	seeds int
+}
+
+func (s *seedingSource) Resolve(_ context.Context, ref, _ string) (Resolved, error) {
+	s.seeds++
+	seed, _ := json.Marshal([]string{"seed" + strconv.Itoa(s.seeds)})
+	return Resolved{Subject: SubjectID("fake:" + ref), Seed: seed}, nil
+}
+
+func (*seedingSource) SeedCursor(raw, seed json.RawMessage) json.RawMessage {
+	var cur, add []string
+	_ = json.Unmarshal(raw, &cur)
+	_ = json.Unmarshal(seed, &add)
+	out, _ := json.Marshal(append(cur, add...))
+	return out
+}
+
+func TestAWatchMadeDuringAReadWaitsForTheNextRead(t *testing.T) {
+	src := &fakeSource{events: []Event{ev("pr.merged", "m1")}, hint: Hint{After: time.Hour}}
+	sink := &fakeSink{answer: Ready}
+	e, _, _ := newTestEngine(src, sink)
+	ctx := context.Background()
+	if _, err := e.Subscribe(ctx, Request{Owner: "a", Source: "fake", Ref: "o/r#1", Types: []string{"pr.merged"}}); err != nil {
+		t.Fatal(err)
+	}
+	var late Subscription
+	src.onPoll = func() {
+		src.onPoll = nil
+		var err error
+		if late, err = e.Subscribe(ctx, Request{Owner: "b", Source: "fake", Ref: "o/r#1", Types: []string{"pr.merged"}}); err != nil {
+			t.Error(err)
+		}
+	}
+	e.Tick(ctx)
+	if strings.Join(sink.told, ",") != "a:pr.merged:m1" {
+		t.Fatalf("told = %v, want only the watch that predates the read", sink.told)
+	}
+	if got := e.List("b"); len(got) != 1 || got[0].ID != late.ID || !got[0].NextPoll.IsZero() {
+		t.Fatalf("the late watch should be waiting for a read on the next tick: %+v", got)
+	}
+	e.Tick(ctx) // the clock has not moved: only the read the late watch asked for is due
+	if src.polls != 2 || strings.Join(sink.told, ",") != "a:pr.merged:m1,b:pr.merged:m1" {
+		t.Fatalf("polls = %d told = %v", src.polls, sink.told)
+	}
+}
+
+func TestAReadInFlightKeepsTheSeedOfAWatchMadeDuringIt(t *testing.T) {
+	src := &seedingSource{fakeSource: fakeSource{hint: Hint{After: time.Hour}}}
+	e, _, _ := newTestEngine(src, &fakeSink{answer: Ready})
+	ctx := context.Background()
+	first, err := e.Subscribe(ctx, Request{Owner: "a", Source: "fake", Ref: "o/r#1", Types: []string{"pr.merged"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.onPoll = func() {
+		src.onPoll = nil
+		if _, err := e.Subscribe(ctx, Request{Owner: "b", Source: "fake", Ref: "o/r#1", Types: []string{"pr.merged"}}); err != nil {
+			t.Error(err)
+		}
+	}
+	e.Tick(ctx)
+	if got := string(e.state.Subjects[first.Subject].Cursor); got != `["seed1","seed2"]` {
+		t.Fatalf("cursor after the read = %s, want both seeds", got)
+	}
+	// The next read starts from no late watch: its answer is the cursor as it is.
+	e.Tick(ctx)
+	if got := string(e.state.Subjects[first.Subject].Cursor); got != `["seed1","seed2"]` || src.polls != 2 {
+		t.Fatalf("cursor = %s polls = %d", got, src.polls)
+	}
+}
+
+func TestAFailedReadDoesNotPostponeTheReadALateWatchAskedFor(t *testing.T) {
+	src := &fakeSource{err: errors.New("boom")}
+	e, _, _ := newTestEngine(src, &fakeSink{answer: Ready})
+	ctx := context.Background()
+	if _, err := e.Subscribe(ctx, Request{Owner: "a", Source: "fake", Ref: "o/r#1", Types: []string{"pr.merged"}}); err != nil {
+		t.Fatal(err)
+	}
+	src.onPoll = func() {
+		src.onPoll = nil
+		if _, err := e.Subscribe(ctx, Request{Owner: "b", Source: "fake", Ref: "o/r#1", Types: []string{"pr.merged"}}); err != nil {
+			t.Error(err)
+		}
+	}
+	e.Tick(ctx)
+	if got := e.List("b"); len(got) != 1 || !got[0].NextPoll.IsZero() || got[0].LastErr != "boom" {
+		t.Fatalf("after a failed read with a late watch: %+v", got)
+	}
+	e.Tick(ctx)
+	if src.polls != 2 {
+		t.Fatalf("polls = %d, want the late watch's read", src.polls)
+	}
+	// With no late watch the backoff holds again.
+	e.Tick(ctx)
+	if src.polls != 2 {
+		t.Fatalf("polls = %d, read inside the backoff", src.polls)
+	}
+}

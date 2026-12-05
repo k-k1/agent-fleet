@@ -132,6 +132,11 @@ type Engine struct {
 	// built-in has nothing pending then and a deadline watch may cross its deadline, yet the
 	// notice is still going into the owner (Wakers, EndOwner).
 	inflight map[string]int
+	// reading holds, for each subject the running tick is reading, the watches Subscribe added
+	// to it while the read was in flight. Without it the read, which began before they existed,
+	// would be matched against them and its cursor would replace the seed they put in.
+	// Only Tick sets and clears it, under mu.
+	reading map[SubjectID]*lateWatches
 	// OnRead, when set, is called after every successful read that produced a view, outside the
 	// lock and before delivery. age is how long ago the read began (a monotonic difference, so it
 	// does not depend on this machine's clock agreeing with anyone else's): the Control Plane
@@ -433,7 +438,20 @@ func (e *Engine) Subscribe(ctx context.Context, r Request) (Subscription, error)
 		e.dropUnwatchedLocked()
 		return Subscription{}, errors.New("the watch could not be saved")
 	}
+	if late := e.reading[sub.Subject]; late != nil {
+		late.ids[sub.ID] = true
+		if _, ok := src.(CursorSeeder); ok && len(res.Seed) > 0 {
+			late.seeds = append(late.seeds, res.Seed)
+		}
+	}
 	return sub, nil
+}
+
+// lateWatches is what Subscribe added to a subject while a tick was reading it: the new
+// subscriptions and, in order, the seeds they put into its cursor.
+type lateWatches struct {
+	ids   map[string]bool
+	seeds []json.RawMessage
 }
 
 // sameWatch reports whether a and b are one watch asked for twice: the same owner on the same
@@ -639,6 +657,10 @@ func (e *Engine) Tick(ctx context.Context) {
 		dirty = true
 	}
 	due := e.dueLocked(now)
+	e.reading = make(map[SubjectID]*lateWatches, len(due))
+	for _, d := range due {
+		e.reading[d.id] = &lateWatches{ids: map[string]bool{}}
+	}
 	e.mu.Unlock()
 	for _, o := range ended {
 		e.sink.Forget(o)
@@ -734,10 +756,19 @@ func (e *Engine) Tick(ctx context.Context) {
 	var seen []observed
 	e.mu.Lock()
 	now = e.now()
+	reading := e.reading
+	e.reading = nil
 	for _, p := range results {
 		ss, ok := e.state.Subjects[p.id]
 		if !ok {
 			continue // unwatched while it was being read
+		}
+		// A watch made while this read was in flight asked for a read of its own on the next
+		// tick (Subscribe zeroed NextPoll); this one may predate a change it was made after.
+		late := reading[p.id]
+		var lateIDs map[string]bool
+		if late != nil && len(late.ids) > 0 {
+			lateIDs = late.ids
 		}
 		dirty = true
 		ss.LastPoll = now.UTC()
@@ -762,7 +793,7 @@ func (e *Engine) Tick(ctx context.Context) {
 			var rl *ErrRateLimited
 			if errors.As(p.err, &rl) && rl.Until.After(now) {
 				ss.NextPoll = rl.Until
-			} else {
+			} else if lateIDs == nil {
 				ss.NextPoll = now.Add(backoff(ss.Fails))
 			}
 			e.state.Subjects[p.id] = ss
@@ -770,6 +801,17 @@ func (e *Engine) Tick(ctx context.Context) {
 		}
 		ss.Fails, ss.Gone, ss.LastErr = 0, 0, ""
 		ss.Cursor = p.cursor
+		if late != nil && len(late.seeds) > 0 {
+			// The seeds went into the cursor this read started from; put them into its answer
+			// the way Subscribe put them into the cursor it found.
+			if src, ok := e.Source(p.source); ok {
+				if cs, ok := src.(CursorSeeder); ok {
+					for _, seed := range late.seeds {
+						ss.Cursor = cs.SeedCursor(ss.Cursor, seed)
+					}
+				}
+			}
+		}
 		ss.Settled = p.hint.Settled
 		ss.View = nil
 		if v := p.hint.View; v != nil {
@@ -788,8 +830,11 @@ func (e *Engine) Tick(ctx context.Context) {
 			after = min(after, pokeMinGap)
 		}
 		ss.NextPoll = now.Add(after)
+		if lateIDs != nil {
+			ss.NextPoll = time.Time{}
+		}
 		e.state.Subjects[p.id] = ss
-		e.matchLocked(p.id, p.events)
+		e.matchLocked(p.id, p.events, lateIDs)
 	}
 	if dirty {
 		e.save()
@@ -1279,12 +1324,13 @@ func (e *Engine) dueLocked(now time.Time) []dueSubject {
 
 // matchLocked queues, for every subscription to id, the events it selects and was not told in
 // that version. A newer state of a type replaces an older one still pending, so a session that
-// could not be told for a while hears the latest state per type, not the whole history.
-func (e *Engine) matchLocked(id SubjectID, events []Event) {
+// could not be told for a while hears the latest state per type, not the whole history. The
+// subscriptions in skip were made after the read began and wait for the next one.
+func (e *Engine) matchLocked(id SubjectID, events []Event, skip map[string]bool) {
 	for i := range e.state.Subs {
 		s := &e.state.Subs[i]
-		if s.Subject != id || s.Done || s.Builtin != "" || endedPending(*s) {
-			continue // an ended notice is the last thing that subscription hears
+		if s.Subject != id || s.Done || s.Builtin != "" || endedPending(*s) || skip[s.ID] {
+			continue // an ended notice is the last thing a subscription hears; skip waits for the next read
 		}
 		for _, ev := range events {
 			if !selects(s.Types, ev.Type) || !TokenOK(ev.Type) {
