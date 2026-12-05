@@ -268,6 +268,22 @@ RC=0; OUT="$(env PATH="$WORK/bin:$PATH" STUB_LOG="$R3/calls.log" STUB_DOCKER_LOG
 [ "$RC" = 0 ] || fail "9c: restore rc=$RC on a multi-entry archive: $OUT"
 [ -e "$R3/parent/data/entry-with-a-fairly-long-name-to-fill-the-listing-3000" ] || fail "9c: archive not extracted"
 
+# 9d. a listing that prints the right top-level dir and then fails (a truncated archive) stops
+# the restore: no service is stopped and nothing is extracted. Only the -t call is faked.
+R4="$WORK/restore4"; mkdir -p "$R4/deploy" "$R4/bin" "$R4/parent/data"
+cp "$ROOT/deploy/compose/restore.sh" "$R4/deploy/restore.sh"
+echo "DATA_DIR=$R4/parent/data" > "$R4/deploy/.env"; printf 'cp running\n' > "$R4/state"
+cat > "$R4/bin/tar" <<FAKE
+#!/usr/bin/env bash
+case "\$1" in -tzf) echo data/; echo "tar: unexpected EOF" >&2; exit 2 ;; *) echo "EXTRACT \$*" >> "\$STUB_LOG"; exec "$REAL_TAR" "\$@" ;; esac
+FAKE
+chmod +x "$R4/bin/tar"; : > "$R4/calls.log"; : > "$R4/docker.log"
+RC=0; OUT="$(env PATH="$R4/bin:$WORK/bin:$PATH" STUB_LOG="$R4/calls.log" STUB_DOCKER_LOG="$R4/docker.log" STUB_STATE="$R4/state" \
+       STUB_SERVICES=$'cp\negress' "$R4/deploy/restore.sh" "$R3/many.tar.gz" 2>&1)" || RC=$?
+[ "$RC" != 0 ] || fail "9d: restore went on after a failed listing"
+[ ! -s "$R4/docker.log" ] || fail "9d: docker was called after a failed listing"
+! grep -q EXTRACT "$R4/calls.log" || fail "9d: extraction started after a failed listing"
+
 # 9b. an empty DATA_DIR= in .env beats the environment's and is refused, nothing is extracted.
 R2="$WORK/restore2"; mkdir -p "$R2/deploy" "$R2/parent/data"
 cp "$ROOT/deploy/compose/restore.sh" "$R2/deploy/restore.sh"
