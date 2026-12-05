@@ -155,6 +155,18 @@ The race with `--up` is bounded, not excluded, because RDS has no compare-and-st
 - The teardown steps, and what survives a teardown, are in [Tear a deployment down](teardown.md). `teardown.sh` runs exactly those steps.
 - `standup.sh` builds the stacks from the recorded parameters. It builds read-aloud (`params/50-tts`) and the inference engines (`params/60-engines`) only when their file exists ([Add Japanese read-aloud](tts.md), [Add inference engines](engines.md)).
 
+### Rebuild from the record in CloudShell
+
+Running the installer again without a subcommand is a new build: it asks its questions, or continues the answers saved under `~/agent-fleet-ecs/`, and does not read the capture. To rebuild from the capture a teardown kept, run the bundle's `standup.sh` with the installer's own settings, in the same Region and for the same stack as the teardown:
+
+```bash
+export AWS_CONFIG_FILE=~/agent-fleet-ecs/aws/config AWS_SHARED_CREDENTIALS_FILE=~/agent-fleet-ecs/aws/credentials
+export PATH=~/agent-fleet-ecs/bin:$PATH   # crane, fetched by the first build; install it if the directory is gone
+~/agent-fleet-ecs/agent-fleet-<version>/aws/ecs/standup.sh --profile agent-fleet-cloudshell --region <r> --stack <prefix>-ingress
+```
+
+The capture is read from `~/.config/agent-fleet/deploy/agent-fleet-cloudshell.<r>[.<prefix>-ingress]` (the stack name is part of the directory name unless it is the default `af-ecs-ingress`). Add `--yes` to build. If the home directory was reclaimed after the teardown, the capture is gone with it: start from a new build.
+
 ## Related
 
 - [Tear a deployment down](teardown.md)

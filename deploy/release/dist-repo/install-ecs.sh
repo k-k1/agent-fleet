@@ -504,11 +504,12 @@ stack_param() {
   case "$out" in ""|None) die "stack $1 has no $2" ;; esac
   printf '%s' "$out"
 }
-# stack_identity <stack>: its ID and last update time, which change when it is replaced or when
-# any parameter is.
+# stack_identity <stack>: its status, ID and last update time from one answer; the ID and the
+# time change when it is replaced or when any parameter is, and the status says whether that is
+# still going on.
 stack_identity() {
   local out
-  out="$("${AWS[@]}" cloudformation describe-stacks --stack-name "$1" --query 'Stacks[0].[StackId,LastUpdatedTime]' --output text 2>&1)" \
+  out="$("${AWS[@]}" cloudformation describe-stacks --stack-name "$1" --query 'Stacks[0].[StackStatus,StackId,LastUpdatedTime]' --output text 2>&1)" \
     || die "cannot read stack $1: $out"
   printf '%s' "$out"
 }
@@ -913,7 +914,11 @@ if [ -n "$SUBCMD" ]; then
   fqdn=""
   # What the confirmation is about is fixed before anything is shown: the stack as it is now (its
   # ID and last update, read ahead of its FQDN), or that it is gone.
-  sid0=""; [ "$kind" = gone ] || sid0="$(stack_identity "$STACK")"
+  sid0=""
+  if [ "$SUBCMD" = teardown ] && [ "$kind" != gone ]; then
+    sid0="$(stack_identity "$STACK")"
+    case "${sid0%%[[:space:]]*}" in *_IN_PROGRESS) die "$STACK is ${sid0%%[[:space:]]*} (a deploy started meanwhile); run this again once it settles" ;; esac
+  fi
   if [ "$SUBCMD" != teardown ]; then
     case "$kind" in
       gone) die "$STACK does not exist in account $ACCOUNT, $REGION. A deployment that was torn down is built again by running this script without a subcommand" ;;
@@ -971,14 +976,19 @@ if [ -n "$SUBCMD" ]; then
       if [ "$INTERACTIVE" = 1 ]; then IFS= read -r -u 3 typed || die "no answer on the terminal"
       else IFS= read -r typed < "$TTY" || die "no answer on the terminal"; fi
       [ "$typed" = "$fqdn" ] || die "'$typed' is not $fqdn; nothing was deleted"
-      if [ "$kind" = gone ]; then
-        [ -z "$(stack_status "$STACK")" ] || die "$STACK exists again; nothing was deleted. Run this again to see the new plan"
-      else
-        [ "$(stack_identity "$STACK")" = "$sid0" ] \
-          || die "$STACK changed while you were asked (replaced or updated); nothing was deleted. Run this again to see the new plan"
-      fi
     else
       say "(no terminal to ask on: --yes is taken as the confirmation)"
+    fi
+    # Just before the delete, whatever confirmed it (a typed name, or --yes alone): the stack is the
+    # one that was read, and nothing is going on in it. A read that fails stops the run: only an
+    # answer that says "does not exist" is a stack that is gone.
+    if [ "$kind" = gone ]; then
+      now="$(stack_status "$STACK")"
+      [ -z "$now" ] || die "$STACK exists again; nothing was deleted. Run this again to see the new plan"
+    else
+      now="$(stack_identity "$STACK")"
+      [ "$now" = "$sid0" ] \
+        || die "$STACK changed while you were asked (replaced, updated or deploying); nothing was deleted. Run this again to see the new plan"
     fi
     printf '%s\n' "$fqdn" > "$TEARDOWN_MARK"
   fi
@@ -999,7 +1009,7 @@ if [ -n "$SUBCMD" ]; then
       if [ "$LC_YES" = 1 ]; then
         rm -f "$TEARDOWN_MARK"
         say "==> torn down. What a rebuild needs is recorded in $rec."
-        say "    To build it again, run this script without a subcommand (it asks its questions again), or see \"Tear down and rebuild\" in guide/operate/aws-ecs/lifecycle.md (the bundle is in $HOME_DIR)."
+        say "    To build it again, run this script without a subcommand (it asks its questions again), or see \"Rebuild from the record in CloudShell\" in guide/operate/aws-ecs/lifecycle.md."
       else say "(plan only: add --yes to delete)"; fi ;;
   esac
   exit 0

@@ -155,6 +155,18 @@ NAT ゲートウェイには「停止」がないので、消します。**`dele
 - 撤去の手順と、撤去しても残るものは [撤去する](teardown.ja.md) にあります。`teardown.sh` はその手順をそのまま実行します。
 - `standup.sh` は、記録したパラメータでスタックを構築します。読み上げ（`params/50-tts`）と推論エンジン（`params/60-engines`）は、そのファイルがあるときだけ構築します（[日本語の読み上げを足す](tts.ja.md)・[推論エンジンを追加する](engines.ja.md)）。
 
+### CloudShell で記録から再構築する
+
+サブコマンドなしでインストーラーをもう一度実行すると、新規の構築になります。質問をするか、`~/agent-fleet-ecs/` に保存した回答を引き継ぎ、記録は読みません。撤去のあとに残った記録から再構築するには、インストーラーと同じ設定で、バンドルの `standup.sh` を実行します。リージョンと対象のスタックは、撤去したときと同じにしてください。
+
+```bash
+export AWS_CONFIG_FILE=~/agent-fleet-ecs/aws/config AWS_SHARED_CREDENTIALS_FILE=~/agent-fleet-ecs/aws/credentials
+export PATH=~/agent-fleet-ecs/bin:$PATH   # 最初の構築で取得した crane。ディレクトリがなければ自分で入れる
+~/agent-fleet-ecs/agent-fleet-<version>/aws/ecs/standup.sh --profile agent-fleet-cloudshell --region <r> --stack <prefix>-ingress
+```
+
+記録は `~/.config/agent-fleet/deploy/agent-fleet-cloudshell.<r>[.<prefix>-ingress]` から読みます（スタック名は、デフォルトの `af-ecs-ingress` でない限りディレクトリ名に含まれます）。構築するには `--yes` を付けます。撤去のあとにホームディレクトリが回収された場合は、記録も一緒に消えているので、新規の構築から始めます。
+
 ## 関連
 
 - [撤去する](teardown.ja.md)

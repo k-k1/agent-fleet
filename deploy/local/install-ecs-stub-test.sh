@@ -201,13 +201,19 @@ case "$args" in
       echo "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id x does not exist" >&2; exit 254
     fi
     case "$args" in
-      # $STATE/status-seq: one status per read (the last one stays); GONE is "does not exist".
+      # $STATE/status-seq: one status per read (the last one stays); GONE is "does not exist",
+      # THROTTLE a read that fails for another reason. A query for the status and the ID gets both.
       *StackStatus*)
         if [ -s "$STUB_STATE/status-seq" ]; then
           l="$(head -1 "$STUB_STATE/status-seq")"; [ "$(wc -l < "$STUB_STATE/status-seq")" -le 1 ] || sed -i 1d "$STUB_STATE/status-seq"
           if [ "$l" = GONE ]; then echo "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id x does not exist" >&2; exit 254; fi
-          echo "$l"
-        else echo "${STUB_STATUS:-UPDATE_COMPLETE}"; fi ;;
+          if [ "$l" = THROTTLE ]; then echo "An error occurred (Throttling) when calling the DescribeStacks operation (reached max retries: 2): Rate exceeded" >&2; exit 254; fi
+        else l="${STUB_STATUS:-UPDATE_COMPLETE}"; fi
+        case "$args" in
+          *StackId*) if [ -s "$STUB_STATE/stackid" ]; then id="$(cat "$STUB_STATE/stackid")"; else id="arn:aws:cloudformation:ap-northeast-3:123456789012:stack/x/${STUB_STACK_ID:-id1}"; fi
+            printf '%s\t%s\t%s\n' "$l" "$id" "$(cat "$STUB_STATE/stackupd" 2>/dev/null || echo None)" ;;
+          *) echo "$l" ;;
+        esac ;;
       # StackId, and with the [StackId,LastUpdatedTime] query also the time ($STATE/stackupd).
       *StackId*) if [ -s "$STUB_STATE/stackid" ]; then id="$(cat "$STUB_STATE/stackid")"; else id="arn:aws:cloudformation:ap-northeast-3:123456789012:stack/x/${STUB_STACK_ID:-id1}"; fi
         case "$args" in *LastUpdatedTime*) printf '%s\t%s\n' "$id" "$(cat "$STUB_STATE/stackupd" 2>/dev/null || echo None)" ;; *) echo "$id" ;; esac ;;
@@ -717,6 +723,8 @@ while time.time() < deadline:
             break
         out += chunk; pending += chunk
         if pending.rstrip(b" ").endswith(b":") and answers:
+            # The prompt is printed before `read -s` switches the echo off: typing at once would be echoed.
+            time.sleep(0.2)
             os.write(fd, answers.pop(0).encode() + b"\n"); pending = b""
 _, status = os.waitpid(pid, 0)
 sys.stdout.buffer.write(out)
@@ -1056,7 +1064,7 @@ runc lctdy "${LC_ENV[@]}" -- teardown --yes --purge-retained --purge-secrets || 
 has "teardown.sh VERSION= stdin=devnull $LC_ARGS --purge-retained --purge-secrets --yes"
 grep -q "no terminal to ask on: --yes is taken as the confirmation" "$W/out.lctdy" || fail "an unattended teardown did not say what confirmed it"
 [ ! -e "$MARK" ] || fail "a finished teardown left its mark"
-grep -q "Tear down and rebuild" "$W/out.lctdy" || fail "the rebuild pointer was not shown"
+grep -q "Rebuild from the record in CloudShell" "$W/out.lctdy" || fail "the rebuild pointer was not shown"
 
 echo "== 24c: with a terminal, a teardown asks for the FQDN; a wrong one deletes nothing =="
 printf 'wrong.example.test\n' > "$W/tty-wrong"; printf 'af.example.test\n' > "$W/tty-right"
@@ -1198,6 +1206,21 @@ runc lcdelgone2 "${LC_ENV[@]}" AF_STACK_POLL_SEC=0 -- teardown --yes || { cat "$
 grep -q "carrying on with the teardown an earlier run began" "$W/out.lcdelgone2" || fail "the finished deletion was not carried on from the mark"
 hasx "teardown.sh VERSION= stdin=devnull $LC_ARGS --yes"
 [ "$(grep -n StackStatus "$LOG" | tail -1 | cut -d: -f1)" -lt "$(grep -n 'teardown.sh VERSION' "$LOG" | head -1 | cut -d: -f1)" ] || fail "teardown.sh started before the deletion settled"
+rm -f "$STATE/status-seq" "$MARK"
+# The last read before the delete fails (throttled): that is not "gone". Nothing is started, and
+# the mark of the teardown stays for the next run.
+printf 'GONE\nTHROTTLE\n' > "$STATE/status-seq"; printf 'af.example.test\n' > "$MARK"
+rc=0; runc lcthrottle "${LC_ENV[@]}" -- teardown --yes || rc=$?
+{ [ "$rc" = 1 ] && grep -q "cannot read stack" "$W/out.lcthrottle"; } || { cat "$W/out.lcthrottle"; fail "a failed last read was taken for a stack that is gone ($rc)"; }
+hasnt "teardown.sh"
+[ -r "$MARK" ] || fail "the mark of an unfinished teardown was lost"
+rm -f "$STATE/status-seq" "$MARK"
+# A deploy that starts after the stack was read, with the same ID and update time: refused, also
+# with no terminal to ask on.
+printf 'UPDATE_COMPLETE\nUPDATE_COMPLETE\nUPDATE_IN_PROGRESS\n' > "$STATE/status-seq"
+rc=0; runc lcdeploying "${LC_ENV[@]}" -- teardown --yes || rc=$?
+{ [ "$rc" = 1 ] && grep -q "changed while you were asked" "$W/out.lcdeploying"; } || { cat "$W/out.lcdeploying"; fail "a stack that began deploying was torn down ($rc)"; }
+hasnt "teardown.sh"
 rm -f "$STATE/status-seq" "$MARK"
 rm -f "$STATE/stack" "$MARK"
 rc=0; runc lcgone "${LC_ENV[@]}" -- resume || rc=$?
