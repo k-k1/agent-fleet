@@ -247,7 +247,7 @@ The Git menu can include the following items. The groups follow the menu's separ
 | Image studio | Start an image studio |
 | Working sets | Working sets |
 | Session management | Stop the sessions below, Archive all stopped sessions, Archived sessions of this working copy |
-| Deletion | Lock against deletion, Delete the working copy |
+| Deletion | Lock against deletion / Unlock (allow deletion), Delete the working copy |
 
 Subversion working copies have a provider-specific set of items in place of the Git operations. It includes **Show log**, **Local changes**, **Update (svn)**, **Clean up lock (svn)**, and **Re-authenticate (svn)**. See [using a Subversion repository](../user/code/svn.md).
 
