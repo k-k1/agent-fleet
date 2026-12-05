@@ -271,45 +271,6 @@ slots_checked() {
     --query 'Reservations[].Instances[].InstanceId' --output text
 }
 
-# cp_tasks_wait — until every task of the CP service has reached lastStatus STOPPED
-# (AF_CP_TASK_WAIT_SEC, default 600). services-stable only says runningCount == desiredCount; a
-# task in STOPPING still runs its shutdown, and the golden bake can still write to ECS from it.
-# Fails on timeout and when the tasks cannot be read: unknown is not stopped.
-cp_tasks_wait() {
-  local deadline st arns all left cnt got
-  deadline=$(( $(date +%s) + ${AF_CP_TASK_WAIT_SEC:-600} ))
-  while :; do
-    all=""
-    for st in RUNNING STOPPED; do
-      arns="$("${AWS[@]}" ecs list-tasks --cluster "$CLUSTER" --service-name "$CP_SERVICE" \
-        --desired-status "$st" --query taskArns --output text)" || return 1
-      case "$arns" in None) arns="" ;; esac
-      all="$all $arns"
-    done
-    left=""
-    if [ -n "${all//[[:space:]]/}" ]; then
-      # list-tasks pages at 100 and a service keeps few tasks; more than that is read as unknown.
-      # shellcheck disable=SC2086
-      cnt=$(set -- $all; echo $#)
-      [ "$cnt" -le 100 ] || { echo "    $cnt tasks listed for $CP_SERVICE; cannot read them in one call" >&2; return 1; }
-      # shellcheck disable=SC2086
-      got="$("${AWS[@]}" ecs describe-tasks --cluster "$CLUSTER" --tasks $all \
-        --query 'failures[].arn' --output text)" || return 1
-      case "$got" in ''|None) ;; *) echo "    describe-tasks reported failures for $CP_SERVICE's tasks" >&2; return 1 ;; esac
-      # shellcheck disable=SC2086
-      left="$("${AWS[@]}" ecs describe-tasks --cluster "$CLUSTER" --tasks $all \
-        --query "tasks[?lastStatus!='STOPPED'].taskArn" --output text)" || return 1
-      case "$left" in None) left="" ;; esac
-    fi
-    [ -n "${left//[[:space:]]/}" ] || return 0
-    if [ "$(date +%s)" -ge "$deadline" ]; then
-      echo "    still not STOPPED: $(printf '%s\n' "$left" | tr -s '[:space:]' ' ')" >&2
-      return 1
-    fi
-    sleep "${AF_GATEWAY_POLL_SEC:-15}"
-  done
-}
-
 slots() {  # <state> ...
   "${AWS[@]}" ec2 describe-instances \
     --filters "Name=tag:af-pool,Values=$CLUSTER" "Name=tag:af-role,Values=slot" \
@@ -732,7 +693,7 @@ EOF
     sweepfail=""
     if [ "$AF_DRY" != 1 ]; then
       echo "==> waiting until the CP's tasks have reached STOPPED"
-      if ! cp_tasks_wait; then
+      if ! af_cp_tasks_wait "$CLUSTER" "$CP_SERVICE"; then
         sweepfail=1
         echo "ERROR: could not confirm that the CP's task is STOPPED; it may still be changing workspace services." >&2
         echo "       Sweeping anyway; run pause.sh again to confirm." >&2

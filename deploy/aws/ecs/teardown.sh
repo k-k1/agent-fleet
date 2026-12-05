@@ -297,7 +297,11 @@ fi
 
 # --- 1) stop the control plane -----------------------------------------------
 echo "==> 1. stopping the control plane ($CP_SERVICE)"
-af_run "${AWS[@]}" ecs update-service --cluster "$CLUSTER" --service "$CP_SERVICE" --desired-count 0 >/dev/null 2>&1 || true
+CP_STOP_ERR=""
+cp_errf="$(mktemp)"
+af_run "${AWS[@]}" ecs update-service --cluster "$CLUSTER" --service "$CP_SERVICE" --desired-count 0 \
+  >/dev/null 2>"$cp_errf" || CP_STOP_ERR="$(tail -1 "$cp_errf")"
+rm -f "$cp_errf"
 
 # Count only after the CP has actually stopped. desired=0 just tells the task to die, and
 # until it does the CP keeps working — and this cleanup is itself what makes it work:
@@ -305,15 +309,26 @@ af_run "${AWS[@]}" ecs update-service --cluster "$CLUSTER" --service "$CP_SERVIC
 # baking a new one and raises a slot (measured: one m7i and one m8g appeared mid-teardown).
 # Terminating from the list counted before that leaves whatever appeared afterwards as an
 # orphan that keeps costing money.
+# The wait is on the task reaching STOPPED, never on runningCount: that reads 0 as soon as
+# the task starts stopping, and the CP still ran RunInstances and raised the golden probe
+# service a minute later, after 1b had counted (measured on ecs-ec2; the slot then held the
+# slot security group and the pool stack ended in DELETE_FAILED).
+CP_UNCONFIRMED=0
 if [ "$AF_DRY" != 1 ]; then
-  for _ in $(seq 1 30); do
-    running="$("${AWS[@]}" ecs describe-services --cluster "$CLUSTER" --services "$CP_SERVICE" \
-      --query 'services[0].runningCount' --output text 2>/dev/null || echo 0)"
-    # Do not keep waiting when the count is unreadable (service already gone, no
-    # permission). A non-numeric answer means "no longer visible", not "still running".
-    case "$running" in ""|None|0) break ;; *[!0-9]*) break ;; esac
-    sleep 10
-  done
+  case "$CP_STOP_ERR" in
+    # A re-run from the middle: the CP service or the cluster is already gone, so nothing
+    # of the CP is left to wait for.
+    *ServiceNotFoundException*|*ServiceNotActiveException*|*ClusterNotFoundException*)
+      echo "    no CP service left to stop ($CP_STOP_ERR)" ;;
+    *)
+      [ -z "$CP_STOP_ERR" ] || echo "⚠️ could not set $CP_SERVICE to desired 0: $CP_STOP_ERR" >&2
+      echo "==> 1a. waiting until the CP's tasks have reached STOPPED"
+      if ! af_cp_tasks_wait "$CLUSTER" "$CP_SERVICE"; then
+        CP_UNCONFIRMED=1
+        echo "⚠️ could not confirm that the CP's task is STOPPED: it may still raise a slot or a workspace service after the residue below is read." >&2
+        echo "   Carrying on; this run will exit non-zero, and a re-run of teardown.sh --yes once the CP has stopped deletes what it raised." >&2
+      fi ;;
+  esac
   echo "==> 1b. re-reading the residue now that the CP is down"
   WS_SVCS="$(list_ws_svcs)"; SLOTS="$(list_slots)"; HOMES="$(list_homes)"; SNAPS="$(list_snaps)"; APS="$(list_aps)"
   ENGINE_BOXES="$(list_engine_boxes)"
@@ -707,3 +722,12 @@ cat <<EOF
     ⚠️ ECR is empty (it went with the stack), so standup will crane copy from GHCR again.
     kept: hosted zone $HOSTED_ZONE / $SSM_PREFIX/* $([ "$PURGE_SECRETS" = 1 ] && echo '(deleted)')
 EOF
+
+# Everything above ran, but on a residue read while the CP may still have been working.
+if [ "$CP_UNCONFIRMED" = 1 ]; then
+  echo "" >&2
+  echo "ERROR: step 1 could not confirm that the CP's task had STOPPED, so it may have raised" >&2
+  echo "       a slot or a workspace service after the residue was read. Once it has stopped," >&2
+  echo "       re-run: deploy/aws/ecs/teardown.sh --profile $AF_PROFILE --region $AF_REGION --stack $STACK --yes" >&2
+  exit 1
+fi
