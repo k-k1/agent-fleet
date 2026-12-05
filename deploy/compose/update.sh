@@ -199,8 +199,8 @@ env_without_multiline() {
     FNR == 1 { sub(/^\357\273\277/, "") }
     inq != "" { t = $0; gsub(/\\./, "", t); if (index(t, inq) > 0) inq = ""; next }
     { print
-      # compose-go also counts NBSP and form feed as blanks: match on a copy where they are spaces.
-      m = $0; gsub(/\302\240|\f/, " ", m)
+      # compose-go also counts NBSP, NEL, VT, form feed and CR as blanks: match on a copy where they are spaces.
+      m = $0; gsub(/\302\240|\302\205|[\013\014\015]/, " ", m)
       if (match(m, /^[ \t]*(export[ \t]+)?[^ \t#=:][^=:]*[=:]/)) {
         v = substr(m, RLENGTH + 1); sub(/^[ \t]+/, "", v); c = substr(v, 1, 1); t = substr(v, 2)
         gsub(/\\./, "", t)
@@ -218,9 +218,9 @@ env_compose_file() {
     [ -f "$f" ] || continue
     # Capture first: a failure inside a process substitution would not stop the script.
     filtered="$(env_without_multiline "$f")" || die "cannot read $f to look for COMPOSE_FILE: nothing was changed"
-    v="$(envval COMPOSE_FILE <(printf '%s\n' "$filtered"))"
+    v="$(envval COMPOSE_FILE /dev/stdin <<< "$filtered")"
     if [ -z "$v" ]; then
-      v="$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE[[:space:]]*[=:][[:space:]]*//p' <(printf '%s\n' "$filtered") | tail -n 1)"
+      v="$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE[[:space:]]*[=:][[:space:]]*//p' <<< "$filtered" | tail -n 1)"
       v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}"; v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
     fi
     [ -z "$v" ] || out="$v"
