@@ -604,14 +604,25 @@ func TestMeterMovesACorruptRecordAside(t *testing.T) {
 // Only the day file is unreadable (its directory stays writable): it is not moved aside, and
 // once it can be read again its counts are back.
 func TestMeterKeepsARecordThatWasOnlyUnreadable(t *testing.T) {
-	withMeterHome(t, at("2027-01-10", "08:00"))
+	if os.Getuid() == 0 {
+		t.Skip("root reads a file with mode 000")
+	}
+	clock := withMeterHome(t, at("2027-01-09", "08:00"))
+	startMeter().stop() // the first start of a home marks its date partial: use the next one
+	clock.set(at("2027-01-10", "08:00"))
 	m := startMeter()
 	r := reserve(t, m, "d1", OriginUser)
 	m.settle(r, true, false)
 	m.stop()
+	if diskDay(t, "2027-01-10").PartialAll {
+		t.Fatal("the test needs a complete record to start from")
+	}
 	p := filepath.Join(meterDir(), "2027-01-10.json")
 	if err := os.Chmod(p, 0o000); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(p); err == nil {
+		t.Fatal("the file is still readable")
 	}
 	restore := func() { _ = os.Chmod(p, 0o600) }
 	t.Cleanup(restore)
@@ -625,6 +636,9 @@ func TestMeterKeepsARecordThatWasOnlyUnreadable(t *testing.T) {
 	m2.stop()
 	if dd := diskDef(t, "2027-01-10", "d1"); dd.Sent != 2 {
 		t.Fatalf("the original counts were lost: %+v", dd)
+	}
+	if d := diskDay(t, "2027-01-10"); d.PartialAll {
+		t.Fatalf("a date that was only unreadable for a while reads partial: %+v", d)
 	}
 	if matches, _ := filepath.Glob(filepath.Join(meterDir(), "*.bad-*")); len(matches) != 0 {
 		t.Fatalf("moved aside after it became readable: %v", matches)

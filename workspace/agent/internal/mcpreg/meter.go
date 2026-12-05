@@ -21,9 +21,9 @@ package mcpreg
 //   - A record whose write failed stays in memory (dirty), with that definition, or the whole date,
 //     marked partial; it is written again before anything else is metered and is never dropped
 //     from memory while dirty.
-//   - A record that cannot be read is never overwritten: it is moved aside and its date is partial,
-//     or, when it cannot even be moved, the date's new counts wait in memory until the original
-//     can be read and they are added to it.
+//   - A record that was read and is corrupt is moved aside and its date is partial. One that
+//     cannot be read (or cannot be moved) is never overwritten: the date's new counts wait in
+//     memory until the original can be read and they are added to it.
 //   - state.json lists every date metered within the retention window, so a record lost for any of
 //     them comes back partial, never complete.
 //   - Each Agent run writes a run entry into every date it admits under, and marks it ended at a
@@ -271,7 +271,7 @@ type meterStore struct {
 	open  string
 	days  map[string]*meterDay
 	dirty map[string]bool
-	// unread are dates whose record exists but could neither be read nor moved aside: the record
+	// unread are dates whose record exists but could not be read (or, being corrupt, not be moved aside): the record
 	// in days holds only what this run added, and is written once the original can be read.
 	unread map[string]bool
 	// needRecover: the directory could not be listed at start, so the last run's records were not
@@ -531,6 +531,11 @@ func (m *meterStore) recoverLocked(known []string, owedBefore string) (found map
 			m.writeLocked(d, "")
 			rec.changed[date] = true
 			rec.records[date] = d
+			if m.unread[date] && date > newest {
+				// Its last run is read with the original (reconcileLocked closes what it left
+				// open); until then the date is the newest one, not a lost one.
+				newest, unclean = date, nil
+			}
 			continue
 		}
 		var last *meterRun
@@ -598,15 +603,17 @@ var errMeterCorrupt = errors.New("record is corrupt")
 // on it waits in memory until the original can be read and the two are added up.
 func (m *meterStore) unusableLocked(date string, why error) *meterDay {
 	d := &meterDay{Date: date}
-	d.markAll()
 	m.days[date] = d
 	delete(m.entered, date)
 	if !errors.Is(why, errMeterCorrupt) {
+		// Nothing is lost yet: the date turns partial only if the original proves gone
+		// (reconcileLocked) or a write of this record fails.
 		log.Printf("mcp meter: the record for %s cannot be read now (%v); its counts wait until it can be read", date, why)
 		m.unread[date] = true
 		m.dirty[date] = true
 		return d
 	}
+	d.markAll()
 	aside := m.path(date) + ".bad-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	if err := os.Rename(m.path(date), aside); err != nil {
 		log.Printf("mcp meter: the record for %s is unusable (%v) and could not be moved aside (%v); its counts wait until it can be read", date, why, err)
@@ -953,10 +960,15 @@ func (m *meterStore) reconcileLocked(d *meterDay) bool {
 	changed := false
 	switch {
 	case err == nil:
+		if orig.Owed != nil {
+			// The stored Closed/Confirmed state outranks the placeholder owed while unread.
+			m.owed[d.Date] = &meterOwed{closed: orig.Owed.Closed, confirmed: orig.Owed.Confirmed}
+		}
 		changed = orig.recoverFrom(m.run)
 		orig.absorb(d)
 		*d = *orig
 	case errors.Is(err, os.ErrNotExist):
+		d.markAll() // the original is gone: what it held is unknown
 	case !errors.Is(err, errMeterCorrupt):
 		return false // unreadable for now: the original stays where it is
 	default:
@@ -1058,8 +1070,8 @@ func (m *meterStore) writeLocked(d *meterDay, def string) bool {
 	if m.persistLocked(d) {
 		return true
 	}
-	if m.sealed {
-		return false
+	if m.sealed || m.unread[d.Date] {
+		return false // an unread date waits for its original; the wait is not a loss
 	}
 	if def != "" {
 		d.def(def, "").Partial = true
