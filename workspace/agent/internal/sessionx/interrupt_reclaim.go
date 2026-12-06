@@ -380,23 +380,31 @@ func armUnprovenBox(name, pane, before string) {
 // empty box, or one equal to the baseline, lifts it. Trade-off: a pane that stays unreadable
 // refuses sends until the box reads empty or a new stop supersedes the mark.
 func unprovenBoxBlocks(name, pane string) bool {
+	blocks, lift := unprovenBoxCheck(name, pane)
+	lift()
+	return blocks
+}
+
+// unprovenBoxCheck is unprovenBoxBlocks with the lift handed back instead of done: lift (never
+// nil) takes the mark off, and the caller runs it only once the send is going out.
+func unprovenBoxCheck(name, pane string) (blocks bool, lift func()) {
 	v, ok := unprovenBoxes.Load(name)
 	if !ok {
-		return false
+		return false, noLift
 	}
 	e := v.(unprovenEntry)
-	lift := func() bool { unprovenBoxes.CompareAndDelete(name, v); return false }
+	lift = func() { unprovenBoxes.CompareAndDelete(name, v) }
 	if e.pane != pane {
-		return lift()
+		return false, lift
 	}
 	if draft, _, ok := claudeBox(reclaimCapture(pane)); ok {
 		d := squashSpace(draft)
 		if d == "" || (e.baselineOK && d == e.baseline) {
-			return lift()
+			return false, lift
 		}
 	}
 	log.Printf("interrupt: %s: the input box holds text it did not hold before the stop; the send is refused", name)
-	return true
+	return true, noLift
 }
 
 // strandedPrompts holds the sessions whose input box a stop left holding text it could not take
@@ -408,15 +416,24 @@ var strandedPrompts sync.Map
 // strandedPromptBlocks reports that a send to name must be refused: a stop left text in the
 // input box and the box does not read empty yet. Reading it empty lifts the mark.
 func strandedPromptBlocks(name, pane string) bool {
+	blocks, lift := strandedPromptCheck(name, pane)
+	lift()
+	return blocks
+}
+
+// strandedPromptCheck is strandedPromptBlocks with the lift handed back instead of done: lift
+// (never nil) takes the mark off, and the caller runs it only once the send is going out.
+func strandedPromptCheck(name, pane string) (blocks bool, lift func()) {
 	if _, marked := strandedPrompts.Load(name); !marked {
-		return false
+		return false, noLift
 	}
 	if composerEmpty(reclaimCapture(pane)) {
-		strandedPrompts.Delete(name)
-		return false
+		return false, func() { strandedPrompts.Delete(name) }
 	}
-	return true
+	return true, noLift
 }
+
+func noLift() {}
 
 // clearComposer empties claude's input box with its own "Esc, Esc to clear" and reports
 // whether the box reads empty afterwards. Line-wise deletion (C-u) works per wrapped row and

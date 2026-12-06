@@ -134,12 +134,19 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) erro
 	// The last step before the text goes out, after every wait on the way (the terminal lock, the
 	// turn mark's source, the paste buffer): the box first, since its capture can itself wait, and
 	// then the state, so that a dialog a held send started or an arm set during any of those waits
-	// is still seen.
+	// is still seen. The marks an empty box lifts come off only once both have passed: a send the
+	// state refuses types nothing, and a stopped prompt restored after this look must still stop
+	// the next send.
 	guard := func() error {
-		if composerBlocks(name, pane, false) {
+		blocks, lift := composerCheck(name, pane)
+		if blocks {
 			return errInjectPromptInBox
 		}
-		return injectRefusal(name, origin)
+		if err := injectRefusal(name, origin); err != nil {
+			return err
+		}
+		lift()
+		return nil
 	}
 	if err := typeLineAndSubmitGuarded(name, pane, prompt, guard); err != nil {
 		if errors.Is(err, errPromptNotTyped) {

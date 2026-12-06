@@ -743,3 +743,85 @@ func TestNoticeRefusedByARestoreAfterAnUnprovenStop(t *testing.T) {
 		t.Fatal("the unproven mark was lifted with the restored prompt in the box")
 	}
 }
+
+// A send refused after an empty look (a dialog, an arm) typed nothing, so it leaves a stop's
+// composer marks in place: a stopped prompt that comes back into the box after that look still
+// refuses the next send instead of taking it as a suffix. The send that does go out lifts them.
+func TestRefusedInjectKeepsTheComposerMarks(t *testing.T) {
+	marks := []struct {
+		name string
+		arm  func(name string)
+		kept func(name string) bool
+	}{
+		{"stranded", func(name string) { strandedPrompts.Store(name, struct{}{}) },
+			func(name string) bool { _, ok := strandedPrompts.Load(name); return ok }},
+		{"unproven", func(name string) { armUnprovenBox(name, "%7", "") },
+			func(name string) bool { _, ok := unprovenBoxes.Load(name); return ok }},
+	}
+	refusals := []struct {
+		name   string
+		origin agents.Origin
+		want   error
+		set    func(t *testing.T, name string)
+		clear  func(t *testing.T, name string)
+	}{
+		{"arm", noticeOrigin, errInjectStopArmed,
+			func(t *testing.T, name string) { armStop(t, name, time.Now()) },
+			func(t *testing.T, name string) {
+				if _, ok := UpdateSessionMeta(name, func(m *session.Meta) bool { m.StopAfterTurnAt = ""; return true }); !ok {
+					t.Fatal("disarm")
+				}
+			}},
+		{"dialog", agents.Origin{Kind: agents.OriginDiscord}, errInjectDecisionPending,
+			func(t *testing.T, name string) {
+				m, _ := session.ReadMeta(name)
+				status.PersistRev(session.UUID(m.Dir, name), "permission")
+			},
+			func(t *testing.T, name string) {
+				m, _ := session.ReadMeta(name)
+				status.PersistRev(session.UUID(m.Dir, name), "idle")
+			}},
+	}
+	for _, mk := range marks {
+		for _, r := range refusals {
+			t.Run(mk.name+"/"+r.name, func(t *testing.T) {
+				name := "inject_keep_" + mk.name + "_" + r.name
+				logPath := noticePane(t, name)
+				pane := paneEmpty
+				refuse := true
+				stubNoticePane(t, func() string {
+					if refuse { // set while the box is read: the guard's state read comes after it
+						r.set(t, name)
+					}
+					return pane
+				})
+				mk.arm(name)
+				if err := injectSessionPrompt(name, "a watch fired", r.origin); !errors.Is(err, r.want) {
+					t.Fatalf("inject = %v, want %v", err, r.want)
+				}
+				if !mk.kept(name) {
+					t.Fatal("a refused send lifted the mark")
+				}
+				refuse = false
+				r.clear(t, name)
+				pane = paneRestored // the stopped prompt came back after the refused send's look
+				if err := injectSessionPrompt(name, "a watch fired", r.origin); !errors.Is(err, errInjectPromptInBox) {
+					t.Fatalf("inject after the restore = %v, want errInjectPromptInBox", err)
+				}
+				if got := typed(t, logPath); got != "" {
+					t.Fatalf("typed after the restored prompt: %v", got)
+				}
+				pane = paneEmpty
+				if err := injectSessionPrompt(name, "a watch fired", r.origin); err != nil {
+					t.Fatalf("inject with an empty box = %v", err)
+				}
+				if got := typed(t, logPath); !strings.Contains(got, "a watch fired") {
+					t.Fatalf("keys = %v, want the send typed", got)
+				}
+				if mk.kept(name) {
+					t.Fatal("the send that went out left the mark")
+				}
+			})
+		}
+	}
+}

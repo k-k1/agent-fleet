@@ -957,6 +957,23 @@ func composerBlocks(name, pane string, erase bool) bool {
 	return strandedPromptBlocks(name, pane) || lateRestoredBlocks(name, pane, erase) || unprovenBoxBlocks(name, pane)
 }
 
+// composerCheck is composerBlocks for a send that cannot erase, with the marks an empty look would
+// lift handed back as lift (never nil) instead of lifted. A send that is then refused for another
+// reason (a dialog, a stop-after-turn arm) types nothing and must leave the marks in place: the
+// stopped prompt can still come back into the box after this look, and the next send has to see
+// it. A refused look lifts nothing.
+func composerCheck(name, pane string) (blocks bool, lift func()) {
+	blocks, liftStranded := strandedPromptCheck(name, pane)
+	if blocks || lateRestoredBlocks(name, pane, false) {
+		return true, noLift
+	}
+	blocks, liftUnproven := unprovenBoxCheck(name, pane)
+	if blocks {
+		return true, noLift
+	}
+	return false, func() { liftStranded(); liftUnproven() }
+}
+
 // sendWaitsForComposer reports that kind's boot screen eats a Terminal send
 // (agents.PaneModeReader.SendWaitsForComposer).
 func sendWaitsForComposer(kind string) bool {
