@@ -300,10 +300,11 @@ fi
 # nat_unrecorded_stop <network stack status>: with nothing in the capture naming an address, a stack
 # that is being created or updated will name it once it settles, so the run waits for that: going on
 # would delete the stack and leave an allocated address no rebuild can find. A complete stack that
-# names none is an older template (nothing to record), and one being deleted will not name one.
+# names none is an older template (nothing to record), one being deleted will not name one, and one
+# in REVIEW_IN_PROGRESS (its first change set never ran) holds nothing and never settles on its own.
 nat_unrecorded_stop() {
   case "$1" in
-    DELETE_IN_PROGRESS) return 0 ;;
+    DELETE_IN_PROGRESS|REVIEW_IN_PROGRESS) return 0 ;;
     *_IN_PROGRESS)
       [ -n "$(captured_param_in 00-network NatEipAllocationId)" ] || {
         echo "ERROR: $AF_STACK_NETWORK is $1 and names no NAT Elastic IP yet, and the capture names none: the address that stays allocated could not be recorded. Nothing was deleted; run this again once the stack settles" >&2

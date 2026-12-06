@@ -1059,6 +1059,16 @@ rm -f "$WORK/net-race"; nat_reset; rc=0; td_nat out2n14c STUB_NAT_EIP=owned STUB
 hasnt "delete-stack"
 # A stack being deleted will name nothing, and a re-run of a cut-off deletion is not held up by that.
 nat_reset; td_nat out2n14d STUB_NAT_EIP=owned STUB_NAT_OUT=none STUB_STACK_STATUS=t-network=DELETE_IN_PROGRESS -- --yes || { cat "$WORK/out2n14d"; fail "a network stack being deleted stopped the teardown"; }
+# A stack whose first change set never ran holds nothing and never settles: it must stay deletable.
+nat_reset; td_nat out2n14e STUB_NAT_EIP=owned STUB_NAT_OUT=none STUB_STACK_STATUS=t-network=REVIEW_IN_PROGRESS -- --yes || { cat "$WORK/out2n14e"; fail "a network stack in REVIEW_IN_PROGRESS stopped the teardown"; }
+has "delete-stack --stack-name t-network"
+# A capture that names the address is enough to go on, however the stack is changing (seen at once or on the second read).
+nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"
+td_nat out2n14f STUB_NAT_EIP=owned STUB_NAT_OUT=none STUB_STACK_STATUS=t-network=UPDATE_IN_PROGRESS -- --yes || { cat "$WORK/out2n14f"; fail "an updating network stack whose capture names the address stopped the teardown"; }
+has "delete-stack --stack-name t-network"
+rm -f "$WORK/net-race"; nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"
+td_nat out2n14g STUB_NAT_EIP=owned STUB_NAT_OUT=none STUB_NET_RACE="$WORK/net-race" -- --yes || { cat "$WORK/out2n14g"; fail "an update that began between the reads stopped a teardown whose capture names the address"; }
+has "delete-stack --stack-name t-network"
 # A parameter file whose last line has no newline: the key is added on a line of its own.
 nat_reset; printf 'VpcCidr=10.20.0.0/16' > "$STATE/params/00-network"
 td_nat out2n13d STUB_NAT_EIP=owned -- --yes || fail "the keep with an unterminated parameter file failed"
