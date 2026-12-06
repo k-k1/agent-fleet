@@ -387,3 +387,52 @@ describe("GitHub app source", () => {
     });
   }
 });
+
+// Issue #5153: the client_secret and install-page explanations sit behind the ⓘ of their own
+// field (docs/CONVENTIONS.md §13), not in a loose caption below it.
+describe("moved field explanations", () => {
+  // Pairs one input with its ⓘ and checks open/close; returns the panel for text checks.
+  async function checkPairing(input: HTMLInputElement, labelKey: Parameters<typeof t>[0], hintKey: Parameters<typeof t>[0]) {
+    expect(input.labels?.length).toBe(1);
+    expect(input.labels![0].textContent).toBe(t(labelKey));
+    const row = input.closest(".admin-fld")!;
+    const btn = row.querySelector<HTMLButtonElement>("button.ui-field-info")!;
+    expect(btn).toBeTruthy();
+    const panel = document.getElementById(btn.getAttribute("aria-controls")!)!;
+    expect(row.contains(panel)).toBe(true);
+    expect(panel.textContent).toBe(t(hintKey));
+    expect(panel.hidden).toBe(true);
+    // The label belongs to the input: clicking it must not toggle the explanation.
+    await act(async () => input.labels![0].click());
+    expect(panel.hidden).toBe(true);
+    await act(async () => btn.click());
+    expect(panel.hidden).toBe(false);
+    await act(async () => btn.click());
+    expect(panel.hidden).toBe(true);
+    // A single ⓘ per field, and no leftover caption repeating the text outside the panel.
+    expect(row.querySelectorAll("button.ui-field-info").length).toBe(1);
+    expect(row.querySelector(".af-unit")).toBeNull();
+  }
+
+  it("pairs the client secret with its own explanation", async () => {
+    api.mockResolvedValue(LISTED);
+    await mount();
+    const secret = groupFor("Bitbucket").querySelector<HTMLInputElement>('input[type="password"]')!;
+    expect(secret.id).toBe("oauth-secret-bitbucket");
+    await checkPairing(secret, "tenant.git_oauth_client_secret", "tenant.git_oauth_secret_unit");
+  });
+
+  it("pairs the GitHub App install page with its own explanation, and leaves the client_id plain", async () => {
+    api.mockResolvedValue({
+      providers: [{ provider: "github", source: "custom", client_id: "Iv23x", has_secret: false, needs_secret: false }],
+    });
+    await mount();
+    const gh = groupFor("GitHub");
+    const url = gh.querySelector<HTMLInputElement>("#oauth-install-url-github")!;
+    expect(url).toBeTruthy();
+    await checkPairing(url, "tenant.gh_install_url", "tenant.gh_install_url_unit");
+    // The client_id field has no explanation to move, so it draws no ⓘ.
+    const [idInput] = Array.from(gh.querySelectorAll<HTMLInputElement>('input[type="text"]'));
+    expect(idInput.closest(".admin-fld")!.querySelector("button.ui-field-info")).toBeNull();
+  });
+});

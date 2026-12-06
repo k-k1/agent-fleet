@@ -35,7 +35,7 @@ const TENANT = { slug: "sales", name: "営業部", users: 0, running: 0 };
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
 
-async function mount(onDeleted?: () => void) {
+async function mount(onDeleted?: () => void, hasPool = false) {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -46,6 +46,7 @@ async function mount(onDeleted?: () => void) {
         tenant={TENANT}
         section="limits"
         isSuper
+        hasPool={hasPool}
         member={null}
         onOpenMember={() => {}}
         onCloseMember={() => {}}
@@ -221,5 +222,50 @@ describe("limits form field explanations (docs/CONVENTIONS.md §13)", () => {
     expect(visible(JA["admin.pat_max_days_hint"])).toBe(true);
     expect(visible(JA["admin.term_log_hint"])).toBe(true);
     expect(visible("機密")).toBe(true);
+  });
+});
+
+// The backup interval exists only where a pool can copy a home elsewhere (EC2 slot pool), so
+// its explanation must appear and disappear with the field instead of lingering as loose text.
+describe("backup interval field explanation (EC2 pool only)", () => {
+  const hint = JA["admin.backup_hint"];
+
+  it("pairs the ⓘ with its own labelled input and opens and closes it", async () => {
+    await mount(undefined, true);
+    const input = document.getElementById("ts-backup-every") as HTMLInputElement;
+    expect(input).toBeTruthy();
+    expect(input.labels?.length).toBe(1);
+    expect(input.labels![0].textContent).toBe(JA["admin.backup_every"]);
+    const row = input.closest(".admin-fld")!;
+    const btn = row.querySelector<HTMLButtonElement>("button.ui-field-info")!;
+    const panel = document.getElementById(btn.getAttribute("aria-controls")!)!;
+    expect(row.contains(panel)).toBe(true);
+    expect(panel.textContent).toBe(hint);
+    expect(btn.getAttribute("aria-expanded")).toBe("false");
+    expect(panel.hidden).toBe(true);
+    // Clicking the label targets the input, not the ⓘ.
+    await act(async () => input.labels![0].click());
+    expect(panel.hidden).toBe(true);
+    await act(async () => btn.click());
+    expect(panel.hidden).toBe(false);
+    expect(btn.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => btn.click());
+    expect(panel.hidden).toBe(true);
+    expect(btn.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("keeps the data-loss warning inline, outside every ⓘ panel", async () => {
+    await mount(undefined, true);
+    const warn = Array.from(document.querySelectorAll<HTMLElement>("p.admin-hint")).find(
+      (p) => p.textContent === JA["admin.backup_warn"],
+    );
+    expect(warn).toBeTruthy();
+    expect(warn!.closest("[hidden]")).toBeNull();
+  });
+
+  it("draws neither the field nor its explanation without a pool", async () => {
+    await mount(undefined, false);
+    expect(document.getElementById("ts-backup-every")).toBeNull();
+    expect(document.body.textContent).not.toContain(hint);
   });
 });
