@@ -385,7 +385,10 @@ func (s *Status) Resolve(ctx context.Context, ref, _ string) (Resolved, error) {
 	// only for a read that really happened now: a cached answer's Date is up to statusPageTTL old
 	// and would make an incident resolved just before the watch count as new. Without a Date the
 	// Agent's clock stands in. The floor is never ahead of the Agent's clock: a Date ahead of it
-	// (skewed, or a proxy's) would drop a real resolution that happens in the gap.
+	// (skewed, or a proxy's) would drop a real resolution that happens in the gap. The price: when
+	// the Agent's clock is the one running behind, an incident resolved in the last few seconds
+	// before the watch was made can count as news. Resolve reads only the summary, so it cannot
+	// tell the two skews apart.
 	floor := s.now().UnixMilli()
 	if pr.fresh && pr.date > 0 && pr.date*1000 < floor {
 		floor = pr.date * 1000
@@ -538,7 +541,9 @@ func (s *Status) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 			answered++
 			var list spIncidents
 			_ = json.Unmarshal(pr.body, &list)
-			if ev := resolvedIncidentEvent(service, subject, list.Incidents, ids, at, &cur); ev != nil {
+			// The clock is read again: `at` predates both reads, and a resolution that landed while
+			// they ran is not from the future.
+			if ev := resolvedIncidentEvent(service, subject, list.Incidents, ids, s.now().UTC(), &cur); ev != nil {
 				evs = append(evs, *ev)
 			}
 		}
@@ -744,12 +749,12 @@ func resolvedIncidentEvent(service string, subject SubjectID, list []spIncident,
 	}
 }
 
-// trimTold bounds the reported-incident list. Past statusToldMax it keeps the ids the provider
-// still lists and drops the ones that left its window: a listed incident that is not remembered
-// would be told again when the provider corrects its resolution time past a newer one, and the
-// mark would skip that newer one. Dropping by age alone forgot listed ids once 30 further
-// resolutions had been told. The hard cap keeps the cursor small if the provider lists far more
-// than its documented window; it drops the oldest first.
+// trimTold bounds the reported-incident list. Past statusToldMax it keeps the last statusToldMax
+// ids and every older id the provider still lists, and drops the older ones that left its window:
+// a listed incident that is not remembered would be told again when the provider corrects its
+// resolution time past a newer one, and the mark would skip that newer one. Dropping by age alone
+// forgot listed ids once 30 further resolutions had been told. The hard cap keeps the cursor small
+// if the provider lists far more than its documented window; it drops the oldest first.
 func trimTold(told []string, list []spIncident) []string {
 	if len(told) <= statusToldMax {
 		return told
@@ -759,8 +764,8 @@ func trimTold(told []string, list []spIncident) []string {
 		listed[inc.ID] = true
 	}
 	kept := make([]string, 0, len(told))
-	for _, id := range told {
-		if listed[id] {
+	for i, id := range told {
+		if listed[id] || i >= len(told)-statusToldMax {
 			kept = append(kept, id)
 		}
 	}

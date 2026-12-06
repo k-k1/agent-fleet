@@ -776,15 +776,17 @@ func TestStatusToldKeepsIncidentsTheProviderStillLists(t *testing.T) {
 func TestTrimToldDropsWhatLeftTheWindow(t *testing.T) {
 	var told []string
 	var list []spIncident
-	for i := 0; i < statusToldMax+10; i++ {
+	for i := 0; i < statusToldMax+20; i++ {
 		id := fmt.Sprintf("i%03d", i)
 		told = append(told, id)
-		if i >= 25 { // the oldest 25 left the provider's window
+		// i005..i009 are old but still listed; the other old ones left the provider's window. The
+		// newest are kept whether the provider lists them or not (a listing gap).
+		if i >= 5 && i < 10 || i >= statusToldMax+15 {
 			list = append(list, spIncident{ID: id})
 		}
 	}
 	got := trimTold(told, list)
-	if len(got) != 15 || got[0] != "i025" || got[len(got)-1] != fmt.Sprintf("i%03d", statusToldMax+9) {
+	if len(got) != 5+statusToldMax || got[0] != "i005" || got[4] != "i009" || got[5] != "i020" || got[len(got)-1] != fmt.Sprintf("i%03d", statusToldMax+19) {
 		t.Fatalf("%v", got)
 	}
 	if got := trimTold(told[:statusToldMax], nil); len(got) != statusToldMax {
