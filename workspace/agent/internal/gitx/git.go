@@ -964,7 +964,7 @@ func worktreeHome(dir string) string {
 // (IsGitRepo), or a git directory itself, which is where a repository without a working copy of
 // its own is run from (worktreeHome).
 func IsRepositoryHome(p string) bool {
-	return IsGitRepo(p) || isGitDirectory(p)
+	return p != "" && (IsGitRepo(p) || isGitDirectory(p))
 }
 
 // isGitDirectory asks of p what git asks of a directory before it takes it for a git directory:
@@ -990,8 +990,12 @@ func isBareRepository(dir string) bool {
 
 // sameRepository reports whether a and b are places git runs for one repository: the same
 // folder, or two that share a common git directory (a --separate-git-dir copy and that
-// directory itself, where its worktree delete recorded it).
+// directory itself, where its worktree delete recorded it). Both must be such places: git run in
+// a folder that is not one walks up to whatever repository holds it.
 func sameRepository(a, b string) bool {
+	if !IsRepositoryHome(a) || !IsRepositoryHome(b) {
+		return false
+	}
 	if realPath(a) == realPath(b) {
 		return true
 	}
@@ -2023,8 +2027,11 @@ func sameRepoWorktree(parentDir, dir string) bool {
 }
 
 func commonGitDir(dir string) string {
-	out, err := Run(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil {
+	raw, err := Cmd(dir, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+	// Only git's line end is dropped: a directory name may end in a space, and trimmed it names
+	// another folder.
+	out := strings.TrimSuffix(string(raw), "\n")
+	if err != nil || out == "" {
 		return ""
 	}
 	if r, err := filepath.EvalSymlinks(out); err == nil {

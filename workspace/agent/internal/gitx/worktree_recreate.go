@@ -370,6 +370,17 @@ func remoteTrackingRef(dir, branch string) string {
 	return first
 }
 
+// TombstoneRepository is where git runs for the repository the deleted worktree t came from, when
+// it is still that repository: a place git runs (IsRepositoryHome) that holds the recorded commit,
+// which the entry's pin keeps there while the entry exists. A path that now holds another
+// repository, or nothing, answers false.
+func TombstoneRepository(t *WorktreeTombstone) (string, bool) {
+	if t == nil || t.Head == "" || !IsRepositoryHome(t.Parent) || !commitExists(t.Parent, t.Head) {
+		return "", false
+	}
+	return t.Parent, true
+}
+
 func commitExists(dir, sha string) bool {
 	return OK(dir, "cat-file", "-e", sha+"^{commit}")
 }

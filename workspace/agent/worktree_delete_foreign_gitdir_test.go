@@ -458,3 +458,33 @@ func TestDeleteAWorktreeWhoseRegistryIsALink(t *testing.T) {
 	}
 	deleteForeignWorktree(t, srv, bare, wt)
 }
+
+// The archive's recreate takes the bare repository from the trash entry only while it is still that
+// repository: one put at the same path since, or none, gives no parent, rather than offering a new
+// worktree of an unrelated repository.
+func TestRecreateFromATrashEntryRefusesAnotherRepositoryAtItsPath(t *testing.T) {
+	home, srv := foreignGitDirEnv(t)
+	gitRun, wt := withoutWorkingCopyLayouts[0].layout(t, home)
+	if err := os.WriteFile(filepath.Join(wt, "wip.txt"), []byte("wip"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deleteForeignWorktree(t, srv, gitRun, wt)
+	if err := os.RemoveAll(gitRun); err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Error struct{ Code string }
+	}
+	do(t, srv, "GET", "/repos/app@wt/recreate", nil, http.StatusNotFound, &body)
+	if body.Error.Code != errCodeRecreateParentMissing {
+		t.Fatalf("with the repository gone: %+v", body.Error)
+	}
+	other := filepath.Join(home, "other")
+	gitAt(t, home, "init", "-q", "-b", "temp/wt", other)
+	gitAt(t, other, "commit", "-q", "--allow-empty", "-m", "another history")
+	gitAt(t, home, "clone", "-q", "--bare", other, gitRun)
+	do(t, srv, "GET", "/repos/app@wt/recreate", nil, http.StatusNotFound, &body)
+	if body.Error.Code != errCodeRecreateParentMissing {
+		t.Fatalf("with another repository at its path: %+v", body.Error)
+	}
+}

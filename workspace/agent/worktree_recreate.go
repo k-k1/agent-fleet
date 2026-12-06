@@ -62,9 +62,7 @@ func recreateTarget(w http.ResponseWriter, r *http.Request) (name, dir, parent s
 	if !ok {
 		// A worktree of a repository with no working copy of its own is not named after a folder
 		// git runs in: its delete recorded the common git directory instead.
-		if t := latestTombstone(dir); t != nil && gitx.IsRepositoryHome(t.Parent) {
-			parent, ok = t.Parent, true
-		}
+		parent, ok = gitx.TombstoneRepository(latestTombstone(dir))
 	}
 	if !ok {
 		httpx.WriteErr(w, http.StatusNotFound, errCodeRecreateParentMissing,
