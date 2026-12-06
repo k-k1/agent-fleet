@@ -5,7 +5,7 @@ to the release, where the full notes are. 日本語は [CHANGELOG.ja.md](CHANGEL
 
 ## [0.55.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.55.0) — 2026-12-06
 
-Sessions can now watch a GitHub issue or a Jira ticket, and the AWS CloudShell installer also pauses, resumes and tears down an ECS deployment, keeping its NAT Elastic IP for the next build. Codex sessions get Agent Fleet's own tools back, the account menu shows the running release on Docker Compose, and Compose backups and upgrades no longer trip over `.env` contents.
+Sessions can now watch a GitHub issue or a Jira ticket, and the AWS CloudShell installer also pauses, resumes and tears down an ECS deployment, keeping its NAT Elastic IP for the next build. Codex sessions get Agent Fleet's own tools back, the account menu shows the running release on Docker Compose, and Compose backups and upgrades no longer trip over shell characters in `.env` secrets.
 
 ## [0.54.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.54.0) — 2026-12-04
 
