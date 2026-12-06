@@ -98,6 +98,35 @@ describe("useReleaseNotice", () => {
     expect(JSON.parse(localStorage.getItem(SEEN_KEY) ?? "[]")).toEqual(["0.54.1", "0.55.0"]);
   });
 
+  it("keeps only the newest 20 versions", async () => {
+    const old = Array.from({ length: 20 }, (_, i) => `0.${i + 1}.0`);
+    localStorage.setItem(SEEN_KEY, JSON.stringify(old));
+    getReleaseNotice.mockResolvedValue(status({ latest: "0.99.0" }));
+    await mount(true);
+    await elapse(4_000);
+    const stored = JSON.parse(localStorage.getItem(SEEN_KEY) ?? "[]");
+    expect(stored).toHaveLength(20);
+    expect(stored[0]).toBe("0.2.0");
+    expect(stored[19]).toBe("0.99.0");
+  });
+
+  it("recovers from a corrupt stored value", async () => {
+    localStorage.setItem(SEEN_KEY, "[broken");
+    getReleaseNotice.mockResolvedValue(status());
+    await mount(true);
+    await elapse(4_000);
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(localStorage.getItem(SEEN_KEY) ?? "[]").at(-1)).toBe("0.55.0");
+  });
+
+  it("ignores non-string entries in the stored array", async () => {
+    localStorage.setItem(SEEN_KEY, JSON.stringify([123, null, "0.55.0"]));
+    getReleaseNotice.mockResolvedValue(status());
+    await mount(true);
+    await elapse(60_000);
+    expect(toast).not.toHaveBeenCalled();
+  });
+
   it("survives sign-out", () => {
     localStorage.setItem(SEEN_KEY, JSON.stringify(["0.55.0"]));
     localStorage.setItem("af-draft-1", "text");

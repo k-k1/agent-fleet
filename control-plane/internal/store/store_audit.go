@@ -34,7 +34,8 @@ func (s *SQL) InsertAudit(ctx context.Context, a AuditLog) error {
 	return insertAuditRow(ctx, s.db, a)
 }
 
-// sqlExecer is what *sql.DB and *sql.Tx share, so one statement serves both.
+// sqlExecer is what *sqlDB and *sqlTx share, so one statement serves both. Both rebind `?` for
+// Postgres; a raw *sql.DB or *sql.Tx would not.
 type sqlExecer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }

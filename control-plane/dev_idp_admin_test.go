@@ -173,7 +173,6 @@ func TestDevIdPCacheWindowIsBoundedForARemoteOff(t *testing.T) {
 type idpStoreHook struct {
 	store.Store
 	getSetting    func(ctx context.Context, key string) (string, error)
-	insertAudit   func(ctx context.Context, a store.AuditLog) error
 	setAudited    func(ctx context.Context, key, value string, a store.AuditLog) error
 	getClientByID func(ctx context.Context, id string) (store.DevIdPClient, bool, error)
 }
@@ -183,13 +182,6 @@ func (h *idpStoreHook) GetSetting(ctx context.Context, key string) (string, erro
 		return h.getSetting(ctx, key)
 	}
 	return h.Store.GetSetting(ctx, key)
-}
-
-func (h *idpStoreHook) InsertAudit(ctx context.Context, a store.AuditLog) error {
-	if h.insertAudit != nil {
-		return h.insertAudit(ctx, a)
-	}
-	return h.Store.InsertAudit(ctx, a)
 }
 
 func (h *idpStoreHook) SetSettingAudited(ctx context.Context, key, value string, a store.AuditLog) error {
@@ -324,14 +316,32 @@ func TestDevIdPAdminPutIsRefusedWhenTheAuditCannotBeWritten(t *testing.T) {
 		return real.SetSettingAudited(ctx, key, value, a)
 	}
 	rec, _ := devIdPAdminPut(t, devIdPAdminAPI{memberAuth{d.mgr}}, `{"enabled":false}`)
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Errorf("PUT with the audit down = %d, want 503", rec.Code)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), errCodeAuditUnavailable) {
+		t.Errorf("PUT with the audit down = %d %s, want 503 %s", rec.Code, rec.Body, errCodeAuditUnavailable)
 	}
 	if v, _ := real.GetSetting(context.Background(), devIdPSettingKey); v != "" {
 		t.Errorf("the setting was written without an audit row: %q", v)
 	}
 	if got := discoveryCode(d, t); got != http.StatusOK {
 		t.Errorf("discovery = %d after a refused PUT", got)
+	}
+}
+
+// A fault of the setting itself is not an audit fault: 500, and the audit row is rolled back
+// with it.
+func TestDevIdPAdminPutAnswers500WhenTheSettingCannotBeWritten(t *testing.T) {
+	t.Parallel()
+	d := newDevIdPTestEnv(t)
+	h, real := hookStore(d)
+	h.setAudited = func(ctx context.Context, key, value string, a store.AuditLog) error {
+		return errors.New("settings down")
+	}
+	rec, _ := devIdPAdminPut(t, devIdPAdminAPI{memberAuth{d.mgr}}, `{"enabled":false}`)
+	if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), errCodeAuditUnavailable) {
+		t.Errorf("PUT with the setting down = %d %s, want 500 and not %s", rec.Code, rec.Body, errCodeAuditUnavailable)
+	}
+	if v, _ := real.GetSetting(context.Background(), devIdPSettingKey); v != "" {
+		t.Errorf("the setting was written: %q", v)
 	}
 }
 

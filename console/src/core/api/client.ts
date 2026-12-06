@@ -73,11 +73,11 @@ export function setUser(id: string | null | undefined): void {
 // clearLocalState wipes every Console-owned localStorage entry — all keys carry an
 // `af` prefix (tenant selection, per-(user,tenant) layouts, composer drafts, display
 // settings, caches, …). Called on logout so the next account on this browser starts clean
-// and nothing of the prior user survives. The one exception is the (user,tenant)-scoped fold
+// and nothing of the prior user survives. The first exception is the (user,tenant)-scoped fold
 // flags (FOLD_PREFIXES + NUL): the same account gets its folds back, any other account reads
-// a different scope. Keys in keptStorageKeys.ts (deployment facts, e.g. which releases were
-// announced) stay too, or the next sign-in would announce them again. In-memory tenant/user are reset too, though logout navigates away
-// immediately after.
+// a different scope. The second is keptStorageKeys.ts (deployment facts, e.g. which releases
+// were announced): they stay too, or the next sign-in would announce them again. In-memory
+// tenant/user are reset too, though logout navigates away immediately after.
 export function clearLocalState(): void {
   try {
     const keys: string[] = [];

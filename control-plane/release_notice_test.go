@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -280,7 +281,8 @@ func TestReleaseNoticePutIsAudited(t *testing.T) {
 }
 
 // The audit row and the switch are one transaction: a row that cannot be written leaves the
-// switch where it was and answers 503, and a switch that cannot be written leaves no row.
+// switch where it was and answers 503 audit_unavailable. (That a switch which cannot be written
+// leaves no row is proved at the store: TestSetSettingAuditedRollsTheAuditBackWhenTheSettingFails.)
 func TestReleaseNoticePutWritesTheSwitchAndTheAuditRowTogether(t *testing.T) {
 	f := newReleaseNoticeFixture(t, "0.54.0")
 	ctx := context.Background()
@@ -288,8 +290,12 @@ func TestReleaseNoticePutWritesTheSwitchAndTheAuditRowTogether(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.mgr.store = &auditCollidingStore{Store: f.mgr.store, id: "taken"}
-	if code, _ := f.call("PUT", rnAdmin, `{"enabled":false}`); code != http.StatusServiceUnavailable {
-		t.Fatalf("PUT with the audit row refused = %d, want 503", code)
+	r := httptest.NewRequest("PUT", "/api/admin/release-notice", strings.NewReader(`{"enabled":false}`))
+	r.Header.Set("X-Forwarded-Email", rnAdmin)
+	rec := httptest.NewRecorder()
+	f.mux.ServeHTTP(rec, r)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), errCodeAuditUnavailable) {
+		t.Fatalf("PUT with the audit row refused = %d %s, want 503 %s", rec.Code, rec.Body, errCodeAuditUnavailable)
 	}
 	if v, _ := f.st.GetSetting(ctx, releaseNoticeSettingKey); v != "" {
 		t.Errorf("the switch moved to %q without its audit row", v)
@@ -303,6 +309,25 @@ func TestReleaseNoticePutWritesTheSwitchAndTheAuditRowTogether(t *testing.T) {
 			t.Errorf("an audit row for a change that did not happen: %+v", r)
 		}
 	}
+}
+
+// A fault of the setting itself is a 500, not "audit unavailable".
+func TestReleaseNoticePutAnswers500WhenTheSettingCannotBeWritten(t *testing.T) {
+	f := newReleaseNoticeFixture(t, "0.54.0")
+	f.mgr.store = &failingAuditedStore{Store: f.mgr.store}
+	r := httptest.NewRequest("PUT", "/api/admin/release-notice", strings.NewReader(`{"enabled":false}`))
+	r.Header.Set("X-Forwarded-Email", rnAdmin)
+	rec := httptest.NewRecorder()
+	f.mux.ServeHTTP(rec, r)
+	if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), errCodeAuditUnavailable) {
+		t.Errorf("PUT with the setting down = %d %s, want 500 and not %s", rec.Code, rec.Body, errCodeAuditUnavailable)
+	}
+}
+
+type failingAuditedStore struct{ store.Store }
+
+func (failingAuditedStore) SetSettingAudited(context.Context, string, string, store.AuditLog) error {
+	return errors.New("settings down")
 }
 
 // auditCollidingStore gives the audit row an id that is already taken, so the real store's
