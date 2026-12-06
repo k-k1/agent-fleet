@@ -111,7 +111,7 @@ func TestScheduleDeliveryAndSilentRun(t *testing.T) {
 			t.Fatalf("created: deliver_to=%q silent=%v err=%v", got.DeliverTo, got.Silent, err)
 		}
 		sc.DeliverTo, sc.Silent = "", false
-		if err := st.UpdateSchedule(ctx, sc); err != nil {
+		if err := st.UpdateSchedule(ctx, sc, sc.Arm()); err != nil {
 			t.Fatal(err)
 		}
 		if got, _, _ = st.GetSchedule(ctx, "s"); got.DeliverTo != "" || got.Silent {

@@ -514,9 +514,9 @@ func (a scheduleAPI) update(w http.ResponseWriter, r *http.Request, mv store.Mem
 		sch.ApprovalPending = true
 	}
 	sch.UpdatedAt = store.NowTS()
-	if err := a.store.UpdateSchedule(r.Context(), sch); err != nil {
+	if err := a.store.UpdateSchedule(r.Context(), sch, before.Arm()); err != nil {
 		if errors.Is(err, store.ErrScheduleChanged) {
-			writeAPIErr(w, &apiError{http.StatusConflict, "schedule_changed", "schedule was changed by another request; read it again and retry"})
+			writeAPIErr(w, &apiError{http.StatusConflict, "schedule_changed", "schedule was changed by another request or a run since it was read; read it again and retry"})
 			return
 		}
 		writeAPIErr(w, internalErr(err))
