@@ -806,9 +806,9 @@ export function GalleryView({ paneId, path, sort, tile, flat, focus, sessionName
         <div
           className="gal-body"
           ref={bodyRef}
-          // Where the reader is, kept with the listing, so coming back lands them there. A plain
-          // map write (galleryCache.ts) — a scroll handler that set state would re-render the
-          // whole grid on every wheel notch.
+          // Where the reader is, kept apart from the listing so coming back lands them there. A
+          // plain map write (galleryCache.ts) — a scroll handler that set state would re-render
+          // the whole grid on every wheel notch.
           onScroll={(e) => rememberGalleryView(key, { scrollTop: e.currentTarget.scrollTop })}
         >
           <div className={"gal-grid tile-" + (tile ?? "m")} role="list">

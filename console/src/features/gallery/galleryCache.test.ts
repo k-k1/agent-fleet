@@ -1,7 +1,8 @@
 // What the gallery remembers between two visits to the same folder (ADR 0080 P2). The rules
 // worth pinning here are the ones whose failure is silent: a bound that never evicts, a place
-// remembered for a folder that was never read, and a prefetch that asks again for something it
-// already has (hovering along a row of folder cards is a stream of pointer events).
+// that is lost with its listing (or that needs a listing to exist), and a prefetch that asks
+// again for something it already has (hovering along a row of folder cards is a stream of
+// pointer events).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The api client reads the tenant out of storage, resolves URLs against document.baseURI and
@@ -81,10 +82,12 @@ describe("ギャラリーのフォルダキャッシュ", () => {
   });
 
   it("居場所の数にも上限がある（古い使われ方のものから忘れる）", () => {
-    rememberGalleryView("first", { scrollTop: 1 });
     for (let i = 0; i < 200; i++) rememberGalleryView(`p${i}`, { scrollTop: 2 });
-    expect(readGalleryPlace("first")).toEqual({ scrollTop: 0, limit: PAGE_SIZE });
-    expect(readGalleryPlace("p199").scrollTop).toBe(2);
+    expect(readGalleryPlace("p0").scrollTop).toBe(2); // reading it makes p0 the most recently used
+    rememberGalleryView("p200", { scrollTop: 2 });
+    expect(readGalleryPlace("p0").scrollTop).toBe(2);
+    expect(readGalleryPlace("p1")).toEqual({ scrollTop: 0, limit: PAGE_SIZE }); // the oldest USE, not the oldest write
+    expect(readGalleryPlace("p200").scrollTop).toBe(2);
   });
 
   it("フォルダを忘れると居場所も忘れる", () => {
