@@ -19,8 +19,8 @@
 **New / Improved**
 
 - **[ウォッチ]** GitHub の Issue（`issue.closed`・`issue.reopened`・`issue.labeled`）と Jira のチケット（`jira.status.changed`・`jira.resolved`・`PROJ-12:done`）をウォッチ ([#5801](https://github.com/k-k1/agent-fleet/issues/5801), [#5840](https://github.com/k-k1/agent-fleet/issues/5840))
-- **[ECS]** AWS CloudShell から `install-ecs.sh pause`・`resume`・`teardown`。`--yes` なしの `pause`・`teardown` は計画だけ、削除の前にドメイン名を入力 ([#5931](https://github.com/k-k1/agent-fleet/issues/5931))
-- **[ECS]** 削除で NAT の Elastic IP を残す（`--release-nat-eip` か質問に「いいえ」で解放）。`install-ecs.sh` で作り直すと空いている IP を使い直す ([#5878](https://github.com/k-k1/agent-fleet/issues/5878), [#5982](https://github.com/k-k1/agent-fleet/issues/5982))
+- **[ECS]** AWS CloudShell から `install-ecs.sh pause`・`resume`・`teardown`。`--yes` なしの `pause`・`teardown` は計画だけ、ターミナルでは削除の前にドメイン名を入力 ([#5931](https://github.com/k-k1/agent-fleet/issues/5931))
+- **[ECS]** 削除で NAT の Elastic IP を残す（`--release-nat-eip` か質問に「いいえ」で解放）。`install-ecs.sh` で作り直すと、空いていればその IP を使い直す ([#5878](https://github.com/k-k1/agent-fleet/issues/5878), [#5982](https://github.com/k-k1/agent-fleet/issues/5982))
 - **[Console]** Docker Compose でもアカウントメニューに動いているリリース。リリースのビルドはコミットも示す ([#5812](https://github.com/k-k1/agent-fleet/issues/5812))
 - **[配備]** `standup.sh`・`release-ecr.sh`・エンジンのイメージの手順・CloudShell のインストーラは ECR のログインを `~/.docker/config.json` に残さない ([#5879](https://github.com/k-k1/agent-fleet/issues/5879), [#5940](https://github.com/k-k1/agent-fleet/issues/5940))
 - **[Console]** 日本語のラベルを 1 つの用語集にそろえ、利用ガイドを一貫した書き方に改めた ([#5839](https://github.com/k-k1/agent-fleet/issues/5839), [#5842](https://github.com/k-k1/agent-fleet/issues/5842))
@@ -28,12 +28,12 @@
 
 **Fixed**
 
-- **[codex]** Codex 0.173 のセッションが Agent Fleet のツールなしで始まっていた。起動に失敗したら動いているマネージドのセッションと親に知らせる ([#5803](https://github.com/k-k1/agent-fleet/issues/5803), [#5835](https://github.com/k-k1/agent-fleet/issues/5835))
-- **[ウォッチ]** 状態の一時的な読み取り失敗でウォッチとタイマーが消えない。新しいタグのウォッチがタグを隠さない。知らせていないウォッチのせいで組み込みの PR の通知が落ちない ([#5819](https://github.com/k-k1/agent-fleet/issues/5819), [#5924](https://github.com/k-k1/agent-fleet/issues/5924), [#5958](https://github.com/k-k1/agent-fleet/issues/5958), [#5980](https://github.com/k-k1/agent-fleet/issues/5980), [#5983](https://github.com/k-k1/agent-fleet/issues/5983))
+- **[codex]** Codex 0.173 のセッションが Agent Fleet のツールなしで始まっていた。Agent Fleet の MCP サーバーの起動に失敗したら、動いているマネージドのセッションと親に知らせる ([#5803](https://github.com/k-k1/agent-fleet/issues/5803), [#5835](https://github.com/k-k1/agent-fleet/issues/5835))
+- **[ウォッチ]** 状態の一時的な読み取り失敗でウォッチとタイマーが消えない。新しいタグのウォッチがタグを隠さない。知らせていないウォッチのせいで組み込みの PR の通知（チェックの失敗、準備完了）が落ちない ([#5819](https://github.com/k-k1/agent-fleet/issues/5819), [#5924](https://github.com/k-k1/agent-fleet/issues/5924), [#5958](https://github.com/k-k1/agent-fleet/issues/5958), [#5980](https://github.com/k-k1/agent-fleet/issues/5980), [#5983](https://github.com/k-k1/agent-fleet/issues/5983))
 - **[起動導線]** 保存した既定のモデル経路が反映される前に起動を送らない ([#5953](https://github.com/k-k1/agent-fleet/issues/5953))
 - **[MCP]** 一時的な読み取り失敗でその日の MCP 呼び出し数が空にならない ([#5788](https://github.com/k-k1/agent-fleet/issues/5788))
-- **[compose]** `backup.sh`・`restore.sh` は `.env` をデータとして読む。`update.sh` は `.env` の `COMPOSE_FILE` を優先。`restore.sh` が大きなアーカイブで 141 で止まらない ([#5815](https://github.com/k-k1/agent-fleet/issues/5815), [#5817](https://github.com/k-k1/agent-fleet/issues/5817), [#5923](https://github.com/k-k1/agent-fleet/issues/5923), [#5935](https://github.com/k-k1/agent-fleet/issues/5935), [#5828](https://github.com/k-k1/agent-fleet/issues/5828))
-- **[ECS]** 削除は Control Plane のタスクが止まるのを待つ（確かめられなければ再実行を促す）。`--purge-retained` が以前の削除で残ったファイルシステムも消す。`install-ecs.sh` のアップグレードで「No such file」を出さない ([#5875](https://github.com/k-k1/agent-fleet/issues/5875), [#5877](https://github.com/k-k1/agent-fleet/issues/5877), [#5874](https://github.com/k-k1/agent-fleet/issues/5874))
+- **[compose]** `backup.sh`・`restore.sh` は `.env` をデータとして読む。`update.sh` は運用者が設定した `COMPOSE_FILE` を記録済みのファイルの一覧より優先。`restore.sh` が大きなアーカイブで 141 で止まらない ([#5815](https://github.com/k-k1/agent-fleet/issues/5815), [#5817](https://github.com/k-k1/agent-fleet/issues/5817), [#5923](https://github.com/k-k1/agent-fleet/issues/5923), [#5935](https://github.com/k-k1/agent-fleet/issues/5935), [#5828](https://github.com/k-k1/agent-fleet/issues/5828))
+- **[ECS]** 削除は Control Plane のタスクが止まるのを待つ（確かめられなければ再実行を促す）。retain では `--purge-retained` が以前の削除で残ったファイルシステムも消す。`install-ecs.sh` のアップグレードで「No such file」を出さない ([#5875](https://github.com/k-k1/agent-fleet/issues/5875), [#5877](https://github.com/k-k1/agent-fleet/issues/5877), [#5874](https://github.com/k-k1/agent-fleet/issues/5874))
 - **[ecs-ec2]** スロットに送るホームのコマンドに制限時間。遅れて届いたら何もしない ([#5648](https://github.com/k-k1/agent-fleet/issues/5648))
 
 ## [0.54.0](0.54.0.ja.md) — 2026-12-04
