@@ -842,14 +842,16 @@ func TestAnOlderReadFedAfterANewerOneDoesNotReachTheEngine(t *testing.T) {
 	}
 }
 
-// observePRRead, which the PR feedback tick feeds through too, skips an answer read before the
-// one the engine took, and feeds one that carries no read time.
+// observePRRead skips an answer read before the newest one the engine took, and feeds one that
+// carries no read time without letting it move the order.
 func TestObservePRReadSkipsAnOlderAnswerAndFeedsOneWithoutReadTime(t *testing.T) {
 	f := newPRNoticeFixture(t)
 	subject := prSubject("github", "o/r#7")
 	f.e.SyncBuiltins(prNoticesPurpose, []watch.BuiltinSpec{{Subject: subject, Owner: "a", Ref: "o/r#7",
 		URL: "https://github.com/o/r/pull/7", Types: prNoticeTypes, Notify: watch.NotifyMember}})
-	start := time.Now()
+	// Read two days ago, as a cache holds an answer through a long provider outage: the order is
+	// kept from when it was fed.
+	start := time.Now().Add(-48 * time.Hour)
 	pr := func(head string, at time.Time) *branchpr.PR {
 		return &branchpr.PR{Number: 7, State: "open", URL: "https://github.com/o/r/pull/7", Checks: "success", Mergeable: "MERGEABLE", Head: head, ObservedAt: at}
 	}
@@ -867,8 +869,46 @@ func TestObservePRReadSkipsAnOlderAnswerAndFeedsOneWithoutReadTime(t *testing.T)
 	if len(fedHeads) != 1 || fedHeads[0] != "pr-ready|github:o/r#7|h2" {
 		t.Fatalf("sent %v, want only the newer read's pr-ready", fedHeads)
 	}
-	observe(pr("h3", time.Time{})) // no read time: fed as before
+	observe(pr("h3", time.Time{})) // no read time: fed
 	if len(fedHeads) != 2 || fedHeads[1] != "pr-ready|github:o/r#7|h3" {
 		t.Fatalf("sent %v, want the answer without a read time fed", fedHeads)
+	}
+	observe(pr("h0", start.Add(time.Second))) // the answer without a read time moved nothing
+	if len(fedHeads) != 2 {
+		t.Fatalf("sent %v, want an answer older than the newest timed one still skipped", fedHeads)
+	}
+	observe(pr("h4", start.Add(time.Minute))) // the same read time is the same read: fed
+	if len(fedHeads) != 3 || fedHeads[2] != "pr-ready|github:o/r#7|h4" {
+		t.Fatalf("sent %v, want an answer with the newest read time fed", fedHeads)
+	}
+}
+
+// A poll whose read of a merge is older than one the engine already took (here the PR feedback
+// tick, while a conflict notice of its was still owed) neither feeds nor records it: recorded, the
+// next poll would baseline the merge as history for the PR notice this poll made, and it would
+// never be told.
+func TestAMergeReadBeforeOneTheEngineTookIsLeftForTheNextPoll(t *testing.T) {
+	f := newPRNoticeFixture(t)
+	session.WriteMeta(session.Meta{Name: "a", Dir: "/wt", Kind: session.KindClaude,
+		Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: "working", State: "open"}}})
+	url := "https://github.com/o/r/pull/7"
+	subject := prSubject("github", "o/r#7")
+	f.e.SyncBuiltins(prFeedbackConflictPurpose, []watch.BuiltinSpec{{Subject: subject, Owner: "a", Ref: "o/r#7",
+		URL: url, Types: []string{"pr.conflict"}, Notify: watch.NotifyMember}})
+	start := time.Now()
+	merged := func(at time.Time) *branchpr.PR {
+		return &branchpr.PR{Number: 7, State: "merged", URL: url, ClosedAt: "2026-12-01T00:00:00Z", ObservedAt: at}
+	}
+	observePRRead(f.e, subject, merged(start.Add(2*time.Second)), time.Now())
+	f.poll(prRowsOf(merged(start.Add(time.Second)), "a"))
+	if m, _ := session.ReadMeta("a"); m.Links[0].State != "open" || m.Links[0].Facts != nil {
+		t.Fatalf("link = %+v, want the older read left unrecorded", m.Links[0])
+	}
+	f.poll(prRowsOf(merged(start.Add(2*time.Second)), "a"))
+	if len(*f.sent) != 1 || (*f.sent)[0].once != "pr-merged|github:o/r#7|2026-12-01T00:00:00Z" {
+		t.Fatalf("sent %+v, want the merge told once", *f.sent)
+	}
+	if m, _ := session.ReadMeta("a"); m.Links[0].State != "merged" {
+		t.Fatalf("link = %+v, want the merge recorded with the read that was fed", m.Links[0])
 	}
 }

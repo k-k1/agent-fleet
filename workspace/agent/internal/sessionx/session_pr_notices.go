@@ -115,30 +115,53 @@ func syncPRNotices(holds []prNoticeHold, now time.Time) {
 	}
 }
 
-// prReads is, per watch subject, the read time (branchpr.PR.ObservedAt) of the newest PR answer
-// fed to the engine's built-ins in this process: see observePRRead.
+// prReads is, per watch subject, the newest PR answer fed to the engine's built-ins in this
+// process: see observePRRead.
 var prReads struct {
 	mu     sync.Mutex
 	e      *watch.Engine
-	at     map[watch.SubjectID]time.Time
+	at     map[watch.SubjectID]prRead
 	pruned time.Time
 }
 
-// prReadsKeep is how long a subject's newest read is remembered after it was fed. Two answers
+// prRead is the read time (branchpr.PR.ObservedAt) of the newest answer fed about a subject, and
+// when it was fed.
+type prRead struct{ at, fed time.Time }
+
+// prReadsKeep is how long a subject's newest read is remembered after it was last fed. Two answers
 // for one PR reorder within one poll or one cache refresh (minutes); a day only bounds the map.
+// Counted from the feed, not the read: an answer the cache holds through a long provider outage is
+// old, and must still order the reads that follow it.
 const prReadsKeep = 24 * time.Hour
+
+// prReadsLocked is e's map, begun afresh for another engine (a test's own). prReads.mu is held.
+func prReadsLocked(e *watch.Engine) map[watch.SubjectID]prRead {
+	if prReads.e != e || prReads.at == nil {
+		prReads.e, prReads.at, prReads.pruned = e, map[watch.SubjectID]prRead{}, time.Now()
+	}
+	return prReads.at
+}
+
+// prReadBehind reports whether an answer read at at is older than the newest one e took about
+// subject. An answer with no read time is never behind.
+func prReadBehind(e *watch.Engine, subject watch.SubjectID, at time.Time) bool {
+	prReads.mu.Lock()
+	defer prReads.mu.Unlock()
+	return !at.IsZero() && at.Before(prReadsLocked(e)[subject].at)
+}
 
 // observePRRead feeds pr, the cache's answer about subject, to e's built-ins, unless an answer
 // from a later read was fed already. Two list polls each look a PR up and then feed it, so the one
 // that looked up first can feed last, and the engine would take the older condition after the
-// newer one (a ready PR told as failing again, an episode ended and restarted). The link's own
-// record cannot stop it: a poll judges staleness against the links it listed, which a poll after
-// it may have overtaken (session.PRReadStale).
+// newer one (a ready PR told for a head a push already replaced, an episode ended and restarted).
+// The link's own record cannot stop it: a poll judges staleness against the links it listed, which
+// a poll after it may have overtaken (session.PRReadStale). Both feeders of a subject's cursor,
+// the list poll and the PR feedback tick, go through here, under recordBranchPRsMu.
 //
 // Kept in memory, not in the subject's cursor: the read times carry the monotonic clock, so a
 // wall-clock step can neither hold every later read off as older nor let an older one through,
 // and a restart begins with a cache that holds no older answer. An answer with no read time (a PR
-// built outside the cache) is fed as before and moves nothing.
+// built outside the cache) is fed unordered and moves nothing.
 func observePRRead(e *watch.Engine, subject watch.SubjectID, pr *branchpr.PR, now time.Time) {
 	e.ObserveBuiltin(subject, func(cur json.RawMessage) ([]watch.Event, json.RawMessage, bool) {
 		var at time.Time
@@ -147,19 +170,17 @@ func observePRRead(e *watch.Engine, subject watch.SubjectID, pr *branchpr.PR, no
 		}
 		prReads.mu.Lock()
 		defer prReads.mu.Unlock()
-		if prReads.e != e || prReads.at == nil {
-			prReads.e, prReads.at = e, map[watch.SubjectID]time.Time{}
-		}
-		if !at.IsZero() && at.Before(prReads.at[subject]) {
+		reads := prReadsLocked(e)
+		if !at.IsZero() && at.Before(reads[subject].at) {
 			return nil, cur, false
 		}
 		events, next, ok := watch.PRConditions(subject, pr, cur, now)
 		if ok && !at.IsZero() {
-			prReads.at[subject] = at
+			reads[subject] = prRead{at: at, fed: time.Now()}
 			if time.Since(prReads.pruned) >= prReadsKeep {
-				for s, t := range prReads.at {
-					if time.Since(t) >= prReadsKeep {
-						delete(prReads.at, s)
+				for s, r := range reads {
+					if time.Since(r.fed) >= prReadsKeep {
+						delete(reads, s)
 					}
 				}
 				prReads.pruned = time.Now()

@@ -413,6 +413,29 @@ func TestPRFeedbackTellsTheMemberAboutAConflictOncePerEpisode(t *testing.T) {
 	}
 }
 
+// The tick feeds the engine through the same read order as the list poll: an answer read before
+// the one it took last, still in conflict after the conflict was cleared, starts no new episode.
+func TestPRFeedbackSkipsAnAnswerReadBeforeTheOneItTook(t *testing.T) {
+	f := newFeedbackFixture(t)
+	f.session("a", prLink(1, session.LinkCreated, ""))
+	key := branchpr.Key{Repo: "o/r", Number: 1}
+	pr := f.pr(1, "h1")
+	start := time.Now()
+	pr.Conflict, pr.ObservedAt = true, start
+	f.tick()
+	cleared := *pr
+	cleared.Conflict, cleared.ObservedAt = false, start.Add(2*time.Second)
+	f.prs[key] = &cleared
+	f.tick()
+	older := *pr
+	older.ObservedAt = start.Add(time.Second)
+	f.prs[key] = &older
+	f.tick()
+	if len(f.member) != 1 {
+		t.Fatalf("member %+v, want the one conflict: the older read is no new episode", f.member)
+	}
+}
+
 func TestPRFeedbackOwnerIsTheStrongestLiveHolder(t *testing.T) {
 	f := newFeedbackFixture(t)
 	f.session("worker", prLink(1, session.LinkWorking, "2026-11-04T08:00:00Z"))

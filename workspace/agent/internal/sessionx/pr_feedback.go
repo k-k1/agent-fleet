@@ -819,6 +819,10 @@ func prFeedbackTick(now time.Time) {
 		c, r, k := prFeedbackSpecs(w, w.owner().name, legacy, now)
 		ci, review, conflict = append(ci, c), append(review, r), append(conflict, k)
 	}
+	// One feeder of the subjects' cursors at a time with the list poll: a read this tick feeds
+	// between a poll's recording a link state and its feeding the same PR would hold the poll's
+	// older read off after it recorded it (observePRRead).
+	recordBranchPRsMu.Lock()
 	// CI first: of one owner's notices, the engine offers the oldest subscription's first.
 	e.SyncBuiltins(prFeedbackCIPurpose, ci)
 	e.SyncBuiltins(prFeedbackReviewPurpose, review)
@@ -826,6 +830,7 @@ func prFeedbackTick(now time.Time) {
 	for _, w := range watched {
 		observePRRead(e, prSubject(w.provider, w.linkKey), w.pr, now)
 	}
+	recordBranchPRsMu.Unlock()
 	recordWatchedLinkStates(watched, now)
 }
 
