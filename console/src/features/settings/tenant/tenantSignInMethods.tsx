@@ -1,5 +1,15 @@
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useCallback, useEffect, useState } from "react";
-import { api, apiJSON, errText } from "../../../core/api/client.ts";
+import { errText } from "../../../core/api/client.ts";
+import { isOk } from "../api.ts";
+import {
+  deleteTenantIdp,
+  getAllIdps,
+  getTenantIdps,
+  putTenantLogin,
+  saveTenantIdp,
+  setTenantIdpStatus,
+} from "./tenantApi.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { ConfirmDialog } from "../../../ui/ConfirmDialog.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
@@ -48,7 +58,7 @@ const emptyIdP = (): TenantIdP => ({
 // TenantSignInMethods — every sign-in method usable in this tenant (docs/log/61 §61.17.5).
 //
 // One list holds both the tenant's own rows (creatable, editable, needing approval) and the
-// deployment methods, i.e. the default tenant's methods (badged "deployment-wide" (「配備共通」)
+// deployment methods, i.e. the default tenant's methods (badged "deployment-wide" (「デプロイメント共通」)
 // and not editable). Each row carries two toggles: accept, and show as a button. The point is
 // that the screen shows the whole gate; when deployment methods were not listed, a company
 // signing in with Google every day still saw this view empty (§61.17).
@@ -88,13 +98,12 @@ export function TenantSignInMethods({
   const [form, setForm] = useState<TenantIdP | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmDel, setConfirmDel] = useState<TenantIdP | null>(null);
-  const base = `api/admin/tenants/${encodeURIComponent(slug)}/idp`;
   const deployment = useDeploymentProviders();
 
   const load = useCallback(async () => {
-    const res = await api(base);
-    setRows(res?.providers || []);
-  }, [base]);
+    const res = await getTenantIdps(slug);
+    setRows((isOk(res) && res.providers) || []);
+  }, [slug]);
   useEffect(() => {
     load();
   }, [load]);
@@ -119,10 +128,8 @@ export function TenantSignInMethods({
         allowed_orgs: (form.allowed_orgs || "").trim(),
         link_claim: (form.link_claim || "").trim(),
       };
-      const res = form.id
-        ? await apiJSON(`${base}/${encodeURIComponent(form.id)}`, "PUT", body)
-        : await apiJSON(base, "POST", body);
-      if (res?.error) {
+      const res = await saveTenantIdp(slug, form.id, body);
+      if (res && !isOk(res)) {
         toast(errText(res.error));
         return;
       }
@@ -143,8 +150,7 @@ export function TenantSignInMethods({
   const setStatus = async (row: TenantIdP, status: string, confirm?: boolean) => {
     setBusy(true);
     try {
-      const q = confirm ? "?confirm=1" : "";
-      const res = await apiJSON(`${base}/${encodeURIComponent(row.id)}/status${q}`, "POST", { status });
+      const res = await setTenantIdpStatus(slug, row.id, status, confirm);
       if (res?.error?.code === "tenant_idp_last_method_for_members") {
         // Only the server knows the count. Take the number and put it into our own wording
         // rather than showing the CP's sentence: the display language is the Console's.
@@ -165,8 +171,8 @@ export function TenantSignInMethods({
   const remove = async (row: TenantIdP) => {
     setBusy(true);
     try {
-      const res = await apiJSON(`${base}/${encodeURIComponent(row.id)}`, "DELETE");
-      if (res?.error) {
+      const res = await deleteTenantIdp(slug, row.id);
+      if (res && !isOk(res)) {
         toast(errText(res.error));
         return;
       }
@@ -206,7 +212,7 @@ export function TenantSignInMethods({
     const next = toggleRule(knownIds, tenant.allowed_providers, tenant.hidden_providers, id, field, value);
     setBusy(true);
     try {
-      const res = await apiJSON(`api/admin/tenants/${encodeURIComponent(slug)}/login`, "PUT", {
+      const res = await putTenantLogin(slug, {
         ...next,
         // This PUT replaces all four columns. This view does not own the two domain columns, so
         // it echoes back what it read: omitting them overwrites them with empty and the invite
@@ -214,7 +220,7 @@ export function TenantSignInMethods({
         auto_join_domains: (tenant.auto_join_domains || "").trim(),
         allowed_domains: (tenant.allowed_domains || "").trim(),
       });
-      if (res?.error) {
+      if (res && !isOk(res)) {
         toast(errText(res.error));
         return;
       }
@@ -236,8 +242,8 @@ export function TenantSignInMethods({
     if (!isSuper) {
       return (
         <span className="idp-flags">
-          <span className={"idp-flag" + (accepted ? " on" : "")}>{tr("admin.idp_accept")}</span>
-          <span className={"idp-flag" + (shown ? " on" : "")}>{tr("admin.idp_show")}</span>
+          <span className={"idp-flag" + (accepted ? " idp-flag--on" : "")}>{tr("admin.idp_accept")}</span>
+          <span className={"idp-flag" + (shown ? " idp-flag--on" : "")}>{tr("admin.idp_show")}</span>
         </span>
       );
     }
@@ -248,7 +254,7 @@ export function TenantSignInMethods({
     const showLocked = shown && locks.showOffLocked;
     return (
       <span className="idp-flags">
-        <label className={"idp-flag" + (accepted ? " on" : "")} title={acceptLocked ? tr("admin.idp_accept_last") : undefined}>
+        <label className={"idp-flag" + (accepted ? " idp-flag--on" : "")} title={acceptLocked ? tr("admin.idp_accept_last") : undefined}>
           <input
             type="checkbox"
             checked={accepted}
@@ -260,7 +266,7 @@ export function TenantSignInMethods({
         {/* "show" is subordinate to "accept": the render path requires allowed even inside the
             hidden check, so turning "show" on for a row that is not accepted does nothing. */}
         <label
-          className={"idp-flag" + (shown ? " on" : "")}
+          className={"idp-flag" + (shown ? " idp-flag--on" : "")}
           title={!accepted ? tr("admin.idp_show_needs_accept") : showLocked ? tr("admin.idp_show_last") : undefined}
         >
           <input
@@ -328,7 +334,7 @@ export function TenantSignInMethods({
           form && form.id === row.id ? (
             <IdPForm key={row.id} form={form} setForm={setForm} busy={busy} onSave={save} onCancel={() => setForm(null)} />
           ) : (
-            <div key={row.id} className={"adm-mcp-row" + (row.status === "active" && row.usable ? "" : " off")}>
+            <div key={row.id} className={"adm-mcp-row" + (row.status === "active" && row.usable ? "" : " adm-mcp-row--off")}>
               <OverlapWarning row={row} />
               {toggles(row.provider_id || "")}
               <span className="as-name mono" title={row.provider_id}>
@@ -453,7 +459,7 @@ function IdPForm({
     <div className="ssm-frm adm-mcp-form">
       <div className="ssm-fgrid">
         <Field label={tr("admin.idp_name")} req hint={tr("admin.idp_name_hint")}>
-          <input value={form.name} placeholder={isGitHub ? "github" : "entra"} onChange={(e) => set({ name: e.target.value })} />
+          <input {...NO_AUTOFILL} value={form.name} placeholder={isGitHub ? "github" : "entra"} onChange={(e) => set({ name: e.target.value })} />
         </Field>
         <Field label={tr("admin.idp_kind")} req hint={tr("admin.idp_kind_hint")}>
           {/* Changing the kind discards the other kind's fields. Carrying them over would allow
@@ -475,7 +481,7 @@ function IdPForm({
         </Field>
         {isGitHub ? (
           <Field label={tr("admin.idp_orgs")} req wide hint={tr("admin.idp_orgs_hint")}>
-            <input
+            <input {...NO_AUTOFILL}
               value={form.allowed_orgs || ""}
               placeholder="acme-sub"
               onChange={(e) => set({ allowed_orgs: e.target.value })}
@@ -490,7 +496,7 @@ function IdPForm({
               </select>
             </Field>
             <Field label={tr("admin.idp_issuer")} req wide hint={tr("admin.idp_issuer_hint")}>
-              <input
+              <input {...NO_AUTOFILL}
                 value={form.issuer}
                 placeholder="https://login.microsoftonline.com/<tenant-guid>/v2.0"
                 onChange={(e) => set({ issuer: e.target.value })}
@@ -499,7 +505,7 @@ function IdPForm({
           </>
         )}
         <Field label={tr("admin.idp_client_id")} req hint={isGitHub ? tr("admin.idp_github_app_hint", { url: callbackURL }) : undefined}>
-          <input value={form.client_id} onChange={(e) => set({ client_id: e.target.value })} />
+          <input {...NO_AUTOFILL} value={form.client_id} onChange={(e) => set({ client_id: e.target.value })} />
         </Field>
         <Field
           label={tr("admin.idp_client_secret")}
@@ -507,8 +513,8 @@ function IdPForm({
           hint={form.id && form.has_secret ? tr("admin.idp_secret_kept") : tr("admin.idp_secret_hint")}
         >
           <input
+            {...NO_AUTOFILL}
             type="password"
-            autoComplete="new-password"
             value={form.client_secret || ""}
             placeholder={form.id && form.has_secret ? "***" : ""}
             onChange={(e) => set({ client_secret: e.target.value })}
@@ -520,7 +526,7 @@ function IdPForm({
           wide
           hint={isGitHub ? tr("admin.idp_github_domains_note") : tr("admin.idp_domains_hint")}
         >
-          <input
+          <input {...NO_AUTOFILL}
             value={form.allowed_domains || ""}
             placeholder="@sub.co.jp"
             onChange={(e) => set({ allowed_domains: e.target.value })}
@@ -528,7 +534,7 @@ function IdPForm({
         </Field>
         {!isGitHub && (
           <Field label={tr("admin.idp_tids")} wide hint={tr("admin.idp_tids_hint")}>
-            <input value={form.allowed_tids || ""} onChange={(e) => set({ allowed_tids: e.target.value })} />
+            <input {...NO_AUTOFILL} value={form.allowed_tids || ""} onChange={(e) => set({ allowed_tids: e.target.value })} />
           </Field>
         )}
         {/* A select, not free text. Only a claim the IdP assigns and the subject cannot choose
@@ -544,10 +550,10 @@ function IdPForm({
           </Field>
         )}
         <Field label={tr("admin.idp_label_ja")}>
-          <input value={form.label_ja || ""} onChange={(e) => set({ label_ja: e.target.value })} />
+          <input {...NO_AUTOFILL} value={form.label_ja || ""} onChange={(e) => set({ label_ja: e.target.value })} />
         </Field>
         <Field label={tr("admin.idp_label_en")}>
-          <input value={form.label_en || ""} onChange={(e) => set({ label_en: e.target.value })} />
+          <input {...NO_AUTOFILL} value={form.label_en || ""} onChange={(e) => set({ label_en: e.target.value })} />
         </Field>
       </div>
       <p className="admin-hint">{tr("admin.idp_repend_hint")}</p>
@@ -598,8 +604,8 @@ export function SignInMethodRegister() {
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
-    const res = await api("api/admin/idp");
-    setRows(res?.providers || []);
+    const res = await getAllIdps();
+    setRows((isOk(res) && res.providers) || []);
   }, []);
   useEffect(() => {
     load();
@@ -614,11 +620,7 @@ export function SignInMethodRegister() {
     if (!row.tenant_slug) return;
     setBusy(true);
     try {
-      const res = await apiJSON(
-        `api/admin/tenants/${encodeURIComponent(row.tenant_slug)}/idp/${encodeURIComponent(row.id)}/status`,
-        "POST",
-        { status },
-      );
+      const res = await setTenantIdpStatus(row.tenant_slug, row.id, status);
       if (res?.error) {
         toast(errText(res.error));
         return;
@@ -651,7 +653,7 @@ export function SignInMethodRegister() {
       </h4>
       <p className="admin-hint">{tr("admin.idp_register_hint")}</p>
       {rows.map((row) => (
-        <div key={row.id} className={"adm-mcp-row" + (row.status === "active" && row.usable ? "" : " off")}>
+        <div key={row.id} className={"adm-mcp-row" + (row.status === "active" && row.usable ? "" : " adm-mcp-row--off")}>
           <OverlapWarning row={row} />
           <span className="as-name mono" title={row.provider_id}>
             {row.tenant_slug}

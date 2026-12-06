@@ -1,51 +1,42 @@
 ---
-audience: "anyone who wants to check what a session did to the working copy"
-source_of_truth: "the \"Changed files\" strip in the Console's chat view of a session (the mirror)"
+audience: "Anyone who wants to inspect the files a session modified"
+source_of_truth: "The \"Changed files\" strip in the Console's chat view of a session (the mirror)"
 ---
 
 # See what a session changed
 
 English | [日本語](changes.ja.md)
 
-See the files a session actually touched as a list, and go straight to one.
-At review time it answers "what did this do to my working copy?" without reading the whole conversation back.
-
-## How it works
-
-| What you do | What the agent does |
-|---|---|
-| Open the **"Changed files"** strip and open a file | Edits files as usual. The list is built from the conversation and the repository together |
-
-It shows **what actually happened**, not what the agent said it would do.
+View the list of files a session actually touched and jump directly to any file. Built from both the conversation and the repository, the list shows **what actually changed** rather than what the agent stated it would do, letting you review changes without reading the entire transcript.
 
 ## Open the list
 
-| How | What happens |
+| Location | Behavior |
 |---|---|
-| The **"Changed files"** strip under the conversation header | Its heading folds it open or closed. The choice is remembered per session |
-| **Ctrl+P** (**⌘P** on macOS), then **Tab** to "Changed files" | The same list, searchable |
+| **"Changed files"** strip under the conversation header | Click the heading to expand or collapse. State is remembered per session. |
+| **Ctrl+P** (**⌘P** on macOS), then **Tab** to **"Changed files"** | Search the same list of changed files interactively. |
 
-- With the strip open, a sort button beside the heading switches between **Most recent** and **By path**
-- The button next to it (**Open source control**) opens source control for the working copy
+- When expanded, a sort toggle beside the heading switches between **"Most recent"** and **"By path"**.
+- The adjacent **"Open source control"** button opens source control for the working copy.
 
-## Read the badges
+## Status badges
 
-Each row carries a badge for the file's state.
+Each entry displays a badge indicating the file's status.
 
 ![The "Changed files" strip, opened. Right of the heading are the "Most recent" sort and the source-control button; five files are listed with the badges Unstaged, Staged, Untracked, Committed and No diff](../../assets/conv-files-en-light.webp)
 
-| Where the file is | Badge |
+| File location | Badge |
 |---|---|
-| In the working copy | **Untracked**, **Unstaged**, **Staged**, **Committed** or **No diff** |
-| In the session's own scratch folder | **Session scratch** (deleted with the session) |
-| In the agent's own memory folder | **Claude memory**, **Codex memory** (for another agent, **Agent's own memory**). It opens read-only |
+| Inside the working copy | **Untracked**, **Unstaged**, **Staged**, **Committed**, or **No diff** |
+| Session scratch folder | **Session scratch** (deleted with the session) |
+| Agent's own memory folder | **Claude memory**, **Codex memory** (or **Agent's own memory** for other kinds); opens read-only |
 | Anywhere else | **Outside working copy** |
 
-- The memory badges mean the agent kind's own memory files. They are not Agent Fleet's [agent memory](../memory/overview.md)
-- A file in another working copy carries that working copy's name. It is not part of this session's working-copy diff
-- A file only a subagent edited carries a mark that says so
+- Memory badges refer to each agent kind's built-in memory files, not Agent Fleet's [agent memory](../memory/overview.md).
+- A file in another working copy shows that working copy's name and is not part of this session's working-copy diff.
+- Files edited only by a subagent carry an indicator marking that fact.
 
 ## Related
 
 - [Reply to a session](reply.md): using the chat view
-- [Save a conversation as Markdown](export.md): keep the conversation, edit diffs included
+- [Save a conversation as Markdown](export.md): export the conversation including edit diffs

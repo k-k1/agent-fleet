@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from "react";
-import { Icon } from "../../../ui/Icon.tsx";
+import { useEffect, useId, useRef, useState } from "react";
 import { t as tr, tCount } from "../../../lib/i18n/index.ts";
 import { useConfirm } from "../../../ui/ConfirmProvider.tsx";
 import type { BackgroundShell } from "../../../core/api/client.ts";
+import { PanelToggle, usePanelOpen } from "./PanelDisclosure.tsx";
 
 /** parseBackgroundShells keeps the well-formed entries of a messages payload's `backgroundShells`. */
 export function parseBackgroundShells(v: unknown): BackgroundShell[] {
@@ -59,12 +59,15 @@ export function BackgroundShellsPanel({
   stopping,
   onStop,
   now: fixedNow,
+  session,
 }: {
   shells: BackgroundShell[];
   stopping: ReadonlySet<number>;
   onStop: (s: BackgroundShell) => void;
   /** Pins the clock (tests). */
   now?: number;
+  /** Keys the remembered open/closed choice (af.mirror-bg-open.<session>). */
+  session?: string;
 }) {
   const askConfirm = useConfirm();
   // The dialog outlives this panel's rows: the shell may exit (or the panel unmount) while it is
@@ -79,6 +82,8 @@ export function BackgroundShellsPanel({
   }, []);
   const [tick, setTick] = useState(() => Date.now());
   const has = shells.length > 0;
+  const { open, toggle, listRef, toggleRef } = usePanelOpen("af.mirror-bg-open", session, shells.length);
+  const listId = useId();
   useEffect(() => {
     if (!has || fixedNow !== undefined) return;
     setTick(Date.now());
@@ -87,13 +92,23 @@ export function BackgroundShellsPanel({
   }, [has, fixedNow]);
   if (!has) return null;
   const now = fixedNow ?? tick;
+  const stuckCount = shells.filter((s) => mayBeStuck(s, now)).length;
   return (
-    <div className="mirror-bg-shells" role="status">
+    <div className={"mirror-bg-shells" + (open ? "" : " collapsed")} role="status">
       <div className="mbs-head">
-        <Icon name="terminal" />
-        <span className="mbs-msg">{tCount("mirror.bg_shells", shells.length)}</span>
+        <PanelToggle
+          open={open}
+          onToggle={toggle}
+          controls={listId}
+          buttonRef={toggleRef}
+          icon="terminal"
+          msgClass="mbs-msg"
+          attention={stuckCount > 0 ? tCount("mirror.bg_shells_attention", stuckCount) : undefined}
+        >
+          {tCount("mirror.bg_shells", shells.length)}
+        </PanelToggle>
       </div>
-      <ul className="mbs-items">
+      <ul className="mbs-items" ref={listRef as React.RefObject<HTMLUListElement>} id={listId} hidden={!open}>
         {shells.map((s) => {
           const age = ageMs(s, now);
           const stuck = mayBeStuck(s, now);

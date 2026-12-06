@@ -1,144 +1,132 @@
 ---
-audience: "anyone who sends follow-ups to, or stops, a running turn"
-source_of_truth: "the input box and Stop in the Console's chat view of a session (the mirror)"
+audience: "Anyone who queues follow-up prompts during a turn or wants to interrupt a running turn"
+source_of_truth: "The input box and Stop control in the Console's chat view of a session (the mirror)"
 ---
 
 # Hold what you send, stop a turn
 
 English | [日本語](queue.ja.md)
 
-While a turn runs, you can hold follow-ups in a waiting list and send them in order once the turn ends.
-This page also covers what Stop ends and what it keeps when something is queued.
+While a turn is running, you can hold follow-up instructions in a waiting list and send them sequentially once the turn ends. Pressing **"Stop"** in the chat input area interrupts only the running turn. To stop the session itself and resume later, choose **"Stop (resumable later)"** in the session row's ⋯ menu ([Stop and resume a session](stop-resume.md)).
 
-## How it works
+The waiting list and the queue are separate mechanisms:
 
-| What you do | What the agent does |
-|---|---|
-| Hold follow-ups in "Waiting to send" | Receives nothing. When the turn ends, it gets them one at a time |
-| Send normally during a turn | Gets it at once. Depending on the kind, it takes it into the running turn or queues it |
-| Press **Stop** | Stops the running turn. What happens to the queue depends on the execution method |
-
-The waiting list and the queue are different things.
-
-| | Waiting list | Queue |
+| Aspect | Waiting list | Queue |
 |---|---|---|
-| Where it lives | In your browser. Nothing has been sent | In the Agent. Already sent |
-| What goes in | Only the follow-ups you held | Your messages and messages from other sessions |
-| Where you see it | "Waiting to send (N)" above the input box | Bubbles with actions in the conversation |
+| Storage | In your browser (unsent) | In the Agent (already sent) |
+| Contents | Only follow-ups you held | Your messages and messages from other sessions |
+| Location | "Waiting to send (N)" above the input box | Bubbles with actions in the conversation |
+
+If you send normally during a turn instead of holding the prompt in the waiting list, it goes to the Agent right away and—depending on the agent kind—either folds into the running turn or enters the queue.
 
 ## Hold follow-ups in the waiting list
 
-1. While a turn runs, write the instruction in the input box
-2. Choose **"Add to waiting list"** from the **▾** on the right edge of the Send button (or press **Alt+Enter**). The ▾ appears only while a turn runs
-3. The instruction is listed in **"Waiting to send (N)"** above the input box. Nothing reaches the agent or the conversation yet
+1. While a turn is running, type an instruction in the input box.
+2. Open the **▾** menu on the right side of the Send button and choose **"Add to waiting list"** (or press **Alt+Enter**). The **▾** button appears only while a turn runs.
+3. The prompt appears in **"Waiting to send (N)"** above the input box. Nothing is sent to the agent or conversation yet.
 
-!["Waiting to send (2)" above the input box. Two instructions are listed, each row with move up, move down, edit, send now and delete buttons. The Send button and its ▾ sit to the right of the input box](../../assets/conv-queue-en-light.webp)
+![Waiting to send (2) above the input box. Two instructions are listed, each row with move up, move down, edit, send now and delete buttons. The Send button and its ▾ sit to the right of the input box](../../assets/conv-queue-en-light.webp)
 
-When the turn ends the first row is sent, then the next once the agent has started that turn and finished it, and so on.
-Two rows never go out at once.
+When the current turn finishes, the first waiting item is sent; once the agent starts and completes that turn, the next item goes out, one at a time. Two items are never sent simultaneously.
 
-| Action | What it does |
+| Action | Behavior |
 |---|---|
-| **Move up** / **Move down** | Changes the order |
-| **Edit** | Enter saves, Shift+Enter adds a line, Esc cancels. Enter while an IME candidate is open does not save. Nothing is sent while you edit |
-| **Delete** | Removes the row |
-| **Send now** | Sends that row at once, whatever the session is doing. It is handled exactly like a plain send during a turn |
+| **"Move up"** / **"Move down"** | Reorders items in the waiting list. |
+| **"Edit"** | Press Enter to save, Shift+Enter for a newline, or Esc to cancel (Enter during IME composition does not save). Auto-send pauses while editing. |
+| **"Delete"** | Removes the item from the list. |
+| **"Send now"** | Sends the item immediately regardless of session state, behaving like a normal send during a turn. |
 
-- A follow-up held with attachments keeps them (shown as "+N")
-- While the session is stopped nothing is sent, and the rows stay in the list
+- Held instructions keep any attached files (indicated by `+N`).
+- While a session is stopped, nothing is sent and items remain in the list.
 
 ### When the waiting list pauses
 
-After the actions below the list pauses, so your held follow-ups do not start on their own.
-The list header says **"Auto-send is paused because you stopped the turn."**; press **"Resume"** to go on.
+After any of the actions below, auto-send pauses so held follow-ups do not run unexpectedly. The header shows **"Auto-send is paused because you stopped the turn."**; press **"Resume"** to continue sending.
 
-- You pressed **Stop**
-- You rejected a plan, or sent it to **"Review in another session"** or **"Review again in …"**
-- You cancelled a question with Esc on a Terminal session
-- The agent refused a send (that row stays where it was)
+- You pressed **"Stop"** in the chat input area.
+- You rejected a plan or sent it via **"Review in another session"** or **"Review again in …"**.
+- You cancelled a question with `Esc` in a Terminal session.
+- The agent refused a send (the item remains in place).
 
 ### When the waiting list is cleared
 
-The waiting list belongs to one session and is temporary. It is never stored on the server.
+The waiting list is session-local temporary browser state and is never persisted on the server.
 
-- It stays when you switch panes or sessions in the same page
-- Reloading the page clears it
-- It sends only while that session's chat is open
+- Switching panes or sessions on the same page preserves it.
+- Reloading the browser page clears it.
+- Auto-send operates only while that session's chat view is open.
 
-To keep something across devices, use the [Memo queue](../chat/memos.md).
+To keep prompts across browsers or devices, use the [Memo queue](../chat/memos.md).
 
 ## Stop a turn when something is queued
 
-What **Stop** does with the queue depends on the execution method.
+How **Stop** handles queued messages depends on the execution method.
 
 ### Managed sessions
 
-Stopping has two stages.
+Stopping works in two stages:
 
-| Action | What stops | What is kept |
+| Action | What stops | What remains |
 |---|---|---|
-| First **Stop** | Only the running turn | What is queued. It then runs one message per turn, in order |
-| Second **Stop** | What is running and everything still queued | Nothing (messages from other sessions are discarded too) |
-| **"Stop and discard the queue"** in the menu next to Stop | Both, in one press | Nothing |
+| First **"Stop"** | Running turn only | Queued messages, which then run one message per turn in order. |
+| Second **"Stop"** | Running turn and all remaining queued messages | Nothing (messages from other sessions are discarded as well). |
+| **"Stop and discard the queue"** in the menu beside Stop | Both, in one action | Nothing. |
 
-- **The first stop is for making a correction count now.** Queue "no, do X instead", stop the turn, and the correction runs next
-- **The second stop needs no timing.** Until the queue has run out and the last turn it started has settled, a stop a minute later is still the second
-- **Sending a new message of your own starts the count again.** The stop after that is a first stop again
-- A double click on Stop counts as two stops
-- The **"Stop and discard the queue"** menu is there while the session runs or has anything queued, also while a question or approval card is shown. It is highlighted, with a count, while the chat shows something queued
+- **Use the first stop to apply a correction immediately.** Queue `"no, do X instead"`, stop the turn, and your correction runs next.
+- **No timer expires the second stop.** Until the queue empties and the final queued turn settles, clicking Stop again—even a minute later—counts as the second stop.
+- **Sending a new message resets the count.** The next Stop becomes a first stop again.
+- Double-clicking Stop counts as two stops.
+- **"Stop and discard the queue"** is available whenever the session is running or has queued messages (including while a question or approval card is open), highlighted with a count whenever queued items are visible in chat.
 
-Some kinds do not queue a message sent during a turn but take it into the running turn at once.
-There is usually no need to stop on those. Which kinds they are is in the [Agents reference](../../ref/agents.md#stopping-a-turn-and-messages-sent-while-one-runs).
+Some agent kinds fold mid-turn messages directly into the running turn instead of queuing them, making a stop unnecessary. See the [Agents reference](../../ref/agents.md#turn-interruption-and-message-queues).
 
 ### Take one message out of the queue without stopping
 
-A queued bubble offers **"Back to input"** and **"Remove"** until it is being handed to the agent.
-After that it shows without actions.
+Queued message bubbles offer **"Back to input"** and **"Remove"** until handoff to the agent begins. Once handoff starts, those actions disappear.
 
 ### Put back what was discarded
 
-When the queue is discarded, a notice says how many messages went.
+Discarding the queue raises a notification reporting how many messages were dropped.
 
-- **"Put back"** returns your own discarded messages to the input box one at a time, without sending them
-- Messages from other sessions, the operator or a schedule are only listed
-- A message you sent just before pressing Stop, which had not reached the agent yet, comes back the same way
-- The Agent keeps the last five discards per session. They go when the session is stopped, archived or switched to another execution method, and when the Agent restarts
+- **"Put back"** returns your own discarded messages to the input box one at a time without sending them.
+- Messages from other sessions, the operator, or schedules are listed for visibility only.
+- A message sent immediately before pressing Stop that had not yet reached the agent is recovered the same way.
+- The Agent remembers the last five discards per session; they are cleared when the session stops, archives, switches execution method, or when the Agent restarts.
 
-A stop cannot take back input the agent already holds.
-When a stop arrives while a message is being handed over, whether it stops at once or the message takes a first step first depends on the kind.
+Input already received by the agent cannot be recalled by stopping. Whether a mid-handoff stop halts immediately or lets the message take one initial step depends on the agent kind.
 
 ### Terminal (CLI) sessions
 
-The CLI's own behaviour applies.
+Terminal sessions follow the CLI's native behavior.
 
-- **Stop** sends the key that CLI stops a turn with, and the CLI decides what happens
-- A second **Stop** while one is being sent is ignored
-- The queue lives inside the CLI, so "Stop and discard the queue" and the discard notice are not offered
-- On claude, a stop before the reply starts puts the stopped prompt back in the chat's input box. When the box already holds text, the text is kept and a note says to press ↑ to recall the prompt. When the prompt cannot be taken out, the next send is refused until it is cleared in the terminal
+- **"Stop"** sends the CLI's turn-interrupt key, leaving exact handling to the CLI.
+- Pressing **"Stop"** again while an interrupt is already in flight is ignored.
+- Because the queue lives inside the CLI, **"Stop and discard the queue"** and discard recovery notices are not available.
+- On claude, stopping before a reply starts returns the interrupted prompt to the chat input box (if the input box already holds text, that text stays and a hint explains `↑` recalls the prompt). If the prompt cannot be extracted, the next send is refused until cleared in the terminal.
 
-Which key each CLI gets, and what each does with a prompt typed during a turn, is in the [Agents reference](../../ref/agents.md#stopping-a-turn-and-messages-sent-while-one-runs).
+For per-CLI interrupt keys and mid-turn prompt behavior, see the [Agents reference](../../ref/agents.md#turn-interruption-and-message-queues).
 
 ### Actions that count as a stop
 
-- **Rejecting a plan**, **"Review in another session"** and **"Review again in …"** send the same stop and follow the same rules
-- **Cancelling a question** follows them only on kinds where cancelling stops the turn. The others answer the question as declined and leave the queue alone
+- **Rejecting a plan**, **"Review in another session"**, and **"Review again in …"** send the same stop signal and follow the same rules.
+- **Cancelling a question** follows these rules only on kinds where cancelling halts the turn; other kinds simply answer the question as declined without touching the queue.
 
-## When it goes wrong
+## Troubleshooting
 
 ### Held follow-ups are not sent
 
-One of these applies.
+One of the following applies:
 
-- The list header says "Auto-send is paused because you stopped the turn.": press **"Resume"**
-- You are editing a row: save or cancel, and sending resumes
-- The session is stopped: resume it and they are sent
-- That session's chat is not open: they are sent only while it is
+- The list header displays "Auto-send is paused because you stopped the turn.": press **"Resume"**.
+- A row is currently being edited: save or cancel the edit to resume sending.
+- The session is stopped: resume the session to send held items.
+- That session's chat view is not open: waiting items send only while its chat is open.
 
-### You pressed Stop, and a queued message started
+### A queued message started after pressing Stop
 
-On a Managed session, the first stop ends only the running turn. To stop the rest, press **Stop** again or use **"Stop and discard the queue"**.
+On Managed sessions, the first Stop interrupts only the running turn. Press **"Stop"** a second time or choose **"Stop and discard the queue"** to clear the rest.
 
 ## Related
 
-- [Reply to a session](reply.md): the input box and the cards
-- [Agents reference](../../ref/agents.md#stopping-a-turn-and-messages-sent-while-one-runs): stopping by kind, and messages sent during a turn
+- [Reply to a session](reply.md): using the input box and action cards
+- [Agents reference](../../ref/agents.md#turn-interruption-and-message-queues): per-kind stopping and mid-turn message handling

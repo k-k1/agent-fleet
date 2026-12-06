@@ -14,7 +14,10 @@
 .sched-row:last-child {
   border-bottom: none;
 }
-.sched-row.paused {
+/* A pause stops future fires: the dimming covers the schedule and its history, not the sessions
+   under it, which are running or waiting regardless. */
+.sched-row.sched-paused > .sched-main,
+.sched-row.sched-paused > .sched-runs {
   opacity: 0.62;
 }
 
@@ -43,16 +46,16 @@
   line-height: 1;
   display: inline-flex;
 }
-.sched-dot.tone-ok {
+.sched-dot.sched-tone-ok {
   color: var(--ok);
 }
-.sched-dot.tone-warn {
+.sched-dot.sched-tone-warn {
   color: var(--warn);
 }
-.sched-dot.tone-danger {
+.sched-dot.sched-tone-danger {
   color: var(--err);
 }
-.sched-dot.tone-muted {
+.sched-dot.sched-tone-muted {
   color: var(--muted);
 }
 
@@ -73,15 +76,37 @@
 }
 .sched-badge {
   flex: 0 0 auto;
-  font-size: 9.5px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.02em;
-  padding: 1px 5px;
-  border-radius: 999px;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  color: var(--muted);
+}
+
+/* The warning for a target that can no longer run, under the name; wraps rather than truncating
+   because the successor's slug after it is the part the member needs. */
+.sched-target-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  margin-top: 2px;
+  font-size: 11px;
+}
+.sched-target-badge {
+  text-transform: none;
+}
+.sched-retarget-btn {
+  font: inherit;
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--warn, var(--border));
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.sched-retarget-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .sched-sub {
@@ -240,16 +265,16 @@
   flex: 0 0 auto;
   font-weight: 600;
 }
-.sched-run-label.tone-ok {
+.sched-run-label.sched-tone-ok {
   color: var(--ok);
 }
-.sched-run-label.tone-warn {
+.sched-run-label.sched-tone-warn {
   color: var(--warn);
 }
-.sched-run-label.tone-danger {
+.sched-run-label.sched-tone-danger {
   color: var(--err);
 }
-.sched-run-label.tone-muted {
+.sched-run-label.sched-tone-muted {
   color: var(--muted);
 }
 /* Trigger badge — distinguishes a manual run-now (accent) from a scheduled fire (muted). */
@@ -348,8 +373,62 @@
   word-break: break-word;
   font-family: var(--mono);
 }
+.sched-return-to-edit {
+  position: fixed;
+  inset-inline-end: max(12px, env(safe-area-inset-right));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  max-width: min(400px, calc(100vw - 24px));
+  white-space: normal;
+  z-index: 60;
+}
+/* Phone: below the top bars rather than over the opened session's composer (useChromeBottom);
+   the inline `top` is the measured value and this is the place until it has one. */
+.sched-return-to-edit.sched-return-phone {
+  top: calc(var(--app-top, 0px) + 110px);
+  bottom: auto;
+  inset-inline: 8px;
+  max-width: none;
+}
 
 /* Gate section of the detail modal: the checkbox row reuses .sched-target; the last-check line
    sits under the fields as plain hint text. */
 .sched-gate .sched-gate-last { margin-top: 6px; }
 .sched-gate [data-invalid] { color: var(--err); }
+
+/* Sessions schedules started: one row per run, the run's spawned sessions one level under. */
+.sched-sess-group { margin-top: 8px; }
+/* Sessions a schedule started, under its row. */
+.sched-sess-under { margin: 2px 0 4px 18px; }
+.sched-sess-head { margin: 0; padding: 4px 10px; font-size: 11px; font-weight: 600; opacity: 0.7; }
+.sched-sess-list, .sched-sess-kids { list-style: none; margin: 0; padding: 0; }
+.sched-sess-kids { padding-left: 20px; }
+.sched-sess-main, .sched-sess-ended {
+  display: flex; align-items: center; gap: 6px; width: 100%; padding: 3px 10px;
+  background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.sched-sess-main:hover, .sched-sess-ended:hover { background: var(--hover, rgba(127, 127, 127, 0.12)); }
+.sched-sess-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sched-sess-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: currentColor; opacity: 0.4; }
+.sched-sess-dot.run-live { background: var(--ok, #3fb950); opacity: 1; }
+.sched-sess-dot.run-wait { background: var(--warn, #d29922); opacity: 1; }
+.sched-sess-ended { font-size: 12px; opacity: 0.8; }
+.sched-sess-anchor { display: flex; padding: 3px 10px; opacity: 0.6; }
+
+.sched-approve-btn {
+  flex: 0 0 auto;
+  font: inherit;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--warn, var(--border));
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.sched-held-note {
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: 4px;
+  border: 1px solid var(--warn, var(--border));
+  font-size: 12px;
+}

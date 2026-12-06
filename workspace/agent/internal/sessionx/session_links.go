@@ -3,6 +3,7 @@ package sessionx
 import (
 	"context"
 	"errors"
+	"hash/fnv"
 	"sync"
 	"time"
 
@@ -23,8 +24,23 @@ import (
 const portsTTL = 10 * time.Second
 
 // originTTL is how long a working copy's origin is trusted. It almost never changes, and
-// reading it is a git call per working copy.
-const originTTL = 5 * time.Minute
+// reading it is a git call per working copy. Each entry lives originTTL plus a per-directory
+// share of originJitter, so a list whose entries were all read in one burst does not expire as
+// one: on an EFS home the burst is the cost (every git opens ~/.gitconfig over NFS).
+const (
+	originTTL    = 5 * time.Minute
+	originJitter = originTTL / 2
+)
+
+// originExpiry is when an origin read at now stops being trusted. The jitter is a hash of dir,
+// not a random draw: a directory keeps its offset across refreshes, so the spread set by the
+// first burst persists instead of drifting back together.
+func originExpiry(dir string, now time.Time) time.Time {
+	h := fnv.New32a()
+	h.Write([]byte(dir))
+	frac := float64(h.Sum32()) / (1 << 32) // [0, 1)
+	return now.Add(originTTL + time.Duration(frac*float64(originJitter)))
+}
 
 var (
 	sessionPRs   = newSessionPRs()
@@ -103,8 +119,8 @@ type originRepo struct {
 }
 
 type originEntry struct {
-	repo originRepo
-	at   time.Time
+	repo    originRepo
+	expires time.Time
 }
 
 var (
@@ -115,29 +131,89 @@ var (
 // cachedOriginRepo returns dir's github.com or bitbucket.org repository, zero for any other
 // origin or none.
 func cachedOriginRepo(dir string, now time.Time) originRepo {
-	originMu.Lock()
-	e, ok := originCache[dir]
-	originMu.Unlock()
-	if ok && now.Sub(e.at) < originTTL {
-		return e.repo
+	if repo, ok := freshOrigin(dir, now); ok {
+		return repo
 	}
-	var repo originRepo
-	if origin, ok := gitx.GitOriginURL(dir); ok {
-		if r := gitx.GitHubRepoOf(origin); r != "" {
-			repo = originRepo{"github", r}
-		} else if r := gitx.BitbucketRepoOf(origin); r != "" {
-			repo = originRepo{"bitbucket", r}
+	warmOrigins([]string{dir}, now)
+	repo, _ := freshOrigin(dir, now)
+	return repo
+}
+
+func freshOrigin(dir string, now time.Time) (originRepo, bool) {
+	originMu.Lock()
+	defer originMu.Unlock()
+	e, ok := originCache[dir]
+	if ok && now.Before(e.expires) {
+		return e.repo, true
+	}
+	return originRepo{}, false
+}
+
+// warmOrigins reads the origin of every dir whose cache entry is missing or expired, in one
+// batch that opens the global git config once (gitx.GitOriginURLs). annotateLinks calls it
+// before its per-row lookups, which then all hit the cache.
+func warmOrigins(dirs []string, now time.Time) {
+	var stale []string
+	seen := map[string]bool{}
+	for _, d := range dirs {
+		if d == "" || seen[d] {
+			continue
+		}
+		seen[d] = true
+		if _, ok := freshOrigin(d, now); !ok {
+			stale = append(stale, d)
 		}
 	}
+	if len(stale) == 0 {
+		return
+	}
+	origins := originsOf(stale)
 	originMu.Lock()
-	for d, old := range originCache {
-		if now.Sub(old.at) >= originTTL {
+	defer originMu.Unlock()
+	for d, e := range originCache {
+		if !now.Before(e.expires) {
 			delete(originCache, d)
 		}
 	}
-	originCache[dir] = originEntry{repo: repo, at: now}
-	originMu.Unlock()
-	return repo
+	for _, d := range stale {
+		var repo originRepo
+		if origin, ok := origins[d]; ok {
+			if r := gitx.GitHubRepoOf(origin); r != "" {
+				repo = originRepo{"github", r}
+			} else if r := gitx.BitbucketRepoOf(origin); r != "" {
+				repo = originRepo{"bitbucket", r}
+			}
+		}
+		// A batch that stalled on another directory's git can finish after a newer request
+		// refreshed this one: keep the entry that stays fresh longer.
+		exp := originExpiry(d, now)
+		if cur, ok := originCache[d]; ok && cur.expires.After(exp) {
+			continue
+		}
+		originCache[d] = originEntry{repo: repo, expires: exp}
+	}
+}
+
+// originsOf is replaced in tests: it runs git in every directory it is given.
+var originsOf = gitx.GitOriginURLs
+
+// warmOriginsFn is replaced in tests that stub originOf, so they read no real config.
+var warmOriginsFn = warmOrigins
+
+// linkBranch is the branch whose PR s's row asks about, "" when it asks about none: no working
+// copy, a detached HEAD, or nothing known.
+func linkBranch(s *session.Session, dirBranch map[string]string) string {
+	if s.Dir == "" {
+		return ""
+	}
+	branch := dirBranch[s.Dir]
+	if branch == "(detached)" {
+		return ""
+	}
+	if branch == "" {
+		branch = s.Branch
+	}
+	return branch
 }
 
 // annotateLinks fills PR and Ports. dirBranch is each working copy's current branch, as
@@ -150,18 +226,16 @@ func annotateLinks(sessions []session.Session, dirBranch map[string]string, now 
 	keys := make([]branchpr.Key, len(sessions))
 	provider := make([]string, len(sessions))
 	ask := map[string][]branchpr.Key{}
+	dirs := make([]string, 0, len(sessions))
+	for i := range sessions {
+		if linkBranch(&sessions[i], dirBranch) != "" {
+			dirs = append(dirs, sessions[i].Dir)
+		}
+	}
+	warmOriginsFn(dirs, now)
 	for i := range sessions {
 		s := &sessions[i]
-		if s.Dir == "" {
-			continue
-		}
-		branch := dirBranch[s.Dir]
-		if branch == "(detached)" {
-			continue
-		}
-		if branch == "" {
-			branch = s.Branch
-		}
+		branch := linkBranch(s, dirBranch)
 		if branch == "" {
 			continue
 		}
@@ -196,4 +270,45 @@ func annotateLinks(sessions []session.Session, dirBranch map[string]string, now 
 		}
 		s.Ports = ports[s.Name]
 	}
+}
+
+// linkSessions annotates the rows with their PRs and records what the poll saw. The order is the
+// contract: everything recorded (links, PR notices) reads the cache's full snapshot, and only then
+// does the response's chip take the work-item panel's newer read (displayLinks).
+func linkSessions(sessions []session.Session, dirBranch map[string]string, now time.Time) {
+	annotateLinks(sessions, dirBranch, now)
+	recordBranchPRs(sessions, now)
+	recordInferredLinks(sessions, dirBranch, now)
+	displayLinks(sessions, now)
+}
+
+// displayLinks puts the work-item panel's newer read of a PR over the response's s.PR: the chip
+// updates at once. It must run after recordBranchPRs and recordInferredLinks, which build notices
+// and persisted links from s.PR and must see the full snapshot only (a panel read has no ClosedAt,
+// check digest or review decision, so a notice or link made from it would be wrong). s.PR is
+// replaced by a copy, never edited: the cache hands the same pointer to every caller.
+func displayLinks(sessions []session.Session, now time.Time) {
+	for i := range sessions {
+		s := &sessions[i]
+		if s.PR == nil || s.Dir == "" {
+			continue
+		}
+		o := originOf(s.Dir, now)
+		s.PR = displayPR(o.provider, o.repo, s.PR)
+	}
+}
+
+// displayPR is replaced in tests; it shows pr over the cache of provider's newer panel read.
+var displayPR = func(provider, repo string, pr *branchpr.PR) *branchpr.PR {
+	var c *branchpr.Cache
+	switch provider {
+	case "github":
+		c = sessionPRs
+	case "bitbucket":
+		c = sessionBBPRs
+	default:
+		return pr
+	}
+	k := branchpr.Key{Repo: repo}
+	return c.Display(map[branchpr.Key]*branchpr.PR{k: pr})[k]
 }

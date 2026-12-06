@@ -3,6 +3,7 @@ import type { RefObject } from "react";
 import { IconButton } from "../../ui/Button.tsx";
 import { useT } from "../../lib/i18n/index.ts";
 import { OWN_FIND_ATTR, OWN_FIND_EVENT } from "../../lib/ownFind.ts";
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 
 const MATCH_HIGHLIGHT = "pane-find-match";
 const CURRENT_HIGHLIGHT = "pane-find-current";
@@ -305,7 +306,7 @@ export function PaneFind({
         }}
         placeholder={tr("ui.find_in_pane")}
         aria-label={tr("ui.find_in_pane")}
-        autoComplete="off"
+        {...NO_AUTOFILL}
         spellCheck={false}
       />
       <span className="pane-find-count" aria-live="polite">

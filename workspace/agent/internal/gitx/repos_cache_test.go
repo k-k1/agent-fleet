@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 )
 
@@ -20,7 +21,11 @@ func gitShim(t *testing.T) (count func() int) {
 	}
 	dir := t.TempDir()
 	log := filepath.Join(dir, "calls")
-	script := fmt.Sprintf("#!/bin/sh\necho x >> %q\nexec %q \"$@\"\n", log, real)
+	// The paths travel in the environment and are double-quoted in the script: %q would
+	// write a Go literal, and a `$` in TMPDIR would then be expanded by the shell.
+	t.Setenv("AF_TEST_SHIM_LOG", log)
+	t.Setenv("AF_TEST_SHIM_GIT", real)
+	script := "#!/bin/sh\necho x >> \"$AF_TEST_SHIM_LOG\"\nexec \"$AF_TEST_SHIM_GIT\" \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +58,12 @@ func newCacheFixture(t *testing.T) *cacheFixture {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(os.Getenv("HOME"), ".gitconfig"))
 	root := t.TempDir()
-	f := &cacheFixture{origin: filepath.Join(root, "origin.git"), copyDir: filepath.Join(root, "copy"), other: filepath.Join(root, "other")}
+	// The copy sits directly under ~/repos: a listed worktree names a parent only there.
+	repos := ReposRoot()
+	if err := os.MkdirAll(repos, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := &cacheFixture{origin: filepath.Join(root, "origin.git"), copyDir: filepath.Join(repos, "copy"), other: filepath.Join(root, "other")}
 	mustGit(t, root, "init", "--bare", "-b", "main", f.origin)
 	mustGit(t, root, "clone", f.origin, f.other)
 	writeFile(t, filepath.Join(f.other, "a.txt"), "a\n")
@@ -72,6 +82,7 @@ func (f *cacheFixture) fresh(t *testing.T, dir string) (RepoStatus, repoIdent) {
 		t.Fatal(err)
 	}
 	id, _ := computeIdent(dir, nil)
+	st.OnRemote = id.worktree && HeadOnRemote(dir)
 	return st, id
 }
 
@@ -423,4 +434,574 @@ func TestRepoCacheFollowsAGlobalFetchRefspec(t *testing.T) {
 	// --refmap= stops git's opportunistic update of origin/main, moving only the real upstream.
 	mustGit(t, d, "fetch", "--refmap=", "origin", "main:refs/remotes/custom/main")
 	f.check(t, d, "fetch moved the remapped upstream only")
+}
+
+// A listed worktree names a parent by the rule of the session's stored place (LinkedWorktreeMain):
+// the main copy must sit directly under ~/repos and own the common git directory. Before, the
+// folder above the common dir was named whatever it was.
+func TestListedWorktreeParentFollowsThePlaceRule(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
+	repos := ReposRoot()
+	commit := func(dir string) {
+		writeFile(t, filepath.Join(dir, "a.txt"), "a\n")
+		mustGit(t, dir, "add", ".")
+		mustGit(t, dir, "commit", "-m", "first")
+	}
+	mk := func(dir string, args ...string) {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		mustGit(t, dir, append([]string{"init", "-b", "main"}, args...)...)
+	}
+
+	// The control: a main copy directly under ~/repos is named.
+	app := filepath.Join(repos, "app")
+	mk(app)
+	commit(app)
+	okWT := filepath.Join(repos, "app@ok")
+	mustGit(t, app, "worktree", "add", "-b", "temp/ok", okWT)
+
+	// A main copy outside ~/repos, next to an unrelated ~/repos/app of the same folder name.
+	other := filepath.Join(home, "elsewhere", "app")
+	mk(other)
+	commit(other)
+	stray := filepath.Join(repos, "stray")
+	mustGit(t, other, "worktree", "add", "-b", "temp/stray", stray)
+
+	// A worktree of a --separate-git-dir copy: the common dir is no folder of a working copy,
+	// and one called .git still hangs off a folder outside ~/repos.
+	sepDir := filepath.Join(home, "gitdirs", "sep.git")
+	sep := filepath.Join(repos, "sep")
+	if err := os.MkdirAll(filepath.Dir(sepDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(sep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, sep, "init", "-b", "main", "--separate-git-dir", sepDir)
+	commit(sep)
+	sepWT := filepath.Join(repos, "sep@wt")
+	mustGit(t, sep, "worktree", "add", "-b", "temp/sep", sepWT)
+	dotDir := filepath.Join(home, "gitdirs", "dot", ".git")
+	dot := filepath.Join(repos, "dot")
+	if err := os.MkdirAll(filepath.Dir(dotDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, dot, "init", "-b", "main", "--separate-git-dir", dotDir)
+	commit(dot)
+	dotWT := filepath.Join(repos, "dot@wt")
+	mustGit(t, dot, "worktree", "add", "-b", "temp/dot", dotWT)
+
+	// A git directory kept inside a folder under ~/repos that is not the copy's own: the copy
+	// (~/repos/vaulted) points at ~/repos/vault/.git through core.worktree, so the candidate
+	// passes the ~/repos filter and only git's answer rules it out.
+	vaultGit := filepath.Join(repos, "vault", ".git")
+	vaulted := filepath.Join(repos, "vaulted")
+	if err := os.MkdirAll(filepath.Dir(vaultGit), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(vaulted, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, vaulted, "init", "-b", "main", "--separate-git-dir", vaultGit)
+	mustGit(t, vaulted, "config", "core.worktree", vaulted)
+	commit(vaulted)
+	vaultWT := filepath.Join(repos, "vaulted@wt")
+	mustGit(t, vaulted, "worktree", "add", "-b", "temp/vault", vaultWT)
+
+	// Worktrees of bare repositories, one called like a working copy's git directory.
+	bare := filepath.Join(repos, "bare")
+	mk(bare, "--bare")
+	mustGit(t, other, "push", bare, "main")
+	bareWT := filepath.Join(repos, "bare@wt")
+	mustGit(t, bare, "worktree", "add", "-b", "temp/bare", bareWT, "main")
+	bareDot := filepath.Join(repos, "baredot")
+	mk(filepath.Join(bareDot, ".git"), "--bare")
+	mustGit(t, other, "push", filepath.Join(bareDot, ".git"), "main")
+	bareDotWT := filepath.Join(repos, "baredot@wt")
+	mustGit(t, filepath.Join(bareDot, ".git"), "worktree", "add", "-b", "temp/baredot", bareDotWT, "main")
+
+	cases := []struct {
+		name, dir, parent string
+	}{
+		{"control", okWT, "app"},
+		{"parent outside ~/repos", stray, ""},
+		{"separate git dir", sepWT, ""},
+		{"separate git dir called .git", dotWT, ""},
+		{"git directory in another folder under ~/repos", vaultWT, ""},
+		{"bare repository", bareWT, ""},
+		{"bare repository called .git", bareDotWT, ""},
+	}
+	repoList := []Repo{{Name: "app", Path: app}}
+	idx := []int{0}
+	for _, c := range cases {
+		repoList = append(repoList, Repo{Name: filepath.Base(c.dir), Path: c.dir})
+		idx = append(idx, len(repoList)-1)
+	}
+	fillGitFacts(&repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 16}, repoList, idx, globalConfigPaths())
+	for i, c := range cases {
+		r := repoList[i+1]
+		if !r.Worktree {
+			t.Errorf("%s: not reported as a worktree", c.name)
+		}
+		if r.Parent != c.parent {
+			t.Errorf("%s: parent = %q, want %q", c.name, r.Parent, c.parent)
+		}
+		if (r.Integration != nil) != (c.parent != "") {
+			t.Errorf("%s: integration = %+v, want one only with a parent", c.name, r.Integration)
+		}
+	}
+}
+
+// ~/repos reached through a symlink, and a worktree added from another worktree, still name the
+// parent: the rule compares physical paths.
+func TestListedWorktreeParentThroughSymlinkedRepos(t *testing.T) {
+	real := t.TempDir()
+	home := filepath.Join(t.TempDir(), "home")
+	if err := os.Symlink(real, home); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
+	app := filepath.Join(ReposRoot(), "app")
+	if err := os.MkdirAll(app, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, app, "init", "-b", "main")
+	writeFile(t, filepath.Join(app, "a.txt"), "a\n")
+	mustGit(t, app, "add", ".")
+	mustGit(t, app, "commit", "-m", "first")
+	first := filepath.Join(ReposRoot(), "app@one")
+	mustGit(t, app, "worktree", "add", "-b", "temp/one", first)
+	second := filepath.Join(ReposRoot(), "app@one@two")
+	mustGit(t, first, "worktree", "add", "-b", "temp/two", second)
+	repoList := []Repo{{Name: "app", Path: app}, {Name: "app@one", Path: first}, {Name: "app@one@two", Path: second}}
+	fillGitFacts(&repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 16}, repoList, []int{0, 1, 2}, globalConfigPaths())
+	for _, r := range repoList[1:] {
+		if !r.Worktree || r.Parent != "app" || r.Integration == nil || r.Integration.Relation != "same" {
+			t.Errorf("%s: worktree=%v parent=%q integration=%+v", r.Name, r.Worktree, r.Parent, r.Integration)
+		}
+	}
+}
+
+// A git that fails while confirming the parent is not an answer: the empty parent must not be
+// remembered, or the row loses its parent and its comparison for minutes after git recovers.
+func TestRepoCacheDoesNotRememberAFailedParentCheck(t *testing.T) {
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not installed")
+	}
+	f := newCacheFixture(t)
+	wt := filepath.Join(filepath.Dir(f.copyDir), "copy@wt")
+	mustGit(t, f.copyDir, "worktree", "add", "-b", "temp/wt", wt)
+	dir := t.TempDir()
+	flag := filepath.Join(dir, "failed")
+	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *--is-bare-repository*) if [ ! -e %q ]; then : > %q; exit 1; fi;; esac\nexec %q \"$@\"\n", flag, flag, real)
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if _, id := listCache.inspect(wt, f.global); !id.worktree || id.parent != "" {
+		t.Fatalf("the shim did not fail the parent check once: %+v", id)
+	}
+	if _, id := listCache.inspect(wt, f.global); id.parent != "copy" || id.parentDir == "" {
+		t.Fatalf("a failed parent check was cached: %+v", id)
+	}
+}
+
+// A file read that failed after git's own guard succeeded is not an answer: the identity is left
+// out of the cache, so the next listing reads the worktree again. computeIdent is called
+// directly because the cache's fingerprint (gitLocation) reads the same commondir and refuses an
+// unreadable one on its own, which would hide the cross-check.
+func TestComputeIdentIsIncompleteWhenAMetadataReadFailed(t *testing.T) {
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not installed")
+	}
+	f := newCacheFixture(t)
+	wt := filepath.Join(filepath.Dir(f.copyDir), "copy@wt")
+	mustGit(t, f.copyDir, "worktree", "add", "-b", "temp/wt", wt)
+	out, err := exec.Command(real, "-C", wt, "rev-parse", "--absolute-git-dir").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitDir := strings.TrimSpace(string(out))
+	commondir := filepath.Join(gitDir, "commondir")
+	// The shim answers the two calls that need the metadata itself, so the failure is the Go
+	// side's read alone (a mode 000 file stands for a transient EIO).
+	dir := t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *get-url*) exit 2;; *--absolute-git-dir*) echo %q; exit 0;; esac\nexec %q \"$@\"\n", gitDir, real)
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := os.Chmod(commondir, 0); err != nil {
+		t.Fatal(err)
+	}
+	if id, complete := computeIdent(wt, nil); complete || !id.worktree || id.parent != "" {
+		t.Fatalf("unreadable commondir: complete=%v ident=%+v, want a worktree without a parent, not remembered", complete, id)
+	}
+	if err := os.Chmod(commondir, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if id, complete := computeIdent(wt, nil); !complete || !id.worktree || id.parent != "copy" {
+		t.Fatalf("readable commondir: complete=%v ident=%+v", complete, id)
+	}
+	// The whole git dir unreachable: commondir cannot even be looked for, which is no answer.
+	if err := os.Chmod(gitDir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(gitDir, 0o755) })
+	if id, complete := computeIdent(wt, nil); complete || !id.worktree || id.parent != "" {
+		t.Fatalf("unreachable git dir: complete=%v ident=%+v, want a worktree without a parent, not remembered", complete, id)
+	}
+	if err := os.Chmod(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if id, complete := computeIdent(wt, nil); !complete || !id.worktree || id.parent != "copy" {
+		t.Fatalf("reachable git dir: complete=%v ident=%+v", complete, id)
+	}
+}
+
+// A plain copy whose git dir sits under a folder called "worktrees" is still an ordinary,
+// cacheable copy: only a commondir in the git dir marks a linked worktree.
+func TestComputeIdentCachesACopyWhoseGitDirIsUnderAFolderCalledWorktrees(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
+	app := filepath.Join(ReposRoot(), "app")
+	if err := os.MkdirAll(filepath.Join(home, "worktrees"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(app, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, app, "init", "-b", "main", "--separate-git-dir", filepath.Join(home, "worktrees", "app"))
+	if id, complete := computeIdent(app, nil); !complete || id.worktree {
+		t.Fatalf("complete=%v ident=%+v, want a remembered plain copy", complete, id)
+	}
+}
+
+// ~/repos re-pointed while git confirms the parent: the parent found under the old target is not
+// named, and the answer is not remembered.
+func TestComputeIdentDropsAParentWhenReposIsRepointedDuringTheCheck(t *testing.T) {
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not installed")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
+	a, b := filepath.Join(home, "a"), filepath.Join(home, "b")
+	for _, d := range []string{a, b} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(a, ReposRoot()); err != nil {
+		t.Fatal(err)
+	}
+	app := filepath.Join(ReposRoot(), "app")
+	if err := os.Mkdir(app, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, app, "init", "-b", "main")
+	writeFile(t, filepath.Join(app, "a.txt"), "a\n")
+	mustGit(t, app, "add", ".")
+	mustGit(t, app, "commit", "-m", "first")
+	wt := filepath.Join(ReposRoot(), "app@wt")
+	mustGit(t, app, "worktree", "add", "-b", "temp/wt", wt)
+	if id, complete := computeIdent(wt, nil); !complete || id.parent != "app" {
+		t.Fatalf("before the swap: complete=%v ident=%+v", complete, id)
+	}
+	// The shim re-points ~/repos while the parent is being confirmed.
+	dir := t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *--is-bare-repository*) ln -sfn %q %q;; esac\nexec %q \"$@\"\n", b, ReposRoot(), real)
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if id, complete := computeIdent(wt, nil); complete || id.parent != "" || !id.worktree {
+		t.Fatalf("during the swap: complete=%v ident=%+v, want a worktree with no parent, not remembered", complete, id)
+	}
+}
+
+// A pipe planted at the parent's config.worktree stops the parent check without a git run; once
+// it is gone the same cache must name the parent again.
+func TestRepoCacheRecoversWhenAPlantedPipeIsRemoved(t *testing.T) {
+	f := newCacheFixture(t)
+	wt := filepath.Join(filepath.Dir(f.copyDir), "copy@wt")
+	mustGit(t, f.copyDir, "worktree", "add", "-b", "temp/wt", wt)
+	pipe := filepath.Join(f.copyDir, ".git", "config.worktree")
+	if err := syscall.Mkfifo(pipe, 0o644); err != nil {
+		t.Skip("mkfifo:", err)
+	}
+	if _, id := listCache.inspect(wt, f.global); !id.worktree || id.parent != "" {
+		t.Fatalf("the pipe did not stop the parent check: %+v", id)
+	}
+	if err := os.Remove(pipe); err != nil {
+		t.Fatal(err)
+	}
+	if _, id := listCache.inspect(wt, f.global); id.parent != "copy" {
+		t.Fatalf("an unanswered parent check was cached: %+v", id)
+	}
+}
+
+// ~/repos that cannot be resolved says nothing about the candidate parent: the answer must not
+// be remembered as "outside ~/repos".
+func TestComputeIdentIsIncompleteWhenReposRootCannotBeResolved(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
+	app := filepath.Join(home, "elsewhere", "app")
+	if err := os.MkdirAll(app, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, app, "init", "-b", "main")
+	writeFile(t, filepath.Join(app, "a.txt"), "a\n")
+	mustGit(t, app, "add", ".")
+	mustGit(t, app, "commit", "-m", "first")
+	wt := filepath.Join(home, "elsewhere", "app@wt")
+	mustGit(t, app, "worktree", "add", "-b", "temp/wt", wt)
+	if id, complete := computeIdent(wt, nil); complete || !id.worktree {
+		t.Fatalf("no ~/repos: complete=%v ident=%+v, want a worktree that is not remembered", complete, id)
+	}
+	if err := os.MkdirAll(ReposRoot(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if id, complete := computeIdent(wt, nil); !complete || !id.worktree || id.parent != "" {
+		t.Fatalf("with ~/repos: complete=%v ident=%+v, want a remembered worktree without a parent", complete, id)
+	}
+}
+
+// A commondir file that points at the git dir itself (git resolves "." to it) does not make a
+// plain copy a worktree.
+func TestComputeIdentKeepsAPlainCopyWithASelfPointingCommondir(t *testing.T) {
+	f := newCacheFixture(t)
+	writeFile(t, filepath.Join(f.copyDir, ".git", "commondir"), ".\n")
+	if id, complete := computeIdent(f.copyDir, nil); !complete || id.worktree {
+		t.Fatalf("complete=%v ident=%+v, want a remembered plain copy", complete, id)
+	}
+}
+
+// The list carries HeadOnRemote for linked worktrees only: a worktree whose commit a remote
+// has reads pushed, one past it does not, and a base clone is never marked.
+func TestRepoListMarksPushedWorktrees(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
+	app := filepath.Join(ReposRoot(), "app")
+	if err := os.MkdirAll(app, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, app, "init", "-b", "main")
+	writeFile(t, filepath.Join(app, "a.txt"), "a\n")
+	mustGit(t, app, "add", ".")
+	mustGit(t, app, "commit", "-m", "first")
+	bare := filepath.Join(t.TempDir(), "origin.git")
+	mustGit(t, app, "init", "--bare", bare)
+	mustGit(t, app, "remote", "add", "origin", bare)
+	mustGit(t, app, "push", "-u", "origin", "main")
+	pushed := filepath.Join(ReposRoot(), "app@pushed")
+	mustGit(t, app, "worktree", "add", "-b", "temp/pushed", pushed)
+	local := filepath.Join(ReposRoot(), "app@local")
+	mustGit(t, app, "worktree", "add", "-b", "temp/local", local)
+	writeFile(t, filepath.Join(local, "b.txt"), "b\n")
+	mustGit(t, local, "add", ".")
+	mustGit(t, local, "commit", "-m", "local only")
+	repoList := []Repo{{Name: "app", Path: app}, {Name: "app@pushed", Path: pushed}, {Name: "app@local", Path: local}}
+	fillGitFacts(&repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 16}, repoList, []int{0, 1, 2}, globalConfigPaths())
+	for i, want := range []bool{false, true, false} {
+		if repoList[i].Pushed != want {
+			t.Errorf("%s: pushed=%v, want %v", repoList[i].Name, repoList[i].Pushed, want)
+		}
+	}
+}
+
+// The same hand-made commondir in a copy that sits in a folder called "worktrees": the git dir's
+// parent folder and the commondir file together used to read as git's linked-worktree shape, so
+// the copy was listed as a worktree and never remembered.
+func TestComputeIdentKeepsAPlainCopyInAFolderCalledWorktreesWithASelfPointingCommondir(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(os.Getenv("HOME"), ".gitconfig"))
+	dir := filepath.Join(ReposRoot(), "worktrees")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, dir, "init", "-b", "main")
+	for _, content := range []string{".\n", "../.git\n", filepath.Join(dir, ".git") + "\n"} {
+		writeFile(t, filepath.Join(dir, ".git", "commondir"), content)
+		if id, complete := computeIdent(dir, nil); !complete || id.worktree || id.parent != "" {
+			t.Fatalf("commondir %q: complete=%v ident=%+v, want a remembered plain copy", content, complete, id)
+		}
+	}
+	// A commondir that names another repository is still the linked-worktree shape.
+	other := filepath.Join(os.Getenv("HOME"), "other.git")
+	mustGit(t, os.Getenv("HOME"), "init", "--bare", "-b", "main", other)
+	writeFile(t, filepath.Join(dir, ".git", "commondir"), other+"\n")
+	if id, _ := computeIdent(dir, nil); !id.worktree {
+		t.Fatalf("foreign commondir: ident=%+v, want a worktree", id)
+	}
+}
+
+// A pipe that appears at the parent's config.worktree after a warm read must reach the next
+// listing: the parent check refuses to run git against it, so the cached name is stale.
+func TestRepoCacheDropsTheParentWhenAPipeAppearsAfterAWarmRead(t *testing.T) {
+	f := newCacheFixture(t)
+	wt := filepath.Join(filepath.Dir(f.copyDir), "copy@wt")
+	mustGit(t, f.copyDir, "worktree", "add", "-b", "temp/wt", wt)
+	if _, id := listCache.inspect(wt, f.global); id.parent != "copy" {
+		t.Fatalf("warm read: %+v", id)
+	}
+	if err := syscall.Mkfifo(filepath.Join(f.copyDir, ".git", "config.worktree"), 0o644); err != nil {
+		t.Skip("mkfifo:", err)
+	}
+	if _, id := listCache.inspect(wt, f.global); !id.worktree || id.parent != "" {
+		t.Fatalf("the cached parent outlived the planted pipe: %+v", id)
+	}
+}
+
+// A commondir rewritten in place, after a self-pointing one was remembered, must reach the next
+// listing: a .git directory does not move when a file inside it is overwritten.
+func TestRepoCacheFollowsACommondirRewrittenAfterAWarmRead(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(os.Getenv("HOME"), ".gitconfig"))
+	dir := filepath.Join(ReposRoot(), "worktrees")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, dir, "init", "-b", "main")
+	commondir := filepath.Join(dir, ".git", "commondir")
+	writeFile(t, commondir, ".\n")
+	global := globalConfigPaths()
+	if _, id := listCache.inspect(dir, global); id.worktree {
+		t.Fatalf("self-pointing commondir: %+v", id)
+	}
+	other := filepath.Join(os.Getenv("HOME"), "other.git")
+	mustGit(t, os.Getenv("HOME"), "init", "--bare", "-b", "main", other)
+	writeFile(t, commondir, other+"\n")
+	if _, id := listCache.inspect(dir, global); !id.worktree {
+		t.Fatalf("the remembered plain copy outlived the rewritten commondir: %+v", id)
+	}
+}
+
+// The parent check follows the physical common dir; a worktree whose git dir is reached through a
+// link in another repository must be watched at that same place, not at the link's lexical one.
+func TestRepoCacheWatchesThePhysicalCommonDirsConfigWorktree(t *testing.T) {
+	f := newCacheFixture(t)
+	wt := filepath.Join(filepath.Dir(f.copyDir), "copy@wt")
+	mustGit(t, f.copyDir, "worktree", "add", "-b", "temp/wt", wt)
+	other := filepath.Join(filepath.Dir(f.copyDir), "elsewhere")
+	mustGit(t, filepath.Dir(f.copyDir), "clone", f.origin, other)
+	if err := os.MkdirAll(filepath.Join(other, ".git", "worktrees"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(other, ".git", "worktrees", "alias")
+	if err := os.Symlink(filepath.Join(f.copyDir, ".git", "worktrees", filepath.Base(wt)), alias); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(wt, ".git"), "gitdir: "+alias+"\n")
+	if _, id := listCache.inspect(wt, f.global); id.parent != "copy" {
+		t.Fatalf("warm read through the link: %+v", id)
+	}
+	if err := syscall.Mkfifo(filepath.Join(f.copyDir, ".git", "config.worktree"), 0o644); err != nil {
+		t.Skip("mkfifo:", err)
+	}
+	if _, id := listCache.inspect(wt, f.global); id.parent != "" {
+		t.Fatalf("the cached parent outlived the planted pipe: %+v", id)
+	}
+}
+
+// A config.worktree whose state cannot be told (a link to itself) is no better than a pipe for the
+// parent check, and it must not read as "missing" in the fingerprint.
+func TestRepoCacheDropsTheParentWhenConfigWorktreeBecomesASelfLoop(t *testing.T) {
+	f := newCacheFixture(t)
+	wt := filepath.Join(filepath.Dir(f.copyDir), "copy@wt")
+	mustGit(t, f.copyDir, "worktree", "add", "-b", "temp/wt", wt)
+	if _, id := listCache.inspect(wt, f.global); id.parent != "copy" {
+		t.Fatalf("warm read: %+v", id)
+	}
+	loop := filepath.Join(f.copyDir, ".git", "config.worktree")
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatal(err)
+	}
+	if _, id := listCache.inspect(wt, f.global); !id.worktree || id.parent != "" {
+		t.Fatalf("the cached parent outlived the self-looping link: %+v", id)
+	}
+}
+
+// The path a commondir names can run through a link that is re-pointed while the file stays as it
+// is; the link sits outside .git here so no directory mtime invalidates the entry by accident.
+func TestRepoCacheFollowsALinkTheCommondirPathRunsThrough(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(os.Getenv("HOME"), ".gitconfig"))
+	dir := filepath.Join(ReposRoot(), "worktrees")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, dir, "init", "-b", "main")
+	link := filepath.Join(os.Getenv("HOME"), "common-link")
+	if err := os.Symlink(filepath.Join(dir, ".git"), link); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, ".git", "commondir"), link+"\n")
+	global := globalConfigPaths()
+	if _, id := listCache.inspect(dir, global); id.worktree {
+		t.Fatalf("self-pointing through a link: %+v", id)
+	}
+	other := filepath.Join(os.Getenv("HOME"), "other.git")
+	mustGit(t, os.Getenv("HOME"), "init", "--bare", "-b", "main", other)
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, id := listCache.inspect(dir, global); !id.worktree {
+		t.Fatalf("the remembered plain copy outlived the re-pointed link: %+v", id)
+	}
+}
+
+// A linked worktree's identity fingerprint must not move when the parent's git dir only gains a
+// file (every ref write does): that would rerun git for every worktree on every listing.
+func TestIdentFingerprintIgnoresTheCommonDirsOwnMtime(t *testing.T) {
+	f := newCacheFixture(t)
+	wt := filepath.Join(filepath.Dir(f.copyDir), "copy@wt")
+	mustGit(t, f.copyDir, "worktree", "add", "-b", "temp/wt", wt)
+	before, ok := identFingerprint(wt, f.global)
+	if !ok {
+		t.Fatal("no fingerprint")
+	}
+	writeFile(t, filepath.Join(f.copyDir, ".git", "ORIG_HEAD"), "0000000000000000000000000000000000000000\n")
+	after, ok := identFingerprint(wt, f.global)
+	if !ok || !before.equal(after) {
+		t.Fatalf("a new file in the common dir changed the identity fingerprint (ok=%v)", ok)
+	}
+}
+
+// A `$` in the temp directory must reach the shim literally.
+func TestGitShimSurvivesDollarInTmpdir(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "a$HOME$(echo x)")
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A subtest creates its own temp directory, so it is the one that lands under TMPDIR.
+	t.Run("shim", func(t *testing.T) {
+		t.Setenv("TMPDIR", base)
+		count := gitShim(t)
+		if out, err := exec.Command("git", "--version").CombinedOutput(); err != nil {
+			t.Fatalf("git --version: %v\n%s", err, out)
+		}
+		if n := count(); n != 1 {
+			t.Errorf("shim counted %d git processes, want 1", n)
+		}
+	})
 }

@@ -73,6 +73,8 @@ export interface AwsProfileState {
   deadline?: number | null;
   /** The shared sign-in the profile is in (ADR 0125); its state is the sign-in's. */
   signIn?: string;
+  /** An SSO profile's access portal (consoleShortcut); absent on a chain and from an older Agent. */
+  startUrl?: string;
 }
 
 /** What a profile's login modal needs; a subset of both lists, so either can open it. */
@@ -206,6 +208,7 @@ export const useAwsLoginStore = create<AwsLoginState>((set, get) => ({
         expiring: p.expiring === true,
         deadline: deadlineFrom(p.expiresInSec, now),
         ...(typeof p.signIn === "string" && p.signIn ? { signIn: p.signIn } : {}),
+        ...(typeof p.startUrl === "string" && p.startUrl ? { startUrl: p.startUrl } : {}),
       });
     }
     const signIns: AwsSignInState[] = [];

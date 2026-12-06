@@ -27,35 +27,36 @@
 # Usage:
 #   deploy/local/cli-drift-check.sh            # check all agent CLIs
 #   deploy/local/cli-drift-check.sh claude     # just one
+#   deploy/local/cli-drift-check.sh --tables   # no network: does a hand-kept table disagree
+#                                              # with the manifest? (exit 1 = yes, listed)
 # Exit codes: 0 = pins match latest / 1 = drift / 2 = no row could be read at all
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DOCKERFILE="$ROOT/workspace/Dockerfile"
 
-# name|ARG name|release source|package / endpoint
-TARGETS=(
-  "claude|CLAUDE_CODE_VERSION|npm|@anthropic-ai/claude-code"
-  "opencode|OPENCODE_VERSION|npm|@opencode/cli"
-  "codex|CODEX_VERSION|npm|@openai/codex"
-  "copilot|COPILOT_VERSION|npm|@github/copilot"
-  "agy|AGY_VERSION|agy|https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json"
-  "cursor|CURSOR_VERSION|cursor|https://cursor.com/install"
-  "kiro|KIRO_VERSION|kiro|https://prod.download.cli.kiro.dev/stable/latest/manifest.json"
-  # muse (ADR 0095): the stable channel endpoint publishes the version and the manifest URL
-  # anonymously, which is what lets this row exist for a proprietary CLI at all.
-  #
-  # Deliberately the one row with NO matching branch in .github/actions/setup-agent-cli: its
-  # contract (muse-contract.yml) installs the artifact itself, because verifying the release
-  # manifest's own checksum and fingerprint IS the check — handing that to a shared installer
-  # would move the thing under test out of the test.
-  "muse|MUSE_VERSION|muse|https://api.meta.ai/muse-code/channels/muse-stable"
-  # rtk is not an agent CLI but is baked/self-updated the same way (ARG pin +
-  # entrypoint shadow), so its drift is just as invisible without this row.
-  "rtk|RTK_VERSION|github|rtk-ai/rtk"
-)
+if [ "${1:-}" = --tables ]; then
+  exec "$(dirname "${BASH_SOURCE[0]}")/cli-tables-check.sh"
+fi
+
+# The rows come from the CLI manifest (cli-manifest.sh): name, ARG, release source, locator.
+# The muse row exists for a proprietary CLI because its stable channel endpoint publishes the
+# version anonymously (ADR 0095); rtk and the image tools (gh, gitleaks…) are not agent CLIs, but their drift is just as invisible
+# without a row (they have no contract: see the manifest). Their sources: godev (go.dev/dl JSON),
+# gittags (tags only), pypi, gcloud (the rapid channel's components file).
+# shellcheck source=cli-manifest.sh
+. "$(dirname "${BASH_SOURCE[0]}")/cli-manifest.sh"
+manifest_load || exit 2
+TARGETS=()
+for _n in "${M_NAMES[@]}"; do
+  TARGETS+=("$_n|${M_arg[$_n]}|${M_source[$_n]}|${M_locator[$_n]}")
+done
 
 CURL_RETRY=(--retry 3 --retry-delay 1 --retry-all-errors)
+# Anonymous api.github.com calls share a 60/hour limit per runner address; the watch-only rows
+# (gh, bkt, jira, gitleaks…) multiplied the GitHub calls, so send the job's token when there is one.
+GH_AUTH=()
+[ -z "${GH_TOKEN:-}" ] || GH_AUTH=(-H "Authorization: Bearer $GH_TOKEN")
 
 # A new opencode major changes the server API, the plugin API and the TUI flags at once, so the
 # opencode row reports one as drift but marks it for a manual cut-over (cli-pin-bump.sh never
@@ -113,9 +114,9 @@ for t in "${TARGETS[@]}"; do
     npm)
       latest="$(npm view "$locator" version 2>/dev/null)" ;;
     github)
-      latest="$(curl -fsSL --max-time 20 "${CURL_RETRY[@]}" \
+      latest="$(curl -fsSL --max-time 20 "${CURL_RETRY[@]}" "${GH_AUTH[@]}" \
         "https://api.github.com/repos/${locator}/releases/latest" 2>/dev/null |
-        jq -r '.tag_name // empty | sub("^v";"")' 2>/dev/null)" ;;
+        jq -r '.tag_name // empty | sub("^v";"")' 2>/dev/null)" || latest="" ;;
     agy)
       latest="$(curl -fsSL --max-time 20 "${CURL_RETRY[@]}" "$locator" 2>/dev/null |
         jq -r '.version // empty' 2>/dev/null)" ;;
@@ -134,6 +135,27 @@ for t in "${TARGETS[@]}"; do
       # compare `1.3.0` against a pin of `1.3.0-R3401.1` and report drift forever.
       latest="$(curl -fsSL --max-time 20 "${CURL_RETRY[@]}" "$locator" 2>/dev/null |
         jq -r '.version // empty' 2>/dev/null)" ;;
+    godev)
+      # go.dev/dl lists releases newest first, stable ones flagged; the pin has no `go` prefix.
+      latest="$(curl -fsSL --max-time 20 "${CURL_RETRY[@]}" "$locator" 2>/dev/null |
+        jq -r '[.[] | select(.stable)][0].version // empty | sub("^go";"")' 2>/dev/null)" || latest="" ;;
+    gittags)
+      # aws/aws-cli publishes tags, not releases. The locator is `<repo-url> <glob>`; read the
+      # tags with ls-remote (no API limit), drop peeled refs and pre-releases, take the highest.
+      # Fetch first, sort after: no pipe into `head`/`tail` (SIGPIPE under pipefail).
+      # A listing cut short by a failed run is not a listing: it would publish the highest
+      # tag of a subset, so a non-zero exit leaves `latest` empty (an unreadable row).
+      latest=""
+      if body="$(git ls-remote --tags --refs "${locator%% *}" "${locator#* }" 2>/dev/null)"; then
+        latest="$(sed -n 's|.*refs/tags/\(.*\)$|\1|p' <<< "$body" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V)" || latest=""
+        latest="${latest##*$'\n'}"
+      fi ;;
+    pypi)
+      latest="$(curl -fsSL --max-time 20 "${CURL_RETRY[@]}" "https://pypi.org/pypi/${locator}/json" 2>/dev/null |
+        jq -r '.info.version // empty' 2>/dev/null)" || latest="" ;;
+    gcloud)
+      latest="$(curl -fsSL --max-time 20 "${CURL_RETRY[@]}" "$locator" 2>/dev/null |
+        jq -r '.version // empty' 2>/dev/null)" || latest="" ;;
     *)
       latest="" ;;
   esac

@@ -1,0 +1,8 @@
+# Stack names for a first build. Sourced by standup.sh as shell, so keep it to NAME=value
+# lines. Every value is the default; delete a line and it comes back. standup.sh hands these
+# names to the stacks that import from each other, so renaming one here is the whole change.
+# The ingress stack is named with standup.sh --stack, not here. Not a place for secrets or
+# account ids.
+AF_STACK_NETWORK=af-ecs-network
+AF_STACK_DATA=af-ecs-data
+AF_STACK_PLATFORM=af-ecs-platform

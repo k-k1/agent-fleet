@@ -245,3 +245,52 @@ func TestGitWorktreeIntegrationUpstreamEdgeCases(t *testing.T) {
 		t.Fatalf("detached parent: integration = %+v, want parent-HEAD fallback", got)
 	}
 }
+
+// HeadOnRemote is the evidence a cleanup deletes a worktree on, so every way "ahead 0" can
+// lie must read false: no upstream, an upstream that is a local branch, a detached HEAD past
+// the remote, and a remote branch deleted and pruned.
+func TestHeadOnRemote(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	parent := filepath.Join(home, "repos", "app")
+	gitInit(t, parent)
+	setupIntegrationUpstream(t, parent)
+	check := func(label string, want bool) {
+		t.Helper()
+		if got := HeadOnRemote(parent); got != want {
+			t.Errorf("%s: HeadOnRemote=%v, want %v", label, got, want)
+		}
+	}
+	check("pushed main", true)
+	commitIntegrationFile(t, parent, "local-only")
+	check("one unpushed commit", false)
+	runIntegrationGit(t, parent, "push", "origin", "main")
+	check("pushed again", true)
+
+	// A branch tracking the local main reads ahead 0 with its upstream resolved, yet its
+	// commit is on no remote.
+	runIntegrationGit(t, parent, "switch", "-c", "local-track", "--track", "main")
+	commitIntegrationFile(t, parent, "tracks-local")
+	runIntegrationGit(t, parent, "switch", "main")
+	runIntegrationGit(t, parent, "merge", "--ff-only", "local-track")
+	runIntegrationGit(t, parent, "switch", "local-track")
+	if st, err := GitStatus(parent); err != nil || st.Ahead != 0 {
+		t.Fatalf("local-track: ahead=%d err=%v, want 0 (the case the check exists for)", st.Ahead, err)
+	}
+	check("branch tracking a local branch", false)
+
+	runIntegrationGit(t, parent, "switch", "--detach", "origin/main")
+	check("detached at a pushed commit", true)
+	commitIntegrationFile(t, parent, "detached-only")
+	check("detached past the remote", false)
+
+	// Pushed, then the remote branch deleted (merge with auto-delete) and pruned.
+	runIntegrationGit(t, parent, "switch", "-c", "to-merge")
+	runIntegrationGit(t, parent, "push", "-u", "origin", "to-merge")
+	check("to-merge pushed", true)
+	runIntegrationGit(t, parent, "push", "origin", "--delete", "to-merge")
+	check("remote branch deleted", false)
+}

@@ -53,6 +53,21 @@ type prNoticeHold struct {
 	pr            *branchpr.PR
 }
 
+// prHoldBefore orders holds by PR, then the strongest and newest holder first: the one a PR's
+// notice names.
+func prHoldBefore(a, b prNoticeHold) bool {
+	if sa, sb := prSubject(a.provider, a.key), prSubject(b.provider, b.key); sa != sb {
+		return sa < sb
+	}
+	if ra, rb := session.LinkRoleRank(a.link.Role), session.LinkRoleRank(b.link.Role); ra != rb {
+		return ra > rb
+	}
+	if a.link.At != b.link.At {
+		return a.link.At > b.link.At
+	}
+	return a.name < b.name
+}
+
 // prSubject is the watch subject of a PR link, as a session's own watch names it.
 func prSubject(provider, key string) watch.SubjectID {
 	return watch.SubjectID(provider + ":" + strings.ToLower(key))
@@ -62,49 +77,117 @@ func prSubject(provider, key string) watch.SubjectID {
 // each its state. A PR several sessions work on is one subscription, for the strongest and
 // newest holder, so it is told once.
 //
-// Merged and closed are news only on a change seen from open or draft: a link first seen
-// already merged (a branch checked out after its merge) is history, and so is any link recorded
-// before states were. A link recorded open or draft is therefore not baselined, so a merge that
+// Merged and closed are news on a change seen from open or draft, and on a first read of a link
+// whose PR was closed after the link was made (prClosedSinceLinked): a link first seen already
+// merged (a branch checked out after its merge) is history, and so is any link recorded before
+// states were. A link recorded open or draft is therefore not baselined, so a merge that
 // happened while the Agent was down is still told.
 func syncPRNotices(holds []prNoticeHold, now time.Time) {
-	sort.SliceStable(holds, func(i, j int) bool {
-		a, b := holds[i], holds[j]
-		if sa, sb := prSubject(a.provider, a.key), prSubject(b.provider, b.key); sa != sb {
-			return sa < sb
-		}
-		if ra, rb := session.LinkRoleRank(a.link.Role), session.LinkRoleRank(b.link.Role); ra != rb {
-			return ra > rb
-		}
-		if a.link.At != b.link.At {
-			return a.link.At > b.link.At
-		}
-		return a.name < b.name
-	})
+	sort.SliceStable(holds, func(i, j int) bool { return prHoldBefore(holds[i], holds[j]) })
 	var specs []watch.BuiltinSpec
 	var fed []prNoticeHold
 	for _, h := range holds {
 		subject := prSubject(h.provider, h.key)
-		if len(specs) > 0 && specs[len(specs)-1].Subject == subject {
-			continue
-		}
 		var baseline []string
-		if h.link.State != "open" && h.link.State != "draft" {
+		if h.link.State != "open" && h.link.State != "draft" && !prClosedSinceLinked(h.provider, h.pr, h.link, now) {
 			baseline = []string{"pr.merged", "pr.closed"}
 		}
-		specs = append(specs, watch.BuiltinSpec{
+		spec := watch.BuiltinSpec{
 			Subject: subject, Owner: h.name, Ref: h.key, URL: linkURL(h.pr.URL), Types: prNoticeTypes,
 			Notify: watch.NotifyMember, Baseline: baseline,
-		})
+		}
+		if n := len(specs); n > 0 && specs[n-1].Subject == subject {
+			// The strongest and newest holder owns the PR, unless its close is history and a
+			// holder further down was linked before it: that one's close is still news. Only for
+			// a PR that is closed: an open PR's notices (ready) stay with the strongest holder.
+			if len(specs[n-1].Baseline) > 0 && len(baseline) == 0 && (h.pr.State == "merged" || h.pr.State == "closed") {
+				specs[n-1], fed[n-1] = spec, h
+			}
+			continue
+		}
+		specs = append(specs, spec)
 		fed = append(fed, h)
 	}
 	e := prNoticesEngine()
 	e.SyncBuiltins(prNoticesPurpose, specs)
 	for _, h := range fed {
-		subject, pr := prSubject(h.provider, h.key), h.pr
-		e.ObserveBuiltin(subject, func(cur json.RawMessage) ([]watch.Event, json.RawMessage, bool) {
-			return watch.PRConditions(subject, pr, cur, now)
-		})
+		observePRRead(e, prSubject(h.provider, h.key), h.pr, now)
 	}
+}
+
+// prReads is, per watch subject, the newest PR answer fed to the engine's built-ins in this
+// process: see observePRRead.
+var prReads struct {
+	mu     sync.Mutex
+	e      *watch.Engine
+	at     map[watch.SubjectID]prRead
+	pruned time.Time
+}
+
+// prRead is the read time (branchpr.PR.ObservedAt) of the newest answer fed about a subject, and
+// when it was fed.
+type prRead struct{ at, fed time.Time }
+
+// prReadsKeep is how long a subject's newest read is remembered after it was last fed. Two answers
+// for one PR reorder within one poll or one cache refresh (minutes); a day only bounds the map.
+// Counted from the feed, not the read: an answer the cache holds through a long provider outage is
+// old, and must still order the reads that follow it.
+const prReadsKeep = 24 * time.Hour
+
+// prReadsLocked is e's map, begun afresh for another engine (a test's own). prReads.mu is held.
+func prReadsLocked(e *watch.Engine) map[watch.SubjectID]prRead {
+	if prReads.e != e || prReads.at == nil {
+		prReads.e, prReads.at, prReads.pruned = e, map[watch.SubjectID]prRead{}, time.Now()
+	}
+	return prReads.at
+}
+
+// prReadBehind reports whether an answer read at at is older than the newest one e took about
+// subject. An answer with no read time is never behind.
+func prReadBehind(e *watch.Engine, subject watch.SubjectID, at time.Time) bool {
+	prReads.mu.Lock()
+	defer prReads.mu.Unlock()
+	return !at.IsZero() && at.Before(prReadsLocked(e)[subject].at)
+}
+
+// observePRRead feeds pr, the cache's answer about subject, to e's built-ins, unless an answer
+// from a later read was fed already. Two list polls each look a PR up and then feed it, so the one
+// that looked up first can feed last, and the engine would take the older condition after the
+// newer one (a ready PR told for a head a push already replaced, an episode ended and restarted).
+// The link's own record cannot stop it: a poll judges staleness against the links it listed, which
+// a poll after it may have overtaken (session.PRReadStale). Both feeders of a subject's cursor,
+// the list poll and the PR feedback tick, go through here, under recordBranchPRsMu.
+//
+// Kept in memory, not in the subject's cursor: the read times carry the monotonic clock, so a
+// wall-clock step can neither hold every later read off as older nor let an older one through,
+// and a restart begins with a cache that holds no older answer. An answer with no read time (a PR
+// built outside the cache) is fed unordered and moves nothing.
+func observePRRead(e *watch.Engine, subject watch.SubjectID, pr *branchpr.PR, now time.Time) {
+	e.ObserveBuiltin(subject, func(cur json.RawMessage) ([]watch.Event, json.RawMessage, bool) {
+		var at time.Time
+		if pr != nil {
+			at = pr.ObservedAt
+		}
+		prReads.mu.Lock()
+		defer prReads.mu.Unlock()
+		reads := prReadsLocked(e)
+		if !at.IsZero() && at.Before(reads[subject].at) {
+			return nil, cur, false
+		}
+		events, next, ok := watch.PRConditions(subject, pr, cur, now)
+		if ok && !at.IsZero() {
+			reads[subject] = prRead{at: at, fed: time.Now()}
+			if time.Since(prReads.pruned) >= prReadsKeep {
+				for s, r := range reads {
+					if time.Since(r.fed) >= prReadsKeep {
+						delete(reads, s)
+					}
+				}
+				prReads.pruned = time.Now()
+			}
+		}
+		return events, next, ok
+	})
 }
 
 // notifyPRNotices puts the notifications of one PR notices subscription. It is safe to repeat:
@@ -145,14 +228,16 @@ func linkNumber(key string) int {
 // same once keys. before is the state the link held before this poll. Only the session working on the PR is told, not a child that watches
 // it from a shared working copy: one PR, one notification.
 //
-// Merged and closed are told only on a change seen from open or draft. A link first seen
-// already merged (a branch checked out after its merge) is history, not news; so is any link
-// recorded before states were.
-func prNotice(pr *branchpr.PR, role, before string) (kind, onceKey string) {
+// Merged and closed are told on a change seen from open or draft, and on a first read of a link
+// (link has no state yet) whose PR was closed after the link was made, which is a close the first
+// read was too late to see as a change. A link first seen already merged (a branch checked out
+// after its merge) is history, not news; so is any link recorded before states were, unless it
+// was closed within prFirstReadWindow.
+func prNotice(provider string, pr *branchpr.PR, role string, link session.WorkItemLink, now time.Time) (kind, onceKey string) {
 	if pr == nil || role != session.LinkWorking {
 		return "", ""
 	}
-	open := before == "open" || before == "draft"
+	open := link.State == "open" || link.State == "draft" || prClosedSinceLinked(provider, pr, link, now)
 	switch {
 	case pr.State == "merged" && open:
 		return prMergedNotice, pr.ClosedAt
@@ -166,6 +251,56 @@ func prNotice(pr *branchpr.PR, role, before string) (kind, onceKey string) {
 		return prReadyNotice, pr.Head
 	}
 	return "", ""
+}
+
+// prFirstReadWindow bounds how long after a close a first read still tells it. A link recorded
+// before states were has no state either, and the PR it names was most likely closed long ago:
+// that is history, and only a close this recent is taken for news.
+const prFirstReadWindow = 24 * time.Hour
+
+// prClosedSinceLinked reports whether pr, read for the first time on link (no state recorded yet),
+// was merged or closed after the link was made and within prFirstReadWindow of now. Such a link
+// went from no state to a closed one only because its first read came late (#5658), so the close
+// is news, as it would have been had the link been read open first. A PR that gives no close time,
+// or a link that gives no time it was made, is history. Only GitHub's close time is the close:
+// Bitbucket has none, and its last update stands in, which a comment on a PR merged long ago moves
+// into the window.
+func prClosedSinceLinked(provider string, pr *branchpr.PR, link session.WorkItemLink, now time.Time) bool {
+	if provider != "github" || pr == nil || link.State != "" || (pr.State != "merged" && pr.State != "closed") {
+		return false
+	}
+	closed, err := time.Parse(time.RFC3339, pr.ClosedAt)
+	if err != nil {
+		return false
+	}
+	linked, err := time.Parse(time.RFC3339, link.At)
+	if err != nil {
+		return false
+	}
+	return closed.After(linked) && now.Sub(closed) < prFirstReadWindow
+}
+
+// prLinkClockSlack is how far ahead of the sweep's clock a link time may be before it is taken for
+// a clock that was set back: a link made while a sweep runs is stamped after the time the sweep
+// began, by less than this.
+const prLinkClockSlack = 5 * time.Minute
+
+// prReadBeforeLink reports whether pr is a read sent before link was made. Such a read is what
+// another key (the session row's branch lookup) held when the link first asked, and it cannot say
+// what the PR was when the link was made: a PR merged in between would be recorded open and told as
+// a merge, or one merged earlier would be told as news. The link takes its state from a later
+// read, which its own key's first call supplies (branchpr's seeded entries are still read). A read with no time, or a link with none, is not told apart.
+func prReadBeforeLink(pr *branchpr.PR, link session.WorkItemLink, now time.Time) bool {
+	if pr == nil || pr.ObservedAt.IsZero() {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339, link.At)
+	// A link time well after now came from a clock that has since been set back (an Agent restart): it
+	// bounds nothing, and holding every read to it would keep the link stateless until the clock
+	// catches up. At is stamped down to the second, so a read inside the link's own second is taken
+	// as after it: the window that leaves is sub-second, and a read of the link's own key is sent
+	// after the link is seen.
+	return err == nil && !at.After(now.Add(prLinkClockSlack)) && pr.ObservedAt.Before(at)
 }
 
 // sendPRNotice puts one notification for the PR provider/key of session s, and reports whether it

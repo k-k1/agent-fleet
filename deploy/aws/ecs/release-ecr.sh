@@ -81,6 +81,8 @@ if ! "${AWS[@]}" ecr describe-repositories \
 fi
 
 echo "==> docker login $ECR_HOST"
+# The token goes to a private DOCKER_CONFIG removed on exit, not to ~/.docker (12-hour plain text).
+af_docker_config_private "$ECR_HOST" || exit 1
 "${AWS[@]}" ecr get-login-password | \
   docker login --username AWS --password-stdin "$ECR_HOST"
 

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
@@ -40,11 +41,11 @@ import (
 // unrecoverable until a workspace restart). Two small JSON reads per launch, writing
 // only when something actually changed, repairs it without one.
 func EnsureClaudeSettingsWiring(kind string) {
-	if kind != session.KindClaude {
-		return
+	if a, ok := agentreg.Lookup(kind); ok {
+		if p, ok := a.(agents.LaunchPreparer); ok {
+			p.PrepareLaunch()
+		}
 	}
-	claude.EnsureStatusHooks()
-	claude.EnsureStatusLine()
 }
 
 // RunSessionStatusHook is `workspace-agent session-status <state> [sid] [codex]`.
@@ -299,6 +300,10 @@ func RecordTurnOutcome(sid string, endedAt time.Time, reason string, run agents.
 }
 
 func RecordSessionNotification(sid, previous, state, turnText string) {
+	RecordSessionNotificationWithTurnEnd(sid, previous, state, turnText, "")
+}
+
+func RecordSessionNotificationWithTurnEnd(sid, previous, state, turnText, endedAt string) {
 	kind := ""
 	reason := ""
 	permTok := ""
@@ -358,7 +363,7 @@ func RecordSessionNotification(sid, previous, state, turnText string) {
 			kickPlanAuto(m.Name)
 		}
 		holdReport := false
-		if m.DriverKind() == session.DriverManaged && (m.Kind == session.KindCodex || m.Kind == session.KindOpencode) {
+		if m.DriverKind() == session.DriverManaged && managedAbortSignalKind(m.Kind) {
 			switch state {
 			case agents.StateAborted:
 				sig, ok := managedAbortSignals.Read(m.Name)
@@ -389,10 +394,21 @@ func RecordSessionNotification(sid, previous, state, turnText string) {
 			if m.DriverKind() != session.DriverManaged {
 				chatx.NoteRunOutcome(m.Name, reason, time.Now())
 			}
-			key, _ := status.ReadCompletionKey(sid)
+			key := endedAt
+			if key == "" {
+				key, _ = status.ReadCompletionKey(sid)
+			}
 			verdict = chatx.TurnVerdictFor(m.Name, reason != "", key)
 		}
 		ev := notice.New(kind, m.Name, m.Kind, session.Display(m))
+		if reason == chatx.ReportReasonTurnFailed && endedAt != "" && queueTurnFailureCounts(m) {
+			// The same turn can reach the Control Plane through the queue close
+			// and the outbox. The id agrees with memoCloseFailed in both orders.
+			ev.Kind = "turn-failed"
+			ev.ID = "turn-failed:" + m.Name + ":" + endedAt
+			// Fixed here, not left to Put's metadata re-read: a failed read there reads as own.
+			ev.OriginRoot, ev.OriginChild = notice.OriginRootAutorun, false
+		}
 		// Full-text bridge (docs/log/37, the future direction): carry the turn's final
 		// prose on the answer-ready event so a full-text-mode provider can post it. Only
 		// answer-ready — interim attention events (question/plan/permission) have
@@ -432,9 +448,12 @@ func RecordSessionNotification(sid, previous, state, turnText string) {
 		switch {
 		case verdict.Silent, verdict.Routed:
 		case kind == chatx.ReportKindAnswerReady:
-			key := ev.CreatedAt
-			if k, ok := status.ReadCompletionKey(sid); ok && k != "" {
-				key = k
+			key := endedAt
+			if key == "" {
+				key, _ = status.ReadCompletionKey(sid)
+				if key == "" {
+					key = ev.CreatedAt
+				}
 			}
 			_ = notice.PutOnce("answer-ready:"+m.Name+":"+key, ev)
 		default:
@@ -467,7 +486,7 @@ func parseStatusHookArgs(args []string) (state, sid string, codexMarker bool) {
 	if len(args) > 0 {
 		state = args[0]
 	}
-	if len(args) > 2 && args[2] == "codex" {
+	if len(args) > 2 && args[2] == codex.StatusHookMarker {
 		return state, args[1], true // codex: slot sid baked into the hook command
 	}
 	if len(args) > 1 {
@@ -675,4 +694,15 @@ func permToolDetail(name, file, notebook, path, command string) string {
 		return name
 	}
 	return name + " · " + arg
+}
+
+// managedAbortSignalKind reports whether a Managed session of the kind records abort signals
+// from the status hook.
+func managedAbortSignalKind(kind string) bool {
+	if a, ok := agentreg.Lookup(kind); ok {
+		if c, ok := a.(agents.ManagedAbortSignaler); ok {
+			return c.ManagedAbortSignals()
+		}
+	}
+	return false
 }

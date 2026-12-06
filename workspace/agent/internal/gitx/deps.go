@@ -63,18 +63,23 @@ type Deps struct {
 	//
 	// "Is anyone still using this worktree?" Here too an unwired field turns into "nobody
 	// is using it", which deletes the worktree of a running session.
-	LiveSessionsInDir   func(dir string) []string
-	LockedSessionsInDir func(metas []session.Meta, dir string) []string
-	ManagedAlive        func(m session.Meta) bool
+	LiveSessionsInDir func(dir string) []string
+	ManagedAlive      func(m session.Meta) bool
 
 	// --- What happens to the sessions of a deleted working copy (ADR 0101 decision 4) ---
 	//
 	// ShelveSession moves a stopped AI session to the shelf (sessionx.ArchiveSession);
 	// TrashSession moves a stopped shell / ssm to the trash (main's trashSession, which archives
-	// before it removes anything and returns an error if it could not). A no-op for either would
+	// before it removes anything and returns an error if it could not; with belongs set it leaves a
+	// session that no longer belongs, wrapping ErrSessionLeftFolder). A no-op for either would
 	// quietly leave rows pointing at a folder that is gone.
-	ShelveSession func(m session.Meta)
-	TrashSession  func(m session.Meta) error
+	ShelveSession        func(m session.Meta) error
+	TrashSession         func(m session.Meta, belongs func(session.Meta) bool) error
+	RemoveWithShellTrash func(shells []session.Meta, belongs func(session.Meta) bool, remove func() error) (failed string, err error)
+	// HaltSession stops a running session the way the halt button does, its row kept and its
+	// pending question carried over (a delete's ?stop=, #5639). A no-op would let the delete
+	// remove the folder under a session that still runs.
+	HaltSession func(m session.Meta) (session.Meta, error)
 
 	// WithDeletionGate runs fn inside the gate the lock endpoints also take, so a working-copy
 	// delete and a lock on it (or on a session in it) never interleave (ADR 0101). A plain
@@ -82,9 +87,9 @@ type Deps struct {
 	WithDeletionGate func(fn func())
 
 	// RecordDeletedWorktree pins a worktree's commit and writes its tombstone to the trash
-	// before the worktree is removed (issue #1042); undo takes both back for a delete that
-	// stops after it. A no-op would quietly make a worktree delete irreversible again.
-	RecordDeletedWorktree func(t WorktreeTombstone) (undo func(), err error)
+	// before the worktree is removed (issue #1042). finish releases the entry for restore or
+	// purge, or drops it and its pin if the removal never ran.
+	RecordDeletedWorktree func(t WorktreeTombstone) (finish func(keep bool), err error)
 
 	// --- Import jobs (repo_jobs.go) ---
 	//
@@ -124,13 +129,22 @@ type Deps struct {
 	// with two sources, the day one of them is fixed the screen shows a raw code.
 	ErrCodeSessionsRunning       string
 	ErrCodeSessionsRunningDelete string
-	ErrCodeBranchInUse           string
-	ErrCodeWorktreeDirty         string
-	ErrCodeWorktreeRemoveFailed  string
-	ErrCodeHasWorktrees          string
-	ErrCodeLocked                string
-	ErrCodeLockedSessions        string
-	ErrCodeSessionsTrashFailed   string
+	// ErrCodeSessionsRunningUnlisted is ErrCodeSessionsRunningDelete for a delete that named the
+	// sessions to stop (?stop=) while another one runs or starts.
+	ErrCodeSessionsRunningUnlisted string
+	ErrCodeBranchInUse             string
+	ErrCodeWorktreeDirty           string
+	ErrCodeWorktreeRemoveFailed    string
+	ErrCodeHasWorktrees            string
+	ErrCodeLocked                  string
+	ErrCodeLockedSessions          string
+	ErrCodeSessionsTrashFailed     string
+	// ErrCodeSessionsStopFailed answers a delete that could not stop a session it was asked to
+	// stop (?stop=), with nothing removed.
+	ErrCodeSessionsStopFailed string
+	// ErrCodeSessionsUnobservable answers a delete that cannot tell which sessions live in the
+	// folder (ReadDirSessions), with nothing removed.
+	ErrCodeSessionsUnobservable  string
 	ErrCodeWorktreeArchiveFailed string
 	ErrCodeWorktreeNestedRepo    string
 	ErrCodeIndexLockStale        string
@@ -171,6 +185,7 @@ func Configure(d Deps) {
 	gitHosts = d.GitHosts
 	errCodeSessionsRunning = d.ErrCodeSessionsRunning
 	errCodeSessionsRunningDelete = d.ErrCodeSessionsRunningDelete
+	errCodeSessionsRunningUnlisted = d.ErrCodeSessionsRunningUnlisted
 	errCodeBranchInUse = d.ErrCodeBranchInUse
 	errCodeWorktreeDirty = d.ErrCodeWorktreeDirty
 	errCodeWorktreeRemoveFailed = d.ErrCodeWorktreeRemoveFailed
@@ -178,6 +193,8 @@ func Configure(d Deps) {
 	errCodeLocked = d.ErrCodeLocked
 	errCodeLockedSessions = d.ErrCodeLockedSessions
 	errCodeSessionsTrashFailed = d.ErrCodeSessionsTrashFailed
+	errCodeSessionsStopFailed = d.ErrCodeSessionsStopFailed
+	errCodeSessionsUnobservable = d.ErrCodeSessionsUnobservable
 	errCodeWorktreeArchiveFailed = d.ErrCodeWorktreeArchiveFailed
 	errCodeWorktreeNestedRepo = d.ErrCodeWorktreeNestedRepo
 	errCodeIndexLockStale = d.ErrCodeIndexLockStale
@@ -203,19 +220,22 @@ func Wired() Deps { return deps }
 
 // Taken by value. Configure writes them once; everything after that only reads.
 var (
-	gitHosts                     map[string]string
-	errCodeSessionsRunning       string
-	errCodeSessionsRunningDelete string
-	errCodeBranchInUse           string
-	errCodeWorktreeDirty         string
-	errCodeWorktreeRemoveFailed  string
-	errCodeHasWorktrees          string
-	errCodeLocked                string
-	errCodeLockedSessions        string
-	errCodeSessionsTrashFailed   string
-	errCodeWorktreeArchiveFailed string
-	errCodeWorktreeNestedRepo    string
-	errCodeIndexLockStale        string
+	gitHosts                       map[string]string
+	errCodeSessionsRunning         string
+	errCodeSessionsRunningDelete   string
+	errCodeSessionsRunningUnlisted string
+	errCodeBranchInUse             string
+	errCodeWorktreeDirty           string
+	errCodeWorktreeRemoveFailed    string
+	errCodeHasWorktrees            string
+	errCodeLocked                  string
+	errCodeLockedSessions          string
+	errCodeSessionsTrashFailed     string
+	errCodeSessionsStopFailed      string
+	errCodeSessionsUnobservable    string
+	errCodeWorktreeArchiveFailed   string
+	errCodeWorktreeNestedRepo      string
+	errCodeIndexLockStale          string
 )
 
 // What follows are thin delegations under the same names the code used before the move, so
@@ -228,19 +248,17 @@ func lockedRepoDirs() map[string]bool { return deps.LockedRepoDirs() }
 
 func liveSessionsInDir(dir string) []string { return deps.LiveSessionsInDir(dir) }
 
-func lockedSessionsInDir(metas []session.Meta, dir string) []string {
-	return deps.LockedSessionsInDir(metas, dir)
-}
-
 func managedAlive(m session.Meta) bool { return deps.ManagedAlive(m) }
 
-func shelveSession(m session.Meta) { deps.ShelveSession(m) }
-
-func trashSession(m session.Meta) error { return deps.TrashSession(m) }
+func trashSession(m session.Meta, belongs func(session.Meta) bool) error {
+	return deps.TrashSession(m, belongs)
+}
 
 func withDeletionGate(fn func()) { deps.WithDeletionGate(fn) }
 
-func recordDeletedWorktree(t WorktreeTombstone) (func(), error) { return deps.RecordDeletedWorktree(t) }
+func recordDeletedWorktree(t WorktreeTombstone) (func(bool), error) {
+	return deps.RecordDeletedWorktree(t)
+}
 
 func repoJobActive(name string) bool { return deps.RepoJobActive(name) }
 

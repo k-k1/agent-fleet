@@ -7,9 +7,14 @@ import {
   planTree,
   defaultSelection,
   deleteOrder,
+  deleteWaves,
+  runPool,
   baseBlockedByWorktrees,
   effectiveGrade,
+  heldByDependents,
+  holdLevels,
   sessionsToClear,
+  sessionsToStop,
   stopUnblocks,
   stoppableSessions,
   summarize,
@@ -109,6 +114,30 @@ describe("作業コピーの判定", () => {
     expect(p.whyCount).toBe(3);
   });
 
+  // A squash-merged branch stays "unmerged" against the parent for good; what decides whether
+  // the folder holds anything is whether a remote has its commits.
+  it("pushed commits the parent lacks are safe and ticked, unforced", () => {
+    const unmerged = { relation: "unmerged" as const, targetUnique: 0, worktreeUnique: 120 };
+    for (const integration of [unmerged, { ...unmerged, relation: "diverged" as const, targetUnique: 4 }]) {
+      const plans = planTree(node(repo("app@a", { pushed: true, integration })), []);
+      expect(plans[0].grade).toBe("safe");
+      expect(plans[0].whyKey).toBe("rp.del.why_pushed");
+      expect(plans[0].force).toBe(false);
+      expect(defaultSelection(plans).has("app@a")).toBe(true);
+    }
+    // Without the Agent's evidence, ahead 0 alone is not "pushed".
+    expect(planTree(node(repo("app@a", { integration: unmerged })), [])[0].grade).toBe("review");
+  });
+
+  it("pushed never outranks uncommitted or unpushed work", () => {
+    const unmerged = { relation: "unmerged" as const, targetUnique: 0, worktreeUnique: 3 };
+    const dirty = planTree(node(repo("app@a", { dirty: true, pushed: true, integration: unmerged })), [])[0];
+    expect([dirty.grade, dirty.whyKey]).toEqual(["review", "rp.del.why_dirty"]);
+    const ahead = planTree(node(repo("app@a", { ahead: 2, pushed: true, integration: unmerged })), [])[0];
+    expect(ahead.grade).toBe("review");
+    expect(ahead.force).toBe(true);
+  });
+
   it("未 push も要確認で force 対象（Agent の dirty||ahead ガードと同じ条件）", () => {
     const [p] = planTree(node(repo("app@a", { ahead: 2 })), []);
     expect(p.whyKey).toBe("rp.del.why_unpushed");
@@ -119,6 +148,16 @@ describe("作業コピーの判定", () => {
     const [p] = planTree(node(repo("app@a")), [sess("s1", "app@a", { kind: "shell" }), sess("s2", "app@a")]);
     expect(p.forget.map((s) => s.name)).toEqual(["s1"]);
     expect(p.archive.map((s) => s.name)).toEqual(["s2"]);
+  });
+
+  it("親を確認できず比較の無い worktree は要確認で、既定では選ばれない", () => {
+    const orphan = repo("stray", { parent: undefined, integration: undefined });
+    const [p] = planTree(node(orphan), []);
+    expect(p.grade).toBe("review");
+    expect(p.whyKey).toBe("rp.del.why_unknown");
+    expect([...defaultSelection([p])]).toEqual([]);
+    // A plain working copy has no comparison either, and is not made a review row by it.
+    expect(planTree(node(repo("app", { worktree: false, parent: undefined, integration: undefined })), [])[0].grade).toBe("safe");
   });
 
   it("既定でチェックが入るのは安全な行だけ", () => {
@@ -252,6 +291,17 @@ describe("稼働中セッションを先に停止する", () => {
     expect(cleared.forget.map((s) => s.name)).toEqual(["sh"]);
   });
 
+  // #5639: the DELETE stops them itself, once nothing else refuses it; the dialog archives none first.
+  it("DELETE に止めさせるのはチェックを入れた時の稼働中のセッションだけ（ロック中・停止中は含めない）", () => {
+    const [p] = planTree(node(repo("app@a")), [
+      sess("live", "app@a", { alive: true }),
+      sess("sh", "app@a", { kind: "shell", alive: true }),
+      sess("old", "app@a"),
+    ]);
+    expect(sessionsToStop(p, false)).toEqual([]);
+    expect(sessionsToStop(p, true).map((s) => s.name).sort()).toEqual(["live", "sh"]);
+  });
+
   it("チェックを入れて初めて実行対象に入り、内訳に停止件数が出る", () => {
     const plans = planTree(node(repo("app@a")), [sess("s1", "app@a", { alive: true })]);
     expect(deleteOrder(plans, new Set(["app@a"]))).toEqual([]);
@@ -266,5 +316,94 @@ describe("稼働中セッションを先に停止する", () => {
     const sel = new Set(["app", "app@b"]);
     expect(baseBlockedByWorktrees(plans, sel)).toBe(true);
     expect(baseBlockedByWorktrees(plans, sel, true)).toBe(false);
+  });
+});
+
+describe("削除の並列実行（#4736）", () => {
+  const names = (w: ReturnType<typeof deleteWaves>) => w.map((x) => x.map((p) => p.repo.name));
+
+  it("同じ深さは 1 つの wave、深い wave が先、base clone は最後の単独 wave", () => {
+    const base = node(repo("app", { worktree: false, parent: undefined, branch: "main" }), [
+      node(repo("app@a"), [node(repo("app@c")), node(repo("app@d"))]),
+      node(repo("app@b")),
+    ]);
+    const plans = planTree(base, []);
+    const order = deleteOrder(plans, new Set(plans.map((p) => p.repo.name)));
+    expect(names(deleteWaves(order))).toEqual([["app@c", "app@d"], ["app@a", "app@b"], ["app"]]);
+  });
+
+  it("runPool は同時実行数を超えず、全件が終わってから解決する", async () => {
+    let live = 0;
+    let peak = 0;
+    const done: number[] = [];
+    await runPool([1, 2, 3, 4, 5, 6, 7], 3, async (n) => {
+      live += 1;
+      peak = Math.max(peak, live);
+      await new Promise((r) => setTimeout(r, 5));
+      live -= 1;
+      done.push(n);
+    });
+    expect(peak).toBe(3);
+    expect(done.sort()).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it("runPool は空配列でも解決する", async () => {
+    await runPool([], 3, async () => {});
+  });
+});
+
+// #5219: the stored place can name this copy while the Agent now reads another copy's id for the
+// session's directory (a `link/..` dir whose link was pointed elsewhere while it was stopped).
+// Stopping or shelving it before this folder goes would act on another copy's session.
+describe("a session the Agent now places in another copy", () => {
+  it("is not this copy's to stop, shelve or forget", () => {
+    const a = repo("app@a", { workingCopyId: "wc_a" });
+    const here = sess("here", "app@a", { place: { kind: "worktree", id: "app@a", parent: "app" }, workingCopyId: "wc_a" });
+    const moved = sess("moved", "..", { place: { kind: "worktree", id: "app@a", parent: "app" }, workingCopyId: "wc_b", alive: true });
+    const unknown = sess("unknown", "app@a", { place: { kind: "worktree", id: "app@a", parent: "app" } });
+    const [p] = planTree(node(a), [here, moved, unknown]);
+    expect(p.sessions.map((s) => s.name).sort()).toEqual(["here", "unknown"]);
+    expect(sessionsToClear(p, true).archive.map((s) => s.name).sort()).toEqual(["here", "unknown"]);
+  });
+});
+
+describe("copies held by the copies they depend on", () => {
+  const plans = () => [
+    ...planTree(node(repo("app@a")), []),
+    ...planTree(node(repo("app@b", { integration: { relation: "unmerged", targetUnique: 0, worktreeUnique: 2 } })), []),
+    ...planTree(node(repo("app@c")), []),
+  ];
+  const holds = new Map([
+    ["app@a", ["app@b"]],
+    ["app@b", ["app@c"]],
+  ]);
+
+  it("holds a copy whose dependency is unticked, blocked, or held itself", () => {
+    const ps = plans();
+    // As the dialog opens: b (review) is unticked, so a waits; c is ticked and goes.
+    expect([...heldByDependents(ps, defaultSelection(ps), holds)]).toEqual(["app@a"]);
+    expect(heldByDependents(ps, new Set(["app@a", "app@b", "app@c"]), holds).size).toBe(0);
+    // c unticked holds b, and through b, a.
+    expect([...heldByDependents(ps, new Set(["app@a", "app@b"]), holds)].sort()).toEqual(["app@a", "app@b"]);
+    const locked = [ps[0], { ...ps[1], grade: "blocked" as const, stoppedGrade: "blocked" as const }, ps[2]];
+    expect([...heldByDependents(locked, new Set(["app@a", "app@b", "app@c"]), holds)]).toEqual(["app@a"]);
+  });
+
+  // A session started into the copy it was itself started from: a -> b and b -> a. No order
+  // deletes one without stranding the other's sessions, so both stay, and so does what waits.
+  it("holds copies that depend on each other, and what depends on them", () => {
+    const ps = plans();
+    const cyc = new Map([
+      ["app@a", ["app@b"]],
+      ["app@b", ["app@a"]],
+      ["app@c", ["app@a"]],
+    ]);
+    expect([...heldByDependents(ps, new Set(["app@a", "app@b", "app@c"]), cyc)].sort()).toEqual(["app@a", "app@b", "app@c"]);
+  });
+
+  it("orders a copy after the copies it depends on", () => {
+    const ps = plans();
+    expect(holdLevels(ps, holds).map((l) => l.map((p) => p.repo.name))).toEqual([["app@c"], ["app@b"], ["app@a"]]);
+    expect(holdLevels(ps, new Map()).map((l) => l.length)).toEqual([3]);
   });
 });

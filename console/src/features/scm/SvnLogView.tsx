@@ -2,6 +2,7 @@
 // history is linear per path), a path filter, "load more", and a mark on revisions newer than
 // the working copy. The log is a NETWORK call on the server: it is fetched when the pane opens,
 // when the filter is applied, and when the user asks for more — never from a timer.
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { api, errText, isTransientErr } from "../../core/api/client.ts";
@@ -107,7 +108,7 @@ export function SvnLogView({ repo, path = "", headerActions }: { repo: string; p
         {wcRev && <span className="scm-repo-tag">r{wcRev}</span>}
       </ViewHead>
       <form className="svnlog-filter" onSubmit={submit}>
-        <input
+        <input {...NO_AUTOFILL}
           type="text"
           value={filter}
           placeholder={tr("svn.log_path_filter")}
@@ -137,7 +138,7 @@ export function SvnLogView({ repo, path = "", headerActions }: { repo: string; p
           {revs.map((r) => {
             const side = revSide(r.rev, wcRev);
             return (
-              <li key={r.rev} className={"svnlog-row" + (selected === r.rev ? " active" : "") + (side === "newer" ? " newer" : "")}>
+              <li key={r.rev} className={"svnlog-row" + (selected === r.rev ? " svnlog-row--active" : "") + (side === "newer" ? " newer" : "")}>
                 <button type="button" className="svnlog-btn" onClick={() => select(r)}>
                   <code className="svnlog-rev">r{r.rev}</code>
                   <span className="svnlog-msg" title={r.message}>
@@ -148,7 +149,7 @@ export function SvnLogView({ repo, path = "", headerActions }: { repo: string; p
                       {tr("svn.log_newer")}
                     </span>
                   )}
-                  {side === "current" && <span className="svnlog-tag current">{tr("svn.log_current")}</span>}
+                  {side === "current" && <span className="svnlog-tag svnlog-tag-current">{tr("svn.log_current")}</span>}
                   <span className="svnlog-meta">
                     {r.author || tr("svn.log_no_author")} · {revDay(r.date)}
                     {r.paths.length > 0 ? ` · ${actionSummary(r.paths)}` : ""}

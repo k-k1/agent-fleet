@@ -209,6 +209,16 @@ func LcppEnabled() bool {
 	return !ok || v
 }
 
+// AgentEnabled is the member's own on/off switch for a harness (ADR 0138 D16, D10a: the member
+// layer), ui-prefs agentEnabled[<kind>]. Missing or not a boolean ⇒ on: absent means allowed, so
+// an upgrade switches nothing off. Only an explicit false switches the kind off. lcpp's older
+// switch (LcppEnabled) is read beside it, not folded into it.
+func AgentEnabled(kind string) bool {
+	m, _ := Read()["agentEnabled"].(map[string]any)
+	v, ok := m[kind].(bool)
+	return !ok || v
+}
+
 // PeerMessaging is the ON/OFF for session-to-session messaging (docs/log/58 / ADR 0041,
 // ui-prefs peerMessaging). Missing/invalid ⇒ **false**: this one is opt-in, unlike
 // AutoTitleSuggest. Letting sessions type into each other widens the injection surface
@@ -296,6 +306,14 @@ func MemoryConsolidation() bool {
 // path the switch does not govern. It only ever produces proposals; nothing it does writes memory.
 func MemoryConsolidationEnabled() bool {
 	return AgentMemory() && MemoryConsolidation()
+}
+
+// GoCacheAutoTrim is the member's switch for trimming the Go build cache by last use when home
+// runs low (ui-prefs goCacheAutoTrim, #4560). Missing or malformed reads as ON: the trim only
+// deletes entries Go would rebuild, and a home that fills up stops every session's builds.
+func GoCacheAutoTrim() bool {
+	v, ok := Read()["goCacheAutoTrim"].(bool)
+	return !ok || v
 }
 
 // MemoryLintSchedule is the member's switch for the scheduled `lint --apply` (ADR 0130 decision 5,
@@ -548,6 +566,19 @@ func ChatAutoResume() bool {
 func RateLimitAutoResume() bool {
 	v, ok := Read()["rateLimitAutoResume"].(bool)
 	return !ok || v
+}
+
+// ClaudeLimitResumeMode preserves the old shared preference until Claude has an explicit choice.
+func ClaudeLimitResumeMode() string {
+	prefs := Read()
+	switch mode, _ := prefs["claudeLimitResumeMode"].(string); mode {
+	case "af", "native", "off":
+		return mode
+	}
+	if on, ok := prefs["rateLimitAutoResume"].(bool); ok && !on {
+		return "off"
+	}
+	return "af"
 }
 
 // AbortAutoResume is the ON/OFF for auto-resuming a cut-off turn (docs/log/47 §4-6, Settings >

@@ -34,6 +34,7 @@ import {
 import type { UptimeCell, UptimeMetric, UptimeResponse } from "./uptime.ts";
 import { RangePresets } from "../../ui/RangePresets.tsx";
 import { MonthlyTrend, usageMonthRows } from "../../ui/MonthlyTrend.tsx";
+import { UsageHistoryTable } from "./UsageHistoryTable.tsx";
 import "./uptime.css";
 
 const METRICS: [UptimeMetric, MsgKey][] = [
@@ -321,7 +322,7 @@ export function UptimeHeatmap({
             <button
               key={m}
               type="button"
-              className={"uh-metric" + (metric === m ? " active" : "")}
+              className={"uh-metric" + (metric === m ? " uh-metric--active" : "")}
               aria-pressed={metric === m}
               onClick={() => setMetric(m)}
             >
@@ -545,6 +546,9 @@ export function MyUptimeView() {
         {monthlyErr && <p className="form-err">{tr("monthly.load_error")}</p>}
         <UptimeHeatmap data={data} from={applied.from} to={applied.to} />
       </section>
+      <section className="admin-panel">
+        <UsageHistoryTable endpoint="api/usage/me/history" from={applied.from} to={applied.to} />
+      </section>
     </div>
   );
 }
@@ -586,6 +590,11 @@ export function MemberUptimePanel({ slug, userKey }: { slug: string; userKey: st
       <UptimeRangeBar range={range} setRange={setRange} onApply={apply} loading={loading} />
       {err && <p className="form-err">{err}</p>}
       <UptimeHeatmap data={data} from={applied.from} to={applied.to} />
+      <UsageHistoryTable
+        from={applied.from}
+        to={applied.to}
+        endpoint={`api/admin/tenants/${encodeURIComponent(slug)}/members/${encodeURIComponent(userKey)}/usage-history`}
+      />
     </section>
   );
 }
@@ -607,6 +616,15 @@ export function UptimeAdminView({ tenant, children }: { tenant?: string; childre
       </UptimeRangeBar>
       {err && <p className="form-err">{err}</p>}
       <UptimeHeatmap data={data} from={applied.from} to={applied.to} aggregate />
+      {/* The same applied range, per member, day and box (ADR 0139 decision 3). */}
+      <UsageHistoryTable
+        endpoint="api/admin/usage/history"
+        query={tenant ? { tenant } : undefined}
+        from={applied.from}
+        to={applied.to}
+        roll
+        withTenant={!tenant}
+      />
     </section>
   );
 }

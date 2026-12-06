@@ -163,14 +163,50 @@ func homeMountVars(mp, mountinfo, sysblock string) string {
 	return fmt.Sprintf("MP=%s MOUNTINFO=%s SYSBLOCK=%s\n", mp, mountinfo, sysblock)
 }
 
+// unmountedHomeGuardScript makes the directory under $MP immutable while nothing is
+// mounted at it. Nothing on the slot mounts the home at boot (only this CP does, over SSM),
+// so after an in-place reboot ECS restarts the task before the home is back; without the
+// guard Docker creates the bind source $MP/dev on the root disk, root-owned, and the Agent
+// runs against that and exits. With it the task fails to start with an error naming
+// $MP/dev, which is what sweepUnmountedHomes looks for. A filesystem mounted over the
+// directory is not affected.
+//
+// A dev/ that a start (or a hand) left there would still be bound, so it goes: removed when
+// empty, otherwise moved aside under a name no task binds, where the mounted home then hides
+// it. Only then is the flag lifted, briefly, and it is asked again until dev/ is gone,
+// because ECS may be retrying the task meanwhile and Docker can create dev/ in that window.
+// A mountpoint already guarded with no dev/ is never unguarded: the re-mount runs exactly
+// while ECS retries. Best-effort: a slot that cannot set the flag still mounts. $GROOT is
+// empty on a slot; a test points it at a directory of its own.
+const unmountedHomeGuardScript = `if ! awk -v m="$MP" '$5 == m { found = 1 } END { exit !found }' "$MOUNTINFO"; then
+  G="$GROOT$MP"
+  mkdir -p "$G"
+  n=0
+  while [ -e "$G/dev" ] && [ "$n" -lt 3 ]; do
+    n=$((n + 1))
+    chattr -i "$G" 2>/dev/null
+    rmdir "$G/dev" 2>/dev/null || mv "$G/dev" "$G/dev.unmounted.$$.$n"
+    chattr +i "$G" 2>/dev/null
+  done
+  chattr +i "$G" || echo "could not make $MP immutable; a task started while the home is not mounted would run on the root disk" >&2
+  [ ! -e "$G/dev" ] || echo "$MP/dev is still there; a task started while the home is not mounted would bind it" >&2
+fi
+`
+
 // homeMountCommand is the SSM script for a mount: clear a dead mount at the mountpoint,
-// then the slot's af-mount. af-mount's status is the script's.
+// guard the bare mountpoint, then the slot's af-mount. af-mount's status is the script's.
 func homeMountCommand(volumeID, mp, mountinfo, sysblock string) string {
+	return homeMountCommandAt(volumeID, mp, mountinfo, sysblock, "")
+}
+
+// homeMountCommandAt is homeMountCommand with the guard's filesystem operations under groot,
+// which only a test sets.
+func homeMountCommandAt(volumeID, mp, mountinfo, sysblock, groot string) string {
 	mount := fmt.Sprintf("af-mount %s %s --mkfs", volumeID, mp)
 	if !safeHomeMountPoint.MatchString(mp) {
 		return mount
 	}
-	return homeMountVars(mp, mountinfo, sysblock) + staleHomeMountScript + mount
+	return homeMountVars(mp, mountinfo, sysblock) + "GROOT='" + groot + "'\n" + staleHomeMountScript + unmountedHomeGuardScript + mount
 }
 
 // homeUmountCommand is the SSM script for an umount, and it succeeds only once nothing at

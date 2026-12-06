@@ -1,0 +1,233 @@
+package mcpreg
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// viewOf is date as the member's overview shows it.
+func viewOf(t *testing.T, m *meterStore, date string) MeterViewDay {
+	t.Helper()
+	v, err := m.view(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range v.Days {
+		if d.Date == date {
+			return d
+		}
+	}
+	t.Fatalf("%s is not in the view: %+v", date, v)
+	return MeterViewDay{}
+}
+
+// ownRun is run's entry in date's record on disk.
+func ownRun(t *testing.T, date, run string) meterRun {
+	t.Helper()
+	for _, r := range diskDay(t, date).Runs {
+		if r.ID == run {
+			return r
+		}
+	}
+	t.Fatalf("no entry of %s on %s", run, date)
+	return meterRun{}
+}
+
+// completeDate starts the test on a date whose record holds nothing partial: metering began the
+// day before.
+func completeDate(t *testing.T) (date string) {
+	t.Helper()
+	clock := withMeterHome(t, at("2026-12-01", "10:00"))
+	startMeter().stop()
+	clock.set(at("2026-12-02", "10:00"))
+	return "2026-12-02"
+}
+
+// countWithRow counts one call on m and lets the worker write its row.
+func countWithRow(t *testing.T, m *meterStore, date string) {
+	t.Helper()
+	n := len(readLogRows(t, date))
+	if !m.settle(reserve(t, m, "d1", OriginUser), true, false) {
+		t.Fatal("the count was not written")
+	}
+	m.finishRowForTest(meterLogRow{Date: date, Def: "d1", Origin: OriginUser, Outcome: outcomeOK})
+	waitLogRows(t, date, n+1)
+	deadline := time.Now().Add(5 * time.Second)
+	for m.rowsOwed(date) {
+		if time.Now().After(deadline) {
+			t.Fatal("the written row is still owed")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// A run that stops with every row made says so, and its date reads as exact; while it runs, its
+// own entry does not make the date inexact.
+func TestMeterLogExactAfterACleanStop(t *testing.T) {
+	date := completeDate(t)
+	m := startMeter()
+	countWithRow(t, m, date)
+	if v := viewOf(t, m, date); v.LogInexact {
+		t.Fatalf("the running Agent's own rows made the date inexact: %+v", v)
+	}
+	m.close()
+	if r := ownRun(t, date, m.run); !r.Ended || !r.Logged {
+		t.Fatalf("a clean stop with every row made: %+v", r)
+	}
+	m2 := startMeter()
+	defer m2.close()
+	if v := viewOf(t, m2, date); v.LogInexact || v.Defs[0].Sent != 1 {
+		t.Fatalf("%+v", v)
+	}
+	if rows := readLogRows(t, date); len(rows) != 1 {
+		t.Fatalf("%d rows", len(rows))
+	}
+}
+
+// A run that dies between a count and its row (issue #5733, first case) leaves the date inexact:
+// the row is lost and nothing counted it as left out.
+func TestMeterLogInexactAfterACrashBetweenCountAndRow(t *testing.T) {
+	date := completeDate(t)
+	m := startMeter()
+	countWithRow(t, m, date)
+	if !m.settle(reserve(t, m, "d1", OriginUser), true, false) {
+		t.Fatal("the count was not written")
+	}
+	m.seal() // the Agent dies: the second row never comes
+	m2 := startMeter()
+	defer m2.close()
+	dd := diskDef(t, date, "d1")
+	if rows := int64(len(readLogRows(t, date))); dd.Sent != 2 || rows+dd.LogOmitted != 1 {
+		t.Fatalf("the case under test: sent %d, rows %d, left out %d", dd.Sent, rows, dd.LogOmitted)
+	}
+	if v := viewOf(t, m2, date); !v.LogInexact {
+		t.Fatalf("a date that falls short reads as exact: %+v", v)
+	}
+}
+
+// A graceful stop that finds a row still queued cannot vouch for it: the process may exit first.
+// Calls left out by a full queue are counted before the end mark, and a call metered after the
+// stop takes the mark back.
+func TestMeterLogStopMarksOnlyWhatItCanVouchFor(t *testing.T) {
+	date := completeDate(t)
+	m := startMeter()
+	defer m.close()
+	row := meterLogRow{Date: date, Def: "d1", Origin: OriginUser, Outcome: outcomeOK}
+
+	m.pendMu.Lock()
+	m.leftOut[pendingKey{date, "d1"}] = &pendingRows{origin: OriginUser, n: 2}
+	m.pendMu.Unlock()
+	m.stop()
+	if r := ownRun(t, date, m.run); !r.Ended || !r.Logged {
+		t.Fatalf("rows a full queue left out are counted at the stop: %+v", r)
+	}
+	if dd := diskDef(t, date, "d1"); dd.LogOmitted != 2 {
+		t.Fatalf("%+v", dd)
+	}
+
+	countWithRow(t, m, date)
+	if r := ownRun(t, date, m.run); r.Ended || r.Logged {
+		t.Fatalf("a call after the stop leaves the end mark standing: %+v", r)
+	}
+
+	pendingRow(m, row)
+	m.stop()
+	if r := ownRun(t, date, m.run); !r.Ended || r.Logged {
+		t.Fatalf("a stop with a row still queued vouched for it: %+v", r)
+	}
+	if v := viewOf(t, m, date); !v.LogInexact {
+		t.Fatalf("an ended run's own mark is taken at its word: %+v", v)
+	}
+}
+
+// A date an older version counted on (issue #5733, second case) reads as inexact: its entry has no
+// mark, and one that rewrote the record dropped the marks of the others.
+func TestMeterLogInexactForADateAnOlderVersionCounted(t *testing.T) {
+	date := completeDate(t)
+	write := func(d meterDay) {
+		b, err := json.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(meterDir(), d.Date+".json"), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defs := map[string]*meterDef{"d1": {Origin: OriginUser, Sent: 3}}
+	m := startMeter()
+	defer m.close()
+	for _, c := range []struct {
+		name    string
+		day     meterDay
+		inexact bool
+	}{
+		{"every run vouched", meterDay{Defs: defs, Runs: []meterRun{{ID: "a", Ended: true, Logged: true}, {ID: "b", Ended: true, Logged: true}}}, false},
+		{"an older run", meterDay{Defs: defs, Runs: []meterRun{{ID: "a", Ended: true, Logged: true}, {ID: "old", Ended: true}}}, true},
+		{"no run entry", meterDay{Defs: defs}, true},
+		{"no run entry, nothing counted", meterDay{Defs: map[string]*meterDef{"d1": {Origin: OriginUser}}}, false},
+		{"a lost record", meterDay{Defs: defs, PartialAll: true, Runs: []meterRun{{ID: "a", Ended: true, Logged: true}}}, true},
+		{"an unclean run", meterDay{Defs: defs, PartialAll: true, Exact: []string{"d1"}, Runs: []meterRun{{ID: "a", Unclean: true}}}, true},
+	} {
+		c.day.Date = "2026-11-20"
+		write(c.day)
+		if v := viewOf(t, m, c.day.Date); v.LogInexact != c.inexact {
+			t.Errorf("%s: inexact %v, want %v", c.name, v.LogInexact, c.inexact)
+		}
+	}
+	if v := viewOf(t, m, date); v.LogInexact {
+		t.Fatalf("the open date of a running Agent: %+v", v)
+	}
+}
+
+// A date past the retention window that a reservation still keeps in memory has had its log
+// deleted: it reads as inexact, and a stop does not vouch for it.
+func TestMeterLogInexactPastTheRetentionWindow(t *testing.T) {
+	date := completeDate(t)
+	m := startMeter()
+	defer m.close()
+	countWithRow(t, m, date)
+	reserve(t, m, "d1", OriginUser) // still open: the record stays
+	meterNow = func() time.Time { return at(dateAdd(date, meterRetention+1), "10:00") }
+	m.adoptNow()
+	m.pruneLog()
+	if rows := readLogRows(t, date); len(rows) != 0 {
+		t.Fatalf("the case under test: the log past the window is deleted, %d rows", len(rows))
+	}
+	if v := viewOf(t, m, date); !v.LogInexact || v.Defs[0].Sent != 1 {
+		t.Fatalf("a date whose log was deleted reads as exact: %+v", v)
+	}
+	m.stop()
+	if r := ownRun(t, date, m.run); !r.Ended || r.Logged {
+		t.Fatalf("a stop vouched for a deleted log: %+v", r)
+	}
+}
+
+// Counts a record held before any run entry stay unvouched once this run adds its own entry, and
+// after it stops cleanly.
+func TestMeterLogInexactForCountsWithoutARunEntry(t *testing.T) {
+	date := completeDate(t)
+	b, err := json.Marshal(meterDay{Date: date, Defs: map[string]*meterDef{"d1": {Origin: OriginUser, Sent: 2}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(meterDir(), date+".json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := startMeter()
+	if v := viewOf(t, m, date); !v.LogInexact {
+		t.Fatalf("this run's entry hid the counts no run stands for: %+v", v)
+	}
+	m.close()
+	if d := diskDay(t, date); !d.Unlogged || len(d.Runs) != 1 || !d.Runs[0].Logged {
+		t.Fatalf("%+v", d)
+	}
+	m2 := startMeter()
+	defer m2.close()
+	if v := viewOf(t, m2, date); !v.LogInexact {
+		t.Fatalf("after a clean stop: %+v", v)
+	}
+}

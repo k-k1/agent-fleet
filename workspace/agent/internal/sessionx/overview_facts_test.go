@@ -35,6 +35,7 @@ import (
 func TestMain(m *testing.M) {
 	os.Exit(testguard.Run(m, func() {
 		overviewFactsRead = func(session.Meta) ([]transcript.Turn, bool) { return nil, false }
+		overviewAnswerRead = func(session.Meta, bool) (agents.Answer, bool, bool) { return agents.Answer{}, false, false }
 		lookupPRs = func([]branchpr.Key, time.Time) map[branchpr.Key]*branchpr.PR { return nil }
 		lookupBitbucketPRs = func([]branchpr.Key, time.Time) map[branchpr.Key]*branchpr.PR { return nil }
 		jiraProjectsOf = func(time.Time) map[string]bool { return nil }
@@ -42,6 +43,7 @@ func TestMain(m *testing.M) {
 		// A throwaway engine per poll: nothing a list test does reaches disk or the next test.
 		prNoticesEngine = func() *watch.Engine { return watch.New(&memWatchStore{}, newWatchSink()) }
 		prFeedbackEngine = prNoticesEngine
+		displayPR = func(_, _ string, pr *branchpr.PR) *branchpr.PR { return pr }
 		lookupPorts = func(time.Time) map[string][]int { return nil }
 		_ = os.Unsetenv("AF_CODEX_APP_SERVER_ADDR")
 	}))
@@ -187,7 +189,7 @@ func TestOverviewFactsForCaching(t *testing.T) {
 		t.Fatalf("reads = %d for a stopped session, want 3 (one per stop)", n)
 	}
 
-	for _, kind := range []string{session.KindClaude, session.KindAgy, session.KindShell, session.KindSSM} {
+	for _, kind := range []string{session.KindClaude, session.KindShell, session.KindSSM} {
 		overviewFactsFor(session.Meta{Name: "skip-" + kind, Kind: kind}, true)
 	}
 	waitOverviewFactsIdle(t)
@@ -372,5 +374,138 @@ func TestWireSessionAgentFactsWin(t *testing.T) {
 	}
 	if got.LastSay != "derived" || !reflect.DeepEqual(got.TokenSpends, []int{100}) {
 		t.Errorf("lastSay/tokenSpends = %q/%v, want the derived ones filling the gaps", got.LastSay, got.TokenSpends)
+	}
+}
+
+// Agy's overview facts come from its answer reader, not from the transcript fold that probes
+// its conversation DB for pending prompts: the kind must be reachable through the seam and must
+// not sit in the skip list, or its card would stay as bare as before.
+func TestAgyIsReadThroughItsAnswerReader(t *testing.T) {
+	if overviewFactsSkip[session.KindAgy] {
+		t.Fatal("agy is in overviewFactsSkip: its card is never read")
+	}
+	if _, ok := AgentOf(session.KindAgy).(agents.AnswerReader); !ok {
+		t.Fatal("the agy agent does not implement agents.AnswerReader")
+	}
+	if got := selectedModelOf(session.Meta{Kind: session.KindAgy, Model: "gemini-4-neon-high"}); got != "gemini-4-neon-high" {
+		t.Errorf("selectedModel = %q, want the meta's model for a kind with an answer reader", got)
+	}
+}
+
+// stubOverviewAnswer swaps the answer-reader seam (and empties the cache) for one test.
+func stubOverviewAnswer(t *testing.T, read func(m session.Meta, alive bool) (agents.Answer, bool, bool)) {
+	t.Helper()
+	stubOverviewFacts(t, func(session.Meta) ([]transcript.Turn, bool) { return nil, false })
+	prev := overviewAnswerRead
+	overviewAnswerRead = read
+	t.Cleanup(func() {
+		waitOverviewFactsIdle(t)
+		overviewAnswerRead = prev
+	})
+}
+
+// A kind with its own answer reader fills the line, its time, its model and the usage facts from
+// the reader alone — Transcript() is never read for it — and shows its selected model beside them.
+func TestWireSessionAnswerReaderFillsTheCard(t *testing.T) {
+	withTempHome(t)
+	own := &session.ContextUsage{Fresh: 99}
+	stubOverviewAnswer(t, func(m session.Meta, alive bool) (agents.Answer, bool, bool) {
+		return agents.Answer{Say: "the answer", At: "2026-11-30T10:00:00Z", Model: "model-a", Ctx: own, Spends: []int{100}}, true, true
+	})
+	var transcriptReads atomic.Int32
+	overviewFactsRead = func(session.Meta) ([]transcript.Turn, bool) {
+		transcriptReads.Add(1)
+		return []transcript.Turn{{Role: "assistant", Text: "from the transcript"}}, true
+	}
+	m := session.Meta{Name: "mu", Kind: session.KindMuse, Dir: t.TempDir(), Model: "model-b"}
+	wireSession(m, false)
+	waitOverviewFactsIdle(t)
+	got := wireSession(m, false)
+	if got.LastSay != "the answer" || got.LastAnswerAt != "2026-11-30T10:00:00Z" || got.LastAnswerModel != "model-a" {
+		t.Errorf("answer facts = %q %q %q, want the reader's", got.LastSay, got.LastAnswerAt, got.LastAnswerModel)
+	}
+	if got.SelectedModel != "model-b" {
+		t.Errorf("selectedModel = %q, want the meta's model beside (not instead of) the answer's", got.SelectedModel)
+	}
+	if got.Context != own || !reflect.DeepEqual(got.TokenSpends, []int{100}) {
+		t.Errorf("context/spends = %+v / %v, want the reader's usage facts", got.Context, got.TokenSpends)
+	}
+	if n := transcriptReads.Load(); n != 0 {
+		t.Errorf("Transcript() read %d times for a kind with an answer reader", n)
+	}
+}
+
+// A stopped session whose first answer read fails is read again at the next poll, however
+// many polls the stop has seen; once it reads, it is read once per stop.
+func TestOverviewAnswerStoppedRetriedAfterAFailedRead(t *testing.T) {
+	var fail atomic.Bool
+	fail.Store(true)
+	var reads atomic.Int32
+	stubOverviewAnswer(t, func(session.Meta, bool) (agents.Answer, bool, bool) {
+		reads.Add(1)
+		if fail.Load() {
+			return agents.Answer{}, false, true
+		}
+		return agents.Answer{Say: "back", Ctx: &session.ContextUsage{Fresh: 7}}, true, true
+	})
+	m := session.Meta{Name: "mu5", Kind: session.KindMuse}
+	for i := 0; i < 2; i++ {
+		overviewFactsFor(m, false)
+		waitOverviewFactsIdle(t)
+		overviewFactsMu.Lock()
+		overviewFactsCache["mu5"].at = time.Now().Add(-overviewFactsRefresh)
+		overviewFactsMu.Unlock()
+	}
+	fail.Store(false)
+	overviewFactsFor(m, false)
+	waitOverviewFactsIdle(t)
+	if f := overviewFactsFor(m, false); f.say != "back" || f.ctx == nil || f.ctx.Fresh != 7 {
+		t.Fatalf("facts = %+v, want the recovered answer with its usage", f)
+	}
+	before := reads.Load()
+	overviewFactsFor(m, false)
+	waitOverviewFactsIdle(t)
+	if reads.Load() != before {
+		t.Errorf("a stopped session that read fine was read again")
+	}
+}
+
+// A failed answer read says nothing about the conversation: the line, time and model stay.
+func TestOverviewAnswerKeptOnFailedRead(t *testing.T) {
+	var fail atomic.Bool
+	stubOverviewAnswer(t, func(session.Meta, bool) (agents.Answer, bool, bool) {
+		if fail.Load() {
+			return agents.Answer{}, false, true
+		}
+		return agents.Answer{Say: "kept", At: "2026-11-30T10:00:00Z", Model: "m"}, true, true
+	})
+	m := session.Meta{Name: "mu2", Kind: session.KindMuse}
+	overviewFactsFor(m, true)
+	waitOverviewFactsIdle(t)
+	fail.Store(true)
+	overviewFactsMu.Lock()
+	overviewFactsCache["mu2"].at = time.Now().Add(-overviewFactsRefresh)
+	overviewFactsMu.Unlock()
+	overviewFactsFor(m, true)
+	waitOverviewFactsIdle(t)
+	if f := overviewFactsFor(m, true); f.say != "kept" || f.answerAt == "" || f.answerModel != "m" {
+		t.Fatalf("facts = %+v after a failed read, want the previous answer", f)
+	}
+}
+
+// A stopped session is read once per successful read, like every other kind.
+func TestOverviewAnswerStoppedReadOnce(t *testing.T) {
+	var reads atomic.Int32
+	stubOverviewAnswer(t, func(session.Meta, bool) (agents.Answer, bool, bool) {
+		reads.Add(1)
+		return agents.Answer{Say: "x"}, true, true
+	})
+	m := session.Meta{Name: "mu3", Kind: session.KindMuse}
+	for i := 0; i < 3; i++ {
+		overviewFactsFor(m, false)
+		waitOverviewFactsIdle(t)
+	}
+	if n := reads.Load(); n != 1 {
+		t.Errorf("reads = %d, want 1 for a stopped session", n)
 	}
 }

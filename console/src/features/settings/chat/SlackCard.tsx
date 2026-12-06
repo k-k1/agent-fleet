@@ -1,15 +1,19 @@
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useEffect, useState } from "react";
-import { apiJSON, errText, raw } from "../../../core/api/client.ts";
+import { errText, raw } from "../../../core/api/client.ts";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { OnOff } from "../parts/controls.tsx";
 import { ProviderCard, StatusPill, Hint, DisconnectButton, IssueLink } from "../parts/providerCard.tsx";
 import { useTenantStore } from "../../../core/store/tenant.ts";
 import { getLocale, useT } from "../../../lib/i18n/index.ts";
+import { assertBody } from "../workspace/workspaceApi.ts";
+import { inspectSlack, listSlackChannels, putSlackConn, type ChatConn } from "./chatApi.ts";
 import { SettingsPanel, PsRow, CHAT_EVENTS, ALL_EVENTS } from "./chatCardParts.tsx";
+import { useGuardedPoll } from "../../../lib/readGuard.ts";
 
 // SlackCard — the Socket-Mode twin of DiscordCard (docs/log/37 Slack follow-up). Two tokens (bot
 // xoxb- + app-level xapp-) → verify → pick channel → connect; details auto-save afterward.
-export function SlackCard({ st, reload }: { st: any; reload: () => void }) {
+export function SlackCard({ st, reload }: { st: ChatConn | undefined; reload: () => void }) {
   const tr = useT();
   const toast = useToast();
   const email = useTenantStore((s) => s.whoami?.email || "");
@@ -26,7 +30,7 @@ export function SlackCard({ st, reload }: { st: any; reload: () => void }) {
   const [mirror, setMirror] = useState(true);
   const [events, setEvents] = useState<string[]>(ALL_EVENTS);
   const [busy, setBusy] = useState(false);
-  const [localSt, setLocalSt] = useState<any>(null);
+  const [localSt, setLocalSt] = useState<ChatConn | null>(null);
   const view = localSt?.connected ? localSt : st?.connected ? st : null;
 
   useEffect(() => {
@@ -46,11 +50,12 @@ export function SlackCard({ st, reload }: { st: any; reload: () => void }) {
     if (!botToken.trim()) return;
     setBusy(true);
     try {
-      const res = await apiJSON("api/connections/slack/inspect", "POST", { botToken: botToken.trim(), appToken: appToken.trim() });
+      const res = await inspectSlack(botToken.trim(), appToken.trim());
       if (res && res.error) {
         toast(tr("conn.connect_failed", { msg: errText(res.error) }));
         return;
       }
+      assertBody(res);
       setInsp({ botName: res.botName, teamName: res.teamName, botToken: botToken.trim(), appToken: appToken.trim() });
       setBotToken("");
       setAppToken("");
@@ -59,28 +64,30 @@ export function SlackCard({ st, reload }: { st: any; reload: () => void }) {
     }
   };
 
+  // Poll the bot's channels while the app is being added to one. The period does not restart with
+  // each answer, so reads can overlap: only an answer newer than the last one landed fills the
+  // picker, and one still in flight when the poll stops (a list arrived, DM chosen, connected) or
+  // the bot token changes is dropped. A user id the first answer resolves reads again at once: the
+  // Agent looks the user up after listing the channels, so the bot may have been invited since.
   const found = !!(chans && chans.length > 0);
-  useEffect(() => {
-    if (!insp || dm || found) return;
-    let stopped = false;
-    const load = async () => {
-      const res = await apiJSON("api/connections/slack/channels", "POST", { botToken: insp.botToken, email });
-      if (stopped || !res || res.error) return;
-      const opts = (Array.isArray(res.channels) ? res.channels : []).map((c: any) => ({ id: c.id, label: "#" + c.name }));
-      setChans(opts);
-      if (res.resolvedUserId && userId === "") setUserId(res.resolvedUserId);
-      if (opts.length === 1) setChannel(opts[0].id);
-    };
-    void load();
-    const t = setInterval(load, 3000);
-    return () => {
-      stopped = true;
-      clearInterval(t);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [insp, dm, found, email, userId]);
+  useGuardedPoll(
+    (tk) => {
+      if (!insp) return;
+      void listSlackChannels(insp.botToken, email).then((res) => {
+        if (!res || res.error || !tk.land()) return;
+        const opts = (Array.isArray(res.channels) ? res.channels : []).map((c) => ({ id: c.id, label: "#" + c.name }));
+        setChans(opts);
+        const resolved = res.resolvedUserId;
+        // An update, not the closure's userId: the answer may arrive after a render that set one.
+        if (resolved) setUserId((cur) => (cur === "" ? resolved : cur));
+        if (opts.length === 1) setChannel(opts[0].id);
+      });
+    },
+    insp && !dm && !found ? 3000 : null,
+    [insp, email, userId],
+  );
 
-  const body = (botToken: string, appToken: string, over: Record<string, any> = {}) => ({
+  const body = (botToken: string, appToken: string, over: Record<string, unknown> = {}) => ({
     botToken,
     appToken,
     channelId: dm ? "" : channel,
@@ -98,7 +105,7 @@ export function SlackCard({ st, reload }: { st: any; reload: () => void }) {
     if (!insp || (dm ? !userId.trim() : !channel) || (receive && !userId.trim())) return;
     setBusy(true);
     try {
-      const res = await apiJSON("api/connections/slack", "PUT", body(insp.botToken, insp.appToken));
+      const res = await putSlackConn(body(insp.botToken, insp.appToken));
       if (res && res.error) {
         toast(tr("conn.connect_failed", { msg: errText(res.error) }));
         return;
@@ -113,8 +120,8 @@ export function SlackCard({ st, reload }: { st: any; reload: () => void }) {
     reload();
   };
 
-  const persist = async (over: Record<string, any> = {}) => {
-    const res = await apiJSON("api/connections/slack", "PUT", body("", "", over));
+  const persist = async (over: Record<string, unknown> = {}) => {
+    const res = await putSlackConn(body("", "", over));
     if (res && res.error) {
       toast(tr("conn.connect_failed", { msg: errText(res.error) }));
       return;
@@ -151,7 +158,7 @@ export function SlackCard({ st, reload }: { st: any; reload: () => void }) {
                   <OnOff value={threads} onChange={(v) => (setThreads(v), persist({ threads: v }))} />
                 </PsRow>
                 <PsRow label={tr("ops.sl_user_label")} sub={tr("ops.sl_user_sub")}>
-                  <input
+                  <input {...NO_AUTOFILL}
                     className="cinput"
                     type="text"
                     style={{ maxWidth: "12em" }}
@@ -191,7 +198,7 @@ export function SlackCard({ st, reload }: { st: any; reload: () => void }) {
       ) : !insp ? (
         <div className="p-body">
           <div className="flow">
-            <input
+            <input {...NO_AUTOFILL}
               className="cinput"
               type="password"
               placeholder={tr("ops.sl_bot_placeholder")}
@@ -200,7 +207,7 @@ export function SlackCard({ st, reload }: { st: any; reload: () => void }) {
             />
           </div>
           <div className="flow">
-            <input
+            <input {...NO_AUTOFILL}
               className="cinput"
               type="password"
               placeholder={tr("ops.sl_app_placeholder")}
@@ -222,7 +229,7 @@ export function SlackCard({ st, reload }: { st: any; reload: () => void }) {
           </div>
           {dm ? (
             <div className="flow">
-              <input
+              <input {...NO_AUTOFILL}
                 className="cinput"
                 type="text"
                 placeholder={tr("ops.sl_user_placeholder")}

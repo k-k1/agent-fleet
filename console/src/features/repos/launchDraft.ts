@@ -20,6 +20,23 @@ const KEY = (repo: string): string | null => (repo ? "af.launch-prompt." + repo 
 // use up the whole 5MB budget they share with settings and UI notes on their own.
 export const launchAttachKey = (repo: string): string | null => (repo ? "af.launch-attach." + repo : null);
 
+// The opening of the dialog that last took a repository's stored draft. Two openings of one
+// repository share the stored text and files, so a launch that answers after a newer opening
+// took the draft must leave it alone: what the newer one shows (and has since edited) is its
+// own. Counted per repository for the page session; never reset, so an opening that was closed
+// again still keeps a late launch from wiping the text it left behind.
+const claims = new Map<string, number>();
+
+/** Called when a dialog opening takes the repository's draft; returns the opening's claim. */
+export function claimLaunchDraft(repo: string): number {
+  const n = (claims.get(repo) ?? 0) + 1;
+  claims.set(repo, n);
+  return n;
+}
+
+/** Whether no opening has taken the repository's draft since `claim` was handed out. */
+export const launchDraftStillClaimed = (repo: string, claim: number): boolean => (claims.get(repo) ?? 0) === claim;
+
 export function readLaunchPrompt(repo: string): string {
   return readDraft(KEY(repo));
 }

@@ -4,6 +4,7 @@
 // per-profile fields of the rows the member ticks, through the same POST the add form uses.
 // The pasted text is dropped as soon as it has been read (and on cancel), so the only copy
 // left is the parsed, validated rows.
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useMemo, useRef, useState } from "react";
 import { Modal } from "../../../ui/Modal.tsx";
 import { useT, type MsgKey } from "../../../lib/i18n/index.ts";
@@ -22,7 +23,7 @@ import {
   type RowEdit,
   safeKey,
 } from "./awsConfigImport.ts";
-import { planSsmImport } from "./settingsBundle.ts";
+import { planSsmImport, type LooseRow } from "./settingsBundle.ts";
 import { executeSsmPlan, loadSignIns, loadSsmLists, type ExecRow } from "./ssmImportExec.ts";
 import { signInSaveError } from "./ssmSignIns.ts";
 
@@ -60,7 +61,7 @@ export function AwsConfigImport({ onClose, onImported }: { onClose: () => void; 
   const [text, setText] = useState("");
   const [err, setErr] = useState("");
   const [cfg, setCfg] = useState<NativeConfig | null>(null);
-  const [existing, setExisting] = useState<any[]>([]);
+  const [existing, setExisting] = useState<LooseRow[]>([]);
   // The member's sign-ins (null = unreadable: nothing is proposed, see resolveImport).
   const [signIns, setSignIns] = useState<ExistingSignIn[] | null>([]);
   const [edits, setEdits] = useState<Record<string, RowEdit>>({});
@@ -213,7 +214,7 @@ export function AwsConfigImport({ onClose, onImported }: { onClose: () => void; 
               rows={8}
               value={text}
               spellCheck={false}
-              autoComplete="off"
+              {...NO_AUTOFILL}
               placeholder={tr("ssm.imp_paste")}
               aria-label={tr("ssm.imp_paste")}
               onChange={(e) => setText(e.target.value)}
@@ -323,9 +324,9 @@ function Row({
       <div className="aws-import-status">{status}</div>
       {editable && r.status !== "exists" && (
         <div className="ssm-fgrid">
-          <label className="ssm-fld">
+          <label className="ssm-fld aws-import-fld">
             <span>{tr("ssm.imp_label")}</span>
-            <input
+            <input {...NO_AUTOFILL}
               className="cinput"
               value={e.label ?? r.display}
               disabled={busy}
@@ -333,9 +334,9 @@ function Row({
             />
           </label>
           {r.kind === "sso" && !preview.signInsUnknown && (
-            <label className="ssm-fld">
+            <label className="ssm-fld aws-import-fld">
               <span>{tr("ssm.imp_sign_in")}</span>
-              <input
+              <input {...NO_AUTOFILL}
                 className="cinput ssm-imp-signin"
                 value={e.signIn ?? r.signInName}
                 placeholder={tr("ssm.imp_sign_in_own")}
@@ -346,9 +347,9 @@ function Row({
             </label>
           )}
           {r.kind === "assume_role" && (
-            <label className="ssm-fld">
+            <label className="ssm-fld aws-import-fld">
               <span>{tr("ssm.imp_duration")}</span>
-              <input
+              <input {...NO_AUTOFILL}
                 className="cinput"
                 inputMode="numeric"
                 placeholder="3600"
@@ -359,7 +360,7 @@ function Row({
             </label>
           )}
           {r.kind === "assume_role" && (r.reason?.code === "source_missing" || r.source?.via === "picked") && (
-            <label className="ssm-fld wide">
+            <label className="ssm-fld aws-import-fld wide">
               <span>{tr("ssm.imp_pick_source", { name: r.sourceProfile ?? "" })}</span>
               <select
                 className="cinput"

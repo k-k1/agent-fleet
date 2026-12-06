@@ -90,6 +90,10 @@ const (
 	OriginSchedule = "schedule" // raised by scheduled execution (docs/log/38)
 	OriginHandoff  = "handoff"  // grown out of a handoff (formerly fork)
 	OriginSession  = "session"  // create_session by another SESSION (ADR 0073) — see OriginSession field
+	// OriginQueue is a session a message queue's delivery started (ADR 0137 §5). Set only from
+	// a create that carries a queue delivery, never from the origin field: ValidOrigin does not
+	// accept it, so no client can label a session a queue's without its envelope.
+	OriginQueue = "queue"
 	// OriginUnknown is a session that predates this feature. It keeps "neither zero nor user".
 	OriginUnknown = "unknown"
 )
@@ -206,6 +210,46 @@ var nameRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,40}$`)
 // ValidName reports whether s is a well-formed session name (slug).
 func ValidName(s string) bool { return nameRe.MatchString(s) }
 
+// QueueTurn is the end of a queue delivery's first turn. Outcome is clean, turn-failed or
+// turn-aborted, the words a scheduled run records, and empty for a kind that records no reason.
+// Ms runs from the turn's start to its end; EndedAt is RFC 3339.
+type QueueTurn struct {
+	Outcome string `json:"outcome"`
+	Ms      int64  `json:"ms"`
+	EndedAt string `json:"endedAt"`
+}
+
+// Wakers counts the subscriptions a session owns that can start it again or put input into it:
+// the ones with a due time (Timers) and the rest (Watches), built-in ones and one whose notice is
+// being delivered included.
+type Wakers struct {
+	Watches int `json:"watches"`
+	Timers  int `json:"timers"`
+	// Listed is how many subscriptions the member's watch list shows for the session (timers
+	// included, built-in and claimed notices not), the number the Console prints as "N watches".
+	// Always sent by this Agent, so a row without it comes from an older one.
+	Listed int `json:"listed"`
+	// Holders names what is counted in Watches and Timers (id and source), so "waiting on a watch"
+	// can say which one. Omitted from an older Agent.
+	Holders []WakerHolder `json:"holders,omitempty"`
+}
+
+// WakerHolder is one subscription counted in Wakers.
+type WakerHolder struct {
+	ID      string `json:"id"`
+	Source  string `json:"source"`
+	Builtin bool   `json:"builtin,omitempty"`
+	Timer   bool   `json:"timer,omitempty"`
+}
+
+// PendingPeers is the peer messages addressed to a session that have not reached it yet: waiting
+// for its user, being delivered, or held for a Managed runtime that has not taken them.
+type PendingPeers struct {
+	Count int `json:"count"`
+	// NewestAt is the queue time of the newest of them (RFC 3339, the Agent's clock).
+	NewestAt string `json:"newestAt"`
+}
+
 // Session is the wire representation of a Claude session (one tmux session).
 type Session struct {
 	Name string `json:"name"`
@@ -220,6 +264,9 @@ type Session struct {
 	// that has none. The Control Plane reads it to refuse a scheduled fire whose route does not
 	// match the session it would send to.
 	Route *routes.Selection `json:"route,omitempty"`
+	// LaunchRoute mirrors Meta.LaunchRoute (ADR 0138 D11): what the session was launched on,
+	// absent for a session created before the record existed.
+	LaunchRoute *routes.Launch `json:"launchRoute,omitempty"`
 	// Subdir mirrors Meta.Subdir: the folder beneath Dir the agent actually runs in
 	// ("" = Dir itself). Dir stays the working copy, so the Console keeps grouping
 	// sessions by copy and only shows this as extra "where inside it" detail.
@@ -234,6 +281,13 @@ type Session struct {
 	// also gets it the live state and the archived/TTL filtering the list already applies.
 	Origin        string `json:"origin,omitempty"`
 	OriginSession string `json:"originSession,omitempty"`
+	// ScheduleID mirrors Meta.ScheduleID: the schedule that started the session, set only under
+	// origin=schedule. The Schedules view groups scheduled sessions under their schedule by it.
+	ScheduleID string `json:"scheduleId,omitempty"`
+	// QueueCategoryID mirrors Meta.QueueCategoryID: the message-queue category whose delivery
+	// started the session, set only under origin=queue. The Auto-run view groups a run whose
+	// delivery has left its history window under that category by it.
+	QueueCategoryID string `json:"queueCategoryId,omitempty"`
 	// Studio / InitialPromptState mirror Meta's (ADR 0100 decision 2): which image studio this
 	// session is bound to, and how far its initial prompt got. The studio pane reads both off
 	// the list; the Control Plane's sessionWire has to carry them too or they vanish there.
@@ -242,13 +296,59 @@ type Session struct {
 	// InitialPromptReason says why InitialPromptState is failed when the Agent knows (Meta's).
 	InitialPromptReason string `json:"initialPromptReason,omitempty"`
 	Repo                string `json:"repo"` // working dir basename (display)
-	WorkingCopyID       string `json:"workingCopyId,omitempty"`
-	Title               string `json:"title"` // user-supplied display title (optional, any kind)
+	// Space is the space folder the session runs in (ADR 0142), "" outside ~/spaces. The Agent
+	// decides it from Dir's root, because a space and a repository can share a folder name and
+	// Repo alone cannot tell them apart. The Control Plane's sessionWire has to carry it too.
+	Space string `json:"space,omitempty"`
+	// Place is Meta's Place: where the session runs, decided once at create. nil for a session
+	// created before the field existed; a client then falls back to Space and the folder name.
+	// The Control Plane's sessionWire has to carry it too.
+	Place         *Place `json:"place,omitempty"`
+	WorkingCopyID string `json:"workingCopyId,omitempty"`
+	Title         string `json:"title"` // user-supplied display title (optional, any kind)
+	// Terminal display facts are sampled live for shell and SSM sessions.
+	TermTitle      string `json:"termTitle,omitempty"`
+	CurrentCommand string `json:"currentCommand,omitempty"`
+	CurrentPath    string `json:"currentPath,omitempty"`
+	LastUsedAt     string `json:"lastUsedAt,omitempty"`
+	LastOutputAt   string `json:"lastOutputAt,omitempty"`
+	// SSM is the non-secret target of an SSM session (ADR 0142 decision 10, open question 4): the
+	// Console groups the Terminal view by machine from it, and a title is no key because it can be
+	// renamed. nil for every other kind. The Control Plane's sessionWire has to carry it too.
+	SSM *SSMTarget `json:"ssm,omitempty"`
 	// Moving / MovedTo mirror Meta's (ADR 0115 decision 11.7): the row of a source whose move
 	// is under way or pending offers retry and cancel, and a moved one says where the
 	// conversation went. The Control Plane's sessionWire has to carry them too.
 	Moving  string `json:"moving,omitempty"`
 	MovedTo string `json:"movedTo,omitempty"`
+	// Retired is true while Meta.RetiredAt is set: a retire ended everything that could start
+	// this session on its own, so a schedule aimed at it is refused with session_retired until a
+	// person starts it. The Console's Schedules rail badges such a target from it. The Control
+	// Plane's sessionWire has to carry it too.
+	Retired bool `json:"retired,omitempty"`
+	// QueueReplaces are earlier names of this queue node, oldest first.
+	QueueReplaces []string `json:"queueReplaces,omitempty"`
+	// QueueSuccessor persists queue ownership when a person reopens the source.
+	QueueSuccessor string `json:"queueSuccessor,omitempty"`
+	// QueueDelivery is the queue delivery this root owns, including a committed replacement
+	// (ADR 0137 §6). The Control Plane finds the session a delivery created by it, so its
+	// sessionWire has to carry it too.
+	QueueDelivery string `json:"queueDelivery,omitempty"`
+	// QueueTurn is how the first turn of that delivery ended (ADR 0137 §7), on the row of a
+	// session that has QueueDelivery. Absent until the turn ends, when the prompt was never
+	// delivered, and for good when the Agent cannot show that the end it saw was the first
+	// turn's. The Control Plane's circuit breaker reads it, so its sessionWire has to carry it.
+	QueueTurn *QueueTurn `json:"queueTurn,omitempty"`
+	// Wakers is what would start this session again, or put input into it, while it waits
+	// (ADR 0137 §6). Omitted when it holds nothing; WakersUnknown says the Agent could not read
+	// its watch state, which is not the same as holding nothing. The Control Plane keeps both
+	// with the row, so its sessionWire has to carry them too.
+	Wakers        *Wakers `json:"wakers,omitempty"`
+	WakersUnknown bool    `json:"wakersUnknown,omitempty"`
+	// PendingPeers is what is still on its way to this session as peer messages, omitted when
+	// nothing is. A queue run's tree is not finished while a message to a member is in transit
+	// (#5270), so the Control Plane's sessionWire has to carry it too.
+	PendingPeers *PendingPeers `json:"pendingPeers,omitempty"`
 	// TitleSetBy mirrors Meta.TitleSetBy ("user" | "parent" | ""): who last set Title. It
 	// rides the wire so a reader outside this process can tell a name the user chose from one
 	// a parent wrote — the same reason Origin / OriginSession are here. Display-only for now;
@@ -265,10 +365,15 @@ type Session struct {
 	Label         string         `json:"label"`     // claude --name display name (claude only)
 	Started       string         `json:"started"`   // "01/02 15:04" local time, for the list
 	CreatedAt     string         `json:"createdAt"` // RFC3339
-	RemoteUrl     string         `json:"remoteUrl"` // claude.ai Remote Control URL, when RC is bridged
-	State         string         `json:"state"`     // claude live state: working | idle | question | ""
-	Alive         bool           `json:"alive"`     // true = live tmux session; false = stopped
-	Resumable     bool           `json:"resumable"` // false = stopped agent session whose working dir is gone (shell/ssm stay true)
+	// StoppedAt is when the Agent first saw this session's pane gone (Meta.StoppedAt, RFC3339), set
+	// only on a stopped row and omitted on a live one or one stopped before the Agent stamped it.
+	// The Console's Active view lists a stopped session for a day after this instant, so a missing
+	// value must read as "unknown", never as "just now".
+	StoppedAt string `json:"stoppedAt,omitempty"`
+	RemoteUrl string `json:"remoteUrl"` // claude.ai Remote Control URL, when RC is bridged
+	State     string `json:"state"`     // claude live state: working | idle | question | ""
+	Alive     bool   `json:"alive"`     // true = live tmux session; false = stopped
+	Resumable bool   `json:"resumable"` // false = stopped agent session whose working dir is gone (shell/ssm stay true)
 	// BackgroundBusy: state is idle (turn done) but work an earlier turn started is still
 	// running — claude: a run_in_background task under the pane; muse: a tool call still in
 	// progress; managed codex: a background terminal. Lets the Console mark a session that is
@@ -303,12 +408,12 @@ type Session struct {
 	// the older of the first poll that observed the state (in memory, resets when the Agent
 	// restarts) and, for hook kinds, the status file's mtime. "" = not busy.
 	StateSince string `json:"stateSince,omitempty"`
-	// RateLimitResumeAt is set ONLY when State == agents.StateLimited: the time (RFC3339) of
-	// the scheduled automatic resume. Empty = stopped at the limit with no resume armed
-	// (auto-resume off, nothing to derive the reset time from, or a per-model limit —
-	// docs/log/47 §4-5). Display only, so the chip can say when it will move again; the
-	// waiting itself belongs to the CP's scheduled execution.
+	// RateLimitResumeAt is the automatic resume time (RFC3339) of a current window limit.
+	// It can survive a stop when the scheduler has a booking.
 	RateLimitResumeAt string `json:"rateLimitResumeAt,omitempty"`
+	// StoppedLimit is the confirmed limit kind ("limited" or "spend_limit") of a stopped
+	// session. State and Alive retain their stopped-row values.
+	StoppedLimit string `json:"stoppedLimit,omitempty"`
 	// ForkAtTerminal: a Terminal (CLI) session that can still fork from a past message, because
 	// its kind forks through an API this launch route reaches (opencode 2 on af's shared serve).
 	// The Console offers "fork from here" on a Terminal session only when it is set; managed
@@ -355,6 +460,11 @@ type Session struct {
 	// invisible in the list cannot be told apart from one silently lost. The card is there
 	// if you open the mirror, but nobody opens it without a reason to.
 	Carried string `json:"carried,omitempty"`
+	// CarriedLive is the kind of a carried interaction that is still there on a LIVE row
+	// (a session started again without answering the card). Carried stays stopped-only so the
+	// session list does not change; this field is what lets the Control Plane keep an
+	// auto-run open until the card is answered, discarded or expired. Never set on a stopped row.
+	CarriedLive string `json:"carriedLive,omitempty"`
 	// HandoffPending: the LAST successor's first prompt this session proposed
 	// (propose_session_handoff) has not been launched. It clears the moment that proposal is
 	// launched or discarded — or a newer one is launched in its place, since proposals are
@@ -393,6 +503,14 @@ type Session struct {
 	// "the turn ended" apart from "an idle we cannot explain" (status.SessionStatus.TurnEnd,
 	// docs/log/51), and a fabricated time would be read as evidence of completion.
 	LastTurnEndAt string `json:"lastTurnEndAt,omitempty"`
+	// LastTurnEndReason qualifies LastTurnEndAt for Terminal kinds that expose
+	// their failure evidence to auto-run.
+	LastTurnEndReason string `json:"lastTurnEndReason,omitempty"`
+	// LastTurnStartAt is when this session's newest turn STARTED (RFC 3339, this host's clock),
+	// "" when none was seen (status.TurnStart). It survives a stop. The Control Plane drops a
+	// queue run's hand-back (defer_queue_item) when a turn of the run's tree started after the
+	// call.
+	LastTurnStartAt string `json:"lastTurnStartAt,omitempty"`
 	// InputNotDelivered is true while the session reads idle because the last input never reached
 	// the CLI (hook-less kinds: the new user line did not show up in the kind's source within its
 	// window). It is not a turn end: LastTurnEndAt is not set and no idle watch version exists.
@@ -408,6 +526,19 @@ type Session struct {
 	// reads, multiplied by every session on a 4 s poll. Display only — nothing decides
 	// anything from this text.
 	LastSay string `json:"lastSay,omitempty"`
+	// LastAnswerAt is when the agent's newest COMPLETED answer was recorded (RFC 3339, the
+	// time the CLI's own store gives that answer), and LastAnswerModel the model that wrote it.
+	// Both describe the answer LastSay shows for the kinds whose reader owns them
+	// (agents.AnswerReader), and are empty when the store gives no trustworthy value. Unlike
+	// LastTurnEndAt they survive a new prompt, a restart and a failed or cancelled later turn,
+	// because they are read off the store rather than observed. Display only.
+	LastAnswerAt    string `json:"lastAnswerAt,omitempty"`
+	LastAnswerModel string `json:"lastAnswerModel,omitempty"`
+	// SelectedModel is the model the session is set to run (Meta.Model: the launch choice or a
+	// later switch), relayed only for the kinds whose answers record their own model
+	// (agents.AnswerReader). It is what a card falls back to, labelled as such, until an answer
+	// records the model that actually wrote it; a switch alone never relabels an earlier answer.
+	SelectedModel string `json:"selectedModel,omitempty"`
 	// TokenSpends is each recent REPLY's newly-consumed tokens (uncached input + newly-cached
 	// + output), oldest first, capped at the newest two dozen — the trend the overview card
 	// draws beside the context gauge (ADR 0078 decision 13). Empty for agy, shell and ssm.
@@ -464,7 +595,7 @@ type CatalogEntry struct {
 	Name          string `json:"name"`
 	Kind          string `json:"kind"`
 	Dir           string `json:"dir"`
-	Repo          string `json:"repo"`
+	Repo          string `json:"repo"` // FolderLabel: display only, a share is matched by WorkingCopyID
 	WorkingCopyID string `json:"workingCopyId,omitempty"`
 	Title         string `json:"title,omitempty"`
 	Label         string `json:"label,omitempty"`
@@ -514,6 +645,14 @@ type ContextUsage struct {
 	// means "let the Console guess" — never a fabricated window.
 	Window       int    `json:"window,omitempty"`
 	WindowSource string `json:"windowSource,omitempty"`
+	// CompactAt is where the fill tops out below the model's window (claude's auto-compact
+	// point), the value an estimated Window drops back to. The chat mirror reads a newer fill
+	// from the transcript than this snapshot, and after a compaction Window alone would leave it
+	// against the full window. Zero when nothing lowers the window.
+	CompactAt int `json:"compactAt,omitempty"`
+	// ModelWindow is the window the model runs with when the Agent knows it is smaller than the
+	// name suggests (claude's CLAUDE_CODE_DISABLE_1M_CONTEXT): the next step past CompactAt.
+	ModelWindow int `json:"modelWindow,omitempty"`
 }
 
 func TmuxName(name string) string { return TmuxPrefix + name }
@@ -585,6 +724,38 @@ type PlanAuto struct {
 	Prompt string `json:"prompt,omitempty"`
 }
 
+// Place kinds. PlaceOther is a directory that is none of the named places (outside ~/repos and
+// ~/spaces, or not directly under either); it carries no ID, because a folder name there names
+// nothing a client can group by.
+const (
+	PlaceRepo     = "repo"
+	PlaceWorktree = "worktree"
+	PlaceSpace    = "space"
+	PlaceHome     = "home"
+	PlaceOther    = "other"
+)
+
+// Place is where a session runs, as Meta.Place and Session.Place carry it.
+type Place struct {
+	// Kind is one of the Place* constants.
+	Kind string `json:"kind"`
+	// ID is the folder name: under ~/repos for repo and worktree, under ~/spaces for space; ""
+	// for home and other.
+	ID string `json:"id,omitempty"`
+	// Parent is, for a worktree, the folder under ~/repos of the main working copy it hangs
+	// off; "" otherwise, and when that copy lies outside ~/repos.
+	Parent string `json:"parent,omitempty"`
+}
+
+// Clone returns a copy of p, so a wire row never aliases the meta's value.
+func (p *Place) Clone() *Place {
+	if p == nil {
+		return nil
+	}
+	c := *p
+	return &c
+}
+
 type Meta struct {
 	Name string `json:"name"`
 	Dir  string `json:"dir"`
@@ -628,7 +799,12 @@ type Meta struct {
 	// byte-identical on disk and behaves exactly as before. Never a fallback: a session whose
 	// connection is gone stops with a reason instead of moving to another.
 	Route *routes.Selection `json:"route,omitempty"`
-	Title string            `json:"title"` // user-supplied display title (optional); "" = auto
+	// LaunchRoute is the route and credential binding this session's create resolved to, with or
+	// without an explicit selection (ADR 0138 D11). Written once, when the session is created, and
+	// never re-resolved: it is the launch-time evidence a policy judges the session on. nil on a
+	// session created before the record existed.
+	LaunchRoute *routes.Launch `json:"launchRoute,omitempty"`
+	Title       string         `json:"title"` // user-supplied display title (optional); "" = auto
 	// SuggestedTitle is a headless-LLM-generated candidate the Console offers via a
 	// dismissible banner once the session has had a couple of exchanges and has no
 	// user title yet. "" = none pending (not generated yet, already accepted into
@@ -655,6 +831,11 @@ type Meta struct {
 	Color         string         `json:"color"` // terminal background hue (hex); set at create (SSM host color)
 	Label         string         `json:"label"` // claude --name (display); derived from Title at create/recreate
 	Repo          string         `json:"repo"`  // working dir basename
+	// Place is where the session runs (a repository, a linked worktree, a space or home),
+	// decided once when the meta is created (sessionx.PlaceOf) and never re-derived from the
+	// folder name: a space and a repository can share one. nil on a meta written before the
+	// field existed, and readers must then fall back to the directory.
+	Place *Place `json:"place,omitempty"`
 	// Branch is the git branch the working copy (Dir) was on when this session was
 	// created/recreated. Compared against Dir's current branch on each list to flag
 	// drift — a `git checkout` that slipped past the checkout guard (agent/manual
@@ -669,6 +850,8 @@ type Meta struct {
 	// a row archived before the field existed. The af-work prune stamps such a row the first
 	// time it sees it, and removes ~/.af-work/<name> once the stamp is a week old.
 	ArchivedAt string `json:"archivedAt,omitempty"`
+	// ShelfRevision identifies one stay on the shelf across an incomplete space restore.
+	ShelfRevision string `json:"shelfRevision,omitempty"`
 	// Locked pins the session against deletion: /stop (forgetting the meta), DELETE
 	// /sessions/{name}, the stopped-TTL auto prune and being taken down together with a
 	// deleted working copy are all refused while it is locked (archiving is reversible, so
@@ -700,6 +883,10 @@ type Meta struct {
 	// (stopArmMaxAge) instead of folding a session away hours later, in the middle of
 	// unrelated work.
 	StopAfterTurnAt string `json:"stopAfterTurnAt,omitempty"`
+	// BackgroundNudge is the last background-done nudge (sessionx/background_wake.go, #4581).
+	// On the meta rather than in memory so an Agent restart cannot nudge the same finished
+	// turn twice, and so the hourly cap that stops a nudge loop survives one.
+	BackgroundNudge *BackgroundNudge `json:"backgroundNudge,omitempty"`
 	// SpendCapUSD is the session's spend budget in US dollars (#1054); 0 = none. The spend it
 	// is compared with is an estimate (spend_cap.go), so this is a guard against a runaway
 	// session, not a billing limit.
@@ -771,6 +958,14 @@ type Meta struct {
 	OriginConv string `json:"originConv,omitempty"`
 	// OriginSession names the session that raised this one (ADR 0073). See Origin above.
 	OriginSession string `json:"originSession,omitempty"`
+	// ScheduleID is the schedule whose fire created this session (the create's schedule_id), set
+	// only under origin=schedule and "" otherwise or for a session created before the field.
+	// Never inherited by fork or recreate: those are not a fire of the schedule.
+	ScheduleID string `json:"scheduleId,omitempty"`
+	// QueueCategoryID is the message-queue category whose delivery created this session (the
+	// create's queue_delivery.queue), set only under origin=queue and "" otherwise or for a
+	// session created before the field. Never inherited by fork or recreate.
+	QueueCategoryID string `json:"queueCategoryId,omitempty"`
 	// Studio is the image studio this session is bound to (ADR 0100 decision 2), "" for none.
 	// It is a COPY kept for advertising the studio tools: the truth of the binding is the
 	// studio's own `session`, and the two cannot be written atomically, so every studio tool
@@ -784,11 +979,35 @@ type Meta struct {
 	// a second persona turn, so none is offered. A pending left by a previous Agent process can
 	// never finish — RecoverPendingInitialPrompts turns it into unknown at start.
 	InitialPromptState string `json:"initialPromptState,omitempty"`
-	// InitialPromptReason names why the state is failed, when it is known: only
-	// InitialPromptReasonAuthExpired today. Empty for every other failure and for any other state;
+	// InitialPromptReason names why the state is failed, when it is known: one of
+	// InitialPromptReasonAuthExpired and InitialPromptReasonNoPane. Empty for every other failure and for any other state;
 	// it is written just before the state settles to failed and cleared whenever a delivery
 	// starts again, so a stale reason never outlives its failure.
 	InitialPromptReason string `json:"initialPromptReason,omitempty"`
+	// QueueDelivery is the id of the queue delivery whose create started this session (ADR 0137
+	// §6), "" for every other session. Recreate and fork do not inherit it: one delivery names
+	// one session.
+	QueueDelivery string `json:"queueDelivery,omitempty"`
+	// RetiredAt is when POST /sessions/{name}/retire ended everything the Agent holds that could
+	// start this session (ADR 0137 §6), RFC 3339. While it is set and the session is stopped,
+	// no watch notice, built-in subscription, timer or booked usage-limit resume may start it;
+	// a person starting it clears the mark, and it is an ordinary session again.
+	RetiredAt string `json:"retiredAt,omitempty"`
+	// RetireID names the retire that wrote RetiredAt; RetireClearedID is the one whose mark a
+	// person's start cleared. Both are written by the same meta update as the mark and its
+	// clearing, so a recovery can tell a session a retire never reached (neither) from one a
+	// person resumed (RetireClearedID).
+	RetireID        string `json:"retireID,omitempty"`
+	RetireClearedID string `json:"retireClearedID,omitempty"`
+	// PersonActMark is the Agent's act mark (sessionx session_actmark.go) as it stood when a
+	// person last started this session or put input into it, 0 for none. A retire that carries
+	// ifNoActSince leaves a session whose mark is at or above it alone: that act came after the
+	// session list the retire was decided on.
+	PersonActMark int64 `json:"personActMark,omitempty"`
+	// PersonActIncarnation is the run of the Agent's act counter (sessionx actMarks) that handed
+	// PersonActMark out. A retire whose list came from an earlier run releases a session whose act
+	// was recorded in this one. Empty for an act recorded before this field existed.
+	PersonActIncarnation string `json:"personActIncarnation,omitempty"`
 	// SSM holds the (non-secret) coordinates for a kind=ssm session: which instance,
 	// run-as document, region, and the SSO profile to authenticate with. Persisted so
 	// a relaunch regenerates ~/.aws/config and re-runs `aws sso login` (if the cached
@@ -802,6 +1021,9 @@ type Meta struct {
 	// WorkItemState is the last state seen of the launch item when it is a PR (links.go
 	// SetLinkState): a session launched from a PR works on it, and its merge is that session's news.
 	WorkItemState string `json:"workItemState,omitempty"`
+	// WorkItemFacts are the launch PR's merge conditions as last observed (links.go SetLinkFacts),
+	// kept beside WorkItemState for the same reason.
+	WorkItemFacts *PRFacts `json:"workItemFacts,omitempty"`
 	// Links are the session's other work items and PRs, each with its role (#3134, links.go).
 	// Written only through AddLink / RemoveLink, which keep one link per item and the list
 	// bounded.
@@ -815,8 +1037,10 @@ type Meta struct {
 	// that can start a turn or a process on it refuses through internal/lifegate. They are on
 	// the meta, not in memory, so a moved source stays closed across an Agent restart. Only
 	// the move primitives in sessionx and the user's explicit reopen write them.
-	Moving  string `json:"moving,omitempty"`
-	MovedTo string `json:"movedTo,omitempty"`
+	Moving         string            `json:"moving,omitempty"`
+	MovedTo        string            `json:"movedTo,omitempty"`
+	QueueMove      *QueueMoveLineage `json:"queueMove,omitempty"`
+	QueueSuccessor string            `json:"queueSuccessor,omitempty"`
 	// RouteSwitches are the boundaries at which the session's route selection changed (ADR 0128
 	// decision 10), oldest first. Route is the selection after the last one. They are what lets the
 	// usage ledger file a turn under the route it ran on rather than the one the session holds when
@@ -892,6 +1116,10 @@ const (
 // because the workspace's Claude login has expired.
 const InitialPromptReasonAuthExpired = "auth_expired"
 
+// InitialPromptReasonNoPane is Meta.InitialPromptReason for a prompt that was not typed because
+// the session never showed a terminal to type into within the wait.
+const InitialPromptReasonNoPane = "no_pane"
+
 // SSMMeta is the persisted, non-secret description of an SSM login target.
 type SSMMeta struct {
 	Profile   string `json:"profile"`   // ~/.aws/config profile name (derived from alias)
@@ -915,6 +1143,49 @@ type SSMMeta struct {
 	// the sign-in's id, or the profile's. Neither is a secret.
 	SSOSession string `json:"ssoSession,omitempty"`
 	SSOOwnerID string `json:"ssoOwnerId,omitempty"`
+}
+
+// SSMTarget is the part of SSMMeta the session list carries: which machine, and under which
+// profile and run-as document. It leaves out the sign-in details (start URL, role, chaining),
+// which the list has no use for.
+type SSMTarget struct {
+	Target    string `json:"target"`              // EC2 instance id (i-...)
+	Region    string `json:"region,omitempty"`    // instance region ("" = profile default)
+	AccountID string `json:"accountId,omitempty"` // SSO account id of the profile
+	Profile   string `json:"profile,omitempty"`   // ~/.aws/config profile name
+	Document  string `json:"document,omitempty"`  // run-as SSM document ("" = default shell)
+}
+
+// SSMTargetOf is the list's view of m's SSM target; nil when m is not an SSM session.
+//
+// AccountID is the account the instance lives in. For a role-chained profile SSMMeta.AccountID
+// describes the SOURCE sign-in (ssm.go of the Control Plane stores src.AccountID) and the target
+// account is the one in RoleARN, so a direct login and an assume-role login to one machine group
+// together instead of splitting by the account that happened to sign in.
+func SSMTargetOf(m Meta) *SSMTarget {
+	if m.SSM == nil {
+		return nil
+	}
+	acct := m.SSM.AccountID
+	if a := roleARNAccount(m.SSM.RoleARN); a != "" {
+		acct = a
+	}
+	return &SSMTarget{Target: m.SSM.Target, Region: m.SSM.Region, AccountID: acct, Profile: m.SSM.Profile, Document: m.SSM.Document}
+}
+
+// roleARNAccount is the account id of an IAM role ARN (arn:<partition>:iam::<12 digits>:role/<name>);
+// "" for anything else, so a malformed value leaves the stored account in force.
+func roleARNAccount(arn string) string {
+	parts := strings.SplitN(arn, ":", 6)
+	if len(parts) < 6 || parts[0] != "arn" || parts[1] == "" || parts[2] != "iam" || parts[3] != "" || len(parts[4]) != 12 || !strings.HasPrefix(parts[5], "role/") {
+		return ""
+	}
+	for _, c := range parts[4] {
+		if c < '0' || c > '9' {
+			return ""
+		}
+	}
+	return parts[4]
 }
 
 // DriverKind normalizes Meta.Driver ("" → tui). Always branch through it: comparing raw
@@ -958,7 +1229,7 @@ func NormalizeStoppedArchiveDays(n int) int {
 // auto-archived (ADR 0097 — archived, never deleted, so the conversation is still restorable
 // from the shelf afterwards). ok=false means the user turned auto-archive off.
 //
-// Precedence: the user's setting (Settings > Agents > Session), then AF_SESSION_STOPPED_TTL, then
+// Precedence: the user's setting (Settings > Sessions), then AF_SESSION_STOPPED_TTL, then
 // StoppedArchiveDefault. Call it when the period is needed, never once into a variable: the list
 // handler applies a changed setting on its next poll with no Agent restart, and a refusal that
 // quotes the period has to quote the one in force.
@@ -982,6 +1253,16 @@ func StoppedTTL() (d time.Duration, ok bool) {
 	return StoppedArchiveDefault, true
 }
 
+// FolderLabel is the folder a session is shown by: its working copy (Repo), else the directory's
+// own name, because a space or home session records no Repo and would otherwise be shown by
+// its opaque slug. Display only; never a key.
+func FolderLabel(m Meta) string {
+	if m.Repo != "" || m.Dir == "" {
+		return m.Repo
+	}
+	return filepath.Base(m.Dir)
+}
+
 // Display derives a human-readable session name, mirroring the Console's
 // displayName (lib/sessionview.ts): the user title if set; else a claude session's
 // --name label (minus the "[AF:<name>] " tag, label.go); else "{repo}@MMDD-HHMM". The random slug
@@ -994,7 +1275,7 @@ func Display(m Meta) string {
 	if m.Label != "" {
 		return StripLabel(m.Label)
 	}
-	base := m.Repo
+	base := FolderLabel(m)
 	if base == "" {
 		base = m.Name
 	}
@@ -1050,4 +1331,16 @@ func CleanSubdir(s string) (string, bool) {
 		return "", false
 	}
 	return c, true
+}
+
+// BackgroundNudge records the last background-done nudge of a session (Meta.BackgroundNudge).
+type BackgroundNudge struct {
+	// Mark is the kind's finished-turn mark the nudge was sent for; the same mark is never
+	// nudged again.
+	Mark string `json:"mark"`
+	// At (RFC3339) is when it was sent.
+	At string `json:"at"`
+	// Recent (RFC3339) holds the send times of the last hour, this one included: the loop
+	// guard counts them over a rolling hour.
+	Recent []string `json:"recent,omitempty"`
 }

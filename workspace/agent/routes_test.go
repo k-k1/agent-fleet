@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/taskid"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
 
@@ -87,7 +89,8 @@ func TestSmokeHealthzOpen(t *testing.T) {
 	secretsKeyState, secretsKeyNext, secretsKeyStart = secrets.KeyStateMigrated, true, "nonce-1"
 	w = smokeDo(t, h, "GET", "/healthz", "", "")
 	var got map[string]any
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got["secrets_key"] != "migrated" || got["secrets_key_next"] != true || got["secrets_key_start"] != "nonce-1" || len(got) != 4 {
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got["secrets_key"] != "migrated" || got["secrets_key_next"] != true || got["secrets_key_start"] != "nonce-1" ||
+		got["route_policy"] != routepolicy.EnforceCapability || len(got) != 5 {
 		t.Fatalf("healthz body = %s (%v)", w.Body.String(), err)
 	}
 }
@@ -229,5 +232,31 @@ func TestHealthzTaskID(t *testing.T) {
 	_ = json.Unmarshal(w.Body.Bytes(), &got)
 	if got["task_id"] != "abc123" || strings.Contains(w.Body.String(), "arn:") {
 		t.Fatalf("body = %s", w.Body.String())
+	}
+}
+
+// Over a real HTTP/1 connection the server drops an unread request body once the held stream's
+// headers are written, so the wrapped handlers must still see the JSON they were sent. A
+// recorder-based request cannot show that.
+func TestHeldRoutesSeeTheirRequestBody(t *testing.T) {
+	srv := httptest.NewServer(smokeHandler(t))
+	defer srv.Close()
+	for path, body := range map[string]string{
+		"/chat/ask":        `{"prompt":"x"}`,
+		"/fs/suggest-edit": `{"path":"a.txt"}`,
+	} {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer smoke-token")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "text/event-stream")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if !strings.Contains(string(b), `data: {"status":`) || strings.Contains(string(b), "invalid JSON body") {
+			t.Errorf("POST %s: the handler did not see its body: %q", path, b)
+		}
 	}
 }

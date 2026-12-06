@@ -1,15 +1,19 @@
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useEffect, useState } from "react";
-import { apiJSON, errText, raw } from "../../../core/api/client.ts";
+import { errText, raw } from "../../../core/api/client.ts";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { OnOff } from "../parts/controls.tsx";
 import { ProviderCard, StatusPill, Hint, DisconnectButton, IssueLink } from "../parts/providerCard.tsx";
 import { getLocale, useT } from "../../../lib/i18n/index.ts";
+import { assertBody } from "../workspace/workspaceApi.ts";
+import { inspectDiscord, listDiscordGuilds, putDiscordConn, type ChatConn } from "./chatApi.ts";
 import { SettingsPanel, PsRow, CHAT_EVENTS, ALL_EVENTS } from "./chatCardParts.tsx";
+import { useGuardedPoll } from "../../../lib/readGuard.ts";
 
 // DiscordCard — connect = token → verify → invite → pick channel → connect (adjacent). The
 // detail settings appear only AFTER connect, in the collapsible SettingsPanel that
 // auto-saves each toggle. docs/log/37 P1.
-export function DiscordCard({ st, reload }: { st: any; reload: () => void }) {
+export function DiscordCard({ st, reload }: { st: ChatConn | undefined; reload: () => void }) {
   const tr = useT();
   const toast = useToast();
   const [token, setToken] = useState("");
@@ -29,7 +33,7 @@ export function DiscordCard({ st, reload }: { st: any; reload: () => void }) {
   const [busy, setBusy] = useState(false);
   // The PUT response is the fresh status — trust it immediately (a transient parent
   // refetch failure otherwise flips the card back to "not connected" right after a change).
-  const [localSt, setLocalSt] = useState<any>(null);
+  const [localSt, setLocalSt] = useState<ChatConn | null>(null);
   const view = localSt?.connected ? localSt : st?.connected ? st : null;
 
   // Seed the detail settings from the live connection, re-seeding only when the
@@ -61,11 +65,12 @@ export function DiscordCard({ st, reload }: { st: any; reload: () => void }) {
     if (!token.trim()) return;
     setBusy(true);
     try {
-      const res = await apiJSON("api/connections/discord/inspect", "POST", { token: token.trim() });
+      const res = await inspectDiscord(token.trim());
       if (res && res.error) {
         toast(tr("conn.connect_failed", { msg: errText(res.error) }));
         return;
       }
+      assertBody(res);
       setInsp({ botName: res.botName, inviteUrl: res.inviteUrl, token: token.trim() });
       setToken("");
     } finally {
@@ -73,37 +78,35 @@ export function DiscordCard({ st, reload }: { st: any; reload: () => void }) {
     }
   };
 
-  // Poll the bot's guilds while the invite is pending; fill the channel picker on arrival.
+  // Poll the bot's guilds while the invite is pending; fill the channel picker on arrival. The
+  // period does not restart with each answer, so reads can overlap: only an answer newer than the
+  // last one landed fills the picker, and one still in flight when the poll stops (a list arrived,
+  // DM chosen, connected) or the token changes is dropped.
   const found = !!(chans && chans.length > 0);
-  useEffect(() => {
-    if (!insp || dm || found) return;
-    let stopped = false;
-    const load = async () => {
-      const res = await apiJSON("api/connections/discord/guilds", "POST", { token: insp.token });
-      if (stopped || !res || res.error) return;
-      const guilds = Array.isArray(res.guilds) ? res.guilds : [];
-      const opts = guilds.flatMap((g: any) =>
-        (g.channels || []).map((c: any) => ({
-          id: c.id,
-          label: (guilds.length > 1 ? g.name + " / " : "") + "#" + c.name,
-          ownerId: g.ownerId as string | undefined,
-          ownerName: g.ownerName as string | undefined,
-        })),
-      );
-      setChans(opts);
-      if (opts.length === 1) pickChannel(opts[0].id, opts);
-    };
-    void load();
-    const t = setInterval(load, 3000);
-    return () => {
-      stopped = true;
-      clearInterval(t);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [insp, dm, found]);
+  useGuardedPoll(
+    (tk) => {
+      if (!insp) return;
+      void listDiscordGuilds(insp.token).then((res) => {
+        if (!res || res.error || !tk.land()) return;
+        const guilds = Array.isArray(res.guilds) ? res.guilds : [];
+        const opts = guilds.flatMap((g) =>
+          (g.channels || []).map((c) => ({
+            id: c.id,
+            label: (guilds.length > 1 ? g.name + " / " : "") + "#" + c.name,
+            ownerId: g.ownerId,
+            ownerName: g.ownerName,
+          })),
+        );
+        setChans(opts);
+        if (opts.length === 1) pickChannel(opts[0].id, opts);
+      });
+    },
+    insp && !dm && !found ? 3000 : null,
+    [insp],
+  );
 
   // Build the PUT body from the current settings; `token` empty = edit (reuse stored).
-  const body = (token: string, over: Record<string, any> = {}) => ({
+  const body = (token: string, over: Record<string, unknown> = {}) => ({
     token,
     channelId: dm ? "" : channel,
     userId: dm ? userId.trim() : "",
@@ -123,7 +126,7 @@ export function DiscordCard({ st, reload }: { st: any; reload: () => void }) {
     if (!insp || (dm ? !userId.trim() : !channel)) return;
     setBusy(true);
     try {
-      const res = await apiJSON("api/connections/discord", "PUT", body(insp.token));
+      const res = await putDiscordConn(body(insp.token));
       if (res && res.error) {
         toast(tr("conn.connect_failed", { msg: errText(res.error) }));
         return;
@@ -141,8 +144,8 @@ export function DiscordCard({ st, reload }: { st: any; reload: () => void }) {
   // Auto-save a settings change on a live connection (edit: token omitted → reuse stored).
   // The full payload is sent so the backend's non-pointer fields aren't wiped; no test
   // notification fires on an edit (backend), so per-toggle saves don't spam the channel.
-  const persist = async (over: Record<string, any> = {}) => {
-    const res = await apiJSON("api/connections/discord", "PUT", body("", over));
+  const persist = async (over: Record<string, unknown> = {}) => {
+    const res = await putDiscordConn(body("", over));
     if (res && res.error) {
       toast(tr("conn.connect_failed", { msg: errText(res.error) }));
       return;
@@ -181,7 +184,7 @@ export function DiscordCard({ st, reload }: { st: any; reload: () => void }) {
                   label={tr("ops.dc_mention_label")}
                   sub={autoMention && mention === autoMention.id && autoMention.name ? tr("ops.dc_mention_auto", { name: autoMention.name }) : undefined}
                 >
-                  <input
+                  <input {...NO_AUTOFILL}
                     className="cinput"
                     type="text"
                     style={{ maxWidth: "14em" }}
@@ -221,7 +224,7 @@ export function DiscordCard({ st, reload }: { st: any; reload: () => void }) {
       ) : !insp ? (
         <div className="p-body">
           <div className="flow">
-            <input
+            <input {...NO_AUTOFILL}
               className="cinput"
               type="password"
               placeholder={tr("ops.dc_token_placeholder")}
@@ -243,7 +246,7 @@ export function DiscordCard({ st, reload }: { st: any; reload: () => void }) {
           </div>
           {dm ? (
             <div className="flow">
-              <input
+              <input {...NO_AUTOFILL}
                 className="cinput"
                 type="text"
                 placeholder={tr("ops.dc_user_placeholder")}

@@ -62,7 +62,7 @@ func (logFirer) fire(_ context.Context, sch store.Schedule, slot time.Time) (str
 // scheduleStore is the narrow store view the scheduler needs (docs/log/23 narrow view).
 type scheduleStore interface {
 	ListDueSchedules(ctx context.Context, nowRFC string) ([]store.Schedule, error)
-	RecordScheduleFire(ctx context.Context, id, lastRun, lastStatus, nextRun string, enabled bool, updatedAt string) error
+	RecordScheduleFire(ctx context.Context, id string, from store.ScheduleArm, lastRun, lastStatus, nextRun string, enabled bool, updatedAt string) (bool, error)
 	HoldScheduleForRemoval(ctx context.Context, id, slot, lastRun, lastStatus, updatedAt string) (bool, error)
 	ResumeScheduleHeldByRemoval(ctx context.Context, id, membershipID, nextRun, updatedAt string) (bool, error)
 	GetMembershipByID(ctx context.Context, membershipID string) (store.MembershipView, bool, error)
@@ -163,6 +163,8 @@ type scheduler struct {
 	// gated schedule is never fired.
 	gateStore  schedGateStore
 	gateRunner schedGateRunner
+	// queue is the message queues' work (memo_delivery.go). Unset, the tick does none.
+	queue memoQueueTick
 }
 
 func newScheduler(st scheduleStore, firer scheduleFirer, interval time.Duration) *scheduler {
@@ -200,11 +202,28 @@ const schedulerMaxConcurrentFires = 4
 // a schedule can never double-fire — the next tick only lists rows whose ledger
 // this one has already advanced, or (scheduleRetryWindow) deliberately left where it
 // was for a re-attempt, which cannot start until this tick's attempt has returned.
+//
+// The message queues ride the same tick (ADR 0137 section 6): their reconciliation runs first,
+// bounded by its own deadline, and their sends take at most memoQueueSendsPerTick of the fire
+// slots, after the schedules have been handed theirs.
 func (sc *scheduler) tickAt(ctx context.Context, now time.Time) {
+	var sends []store.MemoDelivery
+	var wakes []func(context.Context)
+	if sc.queue != nil {
+		sends = sc.queue.settle(ctx, now)
+		// The fires a queue makes by itself share the sends' part of the tick.
+		if room := memoQueueSendsPerTick - len(sends); room > 0 {
+			var fired []store.MemoDelivery
+			fired, wakes = sc.queue.dispatch(ctx, now, room)
+			sends = append(sends, fired...)
+		} else {
+			_, wakes = sc.queue.dispatch(ctx, now, 0)
+		}
+	}
 	due, err := sc.store.ListDueSchedules(ctx, now.Format(time.RFC3339))
 	if err != nil {
 		log.Printf("scheduler: list due: %v", err)
-		return
+		due = nil
 	}
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, schedulerMaxConcurrentFires)
@@ -226,6 +245,22 @@ func (sc *scheduler) tickAt(ctx context.Context, now time.Time) {
 			defer func() { <-sem; wg.Done() }()
 			sc.fireOne(ctx, sch, now)
 		}(sch)
+	}
+	for _, d := range sends {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(d store.MemoDelivery) {
+			defer func() { <-sem; wg.Done() }()
+			sc.queue.send(ctx, d)
+		}(d)
+	}
+	for _, wake := range wakes {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(wake func(context.Context)) {
+			defer func() { <-sem; wg.Done() }()
+			wake(ctx)
+		}(wake)
 	}
 	wg.Wait()
 }
@@ -300,12 +335,15 @@ func (sc *scheduler) fireOne(ctx context.Context, sch store.Schedule, now time.T
 		if !sc.holdForRemoval(ctx, sch, nowRFC) {
 			return
 		}
-	} else if err := sc.store.RecordScheduleFire(ctx, sch.ID, nowRFC, status, next, sch.Enabled && keep, nowRFC); err != nil {
+	} else if advanced, err := sc.store.RecordScheduleFire(ctx, sch.ID, sch.Arm(), nowRFC, status, next, sch.Enabled && keep, nowRFC); err != nil {
 		// If the ledger does not advance, the next tick re-fires this slot. The reuse and
 		// assistant paths have no per-slot idempotency, so that means a prompt delivered
 		// twice — loud on purpose.
 		log.Printf("scheduler: WARNING record fire %s failed — ledger did not advance; "+
 			"next tick may re-fire this slot (possible duplicate prompt delivery): %v", sch.ID, err)
+	} else if !advanced {
+		log.Printf("scheduler: schedule %s was changed during its fire (slot %s) — keeping the newer booking",
+			sch.ID, slot.UTC().Format(time.RFC3339))
 	}
 	// The claim is delivered once the fire is recorded: until then the verdict reads "claimed",
 	// which is how the next tick learns that a crash lost the fire (scheduler_gate.go).
@@ -425,7 +463,7 @@ func scheduleNotifyStatus(status string) bool {
 	}
 	switch status {
 	case "skipped_quota", "skipped_rate_limited", statusMembershipInactive,
-		"skipped_target_missing", "skipped_overlap":
+		"skipped_target_missing", statusTargetArchived, "skipped_overlap":
 		return true
 	}
 	return false
@@ -760,7 +798,7 @@ const (
 // the Agent's own store the next time the workspace starts.
 func (sc *scheduler) finishWake(ctx context.Context, sch store.Schedule, status string, now time.Time) {
 	nowRFC := now.UTC().Format(time.RFC3339)
-	if err := sc.store.RecordScheduleFire(ctx, sch.ID, nowRFC, status, "", false, nowRFC); err != nil {
+	if _, err := sc.store.RecordScheduleFire(ctx, sch.ID, sch.Arm(), nowRFC, status, "", false, nowRFC); err != nil {
 		log.Printf("scheduler: wake %s: ledger did not advance (it may fire again): %v", sch.ID, err)
 		return
 	}

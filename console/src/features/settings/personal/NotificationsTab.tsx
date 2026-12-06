@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { apiJSON } from "../../../core/api/client.ts";
+import { putChatConn, type ChatConn } from "../chat/chatApi.ts";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useSettings, setSetting } from "../../../lib/settings.ts";
 import { useWorkspaceStore } from "../../../core/store/workspace.ts";
@@ -7,6 +7,7 @@ import { useConnections } from "../parts/useConnections.ts";
 import { useSettingsUI } from "../store.ts";
 import { OnOff, Row } from "../parts/controls.tsx";
 import { getLocale, useT } from "../../../lib/i18n/index.ts";
+import { PushSection } from "../../push/PushSection.tsx";
 import { NotificationTable } from "./NotificationTable.tsx";
 
 // NotificationsTab — notification preferences. The top section is the notification table
@@ -31,8 +32,8 @@ export function NotificationsTab() {
 
   // Flip only the master mute, preserving the connection's other settings (the backend
   // PUT overwrites non-pointer fields, so resend them from the current status).
-  const setNotify = async (kind: "discord" | "slack", st: any, on: boolean) => {
-    const res = await apiJSON(`api/connections/${kind}`, "PUT", {
+  const setNotify = async (kind: "discord" | "slack", st: ChatConn | undefined, on: boolean) => {
+    const res = await putChatConn(kind, {
       // token + destination omitted → the backend reuses the stored connection.
       events: Array.isArray(st?.events) ? st.events : [],
       threads: !!st?.threads,
@@ -70,6 +71,8 @@ export function NotificationsTab() {
         <NotificationTable />
         <p className="muted ds-note">{tr("noti.table_note")}</p>
       </section>
+
+      <PushSection />
 
       <section className="ds-group">
         <h4 className="ds-title">{tr("noti.svc_title")}</h4>

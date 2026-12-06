@@ -43,6 +43,15 @@ and execution state.** `kind` is the agent; `driver` is how it is controlled.
 - **Metadata is persisted** in `~/.local/state/agent-fleet/sessions`
   (`session.MetaDir`, overridden by `AF_SESSIONS_DIR`). It is on the home volume and
   hidden from the file browser, so **the list and resumability survive stop and start**.
+  - **A meta is written atomically.** `WriteMeta` (best effort, no fsync) and
+    `WriteMetaChecked` (durable, fsync, returns the error) write a `.meta-*.tmp` file in the same
+    directory (mode 0600) and rename it over `<name>.json`, under the delete guard, so a reader sees
+    the old meta or the new one, never an empty or cut file. Walkers of the directory take only
+    `*.json`, so a temporary file is not a session; one left by a crash is ignored.
+  - **Readers that decide tell "absent" from "unreadable".** `session.ReadMetaState` and
+    `ListMetasChecked` answer absent / unreadable / ok; `ReadMeta` and `ListMetas` stay for display.
+    The retire (its tree list included), an automatic `/start` and the person-act record treat a
+    meta that exists but cannot be read as in doubt (see the retire below).
 - **A stopped session is auto-archived — never deleted — once its TTL is up**
   ([decisions/0097](../decisions/0097-session-retention.md)).
   - The TTL is the user's setting (`sessionStoppedArchiveDays`, which can be "never"),
@@ -70,8 +79,10 @@ and execution state.** `kind` is the agent; `driver` is how it is controlled.
 | Operation | Endpoint | Effect |
 |---|---|---|
 | halt | `POST /sessions/{name}/halt` | stops the driver, keeps the metadata; the row stays as stopped and can be resumed |
+| retire | `POST /sessions/{name}/retire` | ends everything the Agent holds that would start the session again, and the same for every session it started, then halts them all; see below |
 | delete | `DELETE /sessions/{name}[?stop=1]`, or its old name `POST /sessions/{name}/stop` | moves the session **to the trash** (`trashSession`, [decisions/0101](../decisions/0101-session-delete-via-trash.md)); see below |
-| archive / restore | `POST /sessions/{name}/archive`, `…/restore` | hides the row and brings it back as stopped |
+| archive / restore | `POST /sessions/{name}/archive`, `…/restore` | hides the row and brings it back as stopped. The shelf mark and the local clean-up after it (held inputs, pending peer messages, the graph row) run with the session's lifecycle gate held, and a restore takes the gate exclusively (`503 restore_busy` when it cannot within 10 s, or once the request has ended), so a restore lands before or after the whole clean-up; only the usage-limit booking cancellation runs outside it. The single archive holds the gate shared and goes ahead without it when it cannot have it (a moved or route-switching session, an unreadable meta, a move holding it past 10 s), as before; only then is a restore not ordered against its clean-up. A working-copy restore, which runs under the deletion gate and the cleanup lock, skips a session that no longer qualifies before waiting, and its sessions share one 2 s wait; past it a held gate fails that session (an incomplete restore, run again) and a free one is still taken. `/start` of an archived session, and a Managed input to one (live runtime or not), are refused with `409 session_archived`: it is restored first (#5590). With `?unless_run_child=1` (the Console's "Clear finished runs") the archive is refused with `409 run_child_listed` while any session the run started below it (origin=session edges as the session list projects them through queue moves, followed through archived sessions) is off the shelf, and with `503 session_list_unreadable` when a session meta cannot be read; the check runs once before anything is folded away and again under the meta lock right before the shelf mark, so a restore of a child is ordered against it (#5646) |
+| archive stopped | `POST /sessions/archive-stopped` `{"names":[…]}` | archives each named session only while it is still stopped. The decision runs with the session's lifecycle gate held exclusively (`lifegate.Lock`; every start path, a managed reconcile and a new handoff proposal included, holds it shared), so a session resumed after the Console's preview is skipped, never stopped. Skips locked, shell / SSM, moving, route-switching or retired sessions; sessions whose stop cannot be proven (`unverified`: any OpenCode Terminal slot, whose turn can run on the shared serve without its pane, and every Managed slot, since a halt drops the handle without confirming the runtime ended the turn and a runtime can outlive the Agent); and those waiting for the member (a carried or pending exchange, even one whose file cannot be read, or an untaken or unreadable handoff). It carries and deletes nothing while it judges. A tmux that cannot answer fails that session with nothing written. Answers each outcome (`archived` / `skipped` with a reason / `failed`) and the counts. At most 100 names and 15 s per request; the shelved usage-limit bookings are recorded for cancellation before the answer when their locks come free within 0.5 s (else in the background), and the deletes are sent in the background (#5354) |
 | recreate | `POST /sessions/{name}/recreate` | archives the old slot and starts a new conversation with the same directory, kind, driver and settings; if the launch fails, the old slot is restored |
 | lock | `POST /sessions/{name}/lock` | refuses delete and TTL archiving (403); archive is still allowed |
 
@@ -84,6 +95,300 @@ and execution state.** `kind` is the agent; `driver` is how it is controlled.
   - `POST /cleanup/archives/{id}/restore` brings a trashed session back.
   - **Deleting never touches the working copy**, so a restored session does not come
     back to a missing folder.
+- **What would start a session again, and retire** (ADR 0137 §6). A halt keeps a session's
+  watches, timers and booked usage-limit resume, and each of them starts it again. The row
+  of every live and stopped session says what it still holds:
+  - `wakers: {watches, timers}` counts the subscriptions the session owns that can still start
+    it or put input into it: built-in pull request subscriptions and one whose notice is being
+    delivered count, a built-in told to the member does not, and a `notify: parent` watch counts
+    on the parent. A `timers` entry is one with a due time. The field is omitted when both are
+    zero. When the watch state cannot be read the row carries `wakersUnknown: true` and no
+    `wakers`, never zeros the Agent is not sure of (`Engine.Wakers`,
+    `internal/watch/owner.go`).
+  - `pendingPeers: {count, newestAt}` counts the peer messages addressed to the session that have
+    not reached it: the pending spool (waiting for its user), the one claimed from it and in
+    `/input`, and held peer input a Managed runtime has not taken. `newestAt` is the newest one's
+    queue time. A message being handed to a Managed runtime that queues it can be counted twice
+    until `/input` returns, so the count is an upper bound. A spool file or directory that is there
+    but cannot be read counts as one message at its modification time. The spool is read before
+    the live state, so a message delivered while the row is built is either on it or its turn is.
+    Omitted when there are none (`pendingPeersOf`,
+    `internal/sessionx/peer_pending.go`, #5270).
+  - `GET /sessions` carries `"queueReport": 1` beside `sessions`, so a Control Plane can tell an
+    Agent that omits `wakers` because the session holds nothing from an older one that does not say.
+    It carries `"queueRefs": 1` beside it when the Agent composes a delivery's prompt for items
+    that hold a reference and names the branch as below; the Control Plane sends a delivery that
+    holds a reference only to an Agent that says so (`queueRefsVersion`).
+  - **A queue's create with a reference** (ADR 0137 §4, `session_queue.go`, `session_queue_branch.go`).
+    An item may carry `reference: {provider, key, url}` (all three, or the create is refused as
+    `bad_queue_delivery`). The prompt shows it as one quoted data line beside the member's note, and
+    an item that is only a reference is never rendered empty; after the data label one sentence of
+    Agent Fleet's own tells the session that nothing fetched the item and it should read it itself
+    with `gh`, `jira` or `bkt`. The standing instruction stays the member's, and the items stay data.
+    A create that carries `work_item`, asks for a worktree and names no branch takes the branch the
+    member's naming rules give for the item (`QueueBranchName`, wired to the resolver behind the
+    `branch_name` tool; the default rule gives `feature/<number>` or `feature/PROJ-7`) with the rules'
+    base, as a Console launch from the item sends them. The item's title is not known, so a rule that
+    needs its slug gives no name. When that branch already exists (an earlier run), it is checked out,
+    as the Console's "work on the existing branch" does for the same clash; when another working copy
+    holds it, or git refuses the name, or the resolver gives none, the session starts on the throwaway
+    `temp/<slug>` branch: a name never fails a delivery. A create without `work_item`, or with a branch
+    of its own, is unchanged.
+  - **The memo relay** (`internal/memorelay`) forwards `reference` on a create and an update with the
+    Control Plane's three meanings: absent (or `null`) leaves it, `{}` clears it, a full object sets
+    it. The tools (`add_memo`, `update_memo`) pass the Control Plane's answer back as it came, so the
+    session sees `existing` and the state; a call that sent a reference whose answer has none gets an
+    error result saying the reference was not kept (an older Control Plane ignores the field).
+  - **Tidying** (ADR 0137 §8, `internal/memotidy`). `GET /sessions` carries `"queueTidy": 1`, which says
+    both that `POST /memos/tidy` exists and that a delivery may carry a `curator` item
+    (`queueTidyVersion`; the Control Plane reads it with `>=`).
+    `POST /memos/tidy` (Agent token, no Control Plane relay) takes `{run, trigger:"auto", queue:{id,label},
+    items:[{id, kind:"text"|"file", text, file, group, merge, move}], destinations:[{id, name, queue}],
+    limits:{mergeSources, splitParts, textBytes, operations}}` and answers `200 {run, operations, kind, model}`
+    where `operations` are `merge{ids,text}`, `split{id,texts}`, `move{id,to}` and `keep{id}`. It makes one
+    `chatx.OneShotDenyAll` call (usage feature `memo.tidy`, prose tier, trigger `auto`) and never falls
+    back to a call that has tools or retries. The prompt is a fixed persona and task text followed by the
+    queue, items and destinations as one line of JSON; the queue's standing instruction and the run id are
+    not in it. The request is refused with `400 bad_tidy_request` beyond 40 items, 96 KiB of text, an id that
+    repeats, a trigger other than `auto` or limits above 10 / 5 / 16 KiB / 80. The reply must be one JSON
+    object (one surrounding code fence is allowed) of at most 256 KiB, with no unknown key, nothing after it
+    and the shape and `limits` of each operation; the Control Plane validates the rules again. Codes:
+    `409 tidy_busy` (one call at a time in the workspace), `422 tidy_malformed`, `502 tidy_failed` (the call
+    failed, or the run's own output did not show the deny-all posture: the reply is discarded), `503
+    deny_all_unavailable` (only `errors.Is(err, chatx.ErrDenyAllUnavailable)`: nothing reached a model and no
+    ledger row was written), `504 tidy_timeout` (the whole handler is bounded at 120 s, probe included), and
+    the credential policy's `403 route_forbidden` / `503 policy_unconfirmed` / `403 agent_disabled` unchanged (the last only when the kind was switched off between resolving and launching), and `500 tidy_failed` if the prompt cannot be built (a guard that a validated request does not reach). No reply text is
+    returned or logged on an error.
+    A delivery item with `provenance: "curator"` carries `sourceProvenance` (`member`, `workspace` or `mcp`),
+    `derivedFrom` (the number of source notes, 1 to 100) and the sources' `producer` / `producerOrigin`; it is
+    a text note with no reference, path or attachment, and the two fields are refused on any other
+    provenance. Its origin line is written from those fields alone ("tidied by Agent Fleet from 3 notes your
+    user added in the Console"); its text stays quoted data like any item's.
+  - **PR snapshot** (ADR 0137, addendum 2026-11-19, part A step 2, `internal/sessionx/queue_pr_snapshot.go`).
+    `GET /sessions` carries `"queuePRs": 1` (`queuePRsVersion`, read with `>=`). `POST /memos/pr-snapshot`
+    (Agent token, no Control Plane relay) takes `{session, since}` for a first read, and answers the PR of the
+    branch the session's working copy is on and of the branch it started on, plus its PR links held as
+    `started`, `created` or `working`; later reads take `{since, prs:[{provider,key}]}` and answer those PRs
+    by number, with no session needed. It answers `200 {prs:[{provider,key,state,url}], readAt}`, `[]` meaning
+    no PR, built only from provider answers whose call was sent after `since` (`branchpr.Cache.FetchSince`).
+    A key the provider did not answer, a provider error, a PR it cannot name, an unreadable meta, working copy or
+    origin are `503` (`pr_snapshot_unanswered` / `pr_snapshot_unreadable`); an absent meta is
+    `404 pr_snapshot_no_session`; a bad body is `400 bad_pr_snapshot_request`. Every answer carries
+    `X-AF-PR-Snapshot: 1`.
+  - **Hand-back** (ADR 0137, addendum 2026-11-19, part B). `GET /sessions` carries `"queueDefer": 1`
+    (`queueDeferVersion`, read with `>=`) and every row `lastTurnStartAt`: when the session's latest turn started,
+    by this host's clock (`status.TurnStart`, file `session-turn-start/<sid>.json`, written under the per-sid lock
+    by the first-turn ledger's start rule, kept across a stop, swept with the first-turn orphans). The MCP tool
+    `defer_queue_item(reason, not_before, cancel)` is advertised only to a session whose meta carries
+    `queueDelivery`; it calls `POST /memos/defer` (`memorelay.HandleDefer`) with the session's own name, which
+    relays `{session, reason, notBefore, cancel, at}` to the Control Plane's
+    `POST /internal/memo-deliveries/{delivery}/defer` for the delivery that meta names, `at` being this host's time
+    of the call. A session with no delivery is `409 no_queue_delivery`; the Control Plane's answer is relayed as it
+    came.
+  - `POST /sessions/{name}/retire` ends all of that for the session and for every session it
+    started at any depth (`origin == "session"` and the `originSession` chain, the walk
+    `spendDescendants` makes), cancels their booked resumes, then halts them. The answer lists
+    the sessions, what was ended for each and what could not be ended (a cancel the Control
+    Plane did not confirm, which is retried). A session a person started while the retire ran is
+    reported `released: true` with its real state (`running`), never `stopped`: a retire never
+    touches a session whose meta carries its own id as `retireClearedID`, nor anything under it
+    (the ancestors are read again under each member's gate; the walk does not descend below a
+    released member). The response's `complete` is false when any session was released or has
+    anything unended; the Control Plane must not read the delivery as ended then. A second call lists the same sessions and ends
+    nothing more. There is no MCP tool.
+    Retire is for roots only: a session another session started is refused with
+    `409 retire_not_root` naming its root, so the trees of two retires are disjoint and an intent
+    never meets a mark written by a retire of another root (the Control Plane retires a delivery's
+    own session, which is always a root). At most one retire of a root runs at a time, from its
+    intent to its end, and the start-up recovery takes the same per-root lock: a second request
+    waits for the first and then runs; a request whose deadline passed while it waited (or as the lock came free) answers 503 `retire_wait_cancelled` and does nothing. A marked session with no intent is a finished retire and is left alone by the recovery.
+  - **The act mark, and the conditional retire** (issue #4218). The Control Plane retires from a
+    list it read a moment before; a person who starts the session or types into it in between must
+    not be stopped. One number for the whole Agent orders the two. Every `GET /sessions` takes a new
+    one *before* it reads anything and carries it as `"actMark": n` beside `queueReport` (omitted
+    when its ceiling could not be written). It is never reused and never lower after a restart:
+    the disk holds a ceiling (`act-mark/mark.json`, raised a block ahead) that every number handed
+    out stays below, and a restart begins at the higher of that ceiling and the clock.
+    An act reads the *current* number under the same lock the list takes a new one under, and
+    writes it to the session's meta as `personActMark` (at most once per number and session, so a
+    key press at an unchanged number costs a map lookup and no disk write), under the **read** side
+    of that session's retire gate. So "the act came after that list" is exactly
+    `personActMark >= n`. Order is decided by this number alone: no clocks are compared and nothing
+    is inferred from the session's state.
+    `POST /sessions/{name}/retire` takes an optional body `{"ifNoActSince": n}`. Under each
+    member's gate, before anything is marked, a member that carries no mark and whose
+    `personActMark >= n` is released from this retire: the same write a person's start after the
+    retire began makes (`retireClearedID` = this retire's id), so `releasedFrom` /
+    `releasedAncestor` and the walk's exclusion of everything under it are the one path; the answer
+    says `released: true` with the real state, a released root ends the retire, `complete` is false.
+    A member this retire has already marked is not looked at again: an act that came after the
+    mark found a retired session. So an act that races a retire ends in one of two states, released
+    or retired with the act arriving at a retired session. The condition is kept in the retire's
+    intent (`ifNoActSince`), so the start-up recovery applies the same one. No body, or 0, is the
+    retire as before.
+    What counts as an act (when in doubt it is one): `POST /start` unless it is automatic
+    (the in-process mark, or `?origin=automatic`, which the Control Plane's scheduler sends; a caller
+    that says nothing counts as deliberate, a relay of the Console's Start by an older Control Plane
+    included); `/input` that carries none of the origin fields (`source` of any value,
+    `peer_from`, `peer_intent`, `report_to`, `schedule_id`, `schedule_slot`, `schedule_delivery`, nor
+    the `/mcp` stamp; `inputCarriesOrigin`, not the mirror's `typedByMember`), prompt, keys and seq alike; `/turn` start and steer; `/respond`,
+    `/answer`, the permission and plan decisions (the automatic plan review sets `expect_plan` and
+    is not one), a carried answer (to a stopped session it is a person's start, in `/start`'s order under the retire
+    gate's read side: record the act, launch, then take the retired mark off after its own launch; a
+    failed launch leaves the mark, and a mark that cannot be cleared answers `retire_clear_failed`);
+    a driver switch and a route switch: these two go round `/start`, so each holds the retire gate's
+    read side across the launch and is refused with `409 session_retired` on a session a retire has
+    marked (resume it first); the chat bridge's replies and button clicks (`injectSessionPrompt` with a member origin);
+    keystrokes in the terminal pane (`/ws/pty`, recorded before the lifecycle gate is taken), except
+    a write made only of focus reports (`ESC [ I`, `ESC [ O`, one or several): a member who
+    switches the browser tab sends one, and it must not release a session nobody touched. It is the
+    only exception, because a byte grammar cannot tell the terminal's other replies from keys
+    (xterm.js sends Shift+F3 as `ESC [ 1 ; 2 R`, a cursor position report by grammar) and no
+    xterm.js key produces those two sequences. Every other write is an act, a focus report
+    followed by any byte or cut across two writes included. Limit: a person who pastes the literal
+    bytes `ESC [ I` or `ESC [ O` with bracketed paste off sends exactly a focus report, and it is
+    not counted. Failing
+    to get the gate's read side is not evidence that the session is marked (a pending retire also
+    stops new readers while a long `/start` holds one), and a retired mark in the meta may be an
+    older retire's: the key is held until it can record under the read side (on a session the retire
+    has by then marked, the "act arrives at a retired session" state), and dropped after 30 s. Not acts: the watch wake, the plan-review reviewer's start,
+    input with an origin (peer, schedule, `/mcp`, notice, auto-resume, a queue delivery's prompt).
+    A retire whose `ifNoActSince` is above the Agent's own counter (a restored older state file)
+    cannot be ordered here, so it reads as an act: the tree is released, never retired. The
+    monotonic guarantee holds while the state file survives. Restoring an older copy of
+    `act-mark/mark.json` is not enough to break that by itself, because a restart begins at the
+    higher of the restored ceiling and the clock, but a number handed out before the restore can be
+    reused when it is above both (the clock is behind it, or the restore falls inside the block
+    reserved ahead of the clock), and a retire carrying such a number cannot be told from one that
+    was reused. That case is closed by an **incarnation** (#4265): a random value made each time the counter
+    is loaded (every Agent start), kept only in memory. It is deliberately **not** made when the
+    state file is created: an older copy of the file would carry the same identity and the restore
+    would go unseen, whereas a value that lives only in the process cannot be restored. The list
+    carries it as `"actIncarnation"` beside `actMark` (only when the mark is sent), the Control Plane
+    echoes it as `actIncarnation` in the retire body, and an act records it beside its mark
+    (`personActIncarnation` on the meta; an act of another run is rewritten with this run's identity but
+    keeps the higher number, so a caller that compares numbers only still sees it as after its list). Nothing is refused on a mismatch: each session of the tree is judged with what its own
+    meta knows (`actAfterList`). **(a)** No identity sent, or this run's: the numbers are compared as
+    before. **(b)** The list is of another run and the act was recorded in this one: a list of an
+    earlier run was taken before this process started, so the act is after it, and the session is
+    released whatever the numbers say (this is the restore case: the reused numbers are handed out in
+    the run after the restore, and it is also the ordinary case of a person who starts a session
+    after a restart while its retire is pending). **(c)** The list is of another run and the act
+    carries that run's identity: the same run, the numbers are compared. **(d)** The act carries a
+    third identity, or none (recorded before the upgrade): the numbers are compared as before. (d) is
+    the remaining gap: it needs two restarts with the retire still pending and a rolled-back counter.
+    A retire with no identity (an older Control Plane) is (a). The retire intent keeps the identity,
+    so the recovery after a restart judges each session by the same rule.
+  - **A meta that cannot be read is in doubt.** The retire decides, and writes the mark or the
+    release, in one checked meta update on the meta that update reads under the meta lock, and ends
+    subscriptions and stops only after the mark is written durably (a mark or release that could not
+    be written, or a meta unreadable inside the update, ends and stops nothing: the member is
+    reported in `unended`). A member
+    whose meta exists but cannot be read, or whose ancestor's cannot, is neither marked nor stopped
+    in that pass and is reported in `unended` (so `complete` is false and the Control Plane repeats);
+    the start-up recovery keeps the intent of a root it cannot read. The same holds for the walk's
+    list: a file in the sessions directory that cannot be read may be a child, so it is named in the
+    root's `unended` and the answer is never `complete`; a retire of a root whose meta cannot be read
+    is `503 meta_unreadable`, not 404. An automatic `/start` of such a session is refused with
+    `409 session_retired` (also when the meta was already unreadable at the lifecycle gate; a person's start gets `503 meta_unreadable`), and a subscription is barred for it. The person-act record
+    (`recordPersonAct`) returns an error for it instead of reading as "already recorded".
+  - **A meta broken for good is set aside at Agent start** (`SetAsideBrokenMetas`, in `serve()` before
+    anything is started or any request accepted). A `*.json` that cannot be read and has no tmux
+    session of that name is renamed in place to `<name>.json.broken-<unix seconds>` (never deleted;
+    no walker takes that name), and one line is logged. After that every reader sees the session as
+    absent, so it no longer keeps a retire from answering `complete`. To repair it, fix the file and
+    rename it back to `<name>.json`: it is a session again, and it carries no retired mark it was
+    never given. A file whose tmux session exists is left in place and logged: something runs that
+    the Agent cannot describe, so it stays in doubt (a tmux probe counts as "absent" only for exit 1 with tmux's own "can't find session" / "no server running" / missing-socket message; a timeout, another exit or e.g. "Permission denied" counts as "may be running"). The whole set-aside is also skipped, with one log line
+    giving the number of files left in doubt, while any Managed runtime the Agent adopts after a
+    restart may be up: the opencode `serve` daemon and the codex app-server (`MayBeRunning`: only a
+    refused connection or a missing unix socket says "not running"). The other Managed kinds are the
+    Agent's own stdio children or have no process, so they cannot be adopted. A new adoptable runtime
+    needs a probe in `SetAsideBrokenMetas`'s call in `serve()`. The runtime checks above are not relaxed.
+  - The mark `retiredAt` on the meta is what keeps the ended things ended: from the moment it is
+    written, the watch sink never starts or injects into the session, a Managed input of an
+    automatic origin is refused with `409 session_retired` (one of a deliberate origin starts the
+    session, below), an automatic `/start` is refused, the session
+    reserves no child slot, the engine refuses new subscriptions and built-ins for it, and a
+    scheduled usage-limit resume is refused. A retire's intent (root and a retire id) is kept on disk and the Agent
+    finishes an interrupted one (tree included) at its next start, reading each member under its
+    gate: the mark of that retire is finished, the tombstone a person's start leaves in the same
+    meta write (`retireClearedID`) is left alone, and a session with neither was never reached and
+    is marked for the first time. The usage-limit booking path refuses a marked session, so the
+    retire cancels whatever the episode holds. Lock order: a retire takes its root's lock first; every start and input
+    takes the lifecycle gate, then the session's retire gate.
+    `POST /sessions/{name}/start` clears it, so a person resuming the session from the Console
+    makes it an ordinary session again.
+  - **Input to a stopped Terminal session.** `POST /sessions/{name}/input` to a session with no
+    tmux session answers `409 not_running`, or `409 session_retired` when auto-run stopped it
+    (the retired mark). That includes `{"prompt", "when_ready": true}`, which used to answer
+    `202` and drop the prompt after a silent wait. `when_ready` is refused only when no launch is
+    in flight (`launching`, marked by `startSessionTmux` and by the route and driver switch
+    handlers); from the launch itself (`startSessionTmux`) onward, and for the whole route and driver switch,
+    it is accepted and waits for the pane; the gap before a create's launch and a start's wait on
+    the lifecycle gate is not marked. A `202` marks `initialPromptState` pending unless it is
+    already delivered or pending, and a give-up settles it `failed`; a session with no meta yet,
+    or one already delivered, has the give-up in the log only. A prompt is not held for a later
+    start. The MCP `send_to_session` resumes on `session_retired` as on `not_running`.
+  - **What starts a retired session again** (#4249; ADR 0137 §6, note of 2026-11-16). A deliberate
+    act does, and clears the mark: the member's (Start, a carried answer, a message typed to a
+    Managed session) or one of the member's own sessions' or connections' (a peer or operator
+    message, `resume_session`). What fires by itself never does (a schedule, a watch or timer
+    notice, a booked usage-limit resume, pull request feedback, a plan-review reviewer): it is
+    refused with `409 session_retired` and the mark stays. Both execution methods follow one rule.
+    - `POST /start` is automatic when the in-process mark is on the request or the query says
+      `origin=automatic` (`StartOriginQuery`, `startIsAutomatic`), or `peer_from=<an auto plan reviewer of
+      the session>` (the start that precedes a peer message); anything else, an unknown value
+      included, is deliberate. An automatic start records no act and is refused on a retired
+      session. A Control Plane older than this sends no parameter (its schedule's start then reads as
+      deliberate, as before); an Agent older than this ignores it.
+    - A Managed input to a retired, stopped session (`resumeManagedAs`) is deliberate when the
+      member typed it (no origin field; `discord`, `slack`), a peer sent it (`peer_from`), an operator
+      sent it (`source` `operator`, or none with `report_to`), or it came over `/mcp` (`source`
+      `mcp`, stamped by the route). It is automatic when it carries `schedule_id`, `schedule_slot` or
+      `schedule_delivery` or any other `source` (`schedule`, `schedule-manual`, `notice`,
+      `auto-resume`, `queue`, `spawn`, one nobody knows): in doubt it is not deliberate
+      (`deliberateInput`, `deliberateOrigin`). A peer message from a reviewer the Agent runs for the
+      session's own plan review is automatic (`planReviewerAutoReply`): the evidence is that the reviewer
+      entry has an auto loop at all, not that it is enabled now, so a refused, spooled or late resend
+      keeps its origin. The start that precedes a peer message to a stopped session says who sends it
+      (`?peer_from=`, `StartPeerFromQuery`) and is refused the same way; the plan review's own
+      follow-up to its reviewer is automatic whatever its body says (`autoInputKey`).
+    - A deliberate Managed input follows `/start`'s order under the read side of the session's
+      retire gate, taken inside `resumeManagedAs` and held from the check to the end of the launch:
+      record the act, launch, then take the mark off. A launch that fails leaves the mark; a meta
+      that cannot be read is in doubt (refused, not launched); a mark that cannot be cleared answers
+      `retire_clear_failed`, as `/start` does. Lock order is the lifecycle gate, then the retire gate,
+      and no path takes the read side twice. A message to a running session, or to a stopped one that
+      is not retired, is judged as before: the member's own bare `/input` and `/turn` start/steer are
+      recorded as an act by `notePersonAct`, a message that carries an origin (peer, operator, `/mcp`) is
+      not. The start of a retired session is the one place such a message records an act.
+    - Controls that deliver no message stay refused on a retired, stopped Managed session: an
+      interrupt, a queue edit, a reply to an interaction by id, a settings read or change, a chat
+      bridge button pick.
+- **How a queue delivery's first turn ended** (ADR 0137 §7): `queueTurn: {outcome, ms, endedAt}`
+  on the row of a session that has `queueDelivery`. `outcome` is `clean`, `turn-failed` or
+  `turn-aborted`, the values a scheduled run records, and empty for a kind that records no
+  reason. It lives in its own ledger (`status.FirstTurn`), armed before the prompt is delivered
+  and settled by the first end that follows exactly one turn start (a driver's own turn start
+  counts as one whatever the record said; the create's optimistic working write is confirmed only by
+  the start of the delivery's own input, by its ClientMessageID, and any other start, a start with no
+  id, or an Agent restart that finds it unconfirmed voids the ledger; the first prompt id is kept too), so a stop does not delete
+  it and a later turn never changes it. When that cannot be shown (a start or an end was
+  missed, the status deleted by a stop in between) the field stays absent for good.
+  A first turn the person interrupts reads `turn-aborted`, so the breaker counts it: a Managed
+  driver's cancelled end marks the open ledger (`status.NoteFirstTurnCancelled`; the status
+  record's own end reason stays empty), and a Terminal claude session, whose Esc fires no Stop
+  hook, is settled by the pane heal (`claude.HealIdle`) from the `[Request interrupted by user…]`
+  record in the transcript, only when that record is not older than the turn's start. Kinds whose
+  Terminal turn has no such evidence leave the field absent, or with no outcome, and the
+  one-minute rule of the breaker covers them.
+  A create that fails to start its session (the tmux launch or the Managed runtime) removes the
+  ledger it armed. A ledger that is still left (a meta that could not be written after the start,
+  or an Agent that died in between) is removed at Agent start by `sessionx.SweepFirstTurnOrphans`:
+  only when no session meta has its sid and it was armed more than a day ago, and never in a round
+  where the meta directory or a meta file cannot be read or parsed (a missing meta directory counts: it may be
+  a store that is not mounted, so a fresh Agent with no session yet keeps its old ledgers until the first meta exists).
 - **Every path that folds a session away promotes its carried work first**
   (`PromoteCarriedFor`, before any kill or handle drop). A new path of that kind must do
   the same.
@@ -242,7 +547,7 @@ and each declares its process model in `Capabilities.ProcessModel`
 time. Each one is a contract in the code; claude, codex and opencode are the worked
 examples below. Which kind supports which driver, and
 how a user signs in to each, are [ref/agents](../../guide/ref/agents.md) (sign-in is
-its [How to sign in](../../guide/ref/agents.md#how-to-sign-in) section); the sign-in
+its [Sign-in methods](../../guide/ref/agents.md#sign-in-methods) section); the sign-in
 flows are [08](08-integrations.md).
 
 - **Launching in tmux, and holding the id** (kinds with a Terminal route): the kind's
@@ -508,6 +813,11 @@ The same approach as cmux.
     session.
   - History the other backend has not seen is replayed on the next send
     (`syncProviderPrompt`), the same path as a fallback.
+- **`POST /chat/ask`** is one stateless advisory turn with tools off. A request that
+  names an assistant (id, then exact name) carries that assistant's persona, model and
+  knowledge, and an unknown name is `404 chat_assistant_not_found`. A request that names
+  none (the Console's memo Tidy and spoken summary) gets a plain turn: no assistant
+  persona (the generic chat persona and output rules still apply), no knowledge, the default available headless agent and its default model.
 
 ### Which language a prompt is written in
 

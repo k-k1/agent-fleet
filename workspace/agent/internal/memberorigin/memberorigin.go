@@ -54,6 +54,10 @@ const (
 	// replayCap bounds the nonce cache. Past it, with nothing expired to drop, a mark is refused
 	// rather than accepted unrecorded: a full cache must never become a replay window.
 	replayCap = 4096
+	// readReplayCap bounds the nonces of signed reads (GET) on their own. A read is polled, so
+	// it must not be able to fill the cache the writes share: with this cap, any number of
+	// reads leaves the whole of replayCap for writes.
+	readReplayCap = 1024
 )
 
 // Error codes. A refused mark answers 403, a missing configuration 503: the feature is off, not open.
@@ -88,6 +92,8 @@ var (
 	mu     sync.Mutex
 	cfg    *config
 	nonces = map[string]int64{} // nonce -> exp (unix)
+	// readNonces is nonces for signed reads, under readReplayCap.
+	readNonces = map[string]int64{}
 	// startedAt fences replay across a restart: the nonce cache lives in this process only. A mark
 	// the previous process accepted had iat at most clockSkew past that process's clock, which was
 	// before this start; so every mark with iat < startedAt+restartFence is refused, whatever the
@@ -111,6 +117,7 @@ func Reload() {
 	defer mu.Unlock()
 	cfg = nil
 	nonces = map[string]int64{}
+	readNonces = map[string]int64{}
 }
 
 func loadLocked() *config {
@@ -223,21 +230,25 @@ func VerifyHashAt(r *http.Request, bodySHA256 string, t time.Time) (Claims, erro
 		return Claims{}, &Error{Status: http.StatusServiceUnavailable, Code: CodeUnavailable,
 			Msg: "the workspace's agent started moments ago; try again in a minute"}
 	}
-	if _, seen := nonces[cl.Nonce]; seen {
+	seenNonces, limit := nonces, replayCap
+	if cl.Method == http.MethodGet {
+		seenNonces, limit = readNonces, readReplayCap
+	}
+	if _, seen := seenNonces[cl.Nonce]; seen {
 		return Claims{}, invalid("replayed")
 	}
-	if len(nonces) >= replayCap {
-		for n, exp := range nonces {
+	if len(seenNonces) >= limit {
+		for n, exp := range seenNonces {
 			if exp <= t.Unix() {
-				delete(nonces, n)
+				delete(seenNonces, n)
 			}
 		}
-		if len(nonces) >= replayCap {
+		if len(seenNonces) >= limit {
 			return Claims{}, &Error{Status: http.StatusServiceUnavailable, Code: CodeUnavailable,
 				Msg: "too many member requests in flight; try again in a minute"}
 		}
 	}
-	nonces[cl.Nonce] = cl.Expires
+	seenNonces[cl.Nonce] = cl.Expires
 	return cl, nil
 }
 
@@ -340,6 +351,11 @@ func Require(maxBody int64, next http.Handler) http.Handler {
 			httpx.WriteErr(w, http.StatusRequestEntityTooLarge, "too_large", "request body is too large")
 			return
 		}
+		// A signed read has no body: one that carries bytes is not what the CP signs.
+		if r.Method == http.MethodGet && len(body) > 0 {
+			httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "a read takes no request body")
+			return
+		}
 		cl, err := Verify(r, body)
 		if err != nil {
 			var e *Error
@@ -351,8 +367,9 @@ func Require(maxBody int64, next http.Handler) http.Handler {
 			return
 		}
 		// The CP signs JSON only; a text/plain body is what a cross-origin page sends without a
-		// preflight, so it is refused here as well.
-		if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+		// preflight, so it is refused here as well. A GET has no body to forge: a signed read
+		// carries no content type, and a cross-origin page cannot read its answer.
+		if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); r.Method != http.MethodGet && (err != nil || mt != "application/json") {
 			httpx.WriteErr(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "member writes take application/json")
 			return
 		}

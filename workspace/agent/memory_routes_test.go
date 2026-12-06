@@ -17,6 +17,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -81,6 +82,9 @@ func TestMemberWriteRoutesRequireTheMark(t *testing.T) {
 		"/agents/memory/entries/lint-terms",
 		"/agents/memory/entries/purge",
 		"/agents/memory/entries/project-move",
+		"/agents/memory/entries/supersede-document",
+		"/agents/memory/entries/document-retarget",
+		"/agents/memory/entries/document-restore",
 		"/agents/memory/snapshots",
 		"/agents/memory/import/apply",
 		"/agents/memory-review/runs/revert",
@@ -113,6 +117,9 @@ func TestMemberWriteRoutesAdmitAMarkedRequest(t *testing.T) {
 		"/agents/memory/entries/lint-terms",
 		"/agents/memory/entries/purge",
 		"/agents/memory/entries/project-move",
+		"/agents/memory/entries/supersede-document",
+		"/agents/memory/entries/document-retarget",
+		"/agents/memory/entries/document-restore",
 		"/agents/memory/import/apply",
 		"/agents/memory/snapshots",
 		"/agents/memory-review/runs/revert",
@@ -209,10 +216,16 @@ func TestMemberOriginRoutesAgreeWithTheControlPlane(t *testing.T) {
 	var agent []string
 	for _, line := range strings.Split(string(golden), "\n") {
 		method, path, ok := strings.Cut(strings.TrimSpace(line), " ")
-		if !ok || method != http.MethodPost || !(strings.HasPrefix(path, "/agents/memory/") || strings.HasPrefix(path, "/agents/memory-review/") || strings.HasPrefix(path, "/agents/memory-consolidation/")) {
+		// The held-call list is the one signed read (a GET, no body).
+		isRead := method == http.MethodGet && path == "/mcp-elicitations"
+		if !ok || !isRead && (method != http.MethodPost || !(strings.HasPrefix(path, "/agents/memory/") || strings.HasPrefix(path, "/agents/memory-review/") || strings.HasPrefix(path, "/agents/memory-consolidation/") || path == "/connections/unusable/remove" || path == "/mcp-elicitations/answer")) {
 			continue
 		}
-		req := httptest.NewRequest(method, path, strings.NewReader("not json"))
+		var reqBody io.Reader = strings.NewReader("not json")
+		if isRead {
+			reqBody = nil
+		}
+		req := httptest.NewRequest(method, path, reqBody)
 		req.Header.Set("Authorization", "Bearer agent-token")
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, req)

@@ -14,8 +14,9 @@
 // wrapper injects cookie auth, the X-AF-Tenant header and the 401 → AuthExpiredModal latch,
 // so there is no need for the WS-style query-param auth special case.
 import { rel } from "../api/client.ts";
+import { subscribeFoldScope } from "../../lib/foldStore.ts";
 
-export type PushStream = "workspace" | "sessions" | "stats" | "notifications" | "workitems" | "engines";
+export type PushStream = "workspace" | "sessions" | "stats" | "notifications" | "workitems" | "engines" | "provided_routes" | "provided_routes_admin";
 // data is exactly the per-stream REST response shape; validating it is the applying side's
 // (the store's) job.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -290,10 +291,16 @@ export function startPushChannel(): () => void {
   window.addEventListener("focus", onFocus);
   document.addEventListener("visibilitychange", onVis);
   window.addEventListener("online", onOnline);
+  // The stream belongs to the scope (user, tenant) it was opened under. A switch drops it in the
+  // same tick the scope changes, so no frame of the previous scope is applied between that and the
+  // App effect's own restart (which follows the settings load), and a whoami that lands late
+  // re-opens it for the new scope too.
+  const unScope = subscribeFoldScope(restartPush);
   resumeHook = resume;
   armIdle(IDLE_PAUSE_MS);
   void connect();
   return () => {
+    unScope();
     stopped = true;
     resumeHook = null;
     for (const ev of inputEvents) window.removeEventListener(ev, onInput, passive);

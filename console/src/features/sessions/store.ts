@@ -3,10 +3,11 @@
 // God-context slice + its "bumpSessions" counter — callers just call refresh().
 // Only publishes on an actual change (serialized compare) — an unconditional 4s
 // repaint flickered the terminal cursor in the old console.
-import { createElement } from "react";
+import { createElement, useSyncExternalStore } from "react";
 import { create } from "zustand";
 import { api, errDetail, getTenant, getUser, isTransientErr } from "../../core/api/client.ts";
 import { pushHealthy, pushStamp } from "../../core/push/events.ts";
+import { foldScopeKey, subscribeFoldScope } from "../../lib/foldStore.ts";
 import { useWorkspaceStore, wsRunning } from "../../core/store/workspace.ts";
 import { dismissToast, toast } from "../../ui/toast.ts";
 import { t as tr, tMaybe } from "../../lib/i18n/index.ts";
@@ -19,15 +20,25 @@ interface SessionsStore {
   /** A list has arrived at least once. Before that, a session missing from `sessions` is
    *  "not loaded yet", not "gone" — and an empty workspace is a real, loaded answer. */
   loaded: boolean;
+  /** The fold scope (foldScopeKey) the list was asked for; null until a list has arrived. The
+   *  list stays on screen for a moment after a tenant or member switch, and a fold pressed on one
+   *  of those rows would write into the new scope's stored folds (see useSessionListIsCurrent). */
+  owner: string | null;
   /** Global "open the start hub" signal (launch flow Ph2): the WS bar's start button
    * and onboarding bump this; StartHost — which owns the StartModal —
    * watches it. */
   startTick: number;
+  /** The stage the next hub opens on: null = the places list. Set by openStartAt, and read once by
+   *  the hub when it mounts. */
+  startStage: "ssm" | null;
   openStart(): void;
+  /** Open the Start hub directly on its SSM host picker (the Terminal view's "SSM session"). */
+  openStartAt(stage: "ssm"): void;
   refresh(): Promise<void>;
   /** Publish a session list (poll result or pushed api/events frame) — only on
-   * an actual change (serialized compare, see the header note). */
-  applyList(list: Session[]): void;
+   * an actual change (serialized compare, see the header note). `owner` is the fold scope the
+   * list was asked for; a frame or a caller that does not say is taken to be for the scope now. */
+  applyList(list: Session[], owner?: string): void;
   /** Reflect a successful deletion-lock toggle before the next list refresh. */
   setLocked(name: string, locked: boolean): void;
   setKeepAwake(name: string, keepAwakeUntil: string): void;
@@ -45,13 +56,20 @@ const scopeNow = () => `${getUser()}\u0000${getTenant()}`;
 
 let ser = ""; // last published serialization (module-level: not render state)
 
+// Request order of refresh(): the newest fetch that has been applied.
+let refreshSeq = 0;
+let appliedSeq = 0;
+
 export const useSessionsStore = create<SessionsStore>((set, get) => ({
   sessions: [],
   loaded: false,
+  owner: null,
   startTick: 0,
-  openStart: () => set((s) => ({ startTick: s.startTick + 1 })),
+  startStage: null,
+  openStart: () => set((s) => ({ startTick: s.startTick + 1, startStage: null })),
+  openStartAt: (stage) => set((s) => ({ startTick: s.startTick + 1, startStage: stage })),
 
-  applyList(list: Session[]) {
+  applyList(list: Session[], owner = foldScopeKey()) {
     // The only place the moment a session starts waiting on a human can be observed —
     // both the poll and the push path go through applyList. It sits before the change
     // comparison below so every arriving list is seen, whether or not it gets published;
@@ -64,6 +82,9 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
       ser = s;
       set({ sessions: list });
     }
+    // Outside the change check: a switch to a tenant whose list serializes the same must still
+    // move the owner, or the folds would stay inert for good. `sessions` keeps its identity.
+    if (get().owner !== owner) set({ owner });
   },
 
   setLocked(name: string, locked: boolean) {
@@ -88,6 +109,10 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
 
   async refresh() {
     const stamp = pushStamp("sessions");
+    const seq = ++refreshSeq;
+    // The scope the request goes out under; the answer is that scope's list even if the member
+    // has switched since.
+    const owner = foldScopeKey();
     try {
       const d = await api("api/sessions");
       // A pushed frame that arrived while this fetch was in flight is at least
@@ -101,7 +126,12 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
       // channel is healthy. The repos store has guarded this since it wedged the rail on
       // its own empty state; this list needs the same guard for the same reason.
       if (isTransientErr(d)) return;
-      get().applyList(d.sessions || []);
+      // A fetch that started later and has already been applied is newer than this one, however
+      // the two responses were ordered on the way back: a poll sent while the workspace was up
+      // must not put its alive rows over the list fetched after the stop.
+      if (seq < appliedSeq) return;
+      appliedSeq = seq;
+      get().applyList(d.sessions || [], owner);
     } catch {
       // KEEP the last known list. Publishing [] here wiped every row on any transient
       // failure — most reliably in the 502 window while the workspace agent comes up
@@ -179,10 +209,36 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
  * (api/events — the poll is the fallback). Returns cleanup (StrictMode-safe). */
 export function startSessionsPolling(): () => void {
   const load = () => {
-    if (document.hidden || pushHealthy() || !wsRunning(useWorkspaceStore.getState().state)) return;
+    if (document.hidden) return;
+    // A list asked for another scope keeps the Active view's folds inert, so until one for the
+    // scope now arrives the poll runs whatever push or a stopped workspace would excuse: a frame
+    // is sent only on a change, and a read that failed after a switch would never be retried.
+    const stale = !sessionListIsCurrent(useSessionsStore.getState().owner, foldScopeKey());
+    if (!stale && (pushHealthy() || !wsRunning(useWorkspaceStore.getState().state))) return;
     void useSessionsStore.getState().refresh();
   };
   load();
   const t = setInterval(load, 4000);
-  return () => clearInterval(t);
+  // A tenant or member switch, or a whoami that lands late, changes the scope without a tenant
+  // change the App effect would see: ask for the list of the new scope at once. A hidden tab
+  // asks when it is shown again (the poll above).
+  const unScope = subscribeFoldScope(() => {
+    if (!document.hidden) void useSessionsStore.getState().refresh();
+  });
+  return () => {
+    clearInterval(t);
+    unScope();
+  };
 }
+
+/** True when the list on screen was asked for the scope the fold keys are in now. Right after a
+ *  tenant or member switch it is the previous scope's until the next list arrives, and a fold
+ *  pressed on one of its rows must change nothing that is stored. Nothing received yet counts as
+ *  current: there are no rows to press. */
+export function useSessionListIsCurrent(): boolean {
+  const scope = useSyncExternalStore(subscribeFoldScope, foldScopeKey);
+  const owner = useSessionsStore((s) => s.owner);
+  return sessionListIsCurrent(owner, scope);
+}
+
+export const sessionListIsCurrent = (owner: string | null, scope: string): boolean => owner === null || owner === scope;

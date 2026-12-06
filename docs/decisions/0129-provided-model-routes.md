@@ -202,7 +202,11 @@ an order of magnitude, and the budget alone does not say which one the tenant me
     - **The CP builds the upstream request.** The host and Region come from the source registration; the role ARN and the
       external id from the CP database. A caller-supplied URL, Region, role, external id or tag is refused, not ignored.
       Of the caller's headers only `content-type`, `accept` and a named list of Bedrock request headers pass (the list
-      is written per operation when it is built); the caller's `Authorization` never does.
+      is written per operation when it is built); the caller's `Authorization` never does. The headers an AWS ALB in front
+      of the CP may add are dropped, neither refused nor passed: `X-Amzn-Trace-Id`, `X-Forwarded-For`, `X-Forwarded-Proto`,
+      `X-Forwarded-Port`, and its TLS and mutual-TLS metadata under their standard names, each by exact name. Every other
+      header follows the caller-header rules: an ALB's OIDC headers are refused, and a renamed TLS header is judged by its
+      new name.
     - **Operations and models are checked at the CP, not only at the Agent.** Only `POST` on
       `/model/<id>/{invoke,invoke-with-response-stream,converse,converse-stream}` and, from Q7, `/openai/v1/responses`.
       The model id is taken from the path (URL-decoded once) or, for Responses, from the body, and must equal an entry of
@@ -668,3 +672,17 @@ None of these was exercised against AWS; each is also linked at the claim it sup
   (CP `writeRouteRefusal`, Agent `wireStatus`) now send 403 and 409 refusals (grant off, profile unmarked, model not
   allowed, source gone) as 412, and keep 401 for the token and the AWS login. opencode reads `x-should-retry` before any
   status, so it does not retry either. Unverified against a real provided route.
+
+- 2026-11-18, events stream (#4371): D3's fourth place is now a stream on `/api/events`, `provided_routes`, framed as
+  `{"rev":"<digest>"}` for the subscriber's own tenant only, sent to that tenant's admins and super_admins alone (a plain
+  member cannot read the values, so even the timing is withheld). The stream is poll-and-diff, so there is no publish call:
+  the CP digests the tenant's grant, policy and member overrides (the values, not `updated_at`, whose one-second
+  resolution would hide a second save) and frames when the digest moves, which also reaches subscribers on other
+  replicas. A save on the serving replica drops the cached digest so the next tick sees it; a save on another
+  replica is seen within 3 s. A refused or no-op PUT changes no value and so sends nothing. The frame carries no
+  amounts, ids or names. The tenant Model access view reads again on a
+  moved digest; a hidden view, or one holding unsaved edits, owes one read and pays it when shown or when the edits
+  are gone. Left: a super_admin looking at another tenant's page, the admin tenant table's grant cells (`GrantCell`)
+  and the deployment-source PUT do not follow the stream (it carries the subscriber's own tenant only). Unverified against a live deployment.
+- 2026-11-20, source state in the tenant view (#4403): `TenantView` carries `source_registered` and `source_active`, the only facts about the deployment source a tenant is told (never the role, account or Region). When the source is not registered or is switched off, no grant is usable, and the tenant Model access page says so (nothing the tenant can do; the operator must enable the source) instead of listing the route as usable. A failed read is an error, never "off"; an older CP without the fields draws as before.
+- 2026-11-20, events stream remainder (#4371): (1) the tenant's `provided_routes` digest now also covers what the tenant's own view says of the deployment source (registered, on, model list), so a source PUT moves every tenant admin's frame; it still carries nothing of the operator's side. (2) A new `provided_routes_admin` frame, `{"rev":"<digest>"}` only, goes to super_admins alone (a tenant_admin or member is never sent it, so not even its timing): it digests every tenant's grant, policy and member overrides plus the whole source registration (including operator-side values, hashed, never shown). The Console reads again on it in a super_admin's view of another tenant, the tenant table's grant cells and the source editor. **Who receives what is widened in one way only: super_admins get this second frame; tenant admins and the subscriber's own-tenant rule are unchanged.** (3) Members are deliberately still sent no frame: they have no Model access view to refresh, and even the timing of a grant or budget change is withheld (D3 above); a member's launch dialog keeps following the catalogue it already follows.

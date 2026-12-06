@@ -41,6 +41,12 @@ type upstream struct {
 	mu      sync.Mutex
 	reqs    []seen
 	handler func(w http.ResponseWriter, r *http.Request, n int)
+	// tools is the body answered to the relay's own tools/list read (relay_elicit_params.go), which
+	// is kept out of reqs so a test counts only the calls it sent. Empty: no tools.
+	tools string
+	lists []seen
+	// listHandler, when set, answers the tools/list read instead of tools.
+	listHandler func(w http.ResponseWriter, r *http.Request, id json.RawMessage)
 }
 
 func newUpstream(t *testing.T, h func(w http.ResponseWriter, r *http.Request, n int)) *upstream {
@@ -48,11 +54,32 @@ func newUpstream(t *testing.T, h func(w http.ResponseWriter, r *http.Request, n 
 	u := &upstream{handler: h}
 	u.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
+		if bytes.Contains(b, []byte(`"method":"tools/list"`)) && bytes.Contains(b, []byte(`"id":"af-relay-`)) {
+			u.mu.Lock()
+			u.lists = append(u.lists, seen{r.Method, r.RequestURI, r.Header.Clone(), string(b)})
+			tools, lh := u.tools, u.listHandler
+			u.mu.Unlock()
+			var m struct {
+				ID json.RawMessage `json:"id"`
+			}
+			_ = json.Unmarshal(b, &m)
+			if lh != nil {
+				lh(w, r, m.ID)
+				return
+			}
+			if tools == "" {
+				tools = `{"tools":[]}`
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":`+string(m.ID)+`,"result":`+tools+`}`)
+			return
+		}
 		u.mu.Lock()
 		u.reqs = append(u.reqs, seen{r.Method, r.RequestURI, r.Header.Clone(), string(b)})
 		n := len(u.reqs) - 1
 		h := u.handler
 		u.mu.Unlock()
+		r.Body = io.NopCloser(bytes.NewReader(b)) // a handler may read the request too
 		h(w, r, n)
 	}))
 	t.Cleanup(u.srv.Close)
@@ -421,7 +448,7 @@ func TestRelayAfterDisconnectAnswersWithTheConsoleHint(t *testing.T) {
 	}
 }
 
-func TestRelayRecordsInsufficientScopeAndPassesA403WithoutTheChallenge(t *testing.T) {
+func TestRelayRecordsInsufficientScopeAndTellsTheCLIWithoutTheChallenge(t *testing.T) {
 	up := newUpstream(t, func(w http.ResponseWriter, r *http.Request, _ int) {
 		w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="mcp:read mcp:write", resource_metadata="http://127.0.0.1:1/prm"`)
 		w.WriteHeader(http.StatusForbidden)
@@ -430,14 +457,21 @@ func TestRelayRecordsInsufficientScopeAndPassesA403WithoutTheChallenge(t *testin
 	e := newRelayEnv(t, up)
 	resp := e.do(http.MethodPost, relayPath(), strings.NewReader("{}"), nil)
 	body := readAll(t, resp)
-	if resp.StatusCode != http.StatusForbidden || body != "needs more" {
-		t.Fatalf("status %d body %q; a 403 and the server's own body pass through", resp.StatusCode, body)
+	// The refusal is told in the relay's words (relay_refusal.go): a 403 would read to the CLI as a
+	// sign-in problem, and the server's own text is not passed on.
+	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(body, "lacks a permission this call needs") || strings.Contains(body, "mcp:write") || strings.Contains(body, "needs more") {
+		t.Fatalf("status %d body %q; a 502 in the relay's words (mcp:write is not a name the Agent can vouch for)", resp.StatusCode, body)
 	}
 	if resp.Header.Get("WWW-Authenticate") != "" {
 		t.Error("the challenge reached the CLI, which would start its own step-up")
 	}
 	st, _ := OAuthStatusOf(relayTestID)
-	if st.State != OAuthStateNeedsMoreOAu || st.StepUpScope != "mcp:read mcp:write" {
+	// mcp:write is not a name the Agent can vouch for: the status shows the known part, and the
+	// recorded grant keeps both for the step-up.
+	if g := currentGrant(relayTestID); g == nil || stepUpFor(g, defOf(relayTestID)) != "mcp:read mcp:write" {
+		t.Errorf("recorded step-up = %+v", g)
+	}
+	if st.State != OAuthStateNeedsMoreOAu || st.StepUpScope != "mcp:read" {
 		t.Errorf("status = %+v", st)
 	}
 	if e.as.tokenCount() != 0 {
@@ -733,12 +767,12 @@ func TestForSessionWritesAnOAuthServerOnlyWhileAGrantIsLive(t *testing.T) {
 			t.Errorf("%s: a static-header server was touched: %+v", kind, p)
 		}
 	}
-	if m, _ := ForAssistant(""); m[relayTestID].URL != e.base+relayPath() || m["mcp-static"].URL != "https://mcp.example.com/mcp" {
+	if m, _ := ForAssistant(""); m[relayTestID].URL != e.base+relayPath()+"?via=assistant" || m["mcp-static"].URL != "https://mcp.example.com/mcp" {
 		t.Errorf("assistant chat: %+v", m)
 	}
 
 	// Not while the grant needs a new sign-in, not while it is gone.
-	markSignInAgain(relayTestID, e.as.url(""), "")
+	markSignInAgain(currentGrant(relayTestID), "")
 	if defs, _ := ForSession(session.KindClaude); find(defs, "hosted") != nil {
 		t.Error("a sign-in-again grant is written")
 	}

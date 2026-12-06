@@ -16,11 +16,15 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentroutes"
 	"github.com/k-k1/agent-fleet/control-plane/internal/providedroutes"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routegateway"
+	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -148,6 +152,8 @@ func (a providedRouteAdmin) put(w http.ResponseWriter, r *http.Request, ident st
 		return
 	}
 	src, err := a.g.PutDeploymentSource(r.Context(), in)
+	// Even a failed PUT can have stored the registration before the activation step failed.
+	invalidateAllProvidedRevisions()
 	var invalid *routegateway.InvalidInputError
 	if errors.As(err, &invalid) {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "invalid_source", err.Error()})
@@ -240,6 +246,7 @@ func (a providedRouteAdmin) putGrant(w http.ResponseWriter, r *http.Request) {
 		writeRouteAdminErr(w, err)
 		return
 	}
+	invalidateProvidedRevision(t.ID)
 	a.audit(r, ident, t.ID, "provided_route.deployment_grant", t.Slug,
 		fmt.Sprintf("granted=%t ceiling_micro=%s", in.Granted, microDetail(in.CeilingMicro)))
 	writeJSON(w, http.StatusOK, grantSaved{in, nonNil(warn)})
@@ -259,6 +266,7 @@ func (a providedRouteAdmin) putPolicy(w http.ResponseWriter, r *http.Request) {
 		writeRouteAdminErr(w, err)
 		return
 	}
+	invalidateProvidedRevision(t.ID)
 	a.audit(r, ident, t.ID, "provided_route.deployment_policy", t.Slug,
 		fmt.Sprintf("members_only=%t member_default_micro=%d", in.MembersOnly, in.MemberDefaultMicro))
 	writeJSON(w, http.StatusOK, policySaved{in, nonNil(warn)})
@@ -296,6 +304,7 @@ func (a providedRouteAdmin) putMember(w http.ResponseWriter, r *http.Request) {
 		writeRouteAdminErr(w, err)
 		return
 	}
+	invalidateProvidedRevision(t.ID)
 	a.audit(r, ident, t.ID, "provided_route.deployment_member", target.UserKey,
 		fmt.Sprintf("granted=%t budget_micro=%s", in.Granted, microDetail(in.BudgetMicro)))
 	writeJSON(w, http.StatusOK, memberSaved{in, nonNil(warn)})
@@ -354,4 +363,196 @@ func providedRouteCreateRefusal(ctx context.Context, membershipID, route string)
 		return &apiError{status, ref.Code, ref.Message}
 	}
 	return nil
+}
+
+// routePolicyCreateRefusal is the credential policy's pre-wake refusal of a create's explicit
+// route (ADR 0138 D12): a session create, a schedule's save and fire. nil for an empty selection,
+// which only the Agent can resolve (D11), and while the tenant's policy restricts nothing.
+func routePolicyCreateRefusal(ctx context.Context, st store.Store, tenantID, route string) *apiError {
+	if e := routepolicysrv.RouteRefusal(ctx, st, tenantID, route); e != nil {
+		return &apiError{e.Status, e.Code, e.Message}
+	}
+	return nil
+}
+
+// agentRoutePolicy reads the "route_policy" capability of a running Agent from its /healthz
+// (routepolicysrv.AgentEnforceCapability). answered is false while it does not answer 200. A seam
+// for tests.
+var agentRoutePolicy = func(ctx context.Context, rt runtime.Runtime) (reported string, answered bool) {
+	if rt == nil || rt.Endpoint() == "" {
+		return "", false
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rt.Endpoint()+"/healthz", nil)
+	if err != nil {
+		return "", false
+	}
+	resp, err := homeKeyHealthzClient.Do(req)
+	if err != nil {
+		return "", false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", false
+	}
+	var r struct {
+		RoutePolicy string `json:"route_policy"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&r) != nil {
+		return "", false
+	}
+	return r.RoutePolicy, true
+}
+
+// agentPolicyRefusal is D12's Upgrade rule, asked once the Workspace is running and before a
+// create is handed to it: a restricted member's create is refused when the Agent does not report
+// that it enforces the policy. A Workspace woken for the create runs the current image; one that
+// was already running may still run an Agent from before enforcement. nil for an unrestricted
+// member, or a kind that runs no model, without asking the Agent anything.
+func agentPolicyRefusal(ctx context.Context, st store.Store, tenantID, kind string, rt runtime.Runtime) *apiError {
+	if agentroutes.RunsNoModel(kind) || !routepolicysrv.Restricted(ctx, st, tenantID) {
+		return nil
+	}
+	reported, answered := agentRoutePolicy(ctx, rt)
+	if e := routepolicysrv.AgentRefusal(reported, answered); e != nil {
+		return &apiError{e.Status, e.Code, e.Message}
+	}
+	return nil
+}
+
+// --- the events stream's provided_routes frame ---
+
+// The events stream's "provided_routes" frame (ADR 0129 D3, the
+// fourth place: the Console is told when a grant or a budget changes).
+//
+// The events stream is poll-and-diff, so there is no publish call: each tick reads one opaque
+// revision of the subscriber's own tenant and a frame goes out only when it changed. That also
+// reaches a subscriber on another CP replica, which an in-process publish from the PUT could
+// not. The frame is `{"rev":"<digest>"}` and nothing else: no amounts, ids or names, and it is
+// built from the subscriber's own tenant alone, so it cannot name another tenant's change; only
+// that tenant's admins (and super_admins) are sent it.
+
+// providedRevisionTTL bounds the per-tenant read the way tenantEngineLimitsTTL does: one query
+// pair per tenant per interval, not per open tab per tick. A save on this replica drops the
+// entry, so only a save on another replica waits it out.
+const providedRevisionTTL = 3 * time.Second
+
+type providedRevisionEntry struct {
+	mu  sync.Mutex
+	at  time.Time
+	rev string
+}
+
+var providedRevisionCache sync.Map // tenantID -> *providedRevisionEntry
+
+// providedAdminTTL bounds the role check the same way: the frame is a signal about values only
+// tenant admins may read (GET .../provided-routes/deployment is tenant_admin or super_admin), so
+// a plain member must get none, not even its timing.
+const providedAdminTTL = 3 * time.Second
+
+type providedAdminEntry struct {
+	at time.Time
+	ok bool
+}
+
+var providedAdminCache sync.Map // identity id + "/" + tenant id -> providedAdminEntry
+
+func providedAdminFor(ctx context.Context, mgr *manager, ident store.Identity, tenantID string) bool {
+	key := ident.ID + "/" + tenantID
+	if v, ok := providedAdminCache.Load(key); ok {
+		if e := v.(providedAdminEntry); time.Since(e.at) < providedAdminTTL {
+			return e.ok
+		}
+	}
+	ok := mgr.tenantAdminFor(ctx, ident, tenantID)
+	providedAdminCache.Store(key, providedAdminEntry{at: time.Now(), ok: ok})
+	return ok
+}
+
+// providedRoutesPayload is the stream's frame for the subscriber's own tenant. ok is false when
+// the subscriber may not read the tenant's provided routes, has no tenant, or the revision cannot
+// be read (a store error drops this tick only).
+func providedRoutesPayload(ctx context.Context, mgr *manager, ident store.Identity, tenantID string) (map[string]any, bool) {
+	if tenantID == "" || mgr == nil || mgr.store == nil || !providedAdminFor(ctx, mgr, ident, tenantID) {
+		return nil, false
+	}
+	v, _ := providedRevisionCache.LoadOrStore(tenantID, &providedRevisionEntry{})
+	e := v.(*providedRevisionEntry)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.rev == "" || time.Since(e.at) >= providedRevisionTTL {
+		rev, err := mgr.store.ProvidedRouteRevision(ctx, tenantID, providedroutes.SourceDeployment)
+		if err != nil {
+			return nil, false
+		}
+		e.rev, e.at = rev, time.Now()
+	}
+	return map[string]any{"rev": e.rev}, true
+}
+
+// invalidateProvidedRevision drops one tenant's cached revision, and the super_admin's, after a
+// committed write, so the next tick reads the stored values instead of waiting out
+// providedRevisionTTL.
+func invalidateProvidedRevision(tenantID string) {
+	providedRevisionCache.Delete(tenantID)
+	dropProvidedAdminRevs()
+}
+
+// invalidateAllProvidedRevisions is for a write every tenant's view depends on: the deployment
+// source (registered, on, its model list).
+func invalidateAllProvidedRevisions() {
+	providedRevisionCache.Range(func(k, _ any) bool { providedRevisionCache.Delete(k); return true })
+	dropProvidedAdminRevs()
+}
+
+func dropProvidedAdminRevs() {
+	providedAdminRevCache.Range(func(k, _ any) bool { providedAdminRevCache.Delete(k); return true })
+}
+
+// The super_admin's frame, "provided_routes_admin" (ADR 0129 D3 gate 4, #4371): one opaque digest
+// over every tenant's grant, policy and member overrides and the deployment source, so a page of
+// another tenant, the tenant table's grant cells and the source editor read again when any of it
+// moves. `{"rev":"<digest>"}` and nothing else, sent to super_admins only: they can read all of
+// it through the REST views, and nobody else may learn even when it changed.
+//
+// The cache is keyed by the store, so two stores in one process (the tests) never share a digest.
+var providedAdminRevCache sync.Map // store.Store -> *providedRevisionEntry
+
+// providedSuperAdminTTL bounds the role re-check. The stream's identity was resolved when it
+// opened, so a demotion (another replica's DemoteSuperAdmins, a DB edit) would otherwise leave the
+// frame flowing; unknown or an error answers false.
+const providedSuperAdminTTL = 3 * time.Second
+
+var providedSuperAdminCache sync.Map // identity id -> providedAdminEntry
+
+func providedSuperAdminNow(ctx context.Context, mgr *manager, ident store.Identity) bool {
+	if ident.ID == "" || ident.Role != "super_admin" {
+		return false
+	}
+	if v, ok := providedSuperAdminCache.Load(ident.ID); ok {
+		if e := v.(providedAdminEntry); time.Since(e.at) < providedSuperAdminTTL {
+			return e.ok
+		}
+	}
+	cur, found, err := mgr.store.GetIdentityByID(ctx, ident.ID)
+	ok := err == nil && found && cur.Role == "super_admin"
+	providedSuperAdminCache.Store(ident.ID, providedAdminEntry{at: time.Now(), ok: ok})
+	return ok
+}
+
+func providedRoutesAdminPayload(ctx context.Context, mgr *manager, ident store.Identity) (map[string]any, bool) {
+	if mgr == nil || mgr.store == nil || !providedSuperAdminNow(ctx, mgr, ident) {
+		return nil, false
+	}
+	v, _ := providedAdminRevCache.LoadOrStore(mgr.store, &providedRevisionEntry{})
+	e := v.(*providedRevisionEntry)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.rev == "" || time.Since(e.at) >= providedRevisionTTL {
+		rev, err := mgr.store.ProvidedRouteAdminRevision(ctx, providedroutes.SourceDeployment)
+		if err != nil {
+			return nil, false
+		}
+		e.rev, e.at = rev, time.Now()
+	}
+	return map[string]any{"rev": e.rev}, true
 }

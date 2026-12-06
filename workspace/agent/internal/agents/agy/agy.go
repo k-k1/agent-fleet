@@ -1,8 +1,8 @@
 // Package agy is the vertical package for the Antigravity CLI (agy) kind (docs/log/32
 // Track A). Laid out like the codex package, it keeps the Agent implementation, the launch
 // command assembly, the Connections auth handlers and the rtk block application inside the
-// kind. The execution method can only be Terminal (CLI)/tmux: v1.1.4 has no structured
-// output, so Managed cannot be built (docs/decisions/0008). The host requirements (a usable
+// kind. The execution method is Terminal (CLI)/tmux. A Managed route over agy's stream-json
+// print mode (#2158) is in managed.go and not registered yet. The host requirements (a usable
 // RDRAND, whether the binary is present) are decided by internal/hostcaps, and Status() /
 // BuildLaunch wire that in (the docs/log/32 Track B contract). Where the CPU's RDRAND has
 // been withdrawn by the kernel, hostcaps also hands back the environment overlay that makes
@@ -74,6 +74,7 @@ func (agentImpl) BuildLaunch(m session.Meta, _ agents.LaunchOpts) (agents.Launch
 	// doesn't survive the key being flipped or dropped later, and docs/log/32 adopted agy
 	// on the condition that it stays off at all times.
 	enforceTelemetryOff()
+	defaultFeedbackSurveyOff()
 	slotSid := session.UUID(m.Dir, m.Name)
 	// A hook record of an earlier launch says nothing about this one, and the hook command
 	// embeds this binary's path, so re-assert the entry before agy reads it. A failure only
@@ -250,9 +251,18 @@ func diffStrings(cur []string, prev map[string]bool) []string {
 }
 
 func (agentImpl) ClearResume(sid string) {
+	dropSlotCommandSteps(sid, nil) // before the sid that names the conversation goes
 	sids.Remove(sid)
 	clearHook(sid)
 	launchGens.Remove(sid)
 	prelaunch.Remove(sid)
 	brainPrelaunch.Remove(sid)
+}
+
+// PurgeSlot drops what the slot's conversation left under the Agent's state when the session
+// is purged from the trash (agents.SlotPurger). Command steps are keyed by conversation, which
+// only the slot's sid file (or, before the poll adopted it, the launch's hook record) names, so
+// this has to run while those files still exist.
+func (agentImpl) PurgeSlot(m session.Meta, trashed []session.Meta) {
+	dropSlotCommandSteps(session.UUID(m.Dir, m.Name), trashed)
 }

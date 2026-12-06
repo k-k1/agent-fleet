@@ -29,6 +29,12 @@ type testCP struct {
 	custodian KeyCustodian
 	// admin, when set, is the tenant every TenantAdminFor call resolves to (an admin of it).
 	admin *store.Tenant
+	// hidden is what HiddenKinds answers for every tenant; hiddenErr fails it.
+	hidden    map[string]bool
+	hiddenErr error
+	// allowed is what AllowedRoutes answers for every tenant (nil = nothing forbidden); allowedErr fails it.
+	allowed    map[string][]string
+	allowedErr error
 }
 
 var _ CP = testCP{}
@@ -42,7 +48,23 @@ func (c testCP) BridgeKeyFor(_ context.Context, signKey []byte, _ string) ([]byt
 }
 func (c testCP) EvictMembershipCache(string)                            { unwired("EvictMembershipCache") }
 func (c testCP) ProvidedRouteErr(context.Context, string, string) error { return nil }
-func (c testCP) TenantSel(*http.Request) string                         { unwired("TenantSel"); return "" }
+func (c testCP) RoutePolicyErr(context.Context, store.MembershipView, runtime.Runtime, string, string) error {
+	return nil
+}
+func (c testCP) HiddenKinds(context.Context, string) (map[string]bool, error) {
+	return c.hidden, c.hiddenErr
+}
+func (c testCP) AllowedRoutes(context.Context, string) (map[string][]string, error) {
+	if c.allowed == nil && c.allowedErr == nil {
+		// A tenant whose policy forbids nothing.
+		return map[string][]string{
+			"claude":   {"anthropic-subscription", "anthropic-api", "bedrock", "bedrock-deployment"},
+			"opencode": {"bedrock"},
+		}, nil
+	}
+	return c.allowed, c.allowedErr
+}
+func (c testCP) TenantSel(*http.Request) string { unwired("TenantSel"); return "" }
 
 // ScopeRank is wired for real even in the fake: New uses it to catch a stale copy, and
 // panicking here would put that check out of reach of the mcpsrv unit tests. The values
@@ -133,12 +155,12 @@ func (c testCP) MemoList(context.Context, string) (any, error) {
 	return nil, nil
 }
 
-func (c testCP) MemoCreate(context.Context, store.MembershipView, string, string, string, string, string) (any, error) {
+func (c testCP) MemoCreate(context.Context, store.MembershipView, string, string, string, string, string, string, *MemoRef, []string, string, MemoRecipe, bool) (any, error) {
 	unwired("MemoCreate")
 	return nil, nil
 }
 
-func (c testCP) MemoUpdate(context.Context, string, string, *string, *string, *string, *string, *int) (any, error) {
+func (c testCP) MemoUpdate(context.Context, string, string, *string, *string, *string, *string, *int, *MemoRef, *[]string, *string, MemoRecipe) (any, error) {
 	unwired("MemoUpdate")
 	return nil, nil
 }
@@ -146,6 +168,11 @@ func (c testCP) MemoUpdate(context.Context, string, string, *string, *string, *s
 func (c testCP) MemoFlush(context.Context, runtime.Runtime, string, string, []string) (map[string]any, error) {
 	unwired("MemoFlush")
 	return nil, nil
+}
+
+func (c testCP) MemoDelete(context.Context, string, string) error {
+	unwired("MemoDelete")
+	return nil
 }
 
 func (c testCP) TenantLimits(string) (int, int) { unwired("TenantLimits"); return 0, 0 }

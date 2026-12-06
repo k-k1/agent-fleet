@@ -16,6 +16,7 @@ import { useEscLayer } from "../../lib/escLayer.ts";
 import { useBackClose } from "../../lib/backClose.ts";
 import { t, useLocale } from "../../lib/i18n/index.ts";
 import { coarsePointer } from "../../lib/device.ts";
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 
 // The leader + seq keys rendered as a chip sequence, e.g. ⌘K → p → r. `leader` is the
 // live-bound leader chord so a rebind shows through here too; when the user has unbound
@@ -145,7 +146,7 @@ export function CheatSheet() {
             value={q}
             placeholder={t("keys.cheat.filter")}
             aria-label={t("keys.cheat.filterAria")}
-            autoComplete="off"
+            {...NO_AUTOFILL}
             spellCheck={false}
             onChange={(e) => setQ(e.target.value)}
           />

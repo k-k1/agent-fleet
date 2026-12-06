@@ -44,6 +44,10 @@ export interface TranscriptTranslateWiring {
   error: (key: string) => string | undefined;
   /** The press. Flipping back to the original never calls the server. */
   toggle: (key: string, texts: string[]) => void;
+  /** Turns the translation on when every text is already held; a no-op when it is shown
+   *  already or something is missing. Unlike toggle it cannot turn anything off, so several
+   *  callers that read the same stale snapshot in one tick cannot cancel each other. */
+  show: (key: string, texts: string[]) => void;
   /** Settings > AI assistance: press for the reader when a turn finishes (docs/log/97 §97.12). */
   auto: boolean;
   /** The press the reader did not make. At most one per turn per session+language, ever. */
@@ -119,10 +123,16 @@ export interface TranslateOptions {
   /** Settings > AI assistance: press for the reader when a turn finishes. Only meaningful with
    *  `enabled`; which turns qualify is decided by the transcript, not here. */
   auto?: boolean;
+  /** Who owns the session name (tenant and member), for a caller whose names are not unique
+   *  across them. It joins the stash and latch keys only: the request path stays the session's.
+   *  Without it two owners that both have a session of this name would share held translations,
+   *  shown state and the automatic press's latch. */
+  scope?: string;
 }
 
-export function useTranslate({ session, lang, enabled, auto = false }: TranslateOptions): TranscriptTranslateWiring | undefined {
-  const stashKey = storeKey(session, lang);
+export function useTranslate({ session, lang, enabled, auto = false, scope = "" }: TranslateOptions): TranscriptTranslateWiring | undefined {
+  const stashSession = scope ? scope + "\u0001" + session : session;
+  const stashKey = storeKey(stashSession, lang);
   // Every instance on this session+language reads the same stash, so whichever one is mounted
   // when a reply lands repaints with it. The state is replaced wholesale on every change (a new
   // Map/Set per mutation), so the memo below changes identity and the transcript repaints.
@@ -162,7 +172,7 @@ export function useTranslate({ session, lang, enabled, auto = false }: Translate
       if (!key || !texts.length) return;
       // Read at press time rather than from the rendered snapshot: presses can overlap with the
       // open fetch, and a render-time copy may already be stale.
-      const held = readStore(storeKey(session, lang));
+      const held = readStore(stashKey);
       if (held.shown.has(key)) {
         apply((prev) => {
           const shown = new Set(prev.shown);
@@ -253,7 +263,17 @@ export function useTranslate({ session, lang, enabled, auto = false }: Translate
         });
       })();
     },
-    [session, lang, apply],
+    [session, lang, apply, stashKey],
+  );
+
+  const show = useCallback(
+    (key: string, texts: string[]) => {
+      if (!key || !texts.length) return;
+      const held = readStore(stashKey);
+      if (held.shown.has(key) || !texts.every((t) => held.entries.has(translateHash(t)))) return;
+      apply((prev) => ({ ...prev, shown: new Set(prev.shown).add(key), errors: withoutKey(prev.errors, key) }));
+    },
+    [stashKey, apply],
   );
 
   // The press made on the reader's behalf (docs/log/97 §97.12). It marks the turn BEFORE asking,
@@ -262,12 +282,12 @@ export function useTranslate({ session, lang, enabled, auto = false }: Translate
   const autoPress = useCallback(
     (key: string, texts: string[]) => {
       if (!key || !texts.length) return;
-      const fired = storeKey(session, lang) + "\u0000" + key;
+      const fired = stashKey + "\u0000" + key;
       if (autoFired.has(fired)) return;
       autoFired.add(fired);
       toggle(key, texts, "auto");
     },
-    [session, lang, toggle],
+    [stashKey, toggle],
   );
 
   return useMemo(() => {
@@ -279,10 +299,11 @@ export function useTranslate({ session, lang, enabled, auto = false }: Translate
       busy: (key: string) => state.busy.has(key),
       error: (key: string) => state.errors.get(key),
       toggle,
+      show,
       auto,
       autoPress,
     };
-  }, [session, enabled, lang, state, toggle, auto, autoPress]);
+  }, [session, enabled, lang, state, toggle, show, auto, autoPress]);
 }
 
 /** Where a failed press is recorded — next to the answer for a press the reader made, nowhere

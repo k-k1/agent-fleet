@@ -7,9 +7,9 @@
 // just highlight in place (no reordering).
 import { createPortal } from "react-dom";
 import { Suspense, lazy, useLayoutEffect, useRef, useState } from "react";
-import type { MouseEvent as RMouseEvent } from "react";
+import type { MouseEvent as RMouseEvent, ReactNode } from "react";
 import { kindClasses } from "../../lib/sessionkind.ts";
-import { displayName, stateInfo } from "../../lib/sessionview.ts";
+import { stateClass, displayName, stateInfo } from "../../lib/sessionview.ts";
 import type { Session } from "../../types/session.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
@@ -19,7 +19,7 @@ import { copyText } from "../../lib/clipboard.ts";
 import { placeFixed } from "../../lib/placeFixed.ts";
 import { kindIcon, kindLabel } from "../../lib/sessionkind.ts";
 import { useSettings } from "../../lib/settings.ts";
-import { workingSetList, toggleWorkingSetMember } from "../../lib/workingSetsStore.ts";
+import { workingSetList, toggleWorkingSetMember, repoBaseName } from "../../lib/workingSetsStore.ts";
 import { agentOf, repoLaunchKinds } from "../../agents/registry.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { ordClass } from "../../layout/badges.ts";
@@ -29,8 +29,9 @@ import { ShareCreateModal } from "../sharing/ShareCreateModal.tsx";
 import { useMySharesStore } from "../sharing/store.ts";
 import { openRepoScm } from "../scm/open.ts";
 import { LaunchModal } from "./LaunchModal.tsx";
+import { LaunchKindItems, LaunchSplit } from "./LaunchSplit.tsx";
 import { AheadBehind } from "./AheadBehind.tsx";
-import type { LaunchOpts, LaunchResult } from "./LaunchModal.tsx";
+import type { LaunchAccess, LaunchOpts, LaunchResult } from "./LaunchModal.tsx";
 import { canFastForwardFromParent, parentFFMenuLabel, parentSyncLabel, parentSyncTitle } from "./parentSync.ts";
 import type { Repo } from "./store.ts";
 import { useImagegenAvailable } from "../imagegen/available.ts";
@@ -54,7 +55,16 @@ const providerLabel = (p: string) => PROVIDER_LABEL[p] || p;
 
 export interface RepoRowProps {
   r: Repo;
+  /** aria-level of the row's treeitem (the wrapper elements carry no role; see SessionRow.level). */
+  level?: number;
+  /** Ids of the groups holding this row's sessions and worktrees (aria-owns), and whether it has any. */
+  owns?: string;
+  /** Fold state, given only for a row that has sessions or worktrees to fold (aria-expanded). */
+  expanded?: boolean;
   kinds?: string[];
+  /** The credential policy as the member sees it, for the launch dialog (RepoRailContext.access).
+   *  Absent: nothing is known, so the dialog launches nothing. */
+  access?: LaunchAccess;
   /** The workspace's Claude login has expired; forwarded to the launch dialog's notice. */
   claudeExpired?: boolean;
   running?: boolean;
@@ -64,6 +74,9 @@ export interface RepoRowProps {
    * muted count of stopped ones. The caller decides the scope (own folder while
    * the node is open; descendants folded in while collapsed). */
   sess?: { alive: number; total: number };
+  /** The count chip of the shells opened in this working copy (features/terminals/TerminalChip);
+   * the Sessions view lists none of them. */
+  termChip?: ReactNode;
   /** At least one session this row currently HIDES carries an unseen notification. Only a
    * folded node passes it: while the sessions are on screen they wear their own dot. */
   unread?: boolean;
@@ -110,7 +123,9 @@ export interface RepoRowProps {
   onReauth?: () => void;
   /** Git parent clones only: open Initialize Git Flow (ADR 0103 decision 9). */
   onGitflowInit?: () => void;
-  onLaunch: (kind: string, split: boolean) => void;
+  /** A quick launch. "dialog": it needs a choice only the launch dialog offers (a route), so the
+   *  row opens the dialog on that kind instead. */
+  onLaunch: (kind: string, split: boolean) => void | "dialog" | Promise<void | "dialog">;
   onStartWork: (opts: LaunchOpts) => Promise<LaunchResult>;
   onBranchChanged?: () => void;
   opens?: { ordinal: number; id: string }[];
@@ -122,25 +137,35 @@ export interface RepoRowProps {
 function RepoPeek({ s }: { s: Session }) {
   const st = stateInfo(s);
   return (
-    <span className={"repo-peek" + (s.alive ? "" : " stopped")} title={displayName(s)}>
-      <span className={"sess-kic " + kindClasses(s.kind)} title={kindLabel(s.kind)}>
+    <span className={"repo-peek" + (s.alive ? "" : " repo-peek--stopped")} title={displayName(s)}>
+      <span className={"sess-kic " + kindClasses(s.kind, "sess-kic")} title={kindLabel(s.kind)}>
         <Icon name={kindIcon(s.kind)} />
       </span>
       <span className="repo-peek-title">{displayName(s)}</span>
-      <span className={"session-state mini " + st.cls} title={st.text}>
+      <span className={stateClass("session-state", st.cls) + " mini"} title={st.text}>
         <Icon name={st.icon} spin={st.spin} />
       </span>
     </span>
   );
 }
 
-export function RepoRow({ r, kinds = repoLaunchKinds, claudeExpired = false, running = true, active, selected, sess, unread, peek, alsoRunning, onOpen, onToggle, onOpenFolder, onOpenChanges, onFF, onParentFF, onDelete, onToggleLock, onUpdate, onCleanup, onReauth, onGitflowInit, onLaunch, onStartWork, onBranchChanged, opens, onFocusPane, onArchiveStopped, stoppedCount = 0, onOpenArchived, onStopSessions, aliveCount = 0 }: RepoRowProps) {
+const NO_ACCESS: LaunchAccess = { kinds: null, noRoute: false, allOff: false };
+
+export function RepoRow({ r, level, owns, expanded, kinds = repoLaunchKinds, access = NO_ACCESS, claudeExpired = false, running = true, active, selected, sess, termChip, unread, peek, alsoRunning, onOpen, onToggle, onOpenFolder, onOpenChanges, onFF, onParentFF, onDelete, onToggleLock, onUpdate, onCleanup, onReauth, onGitflowInit, onLaunch, onStartWork, onBranchChanged, opens, onFocusPane, onArchiveStopped, stoppedCount = 0, onOpenArchived, onStopSessions, aliveCount = 0 }: RepoRowProps) {
   // SVN working copies (docs/log/41) are flat: no branch/SCM view/worktree, so the card
   // never opens Source Control and the menu shows svn actions (update/cleanup) instead
   // of git ones (branch switch / FF / commit).
   const isSvn = r.vcs === "svn";
   const [showLaunch, setShowLaunch] = useState(false);
   const [launchModal, setLaunchModal] = useState(false);
+  // The kind a quick launch handed over to the dialog ("" = the dialog's own pick).
+  const [launchKind, setLaunchKind] = useState("");
+  const quick = (k: string, split: boolean) =>
+    void Promise.resolve(onLaunch(k, split)).then((res) => {
+      if (res !== "dialog") return;
+      setLaunchKind(k);
+      setLaunchModal(true);
+    });
   const [studioModal, setStudioModal] = useState(false);
   const imagegenAvailable = useImagegenAvailable({ passive: true });
   // Coding agents only (runsInDir) — shell/ssm have no model/prompt, so the
@@ -216,7 +241,8 @@ export function RepoRow({ r, kinds = repoLaunchKinds, claudeExpired = false, run
 
   return (
     <li
-      className={"repo-row" + (active || selected ? " active" : "")}
+      role="presentation"
+      className={"repo-row" + (active || selected ? " repo-row--active" : "")}
       onContextMenu={(e) => {
         if (!running) return;
         e.preventDefault();
@@ -228,6 +254,9 @@ export function RepoRow({ r, kinds = repoLaunchKinds, claudeExpired = false, run
         data-rail-row=""
         data-rail-repo={r.name}
         role="treeitem"
+        aria-level={level}
+        aria-expanded={expanded}
+        aria-owns={owns}
         tabIndex={-1}
         title={
           (running ? tr("repo.row_title_running") + "\n" : tr("repo.row_title") + "\n") +
@@ -281,16 +310,57 @@ export function RepoRow({ r, kinds = repoLaunchKinds, claudeExpired = false, run
           </span>
           {peek && <RepoPeek s={peek.s} />}
           </div>
+          {/* Right after the name in DOM order so Tab / screen readers meet it where the touch layout shows it. Hidden until the row is hovered/focused (kept while the quick menu is
+              open); touch devices show it always — see repos.css. */}
+          <div className={"launch-wrap" + (showLaunch ? " launch-wrap--open" : "")} ref={wrapRef} onClick={(e) => e.stopPropagation()}>
+            {/* Split button: launch opens the modal; the ▼ caret opens the quick
+                per-kind dropdown (instant launch, no prompt). */}
+            <LaunchSplit
+              running={running}
+              hasAgents={agentKinds.length > 0}
+              onMain={() => {
+                setLaunchKind("");
+                setLaunchModal(true);
+              }}
+              onCaret={() => setShowLaunch((v) => !v)}
+            />
+            {showLaunch &&
+              createPortal(
+                <div className="ui-menu launch-menu" ref={launchMenuRef} onMouseDown={(e) => e.stopPropagation()}>
+                  <LaunchKindItems
+                    kinds={kinds}
+                    onPick={(k, split) => {
+                      setShowLaunch(false);
+                      quick(k, split);
+                    }}
+                  >
+                    {imagegenAvailable && (
+                      <button
+                        type="button"
+                        className="ui-menu-item"
+                        onClick={() => {
+                          setShowLaunch(false);
+                          setStudioModal(true);
+                        }}
+                      >
+                        <Icon name="wand" /> {tr("repo.start_studio")}
+                      </button>
+                    )}
+                  </LaunchKindItems>
+                </div>,
+                document.body,
+              )}
+          </div>
           {(r.dirty || r.integration || ((r.ahead || r.behind) ?? 0) > 0) && (
             <span className="repo-state">
               {r.dirty && (
-                <span className="repo-chip dirty" title={tr("repo.uncommitted_title")}>
+                <span className="ui-badge repo-chip dirty" title={tr("repo.uncommitted_title")}>
                   <Icon name="circle-filled" /> {tr("repo.uncommitted")}
                 </span>
               )}
               {r.integration && (
                 <span
-                  className={`repo-chip integration ${r.integration.relation}`}
+                  className={`ui-badge repo-chip integration repo-chip--${r.integration.relation}`}
                   title={parentSyncTitle(r.integration)}
                 >
                   {parentSyncLabel(r.integration)}
@@ -301,7 +371,7 @@ export function RepoRow({ r, kinds = repoLaunchKinds, claudeExpired = false, run
                   keeps the origin refs current, so this appears without pressing anything. */}
               {((r.ahead || r.behind) ?? 0) > 0 && (
                 <span
-                  className={"repo-chip ab" + (r.behind ? (r.ahead ? " diverged" : " ff") : "")}
+                  className={"ui-badge repo-chip ab" + (r.behind ? (r.ahead ? " diverged" : " ff") : "")}
                   title={
                     r.behind
                       ? r.ahead
@@ -322,6 +392,7 @@ export function RepoRow({ r, kinds = repoLaunchKinds, claudeExpired = false, run
             <span className="unread-dot" role="img"
               aria-label={tr("noti.unread_session")} title={tr("noti.unread_session")} />
           )}
+          {termChip}
           {/* Session tally: alive count (green) wins; otherwise stopped count in
               muted — so a folded project still shows what's running inside. */}
           {sess && sess.alive > 0 && (
@@ -358,81 +429,6 @@ export function RepoRow({ r, kinds = repoLaunchKinds, claudeExpired = false, run
               ))}
             </span>
           )}
-          {/* Hidden until the row is hovered/focused (kept while the quick menu is
-              open); touch devices show it always — see repos.css. */}
-          <div className={"launch-wrap" + (showLaunch ? " open" : "")} ref={wrapRef} onClick={(e) => e.stopPropagation()}>
-            {/* Split button: launch opens the modal; the ▼ caret opens the quick
-                per-kind dropdown (instant launch, no prompt). */}
-            <div className="launch-split">
-              <button
-                type="button"
-                className="launch-main"
-                title={
-                  running
-                    ? agentKinds.length
-                      ? tr("repo.launch_title")
-                      : tr("repo.no_agents")
-                    : tr("mirror.ws_stopped")
-                }
-                disabled={!running || !agentKinds.length}
-                onClick={() => setLaunchModal(true)}
-              >
-                <Icon name="play" /> {tr("launch.launch")}
-              </button>
-              <button
-                type="button"
-                className="launch-caret"
-                title={running ? tr("repo.quick_launch") : tr("mirror.ws_stopped")}
-                disabled={!running}
-                onClick={() => setShowLaunch((v) => !v)}
-              >
-                <Icon name="chevron-down" />
-              </button>
-            </div>
-            {showLaunch &&
-              createPortal(
-                <div className="ui-menu launch-menu" ref={launchMenuRef} onMouseDown={(e) => e.stopPropagation()}>
-                  {kinds.map((k) => (
-                    <button
-                      key={k}
-                      type="button"
-                      className="ui-menu-item"
-                      title={tr("repo.launch_new_pane")}
-                      onClick={(e) => {
-                        setShowLaunch(false);
-                        onLaunch(k, e.ctrlKey || e.metaKey);
-                      }}
-                      onMouseDown={(e) => e.button === 1 && e.preventDefault()}
-                      onAuxClick={(e) => {
-                        if (e.button === 1) {
-                          e.preventDefault();
-                          setShowLaunch(false);
-                          onLaunch(k, true);
-                        }
-                      }}
-                    >
-                      <Icon name={kindIcon(k)} /> {kindLabel(k)}
-                    </button>
-                  ))}
-                  {imagegenAvailable && (
-                    <>
-                      <div className="ui-menu-sep" role="separator" />
-                      <button
-                        type="button"
-                        className="ui-menu-item"
-                        onClick={() => {
-                          setShowLaunch(false);
-                          setStudioModal(true);
-                        }}
-                      >
-                        <Icon name="wand" /> {tr("repo.start_studio")}
-                      </button>
-                    </>
-                  )}
-                </div>,
-                document.body,
-              )}
-          </div>
         </div>
       </div>
 
@@ -589,8 +585,9 @@ export function RepoRow({ r, kinds = repoLaunchKinds, claudeExpired = false, run
                 </li>
               </>
             )}
-            {/* Working sets (docs/log/52): membership toggles — base rows only. */}
-            {!r.worktree && wsets.length > 0 && (
+            {/* Working sets (docs/log/52): membership toggles — base rows only, and a listed
+                worktree that names no parent (it is filed by its own folder name). */}
+            {(!r.worktree || !r.parent) && wsets.length > 0 && (
               <>
                 <li className="ui-menu-sep" role="separator" />
                 <li className="ui-menu-caption">{tr("wset.menu_caption")}</li>
@@ -601,10 +598,10 @@ export function RepoRow({ r, kinds = repoLaunchKinds, claudeExpired = false, run
                       className="ui-menu-item"
                       onClick={() => {
                         setMenu(null);
-                        toggleWorkingSetMember(w.id, "repos", r.name);
+                        toggleWorkingSetMember(w.id, "repos", repoBaseName(r));
                       }}
                     >
-                      <Icon name="check" className={w.repos.includes(r.name) ? "wset-check" : "wset-check off"} /> {w.name}
+                      <Icon name="check" className={w.repos.includes(repoBaseName(r)) ? "wset-check" : "wset-check wset-check--off"} /> {w.name}
                     </button>
                   </li>
                 ))}
@@ -694,6 +691,8 @@ export function RepoRow({ r, kinds = repoLaunchKinds, claudeExpired = false, run
           branch={r.branch}
           path={r.path}
           kinds={agentKinds}
+          access={access}
+          initialKind={launchKind || undefined}
           claudeExpired={claudeExpired}
           // From a worktree, only in-place launch is offered — spawning a worktree
           // OFF a worktree yields a confusing double-@ name off the wrong base. New

@@ -5,16 +5,18 @@ package sessionx
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"path/filepath"
+	"os"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
@@ -26,6 +28,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/imagegen"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitsnap"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
@@ -102,7 +105,10 @@ func dropManagedRuntime(m session.Meta) {
 // removeManagedLedger drops the ClientMessageID ledger, discarding the slot's identity with
 // it. Only purging a trash archive calls it (through RemoveManagedLedger): halt, archive and
 // the trash itself keep it, because each of those can still be resumed.
-func removeManagedLedger(m session.Meta) {
+func removeManagedLedger(m session.Meta, trashed []session.Meta) {
+	if p, ok := registeredCap[agents.SlotPurger](m.Kind); ok {
+		p.PurgeSlot(m, trashed)
+	}
 	if rt, ok := managedRuntimeOf(m.Kind); ok {
 		rt.RemoveLedger(m.Name)
 	}
@@ -112,17 +118,23 @@ func removeManagedLedger(m session.Meta) {
 	cloudruns.Drop(m.Name)
 }
 
-// HandleListSessions returns the live claude_* tmux sessions.
-// We query names and each session's cwd separately rather than packing both
-// into one -F line: a tab/control-char delimiter is mangled by some tmux
-// builds (e.g. Debian bookworm 3.3a), so a single delimited format is fragile.
+// HandleListSessions returns active and resumable sessions.
 func HandleListSessions(w http.ResponseWriter, r *http.Request) {
+	// Taken before anything is read: an act after this point carries a mark at or above it, so
+	// "the act came after this list" is never missed (session_actmark.go).
+	actMark, hasActMark := takeActMark()
 	metas := map[string]session.Meta{}
-	for _, m := range session.ListMetas() {
-		metas[m.Name] = m
-	}
+	// Read the source's commit marker and the target's ancestry from one metadata snapshot.
+	WithSessionMetaLock(func() {
+		for _, m := range session.ListMetas() {
+			metas[m.Name] = m
+		}
+	})
+	queueGraph := session.NewQueueGraph(metas)
 
 	live := tmuxx.LiveSessionNames()
+	paneFacts := terminalPaneFacts(r.Context(), metas, live)
+	hostname, _ := os.Hostname()
 	// A managed session (docs/log/27 P2) has no tmux — the runtime handle decides liveness.
 	// A dead daemon or an Agent restart drops the handle, so the session shows as stopped
 	// and comes back on reconcile or a resume click; the same rule tui states as "a tmux
@@ -161,6 +173,9 @@ func HandleListSessions(w http.ResponseWriter, r *http.Request) {
 				fleetgraph.RecordRevive(name)
 			}
 			s := wireSession(m, true)
+			if facts, ok := paneFacts[name]; ok {
+				applyPaneFacts(&s, facts, hostname)
+			}
 			fleetgraph.ObserveState(name, s.State) // write site ⑤: the list already computed it
 			// decision 13's "became resolvable for the first time" case: a birth row's own
 			// conv is usually empty (no conversation exists yet at create time), and for
@@ -226,7 +241,9 @@ func HandleListSessions(w http.ResponseWriter, r *http.Request) {
 				return true
 			})
 			if wrote {
-				forgetSessionCaches(name) // this path does not go through ArchiveSession
+				// This path does not go through ArchiveSession: a usage-limit booking it leaves is
+				// cancelled by the sweep (rate_limit_archive.go).
+				forgetSessionCaches(name)
 				finalizeSessionUsage(cur) // fold into the usage ledger at the same moment as before (docs/log/46 §3-b)
 				continue
 			}
@@ -253,9 +270,14 @@ func HandleListSessions(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		sessions = append(sessions, session.Session{
-			Name: name, Tmux: session.TmuxName(name), Kind: tmuxx.PaneKind(name), Repo: name,
+			Name: name, Tmux: session.TmuxName(name), Kind: PaneKind(name), Repo: name,
 			Alive: true, Resumable: true,
 		})
+	}
+	for i := range sessions {
+		if m, ok := metas[sessions[i].Name]; ok {
+			projectQueueMove(&sessions[i], m, metas, queueGraph)
+		}
 	}
 	// Enrich rows from their working copy (worktree flag + branch-drift). One git call
 	// per unique dir.
@@ -266,11 +288,9 @@ func HandleListSessions(w http.ResponseWriter, r *http.Request) {
 		return dirInfo{branch: b, worktree: wt}
 	})
 	linkedAt := time.Now()
-	annotateLinks(sessions, dirBranch, linkedAt)
-	recordBranchPRs(sessions, linkedAt)
-	recordInferredLinks(sessions, dirBranch, linkedAt)
+	linkSessions(sessions, dirBranch, linkedAt)
 	// Stable order: newest first by creation time.
-	sort.Slice(sessions, func(i, j int) bool { return sessions[i].CreatedAt > sessions[j].CreatedAt })
+	sortSessionsNewestFirst(sessions)
 	// repoJobs and imageJobs are the only channels telling the CP "no session, but the
 	// workspace IS busy" (docs/log/78). An import takes minutes to hours while GET polling
 	// deliberately does not count as activity, so without this idle-stop kills a running
@@ -278,6 +298,39 @@ func HandleListSessions(w http.ResponseWriter, r *http.Request) {
 	// The reaper reads this list on every sweep, so it costs no extra request.
 	body := map[string]any{
 		"sessions": sessions, "repoJobs": repoJobsRunning(), "imageJobs": imageJobsActive(),
+		// queueReport says this Agent reports wakers / wakersUnknown on its rows (ADR 0137 §6).
+		// wakers is omitted when zero, so without the marker the Control Plane cannot tell
+		// "nothing would start this session" from "this Agent does not say".
+		"queueReport": queueReportVersion,
+		// queueRefs says this Agent composes a delivery's prompt for items that carry a reference
+		// and names the session's branch from the single referenced item (ADR 0137 §4). The
+		// Control Plane sends a delivery that holds a reference only to an Agent that says so.
+		"queueRefs": queueRefsVersion,
+		// queueTidy says both that POST /memos/tidy exists and that a delivery may carry a
+		// curator item (a message a tidy run derived). The Control Plane sends neither to an
+		// Agent that does not say so, and reads the marker with >=.
+		"queueTidy": queueTidyVersion,
+		// queuePRs says POST /memos/pr-snapshot exists. Without it the Control Plane never asks,
+		// and a message that waits for a delivery's PRs keeps waiting.
+		"queuePRs": queuePRsVersion,
+		// queueDefer says every row carries lastTurnStartAt and POST /memos/defer exists (ADR 0137,
+		// addendum 2026-11-19, part B). The Control Plane applies a queue run's hand-back only on a
+		// list that says so: without the turn starts it cannot tell a run that went on working.
+		"queueDefer": queueDeferVersion,
+		// queueSpace says a queue's create may name a space (space: {folder}) and that a queue's
+		// dir must be a repository or a worktree (ADR 0137, addendum 2026-11-26). An older Agent
+		// ignores the unknown space field and starts in home, so the Control Plane sends a space
+		// delivery only to an Agent that says so.
+		"queueSpace": queueSpaceVersion,
+	}
+	// actMark orders this answer against the acts of a person that follow it: a retire sent with
+	// ifNoActSince = this value leaves a session such an act touched. Omitted when it could not be
+	// made durable, which reads as an Agent that sends none.
+	if hasActMark {
+		body["actMark"] = actMark
+		// actIncarnation names the run of the counter that handed actMark out; the retire sent with
+		// that mark must echo it (session_actmark.go).
+		body["actIncarnation"] = actMarks.incarnationID()
 	}
 	// The limit snapshot (ADR 0111 decision 6) rides the same response for the reaper, which
 	// asks for it. Other callers (the Console's list, through the CP) do not, and pay nothing.
@@ -286,6 +339,24 @@ func HandleListSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.WriteJSON(w, http.StatusOK, body)
 }
+
+// queueReportVersion is the value of the list envelope's queueReport marker.
+const queueReportVersion = 1
+
+// queueRefsVersion is the value of the list envelope's queueRefs marker.
+const queueRefsVersion = 1
+
+// queueTidyVersion is the value of the list envelope's queueTidy marker.
+const queueTidyVersion = 1
+
+// queuePRsVersion is the value of the list envelope's queuePRs marker.
+const queuePRsVersion = 1
+
+// queueDeferVersion is the value of the list envelope's queueDefer marker.
+const queueDeferVersion = 1
+
+// queueSpaceVersion is the value of the list envelope's queueSpace marker.
+const queueSpaceVersion = 1
 
 // HandleSessionCatalog is the sharing inventory. Unlike the ordinary list it
 // includes archived rows, but only kinds with a structured transcript. With ?since= it
@@ -316,13 +387,23 @@ func HandleSessionCatalog(w http.ResponseWriter, r *http.Request) {
 // (with the rate-limit reinterpretation) is the one field the catalog needs from it; a stopped
 // one, most of a long history, is read from its meta alone.
 func catalogEntry(m session.Meta, alive bool) session.CatalogEntry {
-	e := session.CatalogEntry{Name: m.Name, Kind: m.Kind, Dir: m.Dir, Repo: m.Repo,
+	e := session.CatalogEntry{Name: m.Name, Kind: m.Kind, Dir: m.Dir, Repo: session.FolderLabel(m),
 		WorkingCopyID: gitx.WorkingCopyID(m.Dir), Title: m.Title, Label: m.Label,
 		CreatedAt: m.CreatedAt, Alive: alive, Archived: m.Archived}
 	if alive {
 		e.State = wireSession(m, true).State
 	}
 	return e
+}
+
+// SpaceTarget is CreateReq.Space: an existing space by folder, or a new one by display name.
+type SpaceTarget struct {
+	Folder string `json:"folder,omitempty"`
+	Name   string `json:"name,omitempty"`
+	// AllowBusy is the explicit "start here anyway" for an existing space where an AI session is
+	// running; without it that launch answers 409 space_busy. A session-spawned create ignores it:
+	// its own guard (spawnWorkingCopyCheck, allow_shared_working_copy) decides.
+	AllowBusy bool `json:"allow_busy,omitempty"`
 }
 
 type CreateReq struct {
@@ -340,9 +421,10 @@ type CreateReq struct {
 	// working copy itself; only the launched process starts deeper (Meta.CWD).
 	Subdir string `json:"subdir"`
 	// AllowSharedWorkingCopy is a session-spawned create's explicit opt-in to run in its
-	// PARENT's own live working copy (ADR 0073 decision 7, amendment 2026-10-07). Honoured only
-	// with worktree=false and only for that one directory; everywhere else it changes nothing,
-	// so the spawn_working_copy_busy refusal stays the default.
+	// PARENT's own live working copy, or in the working copy of one of the parent's own children
+	// (ADR 0073 decision 7, amendments 2026-10-07 and 2026-11-29). Honoured only with
+	// worktree=false and only for those directories (spawnWorkingCopyCheck); everywhere else it
+	// changes nothing, so the spawn_working_copy_busy refusal stays the default.
 	AllowSharedWorkingCopy bool `json:"allow_shared_working_copy"`
 	// IdempotencyKey dedupes a retried/concurrent create so a client that times out
 	// (but whose request the backend actually completed) can't spawn a duplicate on
@@ -407,6 +489,10 @@ type CreateReq struct {
 	ScheduleSlot string `json:"schedule_slot"`
 	// ScheduleDelivery is the run's own targets and silent sentinel, as on /input (#1560).
 	ScheduleDelivery *chatx.ScheduleDelivery `json:"schedule_delivery"`
+	// QueueDelivery is a message queue's fire (ADR 0137 §6), sent by the Control Plane with
+	// source=queue. The Agent composes the first prompt from it (session_queue.go); with it,
+	// initial_prompt must be empty.
+	QueueDelivery *QueueDelivery `json:"queue_delivery,omitempty"`
 	// managed: a Managed create, which raises the instruction row as sending and sends
 	// initial_prompt carrying its id (instr) (#1257). False on the Terminal route.
 	managed bool
@@ -467,16 +553,24 @@ type CreateReq struct {
 	// diverge from the branch — e.g. an auto branch temp/<x> in a wip-<x> folder. Empty
 	// => the folder is derived from the branch name.
 	Folder string `json:"folder"`
+	// Space runs the session in a space (ADR 0142): ~/spaces/<folder>, a place with no
+	// repository. {"folder": "<f>"} names an existing space; no folder makes a new one named
+	// "name". It replaces dir, so it is refused together with dir, worktree or remote_url.
+	Space *SpaceTarget `json:"space,omitempty"`
 	// WorkItem is the item a work-item launch was started for (ADR 0103 decision 8). It is
 	// recorded in the meta so a later rename through POST /repos/{name}/branch-name keeps
 	// {ref} and the kind. Every other launch leaves it nil.
 	WorkItem *session.WorkItemRef `json:"work_item,omitempty"`
-	// links / unlinked / workItemState are a moved session's links and its launch item's state
-	// (session_move.go), set in-process only: no client can hand a new session links it did not
-	// earn.
+	// links / unlinked / workItemState / workItemFacts are a moved session's links and its launch
+	// item's state and PR facts (session_move.go), set in-process only: no client can hand a new
+	// session links it did not earn.
 	links         []session.WorkItemLink
 	unlinked      []string
 	workItemState string
+	workItemFacts *session.PRFacts
+	// noProbe is a create that runs under a lock and must not wait on the serve (a move's target):
+	// a default model is then never judged on the folder (checkRoute).
+	noProbe bool
 	// SSM (kind=ssm) coordinates, resolved and forwarded by the Control Plane from a
 	// host bookmark (control-plane/ssm.go). No secrets — SSO login happens in-pane.
 	// SSMAlias: the host bookmark's alias (CP disambiguates it with the profile when it
@@ -665,6 +759,27 @@ func clipRunes(s string, n int) string {
 	return s
 }
 
+// maxScheduleIDRunes bounds a stored schedule id.
+const maxScheduleIDRunes = 64
+
+// cleanScheduleID returns the id to store, or "" when it is unusable. A value holding a NUL or
+// longer than the limit is dropped whole, never clipped: the Control Plane's DB mirror drops a
+// NUL-bearing value whole (PostgreSQL TEXT rejects NUL), so a clipped or NUL-bearing id here
+// would show on the live row and vanish on the stopped one.
+func cleanScheduleID(id string) string {
+	id = strings.TrimSpace(id)
+	if strings.ContainsRune(id, 0) || utf8.RuneCountInString(id) > maxScheduleIDRunes {
+		return ""
+	}
+	return id
+}
+
+// cleanQueueCategoryID returns the category id to store, or "" when it is unusable, by the same
+// rule as cleanScheduleID: dropped whole, never clipped, so the live row and the DB mirror agree.
+func cleanQueueCategoryID(id string) string {
+	return cleanScheduleID(id)
+}
+
 // CreateOrigin resolves a new session's origin (ADR 0029 §6) from the create request.
 // Precedence — most specific caller wins:
 //  1. an explicit origin field (the af_write MCP's create_session sends "operator" plus
@@ -681,6 +796,10 @@ func clipRunes(s string, n int) string {
 // launched from). Under any other one the request loses it rather than growing a lineage
 // nobody can read.
 func CreateOrigin(req *CreateReq) (origin, conv, parent string) {
+	if req.QueueDelivery != nil {
+		// checkQueueCreate cleared the origin fields, so nothing below applies.
+		return session.OriginQueue, "", ""
+	}
 	if req.Origin != "" {
 		origin = session.ValidOrigin(req.Origin)
 	} else if s := injectionSource(req.Source); s == TurnSourceSchedule || s == TurnSourceScheduleManual {
@@ -754,7 +873,7 @@ func HandleCreateSession(w http.ResponseWriter, r *http.Request) {
 // in-process with the name it booked (CreateReq.name).
 func createSession(w http.ResponseWriter, r *http.Request, req CreateReq) {
 	c := &createRun{w: w, r: r, req: &req}
-	if !c.validateKind() || !c.validateRoute() || !c.claim() {
+	if !c.validateKind() || !c.validateQueue() || !c.validateRoute() || !c.claim() {
 		return
 	}
 	defer c.settleClaim()
@@ -764,7 +883,9 @@ func createSession(w http.ResponseWriter, r *http.Request, req CreateReq) {
 	// The failure net for a reserved slot: every path that ends without a meta. A no-op for a
 	// create that is not a spawn.
 	defer c.slot.release()
-	if !c.validateOptions() || !c.resolveDriver() || !c.checkModel() || !c.checkRoute() || !c.resolveWorkingCopy() || !c.identify() {
+	// Held from the space's busy test until the meta is published, or the create gives up.
+	defer c.releaseSpaceLaunch()
+	if !c.validateOptions() || !c.resolveDriver() || !c.checkModel() || !c.checkRoute() || !c.resolveWorkingCopy() || !c.judgeDeferredDefault() || !c.identify() || !c.composeQueue() {
 		return
 	}
 	meta, ok := c.armMeta()
@@ -788,6 +909,8 @@ func createTurnOrigin(req *CreateReq, spawnParent string) agents.Origin {
 		return turnOrigin(TurnSourceMCP, "")
 	case req.chatSource != "":
 		return turnOrigin(req.chatSource, "")
+	case req.QueueDelivery != nil:
+		return turnOrigin(TurnSourceQueue, "")
 	case req.ReportTo != "":
 		return turnOrigin(injectionSource(req.Source), "")
 	case scheduleInjectionSource(req.Source) != "":
@@ -835,6 +958,10 @@ func noteCreateOrigin(name string, req *CreateReq, spawnParent, origin string) {
 		if hasPrompt {
 			recordFleetGraphInstruct(name, req.chatSource, "", "", req.InitialPrompt)
 		}
+	case req.QueueDelivery != nil:
+		// A queue's fire (ADR 0137 §5): a badge of its own. No ledger row (it reports to no
+		// conversation) and no fleet-graph arrow, like /mcp: the member did not type it.
+		recordInjection(name, req.InitialPrompt, TurnSourceQueue)
 	case req.ReportTo != "" || req.delivery() != nil:
 		req.instr = chatx.AddScheduledInstruction(name, req.ReportTo, injectionSource(req.Source), req.delivery(), req.managed)
 		recordInjection(name, req.InitialPrompt, injectionSource(req.Source)) // orchestrated start (docs/log/30 ② / docs/log/38)
@@ -1027,10 +1154,26 @@ func HandleForkSession(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
 		return
 	}
+	// A fork is a new session of the kind: refused while the member has switched the kind off.
+	if status, code, msg := switchRefusal(NormalizeKind(src.Kind)); status != 0 {
+		httpx.WriteErr(w, status, code, msg)
+		return
+	}
 	// A fork inherits the selection (ADR 0128 decision 13) and is checked again like a create:
 	// the connection may have expired or been revoked since the source was made.
 	if ref := checkRouteLive(r.Context(), src.Kind, src.Route, src.Model, src.DriverKind()); ref != nil {
 		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
+		return
+	}
+	// A fork is a new launch, judged by the credential policy like a create (ADR 0138 D12).
+	// A fork has its working folder already, so a default model the folder proves is judged here,
+	// before anything is created.
+	policyRef, judged, deferred := judgeNewLaunch(src.Kind, src.Route, src)
+	if deferred {
+		policyRef, judged = deferredDefaultRefusal(src.Kind, src)
+	}
+	if policyRef != nil {
+		httpx.WriteErr(w, policyRef.Status, policyRef.Code, policyRef.Message)
 		return
 	}
 	// "Does point-forking exist at all" depends only on the request, so answer it before
@@ -1094,10 +1237,25 @@ func HandleForkSession(w http.ResponseWriter, r *http.Request) {
 	// The driver is inherited: forking a managed session stays managed (copied through the
 	// runtime's fork API, docs/log/27 P2), while tui keeps the CLI fork launch.
 	meta := forkMeta(src, forkName, title, forkFrom, forkAt)
+	// A fork is a launch of its own: it records what it starts on now (ADR 0138 D11), the
+	// resolution the policy judged when it judged one.
+	meta.LaunchRoute = judgedOr(judged, meta)
 
 	if ag.Caps().UsesLabel {
 		meta.Label = sessionLabelFor(src.Dir, title, meta.Name)
 	}
+	// At the handoff, the credential must still be the one the policy judged above.
+	if ref := handoffRefusal(meta); ref != nil {
+		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
+		return
+	}
+	// Held until the meta is written (reserveLaunch).
+	releaseLaunch, lref := reserveLaunch(meta, &src)
+	if lref != nil {
+		httpx.WriteErr(w, lref.Status, lref.Code, lref.Message)
+		return
+	}
+	defer releaseLaunch()
 	if meta.DriverKind() == session.DriverManaged {
 		d, ok := driverOf(meta)
 		if !ok {
@@ -1106,19 +1264,20 @@ func HandleForkSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if _, err := mcpx.StartManagedSession(d, meta); err != nil {
+			discardUnpublishedFork(ag, meta)
 			writeRuntimeErr(w, err)
 			return
 		}
-		session.WriteMeta(meta)
-		recordFleetGraphBirth(meta)
-		httpx.WriteJSON(w, http.StatusCreated, wireSession(meta, true))
-		return
-	}
-	if err := startSessionTmux(meta, false); err != nil {
+	} else if err := startSessionTmux(meta, false); err != nil {
+		discardUnpublishedFork(ag, meta)
 		writeTmuxLaunchErr(w, err)
 		return
 	}
-	session.WriteMeta(meta)
+	if err := persistLaunchedMeta(meta, session.WriteMetaChecked); err != nil {
+		discardUnpublishedFork(ag, meta)
+		httpx.WriteErr(w, http.StatusInternalServerError, errCodeMetaWriteFailed, err.Error())
+		return
+	}
 	recordFleetGraphBirth(meta)
 	httpx.WriteJSON(w, http.StatusCreated, wireSession(meta, true))
 }
@@ -1201,6 +1360,11 @@ func WriteTrashErr(w http.ResponseWriter, code string, err error) {
 // notice would point at a session that is gone.
 func HaltSession(m session.Meta) (session.Meta, error) { return haltSession(m, false) }
 
+// HaltSessionKeepingRow is haltSessionMeta for another package: the halt button's stop, carry-over
+// promoted, for a session that stays listed if what stopped it goes no further (a working-copy
+// delete's ?stop=, which then shelves it with the copy or, refused, leaves it stopped).
+func HaltSessionKeepingRow(m session.Meta) (session.Meta, error) { return haltSessionMeta(m) }
+
 // ForgetRuntime drops what the Agent holds in memory and in status files for a session it is
 // about to forget: the managed handle, the live-state and exit records, the carried-over
 // question. Called by the trash after the session's archive is written.
@@ -1215,6 +1379,7 @@ func ForgetRuntime(m session.Meta) {
 	status.RemoveCarried(sid)
 	status.RemoveRestoreNotes(sid)
 	forgetSessionCaches(m.Name)
+	forgetInputState(m.Name)
 }
 
 // forgetSessionCaches drops the per-name read caches (folded file list, priced spend) of a
@@ -1230,7 +1395,9 @@ func forgetSessionCaches(name string) {
 
 // RemoveManagedLedger is removeManagedLedger for package main. The trash keeps the ledger (a
 // session in it can be restored and resumed); purging the archive is what drops it.
-func RemoveManagedLedger(m session.Meta) { removeManagedLedger(m) }
+//
+// trashed are the sessions the remaining trash archives hold (see agents.SlotPurger).
+func RemoveManagedLedger(m session.Meta, trashed []session.Meta) { removeManagedLedger(m, trashed) }
 
 // HandleHaltSession stops a RUNNING session into the stopped (resumable) state: it
 // kills the live tmux but KEEPS the meta visible (Archived stays false), so the row
@@ -1362,6 +1529,9 @@ func stampHalted(m session.Meta) session.Meta {
 // markArchived puts m on the shelf. A row that is already archived keeps its date: archiving
 // twice must not push back the removal of its ~/.af-work folder.
 func markArchived(m *session.Meta) {
+	if !m.Archived {
+		m.ShelfRevision = rand.Text()
+	}
 	if !m.Archived || m.ArchivedAt == "" {
 		m.ArchivedAt = time.Now().UTC().Format(time.RFC3339)
 	}
@@ -1373,6 +1543,7 @@ func markArchived(m *session.Meta) {
 func clearArchived(m *session.Meta) {
 	m.Archived = false
 	m.ArchivedAt = ""
+	m.ShelfRevision = ""
 }
 
 // HandleArchiveSession hides a session from the active list but KEEPS its meta (and
@@ -1384,12 +1555,36 @@ func HandleArchiveSession(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_name", "invalid session name")
 		return
 	}
+	var guard func() error
+	switch v, set := r.URL.Query()["unless_run_child"]; {
+	case !set:
+	case len(v) == 1 && v[0] == "1":
+		guard = func() error { return refuseIfRunChildListed(name) }
+	default:
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "unless_run_child takes the value 1")
+		return
+	}
 	m, ok := session.ReadMeta(name)
 	if !ok {
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session: "+name)
 		return
 	}
-	ArchiveSession(m)
+	// Asked once before anything is folded away, so the common refusal stops nothing and promotes
+	// nothing; archiveSession asks again under the meta lock, which is what makes it hold.
+	if guard != nil {
+		if err := guard(); err != nil {
+			writeArchiveGuardErr(w, err)
+			return
+		}
+	}
+	if err := archiveSession(m, guard); err != nil {
+		if errors.Is(err, errRunChildListed) || errors.Is(err, errRunChildUnknown) {
+			writeArchiveGuardErr(w, err)
+			return
+		}
+		httpx.WriteErr(w, http.StatusInternalServerError, errCodeMetaWriteFailed, "could not shelve the session: "+err.Error())
+		return
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"archived": name})
 }
 
@@ -1397,7 +1592,13 @@ func HandleArchiveSession(w http.ResponseWriter, r *http.Request) {
 // (killing a live pane or dropping the managed handle) and move it to the shelf. Deleting a
 // working copy calls it too, for the stopped AI sessions that lived in it (ADR 0101
 // decision 4): the working copy goes, the conversation stays on the shelf.
-func ArchiveSession(m session.Meta) {
+func ArchiveSession(m session.Meta) error { return archiveSession(m, nil) }
+
+// archiveSession is ArchiveSession with a guard: when guard is not nil it is asked under the meta
+// lock right before the shelf mark, and an error from it writes nothing and is returned as is.
+// What the guard reads is then ordered against every meta write, a restore's included. The
+// fold-away before the mark has already run by then; callers ask the guard once beforehand too.
+func archiveSession(m session.Meta, guard func() error) error {
 	name := m.Name
 	// Captured BEFORE the kill below: HandleListSessions (write site ②) never sees this
 	// session again once it is archived (`if m.Archived { continue }`), so this is the
@@ -1416,29 +1617,48 @@ func ArchiveSession(m session.Meta) {
 		_ = tmuxx.Cmd("kill-session", "-t", session.ExactTarget(tn)).Run()
 	}
 	dropManagedRuntime(m) // managed: drop the runtime handle instead of a pane
-	// A held input waits for the next start, and an archived session has none.
-	agents.DropHeld(name, agents.DropArchived)
-	dropPendingPeers(name, "archived")
 	forgetSessionCaches(name)
 	status.Remove(session.UUID(m.Dir, name))
 	status.RemoveExit(name)
 	if wasAlive {
 		fleetgraph.RecordDeath(name, "", 0, 0) // write site ④, part 1: end the run being folded away
 	}
+	// The mark and the clean-up after it hold the gate, so a restore lands before both or after
+	// both (shelf_gate.go).
+	lease := enterForShelf(name)
+	if beforeArchiveMark != nil {
+		beforeArchiveMark(name)
+	}
 	// Written onto the meta as it is now: m is a snapshot (a working-copy delete passes one from
 	// ListMetas), and writing it back would roll back a lock set meanwhile — or bring back a
 	// session deleted meanwhile.
-	if _, ok := UpdateSessionMeta(name, func(cur *session.Meta) bool {
+	var refused error
+	_, wrote, err := updateSessionMetaChecked(name, func(cur *session.Meta) bool {
+		if guard != nil {
+			if refused = guard(); refused != nil {
+				return false
+			}
+		}
 		markArchived(cur)
 		// Archiving folds the session away too, so it consumes the stop-after-turn arm for the
 		// same reason halt does (docs/log/85): an arm surviving into the restore would stop the
 		// session again at the end of a turn nobody armed.
 		cur.StopAfterTurnAt = ""
 		return true
-	}); !ok {
-		return
+	})
+	if !wrote {
+		lease.Release()
+		if refused != nil {
+			return refused
+		}
+		return err
 	}
-	fleetgraph.RecordArchived(name, true) // write site ④, part 2: AFTER the death above, never before
+	dropShelvedInputs(name)
+	lease.Release()
+	// Last, outside the gate: the Control Plane's delete can take its timeout, and a restore that
+	// lands meanwhile must not have its inputs dropped or its graph row overwritten by this archive.
+	cancelArchivedResume(name)
+	return nil
 }
 
 // HandleRestoreSession brings an archived session back into the active list as a
@@ -1449,11 +1669,15 @@ func HandleRestoreSession(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_name", "invalid session name")
 		return
 	}
-	if _, ok := session.ReadMeta(name); !ok {
-		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session: "+name)
+	m, ok, err := restoreSession(r.Context(), name, nil)
+	if errors.Is(err, errRestoreGate) {
+		writeRestoreBusy(w)
 		return
 	}
-	m, ok := RestoreSession(name)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, errCodeMetaWriteFailed, "could not restore the session: "+err.Error())
+		return
+	}
 	if !ok {
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session: "+name)
 		return
@@ -1461,24 +1685,87 @@ func HandleRestoreSession(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, wireSession(m, false))
 }
 
-// RestoreSession takes a session off the shelf, without the HTTP shell. Restoring a deleted
-// worktree from the trash calls it too, for the sessions that delete shelved.
+// RestoreSession takes a session off the shelf without the HTTP shell.
 func RestoreSession(name string) (session.Meta, bool) {
+	m, ok, _ := restoreSession(context.Background(), name, nil)
+	return m, ok
+}
+
+// ShelvedRestoreBudget is the one wait a working-copy restore spends on its sessions' gates, shared
+// by all of them (RestoreShelvedSession). Its caller holds the deletion gate and the cleanup lock,
+// which every other delete and lock in the workspace waits for, so the wait must not grow with the
+// number of sessions.
+func ShelvedRestoreBudget() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), shelvedRestoreGateWait)
+}
+
+// RestoreShelvedSession rechecks the folder and shelf state under the meta lock. budget comes from
+// ShelvedRestoreBudget: the session's gate is waited for only while it lasts, and once it has run
+// out only a free gate is taken (lifegate.Lock takes a free gate without looking at its context).
+// A session that no longer qualifies is skipped before any wait, and so is one someone else
+// restored while this one waited; one whose gate stayed held is an error, which the caller reports
+// as an incomplete restore to run again.
+func RestoreShelvedSession(budget context.Context, name string, belongs func(session.Meta) bool) error {
+	gone := func() bool {
+		m, st := session.ReadMetaState(name)
+		return st == session.MetaAbsent || st == session.MetaOK && (!m.Archived || !belongs(m))
+	}
+	if gone() {
+		return nil
+	}
+	_, _, err := restoreSessionLocked(func() (*lifegate.Exclusive, error) { return lifegate.Lock(budget, name) }, name, belongs)
+	if errors.Is(err, errRestoreGate) && gone() {
+		return nil
+	}
+	return err
+}
+
+// errRestoreGate is a restore that could not take the session's lifecycle gate in time.
+var errRestoreGate = errors.New("the session's lifecycle gate could not be taken")
+
+// restoreSession takes the session off the shelf with its lifecycle gate held exclusively, so an
+// archive's mark and its clean-up are either both before it or both after it (shelf_gate.go).
+func restoreSession(ctx context.Context, name string, belongs func(session.Meta) bool) (session.Meta, bool, error) {
+	return restoreSessionLocked(func() (*lifegate.Exclusive, error) { return lockForRestore(ctx, name) }, name, belongs)
+}
+
+// restoreSessionLocked is restoreSession with the way the gate is taken given by the caller.
+func restoreSessionLocked(lock func() (*lifegate.Exclusive, error), name string, belongs func(session.Meta) bool) (session.Meta, bool, error) {
+	x, err := lock()
+	if err != nil {
+		return session.Meta{}, false, fmt.Errorf("%w: %w", errRestoreGate, err)
+	}
+	defer x.Unlock()
 	// Under the meta lock, on the meta as it is now: a lock set, or a delete, since the read
 	// above must not be rolled back (ADR 0101).
-	m, ok := UpdateSessionMeta(name, func(m *session.Meta) bool {
+	m, ok, err := updateSessionMetaChecked(name, func(m *session.Meta) bool {
+		if belongs != nil && (!m.Archived || !belongs(*m)) {
+			return false
+		}
 		clearArchived(m)
 		m.StoppedAt = "" // re-stamped on next list, resetting the prune clock
 		return true
 	})
 	if !ok {
-		return m, false
+		return m, false, err
 	}
 	// Restore only un-hides the row (§101.8: it never starts anything — the caller answers a
 	// STOPPED session). RecordRevive belongs to the branch in HandleListSessions that observes
 	// the slot actually come back alive.
 	fleetgraph.RecordArchived(name, false)
-	return m, true
+	return m, true, nil
+}
+
+// sortSessionsNewestFirst orders newest first. CreatedAt has one-second precision and the
+// queue starts several sessions per tick, so Name breaks ties; without it equal keys come
+// back in gather order, which differs between polls.
+func sortSessionsNewestFirst(sessions []session.Session) {
+	sort.SliceStable(sessions, func(i, j int) bool {
+		if sessions[i].CreatedAt != sessions[j].CreatedAt {
+			return sessions[i].CreatedAt > sessions[j].CreatedAt
+		}
+		return sessions[i].Name < sessions[j].Name
+	})
 }
 
 // HandleListArchived returns archived sessions (for the restore modal) as slim rows built from
@@ -1490,7 +1777,7 @@ func HandleListArchived(w http.ResponseWriter, r *http.Request) {
 			sessions = append(sessions, wireArchivedRow(m))
 		}
 	}
-	sort.Slice(sessions, func(i, j int) bool { return sessions[i].CreatedAt > sessions[j].CreatedAt })
+	sortSessionsNewestFirst(sessions)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"sessions": sessions})
 }
 
@@ -1525,12 +1812,40 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
 		return
 	}
+	// The new slot is a new session of the kind: refused while the member has switched the kind
+	// off, before the old identity is archived.
+	if status, code, msg := switchRefusal(NormalizeKind(m.Kind)); status != 0 {
+		httpx.WriteErr(w, status, code, msg)
+		return
+	}
 	// The slot keeps its explicit selection, and a selection that no longer holds is found here,
 	// not after the old identity is archived and killed.
 	if ref := checkRouteLive(r.Context(), m.Kind, m.Route, m.Model, m.DriverKind()); ref != nil {
 		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
 		return
 	}
+	// The new slot is a new launch: the credential policy judges it like a create, before the old
+	// identity is archived and killed.
+	// The slot's folder is known, so a default model it proves is judged here too: a probe that
+	// times out must refuse before the old pane is stopped, never after.
+	policyRef, judged, deferred := judgeNewLaunch(m.Kind, m.Route, m)
+	if deferred {
+		policyRef, judged = deferredDefaultRefusal(m.Kind, m)
+	}
+	if policyRef != nil {
+		httpx.WriteErr(w, policyRef.Status, policyRef.Code, policyRef.Message)
+		return
+	}
+	// The new slot runs where the old one did. Reserved before the old one is stopped and
+	// archived, and held until the new meta is written (reserveLaunch): a delete deciding in
+	// between would find neither slot, and one that has decided refuses the recreate while the
+	// old slot is still as it was.
+	releaseLaunch, lref := reserveLaunch(m, &m)
+	if lref != nil {
+		httpx.WriteErr(w, lref.Status, lref.Code, lref.Message)
+		return
+	}
+	defer releaseLaunch()
 	// Archive the old identity: kill its tmux, clear the live status cache, hide it from
 	// the active list. Keep the meta + jsonl (and any captured resume id) so it restores.
 	// Captured BEFORE the kill below, same reason as HandleArchiveSession: once Archived is
@@ -1547,8 +1862,6 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 		_ = tmuxx.Cmd("kill-session", "-t", session.ExactTarget(tn)).Run()
 	}
 	dropManagedRuntime(m) // managed: drop the runtime handle instead of a pane
-	agents.DropHeld(m.Name, agents.DropRecreated)
-	dropPendingPeers(m.Name, "recreated: the old session is archived")
 	forgetSessionCaches(m.Name)
 	status.Remove(session.UUID(m.Dir, m.Name))
 	status.RemoveExit(m.Name)
@@ -1558,87 +1871,101 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 	// Onto the meta as it is now, not m: the kill above takes seconds, and m written back would
 	// roll back a lock set meanwhile (issue #950). Gone meanwhile = deleted, and a recreate of a
 	// deleted session would bring its slot back, so stop here.
-	if _, ok := UpdateSessionMeta(m.Name, func(cur *session.Meta) bool {
+	// The shelf is provisional until the successor launches: the old slot's usage-limit booking
+	// is left alone until then.
+	_, shelf, wrote, err := shelveProvisionally(m.Name, func(cur *session.Meta) bool {
 		markArchived(cur)
 		return true
-	}); !ok {
+	})
+	defer unmarkShelvedProvisionally(m.Name, shelf) // an exit that neither confirms nor rolls back
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, errCodeMetaWriteFailed, "could not shelve the old session: "+err.Error())
+		return
+	}
+	if !wrote {
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session: "+name)
 		return
 	}
+	agents.DropHeld(m.Name, agents.DropRecreated)
+	dropPendingPeers(m.Name, "recreated: the old session is archived")
 	fleetgraph.RecordArchived(m.Name, true) // write site ④, part 2: AFTER the death above, never before
 
 	// Fresh identity, same slot. No ForkFrom — recreate means "start empty", not
 	// "re-copy the fork source". The driver is inherited: a slot created managed is
 	// recreated managed (docs/log/27 P2).
+	place := sessionPlaceOf(m.Dir, m.Subdir)
 	newMeta := session.Meta{
 		Name: allocSessionName(m.Dir), Dir: m.Dir, Subdir: m.Subdir, Model: m.Model, Effort: m.Effort, Mode: m.Mode,
 		Kind: m.Kind, Driver: m.Driver, Route: m.Route.Clone(), SkipPermissions: m.SkipPermissions, SpendCapUSD: m.SpendCapUSD,
-		MuseContributorMode: m.MuseContributorMode, Title: m.Title, Color: m.Color, Repo: m.Repo, Branch: gitx.GitCurrentBranch(m.Dir),
+		MuseContributorMode: m.MuseContributorMode, Title: m.Title, Color: m.Color, Place: place, Repo: repoName(place, m.Dir), Branch: gitx.GitCurrentBranch(m.Dir),
 		CreatedAt: time.Now().Format(time.RFC3339), SSM: m.SSM,
 		// recreate means "make the same slot again, empty", so the origin is inherited (ADR 0029 §6).
 		Origin: session.OriginOf(m), OriginConv: m.OriginConv, OriginSession: m.OriginSession,
 		// The same slot keeps its studio (ADR 0100 decision 2); rebindStudioOnRecreate below moves
 		// the studio's own `session` over, or drops this copy when it cannot.
-		Studio: m.Studio, WorkItem: m.WorkItem, WorkItemState: m.WorkItemState, Links: m.Links, Unlinked: m.Unlinked,
+		Studio: m.Studio,
 	}
+	session.CarryWorkItems(&newMeta, m)
 	if AgentOf(newMeta.Kind).Caps().UsesLabel {
 		newMeta.Label = sessionLabelFor(newMeta.Dir, newMeta.Title, newMeta.Name)
 	}
+	// The new slot is a new launch, recorded on what it starts on now (ADR 0138 D11).
+	newMeta.LaunchRoute = judgedOr(judged, newMeta)
 	// The new slot takes the studio over before it launches, for the same reason as a create;
 	// a launch that fails hands it back to the old slot.
 	rebindStudioOnRecreate(&newMeta, m.Name)
-	undoStudio := func() {
+	writeFailure := func(ref SpawnRefusal) {
 		if newMeta.Studio != "" && imagegen.BindStudioSession != nil {
 			_, _ = imagegen.BindStudioSession(newMeta.Studio, m.Name, newMeta.Name)
 		}
+		if err := unshelveProvisionally(m.Name, shelf); err != nil {
+			ref.Message += fmt.Sprintf("\nCould not automatically restore the old session %s: %v. Open Archived sessions (the shelf) and choose Restore for the old session.", m.Name, err)
+		}
+		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
+	}
+	// At the handoff, the credential must still be the one the policy judged before the archive.
+	if ref := handoffRefusal(newMeta); ref != nil {
+		writeFailure(SpawnRefusal{ref.Status, ref.Code, ref.Message})
+		return
 	}
 	if newMeta.DriverKind() == session.DriverManaged {
 		d, ok := driverOf(newMeta)
 		if !ok {
-			undoStudio()
-			// Same as fork: silently skipping the launch when the driver is missing would
-			// fake alive=true.
-			unarchiveAfterFailedRecreate(m.Name)
-			httpx.WriteErr(w, http.StatusNotImplemented, "driver_unavailable",
-				msgDriverUnavailable)
+			writeFailure(SpawnRefusal{http.StatusNotImplemented, "driver_unavailable", msgDriverUnavailable})
 			return
 		}
 		if _, err := mcpx.StartManagedSession(d, newMeta); err != nil {
-			undoStudio()
-			unarchiveAfterFailedRecreate(m.Name)
-			writeRuntimeErr(w, err)
+			writeFailure(runtimeFailure(err))
 			return
 		}
-		session.WriteMeta(newMeta)
-		recordFleetGraphBirth(newMeta)
-		handOverSpawnLineage(m.Name)
-		httpx.WriteJSON(w, http.StatusOK, wireSession(newMeta, true))
+	} else if err := launchTmuxFn(newMeta, false); err != nil {
+		writeFailure(tmuxLaunchFailure(err))
 		return
 	}
-	if err := launchTmuxFn(newMeta, false); err != nil {
-		undoStudio()
-		// Un-archive the old session so a launch failure doesn't silently drop it from
-		// the active list.
-		unarchiveAfterFailedRecreate(m.Name)
-		writeTmuxLaunchErr(w, err)
+	if err := persistLaunchedMeta(newMeta, session.WriteMetaChecked); err != nil {
+		writeFailure(SpawnRefusal{http.StatusInternalServerError, errCodeMetaWriteFailed, err.Error()})
 		return
 	}
-	session.WriteMeta(newMeta)
 	recordFleetGraphBirth(newMeta)
 	handOverSpawnLineage(m.Name)
+	// Only now that the old slot stays on the shelf: a failed launch above takes it off again,
+	// with its usage-limit booking intact.
+	confirmProvisionalShelf(m.Name, shelf)
 	httpx.WriteJSON(w, http.StatusOK, wireSession(newMeta, true))
 }
 
 // unarchiveAfterFailedRecreate puts the old slot back on the active list when the successor
 // never launched, so a launch failure does not silently drop it. On the meta as it is now: the
 // failed launch took seconds, and a lock set meanwhile must survive (issue #950).
-func unarchiveAfterFailedRecreate(name string) {
-	if _, ok := UpdateSessionMeta(name, func(cur *session.Meta) bool {
+func unarchiveAfterFailedRecreate(name string) error {
+	_, wrote, err := updateSessionMetaChecked(name, func(cur *session.Meta) bool {
 		clearArchived(cur)
 		return true
-	}); ok {
+	})
+	if wrote {
 		fleetgraph.RecordArchived(name, false)
 	}
+	return err
 }
 
 // forkSids is the ancestry a fork of src records: src's own, then src. The whole chain, not
@@ -1653,7 +1980,8 @@ func forkSids(src session.Meta) []string {
 // real fork, which needs a real source conversation.
 func forkMeta(src session.Meta, forkName, title, forkFrom, forkAt string) session.Meta {
 	now := time.Now()
-	return session.Meta{
+	place := sessionPlaceOf(src.Dir, src.Subdir)
+	fork := session.Meta{
 		Name: forkName, Dir: src.Dir, Subdir: src.Subdir, Model: src.Model, Effort: src.Effort, Mode: src.Mode,
 		Kind: src.Kind, Driver: src.Driver, Title: title, SkipPermissions: src.SkipPermissions,
 		MuseContributorMode: src.MuseContributorMode,
@@ -1663,13 +1991,11 @@ func forkMeta(src session.Meta, forkName, title, forkFrom, forkAt string) sessio
 		// The budget value carries over, the hit does not: the fork's spend starts from the
 		// instant it was made, to the sub-second (SpendFrom), so it has spent nothing yet.
 		SpendCapUSD: src.SpendCapUSD, SpendFrom: now.Format(time.RFC3339Nano),
-		Repo:      filepath.Base(src.Dir),
+		Place:     place,
+		Repo:      repoName(place, src.Dir),
 		Branch:    gitx.GitCurrentBranch(src.Dir),
 		CreatedAt: now.Format(time.RFC3339), ForkFrom: forkFrom, ForkAt: forkAt,
 		ForkSids: forkSids(src),
-		// The fork works in the same working copy, so it renames the same branch for the same item,
-		// and is on the same tickets and PRs.
-		WorkItem: src.WorkItem, WorkItemState: src.WorkItemState, Links: src.Links, Unlinked: src.Unlinked,
 		// Studio is deliberately NOT inherited: one studio has one session, and a fork bound to
 		// the same studio would be a second writer of its draft (ADR 0100 decision 2).
 		// A session grown from a handoff has origin=handoff (ADR 0029 §6). Inheriting the
@@ -1682,4 +2008,8 @@ func forkMeta(src session.Meta, forkName, title, forkFrom, forkAt string) sessio
 		// launched from a handoff proposal inherits nothing — see forkLineage.
 		Origin: session.OriginHandoff, OriginConv: src.OriginConv, OriginSession: forkLineage(src),
 	}
+	// The fork works in the same working copy, so it renames the same branch for the same item,
+	// and is on the same tickets and PRs.
+	session.CarryWorkItems(&fork, src)
+	return fork
 }

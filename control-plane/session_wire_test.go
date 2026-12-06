@@ -46,11 +46,16 @@ const agentSessionsPayload = `{"sessions":[{
 	"context":{"read":1000,"create":200,"fresh":30,"model":"claude-fable-5"},
 	"branch":"main","currentBranch":"dev","branchDrift":true,"worktree":true,
 	"exitReason":"oom","exitCode":137,"exitSignal":9,"handoffPending":true,
-	"originSession":"sparent","origin":"session","lastSay":"実装を終えて試験を回しています","tokenSpends":[1200,800,4300],
+	"originSession":"sparent","origin":"session","lastSay":"実装を終えて試験を回しています","lastAnswerAt":"2026-11-30T10:00:00Z","lastAnswerModel":"muse-spark-1.3","selectedModel":"muse-spark-1.3-contributor","tokenSpends":[1200,800,4300],
 	"pr":{"number":1062,"state":"open","draft":true,"url":"https://github.com/o/r/pull/1062","checks":"failure"},"ports":[5173,8080],
 	"generatedImages":3,"generatedImagesPath":".cache/agent-fleet/generated/2f1c0a7e-0000-5000-8000-000000000001",
 	"studio":"0b9d1f2e-7c4a-4e1b-9a3d-5f6e7a8b9c0d","initialPromptState":"pending",
-	"moving":"s2","movedTo":"s3"
+	"moving":"s2","movedTo":"s3","retired":true,"queueDelivery":"d-77","inputNotDelivered":true,
+	"place":{"kind":"worktree","id":"x@wip","parent":"x"},
+	"ssm":{"target":"i-0abc123","region":"ap-northeast-1","accountId":"111122223333","profile":"ops","document":"AF-Shell"}
+},{
+	"name":"terminal","kind":"shell","alive":true,"title":"Member title","termTitle":"Build | smoke",
+	"currentCommand":"sleep","currentPath":"/work","lastUsedAt":"2026-11-30T10:00:00Z","lastOutputAt":"2026-11-30T10:00:02Z"
 }]}`
 
 // TestAgentSessionsRelayKeepsFields pins that the CP's decode→re-emit round trip drops none
@@ -73,8 +78,25 @@ func TestAgentSessionsRelayKeepsFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("agentSessions: %v", err)
 	}
-	if len(list) != 1 {
-		t.Fatalf("len = %d, want 1", len(list))
+	if len(list) != 2 {
+		t.Fatalf("len = %d, want 2", len(list))
+	}
+
+	outTerminal, err := json.Marshal(list[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var terminal map[string]any
+	if err := json.Unmarshal(outTerminal, &terminal); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{
+		"title": "Member title", "termTitle": "Build | smoke", "currentCommand": "sleep",
+		"currentPath": "/work", "lastUsedAt": "2026-11-30T10:00:00Z", "lastOutputAt": "2026-11-30T10:00:02Z",
+	} {
+		if terminal[key] != want {
+			t.Errorf("terminal %s = %v, want %q", key, terminal[key], want)
+		}
 	}
 
 	// Turn the re-emitted form (what sessionsList writes as JSON) back into JSON and check
@@ -147,6 +169,13 @@ func TestAgentSessionsRelayKeepsFields(t *testing.T) {
 		// nothing else in the stack says so: the Console declares it optional, and its own
 		// tests build Session objects by hand, on the far side of this relay.
 		"lastSay": "実装を終えて試験を回しています",
+		// The age and model of that answer, and the model the session is set to run (the card's
+		// labelled fallback). Dropped here, the card shows no "last answer … ago" and no model
+		// for a session whose gauge has none, with the Console's optional fields keeping its
+		// type check and hand-built tests silent.
+		"lastAnswerAt":    "2026-11-30T10:00:00Z",
+		"lastAnswerModel": "muse-spark-1.3",
+		"selectedModel":   "muse-spark-1.3-contributor",
 		// The image studio binding and the initial prompt's state (ADR 0100 decision 2).
 		// Dropped here, a studio session opens in the mirror beside its studio pane and the two
 		// overwrite each other's draft, and the pane cannot tell whether to offer a resend.
@@ -156,6 +185,16 @@ func TestAgentSessionsRelayKeepsFields(t *testing.T) {
 		// cannot say where its conversation went, and a pending move offers no retry or cancel.
 		"moving":  "s2",
 		"movedTo": "s3",
+		// The retire mark (ADR 0137 §6). Dropped here, the Schedules rail cannot warn that a
+		// schedule aimed at the session will not resume it.
+		"retired": true,
+		// The queue delivery that created the session (ADR 0137). Dropped here, reconciliation
+		// cannot find the session of a create whose answer was lost, and closes the delivery as
+		// unknown while its session runs.
+		"queueDelivery": "d-77",
+		// An idle that is not a turn end: the input never reached the CLI. Dropped here, the
+		// Console shows an ordinary idle with an unsent prompt and no hint that it was lost.
+		"inputNotDelivered": true,
 		// The session's generated images: how many, and the folder the gallery opens
 		// (ADR 0080 decision 8). Dropped here, the "Generated images (N)" entry never appears
 		// on any session — not a degraded display but a missing feature, and silent, since the
@@ -167,6 +206,29 @@ func TestAgentSessionsRelayKeepsFields(t *testing.T) {
 	for k, v := range want {
 		if got[k] != v {
 			t.Errorf("relayed %s = %v, want %v", k, got[k], v)
+		}
+	}
+	// The SSM target the Terminal view groups by machine (ADR 0142 decision 10). Dropped here,
+	// every SSM session falls into one "unknown machine" group, and the Console's optional
+	// declaration keeps the type check quiet.
+	ssmObj, ok := got["ssm"].(map[string]any)
+	if !ok {
+		t.Fatalf("relayed ssm = %v, want object", got["ssm"])
+	}
+	for k, v := range map[string]any{"target": "i-0abc123", "region": "ap-northeast-1", "accountId": "111122223333", "profile": "ops", "document": "AF-Shell"} {
+		if ssmObj[k] != v {
+			t.Errorf("relayed ssm.%s = %v, want %v", k, ssmObj[k], v)
+		}
+	}
+	// Where the session runs, stored once by the Agent (#5219). Dropped here, the Console falls
+	// back to guessing from the folder name and files a space under a same-named repository.
+	placeObj, ok := got["place"].(map[string]any)
+	if !ok {
+		t.Fatalf("relayed place = %v, want object", got["place"])
+	}
+	for k, v := range map[string]any{"kind": "worktree", "id": "x@wip", "parent": "x"} {
+		if placeObj[k] != v {
+			t.Errorf("relayed place.%s = %v, want %v", k, placeObj[k], v)
 		}
 	}
 	// context passes straight through without the CP interpreting its shape (RawMessage);

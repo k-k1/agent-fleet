@@ -1,8 +1,7 @@
 # Detect security fixes the published images are missing (#3320).
 #
-# The images build from floating base tags with no `apt-get upgrade`, and the Go binaries
-# only pick up a new standard library when rebuilt, so a release carries whatever was
-# current at build time and nothing moves afterwards. This workflow scans what was actually
+# A published image carries the packages and Go standard library selected at build time;
+# nothing in it moves afterwards. This workflow scans what was actually
 # PUBLISHED and keeps one tracking issue open while a fix exists that the release lacks:
 #
 #   - the control-plane and workspace images (ghcr.io/k-k1/agent-fleet/<name>:<version>,
@@ -29,7 +28,8 @@
 # download that fails or an output that is not the scanner's makes the run RED; it never
 # counts as clean and never closes the issue.
 #
-# How to turn the issue into a patch release: docs/build/94-patch-release.md.
+# How to turn the issue into a patch release: docs/build/94-patch-release.md. The same scanners
+# also run before publish, in release-gate.yml's compose-gate, against an accept list (§94.2).
 #
 # Note: schedule and workflow_run use the workflow definition of the default branch (main).
 name: image-vuln-scan
@@ -58,11 +58,8 @@ concurrency:
 env:
   DIST_REPO: k-k1/agent-fleet-dist
   IMAGE_REPO: ghcr.io/k-k1/agent-fleet
-  # Pinned by version AND hash: a tool that cannot be fetched or does not match fails the
-  # run instead of scanning with something else. Bump the two together.
-  TRIVY_VERSION: "0.76.1"
-  TRIVY_SHA256: c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0
-  GOVULNCHECK_VERSION: v1.9.0
+  # The Trivy and govulncheck pins live in .github/actions/install-vuln-scanners, shared with
+  # release-gate.yml's scan of the release images before publish.
 
 jobs:
   resolve:
@@ -147,27 +144,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: install Trivy (pinned, checksum-verified)
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/dl"
-          f="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/dl/$f" \
-            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/$f"
-          echo "$TRIVY_SHA256  $RUNNER_TEMP/dl/$f" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/dl/$f" -C "$RUNNER_TEMP/bin" trivy
-          "$RUNNER_TEMP/bin/trivy" --version
-
-      - uses: actions/setup-go@v7
-        with:
-          go-version: stable
-          cache: false # no go.sum in play: govulncheck is installed from a pinned module version
-
-      - name: install govulncheck (pinned)
-        run: |
-          set -euo pipefail
-          GOBIN="$RUNNER_TEMP/bin" go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
-          test -x "$RUNNER_TEMP/bin/govulncheck"
+      # Pinned Trivy + govulncheck at $RUNNER_TEMP/bin (the action fails on a fetch or hash miss).
+      - uses: ./.github/actions/install-vuln-scanners
 
       - name: download the native package and its rootfs
         if: ${{ env.DO_NATIVE == 'true' }}

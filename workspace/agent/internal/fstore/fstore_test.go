@@ -1,6 +1,7 @@
 package fstore
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -135,5 +136,37 @@ func TestOrphanedStagingIsNotAStoreEntry(t *testing.T) {
 	}
 	if len(files) != 1 || files[0] != "sid1" {
 		t.Fatalf("store dir files = %v, want [sid1]", files)
+	}
+}
+
+func TestLoadTellsMissingFromUnreadable(t *testing.T) {
+	root := t.TempDir()
+	js := JSON[struct{ N int }](func() string { return root }, "j", ".json")
+	if _, found, err := js.Load("nope"); found || err != nil {
+		t.Errorf("missing: found=%v err=%v, want neither", found, err)
+	}
+	if err := js.Write("k", struct{ N int }{42}); err != nil {
+		t.Fatal(err)
+	}
+	if v, found, err := js.Load("k"); !found || err != nil || v.N != 42 {
+		t.Errorf("stored: %+v found=%v err=%v", v, found, err)
+	}
+	for name, content := range map[string]string{"empty": "", "garbage": "{nope"} {
+		if err := os.WriteFile(js.Path("k"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, err := js.Load("k"); found || !errors.Is(err, ErrDamaged) {
+			t.Errorf("%s: found=%v err=%v, want ErrDamaged", name, found, err)
+		}
+	}
+	// A file that cannot be read is not damage: the read may pass, and the file be good.
+	if err := os.Remove(js.Path("k")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(js.Path("k"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := js.Load("k"); found || err == nil || errors.Is(err, ErrDamaged) {
+		t.Errorf("unreadable: found=%v err=%v, want an error that is not ErrDamaged", found, err)
 	}
 }

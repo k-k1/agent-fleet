@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -42,13 +43,19 @@ var (
 	modelSwitchRe    = regexp.MustCompile("changed setting `Model Selection` from (.+?) to (.+?)\\.(?:\\s|$)")
 )
 
-// modelSwitch reads the model switch notes agy prefixes to a USER_INPUT and returns the
-// model before the first and after the last. Only the <USER_SETTINGS_CHANGE> blocks ahead of
-// <USER_REQUEST> are searched: anything inside the request, tags included, is text the user
-// typed, not a switch.
+// modelSwitch reads the model switch notes agy adds to a USER_INPUT and returns the model
+// before the first and after the last. The notes sit outside the <USER_REQUEST> block, which is
+// cut out first: anything inside the request, tags included, is text the user typed, not a
+// switch. Builds measured so far write the notes after the request; the first ones wrote them
+// ahead of it, and both are read. The block runs from the first opening tag to the LAST closing
+// one, so a closing tag the user typed cannot end it early and expose what follows to the match.
 func modelSwitch(content string) (from, to string, ok bool) {
 	if i := strings.Index(content, "<USER_REQUEST>"); i >= 0 {
-		content = content[:i]
+		rest := ""
+		if j := strings.LastIndex(content, "</USER_REQUEST>"); j > i {
+			rest = content[j+len("</USER_REQUEST>"):]
+		}
+		content = content[:i] + rest
 	}
 	for _, blk := range settingsChangeRe.FindAllStringSubmatch(content, -1) {
 		for _, mm := range modelSwitchRe.FindAllStringSubmatch(blk[1], -1) {
@@ -61,21 +68,73 @@ func modelSwitch(content string) (from, to string, ok bool) {
 	return from, to, ok
 }
 
+// recalledPrompt is what one surviving USER_INPUT row says: the model switch it carries and
+// the mode its request was sent in.
+type recalledPrompt struct {
+	model   string // the model after the last switch note, "" when the row has none
+	hasMode bool
+	plan    bool
+}
+
+// recallFrom decides by the same ordering the mirror uses (readMirrorSteps and parseTranscript):
+// a row without step_index takes the running counter, rows are ordered by that index, and of
+// several rows with one index the last written one is the only one that counts. A prompt agy
+// appended late for an earlier index therefore sits where the mirror shows it, not where it
+// landed in the file; for a log with no step_index at all this is plain line order.
+//
+// Only rows the mirror shows can replace an earlier copy of their index (a planner with no text
+// and a system row cannot). An ERROR_MESSAGE never replaces a prompt here: the mirror drops the
+// ones the conversation DB knows and this read does not open the DB, and an error is written at
+// its own step, not at a prompt's.
 func recallFrom(rd io.Reader, byLabel map[string]string) agents.RecalledSettings {
-	var r agents.RecalledSettings
+	prompts := map[int]*recalledPrompt{} // index → surviving prompt; nil when a later row replaced it
 	sc := bufio.NewScanner(rd)
 	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+	next := 0
 	for sc.Scan() {
 		var s stepLine
-		if json.Unmarshal(sc.Bytes(), &s) != nil || s.Type != "USER_INPUT" {
+		if json.Unmarshal(sc.Bytes(), &s) != nil {
 			continue
 		}
-		if _, to, ok := modelSwitch(s.Content); ok {
-			r.Model = modelID(to, byLabel)
+		idx := next
+		if s.Index != nil {
+			idx = *s.Index
 		}
-		if mm := userRequestRe.FindStringSubmatch(s.Content); mm != nil {
+		next = max(next, idx+1)
+		switch {
+		case s.Type == "USER_INPUT":
+			p := &recalledPrompt{}
+			if _, to, ok := modelSwitch(s.Content); ok {
+				p.model = strings.Clone(to) // a substring of the row: keeping it would keep the whole prompt
+			}
+			if mm := userRequestRe.FindStringSubmatch(s.Content); mm != nil {
+				p.hasMode = true
+				p.plan = strings.HasPrefix(mm[1], "/plan ")
+			}
+			prompts[idx] = p
+		case s.Source == "MODEL" && s.Type == "PLANNER_RESPONSE" && strings.TrimSpace(s.Content) == "":
+		case s.Source == "MODEL" && s.Type != "ERROR_MESSAGE":
+			if _, ok := prompts[idx]; ok {
+				prompts[idx] = nil
+			}
+		}
+	}
+	order := make([]int, 0, len(prompts))
+	for idx, p := range prompts {
+		if p != nil {
+			order = append(order, idx)
+		}
+	}
+	sort.Ints(order)
+	var r agents.RecalledSettings
+	for _, idx := range order {
+		p := prompts[idx]
+		if p.model != "" {
+			r.Model = modelID(p.model, byLabel)
+		}
+		if p.hasMode {
 			r.Mode = "normal"
-			if strings.HasPrefix(mm[1], "/plan ") {
+			if p.plan {
 				r.Mode = "plan"
 			}
 		}

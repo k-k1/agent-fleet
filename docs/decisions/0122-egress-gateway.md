@@ -6,7 +6,7 @@ English | [日本語](0122-egress-gateway.ja.md)
   template facts were read from the tree on this date. Squid's behaviour was read from its
   published documentation and an AWS blog post, **not run**; no Docker and no cloud account were
   available while writing this.
-- Follow-ups: #1181, #2603, #2604, #2657, #2658, #2674, #2687, #2699
+- Follow-ups: #1181, #2603, #2604, #2657, #2658, #2674, #2687, #2699, #4373, #5258
 - Related: [0047](0047-tenant-network-restriction.md) (inbound IP restriction; this record does
   not touch it) / #1056 (credential injection, needs this fence first) / #1067 (why an OS sandbox
   is not the answer)
@@ -844,3 +844,98 @@ TCP connection to a named host and port, and an unnamed host and port dropped an
 sandbox stack with `EgressRoute=gateway`.
 
 Follow-ups: #3369
+
+## Addendum (2026-11-17) — open point 2: the docker fence (#1181)
+
+Open point 2 asked for a gateway the per-user networks route through, without changing how the CP
+reaches the agent. docker has no route table to point at a gateway: the only way to redirect a
+container's default route is a privileged helper in its network namespace. This addendum takes
+the other road, and reverses one line of "Rejected" for docker.
+
+**Decided with the maintainer, 2026-11-17.**
+
+1. **The per-user network is `--internal`.** docker gives an internal network no route off the
+   host, so a process that ignores the proxy variables connects to nothing. That is the fence; no
+   host firewall rule is added. Name resolution is a separate matter: whether docker's embedded
+   resolver still forwards outside names from an internal network depends on the engine version,
+   so DNS is not claimed closed (a lookup of an attacker's domain may still leave; #4373 checks).
+2. **The own forward proxy is the gateway.** The compose `egress` service runs
+   `control-plane egress-proxy` in a container, and the CP attaches it to every per-user network
+   at `Start` (and again every 30 s, because recreating the container drops its attachments).
+   Workspaces keep the proxy variables, now naming that container. docker stays on the own proxy
+   as "Rejected" already allowed; Squid's intercept mode is not brought to compose.
+3. **The CP reaches a fenced Agent by the container's address**, recorded at `Start` in the
+   workspace's data directory, because a port published on an internal network is not reachable. "Rejected" called
+   this a large change to how the CP connects; it is one function (`Endpoint`), and only fenced
+   workspaces take it. It needs the CP in the host's network namespace, so the Mac overlay
+   (a bridged CP) is refused at boot.
+4. **The proxy refuses destinations on the networks it is attached to**
+   (`AF_EGRESS_REFUSE_ATTACHED`). It sits on every per-user network, and without this it would be
+   the way from one workspace into another's.
+5. **The Agent reaches the CP through the proxy too**, the workspace listener
+   (`AF_CP_INTERNAL_URL`) included: a fenced workspace has no route to the host's docker0
+   address, so that host is no longer added to `NO_PROXY`. The proxy container resolves
+   `host.docker.internal` itself.
+6. **Off by default** (`AF_EGRESS_DOCKER_GATEWAY`), against decision 1's "always on", until it has
+   run on a real host: turning it on stops every non-HTTP flow of an existing deployment.
+
+**What it does not do.** The fence removes the other ways out; what the proxy lets through is
+still the mode, so in log-only everything that speaks the proxy passes. A blocked direct connection is not recorded (decision 1 wanted it
+recorded; that needs a logging rule on the host). Non-HTTP traffic does not pass, and there is no
+per-destination TCP passthrough as on AWS. Events are not attributed to a workspace: the own
+proxy reports a host and a count. A workspace still reaches whatever the host itself listens on
+at the bridge's gateway address, as it does without the fence.
+
+**Not verified.** Written with no Docker available. The docker CLI arguments and the proxy's
+dial rule are unit-tested; no daemon ran any of it. The run, and the question of the default, are
+#4373.
+
+Follow-ups: #4373
+
+
+## Addendum (2026-11-17) — switching on: the CP holds the token before the route moves (#4399)
+
+Switching an existing deployment to `EgressRoute=gateway` created the token in `00-network` and moved
+the workspace route in the same deploy, while the CP got `AF_EGRESS_TOKEN` only from the later
+`update.sh` and a new task. In between the gateway agent was refused (401), never got a first policy,
+and decision 5's closed bootstrap mode cut every workspace off, log-only included (about 90 s).
+
+**Decided with the maintainer, 2026-11-17.** The CP gets the token before the gateway takes workspace
+traffic. Closed-until-first-policy stays as it is, and so does `ip_forward = 0`: passing traffic with
+the redirect off would need forwarding and masquerade, open and unlogged until the first policy, and
+opening log-only after failed fetches would add an exception to the closed design.
+
+The mechanism is a parameter, `GatewayRouteEnabled` (default `true`, the old behaviour). With `false`,
+`00-network` builds the gateway and its token while the workspace route stays on the NAT; `update.sh`
+then gives the CP the token; once the agent has its first policy a second deploy sets `true`.
+`update.sh` warns when it finds the route already on the gateway and the token missing from
+30-ingress. A `GatewayEni` replacement makes a new token and takes the same two deploys; an instance
+replacement keeps both. Guide: egress-gateway.md, "Turn it on".
+
+Follow-ups: #4399 (a run on a real deployment)
+
+
+## Addendum (2026-11-26) — the docker fence: default, non-HTTP traffic and engine differences (#5258)
+
+The live run of #4373 (evidence in its comments) checked the docker fence of the 2026-11-17 addendum
+on a real host. This addendum appends to it; decisions 1 and 6 of that addendum are not rewritten.
+
+**Decided with the maintainer, 2026-11-26.**
+
+1. **The default stays off for the compose runtime.** Decision 1's "always on" does not hold there,
+   and point 6's "until it has run on a real host" is answered: it has run, and the fence is still
+   opt-in (`AF_EGRESS_DOCKER_GATEWAY`, `--profile egress`). Turning it on stops every direct non-HTTP outbound
+   flow of an existing deployment, so the operator chooses the moment. AWS keeps decision 1.
+2. **Non-HTTP traffic passes through the proxy.** "Non-HTTP traffic does not pass" held for direct
+   connections only. The own proxy dials `CONNECT` to any port and decides by host: in enforce,
+   `CONNECT github.com:22` (a built-in entry) returned the SSH banner and git over SSH reached
+   public-key auth; in log-only every host and port is dialled. On this fence a host entry covers
+   every port and TCP port entries are not needed, unlike the AWS gateway (2026-11-05 addendum). The
+   proxy's behaviour is unchanged.
+3. **Engine differences.** On Engine 20.10.24 the embedded resolver forwards outside names, so DNS
+   resolves inside the fence, and the internal container has a default route, so a direct connection
+   times out instead of failing at once (still fenced). On 28.5.2 neither. DNS stays unclaimed.
+4. **Small facts from the run:** a change of mode or allowlist takes up to 30 s to reach the proxy;
+   turning the fence off leaves the `af-egress` container running; a successful reattach logs nothing.
+
+Guide: `guide/operate/secure/egress.md`.

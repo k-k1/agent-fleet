@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -8,9 +10,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 )
 
 type tombstoneEnv struct {
@@ -35,6 +39,9 @@ func tombstoneSetup(t *testing.T) tombstoneEnv {
 	mux.HandleFunc("GET /cleanup/archives", handleListCleanupArchives)
 	mux.HandleFunc("DELETE /cleanup/archives/{id}", handlePurgeCleanupArchive)
 	mux.HandleFunc("GET /repos/{name}/recreate", handleRecreatePlan)
+	mux.HandleFunc("POST /repos/{name}/recreate", handleRecreateWorktree)
+	mux.HandleFunc("POST /sessions/{name}/archive", sessionx.HandleArchiveSession)
+	mux.HandleFunc("POST /sessions/{name}/restore", sessionx.HandleRestoreSession)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
@@ -84,6 +91,9 @@ func worktreeArchives(t *testing.T, srv *httptest.Server) []cleanupManifest {
 // is what finally lets gc have the commits.
 func TestDeletedWorktreeRoundTripsThroughTheTrash(t *testing.T) {
 	e := tombstoneSetup(t)
+	if err := gitx.WriteWorktreeCreator(e.wt, "sess-a"); err != nil {
+		t.Fatal(err)
+	}
 	do(t, e.srv, "DELETE", "/repos/app@wt-x?force=true", nil, http.StatusOK, nil)
 	if gitx.IsGitRepo(e.wt) {
 		t.Fatal("the worktree is still there")
@@ -126,6 +136,9 @@ func TestDeletedWorktreeRoundTripsThroughTheTrash(t *testing.T) {
 			t.Errorf("shelved session %s was not restored with its folder", name)
 		}
 	}
+	if got := gitx.ReadWorktreeCreator(e.wt); got != "sess-a" {
+		t.Errorf("restored creator = %q, want sess-a", got)
+	}
 
 	// Purging the entry drops the pin (and nothing else).
 	do(t, e.srv, "DELETE", "/cleanup/archives/"+arcs[0].ID, nil, http.StatusOK, nil)
@@ -134,6 +147,500 @@ func TestDeletedWorktreeRoundTripsThroughTheTrash(t *testing.T) {
 	}
 	if !gitx.IsGitRepo(e.wt) {
 		t.Error("purging the entry touched the restored worktree")
+	}
+}
+
+// A worktree restore that stopped after its sessions were back, retried after the member shelved
+// one of them again, leaves that one on the shelf; so does pressing restore again once it has
+// finished. Older Agents wrote no shelf revision, and the empty one still counts.
+func TestWorktreeRestoreRetryKeepsALaterShelfAction(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("a read-only directory does not stop root")
+	}
+	e := tombstoneSetup(t)
+	do(t, e.srv, "DELETE", "/repos/app@wt-x?force=true", nil, http.StatusOK, nil)
+	arcs := worktreeArchives(t, e.srv)
+	if len(arcs) != 1 {
+		t.Fatalf("delete_worktree archives = %+v, want one", arcs)
+	}
+	legacy, _ := session.ReadMeta("aisub01")
+	legacy.ShelfRevision = ""
+	if err := session.WriteMetaChecked(legacy); err != nil {
+		t.Fatal(err)
+	}
+	store := cleanupStoreDir()
+	worktreeBeforeRestoreComplete = func() {
+		if err := os.Chmod(store, 0o500); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { worktreeBeforeRestoreComplete = nil; _ = os.Chmod(store, 0o700) })
+	path := "/cleanup/archives/" + arcs[0].ID + "/restore"
+	if code := errCodeOf(t, e.srv, "POST", path, http.StatusConflict); code != "restore_incomplete" {
+		t.Fatalf("restore code = %q, want restore_incomplete", code)
+	}
+	worktreeBeforeRestoreComplete = nil
+	if err := os.Chmod(store, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"aiaaaa1", "aisub01"} {
+		if m, ok := session.ReadMeta(name); !ok || m.Archived {
+			t.Fatalf("session %s was not back before the failed completion: %+v", name, m)
+		}
+	}
+
+	do(t, e.srv, "POST", "/sessions/aiaaaa1/archive", nil, http.StatusOK, nil)
+	do(t, e.srv, "POST", path, nil, http.StatusOK, nil)
+	if m, ok := session.ReadMeta("aiaaaa1"); !ok || !m.Archived {
+		t.Fatalf("the retry undid the newer shelf action: %+v", m)
+	}
+	if !gitx.IsGitRepo(e.wt) {
+		t.Fatal("the worktree is not back")
+	}
+
+	do(t, e.srv, "POST", "/sessions/aisub01/archive", nil, http.StatusOK, nil)
+	do(t, e.srv, "POST", path, nil, http.StatusOK, nil)
+	if m, ok := session.ReadMeta("aisub01"); !ok || !m.Archived {
+		t.Fatalf("restoring a finished entry again undid a shelf action: %+v", m)
+	}
+
+	do(t, e.srv, "DELETE", "/cleanup/archives/"+arcs[0].ID, nil, http.StatusOK, nil)
+	record := filepath.Join(store, worktreeRestoreRecordName(arcs[0].ID))
+	if _, err := os.Lstat(record); !os.IsNotExist(err) {
+		t.Fatalf("purge left the restore record behind: %v", err)
+	}
+}
+
+// worktreeDeletedWithEntry deletes app@wt-x and answers its trash entry's id.
+func worktreeDeletedWithEntry(t *testing.T, e tombstoneEnv) string {
+	t.Helper()
+	do(t, e.srv, "DELETE", "/repos/app@wt-x?force=true", nil, http.StatusOK, nil)
+	arcs := worktreeArchives(t, e.srv)
+	if len(arcs) != 1 {
+		t.Fatalf("delete_worktree archives = %+v, want one", arcs)
+	}
+	return arcs[0].ID
+}
+
+// A purge that stops before the archive is gone keeps the restore's progress, so restoring the
+// entry again does not take off the shelf a session the member shelved after the first restore.
+func TestWorktreePurgeStoppedPartWayKeepsRestoreProgress(t *testing.T) {
+	e := tombstoneSetup(t)
+	id := worktreeDeletedWithEntry(t, e)
+	path := "/cleanup/archives/" + id + "/restore"
+	do(t, e.srv, "POST", path, nil, http.StatusOK, nil)
+	do(t, e.srv, "POST", "/sessions/aiaaaa1/archive", nil, http.StatusOK, nil)
+
+	// The sidecar turned into a directory that cannot be removed: the purge stops there.
+	sidecar := filepath.Join(cleanupStoreDir(), id+".json")
+	data, err := os.ReadFile(sidecar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(sidecar); err != nil {
+		t.Fatal(err)
+	}
+	writeAt(t, filepath.Join(sidecar, "x"), "")
+	if code := httpStatus(t, e.srv, "DELETE", "/cleanup/archives/"+id, nil); code == http.StatusOK {
+		t.Fatal("the purge removed a directory it should have stopped at")
+	}
+	if err := os.RemoveAll(sidecar); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sidecar, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	do(t, e.srv, "POST", path, nil, http.StatusOK, nil)
+	if m, ok := session.ReadMeta("aiaaaa1"); !ok || !m.Archived {
+		t.Fatalf("restoring after a stopped purge undid the newer shelf action: %+v", m)
+	}
+}
+
+// A purge of the same entry while its restore is between the folder and the sessions is refused,
+// so a restore that then fails to take a session off the shelf can still be retried: the archive
+// and its progress are there for it. Once the restore is done, the purge goes through.
+func TestWorktreePurgeWaitsForARunningRestore(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("a read-only directory does not stop root")
+	}
+	e := tombstoneSetup(t)
+	id := worktreeDeletedWithEntry(t, e)
+	metaDir := session.MetaDir()
+	worktreeRestoreRecreated = func() {
+		if code := errCodeOf(t, e.srv, "DELETE", "/cleanup/archives/"+id, http.StatusConflict); code != gitx.ErrCodeDeleteInProgress() {
+			t.Errorf("purge during the restore: code %q, want %q", code, gitx.ErrCodeDeleteInProgress())
+		}
+		if err := os.Chmod(metaDir, 0o500); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { worktreeRestoreRecreated = nil; _ = os.Chmod(metaDir, 0o700) })
+	path := "/cleanup/archives/" + id + "/restore"
+	if code := errCodeOf(t, e.srv, "POST", path, http.StatusConflict); code != "restore_incomplete" {
+		t.Fatalf("restore code = %q, want restore_incomplete", code)
+	}
+	worktreeRestoreRecreated = nil
+	if err := os.Chmod(metaDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	do(t, e.srv, "POST", path, nil, http.StatusOK, nil)
+	if !gitx.IsGitRepo(e.wt) {
+		t.Fatal("the worktree is not back")
+	}
+	for _, name := range []string{"aiaaaa1", "aisub01"} {
+		if m, ok := session.ReadMeta(name); !ok || m.Archived {
+			t.Errorf("session %s was left on the shelf: %+v", name, m)
+		}
+	}
+	do(t, e.srv, "DELETE", "/cleanup/archives/"+id, nil, http.StatusOK, nil)
+	if _, err := os.Lstat(filepath.Join(cleanupStoreDir(), worktreeRestoreRecordName(id))); !os.IsNotExist(err) {
+		t.Errorf("a restore record outlived the purged entry: %v", err)
+	}
+	if refs := pinnedRefs(t, e.parent); refs != "" {
+		t.Errorf("pins after purge = %q", refs)
+	}
+}
+
+// A running restore keeps every purge out until it returns, and a second restore of the same
+// entry is refused meanwhile: the single purge answers 409, and the purge by age keeps the
+// entry, counting it as kept. Once the restore is done, the purge by age takes the entry.
+func TestWorktreeRestoreKeepsAPurgeOutUntilItReturns(t *testing.T) {
+	e := tombstoneSetup(t)
+	savedNow := nowUTC
+	old := time.Now().UTC().Add(-10 * 24 * time.Hour)
+	nowUTC = func() time.Time { return old }
+	t.Cleanup(func() { nowUTC = savedNow })
+	id := worktreeDeletedWithEntry(t, e)
+	nowUTC = savedNow
+	type purgeResult struct {
+		Purged, Kept int
+		Bytes        int64
+	}
+	purgeOld := func() purgeResult {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		handlePurgeOldCleanupArchives(rec, httptest.NewRequest("DELETE", "/cleanup/archives?older_than_days=1", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("purge by age = %d (%s)", rec.Code, rec.Body)
+		}
+		var out purgeResult
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	path := "/cleanup/archives/" + id + "/restore"
+	inProgress := gitx.ErrCodeDeleteInProgress()
+	// A second restore that is not refused waits behind the first one's deletion gate, which
+	// this hook holds: its client gives up, so the test fails instead of hanging.
+	bounded := &http.Client{Timeout: 20 * time.Second}
+	worktreeRestoreRecreated = func() {
+		res, err := bounded.Post(e.srv.URL+path, "application/json", nil)
+		if err != nil {
+			t.Errorf("second restore did not answer while the first one ran: %v", err)
+		} else {
+			var body struct{ Error struct{ Code string } }
+			_ = json.NewDecoder(res.Body).Decode(&body)
+			_ = res.Body.Close()
+			if res.StatusCode != http.StatusConflict || body.Error.Code != inProgress {
+				t.Errorf("second restore = %d %q, want 409 %q", res.StatusCode, body.Error.Code, inProgress)
+			}
+		}
+		if code := errCodeOf(t, e.srv, "DELETE", "/cleanup/archives/"+id, http.StatusConflict); code != inProgress {
+			t.Errorf("purge during the restore: code %q, want %q", code, inProgress)
+		}
+		if got := purgeOld(); got.Purged != 0 || got.Kept != 1 || got.Bytes != 0 {
+			t.Errorf("purge by age during the restore = %+v, want 0 purged, 1 kept, 0 bytes", got)
+		}
+	}
+	t.Cleanup(func() { worktreeRestoreRecreated = nil })
+	do(t, e.srv, "POST", path, nil, http.StatusOK, nil)
+	worktreeRestoreRecreated = nil
+	for _, name := range []string{"aiaaaa1", "aisub01"} {
+		if m, ok := session.ReadMeta(name); !ok || m.Archived {
+			t.Errorf("session %s was left on the shelf: %+v", name, m)
+		}
+	}
+	if got := purgeOld(); got.Purged != 1 || got.Kept != 0 {
+		t.Fatalf("purge by age after the restore = %+v, want 1 purged", got)
+	}
+	if _, err := os.Lstat(filepath.Join(cleanupStoreDir(), worktreeRestoreRecordName(id))); !os.IsNotExist(err) {
+		t.Errorf("a restore record outlived the purged entry: %v", err)
+	}
+	if refs := pinnedRefs(t, e.parent); refs != "" {
+		t.Errorf("pins after purge = %q", refs)
+	}
+}
+
+// A purge drops the worktree pin after releasing the cleanup lock: update-ref runs the
+// repository's reference-transaction hook, and a hook that calls back into the Agent must not
+// wait behind the lock the purge holds (a restore holding the deletion gate waits on it too).
+func TestWorktreePurgeUnpinsOutsideTheCleanupLock(t *testing.T) {
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("curl not available")
+	}
+	e := tombstoneSetup(t)
+	id := worktreeDeletedWithEntry(t, e)
+	probe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		sessionx.WithCleanupLock(func() {})
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(probe.Close)
+	hooks := filepath.Join(e.home, "hooks")
+	answer := filepath.Join(e.home, "hook-answer")
+	writeAt(t, filepath.Join(hooks, "reference-transaction"),
+		"#!/bin/sh\ncat >/dev/null\ncurl -s -m 3 -o /dev/null -w '%{http_code}' '"+probe.URL+"' >'"+answer+"'\n")
+	if err := os.Chmod(filepath.Join(hooks, "reference-transaction"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitAt(t, e.parent, "config", "core.hooksPath", hooks)
+	do(t, e.srv, "DELETE", "/cleanup/archives/"+id, nil, http.StatusOK, nil)
+	if got, _ := os.ReadFile(answer); string(got) != "204" {
+		t.Fatalf("the hook's call back into the Agent answered %q, want 204", got)
+	}
+	if refs := pinnedRefs(t, e.parent); refs != "" {
+		t.Errorf("pins after purge = %q", refs)
+	}
+}
+
+// unreadableShelvedMeta corrupts aisub01's meta after the delete shelved it and answers the meta
+// as it was, its shelf date moved an hour back so it reads as older than any restore attempt.
+func unreadableShelvedMeta(t *testing.T) session.Meta {
+	t.Helper()
+	m, ok := session.ReadMeta("aisub01")
+	if !ok || !m.Archived {
+		t.Fatalf("aisub01 was not shelved: %+v", m)
+	}
+	m.ArchivedAt = time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
+	if err := os.WriteFile(session.MetaPath("aisub01"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// A shelved session whose meta cannot be read does not hold the folder back: the restore puts
+// the worktree and the readable sessions back and reports the unreadable one, and once its meta
+// reads again a retry takes it off the shelf without undoing a shelf action taken meanwhile.
+func TestWorktreeRestoreWithAnUnreadableShelvedMeta(t *testing.T) {
+	e := tombstoneSetup(t)
+	id := worktreeDeletedWithEntry(t, e)
+	good := unreadableShelvedMeta(t)
+	path := "/cleanup/archives/" + id + "/restore"
+	if code := errCodeOf(t, e.srv, "POST", path, http.StatusConflict); code != "restore_incomplete" {
+		t.Fatalf("restore code = %q, want restore_incomplete", code)
+	}
+	if got, _ := os.ReadFile(filepath.Join(e.wt, "f")); string(got) != "edited" {
+		t.Fatalf("f = %q, want the uncommitted edit back", got)
+	}
+	if m, ok := session.ReadMeta("aiaaaa1"); !ok || m.Archived {
+		t.Fatalf("the readable session was left on the shelf: %+v", m)
+	}
+
+	do(t, e.srv, "POST", "/sessions/aiaaaa1/archive", nil, http.StatusOK, nil)
+	if err := session.WriteMetaChecked(good); err != nil {
+		t.Fatal(err)
+	}
+	do(t, e.srv, "POST", path, nil, http.StatusOK, nil)
+	if m, ok := session.ReadMeta("aisub01"); !ok || m.Archived {
+		t.Fatalf("the session readable again was left on the shelf: %+v", m)
+	}
+	if m, ok := session.ReadMeta("aiaaaa1"); !ok || !m.Archived {
+		t.Fatalf("the retry undid the newer shelf action: %+v", m)
+	}
+}
+
+// A session that could not be read at the first attempt, and that the member shelves again once
+// it reads, stays on the shelf: its new shelf date is not before the first attempt.
+func TestWorktreeRestoreKeepsAReshelvedOnceUnreadableSession(t *testing.T) {
+	e := tombstoneSetup(t)
+	id := worktreeDeletedWithEntry(t, e)
+	good := unreadableShelvedMeta(t)
+	path := "/cleanup/archives/" + id + "/restore"
+	if code := errCodeOf(t, e.srv, "POST", path, http.StatusConflict); code != "restore_incomplete" {
+		t.Fatalf("restore code = %q, want restore_incomplete", code)
+	}
+	if err := session.WriteMetaChecked(good); err != nil {
+		t.Fatal(err)
+	}
+	do(t, e.srv, "POST", "/sessions/aisub01/restore", nil, http.StatusOK, nil)
+	do(t, e.srv, "POST", "/sessions/aisub01/archive", nil, http.StatusOK, nil)
+	do(t, e.srv, "POST", path, nil, http.StatusOK, nil)
+	if m, ok := session.ReadMeta("aisub01"); !ok || !m.Archived {
+		t.Fatalf("the retry undid the member's shelf action: %+v", m)
+	}
+}
+
+// The same holds when the member shelves it again while the first attempt is still scanning
+// and the clock has moved on by the time the scan ends.
+func TestWorktreeRestoreKeepsASessionReshelvedDuringTheFirstScan(t *testing.T) {
+	e := tombstoneSetup(t)
+	id := worktreeDeletedWithEntry(t, e)
+	good := unreadableShelvedMeta(t)
+	savedNow := nowUTC
+	worktreeRestoreScanned = func() {
+		good.ShelfRevision = "member-reshelved"
+		good.ArchivedAt = time.Now().UTC().Format(time.RFC3339)
+		if err := session.WriteMetaChecked(good); err != nil {
+			t.Error(err)
+		}
+		later := time.Now().UTC().Add(time.Hour)
+		nowUTC = func() time.Time { return later }
+	}
+	t.Cleanup(func() {
+		worktreeRestoreScanned = nil
+		nowUTC = savedNow
+	})
+	path := "/cleanup/archives/" + id + "/restore"
+	if code := errCodeOf(t, e.srv, "POST", path, http.StatusConflict); code != "restore_incomplete" {
+		t.Fatalf("restore code = %q, want restore_incomplete", code)
+	}
+	worktreeRestoreScanned = nil
+	do(t, e.srv, "POST", path, nil, http.StatusOK, nil)
+	if m, ok := session.ReadMeta("aisub01"); !ok || !m.Archived {
+		t.Fatalf("the retry undid the shelf action taken during the scan: %+v", m)
+	}
+}
+
+// A purge of an id whose tarball an earlier purge already removed clears the restore record
+// that purge could not.
+func TestPurgeClearsARestoreRecordLeftWithoutItsArchive(t *testing.T) {
+	e := tombstoneSetup(t)
+	id := worktreeDeletedWithEntry(t, e)
+	do(t, e.srv, "POST", "/cleanup/archives/"+id+"/restore", nil, http.StatusOK, nil)
+	record := filepath.Join(cleanupStoreDir(), worktreeRestoreRecordName(id))
+	data, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	do(t, e.srv, "DELETE", "/cleanup/archives/"+id, nil, http.StatusOK, nil)
+	writeAt(t, record, string(data)) // as if its unlink had failed
+	if code := httpStatus(t, e.srv, "DELETE", "/cleanup/archives/"+id, nil); code == http.StatusOK {
+		t.Fatalf("purging a gone archive = %d, want an error", code)
+	}
+	if _, err := os.Lstat(record); !os.IsNotExist(err) {
+		t.Fatalf("the left record is still there: %v", err)
+	}
+}
+
+// Restore records whose entry is gone (their unlink failed during an earlier purge) are swept by
+// the next purge of any entry, single or by age; a record whose entry is still in the trash stays.
+func TestPurgeSweepsRestoreRecordsLeftWithoutTheirEntry(t *testing.T) {
+	e := tombstoneSetup(t)
+	id := worktreeDeletedWithEntry(t, e)
+	do(t, e.srv, "POST", "/cleanup/archives/"+id+"/restore", nil, http.StatusOK, nil)
+	store := cleanupStoreDir()
+	kept := filepath.Join(store, worktreeRestoreRecordName(id))
+	if _, err := os.Lstat(kept); err != nil {
+		t.Fatal(err)
+	}
+	strays := func(tag string) []string {
+		gone := newCleanupID(nowUTC(), "gone-"+tag)
+		out := []string{filepath.Join(store, worktreeRestoreRecordName(gone)), filepath.Join(store, spaceRestoreRecordName(gone))}
+		for _, p := range out {
+			writeAt(t, p, "{}")
+		}
+		return out
+	}
+	assertSwept := func(paths []string) {
+		t.Helper()
+		for _, p := range paths {
+			if _, err := os.Lstat(p); !os.IsNotExist(err) {
+				t.Errorf("stray record %s is still there: %v", filepath.Base(p), err)
+			}
+		}
+		if _, err := os.Lstat(kept); err != nil {
+			t.Errorf("the record of an entry still in the trash went: %v", err)
+		}
+	}
+
+	left := strays("one")
+	other := cleanupManifest{ID: newCleanupID(nowUTC(), "other"), At: nowUTC().Format(time.RFC3339), Reason: "delete_branch"}
+	if err := writeCleanupArchive(&other, nil); err != nil {
+		t.Fatal(err)
+	}
+	do(t, e.srv, "DELETE", "/cleanup/archives/"+other.ID, nil, http.StatusOK, nil)
+	assertSwept(left)
+
+	left = strays("old")
+	rec := httptest.NewRecorder()
+	handlePurgeOldCleanupArchives(rec, httptest.NewRequest("DELETE", "/cleanup/archives?older_than_days=1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("purge by age = %d (%s)", rec.Code, rec.Body)
+	}
+	assertSwept(left)
+}
+
+// The sweep keeps a restore record while any other file of its entry is in the trash, or a
+// trash or restore of its id is under way, and takes it once nothing of the entry is left.
+func TestStrayRecordSweepKeepsALiveEntrysRecord(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	store := cleanupStoreDir()
+	if err := os.MkdirAll(store, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	cases := []struct {
+		name string
+		keep func(t *testing.T, id string) // makes the entry live; nil leaves nothing
+		want bool
+	}{
+		{"sidecar only", func(t *testing.T, id string) { writeAt(t, filepath.Join(store, id+".json"), "{}") }, true},
+		{"tarball only", func(t *testing.T, id string) { writeAt(t, filepath.Join(store, id+".tar.gz"), "") }, true},
+		{"space folder only", func(t *testing.T, id string) { writeAt(t, filepath.Join(store, spaceTrashName(id), "x"), "") }, true},
+		{"restoring marker only", func(t *testing.T, id string) { writeAt(t, filepath.Join(store, restoringMarkerName(id)), "") }, true},
+		{"trash pending", func(t *testing.T, id string) {
+			pendingTrash.Store(filepath.Join(store, id), true)
+			t.Cleanup(func() { releaseTrash(id) })
+		}, true},
+		{"restore running", func(t *testing.T, id string) {
+			release, ok := markRestoring(root, id)
+			if !ok {
+				t.Fatal("could not mark the entry")
+			}
+			if _, again := markRestoring(root, id); again {
+				t.Fatal("a second restore took the same mark")
+			}
+			t.Cleanup(release)
+		}, true},
+		{"nothing left", nil, false},
+	}
+	for i, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			id := newCleanupID(nowUTC(), fmt.Sprintf("case-%d", i))
+			records := []string{filepath.Join(store, worktreeRestoreRecordName(id)), filepath.Join(store, spaceRestoreRecordName(id))}
+			for _, p := range records {
+				writeAt(t, p, "{}")
+			}
+			if c.keep != nil {
+				c.keep(t, id)
+			}
+			sweepStrayRestoreRecords(root)
+			for _, p := range records {
+				_, err := os.Lstat(p)
+				if kept := err == nil; kept != c.want {
+					t.Errorf("%s kept = %v, want %v (%v)", filepath.Base(p), kept, c.want, err)
+				}
+			}
+		})
+	}
+}
+
+// A record a purge left behind under the same id, from another delete, is not this entry's
+// progress: its "complete" must not keep this entry's sessions on the shelf.
+func TestWorktreeRestoreIgnoresAnotherEntrysRecord(t *testing.T) {
+	e := tombstoneSetup(t)
+	id := worktreeDeletedWithEntry(t, e)
+	stale := `{"id":"` + id + `","ref":"refs/af-deleted/other","shelved":{},"complete":true}`
+	writeAt(t, filepath.Join(cleanupStoreDir(), worktreeRestoreRecordName(id)), stale)
+	do(t, e.srv, "POST", "/cleanup/archives/"+id+"/restore", nil, http.StatusOK, nil)
+	for _, name := range []string{"aiaaaa1", "aisub01"} {
+		if m, ok := session.ReadMeta(name); !ok || m.Archived {
+			t.Errorf("session %s was left on the shelf: %+v", name, m)
+		}
 	}
 }
 
@@ -182,6 +689,42 @@ func TestTrashRestoreOfAMovedBranchRefuses(t *testing.T) {
 	}
 	if m, _ := session.ReadMeta("aiaaaa1"); !m.Archived {
 		t.Error("the session left the shelf although its folder did not come back")
+	}
+}
+
+// Recreating from the archive on a new branch (the way forward when the trash restore refuses)
+// keeps the deleted copy's creator as well.
+func TestRecreateOnANewBranchKeepsTheCreator(t *testing.T) {
+	e := tombstoneSetup(t)
+	if err := gitx.WriteWorktreeCreator(e.wt, "sess-a"); err != nil {
+		t.Fatal(err)
+	}
+	do(t, e.srv, "DELETE", "/repos/app@wt-x?force=true", nil, http.StatusOK, nil)
+	gitAt(t, e.parent, "branch", "-q", "-f", "wt-x", "main")
+	do(t, e.srv, "POST", "/repos/app@wt-x/recreate",
+		map[string]string{"source": gitx.RecreateDeleted, "branch": "wt-x", "new_branch": "wt-y"}, http.StatusCreated, nil)
+	if got := gitx.ReadWorktreeCreator(e.wt); got != "sess-a" {
+		t.Fatalf("creator after recreate = %q, want sess-a", got)
+	}
+}
+
+// A copy whose record is unreadable stays unprovable through the trash instead of turning back
+// into "never recorded".
+func TestUnreadableCreatorRecordSurvivesTheTrash(t *testing.T) {
+	e := tombstoneSetup(t)
+	if err := gitx.WriteWorktreeCreator(e.wt, "sess-a"); err != nil {
+		t.Fatal(err)
+	}
+	// Truncate the marker the way a torn write would.
+	gitDir := strings.TrimSpace(gitAt(t, e.wt, "rev-parse", "--absolute-git-dir"))
+	if err := os.WriteFile(filepath.Join(gitDir, "agent-fleet-created-by"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	do(t, e.srv, "DELETE", "/repos/app@wt-x?force=true", nil, http.StatusOK, nil)
+	arcs := worktreeArchives(t, e.srv)
+	do(t, e.srv, "POST", "/cleanup/archives/"+arcs[0].ID+"/restore", nil, http.StatusOK, nil)
+	if s, st := gitx.ReadWorktreeCreatorState(e.wt); s != "" || st != gitx.CreatorStateNone {
+		t.Fatalf("restored = %q,%q, want state none", s, st)
 	}
 }
 

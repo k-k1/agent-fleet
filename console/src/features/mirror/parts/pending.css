@@ -39,10 +39,10 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   padding: 4px 12px;
   border-radius: 6px;
 }
-.mt-perm-btn.ghost {
+.mt-perm-btn.mt-perm-btn--ghost {
   border: 1px solid var(--border);
 }
-.mt-perm-btn.ghost:hover {
+.mt-perm-btn.mt-perm-btn--ghost:hover {
   border-color: var(--chat-accent);
 }
 .mt-perm-hint {
@@ -81,32 +81,13 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   font-size: 11px;
   opacity: 0.8;
 }
-.mt-approval-flag.warn {
+.mt-approval-flag.mt-approval-flag--warn {
   border-color: var(--warn);
   color: var(--warn);
   opacity: 1;
 }
 .mt-perm-tool {
   font-size: 11px;
-}
-/* Chat primary actions (allow / approve and run / send answer / send) follow the theme
-   accent instead of the fixed app blue. */
-.mirrorview button.primary {
-  background: var(--chat-accent);
-  border-color: var(--chat-accent);
-}
-.mirrorview button.primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--chat-accent) 82%, #ffffff);
-}
-/* A filled CTA can't be disabled with the shared flat fade: label and fill wash out
-   together, so the send-answer label sat at ~2:1 against its own button and you could not read the
-   action you were waiting to unlock. Give it the plain disabled-button skin instead —
-   still unmistakably unavailable (flat, no hover), but legible. */
-.mirrorview button.primary:disabled {
-  opacity: 1;
-  background: var(--btn);
-  border-color: var(--btn-border);
-  color: var(--muted);
 }
 /* "Claude is typing" indicator, shown while the session is working. */
 .mirror-typing {
@@ -115,7 +96,7 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   gap: 8px;
   padding: 9px 16px 12px;
 }
-.mirror-typing .mt-who {
+.mirror-typing .mt-typing-who {
   font-weight: 600;
   font-size: 12px;
 }
@@ -146,7 +127,7 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   opacity: 0.6;
   cursor: default;
 }
-.mirror-mode.on {
+.mirror-mode.mirror-mode--on {
   background: var(--accent, #6a7fdb);
   border-color: transparent;
   /* In dark mode --accent is a bright cyan, so white text lacks contrast; use the
@@ -160,7 +141,7 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   border-color: var(--accent, #6a7fdb);
   color: var(--fg);
 }
-.mirror-mode.on:hover:not(:disabled) {
+.mirror-mode.mirror-mode--on:hover:not(:disabled) {
   background: color-mix(in srgb, var(--accent, #6a7fdb) 82%, #000);
   border-color: transparent;
   color: var(--on-accent);
@@ -188,16 +169,13 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   padding: 2px 5px;
   color: var(--muted);
 }
-.mirror-stop-more.hot {
+.mirror-stop-more.mirror-stop-hot {
   color: var(--err);
   border-color: color-mix(in srgb, var(--err) 55%, transparent);
   background: color-mix(in srgb, var(--err) 10%, transparent);
 }
 .mirror-stop-count {
   font-size: 11px;
-  font-weight: 600;
-}
-.ui-menu-item.danger.hot {
   font-weight: 600;
 }
 .typing-dots {
@@ -471,11 +449,66 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   min-width: 0;
 }
 .mirror-watches .mw-ref {
-  flex: 1;
+  /* Shrinks to the text but never grows: a growing anchor makes the empty space to its right
+     clickable. The auto margin pushes the meta and the end button right instead. */
+  flex: 0 1 auto;
+  margin-right: auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* A pull request row also shows the PR title (shrinks first, ellipsised) and what the latest read
+   saw as chips. The row may wrap so the End button stays on a narrow layout. */
+.mirror-watches .mw-pr {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.mirror-watches .mw-id {
+  /* Reference and title in one shrinkable group: the row wraps on this group's basis, not on a
+     long reference's full width. */
+  flex: 1 1 12rem;
+  min-width: 0;
+  display: flex;
+  gap: 8px;
+}
+.mirror-watches .mw-id .mw-ref {
+  flex: 0 1 auto;
+  max-width: 70%;
+  margin-right: 0;
+}
+.mirror-watches .mw-title {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.mirror-watches .mw-chips {
+  flex: none;
+  display: flex;
+  gap: 4px;
+}
+.mirror-watches .mw-chips.mw-stale {
+  align-items: center;
+  color: var(--warn);
+}
+.mirror-watches .mw-chip {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0 6px;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.mirror-watches .mw-chip.ok {
+  color: var(--ok);
+}
+.mirror-watches .mw-chip.bad {
+  color: var(--err);
+}
+.mirror-watches .mw-chip.wait {
+  color: var(--warn);
 }
 .mirror-watches .mw-meta {
   flex: none;
@@ -483,6 +516,25 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   gap: 8px;
   max-width: 55%;
   color: var(--muted);
+}
+.mirror-watches .mw-fleet {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.mirror-watches .mw-fleet-ref {
+  flex: 1 1 min(12rem, 60%);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mirror-watches .mw-fleet-ref .mw-ref {
+  margin-right: 0;
+}
+.mirror-watches .mw-fleet-branch {
+  color: var(--muted);
+}
+.mirror-watches .mw-fleet .mw-meta {
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .mirror-watches .mw-err {
   overflow: hidden;
@@ -501,4 +553,37 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   flex: none;
   font-size: 12px;
   padding: 1px 8px;
+}
+
+/* The one-line disclosure header of the background-shells and watches panels (#5455). Folding
+   leaves this line alone, so the live count and the warning mark stay on screen. */
+.mirror-panel-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mirror-panel-toggle > .mbs-msg,
+.mirror-panel-toggle > .mw-msg {
+  /* Wraps rather than truncates: in a narrow pane the count must stay readable. */
+  min-width: 0;
+}
+.mirror-panel-attention {
+  flex: none;
+  display: inline-flex;
+  color: var(--warn);
+}
+/* An open panel never takes over the transcript: the list scrolls inside about 30% of the viewport. */
+.mirror-bg-shells .mbs-items,
+.mirror-watches .mw-items {
+  max-height: 30vh;
+  overflow-y: auto;
 }

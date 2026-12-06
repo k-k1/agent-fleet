@@ -38,9 +38,12 @@ import (
 	"net/url"
 	"regexp"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 )
 
 // oauthIntegrationID / oauthMethodID are fixed IDs on the opencode side (measured): the
@@ -60,7 +63,13 @@ const (
 // counts it as demand, and auto-stop reclaims the daemon once the flow ends.
 var oauthDaemon = func() (string, error) {
 	oauthTouch()
-	addr, _, err := Serve().ensure(true)
+	addr, gen, err := Serve().ensure(true)
+	if err == nil {
+		// Every Agent flow that can sign the account in or out comes through here (the sign-in,
+		// the disconnect, the stored-credential writes): the ledger stops binding this daemon's
+		// calls to its key from here on (bind_intervals.go).
+		noteAccount(time.Now(), acctTouch, gen)
+	}
 	return addr, err
 }
 
@@ -183,7 +192,10 @@ func daemonJSON[T any](method, addr, path string, body any, out *envelope[T]) er
 type oauthState struct {
 	connected bool
 	label     string
-	known     bool // whether the daemon was ever read successfully (drives stale-if-error)
+	// id is the Console-account credential's id: a new sign-in is a new credential, a token
+	// refresh keeps it, so it is what the opencode-account binding hashes (ADR 0138 D5b).
+	id    string
+	known bool // whether the daemon was ever read successfully (drives stale-if-error)
 }
 
 var (
@@ -204,6 +216,42 @@ func invalidateOAuthStatus() {
 	oauthMu.Unlock()
 }
 
+// oauthCached is the Console-account view for a create's launch record, which must not wait on
+// the daemon: the last view read, only while it is current (read within oauthStatusTTL and not
+// invalidated by a login or a disconnect since). Anything else is unknown (known=false), never
+// the stale-if-error view the Connections card keeps showing, which could name the previous
+// account or call a new one signed out. A view that is not current starts one refresh in the
+// background for the next create; one that is being refreshed right now (the lock is held over
+// the daemon call) is unknown too.
+func oauthCached() oauthState {
+	if !oauthMu.TryLock() {
+		return oauthState{}
+	}
+	current := !oauthAt.IsZero() && time.Since(oauthAt) < oauthStatusTTL
+	st := oauthCache
+	oauthMu.Unlock()
+	if !current {
+		refreshOAuthAsync()
+		return oauthState{}
+	}
+	return st
+}
+
+// oauthRefreshing keeps refreshOAuthAsync to one refresh at a time.
+var oauthRefreshing atomic.Bool
+
+// refreshOAuthAsync reads the daemon's view in the background (oauthStatus), at most one at a
+// time. A seam for tests.
+var refreshOAuthAsync = func() {
+	if !oauthRefreshing.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer oauthRefreshing.Store(false)
+		oauthStatus()
+	}()
+}
+
 // oauthStatus reports the Console-account connection for Status(). When no daemon is running
 // it is not worth waking one to find out: the last value read is returned as stale, and if
 // nothing was ever read, unknown (connected=false, known=false).
@@ -217,6 +265,7 @@ func oauthStatus() oauthState {
 	if !up {
 		return oauthCache // stale-if-error: a stopped daemon must not clear the display
 	}
+	genBefore := int(genSnap.Load())
 	var env envelope[integrationInfo]
 	if err := daemonJSON("GET", addr, "/api/integration/"+oauthIntegrationID, nil, &env); err != nil {
 		return oauthCache
@@ -234,11 +283,20 @@ func oauthStatus() oauthState {
 		if c.Type == "credential" {
 			st.connected = true
 			st.label = c.Label
+			st.id = c.ID
 			break
 		}
 	}
 	oauthCache = st
 	oauthAt = time.Now()
+	// The reading belongs to the daemon life it came from only when no daemon was replaced meanwhile.
+	if int(genSnap.Load()) == genBefore {
+		if st.connected {
+			noteAccountID(oauthAt, acctIn, accountBinding(st.id), genBefore)
+		} else {
+			noteAccount(oauthAt, acctOut, genBefore)
+		}
+	}
 	return st
 }
 
@@ -284,6 +342,10 @@ func waitOAuthMethod(addr string, timeout time.Duration) error {
 // HandleOAuthStart begins the Console device flow and returns the verification URL
 // with a flow_id the Console polls. POST /connections/opencode/oauth/start.
 func HandleOAuthStart(w http.ResponseWriter, r *http.Request) {
+	if ref := agents.CredentialEntryRefusal(routes.RouteOpencodeAccount); ref != nil {
+		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
+		return
+	}
 	if !Available() {
 		httpx.WriteErr(w, http.StatusConflict, "opencode_unsupported", "opencode not found (the image may predate it)")
 		return
@@ -409,34 +471,59 @@ func HandleOAuthCancel(w http.ResponseWriter, r *http.Request) {
 // list` reports zero entries while connections still holds a credential). Calling
 // /auth/opencode indeed left the connection visible to a fresh process.
 func HandleOAuthDisconnect(w http.ResponseWriter, r *http.Request) {
+	switch err := oauthDisconnect(); {
+	case errors.Is(err, errServeUnavailable):
+		httpx.WriteErr(w, http.StatusServiceUnavailable, "serve_unavailable",
+			"cannot disconnect because opencode serve would not start: "+errors.Unwrap(err).Error())
+	case err != nil:
+		httpx.WriteErr(w, http.StatusBadGateway, "oauth_disconnect_failed", err.Error())
+	default:
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"disconnected": "opencode"})
+	}
+}
+
+// errServeUnavailable marks an account disconnect that could not start opencode serve.
+var errServeUnavailable = errors.New("opencode serve unavailable")
+
+// oauthDisconnect removes the Console credential, for the handler and for RemoveCredential. An
+// error marked errServeUnavailable (wrapping the start's error) means serve would not start; any
+// other is the daemon's refusal.
+func oauthDisconnect() error {
 	// Fetch with a start rather than a probe: serve auto-stops at zero demand, so otherwise
 	// "a user not running managed sessions cannot disconnect" would be the normal case.
 	addr, err := oauthDaemon()
 	if err != nil {
-		httpx.WriteErr(w, http.StatusServiceUnavailable, "serve_unavailable",
-			"cannot disconnect because opencode serve would not start: "+err.Error())
-		return
+		return serveUnavailable{err}
 	}
 	id, err := credentialID(addr)
 	if err != nil {
-		httpx.WriteErr(w, http.StatusBadGateway, "oauth_disconnect_failed", err.Error())
-		return
+		return err
 	}
 	if id == "" {
 		// Already disconnected: treat it as an idempotent success, so a double click
 		// caused by a stale display does no harm.
 		invalidateOAuthStatus()
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"disconnected": "opencode"})
-		return
+		return nil
 	}
+	return deleteCredential(addr, id)
+}
+
+// deleteCredential deletes the Console credential with this id, and drops what cached it.
+func deleteCredential(addr, id string) error {
 	if err := daemonJSON[struct{}]("DELETE", addr, "/api/credential/"+url.PathEscape(id), nil, nil); err != nil {
-		httpx.WriteErr(w, http.StatusBadGateway, "oauth_disconnect_failed", err.Error())
-		return
+		return err
 	}
 	invalidateOAuthStatus()
 	InvalidateModels()
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"disconnected": "opencode"})
+	return nil
 }
+
+// serveUnavailable is errServeUnavailable carrying the start's error, which Unwrap returns.
+type serveUnavailable struct{ err error }
+
+func (e serveUnavailable) Error() string        { return errServeUnavailable.Error() + ": " + e.err.Error() }
+func (e serveUnavailable) Unwrap() error        { return e.err }
+func (e serveUnavailable) Is(target error) bool { return target == errServeUnavailable }
 
 // credentialID returns the id of the Console-account credential, or "" when there is
 // none. env connections (OPENCODE_API_KEY) are a separate route and are left alone.
@@ -471,4 +558,17 @@ func oauthFirstComplete(attemptID string) bool {
 	}
 	oauthCompleted[attemptID] = true
 	return true
+}
+
+// oauthReading is oauthCached with the instant the view was read, for evidence that must say how
+// old its account observation is. at is zero when the view is not current.
+func oauthReading() (st oauthState, at time.Time) {
+	if !oauthMu.TryLock() {
+		return oauthState{}, time.Time{}
+	}
+	defer oauthMu.Unlock()
+	if oauthAt.IsZero() || time.Since(oauthAt) >= oauthStatusTTL {
+		return oauthState{}, time.Time{}
+	}
+	return oauthCache, oauthAt
 }

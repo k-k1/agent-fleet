@@ -5,6 +5,7 @@
 // mirror by default (showChat/showChatSplit). Until MirrorView is ported, every
 // open lands on the terminal; a stopped session shows the resume mask instead of
 // read-only history.
+import { sessionOpenable } from "./sessionOpenable.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import { activePane } from "../../layout/ops.ts";
 import { reconnectSession } from "../../terminal/service.ts";
@@ -12,6 +13,7 @@ import { agentOf } from "../../agents/registry.ts";
 import { getSettings } from "../../lib/settings.ts";
 import { activeWorkingSet } from "../../lib/workingSetsStore.ts";
 import { useSessionsStore } from "./store.ts";
+import { useSchedulesStore } from "../schedules/store.ts";
 import { railOrder, rotatableSessions, rotateTarget, rotationCurrent } from "./rotate.ts";
 import type { RotateTarget } from "./rotate.ts";
 import type { Session } from "../../types/session.ts";
@@ -78,6 +80,7 @@ export function openSessionDefault(s: Session): void {
 // the caller does not silently let a click do nothing.
 export function openSessionFromList(s: Session, split: boolean, running: boolean): boolean {
   if (openStudioOf(s.name, split, s.studio)) return true;
+  if (!sessionOpenable(s, running)) return false;
   const caps = agentOf(s.kind).caps;
   if (s.alive) {
     (caps.chat
@@ -102,7 +105,7 @@ export function openSessionFromList(s: Session, split: boolean, running: boolean
  * are no others". */
 export function rotateRunningSession(delta: number): RotateTarget | null {
   const sessions = useSessionsStore.getState().sessions;
-  const order = railOrder(sessions, useReposStore.getState().repos, activeWorkingSet(getSettings()));
+  const order = railOrder(sessions, useReposStore.getState().repos, activeWorkingSet(getSettings()), useSchedulesStore.getState().shownIds);
   const list = rotatableSessions(order);
   const current = rotationCurrent(activePane(useLayoutStore.getState().layout), sessions);
   const target = rotateTarget(list, current, delta, order);

@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -101,14 +102,35 @@ func (c *createRun) validateRoute() bool {
 // kind's catalogue and before any side effect.
 func (c *createRun) checkRoute() bool {
 	if ref := checkRouteLive(c.r.Context(), c.req.Kind, c.req.Route, c.req.Model, c.driver); ref != nil {
+		// A default route whose connection is gone or unavailable is the member's setting failing,
+		// not a request to fix: route_required, never a fallback (applyDefaultRoute).
+		if c.fromDefault {
+			ref = defaultRouteRefusal(c.req.Kind)
+		}
 		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 		return false
 	}
+	// The credential policy, once the selection is known valid (ADR 0138 D11, D12). The launch it
+	// judged is the one recorded (armMeta).
+	ref, judged, deferred := judgeNewLaunch(c.req.Kind, c.req.Route, session.Meta{Kind: c.kind, Model: c.req.Model, Driver: c.driver})
+	if deferred && c.canJudgeInPlace() {
+		// Only the working directory is missing: judgeDeferredDefault decides once it exists.
+		c.deferredDefault, ref = true, nil
+	}
+	ref = c.fromDefaultRefusal(c.checkDefaultFixed(ref, judged))
+	if ref != nil {
+		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
+		return false
+	}
+	c.judgedLaunch = judged
 	// Stored in the form the adapter binds to the connection instance it was just checked on.
 	if c.req.Route != nil {
 		if a, _ := RegisteredAgent(NormalizeKind(c.req.Kind)); a != nil {
 			if b, ok := a.(agents.RouteBinder); ok {
 				bound, ref := b.BindRoute(*c.req.Route.Normalize())
+				if ref != nil && c.fromDefault {
+					ref = defaultRouteRefusal(c.req.Kind)
+				}
 				if ref != nil {
 					httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 					return false
@@ -117,6 +139,36 @@ func (c *createRun) checkRoute() bool {
 			}
 		}
 	}
+	return true
+}
+
+// canJudgeInPlace reports that the create runs in a directory that already exists and is not
+// made by this create: a worktree, a clone or a new space would have to be made before the serve
+// can be asked, and a refusal could then no longer leave it untouched (another request may have
+// started using it meanwhile). Those stay route_required. A create that runs under a lock (a
+// move's target) never waits on the serve.
+func (c *createRun) canJudgeInPlace() bool {
+	r := c.req
+	if r.noProbe || r.Worktree || strings.TrimSpace(r.RemoteURL) != "" {
+		return false
+	}
+	return r.Space == nil || r.Space.Folder != ""
+}
+
+// judgeDeferredDefault is the credential policy's judgement of a create checkRoute deferred for
+// want of its working directory (judgeNewLaunch), run once resolveWorkingCopy has made it and
+// before anything else is written. Nothing has been made for the create by then (canJudgeInPlace), so a
+// refusal leaves nothing behind.
+func (c *createRun) judgeDeferredDefault() bool {
+	if !c.deferredDefault {
+		return true
+	}
+	ref, judged := deferredDefaultRefusal(c.req.Kind, session.Meta{Kind: c.kind, Dir: c.req.Dir, Subdir: c.subdir, Model: c.req.Model, Driver: c.driver})
+	if ref != nil {
+		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
+		return false
+	}
+	c.judgedLaunch = judged
 	return true
 }
 
@@ -134,30 +186,41 @@ func startRefusalOf(m session.Meta) *SpawnRefusal {
 	if ref := checkRouteLive(context.Background(), m.Kind, m.Route, m.Model, m.DriverKind()); ref != nil {
 		return &SpawnRefusal{Status: ref.Status, Code: ref.Code, Message: ref.Message}
 	}
+	// The credential policy, on the session's launch-time evidence (ADR 0138 D11).
+	if ref := storedLaunchPolicyRefusal(m); ref != nil {
+		return &SpawnRefusal{Status: ref.Status, Code: ref.Code, Message: ref.Message}
+	}
 	return nil
 }
 
-// SweepRouteGuards is one pass over every running session with an explicit route (the
-// reconciler's tick). A route's credential is fixed at process start, but the CLI re-reads its
-// settings while it runs; when the kind's RouteWatcher says the route no longer holds, the session
-// is stopped (the same halt as the stop button, so it stays resumable) and the member is
+// SweepRouteGuards is one pass over every running session (the reconciler's tick). Two guards:
+//   - The credential policy (ADR 0138 D12): every live session, with or without a stored route,
+//     is judged on its evidence (runningPolicyRefusal) and halted when the policy forbids it.
+//   - The route's own guard: a route's credential is fixed at process start, but the CLI re-reads
+//     its settings while it runs; when the kind's RouteWatcher says an explicit route no longer
+//     holds, the session is halted.
+//
+// Halted is the same halt as the stop button, so the session stays resumable, and the member is
 // told why. Starting it again is refused while the cause remains (startRefusalOf). Fail closed:
-// a session that could be spending on another account is not left running.
+// a session that could be spending on another account, or on a route the policy forbids, is not
+// left running.
 func SweepRouteGuards(now time.Time) {
 	for _, m := range session.ListMetas() {
 		// Liveness is judged on the process, never on StoppedAt: a Terminal resume (/start) leaves
 		// the old mark in place until the next session list clears it, and a session that is
-		// running must not escape the guard until somebody reads the list.
-		if m.Route == nil || m.Archived || !session.ValidName(m.Name) {
+		// running must not escape the guard until somebody reads the list. It is asked only once a
+		// guard would halt the session: the judgements read no process state.
+		if m.Archived || !session.ValidName(m.Name) {
 			continue
 		}
-		a, _ := RegisteredAgent(NormalizeKind(m.Kind))
-		w, ok := a.(agents.RouteWatcher)
-		if !ok || !SessionAlive(m) {
-			continue
+		ref := runningPolicyRefusal(m)
+		if ref == nil && m.Route != nil {
+			a, _ := RegisteredAgent(NormalizeKind(m.Kind))
+			if w, ok := a.(agents.RouteWatcher); ok {
+				ref = w.RouteHeld(m)
+			}
 		}
-		ref := w.RouteHeld(m)
-		if ref == nil {
+		if ref == nil || !SessionAlive(m) {
 			continue
 		}
 		halted, err := haltSessionMeta(m)
@@ -167,8 +230,12 @@ func SweepRouteGuards(now time.Time) {
 		}
 		log.Printf("route-guard: stopped %s at %s: %s", m.Name, now.Format(time.RFC3339), ref.Message)
 		ev := notice.New("route-stopped", halted.Name, halted.Kind, session.Display(halted))
-		ev.Payload["route"] = m.Route.Route
+		ev.Payload["route"] = routeNameOf(m.Route)
+		if m.Route == nil && m.LaunchRoute != nil {
+			ev.Payload["route"] = m.LaunchRoute.Route
+		}
 		ev.Payload["reason"] = ref.Message
+		ev.Payload["code"] = ref.Code
 		_ = notice.Put(ev)
 	}
 }

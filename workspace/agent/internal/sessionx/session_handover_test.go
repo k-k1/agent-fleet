@@ -689,7 +689,7 @@ func TestHandoverScaffoldingFollowsTheLanguage(t *testing.T) {
 			t.Errorf("en lacks %q", w)
 		}
 	}
-	for _, w := range []string{"# 引き継ぎ: Fix the thing", "- 元のセッション: src", "# 中断した時点", "# 作業コピー", "# 変更されたファイル",
+	for _, w := range []string{"# 引き継ぎ: Fix the thing", "- 元のセッション: src", "# 中断した時点", "# 作業ディレクトリ", "# 変更されたファイル",
 		"# 未完了のスレッド", "# 会話", "**最後のユーザー発言:**", "**キューに入ったまま届かなかった指示:**",
 		"**元のセッション宛てに待っているピアのメッセージ:**", "- 送信元 boss（意図: question）", "**upstream より先のコミット:**", "（なし）",
 		"2 回編集、サブエージェントのみ", "子セッション `kid`", "- 移行日時: 2026-10-16 09:30 UTC"} {
@@ -702,7 +702,7 @@ func TestHandoverScaffoldingFollowsTheLanguage(t *testing.T) {
 			t.Errorf("ja still carries the English scaffolding %q", w)
 		}
 	}
-	for _, w := range []string{"中断した時点", "作業コピー", "未完了のスレッド", "最後のユーザー発言", "元のセッション", "利用上限"} {
+	for _, w := range []string{"中断した時点", "作業ディレクトリ", "未完了のスレッド", "最後のユーザー発言", "元のセッション", "利用上限"} {
 		if strings.Contains(en, w) {
 			t.Errorf("en carries Japanese scaffolding %q", w)
 		}

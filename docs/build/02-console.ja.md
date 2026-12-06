@@ -296,7 +296,7 @@ CSS を持つ。一覧は `ls console/src/features`。製品が画面ごとに�
   `npm run i18n:lint` は JSX のテキストや文字列リテラルに生の日本語があると落ちる。
   `scripts/i18n-lint-pending.json` に載ったファイルは警告だけの積み残しで、きれいになったファイルは
   そこから外れる。`// i18n-exempt` は訳さない文言の印。
-- 具体的なモデル ID は `src/lib/modelFallbacks.ts` にだけ置き、持ち主・出所・ライブカタログで
+- 具体的なモデル ID は `src/features/settings/agents/modelFallbacks.ts` にだけ置き、持ち主・出所・ライブカタログで
   代えられない理由を添える。`npm run models:lint` は `src/` のほかの場所にモデル ID の形の
   リテラルがあると落ちる。モデルを選ばないものは `// model-id-lint:allow <理由>` で印を付ける。
   Agent 側の対応物は `workspace/agent/internal/modelfallback`。
@@ -320,6 +320,10 @@ CSS を持つ。一覧は `ls console/src/features`。製品が画面ごとに�
   列挙する。CI は今の件数を上限（`--max-dups` / `--max-bare`）にして走らせるので、件数は減っても
   増えはしない。減っても落ちず、スクリプトが `package.json` の `css:dup:ci` の上限を下げるよう案内する
   だけ。下げるのは任意で、整理の PR でまとめてよい。
+- **状態の修飾クラスは `<ブロック>--<状態>`**（`.res-tile.res-tile--warn`。データから付けるときは
+  `"res-tile res-tile--" + level`）。素の `.warn` / `.on` / `.failed` はどの機能の CSS も使う名前なので、
+  `is-<状態>` や `tone-<トーン>` にしても衝突が移るだけ。持ち主のブロック名を前に付けると、修飾クラスが
+  1 つのファイルに閉じる。`.block.block--state` の複合セレクタのまま書いて、詳細度を変えないこと。
 - **CI**（`.github/workflows/ci.yml` の `console` ジョブ）は型検査・lint・i18n lint・css-dup の上限・vitest・実物の
   headless Chromium での検査 2 つ（`pdf:check`・`doc:check`）・ビルドを走らせる。
 - `package.json` のほかのスクリプト（スクリーンショット・ミラーやビューアのスクロール検査・コントラスト

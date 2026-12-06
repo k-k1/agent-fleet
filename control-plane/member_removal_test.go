@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -95,11 +96,15 @@ func TestRemovedMemberIsRefusedOnEveryWorkspaceRoute(t *testing.T) {
 	}{
 		{"/internal/docs", bearer(func() string { return mintDocsToken(k(docsSignKey(master)), mem.ID) })},
 		{"/internal/branch-rules", bearer(func() string { return mintBranchRulesToken(k(branchRulesSignKey(master)), mem.ID) })},
+		{"/internal/route-policy", bearer(func() string { return routepolicysrv.MintToken(k(routepolicysrv.SignKey(master)), mem.ID) })},
 		{"/internal/watch-", bearer(func() string { return watchingress.MintToken(k(watchingress.SignKey(master)), mem.ID) })},
 		{"/internal/mcp-servers", bearer(func() string { return mcpsrv.MintMCPToken(k(mcpsrv.MCPSignKey(master)), mem.ID) })},
 		{"/internal/aws-profiles", bearer(func() string { return mintAWSProfilesToken(k(awsProfilesSignKey(master)), mem.ID) })},
 		{"/internal/gcp-profiles", bearer(func() string { return mintGCPProfilesToken(k(gcpProfilesSignKey(master)), mem.ID) })},
 		{"/internal/memos", bearer(func() string { return mintMemoToken(k(memoSignKey(master)), mem.ID) })},
+		{"/internal/memo-categories", bearer(func() string { return mintMemoToken(k(memoSignKey(master)), mem.ID) })},
+		{"/internal/memo-deliveries", bearer(func() string { return mintMemoToken(k(memoSignKey(master)), mem.ID) })},
+		{"/internal/memo-queues", bearer(func() string { return mintMemoToken(k(memoSignKey(master)), mem.ID) })},
 		{"/internal/schedules", bearer(func() string { return mintScheduleToken(k(scheduleSignKey(master)), mem.ID) })},
 		{"/internal/wakes", bearer(func() string { return mintScheduleToken(k(scheduleSignKey(master)), mem.ID) })},
 		{"/internal/git-oauth/", bearer(func() string { return mintGitOAuthToken(k(gitOAuthSignKey(master)), mem.ID) })},
@@ -118,7 +123,9 @@ func TestRemovedMemberIsRefusedOnEveryWorkspaceRoute(t *testing.T) {
 	samples := []struct{ method, path string }{
 		{"GET", "/internal/docs"},
 		{"GET", "/internal/branch-rules"},
+		{"GET", "/internal/route-policy"},
 		{"PUT", "/internal/watch-subjects"},
+		{"POST", "/internal/watch-reads"},
 		{"GET", "/internal/watch-hooks"},
 		{"POST", "/internal/watch-hooks"},
 		{"DELETE", "/internal/watch-hooks/h1"},
@@ -127,19 +134,25 @@ func TestRemovedMemberIsRefusedOnEveryWorkspaceRoute(t *testing.T) {
 		{"POST", "/internal/mcp-servers/m1/oauth/revoke"},
 		{"GET", "/internal/aws-profiles"},
 		{"GET", "/internal/gcp-profiles"},
+		{"GET", "/internal/memo-categories"},
 		{"GET", "/internal/memos"},
 		{"POST", "/internal/memos"},
 		{"POST", "/internal/memos/flush"},
 		{"PATCH", "/internal/memos/m1"},
 		{"DELETE", "/internal/memos/m1"},
+		{"POST", "/internal/memo-deliveries/d1/defer"},
+		{"GET", "/internal/memo-queues"},
+		{"GET", "/internal/memo-queues/c1/deliveries"},
 		{"GET", "/internal/schedules"},
 		{"POST", "/internal/schedules"},
+		{"POST", "/internal/schedules/limit-resume"},
 		{"PATCH", "/internal/schedules/s1"},
 		{"DELETE", "/internal/schedules/s1"},
 		{"POST", "/internal/schedules/s1/pause"},
 		{"POST", "/internal/schedules/s1/resume"},
 		{"POST", "/internal/schedules/s1/run-now"},
 		{"GET", "/internal/schedules/s1/runs"},
+		{"GET", "/internal/schedules/s1/outcome"},
 		{"POST", "/internal/schedules/s1/runs/not-executed"},
 		{"POST", "/internal/schedules/s1/runs/silent"},
 		{"POST", "/internal/wakes"},

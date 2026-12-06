@@ -1253,15 +1253,30 @@ VERSION=0.3.0 ROOTFS=<既存の r でよい> deploy/release/notes-body.sh   # �
 # 1) 台帳へ 1 行追加（版 / 公開日 / ビルド元 commit）→ CHANGELOG 再生成 → commit
 $EDITOR deploy/release/notes/index.tsv
 deploy/release/gen-changelog.sh
+# 1b) release-gate を**ビルド元 commit そのもの**で通す（上の commit を push してから）。
+#     publish-dist の preflight は、その commit に green な release-gate の実行が無ければ
+#     数秒で fail する（0.53.0 でゲートを忘れて、publish を途中でキャンセルして出し直した）。
+gh workflow run release-gate.yml --ref main
+gh run list --workflow release-gate.yml --branch main --limit 3   # 該当 commit の実行が success になるまで待つ
 # 2) publish（--seed で CHANGELOG も dist repo へ push される）
 #    CI 経路（推奨）: Actions → publish-dist → Run workflow（version=0.3.0 等）
 gh workflow run publish-dist.yml -f version=0.3.0
+#    ゲートを通せない時だけ明示的に外せる（警告と run summary に残る）:
+#    gh workflow run publish-dist.yml -f version=0.3.0 -f skip_release_gate_check=true
 #    ローカル経路（docker のあるホスト。<r> 不変リリースはこちら）:
 VERSION=0.3.0 deploy/release/build.sh --all [--rootfs-json <既存 rootfs.json>]
 VERSION=0.3.0 deploy/release/publish-dist.sh --seed
 # 3) ビルド元 commit にタグを打って push（版→commit の対応を git 側にも残す）
 git tag -a v0.3.0 <build commit> -m "agent-fleet 0.3.0" && git push origin v0.3.0
 ```
+
+release-gate の確認（`publish-dist.yml` の preflight・`deploy/release/check-gate-run.sh`）:
+publish 対象の commit（dispatch した ref の先頭）に対する `release-gate.yml` の**完了した最新の実行**が
+`success` でなければ fail する。`cancelled` / `failure` が最新なら、古い success があっても通らない。
+実行の一覧を取れなかった時も「未確認」として fail する（exit 2）。外す時は入力
+`skip_release_gate_check=true`（既定 false）— 警告と run summary に残る。ゲートを回した後に commit
+が進んだら（ノート・台帳の追加など）、その commit でもう一度回す。判定は
+`deploy/local/release-gate-check-stub-test.sh` が固定している。
 
 リリースノートの扱い（2026-07-25 整備）: 本文は `deploy/release/notes/<v>.md`
 （＋`.ja.md`）を正とし、`notes-body.sh` が「英語 → 日本語 → 成果物 footer」の順に

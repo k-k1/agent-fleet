@@ -98,6 +98,20 @@ func (managedDriver) resume(m session.Meta) (agents.ThreadHandle, error) {
 	// route is fixed for the session's life, so a handle never moves between the two.
 	// A stop of this session while the server starts or the conversation is prepared wins: the
 	// handle is not published alive after it (dropEpoch).
+	// On the shared serve, a config file in the session's own directories could override the
+	// credential policy's provider pin: under a restriction that session does not start.
+	// One reading for both checks: the config files are judged against the connection the
+	// managed-only refusal is judged on.
+	view := readView()
+	if m.Route == nil {
+		if err := policyConfigErrFrom(projectConfigFiles(m), view); err != nil {
+			return nil, err
+		}
+	}
+	// The approved custom endpoint is pinned on the shared serve only (customManagedOnlyErr).
+	if err := customManagedOnlyErrFrom(m, m.Route == nil, view, foreignConfigRoot()); err != nil {
+		return nil, err
+	}
 	epoch := dropEpochOf(m.Name)
 	ensure := func() (string, int, error) { return Serve().Ensure() }
 	if m.Route != nil {
@@ -106,6 +120,11 @@ func (managedDriver) resume(m session.Meta) (agents.ThreadHandle, error) {
 	addr, gen, err := ensure()
 	if err != nil {
 		return nil, err
+	}
+	if m.Route == nil {
+		if err := supervisor.servePinMatches(view); err != nil {
+			return nil, err
+		}
 	}
 	ocSid := session.UUID(m.Dir, m.Name) // identity: the working copy, never the subdir
 	cwd := m.CWD()                       // where the session runs (Dir, or a chosen subdir)
@@ -169,6 +188,13 @@ func (managedDriver) resume(m session.Meta) (agents.ThreadHandle, error) {
 			stopRouteServeGen(m.Name, gen, "stopped while resuming")
 		}
 		return nil, fmt.Errorf("opencode: session %s was stopped while it was resuming", m.Name)
+	}
+	// Recorded only now: a resume that lost to a stop (or to a Terminal launch that followed it)
+	// must not leave a row saying the daemon serves the session.
+	if m.Route != nil {
+		noteSessionProcess(m.Name, procRoute, nil)
+	} else {
+		noteSessionProcess(m.Name, procShared, nil)
 	}
 	h.addr, h.gen, h.ses, h.alive = addr, gen, ses, true
 	// Revive a queue left behind when a daemon death ended the pump (§31): without this
@@ -494,9 +520,9 @@ func ensureForTerminals(reason string) {
 // reconcileAll is the supervisor-facing wrapper (serve.go, after a daemon death or restart).
 func reconcileAll(reason string) { ReconcileManaged(reason) }
 
-// reconcileInflight counts the reconciles started by goReconcile. Tests wait on it so a
-// reconcile that outlives the code that triggered it cannot read a package var after the test
-// has restored it; production never waits.
+// reconcileInflight counts the reconciles started by goReconcile, and the security restarts
+// started by goSecurityRestart. Tests wait on it so work that outlives the code that triggered it
+// cannot read a package var after the test has restored it; production never waits.
 var reconcileInflight sync.WaitGroup
 
 // goReconcile runs reconcileAll in the background, tracked by reconcileInflight.

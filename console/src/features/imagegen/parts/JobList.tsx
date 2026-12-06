@@ -59,7 +59,7 @@ export function JobList({ rows, queuePaused, queued, queueMax, now, onGroupOp, o
       <header className="igen-queue-head">
         <h3>{tr("imggen.queue")}</h3>
         {queueMax > 0 && <span className="igen-hint">{tr("imggen.queue_cap", { n: queued, max: queueMax })}</span>}
-        {queuePaused && <span className="igen-badge paused">{tr("imggen.queue_paused")}</span>}
+        {queuePaused && <span className="igen-badge igen-paused">{tr("imggen.queue_paused")}</span>}
         <span className="igen-spacer" />
         <button
           type="button"
@@ -130,7 +130,7 @@ function QueueRow({
   const pausedMin = row.group?.paused_at ? Math.floor((now - Date.parse(row.group.paused_at)) / 60_000) : 0;
 
   return (
-    <div className={"igen-qrow" + (paused ? " paused" : "") + (other ? " other" : "")}>
+    <div className={"igen-qrow" + (paused ? " igen-paused" : "") + (other ? " other" : "")}>
       <div className="igen-qrow-head">
         {other && (
           <span className="igen-badge other">
@@ -140,7 +140,7 @@ function QueueRow({
         {row.trial && <span className="igen-badge trial">{tr("imggen.trial_row")}</span>}
         <span className="igen-qrow-label">{row.label || row.jobs[0]?.model || row.key}</span>
         <span className="igen-qrow-counts">{tr("imggen.group_counts", { done: row.done, total: row.total })}</span>
-        {row.failed > 0 && <span className="igen-badge failed">{tr("imggen.group_failed", { n: row.failed })}</span>}
+        {row.failed > 0 && <span className="igen-badge igen-badge--failed">{tr("imggen.group_failed", { n: row.failed })}</span>}
       </div>
       <div className="igen-bar" role="progressbar" aria-valuemin={0} aria-valuemax={row.total} aria-valuenow={row.done}>
         <span className="igen-bar-done" style={{ width: `${seg.done * 100}%` }} />

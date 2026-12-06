@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { MarkdownView } from "../../viewer/MarkdownView.tsx";
 import { useLayoutStore } from "../../../layout/store.ts";
 import { openSessionChatSplit } from "../../sessions/open.ts";
@@ -40,7 +40,7 @@ export function StreamingMarkdown({ text, highlight }: { text: string; highlight
     [],
   );
   // Live karaoke (docs/log/19): each ~120ms re-render rebuilds the bubble DOM and wipes any
-  // highlight, so we (re)apply .tts-active after every render, driven by `highlight` (the
+  // highlight, so we (re)apply .chat-tts-active after every render, driven by `highlight` (the
   // sentence the TTS just started). We locate the sentence's block by matching its
   // (whitespace-stripped) text against the rendered blocks — the same block set the
   // completed-turn karaoke walks (collectBlocks). Not found → keep the current highlight
@@ -49,7 +49,7 @@ export function StreamingMarkdown({ text, highlight }: { text: string; highlight
     const wrap = wrapRef.current;
     if (!wrap) return;
     if (!highlight) {
-      litRef.current?.classList.remove("tts-active");
+      litRef.current?.classList.remove("chat-tts-active");
       litRef.current = null;
       litNeedleRef.current = "";
       return;
@@ -61,15 +61,15 @@ export function StreamingMarkdown({ text, highlight }: { text: string; highlight
     if (!target) return; // not found → keep the current highlight (no flicker at boundaries)
     // Re-apply the class every render (the DOM was rebuilt), but only scroll when the spoken
     // sentence actually changed — otherwise the ~120ms re-renders would spam smooth-scroll.
-    if (litRef.current && litRef.current !== target) litRef.current.classList.remove("tts-active");
-    target.classList.add("tts-active");
+    if (litRef.current && litRef.current !== target) litRef.current.classList.remove("chat-tts-active");
+    target.classList.add("chat-tts-active");
     litRef.current = target;
     if (litNeedleRef.current !== needle) {
       litNeedleRef.current = needle;
       target.scrollIntoView({ block: "nearest", behavior: "smooth" });
     }
   }, [shown, highlight]);
-  useEffect(() => () => litRef.current?.classList.remove("tts-active"), []);
+  useEffect(() => () => litRef.current?.classList.remove("chat-tts-active"), []);
   return (
     <div ref={wrapRef}>
       <ChatMarkdown source={shown} breaks streaming />
@@ -77,8 +77,13 @@ export function StreamingMarkdown({ text, highlight }: { text: string; highlight
   );
 }
 
+// The chat view's lightbox, for image links in a reply. Absent outside it (surfaces without a
+// lightbox keep opening such links in a File pane).
+export const ChatImageOpenContext = createContext<((url: string) => void) | undefined>(undefined);
+
 export function ChatMarkdown({ source, breaks, streaming }: { source: string; breaks?: boolean; streaming?: boolean }) {
   const openTargetInNew = useLayoutStore((s) => s.openTargetInNew);
+  const openImage = useContext(ChatImageOpenContext);
   return (
     <MarkdownView
       source={source}
@@ -87,6 +92,7 @@ export function ChatMarkdown({ source, breaks, streaming }: { source: string; br
       onOpenFile={(path, line, column) =>
         openTargetInNew({ content: { kind: "file", filePath: path, targetLine: line, targetColumn: column } }, true)
       }
+      onOpenImage={openImage}
       // The chat lives in its own pane; opening a session or another conversation
       // in-place would replace it. Like file citations above, always open in a NEW pane.
       onOpenSession={(name) => openSessionChatSplit(name)}

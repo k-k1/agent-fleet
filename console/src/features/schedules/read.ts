@@ -19,6 +19,9 @@ export interface ScheduleDTO {
   reuse_target?: string;
   agent_kind?: string;
   model?: string;
+  /** The explicit model route the fire's sessions run on (ADR 0128), and its connection. */
+  route?: string;
+  route_connection?: string;
   repo?: string;
   worktree?: string;
   new_branch?: boolean;
@@ -40,10 +43,18 @@ export interface ScheduleDTO {
   deliver_to?: string[];
   // The silent sentinel: a run whose final answer is exactly [SILENT] delivers nothing.
   silent?: boolean;
+  /** "Also show in the Sessions view": the worktree children this schedule's runs start are listed
+   * in the repository tree and the Sessions list too. Absent / false = the Schedules view only. */
+  show_in_sessions?: boolean;
   // The gate (ADR 0021 addendum 2026-11-10): absent = clock-only. fired_at / last_eval_at /
   // last_verdict are output only; the CP ignores them on a patch.
   gate?: ScheduleGate;
   enabled: boolean;
+  /** A session wrote this schedule (or changed what the member approved): it does not run until the
+   * member approves it (#4631). */
+  approval_pending?: boolean;
+  /** The version of the row; approve sends back the one the member looked at (#4834). */
+  generation?: number;
   next_run?: string;
   next_run_local?: string;
   last_run?: string;
@@ -82,10 +93,18 @@ export interface ScheduleEditable {
   wake_policy?: string;
   agent_kind?: string;
   model?: string;
+  route?: string;
+  route_connection?: string;
   report?: boolean;
   stop_after_run?: boolean;
+  /** The pinned session a reuse schedule sends to. Only the retarget action sends it; the CP starts
+   * the new target's reuse ledger afresh. */
+  reuse_target?: string;
   deliver_to?: string[];
   silent?: boolean;
+  /** "Also show in the Sessions view": the worktree children this schedule's runs start are listed
+   * in the repository tree and the Sessions list too. Absent / false = the Schedules view only. */
+  show_in_sessions?: boolean;
   // Always the whole gate when present: the CP rebuilds the stored spec from it, so a partial
   // object would silently reset the omitted caps to their defaults. kind "none" removes it.
   gate?: Pick<ScheduleGate, "kind" | "query_id" | "fingerprint" | "max_fires_per_day" | "min_fire_gap_s">;
@@ -154,6 +173,12 @@ export function statusTone(status?: string): StatusTone {
   return "muted";
 }
 
+/** One key per schedule whose latest run failed, carrying that run, so the next failure of the
+ * same schedule is a new key. The activity bar's failed mark is built from these. */
+export function failedScheduleKeys(items: ScheduleDTO[]): string[] {
+  return items.filter((s) => statusTone(s.last_status) === "danger").map((s) => `${s.id}@${s.last_run || ""}`);
+}
+
 // The codicon for a status tone (matches the tone semantics used across the console).
 export function statusIcon(status?: string): string {
   switch (statusTone(status)) {
@@ -177,6 +202,8 @@ export function runStatusLabelKey(status?: string): MsgKey {
   // The gate could not be checked (control plane: scheduler_gate.go). Nothing ran, and the cause
   // is the gate's, not the session's, so it does not read as a plain "Failed".
   if ((status || "").trim().startsWith("error:gate:")) return "sched.status_gate_fail";
+  // Skipped because the pinned target is on the archive shelf, not deleted: the history says so.
+  if ((status || "").trim() === "skipped_target_archived") return "sched.status_skip_archived";
   switch (statusTone(status)) {
     case "ok":
       return "sched.status_ok";

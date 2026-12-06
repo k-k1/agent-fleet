@@ -12,6 +12,30 @@ export const OAUTH_STATES: readonly OAuthState[] = ["not_signed_in", "connected"
 export type OAuthRegistration = "preregistered" | "tenant" | "cimd" | "dcr";
 export const OAUTH_REGISTRATIONS: readonly OAuthRegistration[] = ["preregistered", "tenant", "cimd", "dcr"];
 
+// Why an upstream refused a call with 403 (agent: mcpreg.Refusal): a closed set of kinds and the few
+// fields that are safe to show. Never the upstream's own text.
+export type RefusalKind = "service_disabled" | "insufficient_scope" | "permission_denied" | "scope_not_distributed";
+export interface Refusal {
+  kind: RefusalKind;
+  service?: string; // service_disabled: the API host to enable
+  scope?: string; // insufficient_scope: the permission asked for
+  at: number; // unix seconds
+}
+const REFUSAL_KINDS: readonly RefusalKind[] = ["service_disabled", "insufficient_scope", "permission_denied", "scope_not_distributed"];
+
+// asRefusal reads a refusal defensively: an unknown kind is dropped, and the fields are text only.
+export function asRefusal(v: unknown): Refusal | undefined {
+  const r = (v ?? undefined) as Record<string, unknown> | undefined;
+  const kind = REFUSAL_KINDS.find((k) => k === r?.kind);
+  if (!r || !kind) return undefined;
+  return {
+    kind,
+    service: typeof r.service === "string" && r.service !== "" ? r.service : undefined,
+    scope: typeof r.scope === "string" && r.scope !== "" ? r.scope : undefined,
+    at: typeof r.at === "number" ? r.at : 0,
+  };
+}
+
 // GET api/mcp-servers/{id}/oauth (agent: mcpreg.OAuthStatus). No token appears in it.
 export interface OAuthStatus {
   serverId: string;
@@ -22,25 +46,59 @@ export interface OAuthStatus {
   expiresAt?: number; // unix seconds; 0/absent = the server did not say
   connectedAt?: number;
   stepUpScope?: string;
+  // The grant was not made for this server as it is now (ADR 0146 decision 4): a shared sign-in it
+  // joined later, another URL, or scopes the sign-in did not ask for. The missing scopes, if any,
+  // are in stepUpScope.
+  setChange?: boolean;
+  // The other servers one sign-in covers with this one: signing in or disconnecting here does it for them too.
+  sharedWith?: string[];
+  // The shared sign-in this server belongs to, equal for its members (also before anyone has
+  // signed in); absent for a server that signs in on its own. An opaque digest, never shown.
+  grantGroup?: string;
+  // The tenant's name for that group, sent only when every enabled member agrees on it. Display only.
+  groupLabel?: string;
+  // The last 403 the upstream gave a call of this server, until a later call went through: a server
+  // can read "connected" and still be refused.
+  lastRefusal?: Refusal;
   // A sign-in begun and not finished (its 10 minutes): the DCR retry is offered when it is "cimd".
   pendingRegistration?: OAuthRegistration;
+}
+
+// signInFinished: the status shows a sign-in that has ended, as opposed to the grant it started from.
+// A re-sign-in begun from a connected server reads "connected" the whole time (the old grant stays
+// until the new one is stored), so "connected" alone proves nothing: the grant must be another one
+// (`was` is the connectedAt it started with, 0 for a connected grant that carries none; undefined when
+// it started from no grant) and the Agent must no longer hold the started sign-in. A new grant always
+// has a connectedAt, so a missing one on either side reads as 0 and still differs. (It is a time in
+// seconds, not a generation: a second consent finished within the same second as the first would not
+// be told apart, which a person cannot produce.)
+export function signInFinished(st: Pick<OAuthStatus, "state" | "pendingRegistration" | "connectedAt"> | null | undefined, was?: number): boolean {
+  return st?.state === "connected" && !st.pendingRegistration && (was === undefined || (st.connectedAt ?? 0) !== was);
 }
 
 export const asRegistration = (v: unknown): OAuthRegistration | undefined =>
   OAUTH_REGISTRATIONS.find((r) => r === v);
 
 // normalizeStatus reads an Agent answer defensively: an unknown state reads as "not signed in".
-export function normalizeStatus(raw: any, serverId: string): OAuthStatus {
+export function normalizeStatus(body: unknown, serverId: string): OAuthStatus {
+  const raw = (body ?? undefined) as Record<string, unknown> | undefined;
   const state = OAUTH_STATES.find((s) => s === raw?.state) ?? "not_signed_in";
   return {
     serverId,
     state,
     issuer: typeof raw?.issuer === "string" ? raw.issuer : undefined,
     registration: asRegistration(raw?.registration),
-    scopes: Array.isArray(raw?.scopes) ? raw.scopes.filter((x: unknown) => typeof x === "string") : undefined,
+    scopes: Array.isArray(raw?.scopes) ? (raw.scopes as unknown[]).filter((x): x is string => typeof x === "string") : undefined,
     expiresAt: typeof raw?.expiresAt === "number" ? raw.expiresAt : undefined,
     connectedAt: typeof raw?.connectedAt === "number" ? raw.connectedAt : undefined,
     stepUpScope: typeof raw?.stepUpScope === "string" ? raw.stepUpScope : undefined,
+    setChange: raw?.setChange === true,
+    sharedWith: Array.isArray(raw?.sharedWith)
+      ? (raw.sharedWith as unknown[]).filter((x): x is string => typeof x === "string")
+      : undefined,
+    grantGroup: typeof raw?.grantGroup === "string" && raw.grantGroup !== "" ? raw.grantGroup : undefined,
+    groupLabel: typeof raw?.groupLabel === "string" && raw.groupLabel.trim() !== "" ? raw.groupLabel.trim() : undefined,
+    lastRefusal: asRefusal(raw?.lastRefusal),
     pendingRegistration: asRegistration(raw?.pendingRegistration),
   };
 }
@@ -98,6 +156,7 @@ export const RETURN_REASONS = [
   "token_exchange_failed",
   "workspace_unreachable",
   "internal",
+  "grant_group_changed",
   "failed",
 ] as const;
 export type ReturnReason = (typeof RETURN_REASONS)[number];

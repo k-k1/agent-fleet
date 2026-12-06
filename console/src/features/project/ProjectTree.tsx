@@ -5,6 +5,7 @@
 // decorated flat list — and folding the base folds the whole project. The
 // section header carries the repo actions (clone / refresh) and the
 // session-maintenance actions (tidy / archive).
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { useFold } from "../../lib/useFold.ts";
 import { memo, useEffect, useState } from "react";
 import { useRetryLoad } from "../../lib/retryLoad.ts";
@@ -27,7 +28,8 @@ import { useSessionUI } from "../sessions/ui.ts";
 import { useSessionActions } from "../sessions/useSessionActions.tsx";
 import { refQuery } from "../sessions/refSearch.ts";
 import { useLedgerWhile, useRefIndex } from "../sessions/useRefIndex.ts";
-import { repoTree, filterRepoTree, countRepoNodes, sessionsInFolder } from "../../lib/project.ts";
+import { useShownSchedules } from "..//schedules/store.ts";
+import { repoTree, filterRepoTree, countRepoNodes, placeByWorkingCopy, sessionsInFolder, withoutTerminals, withoutUnattended } from "../../lib/project.ts";
 import { useActiveWorkingSet, repoInSet, autoAddToActiveWorkingSet } from "../../lib/workingSetsStore.ts";
 import { useProjectFilter, normQuery, repoMatches, sessionMatches } from "./filter.ts";
 import { RepoNode } from "./RepoNode.tsx";
@@ -100,12 +102,19 @@ export const ProjectTree = memo(function ProjectTree() {
   // Working sets (docs/log/52): scope to the active set first — a whole project
   // (base + everything nested under it) is in or out by the base's membership.
   const wset = useActiveWorkingSet();
-  const scoped = repoTree(repos, sessions).filter((t) => !wset || repoInSet(wset, t.repo));
+  const shownSchedules = useShownSchedules();
+  const placed = placeByWorkingCopy(sessions, repos, wset);
+  const scoped = repoTree(repos, sessions, shownSchedules).filter((t) => !wset || repoInSet(wset, t.repo));
   // Filtering: a working copy is visible when it matches itself or hosts a
   // matching session; an ancestor also stays as the anchor of a matching descendant.
   const visible = (r: (typeof repos)[number]) =>
-    repoMatches(r, nq) || sessionsInFolder(sessions, r.name).some((s) => sessionMatches(s, nq, refs));
-  const roots = nq ? filterRepoTree(scoped, visible) : scoped;
+    repoMatches(r, nq) || sessionsInFolder(withoutTerminals(withoutUnattended(placed, shownSchedules)), r.name).some((s) => sessionMatches(s, nq, refs));
+  // What stop / delete reach narrows by every session, an auto-run's included, as it always did, by the
+  // stored rows: an unattended run placed by its id into a hidden copy must not bring that copy in. It
+  // also holds every copy that is shown (visible), as the plan walks the tree that is drawn.
+  const reaches = (r: (typeof repos)[number]) =>
+    visible(r) || sessionsInFolder(sessions, r.name).some((s) => sessionMatches(s, nq, refs));
+  const roots = nq ? filterRepoTree(scoped, visible, reaches) : scoped;
 
   // The Agent-side job is the source of truth for import progress (docs/log/78). This only
   // starts it and awaits the outcome; the "importing" row is rendered from the job list by
@@ -144,19 +153,17 @@ export const ProjectTree = memo(function ProjectTree() {
       onToggle={() => setSection(!secOpen)}
       title={tr("pj.repos")}
       icon="repo"
-      count={wset ? countRepoNodes(scoped) : repos.length}
+      count={countRepoNodes(scoped)}
       actions={
         <>
-          <Button
-            small
-            variant="ghost"
+          {/* Icon-only: the labelled button took the width the view's title needs (the title was
+              cut to "REPO…"); the label stays as the accessible name and tooltip. */}
+          <IconButton
             icon="add"
-            title={running ? tr("pj.clone") : tr("pj.clone_ws_stopped")}
+            label={running ? tr("pj.clone") : tr("pj.clone_ws_stopped")}
             disabled={!running}
             onClick={() => setShowClone((s) => !s)}
-          >
-            {tr("pj.clone")}
-          </Button>
+          />
           <IconButton icon="refresh" label={tr("pj.refresh")} onClick={() => void refreshRepos()} />
           <IconButton icon="broadcast" label={tr("share.list_title")} onClick={() => setShowShares(true)} />
           <span className="proj-head-sep" aria-hidden="true" />
@@ -170,7 +177,7 @@ export const ProjectTree = memo(function ProjectTree() {
       <div ref={filterBarRef} className="proj-filter-bar">
         <div className="proj-filter">
           <Icon name="search" />
-          <input
+          <input {...NO_AUTOFILL}
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => {

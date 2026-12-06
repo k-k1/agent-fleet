@@ -5,6 +5,7 @@
 // through the same POST the add-host form uses. Nothing of a ProxyCommand is kept past the
 // reader (sshConfigImport.ts), so there is nothing here to display or send. The pasted text is
 // dropped as soon as it has been read, and on cancel.
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useMemo, useRef, useState } from "react";
 import { Modal } from "../../../ui/Modal.tsx";
 import { useT, type MsgKey } from "../../../lib/i18n/index.ts";
@@ -21,7 +22,7 @@ import {
   type SshRow,
   type SshPreview,
 } from "./sshConfigImport.ts";
-import { planSsmImport } from "./settingsBundle.ts";
+import { planSsmImport, type LooseRow } from "./settingsBundle.ts";
 import { executeSsmPlan, loadSsmLists, type ExecRow } from "./ssmImportExec.ts";
 
 type Tr = ReturnType<typeof useT>;
@@ -51,7 +52,7 @@ export function SshConfigImport({ onClose, onImported }: { onClose: () => void; 
   const [text, setText] = useState("");
   const [err, setErr] = useState("");
   const [cfg, setCfg] = useState<NativeSsh | null>(null);
-  const [lists, setLists] = useState<{ profiles: any[]; hosts: any[] }>({ profiles: [], hosts: [] });
+  const [lists, setLists] = useState<{ profiles: LooseRow[]; hosts: LooseRow[] }>({ profiles: [], hosts: [] });
   const [edits, setEdits] = useState<Record<string, SshEdit>>({});
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<[number, number] | null>(null);
@@ -156,7 +157,7 @@ export function SshConfigImport({ onClose, onImported }: { onClose: () => void; 
               rows={8}
               value={text}
               spellCheck={false}
-              autoComplete="off"
+              {...NO_AUTOFILL}
               placeholder={tr("ssm.ssh_paste")}
               aria-label={tr("ssm.ssh_paste")}
               onChange={(e) => setText(e.target.value)}
@@ -267,12 +268,12 @@ function Row({
       <div className="aws-import-status">{status}</div>
       {editable && r.status !== "exists" && (
         <div className="ssm-fgrid">
-          <label className="ssm-fld">
+          <label className="ssm-fld aws-import-fld">
             <span>{tr("ssm.ssh_alias")}</span>
-            <input className="cinput" value={e.alias ?? r.display} disabled={busy} onChange={(ev) => edit(r.id, { alias: ev.target.value })} />
+            <input {...NO_AUTOFILL} className="cinput" value={e.alias ?? r.display} disabled={busy} onChange={(ev) => edit(r.id, { alias: ev.target.value })} />
           </label>
           {needsProfile && (
-            <label className="ssm-fld wide">
+            <label className="ssm-fld aws-import-fld wide">
               <span>{tr("ssm.ssh_pick_profile")}</span>
               <select className="cinput" value={e.profileId ?? ""} disabled={busy} onChange={(ev) => edit(r.id, { profileId: ev.target.value || undefined })}>
                 <option value="">{tr("ssm.imp_pick_none")}</option>

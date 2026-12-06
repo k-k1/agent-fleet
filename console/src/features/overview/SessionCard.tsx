@@ -14,16 +14,29 @@
 //
 // Right-click, the ⋯ button and the Menu key open SessionMenu — the very same items as the row
 // and the tab.
-import { useRef, useState } from "react";
+//
+// The card is NOT itself a button. A button that holds buttons (the family fold, the ⋯, the
+// pane numbers) is announced as disabled, with everything inside it, when the card cannot be
+// opened. So the article is plain, "open the session" is one transparent button stretched over
+// it (.ovw-open: the Tab stop and the name assistive technology reads), and the other controls
+// are its siblings. The content is lifted above that button so it keeps its own tooltips, and a
+// pointer click anywhere on the card that is not another control reaches the article's
+// delegating handlers below — a button's own Enter / Space arrives there as its click too.
+// Nothing has to stop a click from reaching the card: the handlers read where it came from.
+import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent, MouseEvent } from "react";
 import { Icon } from "../../ui/Icon.tsx";
 import { placeFixed } from "../../lib/placeFixed.ts";
 import { usePaneHover } from "../../lib/panehover.tsx";
 import { kindClasses, kindIcon, kindLabel } from "../../lib/sessionkind.ts";
-import { useT } from "../../lib/i18n/index.ts";
+import { tCount, useT } from "../../lib/i18n/index.ts";
+import { useLayoutStore } from "../../layout/store.ts";
+import { ordClass } from "../../layout/badges.ts";
 import { relTime } from "../../lib/intl.ts";
-import { displayName, stateInfo, exitLabel, remainingShort } from "../../lib/sessionview.ts";
-import { sessionFolder, lineageColorOf, workingCopyLabel, worktreeTag } from "../../lib/project.ts";
+import { useSharedNow } from "../../lib/useNow.ts";
+import { stateClass, displayName, stateInfo, exitLabel, remainingShort } from "../../lib/sessionview.ts";
+import { useActiveWorkingSet } from "../../lib/workingSetsStore.ts";
+import { sessionFolder, placeByWorkingCopy, lineageColorOf, workingCopyLabel, worktreeTag } from "../../lib/project.ts";
 import { agentOf } from "../../agents/registry.ts";
 import { isContextMenuKey, menuAnchor } from "../project/contextMenuKey.ts";
 import { useReposStore } from "../repos/store.ts";
@@ -56,20 +69,37 @@ interface SessionCardProps {
   /** Present only when the control does something — a card with no children in this group
    *  gets none, rather than a "+" that folds nothing. */
   onFold?: () => void;
+  /** The card in the left pane's Active view (ADR 0145) rather than in the grid: one column at
+   *  the rail's width, under a heading that already names the project. It drops what the
+   *  heading says and what only a wide card has room for, and it carries the pane numbers,
+   *  because in the rail they are how a session is found among the panes. */
+  rail?: boolean;
+  /** Rail only: this session is the one in the focused pane. */
+  selected?: boolean;
+  /** How many of the rows this card's fold hides wait for the member's answer (0 = none). */
+  hiddenWaiting?: number;
+  /** No ⋯ menu, context menu or Menu key. The Active view passes it while the workspace is stopped,
+   *  where the card is only a way into the history. A card that is not told keeps its menu
+   *  whatever `running` says: the Overview's stopped rows still offer what works offline. */
+  readOnly?: boolean;
 }
 
 // Where the menu was asked for: at the pointer (right-click / Menu key) or under the ⋯.
 type MenuAt = { x: number; y: number } | "button" | null;
 
-export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions, fold, onFold }: SessionCardProps) {
+export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions, fold, onFold, rail = false, selected = false, hiddenWaiting = 0, readOnly = false }: SessionCardProps) {
   const tr = useT();
   const { hover, setHover } = usePaneHover();
+  const setActive = useLayoutStore((l) => l.setActive);
   const [menuAt, setMenuAt] = useState<MenuAt>(null);
   const menuWrapRef = useRef<HTMLSpanElement>(null);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
   const cardRef = useRef<HTMLElement>(null);
 
-  const folder = sessionFolder(s);
+  // Where the card says it runs is where the overview groups it: a session started through a link is
+  // stored as "other" and placed by its working-copy id (the row itself stays the stored one).
+  const wset = useActiveWorkingSet();
+  const folder = useReposStore((st) => sessionFolder(placeByWorkingCopy([s], st.repos, wset)[0]));
   const repo = useReposStore((st) => st.repos.find((r) => r.name === folder));
   const { project, branch } = workingCopyLabel(folder, repo);
   const wt = worktreeTag(folder, repo);
@@ -84,16 +114,29 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
   const open = opens.length > 0;
   const hl = open && hover?.session === s.name;
   // Which model actually ANSWERED, not which one the session was launched with (ADR 0078
-  // decision 13): `context.model` is read off the newest assistant turn, so it follows a
-  // model switched mid-conversation — and on a grid the question is always "what is running
-  // in here now". Falls back to the launch model until the session has answered once.
-  const model = s.context?.model || s.model;
+  // decision 13). The Agent's own record of the newest completed answer comes first
+  // (`lastAnswerModel`, for the kinds that have a reader), then the context reading, which is
+  // read off the newest assistant turn: both follow a model switched mid-conversation, and on a
+  // grid the question is always "what is running in here now". Only when no answer has recorded
+  // a model does the card fall back to the model the session is SET to run, and it says so: a
+  // switch alone must not look like an answer the new model wrote.
+  const answerModel = s.lastAnswerModel || s.context?.model || "";
+  const selectedModel = answerModel ? "" : s.selectedModel || s.model || "";
+  // "last answer 12m ago": the age of the answer the line below shows, off the Agent's record
+  // of WHEN it was recorded. Unlike the wait below it survives a new prompt and a reload, and
+  // it is blank when the Agent has no trustworthy time (an unparseable or future one included).
+  // The shared ticker only makes the card render again; the age is read against the clock at
+  // render time, because a snapshot taken at the last tick is older than an answer that landed
+  // since, and elapsedShort would take that answer for one from the future.
+  useSharedNow();
+  const answered = s.lastAnswerAt ? elapsedShort(Date.parse(s.lastAnswerAt), Date.now()) : "";
   // Context fill (absent for agy / shell / ssm). The gauge is the mirror's own ContextBar, so one session's
   // card and its chat can never disagree about how full it is.
   const used = s.context ? s.context.read + s.context.create + s.context.fresh : 0;
   const ctx = s.context && used > 0 ? s.context : null;
-  const spends = s.tokenSpends;
-  const started = relTime(s.createdAt);
+  // The spend trend needs a wide card; at the rail's width the gauge alone is what fits.
+  const spends = rail ? undefined : s.tokenSpends;
+  const started = rail ? "" : relTime(s.createdAt);
   // How long this has been waiting for a person — the number the card is watched for. While it
   // is still waiting the clock runs on the wait itself; once answered, the same instant reads
   // as "how long it has been working since you replied". Nothing is shown when neither ledger
@@ -103,66 +146,93 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
   const waitingNow = isWaiting(s);
   const awake = remainingShort(s.keepAwakeUntil);
   const budgetStopped = !s.alive && !!s.spendCapHitAt;
-  const badges = !!(s.locked || awake || (s.alive && s.stopAfterTurnAt) || budgetStopped || isShared);
+  const ords = rail ? opens : [];
+  const hasIcons = !!(s.locked || awake || (s.alive && s.stopAfterTurnAt) || budgetStopped || isShared);
+  const where = !rail || !!wt || !!repo?.integration || !!s.branchDrift || hasIcons || ords.length > 0;
 
   // newPane = the modifier was held (or the wheel was clicked): open in another pane whatever
   // the screen. Without it, `beside` decides.
+  const menuAvailable = !readOnly;
+  // A menu left open when the card turns read-only must not come back at its old spot later.
+  useEffect(() => {
+    if (readOnly) setMenuAt(null);
+  }, [readOnly]);
   const openIt = (newPane: boolean) => {
     if (inert) return;
     openSessionFromList(s, newPane || beside, running);
   };
+  // Menu key on the focused open button. Enter / Space need no code: they are its click.
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
-    if (e.target !== e.currentTarget) return;
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      openIt(e.ctrlKey || e.metaKey);
-    } else if (isContextMenuKey(e)) {
+    if (isContextMenuKey(e) && menuAvailable) {
       e.preventDefault();
       setMenuAt(menuAnchor(e.currentTarget));
     }
   };
+  const onCard = (e: MouseEvent<HTMLElement>) => {
+    const t = e.target as Element;
+    if (!e.currentTarget.contains(t)) return false;
+    const control = t.closest("button");
+    return !control || control.classList.contains("ovw-open");
+  };
   const onContextMenu = (e: MouseEvent<HTMLElement>) => {
+    // Any control of the card may be right-clicked; only the portal'd menu's own events are not ours.
+    if (!menuAvailable || !e.currentTarget.contains(e.target as Node)) return;
     e.preventDefault();
     setMenuAt({ x: e.clientX, y: e.clientY });
   };
 
+  // The tooltip of the card's plain content (the name); the open button and the article carry it.
+  const tip =
+    displayName(s) +
+    "\n" +
+    (inert
+      ? tr("srow.cant_resume")
+      : s.alive
+        ? tr(beside ? "ovw.open_hint" : "ovw.open_hint_here")
+        : (ex ? ex.hint + "\n" : "") + tr("srow.stopped_hint")) +
+    `\n${kindLabel(s.kind)} · ${st.text}\nID: ${s.name}`;
+
   return (
     <article
       ref={cardRef}
+      title={tip}
       className={
-        "ovw-card " +
-        st.cls +
+        stateClass("ovw-card", st.cls) +
         (open ? " open" : "") +
-        (hl ? " hover" : "") +
-        (s.alive ? "" : " stopped") +
-        (inert ? " dead" : "") +
-        (lineage ? " lineage" : "")
+        (hl ? " ovw-card-hover" : "") +
+        (s.alive ? "" : " ovw-card--stopped") +
+        (inert ? " ovw-card--dead" : "") +
+        (lineage ? " ovw-card-lineage" : "") +
+        (rail ? " ovw-card--rail" : "") +
+        (selected ? " ovw-card--selected" : "")
       }
       style={lineage ? ({ "--sess-lineage": lineage } as CSSProperties) : undefined}
-      role="button"
-      tabIndex={0}
-      aria-disabled={inert || undefined}
-      title={
-        displayName(s) +
-        "\n" +
-        (inert
-          ? tr("srow.cant_resume")
-          : s.alive
-            ? tr(beside ? "ovw.open_hint" : "ovw.open_hint_here")
-            : (ex ? ex.hint + "\n" : "") + tr("srow.stopped_hint")) +
-        `\n${kindLabel(s.kind)} · ${st.text}\nID: ${s.name}`
-      }
-      onClick={(e) => openIt(e.ctrlKey || e.metaKey)}
+      onClick={(e) => {
+        if (!onCard(e)) return;
+        // A click on plain content is not focusable, so the Menu key would find nothing.
+        cardRef.current?.querySelector<HTMLElement>(".ovw-open")?.focus({ preventScroll: true });
+        openIt(e.ctrlKey || e.metaKey);
+      }}
       onAuxClick={(e) => {
-        if (e.button !== 1) return;
+        if (e.button !== 1 || !onCard(e)) return;
         e.preventDefault();
         openIt(true);
       }}
-      onKeyDown={onKeyDown}
       onContextMenu={onContextMenu}
       onMouseEnter={open ? () => setHover({ session: s.name }) : undefined}
       onMouseLeave={open ? () => setHover(null) : undefined}
     >
+      {/* aria-disabled, not disabled: a disabled button takes no focus and, in some browsers,
+          no right-click, and a card that cannot be opened still has its menu. */}
+      <button
+        type="button"
+        className="ovw-open"
+        aria-disabled={inert || undefined}
+        aria-label={displayName(s)}
+        aria-current={selected || undefined}
+        title={tip}
+        onKeyDown={onKeyDown}
+      />
       <header className="ovw-head">
         {onFold && (
           <button
@@ -170,17 +240,12 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
             className="ovw-fold"
             aria-expanded={!fold?.hidden}
             title={fold?.hidden ? tr("ovw.expand") : tr("ovw.collapse")}
-            onClick={(e) => {
-              // The card itself opens the session; the fold must not do both.
-              e.preventDefault();
-              e.stopPropagation();
-              onFold();
-            }}
+            onClick={onFold}
           >
             <Icon name={fold?.hidden ? "chevron-right" : "chevron-down"} />
           </button>
         )}
-        <span className={"sess-kic " + kindClasses(s.kind)} title={kindLabel(s.kind)}>
+        <span className={"sess-kic " + kindClasses(s.kind, "sess-kic")} title={kindLabel(s.kind)}>
           <Icon name={kindIcon(s.kind)} />
         </span>
         <span className="ovw-title">{displayName(s)}</span>
@@ -189,37 +254,55 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
             {tr("ovw.hidden_children", { n: fold.hidden })}
           </span>
         )}
+        {!!fold?.hidden && hiddenWaiting > 0 && (
+          <span className="ovw-hidden ovw-hidden--waiting" title={tCount("active.hidden_waiting_hint", hiddenWaiting)}>
+            <Icon name="question" />
+            {hiddenWaiting}
+          </span>
+        )}
         {/* The state reads from the top-right corner, where the eye lands first on a grid of
             cards, and the row below is left for what only some cards carry. The label is its
             own element so a narrow card can fold the CALM states back to their icon and give
             the width to the title — the states that need a person keep their words (CSS). */}
-        <span className={"session-state " + st.cls} title={st.text}>
+        <span className={stateClass("session-state", st.cls)} title={st.text}>
           <Icon name={st.icon} spin={st.spin} />
           {" "}
-          <span className="lbl">{st.text}</span>
+          <span className="ovw-lbl">{st.text}</span>
         </span>
-        <span className="ovw-menu-wrap" ref={menuWrapRef}>
+        {menuAvailable && <span className="ovw-menu-wrap" ref={menuWrapRef}>
           <button
             type="button"
             className="ui-btn ui-btn-ghost ui-iconbtn ovw-menu-btn"
             title={tr("srow.menu")}
             ref={menuBtnRef}
-            onClick={(e) => {
-              e.stopPropagation();
-              setMenuAt((m) => (m ? null : "button"));
-            }}
-            // Enter / Space activate this button, not the card. Escape has to reach the
-            // document, where the open menu's esc layer closes it.
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") e.stopPropagation();
-            }}
+            onClick={() => setMenuAt((m) => (m ? null : "button"))}
           >
             <Icon name="ellipsis" />
           </button>
-        </span>
+        </span>}
       </header>
+      {where && (
       <div className="ovw-where" title={s.dir || ""}>
-        <span className="ovw-project">{project || folder || tr("pj.other_sessions")}</span>
+        {ords.length > 0 && (
+          <span className="sess-ords ovw-ords">
+            {ords.map((o) => (
+              <button
+                key={o.id}
+                type="button"
+                className={"rail-ord " + ordClass(o.ordinal)}
+                title={tr("common.focus_pane", { ordinal: o.ordinal })}
+                aria-label={tr("common.focus_pane", { ordinal: o.ordinal })}
+                onClick={() => setActive(o.id)}
+                onMouseEnter={() => setHover({ session: s.name, paneId: o.id })}
+                onMouseLeave={() => setHover({ session: s.name })}
+              >
+                {o.ordinal}
+              </button>
+            ))}
+          </span>
+        )}
+        <span className="ovw-where-main">
+        {!rail && <span className="ovw-project">{project || folder || tr("pj.other_sessions")}</span>}
         {wt && (
           <span className="ovw-wt" title={branch || wt}>
             <Icon name="git-branch" />
@@ -231,26 +314,23 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
             because "親+2・FF可" must not mean two things in one Console. */}
         {repo?.integration && (
           <span
-            className={"repo-chip integration " + repo.integration.relation}
+            className={"ui-badge repo-chip integration repo-chip--" + repo.integration.relation}
             title={parentSyncTitle(repo.integration)}
           >
             {parentSyncLabel(repo.integration)}
           </span>
         )}
         {s.branchDrift && (
-          <span className="sess-drift" title={tr("srow.branch_switched", { from: s.branch ?? "", to: s.currentBranch ?? "" })}>
+          <span className="sess-drift ovw-drift" title={tr("srow.branch_switched", { from: s.branch ?? "", to: s.currentBranch ?? "" })}>
             <Icon name="warning" /> {s.currentBranch}
           </span>
         )}
-      </div>
-      {/* The badge row carries only what SOME cards have (lock / keep-awake / stop-armed /
-          shared). With the state chip moved into the head it is empty on an ordinary card, and
-          an empty flex row would still spend the card's row gap. Pane ordinals are deliberately
-          NOT here (ADR 0078 decision 10): which pane holds a session is the rail's job, and on a
-          grid the numbers were noise. `opens` still marks the card as open and drives the
-          cross-highlight. */}
-      {badges && (
-      <div className="ovw-row">
+        </span>
+        {/* The state icons only SOME cards have (lock / keep-awake / stop-armed / budget /
+            shared) share this line, right-aligned, so a card never spends a row on badges
+            alone. The pane ordinals lead the line (rail form only: ADR 0078 decision 10). */}
+        {hasIcons && (
+          <span className="ovw-icons">
         {s.locked && <Icon name="lock" className="sess-lock" title={tr("srow.locked_badge")} />}
         {remainingShort(s.keepAwakeUntil) && (
           <Icon name="debug-pause" className="sess-awake" title={tr("srow.keep_awake_badge", { left: remainingShort(s.keepAwakeUntil) })} />
@@ -258,6 +338,8 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
         {s.alive && s.stopAfterTurnAt && <Icon name="debug-stop" className="sess-stoparm" title={tr("srow.stop_after_turn_badge")} />}
         {budgetStopped && <Icon name="pulse" className="sess-budget" title={tr("srow.budget_paused_hint")} />}
         {isShared && <Icon name="broadcast" className="sess-shared" title={tr("srow.shared_badge")} />}
+          </span>
+        )}
       </div>
       )}
       {/* The context gauge and the token-spend trend, the mirror's own strip (ADR 0078
@@ -283,11 +365,23 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
             in the head already says which agent this is, and the word repeated on every card
             was a column of "Claude". What the row leads with instead is the model that
             answered last, which is the part that actually varies. */}
-        {model && <span title={model}>{model}</span>}
+        {answerModel && <span title={answerModel}>{answerModel}</span>}
+        {selectedModel && (
+          <span className="ovw-model-selected" title={tr("ovw.selected_model_hint", { model: selectedModel })}>
+            {tr("ovw.selected_model", { model: selectedModel })}
+          </span>
+        )}
         {started && <span>{tr("ovw.started", { ago: started })}</span>}
         {waited && (
-          <span className={waitingNow ? "ovw-waited on" : "ovw-waited"} title={tr(waitingNow ? "ovw.waiting_hint" : "ovw.since_wait_hint")}>
+          <span className={waitingNow ? "ovw-waited ovw-waited--on" : "ovw-waited"} title={tr(waitingNow ? "ovw.waiting_hint" : "ovw.since_wait_hint")}>
             {tr(waitingNow ? "ovw.waiting_for" : "ovw.since_wait", { d: waited })}
+          </span>
+        )}
+        {/* A wait for a person is what the card is watched for, so on a narrow card the wait
+            keeps the row and this chip is the one that folds away (overview.css). */}
+        {answered && (
+          <span className={waited ? "ovw-answered ovw-answered--yield" : "ovw-answered"} title={tr("ovw.last_answer_hint")}>
+            {tr("ovw.last_answer", { d: answered })}
           </span>
         )}
       </div>
@@ -302,25 +396,8 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
           {s.lastSay}
         </div>
       )}
-      {/* The menu is a CHILD of the card, and a React event bubbles through the component
-          tree even out of a portal — so without this boundary every menu item also counted as
-          a click on the card: choosing "Stop" opened the session in another pane behind the
-          confirmation dialog (reported 2026-09-12). The rail's row never had this because its
-          menu is a SIBLING of the clickable button; a card is clickable as a whole, so the
-          boundary has to be explicit. Keys stop only when they are the ones the card acts on
-          (Enter / Space): a React stopPropagation also stops the native event at the root, and
-          Escape has to reach the document, where the menu's and its dialogs' esc layers close
-          them. */}
-      <span
-        className="ovw-menu-host"
-        onClick={(e) => e.stopPropagation()}
-        onAuxClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") e.stopPropagation();
-        }}
-        onContextMenu={(e) => e.stopPropagation()}
-      >
-      <SessionMenu
+      <span className="ovw-menu-host">
+      {menuAvailable && <SessionMenu
         s={s}
         actions={actions}
         running={running}
@@ -335,7 +412,7 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
         }}
         keepOpenRefs={[menuWrapRef]}
         onClose={() => setMenuAt(null)}
-      />
+      />}
       </span>
     </article>
   );

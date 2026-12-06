@@ -372,7 +372,6 @@ fi
 # -e is ignored.
 VJ=/usr/local/share/agent-fleet/versions.json
 vj_pin() { node -e 'try{process.stdout.write(String(require(process.argv[1])[process.argv[2]]||""))}catch{}' "$VJ" "$1" 2>/dev/null; }
-cli_present() { [ -x "/usr/local/bin/$1" ] || [ -e "$HOME/.local/bin/$1" ]; }
 # Boot-install outcome per CLI, read by the Agent (boot_install_status.go) for Settings >
 # Toolchains. One line per CLI: <tool>\t<ok|skipped|failed>\t<reason>
 # (reason: failed always; skipped only for "no_space", an upgrade skipped with the old copy kept). It lives under /tmp rather
@@ -387,66 +386,36 @@ mkdir -m 700 "$BI_DIR" 2>/dev/null || true
 # Type and owner first: chmod follows a symlink, and a directory we refuse must stay untouched.
 if [ -d "$BI_DIR" ] && [ ! -L "$BI_DIR" ] && [ -O "$BI_DIR" ] \
    && chmod 700 "$BI_DIR" 2>/dev/null && [ "$(stat -c %a "$BI_DIR" 2>/dev/null)" = 700 ]; then
-  rm -f "$BI_DIR/install.tsv" "$BI_DIR/install.err" 2>/dev/null || true
+  rm -f "$BI_DIR/install.tsv" 2>/dev/null || true
   BI_STATUS="$BI_DIR/install.tsv"
-  # stderr of the block being run, truncated for each block, so nothing piles up across starts
-  # (this script ends in exec: no trap would ever clean up). If it cannot be created the redirect
-  # `2>"$BI_ERR"` would fail the block itself, hence the /dev/null fallback.
-  BI_ERR="$BI_DIR/install.err"
   # noclobber: create, never follow or truncate something that appeared in between.
   (set -C; : > "$BI_STATUS") 2>/dev/null || BI_STATUS=/dev/null
-  (set -C; : > "$BI_ERR") 2>/dev/null || BI_ERR=/dev/null
 else
   BI_STATUS=/dev/null
-  BI_ERR=/dev/null
 fi
 # The Agent is told where this start's file is (it execs from here, so it inherits this), and
 # gets nothing when recording is off: it must not fall back to a file an earlier start left.
 if [ "$BI_STATUS" != /dev/null ]; then export AF_BOOT_INSTALL_STATUS="$BI_STATUS"; else unset AF_BOOT_INSTALL_STATUS; fi
-# Set by bi_room when an install was skipped for lack of space: everything later in this start
+# Set when an Agent install step exits 3 (skipped for lack of space): everything later in this start
 # that would download or install (the claude fallback, the self-update opt-in) honours it too.
 BI_LOW_SPACE=0
 bi_note() { printf '%s\t%s\t%s\n' "$1" "$2" "${3:-}" >> "$BI_STATUS" 2>/dev/null || true; }
-# bi_reason — the reason class of the failure whose stderr is in $BI_ERR. no_space is tested
-# first: a full disk also breaks downloads and checksums, and is the one the member can fix.
-bi_reason() {
-  if grep -qiE 'no space left|ENOSPC|quota exceeded' "$BI_ERR" 2>/dev/null; then echo no_space
-  elif grep -qiE 'did NOT match|computed checksum|: FAILED( |$)|EINTEGRITY|integrity (check|checksum) failed' "$BI_ERR" 2>/dev/null; then echo checksum
-  elif grep -qiE 'curl: \(|could not resolve|connection|timed out|ETIMEDOUT|ENOTFOUND|ECONNRE|EAI_AGAIN|network|registry' "$BI_ERR" 2>/dev/null; then echo network
-  else echo other; fi
-}
-# bi_failed <tool...> — record a failed block (stderr already echoed by the caller).
-bi_failed() { local r t; r="$(bi_reason)"; for t in "$@"; do bi_note "$t" failed "$r"; done; }
 # cli_usable <tool> — an installed copy that can run now: a regular executable file (symlinks
 # followed, so a dangling link or a directory does not count) that answers --version, asked the
 # way the install decision above asks (agy's env mask, cursor's bundle check). The status name
 # is not always the binary name (cursor is cursor-agent).
 cli_usable() {
-  local bin="$1" p
+  local bin="$1" p v
   [ "$1" = cursor ] && bin=cursor-agent
   for p in "/usr/local/bin/$bin" "$HOME/.local/bin/$bin"; do
     [ -f "$p" ] && [ -x "$p" ] || continue
     case "$1" in
-      agy) if [ "$p" = "$HOME/.local/bin/agy" ]; then [ -n "$(agy_effective_version)" ] || continue
-           else timeout 30 "$p" --version >/dev/null 2>&1 || continue; fi ;;
+      agy) if [ "$p" = "$HOME/.local/bin/agy" ] && v="$(agy_effective_version)"; then [ -n "$v" ] || continue
+           else agy_plain_runs "$p" || continue; fi ;;
       cursor) cursor_runs "$p" || continue ;;
       *) timeout 30 "$p" --version >/dev/null 2>&1 || continue ;;
     esac
     return 0
-  done
-  return 1
-}
-# bi_room <mb> <tool...> — whether home has <mb> MiB free (true when df cannot tell). When it
-# has not, the install is skipped and what is installed stays: a half-run install is how a full
-# home turned into "every agent broke at once". A tool with a usable copy (cli_usable, not the
-# weaker cli_present: a broken or non-executable leftover is not one) keeps working, so its
-# skipped upgrade is recorded "skipped no_space" and only a tool with nothing usable is
-# "failed no_space" (the Agent refuses a start only for the latter).
-bi_room() {
-  local need="$1" t; shift
-  bi_free_ok "$need" "$*" && return 0
-  for t in "$@"; do
-    if cli_usable "$t"; then bi_note "$t" skipped no_space; else bi_note "$t" failed no_space; fi
   done
   return 1
 }
@@ -461,33 +430,10 @@ bi_free_ok() {
   echo "[entrypoint] WARN: only ${free} MiB free in home, ${need} MiB needed for ${2:-installs}; skipping (keeping what is installed)"
   return 1
 }
-# install_atomic <src> <dest> [verify] — `install -m 0755` through a sibling temp name and a
-# rename, so a failure part-way (ENOSPC leaves a truncated file) never leaves anything at <dest>:
-# cli_present would count a truncated binary as installed and skip it on every later start.
-# With "verify" the candidate must answer --version before it replaces <dest>, so a binary that
-# cannot run here never displaces a working copy.
-install_atomic() {
-  local tmp="$2.af-new.$$" err
-  mkdir -p "$(dirname "$2")" || return 1
-  if install -m 0755 "$1" "$tmp"; then
-    if [ "${3:-}" = verify ] && ! err="$(timeout 30 "$tmp" --version 2>&1)"; then
-      echo "[entrypoint] $(basename "$2") does not run in this environment, keeping the current copy: $err" >&2
-      rm -f "$tmp"
-      return 1
-    fi
-    mv -f "$tmp" "$2" && return 0
-  fi
-  rm -f "$tmp"
-  return 1
-}
 # cursor_runs <cursor-agent path> — the bundle answers --version (a tree unpacked only in part
 # has the execute bit and still fails here). Slow (starts Node), so only asked of a tree that
 # is about to be trusted.
 cursor_runs() { timeout 30 "$1" --disable-auto-update --version >/dev/null 2>&1; }
-# bin_broken <path> — an installed ~/.local binary that does not answer --version. It counts as
-# not present: the boot-install reinstalls it whatever the repin setting says. Plain start only;
-# agy needs agy_effective_version's env mask.
-bin_broken() { [ -e "$1" ] && ! timeout 30 "$1" --version >/dev/null 2>&1; }
 # opencode is the npm package @opencode/cli; only opencode 2 is supported (ADR 0127). A home can
 # still hold the opencode 1 package, opencode-ai, in ~/.local (it self-updated on a 1.x pin): it
 # owns the `opencode` bin, so npm refuses to link @opencode/cli over it (EEXIST; measured
@@ -530,111 +476,77 @@ oc_drop_v1() { # oc_drop_v1 <prefix>
   rm -rf "$pfx/lib/node_modules/opencode-ai"
 }
 oc_drop_v1 "$HOME/.local" || echo "[entrypoint] WARN: could not remove opencode 1 from ~/.local (retrying next start)"
-# agy_effective_version — the version of the agy that is actually installed now.
-#
-# The marker (.agy.version) is the version AF last installed, not the one present now. agy
-# can rewrite itself (measured, docs/log/70 §70.14.9: started as 1.1.17, 34 s later it was
-# 1.1.19 with `auto_updater.go:305 Spawned background update process` in its log), and the
-# marker is AF's own file, so that update does not move it.
-#
-# The Dockerfile's AGY_CLI_DISABLE_AUTO_UPDATE lock does not make the marker trustworthy:
-# an explicit `agy update` by the user, the self-update opt-in (the shadow block below) and
-# homes populated by older images all move the binary without moving the marker.
-#
-# Deciding the repin from the marker alone therefore gets stuck at "marker == pin, binary
-# differs". The harm is quiet: if that version changed its output format, the session runs
-# but silently on a different model (docs/log/70 §70.14.8).
-#
-# So always ask the binary. On x86 hosts whose kernel withdrew RDRAND a plain start SIGABRTs
-# (decisions/0008), so apply the same OPENSSL_ia32cap mask the Agent applies to every spawn
-# (only on hosts without RDRAND, as 0008 decides). arm64 is confirmed
-# safe unmasked by the §70.13 measurement (BoringCrypto takes randomness from getrandom(2),
-# not the instruction, so RC=0 even on Graviton2, which lacks `rng`).
-# The mask is applied per call — exporting it would reach every process, not just agy.
-agy_effective_version() {
-  local bin="$HOME/.local/bin/agy" v=""
-  if [ ! -x "$bin" ]; then :
-  elif [ "$(uname -m)" = "aarch64" ] || grep -qw rdrand /proc/cpuinfo 2>/dev/null; then
-    v="$(timeout 30 "$bin" --version 2>/dev/null | head -1 | tr -dc '0-9.')"
+# agy_effective_version — the version of the agy installed in ~/.local now ("" when it does not
+# answer). The rule (the binary behind the host's RDRAND mask, never the marker alone) lives in
+# internal/bootinstall (AgyEffectiveVersion) and only the image's Agent answers it; exit 1 means
+# it could not be asked (missing, or too old to know `agy-version`), and cli_usable then judges
+# the copy by a plain --version, like every other CLI.
+# agy_plain_runs <agy path> — --version answers, behind the same RDRAND mask the Agent applies
+# (agy aborts at start on a host without a usable RDRAND). Only for when the Agent cannot be asked.
+agy_plain_runs() {
+  local v
+  if [ "$(uname -m)" = "aarch64" ] || grep -qw rdrand /proc/cpuinfo 2>/dev/null; then
+    v="$(timeout 30 "$1" --version 2>/dev/null | head -1 | tr -dc '0-9.')"
   else
-    v="$(OPENSSL_ia32cap='~0x4000000000000000' timeout 30 "$bin" --version 2>/dev/null | head -1 | tr -dc '0-9.')"
+    v="$(OPENSSL_ia32cap='~0x4000000000000000' timeout 30 "$1" --version 2>/dev/null | head -1 | tr -dc '0-9.')"
   fi
-  # The marker answers only when there is no binary to ask. A binary that exists but does not
-  # answer is broken (truncated by a full disk, say), and the marker, which says what AF wrote
-  # there, must not vouch for it.
-  [ -n "$v" ] || [ -e "$bin" ] || v="$(cat "$HOME/.local/bin/.agy.version" 2>/dev/null)"
-  printf '%s' "$v"
+  [ -n "$v" ]
 }
-# NPM_CLI_PKGS — the npm-distributed CLIs, as <cli>=<package>.
-NPM_CLI_PKGS="claude=@anthropic-ai/claude-code opencode=@opencode/cli codex=@openai/codex copilot=@github/copilot"
-# bi_ok_if_failed <tool> — record ok only over an earlier failed line of this start, so a CLI
-# that was merely present keeps its "skipped".
-bi_ok_if_failed() {
-  [ "$(grep -P "^$1\t" "$BI_STATUS" 2>/dev/null | tail -1 | cut -f2)" = failed ] && bi_note "$1" ok
+agy_effective_version() {
+  local wa="${BI_AGENT_BIN:-/usr/local/bin/workspace-agent}"
+  [ -x "$wa" ] && "$wa" boot-install agy-version 2>/dev/null
+}
+# npm_wa <args...> — one step of `workspace-agent boot-install` for the npm CLIs (claude, opencode,
+# codex, copilot): the pinned install (`npm [--repin]`) and the repair pass (`npm-verify`), both
+# in internal/bootinstall. It records the status lines itself. Exit 3 = skipped for lack of space,
+# which holds back this start's later downloads too. The image's Agent first: a stale or broken
+# workspace-agent earlier on PATH (home's ~/.local/bin leads it) must not decide the install.
+NPM_CLIS="claude opencode codex copilot"
+npm_wa() {
+  local wa="${BI_AGENT_BIN:-/usr/local/bin/workspace-agent}" rc=0 c gone list="$NPM_CLIS"
+  [ "$1" = npm-verify ] && [ "${2:-}" != --present ] && [ $# -gt 1 ] && list="${*:2}"
+  if [ -x "$wa" ]; then
+    "$wa" boot-install "$@" || rc=$?
+  else
+    rc=127; echo "[entrypoint] WARN: the Agent binary is missing; npm boot-install $1 skipped"
+  fi
+  case "$rc" in
+    0|1) ;;
+    3) BI_LOW_SPACE=1 ;;
+    *) # Outside the subcommand's contract (usage error, not runnable): no status line was written.
+       [ "$rc" = 127 ] || echo "[entrypoint] WARN: npm boot-install $1 exited $rc (retrying next start)"
+       for c in $list; do
+         if [ "$1" != npm ]; then
+           # No repair pass: at least take a copy that does not run off PATH, where it would hide a
+           # working baked one, and say so. An explicit list also answers for a CLI with no copy at
+           # all; only --present is limited to the copies there are.
+           gone=0
+           if { [ -e "$HOME/.local/bin/$c" ] || [ -L "$HOME/.local/bin/$c" ]; } \
+              && ! timeout 30 "$HOME/.local/bin/$c" --version >/dev/null 2>&1; then
+             # `if`, not a bare rm: a failure here must not end the start under set -e.
+             if rm -f "$HOME/.local/bin/$c"; then gone=1
+             else echo "[entrypoint] WARN: could not remove $HOME/.local/bin/$c"; bi_note "$c" failed other; continue; fi
+           fi
+           if [ "$gone" = 1 ] || [ "${2:-}" != --present ]; then
+             if cli_usable "$c"; then [ "$gone" = 0 ] || bi_note "$c" skipped; else bi_note "$c" failed other; fi
+           fi
+         elif cli_usable "$c"; then bi_note "$c" skipped
+         elif [ -n "$(vj_pin "$c")" ]; then bi_note "$c" failed other; fi
+       done ;;
+  esac
   return 0
 }
-# npm_clis_verify_present — npm_clis_verify for the npm CLIs that have a ~/.local copy, on every
-# start, not only after an install: a copy broken by an earlier start (or with its version
-# already current, so no install runs) is otherwise never looked at again. A copy that runs
-# keeps the status this start already gave it (NPM_VERIFY_PRESENT). Measured: four --version
-# calls take about 0.3 s.
-npm_clis_verify_present() {
-  local pair c list="" NPM_VERIFY_PRESENT=1
-  for pair in $NPM_CLI_PKGS; do
-    c="${pair%%=*}"
-    if [ -e "$HOME/.local/bin/$c" ] || [ -L "$HOME/.local/bin/$c" ]; then list="$list $c"; fi
-  done
-  # shellcheck disable=SC2086
-  [ -z "$list" ] || npm_clis_verify $list
-}
-# npm_clis_verify <cli...> — after an npm install into ~/.local, check that each named CLI's
-# ~/.local copy answers --version; reinstall the broken or missing ones at their versions.json
-# pin once (space permitting), record a working one ok, and record the ones that still do not
-# run as failed. npm exits 0 when an optional dependency cannot be fetched, and codex ships its
-# binary as one. Measured: a self-update that ran two minutes after @openai/codex 0.167.0 was
-# published fetched the main tarball but not codex-linux-x64. The upgrade had already removed
-# the old binary, so codex could not start, and the update was still logged as "updated".
-# A CLI with no ~/.local copy is left alone when a baked /usr/local copy takes over on PATH.
-#
-# A broken copy's link is removed before the repair. Left in place it would shadow a working
-# baked copy on PATH, and the next start's presence check would call it installed and never
-# retry; without it, lean reinstalls on the next start and baked falls back at once. Removing
-# a link needs no free space, which a retry list written to a full home would.
-npm_cli_runs() { timeout 30 "$HOME/.local/bin/$1" --version >/dev/null 2>&1; }
-npm_clis_verify() {
-  local c pair pkg pin fix="" fix_clis="" broken=""
-  for c in "$@"; do
-    if npm_cli_runs "$c"; then
-      if [ -n "${NPM_VERIFY_PRESENT:-}" ]; then bi_ok_if_failed "$c"; else bi_note "$c" ok; fi
-      continue
-    fi
-    [ ! -e "$HOME/.local/bin/$c" ] && [ ! -L "$HOME/.local/bin/$c" ] && [ -x "/usr/local/bin/$c" ] && continue
-    rm -f "$HOME/.local/bin/$c"
-    pkg=""; for pair in $NPM_CLI_PKGS; do [ "${pair%%=*}" = "$c" ] && pkg="${pair#*=}"; done
-    pin="$(vj_pin "$c")"
-    echo "[entrypoint] WARN: $c in ~/.local does not run after the npm install${pin:+; reinstalling the pin $pin}"
-    if [ -n "$pin" ]; then fix="$fix $pkg@$pin"; fix_clis="$fix_clis $c"; else broken="$broken $c"; fi
-  done
-  if [ -n "$fix" ]; then
-    # shellcheck disable=SC2086
-    if bi_room $(( $(echo $fix | wc -w) * 300 )) $fix_clis; then
-      : > "$BI_ERR" 2>/dev/null || true
-      # shellcheck disable=SC2086
-      npm install -g --prefix "$HOME/.local" $fix >/dev/null 2>>"${BI_ERR:-/dev/null}" \
-        || cat "$BI_ERR" >&2 2>/dev/null || true
-      for c in $fix_clis; do
-        if npm_cli_runs "$c"; then echo "[entrypoint] $c repaired at the pin $(vj_pin "$c")"; bi_note "$c" ok
-        else rm -f "$HOME/.local/bin/$c"; broken="$broken $c"; fi
-      done
-    fi
-    # Otherwise bi_room has recorded them (failed, or skipped when a baked copy runs).
-  fi
-  for c in $broken; do
-    echo "[entrypoint] WARN: $c does not run; removed its ~/.local link (retrying next start)"
-    bi_note "$c" failed "$(bi_reason)"
-  done
-  [ -z "$broken" ]
-}
+# A killed self-update may have left the npm CLIs moved aside (*.af-bak). Settle that before
+# anything below looks at them: the opt-in OFF branch uninstalls the npm CLIs, and the lean
+# branch's pinned install would otherwise act on a tree that is not the member's.
+NPM_RECOVER_WA="${BI_AGENT_BIN:-/usr/local/bin/workspace-agent}"
+if [ -x "$NPM_RECOVER_WA" ]; then
+  "$NPM_RECOVER_WA" boot-install npm-recover || echo "[entrypoint] WARN: npm boot-install npm-recover exited $? (continuing)"
+elif [ -e "$HOME/.local/.af-npm-update" ]; then
+  # Without the Agent nothing can settle the backups the marker records; the OFF branch
+  # (its npm uninstall) must not run over a tree that is mid-update.
+  echo "[entrypoint] WARN: the Agent binary is missing; the backups of an earlier npm update are not settled"
+fi
 # Lean detection: claude is not baked and versions.json has a pin for it → lean variant.
 # In lean, the start-time update in the CLAUDE_INSTALL block below is suppressed too, to keep
 # the pin (tracking latest is the self-update opt-in's job).
@@ -644,7 +556,7 @@ if [ "$LEAN_CLIS" = 1 ]; then
   # Say explicitly that this is the lean variant, so agent.log shows why CLIs were or were
   # not downloaded. The first start downloads from npm/GitHub for several minutes; ~/.local
   # persists on the home volume, so later starts (offline restarts included) skip silently
-  # via cli_present=true and start immediately. That is by design, not a sign that the CLIs
+  # via the presence check and start immediately. That is by design, not a sign that the CLIs
   # are baked into the rootfs (docs/log/35 §35.7.2-8).
   echo "[entrypoint] lean variant: ensuring pinned agent CLIs under ~/.local (versions.json)"
   # Old copilot / cursor versions are the biggest thing a full home can give back, and the
@@ -664,215 +576,72 @@ if [ "$LEAN_CLIS" = 1 ]; then
      && { [ "${AF_AGENT_SELF_UPDATE_ALLOWED:-0}" != "1" ] || [ "${AF_AGENT_SELF_UPDATE:-0}" != "1" ]; }; then
     REPIN=1
   fi
-  # The 4 npm-distributed CLIs go in a single npm install (prefix=$HOME/.local → ~/.local/bin).
-  # Their installed versions for the repin check come from one npm ls (each CLI's own
-  # --version takes seconds).
-  NPM_LS=""
-  if [ "$REPIN" = 1 ]; then
-    NPM_LS="$(npm ls -g --prefix "$HOME/.local" --depth=0 --json 2>/dev/null || true)"
-  fi
-  npm_cur() {
-    NPM_LS="$NPM_LS" node -e 'try{const d=JSON.parse(process.env.NPM_LS).dependencies||{};process.stdout.write(((d[process.argv[1]]||{}).version)||"")}catch{}' "$1" 2>/dev/null
-  }
-  NPM_BOOT=""; NPM_BOOT_CLIS=""
-  npm_want() { NPM_BOOT="$NPM_BOOT ${pkg}@${ver}"; NPM_BOOT_CLIS="$NPM_BOOT_CLIS $cli"; }
-  for pair in $NPM_CLI_PKGS; do
-    cli="${pair%%=*}"; pkg="${pair#*=}"; ver="$(vj_pin "$cli")"
-    [ -n "$ver" ] || continue
-    if cli_present "$cli"; then bi_note "$cli" skipped; fi
-    if ! cli_present "$cli"; then
-      npm_want
-    elif [ "$REPIN" = 1 ] && [ -e "$HOME/.local/bin/$cli" ]; then
-      # Move a drifted copy back to the pin. Installs npm does not manage (no version) are left alone.
-      cur="$(npm_cur "$pkg")"
-      if [ -n "$cur" ] && [ "$cur" != "$ver" ]; then npm_want; fi
-    fi
-  done
-  if [ -n "$NPM_BOOT" ]; then
-    echo "[entrypoint] boot-install (pinned):$NPM_BOOT ..."
-    # shellcheck disable=SC2086
-    # 300 MiB per package: the tarball plus its unpacked tree, with room for npm's rollback copy.
-    # shellcheck disable=SC2086
-    if bi_room $(( $(echo $NPM_BOOT | wc -w) * 300 )) $NPM_BOOT_CLIS; then
-      : > "$BI_ERR" 2>/dev/null || true
-      # shellcheck disable=SC2086
-      if npm install -g --prefix "$HOME/.local" $NPM_BOOT >/dev/null 2>>"${BI_ERR:-/dev/null}"; then
-        echo "[entrypoint] boot-install ok"
-        for c in $NPM_BOOT_CLIS; do bi_note "$c" ok; done
-        # shellcheck disable=SC2086
-        npm_clis_verify $NPM_BOOT_CLIS || true
-      else
-        cat "$BI_ERR" >&2 2>/dev/null || true
-        echo "[entrypoint] WARN: npm boot-install failed (retrying next start)"
-        # shellcheck disable=SC2086
-        bi_failed $NPM_BOOT_CLIS
-      fi
-    fi
-  else
-    echo "[entrypoint] boot-install: npm CLIs already present in ~/.local (skip)"
-  fi
-  # rtk: the pinned GitHub Releases build of the Apache-2.0 edition (rtk-oss), checksum-verified
-  # (same path and assets as the Dockerfile bake, which says why oss).
-  RTK_NEED=0
-  if [ -n "$(vj_pin rtk)" ]; then
-    if ! cli_present rtk; then
-      RTK_NEED=1
-    elif bin_broken "$HOME/.local/bin/rtk"; then
-      RTK_NEED=1
-    elif [ "$REPIN" = 1 ] && [ -x "$HOME/.local/bin/rtk" ]; then
-      rtk_cur="$("$HOME/.local/bin/rtk" --version 2>/dev/null | head -1 | awk '{print $2}')"
-      if [ -n "$rtk_cur" ] && [ "$rtk_cur" != "$(vj_pin rtk)" ]; then RTK_NEED=1; fi
-    fi
-  fi
-  if [ "$RTK_NEED" = 1 ] && ! bi_room 150 rtk; then RTK_NEED=2; fi
-  if [ "$RTK_NEED" = 1 ]; then
-    (
-      set -e
-      rver="$(vj_pin rtk)"
-      arch="$(dpkg --print-architecture 2>/dev/null || uname -m)"
-      case "$arch" in
-        amd64 | x86_64) asset="rtk-oss-x86_64-unknown-linux-musl.tar.gz" ;;
-        arm64 | aarch64) asset="rtk-oss-aarch64-unknown-linux-gnu.tar.gz" ;;
-        *) echo "unsupported arch: $arch" >&2; exit 1 ;;
-      esac
-      base="https://github.com/rtk-ai/rtk/releases/download/v${rver}"
-      tmp="$(mktemp -d)" || exit 1; trap 'rm -rf "$tmp"' EXIT
-      cd "$tmp" || exit 1
-      # --retry: a transient blip on first boot otherwise leaves rtk uninstalled
-      # until the next start (observed on the WSL2 gate — docs/log/35 §35.9-9).
-      curl -fsSL --retry 3 --retry-delay 2 --retry-connrefused "${base}/${asset}" -o "${asset}" || exit 1
-      curl -fsSL --retry 3 --retry-delay 2 --retry-connrefused "${base}/checksums.txt" -o checksums.txt || exit 1
-      grep " ${asset}\$" checksums.txt | sha256sum -c - >/dev/null || exit 1
-      tar xzf "${asset}" || exit 1
-      # A matching checksum says nothing about whether the binary's runtime libraries match this
-      # image (the arm64 release is a gnu build that needs a recent glibc — docs/log/70 §70.9.2),
-      # so the candidate is run before it replaces anything.
-      install_atomic rtk "$HOME/.local/bin/rtk" verify || exit 1
-    ) 2>"$BI_ERR" && { echo "[entrypoint] boot-install rtk $(vj_pin rtk)"; bi_note rtk ok; } \
-      || { cat "$BI_ERR" >&2; echo "[entrypoint] WARN: rtk boot-install failed (retrying next start)"; bi_failed rtk; }
-  elif [ "$RTK_NEED" = 2 ]; then
-    :
-  elif cli_present rtk; then
+  # The 4 npm-distributed CLIs go in a single npm install (prefix=$HOME/.local → ~/.local/bin),
+  # then each is verified and repaired at its pin: `workspace-agent boot-install npm`.
+  if [ "$REPIN" = 1 ]; then npm_wa npm --repin; else npm_wa npm; fi
+  # rtk: installed by the Agent (`workspace-agent boot-install rtk`, internal/bootinstall): the
+  # pinned GitHub Releases build, checksum-verified, status recorded to $AF_BOOT_INSTALL_STATUS.
+  # Exit 3 = skipped for lack of space, which holds back this start's later downloads too.
+  # The image's Agent first: a stale or broken workspace-agent earlier on PATH (home's
+  # ~/.local/bin leads it) must not decide the install.
+  RTK_WA="${BI_AGENT_BIN:-/usr/local/bin/workspace-agent}"
+  if [ -x "$RTK_WA" ]; then
+    rtk_rc=0
+    if [ "$REPIN" = 1 ]; then "$RTK_WA" boot-install rtk --repin || rtk_rc=$?
+    else "$RTK_WA" boot-install rtk || rtk_rc=$?; fi
+    case "$rtk_rc" in
+      0|1) ;;
+      3) BI_LOW_SPACE=1 ;;
+      *) # Outside the subcommand's contract (usage error, not runnable): no status line was written.
+         echo "[entrypoint] WARN: rtk boot-install exited $rtk_rc (retrying next start)"
+         if cli_usable rtk; then bi_note rtk skipped; else bi_note rtk failed other; fi ;;
+    esac
+  elif cli_usable rtk; then
     bi_note rtk skipped
-    echo "[entrypoint] boot-install: rtk already present (skip)"
+  elif [ -n "$(vj_pin rtk)" ]; then
+    echo "[entrypoint] WARN: the Agent binary is missing; rtk boot-install skipped"
+    bi_note rtk failed other
   fi
-  # agy: the pinned immutable GCS object named by the official installer manifest, fetched
-  # and verified via versions.json's agy + agy_build + agy_sha256 (same path as the Dockerfile
-  # bake). Also write the self-update version marker, so the pin is not re-fetched right
-  # after installing it.
-  AGY_NEED=0
-  if [ -n "$(vj_pin agy)" ] && [ -n "$(vj_pin agy_build)" ] && [ -n "$(vj_pin agy_sha256)" ]; then
-    if ! cli_present agy; then
-      AGY_NEED=1
-    elif [ -e "$HOME/.local/bin/agy" ] && [ -z "$(agy_effective_version)" ]; then
-      # Present but it does not answer --version (agy needs agy_effective_version's env mask,
-      # so bin_broken would misjudge it).
-      AGY_NEED=1
-    elif [ "$REPIN" = 1 ] && [ -x "$HOME/.local/bin/agy" ] \
-         && [ "$(agy_effective_version)" != "$(vj_pin agy)" ]; then
-      AGY_NEED=1
-    fi
-  fi
-  if [ "$AGY_NEED" = 1 ] && ! bi_room 400 agy; then AGY_NEED=2; fi
-  if [ "$AGY_NEED" = 1 ]; then
-    (
-      set -e
-      aver="$(vj_pin agy)"; abuild="$(vj_pin agy_build)"; asha="$(vj_pin agy_sha256)"
-      arch="$(dpkg --print-architecture 2>/dev/null || uname -m)"
-      case "$arch" in
-        amd64 | x86_64) asset="linux-x64/cli_linux_x64.tar.gz" ;;
-        arm64 | aarch64) asset="linux-arm/cli_linux_arm64.tar.gz" ;;
-        *) echo "unsupported arch: $arch" >&2; exit 1 ;;
-      esac
-      tmp="$(mktemp -d)" || exit 1; trap 'rm -rf "$tmp"' EXIT
-      cd "$tmp" || exit 1
-      curl -fsSL --retry 3 --retry-delay 2 --retry-connrefused "https://storage.googleapis.com/antigravity-public/antigravity-cli/${aver}-${abuild}/${asset}" -o agy.tgz || exit 1
-      echo "${asha}  agy.tgz" | sha256sum -c - >/dev/null || exit 1
-      tar -xzf agy.tgz antigravity || exit 1
-      install_atomic antigravity "$HOME/.local/bin/agy" || exit 1
-      # The marker is written last and only after the binary landed whole.
-      printf '%s\n' "$aver" > "$HOME/.local/bin/.agy.version" \
-        || { rm -f "$HOME/.local/bin/.agy.version"; exit 1; }
-    ) 2>"$BI_ERR" && { echo "[entrypoint] boot-install agy $(vj_pin agy)"; bi_note agy ok; } \
-      || { cat "$BI_ERR" >&2; echo "[entrypoint] WARN: agy boot-install failed (retrying next start)"; bi_failed agy; }
-  elif [ "$AGY_NEED" = 2 ]; then
-    :
-  elif cli_present agy; then
+  # agy: installed by the Agent (`workspace-agent boot-install agy`, internal/bootinstall): the
+  # pinned immutable GCS object (versions.json's agy + agy_build + agy_sha256, the Dockerfile
+  # bake's path), checksum-verified, with the .agy.version marker written last and the status
+  # recorded to $AF_BOOT_INSTALL_STATUS. Exit 3 = skipped for lack of space, as for rtk.
+  if [ -x "$RTK_WA" ]; then
+    agy_rc=0
+    if [ "$REPIN" = 1 ]; then "$RTK_WA" boot-install agy --repin || agy_rc=$?
+    else "$RTK_WA" boot-install agy || agy_rc=$?; fi
+    case "$agy_rc" in
+      0|1) ;;
+      3) BI_LOW_SPACE=1 ;;
+      *) echo "[entrypoint] WARN: agy boot-install exited $agy_rc (retrying next start)"
+         if cli_usable agy; then bi_note agy skipped; else bi_note agy failed other; fi ;;
+    esac
+  elif cli_usable agy; then
     bi_note agy skipped
-    echo "[entrypoint] boot-install: agy already present (skip)"
+  elif [ -n "$(vj_pin agy)" ]; then
+    echo "[entrypoint] WARN: the Agent binary is missing; agy boot-install skipped"
+    bi_note agy failed other
   fi
-  # cursor (kind="cursor", docs/log/40): unpack the versioned tarball's Node.js bundle into
-  # ~/.local/share/cursor-agent/versions/<version>/ and link ~/.local/bin/cursor-agent (the
-  # upstream install.sh layout; same path as the Dockerfile bake). sha256 is checked against
-  # versions.json's cursor_sha256 (a per-architecture value written at image build).
-  CUR_NEED=0
-  if [ -n "$(vj_pin cursor)" ] && [ -n "$(vj_pin cursor_sha256)" ]; then
-    if ! cli_present cursor-agent; then
-      CUR_NEED=1
-    elif ! cursor_runs "$HOME/.local/bin/cursor-agent"; then
-      # Present but the bundle does not answer (a tree unpacked only in part keeps its execute bit).
-      CUR_NEED=1
-    elif [ "$REPIN" = 1 ] && [ -L "$HOME/.local/bin/cursor-agent" ]; then
-      # Read the current version from the symlink target's versions/<version>/ (cursor-agent
-      # --version takes seconds to start Node, so decide from the path).
-      cur_ver="$(readlink "$HOME/.local/bin/cursor-agent" 2>/dev/null | sed -n 's#.*/versions/\([^/]*\)/.*#\1#p')"
-      if [ -n "$cur_ver" ] && [ "$cur_ver" != "$(vj_pin cursor)" ]; then CUR_NEED=1; fi
-    fi
-  fi
-  # Space is needed only when the pinned tree has to be downloaded; relinking to a healthy one
-  # (a repin after the self-update moved ahead) writes nothing.
-  if [ "$CUR_NEED" = 1 ] \
-     && ! cursor_runs "$HOME/.local/share/cursor-agent/versions/$(vj_pin cursor)/cursor-agent" \
-     && ! bi_room 400 cursor; then CUR_NEED=2; fi
-  if [ "$CUR_NEED" = 1 ]; then
-    (
-      set -e
-      cver="$(vj_pin cursor)"; csha="$(vj_pin cursor_sha256)"
-      dir="$HOME/.local/share/cursor-agent/versions/${cver}"
-      # On repin: the self-update (upstream install.sh) only adds the new version in another
-      # directory, so the pinned version's tree usually still exists — if so, skip the
-      # ~100 MB re-download and just repoint the symlink.
-      if ! cursor_runs "$dir/cursor-agent"; then
-        arch="$(dpkg --print-architecture 2>/dev/null || uname -m)"
-        case "$arch" in
-          amd64 | x86_64) casset="x64" ;;
-          arm64 | aarch64) casset="arm64" ;;
-          *) echo "unsupported arch: $arch" >&2; exit 1 ;;
-        esac
-        tmp="$(mktemp -d)" || exit 1; trap 'rm -rf "$tmp"' EXIT
-        curl -fsSL --retry 3 --retry-delay 2 --retry-connrefused \
-          "https://downloads.cursor.com/lab/${cver}/linux/${casset}/agent-cli-package.tar.gz" -o "$tmp/cursor.tgz" || exit 1
-        echo "${csha}  $tmp/cursor.tgz" | sha256sum -c - >/dev/null || exit 1
-        # Unpack beside the final name and rename: a tar that dies part-way (ENOSPC) must not
-        # leave a tree at $dir whose cursor-agent is already executable.
-        stage="${dir}.af-new.$$"
-        rm -rf "$stage"
-        mkdir -p "$stage" || exit 1
-        tar --strip-components=1 -xzf "$tmp/cursor.tgz" -C "$stage" || { rm -rf "$stage"; exit 1; }
-        # The tree being replaced is moved aside, not deleted: the candidate must run at its final
-        # path, and when it does not (or the old one only timed out under load) the working copy
-        # is put back.
-        old="${dir}.af-old.$$"
-        rm -rf "$old"
-        if [ -e "$dir" ]; then mv "$dir" "$old" || { rm -rf "$stage"; exit 1; }; fi
-        if ! mv "$stage" "$dir" || ! cursor_runs "$dir/cursor-agent"; then
-          rm -rf "$stage" "$dir"
-          if [ -e "$old" ]; then mv "$old" "$dir" || true; fi
-          exit 1
-        fi
-        rm -rf "$old"
-      fi
-      mkdir -p "$HOME/.local/bin" || exit 1
-      ln -sf "$dir/cursor-agent" "$HOME/.local/bin/cursor-agent" || exit 1
-      # If the self-update install.sh left an `agent` alias, point it at the same version.
-      if [ -L "$HOME/.local/bin/agent" ]; then ln -sf "$dir/cursor-agent" "$HOME/.local/bin/agent" || exit 1; fi
-    ) 2>"$BI_ERR" && { echo "[entrypoint] boot-install cursor $(vj_pin cursor)"; bi_note cursor ok; } \
-      || { cat "$BI_ERR" >&2; echo "[entrypoint] WARN: cursor boot-install failed (retrying next start)"; bi_failed cursor; }
-  elif [ "$CUR_NEED" = 2 ]; then
-    :
-  elif cli_present cursor-agent; then
+  # cursor (kind="cursor", docs/log/40): installed by the Agent (`workspace-agent boot-install
+  # cursor`, internal/bootinstall): the versioned tarball's Node.js bundle unpacked into
+  # ~/.local/share/cursor-agent/versions/<version>/ and linked from ~/.local/bin/cursor-agent (the
+  # upstream install.sh layout), sha256-checked against versions.json's cursor_sha256, status
+  # recorded to $AF_BOOT_INSTALL_STATUS. Exit 3 = skipped for lack of space, as for rtk.
+  if [ -x "$RTK_WA" ]; then
+    cur_rc=0
+    if [ "$REPIN" = 1 ]; then "$RTK_WA" boot-install cursor --repin || cur_rc=$?
+    else "$RTK_WA" boot-install cursor || cur_rc=$?; fi
+    case "$cur_rc" in
+      0|1) ;;
+      3) BI_LOW_SPACE=1 ;;
+      *) echo "[entrypoint] WARN: cursor boot-install exited $cur_rc (retrying next start)"
+         if cli_usable cursor; then bi_note cursor skipped; else bi_note cursor failed other; fi ;;
+    esac
+  elif cli_usable cursor; then
     bi_note cursor skipped
-    echo "[entrypoint] boot-install: cursor already present (skip)"
+  elif [ -n "$(vj_pin cursor)" ] && [ -n "$(vj_pin cursor_sha256)" ]; then
+    echo "[entrypoint] WARN: the Agent binary is missing; cursor boot-install skipped"
+    bi_note cursor failed other
   fi
 fi
 
@@ -968,131 +737,15 @@ elif [ "${AF_AGENT_SELF_UPDATE_ALLOWED:-0}" = "1" ] && [ "${AF_AGENT_SELF_UPDATE
   echo "[entrypoint] agent self-update: skipped for this boot (home is nearly full) — keeping installed versions"
 elif [ "${AF_AGENT_SELF_UPDATE_ALLOWED:-0}" = "1" ] && [ "${AF_AGENT_SELF_UPDATE:-0}" = "1" ]; then
   echo "[entrypoint] agent self-update: checking versions (member opt-in, operator-allowed) ..."
-  # Always target ~/.local (a baked /usr/local pin is immutable; only the PATH-first
-  # shadow is updated and compared).
-  NPM_PREFIX_DIR="$HOME/.local"
-  # Skip when unchanged: if every package's installed version (in the effective PATH
-  # prefix) equals the registry latest, skip the reinstall entirely (tarballs are fetched
-  # only on a new release). When it cannot be decided, update.
-  NPM_NEED=$(NPM_PREFIX_DIR="$NPM_PREFIX_DIR" node -e '
-    const { execSync } = require("child_process");
-    const pfx = process.env.NPM_PREFIX_DIR ? " --prefix " + process.env.NPM_PREFIX_DIR : "";
-    const run = (c) => execSync(c, { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
-    try {
-      const ls = JSON.parse(run("npm ls -g --depth=0 --json" + pfx));
-      let need = 0;
-      for (const p of ["@anthropic-ai/claude-code", "@opencode/cli", "@openai/codex", "@github/copilot"]) {
-        const cur = ((ls.dependencies || {})[p] || {}).version || "";
-        const latest = run("npm view " + p + " version");
-        if (!cur || !latest || cur !== latest) { need = 1; break; }
-      }
-      process.stdout.write(String(need));
-    } catch (e) { process.stdout.write("1"); }
-  ' 2>/dev/null || echo 1)
-  if [ "$NPM_NEED" = "0" ]; then
-    echo "[entrypoint] agent CLIs already latest; skip"
+  # The installs of "latest" (claude/opencode/codex/copilot, agy, rtk, cursor) are the Agent's
+  # (`workspace-agent boot-install self-update`, internal/bootinstall): each one skips when
+  # unchanged, installs into ~/.local as the PATH-first shadow, and keeps the installed copy on a
+  # failure. It always exits 0; the image's Agent first, as for the pinned installs.
+  SU_WA="${BI_AGENT_BIN:-/usr/local/bin/workspace-agent}"
+  if [ -x "$SU_WA" ]; then
+    "$SU_WA" boot-install self-update || echo "[entrypoint] WARN: agent self-update exited $? (keeping installed versions)"
   else
-    : > "$BI_ERR" 2>/dev/null || true
-    if npm install -g --prefix "$NPM_PREFIX_DIR" @anthropic-ai/claude-code@latest @opencode/cli@latest @openai/codex@latest @github/copilot@latest >/dev/null 2>>"${BI_ERR:-/dev/null}"; then
-      echo "[entrypoint] agent CLIs updated${NPM_PREFIX_DIR:+ (~/.local)}: claude $(claude --version 2>/dev/null | head -1) | opencode $(opencode --version 2>/dev/null | head -1) | codex $(codex --version 2>/dev/null | head -1) | copilot $(copilot --version 2>/dev/null | head -1)"
-    else
-      cat "$BI_ERR" >&2 2>/dev/null || true
-      if [ -x /usr/local/bin/opencode ]; then
-        echo "[entrypoint] WARN: agent CLI update failed (using baked versions)"
-      else
-        echo "[entrypoint] WARN: agent CLI update failed (kept the installed versions)"
-      fi
-    fi
-    # A failed install can leave a half-replaced tree, or none, so check either way.
-    npm_clis_verify claude opencode codex copilot || true
-  fi
-  # agy (Antigravity) follows the same opt-in to latest. It ships via Google's install.sh
-  # rather than npm, and a baked copy (BAKE_AGENT_CLIS=1) is in root-owned /usr/local/bin,
-  # so it goes into ~/.local/bin and wins on PATH (shadow). Skip when unchanged: take
-  # latest from the same distribution manifest install.sh uses (small JSON) and skip the
-  # ~187 MB re-download when it matches agy_effective_version() (the binary where it can be
-  # asked, otherwise the marker). Comparing the marker alone is wrong both ways: agy's own
-  # self-update does not move the marker, so on the pin side (repin) "marker == pin" sticks
-  # while the binary moves ahead (docs/log/70 §70.14.9), and here (opt-in ON) a stale marker
-  # would re-download ~187 MB on every start even when the binary is already latest.
-  # install.sh exits 0 without updating when a binary already exists, so install into an
-  # empty temp dir and then swap it in (the previous shadow survives a failure).
-  AGY_MARK="$HOME/.local/bin/.agy.version"
-  agy_arch="$(dpkg --print-architecture 2>/dev/null || uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
-  agy_latest="$(curl -fsSL --max-time 15 \
-    "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_${agy_arch}.json" 2>/dev/null \
-    | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
-  if [ -n "$agy_latest" ] && [ -x "$HOME/.local/bin/agy" ] \
-     && [ "$(agy_effective_version)" = "$agy_latest" ]; then
-    echo "[entrypoint] agy already latest ($agy_latest); skip"
-  else
-    agy_tmp="$(mktemp -d)" || agy_tmp=""
-    if [ -n "$agy_tmp" ] && curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir "$agy_tmp" >/dev/null 2>&1 \
-       && [ -x "$agy_tmp/agy" ]; then
-      if ! install_atomic "$agy_tmp/agy" "$HOME/.local/bin/agy"; then
-        echo "[entrypoint] WARN: agy update failed (install, using previous version)"
-      elif [ -z "$agy_latest" ]; then
-        rm -f "$AGY_MARK"; echo "[entrypoint] agy updated: latest"
-      elif printf '%s\n' "$agy_latest" > "$AGY_MARK"; then
-        echo "[entrypoint] agy updated: $agy_latest"
-      else
-        rm -f "$AGY_MARK"; echo "[entrypoint] agy updated: $agy_latest"
-      fi
-    else
-      echo "[entrypoint] WARN: agy update failed (using $([ -x "$HOME/.local/bin/agy" ] && echo previous || echo baked) version)"
-    fi
-    [ -z "$agy_tmp" ] || rm -rf "$agy_tmp"
-  fi
-  # rtk follows the same opt-in to latest. A baked /usr/local/bin/rtk (BAKE_AGENT_CLIS=1 and
-  # BAKE_RTK=1) is root-owned and cannot be overwritten, so the latest release goes into
-  # ~/.local/bin and wins on PATH (same shape as claude's user install). Checksum-verified;
-  # failure is soft (continue on the current version). Turning the opt-in OFF makes the
-  # branch below remove this shadow and fall back to the baked version, when there is one.
-  # Skip when unchanged: take the latest tag from GitHub's /releases/latest redirect and
-  # skip the download when it matches the PATH-first `rtk --version` (shadow or baked).
-  rtk_latest="$(curl -fsSI -o /dev/null -w '%{redirect_url}' --max-time 15 \
-    https://github.com/rtk-ai/rtk/releases/latest 2>/dev/null | sed -n 's#.*/tag/v##p')"
-  rtk_cur="$(rtk --version 2>/dev/null | head -1 | awk '{print $2}')"
-  if [ -n "$rtk_latest" ] && [ "$rtk_cur" = "$rtk_latest" ]; then
-    echo "[entrypoint] rtk already latest ($rtk_cur); skip"
-  else (
-    set -e
-    arch="$(dpkg --print-architecture 2>/dev/null || uname -m)"
-    case "$arch" in
-      amd64 | x86_64) asset="rtk-oss-x86_64-unknown-linux-musl.tar.gz" ;;
-      arm64 | aarch64) asset="rtk-oss-aarch64-unknown-linux-gnu.tar.gz" ;;
-      *) echo "unsupported arch: $arch" >&2; exit 1 ;;
-    esac
-    base="https://github.com/rtk-ai/rtk/releases/latest/download"
-    tmp="$(mktemp -d)" || exit 1; trap 'rm -rf "$tmp"' EXIT
-    cd "$tmp" || exit 1
-    curl -fsSL "${base}/${asset}" -o "${asset}" || exit 1
-    curl -fsSL "${base}/checksums.txt" -o checksums.txt || exit 1
-    grep " ${asset}\$" checksums.txt | sha256sum -c - >/dev/null || exit 1
-    tar xzf "${asset}" || exit 1
-    install_atomic rtk "$HOME/.local/bin/rtk" verify || exit 1
-  ) && echo "[entrypoint] rtk updated: $("$HOME/.local/bin/rtk" --version 2>/dev/null | head -1)" \
-    || echo "[entrypoint] WARN: rtk update failed (using baked version)"
-  fi
-  # cursor follows the same opt-in to latest. It ships via upstream's version-pinned
-  # install.sh rather than npm; a baked copy (BAKE_AGENT_CLIS=1) lives in root-owned
-  # /usr/local, so install into install.sh's default ~/.local and win on PATH (shadow,
-  # same shape as agy/rtk). install.sh links ~/.local/bin/{agent,cursor-agent} and unpacks
-  # into ~/.local/share/cursor-agent. Turning the opt-in OFF makes the branch below remove
-  # this shadow and fall back to the baked version, when there is one. Skip when unchanged:
-  # take the latest version from install.sh (a small script with the version embedded)
-  # and skip the ~100 MB re-download when it matches the PATH-first `cursor-agent
-  # --version` (shadow or baked).
-  cursor_latest="$(curl -fsSL --max-time 15 https://cursor.com/install 2>/dev/null \
-    | grep -oE 'lab/[0-9][0-9.]*-[a-f0-9]+' | head -1 | sed 's#lab/##')"
-  cursor_cur="$(cursor-agent --disable-auto-update --version 2>/dev/null | head -1)"
-  if [ -n "$cursor_latest" ] && [ "$cursor_cur" = "$cursor_latest" ]; then
-    echo "[entrypoint] cursor already latest ($cursor_cur); skip"
-  elif curl -fsSL https://cursor.com/install 2>/dev/null | bash >/dev/null 2>&1 \
-       && [ -x "$HOME/.local/bin/cursor-agent" ]; then
-    echo "[entrypoint] cursor updated: $(cursor-agent --disable-auto-update --version 2>/dev/null | head -1)"
-  else
-    echo "[entrypoint] WARN: cursor update failed (using $([ -e "$HOME/.local/bin/cursor-agent" ] && echo previous || echo baked) version)"
+    echo "[entrypoint] WARN: the Agent binary is missing; agent self-update skipped"
   fi
 else
   # Opt-in disabled (tenant disallows it or member OFF): rtk / agy shadows an earlier
@@ -1104,8 +757,16 @@ else
   # The 4 npm CLIs: remove the ~/.local shadow only when the baked pin (/usr/local) exists,
   # so PATH falls back to it at once (never in lean, where ~/.local is the pin itself).
   if [ -x /usr/local/bin/claude ]; then
-    npm uninstall -g --prefix "$HOME/.local" \
-      @anthropic-ai/claude-code opencode-ai @opencode/cli @openai/codex @github/copilot >/dev/null 2>&1 || true
+    # The copies are about to go, so an accepted update's backups need no verifying first: drop
+    # them (and put back a pending one's) before looking at the marker. Lean keeps them for the
+    # final verify pass: nothing is uninstalled there.
+    [ ! -e "$HOME/.local/.af-npm-update" ] || [ ! -x "$NPM_RECOVER_WA" ] || "$NPM_RECOVER_WA" boot-install npm-recover --discard || true
+    if [ -e "$HOME/.local/.af-npm-update" ]; then
+      echo "[entrypoint] WARN: an earlier npm update marker is still present; not uninstalling the npm CLIs in ~/.local"
+    else
+      npm uninstall -g --prefix "$HOME/.local" \
+        @anthropic-ai/claude-code opencode-ai @opencode/cli @openai/codex @github/copilot >/dev/null 2>&1 || true
+    fi
   fi
   if [ -x /usr/local/bin/rtk ]; then rm -f "$HOME/.local/bin/rtk"; fi
   if [ -x /usr/local/bin/agy ]; then rm -f "$HOME/.local/bin/agy" "$HOME/.local/bin/.agy.version"; fi
@@ -1119,7 +780,7 @@ else
 fi
 # Every start, lean or baked, attended or not, whatever the update above did: the last word on
 # the npm CLIs' ~/.local copies.
-npm_clis_verify_present || true
+npm_wa npm-verify --present
 
 # Seed the default settings.json (only when the file is absent; after that the Console's
 # Claude settings are the source of truth).

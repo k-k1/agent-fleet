@@ -214,7 +214,7 @@ describe("git provider OAuth", () => {
       providers: [{ provider: "bitbucket", client_id: "key-1", has_secret: true, needs_secret: true }],
     });
     await mount();
-    expect(groupFor("Bitbucket").querySelector(".admin-hint.warn")).not.toBeNull();
+    expect(groupFor("Bitbucket").querySelector(".admin-hint.admin-hint--warn")).not.toBeNull();
     expect(document.body.textContent).toContain("PUBLIC_BASE_URL");
   });
 
@@ -248,9 +248,9 @@ describe("GitHub app source", () => {
     apiJSON.mockResolvedValue({ provider: "github", source: "builtin_app" });
     await mount();
     expect(radios().length).toBe(4);
-    expect(groupFor("GitHub").textContent).toContain("（既定）");
+    expect(groupFor("GitHub").textContent).toContain("（デフォルト）");
     // The default is not a row, so there is nothing to reset.
-    expect(buttonIn(groupFor("GitHub"), "既定に戻す")).toBeUndefined();
+    expect(buttonIn(groupFor("GitHub"), "デフォルトに戻す")).toBeUndefined();
     // No client_id field unless the tenant's own app is chosen.
     expect(groupFor("GitHub").querySelector('input[type="text"]')).toBeNull();
     await act(async () => radioLabel("組み込みの GitHub App").querySelector("input")!.click());
@@ -264,7 +264,7 @@ describe("GitHub app source", () => {
     expect(radioLabel("組み込みの OAuth App")).toBeUndefined();
     const app = radioLabel("組み込みの GitHub App");
     expect(app.querySelector("input")!.disabled).toBe(true);
-    expect(groupFor("GitHub").querySelector(".admin-hint.warn")).not.toBeNull();
+    expect(groupFor("GitHub").querySelector(".admin-hint.admin-hint--warn")).not.toBeNull();
   });
 
   it("says when the operator switched the built-in apps off", async () => {
@@ -313,7 +313,7 @@ describe("GitHub app source", () => {
     await act(async () => radioLabel("使わない").querySelector("input")!.click());
     // After the reset only is_default differs from what the card held.
     api.mockResolvedValueOnce(github({ source: "builtin_oauth", is_default: true, builtin }));
-    await act(async () => buttonIn(groupFor("GitHub"), "既定に戻す").click());
+    await act(async () => buttonIn(groupFor("GitHub"), "デフォルトに戻す").click());
     await act(async () => {
       await Promise.resolve();
     });
@@ -386,4 +386,63 @@ describe("GitHub app source", () => {
       }
     });
   }
+});
+
+// The client_secret and install-page explanations sit behind the ⓘ of their own field
+// (docs/CONVENTIONS.md §13), not in a loose caption below it.
+
+// Elements outside `panel` whose text still carries the explanation: a copy left behind as a
+// caption or hint next to the field. Ancestors of the panel contain it by construction.
+function looseCopies(root: ParentNode, panel: HTMLElement, text: string): Element[] {
+  return Array.from(root.querySelectorAll("*")).filter(
+    (el) => !el.contains(panel) && !panel.contains(el) && (el.textContent || "").includes(text),
+  );
+}
+describe("moved field explanations", () => {
+  // Pairs one input with its ⓘ, checks the panel's text and open/close, and that no copy of the
+  // explanation is left outside the panel.
+  async function checkPairing(input: HTMLInputElement, labelKey: Parameters<typeof t>[0], hintKey: Parameters<typeof t>[0]) {
+    expect(input.labels?.length).toBe(1);
+    expect(input.labels![0].textContent).toBe(t(labelKey));
+    const row = input.closest(".admin-fld")!;
+    const btn = row.querySelector<HTMLButtonElement>("button.ui-field-info")!;
+    expect(btn).toBeTruthy();
+    const panel = document.getElementById(btn.getAttribute("aria-controls")!)!;
+    expect(row.contains(panel)).toBe(true);
+    expect(panel.textContent).toBe(t(hintKey));
+    expect(panel.hidden).toBe(true);
+    // The label belongs to the input: clicking it must not toggle the explanation.
+    await act(async () => input.labels![0].click());
+    expect(panel.hidden).toBe(true);
+    await act(async () => btn.click());
+    expect(panel.hidden).toBe(false);
+    await act(async () => btn.click());
+    expect(panel.hidden).toBe(true);
+    // A single ⓘ per field, and no leftover caption repeating the text outside the panel.
+    expect(row.querySelectorAll("button.ui-field-info").length).toBe(1);
+    expect(row.querySelector(".af-unit")).toBeNull();
+    expect(looseCopies(input.closest(".admin-fgroup")!, panel, t(hintKey))).toEqual([]);
+  }
+
+  it("pairs the client secret with its own explanation", async () => {
+    api.mockResolvedValue(LISTED);
+    await mount();
+    const secret = groupFor("Bitbucket").querySelector<HTMLInputElement>('input[type="password"]')!;
+    expect(secret.id).toBe("oauth-secret-bitbucket");
+    await checkPairing(secret, "tenant.git_oauth_client_secret", "tenant.git_oauth_secret_unit");
+  });
+
+  it("pairs the GitHub App install page with its own explanation, and leaves the client_id plain", async () => {
+    api.mockResolvedValue({
+      providers: [{ provider: "github", source: "custom", client_id: "Iv23x", has_secret: false, needs_secret: false }],
+    });
+    await mount();
+    const gh = groupFor("GitHub");
+    const url = gh.querySelector<HTMLInputElement>("#oauth-install-url-github")!;
+    expect(url).toBeTruthy();
+    await checkPairing(url, "tenant.gh_install_url", "tenant.gh_install_url_unit");
+    // The client_id field has no explanation to move, so it draws no ⓘ.
+    const [idInput] = Array.from(gh.querySelectorAll<HTMLInputElement>('input[type="text"]'));
+    expect(idInput.closest(".admin-fld")!.querySelector("button.ui-field-info")).toBeNull();
+  });
 });

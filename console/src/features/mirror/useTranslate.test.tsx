@@ -38,22 +38,22 @@ import { splitForTranslate, translateHash } from "./translate.ts";
 
 let seen: (TranscriptTranslateWiring | undefined)[] = [];
 
-function Harness({ session, auto = false }: { session: string; auto?: boolean }) {
-  seen.push(useTranslate({ session, lang: "ja", enabled: true, auto }));
+function Harness({ session, auto = false, scope }: { session: string; auto?: boolean; scope?: string }) {
+  seen.push(useTranslate({ session, lang: "ja", enabled: true, auto, scope }));
   return null;
 }
 
 let renderer: ReactTestRenderer | null = null;
 
-function mount(session: string, auto = false): void {
+function mount(session: string, auto = false, scope?: string): void {
   act(() => {
-    renderer = create(<Harness session={session} auto={auto} />);
+    renderer = create(<Harness session={session} auto={auto} scope={scope} />);
   });
 }
 
-function switchTo(session: string): void {
+function switchTo(session: string, scope?: string): void {
   act(() => {
-    renderer!.update(<Harness session={session} />);
+    renderer!.update(<Harness session={session} scope={scope} />);
   });
 }
 
@@ -335,5 +335,33 @@ describe("useTranslate — more parts than one request may carry (#3332)", () =>
     await flush();
     expect(postedParts()).toEqual([many.slice(8)]);
     expect(latest()!.shown(key)).toBe(true);
+  });
+});
+
+// The same session name under two owners (the Console switches tenant or member in one tab):
+// nothing one held may reach the other, not the translation, the shown state or the latch.
+describe("useTranslate — scope", () => {
+  it("keeps same-named sessions of two owners apart, and the automatic latch too", async () => {
+    mount("scoped-s", true, "tenant-a\nmember-1");
+    await flush();
+    act(() => latest()!.autoPress(KEY, [TEXT]));
+    await flush();
+    expect(latest()!.shown(KEY)).toBe(true);
+    expect(calls.filter((c) => c.opts?.method === "POST")).toHaveLength(1);
+
+    switchTo("scoped-s", "tenant-b\nmember-1");
+    await flush();
+    expect(latest()!.shown(KEY)).toBe(false);
+    expect(latest()!.get(TEXT)).toBeUndefined();
+    // The other owner's latch is not spent: its automatic press goes out.
+    act(() => latest()!.autoPress(KEY, [TEXT]));
+    await flush();
+    expect(calls.filter((c) => c.opts?.method === "POST")).toHaveLength(2);
+    // The request path is still the session's own.
+    expect(calls.every((c) => c.path.startsWith("api/sessions/scoped-s/"))).toBe(true);
+
+    switchTo("scoped-s", "tenant-a\nmember-1");
+    await flush();
+    expect(latest()!.shown(KEY)).toBe(true);
   });
 });

@@ -8,15 +8,18 @@
 // bottom owns the mirror's landing position forever, and every message sent afterwards
 // looks lost behind it (observed in a real incident). That is why the fetch lives in a hook the
 // mirror owns — it needs created_at to place each card.
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, apiJSON, errText } from "../../core/api/client.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { useT } from "../../lib/i18n/index.ts";
+import { useInterval } from "../../lib/useInterval.ts";
 import { SESSION_TITLE_MAX, clampSessionTitle } from "../../lib/sessionTitle.ts";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { useLaunchSeed, useLaunchTarget, useReposStore } from "../repos/store.ts";
 import { handoffLaunchTarget } from "./handoffLaunch.ts";
+import { openSpaceLaunch, settleSpace } from "./spaceLaunch.ts";
 import { HandoffOfferModal } from "../sharing/HandoffOfferModal.tsx";
 import { offerForSession, recipientLabel, useHandoffStore } from "../sharing/handoffStore.ts";
 import type { Session } from "../../types/session.ts";
@@ -38,25 +41,33 @@ export interface Proposal {
  *  for a tick. */
 export function useHandoffProposals(session: string): [Proposal[], (ps: Proposal[]) => void] {
   const [proposals, setProposals] = useState<Proposal[]>([]);
+  // gen changes with every session swap and on unmount (a swap A -> B -> A is not the same
+  // episode as the first A); a read lands only if it started after the last one that did, so a
+  // slow initial read cannot overwrite a later poll while answers slower than the period still show.
+  const gen = useRef(0);
+  const seq = useRef(0);
+  const applied = useRef(0);
+  const load = async (name: string) => {
+    const g = gen.current;
+    const n = ++seq.current;
+    try {
+      const d = await api(`api/sessions/${encodeURIComponent(name)}/handoff-proposal`);
+      if (d?.error || g !== gen.current || n < applied.current) return;
+      applied.current = n;
+      setProposals(Array.isArray(d?.proposals) ? (d.proposals as Proposal[]) : []);
+    } catch {
+      /* transient polling failure: keep the last visible proposals */
+    }
+  };
   useEffect(() => {
-    let alive = true;
+    gen.current++;
     setProposals([]);
-    const load = async () => {
-      try {
-        const d = await api(`api/sessions/${encodeURIComponent(session)}/handoff-proposal`);
-        if (d?.error || !alive) return;
-        setProposals(Array.isArray(d?.proposals) ? (d.proposals as Proposal[]) : []);
-      } catch {
-        /* transient polling failure: keep the last visible proposals */
-      }
-    };
-    void load();
-    const timer = window.setInterval(() => void load(), 3000);
+    void load(session);
     return () => {
-      alive = false;
-      window.clearInterval(timer);
+      gen.current++;
     };
   }, [session]);
+  useInterval(() => void load(session), 3000);
   return [proposals, setProposals];
 }
 
@@ -186,19 +197,48 @@ export function HandoffProposal({
     onChange(null);
   };
   const launch = async () => {
+    // The target is settled BEFORE a pending offer is withdrawn: a launch that cannot start (the
+    // working folder is unknown, the space is gone) must not first take the offer away from its
+    // recipient. The target working copy is carried WHOLE (handoffLaunch.ts): the dialog reads
+    // `vcs` and `unborn` off it to decide whether a worktree may be offered at all.
+    const target = handoffLaunchTarget(sessionMeta, repos, newWorktree);
+    if ("error" in target) {
+      toast(tr(target.error === "no_parent" ? "mirror.handoff_no_parent" : "mirror.handoff_no_dir"));
+      return;
+    }
+    // The card (session and proposal) the press belongs to, and whether it is still on screen.
+    const asked = { session, proposalId: proposal.id };
+    const same = () => {
+      const now = live.current;
+      return now.mounted && now.session === asked.session && now.proposalId === asked.proposalId;
+    };
+    // The card is held (busy) while the list is read: sharing it, discarding it or pressing launch
+    // again meanwhile would change what this press decides on, and `offer` below stays the one
+    // seen at the press, so the conditional withdraw is what settles a recipient who accepted.
+    const spaceOk = async () => {
+      if (!("space" in target)) return true;
+      setBusy(true);
+      try {
+        return await settleSpace(target.space, same, toast);
+      } finally {
+        setBusy(false);
+      }
+    };
+    if (!(await spaceOk())) return;
     // Launching while an offer is still pending would run the same work twice. Withdraw
     // conditionally *before* launching and abandon the launch if that race is lost (the
     // recipient already accepted) — ADR 0057 decision 6.
     if (offer?.status === "pending") {
-      const asked = { session, proposalId: proposal.id };
       const ok = await askConfirm({
         title: tr("handoff.withdraw_confirm_title"),
         body: tr("handoff.withdraw_confirm_body", { who: recipientLabel(offer) }),
         confirmLabel: tr("handoff.withdraw_confirm_action"),
         danger: true,
       });
-      const now = live.current;
-      if (!ok || !now.mounted || now.session !== asked.session || now.proposalId !== asked.proposalId) return;
+      if (!ok || !same()) return;
+      // The question waited for the member: the space may have been removed meanwhile, and the
+      // offer must not be withdrawn for a launch that can no longer start.
+      if (!(await spaceOk())) return;
       const d = await apiJSON(`api/session-handoff-offers/${encodeURIComponent(offer.id)}`, "DELETE");
       void useHandoffStore.getState().refresh();
       if (d?.error) {
@@ -215,11 +255,9 @@ export function HandoffProposal({
         return;
       }
     }
-    // The target working copy is carried WHOLE (handoffLaunch.ts): the dialog reads `vcs`
-    // and `unborn` off it to decide whether a worktree may be offered at all.
-    const target = handoffLaunchTarget(sessionMeta, repos, newWorktree);
-    if ("error" in target) {
-      toast(tr(target.error === "no_parent" ? "mirror.handoff_no_parent" : "mirror.handoff_no_dir"));
+    if ("space" in target) {
+      useLaunchSeed.getState().set(proposal.prompt, proposal.title, session, proposal.id);
+      openSpaceLaunch(target.space);
       return;
     }
     const repo = target.repo;
@@ -234,14 +272,14 @@ export function HandoffProposal({
     >
       {editing ? (
         <>
-          <input
+          <input {...NO_AUTOFILL}
             className="mirror-handoff-title"
             value={title}
             maxLength={SESSION_TITLE_MAX}
             placeholder={tr("mirror.handoff_title_ph")}
             onChange={(e) => setTitle(e.target.value)}
           />
-          <textarea className="mirror-handoff-edit" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} />
+          <textarea {...NO_AUTOFILL} className="mirror-handoff-edit" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} />
         </>
       ) : (
         <HandoffBody title={proposal.title} prompt={proposal.prompt} />

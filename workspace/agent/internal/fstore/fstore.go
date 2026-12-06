@@ -7,6 +7,8 @@ package fstore
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,6 +73,33 @@ func (s Store[T]) Read(key string) (T, bool) {
 		return zero, false
 	}
 	return s.dec(b)
+}
+
+// ErrDamaged is wrapped by Load's error for a file that was read and holds no value: empty (values
+// are renamed into place whole, so an empty one is damage) or not decodable. A file that could
+// not be read at all gives the read's own error instead, which may pass and must not be taken for
+// damage: a caller that overwrites a damaged file would overwrite a good one.
+var ErrDamaged = errors.New("damaged")
+
+// Load is Read for a caller that must tell "nothing stored" from "stored but unreadable":
+// found=false with a nil error is a missing file, and a file that cannot be read, is empty or
+// fails to decode is an error (ErrDamaged for the last two).
+func (s Store[T]) Load(key string) (v T, found bool, err error) {
+	b, err := os.ReadFile(s.Path(key))
+	if errors.Is(err, os.ErrNotExist) {
+		return v, false, nil
+	}
+	if err != nil {
+		return v, false, err
+	}
+	if len(b) == 0 {
+		return v, false, fmt.Errorf("%s: empty: %w", s.Path(key), ErrDamaged)
+	}
+	v, ok := s.dec(b)
+	if !ok {
+		return v, false, fmt.Errorf("%s: undecodable: %w", s.Path(key), ErrDamaged)
+	}
+	return v, true, nil
 }
 
 func (s Store[T]) Remove(key string) { _ = os.Remove(s.Path(key)) }

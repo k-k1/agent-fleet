@@ -1,5 +1,7 @@
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiJSON } from "../../../core/api/client.ts";
+import { isOk } from "../api.ts";
+import { getIngestFiles, getIngestVersions, resolveIngest, startIngest } from "./adminApi.ts";
 import { tMaybe, useT } from "../../../lib/i18n/index.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { Button } from "../../../ui/Button.tsx";
@@ -101,10 +103,10 @@ export function IngestPlanDialog({ row, kind, hit, initialSource, initialRef, on
     const source = sourceType === "civitai"
       ? { civitai: { versionId: Number(selectedVersion), file: "" } }
       : { hf: { repo, revision: selectedVersion, file: "" } };
-    const answer = await apiJSON(`api/admin/engines/${encodeURIComponent(row.key)}/ingest/files`, "POST", { source });
+    const answer = await getIngestFiles(row.key, source);
     if (seq !== filesSeq.current || (parentSeq !== undefined && parentSeq !== inspectSeq.current)) return;
-    if (answer?.error) { setErr(answer.error as EngineApiError); return; }
-    const offered = (Array.isArray(answer?.files) ? answer.files : []) as IngestCandidate[];
+    if (!isOk(answer)) { setErr(answer.error as EngineApiError); return; }
+    const offered = (Array.isArray(answer.files) ? answer.files : []) as IngestCandidate[];
     setFiles(offered);
     if (offered.length === 1) setFile(offered[0].name);
   }, [repo, row.key, sourceType]);
@@ -121,12 +123,12 @@ export function IngestPlanDialog({ row, kind, hit, initialSource, initialRef, on
       // up here, because the route demanded a model id the Console did not have. The CP resolves
       // it from the version now, so the same question has one answer and one road to it — the
       // version list this then draws is the real one, and the other versions are selectable.
-      const answer = await apiJSON(`api/admin/engines/${encodeURIComponent(row.key)}/ingest/versions`, "POST", {
+      const answer = await getIngestVersions(row.key, {
         source: sourceType, ref: hit?.ref || pastedVersion || repo, model_ref: sourceType === "civitai" ? civitaiModelRef : repo,
       });
       if (seq !== inspectSeq.current) return;
-      if (answer?.error) { setErr(answer.error as EngineApiError); return; }
-      const offered = (Array.isArray(answer?.versions) ? answer.versions : []) as IngestVersion[];
+      if (!isOk(answer)) { setErr(answer.error as EngineApiError); return; }
+      const offered = (Array.isArray(answer.versions) ? answer.versions : []) as IngestVersion[];
       setVersions(offered);
       const first = offered.find((version) => version.ref === requestedVersion)?.ref || offered[0]?.ref || requestedVersion;
       setVersionRef(first);
@@ -165,13 +167,13 @@ export function IngestPlanDialog({ row, kind, hit, initialSource, initialRef, on
     if (!file) return;
     let live = true;
     setResolved(null); setPlan(null); setAccepted(false); setReplanned(false);
-    apiJSON(`api/admin/engines/${encodeURIComponent(row.key)}/ingest/resolve`, "POST", {
+    resolveIngest(row.key, {
       source: sourceBody(file), kind: isLora ? "lora" : image ? "checkpoint" : "gguf",
       ...(plannedFamily ? { base_model: plannedFamily } : {}),
     }).then((answer) => {
       if (!live) return;
-      if (answer?.error) { setErr(answer.error as EngineApiError); return; }
-      const found = answer as ResolvedSource;
+      if (!isOk(answer)) { setErr(answer.error as EngineApiError); return; }
+      const found = answer;
       setResolved(found);
       if (found.plan) {
         setPlan(found.plan);
@@ -263,7 +265,7 @@ export function IngestPlanDialog({ row, kind, hit, initialSource, initialRef, on
     const paramsBody = Object.fromEntries(Object.entries(params).flatMap(([key, value]) => value.trim()
       ? [[key, key === "sampler" || key === "scheduler" ? value.trim() : n(value)]] : []));
     try {
-      const answer = await apiJSON(`api/admin/engines/${encodeURIComponent(row.key)}/ingest`, "POST", {
+      const answer = await startIngest(row.key, {
         // 🔴 The source and the CP's own plan, and nothing else about the destination. The key,
         // the role, the parts and the reuse decision are all inside `plan_token`: three parties
         // deciding one key is what produced the 400 `s3Key must be empty or identical`.
@@ -281,7 +283,7 @@ export function IngestPlanDialog({ row, kind, hit, initialSource, initialRef, on
         ...(isLora ? { trained_words: trainedWords.split(/[\n,]/).map((word) => word.trim()).filter(Boolean) } : {}),
         license_accepted: true,
       });
-      if (answer?.error) {
+      if (!isOk(answer)) {
         const error = answer.error as EngineApiError;
         // The plan is a quote and the press is the purchase. When anything material moved, the
         // CP answers the NEW plan and the card is redrawn from it — including the licence tick,
@@ -305,7 +307,7 @@ export function IngestPlanDialog({ row, kind, hit, initialSource, initialRef, on
     <div className="ui-modal-body engine-operation-body">
       {!hit && <div className="engine-operation-manual">
         {image && <select value={sourceType} onChange={(event) => { setSourceType(event.currentTarget.value as CatalogSource); resetInspection(); }}><option value="civitai">Civitai</option><option value="hf">Hugging Face / URL</option></select>}
-        <input value={manualRef} onChange={(event) => changeManualRef(event.currentTarget.value)} placeholder="owner/repository or https://…" />
+        <input {...NO_AUTOFILL} value={manualRef} onChange={(event) => changeManualRef(event.currentTarget.value)} placeholder="owner/repository or https://…" />
         <Button small onClick={() => void inspect()} disabled={busy || !manualRef.trim()}>{tr("admin.catalog_inspect" as never)}</Button>
       </div>}
       <div className="engine-operation-grid">
@@ -314,7 +316,7 @@ export function IngestPlanDialog({ row, kind, hit, initialSource, initialRef, on
         </select></label>}
         <label><span>{tr(plainURL ? "admin.catalog_checksum" as never : "admin.catalog_file" as never)}</span>{files.length
           ? <select value={file} onChange={(event) => setFile(event.currentTarget.value)}><option value="">{tr("admin.catalog_pick_file" as never)}</option>{files.map((candidate) => <option key={candidate.ref || candidate.name} value={candidate.name}>{candidate.name}</option>)}</select>
-          : <input value={file} onChange={(event) => setFile(event.currentTarget.value)} placeholder={plainURL ? "sha256" : "model.safetensors"} />}</label>
+          : <input {...NO_AUTOFILL} value={file} onChange={(event) => setFile(event.currentTarget.value)} placeholder={plainURL ? "sha256" : "model.safetensors"} />}</label>
         {asksFamily && <label><span>{tr(isLora && !image ? "admin.engines_model_add_lora_base" : "admin.engines_model_add_family")}</span><select value={baseModel} onChange={(event) => { setBaseModel(event.currentTarget.value); setOperatorFamily(event.currentTarget.value); }}>
           <option value="">{tr(isLora && !image ? "admin.engines_model_add_lora_base_pick" : "admin.engines_model_add_family_pick")}</option>{familyOptions.map((base) => <option key={base} value={base}>{base}</option>)}</select></label>}
       </div>
@@ -346,8 +348,8 @@ export function IngestPlanDialog({ row, kind, hit, initialSource, initialRef, on
         {/* The "no" verdict is deliberately NOT a chip here: it is the red sentence below, and
             saying it twice in two wordings reads as two different restrictions. */}
         {resolved.commercial_use && resolved.commercial_use !== "no" && <span>{tr((`admin.catalog_commercial_${resolved.commercial_use}`) as never)}</span>}
-        {resolved.restrictions?.map((code) => <span key={code} className={CATALOG_HARD_RESTRICTIONS.has(code) ? "warn" : ""}>{tMaybe(`admin.engines_limit_${code}`) ?? code}</span>)}
-        {resolved.gated && !resolved.restrictions?.length && <span className="warn">{tr("admin.engines_ingest_hit_gated")}</span>}</div>}
+        {resolved.restrictions?.map((code) => <span key={code} className={CATALOG_HARD_RESTRICTIONS.has(code) ? "engine-operation-fact--warn" : ""}>{tMaybe(`admin.engines_limit_${code}`) ?? code}</span>)}
+        {resolved.gated && !resolved.restrictions?.length && <span className="engine-operation-fact--warn">{tr("admin.engines_ingest_hit_gated")}</span>}</div>}
       {resolved?.commercial_use === "no" && <p className="form-err">{tr("admin.engines_ingest_noncommercial")}</p>}
       {/* 🔴 The wall is a REFUSAL only while nobody can answer it. With an account registered the
           download is attempted as that account, and the CP cannot say in advance whether it
@@ -362,7 +364,7 @@ export function IngestPlanDialog({ row, kind, hit, initialSource, initialRef, on
           behind a `<summary>` the person reading the red line never opened. */}
       {!image && !isLora && !!resolved && <div className="engine-operation-window">
         <label><span>{tr("admin.engines_model_window_context")}</span>
-          <input inputMode="numeric" value={context} onChange={(event) => setContext(event.currentTarget.value)} /></label>
+          <input {...NO_AUTOFILL} inputMode="numeric" value={context} onChange={(event) => setContext(event.currentTarget.value)} /></label>
         {!!resolved.context_length && <span className="muted">{(tr("admin.engines_ingest_ctx_ceiling" as never) as string)
           .replace("{n}", fmtNum(resolved.context_length))}</span>}
       </div>}
@@ -385,11 +387,11 @@ export function IngestPlanDialog({ row, kind, hit, initialSource, initialRef, on
       </p>}
       <label className="engine-operation-check"><input type="checkbox" checked={accepted} onChange={(event) => setAccepted(event.currentTarget.checked)} /><span>{tr("admin.engines_ingest_accept")}</span></label>
       <details className="engine-operation-advanced"><summary>{tr("admin.catalog_advanced" as never)}</summary><div className="engine-operation-grid">
-        <label><span>{tr("admin.engines_model_add_id")}</span><input value={id} onChange={(event) => { setIdEdited(true); setId(event.currentTarget.value); }} /></label>
-        <label><span>{tr("admin.engines_model_add_desc")}</span><input value={description} onChange={(event) => setDescription(event.currentTarget.value)} /></label>
-        {!image && !isLora && <label><span>{tr("admin.engines_model_add_out")}</span><input value={output} onChange={(event) => setOutput(event.currentTarget.value)} inputMode="numeric" /></label>}
-        {isLora && <label><span>{tr("admin.engines_model_trigger")}</span><input value={trainedWords} onChange={(event) => setTrainedWords(event.currentTarget.value)} /></label>}
-        {image && (Object.keys(params) as (keyof EngineParams)[]).map((key) => <label key={key}><span>{tr((`admin.engines_params_${key}`) as never)}</span><input value={params[key]} onChange={(event) => setParams((current) => ({ ...current, [key]: event.currentTarget.value }))} /></label>)}
+        <label><span>{tr("admin.engines_model_add_id")}</span><input {...NO_AUTOFILL} value={id} onChange={(event) => { setIdEdited(true); setId(event.currentTarget.value); }} /></label>
+        <label><span>{tr("admin.engines_model_add_desc")}</span><input {...NO_AUTOFILL} value={description} onChange={(event) => setDescription(event.currentTarget.value)} /></label>
+        {!image && !isLora && <label><span>{tr("admin.engines_model_add_out")}</span><input {...NO_AUTOFILL} value={output} onChange={(event) => setOutput(event.currentTarget.value)} inputMode="numeric" /></label>}
+        {isLora && <label><span>{tr("admin.engines_model_trigger")}</span><input {...NO_AUTOFILL} value={trainedWords} onChange={(event) => setTrainedWords(event.currentTarget.value)} /></label>}
+        {image && (Object.keys(params) as (keyof EngineParams)[]).map((key) => <label key={key}><span>{tr((`admin.engines_params_${key}`) as never)}</span><input {...NO_AUTOFILL} value={params[key]} onChange={(event) => setParams((current) => ({ ...current, [key]: event.currentTarget.value }))} /></label>)}
       </div></details>
       <EngineRefusal error={err} busy={busy} onNext={() => { setErr(null); void inspect(); }} />
       <footer className="engine-operation-footer"><span className="muted">{missing}</span><Button variant="ghost" onClick={onClose} disabled={busy}>{tr("common.cancel")}</Button><Button variant="primary" onClick={() => void start()} disabled={busy || !!missing}>{tr("admin.engines_ingest_go")}</Button></footer>

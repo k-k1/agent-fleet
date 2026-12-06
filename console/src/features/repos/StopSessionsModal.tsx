@@ -21,7 +21,7 @@ import { Icon } from "../../ui/Icon.tsx";
 import { raw, errText } from "../../core/api/client.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { useSessionsStore } from "../sessions/store.ts";
-import { displayName, stateInfo } from "../../lib/sessionview.ts";
+import { stateClass, displayName, stateInfo } from "../../lib/sessionview.ts";
 import { kindIcon } from "../../lib/sessionkind.ts";
 import type { RepoTreeNode } from "../../lib/project.ts";
 import {
@@ -45,6 +45,8 @@ interface RowResult {
 interface StopSessionsModalProps {
   /** The right-clicked copy and the subtree the rail nests under it. */
   node: RepoTreeNode;
+  /** Limits the plan to these sessions (see planStopTree). */
+  only?: ReadonlySet<string>;
   onClose: () => void;
   /** Fired only when every ticked row was accepted and the dialog closes itself — the one
    *  moment the outcome is no longer readable on screen. A partial run stays open with a
@@ -52,12 +54,12 @@ interface StopSessionsModalProps {
   onDone?: (now: number, after: number) => void;
 }
 
-export function StopSessionsModal({ node, onClose, onDone }: StopSessionsModalProps) {
+export function StopSessionsModal({ node, only, onClose, onDone }: StopSessionsModalProps) {
   const tr = useT();
   const sessions = useSessionsStore((s) => s.sessions);
   // Frozen at open, as the delete plan is: the sessions list is polled every 4s, and a row
   // appearing or changing state under the pointer is how a tick lands on a row nobody read.
-  const groups = useMemo(() => planStopTree(node, sessions), [node]); // eslint-disable-line react-hooks/exhaustive-deps
+  const groups = useMemo(() => planStopTree(node, sessions, 0, new Set(), false, only), [node]); // eslint-disable-line react-hooks/exhaustive-deps
   const [selected, setSelected] = useState<Set<string>>(() => defaultStopSelection(groups));
   const [force, setForce] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -146,6 +148,7 @@ export function StopSessionsModal({ node, onClose, onDone }: StopSessionsModalPr
               <p className="wcstop-copy">
                 <Icon name={g.repo.worktree ? "repo-forked" : "repo"} />
                 <span className="wcstop-copy-name">{g.repo.name}</span>
+                {g.detached && <span className="wcstop-branch" title={tr("rp.lineage_detached_hint")}>{tr("rp.lineage_detached")}</span>}
                 {g.repo.branch && <span className="wcstop-branch">{g.repo.branch}</span>}
               </p>
               <ul className="wcstop-rows">
@@ -166,7 +169,7 @@ export function StopSessionsModal({ node, onClose, onDone }: StopSessionsModalPr
                         />
                         <Icon name={kindIcon(r.session.kind)} className="wcstop-kind" />
                         <span className="wcstop-name">{displayName(r.session)}</span>
-                        <span className={"session-state " + st.cls} title={st.text}>
+                        <span className={stateClass("session-state", st.cls)} title={st.text}>
                           <Icon name={st.icon} spin={st.spin} /> {st.short ?? st.text}
                         </span>
                         {/* Only a ticked row names an action: an unticked one has none, and a

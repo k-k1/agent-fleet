@@ -24,11 +24,16 @@ vi.mock("../../core/api/client.ts", () => ({
 // The real modal pulls the skills viewer (and its own client calls); the row only has to open it.
 vi.mock("./RepoSkillsModal.tsx", () => ({ RepoSkillsModal: ({ repo }: { repo: string }) => <div>skills-modal:{repo}</div> }));
 
+// The studio dialog pulls the image-generation stack; the row only has to open it.
+vi.mock("../imagegen/parts/StartStudioModal.tsx", () => ({ StartStudioModal: ({ repo }: { repo: { name: string } }) => <div>studio-modal:{repo.name}</div> }));
+
 const { RepoRow } = await import("./RepoRow.tsx");
 import { setLocale } from "../../lib/i18n/index.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { noteImagegenStatus, _imagegenAvailability } from "../imagegen/available.ts";
 import type { Repo } from "./store.ts";
+import { getSettings, setSettings } from "../../lib/settings.ts";
+import { workingSetList } from "../../lib/workingSetsStore.ts";
 
 const g = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
 let root: Root | null = null;
@@ -133,6 +138,47 @@ describe("RepoRow worktree row", () => {
   });
 });
 
+describe("RepoRow ▼ quick-launch menu", () => {
+  const items = () => [...document.querySelectorAll<HTMLElement>(".launch-menu .ui-menu-item")];
+  const openCaret = async () => {
+    await render(WT);
+    await act(async () => host.querySelector<HTMLButtonElement>(".launch-caret")!.click());
+  };
+  afterEach(() => {
+    _imagegenAvailability.reset();
+    useWorkspaceStore.setState({ state: "…" });
+  });
+
+  it("lists the kinds and no studio entry or separator while there is no image engine", async () => {
+    useWorkspaceStore.setState({ state: "running" });
+    await openCaret();
+    expect(items().map((b) => b.textContent?.trim())).toEqual(["Claude", "Codex", "Shell"]);
+    expect(document.querySelector(".launch-menu .ui-menu-sep")).toBeNull();
+  });
+
+  it("adds a separator and the studio entry after the kinds while an image engine exists, and opens the studio", async () => {
+    useWorkspaceStore.setState({ state: "running" });
+    noteImagegenStatus({ providers: [{ id: "comfy", kind: "comfy", fleet: true, ready: true, models: [] }] } as never);
+    await openCaret();
+    const menu = document.querySelector(".launch-menu")!;
+    const kids = [...menu.children];
+    expect(kids.map((c) => (c.getAttribute("role") === "separator" ? "-" : c.textContent?.trim()))).toEqual(["Claude", "Codex", "Shell", "-", "画像スタジオを始める"]);
+    await act(async () => items().at(-1)!.click());
+    expect(document.querySelector(".launch-menu")).toBeNull();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("studio-modal:app@wip-x"));
+  });
+});
+
+describe("RepoRow tab order", () => {
+  it("puts Launch right after the name, before the chips (the touch layout shows it there)", async () => {
+    await render({ ...WT, dirty: true, ahead: 2 });
+    const info = host.querySelector(".repo-info")!;
+    const kids = [...info.children].map((c) => c.className.split(" ")[0]);
+    expect(kids.indexOf("launch-wrap")).toBe(kids.indexOf("repo-lines") + 1);
+    expect(kids.indexOf("repo-state")).toBeGreaterThan(kids.indexOf("launch-wrap"));
+  });
+});
+
 describe("RepoRow Initialize Git Flow", () => {
   const CLONE: Repo = { name: "app", path: "/home/dev/repos/app", branch: "main", vcs: "git" };
 
@@ -193,5 +239,64 @@ describe("RepoRow origin ahead/behind chip", () => {
     expect(parts()).toEqual(["↓2", "FF可"]);
     await render({ ...WT, ahead: 3 });
     expect(parts()).toEqual(["↑3"]);
+  });
+});
+
+// ADR 0138 D11b: a quick launch that needs a route choice (no usable default, no subscription to
+// run on) hands over to the launch dialog, opened on that agent, instead of launching.
+describe("RepoRow quick launch that needs a route", () => {
+  const PARENT: Repo = { name: "app", path: "/home/dev/repos/app", branch: "main" };
+  it("opens the launch dialog on the kind the quick launch handed back", async () => {
+    useWorkspaceStore.setState({ state: "running" } as never);
+    const onLaunch = vi.fn(async () => "dialog" as const);
+    const access = {
+      kinds: new Map([
+        ["claude", { kind: "claude" }],
+        ["codex", { kind: "codex" }],
+      ]),
+      noRoute: false,
+      allOff: false,
+    };
+    await act(async () => {
+      root!.render(
+        <RepoRow r={PARENT} kinds={["claude", "codex"]} access={access} onOpen={() => {}} onLaunch={onLaunch} onStartWork={async () => ({ ok: true }) as never} />,
+      );
+    });
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('button[title="種別を選んで即起動（プロンプトなし）"]')!.click();
+    });
+    const codex = [...document.querySelectorAll<HTMLButtonElement>(".launch-menu .ui-menu-item")].find((b) => b.textContent?.includes("Codex"))!;
+    await act(async () => {
+      codex.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(onLaunch).toHaveBeenCalledWith("codex", false);
+    // The run-with strip names the picked agent; Details stays folded.
+    expect(document.querySelector('[data-testid="run-strip"]')?.textContent).toContain("Codex");
+  });
+});
+
+describe("RepoRow working-set toggles", () => {
+  const SET = { id: "w1", name: "案件X", repos: [] as string[], convs: [], sessions: [], schedules: [] };
+  const toggles = () => menuItems().filter((b) => b.textContent?.includes("案件X"));
+
+  beforeEach(() => setSettings({ workingSets: [{ ...SET }], workingSetActive: "" }));
+  afterEach(() => setSettings({ workingSets: [], workingSetActive: "" }));
+
+  it("is not offered on a worktree that names its parent: it follows the parent", async () => {
+    await render(WT);
+    await openMenu();
+    expect(toggles()).toHaveLength(0);
+  });
+
+  it("is offered on a listed worktree without a parent, and stores its own folder name", async () => {
+    // main copy outside ~/repos: the list has no parent, so the row is assigned by its own folder
+    await render({ name: "app@topic", path: "/home/dev/repos/app@topic", branch: "topic", worktree: true });
+    await openMenu();
+    expect(toggles()).toHaveLength(1);
+    await act(async () => toggles()[0].click());
+    expect(workingSetList(getSettings())[0].repos).toEqual(["app@topic"]);
   });
 });

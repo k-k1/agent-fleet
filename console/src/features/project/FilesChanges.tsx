@@ -14,16 +14,18 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { createPortal } from "react-dom";
 import { api, isTransientErr } from "../../core/api/client.ts";
 import { useRetryLoad } from "../../lib/retryLoad.ts";
+import { useOnShow, useShownValue, useViewShown } from "../../lib/viewShown.ts";
 import FileIcon from "../../ui/FileIcon.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { EmptyState } from "../../ui/EmptyState.tsx";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
+import { useTenantStore } from "../../core/store/tenant.ts";
 import { useFilesStore } from "../files/store.ts";
 import { REVALIDATE_GAP_MS } from "../files/refreshPolicy.ts";
 import { MiddleEllipsis } from "../files/MiddleEllipsis.tsx";
 import { useReposStore } from "../repos/store.ts";
 import { orderedRepos } from "../../lib/project.ts";
-import { useActiveWorkingSet, folderBase } from "../../lib/workingSetsStore.ts";
+import { useActiveWorkingSet, folderInSet } from "../../lib/workingSetsStore.ts";
 import { compareText } from "../../lib/intl.ts";
 import { WorkingCopyLabel } from "./WorkingCopyLabel.tsx";
 import { openFileDiff } from "../scm/open.ts";
@@ -75,6 +77,7 @@ interface ChangeMenu {
 export function FilesChanges() {
   const tr = useT();
   const running = useWorkspaceStore((s) => s.state) === "running";
+  const tenant = useTenantStore((s) => s.tenant);
   const filesTick = useFilesStore((s) => s.tick);
   const repos = useReposStore((s) => s.repos);
   const wset = useActiveWorkingSet();
@@ -106,14 +109,38 @@ export function FilesChanges() {
     fn();
   };
 
+  // While the Files view is hidden nothing here reads on its own (it is one git status per
+  // working copy); a reload asked for meanwhile runs on the next show.
+  const shown = useViewShown();
+  const shownRef = useRef(shown);
+  shownRef.current = shown;
+  const loadTick = useShownValue(filesTick);
+  const loadRunning = useShownValue(running);
+  // A switch between two running workspaces fires no running edge and no files tick, so the
+  // tenant is a trigger of its own, held while hidden like the other two.
+  const loadTenant = useShownValue(tenant);
+  // The tenant right now: a read that writes back after an await compares it with the tenant
+  // it started under, so the previous workspace's answer never replaces the new one's list.
+  const tenantRef = useRef(tenant);
+  tenantRef.current = tenant;
+  // The tenant the list on screen was loaded under. A switch held while hidden leaves the old
+  // tenant's list in state until the loader runs after the show's first paint; rendering it
+  // would flash the other workspace's file names, so it shows loading instead.
+  const loadedTenantRef = useRef(tenant);
+  // Something asked for a reload while the view was hidden (a turn ended, or the member came
+  // back to the window). One reload on show pays all of it.
+  const owed = useRef(false);
+
   // Right after a WS start the agent is unreachable and api() returns http_5xx, so a transient
   // failure is retried (isTransientErr).
   useRetryLoad(async (signal) => {
-    if (!running) return true; // nothing to load while the WS is stopped
+    owed.current = false; // this load is the reload anything owed asked for
+    loadedTenantRef.current = tenant;
+    if (!loadRunning) return true; // nothing to load while the WS is stopped
     setChanges(null);
     let d;
     try {
-      d = await api("api/fs/changes");
+      d = await api("api/fs/changes", { signal });
     } catch {
       return false; // network drop — retry
     }
@@ -121,7 +148,7 @@ export function FilesChanges() {
     if (isTransientErr(d)) return false;
     setChanges(d.changes || []);
     return true;
-  }, [running, filesTick]);
+  }, [loadRunning, loadTick, loadTenant]);
 
   // Auto-refresh when a session goes back to waiting for input
   // (features/files/sessionRefresh.ts). The loader above is not reused because of its
@@ -136,9 +163,14 @@ export function FilesChanges() {
   const reload = useCallback(async () => {
     if (!running || autoInFlight.current || document.hidden) return;
     autoInFlight.current = true;
+    const started = tenantRef.current;
     lastAutoAt.current = Date.now();
     try {
       const d = await api("api/fs/changes");
+      if (tenantRef.current !== started) {
+        lastAutoAt.current = 0; // a discarded answer must not throttle the next return to the window
+        return; // the previous workspace's answer
+      }
       if (!d || d.error || isTransientErr(d) || !Array.isArray(d.changes)) return;
       setChanges(d.changes);
     } catch {
@@ -150,8 +182,18 @@ export function FilesChanges() {
   }, [running]);
   useEffect(() => {
     if (autoTick === mountedTick.current) return;
+    if (!shownRef.current) {
+      owed.current = true;
+      return;
+    }
     void reload();
   }, [autoTick, reload]);
+  // Runs after the loader above, which clears the debt when the show also reloads it.
+  useOnShow(() => {
+    if (!owed.current || !running || document.hidden || autoInFlight.current) return;
+    owed.current = false;
+    void reload();
+  });
 
   // On returning to the tab/window (same idea as docs/log/44 §7.2). This is the only way to
   // pick up turns that ended while away, sessions that carry no state, and changes made outside
@@ -159,7 +201,12 @@ export function FilesChanges() {
   // (features/scm/SourceControlView.tsx).
   useEffect(() => {
     const onBack = () => {
-      if (document.hidden || Date.now() - lastAutoAt.current < REVALIDATE_GAP_MS) return;
+      if (document.hidden) return;
+      if (!shownRef.current) {
+        owed.current = true;
+        return;
+      }
+      if (Date.now() - lastAutoAt.current < REVALIDATE_GAP_MS) return;
       void reload();
     };
     document.addEventListener("visibilitychange", onBack);
@@ -171,10 +218,10 @@ export function FilesChanges() {
   }, [reload]);
 
   if (!running) return <EmptyState icon="debug-disconnect" title={tr("pj.ws_stopped")} />;
-  if (changes === null) return <EmptyState icon="loading" title={tr("pj.loading")} />;
+  if (changes === null || loadedTenantRef.current !== tenant) return <EmptyState icon="loading" title={tr("pj.loading")} />;
   // Working sets (docs/log/52): keep only changes in the set's working copies —
-  // a worktree folder ("<base>@<slug>") resolves via its base prefix.
-  const scoped = wset ? changes.filter((c) => wset.repos.includes(folderBase(c.repo))) : changes;
+  // a listed worktree as its row says, an unlisted folder by its "<base>@" prefix.
+  const scoped = wset ? changes.filter((c) => folderInSet(wset, c.repo, (f) => repos.find((x) => x.name === f))) : changes;
   if (scoped.length === 0) return <EmptyState icon="check" title={tr("pj.no_changes")} />;
 
   const byRepo = scoped.reduce((acc: Record<string, FsChange[]>, c) => {
@@ -227,7 +274,7 @@ export function FilesChanges() {
                     }}
                   >
                     <span className="fs-file">
-                      <span className={"chg-badge " + b.cls}>{tr(b.label)}</span>
+                      <span className={"ui-badge chg-badge " + b.cls}>{tr(b.label)}</span>
                       <span className="fs-ic">
                         <FileIcon name={rel.split("/").pop() || ""} />
                       </span>

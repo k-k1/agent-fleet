@@ -142,7 +142,10 @@ export {
   setPrefsOwnerSource,
   subscribePrefsSync,
   uiPrefsLoaded,
+  useUIPrefsLoading,
+  useUIPrefsUnsettled,
   usePrefsSyncState,
+  waitPrefsSaved,
   type PrefsSyncState,
 } from "./settings/sync.ts";
 

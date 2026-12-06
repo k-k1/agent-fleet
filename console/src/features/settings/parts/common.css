@@ -365,14 +365,6 @@
   white-space: nowrap;
 }
 
-.flow {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  flex-basis: 100%;
-}
-
 
 .ssm-list {
   list-style: none;
@@ -473,13 +465,13 @@ button.ssm-row-action:hover:not(:disabled) {
 }
 
 /* Delete stays the destructive one: red text and a red-tinted frame. */
-button.ssm-row-action.danger {
+button.ssm-row-action.ssm-row-action--danger {
   background: color-mix(in srgb, var(--err) 10%, transparent);
   border-color: color-mix(in srgb, var(--err) 45%, var(--btn-border));
   color: var(--err);
 }
 
-button.ssm-row-action.danger:hover:not(:disabled) {
+button.ssm-row-action.ssm-row-action--danger:hover:not(:disabled) {
   background: color-mix(in srgb, var(--err) 22%, transparent);
 }
 
@@ -490,7 +482,7 @@ button.ssm-row-action.danger:hover:not(:disabled) {
 }
 
 /* a profile edited to a new name or portal: the Agent's badge would be stale (#1409) */
-.ssm-login-state.relogin {
+.ssm-login-state.ssm-login-state--relogin {
   color: var(--warn);
   border-color: currentColor;
 }
@@ -564,7 +556,7 @@ button.ssm-row-action.danger:hover:not(:disabled) {
   white-space: nowrap;
 }
 
-.ssm-login-state.signed_in {
+.ssm-login-state.ssm-login-state--signed_in {
   color: var(--ok);
   border-color: currentColor;
 }
@@ -738,7 +730,7 @@ button.ssm-row-action.danger:hover:not(:disabled) {
   background: transparent;
 }
 
-.bake-step.done .bake-dot {
+.bake-step.bake-step--done .bake-dot {
   background: var(--border);
   border-color: var(--border);
 }
@@ -780,4 +772,23 @@ button.ssm-row-action.danger:hover:not(:disabled) {
   content: "✓";
   color: var(--accent);
   font-weight: 700;
+}
+
+/* The single card embedded in member details (docs/log/67 §67.15). The personal view
+   splits the period field and the numbers into separate cards whose borders create the
+   gap; this is one card, so without spacing a large amount sticks to the date input and
+   becomes unreadable (measured). */
+.member-cost .usage-toolbar {
+  margin-bottom: 16px;
+}
+
+/* "Confirm before use" (ADR 0126) under the profile form's fields. */
+.ssm-confirm-use {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 8px 0 0;
+}
+.ssm-confirm-use .field-help {
+  display: block;
 }

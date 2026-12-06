@@ -66,7 +66,7 @@ export const COVERAGE: { kind: string; quota: MsgKey; sessions: MsgKey }[] = [
   { kind: "codex", quota: "limits.cov.windows", sessions: "limits.cov.managed_only" },
   { kind: "muse", quota: "limits.cov.windows_len", sessions: "limits.cov.yes" },
   { kind: "copilot", quota: "limits.cov.pools", sessions: "limits.cov.unknown" },
-  { kind: "agy", quota: "limits.cov.not_collected", sessions: "limits.cov.unknown" },
+  { kind: "agy", quota: "limits.cov.groups", sessions: "limits.cov.unknown" },
 ];
 
 const KIND_NAMES: Record<string, string> = {
@@ -92,6 +92,12 @@ export function agoText(tr: Tr, iso: string | undefined, now: number): string {
   return tr("limits.ago.hour", { n: Math.floor(min / 60) });
 }
 
+const AGY_GROUP_KEYS: Record<string, MsgKey> = {
+  gemini: "limits.group.gemini",
+  claude_gpt: "limits.group.claude_gpt",
+  argon: "limits.group.argon",
+};
+
 export function unitLabel(tr: Tr, kind: string, u: LimitUnit): string {
   switch (u.unit) {
     case "5h":
@@ -101,6 +107,13 @@ export function unitLabel(tr: Tr, kind: string, u: LimitUnit): string {
       return tr("limits.unit.weekly");
     case "window":
       return u.windowMins ? tr("limits.unit.window_h", { h: Math.round(u.windowMins / 60) }) : tr("limits.unit.window");
+  }
+  // "<group>:<window>", the Agent's fixed group ids (ADR 0148 decision 5). The id alone says
+  // it is agy's: no other kind's units contain a colon.
+  const [group, win] = u.unit.split(":");
+  const g = AGY_GROUP_KEYS[group ?? ""];
+  if (g && (win === "5h" || win === "7d")) {
+    return `${tr(g)} · ${tr(win === "5h" ? "limits.unit.5h" : "limits.unit.weekly")}`;
   }
   if (kind === "copilot") {
     if (u.unit === "premium_interactions") return tr("limits.pool.premium");

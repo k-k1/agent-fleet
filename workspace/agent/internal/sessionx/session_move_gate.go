@@ -22,7 +22,6 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
 )
 
 // errCodeSessionMoved refuses input to a session that is moving or was moved. The body names
@@ -185,9 +184,18 @@ func beginSessionMove(ctx context.Context, source, target string) (*sourceMove, 
 	if !ok {
 		return nil, errMoveSourceGone
 	}
+	for _, prev := range session.ListMetas() {
+		if prev.Moving == source {
+			return nil, &moveError{Status: http.StatusConflict, Code: "move_pending",
+				Message: "finish the move from " + prev.Name + " before moving its target again"}
+		}
+	}
 	if err := checkMoveSource(m); err != nil {
 		return nil, err
 	}
+	g := retireGate(source)
+	g.RLock()
+	defer g.RUnlock()
 	// Checked and atomic: after a restart the meta is the only record that input is closed, so the
 	// in-memory mirror is closed, and success returned, only once moving is on disk. The same holds
 	// for every transition below.
@@ -210,6 +218,15 @@ func beginSessionMove(ctx context.Context, source, target string) (*sourceMove, 
 // checkMoveSource is the state check of decision 11.2: nil when a move may start from m. The
 // move runs it under the exclusive gate; the preview runs it without, as an answer that can be
 // stale by the time the user confirms.
+// managedMoveIsMirror reports whether a Managed session of the kind only mirrors a CLI run.
+func managedMoveIsMirror(m session.Meta) bool {
+	if m.DriverKind() != session.DriverManaged {
+		return false
+	}
+	c, ok := registeredCap[agents.ManagedMoveMirrorer](m.Kind)
+	return ok && c.ManagedMoveIsMirror()
+}
+
 func checkMoveSource(m session.Meta) error {
 	if m.MovedTo != "" {
 		return &lifegate.MovedError{Session: m.Name, Target: m.MovedTo, Done: true}
@@ -217,7 +234,7 @@ func checkMoveSource(m session.Meta) error {
 	if m.Moving != "" {
 		return &lifegate.MovedError{Session: m.Name, Target: m.Moving}
 	}
-	if m.Kind == session.KindCursor && m.DriverKind() == session.DriverManaged && !ManagedAlive(m) {
+	if managedMoveIsMirror(m) && !ManagedAlive(m) {
 		return errMoveCursorStopped
 	}
 	state, blocker := moveSourceState(m)
@@ -290,6 +307,10 @@ func (mv *sourceMove) commit() error {
 			return false
 		}
 		cur.Moving, cur.MovedTo = "", mv.target
+		graph := session.ReadQueueGraph()
+		if _, queue := graph.Lineage(cur.Name); queue && graph.Current(cur.Name) == cur.Name {
+			cur.QueueSuccessor = mv.target
+		}
 		return true
 	}); err != nil || !ok {
 		// The source stays moving with its episode; the recorded id is treated as spent by a
@@ -318,14 +339,26 @@ func (mv *sourceMove) commit() error {
 // reopenMovedSession is the user's explicit "resume here anyway" (ADR 0115 decision 11.6): the
 // only way a moved source takes input again.
 func reopenMovedSession(name string) error {
+	var lineageErr error
 	if _, ok, err := updateSessionMetaChecked(name, func(cur *session.Meta) bool {
 		if cur.MovedTo == "" {
 			return false
+		}
+		lineageErr = keepQueueMove(*cur)
+		if lineageErr != nil {
+			return false
+		}
+		// A legacy move can still be the last owner even if its target has been deleted.
+		graph := session.ReadQueueGraph()
+		if _, queue := graph.Lineage(cur.Name); queue && cur.QueueSuccessor == "" {
+			cur.QueueSuccessor = cur.MovedTo
 		}
 		cur.MovedTo = ""
 		return true
 	}); err != nil {
 		return fmt.Errorf("reopening %s: %w", name, err)
+	} else if lineageErr != nil {
+		return fmt.Errorf("preserving the queue move of %s: %w", name, lineageErr)
 	} else if !ok {
 		return fmt.Errorf("session %s was not moved", name)
 	}
@@ -360,7 +393,8 @@ func rebookSpentRateLimitBooking(m session.Meta, st rateLimitState, now time.Tim
 	name := m.Name
 	_ = cancelRateLimitSchedule(name, st.ScheduleID)
 	st.ScheduleID, st.FiredDuringMove = "", ""
-	if !uiprefs.RateLimitAutoResume() {
+	if !rateLimitBookingEnabled(m) || claudeOwnsLimitWait(m) {
+		st.ResumeAt = ""
 		_ = RateLimitStates.Write(name, st)
 		return
 	}
@@ -370,7 +404,7 @@ func rebookSpentRateLimitBooking(m session.Meta, st rateLimitState, now time.Tim
 	}
 	st.ResumeAt = at.Format(time.RFC3339)
 	st.ScheduleTries = 1 // this attempt; a failure leaves the sweep its usual retries
-	id, err := putRateLimitSchedule(m, at)
+	id, err := bookRateLimitSchedule(m, at)
 	if err != nil {
 		// Left without an id, so the sweep's follow-up books it as it does any failed booking.
 		log.Printf("move: %s: could not book the usage-limit resume again: %v", name, err)

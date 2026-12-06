@@ -24,6 +24,7 @@ package sessionx
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -38,22 +39,42 @@ import (
 // else stays 502 + runtime_failed. Both carry err.Error() as the message: a generic code cannot
 // express the "why", so the Console shows it alongside via errDetail().
 func writeRuntimeErr(w http.ResponseWriter, err error) {
-	if writeStartRefusal(w, err) {
-		return
+	ref := runtimeFailure(err)
+	httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
+}
+
+func runtimeFailure(err error) SpawnRefusal {
+	if ref := startFailureRefusal(err); ref != nil {
+		return *ref
+	}
+	if errors.Is(err, errSessionArchived) {
+		return SpawnRefusal{http.StatusConflict, errCodeSessionArchived, err.Error()}
+	}
+	if errors.Is(err, errSessionRetired) {
+		// Permanent until a person starts the session: not a runtime fault to retry.
+		return SpawnRefusal{http.StatusConflict, "session_retired", err.Error()}
+	}
+	if errors.Is(err, errActNotRecorded) {
+		return SpawnRefusal{http.StatusInternalServerError, "act_not_recorded", err.Error()}
+	}
+	if errors.Is(err, errRetireClearFailed) {
+		return SpawnRefusal{http.StatusInternalServerError, "retire_clear_failed", err.Error()}
+	}
+	if errors.Is(err, agents.ErrDeliveryUnconfirmed) {
+		// The input reached the runtime and only its acknowledgement was lost: not a refusal, so
+		// not runtime_failed, which every sender reads as "nothing was delivered, retry".
+		return SpawnRefusal{http.StatusBadGateway, "delivery_unconfirmed", err.Error()}
 	}
 	if errors.Is(err, errDriverSwitching) {
-		httpx.WriteErr(w, http.StatusConflict, errCodeDriverSwitching, err.Error())
-		return
+		return SpawnRefusal{http.StatusConflict, errCodeDriverSwitching, err.Error()}
 	}
 	if errors.Is(err, opencode.ErrUnsupportedVersion) {
-		httpx.WriteErr(w, http.StatusConflict, errCodeAgentUnsupportedVer, err.Error())
-		return
+		return SpawnRefusal{http.StatusConflict, errCodeAgentUnsupportedVer, err.Error()}
 	}
 	if errors.Is(err, codex.ErrNotLoggedIn) || errors.Is(err, opencode.ErrNotConnected) {
-		httpx.WriteErr(w, http.StatusConflict, errCodeAgentNotConnected, err.Error())
-		return
+		return SpawnRefusal{http.StatusConflict, errCodeAgentNotConnected, err.Error()}
 	}
-	httpx.WriteErr(w, http.StatusBadGateway, "runtime_failed", runtimeErrMessage(err))
+	return SpawnRefusal{http.StatusBadGateway, "runtime_failed", runtimeErrMessage(err)}
 }
 
 // runtimeErrMessage is err's message plus, for a child that failed to start, the end of its
@@ -71,62 +92,204 @@ func runtimeErrMessage(err error) string {
 // already alive keeps the idempotent Resume, and one that would be started is refused, with the
 // reason, when its CLI failed to install. Every managed input path (turn, input, answer, bridge,
 // carried) goes through it, so the refusal is not only on the explicit start endpoints.
+//
+// A retired session is not started here: this is the form for callers that are automatic or that
+// deliver nothing a person typed. resumeManagedDeliberate is the form for input a person (or one
+// of their sessions or connections) sent.
 func resumeManaged(d agents.Driver, m session.Meta) (agents.ThreadHandle, error) {
-	if !ManagedAlive(m) {
+	return resumeManagedAs(d, m, true, false)
+}
+
+// resumeManagedFor is resumeManaged; input says whether the handle is wanted to deliver input
+// (a message of any origin, an answer, a queued prompt). Input to a live runtime is judged by the
+// credential policy on the session's evidence at every delivery (ADR 0138 D12), so a message is
+// refused with the reason, never delivered to a runtime the sweep is about to halt. A control that
+// delivers nothing (an interrupt, a queue edit) is not: stopping work is never refused.
+func resumeManagedFor(d agents.Driver, m session.Meta, input bool) (agents.ThreadHandle, error) {
+	return resumeManagedAs(d, m, input, false)
+}
+
+// resumeManagedDeliberate is resumeManaged for input of a deliberate origin: the member's own
+// message, a peer's or an operator's (deliberateInput, deliberateOrigin). Such input starts a
+// retired, stopped session again, in /start's order.
+func resumeManagedDeliberate(d agents.Driver, m session.Meta) (agents.ThreadHandle, error) {
+	return resumeManagedAs(d, m, true, true)
+}
+
+// errActNotRecorded and errRetireClearFailed are the two ways a deliberate start of a retired
+// session can fail after it was decided on; writeRuntimeErr answers them with /start's codes.
+var (
+	errActNotRecorded    = errors.New("act_not_recorded: the start was not made, because it could not be recorded as a person's")
+	errRetireClearFailed = errors.New("retire_clear_failed: the session started, but its retired mark could not be cleared")
+)
+
+// resumeManagedAs is the one place a Managed session is started for input. deliberate says the
+// input is of a deliberate origin; only then may it start a retired, stopped session.
+//
+// A session that is alive, or not retired, is resumed as it always was. A retired, stopped one is
+// refused (errSessionRetired) unless deliberate and input: then it follows /start's order under
+// the read side of the retire gate, held from the check to the end of the launch: record the act,
+// launch, and only after its own launch take the mark off. A launch that fails leaves the mark as
+// it was. A meta that cannot be read is in doubt and is not launched. The read side is taken here
+// and must not be held by the caller (a second read on one path can deadlock behind a waiting
+// retire); the caller holds the lifecycle gate, which comes first in the lock order.
+func resumeManagedAs(d agents.Driver, m session.Meta, input, deliberate bool) (agents.ThreadHandle, error) {
+	g := retireGate(m.Name)
+	g.RLock()
+	defer g.RUnlock()
+	retired := false
+	// A shelved session comes back through a restore, which waits for an archive's clean-up
+	// (shelf_gate.go), whatever the input's origin. That holds for input to a live runtime too,
+	// which a start in flight can publish after the archive dropped the old one; a control that
+	// delivers nothing (an interrupt) still reaches it.
+	alive := managedAlive(m)
+	if alive && input {
+		if err := liveInputRefusal(m); err != nil {
+			return nil, err
+		}
+	}
+	if !alive {
+		cur, ok := readMetaStable(m.Name)
+		switch {
+		case ok && cur.Archived:
+			return nil, errSessionArchived
+		case ok && isRetired(cur):
+			retired = true
+		case !ok && metaFileExists(m.Name):
+			return nil, errSessionRetired // unreadable is in doubt: not launched
+		}
+		if retired && !(deliberate && input) {
+			return nil, errSessionRetired
+		}
 		if ref := startRefusalOf(m); ref != nil {
 			return nil, &StartRefusalError{ref}
 		}
 	}
-	return d.Resume(m)
+	if retired {
+		// Before the launch, and refused when it cannot be written: a start that goes unrecorded
+		// is one a retire decided on an older list would stop.
+		if err := recordPersonAct(m.Name); err != nil {
+			return nil, fmt.Errorf("%w: %v", errActNotRecorded, err)
+		}
+	}
+	// Reserved even for a runtime that looked alive above: it can die before Resume, which then
+	// starts it again (reserveLaunch).
+	release, ref := reserveLaunch(m, &m)
+	if ref != nil {
+		return nil, &StartRefusalError{ref}
+	}
+	defer release()
+	h, err := d.Resume(m)
+	if err != nil {
+		return nil, err
+	}
+	if retired {
+		if err := clearRetired(m.Name); err != nil {
+			return nil, fmt.Errorf("%w: %v", errRetireClearFailed, err)
+		}
+	}
+	return h, nil
+}
+
+// liveInputRefusal is what input to a live Managed runtime is refused on: an archived session,
+// and the credential policy on the session's evidence (ADR 0138 D12), judged at every delivery.
+func liveInputRefusal(m session.Meta) error {
+	// Read without the meta lock: every input to a live runtime passes here, and that lock is
+	// held across tmux calls by unrelated sessions' deletes. A meta that cannot be read now is
+	// let through, as it always was.
+	if cur, st := session.ReadMetaState(m.Name); st == session.MetaOK && cur.Archived {
+		return errSessionArchived
+	}
+	if ref := storedLaunchPolicyRefusal(m); ref != nil {
+		return &StartRefusalError{&SpawnRefusal{Status: ref.Status, Code: ref.Code, Message: ref.Message}}
+	}
+	return nil
+}
+
+// liveManagedHandle is resumeManagedFor(input) for input that must only reach a runtime already
+// running: the same refusals a live runtime's input gets, and errInjectNotRunning instead of a
+// start. The read side of the retire gate is taken here, as resumeManagedAs does.
+func liveManagedHandle(d agents.Driver, m session.Meta) (agents.ThreadHandle, error) {
+	lh, ok := d.(agents.LiveHandles)
+	if !ok {
+		return nil, errInjectNotRunning
+	}
+	g := retireGate(m.Name)
+	g.RLock()
+	defer g.RUnlock()
+	if !managedAlive(m) {
+		return nil, errInjectNotRunning
+	}
+	if err := liveInputRefusal(m); err != nil {
+		return nil, err
+	}
+	h, ok := lh.LiveHandle(m)
+	if !ok || h == nil {
+		return nil, errInjectNotRunning
+	}
+	return h, nil
 }
 
 // writeTmuxLaunchErr answers a failed Terminal (CLI) launch. Refusals that waiting does not fix
 // (opencode version, not connected) or that a retry in a minute does (codex still holding the
 // thread) get the same 409 codes as the Managed path; every other failure stays 500 tmux_failed.
 func writeTmuxLaunchErr(w http.ResponseWriter, err error) {
-	if writeLaunchRefusal(w, err) {
-		return
-	}
-	httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
+	ref := tmuxLaunchFailure(err)
+	httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
 }
 
-// writeLaunchRefusal answers the sentinels a launch can be refused with, as 409 + a code the
-// Console renders from its catalogue, and reports whether it did; callers keep their own
-// generic code for everything else. Used by the /start-shaped handlers that do not go through
-// writeRuntimeErr (which keeps its own copy of the first two branches for the 502 fallthrough).
+func tmuxLaunchFailure(err error) SpawnRefusal {
+	if ref := launchFailureRefusal(err); ref != nil {
+		return *ref
+	}
+	return SpawnRefusal{http.StatusInternalServerError, "tmux_failed", err.Error()}
+}
+
 func writeLaunchRefusal(w http.ResponseWriter, err error) bool {
+	ref := launchFailureRefusal(err)
+	if ref == nil {
+		return false
+	}
+	httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
+	return true
+}
+
+func launchFailureRefusal(err error) *SpawnRefusal {
 	switch {
 	case errors.Is(err, opencode.ErrUnsupportedVersion):
-		httpx.WriteErr(w, http.StatusConflict, errCodeAgentUnsupportedVer, err.Error())
+		return &SpawnRefusal{http.StatusConflict, errCodeAgentUnsupportedVer, err.Error()}
 	case errors.Is(err, codex.ErrNotLoggedIn), errors.Is(err, opencode.ErrNotConnected):
-		httpx.WriteErr(w, http.StatusConflict, errCodeAgentNotConnected, err.Error())
+		return &SpawnRefusal{http.StatusConflict, errCodeAgentNotConnected, err.Error()}
 	case errors.Is(err, codex.ErrThreadReleasing):
-		httpx.WriteErr(w, http.StatusConflict, errCodeCodexReleasing, err.Error())
+		return &SpawnRefusal{http.StatusConflict, errCodeCodexReleasing, err.Error()}
 	default:
-		// A launch refused by its route (a settings conflict found where the working copy is
-		// known) keeps the route's own code instead of a generic launch failure.
-		var rr *agents.RouteRefusal
-		if !errors.As(err, &rr) {
-			return false
-		}
-		httpx.WriteErr(w, rr.Status, rr.Code, rr.Message)
+		return routeFailureRefusal(err)
 	}
+}
+
+func writeStartRefusal(w http.ResponseWriter, err error) bool {
+	ref := startFailureRefusal(err)
+	if ref == nil {
+		return false
+	}
+	httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
 	return true
 }
 
-// writeStartRefusal answers err with its typed code when it is a StartRefusalError.
-func writeStartRefusal(w http.ResponseWriter, err error) bool {
+func startFailureRefusal(err error) *SpawnRefusal {
 	var refusal *StartRefusalError
-	if !errors.As(err, &refusal) {
-		var rr *agents.RouteRefusal
-		if !errors.As(err, &rr) {
-			return false
-		}
-		httpx.WriteErr(w, rr.Status, rr.Code, rr.Message)
-		return true
+	if errors.As(err, &refusal) {
+		return refusal.Ref
 	}
-	httpx.WriteErr(w, refusal.Ref.Status, refusal.Ref.Code, refusal.Ref.Message)
-	return true
+	return routeFailureRefusal(err)
+}
+
+func routeFailureRefusal(err error) *SpawnRefusal {
+	var rr *agents.RouteRefusal
+	if errors.As(err, &rr) {
+		return &SpawnRefusal{rr.Status, rr.Code, rr.Message}
+	}
+	return nil
 }
 
 // Messages of the driver-selection refusals. The Agent does not know the member's language, so

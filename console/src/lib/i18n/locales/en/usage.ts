@@ -10,7 +10,7 @@ export const usage: Record<keyof typeof jaUsage, string> = {
   "usage.val.feature.plan.update": "Work-plan update",
   // === 使用量ビュー（docs/log/46 P4・features/usage/UsageView.tsx） ===
   "usage.intro":
-    "Where the tokens went, feature by feature. Interactive sessions and the auxiliary LLM calls the fleet makes on its own (title suggestions, compaction, reply suggestions…) are measured on the same yardstick.",
+    "Token usage by feature. Interactive sessions and the auxiliary LLM calls the fleet makes on its own (title suggestions, compaction, reply suggestions…) are measured on the same yardstick.",
   "usage.ws_required_title": "The workspace is stopped",
   "usage.ws_required_hint": "The usage ledger lives inside the workspace. Start it to load the data.",
   "usage.start_ws": "Start the workspace",
@@ -115,6 +115,7 @@ export const usage: Record<keyof typeof jaUsage, string> = {
   "usage.val.feature.suggest.edit": "Edit suggestions (editor)",
   "usage.val.feature.translate.mirror": "Answer translation (mirror)",
   "usage.val.feature.memory.review": "Background memory review",
+  "usage.val.feature.memo.tidy": "Memo tidy before auto-run",
   // Image generation (ADR 0069). The tokens shown are the driving model's only: the plan
   // quota the image itself consumes is not expressible in tokens and is left unrecorded.
   "usage.val.feature.tool.imagegen": "Image generation",
@@ -152,4 +153,33 @@ export const usage: Record<keyof typeof jaUsage, string> = {
   "usage.rtk_time_avg": "{total} (avg {avg})",
   "usage.note_rtk_gain":
     "Tokens rtk saved by compressing command output (headline numbers are all-time totals). Measured inside the container, separately from the ledger above; what's counted depends on each agent's RTK setting (Settings > Agents).",
+  // === MCP call counts (ADR 0149 decision 5, features/usage/McpCallsView.tsx) ===
+  "usage.mcp_calls.title": "MCP call counts",
+  "usage.mcp_calls.intro_me": "Tool calls your workspace sent to the MCP servers your tenant distributes, as the Control Plane collected them. MCP servers you registered yourself are not included. Counts, not money.",
+  "usage.mcp_calls.intro_tenant": "Tool calls each member's workspace sent to the MCP servers this tenant distributes, as the Control Plane collected them from each Agent. A member with nothing collected in this period is not listed. Counts, not money.",
+  "usage.mcp_calls.legend": "Sent includes assumed calls (calls sent without a confirmed answer count as sent). A day marked not collected is not zero calls: the Control Plane never received that day's numbers. A partial day may count fewer calls than were made.",
+  "usage.mcp_calls.range_days": "Last {n} days",
+  "usage.mcp_calls.shown_range": "{from} to {to} (metering dates)",
+  "usage.mcp_calls.load_error": "Could not load the MCP call counts.",
+  "usage.mcp_calls.empty_me": "Nothing has been collected for you in this period yet: either you have not used the MCP servers your tenant distributes, or your workspace was stopped and could not be asked.",
+  "usage.mcp_calls.empty_tenant": "No MCP call counts have been collected in this period yet.",
+  "usage.mcp_calls.member_summary": "{sent} sent ({assumed} assumed) · {limited} refused by the limit · {partial} partial days · {missing} days not collected",
+  "usage.mcp_calls.col_day": "Day",
+  "usage.mcp_calls.col_server": "MCP server",
+  "usage.mcp_calls.col_sent": "Sent",
+  "usage.mcp_calls.col_assumed": "Of which assumed",
+  "usage.mcp_calls.col_limited": "Refused by limit",
+  "usage.mcp_calls.col_closure": "Closure",
+  "usage.mcp_calls.col_coverage": "Coverage",
+  "usage.mcp_calls.not_collected": "Not collected",
+  "usage.mcp_calls.no_calls": "No calls",
+  "usage.mcp_calls.removed_server": "Removed definition",
+  "usage.mcp_calls.closed": "Closed",
+  "usage.mcp_calls.open": "Open",
+  "usage.mcp_calls.partial": "Partial",
+  "usage.mcp_calls.complete": "Complete",
+  "usage.mcp_calls.google_note": "Agent Fleet counts the tool calls it sent, assumed ones included. Google bills successful requests, and one tool call can be several requests, so these counts are not your bill. See the cost in the Google Cloud console.",
+  "usage.mcp_calls.google_estimator": "Cost estimator (Google)",
+  "usage.mcp_calls.google_billing": "Project billing usage (Google)",
+  "usage.mcp_calls.limit_pending": "This member's workspace has not taken the current settings of {servers} yet, daily call limit included. It fetches them every five minutes while it runs.",
 };

@@ -102,13 +102,41 @@ export AF_GATEWAY_POLL_SEC=0
 # --- fake aws. Answers queries in the same shape the real one does ----------
 cat > "$STUB/aws" <<'FAKE'
 #!/usr/bin/env bash
-echo "aws $*" >> "$STUB_LOG"
+[ -n "${STUB_INNER:-}" ] || echo "aws $*" >> "$STUB_LOG"
 args="$*"
-# The CP is gone for the stub once its desired 0 was written and, with STUB_CP_TASK=stopping,
+# The network stack is gone once its deletion was waited for (STUB_NETWORK_GONE=1: from the start,
+# a re-run). STUB_NET_RECHECK_FAIL=1: reading it then is throttled, which is not "gone".
+if [[ "$args" == *"cloudformation describe-stacks --stack-name t-network"* ]]; then
+  if [ "${STUB_NETWORK_GONE:-0}" = 1 ] || grep -q "cloudformation wait stack-delete-complete --stack-name t-network" "$STUB_LOG"; then
+    [ "${STUB_NET_RECHECK_FAIL:-0}" != 1 ] || [ "${STUB_NETWORK_GONE:-0}" = 1 ] || { echo "An error occurred (Throttling) when calling the DescribeStacks operation: Rate exceeded" >&2; exit 254; }
+    echo "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id t-network does not exist" >&2; exit 254
+  fi
+fi
+# A stack's status (af_stack_status) follows the stack's existence as the plain describe-stacks
+# below answers it, and a stack that is not there fails the way the real CLI does: absence is
+# only ever read from that message. STUB_STACK_STATUS=<stack>=<status> sets one stack's status.
+if [ -z "${STUB_INNER:-}" ] && [[ "$args" == *"cloudformation describe-stacks --stack-name "*" --query Stacks[0].StackStatus --output text" ]]; then
+  sfx=" --query Stacks[0].StackStatus --output text"; base="${args%"$sfx"}"
+  # shellcheck disable=SC2086 # the arguments are words without spaces
+  if STUB_INNER=1 "$0" $base > /dev/null 2>&1; then
+    name="${base##* }"
+    # STUB_NET_RACE=<file>: t-network is complete when first read and being updated from then on.
+    if [ -n "${STUB_NET_RACE:-}" ] && [ "$name" = t-network ]; then
+      if [ ! -e "$STUB_NET_RACE" ]; then : > "$STUB_NET_RACE"; echo CREATE_COMPLETE; else echo UPDATE_IN_PROGRESS; fi
+      exit 0
+    fi
+    case "${STUB_STACK_STATUS:-}" in "$name="*) echo "${STUB_STACK_STATUS#*=}" ;; *) echo CREATE_COMPLETE ;; esac
+    exit 0
+  fi
+  echo "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id ${base##* } does not exist" >&2
+  exit 254
+fi
+# The CP is gone for the stub once its desired 0 was written and, with STUB_CP_TASK=stopping(-stopped),
 # its task has been read as STOPPED: late resources appear only then.
 cp_gone() {
   grep -q "af-t-ingress-cp --desired-count 0" "$STUB_LOG" || return 1
-  [ "${STUB_CP_TASK:-none}" != stopping ] || [ "$(grep -c "describe-tasks.*cptask1.*lastStatus" "$STUB_LOG")" -ge 2 ]
+  case "${STUB_CP_TASK:-none}" in stopping|stopping-stopped) ;; *) return 0 ;; esac
+  [ "$(grep -c "describe-tasks.*cptask1.*lastStatus" "$STUB_LOG")" -ge 2 ]
 }
 # af_cfn_clear_params (env.sh) reads every value back after its change set. A stack's live value
 # is "None" once such a change set ran on it, unless STUB_CLEAR_STICKS=1 (CloudFormation kept
@@ -172,6 +200,12 @@ extra_params() { # extra_params live|cs
 }
 case "$args" in
   *"sts get-caller-identity"*) echo "123456789012" ;;
+  # case 8 (a first build): the default ingress stack does not exist yet, so nothing is live and
+  # standup.sh reads its parameters from --params-dir. Every other stack answers "exists", as it
+  # does everywhere else in this file.
+  # It exists from the moment its deploy was issued (standup.sh reads parameters back after it).
+  *"cloudformation describe-stacks --stack-name af-ecs-ingress")
+    [ "${STUB_INGRESS_EXISTS:-0}" = 1 ] || grep -q "cloudformation deploy --stack-name af-ecs-ingress" "$STUB_LOG" || exit 1 ;;
   # The Default of the template the stack runs, before the ParameterKey branches below match its query (JSON: null = no Default). STUB_LIVE_DEFAULT unset
   # is "", none is no Default, anything else that value.
   *"cloudformation get-template-summary"*)
@@ -214,6 +248,10 @@ case "$args" in
   # plan selects another file system, fail = every one of these reads errors.
   *"Outputs[?OutputKey=='EfsBackupVaultName']"*)
     case "${STUB_VAULT:-}" in fail) exit 1 ;; ok|noplan) echo "t-data-efs-1" ;; *) echo "None" ;; esac ;;
+  # The network stack's identity: STUB_NET_ID, as a stack built later has another one.
+  *"describe-stacks --stack-name t-network"*"Stacks[0].StackId"*)
+    [ "${STUB_NET_ID_FAIL:-0}" != 1 ] || { echo "An error occurred (Throttling) when calling the DescribeStacks operation: Rate exceeded" >&2; exit 254; }
+    echo "${STUB_NET_ID:-arn:aws:cloudformation:ap-northeast-1:111122223333:stack/t-network/net-1}" ;;
   *"Stacks[0].StackId"*) echo "arn:aws:cloudformation:ap-northeast-1:111122223333:stack/t-data/u" ;;
   *"logical-resource-id EfsBackupPlan"*) echo "plan-1" ;;
   *"backup list-backup-selections"*) echo "sel-1" ;;
@@ -225,10 +263,15 @@ case "$args" in
   *"logical-resource-id GatewayEni"*) echo "eni-gw" ;;
   *"--profile p2"*"describe-stack-resource"*) echo "t-db" ;;
   *"describe-stack-resource"*) echo "None" ;;
-  *"cloudformation describe-stacks"*"Outputs[?OutputKey=='EfsId']"*) echo "fs-1" ;;
+  *"cloudformation describe-stacks"*"Outputs[?OutputKey=='EfsId']"*) [ "${STUB_NO_EFS_ID:-0}" = 1 ] || echo "fs-1" ;;
   # 10-data's HomeOpsEfsRoleArn (EFS file-system policy). STUB_NO_HOME_ROLE=1 = a data stack older than it.
   *"cloudformation describe-stacks"*"Outputs[?OutputKey=='HomeOpsEfsRoleArn']"*)
     [ "${STUB_NO_HOME_ROLE:-0}" = 1 ] || echo "arn:aws:iam::111122223333:role/t-data-HomeOpsEfsRole-X" ;;
+  # 10-data's HomeOpsSgId / EfsSgId (#3903). STUB_NO_HOME_SG=1 = a data stack older than them.
+  *"cloudformation describe-stacks"*"Outputs[?OutputKey=='HomeOpsSgId']"*)
+    [ "${STUB_NO_HOME_SG:-0}" = 1 ] || echo "sg-homeops" ;;
+  *"cloudformation describe-stacks"*"Outputs[?OutputKey=='EfsSgId']"*)
+    [ "${STUB_NO_HOME_SG:-0}" = 1 ] || echo "sg-efs" ;;
   # 10-data's CpDataEfsId (the CP's own data root, #4089). STUB_NO_CP_DATA=1 = a data stack older than it.
   *"cloudformation describe-stacks"*"Outputs[?OutputKey=='CpDataEfsId']"*)
     [ "${STUB_NO_CP_DATA:-0}" = 1 ] || echo "fs-cp" ;;
@@ -262,6 +305,8 @@ case "$args" in
   # branch cannot be tested — and an engine left at desired 1 is $1.26/hour, ten times the
   # speech engine's.
   *"cloudformation describe-stacks --stack-name af-ecs-engines") [ "${STUB_ENGINES_EXISTS:-0}" = 1 ] || exit 1 ;;
+  # STUB_PLATFORM_ABSENT=1: no 20-platform stack in this region yet (a first build).
+  *"cloudformation describe-stacks --stack-name af-ecs-platform") [ "${STUB_PLATFORM_ABSENT:-0}" = 1 ] && exit 1; echo "STACK" ;;
   # ADR 0083's migration guard (update.sh, before touching 20-platform): whether the LIVE
   # 60-engines stack still imports the export 20-platform's new template drops. Default "no
   # importer" is the state every deployment reaches once its own 60-engines has been updated
@@ -310,6 +355,12 @@ case "$args" in
   # happens".
   # The egress gateway's address (#2728) has the same shape: created by the stack, so empty as
   # parameters and real in the outputs.
+  # teardown.sh: the NAT gateway's Elastic IP (the network stack's output). Opt-in: STUB_NAT_EIP
+  # = owned | foreign | gone | denied makes 00-network name eipalloc-REAL; STUB_NAT_OUT=none hides
+  # the output (the stack is gone and only the capture names it).
+  *"t-network"*"Outputs[?OutputKey=='NatEipAllocationId']"*)
+    if [ "${STUB_NAT_OUT:-}" = error ]; then echo "An error occurred (Throttling) when calling the DescribeStacks operation" >&2; exit 254; fi
+    if [ -n "${STUB_NAT_EIP:-}" ] && [ "${STUB_NAT_OUT:-}" != none ]; then echo eipalloc-REAL; else echo ""; fi ;;
   *"t-network"*"Parameters[].join"*) printf 'VpcCidr=10.20.0.0/16\nNatEipAllocationId=\nGatewayEipAllocationId=\nGatewayEipAddress=\n' ;;
   *"t-network"*"Outputs[].join"*)    printf 'NatEipAllocationId=eipalloc-REAL\nVpcId=vpc-1\nGatewayEipAllocationId=eipalloc-GW\nGatewayEipAddress=203.0.113.7\n' ;;
   *"Parameters[].join"*)             printf 'Fqdn=af.example.test\n' ;;
@@ -322,6 +373,8 @@ case "$args" in
   *"ParameterKey=='EgressRoute'"*) echo "${STUB_EGRESS_ROUTE:-None}" ;;
   # Unset = a gateway stack older than the switch (its gateway is on).
   *"ParameterKey=='GatewayEnabled'"*) echo "${STUB_GW_ENABLED:-None}" ;;
+  # Unset = the route follows EgressRoute (a stack older than GatewayRouteEnabled, or the default "true").
+  *"ParameterKey=='GatewayRouteEnabled'"*) echo "${STUB_GW_ROUTE:-None}" ;;
   *"ParameterKey=='EgressTokenSecretArn'"*) live t-ingress "${STUB_ING_EGRESS:-None}" ;;
   *"ParameterKey=='EgressProxyAddr'"*) live t-ingress "${STUB_ING_EGRESS_ADDR:-${STUB_ING_EGRESS:+10.20.0.50:3128}}" ;;
   *"--stack-name t-platform"*"ParameterKey=='EgressArchiveBucket'"*) live t-platform "${STUB_PLAT_ARCHIVE:-None}" ;;
@@ -388,7 +441,7 @@ case "$args" in
   *"ParameterKey=='Persistence'"*) echo "delete" ;;
   *"ParameterKey=='CpArch'"*) echo "x86_64" ;;
   *"ParameterKey=='Ec2SlotLaunchTemplate'"*) echo "lt-OLD" ;;
-  *"ParameterKey=='SsmPrefix'"*) echo "/af-cp" ;;
+  *"ParameterKey=='SsmPrefix'"*) if [ "${STUB_SSM_PREFIX_UNREADABLE:-0}" = 1 ]; then echo "An error occurred (Throttling)" >&2; exit 254; fi; echo "${STUB_SSM_PREFIX:-/af-cp}" ;;
   *"ParameterKey=='HostedZoneId'"*) echo "ZTEST" ;;
   *"ParameterKey=='Ec2SlotSleepSec'"*) echo "900" ;;
   # --- 20-platform through a change set (update.sh step 1a). `deploy --no-execute-changeset`
@@ -411,7 +464,29 @@ case "$args" in
   *"cloudformation describe-stacks"*) echo "STACK" ;;
   *"ecs list-services"*)
     [ "${STUB_LIST_SERVICES_FAIL:-0}" = 1 ] && { echo "An error occurred (Throttling)" >&2; exit 254; }
-    echo "arn:aws:ecs:x:1:service/t-cluster/af-ws-alice" ;;
+    echo "arn:aws:ecs:x:1:service/t-cluster/af-ws-alice"
+    # STUB_GOLDEN=service: a bake's seed service exists.
+    [ "${STUB_GOLDEN:-0}" = service ] && echo "arn:aws:ecs:x:1:service/t-cluster/af-ws-af-golden-af-golden-seed"
+    # STUB_GOLDEN=lookalike: services that merely start like a bake (running, but not one).
+    if [ "${STUB_GOLDEN:-0}" = lookalike ]; then
+      echo "arn:aws:ecs:x:1:service/t-cluster/af-ws-af-golden-af-golden-seed-extra"
+      echo "arn:aws:ecs:x:1:service/t-cluster/af-ws-af-golden-af-golden-other"
+    fi
+    # STUB_GOLDEN=arm: the arm64 probe.
+    [ "${STUB_GOLDEN:-0}" = arm ] && echo "arn:aws:ecs:x:1:service/t-cluster/af-ws-af-golden-af-golden-probe-arm64"
+    : ;;
+  # --status's golden-bake read: golden services with runningCount>0 (STUB_GOLDEN=service: desired
+  # 0, running 1). Before the CP-stop wait's runningCount branch below, which would swallow it.
+  *"ecs describe-services"*"[length(failures), join("*"runningCount>"*)
+    # One response carries failures[] AND the rows (STUB_WS_FAILURES=1: failures non-empty even
+    # though the service is listed).
+    case "${STUB_GOLDEN:-0}" in
+      service) names="af-ws-af-golden-af-golden-seed" ;;
+      arm) names="af-ws-af-golden-af-golden-probe-arm64" ;;
+      lookalike) names="af-ws-af-golden-af-golden-seed-extra af-ws-af-golden-af-golden-other" ;;
+      *) names="" ;;
+    esac
+    printf '%s\t%s\n' "${STUB_WS_FAILURES:-0}" "$names" ;;
   # Do not confuse the runningCount query (waiting for the CP to stop) with the listing of
   # services whose desired count is > 0. Return a name for the former and the wait loop
   # spins for five minutes.
@@ -483,22 +558,46 @@ case "$args" in
   # workspace service; STUB_WS_TASKS: gone (default), stuck, late (alive on the first look),
   # fail (the read is refused).
   # STUB_CP_TASK=stopping: the CP service's task is STOPPING for one read, then STOPPED;
+  # stopping-stopped: the same, listed only under desired status STOPPED (what real ECS does
+  # once desired 0 is written);
   # stuck: it never stops; fail: it cannot be read. Unset: the CP service has no task.
+  # STUB_CP_SERVICE=gone / inactive / nocluster: the CP service (or its cluster) is already
+  # deleted, as on a teardown re-run from the middle;
+  # throttle: setting desired 0 fails for another reason, so the CP may still be up.
+  *"ecs update-service --cluster t-cluster --service af-t-ingress-cp --desired-count 0"*)
+    case "${STUB_CP_SERVICE:-up}" in
+      gone) echo "An error occurred (ServiceNotFoundException) when calling the UpdateService operation: Service not found." >&2; exit 254 ;;
+      inactive) echo "An error occurred (ServiceNotActiveException) when calling the UpdateService operation: Service was not ACTIVE." >&2; exit 254 ;;
+      nocluster) echo "An error occurred (ClusterNotFoundException) when calling the UpdateService operation: Cluster not found." >&2; exit 254 ;;
+      throttle) echo "An error occurred (ThrottlingException) when calling the UpdateService operation: Rate exceeded" >&2; exit 254 ;;
+    esac ;;
   *"ecs list-tasks"*"--service-name af-t-ingress-cp"*"--desired-status RUNNING"*)
     case "${STUB_CP_TASK:-none}" in
-      none) echo "None" ;;
+      none|stopping-stopped) echo "None" ;;
       fail) echo "An error occurred (Throttling)" >&2; exit 254 ;;
       *) echo "arn:aws:ecs:x:1:task/t-cluster/cptask1" ;;
     esac ;;
-  *"ecs list-tasks"*"--service-name af-t-ingress-cp"*) echo "None" ;;
+  *"ecs list-tasks"*"--service-name af-t-ingress-cp"*)
+    [ "${STUB_CP_TASK:-none}" = stopping-stopped ] && echo "arn:aws:ecs:x:1:task/t-cluster/cptask1" || echo "None" ;;
   *"ecs describe-tasks"*"cptask1"*"failures[].arn"*) echo "None" ;;
   *"ecs describe-tasks"*"cptask1"*)
     case "${STUB_CP_TASK:-none}" in
-      stopping) [ "$(grep -c "describe-tasks.*cptask1.*lastStatus" "$STUB_LOG")" -ge 2 ] && echo "None" || echo "arn:aws:ecs:x:1:task/t-cluster/cptask1" ;;
+      stopping|stopping-stopped) [ "$(grep -c "describe-tasks.*cptask1.*lastStatus" "$STUB_LOG")" -ge 2 ] && echo "None" || echo "arn:aws:ecs:x:1:task/t-cluster/cptask1" ;;
       *) echo "arn:aws:ecs:x:1:task/t-cluster/cptask1" ;;
     esac ;;
   *"ecs list-tasks"*"--desired-status RUNNING"*) echo "arn:aws:ecs:x:1:task/t-cluster/t1" ;;
   *"ecs list-tasks"*) echo "None" ;;
+  # --status's golden-bake read of the tasks ws_tasks_alive found. STUB_GOLDEN=task: one of them
+  # belongs to the seed's service, which no longer exists.
+  *"ecs describe-tasks"*"tasks[].group"*)
+    # STUB_GOLDEN_TASK_FAILED=1: only this call (not ws_tasks_alive's) answers with a failure.
+    case "${STUB_GOLDEN:-0}" in
+      task) rows="service:af-ws-af-golden-af-golden-probe" ;;
+      armtask) rows="service:af-ws-af-golden-af-golden-seed-arm64" ;;
+      lookalike) rows="service:af-ws-af-golden-af-golden-seed-extra service:af-ws-af-golden-af-golden-other" ;;
+      *) rows="" ;;
+    esac
+    printf '%s\t%s\n' "${STUB_GOLDEN_TASK_FAILED:-0}" "$rows" ;;
   # update.sh's closing hint: the subnet of each running workspace task's ENI.
   # [failures, tasks, subnet]. STUB_TASK_FAILURES=1: answered 200 with the task in failures[].
   *"ecs describe-tasks"*"subnetId"*)
@@ -506,14 +605,34 @@ case "$args" in
     if [ "${STUB_TASK_FAILURES:-0}" = 1 ]; then printf '1\t0\tNone\n'
     else printf '0\t1\t%s\n' "${STUB_TASK_SUBNET:-subnet-priv0}"; fi ;;
   *"ecs describe-tasks"*)
+    # ws_tasks_alive's read: [length(failures), tasks]. STUB_TASK_FAILED=1: failures non-empty.
     case "${STUB_WS_TASKS:-gone}" in
-      stuck) echo "arn:aws:ecs:x:1:task/t-cluster/t1" ;;
-      late) [ "$(grep -c "ecs describe-tasks" "$STUB_LOG")" -ge 2 ] && echo "" || echo "arn:aws:ecs:x:1:task/t-cluster/t1" ;;
+      stuck) rows="arn:aws:ecs:x:1:task/t-cluster/t1" ;;
+      late) [ "$(grep -c "ecs describe-tasks" "$STUB_LOG")" -ge 2 ] && rows="" || rows="arn:aws:ecs:x:1:task/t-cluster/t1" ;;
       fail) echo "An error occurred (AccessDeniedException) when calling the DescribeTasks operation" >&2; exit 254 ;;
-      *) echo "" ;;
-    esac ;;
+      *) rows="" ;;
+    esac
+    printf '%s\t%s\n' "${STUB_TASK_FAILED:-0}" "$rows" ;;
   # The workspace egress address handed back to standup.sh (#2728): its address and the
   # interface holding it. STUB_GW_EIP: free (default), elsewhere (another interface), gone.
+  # teardown.sh asks for the tags too: the address, its association, and the logical ID and stack
+  # CloudFormation stamped on it ("None" where a tag is missing, as --output text prints it).
+  *"ec2 describe-addresses"*"aws:cloudformation:logical-id"*)
+    case "${STUB_NAT_EIP:-owned}" in
+      gone) echo "An error occurred (InvalidAllocationID.NotFound) when calling the DescribeAddresses operation: The allocation ID 'eipalloc-REAL' does not exist" >&2; exit 254 ;;
+      denied) echo "An error occurred (UnauthorizedOperation) when calling the DescribeAddresses operation: not authorized" >&2; exit 254 ;;
+      foreign) printf '203.0.113.5\tNone\tNone\tNone\n' ;;
+      *) assoc=None
+         # STUB_NAT_ATTACHED_AFTER=1: someone attached it elsewhere once the network stack was gone.
+         if [ "${STUB_NAT_ATTACHED_AFTER:-0}" = 1 ] && grep -q "cloudformation wait stack-delete-complete --stack-name t-network" "$STUB_LOG"; then assoc=eipassoc-9; fi
+         printf '203.0.113.5\t%s\tNatEip\tt-network\n' "$assoc" ;;
+    esac ;;
+  *"ec2 release-address"*)
+    [ "${STUB_NAT_RELEASE:-ok}" != fail ] || { echo "An error occurred (AuthFailure) when calling the ReleaseAddress operation: not allowed" >&2; exit 254; }
+    # fail-once: refused the first time (STUB_NAT_ONCE names the file that remembers it).
+    if [ "${STUB_NAT_RELEASE:-ok}" = fail-once ] && [ ! -e "$STUB_NAT_ONCE" ]; then
+      : > "$STUB_NAT_ONCE"; echo "An error occurred (AuthFailure) when calling the ReleaseAddress operation: not allowed" >&2; exit 254
+    fi ;;
   *"ec2 describe-addresses --allocation-ids"*)
     case "${STUB_GW_EIP:-free}" in
       gone) echo "An error occurred (InvalidAllocationID.NotFound)" >&2; exit 254 ;;
@@ -523,6 +642,18 @@ case "$args" in
   *"ec2 describe-volumes"*) echo "vol-1" ;;
   *"ec2 describe-snapshots"*) echo "snap-1" ;;
   *"efs describe-access-points"*) echo "fsap-1" ;;
+  # STUB_SSM_PREFIX puts the CP secrets inside /af-ws/ (#4894): the /af-ws/ sweep then lists
+  # them next to a workspace key and an engine active set, and the SsmPrefix listing of 6b
+  # finds the same two secrets.
+  *"ssm describe-parameters"*"Values=/af-ws/ "*)
+    case "${STUB_SSM_PREFIX:-}" in
+      # /af-ws/cpx/stale only shares a name prefix with /af-ws/cp and is not its subtree.
+      /af-ws/*) printf '/af-ws/alice\t/af-ws/cpx/stale\t%s/cookie-secret\t%s/master-key\n' "$STUB_SSM_PREFIX" "$STUB_SSM_PREFIX" ;;
+      /af-ws) printf '/af-ws/alice\t/af-ws/engines/llm/active\t%s/cookie-secret\t%s/master-key\n' "$STUB_SSM_PREFIX" "$STUB_SSM_PREFIX" ;;
+      *) echo "/af-ws/alice" ;;
+    esac ;;
+  *"ssm describe-parameters"*"Values=${STUB_SSM_PREFIX:-/af-cp}/ "*)
+    printf '%s/cookie-secret\t%s/master-key\n' "${STUB_SSM_PREFIX:-/af-cp}" "${STUB_SSM_PREFIX:-/af-cp}" ;;
   *"ssm describe-parameters"*) echo "/af-ws/alice" ;;
   # af-engine-tools has its own knob, separate from the release images: the case that matters
   # is "the release tag IS in ECR and this one is not", which is exactly what happened on the
@@ -546,10 +677,26 @@ case "$args" in
   *"ssm get-parameter --name /af-ws/engine-llm-key"*) [ "${STUB_ENGINE_KEY_EXISTS:-0}" = 1 ] || exit 1 ;;
   *"ssm get-parameter --name /af-cp/github-client-secret"*) [ "${STUB_NO_GH_KEY:-0}" = 1 ] && exit 1; echo ok ;;
   *"ssm get-parameter --name /af-cp/comfy-api-key"*) [ "${STUB_NO_COMFY_KEY:-0}" = 1 ] && exit 1; echo ok ;;
+  *"ssm get-parameter --name /af-cp/web-push-vapid-key"*) [ "${STUB_NO_PUSH_KEY:-0}" = 1 ] && exit 1; echo ok ;;
   # The two keys are read with --with-decryption for their length only (standup.sh).
   *"ssm get-parameter --name /af-cp/master-key --with-decryption"*) echo "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff" ;;
   *"ssm get-parameter --name /af-cp/cookie-secret --with-decryption"*) echo "fake-short-cookie-value" ;;
   *"ssm get-parameter"*) echo "ok" ;;
+  # A deployment's own roles exist only when a test names one (STUB_IAM_ROLE): the first-build
+  # preflight reads an af-<stack>-* role without its stack as another deployment's.
+  # STUB_IAM_DENIED=1: IAM reads are refused, which must stop the build rather than pass as "no role".
+  *"iam get-role --role-name af-"*|*"iam get-instance-profile --instance-profile-name af-"*)
+    [ "${STUB_IAM_DENIED:-0}" != 1 ] || { echo "An error occurred (AccessDenied) when calling the GetRole operation" >&2; exit 254; }
+    if [ -n "${STUB_IAM_ROLE:-}" ] && [[ "$*" == *"-name $STUB_IAM_ROLE "* ]]; then echo "arn:aws:iam::1:role/$STUB_IAM_ROLE"; exit 0; fi
+    echo "An error occurred (NoSuchEntity) when calling the GetRole operation: not found" >&2; exit 254 ;;
+  # STUB_ECR_REPOS: the repositories in this region (another deployment's, for the test).
+  *"ecr describe-repositories"*) echo "${STUB_ECR_REPOS:-}" ;;
+  # STUB_STACK_OWNS: the IAM names a built stack lists among its resources.
+  *"cloudformation list-stack-resources"*) echo "${STUB_STACK_OWNS:-}" ;;
+  # STUB_PLATFORM_IMPORTERS: the ingress stacks that import the platform's exports.
+  *"cloudformation list-imports"*)
+    [ -n "${STUB_PLATFORM_IMPORTERS:-}" ] && { echo "$STUB_PLATFORM_IMPORTERS"; exit 0; }
+    echo "An error occurred (ValidationError) when calling the ListImports operation: Export 'x' is not imported by any stack." >&2; exit 254 ;;
   *"iam get-role"*) echo "ok" ;;
   *"route53 get-hosted-zone"*) echo "ok" ;;
   *"route53 list-resource-record-sets"*) printf '_abc.af.example.test.\t300\tval.acm-validations.aws.\n' ;;
@@ -569,6 +716,36 @@ case "$args" in
       echo "${STUB_DB_STATUS:-available}"
     fi ;;
   *"rds describe-db-instances"*) echo "" ;;
+  # The listing teardown reads every file system through: rows of (id, stack-name tag, logical-id
+  # tag), an empty string where a tag is missing (the query joins them). It answers raw rows, so
+  # the selection of the right stack is teardown's own and is tested.
+  # STUB_EARLIER_EFS=1: two earlier retain cycles left fs-old1 and fs-old2 behind, next to the live
+  # stack's fs-1 / fs-cp, and decoys that belong to nobody here: fs-other1 (stack t-data2, a name
+  # that merely starts like ours), fs-other2 (no tags), fs-other3 (stack af-t-data), fs-other4
+  # (stack t-data reused by an unrelated app: logical ID Archive), fs-other5 (the text None).
+  # Each is listed until teardown deletes it. STUB_LIVE_EFS_GONE=1: the live stack's own two went
+  # with its stack (Persistence=delete). STUB_EFS_LIST_FAIL=1: the listing is refused.
+  *"efs describe-file-systems"*"aws:cloudformation:logical-id"*)
+    [ "${STUB_EFS_LIST_FAIL:-0}" != 1 ] || { echo "An error occurred (AccessDeniedException) when calling the DescribeFileSystems operation: denied" >&2; exit 254; }
+    [ "${STUB_EARLIER_EFS:-0}" = 1 ] || exit 0
+    for row in "fs-1|t-data|FileSystem" "fs-cp|t-data|CpDataFileSystem" "fs-old1|t-data|FileSystem" "fs-old2|t-data|CpDataFileSystem" \
+      "fs-other1|t-data2|FileSystem" "fs-other2||" "fs-other3|af-t-data|FileSystem" "fs-other4|t-data|Archive" "fs-other5|None|FileSystem"; do
+      fs="${row%%|*}"
+      case "$fs" in fs-1|fs-cp) [ "${STUB_LIVE_EFS_GONE:-0}" != 1 ] || continue ;; esac
+      grep -q "efs delete-file-system --file-system-id $fs\$" "$STUB_LOG" || printf '%s\n' "$row" | tr '|' '\t'
+    done ;;
+  # A lookup by ID. STUB_EFS_ID_MODE: unset = exists-and-empty answer; gone = every ID is
+  # FileSystemNotFound; mixed = fs-1 is refused (AccessDenied) and fs-cp is not found; warn = fs-1
+  # exists and the CLI also prints a warning on stderr, fs-cp is not found.
+  *"efs describe-file-systems --file-system-id"*)
+    case "${STUB_EFS_ID_MODE:-}" in
+      gone) echo "An error occurred (FileSystemNotFound) when calling the DescribeFileSystems operation: gone" >&2; exit 254 ;;
+      mixed) case "$args" in *"--file-system-id fs-1 "*) echo "An error occurred (AccessDeniedException) when calling the DescribeFileSystems operation: role FileSystemNotFoundReadRole is not allowed" >&2 ;;
+                              *) echo "An error occurred (FileSystemNotFound) when calling the DescribeFileSystems operation: gone" >&2 ;; esac; exit 254 ;;
+      warn) case "$args" in *"--file-system-id fs-1 "*) echo "WARNING: this CLI version is old" >&2; echo "fs-1" ;;
+                            *) echo "An error occurred (FileSystemNotFound) when calling the DescribeFileSystems operation: gone" >&2; exit 254 ;; esac ;;
+      *) echo "" ;;
+    esac ;;
   *"efs describe-file-systems"*) echo "" ;;   # checking after deletion, so empty
   # One vault a retain period left, found by the "<data stack>-efs-" prefix whatever the
   # deployment's persistence is now; gone once teardown has deleted it. STUB_VAULT_ABSENT is
@@ -706,6 +883,375 @@ hasnt "ssm delete-parameter --name /af-cp"
 has '"TTL":300'
 has "val.acm-validations.aws."
 
+echo "== case 2-nat: the NAT gateway's Elastic IP is kept or released as chosen, and the capture says which =="
+# NatEip is Retain, so the stack delete never frees the address. Teardown names it, keeps it by
+# default (a rebuild reuses it), releases it after the network stack on request, and records the
+# outcome in the capture, because the capture is what a rebuild reads.
+cp -a "$STATE/params/00-network" "$WORK/00-network.keep"; cp -a "$STATE/env" "$WORK/env.keep"
+nat_reset() { cp -a "$WORK/00-network.keep" "$STATE/params/00-network"; cp -a "$WORK/env.keep" "$STATE/env"; : > "$LOG"; }
+td_nat() { # td_nat <out> [VAR=value ...] -- <extra teardown args>
+  local out="$1"; shift; local envs=()
+  while [ "$1" != -- ]; do envs+=("$1"); shift; done; shift
+  env "${envs[@]}" "$ECS/teardown.sh" --profile p --region ap-northeast-1 --stack t-ingress "$@" > "$WORK/$out" 2>&1 </dev/null
+}
+cap_param() { sed -n 's/^NatEipAllocationId=//p' "$STATE/params/00-network" | tail -1; }
+cap_fate() { sed -n 's/^AF_NAT_EIP_FATE=//p' "$STATE/env" | tail -1; }
+# A plan names the address and what will happen, and writes nothing.
+nat_reset; td_nat out2n0 STUB_NAT_EIP=owned -- || fail "the plan failed"
+grep -q "nat eip *: 203.0.113.5 (eipalloc-REAL) is kept" "$WORK/out2n0" || fail "the plan did not name the kept address"
+hasnt "release-address"; [ -z "$(cap_param)" ] || fail "a plan wrote the capture"
+# No terminal, --yes: kept (the answer that loses nothing a rebuild wants back).
+nat_reset; td_nat out2n1 STUB_NAT_EIP=owned -- --yes || { cat "$WORK/out2n1"; fail "teardown failed"; }
+hasnt "release-address"
+[ "$(cap_param)" = eipalloc-REAL ] || fail "the capture does not name the kept address: '$(cap_param)'"
+[ "$(cap_fate)" = kept ] || fail "the capture does not say the address was kept: '$(cap_fate)'"
+grep -q "AF_NAT_EIP_ADDRESS=203.0.113.5" "$STATE/env" || fail "the capture does not name the address itself"
+grep -q "nat eip: 203.0.113.5 (eipalloc-REAL) is KEPT" "$WORK/out2n1" || fail "the summary did not name the kept address"
+# --release-nat-eip: after the network stack, and the capture stops naming it.
+nat_reset; td_nat out2n2 STUB_NAT_EIP=owned -- --yes --release-nat-eip || { cat "$WORK/out2n2"; fail "teardown --release-nat-eip failed"; }
+order "cloudformation wait stack-delete-complete --stack-name t-network" "ec2 release-address --allocation-id eipalloc-REAL"
+[ -z "$(cap_param)" ] || fail "a released address is still named by the capture: '$(cap_param)'"
+[ "$(cap_fate)" = released ] || fail "the capture does not say the address was released"
+grep -q "nat eip: 203.0.113.5 (eipalloc-REAL) was RELEASED" "$WORK/out2n2" || fail "the summary did not say it was released"
+# An address 00-network did not allocate (handed in as NatEipAllocationId) is never released.
+nat_reset; td_nat out2n3 STUB_NAT_EIP=foreign -- --yes --release-nat-eip || fail "teardown with a foreign address failed"
+hasnt "release-address"
+grep -q "was not allocated by t-network, so it is left alone" "$WORK/out2n3" || fail "a foreign address was not said to be left alone"
+[ "$(cap_param)" = eipalloc-REAL ] || fail "the capture lost the foreign address"
+# A release that fails leaves the address, and the capture keeps naming it: a rebuild reuses it.
+# The run ends in failure (so a wrapper keeps its resume marker), and the same command without the
+# flag finishes it: the choice was written down before anything was deleted.
+rm -f "$WORK/nat-once"; nat_reset; rc=0
+td_nat out2n4 STUB_NAT_EIP=owned STUB_NAT_RELEASE=fail-once STUB_NAT_ONCE="$WORK/nat-once" -- --yes --release-nat-eip || rc=$?
+[ "$rc" = 1 ] || fail "a release that failed ended in success ($rc)"
+has "ec2 release-address --allocation-id eipalloc-REAL"
+grep -q "not released:" "$WORK/out2n4" || fail "a failed release was not reported"
+{ [ "$(cap_param)" = eipalloc-REAL ] && [ "$(cap_fate)" = pending-release ]; } || fail "a failed release was recorded as kept or released: '$(cap_fate)'"
+: > "$LOG"; rc=0
+td_nat out2n4b STUB_NAT_EIP=owned STUB_NAT_RELEASE=fail-once STUB_NAT_ONCE="$WORK/nat-once" STUB_NETWORK_GONE=1 -- --yes || rc=$?
+[ "$rc" = 0 ] || { cat "$WORK/out2n4b"; fail "the same command did not finish the release ($rc)"; }
+grep -q "the release chosen on the earlier run is carried on" "$WORK/out2n4b" || fail "the earlier choice was not picked up"
+has "ec2 release-address --allocation-id eipalloc-REAL"; hasnt "delete-stack --stack-name t-network"
+{ [ -z "$(cap_param)" ] && [ "$(cap_fate)" = released ]; } || fail "the finished release was not recorded"
+# Not safe to release: the network stack cannot be read (a throttled read is not "gone"), or the
+# address was attached elsewhere after the stack went. Nothing is released, and the run fails.
+nat_reset; rc=0; td_nat out2n4c STUB_NAT_EIP=owned STUB_NET_RECHECK_FAIL=1 -- --yes --release-nat-eip || rc=$?
+[ "$rc" = 1 ] || fail "a throttled network stack read ended in success ($rc)"
+hasnt "release-address"; [ "$(cap_fate)" = pending-release ] || fail "a throttled read was recorded as done"
+nat_reset; rc=0; td_nat out2n4d STUB_NAT_EIP=owned STUB_NAT_ATTACHED_AFTER=1 -- --yes --release-nat-eip || rc=$?
+[ "$rc" = 1 ] || fail "an address attached elsewhere ended in success ($rc)"
+hasnt "release-address"; grep -q "is attached to something now (eipassoc-9)" "$WORK/out2n4d" || fail "the attachment was not said"
+# The capture cannot be written: the choice cannot be remembered, so nothing is deleted.
+nat_reset; chmod a-w "$STATE"; rc=0
+td_nat out2n4e STUB_NAT_EIP=owned -- --yes --release-nat-eip || rc=$?
+chmod u+w "$STATE"
+[ "$rc" = 1 ] || fail "an unwritable capture did not stop the teardown ($rc)"
+hasnt "delete-stack"; grep -q "could not record the choice to release" "$WORK/out2n4e" || fail "the unwritable capture was not reported"
+# Already released by hand: said so, and the capture stops naming an address that is gone.
+nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"
+td_nat out2n5 STUB_NAT_EIP=gone -- --yes || fail "teardown with a released address failed"
+hasnt "release-address"
+grep -q "eipalloc-REAL is already released" "$WORK/out2n5" || fail "a released address was not said"
+[ -z "$(cap_param)" ] || fail "the capture still names a released address"
+# A lookup that fails is not 'released': the address is left alone and the run goes on.
+nat_reset; td_nat out2n6 STUB_NAT_EIP=denied -- --yes || fail "an unreadable address stopped the teardown"
+hasnt "release-address"
+grep -q "could not read the NAT Elastic IP eipalloc-REAL" "$WORK/out2n6" || fail "an unreadable address was not reported"
+# ... unless a release was asked for: that is not done, and the run says so by failing.
+nat_reset; rc=0; td_nat out2n6b STUB_NAT_EIP=denied -- --yes --release-nat-eip || rc=$?
+[ "$rc" = 1 ] || fail "a release that could not even look ended in success ($rc)"
+hasnt "release-address"
+# The stack's own output cannot be read: not "no address", and not a reason to look elsewhere.
+nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"
+td_nat out2n6c STUB_NAT_EIP=owned STUB_NAT_OUT=error -- --yes --release-nat-eip > /dev/null || true
+hasnt "release-address"
+grep -q "could not read the NatEipAllocationId output" "$WORK/out2n6c" || fail "an unreadable output was not reported"
+# A network stack that exists and names no address (a change of it is under way) is not "gone": the
+# capture's older address is not acted on, and a release that was asked for stops before anything is deleted.
+nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"; rc=0
+td_nat out2n6d STUB_NAT_EIP=owned STUB_NAT_OUT=none -- --yes --release-nat-eip || rc=$?
+[ "$rc" = 1 ] || fail "a release against an unsettled network stack went on ($rc)"
+hasnt "delete-stack"; hasnt "release-address"
+nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"
+td_nat out2n6e STUB_NAT_EIP=owned STUB_NAT_OUT=none -- --yes || fail "keeping with an unsettled network stack failed"
+hasnt "release-address"
+# A pending release belongs to the address it was chosen for. With the capture's parameter empty,
+# a re-run after the network stack is gone finishes it from the env's own record ...
+nat_reset; printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipalloc-REAL\nAF_NAT_EIP_ADDRESS=203.0.113.5\n' >> "$STATE/env"
+td_nat out2n11 STUB_NAT_EIP=owned STUB_NETWORK_GONE=1 -- --yes || { cat "$WORK/out2n11"; fail "a pending release was not finished from the env"; }
+has "ec2 release-address --allocation-id eipalloc-REAL"
+[ "$(cap_fate)" = released ] || fail "the finished release was not recorded: '$(cap_fate)'"
+# ... but not for another address: what the stack names now is not what was agreed to be released.
+NETNOW="arn:aws:cloudformation:ap-northeast-1:111122223333:stack/t-network/net-1"
+nat_reset; printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipalloc-OLD\nAF_NAT_EIP_NETWORK_ID=%s\n' "$NETNOW" >> "$STATE/env"
+td_nat out2n12 STUB_NAT_EIP=owned -- --yes || fail "a stale pending release stopped the teardown"
+hasnt "release-address"
+grep -q "chose to release eipalloc-OLD, which is not the address this deployment has now" "$WORK/out2n12" || fail "a stale choice was not said to be dropped"
+# ... nor for the same address under another network stack: a deployment built over a kept address
+# is not torn down by what an earlier teardown of it chose, and the question is asked as usual.
+nat_reset; printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipalloc-REAL\nAF_NAT_EIP_NETWORK_ID=arn:aws:cloudformation:ap-northeast-1:111122223333:stack/t-network/old\n' >> "$STATE/env"
+td_nat out2n12b STUB_NAT_EIP=owned -- --yes || fail "a pending release of an earlier deployment stopped the teardown"
+hasnt "release-address"
+grep -q "for another network stack" "$WORK/out2n12b" || fail "a choice for another stack was not said to be dropped"
+grep -q "nat eip *: 203.0.113.5 (eipalloc-REAL) is kept" "$WORK/out2n12b" || fail "the plan did not keep an address chosen for another stack"
+[ "$(cap_fate)" = kept ] || fail "the address of another generation was not kept: '$(cap_fate)'"
+# The plan of the real one, for the same deployment, says that it carries the release on.
+nat_reset; printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipalloc-REAL\nAF_NAT_EIP_NETWORK_ID=%s\n' "$NETNOW" >> "$STATE/env"
+td_nat out2n12c STUB_NAT_EIP=owned -- || fail "the plan of a pending release failed"
+grep -q "the release chosen on the earlier run is carried on" "$WORK/out2n12c" || fail "the plan did not say the release is carried on"
+# The network stack is going away and its output cannot be read yet: that is not "another" and not
+# "keep" either. Nothing is deleted and the run says to come back.
+td_nat out2n12d STUB_NAT_EIP=owned STUB_STACK_STATUS=t-network=DELETE_IN_PROGRESS -- --yes && fail "a pending release against a stack being deleted went on"
+hasnt "delete-stack"; hasnt "release-address"
+grep -q "what t-network holds is not settled" "$WORK/out2n12d" || fail "the wait was not said"
+# Keeping: the id is in the capture before anything is deleted, so a write that fails stops the run
+# early instead of leaving a record a re-run cannot repair.
+nat_reset; chmod a-r "$STATE/params/00-network"; rc=0
+td_nat out2n12e STUB_NAT_EIP=owned -- --yes || rc=$?
+chmod u+r "$STATE/params/00-network"
+{ [ "$rc" = 1 ] && grep -q "could not record the kept NAT Elastic IP" "$WORK/out2n12e"; } || fail "a failed write of the kept address went on ($rc)"
+hasnt "delete-stack"
+# The choice made for the address the network stack named wins over an older one the parameter
+# still holds, when the run is taken up again after that stack is gone.
+nat_reset; echo "NatEipAllocationId=eipalloc-OLD" >> "$STATE/params/00-network"
+printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipalloc-REAL\nAF_NAT_EIP_NETWORK_ID=%s\n' "$NETNOW" >> "$STATE/env"
+td_nat out2n12f STUB_NAT_EIP=owned STUB_NETWORK_GONE=1 -- --yes || { cat "$WORK/out2n12f"; fail "the resume with an older parameter failed"; }
+has "ec2 release-address --allocation-id eipalloc-REAL"; hasnt "release-address --allocation-id eipalloc-OLD"
+# A capture without params/00-network cannot name what is kept: stop before deleting.
+nat_reset; rm -f "$STATE/params/00-network"; rc=0
+td_nat out2n12g STUB_NAT_EIP=owned -- --yes || rc=$?
+[ "$rc" = 1 ] || fail "a capture without params/00-network went on ($rc)"
+hasnt "delete-stack"
+# The address could not be looked at, but the stack named it: it is the one that is kept, and it
+# is in the capture before anything goes. Likewise for an address that is not 00-network's own
+# with --release-nat-eip, which is kept all the same.
+nat_reset; td_nat out2n12h STUB_NAT_EIP=denied -- --yes || fail "keeping an address that could not be looked at failed"
+[ "$(cap_param)" = eipalloc-REAL ] || fail "the kept address was not recorded: '$(cap_param)'"
+nat_reset; td_nat out2n12i STUB_NAT_EIP=foreign -- --yes --release-nat-eip || fail "a foreign address with --release-nat-eip failed"
+[ "$(cap_param)" = eipalloc-REAL ] || fail "a foreign address released by flag was not recorded as kept"
+# An explicit keep is what the plan says, even with a release pending.
+nat_reset; printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipalloc-REAL\nAF_NAT_EIP_NETWORK_ID=%s\n' "$NETNOW" >> "$STATE/env"
+td_nat out2n12j STUB_NAT_EIP=owned -- --keep-nat-eip || fail "the plan with an explicit keep failed"
+! grep -q "carried on" "$WORK/out2n12j" || fail "the plan said it carries a release on although keep was asked"
+grep -q "nat eip *: 203.0.113.5 (eipalloc-REAL) is kept" "$WORK/out2n12j" || fail "the plan did not say it keeps"
+# Only the network stack's identity cannot be read: the address it names is still the one kept, and
+# is recorded before anything is deleted. With a release pending, the identity is what is needed.
+nat_reset; td_nat out2n13a STUB_NAT_EIP=owned STUB_NET_ID_FAIL=1 -- --yes || { cat "$WORK/out2n13a"; fail "a failed identity read stopped a plain keep"; }
+[ "$(cap_param)" = eipalloc-REAL ] || fail "the kept address was not recorded: '$(cap_param)'"
+nat_reset; printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipalloc-REAL\nAF_NAT_EIP_NETWORK_ID=%s\n' "$NETNOW" >> "$STATE/env"; rc=0
+td_nat out2n13b STUB_NAT_EIP=owned STUB_NET_ID_FAIL=1 -- --yes || rc=$?
+[ "$rc" = 1 ] || fail "a pending release went on without its stack's identity ($rc)"
+hasnt "delete-stack"; hasnt "release-address"
+# The output cannot be read and the capture names nothing: stop, the kept address could not be recorded.
+nat_reset; rc=0; td_nat out2n13c STUB_NAT_EIP=owned STUB_NAT_OUT=error -- --yes || rc=$?
+[ "$rc" = 1 ] || fail "a keep that could not record its address went on ($rc)"
+hasnt "delete-stack"
+# The network stack names no address and the capture names none either. Complete: an older template,
+# nothing to record, the teardown goes on. Being updated, whether seen at once or only on a second read
+# (an update that began between the two), it waits: the address would be left allocated and unrecorded.
+nat_reset; td_nat out2n14a STUB_NAT_EIP=owned STUB_NAT_OUT=none -- --yes || { cat "$WORK/out2n14a"; fail "an older template without the output stopped the teardown"; }
+has "delete-stack --stack-name t-network"; hasnt "release-address"
+nat_reset; rc=0; td_nat out2n14b STUB_NAT_EIP=owned STUB_NAT_OUT=none STUB_STACK_STATUS=t-network=UPDATE_IN_PROGRESS -- --yes || rc=$?
+{ [ "$rc" = 1 ] && grep -q "names no NAT Elastic IP yet" "$WORK/out2n14b"; } || { cat "$WORK/out2n14b"; fail "an updating network stack with no address went on ($rc)"; }
+hasnt "delete-stack"
+rm -f "$WORK/net-race"; nat_reset; rc=0; td_nat out2n14c STUB_NAT_EIP=owned STUB_NAT_OUT=none STUB_NET_RACE="$WORK/net-race" -- --yes || rc=$?
+{ [ "$rc" = 1 ] && grep -q "names no NAT Elastic IP yet" "$WORK/out2n14c"; } || { cat "$WORK/out2n14c"; fail "an update that began between the reads went on ($rc)"; }
+hasnt "delete-stack"
+# A stack being deleted will name nothing, and a re-run of a cut-off deletion is not held up by that.
+nat_reset; td_nat out2n14d STUB_NAT_EIP=owned STUB_NAT_OUT=none STUB_STACK_STATUS=t-network=DELETE_IN_PROGRESS -- --yes || { cat "$WORK/out2n14d"; fail "a network stack being deleted stopped the teardown"; }
+# A stack whose first change set never ran holds nothing and never settles: it must stay deletable.
+nat_reset; td_nat out2n14e STUB_NAT_EIP=owned STUB_NAT_OUT=none STUB_STACK_STATUS=t-network=REVIEW_IN_PROGRESS -- --yes || { cat "$WORK/out2n14e"; fail "a network stack in REVIEW_IN_PROGRESS stopped the teardown"; }
+has "delete-stack --stack-name t-network"
+# A capture that names the address is enough to go on, however the stack is changing (seen at once or on the second read).
+nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"
+td_nat out2n14f STUB_NAT_EIP=owned STUB_NAT_OUT=none STUB_STACK_STATUS=t-network=UPDATE_IN_PROGRESS -- --yes || { cat "$WORK/out2n14f"; fail "an updating network stack whose capture names the address stopped the teardown"; }
+has "delete-stack --stack-name t-network"
+rm -f "$WORK/net-race"; nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"
+td_nat out2n14g STUB_NAT_EIP=owned STUB_NAT_OUT=none STUB_NET_RACE="$WORK/net-race" -- --yes || { cat "$WORK/out2n14g"; fail "an update that began between the reads stopped a teardown whose capture names the address"; }
+has "delete-stack --stack-name t-network"
+# A parameter file whose last line has no newline: the key is added on a line of its own.
+nat_reset; printf 'VpcCidr=10.20.0.0/16' > "$STATE/params/00-network"
+td_nat out2n13d STUB_NAT_EIP=owned -- --yes || fail "the keep with an unterminated parameter file failed"
+grep -qx 'VpcCidr=10.20.0.0/16' "$STATE/params/00-network" || fail "the last parameter was damaged: $(tr '\n' '|' < "$STATE/params/00-network")"
+[ "$(cap_param)" = eipalloc-REAL ] || fail "the kept address was not on a line of its own"
+# A write that fails while the new lines are added is a failure of the rewrite (the ones before it
+# were not the only thing that could go wrong).
+: > "$WORK/empty.env"
+gen_src="$(sed -n '/^gen_env() {/,/^}/p' "$ECS/teardown.sh")"; rc=0
+( eval "$gen_src"; gen_env K v "$WORK/empty.env" > /dev/full ) 2>/dev/null || rc=$?
+[ "$rc" != 0 ] || fail "gen_env reported success for a line it could not write"
+# A capture that cannot be read is not rewritten from what could be read of it.
+nat_reset; chmod a-r "$STATE/env"; rc=0
+td_nat out2n13 STUB_NAT_EIP=owned -- --yes --release-nat-eip || rc=$?
+chmod u+r "$STATE/env"
+[ "$rc" != 0 ] || fail "an unreadable capture did not stop the teardown"
+hasnt "delete-stack"
+cmp -s "$STATE/env" "$WORK/env.keep" || fail "an unreadable capture was rewritten"
+# A parameter file that cannot be read is not replaced by the one line written to it: the release
+# is done, the run says the record is not, and what was there stays.
+nat_reset; chmod a-r "$STATE/params/00-network"; rc=0
+td_nat out2n14 STUB_NAT_EIP=owned -- --yes --release-nat-eip || rc=$?
+chmod u+r "$STATE/params/00-network"
+{ [ "$rc" = 1 ] && grep -q "could not write NatEipAllocationId" "$WORK/out2n14"; } || { cat "$WORK/out2n14"; fail "a failed rewrite of the parameters ended in success ($rc)"; }
+cmp -s "$STATE/params/00-network" "$WORK/00-network.keep" || fail "an unreadable parameter file was replaced"
+# A re-run after the network stack is gone reads the address from the capture.
+nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"
+td_nat out2n7 STUB_NAT_EIP=owned STUB_NETWORK_GONE=1 -- --yes --release-nat-eip || { cat "$WORK/out2n7"; fail "the re-run failed"; }
+has "ec2 release-address --allocation-id eipalloc-REAL"; hasnt "delete-stack --stack-name t-network"
+# --dry-run prints the release and writes nothing.
+nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"
+td_nat out2n8 STUB_NAT_EIP=owned -- --yes --release-nat-eip --dry-run || fail "--dry-run failed"
+grep -q "DRY: ec2 release-address --allocation-id eipalloc-REAL" "$WORK/out2n8" || fail "--dry-run did not show the release"
+hasnt "ec2 release-address --allocation-id eipalloc-REAL"
+[ -z "$(cap_fate)" ] || fail "--dry-run wrote the capture"
+# Both flags at once are refused before anything is read.
+nat_reset; rc=0; td_nat out2n9 STUB_NAT_EIP=owned -- --yes --keep-nat-eip --release-nat-eip || rc=$?
+[ "$rc" = 2 ] || fail "both flags were accepted ($rc)"
+hasnt "delete-stack"
+# With a terminal and --yes the run asks after the FQDN: "n" releases, an empty answer keeps.
+cat > "$WORK/pty-td.py" <<'PYEOF'
+import os, pty, select, sys, time
+answers = dict(a.split("=", 1) for a in sys.argv[1].split(",")); cmd = sys.argv[2:]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(cmd[0], cmd)
+out = b""; seen = set(); deadline = time.time() + 60
+while time.time() < deadline:
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if not r:
+        continue
+    try:
+        chunk = os.read(fd, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    out += chunk
+    for key, ans in answers.items():
+        if key not in seen and out.rstrip().endswith(key.encode() + b":"):
+            seen.add(key); time.sleep(0.2); os.write(fd, ans.encode() + b"\n")
+if time.time() >= deadline:
+    os.kill(pid, 9); os.waitpid(pid, 0)
+    sys.stdout.buffer.write(out + b"\n[pty-td: timed out waiting for the child]\n")
+    sys.exit(124)
+_, status = os.waitpid(pid, 0)
+sys.stdout.buffer.write(out)
+sys.exit(os.waitstatus_to_exitcode(status))
+PYEOF
+for ans in n ""; do
+  nat_reset
+  STUB_NAT_EIP=owned python3 -I "$WORK/pty-td.py" "(af.example.test)=af.example.test,[Y/n]=$ans" \
+    "$ECS/teardown.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out2n10" 2>&1 \
+    || { cat "$WORK/out2n10"; fail "the run on a terminal failed (answer '$ans')"; }
+  grep -q "keep the NAT Elastic IP 203.0.113.5" "$WORK/out2n10" || fail "the terminal was not asked about the address"
+  if [ "$ans" = n ]; then
+    has "ec2 release-address --allocation-id eipalloc-REAL"; [ "$(cap_fate)" = released ] || fail "n did not release"
+  else
+    hasnt "release-address"; [ "$(cap_fate)" = kept ] || fail "an empty answer did not keep"
+  fi
+done
+nat_reset
+
+echo "== case 2-cpwait: teardown counts the residue only once the CP's task is STOPPED =="
+# runningCount reads 0 as soon as the task starts stopping, and the stopping CP still raised a
+# slot after the count (measured). With STUB_CP_TASK=stopping the late slot exists only once the
+# task has been read as STOPPED, so a count taken earlier misses it.
+# stopping-stopped lists the task only under desired STOPPED, the way ECS does after desired 0.
+for task in stopping stopping-stopped; do
+  : > "$LOG"
+  STUB_CP_TASK=$task STUB_SLOTS_LATE=1 \
+    "$ECS/teardown.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out2w" </dev/null
+  [ "$(grep -c "describe-tasks.*cptask1.*lastStatus" "$LOG")" -ge 2 ] || fail "$task: teardown did not read the CP's task until STOPPED"
+  order_again "cptask1 --query tasks[?lastStatus" "ec2 describe-instances"
+  has "ec2 terminate-instances --instance-ids i-late-slot"
+done
+# Setting desired 0 failed for a reason other than the service being gone: still waited on.
+: > "$LOG"
+STUB_CP_SERVICE=throttle STUB_CP_TASK=stopping STUB_SLOTS_LATE=1 \
+  "$ECS/teardown.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out2w1" 2>&1 </dev/null
+has "ec2 terminate-instances --instance-ids i-late-slot"
+grep -q "could not set af-t-ingress-cp to desired 0" "$WORK/out2w1" || fail "a failed desired 0 was not reported: $(tail -3 "$WORK/out2w1")"
+# A task that never stops, or one that cannot be read: the cleanup still runs (a re-run needs
+# it to), but the run fails and says to re-run once the CP has stopped.
+for knob in STUB_CP_TASK=stuck STUB_CP_TASK=fail; do
+  : > "$LOG"
+  if env "$knob" AF_CP_TASK_WAIT_SEC=0 \
+       "$ECS/teardown.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out2w2" 2>&1 </dev/null; then
+    fail "$knob: teardown reported success without a confirmed-stopped CP"
+  fi
+  grep -q "could not confirm that the CP's task is STOPPED" "$WORK/out2w2" || fail "$knob: no warning at step 1: $(tail -3 "$WORK/out2w2")"
+  grep -q "re-run: deploy/aws/ecs/teardown.sh --profile p --region ap-northeast-1 --stack t-ingress --yes" "$WORK/out2w2" \
+    || fail "$knob: the failed run did not say how to re-run: $(tail -3 "$WORK/out2w2")"
+  has "cloudformation delete-stack --stack-name t-network"
+done
+# A re-run after the CP service (or the cluster) is gone has no task to wait for and succeeds.
+for svc in gone inactive nocluster; do
+  : > "$LOG"
+  STUB_CP_SERVICE=$svc STUB_CP_TASK=stuck AF_CP_TASK_WAIT_SEC=0 \
+    "$ECS/teardown.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out2w3" 2>&1 </dev/null \
+    || fail "$svc: teardown failed after the CP service was already gone: $(tail -3 "$WORK/out2w3")"
+  hasnt "list-tasks --cluster t-cluster --service-name af-t-ingress-cp"
+  grep -q "no CP service left to stop" "$WORK/out2w3" || fail "$svc: a gone CP service was not reported: $(tail -3 "$WORK/out2w3")"
+done
+# --dry-run writes nothing, so there is no stop to wait for.
+: > "$LOG"
+STUB_CP_TASK=stuck AF_CP_TASK_WAIT_SEC=0 \
+  "$ECS/teardown.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes --dry-run > "$WORK/out2w4" 2>&1 </dev/null \
+  || fail "a dry run failed on the CP wait: $(tail -3 "$WORK/out2w4")"
+hasnt "list-tasks --cluster t-cluster --service-name af-t-ingress-cp"
+
+echo "== case 2a: an SsmPrefix inside /af-ws/ survives the sweep unless --purge-secrets (#4894) =="
+# The default prefix: --purge-secrets deletes /af-cp/*, and without it case 2 above showed
+# none of it goes.
+: > "$LOG"
+"$ECS/teardown.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes --purge-secrets > "$WORK/out2a0" </dev/null
+has "ssm delete-parameter --name /af-cp/cookie-secret"
+has "ssm delete-parameter --name /af-cp/master-key"
+# A prefix below /af-ws/: the rest of /af-ws/ is swept, the secrets are not.
+: > "$LOG"
+STUB_SSM_PREFIX=/af-ws/cp "$ECS/teardown.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out2a1" </dev/null
+has "ssm delete-parameter --name /af-ws/alice"
+has "ssm delete-parameter --name /af-ws/cpx/stale"
+hasnt "ssm delete-parameter --name /af-ws/cp/"
+grep -q "keeping /af-ws/cp/\* (2) inside /af-ws/" "$WORK/out2a1" || fail "the sweep did not say it kept the SsmPrefix subtree"
+grep -q "kept: .*/af-ws/cp/\*" "$WORK/out2a1" || fail "the summary did not name the kept SsmPrefix"
+: > "$LOG"
+STUB_SSM_PREFIX=/af-ws/cp "$ECS/teardown.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes --purge-secrets > "$WORK/out2a2" </dev/null
+has "ssm delete-parameter --name /af-ws/alice"
+has "ssm delete-parameter --name /af-ws/cp/cookie-secret"
+has "ssm delete-parameter --name /af-ws/cp/master-key"
+# SsmPrefix=/af-ws itself: everything under it is the secrets' subtree, so nothing is swept
+# and the operator is told what that leaves behind.
+: > "$LOG"
+STUB_SSM_PREFIX=/af-ws "$ECS/teardown.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out2a4" </dev/null
+hasnt "ssm delete-parameter --name /af-ws/"
+grep -q "SsmPrefix is /af-ws itself" "$WORK/out2a4" || fail "SsmPrefix=/af-ws kept the whole sweep without saying so"
+: > "$LOG"
+STUB_SSM_PREFIX=/af-ws "$ECS/teardown.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes --purge-secrets > "$WORK/out2a5" </dev/null
+has "ssm delete-parameter --name /af-ws/alice"
+has "ssm delete-parameter --name /af-ws/engines/llm/active"
+has "ssm delete-parameter --name /af-ws/master-key"
+# The live SsmPrefix cannot be read: the capture's value is used, and with no value in the
+# capture either nothing under /af-ws/ is swept on the /af-cp guess.
+cp "$STATE/params/30-ingress" "$WORK/30-ingress.orig"
+sed -i 's|^SsmPrefix=.*|SsmPrefix=/af-ws/cp|' "$STATE/params/30-ingress"
+: > "$LOG"
+STUB_SSM_PREFIX=/af-ws/cp STUB_SSM_PREFIX_UNREADABLE=1 \
+  "$ECS/teardown.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out2a6" </dev/null
+has "ssm delete-parameter --name /af-ws/alice"
+hasnt "ssm delete-parameter --name /af-ws/cp/"
+sed -i '/^SsmPrefix=/d' "$STATE/params/30-ingress"
+: > "$LOG"
+STUB_SSM_PREFIX=/af-ws/cp STUB_SSM_PREFIX_UNREADABLE=1 \
+  "$ECS/teardown.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out2a7" </dev/null
+hasnt "ssm delete-parameter --name /af-ws/"
+grep -q "SsmPrefix could not be read" "$WORK/out2a7" || fail "an unread SsmPrefix kept /af-ws/ without saying why"
+: > "$LOG"
+STUB_SSM_PREFIX=/af-ws/cp STUB_SSM_PREFIX_UNREADABLE=1 \
+  "$ECS/teardown.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes --purge-secrets > "$WORK/out2a8" </dev/null
+has "ssm delete-parameter --name /af-ws/cp/cookie-secret"
+cp "$WORK/30-ingress.orig" "$STATE/params/30-ingress"
+
 echo "== case 2b: standup refuses a retain data stack name its backup vault cannot carry =="
 : > "$LOG"
 if "$ECS/standup.sh" --profile p5 --region ap-northeast-1 --stack t-ingress > "$WORK/out2b" 2>&1 </dev/null; then
@@ -732,6 +1278,7 @@ grep -q "deploy --stack-name t-data .*CAPABILITY_AUTO_EXPAND" "$LOG" || fail "10
 grep -q "deploy --stack-name t-data .*CAPABILITY_IAM" "$LOG" || fail "10-data needs CAPABILITY_IAM (the EFS backup role)"
 grep -q "deploy --stack-name t-platform .*CAPABILITY_NAMED_IAM" "$LOG" || fail "20-platform needs CAPABILITY_NAMED_IAM"
 grep -q "deploy --stack-name t-pool .*CAPABILITY_NAMED_IAM" "$LOG" || fail "40-ec2-pool needs CAPABILITY_NAMED_IAM"
+grep -q "deploy --stack-name t-pool .*DataStackName=t-data" "$LOG" || fail "standup.sh did not name this deployment's data stack to 40-ec2-pool (the slots' NFS rule)"
 # The rebuilt pool's *new* launch template has to reach 30. Leave the old value in and both
 # CFN and the CP succeed while the slots alone never come up again.
 grep -q "deploy --stack-name t-ingress .*Ec2SlotLaunchTemplate=lt-NEW" "$LOG" || fail "30-ingress got a stale launch template"
@@ -1148,6 +1695,8 @@ VERSION=9.9.9-dev-test STUB_ECR_HAS=1 STUB_ENGINES_LIVE=1 STUB_ENGINES_PRE_P6=1 
 # pool left on an old template launches every future slot without it.
 grep -q "deploy --stack-name t-pool .*40-ec2-pool.yaml.*CAPABILITY_NAMED_IAM" "$LOG" \
   || fail "update.sh did not redeploy the slot pool (new slots would miss the IMDS block)"
+grep -q "deploy --stack-name t-pool .*--parameter-overrides DataStackName=t-data" "$LOG" \
+  || fail "update.sh did not name this deployment's data stack to 40-ec2-pool (the slots' NFS rule)"
 grep -q "deploy --stack-name af-ecs-engines .*--parameter-overrides LlmEnabled=true ImageEnabled=true" "$LOG" \
   || fail "update.sh did not carry the roles over (this update would delete both engine services)"
 grep -q "LlmEnabled=true (it was implied by LlmModelS3Key" "$WORK/out3h" \
@@ -1208,8 +1757,8 @@ grep -q "DRY: aws cloudformation deploy --stack-name af-ecs-engines .*--paramete
   || fail "--dry-run did not show the planned translation"
 hasnt "cloudformation deploy --stack-name af-ecs-engines --template-file"   # nothing was run
 
-echo "== case 3h-home: update.sh stops before anything runs when 10-data lacks HomeOpsEfsRoleArn / CpDataEfsId or cannot be found =="
-for knob in STUB_NO_HOME_ROLE STUB_NO_CP_DATA STUB_INGRESS_UNREADABLE; do
+echo "== case 3h-home: update.sh stops before anything runs when 10-data lacks HomeOpsEfsRoleArn / CpDataEfsId / HomeOpsSgId or cannot be found =="
+for knob in STUB_NO_HOME_ROLE STUB_NO_CP_DATA STUB_NO_HOME_SG STUB_INGRESS_UNREADABLE; do
   : > "$LOG"
   if env "$knob=1" VERSION=9.9.9-dev-test STUB_ECR_HAS=1 \
     "$ECS/update.sh" --profile p4 --region ap-northeast-1 --stack t-ingress > "$WORK/out3hh" 2>&1; then
@@ -1360,6 +1909,26 @@ upd() { # upd <out> [VAR=val ...]: update.sh on p4; fails the test when it fails
     --stack t-ingress > "$WORK/$out" 2>&1 || { cat "$WORK/$out"; fail "update.sh failed ($out)"; }
 }
 cs_line() { grep "create-change-set --stack-name $1 --change-set-name af-clear-" "$LOG" || true; }
+# The switch TO the gateway (#4399): workspaces must not be routed through it before the CP holds
+# its token. update.sh cannot stop a 00-network deploy that already moved the route, but it says so.
+echo "== case 4i-egress-order: update.sh and the order of the gateway switch (#4399) =="
+GWENV="STUB_EGRESS_ADDR=10.20.0.50:3128 STUB_EGRESS_SECRET=$SECRET_ARN"
+# shellcheck disable=SC2086
+upd outo1 $GWENV
+grep -q "WARNING: t-network already routes workspaces through the egress gateway" "$WORK/outo1" \
+  || fail "update.sh did not warn that the route moved before the CP held the token"
+# shellcheck disable=SC2086
+upd outo2 $GWENV STUB_GW_ROUTE=false
+if grep -q "already routes workspaces" "$WORK/outo2"; then fail "update.sh warned although the route is still on the NAT"; fi
+grep -q "NEXT: the Control Plane has the egress token" "$WORK/outo2" \
+  || fail "update.sh did not name the second step (GatewayRouteEnabled=true)"
+# shellcheck disable=SC2086
+upd outo3 $GWENV STUB_ING_EGRESS="$SECRET_ARN"
+if grep -q "already routes workspaces" "$WORK/outo3"; then fail "update.sh warned although the CP already holds the token"; fi
+if grep -q "NEXT: the Control Plane" "$WORK/outo3"; then fail "update.sh asked for GatewayRouteEnabled=true while the route is already on"; fi
+upd outo4
+if grep -qE "already routes workspaces|NEXT: the Control Plane" "$WORK/outo4"; then fail "update.sh talked about the gateway on a nat-gateway deployment"; fi
+
 # The switch back to nat-gateway: the ingress stack still has the gateway's secret.
 upd outc1 STUB_ING_EGRESS="$SECRET_ARN"
 l="$(cs_line t-ingress)"
@@ -2115,6 +2684,51 @@ printf 'GithubLoginSecret=on\n' >> "$STATE/params/30-ingress"
 STUB_NO_GH_KEY=1 "$ECS/standup.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out3b5" 2>&1 </dev/null \
   || fail "GithubLoginSecret=on was refused for the missing legacy github-client-secret: $(tail -3 "$WORK/out3b5")"
 cp "$WORK/params-30-saved" "$STATE/params/30-ingress"
+# Web Push (#4883): the switch needs its VAPID key in SSM and a usable contact.
+printf 'WebPush=on\nWebPushSubject=mailto:ops@example.com\n' >> "$STATE/params/30-ingress"
+: > "$LOG"
+if STUB_NO_PUSH_KEY=1 "$ECS/standup.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes \
+     > "$WORK/out3b6" 2>&1 </dev/null; then
+  fail "standup went on although WebPush=on and the SSM parameter is missing"
+fi
+grep -q "no SSM /af-cp/web-push-vapid-key (WebPush=on)" "$WORK/out3b6" \
+  || fail "the missing VAPID key was not named: $(tail -3 "$WORK/out3b6")"
+hasnt "cloudformation deploy --stack-name t-network"
+: > "$LOG"
+"$ECS/standup.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out3b7" 2>&1 </dev/null \
+  || fail "WebPush=on with the key and a contact was refused: $(tail -3 "$WORK/out3b7")"
+grep -q "deploy --stack-name t-ingress .*WebPush=on" "$LOG" || fail "WebPush=on did not reach 30-ingress"
+grep -q "deploy --stack-name t-ingress .*WebPushSubject=mailto:ops@example.com" "$LOG" \
+  || fail "WebPushSubject did not reach 30-ingress with WebPush=on (the template's Rule would refuse it)"
+# A contact the CP would reject (pushsrv.validSubject) is refused up front, before anything is built.
+for bad in ops@example.com mailto:bogus mailto: "mailto:a b@example.com" "mailto:a@example.com,broken" https:// https:///missing-host https://example.com:invalid http://example.com; do
+  cp "$WORK/params-30-saved" "$STATE/params/30-ingress"
+  printf 'WebPush=on\nWebPushSubject=%s\n' "$bad" >> "$STATE/params/30-ingress"
+  : > "$LOG"
+  if "$ECS/standup.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes \
+       > "$WORK/out3b8" 2>&1 </dev/null; then
+    fail "standup went on although WebPushSubject '$bad' is not a contact the CP accepts"
+  fi
+  grep -q "WebPush=on needs WebPushSubject" "$WORK/out3b8" || fail "the bad contact '$bad' was not named: $(tail -3 "$WORK/out3b8")"
+  hasnt "cloudformation deploy --stack-name t-network"
+done
+# Contacts the CP accepts go through: an https URL (any case of the scheme, with a port), and
+# surrounding blanks (the CP trims them).
+for good in "https://example.com:8443/contact" "HTTPS://example.com" " mailto:ops@example.com "; do
+  cp "$WORK/params-30-saved" "$STATE/params/30-ingress"
+  printf 'WebPush=on\nWebPushSubject=%s\n' "$good" >> "$STATE/params/30-ingress"
+  : > "$LOG"
+  "$ECS/standup.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out3b8" 2>&1 </dev/null \
+    || fail "WebPushSubject '$good' was refused: $(tail -3 "$WORK/out3b8")"
+  grep -qF "WebPushSubject=$good" "$LOG" || fail "WebPushSubject '$good' did not reach 30-ingress"
+done
+# With the switch off the key is not needed and the knobs are not looked at.
+cp "$WORK/params-30-saved" "$STATE/params/30-ingress"
+printf 'WebPush=off\nWebPushSubject=junk\n' >> "$STATE/params/30-ingress"
+: > "$LOG"
+STUB_NO_PUSH_KEY=1 "$ECS/standup.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out3b9" 2>&1 </dev/null \
+  || fail "WebPush=off was refused for the missing VAPID key or the contact: $(tail -3 "$WORK/out3b9")"
+cp "$WORK/params-30-saved" "$STATE/params/30-ingress"
 
 echo "== case 3c: teardown empties the bucket before deleting 20-platform =="
 # CFN cannot delete a bucket that still has contents. Skip this and 20-platform stops at
@@ -2619,6 +3233,50 @@ grep -q "nat gateway   : deleted" "$WORK/out4k" || fail "status did not say the 
 grep -q "re-stop Lambda t-data-RestopFunction-1" "$WORK/out4k" || fail "status did not name the re-stop Lambda"
 hasnt "cloudformation deploy"; hasnt "add-tags-to-resource"
 
+echo "== case 4k2: --status shows a golden bake that workspaces-up cannot see =="
+: > "$LOG"
+"$ECS/pause.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --status > "$WORK/out4k2a" 2>&1 </dev/null
+grep -q "golden bake   : (none)" "$WORK/out4k2a" || fail "status did not say no golden bake is running"
+: > "$LOG"
+STUB_GOLDEN=service \
+  "$ECS/pause.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --status > "$WORK/out4k2b" 2>&1 </dev/null \
+  || fail "status exited non-zero with a golden service running"
+grep -q "golden bake   : .*af-ws-af-golden-af-golden-seed (service running)" "$WORK/out4k2b" || fail "status did not show the golden seed service"
+grep -q "workspaces up : af-ws-alice *$" "$WORK/out4k2b" || fail "the workspaces-up line changed"
+: > "$LOG"
+STUB_GOLDEN=task STUB_WS_TASKS=stuck \
+  "$ECS/pause.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --status > "$WORK/out4k2c" 2>&1 </dev/null \
+  || fail "status exited non-zero with a golden task alive"
+grep -q "golden bake   : .*af-ws-af-golden-af-golden-probe (task not STOPPED)" "$WORK/out4k2c" || fail "status did not show the golden task"
+: > "$LOG"
+STUB_WS_TASKS=fail \
+  "$ECS/pause.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --status > "$WORK/out4k2d" 2>&1 </dev/null \
+  || fail "status exited non-zero when the tasks could not be read"
+grep -q "golden bake   : (cannot tell" "$WORK/out4k2d" || fail "an unreadable task list was reported as none"
+for g in arm; do
+  : > "$LOG"
+  STUB_GOLDEN=$g "$ECS/pause.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --status > "$WORK/out4k2e" 2>&1 </dev/null
+  grep -q "golden bake   : .*af-ws-af-golden-af-golden-probe-arm64 (service running)" "$WORK/out4k2e" || fail "status missed the arm64 probe service"
+done
+: > "$LOG"
+STUB_GOLDEN=armtask STUB_WS_TASKS=stuck "$ECS/pause.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --status > "$WORK/out4k2f" 2>&1 </dev/null
+grep -q "golden bake   : .*af-ws-af-golden-af-golden-seed-arm64 (task not STOPPED)" "$WORK/out4k2f" || fail "status missed the arm64 seed task"
+: > "$LOG"
+STUB_GOLDEN=lookalike STUB_WS_TASKS=stuck "$ECS/pause.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --status > "$WORK/out4k2g" 2>&1 </dev/null
+grep -q "golden bake   : (none)" "$WORK/out4k2g" || fail "status named a service or task that only starts like a bake"
+: > "$LOG"
+STUB_GOLDEN=service STUB_WS_FAILURES=1 "$ECS/pause.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --status > "$WORK/out4k2h" 2>&1 </dev/null
+grep -q "golden bake   : (cannot tell" "$WORK/out4k2h" || fail "a service in failures[] was reported as not running"
+: > "$LOG"
+STUB_GOLDEN=task STUB_WS_TASKS=stuck STUB_TASK_FAILED=1 "$ECS/pause.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --status > "$WORK/out4k2i" 2>&1 </dev/null
+grep -q "golden bake   : (cannot tell" "$WORK/out4k2i" || fail "a task in failures[] was reported as stopped"
+# failures[] reaches only the second describe (the golden tasks'): the first one's answer must
+# not be trusted on its own.
+: > "$LOG"
+STUB_GOLDEN=task STUB_WS_TASKS=stuck STUB_GOLDEN_TASK_FAILED=1 "$ECS/pause.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --status > "$WORK/out4k2j" 2>&1 </dev/null
+grep -q "golden bake   : (cannot tell" "$WORK/out4k2j" || fail "a failure that came only with the second describe was dropped"
+hasnt "update-service"; hasnt "stop-instances"
+
 echo "== case 4l: a capture taken while paused (NatEnabled=false) still stands up WITH a NAT =="
 STATE6="$AF_DEPLOY_STATE_DIR/p6.ap-northeast-1.t-ingress"
 mkdir -p "$STATE6/params"
@@ -2635,6 +3293,12 @@ echo "GatewayEnabled=false" >> "$STATE6/params/00-network"
 "$ECS/standup.sh" --profile p6 --region ap-northeast-1 --stack t-ingress --yes --dry-run > "$WORK/out4l2" </dev/null
 grep -q "GatewayEnabled=true" "$WORK/out4l2" || fail "standup did not force GatewayEnabled=true"
 if grep -q "GatewayEnabled=false" "$WORK/out4l2"; then fail "standup passed the captured GatewayEnabled=false on"; fi
+# And for a capture taken between the two halves of the gateway switch (#4399).
+echo "GatewayRouteEnabled=false" >> "$STATE6/params/00-network"
+: > "$LOG"
+"$ECS/standup.sh" --profile p6 --region ap-northeast-1 --stack t-ingress --yes --dry-run > "$WORK/out4l3" </dev/null
+grep -q "GatewayRouteEnabled=true" "$WORK/out4l3" || fail "standup did not force GatewayRouteEnabled=true"
+if grep -q "GatewayRouteEnabled=false" "$WORK/out4l3"; then fail "standup passed the captured GatewayRouteEnabled=false on"; fi
 
 echo "== case 4l-eip: a handed-back workspace egress address is checked before anything is built (#2728) =="
 STATE7="$AF_DEPLOY_STATE_DIR/p7.ap-northeast-1.t-ingress"
@@ -2781,5 +3445,385 @@ echo "== case 7d: a recovery point that will not go is reported, not waited on f
 STUB_RP_STUCK=1 AF_VAULT_WAIT_TRIES=2 AF_VAULT_WAIT_SEC=0 \
   "$ECS/teardown.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --yes --purge-retained > "$WORK/out7d" </dev/null
 grep -q "1 recovery points still in t-data-efs-1a2b3c4d" "$WORK/out7d" || fail "a stuck recovery point went unreported"
+
+echo "== case 7e: retain — file systems an earlier teardown kept are planned and counted, not deleted (#5877) =="
+: > "$LOG"
+STUB_EARLIER_EFS=1 \
+  "$ECS/teardown.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out7e" </dev/null
+hasnt "efs delete-file-system"
+# The plan names every file system of this stack, the live stack's first and then the earlier cycles'
+# (never the decoys: other stacks, no tags, a reused stack name with another logical ID, the text None).
+grep -q "EFS fs-1 fs-cp fs-old1 fs-old2 are kept" "$WORK/out7e" || fail "the plan did not name exactly this stack's file systems"
+# The sweep counted the earlier ones too, not the live stack's two alone, and not the decoys.
+grep -q "efs (kept by retain) *4$" "$WORK/out7e" || fail "the sweep did not count exactly the four file systems kept by retain"
+# Found by CloudFormation's own tags, never by a Name.
+has "aws:cloudformation:stack-name"
+has "aws:cloudformation:logical-id"
+# A response may leave Tags out altogether; join() of that is a type error, so rows without Tags go first.
+has "FileSystems[?Tags].["
+! grep -F "efs describe-file-systems" "$LOG" | grep -qF "Name" || fail "an EFS lookup used a Name"
+
+echo "== case 7f: retain + --purge-retained — the earlier file systems go too, the decoys never, the sweep says 0 only when they are gone (#5877) =="
+: > "$LOG"
+STUB_EARLIER_EFS=1 \
+  "$ECS/teardown.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --yes --purge-retained > "$WORK/out7f" </dev/null
+for fs in fs-1 fs-cp fs-old1 fs-old2; do
+  order "cloudformation wait stack-delete-complete --stack-name t-network" "efs delete-file-system --file-system-id $fs"
+done
+# Another stack's file system, an untagged one, a stack whose name only starts like ours, a reused
+# stack name with another logical ID: all stay.
+hasnt "--file-system-id fs-other"
+grep -q "efs filesystems *0$" "$WORK/out7f" || fail "the sweep did not report 0 after every file system of this stack was deleted"
+# With --dry-run nothing is deleted, so the sweep must still see all four rather than say 0.
+: > "$LOG"
+STUB_EARLIER_EFS=1 \
+  "$ECS/teardown.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --yes --purge-retained --dry-run > "$WORK/out7g" </dev/null
+hasnt "efs delete-file-system"
+grep -q "DRY: efs delete-file-system --file-system-id fs-old1" "$WORK/out7g" || fail "dry-run did not print the earlier file system's deletion"
+grep -q "efs filesystems *4$" "$WORK/out7g" || fail "the dry-run sweep did not count the file systems still there"
+
+echo "== case 7i: a rerun after the stack is gone (no EfsId, no CpDataEfsId) still finds them by tag (#5877) =="
+: > "$LOG"
+STUB_EARLIER_EFS=1 STUB_NO_EFS_ID=1 STUB_NO_CP_DATA=1 \
+  "$ECS/teardown.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --yes --purge-retained > "$WORK/out7i" </dev/null
+for fs in fs-1 fs-cp fs-old1 fs-old2; do has "efs delete-file-system --file-system-id $fs"; done
+hasnt "--file-system-id fs-other"
+
+echo "== case 7j: a failed EFS listing is not an empty one (#5877) =="
+: > "$LOG"
+rc=0
+STUB_EARLIER_EFS=1 STUB_EFS_LIST_FAIL=1 \
+  "$ECS/teardown.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --yes --purge-retained > "$WORK/out7j" 2>&1 </dev/null || rc=$?
+[ "$rc" != 0 ] || fail "--purge-retained went on without being able to list the file systems"
+grep -q "refusing --purge-retained without the EFS list" "$WORK/out7j" || fail "the refusal did not say why"
+hasnt "delete-stack"
+hasnt "efs delete-file-system"
+# Without the purge the run goes on, says the plan is incomplete, and the sweep, whose listing fails
+# too while every known ID is "not found", shows the count as unknown rather than 0.
+: > "$LOG"
+STUB_EARLIER_EFS=1 STUB_EFS_LIST_FAIL=1 STUB_EFS_ID_MODE=gone \
+  "$ECS/teardown.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out7k" 2>&1 </dev/null
+grep -q "could not list the EFS file systems" "$WORK/out7k" || fail "the incomplete plan was not announced"
+grep -q "efs (kept by retain) *unknown (0 confirmed" "$WORK/out7k" || fail "the sweep printed a number for a count it could not verify"
+
+echo "== case 7l: a lookup by ID tells 'not found' from 'could not look', and ignores stderr (#5877) =="
+: > "$LOG"
+STUB_EFS_ID_MODE=mixed \
+  "$ECS/teardown.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out7l" 2>&1 </dev/null
+# fs-1 was refused, and its message even contains the word FileSystemNotFound (a role name): not
+# confirmed, not gone, count unknown. fs-cp was really not found (gone).
+grep -q "efs (kept by retain) *unknown (0 confirmed there, could not check: fs-1;" "$WORK/out7l" || fail "a refused lookup was taken for a deleted or a confirmed file system"
+: > "$LOG"
+STUB_EFS_ID_MODE=warn \
+  "$ECS/teardown.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out7m" 2>&1 </dev/null
+# One real file system plus a CLI warning on stderr: one, not two, and nothing unknown.
+grep -q "efs (kept by retain) *1$" "$WORK/out7m" || fail "a CLI warning on stderr was counted as a file system"
+
+echo "== case 7n: the real EFS query on raw responses — Tags left out, empty, the text None (#5877) =="
+# The stub returns rows already shaped by the query, so it cannot catch a type error in the query
+# itself. Where the jmespath module exists, run the query teardown.sh sends on raw responses.
+if python3 -c 'import jmespath' 2>/dev/null; then
+  python3 - "$ECS/teardown.sh" <<'PY' || fail "the EFS query failed or selected the wrong rows on raw responses"
+import re, sys, jmespath
+m = re.search(r'--query "(FileSystems\[\?Tags\]\.\[[^"]*)"', open(sys.argv[1]).read())
+assert m, "query not found"
+tag = lambda k, v: {"Key": k, "Value": v}
+resp = {"FileSystems": [
+  {"FileSystemId": "fs-a", "Tags": [tag("aws:cloudformation:stack-name", "t-data"), tag("aws:cloudformation:logical-id", "FileSystem")]},
+  {"FileSystemId": "fs-notags"},
+  {"FileSystemId": "fs-empty", "Tags": []},
+  {"FileSystemId": "fs-none", "Tags": [tag("aws:cloudformation:stack-name", "None"), tag("aws:cloudformation:logical-id", "FileSystem")]},
+  {"FileSystemId": "fs-nameonly", "Tags": [tag("Name", "af-t-data-efs")]},
+]}
+rows = jmespath.search(m.group(1), resp)
+assert rows == [["fs-a", "t-data", "FileSystem"], ["fs-none", "None", "FileSystem"], ["fs-nameonly", "", ""]], rows
+PY
+else
+  echo "    (skipped: python3 has no jmespath module)"
+fi
+
+echo "== case 7h: persistence=delete — an earlier retain period's file systems are named and counted, never deleted (#5877) =="
+: > "$LOG"
+STUB_EARLIER_EFS=1 STUB_LIVE_EFS_GONE=1 \
+  "$ECS/teardown.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes --purge-retained > "$WORK/out7h" </dev/null
+hasnt "efs delete-file-system"
+grep -q "efs kept *: fs-old1 fs-old2 .*persistence=delete" "$WORK/out7h" || fail "the plan did not name the earlier file systems and how to delete them"
+grep -q "efs filesystems *2$" "$WORK/out7h" || fail "the sweep did not count the earlier file systems"
+
+echo "== case 8: a first build from deploy/aws/ecs/example/ (#5743) =="
+# The examples are the only parameter set a first build has, so they are held to what the
+# templates declare: a key CloudFormation does not know is refused by `deploy` after 00-20 are
+# already built, and a parameter without a Default must be given. Both are read from the
+# template's Parameters: section only (a resource of the same name elsewhere does not count).
+tpl_params() { # tpl_params <template> <declared|required> — one name per line
+  awk -v want="$2" '
+    /^[A-Za-z]/ { inp = ($0 ~ /^Parameters:/); next }
+    !inp { next }
+    /^[[:space:]]*(#|$)/ { next }
+    { match($0, /^ */); w = RLENGTH; key = substr($0, w + 1)
+      if (key !~ /^[A-Za-z0-9_]+:/) next
+      sub(/:.*$/, "", key)
+      if (!ind) ind = w
+      if (w == ind) { name = key; decl[name] = 1; req[name] = 1 }
+      else if (key == "Default" && name != "") delete req[name] }
+    END { if (want == "required") { for (k in req) print k } else { for (k in decl) print k } }' "$1"
+}
+ex_check() { # ex_check <dir> — every Key= is a declared parameter, and every required one is given
+  local f slug key bad=0 keys
+  for f in "$1"/params/* "$1"/optional/*; do
+    [ -f "$f" ] || continue
+    slug="$(basename "$f")"
+    keys="$(grep -v '^[[:space:]]*#' "$f" | grep -v '^[[:space:]]*$' || true)"
+    # Every line is Key=Value: a line without the = reaches `deploy` as a malformed override.
+    if [ -n "$keys" ] && printf '%s\n' "$keys" | grep -vq '^[A-Za-z0-9_][A-Za-z0-9_]*='; then
+      echo "    $slug has a line that is not Key=Value" >&2; bad=1
+    fi
+    keys="$(printf '%s\n' "$keys" | sed 's/=.*//')"
+    while IFS= read -r key; do
+      [ -n "$key" ] || continue
+      tpl_params "$ECS/cfn/$slug.yaml" declared | grep -qx "$key" || { echo "    $slug declares no parameter $key" >&2; bad=1; }
+    done <<<"$keys"
+    while IFS= read -r key; do
+      [ -n "$key" ] || continue
+      printf '%s\n' "$keys" | grep -qx "$key" || { echo "    $slug has no required parameter $key" >&2; bad=1; }
+    done < <(tpl_params "$ECS/cfn/$slug.yaml" required)
+  done
+  return $bad
+}
+ex_check "$ECS/example" || fail "an example file disagrees with its template's parameters"
+# Positive controls: the check has to catch what it exists for. Cluster is a RESOURCE of
+# 20-platform, not a parameter, so a whole-file grep would let it through.
+mkdir -p "$WORK/bad/params"
+echo "Cluster=foo" > "$WORK/bad/params/20-platform"
+! ex_check "$WORK/bad" 2>/dev/null || fail "ex_check passed a key that is a resource and not a parameter (the check is blind)"
+echo "Persistence=delete" > "$WORK/bad/params/30-ingress"
+echo "LlmEnabled" > "$WORK/bad/params/60-engines"
+bad_out="$(ex_check "$WORK/bad" 2>&1 || true)"   # not a pipe into grep -q: SIGPIPE + pipefail would fail it
+case "$bad_out" in *"30-ingress has no required parameter Fqdn"*) ;; *) fail "ex_check missed a required parameter";; esac
+case "$bad_out" in *"60-engines has a line that is not Key=Value"*) ;; *) fail "ex_check missed a line without =";; esac
+
+# 8a: the files as the repository ships them are not buildable: every <fill-in> is named, and
+# nothing is deployed (with --yes too).
+: > "$LOG"
+if "$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes \
+     --params-dir "$ECS/example" --image-tag 9.9.9-dev-test > "$WORK/out8a" 2>&1 </dev/null; then
+  fail "standup built from the example as shipped, <fill-in> and all"
+fi
+for k in Fqdn HostedZoneId AllowedEmails SuperAdminEmails GoogleClientId; do
+  grep -q "30-ingress: $k=<fill-in" "$WORK/out8a" || fail "the refusal did not name $k"
+done
+hasnt "cloudformation deploy"
+# A comment line is never read, so a <fill-in> inside one (the Oidc* samples) does not stop the build.
+! grep -q "30-ingress: # " "$WORK/out8a" || fail "a comment line was counted as an unfilled value"
+# An unfilled env is named too (env is sourced as shell, so it has to be read first).
+mkdir -p "$WORK/envfill/params"; cp "$ECS"/example/params/* "$WORK/envfill/params/"
+echo 'AF_STACK_NETWORK=<fill-in: a name>' > "$WORK/envfill/env"
+if "$ECS/standup.sh" --profile pn --region ap-northeast-1 --params-dir "$WORK/envfill" --image-tag 9.9.9-dev-test > "$WORK/out8a2" 2>&1 </dev/null; then
+  fail "standup accepted an env with a <fill-in>"
+fi
+grep -q "env: AF_STACK_NETWORK=<fill-in" "$WORK/out8a2" || fail "an unfilled env was not named"
+# --image-tag is required with --params-dir, whatever the shell holds.
+if AF_IMAGE_TAG=0.0.0-from-the-shell "$ECS/standup.sh" --profile pn --region ap-northeast-1 --params-dir "$ECS/example" > "$WORK/out8a3" 2>&1 </dev/null; then
+  fail "a --params-dir build ran on AF_IMAGE_TAG from the shell"
+fi
+grep -q "needs --image-tag" "$WORK/out8a3" || fail "the missing --image-tag was not named"
+
+# 8b: filled in, it builds in order, with the names from the parameters, the tag from the command line.
+cp -r "$ECS/example" "$WORK/first"
+sed -i -e 's|^Fqdn=.*|Fqdn=af.example.test|' -e 's|^HostedZoneId=.*|HostedZoneId=ZTEST|' \
+  -e 's|^AllowedEmails=.*|AllowedEmails=a@example.test|' -e 's|^SuperAdminEmails=.*|SuperAdminEmails=a@example.test|' \
+  -e 's|^GoogleClientId=.*|GoogleClientId=gid|' "$WORK/first/params/30-ingress"
+# An indented comment is a comment: neither a fill-in nor a parameter handed to CloudFormation.
+printf '  # a note <fill-in: not a value>\n\n' >> "$WORK/first/params/10-data"
+cp -r "$WORK/first" "$WORK/first.orig"
+: > "$LOG"
+AF_IMAGE_TAG=0.0.0-from-the-shell "$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes \
+  --params-dir "$WORK/first" --image-tag 9.9.9-dev-test > "$WORK/out8b" 2>&1 </dev/null \
+  || { cat "$WORK/out8b"; fail "standup could not build from the filled-in example"; }
+grep -q "standup plan: af.example.test" "$WORK/out8b" || fail "the plan did not name the Console from params/30-ingress (a first build has no env AF_FQDN)"
+order "cloudformation deploy --stack-name af-ecs-network" "cloudformation deploy --stack-name af-ecs-data"
+order "cloudformation deploy --stack-name af-ecs-data" "cloudformation deploy --stack-name af-ecs-platform"
+order "cloudformation deploy --stack-name af-ecs-platform" "crane copy ghcr.io/k-k1/agent-fleet/control-plane:9.9.9-dev-test"
+order "crane copy ghcr.io/k-k1/agent-fleet/workspace:9.9.9-dev-test" "cloudformation deploy --stack-name af-ecs-ingress"
+grep -q "deploy --stack-name af-ecs-ingress .*Fqdn=af.example.test" "$LOG" || fail "30-ingress did not get the filled-in Fqdn"
+grep -q "deploy --stack-name af-ecs-ingress .*ImageTag=9.9.9-dev-test" "$LOG" || fail "30-ingress did not get --image-tag"
+hasnt "0.0.0-from-the-shell"
+hasnt "a note"
+hasnt "cloudformation deploy --stack-name af-ecs-ec2-pool"
+hasnt "cloudformation deploy --stack-name af-ecs-tts"
+hasnt "cloudformation deploy --stack-name af-ecs-engines"
+# Nothing was written into the directory it read, and no captured state was made.
+[ ! -e "$AF_DEPLOY_STATE_DIR/pn.ap-northeast-1" ] || fail "a --params-dir build wrote captured state"
+diff -r "$WORK/first" "$WORK/first.orig" > /dev/null || fail "standup.sh edited the directory it read"
+
+# 8b1: IAM names are account-wide. A role af-<stack>-<suffix> with no such stack in this region
+# is another deployment's (the same stack names in another region): stop before 00 is built,
+# and name the variables that rename the stacks.
+: > "$LOG"
+if STUB_IAM_ROLE=af-af-ecs-platform-ws-task STUB_PLATFORM_ABSENT=1 "$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes \
+    --params-dir "$WORK/first.orig" --image-tag 9.9.9-dev-test > "$WORK/out8b1" 2>&1 </dev/null; then
+  fail "standup built beside an IAM role of the same name from another region"
+fi
+grep -q "IAM role af-af-ecs-platform-ws-task already exists" "$WORK/out8b1" || fail "the IAM collision was not named"
+grep -q "AF_STACK_PLATFORM" "$WORK/out8b1" || fail "the IAM refusal did not say how to rename"
+hasnt "cloudformation deploy"
+
+# 8b1b: an IAM read that is refused stops the build: it is not "no such role".
+: > "$LOG"
+if STUB_IAM_DENIED=1 STUB_PLATFORM_ABSENT=1 "$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes \
+    --params-dir "$WORK/first.orig" --image-tag 9.9.9-dev-test > "$WORK/out8b1b" 2>&1 </dev/null; then
+  fail "standup built although IAM could not be read"
+fi
+grep -q "cannot read IAM role af-af-ecs-platform-cp-task" "$WORK/out8b1b" || fail "the refused IAM read was not named"
+hasnt "cloudformation deploy"
+# 8b1c: ECR repository names are fixed, so a second deployment in one region stops before 00.
+: > "$LOG"
+if STUB_ECR_REPOS="unrelated af-workspace" STUB_PLATFORM_ABSENT=1 "$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes \
+    --params-dir "$WORK/first.orig" --image-tag 9.9.9-dev-test > "$WORK/out8b1c" 2>&1 </dev/null; then
+  fail "standup built beside another deployment's ECR repositories"
+fi
+grep -q "ECR repository af-workspace already exists" "$WORK/out8b1c" || fail "the ECR collision was not named"
+hasnt "cloudformation deploy"
+# 8b1f: a role of the name exists and the platform stack of that name is built here: it is this
+# deployment's only when that stack lists it, as a role. A stack of the same name that does not
+# (another template, the role is another region's, or what it holds under the name is an
+# instance profile) is no proof of ownership.
+: > "$LOG"
+if STUB_IAM_ROLE=af-af-ecs-platform-ws-task STUB_STACK_OWNS="AWS::IAM::Role=af-af-ecs-platform-exec AWS::IAM::InstanceProfile=af-af-ecs-platform-ws-task" "$ECS/standup.sh" --profile pn --region ap-northeast-1 \
+    --params-dir "$WORK/first.orig" --image-tag 9.9.9-dev-test > "$WORK/out8b1f" 2>&1 </dev/null; then
+  fail "standup passed a role its built stack does not own"
+fi
+grep -q "IAM role af-af-ecs-platform-ws-task already exists, but stack af-ecs-platform in ap-northeast-1 does not own it" "$WORK/out8b1f" \
+  || { cat "$WORK/out8b1f"; fail "the foreign role was not named"; }
+: > "$LOG"
+STUB_IAM_ROLE=af-af-ecs-platform-ws-task STUB_STACK_OWNS="AWS::IAM::Role=af-af-ecs-platform-exec	AWS::IAM::Role=af-af-ecs-platform-ws-task" "$ECS/standup.sh" --profile pn --region ap-northeast-1 \
+    --params-dir "$WORK/first.orig" --image-tag 9.9.9-dev-test > "$WORK/out8b1g" 2>&1 </dev/null || true
+! grep -q "IAM role" "$WORK/out8b1g" || { cat "$WORK/out8b1g"; fail "a role its own stack lists was refused"; }
+grep -q "list-stack-resources --stack-name af-ecs-platform" "$LOG" || fail "ownership was not read from the stack"
+# 8b1h: a built platform that already serves another ingress stack is not built beside.
+: > "$LOG"
+if STUB_PLATFORM_IMPORTERS="other-ingress" "$ECS/standup.sh" --profile pn --region ap-northeast-1 \
+    --params-dir "$WORK/first.orig" --image-tag 9.9.9-dev-test > "$WORK/out8b1h" 2>&1 </dev/null; then
+  fail "standup planned a second ingress on a platform that serves one"
+fi
+grep -q "already serves the ingress stack other-ingress" "$WORK/out8b1h" || { cat "$WORK/out8b1h"; fail "the shared platform was not named"; }
+# 8b1d: an ingress stack in REVIEW_IN_PROGRESS (its first change set never ran: the run was cut
+# off) is not a live deployment, so the first build can start again.
+: > "$LOG"
+STUB_INGRESS_EXISTS=1 STUB_STACK_STATUS=af-ecs-ingress=REVIEW_IN_PROGRESS "$ECS/standup.sh" --profile pn --region ap-northeast-1 \
+  --params-dir "$WORK/first.orig" --image-tag 9.9.9-dev-test > "$WORK/out8b1d" 2>&1 </dev/null \
+  || { cat "$WORK/out8b1d"; fail "a REVIEW_IN_PROGRESS ingress stack was taken for a live deployment"; }
+grep -q "standup plan: af.example.test" "$WORK/out8b1d" || fail "the plan of a resumed first build did not come from the parameters"
+# 8b1e: a stack still deploying after the wait stops the run instead of deploying over it.
+: > "$LOG"
+if AF_CFN_WAIT_TRIES=2 AF_CFN_WAIT_SEC=0 STUB_STACK_STATUS=af-ecs-network=UPDATE_IN_PROGRESS "$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes \
+    --params-dir "$WORK/first.orig" --image-tag 9.9.9-dev-test > "$WORK/out8b1e" 2>&1 </dev/null; then
+  fail "standup deployed over a stack still in progress"
+fi
+grep -q "af-ecs-network is still UPDATE_IN_PROGRESS" "$WORK/out8b1e" || { cat "$WORK/out8b1e"; fail "the stack still in progress was not named"; }
+hasnt "cloudformation deploy --stack-name af-ecs-network"
+
+# 8b2: a key given twice is refused although everything else is filled in: the preflight reads
+# the first value, CloudFormation takes the last (WsRuntime=ecs then ecs-ec2 would pass the pool
+# check as ecs and deploy ecs-ec2 with no launch template). The directory is named params on
+# purpose: env must not be mistaken for a params file.
+mkdir -p "$WORK/dup/params"; cp -r "$WORK/first.orig/." "$WORK/dup/params/"
+printf 'WsRuntime=ecs\nWsRuntime=ecs-ec2\n' >> "$WORK/dup/params/params/30-ingress"
+: > "$LOG"
+if "$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes --params-dir "$WORK/dup/params" --image-tag 9.9.9-dev-test > "$WORK/out8b2" 2>&1 </dev/null; then
+  fail "standup accepted a key given twice"
+fi
+grep -q "30-ingress: WsRuntime is given more than once" "$WORK/out8b2" || fail "the repeated key was not named"
+! grep -q "<fill-in" "$WORK/out8b2" || fail "the duplicate check ran on a file that was not filled in (it would pass without the check)"
+hasnt "cloudformation deploy"
+# env is shell and may assign twice: a directory called params does not make it a params file.
+printf 'AF_STACK_DATA=af-ecs-data\nAF_STACK_DATA=af-ecs-data\n' >> "$WORK/dup/params/env"
+rm "$WORK/dup/params/params/30-ingress"; cp "$WORK/first.orig/params/30-ingress" "$WORK/dup/params/params/30-ingress"
+"$ECS/standup.sh" --profile pn --region ap-northeast-1 --params-dir "$WORK/dup/params" --image-tag 9.9.9-dev-test > "$WORK/out8b3" 2>&1 </dev/null \
+  || { cat "$WORK/out8b3"; fail "an env assigning a name twice was refused as a params file"; }
+
+# 8c: the pool is turned on by its file, and its launch template reaches 30-ingress. EC2 slots
+# without the file would deploy a Control Plane that cannot start, so that is refused first.
+echo "WsRuntime=ecs-ec2" >> "$WORK/first/params/30-ingress"
+: > "$LOG"
+if "$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes --params-dir "$WORK/first" --image-tag 9.9.9-dev-test > "$WORK/out8c0" 2>&1 </dev/null; then
+  fail "standup accepted WsRuntime=ecs-ec2 with no pool file"
+fi
+grep -q "WsRuntime=ecs-ec2 but there is no params/40-ec2-pool" "$WORK/out8c0" || fail "the missing pool file was not named"
+hasnt "cloudformation deploy"
+cp "$ECS/example/optional/40-ec2-pool" "$WORK/first/params/40-ec2-pool"
+: > "$LOG"
+"$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes \
+  --params-dir "$WORK/first" --image-tag 9.9.9-dev-test > "$WORK/out8c" 2>&1 </dev/null \
+  || { cat "$WORK/out8c"; fail "standup could not build a first deployment with the pool file"; }
+order "crane copy ghcr.io/k-k1/agent-fleet/workspace:9.9.9-dev-test" "cloudformation deploy --stack-name af-ecs-ec2-pool"
+order "cloudformation deploy --stack-name af-ecs-ec2-pool" "cloudformation deploy --stack-name af-ecs-ingress"
+grep -q "deploy --stack-name af-ecs-ingress .*WsRuntime=ecs-ec2" "$LOG" || fail "30-ingress did not get WsRuntime=ecs-ec2"
+grep -q "deploy --stack-name af-ecs-ingress .*Ec2SlotLaunchTemplate=lt-NEW" "$LOG" || fail "30-ingress did not get the pool's launch template"
+grep -q "deploy --stack-name af-ecs-ec2-pool .*DataStackName=af-ecs-data" "$LOG" || fail "the pool was not given the data stack"
+
+# 8d: speech and the engines on a first build: their images, with the tags the templates ask
+# for (not a copy of them kept in standup.sh), go in before their stacks.
+cp "$ECS/example/optional/50-tts" "$WORK/first/params/50-tts"
+cp "$ECS/example/optional/60-engines" "$WORK/first/params/60-engines"
+: > "$LOG"
+"$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes \
+  --params-dir "$WORK/first" --image-tag 9.9.9-dev-test > "$WORK/out8d" 2>&1 </dev/null \
+  || { cat "$WORK/out8d"; fail "standup could not build a first deployment with speech and engines"; }
+# The Default as a YAML scalar: quotes and a trailing comment are not part of the tag.
+et_want="$(awk '/^  EngineToolsImageTag:$/ { f = 1; next } f && /^  [A-Za-z0-9]+:/ { exit } f && /^    Default:/ { sub(/^    Default: */, ""); sub(/[[:space:]]+#.*$/, ""); gsub(/["\047]/, ""); print; exit }' "$ECS/cfn/60-engines.yaml")"
+[ -n "$et_want" ] || fail "could not read EngineToolsImageTag's Default from 60-engines.yaml"
+order "crane copy ghcr.io/k-k1/agent-fleet/engine-tools:$et_want" "cloudformation deploy --stack-name af-ecs-engines"
+order "crane copy docker.io/voicevox/voicevox_engine:" "cloudformation deploy --stack-name af-ecs-tts"
+order "cloudformation deploy --stack-name af-ecs-tts" "cloudformation deploy --stack-name af-ecs-engines"
+order "cloudformation deploy --stack-name af-ecs-engines" "cloudformation deploy --stack-name af-ecs-ingress"
+
+# 8e: a stack renamed in env reaches the stacks that import it, with nothing repeated in params.
+rm "$WORK/first/params/40-ec2-pool" "$WORK/first/params/50-tts" "$WORK/first/params/60-engines"
+sed -i '/^WsRuntime=/d' "$WORK/first/params/30-ingress"
+sed -i 's|^AF_STACK_NETWORK=.*|AF_STACK_NETWORK=renamed-network|' "$WORK/first/env"
+: > "$LOG"
+"$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes \
+  --params-dir "$WORK/first" --image-tag 9.9.9-dev-test > "$WORK/out8e" 2>&1 </dev/null \
+  || { cat "$WORK/out8e"; fail "standup could not build with a renamed network stack"; }
+has "cloudformation deploy --stack-name renamed-network"
+for st in af-ecs-data af-ecs-platform af-ecs-ingress; do
+  grep -q "deploy --stack-name $st .*NetworkStackName=renamed-network" "$LOG" || fail "$st was not told the network stack is renamed-network"
+done
+
+# 8f: the ingress stack env names must be the one --stack names (env is sourced after it).
+echo 'AF_STACK_INGRESS=some-other-ingress' >> "$WORK/first/env"
+: > "$LOG"
+if "$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes --params-dir "$WORK/first" --image-tag 9.9.9-dev-test > "$WORK/out8f" 2>&1 </dev/null; then
+  fail "standup let env replace --stack"
+fi
+grep -q "names the ingress stack some-other-ingress but --stack is af-ecs-ingress" "$WORK/out8f" || fail "the --stack conflict was not named"
+hasnt "cloudformation deploy"
+
+# 8f2: an ingress stack that already exists is not a first build (t-ingress is live in this stub).
+: > "$LOG"
+if "$ECS/standup.sh" --profile pn --region ap-northeast-1 --stack t-ingress --yes --params-dir "$WORK/first.orig" --image-tag 9.9.9-dev-test > "$WORK/out8f2" 2>&1 </dev/null; then
+  fail "standup applied --params-dir to a live ingress stack"
+fi
+grep -q "already exists" "$WORK/out8f2" || fail "the live ingress was not named"
+hasnt "cloudformation deploy"
+
+# 8g: a CAPTURE with a stale params/40-ec2-pool and an empty AF_STACK_POOL does not get a pool
+# back (capture-env.sh leaves the old file behind after a re-capture without one).
+STATE6="$AF_DEPLOY_STATE_DIR/p6.ap-northeast-1"
+mkdir -p "$STATE6/params"; cp "$WORK/first.orig/params/"* "$STATE6/params/"
+cp "$ECS/example/optional/40-ec2-pool" "$STATE6/params/40-ec2-pool"
+printf 'AF_FQDN=af.example.test\nAF_STACK_POOL=\n' > "$STATE6/env"
+: > "$LOG"
+"$ECS/standup.sh" --profile p6 --region ap-northeast-1 --yes --image-tag 9.9.9-dev-test > "$WORK/out8g" 2>&1 </dev/null \
+  || { cat "$WORK/out8g"; fail "standup could not rebuild from a capture with a stale pool file"; }
+hasnt "cloudformation deploy --stack-name af-ecs-ec2-pool"
+
+# 8h: no --params-dir and nothing captured still stops at once, and says where a first build starts.
+: > "$LOG"
+if "$ECS/standup.sh" --profile pnone --region ap-northeast-1 > "$WORK/out8h" 2>&1 </dev/null; then
+  fail "standup ran with nothing captured and no --params-dir"
+fi
+grep -q "copy deploy/aws/ecs/example/" "$WORK/out8h" || fail "the refusal did not point at the example"
 
 echo "OK: deployment lifecycle stub test passed"

@@ -6,9 +6,11 @@
 package agy
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -21,7 +23,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagestore"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitwire"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagewin"
 )
 
@@ -58,7 +60,17 @@ type usageResult struct {
 	Account string       `json:"account,omitempty"`
 	Plan    string       `json:"plan,omitempty"`
 	Groups  []UsageGroup `json:"groups"`
+	// Origin is which source answered: originPrint (exact reset instants) or originTUI (the
+	// panel's "Refreshes in", resolved to minutes). Kept for the limit history, which matches a
+	// window to its past by reset and must know how exact the reset is.
+	Origin string `json:"origin,omitempty"`
 }
+
+// The scrape's two sources.
+const (
+	originPrint = "print"
+	originTUI   = "tui"
+)
 
 // Spawning the TUI costs seconds; /usage output changes slowly, so cache it and
 // let the Console force a refresh explicitly (?refresh=1).
@@ -68,6 +80,9 @@ var (
 	usageMu     sync.Mutex
 	usageCached *usageResult
 	usageAt     time.Time
+	// usageEmail is the account usageCached was scraped under. A cache of another account is
+	// never served: after a sign-in to a different Google account the next request scrapes again.
+	usageEmail string
 )
 
 // tokenPath is where agy persists its OAuth token when no keyring exists
@@ -161,37 +176,84 @@ func learnedLimits(now time.Time) []LearnedLimit {
 // Always 200 with {ok, authed, …} so the card can degrade in place.
 func HandleUsage(w http.ResponseWriter, r *http.Request) {
 	if !SignedIn() {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": false, "authed": false})
+		signedOut := map[string]any{"ok": false, "authed": false}
+		if l := limitsSnapshot(); l != nil {
+			signedOut["limits"] = l
+		}
+		httpx.WriteJSON(w, http.StatusOK, signedOut)
 		return
 	}
 	learned := learnedLimits(time.Now())
 	usageMu.Lock()
 	defer usageMu.Unlock()
+	gen, acct := tokenGen(), accountEmail()
+	if usageCached != nil && usageEmail != acct {
+		usageCached, usageAt, usageEmail = nil, time.Time{}, ""
+	}
 	if usageCached == nil || time.Since(usageAt) > usageCacheTTL || r.URL.Query().Get("refresh") != "" {
 		res, err := scrape()
+		at := time.Now()
+		// The scrape takes seconds to a minute. The token file is read again when it is over, and
+		// both its identity and its generation (modification time and size) must be what they
+		// were at the start: an account that was switched away and back (A, B, A) leaves the same
+		// e-mail but not the same generation, and the TUI also names the account it ran under.
+		// The reading is committed (published copy, then the cache) only by publish, which
+		// repeats the check under the login lock; anything that came back from a changed account
+		// is discarded whole, and so is the cache of the account that was current before.
+		changed := accountEmail() != acct || tokenGen() != gen
+		if !changed && err == nil && res.Origin == originTUI && res.Account != "" && !strings.EqualFold(res.Account, acct) {
+			res, err = nil, errString("agy panel named another account than the one signed in")
+		}
+		if beforePublish != nil {
+			beforePublish()
+		}
+		if !changed && err == nil && acct != "" && !publish(acct, gen, at, res) {
+			changed = true
+		}
+		if changed {
+			usageCached, usageAt, usageEmail = nil, time.Time{}, ""
+			res, err = nil, errString("agy account changed during the scrape")
+			acct, gen = accountEmail(), tokenGen()
+		}
 		if err != nil {
-			out := map[string]any{"ok": false, "authed": true, "error": err.Error(), "learned": learned}
+			failed := map[string]any{"ok": false, "authed": true, "error": err.Error(), "learned": learned}
+			// A failed scrape is checked like a successful one: whoever is signed in now (and the
+			// token generation) decides which cache may stand in. The old cache of another
+			// account, or of another token generation, is dropped here.
+			if now, g := accountEmail(), tokenGen(); now != acct || g != gen {
+				usageCached, usageAt, usageEmail = nil, time.Time{}, ""
+				acct, gen = now, g
+			}
 			// Serve the stale cache alongside the error so a transient scrape
 			// failure doesn't blank an already-shown gauge. Right after an Agent restart there
-			// is no cache yet, so the reading stored before the restart stands in.
+			// is no cache yet, so the reading stored before the restart stands in; only one
+			// that belongs to the account signed in now is ever used.
 			if usageCached == nil {
-				var stored usageResult
-				if at, ok := usagestore.Load("agy", accountEmail(), &stored); ok {
-					usageCached, usageAt = &stored, at
+				if p := loadStored(acct); p != nil {
+					usageCached, usageAt, usageEmail = p.Res, p.At, p.Email
 				}
 			}
-			if usageCached != nil {
-				out["ok"] = true
-				out["account"], out["plan"], out["groups"] = usageCached.Account, usageCached.Plan, adjustGroups(usageCached.Groups, time.Now())
-				out["ageSec"] = int(time.Since(usageAt).Seconds())
+			// The envelope is captured first and the account is checked again after it: the
+			// cache is shown only when the account and token the envelope was made under are
+			// still the ones it belongs to, so the two halves of the answer never name two accounts.
+			l := limitsSnapshot()
+			if usageCached != nil && (accountEmail() != usageEmail || tokenGen() != gen) {
+				usageCached, usageAt, usageEmail = nil, time.Time{}, ""
 			}
-			httpx.WriteJSON(w, http.StatusOK, out)
+			if usageCached != nil {
+				failed["ok"] = true
+				failed["account"], failed["plan"], failed["groups"] = usageCached.Account, usageCached.Plan, adjustGroups(usageCached.Groups, time.Now())
+				failed["ageSec"] = int(time.Since(usageAt).Seconds())
+			}
+			if l != nil {
+				failed["limits"] = l
+			}
+			httpx.WriteJSON(w, http.StatusOK, failed)
 			return
 		}
-		usageCached, usageAt = res, time.Now()
-		usagestore.Record("agy", accountEmail(), usageAt, res)
+		usageCached, usageAt, usageEmail = res, at, acct
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+	served := map[string]any{
 		"ok":      true,
 		"authed":  true,
 		"account": usageCached.Account,
@@ -199,7 +261,34 @@ func HandleUsage(w http.ResponseWriter, r *http.Request) {
 		"groups":  adjustGroups(usageCached.Groups, time.Now()),
 		"ageSec":  int(time.Since(usageAt).Seconds()),
 		"learned": learned,
-	})
+	}
+	if l := limitsSnapshot(); l != nil {
+		served["limits"] = l
+	}
+	httpx.WriteJSON(w, http.StatusOK, served)
+}
+
+// limitsSnapshot is the per-window envelope (ADR 0148 decision 1) for a chip response, or nil
+// when agy's account cannot be named. Every answer carries it, a signed-out one and a failed
+// scrape included: an epoch alone is what clears the previous account's values on the CP. It
+// reads the published copy, never usageMu. The handler adds it to each map itself so the wire
+// map golden keeps seeing every key the response has.
+func limitsSnapshot() *limitwire.Snapshot {
+	if c, ok := limitwire.Capture("agy", LimitReading, time.Now); ok {
+		return c.Snapshot("agy")
+	}
+	return nil
+}
+
+// tokenGen is the token file's generation: its modification time and size. A new sign-in, a
+// refresh or a switch rewrites the file, so a scrape that straddles one sees two values even
+// when the account's e-mail is the same at both ends.
+func tokenGen() string {
+	fi, err := os.Stat(tokenPath())
+	if err != nil {
+		return ""
+	}
+	return fi.ModTime().UTC().Format(time.RFC3339Nano) + "|" + strconv.FormatInt(fi.Size(), 10)
 }
 
 // The windows' lengths, for rolling a stale reset forward (the panel only gives "Refreshes in").
@@ -242,8 +331,7 @@ var (
 	panelRe = regexp.MustCompile(`esc Close`)
 	// Startup-header identity line: "k1.example@gmail.com (Antigravity Starter
 	// Quota)". The plan suffix fills in asynchronously ~10s after startup, so a
-	// normal scrape usually finishes before it renders — parsed best-effort only
-	// (the AgyCard's "experimental tier" label is static and does not depend on it).
+	// normal scrape usually finishes before it renders — parsed best-effort only.
 	planRe = regexp.MustCompile(`(\S+@\S+)\s+\(([^)]+)\)`)
 	// The panel's own account line (no plan there).
 	accountRe = regexp.MustCompile(`Account:\s*(\S+@\S+)`)
@@ -264,9 +352,117 @@ var (
 // (our own empty dir — nothing to trust but itself); answering it interactively
 // is only the fallback, same as scrapeContext.
 // scrape is scrapeUsage; a var only so a test can stand in for the TUI.
+// beforePublish is a test seam between the post-scrape check and the commit: the window in which
+// a sign-in would otherwise slip past the check.
+var beforePublish func()
+
 var scrape = scrapeUsage
 
+// scrapeUsage prefers print mode (`agy -p /usage --output-format json`: structured, ~5 s, no
+// PTY) and falls back to driving the TUI, so an agy build without that command keeps working.
 func scrapeUsage() (*usageResult, error) {
+	if res, err := queryUsageJSON(); err == nil {
+		res.Origin = originPrint
+		return res, nil
+	}
+	res, err := scrapeUsageTUI()
+	if res != nil {
+		res.Origin = originTUI
+	}
+	return res, err
+}
+
+// usageJSONTimeout bounds the print-mode call; it measured ~5 s, most of it agy's own startup.
+const usageJSONTimeout = 45 * time.Second
+
+// printUsage is the print-mode envelope's /usage payload (measured on agy 1.5.13). Buckets are
+// keyed by window, not by position, because a group may carry only one (Argon is weekly only).
+type printUsage struct {
+	Command struct {
+		Data struct {
+			Groups []struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+				Buckets     []struct {
+					Window            string   `json:"window"`             // "weekly" | "5h"
+					RemainingFraction *float64 `json:"remaining_fraction"` // nil = field absent, not 0%
+					ResetTime         string   `json:"reset_time"`
+				} `json:"buckets"`
+			} `json:"groups"`
+		} `json:"data"`
+	} `json:"command"`
+}
+
+func queryUsageJSON() (*usageResult, error) {
+	dir := filepath.Join(os.TempDir(), "af-agy-usage")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	EnsureWorkspaceTrusted(dir)
+	enforceTelemetryOff()
+	ctx, cancel := context.WithTimeout(context.Background(), usageJSONTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "agy", "-p", "/usage", "--output-format", "json")
+	cmd.Dir = dir
+	cmd.Env = Env(os.Environ())
+	// A grandchild that inherited stdout would keep Output waiting after the kill.
+	cmd.WaitDelay = 3 * time.Second
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+	return parseUsageJSON(out)
+}
+
+func parseUsageJSON(b []byte) (*usageResult, error) {
+	var env printUsage
+	if err := json.Unmarshal(b, &env); err != nil {
+		return nil, err
+	}
+	res := &usageResult{Account: accountEmail()}
+	for _, g := range env.Command.Data.Groups {
+		ug := UsageGroup{Label: g.Name, RemainingPct: -1}
+		if _, models, ok := strings.Cut(g.Description, "Models within this group:"); ok {
+			ug.Models = strings.TrimSpace(models)
+		}
+		for _, bk := range g.Buckets {
+			// An absent or out-of-range fraction is a changed schema, not an empty wallet: fail
+			// so the TUI fallback answers instead of caching a made-up 0%.
+			if bk.RemainingFraction == nil || *bk.RemainingFraction < 0 || *bk.RemainingFraction > 1 {
+				return nil, errString("usage json: bad remaining_fraction in " + g.Name)
+			}
+			pct := math.Round(*bk.RemainingFraction*1000) / 10 // one decimal, like the panel's precision
+			// A window never opened comes back as the Unix epoch; that is "no reset", not 1970.
+			// Any other unreadable value is an error: adjustGroups cannot expire what it cannot parse.
+			t, err := time.Parse(time.RFC3339, bk.ResetTime)
+			if err != nil {
+				return nil, errString("usage json: bad reset_time in " + g.Name)
+			}
+			resets := ""
+			if t.Unix() > 0 {
+				resets = t.UTC().Format(time.RFC3339)
+			}
+			switch bk.Window {
+			case "weekly":
+				ug.RemainingPct, ug.ResetsAt = pct, resets
+			case "5h":
+				ug.FiveHour = &UsageLimit{RemainingPct: pct, ResetsAt: resets}
+			}
+		}
+		// Every group must carry its weekly bucket: dropping one would promote the next group to
+		// "first" (the chip and the route-switch target read groups[0] as the default pool).
+		if ug.RemainingPct < 0 {
+			return nil, errString("usage json: no weekly bucket in " + g.Name)
+		}
+		res.Groups = append(res.Groups, ug)
+	}
+	if len(res.Groups) == 0 {
+		return nil, errString("no quota groups in /usage json")
+	}
+	return res, nil
+}
+
+func scrapeUsageTUI() (*usageResult, error) {
 	dir := filepath.Join(os.TempDir(), "af-agy-usage")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -372,6 +568,9 @@ func parseUsage(out string) (*usageResult, error) {
 		}
 		if g.RemainingPct >= 0 {
 			res.Groups = append(res.Groups, g)
+		} else if g.FiveHour != nil {
+			// Dropping it would promote the next group to groups[0], the default-model pool.
+			return nil, errString("usage panel: group " + g.Label + " has no weekly limit")
 		}
 	}
 	if len(res.Groups) == 0 {

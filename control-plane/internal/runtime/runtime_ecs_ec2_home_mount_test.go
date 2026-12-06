@@ -62,8 +62,38 @@ drop_top "$2"`,
 			t.Fatal(err)
 		}
 	}
+	// lsblk answers the serial a test wrote for a device name (`lsblk -ndo SERIAL /dev/<n>`).
+	lsblk := "#!/bin/sh\n[ -e \"$FAKE/lsblk-fails\" ] && exit 1\ncat \"$FAKE/serial-$(basename \"$3\")\" 2>/dev/null\n"
+	if err := os.WriteFile(filepath.Join(w.dir, "bin", "lsblk"), []byte(lsblk), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The guard's directory operations run for real under $FAKE/root (mountCommand sets the
+	// guard's root there); chattr, which needs root, is a shim that records the flag in a
+	// file beside the directory and logs to its own file, so the tests above that list the
+	// mount and umount calls are not about it.
+	chattr := `#!/bin/sh
+echo "chattr $*" >> "$FAKE/guard"
+[ -e "$FAKE/chattr-fails" ] && exit 1
+case "$1" in +i) touch "$2.immutable" ;; -i) rm -f "$2.immutable" ;; esac
+`
+	if err := os.WriteFile(filepath.Join(w.dir, "bin", "chattr"), []byte(chattr), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	return w
 }
+
+// guardCalls is what chattr was asked to do, in order.
+func (w *slotScriptWorld) guardCalls() []string {
+	w.t.Helper()
+	b, _ := os.ReadFile(filepath.Join(w.dir, "guard"))
+	if s := strings.TrimSpace(string(b)); s != "" {
+		return strings.Split(s, "\n")
+	}
+	return nil
+}
+
+// homeDir is the bare mountpoint under the guard's root.
+func (w *slotScriptWorld) homeDir() string { return filepath.Join(w.dir, "root", "af-home", "M-1") }
 
 func (w *slotScriptWorld) write(name, body string) {
 	w.t.Helper()
@@ -98,7 +128,7 @@ func (w *slotScriptWorld) run(script string) (calls []string, ok bool) {
 }
 
 func (w *slotScriptWorld) mountCommand() string {
-	return homeMountCommand("vol-1", "/af-home/M-1", filepath.Join(w.dir, "mountinfo"), filepath.Join(w.dir, "sysblock"))
+	return homeMountCommandAt("vol-1", "/af-home/M-1", filepath.Join(w.dir, "mountinfo"), filepath.Join(w.dir, "sysblock"), filepath.Join(w.dir, "root"))
 }
 
 func (w *slotScriptWorld) umountCommand() string {
@@ -128,6 +158,118 @@ func TestHomeMountScriptClearsADeadMountFirst(t *testing.T) {
 	calls, ok := w.run(w.mountCommand())
 	if !ok || !equalCalls(calls, "umount -l /af-home/M-1", "af-mount vol-1 /af-home/M-1 --mkfs") {
 		t.Fatalf("ok=%v calls=%q, want the dead mount lazily unmounted, then af-mount", ok, calls)
+	}
+}
+
+// After an in-place reboot nothing is mounted at the home's path. The mountpoint is made
+// immutable before af-mount, so a task ECS starts before the next mount cannot get its bind
+// source created on the root disk; an empty dev/ an earlier such start left goes first.
+func TestHomeMountScriptGuardsTheBareMountpoint(t *testing.T) {
+	w := newSlotScriptWorld(t)
+	w.device("259:0")
+	w.mounts(miRoot)
+	if err := os.MkdirAll(filepath.Join(w.homeDir(), "dev"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	calls, ok := w.run(w.mountCommand())
+	if !ok || !equalCalls(calls, "af-mount vol-1 /af-home/M-1 --mkfs") {
+		t.Fatalf("ok=%v calls=%q", ok, calls)
+	}
+	g := w.homeDir()
+	if !equalCalls(w.guardCalls(), "chattr -i "+g, "chattr +i "+g, "chattr +i "+g) {
+		t.Fatalf("guard calls = %q", w.guardCalls())
+	}
+	assertGuarded(t, g)
+}
+
+// The re-mount after a reboot finds the mountpoint guarded and bare, while ECS keeps
+// retrying the task: the guard must not be lifted even for a moment.
+func TestHomeMountScriptNeverUnguardsAGuardedBarePath(t *testing.T) {
+	w := newSlotScriptWorld(t)
+	w.device("259:0")
+	w.mounts(miRoot)
+	if err := os.MkdirAll(w.homeDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w.write(filepath.Join("root", "af-home", "M-1.immutable"), "")
+	if _, ok := w.run(w.mountCommand()); !ok {
+		t.Fatal("mount failed")
+	}
+	if g := w.guardCalls(); !equalCalls(g, "chattr +i "+w.homeDir()) {
+		t.Fatalf("guard calls = %q, want only the flag set again", g)
+	}
+	assertGuarded(t, w.homeDir())
+}
+
+// A dev/ with something in it (a hand, a start that ran as root) cannot be removed, and a
+// bind of it would still succeed: it is moved aside, never deleted.
+func TestHomeMountScriptMovesANonEmptyDevAside(t *testing.T) {
+	w := newSlotScriptWorld(t)
+	w.device("259:0")
+	w.mounts(miRoot)
+	if err := os.MkdirAll(filepath.Join(w.homeDir(), "dev", ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := w.run(w.mountCommand()); !ok {
+		t.Fatal("mount failed")
+	}
+	assertGuarded(t, w.homeDir())
+	kept, _ := filepath.Glob(filepath.Join(w.homeDir(), "dev.unmounted.*", ".claude"))
+	if len(kept) != 1 {
+		t.Fatalf("the old dev/ was not kept aside: %v", kept)
+	}
+}
+
+// assertGuarded is the guard's postcondition: no dev/ to bind, and the flag set.
+func assertGuarded(t *testing.T, dir string) {
+	t.Helper()
+	if _, err := os.Stat(filepath.Join(dir, "dev")); !os.IsNotExist(err) {
+		t.Fatalf("%s/dev is still there to bind (%v)", dir, err)
+	}
+	if _, err := os.Stat(dir + ".immutable"); err != nil {
+		t.Fatalf("%s was not made immutable", dir)
+	}
+}
+
+// A dead mount is cleared first, and then the path is bare: the guard applies to it too.
+func TestHomeMountScriptGuardsAfterClearingADeadMount(t *testing.T) {
+	w := newSlotScriptWorld(t)
+	w.device("259:0")
+	w.mounts(miRoot, miHomeDead)
+	if _, ok := w.run(w.mountCommand()); !ok {
+		t.Fatal("mount failed")
+	}
+	assertGuarded(t, w.homeDir())
+}
+
+// A home that is still mounted (a retained slot) is left exactly as it is: the flag would
+// land on the mounted filesystem's root, which the member's task writes under.
+func TestHomeMountScriptLeavesAMountedHomeUnguarded(t *testing.T) {
+	w := newSlotScriptWorld(t)
+	w.device("259:0")
+	w.device("259:2")
+	w.mounts(miRoot, miHomeLive)
+	calls, ok := w.run(w.mountCommand())
+	if !ok || !equalCalls(calls, "af-mount vol-1 /af-home/M-1 --mkfs") {
+		t.Fatalf("ok=%v calls=%q", ok, calls)
+	}
+	if g := w.guardCalls(); len(g) != 0 {
+		t.Fatalf("guard ran over a mounted home: %q", g)
+	}
+	if _, err := os.Stat(w.homeDir()); !os.IsNotExist(err) {
+		t.Fatalf("the guard touched the path of a mounted home (%v)", err)
+	}
+}
+
+// A slot without chattr (or a filesystem that refuses the flag) still mounts the home.
+func TestHomeMountScriptMountsWhenTheGuardCannotBeSet(t *testing.T) {
+	w := newSlotScriptWorld(t)
+	w.device("259:0")
+	w.mounts(miRoot)
+	w.write("chattr-fails", "")
+	calls, ok := w.run(w.mountCommand())
+	if !ok || !equalCalls(calls, "af-mount vol-1 /af-home/M-1 --mkfs") {
+		t.Fatalf("ok=%v calls=%q, want af-mount to run anyway", ok, calls)
 	}
 }
 
@@ -515,6 +657,11 @@ func TestECSEC2QuarantineUnmountsBeforeDetach(t *testing.T) {
 	if umount < 0 || detach < 0 || umount > detach {
 		t.Fatalf("want umount before detach, got umount=%d detach=%d in %q", umount, detach, h.ec2.calls)
 	}
+	// The member's EFS access points go with the home: the box is kept, stopped, for an
+	// operator to look at.
+	if efs := callIndex(h, "SSM EFSDIR=/af-efs/M-1 "); efs < umount || efs > detach {
+		t.Fatalf("want the access points unmounted after the home and before the detach, got %d in %q", efs, h.ec2.calls)
+	}
 }
 
 // deleteTagsHook runs before before every DeleteTags reaches the fake.
@@ -526,4 +673,65 @@ type deleteTagsHook struct {
 func (d *deleteTagsHook) DeleteTags(ctx context.Context, in *ec2.DeleteTagsInput, opts ...func(*ec2.Options)) (*ec2.DeleteTagsOutput, error) {
 	d.before()
 	return d.ec2API.DeleteTags(ctx, in, opts...)
+}
+
+// The re-mount's check answers "mounted" only for this very volume, live, at the path.
+func TestHomeMountCheckScript(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mounts  []string
+		devices []string
+		serial  string // of 259:2
+		unread  bool
+		fails   string // a command made to fail
+		exit    int
+	}{
+		"nothing mounted":               {mounts: []string{miRoot}, exit: 0},
+		"this volume, live":             {mounts: []string{miRoot, miHomeLive}, devices: []string{"259:2"}, serial: "vol1", exit: 1},
+		"a dead mount":                  {mounts: []string{miRoot, miHomeDead}, exit: 0},
+		"another volume, live":          {mounts: []string{miRoot, miHomeLive}, devices: []string{"259:2"}, serial: "vol9", exit: 3},
+		"a tmpfs over the path":         {mounts: []string{miRoot, miHomeTmpfs}, exit: 3},
+		"mountinfo that cannot be read": {unread: true, exit: 2},
+		"awk fails reading mountinfo":   {mounts: []string{miRoot, miHomeLive}, devices: []string{"259:2"}, serial: "vol1", fails: "awk", exit: 2},
+		"lsblk fails":                   {mounts: []string{miRoot, miHomeLive}, devices: []string{"259:2"}, serial: "vol1", fails: "lsblk", exit: 2},
+		"a device with no serial":       {mounts: []string{miRoot, miHomeLive}, devices: []string{"259:2"}, exit: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newSlotScriptWorld(t)
+			w.device("259:0")
+			for _, d := range tc.devices {
+				w.device(d)
+			}
+			w.mounts(tc.mounts...)
+			if tc.serial != "" {
+				w.write("serial-259:2", tc.serial+"\n")
+			}
+			switch tc.fails {
+			case "awk":
+				w.write(filepath.Join("bin", "awk"), "#!/bin/sh\nexit 2\n")
+				if err := os.Chmod(filepath.Join(w.dir, "bin", "awk"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			case "lsblk":
+				w.write("lsblk-fails", "")
+			}
+			mi := filepath.Join(w.dir, "mountinfo")
+			if tc.unread {
+				mi = filepath.Join(w.dir, "no-such-mountinfo")
+			}
+			cmd := exec.Command("sh", "-c", homeMountCheckCommand("vol-1", "/af-home/M-1", mi, filepath.Join(w.dir, "sysblock")))
+			cmd.Env = append(os.Environ(), "FAKE="+w.dir, "PATH="+filepath.Join(w.dir, "bin")+":"+os.Getenv("PATH"))
+			out, err := cmd.CombinedOutput()
+			code := 0
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				code = exit.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if code != tc.exit || (code == 1) != strings.Contains(string(out), homeMountedMarker) ||
+				(code == 3) != strings.Contains(string(out), homeForeignMarker) {
+				t.Fatalf("exit %d, output %q; want exit %d", code, out, tc.exit)
+			}
+		})
+	}
 }

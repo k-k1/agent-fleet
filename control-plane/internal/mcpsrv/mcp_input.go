@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 )
 
 // mcpInputBody is the body of send_to_session's POST to the Agent's /mcp-input (#2542).
@@ -52,4 +53,31 @@ func createSessionBody(ctx context.Context, fields map[string]any) ([]byte, erro
 		fields[k] = v
 	}
 	return json.Marshal(fields)
+}
+
+// createSpaceArg reads create_session's `space` and refuses, before any call to the Workspace,
+// what would otherwise start the child somewhere else than asked: tools/call validates argument
+// names only, so a non-string or whitespace-only value would read as "no space" and launch in
+// home. Absent, null and "" mean no space, as for every other optional string argument. A space
+// replaces dir (the Agent's validateSpace), so it is refused beside dir or worktree=true.
+func createSpaceArg(args map[string]any) (string, error) {
+	raw, present := args["space"]
+	if !present || raw == nil {
+		return "", nil
+	}
+	s, ok := raw.(string)
+	if !ok {
+		return "", errors.New("space must be a string: the folder name of an existing space")
+	}
+	if s == "" {
+		return "", nil
+	}
+	folder := strings.TrimSpace(s)
+	if folder == "" {
+		return "", errors.New("space must be the folder name of an existing space, not blank")
+	}
+	if strings.TrimSpace(argStr(args, "dir")) != "" || argBool(args, "worktree") {
+		return "", errors.New("space cannot be combined with dir or worktree: a space is its own working directory, not a git working copy")
+	}
+	return folder, nil
 }

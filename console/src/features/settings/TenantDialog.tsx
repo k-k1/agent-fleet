@@ -154,8 +154,8 @@ export function TenantDialog() {
   };
 
   return (
-    <Modal title={tr("tenant.title")} onClose={closeTenantSettings} className="settings-modal tenant-modal">
-      <div className="ui-modal-body">
+    <Modal title={tr("tenant.title")} onClose={closeTenantSettings} className="settings-modal ui-bare-btns ui-bare-btns--settings tenant-modal">
+      <div className="ui-modal-body settings-modal-body">
         <div className={"settings-layout" + (entered ? " entered" : "")}>
           <nav className="settings-rail" aria-label={tr("tenant.title")}>
             {/* A switcher for people who administer several tenants. With only one there is
@@ -188,7 +188,7 @@ export function TenantDialog() {
                   <button
                     key={key}
                     type="button"
-                    className={"settings-rail-item" + (shown === key ? " active" : "")}
+                    className={"settings-rail-item" + (shown === key ? " settings-rail-item--active" : "")}
                     aria-current={shown === key ? "page" : undefined}
                     onClick={() => {
                       setSection(key);

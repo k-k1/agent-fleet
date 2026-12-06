@@ -19,7 +19,13 @@ import {
   settingMerge,
   type Settings,
 } from "./prefs.ts";
-import { fillRecommendedModelMaps, migrateAiAssistPrefs, normalizeAgentLaunchDefaults, normalizeAssistantOrder } from "./normalize.ts";
+import {
+  fillRecommendedModelMaps,
+  knownLaunchDefaults,
+  migrateAiAssistPrefs,
+  normalizeAgentLaunchDefaults,
+  normalizeAssistantOrder,
+} from "./normalize.ts";
 import { applyToPage, getSettings, notify, persist, setState, writeRecord } from "./store.ts";
 
 // The notification table pins its device-local cells off a synced key on every hydrate
@@ -38,6 +44,12 @@ let saveInFlight: Promise<void> | null = null;
 // Only the newest PUT's answer speaks for the sync state: an older one landing late (or the
 // previous owner's, across an identity switch) must not overwrite it.
 let saveGen = 0;
+// Keys whose save landed, with the landing's number: a read that began before that landing may
+// answer with the value from before it, and `unsaved` no longer guards the key once it has landed.
+// Only a read started before the landing guards the key against that answer (hydrateUIPrefsOnce);
+// emptied when no read is out. The owner's keys only: an identity switch clears it.
+const landedAt = new Map<keyof Settings, number>();
+let landedSeq = 0;
 // Server-synced keys changed on this tab and not yet confirmed saved, with a per-key change
 // count so a save only confirms the version it carried. A hydrate keeps these local values
 // over the server's: without that, the only ways out of a failed save were to lose the change
@@ -76,6 +88,30 @@ export function usePrefsSyncState(): PrefsSyncState {
     prefsSyncState,
     prefsSyncState,
   );
+}
+
+/** waitPrefsSaved resolves true once every change made so far has reached the Agent's ui-prefs,
+ *  false when the save fails or ms pass first. For an action whose effect the Agent decides (the
+ *  member layer's reset): the page refreshes what the Agent shows only after the Agent can see the
+ *  change, and says so when it cannot. */
+export function waitPrefsSaved(ms = 15_000): Promise<boolean> {
+  return new Promise((resolve) => {
+    let unsub = (): void => {};
+    const timer = setTimeout(() => done(false), ms);
+    function done(ok: boolean): void {
+      clearTimeout(timer);
+      unsub();
+      resolve(ok);
+    }
+    const check = (): void => {
+      // "synced" is set only once the last save carrying every unsaved change has landed (the
+      // PUT's own .then), so it needs no wait for the flight's .finally, which notifies nobody.
+      if (syncState === "synced" && unsaved.size === 0 && !saveTimer) done(true);
+      else if (syncState === "failed") done(false);
+    };
+    unsub = subscribePrefsSync(check);
+    check();
+  });
 }
 
 /** Try again now: read the server copy (the unsaved keys stay local over it), then send. */
@@ -120,6 +156,10 @@ function recordOwner(owner: string): void {
 // localStorage, let the learning from a single mirror reply PUT the full default set over the
 // server, and it propagated from there to every other device.
 let prefsLoaded = false;
+// The owner whose server copy the last successful read brought in. prefsLoaded never goes back to
+// false, so after a tenant or user switch this is what says the copy in memory is not the new
+// owner's yet, however many reads of theirs have failed since.
+let readOwner: string | null = null;
 // Local changes made before that read succeeded. Sent once, all together, as soon as it does.
 let savePending = false;
 // Only ever true in tests (set by cancelPrefsTimersForTest); production never calls it.
@@ -149,6 +189,7 @@ function scheduleHydrateRetry(): void {
 // out here, and not before.
 function markPrefsLoaded(): void {
   prefsLoaded = true;
+  readOwner = ownerSource();
   hydrateAttempt = 0;
   if (hydrateRetry) {
     clearTimeout(hydrateRetry);
@@ -177,6 +218,7 @@ export function scheduleServerSave(): void {
   saveTimer = setTimeout(() => {
     saveTimer = null;
     const gen = ++saveGen;
+    const sentFor = ownerSource();
     const carried = new Map(unsaved);
     // A mergeable key changed here is first merged with the server's copy, so a stale tab's save
     // adds to what other tabs and devices saved instead of replacing it.
@@ -193,7 +235,14 @@ export function scheduleServerSave(): void {
           if (gen === saveGen) setSyncState("failed");
           return;
         }
-        for (const [k, seq] of carried) if (unsaved.get(k) === seq) unsaved.delete(k);
+        // Only the owner now signed in counts: a previous owner's PUT landing after an identity
+        // switch says nothing about the new owner's keys.
+        const landed = ownerSource() === sentFor ? ++landedSeq : 0;
+        for (const [k, seq] of carried) {
+          if (unsaved.get(k) !== seq) continue;
+          unsaved.delete(k);
+          if (landed) landedAt.set(k, landed);
+        }
         if (gen === saveGen && !saveTimer && unsaved.size === 0) setSyncState("synced");
       })
       .catch((e) => {
@@ -292,6 +341,41 @@ function warnPrefsSaveFailed(err: unknown): void {
   } catch {}
 }
 
+// The server copy has not been read yet, but a read is running or scheduled. Once the automatic
+// retries are used up this turns false, so an unreachable server never blocks a screen for good.
+let hydrateInFlight = 0;
+const loadingSubs = new Set<() => void>();
+const notifyPrefsLoading = (): void => loadingSubs.forEach((fn) => fn());
+export const uiPrefsLoading = (): boolean => !prefsLoaded && (hydrateInFlight > 0 || hydrateRetry !== null);
+
+/** Reactive uiPrefsLoading: a screen that must not act on defaults not yet delivered waits on it. */
+export function useUIPrefsLoading(): boolean {
+  return useSyncExternalStore(
+    (fn) => {
+      loadingSubs.add(fn);
+      return () => void loadingSubs.delete(fn);
+    },
+    uiPrefsLoading,
+    uiPrefsLoading,
+  );
+}
+
+/** Reactive "a screen that edits a synced key must wait": true until a read has succeeded for the
+ * current owner, and while any read is in flight. After a tenant or user switch an edit made before
+ * that owner's read has succeeded (a failed read included) is recorded against them and wins over
+ * what the read later brings. Unlike useUIPrefsLoading it does not stop at the first success. */
+export function useUIPrefsUnsettled(): boolean {
+  const get = (): boolean => !prefsLoaded || hydrateInFlight > 0 || readOwner !== ownerSource();
+  return useSyncExternalStore(
+    (fn) => {
+      loadingSubs.add(fn);
+      return () => void loadingSubs.delete(fn);
+    },
+    get,
+    get,
+  );
+}
+
 /** Exported for tests: has the server copy been read at least once this session? */
 export const uiPrefsLoaded = (): boolean => prefsLoaded;
 
@@ -301,6 +385,15 @@ export async function refreshUIPrefs(): Promise<void> {
   if (saveTimer || saveInFlight) return;
   hydrateAttempt = 0; // back in the foreground = conditions changed; restore the retry budget
   await hydrateUIPrefs();
+}
+
+/** refreshUIPrefs that says whether it read: true/false = a read ran (and succeeded or not), null =
+ *  skipped because a save is pending or in flight (reading then could hand back the value from
+ *  before that save). A caller that needs the answer asks again later. */
+export async function refreshUIPrefsChecked(): Promise<boolean | null> {
+  if (saveTimer || saveInFlight) return null;
+  hydrateAttempt = 0;
+  return hydrateUIPrefs();
 }
 
 // "Has no content" — null/undefined, empty string, empty array, empty object. Numbers and
@@ -346,8 +439,28 @@ let hydrateGen = 0;
 // at boot after the tenant is resolved (App.tsx). Server wins over localStorage —
 // EXCEPT device-local keys, which stay whatever this browser's localStorage holds.
 export async function hydrateUIPrefs(): Promise<boolean> {
+  hydrateInFlight++;
+  notifyPrefsLoading();
+  try {
+    const out = { held: false };
+    const ok = await hydrateUIPrefsOnce(out);
+    // A key held back over a read that may be newer than its save: ask once more now, a read that
+    // begins after the landing cannot be held for it. Not left to the caller, which may have
+    // nothing to ask again (the focus refresh) or a retry that a pending save skips (the dialog's):
+    // the next whole-object PUT would write the held key's old value over the newer one.
+    return out.held ? await hydrateUIPrefsOnce(out) : ok;
+  } finally {
+    hydrateInFlight--;
+    if (hydrateInFlight === 0) landedAt.clear(); // a later read starts after every landing so far
+    notifyPrefsLoading();
+  }
+}
+
+async function hydrateUIPrefsOnce(out: { held: boolean }): Promise<boolean> {
+  out.held = false;
   const gen = ++hydrateGen;
   const owner = ownerSource();
+  const startedAt = landedSeq;
   let srv: any;
   try {
     srv = await api("api/env/ui-prefs");
@@ -375,6 +488,9 @@ export async function hydrateUIPrefs(): Promise<boolean> {
   if (!("ttsBackgroundPlayback" in srv) && typeof srv.ttsQuietWhenHidden === "boolean") {
     srv.ttsBackgroundPlayback = srv.ttsQuietWhenHidden ? "quiet" : "normal";
   }
+  if ((!('claudeLimitResumeMode' in srv) || srv.claudeLimitResumeMode === "inherit") && typeof srv.rateLimitAutoResume === "boolean") {
+    srv.claudeLimitResumeMode = srv.rateLimitAutoResume ? "af" : "off";
+  }
   // Users left with only the legacy single pin (assistantAgent) migrate to a priority list with
   // that pin promoted to the front (the same rule as the Agent's assistantAgentOrderPref).
   if (!("assistantAgentOrder" in srv) && typeof srv.assistantAgent === "string" && srv.assistantAgent !== "auto") {
@@ -397,6 +513,8 @@ export async function hydrateUIPrefs(): Promise<boolean> {
   // migrateIncoming applies each descriptor's migrate (opencodeCatalog's is this one).
   migrateIncoming(srv);
   let changed = false;
+  // A key kept over the server's copy because its save landed while this read was out.
+  let held = false;
   const merged: Settings = { ...getSettings() };
   // Whose accumulated data this browser holds. Another known owner's is dropped before the merge,
   // so neither restore path below can send it to this account (the identity-switch resync does
@@ -463,6 +581,13 @@ export async function hydrateUIPrefs(): Promise<boolean> {
       restore = true;
       continue;
     }
+    // Saved here while this read was out: the answer may predate that save, so this tab's value
+    // stands. The answer may also be newer than the save (another device wrote after it), which a
+    // read cannot tell: the caller is told it did not confirm this key, and asks again.
+    if ((landedAt.get(key) ?? 0) > startedAt) {
+      held = true;
+      continue;
+    }
     if (isAccumulatedSetting(key) && isEmptyPref(srv[k]) && !isEmptyPref((merged as any)[k])) {
       restore = true;
       continue;
@@ -470,20 +595,31 @@ export async function hydrateUIPrefs(): Promise<boolean> {
     (merged as any)[k] = srv[k];
     changed = true;
   }
+  // Keys this Console does not know (one a newer Console or the Agent's own writers added, such
+  // as a member-layer switch) belong to the server copy: the save is a whole-object PUT of the
+  // state, so a key missing from the state is a key the next save deletes. They are taken from
+  // the server as they are, and a local one the server does not hold is dropped: this Console
+  // never edits an unknown key, so a local one is either deleted on the server since (another
+  // device) or another account's.
+  if (adoptServerExtras(merged, srv)) changed = true;
   const serverRows = srv.agentLaunchDefaults;
   const legacyClaudeModel = typeof srv.defaultModel === "string" ? srv.defaultModel : merged.defaultModel;
   // A server written by an older Console has only defaultModel. Do not let the
   // already-normalized local map mask that server-side value during migration.
   // Once the new map exists on the server it is authoritative for every agent.
   // An unsaved local edit stands over the server's map, as the loop above does for other keys.
-  const rows = unsaved.has("agentLaunchDefaults")
+  // With no map on the server, the local one stands in for the fields this Console reads. The
+  // ones it does not read (the default route and its connection) are the server copy's alone: a
+  // map deleted on another device must not come back with them, and another account's must
+  // never be sent.
+  const localRows = knownLaunchDefaults(merged.agentLaunchDefaults);
+  const launchLanded = !unsaved.has("agentLaunchDefaults") && (landedAt.get("agentLaunchDefaults") ?? 0) > startedAt && !sameValue(srv.agentLaunchDefaults, merged.agentLaunchDefaults);
+  if (launchLanded) held = true;
+  const rows = unsaved.has("agentLaunchDefaults") || launchLanded
     ? merged.agentLaunchDefaults
     : serverRows && typeof serverRows === "object"
     ? serverRows
-    : {
-        ...merged.agentLaunchDefaults,
-        claude: { ...merged.agentLaunchDefaults.claude, model: legacyClaudeModel },
-      };
+    : { ...localRows, claude: { ...localRows.claude, model: legacyClaudeModel } };
   const normalized = normalizeAgentLaunchDefaults(rows, legacyClaudeModel);
   if (JSON.stringify(normalized) !== JSON.stringify(merged.agentLaunchDefaults)) {
     merged.agentLaunchDefaults = normalized;
@@ -516,13 +652,46 @@ export async function hydrateUIPrefs(): Promise<boolean> {
   markPrefsLoaded();
   // Accumulated data the server did not have is written back from here to restore it.
   if (restore) scheduleServerSave();
-  if (!changed) return true;
+  // false = the read landed but did not confirm every key (see `held`).
+  out.held = held;
+  if (!changed) return !held;
   setState(withCaughtUp(merged, builtFrom));
   persist();
   // persist() may have taken another tab's changes over `merged`; show what is now the state.
   applyToPage(getSettings());
   notify();
-  return true;
+  return !held;
+}
+
+// Legacy keys a migration above has carried into today's keys. They are the one kind of unknown
+// key a save may delete on purpose: kept, they would outlive the migration that retired them.
+const RETIRED_SERVER_KEYS = new Set(["ttsQuietWhenHidden", "assistantAgent", "assistantUtilityModels", "autoTitleSuggest"]);
+
+// adoptServerExtras makes `merged`'s unknown keys (not in DEFAULTS) the server copy's, retired
+// legacy keys aside. Reports whether anything changed.
+function adoptServerExtras(merged: Settings, srv: Record<string, unknown>): boolean {
+  const m = merged as unknown as Record<string, unknown>;
+  let changed = false;
+  for (const k of Object.keys(m)) {
+    if (!(k in DEFAULTS) && !(k in srv)) {
+      delete m[k];
+      changed = true;
+    }
+  }
+  for (const k of Object.keys(srv)) {
+    if (!(k in DEFAULTS) && !RETIRED_SERVER_KEYS.has(k) && !sameValue(srv[k], m[k])) {
+      m[k] = srv[k];
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+// withoutExtras is s with only the keys this Console knows.
+function withoutExtras(s: Settings): Settings {
+  const out = { ...s } as unknown as Record<string, unknown>;
+  for (const k of Object.keys(out)) if (!(k in DEFAULTS)) delete out[k];
+  return out as unknown as Settings;
 }
 
 // `merged` with the keys the state has changed since `builtFrom` (another tab's change caught up
@@ -558,12 +727,16 @@ export function resyncAccumulatedForIdentitySwitch(): Promise<boolean> {
   // and an answer to the previous owner's PUT still in flight no longer speaks for it.
   saveGen++;
   unsaved.clear();
+  landedAt.clear();
   setSyncState("synced");
   const cleared: Partial<Settings> = {};
   for (const k of Object.keys(DEFAULTS) as (keyof Settings)[]) {
     if (isAccumulatedSetting(k)) (cleared as any)[k] = DEFAULTS[k];
   }
-  setState({ ...getSettings(), ...cleared });
+  // The previous owner's unknown keys go too, top-level and inside the launch defaults (a default
+  // route names their connection): the new owner's hydrate brings theirs.
+  const cur = getSettings();
+  setState(withoutExtras({ ...cur, ...cleared, agentLaunchDefaults: knownLaunchDefaults(cur.agentLaunchDefaults) }));
   persist();
   notify();
   // Local is already empty, so the restore guard above does not fire and the new owner's server

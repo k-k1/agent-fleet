@@ -7,48 +7,45 @@ source_of_truth: "The Console's Tenant settings → \"Operations\" → \"Watch s
 
 English | [日本語](watch-sources.ja.md)
 
-Decide, for the whole tenant, whether members may make their own MCP servers a source for the `watch` tool (a watch source).
-Once allowed, sessions can be told about changes in systems Agent Fleet does not watch out of the box, such as a ticket queue or an in-house deploy tool.
+Allow members to register their MCP servers as sources for the `watch` tool. Sessions can then receive events from systems outside the built-in sources, such as a ticket queue or an internal deployment tool.
 
-## How it works
+## Tenant policy
 
-| What you do | What happens on the members' side |
+| Setting | Behavior |
 |---|---|
-| Leave it on "Block" (the initial state) | No member can make a server a watch source, and registered sources do not run |
-| Switch to "Allow" | Members can turn "Watch source" on server by server |
-| Switch back to "Block" | Within five minutes every source in the tenant stops. Members' registrations are kept |
+| "**Block**" (default) | Prevents members from enabling watch sources and pauses existing sources. |
+| "**Allow**" | Lets members enable watch sources for individual servers. |
 
-Once allowed, the workspace's watch engine calls the servers members chose, at intervals.
-That puts code a member chose on the engine's path, so it is off in every tenant until you allow it.
+The workspace watch engine periodically calls the servers members select. The default policy blocks member-selected code from running through the engine until the tenant allows it.
 
-## Switch it
+## Configure watch sources
 
-1. Open **Operations** → "**Watch sources**" in Tenant settings
-2. Press "**Allow**" or "**Block**". It is saved when you press it
+1. Open "**Operations**" → "**Watch sources**" in Tenant settings.
+2. Select "**Allow**" or "**Block**". The setting is saved immediately.
 
 !["MCP servers as watch sources". Below the explanation, the Allow / Block switch, followed by a line on the current state](../assets/admin-watch-sources-en-light.webp)
 
-Allowing it changes nothing for anyone until a member chooses. Members turn on "**Watch source**" under **Advanced** → "**Used by**" for each server in **⚙ Settings → Connections → "MCP servers (used by sessions)"**.
+Each member must opt in by turning on "**Watch source**" under "**Advanced**" → "**Used by**" for each server in **⚙ Settings → Connections → "MCP servers (used by sessions)"**.
 
-Each switch is recorded in the audit log as `tenant.watch_sources`, with `enabled=true` or `enabled=false` ([Read the audit log](audit.md)).
+Each change is recorded in the audit log as `tenant.watch_sources`, with `enabled=true` or `enabled=false` ([Read the audit log](audit.md)).
 Only tenant administrators and the deployment administrator can switch it.
 
-## What allowing it does not change
+## Eligible servers and runtime limits
 
-- Only servers a member registered themselves can be sources. Servers you distribute to the tenant cannot
-- A source's events reach only that member's own sessions (or the member), as quoted data. They are not sent to other members, other workspaces or the Control Plane
-- The workspace calls a source with at most 20 subjects at a time, each subject at most once a minute, and at most 10 seconds per call
-- After five failures in a row, or 20 malformed replies in a row, the source pauses. It resumes when the member edits the server or enables it again
-- A local (stdio) server starts not in the Agent's environment but in a reduced one (`PATH`, `HOME`, `LANG`, `TMPDIR` and the server's own variables)
+- Only servers registered by the member are eligible. Tenant-distributed servers are excluded.
+- A source's events reach only that member's own sessions (or the member), as quoted data. They are not sent to other members, other workspaces or the Control Plane.
+- The workspace calls a source with at most 20 subjects at a time, each subject at most once a minute, and at most 10 seconds per call.
+- After five failures in a row, or 20 malformed replies in a row, the source pauses. It resumes when the member edits the server or enables it again.
+- A local (stdio) server starts with a restricted environment containing `PATH`, `HOME`, `LANG`, `TMPDIR`, and its own variables.
 
-## When you switch back to Block
+## Behavior when watch sources are blocked
 
-- It reaches each workspace with the same five-minute fetch that distributed MCP servers use
-- A server marked as a source keeps its mark and pauses. It resumes when you allow it again
-- When the switch cannot be read, the workspace keeps the last answer it got. If it never got one, it runs nothing
+- Each workspace receives the setting through the same five-minute fetch as distributed MCP servers.
+- Existing sources pause within five minutes and remain registered. They resume when the tenant returns to "**Allow**".
+- If the policy cannot be read, the workspace uses its last known setting. Without a cached setting, it runs no watch sources.
 
 ## Related
 
 - [Add an MCP server to your sessions](../user/integrations/mcp-servers.md#use-a-server-as-a-watch-source): the member's setting
-- [Tell a session about its pull request's review](../user/fleet/pr-feedback.md#a-session-watches-a-pull-request-itself): how the `watch` tool is used
+- [PR watches from sessions](../user/fleet/pr-feedback.md#pr-watches-from-sessions): how the `watch` tool is used
 - [Distribute an MCP server to everyone](mcp-distribute.md)

@@ -46,8 +46,9 @@ jobs:
             echo "::error::secret DIST_PUBLISH_TOKEN is not set (docs/log/35 §35.8.2)."
             exit 1
           fi
-          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$' \
-            || { echo "::error::version is not semver: $VERSION"; exit 1; }
+          # The same rule as publish-dist.yml: X.Y.Z or X.Y.Z-rc.N (install-ecs.sh orders with sort -V).
+          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' \
+            || { echo "::error::version is not X.Y.Z or X.Y.Z-rc.N: $VERSION"; exit 1; }
           echo "$ROOTFS" | grep -Eq '^[0-9a-f]{12}$' \
             || { echo "::error::rootfs is not a 12-hex content hash: $ROOTFS"; exit 1; }
 

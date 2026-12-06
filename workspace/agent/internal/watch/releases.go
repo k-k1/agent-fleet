@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // The GitHub releases and tags sources of ADR 0133 §9 ("a release tag published"). Each is its
@@ -395,6 +396,18 @@ type tagCursor struct {
 	// tag created again must be news even when its name was the last one told.
 	Gen    map[string]int `json:"gen,omitempty"`
 	Seeded bool           `json:"seeded,omitempty"`
+	// Fresh are the names this read reported as created, for Rebase; Complete says the read
+	// reached the end of the list, for Settle.
+	Fresh    []string `json:"fresh,omitempty"`
+	Complete bool     `json:"complete,omitempty"`
+}
+
+// tagOwn is a watch's own history (BaselineSeeder): names its Resolve listed that the shared
+// cursor did not know. A name leaves it once the shared Known holds it, or, like Known itself,
+// after it was missing from two complete reads made for the watch (Absent holds the first).
+type tagOwn struct {
+	Known  []string `json:"known"`
+	Absent []string `json:"absent,omitempty"`
 }
 
 type tagSeed struct {
@@ -472,8 +485,7 @@ func (a *GitHubTags) Resolve(ctx context.Context, ref, defaultRepo string) (Reso
 	return Resolved{Subject: subj, URL: SafeURL("https://github.com/" + r.repo + "/tags"), Seed: seed}, nil
 }
 
-// SeedCursor records the tags that existed when a watch was made. A subject another watch of the
-// same second already reads keeps what it knows and adds these.
+// SeedCursor records the tags that existed when a watch was made, in a cursor no watch has seeded.
 func (*GitHubTags) SeedCursor(raw, seed json.RawMessage) json.RawMessage {
 	var cur tagCursor
 	if len(raw) > 0 {
@@ -487,6 +499,159 @@ func (*GitHubTags) SeedCursor(raw, seed json.RawMessage) json.RawMessage {
 	cur.Seeded = true
 	out, _ := json.Marshal(cur)
 	return out
+}
+
+// SplitSeed implements BaselineSeeder. A watch of the same second may already read the subject,
+// and a tag created since its last read is news to it even when the new watch's Resolve listed it:
+// such names stay out of the shared Known and become the new watch's own history.
+func (a *GitHubTags) SplitSeed(raw, seed json.RawMessage) (next, own json.RawMessage) {
+	var cur tagCursor
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &cur)
+	}
+	if !cur.Seeded {
+		return a.SeedCursor(raw, seed), nil
+	}
+	var s tagSeed
+	if json.Unmarshal(seed, &s) != nil {
+		return raw, nil
+	}
+	known := make(map[string]bool, len(cur.Known))
+	for _, n := range cur.Known {
+		known[n] = true
+	}
+	var mine []string
+	for _, n := range s.Known {
+		if !known[n] {
+			mine = append(mine, n)
+		}
+	}
+	if len(mine) == 0 {
+		return raw, nil
+	}
+	own, _ = json.Marshal(tagSeed{Known: sortedNames(mine)})
+	return raw, own
+}
+
+// Settle implements BaselineSeeder. A name the read listed is in the shared Known now, which
+// protects it as it protects every watch's history; one missing once, or past the page cap, is
+// kept, or the next read that lists it again would tell it to this watch as new. As for Known,
+// only two complete reads in a row count: an incomplete one starts the count again.
+func (a *GitHubTags) Settle(own, raw json.RawMessage) json.RawMessage {
+	var o tagOwn
+	var cur tagCursor
+	if json.Unmarshal(own, &o) != nil || json.Unmarshal(raw, &cur) != nil {
+		return own
+	}
+	known := make(map[string]bool, len(cur.Known))
+	for _, n := range cur.Known {
+		known[n] = true
+	}
+	before := make(map[string]bool, len(o.Absent))
+	for _, n := range o.Absent {
+		before[n] = true
+	}
+	var next tagOwn
+	for _, n := range o.Known {
+		switch {
+		case known[n]:
+		case !cur.Complete:
+			next.Known = append(next.Known, n)
+		case !before[n]:
+			next.Known = append(next.Known, n)
+			next.Absent = append(next.Absent, n)
+		}
+	}
+	if len(next.Known) == 0 {
+		return nil
+	}
+	out, _ := json.Marshal(next)
+	return out
+}
+
+// Rebase implements BaselineSeeder: the tags of the read that were not in own, or ok false when
+// there are none.
+func (a *GitHubTags) Rebase(ev Event, raw, own json.RawMessage) (Event, bool) {
+	var o tagOwn
+	var cur tagCursor
+	if ev.Type != EventTagCreated || json.Unmarshal(own, &o) != nil || json.Unmarshal(raw, &cur) != nil {
+		return ev, true
+	}
+	m := tagSubjRE.FindStringSubmatch(string(ev.Subject))
+	if m == nil {
+		return ev, true
+	}
+	hist := make(map[string]bool, len(o.Known))
+	for _, n := range o.Known {
+		hist[n] = true
+	}
+	var fresh []string
+	for _, n := range cur.Fresh {
+		if !hist[n] {
+			fresh = append(fresh, n)
+		}
+	}
+	switch {
+	case len(fresh) == len(cur.Fresh):
+		return ev, true
+	case len(fresh) == 0:
+		return Event{}, false
+	}
+	return tagEvent(m[1], ev.Subject, fresh, cur.Gen, ev.At), true
+}
+
+const tagAlsoPrefix = "Also created: "
+
+// tagsCover reports whether the notice of tag event ev shows every tag that p's own notice
+// would show, and at least as much of it: a twin consumed by ev's notice must lose nothing its
+// own would have said, not even the start of a name its notice cuts. Both must come from one
+// read (the same At, which Rebase keeps): a tag of another read with the same name may be a
+// deleted and recreated one.
+func tagsCover(ev, p Event) bool {
+	if !ev.At.Equal(p.At) {
+		return false
+	}
+	shown := shownTags(ev)
+	for n, v := range shownTags(p) {
+		if shown[n] < v {
+			return false
+		}
+	}
+	return true
+}
+
+// shownTags maps each tag the notice of e shows to how many of its leading characters the
+// notice shows: all of them, or fewer where the summary or a data line is cut (tag names are
+// ASCII, relTagNameRE). A tag the notice leaves out ("… n more") is not in it.
+func shownTags(e Event) map[string]int {
+	out := map[string]int{}
+	newest := strings.SplitN(e.Version, "#", 2)[0] // tag names hold no '#'
+	if i := strings.LastIndex(e.Summary, newest); i >= 0 {
+		out[newest] = min(len(newest), max(noticeSummaryMax-utf8.RuneCountInString(e.Summary[:i]), 0))
+	}
+	for _, d := range e.Data[:dataShown(e.Data)] {
+		if n, ok := strings.CutPrefix(d.Text, tagAlsoPrefix); ok {
+			out[n] = max(out[n], min(len(n), noticeTextMax-len(tagAlsoPrefix)))
+		}
+	}
+	return out
+}
+
+// tagEvent tells the created tags fresh (sorted) of repo.
+func tagEvent(repo string, subject SubjectID, fresh []string, gen map[string]int, at time.Time) Event {
+	newest := fresh[len(fresh)-1] // names carry no date; the greatest is the best guess at the latest
+	version := newest
+	if g := gen[newest]; g > 0 {
+		version = fmt.Sprintf("%s#%d", newest, g+1)
+	}
+	var data []DataItem
+	for _, n := range fresh[:len(fresh)-1] {
+		data = append(data, DataItem{Text: tagAlsoPrefix + n})
+	}
+	return Event{
+		Source: TagsKind, Subject: subject, Type: EventTagCreated, Version: version,
+		Summary: fmt.Sprintf("New tag created in %s: %s.", repo, newest), Data: data, At: at,
+	}
 }
 
 // sortedNames returns the names sorted and without duplicates.
@@ -566,24 +731,13 @@ func (a *GitHubTags) Poll(ctx context.Context, subject SubjectID, raw json.RawMe
 		return nil, raw, Hint{}, &ErrGone{goneTagState}
 	}
 	cur.Known = sortedNames(all)
+	sort.Strings(fresh)
+	cur.Fresh, cur.Complete = fresh, complete
 	out, _ := json.Marshal(cur)
 
 	var evs []Event
 	if len(fresh) > 0 {
-		sort.Strings(fresh)
-		newest := fresh[len(fresh)-1] // names carry no date; the greatest is the best guess at the latest
-		version := newest
-		if g := cur.Gen[newest]; g > 0 {
-			version = fmt.Sprintf("%s#%d", newest, g+1)
-		}
-		var data []DataItem
-		for _, n := range fresh[:len(fresh)-1] {
-			data = append(data, DataItem{Text: "Also created: " + n})
-		}
-		evs = []Event{{
-			Source: TagsKind, Subject: subject, Type: EventTagCreated, Version: version,
-			Summary: fmt.Sprintf("New tag created in %s: %s.", repo, newest), Data: data, At: a.GH.clock().UTC(),
-		}}
+		evs = []Event{tagEvent(repo, subject, fresh, cur.Gen, a.GH.clock().UTC())}
 	}
 	return evs, out, Hint{After: releasesIdleAfter}, nil
 }

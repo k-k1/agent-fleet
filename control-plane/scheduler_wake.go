@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"io"
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentkinds"
@@ -45,6 +47,8 @@ type wakeFirer struct {
 	settle time.Duration
 	// readyTimeout bounds the wait for the Agent to come up after a wake.
 	readyTimeout time.Duration
+	// shelfTimeout bounds the archive-shelf lookup of a skipped reuse fire (0 = shelfLookupTimeout).
+	shelfTimeout time.Duration
 	// sessionReadyTimeout bounds the per-session input-readiness wait a reuse send makes
 	// before typing (awaitSessionReady). Deliberately SEPARATE from readyTimeout: the two
 	// wait for different things. readyTimeout covers a container boot (minutes on ECS),
@@ -54,6 +58,9 @@ type wakeFirer struct {
 	sessionReadyTimeout time.Duration
 	// readyInterval is the poll gap for awaitSessionReady (0 -> 1s). Tests set it small.
 	readyInterval time.Duration
+	// releases counts keep-alive releases that are scheduled and not yet finished, so a
+	// test can wait for their final presence write (waitReleases). Production never waits.
+	releases sync.WaitGroup
 }
 
 // scheduleSessionReadyWait is the default sessionReadyTimeout: how long a reuse fire waits
@@ -91,6 +98,16 @@ func (f *wakeFirer) fire(ctx context.Context, sch store.Schedule, slot time.Time
 	// grant switched off refuses this run, and a later month's run may pass (ADR 0129 D3).
 	if sch.SessionMode != "assistant" && !wakeOnly {
 		if aerr := providedRouteCreateRefusal(ctx, sch.MembershipID, sch.Route); aerr != nil {
+			return "", "", fmt.Errorf("schedule route (%s): %s", aerr.code, aerr.message)
+		}
+		// The credential policy at the fire (ADR 0138 D12): a tightening after the save refuses
+		// this run, and the failed run notifies the member (notifyOutcome). The Agent judges
+		// again, an empty selection included.
+		if aerr := routePolicyCreateRefusal(ctx, f.mgr.store, sch.TenantID, sch.Route); aerr != nil {
+			// The policy is being replaced by a newer Control Plane (a rollover): retry the same slot.
+			if aerr.code == routepolicysrv.CodePolicyUnconfirmed {
+				return "", "", retryableFireErr(fmt.Errorf("schedule route (%s): %s", aerr.code, aerr.message))
+			}
 			return "", "", fmt.Errorf("schedule route (%s): %s", aerr.code, aerr.message)
 		}
 	}
@@ -173,6 +190,13 @@ func (f *wakeFirer) fire(ctx context.Context, sch store.Schedule, slot time.Time
 		}
 		return "", "", retryableFireErr(fmt.Errorf("agent not ready: %w", err))
 	}
+	// A restricted member's run goes only to an Agent that enforces the credential policy (D12,
+	// Upgrade). Nothing has been delivered, and a restart of the Workspace upgrades the Agent.
+	if sch.SessionMode != "assistant" && !wakeOnly {
+		if aerr := agentPolicyRefusal(ctx, f.mgr.store, sch.TenantID, scheduleInjectKind(sch.AgentKind), res.rt); aerr != nil {
+			return "", "", fmt.Errorf("schedule route (%s): %s", aerr.code, aerr.message)
+		}
+	}
 	if wakeErr != nil {
 		// The start reported failure but the Agent is up — it was only slow. Finish the
 		// bookkeeping ensureWorkspaceStarted skipped on its error path, so the workspace
@@ -210,8 +234,21 @@ func (f *wakeFirer) scheduleRelease(release func()) {
 	if settle <= 0 {
 		settle = 5 * time.Minute
 	}
-	time.AfterFunc(settle, release)
+	f.releases.Add(1)
+	time.AfterFunc(settle, func() {
+		defer f.releases.Done()
+		release()
+	})
 }
+
+// waitReleases blocks until every scheduled release has run, final presence write included.
+// A test with a short settle calls it before its database goes away: the release writes
+// workspace activity in a transaction, and closing a pool does not stop a transaction that
+// is already in flight, so a drop of the schema under it can deadlock (SQLSTATE 40P01).
+// With the default 5-minute settle this would block for that long; production never calls it.
+// Call it only after every caller of scheduleRelease has returned: a Wait that sees a zero
+// counter returns at once, and an Add after it would again race the drop.
+func (f *wakeFirer) waitReleases() { f.releases.Wait() }
 
 // awaitAgentReady polls the Agent's session list until it responds or readyTimeout
 // elapses — a just-started container's Agent needs a moment before it accepts a create.

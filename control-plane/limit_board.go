@@ -36,17 +36,23 @@ const limitStaleAfter = 60 * time.Minute
 // kind unknown and leaves the rest of the envelope alone.
 const limitSnapshotVersion = 1
 
-// limitKindUnits is decision 6's P1 coverage: the kinds whose quota the board collects, and
-// for each the units it accepts. copilot's pools are named by the provider, so any plain id
-// is taken. agy is deliberately absent (its refresh scrapes the TUI), as is every other kind.
+// limitKindUnits is the kinds whose quota the board collects, and for each the units it
+// accepts. copilot's pools are named by the provider, so any plain id is taken. agy's units are
+// `<group>:5h` and `<group>:7d` over the fixed group ids the Agent maps both of agy's sources
+// onto (ADR 0148 decision 5); an id outside that table is not a unit. Every other kind is absent.
 var limitKindUnits = map[string]func(unit string) bool{
 	"claude":  func(u string) bool { return u == "5h" || u == "7d" },
 	"codex":   func(u string) bool { return u == "5h" || u == "7d" },
 	"muse":    func(u string) bool { return u == "window" || u == "weekly" },
 	"copilot": copilotPoolID.MatchString,
+	"agy":     agyUnitID.MatchString,
 }
 
 var copilotPoolID = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
+
+// agyUnitID is the fixed group table of ADR 0148 decision 5 (gemini, claude_gpt, argon) joined to
+// the two windows. A new group needs a line here and in the Agent's table together.
+var agyUnitID = regexp.MustCompile(`^(gemini|claude_gpt|argon):(5h|7d)$`)
 
 // limitSessionStates are the session limit states the board shows, the second of decision
 // 6's two axes. A blocked session says nothing about other models or kinds.
@@ -68,12 +74,15 @@ type limitKindWire struct {
 
 // limitUnitWire is one quota unit as both sources send it.
 type limitUnitWire struct {
-	Unit       string  `json:"unit"`
-	UsedPct    float64 `json:"usedPct"`
-	ResetsAt   string  `json:"resetsAt,omitempty"`
-	WindowMins int     `json:"windowMins,omitempty"`
-	ObservedAt string  `json:"observedAt"`
-	Derived    bool    `json:"derived,omitempty"`
+	Unit     string  `json:"unit"`
+	UsedPct  float64 `json:"usedPct"`
+	ResetsAt string  `json:"resetsAt,omitempty"`
+	// ResetApprox says ResetsAt was derived from a minutes-resolution source (agy's TUI), which
+	// widens the tolerance of the history's window matching. Optional on both paths.
+	ResetApprox bool   `json:"resetApprox,omitempty"`
+	WindowMins  int    `json:"windowMins,omitempty"`
+	ObservedAt  string `json:"observedAt"`
+	Derived     bool   `json:"derived,omitempty"`
 }
 
 // limitKindRecord is one kind's validated observations, ready to store. Obs may be empty: the
@@ -88,6 +97,13 @@ type limitKindRecord struct {
 // kind that does not parse is skipped alone. The envelope it rode in on was decoded before
 // this runs and is not affected either way.
 func parseLimitSnapshot(raw json.RawMessage, now time.Time) []limitKindRecord {
+	return parseLimitSnapshotFrom(raw, now, "agent")
+}
+
+// parseLimitSnapshotFrom is parseLimitSnapshot for an envelope that reached the CP by source
+// ("agent": the reaper's read, "browser": a chip post). The two paths parse the same bytes the
+// same way; only the source label on the stored rows differs.
+func parseLimitSnapshotFrom(raw json.RawMessage, now time.Time, source string) []limitKindRecord {
 	if len(raw) == 0 {
 		return nil
 	}
@@ -101,7 +117,7 @@ func parseLimitSnapshot(raw json.RawMessage, now time.Time) []limitKindRecord {
 			continue
 		}
 		var k limitKindWire
-		if json.Unmarshal(kraw, &k) != nil || len(k.Epoch) > 64 {
+		if json.Unmarshal(kraw, &k) != nil || !validLimitEpoch(k.Epoch) {
 			continue
 		}
 		since, ok := limitEpochSince(k.EpochSince, now)
@@ -109,11 +125,19 @@ func parseLimitSnapshot(raw json.RawMessage, now time.Time) []limitKindRecord {
 			continue
 		}
 		out = append(out, limitKindRecord{Kind: kind, Epoch: k.Epoch, EpochSince: since,
-			Obs: validLimitUnits(kind, k.Units, now, "agent")})
+			Obs: validLimitUnits(kind, k.Units, now, source)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Kind < out[j].Kind })
 	return out
 }
+
+// limitEpochForm is what an Agent's epoch looks like on the wire: the first 16 hex characters of
+// an HMAC (limitepoch.Current). Anything else is not an epoch, and storing it would keep a raw
+// account identifier (an address, an account id) in the database: it is refused on every path
+// that stores one.
+var limitEpochForm = regexp.MustCompile(`^[0-9a-f]{16}$`)
+
+func validLimitEpoch(s string) bool { return limitEpochForm.MatchString(s) }
 
 // limitTS normalises an RFC3339 instant to UTC seconds. The store orders observations by
 // string comparison, which is only an ordering in this one format.
@@ -146,11 +170,15 @@ func limitEpochSince(s string, _ time.Time) (string, bool) {
 
 // limitClockSkew bounds how far in the future an observation may claim to be. A workspace
 // clock ahead of the CP's would otherwise pin a value as "newest" until the clock caught up.
-const limitClockSkew = 5 * time.Minute
+const limitClockSkew = store.LimitClockSkew
 
 // validLimitUnits keeps the units that honour the contract: a known unit, a real observation
 // time, a sane percentage, and not derived. A derived value never clears "reset not yet
 // observed" and never moves the stored observation, so it is dropped here rather than stored.
+//
+// Every unit it returns is history-bound: a unit reaches here through a snapshot envelope whose
+// units the Agent admitted to the epoch one by one (ADR 0148 decision 1). A caller whose units
+// carry no such attribution (the legacy browser post) clears History itself.
 func validLimitUnits(kind string, units []limitUnitWire, now time.Time, source string) []store.LimitObservation {
 	ok := limitKindUnits[kind]
 	recv := now.UTC().Format(time.RFC3339)
@@ -175,8 +203,10 @@ func validLimitUnits(kind string, units []limitUnitWire, now time.Time, source s
 			mins = 0
 		}
 		seen[u.Unit] = true
+		// A reset the source called approximate only matters with a reset to be approximate about.
 		out = append(out, store.LimitObservation{Kind: kind, Unit: u.Unit, UsedPct: u.UsedPct, ResetsAt: reset,
-			WindowMins: mins, ObservedAt: obsAt, ReceivedAt: recv, Source: source})
+			WindowMins: mins, ObservedAt: obsAt, ReceivedAt: recv, Source: source,
+			ResetApprox: u.ResetApprox && reset != "", History: true})
 	}
 	return out
 }
@@ -717,4 +747,32 @@ func (a limitBoardAPI) setTenantSwitch(w http.ResponseWriter, r *http.Request) {
 		Action: "limit_board.set", Target: t.Slug, Detail: strconv.FormatBool(*in.Enabled), At: store.NowTS(),
 	})
 	writeJSON(w, http.StatusOK, limitBoardSwitch{Tenant: t.Slug, Enabled: *in.Enabled})
+}
+
+// Limit history retention (ADR 0148 decision 1): a run goes when its last observation is older
+// than store.LimitHistoryRetention (90 days), so a run that started earlier but was observed since is kept whole.
+const (
+	limitHistoryPruneBatch = 500
+	// limitHistoryPruneMaxBatches bounds one sweep, so a large backlog is worked off over several
+	// days instead of holding the janitor (and the SQLite write lock between batches).
+	limitHistoryPruneMaxBatches = 40
+	limitHistoryPruneHourUTC    = 4
+)
+
+// pruneLimitHistory runs from the hourly janitor and acts once a day, in batches.
+func (u *usageSampler) pruneLimitHistory(ctx context.Context, now time.Time) {
+	if now.UTC().Hour() != limitHistoryPruneHourUTC {
+		return
+	}
+	cut := now.UTC().Add(-store.LimitHistoryRetention).Format(time.RFC3339)
+	for i := 0; i < limitHistoryPruneMaxBatches && ctx.Err() == nil; i++ {
+		n, err := u.mgr.store.PruneLimitHistory(ctx, cut, limitHistoryPruneBatch)
+		if err != nil {
+			log.Printf("limit history: prune: %v", err)
+			return
+		}
+		if n < limitHistoryPruneBatch {
+			return
+		}
+	}
 }

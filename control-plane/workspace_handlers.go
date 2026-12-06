@@ -20,6 +20,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentroutes"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/usagehistory"
 )
 
 // workspaceAPI is the handler set for the Workspace lifecycle and Session management. The
@@ -450,7 +451,7 @@ func (a workspaceAPI) memberHomeWipeStop(r *http.Request, res *resolved, lease *
 	// "starting" (container up, Agent not answering yet) counts as alive: it is running
 	// and can write to home. The clearing mark is dropped first, or it would read as
 	// "starting" itself.
-	if err := res.rt.Stop(lease.Context()); err != nil {
+	if err := a.mgr.stopRecorded(lease.Context(), res.ws, res.rt, true); err != nil {
 		(*unqueue)()
 		if runtime.WorkspaceAlive(res.rt.State(r.Context())) {
 			log.Printf("%s: stop failed for ws %s (still running, aborting wipe): %v", op, res.ws.ID, err)
@@ -597,6 +598,11 @@ func (a workspaceAPI) ensureWorkspaceStartedRTLocked(ctx context.Context, res *r
 	}
 	switch rt.State(ctx) {
 	case "running":
+		// Start is skipped here, and with it the address record a CP exit between the
+		// container launch and that record left undone.
+		if h, ok := rt.(runtime.AgentAddrHealer); ok {
+			h.HealAgentAddr(ctx)
+		}
 		return nil
 	case "starting":
 		// A launch is already converging (ECS cold pull can take minutes). Calling
@@ -667,15 +673,31 @@ func (a workspaceAPI) ensureWorkspaceStartedRTLocked(ctx context.Context, res *r
 		}
 		extraEnv = append(append([]string(nil), extraEnv...), homeKeyStartEnv+"="+homeStart)
 	}
-	if armed := a.mgr.armPreviewForStart(ctx, res, keys, extraEnv); armed != nil {
+	// The box is resolved ONCE for this start: the launch record and every runtime built below
+	// take it from this answer, so a boost ending mid-start cannot leave them disagreeing.
+	sized, override := a.mgr.withResolvedSizeSource(ctx, res.ws)
+	startRes := *res
+	startRes.ws = sized
+	// The launch is recorded before Start and its id handed to the container, so the Agent's
+	// minutes carry it (usage_history.go). The id is minted here, the runtime that starts is
+	// built with it, and the record is read off that runtime below. Where the runtime names no
+	// box there is no history.
+	var launchID string
+	if _, ok := usageHistoryRuntime(rt); ok {
+		launchID = newLaunchID()
+		extraEnv = append(append([]string(nil), extraEnv...), usagehistory.LaunchEnv+"="+launchID)
+	}
+	if armed := a.mgr.armPreviewForStart(ctx, &startRes, keys, extraEnv); armed != nil {
 		rt = armed
-	} else if fresh := a.mgr.refreshGitTokenForStart(ctx, res, keys, extraEnv); fresh != nil {
+	} else if fresh := a.mgr.refreshGitTokenForStart(ctx, &startRes, keys, extraEnv); fresh != nil {
 		rt = fresh // armPreviewForStart built its env just now; this covers the other starts
 	} else if a.mgr.rtFactory != nil {
 		// Rebuilt for this start, keys or not: the memo's env was fixed when it was built,
 		// and what the deployment switches at runtime (the dev IdP's env) must be read now.
-		ws := a.mgr.withResolvedSize(ctx, res.ws)
-		rt = a.mgr.runtimeFor(ws, keys, append(a.mgr.workspaceExtraEnv(ctx, ws), extraEnv...)...)
+		rt = a.mgr.runtimeFor(sized, keys, append(a.mgr.workspaceExtraEnv(ctx, sized), extraEnv...)...)
+	}
+	if launchID != "" && !a.mgr.recordLaunch(ctx, res.ws, rt, override, launchID) {
+		launchID = "" // unrecorded: the Agent's minutes under this id are dropped, as before
 	}
 	// The previous automatic stop stops describing this workspace once a new launch is
 	// attempted, whether or not it succeeds: a Start that fails (secrets, home, launch)
@@ -684,6 +706,7 @@ func (a workspaceAPI) ensureWorkspaceStartedRTLocked(ctx context.Context, res *r
 		log.Printf("clear auto-stop (ws=%s): %v", res.ws.ID, err)
 	}
 	if err := rt.Start(ctx); err != nil {
+		a.mgr.endLaunchFailed(ctx, res.ws.MembershipID, launchID)
 		if errors.Is(err, runtime.ErrHomeTaskInFlight) {
 			return &apiError{http.StatusConflict, errCodeHomeOperationInProgress, err.Error()}
 		}
@@ -695,10 +718,18 @@ func (a workspaceAPI) ensureWorkspaceStartedRTLocked(ctx context.Context, res *r
 			_ = f.AbortUncommittedStart(abortCtx)
 			cancel()
 		}
+		a.mgr.endLaunchFailed(ctx, res.ws.MembershipID, launchID)
 		return workspaceLifecycleLeaseError(err)
 	}
 	if f, ok := rt.(runtime.StartFencer); ok {
 		f.CommitStart()
+	}
+	// The MCP call counters are on home too, on every runtime.
+	go a.mgr.pullMCPCallsAfterStart(res.ws, rt)
+	if launchID != "" {
+		// The previous launches' minutes are still on home: fetch them once this container's
+		// Agent answers, filed under their own launch ids.
+		go a.mgr.pullUsageAfterStart(res.ws.MembershipID, rt)
 	}
 	if home != nil {
 		go a.mgr.watchHomeDEK(rt, *home, homeStart)
@@ -752,7 +783,7 @@ func (a workspaceAPI) stop(w http.ResponseWriter, r *http.Request, res *resolved
 		writeAPIErr(w, workspaceLifecycleLeaseError(err))
 		return
 	}
-	if err := res.rt.Stop(lease.Context()); err != nil {
+	if err := a.mgr.stopRecorded(lease.Context(), res.ws, res.rt, true); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
@@ -788,6 +819,30 @@ type planAutoWire struct {
 	Prompt    string `json:"prompt,omitempty"`
 }
 
+// sessionPlaceWire mirrors the Agent's session.Place field for field (kind repo, worktree, space,
+// home or other; id the folder under ~/repos or ~/spaces; parent a worktree's main working copy),
+// so a key the Control Plane does not copy is not silently dropped on the way to the Console.
+type sessionPlaceWire struct {
+	Kind   string `json:"kind"`
+	ID     string `json:"id,omitempty"`
+	Parent string `json:"parent,omitempty"`
+}
+
+// storePlace and wirePlace convert between the relay's place and the mirror row's.
+func storePlace(p *sessionPlaceWire) *store.SessionPlace {
+	if p == nil {
+		return nil
+	}
+	return &store.SessionPlace{Kind: p.Kind, ID: p.ID, Parent: p.Parent}
+}
+
+func wirePlace(p *store.SessionPlace) *sessionPlaceWire {
+	if p == nil {
+		return nil
+	}
+	return &sessionPlaceWire{Kind: p.Kind, ID: p.ID, Parent: p.Parent}
+}
+
 // sessionWire is the session shape exchanged with the Agent and the Console. The
 // CP mirrors it into the DB so it can be re-served while the container is down.
 type sessionWire struct {
@@ -805,19 +860,46 @@ type sessionWire struct {
 	// mirror has no column, so it is known only from a live Agent answer: a scheduled fire to an
 	// existing session reads it there.
 	Route *agentroutes.Selection `json:"route,omitempty"`
-	Dir   string                 `json:"dir"`
+	// LaunchRoute is what the session was launched on (ADR 0138 D11): the route its create
+	// resolved to and the binding of the credential behind it, as the Agent recorded it. Absent
+	// for a session created before the record existed. Same relay caveat as Route.
+	LaunchRoute *agentroutes.Launch `json:"launchRoute,omitempty"`
+	Dir         string              `json:"dir"`
 	// Subdir: the folder BENEATH Dir the agent actually runs in ("" = Dir itself).
 	// Same relay caveat as the fields around it — absent here, the Console never sees
 	// which folder a session was launched in. The DB mirror has no column for it, so it is
 	// absent while stopped.
-	Subdir        string `json:"subdir,omitempty"`
-	Repo          string `json:"repo"`
-	WorkingCopyID string `json:"workingCopyId,omitempty"`
+	Subdir string `json:"subdir,omitempty"`
+	Repo   string `json:"repo"`
+	// Space: the space folder the session runs in (ADR 0142), "" outside ~/spaces. Same relay
+	// caveat as its neighbours: absent here, the Console files a space session under the
+	// repository that happens to share its folder name. No DB-mirror column, and the mirror
+	// fallback does not derive it from Place: a space reported while stopped sends the Console
+	// asking a stopped Agent for space names, and the live value follows the directory's
+	// current root, which the stored place does not. The stopped list carries Place for the
+	// Console to group by instead.
+	Space string `json:"space,omitempty"`
+	// Place: where the session runs (repository, worktree, space or home), as the Agent stored it
+	// once at create (#5219); absent for a session created before that. Same relay caveat as its
+	// neighbours. Mirrored in the nullable session.place column, so a stopped Workspace's list
+	// still tells a space from the repository that shares its folder name.
+	Place         *sessionPlaceWire `json:"place,omitempty"`
+	WorkingCopyID string            `json:"workingCopyId,omitempty"`
+	// SSM: the non-secret target of an SSM session (ADR 0142 decision 10). Same relay caveat as
+	// its neighbours: absent here, the Terminal view cannot group SSM sessions by machine. No
+	// DB-mirror column; a stopped Workspace's list carries none.
+	SSM *sessionSSMTarget `json:"ssm,omitempty"`
 	// Title: the user-supplied display title, which the Console's displayName prefers above
 	// everything else. Dropping it in the relay barely shows for claude kinds (title is
 	// baked into label too) — only shell/ssm, which use no label, fall back to a wrong
 	// display name. The DB mirror (re-serving while stopped) has no column for it.
 	Title string `json:"title,omitempty"`
+	// Terminal display facts are live-only and have no DB mirror columns.
+	TermTitle      string `json:"termTitle,omitempty"`
+	CurrentCommand string `json:"currentCommand,omitempty"`
+	CurrentPath    string `json:"currentPath,omitempty"`
+	LastUsedAt     string `json:"lastUsedAt,omitempty"`
+	LastOutputAt   string `json:"lastOutputAt,omitempty"`
 	// TitleSetBy: who last set Title — "user" (the Console's rename dialog), "parent" (the
 	// session that spawned this one, rename_child_session) or absent for the title a create
 	// carried (ADR 0073 decision 4). Same relay caveat as its neighbours: absent here it is
@@ -835,9 +917,14 @@ type sessionWire struct {
 	// Color: terminal background hue (hex; SSM sessions carry their host color).
 	// Dropped in the relay, an SSM session's background always arrives through the CP as
 	// the default colour. The DB mirror has no column for it, so it is absent while stopped.
-	Color     string `json:"color,omitempty"`
-	Label     string `json:"label"`
-	Started   string `json:"started"`
+	Color   string `json:"color,omitempty"`
+	Label   string `json:"label"`
+	Started string `json:"started"`
+	// StoppedAt: when the Agent first saw the session stopped (RFC3339), "" while live or for a
+	// session stopped before the Agent stamped it. Relayed live and mirrored in session.stopped_at,
+	// so a stopped Workspace's list still tells the Console's Active view how recent a stop is.
+	// Same relay caveat as its neighbours: absent here it is silently dropped.
+	StoppedAt string `json:"stoppedAt,omitempty"`
 	CreatedAt string `json:"createdAt"`
 	RemoteUrl string `json:"remoteUrl"`
 	State     string `json:"state"`
@@ -874,11 +961,11 @@ type sessionWire struct {
 	// Agent's first observation or its status file). Dropped here, the admin forecast cannot say
 	// how long a session has been holding the Workspace. Not persisted to the DB mirror.
 	StateSince string `json:"stateSince,omitempty"`
-	// RateLimitResumeAt passes through the Agent's scheduled auto-resume time (RFC3339,
-	// present only while state == "limited"). Dropped, the Console's chip can only say it
-	// is waiting for the limit to lift and not when work will resume. No DB-mirror column
-	// (a stopped workspace has no episode in progress).
+	// RateLimitResumeAt and StoppedLimit pass through the Agent's current limit observation.
+	// Stopped workspace lists omit historical limits. The queue can use a mirrored stopped
+	// limit to veto a stale clear report.
 	RateLimitResumeAt string `json:"rateLimitResumeAt,omitempty"`
+	StoppedLimit      string `json:"stoppedLimit,omitempty"`
 	// ForkAtTerminal passes through whether a Terminal session can fork from a past message.
 	// Dropped here, the Console never offers "fork from here" on an opencode 2 Terminal session.
 	// No DB-mirror column: it describes a running pane's route.
@@ -940,6 +1027,10 @@ type sessionWire struct {
 	// this Agent-supplied value, while stopped from the column baked in by ReplaceSessions.
 	// With only one of the two, the badge lies by vanishing the moment the Workspace stops.
 	Carried string `json:"carried,omitempty"`
+	// CarriedLive is the kind of a carried interaction still there on a LIVE row: the session
+	// was started again without answering it. It is only read (a message queue's run stays
+	// open on it, ADR 0137 section 6), never mirrored: Carried above is the stopped-only badge.
+	CarriedLive string `json:"carriedLive,omitempty"`
 	// HandoffPending: the last successor's first prompt the session proposed has not been
 	// launched. Missing here it is silently dropped, and the row goes back to the plain
 	// "waiting for input" chip — which is the whole problem the flag exists for, since the
@@ -956,6 +1047,16 @@ type sessionWire struct {
 	// read it from, and a stale copy would age silently on a card that offers no other clue
 	// to how old it is.
 	LastSay string `json:"lastSay,omitempty"`
+	// LastAnswerAt / LastAnswerModel: when the agent's newest completed answer was recorded
+	// and which model wrote it, the age and model the overview card shows beside LastSay.
+	// Absent here they are silently dropped and the card loses both while the line beside
+	// them keeps working. SelectedModel: the model the session is set to run, the card's
+	// labelled fallback until an answer records its own. No DB-mirror columns, for the same
+	// reason as lastSay: they are read out of the live store, and the offline Workspace
+	// catalog stays free of anything the agent said.
+	LastAnswerAt    string `json:"lastAnswerAt,omitempty"`
+	LastAnswerModel string `json:"lastAnswerModel,omitempty"`
+	SelectedModel   string `json:"selectedModel,omitempty"`
 	// TokenSpends: each recent reply's newly-consumed tokens, the trend the overview card
 	// draws beside its context gauge (ADR 0078 decision 13). Relayed as the plain number
 	// series it is; absent here it is silently dropped and every card loses its sparkline
@@ -982,12 +1083,16 @@ type sessionWire struct {
 	// it is the only link there is — a worktree's folder and branch carry a random slug.
 	// Absent here it is silently dropped, every family collapses to size 1, and NOTHING of
 	// that display appears; because the Console declares it optional, the type check never
-	// complains either. No DB-mirror column: while the whole Workspace is stopped the repo
-	// list 502s and the rail has no working copies to nest under at all, so what is lost is
-	// the family colour on the flat session list, not the tree. Stopped SESSIONS are
-	// unaffected — the Agent is authoritative whenever the Workspace runs and reports them
-	// with their lineage intact.
+	// complains either. The DB mirror keeps it, so the stopped list carries the lineage too.
 	OriginSession string `json:"originSession,omitempty"`
+	// ScheduleID: the schedule that started a session of origin "schedule". Absent here the
+	// Schedules view cannot group scheduled sessions under their schedule. The DB mirror keeps
+	// it, so the stopped list carries it too.
+	ScheduleID string `json:"scheduleId,omitempty"`
+	// QueueCategoryID: the message-queue category whose delivery started a session of origin
+	// "queue". Absent here the Auto-run view files a run whose delivery has left its history
+	// window under "Other runs". The DB mirror keeps it, so the stopped list carries it too.
+	QueueCategoryID string `json:"queueCategoryId,omitempty"`
 	// Origin: who raised the session (ADR 0073) — "session" marks a child another session
 	// spawned, the one thing originSession cannot say (a fork or a launched handoff proposal
 	// carries a lineage too). The Console's "don't notify when a child session is waiting for
@@ -1025,9 +1130,96 @@ type sessionWire struct {
 	// Moving / MovedTo: the session this one is being moved to, or was moved to (ADR 0115
 	// decision 11.7). Dropped here, a moved source's row cannot say where the conversation
 	// went or offer "resume here anyway", and a pending move offers neither retry nor cancel.
-	// No DB-mirror column: every action on them needs the running Agent.
 	Moving  string `json:"moving,omitempty"`
 	MovedTo string `json:"movedTo,omitempty"`
+	// Retired: the Agent's retire mark is set, so an automatic start of this session is refused
+	// (session_retired). Dropped here, the Schedules rail cannot warn that a schedule aimed at
+	// the session will not resume it. No DB-mirror column: the badge is only read from a
+	// Workspace that answers.
+	Retired bool `json:"retired,omitempty"`
+	// QueueReplaces preserves the earlier names of a queue node after its move.
+	QueueReplaces  []string `json:"queueReplaces,omitempty"`
+	QueueSuccessor string   `json:"queueSuccessor,omitempty"`
+	// QueueDelivery is the ID of the queue launch this root owns. Reconciliation uses it when
+	// the Agent cannot say what became of a create (memo_delivery.go). QueueReplaces recovers the
+	// launch name if the root moved.
+	// Dropped here, a create whose answer was lost is closed as unknown although its session
+	// exists. No DB-mirror column: that lookup only happens with the Agent answering.
+	QueueDelivery string `json:"queueDelivery,omitempty"`
+	// InputNotDelivered: the Agent settled a hook-less kind to idle because the input of its
+	// last turn never reached the CLI (status.PersistInputNotDelivered). Dropped here, the row
+	// reads as an ordinary idle with an unsent prompt in the composer. No DB-mirror column: the
+	// flag is only true for a live session, and the Agent clears it on resend or the next turn.
+	InputNotDelivered bool `json:"inputNotDelivered,omitempty"`
+	// Wakers is what would start the session again or put input into it while it waits (ADR 0137
+	// section 6), as the Agent reports it, omitted when it holds nothing. WakersUnknown says the
+	// Agent could not read its watch state, which is not the same as holding nothing. Only an
+	// Agent that sends the envelope's queueReport says either, so an absent Wakers means "nothing"
+	// only when that marker came with it (agentSessionsEnvelope.QueueReport). Dropped here, a
+	// delivery would close under a session a watch can still wake. No DB-mirror column: the queue
+	// keeps what it last read with the delivery instead (store MemoDelivery.HeldBy).
+	Wakers        *sessionWakers `json:"wakers,omitempty"`
+	WakersUnknown bool           `json:"wakersUnknown,omitempty"`
+	// PendingPeers is the peer messages still on their way to the session, as the Agent reports
+	// it, omitted when none are. A queue run is not closed while one is in transit to a member of
+	// its tree (treePeerInTransit, #5270). An older Agent never sends it, which reads as none: the rule
+	// such a workspace had before. No DB-mirror column, like Wakers.
+	PendingPeers *sessionPendingPeers `json:"pendingPeers,omitempty"`
+	// QueueTurn is how the first turn of the session's queue delivery ended, on the row of a
+	// session that has QueueDelivery. The delivery keeps a copy when it first appears. No
+	// DB-mirror column: the copy on the delivery is what survives a stop.
+	QueueTurn *sessionQueueTurn `json:"queueTurn,omitempty"`
+	// LastTurnStartAt is when the session's latest turn started (RFC 3339, the Agent's clock), ""
+	// when none was seen. A hand-back (defer_queue_item) is dropped when a turn of the delivery's
+	// tree started after the call. No DB-mirror column: only a running Agent's report applies one.
+	LastTurnStartAt string `json:"lastTurnStartAt,omitempty"`
+	// LastTurnEndAt is when the session's newest turn ended (RFC 3339, the Agent's clock), "" while
+	// mid-turn or when no end was seen. No DB-mirror column.
+	LastTurnEndAt     string `json:"lastTurnEndAt,omitempty"`
+	LastTurnEndReason string `json:"lastTurnEndReason,omitempty"`
+}
+
+// sessionWakers is the Agent's count of the subscriptions a session owns that can start it: the
+// ones with a due time (Timers) and the rest (Watches).
+type sessionWakers struct {
+	Watches int `json:"watches"`
+	Timers  int `json:"timers"`
+	// Listed is the Agent's count of what the member's watch list shows; nil from an older Agent.
+	Listed *int `json:"listed,omitempty"`
+	// Holders names the subscriptions counted above; nil from an older Agent.
+	Holders []sessionWakerHolder `json:"holders,omitempty"`
+}
+
+// sessionPendingPeers mirrors the Agent's session.PendingPeers: how many peer messages to the
+// session have not reached it, and the queue time of the newest (RFC 3339, the Agent's clock).
+type sessionPendingPeers struct {
+	Count    int    `json:"count"`
+	NewestAt string `json:"newestAt"`
+}
+
+// sessionWakerHolder is one subscription counted in sessionWakers (id and source).
+type sessionWakerHolder struct {
+	ID      string `json:"id"`
+	Source  string `json:"source"`
+	Builtin bool   `json:"builtin,omitempty"`
+	Timer   bool   `json:"timer,omitempty"`
+}
+
+// sessionSSMTarget mirrors the Agent's session.SSMTarget.
+type sessionSSMTarget struct {
+	Target    string `json:"target"`
+	Region    string `json:"region,omitempty"`
+	AccountID string `json:"accountId,omitempty"`
+	Profile   string `json:"profile,omitempty"`
+	Document  string `json:"document,omitempty"`
+}
+
+// sessionQueueTurn is the end of a queue delivery's first turn. Outcome is clean, turn-failed or
+// turn-aborted and empty for a kind that records no reason. EndedAt is RFC 3339.
+type sessionQueueTurn struct {
+	Outcome string `json:"outcome"`
+	Ms      int64  `json:"ms"`
+	EndedAt string `json:"endedAt"`
 }
 
 // sessionRows turns the Agent's session list into DB mirror rows. Every writer of the
@@ -1035,6 +1227,12 @@ type sessionWire struct {
 // out Carried, Studio or Links erases them for the next reader (the stopped-workspace list).
 func sessionRows(list []sessionWire) []store.SessionRow {
 	rows := make([]store.SessionRow, 0, len(list))
+	moveTargets := make(map[string]bool)
+	for _, s := range list {
+		if s.MovedTo != "" {
+			moveTargets[s.MovedTo] = true
+		}
+	}
 	for _, s := range list {
 		state := "stopped"
 		if s.Alive {
@@ -1042,12 +1240,26 @@ func sessionRows(list []sessionWire) []store.SessionRow {
 		}
 		rows = append(rows, store.SessionRow{
 			Name: s.Name, Kind: s.Kind, Dir: s.Dir, Repo: s.Repo,
-			Label: s.Label, CreatedAt: s.CreatedAt, State: state,
+			Label: s.Label, CreatedAt: s.CreatedAt, State: state, StoppedAt: stoppedAtOf(s),
 			Carried: s.Carried, Studio: s.Studio,
+			Origin: s.Origin, OriginSession: s.OriginSession, ScheduleID: s.ScheduleID, QueueCategoryID: s.QueueCategoryID,
+			Move: store.SessionMove{Moving: s.Moving, MovedTo: s.MovedTo, QueueReplaces: s.QueueReplaces, QueueSuccessor: s.QueueSuccessor,
+				PromptPending: s.InitialPromptState == "pending" && (len(s.QueueReplaces) != 0 || moveTargets[s.Name]),
+				StoppedLimit:  s.StoppedLimit},
+			Place: storePlace(s.Place),
 			Links: store.SessionLinksFromJSON(s.Links),
 		})
 	}
 	return rows
+}
+
+// stoppedAtOf is the instant to mirror for s: only a stopped row has one, so a session that was
+// revived keeps no stale stop in the mirror.
+func stoppedAtOf(s sessionWire) string {
+	if s.Alive {
+		return ""
+	}
+	return s.StoppedAt
 }
 
 func fmtStarted(createdAt string) string {
@@ -1089,22 +1301,37 @@ func (a workspaceAPI) sessionsShared(ctx context.Context, res *resolved) []sessi
 	}
 	out := make([]sessionWire, 0, len(rows))
 	for _, r0 := range rows {
-		out = append(out, sessionWire{
+		row := sessionWire{
 			Name: r0.Name, Kind: r0.Kind, Dir: r0.Dir, Repo: r0.Repo, Label: r0.Label,
-			Started: fmtStarted(r0.CreatedAt), CreatedAt: r0.CreatedAt, Alive: false,
+			Started: fmtStarted(r0.CreatedAt), CreatedAt: r0.CreatedAt, Alive: false, StoppedAt: r0.StoppedAt,
+			// Where it runs: without it the Console files a space session under a same-named
+			// repository while the Workspace is stopped.
+			Place: wirePlace(r0.Place),
 			// Surface "something is still waiting for an answer" even while the
 			// workspace is stopped (docs/log/75 §75.6.5).
 			Carried: r0.Carried,
 			// Which studio a session belongs to decides which pane opens it.
 			Studio: r0.Studio,
+			// Who raised it: the Console classifies runs (auto-run views vs. Sessions list) by these.
+			Origin: r0.Origin, OriginSession: r0.OriginSession, ScheduleID: r0.ScheduleID, QueueCategoryID: r0.QueueCategoryID,
 			// Which items it is on: the Console's rows and item details read them while stopped too.
 			Links: store.SessionLinksJSON(links[r0.Name]),
 			// Container is down: we can't check the dir, so assume resumable; the
 			// Agent re-checks and refuses on actual attach if the dir is gone.
 			Resumable: true,
-		})
+		}
+		row.applyMirrorMove(r0.Move)
+		out = append(out, row)
 	}
 	return out
+}
+
+func (s *sessionWire) applyMirrorMove(m store.SessionMove) {
+	s.Moving, s.MovedTo = m.Moving, m.MovedTo
+	s.QueueReplaces, s.QueueSuccessor = m.QueueReplaces, m.QueueSuccessor
+	if m.PromptPending {
+		s.InitialPromptState = "pending"
+	}
 }
 
 func (a workspaceAPI) sessionsList(w http.ResponseWriter, r *http.Request, res *resolved) {
@@ -1177,6 +1404,11 @@ func (a workspaceAPI) sessionCreateThen(w http.ResponseWriter, r *http.Request, 
 			writeAPIErr(w, aerr)
 			return
 		}
+		// The credential policy (ADR 0138 D12), before waking; the Agent judges again.
+		if aerr := routePolicyCreateRefusal(ctx, a.mgr.store, res.mv.TenantID, peek.sel.Route); aerr != nil {
+			writeAPIErr(w, aerr)
+			return
+		}
 	}
 	// SSM sessions (docs/log/p3-ssm-session.md): resolve the host bookmark
 	// server-side and rewrite the body with the (non-secret) instance/document/SSO
@@ -1197,6 +1429,12 @@ func (a workspaceAPI) sessionCreateThen(w http.ResponseWriter, r *http.Request, 
 			writeAPIErr(w, aerr)
 			return
 		}
+	}
+	// Once the Workspace runs, before the create is handed to it: a restricted member's create
+	// goes only to an Agent that enforces the credential policy (ADR 0138 D12, Upgrade).
+	if aerr := agentPolicyRefusal(ctx, a.mgr.store, res.mv.TenantID, peekSessionKind(r), res.rt); aerr != nil {
+		writeAPIErr(w, aerr)
+		return
 	}
 	if aerr := a.sessionQuotaExceeded(ctx, res, peekSessionKind(r)); aerr != nil {
 		writeAPIErr(w, aerr)
@@ -1408,17 +1646,23 @@ func checkCreateRoute(kind string, p routeSelectionPeek) *apiError {
 	return nil
 }
 
+// sessionLimit is the member's concurrent-session cap: the member's own, else the tenant's
+// max sessions, 0 for none. A queue fire reads it too (memo_delivery.go).
+func (m *manager) sessionLimit(ctx context.Context, res *resolved) int {
+	if ul, ok, _ := m.store.GetUserLimit(ctx, res.mv.MembershipID); ok && ul.MaxSessions > 0 {
+		return ul.MaxSessions
+	}
+	if t, err := m.store.GetTenant(ctx, res.ws.TenantID); err == nil {
+		return parseLimits(t.Limits).MaxSessions
+	}
+	return 0
+}
+
 func (a workspaceAPI) sessionQuotaExceeded(ctx context.Context, res *resolved, createKind string) *apiError {
 	if a.mgr.nativeRuntime || isUnmeteredKind(createKind) {
 		return nil
 	}
-	lim := 0
-	if ul, ok, _ := a.mgr.store.GetUserLimit(ctx, res.mv.MembershipID); ok && ul.MaxSessions > 0 {
-		lim = ul.MaxSessions
-	} else if t, err := a.mgr.store.GetTenant(ctx, res.ws.TenantID); err == nil {
-		lim = parseLimits(t.Limits).MaxSessions
-	}
-	if lim > 0 {
+	if lim := a.mgr.sessionLimit(ctx, res); lim > 0 {
 		if n, err := a.mgr.countSessions(ctx, res.rt); err == nil && n >= lim {
 			// Developer-facing fallback; the Console localizes by `code` (quota_sessions).
 			return &apiError{http.StatusTooManyRequests, errCodeQuotaSessions,

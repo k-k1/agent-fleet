@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { api } from "../../../core/api/client.ts";
+import { isOk } from "../api.ts";
+import { getAdminTenants, getEc2Pool, getEngines } from "./adminApi.ts";
 import { mobileMatches } from "../../../lib/device.ts";
 import { useBackClose } from "../../../lib/backClose.ts";
 import { Icon } from "../../../ui/Icon.tsx";
@@ -17,6 +18,8 @@ import { BrandAdminView } from "./adminBrand.tsx";
 import { EgressView } from "./adminEgress.tsx";
 import { McpTrustedHostsView } from "./adminMcpTrusted.tsx";
 import { DevIdpAdminView } from "./adminDevIdp.tsx";
+import { ReleaseNoticeAdminView } from "./adminReleaseNotice.tsx";
+import { AdminModelAccessView } from "./adminModelAccess.tsx";
 import { TtsAdminView } from "./adminTts.tsx";
 import { EnginesAdminView } from "./adminEngines.tsx";
 import { EngineTokensAdminView } from "./adminEngineTokens.tsx";
@@ -43,7 +46,7 @@ interface RailGroup {
   items: [string, string][];
 }
 
-function rootGroups(opts: { pool: boolean; cost: boolean; engines: boolean }): RailGroup[] {
+function rootGroups(opts: { pool: boolean; cost: boolean; engines: boolean; isSuper: boolean }): RailGroup[] {
   return [
     {
       key: "tenants",
@@ -70,6 +73,14 @@ function rootGroups(opts: { pool: boolean; cost: boolean; engines: boolean }): R
         // Whether members can use the development OIDC IdP (ADR 0116): deployment-wide, on by
         // default, so it is listed unconditionally like the appearance item.
         ["dev-idp", "admin.mode_dev_idp"],
+        // Whether the Console tells deployment administrators that a newer release is out
+        // (control-plane/version_info.go). The item is super_admin-only on the CP, and this
+        // rail is the operator's, so it is listed unconditionally like the appearance item.
+        ["release-notice", "admin.mode_release_notice"],
+        // The deployment's credential policy (ADR 0138 D16): the ceiling, the deployment rule and
+        // the tenant caps. Every write there is super_admin-only on the CP, so the item exists
+        // for a super_admin alone.
+        ...(opts.isSuper ? ([["model-access", "admin.mode_model_access"]] as [string, string][]) : []),
         // Self-hosted inference (ADR 0071) is opt-in, and this item used to be hidden unless
         // the deployment actually ran an engine — an empty one would have read as "my engines
         // disappeared". 🔴 Since ADR 0072 decision 11 the panel has something to say with zero
@@ -156,8 +167,8 @@ export function AdminTab() {
 
   const loadTenants = useCallback(async () => {
     try {
-      const d = await api("api/admin/tenants");
-      if (d && d.error) {
+      const d = await getAdminTenants();
+      if (!isOk(d)) {
         setForbidden(true);
         return;
       }
@@ -185,11 +196,11 @@ export function AdminTab() {
   useEffect(() => {
     // super_admin only, so a tenant_admin simply never sees the tab (the endpoint 403s
     // and this stays false).
-    api("api/admin/ec2-pool")
-      .then((d) => setHasPool(d?.runtime === "ecs-ec2"))
+    getEc2Pool()
+      .then((d) => setHasPool(isOk(d) && d.runtime === "ecs-ec2"))
       .catch(() => setHasPool(false));
-    api("api/admin/engines")
-      .then((d) => setHasEngines(Array.isArray(d?.engines)))
+    getEngines()
+      .then((d) => setHasEngines(isOk(d) && Array.isArray(d.engines)))
       .catch(() => setHasEngines(false));
   }, []);
 
@@ -197,7 +208,7 @@ export function AdminTab() {
   if (tenants === null) return <p className="muted pad">{tr("common.loading")}</p>;
 
   const cost = !!costProfile?.available;
-  const groups = scope ? tenantScopeGroups({ cost }) : rootGroups({ pool: hasPool, cost, engines: hasEngines });
+  const groups = scope ? tenantScopeGroups({ cost }) : rootGroups({ pool: hasPool, cost, engines: hasEngines, isSuper });
   // A remembered item this rail does not offer (a conditional item whose probe says no, or a key
   // from an older build) shows the level's entrance instead. The stored value is left alone, so
   // an item whose probe is still in flight comes back once it answers.
@@ -211,9 +222,9 @@ export function AdminTab() {
       "admin.title") as Parameters<typeof tr>[0],
   );
 
-  const openTenant = (slug: string) => {
+  const openTenant = (slug: string, at = "limits") => {
     setScope(slug);
-    setScopeSection("limits");
+    setScopeSection(at);
     setMember(null);
     // Phone: opening a tenant shows that tenant's rail, since a section is picked next.
     if (mobileMatches()) setEntered(false);
@@ -254,6 +265,11 @@ export function AdminTab() {
     if (shownRootSection === "tts") return <TtsAdminView />;
     if (shownRootSection === "brand") return <BrandAdminView />;
     if (shownRootSection === "dev-idp") return <DevIdpAdminView />;
+    if (shownRootSection === "release-notice") return <ReleaseNoticeAdminView />;
+    // A tenant's row opens Admin › Tenants › [tenant] › Model access, where its cap and grant are
+    // edited (ADR 0138 D16, note of 2026-11-17).
+    if (shownRootSection === "model-access" && isSuper)
+      return <AdminModelAccessView tenants={tenants} onOpenTenant={(slug) => openTenant(slug, "model-access")} />;
     if (shownRootSection === "engines" && hasEngines) return <EnginesAdminView />;
     if (shownRootSection === "engine-tokens" && hasEngines) return <EngineTokensAdminView />;
     if (shownRootSection === "pool" && hasPool) return <PoolView />;
@@ -287,7 +303,7 @@ export function AdminTab() {
               <button
                 key={key}
                 type="button"
-                className={"settings-rail-item" + (section === key ? " active" : "")}
+                className={"settings-rail-item" + (section === key ? " settings-rail-item--active" : "")}
                 aria-current={section === key ? "page" : undefined}
                 onClick={() => pick(key)}
               >
@@ -307,27 +323,27 @@ export function AdminTab() {
           </span>
         </div>
         {warnings.includes("plaintext_secrets") && (
-          <p className="admin-hint warn" role="alert">
+          <p className="admin-hint admin-hint--warn" role="alert">
             {tr("admin.deploy_warn_plaintext_secrets")}
           </p>
         )}
         {warnings.includes("plaintext_sealed") && (
-          <p className="admin-hint warn" role="alert">
+          <p className="admin-hint admin-hint--warn" role="alert">
             {tr("admin.deploy_warn_plaintext_sealed")}
           </p>
         )}
         {warnings.includes("auth_dev") && (
-          <p className="admin-hint warn" role="alert">
+          <p className="admin-hint admin-hint--warn" role="alert">
             {tr("admin.deploy_warn_auth_dev")}
           </p>
         )}
         {warnings.includes("efs_backup_missing") && (
-          <p className="admin-hint warn" role="alert">
+          <p className="admin-hint admin-hint--warn" role="alert">
             {tr("admin.deploy_warn_efs_backup_missing")}
           </p>
         )}
         {warnings.includes("mcp_oauth_reg_cap") && (
-          <p className="admin-hint warn" role="alert">
+          <p className="admin-hint admin-hint--warn" role="alert">
             {tr("admin.deploy_warn_mcp_oauth_reg_cap")}
           </p>
         )}

@@ -116,7 +116,7 @@ const stubSearchMixed = `{"total_count":4,"items":[
 // row, and asks only about the open pull requests.
 func TestGitHubSearchEnrichesOpenPullRequestsInOneCall(t *testing.T) {
 	s := &stubGitHub{search: stubSearchMixed, graphql: `{"data":{"nodes":[
-	  {"id":"PR_open","mergeable":"CONFLICTING","commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"checkRunCountsByState":[{"state":"FAILURE","count":1}],"statusContextCountsByState":[]}}}}]}},
+	  {"id":"PR_open","mergeable":"CONFLICTING","commits":{"nodes":[{"commit":{"oid":"abc123","statusCheckRollup":{"contexts":{"checkRunCountsByState":[{"state":"FAILURE","count":1}],"statusContextCountsByState":[]}}}}]}},
 	  {"id":"PR_draft","mergeable":"MERGEABLE","commits":{"nodes":[{"commit":{"statusCheckRollup":null}}]}}
 	]}}`}
 	s.install(t)
@@ -139,8 +139,8 @@ func TestGitHubSearchEnrichesOpenPullRequestsInOneCall(t *testing.T) {
 	if strings.Join(sent.Variables.IDs, ",") != "PR_open,PR_draft" {
 		t.Errorf("asked about %v, want only the open and draft PRs", sent.Variables.IDs)
 	}
-	if rows[0].Checks.State != "failure" || rows[0].Mergeable != "conflict" {
-		t.Errorf("open PR = %+v / %q", rows[0].Checks, rows[0].Mergeable)
+	if rows[0].Checks.State != "failure" || rows[0].Mergeable != "conflict" || rows[0].CIHead != "abc123" {
+		t.Errorf("open PR = %+v / %q / head %q", rows[0].Checks, rows[0].Mergeable, rows[0].CIHead)
 	}
 	if rows[1].Checks.State != "" || rows[1].Mergeable != "clean" {
 		t.Errorf("draft PR = %+v / %q", rows[1].Checks, rows[1].Mergeable)
@@ -190,5 +190,31 @@ func TestGitHubMergeableState(t *testing.T) {
 		if got := githubMergeableState(in); got != want {
 			t.Errorf("%q -> %q, want %q", in, got, want)
 		}
+	}
+}
+
+// #5514: the head commit the counts were read for rides with the row, whether or not the commit has
+// any CI. A node whose counts could not be read carries none, so no head is claimed for it.
+func TestParseGitHubPRStatusesHead(t *testing.T) {
+	got := parseGitHubPRStatuses([]byte(`{"data":{"nodes":[
+	  {"id":"PR_ci","mergeable":"MERGEABLE","commits":{"nodes":[{"commit":{"oid":"aaa111","statusCheckRollup":{"contexts":{
+	    "checkRunCountsByState":[{"state":"SUCCESS","count":1}],"statusContextCountsByState":[]}}}}]}},
+	  {"id":"PR_none","mergeable":"MERGEABLE","commits":{"nodes":[{"commit":{"oid":"bbb222","statusCheckRollup":null}}]}},
+	  {"id":"PR_part","mergeable":"MERGEABLE","commits":{"nodes":[{"commit":{"oid":"ccc333","statusCheckRollup":{"contexts":{
+	    "checkRunCountsByState":null,"statusContextCountsByState":[]}}}}]}}
+	]}}`))
+	for id, want := range map[string]string{"PR_ci": "aaa111", "PR_none": "bbb222", "PR_part": ""} {
+		if got[id].head != want {
+			t.Errorf("%s head = %q, want %q", id, got[id].head, want)
+		}
+	}
+	// And it reaches the row, and the wire only when there is one.
+	rows := []workItemOut{{Kind: "pr", State: "open", nodeID: "PR_ci"}}
+	rows[0].CIHead = got["PR_ci"].head
+	if enc, _ := json.Marshal(rows[0]); !strings.Contains(string(enc), `"ciHead":"aaa111"`) {
+		t.Errorf("row JSON = %s", enc)
+	}
+	if enc, _ := json.Marshal(workItemOut{}); strings.Contains(string(enc), "ciHead") {
+		t.Errorf("a row without a head sends one: %s", enc)
 	}
 }

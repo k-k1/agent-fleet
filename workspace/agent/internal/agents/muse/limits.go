@@ -15,7 +15,18 @@ import (
 // (readQuota does an RPC), so a workspace whose muse sessions have not completed a turn yet
 // reports nothing, which reads as unknown, not as 0%.
 func LimitReading() limitobs.Reading {
-	r := limitobs.Reading{Identity: accountIdentity()}
+	r := readLimits()
+	// Named before the quota was read and again after: a switch in between leaves a reading that
+	// cannot be attributed to either account, so nothing is reported.
+	if accountIdentity() != r.Identity {
+		return limitobs.Reading{NoIdentity: true}
+	}
+	return r
+}
+
+func readLimits() limitobs.Reading {
+	id := accountIdentity()
+	r := limitobs.Reading{Identity: id, Label: id}
 	u := lastQuota()
 	if u == nil || u.ObservedAtMs <= 0 {
 		return r

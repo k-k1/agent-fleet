@@ -27,9 +27,12 @@
 // paragraphs in the middle of a Japanese screen are the paragraphs nobody reads, which for these
 // two sentences is the whole failure. The Go file states the same split: `deterministic` and
 // `has_workspace` are described there as the machine-readable halves of the prose.
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { apiJSON, errDetail } from "../../../core/api/client.ts";
+import { errDetail } from "../../../core/api/client.ts";
+import { isOk } from "../api.ts";
+import { issueEngineToken } from "./adminApi.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 
 /** What `POST /api/admin/engines/issue-token` answers (engineIssueTokenView). Everything after
@@ -104,11 +107,15 @@ export function EngineIssueTokenPanel() {
     if (!t || !k) return;
     setBusy(true);
     try {
-      const d = await apiJSON("api/admin/engines/issue-token", "POST", {
-        tenant_slug: t,
-        user_key: k,
-      });
-      if (d?.error) {
+      const d = await issueEngineToken(t, k);
+      if (!isOk(d)) {
+        if (!d) {
+          // A null body shows nothing: the previous member's token must not stay on screen.
+          setErr("");
+          setIssued(null);
+          setShown(false);
+          return;
+        }
         // errDetail, not errText: `membership_inactive` and the two 404s all have a translation
         // for WHAT went wrong, and the CP's message is the only place the rest of the sentence
         // is ("restore the membership first", which tenant it looked in).
@@ -117,7 +124,7 @@ export function EngineIssueTokenPanel() {
         return;
       }
       setErr("");
-      setIssued(d as IssuedEngineToken);
+      setIssued(d);
       setShown(false);
     } finally {
       setBusy(false);
@@ -139,7 +146,7 @@ export function EngineIssueTokenPanel() {
       <form onSubmit={issue}>
         <label className="engines-model-add-row">
           <span>{tr("admin.engines_issue_tenant")}</span>
-          <input
+          <input {...NO_AUTOFILL}
             type="text"
             value={slug}
             placeholder={tr("admin.engines_issue_tenant_ph") as string}
@@ -148,7 +155,7 @@ export function EngineIssueTokenPanel() {
         </label>
         <label className="engines-model-add-row">
           <span>{tr("admin.engines_issue_user_key")}</span>
-          <input
+          <input {...NO_AUTOFILL}
             type="text"
             value={userKey}
             placeholder={tr("admin.engines_issue_user_key_ph") as string}
@@ -201,7 +208,7 @@ function IssuedToken({
           weight of the prohibition is on how loudly this is said. */}
       {view.has_workspace ? (
         <div className="engines-issue-person">
-          <span className="engines-model-tag bad">{tr("admin.engines_issue_has_workspace_tag")}</span>
+          <span className="engines-model-tag engines-model-tag--bad">{tr("admin.engines_issue_has_workspace_tag")}</span>
           <p className="form-err">{tr("admin.engines_issue_has_workspace")}</p>
         </div>
       ) : (

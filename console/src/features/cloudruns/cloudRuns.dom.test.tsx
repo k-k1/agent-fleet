@@ -152,7 +152,7 @@ describe("CloudRunGroup", () => {
     const runs = [run("a", "2026-10-30T12:00:01Z"), run("b", "2026-10-30T12:00:02Z", { refused: "login_required" })];
     await render(<CloudRunGroup runs={runs as never} />);
     const head = host.querySelector("button.cloud-run-head")!;
-    expect(head.className).toContain("failed");
+    expect(head.classList.contains("cloud-run--failed")).toBe(true);
     expect(head.querySelector(".cloud-run-failed")?.textContent).toBe("1 failed");
   });
   it("draws one run as its own line, with nothing to open", async () => {
@@ -162,7 +162,7 @@ describe("CloudRunGroup", () => {
     expect(host.textContent).toContain("p1 / me@example.com");
   });
   it("names the group under a tool call for assistive technology", async () => {
-    await render(<CloudRunGroup runs={[run("a", "2026-10-30T12:00:01Z")] as never} attached />);
+    await render(<CloudRunGroup runs={[run("a", "2026-10-30T12:00:01Z")] as never} placement="tool" />);
     const g = host.querySelector(".cloud-run-group")!;
     expect(g.getAttribute("role")).toBe("group");
     expect(g.getAttribute("aria-label")).toBe(t("cloudruns.on_tool"));

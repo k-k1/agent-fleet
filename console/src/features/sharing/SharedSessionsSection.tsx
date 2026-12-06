@@ -1,3 +1,4 @@
+import { useInterval } from "../../lib/useInterval.ts";
 import { memo, useEffect, useMemo, useState } from "react";
 import { Section } from "../../ui/Section.tsx";
 import { IconButton } from "../../ui/Button.tsx";
@@ -36,9 +37,9 @@ export const SharedSessionsSection = memo(function SharedSessionsSection() {
     const stopMine = startMySharesPolling();
     const stopHandoff = startHandoffPolling();
     void loadProposals();
-    const timer = window.setInterval(() => void loadProposals(), 5000);
-    return () => { stop(); stopMine(); stopHandoff(); window.clearInterval(timer); };
+    return () => { stop(); stopMine(); stopHandoff(); };
   }, []);
+  useInterval(() => void loadProposals(), 5000);
 
   const decide = async (id: string, decision: "approve" | "reject") => {
     await api(`api/session-share-proposals/${encodeURIComponent(id)}/${decision}`, { method: "POST" });
@@ -46,7 +47,7 @@ export const SharedSessionsSection = memo(function SharedSessionsSection() {
   };
   const groups = useMemo(() => groupedSharedSessions(sessions), [sessions]);
 
-  if (sessions.length === 0 && proposals.length === 0 && ownedShares === 0 && handoffs === 0) return null;
+  if (sessions.length === 0 && proposals.length === 0 && ownedShares === 0 && handoffs === 0) return <div className="pane-empty">{tr("share.none")}</div>;
   return (
     <>
       <Section id="shared-sessions" title={tr("share.shared_sessions")} icon="broadcast" count={sessions.length}
@@ -66,9 +67,13 @@ export const SharedSessionsSection = memo(function SharedSessionsSection() {
             disabled={reloading} onClick={() => void reload()} />
           <IconButton icon="settings-gear" label={tr("share.list_title")} onClick={() => setManageOpen(true)} />
         </>}>
-        <ul className="proj-tree sess-list">
-          {groups.map((g) => <SharedProjectNode key={`${g.ownerUserKey}:${g.copies[0].workingCopyId}`} group={g} />)}
-        </ul>
+        {/* Outgoing shares, proposals or handovers keep the section head (gear, mail) on screen
+            while nothing is shared *to* this member; without this line the body is blank. */}
+        {groups.length === 0 ? <div className="pane-empty">{tr("share.none")}</div> : (
+          <ul className="proj-tree sess-list">
+            {groups.map((g) => <SharedProjectNode key={`${g.ownerUserKey}:${g.copies[0].workingCopyId}`} group={g} />)}
+          </ul>
+        )}
       </Section>
       {inboxOpen && <HandoffInboxModal onClose={() => setInboxOpen(false)} />}
       {open && (

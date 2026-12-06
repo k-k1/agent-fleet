@@ -33,35 +33,6 @@
   cursor: default;
 }
 
-:where(.settings-modal) button.ghost {
-  background: transparent;
-  border-color: transparent;
-  color: var(--muted);
-  padding: 2px 6px;
-}
-
-:where(.settings-modal) button.ghost:hover:not(:disabled) {
-  background: var(--btn);
-  color: var(--fg);
-}
-
-:where(.settings-modal) button.primary {
-  background: var(--accent);
-  color: var(--on-accent);
-  border-color: var(--accent);
-  font-weight: 600;
-}
-
-:where(.settings-modal) button.primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 85%, #fff);
-}
-
-:where(.settings-modal) button.danger:hover:not(:disabled) {
-  background: #4a2222;
-  border-color: #6a3030;
-  color: #f3b6b6;
-}
-
 :where(.settings-modal) input,
 :where(.settings-modal) select,
 :where(.settings-modal) textarea {
@@ -94,6 +65,11 @@
   /* Retint accents (buttons, active tabs, …) to the top-bar surface, like the admin
      modal — --topbar-accent is concrete so rebinding --accent here can't cycle. */
   --accent: var(--topbar-accent);
+  /* Everything in the modal that paints --accent (primary button, preset chips, count badges)
+     reads --on-accent; the theme's value was not chosen for the user's accent. Unset → the
+     theme's own, via --on-accent-theme (a self-reference would be invalid). Outside the modal
+     --accent is the theme's, so --on-accent stays as is. */
+  --on-accent: var(--on-topbar-accent, var(--on-accent-theme));
   /* The light theme's active seg-tab uses --active-bg (a fixed blue) for its fill, not
      --accent, so it wouldn't follow the top bar. Retint it to a soft tint of the accent
      (theme-adaptive via --bg); at the default blue it matches the prior look. */
@@ -112,11 +88,11 @@
   max-height: 90vh;
 }
 
-.settings-modal .ui-modal-head {
+.settings-modal > header {
   background: var(--topbar-bg);
 }
 
-.settings-modal .ui-modal-body {
+.settings-modal .settings-modal-body {
   flex: 1;
   min-height: 0;
   display: flex;
@@ -163,11 +139,11 @@
   word-break: auto-phrase;
 }
 
-.settings-modal .settings-rail-item:hover:not(.active) {
+.settings-modal .settings-rail-item:hover:not(.settings-rail-item--active) {
   background: var(--btn);
 }
 
-.settings-rail-item.active {
+.settings-rail-item.settings-rail-item--active {
   background: var(--active-bg);
   font-weight: 600;
 }
@@ -232,8 +208,8 @@
 /* The secondary/note text in the settings dialog was too faint at plain --muted.
    Lift it toward --fg so it stays legible while still reading as secondary. color-mix
    keeps it theme-adaptive (dark / light / custom color themes). Emphasized inline
-   spans (.ds-note span) stay full --fg via their own, equally-specific rule. */
-.settings-content .muted,
+   spans (.ds-note span) stay full --fg via their own, equally-specific rule.
+   (`.settings-content .muted` is in styles/base.css, next to the utility it adjusts.) */
 .settings-content .ds-hint,
 .settings-content .pat-tmpl-head {
   color: var(--dialog-muted);
@@ -296,11 +272,11 @@
   cursor: pointer;
 }
 
-.font-chip:hover:not(.active) {
+.font-chip:hover:not(.font-chip--active) {
   background: var(--btn-h);
 }
 
-.font-chip.active {
+.font-chip.font-chip--active {
   border-color: var(--accent);
   color: var(--accent);
   background: var(--active-bg);
@@ -313,7 +289,7 @@
   padding: 2px 0;
 }
 
-.ds-char.off .ds-char-name {
+.ds-char.ds-char--off .ds-char-name {
   color: var(--muted);
 }
 
@@ -357,7 +333,7 @@
   white-space: nowrap;
 }
 
-.p-status.on {
+.p-status.p-status--on {
   color: var(--ok);
   border-color: color-mix(in srgb, var(--ok) 45%, transparent);
   background: color-mix(in srgb, var(--ok) 12%, transparent);
@@ -392,7 +368,7 @@
 }
 
 .ig-entry:hover,
-.ig-entry.active {
+.ig-entry.ig-entry--active {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
@@ -440,18 +416,6 @@
   color: var(--fg);
 }
 
-.cdot {
-  font-size: 10px;
-}
-
-.cdot.ok {
-  color: var(--ok);
-}
-
-.cdot.off {
-  color: var(--muted2);
-}
-
 .ssm-item-head {
   display: flex;
   align-items: center;
@@ -484,7 +448,7 @@
   line-height: 1;
 }
 
-.ssm-swatch.active {
+.ssm-swatch.ssm-swatch--active {
   outline: 2px solid var(--fg);
   outline-offset: 1px;
 }
@@ -503,7 +467,7 @@
   white-space: nowrap;
 }
 
-.ssm-meta-v.mono {
+.ssm-meta-v.ssm-meta-v--mono {
   font-family: var(--mono);
 }
 
@@ -524,7 +488,7 @@
   max-height: 92vh;
 }
 
-.admin-modal .ui-modal-title {
+.admin-modal > header > h3 {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -561,7 +525,7 @@
   color: var(--muted2);
 }
 
-.tc-run.on {
+.tc-run.tc-run--on {
   color: var(--ok);
 }
 
@@ -636,16 +600,17 @@
 /* A misconfiguration (undeclared proxy, unknown source address) is a warning, not a hint:
    left unnoticed it lets everyone through while you believe you restricted access, so it is
    coloured apart from the other hints. */
-.admin-hint.warn {
+.admin-hint.admin-hint--warn {
   color: var(--warn);
 }
 
 /* The other direction: a save that reached beyond the database and did what it said —
    currently only "the home is growing". Green because the ordinary hint colour reads as
    a caveat, and this one is the confirmation an admin came for. */
-.admin-hint.ok {
+.admin-hint.admin-hint--ok {
   color: var(--ok);
 }
+.engine-ledger > .admin-hint { margin: 6px 0 10px; }
 
 /* Running is a filled dot, anything else a hollow ring. Shape is the cue, because two filled
    colours could not be told apart: light --ok and --muted2 measured 1.13:1 against each other
@@ -664,12 +629,12 @@
   background: transparent;
 }
 
-.state-dot.on {
+.state-dot.state-dot--on {
   border-color: var(--ok);
   background: var(--ok);
 }
 
-.state-dot.off {
+.state-dot.state-dot--off {
   border-color: var(--muted2);
   background: transparent;
 }
@@ -681,11 +646,11 @@
   color: var(--muted);
 }
 
-.state-word.on {
+.state-word.state-word--on {
   color: var(--ok);
 }
 
-.state-word.off {
+.state-word.state-word--off {
   color: var(--muted2);
 }
 
@@ -697,7 +662,7 @@
   white-space: nowrap;
 }
 
-.mr-size.mono {
+.mr-size.mr-size--mono {
   color: var(--fg);
 }
 
@@ -708,11 +673,11 @@
   padding: 10px 12px;
 }
 
-.res-tile.warn {
+.res-tile.res-tile--warn {
   border-color: var(--warn);
 }
 
-.res-tile.crit {
+.res-tile.res-tile--crit {
   border-color: var(--err);
 }
 
@@ -721,11 +686,11 @@
   background: var(--ok);
 }
 
-.res-tile.warn .rt-fill {
+.res-tile.res-tile--warn .rt-fill {
   background: var(--warn);
 }
 
-.res-tile.crit .rt-fill {
+.res-tile.res-tile--crit .rt-fill {
   background: var(--err);
 }
 
@@ -780,12 +745,6 @@
   flex: 1;
 }
 
-.btn.xs,
-.ghost.xs {
-  font-size: 11px;
-  padding: 2px 8px;
-}
-
 /* Tenant-distributed MCP servers (docs/log/48 P4, AdminTab McpAdminView). Row layout
    follows .adm-allow-row so the admin panels read as one family. */
 .adm-mcp-row {
@@ -798,8 +757,8 @@
   flex-wrap: wrap;
 }
 
-.adm-mcp-row.off .as-name,
-.adm-mcp-row.off .as-repo {
+.adm-mcp-row.adm-mcp-row--off .as-name,
+.adm-mcp-row.adm-mcp-row--off .as-repo {
   opacity: 0.55;
 }
 
@@ -841,12 +800,13 @@
 
 /* Named sizes fill the three numeric fields above in one click. They are a shortcut,
    not a separate mode, so they sit next to the fields rather than replacing them. */
-/* The tenant's machine picker is the SAME chip row outside .limit-edit, so every
-   rule below names both. Dropping the `.limit-edit` scope instead would make
+/* The tenant's machine picker and Boost panel are the SAME chip row outside .limit-edit, so every
+   rule below names all three (.limit-edit, .machine-picker, .boost-policy). Dropping the `.limit-edit` scope instead would make
    `.le-presets` a global class, and this stylesheet already learned what two
    definitions of one global name do to each other (docs/log/70 §70.10 / .view-head). */
 .limit-edit .le-presets,
-.machine-picker .le-presets {
+.machine-picker .le-presets,
+.boost-policy .le-presets {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -854,7 +814,8 @@
 }
 
 .limit-edit .le-presets .chip,
-.machine-picker .le-presets .chip {
+.machine-picker .le-presets .chip,
+.boost-policy .le-presets .chip {
   min-width: 44px;
   padding: 4px 10px;
   font-size: 12px;
@@ -867,15 +828,33 @@
 }
 
 .limit-edit .le-presets .chip:hover,
-.machine-picker .le-presets .chip:hover {
+.machine-picker .le-presets .chip:hover,
+.boost-policy .le-presets .chip:hover {
   border-color: var(--accent);
 }
 
-.limit-edit .le-presets .chip.on,
-.machine-picker .le-presets .chip.on {
+.limit-edit .le-presets .chip.chip--on,
+.machine-picker .le-presets .chip.chip--on,
+.boost-policy .le-presets .chip.chip--on {
   border-color: var(--accent);
   background: var(--accent);
-  color: var(--accent-fg, #fff);
+  color: var(--on-accent);
+}
+
+/* This month's boosted hours on the Boost card: one member per line, the over-budget note in the
+   warning colour beside the hours it qualifies. */
+.boost-policy .boost-usage {
+  margin-top: 12px;
+}
+
+.boost-policy .boost-usage-list {
+  margin: 4px 0 6px;
+  padding-left: 18px;
+  list-style: disc;
+}
+
+.boost-policy .boost-usage-hours {
+  font-variant-numeric: tabular-nums;
 }
 
 /* The one-line spec under each machine chip: what the class actually buys. Monospace
@@ -939,15 +918,15 @@
   background: var(--btn-h) !important;
 }
 
-.mem-snap.active {
+.mem-snap.mem-snap--active {
   background: var(--active-bg) !important;
   box-shadow: inset 2px 0 0 var(--accent);
 }
 
 /* A disabled row still has to be readable (its definition is what you edit before
    turning it back on), so dim rather than hide. */
-.mcp-item.off .ssm-alias,
-.mcp-item.off .ssm-meta {
+.mcp-item.mcp-item--off .ssm-alias,
+.mcp-item.mcp-item--off .ssm-meta {
   opacity: 0.55;
 }
 
@@ -1005,7 +984,7 @@ label.idp-flag {
 
 /* Only the "on" state says "in effect" through colour. Colouring both states makes the
    meaning of the row (accepted but not offered) unreadable. */
-.idp-flag.on {
+.idp-flag.idp-flag--on {
   color: var(--fg);
   border-color: color-mix(in srgb, var(--fg) 30%, var(--border2));
 }
@@ -1041,13 +1020,13 @@ label.idp-flag {
   min-width: 0;
 }
 
-.mcp-probe.ok {
+.mcp-probe.mcp-probe--ok {
   color: var(--ok);
   border-color: color-mix(in srgb, var(--ok) 40%, var(--border2));
   background: color-mix(in srgb, var(--ok) 8%, transparent);
 }
 
-.mcp-probe.bad {
+.mcp-probe.mcp-probe--bad {
   color: var(--err);
   border-color: color-mix(in srgb, var(--err) 40%, var(--border2));
   background: color-mix(in srgb, var(--err) 8%, transparent);
@@ -1073,11 +1052,11 @@ label.idp-flag {
   padding-left: 18px;
 }
 
-.mcp-probe .muted {
+.mcp-probe .mcp-probe-muted {
   color: var(--muted);
 }
 
-.mcp-probe .mono {
+.mcp-probe .mcp-probe-mono {
   font-family: var(--mono);
   word-break: break-all;
 }
@@ -1107,3 +1086,47 @@ label.idp-flag {
 .admin-scopes code {
   font-family: var(--mono);
 }
+
+/* The tenant-admin tag, kept apart from the user key it follows. */
+.engine-access-table .af-note {
+  margin-left: 6px;
+}
+
+.aws-import-rows {
+  max-height: 50vh;
+  overflow: auto;
+}
+
+.aws-import-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.aws-import-row.blocked .ssm-alias,
+.aws-import-row.unselected .ssm-alias {
+  color: var(--muted);
+}
+
+.aws-import-status {
+  font-size: 12px;
+  margin: 2px 0 6px;
+}
+
+.aws-import-row .aws-import-fld {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+}
+
+.aws-import-row .ssm-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 11.5px;
+}
+
+/* The bucket. Orphans are tinted rather than badged alone: the whole reason this list exists is
+   that an object nobody declares was invisible while it went on costing money. */
+.engine-ledger { margin-top: 16px; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }

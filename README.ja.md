@@ -1,145 +1,88 @@
-# Agent Fleet — AI コーディングエージェントを運用する、自社ホストの基盤
+# Agent Fleet — AI コーディングエージェントのセルフホスト運用基盤
 
 [English](README.md) | 日本語 · [agent-fleet.org](https://agent-fleet.org/ja/)
 
-**エージェントは置き換えない。運用する。**
+Agent Fleet は、自組織のインフラで AI コーディングエージェントを実行し、ブラウザからセッションを管理するための運用基盤です。
+メンバーはホームディレクトリが永続化される専用のワークスペースで作業します。Git ワークツリーでエージェントを並行実行することも、リポジトリを使わずにスペースでセッションを開始することもできます。ブラウザを閉じたあとも、セッションはサーバー上で実行を続けられます。
 
-![Agent Fleet の Console。リポジトリのツリーと実行中のセッション、エージェントの会話ミラー、コミットグラフが並んでいる](docs/img/console-ja.webp)
+Claude Code、Codex CLI、GitHub Copilot CLI、Antigravity CLI、Cursor CLI、Kiro、OpenCode、Muse Code、および llama.cpp 用の組み込みエージェントに対応しています。
+必要に応じて、メンバー自身のエージェントアカウントを使用します。利用できる実行方式と機能はエージェントによって異なります。[エージェントの機能一覧](guide/ref/agents.ja.md)を参照してください。
 
-Agent Fleet は、新しいエージェントフレームワークではありません。Claude Code は
-Claude Code のまま、Codex は Codex のままです。いま使っている CLI を、ログイン・
-モデル・振る舞いごとそのまま動かします。Agent Fleet が引き受けるのはその周りで、
-メンバーごとに持続し隔離された環境、本物の git の作業コピーと worktree、ブラウザから
-追って操縦できるセッション、質問と許可確認、使用量、スケジュール、そして遠隔からの
-操作です。**ノートを閉じても、エージェントは動き続けます。**
+![Agent Fleet の Console に表示されたリポジトリ、実行中のセッション、会話ミラー、Git のコミットグラフ](docs/img/console-ja.webp)
 
-いま扱えるエージェント: Claude Code / Codex CLI / GitHub Copilot CLI / Antigravity CLI /
-Cursor CLI / Kiro / OpenCode / Muse Code、そしてフリート自身の llama.cpp ハーネス。
+## リリース版をインストールする
 
-**自社でホストします**。1 社 1 配備で、自分たちのインフラの上で動くので、資格情報も
-ソースも会話も外に出ません。メンバーの環境は cgroup で CPU とメモリを制限した Docker
-コンテナ（Docker を使わない native 版では bubblewrap のサンドボックス）です。同じ中身が、
-Docker Compose の Linux 1 台でも AWS ECS でも動きます。
+公開パッケージは[配布リポジトリ](https://github.com/k-k1/agent-fleet-dist)から取得できます。
+前提条件と各構成の比較は、[デプロイ先を選ぶ](guide/operate/choose.ja.md)を参照してください。
 
-## Agent Fleet のある一日
+| デプロイ先 | 実行環境 | インストール手順 |
+|---|---|---|
+| Docker Compose | Docker を実行する Linux ホスト 1 台 | [公開リリースから始める](guide/operate/compose/install.ja.md#1-公開リリースから始める) |
+| EC2 1 台（`ec2-single`） | AWS の EC2 インスタンス 1 台で Docker Compose を実行 | [AWS CloudShell から構築する](guide/operate/aws-ec2-single.ja.md#aws-cloudshell-から構築する)。インストーラーは v0.54.0 から `ec2-single` に対応しています。 |
+| Amazon ECS（`ecs` / `ecs-ec2`） | AWS 上でワークスペースをタスク単位で分離 | [ECS に構築する](guide/operate/aws-ecs/install.ja.md) |
+| ネイティブパッケージ | Docker を使用しない単一ユーザー向けの Linux または WSL2 | [ネイティブパッケージをインストールする](guide/operate/native/install.ja.md) |
 
-1. 朝、Claude Code と Codex に別々の Issue を頼む。どちらも自分の git worktree で作業する。
-2. ノートを閉じて出かける。どちらもサーバーの上で作業を続ける。
-3. 片方が許可を求める。その依頼はセッションごとの Slack スレッドに届き、スマートフォン
-   から答える。
-4. 机に戻ると、セッション一覧でどれが終わり、どれがあなたを待っているかが分かり、
-   各 worktree の変更はワンクリックで開ける。
+Apple Silicon での単一ユーザー利用については、[Mac で実行する](guide/operate/compose/macos.ja.md)を参照してください。
+Kubernetes などの構成については、[運用ガイド](guide/operate/README.ja.md)を参照してください。
 
-![この 4 つの手順を約 45 秒で再生する録画。2 つの Issue を Claude Code と Codex のセッションとしてそれぞれの worktree で始め、ノートを閉じ、スマートフォンに届いたセッションの Slack スレッドで権限要求を許可し、机に戻るとセッション一覧に完了した 1 本と質問待ちの 1 本が並び、その横に完了したセッションの変更ファイルと差分が開いている](docs/img/demo-day-ja.webp)
+## エージェントのセッションを操作する
 
-録画は本物の Console を架空のデータで動かしたものです。スマートフォンの Slack スレッドは、
-チャットブリッジが送るメッセージを描き直したものです。
+- セッションを並行して実行し、稼働中か応答待ちかを確認できます。Console から質問に回答し、プランを確認し、権限の要求に応答できます。
+- レビューを子セッションに委譲し、セッションの関係をフリート俯瞰図で確認できます。
+- スケジュールやメモキューからセッションを実行できます。対応するセッションは、使用量の上限がリセットされたときに再開できます。
+- スマートフォンのブラウザや、連携した Slack または Discord のスレッドから応答できます。デプロイメント管理者は Web Push 通知を有効にできます。
+- オプトインで Agent Fleet のメモリをエージェント間で共有できます。報告されたトークン使用量は機能別、エージェント別、モデル別に確認できます。トークン数が報告されない呼び出しは別に集計します。
 
-## 1 つの会話ではなく、フリートとして運用する
+![別々の Git ワークツリーでのエージェントの並行実行、スマートフォンからの権限要求への応答、Console のセッション一覧と変更ファイルを示すデモ](docs/img/demo-day-ja.webp)
 
-- **何本ものセッションを同時に**：種類の違うエージェントを、それぞれ自分の worktree で
-  同時に動かせます。作業中か、質問・プラン・許可確認であなたを待っているかが 1 つの一覧で
-  分かります。
-- **セッションがセッションを起こす**：レビューを別の種類のエージェントに渡し、終わったら
-  報告を 1 本受け取れます。フリート俯瞰図に、誰が誰を起こし、何をやり取りしたかが描かれ
-  ます。
-- **人がいなくても進む**：スケジュール実行は止まっているワークスペースを起こします。
-  使用量の上限で切れたターンは、上限がリセットされると再開します。
-- **どこからでも**：セッションごとの Discord / Slack スレッドで、返信して操縦し、ボタンで
-  答えられます。Console はスマートフォンのブラウザでも使えます。
-- **費用を 1 つの物差しで**：トークンを機能別・エージェント別・モデル別に集計します。
-  トークンを報告しない呼び出しはゼロではなく「未計測」として数えます。
+このデモでは、Console に架空のデータを表示し、Slack のスレッドを再現しています。
 
-## CLI が更新されても、検証済みの版で動き続ける
-
-エージェントの CLI は数日おきに新しい版が出ます。9 種類に対応していても、その対応が続かなければ
-意味がありません。そこで:
-
-- どの CLI も、検証済みの版に**固定**しています。自動更新はオプトインです。
-- 新しい版が出ると毎日の監視が気づき、その CLI を**実際に動かす契約テスト**を走らせます。
-  対話画面（TUI）も含めて、Agent Fleet が頼っている振る舞いが変わっていないかを確かめます。
-- 「新しい版が出た」ことと「その版がテストを通った」ことは別々に記録するので、
-  まだ通っていない版を通った版と取り違えることはありません。
-
-仕組みの詳細: [版の固定と契約テストの仕組み](docs/build/10-development.ja.md#上流-cli-の破壊検知版ドリフト監視--contract-テスト)
-
-## 画面を眺める
+## Console の画面
 
 | | |
 |---|---|
-| ![起動ダイアログ。エージェント・モデル・推論の深さ・開始モード・新しい worktree で動かすかを選ぶ](docs/img/launch-ja.webp) | ![会話ミラー。エージェントの質問が、選択肢つきの答えられるカードとして描かれている](docs/img/mirror-ja.webp) |
-| **起動ダイアログ**：エージェント、モデル、推論の深さ、開始モード、新しい git worktree で動かすか作業コピーのままかを、1 つのダイアログで選んで起動します。 | **ブラウザから追って、操縦する**：質問・プラン・許可確認がカードで届き、その場で答えられます。 |
-| ![3 つのペイン。会話ミラー、shell セッションに繋がった端末、作業ツリーの変更とコミット欄](docs/img/split-ja.webp) | ![分割ペイン。左にブランチのレーンつきコミットグラフ、右に選んだコミットの差分](docs/img/scm-ja.webp) |
-| **ペインの分割**：ミラー・端末・作業ツリーの変更を横に並べられます。どのペインも別のタブへ切り出せます。 | **Console の中の git**：作業コピーと worktree ごとに、コミットグラフと選んだコミットの差分を表示し、ステージとコミットまで行えます。 |
-| ![使用量タブ。30 日ぶんの機能別トークン積み上げグラフ、トークン・呼び出し・キャッシュ読み・API 換算費用・未計測の呼び出しの KPI、機能／エージェント／モデル別の内訳](docs/img/usage-ja.webp) | ![shell セッションに繋がった端末ペインで、ビルドと git status を走らせている](docs/img/terminal-ja.webp) |
-| **トークンの行き先が見える**：機能別・エージェント別・モデル別に、24 時間・7 日・30 日の範囲で見られます。トークンを報告しない呼び出しは 0 とせず、別に数えます。 | **端末**：エージェントでも素の shell でも、どのセッションも生の端末として開けます。 |
-| ![セッション一覧。稼働中のセッションをリポジトリごとに 1 枚ずつカードで並べ、状態チップ・モデル・コンテキスト使用率が載る](docs/img/overview-ja.webp) | ![フリート俯瞰図。1 セッション 1 レーンを時間軸に描き、子は親の下、セッション間のやり取りは矢印、各レーンに状態チップ](docs/img/fleetgraph-ja.webp) |
-| **稼働中のセッションを一望**：1 セッション 1 枚のカードをリポジトリと家系ごとに並べ、あなたの返事を待っているものは色で目立ちます。 | **フリートを時間で見る**：1 セッション 1 レーンで描き、子は親の下に置き、セッション間のやり取りは矢印で示します。一日の中を動かして拡大縮小できます。 |
+| ![エージェント、モデル、推論の深さ、Git ワークツリーの選択肢が並ぶ起動ダイアログ](docs/img/launch-ja.webp) | ![選択肢付きの質問カードを表示する会話ミラー](docs/img/mirror-ja.webp) |
+| エージェントと設定を選んでセッションを開始します。 | ブラウザでセッションを確認し、質問に回答します。 |
+| ![会話ミラー、ターミナル、ファイルの変更を並べた分割ペイン](docs/img/split-ja.webp) | ![Git のコミットグラフと選択したコミットの差分](docs/img/scm-ja.webp) |
+| 会話、ターミナル、ファイルの変更を並べて表示します。 | 履歴と差分を確認し、変更をステージしてコミットします。 |
+| ![トークンのグラフと内訳を表示する使用量ビュー](docs/img/usage-ja.webp) | ![ビルドと Git の状態を表示するターミナルペイン](docs/img/terminal-ja.webp) |
+| 報告されたトークン使用量の推移を確認します。 | シェルや、ターミナル（CLI）で実行するセッションの端末を開きます。 |
+| ![稼働中のセッションをリポジトリ別に表示する一覧](docs/img/overview-ja.webp) | ![親セッションと子セッションを時系列で表示するフリート俯瞰図](docs/img/fleetgraph-ja.webp) |
+| リポジトリをまたいでセッションの状態を確認します。 | セッションの開始時刻とやり取りを確認します。 |
+| ![スペースやリポジトリなどから開始できる開始画面](docs/img/start-ja.webp) | ![稼働中や応答待ちのセッションをリポジトリとスペース別に表示する稼働中ビュー](docs/img/active-ja.webp) |
+| スペースやリポジトリでセッションを開始します。 | 稼働中や応答待ちのセッションを確認します。 |
 
-画面の言葉は日本語と英語を利用者ごとに ⚙設定で切り替えます。上のどの画面も英語版が
-あります（`docs/img/*-en.webp`、たとえば [Console](docs/img/console-en.webp)）。
+Console の表示言語は、メンバーごとに日本語と英語から選択できます。
 
-## 試す
+## セルフホストとセキュリティ
 
-どのエディションが合うかは 20 分で決められます。判断材料は
-[デプロイ先を選ぶ](guide/operate/choose.ja.md)にまとめてあります。
+組織ごとに独立したデプロイメントを運用します。Agent Fleet は、デプロイメントとワークスペースのデータを各組織が管理するインフラに保存します。
+エージェントや連携機能は、使用するアカウントや設定に応じて、モデルプロバイダー、Git ホスティング、チャットなどの外部サービスに接続します。
 
-| エディション | 向いている相手 |
-|---|---|
-| **compose** | 既定。Docker の載った Linux 1 台で、チームで使う |
-| **native** | Docker が入れられない・1 人で使う（WSL2、個人の Linux） |
-| **ecs / ecs-ec2** | AWS で、タスク単位の隔離が要る |
-| **ec2-single** | AWS で小規模。EC2 1 台に compose を載せる |
+ワークスペースの分離方式はデプロイ先によって異なります。Docker Compose はメンバーごとのコンテナ、ECS はタスク、Kubernetes は Pod を使用します。いずれもワークスペースごとに CPU とメモリを制限します。単一ユーザー向けのネイティブパッケージは bubblewrap のサンドボックスを使用し、cgroup による制限はありません。[デプロイ先の一覧](guide/ref/deploy-targets.ja.md)で各構成の違いを確認できます。
 
-Apple Silicon の Mac に単独利用で対応しています（colima・OrbStack・Docker Desktop、および Lima と OrbStack の VM での native で確認済み）。compose に
-[macOS 用 overlay](guide/operate/compose/macos.ja.md) を重ねるか、Linux VM の
-中で native を動かします（[#2961](https://github.com/k-k1/agent-fleet/issues/2961)）。
-
-リリース版は GHCR のピンされたイメージを取得する形で
-[配布リポジトリ](https://github.com/k-k1/agent-fleet-dist)に公開しています。コマンドの
-手順は運用ガイドにあります（[compose](guide/operate/compose/install.ja.md) /
-[native](guide/operate/native/install.ja.md) / [AWS](deploy/aws/ecs/README.md)）。
-このツリーからイメージを自分でビルドすることもできます。開発中はこちらを使います:
-
-```bash
-cd deploy/compose
-cp .env.example .env     # 秘密（AF_MASTER_KEY など）を生成して埋める
-docker build -t agent-fleet/workspace:dev ../../workspace   # 利用者ごとのワークスペース像
-docker compose up -d --build
-```
-
-TLS は Caddy が Let's Encrypt で自動取得し、サインインは Control Plane 自身の OAuth を
-使います。各手順が何を決めているのか、その後何に気をつけるのかは
-[配備の運用](guide/operate/README.ja.md)にあります。
+Control Plane やその実行基盤が侵害されると、そのデプロイメント内のワークスペースの分離が破られます。AWS では、組織ごとのデプロイメントに別々の AWS アカウントを使用します。
+詳細は[脅威モデル](guide/operate/secure/threat-model.ja.md)と[外向き通信の制御](guide/operate/secure/egress.ja.md)を参照してください。
 
 ## ドキュメント
 
-文書は読者で分かれていて、その分かれ方がそのまま配布の単位でもあります。
-
-| あなたは | 読むもの |
+| 対象読者 | 参照先 |
 |---|---|
-| Agent Fleet を使う人 | **[guide/](guide/README.ja.md)**：やり方。**このツリーがワークスペースのコンテナへ配られ**、Console の「**利用ガイド**」が開くのもここです |
-| コードを変える人 | **[docs/](docs/README.ja.md)**：どう動いているか、なぜそうなったか |
+| メンバー | [利用ガイド](guide/user/README.ja.md) |
+| チーム管理者 | [テナント管理ガイド](guide/admin/README.ja.md) |
+| デプロイメント管理者 | [セルフホストと運用のガイド](guide/operate/README.ja.md) |
+| コントリビューター | [コントリビューションガイド（英語）](CONTRIBUTING.md)と[開発者向けドキュメント](docs/README.ja.md) |
 
-コードは [`workspace/`](workspace/)（エージェントとそのイメージ）・
-[`control-plane/`](control-plane/)・[`console/`](console/) の 3 つ。手元の開発スタックは
-[`deploy/local/run-dev.sh`](deploy/local/run-dev.sh)（`local` = Docker / `wsl` / `native` /
-`reset`）で起動します。説明は [10 開発](docs/build/10-development.ja.md)。
+ワークスペース、セッション、Git ワークツリーの関係は[用語と全体像](guide/user/start/concepts.ja.md)を参照してください。
 
-## 用語
+## ソースから開発する
 
-- **ワークスペース**：利用者 1 人ぶんの、持続するコンテナ環境。ホームのボリュームと
-  動いているプロセスを持ちます。
-- **作業コピー**：ワークスペースの中にクローンした git リポジトリの作業ディレクトリ。
-- **セッション**：会話・設定・実行状態をまとめた論理単位で、作業コピーに結びついています。
-  端末があるとは限りません: Codex / OpenCode / Copilot / Cursor / Kiro は既定で
-  **マネージド**実行（会話画面から操る。Codex と OpenCode はセッションごとの CLI プロセス
-  すら持たない共有ランタイムで動きます）、llama.cpp と Muse Code はマネージド実行だけで、
-  Claude / Antigravity と素の shell / SSM が端末を使います。
+[開発ガイド](docs/build/10-development.ja.md)に従い、[`deploy/local/run-dev.sh`](deploy/local/run-dev.sh)でローカルの開発環境を起動できます。
+ソースを取得して Compose 用のイメージをビルドし、実行する場合は、[ソースからビルドする](guide/operate/compose/install.ja.md#2-ソースからビルドする開発者向け)を参照してください。
+
+[`workspace/`](workspace/)には Workspace Agent とイメージ、[`control-plane/`](control-plane/)には Control Plane、[`console/`](console/)には Web 版の Console があります。
+CLI のバージョン固定と検証方法は、[上流 CLI の破壊検知](docs/build/10-development.ja.md#上流-cli-の破壊検知版ドリフト監視--contract-テスト)を参照してください。
 
 ## ライセンス
 
-[Apache License 2.0](LICENSE)（寛容型・特許許諾つき）。資格情報を扱う道具のソースを
-公開し、暗号と隔離の実装を各社が監査できるようにしておくこと自体を、採用の理由の 1 つと
-考えています。コントリビューション: [CONTRIBUTING.md](CONTRIBUTING.md)、
-脆弱性の報告と脅威モデル: [SECURITY.md](SECURITY.md)。
+[Apache License 2.0](LICENSE)。脆弱性の報告方法は[セキュリティポリシー（英語）](SECURITY.md)を参照してください。

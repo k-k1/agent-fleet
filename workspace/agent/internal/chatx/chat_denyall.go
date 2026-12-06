@@ -139,11 +139,16 @@ const denyAllProbePrompt = "/help"
 // sent anyway would spend one on a near-certain failure.
 func resolveDenyAllKind(feature string, tier OneShotTier) (string, error) {
 	parked := func(k string) bool { return routeAvoid(k, denyAllModel(feature, tier, k)) }
+	// The credential policy (ADR 0138 D12): a backend whose call it would refuse is never chosen.
+	allowed := func(k string) bool { return chatKindAllowed(k, denyAllModel(feature, tier, k)) }
 	if pin := aiFeatureAgentPref(feature); oneShotRunnable(pin) {
 		if !DenyAllKind(pin) {
 			return "", fmt.Errorf("%w: the pinned backend %q cannot run without tools", ErrDenyAllUnavailable, pin)
 		}
 		if headlessAgentAvailable(pin) {
+			if !allowed(pin) {
+				return "", fmt.Errorf("%w: the pinned backend %q runs on a route the credential policy does not allow", ErrDenyAllUnavailable, pin)
+			}
 			if parked(pin) {
 				return "", fmt.Errorf("%w: the pinned backend %q is rate-limited", ErrDenyAllUnavailable, pin)
 			}
@@ -151,7 +156,7 @@ func resolveDenyAllKind(feature string, tier OneShotTier) (string, error) {
 		}
 	}
 	for _, k := range oneShotOrder() {
-		if DenyAllKind(k) && headlessAgentAvailable(k) && !parked(k) {
+		if DenyAllKind(k) && headlessAgentAvailable(k) && !parked(k) && allowed(k) {
 			return k, nil
 		}
 	}
@@ -167,6 +172,13 @@ func denyAllModel(feature string, tier OneShotTier, kind string) string {
 	return strings.TrimSpace(selected)
 }
 
+// DenyAllResult is a deny-all reply with the backend and model that produced it.
+type DenyAllResult struct {
+	Reply string
+	Kind  string
+	Model string
+}
+
 // OneShotDenyAll runs one prompt on a backend that is verified to have no tool and no MCP
 // server, and returns the reply. feature picks the pin as for OneShotHeadless; the ledger row is
 // written from here under the caller's usagex tag. It makes ONE model call: retry policy
@@ -174,27 +186,48 @@ func denyAllModel(feature string, tier OneShotTier, kind string) string {
 //
 // Errors wrap ErrDenyAllUnavailable when nothing was sent to a model.
 func OneShotDenyAll(ctx context.Context, feature string, tier OneShotTier, persona, prompt string) (reply string, err error) {
+	res, err := OneShotDenyAllResult(ctx, feature, tier, persona, prompt)
+	return res.Reply, err
+}
+
+// OneShotDenyAllResult is OneShotDenyAll for a caller that reports which backend and model ran.
+// Kind and Model are set on every return that got as far as choosing them, so the answer names
+// the one that was chosen, not one resolved a second time.
+func OneShotDenyAllResult(ctx context.Context, feature string, tier OneShotTier, persona, prompt string) (DenyAllResult, error) {
 	kind, err := resolveDenyAllKind(feature, tier)
 	if err != nil {
-		return "", err
+		return DenyAllResult{}, err
 	}
-	selected := denyAllModel(feature, tier, kind)
+	res := DenyAllResult{Kind: kind, Model: denyAllModel(feature, tier, kind)}
 
 	run := denyAllBackends[kind]
 	if run == nil {
-		return "", fmt.Errorf("%w: %q has no verified deny-all route", ErrDenyAllUnavailable, kind)
+		return res, fmt.Errorf("%w: %q has no verified deny-all route", ErrDenyAllUnavailable, kind)
 	}
-	return run(ctx, persona, prompt, selected)
+	res.Reply, err = run(ctx, persona, prompt, res.Model)
+	return res, err
+}
+
+// PolicyRefusal is the status and code of a credential policy refusal or cancel carried by err
+// (route_forbidden, policy_unconfirmed, agent_disabled), with ok false for any other error.
+func PolicyRefusal(err error) (status int, code string, ok bool) {
+	status, code = policyErrCode(err)
+	return status, code, code != ""
 }
 
 // runClaudeDenyAll is claude's runner: probe with the same argv and environment and a prompt that
 // is not the transcript, then run, and read the init event of the real run.
-func runClaudeDenyAll(ctx context.Context, persona, prompt, selected string) (string, error) {
+func runClaudeDenyAll(ctx context.Context, persona, prompt, selected string) (_ string, err error) {
 	if err := verifyClaudeDenyAll(ctx, persona, selected); err != nil {
 		return "", err
 	}
 	call := usagex.Call{Kind: session.KindClaude, ModelReq: selected}
-	defer usagex.RecordCall(ctx, &call, time.Now())
+	var policyErr error
+	if call.Route, call.Connection, policyErr = chatLaunchChecked(session.KindClaude, selected); policyErr != nil {
+		return "", policyErr
+	}
+	ctx, done := trackCall(ctx, &call, time.Now())
+	defer done(&err)
 	started := routeNow()
 	cmd := claudeOneShotCmd(ctx, claudeOneShotArgsFormat(persona, selected, true))
 	cmd.Stdin = strings.NewReader(prompt)

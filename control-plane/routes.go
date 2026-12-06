@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"log"
 	"net/http"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
 	"github.com/k-k1/agent-fleet/control-plane/internal/localredirect"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/pushsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/watchingress"
 )
@@ -35,6 +37,8 @@ func buildMux(cfg config) *http.ServeMux {
 	// through cfg rather than each building (and running) its own.
 	cfg.engineReg = registerEngineRoutes(mux, cfg)
 	registerProvidedRouteRoutes(mux, cfg)
+	// The credential policy's administration (ADR 0138 M1, internal/routepolicysrv).
+	routepolicysrv.Register(mux, cpRoutePolicy{memberAuth{cfg.mgr}})
 	registerEventsRoutes(mux, cfg)
 	registerSessionRoutes(mux, cfg)
 	registerAgentRelays(mux, cfg)
@@ -50,7 +54,9 @@ func buildMux(cfg config) *http.ServeMux {
 	registerWatchIngressRoutes(mux, cfg)
 	registerMCPServerRoutes(mux, cfg)
 	registerNotificationRoutes(mux, cfg)
+	registerPushRoutes(mux, cfg)
 	registerLimitBoardRoutes(mux, cfg)
+	registerLimitHistoryRoutes(mux, cfg)
 	registerUpdateRoutes(mux, cfg)
 	registerRepoFSRoutes(mux, cfg)
 	registerAgentEnvRoutes(mux, cfg)
@@ -62,6 +68,7 @@ func buildMux(cfg config) *http.ServeMux {
 	registerTerminalPreviewRoutes(mux, cfg)
 	registerDevIdPRoutes(mux, cfg)
 	registerDevIdPAdminRoutes(mux, cfg)
+	registerReleaseNoticeRoutes(mux, cfg)
 	registerLegacyRedirect(mux)
 	registerStatic(mux, cfg)
 	return mux
@@ -72,6 +79,44 @@ func registerNotificationRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("GET /api/notifications", n.withResolved(n.list))
 	mux.HandleFunc("POST /api/notifications/seen", n.withMembership(n.seen))
 	mux.HandleFunc("POST /api/notifications/usage-observations", n.withMembership(n.observeUsage))
+}
+
+// Web Push subscriptions (#4750). Registered only with AF_WEB_PUSH=true; the service itself is
+// built at start-up and answers 503 when its key is missing.
+func registerPushRoutes(mux *http.ServeMux, cfg config) {
+	if !pushsrv.Enabled() {
+		return
+	}
+	a := memberAuth{cfg.mgr}
+	mux.HandleFunc("GET /api/push/config", a.withMembership(func(w http.ResponseWriter, _ *http.Request, _ store.Identity, _ store.MembershipView) {
+		cfg.mgr.push.Config(w)
+	}))
+	mux.HandleFunc("GET /api/push/subscriptions", a.withMembership(func(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
+		cfg.mgr.push.List(w, r, mv.MembershipID)
+	}))
+	mux.HandleFunc("POST /api/push/subscriptions", a.withMembership(func(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
+		cfg.mgr.push.Subscribe(w, r, mv.MembershipID)
+	}))
+	mux.HandleFunc("DELETE /api/push/subscriptions/{id}", a.withMembership(func(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
+		cfg.mgr.push.Remove(w, r, mv.MembershipID, r.PathValue("id"))
+	}))
+	// Per-kind opt-out, stored server-side so the Control Plane can honour it while no Console is open.
+	mux.HandleFunc("GET /api/push/prefs", a.withMembership(func(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
+		cfg.mgr.push.GetPrefs(w, r, mv.MembershipID)
+	}))
+	mux.HandleFunc("PUT /api/push/prefs", a.withMembership(func(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
+		cfg.mgr.push.PutPrefs(w, r, mv.MembershipID)
+	}))
+	// A Console reports the session on screen so the phone is not buzzed for it.
+	mux.HandleFunc("POST /api/push/viewing", a.withMembership(func(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
+		cfg.mgr.push.Viewing(w, r, mv.MembershipID)
+	}))
+	// Sign-out: reachable without a session, because the Console calls it as the session ends; the
+	// subscription's own keys are the proof of owning the browser.
+	exemptExact("/api/push/release")
+	mux.HandleFunc("POST /api/push/release", func(w http.ResponseWriter, r *http.Request) {
+		cfg.mgr.push.Release(w, r)
+	})
 }
 
 // --- authGate exemption registry (docs/log/23 P2-W1) ---------------------------
@@ -238,6 +283,9 @@ func registerTenantAdminRoutes(mux *http.ServeMux, cfg config) {
 	// One member's hourly occupancy — the heatmap next to the stop / disk-quota buttons
 	// (docs/log/83). Same body as /api/usage/me/hourly, keyed by membership.
 	mux.HandleFunc("GET /api/admin/tenants/{slug}/members/{key}/usage-hourly", adm.memberUsageHourly)
+	mux.HandleFunc("GET /api/admin/tenants/{slug}/members/{key}/usage-history", adm.memberUsageHistory)
+	// Tenant definitions' MCP tool-call totals by member, day and definition (ADR 0149 decision 4).
+	mux.HandleFunc("GET /api/admin/tenants/{slug}/mcp-calls", adm.adminMCPCalls)
 	// One member's monthly running hours for the member-detail view (issue #3609).
 	mux.HandleFunc("GET /api/admin/tenants/{slug}/members/{key}/usage-monthly", adm.memberUsageMonthly)
 	// The third and last cleanup step (docs/log/61 §61.18): only a row already offboarded
@@ -272,6 +320,9 @@ func registerTenantAdminRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("PUT /api/admin/tenants/{slug}/external-memory", adm.setTenantExternalMemory)
 	mux.HandleFunc("GET /api/admin/tenants/{slug}/watch-sources", adm.tenantWatchSources)
 	mux.HandleFunc("PUT /api/admin/tenants/{slug}/watch-sources", adm.setTenantWatchSources)
+	// The tenant-wide switch for memo queues (ADR 0137): off until every CP runs this binary.
+	mux.HandleFunc("GET /api/admin/tenants/{slug}/memo-queues", adm.tenantMemoQueues)
+	mux.HandleFunc("PUT /api/admin/tenants/{slug}/memo-queues", adm.setTenantMemoQueues)
 	// The tenant's DEFAULT machine class (docs/log/70). tenant_admin for the same reason
 	// as the network rule above — it reaches nothing outside this tenant, and the set
 	// it may choose from is bounded by allowed_slot_classes, which only a super_admin
@@ -293,6 +344,9 @@ func registerTenantAdminRoutes(mux *http.ServeMux, cfg config) {
 	// GET /api/me/ui-state; only this face writes them.
 	mux.HandleFunc("GET /api/admin/tenants/{slug}/member-defaults", adm.tenantMemberDefaults)
 	mux.HandleFunc("PUT /api/admin/tenants/{slug}/member-defaults", adm.setTenantMemberDefaults)
+	// Whether a push may carry a question's text (#4750; off by default).
+	mux.HandleFunc("GET /api/admin/tenants/{slug}/push-settings", adm.tenantPushSettings)
+	mux.HandleFunc("PUT /api/admin/tenants/{slug}/push-settings", adm.setTenantPushSettings)
 	mux.HandleFunc("GET /internal/branch-rules", branchRulesBridgeAPI{cfg.mgr}.list)
 	// Tenant-defined sign-in methods (docs/log/61 §61.11). The rows are the tenant's, so
 	// these gate on tenant_admin mid-handler; ACTIVATION is checked inside setStatus,
@@ -348,6 +402,12 @@ func registerTenantAdminRoutes(mux *http.ServeMux, cfg config) {
 	// answers "when, and with how many sessions open", and only one of them has a
 	// heartbeat series telling the reader which hours were observed at all.
 	mux.HandleFunc("GET /api/admin/usage/hourly", adm.adminUsageHourly)
+	// Per-member resource usage history (ADR 0139 decision 3): the member's own, a tenant's, and
+	// one member's on the member detail.
+	mux.HandleFunc("GET /api/admin/usage/history", adm.adminUsageHistory)
+	mux.HandleFunc("GET /api/usage/me/history", adm.withMembership(adm.myUsageHistory))
+	// The caller's own tenant-definition MCP call totals the CP collected (ADR 0149 decision 5).
+	mux.HandleFunc("GET /api/usage/me/mcp-calls", adm.withMembership(adm.myMCPCalls))
 	mux.HandleFunc("GET /api/usage/me/monthly", adm.withMembership(adm.myUsageMonthly)) // the caller's OWN monthly hours
 	mux.HandleFunc("GET /api/usage/me/hourly", adm.withMembership(adm.myUsageHourly))   // the caller's OWN occupancy
 	// Cloud cost — the AWS invoice (docs/log/67 + ADR 0048). Deliberately NOT folded into
@@ -423,6 +483,14 @@ func registerWorkspaceRoutes(mux *http.ServeMux, cfg config) {
 	// deployment's configuration says it gets (workspace_machine.go). Read on demand
 	// (a settings section, the resource popover), never on the event tick.
 	mux.HandleFunc("GET /api/workspace/machine", ws.withResolved(ws.machine))
+	// The boxes the sizing resolver decides (stored, next start, running) and the member's
+	// Boost (ADR 0139 decision 5). The Console reads this instead of recomputing the box.
+	mux.HandleFunc("GET /api/workspace/sizing", ws.withResolved(ws.sizing))
+	mux.HandleFunc("POST /api/workspace/boost", ws.withResolved(ws.boost))
+	mux.HandleFunc("DELETE /api/workspace/boost", ws.withResolved(ws.cancelBoost))
+	// The tenant's boost policy: tenant_admin of that tenant (gated mid-handler).
+	mux.HandleFunc("GET /api/admin/tenants/{slug}/boost", ws.tenantBoost)
+	mux.HandleFunc("PUT /api/admin/tenants/{slug}/boost", ws.setTenantBoost)
 	// Attention beacon (docs/log/75 P3): tells the idle clock that a human is touching the
 	// Console right now. Presence judged on keystrokes alone reads someone who is only
 	// reading as absent.
@@ -592,30 +660,82 @@ func registerWorkItemRoutes(mux *http.ServeMux, cfg config) {
 // to a session as one message. Scoped by membership (no workspace build for CRUD).
 func registerMemoRoutes(mux *http.ServeMux, cfg config) {
 	memo := newMemoAPI(cfg.mgr)
-	mux.HandleFunc("GET /api/memos", memo.withMembership(memo.list))
-	mux.HandleFunc("POST /api/memos", memo.withMembership(memo.create))
-	mux.HandleFunc("POST /api/memos/flush", memo.withResolved(memo.flush))
-	mux.HandleFunc("PATCH /api/memos/{id}", memo.withMembership(memo.update))
-	mux.HandleFunc("DELETE /api/memos/{id}", memo.withMembership(memo.delete))
+	// The face each route is registered with is what the memo cores read the provenance and
+	// the queue rules from (memo_queue.go). It is never taken from the request.
+	console, token := memoViaConsole, memoVia{face: memoFaceToken}
+	mux.HandleFunc("GET /api/memos", memo.withMembership(memo.listConsole))
+	mux.HandleFunc("POST /api/memos", memo.withMembership(memo.create(console)))
+	mux.HandleFunc("POST /api/memos/flush", memo.withResolved(memo.flush(console)))
+	// Release (ADR 0137): Console only. The workspace does not hold the member's session, and
+	// the token face has no route for it.
+	mux.HandleFunc("POST /api/memos/release", memo.withMembership(memo.release))
+	// Stop chain (ADR 0137, addendum 2026-11-20): Console only, like the release it takes back.
+	mux.HandleFunc("POST /api/memos/{id}/stop-chain", memo.withMembership(memo.stopChain))
+	// Run next (#5021): Console only, like Run now; the token face has no route that changes it.
+	mux.HandleFunc("POST /api/memos/{id}/run-next", memo.withMembership(memo.setRunNext))
+	mux.HandleFunc("POST /api/memos/{id}/confirm-prerequisite", jsonSameOriginOnly(memo.withMembership(memo.confirmPrerequisite)))
+	mux.HandleFunc("PATCH /api/memos/{id}", memo.withMembership(memo.update(console)))
+	mux.HandleFunc("DELETE /api/memos/{id}", memo.withMembership(memo.delete(console)))
 
 	// First-class categories (docs/log/21 UI overhaul): add empty, rename (cascades), reorder.
 	mux.HandleFunc("GET /api/memo-categories", memo.withMembership(memo.listCategories))
 	mux.HandleFunc("POST /api/memo-categories", memo.withMembership(memo.createCategory))
-	mux.HandleFunc("PATCH /api/memo-categories/{id}", memo.withMembership(memo.updateCategory))
-	mux.HandleFunc("DELETE /api/memo-categories/{id}", memo.withMembership(memo.deleteCategory))
+	mux.HandleFunc("PATCH /api/memo-categories/{id}", memo.withMembership(memo.updateCategory(console)))
+	mux.HandleFunc("DELETE /api/memo-categories/{id}", memo.withMembership(memo.deleteCategory(console)))
+
+	// Queue settings (ADR 0137): written from the Console only, like the release. The list is also
+	// read on the token face (below); no write is.
+	mux.HandleFunc("GET /api/memo-queues", memo.withMembership(memo.listQueues))
+	mux.HandleFunc("PUT /api/memo-queues/{categoryId}", memo.withMembership(memo.putQueue))
+	mux.HandleFunc("DELETE /api/memo-queues/{categoryId}", memo.withMembership(memo.deleteQueue))
+	mux.HandleFunc("POST /api/memo-queues/{categoryId}/resume", memo.withMembership(memo.resumeQueue))
+	// Fire now and the delivery ledger (ADR 0137 section 6): the fire, resume, end and return are
+	// Console only; the ledger is also read on the token face, without hand-back reasons. The fire is a
+	// person's press, through the same reservation and claim as an automatic fire.
+	mux.HandleFunc("POST /api/memo-queues/{categoryId}/fire", memo.withResolved(memo.fire))
+	mux.HandleFunc("POST /api/memo-queues/{categoryId}/fire/{memoId}", memo.withResolved(memo.fireOne))
+	// The repository's settings file (#4881): how it differs from the member's settings, the
+	// member's approval of some or all of the differences, and the member's settings written as a
+	// file. Console only; 404 when AF_MEMO_QUEUE_REPO_SETTINGS is turned off.
+	mux.HandleFunc("GET /api/memo-queues/{categoryId}/repo-settings", memo.repoSettingsRoute())
+	mux.HandleFunc("POST /api/memo-queues/{categoryId}/repo-settings/approve", memo.repoApproveRoute())
+	mux.HandleFunc("GET /api/memo-queues/{categoryId}/repo-settings/export", memo.repoExportRoute())
+	mux.HandleFunc("GET /api/memo-queues/{categoryId}/deliveries", memo.withMembership(memo.listDeliveries(console)))
+	// End an open run from the history: close it as "ended" and retire its session. Console only.
+	mux.HandleFunc("POST /api/memo-queues/{categoryId}/deliveries/{id}/end", memo.withMembership(memo.endDelivery))
+	// Return a closed run's messages to the queue (ADR 0137, addendum 2026-11-19, part B): the
+	// person's own press, Console only. Never on the token face or /mcp.
+	mux.HandleFunc("POST /api/memo-queues/{categoryId}/deliveries/{id}/return", memo.withMembership(memo.returnDelivery))
+	// Tidy runs (ADR 0137 section 8): the Console's run list and undo. Neither is on the token face or /mcp.
+	mux.HandleFunc("GET /api/memo-queues/{categoryId}/tidy-runs", memo.withMembership(memo.listTidyRuns))
+	mux.HandleFunc("POST /api/memo-tidy-runs/{runId}/undo", memo.withMembership(memo.undoTidy))
+	// The manual Tidy's apply: the member's approved preview, applied as one run. Console only, and
+	// it never calls the Agent.
+	mux.HandleFunc("POST /api/memo-tidy/apply", memo.withMembership(memo.applyTidy))
 
 	// Internal (operator-token) face: an in-container fleet operator has no
 	// gateway session, so it hits these with its AF_MEMO_TOKEN Bearer (memo_bridge.go).
 	// /internal/* is session-exempt; auth + membership scoping live in withMemoToken.
 	mux.HandleFunc("GET /internal/memos", memo.withMemoToken(memo.list))
-	mux.HandleFunc("POST /internal/memos", memo.withMemoToken(memo.create))
-	mux.HandleFunc("POST /internal/memos/flush", memo.withMemoTokenResolved(memo.flush))
-	mux.HandleFunc("PATCH /internal/memos/{id}", memo.withMemoToken(memo.update))
-	mux.HandleFunc("DELETE /internal/memos/{id}", memo.withMemoToken(memo.delete))
+	mux.HandleFunc("POST /internal/memos", memo.withMemoToken(memo.create(token)))
+	mux.HandleFunc("POST /internal/memos/flush", memo.withMemoTokenResolved(memo.flush(token)))
+	mux.HandleFunc("PATCH /internal/memos/{id}", memo.withMemoToken(memo.update(token)))
+	mux.HandleFunc("DELETE /internal/memos/{id}", memo.withMemoToken(memo.delete(token)))
+	// A queue run's session hands its message back (defer_queue_item, relayed by the Agent with
+	// the session's name). Only records the request: a clean close applies it.
+	mux.HandleFunc("POST /internal/memo-deliveries/{id}/defer", memo.withMemoToken(memo.deferDelivery))
+	// Auto-run queues for the fleet operator (ADR 0137, addendum 2026-11-21): reads only, the
+	// settings and the run history. AF_MEMO_TOKEN is in the environment of every session of the
+	// workspace, so nothing here may write the settings, release, return a run's messages, run
+	// now, resume or end a run: the same handlers on /api need the member's Console login.
+	// The history answers without the sessions' hand-back reasons (listDeliveries(token)).
+	// TestMemoQueueTokenFaceIsTheReadOnlyAllowlist holds the list.
+	mux.HandleFunc("GET /internal/memo-queues", memo.withMemoToken(memo.listQueues))
+	mux.HandleFunc("GET /internal/memo-queues/{categoryId}/deliveries", memo.withMemoToken(memo.listDeliveries(token)))
 	mux.HandleFunc("GET /internal/memo-categories", memo.withMemoToken(memo.listCategories))
 	mux.HandleFunc("POST /internal/memo-categories", memo.withMemoToken(memo.createCategory))
-	mux.HandleFunc("PATCH /internal/memo-categories/{id}", memo.withMemoToken(memo.updateCategory))
-	mux.HandleFunc("DELETE /internal/memo-categories/{id}", memo.withMemoToken(memo.deleteCategory))
+	mux.HandleFunc("PATCH /internal/memo-categories/{id}", memo.withMemoToken(memo.updateCategory(token)))
+	mux.HandleFunc("DELETE /internal/memo-categories/{id}", memo.withMemoToken(memo.deleteCategory(token)))
 }
 
 // Scheduled execution (docs/log/38 + ADR0021) — operator-authored cron/interval/once tasks.
@@ -633,12 +753,16 @@ func registerScheduleRoutes(mux *http.ServeMux, cfg config) {
 	s := newScheduleAPI(cfg.mgr)
 	mux.HandleFunc("GET /internal/schedules", s.withScheduleToken(s.list))
 	mux.HandleFunc("POST /internal/schedules", s.withScheduleToken(s.create))
+	// The one token write that is not held: the CP builds the whole row (schedule_limit_resume.go).
+	mux.HandleFunc("POST /internal/schedules/limit-resume", s.withScheduleToken(s.createLimitResume))
 	mux.HandleFunc("PATCH /internal/schedules/{id}", s.withScheduleToken(s.update))
 	mux.HandleFunc("DELETE /internal/schedules/{id}", s.withScheduleToken(s.delete))
 	mux.HandleFunc("POST /internal/schedules/{id}/pause", s.withScheduleToken(s.pause))
 	mux.HandleFunc("POST /internal/schedules/{id}/resume", s.withScheduleToken(s.resume))
 	mux.HandleFunc("POST /internal/schedules/{id}/run-now", s.withScheduleToken(s.runNow))
 	mux.HandleFunc("GET /internal/schedules/{id}/runs", s.withScheduleToken(s.runs))
+	// Whether a booking has run and how it ended, read by the Agent's usage-limit resume (#5693).
+	mux.HandleFunc("GET /internal/schedules/{id}/outcome", s.withScheduleToken(s.outcome))
 	// The Agent's report that a fired run's prompt was dropped before it ran (#1257).
 	mux.HandleFunc("POST /internal/schedules/{id}/runs/not-executed", s.withScheduleToken(s.runNotExecuted))
 	// The Agent's report that a run answered with the silent sentinel (#1560).
@@ -656,6 +780,7 @@ func registerScheduleRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("GET /api/schedules", scheduleMember(s, s.list))
 	mux.HandleFunc("GET /api/schedules/{id}/runs", scheduleMember(s, s.runs))
 	mux.HandleFunc("PATCH /api/schedules/{id}", scheduleMember(s, s.update))
+	mux.HandleFunc("POST /api/schedules/{id}/approve", scheduleMember(s, s.approve))
 	mux.HandleFunc("POST /api/schedules/{id}/pause", scheduleMember(s, s.pause))
 	mux.HandleFunc("POST /api/schedules/{id}/resume", scheduleMember(s, s.resume))
 	mux.HandleFunc("POST /api/schedules/{id}/run-now", scheduleMember(s, s.runNow))
@@ -689,6 +814,7 @@ func registerMCPServerRoutes(mux *http.ServeMux, cfg config) {
 	m := mcpsrv.NewServerAPI(cpDeps{cfg.mgr})
 	mux.HandleFunc("GET /api/admin/mcp-servers", m.AdminList)
 	mux.HandleFunc("POST /api/admin/mcp-servers", m.AdminUpsert)
+	mux.HandleFunc("POST /api/admin/mcp-servers/google-workspace", m.AdminCreateWorkspacePreset)
 	mux.HandleFunc("PUT /api/admin/mcp-servers/{id}", m.AdminUpsert)
 	mux.HandleFunc("DELETE /api/admin/mcp-servers/{id}", m.AdminDelete)
 	mux.HandleFunc("GET /internal/mcp-servers", m.WithMCPToken(m.Distribute))
@@ -1033,6 +1159,9 @@ func (d watchDeps) VerifyBridge(ctx context.Context, signKey []byte, token strin
 func (d watchDeps) SigningRoot() []byte       { return d.m.tokenSigningRoot() }
 func (d watchDeps) PublicBaseURL() string     { return d.m.publicBaseURL }
 func (d watchDeps) AgentClient() *http.Client { return agentHTTPClient }
+func (d watchDeps) RecordPRRead(ctx context.Context, membershipID, key string, r watchingress.PRRead, readAt time.Time) (int64, error) {
+	return recordWatchPRRead(ctx, d.m.store, membershipID, key, r, readAt)
+}
 func (d watchDeps) AgentEndpoint(ws store.Workspace) (string, string) {
 	rt := d.m.runtimeFor(ws, noSecretKeys)
 	if rt == nil {

@@ -1,6 +1,8 @@
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import type { FormEvent } from "react";
 import { Fragment, useCallback, useEffect, useState } from "react";
-import { apiJSON, errText } from "../../../core/api/client.ts";
+import { errText } from "../../../core/api/client.ts";
+import { addEgressEntry, putEgressMode, setEgressEntryState } from "./adminApi.ts";
 import { getEgressAllowlist, getEgressStats, isOk, type EgressAllowEntry, type EgressStats } from "../api.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
@@ -71,7 +73,7 @@ export function EgressView() {
   const setMode = async (enforce: boolean) => {
     setBusy(true);
     try {
-      await apiJSON("api/admin/egress/mode", "PUT", { enforce });
+      await putEgressMode(enforce);
       await load();
     } finally {
       setBusy(false);
@@ -95,8 +97,8 @@ export function EgressView() {
     setBusy(true);
     setAddErr("");
     try {
-      const d = await apiJSON("api/admin/egress/allowlist", "POST", { entry: v, reason });
-      if (d?.error) {
+      const d = await addEgressEntry(v, reason);
+      if (!isOk(d)) {
         setAddErr(tr("admin.egress_add_failed", { msg: errText(d.error) }));
         return;
       }
@@ -112,7 +114,7 @@ export function EgressView() {
   const setState = async (id: string, state: string) => {
     setBusy(true);
     try {
-      await apiJSON("api/admin/egress/allowlist/" + encodeURIComponent(id) + "/state", "POST", { state });
+      await setEgressEntryState(id, state);
       await load();
     } finally {
       setBusy(false);
@@ -136,7 +138,7 @@ export function EgressView() {
           <span className="seg sm">
             <button
               type="button"
-              className={"seg-btn" + (!enforce ? " active" : "")}
+              className={"seg-btn" + (!enforce ? " seg-btn--active" : "")}
               disabled={busy}
               onClick={() => setMode(false)}
             >
@@ -144,7 +146,7 @@ export function EgressView() {
             </button>
             <button
               type="button"
-              className={"seg-btn" + (enforce ? " active" : "")}
+              className={"seg-btn" + (enforce ? " seg-btn--active" : "")}
               disabled={busy}
               onClick={() => setMode(true)}
             >
@@ -196,15 +198,15 @@ export function EgressView() {
         <h4>{tr("admin.egress_allowlist")}</h4>
         <form className="egress-add" onSubmit={addEntry}>
           <span className="seg sm">
-            <button type="button" className={"seg-btn" + (kind === "host" ? " active" : "")} onClick={() => setKind("host")}>
+            <button type="button" className={"seg-btn" + (kind === "host" ? " seg-btn--active" : "")} onClick={() => setKind("host")}>
               {tr("admin.egress_kind_host")}
             </button>
-            <button type="button" className={"seg-btn" + (kind === "tcp" ? " active" : "")} onClick={() => setKind("tcp")}>
+            <button type="button" className={"seg-btn" + (kind === "tcp" ? " seg-btn--active" : "")} onClick={() => setKind("tcp")}>
               {tr("admin.egress_kind_tcp")}
             </button>
           </span>
           {kind === "host" ? (
-            <input
+            <input {...NO_AUTOFILL}
               type="text"
               value={entry}
               onChange={(e) => setEntry(e.target.value)}
@@ -212,14 +214,14 @@ export function EgressView() {
             />
           ) : (
             <>
-              <input
+              <input {...NO_AUTOFILL}
                 type="text"
                 value={tcpHost}
                 onChange={(e) => setTcpHost(e.target.value)}
                 placeholder={tr("admin.egress_tcp_host_ph")}
                 aria-label={tr("admin.egress_tcp_host_ph")}
               />
-              <input
+              <input {...NO_AUTOFILL}
                 type="text"
                 className="egress-tcp-ports"
                 value={tcpPorts}
@@ -229,7 +231,7 @@ export function EgressView() {
               />
             </>
           )}
-          <input
+          <input {...NO_AUTOFILL}
             type="text"
             value={reason}
             onChange={(e) => setReason(e.target.value)}

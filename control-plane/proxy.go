@@ -34,6 +34,10 @@ func newAgentProxyAPI(m *manager) agentProxyAPI { return agentProxyAPI{memberAut
 // route-level audit classification).
 var agentRelayClient = newAgentClient(0, newAnswerTransport())
 
+// detachedAnswerBudget bounds the Agent round trip of a route that holds its audit for the
+// Agent's answer (auditAnswer), which runs on a context the browser cannot cancel.
+const detachedAnswerBudget = 30 * time.Second
+
 // unsafeRelayPath reports whether a decoded request path (or path suffix) contains a
 // dot-dot / dot / interior-empty segment. The Agent target URL is built by string
 // concatenation, and the mux does not normalize %2e%2e%2f, so such a segment would be
@@ -136,13 +140,31 @@ func (a agentProxyAPI) rest(w http.ResponseWriter, r *http.Request, res *resolve
 	if u, ok := body.(spooledUpload); ok {
 		defer u.Close() // the transport closes it too; this covers a request that never goes out
 	}
-	req, err := http.NewRequestWithContext(r.Context(), r.Method, target, body)
+	storedGate := auditGated(r)
+	answerAudit := auditFromAnswer(r)
+	reqCtx := r.Context()
+	if answerAudit != nil {
+		// The Agent hands the answer to the held call as soon as it reads it, so a browser that
+		// goes away mid-round-trip would otherwise cancel the read of the 2xx the row waits for:
+		// the call proceeds and nothing is recorded. Removing the member still cancels it, and
+		// the deadline bounds the Agent round trip (not the audit write that follows).
+		var cancel context.CancelFunc
+		reqCtx, cancel = context.WithTimeout(removalOnlyContext(r), detachedAnswerBudget)
+		defer cancel()
+	}
+	req, err := http.NewRequestWithContext(reqCtx, r.Method, target, body)
 	if err != nil {
 		http.Error(w, "bad proxy request", http.StatusBadGateway)
 		return
 	}
 	req.Header = r.Header.Clone()
 	stripAgentRelayCredentials(req, r, a.mgr.emailHeader)
+	if storedGate != nil || answerAudit != nil {
+		// The audit reads this answer, so it must come back readable: the Agent gzips a JSON 200
+		// for a client that accepts it, and the transport does not undo an Accept-Encoding it
+		// did not add itself.
+		req.Header.Set("Accept-Encoding", "identity")
+	}
 	if rt.Token() != "" {
 		req.Header.Set("Authorization", "Bearer "+rt.Token()) // CP↔Agent auth
 	}
@@ -167,12 +189,13 @@ func (a agentProxyAPI) rest(w http.ResponseWriter, r *http.Request, res *resolve
 		return
 	}
 	defer resp.Body.Close()
+	a.mgr.mirrorAfterSessionMove(r.Context(), res, r.Method, suffix)
 
 	var bufferedResponse []byte
 	var fsPutOutcome string
 	// One error envelope decides the audit: a file write that may have landed.
-	storedGate := auditGated(r)
-	if (r.Method == http.MethodPut && r.URL.Path == "/api/fs/file") || storedGate != nil {
+	fsPut := r.Method == http.MethodPut && r.URL.Path == "/api/fs/file"
+	if fsPut || storedGate != nil || answerAudit != nil {
 		// These errors are deliberately small JSON envelopes. Read only a bounded
 		// prefix before the audit decision so the outcome cannot be lost,
 		// while still forwarding an unexpectedly larger upstream response.
@@ -183,7 +206,7 @@ func (a agentProxyAPI) rest(w http.ResponseWriter, r *http.Request, res *resolve
 					Code string `json:"code"`
 				} `json:"error"`
 			}
-			if json.Unmarshal(bufferedResponse, &envelope) == nil {
+			if fsPut && json.Unmarshal(bufferedResponse, &envelope) == nil {
 				fsPutOutcome = envelope.Error.Code
 			}
 		}
@@ -199,7 +222,13 @@ func (a agentProxyAPI) rest(w http.ResponseWriter, r *http.Request, res *resolve
 		((resp.StatusCode >= 200 && resp.StatusCode < 300) ||
 			(resp.StatusCode == http.StatusInternalServerError && fsPutOutcome == errCodeFSWriteStateUnknown)) {
 		detail := ""
-		if fsPutOutcome == errCodeFSWriteStateUnknown {
+		if answerAudit != nil {
+			// The 2xx is the change; an answer too large to read still records it, unnamed.
+			target, detail = "", "unknown"
+			if len(bufferedResponse) <= 64<<10 {
+				target, detail = answerAudit(bufferedResponse)
+			}
+		} else if fsPutOutcome == errCodeFSWriteStateUnknown {
 			detail = "write_state_unknown"
 		} else if strings.HasPrefix(action, "gcp.login.") {
 			// ADR 0107 decision 3: the audit says the call came through the relay; the

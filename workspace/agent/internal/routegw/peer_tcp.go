@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
 )
 
 // Caller binding for a harness that can only speak TCP (ADR 0128 P2c). opencode 2.2.6 cannot
@@ -160,4 +162,32 @@ func holdsSocket(fdDir, want string) bool {
 		}
 	}
 	return false
+}
+
+// LoopbackPeer is the one process holding the client end of a loopback TCP connection (local is
+// the server's end, remote the client's), read as tcpPeer reads it, with the start time it had
+// then. For a label only: callers re-check it with ProcRunning after each read they make about it.
+func LoopbackPeer(local, remote *net.TCPAddr) (mcpreg.CallerProc, bool) {
+	id, ok := tcpPeer("/proc", local, remote)
+	return mcpreg.CallerProc{PID: id.pid, Start: id.start}, ok
+}
+
+// ProcRunning reports whether p is still the live process it was found to be.
+func ProcRunning(p mcpreg.CallerProc) bool { return procRunningAt("/proc", p) }
+
+func procRunningAt(root string, p mcpreg.CallerProc) bool {
+	return p.PID > 1 && live(root, procID{pid: p.PID, start: p.Start})
+}
+
+// PIDInSession reports whether p is, or descends from, the runtime of the live session name (its
+// launch pane's process, or the private server a Managed harness runs for it). A process cannot
+// choose its ancestors, so unlike the AF_SESSION_NAME in its environment this is not something
+// another session can claim; a process that double-forked away from its pane is not found, which
+// is the safe direction. p is checked as the process it was found to be, not re-read by pid.
+func PIDInSession(name string, p mcpreg.CallerProc) bool {
+	return pidInRoots("/proc", paneRoots(name), p)
+}
+
+func pidInRoots(root string, roots []int, p mcpreg.CallerProc) bool {
+	return p.PID > 1 && inTree(root, procID{pid: p.PID, start: p.Start}, roots)
 }

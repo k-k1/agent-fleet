@@ -2,7 +2,7 @@
 <- {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown or unauthorized tool: add_memo"}}
 ## read add_memo unknown {"zz_unknown":1}
 <- {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown or unauthorized tool: add_memo"}}
-## read add_memo full {"body":"v","category":"v","kind":"v","refPath":"v","repo":"v"}
+## read add_memo full {"after":[],"agentKind":"v","body":"v","category":"v","effort":"v","kind":"v","model":"v","refPath":"v","reference":{},"repo":"v","route":"v","runNext":true,"startAfter":"v"}
 <- {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown or unauthorized tool: add_memo"}}
 ## read add_memo kind= {"kind":""}
 <- {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown or unauthorized tool: add_memo"}}
@@ -42,7 +42,7 @@
 <- {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown or unauthorized tool: create_session"}}
 ## read create_session unknown {"zz_unknown":1}
 <- {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown or unauthorized tool: create_session"}}
-## read create_session full {"branch":"v","dir":"v","initial_prompt":"v","kind":"v","model":"v","new_branch":"v","route":"v","route_connection":"v","subdir":"v","title":"v","worktree":true}
+## read create_session full {"branch":"v","dir":"v","initial_prompt":"v","kind":"v","model":"v","new_branch":"v","route":"v","route_connection":"v","space":"v","subdir":"v","title":"v","worktree":true}
 <- {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown or unauthorized tool: create_session"}}
 ## read create_session kind= {"kind":""}
 <- {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown or unauthorized tool: create_session"}}
@@ -298,57 +298,57 @@
 <- {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown or unauthorized tool: update_memo"}}
 ## read update_memo unknown {"zz_unknown":1}
 <- {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown or unauthorized tool: update_memo"}}
-## read update_memo full {"body":"v","category":"v","id":"v","position":2,"refPath":"v","repo":"v"}
+## read update_memo full {"after":[],"agentKind":"v","body":"v","category":"v","effort":"v","id":"v","model":"v","position":2,"refPath":"v","reference":{},"repo":"v","route":"v","startAfter":"v"}
 <- {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown or unauthorized tool: update_memo"}}
 ## write add_memo absent
--> MEMO-CREATE ["","","","",""]
+-> MEMO-CREATE ["pat1","","","","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write add_memo unknown {"zz_unknown":1}
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for add_memo","type":"text"}],"isError":true,"resultType":"complete"}}
-## write add_memo full {"body":"v","category":"v","kind":"v","refPath":"v","repo":"v"}
--> MEMO-CREATE ["v","v","v","v","v"]
+## write add_memo full {"after":[],"agentKind":"v","body":"v","category":"v","effort":"v","kind":"v","model":"v","refPath":"v","reference":{},"repo":"v","route":"v","runNext":true,"startAfter":"v"}
+-> MEMO-CREATE ["pat1","v","v","v","v","v",{"Provider":"","Key":"","URL":""},[],"v",{"AgentKind":"v","Model":"v","Effort":"v","Route":"v"},true]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write add_memo kind= {"kind":""}
--> MEMO-CREATE ["","","","",""]
+-> MEMO-CREATE ["pat1","","","","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write add_memo kind=claude {"kind":"claude"}
--> MEMO-CREATE ["","","claude","",""]
+-> MEMO-CREATE ["pat1","","","claude","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write add_memo kind=codex {"kind":"codex"}
--> MEMO-CREATE ["","","codex","",""]
+-> MEMO-CREATE ["pat1","","","codex","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write add_memo kind=opencode {"kind":"opencode"}
--> MEMO-CREATE ["","","opencode","",""]
+-> MEMO-CREATE ["pat1","","","opencode","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write add_memo kind=agy {"kind":"agy"}
--> MEMO-CREATE ["","","agy","",""]
+-> MEMO-CREATE ["pat1","","","agy","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write add_memo kind=copilot {"kind":"copilot"}
--> MEMO-CREATE ["","","copilot","",""]
+-> MEMO-CREATE ["pat1","","","copilot","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write add_memo kind=cursor {"kind":"cursor"}
--> MEMO-CREATE ["","","cursor","",""]
+-> MEMO-CREATE ["pat1","","","cursor","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write add_memo kind=kiro {"kind":"kiro"}
--> MEMO-CREATE ["","","kiro","",""]
+-> MEMO-CREATE ["pat1","","","kiro","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write add_memo kind=lcpp {"kind":"lcpp"}
--> MEMO-CREATE ["","","lcpp","",""]
+-> MEMO-CREATE ["pat1","","","lcpp","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write add_memo kind=muse {"kind":"muse"}
--> MEMO-CREATE ["","","muse","",""]
+-> MEMO-CREATE ["pat1","","","muse","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write add_memo kind=shell {"kind":"shell"}
--> MEMO-CREATE ["","","shell","",""]
+-> MEMO-CREATE ["pat1","","","shell","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write add_memo kind=ssm {"kind":"ssm"}
--> MEMO-CREATE ["","","ssm","",""]
+-> MEMO-CREATE ["pat1","","","ssm","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write add_memo kind=Codex {"kind":"Codex"}
--> MEMO-CREATE ["","","Codex","",""]
+-> MEMO-CREATE ["pat1","","","Codex","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write add_memo kind=nope {"kind":"nope"}
--> MEMO-CREATE ["","","nope","",""]
+-> MEMO-CREATE ["pat1","","","nope","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write archive_session absent
 -> AGENT ["POST","/sessions//archive",""]
@@ -363,7 +363,7 @@
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write create_session unknown {"zz_unknown":1}
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for create_session","type":"text"}],"isError":true,"resultType":"complete"}}
-## write create_session full {"branch":"v","dir":"v","initial_prompt":"v","kind":"v","model":"v","new_branch":"v","route":"v","route_connection":"v","subdir":"v","title":"v","worktree":true}
+## write create_session full {"branch":"v","dir":"v","initial_prompt":"v","kind":"v","model":"v","new_branch":"v","route":"v","route_connection":"v","space":"v","subdir":"v","title":"v","worktree":true}
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown kind \"v\"; accepted kinds: agy, claude, codex, copilot, cursor, kiro, lcpp, muse, opencode, shell, ssm (empty means claude)","type":"text"}],"isError":true,"resultType":"complete"}}
 ## write create_session kind= {"kind":""}
 -> AGENT ["POST","/sessions-mcp","{\"branch\":\"\",\"connection\":\"pat1\",\"dir\":\"\",\"driver\":\"\",\"impl\":\"golden\",\"initial_prompt\":\"\",\"kind\":\"\",\"model\":\"\",\"new_branch\":\"\",\"subdir\":\"\",\"title\":\"\",\"via\":\"Claude\",\"worktree\":false}"]
@@ -414,10 +414,12 @@
 -> AGENT ["DELETE","/repos/v/branch?branch=v",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write delete_memo absent
+-> MEMO-DELETE [""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write delete_memo unknown {"zz_unknown":1}
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for delete_memo","type":"text"}],"isError":true,"resultType":"complete"}}
 ## write delete_memo full {"id":"v"}
+-> MEMO-DELETE ["v"]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write delete_session absent
 -> SCHEDULE-GUARD ["",""]
@@ -660,62 +662,62 @@
 -> AGENT ["POST","/sessions/v/stop-after-turn","{\"on\":true}"]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write update_memo absent
--> MEMO-UPDATE ["",null,null,null,null,null]
+-> MEMO-UPDATE ["",null,null,null,null,null,null,null,null,{"AgentKind":null,"Model":null,"Effort":null,"Route":null}]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write update_memo unknown {"zz_unknown":1}
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for update_memo","type":"text"}],"isError":true,"resultType":"complete"}}
-## write update_memo full {"body":"v","category":"v","id":"v","position":2,"refPath":"v","repo":"v"}
--> MEMO-UPDATE ["v","v","v","v","v",2]
+## write update_memo full {"after":[],"agentKind":"v","body":"v","category":"v","effort":"v","id":"v","model":"v","position":2,"refPath":"v","reference":{},"repo":"v","route":"v","startAfter":"v"}
+-> MEMO-UPDATE ["v","v","v","v","v",2,{"Provider":"","Key":"","URL":""},[],"v",{"AgentKind":"v","Model":"v","Effort":"v","Route":"v"}]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous add_memo absent
--> MEMO-CREATE ["","","","",""]
+-> MEMO-CREATE ["pat1","","","","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous add_memo unknown {"zz_unknown":1}
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for add_memo","type":"text"}],"isError":true,"resultType":"complete"}}
-## admin:dangerous add_memo full {"body":"v","category":"v","kind":"v","refPath":"v","repo":"v"}
--> MEMO-CREATE ["v","v","v","v","v"]
+## admin:dangerous add_memo full {"after":[],"agentKind":"v","body":"v","category":"v","effort":"v","kind":"v","model":"v","refPath":"v","reference":{},"repo":"v","route":"v","runNext":true,"startAfter":"v"}
+-> MEMO-CREATE ["pat1","v","v","v","v","v",{"Provider":"","Key":"","URL":""},[],"v",{"AgentKind":"v","Model":"v","Effort":"v","Route":"v"},true]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous add_memo kind= {"kind":""}
--> MEMO-CREATE ["","","","",""]
+-> MEMO-CREATE ["pat1","","","","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous add_memo kind=claude {"kind":"claude"}
--> MEMO-CREATE ["","","claude","",""]
+-> MEMO-CREATE ["pat1","","","claude","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous add_memo kind=codex {"kind":"codex"}
--> MEMO-CREATE ["","","codex","",""]
+-> MEMO-CREATE ["pat1","","","codex","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous add_memo kind=opencode {"kind":"opencode"}
--> MEMO-CREATE ["","","opencode","",""]
+-> MEMO-CREATE ["pat1","","","opencode","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous add_memo kind=agy {"kind":"agy"}
--> MEMO-CREATE ["","","agy","",""]
+-> MEMO-CREATE ["pat1","","","agy","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous add_memo kind=copilot {"kind":"copilot"}
--> MEMO-CREATE ["","","copilot","",""]
+-> MEMO-CREATE ["pat1","","","copilot","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous add_memo kind=cursor {"kind":"cursor"}
--> MEMO-CREATE ["","","cursor","",""]
+-> MEMO-CREATE ["pat1","","","cursor","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous add_memo kind=kiro {"kind":"kiro"}
--> MEMO-CREATE ["","","kiro","",""]
+-> MEMO-CREATE ["pat1","","","kiro","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous add_memo kind=lcpp {"kind":"lcpp"}
--> MEMO-CREATE ["","","lcpp","",""]
+-> MEMO-CREATE ["pat1","","","lcpp","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous add_memo kind=muse {"kind":"muse"}
--> MEMO-CREATE ["","","muse","",""]
+-> MEMO-CREATE ["pat1","","","muse","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous add_memo kind=shell {"kind":"shell"}
--> MEMO-CREATE ["","","shell","",""]
+-> MEMO-CREATE ["pat1","","","shell","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous add_memo kind=ssm {"kind":"ssm"}
--> MEMO-CREATE ["","","ssm","",""]
+-> MEMO-CREATE ["pat1","","","ssm","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous add_memo kind=Codex {"kind":"Codex"}
--> MEMO-CREATE ["","","Codex","",""]
+-> MEMO-CREATE ["pat1","","","Codex","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous add_memo kind=nope {"kind":"nope"}
--> MEMO-CREATE ["","","nope","",""]
+-> MEMO-CREATE ["pat1","","","nope","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous archive_session absent
 -> AGENT ["POST","/sessions//archive",""]
@@ -730,7 +732,7 @@
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous create_session unknown {"zz_unknown":1}
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for create_session","type":"text"}],"isError":true,"resultType":"complete"}}
-## admin:dangerous create_session full {"branch":"v","dir":"v","initial_prompt":"v","kind":"v","model":"v","new_branch":"v","route":"v","route_connection":"v","subdir":"v","title":"v","worktree":true}
+## admin:dangerous create_session full {"branch":"v","dir":"v","initial_prompt":"v","kind":"v","model":"v","new_branch":"v","route":"v","route_connection":"v","space":"v","subdir":"v","title":"v","worktree":true}
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown kind \"v\"; accepted kinds: agy, claude, codex, copilot, cursor, kiro, lcpp, muse, opencode, shell, ssm (empty means claude)","type":"text"}],"isError":true,"resultType":"complete"}}
 ## admin:dangerous create_session kind= {"kind":""}
 -> AGENT ["POST","/sessions-mcp","{\"branch\":\"\",\"connection\":\"pat1\",\"dir\":\"\",\"driver\":\"\",\"impl\":\"golden\",\"initial_prompt\":\"\",\"kind\":\"\",\"model\":\"\",\"new_branch\":\"\",\"subdir\":\"\",\"title\":\"\",\"via\":\"Claude\",\"worktree\":false}"]
@@ -781,10 +783,12 @@
 -> AGENT ["DELETE","/repos/v/branch?branch=v",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous delete_memo absent
+-> MEMO-DELETE [""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous delete_memo unknown {"zz_unknown":1}
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for delete_memo","type":"text"}],"isError":true,"resultType":"complete"}}
 ## admin:dangerous delete_memo full {"id":"v"}
+-> MEMO-DELETE ["v"]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous delete_session absent
 -> SCHEDULE-GUARD ["",""]
@@ -1027,10 +1031,10 @@
 -> AGENT ["POST","/sessions/v/stop-after-turn","{\"on\":true}"]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous update_memo absent
--> MEMO-UPDATE ["",null,null,null,null,null]
+-> MEMO-UPDATE ["",null,null,null,null,null,null,null,null,{"AgentKind":null,"Model":null,"Effort":null,"Route":null}]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous update_memo unknown {"zz_unknown":1}
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for update_memo","type":"text"}],"isError":true,"resultType":"complete"}}
-## admin:dangerous update_memo full {"body":"v","category":"v","id":"v","position":2,"refPath":"v","repo":"v"}
--> MEMO-UPDATE ["v","v","v","v","v",2]
+## admin:dangerous update_memo full {"after":[],"agentKind":"v","body":"v","category":"v","effort":"v","id":"v","model":"v","position":2,"refPath":"v","reference":{},"repo":"v","route":"v","startAfter":"v"}
+-> MEMO-UPDATE ["v","v","v","v","v",2,{"Provider":"","Key":"","URL":""},[],"v",{"AgentKind":"v","Model":"v","Effort":"v","Route":"v"}]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}

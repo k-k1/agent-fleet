@@ -1,12 +1,17 @@
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useCallback, useEffect, useState } from "react";
-import { api, apiJSON, errText } from "../../../core/api/client.ts";
+import { errText } from "../../../core/api/client.ts";
+import { isOk } from "../api.ts";
+import { getTts, putTtsDict, putTtsMode, type TtsStatus } from "./adminApi.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { setTenantDict } from "../../chat/ttsDict.ts";
+import { useReadGuard } from "../../../lib/readGuard.ts";
+import { useInterval } from "../../../lib/useInterval.ts";
 
 export function TtsAdminView() {
   const tr = useT();
-  const [data, setData] = useState<any | null>(null); // { managed, enabled, engine, polly, dict }
+  const [data, setData] = useState<TtsStatus | null>(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   // The tenant-wide reading dictionary, applied to every user's speech; a user's own dictionary
@@ -16,22 +21,37 @@ export function TtsAdminView() {
   const [savedDict, setSavedDict] = useState("");
   const [dictBusy, setDictBusy] = useState(false);
 
+  // The poll's period no longer restarts with every answer, so a read can still be in flight when
+  // a mode change or a dictionary save answers: those claim their lanes ("data" for the status,
+  // "dict" for the saved dictionary), and a read begun before that answer must not put the
+  // previous mode or dictionary back on screen.
+  const guard = useReadGuard();
   const load = useCallback(async () => {
+    const tk = guard.begin();
     try {
-      const d = await api("api/admin/tts");
-      if (d?.error) {
-        setErr(errText(d.error));
+      const d = await getTts();
+      if (!isOk(d)) {
+        if (d) {
+          if (tk.land("err")) setErr(errText(d.error));
+        } else {
+          if (tk.land("data")) setData(null);
+          if (tk.land("err")) setErr(tr("admin.load_error"));
+        }
         return;
       }
-      setErr("");
-      setData(d);
-      const dv = typeof d.dict === "string" ? d.dict : "";
-      setSavedDict(dv);
-      setDict((cur) => (cur === null ? dv : cur)); // the poll must not clobber an in-progress edit
+      if (tk.land("err")) setErr("");
+      if (tk.land("data")) setData(d);
+      // Its own lane: only a dictionary save claims it, so a mode change answering first does
+      // not also drop the newer dictionary another administrator saved.
+      if (tk.land("dict")) {
+        const dv = typeof d.dict === "string" ? d.dict : "";
+        setSavedDict(dv);
+        setDict((cur) => (cur === null ? dv : cur)); // the poll must not clobber an in-progress edit
+      }
     } catch {
-      setErr(tr("admin.load_error"));
+      if (tk.land("err")) setErr(tr("admin.load_error"));
     }
-  }, [tr]);
+  }, [guard, tr]);
   useEffect(() => {
     load();
   }, [load]);
@@ -39,21 +59,24 @@ export function TtsAdminView() {
   // (the mode said off and the desired count has not caught up yet), or the control is
   // pinned off because no engine exists — that pin has to lift the moment one appears.
   // On-demand always polls: the desired count moves without anyone touching this screen.
-  useEffect(() => {
-    if (!data) return;
-    const settled = data.engine?.ready || data.engine?.state === "stopped";
-    if (settled && data.mode !== "ondemand") return;
-    if (data.mode === "off" && data.managed && data.engine?.state !== "stopping") return;
-    const t = setInterval(load, 5000);
-    return () => clearInterval(t);
-  }, [data, load]);
+  const settled = !!(data?.engine?.ready || data?.engine?.state === "stopped");
+  const polling =
+    !!data &&
+    !(settled && data.mode !== "ondemand") &&
+    !(data.mode === "off" && data.managed && data.engine?.state !== "stopping");
+  useInterval(() => void load(), polling ? 5000 : null);
 
   const setMode = async (mode: string) => {
     setBusy(true);
     try {
-      const d = await apiJSON("api/admin/tts", "PUT", { mode });
-      if (d?.error) setErr(errText(d.error));
-      else setData(d);
+      const d = await putTtsMode(mode);
+      if (isOk(d) || !d) {
+        guard.claim("data");
+        setData(isOk(d) ? d : null);
+      } else {
+        guard.claim("err");
+        setErr(errText(d.error));
+      }
     } finally {
       setBusy(false);
     }
@@ -63,13 +86,15 @@ export function TtsAdminView() {
     if (dict === null) return;
     setDictBusy(true);
     try {
-      const d = await apiJSON("api/admin/tts/dict", "PUT", { dict });
-      if (d?.error) {
+      const d = await putTtsDict(dict);
+      if (d && !isOk(d)) {
+        guard.claim("err");
         setErr(errText(d.error));
         return;
       }
+      guard.claim("err", "data", "dict");
       setErr("");
-      setData(d);
+      setData(d); // null stays a success, as it always did
       setSavedDict(dict);
       setTenantDict(dict); // applies to this browser's speech at once; other users on next load
     } finally {
@@ -110,7 +135,7 @@ export function TtsAdminView() {
           <span className="seg sm">
             <button
               type="button"
-              className={"seg-btn" + (mode === "off" ? " active" : "")}
+              className={"seg-btn" + (mode === "off" ? " seg-btn--active" : "")}
               disabled={busy || data === null || noEngine}
               onClick={() => setMode("off")}
             >
@@ -120,7 +145,7 @@ export function TtsAdminView() {
             {data?.managed && (
               <button
                 type="button"
-                className={"seg-btn" + (mode === "ondemand" ? " active" : "")}
+                className={"seg-btn" + (mode === "ondemand" ? " seg-btn--active" : "")}
                 disabled={busy || data === null}
                 onClick={() => setMode("ondemand")}
               >
@@ -129,7 +154,7 @@ export function TtsAdminView() {
             )}
             <button
               type="button"
-              className={"seg-btn" + (mode === "on" ? " active" : "")}
+              className={"seg-btn" + (mode === "on" ? " seg-btn--active" : "")}
               disabled={busy || data === null || noEngine}
               onClick={() => setMode("on")}
             >
@@ -171,7 +196,7 @@ export function TtsAdminView() {
             {dictBusy ? tr("admin.saving") : tr("common.save")}
           </button>
         </div>
-        <textarea
+        <textarea {...NO_AUTOFILL}
           className="ds-userdict"
           value={dict ?? ""}
           onChange={(e) => setDict(e.target.value)}

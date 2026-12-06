@@ -41,8 +41,9 @@ type cleanupCandidate struct {
 	// Repo is the working-copy FOLDER basename under ~/repos ("agent-fleet@wip-sw32vcm"
 	// for a worktree, "agent-fleet" for the clone). Every type carries it — it is what
 	// the Console groups the list by (repo → working copy), so a session candidate has to
-	// name its working copy just like the worktree and branch candidates do. "" for an
-	// orphan pane (no meta ⇒ no known dir).
+	// name its working copy just like the worktree and branch candidates do. A space or home
+	// session names its directory's folder instead (session.FolderLabel). "" for an orphan
+	// pane (no meta ⇒ no known dir).
 	Repo      string `json:"repo,omitempty"`
 	Branch    string `json:"branch,omitempty"`
 	Relation  string `json:"relation,omitempty"` // worktree vs parent: same|contained|unmerged|diverged
@@ -90,6 +91,7 @@ const (
 	cleanReasonWtDirty      = "clean.reason.wt_dirty"
 	cleanReasonWtMerged     = "clean.reason.wt_merged"
 	cleanReasonWtUnmerged   = "clean.reason.wt_unmerged"
+	cleanReasonWtPushed     = "clean.reason.wt_pushed"
 	cleanReasonBranchMerged = "clean.reason.branch_merged"
 	cleanReasonCacheOrphan  = "clean.reason.cache_orphan"
 	cleanReasonCacheUnsafe  = "clean.reason.cache_unsafe"
@@ -101,7 +103,7 @@ const (
 )
 
 var cleanupReasonJA = map[string]string{
-	cleanReasonLocked:       "ロック中（削除保護。解除するまで掃除対象外）",
+	cleanReasonLocked:       "ロック中（削除保護。解除するまでクリーンアップ対象外）",
 	cleanReasonArchived:     "アーカイブ済み（自動では消えない。delete_session で回収可・復元可）",
 	cleanReasonStopped:      "停止中（再開可能）。完了していれば archive で一覧から整理（放置でも期限が来ればアーカイブへ移る）",
 	cleanReasonPRsMerged:    "停止中で、このセッションのプルリクエストはすべて終わっている（1 件以上マージ済み、残りはクローズ）。最後に見た状態なので、確認してから archive で整理（復元可）",
@@ -112,6 +114,7 @@ var cleanupReasonJA = map[string]string{
 	cleanReasonWtDirty:      "未コミット/未pushの変更あり（push か Console で強制削除）",
 	cleanReasonWtMerged:     "マージ済み・クリーン（親に取り込み済み）",
 	cleanReasonWtUnmerged:   "クリーンだが未マージ（固有コミットあり。削除でブランチは残るが要確認）",
+	cleanReasonWtPushed:     "クリーンで、HEAD はリモートの ref から辿れる（push 済み）。残っているセッションもない（削除はごみ箱から復元可）",
 	cleanReasonBranchMerged: "マージ済みローカルブランチ（親に取り込み済み。削除しても復元可）",
 	cleanReasonCacheOrphan:  "削除済みセッション／会話のキャッシュ（ごみ箱にも無く、もう参照されない。削除は元に戻せない）",
 	cleanReasonCacheUnsafe:  "読めないセッション情報かごみ箱があり、参照の有無を判定できない（何も消さない）",
@@ -166,26 +169,48 @@ func classifySessionCleanup(locked, archived, live, ephemeral, prsMerged bool) (
 	}
 }
 
-// classifyWorktreeCleanup grades a linked worktree from its live-session count and git
-// state. Pure — the handler supplies the git facts. Mirrors maybePruneWorktree's
-// conservatism (never touch dirty/ahead). Since the stopped-TTL sweep stopped taking
-// worktrees down with it (ADR 0097), this is the only thing that proposes the worktree of
-// a session that is merely shelved.
-func classifyWorktreeCleanup(locked bool, lockedSessions, liveCount, ahead int, dirty bool, relation string) (action, safety, reasonKey string) {
+// worktreeFacts is what classifyWorktreeCleanup grades a linked worktree from. The handler
+// reads the git and session state; the grading stays pure.
+type worktreeFacts struct {
+	locked         bool
+	lockedSessions int
+	liveCount      int
+	// sessions counts the non-archived sessions that may run in the worktree, live or stopped.
+	sessions int
+	ahead    int
+	dirty    bool
+	// pushed: HEAD is reachable from a remote-tracking ref (gitx.HeadOnRemote).
+	pushed   bool
+	relation string
+}
+
+// classifyWorktreeCleanup grades a linked worktree from its sessions and git state. Mirrors
+// maybePruneWorktree's conservatism (never touch dirty/ahead). Since the stopped-TTL sweep
+// stopped taking worktrees down with it (ADR 0097), this is the only thing that proposes the
+// worktree of a session that is merely shelved.
+//
+// Safe means nothing exists only here: the parent has the commits, or a remote does. A
+// squash-merged branch never reaches the parent's history, so the parent alone would leave
+// every finished run's worktree for review. The remote case also wants no session left in
+// the copy: one still listed may be waiting on a review of that very branch. A merged pull
+// request is not evidence on its own: the branch can have moved past the PR's head.
+func classifyWorktreeCleanup(f worktreeFacts) (action, safety, reasonKey string) {
 	switch {
-	case locked:
+	case f.locked:
 		return "", "keep", cleanReasonLocked // docs/log/45
-	case lockedSessions > 0:
+	case f.lockedSessions > 0:
 		// handleDeleteRepo refuses a worktree a deletion-locked session (docs/log/45) lives
 		// in with 403. Proposing it as safe would only fail at execution time, so show it as
 		// keep together with the reason.
 		return "", "keep", cleanReasonWtLockedSess
-	case liveCount > 0:
+	case f.liveCount > 0:
 		return "", "keep", cleanReasonWtLive
-	case dirty || ahead > 0:
+	case f.dirty || f.ahead > 0:
 		return "", "keep", cleanReasonWtDirty
-	case relation == "contained" || relation == "same":
+	case f.relation == "contained" || f.relation == "same":
 		return "delete_worktree", "safe", cleanReasonWtMerged
+	case f.sessions == 0 && f.pushed:
+		return "delete_worktree", "safe", cleanReasonWtPushed
 	default:
 		// clean but the branch has commits not in the parent (unmerged/diverged/unknown).
 		return "delete_worktree", "review", cleanReasonWtUnmerged
@@ -207,7 +232,7 @@ func HandleSessionsCleanup(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, cleanupCandidate{
 			Type: "session", Action: action, ID: m.Name, Display: session.Display(m),
-			Kind: m.Kind, Path: m.Dir, Repo: m.Repo, Safety: safety,
+			Kind: m.Kind, Path: m.Dir, Repo: session.FolderLabel(m), Safety: safety,
 			ReasonKey: reasonKey, Reason: cleanupReasonText(reasonKey),
 		})
 	}
@@ -218,7 +243,7 @@ func HandleSessionsCleanup(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		out = append(out, cleanupCandidate{
-			Type: "session", ID: name, Display: name, Kind: tmuxx.PaneKind(name),
+			Type: "session", ID: name, Display: name, Kind: PaneKind(name),
 			Safety: "review", ReasonKey: cleanReasonOrphanPane, Reason: cleanupReasonText(cleanReasonOrphanPane),
 		})
 	}
@@ -234,16 +259,16 @@ func HandleSessionsCleanup(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		liveCount := len(LiveSessionsInDir(dir))
-		st, _ := gitx.GitStatus(dir)
-		relation := ""
-		if parent := gitx.WorktreeParent(dir); parent != "" {
-			relation = gitx.GitWorktreeIntegration(parent, dir, gitx.GitCurrentBranch(parent)).Relation
-		}
+		st, pushed, relation := worktreeGitFacts(dir)
 		// Deleting a worktree that holds a deletion-locked session (stopped and archived
 		// ones count) is refused with 403 too, so the same check handleDeleteRepo uses
 		// (LockedSessionsInDir) marks it keep first.
 		lockedSess := len(LockedSessionsInDir(metas, dir))
-		action, safety, reasonKey := classifyWorktreeCleanup(RepoLocked(dir), lockedSess, liveCount, st.Ahead, st.Dirty, relation)
+		action, safety, reasonKey := classifyWorktreeCleanup(worktreeFacts{
+			locked: RepoLocked(dir), lockedSessions: lockedSess, liveCount: liveCount,
+			sessions: len(sessionsInDir(metas, func(session.Meta) bool { return true }, dir)),
+			ahead:    st.Ahead, dirty: st.Dirty, pushed: pushed, relation: relation,
+		})
 		out = append(out, cleanupCandidate{
 			Type: "worktree", Action: action, ID: e.Name(), Path: dir, Repo: e.Name(), Branch: st.Branch,
 			Relation: relation, Dirty: st.Dirty, Ahead: st.Ahead, Safety: safety,
@@ -342,4 +367,19 @@ func cacheReason(found CacheOrphans) string {
 		return cleanReasonCachePartial
 	}
 	return cleanReasonCacheOrphan
+}
+
+// worktreeGitFacts reads what the cleanup grades a worktree on. A status that cannot be read
+// (a broken index, a git that failed) answers no evidence at all: zero dirty and ahead from a
+// failed read are not "clean", so neither the parent nor the remote may then vouch for it, and
+// the worktree falls through to review.
+func worktreeGitFacts(dir string) (st gitx.RepoStatus, pushed bool, relation string) {
+	st, err := gitx.GitStatus(dir)
+	if err != nil {
+		return st, false, ""
+	}
+	if parent := gitx.WorktreeParent(dir); parent != "" {
+		relation = gitx.GitWorktreeIntegration(parent, dir, gitx.GitCurrentBranch(parent)).Relation
+	}
+	return st, gitx.HeadOnRemote(dir), relation
 }

@@ -6,7 +6,8 @@
 //
 // isSuper only decides whether the tenant selector (i.e. whether to look across tenants)
 // is shown; the server always decides whose rows come back.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { errText, rel } from "../../../core/api/client.ts";
 import { getAdminAudit, getAdminSessions, getAdminUsage, isOk, type AdminSessionRow, type AdminUsage, type AuditRow, type UsageTotal } from "../api.ts";
 import { Icon } from "../../../ui/Icon.tsx";
@@ -16,9 +17,11 @@ import { MemberMonthlyTable, usageMemberRows } from "../../../ui/MemberMonthly.t
 import { kindClasses, kindIcon, kindLabel } from "../../../lib/sessionkind.ts";
 import { fmtDateTime, DATETIME_FULL, compareText } from "../../../lib/intl.ts";
 import { tMaybe, useLocale, useT } from "../../../lib/i18n/index.ts";
-import { stateInfo, stripLabelTag } from "../../../lib/sessionview.ts";
+import { stateClass, stateInfo, stripLabelTag } from "../../../lib/sessionview.ts";
 import type { Tenant } from "../parts/adminShared.ts";
 import { UptimeAdminView } from "../../usage/UptimeHeatmap.tsx";
+import { useReadGuard } from "../../../lib/readGuard.ts";
+import { useInterval } from "../../../lib/useInterval.ts";
 
 // --- All sessions overview (P3-9 admin) -------------------------------------
 // A flat, cross-user list of every session so an operator can see at a glance
@@ -32,17 +35,22 @@ export function AllSessionsView({ tenants, isSuper }: { tenants: Tenant[]; isSup
   const [q, setQ] = useState("");
   const [rows, setRows] = useState<AdminSessionRow[] | null>(null);
   const [err, setErr] = useState("");
-  const timer = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
   const ser = useRef("");
+  // The tick's period does not restart when the tenant changes, so a read for the tenant just
+  // left can still answer: tickets are bound to the tenant the poll was made for. Lanes keep a
+  // failed read from also blocking an older successful one from drawing the list.
+  const guard = useReadGuard();
 
   const poll = useCallback(async () => {
+    const tk = guard.begin(tenant);
     try {
       const d = await getAdminSessions(tenant);
       if (!isOk(d)) {
-        setErr(errText(d?.error));
+        if (tk.land("err")) setErr(errText(d?.error));
         return;
       }
-      setErr("");
+      if (tk.land("err")) setErr("");
+      if (!tk.land("rows")) return;
       const list = d.sessions || [];
       const s = JSON.stringify(list);
       if (s !== ser.current) {
@@ -52,17 +60,18 @@ export function AllSessionsView({ tenants, isSuper }: { tenants: Tenant[]; isSup
     } catch {
       /* transient; keep last */
     }
-  }, [tenant]);
+  }, [guard, tenant]);
 
-  useEffect(() => {
+  // A layout effect, so the previous tenant's reads are dead from the commit that changed it.
+  useLayoutEffect(() => {
+    guard.reset(tenant);
     ser.current = "";
     setRows(null);
-    poll();
-    timer.current = setInterval(() => {
-      if (!document.hidden) poll(); // hidden tab: skip the tick
-    }, 5000);
-    return () => clearInterval(timer.current);
-  }, [poll]);
+    void poll();
+  }, [guard, tenant, poll]);
+  useInterval(() => {
+    if (!document.hidden) void poll(); // hidden tab: skip the tick
+  }, 5000);
 
   // Deployment-wide overview: show RUNNING sessions only (stopped/resumable ones are
   // noise here — the per-member detail still lists them). Member detail is unchanged.
@@ -92,7 +101,7 @@ export function AllSessionsView({ tenants, isSuper }: { tenants: Tenant[]; isSup
           )}
           <label className="as-search">
             {tr("admin.search")}
-            <input type="text" value={q} onChange={(e) => setQ(e.target.value)} placeholder={tr("admin.search_ph_sessions")} />
+            <input {...NO_AUTOFILL} type="text" value={q} onChange={(e) => setQ(e.target.value)} placeholder={tr("admin.search_ph_sessions")} />
           </label>
           <span className="as-count muted">{tr("admin.running_count", { n: all.length })}</span>
         </div>
@@ -130,13 +139,13 @@ export function AllSessionsView({ tenants, isSuper }: { tenants: Tenant[]; isSup
                       const st = stateInfo(s);
                       return (
                         <div key={s.tenant + "|" + s.user_key + "|" + s.name} className="adm-session">
-                          <span className={"kind-tag " + kindClasses(s.kind)}>
+                          <span className={"kind-tag " + kindClasses(s.kind, "kind-tag")}>
                             <Icon name={kindIcon(s.kind)} /> {kindLabel(s.kind)}
                           </span>
                           <span className="asx-user mono" title={s.email || ""}>{s.user_key || tr("admin.unknown")}</span>
                           <span className="as-name mono" title={s.dir || ""}>{s.label ? stripLabelTag(s.label) : s.name}</span>
                           <span className="as-repo muted">{s.repo || ""}</span>
-                          <span className={"session-state " + st.cls}>
+                          <span className={stateClass("session-state", st.cls)}>
                             <Icon name={st.icon} spin={st.spin} /> {st.text}
                           </span>
                           <span className="as-time muted">{s.started || ""}</span>
@@ -166,42 +175,64 @@ const fmtAt = (iso: string) => {
   return isNaN(d.getTime()) ? iso : fmtDateTime(d, DATETIME_FULL);
 };
 
+// How long typing pauses before the search goes to the server.
+const AUDIT_SEARCH_DEBOUNCE_MS = 300;
+
+// One finished fetch, tagged with what it was for. It is shown only while the tenant and the
+// (trimmed) search box still equal that tag: a slow or stale answer is never read as the
+// answer for what is typed now, and a failed fetch is never read as "no rows".
+type AuditResult = { tenant: string; needle: string; rows: AuditRow[]; truncated: boolean; err: string };
+
 export function AuditView({ tenants, isSuper }: { tenants: Tenant[]; isSuper: boolean }) {
   const tr = useT();
   const [tenant, setTenant] = useState(isSuper ? "" : tenants[0]?.slug || "");
   const [q, setQ] = useState("");
-  const [rows, setRows] = useState<AuditRow[] | null>(null);
-  const [err, setErr] = useState("");
+  // The text the next fetch searches for. The server filters the whole ledger, so rows are never
+  // narrowed client-side (that would only see the newest page and read an older entry as
+  // "never happened").
+  const [applied, setApplied] = useState("");
+  const [res, setRes] = useState<AuditResult | null>(null);
+  const seq = useRef(0);
+  const needle = q.trim();
+
+  useEffect(() => {
+    if (needle === applied) return;
+    const h = setTimeout(() => setApplied(needle), AUDIT_SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(h);
+  }, [needle, applied]);
 
   const load = useCallback(async () => {
-    setRows(null);
-    setErr("");
+    const mine = ++seq.current;
+    setRes(null);
+    const done = (r: Omit<AuditResult, "tenant" | "needle">) => {
+      if (mine === seq.current) setRes({ tenant, needle: applied, ...r });
+    };
     try {
-      const d = await getAdminAudit(tenant);
-      if (!isOk(d)) {
-        setErr(errText(d?.error));
-        setRows([]);
-        return;
-      }
-      setRows(d.audit || []);
+      const d = await getAdminAudit(tenant, applied);
+      if (!isOk(d)) done({ rows: [], truncated: false, err: errText(d?.error) || tr("admin.load_error") });
+      else done({ rows: d.audit || [], truncated: !!d.truncated, err: "" });
     } catch {
-      setErr(tr("admin.load_error"));
-      setRows([]);
+      done({ rows: [], truncated: false, err: tr("admin.load_error") });
     }
-  }, [tenant, tr]);
+  }, [tenant, applied, tr]);
 
   useEffect(() => {
     load();
   }, [load]);
 
-  const needle = q.trim().toLowerCase();
-  const shown = needle
-    ? (rows || []).filter((a) =>
-        [a.action, a.target, a.actor_email, a.actor_id, a.tenant].some((v) =>
-          (v || "").toLowerCase().includes(needle),
-        ),
-      )
-    : rows || [];
+  // The refresh button searches for what is in the box now, without waiting for the debounce.
+  const refresh = () => {
+    if (needle !== applied) setApplied(needle);
+    else load();
+  };
+  // Switching tenant searches the current text at once (no fetch with the previous text first).
+  const pickTenant = (slug: string) => {
+    setTenant(slug);
+    setApplied(needle);
+  };
+
+  const cur = res && res.tenant === tenant && res.needle === needle ? res : null;
+  const shown = cur?.rows || [];
 
   return (
     <div className="admin-stage audit-view">
@@ -210,7 +241,7 @@ export function AuditView({ tenants, isSuper }: { tenants: Tenant[]; isSuper: bo
           {isSuper && (
             <label>
               {tr("admin.tenant")}
-              <select value={tenant} onChange={(e) => setTenant(e.target.value)}>
+              <select value={tenant} onChange={(e) => pickTenant(e.target.value)}>
                 <option value="">{tr("admin.all_tenants")}</option>
                 {tenants.map((t) => (
                   <option key={t.slug} value={t.slug}>{t.name}</option>
@@ -220,21 +251,26 @@ export function AuditView({ tenants, isSuper }: { tenants: Tenant[]; isSuper: bo
           )}
           <label className="as-search">
             {tr("admin.search")}
-            <input type="text" value={q} onChange={(e) => setQ(e.target.value)} placeholder={tr("admin.search_ph_audit")} />
+            <input {...NO_AUTOFILL} type="text" value={q} onChange={(e) => setQ(e.target.value)} placeholder={tr("admin.search_ph_audit")} />
           </label>
-          <button type="button" className="ghost" title={tr("admin.refresh")} onClick={load}>
+          <button type="button" className="ghost" title={tr("admin.refresh")} onClick={refresh}>
             <Icon name="refresh" />
           </button>
-          <span className="as-count muted">{tr("admin.count_items", { n: (rows || []).length })}</span>
+          <span className="as-count muted">{tr("admin.count_items", { n: shown.length })}</span>
         </div>
-        {err && <p className="form-err">{err}</p>}
+        {cur?.err && <p className="form-err">{cur.err}</p>}
+        {cur?.truncated && (
+          <p className="muted audit-truncated" role="status">
+            {tr(cur.needle ? "admin.audit_truncated_search" : "admin.audit_truncated", { n: shown.length })}
+          </p>
+        )}
       </section>
 
       <section className="admin-panel">
-        {rows === null ? (
+        {cur === null ? (
           <p className="muted">{tr("common.loading")}</p>
-        ) : shown.length === 0 ? (
-          <p className="muted">{(rows || []).length === 0 ? tr("admin.no_audit") : tr("admin.no_matching_audit")}</p>
+        ) : cur.err ? null : shown.length === 0 ? (
+          <p className="muted">{cur.needle ? tr("admin.no_matching_audit") : tr("admin.no_audit")}</p>
         ) : (
           <div className="adm-audit">
             {shown.map((a) => (

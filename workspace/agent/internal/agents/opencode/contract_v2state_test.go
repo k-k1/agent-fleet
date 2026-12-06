@@ -37,6 +37,9 @@ const stubSummary = "## Objective\n- o\n\n## Requirements\n- (none)\n\n## Decisi
 type stubProvider struct {
 	mu   sync.Mutex
 	seen int
+	// log is one line per request: the last user text (clipped) and whether a tool result followed,
+	// so a red run can say which branch of the handler answered each request.
+	log []string
 }
 
 func (s *stubProvider) handler(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +60,9 @@ func (s *stubProvider) handler(w http.ResponseWriter, r *http.Request) {
 		}
 		afterTool = m.Role == "tool"
 	}
+	s.mu.Lock()
+	s.log = append(s.log, fmt.Sprintf("user=%.60q afterTool=%v", text, afterTool))
+	s.mu.Unlock()
 	if strings.Contains(text, "RETRY") {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusInternalServerError)
@@ -134,11 +140,17 @@ func startStubbedV2(t *testing.T) (stub *stubProvider, addr, dir string) {
 }
 
 // startStubbedV2With is startStubbedV2 with extra top-level keys in the opencode config.
+//
+// The stub model's context window must stay well above the system prompt plus the tool schemas:
+// opencode 2.3.2 compacts before the first request of a turn when that estimate does not fit. The
+// stub answers that request with the summary, and the turn's own request then carries only the
+// checkpoint, without its TOOL / ASK / TODO marker, so it falls through to "ok done" (measured: at
+// 8000 tokens the tool, question and todo contracts all went red).
 func startStubbedV2With(t *testing.T, extra map[string]any) (stub *stubProvider, addr, dir string) {
 	t.Helper()
 	stub = &stubProvider{}
 	addr, dir = startV2Serve(t, http.HandlerFunc(stub.handler), map[string]any{"m": map[string]any{"name": "m", "tool_call": true,
-		"cost": map[string]any{"input": 1, "output": 2}, "limit": map[string]any{"context": 8000, "output": 1000}}}, extra)
+		"cost": map[string]any{"input": 1, "output": 2}, "limit": map[string]any{"context": 32000, "output": 1000}}}, extra)
 	return stub, addr, dir
 }
 
@@ -365,7 +377,7 @@ func TestContractV2Todo(t *testing.T) {
 				t.Fatalf("the turn failed: %+v", e)
 			}
 			stub.mu.Lock()
-			seen := stub.seen
+			seen, reqLog := stub.seen, strings.Join(stub.log, "\n  ")
 			stub.mu.Unlock()
 			if seen < 2 {
 				t.Fatalf("the stub provider saw %d requests; the turn did not reach it", seen)
@@ -409,7 +421,7 @@ func TestContractV2Todo(t *testing.T) {
 				return
 			}
 			if status != "completed" {
-				t.Fatalf("experimental.todo: todowrite part status %q (%s); the flag did not enable the tool", status, errText)
+				t.Fatalf("experimental.todo: todowrite part status %q (%s); the flag did not enable the tool\nstub saw %d requests:\n  %s\nmessages: %s", status, errText, seen, reqLog, raw)
 			}
 			want := [][2]string{{"write the probe", "completed"}, {"read the result", "in_progress"}, {"report", "pending"}}
 			if len(td.Tasks) != len(want) {

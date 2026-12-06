@@ -17,6 +17,7 @@
 // typed text on option rows and the Enter confirms the highlighted first option
 // (measured on v2.1.204, docs/build/92-driving-a-tui.md).
 
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { useId } from "react";
 import { Icon } from "../../ui/Icon.tsx";
 import { t as tr } from "../../lib/i18n/index.ts";
@@ -222,7 +223,7 @@ export function PendingQuestions({
             {qn.multiSelect && <span className="mq-multi muted">{tr("mirror.multi_select")}</span>}
           </div>
           {qn.question && <div className="mq-text">{shownQs[qi]?.question || qn.question}</div>}
-          <div className={"mq-options" + (wide ? " wide" : "")}>
+          <div className={"mq-options" + (wide ? " is-wide" : "")}>
             {(qn.options || []).map((o, oi) => {
               const checked = (sel[qi] || []).includes(o.label);
               // Selecting is all a click does — on every form, including the single
@@ -257,7 +258,7 @@ export function PendingQuestions({
             // Typing here clears a single-select pick — the two are mutually exclusive.
             // While a pick is active the text stays, greyed out (freeInactive).
             <>
-              <textarea
+              <textarea {...NO_AUTOFILL}
                 className={"mq-freetext" + (freeInactive(qi) ? " inactive" : "")}
                 rows={2}
                 placeholder={tr("mirror.freeform_ph")}

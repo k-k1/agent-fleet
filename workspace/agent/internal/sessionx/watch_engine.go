@@ -3,8 +3,10 @@ package sessionx
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -46,6 +48,32 @@ type watchDiskStore struct{}
 func (watchDiskStore) Load() (watch.State, bool) { return watchStateStore.Read(watchStateKey) }
 func (watchDiskStore) Save(s watch.State) error  { return watchStateStore.Write(watchStateKey, s) }
 
+// LoadState reads the state once: found, absent (never written), or an error for one that is
+// there and cannot be read (watch.StateLoader). An empty or undecodable file is
+// watch.ErrStateDamaged, which lets the engine save over it; a failed read is not.
+func (watchDiskStore) LoadState() (watch.State, bool, error) {
+	st, found, err := watchStateStore.Load(watchStateKey)
+	if errors.Is(err, fstore.ErrDamaged) {
+		err = fmt.Errorf("%w: %w", watch.ErrStateDamaged, err)
+	}
+	return st, found, err
+}
+
+// Unreadable is true for a state that is there and cannot be read: an empty or cut-off file, one
+// that does not decode, or one whose stat failed for any reason but absence. Only a state that
+// was never written (not-exist) is a session that holds nothing (watch.StateUnreadable).
+func (watchDiskStore) Unreadable() bool {
+	fi, err := os.Stat(watchStateStore.Path(watchStateKey))
+	if err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	if fi.Size() == 0 {
+		return true
+	}
+	_, ok := watchStateStore.Read(watchStateKey)
+	return !ok
+}
+
 // Side effects, replaceable by tests.
 var (
 	watchAlive  = SessionAlive
@@ -69,9 +97,11 @@ func watchEngine() *watch.Engine {
 		gh.Threads = watchThreads
 		bb := &watch.Bitbucket{Read: watchBitbucketPR}
 		watchEngineInst = watch.New(watchDiskStore{}, newWatchSink(), gh, bb, &watch.Time{}, watch.NewGitHubActions(gh),
-			watch.NewGitHubReleases(gh), watch.NewGitHubTags(gh),
+			watch.NewGitHubReleases(gh), watch.NewGitHubTags(gh), watch.NewGitHubIssues(gh), watch.NewStatus(), &watch.Jira{Get: watchJiraGet},
 			watch.NewBitbucketPipelines(bitbucketAuth, renewBitbucketAuth), &watch.FleetSource{Fleet: watchFleet{}})
 		watchEngineInst.SetWaker(cpWaker{})
+		watchEngineInst.Barred = watchBarred
+		watchEngineInst.OnRead = watchReads().observe
 		watchEngineInst.Dynamic = watchMCPSources().Lookup
 	})
 	return watchEngineInst
@@ -123,7 +153,7 @@ func StartWatchEngine() {
 // (ADR 0133 rule 6.2).
 func watchThreads(ctx context.Context, repo string, number int) (int, error) {
 	k := branchpr.Key{Repo: repo, Number: number}
-	got, err := sessionPRs.Fetch(ctx, []branchpr.Key{k})
+	got, err := sessionPRs.FetchSince(ctx, []branchpr.Key{k}, watch.PokedSince(ctx))
 	switch {
 	case branchpr.ErrNotConnected(err):
 		return 0, &watch.ErrRefused{Reason: "GitHub is not connected (Settings > Connections)"}
@@ -145,7 +175,8 @@ func watchThreads(ctx context.Context, repo string, number int) (int, error) {
 // and the list's rows share one answer and one budget.
 func watchBitbucketPR(ctx context.Context, repo string, number int) (*branchpr.PR, error) {
 	k := branchpr.Key{Repo: repo, Number: number}
-	got, err := sessionBBPRs.Fetch(ctx, []branchpr.Key{k})
+	// A read a poke brought forward must not use an entry cached before the delivery.
+	got, err := sessionBBPRs.FetchSince(ctx, []branchpr.Key{k}, watch.PokedSince(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -174,43 +205,75 @@ func (s *watchSink) OwnerExists(owner string) bool {
 	return ok && !m.Archived
 }
 
+// Unreachable reports, without starting anything, an owner Ready would answer Unreachable for:
+// its built-ins fall back to the member even while its watches wait. An owner whose meta is gone
+// or cannot be read is not one: Ready answers Gone for it, and a built-in of a gone owner goes to
+// nobody until its feature retires it.
+func (s *watchSink) Unreachable(name string) bool {
+	m, ok := session.ReadMeta(name)
+	return ok && (m.Archived || !peerTargetAllowed(NormalizeKind(m.Kind)) || isRetired(m))
+}
+
 func (s *watchSink) Ready(name string, now time.Time) watch.Readiness {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	r, start := s.readyLocked(name, now)
+	s.mu.Unlock()
+	if start != "" {
+		// Outside s.mu: the start handler takes the retire gate, and a retire holds that gate
+		// while it ends the owner's subscriptions, which reaches Forget and s.mu.
+		s.startOwner(start)
+	}
+	return r
+}
+
+// readyLocked is Ready under s.mu; start names an owner to start once the lock is released.
+func (s *watchSink) readyLocked(name string, now time.Time) (r watch.Readiness, start string) {
 	m, ok := session.ReadMeta(name)
 	if !ok {
 		s.forgetLocked(name)
-		return watch.Gone
+		return watch.Gone, ""
 	}
 	if m.Archived || !peerTargetAllowed(NormalizeKind(m.Kind)) {
 		// A watch a session made ends with that session; one that cannot take a prompt could
 		// not have called watch. A built-in falls back to the member.
 		s.forgetLocked(name)
-		return watch.Unreachable
+		return watch.Unreachable, ""
+	}
+	if isRetired(m) {
+		// Retired (ADR 0137 §6): nothing here starts it. Its session watches end with it; a
+		// built-in falls back to the member, as for an archived owner.
+		s.forgetLocked(name)
+		return watch.Unreachable, ""
 	}
 	if !watchAlive(m) {
-		s.wake(m, now)
+		if s.wakeDue(m, now) {
+			start = m.Name
+		}
 		delete(s.readyOnce, name)
-		return watch.Wait
+		return watch.Wait, start
 	}
-	if m.InitialPromptState == session.InitialPromptPending || watchBusy(m) || !watchReady(m) {
+	// A live stop-after-turn arm: injectSessionPrompt refuses a notice until the session has
+	// stopped (a stopped owner is started for the notice above) or the arm is released. Waiting
+	// here keeps the engine from claiming and releasing the event on every tick meanwhile.
+	if _, armed := session.StopArmedAt(m, now); armed ||
+		m.InitialPromptState == session.InitialPromptPending || watchBusy(m) || !watchReady(m) {
 		delete(s.readyOnce, name)
-		return watch.Wait
+		return watch.Wait, ""
 	}
 	if s.waking == name {
 		s.waking = ""
 	}
 	if !s.readyOnce[name] {
 		s.readyOnce[name] = true
-		return watch.Wait // the second look, a tick from now, sends it
+		return watch.Wait, "" // the second look, a tick from now, sends it
 	}
 	// The last look before the engine claims the event: a turn may have started since.
 	if fresh, ok := session.ReadMeta(name); !ok || fresh.Archived || !watchReady(fresh) {
 		delete(s.readyOnce, name)
-		return watch.Wait
+		return watch.Wait, ""
 	}
 	delete(s.readyOnce, name) // its turn starts with this notice; the next one waits for two looks
-	return watch.Ready
+	return watch.Ready, ""
 }
 
 func (s *watchSink) Inject(sub watch.Subscription, evs []watch.Event) error {
@@ -218,6 +281,11 @@ func (s *watchSink) Inject(sub watch.Subscription, evs []watch.Event) error {
 		return nil
 	}
 	name := sub.Owner
+	// A notice claimed before the retire and delivered after it: injecting into a stopped
+	// Managed session resumes it.
+	if m, ok := session.ReadMeta(name); ok && isRetired(m) {
+		return errors.New("session " + name + " is retired")
+	}
 	var text string
 	if sub.Builtin != "" {
 		render, ok := builtinNoticeText[sub.Builtin]
@@ -282,14 +350,14 @@ func (s *watchSink) forgetLocked(name string) {
 	}
 }
 
-// wake starts a stopped owner so it can be told: one start at a time across the Agent, never the
-// same owner twice within watchWakeRetry.
-func (s *watchSink) wake(m session.Meta, now time.Time) {
+// wakeDue decides whether to start a stopped owner now: one start at a time across the Agent,
+// never the same owner twice within watchWakeRetry. It only books the decision; startOwner starts.
+func (s *watchSink) wakeDue(m session.Meta, now time.Time) bool {
 	if s.waking != "" && s.waking != m.Name && now.Sub(s.wakingAt) < watchWakeWait {
-		return
+		return false
 	}
 	if at, ok := s.wokeAt[m.Name]; ok && now.Sub(at) < watchWakeRetry {
-		return
+		return false
 	}
 	s.waking, s.wakingAt = m.Name, now
 	s.wokeAt[m.Name] = now
@@ -298,12 +366,21 @@ func (s *watchSink) wake(m session.Meta, now time.Time) {
 			delete(s.wokeAt, n)
 		}
 	}
-	if err := watchStart(m.Name); err != nil {
-		log.Printf("watch: could not start %s to deliver a watch event: %v", m.Name, err)
-		s.waking = ""
+	return true
+}
+
+// startOwner starts a stopped owner, without s.mu held.
+func (s *watchSink) startOwner(name string) {
+	if err := watchStart(name); err != nil {
+		log.Printf("watch: could not start %s to deliver a watch event: %v", name, err)
+		s.mu.Lock()
+		if s.waking == name {
+			s.waking = ""
+		}
+		s.mu.Unlock()
 		return
 	}
-	log.Printf("watch: started %s to deliver a watch event", m.Name)
+	log.Printf("watch: started %s to deliver a watch event", name)
 }
 
 // watchReq is POST /sessions/{name}/watches.
@@ -348,6 +425,20 @@ func HandleWatchCreate(w http.ResponseWriter, r *http.Request) {
 			src = k
 		}
 	}
+	// An issue is its own source too: an issue URL names it, and the pull request shapes
+	// (owner/repo#N, #N) name it when the watch asks for issue types.
+	if src == "github" {
+		if k := watch.IssuesKindFor(req.Ref, req.Types); k != "" {
+			src = k
+		}
+	}
+	// A Jira key never names a pull request: a watch left at the github default that asks for
+	// Jira types means the Jira source.
+	if src == "github" {
+		if k := watch.JiraKindFor(req.Types); k != "" {
+			src = k
+		}
+	}
 	// A Bitbucket Pipelines run is likewise its own source. A bitbucket.org pipelines URL names
 	// it whatever the caller left the source at; the bare forms (w/r:run/<n>, w/r:pipelines) are
 	// the Actions shapes, so they mean Pipelines only with source bitbucket.
@@ -356,7 +447,7 @@ func HandleWatchCreate(w http.ResponseWriter, r *http.Request) {
 		src = watch.PipelinesKind
 	}
 	switch src {
-	case watch.ActionsKind, watch.ReleasesKind, watch.TagsKind:
+	case watch.ActionsKind, watch.ReleasesKind, watch.TagsKind, watch.IssuesKind:
 		repoProvider = "github"
 	case watch.PipelinesKind:
 		repoProvider = "bitbucket"
@@ -399,6 +490,10 @@ func HandleWatchCreate(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteErr(w, http.StatusBadRequest, "refused", ref.Reason)
 			return
 		}
+		if errors.Is(err, watch.ErrStateUnreadable) {
+			httpx.WriteErr(w, http.StatusServiceUnavailable, "state_unreadable", err.Error())
+			return
+		}
 		httpx.WriteErr(w, http.StatusBadGateway, "source_failed", err.Error())
 		return
 	}
@@ -421,7 +516,13 @@ func HandleWatchDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if !watchEngine().Unsubscribe(name, id) {
+	ended, err := watchEngine().Unsubscribe(name, id)
+	if errors.Is(err, watch.ErrStateUnreadable) {
+		// Retryable: the watch may exist in the state that cannot be read yet.
+		httpx.WriteErr(w, http.StatusServiceUnavailable, "state_unreadable", err.Error())
+		return
+	}
+	if !ended {
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "this session has no watch "+id)
 		return
 	}

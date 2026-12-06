@@ -112,3 +112,104 @@ func TestCreateSessionOriginCannotBeSuppliedOrOmitted(t *testing.T) {
 		t.Errorf("no principal on ctx: err=%v calls=%d, want an error and no Agent call", err, cp.calls)
 	}
 }
+
+// create_session's `space` names an existing space by folder: it goes to the Agent as
+// {"space":{"folder":…}}, which the Agent's own create checks for existence, deletion and a
+// running session (#5220). A space beside dir or worktree=true is refused before the Agent is called.
+func TestCreateSessionSpaceArgument(t *testing.T) {
+	cp := newMemCP(t, memStore(t), "running")
+	if text, isErr := memCall(t, cp, scopeWrite, "create_session", map[string]any{"space": " notes-2 ", "initial_prompt": "go"}); isErr {
+		t.Fatalf("space only: %s", text)
+	}
+	if cp.gotPath != "/sessions-mcp" {
+		t.Fatalf("Agent path = %q, want /sessions-mcp", cp.gotPath)
+	}
+	var got struct {
+		Space map[string]any `json:"space"`
+		Dir   string         `json:"dir"`
+	}
+	if err := json.Unmarshal([]byte(cp.gotBody), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Space) != 1 || got.Space["folder"] != "notes-2" || got.Dir != "" {
+		t.Errorf("body space=%v dir=%q, want {folder:notes-2} and no dir", got.Space, got.Dir)
+	}
+
+	calls := cp.calls
+	for _, args := range []map[string]any{
+		{"space": "notes-2", "dir": "/home/dev/repos/x"},
+		{"space": "notes-2", "worktree": true},
+	} {
+		text, isErr := memCall(t, cp, scopeWrite, "create_session", args)
+		if !isErr || !strings.Contains(text, "space cannot be combined") || cp.calls != calls {
+			t.Errorf("%v: %q isErr=%v calls=%d, want the refusal before the Agent", args, text, isErr, cp.calls-calls)
+		}
+	}
+
+	// A space that is present but not a usable folder name is refused, not read as "no space"
+	// (which would start the child in home): tools/call checks argument names only.
+	for _, bad := range []any{"   ", 42, true, map[string]any{"folder": "x"}, []any{"x"}} {
+		text, isErr := memCall(t, cp, scopeWrite, "create_session", map[string]any{"space": bad, "initial_prompt": "go"})
+		if !isErr || !strings.Contains(text, "space must be") || cp.calls != calls {
+			t.Errorf("space=%#v: %q isErr=%v calls=%d, want the refusal before the Agent", bad, text, isErr, cp.calls-calls)
+		}
+	}
+
+	// Absent, null and "" mean no space: the body carries none, so the Agent's defaults apply.
+	for _, args := range []map[string]any{
+		{"initial_prompt": "go"},
+		{"initial_prompt": "go", "space": nil},
+		{"initial_prompt": "go", "space": ""},
+	} {
+		if text, isErr := memCall(t, cp, scopeWrite, "create_session", args); isErr {
+			t.Fatalf("%v: %s", args, text)
+		}
+		if strings.Contains(cp.gotBody, `"space"`) {
+			t.Errorf("%v: body %s carries a space", args, cp.gotBody)
+		}
+	}
+}
+
+// A bad `space` is refused before the credential policy is asked, because that check can call
+// the Workspace (an unresponsive Agent would hide the refusal), and nothing reaches the Agent. A
+// valid call asks the policy exactly once.
+func TestCreateSessionSpaceIsCheckedBeforeThePolicy(t *testing.T) {
+	var raw []byte
+	var asked []string
+	a := API{cp: policyRefusingCP{bodyCP: bodyCP{body: &raw}, asked: &asked}}
+	res := &Resolved{}
+	res.MV.MembershipID, res.MV.TenantID = "m1", "t1"
+	ctx := withMCPCall(context.Background(), mcpCallInfo{patID: "grant_k"})
+	tool := memberTool(t, "create_session")
+	for _, args := range []map[string]any{
+		{"space": "notes-2", "dir": "/x"},
+		{"space": "notes-2", "worktree": true},
+		{"space": "   "},
+		{"space": 42},
+	} {
+		_, err := tool.run(ctx, a, res, args)
+		if err == nil || !strings.Contains(err.Error(), "space ") || len(asked) != 0 || raw != nil {
+			t.Errorf("%v: err=%v policy asked %v, Agent body %q, want a space refusal and neither", args, err, asked, raw)
+		}
+	}
+	if _, err := tool.run(ctx, a, res, map[string]any{"space": "notes-2"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != 1 || raw == nil {
+		t.Errorf("valid space: policy asked %v, Agent body %q, want one policy call and a POST", asked, raw)
+	}
+}
+
+// resume_session over /mcp is a connection of the member's, so its start is deliberate (#4249): it
+// goes to the Agent's plain /start with no body and no origin parameter. A caller that fires by
+// itself says ?origin=automatic; this one must never, or a retired session could not be resumed.
+func TestResumeSessionOverMCPIsADeliberateStart(t *testing.T) {
+	cp := newMemCP(t, memStore(t), "running")
+	text, isErr := memCall(t, cp, scopeWrite, "resume_session", map[string]any{"name": "s1"})
+	if isErr {
+		t.Fatalf("resume_session failed: %s", text)
+	}
+	if cp.gotMethod != "POST" || cp.gotPath != "/sessions/s1/start" || cp.gotBody != "" {
+		t.Fatalf("Agent call = %s %s body %q, want POST /sessions/s1/start with no body or origin parameter", cp.gotMethod, cp.gotPath, cp.gotBody)
+	}
+}

@@ -8,6 +8,7 @@ package main
 
 import (
 	"errors"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -59,6 +60,11 @@ func recreateTarget(w http.ResponseWriter, r *http.Request) (name, dir, parent s
 	}
 	parent, ok = gitx.RecreateParent(name)
 	if !ok {
+		// A worktree of a repository with no working copy of its own is not named after a folder
+		// git runs in: its delete recorded the common git directory instead.
+		parent, ok = gitx.TombstoneRepository(latestTombstone(dir))
+	}
+	if !ok {
 		httpx.WriteErr(w, http.StatusNotFound, errCodeRecreateParentMissing,
 			"no git working copy this folder could have been a worktree of: "+name)
 		return "", "", "", false
@@ -69,7 +75,13 @@ func recreateTarget(w http.ResponseWriter, r *http.Request) (name, dir, parent s
 // recreateCandidates resolves the ways to put dir back, from the branches its sessions
 // recorded (newest session first) and the branches the Console archived before deleting.
 func recreateCandidates(dir, parent string) []gitx.RecreateCandidate {
-	return gitx.ResolveRecreate(parent, filepath.Base(dir), sessionBranchesIn(dir), trashedBranchSHA(parent), latestTombstone(dir))
+	return recreateCandidatesFrom(dir, parent, latestTombstone(dir))
+}
+
+// recreateCandidatesFrom is recreateCandidates for a tombstone already read, so a caller that also
+// needs the tombstone's creator uses the same entry the candidate came from.
+func recreateCandidatesFrom(dir, parent string, tomb *gitx.WorktreeTombstone) []gitx.RecreateCandidate {
+	return gitx.ResolveRecreate(parent, filepath.Base(dir), sessionBranchesIn(dir), trashedBranchSHA(parent), tomb)
 }
 
 // sessionBranchesIn lists the start branches of the sessions whose working copy was dir,
@@ -140,8 +152,15 @@ func recreateWorktreeGated(w http.ResponseWriter, r *http.Request, req recreateR
 	if !ok {
 		return
 	}
+	// A delete of this folder or of its base clone is still finishing outside the gate.
+	if gitx.DeleteTouches(dir, parent) {
+		httpx.WriteErr(w, http.StatusConflict, gitx.ErrCodeDeleteInProgress(),
+			"a delete of this working copy or of its base clone is still in progress; try again in a moment")
+		return
+	}
 	var c *gitx.RecreateCandidate
-	for _, cand := range recreateCandidates(dir, parent) {
+	tomb := latestTombstone(dir)
+	for _, cand := range recreateCandidatesFrom(dir, parent, tomb) {
 		if cand.Source == req.Source && cand.Branch == req.Branch {
 			c = &cand
 			break
@@ -180,6 +199,14 @@ func recreateWorktreeGated(w http.ResponseWriter, r *http.Request, req recreateR
 		}
 		httpx.WriteErr(w, http.StatusBadGateway, errCodeRecreateFailed, err.Error())
 		return
+	}
+	// Only the delete's own candidate carries who made the copy; any other source is a new copy.
+	if c.Source == gitx.RecreateDeleted {
+		if tomb != nil {
+			if err := gitx.RestoreWorktreeCreator(dir, tomb.Creator); err != nil {
+				log.Printf("restoring the creator record of %s: %v", dir, err)
+			}
+		}
 	}
 	branch := c.Branch
 	if nb != "" {

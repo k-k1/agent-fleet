@@ -2,8 +2,9 @@
 //
 // The CP opens /api/admin/mcp-servers* to tenant_admin (and super_admin), so this view has
 // to be reachable from tenant settings as well as from the admin modal.
-import { Fragment, useCallback, useEffect, useState } from "react";
-import { api, apiJSON, errText } from "../../../core/api/client.ts";
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { errText } from "../../../core/api/client.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { ConfirmDialog } from "../../../ui/ConfirmDialog.tsx";
 import { kindLabel } from "../../../lib/sessionkind.ts";
@@ -27,7 +28,13 @@ import {
   tenantFormValid,
   tenantOAuthClientValid,
   tenantOAuthSecretReentry,
+  tenantScopesValid,
+  tenantCallLimit,
 } from "./mcpWire.ts";
+import { deleteTenantMcpServer, listTenantMcpServers, saveTenantMcpServer } from "./mcpApi.ts";
+import type { WorkspaceMcpPreset } from "./mcpApi.ts";
+import { WorkspaceMcpForm } from "./WorkspaceMcpForm.tsx";
+import { isOk } from "../api.ts";
 import type { TenantForm, TenantServer } from "./mcpWire.ts";
 // Same field furniture as the member tab's form (McpTab), so the two MCP forms stay
 // one design instead of two.
@@ -57,39 +64,55 @@ export function McpAdminView({ tenants }: { tenants: Tenant[] }) {
   const tr = useT();
   const [slug, setSlug] = useState(tenants[0]?.slug || "");
   const [rows, setRows] = useState<TenantServer[] | null>(null);
+  const [preset, setPreset] = useState<WorkspaceMcpPreset | undefined>();
+  const [presetOpen, setPresetOpen] = useState(false);
   const [err, setErr] = useState("");
   const [form, setForm] = useState<TenantForm | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmDel, setConfirmDel] = useState<TenantServer | null>(null);
+  const loadVersion = useRef(0);
   const { check: egress, recheck: recheckEgress } = useEgressCheck(
     hostsOf([...(rows || []).map((s) => s.url), form?.url]),
   );
 
   const load = useCallback(async () => {
     if (!slug) return;
+    const version = ++loadVersion.current;
     setErr("");
     try {
-      const d = await api("api/admin/mcp-servers?tenant=" + encodeURIComponent(slug));
-      if (d?.error) {
+      const d = await listTenantMcpServers(slug);
+      if (version !== loadVersion.current) return;
+      if (d && !isOk(d)) {
         setErr(errText(d.error));
-        setRows([]);
+        setRows((current) => current ?? []);
         return;
       }
+      if (!d) throw new TypeError("empty reply body");
       setRows(d.servers || []);
+      if (d.google_workspace) setPreset(d.google_workspace);
     } catch {
-      setErr(tr("admin.load_error"));
+      if (version === loadVersion.current) setErr(tr("admin.load_error"));
     }
   }, [slug, tr]);
   useEffect(() => {
     load();
+    return () => { loadVersion.current++; };
   }, [load]);
+
+  const selectTenant = (next: string) => {
+    loadVersion.current++;
+    setSlug(next);
+    setRows(null);
+    setPreset(undefined);
+    setForm(null);
+    setConfirmDel(null);
+  };
 
   const save = async (f: TenantForm) => {
     setBusy(true);
     try {
-      const path = f.id ? "api/admin/mcp-servers/" + encodeURIComponent(f.id) : "api/admin/mcp-servers";
-      const d = await apiJSON(path, f.id ? "PUT" : "POST", bodyOfTenant(f, slug));
-      if (d && d.error) {
+      const d = await saveTenantMcpServer(f.id, bodyOfTenant(f, slug));
+      if (d && !isOk(d)) {
         setErr(errText(d.error));
         return;
       }
@@ -104,11 +127,8 @@ export function McpAdminView({ tenants }: { tenants: Tenant[] }) {
   const remove = async (s: TenantServer) => {
     setBusy(true);
     try {
-      const d = await apiJSON(
-        "api/admin/mcp-servers/" + encodeURIComponent(s.id) + "?tenant=" + encodeURIComponent(slug),
-        "DELETE",
-      );
-      if (d && d.error) setErr(errText(d.error));
+      const d = await deleteTenantMcpServer(s.id, slug);
+      if (d && !isOk(d)) setErr(errText(d.error));
       await load();
     } finally {
       setBusy(false);
@@ -126,7 +146,7 @@ export function McpAdminView({ tenants }: { tenants: Tenant[] }) {
           {tenants.length > 1 && (
             <label>
               {tr("admin.tenant")}
-              <select value={slug} onChange={(e) => setSlug(e.target.value)}>
+              <select value={slug} disabled={busy || presetOpen} onChange={(e) => selectTenant(e.target.value)}>
                 {tenants.map((t) => (
                   <option key={t.slug} value={t.slug}>
                     {t.name}
@@ -163,7 +183,7 @@ export function McpAdminView({ tenants }: { tenants: Tenant[] }) {
               />
             ) : (
               <Fragment key={s.id}>
-                <div className={"adm-mcp-row" + (s.enabled ? "" : " off")}>
+                <div className={"adm-mcp-row" + (s.enabled ? "" : " adm-mcp-row--off")}>
                   <span className={"as-name" + (s.label ? "" : " mono")} title={s.name}>
                     {s.label || s.name}
                   </span>
@@ -178,10 +198,10 @@ export function McpAdminView({ tenants }: { tenants: Tenant[] }) {
                   )}
                   {!s.enabled && <span className="muted">{tr("admin.mcp_disabled")}</span>}
                   <span className="allow-acts">
-                    <button type="button" className="ghost xs" disabled={busy} onClick={() => setForm(tenantFormOf(s))}>
+                    <button type="button" className="ghost xs" disabled={busy || presetOpen} onClick={() => setForm(tenantFormOf(s))}>
                       {tr("mcp.edit")}
                     </button>
-                    <button type="button" className="ghost xs danger" disabled={busy} onClick={() => setConfirmDel(s)}>
+                    <button type="button" className="ghost xs danger" disabled={busy || presetOpen} onClick={() => setConfirmDel(s)}>
                       {tr("common.delete")}
                     </button>
                   </span>
@@ -205,12 +225,21 @@ export function McpAdminView({ tenants }: { tenants: Tenant[] }) {
             egress={egress}
             onProposed={recheckEgress}
           />
-        ) : (
-          !form && (
+        ) : !form && !presetOpen && (
+          <div className="le-actions">
             <button type="button" className="ghost" disabled={!slug} onClick={() => setForm(emptyTenantForm())}>
               <Icon name="add" /> {tr("admin.mcp_add")}
             </button>
-          )
+            {preset && (
+              <button type="button" className="ghost" disabled={busy} onClick={() => setPresetOpen(true)}>
+                <Icon name="add" /> {tr("admin.mcp_workspace")}
+              </button>
+            )}
+          </div>
+        )}
+        {presetOpen && preset && (
+          <WorkspaceMcpForm slug={slug} preset={preset} rows={rows || []} onConflict={load}
+            onCancel={() => setPresetOpen(false)} onSaved={() => { setPresetOpen(false); void load(); }} />
         )}
       </section>
 
@@ -242,7 +271,7 @@ function TenantClientFields({ form, patch }: { form: TenantForm; patch: (p: Part
       <Field label={tr("admin.mcp_oauth_client_id")} hint={tr("admin.mcp_oauth_client_id_hint")}>
         <input
           className="cinput mono"
-          autoComplete="off"
+          {...NO_AUTOFILL}
           value={form.oauthClientId}
           onChange={(e) => patch({ oauthClientId: e.target.value })}
         />
@@ -251,7 +280,7 @@ function TenantClientFields({ form, patch }: { form: TenantForm; patch: (p: Part
         label={tr("admin.mcp_oauth_issuer")}
         hint={issuerBad ? <span className="ps-note-warn">{tr("admin.mcp_oauth_issuer_bad")}</span> : tr("admin.mcp_oauth_issuer_hint")}
       >
-        <input
+        <input {...NO_AUTOFILL}
           className="cinput"
           placeholder="https://"
           value={form.oauthIssuer}
@@ -273,7 +302,7 @@ function TenantClientFields({ form, patch }: { form: TenantForm; patch: (p: Part
           <input
             className="cinput"
             type="password"
-            autoComplete="off"
+            {...NO_AUTOFILL}
             placeholder={form.oauthSecretStored && !form.oauthSecretDrop && !reentry ? tr("mcp.token_kept") : ""}
             value={form.oauthSecret}
             onChange={(e) => patch({ oauthSecret: e.target.value })}
@@ -288,6 +317,73 @@ function TenantClientFields({ form, patch }: { form: TenantForm; patch: (p: Part
         </Field>
       )}
     </>
+  );
+}
+
+// TenantCallLimitField — the per-member daily call limit of an OAuth server (ADR 0149 decision 5),
+// optional. Empty is no limit.
+function TenantCallLimitField({ form, patch }: { form: TenantForm; patch: (p: Partial<TenantForm>) => void }) {
+  const tr = useT();
+  const valid = tenantCallLimit(form) !== undefined;
+  return (
+    <Field
+      label={tr("admin.mcp_call_limit")}
+      wide
+      hint={
+        valid ? (
+          <span id="adm-mcp-call-limit-hint">{tr("admin.mcp_call_limit_hint")}</span>
+        ) : (
+          <span id="adm-mcp-call-limit-hint" className="ps-note-warn">
+            {tr("admin.mcp_call_limit_bad")}
+          </span>
+        )
+      }
+    >
+      <input {...NO_AUTOFILL}
+        className="cinput"
+        inputMode="numeric"
+        aria-describedby="adm-mcp-call-limit-hint"
+        aria-invalid={!valid}
+        placeholder={tr("admin.mcp_call_limit_placeholder")}
+        value={form.dailyCallLimit}
+        onChange={(e) => patch({ dailyCallLimit: e.target.value })}
+      />
+    </Field>
+  );
+}
+
+// TenantScopesField — the scopes the members' sign-in requests (ADR 0146 decision 2), optional.
+// Empty asks for what the server names, which for a server whose tool list is public can be every
+// scope it supports.
+function TenantScopesField({ form, patch }: { form: TenantForm; patch: (p: Partial<TenantForm>) => void }) {
+  const tr = useT();
+  const valid = tenantScopesValid(form);
+  return (
+    <Field
+      label={tr("admin.mcp_oauth_scopes")}
+      wide
+      hint={
+        valid ? (
+          <span id="adm-mcp-scopes-hint">{tr("admin.mcp_oauth_scopes_hint")}</span>
+        ) : (
+          <span id="adm-mcp-scopes-hint" className="ps-note-warn">
+            {tr("admin.mcp_oauth_scopes_bad")}
+          </span>
+        )
+      }
+    >
+      <textarea
+        className="cinput mono"
+        rows={3}
+        spellCheck={false}
+        {...NO_AUTOFILL}
+        aria-label={tr("admin.mcp_oauth_scopes")}
+        aria-describedby="adm-mcp-scopes-hint"
+        aria-invalid={!valid}
+        value={form.oauthScopes}
+        onChange={(e) => patch({ oauthScopes: e.target.value })}
+      />
+    </Field>
   );
 }
 
@@ -322,7 +418,7 @@ export function McpAdminForm({
         <p className="ssm-fg-title">{form.id ? tr("admin.mcp_edit_title") : tr("admin.mcp_add")}</p>
         <div className="ssm-fgrid">
           <Field label={tr("mcp.f_label")} hint={tr("mcp.f_label_hint")}>
-            <input
+            <input {...NO_AUTOFILL}
               className="cinput"
               placeholder={tr("mcp.f_label_placeholder")}
               value={form.label}
@@ -331,7 +427,7 @@ export function McpAdminForm({
             />
           </Field>
           <Field label={tr("mcp.f_name")} req hint={nameBad ? tr("mcp.f_name_bad") : tr("mcp.f_name_hint")}>
-            <input
+            <input {...NO_AUTOFILL}
               className="cinput mono"
               placeholder="wiki"
               value={form.name}
@@ -350,7 +446,7 @@ export function McpAdminForm({
               )
             }
           >
-            <input
+            <input {...NO_AUTOFILL}
               className="cinput"
               placeholder="https://"
               value={form.url}
@@ -375,7 +471,12 @@ export function McpAdminForm({
           )}
           <AuthFields
             auth={form.auth}
-            onAuth={(auth) => patch(switchAuth(form, auth, form.userSecret))}
+            onAuth={(auth) => patch({
+              ...switchAuth(form, auth, form.userSecret),
+              relayElicitation: auth === "oauth" && form.relayElicitation,
+              groupLabel: auth === "oauth" ? form.groupLabel : "",
+              dailyCallLimit: auth === "oauth" ? form.dailyCallLimit : "",
+            })}
             token={form.token}
             onToken={(token) => patch({ token })}
             rows={form.headers}
@@ -385,7 +486,28 @@ export function McpAdminForm({
             oauthNote={tr("admin.mcp_oauth_note")}
             headersHint={form.userSecret ? tr("admin.mcp_headers_names_hint") : tr("admin.mcp_headers_hint")}
           />
-          {form.auth === "oauth" && <TenantClientFields form={form} patch={patch} />}
+          {form.auth === "oauth" && (
+            <>
+              <TenantClientFields form={form} patch={patch} />
+              <TenantScopesField form={form} patch={patch} />
+              <Field label={tr("admin.mcp_group_label")} wide hint={tr("admin.mcp_group_label_hint")}>
+                <input {...NO_AUTOFILL}
+                  className="cinput"
+                  placeholder={tr("admin.mcp_group_label_placeholder")}
+                  value={form.groupLabel}
+                  onChange={(e) => patch({ groupLabel: e.target.value })}
+                />
+              </Field>
+              <TenantCallLimitField form={form} patch={patch} />
+              <Field label={tr("admin.mcp_elicitation")} wide hint={tr("admin.mcp_elicitation_hint")}>
+                <CheckRow>
+                  <Check checked={form.relayElicitation} onChange={(v) => patch({ relayElicitation: v })}>
+                    {tr("admin.mcp_elicitation_on")}
+                  </Check>
+                </CheckRow>
+              </Field>
+            </>
+          )}
 
           <AdvancedSection
             defaultOpen={advOpen}

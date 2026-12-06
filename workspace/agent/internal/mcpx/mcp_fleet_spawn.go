@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
 )
 
 // stoppedChildExpiryClause is the part of create_session's limits sentence that promises a
@@ -104,12 +107,16 @@ type createSessionArgs struct {
 	// operator, true for a session (ADR 0073 decision 7). A plain bool cannot tell
 	// "worktree=false, work right here" from "not mentioned".
 	Worktree *bool `json:"worktree"`
-	// AllowSharedWorkingCopy is a session's explicit opt-in to share its own working copy
-	// with the child (needs worktree=false; the Agent enforces which directory).
-	AllowSharedWorkingCopy bool   `json:"allow_shared_working_copy"`
-	Branch                 string `json:"branch"`
-	NewBranch              string `json:"new_branch"`
-	Subdir                 string `json:"subdir"`
+	// AllowSharedWorkingCopy is a session's explicit opt-in to share its own working copy, or
+	// one of its children's, with the child (needs worktree=false; the Agent enforces which
+	// directory).
+	AllowSharedWorkingCopy bool `json:"allow_shared_working_copy"`
+	// Space is the folder name of an EXISTING space (ADR 0142) to start the child in. A space
+	// replaces dir, so it is refused together with dir and with worktree=true.
+	Space     string `json:"space"`
+	Branch    string `json:"branch"`
+	NewBranch string `json:"new_branch"`
+	Subdir    string `json:"subdir"`
 	// Route / RouteConnection are the explicit model route (ADR 0128): a route id and a stable
 	// reference to its connection. Empty keeps the kind's own default. Plain strings, so a value
 	// of another type fails the decode instead of being read as "no route".
@@ -159,7 +166,7 @@ func fleetSpawnTools() []toolSpec {
 			operator: func() map[string]any {
 				return map[string]any{
 					"name":        "list_models",
-					"description": "指定エージェントで現在選べるモデル一覧を返す。model 指定で create_session する前には必ず呼び、返った id を使うこと（一覧は利用者が「使わないモデル」で除外したものを除いてある — 記憶や過去の会話にあるモデル名を推測で渡さないこと。除外モデルを渡した create_session は拒否される）。claude は固定の最新ティア別名と、利用者がエージェント設定で登録した完全モデル ID を返す。Claude Code OAuth にはアカウント連動カタログがないため、登録モデルの可否は起動時に判定される。codex／opencode／agy／copilot／cursor／kiro は接続状態を反映したライブカタログ（copilot はプラン反映 — Free は Auto のみで空になる。cursor は effort をモデル id に畳んだアカウント連動カタログ。kiro は Free でも named 指定可・既定は auto。未指定は auto ルーティング）。lcpp はログイン不要で、自前エンジンの目録に載っているモデルをそのまま返す（エンジンが無い配備では空になる）。muse はログイン済みのアカウント連動カタログを返す（既定は「製品改善に使われうる」条項の付かない最新モデル）。利用者が terra のような略称で指定した場合も、一覧から対応する完全な id（例: gpt-5.6-terra）を選ぶ。opencode は同じモデルが 2 つの課金経路で並ぶことがある（opencode-go/… = Go サブスクの範囲内、opencode/… = Zen の従量課金）。同名が両方にある場合は先に並んでいる opencode-go/… を選ぶこと（一覧の並びは利用者の設定で整形済み）。利用者が Zen を明示した場合だけ opencode/… を使う。", // model-id-lint:allow an example id; it names no default.
+					"description": "指定エージェントで現在選べるモデル一覧を返す。model 指定で create_session する前には必ず呼び、返った id を使うこと（一覧は利用者が「使わないモデル」で除外したものを除いてある — 記憶や過去の会話にあるモデル名を推測で渡さないこと。除外モデルを渡した create_session は拒否される）。claude は固定の最新ティア別名と、利用者がエージェント設定で登録した完全モデル ID を返す。Claude Code OAuth にはアカウント連動カタログがないため、登録モデルの可否は起動時に判定される。codex／opencode／agy／copilot／cursor／kiro は接続状態を反映したライブカタログ（copilot はプラン反映 — Free は Auto のみで空になる。cursor は effort をモデル id に畳んだアカウント連動カタログ。kiro は Free でも named 指定可・デフォルトは auto。未指定は auto ルーティング）。lcpp はログイン不要で、自前エンジンの目録に載っているモデルをそのまま返す（エンジンが無いデプロイメントでは空になる）。muse はログイン済みのアカウント連動カタログを返す（デフォルトは「製品改善に使われうる」条項の付かない最新モデル）。利用者が terra のような略称で指定した場合も、一覧から対応する完全な id（例: gpt-5.6-terra）を選ぶ。opencode は同じモデルが 2 つの課金経路で並ぶことがある（opencode-go/… = Go サブスクの範囲内、opencode/… = Zen の従量課金）。同名が両方にある場合は先に並んでいる opencode-go/… を選ぶこと（一覧の並びは利用者の設定で整形済み）。利用者が Zen を明示した場合だけ opencode/… を使う。", // model-id-lint:allow an example id; it names no default.
 					"inputSchema": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
@@ -213,7 +220,7 @@ func fleetSpawnTools() []toolSpec {
 				return map[string]any{
 					"name": "create_session",
 					"description": "新しいコーディングセッションを起こす。dir（作業ディレクトリ）で指定したリポジトリで claude 等を起動する。" +
-						"worktree=true なら dir のリポジトリから新しい独立 worktree を作って起動する（branch は基点、省略時は現在の HEAD。new_branch は新規ブランチ名、省略時は仮ブランチを自動生成）。" +
+						"worktree=true なら dir のリポジトリから新しい独立したワークツリーを作って起動する（branch は基点、省略時は現在の HEAD。new_branch は新規ブランチ名、省略時は仮ブランチを自動生成）。" +
 						"initial_prompt を渡すと、起動後に最初のタスクとして自動で送信される（別コールの send_to_session は不要）。" +
 						"用途例：あるセッションの内容を引き継いで別セッションで続ける（先に get_session_output で文脈を読み、要約を initial_prompt に入れる）／壁打ちで固めた作業を新規セッションで開始する。" +
 						"dir は list_my_sessions の dir（走っているセッションと同じ場所）か list_repos の path から選ぶ。新規セッションはリソースを消費するので、起こす前に利用者へ一言確認すること。" +
@@ -221,18 +228,18 @@ func fleetSpawnTools() []toolSpec {
 					"inputSchema": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
-							"dir":              map[string]any{"type": "string", "description": "作業ディレクトリ（リポジトリの作業コピー等）。省略時はホーム。list_my_sessions の dir か list_repos の path を渡す。"},
+							"dir":              map[string]any{"type": "string", "description": "作業ディレクトリ（リポジトリのフォルダなど）。省略時はホーム。list_my_sessions の dir か list_repos の path を渡す。"},
 							"title":            map[string]any{"type": "string", "description": "セッションの表示名（任意）。何のタスクかが分かる短い名前。"},
-							"kind":             map[string]any{"type": "string", "description": "エージェント種別（任意）。" + joinKinds(operatorCreateKinds(), " | ", "（既定）") + "。agy は Antigravity CLI（接続済みのときのみ起動可）。copilot は GitHub Copilot CLI（GitHub 連携＋Copilot サブスクが前提）。cursor は Cursor CLI（接続済みのときのみ起動可）。kiro は Kiro CLI（接続済みのときのみ起動可・既定は managed ドライバ）。lcpp は自前の llama.cpp ハーネス（ログイン不要・常に managed・Terminal (CLI) 経路は無い）で、model は list_models(kind=\"lcpp\") が返す自前エンジンの目録から選ぶ。muse は Meta の Muse Code（オンデマンド導入＋ログイン済みのときのみ起動可・常に managed・Terminal (CLI) 経路は無い）。shell は生のシェルで initial_prompt/送信文字列がそのままコマンド実行される（エージェントのガードレール無し）ため、起動前に実行内容を利用者へ確認すること。"},
+							"kind":             map[string]any{"type": "string", "description": "エージェント種別（任意）。" + joinKinds(operatorCreateKinds(), " | ", "（デフォルト）") + "。agy は Antigravity CLI（接続済みのときのみ起動可）。copilot は GitHub Copilot CLI（GitHub 連携＋Copilot サブスクが前提）。cursor は Cursor CLI（接続済みのときのみ起動可）。kiro は Kiro CLI（接続済みのときのみ起動可・デフォルトは managed ドライバ）。lcpp は自前の llama.cpp ハーネス（ログイン不要・常に managed・Terminal (CLI) 経路は無い）で、model は list_models(kind=\"lcpp\") が返す自前エンジンの目録から選ぶ。muse は Meta の Muse Code（オンデマンド導入＋ログイン済みのときのみ起動可・常に managed・Terminal (CLI) 経路は無い）。shell は生のシェルで initial_prompt/送信文字列がそのままコマンド実行される（エージェントのガードレール無し）ため、起動前に実行内容を利用者へ確認すること。"},
 							"model":            map[string]any{"type": "string", "description": "モデル上書き（任意）。"},
 							"effort":           map[string]any{"type": "string", "description": "推論 effort（任意）。model と一緒に指定し、list_models が返すそのモデルの efforts から選ぶ（それ以外や model 省略は拒否される）。省略時はモデルの defaultEffort。opencode と kiro は一覧に efforts が無く、ここでは値を確かめない（誤った値は子の最初のターンで失敗する）。agy と cursor は effort がモデル id に含まれるので指定しない。"},
 							"initial_prompt":   map[string]any{"type": "string", "description": "起動後に自動送信する最初のタスク/引き継ぎ文（任意）。"},
-							"worktree":         map[string]any{"type": "boolean", "description": "dir から新しい独立 worktree を作成して起動する（任意、既定 false）。"},
+							"worktree":         map[string]any{"type": "boolean", "description": "dir から新しい独立したワークツリーを作成して起動する（任意、デフォルト false）。"},
 							"branch":           map[string]any{"type": "string", "description": "worktree の基点ブランチ（任意、省略時は現在の HEAD）。"},
 							"new_branch":       map[string]any{"type": "string", "description": "worktree に作る新規ブランチ名（任意、省略時は仮ブランチを自動生成）。"},
-							"subdir":           map[string]any{"type": "string", "description": "作業ディレクトリ内の相対パス（任意）。エージェントをその配下で起動する（例: console／apps/web）。worktree=true のときは新しく作られた worktree 内の相対パスとして解釈される。存在しないパスは拒否される。"},
-							"route":            map[string]any{"type": "string", "description": "モデルの経路 id（任意。省略時はその種別の既定の解決のまま）。経路を受け付ける種別は claude（anthropic-subscription | anthropic-api）だけで、それ以外の種別や宣言していない経路は理由つきで拒否される。既定の経路へ黙って戻ることはない。"},
-							"route_connection": map[string]any{"type": "string", "description": "経路が使う接続の安定した参照（任意・route と一緒に指定）。anthropic-api は空か ANTHROPIC_API_KEY（設定 > 接続 > エージェント > OpenCode カード > API キー の Anthropic プリセットに保存した自分のキー）だけ。"},
+							"subdir":           map[string]any{"type": "string", "description": "作業ディレクトリ内の相対パス（任意）。エージェントをその配下で起動する（例: console／apps/web）。worktree=true のときは新しく作られたワークツリー内の相対パスとして解釈される。存在しないパスは拒否される。"},
+							"route":            map[string]any{"type": "string", "description": "モデル経路 ID（任意。省略時はその種類のデフォルト経路を使用）。経路を受け付ける種別は claude（anthropic-subscription | anthropic-api | bedrock）と opencode（bedrock）だけで、それ以外の種別や宣言していない経路は理由つきで拒否される。bedrock には route_connection と、その経路専用のモデル（claude は Bedrock のモデル ID、opencode は amazon-bedrock/<id>）が必要です。デフォルトの経路へ黙って戻ることはない。"},
+							"route_connection": map[string]any{"type": "string", "description": "経路が使う接続の安定した参照（任意・route と一緒に指定）。anthropic-api は空か ANTHROPIC_API_KEY（設定 > 接続 > モデルの認証情報 > Anthropic API キー に保存した自分のキー）だけ。bedrock は <プロファイル id>@<リージョン>（「モデル経路」のチェックを付けた自分の AWS プロファイル。リージョンは空ならプロファイル自身のもの）。"},
 						},
 					},
 				}
@@ -249,12 +256,19 @@ func fleetSpawnTools() []toolSpec {
 						"Tell the user you are starting one, and what for. " +
 						"It starts in a NEW worktree by default, so it never shares your working copy; pass " +
 						"worktree=false only for a directory nobody is working in. " +
+						"A space (~/spaces/<folder>) is no git working copy: when you run in one and leave worktree and dir unset, " +
+						"the child starts in a NEW space of its own; pass space=<folder> to start it in an existing one " +
+						"(never together with dir or worktree=true). " +
 						"To run a child in YOUR OWN working copy on purpose (e.g. a reviewer on what you are implementing), " +
 						"pass worktree=false and allow_shared_working_copy=true: it shares your checkout, index and branch, so tell it " +
 						"(and keep to) no checkout/switch/stash/branch changes and stage and commit explicitly by path. " +
 						"It works only while you are running in a canonical path (no symlink in the one you were started with; " +
-						"naming the target dir through an alias is fine) and only for your own copy: another session's working " +
-						"copy cannot be shared this way, and if the refusal repeats with the flag, do not retry - use a worktree. " +
+						"naming the target dir through an alias is fine). The same flag also starts a child in the working copy of " +
+						"a child YOU started (e.g. a reviewer in your implementer's worktree), live or stopped, while that child is not " +
+						"archived, was started at the copy's root in a canonical path and its worktree exists, and no other session (a child " +
+						"of yours started through an alias included) runs there or below - your other children started the same way may stay, " +
+						"and all are named; the new child is told whom it shares with and the Agent tells the owner. Any other " +
+						"session's working copy cannot be shared, and if the refusal repeats with the flag, do not retry - use a worktree. " +
 						"Limits: at most " + strconv.Itoa(session.SpawnChildLimit()) + " children at a time (a slot frees when the user deletes or " +
 						"archives that child" + stoppedChildExpiryClause() + " - list_child_sessions shows what " +
 						"you have), a session you started cannot start its own, and shell sessions cannot be started " +
@@ -274,13 +288,14 @@ func fleetSpawnTools() []toolSpec {
 							"model":                     map[string]any{"type": "string", "description": "Model id from list_models for that kind (optional)"},
 							"effort":                    map[string]any{"type": "string", "description": "Reasoning effort (optional; default: the model's defaultEffort). Needs model: use one of that model's efforts from list_models; anything else, or an effort without model, is refused. opencode and kiro list none: their value is not checked here, and a wrong one fails the child's first turn. agy and cursor fold effort into the model id instead"},
 							"initial_prompt":            map[string]any{"type": "string", "description": "The task, delivered as the child's first instruction. Write it for someone with none of your context: what to do, where, what done looks like. If it has to wait for a message (from you or another session), tell it to end its turn while it waits: a message to a busy session can be held until its turn ends, and waiting inside a tool (a sleep loop, a blocking wait) keeps that turn from ending"},
-							"worktree":                  map[string]any{"type": "boolean", "description": "Start in a new worktree off dir. Default TRUE from a session - two agents in one working copy corrupt each other's work"},
-							"allow_shared_working_copy": map[string]any{"type": "boolean", "description": "Opt in to starting the child in YOUR OWN working copy while you are running in it (default false). Needs worktree=false, dir = your working copy (an alias spelling of it is fine) and that you were started in a canonical path (no symlink); any other directory in use is still refused, and a repeated refusal means it cannot work - do not retry. You and the child then share one checkout, index and branch: no checkout/switch/stash/branch changes, stage and commit explicitly by path"},
+							"worktree":                  map[string]any{"type": "boolean", "description": "Start in a new worktree off dir. Default TRUE from a session - two agents in one working copy corrupt each other's work. From a session that runs in a space the default is a new space instead (a space is not a git working copy), and worktree=true there is refused"},
+							"space":                     map[string]any{"type": "string", "description": "Folder name of an EXISTING space to start the child in (optional; the folder shown on a session that runs in one). Replaces dir: refused together with dir or worktree=true, and when the space does not exist or is being deleted. A space where a session is live is refused like any busy working copy; the space you run in yourself is shared only with allow_shared_working_copy=true. Leave it out to get a new space when you run in one"},
+							"allow_shared_working_copy": map[string]any{"type": "boolean", "description": "Opt in to starting the child in YOUR OWN working copy while you are running in it, or in the working copy of a child you started yourself (default false). Needs worktree=false and dir = that working copy (an alias spelling of it is fine). Your own copy needs that you were started in a canonical path (no symlink); a child's copy needs that child not archived (live or stopped), started at the copy's root in a canonical path, its worktree still there, and no other session running in it or below (a child of yours started through an alias included; your other children started the same way may stay). Any other directory in use is still refused, and a repeated refusal means it cannot work - do not retry. The sessions in the copy then share one checkout, index and branch: no checkout/switch/stash/branch changes, stage and commit explicitly by path"},
 							"branch":                    map[string]any{"type": "string", "description": "Base branch for the worktree (optional; default: current HEAD)"},
 							"new_branch":                map[string]any{"type": "string", "description": "Name of the branch to create in the worktree (optional; default: generated)"},
 							"subdir":                    map[string]any{"type": "string", "description": "Relative path inside the working copy to start in, e.g. console (optional)"},
-							"route":                     map[string]any{"type": "string", "description": "Model route id (optional; omit to keep the kind's own default). Only claude accepts one today: anthropic-subscription or anthropic-api (Terminal sessions). Any other kind, or a route the kind does not declare, is refused with the reason - never run on the default route instead"},
-							"route_connection":          map[string]any{"type": "string", "description": "Stable reference to the connection the route runs on (optional; only with route). anthropic-api takes empty or ANTHROPIC_API_KEY, the Anthropic API key you saved under Settings > Connections > Agents > the OpenCode card > API keys (Anthropic preset)"},
+							"route":                     map[string]any{"type": "string", "description": "Model route id (optional; omit to keep the kind's own default). claude accepts anthropic-subscription, anthropic-api or bedrock, and opencode accepts bedrock. bedrock needs route_connection and a model that runs only on that route (a Bedrock model id for claude, amazon-bedrock/<id> for opencode). Any other kind, or a route the kind does not declare, is refused with the reason - never run on the default route instead"},
+							"route_connection":          map[string]any{"type": "string", "description": "Stable reference to the connection the route runs on (optional; only with route). anthropic-api takes empty or ANTHROPIC_API_KEY, the Anthropic API key you saved under Settings > Connections > Model credentials > Anthropic API key; bedrock takes <profile id>@<region>, one of your Settings AWS profiles marked as a model route (the region may be empty for the profile's own)"},
 							"report_back":               map[string]any{"type": "boolean", "description": "Ask the child to send you one message when it finishes. Default true. Turn it off when you will read the result in the Console instead"},
 							"spend_cap_usd":             map[string]any{"type": "number", "description": "The child's own spend budget in USD, an estimate at list price (optional; default: the user's default budget; 0 = none). Past it the child stops after its turn. It is not charged to yours"},
 							"work_item": map[string]any{
@@ -346,11 +361,21 @@ func fleetSpawnTools() []toolSpec {
 				if parent != "" && a.Worktree == nil {
 					worktree = true
 				}
+				// A space is no git working copy, so the worktree default cannot apply to it. Its
+				// counterpart is a NEW space, which keeps the same rule (two agents never share one
+				// folder unless asked); naming an existing space is the `space` argument.
+				spaceTarget, spaceErr := createSpaceTarget(a, parent, worktree)
+				if spaceErr != "" {
+					return mcpToolErr(req.ID, spaceErr)
+				}
+				if spaceTarget != nil {
+					worktree = false
+				}
 				// The opt-in only means something against a worktree=false launch from a session; with
 				// the default worktree it would be silently ignored, so say so instead.
 				shared := parent != "" && a.AllowSharedWorkingCopy
 				if shared && worktree {
-					return mcpToolErr(req.ID, "allow_shared_working_copy は worktree=false と一緒に指定してください（既定の worktree=true では作業コピーは共有されません）")
+					return mcpToolErr(req.ID, "allow_shared_working_copy は worktree=false と一緒に指定してください（デフォルトの worktree=true では作業ディレクトリは共有されません）")
 				}
 				initialPrompt := a.InitialPrompt
 				if parent != "" {
@@ -389,6 +414,10 @@ func fleetSpawnTools() []toolSpec {
 					// The same launch for another ticket is another child, not a retry of this one.
 					idemKey = CreateSessionKey(idemKey, "work_item", wi.Provider, wi.Key, "", "", "", false, "", "", false)
 				}
+				if spaceTarget != nil {
+					// The same launch in another space, or in a new one, is another child.
+					idemKey = CreateSessionKey(idemKey, "space", spaceTarget["folder"], spaceTarget["name"], "", "", "", false, "", "", false)
+				}
 				route := strings.TrimSpace(a.Route)
 				conn := strings.TrimSpace(a.RouteConnection)
 				if route == "" && conn != "" {
@@ -423,6 +452,9 @@ func fleetSpawnTools() []toolSpec {
 				}
 				if shared {
 					body["allow_shared_working_copy"] = true
+				}
+				if spaceTarget != nil {
+					body["space"] = spaceTarget
 				}
 				if a.SpendCapUSD != nil {
 					body["spend_cap_usd"] = *a.SpendCapUSD
@@ -477,7 +509,7 @@ func fleetSpawnTools() []toolSpec {
 			// not advertise.
 			refuse: func() string {
 				if !mcpFleetSpawnEnabled {
-					return "このセッションはセッションの起動・操縦を許可されていません（設定 > エージェント）"
+					return "このセッションはセッションの起動・操縦を許可されていません（設定 > セッション）"
 				}
 				return ""
 			},
@@ -513,7 +545,7 @@ func fleetSpawnTools() []toolSpec {
 			// the operator through by design.
 			refuse: func() string {
 				if !mcpFleetSpawnEnabled {
-					return "このセッションはセッションの起動・操縦を許可されていません（設定 > エージェント）"
+					return "このセッションはセッションの起動・操縦を許可されていません（設定 > セッション）"
 				}
 				return ""
 			},
@@ -547,6 +579,84 @@ func fleetSpawnTools() []toolSpec {
 	}
 }
 
+// createSpaceTarget decides whether a create_session starts in a space (ADR 0142), and answers the
+// Agent's `space` object for it: {"folder": f} for an existing space, {"name": n} for a new one.
+// A non-empty msg is the refusal to hand back, raised before anything is created.
+//
+// Three rules, and the order matters:
+//   - `space` names an existing space and replaces dir, so it is refused with dir and with an
+//     explicit worktree=true (a space has no repository to branch from).
+//   - A session that runs in a space, and leaves worktree, dir and the shared-copy opt-in unset,
+//     gets a NEW space: the counterpart of the worktree default, so two agents never share one
+//     folder unless asked.
+//   - Any other launch that would make a worktree off a space (worktree=true, or the default, with
+//     dir naming a space or, from a session in one, no dir at all) is refused here, naming the
+//     `space` argument. Left alone it reaches `git worktree add` and fails as "not a git working copy".
+func createSpaceTarget(a *createSessionArgs, parent string, worktree bool) (target map[string]string, msg string) {
+	dir := strings.TrimSpace(a.Dir)
+	explicitWorktree := a.Worktree != nil && *a.Worktree
+	if folder := strings.TrimSpace(a.Space); folder != "" {
+		if dir != "" {
+			return nil, "space cannot be combined with dir: a space replaces it (pass one of them)"
+		}
+		if explicitWorktree {
+			return nil, "space cannot be combined with worktree=true: a space has no repository to branch a worktree from"
+		}
+		return map[string]string{"folder": folder}, ""
+	}
+	ownFolder := ""
+	if dir == "" && parent != "" {
+		ownFolder = parentSpaceFolder(parent)
+	}
+	inSpace := ownFolder != ""
+	if inSpace && a.Worktree != nil && !*a.Worktree && a.AllowSharedWorkingCopy {
+		// The shared-copy opt-in with no dir means the parent's own working copy, which here is its
+		// space: name it, or the child would start in home and share nothing.
+		return map[string]string{"folder": ownFolder}, ""
+	}
+	if parent != "" && a.Worktree == nil && inSpace && !a.AllowSharedWorkingCopy {
+		target = map[string]string{}
+		// Named after the child's title so the space is findable in the Console; a title that is not
+		// a valid space name only costs the name.
+		if name, ok := spacex.CleanName(a.Title); ok && name != "" {
+			target["name"] = name
+		}
+		return target, ""
+	}
+	if worktree && (inSpace || dirIsSpace(dir)) {
+		return nil, "a space is not a git working copy, so worktree=true cannot work from or in one. " +
+			"Start the child in a new space (leave worktree and dir unset), in an existing one (pass space=<folder>), " +
+			"or pass worktree=false with a dir that is not in use"
+	}
+	return nil, ""
+}
+
+// parentSpaceFolder is the space the named session runs in, "" when it runs in none (spaces are
+// told by their marker, never by the folder name).
+func parentSpaceFolder(parent string) string {
+	m, ok := session.ReadMeta(parent)
+	if !ok {
+		return ""
+	}
+	return spacex.FolderOf(m.Dir)
+}
+
+// dirIsSpace reports whether dir, as the Agent will resolve it (relative to home), is a space.
+func dirIsSpace(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(paths.HomeDir(), dir)
+	}
+	// FolderOf never follows a symlink at the last element, but the Agent's worktree add does: a
+	// link to a space has to be resolved here or it walks past the refusal and fails in git.
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	return spacex.FolderOf(dir) != ""
+}
+
 // operatorCreateKinds is every kind the operator's create_session offers: all of them but ssm,
 // which needs an ssm_target the tool has no parameter for.
 func operatorCreateKinds() []KindInfo {
@@ -558,6 +668,6 @@ func operatorCreateKinds() []KindInfo {
 func managedKindsSentence() string {
 	byDefault := kindNames(toolKinds(func(k KindInfo) bool { return k.ManagedDefault && !k.ManagedOnly }))
 	only := kindNames(toolKinds(func(k KindInfo) bool { return k.ManagedOnly }))
-	return strings.Join(byDefault, "／") + " は既定で managed で開始し（TUI は使わない）、" +
+	return strings.Join(byDefault, "／") + " はデフォルトで managed で開始し（TUI は使わない）、" +
 		strings.Join(only, " と ") + " は常に managed で開始する。"
 }

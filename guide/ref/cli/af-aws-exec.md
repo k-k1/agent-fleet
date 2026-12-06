@@ -7,8 +7,7 @@ source_of_truth: "af-aws-exec --help, from the workspace-agent in the workspace"
 
 English | [日本語](af-aws-exec.ja.md)
 
-Runs one command with the short-lived credentials of one AWS profile. Only that command gets them. The usual flow is
-in [Use AWS SSO](../../user/integrations/aws-sso.md).
+`af-aws-exec` runs one command with temporary credentials from an AWS profile. The credentials are provided only to that command. For setup and usage, see [Use AWS SSO](../../user/integrations/aws-sso.md).
 
 ## Synopsis
 
@@ -26,22 +25,22 @@ Everything after `--` is the command to run. Give only one of `--login` and `--n
 
 | Option | Meaning |
 |---|---|
-| `--profile <name>` | The profile to use. Required. `--list` shows the names |
-| `--account <id>` | Refuse, running nothing, unless the profile is this AWS account. Required for a profile that is **not** one of your Settings profiles (one you defined in `~/.aws` yourself) |
-| `--region <region>` | The region for the command. How it is chosen: [Region](#region) |
-| `--login` | When the SSO login is not usable, run the device-code login in this terminal |
-| `--no-login` | Never prompt: print the login command and exit with status 3 |
-| `--keep-aws-config` | Give the command your own `~/.aws` files and `AWS_ENDPOINT_URL*` settings as well |
-| `-q` | Do not print the identity the command runs as |
-| `--list` | Pull the profiles from Settings now and list the names you can use |
-| `-h`, `--help` | Print the help |
-| `--version` | Print the version |
+| `--profile <name>` | The profile to use. Required. `--list` shows the names. |
+| `--account <id>` | Refuse, running nothing, unless the profile is this AWS account. Required for a profile that is **not** one of your Settings profiles (one you defined in `~/.aws` yourself). |
+| `--region <region>` | The region for the command. How it is chosen: [Region](#region). |
+| `--login` | When the SSO login is not usable, run the device-code login in this terminal. |
+| `--no-login` | Never prompt: print the login command and exit with status 3. |
+| `--keep-aws-config` | Give the command your own `~/.aws` files and `AWS_ENDPOINT_URL*` settings as well. |
+| `-q` | Do not print the identity the command runs as. |
+| `--list` | Pull the profiles from Settings now and list the names you can use. |
+| `-h`, `--help` | Print the help. |
+| `--version` | Print the version. |
 
 ## Exit status
 
 | Status | Meaning |
 |---|---|
-| The command's own | When the command ran, its own exit status is returned as is |
+| Command exit status | When the command ran, its own exit status is returned as is |
 | 1 | Any other refusal or failure (the account differs from `--account`, for example) |
 | 2 | Usage error |
 | 3 | The SSO login was needed but not started (`--no-login`, no approval in the Console in time, or Ctrl-C while waiting) |
@@ -59,7 +58,7 @@ af-aws-exec: running as arn:aws:sts::222222222222:assumed-role/AWSReservedSSO_De
 
 That line shows which account and role the command actually runs as. `(expires …)` appears only when the credentials carry an expiry; with no region set, the line reads `in region (none)`.
 
-## Reading `--list`
+## Profile discovery
 
 ```
 $ af-aws-exec --list
@@ -70,41 +69,36 @@ Production   111111111111  Deployer   ("Production", asks for confirmation befor
 prod-app     (not exported: Settings labels prod app / prod-app all map to this name; rename all but one)
 ```
 
-The real output is tab-separated; here the columns are aligned with spaces.
+Actual output uses tabs. The example uses spaces for alignment.
 
 One profile per line, tab-separated: name, account, role and label. The label is quoted inside parentheses.
 
-- A profile that assumes a role shows `("label", role assumed from <source>)`
-- A profile set to confirm before use says after its label that it is not written to `~/.aws/config`
+- A profile that assumes a role shows `("label", role assumed from <source>)`.
+- A profile set to confirm before use says after its label that it is not written to `~/.aws/config`.
 - A profile that was not written to `~/.aws/config` is listed after the others as `name  (not exported: reason)`, with
   no account or role columns. The reasons include two labels that map to the same name, a definition of the same name
-  in your own `~/.aws`, a missing account or role, and a clash with a `[DEFAULT]` line
+  in your own `~/.aws`, a missing account or role, and a clash with a `[DEFAULT]` line.
 
 ## Profile names and ~/.aws/config
 
-Your profiles are also written into **`~/.aws/config`**, so `aws --profile <name>`, the AWS SDKs and build tools
-(Gradle, Maven, CDK, Terraform, …) can select them by name without you copying anything. Prefer `--profile` (or a
-tool's own profile setting) to `AWS_PROFILE=<name>`: keys already exported in the shell (`AWS_ACCESS_KEY_ID` and
-friends) win over `AWS_PROFILE`, so it does not pin who a command runs as.
+Settings exports eligible profiles to `~/.aws/config` for use by `aws --profile <name>`, AWS SDKs and tools such as Gradle, Maven, CDK and Terraform. Select the profile with `--profile` or the tool’s profile setting. Already exported credentials such as `AWS_ACCESS_KEY_ID` can take precedence over `AWS_PROFILE`, so that variable alone cannot fix the command’s identity.
 
-- **The name** is the profile's label with every character other than letters, digits and `._@-` replaced by
-  `-` (label `prod app` → profile `prod-app`). `af-aws-exec --list` prints each name with its account, role and
-  label; pick by those, not by the name alone.
-- If two labels map to the same name (`prod app` and `prod-app`), **neither is exported** and `--list` says so:
-  either one could be the wrong account. Rename one of them in Settings.
-- The profiles sit in a **managed block** at the end of the file, between two `# agent-fleet` marker lines. Edit
-  them in Settings, not inside the block: the block is rewritten, and so is anything `aws configure set` writes
-  into it. Everything outside it is yours and is kept.
-  Only profiles with both an **account and a role** are exported. With neither, `aws --profile <name>` would not
-  use SSO at all and would quietly run as the workspace's own role; with only one it would fail. `--list` says
-  which is missing.
-  If a `[DEFAULT]` line in `~/.aws/config` would break a profile (a different region, a `role_arn` that would make
-  every profile assume that role, …), that profile is not exported, and `af-aws-exec --list` names the line.
-  If you already defined a profile with the same name yourself (in `~/.aws/config` or `~/.aws/credentials`),
-  **your definition is used** and ours is left out. A profile labelled `default` is never exported: it would
-  change what every command without a profile runs as.
-- Changes arrive **within about five minutes**, at the next workspace start, or immediately when you run
-  `af-aws-exec`.
+### Profile names
+
+The exported name replaces each character other than letters, digits and `._@-` with `-`. For example, `prod app` becomes `prod-app`. Check the name, account, role and label with `af-aws-exec --list`.
+
+If two Settings labels map to the same name, neither profile is exported because the name does not identify a single account. `--list` reports the conflict. Rename one of the profiles in Settings.
+
+### Export rules
+
+Agent Fleet exports profile entries between two `# agent-fleet` markers at the end of the file. Update profiles in Settings. A sync replaces the entire marked block, including entries written there by `aws configure set`. Content outside the block is preserved.
+
+- Export requires both an account and a role. With neither, `aws --profile <name>` can skip SSO and use the workspace role. With just one, it fails. `--list` identifies the missing field.
+- A conflicting `[DEFAULT]` entry, such as a different region or a `role_arn` that applies to every profile, suppresses export. `--list` identifies the entry.
+- A same-name profile in the user’s `~/.aws/config` or `~/.aws/credentials` takes precedence. Agent Fleet does not export its own entry under that name.
+- The label `default` is excluded because exporting it would change the identity of every command that runs without a profile.
+
+Changes take effect within about five minutes, at the next workspace start, or immediately when `af-aws-exec` runs.
 
 ## Logging in from a terminal
 
@@ -119,7 +113,7 @@ aws sso login --profile <name> --use-device-code --no-browser
 Open the URL it prints and approve the code. Approve only a code you started yourself just now. The login is shared with
 SSM sessions of the same profile, so logging in once covers both.
 
-## Why a command needs a profile
+## Credential isolation
 
 In a container workspace (docker or AWS ECS, Agent Fleet 0.26.0 or later), your sessions and terminals get no AWS
 identity of their own:
@@ -129,17 +123,17 @@ identity of their own:
 - The machine's identity is withheld too: the SDKs' instance metadata lookup is switched off
   (`AWS_EC2_METADATA_DISABLED=true`). A tool that ignores that variable is stopped only by the host's network block,
   which holds once your administrator has finished the 0.26.0 migration
-  ([Other operational controls](../../operate/secure/controls.md#keep-the-hosts-cloud-identity-from-workspaces)).
+  ([Other operational controls](../../operate/secure/controls.md#restrict-access-to-host-cloud-credentials)).
 - A workspace that runs directly on your own machine is left as it is: an instance role there is your machine's, and
   the SDKs still find it.
 
 So what a command runs as depends on whether it names a profile:
 
-| The command | What happens |
+| Profile selection | Behavior |
 |---|---|
-| Names no profile (a bare `aws …`, an SDK's default credential chain, a build tool with no profile setting) | Fails with "Unable to locate credentials", or its SDK's wording |
-| Names a profile that is misspelled or logged out | Fails with that profile's own error |
-| Names no profile, where your administrator lets the workspace use its own task role again (AWS ECS) | Quietly runs as that role, in another account |
+| Names no profile (a bare `aws …`, an SDK's default credential chain, a build tool with no profile setting) | Fails with "Unable to locate credentials", or its SDK's wording. |
+| Names a profile that is misspelled or logged out | Fails with that profile's own error. |
+| Names no profile, where your administrator lets the workspace use its own task role again (AWS ECS) | Quietly runs as that role, in another account. |
 
 "Unable to locate credentials" means **name your profile**, not "configure credentials". Do not answer it with
 `aws configure`, `aws login` (the CLI's own hint) or keys in a `[default]` section of `~/.aws`, and do not look for
@@ -151,7 +145,7 @@ af-aws-exec --profile <name> -- ./gradlew deploy
 af-aws-exec --profile <name> -- npx cdk deploy
 ```
 
-## Example: a build tool with an S3 upload plugin
+## Example: Gradle and S3
 
 A Gradle deploy task built on an AWS plugin (an S3 upload task, for instance) with no profile in the build script asks
 the SDK's default chain, in this order: environment variables, JVM system properties, the `default` profile in
@@ -166,25 +160,20 @@ af-aws-exec --profile <name> --account <id> --region <region> -- ./gradlew uploa
 - The plugin finds the profile's short-lived credentials in its environment, the first place the chain looks.
 - The "running as" line shows who uploads.
 - If the build script names a profile itself (`profileName = "prod"`, say), see
-  [The config the command gets](#the-config-the-command-gets).
+  [AWS configuration passed to the command](#aws-configuration-passed-to-the-command).
 
-## Every run shows in the session's conversation
+## Run history
 
-Each `af-aws-exec` run leaves one line in the conversation of the session that ran it.
+Each `af-aws-exec` invocation records an entry in the session conversation. It records the profile, account, role, region and command summary (for example, `aws s3 ls` or just the program name), or the reason it declined to run. It omits all command arguments because they can contain secrets.
 
-- **What it shows**: the profile, the account and role it ran as, the region, the command (`aws s3 ls`, or just the
-  program's name), or why af-aws-exec refused to run it. **Never the command's arguments**, which can carry secrets.
-- **Where it sits**: under the shell call that ran it, inside the turn's work, so a turn with many runs keeps its
-  reply in view.
-  - Several runs of one call are one line with a count that opens to each run; a refused one is counted in red.
-  - Runs that no call can be matched to (a kind whose conversation records no times, a background process) are
-    collapsed the same way between the turns, at the time they started.
-  - A shell call whose label is cut opens to the whole command it ran.
-- **What it does not show**: how the command ended. af-aws-exec becomes the command, so its exit status is the one
-  your shell sees.
-- **Every session's runs**: Settings > AWS profiles/SSM lists the latest runs of every session under "Recent runs".
-- **It is not an audit.** It is there so you can see what ran: the session is the one the run reported, which the
-  command can change, and a command run with plain `aws` leaves no line.
+- Entries appear under the shell call in the turn. Multiple invocations in a call collapse into one entry with a count. Expand it to see each invocation. A red count indicates refused invocations.
+- Entries without a matching shell call, such as a background process or a session type whose conversation has no timestamps, are grouped between turns by their start time.
+- Expand a truncated shell call to display its full command.
+
+`af-aws-exec` replaces itself with the command, so the exit status is available to the shell and is absent from the run history. **Settings → AWS profiles/SSM → Recent runs** lists recent runs across sessions.
+
+> [!NOTE]
+> Run history is for inspection. The command can change the session it reports, and direct `aws` invocations create no entry, so this history cannot serve as an audit log.
 
 ## Confirm before use
 
@@ -214,17 +203,16 @@ it:
 Using a profile for claude's Amazon Bedrock model calls (the "Model route" mark in the profile's form) is in
 [Amazon Bedrock route](../bedrock-route.md).
 
-## A read-only lookup with `aws --profile`
+## Read-only lookups with `aws --profile`
 
-Deployments, writes, build tools, SDK programs and scripts stay with `af-aws-exec`, because it does what a plain
-`aws --profile` does not:
+Use `af-aws-exec` for deployments, writes, build tools, SDK programs and scripts. The following safeguards are specific to the wrapper.
 
-- checks the account (`--account`);
-- hands short-lived credentials to tools whose SDK cannot read an SSO profile (older SDKs such as the AWS SDK for
-  Java v1, common in Gradle/Maven plugins);
-- asks you in the Console when a login is missing;
-- refuses a profile name that means different identities to different tools;
-- pins the region with `--region` and removes endpoint overrides.
+- It verifies the account with `--account`.
+- It passes temporary credentials to tools whose SDK cannot read an SSO profile (older SDKs such as the AWS SDK for
+  Java v1, common in Gradle/Maven plugins).
+- It requests a login in the Console when required.
+- It refuses a profile name that resolves to different identities across tools.
+- It sets the region with `--region` and removes endpoint overrides.
 
 A quick look-up with the AWS CLI itself (`describe-*`, `list-*`, `s3 ls`) may name one of your Settings profiles
 directly, but only in a shell where this check prints `isolated`. It prints one word and nothing of the environment
@@ -244,9 +232,9 @@ then echo isolated; else echo not-isolated; fi; unset err st
 **`isolated`** means all of these hold, so a misspelled or logged-out profile fails instead of answering for another
 account:
 
-- `AWS_EC2_METADATA_DISABLED=true` is exported, so the CLI does not ask instance metadata;
-- the environment holds no workload credentials and no AWS config-file or endpoint overrides;
-- the CLI's default chain (with `AWS_PROFILE` set aside and configured endpoints ignored) ended in its own "no
+- `AWS_EC2_METADATA_DISABLED=true` is exported, so the CLI does not ask instance metadata.
+- The environment holds no workload credentials and no AWS config-file or endpoint overrides.
+- The CLI's default chain (with `AWS_PROFILE` set aside and configured endpoints ignored) ended in its own "no
   credentials" error (exit status 253).
 
 **`not-isolated`** is anything else: your own default credentials, an expired session, a failing
@@ -274,18 +262,18 @@ block. Where it prints `isolated`, a direct lookup still needs **all** of these,
 
 Agents in the workspace follow the same rule.
 
-## What the command receives
+## Temporary credentials
 
 - The profile's **short-lived** credentials, through that one command's environment only. `af-aws-exec` itself writes
   them nowhere and prints nothing but the identity the command runs as. (The AWS CLI keeps its own login and role
   caches under `~/.aws`, as it always does.)
 - **No way to the workload role.** If the login is missing or expired, the command fails instead of falling back.
-  Inside a workspace, at a terminal too, it asks you in the Console ([When the login is missing](#when-the-login-is-missing));
+  Inside a workspace, at a terminal too, it asks you in the Console ([Login prompts](#login-prompts));
   `--login` runs the device-code login in that terminal instead.
 - **Credentials last** as long as the SSO role session, or the assumed role's session (often one hour). A longer
   command fails when they expire rather than switching identity.
 
-## Settings profiles it accepts
+## Profiles from Settings
 
 A Settings profile must have an **account and role**. The credentials are obtained through the profile's SSO login
 alone (from a minimal config holding only its SSO settings, with endpoint overrides ignored), then checked with AWS to
@@ -293,10 +281,10 @@ be a session of that profile's permission-set role in that account.
 
 It is refused when the profile also carries:
 
-| Also set | Why it is refused |
+| Setting | Reason for refusal |
 |---|---|
-| `role_arn` (even empty), or a `web_identity_token_file` path | The AWS CLI would then not use the SSO login |
-| `source_profile`, `credential_source`, `credential_process`, static keys (in `~/.aws/config` or `~/.aws/credentials`), or an empty `web_identity_token_file` (next to `role_arn` or not) | The AWS CLI would still use SSO, but other SDKs and tools use those first, so the one name would mean different identities to different tools |
+| `role_arn` (even empty), or a `web_identity_token_file` path | The AWS CLI would then not use the SSO login. |
+| `source_profile`, `credential_source`, `credential_process`, static keys (in `~/.aws/config` or `~/.aws/credentials`), or an empty `web_identity_token_file` (next to `role_arn` or not) | The AWS CLI would still use SSO, but other SDKs and tools use those first, so the one name would mean different identities to different tools. |
 
 - Keys under a `[DEFAULT]` section count, since the CLI applies them to every profile, and so does an empty value.
 - A tool that syncs credentials into `~/.aws/credentials` under the same name (yawsso, for example) causes this: sync
@@ -305,7 +293,7 @@ It is refused when the profile also carries:
 - A name that means two things is refused: two Settings labels that map to it, or your own `~/.aws` definition of a
   Settings profile's name with a different account, role or sign-in portal.
 
-## Profiles you defined yourself
+## User-defined profiles
 
 Some accounts are reached only through a profile of your own in `~/.aws`: one that assumes a role from a
 `source_profile` (`role_arn` + `source_profile`), or one with a `credential_process`. `af-aws-exec` runs such a profile
@@ -315,7 +303,8 @@ when you name its account with `--account`, which is required here:
 af-aws-exec --profile deploy-target --account <id> --region <region> -- ./deploy.sh
 ```
 
-**How it runs.** The AWS CLI resolves the profile from your own files, with its own ways to the workload role (the
+### Credential resolution
+AWS CLI resolves the profile from your own files, with its own ways to the workload role (the
 container credentials variables, IMDS) and endpoint overrides switched off. The command runs only if AWS reports the
 credentials in that account (and, for a role, as a session of that role).
 
@@ -328,20 +317,20 @@ credentials in that account (and, for a role, as a session of that role).
 - These profiles do not appear in `af-aws-exec --list`, and they cannot share a name with a Settings profile.
 - The source keys stay in your `~/.aws` files as before; `af-aws-exec` never hands them to the command.
 
-**It is refused, before anything is fetched**, when:
+### Rejected configurations
 
-- the profile, or any profile in its `source_profile` chain (a `[DEFAULT]` section included), sets
+Credential resolution stops before fetching credentials in these cases.
+
+- The profile, or any profile in its `source_profile` chain (including a `[DEFAULT]` section), sets
   `credential_source` (that takes the workspace's own credentials), `web_identity_token_file`, `login_session` or
-  `mfa_serial` (nobody can answer the MFA prompt when an agent runs the command);
-- a profile in the chain names more than one way to get credentials, for example keys (even only a session token, or
-  keys in `~/.aws/config`) beside a `credential_process` or on a role profile: the AWS CLI and other SDKs would not
-  agree on which to use;
-- the SSO profile the chain ends in is incomplete, or the chain is broken.
+  `mfa_serial` (nobody can answer the MFA prompt when an agent runs the command).
+- A profile in the chain specifies multiple credential sources. For example, a `credential_process` or role profile also defines keys. A session token alone or keys in `~/.aws/config` also count. The AWS CLI and other SDKs can choose different sources.
+- The SSO profile at the end of the chain is incomplete, or the chain is broken.
 
 Keep one way per profile: keys go in a profile of their own, named as `source_profile`. The one exception is a role
 profile you name that is its own `source_profile` and holds the keys itself.
 
-## When the login is missing
+## Login prompts
 
 When a command needs the login (an agent's, or yours in a shell session's terminal), it asks you in the Console. This
 covers your Settings profiles; for a profile you defined yourself, or with `--no-login`, the command exits with status 3
@@ -360,9 +349,9 @@ script in a shell session) and continues once you approve. If it has given up by
 
 | On the toast | What happens |
 |---|---|
-| **Close** | Keeps the request: it stays in the Console on your other devices too. On a device whose browser cannot sign in, close it and press **Log in** in the Console on another one |
-| **Cancel the request** | For a login you do not want: withdraws the request, and for about a minute that profile is not asked for again |
-| Closing the toast | Only hides it in that tab |
+| **Close** | Keeps the request: it stays in the Console on your other devices too. On a device whose browser cannot sign in, close it and press **Log in** in the Console on another one. |
+| **Cancel the request** | For a login you do not want: withdraws the request, and for about a minute that profile is not asked for again. |
+| Closing the toast | Only hides it in that tab. |
 
 **Log in** on the profile's row in Settings works at any time, also during that minute.
 
@@ -376,16 +365,16 @@ script in a shell session) and continues once you approve. If it has given up by
 - Outside a workspace, the terminal login starts at a terminal, and the command exits with status 3
   without one.
 
-## The config the command gets
+## AWS configuration passed to the command
 
 The command gets an AWS config that defines **only the profile you chose** (it hands back the same short-lived
 credentials), no credentials file, and no `AWS_ENDPOINT_URL*` overrides.
 
 | The tool inside the command | Result |
 |---|---|
-| Names no profile, or the same profile | Works |
-| Names a different one (Terraform's `profile = "staging"`, `cdk deploy --profile staging`, `AWS_PROFILE=staging` in a script) | Fails with "The config profile (staging) could not be found", instead of quietly running as that other profile |
-| Replaces `AWS_ACCESS_KEY_ID` (after an `assume-role`, say) | The chosen profile stops resolving there rather than quietly meaning the new account: use the new credentials without `--profile` |
+| Names no profile, or the same profile | Works. |
+| Names a different one (Terraform's `profile = "staging"`, `cdk deploy --profile staging`, `AWS_PROFILE=staging` in a script) | Fails with "The config profile (staging) could not be found", instead of quietly running as that other profile. |
+| Replaces `AWS_ACCESS_KEY_ID` (after an `assume-role`, say) | The chosen profile stops resolving there rather than quietly meaning the new account: use the new credentials without `--profile`. |
 
 - **When you see "could not be found"**, remove that profile setting from the tool, or run it under that profile
   (`af-aws-exec --profile staging …`).
@@ -398,9 +387,11 @@ credentials), no credentials file, and no `AWS_ENDPOINT_URL*` overrides.
 
 ## Region
 
-1. `--region`, if you give it
-2. otherwise a region already exported in your shell: `AWS_REGION`, then `AWS_DEFAULT_REGION`
-3. otherwise the profile's
+The region is selected in this order.
+
+1. The `--region` option
+2. The shell environment (`AWS_REGION`, then `AWS_DEFAULT_REGION`)
+3. The profile’s region
 
 The command gets it in both `AWS_REGION` and `AWS_DEFAULT_REGION`, and the "running as" line shows it. A stale
 `AWS_REGION` in your shell beats the profile's region, so give `--region` for deployments.

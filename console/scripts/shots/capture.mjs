@@ -10,6 +10,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { launchChromium } from "../lib/chromium-launch.mjs";
 import { DETAIL_SHA } from "./fixtures.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -25,8 +26,8 @@ const THEME = arg("theme", "dark");
 const ONLY = arg("only", "");
 const OUT = path.resolve(ROOT, arg("out", "docs/img"));
 const PORT = Number(arg("port", 8765));
-const CDP_PORT = Number(arg("cdp-port", 9223));
 const BASE = `http://127.0.0.1:${PORT}/`;
+if (argv.includes("--cdp-port")) console.warn("[shots] --cdp-port was removed and is ignored: Chromium takes a free port itself");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -38,10 +39,20 @@ const col = (id, panes, rowRatio = 0.5) => ({ id, rowRatio, panes });
 const mirrorOf = (s) => pane("p0", s, { kind: "terminal", chat: true });
 
 // Rail sections to force open/closed per scene (localStorage af-section-<id>, see
-// console/src/ui/Section.tsx). Keeps the shot focused: the hero shows the repo tree,
-// the rail scene shows the global tools.
+// console/src/ui/Section.tsx). Keeps the shot focused: the hero shows the repo tree.
 const FOCUS_TREE = { assistant: 1, workitems: 0, memos: 0, schedules: 0, repos: 1, files: 0 };
+// Every tool section open; with one view at a time the left pane still shows only Sessions.
 const SHOW_TOOLS = { assistant: 1, workitems: 1, memos: 1, schedules: 1, repos: 1, files: 0 };
+
+// The left pane shows one view at a time (localStorage af-left-view, core/store/leftRail.ts).
+// A scene names its view with `view`; without it, a scene whose `sections` open exactly one
+// of the tool sections gets that view, and everything else gets the session tree.
+const TOOL_VIEWS = { workitems: "workitems", memos: "memo", schedules: "schedules", files: "files" };
+function railViewOf(scene) {
+  if (scene.view) return scene.view;
+  const open = Object.keys(TOOL_VIEWS).filter((id) => Number((scene.sections || {})[id]) === 1);
+  return open.length === 1 ? TOOL_VIEWS[open[0]] : "sessions";
+}
 
 // Open the Start hub. Right after boot the bar can still read the workspace as not running and
 // ask to start it; cancel that and click again once the state has loaded.
@@ -55,6 +66,12 @@ const OPEN_START_HUB = `
         [...c.querySelectorAll("button")].find((b) => /キャンセル|Cancel/.test(b.textContent || ""))?.click();
         await wait(1000);
       }`;
+
+// The hub opens on "Start in a space" for a browser that never chose a section; the repository
+// scenes open "Start in a repository" first.
+const OPEN_REPO_SECTION = `
+      [...document.querySelectorAll(".start-sec-head")].find((el) => /リポジトリで始める|Start in a repository/.test(el.textContent || ""))?.click();
+      await wait(600);`;
 
 // Opens Tenant settings from the account menu and picks one rail item by its label (ja|en).
 const openTenantSection = (label) => `
@@ -100,6 +117,168 @@ const ADMIN_RES_BASE = {
   layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
   settle: 2000,
 };
+
+// Model access (SHOT_MODEL_ACCESS, #4380): Tenant settings › Model access and Admin › Deployment ›
+// Model access in the states a change to those pages is judged by, before and after. The answers
+// are the CP's own (model-access/*.json, see fixtures.mjs modelAccess). Each scene runs on its
+// own; `unfold` writes the first screen as <name>-first and the whole page as <name>.
+// `view` picks the page's tab by key (#4380 P-3 split the pages into views); on a build without
+// tabs the click finds nothing and the page is drawn whole, so one scene shoots before and after.
+const openModelAccess = (admin, view) => `(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      document.querySelector(".acct-btn")?.click();
+      await wait(500);
+      [...document.querySelectorAll(".acct-item")].find((el) => ${admin ? "/^\\s*(管理|Admin)\\s*$/" : "/テナント設定|Tenant settings/"}.test(el.textContent || ""))?.click();
+      const modal = ${JSON.stringify(admin ? ".admin-modal" : ".tenant-modal")};
+      for (let i = 0; i < 50 && !document.querySelector(modal + " .settings-rail-item"); i++) await wait(200);
+      [...document.querySelectorAll(modal + " .settings-rail-item")].find((b) => /^(モデルの利用|Model access)$/.test((b.textContent || "").trim()))?.click();
+      ${view ? `for (let i = 0; i < 50 && !document.querySelector(modal + ' [role="tab"][id$="-tab-${view}"]'); i++) await wait(200);
+      document.querySelector(modal + ' [role="tab"][id$="-tab-${view}"]')?.click();` : ""}
+    })()`;
+// visible is an expression true when the selector matches an element no hidden view contains.
+const visible = (sel) => `[...document.querySelectorAll(${JSON.stringify(sel)})].some((el) => !el.closest("[hidden]"))`;
+// asSuper opens the tenant page as the deployment administrator, who sees the cap and grant cards.
+const modelAccessScene = (name, { admin = false, asSuper = false, rules, provided = "off", view = "", verify, ...rest }) => {
+  const modal = admin ? ".admin-modal" : ".tenant-modal";
+  return {
+    name,
+    guide: true,
+    desktop: true,
+    stubEnv: { SHOTS_ADMIN: "1", SHOT_MODEL_ACCESS: rules, SHOT_PROVIDED: provided, ...(admin || asSuper ? { SHOT_MODEL_ACCESS_SUPER: "1" } : {}) },
+    sections: FOCUS_TREE,
+    width: 1440,
+    height: 900,
+    layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
+    action: openModelAccess(admin, view),
+    settle: 1500,
+    // Every scene first waits for the rule the page draws, so a page still loading fails the run.
+    verify: `!!document.querySelector("${modal} ${admin ? ".model-access-deployment" : ".model-access-rule"}") && ${verify}`,
+    unfold: modal,
+    clip: modal,
+    pad: 0,
+    ...rest,
+  };
+};
+// The guide's pictures of the Model access pages (guide/admin/access/model-access): each the open
+// view's panel alone, grown to its content, in guide/assets.
+const modelAccessGuideScene = (name, opts) =>
+  modelAccessScene(name, {
+    rules: "restricted",
+    provided: "granted",
+    width: 1500,
+    first: false,
+    clip: `${opts.admin ? ".admin-modal" : ".tenant-modal"} [data-view="${opts.view || "overview"}"]`,
+    pad: 8,
+    ...opts,
+  });
+
+const MODEL_ACCESS_SCENES = [
+  modelAccessGuideScene("mpol-guide-tenant-overview", { verify: visible('.tenant-modal [data-owner="claude"]') }),
+  modelAccessGuideScene("mpol-guide-tenant-restrictions", {
+    view: "restrictions",
+    verify: visible('.tenant-modal .model-access-rule [data-field="presets"]'),
+  }),
+  modelAccessGuideScene("mpol-guide-tenant-provided", {
+    view: "provided",
+    verify: visible(".tenant-modal .prov-members tbody tr"),
+  }),
+  modelAccessGuideScene("mpol-guide-admin-overview", {
+    admin: true,
+    verify: visible('.admin-modal [data-layer="ceiling"]'),
+  }),
+  modelAccessGuideScene("mpol-guide-admin-tenants", {
+    admin: true,
+    view: "tenants",
+    verify: visible('.admin-modal .mpol-tenants [data-tenant="demo"] [data-col="cap"]'),
+  }),
+  // Tenant: every layer unrestricted, a CP without provided routes.
+  // (Before #4380 P-4 the page said "nothing is hidden"; from it, every agent's row is usable.)
+  modelAccessScene("mpol-tenant-open", {
+    rules: "open",
+    verify: `(${visible('.tenant-modal [data-testid="hidden-none"]')} || ${visible('.tenant-modal [data-owner="claude"][data-usable="true"]')})`,
+  }),
+  // Tenant: a ceiling, a cap and the tenant's own rule hide harnesses; no provided routes.
+  modelAccessScene("mpol-tenant-hidden", { rules: "restricted", verify: visible('.tenant-modal [data-hidden="cursor"]') }),
+  // Tenant: the operator allows Bedrock only; the deployment's provided route exists but this
+  // tenant is not granted it.
+  modelAccessScene("mpol-tenant-notgranted", {
+    rules: "bedrockonly",
+    provided: "notgranted",
+    view: "provided",
+    verify: visible('.tenant-modal [data-testid="prov-grant"]'),
+  }),
+  // Tenant: restricted as above, and granted the provided route: six members, budgets and spend.
+  modelAccessScene("mpol-tenant-provided", {
+    rules: "restricted",
+    provided: "granted",
+    view: "provided",
+    verify: visible(".tenant-modal .prov-members tbody tr"),
+  }),
+  // The same at phone width, with the phone's coarse pointer: the desktop flags would hide the
+  // hover-only controls a real phone shows.
+  modelAccessScene("mpol-tenant-provided-phone", {
+    rules: "restricted",
+    provided: "granted",
+    view: "provided",
+    width: 390,
+    height: 844,
+    mobile: true,
+    desktop: false,
+    verify: visible(".tenant-modal .prov-members tbody tr"),
+  }),
+  // Tenant: the Restrictions tab under the restricted layers (the rule editor).
+  modelAccessScene("mpol-tenant-restrictions", {
+    rules: "restricted",
+    view: "restrictions",
+    verify: visible('.tenant-modal .model-access-rule [data-field="classes"]'),
+  }),
+  // Tenant, opened by the deployment administrator: the cap above the tenant's own restriction.
+  modelAccessScene("mpol-tenant-super", {
+    asSuper: true,
+    rules: "restricted",
+    provided: "granted",
+    view: "restrictions",
+    verify: `(${visible(".tenant-modal [data-cap-editor]")} || ${visible(".tenant-modal .model-access-rule")})`,
+  }),
+  // Admin: the overview under a ceiling, with a registered source.
+  modelAccessScene("mpol-admin-overview", {
+    admin: true,
+    rules: "restricted",
+    provided: "granted",
+    // Before #4380 P-7 the overview was the ceiling's panel alone.
+    verify: `(${visible('.admin-modal [data-layer="ceiling"]')} || ${visible(".admin-modal .model-access-ceiling")})`,
+  }),
+  // Admin: the restriction for all tenants under an operator setting (the deployment editor).
+  modelAccessScene("mpol-admin-deployment", {
+    admin: true,
+    rules: "restricted",
+    view: "deployment",
+    verify: visible('.admin-modal .model-access-deployment [data-field="classes"]'),
+  }),
+  // Admin: every layer unrestricted, a CP without provided routes; the per-tenant view.
+  modelAccessScene("mpol-admin-open", {
+    admin: true,
+    rules: "open",
+    view: "tenants",
+    verify: visible('.admin-modal .mpol-tenants [data-tenant="demo"] [data-col="cap"]'),
+  }),
+  // Admin: a ceiling, a cap on Demo Team, a registered source granted to it; the source's view.
+  modelAccessScene("mpol-admin-provided", {
+    admin: true,
+    rules: "restricted",
+    provided: "granted",
+    view: "provided",
+    verify: visible('.admin-modal [data-testid="prov-source"]'),
+  }),
+  // Admin: a deployment rule without subscriptions, and no source registered yet.
+  modelAccessScene("mpol-admin-nosource", {
+    admin: true,
+    rules: "nosubs",
+    provided: "nosource",
+    view: "provided",
+    verify: `${visible(".admin-modal .model-access-provided-source textarea")} && !document.querySelector('.admin-modal [data-testid="prov-source"]')`,
+  }),
+];
 
 const SCENES = [
   {
@@ -161,15 +340,21 @@ const SCENES = [
     width: 1400,
     height: 900,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
-    // Open the hub, then drill into a repo so the agent picker (every CLI, with the
-    // per-agent model choice) is what the shot shows.
+    // Open the hub, then drill into a repo and unfold Details so the agent picker (every CLI,
+    // with the per-agent model choice) is what the shot shows.
     action: `(async () => {
       document.querySelector(".ws-newsession")?.click();
       await new Promise((r) => setTimeout(r, 700));
+      [...document.querySelectorAll(".start-sec-head")].find((el) => /リポジトリで始める|Start in a repository/.test(el.textContent || ""))?.click();
+      await new Promise((r) => setTimeout(r, 500));
       const rows = [...document.querySelectorAll(".start-row")];
       rows.find((el) => el.textContent.includes("webshop"))?.click();
+      await new Promise((r) => setTimeout(r, 1200));
+      const heads = [...document.querySelectorAll(".ui-modal .launch-sec-head")];
+      heads[heads.length - 1]?.click();
     })()`,
     settle: 1400,
+    verify: `document.querySelectorAll(".ui-modal .ui-seg.big .seg-btn").length > 1`,
   },
   {
     // Settings › workspace › Usage: the per-feature / per-agent / per-model token
@@ -211,11 +396,18 @@ const SCENES = [
       await new Promise((r) => setTimeout(r, 500));
       const items = [...document.querySelectorAll(".acct-item")];
       items.find((el) => /設定|Settings/.test(el.textContent || ""))?.click();
-      // Open the pinned project memory so the detail pane shows a body and its author.
-      await new Promise((r) => setTimeout(r, 1500));
+      // The list lives in the Memory pane, which Settings › Agent memory opens from its
+      // "Open memory view" link. Open the pinned project memory so the detail pane shows a body
+      // and its author.
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      for (let i = 0; i < 50 && !document.querySelector(".mem-open-view button"); i++) await wait(200);
+      document.querySelector(".mem-open-view button")?.click();
+      for (let i = 0; i < 50 && !document.querySelector(".mem-md-pick"); i++) await wait(200);
       document.querySelector(".mem-md-pick")?.click();
     })()`,
     settle: 2000,
+    // A click on an element that is not there does nothing and still yields a plausible picture.
+    verify: `!!document.querySelector(".mem-md-pick.active")`,
   },
   {
     // The member inbox (ADR 0111), for the features page: a request waiting to be taken, one this
@@ -418,7 +610,7 @@ const SCENES = [
     settle: 1200,
   },
   {
-    // Settings › Agents › Session: peer messaging, starting sessions from a session, PR feedback
+    // Settings › Sessions: peer messaging, starting sessions from a session, PR feedback
     // and the child limit, all on (SHOT_FLEET_GUIDE).
     name: "fleet-settings",
     guide: true,
@@ -426,7 +618,7 @@ const SCENES = [
     clip: ["#shot-fleet-from", "#shot-fleet-to"],
     pad: 12,
     sections: FOCUS_TREE,
-    settings: "agents",
+    settings: "sessions",
     width: 1500,
     height: 1200,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
@@ -441,7 +633,7 @@ const SCENES = [
           el.children.length === 0 && re.test((el.textContent || "").trim()));
         return label?.closest(".ds-row") || label?.parentElement;
       };
-      const from = rowOf(/^(セッション間メッセージ|Messages between sessions|Cross-session messaging)$/);
+      const from = rowOf(/^(セッション間メッセージ|Messages between sessions)$/);
       const limit = rowOf(/^(子セッションの同時本数|Children per session)$/);
       if (from) { from.id = "shot-fleet-from"; from.scrollIntoView({ block: "start" }); }
       const note = limit?.nextElementSibling;
@@ -452,6 +644,7 @@ const SCENES = [
   {
     // The new-chat picker of the Assistant section: where the Fleet Operator is chosen.
     name: "fleet-operator",
+    view: "assistant",
     guide: true,
     stubEnv: { SHOT_FLEET_GUIDE: "1" },
     clip: [".assistant-picker-wrap", ".assistant-picker"],
@@ -775,6 +968,9 @@ const SCENES = [
       await wait(800);
       document.querySelector(".ws-newsession")?.click();
       await wait(800);
+      // SSM is in the hub's Other section.
+      [...document.querySelectorAll(".start-sec-head")].find((el) => /^(その他|Other)$/.test(el.querySelector(".start-sec-label")?.textContent || ""))?.click();
+      await wait(500);
       [...document.querySelectorAll(".start-row")].find((el) => /SSM/.test(el.textContent || ""))?.click();
       await wait(800);
       [...document.querySelectorAll("button")].find((el) => /AWS から検索|Search AWS/.test(el.textContent || ""))?.click();
@@ -832,14 +1028,16 @@ const SCENES = [
     settle: 2500,
   },
   {
-    // Settings > Agents: the image-generation switch on, with the provider order under it.
+    // Settings > Image generation: the switch on, with the provider order under it.
     name: "images-settings",
     guide: true,
     stubEnv: { SHOT_IMAGE_SETTINGS: "1" },
+    // Fails the run instead of drawing the page's "unavailable" note when the status is not trusted.
+    verify: `!!document.querySelector(".settings-content .ds-orderlist")`,
     clip: ["#shot-img-from", "#shot-img-to"],
     pad: 12,
     sections: FOCUS_TREE,
-    settings: "agents",
+    settings: "imagegen",
     width: 1500,
     height: 1000,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
@@ -850,7 +1048,7 @@ const SCENES = [
       [...document.querySelectorAll(".acct-item")].find((el) => /設定|Settings/.test(el.textContent || ""))?.click();
       await wait(2000);
       // The switch's row and the last note of the provider order bound the clip.
-      const label = [...document.querySelectorAll(".settings-modal *")].find((el) =>
+      const label = [...document.querySelectorAll(".settings-content .ds-group *")].find((el) =>
         el.children.length === 0 && /^(画像生成|Image generation)$/.test((el.textContent || "").trim()));
       const row = label?.closest(".ds-row") || label?.parentElement;
       if (row) { row.id = "shot-img-from"; row.scrollIntoView({ block: "start" }); }
@@ -1114,7 +1312,7 @@ const SCENES = [
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
     action: `(async () => {
       const s = document.querySelector(".mirror-files");
-      if (s && !s.classList.contains("open")) s.querySelector(".mirror-files-toggle")?.click();
+      if (s && !s.classList.contains("mirror-files--open")) s.querySelector(".mirror-files-toggle")?.click();
     })()`,
     settle: 1500,
   },
@@ -1138,7 +1336,8 @@ const SCENES = [
     settle: 1200,
   },
   {
-    // The Start hub opened from the WS bar: where to work (chat, shell, home, a repository).
+    // The Start hub opened from the WS bar, on "Start in a space". Opened by hand: a scene run
+    // before it in the same profile may have left another section remembered.
     name: "sessions-start",
     guide: true,
     clip: ".ui-modal",
@@ -1148,12 +1347,57 @@ const SCENES = [
     height: 1100,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
     action: `(async () => {${OPEN_START_HUB}
+      [...document.querySelectorAll(".start-sec-head")].find((el) => /スペースで始める|Start in a space/.test(el.textContent || ""))?.click();
+      await wait(600);
     })()`,
     settle: 1500,
+    verify: `!!document.querySelector(".start-space-actions button:not([disabled])")`,
   },
   {
-    // "Start work" for a repository as it opens: agent, model, first prompt, and the folded
-    // Location and Details sections with their summaries.
+    // The Active view of the left pane (ADR 0145): running and waiting sessions as cards under
+    // their repository, space or "Other sessions", followed by the folded auto-run queues.
+    name: "active-view",
+    guide: true,
+    stubEnv: { SHOT_ACTIVE_GUIDE: "1" },
+    view: "active",
+    clip: ".rail-view[data-rail-view='active'] .ui-section",
+    pad: 0,
+    sections: FOCUS_TREE,
+    width: 1400,
+    height: 1100,
+    layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
+    action: `(async () => { await new Promise((r) => setTimeout(r, 1500)); })()`,
+    settle: 1500,
+    verify: `[...document.querySelectorAll('[data-active-group^="u:autorun:shot-active-"] .act-gfold')].filter((e) =>
+      e.getAttribute("aria-expanded") === "false" && e.querySelector(".ovw-gname")?.textContent.includes("webshop")
+    ).length === 2`,
+  },
+  {
+    // The Terminal view's "Start a terminal" dialog: Home, the repositories and the space (five places, at PLACES_FOLD_MAX so not folded), SSM.
+    name: "terminals-new",
+    guide: true,
+    stubEnv: { SHOT_ACTIVE_GUIDE: "1" },
+    view: "terminals",
+    clip: ".ui-modal",
+    pad: 0,
+    sections: FOCUS_TREE,
+    width: 1400,
+    height: 1100,
+    layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
+    action: `(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      await wait(1500);
+      for (let i = 0; i < 10 && !document.querySelector(".term-new"); i++) {
+        document.querySelector(".rail-view[data-rail-view='terminals'] button[aria-label]:not([disabled])")?.click();
+        await wait(800);
+      }
+    })()`,
+    settle: 1500,
+    verify: `!!document.querySelector(".term-new")`,
+  },
+  {
+    // "Start work" for a repository as it opens: the first prompt, then the folded Location and
+    // Details sections with their summaries (Details names the agent and model).
     name: "sessions-launch",
     guide: true,
     // The hub stays open under the dialog; the action tags the top one.
@@ -1163,7 +1407,7 @@ const SCENES = [
     width: 1400,
     height: 1800,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
-    action: `(async () => {${OPEN_START_HUB}
+    action: `(async () => {${OPEN_START_HUB}${OPEN_REPO_SECTION}
       [...document.querySelectorAll(".start-row")].find((el) => el.textContent.includes("webshop"))?.click();
       await wait(1200);
       const ms = document.querySelectorAll(".ui-modal");
@@ -1176,19 +1420,19 @@ const SCENES = [
     // the base branch and the working directory.
     name: "sessions-location",
     guide: true,
-    clip: ".launch-sec.open",
+    clip: ".launch-sec.launch-sec--open",
     pad: 0,
     sections: FOCUS_TREE,
     width: 1400,
     height: 1400,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
-    action: `(async () => {${OPEN_START_HUB}
+    action: `(async () => {${OPEN_START_HUB}${OPEN_REPO_SECTION}
       [...document.querySelectorAll(".start-row")].find((el) => el.textContent.includes("webshop"))?.click();
       await wait(1200);
       // The first section in the dialog is Location.
       document.querySelector(".launch-sec-head")?.click();
       await wait(600);
-      document.querySelector(".launch-sec.open")?.scrollIntoView({ block: "center" });
+      document.querySelector(".launch-sec.launch-sec--open")?.scrollIntoView({ block: "center" });
     })()`,
     settle: 1800,
   },
@@ -1230,7 +1474,13 @@ const SCENES = [
       await new Promise((r) => setTimeout(r, 800));
       const sec = document.querySelector(".wi-list")?.closest(".ui-section");
       if (sec) sec.id = "shot-wi-list";
+      // The rail lists every row (no "Show more" fold); keep only the top ones so the shot stays
+      // compact. The guide's alt text says the picture shows the top rows only.
+      // Wait for the whole fixture list first: hiding before the rows commit would leave all 45.
+      for (let i = 0; i < 50 && document.querySelectorAll(".wi-list .wi-row").length < 45; i++) await new Promise((r) => setTimeout(r, 200));
+      document.querySelectorAll("#shot-wi-list .wi-row").forEach((r, i) => { if (i >= 12) r.style.display = "none"; });
     })()`,
+    verify: `[...document.querySelectorAll('#shot-wi-list .wi-row')].filter((r) => r.style.display !== 'none').length === 12`,
     settle: 1200,
   },
   {
@@ -1279,13 +1529,14 @@ const SCENES = [
     height: 1100,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
     action: `(async () => {
-      const sel = '[aria-label="掃除を開く（点検・整理）"], [aria-label="Open cleanup (survey & tidy)"]';
+      const sel = '[aria-label="クリーンアップを開く（点検・整理）"], [aria-label="Open cleanup (survey & tidy)"]';
       for (let i = 0; i < 50 && !document.querySelector(sel); i++) await new Promise((r) => setTimeout(r, 200));
       document.querySelector(sel)?.click();
       // The window opens with "surveying…" and grows when the candidates arrive: wait for them.
       for (let i = 0; i < 50 && !document.querySelector(".clean-modal .clean-row"); i++) await new Promise((r) => setTimeout(r, 200));
     })()`,
     settle: 2500,
+    verify: "!!document.querySelector('.clean-modal .clean-row')",
   },
   {
     // "Raise budget & resume" on a session its spend budget stopped (SHOT_SESSIONS_GUIDE).
@@ -1585,7 +1836,7 @@ const SCENES = [
     settle: 2500,
   },
   {
-    // Settings › Agents › the Claude Code card for the user guide's agent pages: connected, with the
+    // Settings › Model credentials › the Claude Code card for the user guide's agent pages: connected, with the
     // account, plan and expiry, and Re-authenticate / Disconnect. Behavior stays closed: open, the
     // card is taller than the modal.
     name: "agents-claude",
@@ -1594,7 +1845,7 @@ const SCENES = [
     clip: '.p-card[data-settings-target="claude"]',
     pad: 0,
     sections: FOCUS_TREE,
-    settings: "agents",
+    settings: "credentials",
     width: 1500,
     height: 1000,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
@@ -1673,7 +1924,7 @@ const SCENES = [
     clip: '.p-card[data-settings-target="codex"]',
     pad: 0,
     sections: FOCUS_TREE,
-    settings: "agents",
+    settings: "credentials",
     width: 1500,
     height: 2200,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
@@ -1699,7 +1950,7 @@ const SCENES = [
     clip: '.p-card[data-settings-target="copilot"]',
     pad: 0,
     sections: FOCUS_TREE,
-    settings: "agents",
+    settings: "credentials",
     width: 1500,
     height: 2200,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
@@ -1726,7 +1977,7 @@ const SCENES = [
     clip: ['.p-card[data-settings-target="opencode"] .p-head', '.p-card[data-settings-target="opencode"] [role=radiogroup]'],
     pad: 0,
     sections: FOCUS_TREE,
-    settings: "agents",
+    settings: "credentials",
     width: 1500,
     height: 2200,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
@@ -1752,7 +2003,7 @@ const SCENES = [
     clip: '.p-card[data-settings-target="cursor"]',
     pad: 0,
     sections: FOCUS_TREE,
-    settings: "agents",
+    settings: "credentials",
     width: 1500,
     height: 2200,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
@@ -1797,14 +2048,14 @@ const SCENES = [
     settle: 2500,
   },
   {
-    // The Antigravity card before connecting: the experimental-slot label and OAuth.
+    // The Antigravity card before connecting: the OAuth method and connect button.
     name: "agents-agy",
     guide: true,
     stubEnv: { SHOT_AGENTS_GUIDE: "1" },
     clip: '.p-card[data-settings-target="agy"]',
     pad: 0,
     sections: FOCUS_TREE,
-    settings: "agents",
+    settings: "credentials",
     width: 1500,
     height: 2200,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
@@ -1856,7 +2107,7 @@ const SCENES = [
     clip: '.p-card[data-settings-target="lcpp"]',
     pad: 0,
     sections: FOCUS_TREE,
-    settings: "agents",
+    settings: "credentials",
     width: 1500,
     height: 2200,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
@@ -2362,6 +2613,7 @@ const SCENES = [
   {
     // The rail's "+" (new chat): the three builtins, an assistant of the member's own, and Create.
     name: "chatpages-picker",
+    view: "assistant",
     guide: true,
     stubEnv: { SHOT_CHATPAGES_GUIDE: "1" },
     clip: [".assistant-picker", "#shot-asst-head"],
@@ -2382,6 +2634,7 @@ const SCENES = [
   {
     // The create-assistant dialog, empty, so its placeholders show a translator as the example.
     name: "chatpages-create",
+    view: "assistant",
     guide: true,
     stubEnv: { SHOT_CHATPAGES_GUIDE: "1" },
     clip: ".ui-modal",
@@ -2439,6 +2692,173 @@ const SCENES = [
     })()`,
     settle: 2000,
   },
+  // ---- memo auto-run pages (SHOT_AUTORUN_GUIDE) ----
+  {
+    name: "autorun-settings",
+    guide: true,
+    stubEnv: { SHOT_AUTORUN_GUIDE: "1" },
+    clip: ".ui-modal",
+    pad: 0,
+    sections: { assistant: 0, workitems: 0, memos: 1, schedules: 0, repos: 0, files: 0 },
+    width: 1300,
+    height: 1500,
+    layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
+    action: `(async () => {
+      for (let i = 0; i < 50 && !document.querySelector(".memo-cat-more"); i++) await new Promise((r) => setTimeout(r, 200));
+      const cat = [...document.querySelectorAll(".memo-cat")].find((c) => /決済|Checkout/.test(c.querySelector(".memo-cat-name")?.textContent || ""));
+      // The head keeps only ⋯; Auto-run settings is the last of the menu's two memo-cat-menu-act items.
+      cat?.querySelector(".memo-cat-more")?.click();
+      await new Promise((r) => setTimeout(r, 300));
+      const acts = [...document.querySelectorAll(".memo-cat-menu .memo-cat-menu-act")];
+      acts[acts.length - 1]?.click();
+      for (let i = 0; i < 50 && !document.querySelector(".ui-modal textarea"); i++) await new Promise((r) => setTimeout(r, 200));
+    })()`,
+    settle: 2000,
+  },
+  {
+    name: "autorun-card",
+    guide: true,
+    stubEnv: { SHOT_AUTORUN_GUIDE: "1" },
+    clip: ".memo-release",
+    pad: 0,
+    sections: { assistant: 0, workitems: 0, memos: 1, schedules: 0, repos: 0, files: 0 },
+    width: 1300,
+    height: 1100,
+    layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
+    action: `(async () => {
+      for (let i = 0; i < 50 && !document.querySelector(".memo-cat-more"); i++) await new Promise((r) => setTimeout(r, 200));
+      const cat = [...document.querySelectorAll(".memo-cat")].find((c) => /決済|Checkout/.test(c.querySelector(".memo-cat-name")?.textContent || ""));
+      for (let i = 0; i < 50 && !document.querySelector(".memo-release"); i++) await new Promise((r) => setTimeout(r, 200));
+    })()`,
+    settle: 2000,
+  },
+  {
+    // A category head with its ⋯ menu open: the actions the head used to show as a row of buttons.
+    name: "chatpages-memo-cat-menu",
+    guide: true,
+    stubEnv: { SHOT_AUTORUN_GUIDE: "1" },
+    clip: [".memo-cat-head", ".memo-cat-menu"],
+    pad: 8,
+    sections: { assistant: 0, workitems: 0, memos: 1, schedules: 0, repos: 0, files: 0 },
+    width: 1300,
+    height: 1100,
+    layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
+    action: `(async () => {
+      for (let i = 0; i < 50 && !document.querySelector(".memo-cat-more"); i++) await new Promise((r) => setTimeout(r, 200));
+      const cat = [...document.querySelectorAll(".memo-cat")].find((c) => /決済|Checkout/.test(c.querySelector(".memo-cat-name")?.textContent || ""));
+      cat?.querySelector(".memo-cat-more")?.click();
+      await new Promise((r) => setTimeout(r, 400));
+      // No item shows focus or hover in the picture.
+      document.activeElement?.blur?.();
+    })()`,
+    verify: `!!document.querySelector(".memo-cat-menu")`,
+    settle: 800,
+  },
+  {
+    name: "autorun-history",
+    guide: true,
+    stubEnv: { SHOT_AUTORUN_GUIDE: "1" },
+    clip: ".ui-modal",
+    pad: 0,
+    sections: { assistant: 0, workitems: 0, memos: 1, schedules: 0, repos: 0, files: 0 },
+    width: 1300,
+    height: 1100,
+    layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
+    action: `(async () => {
+      for (let i = 0; i < 50 && !document.querySelector(".memo-cat-more"); i++) await new Promise((r) => setTimeout(r, 200));
+      const cat = [...document.querySelectorAll(".memo-cat")].find((c) => /決済|Checkout/.test(c.querySelector(".memo-cat-name")?.textContent || ""));
+      cat?.querySelector(".memo-cat-more")?.click();
+      await new Promise((r) => setTimeout(r, 300));
+      document.querySelector(".memo-cat-menu .memo-cat-menu-act")?.click();
+      for (let i = 0; i < 50 && !document.querySelector(".memo-d-row"); i++) await new Promise((r) => setTimeout(r, 200));
+    })()`,
+    settle: 2000,
+  },
+  {
+    // The category row with the line that says why nothing starts (outside the time window, with the next start).
+    name: "autorun-waiting",
+    guide: true,
+    stubEnv: { SHOT_AUTORUN_GUIDE: "waiting" },
+    clip: [".memo-cat-head", ".memo-q-notices"],
+    pad: 4,
+    sections: { assistant: 0, workitems: 0, memos: 1, schedules: 0, repos: 0, files: 0 },
+    width: 1300,
+    height: 1100,
+    layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
+    action: `(async () => {
+      for (let i = 0; i < 50 && !document.querySelector(".memo-q-notices"); i++) await new Promise((r) => setTimeout(r, 200));
+      // The rail is narrow enough to cut the category's name when it carries two badges: let it
+      // be as wide as the page's other crops of this pane.
+      for (let el = document.querySelector(".memo-cat-head"); el && el !== document.body; el = el.parentElement) {
+        if (el.clientWidth > 0 && el.clientWidth < 560) { el.style.width = "560px"; el.style.minWidth = "560px"; el.style.maxWidth = "none"; el.style.flex = "none"; }
+      }
+      await new Promise((r) => setTimeout(r, 400));
+    })()`,
+    verify: `!!document.querySelector(".memo-q-notices")`,
+    settle: 1500,
+  },
+  {
+    // A paused category: the badge on its row and the notice with Resume.
+    name: "autorun-paused",
+    guide: true,
+    stubEnv: { SHOT_AUTORUN_GUIDE: "paused" },
+    clip: [".memo-cat-head", ".memo-q-notices"],
+    pad: 4,
+    sections: { assistant: 0, workitems: 0, memos: 1, schedules: 0, repos: 0, files: 0 },
+    width: 1300,
+    height: 1100,
+    layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
+    action: `(async () => {
+      for (let i = 0; i < 50 && !document.querySelector(".memo-q-notices"); i++) await new Promise((r) => setTimeout(r, 200));
+      // The rail is narrow enough to cut the category's name when it carries two badges: let it
+      // be as wide as the page's other crops of this pane.
+      for (let el = document.querySelector(".memo-cat-head"); el && el !== document.body; el = el.parentElement) {
+        if (el.clientWidth > 0 && el.clientWidth < 560) { el.style.width = "560px"; el.style.minWidth = "560px"; el.style.maxWidth = "none"; el.style.flex = "none"; }
+      }
+      await new Promise((r) => setTimeout(r, 400));
+    })()`,
+    verify: `!!document.querySelector(".memo-q-notices")`,
+    settle: 1500,
+  },
+  {
+    // A category whose workspace has to be restarted before runs start by themselves.
+    name: "autorun-norep",
+    guide: true,
+    stubEnv: { SHOT_AUTORUN_GUIDE: "norep" },
+    clip: [".memo-cat-head", ".memo-q-notices"],
+    pad: 4,
+    sections: { assistant: 0, workitems: 0, memos: 1, schedules: 0, repos: 0, files: 0 },
+    width: 1300,
+    height: 1100,
+    layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
+    action: `(async () => {
+      for (let i = 0; i < 50 && !document.querySelector(".memo-q-notices"); i++) await new Promise((r) => setTimeout(r, 200));
+      // The rail is narrow enough to cut the category's name when it carries two badges: let it
+      // be as wide as the page's other crops of this pane.
+      for (let el = document.querySelector(".memo-cat-head"); el && el !== document.body; el = el.parentElement) {
+        if (el.clientWidth > 0 && el.clientWidth < 560) { el.style.width = "560px"; el.style.minWidth = "560px"; el.style.maxWidth = "none"; el.style.flex = "none"; }
+      }
+      await new Promise((r) => setTimeout(r, 400));
+    })()`,
+    verify: `!!document.querySelector(".memo-q-notices")`,
+    settle: 1500,
+  },
+  {
+    // Tenant settings › Operations › Memo auto-run: the switch in its initial "block" state.
+    name: "autorun-admin",
+    guide: true,
+    stubEnv: { SHOTS_ADMIN: "1", SHOT_ADMIN_OUTSIDE: "1" },
+    clip: ".memo-queues",
+    pad: 8,
+    sections: FOCUS_TREE,
+    width: 1400,
+    height: 1000,
+    layout: { cols: [col("c0", [pane("p0", null, { kind: "home" })])], colRatios: [1], activeId: "p0" },
+    action: `(async () => {${openTenantSection("/^(メモの自動実行|Memo auto-run)$/")}
+    })()`,
+    settle: 1000,
+  },
+  // ---- end memo auto-run pages ----
   // ---- end chat pages ----
   // ---- outside-access and security pages (SHOT_OUTSIDE_GUIDE) ----
   {
@@ -2548,6 +2968,32 @@ const SCENES = [
       const g = document.querySelector(".settings-modal .noti-table")?.closest(".ds-group");
       if (g) g.id = "shot-settings-noti";
     })()`,
+    settle: 2500,
+  },
+  {
+    // Settings › Notifications, "Push to this device": the kind switches and the per-origin switches
+    // ("Send a push for sessions started by"). The stub answers a Web Push key and no devices.
+    name: "settings-push-origins",
+    guide: true,
+    stubEnv: { SHOT_SETTINGS_GUIDE: "1", SHOT_SETTINGS_PUSH: "1" },
+    clip: '[data-testid="push-section"]',
+    pad: 0,
+    sections: FOCUS_TREE,
+    settings: "notifications",
+    width: 1500,
+    height: 1600,
+    layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
+    action: `(async () => {
+      document.querySelector(".acct-btn")?.click();
+      await new Promise((r) => setTimeout(r, 500));
+      const items = [...document.querySelectorAll(".acct-item")];
+      items.find((el) => /設定|Settings/.test(el.textContent || ""))?.click();
+      await new Promise((r) => setTimeout(r, 1500));
+      const m = document.querySelector(".settings-modal");
+      if (m) { m.style.height = "auto"; m.style.maxHeight = "none"; }
+    })()`,
+    // The rows render once the key probe answers but are usable only after the prefs load; the fieldset (not each input) is disabled until then, hence :disabled.
+    verify: `(() => { const sw = [...document.querySelectorAll('[data-testid="push-section"] .push-origins input[role="switch"]')]; return sw.length === 6 && sw.every((x) => x.checked && !x.matches(":disabled")); })()`,
     settle: 2500,
   },
   {
@@ -3122,7 +3568,7 @@ const SCENES = [
     // Home on a first-run member: the welcome card with the workspace started and no agent yet.
     name: "start-welcome",
     guide: true,
-    stubEnv: { SHOT_START_GUIDE: "firstrun" },
+    stubEnv: { SHOT_START_GUIDE: "firstrun", SHOTS_ROUTE_POLICY: "none" },
     clip: ".home-setup",
     // The card waits for the workspace state and the connection probes; on a busy host that outlasts the boot wait.
     ready: `!!document.querySelector(".home-setup")`,
@@ -3137,8 +3583,11 @@ const SCENES = [
     name: "start-tour",
     guide: true,
     // Wait for the workspace to read as running and both panes to finish loading.
-    ready: `!!document.querySelector(".ws-power.on") && !/読み込み中|Loading/.test(document.body.innerText)`,
-    sections: SHOW_TOOLS,
+    ready: `!!document.querySelector(".ws-power.ws-power--on") && !/読み込み中|Loading/.test(document.body.innerText)`,
+    // The tour names the activity bar and "one view at a time": show the Sessions view with its
+    // repositories, not the stack of tool sections the old left pane could open together.
+    view: "sessions",
+    sections: FOCUS_TREE,
     width: 1440,
     height: 860,
     layout: {
@@ -3155,7 +3604,7 @@ const SCENES = [
     name: "start-palette",
     guide: true,
     // Wait for the bar to read the workspace as running; before that the panes and the palette are empty.
-    ready: `!!document.querySelector(".ws-power.on")`,
+    ready: `!!document.querySelector(".ws-power.ws-power--on")`,
     clip: ".cp-panel",
     pad: 8,
     sections: FOCUS_TREE,
@@ -3173,7 +3622,7 @@ const SCENES = [
     name: "start-appearance",
     guide: true,
     // Wait for the bar to read the workspace as running; before that the panes and the palette are empty.
-    ready: `!!document.querySelector(".ws-power.on")`,
+    ready: `!!document.querySelector(".ws-power.ws-power--on")`,
     clip: [".appr-btn", ".appr-menu"],
     pad: 8,
     sections: FOCUS_TREE,
@@ -3188,7 +3637,7 @@ const SCENES = [
     name: "start-phone",
     guide: true,
     // Wait for the bar to read the workspace as running; before that the panes and the palette are empty.
-    ready: `!!document.querySelector(".ws-power.on")`,
+    ready: `!!document.querySelector(".ws-power.ws-power--on")`,
     mobile: true,
     sections: FOCUS_TREE,
     width: 390,
@@ -3216,20 +3665,26 @@ const SCENES = [
   // memoryGuide*). The three Memory pane scenes open the pane on one view each; the settings and
   // lint scenes open Settings › Agent memory.
   {
-    // The Memory pane's Memories view: the list, and a project memory opened with its actions.
+    // The left pane's Memory view (proposals and memories by scope) beside one project memory in a
+    // pane of its own, with its actions (ADR 0141).
     name: "memory-view",
     guide: true,
     stubEnv: { SHOT_MEMORY_GUIDE: "1" },
-    clip: ".mview",
+    clip: ".app-body",
     pad: 0,
-    sections: FOCUS_TREE,
+    view: "memory",
     width: 1400,
-    height: 1000,
-    layout: { cols: [col("c0", [pane("p0", null, { kind: "memory", memoryView: "memories" })])], colRatios: [1], activeId: "p0" },
-    ready: `!!document.querySelector(".mem-md-pick")`,
-    action: `(async () => {
-      [...document.querySelectorAll(".mem-md-pick")].find((b) => /checkout-tests-need-payment-mock/.test(b.getAttribute("data-row-key") || b.textContent || ""))?.click();
-    })()`,
+    height: 900,
+    layout: {
+      cols: [
+        col("c0", [
+          pane("p0", null, { kind: "memoryEntry", scope: "project", project: "p-webshop", projectName: "webshop", name: "checkout-tests-need-payment-mock" }),
+        ]),
+      ],
+      colRatios: [1],
+      activeId: "p0",
+    },
+    ready: `!!document.querySelector(".memrail [data-row-key]") && !!document.querySelector(".mentry-md")`,
     settle: 1500,
   },
   {
@@ -3317,6 +3772,7 @@ const SCENES = [
     layout: { cols: [col("c0", [pane("p0", null, { kind: "memory", memoryView: "proposals" })])], colRatios: [1], activeId: "p0" },
     ready: `!!document.querySelector(".mem-cs-actions button")`,
   },
+  ...MODEL_ACCESS_SCENES,
 ];
 
 // ---- minimal CDP client ------------------------------------------------------------
@@ -3376,36 +3832,37 @@ const stub = spawn(process.execPath, [path.join(HERE, "server.mjs"), "--port", S
   env: { ...process.env, ...stubEnv },
 });
 
-const chrome = spawn(
-  "/usr/bin/chromium",
-  [
-    "--headless=new",
-    "--no-sandbox",
+// Handlers go in before the launch wait: a signal in that window would otherwise leave the stub
+// behind (launchChromium cleans up its own browser and profile on exit).
+let browser = null;
+const cleanup = () => {
+  browser?.close();
+  try { stub.kill(); } catch {}
+};
+process.on("exit", cleanup);
+for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => process.exit(1));
+
+browser = await launchChromium({
+  args: [
     "--disable-gpu",
     "--hide-scrollbars",
     "--force-device-scale-factor=2",
     "--font-render-hinting=none",
-    `--remote-debugging-port=${CDP_PORT}`,
     "--remote-allow-origins=*",
     // Headless reports a coarse pointer, so `@media (hover: none)` applies and controls that
     // should only appear on hover appear on every row — a picture busier than the real thing
     // (docs/log/80 §80.18.7). Left off by default so the README shot set does not change; pass
     // SHOTS_DESKTOP_HOVER=1 when checking how it looks on the desktop.
-    ...(process.env.SHOTS_DESKTOP_HOVER
+    // A scene marked `desktop` asks for it too: the Model access scenes are compared before and
+    // after a change, and a coarse pointer would show every hover-only control in both.
+    ...(process.env.SHOTS_DESKTOP_HOVER || scenes.some((s) => s.desktop)
       ? ["--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4"]
       : []),
     `--lang=${LOCALE === "ja" ? "ja-JP" : "en-US"}`,
     "about:blank",
   ],
-  { stdio: ["ignore", "ignore", "ignore"] },
-);
-
-const cleanup = () => {
-  try { chrome.kill(); } catch {}
-  try { stub.kill(); } catch {}
-};
-process.on("exit", cleanup);
-process.on("SIGINT", () => { cleanup(); process.exit(1); });
+});
+const CDP_PORT = browser.port;
 
 try {
   await fetchJSON(`http://127.0.0.1:${CDP_PORT}/json/version`);
@@ -3428,6 +3885,7 @@ try {
     // Console reads `….tabs`, ignores the scene and shows an unconnected pane.
     const sections = Object.entries(scene.sections || {})
       .map(([id, v]) => `localStorage.setItem("af-section-${id}", "${v}");`)
+      .concat(`localStorage.setItem("af-left-view", "${railViewOf(scene)}");`)
       .join("\n        ");
     // Per-scene UI state that is remembered in localStorage rather than in the layout —
     // e.g. a disclosure the user has opened before (the mirror's changed-files strip).
@@ -3501,6 +3959,48 @@ try {
       console.log("[measure]", scene.name, m.result?.value);
     }
 
+    // scene.unfold names a modal whose page is taller than the screen. The first screen is
+    // written as <name>-first (what an administrator sees on opening it), then the modal grows to
+    // its content and the viewport to the modal, so the main file is the whole page in one picture.
+    let viewH = scene.height;
+    if (scene.unfold) {
+      // A guide scene (first: false) only wants the clipped picture of the grown page.
+      if (scene.first !== false) {
+        const first = await cdp.send("Page.captureScreenshot", { format: "webp", quality: 82 });
+        const firstFile = path.join(OUT, `${scene.name}-first-${LOCALE}${THEME === "light" ? "-light" : ""}.webp`);
+        fs.writeFileSync(firstFile, Buffer.from(first.data, "base64"));
+        console.log("[shot]", path.relative(ROOT, firstFile), `${scene.width}x${scene.height}@2x`);
+      }
+      const r = await cdp.send("Runtime.evaluate", {
+        returnByValue: true,
+        expression: `(() => {
+          const modal = document.querySelector(${JSON.stringify(scene.unfold)});
+          if (!modal) return 0;
+          modal.style.height = "auto";
+          modal.style.maxHeight = "none";
+          for (const el of modal.querySelectorAll("*")) {
+            const cs = getComputedStyle(el);
+            if (/(auto|scroll)/.test(cs.overflowY) && el.scrollHeight > el.clientHeight + 2) {
+              el.style.overflow = "visible";
+              el.style.maxHeight = "none";
+              el.style.height = "auto";
+            }
+          }
+          for (let p = modal.parentElement; p && p !== document.body; p = p.parentElement) {
+            p.style.alignItems = "flex-start";
+            p.style.overflow = "visible";
+            p.style.height = "auto";
+            p.style.position = "absolute";
+          }
+          return Math.ceil(modal.getBoundingClientRect().bottom) + 24;
+        })()`,
+      });
+      if (!r.result?.value) throw new Error(`scene ${scene.name}: unfold ${scene.unfold} matched nothing`);
+      viewH = Math.max(scene.height, r.result.value);
+      await cdp.send("Emulation.setDeviceMetricsOverride", { width: scene.width, height: viewH, deviceScaleFactor: 2, mobile: !!scene.mobile });
+      await sleep(800);
+    }
+
     // WebP straight out of Chromium — no post-processing step, and a fifth of the PNG
     // size at a quality where the UI text stays crisp at 2x.
     let clip;
@@ -3520,12 +4020,12 @@ try {
       if (!b) throw new Error(`scene ${scene.name}: clip ${sels.join(", ")} matched nothing`);
       const pad = scene.pad ?? 16;
       const x = Math.max(0, b.x - pad), y = Math.max(0, b.y - pad);
-      clip = { x, y, width: Math.min(scene.width - x, b.w + 2 * pad), height: Math.min(scene.height - y, b.h + 2 * pad), scale: 1 };
+      clip = { x, y, width: Math.min(scene.width - x, b.w + 2 * pad), height: Math.min(viewH - y, b.h + 2 * pad), scale: 1 };
     }
     const shot = await cdp.send("Page.captureScreenshot", { format: "webp", quality: 82, captureBeyondViewport: false, ...(clip ? { clip } : {}) });
     const file = path.join(OUT, `${scene.name}-${LOCALE}${THEME === "light" ? "-light" : ""}.webp`);
     fs.writeFileSync(file, Buffer.from(shot.data, "base64"));
-    console.log("[shot]", path.relative(ROOT, file), `${scene.width}x${scene.height}@2x`);
+    console.log("[shot]", path.relative(ROOT, file), `${scene.width}x${viewH}@2x`);
 
     cdp.ws.close();
     await fetch(`http://127.0.0.1:${CDP_PORT}/json/close/${target.id}`).catch(() => {});

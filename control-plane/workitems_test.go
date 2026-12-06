@@ -20,6 +20,8 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -127,7 +129,7 @@ func TestWorkItemsPartialFailureKeepsOtherRows(t *testing.T) {
 	}
 	env.body = func() string {
 		return `{"items":[{"queryId":"ok","provider":"github","kind":"issue","key":"acme/web#9",
-		          "title":"新しい行","state":"open","url":"https://example.invalid/9",
+		          "title":"新しい行","state":"in_progress","url":"https://example.invalid/9",
 		          "labels":["bug"],"labelColors":{"bug":"d73a4a"},
 		          "repo":"acme/web","updatedAt":"2026-08-26T00:00:00Z",
 		          "checks":{"state":"failure","total":40,"failed":3,"pending":1},"mergeable":"conflict",
@@ -147,6 +149,9 @@ func TestWorkItemsPartialFailureKeepsOtherRows(t *testing.T) {
 	for _, it := range items {
 		if it.Key == "acme/web#9" {
 			dto := workItemToDTO(it)
+			if dto.State != "in_progress" {
+				t.Errorf("issue state through the cache = %q, want in_progress", dto.State)
+			}
 			if got := dto.LabelColors["bug"]; got != "d73a4a" {
 				t.Errorf("bug colour through the cache = %q, want d73a4a", got)
 			}
@@ -278,9 +283,9 @@ type racingStore struct {
 	before func()
 }
 
-func (r racingStore) ReplaceWorkItemsAt(ctx context.Context, mid string, qids []string, items []store.WorkItem, gen int64) error {
+func (r racingStore) ReplaceWorkItemBatch(ctx context.Context, mid string, qids []string, items []store.WorkItem, b store.WorkItemBatch, gen *int64) ([]string, error) {
 	r.before()
-	return r.WorkItemStore.ReplaceWorkItemsAt(ctx, mid, qids, items, gen)
+	return r.WorkItemStore.ReplaceWorkItemBatch(ctx, mid, qids, items, b, gen)
 }
 
 // The whole connection change (before-reset, new token, after-reset) completes between the fetch's
@@ -514,11 +519,9 @@ func TestDeleteQueryKeepsLedger(t *testing.T) {
 // a TypeError; with no ErrorBoundary in the app it is the whole Console that goes blank, not
 // just the section. A single issue with no labels is enough to trigger it, so the wire is
 // pinned never to carry a null array.
-// The live pull request read (docs/log/80 §80.24) is a look, not a fetch: a stopped Workspace
-// answers 409 and is NOT started for it, and nothing reaches the cache either way. Both halves
-// matter — starting a workspace to render a panel is the same hole ADR 0061 decision 1 closed
-// for the list, and writing the answer into work_item_cache would put a panel's read into the
-// rail's history.
+// The live pull request read (docs/log/80 §80.24) never starts a stopped Workspace: it answers 409,
+// and with no answer there is nothing to write into the cache either. Starting a workspace to
+// render a panel is the same hole ADR 0061 decision 1 closed for the list.
 func TestWorkItemDetailStoppedDoesNotStartOrStore(t *testing.T) {
 	t.Parallel()
 	env := newWorkItemEnv(t, "stopped")
@@ -1087,5 +1090,114 @@ func TestWorkItemsCommentsThroughTheCache(t *testing.T) {
 	}
 	if got := read(); got["acme/web#1"] != nil {
 		t.Errorf("an older Agent's refresh turned a count into %d, want unknown", *got["acme/web#1"])
+	}
+}
+
+// holdAfterReplace lets the first refresh's store write commit, then keeps its caller waiting until
+// the test lets go: the older refresh stalls between its commit and whatever it does next.
+type holdAfterReplace struct {
+	store.WorkItemStore
+	calls     atomic.Int32
+	committed chan struct{}
+	release   chan struct{}
+}
+
+func (h *holdAfterReplace) ReplaceWorkItemBatch(ctx context.Context, mid string, qids []string, items []store.WorkItem, b store.WorkItemBatch, gen *int64) ([]string, error) {
+	got, err := h.WorkItemStore.ReplaceWorkItemBatch(ctx, mid, qids, items, b, gen)
+	if h.calls.Add(1) == 1 {
+		close(h.committed)
+		<-h.release
+	}
+	return got, err
+}
+
+func wiRow(q, key string) string {
+	return `{"queryId":"` + q + `","provider":"github","kind":"issue","key":"` + key + `","title":"t","state":"open","canComment":true}`
+}
+
+// #5511: a periodic refresh that began first but commits last must not roll back the manual
+// refresh that began after it: not the row that one dropped, and not the match total, fetch stamp
+// and error that go with its result. Here the older one is also held after its commit until the
+// newer one has written everything, so its own metadata would land on top.
+func TestWorkItemsOlderRefreshCommittingLaterIsSkipped(t *testing.T) {
+	t.Parallel()
+	env := newWorkItemEnv(t, "running")
+	ctx := context.Background()
+	env.addQuery(t, "q1", "open", "is:open", true)
+	var calls atomic.Int32
+	env.body = func() string {
+		if calls.Add(1) == 1 {
+			return `{"items":[` + wiRow("q1", "acme/web#1") + `,` + wiRow("q1", "acme/web#2") + `],"errors":[],"truncated":[{"queryId":"q1","total":11}]}`
+		}
+		return `{"items":[` + wiRow("q1", "acme/web#2") + `],"errors":[],"truncated":[{"queryId":"q1","total":4}]}`
+	}
+	hold := &holdAfterReplace{WorkItemStore: env.st, committed: make(chan struct{}), release: make(chan struct{})}
+	apiA := env.api
+	apiA.store = hold
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); apiA.refreshNow(ctx, env.res, true) }()
+	<-hold.committed
+	env.api.refreshNow(ctx, env.res, true)
+	q, _, _ := env.st.GetWorkItemQuery(ctx, "q1")
+	want := q
+	close(hold.release)
+	wg.Wait()
+	items, err := env.st.ListWorkItems(ctx, env.mid)
+	if err != nil || len(items) != 1 || items[0].Key != "acme/web#2" {
+		t.Fatalf("rows after the older refresh = %+v, %v; want only acme/web#2", items, err)
+	}
+	if q, _, _ = env.st.GetWorkItemQuery(ctx, "q1"); q != want || q.MatchTotal != 4 {
+		t.Errorf("the older refresh wrote its record over the newer one's: %+v, want %+v with total 4", q, want)
+	}
+}
+
+// #5511 review: an older refresh whose fetch failed after a newer one succeeded puts no error on
+// the newer result and keeps its rows' posting capability; in one batch the skipped query is left
+// alone while the one that is still current takes the failure.
+func TestWorkItemsOlderFailureAfterNewerSuccess(t *testing.T) {
+	t.Parallel()
+	env := newWorkItemEnv(t, "running")
+	ctx := context.Background()
+	env.addQuery(t, "q1", "a", "is:open", true)
+	env.addQuery(t, "q2", "b", "is:closed", true)
+	var calls atomic.Int32
+	slowStarted, release := make(chan struct{}), make(chan struct{})
+	env.body = func() string {
+		if calls.Add(1) == 1 {
+			close(slowStarted)
+			<-release
+			return `{"items":[],"errors":[{"queryId":"q1","message":"late 401"},{"queryId":"q2","message":"late 401"}]}`
+		}
+		// The newer refresh reads q1 only (q2 is not due), so q2 keeps no newer record.
+		return `{"items":[` + wiRow("q1", "acme/web#2") + `],"errors":[],"truncated":[{"queryId":"q1","total":4}]}`
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); env.api.refreshNow(ctx, env.res, true) }()
+	<-slowStarted
+	// A second refresh over q1 alone: disable q2 for it, then re-enable.
+	q2, _, _ := env.st.GetWorkItemQuery(ctx, "q2")
+	off := q2
+	off.Enabled = false
+	if err := env.st.UpdateWorkItemQuery(ctx, off); err != nil {
+		t.Fatal(err)
+	}
+	env.api.refreshNow(ctx, env.res, true)
+	if err := env.st.UpdateWorkItemQuery(ctx, q2); err != nil {
+		t.Fatal(err)
+	}
+	q1, _, _ := env.st.GetWorkItemQuery(ctx, "q1")
+	close(release)
+	wg.Wait()
+	got1, _, _ := env.st.GetWorkItemQuery(ctx, "q1")
+	if got1 != q1 || got1.LastError != "" {
+		t.Errorf("the older failure touched the newer success: %+v, want %+v", got1, q1)
+	}
+	if items, _ := env.st.ListWorkItems(ctx, env.mid); len(items) != 1 || !items[0].CanComment {
+		t.Errorf("rows or posting capability changed: %+v", items)
+	}
+	if got2, _, _ := env.st.GetWorkItemQuery(ctx, "q2"); got2.LastError != "late 401" {
+		t.Errorf("q2 did not take its own failure: %+v", got2)
 	}
 }

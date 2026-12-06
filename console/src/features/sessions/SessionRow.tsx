@@ -7,13 +7,13 @@
 // Lifecycle ops come from useSessionActions; the menu items themselves live in
 // SessionMenu, shared with the tabbed grid's tab right-click.
 import { useRef, useState } from "react";
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { Icon } from "../../ui/Icon.tsx";
 import { placeFixed } from "../../lib/placeFixed.ts";
 import { usePaneHover } from "../../lib/panehover.tsx";
 import { kindClasses, kindIcon, kindLabel } from "../../lib/sessionkind.ts";
 import { useT } from "../../lib/i18n/index.ts";
-import { displayName, stateInfo, exitLabel, remainingShort } from "../../lib/sessionview.ts";
+import { stateClass, displayName, stateInfo, exitLabel, remainingShort } from "../../lib/sessionview.ts";
 import { agentOf } from "../../agents/registry.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import { ordClass } from "../../layout/badges.ts";
@@ -42,9 +42,14 @@ interface SessionRowProps {
   actions?: SessionActions;
   /** History-only rail used while the workspace agent is unavailable. */
   readOnly?: boolean;
+  /** aria-level of the treeitem. The wrapper elements carry no role, so the browser cannot derive
+   * the level from the DOM nesting; a caller inside a `role="tree"` passes it. */
+  level?: number;
+  /** Custom presentation inside the row button, preserving its selection and menu behavior. */
+  presentation?: { content: ReactNode; tooltip: string };
 }
 
-export function SessionRow({ s, selected, opens, multi, running, actions, readOnly = false }: SessionRowProps) {
+export function SessionRow({ s, selected, opens, multi, running, actions, readOnly = false, presentation, level }: SessionRowProps) {
   const setActive = useLayoutStore((st) => st.setActive);
   const { hover, setHover } = usePaneHover();
   const tr = useT();
@@ -71,8 +76,9 @@ export function SessionRow({ s, selected, opens, multi, running, actions, readOn
   // has launched (the session is done; the next step is a press away and shows up nowhere
   // else). Everything else (waiting for input / running / stopped …) collapses to an
   // icon-only chip; the text moves to title.
+  // An input that never reached the CLI keeps its text too: the row reads idle otherwise.
   // A stopped row with a booked auto-resume keeps its text too (just the clock, st.short).
-  const loud = st.cls.includes("question") || st.cls.includes("handoff") || st.cls.includes("resume");
+  const loud = st.cls.includes("question") || st.cls.includes("handoff") || st.cls.includes("resume") || st.cls.includes("undelivered");
   // Whether this session's answer is being read aloud. Mirror narration, summaries and
   // session notifications all put the originating session name into the tts store; a
   // pending synthesis (preparing) counts too.
@@ -101,12 +107,16 @@ export function SessionRow({ s, selected, opens, multi, running, actions, readOn
 
   return (
     <li
+      // In a tree (a level was given) a listitem around the treeitem would hide its level; in the
+      // plain history list the item stays a listitem, as it was.
+      role={level !== undefined ? "presentation" : undefined}
       className={
         "sess-row" +
-        (selected ? " active" : "") +
+        (presentation ? " term-card-row" : "") +
+        (selected ? " sess-row--active" : "") +
         (hl ? " hover" : "") +
-        (s.alive ? "" : " stopped") +
-        (inert ? " dead" : "") +
+        (s.alive ? "" : " sess-row--stopped") +
+        (inert ? " sess-row--dead" : "") +
         (lineage ? " lineage" : "") +
         (needsYou ? " sess-needs-you" : "") +
         (unread ? " sess-unread" : "") +
@@ -128,9 +138,10 @@ export function SessionRow({ s, selected, opens, multi, running, actions, readOn
         className="sess-btn"
         data-rail-row=""
         role="treeitem"
+        aria-level={level}
         title={
           // Full display name first — the row ellipsizes it in the narrow rail.
-          displayName(s) +
+          (presentation?.tooltip ?? displayName(s)) +
           "\n" +
           (inert
             ? tr("srow.cant_resume")
@@ -162,12 +173,12 @@ export function SessionRow({ s, selected, opens, multi, running, actions, readOn
             is narrow, and a leading dot would indent the unread rows alone and break the
             icon alignment down the list. */}
         <span className="sess-kic-wrap">
-          <span className={"sess-kic " + kindClasses(s.kind)} title={kindLabel(s.kind)}>
+          <span className={"sess-kic " + kindClasses(s.kind, "sess-kic")} title={kindLabel(s.kind)}>
             <Icon name={kindIcon(s.kind)} />
           </span>
           {unread && <span className="unread-dot" role="img" aria-label={tr("noti.unread_session")} title={tr("noti.unread_session")} />}
         </span>
-        <span className="sess-l1">{displayName(s)}</span>
+        {presentation?.content ?? <span className="sess-l1">{displayName(s)}</span>}
         {/* Branch drift: the working copy left the branch this session started
             on — the agent's tree may be swapped out under it. */}
         {s.branchDrift && (
@@ -214,7 +225,7 @@ export function SessionRow({ s, selected, opens, multi, running, actions, readOn
           <Icon name="pulse" className="sess-budget" title={tr("srow.budget_paused_hint")} />
         )}
         {isShared && <Icon name="broadcast" className="sess-shared" title={tr("srow.shared_badge")} />}
-        <span className={"session-state " + st.cls + (loud ? "" : " mini")} title={st.text}>
+        <span className={stateClass("session-state", st.cls) + (loud ? "" : " mini")} title={st.text}>
           <Icon name={st.icon} spin={st.spin} />
           {/* The rail is narrow, so a chip whose wording names both the run state and what is
               waiting shows its short form here and keeps the full one in the tooltip. */}
@@ -287,7 +298,7 @@ function SessionMoveLine({ s, running, readOnly }: { s: Session; running: boolea
   const text = tr(moved ? "srow.moved_to" : "srow.moving_to", { target: label });
   const act = moved ? () => openSessionByName(target) : running && !readOnly ? () => openMove(s) : null;
   return (
-    <div className={"sess-move-line" + (moved ? " moved" : " pending")}>
+    <div className={"sess-move-line" + (moved ? " moved" : " sess-move-pending")}>
       <Icon name={moved ? "arrow-right" : "warning"} />
       {act ? (
         <button type="button" className="sess-move-link" title={tr(moved ? "srow.moved_to_hint" : "srow.moving_to_hint")} onClick={act}>

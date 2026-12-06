@@ -131,7 +131,7 @@ export function TaskChecklist({ tasks, session }: { tasks: TaskItem[]; session: 
   if (dismissedSig === sig) return null; // this exact list was dismissed
 
   return (
-    <section className={"mirror-tasks mirror-disclosure" + (open ? " open" : "")}>
+    <section className={"mirror-tasks mirror-disclosure" + (open ? " mirror-disclosure--open mirror-tasks--open" : "")}>
       <div className="mirror-tasks-head">
         <button
           type="button"
@@ -197,6 +197,7 @@ export function CompactBlock({
   after,
   repo,
   onOpenFile,
+  onOpenImage,
   workItemRefs,
   previewLinks,
 }: {
@@ -205,6 +206,7 @@ export function CompactBlock({
   after?: number;
   repo?: string | null;
   onOpenFile?: (path: string, line?: number, column?: number) => void;
+  onOpenImage?: (url: string, path: string) => void;
   workItemRefs?: boolean;
   previewLinks?: boolean;
 }) {
@@ -245,7 +247,7 @@ export function CompactBlock({
             </div>
           </div>
         )}
-        <MarkdownView source={turn.text} baseDir={turn.cwd} repo={repo} onOpenFile={onOpenFile} workItemRefs={workItemRefs} previewLinks={previewLinks} />
+        <MarkdownView source={turn.text} baseDir={turn.cwd} repo={repo} onOpenFile={onOpenFile} onOpenImage={onOpenImage} workItemRefs={workItemRefs} previewLinks={previewLinks} />
       </div>
     </details>
   );
@@ -269,6 +271,7 @@ export function ThinkingBlock({
   baseDir,
   repo,
   onOpenFile,
+  onOpenImage,
   workItemRefs,
   previewLinks,
 }: {
@@ -277,6 +280,7 @@ export function ThinkingBlock({
   baseDir?: string;
   repo?: string | null;
   onOpenFile?: (path: string, line?: number, column?: number) => void;
+  onOpenImage?: (url: string, path: string) => void;
   workItemRefs?: boolean;
   previewLinks?: boolean;
 }) {
@@ -289,7 +293,7 @@ export function ThinkingBlock({
   if (!text) return null;
   const label = tr("mirror.thinking_label");
   return (
-    <section className={"mirror-thinking mirror-disclosure" + (open ? " open" : "")}>
+    <section className={"mirror-thinking mirror-disclosure" + (open ? " mirror-disclosure--open" : "")}>
       <button
         type="button"
         ref={head}
@@ -305,7 +309,7 @@ export function ThinkingBlock({
       </button>
       <DisclosureContent open={open} className="mirror-thinking-body">
         <div ref={body}>
-          <MarkdownView source={text} baseDir={baseDir} repo={repo} onOpenFile={onOpenFile} workItemRefs={workItemRefs} previewLinks={previewLinks} />
+          <MarkdownView source={text} baseDir={baseDir} repo={repo} onOpenFile={onOpenFile} onOpenImage={onOpenImage} workItemRefs={workItemRefs} previewLinks={previewLinks} />
         </div>
         {long && (
           <DisclosureFoot
@@ -522,7 +526,7 @@ export function WorkDisclosure({
 }) {
   const head = useRef<HTMLButtonElement>(null);
   return (
-    <section className={"mt-work mirror-disclosure" + (open ? " open" : "")}>
+    <section className={"mt-work mirror-disclosure" + (open ? " mirror-disclosure--open mt-work--open" : "")}>
       <button type="button" ref={head} className="mt-work-head" aria-expanded={open} onClick={onToggle}>
         <Icon name={open ? "chevron-down" : "chevron-right"} />
         <span className="mt-work-title">{tr("chat.work_process")}</span>
@@ -563,7 +567,7 @@ export function DelegationCard({ p, agentName }: { p: Part; agentName: string })
       <div className="mt-delegation-head">
         <Icon name="repo-forked" />
         <span className="mt-delegation-title">{tr("mirror.delegation_title", { name: agentName })}</span>
-        <span className={"mt-delegation-status " + status}>{statusLabel[status] || status}</span>
+        <span className={"mt-delegation-status mt-delegation-status--" + status}>{statusLabel[status] || status}</span>
       </div>
       {(p.info || p.agentType || p.model) && (
         <div className="mt-delegation-meta">
@@ -779,7 +783,7 @@ export function ToolTrace({ p, onOpenDiff }: { p: Part; onOpenDiff?: (p: Part) =
   const [open, setOpen] = useState(false);
   if (p.edits && p.edits.length) {
     if (onOpenDiff) {
-      return (
+      const diffButton = (
         <button
           type="button"
           className="mt-tool mt-tool-diff"
@@ -790,6 +794,24 @@ export function ToolTrace({ p, onOpenDiff }: { p: Part; onOpenDiff?: (p: Part) =
           <span className="mt-tool-name">{p.tool}</span>
           {p.info && <span className="mt-tool-info">{p.info}</span>}
         </button>
+      );
+      if (!p.output) return diffButton;
+      return (
+        <div className={"mt-tool-out" + (open ? " open" : "")}>
+          <div className="mt-tool-edit-actions">
+            {diffButton}
+            <button
+              type="button"
+              className="mt-tool mt-tool-outhead mt-tool-edit-output"
+              onClick={() => setOpen((o) => !o)}
+              aria-expanded={open}
+            >
+              <Icon name={open ? "chevron-down" : "chevron-right"} />
+              {tr(open ? "mirror.collapse_output" : "mirror.show_output")}
+            </button>
+          </div>
+          {open && <pre className="mt-tool-output">{p.output}</pre>}
+        </div>
       );
     }
     const { added, removed } = diffStat(p.edits);
@@ -810,7 +832,12 @@ export function ToolTrace({ p, onOpenDiff }: { p: Part; onOpenDiff?: (p: Part) =
             {removed > 0 && <span className="dv-del">−{removed}</span>}
           </span>
         </button>
-        {open && <InlineEdits edits={p.edits} />}
+        {open && (
+          <>
+            <InlineEdits edits={p.edits} />
+            {p.output && <pre className="mt-tool-output">{p.output}</pre>}
+          </>
+        )}
       </div>
     );
   }
@@ -911,7 +938,7 @@ export function ToolRun({
   }
   const summary = tally.map(([n, c]) => (c > 1 ? `${n}×${c}` : n)).join(" · ");
   return (
-    <div className={"mt-toolrun" + (open ? " open" : "")}>
+    <div className={"mt-toolrun" + (open ? " mt-toolrun--open" : "")}>
       <button
         type="button"
         className="mt-tool mt-toolrun-head"
@@ -1019,14 +1046,14 @@ export function QuestionBlock({
               )}
             </div>
             {qn.question && <div className="mq-text">{shownQs[qi]?.question || qn.question}</div>}
-            <div className={"mq-options" + (wide ? " wide" : "")}>
+            <div className={"mq-options" + (wide ? " is-wide" : "")}>
               {opts.map((o, oi) => {
                 const sel = chosenSet.has(o.label);
                 const od = shownQs[qi]?.options?.[oi] ?? o;
                 return (
                   <button
                     type="button"
-                    className={"mq-opt" + (sel ? " selected" : "")}
+                    className={"mq-opt" + (sel ? " mq-opt--selected" : "")}
                     key={oi}
                     disabled
                     title={od.description || od.label}
@@ -1076,7 +1103,8 @@ export function TranslateToggle({ view }: { view: QuestionTranslateView }) {
       )}
       <button
         type="button"
-        className={"ghost xs mt-translate" + (view.shown ? " on" : "")}
+        className={"ghost xs mt-translate" + (view.shown ? " mt-translate--on" : "")}
+        aria-pressed={view.shown}
         title={tr(view.shown ? "mirror.translate_off_title" : "mirror.translate_title")}
         disabled={view.busy}
         onClick={view.toggle}
@@ -1182,7 +1210,7 @@ export function PlanBlock({
         <span className="mt-plan-title">{planTitle(plan)}</span>
         {pending && <span className="mt-plan-badge">{tr("mirror.approval_pending")}</span>}
         {decided && (
-          <span className={"mt-plan-badge" + (approved ? " ok" : rejected ? " no" : "")}>
+          <span className={"mt-plan-badge" + (approved ? " mt-plan-badge--ok" : rejected ? " no" : "")}>
             {approved ? tr("mirror.approved") : rejected ? tr("mirror.rejected") : tr("mirror.decided")}
           </span>
         )}
@@ -1191,7 +1219,7 @@ export function PlanBlock({
       {comments.length > 0 && (
         <ol className="mt-plan-comments">
           {comments.map((c, i) => (
-            <li key={c.id} className={"mt-plan-comment" + (c.sentAt ? " sent" : "")}>
+            <li key={c.id} className={"mt-plan-comment" + (c.sentAt ? " plan-sent" : "")}>
               <span className="mt-plan-comment-n">{i + 1}</span>
               <span className="mt-plan-comment-main">
                 <span className="mt-plan-comment-quote">{c.quote}</span>

@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { api, apiJSON, chatGet, isTransientErr } from "../../core/api/client.ts";
 import { pushHealthy } from "../../core/push/events.ts";
+import { foldScopeKey } from "../../lib/foldStore.ts";
 import { getSettings, subscribe as subscribeSettings } from "../../lib/settings.ts";
 import { toast } from "../../ui/toast.ts";
 import { t as tr } from "../../lib/i18n/index.ts";
@@ -15,12 +16,17 @@ import { openSessionChat, openSessionChatSplit, openSessionTerminal, openSession
 import { openChat } from "../chat/open.ts";
 import { openRepoScm } from "../scm/open.ts";
 import { openSharedSession } from "../sharing/open.ts";
+import { useSharedReveal } from "../sharing/store.ts";
 import { receivedOfferState } from "../sharing/handoffStore.ts";
 import { useSchedulesStore } from "../schedules/store.ts";
 import { useSettingsUI } from "../settings/store.ts";
 import { openMemoryView } from "../memory/open.ts";
+import { useLeftRail } from "../../core/store/leftRail.ts";
+import { useMemoryStore } from "../memory/store.ts";
+import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { destinationShown, opensConversation, unseenConversationEventIDs, unseenSessionEventIDs } from "./read.ts";
-import { notificationWording } from "./wording.ts";
+import { isMemoQueueKind, notificationWording } from "./wording.ts";
+import { useMemoStore } from "../memo/store.ts";
 import { notificationEffectOn, notificationRow } from "./effects.ts";
 import { notifyCell } from "./prefs.ts";
 import { useAwsLoginStore } from "../awslogin/store.ts";
@@ -212,6 +218,7 @@ export async function openNotificationTarget(n: FleetNotification, split: boolea
       toast(tr("noti.handoff_recovery", { inbox: tr("inbox.handoffs") }), { kind: "warn" });
       return { opened: false, handoffClosed: true };
     }
+    useSharedReveal.getState().reveal(n.payload.catalogId);
     openSharedSession(n.payload.catalogId, split);
     return { opened: true };
   }
@@ -221,6 +228,12 @@ export async function openNotificationTarget(n: FleetNotification, split: boolea
   // resolution below, which would end in an unrelated "session not in the list" warning.
   if (n.target.type === "schedule" && n.target.id) {
     useSchedulesStore.getState().revealSchedule(n.target.id);
+    return { opened: true };
+  }
+  // An auto-run notification (ADR 0137): the destination is the category, and for the kinds that ask
+  // "what happened to that run" its run history. The target is read for its type and id only.
+  if (isMemoQueueKind(n.kind) && n.target.type === "memo-queue" && n.target.id) {
+    useMemoStore.getState().revealCategory(n.target.id, n.kind !== "memo-queue-paused");
     return { opened: true };
   }
   // An admin notice about a member (#2427): open that member's detail in tenant settings.
@@ -233,10 +246,19 @@ export async function openNotificationTarget(n: FleetNotification, split: boolea
     openMemoryView("changes");
     return { opened: true };
   }
-  // The memory consolidator's daily notice (ADR 0130 decision 7) opens its suggestions in the
-  // Memory view (#3720). Opening is all it does: a notification never approves or rejects anything.
+  // The memory consolidator's daily notice (ADR 0130 decision 7) shows the left pane's Memory view,
+  // where its suggestions are listed, and opens the first one waiting (ADR 0141 decision 8); with
+  // none known yet, the Proposals tab. Opening is all it does: a notification never approves or
+  // rejects anything.
   if (n.kind === "memory-consolidation") {
-    openMemoryView("proposals");
+    useLeftRail.getState().showView("memory");
+    // The notice can arrive before the next poll: read the proposals now, so the one opened, the
+    // list and the activity bar's count are the ones the notice is about.
+    // Only while the workspace runs: a stopped one has no Agent to answer, and a refusal would
+    // be kept as the proposals' error.
+    if (useWorkspaceStore.getState().state === "running") await useMemoryStore.getState().loadProposals();
+    const first = (useMemoryStore.getState().proposals ?? []).find((p) => p.status === "pending");
+    openMemoryView("proposals", first ? { proposalId: first.id } : {});
     return { opened: true };
   }
   // Anything left whose target is not a session has nowhere to go, and must not fall through:
@@ -273,17 +295,26 @@ async function openNotificationSession(n: FleetNotification, split: boolean): Pr
   return { opened: false };
 }
 
+// The fold scope (user, tenant) the delivery baseline (`maxSeq`) was taken under. The push stream
+// follows a scope change at once, so the new scope's first list can land before the App effect
+// resets this store; compared against another scope's maxSeq it would raise its old unread rows
+// as new. A list under a different scope is a first list again: shown, never delivered.
+let baselineScope = "";
+
 export const useNotificationStore = create<NotificationState>((set, get) => ({
   items: [], maxSeq: 0, unseenCount: 0, sourceState: "unknown", initialized: false,
   reset: () => {
     generation++;
+    baselineScope = "";
     set({ items: [], maxSeq: 0, unseenCount: 0, sourceState: "unknown", initialized: false });
   },
   applyPayload(d) {
     if (d.error) return;
     const items: FleetNotification[] = d.items || [];
     const previous = get().maxSeq;
-    const initialized = get().initialized;
+    const scope = foldScopeKey();
+    const initialized = get().initialized && baselineScope === scope;
+    baselineScope = scope;
     set({ items, maxSeq: d.maxSeq || 0, unseenCount: d.unseenCount || 0, sourceState: d.sourceState || "offline", initialized: true });
     if (initialized) {
       for (const n of items.filter((x) => x.seq > previous).sort((a, b) => a.seq - b.seq)) void deliver(n);
@@ -293,8 +324,11 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     try {
       const ownGeneration = generation;
       const ownRequest = ++requestSeq;
+      // The answer is the list of the scope the request went out under. Landing after a switch
+      // and before the reset, it would otherwise be taken as the new scope's baseline.
+      const scope = foldScopeKey();
       const d = await api("api/notifications");
-      if (ownGeneration !== generation || ownRequest < appliedSeq) return;
+      if (ownGeneration !== generation || ownRequest < appliedSeq || scope !== foldScopeKey()) return;
       appliedSeq = ownRequest;
       get().applyPayload(d);
     } catch {}

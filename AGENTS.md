@@ -34,6 +34,15 @@ git config core.hooksPath .githooks   # once per clone; worktrees share it
 Anything it flags is fixed in the file *before* the commit, never in a follow-up
 one. Don't reach for `--no-verify`.
 
+Two hooks run, and both run gitleaks with the repository's `.gitleaks.toml` after the
+forbidden-token scan: `pre-commit` over what the commit adds, and `pre-push` over the
+commits about to be pushed (the last point before a value is public; it catches
+`--no-verify` and checkouts without the hooks). `git config core.hooksPath .githooks`
+installs both. A credential-shaped test fixture is built at run time, or its exact value
+is allowlisted in `.gitleaks.toml` — never a path. With no gitleaks on `PATH` the hooks
+warn once and let the work through; another version than the one CI pins only warns.
+After touching the hooks, run `scripts/gitleaks-hooks-test.sh`.
+
 ## Comments
 
 **Write every comment in English** — Go, TypeScript, CSS, SQL, shell alike. (Commit
@@ -131,9 +140,53 @@ processes (`AF_MEMORYX_SHARDS=1` for the plain serial run): about 30 s on an idl
 minutes under load, against 1.5–3.5 minutes serially. A busy host can still stretch that
 past `go test`'s default 10-minute timeout, so keep `-timeout 20m` for the module.
 
+Expect the `control-plane` root package to take about 400–557 s in CI (measured on `main`
+on 2026-11-24, up from 95–115 s), against `go test`'s default 10-minute timeout, so the
+`control-plane` job in `ci.yml` passes `-timeout 20m`. Why it quadrupled is open work in #5119.
+Locally on this shared host it is far slower and depends on the load: the #3523
+baseline measured 4772 s (79.5 min), and the full local run has not been re-measured since. Run
+it once, in the background, with `go test -p 2 -timeout 150m .` and poll the output file.
+
+After #5124 parts 1-3 the whole memo family (`go test -count=1 -run TestMemo .`, SQLite, no `-race`)
+takes about 95 s wall clock on this shared host (measured 2026-11-25, `-p` default). The root package's
+total is not re-measured here; CI's figure above is the one to compare against, and the next
+`ci.yml` run on `main` after #5124 is where its drop shows. The claim's "which rows, in what order,
+within which budget" choice is the pure `memoPickBatch` (`control-plane/memo_pick.go`, table-tested
+in `memo_pick_test.go`), so ordering and batch-size cases need no database or clock.
+
+The memo queue's answer / delivery / PR-snapshot tests (`go test -run 'TestMemoAnswer|TestMemoDelivery|TestMemoPRSnapshot'`,
+SQLite) run on virtual time: `eachDeliveryDialect` runs the SQLite side in a `testing/synctest` bubble and
+the fake Agent is an in-memory `http.RoundTripper` (`memo_inmem_agent_test.go`). Measured with
+`go test -json`: 85.5 s before, 27-29 s after (#5124 part 1). A test that waits on a `sync.Mutex` or a
+database lock is not durably blocked, so the clock would never move: it uses `eachDeliveryDialectRealTime`.
+
 Postgres-backed tests skip themselves unless `AF_TEST_DATABASE_URL` is set; in a Workspace,
 `af-db url` provides one — see `docs/build/10-development.md` §10.4. No Docker in the workspace.
 The full build/reflect matrix is `docs/build/10-development.md`.
+
+### Before a push
+
+The whole-module commands above are what CI runs; locally, scope the run to what you changed.
+A module-wide or `-race -count=3` run on this shared host times out under load (measured:
+10-minute timeouts at a load average of about 22), and CI is the full-suite gate anyway.
+
+- Run the packages you touched with plain `go test -count=1`; narrow a large package with `-run`.
+- Also run the structural tests, because the goldens and contract tests live there, and a change
+  far from them can still break them:
+  - `workspace/agent/internal/statemig`: `TestEveryStateStoreIsInEntries`
+  - both module roots: `TestWireMapGolden`, `TestMainFilesAllowlist`
+  - `workspace/agent` root: `TestRouteCatalogSnapshot`, and `TestEveryTestBinaryIsGuarded`
+    when you add a package with tests (each needs a `TestMain` that calls `testguard.Run`)
+  - both module roots, when routes change: `TestRouteTableGolden` (a `-run` on the root
+    package would otherwise skip it)
+
+  Then `go vet`, the `gofmt -l` output check (see below) and `.githooks/pre-commit`.
+- Use `-race` only for new or changed tests that exercise goroutines, locks or shared state,
+  scoped with `-run` and `-count=1`. Use `-count=3` only when chasing a flake. Never run the
+  `control-plane` root package under `-race` locally: `ci.yml` measures it at over 45 minutes.
+- CI covers the rest: the `go-race` job in `ci.yml` runs `-race` on the goroutine-heavy packages
+  in its matrix, `go-race-nightly.yml` runs both whole modules under `-race`, and the regular
+  jobs run the full suites.
 
 ## Verifying your own work
 
@@ -166,7 +219,10 @@ evidence. Pass `--label` when you file it: one of `bug` / `enhancement` /
 `needs-decision` (waits on the owner's decision or an ADR; first body line states the question with its options) or `blocked` (waits on
 something outside the issue; first body line `Waiting on: <what>, <when / #N>`) where
 they apply. Close an issue with a three-line comment: evidence, why, and what would
-reopen it. An issue is public the moment it is filed and skips the secret scans, so no
+reopen it. A live check still owed does not keep an implemented issue open: the last
+PR says `Closes #N`, carries `needs-live-run` and holds the steps in `## Live check`; only
+a check that needs something the release's sandbox pass lacks (real hardware, an outside
+account, a real usage limit) stays as an open `needs-live-run` issue. An issue is public the moment it is filed and skips the secret scans, so no
 real hostnames, account IDs or tokens. Full rule: `docs/CONVENTIONS.md` §10.
 
 ## Running the Console tests

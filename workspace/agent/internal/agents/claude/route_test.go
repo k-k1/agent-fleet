@@ -279,7 +279,7 @@ func TestRouteLaunchRefusedOnSettingsConflict(t *testing.T) {
 			}
 			// Control: no selection, same file, the launch is exactly what it was.
 			plain := session.Meta{Kind: session.KindClaude, Name: "sc-plain", Dir: dir}
-			if plan, err := launchOf(t, plain); err != nil || len(plan.Env) != 0 || strings.HasPrefix(plan.Program, "env -u ") {
+			if plan, err := launchOf(t, plain); err != nil || len(plan.Env) != 0 || strings.Contains(plan.Program, "-u CLAUDE_CODE_OAUTH_TOKEN") {
 				t.Errorf("%s %s: an empty selection was affected: %v %+v", layer, body, err, plan)
 			}
 			_ = os.Remove(path)
@@ -522,7 +522,7 @@ func TestApprovalsAreSerialised(t *testing.T) {
 // The refusal names the place the key is really entered.
 func TestNoAPIKeyRefusalNamesTheRealSettingsPath(t *testing.T) {
 	msg := noAPIKey().Message
-	if !strings.Contains(msg, "Settings > Connections > Agents > the OpenCode card > API keys") || strings.Contains(msg, "provider keys") {
+	if !strings.Contains(msg, "Settings > Connections > Model credentials > Anthropic API key") || strings.Contains(msg, "provider keys") {
 		t.Errorf("refusal = %q", msg)
 	}
 }

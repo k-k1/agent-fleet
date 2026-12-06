@@ -16,6 +16,8 @@ import * as fx from "./fixtures.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.resolve(HERE, "../../dist");
+// The Agent's kind catalogue as checked in; the live answer adds routes and the access summary.
+const KIND_SNAPSHOT = JSON.parse(fs.readFileSync(path.resolve(HERE, "../../../control-plane/internal/agentkinds/catalog.json"), "utf8")).kinds;
 
 const argv = process.argv.slice(2);
 const arg = (name, dflt) => {
@@ -44,6 +46,11 @@ const FLEET_LANES = Number(arg("fleet-lanes", "0")) || 0;
 const DEMO_NAME = argv.includes("--demo") ? arg("demo", "day") : "";
 if (DEMO_NAME && !/^[a-z]+$/.test(DEMO_NAME)) throw new Error(`--demo: bad scenario name ${DEMO_NAME}`);
 const DEMO = DEMO_NAME ? (await import(`./demo/${DEMO_NAME}.mjs`)).fixtures(LOCALE, fx) : null;
+// The Model access pages (SHOT_MODEL_ACCESS=<rules>, SHOT_PROVIDED=<state>, fixtures.mjs
+// modelAccess). SHOT_MODEL_ACCESS_SUPER=1 makes the caller the deployment administrator, whose
+// account menu offers the admin modal.
+const MODEL_ACCESS = process.env.SHOT_MODEL_ACCESS ? fx.modelAccess(process.env.SHOT_MODEL_ACCESS, process.env.SHOT_PROVIDED || "off") : null;
+const MA_SUPER = !!MODEL_ACCESS && process.env.SHOT_MODEL_ACCESS_SUPER === "1";
 // The memory pages of the user guide: their own memory set, served only in a run that asks.
 const MEM_GUIDE = !!process.env.SHOT_MEMORY_GUIDE;
 
@@ -82,7 +89,7 @@ const exact = {
   "/api/tenants": () => ({
     tenants: [{ slug: "demo", name: "Demo Team", role: ADMIN ? "tenant_admin" : "member" }],
     // The operate guide's pages (SHOT_OPERATE_*) are the deployment administrator's.
-    super_admin: ["SHOT_OPERATE_RUN", "SHOT_OPERATE_SIGNIN", "SHOT_OPERATE_SECURE", "SHOT_OPERATE_KEYS", "SHOT_OPERATE_GPU", "SHOT_OPERATE_ENGINES"].some((k) => !!process.env[k]),
+    super_admin: MA_SUPER || ["SHOT_OPERATE_RUN", "SHOT_OPERATE_SIGNIN", "SHOT_OPERATE_SECURE", "SHOT_OPERATE_KEYS", "SHOT_OPERATE_GPU", "SHOT_OPERATE_ENGINES"].some((k) => !!process.env[k]),
   }),
   // SHOT_AGENT_SILENT: the Agent has stopped answering, so the bar shows the "Not responding" badge
   // (guide scene ws-agent-silent). The getting-started pages (SHOT_START_GUIDE=stale) show the bar's
@@ -104,7 +111,9 @@ const exact = {
             ? []
             : FLEET_LANES
             ? fx.sessionsBig(LOCALE, FLEET_LANES)
-            : process.env.SHOT_SESSIONS_GUIDE
+            : process.env.SHOT_ACTIVE_GUIDE
+              ? fx.sessionsActiveGuide(LOCALE)
+              : process.env.SHOT_SESSIONS_GUIDE
               ? fx.sessionsBudgetStopped(LOCALE)
               : fx.sessions(LOCALE),
         },
@@ -115,6 +124,13 @@ const exact = {
   "/api/fleet-graph": () => (FLEET_LANES ? fx.fleetGraphBig(LOCALE, FLEET_LANES) : fx.fleetGraph(LOCALE)),
   "/api/cleanup/archives": () => ({ archives: fx.cleanupArchives(LOCALE) }),
   "/api/repos": () => ({ repos: fx.repos(LOCALE) }),
+  // The Start hub asks it to tell whether the Agent can start in a space (ADR 0142).
+  "/api/spaces": () => ({ spaces: process.env.SHOT_ACTIVE_GUIDE ? fx.spacesActiveGuide(LOCALE) : [] }),
+  // The live kind catalogue (GET /agents/kinds): the launch screens list only what it allows (ADR
+  // 0138 D10a) and launch nothing without a confirmed answer. SHOTS_ROUTE_POLICY picks a state:
+  // unset = nothing restricted; "keyonly" = claude on an Anthropic key alone; "none" = the policy
+  // allows nothing; "alloff" = the member switched every agent off.
+  "/api/agents/kinds": () => fx.liveKinds(KIND_SNAPSHOT, process.env.SHOTS_ROUTE_POLICY || ""),
   // Four connected agents: at five the launch dialog's per-card sub-label starts to
   // clip (real behavior — see the note in this directory's README), which reads as a
   // rendering bug in a screenshot.
@@ -222,14 +238,16 @@ const exact = {
     bitbucket: { configured: true },
     jira: { configured: true },
   }),
-  "/api/memos": () => (process.env.SHOT_CHATPAGES_GUIDE ? fx.chatPagesMemos(LOCALE) : fx.memos(LOCALE)),
-  "/api/memo-categories": () => fx.memoCategories(LOCALE),
+  "/api/memos": () =>
+    process.env.SHOT_AUTORUN_GUIDE ? fx.autorunMemos(LOCALE) : process.env.SHOT_CHATPAGES_GUIDE ? fx.chatPagesMemos(LOCALE) : fx.memos(LOCALE),
+  "/api/memo-categories": () => (process.env.SHOT_AUTORUN_GUIDE ? fx.autorunCategories(LOCALE) : fx.memoCategories(LOCALE)),
+  "/api/memo-queues": () => (process.env.SHOT_ACTIVE_GUIDE ? fx.queuesActiveGuide(LOCALE) : process.env.SHOT_AUTORUN_GUIDE ? fx.autorunQueues(LOCALE, ["waiting", "paused", "norep"].includes(process.env.SHOT_AUTORUN_GUIDE) ? process.env.SHOT_AUTORUN_GUIDE : "") : { tenantEnabled: false, queues: [] }),
   "/api/schedules": () =>
     process.env.SHOT_FLEET_GUIDE ? fx.fleetGuideSchedules(LOCALE) : fx.schedules(LOCALE),
   // agentMemory on: the memory scene's status header reads it, and nothing else on screen changes
   // with it (the palette gains a mode).
   // imageGeneration only for the user guide's settings shot (SHOT_IMAGE_SETTINGS): with it on, the
-  // Agents tab grows the provider order, which no other scene shows.
+  // Image generation page grows the provider order, which no other scene shows.
   // opencodeCatalog "go" only for the agent pages (SHOT_AGENTS_GUIDE): the OpenCode card then shows its
   // billing routes and keys instead of the bare off switch.
   "/api/env/ui-prefs": () => ({
@@ -291,7 +309,7 @@ const exact = {
   "/api/admin/tenants": () => {
     const d = ADMIN_RES ? fx.adminResTenants() : fx.adminTenants();
     // SHOT_OPERATE_SLOT_HOMES: the limits editor (and its slot-pool fields) is super_admin's view.
-    return process.env.SHOT_OPERATE_SIGNIN || process.env.SHOT_OPERATE_SECURE || process.env.SHOT_OPERATE_SLOT_HOMES ? { ...d, super_admin: true } : d;
+    return MA_SUPER || process.env.SHOT_OPERATE_SIGNIN || process.env.SHOT_OPERATE_SECURE || process.env.SHOT_OPERATE_SLOT_HOMES ? { ...d, super_admin: true } : d;
   },
   // Admin › Slots of the operate guide (SHOT_OPERATE_KEYS): an ecs-ec2 pool with an outdated, a
   // reserved and a wedged slot. Without it the route stays unhandled and the tab is hidden.
@@ -319,11 +337,13 @@ const exact = {
         "/api/admin/mcp-servers": () => ({ servers: [] }),
         "/api/admin/tenants/demo/external-memory": () => ({ enabled: true }),
         "/api/admin/tenants/demo/watch-sources": () => ({ enabled: false }),
+        "/api/admin/tenants/demo/memo-queues": () => ({ enabled: false }),
       }
     : {}),
   // Admin › Inference engines for the operate engine pages (SHOT_OPERATE_ENGINES): a deployment
   // whose only image engine is a ComfyUI on the LAN, set from the panel over an AF_COMFY_URL.
   ...(process.env.SHOT_OPERATE_ENGINES ? { "/api/admin/engines": () => fx.operateEnginesLan() } : {}),
+  ...(process.env.SHOT_OPERATE_GPU ? { "/api/admin/engines": fx.operateGpuEngines } : {}),
   // Admin › Appearance for the operate pages (SHOT_OPERATE_RUN): a staging deployment branded
   // violet from this screen, over an environment that names none.
   ...(process.env.SHOT_OPERATE_RUN === "1"
@@ -558,6 +578,16 @@ const exact = {
   // The settings pages (SHOT_SETTINGS_GUIDE): both speech engines ready, so the read-aloud tab
   // shows its VOICEVOX rows. Without it the status stays unknown, as it always was.
   ...(process.env.SHOT_SETTINGS_GUIDE ? { "/api/tts/status": () => fx.settingsTtsStatus() } : {}),
+  // Web Push switched on (SHOT_SETTINGS_PUSH), no device subscribed, every switch on: the "Push to this
+  // device" section is absent without a key. A separate flag, because the section also lands under the
+  // kind table and would push the settings-notifications clip out of its viewport.
+  ...(process.env.SHOT_SETTINGS_PUSH
+    ? {
+        "/api/push/config": () => ({ publicKey: "BDemoKeyForScreenshotsOnlyNotARealVapidKey" }),
+        "/api/push/subscriptions": () => ({ subscriptions: [] }),
+        "/api/push/prefs": () => ({ off: [], offOrigins: [] }),
+      }
+    : {}),
   "/api/internal-git/repos": () => ({ repos: process.env.SHOT_CODE_GUIDE ? fx.codeGuideInternalRepos() : [] }),
   // The clone dialog's picker for the code pages (SHOT_CODE_GUIDE): Bitbucket's repositories and
   // the branches of the one the scene picks.
@@ -650,6 +680,9 @@ const exact = {
 };
 
 const re = [
+  // The memo auto-run pages of the user guide (SHOT_AUTORUN_GUIDE): the run history of the category.
+  ...(process.env.SHOT_ACTIVE_GUIDE ? [[/^\/api\/memo-queues\/shot-active-[^/]+\/deliveries$/, () => []]] : []),
+  ...(process.env.SHOT_AUTORUN_GUIDE ? [[/^\/api\/memo-queues\/[^/]+\/deliveries$/, () => fx.autorunDeliveries()]] : []),
   // The tenant administrator's guide pages (SHOT_ADMIN_GUIDE, with SHOTS_ADMIN): a roster with a
   // card that needs attention and the tenant-settings screens with fictional values. Listed
   // first so these win over the plain member routes below.
@@ -936,6 +969,12 @@ const server = http.createServer((req, res) => {
     const phase = url.searchParams.get("phase") || "";
     res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
     res.end(JSON.stringify(DEMO.setPhase(phase)));
+    return;
+  }
+  const ma = MODEL_ACCESS?.(p, req.method);
+  if (ma) {
+    res.writeHead(ma.status, { "content-type": ma.type, "cache-control": "no-store" });
+    res.end(ma.body);
     return;
   }
   if (p.startsWith("/api/")) {

@@ -3,21 +3,21 @@
 .pick-muted {
   color: var(--dialog-muted, var(--muted));
   margin: 4px 0;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .pick-field {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 .pick-field > span:first-child {
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 .pick-field select {
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 /* Provider tabs. */
@@ -33,10 +33,10 @@
   border-radius: 4px;
   padding: 3px 10px;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   cursor: pointer;
 }
-.provider-tabs .prov.active {
+.provider-tabs .prov.prov--active {
   color: var(--fg);
   border-color: var(--accent);
 }
@@ -58,7 +58,7 @@
   border-radius: 4px;
   padding: 5px 8px;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .branch-list {
   list-style: none;
@@ -115,7 +115,7 @@
 }
 /* Selected/current row — the old design: accent text, no fill (the ● prefix
    inherits the accent, matching the old console). */
-.branch-item.current {
+.branch-item.branch-item-current {
   color: var(--accent);
   cursor: default;
 }
@@ -132,7 +132,7 @@
   flex: 1;
   min-width: 0;
   font-family: var(--mono);
-  font-size: 13px;
+  font-size: var(--fs-13);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -160,11 +160,11 @@
 .bi-time {
   flex: none;
   color: var(--muted2);
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .bi-subject {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -186,7 +186,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 1px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .dirpick-seg {
   display: inline-flex;
@@ -203,7 +203,7 @@
   background: transparent;
   color: var(--fg);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-13);
   cursor: pointer;
 }
 .dirpick-crumb:hover {
@@ -224,7 +224,7 @@
 }
 /* Group heading (repositories / folders) inside the picker list. */
 .dirpick-head {
-  font-size: 10px;
+  font-size: var(--fs-10);
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -245,7 +245,7 @@
   background: transparent;
   color: var(--fg);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-13);
   text-align: left;
   cursor: pointer;
   min-width: 0;
@@ -267,7 +267,7 @@
 /* Branch chip on a folder that is a git working copy. */
 .dirpick-branch {
   flex: none;
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--muted);
   background: var(--btn);
   border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
@@ -289,10 +289,10 @@
   gap: 6px;
   color: var(--muted);
   padding: 10px 8px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .dirpick-cur {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
   border-top: 1px solid var(--border);
   padding-top: 6px;
@@ -317,7 +317,7 @@
 .subdirpick-root {
   flex: none;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-13);
   max-width: 12em;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -332,7 +332,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 4px 8px;
   border-radius: 6px;
   cursor: pointer;
@@ -344,7 +344,7 @@
    disappear the moment the connection drops, taking the result with it. */
 .repo-job {
   padding: 6px 8px;
-  font-size: 13px;
+  font-size: var(--fs-13);
   border-radius: 6px;
 }
 .repo-job.settled {
@@ -362,7 +362,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.repo-job.running .repo-job-head > .codicon {
+.repo-job.repo-job-running .repo-job-head > .codicon {
   color: var(--accent);
 }
 .repo-job.settled .codicon-warning {
@@ -372,7 +372,7 @@
 .repo-job-error,
 .repo-job-hint {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
   margin-top: 2px;
   padding-left: 24px;
 }
@@ -398,7 +398,7 @@
 .repo-row:hover {
   background: var(--lp-hover-bg, var(--hover-bg));
 }
-.repo-row.active {
+.repo-row.repo-row--active {
   background: var(--lp-active-bg, var(--active-bg));
   box-shadow: inset 2px 0 0 var(--lp-accent, var(--accent));
 }
@@ -417,14 +417,19 @@
 .repo-info {
   position: relative;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  row-gap: 2px;
   min-width: 0;
 }
 /* Name + inline branch share the flexible slot; each ellipsizes on its own so a
    long branch can't push the chips/badges off the row. */
 .repo-id {
-  flex: 1;
+  /* The 9em basis is what the name is guaranteed before the chips/badges (flex:none) wrap to a
+     second line. Without it a row with several chips crushed the name to a few letters under
+     them (measured: "webshop" clipped, a worktree's branch cut to "fea" with the chips over it). */
+  flex: 1 1 9em;
   min-width: 0;
   display: inline-flex;
   align-items: center;
@@ -433,7 +438,7 @@
 /* Holds .repo-id plus, on a folded node, the session summary line under it. Takes over the
    flexible slot .repo-id had; the chips and badges stay centred beside both lines. */
 .repo-lines {
-  flex: 1;
+  flex: 1 1 9em;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -444,7 +449,7 @@
 }
 /* With a summary line the name/branch drops to a small muted first line. */
 .repo-lines.peeked .repo-name {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 .repo-peek {
@@ -452,9 +457,9 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
-.repo-peek.stopped {
+.repo-peek.repo-peek--stopped {
   opacity: 0.55;
 }
 .repo-peek-title {
@@ -474,7 +479,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: var(--fs-13);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -488,7 +493,7 @@
   flex: 0 1 auto;
   min-width: 2em;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -498,14 +503,14 @@
 .repo-lock {
   flex: none;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 /* Session sharing: badge showing that this working copy (repo/worktree) is currently
    shared with someone (paired with .repo-lock). */
 .repo-shared {
   flex: none;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .repo-state {
   flex: none;
@@ -516,40 +521,20 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 10px;
-  border-radius: 999px;
-  padding: 0 6px;
 }
-.repo-chip.dirty {
-  color: var(--warn);
-  background: color-mix(in srgb, var(--warn) 14%, transparent);
-}
+.repo-chip.dirty { --badge: var(--warn); --badge-mix: 16%; }
 .repo-chip.dirty .codicon {
   font-size: 7px;
 }
 /* Linked worktree HEAD vs its parent working copy's current HEAD. Kept apart
    from .ab because that chip is relative to the configured remote upstream. */
-.repo-chip.integration.same,
-.repo-chip.integration.unknown {
-  color: var(--muted);
-  background: color-mix(in srgb, var(--muted) 10%, transparent);
-}
-.repo-chip.integration.contained {
-  color: var(--ok);
-  background: color-mix(in srgb, var(--ok) 14%, transparent);
-}
-.repo-chip.integration.unmerged {
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-}
-.repo-chip.integration.diverged {
-  color: var(--warn);
-  background: color-mix(in srgb, var(--warn) 14%, transparent);
-}
+.repo-chip.integration.repo-chip--contained { --badge: var(--ok); --badge-mix: 16%; }
+.repo-chip.integration.repo-chip--unmerged { --badge: var(--accent); --badge-mix: 16%; }
+.repo-chip.integration.repo-chip--diverged { --badge: var(--warn); --badge-mix: 16%; }
 .repo-chip.ab {
   gap: 4px;
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  --badge: var(--accent);
+  --badge-mix: 16%;
 }
 /* The UI font is monospace, which centres the thin arrow in a full cell; pull the count in so
    the arrow reads as part of its number rather than a separate word. */
@@ -557,15 +542,9 @@
   margin-right: -0.15em;
 }
 /* origin is ahead and fast-forwards cleanly (behind only) */
-.repo-chip.ab.ff {
-  color: var(--ok);
-  background: color-mix(in srgb, var(--ok) 14%, transparent);
-}
+.repo-chip.ab.ff { --badge: var(--ok); }
 /* diverged from origin, so no fast-forward: a merge/rebase is needed (ahead + behind) */
-.repo-chip.ab.diverged {
-  color: var(--warn);
-  background: color-mix(in srgb, var(--warn) 14%, transparent);
-}
+.repo-chip.ab.diverged { --badge: var(--warn); }
 .repo-ords {
   padding: 0;
 }
@@ -575,7 +554,7 @@
    to just before this badge (span.unread-dot — rule in sessions.css). */
 .repo-sess-badge {
   flex: none;
-  font-size: 10px;
+  font-size: var(--fs-10);
   font-variant-numeric: tabular-nums;
   color: var(--muted);
   border: 1px solid var(--border);
@@ -609,39 +588,37 @@
   }
   .repo-row:hover .launch-wrap,
   .repo-row:focus-within .launch-wrap,
-  .repo-row .launch-wrap.open {
+  .repo-row .launch-wrap.launch-wrap--open {
     opacity: 1;
     pointer-events: auto;
   }
 }
-/* Touch layout: the launch button lives in-flow (no hover overlay), and the
-   trailing cluster (chips / sess badge / ords / launch) is all flex:none — a busy
-   row overflows the narrow phone drawer, crushing .repo-id to width 0 (the name
-   then paints under the chips) and pushing the launch button past .app-rail-scroll's
-   overflow-x clip, where it cannot be tapped. Wrap instead: the cluster drops
-   to a second line, right-aligned, and the buttons get a taller tap target. */
+/* Touch layout: the launch button lives in-flow (no hover overlay). The name and Launch share
+   the first line and the chips / badges / ords always take the second one, so a busy row never
+   pushes Launch under the name or past .app-rail-scroll's overflow-x clip, where it cannot be
+   tapped. The ::before is the forced line break; the buttons' taller tap target is set below the base rule. */
 @media (hover: none) {
-  .repo-info {
-    flex-wrap: wrap;
-    row-gap: 2px;
-  }
-  /* auto basis (not 0%) so the name claims its content width on line 1 and the
-     overflowing trailing items wrap below, instead of squeezing to nothing. */
-  .repo-id,
   .repo-lines {
-    flex: 1 1 auto;
+    order: -2;
   }
   .launch-wrap {
+    order: -1;
     margin-left: auto;
   }
-  .launch-main,
-  .launch-caret {
-    padding-top: 4px;
-    padding-bottom: 4px;
+  /* order 0, first in DOM order: the break sits after name + Launch and before every chip. */
+  .repo-info::before {
+    content: "";
+    flex: 0 0 100%;
+    height: 0;
+    margin-bottom: -2px; /* cancels row-gap when no chips follow, so a bare row stays one line tall */
   }
 }
 .launch-split {
   display: flex;
+  flex: none;
+  /* The buttons take their font from here (font: inherit); a bold heading would otherwise make the
+     Active view's copy wider than a Repositories row's. */
+  font-weight: 400;
 }
 /* Old .chip.launch look: accent text on the chip base, teal-ish border. */
 .launch-main,
@@ -650,7 +627,7 @@
   color: var(--accent);
   border: 1px solid #2f5a6a;
   font: inherit;
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 1.4;
   padding: 2px 8px;
   cursor: pointer;
@@ -666,6 +643,15 @@
   border-left: none;
   padding-left: 5px;
   padding-right: 5px;
+}
+/* Taller tap target on touch. Must stay after the base padding rule above: same specificity,
+   so an earlier copy loses and the buttons keep the desktop 2px. */
+@media (hover: none) {
+  .launch-main,
+  .launch-caret {
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
 }
 /* Old .chip.launch .codicon: the ▷ / ⌄ glyphs shrink below the 11px label so
    they don't inflate the chip height. */
@@ -713,31 +699,31 @@
 .launch-sec-head:hover {
   background: var(--btn-h);
 }
-.launch-sec.open .launch-sec-head {
+.launch-sec.launch-sec--open .launch-sec-head {
   border-radius: 6px 6px 0 0;
   border-bottom: 1px solid var(--border2, var(--border));
 }
 .launch-sec-chev {
   flex: none;
-  font-size: 12px;
+  font-size: var(--fs-12);
   opacity: 0.8;
 }
 .launch-sec-label {
   flex: none;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 600;
 }
 .launch-sec-sum {
   flex: 1;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--dialog-muted, var(--muted));
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  /* Wraps: the folded summary is the only place a choice (approvals, effort, ...) can be read
+     without opening the section, so a narrow dialog must not cut it off. */
+  overflow-wrap: anywhere;
 }
 /* A state that cannot be launched as-is, e.g. "existing branch, none selected". */
-.launch-sec-sum.warn {
+.launch-sec-sum.launch-sec-sum--warn {
   color: var(--warn);
 }
 /* Branch-rule warnings under the new-branch field (ADR 0103 decision 8). Advisory: the launch
@@ -746,7 +732,7 @@
   margin: -4px 0 0;
   padding: 0;
   list-style: none;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--warn);
 }
 .launch-branch-warns li {
@@ -756,7 +742,7 @@
 }
 .launch-sec-edit {
   flex: none;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--dialog-muted, var(--muted));
 }
 .launch-sec-body {
@@ -771,7 +757,7 @@
   flex-direction: column;
   gap: 6px;
   color: var(--warn);
-  font-size: 12px;
+  font-size: var(--fs-12);
   background: color-mix(in srgb, var(--warn) 10%, transparent);
   border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
   border-radius: 6px;
@@ -797,24 +783,6 @@
   border: 1px solid var(--btn-border);
   border-radius: 4px;
 }
-/* The mirror's skill list, dropped below the first-prompt field rather than over the agent and
-   model pickers above it. */
-.launch-prompt-field {
-  position: relative;
-}
-.launch-prompt-field > .mirror-skills {
-  top: calc(100% + 4px);
-  bottom: auto;
-  left: 0;
-  right: 0;
-}
-.launch-prompt-tools .mirror-skill-btn {
-  align-self: auto;
-  width: auto;
-  padding: 2px 8px;
-  border-color: var(--btn-border);
-  border-radius: 4px;
-}
 .launch-tmpl-btn {
   flex: none;
   display: inline-flex;
@@ -823,7 +791,7 @@
   padding: 2px 8px;
   border: 1px solid var(--btn-border);
   border-radius: 4px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 /* Same tile as the template button. On a phone the label goes and the icon stays, so the
    toolbar keeps to one row beside the field label. */
@@ -835,7 +803,7 @@
   padding: 2px 8px;
   border: 1px solid var(--btn-border);
   border-radius: 4px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 @media (max-width: 520px) {
   .launch-stash-label {
@@ -843,14 +811,14 @@
   }
 }
 .launch-stash-note {
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
   margin-bottom: 4px;
 }
-.launch-stash-note.warn {
+.launch-stash-note.launch-stash-note--warn {
   color: var(--warn);
 }
-.launch-tmpl-btn.on {
+.launch-tmpl-btn.launch-tmpl-btn--on {
   border-color: var(--accent);
   color: var(--accent);
 }
@@ -901,7 +869,7 @@
 }
 .launch-tmpl-group {
   padding: 4px 8px 2px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--tmpl-sub);
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -916,7 +884,7 @@
   font-size: 12.5px;
   color: var(--fg);
 }
-.launch-tmpl-item.sel {
+.launch-tmpl-item.launch-tmpl-item--sel {
   background: color-mix(in srgb, var(--accent) 18%, var(--btn));
 }
 .launch-tmpl-item-title {
@@ -954,7 +922,7 @@
 .launch-tmpl-note {
   padding: 8px;
   color: var(--tmpl-sub);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .launch-tmpl-preview {
   display: flex;
@@ -979,7 +947,7 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--fg);
 }
 .launch-tmpl-actions,
@@ -990,7 +958,7 @@
   gap: 4px;
 }
 .launch-tmpl-actions > span {
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .launch-tmpl-foot {
   display: flex;
@@ -1000,7 +968,7 @@
 }
 .launch-tmpl-keys,
 .launch-tmpl-hint {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--tmpl-sub);
 }
 .launch-tmpl-ask {
@@ -1025,7 +993,7 @@
 }
 .launch-tmpl-edit label {
   color: var(--tmpl-sub);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .launch-tmpl-edit textarea {
   resize: vertical;
@@ -1041,7 +1009,7 @@
 .launch-tmpl-scope-set legend {
   padding: 0;
   margin-bottom: 2px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--tmpl-sub);
 }
 .launch-tmpl-scope-set label {
@@ -1052,7 +1020,7 @@
 }
 .launch-tmpl-err {
   color: var(--err);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 /* ---- Start hub (StartModal, launch flow Ph2) ---- */
@@ -1097,7 +1065,7 @@
   gap: 1px;
 }
 .start-row-title {
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -1107,14 +1075,14 @@
   color: var(--accent);
 }
 .start-row-desc {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .start-row-meta {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
   flex: none;
 }
@@ -1122,12 +1090,206 @@
   color: var(--muted);
   flex: none;
 }
-/* Assistant sub-rows nested under the chat row. */
-.start-row.start-sub {
-  padding-left: 34px;
+/* The hub's accordion (ADR 0142 decision 5): exactly one section open, its body below its head. */
+.start-hub {
+  gap: 8px;
 }
-.start-primary-place {
-  background: color-mix(in srgb, var(--accent) 6%, transparent);
+.start-sec {
+  border: 1px solid var(--border2, var(--border));
+  border-radius: 8px;
+}
+.start-sec-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 12px;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.start-sec-head:hover {
+  background: var(--btn-h);
+}
+.start-sec--open .start-sec-head {
+  border-radius: 8px 8px 0 0;
+  border-bottom: 1px solid var(--border2, var(--border));
+}
+.start-sec-chev {
+  flex: none;
+  font-size: var(--fs-12);
+  color: var(--muted);
+}
+.start-sec-label {
+  font-size: var(--fs-13);
+  font-weight: 600;
+}
+.start-sec-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px 12px;
+}
+.start-space-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.start-place {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.start-place-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  color: var(--accent);
+  font-size: var(--fs-12);
+}
+.start-place-pick {
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 60%;
+}
+button.start-place-chip--btn {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  background: transparent;
+  cursor: pointer;
+}
+button.start-place-chip--gone {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+.start-place-chip-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.start-place-list {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  min-width: 240px;
+  max-width: min(420px, 80vw);
+  max-height: min(320px, 45dvh);
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.25);
+}
+.start-place-head {
+  padding: 6px 8px 2px;
+  color: var(--muted);
+  font-size: var(--fs-11);
+}
+.start-place-opt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  text-align: left;
+}
+.start-place-opt:hover,
+.start-place-opt--on {
+  background: var(--hover-bg);
+}
+/* A space's pick button, its rename pencil and its trash can, side by side. */
+.start-place-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.start-place-row .start-place-opt {
+  flex: 1;
+  min-width: 0;
+}
+.start-place-rename,
+.start-place-delete {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 6px;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.start-place-rename:hover,
+.start-place-delete:hover {
+  color: var(--fg);
+  background: var(--hover-bg);
+}
+.start-place-rename:focus-visible,
+.start-place-delete:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.start-place-opt-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.start-place-opt-tick {
+  color: var(--accent);
+}
+.start-place-busy {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--warn);
+  border-radius: 999px;
+  color: var(--warn);
+  font-size: var(--fs-11);
+}
+.start-space-busy {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.start-space-busy-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.start-place-more {
+  align-self: flex-start;
+  padding: 6px 8px;
+}
+.start-place input {
+  flex: 1;
+  min-width: 0;
+}
+.start-space-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+/* The 26em cap above is for the modal footer; in the Start hub the button has the whole row, and a
+   Japanese label ("... を始める") would otherwise wrap a single trailing character. balance spreads
+   a label that must wrap evenly over its lines. */
+.start-space-actions .ui-btn.launch-go {
+  max-width: 100%;
+  text-wrap: balance;
 }
 .start-repos {
   min-height: 0;
@@ -1144,7 +1306,7 @@
   display: block;
   padding: 18px 12px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
   text-align: center;
 }
 .ssm-instance-row {
@@ -1161,12 +1323,31 @@
   border-radius: 6px;
   background: color-mix(in srgb, var(--err) 8%, transparent);
   color: var(--fg);
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1.5;
 }
 /* "Back to start" — pinned left in the modal footer (hub back-navigation). */
 .launch-back {
   margin-right: auto;
+}
+
+/* Narrow dialogs: stack the footer with the primary last and full width (DOM order = visual
+   order, so Tab follows what is on screen), so the launch button (which
+   names agent and model) keeps its width instead of collapsing beside Back and Cancel. Same
+   breakpoint as the short label (NARROW_LAUNCH_QUERY in LaunchModal.tsx). */
+@media (max-width: 520px) {
+  footer.launch-foot {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  footer.launch-foot .launch-back {
+    margin-right: 0;
+  }
+  footer.launch-foot .ui-btn.launch-go {
+    max-width: none;
+    justify-content: center;
+    text-align: center;
+  }
 }
 
 /* The "start now" bridge on the clone-finished toast (Ph3). */
@@ -1186,7 +1367,7 @@
 }
 .pmcp-h {
   margin: 14px 0 6px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 600;
   color: var(--muted);
   text-transform: uppercase;
@@ -1225,7 +1406,7 @@
   padding: 6px 8px;
   border: 1px solid var(--border2, var(--border));
   border-radius: 6px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .pmcp-file-path {
   font-family: var(--mono);
@@ -1236,14 +1417,14 @@
   align-items: center;
   gap: 3px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .pmcp-file-state {
   margin-left: auto;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
-.pmcp-file-state.warn {
+.pmcp-file-state.pmcp-file-state--warn {
   color: var(--warn);
 }
 .pmcp-matrix-wrap {
@@ -1252,7 +1433,7 @@
 .pmcp-matrix {
   border-collapse: collapse;
   width: 100%;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .pmcp-matrix th,
 .pmcp-matrix td {
@@ -1278,7 +1459,7 @@
 .pmcp-cell {
   color: var(--muted);
 }
-.pmcp-cell.present {
+.pmcp-cell.is-present {
   color: var(--ok);
 }
 .pmcp-warning {
@@ -1287,7 +1468,7 @@
   gap: 6px;
   padding: 6px 8px;
   border-radius: 6px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1.45;
   border: 1px solid color-mix(in srgb, var(--warn) 40%, var(--border));
   background: color-mix(in srgb, var(--warn) 8%, transparent);
@@ -1298,7 +1479,7 @@
   background: color-mix(in srgb, var(--err) 8%, transparent);
 }
 .pmcp-badge-unverified {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--warn);
 }
 
@@ -1308,7 +1489,7 @@
   border: none;
   padding: 0;
   color: var(--accent);
-  font-size: 11px;
+  font-size: var(--fs-11);
   cursor: pointer;
   margin-left: auto;
 }
@@ -1345,7 +1526,7 @@
 .pmcp-panel-title {
   margin: 0;
   font-weight: 600;
-  font-size: 13px;
+  font-size: var(--fs-13);
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1360,7 +1541,7 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .pmcp-radio-group label {
   display: flex;
@@ -1399,7 +1580,7 @@
   border-radius: 999px;
   background: var(--bg2, transparent);
   color: var(--fg);
-  font-size: 12px;
+  font-size: var(--fs-12);
   cursor: pointer;
 }
 .pmcp-kind-chip-btn:hover {
@@ -1411,7 +1592,7 @@
   align-items: center;
   justify-content: space-between;
   margin: 0;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .pmcp-copy-target > span {
   display: inline-flex;
@@ -1423,7 +1604,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 400;
 }
 
@@ -1432,7 +1613,7 @@
 .svn-auth-url {
   display: block;
   overflow-wrap: anywhere;
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 4px 6px;
   border-radius: 4px;
   background: var(--code-bg, rgba(127, 127, 127, 0.12));
@@ -1449,7 +1630,7 @@
 }
 .wcdel-intro {
   margin: 0 0 10px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 .wcdel-list {
@@ -1480,13 +1661,13 @@
   opacity: 0.75;
 }
 .wcdel-name {
-  font-size: 13px;
+  font-size: var(--fs-13);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .wcdel-branch {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1494,12 +1675,12 @@
 }
 .wcdel-sess {
   margin-left: auto;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
   white-space: nowrap;
 }
 .wcdel-grade {
-  font-size: 10px;
+  font-size: var(--fs-10);
   padding: 1px 6px;
   border-radius: 9px;
   white-space: nowrap;
@@ -1523,7 +1704,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 2px 12px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--fg);
   min-width: 0;
 }
@@ -1552,7 +1733,7 @@
 .wcdel-why,
 .wcdel-result {
   margin: 2px 0 0 26px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
   display: flex;
   align-items: center;
@@ -1566,7 +1747,7 @@
   align-items: center;
   gap: 6px;
   margin-top: 10px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   cursor: pointer;
 }
 .wcdel-opt-sub {
@@ -1574,7 +1755,7 @@
   padding-left: 20px;
 }
 .wcdel-opt-hint {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 .wcdel-opt-hint.is-warn {
@@ -1588,7 +1769,7 @@
 .wcdel-summary {
   flex: 1;
   min-width: 0;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 .wcdel-warn {
@@ -1608,7 +1789,7 @@
 }
 .wcstop-intro {
   margin: 0 0 10px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 .wcstop-list,
@@ -1635,7 +1816,7 @@
   gap: 6px;
   margin: 0;
   padding: 4px 0 2px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
   min-width: 0;
 }
@@ -1667,7 +1848,7 @@
   color: var(--muted);
 }
 .wcstop-name {
-  font-size: 13px;
+  font-size: var(--fs-13);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1675,7 +1856,7 @@
 /* The state chip carries margin-left:auto itself, so the mode badge simply follows it. */
 .wcstop-mode {
   flex: none;
-  font-size: 10px;
+  font-size: var(--fs-10);
   padding: 1px 6px;
   border-radius: 9px;
   white-space: nowrap;
@@ -1697,7 +1878,7 @@
 .wcstop-why,
 .wcstop-result {
   margin: 2px 0 0 38px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
   display: flex;
   align-items: center;
@@ -1711,11 +1892,11 @@
   align-items: center;
   gap: 6px;
   margin-top: 10px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   cursor: pointer;
 }
 .wcstop-opt-hint {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 .wcstop-opt-hint.is-warn {
@@ -1729,7 +1910,7 @@
 .wcstop-summary {
   flex: 1;
   min-width: 0;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 .wcstop-warn {
@@ -1749,7 +1930,7 @@
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: 10px 12px;
 }
-.gitflow-prefixes .ui-field {
+.gitflow-prefixes > * {
   min-width: 0;
 }
 .gitflow-cmd,
@@ -1764,11 +1945,194 @@
 .gitflow-changes ul {
   margin: 4px 0 0;
   padding-left: 18px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .launch-gitflow-suggest {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
+}
+/* Inside a dialog the start-row secondary text takes the dialog's muted colour (the
+   `.ui-modal` specificity wins over the plain rules above whatever the import order). */
+.ui-modal .start-row-desc,
+.ui-modal .start-row-meta,
+.ui-modal .start-row-chev {
+  color: var(--dialog-muted);
+}
+
+/* The "run with" strip (RunWithStrip.tsx): attached under the first prompt, like a chat composer's
+   toolbar. Line 1 = agent + route chips, line 2 = the model row. */
+.run-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 6px;
+  border: 1px solid var(--border, #3a3a3a);
+  border-radius: 8px;
+}
+.run-strip-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+/* Line 1 fills the dialog: the agent chip keeps its content width, the route chip (the longest
+   text) takes the rest. The combo chip (narrow widths) fills the line the same way. */
+.run-strip-line1 {
+  flex-wrap: nowrap;
+}
+.run-chip--route,
+.run-chip--combo {
+  flex: 1 1 0;
+  min-width: 0;
+  justify-content: space-between;
+}
+.run-chip--agent {
+  flex: none;
+}
+.run-chip--route .run-chip-chev,
+.run-chip--combo .run-chip-chev {
+  margin-left: auto;
+  flex: none;
+}
+.run-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border: 1px solid var(--border, #3a3a3a);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 0.9em;
+}
+.run-chip[aria-expanded="true"] {
+  background: var(--hover, rgba(127, 127, 127, 0.15));
+}
+/* A route other than the default changes the billed account, so it is the one thing accented. */
+.run-chip--accent {
+  border-color: var(--accent, #d97706);
+  color: var(--accent, #d97706);
+}
+.run-chip--warn {
+  border-color: var(--warn, #dc2626);
+  color: var(--warn, #dc2626);
+}
+.run-chip--combo {
+  display: none;
+}
+.run-strip-panel {
+  padding-top: 4px;
+}
+.run-strip-panel[hidden] {
+  display: none;
+}
+.run-model {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.run-strip-line2 > .run-model {
+  flex: 1 1 100%;
+}
+.run-model--catalog > * {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+.run-model--claude .run-model-seg {
+  flex: 1 1 0;
+  min-width: 0;
+}
+/* Normal-height buttons that share the row by their label length; a long registered id ellipsizes
+   (its full id is the tooltip). */
+.run-model--claude .run-model-seg .seg-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.run-model--claude > .run-model-info {
+  flex-basis: 100%;
+}
+.run-model-divider {
+  align-self: stretch;
+  width: 1px;
+  margin: 2px 4px;
+  background: var(--border, #3a3a3a);
+}
+.run-model-more {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+.run-model-more select {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.run-model-more-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border: 1px solid var(--border, #3a3a3a);
+  border-radius: 6px;
+}
+.run-model-narrow {
+  display: none;
+}
+/* Narrow widths: line 1 folds to one chip, line 2 to one select. */
+@media (max-width: 520px) {
+  .run-chip--agent,
+  .run-chip--route {
+    display: none;
+  }
+  .run-chip--combo {
+    display: inline-flex;
+  }
+  .run-model-narrow {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .run-model--claude .run-model-seg,
+  .run-model--claude .run-model-more {
+    display: none;
+  }
+  .run-model-narrow {
+    display: inline-block;
+  }
+}
+
+/* The launch button names agent and model, so it never clips them: a long registered id wraps
+   onto a second line instead of pushing the footer's other buttons out (the full text is also
+   its tooltip). */
+.ui-btn.launch-go {
+  min-width: 0;
+  max-width: min(100%, 26em);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.run-model-more:focus-within .run-model-more-label {
+  outline: 2px solid var(--accent, #3b82f6);
+  outline-offset: 1px;
+}
+
+/* Held-draft retry toast: "Review draft" and, while an upload or send runs, a cancel button sit
+   beside the message. On a ~320px toast they wrap under it instead of running past the edge. */
+.launch-retry-toast {
+  flex-wrap: wrap;
+}
+.launch-retry-toast-txt {
+  flex: 1 1 12em;
 }

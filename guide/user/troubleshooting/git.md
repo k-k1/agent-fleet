@@ -7,29 +7,29 @@ source_of_truth: "the Console's Settings > Git hosting and the clone screen"
 
 English | [日本語](git.ja.md)
 
-Find the cause and the fix when cloning a repository, authenticating to a private repository, or fetching submodules does not work.
+Diagnose and resolve failures when cloning a repository, authenticating to a private repository, or fetching submodules.
 
 ## Cloning fails
 
-- **Check the connection.** A private repository needs GitHub or Bitbucket connected first. In ⚙ Settings → Git hosting, see whether that service says **"Not connected"** ([Connect a Git service](../code/connect-git.md))
-- **Check the spelling of the URL and the branch name.**
-- If submodules fail, the parent clone still succeeds. For submodules, see the section below
+- **Verify the Git connection.** Accessing a private repository requires connecting GitHub or Bitbucket first. Under **⚙ Settings → Git hosting**, check whether the service says **"Not connected"** ([Connect a Git service](../code/connect-git.md)).
+- **Check the repository URL and branch name for typos.**
+- Even if submodule fetching fails, the parent clone still succeeds. See the submodule section below for recovery.
 
 ## A private repository gives an authentication error
 
-In ⚙ Settings → Git hosting, check that the service is **"Connected"**.
+Under **⚙ Settings → Git hosting**, confirm that the service shows **"Connected"**.
 
-- If it is not, connect with OAuth or a token. Once connected, cloning and pushing work without entering a token
-- If it is connected and still fails, read the message on the card. What to do about **"GitHub could not renew this connection: …"**, or a token Bitbucket rejects, is in [Connect a Git service](../code/connect-git.md#when-it-goes-wrong)
+- If it is not connected, connect using OAuth or a token. Once connected, cloning and pushing work without entering a token manually.
+- If it is connected and still fails, read the message on the service card. Fixes for **"GitHub could not renew this connection: …"** or rejected Bitbucket tokens are in [Connect a Git service](../code/connect-git.md#troubleshooting).
 
 ## A session says the submodules are missing or broken
 
-A large submodule may not finish fetching before the session starts. The fetch carries on in the background, and a notification arrives when it is done.
+Large submodules may still be downloading when the session starts. Fetching continues in the background, and a notification arrives upon completion.
 
-- A submodule left half-fetched is repaired the next time a session starts in that working copy
-- To fix it right away, run `git submodule update --init --recursive` in that working copy in a terminal
+- A partially fetched submodule is automatically repaired the next time a session starts in that working directory.
+- To repair it immediately, open a terminal in that working directory and run `git submodule update --init --recursive`.
 
-The details are in [Clone a repository](../code/clone.md#when-it-goes-wrong).
+See [Clone a repository](../code/clone.md#troubleshooting) for details.
 
 ## Related
 

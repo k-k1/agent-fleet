@@ -104,6 +104,14 @@
   flex-direction: column;
 }
 
+.flow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex-basis: 100%;
+}
+
 .flow .region-select .cinput {
   max-width: 22em;
 }
@@ -236,7 +244,7 @@
   cursor: pointer;
 }
 
-.gh-src label.off {
+.gh-src label.gh-src--off {
   opacity: 0.55;
   cursor: default;
 }

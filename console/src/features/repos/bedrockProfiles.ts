@@ -41,21 +41,28 @@ export function regionOk(region: string): boolean {
   return r === "" || (REGION_RE.test(r) && !r.startsWith("cn-"));
 }
 
-/** The member's marked profiles, loaded once while enabled. null until the answer arrives, []
- *  when it failed or none is marked: the bedrock route is then not offered at all. */
-export function useModelRouteProfiles(enabled: boolean): ModelRouteProfile[] | null {
-  const [profiles, setProfiles] = useState<ModelRouteProfile[] | null>(null);
+/** The member's marked profiles, loaded while enabled and again whenever identity changes. null
+ *  until this principal's answer arrives, [] when it failed or none is marked: the bedrock route
+ *  is then not offered at all. */
+export function useModelRouteProfiles(enabled: boolean, identity = ""): ModelRouteProfile[] | null {
+  // The answer is kept with the principal it was asked for (identity, the caller's tenant and
+  // member), and returned only to that principal: on the render where it has just changed, the
+  // previous one's profiles are never handed out, even before the effect below has run. Taken as
+  // an argument so this module stays free of the tenant store, which many screens' tests import
+  // it without.
+  const [answer, setAnswer] = useState<{ owner: string; profiles: ModelRouteProfile[] } | null>(null);
   useEffect(() => {
     if (!enabled) return;
     let live = true;
+    const owner = identity;
     api("api/ssm/profiles")
-      .then((d) => live && setProfiles(markedProfiles(d)))
-      .catch(() => live && setProfiles([]));
+      .then((d) => live && setAnswer({ owner, profiles: markedProfiles(d) }))
+      .catch(() => live && setAnswer({ owner, profiles: [] }));
     return () => {
       live = false;
     };
-  }, [enabled]);
-  return enabled ? profiles : null;
+  }, [enabled, identity]);
+  return enabled && answer?.owner === identity ? answer.profiles : null;
 }
 
 /** The create body's `route` object: the id, and the connection only when the route takes one. */
@@ -75,6 +82,24 @@ export function routeModelFilter(kind: string, route: string): ((id: string) => 
   const own = agentOf(kind).routeModelPrefix?.[route] ?? "";
   if (own) return (id) => id.startsWith(own) && id.length > own.length;
   return (id) => !prefixes.some((p) => id.startsWith(p));
+}
+
+/** The model to send with a launch that names no route: `model` itself, or "" (the kind's own
+ *  default) when it is a model that runs only on a route, which a remembered last model can be
+ *  after a launch on that route. */
+export function routelessModel(kind: string, model: string): string {
+  const ok = routeModelFilter(kind, "");
+  return !ok || ok(model) ? model : "";
+}
+
+/** The model a quick launch sends. With a route named, `model` as it is. With none, a remembered
+ *  route-only model cannot be sent, and dropping it would leave the launch with no model and no
+ *  route, which a restricted policy refuses: "dialog" opens the launch dialog instead, where a
+ *  model can be chosen. */
+export function quickLaunchModel(kind: string, model: string, hasRoute: boolean): { model: string } | "dialog" {
+  if (hasRoute) return { model };
+  const sent = routelessModel(kind, model);
+  return model && !sent ? "dialog" : { model: sent };
 }
 
 // The system inference profile scopes Claude Code passes through; the Agent's list

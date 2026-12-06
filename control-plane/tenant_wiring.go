@@ -174,6 +174,14 @@ func (a adminAPI) setTenantWatchSources(w http.ResponseWriter, r *http.Request) 
 	a.srv().SetTenantWatchSources(w, r)
 }
 
+func (a adminAPI) tenantMemoQueues(w http.ResponseWriter, r *http.Request) {
+	a.srv().TenantMemoQueues(w, r)
+}
+
+func (a adminAPI) setTenantMemoQueues(w http.ResponseWriter, r *http.Request) {
+	a.srv().SetTenantMemoQueues(w, r)
+}
+
 func (a adminAPI) tenantSlotClass(w http.ResponseWriter, r *http.Request) {
 	a.srv().TenantSlotClass(w, r)
 }
@@ -326,6 +334,17 @@ func (d cpTenant) ResolveSlotClass(ctx context.Context, ws store.Workspace) (str
 	return d.m.resolveSlotClass(ctx, ws)
 }
 
+func (d cpTenant) ResolveNextStart(ctx context.Context, ws store.Workspace) (tenantsrv.NextStart, bool) {
+	ns := d.m.resolveNextStart(ctx, ws)
+	if len(ns.baseLadder) == 0 {
+		return tenantsrv.NextStart{}, false
+	}
+	return tenantsrv.NextStart{
+		SlotClass: ns.SlotClass, MemMiB: ns.baseLadder[rungIndex(ns.baseLadder, ns.MemBytes)].MemMiB,
+		Source: ns.Source, Until: ns.Until,
+	}, true
+}
+
 func (d cpTenant) PoolBudget(ctx context.Context, overrideTenantID string, overrideMax int) (runtime.PoolBudget, bool, error) {
 	return d.m.poolBudget(ctx, overrideTenantID, overrideMax)
 }
@@ -394,10 +413,13 @@ func (d cpTenant) LimitsFor(ctx context.Context, tenantID string) tenantsrv.Limi
 	return tenantLimitsOut(parseLimits(t.Limits))
 }
 
-func (d cpTenant) StoreTenantLimits(ctx context.Context, tenantID string, l tenantsrv.Limits) error {
+func (d cpTenant) StoreTenantLimits(ctx context.Context, tenantID string, l tenantsrv.Limits, memoRunLimit *int) error {
 	lj, err := json.Marshal(tenantLimitsIn(l))
 	if err != nil {
 		return err
+	}
+	if memoRunLimit != nil {
+		return d.m.store.SetTenantLimitsWithMemoRunLimit(ctx, tenantID, string(lj), *memoRunLimit)
 	}
 	return d.m.store.SetTenantLimits(ctx, tenantID, string(lj))
 }
@@ -418,6 +440,9 @@ func tenantLimitsOut(l tenantLimits) tenantsrv.Limits {
 		MaxWorkspaceDiskGB:           l.MaxWorkspaceDiskGB,
 		SlotClass:                    l.SlotClass,
 		AllowedSlotClasses:           l.AllowedSlotClasses,
+		BoostEnabled:                 l.BoostEnabled,
+		BoostMaxMemMiB:               l.BoostMaxMemMiB,
+		BoostMonthlyHours:            l.BoostMonthlyHours,
 		SessionIdleTimeout:           l.SessionIdleTimeout,
 		WSIdleTimeout:                l.WSIdleTimeout,
 		InteractionIdleTimeout:       l.InteractionIdleTimeout,
@@ -446,6 +471,9 @@ func tenantLimitsIn(l tenantsrv.Limits) tenantLimits {
 		MaxWorkspaceDiskGB:           l.MaxWorkspaceDiskGB,
 		SlotClass:                    l.SlotClass,
 		AllowedSlotClasses:           l.AllowedSlotClasses,
+		BoostEnabled:                 l.BoostEnabled,
+		BoostMaxMemMiB:               l.BoostMaxMemMiB,
+		BoostMonthlyHours:            l.BoostMonthlyHours,
 		SessionIdleTimeout:           l.SessionIdleTimeout,
 		WSIdleTimeout:                l.WSIdleTimeout,
 		InteractionIdleTimeout:       l.InteractionIdleTimeout,
@@ -478,3 +506,24 @@ func (a adminAPI) setTenantMCPOAuth(w http.ResponseWriter, r *http.Request) {
 	a.srv().SetTenantMCPOAuth(w, r)
 }
 func (d cpTenant) MCPOAuthServed() bool { return d.m.mcpOAuthServed.Load() }
+
+// cpRoutePolicy is internal/routepolicysrv's view of the CP: the store and the role gates.
+type cpRoutePolicy struct{ memberAuth }
+
+func (c cpRoutePolicy) Store() store.Store { return c.mgr.store }
+
+func (c cpRoutePolicy) SuperAdminFor(w http.ResponseWriter, r *http.Request) (store.Identity, bool) {
+	return c.superAdminFor(w, r)
+}
+
+func (c cpRoutePolicy) TenantAdminFor(w http.ResponseWriter, r *http.Request, slug string) (store.Identity, store.Tenant, bool) {
+	return c.tenantAdminFor(w, r, slug)
+}
+
+func (c cpRoutePolicy) VerifyBridge(ctx context.Context, signKey []byte, token string, verify func([]byte, string) (string, bool)) (string, bool) {
+	return c.mgr.verifyBridge(ctx, signKey, token, verify)
+}
+
+func (c cpRoutePolicy) IsSystemTenantSlug(slug string) bool { return isSystemTenantSlug(slug) }
+
+func (c cpRoutePolicy) SigningRoot() []byte { return c.mgr.tokenSigningRoot() }

@@ -8,7 +8,7 @@ source_of_truth: "af-memory --help, from the workspace-agent in the workspace"
 English | [日本語](af-memory.ja.md)
 
 Works with Agent Fleet memory from the workspace's terminal: list the changes, import Claude Code's and muse's memory,
-write back to Claude Code, and lint. Every command asks the workspace's Agent, so the same switch and secret scan as in the Console apply.
+write back to Claude Code, lint, list promotion candidates and propose one to the repository. Every command asks the workspace's Agent, so the same switch and secret scan as in the Console apply.
 The Console flow is in [Import and export memory](../../user/memory/import-export.md).
 
 ## Synopsis
@@ -23,12 +23,14 @@ af-memory muse-import --scope personal --into-user [--dry-run]
 af-memory export-sources
 af-memory export --project <id or name> [--dry-run] [--overwrite <name>]...
 af-memory lint [--user | --project <id or name>] [--json] [--apply]
+af-memory promote-candidates [--project <id or name>] [--days N] [--json]
+af-memory promote-proposal --project <id or name> --name <memory> [--file <path.md>] [--section <heading>] [--days N] [--json | --patch]
 af-memory --help
 ```
 
 ## Subcommands
 
-| Subcommand | What it does | Writes |
+| Subcommand | Purpose | Writes |
 |---|---|---|
 | `changes` | Lists the changes to Agent Fleet memory, newest first | No |
 | `import-sources` | Lists the Claude projects that can be imported | No |
@@ -38,6 +40,8 @@ af-memory --help
 | `export-sources` | Lists the projects that can be written back to Claude Code | No |
 | `export` | Writes a project's memory back into Claude Code's own memory | Yes, without `--dry-run` |
 | `lint` | Checks the memories and prints a report | Only with `--apply` |
+| `promote-candidates` | Lists the project memories worth proposing to the repository's documents | No |
+| `promote-proposal` | Builds the proposed change for one candidate: document, section, text, scans and a patch | No |
 | `--help` (`-h`, `help`) | Prints the usage | No |
 
 ## Exit status
@@ -68,7 +72,7 @@ Prints up to `N` published changes, newest first. The default is 30.
 Each line holds the time, the operation, `<project>/<name>` (`user/<name>` for user-wide memory), and the author kind and session.
 A change that fails the secret scan is not printed; the count is given at the end.
 
-## import-sources, import
+## import-sources and import
 
 Imports the memory the workspace's Claude Code kept for a project into Agent Fleet memory.
 
@@ -111,10 +115,10 @@ progress: 2/2
 done: 2 imported, 0 skipped
 ```
 
-- **Importing needs the Agent Fleet memory switch on.** `--dry-run` works while it is off
-- An item whose file changed since the preview, for instance, is skipped (`skipped`) with its reason, and the command exits with status 1
+- **Importing needs the Agent Fleet memory switch on.** `--dry-run` works while it is off.
+- An item whose file changed since the preview, for instance, is skipped (`skipped`) with its reason, and the command exits with status 1.
 
-## muse-import-sources, muse-import
+## muse-import-sources and muse-import
 
 Imports Muse Code's notes.
 
@@ -133,16 +137,16 @@ af-memory muse-import --scope personal --into-user [--dry-run]
 
 | Store | Reads | Pass to `--dir` | Imports into |
 |---|---|---|---|
-| `project` | The working copy's `.agents/memory` | The working copy's directory name | That working copy's project |
-| `personal_project` | muse's folder per working copy under `~/.local/share/muse/memory/projects` | The name `muse-import-sources` prints | The matching working copy's project |
+| `project` | The checkout’s `.agents/memory` | The checkout directory’s name | The checkout’s project |
+| `personal_project` | The checkout-specific folder under muse’s `~/.local/share/muse/memory/projects` | The name `muse-import-sources` prints | The matching checkout’s project |
 | `personal` | `~/.local/share/muse/memory/personal` | Nothing | Your user-wide memory |
 
-- The statuses are those of `import`, plus `diverged` (Agent Fleet has its own version; not imported)
-- A file git tracks is marked `(shared: git tracks this file, teammates may have it)`
-- A note without frontmatter is marked `(no frontmatter: …)`; its name is the file name and its description the first line
-- The switch and the secret scan are those of `import`
+- The statuses are those of `import`, plus `diverged` (Agent Fleet has its own version; not imported).
+- A file git tracks is marked `(shared: git tracks this file, teammates may have it)`.
+- A note without frontmatter is marked `(no frontmatter: …)`; its name is the file name and its description the first line.
+- The switch and the secret scan are those of `import`.
 
-## export-sources, export
+## export-sources and export
 
 Writes a project's Agent Fleet memory back into Claude Code's own memory, once. The Agent Fleet memory switch is not needed.
 
@@ -168,10 +172,10 @@ af-memory export --project <id or name> [--overwrite <name>]...
 | `unchanged` | Not changed |
 | `native_only` | Only in Claude; never deleted |
 
-- Claude's memory is snapshotted before anything is written, and `snapshot of claude's memory taken first (<id>)` is printed
-- `MEMORY.md` is regenerated, and how many memories it lists is printed
-- User-wide memories, and memories limited to other agent kinds, are not written; their counts are printed
-- While the switch is on, a note warns that a Claude session started before it was switched on may still be writing its own memory
+- Claude's memory is snapshotted before anything is written, and `snapshot of claude's memory taken first (<id>)` is printed.
+- `MEMORY.md` is regenerated, and how many memories it lists is printed.
+- User-wide memories, and memories limited to other agent kinds, are not written; their counts are printed.
+- While the switch is on, a note warns that a Claude session started before it was switched on may still be writing its own memory.
 
 In these cases the write-back ends with exit status 1.
 
@@ -191,11 +195,11 @@ af-memory lint [--user | --project <id or name>] [--json] [--apply]
 
 | Option | Meaning |
 |---|---|
-| (no scope) | Checks the user-wide memory and every project that holds memory |
-| `--user` | Checks the user-wide memory only |
-| `--project <id or name>` | Checks one project only. Not together with `--user` |
-| `--json` | Prints the report as JSON |
-| `--apply` | Writes what it finds into the memories as reasons ([`--apply`](#write-the-findings)) |
+| (no scope) | Checks the user-wide memory and every project that holds memory. |
+| `--user` | Checks the user-wide memory only. |
+| `--project <id or name>` | Checks one project only. Not together with `--user`. |
+| `--json` | Prints the report as JSON. |
+| `--apply` | Writes what it finds into the memories as reasons ([`--apply`](#apply-findings)). |
 
 ```
 == acme-shop: 24 memories, 2 finding(s)  [refs/remotes/origin/main @ 3f9c2a1e5b07]
@@ -212,20 +216,142 @@ af-memory lint [--user | --project <id or name>] [--json] [--apply]
 | `missing-adr` | An ADR number with no record |
 | `retired-term` | A retired term |
 | `oversize` | A body over 4,096 bytes |
+| `restates-document` | Most of the body is already in a document it anchors (advice, never a reason) |
 
-- Without `--apply` nothing is written, and reading does not count as a use of a memory
-- The repository is read by ref from `origin`'s default branch, never through a working copy. Nothing is fetched, so a stale clone gives a stale answer
-- Proposed retired terms may be listed. Whether one goes on your list is decided in the Console
-- The exit status says whether the command worked. It is 0 even when there are findings
+- Without `--apply` nothing is written, and reading does not count as a use of a memory.
+- The command reads the ref for the default branch on `origin`. The check reads the committed tree directly. It does not fetch, so a stale clone produces results for an older revision.
+- In a partial clone (`git clone --filter`) the symbol check is skipped unless the default branch's files are all present (a checkout of it fetches them).
+- Proposed retired terms may be listed. Whether one goes on your list is decided in the Console.
+- The exit status is 0 when the command succeeds, even if it finds issues.
 
-### Write the findings
+### Document target findings
+
+A project with memories superseded by repository documentation also reports `document targets: N checked, N to repair`. It prints one line for each affected target. Repair the target in the Console.
+
+| Finding | Meaning |
+|---|---|
+| `doc-renamed` | Moved document, with the new path and commit |
+| `doc-missing` | Missing document |
+| `doc-heading` | Missing heading |
+| `doc-reverted` | Reverted document, with the reverting commit |
+| `doc-unreachable` | Document absent from the default branch |
+| `doc-other-repository` | Document in another repository |
+
+### Apply findings
 
 Writes what the report finds into the memories.
 
-- A link, path, symbol, ADR or retired-term finding becomes a reason on the memory, which is then shown as suspect wherever it is read. A size finding does not
-- A path that a git rename on the default branch moved is replaced in the body, and only that path. That is its own change, with the operation `lint-rename`
-- Each memory changes in one commit authored `lint`. Every one can be reverted from the memory Changes view
-- One run writes at most 100 memories. Running it again continues
-- Each scope prints `applied (…): N marked, N renamed, N moved since the check, N deferred`, and the report after it shows the state after the writes
-- It needs the Agent Fleet memory switch on
-- It is refused while a scheduled run or another `--apply` is running. Run it again once that has finished
+- A link, path, symbol, ADR or retired-term finding becomes a reason on the memory, which is then shown as suspect wherever it is read. A size finding does not.
+- A path that a git rename on the default branch moved is replaced in the body, and only that path. That is its own change, with the operation `lint-rename`.
+- Each memory changes in one commit authored `lint`. Every one can be reverted from the memory Changes view.
+- One run writes at most 100 memories. Running it again continues.
+- Each scope prints `applied (…): N marked, N renamed, N moved since the check, N deferred`, and the report after it shows the state after the writes.
+- It needs the Agent Fleet memory switch on.
+- It is refused while a scheduled run or another `--apply` is running. Run it again once that has finished.
+
+## promote-candidates
+
+Lists project memories eligible for promotion into repository documentation. This command is read-only. Use `promote-proposal` to generate a change for one candidate.
+
+```sh
+af-memory promote-candidates [--project <id or name>] [--days N] [--json]
+```
+
+| Option | Meaning |
+|---|---|
+| (no project) | Lists every project that holds memory. |
+| `--project <id or name>` | Lists one project only. |
+| `--days N` | How long the current revision must have stood unchanged, from 1 to 90 days. Default 7. |
+| `--json` | Prints the list as JSON. |
+
+A memory is a candidate when all of these hold:
+
+- Its kind is `lesson`, `procedure` or `preference`. It applies to the repository and has a type other than `user`.
+- At least two different sessions confirmed its current revision with `memory_feedback`. A confirmation of an earlier revision does not count.
+- It has stored anchors, and each one is found on the default branch: a file or directory of the tree, an `ADR <n>` with a record, a `[[name]]` of a memory, or a code-shaped symbol found in the files (unqualified: `pkg.Func` cannot be looked up). The whole anchor has to be that one thing: a command, or anything else that cannot be looked up, holds it, even when it mentions a name that exists.
+- Lint finds nothing about it on the default branch.
+- It has no open reasons.
+- Its file has not changed for N days, by the store's history (a reason lint adds or clears is a change too), and it is the same as its last published change.
+
+```
+== acme-shop: 1 candidate(s), 1 held (confirmed by 2 sessions, unchanged for 7 days)  [origin/main @ 3f9c2a1e5b07]
+   candidate  release-steps r3  procedure, 2 sessions, since 2026-11-01T00:00:00Z
+              anchors: scripts/release.sh
+   held       deploy-notes r1  lesson: no-anchors; confirmations (1 of 2 sessions on revision 1)
+```
+
+A memory of those kinds that does not qualify is listed as `held`, with what it misses. The store's history (`changed-recently` by the history, `unpublished`) is read only for a memory that meets every other requirement, so a memory that misses something else may show more once that is fixed:
+
+| Hold reason | Meaning |
+|---|---|
+| `about-member` | Its type is `user`. |
+| `open-reasons` | It is suspect. |
+| `disputed` | A session reported its current revision stale or wrong. It waits for a new revision, even when the reason is not on the memory. |
+| `no-anchors` | It has no stored anchors. |
+| `unverified` | Something could not be checked, so nothing qualifies: the default branch could not be read or a check over it failed, `origin/HEAD` is not set (the default branch would only be a guess; `git remote set-head origin --auto` sets it), the clone is partial, or the retired-term list cannot be read. The `skipped` lines say which. |
+| `anchor-not-found` | A stored anchor was not found on the default branch (the anchor is named). |
+| `lint` | Lint reports something about it (the finding is named). |
+| `moved` | It changed while the list was being made. Run it again. |
+| `unpublished` | Its file differs from its last published change, for example after an edit outside Agent Fleet, or its revision does not follow the change before it. |
+| `confirmations` | Too few sessions confirmed its current revision. |
+| `changed-recently` | Its current revision is younger than N days. |
+
+- Archived and superseded memories, and the kinds `state` and `log`, are not listed.
+- The repository is read the way `lint` reads it: by ref from `origin`'s default branch, never through a checkout and without a fetch.
+- Reading does not count as a use of a memory. The exit status says whether the command worked.
+
+## promote-proposal
+
+Generates a repository documentation patch for one `promote-candidates` result. The command only generates the proposal. It performs no patch application, commit, push or pull request creation. The user can apply the patch and open the pull request directly or ask a session to do so.
+
+```sh
+af-memory promote-proposal --project <id or name> --name <memory> [--file <path.md>] [--section <heading>] [--days N] [--json | --patch]
+```
+
+| Option | Meaning |
+|---|---|
+| `--project <id or name>` | The project of the memory. |
+| `--name <memory>` | The memory. It has to be a candidate now, judged as `promote-candidates` judges it (same `--days`); otherwise the command fails and says what it misses. |
+| `--file <path.md>` | The Markdown document to change, as a path in the repository. Default: the first anchor of the memory that is a Markdown file on the default branch, else the first of `AGENTS.md`, `CLAUDE.md` and `README.md` there, else a new `AGENTS.md`. |
+| `--section <heading>` | The heading the text goes under, without `#`. An existing heading gets the text at the end of its section; otherwise a new `##` section is added at the end of the document. Default: the memory's description up to its first sentence. |
+| `--days N` | The quiet period the candidate is judged with, 1 to 90 days. Default 7. |
+| `--json` | Prints the proposal as JSON. |
+| `--patch` | Prints only the patch, for `git apply`. |
+
+```
+== proposal: AGENTS.md (ready to commit)
+   repository: github.com/acme/shop  [origin/main @ 3f9c2a1e5b07]
+   section:    "Release" (new section)
+   from:       release-steps r3 (project)
+   secret scan: clean
+   pre-commit:  passed (core.hooksPath .githooks)
+
+diff --git a/AGENTS.md b/AGENTS.md
+...
+```
+
+- The text is the memory's body as it is. It is not translated or rewritten: a warning says when the
+  memory is in another language than the document, when it links other memories with `[[name]]`, and
+  when the document is new.
+
+### Proposal checks
+
+1. Agent Fleet scans the text, heading and filename for secrets. A finding withholds both the text and the patch.
+2. The repository’s pre-commit hook runs on the patch in a temporary clone of the default branch. The command uses the hook that Git would run in the working directory, as configured by `core.hooksPath` or the repository’s `hooks/` when unset. The hook receives no Agent credentials or `GIT_*` variables, and its output is shown only on failure. A repository with no applicable hook skips this step.
+
+A proposal is ready when the checks pass and the hook leaves the change intact. A hook that reformats the change prevents the proposal from being marked ready. The command displays the input patch in either case.
+
+### Patch and source revision
+
+- The patch applies to the default branch's revision shown (`[origin/main @ …]`). Nothing is
+  written to the memory store or to a checkout, and nothing is fetched. One proposal runs at a
+  time; the hook is stopped after 3 minutes.
+- `from:` names the memory and the revision the text was taken from (`--json` also gives a digest
+  of the text). After the merge, the memory is superseded by the document only while it still has
+  that revision and that text. Edits made while the pull request is pending remain visible.
+
+### Heading and content constraints
+
+A target heading must be at the document level, outside lists and quotes, and parse to the same text after the addition. A trailing `#` closes an ATX heading, so a heading such as `Release #` is refused.
+
+The inserted text must form standalone blocks within the section. The command refuses an unclosed code fence before or within the inserted text, a heading in the inserted text at the section’s level or higher, or a heading with no text in the document. It also refuses an inserted link reference definition (`[label]: url`) because it could change the destination of an existing link.

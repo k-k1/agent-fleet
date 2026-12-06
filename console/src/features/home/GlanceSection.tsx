@@ -334,7 +334,7 @@ function UptimeTile({ s }: { s: UptimeSummary }) {
           <span
             key={d.day}
             role="listitem"
-            className={"uh-cell " + (d.state === "unobserved" ? "uh-unobserved" : d.state === "stopped" ? "uh-stopped" : "uh-lv-" + d.level)}
+            className={"uh-cell glance-cell " + (d.state === "unobserved" ? "uh-unobserved" : d.state === "stopped" ? "uh-stopped" : "uh-lv-" + d.level)}
             aria-label={`${d.day} ${d.state === "running" ? dur(d.runningSecs, tr) : stateText(d.state)}`}
             title={`${d.day} ${d.state === "running" ? dur(d.runningSecs, tr) : stateText(d.state)}`}
           />
@@ -371,7 +371,7 @@ function ModelsTile({ m, failed, loading, reload }: { m: ModelUsage | null; fail
         <p className="glance-note">{failed ? tr("home.glance_load_error") : "—"}</p>
       ) : (
         <>
-          {m.folding && <p className="glance-badge">{tr("home.glance_folding")}</p>}
+          {m.folding && <p className="ui-badge ui-badge-accent glance-badge">{tr("home.glance_folding")}</p>}
           {m.state === "measured" ? (
             <ul className="glance-models">
               {m.rows.map((r) => (
@@ -419,7 +419,7 @@ function LimitsTile({ rows }: { rows: LimitRowModel[] }) {
           {r.windows.map((w, i) => (
             <div key={i} className="glance-win">
               <span className="muted">{w.label}</span>
-              <span className={w.pct == null ? "muted" : w.pct >= 95 ? "crit" : w.pct >= 80 ? "warn" : ""}>
+              <span className={w.pct == null ? "muted" : w.pct >= 95 ? "glance-win--crit" : w.pct >= 80 ? "glance-win--warn" : ""}>
                 {w.pct == null ? "—" : `${w.pct}%`}
               </span>
               {w.note && (

@@ -57,6 +57,10 @@ describe("runStatusLabelKey", () => {
     expect(runStatusLabelKey("fired")).toBe("sched.status_ok");
     expect(runStatusLabelKey("fired_rotated")).toBe("sched.status_ok");
     expect(runStatusLabelKey("skipped_overlap")).toBe("sched.status_skip");
+    expect(runStatusLabelKey("skipped_target_missing")).toBe("sched.status_skip");
+    // An archived target is told apart from a deleted one, in the same soft-skip tone.
+    expect(runStatusLabelKey("skipped_target_archived")).toBe("sched.status_skip_archived");
+    expect(statusTone("skipped_target_archived")).toBe("warn");
     expect(runStatusLabelKey("error:boom")).toBe("sched.status_fail");
     expect(runStatusLabelKey("")).toBe("sched.status_pending");
     expect(runStatusLabelKey(undefined)).toBe("sched.status_pending");

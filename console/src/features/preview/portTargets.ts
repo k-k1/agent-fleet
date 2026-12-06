@@ -54,6 +54,13 @@ export function portTargets(a: {
   return { valid, listed, state, def, badge };
 }
 
+/** What a plain click on a Markdown link takes: a link is usually a one-off look, so the
+ *  lightweight preview beats the pane (the subdomain, a real origin, still wins). The port chip
+ *  keeps `def`. Shared by the click and the link menu's "default" mark so the two agree. */
+export function linkDefaultTarget(t: PortTargets): PortTarget | null {
+  return t.state.subdomain === "" ? "subdomain" : t.state.light === "" ? "light" : t.def;
+}
+
 /** The URL a subdomain open goes to: the issued URL for a listed port, the owner-only entry
  *  (which makes the grant) for an unlisted one. */
 export function subdomainOpenURL(info: PreviewInfo, port: number, path = "/"): string {

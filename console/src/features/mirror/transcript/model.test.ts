@@ -78,6 +78,17 @@ describe("coalesceUserActions", () => {
 });
 
 describe("groupTurns", () => {
+  it("keeps a saved Antigravity failure separate when its prompt is missing", () => {
+    const error = { kind: "error", cause: "agy_executor_failure", text: "executor failed" };
+    const failed = asst("", { idx: 5, parts: [error] });
+    const neighbors = [asst("first", { idx: 1 }), asst("later", { idx: 9 })];
+    const before = groupTurns([neighbors[0], failed, neighbors[1]]);
+    const after = groupTurns([neighbors[0], { ...failed, parts: [{ kind: "tool", tool: "RUN_COMMAND" }, error] }, neighbors[1]]);
+    expect(before.map((group) => group.idx)).toEqual([1, 5, 9]);
+    expect(after.map((group) => group.idx)).toEqual([1, 5, 9]);
+    expect(after[1].parts).toEqual([{ kind: "tool", tool: "RUN_COMMAND" }, error]);
+  });
+
   it("folds consecutive same-role turns into one block, merging text and tokens", () => {
     const groups = groupTurns([
       asst("前半", { ts: "2026-08-13T10:00:00Z", outTok: 10, idx: 1 }),
@@ -138,6 +149,37 @@ describe("groupTurns", () => {
   it("keeps a source such as operator across a same-role merge", () => {
     const groups = groupTurns([user("一言目"), user("二言目", { source: "operator" })]);
     expect(groups[0].source).toBe("operator");
+  });
+});
+
+describe("groupTurns notice boundaries", () => {
+  const notice = user("[agent-fleet:notice kind=watch reply=none] Checks completed", { source: "notice" });
+  const member = user("Review the changes");
+
+  it.each([
+    { label: "notice then member", rows: [notice, member] },
+    { label: "member then notice", rows: [member, notice] },
+  ])("keeps delivered inputs separate: $label", ({ rows }) => {
+    const turns = rows.map((row, i) => ({ ...row, idx: i + 1, anchorId: "codex-turn" }));
+    const groups = groupTurns(turns);
+    expect(groups.map(({ text, source, folded, firstIdx, lastRow, anchorId }) =>
+      ({ text, source, folded, firstIdx, lastRow, anchorId }))).toEqual(
+      turns.map(({ text, source, idx, anchorId }) =>
+        ({ text, source, folded: 1, firstIdx: idx, lastRow: idx, anchorId })),
+    );
+  });
+
+  it("keeps a pending member echo separate from a delivered notice", () => {
+    const groups = groupTurns([{ ...notice, idx: 10 }, { ...member, idx: 1e9 + 1, pending: true }]);
+    expect(groups.map((g) => [g.text, g.source, g.pending, g.lastRow])).toEqual([
+      [notice.text, "notice", false, 10],
+      [member.text, undefined, true, undefined],
+    ]);
+  });
+
+  it("folds ordinary member rows even if one starts with a notice envelope", () => {
+    const groups = groupTurns([user(notice.text!), member]);
+    expect(groups.map((g) => [g.text, g.source])).toEqual([[notice.text + "\n\n" + member.text, undefined]]);
   });
 });
 

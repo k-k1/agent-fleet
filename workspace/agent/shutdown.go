@@ -13,6 +13,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/browserx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/kinds"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
@@ -75,6 +76,9 @@ func stopGraceBudget() time.Duration {
 // with the container's SIGKILL like any stray process.
 func gracefulShutdown(budget time.Duration) {
 	deadline := time.Now().Add(budget)
+	// Last, once the sessions are gone: a run that does not mark its end leaves every date it
+	// metered partial (ADR 0149 decision 5, runs).
+	defer mcpreg.StopMeter()
 	// Chromium owns a temporary profile and a process group. Close its pipe first
 	// so browser pages cannot outlive the Workspace Agent during Stop/recreate.
 	browserx.WorkspaceBrowserManager.Close()

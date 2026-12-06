@@ -17,7 +17,11 @@ package sessionx
 // reopens a source whose resume nobody will book again.
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
 	"log"
+	"os"
 	"sync"
 	"time"
 
@@ -78,9 +82,50 @@ func recordRateLimitCancel(name, id string) error { return recordRateLimitCancel
 func recordRateLimitCancelKeep(name, id string, keep time.Duration) error {
 	rateLimitCleanupMu.Lock()
 	defer rateLimitCleanupMu.Unlock()
-	all, _ := rateLimitCleanups.Read(rateLimitCleanupKey)
+	return recordRateLimitCancelKeepLocked(name, id, keep)
+}
+
+// readRateLimitCleanupsForWrite reads the ledger a record is about to rewrite. Only a ledger the
+// file system says does not exist, or one that holds JSON null, is empty: one that exists but
+// cannot be read is an error, since rewriting it would drop every cancellation already on it.
+// The caller holds rateLimitCleanupMu.
+func readRateLimitCleanupsForWrite() (map[string]rateLimitScheduleCleanup, error) {
+	all, ok := rateLimitCleanups.Read(rateLimitCleanupKey)
+	if !ok {
+		if _, err := os.Lstat(rateLimitCleanups.Path(rateLimitCleanupKey)); !errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("the cancellation ledger cannot be read: %v", err)
+		}
+	}
 	if all == nil {
 		all = map[string]rateLimitScheduleCleanup{}
+	}
+	return all, nil
+}
+
+// recordRateLimitCancelsLocked records every id of name for cancellation, kept for keep, in one
+// read-modify-write with rateLimitCleanupMu held.
+func recordRateLimitCancelsLocked(name string, ids []string, keep time.Duration) error {
+	all, err := readRateLimitCleanupsForWrite()
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	for _, id := range ids {
+		c, had := all[id]
+		if !had {
+			c = rateLimitScheduleCleanup{Session: name, Since: now.Format(time.RFC3339)}
+		}
+		c.KeepUntil = now.Add(keep).Format(time.RFC3339)
+		all[id] = c
+	}
+	return rateLimitCleanups.Write(rateLimitCleanupKey, all)
+}
+
+// recordRateLimitCancelKeepLocked is recordRateLimitCancelKeep with rateLimitCleanupMu held.
+func recordRateLimitCancelKeepLocked(name, id string, keep time.Duration) error {
+	all, err := readRateLimitCleanupsForWrite()
+	if err != nil {
+		return err
 	}
 	c, ok := all[id]
 	if !ok {
@@ -181,8 +226,12 @@ func pendingRateLimitCleanups() map[string]rateLimitScheduleCleanup {
 }
 
 // rateLimitCancelRecorded reports whether id was ever recorded for cancellation and not yet
-// forgotten — pending or confirmed. Either way the booking is not one to keep.
+// forgotten — pending or confirmed — or, its record having failed, is refused in memory
+// (refuseInMemory). Either way the booking is not one to keep.
 func rateLimitCancelRecorded(id string) bool {
+	if refusedInMemory(id) {
+		return true
+	}
 	rateLimitCleanupMu.Lock()
 	defer rateLimitCleanupMu.Unlock()
 	all, _ := rateLimitCleanups.Read(rateLimitCleanupKey)

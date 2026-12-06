@@ -6,7 +6,11 @@ package mcpreg
 // long session, and a CLI that meets a 401 starts its own OAuth flow whose loopback callback the
 // member's browser cannot reach. Instead the config names this listener and a relay key; the
 // relay holds the grant (AccessToken / RefreshAccessToken) and forwards each request to the
-// registered URL. It is transport-level only: no MCP message is parsed, no body is logged.
+// registered URL. It is transport-level: no body is logged and an answer passes unchanged. It reads
+// only what the check that an answer carries a response for the request's id needs (relay_watch.go:
+// the request's id, and an event stream's id, result and error members). A definition flagged for
+// form elicitation (ADR 0146 decision 6) also has its requests and tool results processed to
+// answer confirmations (relay_elicit.go).
 //
 // Rules that must not erode:
 //
@@ -18,6 +22,8 @@ package mcpreg
 //     the relay key header to another host): the CLI gets a 502 naming the problem.
 //   - The upstream's WWW-Authenticate never reaches the CLI. A 401, a 403, a missing grant all
 //     become statuses that cannot start the CLI's own OAuth flow (see relayGrantProblem).
+//   - An answer that finished without a response for the request's id (a 202, or a 200 event
+//     stream with no such message) is not passed on as complete: see relay_watch.go.
 //   - Streamed responses are flushed as they arrive; the connection is aborted, not closed
 //     cleanly, when the upstream stream breaks, so the CLI reconnects instead of reading a
 //     truncated stream as complete.
@@ -33,6 +39,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -45,6 +52,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
 
 // RelayKeyHeader carries the relay key in a materialized config. It is a plain static header, which
@@ -106,6 +114,8 @@ var relay struct {
 	mu   sync.RWMutex
 	key  string
 	port int
+	// meter is the published relay's store: a stop withdraws the endpoint only while it is its own.
+	meter *meterStore
 }
 
 // relayEndpoint is the base URL and key a materialized config names, while the listener is up.
@@ -154,35 +164,62 @@ func StartRelay() (stop func(), err error) {
 		}
 	}
 	cfg.Port = ln.Addr().(*net.TCPAddr).Port
+	// Saving, opening the counter and publishing are one step: a relay started alongside cannot
+	// supersede this one's store between them, so what is published always meters.
+	meterLife.Lock()
 	if err := saveRelayConfig(cfg); err != nil {
+		meterLife.Unlock()
 		_ = ln.Close()
 		return nil, err
 	}
+	// The counter is open before the first request is served (ADR 0149 decision 2), and belongs
+	// to this listener: its stop closes this store, not whichever is current then. The endpoint
+	// is held from the moment the previous relay's store is sealed until this one is published,
+	// so a config written meanwhile waits rather than naming a relay that refuses tool calls.
+	relay.mu.Lock()
+	meter := openMeterLocked()
 	srv := &http.Server{
-		Handler:           relayHandler(cfg.Key),
+		Handler:           relayHandler(cfg.Key, meter),
 		ReadHeaderTimeout: 15 * time.Second,
 	}
-	relay.mu.Lock()
-	relay.key, relay.port = cfg.Key, cfg.Port
+	if relayBeforePublish != nil {
+		relayBeforePublish()
+	}
+	relay.key, relay.port, relay.meter = cfg.Key, cfg.Port, meter
 	relay.mu.Unlock()
+	meterLife.Unlock()
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("mcp relay: %v", err)
 		}
 	}()
 	return func() {
+		meterLife.Lock()
+		defer meterLife.Unlock()
 		relay.mu.Lock()
-		relay.key, relay.port = "", 0
+		if relay.meter == meter {
+			// A relay that superseded this one keeps its endpoint, even on the same port.
+			relay.key, relay.port, relay.meter = "", 0, nil
+		}
 		relay.mu.Unlock()
 		_ = srv.Close()
 		_ = ln.Close() // Serve may not have registered it yet; the port is free when stop returns
+		meter.close()
 	}, nil
 }
+
+// relayBeforePublish, when set, runs between opening a relay's counter and publishing it; a test
+// holds a start there.
+var relayBeforePublish func()
 
 // relayDef is how an OAuth definition is spelled in a CLI's config: the relay URL and the key
 // header, nothing of the real server. ok is false when the definition may not be written now:
 // no listener, a server id that is not path-safe, or no live grant.
-func relayDef(d ServerDef) (ServerDef, bool) {
+func relayDef(d ServerDef) (ServerDef, bool) { return relayDefFor(d, "") }
+
+// relayDefFor is relayDef for one of the Agent's own consumers (callerAssistant, callerWatch),
+// named in the URL so the detail log can attribute its calls; "" names none (a session).
+func relayDefFor(d ServerDef, via string) (ServerDef, bool) {
 	if d.Auth != AuthOAuth || !relayIDRe.MatchString(d.ID) {
 		return ServerDef{}, false
 	}
@@ -190,24 +227,32 @@ func relayDef(d ServerDef) (ServerDef, bool) {
 	if !ok {
 		return ServerDef{}, false
 	}
-	g := currentGrant(d.ID)
+	data, err := secrets.Load()
+	if err != nil {
+		return ServerDef{}, false
+	}
+	g := findGrantFor(data, d)
 	if g == nil || g.SignInAgain || (g.AccessToken == "" && g.RefreshToken == "") {
 		return ServerDef{}, false
 	}
-	// A grant made for another URL is not live for this one: the relay would refuse every
-	// request (relayBound), so the CLI is better off not seeing the server at all.
-	if u, err := url.Parse(d.URL); err != nil || !relayBound(g.Resource, u) {
+	// A grant made for another URL, a shared one this server joined after the sign-in, or one whose
+	// token was issued for the others with nothing to renew it for this one, is not live for it:
+	// the relay would refuse every request, so the CLI is better off not seeing the server at all.
+	if res, ok := grantResource(g, d); !ok || !grantRenewableFor(g, res) {
 		return ServerDef{}, false
 	}
 	d.URL = base + d.ID
+	if via != "" {
+		d.URL += "?" + RelayViaParam + "=" + via
+	}
 	d.Headers = map[string]string{RelayKeyHeader: key}
 	d.Auth = ""
 	return d, true
 }
 
-func relayHandler(key string) http.Handler {
+func relayHandler(key string, meter *meterStore) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		serveRelay(w, r, key)
+		serveRelay(w, r, key, meter)
 	})
 }
 
@@ -236,21 +281,24 @@ func relayFail(w http.ResponseWriter, status int, msg string) {
 
 const consoleHint = "open the Agent Fleet Console, Settings > Connections > MCP servers (used by sessions), and sign in to this server again"
 
-// relayGrantProblem says what the CLI is told when the grant cannot serve the request. It is a
+// relayGrantProblem is what the CLI is told when the grant cannot serve the request. It is a
 // 502, not a 401: a CLI answers a 401 by trying OAuth against the relay's own origin, and a 403
 // reads as a scope problem. 502 means "the upstream failed", which is true, and carries the text.
-func relayGrantProblem(w http.ResponseWriter, id string, err error) {
+func relayGrantProblem(id string, err error) *relayProblem {
 	switch {
 	case errors.Is(err, ErrNotSignedIn), errors.Is(err, ErrSignInAgain):
-		relayFail(w, http.StatusBadGateway, "this MCP server is not signed in (or its sign-in expired); "+consoleHint)
+		return &relayProblem{status: http.StatusBadGateway, msg: "this MCP server is not signed in (or its sign-in expired); " + consoleHint}
+	case errors.Is(err, ErrMorePermission):
+		return &relayProblem{status: http.StatusBadGateway, msg: "this MCP server's sign-in does not cover it as it is now (more permission needed); " + consoleHint}
 	default:
 		// The authorization server could not be reached or refused for another reason.
 		log.Printf("mcp relay: %s: the grant could not be renewed", id)
-		relayFail(w, http.StatusBadGateway, "the sign-in for this MCP server could not be renewed right now; try again, and if it persists "+consoleHint)
+		return &relayProblem{status: http.StatusBadGateway, msg: "the sign-in for this MCP server could not be renewed right now; try again, and if it persists " + consoleHint}
 	}
 }
 
-func serveRelay(w http.ResponseWriter, r *http.Request, key string) {
+// meter is the store of the relay serving r: calls are counted there, never in a later relay's.
+func serveRelay(w http.ResponseWriter, r *http.Request, key string, meter *meterStore) {
 	// Both gates answer the same bare 403 and look at nothing else first: a page that is
 	// rebinding a name to 127.0.0.1, or a process that guessed the port, learns nothing.
 	if !relayHostOK(r.Host) || !keysEqual(r.Header.Get(RelayKeyHeader), key) {
@@ -269,7 +317,7 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string) {
 		relayFail(w, http.StatusNotFound, "no such MCP server")
 		return
 	}
-	target, err := relayTarget(id)
+	def, target, err := relayTarget(id)
 	if err != nil {
 		relayFail(w, http.StatusNotFound, err.Error())
 		return
@@ -284,57 +332,285 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string) {
 		}
 	}
 
-	ctx := r.Context()
-	token, res, err := refreshGrantRes(ctx, id, "")
-	if err != nil {
-		relayGrantProblem(w, id, err)
+	// Sorted before anything is forwarded, for every definition (ADR 0149 decision 1). A POST is
+	// counted only once it is certain to be forwarded: what the checks below refuse never is.
+	var post postClass
+	var mc *meterCall
+	// The detail row is made on every way out once the call is over (meter_log.go).
+	defer func() { mc.finish() }()
+	if r.Method == http.MethodPost {
+		switch post = classifyPOST(r.Header, body); {
+		case post.toolCall():
+			id, _ := watchedCallID(body)
+			mc = newMeterCall(meter, def, post.tool, true, id, r.Header, body).from(r, body, false)
+		case post.kind == postUnclassifiable:
+			mc = newMeterCall(meter, def, "", false, nil, r.Header, body)
+		}
+	}
+
+	if def.Elicitation == ElicitationRelay && r.Method == http.MethodPost {
+		// The relay has to read every tool call of this server: one it cannot read would reach
+		// the server with the CLI's own capabilities, and its confirmation the CLI's own way.
+		if contentEncoded(r.Header) {
+			relayFail(w, http.StatusUnsupportedMediaType, "the relay reads this MCP server's requests and cannot read a compressed one")
+			return
+		}
+		switch call, verdict, why := readFlagged(body); verdict {
+		case flaggedRefuse:
+			relayRefuse(w, why)
+			return
+		case flaggedElicit:
+			// What is sent is the rewritten body, and it alone decides: a tool call, or an
+			// unclassifiable POST that is never counted as one (ADR 0149 decision 1).
+			sent := classifyPOST(r.Header, call.body)
+			mc = newMeterCall(meter, def, call.tool, sent.toolCall(), call.id, r.Header, call.body).from(r, call.body, true)
+			serveElicitingCall(w, r, def, target, call, mc)
+			return
+		}
+	}
+
+	// A tool call whose confirmation request the relay must read is sent for plain bytes, as the
+	// held path does: a compressed stream cannot be read.
+	guard := def.Elicitation == ElicitationRelay && isToolsCall(body)
+	up := r
+	if guard {
+		up = r.Clone(r.Context())
+		up.Header.Set("Accept-Encoding", "identity")
+	}
+	var gen string
+	resp, p := relayExchange(r.Context(), up, id, target, body, &gen, mc)
+	if p != nil {
+		mc.end(problemOutcome(mc, p))
+		p.write(w)
 		return
 	}
-	if !relayBound(res, target) {
-		relayChanged(w, id)
-		return
+	var callID json.RawMessage
+	if r.Method == http.MethodPost {
+		callID, _ = watchedCallID(body)
 	}
-	resp, err := relayForward(ctx, r, target, body, token)
+	relayFinish(w, r, id, resp, callID, callKey(body), gen, target.String(), guard, mc)
+}
+
+// problemOutcome is how a counted call that ended on a relay problem is logged: unknown when the
+// CLI left or the deadline cut the write, so whether the server ran it cannot be told.
+func problemOutcome(mc *meterCall, p *relayProblem) string {
+	if p.status == 0 || mc.deadlineHit() {
+		return outcomeUnknown
+	}
+	return outcomeUpstreamError
+}
+
+// relayProblem is a request the relay could not complete: the status and text the CLI is told.
+// A zero status means the CLI went away and is told nothing. With result set, the CLI is told a
+// complete JSON-RPC result for the request id instead, with 200 (a tool call a daily limit
+// refused: a CLI may retry a 429 or read it as a broken transport, ADR 0149 decision 5).
+type relayProblem struct {
+	status int
+	msg    string
+	id     json.RawMessage
+	result json.RawMessage
+}
+
+func (p *relayProblem) write(w http.ResponseWriter) {
+	switch {
+	case p.result != nil:
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(rawObject(map[string]json.RawMessage{"jsonrpc": json.RawMessage(`"2.0"`), "id": p.id, "result": p.result}))
+	case p.status != 0:
+		relayFail(w, p.status, p.msg)
+	}
+}
+
+// relayExchange sends body to target with the grant's token, renewing it once on a 401, and
+// returns the server's answer. A non-nil problem means there is none.
+//
+// gen, when not nil, binds the exchange to one sign-in: empty, it is set to the generation of the
+// grant used; set, a token of any other sign-in is refused (a call confirmed for one account must
+// not be sent as another signed in at the same URL meanwhile).
+//
+// mc, when not nil, is what the counter sees of this exchange: a tool call's reservation is taken
+// once a usable token is held, before the first attempt, and every later attempt shares it.
+func relayExchange(ctx context.Context, r *http.Request, id string, target *url.URL, body []byte, gen *string, mc *meterCall) (*http.Response, *relayProblem) {
+	bound := func(res, g string) *relayProblem {
+		if !relayBound(res, target) {
+			return relayChanged(id)
+		}
+		if gen != nil {
+			if *gen == "" {
+				*gen = g
+			} else if *gen != g {
+				return relayChanged(id)
+			}
+		}
+		return nil
+	}
+	token, res, g, err := refreshGrantGen(ctx, id, "")
 	if err != nil {
-		relayUpstreamDown(w, id, err)
-		return
+		return nil, relayGrantProblem(id, err)
+	}
+	if p := bound(res, g); p != nil {
+		return nil, p
+	}
+	fctx, metered, p := mc.firstAttempt(ctx)
+	if p != nil {
+		return nil, p
+	}
+	mc.attribute()
+	resp, err := relayForward(fctx, r, target, body, token)
+	if metered != nil {
+		metered(resp, err)
+	}
+	if err != nil {
+		if mc.deadlineHit() && ctx.Err() == nil {
+			log.Printf("mcp relay: %s: the call could not be sent within %s", id, meterWriteDeadline)
+			return nil, relayTooSlow
+		}
+		return nil, relayUpstreamDown(id, err)
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		_ = resp.Body.Close()
 		// Once: the token the server just refused is named, so a caller that already renewed
 		// it is not followed by a second renewal, and a second 401 ends the exchange.
-		next, res, rerr := refreshGrantRes(ctx, id, token)
+		next, res, g, rerr := refreshGrantGen(ctx, id, token)
 		if rerr != nil {
-			relayGrantProblem(w, id, rerr)
-			return
+			return nil, relayGrantProblem(id, rerr)
 		}
 		// The server may have been re-pointed or signed in again while the first attempt was
 		// out: the renewed token is for whatever grant exists now, the target is the old URL.
-		if !relayBound(res, target) {
-			relayChanged(w, id)
-			return
+		if p := bound(res, g); p != nil {
+			return nil, p
 		}
+		// The retry shares the call's reservation: it is already counted.
 		if resp, err = relayForward(ctx, r, target, body, next); err != nil {
-			relayUpstreamDown(w, id, err)
-			return
+			return nil, relayUpstreamDown(id, err)
 		}
 		if resp.StatusCode == http.StatusUnauthorized {
 			_ = resp.Body.Close()
-			relayFail(w, http.StatusBadGateway, "the MCP server refused the renewed sign-in; "+consoleHint)
-			return
+			return nil, &relayProblem{status: http.StatusBadGateway, msg: "the MCP server refused the renewed sign-in; " + consoleHint}
 		}
 	}
-	defer resp.Body.Close()
+	return resp, nil
+}
 
+// relayFinish passes the server's answer on to the CLI, minus what the relay never forwards.
+//
+// guardElicit: the request is a tools/call of a definition the relay holds confirmations for, and
+// the relay did not hold it (relay_watch.go refuseElicitation).
+//
+// callID, when set, is the id of the JSON-RPC request this answers: a 2xx that is not a 200 carries
+// no response for it, and a stream must end with one (relay_watch.go).
+//
+// mc, when it is a tool call, is told how the call ended, for the detail log.
+func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.Response, callID json.RawMessage, key, gen, resource string, guardElicit bool, mc *meterCall) {
+	defer resp.Body.Close()
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		relayFail(w, http.StatusBadGateway, "the MCP server answered with a redirect, which the relay does not follow; check the registered URL")
+		mc.end(outcomeUpstreamError)
+		relayFail(w, http.StatusBadGateway, relayRedirectMsg)
 		return
 	}
+	// Judged from the address the call went to, which is already checked against the sign-in.
+	google := googleHost(resource)
 	if resp.StatusCode == http.StatusForbidden {
-		noteInsufficientScope(id, resp.Header.Values("Www-Authenticate"))
+		// A refusal with a reason the relay can name is told to the CLI as text, never as a 403 it
+		// would read as a sign-in problem (relay_refusal.go). A Google event stream is not read
+		// ahead (the watch below reads it as it passes); its challenge still counts.
+		mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+		// Only a stream the watch below will read is spared the read-ahead; anything else keeps the
+		// body-based judgement.
+		watched := google && mt == "text/event-stream" && key != "" && len(callID) > 0 && !contentEncoded(resp.Header)
+		if p := refusalOf(id, resp, key, gen, resource, watched); p != nil {
+			mc.end(outcomeUpstreamError)
+			p.write(w)
+			return
+		}
+		// An unnamed 403 still records a named step-up, as it always did, for the same sign-in only.
+		noteInsufficientScope(id, resp.Header.Values("Www-Authenticate"), gen, resource)
 	}
-	relayCopyResponse(w, r, resp)
+	// Only a Google server's answers are read for the disabled-service answer (relay_refusal.go):
+	// the sentence is free text, so it counts only from a host that can say it.
+	var watch *respWatch
+	if len(callID) > 0 {
+		if resp.StatusCode/100 == 2 && resp.StatusCode != http.StatusOK {
+			mc.end(outcomeUpstreamError)
+			relayFail(w, http.StatusBadGateway, "the MCP server answered HTTP "+strconv.Itoa(resp.StatusCode)+" to a request, which carries no response")
+			return
+		}
+		// A server that compresses a stream it was asked not to compress cannot be guarded: an error
+		// now, before any header, rather than a confirmation request that reaches the CLI unread.
+		if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); guardElicit && resp.StatusCode == http.StatusOK && mt == "text/event-stream" && contentEncoded(resp.Header) {
+			mc.end(outcomeUnknown)
+			relayFail(w, http.StatusBadGateway, "the MCP server compressed an answer the relay has to read for confirmation requests")
+			return
+		}
+		// A compressed stream is passed through untouched (relayTransport) and cannot be read here.
+		if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); resp.StatusCode == http.StatusOK && mt == "text/event-stream" && !contentEncoded(resp.Header) {
+			watch = newRespWatch(callID)
+			watch.guardElicit = guardElicit
+			watch.classify = google
+		}
+	}
+	// A refusal is resolved by a success of the request it answered, read from the answer: an
+	// initialize, a notification, an error or another tool says nothing about it.
+	if watch == nil && resp.StatusCode == http.StatusOK && key != "" && len(callID) > 0 && !contentEncoded(resp.Header) {
+		if google || relayHasRefusalFor(id, key) {
+			mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+			watch = newObserveWatch(callID, mt == "text/event-stream")
+			watch.classify = google
+		}
+	}
+	// An error status is read for the disabled-service answer too, and only for that: an error
+	// answer never resolves a refusal.
+	if watch == nil && google && resp.StatusCode >= 400 && key != "" && len(callID) > 0 && !contentEncoded(resp.Header) {
+		mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+		watch = newObserveWatch(callID, mt == "text/event-stream")
+		watch.classify = true
+	}
+	if watch != nil && (resp.StatusCode == http.StatusOK || resp.StatusCode >= 400) {
+		status := resp.StatusCode
+		// Settled once, as soon as the answer for the call has been read: a stream the upstream keeps
+		// open after it, or one that breaks, must not leave the row as it was.
+		watch.onAnswered = func() {
+			switch {
+			case watch.succeeded && status == http.StatusOK:
+				resolveRefusal(id, key, gen, resource)
+			case watch.disabled && key != "":
+				if status != http.StatusOK {
+					log.Printf("mcp relay: %s: a disabled-service answer arrived with HTTP %d", id, status)
+				}
+				noteRefusal(id, disabledRefusal(watch.disabledService), key, gen, resource)
+			}
+		}
+	}
+	// A tool call's answer is read for its outcome even when nothing else reads it. Added after
+	// the watches above are set up, so it never resolves or records a refusal.
+	if watch == nil && mc.isToolCall() && len(callID) > 0 && !contentEncoded(resp.Header) {
+		mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+		watch = newObserveWatch(callID, mt == "text/event-stream")
+	}
+	relayCopyResponse(w, r, resp, watch)
+	switch {
+	case resp.StatusCode != http.StatusOK:
+		// An HTTP error is the server's failure whatever its body holds, except a JSON-RPC error
+		// for the call, which says more and is kept.
+		if watch != nil && watch.outcome == outcomeRPCError {
+			mc.end(outcomeRPCError)
+		} else {
+			mc.end(outcomeUpstreamError)
+		}
+	case watch != nil && watch.outcome != "":
+		mc.end(watch.outcome)
+	}
 }
+
+// relayHasRefusalFor reports whether server id shows a refusal of the request key.
+func relayHasRefusalFor(id, key string) bool {
+	lr := LastRefusal(id)
+	return lr != nil && lr.key == key
+}
+
+const relayRedirectMsg = "the MCP server answered with a redirect, which the relay does not follow; check the registered URL"
 
 // relayBound reports whether a token made for resource may be sent to target. The token and the
 // destination come from two reads of the store; this is the check that they are the same
@@ -346,19 +622,19 @@ func relayBound(resource string, target *url.URL) bool {
 	return ok1 && ok2 && a == b
 }
 
-func relayChanged(w http.ResponseWriter, id string) {
+func relayChanged(id string) *relayProblem {
 	log.Printf("mcp relay: %s: the registered URL and the sign-in no longer match", id)
-	relayFail(w, http.StatusBadGateway, "this MCP server's address or sign-in changed while the request was in flight; "+consoleHint)
+	return &relayProblem{status: http.StatusBadGateway, msg: "this MCP server's address or sign-in changed while the request was in flight; " + consoleHint}
 }
 
 // noteInsufficientScope records a 403 whose challenge says insufficient_scope, with the scope it
 // asked for, so the Console can offer to sign in again with it. The challenge itself is dropped
 // by the caller either way: passed on, it would be the very thing that sends a CLI into its own
 // step-up flow against the relay. The CLI still sees the 403 and the server's body.
-func noteInsufficientScope(id string, challenges []string) {
+func noteInsufficientScope(id string, challenges []string, gen, resource string) {
 	for _, c := range parseBearerChallenges(challenges) {
 		if strings.EqualFold(c.errCode, "insufficient_scope") && strings.TrimSpace(c.scope) != "" {
-			if err := NoteInsufficientScope(id, c.scope); err != nil {
+			if err := noteInsufficientScopeGen(id, c.scope, gen, resource); err != nil {
 				log.Printf("mcp relay: %s: the scope request could not be recorded", id)
 			}
 			return
@@ -370,25 +646,25 @@ func noteInsufficientScope(id string, challenges []string) {
 // registry, so a member's own row and a tenant-distributed one are relayed alike (a member's
 // opt-out reads as switched off), and a path that names anything else (a builtin, a server with
 // a static header, a user row shadowed by a tenant one) is not a relayed server.
-func relayTarget(id string) (*url.URL, error) {
+func relayTarget(id string) (ServerDef, *url.URL, error) {
 	reg, err := Load()
 	if err != nil {
-		return nil, errors.New("the credential store could not be read")
+		return ServerDef{}, nil, errors.New("the credential store could not be read")
 	}
 	for _, d := range reg.Servers {
 		if d.ID != id || d.Auth != AuthOAuth || d.Transport != TransportHTTP {
 			continue
 		}
 		if !d.Enabled {
-			return nil, errors.New("this MCP server is switched off")
+			return ServerDef{}, nil, errors.New("this MCP server is switched off")
 		}
 		u, perr := url.Parse(d.URL)
 		if perr != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
-			return nil, errors.New("this MCP server's URL is not usable")
+			return ServerDef{}, nil, errors.New("this MCP server's URL is not usable")
 		}
-		return u, nil
+		return d, u, nil
 	}
-	return nil, errors.New("no such MCP server")
+	return ServerDef{}, nil, errors.New("no such MCP server")
 }
 
 // Hop-by-hop headers (RFC 9110 §7.6.1) plus what the relay owns itself.
@@ -399,9 +675,12 @@ var relayHopHeaders = map[string]bool{
 
 // relayRequestDrop are the request headers that must not reach the server: the CLI's own
 // credentials, the relay key, and forwarding metadata that would tell the server about the relay.
+// Expect is the CLI's question to the relay, which has read the whole body already. Passed on, it
+// lets the server refuse before the body is sent, and the call counter sees a request it cannot
+// tell from one sent whole (ADR 0149 decision 2).
 var relayRequestDrop = map[string]bool{
 	"Authorization": true, "Cookie": true, "Host": true, "Content-Length": true,
-	"Origin": true, "Referer": true, "Forwarded": true,
+	"Origin": true, "Referer": true, "Forwarded": true, "Expect": true,
 }
 
 func relayDropRequestHeader(name string) bool {
@@ -451,9 +730,9 @@ func relayForward(ctx context.Context, in *http.Request, target *url.URL, body [
 	return relayHTTP.Do(req)
 }
 
-func relayUpstreamDown(w http.ResponseWriter, id string, err error) {
+func relayUpstreamDown(id string, err error) *relayProblem {
 	if errors.Is(err, context.Canceled) {
-		return // the CLI went away
+		return &relayProblem{} // the CLI went away
 	}
 	// url.Error's text carries the full URL; log the cause only.
 	var ue *url.Error
@@ -461,24 +740,17 @@ func relayUpstreamDown(w http.ResponseWriter, id string, err error) {
 		err = ue.Err
 	}
 	log.Printf("mcp relay: %s: upstream: %v", id, err)
-	relayFail(w, http.StatusBadGateway, "the MCP server could not be reached")
+	return &relayProblem{status: http.StatusBadGateway, msg: "the MCP server could not be reached"}
 }
 
-func relayCopyResponse(w http.ResponseWriter, r *http.Request, resp *http.Response) {
-	extra := map[string]bool{}
-	for _, v := range resp.Header.Values("Connection") {
-		for _, f := range strings.Split(v, ",") {
-			extra[http.CanonicalHeaderKey(strings.TrimSpace(f))] = true
+func relayCopyResponse(w http.ResponseWriter, r *http.Request, resp *http.Response, watch *respWatch) {
+	copyResponseHeaders(w.Header(), resp.Header)
+	if watch != nil && !watch.observe {
+		// The relay may have to append an event, which a declared length or a digest would forbid.
+		w.Header().Del("Content-Length")
+		for _, h := range digestHeaders {
+			w.Header().Del(h)
 		}
-	}
-	for k, vs := range resp.Header {
-		c := http.CanonicalHeaderKey(k)
-		// WWW-Authenticate is the one that matters (see the file header); Set-Cookie and Location
-		// would hand the CLI state or a place to go that the relay did not vouch for.
-		if relayHopHeaders[c] || extra[c] || c == "Www-Authenticate" || c == "Set-Cookie" || c == "Location" {
-			continue
-		}
-		w.Header()[k] = append([]string(nil), vs...)
 	}
 	w.WriteHeader(resp.StatusCode)
 	rc := http.NewResponseController(w)
@@ -489,12 +761,28 @@ func relayCopyResponse(w http.ResponseWriter, r *http.Request, resp *http.Respon
 	for {
 		n, err := resp.Body.Read(buf)
 		if n > 0 {
-			if _, werr := w.Write(buf[:n]); werr != nil {
-				return
+			if watch != nil && watch.guardElicit {
+				refuse, werr := watch.writeGuarded(w, buf[:n], func() { _ = rc.Flush() })
+				if werr != nil {
+					return
+				}
+				if refuse != refuseNone {
+					watch.refuseElicitation(w, func() { _ = rc.Flush() }, refuse)
+					return
+				}
+			} else {
+				if _, werr := w.Write(buf[:n]); werr != nil {
+					return
+				}
+				_ = rc.Flush()
+				watch.feed(buf[:n])
 			}
-			_ = rc.Flush()
 		}
 		if err == io.EOF {
+			if watch != nil {
+				watch.flushPending(w, func() { _ = rc.Flush() })
+			}
+			watch.finish(w, func() { _ = rc.Flush() })
 			return
 		}
 		if err != nil {

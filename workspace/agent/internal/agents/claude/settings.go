@@ -3,7 +3,9 @@ package claude
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -57,6 +59,9 @@ func claudeJSONPath() string {
 // dialog reappears with only the worktree trusted and goes away once the main checkout is).
 // So the main checkout is trusted too; an explicit false there is overwritten.
 //
+// It also lists the member's identity in lowerAutoWindowAskedOf so the CLI's one-off
+// "Autocompact now defaults to …" picker is not opened for it (autocompact.go for the limits).
+//
 // Writes once, only when something changed, atomically (rename), to minimize racing
 // with claude's own writes.
 func ensureFolderTrusted(dir string) {
@@ -89,6 +94,9 @@ func ensureFolderTrusted(dir string) {
 				root["projects"] = projects
 				changed = true
 			}
+		}
+		if markAutocompactPickerAnswered(root) {
+			changed = true
 		}
 		return changed
 	})
@@ -300,6 +308,27 @@ func readSettings() map[string]any {
 	return m
 }
 
+// readSettingsForWrite is readSettings for a read-modify-write: only a file that does not exist yet
+// reads as empty. A file that cannot be read or decoded is an error, because writing the toggles
+// over an empty map would replace the member's env, hooks and permissions with nothing.
+func readSettingsForWrite() (map[string]any, error) {
+	b, err := os.ReadFile(settingsPath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return map[string]any{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, err
+	}
+	if m == nil {
+		return nil, errors.New("settings.json is not a JSON object")
+	}
+	return m, nil
+}
+
 func writeSettings(m map[string]any) error {
 	p := settingsPath()
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
@@ -464,8 +493,12 @@ func settingsBody(m map[string]any) map[string]any {
 		"agentPushNotifEnabled":             settingBool(m, "agentPushNotifEnabled"),
 		"skipDangerousModePermissionPrompt": settingBool(m, "skipDangerousModePermissionPrompt"),
 		idleCompactionKey:                   idleCompactionEnabled(m),
+		"autoCompactAuto":                   autoCompactAuto(m),
 		"rtk_enabled":                       rtkEnabled(m),
 		"rtk_available":                     RTKAvailable(),
+		// The deployment kept the telemetry gate variables, so Remote Control cannot start
+		// however the toggle is set; the Console says so next to it.
+		"telemetryGatesKept": TelemetryGatesKept(),
 	}
 }
 
@@ -478,6 +511,7 @@ type settingsReq struct {
 	RemoteControlAtStartup *bool `json:"remoteControlAtStartup"`
 	AgentPushNotifEnabled  *bool `json:"agentPushNotifEnabled"`
 	IdleCompaction         *bool `json:"idleCompaction"`
+	AutoCompactAuto        *bool `json:"autoCompactAuto"`
 	RTK                    *bool `json:"rtk"`
 }
 
@@ -489,7 +523,11 @@ func HandleSettingsPut(w http.ResponseWriter, r *http.Request) {
 	}
 	settingsMu.Lock()
 	defer settingsMu.Unlock()
-	m := readSettings()
+	m, err := readSettingsForWrite()
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, "read_failed", err.Error())
+		return
+	}
 	if req.RemoteControlAtStartup != nil {
 		m["remoteControlAtStartup"] = *req.RemoteControlAtStartup
 	}
@@ -498,6 +536,13 @@ func HandleSettingsPut(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.IdleCompaction != nil {
 		m[idleCompactionKey] = *req.IdleCompaction
+	}
+	if req.AutoCompactAuto != nil {
+		if *req.AutoCompactAuto {
+			delete(m, autoCompactWindowKey)
+		} else {
+			m[autoCompactWindowKey] = autoCompactFullWindow
+		}
 	}
 	if req.RTK != nil {
 		setRTK(m, *req.RTK)

@@ -74,14 +74,16 @@ import { openFileDiff } from "../scm/open.ts";
 import { agentOf } from "../../agents/registry.ts";
 import { activePane } from "../../layout/ops.ts";
 import { useSettings } from "../../lib/settings.ts";
-import { openMemoryView } from "../memory/open.ts";
-import { keyOf, matchMemories, memoryTarget } from "../settings/memory/memorySearch.ts";
+import { openMemoryEntry } from "../memory/openEntry.ts";
+import { useLeftRail } from "../../core/store/leftRail.ts";
+import { keyOf, matchMemories } from "../settings/memory/memorySearch.ts";
 import type { MemoryListed, MemorySearchHit } from "../settings/memory/memoryTypes.ts";
 import { loadMemoryList, searchMemoryBodies, type MemoryList } from "./memoryPalette.ts";
 import { useWorkspaceStore, wsRunning } from "../../core/store/workspace.ts";
-import { displayName, stateInfo } from "../../lib/sessionview.ts";
+import { stateClass, displayName, stateInfo } from "../../lib/sessionview.ts";
 import { kindClasses, kindIcon, kindLabel } from "../../lib/sessionkind.ts";
-import { sessionFolder, workingCopyLabel, worktreeTag } from "../../lib/project.ts";
+import { useShownSchedules } from "../schedules/store.ts";
+import { isUnattendedOnlyFolder, sessionFolder, workingCopyLabel, worktreeTag } from "../../lib/project.ts";
 import type { Session } from "../../types/session.ts";
 import {
   joinChanges,
@@ -91,6 +93,7 @@ import {
   type FsChange,
   type SessionFile,
 } from "../mirror/sessionFiles.ts";
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 
 // `sessions` = the session list; `sfiles` = the active session's changed files. Their UI
 // labels are easy to confuse as well ("sessions" / "this session's changes"), so the mode
@@ -288,7 +291,7 @@ function talkItem(h: SessionSearchHit, running: boolean): Item {
 function TalkRowBody({ h }: { h: SessionSearchHit }) {
   return (
     <>
-      <span className={"sess-kic " + kindClasses(h.kind)} title={kindLabel(h.kind)}>
+      <span className={"sess-kic " + kindClasses(h.kind, "sess-kic")} title={kindLabel(h.kind)}>
         <Icon name={kindIcon(h.kind)} />
       </span>
       <span className="cp-talk-main">
@@ -300,13 +303,32 @@ function TalkRowBody({ h }: { h: SessionSearchHit }) {
             {h.ts ? " · " + relTime(h.ts) : ""}
           </span>
         </span>
+        <TalkWhere h={h} />
         <span className="cp-talk-snippet">{h.snippet}</span>
       </span>
     </>
   );
 }
 
-// One memory → a palette row. Enter opens the Memory view with it picked.
+// Which session a hit is, beyond its title: the slug, and the branch it recorded (else its space,
+// else the working copy's folder). Two sessions often share a title, and only this tells them apart.
+function TalkWhere({ h }: { h: SessionSearchHit }) {
+  const folder = h.dir ? h.dir.split("/").filter(Boolean).pop() : "";
+  const place = h.branch || h.space || folder;
+  return (
+    <span className="cp-talk-where" title={[h.session, h.branch, h.dir].filter(Boolean).join("\n")}>
+      <span className="cp-talk-slug">{h.session}</span>
+      {place && (
+        <span className="cp-talk-place">
+          <Icon name={h.branch ? "git-branch" : "folder"} /> {place}
+        </span>
+      )}
+    </span>
+  );
+}
+
+// One memory → a palette row. Enter opens the memory in its own pane and shows the left pane's
+// Memory view, where its row is marked (ADR 0141 decision 8).
 function memoryItem(m: MemoryListed, snippet?: string): Item {
   const where = m.scope === "user" ? t("keys.palette.memory_user") : (m.project?.display ?? "");
   return {
@@ -316,7 +338,10 @@ function memoryItem(m: MemoryListed, snippet?: string): Item {
     search: m.name,
     keys: [],
     memory: { m, snippet },
-    run: () => openMemoryView("memories", { target: memoryTarget(m) }),
+    run: () => {
+      openMemoryEntry(m);
+      useLeftRail.getState().showView("memory");
+    },
   };
 }
 
@@ -395,7 +420,7 @@ function SessionRowBody({ s, refHit, parentName }: { s: Session; refHit?: string
     <>
       {/* The rail's own kind square (sessions.css .sess-kic) — reused rather than
           restyled, so a new agent kind gets its colour here for free. */}
-      <span className={"sess-kic " + kindClasses(s.kind)} title={kindLabel(s.kind)}>
+      <span className={"sess-kic " + kindClasses(s.kind, "sess-kic")} title={kindLabel(s.kind)}>
         <Icon name={kindIcon(s.kind)} />
       </span>
       <span className="cp-title">{displayName(s)}</span>
@@ -419,7 +444,7 @@ function SessionRowBody({ s, refHit, parentName }: { s: Session; refHit?: string
         )}
       </span>
       {refHit && <span className="cp-ref">{refHit}</span>}
-      <span className={"session-state " + st.cls} title={st.text}>
+      <span className={stateClass("session-state", st.cls)} title={st.text}>
         <Icon name={st.icon} spin={st.spin} />
         {st.text}
       </span>
@@ -430,6 +455,7 @@ function SessionRowBody({ s, refHit, parentName }: { s: Session; refHit?: string
 export function CommandPalette() {
   const open = useKeysStore((s) => s.paletteOpen);
   const sessions = useSessionsStore((s) => s.sessions);
+  const shownSchedules = useShownSchedules();
   const repos = useReposStore((s) => s.repos);
   const refs = useRefIndex();
   // Subscribed (not a getState peek): which session is active decides whether the session
@@ -735,13 +761,15 @@ export function CommandPalette() {
         (r.branch ? " · " + r.branch : ""),
       search: r.name + " " + (r.branch || "") + " " + (r.worktree ? "worktree wt" : "repo"),
       keys: [],
+      // A copy only auto-run works in is not in the tree, so there is no row to reveal: open its
+      // Source Control instead.
       run: (split) =>
-        split
+        split || isUnattendedOnlyFolder(sessions, r, repos, shownSchedules)
           ? useLayoutStore.getState().openTargetInNew({ content: { kind: "scm", scmRepo: r.name } })
           : revealRepoInRail(r.name),
     }));
     return [...cmds, ...sess, ...repoItems];
-  }, [open, sessions, repos, commands, locale]);
+  }, [open, sessions, repos, commands, locale, shownSchedules]);
 
   // command/changed are static lists filtered client-side; file is already server-filtered by q.
   // File "loading" only counts with a live query — an empty query shows the type-to-search hint,
@@ -880,7 +908,7 @@ export function CommandPalette() {
                         : "keys.palette.placeholder",
           )}
           aria-label={t("keys.palette.aria")}
-          autoComplete="off"
+          {...NO_AUTOFILL}
           spellCheck={false}
           onChange={(e) => {
             setQ(e.target.value);
@@ -943,7 +971,7 @@ export function CommandPalette() {
               type="button"
               role="tab"
               aria-selected={m === mode}
-              className={"cp-mode" + (m === mode ? " on" : "")}
+              className={"cp-mode" + (m === mode ? " cp-mode--on" : "")}
               onMouseDown={(e) => {
                 e.preventDefault(); // keep focus in the search input
                 switchMode(m);
@@ -1008,7 +1036,7 @@ export function CommandPalette() {
                 ref={i === sel ? selRef : null}
                 className={
                   "cp-item" +
-                  (i === sel ? " sel" : "") +
+                  (i === sel ? " cp-item--sel" : "") +
                   (it.session ? " cp-sess" : "") +
                   (it.session && !it.session.alive ? " cp-stopped" : "") +
                   (nested ? " cp-nested" : "") +

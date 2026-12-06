@@ -754,3 +754,23 @@ table from becoming a menu of models that fail on the first message, which is wh
   14 per route remains the gate. The kind and its routes are proposed in [0136](0136-pi-agent-kind.md), which adds
   `anthropic-api` to pi's candidate routes (an API key, which Anthropic's terms allow a third-party harness) and
   defers `af-engine-llm` until the engine credential is session-bound.
+- 2026-11-26, the `bedrock` gates are lifted (#3282): decision 14 passed for claude and opencode on the local and ECS
+  (ecs-ec2) runtimes (live runs of 2026-11-06 to 2026-11-09, recorded on the issue). The Agent no longer reads
+  `AF_CLAUDE_BEDROCK_ROUTE` or `AF_OPENCODE_BEDROCK_ROUTE`: the member's `bedrock` row is offered, checked, bound and
+  launched for both harnesses whenever the route gateway runs and a profile is marked, and opencode now declares a route in
+  the live kind catalog. The Control Plane no longer adds either variable at a workspace start, so
+  `AF_WS_CLAUDE_BEDROCK_ROUTE` and `AF_WS_OPENCODE_BEDROCK_ROUTE` do nothing and can be removed from a deployment's
+  environment; a leftover value is ignored, not an error. A workspace running an older Agent keeps its gate until it is
+  updated, and a deployment that ran the acceptance with the CP switches on must update the Agent image before it
+  restarts workspaces on the new Control Plane (an older Agent still needs the variable the CP no longer sends). The
+  claude `bedrock-deployment` row keeps its own gate (`AF_CLAUDE_BEDROCK_DEPLOYMENT_ROUTE`, ADR 0129 Q1, #3579).
+  The two notes above that describe the gate and the pass-through are history; this one supersedes them.
+  With the gate gone the route is offered only where something can serve it: the member's claude `bedrock` row while the
+  gateway runs; opencode's while the gateway's loopback listener is up (opencode can only speak TCP). opencode's
+  billing choice "off" (UsageOff) does not close the route: it is about opencode.ai and stored keys, and the route runs
+  on a marked AWS profile chosen for the session (whether "off" should also stop it is #5263). opencode's Bedrock
+  model listing runs behind the request (a cold request waits at most 4 s, a cached menu is answered at once, and the kind catalog starts it ahead of the launch dialog), only
+  while the gateway holds a marked profile, and a failed listing is not retried for a minute. A restricted credential
+  policy that allows `bedrock` keeps opencode's Bedrock models in the launch menu (`agents.ExplicitRouteModels`), and the
+  Console offers opencode on a marked profile alone, with no launch on "no route" and no session move to it
+  (`launchAccess.ts`; a move carries no route).

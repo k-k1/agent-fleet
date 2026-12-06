@@ -119,6 +119,7 @@ func TestSetMembershipRoleRefusedWhenTheAuditRecordCannotBeWritten(t *testing.T)
 // pat.revoke must sit under the membership's tenant (where pat.create put it), or the tenant's
 // administrators see the issuance and never the revocation.
 func TestPATRevokeIsVisibleToTheIssuingTenant(t *testing.T) {
+	t.Parallel()
 	e := newMCPOAuthEnv(t)
 	ctx := context.Background()
 	_, h := newPATToken()
@@ -141,6 +142,7 @@ func TestPATRevokeIsVisibleToTheIssuingTenant(t *testing.T) {
 // The automatic revocation writes one system row per credential that was live, under that
 // credential's tenant; a credential already revoked adds nothing.
 func TestRevokeBearerSetAuditsEachRevokedCredential(t *testing.T) {
+	t.Parallel()
 	e := newMCPOAuthEnv(t)
 	ctx := context.Background()
 	for _, id := range []string{"p-live", "p-dead"} {
@@ -214,11 +216,14 @@ var adminWriteRouteAudits = map[string]adminWriteRouteAudit{
 	"PUT /api/admin/tenants/{slug}/mcp-oauth":                     {marker: `tenant.mcp_oauth`},
 	"PUT /api/admin/tenants/{slug}/external-memory":               {marker: `tenant.external_memory`},
 	"PUT /api/admin/tenants/{slug}/watch-sources":                 {marker: `tenant.watch_sources`},
+	"PUT /api/admin/tenants/{slug}/memo-queues":                   {marker: `tenant.memo_queues`},
 	"PUT /api/admin/tenants/{slug}/slot-class":                    {marker: `tenant.slot_class`},
+	"PUT /api/admin/tenants/{slug}/boost":                         {marker: `tenant.boost`},
 	"PUT /api/admin/tenants/{slug}/engine-access":                 {marker: `tenant.engine_access`},
 	"PUT /api/admin/tenants/{slug}/engine-access/members":         {marker: `member.engine_access`},
 	"PUT /api/admin/tenants/{slug}/branch-rules":                  {marker: `tenant.branch_rules`},
 	"PUT /api/admin/tenants/{slug}/member-defaults":               {marker: `tenant.member_defaults`},
+	"PUT /api/admin/tenants/{slug}/push-settings":                 {marker: `tenant.push_settings`},
 	"PUT /api/admin/tenants/{slug}/limit-board":                   {marker: `limit_board.set`},
 	"POST /api/admin/tenants/{slug}/idp":                          {marker: `tenant_idp.`},
 	"PUT /api/admin/tenants/{slug}/idp/{id}":                      {marker: `tenant_idp.`},
@@ -238,9 +243,11 @@ var adminWriteRouteAudits = map[string]adminWriteRouteAudit{
 	"POST /api/admin/egress/allowlist/{id}/state":                 {marker: `egress.allow.`},
 	"PUT /api/admin/egress/mode":                                  {marker: `egress.mode`},
 	"POST /api/admin/mcp-servers":                                 {marker: `mcp.upsert`},
+	"POST /api/admin/mcp-servers/google-workspace":                {marker: `mcp.upsert`},
 	"PUT /api/admin/mcp-servers/{id}":                             {marker: `mcp.upsert`},
 	"DELETE /api/admin/mcp-servers/{id}":                          {marker: `mcp.delete`},
 	"PUT /api/admin/dev-idp":                                      {marker: `dev_idp.set`},
+	"PUT /api/admin/release-notice":                               {marker: `release_notice.set`},
 	"PUT /api/admin/brand":                                        {marker: `brand.set`},
 	"DELETE /api/admin/brand":                                     {marker: `brand.reset`},
 	"PUT /api/admin/tts":                                          {marker: `tts.engine`},
@@ -280,6 +287,11 @@ var adminWriteRouteAudits = map[string]adminWriteRouteAudit{
 	"PUT /api/admin/tenants/{slug}/provided-routes/deployment/grant":   {marker: `provided_route.deployment_grant`},
 	"PUT /api/admin/tenants/{slug}/provided-routes/deployment/policy":  {marker: `provided_route.deployment_policy`},
 	"PUT /api/admin/tenants/{slug}/provided-routes/deployment/members": {marker: `provided_route.deployment_member`},
+
+	// The credential policy's three administered layers (route_policy.go, ADR 0138 D15).
+	"PUT /api/admin/route-policy":                    {marker: `route_policy.`},
+	"PUT /api/admin/tenants/{slug}/route-policy":     {marker: `route_policy.`},
+	"PUT /api/admin/tenants/{slug}/route-policy/cap": {marker: `route_policy.`},
 }
 
 // roleRaceStore lets another change land between the handler's read of the membership and its

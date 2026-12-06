@@ -133,9 +133,16 @@ func (agentImpl) BuildLaunch(m session.Meta, _ agents.LaunchOpts) (agents.Launch
 	// is invisible from there on, exactly like the whole-conversation fork becomes a
 	// plain resume after its first launch. A failure must not fall through to
 	// `--fork-session`, which would copy the WHOLE conversation the user asked to cut.
-	if m.ForkAt != "" && m.ForkFrom != "" && !SessionJSONLExists(sid) {
-		if err := MaterializeForkAt(m.ForkFrom, sid, m.ForkAt); err != nil {
-			return agents.LaunchPlan{}, fmt.Errorf("発言時点からの分岐を作成できませんでした / could not create the fork at that message: %w", err)
+	// A marker outlives a failed launch: once the transcript exists the existence test alone would
+	// call a retry an ordinary resume and drop the manual-mode start. It is cleared only when the
+	// launch plan is complete.
+	pointFork := m.ForkAt != "" && m.ForkFrom != "" && (!SessionJSONLExists(sid) || pointForkPending.Read(sid) != "")
+	if pointFork {
+		pointForkPending.Write(sid, "1")
+		if !SessionJSONLExists(sid) {
+			if err := MaterializeForkAt(m.ForkFrom, sid, m.ForkAt); err != nil {
+				return agents.LaunchPlan{}, fmt.Errorf("発言時点からの分岐を作成できませんでした / could not create the fork at that message: %w", err)
+			}
 		}
 	}
 	// No env token is injected: the interactive TUI authenticates from claude's own
@@ -174,15 +181,30 @@ func (agentImpl) BuildLaunch(m session.Meta, _ agents.LaunchOpts) (agents.Launch
 		unset = rp.Unset
 		pin = append(append([]string(nil), rp.Unset...), rp.Settings...)
 	}
-	program := buildProgramPinned(pin, sid, m.Model, m.Effort, m.Mode, m.Label, m.ForkFrom, agents.BypassPermissions(m))
+	var limitMode []string
+	if m.Route == nil || m.Route.Route == RouteSubscription {
+		if LimitResumeMode != nil {
+			limitMode = []string{LimitResumeMode()}
+			env = append(env, "AF_CLAUDE_LIMIT_RESUME_MODE="+limitMode[0])
+		}
+	}
+	program := buildProgramPinned(pin, sid, m.Model, m.Effort, m.Mode, m.Label, m.ForkFrom, agents.BypassPermissions(m), pointFork, limitMode...)
 	if m.Route != nil {
 		program = routeLaunchProgram(program, unset)
+	}
+	var onStarted func() error
+	if pointFork {
+		onStarted = func() error { return clearPointForkMarker(sid) }
 	}
 	return agents.LaunchPlan{
 		Program: program,
 		Cwd:     m.CWD(),
 		Env:     env,
 		Notices: notices,
+		// The marker outlives every failure before the pane exists, so a retry is still a
+		// first launch; a leftover marker would make a later resume override a mode the user
+		// switched to.
+		OnStarted: onStarted,
 	}, nil
 }
 
@@ -196,7 +218,7 @@ func (agentImpl) WireLive(m session.Meta, alive bool) agents.LiveInfo {
 	// remembered miss stands in for three sweeps (display_miss.go).
 	if displayHasTranscript(sid, alive) {
 		li.RemoteURL = RemoteSessionURL(sid)
-		li.Context = latestContext(sid)
+		li.Context = withGaugeWindow(latestContext(sid))
 		// Read for a stopped session too: on a card the last thing it said is the only clue
 		// to what it was doing, and that is most needed for the ones nobody has reopened.
 		// Both facts come out of one memoized read of the transcript's tail.
@@ -245,6 +267,11 @@ func (agentImpl) WireLive(m session.Meta, alive bool) agents.LiveInfo {
 				HealIdle(sid)
 			}
 			li.State = agents.StateBlocked
+			return li
+		}
+		if pane.UsageLimitWait {
+			li.UsageLimitWait = true
+			li.State = "working"
 			return li
 		}
 		// Self-heal a stale cache: a non-idle state that no longer matches the terminal
@@ -330,6 +357,7 @@ func (agentImpl) SubagentTurns(paths []string) ([]transcript.Turn, error) {
 var (
 	_ agents.SubagentUsageReader = agentImpl{}
 	_ agents.UsageReader         = agentImpl{}
+	_ agents.ForkDiscarder       = agentImpl{}
 	_ agents.TextReader          = agentImpl{}
 	_ agents.LegacyCappedUsage   = agentImpl{}
 )

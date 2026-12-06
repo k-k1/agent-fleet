@@ -33,6 +33,8 @@ var workspaceRoutes = map[string]bool{
 	"GET /internal/docs": true,
 	// Branch naming rules (AF_BRANCH_RULES_TOKEN).
 	"GET /internal/branch-rules": true,
+	// Credential policy (AF_ROUTE_POLICY_TOKEN, ADR 0138 D12).
+	"GET /internal/route-policy": true,
 	// Tenant MCP registry and the OAuth relay for its servers (AF_MCP_TOKEN).
 	"GET /internal/mcp-servers":                    true,
 	"POST /internal/mcp-servers/{id}/oauth/token":  true,
@@ -41,22 +43,34 @@ var workspaceRoutes = map[string]bool{
 	"GET /internal/aws-profiles": true,
 	// Google Cloud profiles (AF_GCP_PROFILES_TOKEN).
 	"GET /internal/gcp-profiles": true,
-	// Memo queue (AF_MEMO_TOKEN). The /internal/memo-categories face is not listed: no
-	// Agent code calls it.
-	"GET /internal/memos":         true,
-	"POST /internal/memos":        true,
-	"POST /internal/memos/flush":  true,
-	"PATCH /internal/memos/{id}":  true,
-	"DELETE /internal/memos/{id}": true,
+	// Memo queue (AF_MEMO_TOKEN). Of the /internal/memo-categories face only the list is
+	// listed: the Agent's memo relay (list_memos marks which categories are queues) calls it,
+	// and no Agent code writes a category.
+	// Auto-run queues (AF_MEMO_TOKEN): the two reads the operator's tools call. The token is every
+	// session's, so no write, release, fire, resume or end is listed (ADR 0137, addendum 2026-11-21).
+	"GET /internal/memo-queues":                         true,
+	"GET /internal/memo-queues/{categoryId}/deliveries": true,
+	"GET /internal/memo-categories":                     true,
+	"GET /internal/memos":                               true,
+	"POST /internal/memos":                              true,
+	"POST /internal/memos/flush":                        true,
+	"PATCH /internal/memos/{id}":                        true,
+	"DELETE /internal/memos/{id}":                       true,
+	// A queue run's hand-back, relayed by the Agent's POST /memos/defer (ADR 0137, addendum
+	// 2026-11-19, part B).
+	"POST /internal/memo-deliveries/{id}/defer": true,
 	// Schedules (AF_SCHEDULE_TOKEN).
 	"GET /internal/schedules":               true,
 	"POST /internal/schedules":              true,
+	"POST /internal/schedules/limit-resume": true,
 	"PATCH /internal/schedules/{id}":        true,
 	"DELETE /internal/schedules/{id}":       true,
 	"POST /internal/schedules/{id}/pause":   true,
 	"POST /internal/schedules/{id}/resume":  true,
 	"POST /internal/schedules/{id}/run-now": true,
 	"GET /internal/schedules/{id}/runs":     true,
+	// The result of a once-schedule the Agent booked (its usage-limit resume, #5693).
+	"GET /internal/schedules/{id}/outcome": true,
 	// Run outcomes the Agent reports for a fire it did not deliver (held_inputs.go) or
 	// delivered silently (chatx/schedule_delivery.go).
 	"POST /internal/schedules/{id}/runs/not-executed": true,
@@ -67,6 +81,7 @@ var workspaceRoutes = map[string]bool{
 	// Watch ingress registration and hooks (AF_WATCH_TOKEN). /webhooks/* is for providers, not
 	// workspaces, and is not listed.
 	"PUT /internal/watch-subjects":      true,
+	"POST /internal/watch-reads":        true,
 	"GET /internal/watch-hooks":         true,
 	"POST /internal/watch-hooks":        true,
 	"DELETE /internal/watch-hooks/{id}": true,

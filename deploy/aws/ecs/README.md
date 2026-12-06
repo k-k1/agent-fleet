@@ -30,6 +30,8 @@ workspace, scaled to zero when it stops. The procedures that use them are in the
 | [Keep templates under the size limit](../../../guide/operate/aws-ecs/template-size.md) | The 51,200-byte limit and the S3 hand-off |
 | [Troubleshoot ECS](../../../guide/operate/aws-ecs/troubleshooting.md) | Build, parameter, upgrade and start problems by symptom, including a cold start answering `starting` |
 
+A first build's parameters, one file per stack with fictional values, are in [`example/`](example/README.md); [Build from a parameter file](../../../guide/operate/aws-ecs/install.md#build-from-a-parameter-file) says how to use them with `standup.sh --params-dir`.
+
 The parameter references stay next to the templates they describe:
 [`cfn/PARAMETERS.md`](cfn/PARAMETERS.md) (`30-ingress`) and
 [`cfn/PARAMETERS-60-engines.md`](cfn/PARAMETERS-60-engines.md) (`60-engines`).

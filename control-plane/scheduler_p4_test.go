@@ -213,7 +213,8 @@ func TestSchedulerTickNotifiesFailure(t *testing.T) {
 
 	// Re-firing the SAME slot must not double-notify (deterministic EventID dedup).
 	sc.NextRun = "2000-01-01T00:00:00Z"
-	_ = st.RecordScheduleFire(ctx, sc.ID, "", "", "2000-01-01T00:00:00Z", true, store.NowTS())
+	cur, _, _ := st.GetSchedule(ctx, sc.ID)
+	_, _ = st.RecordScheduleFire(ctx, sc.ID, cur.Arm(), "", "", "2000-01-01T00:00:00Z", true, store.NowTS())
 	newScheduler(st, ff, time.Minute).tick(ctx)
 	notifs2, _ := st.ListNotifications(ctx, mid, "2000-01-01T00:00:00Z", 50)
 	if len(notifs2) != 1 {

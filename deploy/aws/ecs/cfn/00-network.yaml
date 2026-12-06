@@ -109,6 +109,13 @@ Parameters:
       does this while a deployment sleeps. GatewayEni and GatewayEip stay, so "true" brings back
       the same route target, proxy address and egress address. While it is false the workspace
       route blackholes: fine only while every workspace is stopped.
+  GatewayRouteEnabled:
+    Type: String
+    Default: "true"
+    AllowedValues: [ "true", "false" ]
+    Description: >-
+      "false" builds the gateway but keeps the workspace route on the NAT until the CP holds
+      the token; then "true". PARAMETERS.md, "Egress token".
   GatewayInstanceType:
     Type: String
     Default: t3.small
@@ -153,10 +160,10 @@ Conditions:
   # Only the group's size follows it: the interface, its address and the route never do.
   GatewayUp: !Equals [ !Ref GatewayEnabled, "true" ]
   # The workspace default route exists while its target does: the gateway, or the NAT
-  # gateway (which NatEnabled=false deletes). One resource for both targets, so switching
-  # EgressRoute replaces the route's target in place instead of creating a second
-  # 0.0.0.0/0 route next to the first (CreateRoute would fail with RouteAlreadyExists).
-  WorkspaceRouteOn: !Or [ !Condition GatewayOn, !Condition NatOn ]
+  # gateway (which NatEnabled=false deletes). One resource for both targets: switching
+  # replaces the target in place (a second 0.0.0.0/0 route would fail with RouteAlreadyExists).
+  GatewayRouteOn: !And [ !Condition GatewayOn, !Equals [ !Ref GatewayRouteEnabled, "true" ] ]
+  WorkspaceRouteOn: !Or [ !Condition GatewayRouteOn, !Condition NatOn ]
 
 Resources:
   Vpc:
@@ -208,7 +215,7 @@ Resources:
       CidrBlock: !FindInMap [ Subnets, Private1, Cidr ]
       Tags: [ { Key: Name, Value: !Sub "af-${AWS::StackName}-private-1" } ]
   # Workspace subnets (#2716): task ENIs only, on a route table of their own (PARAMETERS.md,
-  # 00-network: "Workspace subnets"). One per AZ of the private subnets: the CP refuses a home
+  # "Workspace subnets"). One per AZ of the private subnets: the CP refuses a home
   # in an AZ without one rather than fall back to the private subnet.
   WorkspaceSubnet0:
     Type: AWS::EC2::Subnet
@@ -248,7 +255,7 @@ Resources:
   # the CP and hosts (and of workspaces unless EgressRoute=gateway, which adds GatewayEip as a
   # second address), which a customer allow-lists. The stack must never release it, on delete or
   # replacement; handing it back as NatEipAllocationId rebuilds behind the same IP.
-  # PARAMETERS.md, 00-network: "NAT egress address".
+  # PARAMETERS.md, "NAT egress address".
   NatEip:
     Type: AWS::EC2::EIP
     Condition: CreateNatEip
@@ -297,8 +304,8 @@ Resources:
     Properties:
       RouteTableId: !Ref WorkspaceRt
       DestinationCidrBlock: 0.0.0.0/0
-      NatGatewayId: !If [ GatewayOn, !Ref "AWS::NoValue", !Ref Nat ]
-      NetworkInterfaceId: !If [ GatewayOn, !Ref GatewayEni, !Ref "AWS::NoValue" ]
+      NatGatewayId: !If [ GatewayRouteOn, !Ref "AWS::NoValue", !Ref Nat ]
+      NetworkInterfaceId: !If [ GatewayRouteOn, !Ref GatewayEni, !Ref "AWS::NoValue" ]
   WorkspaceAssoc0:
     Type: AWS::EC2::SubnetRouteTableAssociation
     Properties: { SubnetId: !Ref WorkspaceSubnet0, RouteTableId: !Ref WorkspaceRt }
@@ -308,7 +315,7 @@ Resources:
 
   # S3 gateway endpoint on the PRIVATE route table only; workspace tasks are not on it (WorkspaceRt),
   # so the policy never decides their S3. Interface endpoints are deliberately NOT here: they cost
-  # more than the NAT they would relieve (PARAMETERS.md, 00-network: "S3 endpoint").
+  # more than the NAT they would relieve (PARAMETERS.md, "S3 endpoint").
   S3Endpoint:
     Type: AWS::EC2::VPCEndpoint
     Condition: S3EndpointOn
@@ -317,10 +324,9 @@ Resources:
       ServiceName: !Sub "com.amazonaws.${AWS::Region}.s3"
       VpcEndpointType: Gateway
       RouteTableIds: [ !Ref PrivateRt ]
-      # Only what the stack itself needs is admitted. A refused request does NOT fall back to the
-      # NAT (the S3 prefix-list route is more specific): it is AccessDenied, acceptable only because
-      # nothing a user drives runs on this route table. A new bucket used from a private subnet
-      # must be added here (deploy/local/cfn-s3-endpoint-test.py pins this list).
+      # Only what the stack itself needs; a refused request is AccessDenied, never a NAT
+      # fallback. A new bucket used from a private subnet must be added here
+      # (deploy/local/cfn-s3-endpoint-test.py pins this list).
       PolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -331,14 +337,13 @@ Resources:
             Principal: "*"
             Action: [ "s3:GetObject" ]
             Resource: !Sub "arn:${AWS::Partition}:s3:::prod-${AWS::Region}-starport-layer-bucket/*"
-          # Amazon Linux 2023 package repositories. Read-only; nothing runs dnf today.
+          # Amazon Linux 2023 package repositories. Read-only.
           - Sid: Al2023Repos
             Effect: Allow
             Principal: "*"
             Action: [ "s3:GetObject" ]
             Resource: !Sub "arn:${AWS::Partition}:s3:::al2023-repos-${AWS::Region}-de612dc2/*"
-          # SSM Agent updates on the slot and engine instances. Read-only; the other buckets of
-          # the AWS table are left out because nothing here uses them.
+          # SSM Agent updates on the slot and engine instances. Read-only.
           - Sid: SsmAgentUpdate
             Effect: Allow
             Principal: "*"
@@ -346,8 +351,7 @@ Resources:
             Resource:
               - !Sub "arn:${AWS::Partition}:s3:::amazon-ssm-${AWS::Region}/*"
               - !Sub "arn:${AWS::Partition}:s3:::aws-ssm-${AWS::Region}/*"
-          # ECS agent image download by ecs-init. Refused here, the slot or engine instance never
-          # registers with the cluster. Read-only.
+          # ECS agent image download by ecs-init (without it a slot never registers). Read-only.
           - Sid: EcsAgentDownload
             Effect: Allow
             Principal: "*"
@@ -357,7 +361,7 @@ Resources:
               - !Sub "arn:${AWS::Partition}:s3:::amazon-ecs-agent-${AWS::Region}/*"
           # Optional models bucket of 60-engines. The stack-name part is a wildcard, so the
           # s3:ResourceAccount test below is what ties it to this account (PARAMETERS.md,
-          # 00-network: "S3 endpoint policy"). IAM on each role narrows it further.
+          # "S3 endpoint policy"). IAM on each role narrows it further.
           - Sid: ModelsObjects
             Effect: Allow
             Principal: "*"
@@ -434,9 +438,9 @@ Resources:
       Tags: [ { Key: Name, Value: !Sub "af-${AWS::StackName}-ws-sg" } ]
 
   # --- Egress gateway (EgressRoute=gateway; ADR 0122 decision 5, guide egress-gateway) ---
-  # The workspace route targets the fixed GatewayEni, which each instance attaches at boot, so the
-  # route target, proxy address and egress address survive replacement. The interface is bound to
-  # PublicSubnet0's AZ and the route blackholes during a replacement (PARAMETERS.md, 00-network:
+  # The workspace route targets the fixed GatewayEni, which each instance attaches at boot, so
+  # the route target, proxy address and egress address survive replacement. The interface is
+  # bound to PublicSubnet0's AZ and the route blackholes during a replacement (PARAMETERS.md,
   # "Egress gateway").
   GatewaySg:
     Type: AWS::EC2::SecurityGroup
@@ -472,6 +476,7 @@ Resources:
       Tags:
         - { Key: Name, Value: !Sub "af-${AWS::StackName}-egress-gateway" }
         - { Key: af-egress-gateway, Value: !Ref AWS::StackName }
+        - { Key: af-role, Value: egress-gateway }
   # Retained like NatEip; NOT the NAT address (#2728). Created only without a
   # GatewayEipAllocationId; a handed-in address is never created, replaced or released here.
   GatewayEip:
@@ -481,7 +486,7 @@ Resources:
     UpdateReplacePolicy: Retain
     Properties:
       Domain: vpc
-      Tags: [ { Key: Name, Value: !Sub "af-${AWS::StackName}-egress-gateway-eip" } ]
+      Tags: [ { Key: Name, Value: !Sub "af-${AWS::StackName}-egress-gateway-eip" }, { Key: af-role, Value: egress-gateway } ]
   GatewayEipAssoc:
     Type: AWS::EC2::EIPAssociation
     Condition: GatewayOn
@@ -489,8 +494,7 @@ Resources:
       AllocationId: !If [ CreateGatewayEip, !GetAtt GatewayEip.AllocationId, !Ref GatewayEipAllocationId ]
       NetworkInterfaceId: !Ref GatewayEni
   # Must admit the gateway's address even when AlbIngressCidr is narrowed: workspaces and the
-  # gateway agent reach the CP's public URL through it. Do not remove (PARAMETERS.md, 00-network:
-  # "ALB rules").
+  # gateway agent reach the CP's public URL through it. Do not remove (PARAMETERS.md, "ALB rules").
   AlbFromGateway:
     Type: AWS::EC2::SecurityGroupIngress
     Condition: CreateGatewayEip
@@ -516,7 +520,7 @@ Resources:
       Description: HTTPS from the egress gateway (workspaces and its agent)
 
   # Generated here, never a parameter or an output: only its ARN travels (30-ingress
-  # EgressTokenSecretArn). PARAMETERS.md, 00-network: "Egress token".
+  # EgressTokenSecretArn). PARAMETERS.md, "Egress token".
   EgressTokenSecret:
     Type: AWS::SecretsManager::Secret
     Condition: GatewayOn
@@ -596,6 +600,11 @@ Resources:
             Tags:
               - { Key: Name, Value: !Sub "af-${AWS::StackName}-egress-gateway" }
               - { Key: af-egress-gateway, Value: !Ref AWS::StackName }
+              - { Key: af-role, Value: egress-gateway }
+          - ResourceType: volume
+            Tags: [ { Key: af-role, Value: egress-gateway } ]
+          - ResourceType: network-interface
+            Tags: [ { Key: af-role, Value: egress-gateway } ]
         UserData:
           Fn::Base64: !Sub
             - |
@@ -623,21 +632,22 @@ Resources:
               done
               MAC=$(aws ec2 describe-network-interfaces --region "$REGION" --network-interface-ids "$ENI" \
                 --query 'NetworkInterfaces[0].MacAddress' --output text)
-              DEV=""
+              # udev renames the interface: settle first (PARAMETERS.md, "Egress gateway").
+              settle_dev() { udevadm settle --timeout=60 && DEV=$(ip -o link | awk -v m="$MAC" 'index($0, m) { sub(":", "", $2); print $2 }') && [ -n "$DEV" ]; }
               for _ in $(seq 1 90); do
-                DEV=$(ip -o link | awk -v m="$MAC" 'index($0, m) { sub(":", "", $2); print $2 }')
-                [ -n "$DEV" ] && break
+                settle_dev && break
                 sleep 2
               done
-              [ -n "$DEV" ]
-              # All traffic leaves through it (the Elastic IP): its default route must win, on
-              # this boot and every later one. amazon-ec2-net-utils writes RouteMetric=512+n in
-              # /run/systemd/network/70-<dev>.network.d/eni.conf; drop-ins merge in file-name
-              # order whatever their directory, so ours is named to sort after eni.conf.
-              mkdir -p /etc/af-egress "/etc/systemd/network/70-$DEV.network.d"
-              echo "$DEV" > /etc/af-egress/dev
-              printf '[DHCPv4]\nRouteMetric=100\n' > "/etc/systemd/network/70-$DEV.network.d/zz-af-egress.conf"
-              networkctl reload
+              # Its default route must win on every boot; the drop-in sorts after eni.conf.
+              place_dropin() {
+                settle_dev
+                mkdir -p /etc/af-egress "/etc/systemd/network/70-$DEV.network.d"
+                echo "$DEV" > /etc/af-egress/dev
+                printf '[DHCPv4]\nRouteMetric=100\n' > "/etc/systemd/network/70-$DEV.network.d/zz-af-egress.conf"
+                networkctl reload
+              }
+              place_dropin; OLD=$DEV; settle_dev
+              if [ "$DEV" != "$OLD" ]; then place_dropin; fi
               networkctl reconfigure "$DEV"
               # And a check on every boot that sets the route by hand if the drop-in did not take.
               cat > /usr/local/sbin/af-egress-route <<'EOF'
@@ -898,8 +908,7 @@ Resources:
             - { Ws0: !Ref WorkspaceSubnet0Cidr, Ws1: !Ref WorkspaceSubnet1Cidr }
 
   # Group of ONE; terminate-before-launch (two instances cannot share GatewayEni). MaxSize stays 1
-  # even at DesiredCapacity 0: the rolling update needs MinInstancesInService (0) < MaxSize, or an
-  # update to a paused group fails. PARAMETERS.md, 00-network: "Egress gateway group".
+  # even at DesiredCapacity 0 (PARAMETERS.md, "Egress gateway group").
   GatewayAsg:
     Type: AWS::AutoScaling::AutoScalingGroup
     Condition: GatewayOn
@@ -920,10 +929,8 @@ Resources:
 
 
 Outputs:
-  # The egress source IP's allocation, whoever created it. Capture it (capture-env.sh
-  # stores it as a 00-network parameter) and pass it back as NatEipAllocationId to
-  # rebuild the deployment behind the same address. Never empty: the false branch is
-  # a non-empty parameter by construction, and an empty Export fails the whole stack.
+  # The egress source IP's allocation, whoever created it; capture-env.sh stores it so a rebuild
+  # keeps the address (NatEipAllocationId). Never empty: an empty Export fails the whole stack.
   NatEipAllocationId:
     Value: !If [ CreateNatEip, !GetAtt NatEip.AllocationId, !Ref NatEipAllocationId ]
     Export: { Name: !Sub "${AWS::StackName}-NatEipAllocationId" }

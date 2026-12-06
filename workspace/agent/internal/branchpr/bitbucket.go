@@ -31,7 +31,8 @@ import (
 // conflicts call per open PR every bitbucketConflictTTL (4 an hour), which Bitbucket answers with a
 // redirect, so two requests: 20×4×2 = 160 more. A PR asked by number (the PR feedback watch's
 // held links) costs one call of its own per refresh instead of a share of a list call, plus the
-// same status and conflict calls; the watch asks at most 5 per session, and only with its switch on.
+// same status and conflict calls; the watch asks at most 5 per session a tick, with its notice
+// switch on or off.
 
 const (
 	// bitbucketOpenTTL is GitHub's openTTL stretched for that budget: an open PR costs a status
@@ -78,6 +79,7 @@ func NewBitbucket(auth func() (string, error)) *Cache {
 		entries:  map[Key]*entry{},
 		batch:    batchSize,
 		openTTL:  bitbucketOpenTTL,
+		Label:    "bitbucket",
 	}
 	b := &bitbucket{c: c, main: map[string]mainEntry{}, conflicts: map[string]conflictEntry{}}
 	c.fetch = b.fetch
@@ -132,6 +134,7 @@ func (b *bitbucket) fetch(auth string, keys []Key) (map[Key]*PR, map[Key]bool, t
 		if h.pr.State == "open" && h.head != "" {
 			r := b.checksFull(auth, repo, h.pr.Number, h.head)
 			h.pr.Checks, h.pr.FailingChecks, h.pr.ChecksPending, h.pr.ChecksDigest = r.state, r.failing, r.pending, r.digest
+			h.pr.ChecksCount, h.pr.ChecksCount.ReadFailed = r.count, r.readFailed
 			conflict, known := b.conflictKnown(auth, repo, h.pr.Number, h.head)
 			h.pr.Conflict = conflict
 			// Mergeable is said only from a read: a failed one falls back to "no conflict" for the
@@ -351,20 +354,25 @@ func (b *bitbucket) checksFull(auth, repo string, pr int, head string) rollup {
 	if !isHex(head) {
 		return rollup{}
 	}
-	pages, more, err := b.statusPages(auth, fmt.Sprintf("%s/commit/%s/statuses?pagelen=%d&fields=next,values.state,values.name,values.key,values.url,values.updated_on",
+	// A failed call is no observation: readFailed tells it from a commit with no status at all.
+	pages, more, broke, err := b.statusPages(auth, fmt.Sprintf("%s/commit/%s/statuses?pagelen=%d&fields=next,values.state,values.name,values.key,values.url,values.updated_on",
 		repoPath(repo), head, bitbucketPageLen))
 	if err == nil {
-		return rollupPages(pages, "", more)
+		r := rollupPages(pages, "", more)
+		r.readFailed = r.readFailed || broke
+		return r
 	}
 	if !errors.Is(err, errNotVisible) {
-		return rollup{}
+		return rollup{readFailed: true}
 	}
-	pages, more, err = b.statusPages(auth, fmt.Sprintf("%s/pullrequests/%d/statuses?pagelen=%d&fields=next,values.state,values.name,values.key,values.url,values.updated_on,values.links.commit.href",
+	pages, more, broke, err = b.statusPages(auth, fmt.Sprintf("%s/pullrequests/%d/statuses?pagelen=%d&fields=next,values.state,values.name,values.key,values.url,values.updated_on,values.links.commit.href",
 		repoPath(repo), pr, bitbucketPageLen))
 	if err != nil {
-		return rollup{}
+		return rollup{readFailed: true}
 	}
-	return rollupPages(pages, head, more)
+	r := rollupPages(pages, head, more)
+	r.readFailed = r.readFailed || broke
+	return r
 }
 
 // bitbucketStatusPages bounds the pages of statuses one PR's read follows: one call each, and
@@ -373,26 +381,27 @@ const bitbucketStatusPages = 4
 
 // statusPages reads a status list and the pages after it, up to bitbucketStatusPages. more
 // reports statuses left unread: past the bound, or behind a next link that is not this API's.
-// A failed later page is the same: what it held is unknown.
-func (b *bitbucket) statusPages(auth, path string) (pages [][]byte, more bool, err error) {
+// A failed later page is the same: what it held is unknown. broke says it was a failed call, not
+// the bound: the watch row then keeps its last view instead of showing a partial one.
+func (b *bitbucket) statusPages(auth, path string) (pages [][]byte, more, broke bool, err error) {
 	for {
 		body, _, err := b.get(auth, path)
 		if err != nil {
 			if len(pages) == 0 {
-				return nil, false, err
+				return nil, false, false, err
 			}
-			return pages, true, nil
+			return pages, true, true, nil
 		}
 		pages = append(pages, body)
 		var p struct {
 			Next string `json:"next"`
 		}
 		if json.Unmarshal(body, &p) != nil || p.Next == "" {
-			return pages, false, nil
+			return pages, false, false, nil
 		}
 		rest, ok := strings.CutPrefix(p.Next, b.c.Endpoint)
 		if !ok || !strings.HasPrefix(rest, "/") || len(pages) >= bitbucketStatusPages {
-			return pages, true, nil
+			return pages, true, false, nil
 		}
 		path = rest
 	}
@@ -643,6 +652,10 @@ type rollup struct {
 	failing []Check
 	pending bool
 	digest  string
+	// count is the statuses folded, counted as they are (failing is by name and bounded).
+	count ChecksCount
+	// readFailed: the statuses could not be read, so the empty state is no observation.
+	readFailed bool
 }
 
 func rollupPages(pages [][]byte, head string, more bool) rollup {
@@ -664,13 +677,14 @@ func rollupPages(pages [][]byte, head string, more bool) rollup {
 			Values []status `json:"values"`
 		}
 		if json.Unmarshal(body, &sr) != nil {
-			return rollup{}
+			return rollup{readFailed: true}
 		}
 		all = append(all, sr.Values...)
 	}
 	var failed, passed, pending bool
 	var failing []Check
 	var parts []string
+	count := ChecksCount{Complete: !more}
 	for _, v := range all {
 		if head != "" {
 			_, hash, _ := strings.Cut(v.Links.Commit.Href, "/commit/")
@@ -679,9 +693,11 @@ func rollupPages(pages [][]byte, head string, more bool) rollup {
 			}
 		}
 		parts = append(parts, v.Key+"|"+v.Name+"|"+v.State+"|"+v.UpdatedOn)
+		count.Total++
 		switch strings.ToUpper(v.State) {
 		case "FAILED", "STOPPED":
 			failed = true
+			count.Failed++
 			name := v.Name
 			if name == "" {
 				name = v.Key
@@ -689,6 +705,7 @@ func rollupPages(pages [][]byte, head string, more bool) rollup {
 			failing = addFailing(failing, Check{Name: name, URL: v.URL})
 		case "INPROGRESS":
 			pending = true
+			count.Pending++
 		case "SUCCESSFUL":
 			passed = true
 		}
@@ -698,14 +715,14 @@ func rollupPages(pages [][]byte, head string, more bool) rollup {
 	digest := hex.EncodeToString(sum[:6])
 	switch {
 	case failed:
-		return rollup{"failure", failing, pending || more, digest}
+		return rollup{state: "failure", failing: failing, pending: pending || more, digest: digest, count: count}
 	case pending || more:
 		// Every status read passed, but some were left unread: not known to be green.
-		return rollup{"pending", nil, true, digest}
+		return rollup{state: "pending", pending: true, digest: digest, count: count}
 	case passed:
-		return rollup{"success", nil, false, digest}
+		return rollup{state: "success", digest: digest, count: count}
 	}
-	return rollup{}
+	return rollup{count: count}
 }
 
 func repoPath(repo string) string {

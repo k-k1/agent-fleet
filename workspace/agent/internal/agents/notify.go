@@ -29,13 +29,25 @@ import (
 // recordSessionNotification — the same function the hook route calls.
 type StateNotifier func(sid, previous, state, excerpt string)
 
+// StateNotifierWithTurnEnd carries the immutable observation time of a polled
+// failure. The session can start another turn before the notifier runs.
+type StateNotifierWithTurnEnd func(sid, previous, state, excerpt, endedAt string)
+
 // stateNotifier is registered once at startup (main) but read from driver goroutines
 // (codex readLoop / opencode pump), so it goes through atomic.
-var stateNotifier atomic.Pointer[StateNotifier]
+var stateNotifier atomic.Pointer[StateNotifierWithTurnEnd]
 
 // SetStateNotifier wires the notifier. main calls it before any driver can run
 // (reconcile / app-server start); tests use it to observe transitions.
 func SetStateNotifier(fn StateNotifier) {
+	if fn == nil {
+		SetStateNotifierWithTurnEnd(nil)
+		return
+	}
+	SetStateNotifierWithTurnEnd(func(sid, previous, state, excerpt, _ string) { fn(sid, previous, state, excerpt) })
+}
+
+func SetStateNotifierWithTurnEnd(fn StateNotifierWithTurnEnd) {
 	if fn == nil {
 		stateNotifier.Store(nil)
 		return
@@ -50,11 +62,26 @@ func SetStateNotifier(fn StateNotifier) {
 // delivery for every managed codex session. previous/state are already settled synchronously
 // by the caller, so the (previous, state) pair survives whatever order the goroutines run in.
 func notify(sid, previous, state, excerpt string) {
+	notifyWithTurnEnd(sid, previous, state, excerpt, "")
+}
+
+func notifyWithTurnEnd(sid, previous, state, excerpt, endedAt string) {
 	fn := stateNotifier.Load()
 	if fn == nil {
 		return
 	}
-	go (*fn)(sid, previous, state, excerpt)
+	go (*fn)(sid, previous, state, excerpt, endedAt)
+}
+
+// MarkObservedTurnFailed settles a failure already attributed to a polled
+// turn, using the same evidence and identity as the session list.
+func MarkObservedTurnFailed(sid, rev string) {
+	at, failure := status.SettleObservedFailure(sid, rev)
+	if at == "" {
+		return
+	}
+	recordTurnEnd(sid, time.Now(), status.TurnEndReasonFailed, runOf(sid))
+	notifyWithTurnEnd(sid, "working", StateFailed, failure, at)
 }
 
 // TurnRun names the input a turn is running, for attributing how the turn ended (#1560). Known
@@ -102,14 +129,14 @@ var turnRuns sync.Map // sid -> TurnRun
 // as well, but stopping here avoids creating a goroutine for nothing.
 func MarkTurnStart(sid string) {
 	turnRuns.Store(sid, TurnRun{})
-	status.Persist(sid, "working")
+	status.PersistTurnStart(sid, "")
 }
 
 // MarkTurnStartRun is MarkTurnStart for a turn whose input the driver has in hand: the turn's
 // end is then attributed to that input's run by identity rather than by timing.
 func MarkTurnStartRun(sid string, in TurnInput) {
 	turnRuns.Store(sid, TurnRun{Known: true, Instr: in.Instr})
-	status.Persist(sid, "working")
+	status.PersistTurnStart(sid, in.ClientMessageID)
 }
 
 // runOf is the input the turn of sid that is ending was started with.
@@ -259,6 +286,11 @@ func MarkTurnEndErr(sid string, st TurnState, failure string) {
 		reason = status.TurnEndReasonFailed
 	} else if st == TurnAborted {
 		reason = status.TurnEndReasonAborted
+	}
+	if st == TurnCancelled {
+		// Cut short by an interrupt or a stop: not a clean end for the delivery's first turn,
+		// though the status record keeps no reason (a resume or a report would act on one).
+		status.NoteFirstTurnCancelled(sid)
 	}
 	status.PersistTurnEndReason(sid, "idle", reason)
 	recordTurnEnd(sid, time.Now(), reason, runOf(sid))

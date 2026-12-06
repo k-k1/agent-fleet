@@ -64,6 +64,10 @@ type Supervisor struct {
 	stopping bool
 	// watching: one zero-demand watcher (agents.WatchIdle, idlestop.go) is running.
 	watching bool
+	// credRoute is the route of the login this supervisor started the daemon on, "" for an
+	// adopted one; securing marks a security restart in progress (policy_restart.go).
+	credRoute string
+	securing  bool
 }
 
 var supervisor = &Supervisor{}
@@ -91,6 +95,10 @@ const defaultIdleGrace = 2 * time.Minute
 
 // Serve returns the package-wide supervisor instance.
 func Serve() *Supervisor { return supervisor }
+
+// MayBeRunning reports whether a daemon this package adopts at start (Ensure / AdoptIfRunning)
+// may be up, started by the previous Agent: only a refused connection says it is not.
+func (s *Supervisor) MayBeRunning() bool { return agents.ListenerMayBeUp(s.Addr()) }
 
 // Disabled reports whether the shared app-server is switched off (same env the
 // pre-P3 startCodexAppServer honored).
@@ -161,6 +169,9 @@ func (s *Supervisor) Ensure() (*appClient, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	addr := s.Addr()
+	if err := s.policyAdmitLocked(addr); err != nil {
+		return nil, 0, err
+	}
 	if s.up && s.client != nil && s.client.alive() {
 		return s.client, s.gen, nil
 	}
@@ -277,6 +288,7 @@ func (s *Supervisor) startDaemonLocked(addr string) error {
 	if strings.HasPrefix(addr, "unix://") {
 		_ = os.Remove(strings.TrimPrefix(addr, "unix://")) // stale socket
 	}
+	route := daemonLogin() // read before the daemon reads auth.json
 	cmd := exec.Command("codex", "app-server", "--listen", addr)
 	tail, err := agents.StartWithStderrTail(cmd)
 	if err != nil {
@@ -288,7 +300,7 @@ func (s *Supervisor) startDaemonLocked(addr string) error {
 	for time.Now().Before(deadline) {
 		time.Sleep(100 * time.Millisecond)
 		if healthy(addr) {
-			s.cmd = cmd
+			s.cmd, s.credRoute = cmd, route
 			go s.waitDaemon(cmd, tail, s.gen+1) // Ensure increments gen right after
 			log.Printf("codex app-server: started (pid %d, %s)", cmd.Process.Pid, addr)
 			return nil

@@ -490,6 +490,13 @@ func CollectTurnsHiding(lines [][]byte, lo, hi int, rewound map[int]int) []trans
 	return collectTurns(lines, lo, hi, false, true, rewound)
 }
 
+// CollectTurnsUncapped is CollectTurnsHiding without the 1 MiB cap on a window: every line of
+// [lo,hi) is read, so a caller that reports lo as the window's first line never skips a line
+// between it and the turns it returns. For a caller that slims the turns itself.
+func CollectTurnsUncapped(lines [][]byte, lo, hi int, rewound map[int]int) []transcript.Turn {
+	return collectTurns(lines, lo, hi, false, false, rewound)
+}
+
 // CollectAllTurns is CollectTurns over the whole file for an export (#2183): no 1 MiB cap,
 // which would silently drop the oldest turns, and every tool call carries its result as
 // Output. The mirror never shows ordinary tool results, so only this path pays for them.
@@ -761,7 +768,7 @@ func parseTurn(line []byte, idx int) (transcript.Turn, bool) {
 		}, true
 	}
 	if ev.Type == "user" && ev.Origin.peer() {
-		return peerTurn(ev.Origin, ev.Origin.text(contentText(ev.Message.Content)))
+		return peerTurn(ev.Origin, ev.Origin.text(promptText(ev.Message.Content)))
 	}
 	if ev.IsMeta {
 		return transcript.Turn{}, false
@@ -778,7 +785,7 @@ func parseTurn(line []byte, idx int) (transcript.Turn, bool) {
 	// (docs/log/58 §58.16).
 	if ev.Type == "attachment" {
 		a := ev.Attachment
-		txt := a.Origin.text(a.Prompt)
+		txt := a.Origin.text(unwrapPasted(a.Prompt))
 		if a.Type != "queued_command" || txt == "" ||
 			(a.Origin.Kind != "" && a.Origin.Kind != "human" && !a.Origin.peer()) {
 			return transcript.Turn{}, false
@@ -822,7 +829,7 @@ func parseTurn(line []byte, idx int) (transcript.Turn, bool) {
 		parts, text = []transcript.Part{e.part()}, e.summary()
 	} else if ev.Type == "assistant" {
 		parts, text = assistantParts(ev.Message.Content)
-	} else if t := contentText(ev.Message.Content); t != "" {
+	} else if t := promptText(ev.Message.Content); t != "" {
 		parts, text = []transcript.Part{{Kind: "text", Text: t}}, t
 	}
 	if len(parts) == 0 {
@@ -1399,6 +1406,7 @@ func CollectQueued(lines [][]byte) []string {
 			if json.Unmarshal(ln, &ev) != nil || ev.Type != "queue-operation" {
 				continue
 			}
+			ev.Content = unwrapPasted(ev.Content)
 			switch {
 			case ev.Operation == "enqueue" && ev.Content != "":
 				queue = append(queue, ev.Content)

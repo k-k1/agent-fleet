@@ -15,6 +15,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/kiro"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/muse"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/opencode"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/bootinstall"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/browserx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/jirax"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpx"
@@ -173,6 +174,14 @@ var subcommands = []subcommand{
 		run:     muse.RunInstall,
 	},
 	{
+		// One CLI of the lean boot-install, moved out of entrypoint.sh a CLI at a time (#3894).
+		name:     "boot-install",
+		operands: "rtk|npm [--repin] | npm-recover | npm-verify [--present] [cli...]",
+		summary:  "install one pinned agent CLI into ~/.local and record the outcome",
+		hidden:   true,
+		run:      bootinstall.Run,
+	},
+	{
 		// Removes superseded copilot / cursor versions from home. The entrypoint runs it ahead of
 		// the boot-install when free space is short; the Agent runs the same pass at its own boot.
 		name:    "prune-cli-versions",
@@ -242,14 +251,6 @@ var subcommands = []subcommand{
 		summary: "Confluence API host, path and token for the confluence wrapper",
 		hidden:  true,
 		run:     jirax.RunConfluenceCred,
-	},
-	{
-		// The page core of the PATH wrapper at /usr/local/bin/confluence (read, info, create,
-		// update, …) over Confluence's v2 REST API. See internal/jirax/confluence_page.go.
-		name:    "confluence-page",
-		summary: "Confluence page read/create/update over the v2 API for the confluence wrapper",
-		hidden:  true,
-		run:     jirax.RunConfluencePage,
 	},
 	{
 		// The project's issue types for `jira issue create`, which reads them from the config

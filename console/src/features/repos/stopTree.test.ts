@@ -49,6 +49,16 @@ describe("停止計画の並べ方", () => {
     expect(groups.map((g) => g.depth)).toEqual([0, 1, 1]);
   });
 
+  it("ツリーに出さない自動実行の作業コピーも対象に含める（一括停止で数え落とさない）", () => {
+    const tree: RepoTreeNode = {
+      ...node(repo("app@a")),
+      detached: [node(repo("app@run"))],
+    };
+    const groups = planStopTree(tree, [sess("s1", "app@a"), sess("s2", "app@run")]);
+    expect(groups.map((g) => g.repo.name)).toEqual(["app@a", "app@run"]);
+    expect(liveSessionCount(tree, [sess("s2", "app@run")])).toBe(1);
+  });
+
   it("停止中のセッションは行にならず、動いているセッションが無い作業コピーは並ばない", () => {
     const tree = node(repo("app@a"), [node(repo("app@b"))]);
     const groups = planStopTree(tree, [sess("s1", "app@a", { alive: false }), sess("s2", "app@b")]);
@@ -59,6 +69,15 @@ describe("停止計画の並べ方", () => {
   it("実行対象はチェックした行だけ（並び順は表示のまま）", () => {
     const groups = planStopTree(node(repo("app@a")), [sess("s1", "app@a"), sess("s2", "app@a")]);
     expect(stopOrder(groups, new Set(["s2"])).map((r) => r.session.name)).toEqual(["s2"]);
+  });
+});
+
+describe("対象セッションの絞り込み（自動実行ビュー）", () => {
+  it("only に挙げたセッションだけが行になり、同じ作業コピーのメンバー自身のセッションは入らない", () => {
+    const wt = node(repo("app@wip-a"), [node(repo("app@wip-b"))]);
+    const sessions = [sess("run", "app@wip-a"), sess("mine", "app@wip-a"), sess("rev", "app@wip-b"), sess("other", "app@wip-b")];
+    const groups = planStopTree(wt, sessions, 0, new Set(), false, new Set(["run", "rev"]));
+    expect(stopRows(groups).map((r) => r.session.name).sort()).toEqual(["rev", "run"]);
   });
 });
 

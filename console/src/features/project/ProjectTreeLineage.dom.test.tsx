@@ -112,6 +112,28 @@ afterEach(() => {
 });
 
 describe("nesting by spawn lineage", () => {
+  it("exposes repository and session levels, and what each row owns, to the accessibility tree", async () => {
+    await render();
+    // No wrapper between a tree and its treeitems keeps a list role: items are presentation, and
+    // the lists that hold a node's sessions / worktrees are groups its row owns.
+    const items = [...host.querySelectorAll("ul.proj-tree li")].filter((e) => !e.matches("[role=status]"));
+    expect(items.length).toBeGreaterThan(0);
+    for (const w of items) expect(w.getAttribute("role")).toBe("presentation");
+    for (const w of host.querySelectorAll("ul.proj-tree ul")) {
+      expect(["presentation", "group"]).toContain(w.getAttribute("role"));
+    }
+    const afRow = nodeFor("af")!.querySelector("[data-rail-repo]")!;
+    const owned = afRow.getAttribute("aria-owns")!.split(" ").map((id) => document.getElementById(id)!);
+    expect(owned.every((g) => g.getAttribute("role") === "group")).toBe(true);
+    expect(afRow.getAttribute("aria-expanded")).toBe("true");
+    const level = (el: Element | null | undefined) => el?.getAttribute("aria-level");
+    expect(level(nodeFor("af")!.querySelector("[data-rail-repo]"))).toBe("1");
+    expect(level(nodeFor("af@p")!.querySelector("[data-rail-repo]"))).toBe("2");
+    expect(level(nodeFor("af@c")!.querySelector("[data-rail-repo]"))).toBe("3");
+    expect(level(sessionRow("loner")!.querySelector("[role=treeitem]"))).toBe("2");
+    expect(level(sessionRow("parent")!.querySelector("[role=treeitem]"))).toBe("3");
+  });
+
   it("hangs a worktree under the copy its owner's parent runs in, recursively", async () => {
     await render();
     expect(forest()).toEqual([

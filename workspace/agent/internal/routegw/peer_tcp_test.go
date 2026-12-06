@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -223,5 +225,94 @@ func TestIssueLoopbackRefusesWithoutALoopbackListener(t *testing.T) {
 	e.g.d.Loopback = nil
 	if _, ref := e.g.IssueLoopback(e.session("s2", "p1", "")); ref == nil {
 		t.Fatal("IssueLoopback with no loopback at all was accepted")
+	}
+}
+
+// On the real /proc the client end of a loopback connection this process opened is this process.
+func TestLoopbackPeerPIDOnTheRealProc(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("reads /proc")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	client, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	server, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	proc, ok := LoopbackPeer(server.LocalAddr().(*net.TCPAddr), server.RemoteAddr().(*net.TCPAddr))
+	if !ok || proc.PID != os.Getpid() || proc.Start == 0 || !ProcRunning(proc) {
+		t.Fatalf("proc %+v ok %v, want pid %d with its start time", proc, ok, os.Getpid())
+	}
+	// An address with no connection names nobody.
+	if _, ok := LoopbackPeer(server.LocalAddr().(*net.TCPAddr), &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}); ok {
+		t.Fatal("an address with no connection was attributed")
+	}
+}
+
+// A process that is not in a live session's tree (here, this test's, for a session that does not
+// exist) is not placed in it.
+func TestPIDInSessionRefusesAProcessOutsideTheSession(t *testing.T) {
+	self := mcpreg.CallerProc{PID: os.Getpid(), Start: selfStart(t)}
+	if PIDInSession("no-such-session", self) {
+		t.Fatal("a process was placed in a session that does not exist")
+	}
+	if PIDInSession("no-such-session", mcpreg.CallerProc{}) {
+		t.Fatal("pid 0 was placed in a session")
+	}
+}
+
+func selfStart(t *testing.T) uint64 {
+	t.Helper()
+	info, ok := readProc("/proc", os.Getpid())
+	if !ok {
+		t.Skip("cannot read /proc")
+	}
+	return info.StartTicks
+}
+
+// A process under a known root is placed in its session as the very process that was found: the
+// same pid with another start time (a reused pid) is not.
+func TestPIDInRootsPinsTheProcessFound(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("reads /proc")
+	}
+	start := selfStart(t)
+	self := mcpreg.CallerProc{PID: os.Getpid(), Start: start}
+	if !pidInRoots("/proc", []int{os.Getpid()}, self) {
+		t.Fatal("a process was not placed under a root it is")
+	}
+	// A child of this process descends from it.
+	cmd := exec.Command("sleep", "30")
+	if err := cmd.Start(); err != nil {
+		t.Skip(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	info, ok := readProc("/proc", cmd.Process.Pid)
+	if !ok {
+		t.Fatal("child unreadable")
+	}
+	child := mcpreg.CallerProc{PID: cmd.Process.Pid, Start: info.StartTicks}
+	if !pidInRoots("/proc", []int{os.Getpid()}, child) || !procRunningAt("/proc", child) {
+		t.Fatal("a child was not placed under its parent's root")
+	}
+	// The same pid, found as a different process (its start time differs): refused, and no
+	// longer the process that was found.
+	stale := mcpreg.CallerProc{PID: child.PID, Start: child.Start + 1}
+	if pidInRoots("/proc", []int{os.Getpid()}, stale) || procRunningAt("/proc", stale) {
+		t.Fatal("a pid whose start time changed was still taken for the process found")
+	}
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	if procRunningAt("/proc", child) || pidInRoots("/proc", []int{os.Getpid()}, child) {
+		t.Fatal("an exited process was still taken for the one found")
 	}
 }

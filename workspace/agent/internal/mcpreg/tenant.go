@@ -26,6 +26,7 @@ package mcpreg
 // new does not churn the file (and does not trigger a materialize).
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -34,10 +35,13 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cpurl"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/redirectpolicy"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
 
 // TenantPollInterval is how often the agent re-pulls the distributed set. Five minutes
@@ -63,15 +67,39 @@ type TenantFetchResult struct {
 	Changed    bool  `json:"changed"`
 	FetchedAt  int64 `json:"fetchedAt"`
 	// EndedOAuth names the OAuth servers whose sign-in this fetch ended: the tenant stopped
-	// distributing them, moved them to another URL or took OAuth off them. A grant belongs to
-	// the URL it was made for, so the caller disconnects these (EndTenantGrants).
-	EndedOAuth []string `json:"-"`
+	// distributing them, moved them to another URL, took OAuth off them or changed their client.
+	// A grant belongs to the URL it was made for, so the caller ends these (EndTenantSignIn).
+	EndedOAuth []EndedOAuth `json:"-"`
 }
+
+// The poll and the Console's refresh fetch concurrently, so their answers can arrive in either
+// order. Each fetch is numbered when it starts, and the cache is written one answer at a time, never
+// by one older than an answer already written: the older would replace the newer set, and with it
+// a daily limit the meter reads from the cache.
+var (
+	tenantFetchSeq atomic.Uint64
+	tenantApplyMu  sync.Mutex
+	// tenantApplied is the number of the newest fetch whose answer was written, and
+	// tenantAppliedRes what that fetch reported: an older answer reports it in its place.
+	tenantApplied    uint64
+	tenantAppliedRes TenantFetchResult
+)
 
 // FetchTenant pulls the tenant set from the CP and updates the cache. It returns an
 // error only for a real failure to talk to the CP; a successful fetch of zero servers is
 // a legitimate result (the tenant distributes nothing) and clears the cache.
 func FetchTenant() (TenantFetchResult, error) {
+	res, err := fetchTenant()
+	if err == nil {
+		// A new limit or revision alone is no change to the set (runtimeDefs), but the meter
+		// should adopt it now; an unchanged cache file makes this a stat.
+		AdoptTenantLimits()
+	}
+	return res, err
+}
+
+func fetchTenant() (TenantFetchResult, error) {
+	seq := tenantFetchSeq.Add(1)
 	base := cpurl.Request()
 	token := os.Getenv("AF_MCP_TOKEN")
 	if base == "" || token == "" {
@@ -101,19 +129,24 @@ func FetchTenant() (TenantFetchResult, error) {
 		return TenantFetchResult{}, fmt.Errorf("CP MCP registry response is not JSON: %w", err)
 	}
 	kept, dropped := acceptTenant(wire.Servers)
-	res := TenantFetchResult{
-		Servers: len(kept), Dropped: dropped, Unreadable: wire.Unreadable,
-		FetchedAt:  time.Now().Unix(),
-		EndedOAuth: endedOAuth(loadTenantCache().Servers, kept),
+	res := TenantFetchResult{Servers: len(kept), Dropped: dropped, Unreadable: wire.Unreadable, FetchedAt: time.Now().Unix()}
+	tenantApplyMu.Lock()
+	defer tenantApplyMu.Unlock()
+	if seq < tenantApplied {
+		// A fetch that started later has already written its answer: this one is older, and
+		// reports what is in force, with nothing for the caller to do again.
+		return tenantAppliedRes, nil
 	}
-	changed, err := saveTenantCache(kept, res.FetchedAt)
+	res.EndedOAuth = endedOAuth(loadTenantCache().Servers, kept)
+	// The set and the switch go out in one write: a write that fails leaves the whole previous
+	// cache in place, so this answer is either in force or not at all.
+	changed, err := saveTenantCache(kept, res.FetchedAt, wire.WatchSources)
 	if err != nil {
 		return res, err
 	}
-	if err := setWatchSources(wire.WatchSources); err != nil {
-		return res, err
-	}
 	res.Changed = changed
+	tenantApplied = seq
+	tenantAppliedRes = TenantFetchResult{Servers: res.Servers, Dropped: res.Dropped, Unreadable: res.Unreadable, FetchedAt: res.FetchedAt}
 	return res, nil
 }
 
@@ -142,25 +175,61 @@ func acceptTenant(in []ServerDef) (kept []ServerDef, dropped int) {
 	return kept, dropped
 }
 
+// EndedOAuth is one definition whose sign-in a tenant fetch ended.
+type EndedOAuth struct {
+	ID string
+	// Group is the shared grant's group the definition was in (grantGroup), "" when its grant was
+	// its own.
+	Group string
+	// GroupGone: no definition of the new set is in Group. Its grant then ends with it; while one
+	// is, the grant follows the change (the definition reads as needing more permission).
+	GroupGone bool
+}
+
 // endedOAuth lists the OAuth definitions of prev whose sign-in next no longer covers: gone,
 // another URL, no longer OAuth, or another tenant client (a grant made with a confidential
 // client is renewed through the CP with that client, which may be gone). Only what the tenant changed counts here; a member's own
 // opt-out keeps the grant, so switching the server back on needs no new sign-in.
-func endedOAuth(prev, next []ServerDef) []string {
+func endedOAuth(prev, next []ServerDef) []EndedOAuth {
 	now := make(map[string]ServerDef, len(next))
+	groups := map[string]bool{}
 	for _, d := range next {
 		now[d.ID] = d
+		if g := grantGroup(d); g != "" {
+			groups[g] = true
+		}
 	}
-	var out []string
+	var out []EndedOAuth
 	for _, p := range prev {
 		if p.Auth != AuthOAuth {
 			continue
 		}
 		if n, ok := now[p.ID]; !ok || n.Auth != AuthOAuth || !sameURL(n.URL, p.URL) || !reflect.DeepEqual(n.OAuthClient, p.OAuthClient) {
-			out = append(out, p.ID)
+			g := grantGroup(p)
+			out = append(out, EndedOAuth{ID: p.ID, Group: g, GroupGone: g != "" && !groups[g]})
 		}
 	}
 	return out
+}
+
+// EndTenantSignIn ends what a tenant fetch ended for e (revoked at the authorization server when
+// it offers that, deleted locally either way). The definition's own grants go, as before, a tenant
+// client's grant made before groups existed included. A shared grant goes only with its group:
+// until then it keeps serving the group's other servers, and this one, no longer what the grant
+// was made for, reads as needing more permission.
+func EndTenantSignIn(ctx context.Context, e EndedOAuth) error {
+	own := func(g *secrets.MCPOAuthGrant) bool {
+		_, member := grantMember(g, e.ID)
+		return member && g.Group == ""
+	}
+	if _, err := disconnectWhere(ctx, e.ID, "", own); err != nil {
+		return err
+	}
+	if e.Group == "" || !e.GroupGone {
+		return nil
+	}
+	_, err := disconnectWhere(ctx, e.ID, e.Group, func(g *secrets.MCPOAuthGrant) bool { return g.Group == e.Group })
+	return err
 }
 
 // sameURL compares two server URLs the way a grant's resource is compared, so an edit that only
@@ -174,28 +243,40 @@ func sameURL(a, b string) bool {
 	return x == y
 }
 
-// saveTenantCache writes the cache only when the server set differs from what is already
-// there, and reports whether it wrote. The comparison ignores FetchedAt on purpose:
-// stamping a new time on an unchanged set would make every poll look like a change and
-// re-materialize every CLI config for nothing.
-func saveTenantCache(servers []ServerDef, fetchedAt int64) (bool, error) {
+// saveTenantCache writes the server set and the tenant's watch-source switch, and reports whether
+// the set changed. The comparison ignores FetchedAt on purpose: stamping a new time on an
+// unchanged set would make every poll look like a change and re-materialize every CLI config for
+// nothing.
+func saveTenantCache(servers []ServerDef, fetchedAt int64, watchSources bool) (bool, error) {
 	prev := loadTenantCache()
-	same := reflect.DeepEqual(normalizeDefs(prev.Servers), normalizeDefs(servers))
+	same := reflect.DeepEqual(runtimeDefs(prev.Servers), runtimeDefs(servers))
 	if same && prev.FetchedAt != 0 {
 		// Still refresh the stamp so the Console does not show a set as stale when it was
 		// just confirmed — but say "unchanged" so no materialize is triggered.
-		_ = writeTenantCache(prev.Servers, fetchedAt)
+		// A change no CLI configuration reads (the group label, the daily limit, the revision, the switch) is
+		// stored but is not a change.
+		if prev.WatchSources != watchSources || !reflect.DeepEqual(normalizeDefs(prev.Servers), normalizeDefs(servers)) {
+			// The label, the limit and the switch are read by the Console, the meter and the
+			// watch engine: a write that fails is reported, unlike the stamp below, which only
+			// keeps the set from looking stale.
+			return false, writeTenantCacheWith(servers, fetchedAt, watchSources)
+		}
+		_ = writeTenantCacheWith(prev.Servers, fetchedAt, watchSources)
 		return false, nil
 	}
-	if err := writeTenantCache(servers, fetchedAt); err != nil {
+	if err := writeTenantCacheWith(servers, fetchedAt, watchSources); err != nil {
 		return false, err
 	}
 	return !same, nil
 }
 
+// writeTenantCache writes servers and keeps the tenant switch the cache holds.
 func writeTenantCache(servers []ServerDef, fetchedAt int64) error {
-	// The tenant switch is not part of the server set: a rewrite of the set keeps it.
-	b, err := json.Marshal(tenantCache{FetchedAt: fetchedAt, Servers: servers, WatchSources: loadTenantCache().WatchSources})
+	return writeTenantCacheWith(servers, fetchedAt, loadTenantCache().WatchSources)
+}
+
+func writeTenantCacheWith(servers []ServerDef, fetchedAt int64, watchSources bool) error {
+	b, err := json.Marshal(tenantCache{FetchedAt: fetchedAt, Servers: servers, WatchSources: watchSources})
 	if err != nil {
 		return err
 	}
@@ -205,7 +286,23 @@ func writeTenantCache(servers []ServerDef, fetchedAt int64) error {
 	// 0600: the cache holds the tenant's header values in plaintext (docs/log/48 §5.1 —
 	// unavoidable, since the CLIs have to be able to read them; the mitigation is the
 	// mode and staying inside home).
-	return writeFileAtomic(tenantCachePath(), b, 0o600)
+	return tenantCacheWrite(tenantCachePath(), b, 0o600)
+}
+
+// tenantCacheWrite writes the tenant cache file; a var so a test can see each write and fail one.
+var tenantCacheWrite = writeFileAtomic
+
+// runtimeDefs is normalizeDefs without the fields no CLI configuration reads (the Console's label,
+// the relay's daily limit, the CP's revision), so a change to them alone does not count as a change of the set (it
+// would re-materialize every CLI configuration).
+func runtimeDefs(in []ServerDef) []ServerDef {
+	out := normalizeDefs(in)
+	for i := range out {
+		out[i].GroupLabel = ""
+		out[i].DailyCallLimit = 0
+		out[i].Revision = 0
+	}
+	return out
 }
 
 // normalizeDefs makes two sets comparable regardless of nil-vs-empty map/slice
@@ -228,24 +325,6 @@ func normalizeDefs(in []ServerDef) []ServerDef {
 		out = append(out, d)
 	}
 	return out
-}
-
-// setWatchSources records the tenant switch for member-added watch sources, rewriting the cache
-// only when it moves. It is not a server change, so it never reports one.
-func setWatchSources(on bool) error {
-	c := loadTenantCache()
-	if c.WatchSources == on {
-		return nil
-	}
-	c.WatchSources = on
-	b, err := json.Marshal(c)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(tenantCachePath()), 0o700); err != nil {
-		return err
-	}
-	return writeFileAtomic(tenantCachePath(), b, 0o600)
 }
 
 // WatchSourcesAllowed is the tenant switch for member-added watch sources (ADR 0133 §8). It

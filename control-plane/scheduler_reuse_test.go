@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentroutes"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -206,6 +208,20 @@ type fakeAgent struct {
 	// unready names report alive-but-not-input-ready on /status (a booting/zombie pane),
 	// so awaitSessionReady never clears for them — models the sbk7oej silent-drop.
 	unready map[string]bool
+	// startQueries is the raw query of each POST /start, and startRefuse names the sessions the
+	// Agent refuses to start (the body it answers 409 with).
+	startQueries []string
+	startRefuse  map[string]string
+	// shelf names the archived sessions GET /sessions/archived lists; shelfDown makes it answer 500.
+	shelf     []string
+	shelfDown bool
+	// shelfHang makes the shelf answer only once the request is cancelled; shelfBody, when set, is
+	// written verbatim instead of the encoded shelf; shelfGets counts the shelf requests.
+	shelfHang bool
+	shelfBody string
+	// shelfCut announces a longer body than it sends, so the client sees a read error after complete JSON.
+	shelfCut  bool
+	shelfGets int
 }
 
 func (a *fakeAgent) handler() http.Handler {
@@ -216,6 +232,30 @@ func (a *fakeAgent) handler() http.Handler {
 		switch {
 		case r.Method == http.MethodGet && p == "/sessions":
 			_ = json.NewEncoder(w).Encode(map[string]any{"sessions": a.sessions})
+		case r.Method == http.MethodGet && p == "/sessions/archived":
+			a.shelfGets++
+			if a.shelfDown {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			if a.shelfHang {
+				a.mu.Unlock() // let other requests through while this one stalls
+				<-r.Context().Done()
+				a.mu.Lock()
+				return
+			}
+			if a.shelfBody != "" {
+				if a.shelfCut {
+					w.Header().Set("Content-Length", strconv.Itoa(len(a.shelfBody)+64))
+				}
+				_, _ = io.WriteString(w, a.shelfBody)
+				return
+			}
+			rows := []map[string]any{}
+			for _, n := range a.shelf {
+				rows = append(rows, map[string]any{"name": n, "archived": true})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"sessions": rows})
 		case r.Method == http.MethodGet && strings.HasSuffix(p, "/status"):
 			name := sessionSeg(p)
 			alive := false
@@ -247,6 +287,12 @@ func (a *fakeAgent) handler() http.Handler {
 		case r.Method == http.MethodPost && strings.HasSuffix(p, "/archive"):
 			a.archived = append(a.archived, sessionSeg(p))
 		case r.Method == http.MethodPost && strings.HasSuffix(p, "/start"):
+			a.startQueries = append(a.startQueries, r.URL.RawQuery)
+			if body, refused := a.startRefuse[sessionSeg(p)]; refused {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = io.WriteString(w, body)
+				return
+			}
 			a.startedAt = append(a.startedAt, sessionSeg(p))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -331,6 +377,101 @@ func TestFireReusePinnedMissingFail(t *testing.T) {
 	}
 	if a.created != 0 || len(a.inputs) != 0 {
 		t.Errorf("fail policy must not create/send (created=%d inputs=%v)", a.created, a.inputs)
+	}
+}
+
+// An archived pinned target and a deleted one are told apart on the fail policy: GET /sessions
+// omits the shelf, so only the shelf lookup can say which it is.
+func TestFireReusePinnedArchivedFailRecordsArchived(t *testing.T) {
+	t.Parallel()
+	a := &fakeAgent{sessions: nil, shelf: []string{"other", "gone"}}
+	sch := store.Schedule{ID: "sch_a", SessionMode: "reuse", ReuseTarget: "gone", MissingTargetPolicy: "fail", Prompt: "go"}
+	f, res, _, ctx := newReuseFixture(t, a, sch)
+
+	status, link, err := f.fireReuse(ctx, res, sch, time.Now().UTC())
+	if err != nil || status != "skipped_target_archived" || link != "" {
+		t.Fatalf("status=%q link=%q err=%v, want skipped_target_archived", status, link, err)
+	}
+	if a.created != 0 || len(a.inputs) != 0 {
+		t.Errorf("fail policy must not create/send (created=%d inputs=%v)", a.created, a.inputs)
+	}
+	if !scheduleNotifyStatus(status) {
+		t.Error("an archived-target skip must notify like a missing one")
+	}
+	if a.shelfGets != 1 {
+		t.Errorf("shelf requests = %d, want exactly 1", a.shelfGets)
+	}
+}
+
+func TestFireReusePinnedFailKeepsMissingWhenNotOnShelfOrShelfUnreadable(t *testing.T) {
+	t.Parallel()
+	for name, a := range map[string]*fakeAgent{
+		"not on the shelf":        {shelf: []string{"another"}},
+		"shelf errors":            {shelf: []string{"gone"}, shelfDown: true},
+		"shelf stalls":            {shelf: []string{"gone"}, shelfHang: true},
+		"truncated body":          {shelfBody: `{"sessions":[{"name":"gone"},{"name":"x`},
+		"trailing garbage":        {shelfBody: `{"sessions":[{"name":"gone"}]}garbage`},
+		"cut after complete JSON": {shelfBody: `{"sessions":[{"name":"gone"}]}`, shelfCut: true},
+		"one byte past the cap":   {shelfBody: shelfJSONPaddedTo(shelfBodyCap + 1)},
+	} {
+		sch := store.Schedule{ID: "sch_m", SessionMode: "reuse", ReuseTarget: "gone", MissingTargetPolicy: "fail", Prompt: "go"}
+		f, res, _, ctx := newReuseFixture(t, a, sch)
+		f.shelfTimeout = 300 * time.Millisecond
+		began := time.Now()
+		status, _, err := f.fireReuse(ctx, res, sch, time.Now().UTC())
+		if err != nil || status != "skipped_target_missing" {
+			t.Errorf("%s: status=%q err=%v, want skipped_target_missing", name, status, err)
+		}
+		if took := time.Since(began); took > 5*time.Second {
+			t.Errorf("%s: the lookup held the fire for %v", name, took)
+		}
+	}
+}
+
+// shelfJSONPaddedTo is a valid shelf answer naming "gone", padded with trailing whitespace to n bytes,
+// so only an explicit size check (not a JSON error) can refuse it.
+func shelfJSONPaddedTo(n int) string {
+	const body = `{"sessions":[{"name":"gone"}]}`
+	return body + strings.Repeat(" ", n-len(body))
+}
+
+// A shelf answer of exactly the cap is read whole and believed.
+func TestFireReusePinnedArchivedAtTheBodyCap(t *testing.T) {
+	t.Parallel()
+	a := &fakeAgent{shelfBody: shelfJSONPaddedTo(shelfBodyCap)}
+	sch := store.Schedule{ID: "sch_cap", SessionMode: "reuse", ReuseTarget: "gone", MissingTargetPolicy: "fail", Prompt: "go"}
+	f, res, _, ctx := newReuseFixture(t, a, sch)
+	status, _, err := f.fireReuse(ctx, res, sch, time.Now().UTC())
+	if err != nil || status != "skipped_target_archived" {
+		t.Fatalf("status=%q err=%v, want skipped_target_archived", status, err)
+	}
+}
+
+// A recreate policy never consults the shelf: an archived pinned target is replaced as before.
+func TestFireReusePinnedArchivedRecreateStillRecreates(t *testing.T) {
+	t.Parallel()
+	a := &fakeAgent{sessions: nil, shelf: []string{"gone"}, newName: "fresh-2"}
+	sch := store.Schedule{ID: "sch_rc", SessionMode: "reuse", ReuseTarget: "gone", MissingTargetPolicy: "recreate", Prompt: "go"}
+	f, res, _, ctx := newReuseFixture(t, a, sch)
+	status, _, err := f.fireReuse(ctx, res, sch, time.Now().UTC())
+	if err != nil || status != "fired" || a.created != 1 {
+		t.Fatalf("status=%q err=%v created=%d, want fired with one create", status, err, a.created)
+	}
+	if a.shelfGets != 0 {
+		t.Errorf("a recreate must not read the shelf (requests = %d)", a.shelfGets)
+	}
+}
+
+// A schedule with no route accepts a successor of any agent kind: the route check compares routes
+// only, so retargeting a pinned schedule to the session its target was handed over to cannot fail it.
+func TestReuseRouteMismatchIgnoresAgentKind(t *testing.T) {
+	t.Parallel()
+	cur := &sessionWire{Name: "successor", Kind: "codex", Route: &agentroutes.Selection{Route: "anthropic-subscription"}}
+	if err := reuseRouteMismatch(store.Schedule{AgentKind: "claude"}, cur); err != nil {
+		t.Fatalf("no route named, different kind: %v", err)
+	}
+	if err := reuseRouteMismatch(store.Schedule{Route: "bedrock"}, cur); err == nil {
+		t.Fatal("a named route the successor is not on must still refuse")
 	}
 }
 
@@ -537,5 +678,76 @@ func TestFireReuseCreateCarriesStopAfterRun(t *testing.T) {
 	}
 	if len(a.arms) != 0 {
 		t.Fatalf("create path must not ALSO post the arm (it would race the delivery): %v", a.arms)
+	}
+}
+
+// The scheduler fires by itself, so the start it makes to wake a stopped target says so (the
+// Agent records no act for it and refuses it on a retired session). Without the parameter the
+// Agent reads the start as the member's own (#4249).
+func TestFireReuseStartIsMarkedAutomatic(t *testing.T) {
+	t.Parallel()
+	a := &fakeAgent{sessions: []sessionWire{{Name: "pinned", Alive: false, State: "stopped"}}}
+	sch := store.Schedule{ID: "sch_auto", SessionMode: "reuse", ReuseTarget: "pinned", OwnerConv: "conv1", Prompt: "go"}
+	f, res, _, ctx := newReuseFixture(t, a, sch)
+	f.readyInterval = time.Millisecond
+
+	if status, _, err := f.fireReuse(ctx, res, sch, time.Now().UTC()); err != nil || status != "fired" {
+		t.Fatalf("status=%q err=%v, want fired/nil", status, err)
+	}
+	if len(a.startQueries) != 1 || a.startQueries[0] != "origin=automatic" {
+		t.Fatalf("start queries = %q, want [origin=automatic]", a.startQueries)
+	}
+}
+
+// reuseFirer drives fireReuse from the real scheduler, so the run's recorded outcome is read from
+// the ledger the member sees.
+type reuseFirer struct {
+	f   *wakeFirer
+	res *resolved
+}
+
+func (r reuseFirer) fire(ctx context.Context, sch store.Schedule, slot time.Time) (string, string, error) {
+	return r.f.fireReuse(ctx, r.res, sch, slot)
+}
+
+// A retired session the Agent refuses to start is the schedule's failure, and the reason is in the
+// run's recorded outcome: nothing is sent, the run counter does not advance, and the member is told.
+func TestScheduleRunRecordsTheRetiredRefusal(t *testing.T) {
+	a := &fakeAgent{
+		sessions: []sessionWire{{Name: "pinned", Alive: false, State: "stopped"}},
+		// What the Agent answers (httpx.WriteErr) for an automatic start of a retired session.
+		startRefuse: map[string]string{"pinned": `{"error":{"code":"session_retired","message":"session_retired: this session was retired; resume it from the Console first"}}`},
+	}
+	st, ctx := newSchedTestStore(t)
+	mid := realMembership(t, st, ctx)
+	slot := time.Date(2026, 8, 31, 0, 1, 0, 0, time.UTC)
+	sch := store.Schedule{
+		ID: "sch_ret", MembershipID: mid, TenantID: "default", SessionMode: "reuse", ReuseTarget: "pinned",
+		OwnerConv: "conv1", Prompt: "go", SpecKind: "cron", Spec: "0 9 * * *", TZ: "Asia/Tokyo", Enabled: true,
+		SpecLabel: "daily", NextRun: slot.Format(time.RFC3339), CreatedAt: store.NowTS(), UpdatedAt: store.NowTS(),
+	}
+	if err := st.CreateSchedule(ctx, sch); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(a.handler())
+	t.Cleanup(srv.Close)
+	f := &wakeFirer{mgr: &manager{store: st}, readyInterval: time.Millisecond}
+	sched := newScheduler(st, reuseFirer{f: f, res: &resolved{rt: stubRuntime{endpoint: srv.URL}}}, time.Minute)
+
+	sched.tickAt(ctx, slot.Add(30*time.Second))
+
+	got, _, _ := st.GetSchedule(ctx, "sch_ret")
+	if !strings.HasPrefix(got.LastStatus, "error:") || !strings.Contains(got.LastStatus, "session_retired") {
+		t.Fatalf("last_status = %q, want an error that names session_retired", got.LastStatus)
+	}
+	runs, _ := st.ListScheduleRuns(ctx, "sch_ret", mid, 10)
+	if len(runs) != 1 || !strings.Contains(runs[0].Status, "session_retired") {
+		t.Fatalf("run history = %+v, want one run whose outcome names session_retired", runs)
+	}
+	if len(a.inputs) != 0 || got.ReuseRunCount != 0 {
+		t.Fatalf("a refused start still sent (inputs=%v) or counted (%d)", a.inputs, got.ReuseRunCount)
+	}
+	if n, _ := st.ListNotifications(ctx, mid, "2000-01-01T00:00:00Z", 50); len(n) != 1 {
+		t.Fatalf("notifications = %d, want 1 (the failed run is told)", len(n))
 	}
 }

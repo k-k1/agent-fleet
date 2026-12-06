@@ -1,5 +1,5 @@
 ---
-audience: "someone who wants to drive the Console from the keyboard"
+audience: "users who want to drive the Console from the keyboard"
 source_of_truth: "the Console's shortcut list (?) and ⚙ Settings → Keyboard"
 ---
 
@@ -7,123 +7,124 @@ source_of_truth: "the Console's shortcut list (?) and ⚙ Settings → Keyboard"
 
 English | [日本語](shortcuts.ja.md)
 
-Open sessions, move between panes and run commands without the mouse.
-Two keys are enough to remember: the command palette (**Ctrl+P**) and the leader key (**Ctrl+K**).
+Switch sessions, navigate panes, and execute commands from the keyboard without using a mouse. The two primary entry points are the command palette (**Ctrl+P**) and the leader key (**Ctrl+K**).
 
-## How it works
+## Keybindings overview
 
-| What you do | What happens |
+| Shortcut | Purpose |
 |---|---|
-| Press **Ctrl+P** (**⌘P** on macOS) and type a name | Finds and opens sessions, commands, files and past conversations |
-| Press **Ctrl+K** (**⌘K** on macOS), then letters | Runs pane, session and workspace actions |
-| Press **Alt** and one key | Runs a frequent action in one press |
-| Press **?** | Shows the shortcut list |
+| **Ctrl+P** (**⌘P** on macOS) and type a query | Search and open sessions, commands, files, and past conversations. |
+| **Ctrl+K** (**⌘K** on macOS), followed by letter keys | Run pane, session, and workspace actions. |
+| **Alt** + one key | Trigger frequent actions with a single keypress. |
+| **?** | Open the keyboard shortcut list. |
+
+These two keys never trigger the browser's print dialog (Ctrl+P) or search box (Ctrl+K), even where the Console does nothing with them, such as in dialogs or when focus is inside a terminal or a draw.io diagram. If you rebind the palette to another key, Ctrl+P resumes printing. On macOS only **⌘** is bound, so Ctrl+P and Ctrl+K retain their standard behavior in text fields.
 
 ## Find and open with the command palette
 
-**Ctrl+P** (**⌘P** on macOS) opens the command palette. It starts on the **Sessions** list.
+Press **Ctrl+P** (**⌘P** on macOS) to open the command palette. It opens on the **Sessions** list by default.
 
 ![The command palette. Along the top are Sessions, Commands, Changed files, Files, Conversations, Memory and Session changes; below, the sessions list with the one that has a question at the top](../../assets/start-palette-en-light.webp)
 
-| Key | What it does |
+| Key | Behavior |
 |---|---|
-| ↑ ↓ / Enter | Pick a candidate and open or run it |
-| Ctrl+Enter (⌘Enter on macOS) | Open a session or a file in a new pane |
-| PageUp / PageDown | Move the selection one screen |
-| Tab / Ctrl+P again | Switch to the next thing to search |
-| Shift+Tab / Ctrl+Shift+P | Switch back one |
-| Esc | Close and return to where you were |
+| ↑ ↓ / Enter | Select and open or run an item. |
+| Ctrl+Enter (⌘Enter on macOS) | Open a session or file in a new pane. |
+| PageUp / PageDown | Move the selection by one page. |
+| Tab / Ctrl+P again | Switch to the next search scope. |
+| Shift+Tab / Ctrl+Shift+P | Switch to the previous search scope. |
+| Esc | Close the palette and return focus to the previous location. |
 
-What it searches:
+Available search scopes:
 
-| Mode | What it finds |
+| Scope | Searches |
 |---|---|
-| Sessions | The workspace's sessions. Those waiting for you come first |
-| Commands | Screen actions (split a pane, open settings and so on) |
-| Changed files, Files | Files in the repositories |
-| Conversations | The conversations of every session, running, stopped and archived |
-| Memory | Agent memory. Shown only while it is on |
-| Session changes | The files changed by the session in the current pane |
+| Sessions | Workspace sessions, with sessions waiting for a reply listed first. |
+| Commands | Console UI actions (such as splitting panes or opening settings). |
+| Changed files, Files | Files inside repositories. |
+| Conversations | Conversations across all running, stopped, and archived sessions. |
+| Memory | Agent memory entries (shown only when memory is enabled). |
+| Session changes | Files modified by the session in the active pane. |
 
-- The order of the sessions list is fixed the moment the palette opens. Rows do not swap places while you read
-- Type an issue or pull request number such as `#1662` or `PROJ-123` and the sessions tied to it come first. The whole number is matched, so `#12` does not find `#1662`
-- Enter on a result in Conversations opens that session scrolled to the matching turn. Tool output and the agent's thinking are not searched
+- Session ordering is frozen when the palette opens so items do not shift while reading.
+- Entering an issue or pull request number (such as `#1662` or `PROJ-123`) moves matching sessions to the top. Matches require the full number, so `#12` does not match `#1662`.
+- Pressing Enter on a Conversations result opens that session scrolled to the matching turn. Tool outputs and agent thinking blocks are excluded from indexing.
+- Archived sessions cannot open directly; pressing Enter opens the archive filtered to that session for restoration. Click **Show all** to view the full archive.
+- Each Conversations result shows the session ID and branch (or folder name if none) under the title to distinguish sessions with identical titles.
 
 ## Act with the leader key
 
-Press **Ctrl+K** (**⌘K** on macOS), then the letters. After a moment a list of the keys you can press next appears, so you
-do not need to remember the sequences.
+Press **Ctrl+K** (**⌘K** on macOS), then press the sequence letters. Pausing briefly displays the available next keys, so sequences do not need to be memorized.
 
 | First letter | Group | Examples |
 |---|---|---|
 | p | Panes / layout | `p r` split right, `p d` split down, `p w` close |
 | s | Session | `s n` new session, `s l` sessions overview |
-| w | Workspace | `w s` start / stop, `w b` toggle left rail, `w t` toggle theme |
+| w | Workspace | `w s` start / stop, `w b` toggle left pane, `w t` toggle theme |
 | g | Open panel | `g h` Home, `g s` sessions overview, `g n` notification center |
 | n | Notifications | `n m` toggle voice read-aloud |
 | v | View | `v p` Markdown display mode, `v r` read-aloud view |
 
-- **Backspace** goes back one level and **Esc** cancels
-- `;` opens the command palette. Use it when the terminal has focus and Ctrl+P goes to the terminal
+- **Backspace** steps back one level and **Esc** cancels.
+- `;` also opens the command palette; use it when focus is inside a terminal that receives Ctrl+P.
 
 ## One-press actions with Alt
 
 | Key | Action |
 |---|---|
 | Alt+N | New session (opens Start) |
-| Alt+U | Jump to the next session that needs you: those waiting for an answer first, then those with unread notifications |
-| Alt+W / Alt+Shift+W | Close the tab or pane / close all panes |
+| Alt+U | Jump to the next session needing attention (waiting for reply first, then unread notifications) |
+| Alt+W / Alt+Shift+W | Close tab or pane / close all panes |
 | Alt+1–8 | Focus pane 1–8 |
-| Alt+[ / Alt+] | Previous / next pane |
-| Alt+PageUp / Alt+PageDown | Previous / next tab |
+| Alt+[ / Alt+] | Move to previous / next pane |
+| Alt+PageUp / Alt+PageDown | Move to previous / next tab |
 | Alt+A | Add memo |
 | Alt+G | Cycle working set |
-| Alt+/ | Focus the left pane's filter |
-| Alt+Q | Toggle voice read-aloud. While something is being read, stops it |
-| Alt+, | Open settings |
-| Alt+= / Alt+- / Alt+0 | Bigger / smaller / default text in the pane you are looking at |
+| Alt+/ | Focus the left-pane filter |
+| Alt+Q | Toggle voice read-aloud (stops playback if speaking) |
+| Alt+, | Open Settings |
+| Alt+= / Alt+- / Alt+0 | Increase / decrease / reset text size in the active pane |
 
-A few more keys:
+Additional global shortcuts:
 
 | Key | Action |
 |---|---|
 | Ctrl+B (⌘B on macOS) | Show or hide the left pane |
-| F6 / Shift+F6 | Move focus between the left pane, the main area and the bars |
+| F6 / Shift+F6 | Move focus between the left pane, main area, and bars |
 | ? | Open the shortcut list |
 
 > [!NOTE]
-> In fullscreen, keys the browser normally takes first, such as Ctrl+W, reach the terminal. Esc does not, so Esc always leaves fullscreen.
+> In fullscreen mode, browser-reserved keys such as Ctrl+W pass through to the terminal. Esc is not captured, so the browser still uses it to exit fullscreen.
 
 ## Change the keys
 
-Change them in ⚙ Settings → **Keyboard**.
+Customize keybindings and input behavior in **⚙ Settings → Keyboard**.
 
-| Setting | What it does |
+| Setting | Behavior |
 |---|---|
-| Shortcut assignments | Change the direct keys such as Alt, and the keys for the leader, the command palette and the shortcut list. The letters that follow the leader cannot be changed |
-| Terminal input priority | While the terminal has focus, Ctrl keys go to the terminal. Only the leader still works in the app |
-| Pass all keys to shell / SSM terminals | In shell and SSM terminals, the leader and command palette keys go to the terminal too. Off by default |
-| Send key | Choose "Send with Ctrl+Enter" (Enter adds a line) or "Send with Enter" (Shift+Enter adds a line). The default is "Send with Ctrl+Enter". It applies to session and assistant chats alike |
-| Reply suggestions | Show short reply candidates above the composer ([Reply to a session](../sessions/reply.md#use-reply-suggestions)). "Clear used-once" removes only the candidates you sent once; "Clear all learned" removes what was learned and the dismissed candidates together |
+| Shortcut assignments | Rebind direct shortcuts such as Alt keys, the leader key, command palette key, and shortcut list key. Sub-keys following the leader key cannot be changed. |
+| Terminal input priority | Passes Ctrl key combinations to the terminal while focused; only the leader key remains handled by the Console. |
+| Pass all keys to shell / SSM terminals | Also forwards the leader and command palette keys in shell and SSM terminals. Off by default. |
+| Send key | Choose "Send with Ctrl+Enter" (Enter inserts a newline) or "Send with Enter" (Shift+Enter inserts a newline). Default is "Send with Ctrl+Enter". Applies to both session and assistant chats. |
+| Reply suggestions | Displays short reply candidates above the input box ([Reply to a session](../sessions/reply.md#use-reply-suggestions)). "Clear used-once" removes candidates sent only once; "Clear all learned" clears both learned and dismissed suggestions. |
 
-## When it goes wrong
+## Troubleshooting
 
-### Ctrl+Shift+P does not step the palette back
+### Ctrl+Shift+P does not step backward in the palette
 
-Some browsers keep Ctrl+Shift+P for themselves (a Firefox private window, for one).
-Use **Shift+Tab** instead.
+Some browsers reserve Ctrl+Shift+P for built-in actions (such as Firefox private windows). Use **Shift+Tab** instead.
 
-### Conversations says "Building the index"
+### Conversations displays "Building the index"
 
-Reading every session's conversations can take a minute or two. Results show up meanwhile, but may be incomplete.
+Indexing conversations across all sessions can take one to two minutes. Partial results appear during indexing, though some matches may be missing until completion.
 
-### Memory finds nothing
+### Memory search returns no results
 
-Agent memory lives inside the workspace, so it can only be searched while the workspace is running.
+Agent memory resides inside the workspace and can only be searched while the workspace is running.
 
 ## Related
 
 - [Find your way around the screen](console-tour.md)
 - [Split the screen into panes](panes.md)
-- [Use the terminal](../files/terminal.md): copy and paste and text size inside the terminal
+- [Use the terminal](../files/terminal.md): terminal copy/paste and font sizing
 - [Read and correct agent memory](../memory/overview.md)

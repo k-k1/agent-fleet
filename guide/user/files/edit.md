@@ -1,5 +1,5 @@
 ---
-audience: "anyone who wants to make a small fix themselves without waking a session"
+audience: "users who want to make small edits directly without starting a session"
 source_of_truth: "the editor in the Console's file viewer"
 ---
 
@@ -7,82 +7,72 @@ source_of_truth: "the editor in the Console's file viewer"
 
 English | [日本語](edit.ja.md)
 
-A file open in the viewer can be changed and saved in place. There is no need to wake a session for a small fix.
-Even if an agent rewrites the same file, your edits are never silently lost.
-
-## How it works
-
-| What you do | What happens |
-|---|---|
-| Switch the viewer to editing and change the text | "Unsaved changes" shows at the top |
-| Press Ctrl+S (⌘+S on a Mac) or "Save" | The file is saved in the workspace |
-| Write an instruction under "AI suggest" | An AI drafts a diff. You decide whether to apply it |
-| An agent rewrites the same file | "The file was changed outside this editor" shows, and you can take it in after looking at the diff |
+Files open in the viewer can be edited and saved in place without waking a session. Even if an agent modifies the same file concurrently, your edits are never silently overwritten.
 
 ## Switch to editing
 
-Open the file and switch the control at the top to editing.
+Open the file and switch the view mode control at the top to editing.
 
-| File | Switch |
+| File type | View controls |
 |---|---|
-| Markdown | "**Edit**", "**Preview**", "**Split**". Split puts the text beside the preview, and scrolling either one keeps the other at the same place |
-| A `.drawio` diagram | "**Diagram**", "**Edit**". Edit changes the XML as text |
-| Any other text | "**View**", "**Edit**" |
+| Markdown | **Edit**, **Preview**, **Split**. Split displays text and preview side by side with synchronized scrolling. |
+| `.drawio` diagrams | **Diagram**, **Edit**. Edit modifies the underlying XML as plain text. |
+| Other text files | **View**, **Edit**. |
 
 ![checkout-flow.md in Split: Save, AI suggest, Edit, Preview and Split at the top, the text on the left and the preview on the right](../../assets/files-edit-en-light.webp)
 
-A file that shows no editing switch cannot be changed from the Console.
+Files without an editing switch cannot be edited from the Console.
 
-Switching to another tab in the same cell and back keeps the switch you chose, the scroll position and any unsaved edits. A browser reload starts over.
+Switching to another tab in the same cell and returning preserves the selected view mode, scroll position, and any unsaved edits. Reloading the browser resets to the initial state.
 
 ## Save
 
-Press Ctrl+S (⌘+S on a Mac) or "**Save**". The state at the top goes from "**Unsaved changes**" to "**Saving**" to "**Saved**".
+Press Ctrl+S (⌘+S on macOS) or click **Save**. The status indicator at the top transitions from **Unsaved changes** to **Saving** to **Saved**.
 
-- Moving the pane, reloading, logging out and the like with unsaved changes asks first. Choose "**Save and continue**" or "**Discard and continue**"
-- A file with unsaved changes cannot be detached to another tab. Save or discard first
+- Navigating away, moving the pane, reloading, or logging out with unsaved changes prompts for confirmation. Choose **Save and continue** or **Discard and continue**.
+- Files with unsaved changes cannot be detached to another browser tab. Save or discard changes first.
 
 ## Have an AI propose a change
 
-1. Select the part you want changed. With no selection, the whole text is the target
-2. Press "**AI suggest**"
-3. Write what you want changed and press Ctrl+Enter or "**Generate**"
-4. Look at the diff and press "**Apply**" or "**Reject**"
+1. Select the range to modify. With no selection, the entire file is targeted.
+2. Click **AI suggest**.
+3. Describe the desired change and press Ctrl+Enter or **Generate**.
+4. Review the generated diff and click **Apply** or **Reject**.
 
-- A proposal is never applied on its own
-- If the text changes after the proposal is generated, it can no longer be applied. Generate again
-- The button only shows when "**Edit suggestions (editor)**" is on under ⚙ Settings, "**AI assistance**"
-- The tokens it uses are recorded under ⚙ Settings, "**Agent usage**", as "Edit suggestions (editor)" ([Check prices and usage](../agents/usage.md#see-what-your-tokens-went-on))
+- Proposals are never applied automatically.
+- If the file changes after a proposal is generated, that proposal can no longer be applied. Generate a new proposal instead.
+- This button appears only when **Edit suggestions (editor)** is enabled under **⚙ Settings → AI assistance**.
+- Token usage is recorded under **⚙ Settings → Agent usage** as `Edit suggestions (editor)` ([Check prices and usage](../agents/usage.md#token-usage-breakdown)).
 
-## When it goes wrong
+## Troubleshooting
 
 ### "The file was changed outside this editor"
 
-An agent or another session rewrote the same file. "**Check diff**" lets you compare before taking it in.
+An agent or another session modified the same file. Click **Check diff** to compare changes before loading the external version.
 
 ### "Remote changes conflict with yours"
 
-When you saved, the file had already changed to something else. Your content (mine) is kept.
+At save time, the file on disk had already changed. Your local edits (`mine`) are preserved.
 
-| Choice | What it does |
+| Option | Action |
 |---|---|
-| Adopt remote | Take what is on disk and drop your changes |
-| Discard mine | Drop your changes |
-| Use remote as base for manual merge | Start from what is on disk and put your changes back in by hand. Your pre-save text stays alongside for reference |
+| Adopt remote | Replaces editor content with the version on disk and discards your edits. |
+| Discard mine | Discards your edits. |
+| Use remote as base for manual merge | Loads the version on disk as the base so you can re-apply your edits manually. Your pre-save text remains visible for reference. |
 
-When it cannot tell whether the save went through, mine and what was sent are kept as well. Settle it with "**Fetch again**" or "**Explicitly re-save**".
+If the save outcome is uncertain, both `mine` and the submitted content are preserved. Resolve the state with **Fetch again** or **Explicitly re-save**.
 
-### It will not save
+### Save fails
 
-These cannot be saved:
+Files with the following characteristics cannot be saved:
 
-- A change over 2 MiB
-- Content containing NUL
+- Changes exceeding 2 MiB
+- Content containing NUL bytes
 - CR or CRLF line endings (only LF is supported)
-- Invalid Unicode
+- Invalid Unicode sequences
 
 ## Related
 
-- [View documents and diagrams](view.md): the view before you edit
-- [Hand a file to a session](send.md): ask an agent for bigger changes
-- [Commit in the commit graph](../code/commit.md): commit the file you fixed
+- [View documents and diagrams](view.md): inspect files before editing
+- [Hand a file to a session](send.md): delegate larger changes to an agent
+- [Commit in the commit graph](../code/commit.md): commit edited files

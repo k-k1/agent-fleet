@@ -17,6 +17,7 @@ const tenantStore = create<{ tenant: string; identityRev: number }>(() => ({ ten
 vi.mock("../../../core/store/tenant.ts", () => ({ useTenantStore: tenantStore }));
 
 const { useConnections, resetConnectionsCache } = await import("./useConnections.ts");
+const { useSettingsUI } = await import("../store.ts");
 
 let latest: ReturnType<typeof useConnections> | null = null;
 function Probe() {
@@ -47,6 +48,113 @@ function deferred() {
 }
 
 describe("useConnections", () => {
+  it("refresh fetches again without telling the global listeners; reload tells them", async () => {
+    api.mockImplementation(() => Promise.resolve({ opencode: { connected: true } }));
+    await mount();
+    const tick = () => useSettingsUI.getState().connTick;
+    const before = tick();
+    await act(async () => {
+      await latest!.refresh();
+    });
+    expect(api).toHaveBeenCalledWith("api/connections");
+    expect(latest!.conns).toEqual({ opencode: { connected: true } });
+    expect(tick()).toBe(before);
+    act(() => latest!.reload());
+    await flush();
+    expect(tick()).toBe(before + 1);
+  });
+
+  it("refresh failing leaves the page's state alone, and does not cancel a reload already out", async () => {
+    api.mockImplementation(() => Promise.resolve({ opencode: { connected: true } }));
+    await mount();
+    act(() => latest!.reload());
+    await flush();
+    const { answered, failures } = latest!;
+    expect(latest!.lastOk).toBe(true);
+
+    api.mockImplementation(() => Promise.resolve({ error: { code: "http_503", message: "down" } }));
+    let ok: boolean | undefined;
+    await act(async () => {
+      ok = await latest!.refresh();
+    });
+    expect(ok).toBe(false);
+    expect(latest!.lastOk).toBe(true);
+    expect(latest!.failures).toBe(failures);
+    expect(latest!.answered).toBe(answered);
+    expect(latest!.conns).toEqual({ opencode: { connected: true } });
+
+    const reqs = deferred();
+    let quiet: Promise<boolean> = Promise.resolve(true);
+    act(() => {
+      latest!.reload();
+      quiet = latest!.refresh();
+    });
+    await act(async () => reqs[1]({ error: { code: "http_503", message: "down" } }));
+    await act(async () => reqs[0]({ opencode: { connected: false } }));
+    await flush();
+    expect(await quiet).toBe(false);
+    expect(latest!.conns).toEqual({ opencode: { connected: false } });
+  });
+
+  it("keeps the newer answer when a reload started earlier answers after a refresh", async () => {
+    const reqs = deferred();
+    await mount();
+    act(() => {
+      latest!.reload(); // started first
+      void latest!.refresh();
+    });
+    await act(async () => reqs[1]({ opencode: { launch_ready: false } }));
+    await act(async () => reqs[0]({ opencode: { launch_ready_pending: true } }));
+    await flush();
+    expect(latest!.conns).toEqual({ opencode: { launch_ready: false } });
+  });
+
+  describe("a reload that runs out of retries", () => {
+    const down = { error: { code: "http_503", message: "down" } };
+    // Drives a reload to its last attempt: the first two answer 503 at once, the third stays out.
+    async function reloadToLastAttempt() {
+      vi.useFakeTimers();
+      const last: Array<(v: unknown) => void> = [];
+      let calls = 0;
+      api.mockImplementation(() => (++calls <= 2 ? Promise.resolve(down) : new Promise((r) => last.push(r))));
+      await mount();
+      await act(async () => latest!.reload());
+      await act(async () => vi.advanceTimersByTimeAsync(1200));
+      await act(async () => vi.advanceTimersByTimeAsync(1200));
+      expect(last).toHaveLength(1);
+      return { last, calls: () => calls };
+    }
+    afterEach(() => vi.useRealTimers());
+
+    it("marks the page failed when nothing newer answered", async () => {
+      const { last } = await reloadToLastAttempt();
+      const failures = latest!.failures;
+      await act(async () => last[0](down));
+      expect(latest!.lastOk).toBe(false);
+      expect(latest!.failures).toBe(failures + 1);
+      expect(latest!.failed).toBe(true);
+    });
+
+    it("does not override a refresh that started later and already published", async () => {
+      const { last } = await reloadToLastAttempt();
+      const failures = latest!.failures;
+      const answered = latest!.answered;
+      // The quiet refresh starts after the reload's last attempt and answers first.
+      api.mockImplementationOnce(() => Promise.resolve({ opencode: { connected: true } }));
+      await act(async () => {
+        expect(await latest!.refresh()).toBe(true);
+      });
+      expect(latest!.lastOk).toBe(true);
+      expect(latest!.answered).toBe(answered + 1);
+
+      await act(async () => last[0](down)); // the reload's final failure arrives late
+      expect(latest!.lastOk).toBe(true);
+      expect(latest!.failures).toBe(failures);
+      expect(latest!.failed).toBe(false);
+      expect(latest!.conns).toEqual({ opencode: { connected: true } });
+    });
+  });
+
   it("lets the latest reload win when an older request answers last", async () => {
     const reqs = deferred();
     await mount();

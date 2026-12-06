@@ -14,19 +14,26 @@ const memoCreate = vi.fn(async (input: MemoInput) => {
   created.push(input);
   return { id: "new", ...input } as unknown as Memo;
 });
-const memoCategoryCreate = vi.fn(async () => ({ id: "cnew" }) as unknown as MemoCategory);
+const memoCategoryCreate = vi.fn(async (_input: { repo: string; name: string }) => ({ id: "cnew" }) as unknown as MemoCategory);
+const memoUpdate = vi.fn(async (_id: string, _patch: unknown) => ({}));
 
 vi.mock("./api.ts", () => ({
   memoList: async () => servedMemos,
   memoCategoryList: async () => servedCats,
   memoCreate: (input: MemoInput) => memoCreate(input),
-  memoUpdate: async () => ({}),
+  memoUpdate: (id: string, patch: unknown) => memoUpdate(id, patch),
   memoDelete: async () => ({ ok: true }),
-  memoCategoryCreate: () => memoCategoryCreate(),
+  memoCategoryCreate: (input: { repo: string; name: string }) => memoCategoryCreate(input),
   memoCategoryUpdate: async () => ({}),
   memoCategoryDelete: async () => ({ ok: true }),
   memoPasteImage: async () => ({ status: 500 }),
   memoImageGC: async () => ({}),
+  memoQueueList: async () => ({ tenantEnabled: false, queues: [] }),
+  memoRelease: async () => ({}),
+  memoQueuePut: async () => ({}),
+  memoQueueDelete: async () => ({ ok: true }),
+  memoQueueFire: async () => ({}),
+  memoQueueDeliveries: async () => [],
 }));
 // The PWA share stash reads CacheStorage, which jsdom does not have.
 vi.mock("./share.ts", () => ({ consumeShare: async () => null, registerShareSW: () => {} }));
@@ -118,6 +125,7 @@ beforeEach(() => {
   created.length = 0;
   memoCreate.mockClear();
   memoCategoryCreate.mockClear();
+  memoUpdate.mockClear();
   servedMemos = [];
   servedCats = [];
   host = document.createElement("div");
@@ -164,6 +172,20 @@ describe("collapsing an expanded memo", () => {
   });
 });
 
+describe("the mark of a note the setting approved", () => {
+  const marks = () => [...document.querySelectorAll<HTMLElement>(".memo-row .memo-qorigin")].map((e) => e.textContent);
+  it("is drawn on a pending note that the switch released, and on no other", async () => {
+    servedMemos = [
+      aMemo({ id: "m1", state: "pending", provenance: "workspace", producer: "s1", releasedBy: "setting" }),
+      aMemo({ id: "m2", state: "pending", provenance: "workspace", producer: "s2" }),
+      aMemo({ id: "m3", state: "held", provenance: "workspace", producer: "s3", releasedBy: "setting" }),
+    ];
+    await render();
+    const accepted = marks().filter((t) => t === "承認なしで受け付け" || t === "Accepted without approval");
+    expect(accepted).toHaveLength(1);
+  });
+});
+
 describe("category + button", () => {
   it("moves the composer under the category and writes into it", async () => {
     servedCats = [aCat({ id: "c1", name: "P1" }), aCat({ id: "c2", name: "P2", position: 1 })];
@@ -188,6 +210,20 @@ describe("category + button", () => {
     expect(memoCategoryCreate).not.toHaveBeenCalled();
   });
 
+  // The Control Plane makes the category row when a note arrives under a name it lacks, so the
+  // Console files the note and stops there.
+  it("leaves the row of a new category to the server", async () => {
+    servedCats = [];
+    servedMemos = [aMemo({ id: "m1", category: "Legacy" })];
+    await render();
+
+    await click(addBtn("Legacy"));
+    await type("hello");
+    await click(submit());
+    expect(created).toEqual([{ kind: "text", body: "hello", repo: "", category: "Legacy" }]);
+    expect(memoCategoryCreate).not.toHaveBeenCalled();
+  });
+
   it("keeps a repo bucket's memo in that repo", async () => {
     servedCats = [aCat({ id: "c3", repo: "app", name: "Bugs" })];
     await render();
@@ -196,6 +232,37 @@ describe("category + button", () => {
     await type("crash on save");
     await click(submit());
     expect(created).toEqual([{ kind: "text", body: "crash on save", repo: "app", category: "Bugs" }]);
+  });
+
+  // A group a member already has under a worktree bucket keeps its repo: what is chosen by
+  // hand is not normalised, only what the Console derives.
+  it("keeps an existing worktree bucket's repo when adding into it", async () => {
+    servedCats = [aCat({ id: "c4", repo: "app@one", name: "Bugs" })];
+    await render();
+
+    await click(addBtn("Bugs"));
+    await type("crash on save");
+    await click(submit());
+    expect(created).toEqual([{ kind: "text", body: "crash on save", repo: "app@one", category: "Bugs" }]);
+  });
+
+  it("keeps an existing worktree bucket's repo when a memo is dragged onto it", async () => {
+    servedCats = [aCat({ id: "c4", repo: "app@one", name: "Bugs" })];
+    servedMemos = [aMemo({ id: "m9", repo: "", category: "" })];
+    await render();
+
+    const grip = must(document.querySelector<HTMLElement>(".memo-grip"), "memo grip");
+    const dt = { setData: () => {}, types: [], files: [], effectAllowed: "" };
+    const fire = async (el: Element, type: string) =>
+      act(async () => {
+        const ev = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(ev, "dataTransfer", { value: dt });
+        el.dispatchEvent(ev);
+      });
+    await fire(grip, "dragstart");
+    await fire(groupFor("Bugs"), "drop");
+    await settle();
+    expect(memoUpdate).toHaveBeenCalledWith("m9", { position: 0, category: "Bugs", repo: "app@one" });
   });
 
   it("unfolds a collapsed category so the composer is visible", async () => {
@@ -246,6 +313,80 @@ describe("category + button", () => {
   });
 });
 
+// The compose shortcut can arrive while the composer is already open with a draft: the left
+// pane keeps the memo view mounted while another view is on screen. Nothing about the composer
+// changes then, and the shortcut still has to take focus, or what is typed next goes wherever
+// focus was left (a terminal).
+describe("compose request", () => {
+  const raf = () => act(async () => void (await new Promise((r) => requestAnimationFrame(() => r(null)))));
+
+  it("takes focus again when the composer is already open", async () => {
+    await render();
+    await act(async () => useMemoStore.getState().requestCompose());
+    await raf();
+    const text = must(composer()?.querySelector<HTMLTextAreaElement>(".memo-add-text"), "composer textarea");
+    expect(document.activeElement).toBe(text);
+
+    const elsewhere = document.createElement("input");
+    document.body.appendChild(elsewhere);
+    elsewhere.focus();
+    expect(document.activeElement).toBe(elsewhere);
+
+    await act(async () => useMemoStore.getState().requestCompose());
+    await raf();
+    expect(document.activeElement).toBe(text);
+    elsewhere.remove();
+  });
+});
+
+// The composer's text area can be dragged taller or shorter (vertical only). A height the member
+// dragged to is theirs: typing never snaps it back, and it grows by itself again once emptied.
+describe("the composer's text area size", () => {
+  let scrollH = 0;
+  let spy: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    spy = vi.spyOn(HTMLTextAreaElement.prototype, "scrollHeight", "get").mockImplementation(() => scrollH);
+  });
+  afterEach(() => spy.mockRestore());
+  const area = () => must(composer()?.querySelector<HTMLTextAreaElement>(".memo-add-text"), "composer textarea");
+  const openComposer = async () => {
+    await render();
+    await act(async () => useMemoStore.getState().requestCompose());
+  };
+
+  it("grows with the text until the member drags the handle, then keeps their height", async () => {
+    await openComposer();
+    scrollH = 60;
+    await type("one\ntwo\nthree");
+    expect(area().style.height).toBe("60px");
+    scrollH = 90;
+    await type("one\ntwo\nthree\nfour");
+    expect(area().style.height).toBe("90px");
+
+    // The handle writes an inline height of its own.
+    area().style.height = "240px";
+    scrollH = 130;
+    await type("one\ntwo\nthree\nfour\nfive\nsix");
+    expect(area().style.height).toBe("240px");
+    await type("one\ntwo\nthree\nfour\nfive\nsix\nseven");
+    expect(area().style.height).toBe("240px");
+  });
+
+  it("starts growing again for the next draft once it is emptied", async () => {
+    await openComposer();
+    scrollH = 60;
+    await type("one\ntwo");
+    area().style.height = "240px";
+    await type("one\ntwo\nthree");
+    expect(area().style.height).toBe("240px");
+    await type("");
+    expect(area().style.height).toBe("");
+    scrollH = 75;
+    await type("fresh draft");
+    expect(area().style.height).toBe("75px");
+  });
+});
+
 // "Start with this" (#3289) is how a draft set aside from the Start working dialog comes back,
 // so it lives on the row menu of the member's own text memos and seeds the launch.
 describe("starting a session from a memo", () => {
@@ -275,5 +416,162 @@ describe("starting a session from a memo", () => {
     await openMenu();
     expect(item("Send this memo")).toBeTruthy();
     expect(item("Start with this")).toBeUndefined();
+  });
+});
+
+describe("repository group + button", () => {
+  const repoAdd = (repo: string) =>
+    must(
+      [...document.querySelectorAll<HTMLElement>(".memo-repo")]
+        .find((el) => el.querySelector(".memo-repo-name")?.textContent === repo)
+        ?.querySelector<HTMLButtonElement>(".memo-repo-add"),
+      `"+" of repo "${repo}"`,
+    );
+
+  // A category made without the group's repo lands in the unfiled area and can never run
+  // repository work, so the repo must reach the create call.
+  it("creates the category with that group's repo and opens it for rename", async () => {
+    servedCats = [aCat({ id: "c3", repo: "app", name: "Bugs" }), aCat({ id: "c4", repo: "app2", name: "Other" })];
+    await render();
+    await click(repoAdd("app"));
+    expect(memoCategoryCreate).toHaveBeenCalledTimes(1);
+    expect(memoCategoryCreate.mock.calls[0][0].repo).toBe("app");
+
+    servedCats = [...servedCats, aCat({ id: "cnew", repo: "app", name: "New category", position: 1 })];
+    await act(async () => useMemoStore.getState().bump());
+    await settle();
+    const block = must(
+      [...document.querySelectorAll<HTMLElement>(".memo-repo")].find(
+        (el) => el.querySelector(".memo-repo-name")?.textContent === "app",
+      ),
+      "app block",
+    );
+    expect(block.querySelector("input.memo-cat-rename")).not.toBe(null);
+  });
+
+  it("sends each group's own repo", async () => {
+    servedCats = [aCat({ id: "c3", repo: "app", name: "Bugs" }), aCat({ id: "c4", repo: "app2", name: "Other" })];
+    await render();
+    await click(repoAdd("app2"));
+    expect(memoCategoryCreate.mock.calls[0][0].repo).toBe("app2");
+  });
+
+  it("lets the bottom button start a group for a workspace repository", async () => {
+    const { useReposStore } = await import("../repos/store.ts");
+    useReposStore.setState({
+      repos: [
+        { name: "newrepo" },
+        { name: "newrepo@wt", worktree: true, parent: "newrepo" },
+      ] as never,
+    });
+    servedCats = [aCat({ id: "c3", repo: "app", name: "Bugs" })];
+    await render();
+    const sel = must(document.querySelector<HTMLSelectElement>(".memo-addcat-repo"), "repo select");
+    expect([...sel.options].map((o) => o.value)).toEqual(["", "newrepo"]);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(sel, "newrepo");
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await click(must(document.querySelector<HTMLButtonElement>(".memo-addcat"), "bottom add button"));
+    expect(memoCategoryCreate.mock.calls[0][0].repo).toBe("newrepo");
+
+    servedCats = [...servedCats, aCat({ id: "cnew", repo: "newrepo", name: "New category" })];
+    await act(async () => useMemoStore.getState().bump());
+    await settle();
+    expect([...document.querySelectorAll(".memo-repo-name")].map((e) => e.textContent)).toContain("newrepo");
+    useReposStore.setState({ repos: [] });
+  });
+
+  it("offers no repository for a listed worktree that names no parent", async () => {
+    const { useReposStore } = await import("../repos/store.ts");
+    // valid: an unrelated clone; stray@topic: a worktree whose main copy is elsewhere, and no
+    // clone named stray is listed. Its folder prefix must not become a repository to file under.
+    useReposStore.setState({
+      repos: [{ name: "valid" }, { name: "stray@topic", worktree: true }] as never,
+    });
+    servedCats = [aCat({ id: "c3", repo: "app", name: "Bugs" })];
+    await render();
+    const sel = must(document.querySelector<HTMLSelectElement>(".memo-addcat-repo"), "repo select");
+    expect([...sel.options].map((o) => o.value)).toEqual(["", "valid"]);
+    useReposStore.setState({ repos: [] });
+  });
+
+  it("offers the repository choice in an empty queue, and forgets a repo that left the list", async () => {
+    const { useReposStore } = await import("../repos/store.ts");
+    useReposStore.setState({ repos: [{ name: "newrepo" }] as never });
+    servedCats = [];
+    servedMemos = [];
+    await render();
+    const pick = async (v: string) => {
+      const sel = must(document.querySelector<HTMLSelectElement>(".memo-addcat-repo"), "repo select");
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(sel, v);
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    };
+    await pick("newrepo");
+    await click(must(document.querySelector<HTMLButtonElement>(".memo-addcat"), "add button"));
+    expect(memoCategoryCreate.mock.calls[0][0].repo).toBe("newrepo");
+
+    // The repo disappears and comes back: the selection must not silently return.
+    await act(async () => useReposStore.setState({ repos: [] }));
+    await act(async () => useReposStore.setState({ repos: [{ name: "newrepo" }] as never }));
+    await click(must(document.querySelector<HTMLButtonElement>(".memo-addcat"), "add button"));
+    expect(memoCategoryCreate.mock.calls[1][0].repo).toBe("");
+    useReposStore.setState({ repos: [] });
+  });
+
+  it("keeps the bottom button for the unfiled area", async () => {
+    servedCats = [aCat({ id: "c3", repo: "app", name: "Bugs" })];
+    await render();
+    await click(must(document.querySelector<HTMLButtonElement>(".memo-addcat"), "bottom add button"));
+    expect(memoCategoryCreate).toHaveBeenCalledTimes(1);
+    expect(memoCategoryCreate.mock.calls[0][0].repo).toBe("");
+  });
+
+  it("closes with the close button and keeps the draft for the next open", async () => {
+    servedCats = [aCat({ id: "c1", name: "P1" })];
+    await render();
+    await click(addBtn("P1"));
+    await type("draft text");
+    await click(must(document.querySelector(".memo-add-close"), "close button"));
+    expect(composer()).toBe(null);
+    await click(addBtn("P1"));
+    expect(must(composer()?.querySelector<HTMLTextAreaElement>(".memo-add-text"), "textarea").value).toBe("draft text");
+  });
+
+  it("toggles: the same + closes, another + moves the composer", async () => {
+    servedCats = [aCat({ id: "c1", name: "P1" }), aCat({ id: "c2", name: "P2", position: 1 })];
+    await render();
+    await click(addBtn("P1"));
+    expect(groupFor("P1").contains(composer())).toBe(true);
+    await click(addBtn("P2"));
+    expect(groupFor("P2").contains(composer())).toBe(true);
+    await click(addBtn("P2"));
+    expect(composer()).toBe(null);
+
+    const top = must(document.querySelector<HTMLButtonElement>('button[aria-label^="Add memo"], button[aria-label^="メモを追加"]'), "section +");
+    await click(top);
+    expect(composer()).not.toBe(null);
+    await click(top);
+    expect(composer()).toBe(null);
+  });
+
+  it("moves a category-targeted composer to the top with its draft, then the section + closes it", async () => {
+    servedCats = [aCat({ id: "c1", name: "P1" })];
+    await render();
+    const top = must(
+      document.querySelector<HTMLButtonElement>('button[aria-label^="Add memo"], button[aria-label^="メモを追加"]'),
+      "section +",
+    );
+    await click(addBtn("P1"));
+    await type("keep me");
+    await click(top);
+    expect(composer()).not.toBe(null);
+    expect(groupFor("P1").contains(composer())).toBe(false);
+    expect(composer()?.querySelector(".memo-add-cat")).not.toBe(null);
+    expect(must(composer()?.querySelector<HTMLTextAreaElement>(".memo-add-text"), "textarea").value).toBe("keep me");
+    await click(top);
+    expect(composer()).toBe(null);
   });
 });

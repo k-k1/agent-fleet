@@ -40,15 +40,15 @@ func setAgentMemory(t *testing.T, on bool) {
 // text and other AF blocks; owned files are AF's alone.
 func memoryGuideTargets() (shared map[string]string, owned map[string]string) {
 	return map[string]string{
-			"claude":   claude.UserInstructionsPath(),
-			"codex":    codex.AgentsPath(),
-			"opencode": opencode.AgentsPath(),
-			"agy":      agy.AgentsPath(),
-			"muse":     muse.AgentsPath(),
-		}, map[string]string{
-			"copilot": copilot.MemoryGuidePath(),
-			"kiro":    kiro.MemoryGuidePath(),
-		}
+		"claude":   claude.UserInstructionsPath(),
+		"codex":    codex.AgentsPath(),
+		"opencode": opencode.AgentsPath(),
+		"agy":      agy.AgentsPath(),
+		"muse":     muse.AgentsPath(),
+	}, map[string]string{
+		"copilot": copilot.MemoryGuidePath(),
+		"kiro":    kiro.MemoryGuidePath(),
+	}
 }
 
 // ADR 0108 decision 5: every kind that has a local user layer gets the fixed block while the

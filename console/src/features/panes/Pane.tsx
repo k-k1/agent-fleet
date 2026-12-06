@@ -27,7 +27,8 @@ import { DocView } from "../viewer/DocView.tsx";
 import { DiffView } from "../viewer/DiffView.tsx";
 import type { DiffEdit } from "../viewer/DiffView.tsx";
 import { ChatView } from "../chat/ChatView.tsx";
-import { ensureConvs, useChatTitles } from "../chat/store.ts";
+import { ensureConvs, useChatStore, useChatTitles } from "../chat/store.ts";
+import { ConversationMenu } from "../chat/ConversationMenu.tsx";
 import { useSettings } from "../../lib/settings.ts";
 import { coarsePointer } from "../../lib/device.ts";
 import { findScroller, VIEWER_KINDS } from "../../lib/keyScroll.ts";
@@ -38,6 +39,7 @@ import { Icon } from "../../ui/Icon.tsx";
 import { cx } from "../../ui/cx.ts";
 import { isManagedSession } from "../../types/session.ts";
 import type { Session } from "../../types/session.ts";
+import type { ConversationMeta } from "../../types/chat.ts";
 import { PaneFind } from "./PaneFind.tsx";
 import { BrowserPane } from "../browser/BrowserPane.tsx";
 import { BrowserAttachPane } from "../browser/BrowserAttachPane.tsx";
@@ -52,6 +54,7 @@ import { studioName as studioNameOf } from "../imagegen/studios.ts";
 import { StudioRedirect } from "../imagegen/parts/StudioRedirect.tsx";
 import { FleetGraphView } from "../fleetgraph/FleetGraphView.tsx";
 import { MemoryView } from "../memory/MemoryView.tsx";
+import { MemoryEntryView } from "../memory/MemoryEntryView.tsx";
 import { SharedSessionView } from "../sharing/SharedSessionView.tsx";
 import { useSharedSessionsStore } from "../sharing/store.ts";
 import { canPopout, openPanePopout } from "./popout.ts";
@@ -59,7 +62,7 @@ import { usePopoutMode } from "../../lib/popoutMode.ts";
 import type { PaneView } from "../../layout/types.ts";
 import { paneTitle } from "./paneTitle.ts";
 import { acceptsPaneDrag, setTabDragShield, tabOwnsDrop } from "./paneDnd.ts";
-import { stateInfo } from "../../lib/sessionview.ts";
+import { stateClass, stateInfo } from "../../lib/sessionview.ts";
 import { kindClass, kindColorClasses, kindIcon, kindLabel } from "../../lib/sessionkind.ts";
 import { HomeView } from "../home/HomeView.tsx";
 import { openHome } from "../home/open.ts";
@@ -102,7 +105,7 @@ function EmptyPane({ cell, style, active, tabbed, canSplitRight, canSplitDown, c
   const tr = useT();
   return (
     <div
-      className={cx("pane", active && "active", tabbed && "tabbed", ordinal ? ordClass(ordinal) : "")}
+      className={cx("pane", active && "pane--active", tabbed && "tabbed", ordinal ? ordClass(ordinal) : "")}
       style={style}
       data-cell-id={cell.id}
       onMouseDownCapture={() => onActivate(cell.id)}
@@ -131,7 +134,7 @@ function EmptyPane({ cell, style, active, tabbed, canSplitRight, canSplitDown, c
       {!canClose ? (
         <HomeView embedded />
       ) : (
-        <div className="pane-empty">
+        <div className="pane-blank">
           <span>{tr("pane.no_session")}</span>
           {active && (
             <Button variant="ghost" icon="home" onClick={() => openHome()}>
@@ -165,7 +168,7 @@ function PopulatedPane({
 }: PaneProps & { pane: PaneT }) {
   // `pane` is required here, not narrowed by an early return: Pane() already routes a cell
   // without one to EmptyPane, and a `return null` above the hooks would make every hook
-  // below it conditional (rules-of-hooks, the mistake LayoutMap made in #631).
+  // below it conditional (rules-of-hooks).
   const tr = useT();
   const paneRef = useRef<HTMLDivElement>(null);
   const isTerm = pane.content.kind === "terminal";
@@ -298,6 +301,13 @@ function PopulatedPane({
   const sessionActions = useSessionActions();
   const [tabMenu, setTabMenu] = useState<{ session: string; x: number; y: number; open: boolean } | null>(null);
   const tabMenuSession = tabMenu ? sessionByName.get(tabMenu.session) ?? null : null;
+  // Right-click on an assistant chat tab: the left rail's conversation menu. Kept apart from
+  // tabMenu because it is keyed by conversation, not session. A tab whose conversation is not
+  // in the list (a draft, or one deleted elsewhere) has no menu and keeps the browser's.
+  // The opened meta is kept as a snapshot: the menu owns the rename dialog, and a list that
+  // empties while it is open (workspace stopped) must not unmount it and drop the typed title.
+  const convList = useChatStore((s) => s.convs);
+  const [convTabMenu, setConvTabMenu] = useState<{ c: ConversationMeta; x: number; y: number; open: boolean } | null>(null);
   const settings = useSettings();
   const wrapOn = pane.wrap ?? settings.wrap;
   const canWrap =
@@ -420,7 +430,7 @@ function PopulatedPane({
         <IconButton
           icon="word-wrap"
           label={wrapOn ? tr("ui.unwrap_lines") : tr("ui.wrap_lines")}
-          className={wrapOn ? "on" : ""}
+          className={wrapOn ? "ui-btn--on" : ""}
           onClick={() => setPaneWrap(pane.id, !wrapOn)}
         />
       )}
@@ -515,7 +525,7 @@ function PopulatedPane({
   return (
     <div
       ref={paneRef}
-      className={cx("pane", active && "active", tabbed && "tabbed", zone && "droptarget", hovered && "pane-hover", needsYou && "pane-needs-you", ordCls)}
+      className={cx("pane", active && "pane--active", tabbed && "tabbed", zone && "droptarget", hovered && "pane-hover", needsYou && "pane-needs-you", ordCls)}
       style={{ ...style, "--pane-ctl-n": ctlCount } as CSSProperties}
       data-pane-id={pane.id}
       data-cell-id={cell.id}
@@ -542,23 +552,31 @@ function PopulatedPane({
           onMouseDown={(e) => { if (e.button === 1) e.preventDefault(); }}
         >
           {tabInfo.map(({ view, label, state, kic, unread }) => {
-            // Only session tabs get a menu; SCM/file tabs and a stopped workspace keep the
-            // browser default. Resolved once here so right-click and the menu key look at the
+            // Only session tabs and assistant chat tabs (a listed conversation) get a menu;
+            // SCM/file tabs, drafts and a stopped workspace keep the browser default. Resolved once here so right-click and the menu key look at the
             // same decision.
             const tabSession = view.content.kind === "imagegen" ? studioSession(view)?.name : view.session;
             const menuSession = wsRunning && tabSession && sessionByName.has(tabSession) ? tabSession : null;
+            const chatId = view.content.kind === "chat" ? view.content.conversationId : null;
+            const menuConv = (wsRunning && chatId && convList?.find((c) => c.id === chatId)) || null;
             return (
               <div
-                className={cx("pane-tab", view.id === cell.selectedViewId && "selected")}
+                className={cx("pane-tab", view.id === cell.selectedViewId && "pane-tab--selected")}
                 role="presentation"
                 key={view.id}
                 // Same shape as a left-rail row: open on the contextmenu event that follows,
                 // because opening on mousedown would be closed at once by the outside-click
                 // check. Same on the close (x).
                 onContextMenu={(e) => {
-                  if (!menuSession) return;
-                  e.preventDefault();
-                  setTabMenu({ session: menuSession, x: e.clientX, y: e.clientY, open: true });
+                  if (menuSession) {
+                    e.preventDefault();
+                    setConvTabMenu((m) => (m ? { ...m, open: false } : m));
+                    setTabMenu({ session: menuSession, x: e.clientX, y: e.clientY, open: true });
+                  } else if (menuConv) {
+                    e.preventDefault();
+                    setTabMenu((m) => (m ? { ...m, open: false } : m));
+                    setConvTabMenu({ c: menuConv, x: e.clientX, y: e.clientY, open: true });
+                  }
                 }}
               >
                 <button
@@ -604,7 +622,7 @@ function PopulatedPane({
                   // above handle it, so there is only one way to open the menu. A tab without a
                   // menu does not prevent the default, leaving the browser's own menu intact.
                   onKeyDown={(e) => {
-                    if (!menuSession || !isContextMenuKey(e)) return;
+                    if (!(menuSession || menuConv) || !isContextMenuKey(e)) return;
                     e.preventDefault();
                     synthContextMenu(e.currentTarget);
                   }}
@@ -621,12 +639,12 @@ function PopulatedPane({
                       aria-label={tr("noti.unread_session")} title={tr("noti.unread_session")} />
                   )}
                   {state && (
-                    <span className={cx("pane-tab-state", state.cls)} title={state.text}>
+                    <span className={stateClass("pane-tab-state", state.cls)} title={state.text}>
                       <Icon name={state.icon} spin={state.spin} />
                     </span>
                   )}
                   {kic && (
-                    <span className={cx("pane-tab-kic sess-kic", kindColorClasses(kic.cls))} title={kic.label}>
+                    <span className={cx("pane-tab-kic sess-kic", kindColorClasses(kic.cls, "sess-kic"))} title={kic.label}>
                       <Icon name={kic.icon} />
                     </span>
                   )}
@@ -664,6 +682,14 @@ function PopulatedPane({
           onClose={() => setTabMenu((m) => (m ? { ...m, open: false } : m))}
         />
       )}
+      {convTabMenu && (
+        <ConversationMenu
+          c={convList?.find((c) => c.id === convTabMenu.c.id) ?? convTabMenu.c}
+          open={convTabMenu.open}
+          place={(el) => placeFixed(el, convTabMenu.x, convTabMenu.y)}
+          onClose={() => setConvTabMenu((m) => (m ? { ...m, open: false } : m))}
+        />
+      )}
       {canDrag && (
         // The drag grip doubles as the pane's ordinal chip: a colored number that
         // matches the rail and mini-map, still draggable to swap.
@@ -689,7 +715,7 @@ function PopulatedPane({
           <IconButton
             icon="word-wrap"
             label={wrapOn ? tr("ui.unwrap_lines") : tr("ui.wrap_lines")}
-            className={wrapOn ? "on" : ""}
+            className={wrapOn ? "ui-btn--on" : ""}
             onClick={() => setPaneWrap(pane.id, !wrapOn)}
           />
         )}
@@ -863,8 +889,9 @@ function PopulatedPane({
         />
       )}
       {pane.content.kind === "home" && <HomeView headerActions={tabHeaderActions} />}
+      {pane.content.kind === "memoryEntry" && <MemoryEntryView paneId={pane.id} content={pane.content} headerActions={tabHeaderActions} />}
       {pane.content.kind === "memory" && (
-        <MemoryView paneId={pane.id} view={pane.content.memoryView} headerActions={tabHeaderActions} />
+        <MemoryView paneId={pane.id} view={pane.content.memoryView} proposalId={pane.content.proposalId} headerActions={tabHeaderActions} />
       )}
       {pane.content.kind === "fleetgraph" && (
         <FleetGraphView

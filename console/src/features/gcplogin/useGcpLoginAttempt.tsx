@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useT, type MsgKey } from "../../lib/i18n/index.ts";
 import { api, apiJSON } from "../../core/api/client.ts";
 import { Button } from "../../ui/Button.tsx";
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 
 export type GcpLoginPhase = "idle" | "starting" | "authorize" | "done" | "failed" | "replaced" | "cancelled" | "gone";
 
@@ -210,7 +211,7 @@ function CodeForm({ a }: { a: GcpLoginAttempt }) {
       <input
         id="gcp-login-code"
         className="cinput"
-        autoComplete="off"
+        {...NO_AUTOFILL}
         spellCheck={false}
         value={code}
         disabled={a.submitted}

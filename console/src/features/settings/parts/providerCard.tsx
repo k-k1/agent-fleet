@@ -27,6 +27,9 @@ export const BADGE_SHORT: Record<string, string> = {
   aws: "aw",
   svn: "sv",
   internal: "ig",
+  // Model credentials cards with no brand of their own (ADR 0138 D16).
+  "provider-keys": "ky",
+  "af-engine": "en",
 };
 
 // …except where the provider has a mark of its own, which is most of them (lib/brandicons).
@@ -104,10 +107,10 @@ export function DisconnectButton({ onClick, disabled }: { onClick: () => void; d
 // the card still reads as connected) forced the user to guess that disconnect-then-connect
 // was the fix.
 //
-// It really does sign out first (the CLI owns its credentials; there is no refresh command),
-// so it asks before acting the way disconnect does — but it is not framed as destructive: the
-// OAuth flow opens immediately afterwards, and abandoning it leaves the card in its ordinary
-// disconnected state with connect available.
+// Every kind signs in again over its current login, which stays in use until the new sign-in
+// completes (the Agent stages it, or the CLI writes only on success), so backing out changes
+// nothing. It still asks before acting, the way disconnect does, but is not framed as
+// destructive.
 export function ReauthButton({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) {
   const tr = useT();
   const askConfirm = useConfirm();
@@ -135,6 +138,10 @@ export function ReauthButton({ onClick, disabled }: { onClick: () => void; disab
 export type ConnPhase = "ok" | "checking" | "failed";
 export const ConnChecking = createContext<ConnPhase>("ok");
 
+// CardNote is a line Model credentials adds under a card's head: its "Usable by" (ADR 0138 D6).
+// A context rather than a prop, so every card gets it without each one passing it along.
+export const CardNote = createContext<ReactNode>(null);
+
 export function ProviderCard({
   id,
   name,
@@ -148,16 +155,18 @@ export function ProviderCard({
 }) {
   const brand = badgeBrand(id);
   const phase = useContext(ConnChecking);
+  const note = useContext(CardNote);
   const tr = useT();
   return (
     <div className="p-card" data-settings-target={id}>
       <div className="p-head">
-        <span className={"p-badge pb-" + id + " " + kindColorClasses(id)}>
+        <span className={"p-badge pb-" + id + " " + kindColorClasses(id, "p-badge")}>
           {brand ? <Icon name={brand} /> : BADGE_SHORT[id]}
         </span>
         <span className="p-name">{name}</span>
         {phase === "ok" ? status : <StatusPill>{tr(phase === "failed" ? "conn.check_failed" : "conn.checking")}</StatusPill>}
       </div>
+      {note && <p className="ps-note p-card-note cred-usable">{note}</p>}
       {children}
     </div>
   );
@@ -166,7 +175,7 @@ export function ProviderCard({
 // Status pill: connected (green + dot + label) or a muted state (disconnected, or a count).
 export function StatusPill({ on, children }: { on?: boolean; children: ReactNode }) {
   return (
-    <span className={"p-status" + (on ? " on" : "")}>
+    <span className={"p-status" + (on ? " p-status--on" : "")}>
       {on && <span className="p-dot" />}
       {children}
     </span>
@@ -212,11 +221,13 @@ export function DeviceSteps({
   url,
   status,
   confirm,
+  ended,
 }: {
   code?: string;
   url: string;
   status: string;
   confirm?: boolean;
+  ended?: boolean; // the flow is over: no spinner, nothing is being waited for
 }) {
   const tr = useT();
   let n = 0;
@@ -254,7 +265,7 @@ export function DeviceSteps({
         <div className="p-step-c">
           <div className="p-step-lbl">{tr("provider.step_wait_approval")}</div>
           <span className="p-waiting">
-            <Icon name="loading" spin /> {status}
+            {!ended && <Icon name="loading" spin />} {status}
           </span>
         </div>
       </div>

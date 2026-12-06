@@ -8,17 +8,20 @@
 // It stays mounted while closed on purpose: the handoff / share dialogs it owns
 // outlive the menu, and unmounting on close would take them down with it.
 import { createPortal } from "react-dom";
-import { Fragment, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { MouseEvent as RMouseEvent, ReactElement, ReactNode, RefObject } from "react";
 import { Icon } from "../../ui/Icon.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { useDismiss } from "../../lib/useDismiss.ts";
 import { useMenuRoving } from "../../lib/useMenuRoving.ts";
 import { copyText } from "../../lib/clipboard.ts";
-import { sessionFolder } from "../../lib/project.ts";
+import { useShownSchedules } from "..//schedules/store.ts";
+import { isUnattendedOnlyFolder, sessionFolder } from "../../lib/project.ts";
 import { getSettings, useSettings } from "../../lib/settings.ts";
-import { activeWorkingSet, repoInSet, workingSetList, toggleWorkingSetMember } from "../../lib/workingSetsStore.ts";
+import { activeWorkingSet, autoAddToActiveWorkingSet, useActiveWorkingSet, repoInSet, workingSetList, toggleWorkingSetMember } from "../../lib/workingSetsStore.ts";
 import { useReposStore } from "../repos/store.ts";
+import { useArchiveStoppedTarget } from "../active/archiveStoppedStore.ts";
+import { sessionArchiveScope } from "../active/archiveStopped.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { displayName, remainingShort, KEEP_AWAKE_HOURS } from "../../lib/sessionview.ts";
 import { agentOf } from "../../agents/registry.ts";
@@ -29,7 +32,7 @@ import { openRepoMenuInRail } from "../repos/reveal.ts";
 import { useIsMobile } from "../../lib/device.ts";
 import { usePopoutMode } from "../../lib/popoutMode.ts";
 import { useSessionUI } from "./ui.ts";
-import { useSessionsStore } from "./store.ts";
+import { useSessionListIsCurrent, useSessionsStore } from "./store.ts";
 import { HandoffModal } from "./HandoffModal.tsx";
 import { exportSessionMarkdown } from "./exportMarkdown.ts";
 import { RecreateWorktreeModal } from "./RecreateWorktreeModal.tsx";
@@ -38,6 +41,12 @@ import { ShareCreateModal } from "../sharing/ShareCreateModal.tsx";
 import { HandoffOfferModal } from "../sharing/HandoffOfferModal.tsx";
 import type { SessionActions } from "./useSessionActions.tsx";
 import type { Session } from "../../types/session.ts";
+import { api, apiJSON, errDetail } from "../../core/api/client.ts";
+import { hostColorBase } from "../../lib/termcolor.ts";
+import { duplicateSsmHost } from "../terminals/ssmLabel.ts";
+import { shellDuplicatePlace } from "../terminals/terminalPlace.ts";
+import { spacesFor, spacesOwner, useSpacesStore } from "../spaces/store.ts";
+import { SsmLoginModal } from "./SsmLoginModal.tsx";
 
 interface SessionMenuProps {
   s: Session;
@@ -145,6 +154,15 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
   const wsets = workingSetList(useSettings());
   const repos = useReposStore((st) => st.repos);
   const folder = sessionFolder(s);
+  // "Archive stopped sessions in this worktree…": the bulk dialog scoped to this session's linked
+  // worktree. Offered only where the dialog itself lists the session (verified checkout, working
+  // set) and a current list backs it; the dialog re-derives everything from the live stores.
+  const allSessions = useSessionsStore((st) => st.sessions);
+  const listCurrent = useSessionListIsCurrent();
+  const wsetNow = useActiveWorkingSet();
+  const openArchiveStopped = useArchiveStoppedTarget((u) => u.open);
+  // Only an open menu computes it: rows mount a closed SessionMenu each, and the scan is per worktree.
+  const archiveScope = open && running && listCurrent ? sessionArchiveScope(s, allSessions, repos, wsetNow) : null;
   const repoLess = !folder || !repos.some((r) => r.name === folder);
   const wsetShown = repoLess && wsets.length > 0;
   // The Agent reads the transcript, so it has to be reachable; the session itself may be stopped.
@@ -154,7 +172,8 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
   // shell can open.
   const popout = usePopoutMode() === "popout";
   const mobile = useIsMobile();
-  const showRepoMenu = running && !repoLess && !popout && !mobile;
+  const autoRunCopy = isUnattendedOnlyFolder(useSessionsStore((st) => st.sessions), repos.find((r) => r.name === folder), repos, useShownSchedules());
+  const showRepoMenu = running && !repoLess && !popout && !mobile && !autoRunCopy;
   const openRepoMenu = () => {
     onClose();
     const name = folder!;
@@ -184,6 +203,83 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
       {icon} {label}
     </button>
   );
+  const terminal = s.kind === "shell" || s.kind === "ssm";
+  const owner = spacesOwner();
+  const target = s.ssm?.target || "";
+  const region = s.ssm?.region || "";
+  const account = s.ssm?.accountId || "";
+  const profile = s.ssm?.profile;
+  const runAsDocument = s.ssm?.document;
+  const [ssmHost, setSsmHost] = useState<{ id: string } | { failed: boolean }>();
+  const [ssmLogin, setSsmLogin] = useState<{ name: string; owner: string } | null>(null);
+  const duplicating = useRef(false);
+  useEffect(() => setSsmLogin(null), [owner]);
+  useEffect(() => {
+    if (!open || !running || s.kind !== "ssm" || !target) return;
+    let current = true;
+    setSsmHost(undefined);
+    Promise.all([api("api/ssm/hosts"), api("api/ssm/profiles")])
+      .then(([hosts, profiles]) => {
+        if (!current || owner !== spacesOwner()) return;
+        const loaded = Array.isArray(hosts) && Array.isArray(profiles);
+        const match = loaded && duplicateSsmHost({ target, region, accountId: account, profile, document: runAsDocument }, hosts, profiles);
+        setSsmHost(match ? { id: match.id } : { failed: !loaded });
+      })
+      .catch(() => {
+        if (current && owner === spacesOwner()) setSsmHost({ failed: true });
+      });
+    return () => {
+      current = false;
+      setSsmHost(undefined);
+    };
+  }, [open, running, s.kind, target, region, account, profile, runAsDocument, owner]);
+
+  const host = ssmHost && "id" in ssmHost ? ssmHost.id : "";
+  const duplicateDisabledReason = !running ? tr("terms.duplicate_workspace_stopped")
+    : s.kind !== "ssm" || host ? undefined
+    : !target ? tr("terms.duplicate_host_missing")
+    : !ssmHost ? tr("terms.duplicate_host_loading")
+    : "failed" in ssmHost && ssmHost.failed ? tr("terms.duplicate_host_failed")
+    : tr("terms.duplicate_host_missing");
+
+  const duplicate = async () => {
+    if (duplicating.current || duplicateDisabledReason || owner !== spacesOwner()) return;
+    duplicating.current = true;
+    onClose();
+    try {
+      const shell = s.kind === "shell" ? shellDuplicatePlace(s, repos, spacesFor(useSpacesStore.getState(), owner)) : null;
+      const body = shell ? {
+        kind: "shell",
+        dir: shell.dir,
+        ...(shell.subdir && { subdir: shell.subdir }),
+      } : {
+        kind: "ssm",
+        ssm_host_id: host,
+        color: hostColorBase(getSettings().ssmHostColors?.[host], host),
+      };
+      let res = await apiJSON("api/sessions", "POST", body);
+      if (owner !== spacesOwner()) return;
+      // A rejected subdir is validated before the Agent starts anything. The CWD may have
+      // disappeared between the pane update and Duplicate, so retry once at the place root.
+      if (!res?.name && shell?.subdir && res?.error?.code === "bad_subdir") {
+        res = await apiJSON("api/sessions", "POST", { kind: "shell", dir: shell.dir });
+        if (owner !== spacesOwner()) return;
+      }
+      if (!res?.name) {
+        toast(tr("start.create_failed", { msg: res?.error ? errDetail(res.error) : tr("err.network") }));
+        return;
+      }
+      if (shell?.place.kind !== "repo") autoAddToActiveWorkingSet("sessions", res.name);
+      void useSessionsStore.getState().refresh();
+      if (shell) openSessionTerminal(res.name);
+      else setSsmLogin({ name: res.name, owner });
+    } catch {
+      if (owner === spacesOwner()) toast(tr("start.create_failed", { msg: tr("err.network") }));
+    } finally {
+      duplicating.current = false;
+    }
+  };
+
   // A moving or moved source refuses every start (ADR 0115 decision 11.2): its way back is the
   // move dialog's "resume here anyway", never the ordinary resume.
   const moveClosed = !!(s.moving || s.movedTo);
@@ -224,6 +320,10 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
             onClose();
             openSsmResume(s.name, true);
           }, <Icon name="key" />, tr("srow.relogin_resume")),
+        terminal && item("duplicate", () => void duplicate(), <Icon name="copy" />, tr("terms.duplicate"), {
+          disabled: !!duplicateDisabledReason,
+          title: duplicateDisabledReason,
+        }),
         s.alive &&
           item("stop", () => {
             onClose();
@@ -351,7 +451,7 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
               item(`wset-${w.id}`, () => {
                 onClose();
                 toggleWorkingSetMember(w.id, "sessions", s.name);
-              }, <Icon name="check" className={w.sessions.includes(s.name) ? "wset-check" : "wset-check off"} />, w.name),
+              }, <Icon name="check" className={w.sessions.includes(s.name) ? "wset-check" : "wset-check wset-check--off"} />, w.name),
             ),
           ]
         : [],
@@ -438,6 +538,11 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
             tr("srow.recreate_worktree"),
             { title: tr("arch.recreate_title") },
           ),
+        archiveScope &&
+          item("archive-worktree", () => {
+            onClose();
+            openArchiveStopped(archiveScope);
+          }, <Icon name="archive" />, tr("srow.archive_worktree")),
         !dead &&
           item("recreate", () => {
             onClose();
@@ -466,6 +571,20 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
           </div>,
           document.body,
         )}
+      {ssmLogin?.owner === owner && (
+        <SsmLoginModal
+          name={ssmLogin.name}
+          onReady={(name) => {
+            setSsmLogin(null);
+            void useSessionsStore.getState().refresh();
+            openSessionTerminal(name);
+          }}
+          onCancel={() => {
+            setSsmLogin(null);
+            void useSessionsStore.getState().refresh();
+          }}
+        />
+      )}
       {handoffOpen && <HandoffModal session={s} actions={actions} onClose={() => setHandoffOpen(false)} />}
       {memberHandoffOpen && (
         <HandoffOfferModal

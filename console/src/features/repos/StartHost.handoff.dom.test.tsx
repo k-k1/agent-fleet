@@ -14,7 +14,7 @@ import { createRoot, type Root } from "react-dom/client";
 import type { LaunchOpts } from "./LaunchModal.tsx";
 
 vi.mock("../sessions/open.ts", () => ({ openSessionChat: vi.fn(), openSessionTerminal: vi.fn() }));
-vi.mock("./useRepoRail.ts", () => ({ useRepoRailContext: () => ({ launchKinds: ["claude"], connsSettling: false }) }));
+vi.mock("./useRepoRail.ts", () => ({ useRepoRailContext: () => ({ access: { kinds: { get: (k: string) => ({ kind: k }), has: () => true }, noRoute: false, allOff: false, refresh: () => {} }, launchKinds: ["claude"], connsSettling: false }) }));
 vi.mock("./StartModal.tsx", () => ({ StartModal: () => null }));
 vi.mock("../mirror/HandoffProposal.tsx", () => ({ markHandoffLaunched: vi.fn() }));
 vi.mock("./LaunchModal.tsx", () => ({
@@ -39,6 +39,9 @@ vi.mock("./LaunchModal.tsx", () => ({
 const { StartHost } = await import("./StartHost.tsx");
 const { useLaunchSeed, useLaunchTarget } = await import("./store.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
+const { useTenantStore } = await import("../../core/store/tenant.ts");
+const { setTenant } = await import("../../core/api/client.ts");
+const { forgetHandoffLaunches } = await import("../sharing/acceptHandoff.ts");
 const { t } = await import("../../lib/i18n/index.ts");
 
 let root: Root | null = null;
@@ -103,6 +106,9 @@ afterEach(async () => {
   root = null;
   useLaunchSeed.getState().clear();
   useLaunchTarget.getState().clear();
+  useTenantStore.setState({ tenant: "", whoami: null });
+  setTenant("");
+  forgetHandoffLaunches();
   vi.unstubAllGlobals();
 });
 
@@ -301,5 +307,341 @@ describe("launching from a received handoff", () => {
     expect(posts("/take")).toHaveLength(0);
     expect(posts("/api/sessions")).toHaveLength(1);
     expect(posts("/api/sessions")[0].handoff_take).toBeUndefined();
+  });
+
+  // #5254: the API client stamps each request with the tenant that is active when it is SENT, so
+  // a switch while the chain is in flight would send the create to a tenant the take was never
+  // made in. Each case switches at one hop of the chain and expects nothing past it.
+  describe("when the tenant or account switches mid-launch", () => {
+    const json = (status: number, body: unknown) =>
+      new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+    const switches = {
+      tenant: () => useTenantStore.setState({ tenant: "other" }),
+      account: () => useTenantStore.setState({ whoami: { email: "someone-else@example.test" } as never }),
+      // A tenant switch whose storage write threw: the request side moved, the store did not.
+      sent: () => setTenant("other"),
+    };
+    const back = () => {
+      useTenantStore.setState({ tenant: "", whoami: { email: "first@example.test" } as never });
+      setTenant("");
+    };
+    beforeEach(() => {
+      useTenantStore.setState({ tenant: "", whoami: { email: "first@example.test" } as never });
+    });
+    const seq = () => postPaths().map((p) => p.split("/").slice(-1)[0]);
+
+    it.each(Object.entries(switches))("sends no create, release or accept when the %s switched while the take was out", async (_, doSwitch) => {
+      fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+        const path = new URL(url, "http://console.test/").pathname;
+        if ((init?.method ?? "GET") === "GET") return json(200, { offers: [] });
+        if (path.endsWith("/offer-1/take")) {
+          doSwitch();
+          return json(200, { status: "pending", token: "tok-s1" });
+        }
+        throw new Error("unexpected call " + path);
+      });
+      await pressLaunch();
+      expect(seq()).toEqual(["take"]);
+      // The take's answer belongs to the tenant it was sent to: nothing is said about it here.
+      expect(document.body.textContent).not.toContain(t("handoff.launch_unknown"));
+    });
+
+    it("does not report a refusal that came from the tenant the member has left", async () => {
+      fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+        const path = new URL(url, "http://console.test/").pathname;
+        if ((init?.method ?? "GET") === "GET") return json(200, { offers: [] });
+        if (path.endsWith("/offer-1/take")) {
+          switches.tenant();
+          return json(409, { error: { code: "handoff_already_decided", offerStatus: "withdrawn" } });
+        }
+        throw new Error("unexpected call " + path);
+      });
+      await pressLaunch();
+      expect(posts("/api/sessions")).toHaveLength(0);
+      expect(document.body.textContent).not.toContain(t("handoff.take_withdrawn"));
+    });
+
+    it("sends no second create when it switched while the driver fallback renewed the take", async () => {
+      (globalThis as { __launchDriver?: string }).__launchDriver = "managed";
+      fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+        const path = new URL(url, "http://console.test/").pathname;
+        if ((init?.method ?? "GET") === "GET") return json(200, { offers: [] });
+        if (path.endsWith("/offer-1/take")) return json(200, { status: "pending", token: "tok-n" });
+        if (path.endsWith("/offer-1/release")) {
+          switches.tenant();
+          return json(200, { status: "pending" });
+        }
+        if (path.endsWith("/api/sessions")) return json(400, { error: { code: "driver_unsupported", message: "no managed" } });
+        throw new Error("unexpected call " + path);
+      });
+      try {
+        await pressLaunch();
+      } finally {
+        delete (globalThis as { __launchDriver?: string }).__launchDriver;
+      }
+      expect(posts("/api/sessions")).toHaveLength(1);
+      expect(posts("/offer-1/take")).toHaveLength(1);
+      expect(posts("/accept")).toHaveLength(0);
+    });
+
+    it("sends neither accept nor release to the new tenant when it switched while the create was out", async () => {
+      fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+        const path = new URL(url, "http://console.test/").pathname;
+        if ((init?.method ?? "GET") === "GET") return json(200, { offers: [] });
+        if (path.endsWith("/offer-1/take")) return json(200, { status: "pending", token: "tok-s2" });
+        if (path.endsWith("/api/sessions")) {
+          switches.tenant();
+          return json(201, { name: "s-there" });
+        }
+        throw new Error("unexpected call " + path);
+      });
+      await pressLaunch();
+      expect(posts("/api/sessions")).toHaveLength(1);
+      expect(posts("/accept")).toHaveLength(0);
+      expect(posts("/release")).toHaveLength(0);
+    });
+
+    it("sends no release to the new tenant when the create failed after the switch", async () => {
+      fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+        const path = new URL(url, "http://console.test/").pathname;
+        if ((init?.method ?? "GET") === "GET") return json(200, { offers: [] });
+        if (path.endsWith("/offer-1/take")) return json(200, { status: "pending", token: "tok-s3" });
+        if (path.endsWith("/api/sessions")) {
+          switches.account();
+          return json(502, { error: { code: "worktree_failed", message: "x" } });
+        }
+        throw new Error("unexpected call " + path);
+      });
+      await pressLaunch();
+      expect(posts("/release")).toHaveLength(0);
+      expect(posts("/accept")).toHaveLength(0);
+    });
+
+    it("goes on when the account was unresolved at the start and resolves to the same login", async () => {
+      useTenantStore.setState({ whoami: null });
+      fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+        const path = new URL(url, "http://console.test/").pathname;
+        if ((init?.method ?? "GET") === "GET") return json(200, { offers: [] });
+        if (path.endsWith("/offer-1/take")) {
+          useTenantStore.setState({ whoami: { email: "first@example.test" } as never });
+          return json(200, { status: "pending", token: "tok-late" });
+        }
+        if (path.endsWith("/api/sessions")) return json(201, { name: "s-late-who" });
+        if (path.endsWith("/offer-1/accept")) return json(200, { status: "accepted" });
+        throw new Error("unexpected call " + path);
+      });
+      await pressLaunch();
+      expect(seq()).toEqual(["take", "sessions", "accept"]);
+    });
+
+    it("stops when the account resolved late and then changed", async () => {
+      useTenantStore.setState({ whoami: null });
+      fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+        const path = new URL(url, "http://console.test/").pathname;
+        if ((init?.method ?? "GET") === "GET") return json(200, { offers: [] });
+        if (path.endsWith("/offer-1/take")) {
+          useTenantStore.setState({ whoami: { email: "first@example.test" } as never });
+          return json(200, { status: "pending", token: "tok-x" });
+        }
+        if (path.endsWith("/api/sessions")) {
+          switches.account();
+          return json(201, { name: "s-x" });
+        }
+        throw new Error("unexpected call " + path);
+      });
+      await pressLaunch();
+      expect(seq()).toEqual(["take", "sessions"]);
+    });
+
+    it("stops when only the request side's tenant moved (the storage write threw)", async () => {
+      fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+        const path = new URL(url, "http://console.test/").pathname;
+        if ((init?.method ?? "GET") === "GET") return json(200, { offers: [] });
+        if (path.endsWith("/offer-1/take")) {
+          switches.sent();
+          return json(200, { status: "pending", token: "tok-w" });
+        }
+        throw new Error("unexpected call " + path);
+      });
+      await pressLaunch();
+      expect(seq()).toEqual(["take"]);
+    });
+
+    it("sends no release or second take when it switched while the first create was out (driver fallback)", async () => {
+      (globalThis as { __launchDriver?: string }).__launchDriver = "managed";
+      fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+        const path = new URL(url, "http://console.test/").pathname;
+        if ((init?.method ?? "GET") === "GET") return json(200, { offers: [] });
+        if (path.endsWith("/offer-1/take")) return json(200, { status: "pending", token: "tok-f" });
+        if (path.endsWith("/api/sessions")) {
+          switches.account();
+          return json(400, { error: { code: "driver_unsupported", message: "no managed" } });
+        }
+        throw new Error("unexpected call " + path);
+      });
+      try {
+        await pressLaunch();
+      } finally {
+        delete (globalThis as { __launchDriver?: string }).__launchDriver;
+      }
+      expect(seq()).toEqual(["take", "sessions"]);
+    });
+
+    it("sends no second create and reports no refusal when it switched while the renewed take was out", async () => {
+      (globalThis as { __launchDriver?: string }).__launchDriver = "managed";
+      let takes = 0;
+      fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+        const path = new URL(url, "http://console.test/").pathname;
+        if ((init?.method ?? "GET") === "GET") return json(200, { offers: [] });
+        if (path.endsWith("/offer-1/take")) {
+          if (++takes === 1) return json(200, { status: "pending", token: "tok-g1" });
+          switches.tenant();
+          return json(409, { error: { code: "handoff_already_decided", offerStatus: "withdrawn" } });
+        }
+        if (path.endsWith("/offer-1/release")) return json(200, { status: "pending" });
+        if (path.endsWith("/api/sessions")) return json(400, { error: { code: "driver_unsupported", message: "no managed" } });
+        throw new Error("unexpected call " + path);
+      });
+      try {
+        await pressLaunch();
+      } finally {
+        delete (globalThis as { __launchDriver?: string }).__launchDriver;
+      }
+      expect(seq()).toEqual(["take", "sessions", "release", "take"]);
+      expect(document.body.textContent).not.toContain(t("handoff.take_withdrawn"));
+    });
+
+    describe("a create that finished after a switch", () => {
+      const finishAfterSwitch = async (returnToScope = true, lateWho = false) => {
+        if (lateWho) useTenantStore.setState({ whoami: null });
+        fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+          const path = new URL(url, "http://console.test/").pathname;
+          if ((init?.method ?? "GET") === "GET") return json(200, { offers: [] });
+          if (path.endsWith("/offer-1/take")) {
+            // The account resolves while the take is out; the create then waits across a switch.
+            if (lateWho) useTenantStore.setState({ whoami: { email: "first@example.test" } as never });
+            return json(200, { status: "pending", token: "tok-k" });
+          }
+          if (path.endsWith("/api/sessions")) {
+            switches.tenant();
+            return json(201, { name: "s-k" });
+          }
+          throw new Error("unexpected call " + path);
+        });
+        await pressLaunch();
+        expect(seq()).toEqual(["take", "sessions"]);
+        if (returnToScope) back();
+        // A created session closes the dialog; the offer is still pending on the CP, so it is opened again.
+        await act(async () => {
+          useLaunchSeed.getState().set("carry on", "Carry on", "", "", "offer-1");
+          useLaunchTarget.getState().open({ name: "private", path: "/home/dev/repos/private", branch: "feature/x" } as never);
+        });
+        fetchMock.mockClear();
+      };
+
+      // An Agent that cannot confirm a create leaves the CP's take unsettled, and its take then
+      // answers unknown: only the Console's own accept can finish the offer.
+      it.each([
+        ["the account was known at the start", false],
+        ["the account resolved while the take was out", true],
+      ])("sends the accept for it, with its token and session, before any new take in the original scope (%s)", async (_, lateWho) => {
+        await finishAfterSwitch(true, lateWho);
+        routes({ "/offer-1/accept": { status: 200, body: { status: "accepted" } } });
+        await pressLaunch();
+        expect(seq()).toEqual(["accept"]);
+        expect(posts("/offer-1/accept")[0]).toEqual({ sessionName: "s-k", token: "tok-k" });
+        expect(document.body.textContent).toContain(t("handoff.launch_recovered", { name: "s-k" }));
+      });
+
+      it("never sends that accept to the tenant the member switched to", async () => {
+        await finishAfterSwitch(false);
+        routes({ "/offer-1/take": { status: 409, body: { error: { code: "not_found", message: "no such offer" } } } });
+        await pressLaunch();
+        expect(seq()).toEqual(["take"]);
+      });
+
+      it("falls back to the token take when the accept cannot be sent", async () => {
+        await finishAfterSwitch();
+        routes({ "/offer-1/accept": "network-error", "/offer-1/take": { status: 200, body: { status: "accepted", sessionName: "s-k" } } });
+        await pressLaunch();
+        expect(seq()).toEqual(["accept", "take"]);
+        expect(posts("/offer-1/take")[0]).toEqual({ token: "tok-k" });
+      });
+    });
+
+    it("stops when the account resolved and then changed within the take's round trip", async () => {
+      useTenantStore.setState({ whoami: null });
+      fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+        const path = new URL(url, "http://console.test/").pathname;
+        if ((init?.method ?? "GET") === "GET") return json(200, { offers: [] });
+        if (path.endsWith("/offer-1/take")) {
+          useTenantStore.setState({ whoami: { email: "first@example.test" } as never });
+          switches.account();
+          return json(200, { status: "pending", token: "tok-r" });
+        }
+        throw new Error("unexpected call " + path);
+      });
+      await pressLaunch();
+      expect(seq()).toEqual(["take"]);
+    });
+
+    it("stops when the tenant switched away and back within the take's round trip", async () => {
+      fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+        const path = new URL(url, "http://console.test/").pathname;
+        if ((init?.method ?? "GET") === "GET") return json(200, { offers: [] });
+        if (path.endsWith("/offer-1/take")) {
+          switches.tenant();
+          back();
+          return json(200, { status: "pending", token: "tok-ab" });
+        }
+        throw new Error("unexpected call " + path);
+      });
+      await pressLaunch();
+      expect(seq()).toEqual(["take"]);
+    });
+
+    it("does not send a spent token with the next take when the switch came right after the fresh take", async () => {
+      routes({ "/offer-1/take": { status: 200, body: { status: "pending", token: "tok-a" } }, "/api/sessions": "network-error" });
+      await pressLaunch();
+      fetchMock.mockClear();
+      fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+        const path = new URL(url, "http://console.test/").pathname;
+        if ((init?.method ?? "GET") === "GET") return json(200, { offers: [] });
+        if (path.endsWith("/offer-1/take")) {
+          switches.tenant();
+          return json(200, { status: "pending", token: "tok-b" });
+        }
+        throw new Error("unexpected call " + path);
+      });
+      await pressLaunch();
+      expect(posts("/offer-1/take")[0]).toEqual({ token: "tok-a" });
+      expect(seq()).toEqual(["take"]);
+      back();
+      fetchMock.mockClear();
+      routes({ "/offer-1/take": { status: 200, body: { status: "pending", token: "tok-c" } }, "/api/sessions": { status: 201, body: { name: "s-c" } }, "/offer-1/accept": { status: 200, body: { status: "accepted" } } });
+      await pressLaunch();
+      expect(posts("/offer-1/take")[0]).toEqual({});
+    });
+
+    it("keeps the token of a create left unknown across a switch", async () => {
+      routes({ "/offer-1/take": { status: 200, body: { status: "pending", token: "tok-u" } }, "/api/sessions": "network-error" });
+      fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+        const path = new URL(url, "http://console.test/").pathname;
+        if ((init?.method ?? "GET") === "GET") return json(200, { offers: [] });
+        if (path.endsWith("/offer-1/take")) return json(200, { status: "pending", token: "tok-u" });
+        if (path.endsWith("/api/sessions")) {
+          switches.tenant();
+          throw new TypeError("Failed to fetch");
+        }
+        throw new Error("unexpected call " + path);
+      });
+      await pressLaunch();
+      expect(seq()).toEqual(["take", "sessions"]);
+      back();
+      fetchMock.mockClear();
+      routes({ "/offer-1/take": { status: 200, body: { status: "accepted", sessionName: "s-u" } } });
+      await pressLaunch();
+      expect(posts("/offer-1/take")[0]).toEqual({ token: "tok-u" });
+    });
   });
 });

@@ -8,6 +8,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -83,10 +84,40 @@ func (a memberAuth) withResolved(h func(http.ResponseWriter, *http.Request, *res
 		}
 		// Filed under the membership so that removing it ends this request too — a
 		// terminal or event stream opened before the removal (member_removal.go).
-		ctx, untrack := a.mgr.memberConns.track(r.Context(), res.mv.MembershipID)
+		// A relay that must outlive a disconnect but not a removal (an answer whose audit is
+		// held for the Agent) gets a second context, filed in the same step as the first.
+		detached := auditFromAnswer(r) != nil
+		ctx, kept, untrack := a.mgr.memberConns.trackBoth(r.Context(), detached, res.mv.MembershipID)
 		defer untrack()
+		if detached {
+			// A removal committed after resolveFull's check but before the filing above ended
+			// nothing; read the membership again now that a later one would.
+			active, aerr := a.mgr.membershipActive(r.Context(), res.mv.MembershipID)
+			if aerr != nil {
+				writeAPIErr(w, aerr)
+				return
+			}
+			if !active {
+				writeAPIErr(w, &apiError{http.StatusForbidden, "membership_removed", "membership was removed"})
+				return
+			}
+			ctx = context.WithValue(ctx, removalOnlyKey{}, kept)
+		}
 		h(w, r.WithContext(ctx), res)
 	}
+}
+
+// removalOnlyKey carries the context withResolved files under the membership without the
+// client's cancellation: it ends when the membership is removed or the handler returns.
+type removalOnlyKey struct{}
+
+// removalOnlyContext is that context, or r's own when the request did not come through
+// withResolved (the caller then keeps today's behaviour: a disconnect cancels).
+func removalOnlyContext(r *http.Request) context.Context {
+	if c, ok := r.Context().Value(removalOnlyKey{}).(context.Context); ok {
+		return c
+	}
+	return r.Context()
 }
 
 // withIdentity adapts a handler needing only the upserted caller identity

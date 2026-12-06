@@ -22,12 +22,11 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/kiro"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fleetgraph"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpx"
@@ -46,6 +45,8 @@ func HandleSessionDriver(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_name", "invalid session name")
 		return
 	}
+	// A switch of driver stops the old runtime and relaunches: no pane in between.
+	defer markLaunching(name)()
 	lease, ok := enterSessionGate(w, r, name)
 	if !ok {
 		return
@@ -101,7 +102,7 @@ func HandleSessionDriver(w http.ResponseWriter, r *http.Request) {
 	// meanwhile.
 	// The claim comes first: a Resume that finishes before it shows up as alive below, and one
 	// in flight makes the claim fail.
-	if m.DriverKind() == session.DriverManaged && target == session.DriverTUI && m.Kind == session.KindCodex {
+	if m.DriverKind() == session.DriverManaged && target == session.DriverTUI && terminalSwitchNeedsStopped(m.Kind) {
 		end, ok := beginCodexTerminalSwitch(name)
 		if !ok {
 			httpx.WriteErr(w, http.StatusConflict, errCodeDriverSwitching, errDriverSwitching.Error())
@@ -130,12 +131,45 @@ func HandleSessionDriver(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The relaunch below starts the session again on the other driver: a person's start. Held
+	// across it, and refused on a session a retire has marked (resume it first), so no relaunch
+	// leaves a marked session running.
+	releaseRelaunch, rerr := holdPersonRelaunch(name)
+	if rerr != nil {
+		httpx.WriteErr(w, http.StatusConflict, "session_retired", rerr.Error())
+		return
+	}
+	defer releaseRelaunch()
 	// The relaunch below starts the CLI: refuse it with the reason, before the old runtime is
 	// stopped, its held input dropped or its status cleared, when that CLI failed to install.
 	if ref := startRefusalOf(m); ref != nil {
 		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
 		return
 	}
+	// The launch the target driver would refuse is refused now, not after the old runtime is
+	// stopped and its held input dropped.
+	if g, ok := agentreg.Lookup(NormalizeKind(m.Kind)); ok {
+		if lg, ok := g.(agents.LaunchGuard); ok {
+			mt := m
+			if target == session.DriverManaged {
+				mt.Driver = session.DriverManaged
+			} else {
+				mt.Driver = ""
+			}
+			if err := lg.LaunchRefusal(mt); err != nil {
+				httpx.WriteErr(w, http.StatusConflict, "launch_refused", err.Error())
+				return
+			}
+		}
+	}
+	// Before the stop, so a refusal leaves the session as it was: from the stop to the relaunch
+	// the session runs nowhere, which a delete must not take for "stopped" (reserveLaunch).
+	releaseLaunch, lref := reserveLaunch(m, &m)
+	if lref != nil {
+		httpx.WriteErr(w, lref.Status, lref.Code, lref.Message)
+		return
+	}
+	defer releaseLaunch()
 	// stop: bring the old driver down (single-writer exclusion, §2 — never leave two
 	// writers on one thread). The old runtime's route token goes with it; the relaunch mints
 	// its own.
@@ -147,13 +181,11 @@ func HandleSessionDriver(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// Stop the old managed runtime. For a managed→TUI switch of kiro, whose per-sid `.lock`
-	// guards the session cross-process, wait bounded for the child to exit + release the lock
-	// so the TUI's `--resume-id` relaunch below doesn't race it into an error or a split-brain
-	// new sid (A2-2). Other kinds / directions don't gate on a lock, so drop asynchronously.
-	if m.DriverKind() == session.DriverManaged && target == session.DriverTUI && m.Kind == session.KindKiro {
-		kiro.DropHandleWait(name, 5*time.Second)
-	} else {
+	// Stop the old managed runtime. A kind whose lock guards the session cross-process (kiro)
+	// waits for it in dropForTerminalSwitch on a managed→TUI switch, so the TUI's relaunch below
+	// does not race it into an error or a split-brain new sid. Other kinds / directions drop
+	// asynchronously.
+	if !(m.DriverKind() == session.DriverManaged && target == session.DriverTUI && dropForTerminalSwitch(m.Kind, name)) {
 		dropManagedRuntime(m)
 	}
 	if target == session.DriverTUI {
@@ -245,4 +277,26 @@ func writeCodexReleasingErr(w http.ResponseWriter, err error) bool {
 		return false
 	}
 	return true
+}
+
+// terminalSwitchNeedsStopped reports whether a Managed -> Terminal switch of the kind is
+// refused unless the session is stopped.
+func terminalSwitchNeedsStopped(kind string) bool {
+	if a, ok := agentreg.Lookup(kind); ok {
+		if g, ok := a.(agents.TerminalSwitchGuard); ok {
+			return g.SwitchNeedsStopped()
+		}
+	}
+	return false
+}
+
+// dropForTerminalSwitch lets the kind stop its Managed runtime and wait out its own lock;
+// false means it has no such wait and the caller drops the runtime as usual.
+func dropForTerminalSwitch(kind, name string) bool {
+	if a, ok := agentreg.Lookup(kind); ok {
+		if g, ok := a.(agents.TerminalSwitchGuard); ok {
+			return g.DropForTerminalSwitch(name)
+		}
+	}
+	return false
 }

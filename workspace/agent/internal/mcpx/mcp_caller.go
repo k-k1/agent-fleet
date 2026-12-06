@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/opencode"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -25,7 +27,7 @@ const mcpCallerSIDArg = "_af_caller_sid"
 // opencode 2 cannot use the stamp: its client drops arguments a closed inputSchema does not
 // declare after the plugin hook has run, and af's schemas are closed. The model cannot write
 // `_meta`, so unlike the stamped argument it needs no plugin to be believed.
-const mcpCallerSIDMetaKey = "ai.opencode/sessionID"
+const mcpCallerSIDMetaKey = mcpreg.OpenCodeSessionIDMetaKey
 
 // mcpCallerSID is mcpCallerSIDArg's value for the tools/call being handled, "" outside one.
 // One variable is enough because RunStdio dispatches serially — but only the dispatch goroutine
@@ -151,26 +153,23 @@ func mcpCallerSession(cwd string) (string, bool) {
 	if mcpCallerSID == "" || !mcpCallerTrusted() {
 		return "", false
 	}
-	var found []string
-	for _, m := range session.ListMetas() {
-		if m.Archived || m.Kind != session.KindOpencode || !session.ValidName(m.Name) {
-			continue
+	// A kind with no slot mapping is dropped before mcpRunsIn, which stats the session's
+	// directory; the slot id is read once, after the cwd filter, because it is a store read.
+	name, ok := agents.UniqueSlotForSessionID(session.ListMetas(), mcpCallerSID, func(m session.Meta) string {
+		c, ok := mcpSlotCapability(m.Kind)
+		if !ok || !mcpRunsIn(m, cwd) {
+			return ""
 		}
-		if !mcpRunsIn(m, cwd) {
-			continue
-		}
-		if opencode.SlotSessionID(m) == mcpCallerSID {
-			found = append(found, m.Name)
-		}
-	}
-	if len(found) != 1 {
+		return c.SlotSessionID(m)
+	}, nil)
+	if !ok {
 		return "", false
 	}
-	st, err := agentSessionStatus(found[0])
+	st, err := agentSessionStatus(name)
 	if err != nil || !st.Alive {
 		return "", false
 	}
-	return found[0], true
+	return name, true
 }
 
 // mcpCallerStampTrusted reports whether a stamp on a call can only have come from the plugin.
@@ -239,8 +238,8 @@ func mcpStampedFolderSessions() []string {
 	seen := map[string]bool{}
 	for _, n := range alive {
 		m := metas[n]
-		id := opencode.SlotSessionID(m)
-		if m.Kind != session.KindOpencode || id == "" || seen[id] {
+		id := mcpSlotSID(m)
+		if id == "" || seen[id] {
 			return nil
 		}
 		seen[id] = true
@@ -268,4 +267,22 @@ func mcpAliveSessions(names []string) (alive []string, ok bool) {
 		}
 	}
 	return alive, true
+}
+
+// mcpSlotCapability resolves the kind's slot mapping by exact registry key.
+func mcpSlotCapability(kind string) (agents.SlotSessionIDer, bool) {
+	if a, ok := agentreg.Lookup(kind); ok {
+		c, ok := a.(agents.SlotSessionIDer)
+		return c, ok
+	}
+	return nil, false
+}
+
+// mcpSlotSID is the provider-side session id m's slot is mapped to; "" for a kind with no
+// such mapping.
+func mcpSlotSID(m session.Meta) string {
+	if c, ok := mcpSlotCapability(m.Kind); ok {
+		return c.SlotSessionID(m)
+	}
+	return ""
 }

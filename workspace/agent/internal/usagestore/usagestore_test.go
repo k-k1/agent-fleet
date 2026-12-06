@@ -1,6 +1,7 @@
 package usagestore
 
 import (
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitepoch"
 	"os"
 	"strings"
 	"testing"
@@ -72,10 +73,31 @@ func TestAnotherAccountIsNotServed(t *testing.T) {
 	if _, ok := Load("agy", "b@example.com", &r); ok {
 		t.Fatal("a reading stored under account a was served to account b")
 	}
-	// Signing back in to a does not bring a's old reading back either: it predates a's new
-	// sighting, which is the same rule the limit board applies.
+	// Asking about b did not make b the current account: a late reader cannot sign anyone in.
+	if _, ok := Load("agy", "a@example.com", &r); !ok {
+		t.Fatal("a lookup for another account moved the ledger")
+	}
+	// The Agent recognising b (a real sign-in) and then a again: a's old reading does not come
+	// back, because it predates a's new sighting, which is the same rule the limit board applies.
+	limitepoch.Current("agy", "b@example.com", time.Now())
+	limitepoch.Current("agy", "a@example.com", time.Now())
 	if _, ok := Load("agy", "a@example.com", &r); ok {
 		t.Fatal("a reading from before the re-login was served")
+	}
+}
+
+// Recording under an account the ledger no longer holds is refused, and issues no login: the
+// ledger still says b afterwards.
+func TestRecordNeverSignsAnAccountIn(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	bStamp, _ := limitepoch.Current("agy", "b@example.com", time.Now().Add(-time.Hour))
+	limitepoch.Current("agy", "a@example.com", time.Now().Add(-time.Hour)) // a first, then b below
+	limitepoch.Current("agy", "b@example.com", time.Now().Add(-time.Minute))
+	before, _ := limitepoch.Lookup("agy", "b@example.com", time.Now())
+	Record("agy", "a@example.com", time.Now(), reading{Pct: 1}) // a late reader of the old account
+	after, ok := limitepoch.Lookup("agy", "b@example.com", time.Now())
+	if !ok || after.Seen != before.Seen || bStamp.Epoch != after.Epoch {
+		t.Fatalf("a late Record changed the ledger: before=%+v after=%+v ok=%v", before, after, ok)
 	}
 }
 
@@ -113,5 +135,58 @@ func TestEmptyIdentityUsesNoStore(t *testing.T) {
 	}
 	if _, err := os.Stat(storePath()); err == nil {
 		t.Error("an empty identity wrote the store")
+	}
+}
+
+// parked is a value whose encoding waits for the test: the window between Record's admission by
+// the ledger and its write.
+type parked struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (p parked) MarshalJSON() ([]byte, error) {
+	close(p.started)
+	<-p.release
+	return []byte(`{"pct":99}`), nil
+}
+
+// A Record that passed the ledger's check for account A and then stalled must not overwrite the
+// entry of account B that was recognised and stored meanwhile.
+func TestStalledRecordOfThePreviousAccountIsDiscarded(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	limitepoch.Current("k", "a", time.Now().Add(-time.Hour))
+	p := parked{started: make(chan struct{}), release: make(chan struct{})}
+	done := make(chan struct{})
+	go func() { Record("k", "a", time.Now(), p); close(done) }()
+	<-p.started
+	limitepoch.Current("k", "b", time.Now().Add(-time.Minute)) // b is recognised
+	Record("k", "b", time.Now(), reading{Pct: 5})
+	close(p.release)
+	<-done
+	var r reading
+	if _, ok := Load("k", "b", &r); !ok || r.Pct != 5 {
+		t.Fatalf("b's entry = ok:%v %+v, want b's own 5 (a's stalled record overwrote it)", ok, r)
+	}
+}
+
+// A push that arrives under a newly signed-in account, with nothing else having noticed the
+// switch, is kept under that account; a late reading of the previous account is still refused.
+func TestRecordRecognisingKeepsTheFirstPushOfANewAccount(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	who := "a"
+	id := func() string { return who }
+	limitepoch.Current("k", "a", time.Now().Add(-time.Hour))
+	RecordRecognising("k", id, time.Now(), reading{Pct: 1})
+	who = "b"
+	time.Sleep(5 * time.Millisecond)
+	RecordRecognising("k", id, time.Now(), reading{Pct: 2}) // the ledger still says a
+	RecordRecognising("k", id, time.Now().Add(time.Second), reading{Pct: 3})
+	var r reading
+	if _, ok := Load("k", "b", &r); !ok || r.Pct != 3 {
+		t.Fatalf("b's pushes = ok:%v %+v, want the later one kept after restart", ok, r)
+	}
+	if _, ok := Load("k", "a", &r); ok {
+		t.Fatal("a is still served after b was recognised")
 	}
 }

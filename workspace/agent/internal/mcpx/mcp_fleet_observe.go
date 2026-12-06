@@ -348,7 +348,7 @@ func fleetObserveTools() []toolSpec {
 			operator: func() map[string]any {
 				return map[string]any{
 					"name":        "list_cleanup_candidates",
-					"description": "溜まったセッション・worktree の掃除候補を点検して返す。各候補は type（session|worktree）・action（archive_session|delete_worktree|空=手動のみ）・safety（safe=マージ済みクリーン等で安全／review=停止中セッションや未マージ worktree で要確認／keep=稼働中や未コミット・未pushで触らない）・reason を持つ。『リポジトリが散らかってきた・不要なものを片付けたい』時にまず呼び、safe/review の候補を利用者に提示してから archive_session / delete_worktree で実行する。keep は掃除せず、必要なら利用者が Console で対応する。",
+					"description": "溜まったセッションとワークツリーのクリーンアップ候補を点検して返す。各候補は type（session|worktree）・action（archive_session|delete_worktree|空=手動のみ）・safety（safe=マージ済みクリーン等で安全／review=停止中セッションや未マージのワークツリーで要確認／keep=稼働中や未コミット・未pushで触らない）・reason を持つ。『リポジトリが散らかってきた・不要なものを片付けたい』時にまず呼び、safe/review の候補を利用者に提示してから archive_session / delete_worktreeで実行する。keep はクリーンアップせず、必要なら利用者が Console で対応する。",
 					"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 				}
 			},
@@ -363,7 +363,7 @@ func fleetObserveTools() []toolSpec {
 			operator: func() map[string]any {
 				return map[string]any{
 					"name":        "list_cleanup_archives",
-					"description": "掃除で退避したアーカイブ（削除したセッションやブランチの gz 安全網）の一覧を返す。delete_session / delete_branch は消す前に必ずここへ退避するので、消しすぎた時は restore_cleanup_archive で復元、不要になったら purge_cleanup_archive で完全削除して容量を回収できる。各アーカイブは id・日時・理由・含まれるセッション/ブランチを持つ。",
+					"description": "クリーンアップで退避したアーカイブ（削除したセッションやブランチの gz 安全網。スペースは gz に manifest だけが入り、フォルダ本体は隣の <id>.space に移される）の一覧を返す。delete_session / delete_branch は消す前に必ずここへ退避するので、消しすぎた時は restore_cleanup_archive で復元、不要になったら purge_cleanup_archive で完全削除して容量を回収できる。各アーカイブは id・日時・理由・含まれるセッション/ブランチ/スペースを持つ。スペースの項目は利用者自身のファイルを <id>.space に保持しており、gz だけでは保全できず、purge すると一緒に完全に失われる。",
 					"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 				}
 			},
@@ -421,7 +421,7 @@ func fleetObserveTools() []toolSpec {
 			operator: func() map[string]any {
 				return map[string]any{
 					"name":        "get_agent_usage",
-					"description": "各エージェント CLI のサブスクリプション使用量とレート制限を返す（claude / codex / agy / muse。opencode / copilot / cursor / kiro は使用量ソースが無いため含まれない）。claude / codex は fiveHour（5時間利用枠）と sevenDay（週間利用枠）の pct が使用率（0–100）、resetsAt が解除日時（ISO 8601）で、codex は planType や resetCredits も付く。agy は形が異なり、account / plan と groups（クォータ枠ごとに label・remainingPct・resetsAt。実験枠 Starter 等）を返す。muse は claude / codex と同じ形だが、値はホストが最後に観測したもので、稼働中の muse セッションがターンを1つも終えていない間は ok=false になる（使用量ゼロではなく観測が無いという意味）。windowMins は現在の利用枠の長さ（分）。authed=false はその CLI に未ログイン、ageSec は計測の古さ（秒）。『あとどれくらい使える?』『制限はいつ解除?』と聞かれた時や、大きなタスクをセッションに振る前の判断材料に呼ぶ。",
+					"description": "各エージェント CLI のサブスクリプション使用量とレート制限を返す（claude / codex / agy / muse。opencode / copilot / cursor / kiro は使用量ソースが無いため含まれない）。claude / codex は fiveHour（5時間利用枠）と sevenDay（週間利用枠）の pct が使用率（0–100）、resetsAt が解除日時（ISO 8601）で、codex は planType や resetCredits も付く。agy は形が異なり、account / plan と groups（クォータ枠ごとに label・remainingPct・resetsAt。Starter 等）を返す。muse は claude / codex と同じ形だが、値はホストが最後に観測したもので、稼働中の muse セッションがターンを1つも終えていない間は ok=false になる（使用量ゼロではなく観測が無いという意味）。windowMins は現在の利用枠の長さ（分）。authed=false はその CLI に未ログイン、ageSec は計測の古さ（秒）。『あとどれくらい使える?』『制限はいつ解除?』と聞かれた時や、大きなタスクをセッションに振る前の判断材料に呼ぶ。",
 					"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 				}
 			},
@@ -478,7 +478,7 @@ func fleetObserveTools() []toolSpec {
 			operator: func() map[string]any {
 				return map[string]any{
 					"name":        "list_repos",
-					"description": "利用者のワークスペースにある git 作業コピー（~/repos 配下）の一覧を返す。新規セッションをどのディレクトリ（リポジトリ）で起こすか決める時に、まだセッションが動いていないリポジトリも含めて選ぶために呼ぶ。返る各リポジトリの path を create_session の dir に渡す。",
+					"description": "利用者のワークスペースにある git 作業ディレクトリ（~/repos 配下）の一覧を返す。新規セッションをどのディレクトリ（リポジトリ）で起動するか決める時に、まだセッションが動いていないリポジトリも含めて選ぶために呼ぶ。返る各リポジトリの path を create_session の dir に渡す。",
 					"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 				}
 			},

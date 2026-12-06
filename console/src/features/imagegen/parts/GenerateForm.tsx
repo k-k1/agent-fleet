@@ -11,7 +11,9 @@
 //      the ADR rejects by name). Quality prefixes and trigger words are chips that append
 //      when pressed; the administrator's negative is a chip that cannot be removed and is
 //      never merged into the textarea, so what is in the box is what the person wrote.
-import { useEffect, useMemo, useState } from "react";
+import { FieldLabel } from "../../../ui/FieldLabel.tsx";
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
+import { useEffect, useId, useMemo, useState } from "react";
 import type { KeyboardEvent as RKeyboardEvent, ReactNode } from "react";
 import { useT } from "../../../lib/i18n/index.ts";
 import { Icon } from "../../../ui/Icon.tsx";
@@ -88,6 +90,7 @@ export function GenerateForm({
   onPaintMask,
 }: Props) {
   const tr = useT();
+  const jobsId = useId();
   const card = familyFacts(model);
   // A locked key shows its padlock beside the field's name; the switches themselves live in one
   // group inside the folded details, so an unlocked field carries no icon at all.
@@ -222,7 +225,7 @@ export function GenerateForm({
           {tr("imggen.prompt")}
           {lk("prompt")}
         </span>
-        <textarea
+        <textarea {...NO_AUTOFILL}
           className="igen-prompt"
           rows={5}
           value={draft.prompt}
@@ -237,7 +240,7 @@ export function GenerateForm({
             <button
               key={w}
               type="button"
-              className="igen-chip"
+              className="ui-chip igen-chip"
               title={tr("imggen.trigger_add", { word: w })}
               onClick={() => append(w)}
             >
@@ -251,7 +254,7 @@ export function GenerateForm({
           {tr("imggen.negative")}
           {lk("negativePrompt")}
         </span>
-        <textarea
+        <textarea {...NO_AUTOFILL}
           className="igen-negative"
           rows={2}
           value={draft.negative}
@@ -263,12 +266,12 @@ export function GenerateForm({
       {(model?.negative || alwaysNegative) && reads("negative") && (
         <div className="igen-chips igen-fixed">
           {model?.negative && (
-            <span className="igen-chip fixed" title={tr("imggen.negative_row")}>
+            <span className="ui-chip igen-chip fixed" title={tr("imggen.negative_row")}>
               <Icon name="lock" /> {model.negative}
             </span>
           )}
           {alwaysNegative && (
-            <span className="igen-chip fixed" title={tr("imggen.negative_always")}>
+            <span className="ui-chip igen-chip fixed" title={tr("imggen.negative_always")}>
               <Icon name="lock" /> {alwaysNegative}
             </span>
           )}
@@ -291,9 +294,12 @@ export function GenerateForm({
             onChange={(size) => patch({ size })}
           />
         )}
-        <label className="igen-field">
-          <span className="igen-label">{tr("imggen.jobs")}</span>
-          <input
+        <div className="igen-field">
+          <FieldLabel htmlFor={jobsId} plain className="igen-label" info={tr("imggen.jobs_hint")}>
+            {tr("imggen.jobs")}
+          </FieldLabel>
+          <input {...NO_AUTOFILL}
+            id={jobsId}
             className="ds-input"
             type="number"
             min={1}
@@ -301,8 +307,7 @@ export function GenerateForm({
             value={draft.jobs}
             onChange={(e) => patch({ jobs: Math.max(1, Math.min(MAX_JOBS, Number(e.target.value) || 1)) })}
           />
-          <span className="igen-hint">{tr("imggen.jobs_hint")}</span>
-        </label>
+        </div>
       </div>
 
       {/* Drawn only when the family has LoRAs to offer: an empty section saying "none" was a
@@ -367,7 +372,7 @@ export function GenerateForm({
         </summary>
         <div className="igen-grid">
           <Knobbed label={tr("imggen.steps")} on={reads("steps")} family={family} lock={lk("params")} extra={hl("params.steps")}>
-            <input
+            <input {...NO_AUTOFILL}
               className="ds-input"
               type="number"
               min={1}
@@ -379,7 +384,7 @@ export function GenerateForm({
             />
           </Knobbed>
           <Knobbed label={tr("imggen.cfg")} on={reads("cfg")} family={family} lock={lk("params")} extra={hl("params.cfg")}>
-            <input
+            <input {...NO_AUTOFILL}
               className="ds-input"
               type="number"
               min={0}
@@ -393,7 +398,7 @@ export function GenerateForm({
           </Knobbed>
           {offers("guidance", draft.guidance) && (
             <Knobbed label={tr("imggen.guidance")} on={knobOn("guidance")} family={family} lock={lk("params")} extra={hl("params.guidance")}>
-              <input
+              <input {...NO_AUTOFILL}
                 className="ds-input"
                 type="number"
                 min={0}
@@ -408,7 +413,7 @@ export function GenerateForm({
           )}
           {offers("shift", draft.shift) && (
             <Knobbed label={tr("imggen.shift")} on={knobOn("shift")} family={family} lock={lk("params")} extra={hl("params.shift")}>
-              <input
+              <input {...NO_AUTOFILL}
                 className="ds-input"
                 type="number"
                 min={0}
@@ -423,7 +428,7 @@ export function GenerateForm({
           )}
           {offers("clip_skip", draft.clipSkip) && (
             <Knobbed label={tr("imggen.clip_skip")} on={knobOn("clip_skip")} family={family} lock={lk("params")} extra={hl("params.clip_skip")}>
-              <input
+              <input {...NO_AUTOFILL}
                 className="ds-input"
                 type="number"
                 min={1}
@@ -484,7 +489,7 @@ export function GenerateForm({
           {draft.seedPolicy !== "random" && (
             <label className="igen-field">
               <span className="igen-label">{tr("imggen.seed")}</span>
-              <input
+              <input {...NO_AUTOFILL}
                 className="ds-input"
                 value={draft.seed}
                 placeholder={tr("imggen.seed_ph")}
@@ -494,7 +499,7 @@ export function GenerateForm({
           )}
           <label className="igen-field">
             <span className="igen-label">{tr("imggen.batch")}</span>
-            <input
+            <input {...NO_AUTOFILL}
               className="ds-input"
               type="number"
               min={1}
@@ -523,7 +528,7 @@ export function GenerateForm({
           </label>
           <label className="igen-field">
             <span className="igen-label">{tr("imggen.out_dir")}</span>
-            <input
+            <input {...NO_AUTOFILL}
               className="ds-input"
               value={draft.outDir}
               placeholder={tr("imggen.out_dir_ph")}
@@ -532,7 +537,7 @@ export function GenerateForm({
           </label>
           <label className="igen-field">
             <span className="igen-label">{tr("imggen.label")}</span>
-            <input
+            <input {...NO_AUTOFILL}
               className="ds-input"
               value={draft.label}
               placeholder={tr("imggen.label_ph")}
@@ -650,7 +655,7 @@ function Knobbed({
 }) {
   const tr = useT();
   return (
-    <label className={"igen-field" + (on ? "" : " off") + extra}>
+    <label className={"igen-field" + (on ? "" : " igen-field--off") + extra}>
       <span className="igen-label">
         {label}
         {lock}
@@ -701,7 +706,7 @@ function FamilyCardBlock({ model, onQuality }: { model: ImagegenModel; onQuality
             <div className="igen-chips">
               <span className="igen-chips-cap">{tr("imggen.family_quality")}</span>
               {card.quality.map((q) => (
-                <button key={q} type="button" className="igen-chip" onClick={() => onQuality(q)}>
+                <button key={q} type="button" className="ui-chip igen-chip" onClick={() => onQuality(q)}>
                   {q}
                 </button>
               ))}
@@ -831,7 +836,7 @@ const LOCK_LABEL: Partial<Record<StudioKey, string>> = {
 function LockBadge() {
   const tr = useT();
   return (
-    <span className="igen-lock on" role="img" title={tr("imggen.lock_on")} aria-label={tr("imggen.lock_on")}>
+    <span className="igen-lock igen-lock--on" role="img" title={tr("imggen.lock_on")} aria-label={tr("imggen.lock_on")}>
       <Icon name="lock" />
     </span>
   );
@@ -870,14 +875,14 @@ function SizeField({
         {badge}
       </span>
       <div className="igen-size-chips">
-        <button type="button" className="igen-chip" aria-pressed={!cur} disabled={disabled} onClick={() => onChange("")}>
+        <button type="button" className="ui-chip igen-chip" aria-pressed={!cur} disabled={disabled} onClick={() => onChange("")}>
           {tr("imggen.model_default")}
         </button>
         {SIZE_SHAPES.filter((k) => groups[k].length > 0 || curShape === k).map((k) => (
           <button
             key={k}
             type="button"
-            className="igen-chip"
+            className="ui-chip igen-chip"
             aria-pressed={curShape === k}
             disabled={disabled}
             onClick={() => pick(k)}

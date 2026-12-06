@@ -3,6 +3,7 @@ import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { fmtDateTime, TIME_HM, zonedDayKey } from "../../lib/intl.ts";
 import { t, tCount, useT } from "../../lib/i18n/index.ts";
+import { isHistoryKind } from "../../features/limits/limitHistory.ts";
 import { useSettingsUI } from "../../features/settings/store.ts";
 import { refreshUsage, subscribeUsage } from "./usageAll.ts";
 import { recordUsageReading } from "./usageReadings.ts";
@@ -29,6 +30,9 @@ export interface UsageReading {
   observedAt?: string;
   limitEpoch?: string;
   limitEpochSince?: string;
+  // The Agent's per-window envelope for the limit history (ADR 0148); forwarded verbatim by
+  // usageResetNotify.ts. claude, codex, muse and agy.
+  limits?: unknown;
   user?: string;
   plan?: string;
   planType?: string;
@@ -60,16 +64,23 @@ export interface UsageReading {
 // source to re-read. Kept in WsBar so it doesn't re-render the app.
 export function useUsage(tenant: string | null, src: { kind: string; endpoint: string }) {
   const [usage, setUsage] = useState<UsageReading | null>(null);
+  // The newest answer as the Agent gave it, good or not. `usage` is what the chip DISPLAYS and
+  // keeps the last good value across a failed read; this is what the limit history is told, so an
+  // answer that says "signed out" or "another account, nothing observed yet" reaches the CP even
+  // while the chip still shows the previous values. The two are never merged.
+  const [latest, setLatest] = useState<UsageReading | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const { kind, endpoint } = src;
   useEffect(() => {
     setUsage(null);
+    setLatest(null);
     // Prefer a fresh ok reading. On a failed read keep the last good value (don't blank a
     // working chip), whether it was a background poll or a manual refresh — but if we have
     // nothing yet, still adopt the failed payload so its `authed` flag can render the
     // degraded "unavailable" chip instead of hiding entirely.
     return subscribeUsage(tenant, kind, endpoint, (d) => {
       recordUsageReading(tenant, kind, d);
+      setLatest(d);
       setUsage((u) => (d.ok || !u ? d : u));
     });
   }, [tenant, kind, endpoint]);
@@ -77,7 +88,7 @@ export function useUsage(tenant: string | null, src: { kind: string; endpoint: s
     setRefreshing(true);
     void refreshUsage(tenant, kind).finally(() => setRefreshing(false));
   }, [tenant, kind]);
-  return { usage, refreshing, refresh };
+  return { usage, latest, refreshing, refresh };
 }
 
 // agoText: seconds since the usage was fetched -> "N seconds/minutes/hours ago" (freshness label).
@@ -114,6 +125,25 @@ export function UsageBreakdownLink({ onNavigate }: { onNavigate: () => void }) {
   );
 }
 
+// LimitHistoryLink: from a usage chip to Settings > Subscription usage for the same agent
+// (ADR 0148 decision 4). Only the kinds the history charts get one; the Agent kind picks the panels.
+export function LimitHistoryLink({ kind, onNavigate }: { kind: string; onNavigate: () => void }) {
+  const tr = useT();
+  const openSettings = useSettingsUI((s) => s.openSettings);
+  if (!isHistoryKind(kind)) return null;
+  return (
+    <Button
+      className="wu-manage"
+      onClick={() => {
+        onNavigate();
+        openSettings("subscription", { target: "limit-history:" + kind });
+      }}
+    >
+      <Icon name="graph" /> {tr("limits.history.link")}
+    </Button>
+  );
+}
+
 // UsageRow: one limit window in the usage dropdown — label + percent, a fill bar, and
 // the reset shown both relatively ("in N hours") and as an absolute date-time. A stale
 // window (the reading predates the window it describes, so its 0% is an assumption the
@@ -121,19 +151,24 @@ export function UsageBreakdownLink({ onNavigate }: { onNavigate: () => void }) {
 // reset time is indistinguishable from a real one, which is exactly how a dead capture
 // went unnoticed for hours.
 export function UsageRow({ label, w }: { label: string; w: { pct: number; until: string; when: string; stale?: boolean } }) {
-  const level = w.stale ? "" : w.pct >= 95 ? " crit" : w.pct >= 80 ? " warn" : "";
+  // No reset instant (agy prints "Quota available" for an unused pool): omit the line rather
+  // than render the template with empty placeholders. Both halves must be non-blank: an
+  // unparseable instant yields until "" but a pass-through when, which would print "Resets  (—)".
+  const hasReset = !!(w.until.trim() && w.when.trim());
+  const level = w.stale ? "" : w.pct >= 95 ? "crit" : w.pct >= 80 ? "warn" : "";
+  const mod = (block: string) => (level ? ` ${block}--${level}` : "");
   return (
     <div className="wu-row">
       <div className="wu-row-head">
         <span className="wu-label">{label}</span>
-        <span className={"wu-pct" + (w.stale ? " muted" : level)} title={w.stale ? t("wsbar.usage.stale_note") : undefined}>
+        <span className={"wu-pct" + (w.stale ? " muted" : mod("wu-pct"))} title={w.stale ? t("wsbar.usage.stale_note") : undefined}>
           {w.stale ? "—" : `${w.pct}%`}
         </span>
       </div>
       <div className="wu-bar">
-        <span className={"wu-bar-fill" + level} style={{ width: (w.stale ? 0 : Math.min(100, w.pct)) + "%" }} />
+        <span className={"wu-bar-fill" + mod("wu-bar-fill")} style={{ width: (w.stale ? 0 : Math.min(100, w.pct)) + "%" }} />
       </div>
-      <div className="wu-reset muted">{t("wsbar.usage.reset_at", { until: w.until, when: w.when })}</div>
+      {hasReset && <div className="wu-reset muted">{t("wsbar.usage.reset_at", { until: w.until, when: w.when })}</div>}
       {w.stale && <div className="wu-note muted">{t("wsbar.usage.stale_note")}</div>}
     </div>
   );

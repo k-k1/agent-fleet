@@ -2,8 +2,11 @@ package store
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 )
@@ -15,6 +18,10 @@ func TestMCPServerOAuthClientSQLite(t *testing.T) {
 	}
 	defer st.Close()
 	checkMCPServerOAuthClient(t, st)
+	t.Run("batch rollback", func(t *testing.T) { checkCreateMCPServersRollsBack(t, st) })
+	t.Run("label only", func(t *testing.T) { checkLabelMCPServers(t, st) })
+	t.Run("concurrent names", func(t *testing.T) { checkMCPServerConcurrentNames(t, st) })
+	t.Run("tenant limit", func(t *testing.T) { checkMCPServerLimit(t, st) })
 }
 
 func TestMCPServerOAuthClientPostgres(t *testing.T) {
@@ -28,10 +35,15 @@ func TestMCPServerOAuthClientPostgres(t *testing.T) {
 	}
 	defer st.Close()
 	checkMCPServerOAuthClient(t, st)
+	t.Run("batch rollback", func(t *testing.T) { checkCreateMCPServersRollsBack(t, st) })
+	t.Run("label only", func(t *testing.T) { checkLabelMCPServers(t, st) })
+	t.Run("concurrent names", func(t *testing.T) { checkMCPServerConcurrentNames(t, st) })
+	t.Run("tenant limit", func(t *testing.T) { checkMCPServerLimit(t, st) })
+	t.Run("tenant deletion lock order", func(t *testing.T) { checkMCPServerTenantDeleteOrder(t, st) })
 }
 
-// checkMCPServerOAuthClient: the tenant client's four columns live in their own migration per
-// dialect, so each backend has to carry them through create, read, list and update.
+// checkMCPServerOAuthClient checks the tenant client and OAuth definition options against each
+// dialect's own migrations.
 func checkMCPServerOAuthClient(t *testing.T, st *SQL) {
 	t.Helper()
 	ctx := context.Background()
@@ -47,7 +59,8 @@ func checkMCPServerOAuthClient(t *testing.T, st *SQL) {
 		ID: "M1", TenantID: tn.ID, Name: "docs", Transport: "http", URL: "https://mcp.example.com/mcp",
 		Targets: "sessions", TimeoutMS: 0, Enabled: true, Auth: "oauth",
 		OAuthIssuer: "https://as.example.com", OAuthClientID: "af-client",
-		OAuthSecretEnc: "sealed", OAuthKeyRef: "k1",
+		OAuthSecretEnc: "sealed", OAuthKeyRef: "k1", OAuthScopes: "openid email",
+		Elicitation: "relay", GroupLabel: "Google Workspace",
 		CreatedBy: "I1", CreatedAt: now, UpdatedAt: now,
 	}
 	if err := st.CreateMCPServer(ctx, m); err != nil {
@@ -58,12 +71,14 @@ func checkMCPServerOAuthClient(t *testing.T, st *SQL) {
 		t.Fatalf("get = %v %v", ok, err)
 	}
 	if got.Auth != "oauth" || got.OAuthIssuer != m.OAuthIssuer || got.OAuthClientID != m.OAuthClientID ||
-		got.OAuthSecretEnc != "sealed" || got.OAuthKeyRef != "k1" {
+		got.OAuthSecretEnc != "sealed" || got.OAuthKeyRef != "k1" || got.OAuthScopes != "openid email" || got.Elicitation != "relay" || got.GroupLabel != "Google Workspace" {
 		t.Fatalf("after create = %+v", got)
 	}
 
 	// Dropping to a public client clears the secret and its key.
 	got.OAuthClientID, got.OAuthSecretEnc, got.OAuthKeyRef = "af-public", "", ""
+	got.OAuthScopes = "https://www.googleapis.com/auth/drive.readonly openid"
+	got.Elicitation, got.GroupLabel = "", "Workspace"
 	if err := st.UpdateMCPServer(ctx, got); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +86,323 @@ func checkMCPServerOAuthClient(t *testing.T, st *SQL) {
 	if err != nil || len(list) != 1 {
 		t.Fatalf("list = %+v %v", list, err)
 	}
-	if l := list[0]; l.OAuthIssuer != m.OAuthIssuer || l.OAuthClientID != "af-public" || l.OAuthSecretEnc != "" || l.OAuthKeyRef != "" {
+	if l := list[0]; l.OAuthIssuer != m.OAuthIssuer || l.OAuthClientID != "af-public" || l.OAuthSecretEnc != "" || l.OAuthKeyRef != "" ||
+		l.OAuthScopes != "https://www.googleapis.com/auth/drive.readonly openid" || l.Elicitation != "" || l.GroupLabel != "Workspace" {
 		t.Fatalf("after update = %+v", l)
+	}
+}
+
+func checkCreateMCPServersRollsBack(t *testing.T, st *SQL) {
+	t.Helper()
+	ctx := context.Background()
+	tn, err := st.CreateTenant(ctx, "batch", "Batch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := MCPServerRow{ID: "first", TenantID: tn.ID, Name: "Google-GMAIL"}
+	conflict := MCPServerRow{ID: "other", TenantID: tn.ID, Name: "google-gmail"}
+	if name, err := st.CreateMCPServers(ctx, tn.ID, []MCPServerRow{first, conflict}); err != nil || name != conflict.Name {
+		t.Fatalf("batch conflict: name=%q err=%v", name, err)
+	}
+	if rows, err := st.ListMCPServers(ctx, first.TenantID); err != nil || len(rows) != 0 {
+		t.Fatalf("partial batch: %d rows, err=%v", len(rows), err)
+	}
+}
+
+// A tenant holds at most MaxTenantMCPServers definitions: a single save or a batch that would go
+// past it is refused whole, and one that reaches it exactly is taken.
+func checkMCPServerLimit(t *testing.T, st *SQL) {
+	t.Helper()
+	ctx := context.Background()
+	tn, err := st.CreateTenant(ctx, "limit", "Limit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := func(i int) MCPServerRow {
+		return MCPServerRow{ID: fmt.Sprintf("lim-%d", i), TenantID: tn.ID, Name: fmt.Sprintf("s%d", i)}
+	}
+	var rows []MCPServerRow
+	for i := range MaxTenantMCPServers - 1 {
+		rows = append(rows, mk(i))
+	}
+	if name, err := st.CreateMCPServers(ctx, tn.ID, rows); err != nil || name != "" {
+		t.Fatalf("below the limit: name=%q err=%v", name, err)
+	}
+	if _, err := st.CreateMCPServers(ctx, tn.ID, []MCPServerRow{mk(1000), mk(1001)}); !errors.Is(err, ErrMCPServerLimit) {
+		t.Fatalf("a batch past the limit: %v", err)
+	}
+	if err := st.CreateMCPServer(ctx, mk(1002)); err != nil {
+		t.Fatalf("the last one under the limit: %v", err)
+	}
+	if err := st.CreateMCPServer(ctx, mk(1003)); !errors.Is(err, ErrMCPServerLimit) {
+		t.Fatalf("one past the limit: %v", err)
+	}
+	if got, err := st.ListMCPServers(ctx, tn.ID); err != nil || len(got) != MaxTenantMCPServers {
+		t.Fatalf("rows: %d, err=%v", len(got), err)
+	}
+	// Another tenant has its own count.
+	other, err := st.CreateTenant(ctx, "limit-other", "Other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateMCPServer(ctx, MCPServerRow{ID: "lim-other", TenantID: other.ID, Name: "s0"}); err != nil {
+		t.Fatalf("another tenant: %v", err)
+	}
+}
+
+// LabelMCPServers writes the label column alone and only over rows that still match; one row that
+// does not match rolls the whole set back.
+func checkLabelMCPServers(t *testing.T, st *SQL) {
+	t.Helper()
+	ctx := context.Background()
+	tn, err := st.CreateTenant(ctx, "labels", "Labels")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := func(id, name string) MCPServerRow {
+		return MCPServerRow{ID: id, TenantID: tn.ID, Name: name, Transport: "http", URL: "https://" + name + ".example.com/mcp",
+			Auth: "oauth", OAuthIssuer: "https://as.example.com", OAuthClientID: "c", Enabled: true}
+	}
+	a, b := mk("a", "a"), mk("b", "b")
+	if name, err := st.CreateMCPServers(ctx, tn.ID, []MCPServerRow{a, b}); err != nil || name != "" {
+		t.Fatalf("create: %q %v", name, err)
+	}
+	ta := MCPGroupLabelTarget{ID: "a", Name: "a", URL: a.URL, OAuthIssuer: "https://as.example.com", OAuthClientID: "c", Label: "G"}
+	tb := MCPGroupLabelTarget{ID: "b", Name: "b", URL: b.URL, OAuthIssuer: "https://as.example.com", OAuthClientID: "c", Label: "G"}
+	// b was edited meanwhile (another URL): nothing is labeled, a included.
+	moved, _, _ := st.GetMCPServer(ctx, tn.ID, "b")
+	moved.URL = "https://moved.example.com/mcp"
+	if err := st.UpdateMCPServer(ctx, moved); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.LabelMCPServers(ctx, tn.ID, []MCPGroupLabelTarget{ta, tb}); err != nil || ok {
+		t.Fatalf("stale target: ok=%v err=%v", ok, err)
+	}
+	if got, _, _ := st.GetMCPServer(ctx, tn.ID, "a"); got.GroupLabel != "" {
+		t.Fatalf("a partial label was kept: %q", got.GroupLabel)
+	}
+	if ok, err := st.LabelMCPServers(ctx, tn.ID, []MCPGroupLabelTarget{ta}); err != nil || !ok {
+		t.Fatalf("label a: ok=%v err=%v", ok, err)
+	}
+	got, _, _ := st.GetMCPServer(ctx, tn.ID, "a")
+	want := a
+	// Created at revision 1; the label write raises it, so Agents re-adopt the definition.
+	want.GroupLabel, want.UpdatedAt, want.Revision = "G", got.UpdatedAt, 2
+	if got != want {
+		t.Fatalf("more than the label changed: %+v", got)
+	}
+	if ok, _ := st.LabelMCPServers(ctx, tn.ID, []MCPGroupLabelTarget{ta}); ok {
+		t.Fatal("an already labeled row was overwritten")
+	}
+
+	// A target that already has its label is re-checked, not written: a labeled row deleted between
+	// the read and the write stops the others from being labeled (c is unlabeled, d labeled then gone).
+	c, d := mk("c", "c"), mk("d", "d")
+	d.GroupLabel = "G"
+	if name, err := st.CreateMCPServers(ctx, tn.ID, []MCPServerRow{c, d}); err != nil || name != "" {
+		t.Fatalf("create c,d: %q %v", name, err)
+	}
+	tc := MCPGroupLabelTarget{ID: "c", Name: "c", URL: c.URL, OAuthIssuer: "https://as.example.com", OAuthClientID: "c", Label: "G"}
+	td := MCPGroupLabelTarget{ID: "d", Name: "d", URL: d.URL, OAuthIssuer: "https://as.example.com", OAuthClientID: "c", Had: "G", Label: "G"}
+	if ok, err := st.LabelMCPServers(ctx, tn.ID, []MCPGroupLabelTarget{tc, td}); err != nil || !ok {
+		t.Fatalf("labeled sibling still valid: ok=%v err=%v", ok, err)
+	}
+	e := mk("e", "e")
+	e.GroupLabel = "G"
+	if name, err := st.CreateMCPServers(ctx, tn.ID, []MCPServerRow{e}); err != nil || name != "" {
+		t.Fatal(name, err)
+	}
+	te := MCPGroupLabelTarget{ID: "e", Name: "e", URL: e.URL, OAuthIssuer: "https://as.example.com", OAuthClientID: "c", Had: "G", Label: "G"}
+	f := mk("f", "f")
+	if name, err := st.CreateMCPServers(ctx, tn.ID, []MCPServerRow{f}); err != nil || name != "" {
+		t.Fatal(name, err)
+	}
+	tf := MCPGroupLabelTarget{ID: "f", Name: "f", URL: f.URL, OAuthIssuer: "https://as.example.com", OAuthClientID: "c", Label: "G"}
+	if err := st.DeleteMCPServer(ctx, tn.ID, "e"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.LabelMCPServers(ctx, tn.ID, []MCPGroupLabelTarget{tf, te}); err != nil || ok {
+		t.Fatalf("a vanished labeled target: ok=%v err=%v", ok, err)
+	}
+	if got, _, _ := st.GetMCPServer(ctx, tn.ID, "f"); got.GroupLabel != "" {
+		t.Fatalf("f was labeled although the snapshot was stale: %q", got.GroupLabel)
+	}
+
+	// An Absent target is a guard: a row of that name/URL/client that appeared since the read stops the
+	// write (a same-run service that was not selected must stay absent).
+	guard := MCPGroupLabelTarget{Absent: true, Name: "g", URL: "https://g.example.com/mcp", OAuthIssuer: "https://as.example.com", OAuthClientID: "c"}
+	target := func(id string) MCPGroupLabelTarget {
+		r := mk(id, id)
+		if name, err := st.CreateMCPServers(ctx, tn.ID, []MCPServerRow{r}); err != nil || name != "" {
+			t.Fatal(name, err)
+		}
+		return MCPGroupLabelTarget{ID: id, Name: id, URL: r.URL, OAuthIssuer: "https://as.example.com", OAuthClientID: "c", Label: "G"}
+	}
+	if ok, err := st.LabelMCPServers(ctx, tn.ID, []MCPGroupLabelTarget{target("h"), guard}); err != nil || !ok {
+		t.Fatalf("guard with no such row: ok=%v err=%v", ok, err)
+	}
+	if name, err := st.CreateMCPServers(ctx, tn.ID, []MCPServerRow{mk("g", "g")}); err != nil || name != "" {
+		t.Fatal(name, err)
+	}
+	if ok, err := st.LabelMCPServers(ctx, tn.ID, []MCPGroupLabelTarget{target("i"), guard}); err != nil || ok {
+		t.Fatalf("a guarded row appeared: ok=%v err=%v", ok, err)
+	}
+	if got, _, _ := st.GetMCPServer(ctx, tn.ID, "i"); got.GroupLabel != "" {
+		t.Fatalf("i labeled despite the guard: %q", got.GroupLabel)
+	}
+
+	// KeepGroupLabel leaves whatever the database holds now: a label saved after the caller read the
+	// row is not put back to the old value.
+	stale, _, _ := st.GetMCPServer(ctx, tn.ID, "f")
+	if ok, _ := st.LabelMCPServers(ctx, tn.ID, []MCPGroupLabelTarget{tf}); !ok {
+		t.Fatal("label f")
+	}
+	stale.Enabled, stale.KeepGroupLabel = false, true
+	if err := st.UpdateMCPServer(ctx, stale); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := st.GetMCPServer(ctx, tn.ID, "f"); got.GroupLabel != "G" || got.Enabled {
+		t.Fatalf("keep: label %q enabled %v", got.GroupLabel, got.Enabled)
+	}
+	stale.KeepGroupLabel, stale.GroupLabel = false, ""
+	if err := st.UpdateMCPServer(ctx, stale); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := st.GetMCPServer(ctx, tn.ID, "f"); got.GroupLabel != "" {
+		t.Fatalf("explicit clear kept %q", got.GroupLabel)
+	}
+}
+
+func checkMCPServerConcurrentNames(t *testing.T, st *SQL) {
+	t.Helper()
+	for _, rename := range []bool{false, true} {
+		slug := "create"
+		if rename {
+			slug = "rename"
+		}
+		t.Run(slug, func(t *testing.T) {
+			ctx := context.Background()
+			tn, err := st.CreateTenant(ctx, slug, slug)
+			if err != nil {
+				t.Fatal(err)
+			}
+			manual := MCPServerRow{ID: NewID(), TenantID: tn.ID, Name: "wiki"}
+			if rename {
+				if err := st.CreateMCPServer(ctx, manual); err != nil {
+					t.Fatal(err)
+				}
+			}
+			manual.Name = "Google-GMAIL"
+			start := make(chan struct{})
+			manualResult := make(chan error, 1)
+			type result struct {
+				name string
+				err  error
+			}
+			batchResult := make(chan result, 1)
+			go func() {
+				<-start
+				if rename {
+					manualResult <- st.UpdateMCPServer(ctx, manual)
+				} else {
+					manualResult <- st.CreateMCPServer(ctx, manual)
+				}
+			}()
+			go func() {
+				<-start
+				name, err := st.CreateMCPServers(ctx, tn.ID, []MCPServerRow{
+					{ID: NewID(), Name: "google-drive"}, {ID: NewID(), Name: "google-gmail"},
+				})
+				batchResult <- result{name, err}
+			}()
+			close(start)
+			merr, batch := <-manualResult, <-batchResult
+			rows, err := st.ListMCPServers(ctx, tn.ID)
+			if batch.err != nil || err != nil {
+				t.Fatalf("batch: %v, list: %v", batch.err, err)
+			}
+			switch {
+			case merr == nil:
+				if batch.name != "google-gmail" || len(rows) != 1 || rows[0].Name != manual.Name {
+					t.Fatalf("manual write won but batch was not rolled back: conflict=%q, rows=%+v", batch.name, rows)
+				}
+			case errors.Is(merr, ErrMCPServerNameTaken):
+				want := 2
+				if rename {
+					want++
+				}
+				if batch.name != "" || len(rows) != want || rows[0].Name != "google-drive" || rows[1].Name != "google-gmail" || (rename && rows[2].Name != "wiki") {
+					t.Fatalf("batch won but manual write persisted: conflict=%q, rows=%+v", batch.name, rows)
+				}
+			default:
+				t.Fatalf("manual write: %v", merr)
+			}
+		})
+	}
+}
+
+func checkMCPServerTenantDeleteOrder(t *testing.T, st *SQL) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	tn, err := st.CreateTenant(ctx, "deleted", "Deleted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := MCPServerRow{ID: NewID(), TenantID: tn.ID, Name: "google-gmail"}
+	if err := st.CreateMCPServer(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	edit, err := st.beginMCPServerWrite(ctx, tn.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer edit.Rollback()
+	var pid int
+	if err := edit.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	deleted := make(chan error, 1)
+	go func() { deleted <- st.DeleteTenant(ctx, tn.ID) }()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		var waiting bool
+		if err := st.db.QueryRowContext(ctx,
+			`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))`, pid).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case err := <-deleted:
+			t.Fatalf("tenant deletion bypassed the edit's lock: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-tick.C:
+		}
+	}
+	// A deletion waiting on the tenant must not have locked or removed the MCP row first.
+	var id string
+	if err := edit.QueryRowContext(ctx, `SELECT id FROM mcp_server WHERE id=? FOR UPDATE NOWAIT`, row.ID).Scan(&id); err != nil {
+		t.Fatalf("delete touched the MCP row before the edit could: %v", err)
+	}
+	if _, err := edit.ExecContext(ctx, `UPDATE mcp_server SET label=? WHERE tenant_id=? AND id=?`, "Edited", tn.ID, row.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := edit.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-deleted:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if rows, err := st.ListMCPServers(ctx, tn.ID); err != nil || len(rows) != 0 {
+		t.Fatalf("deleted tenant retained %d definitions: %v", len(rows), err)
 	}
 }

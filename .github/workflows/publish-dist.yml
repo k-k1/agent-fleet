@@ -48,6 +48,13 @@ on:
         description: 'Build the native package and its rootfs for linux-arm64 as well as linux-amd64 (docs/log/35 §35.4.2). On by default; turn it off only to ship a release while the arm64 native build is broken.'
         type: boolean
         default: true
+      # The way out when release-gate cannot run on the commit (the gate itself is broken, or a
+      # re-release of a commit whose gate run has expired). It is logged as a warning and in
+      # the run summary; the default stays off so forgetting the gate is a refusal, not a release.
+      skip_release_gate_check:
+        description: 'Publish without checking that release-gate passed on this exact commit. Off by default: the preflight refuses a commit with no green release-gate run. Turning it on is logged as a warning.'
+        type: boolean
+        default: false
 
 concurrency:
   group: publish-dist
@@ -59,6 +66,11 @@ jobs:
   preflight:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # actions: read lists this repository's release-gate runs (the PAT below reaches the dist
+    # repo only), through the job's own token in the gate step.
+    permissions:
+      contents: read
+      actions: read
     env:
       VERSION: ${{ inputs.version }}
       GH_TOKEN: ${{ secrets.DIST_PUBLISH_TOKEN }}
@@ -69,11 +81,23 @@ jobs:
             echo "::error::secret DIST_PUBLISH_TOKEN is not set. First follow docs/log/35 §35.8.2 (create the PAT, then gh secret set DIST_PUBLISH_TOKEN)."
             exit 1
           fi
-          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$' \
-            || { echo "::error::version is not semver: $VERSION"; exit 1; }
+          # A pre-release is -rc.N and nothing else: install-ecs.sh orders versions with sort -V,
+          # which puts rc10 before rc2 but rc.10 after rc.2.
+          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' \
+            || { echo "::error::version is not X.Y.Z or X.Y.Z-rc.N: $VERSION"; exit 1; }
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # release-gate has no trigger on main, so nothing else makes sure it ran on the commit being
+      # published (0.53.0 was dispatched without it). Needs a green run for this exact sha, or
+      # the explicit skip_release_gate_check input (docs/log/35 §35.8.2).
+      - name: preflight (release-gate passed on this commit)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+          SKIP_RELEASE_GATE_CHECK: ${{ inputs.skip_release_gate_check }}
+        run: deploy/release/check-gate-run.sh
       # A release builds without layer cache, so it is the first build to meet a Debian pin
       # that trixie-security no longer serves (it keeps only the current build). Stop here, in
       # seconds, rather than fail the workspace image build mid-publish.

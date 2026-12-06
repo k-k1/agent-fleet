@@ -21,7 +21,7 @@
   flex-direction: column;
   gap: 18px;
 }
-.home-body .ovw-grid {
+.home-body .home-grid {
   overflow: visible;
   padding: 0;
 }
@@ -54,7 +54,7 @@
   gap: 8px;
 }
 /* The first-run card, in the flow of Home rather than floating over an empty pane. */
-.home-setup.onboard-card {
+section.home-setup {
   width: auto;
   max-width: 560px;
   box-shadow: none;
@@ -115,10 +115,9 @@
 .glance-note,
 .glance-sub,
 .glance-line,
-.glance-warn,
-.glance-badge {
+.glance-warn {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .glance-note,
 .glance-sub {
@@ -128,13 +127,14 @@
   color: var(--danger, #d33);
 }
 .glance-badge {
-  color: var(--accent);
+  margin: 0;
+  width: fit-content;
 }
 .glance-strip {
   display: flex;
   gap: 3px;
 }
-.glance-strip .uh-cell {
+.glance-strip .glance-cell {
   width: 18px;
   height: 18px;
 }
@@ -171,10 +171,10 @@
   justify-content: space-between;
   font-weight: 600;
 }
-.glance-win .crit {
+.glance-win .glance-win--crit {
   color: var(--danger, #d33);
 }
-.glance-win .warn {
+.glance-win .glance-win--warn {
   color: var(--warn, #c80);
 }
 .glance-win-note {

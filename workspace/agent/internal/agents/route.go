@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -29,6 +30,107 @@ type RouteAdapter interface {
 	// ResolveRoute says what a turn actually ran on, from that turn's own evidence. It is what
 	// the usage ledger records, so it must not read the session's current settings.
 	ResolveRoute(m session.Meta, turn TurnInfo) ResolvedRoute
+}
+
+// FixedRouter is an optional Agent capability (ADR 0138 D2): the routes a session of this kind
+// runs on WITHOUT an explicit selection, which is what its own rules resolve to (a CLI-locked
+// login, the provider keys a shared daemon carries). A kind with no RouteAdapter declares these
+// only, and its sessions are recorded on them; a kind with one declares the routes its empty
+// selection can resolve to. Which one a given session runs on is resolved per login mode when the
+// session starts, never assumed from the kind. Every id must be in routes.Catalogue.
+type FixedRouter interface {
+	FixedRoutes() []string
+}
+
+// FixedRoutesOf returns a's fixed routes, nil when it declares none.
+func FixedRoutesOf(a Agent) []string {
+	if fr, ok := a.(FixedRouter); ok {
+		return fr.FixedRoutes()
+	}
+	return nil
+}
+
+// CredentialResolver is the execution-time half of FixedRouter (ADR 0138 D2, D5b, D11): which of
+// its fixed routes the kind runs on now, and with which credential instance. A kind with more
+// than one login mode resolves per mode from the credential itself (codex's auth_mode, muse's
+// mechanism), never from the kind.
+type CredentialResolver interface {
+	// ResolveLaunch says what a session with NO explicit selection runs on if it is launched now:
+	// one of FixedRoutes and the binding of the credential behind it (credbind.Key,
+	// credbind.Account). It must read no secret into the result. An empty Route is "cannot
+	// tell"; an empty Binding is a route whose credential instance cannot be identified.
+	ResolveLaunch(m session.Meta) routes.Launch
+	// UsableRoutes are the routes, selectable or fixed, whose credential this Workspace holds
+	// now, for the kind catalog. Cheap: it reads files and cached probes, never the network.
+	UsableRoutes() []string
+}
+
+// DefaultLaunchResolver is an optional capability of a CredentialResolver whose ResolveLaunch
+// cannot tell the route of a session that names no model from what it holds (opencode: the model
+// opencode picks depends on the directory's providers). ResolveDefaultLaunch may ask the
+// running tool, so it is called only where the session's working directory is known and the
+// caller can afford to wait: the launch record, and a restricted launch's judgement once its
+// directory exists (sessionx deferredDefaultRefusal). It is never called from a resume or a
+// Managed input revalidation, which must not wait on a probe. A zero Launch is "cannot tell".
+// start is when the caller began waiting for the record: the probe's budget runs from it, so work
+// done before this call spends the caller's budget instead of granting the probe a fresh one
+// after the caller has stopped waiting.
+type DefaultLaunchResolver interface {
+	ResolveDefaultLaunch(m session.Meta, start time.Time) routes.Launch
+}
+
+// DefaultLaunchHolder is DefaultLaunchResolver's check for a session that already carries its
+// record: HoldsDefaultLaunch reports that rec, the record ResolveDefaultLaunch gave a session that
+// names no model, is still what that session would start on, from what af holds alone (no probe, no
+// network: it runs at every start under a restriction). false when it cannot tell, which is a
+// refusal there.
+type DefaultLaunchHolder interface {
+	HoldsDefaultLaunch(m session.Meta, rec routes.Launch) bool
+}
+
+// OneRouteResolver marks a CredentialResolver whose launch with no selection runs on exactly the
+// one route its current login mode or connection resolves to (ADR 0138 D11b: agy, copilot,
+// cursor, kiro, muse and codex by their login mode, lcpp by its connection). Under a restriction
+// such a create is judged on that route. A kind without it (claude, whose empty selection keeps
+// the CLI's own rules; opencode, whose route follows the model) must name its route instead.
+type OneRouteResolver interface {
+	CredentialResolver
+	ResolvesOneRoute()
+}
+
+// PerCallRouter marks a kind whose calls within one session may run on another route or another
+// credential than the one it was launched on (opencode: the route follows the model's provider,
+// and the model can be changed mid-session; lcpp: every call resolves its endpoint anew). The
+// ledger never fills such a call's route or binding from the session's launch record.
+type PerCallRouter interface {
+	RoutesPerCall()
+}
+
+// ModelRouteLister is an optional capability of a PerCallRouter: the routes a launch on model can
+// end up on when ResolveLaunch cannot prove which payer pays (a key beside a signed-in account, an
+// account state not known, and so on). The list is every route the launch might run on, empty when the
+// model's destination cannot be told. A restriction that forbids all of them can refuse the
+// create as forbidden without knowing the payer; one that allows any of them still needs the
+// route named.
+type ModelRouteLister interface {
+	ModelRoutes(model string) []string
+}
+
+// ExplicitRouteModels is an optional capability of a PerCallRouter: the route a model can run on
+// only by naming it in the selection (opencode's amazon-bedrock models), "" for any other model.
+// ResolveLaunch is empty for such a model, as it must be with no selection, so a policy filter of
+// the launch menu would drop it; the menu keeps it when the policy allows the route it names.
+type ExplicitRouteModels interface {
+	ExplicitRoute(model string) string
+}
+
+// LaunchBinder is an optional capability of a CredentialResolver: the launch record's binding of
+// an explicit selection, where the stored connection does not identify the credential instance
+// (a subscription selection names no connection) or is not fit to travel (a plain key
+// fingerprint, credbind). handled=false leaves the stored connection as the record's binding;
+// handled=true makes the answer authoritative, so "" there is unproven, never the stored form.
+type LaunchBinder interface {
+	LaunchBinding(sel RouteSelection) (binding string, handled bool)
 }
 
 // RoutePlan is what ApplyRoute adds to a launch.
@@ -116,6 +218,14 @@ type RouteBinder interface {
 // another account. nil means the route still holds.
 type RouteWatcher interface {
 	RouteHeld(m session.Meta) *RouteRefusal
+}
+
+// LaunchGuard is an optional capability of an Agent: a refusal of launching m on the driver it
+// names (m.Driver), judged before anything of a running session is stopped. An execution-method
+// switch asks it for the target driver, so a launch the target would refuse leaves the session
+// as it was. The launch itself still checks (a race).
+type LaunchGuard interface {
+	LaunchRefusal(m session.Meta) error
 }
 
 // RouteSwitcher is an optional capability of a RouteAdapter (ADR 0128 decision 10): the harness

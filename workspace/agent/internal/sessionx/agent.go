@@ -1,6 +1,7 @@
 package sessionx
 
 import (
+	"strings"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
@@ -29,6 +30,18 @@ func AgentOf(kind string) agents.Agent { return agentreg.Of(kind) }
 
 // RegisteredAgent is agentreg.Lookup: AgentOf without the claude fallback.
 func RegisteredAgent(kind string) (agents.Agent, bool) { return agentreg.Lookup(kind) }
+
+// registeredCap is the capability C of the kind's own agent. An empty or unknown kind has none:
+// AgentOf would answer claude's, and a kind the registry does not know must not inherit it.
+func registeredCap[C any](kind string) (C, bool) {
+	var zero C
+	a, ok := RegisteredAgent(kind)
+	if !ok {
+		return zero, false
+	}
+	c, ok := a.(C)
+	return c, ok
+}
 
 // RegisteredKinds is agentreg.Kinds: every registered kind, sorted.
 func RegisteredKinds() []string { return agentreg.Kinds() }
@@ -157,6 +170,9 @@ func DriveState(m session.Meta, alive, heal bool) string {
 		}
 		return agents.StateBlocked
 	}
+	if usageLimits && pane.UsageLimitWait {
+		return "working"
+	}
 	// A turn rejected or failed on a usage limit (codex Managed, muse) leaves the session
 	// sitting at idle, but re-sending will hit the same limit. Surface it as "waiting for the
 	// limit to lift": there is no menu to dismiss and the window opens by waiting (the same
@@ -197,4 +213,35 @@ func DriveState(m session.Meta, alive, heal bool) string {
 		}
 	}
 	return state
+}
+
+// PaneKind sniffs a session's kind from its tmux pane start command. This is a LAST RESORT,
+// used ONLY for orphan sessions that have no meta (handleListSessions); a session with a meta
+// always takes the recorded meta.Kind and never reaches here. The match is a fragile substring
+// test: a claude/shell pane that merely RAN `opencode`/`codex` as a command (or a wrapper whose
+// path contains one of these words) would misclassify. Kept because an orphan has no other
+// signal, and the only cost is a wrong badge on a session that already lost its meta. Each
+// kind's marker comes from agents.PaneStartMarker; the longest matching marker wins, ties go to
+// the kind that sorts first. Defaults to shell.
+func PaneKind(name string) string {
+	cmd, ok := tmuxx.PaneStartCommand(name)
+	if !ok {
+		return session.KindShell
+	}
+	return paneKindOf(cmd)
+}
+
+func paneKindOf(cmd string) string {
+	best, bestLen := session.KindShell, 0
+	for _, k := range agentreg.Kinds() {
+		a, _ := agentreg.Lookup(k)
+		pm, ok := a.(agents.PaneStartMarker)
+		if !ok {
+			continue
+		}
+		if m := pm.PaneStartMarker(); m != "" && len(m) > bestLen && strings.Contains(cmd, m) {
+			best, bestLen = k, len(m)
+		}
+	}
+	return best
 }

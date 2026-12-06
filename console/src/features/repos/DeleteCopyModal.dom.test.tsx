@@ -1,7 +1,7 @@
 // What the modal actually SENDS, in what order. The plan's grading is covered by
 // deleteTree.test.ts; this pins the half that touches the workspace, because the ordering
-// is the safety: a session is archived before its folder disappears, a copy is deleted
-// before the branch that is checked out in it, and a child goes before its parent.
+// is the safety: a live session is named to the copy's DELETE rather than archived before it, a
+// copy is deleted before the branch that is checked out in it, and a child goes before its parent.
 //
 // Only the api client and the layout store are swapped out — the plan, the stores' shapes
 // and the modal's own state are real, so "the tick is what sends force=true" is pinned
@@ -18,8 +18,9 @@ vi.mock("../../core/api/client.ts", async (orig) => {
     raw(`api/sessions/${encodeURIComponent(name)}?reclaim=1${opts.stop ? "&stop=1" : ""}`, { method: "DELETE" });
   return { ...real, raw: (...a: unknown[]) => raw(...a), sessionDelete };
 });
+const closeSessionPanes = vi.fn();
 vi.mock("../../layout/store.ts", () => ({
-  useLayoutStore: (sel: (s: unknown) => unknown) => sel({ closeSessionPanes: vi.fn() }),
+  useLayoutStore: (sel: (s: unknown) => unknown) => sel({ closeSessionPanes: (n: string) => closeSessionPanes(n) }),
 }));
 
 const { DeleteCopyModal } = await import("./DeleteCopyModal.tsx");
@@ -49,10 +50,11 @@ const sess = (name: string, folder: string, over: Partial<Session> = {}): Sessio
   ...over,
 });
 
+const onClose = vi.fn();
 let root: Root | null = null;
 let host: HTMLDivElement;
 
-const render = async (n: RepoTreeNode, sessions: Session[]) => {
+const render = async (n: RepoTreeNode | RepoTreeNode[], sessions: Session[], holds?: Map<string, string[]>) => {
   // Tests that compare "without the tick" against "with it" render twice; both dialogs
   // portal to <body>, so leaving the first mounted would make every query read the wrong one.
   if (root) {
@@ -66,7 +68,7 @@ const render = async (n: RepoTreeNode, sessions: Session[]) => {
   await act(async () => {
     root!.render(
       <ToastProvider>
-        <DeleteCopyModal node={n} onClose={() => {}} />
+        <DeleteCopyModal {...(Array.isArray(n) ? { nodes: n } : { node: n })} holds={holds} onClose={onClose} />
       </ToastProvider>,
     );
   });
@@ -87,6 +89,8 @@ const sent = () => raw.mock.calls.map((c) => `${(c[1] as { method: string }).met
 
 beforeEach(() => {
   raw.mockReset();
+  closeSessionPanes.mockReset();
+  onClose.mockReset();
   raw.mockResolvedValue(ok());
   useReposStore.setState({ repos: [] });
   useFilesStore.setState({ ...useFilesStore.getState() });
@@ -131,21 +135,48 @@ describe("作業コピー削除モーダル", () => {
     expect(document.querySelector(".wcdel-session-more")?.textContent).toMatch(/1/);
   });
 
-  it("停止中のセッションをアーカイブしてから、深い方の作業コピーから消す", async () => {
+  // The Agent's DELETE settles a copy's stopped sessions itself (archive for an AI session, trash
+  // for a shell) and records them on the worktree's tombstone, so a restore brings them back. A
+  // session archived by the dialog first would be missing from that record, and a refused DELETE
+  // would leave the copy standing with its run already archived out of the list (#5606).
+  it("停止中のセッションには触れず、深い方の作業コピーから DELETE だけ送る（片付けは Agent の DELETE に任せる）", async () => {
     await render(node(repo("app@a"), [node(repo("app@b"))]), [sess("s1", "app@a"), sess("s2", "app@b")]);
     await click(runButton());
-    expect(sent()).toEqual([
-      "POST api/sessions/s2/archive",
-      "DELETE api/repos/app%40b",
-      "POST api/sessions/s1/archive",
-      "DELETE api/repos/app%40a",
-    ]);
+    expect(sent()).toEqual(["DELETE api/repos/app%40b", "DELETE api/repos/app%40a"]);
   });
 
-  it("shell は棚に上げずごみ箱へ移す（ADR 0101）", async () => {
+  it("DELETE が拒否されても、停止中のセッションはアーカイブされないまま残る（run が一覧から消えない）", async () => {
+    raw.mockImplementation(async (url: string) =>
+      url.startsWith("api/repos/")
+        ? { ok: false, status: 403, json: async () => ({ error: { code: "locked_sessions", message: "locked session(s) live here" } }) }
+        : ok(),
+    );
+    await render(node(repo("app@a")), [sess("root", "app@a", { origin: "queue" }), sess("k", "app@a", { originSession: "root" })]);
+    await click(runButton());
+    expect(sent()).toEqual(["DELETE api/repos/app%40a"]);
+    expect(document.querySelector(".wcdel-result.is-failed")).not.toBeNull();
+    // Refused: the copy is still there, so its sessions' panes stay.
+    expect(closeSessionPanes).not.toHaveBeenCalled();
+  });
+
+  it("DELETE が通ったら、委譲した停止中セッション（最後の1件を含む）のペインを閉じる", async () => {
+    await render(node(repo("app@a")), [sess("s1", "app@a"), sess("s2", "app@a")]);
+    await click(runButton());
+    expect(sent()).toEqual(["DELETE api/repos/app%40a"]);
+    expect(closeSessionPanes.mock.calls.map((c) => c[0]).sort()).toEqual(["s1", "s2"]);
+  });
+
+  it("shell も停止中なら事前に消さない（DELETE がごみ箱へ移す, ADR 0101）", async () => {
     await render(node(repo("app@a")), [sess("s1", "app@a", { kind: "shell" })]);
     await click(runButton());
-    expect(sent()[0]).toBe("DELETE api/sessions/s1?reclaim=1&stop=1");
+    expect(sent()).toEqual(["DELETE api/repos/app%40a"]);
+  });
+
+  it("稼働中の shell も、止めるチェックの時だけ DELETE に止めさせる（事前にごみ箱へ移さない）", async () => {
+    await render(node(repo("app@a")), [sess("s1", "app@a", { kind: "shell", alive: true })]);
+    await click(optBoxes()[0]);
+    await click(runButton());
+    expect(sent()).toEqual(["DELETE api/repos/app%40a?stop=s1"]);
   });
 
   it("要確認の行はチェックして初めて実行され、force=true が付く", async () => {
@@ -160,13 +191,83 @@ describe("作業コピー削除モーダル", () => {
     expect(sent()).toEqual(["DELETE api/repos/app%40b?force=true", "DELETE api/repos/app%40a"]);
   });
 
-  it("セッションを片付けられなかった作業コピーは削除しない（孤児のメタを残さない）", async () => {
+  // #5639: the live sessions are stopped by the DELETE itself, once nothing else refuses it. A
+  // refused DELETE leaves them running and listed, and nothing is archived on the way.
+  it("止める指定の DELETE が拒否されたら、稼働中のセッションにも何もしない（アーカイブしない）", async () => {
     raw.mockImplementation(async (url: string) =>
-      url.startsWith("api/sessions/") ? { ok: false, json: async () => ({ error: "nope" }) } : ok(),
+      url.startsWith("api/repos/")
+        ? { ok: false, status: 403, json: async () => ({ error: { code: "locked_sessions", message: "locked" } }) }
+        : ok(),
     );
-    await render(node(repo("app@a")), [sess("s1", "app@a")]);
+    await render(node(repo("app@a")), [sess("s1", "app@a", { alive: true }), sess("s2", "app@a")]);
+    await click(optBoxes()[0]);
     await click(runButton());
-    expect(sent()).toEqual(["POST api/sessions/s1/archive"]);
+    expect(sent()).toEqual(["DELETE api/repos/app%40a?stop=s1"]);
+    expect(document.querySelector(".wcdel-result.is-failed")).not.toBeNull();
+    expect(closeSessionPanes).not.toHaveBeenCalled();
+  });
+
+  it("名指ししていないセッションが動いていて拒否されたら（sessions_running_unlisted）、自分では止めない", async () => {
+    raw.mockImplementation(async (url: string) =>
+      url.startsWith("api/repos/")
+        ? { ok: false, status: 409, json: async () => ({ error: { code: "sessions_running_unlisted", message: "x" } }) }
+        : ok(),
+    );
+    await render(node(repo("app@a")), [sess("s1", "app@a", { alive: true })]);
+    await click(optBoxes()[0]);
+    await click(runButton());
+    expect(sent()).toEqual(["DELETE api/repos/app%40a?stop=s1"]);
+    expect(document.querySelector(".wcdel-result.is-failed")).not.toBeNull();
+  });
+
+  // An Agent from before ?stop= refuses the copy for its running session and changes nothing: the
+  // dialog halts the session (stopped, still listed) and asks again without the list, so the
+  // DELETE settles it with the stopped ones and records it on the tombstone.
+  it("?stop= を知らない Agent には、halt で止めてから止める指定なしでもう一度 DELETE する", async () => {
+    let first = true;
+    raw.mockImplementation(async (url: string) => {
+      if (url.startsWith("api/repos/") && first) {
+        first = false;
+        return { ok: false, status: 409, json: async () => ({ error: { code: "sessions_running_delete", message: "x" } }) };
+      }
+      return ok();
+    });
+    await render(node(repo("app@a", { ahead: 1 })), [sess("s1", "app@a", { alive: true }), sess("s2", "app@a", { kind: "shell", alive: true })]);
+    await click(optBoxes()[0]);
+    await click(rowFor("app@a"));
+    await click(runButton());
+    expect(sent()).toEqual([
+      "DELETE api/repos/app%40a?force=true&stop=s1%2Cs2",
+      "POST api/sessions/s1/halt",
+      "POST api/sessions/s2/halt",
+      "DELETE api/repos/app%40a?force=true",
+    ]);
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("sessions_running_delete でも 409 でなければ、halt には進まず DELETE の失敗として出す", async () => {
+    raw.mockImplementation(async (url: string) =>
+      url.startsWith("api/repos/")
+        ? { ok: false, status: 500, json: async () => ({ error: { code: "sessions_running_delete", message: "x" } }) }
+        : ok(),
+    );
+    await render(node(repo("app@a")), [sess("s1", "app@a", { alive: true })]);
+    await click(optBoxes()[0]);
+    await click(runButton());
+    expect(sent()).toEqual(["DELETE api/repos/app%40a?stop=s1"]);
+    expect(document.querySelector(".wcdel-result.is-failed")).not.toBeNull();
+  });
+
+  it("?stop= を知らない Agent で halt に失敗したら、作業コピーは削除しに行かない", async () => {
+    raw.mockImplementation(async (url: string) => {
+      if (url.startsWith("api/repos/"))
+        return { ok: false, status: 409, json: async () => ({ error: { code: "sessions_running_delete", message: "x" } }) };
+      return { ok: false, json: async () => ({ error: "nope" }) };
+    });
+    await render(node(repo("app@a")), [sess("s1", "app@a", { alive: true })]);
+    await click(optBoxes()[0]);
+    await click(runButton());
+    expect(sent()).toEqual(["DELETE api/repos/app%40a?stop=s1", "POST api/sessions/s1/halt"]);
     expect(document.querySelector(".wcdel-result.is-failed")).not.toBeNull();
   });
 
@@ -210,9 +311,10 @@ describe("作業コピー削除モーダル", () => {
     await render(node(repo("app@a")), [sess("s1", "app@a", { alive: true })]);
     await click(optBoxes()[0]); // "stop the running sessions first"
     await click(runButton());
-    // /archive kills the pane itself, so stopping is the same clearing pass — no extra call,
-    // and the copy still goes only after its session is off the list.
-    expect(sent()).toEqual(["POST api/sessions/s1/archive", "DELETE api/repos/app%40a"]);
+    // The DELETE names it: the Agent stops it once nothing else refuses the copy, and settles it
+    // with the copy.
+    expect(sent()).toEqual(["DELETE api/repos/app%40a?stop=s1"]);
+    expect(closeSessionPanes).toHaveBeenCalledWith("s1");
   });
 
   it("止めると要確認になる行にも停止のチェックを出し、入れても自動では選ばず、選べば force 付きで消す", async () => {
@@ -227,7 +329,7 @@ describe("作業コピー削除モーダル", () => {
     expect(sent()).toEqual([]);
     await click(rowFor("app@a"));
     await click(runButton());
-    expect(sent()).toEqual(["POST api/sessions/s1/archive", "DELETE api/repos/app%40a?force=true"]);
+    expect(sent()).toEqual(["DELETE api/repos/app%40a?force=true&stop=s1"]);
   });
 
   it("削除ロック中のセッションがいる行は、停止にチェックしても触らない", async () => {
@@ -252,5 +354,232 @@ describe("作業コピー削除モーダル", () => {
     // app@c is left behind (unticked), so the clone itself cannot go this round — and the
     // row says so rather than failing with has_worktrees halfway through the run.
     expect(sent()).toEqual(["DELETE api/repos/app%40b"]);
+  });
+
+  it("offers unrelated copies as siblings at depth 0, none worded as the parent of another", async () => {
+    const names = ["app@wip-a", "app@wip-b", "app@wip-c"];
+    await render(names.map((n) => node(repo(n))), []);
+    const depths = [...document.querySelectorAll<HTMLElement>(".wcdel-row")].map((el) => el.style.getPropertyValue("--wcdel-depth"));
+    expect(depths).toEqual(["0", "0", "0"]);
+    const intro = document.querySelector(".wcdel-intro")!.textContent!;
+    expect(intro).toContain("3");
+    for (const n of names) expect(intro).not.toContain(n);
+  });
+
+  it("sibling copies: only the ticked ones are archived and deleted, each after its own sessions", async () => {
+    await render([node(repo("app@a")), node(repo("app@b"))], [sess("s1", "app@a"), sess("s2", "app@b")]);
+    await click(rowFor("app@a"));
+    await click(runButton());
+    expect(sent()).toEqual(["DELETE api/repos/app%40b"]);
+  });
+
+  // Clear finished runs: the run's root in app@a, a reviewer it started in app@b. Deleting a
+  // while b stays would archive the root and strand the reviewer outside any run.
+  describe("a copy held by the copies it depends on", () => {
+    const holds = new Map([["app@a", ["app@b"]]]);
+    const unmerged = { relation: "unmerged" as const, targetUnique: 0, worktreeUnique: 3 };
+    const pair = () => [node(repo("app@a")), node(repo("app@b", { integration: unmerged }))];
+    const both = [sess("root", "app@a"), sess("rv", "app@b", { originSession: "root" })];
+
+    it("is not deleted while its dependency is left unticked, as it opens", async () => {
+      await render(pair(), both, holds);
+      expect(rowFor("app@a").disabled).toBe(true);
+      expect(runButton().disabled).toBe(true);
+    });
+
+    it("goes after its dependency once that is ticked", async () => {
+      await render(pair(), both, holds);
+      await click(rowFor("app@b"));
+      expect(rowFor("app@a").disabled).toBe(false);
+      await click(runButton());
+      expect(sent()).toEqual(["DELETE api/repos/app%40b", "DELETE api/repos/app%40a"]);
+    });
+
+    it("stays, sessions and all, when the dependency's delete fails", async () => {
+      raw.mockImplementation((url: string, init: { method: string }) =>
+        Promise.resolve(init.method === "DELETE" && url.endsWith("app%40b") ? { ok: false, json: async () => ({ error: "nope" }) } : ok()),
+      );
+      await render(pair(), both, holds);
+      await click(rowFor("app@b"));
+      await click(runButton());
+      expect(sent()).toEqual(["DELETE api/repos/app%40b"]);
+    });
+  });
+
+  describe("Clear finished runs: the archive outside the copies is still settling", () => {
+    const renderWith = async (extra: { pending?: boolean; keptBack?: ReadonlySet<string> }) => {
+      if (root) {
+        await act(async () => root?.unmount());
+        host.remove();
+      }
+      useSessionsStore.setState({ sessions: [] });
+      host = document.createElement("div");
+      document.body.appendChild(host);
+      root = createRoot(host);
+      await act(async () => {
+        root!.render(
+          <ToastProvider>
+            <DeleteCopyModal nodes={[node(repo("app@a")), node(repo("app@b"))]} onClose={onClose} {...extra} />
+          </ToastProvider>,
+        );
+      });
+    };
+
+    it("shows the rows at once but starts nothing until the archive has settled", async () => {
+      await renderWith({ pending: true });
+      expect(document.querySelectorAll(".wcdel-row")).toHaveLength(2);
+      expect(runButton().disabled).toBe(true);
+      await click(runButton());
+      expect(sent()).toEqual([]);
+    });
+
+    it("skips a copy the re-check names right before the run, and says why", async () => {
+      if (root) {
+        await act(async () => root?.unmount());
+        host.remove();
+      }
+      useSessionsStore.setState({ sessions: [] });
+      host = document.createElement("div");
+      document.body.appendChild(host);
+      root = createRoot(host);
+      await act(async () => {
+        root!.render(
+          <ToastProvider>
+            <DeleteCopyModal nodes={[node(repo("app@a")), node(repo("app@b"))]} recheck={() => ({ kept: new Set(["app@a"]), holds: new Map() })} onClose={onClose} />
+          </ToastProvider>,
+        );
+      });
+      await click(runButton());
+      expect(sent()).toEqual(["DELETE api/repos/app%40b"]);
+      expect(document.querySelectorAll(".wcdel-result.is-failed")).toHaveLength(1);
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    // A and B opened as independent rows; while the dialog waited, a session A's run started
+    // appeared in B, so deleting A would archive the run's root and strand it there.
+    describe("a dependency that appeared after the dialog opened", () => {
+      const mount = async (nodes: RepoTreeNode[]) => {
+        if (root) {
+          await act(async () => root?.unmount());
+          host.remove();
+        }
+        useSessionsStore.setState({ sessions: [] });
+        host = document.createElement("div");
+        document.body.appendChild(host);
+        root = createRoot(host);
+        await act(async () => {
+          root!.render(
+            <ToastProvider>
+              <DeleteCopyModal nodes={nodes} recheck={() => ({ kept: new Set(), holds: new Map([["app@a", ["app@b"]]]) })} onClose={onClose} />
+            </ToastProvider>,
+          );
+        });
+      };
+
+      it("keeps A when B is not selected", async () => {
+        await mount([node(repo("app@a")), node(repo("app@b", { dirty: true }))]);
+        expect(rowFor("app@b").checked).toBe(false);
+        await click(runButton());
+        expect(sent()).toEqual([]);
+      });
+
+      it("keeps A when B's DELETE is refused, and deletes A after B when it goes", async () => {
+        raw.mockImplementation(async (url: string, init: { method: string }) =>
+          init.method === "DELETE" && url.endsWith("app%40b")
+            ? { ok: false, json: async () => ({ error: { code: "locked_sessions", message: "locked" } }) }
+            : ok(),
+        );
+        await mount([node(repo("app@a")), node(repo("app@b"))]);
+        await click(runButton());
+        expect(sent()).toEqual(["DELETE api/repos/app%40b"]);
+
+        raw.mockReset();
+        raw.mockResolvedValue(ok());
+        await mount([node(repo("app@a")), node(repo("app@b"))]);
+        await click(runButton());
+        expect(sent()).toEqual(["DELETE api/repos/app%40b", "DELETE api/repos/app%40a"]);
+      });
+    });
+
+    it("announces the wait and ties a blocked row's reason to its checkbox", async () => {
+      await renderWith({ pending: true, keptBack: new Set(["app@a"]) });
+      expect(document.querySelector("p.wcdel-why[role=status]")).not.toBeNull();
+      const id = rowFor("app@a").getAttribute("aria-describedby");
+      expect(id).toBeTruthy();
+      expect(document.getElementById(id!)?.textContent).toBeTruthy();
+    });
+
+    it("holds the copies a failed archive took back, and deletes only the rest", async () => {
+      await renderWith({ keptBack: new Set(["app@a"]) });
+      expect(rowFor("app@a").disabled).toBe(true);
+      expect(rowFor("app@a").checked).toBe(false);
+      expect(document.querySelector(".wcdel-grade-blocked")).not.toBeNull();
+      await click(runButton());
+      expect(sent()).toEqual(["DELETE api/repos/app%40b"]);
+    });
+  });
+
+  it("a single entry in `nodes` keeps the single-copy wording", async () => {
+    await render([node(repo("app@a"))], []);
+    const intro = document.querySelector(".wcdel-intro")!.textContent!;
+    expect(intro).toContain("app@a");
+  });
+
+  it("rows of one depth overlap, but the parent waits until every child delete has settled (#4736)", async () => {
+    // Hold every child DELETE open so what has been SENT while they are pending is observable.
+    const release: Array<() => void> = [];
+    raw.mockImplementation((url: string, init: { method: string }) =>
+      init.method === "DELETE" && /app%40[bc]$/.test(url)
+        ? new Promise((r) => release.push(() => r(ok())))
+        : Promise.resolve(ok()),
+    );
+    await render(node(repo("app@a"), [node(repo("app@b")), node(repo("app@c"))]), [
+      sess("s2", "app@b"),
+      sess("s3", "app@c"),
+    ]);
+    await click(runButton());
+    // Both children are in flight at once (c did not wait for b's delete); the parent is not sent.
+    expect(sent()).toEqual(["DELETE api/repos/app%40b", "DELETE api/repos/app%40c"]);
+    await act(async () => release[0]());
+    expect(sent()).not.toContain("DELETE api/repos/app%40a");
+    await act(async () => release[1]());
+    expect(sent().at(-1)).toBe("DELETE api/repos/app%40a");
+  });
+
+  it("branch deletes take turns on the parent clone, and a failed one does not stall the next (#4736)", async () => {
+    const release: Array<(r: unknown) => void> = [];
+    raw.mockImplementation((url: string, init: { method: string }) =>
+      url.includes("/branch?") ? new Promise((r) => release.push(r)) : Promise.resolve(ok()),
+    );
+    await render([node(repo("app@a")), node(repo("app@b"))], []);
+    await click(optBoxes()[0]);
+    await click(runButton());
+    const branchCalls = () => sent().filter((c) => c.includes("/branch?"));
+    // Both copies are gone, but only the first branch delete is on the wire.
+    expect(sent().filter((c) => c.startsWith("DELETE api/repos/app%40"))).toHaveLength(2);
+    expect(branchCalls()).toHaveLength(1);
+    await act(async () => release[0]({ ok: false, json: async () => ({ error: "locked" }) }));
+    expect(branchCalls()).toHaveLength(2);
+    await act(async () => release[1](ok()));
+  });
+
+  it("a failed sibling keeps its note while the other finishes; the dialog stays open (#4736)", async () => {
+    let finishB: () => void = () => {};
+    raw.mockImplementation((url: string, init: { method: string }) => {
+      if (url === "api/repos/app%40a?stop=s1") return Promise.resolve({ ok: false, json: async () => ({ error: "nope" }) });
+      if (init.method === "DELETE" && url === "api/repos/app%40b") return new Promise((r) => (finishB = () => r(ok())));
+      return Promise.resolve(ok());
+    });
+    await render([node(repo("app@a")), node(repo("app@b"))], [sess("s1", "app@a", { alive: true })]);
+    await click(optBoxes()[0]);
+    await click(runButton());
+    // a's DELETE was refused; b is still pending, so no results yet.
+    expect(sent()).toContain("DELETE api/repos/app%40a?stop=s1");
+    expect(document.querySelectorAll(".wcdel-result")).toHaveLength(0);
+    await act(async () => finishB());
+    expect(sent()).toContain("DELETE api/repos/app%40b");
+    expect(document.querySelectorAll(".wcdel-result.is-failed")).toHaveLength(1);
+    expect(document.querySelectorAll(".wcdel-result:not(.is-failed)")).toHaveLength(1);
+    expect(onClose).not.toHaveBeenCalled();
   });
 });

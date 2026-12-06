@@ -5,8 +5,8 @@
 //      (ADR 0048 decision 4);
 //   2. shared infrastructure amounts, other people's amounts and the deployment total must never
 //      reach a personal screen, or someone else's share follows by subtraction;
-//   3. a period before tag activation is reported as unavailable, not as zero - activation does not
-//      backfill, so that 0 stays 0 for ever and never corrects itself.
+//   3. a period before the oldest stored day is reported as unavailable, not as zero - once a day
+//      leaves the poller's window it is never re-read, so that 0 would stay 0 for ever.
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -88,7 +88,7 @@ describe("MyCloudCostView", () => {
     expect(text()).not.toContain("メンバーにひも付く費用");
   });
 
-  it("asked about a period before tag activation, it says the data cannot be fetched, not zero", async () => {
+  it("asked about a period before the oldest stored day, it names that day and says the data is missing, not zero", async () => {
     api.mockResolvedValue({ total_micro: 0, days: [], services: [], meta: meta() });
     await mount(<MyCloudCostView />);
     // The default range (the last 30 days) starts before first_day.
@@ -98,7 +98,8 @@ describe("MyCloudCostView", () => {
       setter.call(from, "2026-08-01");
       from!.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    expect(text()).toContain("遡って埋めることはできません");
+    expect(text()).toContain("現時点では 2026-08-17 より前のデータはありません。");
+    expect(text()).toContain("AWS 側でバックフィルしても、あとから埋まりません");
   });
 
   it("puts the lag and the not-final note beside the numbers, not in a footnote", async () => {
@@ -244,6 +245,28 @@ describe("CloudCostAdminView", () => {
     expect(text()).toContain("Amazon Elastic Compute Cloud - Compute");
   });
 
+  // #4440: the gateway and the archive bucket carry their own af-role. Shown raw, they read as a
+  // leak in the tagging rather than as the base infrastructure they are.
+  it("labels the egress gateway and the egress archive instead of showing the raw tag", async () => {
+    api.mockResolvedValue({
+      members: [],
+      attributed_micro: 0,
+      shared_micro: 900_000,
+      shared_services: [],
+      shared_groups: [{ group: "platform", unblended_micro: 900_000 }],
+      shared_roles: [
+        { role: "egress-gateway", group: "platform", unblended_micro: 700_000 },
+        { role: "egress-archive", group: "platform", unblended_micro: 200_000 },
+      ],
+      meta: meta(),
+    });
+    await mount(<CloudCostAdminView tenants={tenants} isSuper={true} />);
+    expect(text()).toContain("egress ゲートウェイ");
+    expect(text()).toContain("egress アーカイブ");
+    expect(text()).not.toContain("egress-gateway");
+    expect(text()).not.toContain("egress-archive");
+  });
+
   // An af-role this build has no wording for must show the raw tag value. A blank row, or the
   // money silently joining a bucket it does not belong to, is how a new stack's cost becomes
   // something nobody ever asks about.
@@ -303,7 +326,7 @@ describe("cost allocation tag state", () => {
     await mount(<MyCloudCostView />);
     const warn = host?.querySelector(".cc-notes .form-err");
     expect(warn?.textContent).toContain("af-tenant");
-    expect(warn?.textContent).toContain("あとから取り戻せません");
+    expect(warn?.textContent).toContain("読み直されたときだけです");
   });
 
   it("shows the reason when automatic activation failed", async () => {
@@ -350,7 +373,7 @@ describe("cost allocation tag state", () => {
     });
     await mount(<MyCloudCostView />);
     expect(text()).not.toContain("自動で有効化できませんでした");
-    expect(text()).not.toContain("取り戻せません");
+    expect(text()).not.toContain("読み直されたときだけ");
     // The CP's raw English explanation is not put on screen either.
     expect(text()).not.toContain("payer");
     expect(host?.querySelector(".cc-notes .form-err")).toBeNull();
@@ -364,7 +387,7 @@ describe("cost allocation tag state", () => {
       meta: meta({ tags: { active: ["af-membership", "af-tenant"] } }),
     });
     await mount(<MyCloudCostView />);
-    expect(text()).not.toContain("取り戻せません");
+    expect(text()).not.toContain("読み直されたときだけ");
     expect(text()).not.toContain("そのままにしています");
   });
 });

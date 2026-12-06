@@ -6,6 +6,8 @@ package main
 
 import (
 	"context"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/gocachetrim"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/taskid"
 	"log"
 	"net"
@@ -91,6 +93,9 @@ func serve() {
 		log.Printf("aws: workload credentials withheld from sessions (%s unset, IMDS disabled; %s=1 keeps them)",
 			strings.Join(removed, ", "), awsx.WorkloadOptIn)
 	}
+	// The credential policy's bridge token leaves the environment here too, for the same reason,
+	// and the start environment's policy is held before any create can ask (ADR 0138 D12).
+	routepolicy.Shared()
 
 	// Take the listening socket BEFORE any of the boot work below, and die if it is busy.
 	// Every step from here to Serve mutates container-wide state — the credential store, the
@@ -161,6 +166,12 @@ func serve() {
 	// Record where the git OAuth refresh bridge lives (docs/log/71 §71.8) so the separate
 	// `workspace-agent cred` process can reach it without depending on its own env.
 	seedGitOAuthBridge()
+	// A meta that cannot be read would keep every retire from completing: set it aside while no
+	// write is in flight and nothing has been started or accepted (sessionx.SetAsideBrokenMetas).
+	sessionx.SetAsideBrokenMetas(
+		sessionx.RuntimeProbe{Name: "opencode serve", MayBeRunning: opencode.Serve().MayBeRunning},
+		sessionx.RuntimeProbe{Name: "codex app-server", MayBeRunning: codex.Serve().MayBeRunning},
+	)
 	// Make claude emit working/idle/question via hooks into the status files.
 	claude.EnsureStatusHooks()
 	// Drop expired carried interactions (docs/log/75). This is the only place they are
@@ -197,6 +208,11 @@ func serve() {
 	// the materialization below: an OAuth definition is written into a config only as the
 	// relay's URL, and only while something answers there. Fail-open: without it those
 	// servers are simply not written, as before the relay existed.
+	// Set before the relay serves: a CLI from the last boot reconnects as soon as it listens.
+	mcpreg.CallerPID = routegw.LoopbackPeer
+	mcpreg.CallerRunning = routegw.ProcRunning
+	mcpreg.SharedOpenCodeCaller = opencode.SharedMCPCaller
+	mcpreg.SessionHoldsPID = routegw.PIDInSession
 	if stopRelay, err := mcpreg.StartRelay(); err != nil {
 		log.Printf("mcp relay: not started: %v (OAuth MCP servers are left out of sessions)", err)
 	} else {
@@ -229,6 +245,8 @@ func serve() {
 	// Pull the tenant's branch naming rules (ADR 0103 decision 10). Backgrounded and
 	// fail-open like the MCP pull: an unreachable CP keeps the last copy.
 	startBranchRulesTenantSync()
+	// The credential policy (ADR 0138 D12): the start environment's copy, then a pull every 30 s.
+	go routepolicy.Shared().Run(context.Background())
 	awsx.LoginAWSBin = ensureAWSCLI
 	gcpx.LoginGCloudBin = ensureGCloud
 	startTerminalHistoryJanitor()
@@ -237,7 +255,7 @@ func serve() {
 	// docs/log/30 operator report). Drivers live under internal/agents and cannot import
 	// package main, so the single implementation of that decision is registered on the
 	// seam here. Must be installed before the app-server start and the reconcilers below.
-	agents.SetStateNotifier(sessionx.RecordSessionNotification)
+	agents.SetStateNotifierWithTurnEnd(sessionx.RecordSessionNotificationWithTurnEnd)
 	agents.SetTurnEndRecorder(sessionx.RecordTurnOutcome)
 	// The decision that an instruction's report has been consumed (docs/log/51 Phase 1 /
 	// ADR 0035). The hooks, the notify seam and record-exit's kick are wake-up hints only;
@@ -272,6 +290,13 @@ func serve() {
 	imagegen.ClearInputSets()
 	// A session whose initial prompt was still being typed when the previous process ended
 	// would read "sending" forever (ADR 0100 decision 2); settle those as unknown.
+	// A first-turn ledger still waiting for its input's start may belong to an input this process
+	// lost; its turn is not to be reported (status.FirstTurn).
+	status.VoidUnconfirmedFirstTurns()
+	// A create that failed after arming its ledger left it behind; no session reads it.
+	if n := sessionx.SweepFirstTurnOrphans(); n > 0 {
+		log.Printf("first-turn: removed %d ledger(s) of creates that left no session", n)
+	}
 	if n := sessionx.RecoverPendingInitialPrompts(); n > 0 {
 		log.Printf("initial-prompt: %d pending delivery(ies) from the previous process marked unknown", n)
 	}
@@ -308,6 +333,8 @@ func serve() {
 	agents.SweepHeld()
 	// Peer messages waiting for a user's answer (#1031) get their delivery loops back.
 	sessionx.ResumePendingPeers()
+	// Siblings still to be told that a session was started in their working copy (#5453).
+	sessionx.ResumeSharedCopyNotices()
 	// A plan auto-review round that died between its claim and its reject is ended with a reason (#2810).
 	sessionx.RecoverPlanAutoInflight()
 	// Started in internal/kinds order (managedLifecycles).
@@ -327,6 +354,7 @@ func serve() {
 	// Throwaway chromium profiles, orphaned ~/.af-work dirs, superseded node / kiro versions.
 	go pruneLeftoversAtBoot()
 	go pruneLeftoversDaily(leftoverInterval, nil) // nil stop: runs for the life of the Agent
+	go gocachetrim.Run(goBuildCacheDir, nil)      // home low: drop old Go build-cache entries (#4560)
 
 	mux := buildMux()
 
@@ -383,8 +411,18 @@ func serve() {
 	// Nudge a parent session once when it and all its live children have sat idle with nothing
 	// in flight (stalled_tree.go). Its own loop: it must work while nobody has a screen open.
 	sessionx.StartStalledTreeWatch()
+	// Tell an agy session to continue once its background tasks have finished and it did not
+	// start the follow-up turn itself (background_wake.go, #4581).
+	sessionx.StartBackgroundWakeWatch()
 	sessionx.StartPRFeedbackWatch()
 	sessionx.StartWatchEngine()
+	// A retire the previous process did not finish (marked, still running or not yet swept).
+	go func() {
+		time.Sleep(45 * time.Second) // after tmux and the drivers are up
+		if n := sessionx.ReconcileRetired(context.Background()); n > 0 {
+			log.Printf("retire: finished %d retire(s) the previous process had begun", n)
+		}
+	}()
 
 	// Self-hosted inference engines (ADR 0071 P0): ask the CP which engines this deployment
 	// runs and declare them in opencode's config, so `llamacpp/<model>` is in the launch
@@ -433,7 +471,9 @@ var (
 )
 
 func handleHealth(w http.ResponseWriter, r *http.Request) {
-	body := map[string]any{"ok": true, "secrets_key": secretsKeyState, "secrets_key_next": secretsKeyNext, "secrets_key_start": secretsKeyStart}
+	body := map[string]any{"ok": true, "secrets_key": secretsKeyState, "secrets_key_next": secretsKeyNext, "secrets_key_start": secretsKeyStart,
+		// The CP hands a restricted member's create only to an Agent that reports this.
+		"route_policy": routepolicy.EnforceCapability}
 	if id := taskid.Current(); id != "" {
 		body["task_id"] = id // optional: absent outside ECS and on an Agent older than this field
 	}

@@ -12,13 +12,16 @@ package sessionx
 import (
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/branchpr"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/watch"
 )
 
 type linkReq struct {
@@ -139,7 +142,7 @@ func applyCreateLinks(meta *session.Meta, req *CreateReq) {
 	// The launch item's last seen state goes with it: without it a launch PR merged before the
 	// move would lose its done mark, and one merged after it would not be news to the target.
 	if meta.WorkItem != nil {
-		meta.WorkItemState = req.workItemState
+		meta.WorkItemState, meta.WorkItemFacts = req.workItemState, req.workItemFacts
 	}
 	if len(req.links) > 0 || len(req.unlinked) > 0 {
 		meta.Links, meta.Unlinked = req.links, req.unlinked
@@ -170,20 +173,40 @@ func inheritLinks(child *session.Meta) {
 	}
 }
 
+// recordBranchPRsMu serializes recordBranchPRs, and its feeding of the PR engine with the PR
+// feedback tick's (observePRRead); see there.
+var recordBranchPRsMu sync.Mutex
+
 // recordBranchPRs links each session to the PR of the branch it is on, as working: whoever is
 // on a PR's head branch is the one its CI and review feedback is for, whether they opened it or
 // took it over. Recording it keeps the PR on the row after the session moves to another branch.
 // A child that shares its parent's working copy is on the parent's branch without working on
 // it (a reviewer, typically), so it only watches. The PR's state is recorded on the link too, so
-// a row can tell a merged PR from one still in flight after the session has left its branch.
-// Only metas that lack the link or hold an older state are written, so a steady list writes
-// nothing.
+// a row can tell a merged PR from one still in flight after the session has left its branch,
+// and so are its merge conditions (prLinkFacts), so a board can tell its lane after that too. Only
+// metas that lack the link, hold an older state or have facts due (session.PRFactsDue) are
+// written, so a steady list writes nothing between refreshes.
+//
+// One poll at a time, from recording a state to feeding the PR notices (syncPRNotices): a poll that
+// recorded a merge before the other had fed it would otherwise let that one read the recorded merge
+// as history and baseline it, so the merge would never be told.
 func recordBranchPRs(sessions []session.Session, now time.Time) {
+	recordBranchPRsMu.Lock()
+	defer recordBranchPRsMu.Unlock()
 	dirOf := make(map[string]string, len(sessions))
 	for _, s := range sessions {
 		dirOf[s.Name] = s.Dir
 	}
 	var notices []prNoticeHold
+	// While the watch state cannot be read the engine takes no notice input
+	// (watch.Engine.TakesBuiltins), and a merge or close recorded on the link now would be history
+	// to the poll after the read passes (tellClosesNow).
+	eng := prNoticesEngine()
+	takes := eng.TakesBuiltins()
+	var toldNow map[watch.SubjectID]bool
+	if !takes {
+		toldNow = tellClosesNow(sessions, dirOf, now)
+	}
 	for i := range sessions {
 		s := &sessions[i]
 		if s.PR == nil || s.PR.Number <= 0 {
@@ -198,12 +221,32 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 			role = session.LinkWatching
 		}
 		state := prLinkState(s.PR)
+		facts := prLinkFacts(s.PR)
 		cur, held := heldLink(s.Links, provider, key)
+		// An answer older than the read the link holds says nothing new and must not prompt a
+		// notice or a write (session.PRReadStale).
+		if held && session.PRReadStale(cur.Facts, facts) {
+			continue
+		}
+		// An answer older than one the engine already took (observePRRead) is not fed, so it must
+		// not be recorded either: a merge recorded here but never observed by a PR notice made on
+		// this poll would be baselined as history on the next. The hold still goes to the notices,
+		// or its subscription would be retired.
+		behind := held && prReadBehind(eng, prSubject(provider, key), s.PR.ObservedAt)
+		if held && !takes && cur.State != state {
+			if kind, _ := prNotice(provider, s.PR, role, cur, now); (kind == prMergedNotice || kind == prClosedNotice) &&
+				!toldNow[prSubject(provider, key)] {
+				continue // facts included: they are one read with the state, tried again next poll
+			}
+		}
 		// Told only about a PR the row still holds: a PR removed by hand is no longer the
 		// session's, and a PR seen for the first time is linked on this poll and told from the next.
 		// Only the session working on it is told, not a child watching from a shared copy.
 		if held && role == session.LinkWorking {
 			notices = append(notices, prNoticeHold{name: s.Name, provider: provider, key: key, link: cur, pr: s.PR})
+		}
+		if behind {
+			continue
 		}
 		// Already linked at this role or above, with this state: nothing to write. A weaker link
 		// (watching from when the copy was shared, reviewing before the session took the branch
@@ -211,7 +254,8 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 		// ranks lowest.
 		// The launch item keeps its role; only its state is recorded (Meta.WorkItemState).
 		if held && cur.State == state && (cur.Role == session.LinkStarted ||
-			session.LinkRoleRank(cur.Role) >= session.LinkRoleRank(role)) {
+			session.LinkRoleRank(cur.Role) >= session.LinkRoleRank(role)) &&
+			(facts == nil || !session.PRFactsDue(cur.Facts, *facts)) {
 			continue
 		}
 		l := session.WorkItemLink{Provider: provider, Key: key, Role: role, URL: linkURL(s.PR.URL), At: now.UTC().Format(time.RFC3339), State: state}
@@ -222,12 +266,63 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 				return false
 			}
 			added := session.AddLink(m, l)
-			return session.SetLinkState(m, provider, key, state) || added
+			return session.RecordPRRead(m, provider, key, state, facts) || added
 		}); wrote {
 			s.Links = session.LinksOf(m)
 		}
 	}
+	// A poll that began without the engine taking input kept only part of what it must feed, and
+	// the engine's retry read may pass before this line: SyncBuiltins would then retire the
+	// notices this poll merely did not feed. The next poll, which begins with the read passed,
+	// syncs them.
+	if !takes {
+		return
+	}
 	syncPRNotices(notices, now)
+}
+
+// tellClosesNow tells, while the watch engine takes no notice input, each GitHub merge or close
+// this poll would record on a working link, to the holder the engine would name (prHoldBefore),
+// as recordWatchedLinkStates tells one. It reports, per PR, whether the notice is in the outbox:
+// only then may the poll record the change, which might otherwise never be told (the link
+// unlinked or its session deleted before the read passes). The once key is the one the engine's
+// notice uses, so the two never both tell it. GitHub's close time is stable; Bitbucket's is its
+// last update, which moves, and the engine would key the same close anew on its first sight
+// after the read passes, so a Bitbucket close is left unrecorded for the engine to tell then.
+func tellClosesNow(sessions []session.Session, dirOf map[string]string, now time.Time) map[watch.SubjectID]bool {
+	type cand struct {
+		hold prNoticeHold
+		row  *session.Session
+	}
+	var cands []cand
+	for i := range sessions {
+		s := &sessions[i]
+		if s.PR == nil || s.PR.Number <= 0 || (s.OriginSession != "" && dirOf[s.OriginSession] == s.Dir) {
+			continue
+		}
+		provider, key, ok := prLinkKey(s.PR)
+		if !ok || provider != "github" {
+			continue
+		}
+		cur, held := heldLink(s.Links, provider, key)
+		if !held || session.PRReadStale(cur.Facts, prLinkFacts(s.PR)) || cur.State == prLinkState(s.PR) {
+			continue
+		}
+		if kind, _ := prNotice(provider, s.PR, session.LinkWorking, cur, now); kind == prMergedNotice || kind == prClosedNotice {
+			cands = append(cands, cand{prNoticeHold{name: s.Name, provider: provider, key: key, link: cur, pr: s.PR}, s})
+		}
+	}
+	sort.SliceStable(cands, func(i, j int) bool { return prHoldBefore(cands[i].hold, cands[j].hold) })
+	told := map[watch.SubjectID]bool{}
+	for _, c := range cands {
+		subject := prSubject(c.hold.provider, c.hold.key)
+		if _, done := told[subject]; done {
+			continue
+		}
+		kind, extra := prNotice(c.hold.provider, c.hold.pr, session.LinkWorking, c.hold.link, now)
+		told[subject] = sendPRNotice(c.row, kind, c.hold.provider, c.hold.key, extra, c.hold.pr)
+	}
+	return told
 }
 
 // prLinkKey is the provider and inbox key of a PR, read from its URL: the PR row carries no repo
@@ -261,6 +356,21 @@ func heldLink(links []session.WorkItemLink, provider, key string) (session.WorkI
 		}
 	}
 	return session.WorkItemLink{}, false
+}
+
+// prLinkFacts are the merge conditions a PR link records, as of the read that answered them. nil
+// when the answer carries no read time (only a PR built outside the cache): it is not recorded
+// rather than stamped with now, because an answer the cache still holds through a provider outage
+// is not a fresh one.
+func prLinkFacts(pr *branchpr.PR) *session.PRFacts {
+	if pr.ObservedAt.IsZero() {
+		return nil
+	}
+	return &session.PRFacts{
+		Checks: pr.Checks, ChangesRequested: pr.ChangesRequested, Conflict: pr.Conflict,
+		// Sub-second, so two reads sent within one second still order (session.PRReadStale).
+		Ready: pr.Ready(), ObservedAt: pr.ObservedAt.UTC().Format(time.RFC3339Nano),
+	}
 }
 
 // prLinkState is the state a PR link records: the provider's state, with an open draft told apart as

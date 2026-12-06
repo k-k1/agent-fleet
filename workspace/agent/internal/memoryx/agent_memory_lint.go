@@ -138,7 +138,7 @@ func agentMemLintSaveTerms(doc agentMemLintTermsDoc) error {
 // agentMemLintGit runs git against one git directory by ref, never in a working copy.
 func agentMemLintGit(ctx context.Context, gitDir string, stdin []byte, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--git-dir=" + gitDir}, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1")
+	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1")
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
@@ -180,6 +180,18 @@ func (r agentMemLintRepo) ReadFile(path string) ([]byte, error) {
 	return out, nil
 }
 
+// FileSize answers a blob's size without reading it (`git cat-file -s`), so the redundancy check
+// never loads a document over its bound.
+func (r agentMemLintRepo) FileSize(path string) (int64, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), agentMemLintGitTimeout)
+	defer cancel()
+	out, err := agentMemLintGit(ctx, r.gitDir, nil, "cat-file", "-s", r.ref+":"+path)
+	if err != nil {
+		return 0, fmt.Errorf("git cat-file -s: %w", err)
+	}
+	return strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+}
+
 // agentMemLintKeyRe is the shape of a configuration key the history scan looks for: the
 // workspace's environment variables (at least three characters after AF_, which leaves out
 // short names such as AF_ID that occur everywhere).
@@ -198,14 +210,14 @@ func (r agentMemLintRepo) RemovedKeys() ([]memorylint.RemovedKey, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), agentMemLintGitTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", "--git-dir="+r.gitDir, "log", "-n", strconv.Itoa(agentMemLintKeyCommits),
-		"--no-merges", "-p", "-U0", "--no-color", "--no-ext-diff", "--format=%x01%h%x02%s", r.ref, "--", ":(exclude,top)docs/log")
+		"--no-merges", "-p", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--format=%x01%h%x02%s", r.ref, "--", ":(exclude,top)docs/log")
 	// A work tree in the environment must not narrow the pathspec to a subtree.
 	for _, e := range os.Environ() {
 		if !strings.HasPrefix(e, "GIT_WORK_TREE=") && !strings.HasPrefix(e, "GIT_DIR=") {
 			cmd.Env = append(cmd.Env, e)
 		}
 	}
-	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1")
+	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, errors.New("git log failed")
@@ -254,6 +266,18 @@ func (r agentMemLintRepo) RemovedKeys() ([]memorylint.RemovedKey, error) {
 func (r agentMemLintRepo) FindSymbols(syms []string) (map[string]bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), agentMemLintGitTimeout)
 	defer cancel()
+	// In a partial clone git grep passes over the blobs it does not have without a word, and with
+	// lazy fetching off it must not get them: every symbol would read as missing. Whether the
+	// pinned tree is complete is asked of the objects themselves, not of the configuration (a
+	// promisor remote can be declared in more than one form), and a complete partial clone (a
+	// checkout fetched its tree) is searched as usual.
+	complete, err := agentMemLintTreeComplete(ctx, r.gitDir, r.ref)
+	if err != nil {
+		return nil, err
+	}
+	if !complete {
+		return nil, errors.New("the default branch's files are not all present (a partial clone)")
+	}
 	found := make(map[string]bool, len(syms))
 	for i := 0; i < len(syms); i += agentMemLintSymChunk {
 		chunk := syms[i:min(i+agentMemLintSymChunk, len(syms))]
@@ -262,7 +286,7 @@ func (r agentMemLintRepo) FindSymbols(syms []string) (map[string]bool, error) {
 			pat.WriteString(s + "\n")
 		}
 		cmd := exec.CommandContext(ctx, "git", "--git-dir="+r.gitDir, "grep", "-h", "-o", "-w", "-F", "-I", "-f", "-", r.ref)
-		cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1")
+		cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1")
 		cmd.Stdin = &pat
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
@@ -290,6 +314,25 @@ func (r agentMemLintRepo) FindSymbols(syms []string) (map[string]bool, error) {
 	return found, nil
 }
 
+// agentMemLintTreeComplete says whether every object of the pinned commit's tree is present.
+// rev-list with --missing=print names a missing object instead of fetching it (lazy fetching is
+// off as well), and --no-walk keeps it to this commit, not the history.
+func agentMemLintTreeComplete(ctx context.Context, gitDir, ref string) (bool, error) {
+	out, err := agentMemLintGit(ctx, gitDir, nil, "rev-list", "--objects", "--no-walk", "--missing=print", ref)
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, errors.New("git rev-list timed out")
+		}
+		return false, errors.New("git rev-list failed")
+	}
+	for _, ln := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(ln, "?") {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // agentMemLintDefaultRef names the project's default branch as the remote has it. No fetch
 // happens: the report says which ref and commit it read, so a stale clone is visible.
 func agentMemLintDefaultRef(ctx context.Context, gitDir string) (ref string, ok bool) {
@@ -314,6 +357,11 @@ func agentMemLintDefaultRef(ctx context.Context, gitDir string) (ref string, ok 
 // repository cannot be found) and one without an origin default branch get link, term and size
 // checks only.
 func agentMemLintRepoFor(p *agentMemProject) (repo memorylint.Repo, ref string, why string) {
+	return agentMemLintRepoForCtx(context.Background(), p)
+}
+
+// agentMemLintRepoForCtx is agentMemLintRepoFor that stops with ctx (a request that ended).
+func agentMemLintRepoForCtx(ctx context.Context, p *agentMemProject) (repo memorylint.Repo, ref string, why string) {
 	if p == nil {
 		return nil, "", "user scope: no repository"
 	}
@@ -331,19 +379,20 @@ func agentMemLintRepoFor(p *agentMemProject) (repo memorylint.Repo, ref string, 
 	if agentMemRootGone(p.Root) {
 		return nil, "", "orphaned project: its working copy is gone"
 	}
-	common, err := gitx.Run(p.Root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	ctx, cancel := context.WithTimeout(ctx, agentMemLintGitTimeout)
+	defer cancel()
+	out, err := gitx.CmdContext(ctx, p.Root, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+	common := strings.TrimSpace(string(out))
 	if err != nil || common == "" {
 		return nil, "", "the repository could not be found"
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), agentMemLintGitTimeout)
-	defer cancel()
 	r, ok := agentMemLintDefaultRef(ctx, common)
 	if !ok {
 		return nil, "", "no origin/<default> branch in the repository"
 	}
 	// Pin the revision: a fetch by another session while the lint runs must not give the path
 	// check one tree and the symbol check another. Only the displayed ref keeps its name.
-	out, err := agentMemLintGit(ctx, common, nil, "rev-parse", "--verify", "-q", r+"^{commit}")
+	out, err = agentMemLintGit(ctx, common, nil, "rev-parse", "--verify", "-q", r+"^{commit}")
 	oid := strings.TrimSpace(string(out))
 	if err != nil || oid == "" {
 		return nil, "", "no origin/<default> branch in the repository"
@@ -363,12 +412,45 @@ type agentMemLintWire struct {
 	// Terms is how many retired terms were applied.
 	Terms  int               `json:"terms"`
 	Report memorylint.Report `json:"report"`
+	// Documents checks the targets of the memories superseded by a repository document; absent
+	// when there are none or the repository could not be read (Report.Skipped then says why).
+	Documents *agentMemDocReport `json:"documents,omitempty"`
 }
 
 // agentMemMemberLint lints one scope. Read-only.
-func agentMemMemberLint(scope, project string) (agentMemLintWire, error) {
-	out, _, _, _, err := agentMemLintCollect(scope, project)
-	return out, err
+func agentMemMemberLint(ctx context.Context, scope, project string) (agentMemLintWire, error) {
+	out, es, c, repo, err := agentMemLintCollect(scope, project)
+	if err != nil {
+		return out, err
+	}
+	r, ok := repo.(agentMemLintRepo)
+	if !ok || scope != agentMemScopeProject {
+		return out, nil
+	}
+	agentMemLintAddRestated(&out, es, r)
+	// A target is judged against the default branch, and a repair is offered from that judgement:
+	// a branch only guessed (no origin/HEAD) could call a sound target unreachable. The repairs
+	// refuse a guessed branch as well.
+	// The targets name the repository the project was recorded with: a working copy whose origin
+	// now points elsewhere (a fork) would judge them against another repository's history.
+	note := ""
+	switch {
+	case !agentMemDocAny(es):
+	case !agentMemPromoteDefaultKnownCtx(ctx, r, out.Ref):
+		note = "document targets: origin/HEAD does not name the default branch, so " + out.Ref +
+			" is only a guess (`git remote set-head origin --auto` sets it)"
+	default:
+		if err := agentMemRemoteCheck(ctx, c.Project); err != nil {
+			note = "document targets: " + err.Error()
+			break
+		}
+		out.Documents, note = agentMemDocLint(ctx, c.Project, r, es)
+	}
+	if note != "" {
+		out.Report.Skipped = append(out.Report.Skipped, note)
+		sort.Strings(out.Report.Skipped)
+	}
+	return out, nil
 }
 
 // agentMemLintCollect runs the checks and also hands back what the apply step needs: the entries
@@ -381,6 +463,12 @@ func agentMemLintCollect(scope, project string) (agentMemLintWire, []agentMemEnt
 // agentMemLintCollectMemo is agentMemLintCollect that reuses the rename history another collect of
 // the same run already read, when it is the history of the same pinned revision.
 func agentMemLintCollectMemo(scope, project string, memo *agentMemLintRenameMemo) (agentMemLintWire, []agentMemEntry, agentMemCaller, memorylint.Repo, error) {
+	return agentMemLintCollectDoc(scope, project, memo, nil)
+}
+
+// agentMemLintCollectDoc is agentMemLintCollectMemo with the retired-term list given by the
+// caller (nil reads it), so a caller that has to know the list was read can use that one read.
+func agentMemLintCollectDoc(scope, project string, memo *agentMemLintRenameMemo, given *agentMemLintTermsDoc) (agentMemLintWire, []agentMemEntry, agentMemCaller, memorylint.Repo, error) {
 	out := agentMemLintWire{Scope: scope}
 	c, err := agentMemMemberCaller(scope, project)
 	if err != nil {
@@ -397,7 +485,12 @@ func agentMemLintCollectMemo(scope, project string, memo *agentMemLintRenameMemo
 		mems = append(mems, memorylint.Memory{Name: e.Name, Body: e.Body, Anchors: e.Anchors})
 	}
 	out.Project, out.Withheld = c.Project, withheld
-	doc := agentMemLintLoadDoc()
+	var doc agentMemLintTermsDoc
+	if given != nil {
+		doc = *given
+	} else {
+		doc = agentMemLintLoadDoc()
+	}
 	terms := doc.Terms
 	out.Terms = len(terms)
 
@@ -420,17 +513,41 @@ func agentMemLintCollectMemo(scope, project string, memo *agentMemLintRenameMemo
 	}
 	out.Report = memorylint.Lint(mems, memorylint.Options{RetiredTerms: terms, RejectedTerms: doc.Rejected}, repo)
 	if repo == nil {
-		out.Report.Skipped = append(out.Report.Skipped, "repository checks (paths, symbols, ADRs): "+why)
+		out.Report.Skipped = append(out.Report.Skipped, "repository checks (paths, symbols, ADRs, document targets): "+why)
 	}
 	sort.Strings(out.Report.Skipped)
 	return out, es, c, repo, nil
+}
+
+// agentMemLintAddRestated adds the redundancy findings to a member's report. Only memories agents
+// still see are compared: one superseded by its document restates it by design. It reads whole
+// documents, so it runs here and never on the lint-apply or promotion paths.
+func agentMemLintAddRestated(out *agentMemLintWire, es []agentMemEntry, repo memorylint.Repo) {
+	var mems []memorylint.Memory
+	for _, e := range es {
+		if !agentMemExcluded(e) {
+			mems = append(mems, memorylint.Memory{Name: e.Name, Body: e.Body, Anchors: e.Anchors})
+		}
+	}
+	fs, notes := memorylint.Restates(mems, repo)
+	if len(fs) == 0 && len(notes) == 0 {
+		return
+	}
+	rep := &out.Report
+	rep.Findings = append(rep.Findings, fs...)
+	for _, f := range fs {
+		rep.Counts[f.Check]++
+	}
+	rep.Skipped = append(rep.Skipped, notes...)
+	sort.Strings(rep.Skipped)
+	sort.SliceStable(rep.Findings, func(i, j int) bool { return rep.Findings[i].Memory < rep.Findings[j].Memory })
 }
 
 // HandleAgentMemoryMemberLint serves the report to the Console and the CLI. Not gated by the
 // switch, writes nothing, counts no use.
 func HandleAgentMemoryMemberLint(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	out, err := agentMemMemberLint(q.Get("scope"), q.Get("project"))
+	out, err := agentMemMemberLint(r.Context(), q.Get("scope"), q.Get("project"))
 	if err != nil {
 		agentMemWriteErr(w, err)
 		return

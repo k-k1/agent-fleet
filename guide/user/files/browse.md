@@ -1,123 +1,106 @@
 ---
-audience: "anyone who wants to find files in the workspace from the Console, or bring them to their own machine"
-source_of_truth: "the Console's Files section in the left pane and its right-click menu"
+audience: "users who want to browse workspace files in the Console or download them locally"
+source_of_truth: "the Console's Files view in the left pane and its right-click menu"
 ---
 
 # See and download files
 
 English | [日本語](browse.ja.md)
 
-**Files** in the left pane lets you walk through the workspace and open files. Files and folders download from the
-right-click menu, and a folder can come down as one zip.
+Use the **Files** view in the left pane to browse the workspace and open files. From the right-click menu, you can download individual files or download an entire folder as a zip archive.
 
-## How it works
+## Browse files
 
-| What you do | What happens |
-|---|---|
-| Walk the folders in **Files** and click a file | The file opens in the viewer in the main area |
-| Right-click a file or folder | A menu offers create, copy, download, open a shell and more |
-| Let a session work | The tree refreshes by itself when a turn ends and while the work goes on |
+The **Files** view in the left pane displays the workspace contents as a tree.
 
-## Walk the files
+- Repository entries collapse and expand with their triangle button. Collapse other entries when you want to focus on a single working directory.
+- Nested levels that contain only a single subfolder collapse onto one line, such as `a/b/c`.
+- On a repository entry, switch between **Tree** and **Changes** (changed files only). Changed files carry an `Untracked`, `Added`, `Modified`, `Renamed`, or `Deleted` badge.
+- Ctrl-click (or middle-click) a file to open it in a new pane while keeping the current view open.
 
-**Files** in the left pane shows the workspace as a tree.
+For details on how opened files are rendered, see [View documents and diagrams](view.md).
 
-- Repository rows fold with their triangle. When you want to concentrate on one working copy, fold the others
-- A level whose only content is one subfolder is shown on one line, like `a/b/c`
-- A repository row switches between "**Tree**" and "**Changes**" (changed files only). Changed files carry an "Untracked", "Added", "Modified", "Renamed" or "Deleted" badge
-- Ctrl-click or middle-click a file to open it in a new pane and keep what you have on screen
+## Right-click menu
 
-What an open file looks like is in [View documents and diagrams](view.md).
-
-## What the right-click menu does
-
-Right-click a file or folder to open its menu. On a touch screen, long-press; from the keyboard, press the Menu key.
+Right-click a file or folder to open its action menu. On a touch screen, long-press; on a keyboard, press the Menu key.
 
 ![The right-click menu of the folder docs: New file, New folder, Copy the name, Copy the relative path, Open shell here, Open in gallery, Download as zip, Rename and Delete](../../assets/files-menu-en-light.webp)
 
-| Item | What it does |
+| Item | Action |
 |---|---|
-| New file, New folder | Create one there |
-| Copy the name, Copy the relative path | Put the name or the path on the clipboard |
-| Open shell here | Start a shell session working in that folder ([below](#open-a-shell-from-a-folder)) |
-| Download | Download one file |
-| Download as zip | Download a folder as one zip ([below](#download-a-folder-as-zip)) |
-| Translate with assistant, Summarize with assistant | Hand the file to an assistant chat ([Hand a file to a session](send.md)) |
-| Rename, Delete | Rename or delete it. Deleting a folder deletes its contents too, so it asks first |
+| New file, New folder | Creates a new file or folder in that location. |
+| Copy the name, Copy the relative path | Copies the name or relative path to the clipboard. |
+| Open shell here | Starts a shell session with that folder as its working directory ([Open a shell from a folder](#open-a-shell-from-a-folder)). |
+| Download | Downloads a single file. |
+| Download as zip | Downloads a folder as a zip archive ([Download a folder as zip](#download-a-folder-as-zip)). |
+| Translate with assistant, Summarize with assistant | Sends the file to an assistant chat ([Hand a file to a session](send.md)). |
+| Rename, Delete | Renames or deletes the item. Deleting a folder removes all of its contents and asks for confirmation first. |
 
-There are also items to open a file in the reader or the gallery. Every item and when it shows is in
-[Icons, badges and menus](../../ref/console-ui.md#files-and-folders).
+Items to open a file in the reader or the gallery are also available. For the complete list of items and when they appear, see [Icons, badges and menus](../../ref/console-ui.md#files-and-folders).
 
 ## Add files
 
-- Drag and drop files onto the **Files** tree to upload them
-- When a file of the same name exists, it asks before overwriting
-- "**New file**" in the right-click menu creates an empty file
+- Drag and drop files onto the **Files** tree to upload them.
+- If a file with the same name already exists, a confirmation dialog asks whether to overwrite it.
+- Use **New file** in the right-click menu to create an empty file.
 
 ## Open a shell from a folder
 
-Right-click a folder and choose "**Open shell here**" to start a shell session working in that folder. It is named
-`shell · <folder name>`.
+Right-click a folder and select **Open shell here** to start a shell session in that directory. The session is named `shell · <folder name>`.
 
-- For a folder inside a repository's working copy, the session belongs to that working copy
-- It also works for a path outside your home
+- If the folder is inside a repository's working directory, the session belongs to that working directory.
+- This also works for paths outside the home directory.
 
 ## Download a folder as zip
 
-1. Right-click a folder and choose "**Download as zip**". The image gallery's folder menu has the same item
-2. The Console checks the folder and a toast tells you the file name, the number of files, the size and what was left out
-3. The browser saves `<folder name>.zip`
+1. Right-click a folder and select **Download as zip**. The folder menu in the image gallery offers the same item.
+2. The Console checks the folder and shows a toast with the file name, file count, size, and excluded items.
+3. The browser saves `<folder name>.zip`.
 
-Inside the zip, everything sits under a top-level `<folder name>/` with the folder layout as it is. Empty folders and
-non-ASCII names come through unchanged.
+Inside the zip archive, everything is placed under a top-level `<folder name>/` preserving the folder structure. Empty folders and non-ASCII file names are kept intact.
 
-| What stays out of the zip | Why |
+| Excluded from zip | Reason |
 |---|---|
-| `.git` and `node_modules` below the folder you picked | They tend to be large. Pick that folder itself and it is included whole. The menu item's tooltip says so too |
-| Folders the file list never shows | They hold credentials and agent state ([below](#some-folders-are-not-shown)) |
-| Symbolic links, hard-linked files and special files | The toast gives their number |
+| `.git` and `node_modules` below the selected folder | Excluded because they tend to be large. Selecting those folders directly includes them in full. The menu tooltip states this as well. |
+| Folders hidden from the file list | Excluded because they contain credentials and agent internal state ([Some folders are not shown](#some-folders-are-not-shown)). |
+| Symbolic links, hard-linked files, and special files | The toast reports how many were skipped. |
 
-- **A folder that is too large is refused.** There are limits on files, folders, depth, size and the time spent reading; past one, a message names the limit and the download does not start. The numbers are in [Limits and defaults](../../ref/limits.md#fixed-in-the-product)
-- **One at a time.** A workspace builds one zip at a time. Pressing again while one is being built says it is busy
-- **The home folder itself** (the top of the tree) cannot be downloaded
+- **Oversized folders are rejected.** Limits apply to file count, folder count, depth, total size, and read time. Exceeding any limit displays an error naming the limit, and the download does not start. See [Limits and defaults](../../ref/limits.md#product-limits).
+- **One archive at a time.** A workspace builds only one zip archive at a time. Triggering another while one is building reports that it is busy.
+- **The home directory itself** (the root of the tree) cannot be downloaded.
 
-## When the tree refreshes
+## Automatic tree refresh
 
-The tree refreshes by itself, so you normally never refresh it by hand.
+The tree refreshes automatically, so manual reloads are rarely necessary.
 
-- When a session ends its turn and waits for input again
-- While a session works. A running session's working copy catches up every 20 seconds
-- When you come back to the tab or window
-- When you reopen a folder you had folded
-- Right after a clone, and after the workspace starts or stops
+- When a session finishes a turn and waits for input
+- While a session is active (running working directories refresh every 20 seconds)
+- When returning to the browser tab or window
+- When reopening a collapsed folder
+- Immediately after cloning or after starting or stopping the workspace
 
-Rows that appear on their own are tinted for a few seconds. When none of these applies, refresh with the ⟳ in the header.
+Automatically added file entries are highlighted for a few seconds. If none of these triggers apply, click the ⟳ button in the header to refresh manually.
 
-## When it goes wrong
+## Troubleshooting
 
 ### Some folders are not shown
 
-The tree deliberately leaves some folders out: those holding agents' login data and encrypted storage (the credential
-files of claude, codex and opencode, SSH keys, Agent Fleet's internal state and the like). They are not listed and
-cannot be opened directly. Not finding them is normal.
+The tree intentionally hides folders containing agent login data and encrypted storage (such as credential files for claude, codex, and opencode, SSH keys, and Agent Fleet internal state). They are omitted from the list and cannot be opened directly. This is expected behavior.
 
 ### A zip download fails only in the browser's list
 
-A full disk, a read error, a file growing while the archive is built, or a time-out on a slow volume cannot be seen
-when the Console checks the folder. Then the download itself fails and shows only in the browser's download list.
-You never receive a partial zip.
+A full disk, read errors, files growing during archive creation, or timeouts on slow volumes cannot be detected during the Console's pre-check. When one occurs, the download fails and appears only in the browser's download list. Partial zip files are never delivered.
 
-- A file that disappears or turns into a link while the archive is built also fails it. Try again
-- A file being written can go in half-written. Download while nothing is working on the folder
+- A file disappearing or turning into a link during archive creation also causes failure. Retry the download.
+- Files currently being written may be archived in a partial state. Download when no process is actively writing to the folder.
 
-### It stopped on "a name that cannot go in a zip"
+### Stopped on "a name that cannot go in a zip"
 
-A file whose name contains a backslash or a control character, or is not valid UTF-8, stops the whole download, and
-the message names it. Rename the file or pick a folder without it.
+If a file name contains a backslash, a control character, or invalid UTF-8, the entire download stops with an error naming that file. Rename the file or select a folder that excludes it.
 
 ## Related
 
-- [View documents and diagrams](view.md): read a file you opened
-- [Edit a file](edit.md): fix an open file in place
-- [Use the image gallery](../images/gallery.md): see a folder's images side by side
-- [Limits and defaults](../../ref/limits.md#fixed-in-the-product): the limits on zip downloads
+- [View documents and diagrams](view.md): read opened files
+- [Edit a file](edit.md): edit an open file in place
+- [Use the image gallery](../images/gallery.md): browse images in a folder side by side
+- [Limits and defaults](../../ref/limits.md#product-limits): limits on zip downloads

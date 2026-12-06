@@ -7,9 +7,21 @@
 // mark, ADR 0113), so a session cannot decide a proposal. The list, detail and diff reuse the
 // change list's layout (memoryChanges.tsx) on purpose.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, apiJSON, errDetail } from "../../../core/api/client.ts";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { errDetail, getTenant, isTransientErr } from "../../../core/api/client.ts";
+import { isOk } from "../api.ts";
+import {
+  decideConsolProposal,
+  getConsolProposal,
+  getConsolProposals,
+  getConsolStatus,
+  runConsolidation,
+} from "./memoryApi.ts";
+import { useMemoryStore } from "../../memory/store.ts";
+import { useTenantStore } from "../../../core/store/tenant.ts";
 import { useRetryLoad } from "../../../lib/retryLoad.ts";
+import { useReadGuard, type ReadTicket } from "../../../lib/readGuard.ts";
+import { useInterval } from "../../../lib/useInterval.ts";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useConfirm } from "../../../ui/ConfirmProvider.tsx";
 import { Choice, OnOff, Row } from "../parts/controls.tsx";
@@ -24,7 +36,6 @@ import type {
   ConsolStatus,
 } from "./memoryTypes.ts";
 
-const BASE = "api/agents/memory-consolidation";
 const RUN_POLL_MS = 3000;
 
 /** Go's Duration.String ("3h0m0s", "1m30.5s", "500ms") in milliseconds; 0 when it is not one. */
@@ -123,45 +134,103 @@ export function LintScheduleSettings() {
   );
 }
 
-function ConsolidationStatus({ reload }: { reload: number }) {
+/**
+ * The consolidator's status and its "run now", shared by Settings and the left pane's Memory view.
+ * `active` false stops the read and the run poll (a hidden view makes no read of its own, ADR 0140
+ * decision 3); `reload` re-reads; `tenant` is the workspace on screen, another one replaces this
+ * status, and "run now" writes to the one confirmed and sends nothing once it changed. Required: a
+ * caller that left it out could neither notice a switch nor pin the write.
+ */
+export function useConsolRun(reload: number, active: boolean, tenant: string) {
   const tr = useT();
   const [st, setSt] = useState<ConsolStatus | null>(null);
   const [err, setErr] = useState(false);
-  const load = useCallback(async (signal: AbortSignal) => {
-    const res = await api(BASE);
-    if (signal.aborted) return true;
-    if (res?.error) {
-      setErr(true);
+  // Whether the last status read said a run was going: a run that ends refreshes memory below. A
+  // tenant switch empties the status, which is not a run ending, so it forgets this too.
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    wasRunning.current = false;
+    setSt(null);
+    setErr(false);
+  }, [tenant]);
+  // The first read (and its retries), the run poll and the re-read after "run now" overlap, and
+  // the poll's period does not restart with each answer: only a read newer than the last one
+  // landed may set the status, and a tenant switch or the view going inactive drops every read
+  // begun before it.
+  const guard = useReadGuard();
+  const running = st?.run?.running === true;
+  useLayoutEffect(() => guard.reset(tenant), [guard, tenant, active]);
+  // The run poll's own lifetime, set at commit: its reads are dropped once the run has ended, so a
+  // late failure cannot leave a warning nothing will clear with the poll stopped, and a tick due
+  // before useInterval's passive cleanup starts none. Not the shared guard: a run ending seen just
+  // after a tenant switch must not kill the new tenant's first read. `load` also aborts it the
+  // moment it adopts a finished status: the layout cleanup only runs at commit, and a failure
+  // answered in the same batch would otherwise still pass. A running status adopted right after
+  // in that batch replaces the aborted controller, since `running` never changes across the commit
+  // and the layout effect would not start a new lifetime.
+  const pollAc = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    if (!running || !active) return;
+    const ac = new AbortController();
+    pollAc.current = ac;
+    return () => {
+      ac.abort();
+      pollAc.current?.abort();
+      pollAc.current = null;
+    };
+  }, [running, active, tenant]);
+  const load = useCallback(async (tk: ReadTicket, signal?: AbortSignal) => {
+    const res = await getConsolStatus();
+    // useRetryLoad aborts a read whose reload was superseded, even for the same tenant; the poll's
+    // signal is aborted once the run has ended.
+    if (signal?.aborted || !tk.current()) return true;
+    // Right after a start the Agent answers 5xx for a moment: retried, never settled as a failure.
+    if (isTransientErr(res)) return false;
+    if (res !== null && !isOk(res)) {
+      // Shown but not landed: an older read that does succeed still clears it and sets the status
+      // (the next poll clears it too, see below).
+      if (tk.fresh()) setErr(true);
       return true;
     }
+    if (!tk.land()) return true;
     setErr(false);
-    setSt(res as ConsolStatus);
+    setSt(res);
+    if (res?.run?.running !== true) pollAc.current?.abort();
+    else if (pollAc.current?.signal.aborted) pollAc.current = new AbortController();
     return true;
   }, []);
-  useRetryLoad(load, [reload]);
-  const running = st?.run?.running === true;
+  useRetryLoad(async (signal) => (active ? load(guard.begin(tenant), signal) : true), [reload, active, tenant, load]);
+  // A run that just finished may have queued proposals: everything memory-shaped reads again, the
+  // list and the activity bar's count included, instead of waiting for the next poll.
+  useEffect(() => {
+    if (wasRunning.current && !running) useMemoryStore.getState().bump();
+    wasRunning.current = running;
+  }, [running]);
   // While a run is in flight the status is re-read so the progress and the final report appear
   // without a page action; it stops by itself once the Agent says nothing is running.
   // A failed read does not stop it: the next poll clears the warning by itself, whereas stopping would
   // leave a stale "running" that only a reload could end. The interval is bounded and cleared on unmount.
-  useEffect(() => {
-    if (!running) return;
-    const ac = new AbortController();
-    const h = setInterval(() => void load(ac.signal), RUN_POLL_MS);
-    return () => {
-      ac.abort();
-      clearInterval(h);
-    };
-  }, [running, load]);
+  useInterval(() => {
+    const signal = pollAc.current?.signal;
+    if (signal && !signal.aborted) void load(guard.begin(tenant), signal);
+  }, running && active ? RUN_POLL_MS : null);
 
-  const [all, setAll] = useState(false);
   const [starting, setStarting] = useState(false);
   // setStarting is asynchronous state; the ref stops a second click that lands before it renders.
   const inFlight = useRef(false);
   const toast = useToast();
   const askConfirm = useConfirm();
-  const runNow = async () => {
+  const runNow = async (all: boolean) => {
     if (!st || inFlight.current || running) return;
+    // The view this click was made in: a tenant switch or the view being hidden while the dialog is
+    // open (or before the re-read) leaves this ticket dead.
+    const origin = guard.begin(tenant);
+    const confirmedFor = tenant;
+    // The selection itself, read live: the ticket only dies once React re-renders after a switch,
+    // and an empty `tenant` sends no header, so the wrapper would fill in the new selection. A
+    // click made while the screen still shows another tenant is refused too, dialog included.
+    const selectedAtClick = getTenant();
+    if (selectedAtClick !== confirmedFor) return;
     const budget = st.config.tokenBudget;
     const ok = await askConfirm({
       title: tr("mem.cs_run_title"),
@@ -174,13 +243,13 @@ function ConsolidationStatus({ reload }: { reload: number }) {
       ),
       confirmLabel: tr("mem.cs_run_confirm"),
     });
-    if (!ok || inFlight.current) return;
+    if (!ok || inFlight.current || !origin.current() || getTenant() !== selectedAtClick) return;
     inFlight.current = true;
     setStarting(true);
     try {
       // No id to repeat in the query: the CP audit row for this write has no target.
-      const res = await apiJSON(`${BASE}/run`, "POST", all ? { all: true } : {});
-      if (res?.error) toast(refusalText(tr, res.error.code, errDetail(res.error)));
+      const res = await runConsolidation(all, confirmedFor);
+      if (!isOk(res)) toast(refusalText(tr, res.error.code, errDetail(res.error)));
       else toast(tr("mem.cs_run_started"), { kind: "success" });
     } catch {
       // The request may or may not have reached the Agent: the re-read below shows which.
@@ -188,9 +257,18 @@ function ConsolidationStatus({ reload }: { reload: number }) {
     } finally {
       inFlight.current = false;
       setStarting(false);
-      await load(new AbortController().signal);
+      if (origin.current()) await load(guard.begin(tenant));
     }
   };
+  return { st, err, running, starting, runNow };
+}
+
+function ConsolidationStatus({ reload }: { reload: number }) {
+  const tr = useT();
+  const tenant = useTenantStore((s) => s.tenant);
+  const { st, err, running, starting, runNow: run } = useConsolRun(reload, true, tenant);
+  const [all, setAll] = useState(false);
+  const runNow = () => run(all);
   if (err) return <p className="mem-warn">{tr("mem.cs_status_failed")}</p>;
   if (!st) return <p className="muted ds-note">{tr("common.loading")}</p>;
   const last = st.lastRun;
@@ -253,7 +331,7 @@ function ConsolidationStatus({ reload }: { reload: number }) {
 
 const statusLabel = (status: string): string => tMaybe("mem.cs_status_" + status) ?? status;
 
-function ProposalDetail({
+export function ProposalDetail({
   id,
   version,
   onDecided,
@@ -275,11 +353,11 @@ function ProposalDetail({
     let live = true;
     setView(null);
     setErr("");
-    api(`${BASE}/proposal?id=${encodeURIComponent(id)}`)
+    getConsolProposal(id)
       .then((r) => {
         if (!live) return;
-        if (r?.error) setErr(refusalText(tr, r.error.code, errDetail(r.error)));
-        else setView(r as ConsolProposalView);
+        if (r !== null && !isOk(r)) setErr(refusalText(tr, r.error.code, errDetail(r.error)));
+        else setView(r);
       })
       .catch(() => live && setErr(tr("mem.cs_load_failed")));
     return () => {
@@ -288,8 +366,7 @@ function ProposalDetail({
   }, [id, version, tr]);
 
   // The id goes in the query as well as the body: the CP audit ledger reads the URL only.
-  const send = (verb: "approve" | "reject" | "retry") =>
-    apiJSON(`${BASE}/proposals/${verb}?proposal=${encodeURIComponent(id)}`, "POST", { id });
+  const send = (verb: "approve" | "reject" | "retry") => decideConsolProposal(verb, id);
 
   // After any refusal the proposal is re-read: a decided or expired one must not keep its buttons.
   const refused = async (code: string | undefined, fallback: string) => {
@@ -324,7 +401,7 @@ function ProposalDetail({
     setBusy(true);
     try {
       const res = await send(verb);
-      if (res?.error) return await refused(res.error.code, errDetail(res.error));
+      if (!isOk(res)) return await refused(res.error.code, errDetail(res.error));
       toast(verb === "approve" ? tr("mem.cs_done_approve") : verb === "reject" ? tr("mem.cs_done_reject") : tr("mem.cs_done_retry"), {
         kind: "success",
       });
@@ -417,14 +494,13 @@ export function ProposalsPanel({ reload, onChanged }: { reload: number; onChange
   const [sel, setSel] = useState("");
   const [version, setVersion] = useState(0);
 
-  const load = useCallback(async (signal: AbortSignal) => {
-    const res = await api(`${BASE}/proposals`);
+  useRetryLoad(async (signal) => {
+    const res = await getConsolProposals();
     if (signal.aborted) return true;
-    setLoadErr(res?.error ? errDetail(res.error) : "");
-    setList(res?.error ? [] : (res?.proposals ?? []));
+    setLoadErr(isOk(res) ? "" : errDetail(res.error));
+    setList(isOk(res) ? (res.proposals ?? []) : []);
     return true;
-  }, []);
-  useRetryLoad(load, [reload, version]);
+  }, [reload, version]);
 
   const shown = useMemo(() => (list ?? []).filter((p) => matchesFilter(p.status, filter)), [list, filter]);
   useEffect(() => {
@@ -456,7 +532,7 @@ export function ProposalsPanel({ reload, onChanged }: { reload: number; onChange
               <li key={p.id}>
                 <button
                   type="button"
-                  className={"mem-snap" + (p.id === sel ? " active" : "")}
+                  className={"mem-snap" + (p.id === sel ? " mem-snap--active" : "")}
                   aria-current={p.id === sel ? "true" : undefined}
                   onClick={() => setSel(p.id)}
                 >

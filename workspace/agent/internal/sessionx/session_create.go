@@ -16,7 +16,10 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
 )
 
@@ -32,6 +35,9 @@ type createRun struct {
 
 	// spawnParent names the session that raised this create (ADR 0073), "" for every other route.
 	spawnParent string
+	// createdWorktree is the worktree this create ran `git worktree add` for ("" when it reused
+	// one or made none); identify records the session's name on it once the name exists.
+	createdWorktree string
 	// idemKey is the idempotency key this create owns ("" when nothing is de-duplicated), and
 	// committed says its answer has been recorded under it.
 	idemKey   string
@@ -43,8 +49,33 @@ type createRun struct {
 	// title is the cleaned request title, and driver the validated driver ("" = tui).
 	title  string
 	driver string
+	// judgedLaunch is the launch the credential policy resolved and judged (checkRoute), nil when
+	// it resolved none; armMeta records it rather than resolving again.
+	judgedLaunch *routes.Launch
+	// deferredDefault is set by checkRoute when the policy's judgement waits for the working
+	// directory (judgeDeferredDefault).
+	deferredDefault bool
+	// fromDefault: req.Route is the member's default route (applyDefaultRoute), not one the
+	// request named, so a refusal of it is route_required.
+	fromDefault bool
+	// queueNamed: the branch in req.NewBranch was named from a queue delivery's work item, not
+	// by the sender. A clash it meets later falls back to the throwaway branch instead of
+	// failing the delivery.
+	queueNamed bool
+	// queueRepo is a queue's create that names its repository by dir (queueDirIsRepository).
+	queueRepo bool
+	// defaultFixed is the member's default route when it is one the kind resolves by itself (a
+	// fixed route): the create stays empty and checkRoute requires the judged launch to be on it,
+	// and on its saved connection when it names one.
+	defaultFixed *routes.Selection
 	// subdir is the cleaned subdir, checked to exist beneath the resolved working copy.
 	subdir string
+	// releaseSpace ends this create's reservation of the space it starts in (reserveSpaceLaunch),
+	// nil when it holds none. createSession defers it, so it outlasts the meta's publication.
+	releaseSpace func()
+	// sharedSiblings are the parent's other children in the working copy this spawn was let into
+	// (spawnChildWorkingCopy); each is told once the child exists (queueSharedCopyNotice).
+	sharedSiblings []sharedSibling
 
 	// Stage 7's answers: who the session is.
 	name                              string
@@ -220,6 +251,44 @@ func (c *createRun) validateOptions() bool {
 			"this agent kind cannot surface tool approvals to the Console; skip_permissions must stay true")
 		return false
 	}
+	return c.validateSpace()
+}
+
+// validateSpace checks CreateReq.Space before any side effect: a space replaces dir, so it is
+// refused together with any other way of naming the working directory, and an existing space has
+// to exist. The new space itself is made in resolveWorkingCopy.
+func (c *createRun) validateSpace() bool {
+	sp := c.req.Space
+	if sp == nil {
+		return true
+	}
+	if strings.TrimSpace(c.req.Dir) != "" || c.req.Worktree || strings.TrimSpace(c.req.RemoteURL) != "" {
+		httpx.WriteErr(c.w, http.StatusBadRequest, "bad_space", "space cannot be combined with dir, worktree or remote_url")
+		return false
+	}
+	if NormalizeKind(c.req.Kind) == session.KindSSM {
+		httpx.WriteErr(c.w, http.StatusBadRequest, "bad_space", "an SSM session runs on another host, not in a space")
+		return false
+	}
+	sp.Folder = strings.TrimSpace(sp.Folder)
+	if sp.Folder != "" {
+		if strings.TrimSpace(sp.Name) != "" {
+			httpx.WriteErr(c.w, http.StatusBadRequest, "bad_space", "name is for a new space; an existing space is named by folder alone")
+			return false
+		}
+		if _, ok := spacex.Lookup(sp.Folder); !ok {
+			httpx.WriteErr(c.w, http.StatusNotFound, "space_not_found", "no such space: "+sp.Folder)
+			return false
+		}
+		return true
+	}
+	name, ok := spacex.CleanName(sp.Name)
+	if !ok {
+		httpx.WriteErr(c.w, http.StatusBadRequest, "bad_space",
+			fmt.Sprintf("space name is too long (max %d) or contains control characters", spacex.NameMaxRunes))
+		return false
+	}
+	sp.Name = name
 	return true
 }
 
@@ -267,12 +336,12 @@ func createTraitsOf(kind string) (agents.CreateTraits, bool) {
 // createRefusal is the kind's agents.CreatePolicy gate: status 0 passes, otherwise the refusal
 // to write. The member's setting is checked before the model, as it always was.
 func createRefusal(kind, model string) (status int, code, msg string) {
+	if status, code, msg := switchRefusal(kind); status != 0 {
+		return status, code, msg
+	}
 	t, ok := createTraitsOf(kind)
 	if !ok {
 		return 0, "", ""
-	}
-	if t.EnabledPref != "" && !prefOn(t.EnabledPref) {
-		return http.StatusForbidden, t.DisabledCode, t.DisabledMessage
 	}
 	if t.RequiresModel && strings.TrimSpace(model) == "" {
 		return http.StatusBadRequest, "bad_model", t.ModelRequiredMessage
@@ -355,6 +424,11 @@ func (c *createRun) checkModel() bool {
 		httpx.WriteErr(c.w, status, code, msg)
 		return false
 	}
+	// The member's default route (D11b) is applied before the model checks, so a model is judged
+	// against the route the create will run on, as it is for a route the request names.
+	if !c.applyDefaultRoute() {
+		return false
+	}
 	// Models the user disabled (ui-prefs hiddenModels — model_deny.go) are refused for every
 	// kind, before any side effect (clone / worktree). This create is reached not only from
 	// the Console launch flow but from the schedule (CP scheduler) and MCP create_session,
@@ -396,10 +470,57 @@ func (c *createRun) resolveLiveCatalogModel() bool {
 	return true
 }
 
+// ensureWorktree is gitx.EnsureWorktreeNew that remembers a worktree this create made.
+func (c *createRun) ensureWorktree(parent, base, newBranch, folderSeg string) (string, error) {
+	dir, created, err := gitx.EnsureWorktreeNew(parent, base, newBranch, folderSeg)
+	c.createdWorktree = ""
+	if err == nil && created {
+		c.createdWorktree = dir
+	}
+	return dir, err
+}
+
 // resolveWorkingCopy is stage 6: the directory the session will run in — a fresh worktree, a
 // clone, or the dir as sent, resolved against home — then the spawn working-copy check against
 // that RESOLVED dir, then the subdir beneath it. It leaves c.req.Dir resolved and sets c.subdir.
 func (c *createRun) resolveWorkingCopy() bool {
+	// Space-then-start (ADR 0142): the session runs in ~/spaces/<folder>, an existing space or
+	// one made here. validateSpace has refused every other way of naming the dir, so the plain
+	// dir path below takes it from here (existence, the spawn check, the subdir).
+	if sp := c.req.Space; sp != nil {
+		if sp.Folder != "" {
+			// Looked up again: the space can have been removed since validateSpace.
+			existing, ok := spacex.Lookup(sp.Folder)
+			if !ok {
+				httpx.WriteErr(c.w, http.StatusNotFound, "space_not_found", "no such space: "+sp.Folder)
+				return false
+			}
+			// A delete of the space has decided and is moving it away: a session started now would
+			// run in a folder that is gone (the same refusal as a lock on it).
+			if gitx.UnderDeletion(existing.Dir) {
+				httpx.WriteErr(c.w, http.StatusConflict, gitx.ErrCodeDeleteInProgress(), "this space is being deleted")
+				return false
+			}
+			// Two agents in one space edit the same files (#5230): the busy test and this create's
+			// entry into the space run once the subdir is judged (reserveSpace).
+			c.req.Dir = existing.Dir
+		} else {
+			made, err := spacex.CreateClaimed(sp.Name, c.reserveNewSpace)
+			if err != nil {
+				httpx.WriteErr(c.w, http.StatusInternalServerError, "space_create_failed", err.Error())
+				return false
+			}
+			// A create that fails after this point keeps the space it made. Removing it again
+			// is not safe: the space is listed from the moment its marker exists, so another
+			// create can already have started in it, and a launch that succeeded can still
+			// fail to publish its meta. An empty space costs a row in the list, nothing more.
+			c.req.Dir = made.Dir
+		}
+	}
+	c.queueRepo = c.req.QueueDelivery != nil && c.req.Space == nil && strings.TrimSpace(c.req.Dir) != ""
+	if !c.queueDirIsRepository() {
+		return false
+	}
 	// Worktree-then-start: spin a git worktree off an existing working copy (req.Dir =
 	// the parent) and use it as the CWD, so a decided task branches into its own dir +
 	// session without touching the parent's running sessions.
@@ -423,6 +544,7 @@ func (c *createRun) resolveWorkingCopy() bool {
 		var dir string
 		var err error
 		folderSeg := strings.TrimSpace(c.req.Folder) // "" => folder derives from the branch
+		c.nameQueueBranch(parent)
 		if c.req.UseExisting {
 			// "Work on the existing branch": check out req.Branch (local or DWIM-tracked
 			// remote) into the worktree. Reached from the launch dialog's existing-branch mode
@@ -431,14 +553,27 @@ func (c *createRun) resolveWorkingCopy() bool {
 			// git holds a branch in one worktree at a time. Refuse BEFORE any directory or
 			// fetch side effect, naming the copy that has it — worktree add would fail
 			// halfway through otherwise, with a message that doesn't say what to do next.
-			if occ := gitx.WorktreeBranches(parent)[base]; occ != "" {
+			occ := gitx.WorktreeBranches(parent)[base]
+			if occ != "" && !c.queueNamed {
 				gitx.WriteBranchInUse(c.w, base, occ)
 				return false
 			}
-			gitx.EnsureBranchRef(parent, base) // branch pushed since our last fetch => fetch once
-			dir, err = gitx.EnsureWorktree(parent, base, "", "")
-			if err == nil {
-				gitx.FastForwardWorktree(dir) // start at the branch's current tip, not a stale one
+			if occ != "" {
+				// A queue's derived name was taken by another copy since it was chosen (two
+				// deliveries for one item): a name never fails a delivery.
+				slug := randSlug()
+				dir, err = c.ensureWorktree(parent, "", "temp/"+slug, "wip-"+slug)
+			} else {
+				gitx.EnsureBranchRef(parent, base) // branch pushed since our last fetch => fetch once
+				dir, err = c.ensureWorktree(parent, base, "", "")
+			}
+			if occ == "" {
+				if err == nil {
+					gitx.FastForwardWorktree(dir) // start at the branch's current tip, not a stale one
+				} else if c.queueNamed {
+					slug := randSlug()
+					dir, err = c.ensureWorktree(parent, "", "temp/"+slug, "wip-"+slug)
+				}
 			}
 		} else {
 			// Branch naming is deferred: unless the client sends an explicit name we
@@ -450,7 +585,12 @@ func (c *createRun) resolveWorkingCopy() bool {
 				slug := randSlug() // random → skip the collision check
 				nb = "temp/" + slug
 				folderSeg = "wip-" + slug
-			} else if local, remote := gitx.BranchNameStatus(parent, nb); local {
+			} else if local, remote := gitx.BranchNameStatus(parent, nb); (local || remote) && c.queueNamed {
+				// The derived name appeared since nameQueueBranch looked (a delivery for the
+				// same item ran meanwhile): a name never fails a delivery.
+				slug := randSlug()
+				nb, folderSeg = "temp/"+slug, "wip-"+slug
+			} else if local {
 				// A same-named local branch: -b would fail anyway, but stop with a clear
 				// message rather than git's raw error, and let the user pick another name.
 				httpx.WriteErr(c.w, http.StatusConflict, "branch_exists",
@@ -470,13 +610,23 @@ func (c *createRun) resolveWorkingCopy() bool {
 				// The fetch above may have just brought in a same-named remote branch the
 				// check before it could not see; ask again (local refs only, no network).
 				if _, remote := gitx.BranchNameStatus(parent, nb); remote {
-					httpx.WriteErr(c.w, http.StatusConflict, "branch_exists_remote",
-						fmt.Sprintf("a remote branch %q already exists; rename it or work on the existing branch", nb))
-					return false
+					if !c.queueNamed {
+						httpx.WriteErr(c.w, http.StatusConflict, "branch_exists_remote",
+							fmt.Sprintf("a remote branch %q already exists; rename it or work on the existing branch", nb))
+						return false
+					}
+					slug := randSlug()
+					nb, folderSeg = "temp/"+slug, "wip-"+slug
 				}
 			}
 			if err == nil {
-				dir, err = gitx.EnsureWorktree(parent, start, nb, folderSeg)
+				dir, err = c.ensureWorktree(parent, start, nb, folderSeg)
+				if err != nil && c.queueNamed {
+					// git refused the derived name (an existing branch "feature" blocks
+					// "feature/x"): a name never fails a delivery.
+					slug := randSlug()
+					dir, err = c.ensureWorktree(parent, start, "temp/"+slug, "wip-"+slug)
+				}
 			}
 			if err == nil {
 				// Start at origin's tip, the same intent as fastForwardWorktree on the
@@ -519,6 +669,9 @@ func (c *createRun) resolveWorkingCopy() bool {
 		httpx.WriteErr(c.w, http.StatusBadRequest, "bad_dir", "dir does not exist: "+c.req.Dir)
 		return false
 	}
+	if !c.queueDirIsRepository() {
+		return false
+	}
 	// Two agents in one working copy (ADR 0073 decision 7). Checked HERE, against the resolved
 	// req.Dir, because that is the directory the session will actually run in: an empty dir
 	// becomes home and a relative one is joined onto home a few lines above, so comparing the
@@ -526,17 +679,18 @@ func (c *createRun) resolveWorkingCopy() bool {
 	// A worktree launch has replaced req.Dir with the fresh worktree by now and cannot collide,
 	// which is why the check is scoped to the non-worktree case rather than the raw flag.
 	if c.spawnParent != "" && !c.req.Worktree {
-		ref, sharedDir := spawnWorkingCopyCheck(c.req.Dir, c.spawnParent, c.req.AllowSharedWorkingCopy)
+		ref, grant := spawnWorkingCopyCheck(c.req.Dir, c.spawnParent, c.req.AllowSharedWorkingCopy)
 		if ref != nil {
 			httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 			return false
 		}
-		if sharedDir != "" {
+		if grant != nil {
 			// Launch through the canonical spelling so Meta.Dir matches what the delete and
 			// checkout guards compare, and tell the child it is not alone in the checkout. Taken
 			// from the check's own answer: a second liveness read could disagree.
-			c.req.Dir = sharedDir
-			c.req.InitialPrompt = SharedWorkingCopyWarning(c.spawnParent, c.req.InitialPrompt)
+			c.req.Dir = grant.Dir
+			c.req.InitialPrompt = SharedWorkingCopyWarning(c.spawnParent, grant.Siblings, c.req.InitialPrompt)
+			c.sharedSiblings = grant.Siblings
 		}
 	}
 	// Subdir (optional): the CWD narrows to a folder beneath the resolved working copy.
@@ -554,7 +708,51 @@ func (c *createRun) resolveWorkingCopy() bool {
 		return false
 	}
 	c.subdir = subdir
-	return true
+	// The working copy's physical root, and the space it is, are resolved once here and shared by
+	// the subdir check and the reservation: judged on one resolution and reserved on another, a
+	// ~/spaces re-pointed between the two would let the request pass on one space and hold
+	// another. The launch re-resolves the raw dir itself, so a change after this point is still
+	// not caught; closing that needs the driver to start in the verified directory.
+	root := launchRootKey(c.req.Dir, subdir)
+	folder := ""
+	if c.req.Space == nil {
+		folder = spacex.FolderOfReal(root)
+	}
+	// In a space the busy and being-deleted tests looked at the space itself, so a subdir that a
+	// symlink leads out of it (into another space, say) would put an agent where neither looked.
+	if subdir != "" && (c.req.Space != nil || folder != "") && !subdirInSpace(root, c.req.Dir, subdir) {
+		httpx.WriteErr(c.w, http.StatusBadRequest, "bad_subdir",
+			"subdir must stay inside the space; it leads out of it through a symlink: "+subdir)
+		return false
+	}
+	return c.reserveSpace(root, folder)
+}
+
+// queueDirIsRepository refuses a queue's create whose dir is not a repository or a worktree
+// directly under ~/repos: a queue names a repository by folder, and a symlink or a nested folder
+// there could lead it into a space or anywhere else. A space is named by Space, never by dir, and
+// the common bucket sends no dir. It runs on the dir as named and again on the dir the session
+// will start in, so a link put in place while the working copy is resolved is caught too; a dir
+// that cannot be read is refused rather than let through to a later read that may follow a link.
+func (c *createRun) queueDirIsRepository() bool {
+	if !c.queueRepo {
+		return true
+	}
+	dir := c.req.Dir
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(homeDir(), dir)
+	}
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		httpx.WriteErr(c.w, http.StatusBadRequest, "bad_dir", "dir does not exist: "+dir)
+		return false
+	}
+	switch PlaceOf(dir).Kind {
+	case session.PlaceRepo, session.PlaceWorktree:
+		return true
+	}
+	httpx.WriteErr(c.w, http.StatusBadRequest, "queue_dir_not_repository",
+		"a queue runs in a repository directly under ~/repos, and this is not one: "+c.req.Dir)
+	return false
 }
 
 // identify is stage 7: the session's name, kind, title default, label, SSM target, studio and
@@ -573,7 +771,6 @@ func (c *createRun) identify() bool {
 		httpx.WriteErr(c.w, http.StatusConflict, "name_taken", "a session named "+c.name+" already exists")
 		return false
 	}
-
 	c.kind = NormalizeKind(req.Kind)
 	// An SSM session with no client title defaults to "{host alias} @MMDD-HHMM" — a
 	// human-meaningful "target + timestamp" name (vs the generic {home-basename} @… fallback).
@@ -622,13 +819,14 @@ func (c *createRun) identify() bool {
 // studio is bound here, as the last step before the launch.
 func (c *createRun) armMeta() (session.Meta, bool) {
 	req := c.req
+	place := sessionPlaceOf(req.Dir, c.subdir)
 	meta := session.Meta{
 		Name: c.name, Dir: req.Dir, Subdir: c.subdir, Model: req.Model, Effort: req.Effort, Mode: req.Mode, Kind: c.kind, Driver: c.driver, Title: c.title, Color: req.Color, Label: c.label,
 		// Validated in validateRoute and checkRoute; nil stays nil, so a create without a
 		// selection writes the meta it always did.
 		Route:           req.Route.Normalize(),
 		SkipPermissions: req.SkipPermissions,
-		Repo:            filepath.Base(req.Dir), Branch: gitx.GitCurrentBranch(req.Dir),
+		Place:           place, Repo: repoName(place, req.Dir), Branch: gitx.GitCurrentBranch(req.Dir),
 		CreatedAt: time.Now().Format(time.RFC3339), SSM: c.ssm,
 		Origin: c.origin, OriginConv: c.originConv, OriginSession: c.originSession,
 		Studio: c.studio, WorkItem: cleanWorkItemRef(req.WorkItem),
@@ -637,7 +835,29 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 		// and turning contributor mode on is the member's decision (ui_prefs.go's mark gate).
 		MuseContributorMode: contributorModeOn(c.kind),
 	}
+	if c.queueRepo {
+		// Read again after queueDirIsRepository, on the dir itself (the stored place follows a
+		// subdir's launch rule): a working copy replaced by a link since is caught where it is
+		// seen, not launched into.
+		if k := PlaceOf(req.Dir).Kind; k != session.PlaceRepo && k != session.PlaceWorktree {
+			httpx.WriteErr(c.w, http.StatusBadRequest, "queue_dir_not_repository",
+				"a queue runs in a repository directly under ~/repos, and this is not one: "+req.Dir)
+			return session.Meta{}, false
+		}
+	}
+	if c.origin == session.OriginSchedule {
+		meta.ScheduleID = cleanScheduleID(req.ScheduleID)
+	}
+	if c.origin == session.OriginQueue && req.QueueDelivery != nil {
+		meta.QueueCategoryID = cleanQueueCategoryID(req.QueueDelivery.Queue)
+	}
 	applyCreateLinks(&meta, req)
+	// After the route has been checked and bound (checkRoute), before anything starts: the record
+	// is what the session launches on, the resolution the policy judged when it judged one.
+	meta.LaunchRoute = judgedOr(c.judgedLaunch, meta)
+	if req.QueueDelivery != nil {
+		meta.QueueDelivery = req.QueueDelivery.ID
+	}
 	// pending from the first write of the meta: the pane must not offer a resend while the
 	// delivery in launch may still be typing (ADR 0100 decision 2).
 	if strings.TrimSpace(req.InitialPrompt) != "" {
@@ -672,27 +892,85 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 	return meta, true
 }
 
-// publish writes the meta. A move's target is written checked: the move commits, and stops
-// its source, on the strength of that meta, and a target running without one is listed
-// nowhere. Its first prompt follows the write, so a failed write leaves a target that has
-// not been told to work.
+// publish writes the meta before the first prompt or releasing the folder reservation.
 func (c *createRun) publish(m session.Meta) bool {
-	if c.req.name == "" {
-		c.slot.publish(m)
-		return true
+	write := c.slot.publish
+	if c.req.name != "" {
+		write = writeMoveTargetMeta
 	}
-	if err := writeMoveTargetMeta(m); err != nil {
-		log.Printf("move target %s: writing its meta: %v", c.name, err)
-		httpx.WriteErr(c.w, http.StatusInternalServerError, errCodeMetaWriteFailed, "the session started but its meta could not be written: "+err.Error())
+	if err := persistLaunchedMeta(m, write); err != nil {
+		httpx.WriteErr(c.w, http.StatusInternalServerError, errCodeMetaWriteFailed, err.Error())
 		return false
 	}
 	return true
+}
+
+// recordCreator names this session as the creator of the worktree the create made. It runs once
+// the session is started and published: a launch refused after `git worktree add` keeps the "no
+// session" record gitx wrote at creation, and never names a session that does not exist. A failed
+// write only leaves the copy "no session", which clients never treat as proof.
+func (c *createRun) recordCreator() {
+	if c.createdWorktree == "" {
+		return
+	}
+	// The name can have moved to the trash since publication.
+	if _, err := os.Stat(session.MetaPath(c.name)); os.IsNotExist(err) {
+		log.Printf("not recording %s as creator of %s: its meta is not on disk", c.name, c.createdWorktree)
+		return
+	}
+	if err := gitx.WriteWorktreeCreator(c.createdWorktree, c.name); err != nil {
+		log.Printf("recording %s as creator of %s: %v", c.name, c.createdWorktree, err)
+	}
+}
+
+// noticeSharedSiblings queues the shared-copy notice for every sibling this spawn shares a working
+// copy with. It runs once the child is started and published, so a launch refused after the guard
+// tells nobody about a session that does not exist.
+func (c *createRun) noticeSharedSiblings() {
+	if len(c.sharedSiblings) == 0 {
+		return
+	}
+	names := make([]string, 0, len(c.sharedSiblings))
+	for _, s := range c.sharedSiblings {
+		names = append(names, s.Name)
+	}
+	queueSharedCopyNotice(c.spawnParent, c.name, c.req.Dir, names)
 }
 
 // launch is stage 9: start the session, publish its meta, record where its launch task came
 // from, deliver that task, and answer the create.
 func (c *createRun) launch(meta session.Meta) {
 	req, name := c.req, c.name
+	// The credential the session is about to start on must still be the one judged (checkRoute):
+	// the working copy took time, and a login replaced meanwhile is refused, not started. First,
+	// so a refused launch arms nothing.
+	if ref := handoffRefusal(meta); ref != nil {
+		unbindStudioAfterFailedLaunch(c.studio, name)
+		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
+		return
+	}
+	// Held until the process and the meta are published (reserveLaunch); a delete deciding
+	// before then is refused.
+	releaseLaunch, ref := reserveLaunch(meta, nil)
+	if ref != nil {
+		unbindStudioAfterFailedLaunch(c.studio, name)
+		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
+		return
+	}
+	defer releaseLaunch()
+	// dropLedger forgets the ledger armed below when the start itself failed, so no session
+	// came of the create. Publication failures also discard it; no first prompt was sent.
+	dropLedger := func() {}
+	if req.QueueDelivery != nil {
+		// Before anything can start a turn: the ledger counts the starts that follow
+		// (status.FirstTurn). A kind that records no end reason keeps the outcome empty.
+		sid := session.UUID(meta.Dir, name)
+		status.ArmFirstTurn(sid, liveStateTraits(meta.Kind).PolledTurnEnd)
+		dropLedger = func() {
+			status.RemoveFirstTurn(sid)
+			status.RemoveTurnStart(sid)
+		}
+	}
 	if meta.DriverKind() == session.DriverManaged {
 		// managed (docs/log/27 P2): no tmux pane — the driver opens a thread on the shared
 		// runtime. The first prompt needs no boot-screen scraping and can just be sent
@@ -700,20 +978,33 @@ func (c *createRun) launch(meta session.Meta) {
 		d, _ := driverOf(meta)
 		h, err := mcpx.StartManagedSession(d, meta)
 		if err != nil {
+			dropLedger()
 			unbindStudioAfterFailedLaunch(c.studio, name)
 			writeRuntimeErr(c.w, err)
 			return
 		}
 		if !c.publish(meta) {
+			dropLedger()
+			unbindStudioAfterFailedLaunch(c.studio, name)
 			return
 		}
+		releaseLaunch()
+		c.recordCreator()
+		c.noticeSharedSiblings()
 		recordFleetGraphBirth(meta)
 		req.managed = true
 		noteCreateOrigin(name, req, c.spawnParent, c.origin)
 		// The row stays either way: a failed launch task is reported as before.
 		defer chatx.MarkInstrSent(name, req.instr)
 		if p := strings.TrimSpace(req.InitialPrompt); p != "" {
-			if err := h.Send(agents.TurnInput{Prompt: p, Origin: createTurnOrigin(req, c.spawnParent),
+			// The delivery's input carries an id of its own, so the driver's start of exactly this
+			// input is what confirms the first turn (status.FirstTurn).
+			deliveryID := ""
+			if req.QueueDelivery != nil {
+				deliveryID = "q_" + req.QueueDelivery.ID
+			}
+			status.MarkFirstTurnDelivering(session.UUID(meta.Dir, name), deliveryID)
+			if err := h.Send(agents.TurnInput{Prompt: p, ClientMessageID: deliveryID, Origin: createTurnOrigin(req, c.spawnParent),
 				Instr: req.instr, Schedule: scheduleRefOf(req.Source, req.ScheduleID, req.ScheduleSlot)}); err != nil {
 				log.Printf("managed initial prompt %s: %v", name, err)
 				meta.InitialPromptState = session.InitialPromptFailed
@@ -727,13 +1018,19 @@ func (c *createRun) launch(meta session.Meta) {
 		return
 	}
 	if err := launchTmuxFn(meta, req.SSMForceLogin); err != nil {
+		dropLedger()
 		unbindStudioAfterFailedLaunch(c.studio, name)
 		writeTmuxLaunchErr(c.w, err)
 		return
 	}
 	if !c.publish(meta) {
+		dropLedger()
+		unbindStudioAfterFailedLaunch(c.studio, name)
 		return
 	}
+	releaseLaunch()
+	c.recordCreator()
+	c.noticeSharedSiblings()
 	recordFleetGraphBirth(meta)
 
 	// BEFORE the delivery below, not after: the record is what the mirror matches the turn
@@ -746,4 +1043,11 @@ func (c *createRun) launch(meta session.Meta) {
 	}
 
 	c.writeCreated(meta)
+}
+
+// releaseSpaceLaunch ends the space reservation this create holds, if any.
+func (c *createRun) releaseSpaceLaunch() {
+	if c.releaseSpace != nil {
+		c.releaseSpace()
+	}
 }

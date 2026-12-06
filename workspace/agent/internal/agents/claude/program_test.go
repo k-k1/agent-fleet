@@ -2,9 +2,15 @@ package claude
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
 // buildProgram must emit the official fork command on a fork's FIRST launch
@@ -71,6 +77,21 @@ func TestBuildProgramPermissionsOn(t *testing.T) {
 	if strings.Contains(got, "--permission-mode plan") {
 		t.Errorf("normal launch must not start in plan: %q", got)
 	}
+	if !strings.Contains(got, "--permission-mode default") {
+		t.Errorf("permissions-on launch must start in manual mode: %q", got)
+	}
+	// bypass and plan are unchanged.
+	if b := buildProgram("55555555-5555-4555-8555-555555555bym", "", "", "", "", "", true); strings.Contains(b, "--permission-mode") {
+		t.Errorf("bypass launch must not set a permission mode: %q", b)
+	}
+	if p := buildProgram("55555555-5555-4555-8555-555555555pln", "", "", "plan", "", "", false); strings.Contains(p, "--permission-mode default") {
+		t.Errorf("plan launch must not also set default: %q", p)
+	}
+	// An explicit mode in AGENT_CLAUDE_FLAGS is not duplicated.
+	t.Setenv("AGENT_CLAUDE_FLAGS", "--permission-mode acceptEdits")
+	if o := buildProgram("55555555-5555-4555-8555-555555555ovr", "", "", "", "", "", false); strings.Contains(o, "--permission-mode default") {
+		t.Errorf("AGENT_CLAUDE_FLAGS mode overridden: %q", o)
+	}
 }
 
 // TestBuildProgramBlocksNativePeerChannel: claude's own cross-session channel must be
@@ -126,6 +147,19 @@ func launchSettingsOf(t *testing.T, program string) map[string]any {
 // launch shape (new, resume, drifted resume, fork) carries autoMemoryEnabled:false in its one
 // --settings, and with the switch off or unwired none does (ADR 0108 decision 6 step 2). The
 // JSON is decoded, so a malformed constant fails here rather than at claude's start.
+func TestLaunchPinsUsageLimitContinuation(t *testing.T) {
+	t.Setenv("AGENT_SESSION_CMD", "")
+	for _, mode := range []string{"af", "native", "off"} {
+		settings := launchSettingsOf(t, buildProgramPinned([]string{"TEST_ROUTE=kept"}, "sid", "", "", "", "", "", true, false, mode))
+		if got := settings["autoContinueAtUsageLimit"]; got != (mode == "native") {
+			t.Errorf("mode %s: autoContinueAtUsageLimit = %v", mode, got)
+		}
+		if env, _ := settings["env"].(map[string]any); env["TEST_ROUTE"] != "kept" {
+			t.Errorf("mode %s: route settings lost: %v", mode, settings)
+		}
+	}
+}
+
 func TestBuildProgramSwitchesAutoMemoryOffWithAFMemory(t *testing.T) {
 	cfg := isolateSlot(t)
 	t.Cleanup(func() { AutoMemoryOff = nil })
@@ -153,7 +187,7 @@ func TestBuildProgramSwitchesAutoMemoryOffWithAFMemory(t *testing.T) {
 	// The resume shapes must really take the --resume branch, or they would test nothing.
 	for name, id := range map[string]string{"resume": plainSlot, "drifted-resume": testLiveSID} {
 		AutoMemoryOff = nil
-		if got := shapes[name](); !strings.HasPrefix(got, "claude --resume '"+id+"' ") {
+		if got := shapes[name](); !strings.Contains(got, "claude --resume '"+id+"' ") {
 			t.Fatalf("%s: want a resume of %s: %q", name, id, got)
 		}
 	}
@@ -189,5 +223,237 @@ func TestBuildProgramSwitchesAutoMemoryOffWithAFMemory(t *testing.T) {
 	}
 	if strings.Contains(nativePeerSettingsNoAutoMemory, "'") {
 		t.Errorf("settings containing a single quote break under ShellQuote")
+	}
+}
+
+// Prompts on: every launch that starts a conversation carries --permission-mode default, and an
+// ordinary resume of an existing transcript does not (the member's shift+tab choice survives a
+// restart). The first launch of a point fork resumes a transcript that was just written, but is
+// still a fresh start.
+func TestBuildProgramPermissionsOnFreshVersusResume(t *testing.T) {
+	cfg := isolateSlot(t)
+	t.Setenv("AGENT_SESSION_CMD", "")
+	const (
+		newSID    = "aa000000-0000-4000-8000-0000000000new"
+		resumeSID = "aa000000-0000-4000-8000-0000000resume"
+		pointSID  = "aa000000-0000-4000-8000-00000000point"
+	)
+	writeSlotJSONL(t, cfg, "-tmp-repo", resumeSID)
+	writeSlotJSONL(t, cfg, "-tmp-repo", pointSID)
+	const want = "--permission-mode default"
+	cases := []struct {
+		name string
+		got  string
+		has  bool
+	}{
+		{"new", buildProgram(newSID, "", "", "", "", "", false), true},
+		{"whole-conversation fork, first launch", buildProgram(newSID, "", "", "", "", "99999999-9999-4999-8999-999999999999", false), true},
+		{"ordinary resume", buildProgram(resumeSID, "", "", "", "", "", false), false},
+		{"restart of a fork (ForkFrom set, transcript exists)", buildProgram(resumeSID, "", "", "", "", "99999999-9999-4999-8999-999999999999", false), false},
+		{"point fork, first launch", buildProgramPinned(nil, pointSID, "", "", "", "", "99999999-9999-4999-8999-999999999999", false, true), true},
+		{"point fork, later restart", buildProgramPinned(nil, pointSID, "", "", "", "", "99999999-9999-4999-8999-999999999999", false, false), false},
+	}
+	for _, c := range cases {
+		if strings.Contains(c.got, want) != c.has {
+			t.Errorf("%s: contains %q = %v, want %v: %q", c.name, want, !c.has, c.has, c.got)
+		}
+	}
+	for _, name := range []string{"ordinary resume", "point fork, first launch"} {
+		for _, c := range cases {
+			if c.name == name && !strings.Contains(c.got, "claude --resume ") {
+				t.Errorf("%s: expected the resume branch: %q", name, c.got)
+			}
+		}
+	}
+}
+
+// Only a real flag token counts as an explicit mode: a --name that merely contains the text must
+// not suppress the default, and the `=` form is recognised.
+func TestBuildProgramPermissionModeDetection(t *testing.T) {
+	isolateSlot(t)
+	t.Setenv("AGENT_SESSION_CMD", "")
+	got := buildProgram("bb000000-0000-4000-8000-0000000000new", "", "", "", "調査 --permission-mode auto", "", false)
+	if !strings.Contains(got, " --permission-mode default") {
+		t.Errorf("a label containing the flag text suppressed the default: %q", got)
+	}
+	for _, f := range []string{"--permission-mode=acceptEdits", "--verbose\t--permission-mode\tacceptEdits", "'--permission-mode' acceptEdits"} {
+		t.Setenv("AGENT_CLAUDE_FLAGS", f)
+		if got := buildProgram("bb000000-0000-4000-8000-0000000000new", "", "", "", "", "", false); strings.Contains(got, "--permission-mode default") {
+			t.Errorf("AGENT_CLAUDE_FLAGS %q was overridden: %q", f, got)
+		}
+	}
+}
+
+// A quoted value of another flag that holds the text is not an explicit mode.
+func TestBuildProgramPermissionModeQuotedValueIsNotAFlag(t *testing.T) {
+	isolateSlot(t)
+	t.Setenv("AGENT_SESSION_CMD", "")
+	t.Setenv("AGENT_CLAUDE_FLAGS", `--name "調査 --permission-mode auto"`)
+	got := buildProgram("bb000000-0000-4000-8000-0000000000new", "", "", "", "", "", false)
+	if !strings.Contains(got, " --permission-mode default") {
+		t.Errorf("a quoted --name value suppressed the default: %q", got)
+	}
+}
+
+// The word after a single-value option is its value, even when it spells the flag.
+func TestHasPermissionModeFlagSkipsOptionValues(t *testing.T) {
+	for flags, want := range map[string]bool{
+		`--name --permission-mode`:                                      false,
+		`--name --permission-mode --permission-mode`:                    true,
+		`--model opus --permission-mode plan`:                           true,
+		`--name x --permission-mode=plan`:                               true,
+		`--verbose --permission-mode plan`:                              true,
+		`--append-system-prompt --permission-mode -n`:                   false,
+		`--resume --permission-mode plan`:                               true,
+		`-r --permission-mode plan`:                                     true,
+		`--append-system-prompt-file --permission-mode`:                 false,
+		`--system-prompt-file --permission-mode --permission-mode auto`: true,
+		`--json-schema --permission-mode`:                               false,
+	} {
+		if got := hasPermissionModeFlag(flags); got != want {
+			t.Errorf("hasPermissionModeFlag(%q) = %v, want %v", flags, got, want)
+		}
+	}
+}
+
+// A launch retried after the transcript was written (a later step failed) is still the first
+// launch of the point fork and starts in manual mode.
+func TestBuildLaunchPointForkRetryAfterFailureStaysManual(t *testing.T) {
+	cfg := isolateSlot(t)
+	dir := t.TempDir()
+	const srcSid = "11111111-1111-4111-8111-111111111111"
+	var buf strings.Builder
+	for _, ln := range convo(t) {
+		buf.Write(ln)
+		buf.WriteByte('\n')
+	}
+	pdir := filepath.Join(cfg, "projects", "-tmp-x")
+	if err := os.MkdirAll(pdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pdir, srcSid+".jsonl"), []byte(buf.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	off := false
+	m := session.Meta{Kind: session.KindClaude, Name: "pf-retry", Dir: dir, ForkFrom: srcSid, ForkAt: "u2", SkipPermissions: &off}
+	// A project settings file that overrides the route fails the launch after the transcript is
+	// written (settingsConflict runs after MaterializeForkAt).
+	bad := m
+	bad.Route = sel(RouteSubscription, "")
+	conflict := filepath.Join(dir, ".claude", "settings.json")
+	writeFile(t, conflict, `{"env":{"ANTHROPIC_BASE_URL":"https://gateway.invalid"}}`)
+	_, badErr := agentImpl{}.BuildLaunch(bad, agents.LaunchOpts{})
+	var ref *agents.RouteRefusal
+	if !errors.As(badErr, &ref) || ref.Code != routes.CodeRouteSettings {
+		t.Fatalf("first launch err = %v, want a %s refusal", badErr, routes.CodeRouteSettings)
+	}
+	sid := session.UUID(dir, "pf-retry")
+	if !JSONLResumable(sid) {
+		t.Fatal("the failed launch should have left the branch transcript behind")
+	}
+	before, err := os.ReadFile(rawJSONLPaths(sid)[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(conflict); err != nil {
+		t.Fatal(err)
+	}
+	bad.Route = sel(RouteSubscription, "")
+	m = bad
+	retry, err := agentImpl{}.BuildLaunch(m, agents.LaunchOpts{})
+	if err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if !strings.Contains(retry.Program, "claude --resume "+session.ShellQuote(sid)+" ") || strings.Contains(retry.Program, "--fork-session") || !strings.Contains(retry.Program, "--permission-mode default") {
+		t.Errorf("retried first launch lost manual mode: %q", retry.Program)
+	}
+	if after, err := os.ReadFile(rawJSONLPaths(sid)[0]); err != nil || string(after) != string(before) {
+		t.Errorf("the retry must reuse the first transcript unchanged (err=%v)", err)
+	}
+	if retry.OnStarted == nil {
+		t.Fatal("a point-fork first launch must hand the marker clear to the caller")
+	}
+	if err := retry.OnStarted(); err != nil {
+		t.Fatal(err)
+	}
+	next, err := agentImpl{}.BuildLaunch(m, agents.LaunchOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(next.Program, "--permission-mode default") {
+		t.Errorf("a later launch must be a plain resume: %q", next.Program)
+	}
+}
+
+// The production wiring: BuildLaunch computes pointFork before MaterializeForkAt writes the
+// branch transcript, so the first launch of a prompts-on point fork starts in manual mode and
+// the next launch (a plain resume of that transcript) does not.
+func TestBuildLaunchPointForkStartsManualOnlyOnce(t *testing.T) {
+	cfg := isolateSlot(t)
+	dir := t.TempDir()
+	const srcSid = "11111111-1111-4111-8111-111111111111"
+	var buf strings.Builder
+	for _, ln := range convo(t) {
+		buf.Write(ln)
+		buf.WriteByte('\n')
+	}
+	pdir := filepath.Join(cfg, "projects", "-tmp-x")
+	if err := os.MkdirAll(pdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pdir, srcSid+".jsonl"), []byte(buf.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	off := false
+	m := session.Meta{Kind: session.KindClaude, Name: "pf-mode", Dir: dir, ForkFrom: srcSid, ForkAt: "u2", SkipPermissions: &off}
+	first, err := agentImpl{}.BuildLaunch(m, agents.LaunchOpts{})
+	if err != nil {
+		t.Fatalf("first launch: %v", err)
+	}
+	if !strings.Contains(first.Program, "--permission-mode default") {
+		t.Errorf("first point-fork launch must start in manual mode: %q", first.Program)
+	}
+	// The pane never started (OnStarted not called): the marker survives, so a retry is still manual.
+	again, err := agentImpl{}.BuildLaunch(m, agents.LaunchOpts{})
+	if err != nil {
+		t.Fatalf("retry launch: %v", err)
+	}
+	if !strings.Contains(again.Program, "--permission-mode default") {
+		t.Errorf("a launch whose pane never started must stay a first launch: %q", again.Program)
+	}
+	if err := again.OnStarted(); err != nil {
+		t.Fatal(err)
+	}
+	second, err := agentImpl{}.BuildLaunch(m, agents.LaunchOpts{})
+	if err != nil {
+		t.Fatalf("second launch: %v", err)
+	}
+	if !strings.Contains(second.Program, "claude --resume ") || strings.Contains(second.Program, "--permission-mode default") {
+		t.Errorf("a later launch must be a plain resume keeping the recorded mode: %q", second.Program)
+	}
+}
+
+// A marker that cannot be removed must be reported even when the same fault hides it from Read.
+func TestClearPointForkMarkerReportsUnremovable(t *testing.T) {
+	isolateSlot(t)
+	const sid = "33333333-3333-4333-8333-333333333333"
+	if err := clearPointForkMarker(sid); err != nil {
+		t.Fatalf("absent marker: %v", err)
+	}
+	pointForkPending.Write(sid, "1")
+	dir := filepath.Dir(pointForkPending.Path(sid))
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	if err := clearPointForkMarker(sid); err == nil {
+		t.Error("an unremovable marker was reported as cleared")
+	}
+	_ = os.Chmod(dir, 0o755)
+	if err := clearPointForkMarker(sid); err != nil || pointForkPending.Read(sid) != "" {
+		t.Errorf("marker not cleared: %v", err)
 	}
 }

@@ -33,6 +33,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routehealth"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
 )
@@ -247,7 +248,7 @@ var DefaultHeadlessOrder = []string{session.KindClaude, session.KindCodex, sessi
 // points at the CLI the user cares about most.
 func preferredFrom(order []string) string {
 	for _, k := range order {
-		if headlessAgentAvailable(k) {
+		if headlessAgentAvailable(k) && chatKindAllowed(k, "") {
 			return k
 		}
 	}
@@ -355,13 +356,18 @@ type claudeResult struct {
 	TotalCostUSD float64 `json:"total_cost_usd"`
 }
 
-func (ClaudeChat) Send(ctx context.Context, c *ChatConversation, prompt string) (string, error) {
+func (ClaudeChat) Send(ctx context.Context, c *ChatConversation, prompt string) (_ string, err error) {
 	c.StartTurn()
 	// Usage ledger (ADR 0029 §3): the record is deferred at the start of the call, so
 	// exactly one row is left whichever path is taken — success, an error result, a failed
 	// exec or a parse failure.
 	call := usagex.Call{Kind: session.KindClaude, ModelReq: chatModelFor(c, session.KindClaude)}
-	defer usagex.RecordCall(ctx, &call, time.Now())
+	var policyErr error
+	if call.Route, call.Connection, policyErr = chatLaunchChecked(session.KindClaude, ""); policyErr != nil {
+		return "", policyErr
+	}
+	ctx, done := trackCall(ctx, &call, time.Now())
+	defer done(&err)
 	args := []string{"-p", "--output-format", "json", "--dangerously-skip-permissions",
 		"--append-system-prompt", c.personaOf()}
 	args = append(args, "--model", chatModelFor(c, session.KindClaude))
@@ -460,11 +466,16 @@ type streamLine struct {
 	} `json:"event"`
 }
 
-func (ClaudeChat) SendStream(ctx context.Context, c *ChatConversation, prompt string, emit func(ChatStreamEvent)) (string, []chatStep, error) {
+func (ClaudeChat) SendStream(ctx context.Context, c *ChatConversation, prompt string, emit func(ChatStreamEvent)) (_ string, _ []chatStep, err error) {
 	c.StartTurn()
 	// Usage ledger (ADR 0029 §3) — as in Send, exactly one record on every path.
 	call := usagex.Call{Kind: session.KindClaude, ModelReq: chatModelFor(c, session.KindClaude)}
-	defer usagex.RecordCall(ctx, &call, time.Now())
+	var policyErr error
+	if call.Route, call.Connection, policyErr = chatLaunchChecked(session.KindClaude, ""); policyErr != nil {
+		return "", nil, policyErr
+	}
+	ctx, done := trackCall(ctx, &call, time.Now())
+	defer done(&err)
 	// stream-json requires --verbose with -p; --include-partial-messages adds the
 	// per-token text_delta events we forward for live display.
 	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
@@ -603,13 +614,18 @@ func stderrOr(err error, stderr *bytes.Buffer) string {
 //	{"type":"turn.completed","usage":{…}} / {"type":"turn.failed","error":{…}}
 type codexChat struct{}
 
-func (codexChat) Send(ctx context.Context, c *ChatConversation, prompt string) (string, error) {
+func (codexChat) Send(ctx context.Context, c *ChatConversation, prompt string) (_ string, err error) {
 	c.StartTurn()
 	// Usage ledger (ADR 0029 §3). Measured: codex puts the model on no event at all, so it is
 	// requested only when -m was passed and degrades to default_unknown otherwise.
 	model := chatModelFor(c, session.KindCodex) // a pin on another kind resolves via this CLI's config
 	call := usagex.Call{Kind: session.KindCodex, ModelReq: model}
-	defer usagex.RecordCall(ctx, &call, time.Now())
+	var policyErr error
+	if call.Route, call.Connection, policyErr = chatLaunchChecked(session.KindCodex, model); policyErr != nil {
+		return "", policyErr
+	}
+	ctx, done := trackCall(ctx, &call, time.Now())
+	defer done(&err)
 	// The default read-only sandbox is exactly the chat contract (no file writes, no
 	// state mutation) — the claude side enforces the same via --disallowedTools. Global
 	// exec flags must precede the resume subcommand (verified live: resume rejects
@@ -799,12 +815,24 @@ func tomlString(s string) string {
 //	(step_start / step_finish / tool events interleave; every event carries sessionID)
 type opencodeChat struct{}
 
-func (opencodeChat) Send(ctx context.Context, c *ChatConversation, prompt string) (string, error) {
+func (opencodeChat) Send(ctx context.Context, c *ChatConversation, prompt string) (_ string, err error) {
 	c.StartTurn()
 	pinned := chatModelFor(c, session.KindOpencode)                   // a pin on another kind resolves via this CLI's config
 	call := usagex.Call{Kind: session.KindOpencode, ModelReq: pinned} // usage ledger (ADR 0029 §3)
-	defer usagex.RecordCall(ctx, &call, time.Now())
+	pin, route, binding, policyErr := opencodeLaunchChecked(pinned)
+	if call.Route, call.Connection = route, binding; policyErr != nil {
+		return "", policyErr
+	}
 	dir := opencodeChatDir(c)
+	spec := opencode.CurrentLaunch()
+	// Under a restriction the run is isolated like the shared serve (opencode.RunPolicyEnv); a
+	// run it refuses is a policy refusal, before any ledger row.
+	env, err := pin.Env(envWith(append(spec.Env(), opencodeConfigEnv(opencodeChatConfig(c))...)...), dir)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrRoutePolicy, err)
+	}
+	ctx, done := trackCall(ctx, &call, time.Now())
+	defer done(&err)
 	args := opencodeRunArgs()
 	if c.OpencodeSessionID != "" {
 		args = append(args, "--session", c.OpencodeSessionID)
@@ -813,15 +841,12 @@ func (opencodeChat) Send(ctx context.Context, c *ChatConversation, prompt string
 		args = append(args, "--model", pinned)
 	}
 	args = append(args, headlessPrompt(c.personaOf(), c.knowledgeDirs(), prompt))
-	spec := opencode.CurrentLaunch()
 	if err := opencode.PrepareStart(spec); err != nil {
 		return "", err
 	}
 	cmd := exec.CommandContext(ctx, spec.Bin, args...)
 	cmd.Dir = dir
-	env := spec.Env()
-	env = append(env, opencodeConfigEnv(opencodeChatConfig(c))...)
-	cmd.Env = envWith(env...)
+	cmd.Env = env
 	out, err := cmd.Output()
 	// Parse BEFORE the error branch: a failed run still prints its events, and both the
 	// reason (turnErr) and whatever tokens it burned are in there.
@@ -1239,12 +1264,17 @@ func opencodeErrText(name, msg, ref string) string {
 // No usage events, so the context gauge stays empty (Context = nil).
 type agyChat struct{}
 
-func (agyChat) Send(ctx context.Context, c *ChatConversation, prompt string) (string, error) {
+func (agyChat) Send(ctx context.Context, c *ChatConversation, prompt string) (_ string, err error) {
 	c.StartTurn()
 	// Usage ledger (ADR 0029 §3): agy returns plain text only, so measured=none — the tokens
 	// are "not measured" rather than 0, and only the call count is recorded.
 	call := usagex.Call{Kind: session.KindAgy, ModelReq: chatModelFor(c, session.KindAgy), Measured: usagex.MeasuredNone}
-	defer usagex.RecordCall(ctx, &call, time.Now())
+	var policyErr error
+	if call.Route, call.Connection, policyErr = chatLaunchChecked(session.KindAgy, ""); policyErr != nil {
+		return "", policyErr
+	}
+	ctx, done := trackCall(ctx, &call, time.Now())
+	defer done(&err)
 	home, wd, err := chatAgyHome(c)
 	if err != nil {
 		// Never fall back to the real HOME: the MCP/permission config is global
@@ -1609,16 +1639,21 @@ type cursorResult struct {
 	} `json:"usage"`
 }
 
-func (cursorChat) Send(ctx context.Context, c *ChatConversation, prompt string) (string, error) {
+func (cursorChat) Send(ctx context.Context, c *ChatConversation, prompt string) (_ string, err error) {
 	c.StartTurn()
 	// Usage ledger (ADR 0029 §3). Measured: cursor puts no model on its result, so this stops
 	// at requested. "auto" passes no --model, so the resolved model is unknown = default_unknown.
 	call := usagex.Call{Kind: session.KindCursor}
+	var policyErr error
+	if call.Route, call.Connection, policyErr = chatLaunchChecked(session.KindCursor, ""); policyErr != nil {
+		return "", policyErr
+	}
 	pinned := chatModelFor(c, session.KindCursor) // a pin on another kind resolves via this CLI's config
 	if pinned != "" && pinned != "auto" {
 		call.ModelReq = pinned
 	}
-	defer usagex.RecordCall(ctx, &call, time.Now())
+	ctx, done := trackCall(ctx, &call, time.Now())
+	defer done(&err)
 	args := cursorChatBaseArgs()
 	if m := pinned; m != "" && m != "auto" { // "auto" = cursor's default = no --model
 		args = append(args, "--model", m)
@@ -2314,7 +2349,13 @@ func oneShotRunOn(ctx context.Context, kind, feature string, tier OneShotTier, p
 	// widening the return value keeps the four call sites untouched, since the recording point
 	// is in here anyway.
 	call := usagex.Call{}
-	defer usagex.RecordCall(ctx, &call, time.Now())
+	// A call the credential policy refused ran nothing and costs nothing: it leaves no row.
+	started := time.Now()
+	defer func() {
+		if !errors.Is(err, ErrRoutePolicy) {
+			usagex.RecordCall(ctx, &call, started)
+		}
+	}()
 	defer func() { ranKind, model = call.Kind, call.ModelReq }()
 	selected, configured := resolveOneShotModel(feature, tier, kind)
 	selected = strings.TrimSpace(selected)
@@ -2333,6 +2374,17 @@ func oneShotRunOn(ctx context.Context, kind, feature string, tier OneShotTier, p
 		call.Kind = kind
 		return "", "", "", fmt.Errorf("AI assist cannot run on %q", kind)
 	}
+	if !chatLaunchLater[kind] {
+		var policyErr error
+		if call.Route, call.Connection, policyErr = chatLaunchChecked(kind, selected); policyErr != nil {
+			call.Kind = kind
+			return "", "", "", policyErr
+		}
+	}
+	// A kind judged in its runner names its route there (routepolicy.CallFrom): until then the
+	// call counts as on a route a restriction does not allow.
+	ctx, done := trackRoute(ctx, call.Route, nil, time.Time{}) // the row is recorded above
+	defer done(&err)
 	out, e := r.runOneShot(ctx, &call, run)
 	return out, "", "", e
 }
@@ -2368,6 +2420,23 @@ func oneShotOnCodex(ctx context.Context, call *usagex.Call, run oneShotRun) (str
 	return reply, err
 }
 
+// opencodeOneShotModel is the model an opencode one-shot passes (the recommendation when the
+// settings name none), set on the call with the route and binding resolved on that model:
+// opencode's route follows the model's provider, so it is resolved again here, not on the model
+// oneShotRunOn saw before the recommendation (ADR 0138 D2).
+func opencodeOneShotModel(call *usagex.Call, selected string, configured bool, kind string, tier OneShotTier) (opencode.RunPin, string, error) {
+	m := selected
+	if !configured {
+		m = recommendedOneShotModel(kind, tier) // AF_TITLE_MODEL_OPENCODE first, as for "recommended"
+	}
+	if m != "" {
+		call.ModelReq = m
+	}
+	pin, route, binding, err := opencodeLaunchChecked(m)
+	call.Route, call.Connection = route, binding
+	return pin, m, err
+}
+
 // oneShotOnOpencode runs one one-shot on opencode (oneShotRunOn).
 func oneShotOnOpencode(ctx context.Context, call *usagex.Call, run oneShotRun) (string, error) {
 	selected, configured, tier, persona, prompt, kind := run.selected, run.configured, run.tier, run.persona, run.prompt, run.kind
@@ -2387,13 +2456,15 @@ func oneShotOnOpencode(ctx context.Context, call *usagex.Call, run oneShotRun) (
 	// it, while the configured default answers fine (measured 2026-07-25). A hard failure of
 	// title/branch/reply suggestions is worse than their token cost, so opencode keeps the
 	// user's default unless AF_TITLE_MODEL_OPENCODE names something explicitly.
-	m := selected
-	if !configured {
-		m = recommendedOneShotModel(kind, tier) // AF_TITLE_MODEL_OPENCODE first, as for "recommended"
+	pin, m, err := opencodeOneShotModel(call, selected, configured, kind, tier)
+	if err != nil {
+		return "", err
+	}
+	if t := routepolicy.CallFrom(ctx); t != nil {
+		t.SetRoute(call.Route)
 	}
 	if m != "" {
 		args = append(args, "--model", m)
-		call.ModelReq = m
 	}
 	args = append(args, headlessPrompt(persona, nil, prompt))
 	if err := opencode.PrepareStart(spec); err != nil {
@@ -2401,7 +2472,9 @@ func oneShotOnOpencode(ctx context.Context, call *usagex.Call, run oneShotRun) (
 	}
 	cmd := exec.CommandContext(ctx, spec.Bin, args...)
 	cmd.Dir = chatWorkdir()
-	cmd.Env = envWith(env...)
+	if cmd.Env, err = pin.Env(envWith(env...), cmd.Dir); err != nil {
+		return "", fmt.Errorf("%w: %v", ErrRoutePolicy, err)
+	}
 	out, err := cmd.Output()
 	reply, sesID, reportedModel, turnErr, usage := parseOpencodeRunEvents(out)
 	if err != nil {
@@ -2418,11 +2491,14 @@ func oneShotOnOpencode(ctx context.Context, call *usagex.Call, run oneShotRun) (
 	// don't pile "New session…" rows into the shared store. Best-effort, detached
 	// from ctx (the reply is already in hand; cleanup shouldn't be cancelled).
 	if sesID != "" {
+		// The environment is read here, not in the goroutine that outlives the call: it reads
+		// the credential policy (keyEnv), which a caller's state may no longer match later.
+		delEnv := envWith(spec.Env()...)
 		go func() {
 			// --standalone: not the background service.
 			cl := exec.Command(spec.Bin, "session", "delete", "--standalone", sesID)
 			cl.Dir = chatWorkdir()
-			cl.Env = envWith(spec.Env()...)
+			cl.Env = delEnv
 			_ = cl.Run()
 		}()
 	}

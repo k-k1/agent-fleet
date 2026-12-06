@@ -163,6 +163,40 @@ func TestLookupNeverWaitsAndBatchesOneCall(t *testing.T) {
 	}
 }
 
+func TestPeekAnswersWithoutAskingOrRefreshing(t *testing.T) {
+	var calls atomic.Int32
+	srv := server(t, &calls, http.StatusOK, nil)
+	c := newTestCache(srv.URL, "tok")
+	keys := []Key{{Repo: "o/r", Branch: "a"}}
+	if got := c.Peek(keys); len(got) != 0 || calls.Load() != 0 {
+		t.Fatalf("Peek = %v, calls %d: a key never looked up answers nothing and asks nothing", got, calls.Load())
+	}
+	now := time.Now()
+	c.Lookup(keys, now)
+	want := c.Peek(keys)[keys[0]]
+	if want == nil {
+		t.Fatal("Peek answered nothing, want the answer Lookup stored")
+	}
+	// Stale, and peeked: the same answer, nothing asked, the key not counted as asked.
+	e := c.entries[keys[0]]
+	e.fetched = e.fetched.Add(-2 * settledTTL)
+	asked := e.asked
+	if got := c.Peek(keys)[keys[0]]; got != want {
+		t.Fatalf("Peek of a stale entry = %v, want the stored answer", got)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("calls = %d, want Peek to start no refresh of a stale entry", n)
+	}
+	if !e.asked.Equal(asked) {
+		t.Error("Peek counted the key as asked")
+	}
+	// Lookup of the same stale entry does refresh: the check above can fail.
+	c.Lookup(keys, now.Add(time.Second))
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("calls = %d after a Lookup of the stale entry, want 2", n)
+	}
+}
+
 func TestLookupHoldsOffAfterTheRateLimit(t *testing.T) {
 	var calls atomic.Int32
 	srv := server(t, &calls, http.StatusForbidden, map[string]string{"Retry-After": "600"})
@@ -172,6 +206,69 @@ func TestLookupHoldsOffAfterTheRateLimit(t *testing.T) {
 	c.Lookup(keys, time.Now())
 	if n := calls.Load(); n != 1 {
 		t.Fatalf("calls = %d, want 1: the second lookup must wait out Retry-After", n)
+	}
+}
+
+// LookupHeld says when keys that were due got no refresh: a caller taking turns over its keys
+// must not count that ask as a turn.
+func TestLookupHeldReportsADueAskThatStartedNoRefresh(t *testing.T) {
+	var calls atomic.Int32
+	srv := server(t, &calls, http.StatusForbidden, map[string]string{"Retry-After": "600"})
+	c := newTestCache(srv.URL, "tok")
+	a, b := []Key{{Repo: "o/r", Branch: "a"}}, []Key{{Repo: "o/r", Branch: "b"}}
+	now := time.Now()
+	if _, held := c.LookupHeld(a, now); held {
+		t.Fatal("held = true for the ask that started the refresh")
+	}
+	if !c.Holding(now) {
+		t.Fatal("Holding = false during the backoff")
+	}
+	if _, held := c.LookupHeld(b, now); !held || calls.Load() != 1 {
+		t.Fatalf("held = %v, calls %d: a due key asked during the backoff is held", held, calls.Load())
+	}
+	c.mu.Lock()
+	c.holdUntil = time.Time{}
+	c.inflight = true
+	c.mu.Unlock()
+	if _, held := c.LookupHeld(b, now); !held || !c.Holding(now) {
+		t.Fatal("held = false while a refresh is in flight")
+	}
+	c.mu.Lock()
+	c.inflight = false
+	c.entries[b[0]].fetched, c.entries[b[0]].pr = now, &PR{State: "open"}
+	c.holdUntil = now.Add(time.Hour)
+	c.mu.Unlock()
+	if _, held := c.LookupHeld(b, now); held {
+		t.Fatal("held = true for a fresh key: nothing was due")
+	}
+	if c.Holding(now.Add(2 * time.Hour)) {
+		t.Fatal("Holding = true once the backoff has passed")
+	}
+}
+
+// PeekAsked keeps an entry a backoff keeps from being asked: a Lookup of another key an hour on
+// would otherwise forget it.
+func TestPeekAskedKeepsTheEntryAndStartsNothing(t *testing.T) {
+	var calls atomic.Int32
+	srv := server(t, &calls, http.StatusOK, nil)
+	c := newTestCache(srv.URL, "tok")
+	a, b := []Key{{Repo: "o/r", Branch: "a"}}, []Key{{Repo: "o/r", Branch: "b"}}
+	now := time.Now()
+	c.Lookup(a, now)
+	want := c.Peek(a)[a[0]]
+	if want == nil || calls.Load() != 1 {
+		t.Fatalf("Lookup stored %v, calls %d", want, calls.Load())
+	}
+	later := now.Add(forgetAfter - time.Minute)
+	if got := c.PeekAsked(append(a, b...), later)[a[0]]; got != want {
+		t.Fatalf("PeekAsked = %v, want the stored answer", got)
+	}
+	if calls.Load() != 1 || c.entries[b[0]] != nil {
+		t.Fatalf("calls %d, entry for b %v: PeekAsked starts no refresh and makes no entry", calls.Load(), c.entries[b[0]])
+	}
+	c.Lookup(b, now.Add(forgetAfter+time.Minute))
+	if c.Peek(a)[a[0]] == nil {
+		t.Fatal("the entry PeekAsked counted as asked was forgotten")
 	}
 }
 
@@ -627,5 +724,401 @@ func TestFetchAnswersFromFreshEntriesAndRespectsTheHold(t *testing.T) {
 	c.mu.Unlock()
 	if _, err := c.Fetch(context.Background(), []Key{k}); err == nil || calls.Load() != 1 {
 		t.Fatalf("Fetch ignored the hold: calls=%d err=%v", calls.Load(), err)
+	}
+}
+
+// A "no PR" cached before the lower bound is asked again however fresh it is, and the answer after
+// it is the one returned: a queue's PR snapshot never counts a "no PR" read before the close.
+func TestFetchSinceAsksAgainForAnEntryOlderThanTheBound(t *testing.T) {
+	var calls atomic.Int32
+	srv := server(t, &calls, http.StatusOK, nil)
+	c := newTestCache(srv.URL, "tok")
+	k := Key{Repo: "o/r", Branch: "a"}
+	t.Setenv("BRANCHPR_TEST_BODY", `{"data":{`+answer("r0", "o", "main", "")+`}}`)
+	c.Lookup([]Key{k}, time.Now()) // the row's entry learns "no PR", fresh for settledTTL
+	if calls.Load() != 1 {
+		t.Fatalf("calls = %d", calls.Load())
+	}
+	closed := time.Now().Add(time.Millisecond)
+	time.Sleep(2 * time.Millisecond)
+	if got, err := c.FetchSince(context.Background(), []Key{k}, time.Time{}); err != nil || got[k] != nil || calls.Load() != 1 {
+		t.Fatalf("without a bound the fresh entry answers: %+v %v calls=%d", got, err, calls.Load())
+	}
+	t.Setenv("BRANCHPR_TEST_BODY", `{"data":{`+answer("r0", "o", "main", prNode(7, "OPEN", false, "o", ""))+`}}`)
+	got, err := c.FetchSince(context.Background(), []Key{k}, closed)
+	if err != nil || calls.Load() != 2 || got[k] == nil || got[k].Number != 7 {
+		t.Fatalf("FetchSince = %+v, %v, calls=%d: a no-PR from before the bound was used", got[k], err, calls.Load())
+	}
+	// The new answer is after the bound: a second read is served from the cache.
+	if _, err := c.FetchSince(context.Background(), []Key{k}, closed); err != nil || calls.Load() != 2 {
+		t.Fatalf("an answer after the bound was asked again: calls=%d err=%v", calls.Load(), err)
+	}
+}
+
+// An answer counts from when its call was sent: a "no PR" whose call was in flight when the
+// bound passed is asked again, however late it arrived.
+func TestFetchSinceCountsFromTheCallNotTheAnswer(t *testing.T) {
+	c := newTestCache("http://unused", "tok")
+	k := Key{Repo: "o/r", Branch: "a"}
+	var closed time.Time
+	calls := 0
+	c.fetch = func(_ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
+		calls++
+		if calls == 1 {
+			time.Sleep(2 * time.Millisecond)
+			closed = time.Now() // the delivery closes while the call is in flight
+			time.Sleep(2 * time.Millisecond)
+			return map[Key]*PR{}, nil, 0, nil
+		}
+		return map[Key]*PR{k: {Number: 3, State: "open"}}, nil, 0, nil
+	}
+	c.Lookup([]Key{k}, time.Now())
+	got, err := c.FetchSince(context.Background(), []Key{k}, closed)
+	if err != nil || calls != 2 || got[k] == nil {
+		t.Fatalf("FetchSince = %+v, %v, calls=%d: an answer sent before the bound was used", got[k], err, calls)
+	}
+}
+
+// A branch entry handed a PR's answer by a read of that PR's number is not a fresh read of the
+// branch: the branch may have a newer PR.
+func TestFetchSinceAsksTheBranchItselfAgain(t *testing.T) {
+	c := newTestCache("http://unused", "tok")
+	branch, old := Key{Repo: "o/r", Branch: "a"}, Key{Repo: "o/r", Number: 10}
+	calls := 0
+	c.fetch = func(_ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
+		calls++
+		out := map[Key]*PR{}
+		for _, k := range keys {
+			if k == branch && calls > 2 {
+				out[k] = &PR{Number: 11, State: "open"}
+			} else {
+				out[k] = &PR{Number: 10, State: "merged"}
+			}
+		}
+		return out, nil, 0, nil
+	}
+	c.Lookup([]Key{branch}, time.Now()) // the branch's entry holds #10
+	time.Sleep(2 * time.Millisecond)
+	closed := time.Now()
+	time.Sleep(2 * time.Millisecond)
+	if _, err := c.Fetch(context.Background(), []Key{old}); err != nil { // a watch reads #10 by number
+		t.Fatal(err)
+	}
+	got, err := c.FetchSince(context.Background(), []Key{branch}, closed)
+	if err != nil || calls != 3 || got[branch] == nil || got[branch].Number != 11 {
+		t.Fatalf("FetchSince = %+v, %v, calls=%d: the branch was answered by another key's read", got[branch], err, calls)
+	}
+}
+
+// A stored answer carries when its call was sent, not when it arrived or was looked up: a PR link
+// records its facts "as of" this time, and a cached answer served later is no newer.
+func TestStoredAnswerCarriesWhenItsCallWasSent(t *testing.T) {
+	c := newTestCache("http://unused", "tok")
+	branch, num := Key{Repo: "o/r", Branch: "a"}, Key{Repo: "o/r", Number: 3}
+	var sentAfter, answeredBefore time.Time
+	c.fetch = func(_ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
+		time.Sleep(2 * time.Millisecond)
+		answeredBefore = time.Now()
+		pr := &PR{Number: 3, State: "open"}
+		out := map[Key]*PR{}
+		for _, k := range keys {
+			out[k] = pr // one answer for both keys: stamped once, on its first store
+		}
+		return out, nil, 0, nil
+	}
+	sentAfter = time.Now()
+	c.Lookup([]Key{branch, num}, time.Now())
+	got := c.Lookup([]Key{branch, num}, time.Now().Add(time.Minute))
+	pr := got[branch]
+	if pr == nil || got[num] == nil {
+		t.Fatalf("answers=%v, want both keys answered", got)
+	}
+	if pr.ObservedAt.IsZero() || pr.ObservedAt.Before(sentAfter) || !pr.ObservedAt.Before(answeredBefore) {
+		t.Fatalf("ObservedAt=%v, want the send time in [%v, %v)", pr.ObservedAt, sentAfter, answeredBefore)
+	}
+	if !got[num].ObservedAt.Equal(pr.ObservedAt) {
+		t.Fatalf("by number ObservedAt=%v, want the same read's time %v", got[num].ObservedAt, pr.ObservedAt)
+	}
+}
+
+// Two calls for one PR answering out of order: the background refresh sent first arrives last,
+// and must not put its older read back over the Fetch that was sent after it.
+func TestAnOlderAnswerArrivingLateDoesNotReplaceANewerOne(t *testing.T) {
+	c := newTestCache("http://unused", "tok")
+	branch, num := Key{Repo: "o/r", Branch: "a"}, Key{Repo: "o/r", Number: 3}
+	inA, releaseA, doneA := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	c.fetch = func(_ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
+		out := map[Key]*PR{}
+		if calls.Add(1) == 2 { // A: the background refresh, read while CI re-ran
+			close(inA)
+			<-releaseA
+			for _, k := range keys {
+				out[k] = &PR{Number: 3, State: "open", Checks: "pending"}
+			}
+			return out, nil, 0, nil
+		}
+		for _, k := range keys { // the first read, and B: the watch's fetch after the re-run passed
+			out[k] = &PR{Number: 3, State: "open", Checks: "success"}
+		}
+		return out, nil, 0, nil
+	}
+	c.Lookup([]Key{branch}, time.Now()) // the branch holds #3, green
+	c.Async = func(f func()) {
+		go func() { f(); close(doneA) }()
+	}
+	c.Lookup([]Key{branch}, time.Now().Add(openTTL)) // stale: A starts
+	<-inA
+	time.Sleep(2 * time.Millisecond)
+	got, err := c.FetchSince(context.Background(), []Key{num}, time.Time{})
+	if err != nil || got[num] == nil || got[num].Checks != "success" {
+		t.Fatalf("FetchSince = %+v, %v, want B's success", got[num], err)
+	}
+	close(releaseA)
+	<-doneA
+	now := time.Now()
+	for _, k := range []Key{branch, num} {
+		if pr := c.Lookup([]Key{k}, now)[k]; pr == nil || pr.Checks != "success" {
+			t.Fatalf("%+v answers %+v, want B's newer success kept over A's late pending", k, pr)
+		}
+	}
+}
+
+// outOfOrderFetch answers a call that names slow after release is closed (signalling in once it
+// is inside), and any other call at once; answer gives each key's PR.
+func outOfOrderFetch(c *Cache, slow Key, in, release chan struct{}, answer func(k Key, slow bool) *PR) {
+	c.fetch = func(_ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
+		isSlow := len(keys) == 1 && keys[0] == slow
+		if isSlow {
+			close(in)
+			<-release
+		}
+		out := map[Key]*PR{}
+		for _, k := range keys {
+			out[k] = answer(k, isSlow)
+		}
+		return out, nil, 0, nil
+	}
+}
+
+// A branch's own read says which PR it names: a later read of the old PR by number, answering
+// first, must not hide the new PR the branch's slower read found.
+func TestABranchsOwnLateReadOfANewPRIsKept(t *testing.T) {
+	c := newTestCache("http://unused", "tok")
+	branch, old := Key{Repo: "o/r", Branch: "a"}, Key{Repo: "o/r", Number: 10}
+	in, release := make(chan struct{}), make(chan struct{})
+	outOfOrderFetch(c, branch, in, release, func(k Key, slow bool) *PR {
+		if slow {
+			return &PR{Number: 11, State: "open"} // the branch has a new PR
+		}
+		return &PR{Number: 10, State: "merged"}
+	})
+	c.mu.Lock() // the branch already names #10, read a while ago
+	e := &entry{asked: time.Now()}
+	c.entries[branch] = e
+	c.storeLocked(branch, e, &PR{Number: 10, State: "merged"}, time.Now().Add(-time.Hour))
+	c.mu.Unlock()
+	time.Sleep(2 * time.Millisecond)
+	since := time.Now()
+	type res struct {
+		got map[Key]*PR
+		err error
+	}
+	done := make(chan res)
+	go func() {
+		got, err := c.FetchSince(context.Background(), []Key{branch}, since)
+		done <- res{got, err}
+	}()
+	<-in
+	time.Sleep(2 * time.Millisecond)
+	if _, err := c.Fetch(context.Background(), []Key{old}); err != nil { // a watch reads #10, answering first
+		t.Fatal(err)
+	}
+	close(release)
+	r := <-done
+	if r.err != nil || r.got[branch] == nil || r.got[branch].Number != 11 {
+		t.Fatalf("FetchSince = %+v, %v, want the branch's own answer #11", r.got[branch], r.err)
+	}
+	if pr := c.Lookup([]Key{branch}, time.Now())[branch]; pr == nil || pr.Number != 11 {
+		t.Fatalf("branch answers %+v, want #11", pr)
+	}
+}
+
+// A key not yet bound to the PR takes the newest read of it another key already holds, in both
+// directions: a slow branch read after a faster number read, and a slow number read after a
+// faster branch read.
+func TestALateReadOfAColdKeyTakesTheNewestSnapshotOfItsPR(t *testing.T) {
+	branch, num := Key{Repo: "o/r", Branch: "a"}, Key{Repo: "o/r", Number: 3}
+	answer := func(_ Key, slow bool) *PR {
+		if slow {
+			return &PR{Number: 3, State: "open", Checks: "pending"}
+		}
+		return &PR{Number: 3, State: "open", Checks: "success"}
+	}
+	for _, tc := range []struct {
+		name       string
+		slow, fast Key
+	}{{"slow branch", branch, num}, {"slow number", num, branch}} {
+		c := newTestCache("http://unused", "tok")
+		in, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		outOfOrderFetch(c, tc.slow, in, release, answer)
+		go func() {
+			defer close(done)
+			_, _ = c.Fetch(context.Background(), []Key{tc.slow})
+		}()
+		<-in
+		time.Sleep(2 * time.Millisecond)
+		if _, err := c.Fetch(context.Background(), []Key{tc.fast}); err != nil {
+			t.Fatal(err)
+		}
+		close(release)
+		<-done
+		for _, k := range []Key{branch, num} {
+			if pr := c.Lookup([]Key{k}, time.Now())[k]; pr == nil || pr.Checks != "success" {
+				t.Errorf("%s: %+v answers %+v, want the newer success", tc.name, k, pr)
+			}
+		}
+	}
+}
+
+// Two reads of the branch itself answering out of order: the one sent later says which PR the
+// branch names now, and the older one's newer news of the old PR still reaches that PR's number key.
+func TestABranchsOlderReadArrivingLateDoesNotRenameItsPR(t *testing.T) {
+	c := newTestCache("http://unused", "tok")
+	branch, old := Key{Repo: "o/r", Branch: "a"}, Key{Repo: "o/r", Number: 10}
+	c.mu.Lock() // a watch holds #10 by number, open, read a while ago
+	e := &entry{asked: time.Now()}
+	c.entries[old] = e
+	c.storeLocked(old, e, &PR{Number: 10, State: "open"}, time.Now().Add(-time.Hour))
+	c.mu.Unlock()
+	in, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	c.fetch = func(_ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
+		n := &PR{Number: 11, State: "open"}
+		if calls.Add(1) == 1 {
+			close(in)
+			<-release
+			n = &PR{Number: 10, State: "merged"} // read after #10 merged, before #11 opened
+		}
+		return map[Key]*PR{branch: n}, nil, 0, nil
+	}
+	c.Async = func(f func()) { go func() { f(); close(done) }() }
+	c.Lookup([]Key{branch}, time.Now())
+	<-in
+	time.Sleep(2 * time.Millisecond)
+	if got, err := c.FetchSince(context.Background(), []Key{branch}, time.Now()); err != nil || got[branch].Number != 11 {
+		t.Fatalf("FetchSince = %+v, %v, want #11", got[branch], err)
+	}
+	close(release)
+	<-done
+	// Inspect the hand-off without letting a stale entry schedule another refresh.
+	c.mu.Lock()
+	currentPR, oldPR := c.entries[branch].pr, c.entries[old].pr
+	c.mu.Unlock()
+	if currentPR == nil || currentPR.Number != 11 {
+		t.Fatalf("branch answers %+v, want #11 kept over the older read of #10", currentPR)
+	}
+	if oldPR == nil || oldPR.State != "merged" {
+		t.Fatalf("#10 by number answers %+v, want the branch's late read of its merge", oldPR)
+	}
+}
+
+// A PR a session row read by branch is the same PR a held link names by number: the link's first
+// read starts from it, with no call of its own and whatever hold the cache is under (#5658).
+func TestANumberKeyStartsFromAnotherKeysReadOfThatPR(t *testing.T) {
+	branch := []Key{{Repo: "o/r", Branch: "a"}} // the server answers it with PR #100
+	c, calls := seeded(t, branch)
+	n := calls.Load()
+	c.holdUntil = time.Now().Add(time.Hour) // a backoff after some other key's failure
+	byNumber := []Key{{Repo: "O/R", Number: 100}}
+
+	if got := c.Peek(byNumber)[byNumber[0]]; got == nil || got.Number != 100 {
+		t.Errorf("Peek of a number key with no entry = %v, want the branch read of #100", got)
+	}
+	if got := c.PeekAsked(byNumber, time.Now())[byNumber[0]]; got == nil || got.Number != 100 {
+		t.Errorf("PeekAsked of a number key with no entry = %v, want the branch read of #100", got)
+	}
+	if c.entries[byNumber[0]] != nil {
+		t.Error("Peek and PeekAsked made an entry for a key nothing looked up")
+	}
+	got, held := c.LookupHeld(byNumber, time.Now())
+	if got[byNumber[0]] == nil || got[byNumber[0]].Number != 100 || !held {
+		t.Errorf("LookupHeld = %v held=%v, want the branch read at once, and the key's own read held back by the hold", got, held)
+	}
+	if calls.Load() != n {
+		t.Errorf("calls = %d, want none while the cache is held", calls.Load()-n)
+	}
+	// Once the hold is over the key is read on its own: the other read may predate the link that
+	// asks, so it is an answer to show, not a fresh read.
+	c.holdUntil = time.Time{}
+	if got, _ := c.LookupHeld(byNumber, time.Now()); got[byNumber[0]] == nil || calls.Load() != n+1 {
+		t.Errorf("after the hold: %v, %d calls, want the seeded answer kept and one call of the key's own", got, calls.Load()-n)
+	}
+	// Another PR's number, and a branch key, get no such start.
+	if got := c.Peek([]Key{{Repo: "o/r", Number: 101}}); len(got) != 0 {
+		t.Errorf("Peek of another PR = %v, want nothing", got)
+	}
+	if got := c.Peek([]Key{{Repo: "o/r", Branch: "b"}}); len(got) != 0 {
+		t.Errorf("Peek of a branch key with no entry = %v, want nothing", got)
+	}
+}
+
+// One alias the provider cannot answer puts that key off for failBackoff, not every key: a link
+// asked for the first time meanwhile is read at once (#5658).
+func TestAKeyTheProviderCouldNotAnswerWaitsAlone(t *testing.T) {
+	var calls atomic.Int32
+	srv := server(t, &calls, http.StatusOK, nil)
+	c := newTestCache(srv.URL, "tok")
+	bad := Key{Repo: "o/r", Number: 5}
+	t.Setenv("BRANCHPR_TEST_BODY", `{"data":{"r0":null},"errors":[{"type":"FORBIDDEN","path":["r0"]}]}`)
+	now := time.Now()
+	c.Lookup([]Key{bad}, now) // fails
+	if c.Holding(now) {
+		t.Fatal("Holding = true after one key failed: the cache must go on serving the others")
+	}
+	n := calls.Load()
+	c.Lookup([]Key{bad}, now.Add(time.Second))
+	if calls.Load() != n {
+		t.Errorf("the failed key was asked again at once, want failBackoff")
+	}
+
+	fresh := Key{Repo: "o/r", Number: 6}
+	t.Setenv("BRANCHPR_TEST_BODY", `{"data":{"r0":{"owner":{"login":"o"},"pullRequest":`+prNode(6, "OPEN", false, "o", "SUCCESS")+`}}}`)
+	c.Lookup([]Key{bad, fresh}, now.Add(2*time.Second))
+	if calls.Load() != n+1 {
+		t.Fatalf("calls = %d, want the new key read at once", calls.Load()-n)
+	}
+	if got := c.Lookup([]Key{fresh}, now.Add(3*time.Second)); got[fresh] == nil {
+		t.Errorf("the new key has no answer after its first read: %v", got)
+	}
+	// The failed key was left out of that call, and comes back after its own wait.
+	n = calls.Load()
+	c.Lookup([]Key{bad}, now.Add(failBackoff+time.Second))
+	if calls.Load() != n+1 {
+		t.Errorf("calls = %d after failBackoff, want the failed key asked again", calls.Load()-n)
+	}
+}
+
+// Fetch leaves a key the provider could not answer out of the call until its own wait is over, and
+// still answers the others (#5658).
+func TestFetchSinceLeavesAKeyWaitingOutItsOwnBackoffOutOfTheCall(t *testing.T) {
+	var calls atomic.Int32
+	srv := server(t, &calls, http.StatusOK, nil)
+	c := newTestCache(srv.URL, "tok")
+	bad, good := Key{Repo: "o/r", Number: 5}, Key{Repo: "o/r", Number: 6}
+	t.Setenv("BRANCHPR_TEST_BODY", `{"data":{"r0":null},"errors":[{"type":"FORBIDDEN","path":["r0"]}]}`)
+	now := time.Now()
+	c.Lookup([]Key{bad}, now) // the background refresh fails the key
+	n := calls.Load()
+	if _, err := c.Fetch(context.Background(), []Key{bad}); err == nil || calls.Load() != n {
+		t.Fatalf("Fetch of the waiting key: err %v, %d calls, want a refusal and no call", err, calls.Load()-n)
+	}
+	t.Setenv("BRANCHPR_TEST_BODY", `{"data":{"r0":{"owner":{"login":"o"},"pullRequest":`+prNode(6, "OPEN", false, "o", "SUCCESS")+`}}}`)
+	got, err := c.Fetch(context.Background(), []Key{bad, good})
+	if err != nil || calls.Load() != n+1 || got[good] == nil || got[good].Number != 6 {
+		t.Fatalf("Fetch = %v, %v, %d calls, want the other key answered in one call", got, err, calls.Load()-n)
+	}
+	if _, ok := got[bad]; ok {
+		t.Errorf("the waiting key is in the result: %v", got[bad])
 	}
 }

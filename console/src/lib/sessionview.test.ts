@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { displayName, elapsedShort, remainingShort, resumeClock, stateInfo, stripLabelTag } from "./sessionview.ts";
+import { displayName, elapsedShort, remainingShort, resumeClock, stateClass, stateInfo, stripLabelTag } from "./sessionview.ts";
 import { t, tCount } from "./i18n/index.ts";
 
 // The state-chip mapping. What is pinned here is that "auth expired" (docs/log/47 §4-8) gets a chip
@@ -161,6 +161,34 @@ describe("stateInfo (carried-over state while stopped)", () => {
   });
 });
 
+// An input that never reached the CLI of a hook-less kind: the Agent settles the session to idle
+// with inputNotDelivered. Without its own chip the row reads "Ready" with an unsent prompt.
+describe("stateInfo (input not delivered)", () => {
+  const flagged = { kind: "copilot", alive: true, state: "idle", inputNotDelivered: true };
+
+  it("replaces the idle chip, with the rail's short form", () => {
+    const st = stateInfo(flagged);
+    expect(st.text).toBe(t("state.input_not_delivered"));
+    expect(st.short).toBe(t("state.input_not_delivered_short"));
+    expect(st.cls).toContain("undelivered");
+  });
+
+  it("goes back to idle once the Agent clears the flag", () => {
+    expect(stateInfo({ ...flagged, inputNotDelivered: false }).text).toBe(t("state.idle"));
+    expect(stateInfo({ ...flagged, inputNotDelivered: undefined }).text).toBe(t("state.idle"));
+  });
+
+  it("yields to running background work and to a working turn", () => {
+    expect(stateInfo({ ...flagged, backgroundBusy: true }).text).toBe(t("state.idle_bg"));
+    expect(stateInfo({ ...flagged, state: "working" }).text).toBe(t("state.working"));
+  });
+
+  it("outranks a pending handoff and watches", () => {
+    expect(stateInfo({ ...flagged, handoffPending: true }).text).toBe(t("state.input_not_delivered"));
+    expect(stateInfo({ ...flagged, watchCount: 2 }).text).toBe(t("state.input_not_delivered"));
+  });
+});
+
 // An unlaunched handoff proposal. A session that hands its next step on goes idle, so its row is
 // the row of a session with nothing left to do — and the proposal itself is a card inside the
 // mirror that raises no notification. Without this chip the work simply stops there.
@@ -215,6 +243,28 @@ describe("stateInfo (idle with live watches)", () => {
     expect(stateInfo({ ...idle, watchCount: 2 }).text).toContain("2");
     expect(stateInfo({ ...idle, watchCount: 1 }).text).toBe(tCount("state.idle_watches", 1));
     expect(stateInfo({ ...idle, watchCount: 2 }).text).not.toBe(t("state.idle"));
+  });
+
+  it("falls back to the row's wakers.listed when watchCount is absent", () => {
+    expect(stateInfo({ ...idle, wakers: { watches: 2, timers: 1, listed: 3 } }).text).toBe(tCount("state.idle_watches", 3));
+    expect(stateInfo({ ...idle, wakers: { watches: 0, timers: 1, listed: 1 } }).text).toBe(tCount("state.idle_watches", 1));
+    // The mirror's live count wins over the row.
+    expect(stateInfo({ ...idle, watchCount: 5, wakers: { watches: 1, timers: 0, listed: 1 } }).text).toBe(tCount("state.idle_watches", 5));
+  });
+
+  it("does not count built-in subscriptions or notices in delivery (listed 0)", () => {
+    expect(stateInfo({ ...idle, wakers: { watches: 1, timers: 0, listed: 0 } }).text).toBe(t("state.idle"));
+  });
+
+  it("never derives a count from watches + timers when an older Agent sends no listed", () => {
+    expect(stateInfo({ ...idle, wakers: { watches: 2, timers: 1 } }).text).toBe(t("state.idle"));
+  });
+
+  it("keeps the plain chip for empty or unknown wakers, and for a stopped session", () => {
+    expect(stateInfo({ ...idle, wakers: { watches: 0, timers: 0 } }).text).toBe(t("state.idle"));
+    expect(stateInfo({ ...idle, wakersUnknown: true }).text).toBe(t("state.idle"));
+    expect(stateInfo({ kind: "claude", alive: false, wakers: { watches: 2, timers: 1, listed: 3 } }).text).toBe(t("state.stopped"));
+    expect(stateInfo({ ...idle, wakers: { watches: 2, timers: 0, listed: 2 }, backgroundBusy: true }).text).not.toBe(tCount("state.idle_watches", 2));
   });
 
   it("is the plain chip with 0 or no watches", () => {
@@ -273,6 +323,15 @@ describe("stripLabelTag", () => {
     expect(stripLabelTag("[AF:日本語] t")).toBe("[AF:日本語] t");
   });
 
+  it("displayName names a space or home session by its directory, which records no repo (#5219)", () => {
+    const at = "2026-08-31T10:22:00Z";
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const name = (o: object) => displayName({ name: "s6bbilu", kind: "codex", createdAt: at, ...o } as any);
+    expect(name({ repo: "", dir: "/home/dev/spaces/notes" })).toBe(name({ repo: "notes" }));
+    expect(name({ repo: "", dir: "/home/dev/spaces/notes" }).startsWith("notes @")).toBe(true);
+    expect(name({ repo: "" }).startsWith("s6bbilu @")).toBe(true);
+  });
+
   it("displayName falls back to the tag-stripped label when there is no title", () => {
     const s = { name: "s6bbilu", kind: "claude", label: "[AF:s6bbilu] agent-fleet @0831-1922" };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -313,5 +372,34 @@ describe("stateInfo (a stopped session with a booked auto-resume)", () => {
     expect(stateInfo({ kind: "codex", alive: false, rateLimitResumeAt: future, carried: "question" }).text).toBe(
       t("state.stopped_question"),
     );
+  });
+});
+
+// A state chip's modifiers are `<block>--<token>`: a bare `.off` / `.question` is a name many
+// feature stylesheets reuse, so each block (chip, card, tab, dot) owns its own.
+describe("stateClass", () => {
+  it("prefixes every token of a stateInfo cls with the block that shows it", () => {
+    expect(stateClass("session-state", "off question")).toBe("session-state session-state--off session-state--question");
+    expect(stateClass("ovw-card", "on")).toBe("ovw-card ovw-card--on");
+  });
+
+  it("copes with a leading space and an empty cls", () => {
+    expect(stateClass("popout-dot", " working")).toBe("popout-dot popout-dot--working");
+    expect(stateClass("popout-dot", "")).toBe("popout-dot");
+  });
+
+  it("keeps every token of the cls stateInfo produces, in order", () => {
+    const cases: [ReturnType<typeof stateInfo>, string][] = [
+      [
+        stateInfo({ kind: "claude", alive: false, resumable: false }),
+        "session-state session-state--off session-state--dead",
+      ],
+      [stateInfo({ kind: "claude", alive: true, state: "auth" }), "session-state session-state--question"],
+      [
+        stateInfo({ kind: "claude", alive: true, state: "limited" }),
+        "session-state session-state--question session-state--limited",
+      ],
+    ];
+    for (const [chip, want] of cases) expect(stateClass("session-state", chip.cls)).toBe(want);
   });
 });

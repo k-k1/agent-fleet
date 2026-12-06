@@ -10,6 +10,7 @@ English | [日本語](0061-work-item-inbox.ja.md)
   **2026-10-05: decision 26 added** — a reference that is not in the inbox is read live too, GitHub only (#1697). It departs narrowly from decision 20.1's "no single-item read for an issue".
   **2026-10-08: decision 27 added** — the same read for a Jira key and a Bitbucket number that are not in the inbox (#1661). Follow-ups: #1661.
   **2026-10-08: decision 28 added** — the Jira connection's project keys let a key link without a cached row of its project (#1899). Not checked against a real Jira site.
+  **2026-11-29: decision 24 amended** — a pull request panel's live read is written into the rail's cached rows and pokes the watches on it (#5501).
 - See also: [0031-mcp-registry.md](0031-mcp-registry.md) (MCP means "each CLI speaks it directly and af only distributes the definitions"; OAuth MCP is a non-goal) / [0036-working-sets.md](0036-working-sets.md) (the unit of "a piece of work") /
   [0055-idle-stop-and-carried-interactions.md](0055-idle-stop-and-carried-interactions.md) (do not keep it warm) / [0052-tenant-git-oauth.md](0052-tenant-git-oauth.md) (the CP passes secrets through and does not hold them) / [0059-repo-import-jobs.md](0059-repo-import-jobs.md) (the relationship between self-running work and the busy check)
 
@@ -350,6 +351,115 @@ Nothing is stored on either side: the CP relays and forgets, and the rail's cach
 rhythm. The cost stays bounded because **a human opening a panel is the only trigger** — unlike the
 list, this never runs on a timer.
 
+*Amended 2026-11-29 (#5501, owner's decision).* "Nothing is stored" no longer holds for the CP. The
+panel, the rail row and the session watches drew one pull request from three reads, so one screen
+showed "CI 8/19" in the panel and "CI 11/19, mergeable" in the watch bar, with the rail up to five
+minutes behind both. Now:
+
+- The CP writes the fields its cached rows already hold (title, state, labels, CI, mergeability)
+  from a pull request's answer into **every** cached row of that pull request. Retention scope does
+  not grow and decision 2 stands: the answer still carries no body, and the rest of it (reviews,
+  diffstat, head SHA, merge gate) is relayed and forgotten. A key with no cached row adds none.
+- Every write of those columns records when the provider was asked (`work_item_cache.observed_at`:
+  the refresh's start time, or the time the CP relayed the panel's request), and a write whose read
+  began earlier than the stored one keeps the stored columns. A refresh in flight cannot roll a
+  live read back, and a live read that answers late cannot roll a newer refresh back. The refresh,
+  the live write and the comment-generation bump take one per-membership lock, so on Postgres a
+  live write cannot land between a refresh's read and its delete. The stamp is the batch's start,
+  not each query's: a live read made while a batch runs wins over that batch for one interval.
+- Only an answer for the provider and key asked for is written (the key compared without case),
+  and of it only what the Agent says it read (`checksRead`, `mergeableRead`): a whole empty CI line
+  (no CI) is written, CI or mergeability whose read failed is kept as stored. The row is still
+  stamped, so a kept column can lag a refresh that read it by one interval.
+- Open: overlapping list refreshes are ordered by commit, not start, per query (#5511); the
+  Console's fallback re-read can land after a newer push frame (#5512); a write after a membership
+  is deleted recreates its generation row (#5513); CI completeness and a per-head CI stamp (#5514).
+- The Agent pokes the GitHub watch source for the pull request after the read, the poke a webhook
+  delivery makes. The watch re-reads with its own conditional request and fires on what it saw, not
+  on the panel's answer.
+
+The trigger is unchanged — only a human opening or retrying a panel — so the cost stays bounded.
+Follow-ups: #5502 (`branchpr` and the Bitbucket watch), #5503 (the watch's reads into the cache),
+#5504 (the panel going stale while checks run), #5505 (one CI fold for the panel and the watch).
+
+*Note 2026-11-29 (#5514, after review of #5506).* CI and mergeability are written only when whole, and
+are ordered apart from the rest of the row:
+
+- A read is "whole" only if every source was read in full. A body that parses is not a read (`{}`,
+  `null`, no array): only a present, empty array is a real "no CI". GitHub needs the check runs, the
+  commit statuses (`total_count` against the page) and, for an open pull request, the workflow runs
+  (a failed read of them drops queued and never-started runs). Bitbucket follows the statuses' `next`
+  for up to four pages, only on its own API host, and the mergeability checks must be a list of checks.
+  A pull request body without the `mergeable` key is not read either (`null` is GitHub's "computing").
+- A red found in a source read in part is still a certain red, so it is written as read, with counts
+  that are a lower bound. Nothing else is certain from a partial read: pending can finish and green can
+  have a red behind it. Such a read leaves the stored CI alone.
+- `checks` and `mergeable` have their own stamp and head (`checks_at`/`checks_head`,
+  `mergeable_at`/`mergeable_head`, 12 lowercase characters of the commit). `observed_at` now orders
+  title, state and labels only. A live read that kept a column does not re-stamp it, so it cannot
+  outrank a refresh that read it; a kept value stored for another known head than the read's is
+  cleared (not read) rather than shown for the new head, and an unknown head on either side keeps it.
+  The list refresh sends the head it read CI for (`ciHead`: GraphQL's head commit, Bitbucket's source
+  hash) and its carry-over compares each column by its own stamp. An Agent that sends no `ciHead`
+  stores no head and behaves as before. No extra provider call is made for the list.
+  Heads are ordered apart from the values: `head_seen`/`head_seen_at` hold the newest known head any
+  read saw, and a read of an older head than one seen after it stores no CI (live and refresh alike).
+  Clearing a value of another head leaves it with no stamp, so a read of the new head wins in either
+  order of arrival and no choice among rows prefers it to a value another row confirmed, while a
+  confirmed empty read is a stamped value. Counts are required (`total_count` must be
+  present and non-negative, else the page is not whole), drafts are judged against workflow runs like
+  open pull requests, and a red beside an unreadable Bitbucket entry is kept as a lower bound.
+
+*Note 2026-11-29 (#5503, stacked on #5514).* The GitHub watch source reads a watched pull request
+every 15 s while checks run, far more often than the rail refreshes. Its read now reaches the
+rail's cached rows too, with no provider call of its own:
+
+- Path: `POST /internal/watch-reads` on the bridge the subject registration already uses (the
+  workspace's `AF_WATCH_TOKEN`; also on the workspace-only listener). The notification outbox is pulled
+  by the CP and stores durable notifications for devices, and the registration PUT replaces a set on a
+  timer, so neither fits a per-read message.
+- The Agent sends a view only when it differs from the last one the CP accepted (a 304 changes
+  nothing), at most one in flight per subject, and stops asking a CP that answers 404 for 30
+  minutes. The CP writes it through `UpdateWorkItemsLive`, so ordering, heads and the "newer head"
+  suppression of #5514 apply unchanged. A key with no cached row writes nothing, and labels are
+  kept (the watch does not see them). Merged or closed is written as the list writes it.
+- A Partial check view is no confirmed CI line and is kept as stored, except a failure it observed
+  (written with counts as a lower bound, as for the panel). A stale view keeps CI and mergeability.
+- Clock: the read's stamp is the CP's own receipt time minus an age the Agent measures, as a
+  difference between two readings of its own clock, just before the request leaves, minus a 5 s
+  margin for the request's flight (the Agent gives it 5 s). No clock but the CP's is compared with the
+  refresh and live stamps, and a read is never stamped later than it was made, so a refresh that
+  read a newer head while the request was in flight still outranks it. Cost: a watch read loses a tie
+  with a refresh that began within 5 s of it; the next read repairs it.
+- Acknowledgement: the CP answers how many reads changed a row. The Agent records a view as sent
+  only then, and offers an unapplied one again after 2 minutes (a PR not cached yet, a row that is
+  newer), never on every poll and never not at all.
+- Held-back views are per view: an unapplied view waits 2 minutes only for itself, a different view
+  is sent at once, one that arrives while its subject is being sent is kept (the latest) and sent
+  afterwards, and a 2xx counts only with one valid acknowledgement of 0 or 1.
+- What the answer left out is not invented: a pull request without `mergeable` (null is "computing")
+  keeps the rail's mergeability, one without a head leaves CI unconfirmed, one without a state makes
+  no view. A defective check entry is left out of the numbers the rail gets (a lower bound), so a
+  valid failure beside it reads as 1 failed of 1, not 2 of 2; the events' fold is unchanged.
+- Labels have their own stamp (`labels_at`, migration 0183 / 0168): a view that does not see labels
+  advances title and state and leaves labels, so a refresh or panel read that did see them lands
+  whichever arrives last.
+- CI of the view: a failure outranks "running" (the watch bar says running while a check has
+  failed so far, the rail says failure, as the panel's fold does). A partial read writes the
+  observed counts, not the unread ones, as a lower bound. A check answer that was not a whole list
+  (no array or count, an entry without status or conclusion) is `Unverified` in the view and
+  confirms nothing, like Partial; the events' own reading is unchanged.
+- Bounds and trust: a request is one JSON value of at most 20 reads, all validated before any is
+  written, each read costing one token of a 5/s, 40-burst guard. The bridge token proves the caller is
+  that member's workspace, not that a view came from the watch source: any process in the workspace
+  that holds `AF_WATCH_TOKEN` can post a view of a PR for that member. It can change only the member's
+  own cached rows of a PR the member already has, and what it writes is display only (no event, no
+  notification, nothing acts on it), the same standing as the member's own panel read.
+- Not the panel's equal: the watch does not look up queued workflow runs or unreported required
+  contexts (ADR 0133 rule 6.2), so a line it calls passed can read higher than the panel's while
+  such a run exists. The rail then shows what the watch bar shows, as the list's rollup already
+  did. Bitbucket is out of scope (its source reads through `branchpr`).
+
 **24.1. For a pull request the main button is "Open in GitHub / Bitbucket", and starting a session
 folds away.** af holds no diff, no review thread and no comment text, so the honest primary action is
 going to where they are ("we do not build a ticket viewer", decision 1). Starting is **folded, not
@@ -649,3 +759,50 @@ Follow-ups: #3729
 
 Not measured against a real merge: the shape of the 200/202/409 answers is from the documentation; the mergeability
 checks and the branch's strategies were read from a real pull request.
+
+## Note (2026-11-14, ADR 0137): a queue may hold a reference to an item
+
+[ADR 0137](0137-message-queues.md) amends decision 8 in one respect. The work-item section stays its own section and
+its items stay read-only, as decided. A message in a queue may carry a reference to an item (provider, key and URL;
+never the body, so decisions 2 and 5 hold), and the Console may offer "add to queue" on an item (0137 §4). Nothing of
+0137 is built yet (#4150).
+
+## Note (2026-11-18, #4448): the rail no longer folds at 10 rows
+
+Decision 14 amended: the "10 rows by default plus show more (N remaining)" fold is gone, and with it the "show less"
+pinned to the bottom of the rail. The rail draws every row the query returned and the left pane scrolls. On real data
+(150 rows, the work-items view filling the whole left pane) the fold left most of the pane empty and put a press in
+front of every row past the tenth. The in-rail filter (shown past 10 rows), the order and decision 15 (the cap is on the
+fetch, never the display) are unchanged.
+
+## Note (2026-11-23, #4840): Bitbucket pull request status is read per pull request, cached and capped
+
+Decision 17 amended for one case: "one saved query = one provider call" no longer holds for the CI and conflict status of
+Bitbucket rows. Bitbucket Cloud has no bulk endpoint for build statuses or mergeability (only Data Center does), and the
+list carries neither, so the rail would draw nothing where GitHub rows already show both. Once per refresh, after every
+query's list, each open or draft Bitbucket row gets two reads: `/statuses` and `/mergeability/checks`, parsed by the
+detail panel's own parsers.
+
+- The list adds `source.commit.hash` and `destination.commit.hash`. Answers are cached per connection, repository and pull
+  request: the checks keyed by the source hash, the conflict verdict by both hashes. A half is re-read only when its own
+  key changed, so a rail whose answers are all final makes no status calls. Only a final answer is kept: a build still
+  running, a statuses page that has a next page (even when page one already shows a failure, which is shown but not kept),
+  or an "unknown" verdict is shown (or withheld) and read again on the next refresh, within the cap below.
+- At most 10 pull requests are re-read per refresh, counted over all queries together, most recently updated first, 3 at a
+  time. A pull request whose last attempt failed or stayed provisional goes behind those never tried, oldest attempt
+  first, so a persistent error on the newest ten cannot starve the rest. The others keep a valid cached answer or stay "not read" and are reached on a later refresh.
+- Why the cap: repository reads are limited to 1,000 requests per hour per user (OAuth and API tokens), and the same budget
+  serves every query, the detail panel and merges. 10 pull requests are 20 calls per refresh, so a 5-minute refresh
+  spends at most 240 an hour even if every hash changed.
+- A 429 stops further status reads for that refresh, as does `X-RateLimit-NearLimit: true` (under 20 % left) on the list
+  or on a read (including a list that answered 429), noticed when the headers arrive. Atlassian documents the header for scaled access tokens only, so for a
+  user OAuth or API token connection the 429 is the stop that is always there and the header a bonus. Nothing is retried.
+  The reads share one deadline, 20 s after the refresh started, so a stuck read cannot cost the list the Control Plane
+  waits for (it gives the fetch 30 s). The reads reuse the Authorization the list was read with, so enrichment never starts
+  a token refresh of its own.
+- A row shows its status only when both halves were read. A failed or 500 read (custom merge checks that are unavailable
+  answer 500), a truncated or malformed 200, or a statuses page with a next page and no failure leaves the row "not read":
+  no CI mark, no conflict mark, never green. An "unknown" verdict is shown as the rail shows it for GitHub: no mark.
+  The list is never lost to any of it.
+
+Out of scope: Jira, Bitbucket Data Center (which has a bulk endpoint) and the detail panel.

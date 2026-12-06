@@ -214,7 +214,7 @@ describe("model catalogue pane", () => {
     // size, because a number beside bytes nobody will spend is what makes a total untrustworthy.
     const plan = document.querySelector(".engine-plan-files")!;
     expect(plan.textContent).toContain("--clip_l");
-    expect(plan.textContent).toContain("取得なし（配備が持っています）");
+    expect(plan.textContent).toContain("取得なし（デプロイメントが持っています）");
     expect(document.querySelector(".engine-plan-total")?.textContent).toContain("5.4 GB");
     // 🔴 `source` carries two different things and the action is what says which: the upstream
     // for a download, the key the bytes sit at today for a reuse or a move.
@@ -1001,7 +1001,7 @@ describe("registered rows and the bucket", () => {
     apiJSON.mockResolvedValue({ hits: [] });
     await mountRegistered();
     const card = document.querySelector<HTMLElement>('.engine-registered-card[aria-label="split"]')!;
-    expect(card.querySelector("header .warn")?.textContent).toContain("1/2");
+    expect(card.querySelector("header .engines-model-tag--warn")?.textContent).toContain("1/2");
     const parts = card.querySelectorAll<HTMLElement>(".engine-registered-parts li");
     expect(parts).toHaveLength(2);
     // The chip is the mark of a line that needs a hand: the header already counts the parts, so

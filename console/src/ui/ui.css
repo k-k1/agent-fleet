@@ -34,10 +34,10 @@
 .ui-btn-primary {
   background: var(--topbar-accent);
   border-color: var(--topbar-accent);
-  color: var(--on-accent);
+  color: var(--on-topbar-accent, var(--on-accent));
 }
 .ui-btn-primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--topbar-accent) 85%, var(--fg));
+  background: var(--topbar-accent-hover, color-mix(in srgb, var(--topbar-accent) 85%, var(--fg)));
 }
 .ui-btn-ghost {
   background: transparent;
@@ -55,6 +55,73 @@
 .ui-btn-danger:hover:not(:disabled) {
   background: color-mix(in srgb, var(--err) 16%, var(--btn));
   border-color: color-mix(in srgb, var(--err) 65%, transparent);
+}
+
+/* ---- Bare-button variants (ghost / primary / danger) ----
+   The views that host raw <button className="ghost|primary|danger"> markup (the chat and mirror
+   transcripts, the settings modal, the onboarding card) carry `ui-bare-btns` on their root and
+   get those variants skinned here, once, instead of from a feature stylesheet each: the three
+   names would otherwise be styled in every one of those files. `--mirror` / `--shared` /
+   `--settings` pick the primary fill that surface uses. :where() keeps the scope at zero
+   specificity, so ui/Button's .ui-btn-* rules still win where a Button is used. */
+:where(.ui-bare-btns) button.ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+  padding: 2px 6px;
+}
+:where(.ui-bare-btns) button.ghost:hover:not(:disabled) {
+  background: var(--btn);
+  color: var(--fg);
+}
+.btn.xs,
+.ghost.xs {
+  font-size: 11px;
+  padding: 2px 8px;
+}
+:where(.ui-bare-btns--mirror, .ui-bare-btns--shared) button.primary {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+:where(.ui-bare-btns--mirror, .ui-bare-btns--shared) button.primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 85%, #fff);
+}
+/* Chat primary actions (allow / approve and run / send answer / send) follow the theme
+   accent instead of the fixed app blue. */
+.ui-bare-btns--mirror button.primary {
+  background: var(--chat-accent);
+  border-color: var(--chat-accent);
+}
+.ui-bare-btns--mirror button.primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--chat-accent) 82%, #ffffff);
+}
+/* A filled CTA can't be disabled with the shared flat fade: label and fill wash out
+   together, so the send-answer label sat at ~2:1 against its own button and you could not read the
+   action you were waiting to unlock. Give it the plain disabled-button skin instead —
+   still unmistakably unavailable (flat, no hover), but legible. */
+.ui-bare-btns--mirror button.primary:disabled {
+  opacity: 1;
+  background: var(--btn);
+  border-color: var(--btn-border);
+  color: var(--muted);
+}
+
+:where(.ui-bare-btns--settings) button.primary {
+  background: var(--accent);
+  /* --accent is the user's top-bar accent here; the theme's --on-accent is not chosen for it. */
+  color: var(--on-topbar-accent, var(--on-accent));
+  border-color: var(--accent);
+  font-weight: 600;
+}
+:where(.ui-bare-btns--settings) button.primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 85%, #fff);
+}
+:where(.ui-bare-btns--settings) button.danger:hover:not(:disabled) {
+  background: #4a2222;
+  border-color: #6a3030;
+  color: #f3b6b6;
 }
 .ui-iconbtn {
   padding: 3px 6px;
@@ -147,12 +214,7 @@
 }
 .ui-modal .ui-field-label,
 .ui-modal .ui-field-hint,
-.ui-modal .muted,
 .ui-modal .ssm-check,
-.ui-modal .sm-muted,
-.ui-modal .start-row-desc,
-.ui-modal .start-row-meta,
-.ui-modal .start-row-chev,
 .ui-modal .ui-btn-ghost {
   color: var(--dialog-muted);
 }
@@ -411,6 +473,10 @@
   cursor: pointer;
   text-align: left;
 }
+/* The header of a section that is a whole view (ui/Section SoloSection): a title, not a fold. */
+.ui-section-toggle.solo {
+  cursor: default;
+}
 .ui-section-toggle .codicon {
   font-size: 13px;
   color: currentColor;
@@ -487,10 +553,12 @@
   text-align: left;
   white-space: nowrap;
 }
-.ui-menu-item:hover:not(:disabled) {
+.ui-menu-item:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--hover-bg);
 }
-.ui-menu-item:disabled {
+/* aria-disabled keeps the item focusable, so its reason can be read by keyboard. */
+.ui-menu-item:disabled,
+.ui-menu-item[aria-disabled="true"] {
   opacity: 0.4;
   cursor: default;
 }
@@ -514,7 +582,7 @@
 }
 /* Working set toggle rows: the off state keeps the check column's width so
    labels align whether or not the row is a member. */
-.ui-menu .wset-check.off {
+.ui-menu .wset-check.wset-check--off {
   visibility: hidden;
 }
 
@@ -673,10 +741,10 @@
 /* The keyboard's position and the stored selection are different things and can sit on
    different rows, so they read differently: a fill for where the keyboard is, a check for
    what is currently chosen. */
-.model-combo-item.sel {
+.model-combo-item.model-combo-item--sel {
   background: color-mix(in srgb, var(--accent) 14%, var(--bg));
 }
-.model-combo-item.on .model-combo-label {
+.model-combo-item.model-combo-item--on .model-combo-label {
   font-weight: 600;
 }
 .model-combo-mark {
@@ -767,14 +835,14 @@
   gap: 2px;
   white-space: nowrap;
 }
-.ui-seg .seg-btn:hover:not(.active) {
+.ui-seg .seg-btn:hover:not(.seg-btn--active) {
   background: var(--btn-h);
   color: var(--fg);
 }
 /* Selected fill via the --sel-* tokens: a soft top-bar-tinted bg + legible text in dark
    (was a loud var(--accent) block that crushed the label), the soft tint + accent text in
    light. See styles/tokens.css. */
-.ui-seg .seg-btn.active {
+.ui-seg .seg-btn.seg-btn--active {
   background: var(--sel-bg);
   color: var(--sel-fg);
   font-weight: 600;
@@ -783,13 +851,13 @@
   font-size: 10px;
   color: var(--muted);
 }
-.ui-seg .seg-btn.active .seg-sub {
+.ui-seg .seg-btn.seg-btn--active .seg-sub {
   color: inherit;
   opacity: 0.75;
 }
 /* Light: the 10px sub sits on the pale --sel-bg tint — 0.75 of the (already softened)
    --sel-fg drops under 3:1 there; 0.9 keeps it secondary but legible. Dark keeps 0.75. */
-[data-theme="light"] .ui-seg .seg-btn.active .seg-sub {
+[data-theme="light"] .ui-seg .seg-btn.seg-btn--active .seg-sub {
   opacity: 0.9;
 }
 /* Agent picker (Start work / Get started / Handoff). A wrapping grid, not a
@@ -818,7 +886,7 @@
 }
 /* Inactive only — the active button keeps its --sel-fg (else this equal-specificity rule,
    ordered later, overrode the selected color and put light text on the fill). */
-.ui-seg.big .seg-btn:not(.active) {
+.ui-seg.big .seg-btn:not(.seg-btn--active) {
   color: var(--fg);
 }
 .ui-seg.big .seg-ic {
@@ -828,7 +896,7 @@
    the active fill carries its own contrast). */
 /* Hue from tokens.css (--kind); the light-theme var already carries the darker
    hue, so no separate light override is needed here. */
-.ui-seg.big .seg-btn.kind:not(.active) .seg-ic { color: var(--kind); }
+.ui-seg.big .seg-btn.seg-btn--kind:not(.seg-btn--active) .seg-ic { color: var(--kind); }
 
 /* Inline link-styled button (help text and hints that point at another screen). */
 .linklike {
@@ -918,6 +986,19 @@
   white-space: nowrap;
 }
 
+/* small segmented toggle (markdown preview/source in the file header) */
+.seg.sm .seg-btn {
+  padding: 2px 10px;
+  font-size: 11px;
+  /* CJK labels (Preview/Source, 「プレビュー」「ソース」) are breakable per character,
+     which collapses the flex content width and wraps the label; keep each button
+     on one line. */
+  white-space: nowrap;
+}
+.md-toggle {
+  flex: 0 0 auto;
+}
+
 /* ---- Sparkline (ui/Sparkline.tsx) ---- */
 /* currentColor-driven so each host (resource tile, context bar) tints its own trend. */
 .spark {
@@ -995,8 +1076,8 @@
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
-.swatch.active,
-.swatch.active:focus-visible {
+.swatch.swatch--active,
+.swatch.swatch--active:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
@@ -1011,7 +1092,7 @@
 }
 
 /* Warning variant of a field hint (e.g. a stopped send target). */
-.ui-field-hint.warn {
+.ui-field-hint.ui-field-hint--warn {
   color: var(--warn, #e0a030);
 }
 
@@ -1036,10 +1117,22 @@
   cursor: pointer;
   font-family: inherit;
 }
-.seg-btn.active {
+.seg-btn.seg-btn--active {
   background: var(--sel-bg);
   color: var(--sel-fg);
   font-weight: 600;
+}
+/* Selection outline in the label's colour, --sel-ring wide (1.5px in light, 0 in dark;
+   tokens.css). Light needs it because a pastel fill alone cannot stand out from the unselected
+   --panel2 cells while its text stays ≥4.5:1 (graphite's best is ~1.1:1 fill-to-cell). Inset,
+   so the control's clipped corners are unaffected. The big agent grid draws its cell
+   separators with box-shadow at a higher specificity, so it gets its own rule that keeps
+   them and adds the outline. */
+.seg-btn.seg-btn--active {
+  box-shadow: inset 0 0 0 var(--sel-ring) var(--sel-fg);
+}
+.ui-seg.big .seg-btn.seg-btn--active {
+  box-shadow: inset 0 0 0 var(--sel-ring) var(--sel-fg), inset -1px 0 0 var(--btn-border), inset 0 -1px 0 var(--btn-border);
 }
 /* Choice segmented control (`ui-seg|seg choice-seg`: account menu, inbox, Settings). Placed
    after both `.ui-seg` and `.seg` so it wins their `display` and the `.ui-seg .seg-btn`
@@ -1127,10 +1220,6 @@
   gap: 6px;
   margin-left: auto;
 }
-/* In a group the actions own the right alignment themselves. */
-.view-head-actions .mirror-toggle {
-  margin-left: 0;
-}
 /* ONE auto margin per band. `.session-state` carries its own margin-left:auto so
    it lands at the right edge of a RAIL ROW (sessions.css), and the chat head is
    the one band that renders that chip as a DIRECT child — so the band had two
@@ -1142,63 +1231,28 @@
    chat head matches: the terminal/mirror chip is nested inside .pane-session, a
    flex container of its own, so its auto margin never reaches this band.
 
-   `.fi-end` (path + download, viewer.css) is the same shape and needs the same
-   treatment, but only shows it on a NARROW pane: it normally grows (flex:1 1 0)
-   and swallows the free space, so there is nothing left to split — until the
-   `@container filepane (max-width: 520px)` rule drops it to `flex: 0 0 auto` and
-   the two auto margins strand the download icon mid-row. Any new auto-margined
-   child of this band belongs on this list. */
-.view-head .session-state ~ .view-head-actions,
-.view-head .fi-end ~ .view-head-actions {
+   The file head's path + download unit has the same shape; its rule is in
+   viewer/parts/fileinfo.css. Any new auto-margined child of this band belongs on
+   this list. */
+.view-head .session-state ~ .view-head-actions {
   margin-left: 0;
+}
+.view-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.view-title .codicon {
+  color: var(--accent);
 }
 /* Pushes everything after it to the right edge (views that have no actions
    cluster, or that need a gap mid-row). */
 .view-spacer {
   flex: 1;
-}
-
-/* Selection-driven control groups (ui/SelectionFloat.tsx). The floating case keeps each caller's
-   own group class (.sel-pill-group, .tmark-pill); what is declared here is the docked case a
-   COARSE pointer gets, because the browser's native selection menu (Copy / Share / Select all)
-   is painted above all web content directly over the space above the selection. Two classes, so
-   the override beats the callers' single-class group rules whatever the @import order. */
-.sel-float {
-  position: fixed;
-  z-index: 60;
-}
-.sel-float.sel-float-docked {
-  left: 50%;
-  right: auto;
-  top: auto;
-  bottom: calc(10px + env(safe-area-inset-bottom, 0px));
-  transform: translateX(-50%);
-  /* `left: 50%` leaves a fixed box only the RIGHT half of the viewport to shrink-to-fit in (the
-     transform that centres it runs after layout), so four 40px swatches wrapped onto two rows at
-     393px wide — measured. max-content sizes to the row itself and max-width still folds it on a
-     narrow phone. */
-  width: max-content;
-  max-width: calc(100vw - 20px);
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 10px;
-  padding: 8px 12px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--panel);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35); /* the value both floating groups already use */
-}
-/* Docked means a thumb, not a mouse: the 22px swatch and the compact pill are both well under
-   the ~44px a finger needs, and they now sit in a bar with room to grow. */
-.sel-float-docked .tmark-swatch {
-  width: 40px;
-  height: 40px;
-  border-radius: 8px;
-}
-.sel-float-docked .sel-send-pill {
-  padding: 9px 14px;
-  font-size: 13px;
 }
 
 /* "Loading models…" under a live-catalog picker. Inline with its spinner, and muted like the
@@ -1270,7 +1324,7 @@
 }
 .monthly-trend .mt-bar { background: var(--surface-2, rgba(128, 128, 128, 0.12)); border-radius: 3px; height: 10px; }
 .monthly-trend .mt-fill { display: block; height: 100%; background: var(--accent, #4c8bf5); border-radius: 3px; }
-.monthly-trend .mt-row.partial .mt-fill { opacity: 0.55; }
+.monthly-trend .mt-row.mt-row-partial .mt-fill { opacity: 0.55; }
 .monthly-trend .mt-val, .monthly-trend .mt-chg { text-align: right; }
 .monthly-trend .mt-shared { grid-column: 2 / -1; font-size: 0.75rem; text-align: right; }
 
@@ -1282,7 +1336,7 @@
 .member-monthly .mm-table { border-collapse: collapse; width: 100%; font-size: 0.85rem; }
 .member-monthly th, .member-monthly td { padding: 3px 8px; text-align: right; white-space: nowrap; }
 .member-monthly th:first-child, .member-monthly td.mm-name { text-align: left; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
-.member-monthly .mm-cell.partial { opacity: 0.7; }
+.member-monthly .mm-cell.mm-cell-partial { opacity: 0.7; }
 .member-monthly .mm-chg { display: block; font-size: 0.72rem; }
 /* Random-colors schedule + dice (ui/ShuffleControl): the segmented control takes the width and the
    dice keeps its own, centred against the segment's height. */
@@ -1319,4 +1373,121 @@
   .dice-roll {
     animation: none;
   }
+}
+
+.ui-menu-item.danger.hot {
+  font-weight: 600;
+}
+.mirror-send-menu .ui-menu-item {
+  justify-content: space-between;
+}
+
+/* ---- Font-size tokens and the badge primitive ----
+   The scale is the sizes the features already hard-code (counted across every .css:
+   12px x480, 11px x407, 13px x110, 10px x76); a token has the same value as the literal it
+   replaces, so adopting one is never a visual change. Features move over one at a time. */
+:root {
+  --fs-10: 10px;
+  --fs-11: 11px;
+  --fs-12: 12px;
+  --fs-13: 13px;
+}
+/* A small tinted pill. The tone modifier sets --badge; the fill is that colour mixed into
+   transparent so it follows the theme. Without a modifier it reads as muted. */
+.ui-badge {
+  --badge: var(--muted);
+  --badge-mix: 14%;
+  font-size: var(--fs-10);
+  padding: 1px 6px;
+  border-radius: 9px;
+  white-space: nowrap;
+  color: var(--badge);
+  background: color-mix(in srgb, var(--badge) var(--badge-mix), transparent);
+}
+.ui-badge-ok { --badge: var(--ok); --badge-mix: 16%; }
+.ui-badge-warn { --badge: var(--warn); --badge-mix: 16%; }
+.ui-badge-accent { --badge: var(--accent, var(--ok)); --badge-mix: 16%; }
+
+/* ---- Chip ---- */
+/* Pill-shaped token or toggle. Feature classes add layout or state only (.fixed, aria-pressed). */
+.ui-chip {
+  font: inherit;
+  font-size: var(--fs-11);
+  padding: 1px 7px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--chip-bg, transparent);
+  color: var(--fg);
+  cursor: pointer;
+}
+.ui-chip:hover {
+  border-color: var(--accent, var(--fg));
+}
+
+/* ---- Card ---- */
+/* Bordered panel surface. A feature sets --card-bg for another fill and adds its own padding and layout. */
+.ui-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card-bg, var(--panel));
+}
+
+/* Left-pane group head typography shared by the memo queue's repo row, the Auto-run category row
+   and the Memory section's project row: icon, uppercase, letter spacing. Each view adds its own
+   padding and sticky offsets. */
+.lp-group-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.lp-group-head-ic {
+  flex: none;
+  font-size: 12px;
+}
+
+/* ---- FieldLabel ⓘ (ui/FieldLabel.tsx) ---- */
+.ui-field-labelrow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.ui-field-info {
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 0 2px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--muted2);
+  cursor: pointer;
+  border-radius: 50%;
+}
+.ui-field-info:hover,
+.ui-field-info[aria-expanded="true"] {
+  color: var(--fg);
+}
+.ui-field-info:focus-visible {
+  outline: 2px solid var(--accent, currentColor);
+  outline-offset: 1px;
+}
+.ui-modal .ui-field-info {
+  color: var(--dialog-muted);
+}
+/* A checkbox + its text inside FieldLabel `plain`: the ⓘ sits after the text, not inside the click target. */
+.ui-field-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.ui-field-label-trailing {
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
+  align-items: center;
 }

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/cifold"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 )
 
@@ -28,7 +29,7 @@ const githubGraphQLURL = "https://api.github.com/graphql"
 // (Actions and other apps) and commit statuses (older CI services). The detail panel folds both and
 // also adds what has not reported yet (workitems_detail_ci.go).
 const githubPRStatusQuery = `query($ids:[ID!]!){nodes(ids:$ids){... on PullRequest{id mergeable ` +
-	`commits(last:1){nodes{commit{statusCheckRollup{contexts(first:0){` +
+	`commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:0){` +
 	`checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}}}}}`
 
 // githubEnrichPullRequests fills Checks and Mergeable on the open pull requests among rows.
@@ -74,6 +75,7 @@ func githubEnrichPullRequests(token string, rows []workItemOut) {
 		for _, i := range byID[id] {
 			rows[i].Checks = st.checks
 			rows[i].Mergeable = st.mergeable
+			rows[i].CIHead = st.head
 		}
 	}
 }
@@ -81,6 +83,9 @@ func githubEnrichPullRequests(token string, rows []workItemOut) {
 type githubPRStatus struct {
 	checks    workItemChecksOut
 	mergeable string
+	// head is the commit the counts were read for: GraphQL's head commit oid, "" when the counts
+	// could not be read (the row then carries no head and the stored CI is not claimed for one).
+	head string
 }
 
 // parseGitHubPRStatuses maps a nodes(ids:) answer by node ID.
@@ -103,6 +108,7 @@ func parseGitHubPRStatuses(body []byte) map[string]githubPRStatus {
 				Commits   struct {
 					Nodes []struct {
 						Commit struct {
+							OID    string `json:"oid"`
 							Rollup *struct {
 								Contexts struct {
 									CheckRuns counts `json:"checkRunCountsByState"`
@@ -137,6 +143,9 @@ func parseGitHubPRStatuses(body []byte) map[string]githubPRStatus {
 		st := githubPRStatus{mergeable: githubMergeableState(n.Mergeable)}
 		// A null rollup is a head commit nothing ran against: no checks, which stays "" rather
 		// than green.
+		if len(n.Commits.Nodes) > 0 && n.Commits.Nodes[0].Commit.Rollup == nil {
+			st.head = n.Commits.Nodes[0].Commit.OID
+		}
 		if len(n.Commits.Nodes) > 0 && n.Commits.Nodes[0].Commit.Rollup != nil {
 			c := n.Commits.Nodes[0].Commit.Rollup.Contexts
 			// Both arrays are nullable in the schema. GitHub lists every state, zeros included, so
@@ -145,28 +154,17 @@ func parseGitHubPRStatuses(body []byte) map[string]githubPRStatus {
 				out[n.ID] = st
 				continue
 			}
+			// The same classification the panel and the watch source use (internal/cifold), so
+			// the row, the panel and the watch agree on what red and pending mean.
+			var counts cifold.Counts
 			for _, x := range c.CheckRuns {
-				st.checks.Total += x.Count
-				switch strings.ToUpper(x.State) {
-				// The same conclusions parseGitHubCheckRuns counts as failed, so the row and the
-				// panel agree on what red means.
-				case "FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE":
-					st.checks.Failed += x.Count
-				case "QUEUED", "IN_PROGRESS", "PENDING", "WAITING":
-					st.checks.Pending += x.Count
-				}
+				counts.Add(cifold.ClassifyRollupRun(x.State), x.Count)
 			}
 			for _, x := range c.Statuses {
-				st.checks.Total += x.Count
-				switch strings.ToUpper(x.State) {
-				case "FAILURE", "ERROR":
-					st.checks.Failed += x.Count
-				// EXPECTED is a required status no one has reported yet — still waiting.
-				case "PENDING", "EXPECTED":
-					st.checks.Pending += x.Count
-				}
+				counts.Add(cifold.ClassifyRollupStatus(x.State), x.Count)
 			}
-			st.checks.settle()
+			st.checks = workItemChecksFrom(counts)
+			st.head = n.Commits.Nodes[0].Commit.OID
 		}
 		out[n.ID] = st
 	}

@@ -1,6 +1,6 @@
 ---
 audience: "anyone who wants to run OpenCode in sessions"
-source_of_truth: "the OpenCode card in the Console's Settings > Agents"
+source_of_truth: "the OpenCode card in the Console's Settings > Model credentials, and its behavior in Settings > Agents"
 ---
 
 # Connect OpenCode
@@ -8,119 +8,128 @@ source_of_truth: "the OpenCode card in the Console's Settings > Agents"
 English | [日本語](opencode.ja.md)
 
 OpenCode is an agent that switches between models from many LLM providers, such as Anthropic, OpenAI and OpenRouter.
-Register your own API keys or an opencode.ai subscription and sessions can run it.
+Register provider API keys or connect an opencode.ai subscription to use it in sessions.
 
-## How it works
+## Enable OpenCode
 
-| What you do | What happens |
+The **OpenCode** card in **⚙Settings → Model credentials** includes the following settings.
+
+| Setting | Behavior |
 |---|---|
-| Turn "Use opencode" on | opencode can be started |
-| Choose how opencode.ai bills you | The launch list shows that route's models |
-| Register provider API keys | They are passed as environment variables when opencode starts |
-| Press "Restart opencode serve to apply" | The running opencode picks up what you changed |
+| Use opencode | Enables or disables OpenCode. When off, OpenCode cannot start, including when API keys are saved or an account is signed in. |
+| opencode.ai billing | Configures how opencode.ai is used. The option appears when "Use opencode" is on. |
 
-## Decide whether to use it
+A new workspace starts with "**Use opencode**" off. The workspace connects to opencode.ai only after you enable the setting.
 
-The **OpenCode** card in **⚙Settings → Agents** has two choices with different jobs.
+## Configure opencode.ai billing
 
-| Item | What it decides |
-|---|---|
-| Use opencode | On / off for opencode as a whole. While off, it does not start, even with API keys saved or an account signed in |
-| opencode.ai billing | How opencode.ai is used. It appears once the first is on |
-
-A new workspace starts with "**Use opencode**" off. Nothing reaches opencode.ai until you turn it on yourself.
-
-## Choose the billing
-
-"**opencode.ai billing**" decides only how opencode.ai is used. Whichever you pick, the models of the providers you registered yourself,
-and of the deployment's own engines, stay in the launch list.
+"**opencode.ai billing**" controls which opencode.ai models are available. Models from registered providers and the deployment's self-hosted engines stay in the launch dialog in every mode.
 
 ![The OpenCode card: "Use opencode" is on, and "Go (subscription)" is chosen among the four opencode.ai billing routes](../../assets/agents-opencode-en-light.webp)
 
-| Choice | opencode.ai models in the list | What you need |
+| Option | Available opencode.ai models | Prerequisites |
 |---|---|---|
-| None (my own keys) | None. `OPENCODE_API_KEY` is not passed even when saved | Your own provider's API key, or the deployment's own engine |
-| Free models only | The free models usable without authentication. Subject to congestion and free-tier limits | Nothing |
-| Go (subscription) | The subscription models (`opencode-go/…`) | An opencode.ai API key. Signing in to the account is optional |
-| Zen (metered) | The metered models (`opencode/…`); with a Go subscription as well, both | Either an account sign-in or an API key |
+| "**None (my own keys)**" | No opencode.ai models are shown. Agent Fleet does not pass `OPENCODE_API_KEY` even if a key is saved. | Your own provider's API key, or the deployment's own engine |
+| "**Free models only**" | Free models are available without authentication, subject to availability and free-tier limits. | Nothing |
+| "**Go (subscription)**" | Subscription models (`opencode-go/…`) are shown. | An opencode.ai API key (account sign-in optional) |
+| "**Zen (metered)**" | Metered models (`opencode/…`) are shown. With a Go subscription, both sets are shown. | Either an account sign-in or an API key |
 
-If the route you chose has no models at all (Go chosen without a Go subscription, say), the launch list falls back to Zen and the card says so.
+If the selected mode has no models, the launch dialog falls back to Zen and the card reports the fallback. This can occur when Go is selected without a Go subscription.
 If you want to be billed on the route you chose, check your authentication or subscription.
 
 ## Register API keys
 
-1. Pick a provider from the presets. The environment variable's name fills in
-2. Paste the key and press "**Connect**"
+Configure each API key on its provider's card in **⚙Settings → Model credentials**. OpenCode can use stored provider keys permitted by organization policy. Claude Code's API-key route uses the Anthropic key.
 
-| Preset | Environment variable |
+| Card (group) | Environment variable |
 |---|---|
-| opencode.ai (one key for Go and Zen) | `OPENCODE_API_KEY` |
-| Anthropic | `ANTHROPIC_API_KEY` |
-| OpenAI | `OPENAI_API_KEY` |
-| OpenRouter | `OPENROUTER_API_KEY` |
-| Google Gemini | `GEMINI_API_KEY` |
-| Sakana AI (Fugu / Fugu Ultra) | `SAKANA_API_KEY` |
-| Custom… | You name it (`GROQ_API_KEY`, say) |
+| OpenCode (opencode.ai), the key Go and Zen share | `OPENCODE_API_KEY` |
+| Anthropic API key (Anthropic) | `ANTHROPIC_API_KEY` |
+| OpenAI API key (OpenAI) | `OPENAI_API_KEY` |
+| Gemini API key (Google) | `GEMINI_API_KEY` |
+| Other provider keys (Other providers): OpenRouter | `OPENROUTER_API_KEY` |
+| Other provider keys (Other providers): Sakana AI (Fugu / Fugu Ultra) | `SAKANA_API_KEY` |
+| Other provider keys (Other providers): Custom… | User-specified name (for example, `GROQ_API_KEY`) |
 
-- You can register as many keys as you like, and pick a connected provider's model when you start
-- A key the current route does not pass is not deleted. It stays, marked "**not injected on this route**"
-- An opencode.ai key is issued from the billing settings once you sign in to opencode.ai. Go and Zen use the same key
+1. On the card, paste the key (on "Other provider keys", pick the provider first).
+2. Press "**Connect**".
+
+- There is no limit on registered keys. At launch, select a model from a connected provider.
+- Each card says which agents can use its key ("**Usable by**").
+- On "**None (my own keys)**" or "**Free models only**" the opencode.ai key is not passed. The OpenCode card keeps the saved key and marks it "**not injected on this route**".
+- An opencode.ai key is issued from the billing settings once you sign in to opencode.ai. Go and Zen use the same key.
+- OpenCode uses a changed key after it restarts: restart it on the OpenCode card.
 
 ### Sign in with an opencode.ai account
 
 Instead of an API key, or alongside one, you can sign in with an opencode.ai account.
 
-1. Press "**Sign in to opencode**" and an authorization link opens
-2. Approve in the browser. There is nothing to paste back into the Console
+1. Press "**Sign in to opencode**" and an authorization link opens.
+2. Approve in the browser. There is nothing to paste back into the Console.
 
-Once signed in, the models your organisation can use join the launch list.
+Once signed in, the models your organization can use join the launch list.
 Running Managed sessions see them from their next turn; Terminal (CLI) sessions after a restart.
 
-### Make Go usage one click away
+### Link to Go usage
 
 Paste the URL of your Go usage page (or its `wrk_…` ID), and "**Open Go usage ↗**" on the card opens it.
 The usage figures cannot be imported because opencode.ai has no API for them, but when you hit a limit the card shows "**Last limit: …**".
 
-## Apply a change
+## Apply configuration changes
 
-Changing keys or the billing choice **does not reach a running opencode serve by itself**.
+Changes to API keys or billing settings take effect after `opencode serve` restarts.
 After a change that needs it, the card shows "**N settings changed.** … do not apply until it restarts" and "**Restart opencode serve to apply**".
 
-A restart waits a while for answering opencode sessions to finish and cuts off the ones that do not. Press it when you are between tasks.
+A restart briefly waits for active OpenCode turns to finish and interrupts any still running when the wait ends. Restart after active work completes.
+
+When the running `opencode serve` offers no model on the selected route, the card does not show it as connected and says "**opencode serve is running, but it offers no model on this route**".
+This happens, for example, with a custom provider whose models are not set in opencode's configuration.
+Set the models (for a custom provider, under `provider.<id>.models`), then press "**Restart opencode serve**".
 
 ## Behavior
 
-The items under the card's "**Behavior**" are [the ones every agent shares](choose.md#choose-the-behavior).
+The items under "**Behavior**" on the **OpenCode** card in **⚙Settings → Agents** are [the common agent settings](choose.md#choose-the-behavior).
 RTK rewrites commands every time ([Check prices and usage](usage.md#save-tokens-with-rtk)).
 
-## Good to know
+## Behavior in sessions
 
-- **It reads only `AGENTS.md`.** In a repository that has only `CLAUDE.md`, opencode gets nothing. Put what opencode must follow in the repository's `AGENTS.md`
-- **Your agent instructions do reach it.** They are written into a marked block of opencode's global `AGENTS.md`. The block is rewritten on every save, so do not edit it by hand ([Write down how you work, once](instructions.md))
-- **Terminal (CLI) sessions share one opencode server.** No server is started per session, so adding sessions costs little memory. Conversation, environment and state stay separate per session. When the shared server is unavailable, the session starts on a server of its own automatically
-- **Questions are answered in a form.** When opencode asks something, a question card appears in the session view. Pick an option or type your own. "**Cancel — back to chat**" withdraws the form, and the agent moves on
-- A Terminal (CLI) session on its own server shows no question card in the Console; answer its questions in the terminal
-- A pending form is lost if the opencode server restarts before you answer
-- **The to-do list appears only when you enable `experimental.todo` in your own opencode configuration.** Its absence does not mean the connection dropped
-- Conversations made with opencode 1 are taken in, under the same session ID, the first time opencode 2 starts. You can resume them where they left off
-- The route that runs it on Amazon Bedrock is in the [Agents reference](../../ref/agents.md#opencode-the-amazon-bedrock-route)
+### Instruction files
 
-## When it goes wrong
+- **OpenCode reads only `AGENTS.md`.** In a repository that has only `CLAUDE.md`, opencode gets nothing. Put what opencode must follow in the repository's `AGENTS.md`.
+- **Your agent instructions do reach it.** They are written into a marked block of opencode's global `AGENTS.md`. The block is rewritten on every save, so do not edit it by hand ([Configure agent instructions](instructions.md)).
+
+### Terminal (CLI) servers
+
+- **Terminal (CLI) sessions share one opencode server.** No server is started per session, so adding sessions costs little memory. Conversation, environment and state stay separate per session. When the shared server is unavailable, the session starts on a server of its own automatically.
+
+### Question prompts
+
+- When OpenCode asks a question, the session view shows a question card. Select an option or enter your own response. Select "**Cancel — back to chat**" to close the form and let the agent continue.
+- A Terminal (CLI) session on its own server shows no question card in the Console; answer its questions in the terminal.
+- A pending form is lost if the opencode server restarts before you answer.
+
+### Other features
+
+- **The to-do list appears only when you enable `experimental.todo` in your own opencode configuration.** Its absence does not mean the connection dropped.
+- Conversations made with opencode 1 are taken in, under the same session ID, the first time opencode 2 starts. You can resume them where they left off.
+- The route that runs it on Amazon Bedrock is in the [Agents reference](../../ref/agents.md#opencode-amazon-bedrock-route).
+
+## Troubleshooting
 
 ### "The provider returned an error and the agent is retrying" appears
 
-opencode is retrying an error such as a rate limit or an overload. The band goes away once an answer starts or the turn ends. Wait, or stop the turn.
-The band appears only in Managed sessions.
+opencode is retrying an error such as a rate limit or an overload. The banner clears when a response starts or the turn ends. You can wait or stop the turn.
+The banner appears only in Managed sessions.
 
 ### "The provider returned an error that retrying cannot fix, so the turn was stopped" appears
 
-In a Managed session, the provider returned an error that retrying cannot fix. Decide from the provider's message shown.
+In a Managed session, the provider returned an error that retrying cannot fix. Use the displayed provider message to choose a resolution.
 
-| What the message is about | What to do |
+| Message | Resolution |
 |---|---|
-| Regions or privacy, such as "requires Global regions" | Change your provider account's settings. For opencode Go, it is the Privacy setting of your opencode.ai workspace |
-| Quota or billing balance | Top up the account |
-| A wrong API key | Replace the key on the card |
+| Regions or privacy, such as "requires Global regions" | Change your provider account's settings. For opencode Go, it is the Privacy setting of your opencode.ai workspace. |
+| Quota or billing balance | Add credit to the account. |
+| A wrong API key | Replace the key on the card. |
 
 ### A change has no effect
 

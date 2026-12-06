@@ -7,11 +7,11 @@
 // appends to conflicts on every merge. ja is the canonical catalog: add a new key here and the same
 // key to the file of the same name in ../en/.
 export const engineadmin = {
-  "admin.engines_none": "この配備は自前の推論エンジンを動かしていません。",
+  "admin.engines_none": "このデプロイメントは自前の推論エンジンを動かしていません。",
   // 各行の「モデルカタログ」ボタンで開くペイン（テナント設定側で tenant.tab_engines が
   // 権限のあるテナント管理者に開くのと同じモデル画面）。
   "admin.engines_open_catalog": "モデルカタログ",
-  "admin.engines_ops_super_only": "エンジンの起動と停止・GPU の選択は配備管理者（super_admin）の担当です。モデルの取り込みと確認は各行の「モデルカタログ」ボタンからできます。",
+  "admin.engines_ops_super_only": "エンジンの起動と停止・GPU の選択はデプロイメント管理者（super_admin）の担当です。モデルの取り込みと確認は各行の「モデルカタログ」ボタンからできます。",
   // 役割のタブ。配備にエンジンが 1 本しか無ければタブは出さず、名前だけを出す。
   "admin.engines_role_llm": "文章",
   "admin.engines_role_image": "画像",
@@ -23,15 +23,15 @@ export const engineadmin = {
   "admin.engines_always_on_note": "常時稼働は GPU のインスタンスを止めません（時間単価はインスタンスクラスによります）。用が済んだらオンデマンドへ戻してください。",
   "admin.engines_provider_unserved": "この行は images provider「{p}」として設定されていますが、この build はその provider のクライアントを実装していません。行を comfy か openai-compat に向け直すまで、ここで generate_image は動きません。",
   "admin.engines_tenant_scope":
-    "ここではモデルの取り込みと、取り込んだ行の確認ができます。モデルの有効化・エンジンの起動と停止・GPU の選択・行の削除は配備管理者（super_admin）の担当なので、この画面には出ません。カタログは配備に 1 つで、取り込んだモデルの id はどのテナントからも見えます。",
-  "admin.engines_note": "「無効」にすると、そのエンジンは起動メニューからも generate_image からも消え、要求は 503 で断られます。「オンデマンド」は要求が来たときだけインスタンスを買い、アイドルで自分で止まります。",
+    "ここではモデルの取り込みと、取り込んだ行の確認ができます。モデルの有効化・エンジンの起動と停止・GPU の選択・行の削除はデプロイメント管理者（super_admin）の担当なので、この画面には出ません。カタログはデプロイメントに 1 つで、取り込んだモデルの id はどのテナントからも見えます。",
+  "admin.engines_note": "「無効」にすると、そのエンジンは起動メニューからも generate_image からも消え、要求は 503 で拒否されます。「オンデマンド」は要求が来たときだけインスタンスを買い、アイドルで自分で止まります。",
   // --- 外部管理のエンジン（ADR 0076）---
   // 🔴 TTS の「常駐 docker 等」は流用しない。VOICEVOX はそれで合っているが、LAN の
   // ComfyUI は誰かの PC で動いていることもある。両者に共通する主張は「この配備は
   // 起動も停止も持たない」で、運用者が読むべきなのもそれだけである。
-  "admin.engines_external": "（外部管理: この配備は起動も停止もしません）",
+  "admin.engines_external": "（外部管理: このデプロイメントは起動も停止もしません）",
   "admin.engines_url_label": "接続先",
-  "admin.engines_note_external": "外部管理のエンジンは、この配備が指している URL です。「無効」は経路を閉じるだけで、向こう側の停止はしません（起動も停止もこの配備は持ちません）。URL の変更は Control Plane の再起動です。",
+  "admin.engines_note_external": "外部管理のエンジンは、このデプロイメントが指している URL です。「無効」は経路を閉じるだけで、向こう側の停止はしません（起動も停止もこのデプロイメントは持ちません）。URL の変更は Control Plane の再起動です。",
   // --- 借用エンジン（ADR 0079）---
   // 🔴 「外部管理」を流用しない。向こうが LAN の箱なら「誰も起こさない」で合っているが、
   // 借用行の向こうに居るのは自分の管理画面を持った別の Agent Fleet で、起動も停止も
@@ -46,8 +46,8 @@ export const engineadmin = {
   // 持っていない箱について断定することになる。
   "admin.engines_remote_model_loaded": "（借用元が最後に見た時点で読み込み済）",
   "admin.engines_remote_model_declared": "（宣言。借用元はまだ読み込みを見ていません）",
-  "admin.engines_note_remote": "借用エンジンは、別の Agent Fleet のゲートウェイ越しに使っています。起動と停止・GPU の選択・カタログの編集は、いずれも借用元の配備の管理画面で行います。「無効」はこちら側の経路を閉じるだけで、向こうのインスタンスは止めません。",
-  "admin.engines_remote_catalog": "このカタログは借用元の配備のものを写したものです。この画面からは変更できません（取り込み・有効化・削除は借用元で行います）。借用元:",
+  "admin.engines_note_remote": "借用エンジンは、別の Agent Fleet のゲートウェイ越しに使っています。起動と停止・GPU の選択・カタログの編集は、いずれも借用元のデプロイメントの管理画面で行います。「無効」はこちら側の経路を閉じるだけで、向こうのインスタンスは止めません。",
+  "admin.engines_remote_catalog": "このカタログは借用元のデプロイメントのものを写したものです。この画面からは変更できません（取り込み・有効化・削除は借用元で行います）。借用元:",
   // --- 借用トークンの発行（ADR 0079 決定 3・貸す側）---
   // エンジンを持っている側の super_admin が、借りる配備の要る発行トークン 1 本を見せる導線。
   // これが無かったときの手順は「向こうの IdP に専用アカウントを招く → 一度サインインする →
@@ -62,9 +62,9 @@ export const engineadmin = {
   // deterministic / has_workspace / env_var / opens という構造から描いている。いちばん
   // 読まれなければならない 2 文が、日本語の画面の中の英語の段落になってはいけない。
   "admin.engines_issue_head": "借用トークンを発行して見せる",
-  "admin.engines_issue_intro": "別の Agent Fleet がこの配備のエンジンを借りるとき、向こうは発行トークン（afei_…）を 1 本だけ必要とします。借用用のメンバーシップのテナントと user_key を入れて押すと、そのトークンをこの画面に表示します。",
-  "admin.engines_issue_before": "押すと出るのは、そのメンバーシップ自身のエンジン資格情報です。ここで新しく作るのではなく、この配備の署名マスタから決定的に導出された同じ値が、何度押しても出てきます。借りる側ごとに違う値を出すことはできません。",
-  "admin.engines_issue_before_only": "⚠️ 他に何にも使っていないメンバーシップにだけ発行してください。人（あなた自身を含む）のメンバーシップのトークンは貸さないこと。",
+  "admin.engines_issue_intro": "別の Agent Fleet がこのデプロイメントのエンジンを借りるとき、向こうは発行トークン（afei_…）を 1 本だけ必要とします。借用用のメンバーシップのテナントと user_key を入れて押すと、そのトークンをこの画面に表示します。",
+  "admin.engines_issue_before": "押すと出るのは、そのメンバーシップ自身のエンジン認証情報です。ここで新しく作るのではなく、このデプロイメントの署名マスタから決定的に導出された同じ値が、何度押しても出てきます。借りる側ごとに違う値を出すことはできません。",
+  "admin.engines_issue_before_only": "⚠️ 他に何にも使っていないメンバーシップにだけ発行してください。人（自分自身を含む）のメンバーシップのトークンは貸さないこと。",
   "admin.engines_issue_tenant": "テナント",
   "admin.engines_issue_tenant_ph": "テナントのスラッグ",
   "admin.engines_issue_user_key": "user_key",
@@ -83,11 +83,11 @@ export const engineadmin = {
   "admin.engines_issue_opens_label": "このトークンが開ける経路",
   "admin.engines_issue_opens_only": "開くのはこの経路だけです。git・MCP・メモ・API は、このトークンでは開きません。",
   "admin.engines_issue_deterministic": "⚠️ この値は署名マスタから決定的に導出されるため、何度発行しても同じ値です。1 本だけ無効にすることはできません。",
-  "admin.engines_issue_revoke_label": "失効のしかた",
+  "admin.engines_issue_revoke_label": "失効方法",
   "admin.engines_issue_revoke": "{t}/{k} のメンバーシップを削除してください。メンバーシップは要求ごとに解決されているので、次の要求から 401 になります。",
-  "admin.engines_issue_revoke_only": "⚠️ これ以外の失効手段は署名マスタの回転だけです。git・メモ・スケジュールのトークンも同じマスタから出ているので、回すとこの配備の全員がログアウトします。",
+  "admin.engines_issue_revoke_only": "⚠️ これ以外の失効手段は署名マスタの回転だけです。git・メモ・スケジュールのトークンも同じマスタから出ているので、回すとこのデプロイメントの全員がログアウトします。",
   "admin.engines_issue_has_workspace_tag": "ワークスペースあり",
-  "admin.engines_issue_has_workspace": "⚠️ このメンバーシップにはワークスペースがあります。人が使っているメンバーシップの形です。人の発行トークンを貸すと、取り消すには、その人のメンバーシップを削除して本人も使えなくするか、この配備の全員がログアウトする署名マスタの回転をするしかありません。借用専用のメンバーシップを別に作ってから発行してください。",
+  "admin.engines_issue_has_workspace": "⚠️ このメンバーシップにはワークスペースがあります。人が使っているメンバーシップの形です。人の発行トークンを貸すと、取り消すには、その人のメンバーシップを削除して本人も使えなくするか、このデプロイメントの全員がログアウトする署名マスタの回転をするしかありません。借用専用のメンバーシップを別に作ってから発行してください。",
   "admin.engines_issue_no_workspace": "このメンバーシップにワークスペースはありません（借用専用のメンバーシップとして期待される形です）。",
   // --- エンジンの現況（features/settings/admin/adminEngines.tsx の EngineStatus）---
   // ⚠️ ここの文言は「分からないことは書かない」で通っている。CP が答えを持たない行は
@@ -98,7 +98,7 @@ export const engineadmin = {
   // --- モデルカタログ（ADR 0072）---
   // 「有効/無効」と「これで起動する」は別の問い。前者は配備が使ってよいか、後者は
   // sd-server が抱える 1 つのチェックポイント（llm なら model 未指定の既定）。
-  "admin.engines_catalog_empty": "このエンジンのカタログは空です。モデルを取り込むまで、要求は 503 で断られ、インスタンスも起動しません。",
+  "admin.engines_catalog_empty": "このエンジンのカタログは空です。モデルを取り込むまで、要求は 503 で拒否され、インスタンスも起動しません。",
   "admin.engines_model_started": "起動時に読み込む",
   // 状態はバッジで言う。ボタンの文言（「有効にする」）は押したら何が起きるかであって、
   // 今どちらであるかではない。行を薄くして表すのは disabled なコントロールと同じ見た目になる。
@@ -150,7 +150,7 @@ export const engineadmin = {
   "admin.engines_discover_added": "足しました",
   "admin.engines_discover_empty": "このエンジンにチェックポイント・LoRA・VAE のファイルは見つかりませんでした。",
   // 空いている枠が無い／埋まっている枠が無い。押せない理由をボタンの横で言う。
-  "admin.engines_wizard_cannot": "この配備ではこのファイルを取り込めません（上の理由）。",
+  "admin.engines_wizard_cannot": "このデプロイメントではこのファイルを取り込めません（上の理由）。",
   "admin.engines_wizard_need_id": "id を入れてください。",
   "admin.engines_wizard_need_family": "ファミリーを選んでください。このエンジンはファミリーでワークフローを選び、推測はしません。",
   "admin.engines_model_files_missing_tag": "不足: {f}",
@@ -174,7 +174,7 @@ export const engineadmin = {
   "admin.engines_ingest_browse_go": "人気を見る",
   "admin.engines_browse_kind_gguf": "LLM（GGUF）",
   "admin.engines_browse_kind_checkpoint": "画像（checkpoint）",
-  "admin.engines_browse_note": "閲覧だけです。取り込むには 60-engines を配備してエンジンを作る必要があります。ここで見ているのは Hugging Face の公開情報で、Control Plane はトークンもバケットも使っていません。",
+  "admin.engines_browse_note": "閲覧だけです。取り込むには 60-engines をデプロイしてエンジンを作る必要があります。ここで見ているのは Hugging Face の公開情報で、Control Plane はトークンもバケットも使っていません。",
   "admin.engines_ingest_sort_downloads": "DL数",
   "admin.engines_ingest_sort_trending": "話題",
   "admin.engines_ingest_sort_likes": "いいね",
@@ -198,7 +198,7 @@ export const engineadmin = {
   "admin.catalog_registered_search": "登録済みモデルを絞り込む",
   "admin.catalog_sort_name": "名前",
   "admin.catalog_sort_enabled": "有効を先に",
-  "admin.catalog_sort_default": "既定を先に",
+  "admin.catalog_sort_default": "デフォルトを先に",
   "admin.catalog_edit": "編集",
   "admin.catalog_parts_unknown": "このモデルにはファイルキーが記録されていません。",
   "admin.catalog_no_description": "説明なし",
@@ -255,7 +255,7 @@ export const engineadmin = {
   "admin.fit_estimate_note": "重みと KV キャッシュの見積もりです。計算バッファと CUDA コンテキストは含みません。",
   "admin.fit_no_kv": "KV キャッシュは読めなかったので、重みだけで比べています。",
   // チェックポイントには KV キャッシュが無い。同じ文を出すと、無いものを見積もったことになる。
-  "admin.fit_estimate_note_weights": "重みの大きさだけの見積もりです。生成中に要る作業領域は含みません。",
+  "admin.fit_estimate_note_weights": "重みの大きさだけの見積もりです。生成中に必要な作業領域は含みません。",
   "admin.engines_refit_done": "この段に合わせて窓を書き換えました:",
   "admin.engines_refit_blocked_header": "ヘッダをまだ読めていません（有効化すると読みます）",
   "admin.engines_refit_blocked_weights": "重みの大きさが分からない（ファイルがバイト数を申告していない）か、重みだけでこの段に入りません",
@@ -285,12 +285,12 @@ export const engineadmin = {
   "admin.catalog_complete": "揃える",
   "admin.catalog_complete_busy": "揃えています…",
   "admin.catalog_complete_none": "この行に足りないものはありません。",
-  "admin.catalog_complete_attached": "配備がすでに持っていたファイルから宣言しました。ダウンロードは発生していません。",
+  "admin.catalog_complete_attached": "デプロイメントがすでに持っていたファイルから宣言しました。ダウンロードは発生していません。",
   // 🔴 ダウンロードとは別の言葉で言う。バケツの中のサーバ側コピーなので転送は起きず、
   // 「取り込み中」と書くと出てこない通信を待たせることになる。
   "admin.catalog_complete_moving": "この行のファイルをバケットの中で移しています（ダウンロードはありません）。完了するとローダーが読めるようになります。",
   "admin.catalog_complete_started": "不足ファイルを取り込んでいます。完了すると自動でこの行に付きます。",
-  "admin.catalog_complete_unknown": "このファミリーが読む残りの役割は、この配備には部品表がありません。ファイルを取り込んで足してください。",
+  "admin.catalog_complete_unknown": "このファミリーが読む残りの役割は、このデプロイメントには部品表がありません。ファイルを取り込んで足してください。",
   "admin.catalog_complete_note": "この行が読むファイルを、バケットにあるもので埋めます。足りないものだけを取り込みます。",
   "admin.catalog_complete_pick": "使うファイルを選ぶ",
   "admin.catalog_complete_keep": "今のまま",
@@ -305,9 +305,9 @@ export const engineadmin = {
   "admin.catalog_plan_building": "取り込む内容を組み立てています…",
   "admin.catalog_plan_files": "取り込むファイル",
   "admin.catalog_plan_whole": "本体",
-  "admin.catalog_plan_action_reuse": "取得なし（配備が持っています）",
+  "admin.catalog_plan_action_reuse": "取得なし（デプロイメントが持っています）",
   "admin.catalog_plan_action_move": "取得なし（バケットの中で移します）",
-  "admin.catalog_plan_action_unknown": "この配備には部品表がありません",
+  "admin.catalog_plan_action_unknown": "このデプロイメントには部品表がありません",
   "admin.catalog_plan_at": "いまの場所 {k}",
   "admin.catalog_plan_total": "ダウンロード合計 {n}",
   "admin.catalog_plan_total_none": "ダウンロードは発生しません。",
@@ -318,7 +318,7 @@ export const engineadmin = {
   "admin.catalog_commercial_unknown": "商用可否は不明",
   "admin.catalog_started": "取り込みを開始しました。進み具合は「登録済み」タブのバケットで見られます。",
   // 再利用と移設はネットワークを渡らない。「ダウンロード中」と書くと、出てこない通信を待たせる。
-  "admin.catalog_started_no_download": "配備がすでに持っているバイト列から作りました（ダウンロードはありません）。「登録済み」タブのバケットで確認できます。",
+  "admin.catalog_started_no_download": "デプロイメントがすでに持っているバイト列から作りました（ダウンロードはありません）。「登録済み」タブのバケットで確認できます。",
   // --- バケツ（ADR 0085 決定 2・7）。S3 が持っているものそのもの。---
   "admin.catalog_ledger_title": "バケット",
   "admin.catalog_ledger_note": "このエンジンのプレフィックスにあるオブジェクトです。どの行も宣言していないもの（孤児）と、ローダーが一覧できない場所にあるもの（誤配置）を先に並べます。",
@@ -345,7 +345,7 @@ export const engineadmin = {
   "admin.catalog_ledger_declared": "宣言: {m}",
   "admin.catalog_ledger_register": "登録",
   "admin.catalog_ledger_delete": "消す",
-  "admin.catalog_ledger_delete_note": "このオブジェクトをバケットから削除します。取り消せません。どれかの行が宣言しているものは断られます。",
+  "admin.catalog_ledger_delete_note": "このオブジェクトをバケットから削除します。取り消せません。どれかの行が宣言しているものは拒否されます。",
   "admin.catalog_ledger_registered": "{id} として登録しました。",
   // --- 拒否（ADR 0085 決定 5）。押さえ手と、次に押すものを必ず書く。---
   "admin.catalog_holder": "押さえているのは {k}: {i}",
@@ -403,10 +403,10 @@ export const engineadmin = {
   // --- 推奨パラメータ（作者の説明文から拾ったもの）---
   // 🔴 正規表現が他人の散文から拾った値である。だから引用した一文を必ず隣に出し、押す前に
   // 人が読んで直せるようにする。保存されるのは押したときだけ。
-  "admin.engines_params_note": "空欄はファミリーの既定のままです。埋めた欄だけがこのモデルで置き換わります。",
+  "admin.engines_params_note": "空欄はファミリーのデフォルトのままです。埋めた欄だけがこのモデルで置き換わります。",
   "admin.engines_params_hint_found": "作者の記述から拾いました（未検証）:",
   "admin.engines_params_hint_apply": "この値を入れる",
-  "admin.engines_params_none": "生成パラメータ: 宣言なし（ファミリーの既定のまま）",
+  "admin.engines_params_none": "生成パラメータ: 宣言なし（ファミリーのデフォルトのまま）",
   "admin.engines_params_steps": "ステップ数",
   "admin.engines_params_cfg": "CFG",
   "admin.engines_params_sampler": "サンプラー",
@@ -414,7 +414,7 @@ export const engineadmin = {
   "admin.engines_params_clip_skip": "Clip skip",
   "admin.engines_params_guidance": "Guidance（FLUX.1）",
   "admin.engines_params_shift": "Shift（Anima）",
-  "admin.engines_params_weight": "既定の強さ",
+  "admin.engines_params_weight": "デフォルトの強さ",
   // 表示名（"DPM++ 2M Karras"）でも入る。CP が ComfyUI の語彙へ直し、直せないものは捨てる。
   "admin.engines_params_name_ph": "dpmpp_2m",
   "admin.engines_params_clear": "宣言を消す",
@@ -443,21 +443,21 @@ export const engineadmin = {
   "admin.engines_vram_measured": "この族の実測は {n} MiB（{c} で、{s}・batch {b}・参照 {i} 枚／{f} を測定）",
   "admin.engines_vram_measured_use": "実測値 {n} を入れる",
   "admin.engines_vram_measured_after": "取り込んだあと、行の「編集」で実測 VRAM に入れてください。",
-  "admin.engines_ingest_accept": "このモデルのライセンスに同意します（配備の全メンバーの代わりに引き受けることになります）",
-  "admin.engines_ingest_gated_no_token": "gated のリポジトリですが、この配備には Hugging Face のトークンがありません。下の「Hugging Face のトークン」で運用者のトークンを登録してください（読むのは取り込みタスクだけです）。",
+  "admin.engines_ingest_accept": "このモデルのライセンスに同意します（デプロイメントの全メンバーの代わりに引き受けることになります）",
+  "admin.engines_ingest_gated_no_token": "gated のリポジトリですが、このデプロイメントには Hugging Face のトークンがありません。下の「Hugging Face のトークン」で運用者のトークンを登録してください（読むのは取り込みタスクだけです）。",
   // 🔴 Hugging Face の gated とは別物で、こちらには鍵が無い。CivitAI のメタデータは誰にでも
   // 200 を返し、ダウンロードの可否だけが投稿者ごとに分かれる（実機で 5 資産が 200/401/403）。
   // トークン欄を作らない判断なので、「別の資産を選ぶ・手で置いて登録する」を言い切る。
   "admin.engines_ingest_civitai_account_first": "この資産は投稿者がダウンロードを制限しています。資産の検索は匿名ですが、取り込みは登録済みの Civitai アカウントとして実行されます。そのアカウントが投稿者の条件を満たしているかはここでは確かめられません。満たしていない場合は、ダウンロードが 401 で返り、ジョブにその旨が出ます。",
-  "admin.engines_ingest_civitai_login": "この資産は、投稿者がログイン済みのアカウントからのダウンロードだけを許しています。この配備には Civitai のトークンが登録されていないため、取り込めません。「APIトークン」から登録するか、別の資産を選んでください。",
+  "admin.engines_ingest_civitai_login": "この資産は、投稿者がログイン済みのアカウントからのダウンロードだけを許しています。このデプロイメントには Civitai のトークンが登録されていないため、取り込めません。「APIトークン」から登録するか、別の資産を選んでください。",
   "admin.engines_ingest_gated_accept_first": "gated のリポジトリです。トークンは登録済みですが、そのアカウントがこのリポジトリの条項に同意しているかは Control Plane からは確かめられません（匿名で調べているため）。未同意だと取り込みは 403 で失敗するので、先に Hugging Face のモデルページで同意しておいてください。",
   "admin.engines_comfy_lan": "LAN の ComfyUI（画像エンジン）",
   "admin.engines_comfy_lan_source_panel": "使用中: {url}（このパネルで設定）",
   "admin.engines_comfy_lan_source_env": "使用中: {url}（Control Plane の環境変数 AF_COMFY_URL）",
-  "admin.engines_comfy_lan_source_table": "使用中: {url}（この配備のエンジン表）",
+  "admin.engines_comfy_lan_source_table": "使用中: {url}（このデプロイメントのエンジン表）",
   "admin.engines_comfy_lan_source_remote": "使用中: {url}（別の Agent Fleet から借用）",
   "admin.engines_comfy_lan_source_none": "画像エンジンは設定されていません",
-  "admin.engines_comfy_lan_unavailable": "画像エンジンはこの配備のエンジンスタックが管理しており、このパネルより優先されます。ネットワーク上の ComfyUI を使うには、スタックからこの役割を外してください。",
+  "admin.engines_comfy_lan_unavailable": "画像エンジンはこのデプロイメントのエンジンスタックが管理しており、このパネルより優先されます。ネットワーク上の ComfyUI を使うには、スタックからこの役割を外してください。",
   "admin.engines_comfy_lan_url": "URL",
   "admin.engines_comfy_lan_key": "Bearer キー（任意）",
   "admin.engines_comfy_lan_key_keep": "空欄なら保存済みのキーをそのまま使います",
@@ -479,22 +479,22 @@ export const engineadmin = {
   "admin.engines_hf_token_remove": "削除",
   "admin.engines_hf_token_unset": "未登録です。gated ではないリポジトリだけ取り込めます。",
   "admin.engines_hf_token_set": "登録済み（{who} / {when}）。値は表示できません。Control Plane は書き込みだけができ、読み戻す権限を持ちません。",
-  "admin.engines_hf_token_stack": "この配備のトークンは CloudFormation のパラメータで設定されています。Console からの登録・削除はできませんが、gated のリポジトリは取り込めます。",
-  "admin.engines_hf_token_unsupported": "この配備のエンジンスタックにはトークンの置き場がありません。60-engines を更新すると Console から登録できるようになります。",
-  "admin.engines_hf_token_note": "配備全体で 1 つです。値は暗号化して保存し、取り込みのたびに配備の秘密へ書き込みます。読むのは取り込みタスクだけで、エンジンのインスタンスには渡りません。",
+  "admin.engines_hf_token_stack": "このデプロイメントのトークンは CloudFormation のパラメータで設定されています。Console からの登録・削除はできませんが、gated のリポジトリは取り込めます。",
+  "admin.engines_hf_token_unsupported": "このデプロイメントのエンジンスタックにはトークンの置き場がありません。60-engines を更新すると Console から登録できるようになります。",
+  "admin.engines_hf_token_note": "デプロイメント全体で 1 つです。値は暗号化して保存し、取り込みのたびにデプロイメントの秘密へ書き込みます。読むのは取り込みタスクだけで、エンジンのインスタンスには渡りません。",
   "admin.engines_civitai_token": "Civitai のトークン",
   "admin.engines_civitai_token_field": "トークン",
   "admin.engines_civitai_token_save": "登録",
   "admin.engines_civitai_token_remove": "削除",
   "admin.engines_civitai_token_unset": "未登録です。ログイン必須の資産は取り込めません。",
   "admin.engines_civitai_token_set": "登録済み（{who} / {when}）。値は表示できません。Control Plane は書き込みだけができ、読み戻す権限を持ちません。",
-  "admin.engines_civitai_token_unsupported": "この配備のエンジンスタックにはトークンの置き場がありません。60-engines を更新すると Console から登録できるようになります。",
-  "admin.engines_civitai_token_note": "配備全体で 1 つで、上の Hugging Face のトークンとは別物です。値は暗号化して保存し、取り込みのたびに配備の秘密へ書き込みます。読むのは取り込みタスクだけで、エンジンのインスタンスには渡りません。",
+  "admin.engines_civitai_token_unsupported": "このデプロイメントのエンジンスタックにはトークンの置き場がありません。60-engines を更新すると Console から登録できるようになります。",
+  "admin.engines_civitai_token_note": "デプロイメント全体で 1 つで、上の Hugging Face のトークンとは別物です。値は暗号化して保存し、取り込みのたびにデプロイメントの秘密へ書き込みます。読むのは取り込みタスクだけで、エンジンのインスタンスには渡りません。",
   "admin.engines_civitai_red": "Civitai Red（NSFW の姉妹ドメイン）",
   "admin.engines_civitai_red_show": "モデル検索に Civitai Red のタブを出す",
   "admin.engines_civitai_red_note":
-    "civitai.red は Civitai が NSFW 表示のために分けた姉妹ドメインで、このタブだけが nsfw=true を付けて検索します。作例画像はぼかさずに並びます。内容の絞り込みではありません。既定の Civitai タブにも nsfwLevel が 0 でないモデルは含まれます。取り込みフォームへの civitai.red の URL の貼り付けは、この設定に関わらず通ります。",
-  "admin.engines_civitai_red_unavailable": "この配備には Civitai Red がありません。Control Plane に AF_ENGINE_CIVITAI_RED を設定すると、ここで切り替えられるようになります。",
+    "civitai.red は Civitai が NSFW 表示のために分けた姉妹ドメインで、このタブだけが nsfw=true を付けて検索します。作例画像はぼかさずに並びます。内容の絞り込みではありません。デフォルトの Civitai タブにも nsfwLevel が 0 でないモデルは含まれます。取り込みフォームへの civitai.red の URL の貼り付けは、この設定に関わらず通ります。",
+  "admin.engines_civitai_red_unavailable": "このデプロイメントには Civitai Red がありません。Control Plane に AF_ENGINE_CIVITAI_RED を設定すると、ここで切り替えられるようになります。",
   // 🔴 この赤い行は FLUX 専用ではなくクラス全体に出る（engineCommercialUse が
   // non-commercial / -nc / cc-by-nc を含む名前すべてに `no` を返す）。CC-BY-NC と BFL の
   // 条項では何を縛るかが違い、生成物まで縛るかも一様ではないので、どちらが引き金かは
@@ -507,12 +507,12 @@ export const engineadmin = {
   // The GPU rung this role buys (ADR 0074). The hourly figure comes from the ladder the
   // operator declared, never from a number written here: the box is selectable now.
   "admin.engines_class": "インスタンスクラス: ",
-  "admin.engines_class_not_default": "既定と違います",
-  "admin.engines_class_reset": "既定に戻す",
+  "admin.engines_class_not_default": "デフォルトと違います",
+  "admin.engines_class_reset": "デフォルトに戻す",
   // 提案（ADR 0075 決定 1・8）。梯子に購入形態の欄が付いたもので、**宣言順が試す順**である
   // ——CP は価格で並べ替えないので、パネルも並べ替えない。選択は「既定と違う段」ではなく
   // 「固定」になった: 未選択が自動（次の提案へ落ちる）で、id を選ぶとその提案だけを使う。
-  "admin.engines_class_auto": "自動（既定）",
+  "admin.engines_class_auto": "自動（デフォルト）",
   "admin.engines_class_pinned": "自動ではなく固定されています",
   "admin.engines_class_unpin": "自動に戻す",
   "admin.engines_offers_head": "提案（宣言された順に、上から試します）",

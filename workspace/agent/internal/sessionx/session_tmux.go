@@ -7,14 +7,13 @@ package sessionx
 import (
 	"fmt"
 	"log"
-	"os"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/afdb"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fleetgraph"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
@@ -27,6 +26,7 @@ import (
 // the resume/new program (the claude-specific buildProgram picks --resume from whether a
 // jsonl exists); for shell it runs a login bash.
 func startSessionTmux(m session.Meta, ssmForce bool) error {
+	defer markLaunching(m.Name)()
 	// Write the MCP registry into this kind's own config before the CLI reads it
 	// (docs/log/48 §8.3). Doing it here rather than in BuildLaunch keeps it out of the
 	// per-kind agents, and covers every tui launch — create, start, recreate, handoff.
@@ -74,6 +74,22 @@ func startSessionTmux(m session.Meta, ssmForce bool) error {
 	if out, err := tmuxx.Cmd(args...).CombinedOutput(); err != nil {
 		return fmt.Errorf("%v: %s", err, out)
 	}
+	// The pane is up: the launch is no longer retryable as a first launch. If the bookkeeping
+	// cannot be completed the pane is torn down and the launch reported as failed, because a
+	// leftover first-launch state would make a later resume override what the user chose in
+	// the pane; the retry is then a first launch again, as when the pane never started.
+	if plan.OnStarted != nil {
+		err := plan.OnStarted()
+		if err != nil {
+			err = plan.OnStarted() // one retry for a transient fault
+		}
+		if err != nil {
+			if kerr := tmuxx.Cmd("kill-session", "-t", session.TmuxName(m.Name)).Run(); kerr != nil {
+				return fmt.Errorf("could not finish the launch bookkeeping and could not stop the pane (%v): %w", kerr, err)
+			}
+			return fmt.Errorf("could not finish the launch bookkeeping, pane stopped: %w", err)
+		}
+	}
 	// Record pane output even when no browser is attached. The helper owns the
 	// size cap; failure here must not prevent the actual session from starting.
 	if pane := tmuxx.SessionPaneID(session.TmuxName(m.Name)); pane != "" {
@@ -114,10 +130,21 @@ func recordLaunchNotices(m session.Meta, plan agents.LaunchPlan) {
 //
 // The caller holds the session's lease (ADR 0115 decision 11.1): this starts a process.
 func ensureSessionTmux(lease *lifegate.Lease, name string, ssmForce bool) error {
+	return ensureSessionTmuxFrom(lease, name, ssmForce, nil)
+}
+
+// ensureSessionTmuxFrom is ensureSessionTmux for a caller that read the meta earlier in the
+// request (snap): a delete that settled the session since is judged against that read, not
+// against the one made here, which may already be the delete's result (reserveLaunch).
+func ensureSessionTmuxFrom(lease *lifegate.Lease, name string, ssmForce bool, snap *session.Meta) error {
 	if err := lease.Check(name); err != nil {
 		return err
 	}
 	m, ok := session.ReadMeta(name)
+	src := &m
+	if snap != nil {
+		src = snap
+	}
 	if ok && m.DriverKind() == session.DriverManaged {
 		if ManagedAlive(m) {
 			return nil
@@ -131,6 +158,11 @@ func ensureSessionTmux(lease *lifegate.Lease, name string, ssmForce bool) error 
 		if ref := startRefusalOf(m); ref != nil {
 			return &StartRefusalError{ref}
 		}
+		release, ref := reserveLaunch(m, src)
+		if ref != nil {
+			return &StartRefusalError{ref}
+		}
+		defer release()
 		if _, err := mcpx.StartManagedSession(d, m); err != nil {
 			log.Printf("managed resume %s: %v", name, err)
 			return err
@@ -156,15 +188,28 @@ func ensureSessionTmux(lease *lifegate.Lease, name string, ssmForce bool) error 
 	if !ok {
 		return fmt.Errorf("no meta for session %s", name)
 	}
-	if ref := startRefusalOf(m); ref != nil {
+	if ref := recallAndRefuse(&m); ref != nil {
 		return &StartRefusalError{ref}
 	}
-	recallSettings(&m)
+	release, ref := reserveLaunch(m, src)
+	if ref != nil {
+		return &StartRefusalError{ref}
+	}
+	defer release()
 	if err := startSessionTmux(m, ssmForce); err != nil {
 		log.Printf("resume %s: %v", name, err)
 		return err
 	}
 	return nil
+}
+
+// recallAndRefuse folds the settings the conversation last ran with into m (recallSettings), then
+// runs the start checks (startRefusalOf, the credential policy included) on what will actually be
+// launched. In that order: the recalled model can be another provider's (opencode), and a stored
+// model the member has since switched away from must neither pass for nor stop the one launched.
+func recallAndRefuse(m *session.Meta) *SpawnRefusal {
+	recallSettings(m)
+	return startRefusalOf(*m)
 }
 
 // recallSettings folds what the conversation last ran with (the kind's SettingsRecaller) into
@@ -209,18 +254,17 @@ func LiveSessionsInDir(dir string) []string {
 // unexported maps, so a test cannot otherwise stand up a running Managed session.
 var managedAlive = ManagedAlive
 
-// sessionsInDir is the pure core of LiveSessionsInDir (tmux/fs kept out so it is
-// testable): from metas + the liveness test, the display names of running, non-archived
-// sessions whose cwd equals dir or sits strictly beneath it. The trailing
-// PathSeparator on the prefix test is load-bearing — it keeps "/r/foo" from matching
-// a sibling "/r/foobar".
+// sessionsInDir is the core of LiveSessionsInDir (tmux kept out so it is testable): from metas +
+// the liveness test, the display names of running, non-archived sessions that may run in dir, by
+// the rule a delete's guards refuse on (gitx.SessionMayRunIn).
 func sessionsInDir(metas []session.Meta, alive func(session.Meta) bool, dir string) []string {
+	in := gitx.MayRunIn(dir)
 	var names []string
 	for _, m := range metas {
 		if m.Archived || !alive(m) {
 			continue
 		}
-		if dirWithin(m.Dir, dir) {
+		if in(m) {
 			names = append(names, session.Display(m))
 		}
 	}
@@ -228,28 +272,14 @@ func sessionsInDir(metas []session.Meta, alive func(session.Meta) bool, dir stri
 	return names
 }
 
-// dirWithin reports whether d is dir or sits beneath it, comparing canonical paths: Meta.Dir
-// keeps the spelling the launch request used, so a session started through a symlink or a `..`
-// path (a shared-working-copy child can be) would otherwise be missed by the delete / checkout
-// guards the moment the session that launched it through the canonical spelling stops.
-func dirWithin(d, dir string) bool {
-	if d == dir || strings.HasPrefix(d, dir+string(os.PathSeparator)) {
-		return true
-	}
-	if d == "" || dir == "" {
-		return false
-	}
-	cd, cdir := workingCopyKey(d), workingCopyKey(dir)
-	return cd == cdir || strings.HasPrefix(cd, cdir+string(os.PathSeparator))
-}
-
 // LastActivityInDir is the newest moment any session whose cwd is dir or beneath it (stopped
 // and archived ones included) was created or stopped; zero when there is none. A running
 // session is judged by LiveSessionsInDir, not by this.
 func LastActivityInDir(metas []session.Meta, dir string) time.Time {
+	in := gitx.MayRunIn(dir)
 	var newest time.Time
 	for _, m := range metas {
-		if !dirWithin(m.Dir, dir) {
+		if !in(m) {
 			continue
 		}
 		for _, s := range []string{m.CreatedAt, m.StoppedAt} {
@@ -262,17 +292,18 @@ func LastActivityInDir(metas []session.Meta, dir string) time.Time {
 }
 
 // LockedSessionsInDir returns the display names of DELETE-LOCKED sessions (docs/log/45)
-// whose cwd is dir or sits beneath it — running or not, archived included. Removing
+// that may run in dir (gitx.SessionMayRunIn) — running or not, archived included. Removing
 // the working copy would strand them (their dir vanishes, resume is gone), which is
 // exactly what the lock exists to prevent, so a working-copy delete refuses while any
-// of these live there. Pure, for the same reason as sessionsInDir.
+// of these live there (gitx.DirSessions.Locked); the cleanup list counts them here.
 func LockedSessionsInDir(metas []session.Meta, dir string) []string {
+	in := gitx.MayRunIn(dir)
 	var names []string
 	for _, m := range metas {
 		if !m.Locked {
 			continue
 		}
-		if dirWithin(m.Dir, dir) {
+		if in(m) {
 			names = append(names, session.Display(m))
 		}
 	}

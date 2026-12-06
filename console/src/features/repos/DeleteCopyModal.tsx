@@ -13,12 +13,12 @@
 //     deliberate act the old second dialog asked for.
 //   - A blocked row is not a scarier review row. A lock or a live session is refused by
 //     the Agent whatever flags we send, so those rows cannot be ticked at all and say why.
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import type { CSSProperties } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
-import { raw, errText, sessionDelete } from "../../core/api/client.ts";
+import { raw, errText } from "../../core/api/client.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import type { MsgKey } from "../../lib/i18n/index.ts";
 import { useLayoutStore } from "../../layout/store.ts";
@@ -27,15 +27,20 @@ import { useReposStore } from "./store.ts";
 import { useFilesStore } from "../files/store.ts";
 import type { RepoTreeNode } from "../../lib/project.ts";
 import type { Session } from "../../types/session.ts";
-import { displayName, stateInfo } from "../../lib/sessionview.ts";
+import { stateClass, displayName, stateInfo } from "../../lib/sessionview.ts";
 import { kindIcon } from "../../lib/sessionkind.ts";
 import {
   planTree,
   defaultSelection,
   deleteOrder,
+  deleteWaves,
+  heldByDependents,
+  holdLevels,
+  runPool,
+  DELETE_CONCURRENCY,
   baseBlockedByWorktrees,
   effectiveGrade,
-  sessionsToClear,
+  sessionsToStop,
   stopUnblocks,
   stoppableSessions,
   summarize,
@@ -43,6 +48,7 @@ import {
 } from "./deleteTree.ts";
 
 const enc = encodeURIComponent;
+const EMPTY_SET: ReadonlySet<string> = new Set();
 
 /** Sessions named under a row before the rest collapse into "+N". A spawned copy has one or
  *  two; a long list would push the grades — the dialog's actual argument — off screen. */
@@ -64,7 +70,23 @@ interface RowResult {
 
 interface DeleteCopyModalProps {
   /** The right-clicked copy and the subtree the rail nests under it. */
-  node: RepoTreeNode;
+  node?: RepoTreeNode;
+  /** Unrelated copies offered together (Clear finished runs): each is planned at depth 0, none is
+   *  the parent of another. Takes precedence over `node`. */
+  nodes?: RepoTreeNode[];
+  /** Copies that must go with a copy, or it stays (heldByDependents). */
+  holds?: ReadonlyMap<string, readonly string[]>;
+  /** Sessions outside the copies are still being archived (Clear finished runs). The rows are
+   *  shown at once but nothing can be started until it settles: its failures decide which copies
+   *  may still go. */
+  pending?: boolean;
+  /** Copies the archive's failures took back once it settled: shown blocked, never deleted. */
+  keptBack?: ReadonlySet<string>;
+  /** Read right before the run starts: the copies that may not go after all (something their
+   *  sessions started appeared outside them since the dialog opened), and the dependencies
+   *  between copies as they are now. Those rows are skipped and say why, and a copy whose
+   *  dependency is not among the rows this run deletes stays too; nothing is added to the run. */
+  recheck?: () => { kept: ReadonlySet<string>; holds: ReadonlyMap<string, readonly string[]> };
   onClose: () => void;
   /** Fired only when the run cleared EVERY selected row and the dialog closes itself —
    *  that is the one moment the outcome is not readable on screen, so it is the one that
@@ -72,13 +94,18 @@ interface DeleteCopyModalProps {
   onDeleted?: (count: number) => void;
 }
 
-export function DeleteCopyModal({ node, onClose, onDeleted }: DeleteCopyModalProps) {
+export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack, recheck, onClose, onDeleted }: DeleteCopyModalProps) {
   const tr = useT();
+  const uid = useId();
   const sessions = useSessionsStore((s) => s.sessions);
   const closeSessionPanes = useLayoutStore((s) => s.closeSessionPanes);
   // Frozen at open: the sessions list is polled every 4s, and rows appearing or being
   // re-graded under the pointer is how a tick lands on a row the user never read.
-  const plans = useMemo(() => planTree(node, sessions), [node]); // eslint-disable-line react-hooks/exhaustive-deps
+  const plans = useMemo(() => {
+    const seen = new Set<string>();
+    return (nodes ?? (node ? [node] : [])).flatMap((n) => planTree(n, sessions, 0, seen));
+  }, [node, nodes]); // eslint-disable-line react-hooks/exhaustive-deps
+  const flat = !!nodes && nodes.length > 1;
   const [selected, setSelected] = useState<Set<string>>(() => defaultSelection(plans));
   const [withStop, setWithStop] = useState(false);
   const [withBranches, setWithBranches] = useState(false);
@@ -89,12 +116,18 @@ export function DeleteCopyModal({ node, onClose, onDeleted }: DeleteCopyModalPro
   // The base clone's block depends on what is ticked right now, so it is recomputed here
   // rather than being part of the grade.
   const rootHeld = baseBlockedByWorktrees(plans, selected, withStop);
+  const noHolds = useMemo(() => new Map<string, readonly string[]>(), []);
+  const deps = holds ?? noHolds;
+  const held = useMemo(() => heldByDependents(plans, selected, deps, withStop), [plans, selected, deps, withStop]);
+  const kept = keptBack ?? EMPTY_SET;
   const effective = useMemo(() => {
-    if (!rootHeld) return selected;
+    if (!rootHeld && held.size === 0 && kept.size === 0) return selected;
     const next = new Set(selected);
-    next.delete(plans[0].repo.name);
+    if (rootHeld) next.delete(plans[0].repo.name);
+    for (const n of held) next.delete(n);
+    for (const n of kept) next.delete(n);
     return next;
-  }, [rootHeld, selected, plans]);
+  }, [rootHeld, held, kept, selected, plans]);
   const sum = summarize(plans, effective, withBranches, withStop);
   // Live sessions this plan could stop, and so whether the tick is worth offering at all.
   // Counted over the whole plan rather than the selection: the tick is what MAKES those rows
@@ -117,36 +150,47 @@ export function DeleteCopyModal({ node, onClose, onDeleted }: DeleteCopyModalPro
       return next;
     });
 
-  /** Archives (or forgets) a row's sessions. Returns the first failure's text, "" when all
-   *  landed — a row whose sessions could not be cleared is NOT deleted: removing the folder
-   *  under a session that still has a meta leaves a row pointing at nothing. */
-  const clearSessions = async (p: CopyPlan): Promise<string> => {
-    // AI sessions go to the archive; shell / ssm to the trash (restorable, ADR 0101). The Agent
-    // would do the same for whatever is left when the copy is deleted — doing it here first
-    // gives each row its own progress and error.
-    const call = async (s: Session, op: "archive" | "delete") => {
-      const res = await (
-        op === "archive"
-          ? raw(`api/sessions/${enc(s.name)}/archive`, { method: "POST" })
-          : sessionDelete(s.name, { stop: true })
-      ).catch(() => null);
+  /** Halts (stops, keeping the row) the given sessions, for an Agent that does not stop them
+   *  itself. Returns the first failure's text, "" when all landed: a copy whose live sessions could
+   *  not be stopped is not asked again, since the Agent would refuse it anyway. */
+  const haltSessions = async (list: Session[]): Promise<string> => {
+    for (const s of list) {
+      const res = await raw(`api/sessions/${enc(s.name)}/halt`, { method: "POST" }).catch(() => null);
       if (!res?.ok) {
         const j = await res?.json().catch(() => null);
         return j?.error ? errText(j.error) : tr("rp.del.session_failed_generic", { name: s.name });
       }
-      closeSessionPanes(s.name);
-      return "";
-    };
-    const { archive, forget } = sessionsToClear(p, withStop);
-    for (const s of archive) {
-      const err = await call(s, "archive");
-      if (err) return err;
-    }
-    for (const s of forget) {
-      const err = await call(s, "delete");
-      if (err) return err;
     }
     return "";
+  };
+
+  /** The copy's DELETE, naming the live sessions it is to stop (sessionsToStop). The Agent answers
+   *  the refusals it can before stopping them, with them still running; it then stops them and
+   *  settles them with the copy. A refusal that can only come after the stop (a worktree they
+   *  dirtied, a status it cannot read, the trash entry, the removal) leaves them stopped and
+   *  listed, never shelved. An Agent that does not know ?stop= answers sessions_running_delete with
+   *  nothing changed (a current one answers sessions_running_unlisted for a session the list
+   *  missed): the dialog then halts them itself and asks once more without the list, which settles
+   *  them the same way, or, refused, leaves them stopped and listed. */
+  const deleteCopy = async (p: CopyPlan): Promise<{ ok: boolean; err: string; sessErr?: string }> => {
+    const send = async (stop: Session[]) => {
+      const q = new URLSearchParams();
+      if (p.force) q.set("force", "true");
+      if (stop.length) q.set("stop", stop.map((s) => s.name).join(","));
+      const qs = q.toString();
+      const res = await raw(`api/repos/${enc(p.repo.name)}${qs ? "?" + qs : ""}`, { method: "DELETE" }).catch(() => null);
+      const j = res?.ok ? null : await res?.json().catch(() => null);
+      return { res, j };
+    };
+    const stop = sessionsToStop(p, withStop);
+    let { res, j } = await send(stop);
+    if (!res?.ok && res?.status === 409 && stop.length > 0 && j?.error?.code === "sessions_running_delete") {
+      const sessErr = await haltSessions(stop);
+      if (sessErr) return { ok: false, err: "", sessErr };
+      ({ res, j } = await send([]));
+    }
+    if (res?.ok) return { ok: true, err: "" };
+    return { ok: false, err: j?.error ? errText(j.error) : "" };
   };
 
   /** Deletes the copy's branch from the parent clone — after the copy is gone, because the
@@ -168,33 +212,56 @@ export function DeleteCopyModal({ node, onClose, onDeleted }: DeleteCopyModalPro
   };
 
   const run = async () => {
-    const order = deleteOrder(plans, effective, withStop);
-    if (order.length === 0) return;
+    const now = recheck?.();
+    const stale = now?.kept ?? EMPTY_SET;
+    // The edges the dialog opened with, plus the ones that appeared since: a copy waits for, and
+    // stays without, every copy its sessions' children now sit in.
+    const depsNow = new Map<string, readonly string[]>(deps);
+    for (const [k, v] of now?.holds ?? []) depsNow.set(k, [...new Set([...(deps.get(k) ?? []), ...v])]);
+    const all = deleteOrder(plans, effective, withStop);
+    const order = all.filter((p) => !stale.has(p.repo.name));
+    if (all.length === 0) return;
     setBusy(true);
     const out = new Map<string, RowResult>();
+    for (const p of all) {
+      if (stale.has(p.repo.name)) out.set(p.repo.name, { ok: false, note: tr("rp.del.why_outside_failed") });
+    }
     let deleted = 0;
     try {
-      // Sequential: every call mutates the same working copies through one Agent, and the
-      // order is the safety (deepest first, branch after its copy).
-      for (const p of order) {
-        const sessErr = await clearSessions(p);
-        if (sessErr) {
-          out.set(p.repo.name, { ok: false, note: tr("rp.del.kept_sessions_failed", { err: sessErr }) });
-          continue;
+      // Rows of one depth have no order between them and run through a small pool; a wave
+      // starts only after the deeper one settled, and a base clone is the last wave (see
+      // deleteWaves). Branch deletes all write the parent clone's refs, so they take turns.
+      let branchTurn: Promise<unknown> = Promise.resolve();
+      const branchInTurn = (p: CopyPlan): Promise<string> => {
+        const r = branchTurn.then(() => clearBranch(p));
+        branchTurn = r.catch(() => null);
+        return r;
+      };
+      const doRow = async (p: CopyPlan) => {
+        // A copy waits for the ones it depends on (holdLevels runs them first); if one of them
+        // did not go, deleting this one would strand the sessions left in it.
+        if ((depsNow.get(p.repo.name) ?? []).some((d) => !out.get(d)?.ok)) {
+          out.set(p.repo.name, { ok: false, note: tr("rp.del.why_dependents_kept") });
+          return;
         }
-        const res = await raw(`api/repos/${enc(p.repo.name)}${p.force ? "?force=true" : ""}`, {
-          method: "DELETE",
-        }).catch(() => null);
-        if (!res?.ok) {
-          const j = await res?.json().catch(() => null);
-          out.set(p.repo.name, {
-            ok: false,
-            note: tr("rp.del.row_failed", { err: j?.error ? errText(j.error) : "" }),
-          });
-          continue;
+        const del = await deleteCopy(p);
+        if (del.sessErr) {
+          out.set(p.repo.name, { ok: false, note: tr("rp.del.kept_sessions_failed", { err: del.sessErr }) });
+          return;
         }
+        if (!del.ok) {
+          out.set(p.repo.name, { ok: false, note: tr("rp.del.row_failed", { err: del.err }) });
+          return;
+        }
+        // The sessions went with the copy (the Agent stopped the live ones it was asked to and
+        // settled them all): their panes would otherwise stay open on a session that is gone, the
+        // last one included (the pane reconcile ignores an empty list on purpose).
+        for (const s of p.sessions) closeSessionPanes(s.name);
         deleted += 1;
-        out.set(p.repo.name, { ok: true, note: tr("rp.del.row_done") + (await clearBranch(p)) });
+        out.set(p.repo.name, { ok: true, note: tr("rp.del.row_done") + (await branchInTurn(p)) });
+      };
+      for (const level of holdLevels(order, depsNow)) {
+        for (const wave of deleteWaves(level)) await runPool(wave, DELETE_CONCURRENCY, doRow);
       }
     } finally {
       setBusy(false);
@@ -205,16 +272,18 @@ export function DeleteCopyModal({ node, onClose, onDeleted }: DeleteCopyModalPro
     useFilesStore.getState().bump();
     // Nothing left to read means nothing left to fix — close instead of making the user
     // dismiss a list of ticks.
-    if (deleted === order.length) {
+    if (deleted === all.length) {
       onDeleted?.(deleted);
       onClose();
     }
   };
 
   const gradeOf = (p: CopyPlan) =>
-    p.repo.name === plans[0].repo.name && rootHeld ? "blocked" : effectiveGrade(p, withStop);
+    (p.repo.name === plans[0].repo.name && rootHeld) || held.has(p.repo.name) || kept.has(p.repo.name) ? "blocked" : effectiveGrade(p, withStop);
   const whyOf = (p: CopyPlan): { key: MsgKey | ""; count: number } => {
     if (p.repo.name === plans[0].repo.name && rootHeld) return { key: "rp.del.why_base_has_wt", count: 0 };
+    if (kept.has(p.repo.name)) return { key: "rp.del.why_outside_failed", count: 0 };
+    if (held.has(p.repo.name)) return { key: "rp.del.why_dependents_kept", count: 0 };
     // With the tick on, a row that was blocked by its sessions says what will happen to them
     // instead — unless it also takes work with it, which outranks the sessions as the thing
     // the user has to weigh (the stop is already counted in the footer either way).
@@ -230,13 +299,18 @@ export function DeleteCopyModal({ node, onClose, onDeleted }: DeleteCopyModalPro
     <Modal title={tr("rp.delete_workcopy_title")} onClose={onClose} lockClose={busy} className="wcdel-modal">
       <div className="ui-modal-body">
         <p className="wcdel-intro">
-          {plans.length > 1
+          {flat
+            ? tr("rp.del.intro_flat", { count: plans.length })
+            : plans.length > 1
             ? tr("rp.del.intro_tree", { name: plans[0].repo.name, count: plans.length - 1 })
             : tr("rp.delete_workcopy_body", { name: plans[0].repo.name })}
         </p>
 
+        {pending && <p className="wcdel-why" role="status">{tr("rp.del.pending_outside")}</p>}
+
         <ul className="wcdel-list">
-          {plans.map((p) => {
+          {plans.map((p, i) => {
+            const whyId = `${uid}-why-${i}`;
             const grade = gradeOf(p);
             const why = whyOf(p);
             const res = results.get(p.repo.name);
@@ -252,9 +326,11 @@ export function DeleteCopyModal({ node, onClose, onDeleted }: DeleteCopyModalPro
                     type="checkbox"
                     checked={grade !== "blocked" && selected.has(p.repo.name)}
                     disabled={busy || done || grade === "blocked"}
+                    aria-describedby={why.key && !res ? whyId : undefined}
                     onChange={() => toggle(p.repo.name)}
                   />
                   <span className="wcdel-name">{p.repo.name}</span>
+                  {p.detached && <span className="wcdel-branch" title={tr("rp.lineage_detached_hint")}>{tr("rp.lineage_detached")}</span>}
                   {p.repo.branch && <span className="wcdel-branch">{p.repo.branch}</span>}
                   <span className="wcdel-sess">
                     {p.sessions.length === 0
@@ -277,7 +353,7 @@ export function DeleteCopyModal({ node, onClose, onDeleted }: DeleteCopyModalPro
                           <Icon name={kindIcon(s.kind)} className="wcdel-session-kind" />
                           <span className="wcdel-session-name">{displayName(s)}</span>
                           {st && (
-                            <span className={"session-state " + st.cls} title={st.text}>
+                            <span className={stateClass("session-state", st.cls)} title={st.text}>
                               <Icon name={st.icon} spin={st.spin} /> {st.short ?? st.text}
                             </span>
                           )}
@@ -291,7 +367,7 @@ export function DeleteCopyModal({ node, onClose, onDeleted }: DeleteCopyModalPro
                     )}
                   </ul>
                 )}
-                {why.key && !res && <p className="wcdel-why">{tr(why.key, { count: why.count })}</p>}
+                {why.key && !res && <p id={whyId} className="wcdel-why" role="status">{tr(why.key, { count: why.count })}</p>}
                 {res && (
                   <p className={"wcdel-result" + (res.ok ? "" : " is-failed")}>
                     <Icon name={res.ok ? "check" : "error"} />
@@ -305,8 +381,8 @@ export function DeleteCopyModal({ node, onClose, onDeleted }: DeleteCopyModalPro
 
         {/* The dead end this dialog used to have: a copy whose session is still running is
             refused by the Agent, and the only way out was to leave, stop the sessions by hand
-            and come back. Ticking this makes those rows actionable — /archive and /stop kill
-            the pane themselves, so the run stops them on its way through. The rows it frees
+            and come back. Ticking this makes those rows actionable — each copy's DELETE is asked
+            to stop them, which it does only once nothing else refuses it. The rows it frees
             and nothing else takes with it are ticked along with it; anything that would still
             lose work stays for the user to tick, as it does without the option. Offered for
             those rows too: a worktree still being worked on is usually one of them. */}
@@ -375,7 +451,7 @@ export function DeleteCopyModal({ node, onClose, onDeleted }: DeleteCopyModalPro
             <Button
               variant="danger"
               onClick={() => void run()}
-              disabled={busy || sum.copies === 0}
+              disabled={busy || pending || sum.copies === 0}
               data-autofocus
             >
               {tr("rp.del.run", { count: sum.copies })}

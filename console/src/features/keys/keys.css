@@ -154,7 +154,7 @@
 .cp-mode:hover {
   color: var(--fg);
 }
-.cp-mode.on {
+.cp-mode.cp-mode--on {
   color: var(--fg);
   background: var(--active-bg);
   border-color: var(--border2);
@@ -201,7 +201,7 @@
   border-radius: 8px;
   cursor: pointer;
 }
-.cp-item.sel {
+.cp-item.cp-item--sel {
   background: var(--active-bg);
 }
 .cp-title {
@@ -421,6 +421,34 @@
   flex: none;
   font-size: 11px;
   color: var(--muted);
+}
+.cp-talk-where {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+.cp-talk-slug {
+  flex: 0 1 auto;
+  max-width: 50%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+}
+.cp-talk-place {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cp-talk-place .codicon {
+  font-size: 11px;
+  vertical-align: -1px;
 }
 .cp-talk-snippet {
   font-size: 12px;

@@ -1,10 +1,17 @@
 package workitems
 
-import "testing"
+import (
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
 
 const ciBase = "/repos/acme/web"
 
-var ciGreenRuns = `{"check_runs":[
+var ciGreenRuns = `{"total_count":2,"check_runs":[
   {"name":"build","status":"completed","conclusion":"success","check_suite":{"id":1}},
   {"name":"test","status":"completed","conclusion":"success","check_suite":{"id":1}}]}`
 
@@ -116,5 +123,415 @@ func TestGitHubPanelCIIncompleteCheckRunPageSkipsJudgement(t *testing.T) {
 	}))
 	if got.State != "success" || got.Total != 1 {
 		t.Errorf("= %+v, want no pending guessed from a partial page", got)
+	}
+}
+
+// #5501, #5514: ChecksRead tells a whole CI answer, even an empty one, from a read that failed or
+// came back short, because the CP writes the CI columns of its cache only for the former. Every
+// source must be read in full: check runs, commit statuses and, for an open pull request, the
+// workflow runs. A body that merely parses (`{}`, `null`, a missing array) is not a read: only a
+// present, empty array is a real empty.
+func TestGitHubPanelChecksRead(t *testing.T) {
+	status := ciBase + "/commits/" + mergeSHA + "/status"
+	runs := ciBase + "/actions/runs"
+	checkRuns := ciBase + "/commits/" + mergeSHA + "/check-runs"
+	whole := map[string]string{status: `{"total_count":0,"statuses":[]}`, runs: `{"total_count":0,"workflow_runs":[]}`}
+	with := func(over map[string]string) map[string]string {
+		r := map[string]string{}
+		for k, v := range whole {
+			r[k] = v
+		}
+		for k, v := range over {
+			r[k] = v
+		}
+		return ciRoutes(r)
+	}
+	for name, tc := range map[string]struct {
+		routes map[string]string
+		want   bool
+	}{
+		"every source read in full":                     {with(nil), true},
+		"no CI at all, as empty arrays":                 {with(map[string]string{checkRuns: `{"total_count":0,"check_runs":[]}`}), true},
+		"workflow runs not read (Actions-only failure)": {ciRoutes(map[string]string{status: whole[status]}), false},
+		"statuses not read":                             {ciRoutes(map[string]string{runs: whole[runs]}), false},
+		"check runs not read": {map[string]string{
+			ciBase + "/pulls/3": string(mergePR(``)), status: whole[status], runs: whole[runs],
+		}, false},
+		"check runs on more than one page": {with(map[string]string{
+			checkRuns: `{"total_count":300,"check_runs":[{"name":"build","status":"completed","conclusion":"success","check_suite":{"id":1}}]}`,
+		}), false},
+		"check runs 200 with no array":        {with(map[string]string{checkRuns: `{}`}), false},
+		"check runs 200 null":                 {with(map[string]string{checkRuns: `null`}), false},
+		"check runs truncated":                {with(map[string]string{checkRuns: `{"total_count":2,"check_runs":[{"name":"b`}), false},
+		"statuses 200 with no array":          {with(map[string]string{status: `{}`}), false},
+		"statuses broken JSON":                {with(map[string]string{status: `{"statuses":[`}), false},
+		"statuses beyond the page":            {with(map[string]string{status: `{"total_count":120,"statuses":[{"context":"a","state":"success"}]}`}), false},
+		"statuses without a total_count":      {with(map[string]string{status: `{"statuses":[]}`}), false},
+		"statuses with a null total_count":    {with(map[string]string{status: `{"total_count":null,"statuses":[]}`}), false},
+		"statuses with a negative count":      {with(map[string]string{status: `{"total_count":-1,"statuses":[]}`}), false},
+		"check runs without a total_count":    {with(map[string]string{checkRuns: `{"check_runs":[]}`}), false},
+		"workflow runs without a total_count": {with(map[string]string{runs: `{"workflow_runs":[]}`}), false},
+		"workflow runs 200 with no array":     {with(map[string]string{runs: `{}`}), false},
+		"workflow runs broken JSON":           {with(map[string]string{runs: `{"workflow_runs":[{"sta`}), false},
+		"workflow runs beyond the page":       {with(map[string]string{runs: `{"total_count":130,"workflow_runs":[{"status":"completed","conclusion":"success","check_suite_id":1}]}`}), false},
+		// A red is certain whatever else is missing: the read is written with counts that are a
+		// lower bound rather than dropped for a stale green.
+		"a red in a partial statuses page": {with(map[string]string{
+			status: `{"total_count":120,"statuses":[{"context":"a","state":"failure"}]}`}), true},
+		"a red with the workflow runs unread": {ciRoutes(map[string]string{
+			status: `{"statuses":[{"context":"a","state":"error"}]}`}), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeGitHubScopes(t, nil, tc.routes)
+			out, err := githubPullRequestDetail("tok", "acme/web#3")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.ChecksRead != tc.want || !out.MergeableRead {
+				t.Errorf("checksRead=%v mergeableRead=%v, want %v / true", out.ChecksRead, out.MergeableRead, tc.want)
+			}
+		})
+	}
+}
+
+// A draft is "in_progress" and is judged against its workflow runs like an open one: a workflow that
+// never started leaves no check run, so empty check runs and statuses are not "no CI" for it.
+func TestGitHubPanelChecksReadDraftNeedsRuns(t *testing.T) {
+	draft := strings.Replace(string(mergePR(``)), `"mergeable":true,`, `"mergeable":true,"draft":true,`, 1)
+	routes := func(runs string) map[string]string {
+		r := map[string]string{
+			ciBase + "/pulls/3":                             draft,
+			ciBase + "/commits/" + mergeSHA + "/check-runs": `{"total_count":0,"check_runs":[]}`,
+			ciBase + "/commits/" + mergeSHA + "/status":     `{"total_count":0,"statuses":[]}`,
+		}
+		if runs != "" {
+			r[ciBase+"/actions/runs"] = runs
+		}
+		return r
+	}
+	for name, tc := range map[string]struct {
+		runs      string
+		read      bool
+		wantState string
+	}{
+		"runs unread":         {"", false, ""},
+		"runs read, none":     {`{"total_count":0,"workflow_runs":[]}`, true, ""},
+		"startup failure run": {`{"total_count":1,"workflow_runs":[{"status":"completed","conclusion":"startup_failure","check_suite_id":9}]}`, true, "failure"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeGitHubScopes(t, nil, routes(tc.runs))
+			out, err := githubPullRequestDetail("tok", "acme/web#3")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.State != "in_progress" || out.ChecksRead != tc.read || out.Checks.State != tc.wantState {
+				t.Errorf("state=%q checksRead=%v checks=%+v, want in_progress / %v / %q", out.State, out.ChecksRead, out.Checks, tc.read, tc.wantState)
+			}
+		})
+	}
+}
+
+// A closed pull request has no workflow runs to judge, so its statuses and check runs alone make
+// a whole read.
+func TestGitHubPanelChecksReadClosedNeedsNoRuns(t *testing.T) {
+	closed := strings.Replace(string(mergePR(``)), `"state":"open"`, `"state":"closed"`, 1)
+	fakeGitHubScopes(t, nil, map[string]string{
+		ciBase + "/pulls/3": closed, ciBase + "/commits/" + mergeSHA + "/check-runs": ciGreenRuns,
+		ciBase + "/commits/" + mergeSHA + "/status": `{"total_count":0,"statuses":[]}`,
+	})
+	out, err := githubPullRequestDetail("tok", "acme/web#3")
+	if err != nil || !out.ChecksRead {
+		t.Fatalf("err=%v checksRead=%v, want a whole read", err, out != nil && out.ChecksRead)
+	}
+}
+
+// #5514: a pull request body without the `mergeable` key is not an answer; null is GitHub's own
+// "still computing" and is.
+func TestGitHubPanelMergeableRead(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body string
+		read bool
+		want string
+	}{
+		"true":    {`"mergeable":true,`, true, "clean"},
+		"false":   {`"mergeable":false,`, true, "conflict"},
+		"null":    {`"mergeable":null,`, true, "unknown"},
+		"absent":  {``, false, "unknown"},
+		"garbage": {`"mergeable":"x",`, false, "unknown"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := `{"number":3,"state":"open","title":"t",` + tc.body + `"base":{"ref":"main","repo":{"full_name":"acme/web"}},"head":{"ref":"f","sha":"` + mergeSHA + `"}}`
+			out, _, err := parseGitHubPullRequest([]byte(body), "acme/web#3")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.MergeableRead != tc.read || out.Mergeable != tc.want {
+				t.Errorf("mergeableRead=%v mergeable=%q, want %v / %q", out.MergeableRead, out.Mergeable, tc.read, tc.want)
+			}
+		})
+	}
+}
+
+// #5502: ChecksRead on Bitbucket is a whole, well-formed answer about the head. A first page of
+// green with more behind it, or a 200 that is not a status list, must not overwrite the full CI the
+// session list holds; the panel's own Checks output is unchanged by this.
+func TestBitbucketPanelChecksReadNeedsAWholeAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		read       bool
+	}{
+		{"whole and green", `{"values":[{"state":"SUCCESSFUL"}]}`, true},
+		{"no statuses", `{"values":[]}`, true},
+		{"green with a next page", `{"values":[{"state":"SUCCESSFUL"}],"next":"https://x/p2"}`, false},
+		{"failure with a next page", `{"values":[{"state":"FAILED"}],"next":"https://x/p2"}`, true},
+		{"not a status list", `{"error":"boom"}`, false},
+		{"unknown state", `{"values":[{"state":"WEIRD"}]}`, false},
+	} {
+		var sawNext bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/statuses"):
+				sawNext = slices.Contains(strings.Split(r.URL.Query().Get("fields"), ","), "next")
+				_, _ = w.Write([]byte(tc.body))
+			case strings.HasSuffix(r.URL.Path, "/diffstat"):
+				_, _ = w.Write([]byte(`{"values":[]}`))
+			case strings.HasSuffix(r.URL.Path, "/mergeability/checks"):
+				_, _ = w.Write([]byte(`{"values":[]}`))
+			default:
+				_, _ = w.Write([]byte(`{"id":7,"title":"t","state":"MERGED","draft":false,"updated_on":"2026-09-10T07:10:55+00:00",
+				  "author":{"display_name":"Taro"},"source":{"branch":{"name":"feat"},"commit":{"hash":"ab37a6993eb1"}},
+				  "destination":{"branch":{"name":"main"},"repository":{"full_name":"acme/web"}},
+				  "links":{"html":{"href":"https://example.test/pr/7"}},"participants":[]}`))
+			}
+		}))
+		prev := BitbucketAPIBase
+		BitbucketAPIBase = srv.URL
+		out, err := bitbucketFetchPRDetail("Bearer x", "acme/web", 7, "acme/web#7")
+		BitbucketAPIBase = prev
+		srv.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if out.ChecksRead != tc.read || !sawNext {
+			t.Errorf("%s: checksRead=%v (want %v), next requested=%v", tc.name, out.ChecksRead, tc.read, sawNext)
+		}
+	}
+}
+
+// #5514: the panel follows the build statuses' next link, and only a read of every page makes a
+// whole answer. A page that fails, is not a status list, leaves the host or runs past the page
+// budget leaves the stored CI alone, unless the pages read already hold a red.
+func TestBitbucketPanelChecksReadFollowsPages(t *testing.T) {
+	const ok, bad = `{"values":[{"state":"SUCCESSFUL"},{"state":"SUCCESSFUL"}]%s}`, `{"values":[{"state":"FAILED"}]%s}`
+	next := func(body, to string) string { return strings.Replace(body, "%s", `,"next":"`+to+`"`, 1) }
+	last := func(body string) string { return strings.Replace(body, "%s", "", 1) }
+	for _, tc := range []struct {
+		name         string
+		first        func(base string) string
+		p2           string // body of /p2, "" = 500
+		p2Next       bool   // p2 links to /p3, which is a green last page
+		read         bool
+		total, fails int
+	}{
+		{"two whole pages", func(b string) string { return next(ok, b+"/p2") }, last(ok), false, true, 4, 0},
+		{"three whole pages", func(b string) string { return next(ok, b+"/p2") }, next(ok, "BASE/p3"), true, true, 6, 0},
+		{"page two fails, green so far", func(b string) string { return next(ok, b+"/p2") }, "", false, false, 2, 0},
+		{"page two fails, red on page one", func(b string) string { return next(bad, b+"/p2") }, "", false, true, 1, 1},
+		{"page two is not a status list", func(b string) string { return next(ok, b+"/p2") }, `{}`, false, false, 2, 0},
+		{"page two has an unknown state", func(b string) string { return next(ok, b+"/p2") }, `{"values":[{"state":"WEIRD"}]}`, false, false, 2, 0},
+		{"next leaves the API host", func(string) string { return next(ok, "https://elsewhere.example/p2") }, last(ok), false, false, 2, 0},
+		{"red on page two after a failure of page three", func(b string) string { return next(ok, b+"/p2") }, next(bad, "BASE/missing"), true, true, 3, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var base string
+			var hits []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits = append(hits, r.URL.Path)
+				switch {
+				case r.URL.Path == "/p2":
+					if tc.p2 == "" {
+						http.Error(w, "boom", http.StatusInternalServerError)
+						return
+					}
+					_, _ = w.Write([]byte(strings.ReplaceAll(tc.p2, "BASE", base)))
+				case r.URL.Path == "/p3":
+					_, _ = w.Write([]byte(last(ok)))
+				case strings.HasSuffix(r.URL.Path, "/statuses"):
+					_, _ = w.Write([]byte(tc.first(base)))
+				case strings.HasSuffix(r.URL.Path, "/diffstat"):
+					_, _ = w.Write([]byte(`{"values":[]}`))
+				case strings.HasSuffix(r.URL.Path, "/mergeability/checks"):
+					_, _ = w.Write([]byte(`{"values":[]}`))
+				default:
+					_, _ = w.Write([]byte(`{"id":7,"title":"t","state":"MERGED","source":{"branch":{"name":"feat"},"commit":{"hash":"ab37a6993eb1"}},
+					  "destination":{"branch":{"name":"main"},"repository":{"full_name":"acme/web"}},"participants":[]}`))
+				}
+			}))
+			defer srv.Close()
+			base = srv.URL
+			prev := BitbucketAPIBase
+			BitbucketAPIBase = srv.URL
+			defer func() { BitbucketAPIBase = prev }()
+			out, err := bitbucketFetchPRDetail("Bearer x", "acme/web", 7, "acme/web#7")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.ChecksRead != tc.read || out.Checks.Total != tc.total || out.Checks.Failed != tc.fails {
+				t.Errorf("checksRead=%v checks=%+v (hits %v), want read=%v total=%d failed=%d",
+					out.ChecksRead, out.Checks, hits, tc.read, tc.total, tc.fails)
+			}
+		})
+	}
+}
+
+// A chain longer than the page budget is not read in full.
+func TestBitbucketPanelChecksReadPageBudget(t *testing.T) {
+	var base string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"values":[{"state":"SUCCESSFUL"}],"next":"` + base + `/more"}`))
+	}))
+	defer srv.Close()
+	base = srv.URL
+	prev := BitbucketAPIBase
+	BitbucketAPIBase = srv.URL
+	defer func() { BitbucketAPIBase = prev }()
+	first := []byte(`{"values":[{"state":"SUCCESSFUL"}],"next":"` + base + `/more"}`)
+	if c, read := bitbucketReadStatuses("Bearer x", first); read || c.Total != bitbucketDetailStatusPages {
+		t.Errorf("an endless chain read=%v counts=%+v, want %d pages and not read", read, c, bitbucketDetailStatusPages)
+	}
+}
+
+// #5514: a 200 from the mergeability endpoint that is not a list of checks parses to "unknown",
+// which is no answer about the pull request.
+func TestBitbucketPanelMergeableReadNeedsAList(t *testing.T) {
+	for body, want := range map[string]bool{
+		`{"values":[{"type":"git_mergeability_check","status":"PASSED","reason":"clean"}]}`: true,
+		`{"values":[]}`:             true,
+		`{}`:                        false,
+		`{"values":[{"type":"x"}]}`: false,
+		`[`:                         false,
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/mergeability/checks"):
+				_, _ = w.Write([]byte(body))
+			case strings.HasSuffix(r.URL.Path, "/statuses"), strings.HasSuffix(r.URL.Path, "/diffstat"):
+				_, _ = w.Write([]byte(`{"values":[]}`))
+			case strings.Contains(r.URL.Path, "/commit/"):
+				_, _ = w.Write([]byte(`{"hash":"ab37a6993eb1ab37a6993eb1ab37a6993eb1ab37"}`))
+			default:
+				_, _ = w.Write([]byte(`{"id":7,"title":"t","state":"OPEN","source":{"branch":{"name":"feat"},"commit":{"hash":"ab37a6993eb1"}},
+				  "destination":{"branch":{"name":"main"},"repository":{"full_name":"acme/web"}},"participants":[]}`))
+			}
+		}))
+		prev := BitbucketAPIBase
+		BitbucketAPIBase = srv.URL
+		out, err := bitbucketFetchPRDetail("Bearer x", "acme/web", 7, "acme/web#7")
+		BitbucketAPIBase = prev
+		srv.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.MergeableRead != want {
+			t.Errorf("mergeability body %q: mergeableRead=%v, want %v", body, out.MergeableRead, want)
+		}
+	}
+}
+
+// #5514 review: a failure next to an entry the fold cannot trust is still a failure. The page is
+// not whole, so nothing but the red is written, with the valid entries as a lower bound.
+func TestBitbucketStatusPageKeepsAValidRedBesideAnUnknownEntry(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body        string
+		read        bool
+		total, fail int
+	}{
+		"red and unknown":   {`{"values":[{"state":"FAILED"},{"state":"WEIRD"}]}`, true, 1, 1},
+		"red and no state":  {`{"values":[{"state":"FAILED"},{}]}`, true, 1, 1},
+		"green and unknown": {`{"values":[{"state":"SUCCESSFUL"},{"state":"WEIRD"}]}`, false, 1, 0},
+		"stopped is a red":  {`{"values":[{"state":"STOPPED"},{"state":"WEIRD"}]}`, true, 1, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, read := bitbucketReadStatuses("Bearer x", []byte(tc.body))
+			if read != tc.read || c.Total != tc.total || c.Failed != tc.fail {
+				t.Errorf("read=%v counts=%+v, want read=%v total=%d failed=%d", read, c, tc.read, tc.total, tc.fail)
+			}
+		})
+	}
+}
+
+// #5514 review round 2: an element the fold cannot trust (a completed run with no conclusion, a
+// status with no state, a run with no status) must not become a confirmed green. It is left out
+// of the counts and the answer is not whole, but a valid red beside it is kept.
+func TestGitHubPanelChecksReadNeedsWholeElements(t *testing.T) {
+	status := ciBase + "/commits/" + mergeSHA + "/status"
+	runs := ciBase + "/actions/runs"
+	checkRuns := ciBase + "/commits/" + mergeSHA + "/check-runs"
+	whole := map[string]string{status: `{"total_count":0,"statuses":[]}`, runs: `{"total_count":0,"workflow_runs":[]}`}
+	with := func(over map[string]string) map[string]string {
+		r := map[string]string{}
+		for k, v := range whole {
+			r[k] = v
+		}
+		for k, v := range over {
+			r[k] = v
+		}
+		return ciRoutes(r)
+	}
+	for name, tc := range map[string]struct {
+		routes map[string]string
+		read   bool
+		state  string
+	}{
+		"completed check run without a conclusion": {with(map[string]string{
+			checkRuns: `{"total_count":1,"check_runs":[{"name":"build","status":"completed"}]}`}), false, ""},
+		"check run without a status": {with(map[string]string{
+			checkRuns: `{"total_count":1,"check_runs":[{"name":"build","conclusion":"success"}]}`}), false, ""},
+		"a red beside a damaged check run": {with(map[string]string{
+			checkRuns: `{"total_count":2,"check_runs":[{"name":"build","status":"completed"},{"name":"t","status":"completed","conclusion":"failure"}]}`}), true, "failure"},
+		"status without a state": {with(map[string]string{
+			status: `{"total_count":1,"statuses":[{"context":"x"}]}`}), false, "success"},
+		"completed workflow run without a conclusion": {with(map[string]string{
+			runs: `{"total_count":1,"workflow_runs":[{"status":"completed","check_suite_id":9}]}`}), false, "success"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeGitHubScopes(t, nil, tc.routes)
+			out, err := githubPullRequestDetail("tok", "acme/web#3")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.ChecksRead != tc.read || (tc.state != "" && out.Checks.State != tc.state) {
+				t.Errorf("checksRead=%v checks=%+v, want read=%v state=%q", out.ChecksRead, out.Checks, tc.read, tc.state)
+			}
+		})
+	}
+}
+
+// #5514 review round 2: the pages after the first share one short budget and are not retried, so a
+// slow Bitbucket cannot cost the whole panel. What was read by then comes back.
+func TestBitbucketExtraStatusPagesAreTimeBounded(t *testing.T) {
+	var base string
+	var slowHits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/p2" {
+			slowHits++
+			time.Sleep(500 * time.Millisecond)
+			return
+		}
+		_, _ = w.Write([]byte(`{"values":[{"state":"FAILED"}],"next":"` + base + `/p2"}`))
+	}))
+	defer srv.Close()
+	base = srv.URL
+	prev, prevBudget := BitbucketAPIBase, bitbucketExtraPagesBudget
+	BitbucketAPIBase, bitbucketExtraPagesBudget = srv.URL, 50*time.Millisecond
+	defer func() { BitbucketAPIBase, bitbucketExtraPagesBudget = prev, prevBudget }()
+	start := time.Now()
+	first := []byte(`{"values":[{"state":"FAILED"}],"next":"` + base + `/p2"}`)
+	c, read := bitbucketReadStatuses("Bearer x", first)
+	if time.Since(start) > 400*time.Millisecond || slowHits != 1 {
+		t.Errorf("took %v with %d requests of the slow page, want it cut at the budget and not retried", time.Since(start), slowHits)
+	}
+	if !read || c.Failed != 1 || c.State != "failure" {
+		t.Errorf("read=%v counts=%+v, want the red of page one kept", read, c)
 	}
 }

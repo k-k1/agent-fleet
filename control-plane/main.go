@@ -8,7 +8,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"log"
 	"net"
 	"net/http"
@@ -27,7 +29,9 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
 	"github.com/k-k1/agent-fleet/control-plane/internal/gitfsck"
 	"github.com/k-k1/agent-fleet/control-plane/internal/identitycheck"
+	"github.com/k-k1/agent-fleet/control-plane/internal/pushsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedlimit"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/writegate"
 )
@@ -193,6 +197,10 @@ func main() {
 		os.Getenv(auth.AllowInsecureDevAuthEnv), os.Getenv("PUBLIC_BASE_URL")); authErr != nil {
 		log.Fatalf("auth mode: %v", authErr)
 	}
+	// The operator's credential ceiling (ADR 0138 D9c): an unparsable value stops the start.
+	if err := routepolicysrv.LoadCeiling(); err != nil {
+		log.Fatalf("route policy: %v", err)
+	}
 	// GITHUB_OAUTH_CLIENT_ID is deliberately NOT injected into the workspace any more
 	// (docs/log/71 §71.5). The GitHub device flow moved into the CP, where the app can be
 	// read per tenant from the database; container env is fixed at container start and
@@ -268,7 +276,15 @@ func main() {
 		log.Fatalf("db migrate: %v", err)
 	}
 	reconcileSSMSignIns(ctx, st)
+	// The ceiling read above is recorded under a revision of its own, so a change of it reaches
+	// every member's effective revision (ADR 0138 D9, D12). Unrecorded, the start stops.
+	if err := routepolicysrv.SyncCeiling(ctx, st); errors.Is(err, routepolicysrv.ErrCeilingSuperseded) {
+		log.Printf("route policy: a newer Control Plane recorded another operator ceiling; this one is being replaced and answers policy reads as retryable")
+	} else if err != nil {
+		log.Fatalf("route policy: %v", err)
+	}
 	mgr.store = st
+	mgr.push = pushsrv.New(st)
 	mgr.initGitDataGuard()
 	logOrphanGitRepos(ctx, st, mgr.dataRoot)
 	if len(mgr.master32) > 0 && mgr.custodian != nil {
@@ -303,6 +319,9 @@ func main() {
 	if err := mgr.backfill(ctx); err != nil {
 		log.Printf("backfill warning: %v", err)
 	}
+	if _, _, err := schedlimit.ReleaseHeld(ctx, st, time.Now().UTC()); err != nil {
+		log.Printf("WARNING: release held usage-limit resumes: %v", err)
+	}
 
 	// docs/log/20 M2 (egress, log-only): when a forward-proxy address is configured, route
 	// every workspace container's HTTP(S) egress through it by injecting proxy env.
@@ -329,6 +348,7 @@ func main() {
 		log.Fatalf("runtime factory: %v", err)
 	}
 	mgr.rtFactory = rtFactory
+	startDockerEgressFence(ctx, rtProfile)
 	mgr.nativeRuntime = rtProfile == "native" || rtProfile == "wsl"
 	if mgr.authDevInsecure() {
 		log.Print(authDevLog)
@@ -364,6 +384,7 @@ func main() {
 	mgr.githubBuiltinOff = githubBuiltinOffFromEnv(os.Getenv("AF_GITHUB_BUILTIN_APPS"))
 	mgr.previewDomain = strings.ToLower(strings.Trim(strings.TrimSpace(os.Getenv("AF_PREVIEW_DOMAIN")), "."))
 	mgr.devIdPEnvOff = !envBool("AF_DEV_IDP", true)
+	mgr.memoRepoSettings = envBool("AF_MEMO_QUEUE_REPO_SETTINGS", true)
 	cfg := config{
 		addr:          envx.Or("CP_ADDR", ":8080"),
 		consoleDir:    envx.Or("CONSOLE_DIR", "./console"),
@@ -512,7 +533,9 @@ func main() {
 	// admin usage view can attribute infra occupancy per tenant/member. Non-
 	// destructive (DB writes only), so it is on by default; AF_USAGE_SAMPLE_INTERVAL=0
 	// disables it.
-	if iv := intervalOff(os.Getenv("AF_USAGE_SAMPLE_INTERVAL"), 5*time.Minute); iv > 0 {
+	usageIV := intervalOff(os.Getenv("AF_USAGE_SAMPLE_INTERVAL"), 5*time.Minute)
+	mgr.boostHours = boostHoursFor(st, usageIV)
+	if iv := usageIV; iv > 0 {
 		// Recorded before the goroutine starts: the heatmap API divides by it, and a
 		// zero here would make every cell read as "ran the whole hour" (docs/log/83).
 		mgr.usageInterval = iv
@@ -533,6 +556,15 @@ func main() {
 	// seconds on every runtime, this one reads real money and only where there is a
 	// bill. No-op unless the runtime declares one (docker/native have no invoice).
 	startCloudCostPoller(context.Background(), mgr)
+
+	// Drain each running workspace's notification outbox on a timer so a question reaches the
+	// Web Push sender with no Console open. Runs only while the sender exists.
+	{
+		iv := envx.DurationOr(os.Getenv("AF_NOTIFICATION_DRAIN_INTERVAL"), 15*time.Second)
+		if startNotificationDrain(context.Background(), mgr, iv) {
+			log.Printf("notification-drain: draining running workspaces every %s", iv)
+		}
+	}
 
 	// docs/log/20 M5 (claude self-op audit, A stage 2): a sweeper that pulls each running
 	// claude session's transcript and records Write/Edit/Bash into the audit ledger
@@ -587,9 +619,16 @@ func main() {
 		}
 		firer := newWakeFirer(mgr, settle, ready)
 		schedulerRunning = true // so the operator API stops warning that fires never happen
-		go newScheduler(mgr.store, firer, iv).withGate(mgr.store, firer).run(context.Background())
+		go newScheduler(mgr.store, firer, iv).withGate(mgr.store, firer).withQueue(newMemoQueueRunner(mgr, firer)).run(context.Background())
 		logSchedulerFirerNote(firer)
 		log.Printf("scheduler: enabled (interval=%s settle=%s wake_timeout=%s jitter=%s)", iv, settle, ready, scheduleJitterMax)
+	}
+	// AF_MEMO_QUEUE_REPO_RECHECK reads each enabled queue's repository settings file again on this
+	// interval, in running workspaces only, so the Console can say the file differs (#4881). Off
+	// (0) by default: every read fetches origin's default branch in the member's workspace.
+	if every := intervalOff(os.Getenv("AF_MEMO_QUEUE_REPO_RECHECK"), 0); every > 0 && mgr.memoRepoSettings {
+		go (&memoRepoRechecker{mgr: mgr, every: every, now: time.Now}).run(context.Background())
+		log.Printf("memo queue repo settings: re-read every %s", every)
 	}
 
 	// Login providers (docs/log/61 §61.6): Google (historical env names) plus every id

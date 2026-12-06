@@ -20,6 +20,15 @@ func TestRaceChildHelper(t *testing.T) {
 	if sid == "" {
 		t.Skip("helper process only")
 	}
+	// The hook gives up on the lock after lockWait and then writes without it: the documented
+	// residual (see PersistIf) that a holder stalled past lockWait defeats the heal's guard. A
+	// loaded CI runner produced such a stall in 1 of 150 rounds; with lockWait at 1 ms here,
+	// the same loss reproduces in about one run in five. This test is about the lock's mutual
+	// exclusion, not the scheduler, so the helper waits up to a minute for the lock (far past
+	// any stall seen). The heal side keeps the production bound and skips when it notices its
+	// own stall before writing; a stall after that write is still the documented residual,
+	// now a minute wide instead of 300 ms.
+	lockWait = time.Minute
 	in := bufio.NewScanner(os.Stdin)
 	for in.Scan() {
 		PersistTurnEndFor(sid, "idle", "", "p1")
@@ -75,9 +84,11 @@ func TestPersistIfKeepsHookClosedTurn(t *testing.T) {
 		got, _ := Read(sid)
 		if got.State != "idle" || !got.TurnEnd || got.PromptID != "p1" {
 			lost++
+			t.Logf("round %d: expected the closed turn, read %+v", i, got)
 		}
 		if _, ok := ReadCompletionKey(sid); !ok {
 			lost++
+			t.Logf("round %d: no completion key after the helper answered", i)
 		}
 		RemoveCompletionKey(sid)
 	}

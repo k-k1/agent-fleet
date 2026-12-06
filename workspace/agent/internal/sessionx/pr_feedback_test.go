@@ -44,10 +44,15 @@ func newFeedbackFixture(t *testing.T) *feedbackFixture {
 		ready: map[string]bool{}, once: map[string]bool{}, now: time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC)}
 	oe, ol, ob, oa, or, obz, oi, os, op, oen := prFeedbackEnabled, prFeedbackLookup, prFeedbackBBLookup, watchAlive,
 		watchReady, watchBusy, watchInject, watchStart, prFeedbackPut, prFeedbackEngine
+	opk, opb, oh, opa := prFeedbackPeek, prFeedbackBBPeek, prFeedbackHolding, prFeedbackPeekAsked
+	prFeedbackHolding = func(string, time.Time) bool { return false }
+	resetPRLinkReads()
+	looked := map[branchpr.Key]bool{} // the cache has an entry only for a key once looked up
 	lookup := func(keys []branchpr.Key, _ time.Time) map[branchpr.Key]*branchpr.PR {
 		f.asked = append(f.asked, keys)
 		out := map[branchpr.Key]*branchpr.PR{}
 		for _, k := range keys {
+			looked[k] = true
 			if pr := f.prs[k]; pr != nil {
 				out[k] = pr
 			}
@@ -55,7 +60,21 @@ func newFeedbackFixture(t *testing.T) *feedbackFixture {
 		return out
 	}
 	prFeedbackEnabled = func() bool { return f.on }
-	prFeedbackLookup, prFeedbackBBLookup = lookup, lookup
+	held := func(keys []branchpr.Key, now time.Time) (map[branchpr.Key]*branchpr.PR, bool) {
+		return lookup(keys, now), false
+	}
+	prFeedbackLookup, prFeedbackBBLookup = held, held
+	peek := func(keys []branchpr.Key) map[branchpr.Key]*branchpr.PR {
+		out := map[branchpr.Key]*branchpr.PR{}
+		for _, k := range keys {
+			if pr := f.prs[k]; pr != nil && looked[k] {
+				out[k] = pr
+			}
+		}
+		return out
+	}
+	prFeedbackPeek, prFeedbackBBPeek = peek, peek
+	prFeedbackPeekAsked = func(_ string, keys []branchpr.Key, _ time.Time) map[branchpr.Key]*branchpr.PR { return peek(keys) }
 	watchAlive = func(m session.Meta) bool { return f.alive[m.Name] }
 	watchReady = func(m session.Meta) bool { return f.ready[m.Name] }
 	watchBusy = func(session.Meta) bool { return false }
@@ -81,15 +100,27 @@ func newFeedbackFixture(t *testing.T) *feedbackFixture {
 	t.Cleanup(func() {
 		prFeedbackEnabled, prFeedbackLookup, prFeedbackBBLookup, watchAlive, watchReady, watchBusy,
 			watchInject, watchStart, prFeedbackPut, prFeedbackEngine = oe, ol, ob, oa, or, obz, oi, os, op, oen
+		prFeedbackPeek, prFeedbackBBPeek, prFeedbackHolding, prFeedbackPeekAsked = opk, opb, oh, opa
+		resetPRLinkReads()
 		prFeedbackBranch.Range(func(k, _ any) bool { prFeedbackBranch.Delete(k); return true })
 		prLegacyOnce, prLegacyRecords = sync.Once{}, nil
 	})
 	return f
 }
 
+// resetPRLinkReads forgets the rotation and the closed rechecks, as a new process starts with.
+func resetPRLinkReads() {
+	prLinkReads.Lock()
+	defer prLinkReads.Unlock()
+	clear(prLinkReads.asked)
+	clear(prLinkReads.closedDone)
+	clear(prLinkReads.waitLogged)
+	clear(prLinkReads.beforeLogged)
+}
+
 // restart is an Agent restart: the engine and its sink start over from what is on disk.
 func (f *feedbackFixture) restart() {
-	f.e = watch.New(f.store, newWatchSink(), prStubSource{"github"}, prStubSource{"bitbucket"})
+	f.e = watch.New(f.store, newWatchSink(), prStubSource{"github", f}, prStubSource{"bitbucket", f})
 }
 
 // watch subscribes name to its own PR the way the watch tool does, and returns the watch's id.
@@ -102,9 +133,13 @@ func (f *feedbackFixture) watch(name, source, ref string, types ...string) strin
 	return sub.ID
 }
 
-// prStubSource resolves any reference and never reports anything, so a session's own watch only
-// covers what the built-ins would say.
-type prStubSource struct{ kind string }
+// prStubSource resolves any reference and reports, on every tick, the conditions of the
+// fixture's PR as a session's own watch would: a built-in leaves to that watch only what its
+// reads show.
+type prStubSource struct {
+	kind string
+	f    *feedbackFixture
+}
 
 func (p prStubSource) Kind() string { return p.kind }
 func (prStubSource) Types() []string {
@@ -113,8 +148,44 @@ func (prStubSource) Types() []string {
 func (p prStubSource) Resolve(_ context.Context, ref, _ string) (watch.Resolved, error) {
 	return watch.Resolved{Subject: watch.SubjectID(p.kind + ":" + strings.ToLower(ref))}, nil
 }
-func (prStubSource) Poll(context.Context, watch.SubjectID, json.RawMessage, []string) ([]watch.Event, json.RawMessage, watch.Hint, error) {
-	return nil, nil, watch.Hint{After: time.Hour}, nil
+func (p prStubSource) Poll(_ context.Context, id watch.SubjectID, _ json.RawMessage, _ []string) ([]watch.Event, json.RawMessage, watch.Hint, error) {
+	hint := watch.Hint{After: time.Nanosecond}
+	ref, _ := strings.CutPrefix(string(id), p.kind+":")
+	repo, num, _ := strings.Cut(ref, "#")
+	n, _ := strconv.Atoi(num)
+	pr := p.f.prs[branchpr.Key{Repo: repo, Number: n}]
+	if pr == nil || pr.State != "open" {
+		return nil, nil, hint, nil
+	}
+	ev := func(typ, version string) watch.Event {
+		return watch.Event{Source: p.kind, Subject: id, Type: typ, Version: version, Summary: "s"}
+	}
+	var evs []watch.Event
+	if pr.Checks == "failure" && !pr.ChecksPending && pr.Head != "" {
+		done := ev("pr.checks.completed", pr.Head+":fp")
+		done.Failed = true
+		evs = append(evs, done, ev("pr.checks.failed", pr.Head+":fp"))
+	}
+	if pr.ChangesRequested {
+		evs = append(evs, ev("pr.review.changes_requested", "r1"))
+	}
+	if pr.UnresolvedThreads > 0 {
+		th := ev("pr.review.threads_unresolved", "t"+strconv.Itoa(pr.UnresolvedThreads))
+		th.Count = pr.UnresolvedThreads
+		evs = append(evs, th)
+	}
+	return evs, nil, hint, nil
+}
+
+// feedback is what was sent as a PR feedback notice, leaving out the session's own watch notices.
+func (f *feedbackFixture) feedback() []string {
+	var out []string
+	for _, s := range f.sent {
+		if strings.Contains(s, "kind=pr-feedback") {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // session writes a live, ready claude session holding links.
@@ -158,14 +229,14 @@ func failing(pr *branchpr.PR, names ...string) {
 	}
 }
 
-func TestPRFeedbackOffAsksNothing(t *testing.T) {
+func TestPRFeedbackOffTellsNothing(t *testing.T) {
 	f := newFeedbackFixture(t)
 	f.on = false
 	f.session("a", prLink(1, session.LinkCreated, ""))
 	failing(f.pr(1, "h1"), "unit")
 	f.ticks(3)
-	if len(f.asked) != 0 || len(f.sent) != 0 {
-		t.Fatalf("asked %v sent %v: off is no lookup and no notice", f.asked, f.sent)
+	if len(f.sent) != 0 || len(f.member) != 0 || len(f.started) != 0 {
+		t.Fatalf("sent %v member %v started %v: off is no notice", f.sent, f.member, f.started)
 	}
 }
 
@@ -342,6 +413,29 @@ func TestPRFeedbackTellsTheMemberAboutAConflictOncePerEpisode(t *testing.T) {
 	}
 }
 
+// The tick feeds the engine through the same read order as the list poll: an answer read before
+// the one it took last, still in conflict after the conflict was cleared, starts no new episode.
+func TestPRFeedbackSkipsAnAnswerReadBeforeTheOneItTook(t *testing.T) {
+	f := newFeedbackFixture(t)
+	f.session("a", prLink(1, session.LinkCreated, ""))
+	key := branchpr.Key{Repo: "o/r", Number: 1}
+	pr := f.pr(1, "h1")
+	start := time.Now()
+	pr.Conflict, pr.ObservedAt = true, start
+	f.tick()
+	cleared := *pr
+	cleared.Conflict, cleared.ObservedAt = false, start.Add(2*time.Second)
+	f.prs[key] = &cleared
+	f.tick()
+	older := *pr
+	older.ObservedAt = start.Add(time.Second)
+	f.prs[key] = &older
+	f.tick()
+	if len(f.member) != 1 {
+		t.Fatalf("member %+v, want the one conflict: the older read is no new episode", f.member)
+	}
+}
+
 func TestPRFeedbackOwnerIsTheStrongestLiveHolder(t *testing.T) {
 	f := newFeedbackFixture(t)
 	f.session("worker", prLink(1, session.LinkWorking, "2026-11-04T08:00:00Z"))
@@ -377,25 +471,35 @@ func TestPRFeedbackReadsTheBranchPRFromTheListsKey(t *testing.T) {
 	}
 }
 
-func TestHeldPRLinksSkipIssuesSettledPRsAndKeepFive(t *testing.T) {
+func TestHeldPRLinksSkipIssuesAndMergedPRs(t *testing.T) {
 	links := []session.WorkItemLink{
 		{Provider: "github", Key: "o/r#100", Role: session.LinkCreated}, // an issue: no state, no PR URL
 		{Provider: "github", Key: "o/r#101", Role: session.LinkCreated, State: "merged"},
 		{Provider: "github", Key: "o/r#102", Role: session.LinkReviewing, State: "open"},
 		{Provider: "jira", Key: "P-1", Role: session.LinkCreated, State: "open"},
 		{Provider: "bitbucket", Key: "w/r#7", Role: session.LinkWorking, URL: "https://bitbucket.org/w/r/pull-requests/7"},
+		{Provider: "github", Key: "o/r", Role: session.LinkCreated, State: "open"}, // no number to ask by
 	}
 	for i := 1; i <= 6; i++ {
 		links = append(links, prLink(i, session.LinkWorking, "2026-11-0"+strconv.Itoa(i)+"T00:00:00Z"))
 	}
-	got := heldPRLinks(session.Meta{Links: links})
-	var keys []string
-	for _, l := range got {
-		keys = append(keys, l.Key)
+	closed := prLink(7, session.LinkCreated, "")
+	closed.State = "closed"
+	links = append(links, closed)
+	keysOf := func(ls []session.WorkItemLink) string {
+		var keys []string
+		for _, l := range ls {
+			keys = append(keys, l.Key)
+		}
+		return strings.Join(keys, " ")
 	}
-	want := "o/r#6 o/r#5 o/r#4 o/r#3 o/r#2"
-	if strings.Join(keys, " ") != want {
-		t.Fatalf("held = %v, want %s (newest five PR links)", keys, want)
+	got := heldPRLinks(session.Meta{Links: links})
+	want := "o/r#7 o/r#6 o/r#5 o/r#4 o/r#3 o/r#2 o/r#1 w/r#7"
+	if keysOf(got) != want {
+		t.Fatalf("held = %v, want %s (every PR link, strongest and newest first)", keysOf(got), want)
+	}
+	if got := heldPRLinks(session.Meta{Links: links, Archived: true}); strings.Contains(keysOf(got), "o/r#7") {
+		t.Errorf("held = %v: an archived session's closed link is history", keysOf(got))
 	}
 	if got := heldPRLinks(session.Meta{Links: links[4:5]}); len(got) != 1 {
 		t.Errorf("a Bitbucket PR URL makes a link a PR: %v", got)
@@ -579,20 +683,46 @@ func TestPRFeedbackLeavesAPRTheSessionWatchesToItsWatch(t *testing.T) {
 	failing(f.pr(1, "h1"), "unit")
 	id := f.watch("a", "github", "o/r#1", "pr.checks.completed")
 	f.ticks(3)
-	if len(f.sent) != 0 {
-		t.Fatalf("sent %v though the session watches its PR's checks", f.sent)
+	if len(f.feedback()) != 0 || len(f.sent) != 1 {
+		t.Fatalf("sent %v, want the session's watch alone to tell its PR's checks", f.sent)
 	}
 	// The watch ended: the head its watch covered is not told again.
 	f.e.Unsubscribe("a", id)
 	f.ticks(3)
-	if len(f.sent) != 0 {
+	if len(f.feedback()) != 0 {
 		t.Fatalf("sent %v after the watch ended", f.sent)
 	}
 	// A later head is the built-in's to tell.
 	failing(f.pr(1, "h2"), "unit")
 	f.ticks(2)
-	if len(f.sent) != 1 || !strings.Contains(f.sent[0], "head commit h2") {
+	if fb := f.feedback(); len(fb) != 1 || !strings.Contains(fb[0], "head commit h2") {
 		t.Fatalf("sent %v, want h2 told", f.sent)
+	}
+}
+
+// A session's watch whose first notice repeats the change request PR feedback told just before
+// leaves no tomb: once the request is withdrawn and the watch is gone, the next one is told.
+func TestPRFeedbackTellsTheNextChangeRequestAfterAWatchRepeatedTheLast(t *testing.T) {
+	f := newFeedbackFixture(t)
+	f.session("a", prLink(1, session.LinkCreated, ""))
+	pr := f.pr(1, "h1")
+	pr.ChangesRequested = true
+	f.ticks(2)
+	if fb := f.feedback(); len(fb) != 1 || !strings.Contains(fb[0], "requested changes") {
+		t.Fatalf("sent %v, want the change request told", f.sent)
+	}
+	id := f.watch("a", "github", "o/r#1", "pr.review.changes_requested")
+	f.ticks(3)
+	if len(f.sent) != 2 {
+		t.Fatalf("sent %v, want the watch to tell the change request it saw", f.sent)
+	}
+	pr.ChangesRequested = false
+	f.ticks(1)
+	f.e.Unsubscribe("a", id)
+	pr.ChangesRequested = true
+	f.ticks(3)
+	if fb := f.feedback(); len(fb) != 2 || !strings.Contains(fb[1], "requested changes") {
+		t.Fatalf("sent %v, want the next change request told", f.sent)
 	}
 }
 
@@ -604,21 +734,21 @@ func TestPRFeedbackReviewIsLeftOnlyWhenEveryPartIsWatched(t *testing.T) {
 	// Only threads are watched: the change request is not the watch's to tell.
 	threads := f.watch("a", "github", "o/r#1", "pr.review.threads_unresolved")
 	f.ticks(2)
-	if len(f.sent) != 1 || !strings.Contains(f.sent[0], "kind=pr-feedback") || !strings.Contains(f.sent[0], "requested changes") {
+	if fb := f.feedback(); len(fb) != 1 || !strings.Contains(fb[0], "requested changes") {
 		t.Fatalf("sent %v: a change request the watch does not cover must still be told", f.sent)
 	}
 	// New threads, now covered: left to the watch.
 	pr.UnresolvedThreads = 2
 	f.ticks(3)
-	if len(f.sent) != 1 {
-		t.Fatalf("sent %v: covered new threads were told twice", f.sent)
+	if len(f.feedback()) != 1 || len(f.sent) != 2 {
+		t.Fatalf("sent %v: covered new threads were not told once, by the watch", f.sent)
 	}
 	// New threads with only change requests watched: they must still be told.
 	f.e.Unsubscribe("a", threads)
 	f.watch("a", "github", "o/r#1", "pr.review.changes_requested")
 	pr.UnresolvedThreads = 3
 	f.ticks(3)
-	if len(f.sent) != 2 || !strings.Contains(f.sent[1], "3 review thread(s)") {
+	if fb := f.feedback(); len(fb) != 2 || !strings.Contains(fb[1], "3 review thread(s)") {
 		t.Fatalf("sent %v: uncovered new threads were lost", f.sent)
 	}
 }
@@ -629,8 +759,8 @@ func TestPRFeedbackCIIsLeftToAFailedChecksWatch(t *testing.T) {
 	failing(f.pr(1, "h1"), "unit")
 	f.watch("a", "github", "O/R#1", "pr.checks.failed")
 	f.ticks(3)
-	if len(f.sent) != 0 {
-		t.Fatalf("sent %v though the session watches failed checks", f.sent)
+	if len(f.feedback()) != 0 || len(f.sent) != 1 {
+		t.Fatalf("sent %v, want the session's failed checks watch alone to tell it", f.sent)
 	}
 }
 
@@ -643,13 +773,13 @@ func TestPRFeedbackLeavesAWatchedBitbucketPRToItsWatch(t *testing.T) {
 	f.prs[branchpr.Key{Repo: "w/r", Number: 7}] = pr
 	id := f.watch("a", "bitbucket", "w/r#7", "pr.checks.failed")
 	f.ticks(3)
-	if len(f.sent) != 0 {
-		t.Fatalf("sent %v though the session watches its Bitbucket PR", f.sent)
+	if len(f.feedback()) != 0 || len(f.sent) != 1 {
+		t.Fatalf("sent %v, want the session's watch of its Bitbucket PR alone to tell it", f.sent)
 	}
 	f.e.Unsubscribe("a", id)
 	pr.Head = "h2"
 	f.ticks(3)
-	if len(f.sent) != 1 {
+	if len(f.feedback()) != 1 {
 		t.Fatalf("sent %v: an unwatched Bitbucket PR must be told", f.sent)
 	}
 }
@@ -861,5 +991,72 @@ func TestPRFeedbackMoreThreadsThanTheOldRecordAtFirstSightIsNews(t *testing.T) {
 	f.ticks(2)
 	if len(f.sent) != 1 || !strings.Contains(f.sent[0], "3 review thread(s)") {
 		t.Fatalf("sent %v, want the rise since the old record told", f.sent)
+	}
+}
+
+func TestPRFeedbackDropsTheBuiltinsOfAMergedBranchPR(t *testing.T) {
+	f := newFeedbackFixture(t)
+	f.session("a")
+	bk := branchpr.Key{Repo: "o/r", Branch: "feature/x"}
+	pr := &branchpr.PR{Number: 9, State: "open", URL: "https://github.com/o/r/pull/9", Head: "h9", NodeID: "PR_9"}
+	failing(pr, "unit")
+	f.prs[bk] = pr
+	rememberBranchAsk("a", "github", bk)
+	f.ticks(3)
+	if len(f.sent) != 1 {
+		t.Fatalf("sent %v, want the CI failure of h9 told once", f.sent)
+	}
+	// Merged, and the session stays on the PR's branch, which the branch cache still answers.
+	pr.State, pr.ClosedAt = "merged", "2026-11-04T09:30:00Z"
+	f.tick()
+	if w, tm, ok := f.e.Wakers("a"); !ok || w != 0 || tm != 0 {
+		t.Fatalf("wakers = %d watches, %d timers (ok %v): a merged PR holds a finished task open", w, tm, ok)
+	}
+	// Reopened: the built-ins come back from their retired records.
+	pr.State, pr.ClosedAt = "open", ""
+	f.tick()
+	f.ticks(3)
+	if len(f.sent) != 1 {
+		t.Fatalf("sent %v: the reopen told h9's CI failure again", f.sent)
+	}
+}
+
+// An open PR whose CI failure was told and whose checks have finished is not something the idle
+// session waits for: its built-ins do not hold a finished queue run open (#4532).
+func TestPRFeedbackSettledOpenPRDoesNotHoldTheSession(t *testing.T) {
+	f := newFeedbackFixture(t)
+	f.session("a")
+	bk := branchpr.Key{Repo: "o/r", Branch: "feature/x"}
+	pr := &branchpr.PR{Number: 9, State: "open", URL: "https://github.com/o/r/pull/9", Head: "h9", NodeID: "PR_9"}
+	failing(pr, "unit")
+	f.prs[bk] = pr
+	rememberBranchAsk("a", "github", bk)
+	f.ticks(3)
+	if len(f.sent) != 1 {
+		t.Fatalf("sent %v, want the CI failure told once", f.sent)
+	}
+	if w, tm, ok := f.e.Wakers("a"); !ok || w != 0 || tm != 0 {
+		t.Fatalf("wakers = %d watches, %d timers (ok %v): a settled open PR holds the run open", w, tm, ok)
+	}
+}
+
+// The counter-case: checks still running are a result the session is waiting for, so the
+// built-in holds the slot until they finish.
+func TestPRFeedbackRunningChecksHoldTheSession(t *testing.T) {
+	f := newFeedbackFixture(t)
+	f.session("a")
+	bk := branchpr.Key{Repo: "o/r", Branch: "feature/x"}
+	f.now = time.Now() // the engine judges how fresh the observation is by its own, real, clock
+	pr := &branchpr.PR{Number: 9, State: "open", URL: "https://github.com/o/r/pull/9", Head: "h9", NodeID: "PR_9", Checks: "pending", ChecksPending: true}
+	f.prs[bk] = pr
+	rememberBranchAsk("a", "github", bk)
+	f.ticks(3)
+	if w, _, ok := f.e.Wakers("a"); !ok || w == 0 {
+		t.Fatalf("wakers = %d (ok %v): running checks must hold the session", w, ok)
+	}
+	pr.Checks, pr.ChecksPending = "success", false
+	f.ticks(2)
+	if w, _, ok := f.e.Wakers("a"); !ok || w != 0 {
+		t.Fatalf("wakers = %d (ok %v): finished checks still hold the session", w, ok)
 	}
 }

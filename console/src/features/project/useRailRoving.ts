@@ -69,21 +69,29 @@ export function useRailRoving() {
         return;
       }
       case "ArrowLeft": {
+        const focusEl = (el: HTMLElement | null | undefined) => {
+          if (!el) return false;
+          e.preventDefault();
+          el.focus();
+          return true;
+        };
+        const headOf = (li: Element | null | undefined) =>
+          li?.querySelector<HTMLElement>(":scope > .proj-node-head [data-rail-row]");
         const isRepo = cur.classList.contains("repo-card");
         const caret = isRepo ? caretFor(cur) : null;
         if (caret && caret.getAttribute("aria-expanded") === "true") {
           // Expanded repo → collapse.
           e.preventDefault();
           caret.click();
-        } else if (!isRepo) {
-          // Session row → jump to its parent repo row.
-          const parent = cur.closest(".proj-node")?.querySelector<HTMLElement>(":scope > .proj-node-head [data-rail-row]");
-          if (parent) {
-            e.preventDefault();
-            parent.focus();
-          }
-        } else {
+        } else if (isRepo) {
+          // A collapsed copy steps to the row above.
           move(idx - 1);
+        } else {
+          // Session row → its repo row. A row that IS its node's head (a nested space) steps to
+          // the node it hangs under.
+          const node = cur.closest(".proj-node");
+          const head = headOf(node);
+          focusEl(head === cur ? headOf(node?.parentElement?.closest(".proj-node")) : head);
         }
         return;
       }

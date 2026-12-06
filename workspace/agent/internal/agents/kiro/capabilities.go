@@ -1,6 +1,9 @@
 package kiro
 
 import (
+	"math"
+	"time"
+
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
@@ -45,8 +48,13 @@ func (agentImpl) ConnectionStatus(agents.StatusInputs) map[string]any { return S
 // (2.14.1's triggers are AgentSpawn/PrePrompt/PreToolUse/PostToolUse only, measured in docs/log/43
 // §5-1), so that poll is where a Terminal turn ends. A pending approval reads "question", not idle;
 // before the footer is drawn it has no opinion.
+//
+// StaleWorkingIdle: a pane has no position to pin an input to (no TurnMark/InputSeen), so an
+// input that never reaches the CLI cannot be told from a slow start. Without the trait DriveState
+// keeps the stored "working" for as long as the pane says nothing, while the list reads idle once
+// the warm-up ends.
 func (agentImpl) LiveStateTraits() agents.LiveStateTraits {
-	return agents.LiveStateTraits{State: LiveState, PolledTurnEnd: true}
+	return agents.LiveStateTraits{State: LiveState, PolledTurnEnd: true, StaleWorkingIdle: true}
 }
 
 // UsageMeasured is agents.UsageMeasurer: usagex.MeasuredNone: no tokens in the transcript.
@@ -66,4 +74,36 @@ func (agentImpl) WarmStatus() { WarmStatus() }
 // ProgressSignals is agents.ProgressSignaler: ProgressPaneOnly; its Terminal sessions have no status hook.
 func (agentImpl) ProgressSignals() agents.ProgressTraits {
 	return agents.ProgressTraits{Signal: agents.ProgressPaneOnly, HooklessStatus: true}
+}
+
+// SwitchNeedsStopped is agents.TerminalSwitchGuard: kiro switches from a live session.
+func (agentImpl) SwitchNeedsStopped() bool { return false }
+
+// DropForTerminalSwitch is agents.TerminalSwitchGuard: the per-sid `.lock` guards the session
+// across processes, so wait bounded for the child to exit and release it; otherwise the TUI's
+// `--resume-id` relaunch races it into an error or a split-brain new sid.
+func (agentImpl) DropForTerminalSwitch(name string) bool {
+	DropHandleWait(name, 5*time.Second)
+	return true
+}
+
+// LiveContext is agents.LiveContextReader: the managed driver's latest
+// _kiro.dev/metadata contextUsagePercentage against the model's real window, plus the metered
+// credit spend (docs/log/43 §10). The % is exact; the token count derived from it is an
+// estimate.
+func (agentImpl) LiveContext(name string) (agents.LiveContext, bool) {
+	pct, window, credits, model, ok := ManagedContext(name)
+	return liveContextOf(pct, window, credits, model, ok)
+}
+
+// liveContextOf converts the percentage against the window; no handle, or a non-positive
+// window, yields nothing.
+func liveContextOf(pct float64, window int, credits float64, model string, ok bool) (agents.LiveContext, bool) {
+	if !ok || window <= 0 {
+		return agents.LiveContext{}, false
+	}
+	return agents.LiveContext{
+		Tokens: int(math.Round(pct / 100 * float64(window))), Window: window,
+		WindowSource: "estimated", Pct: pct, Model: model, Credits: &credits,
+	}, true
 }

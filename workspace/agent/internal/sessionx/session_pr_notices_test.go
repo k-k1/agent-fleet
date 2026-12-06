@@ -3,6 +3,9 @@ package sessionx
 import (
 	"context"
 	"encoding/json"
+	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -56,7 +59,7 @@ func TestPRNoticeTellsAChangeSeenFromOpenAndReadinessPerHead(t *testing.T) {
 		{"mergeability unknown", &branchpr.PR{State: "open", Checks: "success", Mergeable: "UNKNOWN", Head: "h"}, "working", "open", "", ""},
 		{"no head (Bitbucket)", &branchpr.PR{State: "open", Checks: "success", Mergeable: "MERGEABLE"}, "working", "open", "", ""},
 	} {
-		kind, extra := prNotice(c.pr, c.role, c.before)
+		kind, extra := prNotice("github", c.pr, c.role, session.WorkItemLink{State: c.before}, time.Now())
 		if kind != c.kind || extra != c.extra {
 			t.Errorf("%s: prNotice = %q %q, want %q %q", c.name, kind, extra, c.kind, c.extra)
 		}
@@ -371,5 +374,541 @@ func TestAMergeSeenJustBeforeTheSessionLeavesTheListIsStillTold(t *testing.T) {
 	f.poll(nil) // archived before the engine's tick
 	if len(*f.sent) != 1 {
 		t.Fatalf("sent %+v, want the merge told although the session left the list", *f.sent)
+	}
+}
+
+// A link whose first read came after the PR was merged went from no state straight to merged, and
+// its merge is still news when the link was made before it (#5658). History stays history: a
+// merge before the link, a link with no time, a PR with no close time, and one closed long ago
+// (a link recorded before states were).
+func TestPRNoticeTellsAMergeFirstSeenOnALinkMadeBeforeIt(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	at := func(ago time.Duration) string { return now.Add(-ago).Format(time.RFC3339) }
+	merged := func(closed string) *branchpr.PR { return &branchpr.PR{State: "merged", ClosedAt: closed} }
+	for _, c := range []struct {
+		name     string
+		provider string
+		pr       *branchpr.PR
+		link     session.WorkItemLink
+		kind     string
+	}{
+		{"merged after the link", "github", merged(at(5 * time.Minute)), session.WorkItemLink{At: at(10 * time.Minute)}, prMergedNotice},
+		{"closed after the link", "github", &branchpr.PR{State: "closed", ClosedAt: at(5 * time.Minute)}, session.WorkItemLink{At: at(10 * time.Minute)}, prClosedNotice},
+		{"merged before the link", "github", merged(at(10 * time.Minute)), session.WorkItemLink{At: at(5 * time.Minute)}, ""},
+		{"link made no time", "github", merged(at(5 * time.Minute)), session.WorkItemLink{}, ""},
+		{"no close time", "github", merged(""), session.WorkItemLink{At: at(10 * time.Minute)}, ""},
+		{"closed long ago", "github", merged(at(3 * 24 * time.Hour)), session.WorkItemLink{At: at(4 * 24 * time.Hour)}, ""},
+		{"bitbucket stands in its last update for a close", "bitbucket", merged(at(5 * time.Minute)), session.WorkItemLink{At: at(10 * time.Minute)}, ""},
+		{"state known merged", "github", merged(at(5 * time.Minute)), session.WorkItemLink{At: at(10 * time.Minute), State: "merged"}, ""},
+		{"still open", "github", &branchpr.PR{State: "open"}, session.WorkItemLink{At: at(10 * time.Minute)}, ""},
+	} {
+		kind, extra := prNotice(c.provider, c.pr, session.LinkWorking, c.link, now)
+		if kind != c.kind || (kind != "" && extra != c.pr.ClosedAt) {
+			t.Errorf("%s: prNotice = %q %q, want %q", c.name, kind, extra, c.kind)
+		}
+	}
+}
+
+// The PR-feedback tick records a held link's first read as merged and tells the merge once.
+func TestRecordWatchedLinkStatesTellsAMergeOnAFirstRead(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	sent := capturePRNotices(t)
+	now := time.Now().UTC()
+	linked, closed := now.Add(-10*time.Minute).Format(time.RFC3339), now.Add(-5*time.Minute).Format(time.RFC3339)
+	session.WriteMeta(session.Meta{Name: "fr1", Dir: "/wt/fr", Kind: session.KindClaude,
+		Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: session.LinkWorking, At: linked}}})
+	w := &prWatched{provider: "github", linkKey: "o/r#7", holders: []prHolder{{name: "fr1", role: session.LinkWorking}},
+		pr: &branchpr.PR{Number: 7, State: "merged", URL: "https://github.com/o/r/pull/7", ClosedAt: closed, ObservedAt: now}}
+	for i := 0; i < 2; i++ {
+		recordWatchedLinkStates([]*prWatched{w}, now)
+	}
+	if m, _ := session.ReadMeta("fr1"); m.Links[0].State != "merged" {
+		t.Fatalf("link = %+v, want the first read recorded as merged", m.Links[0])
+	}
+	if len(*sent) != 1 || (*sent)[0].ev.Kind != prMergedNotice || (*sent)[0].once != "pr-merged|github:o/r#7|"+closed {
+		t.Fatalf("sent %+v, want one pr-merged for the link", *sent)
+	}
+}
+
+// The session list's recording takes the same view: a link with no state yet, read merged after it
+// was made, is told through the built-in subscription instead of being baselined as history.
+func TestRecordBranchPRsTellsAMergeOnALinksFirstRead(t *testing.T) {
+	f := newPRNoticeFixture(t)
+	now := time.Now().UTC()
+	session.WriteMeta(session.Meta{Name: "fb1", Dir: "/wt/fb", Kind: session.KindClaude,
+		Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: "working",
+			At: now.Add(-10 * time.Minute).Format(time.RFC3339)}}})
+	closed := now.Add(-5 * time.Minute).Format(time.RFC3339)
+	merged := &branchpr.PR{Number: 7, State: "merged", URL: "https://github.com/o/r/pull/7", ClosedAt: closed}
+	f.poll(prRowsOf(merged, "fb1"))
+	f.poll(prRowsOf(merged, "fb1"))
+	if len(*f.sent) != 1 || (*f.sent)[0].ev.Kind != prMergedNotice || (*f.sent)[0].once != "pr-merged|github:o/r#7|"+closed {
+		t.Fatalf("sent %+v, want one pr-merged", *f.sent)
+	}
+}
+
+// A read sent before the link was made says nothing of the PR when the link was made, so it does
+// not give the link its first state (#5658): the link waits for a read sent after it.
+func TestRecordWatchedLinkStatesIgnoresAReadSentBeforeTheLink(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	sent := capturePRNotices(t)
+	now := time.Now().UTC()
+	linkedAt := now.Add(-time.Minute).Truncate(time.Second) // as stamped on a link
+	session.WriteMeta(session.Meta{Name: "br1", Dir: "/wt/br", Kind: session.KindClaude,
+		Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: session.LinkWorking, At: linkedAt.Format(time.RFC3339)}}})
+	w := &prWatched{provider: "github", linkKey: "o/r#7", holders: []prHolder{{name: "br1", role: session.LinkWorking}}}
+	// Read two minutes ago, before the link: open then, merged since (before the link was made).
+	w.pr = &branchpr.PR{Number: 7, State: "open", URL: "https://github.com/o/r/pull/7", ObservedAt: linkedAt.Add(-2 * time.Minute)}
+	recordWatchedLinkStates([]*prWatched{w}, now)
+	if m, _ := session.ReadMeta("br1"); m.Links[0].State != "" {
+		t.Fatalf("link = %+v, want no state from a read sent before it", m.Links[0])
+	}
+	// A read sent after the link finds it merged, as it was before the link: history, not news.
+	w.pr = &branchpr.PR{Number: 7, State: "merged", URL: "https://github.com/o/r/pull/7",
+		ClosedAt: linkedAt.Add(-time.Minute).Format(time.RFC3339), ObservedAt: now}
+	recordWatchedLinkStates([]*prWatched{w}, now)
+	if m, _ := session.ReadMeta("br1"); m.Links[0].State != "merged" {
+		t.Fatalf("link = %+v, want merged recorded from the later read", m.Links[0])
+	}
+	if len(*sent) != 0 {
+		t.Fatalf("sent %+v, want a merge from before the link left untold", *sent)
+	}
+}
+
+// A link with no state yet is not given an answer sent before it was made, as owner or for the
+// built-ins' conditions: it waits for a read of its own (#5658).
+func TestCollectPRFeedbackSkipsAnAnswerSentBeforeAStatelessLink(t *testing.T) {
+	f := newFeedbackFixture(t)
+	linkedAt := f.now.Add(-time.Minute)
+	link := session.WorkItemLink{Provider: "github", Key: "o/r#5", Role: session.LinkCreated, At: linkedAt.Format(time.RFC3339),
+		URL: "https://github.com/o/r/pull/5"}
+	f.session("a", link)
+	pr := f.pr(5, "h5")
+	pr.ObservedAt = linkedAt.Add(-2 * time.Minute)
+	if got := collectPRFeedback(session.ListMetas(), f.now, true); len(got) != 0 {
+		t.Fatalf("watched %d PRs, want none from an answer sent before the link", len(got))
+	}
+	pr.ObservedAt = linkedAt.Add(30 * time.Second)
+	if got := collectPRFeedback(session.ListMetas(), f.now.Add(time.Minute), true); len(got) != 1 {
+		t.Fatalf("watched %d PRs, want the PR once an answer sent after the link arrives", len(got))
+	}
+}
+
+// A read sent inside the link's own second (At is stamped down) is the link's own first read, and
+// a link time ahead of the clock (set back since) holds no read off: neither leaves the link
+// stateless (#5658).
+func TestRecordWatchedLinkStatesTakesAReadInTheLinksSecondAndIgnoresAFutureLinkTime(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	capturePRNotices(t)
+	now := time.Now().UTC()
+	for i, c := range []struct {
+		name     string
+		at, read time.Time
+	}{
+		{"same second", now.Add(-time.Minute).Truncate(time.Second), now.Add(-time.Minute).Truncate(time.Second).Add(200 * time.Millisecond)},
+		{"link time in the future", now.Add(time.Hour).Truncate(time.Second), now},
+	} {
+		name := "ts" + string(rune('a'+i))
+		session.WriteMeta(session.Meta{Name: name, Dir: "/wt/" + name, Kind: session.KindClaude,
+			Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: session.LinkWorking, At: c.at.Format(time.RFC3339)}}})
+		w := &prWatched{provider: "github", linkKey: "o/r#7", holders: []prHolder{{name: name, role: session.LinkWorking}},
+			pr: &branchpr.PR{Number: 7, State: "open", URL: "https://github.com/o/r/pull/7", ObservedAt: c.read}}
+		recordWatchedLinkStates([]*prWatched{w}, now)
+		if m, _ := session.ReadMeta(name); m.Links[0].State != "open" {
+			t.Errorf("%s: link = %+v, want the read recorded", c.name, m.Links[0])
+		}
+	}
+}
+
+// A link made while the sweep ran is a few seconds after the time the sweep began: that is not a
+// clock set back, and a read sent before it still gives it no state (#5658).
+func TestRecordWatchedLinkStatesStillHoldsOffAReadForALinkMadeDuringTheSweep(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	capturePRNotices(t)
+	now := time.Now().UTC()
+	linkedAt := now.Add(3 * time.Second).Truncate(time.Second)
+	session.WriteMeta(session.Meta{Name: "ds1", Dir: "/wt/ds", Kind: session.KindClaude,
+		Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: session.LinkWorking, At: linkedAt.Format(time.RFC3339)}}})
+	w := &prWatched{provider: "github", linkKey: "o/r#7", holders: []prHolder{{name: "ds1", role: session.LinkWorking}},
+		pr: &branchpr.PR{Number: 7, State: "open", URL: "https://github.com/o/r/pull/7", ObservedAt: now.Add(-time.Minute)}}
+	recordWatchedLinkStates([]*prWatched{w}, now)
+	if m, _ := session.ReadMeta("ds1"); m.Links[0].State != "" {
+		t.Fatalf("link = %+v, want no state from a read sent before the link", m.Links[0])
+	}
+}
+
+// Of two sessions holding one PR with no state yet, the one linked before the merge is told even
+// when the strongest and newest holder, linked after it, is not (#5658).
+func TestRecordBranchPRsTellsAFirstReadMergeToTheHolderLinkedBeforeIt(t *testing.T) {
+	f := newPRNoticeFixture(t)
+	now := time.Now().UTC()
+	closed := now.Add(-5 * time.Minute).Format(time.RFC3339)
+	for name, linked := range map[string]time.Duration{"old": -10 * time.Minute, "new": -2 * time.Minute} {
+		session.WriteMeta(session.Meta{Name: name, Dir: "/wt/" + name, Kind: session.KindClaude,
+			Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: "working", At: now.Add(linked).Format(time.RFC3339)}}})
+	}
+	merged := &branchpr.PR{Number: 7, State: "merged", URL: "https://github.com/o/r/pull/7", ClosedAt: closed}
+	f.poll(prRowsOf(merged, "old", "new"))
+	f.poll(prRowsOf(merged, "old", "new"))
+	if len(*f.sent) != 1 || (*f.sent)[0].ev.Kind != prMergedNotice || (*f.sent)[0].ev.SessionName != "old" {
+		t.Fatalf("sent %+v, want one pr-merged, for the session linked before the merge", *f.sent)
+	}
+}
+
+// An open PR's ready notice stays with the strongest holder, whatever state a weaker one has
+// recorded (#5658).
+func TestRecordBranchPRsKeepsAReadyNoticeWithTheStrongestHolder(t *testing.T) {
+	f := newPRNoticeFixture(t)
+	now := time.Now().UTC()
+	session.WriteMeta(session.Meta{Name: "strong", Dir: "/wt/strong", Kind: session.KindClaude,
+		Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: "working", At: now.Add(-time.Minute).Format(time.RFC3339)}}})
+	session.WriteMeta(session.Meta{Name: "weak", Dir: "/wt/weak", Kind: session.KindClaude,
+		Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: "working", State: "open", At: now.Add(-10 * time.Minute).Format(time.RFC3339)}}})
+	ready := &branchpr.PR{Number: 7, State: "open", URL: "https://github.com/o/r/pull/7", Checks: "success", Mergeable: "MERGEABLE", Head: "h1"}
+	f.poll(prRowsOf(ready, "strong", "weak"))
+	if len(*f.sent) != 1 || (*f.sent)[0].ev.Kind != prReadyNotice || (*f.sent)[0].ev.SessionName != "strong" {
+		t.Fatalf("sent %+v, want one pr-ready for the strongest holder", *f.sent)
+	}
+}
+
+// Two list polls must not interleave from recording a merge to feeding it: a poll that read the
+// recorded merge before the first had fed it would baseline it as history, and the merge would
+// never be told.
+func TestTwoPollsDoNotBaselineAMergeTheOtherIsAboutToTell(t *testing.T) {
+	f := newPRNoticeFixture(t)
+	session.WriteMeta(session.Meta{Name: "a", Dir: "/wt", Kind: session.KindClaude,
+		Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: "working", State: "open"}}})
+	merged := &branchpr.PR{Number: 7, State: "merged", URL: "https://github.com/o/r/pull/7", ClosedAt: "t1"}
+	entered, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	inner := prNoticesEngine
+	prNoticesEngine = func() *watch.Engine {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-release // the first poll stops before it feeds
+		}
+		return inner()
+	}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		recordBranchPRs(prRowsOf(merged, "a"), time.Now())
+	}()
+	<-entered // the first poll has recorded the merge on the link
+	if recordBranchPRsMu.TryLock() {
+		recordBranchPRsMu.Unlock() // the first poll is still released and collected below
+		t.Error("a poll between recording a merge and feeding it does not hold the poll lock")
+	}
+	second := make(chan struct{})
+	go func() {
+		defer wg.Done()
+		defer close(second)
+		recordBranchPRs(prRowsOf(merged, "a"), time.Now()) // reads the merge the first recorded
+	}()
+	select {
+	case <-second: // it got through before the first fed the merge
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	wg.Wait()
+	f.e.Tick(context.Background())
+	if len(*f.sent) != 1 || (*f.sent)[0].once != "pr-merged|github:o/r#7|t1" {
+		t.Fatalf("sent %+v, want the one pr-merged", *f.sent)
+	}
+}
+
+// brokenWatchStore is a stored watch state whose reads fail while broken (an I/O error).
+type brokenWatchStore struct {
+	memWatchStore
+	broken bool
+}
+
+func (b *brokenWatchStore) LoadState() (watch.State, bool, error) {
+	if b.broken {
+		return watch.State{}, false, errTest{}
+	}
+	st, ok := b.memWatchStore.Load()
+	return st, ok, nil
+}
+
+// brokenWatchFixture is a PR notice fixture whose stored watch state can be made unreadable.
+// restart is an Agent restart that reads it again; reread is the same process reading it again
+// (the engine's retry), which keeps what it already put in the outbox.
+func brokenWatchFixture(t *testing.T) (f *prNoticeFixture, store *brokenWatchStore, restart, reread func()) {
+	f = newPRNoticeFixture(t)
+	store = &brokenWatchStore{}
+	reread = func() { f.e = watch.New(store, newWatchSink()) }
+	restart = func() {
+		reread()
+		prNoticesSent.Clear()
+	}
+	restart()
+	return f, store, restart, reread
+}
+
+// A merge polled while the watch state cannot be read is told by the poll itself, once, and
+// is then recorded: the link may be gone before the read passes.
+func TestAMergeSeenWhileTheWatchStateCannotBeReadIsToldOnce(t *testing.T) {
+	f, store, restart, reread := brokenWatchFixture(t)
+	session.WriteMeta(session.Meta{Name: "a", Dir: "/wt", Kind: session.KindClaude,
+		Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: "working", State: "open"}}})
+	open := &branchpr.PR{Number: 7, State: "open", URL: "https://github.com/o/r/pull/7", Checks: "pending", Mergeable: "MERGEABLE", Head: "h1"}
+	merged := &branchpr.PR{Number: 7, State: "merged", URL: "https://github.com/o/r/pull/7", ClosedAt: "2026-11-01T00:00:00Z"}
+	f.poll(prRowsOf(open, "a"))
+
+	store.broken = true
+	restart()
+	f.poll(prRowsOf(merged, "a"))
+	if m, _ := session.ReadMeta("a"); len(*f.sent) != 1 || (*f.sent)[0].ev.Kind != prMergedNotice || m.Links[0].State != "merged" {
+		t.Fatalf("while unreadable: sent %+v, link state %q, want the merge told and recorded", *f.sent, m.Links[0].State)
+	}
+	store.broken = false
+	reread()
+	f.poll(prRowsOf(merged, "a"))
+	f.poll(prRowsOf(merged, "a"))
+	if len(*f.sent) != 1 {
+		t.Fatalf("sent %+v, want the merge told once", *f.sent)
+	}
+}
+
+// A merge that cannot be put in the outbox while the watch state cannot be read is not recorded
+// either, so a later poll tells it.
+func TestAMergeNotQueuedWhileTheWatchStateCannotBeReadIsNotRecorded(t *testing.T) {
+	f, store, restart, _ := brokenWatchFixture(t)
+	session.WriteMeta(session.Meta{Name: "a", Dir: "/wt", Kind: session.KindClaude,
+		Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: "working", State: "open"}}})
+	merged := &branchpr.PR{Number: 7, State: "merged", URL: "https://github.com/o/r/pull/7", ClosedAt: "2026-11-01T00:00:00Z"}
+	store.broken = true
+	restart()
+	ok := putPRNotice
+	putPRNotice = func(string, notice.Event) error { return errTest{} }
+	f.poll(prRowsOf(merged, "a"))
+	if m, _ := session.ReadMeta("a"); m.Links[0].State != "open" {
+		t.Fatalf("link state %q, want open kept while the notice is not queued", m.Links[0].State)
+	}
+	putPRNotice = ok
+	f.poll(prRowsOf(merged, "a"))
+	if len(*f.sent) != 1 || (*f.sent)[0].ev.Kind != prMergedNotice {
+		t.Fatalf("sent %+v, want the merge told on the next poll", *f.sent)
+	}
+}
+
+// What a poll reads of an open PR is recorded while the watch state cannot be read.
+func TestPRFactsAreRecordedWhileTheWatchStateCannotBeRead(t *testing.T) {
+	f, store, restart, _ := brokenWatchFixture(t)
+	session.WriteMeta(session.Meta{Name: "a", Dir: "/wt", Kind: session.KindClaude,
+		Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: "working", State: "open"}}})
+	at := time.Now().Add(-time.Hour)
+	failing := &branchpr.PR{Number: 7, State: "open", URL: "https://github.com/o/r/pull/7", Checks: "failure", Mergeable: "MERGEABLE", Head: "h1", ObservedAt: at}
+	f.poll(prRowsOf(failing, "a"))
+	store.broken = true
+	restart()
+	passing := *failing
+	passing.Checks, passing.ObservedAt = "success", at.Add(time.Minute)
+	f.poll(prRowsOf(&passing, "a"))
+	if m, _ := session.ReadMeta("a"); m.Links[0].Facts == nil || m.Links[0].Facts.Checks != "success" {
+		t.Fatalf("facts = %+v, want the passing checks recorded", m.Links[0].Facts)
+	}
+}
+
+// Told while the watch state cannot be read, a merge names the holder the engine would: the
+// strongest link, whatever the order of the rows.
+func TestAMergeToldWhileTheWatchStateCannotBeReadNamesTheStrongestHolder(t *testing.T) {
+	f, store, restart, _ := brokenWatchFixture(t)
+	session.WriteMeta(session.Meta{Name: "weak", Dir: "/wt/weak", Kind: session.KindClaude,
+		Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: "working", State: "open", At: "2026-11-02T00:00:00Z"}}})
+	session.WriteMeta(session.Meta{Name: "strong", Dir: "/wt/strong", Kind: session.KindClaude,
+		Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: "created", State: "open", At: "2026-11-01T00:00:00Z"}}})
+	merged := &branchpr.PR{Number: 7, State: "merged", URL: "https://github.com/o/r/pull/7", ClosedAt: "2026-11-03T00:00:00Z"}
+	store.broken = true
+	restart()
+	f.poll(prRowsOf(merged, "weak", "strong"))
+	if len(*f.sent) != 1 || (*f.sent)[0].ev.SessionName != "strong" {
+		t.Fatalf("sent %+v, want one notice naming strong", *f.sent)
+	}
+}
+
+// A Bitbucket close keys on the PR's last update, which moves: told now, it would be told again
+// under the key the engine takes on its first sight after the read passes. It is left to the
+// engine, once.
+func TestABitbucketMergeSeenWhileTheWatchStateCannotBeReadIsToldOnceAfter(t *testing.T) {
+	f, store, restart, reread := brokenWatchFixture(t)
+	session.WriteMeta(session.Meta{Name: "a", Dir: "/wt", Kind: session.KindClaude,
+		Links: []session.WorkItemLink{{Provider: "bitbucket", Key: "w/r#7", Role: "working", State: "open"}}})
+	url := "https://bitbucket.org/w/r/pull-requests/7"
+	f.poll(prRowsOf(&branchpr.PR{Number: 7, State: "open", URL: url, Checks: "pending", Mergeable: "MERGEABLE", Head: "h1"}, "a"))
+
+	store.broken = true
+	restart()
+	f.poll(prRowsOf(&branchpr.PR{Number: 7, State: "merged", URL: url, ClosedAt: "2026-11-01T00:00:00Z"}, "a"))
+	if m, _ := session.ReadMeta("a"); len(*f.sent) != 0 || m.Links[0].State != "open" {
+		t.Fatalf("while unreadable: sent %+v, link state %q, want nothing sent and open kept", *f.sent, m.Links[0].State)
+	}
+	store.broken = false
+	reread()
+	later := &branchpr.PR{Number: 7, State: "merged", URL: url, ClosedAt: "2026-11-01T01:00:00Z"} // a comment moved it
+	f.poll(prRowsOf(later, "a"))
+	f.poll(prRowsOf(later, "a"))
+	if len(*f.sent) != 1 || (*f.sent)[0].ev.Kind != prMergedNotice {
+		t.Fatalf("sent %+v, want the merge told once", *f.sent)
+	}
+}
+
+// A poll that began while the watch state could not be read must not sync the PR notices even if
+// the engine's retry read passes mid-poll: it would retire the notice of a PR this poll did not
+// feed. The next poll syncs them.
+func TestAPollBegunWhileTheWatchStateCannotBeReadDoesNotRetireNoticesWhenTheReadPassesMidPoll(t *testing.T) {
+	f, store, restart, reread := brokenWatchFixture(t)
+	for _, n := range []string{"a", "b"} {
+		session.WriteMeta(session.Meta{Name: n, Dir: "/wt/" + n, Kind: session.KindClaude,
+			Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#" + map[string]string{"a": "7", "b": "8"}[n], Role: "working", State: "open"}}})
+	}
+	prOf := func(n int, state string) *branchpr.PR {
+		return &branchpr.PR{Number: n, State: state, URL: "https://github.com/o/r/pull/" + strconv.Itoa(n),
+			Checks: "pending", Mergeable: "MERGEABLE", Head: "h1", ClosedAt: "2026-11-01T00:00:00Z"}
+	}
+	rows := func(aState string) []session.Session {
+		return append(prRowsOf(prOf(7, aState), "a"), prRowsOf(prOf(8, "open"), "b")...)
+	}
+	subOf := func(key string) (live, retired bool) {
+		st, _ := store.memWatchStore.Load()
+		id := watch.BuiltinID(prNoticesPurpose, prSubject("github", key))
+		for _, s := range st.Subs {
+			if s.ID == id && !s.Done {
+				live = true
+			}
+		}
+		_, retired = st.Retired[id]
+		return live, retired
+	}
+	f.poll(rows("open"))
+	if live, _ := subOf("o/r#8"); !live {
+		t.Fatal("setup: the notice of PR 8 is not subscribed")
+	}
+
+	store.broken = true
+	restart()
+	// The read passes while this poll tells the merge of PR 7, before it reaches its end.
+	ok := putPRNotice
+	passed := false
+	putPRNotice = func(once string, ev notice.Event) error {
+		store.broken = false
+		reread() // the engine, its read passed
+		passed = true
+		return ok(once, ev)
+	}
+	// Only PR 7 is in this poll's list: PR 8 is a notice this poll did not feed.
+	recordBranchPRs(prRowsOf(prOf(7, "merged"), "a"), time.Now())
+	putPRNotice = ok
+	if !passed || !f.e.TakesBuiltins() {
+		t.Fatal("setup: the read did not pass mid-poll, the test would prove nothing")
+	}
+	if live, retired := subOf("o/r#8"); !live || retired {
+		t.Fatalf("PR 8's notice live=%v retired=%v after a poll that began unreadable, want it kept", live, retired)
+	}
+	// The next poll begins with the read passed and syncs: PR 8, not in its list, is retired. A
+	// sync that never ran would leave it live.
+	f.poll(prRowsOf(prOf(7, "merged"), "a"))
+	if live, _ := subOf("o/r#8"); live {
+		t.Fatal("PR 8's notice is still live after a full poll that did not list it")
+	}
+}
+
+// Two polls list the same links, and the one that looked the PR up first feeds it last: its older
+// read must not reach the engine after the newer one. The ready head h1 of the older read was
+// already superseded by a push whose checks still run, so telling it would be wrong.
+func TestAnOlderReadFedAfterANewerOneDoesNotReachTheEngine(t *testing.T) {
+	f := newPRNoticeFixture(t)
+	session.WriteMeta(session.Meta{Name: "a", Dir: "/wt", Kind: session.KindClaude,
+		Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: "working", State: "open"}}})
+	url := "https://github.com/o/r/pull/7"
+	start := time.Now()
+	f.poll(prRowsOf(&branchpr.PR{Number: 7, State: "open", URL: url, Checks: "pending", Mergeable: "MERGEABLE", Head: "h1", ObservedAt: start}, "a"))
+	older := &branchpr.PR{Number: 7, State: "open", URL: url, Checks: "success", Mergeable: "MERGEABLE", Head: "h1", ObservedAt: start.Add(time.Second)}
+	newer := &branchpr.PR{Number: 7, State: "open", URL: url, Checks: "pending", Mergeable: "MERGEABLE", Head: "h2", ObservedAt: start.Add(2 * time.Second)}
+	listedByA := prRowsOf(older, "a") // poll A lists the links before poll B records its read
+	f.poll(prRowsOf(newer, "a"))
+	f.poll(listedByA)
+	if len(*f.sent) != 0 {
+		t.Fatalf("sent %+v, want nothing: the ready read is older than the one the engine holds", *f.sent)
+	}
+	// A later read is fed as usual.
+	ready := *newer
+	ready.Checks, ready.ObservedAt = "success", start.Add(3*time.Second)
+	f.poll(prRowsOf(&ready, "a"))
+	if len(*f.sent) != 1 || (*f.sent)[0].once != "pr-ready|github:o/r#7|h2" {
+		t.Fatalf("sent %+v, want one pr-ready for h2", *f.sent)
+	}
+}
+
+// observePRRead skips an answer read before the newest one the engine took, and feeds one that
+// carries no read time without letting it move the order.
+func TestObservePRReadSkipsAnOlderAnswerAndFeedsOneWithoutReadTime(t *testing.T) {
+	f := newPRNoticeFixture(t)
+	subject := prSubject("github", "o/r#7")
+	f.e.SyncBuiltins(prNoticesPurpose, []watch.BuiltinSpec{{Subject: subject, Owner: "a", Ref: "o/r#7",
+		URL: "https://github.com/o/r/pull/7", Types: prNoticeTypes, Notify: watch.NotifyMember}})
+	// Read two days ago, as a cache holds an answer through a long provider outage: the order is
+	// kept from when it was fed.
+	start := time.Now().Add(-48 * time.Hour)
+	pr := func(head string, at time.Time) *branchpr.PR {
+		return &branchpr.PR{Number: 7, State: "open", URL: "https://github.com/o/r/pull/7", Checks: "success", Mergeable: "MERGEABLE", Head: head, ObservedAt: at}
+	}
+	var fedHeads []string
+	observe := func(p *branchpr.PR) {
+		observePRRead(f.e, subject, p, time.Now())
+		f.e.Tick(context.Background())
+		fedHeads = fedHeads[:0]
+		for _, s := range *f.sent {
+			fedHeads = append(fedHeads, s.once)
+		}
+	}
+	observe(pr("h2", start.Add(time.Minute)))
+	observe(pr("h1", start)) // older: skipped
+	if len(fedHeads) != 1 || fedHeads[0] != "pr-ready|github:o/r#7|h2" {
+		t.Fatalf("sent %v, want only the newer read's pr-ready", fedHeads)
+	}
+	observe(pr("h3", time.Time{})) // no read time: fed
+	if len(fedHeads) != 2 || fedHeads[1] != "pr-ready|github:o/r#7|h3" {
+		t.Fatalf("sent %v, want the answer without a read time fed", fedHeads)
+	}
+	observe(pr("h0", start.Add(time.Second))) // the answer without a read time moved nothing
+	if len(fedHeads) != 2 {
+		t.Fatalf("sent %v, want an answer older than the newest timed one still skipped", fedHeads)
+	}
+	observe(pr("h4", start.Add(time.Minute))) // the same read time is the same read: fed
+	if len(fedHeads) != 3 || fedHeads[2] != "pr-ready|github:o/r#7|h4" {
+		t.Fatalf("sent %v, want an answer with the newest read time fed", fedHeads)
+	}
+}
+
+// A poll whose read of a merge is older than one the engine already took (here the PR feedback
+// tick, while a conflict notice of its was still owed) neither feeds nor records it: recorded, the
+// next poll would baseline the merge as history for the PR notice this poll made, and it would
+// never be told.
+func TestAMergeReadBeforeOneTheEngineTookIsLeftForTheNextPoll(t *testing.T) {
+	f := newPRNoticeFixture(t)
+	session.WriteMeta(session.Meta{Name: "a", Dir: "/wt", Kind: session.KindClaude,
+		Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: "working", State: "open"}}})
+	url := "https://github.com/o/r/pull/7"
+	subject := prSubject("github", "o/r#7")
+	f.e.SyncBuiltins(prFeedbackConflictPurpose, []watch.BuiltinSpec{{Subject: subject, Owner: "a", Ref: "o/r#7",
+		URL: url, Types: []string{"pr.conflict"}, Notify: watch.NotifyMember}})
+	start := time.Now()
+	merged := func(at time.Time) *branchpr.PR {
+		return &branchpr.PR{Number: 7, State: "merged", URL: url, ClosedAt: "2026-12-01T00:00:00Z", ObservedAt: at}
+	}
+	observePRRead(f.e, subject, merged(start.Add(2*time.Second)), time.Now())
+	f.poll(prRowsOf(merged(start.Add(time.Second)), "a"))
+	if m, _ := session.ReadMeta("a"); m.Links[0].State != "open" || m.Links[0].Facts != nil {
+		t.Fatalf("link = %+v, want the older read left unrecorded", m.Links[0])
+	}
+	f.poll(prRowsOf(merged(start.Add(2*time.Second)), "a"))
+	if len(*f.sent) != 1 || (*f.sent)[0].once != "pr-merged|github:o/r#7|2026-12-01T00:00:00Z" {
+		t.Fatalf("sent %+v, want the merge told once", *f.sent)
+	}
+	if m, _ := session.ReadMeta("a"); m.Links[0].State != "merged" {
+		t.Fatalf("link = %+v, want the merge recorded with the read that was fed", m.Links[0])
 	}
 }

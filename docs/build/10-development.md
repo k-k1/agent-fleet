@@ -53,8 +53,10 @@ manifest `versions.json` on the default lean image — is
 
 1. **Check what latest is.** `deploy/local/cli-drift-check.sh [cli]` prints the pin and
    the published latest for every agent CLI and `rtk`, reading the same release sources
-   as CI. For `gh`, its releases page. For Go, keep step with the `go` directive in
-   `workspace/agent/go.mod` — if you are not raising that, leave it.
+   as CI. For `gh`, its releases page. For Go, raise `GO_VERSION` in
+   `workspace/Dockerfile`, `control-plane/Dockerfile` and `deploy/release/native/Dockerfile.afcp`
+   together with the `go` directive of every `go.mod` (`git grep -n -E '^go 1\.'`; the
+   `liveproject` testdata is exempt) — if you are not raising all of them, leave it.
 2. **Bump the build argument** in `workspace/Dockerfile`. The CLIs that ship as
    binaries (agy, cursor, kiro, muse) also pin a sha256 per architecture; the comment
    above each argument says how to get them. Changing an argument reliably breaks the
@@ -164,6 +166,26 @@ It is not triggered by `workflow_run`: the watcher dispatches the contracts with
   reason. The state issue is public, so only markers written by a workflow
   (`github-actions`) or by an owner, member or collaborator count, and only in the issue
   the workflows opened; anyone else's `tested` comment is ignored.
+- **`pr-gated` tools.** A watch-only manifest row (no contract) flagged `pr-gated` moves to
+  its latest with no `tested`: the gate is this PR's own CI (`e2e.yml` builds the image and
+  L1 checks the installed versions against the pins, and the regular suites run), and a
+  person still merges. Only the version `ARG` is rewritten, so the flag is for a tool whose
+  version is its one pin (`TestPRGatedRowsPinOnlyTheirVersion` refuses one with a checksum
+  `ARG`), and it is paired with `major-manual` so a new major stays a hand bump (while the
+  major is 0, a new minor counts as one). Only a plain `x.y.z` is taken; anything else stays
+  a hand bump. Because that CI builds amd64 only, `cli-pin-bump.sh` first checks that every
+  per-architecture download the Dockerfile makes for the new version exists (a recipe per
+  tool in `assets_ready`, with short limits and no retry; for `bkt` also exactly one line
+  per asset name in the release's `checksums.txt`, counted as the build counts them; a flagged
+  tool without a recipe is left at its pin). A probe that cannot tell (timeout, 5xx) leaves
+  the row like an unreadable source; a 404 means the asset is not there yet. L1 asks the
+  `aws` and `mcp-grafana` binaries themselves for their version. Today: `awscli`, `gh`,
+  `bkt`, `confluence`, `mcp_grafana`. For `awscli` the workflow also regenerates
+  `workspace/agent/internal/cloudruns/aws_commands.txt.gz` from the new release
+  (`TestAWSCommandsMatchPin`) and commits it with the Dockerfile; its manifest locator
+  watches `2.*` tags only, so an aws-cli 3 would not be seen at all. A `pr-gated` row whose
+  release source could not be read stays at its pin for that run without holding the
+  contract kinds' bump, and an open PR that carries it is not closed over it.
 - **Checksums** come from the sources the Dockerfile comments name: agy's per-arch
   manifests (both archives are downloaded, checked against the manifest's sha512 and
   hashed to sha256; the release build id comes from the manifest URL); kiro's stable
@@ -195,7 +217,13 @@ It is not triggered by `workflow_run`: the watcher dispatches the contracts with
   compares the provider, endpoint and credential variable names. Identical: it moves
   `routeOverridesFrom` in the same commit and the PR can go green. Different, or a binary
   it could not read: it edits nothing, the test stays red, and the PR body lists the names
-  to sort into `routeOverrides` by hand. `claude-route-overrides-stub-test.sh` pins this.
+  to sort by hand. A name that does not choose a provider, endpoint or credential goes into
+  `deploy/local/claude-route-overrides.reviewed` (`NAME<TAB>reason`) in a PR to `main`; the next
+  run counts a name added in the pin that the list holds as unchanged and moves
+  `routeOverridesFrom` itself. Never put that decision on the bump branch: every other CLI that
+  passes its contract makes `cli-pin-bump.yml` rebuild the branch from `main` and force-push it.
+  A name that does choose one goes into `routeOverrides`.
+  `claude-route-overrides-stub-test.sh` pins this.
 - **The PR** carries the evidence table — each kind's `pin → latest`, a link to the
   contract run that recorded `tested` (`cli-release-state.sh` writes the run URL into the
   marker comment), and where the checksums came from. The branch is force-updated only
@@ -219,7 +247,7 @@ above is the whole interaction. An issue opens only for:
 | `<kind> CLI: contract failed on <v>` | the contract is red on latest (its row and run are in the issue's `Red contracts` section; `deploy/local/cli-contract-report.sh`) | the bump PR once the fixed contract passes |
 | `<kind> CLI: contract fails on main` | the contract failed its last 2 runs on `main` whatever the version: the harness or its secret is broken | itself, once the contract passes and the pin is current |
 | `<kind> CLI: upstream message fragments gone in <v>` | the new release no longer contains text Agent Fleet matches on (named in the `Red contracts` section); check the code that matches it, fix it and the registry | the bump PR, or a newer release |
-| `rtk CLI: bump the pin to <v>` | rtk has a release source but no contract, so no `tested` to gate on; bump it by hand (§10.2.1) | the hand-bump PR |
+| `<tool> CLI: bump the pin to <v>` (`rtk`, `jira`, `gitleaks`, `go`, `gcloud`, `cloudwatch_mcp`, `aws_mcp_proxy`; a `pr-gated` tool only for a new major) | a watch-only manifest row: it has a release source but no contract, so no `tested` to gate on; bump it by hand (§10.2.1). Nothing dispatches a contract or opens a bump PR for it. A `pr-gated` row opens none: the bump PR carries it, and an issue already open is retitled `merge the pin bump` | the hand-bump PR |
 
 An open issue follows its CLI: once latest passes, the same issue is retitled
 `<kind> CLI: merge the pin bump to <v>` and names the bump PR. It closes itself, with a
@@ -365,7 +393,7 @@ npm --prefix console run build
   | `control-plane`, `workspace-agent` | `gofmt -l`, `go vet`, `go build` (also cross-compiled for arm64), `go test`, and `go vet` over the build-tagged files. The agent job also syntax-checks `entrypoint.sh` |
   | `console` | typecheck, lint, the i18n lint, the model-id lint, vitest, two real-browser checks (`pdf:check`, `doc:check`) and the production build |
   | `deploy-scripts` | the deployment scripts and the release watcher's decisions against stubbed `aws` / `npm` / `curl` / `gh`, and that the CloudFormation templates are ASCII-only |
-  | `secret-scan` | credential leaks over the whole history (below) |
+  | `secret-scan` | credential leaks: what a PR's merge commit reaches on a PR, every ref on a push to `main` (below) |
   | `release-scan` | the forbidden-token gate over the tracked tree — the same scanner the pre-commit hook runs over staged content |
   | `model-id-lint` | no model-id-shaped string literal in either Go module outside `workspace/agent/internal/modelfallback`; `// model-id-lint:allow <reason>` marks one that chooses no model |
   | `migration-versions` | sets the `migration-version` commit status on every open PR into `main`: failure when a migration the PR adds takes a version `main` already holds (compared as the runner reads it, so `95_x` and `0095_y` collide), shares its version with another new file of the same PR, or has no readable version. This job is the script's self-test; the status is posted by `migration-version.yml`, which has no cancel-in-progress, on the PR's own events (including a retarget to `main`) and again for every open PR on each push to `main`. `scripts/migration-versions.sh` |
@@ -526,7 +554,7 @@ cordons: the test fails if its UID, node or restart count changes.
 - `TestKubernetesLivePlannedUpgrade` cordons `AF_K8S_LIVE_CORDON_NODES` (comma-separated) for the
   test and checks that a Start lands elsewhere; it does not drain.
 - `TestKubernetesLiveNodeUnreachable` cuts off the node its workspace lands on and follows "A node
-  that stopped answering" ([guide](../../guide/operate/kubernetes/nodes.md#a-node-that-stopped-answering)). Cordon every other workspace node with `AF_K8S_LIVE_CORDON_NODES`, so
+  that stopped answering" ([guide](../../guide/operate/kubernetes/nodes.md#recover-from-an-unresponsive-node)). Cordon every other workspace node with `AF_K8S_LIVE_CORDON_NODES`, so
   that the autoscaler adds a node for it. The test refuses a node created before it began, and it
   cordons that node itself before checking its pods. Every pod on it must be the harness's own, a
   DaemonSet's, a static pod, or one named in `AF_K8S_LIVE_NODE_ALLOW_PODS` (`<namespace>/<name
@@ -608,7 +636,7 @@ Two complementary systems close it — neither works alone:
 
 Drift is **the normal state** — some CLIs move every few days — so the drift workflow
 does not go red, and most of it needs no person. It opens an issue for a CLI only when
-a person has something to do (§10.2.2) and closes it when that is done. The rows it checks are `TARGETS` in `deploy/local/cli-drift-check.sh`:
+a person has something to do (§10.2.2) and closes it when that is done. The rows it checks are the CLI manifest, `workspace/agent/internal/climanifest/cli-manifest.psv`:
 every agent CLI whose version is pinned, plus `rtk`. lcpp is not among them: it runs
 in-process against a self-hosted engine and has no upstream CLI.
 
@@ -724,13 +752,40 @@ encrypted in the repository settings — and the following must stay true:
   default.
 
 **Credential leak detection** (`ci.yml`'s `secret-scan`, gitleaks). In a public
-repository a leak is instantly public and cannot be undone, so the scan covers **the
-entire history every time**, not the diff. What matters:
+repository a leak is instantly public and cannot be undone, so the scan covers history,
+not the diff. The scope depends on who is asking (`scripts/secret-scan.sh`):
+
+- **A PR** scans what its merge commit reaches: `main`'s history plus the PR's own
+  commits. A credential-shaped value on an unrelated branch cannot fail it. (The scan used
+  to cover every ref on every PR, so one fixture pushed on any branch turned all open PRs
+  red until an allowlist entry reached `main`, and a re-run did not help because it
+  re-scans the old merge commit.)
+- **A push to `main`, and a manual run,** scan every ref, and so does the daily
+  `secret-sweep.yml`. A finding fails that run; the sweep also opens (or refreshes) one
+  issue (rule and commit only, never a value or a path), which the first clean sweep
+  closes. Only a scan that completed touches that issue, and only a run on `main`.
+- **What this gives up:** a leak on a branch that has no PR is reported by the next push
+  to `main` or the daily sweep, not by the next PR, and only while a branch or tag still
+  reaches the commit when they run. Pushing it already published it, so the PR gate never
+  prevented that leak; it only reported it.
+
+What matters in both:
 
 - **Always pass `-m`.** Without it the scanner skips merge commits, and **anything
   introduced while resolving a conflict stays unscanned behind a green check** — when
   the scan was introduced this repository had 138 such merges, and the first scan
   really did have that hole.
+- **End the revision list with `--`.** A tracked file named `HEAD` at the repository root
+  makes `git log HEAD` ambiguous; git errors, and the scanner reports a clean scan of 0
+  commits. For the same reason `scripts/secret-scan.sh` treats a failed `git log` (the
+  scanner drops that failure when git printed nothing on stderr) or an error the scanner
+  logs as an incomplete scan (exit 3), not a clean one.
+- **Keep file names out of the public log.** The scan runs without `--verbose` and prints one
+  line per finding with the rule, the commit and the line number, taken from the JSON report.
+  A finding's path is not printed: the scanner redacts the matched text but not the path, and a
+  credential-shaped value that is also part of a file name would be published through it.
+  To see the path, run `scripts/secret-scan.sh pr --verbose` locally or `git show --stat <commit>`.
+  The script accepts only `--report-format json`, `--report-path FILE` and `--verbose`; any other flag is refused (exit 2), because gitleaks has too many spellings of "report to stdout" and "other format" to refuse one by one.
 - **Pin the scanner's version and checksum**; do not depend on a marketplace action.
 - **Exclude false positives by the value, with a regular expression — never by a path
   alone** (`.gitleaks.toml`; a rule may narrow a value to one file with
@@ -738,6 +793,22 @@ entire history every time**, not the diff. What matters:
   unnoticed.
 - The first full-history audit (2026-08-01) found **zero real credentials**,
   cross-checked by expanding every reachable blob rather than walking the commit log.
+- **The Workspace image ships the same scanner** (`GITLEAKS_VERSION` in
+  `workspace/Dockerfile`, installed to `/usr/local/bin/gitleaks`), so a session can scan before
+  it pushes. The image builds it from the pinned upstream tag in the `gitleaksbuild` stage
+  (Go from `GO_VERSION`, `GITLEAKS_COMMIT` pins the tag's commit) instead of downloading the
+  release: upstream's 8.30.1 binary carries Go standard library and `x/crypto` findings that only a
+  rebuild removes (#4959). CI keeps installing the upstream release binary (SHA-256 pinned) on its normal path, since it is not shipped. Nothing runs it on
+  its own and no hook is installed into a member's repositories. **To bump it**, change `VERSION` and
+  `SHA256` in `.github/actions/install-gitleaks/action.yml` (the install step `ci.yml`'s
+  `secret-scan` and `secret-sweep.yml` share) and `GITLEAKS_VERSION` and `GITLEAKS_COMMIT` in the
+  Dockerfile in the same change: `TestGitleaksPinMatchesCI` (`workspace/agent`) fails when the two
+  versions disagree, and the stage fails the image build when `GITLEAKS_COMMIT` is not the tag's
+  commit. Then run `govulncheck -mode=binary` on the built binary: the module bumps in the
+  stage are the ones that scan flagged, and a new release may need others. It is not
+  in `cli-pin-bump.sh` (that covers the agent CLIs), like `gh` and `bkt`; the image smoke
+  (`deploy/local/e2e-smoke.sh`) checks the pinned version, and the guide page is regenerated with
+  `python3 scripts/workspace_image.py`.
 
 ## 10.5 Commits and branches
 
@@ -953,7 +1024,7 @@ for notation in `console/src/lib/i18n/locales/ja/<domain>.ts`. It is not wired i
 CI and does not evaluate TypeScript or call a service. This tool's introduction
 changes no catalogue values. Terminology choices (sign-in/login, deployment,
 terminal, limits, collapse) belong to B2; spelling decisions involving button
-behaviour remain manual. The rules follow [Japanese notation conventions](../CONVENTIONS.md#11-japanese-notation-in-ui-text-and-the-guide)
+behaviour remain manual. The rules follow [style, terminology, and notation conventions](../CONVENTIONS.md#11-style-terminology-and-notation-ui-text-and-the-guide)
 and the [glossary](../../guide/ref/glossary.md).
 
 - **R1:** insert a half-width space at Latin/Japanese and digit/Japanese boundaries,

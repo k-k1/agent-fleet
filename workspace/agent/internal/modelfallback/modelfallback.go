@@ -30,7 +30,7 @@ const (
 	// ChatAgy is the agy assistant default, in `agy models` display-name syntax. When the
 	// live catalog no longer lists it, the newest row differing only in its version number is
 	// used (chatx.newestAgyFamilyModel), and with none of those agy's own default runs.
-	ChatAgy = "Gemini 3.8 Flash (Medium)"
+	ChatAgy = "Gemini 4 Hydrogen (Medium)"
 )
 
 // Image generation (internal/imagegen). The agy id is the DRIVER model of the turn, not the
@@ -38,7 +38,7 @@ const (
 // own: it takes the newest "-luna" the signed-in account lists and falls back to ChatCodex.
 const (
 	// ImagegenAgyDriver is overridden deployment-wide by AF_IMAGEGEN_AGY_MODEL.
-	ImagegenAgyDriver = "gemini-3.8-flash-low"
+	ImagegenAgyDriver = "gemini-4-hydrogen-low"
 )
 
 // Entry documents one pinned id.
@@ -85,12 +85,14 @@ var Entries = []Entry{
 	},
 	{
 		ID: ChatAgy, Kind: "agy", Owner: "assistant chat and agy one-shot fallback (chatx.agyNamedModel)",
-		Source:           "product choice: Gemini Flash is the quota-cheapest agy model on Starter (docs/log/32 Track D)",
+		Source: "product choice: the Gemini Flash line was the quota-cheapest agy model on Starter (docs/log/32 Track D); " +
+			"agy 1.5.21 dropped it, and Hydrogen is taken as its successor without a quota measurement (#5655)",
 		WhyNotDiscovered: "a preference among listed models; when the catalog no longer lists it, the newest row of the same family runs",
 	},
 	{
 		ID: ImagegenAgyDriver, Kind: "agy", Owner: "image generation, agy route (imagegen.newAgyProvider)",
-		Source:           "measured 2026-09-07 with agy 1.1.5: the cheapest capable driver (ADR 0069)",
+		Source: "measured 2026-09-07 with agy 1.1.5 on gemini-3.8-flash-low, the cheapest capable driver (ADR 0069); " +
+			"agy 1.5.21 dropped that id, and the Hydrogen low tier replaces it without an image run (#5655)",
 		WhyNotDiscovered: "the catalog does not say which model can drive the built-in image tool",
 	},
 }

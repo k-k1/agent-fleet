@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -54,6 +55,7 @@ const (
 	OAuthErrIssMissing       = "iss_missing"
 	OAuthErrTokenExchange    = "token_exchange_failed"
 	OAuthErrInternal         = "store_failed"
+	OAuthErrGroupChanged     = "grant_group_changed"
 	oauthStateTTL            = 10 * time.Minute
 	maxPendingAuth           = 128
 	oauthHTTPTimeout         = 15 * time.Second
@@ -62,6 +64,10 @@ const (
 	pkceVerifierBytes        = 32
 	minStateLen, maxStateLen = 16, 256
 )
+
+// OAuthErrSharedUnavailable: the server is still in the group the caller saw, but this sign-in
+// cannot be the group's now (discovery chose another issuer, or the set no longer fits).
+const OAuthErrSharedUnavailable = "shared_signin_unavailable"
 
 // OAuthError is a refusal with a stable code. Message is safe to show to the member: it never
 // carries a value the AS or the caller sent.
@@ -108,6 +114,14 @@ type StartRequest struct {
 	Registration string `json:"registration,omitempty"`
 	// Scope replaces the challenge's scope for this request (a step-up).
 	Scope string `json:"scope,omitempty"`
+	// GrantGroup is the OAuthStatus.GrantGroup the Console acted on. When set, the start is
+	// refused with 409 grant_group_changed unless the server is still in that group and this
+	// sign-in would still be that group's. Empty: no check.
+	GrantGroup string `json:"grantGroup,omitempty"`
+	// Alone signs this server in on its own, whatever its group could share: the member's
+	// confirmed answer to OAuthErrSharedUnavailable. It needs GrantGroup, so the group the
+	// member saw is still checked.
+	Alone bool `json:"alone,omitempty"`
 }
 
 // StartResult is what the Console needs to open the authorization page and to say how the
@@ -132,13 +146,23 @@ type pendingAuth struct {
 	tokenEndpoint        string
 	revocationEndpoint   string
 	resource             string
-	scope                string
-	redirectURI          string
-	verifier             string
-	expires              time.Time
+	// group and members are what the grant is for: the signed-in server alone, or every server of
+	// its tenant client's group (oauth_grant_set.go). Each member's URL is an RFC 8707 resource.
+	group   string
+	members []secrets.MCPOAuthGrantMember
+	// ends are the disconnect counts of the server and the group when the sign-in started: a
+	// disconnect after that ends this sign-in too, even one already past its callback.
+	ends        [2]uint64
+	scope       string
+	redirectURI string
+	verifier    string
+	expires     time.Time
 	// tenantClient is the definition's tenant client when the sign-in started, whatever
 	// registration path it took: a tenant fetch that changes it ends every sign-in (endedOAuth).
 	tenantClient *secrets.MCPTenantClient
+	// guardedShared: the member asked for this group's sign-in by its digest. The callback must not
+	// fall back to a sign-in of this server alone (it ends in a conflict instead).
+	guardedShared bool
 }
 
 var (
@@ -216,13 +240,17 @@ func redirectURIUsable(raw string) bool {
 }
 
 // selectScope is the scope of the first authorization request (ADR 0119 decision 4): the
-// challenge's scope when it has one, else the protected resource's scopes_supported, plus
-// offline_access when the authorization server lists it.
-func selectScope(challenge string, prmScopes, asScopes []string) string {
+// definition's own scopes when it carries them (ADR 0146 decision 2), else the challenge's
+// scope when it has one, else the protected resource's scopes_supported; plus offline_access
+// when the authorization server lists it.
+func selectScope(defScopes []string, challenge string, prmScopes, asScopes []string) string {
 	var scopes []string
-	if f := strings.Fields(challenge); len(f) > 0 {
+	switch f := strings.Fields(challenge); {
+	case len(defScopes) > 0:
+		scopes = append(scopes, defScopes...)
+	case len(f) > 0:
 		scopes = f
-	} else {
+	default:
 		scopes = append(scopes, prmScopes...)
 	}
 	has := func(s string) bool {
@@ -242,6 +270,30 @@ func selectScope(challenge string, prmScopes, asScopes []string) string {
 		}
 	}
 	return strings.Join(scopes, " ")
+}
+
+// authParamsByIssuer are the authorization-request parameters an authorization server needs
+// beyond the specification's, keyed by the issuer its metadata states (ADR 0146 decision 2). A
+// table in code, not a field an admin fills in: these parameters change what the member grants.
+//
+// Google lists no offline_access scope; it issues a refresh token only for access_type=offline,
+// and only on an authorization the member consented to, so a member who consented before gets
+// none without prompt=consent. That holds on every sign-in, not only the first: a sign-in
+// replaces the stored grant, refresh token included, so one made without consent would leave a
+// grant that dies with its access token after an hour.
+var authParamsByIssuer = map[string]url.Values{
+	"https://accounts.google.com": {"access_type": {"offline"}, "prompt": {"consent"}},
+}
+
+// issuerAuthParams returns the extra authorization parameters for issuer, nil when it has none.
+// The lookup takes the root-path "/" allowance and nothing else.
+func issuerAuthParams(issuer string) url.Values {
+	for k, v := range authParamsByIssuer {
+		if issuerEquivalent(k, issuer) {
+			return v
+		}
+	}
+	return nil
 }
 
 // splitScopes turns a scope string into its individual scopes. RFC 6749 §3.3 says
@@ -355,6 +407,25 @@ func hasReg(srv OAuthServer, path string) bool {
 	return false
 }
 
+// storedClientForIssuer prefers an exact issuer among eligible clients, even if an older
+// entry under the equivalent root spelling comes first in the store.
+func storedClientForIssuer(clients []secrets.MCPOAuthClient, issuer string, eligible func(secrets.MCPOAuthClient) bool) *secrets.MCPOAuthClient {
+	var fallback *secrets.MCPOAuthClient
+	for i := range clients {
+		c := &clients[i]
+		if !eligible(*c) {
+			continue
+		}
+		if c.Issuer == issuer {
+			return c
+		}
+		if fallback == nil && issuerEquivalent(c.Issuer, issuer) {
+			fallback = c
+		}
+	}
+	return fallback
+}
+
 // chooseClient follows the registration order: pre-registered (the tenant's client for this
 // issuer first, then one the member entered), CIMD, DCR, then "client id needed". force pins one
 // path.
@@ -373,10 +444,11 @@ func chooseClient(ctx context.Context, d ServerDef, srv OAuthServer, req StartRe
 		if cl, ok := tenantClient(d, srv); ok {
 			return cl, nil
 		}
-		for _, c := range data.MCPOAuthClients {
-			if c.Kind == OAuthRegPreregistered && c.Issuer == srv.Issuer && c.ServerID == d.ID {
-				return clientIdentity{OAuthRegPreregistered, c.ClientID, c.ClientSecret, tokenAuthFor(c.ClientSecret, srv.ep.tokenAuthMethods)}, nil
-			}
+		c := storedClientForIssuer(data.MCPOAuthClients, srv.Issuer, func(c secrets.MCPOAuthClient) bool {
+			return c.Kind == OAuthRegPreregistered && c.ServerID == d.ID
+		})
+		if c != nil {
+			return clientIdentity{OAuthRegPreregistered, c.ClientID, c.ClientSecret, tokenAuthFor(c.ClientSecret, srv.ep.tokenAuthMethods)}, nil
 		}
 	}
 	if (force == "" || force == OAuthRegCIMD) && hasReg(srv, OAuthRegCIMD) && req.CIMDURL != "" {
@@ -399,11 +471,12 @@ func registerDCR(ctx context.Context, srv OAuthServer, req StartRequest) (client
 	defer dcrMu.Unlock()
 	now := oauthNow().Unix()
 	if data, err := secrets.Load(); err == nil {
-		for _, c := range data.MCPOAuthClients {
-			if c.Kind == OAuthRegDCR && c.Issuer == srv.Issuer && c.RedirectURI == req.RedirectURI &&
-				(c.SecretExpiresAt == 0 || c.SecretExpiresAt > now) {
-				return clientIdentity{OAuthRegDCR, c.ClientID, c.ClientSecret, tokenAuthFor(c.ClientSecret, srv.ep.tokenAuthMethods)}, nil
-			}
+		c := storedClientForIssuer(data.MCPOAuthClients, srv.Issuer, func(c secrets.MCPOAuthClient) bool {
+			return c.Kind == OAuthRegDCR && c.RedirectURI == req.RedirectURI &&
+				(c.SecretExpiresAt == 0 || c.SecretExpiresAt > now)
+		})
+		if c != nil {
+			return clientIdentity{OAuthRegDCR, c.ClientID, c.ClientSecret, tokenAuthFor(c.ClientSecret, srv.ep.tokenAuthMethods)}, nil
 		}
 	}
 	name := strings.TrimSpace(req.ClientName)
@@ -444,7 +517,7 @@ func registerDCR(ctx context.Context, srv OAuthServer, req StartRequest) (client
 		ClientID: out.ClientID, ClientSecret: out.ClientSecret,
 		SecretExpiresAt: int64(out.SecretExpiresAt), CreatedAt: now,
 	}
-	if err := updateSecrets(func(s *secrets.Data) error {
+	if err := updateGrantSecrets(func(s *secrets.Data) error {
 		kept := s.MCPOAuthClients[:0]
 		for _, c := range s.MCPOAuthClients {
 			if !(c.Kind == OAuthRegDCR && c.Issuer == cl.Issuer && c.RedirectURI == cl.RedirectURI) {
@@ -464,6 +537,9 @@ func regFailed(srv OAuthServer, msg string) *OAuthError {
 	e.Issuer, e.Registration = srv.Issuer, OAuthRegDCR
 	return e
 }
+
+// startDiscovered is a test seam: called after discovery, before the definition is read again.
+var startDiscovered func()
 
 // StartOAuth prepares the authorization for the registered server serverID and returns the URL
 // the member's browser is sent to.
@@ -495,9 +571,10 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 		return StartResult{}, oerr(http.StatusUnprocessableEntity, OAuthErrNotRequired, "the server did not ask for OAuth")
 	}
 	var srv OAuthServer
-	for _, s := range rep.Servers {
+	for _, s := range rep.Servers { // one entry per issuer (addAuthServer)
 		if s.Valid && s.Issuer == rep.Selected {
 			srv = s
+			break
 		}
 	}
 	if rep.Selected == "" || srv.Issuer == "" {
@@ -517,14 +594,104 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 	if endpointUsable(srv.ep.revocation) {
 		revocation = srv.ep.revocation
 	}
-	scope := req.Scope
-	if scope == "" {
-		if g := currentGrant(serverID); g != nil && g.StepUpScope != "" {
-			scope = unionScope(g.Scope, g.StepUpScope)
+	// A sign-in made with the tenant's client is one for every server of that client (ADR 0146
+	// decision 4) when the authorization server it found is the one the group names: it asks for
+	// all their URLs and scopes, and the grant serves all of them. Otherwise, and when the set
+	// does not fit one request, it is this server's alone, as before.
+	// The tenant may have changed what it distributes while discovery was out (the network is the
+	// slow part): the definition, and with it the group and the scopes, is read again here, once, and
+	// the whole plan below is made from that one registry.
+	if startDiscovered != nil {
+		startDiscovered()
+	}
+	reg, lerr := Load()
+	if lerr != nil {
+		return StartResult{}, oerr(http.StatusInternalServerError, OAuthErrInternal, "the secret store could not be read")
+	}
+	now, found := lookupDef(reg, serverID)
+	if !found {
+		return StartResult{}, oerr(http.StatusNotFound, OAuthErrNotFound, "no such MCP server")
+	}
+	if req.GrantGroup != "" {
+		data, derr := secrets.Load()
+		if derr != nil {
+			return StartResult{}, oerr(http.StatusInternalServerError, OAuthErrInternal, "the secret store could not be read")
+		}
+		if e := groupMoved(req.GrantGroup, statusGroup(data, reg, now, findGrantFor(data, now))); e != nil {
+			return StartResult{}, e
 		}
 	}
-	if scope == "" {
-		scope = selectScope(rep.ChallengedScope, rep.prmScopes, srv.ep.asScopes)
+	// What discovery was given (where the server is, how it authenticates, which client) decides which
+	// authorization server was found: if any of it changed meanwhile, that answer is about another
+	// server and no authorization URL is made from it. Scopes alone may change; the latest is used.
+	if now.Transport != TransportHTTP || now.Auth != AuthOAuth || now.URL != d.URL || !reflect.DeepEqual(now.OAuthClient, d.OAuthClient) {
+		return StartResult{}, oerr(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while the sign-in was being prepared; try again")
+	}
+	d = now
+	stepUp := req.Scope
+	if g := currentGrant(serverID); g != nil {
+		if su := stepUpFor(g, d); su != "" {
+			// What this server asked for is added whatever the caller sent: the status publishes only
+			// the names that can be shown, so a caller cannot send the rest back. Another member's
+			// step-up is not: its tool asked, not this one.
+			if stepUp == "" {
+				stepUp = g.Scope
+			}
+			stepUp = unionScope(stepUp, su)
+		}
+	}
+	// What an older consent granted, or a caller sent, may be wider than a tenant's explicit scopes.
+	stepUp = clampToDistributed(d, stepUp)
+	plan := func(members []secrets.MCPOAuthGrantMember, shared bool) (scope string, resources []string) {
+		var defScopes []string
+		for _, m := range members {
+			defScopes = append(defScopes, m.Scopes...)
+		}
+		if shared && len(d.Scopes) == 0 {
+			// A server without scopes of its own asks for what it would alone (its challenge, else
+			// its PRM's list); the others' scopes must not replace that. A peer without scopes gets
+			// what the sign-in asks for and steps up on its own 403, as any server does.
+			defScopes = append(defScopes, strings.Fields(selectScope(nil, rep.ChallengedScope, rep.prmScopes, srv.ep.asScopes))...)
+		}
+		defScopes = splitScopes(strings.Join(defScopes, " "))
+		switch scope = stepUp; {
+		case scope == "":
+			scope = selectScope(defScopes, rep.ChallengedScope, rep.prmScopes, srv.ep.asScopes)
+		case len(defScopes) > 0:
+			// A step-up or a set change still asks for every scope the definitions carry: the new
+			// grant replaces the old one, and a member it lacks a scope for would need more again.
+			scope = unionScope(scope, strings.Join(defScopes, " "))
+		}
+		return scope, memberResources(members)
+	}
+	members := []secrets.MCPOAuthGrantMember{{ServerID: d.ID, Resource: rep.Resource, Scopes: d.Scopes}}
+	group := ""
+	scope, resources := plan(members, false)
+	if _, ok := tenantClient(d, srv); ok && !(req.Alone && req.GrantGroup != "") && grantGroup(d) != "" && groupIssuer(d.OAuthClient.Issuer) == groupIssuer(srv.Issuer) &&
+		!sharingRefused(grantGroup(d)) && (req.Registration == "" || req.Registration == OAuthRegPreregistered) {
+		if peers, ok := groupPeers(reg, d); ok {
+			all := members
+			for _, o := range peers {
+				res, _ := canonicalResource(o.URL)
+				all = append(all, secrets.MCPOAuthGrantMember{ServerID: o.ID, Resource: res, Scopes: o.Scopes})
+			}
+			if sc, rs := plan(all, true); sharedSetFits(rs, sc) {
+				members, group, scope, resources = all, grantGroup(d), sc, rs
+			}
+		}
+	}
+	// Discovery or the registration path may have led to another outcome than the group the
+	// member saw: another issuer, a forced path that is not the tenant's client, or a set that no
+	// longer fits one request, which would sign this server in alone.
+	if !req.Alone {
+		if e := groupMoved(req.GrantGroup, groupDigest(group)); e != nil {
+			// The status group was checked above and still holds when this is the only difference:
+			// the group's sign-in is unavailable to this server now, which is not "the group moved".
+			if e.Code == OAuthErrGroupChanged {
+				e = oerr(http.StatusConflict, OAuthErrSharedUnavailable, "this server cannot take part in its group's sign-in now; it can be signed in on its own")
+			}
+			return StartResult{}, e
+		}
 	}
 	// A scope the Agent assembled from the server's challenge / PRM / AS metadata is
 	// remote input: refuse it as a caller-sent one would be, before any registration
@@ -552,17 +719,21 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 	q.Set("code_challenge", challenge)
 	q.Set("code_challenge_method", "S256")
 	q.Set("state", req.State)
-	q.Set("resource", rep.Resource)
+	q["resource"] = resources
 	if scope != "" {
 		q.Set("scope", scope)
+	}
+	for k, v := range issuerAuthParams(srv.Issuer) {
+		q[k] = append([]string(nil), v...)
 	}
 	au.RawQuery = q.Encode()
 	if e := putPending(req.State, &pendingAuth{
 		serverID: d.ID, serverName: d.Name, issuer: srv.Issuer, issParam: srv.IssParam,
 		registration: cl.path, clientID: cl.id, secret: cl.secret, tokenAuth: cl.tokenAuth,
 		tokenEndpoint: srv.ep.token, revocationEndpoint: revocation, resource: rep.Resource,
-		scope: scope, redirectURI: req.RedirectURI, verifier: verifier,
+		group: group, members: members, scope: scope, redirectURI: req.RedirectURI, verifier: verifier,
 		expires: oauthNow().Add(oauthStateTTL), tenantClient: copyTenantClient(d.OAuthClient),
+		ends: endCounts(d.ID, group), guardedShared: req.GrantGroup != "" && group != "",
 	}); e != nil {
 		return StartResult{}, e
 	}
@@ -608,6 +779,11 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 		return fail(http.StatusBadRequest, OAuthErrStateMismatch, "this sign-in was started for another server")
 	}
 	if req.Error != "" {
+		if req.Error == "invalid_target" && len(p.members) > 1 {
+			// The authorization server does not issue one grant for several servers: the group's
+			// next sign-in asks for one server, as before sharing.
+			markNoShare(p.group)
+		}
 		return fail(http.StatusBadRequest, OAuthErrDenied, "the authorization server did not grant access")
 	}
 	// RFC 9207 / the MCP specification's table: an iss that is present must be the issuer the
@@ -622,15 +798,57 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	if req.Code == "" {
 		return fail(http.StatusBadRequest, OAuthErrNoCode, "the authorization response carried no code")
 	}
-	form := url.Values{
-		"grant_type":    {"authorization_code"},
-		"code":          {req.Code},
-		"redirect_uri":  {p.redirectURI},
-		"code_verifier": {p.verifier},
-		"resource":      {p.resource},
+	// The peers are asked for only while they are still what the sign-in was for: one the tenant
+	// moved or took out of the group while the browser was away is left out, so it neither gets
+	// the token nor makes the CP refuse the whole exchange.
+	//
+	// One registry decides both which members are kept and whether the tenant's scopes still allow what
+	// was asked; if it cannot be read, the code is not spent. The kept list is a copy: p.members is what
+	// the sign-in was started with, and the policy check needs all of it.
+	regNow, rerr := Load()
+	if rerr != nil {
+		return fail(http.StatusInternalServerError, OAuthErrInternal, "the secret store could not be read")
 	}
-	tok, terr := postToken(ctx, p.serverID, p.issuer, p.tokenEndpoint, form, p.clientID, p.secret, p.tokenAuth)
+	members := []secrets.MCPOAuthGrantMember{p.members[0]}
+	for _, m := range p.members[1:] {
+		if memberStillValid(regNow, m, p.group) {
+			members = append(members, m)
+		}
+	}
+	// The sign-in asked for what the tenant distributed when it started. If the tenant has narrowed a
+	// member's scopes since, the consent the member is about to give is wider than the policy now says:
+	// it is not completed (before any credential is fetched), and the member starts again.
+	if !scopesStillDistributed(regNow, p) {
+		return fail(http.StatusConflict, OAuthErrStateMismatch, "the tenant changed which scopes it distributes while this sign-in was open; sign in again")
+	}
+	resources := memberResources(members)
+	exchange := func(resources []string) (tokenResponse, *tokenError) {
+		form := url.Values{
+			"grant_type":    {"authorization_code"},
+			"code":          {req.Code},
+			"redirect_uri":  {p.redirectURI},
+			"code_verifier": {p.verifier},
+			"resource":      resources,
+		}
+		return postToken(ctx, p.serverID, p.issuer, p.tokenEndpoint, form, p.clientID, p.secret, p.tokenAuth)
+	}
+	group := p.group
+	tok, terr := exchange(resources)
+	if cpRefusedSet(terr, p.tokenAuth, resources) && p.guardedShared {
+		// The member confirmed the group's sign-in, not this server's alone.
+		return fail(http.StatusConflict, OAuthErrGroupChanged, "the group's resources changed while this sign-in was open; sign in again")
+	}
+	if cpRefusedSet(terr, p.tokenAuth, resources) {
+		// The CP refused the set before calling the AS (the tenant changed a row this workspace has
+		// not fetched yet), so the code is unspent: exchange it for this server alone. The grant is
+		// then this server's own, and the group's grant, if any, stays for the others.
+		group, members, resources = "", members[:1], []string{p.resource}
+		tok, terr = exchange(resources)
+	}
 	if terr != nil {
+		if terr.code == "invalid_target" && len(resources) > 1 {
+			markNoShare(p.group)
+		}
 		return fail(http.StatusBadGateway, OAuthErrTokenExchange, "the authorization server refused the code ("+terr.code+")")
 	}
 	now := oauthNow().Unix()
@@ -643,16 +861,16 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 		ClientID: p.clientID, ClientSecret: p.secret, TokenAuth: p.tokenAuth,
 		TokenEndpoint: p.tokenEndpoint, RevocationEndpoint: p.revocationEndpoint,
 		Resource: p.resource, Scope: scope, AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken,
-		ConnectedAt: now,
+		ConnectedAt: now, SignInID: newSignInID(), Group: group, TokenResources: resources,
 	}
 	if tok.ExpiresIn > 0 {
 		g.ExpiresAt = now + int64(tok.ExpiresIn)
 	}
 	// The definition may have changed while the browser was away (a tenant fetch moved the URL
 	// or swapped the client, and disconnected what it found). Checked and stored under the
-	// server's lock, which DisconnectOAuth holds too, so a grant can never be stored after a
-	// disconnect that should have ended it.
-	mu := lockFor(serverLockKey(p.serverID))
+	// server's lock (its group's, for a shared grant), which DisconnectOAuth holds too, so a grant
+	// can never be stored after a disconnect that should have ended it.
+	mu := lockFor(signInLockKey(p.serverID, p.group))
 	mu.Lock()
 	if !pendingStillCovers(p) {
 		// Nothing shared is touched from here on, so a disconnect of this server need not wait
@@ -661,10 +879,54 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 		revokeUnstored(ctx, g)
 		return fail(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while this sign-in was open; sign in again")
 	}
-	err := updateSecrets(func(s *secrets.Data) error {
+	if endCounts(p.serverID, p.group) != p.ends {
+		// Disconnected (here, or on another server of the group) after this sign-in began: the
+		// member ended what it would store.
+		mu.Unlock()
+		revokeUnstored(ctx, g)
+		return fail(http.StatusConflict, OAuthErrStateMismatch, "the sign-in was disconnected while it was open; sign in again")
+	}
+	// The other members are kept only while they are still what the sign-in asked for; one that
+	// left the group or moved meanwhile reads as needing more permission.
+	data, lerr := secrets.Load()
+	if lerr != nil {
+		mu.Unlock()
+		return fail(http.StatusInternalServerError, OAuthErrInternal, "the secret store could not be read")
+	}
+	reg := compose(data, loadTenantCache(), loadOptOut())
+	if !scopesStillDistributed(reg, p) {
+		// Changed after the check above, while the token was being fetched.
+		mu.Unlock()
+		revokeUnstored(ctx, g)
+		return fail(http.StatusConflict, OAuthErrStateMismatch, "the tenant changed which scopes it distributes while this sign-in was open; sign in again")
+	}
+	var ids []string
+	for _, m := range members {
+		if m.ServerID != p.serverID && !memberStillValid(reg, m, p.group) {
+			continue
+		}
+		g.Members = append(g.Members, m)
+		ids = append(ids, m.ServerID)
+	}
+	// The grants this one replaces are held still while it is stored: no renewal of theirs can
+	// rotate a refresh token between the successor check below and the write.
+	var keys []string
+	for i := range data.MCPOAuth {
+		if replacedBy(&data.MCPOAuth[i], g, ids) {
+			keys = append(keys, grantKey(&data.MCPOAuth[i]))
+		}
+	}
+	unlock := lockAll(keys)
+	defer unlock()
+	if next := successorOf(&g); next != "" {
+		// The AS answered with a refresh token a renewal had already rotated while this exchange
+		// was out: that one is spent, the newest successor is the live one.
+		g.RefreshToken = next
+	}
+	err := updateGrantSecrets(func(s *secrets.Data) error {
 		kept := s.MCPOAuth[:0]
 		for _, o := range s.MCPOAuth {
-			if o.ServerID != g.ServerID { // one grant per server: another issuer's is replaced
+			if !replacedBy(&o, g, ids) {
 				kept = append(kept, o)
 			}
 		}
@@ -674,17 +936,38 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	if err == nil {
 		// An abandoned attempt on another registration path (a CIMD sign-in that never came back,
 		// then a DCR retry) would otherwise outlive the grant and show as a stale pending marker
-		// next to "connected". Per server: another server's attempt is untouched.
-		dropPendingFor(p.serverID)
+		// next to "connected". Per server (per group for a shared grant): another server's
+		// attempt is untouched.
+		dropPendingFor(p.serverID, p.group)
 	}
 	mu.Unlock()
 	if err != nil {
 		return fail(http.StatusInternalServerError, OAuthErrInternal, "the secret store could not be written")
 	}
+	clearCoveredScopeRefusals(&g) // what the saved grant covers and holds
 	return CompleteResult{
 		ServerID: g.ServerID, ServerName: p.serverName, Issuer: g.Issuer,
 		Registration: g.Registration, Scope: g.Scope, ExpiresAt: g.ExpiresAt,
 	}, nil
+}
+
+// replacedBy reports whether the stored grant o goes when g, made for the servers ids, is stored:
+// one grant per server. A shared grant replaces its group's grant and every grant of its own a
+// member had; a grant of one server replaces only that server's own grants, so a member signing in
+// on its own (a DCR retry) leaves its group's grant to the others.
+func replacedBy(o *secrets.MCPOAuthGrant, g secrets.MCPOAuthGrant, ids []string) bool {
+	if g.Group != "" && o.Group == g.Group {
+		return true
+	}
+	if o.Group != "" {
+		return false
+	}
+	for _, id := range ids {
+		if _, member := grantMember(o, id); member {
+			return true
+		}
+	}
+	return false
 }
 
 // flexInt reads a JSON number that some authorization servers send as a string.

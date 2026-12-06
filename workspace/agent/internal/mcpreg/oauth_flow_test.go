@@ -34,11 +34,20 @@ type asFake struct {
 	tokenReply func(n int, form url.Values) (status int, body string)
 	tokenDelay time.Duration
 	revokeCode int
+	// revokeHook, when set, runs before a revocation is answered (outside the lock).
+	revokeHook func()
 	regBody    string
 	// prmScopes replaces the PRM's scopes_supported; dropChallengeScope removes scope=
 	// from the 401 challenge so the PRM list is what selectScope uses.
 	prmScopes          []string
 	dropChallengeScope bool
+	// authServers replaces the PRM's authorization_servers; asFails answers the n-th (1-based)
+	// request for the RFC 8414 document with a 503; oidcDoc, when set, is served at the OIDC
+	// well-known URL.
+	authServers []string
+	asFails     func(n int) bool
+	asHits      int
+	oidcDoc     map[string]any
 }
 
 func newASFake(t *testing.T, doc map[string]any) *asFake {
@@ -64,11 +73,29 @@ func (f *asFake) serve(w http.ResponseWriter, r *http.Request) {
 		if f.prmScopes != nil {
 			prm = f.prmScopes
 		}
+		servers := []string{f.url("")}
+		if f.authServers != nil {
+			servers = f.authServers
+		}
 		writeTestJSON(w, map[string]any{
-			"resource": f.url("/mcp"), "authorization_servers": []string{f.url("")},
+			"resource": f.url("/mcp"), "authorization_servers": servers,
 			"scopes_supported": prm,
 		})
+	case "/.well-known/openid-configuration":
+		if f.oidcDoc == nil {
+			http.NotFound(w, r)
+			return
+		}
+		writeTestJSON(w, f.oidcDoc)
 	case "/.well-known/oauth-authorization-server":
+		f.mu.Lock()
+		f.asHits++
+		fail := f.asFails != nil && f.asFails(f.asHits)
+		f.mu.Unlock()
+		if fail {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		d := map[string]any{
 			"issuer":                           f.url(""),
 			"authorization_endpoint":           f.url("/authorize"),
@@ -125,8 +152,11 @@ func (f *asFake) serve(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		f.mu.Lock()
 		f.revokes = append(f.revokes, r.PostForm)
-		code := f.revokeCode
+		code, hook := f.revokeCode, f.revokeHook
 		f.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
 		w.WriteHeader(code)
 	default:
 		http.NotFound(w, r)
@@ -202,6 +232,9 @@ func resetOAuthState(t *testing.T) {
 	rotatedMu.Lock()
 	rotated = map[string]rotation{}
 	rotatedMu.Unlock()
+	refusedMu.Lock()
+	refused = map[string]map[string]bool{}
+	refusedMu.Unlock()
 	oldNow, oldUpd := oauthNow, updateSecrets
 	t.Cleanup(func() { oauthNow, updateSecrets = oldNow, oldUpd })
 	_ = secrets.Update(func(s *secrets.Data) error {
@@ -285,20 +318,25 @@ func TestStartValidatesTheServerSelectedScope(t *testing.T) {
 func TestSelectScope(t *testing.T) {
 	cases := []struct {
 		name      string
+		def       []string
 		challenge string
 		prm, as   []string
 		want      string
 	}{
-		{"challenge wins over prm", "a b", []string{"x", "y"}, nil, "a b"},
-		{"prm when no challenge", "", []string{"x", "y"}, nil, "x y"},
-		{"offline_access added when the AS lists it", "a", nil, []string{"a", "offline_access"}, "a offline_access"},
-		{"not added when the AS does not", "a", nil, []string{"a"}, "a"},
-		{"not duplicated", "a offline_access", nil, []string{"offline_access"}, "a offline_access"},
-		{"found beyond the report's cap", "a", nil, append(make([]string, 100), "offline_access"), "a offline_access"},
-		{"nothing at all", "", nil, nil, ""},
+		{"challenge wins over prm", nil, "a b", []string{"x", "y"}, nil, "a b"},
+		{"prm when no challenge", nil, "", []string{"x", "y"}, nil, "x y"},
+		{"definition wins over the challenge", []string{"d1", "d2"}, "a b", []string{"x"}, nil, "d1 d2"},
+		{"definition wins over the prm", []string{"d1"}, "", []string{"x", "y"}, nil, "d1"},
+		{"an empty definition list is no list", []string{}, "", []string{"x"}, nil, "x"},
+		{"offline_access added to the definition's when the AS lists it", []string{"d1"}, "", nil, []string{"offline_access"}, "d1 offline_access"},
+		{"offline_access added when the AS lists it", nil, "a", nil, []string{"a", "offline_access"}, "a offline_access"},
+		{"not added when the AS does not", nil, "a", nil, []string{"a"}, "a"},
+		{"not duplicated", nil, "a offline_access", nil, []string{"offline_access"}, "a offline_access"},
+		{"found beyond the report's cap", nil, "a", nil, append(make([]string, 100), "offline_access"), "a offline_access"},
+		{"nothing at all", nil, "", nil, nil, ""},
 	}
 	for _, c := range cases {
-		if got := selectScope(c.challenge, c.prm, c.as); got != c.want {
+		if got := selectScope(c.def, c.challenge, c.prm, c.as); got != c.want {
 			t.Errorf("%s: got %q want %q", c.name, got, c.want)
 		}
 	}
@@ -390,6 +428,108 @@ func TestRegistrationOrder(t *testing.T) {
 		_, err := StartOAuth(context.Background(), id, startReq(nil))
 		wantCode(t, err, OAuthErrRegistration)
 	})
+}
+
+func TestStartReusesStoredClientsAcrossRootIssuerSpellings(t *testing.T) {
+	for _, kind := range []string{OAuthRegPreregistered, OAuthRegDCR} {
+		for _, spelling := range []struct {
+			name, exact, alternate string
+		}{
+			{"metadata without slash", "", "/"},
+			{"metadata with slash", "/", ""},
+		} {
+			t.Run(kind+"/"+spelling.name, func(t *testing.T) {
+				resetOAuthState(t)
+				f := newASFake(t, nil)
+				issuer := f.url(spelling.exact)
+				f.asDoc = map[string]any{"issuer": issuer}
+				id := registerServer(t, f)
+				alternate := secrets.MCPOAuthClient{
+					Kind: kind, Issuer: f.url(spelling.alternate), ClientID: "alternate-client",
+				}
+				wrongScope := alternate
+				wrongScope.ClientID = "wrong-scope"
+				if kind == OAuthRegPreregistered {
+					alternate.ServerID = id
+					wrongScope.ServerID = "another-server"
+				} else {
+					alternate.RedirectURI = testRedirect
+					wrongScope.RedirectURI = "https://other.example.com/oauth2/mcp/callback"
+				}
+				wrongIssuer := alternate
+				wrongIssuer.Issuer, wrongIssuer.ClientID = f.url("/realm"), "wrong-issuer"
+				if err := secrets.Update(func(s *secrets.Data) error {
+					s.MCPOAuthClients = append(s.MCPOAuthClients, wrongScope, wrongIssuer)
+					if kind == OAuthRegDCR {
+						expired := alternate
+						expired.ClientID, expired.SecretExpiresAt = "expired-alternate", 1
+						s.MCPOAuthClients = append(s.MCPOAuthClients, expired)
+						expired.Issuer, expired.ClientID = issuer, "expired-exact"
+						s.MCPOAuthClients = append(s.MCPOAuthClients, expired)
+					}
+					s.MCPOAuthClients = append(s.MCPOAuthClients, alternate)
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+
+				assertClient := func(want string) {
+					t.Helper()
+					res, q := mustStart(t, id, startReq(nil))
+					if got := q.Get("client_id"); got != want || res.Issuer != issuer || res.Registration != kind {
+						t.Errorf("client_id=%q, issuer=%q, registration=%q; want %q, %q, %q",
+							got, res.Issuer, res.Registration, want, issuer, kind)
+					}
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					if len(f.regs) != 0 {
+						t.Errorf("sent %d registration requests with a reusable client", len(f.regs))
+					}
+				}
+				assertClient("alternate-client")
+				exact := alternate
+				exact.Issuer, exact.ClientID = issuer, "exact-client"
+				if err := secrets.Update(func(s *secrets.Data) error {
+					s.MCPOAuthClients = append(s.MCPOAuthClients, exact)
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				assertClient("exact-client")
+			})
+		}
+	}
+}
+
+func TestRemovingPreregisteredClientClearsEquivalentRootIssuer(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, map[string]any{"registration_endpoint": nil})
+	id := registerServer(t, f)
+	for _, path := range []string{"/", "", "/realm"} {
+		if err := SetPreregisteredClient(id, f.url(path), "member-client", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other, err := Create(ServerDef{Name: "other", Transport: TransportHTTP, URL: f.url("/mcp"), Auth: AuthOAuth, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = Delete(other.ID) })
+	if err := SetPreregisteredClient(other.ID, f.url("/"), "other-client", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetPreregisteredClient(id, f.url(""), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	_, err = StartOAuth(context.Background(), id, startReq(nil))
+	wantCode(t, err, OAuthErrClientIDNeeded)
+	if got := statusOf(t, id).PreregisteredIssuers; len(got) != 1 || got[0] != f.url("/realm") {
+		t.Errorf("remaining issuers = %v, want only the realm issuer", got)
+	}
+	_, q := mustStart(t, other.ID, startReq(nil))
+	if got := q.Get("client_id"); got != "other-client" {
+		t.Errorf("other server's client_id = %q", got)
+	}
 }
 
 func TestStartRefusesWhatP1Refuses(t *testing.T) {
@@ -676,11 +816,7 @@ func signedIn(t *testing.T, f *asFake) string {
 
 func storedGrant(t *testing.T, id string) secrets.MCPOAuthGrant {
 	t.Helper()
-	data, err := secrets.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	g := findGrant(data, id)
+	g := currentGrant(id)
 	if g == nil {
 		t.Fatal("no grant")
 	}
@@ -952,7 +1088,7 @@ func TestStepUpStatusAndScope(t *testing.T) {
 	if err := NoteInsufficientScope(id, "mcp:write"); err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := OAuthStatusOf(id); st.State != OAuthStateNeedsMoreOAu || st.StepUpScope != "mcp:write" {
+	if st, _ := OAuthStatusOf(id); st.State != OAuthStateNeedsMoreOAu || recordedStepUp(id) != "mcp:write" {
 		t.Errorf("status = %+v", st)
 	}
 	_, q := mustStart(t, id, startReq(nil))
@@ -1199,5 +1335,25 @@ func TestCompleteClearsThePendingMarkerOfThatServerOnly(t *testing.T) {
 				t.Errorf("another server's marker = %q, want it kept", o.PendingRegistration)
 			}
 		})
+	}
+}
+
+// A PRM naming one root issuer without and with "/" yields two candidates with the metadata's
+// spelling. Sign-in must use the one the report selected, the exact match: here the second
+// fetch of the RFC 8414 document fails and the "/" candidate falls back to an OIDC document
+// without CIMD, which before the allowance was refused as a mismatch.
+func TestStartUsesTheSelectedServerWhenIssuersCoincide(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, map[string]any{"client_id_metadata_document_supported": true, "registration_endpoint": nil})
+	f.authServers = []string{f.url(""), f.url("/")}
+	f.asFails = func(n int) bool { return n%2 == 0 }
+	f.oidcDoc = map[string]any{
+		"issuer": f.url(""), "authorization_endpoint": f.url("/authorize"), "token_endpoint": f.url("/token"),
+		"code_challenge_methods_supported": []string{"S256"},
+	}
+	id := registerServer(t, f)
+	res, q := mustStart(t, id, startReq(nil))
+	if res.Registration != OAuthRegCIMD || q.Get("client_id") != testCIMD {
+		t.Fatalf("registration %q client_id %q, want CIMD from the exactly matching server", res.Registration, q.Get("client_id"))
 	}
 }

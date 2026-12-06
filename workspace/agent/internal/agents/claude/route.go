@@ -86,7 +86,7 @@ var loadAPIKey = func() (string, error) {
 }
 
 // routeOverrides is every variable the CLI reads to choose its model provider, its endpoint or
-// its credential, taken from the CLI's own lists (claude 2.1.325: the provider switches and their
+// its credential, taken from the CLI's own lists (claude 2.1.337: the provider switches and their
 // scoping, the credentials, the base URLs, the auth skips) plus the Unix socket it sends Anthropic
 // API calls to. Every explicit route removes all of them from the pane and pins them empty in the
 // flag layer except the ones it sets itself (overridesExcept), and refuses a settings file that
@@ -94,6 +94,10 @@ var loadAPIKey = func() (string, error) {
 // ANTHROPIC_BEDROCK_MANTLE_BASE_URL inherited by a bedrock pane sent the gateway bearer to that
 // URL over TCP, past ANTHROPIC_UNIX_SOCKET (measured by review on 2.1.318). When the pinned CLI
 // is bumped, its lists are compared again (TestRouteOverridesCoverTheCLIsLists).
+//
+// A name a person read and deliberately left out (it does not choose a provider, an endpoint or a
+// credential) is in deploy/local/claude-route-overrides.reviewed with the reason, and a bump counts
+// it as unchanged. It never goes in both places (TestReviewedRouteNamesAreLeftOut).
 var routeOverrides = []string{
 	// Provider switches, and the settings that scope a provider.
 	"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_ANTHROPIC_AWS",
@@ -129,46 +133,38 @@ func (agentImpl) Routes() []string {
 	return []string{RouteAPI, RouteBedrock, RouteBedrockDeployment, RouteSubscription}
 }
 
-// bedrockGateEnv opens the bedrock route on this Agent. ADR 0128 decision 14 ships a harness ×
-// route row only after live turns and negative controls have been recorded, and the bedrock row
-// has not had them: until then it is declared (stored selections and the Control Plane's
-// snapshot know it) but refused at every check, bind and launch, and not offered in the launch
-// dialog, unless the Workspace's Agent runs with AF_CLAUDE_BEDROCK_ROUTE=1 for the acceptance
-// run. Lifting the gate is a change of its own, made with the evidence.
-const bedrockGateEnv = "AF_CLAUDE_BEDROCK_ROUTE"
-
-func bedrockOpen() bool { return os.Getenv(bedrockGateEnv) == "1" }
+// FixedRoutes implements agents.FixedRouter (ADR 0138 D2): with no selection a pane runs on the
+// subscription login in claude's own credentials file, because the Agent's environment never
+// carries an Anthropic credential.
+func (agentImpl) FixedRoutes() []string { return []string{RouteSubscription} }
 
 // deploymentGateEnv is the bedrock-deployment row's own acceptance gate (ADR 0128 decision 14,
 // ADR 0129 Q1), set by a Control Plane that serves provided routes (AF_PROVIDED_ROUTES=1) at the
-// Workspace's start. It does not open the member's own bedrock row, nor that one this.
+// Workspace's start. The member's own bedrock row has no gate and does not depend on this one.
 const deploymentGateEnv = "AF_CLAUDE_BEDROCK_DEPLOYMENT_ROUTE"
 
 func deploymentOpen() bool { return os.Getenv(deploymentGateEnv) == "1" }
 
-// routeGate is the acceptance gate of a bedrock route, nil when it is open.
+// routeGate is the acceptance gate of a bedrock route, nil when it is open. The member's own
+// bedrock route has no gate (it passed ADR 0128 decision 14); only the deployment's does.
 func routeGate(route string) *agents.RouteRefusal {
-	switch {
-	case route == RouteBedrock && !bedrockOpen():
-		return bedrockGated()
-	case route == RouteBedrockDeployment && !deploymentOpen():
+	if route == RouteBedrockDeployment && !deploymentOpen() {
 		return &agents.RouteRefusal{Status: http.StatusConflict, Code: routes.CodeRouteUnavailable,
 			Message: "the deployment's Bedrock route has not passed its live acceptance yet (ADR 0129 Q1) and is off on this workspace; it is opened by a Control Plane started with AF_PROVIDED_ROUTES=1, at the workspace's next Start (a running workspace needs Stop → Start)"}
 	}
 	return nil
 }
 
-func bedrockGated() *agents.RouteRefusal {
-	return &agents.RouteRefusal{Status: http.StatusConflict, Code: routes.CodeRouteUnavailable,
-		Message: "the bedrock route has not passed its live acceptance yet (ADR 0128 decision 14) and is off on this workspace; it is opened for the acceptance run with " + bedrockGateEnv + "=1 on the workspace's Agent (a Control Plane started with AF_WS_CLAUDE_BEDROCK_ROUTE=1 sets it at the workspace's next Start; a running workspace needs Stop → Start)"}
-}
-
-// OfferedRoutes implements agents.RouteOfferer: a bedrock route only while its gate is open, and
-// the deployment's only while the Control Plane says the member may use it now.
+// OfferedRoutes implements agents.RouteOfferer: the member's bedrock route while the route
+// gateway runs (a route nothing can serve is not offered), and the deployment's only while its
+// gate is open and the Control Plane says the member may use it now.
 func (a agentImpl) OfferedRoutes() []string {
 	var out []string
 	for _, r := range a.Routes() {
 		if routeGate(r) != nil {
+			continue
+		}
+		if r == RouteBedrock && agents.CurrentRouteGateway() == nil {
 			continue
 		}
 		if r == RouteBedrockDeployment {
@@ -431,11 +427,16 @@ var managedSettingsDir = "/etc/claude-code"
 
 // userSettingFiles are the settings files that do not depend on the working copy.
 func userSettingFiles() []string {
-	files := []string{
+	return append([]string{
 		filepath.Join(ConfigDir(), "settings.json"),
 		filepath.Join(ConfigDir(), "settings.local.json"),
-		filepath.Join(managedSettingsDir, "managed-settings.json"),
-	}
+	}, managedSettingFiles()...)
+}
+
+// managedSettingFiles are the managed policy files, which claude applies whatever
+// --setting-sources says.
+func managedSettingFiles() []string {
+	files := []string{filepath.Join(managedSettingsDir, "managed-settings.json")}
 	if more, _ := filepath.Glob(filepath.Join(managedSettingsDir, "managed-settings.d", "*.json")); len(more) > 0 {
 		files = append(files, more...)
 	}
@@ -506,7 +507,7 @@ func settingsConflict(route string, files []string) *agents.RouteRefusal {
 
 func noAPIKey() *agents.RouteRefusal {
 	return &agents.RouteRefusal{Status: http.StatusConflict, Code: routes.CodeRouteUnavailable,
-		Message: "no Anthropic API key is connected; add one under Settings > Connections > Agents > the OpenCode card > API keys (Anthropic preset), or use the subscription route"}
+		Message: "no Anthropic API key is connected; add one under Settings > Connections > Model credentials > Anthropic API key, or use the subscription route"}
 }
 
 // AuthExpiredFor is AuthExpired judged for one session (ADR 0128 decision 9).

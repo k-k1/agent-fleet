@@ -27,19 +27,108 @@ package sessionx
 // be confused with "delivery failed".
 
 import (
+	"context"
 	"fmt"
 	"log"
+	"net/http"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/cursor"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
+
+// The Terminal lock covers the baseline, the one submit, and observation so another API
+// send cannot supply the evidence. Keep this wait shorter than an interrupt's lock wait.
+var claudeSubmitWindow = 8 * time.Second
+
+func submitObservedClaudePrompt(ctx context.Context, w http.ResponseWriter, m session.Meta, pane, prompt string, observe func(string, string) func() bool) bool {
+	submitted := observe(session.UUID(m.Dir, m.Name), prompt)
+	frame, err := tmuxx.Output("capture-pane", "-p", "-e", "-t", pane)
+	draft, ready := claudeSubmitComposer(string(frame))
+	if err != nil || !ready {
+		httpx.WriteErr(w, http.StatusConflict, "composer_not_ready", "Claude's conversation composer is not ready. Check the terminal before sending again.")
+		return false
+	}
+	if draft {
+		httpx.WriteErr(w, http.StatusConflict, "composer_not_empty", "Claude's composer already holds a draft. Clear or submit it in the terminal before sending again.")
+		return false
+	}
+	if ctx.Err() != nil {
+		httpx.WriteErr(w, http.StatusRequestTimeout, "send_cancelled", "The request ended before the prompt was sent.")
+		return false
+	}
+	if err := typeLineAndSubmit(m.Name, pane, prompt); err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
+		return false
+	}
+	if !slashCmdRe.MatchString(strings.TrimSpace(prompt)) {
+		cancelStopArmOnNewPrompt(m.Name)
+	}
+	// Claude's hooks own the working state. The tmux exit status and the spinner can both
+	// precede a user turn or belong to other work, so neither settles this send.
+	if !awaitClaudeSubmit(ctx, submitted) {
+		httpx.WriteErr(w, http.StatusBadGateway, "delivery_unconfirmed", "Claude did not record the prompt as a user turn within the observation window. Check the terminal before sending again.")
+		return false
+	}
+	return true
+}
+
+// The ghost text is faint. Claude 2.1.332 renders its first cell in reverse video while
+// the cursor is at the start, then resets the cursor style and paints the rest faint.
+// An ordinary draft has visible text outside that span even if the cursor is at its start.
+var claudeComposerHint = regexp.MustCompile(`^[\x{a0} ]*(?:\x1b\[7m[^\x1b\n])?\x1b\[(?:0;)?2m[^\x1b\n]+\x1b\[(?:0|22)m *$`)
+
+func claudeSubmitComposer(styled string) (hasDraft, ready bool) {
+	rows := strings.Split(styled, "\n")
+	plain := make([]string, len(rows))
+	for i, row := range rows {
+		plain[i] = agents.AnsiRe.ReplaceAllString(row, "")
+	}
+	frame := strings.Join(plain, "\n")
+	draft, _, promptRow, hasBox := claudeBoxAt(frame)
+	if !hasBox || !tmuxx.ClaudeMainComposer(frame) {
+		return false, false
+	}
+	if strings.TrimSpace(draft) == "" {
+		return false, true
+	}
+	_, after, _ := strings.Cut(rows[promptRow], "❯")
+	if !claudeComposerHint.MatchString(after) {
+		return true, true
+	}
+	for i, end := promptRow+1, promptRow+1+strings.Count(draft, "\n"); i < end; i++ {
+		if strings.TrimSpace(plain[i]) != "" && !claudeComposerHint.MatchString(rows[i]) {
+			return true, true
+		}
+	}
+	return false, true
+}
+
+func awaitClaudeSubmit(ctx context.Context, submitted func() bool) bool {
+	ctx, cancel := context.WithTimeout(ctx, claudeSubmitWindow)
+	defer cancel()
+	poll := time.NewTicker(deliveryPoll)
+	defer poll.Stop()
+	for {
+		if submitted() {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err() == context.DeadlineExceeded && submitted()
+		case <-poll.C:
+		}
+	}
+}
 
 // The evidence waits. Variables so tests shorten them.
 var (
@@ -77,15 +166,16 @@ type deliverySnapshot struct {
 // started a turn, so it proves nothing if it was already spinning beforehand (a previous
 // turn, or a background agent).
 func deliveryBaseline(m session.Meta) deliverySnapshot {
-	if NormalizeKind(m.Kind) != session.KindClaude {
+	b, ok := agentreg.Lookup(NormalizeKind(m.Kind))
+	if !ok {
 		return deliverySnapshot{}
 	}
-	sid := session.UUID(m.Dir, m.Name)
-	return deliverySnapshot{
-		logs:      claude.TranscriptSnapshot(sid),
-		subagents: claude.SubagentSnapshot(sid),
-		paneBusy:  deliveryPaneBusy(m.Name),
+	d, ok := b.(agents.DeliveryBaseliner)
+	if !ok {
+		return deliverySnapshot{}
 	}
+	logs, subagents := d.DeliveryBaseline(session.UUID(m.Dir, m.Name))
+	return deliverySnapshot{logs: logs, subagents: subagents, paneBusy: deliveryPaneBusy(m.Name)}
 }
 
 // deliveryPaneBusy is the spinner read of delivery verification. A variable so tests stub it.
@@ -198,8 +288,29 @@ func withdrawOptimisticWorking(m session.Meta, base deliverySnapshot, workingRev
 	if base.paneBusy || workingRev == "" || deliveryPaneBusy(m.Name) {
 		return
 	}
-	status.PersistIf(session.UUID(m.Dir, m.Name), "idle", workingRev, true)
+	sid := session.UUID(m.Dir, m.Name)
+	// PersistIf gives way on a lock it could not take within lockWait, or on a holder stalled past
+	// lockWait/2 (a loaded host). Neither is the record having moved on: the working this send
+	// wrote is still there, and giving up would leave it standing for an idle session. Only a
+	// record whose Rev changed (a hook's write) ends the attempts; an unreadable or missing record
+	// does not, because Read cannot tell a transient error from a deletion and PersistIf's own
+	// check under the lock decides. The count bounds the rest.
+	for i := 0; i < withdrawAttempts; i++ {
+		if persistIfRev(sid, "idle", workingRev, true) {
+			return
+		}
+		if st, ok := status.Read(sid); ok && st.Rev != workingRev {
+			return
+		}
+	}
+	log.Printf("delivery: %s still working (rev %s) after %d withdrawal attempts, leaving it standing", m.Name, workingRev, withdrawAttempts)
 }
+
+// withdrawAttempts bounds the retries of a withdrawal that gave way without the record changing.
+const withdrawAttempts = 3
+
+// persistIfRev is status.PersistIf; a variable so a test can force the give-way.
+var persistIfRev = status.PersistIf
 
 // promptDraftVisible reports whether the captured pane still shows the typed prompt as
 // an unsubmitted composer draft, or claude is holding it for review. Best-effort pane
@@ -333,7 +444,15 @@ var (
 // isCursorTerminal reports whether m is a cursor session driven through its TUI, the only kind
 // whose rejected submit confirmCursorSubmit can see.
 func isCursorTerminal(m session.Meta) bool {
-	return NormalizeKind(m.Kind) == session.KindCursor && m.DriverKind() != session.DriverManaged
+	if m.DriverKind() == session.DriverManaged {
+		return false
+	}
+	if a, ok := agentreg.Lookup(NormalizeKind(m.Kind)); ok {
+		if c, ok := a.(agents.SubmitRejectionConfirmer); ok {
+			return c.ConfirmsTerminalSubmit()
+		}
+	}
+	return false
 }
 
 // confirmCursorSubmit reports whether the cursor TUI handed the just-submitted prompt back:

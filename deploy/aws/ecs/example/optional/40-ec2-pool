@@ -1,0 +1,5 @@
+# 40-ec2-pool — the EC2 slot pool. Copy this file into params/ to build it, and add
+# WsRuntime=ecs-ec2 to params/30-ingress. The launch template 30-ingress needs is the pool's
+# own output; standup.sh passes it on.
+# Parameters: guide/operate/aws-ecs/slot-pool.md. Every parameter has a default.
+SlotRootVolumeGiB=100

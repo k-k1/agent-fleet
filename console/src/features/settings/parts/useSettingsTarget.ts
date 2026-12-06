@@ -23,7 +23,9 @@ export function useSettingsTarget(root: RefObject<HTMLElement | null>, ready: bo
   useEffect(() => {
     if (!target || !ready) return;
     clear();
-    const el = Array.from(root.current?.querySelectorAll<HTMLElement>("[data-settings-target]") ?? []).find(
+    // The root itself counts: a view whose own element carries the attribute has no descendant to find.
+    const r = root.current;
+    const el = [...(r?.matches("[data-settings-target]") ? [r] : []), ...(r?.querySelectorAll<HTMLElement>("[data-settings-target]") ?? [])].find(
       (e) => e.dataset.settingsTarget === target,
     );
     if (!el) return;

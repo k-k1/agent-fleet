@@ -7,7 +7,7 @@ import { kindClasses, kindIcon, kindLabel } from "../../lib/sessionkind.ts";
 import { tCount, useT } from "../../lib/i18n/index.ts";
 import { useUsageResetNotify } from "../usageResetNotify.ts";
 import { pickNearCap } from "../usageNearCap.ts";
-import { agoText, expiryText, resetChipText, untilText, UsageBreakdownLink, UsageRow, type UsageWindow, useUsage, whenText } from "./usageCommon.tsx";
+import { agoText, expiryText, resetChipText, untilText, UsageBreakdownLink, LimitHistoryLink, UsageRow, type UsageWindow, useUsage, whenText } from "./usageCommon.tsx";
 import { placeChip, UsageChipPlace, useChipSlot } from "./usageFold.tsx";
 import { type UsageSource } from "./usageSources.ts";
 
@@ -18,7 +18,7 @@ export function UsageChip({ src, tenant }: { src: UsageSource; tenant: string | 
   const tr = useT();
   const fiveLabel = tr(src.fiveLabelKey);
   const weekLabel = tr(src.weekLabelKey);
-  const { usage, refreshing, refresh } = useUsage(tenant, src);
+  const { usage, latest, refreshing, refresh } = useUsage(tenant, src);
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useDismiss(ref, open, () => setOpen(false));
@@ -32,7 +32,7 @@ export function UsageChip({ src, tenant }: { src: UsageSource; tenant: string | 
   });
   // Notify when a constrained limit window resets (5-hour / weekly). Runs whether or
   // not the dropdown is open — the chip stays mounted while the workspace is up.
-  useUsageResetNotify(src, usage, refresh);
+  useUsageResetNotify(src, latest, refresh);
 
   const win = (w: UsageWindow) => ({
     pct: Math.round(w.pct),
@@ -91,16 +91,16 @@ export function UsageChip({ src, tenant }: { src: UsageSource; tenant: string | 
       {/* Same badge look as the Sessions-list kind badge: reuse kind-tag + the kind
           color, then reset the button chrome (ws-usage-btn). */}
       <Button
-        className={"kind-tag " + kindClasses(src.kind) + " ws-usage-btn"}
+        className={"kind-tag " + kindClasses(src.kind, "kind-tag") + " ws-usage-btn"}
         title={chipTitle}
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
       >
         <Icon name={kindIcon(src.kind)} />
         <span className="ws-usage-name">{kindLabel(src.kind)}</span>
-        <span className={"ws-usage-nums" + (bind ? " crit" : unavailable ? " muted" : "")}>{label}</span>
+        <span className={"ws-usage-nums" + (bind ? " ws-usage-nums--crit" : unavailable ? " muted" : "")}>{label}</span>
         {!!resetCount && (
-          <span className={"ws-reset-count" + (fullResets.length && new Date(fullResets[0].expiresAt).getTime() - Date.now() <= 7 * 86400000 ? " warn" : "")}
+          <span className={"ws-reset-count" + (fullResets.length && new Date(fullResets[0].expiresAt).getTime() - Date.now() <= 7 * 86400000 ? " ws-reset-count--warn" : "")}
             title={tCount("wsbar.usage.full_reset", resetCount) + (fullResets.length ? tr("wsbar.usage.full_reset_soonest", { when: whenText(fullResets[0].expiresAt) }) : "")}>
             +{resetCount}
           </span>
@@ -128,7 +128,7 @@ export function UsageChip({ src, tenant }: { src: UsageSource; tenant: string | 
                   {fullResets.map((reset, i) => (
                     <div className="wu-expiry" key={`${reset.expiresAt}-${i}`}>
                       <span>{tr("wsbar.usage.expires", { date: whenText(reset.expiresAt).split(" ")[0] })}</span>
-                      <span className={new Date(reset.expiresAt).getTime() - Date.now() <= 7 * 86400000 ? "warn" : "muted"}>{expiryText(reset.expiresAt)}</span>
+                      <span className={new Date(reset.expiresAt).getTime() - Date.now() <= 7 * 86400000 ? "wu-expiry--warn" : "muted"}>{expiryText(reset.expiresAt)}</span>
                     </div>
                   ))}
                 </div>
@@ -146,6 +146,7 @@ export function UsageChip({ src, tenant }: { src: UsageSource; tenant: string | 
           {!unavailable && src.noteKey && <div className="wu-note muted">{tr(src.noteKey)}</div>}
           <UsageChipPlace kind={src.kind} />
           <UsageBreakdownLink onNavigate={() => setOpen(false)} />
+          <LimitHistoryLink kind={src.kind} onNavigate={() => setOpen(false)} />
           {src.manageURL && (
             <a className="wu-manage" href={src.manageURL} target="_blank" rel="noopener">
               <Icon name="link-external" /> {tr("wsbar.usage.open_page")}

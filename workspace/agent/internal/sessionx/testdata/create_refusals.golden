@@ -79,7 +79,7 @@ body "{\"error\":{\"code\":\"spawn_kind_refused\",\"message\":\"セッション�
 == spawn_budget
 status 409
 header Content-Type: application/json
-body "{\"error\":{\"code\":\"spawn_budget\",\"message\":\"このセッションは既に子セッションを 3 本持っています（上限 3）。list_child_sessions で状態を確かめ、不要な子は利用者に Console での削除・アーカイブを頼んでください（停止したままの子は停止から 7 日で自動的にアーカイブされ、上限の数から外れます。この期間は利用者が Console の 設定 \\u003e エージェント \\u003e セッション で変えられます）\"}}\n"
+body "{\"error\":{\"code\":\"spawn_budget\",\"message\":\"このセッションは既に子セッションを 3 本持っています（上限 3）。list_child_sessions で状態を確かめ、不要な子は利用者に Console での削除・アーカイブを頼んでください（停止したままの子は停止から 7 日で自動的にアーカイブされ、上限の数から外れます。この期間は利用者が Console の 設定 \\u003e セッション で変えられます）\"}}\n"
 == bad_title
 status 400
 header Content-Type: application/json
@@ -151,7 +151,7 @@ body "{\"error\":{\"code\":\"lcpp_disabled\",\"message\":\"llama.cpp は設定�
 == lcpp_no_model
 status 400
 header Content-Type: application/json
-body "{\"error\":{\"code\":\"bad_model\",\"message\":\"llama.cpp セッションにはモデルの指定が必須です（CLI 自身の既定は存在しません）\"}}\n"
+body "{\"error\":{\"code\":\"bad_model\",\"message\":\"llama.cpp セッションにはモデルの指定が必須です（CLI 自身のデフォルトは存在しません）\"}}\n"
 == model_hidden
 status 400
 header Content-Type: application/json
@@ -183,11 +183,11 @@ body "{\"error\":{\"code\":\"bad_dir\",\"message\":\"dir does not exist: $HOME/a
 == spawn_working_copy_busy
 status 409
 header Content-Type: application/json
-body "{\"error\":{\"code\":\"spawn_working_copy_busy\",\"message\":\"$HOME/repos/app では既にセッション busy が動いています。worktree=true（既定）で起こすか、別の作業コピーを指定してください。自分自身の作業コピーを意図して共有するなら worktree=false と allow_shared_working_copy=true を併せて指定します（自分が symlink を含まない正規のパスで起動している場合に限ります。他セッションの作業コピーは共有できません）。フラグを付けても同じ拒否になるなら、このコピーは共有できないので、同じ呼び出しを繰り返さないでください\"}}\n"
+body "{\"error\":{\"code\":\"spawn_working_copy_busy\",\"message\":\"$HOME/repos/app では既にセッション busy が動いています。worktree=true（デフォルト）で起動するか、別の作業ディレクトリを指定してください。自分自身の作業ディレクトリ、または自分が起動した子の作業ディレクトリを意図して共有するなら worktree=false と allow_shared_working_copy=true を併せて指定します（自分の作業ディレクトリは自分が symlink を含まない正規のパスで起動している場合、子の作業ディレクトリはその子が正規のパスで起動し、アーカイブされておらず、自分とその子たち以外のセッションが動いていない場合に限ります。それ以外のセッションの作業ディレクトリは共有できません）。フラグを付けても同じ拒否になるなら、このコピーは共有できないので、同じ呼び出しを繰り返さないでください\"}}\n"
 == spawn_working_copy_busy_home
 status 409
 header Content-Type: application/json
-body "{\"error\":{\"code\":\"spawn_working_copy_busy\",\"message\":\"$HOME では既にセッション athome が動いています。worktree=true（既定）で起こすか、別の作業コピーを指定してください。自分自身の作業コピーを意図して共有するなら worktree=false と allow_shared_working_copy=true を併せて指定します（自分が symlink を含まない正規のパスで起動している場合に限ります。他セッションの作業コピーは共有できません）。フラグを付けても同じ拒否になるなら、このコピーは共有できないので、同じ呼び出しを繰り返さないでください\"}}\n"
+body "{\"error\":{\"code\":\"spawn_working_copy_busy\",\"message\":\"$HOME では既にセッション athome が動いています。worktree=true（デフォルト）で起動するか、別の作業ディレクトリを指定してください。自分自身の作業ディレクトリ、または自分が起動した子の作業ディレクトリを意図して共有するなら worktree=false と allow_shared_working_copy=true を併せて指定します（自分の作業ディレクトリは自分が symlink を含まない正規のパスで起動している場合、子の作業ディレクトリはその子が正規のパスで起動し、アーカイブされておらず、自分とその子たち以外のセッションが動いていない場合に限ります。それ以外のセッションの作業ディレクトリは共有できません）。フラグを付けても同じ拒否になるなら、このコピーは共有できないので、同じ呼び出しを繰り返さないでください\"}}\n"
 == subdir_outside
 status 400
 header Content-Type: application/json
@@ -281,7 +281,7 @@ body "{\"error\":{\"code\":\"bad_dir\",\"message\":\"dir does not exist: $HOME/a
 == order_working_copy_before_subdir
 status 409
 header Content-Type: application/json
-body "{\"error\":{\"code\":\"spawn_working_copy_busy\",\"message\":\"$HOME/repos/app では既にセッション busy が動いています。worktree=true（既定）で起こすか、別の作業コピーを指定してください。自分自身の作業コピーを意図して共有するなら worktree=false と allow_shared_working_copy=true を併せて指定します（自分が symlink を含まない正規のパスで起動している場合に限ります。他セッションの作業コピーは共有できません）。フラグを付けても同じ拒否になるなら、このコピーは共有できないので、同じ呼び出しを繰り返さないでください\"}}\n"
+body "{\"error\":{\"code\":\"spawn_working_copy_busy\",\"message\":\"$HOME/repos/app では既にセッション busy が動いています。worktree=true（デフォルト）で起動するか、別の作業ディレクトリを指定してください。自分自身の作業ディレクトリ、または自分が起動した子の作業ディレクトリを意図して共有するなら worktree=false と allow_shared_working_copy=true を併せて指定します（自分の作業ディレクトリは自分が symlink を含まない正規のパスで起動している場合、子の作業ディレクトリはその子が正規のパスで起動し、アーカイブされておらず、自分とその子たち以外のセッションが動いていない場合に限ります。それ以外のセッションの作業ディレクトリは共有できません）。フラグを付けても同じ拒否になるなら、このコピーは共有できないので、同じ呼び出しを繰り返さないでください\"}}\n"
 == subdir_checked_in_the_worktree
 status 400
 header Content-Type: application/json
@@ -321,4 +321,4 @@ body "{\"error\":{\"code\":\"tmux_failed\",\"message\":\"probe: launch refused\"
 == move_target_meta_write_failed
 status 500
 header Content-Type: application/json
-body "{\"error\":{\"code\":\"meta_write_failed\",\"message\":\"the session started but its meta could not be written: no space left on device\"}}\n"
+body "{\"error\":{\"code\":\"meta_write_failed\",\"message\":\"could not write the session meta: no space left on device\"}}\n"

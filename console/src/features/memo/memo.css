@@ -51,8 +51,13 @@
 }
 .memo-add-text {
   width: 100%;
-  resize: none;
-  overflow-y: hidden;
+  /* Vertical only: autoGrowTextarea keeps a height the member dragged to. */
+  resize: vertical;
+  /* Scrolls past the max-height and straight after a drag to a smaller size. */
+  overflow-y: auto;
+  /* The rows height (2 rows, padding and border) is the floor a drag cannot go below. */
+  min-height: calc(2lh + 12px);
+  max-height: 50vh;
   font: inherit;
   font-size: 12px;
   padding: 5px 7px;
@@ -98,21 +103,37 @@
   margin-bottom: 8px;
 }
 .memo-repo-head {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-  color: var(--muted);
-  margin: 6px 0 2px;
+  /* Typography: .lp-group-head (ui.css). */
+  /* Pinned under the section header (z-index 3), over the category rows (1). Opaque, and
+     padding rather than margin, so scrolled notes never show through the band. */
+  position: sticky;
+  top: var(--sec-head-h, 34px);
+  z-index: 2;
+  padding: 6px 0 2px;
+  background: var(--leftpane-bg, var(--panel));
 }
-.memo-repo-ic {
-  font-size: 12px;
+.memo-repo-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.memo-repo-add {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--muted2);
+  cursor: pointer;
+}
+.memo-repo-add:hover {
+  color: var(--fg);
 }
 .memo-cat {
-  margin-left: 2px;
+  margin: 5px 0 0 2px;
 }
 /* Category header reads as a distinct bar so it's never mistaken for a memo — the
    uncategorized (未分類) and named categories share the same treatment and left edge, and
@@ -123,8 +144,16 @@
   align-items: center;
   gap: 0;
   padding: 3px 5px;
-  margin: 5px 0 2px;
-  background: color-mix(in srgb, var(--muted) 12%, transparent);
+  margin: 0 0 2px;
+  /* Tint over an opaque base: pinned, a translucent bar would show the notes beneath. */
+  background-image: linear-gradient(
+    color-mix(in srgb, var(--muted) 12%, transparent),
+    color-mix(in srgb, var(--muted) 12%, transparent)
+  );
+  background-color: var(--leftpane-bg, var(--panel));
+  position: sticky;
+  top: calc(var(--sec-head-h, 34px) + var(--memo-repo-head-h, 0px));
+  z-index: 1;
   border-radius: 5px;
   cursor: pointer;
   user-select: none;
@@ -321,6 +350,13 @@
   color: var(--muted2);
   margin-top: 5px;
 }
+/* The hint names Ctrl+Enter and Esc; a touch keyboard has neither, and the close button
+   covers Esc there. */
+@media (pointer: coarse) {
+  .memo-add-hint {
+    display: none;
+  }
+}
 /* Composer moved under a category header: it belongs to that group, so it indents with
    the memos and drops the category field for a read-only label of where it writes. */
 .memo-add.targeted {
@@ -410,7 +446,9 @@
 /* "add to this category": unlike send/delete this one stays visible (dimmed) — it is the
    affordance that says a category can be written into, and a hover-only icon is invisible
    on touch, where the header's other actions already are. */
-.memo-cat-add {
+.memo-cat-add,
+.memo-cat-more,
+.memo-cat-act {
   flex: none;
   background: none;
   border: none;
@@ -420,11 +458,24 @@
   opacity: 0.55;
   display: inline-flex;
 }
-.memo-cat-head:hover .memo-cat-add {
+.memo-cat-head:hover .memo-cat-add,
+.memo-cat-head:hover .memo-cat-more,
+.memo-cat-head:hover .memo-cat-act {
   opacity: 1;
 }
-.memo-cat-add:hover {
+.memo-cat-add:hover,
+.memo-cat-more:hover,
+.memo-cat-act:hover {
   color: var(--fg);
+}
+.memo-cat-act[aria-disabled="true"],
+.memo-cat-act[aria-disabled="true"]:hover {
+  color: var(--muted2);
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+.memo-cat-head:hover .memo-cat-act[aria-disabled="true"] {
+  opacity: 0.3;
 }
 .memo-cat-del {
   flex: none;
@@ -482,7 +533,15 @@
 .memo-edit-row .ui-btn-primary,
 .memo-selbar .ui-btn-primary {
   background: var(--lp-accent, var(--accent));
+  color: var(--on-lp-accent, var(--on-accent));
   border-color: transparent;
+}
+/* The shared hover rule tints the top-bar accent; keep the hover fill on the same accent the
+   idle fill and its on-colour were chosen for. */
+.memo-add .ui-btn-primary:hover:not(:disabled),
+.memo-edit-row .ui-btn-primary:hover:not(:disabled),
+.memo-selbar .ui-btn-primary:hover:not(:disabled) {
+  background: var(--lp-accent-hover, color-mix(in srgb, var(--lp-accent, var(--accent)) 85%, var(--fg)));
 }
 /* "clear selection" as a quiet ghost, not a loud accent link. */
 .memo-selbar-clear {
@@ -492,7 +551,7 @@
   color: var(--fg);
 }
 /* Memo row: selected gets an lp-accent spine (matches sessions/repos rows). */
-.memo-row.sel {
+.memo-row.memo-row--sel {
   background: color-mix(
     in srgb,
     var(--lp-accent, var(--accent)) 16%,
@@ -506,12 +565,12 @@
 .memo-row.editing {
   background: none;
 }
-/* Collapsed body clamps to 2 lines; click expands (and a second click edits). */
+/* Collapsed body clamps to 1 line; click expands (and a second click edits). */
 .memo-text {
   cursor: pointer;
   display: -webkit-box;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
@@ -529,10 +588,6 @@
   align-items: center;
   gap: 8px;
   margin-top: 2px;
-}
-.memo-more {
-  font-size: 10px;
-  color: var(--muted2);
 }
 /* The way back out of an expanded memo (the body's own click enters edit instead). */
 .memo-less {
@@ -555,8 +610,13 @@
 }
 .memo-edit-text {
   width: 100%;
-  resize: none;
-  overflow-y: hidden;
+  /* Vertical only: autoGrowTextarea keeps a height the member dragged to. */
+  resize: vertical;
+  /* Scrolls past the max-height and straight after a drag to a smaller size. */
+  overflow-y: auto;
+  /* The rows height (3 rows, padding and border) is the floor a drag cannot go below. */
+  min-height: calc(3lh + 14px);
+  max-height: 50vh;
   font: inherit;
   font-size: 12px;
   padding: 6px 7px;
@@ -619,6 +679,13 @@
   color: var(--muted2);
   font-size: 11px;
 }
+.memo-send-keep {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 12px;
+}
 .memo-send-text {
   width: 100%;
   resize: vertical;
@@ -668,7 +735,7 @@
 .memo-tgt:hover {
   border-color: var(--muted);
 }
-.memo-tgt.on {
+.memo-tgt.memo-tgt--on {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 12%, var(--bg));
   box-shadow: 0 0 0 1px var(--accent);
@@ -711,7 +778,7 @@
   color: var(--muted);
   background: color-mix(in srgb, var(--muted) 16%, transparent);
 }
-.memo-tgt-state.ok {
+.memo-tgt-state.memo-tgt-state--ok {
   color: var(--ok);
   background: color-mix(in srgb, var(--ok) 20%, transparent);
 }
@@ -771,7 +838,7 @@
   font-size: 10px;
 }
 .memo-thumb.loading,
-.memo-thumb.failed {
+.memo-thumb.memo-thumb--failed {
   cursor: default;
 }
 .memo-thumb-del {
@@ -816,3 +883,844 @@
 /* A memo taken in from the member inbox (ADR 0111): whose text it started as. */
 .memo-origin { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); border: 1px solid var(--border2, var(--border)); border-radius: 9px; padding: 0 6px; margin-bottom: 2px; }
 .memo-origin-hint { color: var(--warn, var(--muted)); }
+
+/* --- auto-run (ADR 0137): category badge, message state, release card, run history --- */
+.memo-q-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  color: var(--accent);
+  border: 1px solid currentColor;
+  border-radius: 9px;
+  padding: 0 6px;
+}
+.memo-q-badge.memo-q-badge--off {
+  color: var(--muted);
+}
+/* The repository's settings file differs from the queue's settings (#4881). */
+.memo-q-repo {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  color: var(--warn, var(--accent));
+}
+.memo-qmeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-top: 2px;
+  font-size: 10px;
+}
+.memo-qstate {
+  border-radius: 9px;
+  padding: 0 6px;
+  border: 1px solid var(--border2, var(--border));
+  color: var(--muted);
+}
+.memo-qstate.s-held,
+.memo-qstate.s-unconfirmed {
+  color: var(--warn, var(--accent));
+  border-color: currentColor;
+}
+.memo-qstate.s-pending,
+.memo-qstate.s-claimed {
+  color: var(--accent);
+  border-color: currentColor;
+}
+.memo-qorigin {
+  color: var(--muted);
+}
+/* What a note waits for (ADR 0137, addendum 2026-11-19), and why it came back for approval. */
+.memo-after {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 10px;
+  color: var(--muted);
+}
+.memo-after-head {
+  font-weight: 600;
+}
+.memo-after-item.a-satisfied {
+  color: var(--ok, var(--muted));
+}
+.memo-after-item.a-failed,
+.memo-after-held {
+  color: var(--warn, var(--accent));
+}
+.memo-after-held {
+  margin-top: 2px;
+  font-size: 11px;
+}
+.memo-release-after {
+  font-size: 11px;
+  color: var(--muted);
+}
+.memo-edit-after,
+.memo-edit-start {
+  border: 1px solid var(--border2, var(--border));
+  border-radius: 6px;
+  padding: 4px 8px;
+  margin: 0;
+  font-size: 11px;
+}
+.memo-edit-start-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.memo-edit-after legend,
+.memo-edit-start legend {
+  padding: 0 4px;
+  color: var(--muted);
+}
+.memo-edit-after-why {
+  color: var(--warn, var(--accent));
+}
+/* The prerequisite picker: chosen memos as chips, a search field, and its results in the flow. */
+.memo-after-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.memo-after-chips,
+.memo-after-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.memo-after-chip,
+.memo-after-opt {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  padding: 3px 6px;
+}
+.memo-after-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.memo-after-opt {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  cursor: pointer;
+}
+.memo-after-opt.active {
+  border-color: var(--lp-accent, var(--accent));
+}
+.memo-after-name {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 6px;
+  overflow-wrap: anywhere;
+}
+.memo-after-key {
+  font-weight: 600;
+}
+.memo-after-excerpt {
+  color: var(--muted);
+  font-size: 10.5px;
+  overflow-wrap: anywhere;
+}
+.memo-after-meta {
+  color: var(--muted);
+  font-size: 10px;
+}
+.memo-after-x {
+  flex: none;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 2px;
+}
+.memo-after-x:hover {
+  color: var(--fg);
+}
+.memo-after-search {
+  font: inherit;
+  font-size: 11.5px;
+  padding: 4px 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--fg);
+  min-width: 0;
+}
+.memo-after-list {
+  max-height: 40vh;
+  overflow-y: auto;
+}
+.memo-release {
+  margin: 4px 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--warn, var(--accent));
+  border-radius: 6px;
+  background: var(--bg2, var(--bg));
+  font-size: 12px;
+}
+.memo-release.changed {
+  box-shadow: 0 0 0 1px var(--warn, var(--accent));
+}
+.memo-release-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+.memo-release-items {
+  /* A long card keeps its approve button on screen: the items scroll, the foot stays. */
+  max-height: 40vh;
+  overflow-y: auto;
+  list-style: none;
+  margin: 4px 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.memo-release-item {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+}
+.memo-release-check {
+  flex: none;
+  margin: 0;
+  align-self: flex-start;
+  margin-top: 3px;
+}
+.memo-release-body {
+  flex: 1;
+  min-width: 0;
+}
+.memo-release-text {
+  /* No scroll of its own: .memo-release-items is the one scroller, so no two scrollbars sit side by side. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.memo-release-atts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.memo-release-att-name {
+  font-size: 10px;
+}
+.memo-release-att,
+.memo-release-hint {
+  color: var(--muted);
+  font-size: 11px;
+}
+.memo-release-changed {
+  display: inline-block;
+  margin-right: 6px;
+  font-size: 10px;
+  color: var(--warn, var(--accent));
+  border: 1px solid currentColor;
+  border-radius: 9px;
+  padding: 0 6px;
+}
+.memo-release-note {
+  color: var(--warn, var(--accent));
+  font-size: 11px;
+  margin: 2px 0;
+}
+.memo-release-foot {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+/* A width, not a flex-basis: a basis becomes a height under a column-flex parent. */
+.memo-q-modal .memo-q-narrow {
+  flex: none;
+  width: 9em;
+}
+/* A short numeric input in a field of its own: cap the input, not the field, so the label keeps one line. */
+.memo-q-modal .memo-q-short {
+  max-width: 9em;
+}
+.memo-q-notice {
+  color: var(--warn, var(--accent));
+}
+/* Repository settings card (MemoRepoSettingsCard) */
+.memo-reposet {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 10px;
+}
+.memo-reposet-head,
+.memo-reposet-foot {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.memo-reposet-title,
+.memo-reposet-foot-hint {
+  flex: 1;
+}
+.memo-reposet-result,
+.memo-reposet-export {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+.memo-reposet-errors {
+  color: var(--err);
+}
+.memo-reposet-errors ul,
+.memo-reposet-warnings ul,
+ul.memo-reposet-warnings {
+  margin: 2px 0 0;
+  padding-left: 18px;
+}
+.memo-reposet-warnings {
+  color: var(--warn, var(--accent));
+}
+.memo-reposet-card {
+  border: 1px solid var(--warn, var(--accent));
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.memo-reposet-diffs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.memo-reposet-diff-pick {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.memo-reposet-diff-name {
+  font-weight: 600;
+}
+.memo-reposet-diff[data-raise] .memo-reposet-raise {
+  font-weight: 700;
+}
+.memo-reposet-diff-values,
+.memo-reposet-diff-text {
+  padding-left: 24px;
+}
+.memo-reposet-diff-sub {
+  color: var(--muted);
+  margin-right: 6px;
+}
+.memo-reposet-diff-text pre {
+  margin: 2px 0 4px;
+  max-height: 10em;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: 12px;
+  background: var(--panel2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 4px 6px;
+}
+.memo-reposet-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+.memo-reposet-yaml {
+  font-family: var(--mono, monospace);
+  font-size: 12px;
+  width: 100%;
+}
+.memo-d-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.memo-d-waiting {
+  flex: 1;
+  color: var(--muted);
+}
+.memo-d-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.memo-d-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+}
+.memo-d-work {
+  flex: 1 1 12em;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.memo-d-state {
+  font-size: 11px;
+  border: 1px solid var(--border2, var(--border));
+  border-radius: 9px;
+  padding: 0 6px;
+}
+.memo-d-state.s-failed,
+.memo-d-state.s-unknown,
+.memo-d-state.s-not_sent {
+  color: var(--warn, var(--accent));
+}
+.memo-d-n,
+.memo-d-at {
+  color: var(--muted);
+  font-size: 11px;
+}
+.memo-q-badge.paused {
+  color: var(--warn, var(--accent));
+  border-color: var(--warn, var(--accent));
+}
+.memo-q-when {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.memo-q-when-opt {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 2px 0;
+}
+.memo-q-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 4px 0;
+}
+.memo-q-why {
+  font-size: 11px;
+  color: var(--muted);
+}
+.memo-q-why-warn {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  color: var(--warn, var(--accent));
+}
+.memo-q-why-hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+.memo-q-paused,
+.memo-q-noreport {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--warn, var(--accent));
+}
+.memo-d-held,
+.memo-d-tag,
+.memo-d-turn {
+  font-size: 11px;
+  color: var(--muted);
+}
+.memo-d-tag.overdue {
+  color: var(--warn, var(--accent));
+  border: 1px solid var(--warn, var(--accent));
+  border-radius: 9px;
+  padding: 0 6px;
+}
+.memo-d-turn.memo-d-turn--bad {
+  color: var(--warn, var(--accent));
+}
+/* The run's last answer: its class, then the first line it began with, cut to the row. */
+.memo-d-answer {
+  display: inline-flex;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 11px;
+  color: var(--muted);
+}
+.memo-d-answer.memo-d-answer--open {
+  color: var(--warn, var(--accent));
+}
+.memo-d-answer-head {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* The work item a note points at: mark, key as a link, and the cached title when there is one. */
+.memo-reflink {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: baseline;
+  font-size: 12px;
+  min-width: 0;
+}
+.memo-reflink-mark {
+  color: var(--muted);
+}
+.memo-reflink-key {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+.memo-reflink-title {
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+/* State and producer share the reference's line; they wrap below it only when the pane is narrow. */
+.memo-reflink .memo-qmeta {
+  margin-top: 0;
+}
+.memo-reflink-ext {
+  margin-left: 3px;
+  font-size: 11px;
+}
+button.memo-reflink-key {
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  text-align: left;
+  text-decoration: underline;
+}
+.memo-ref-removing {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 11px;
+  color: var(--muted);
+}
+.memo-edit-ref {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+/* The picker of "Add to auto-run": its rows stacked with room between them. */
+.memo-addrun {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.memo-addrun textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+}
+
+/* Tidying before a run (ADR 0137 section 8): the marks on a message, the release card's line and
+   the tidy history under the run history. */
+.memo-qtidy-link {
+  font-size: 10px;
+}
+.memo-release-tidy {
+  font-size: 11px;
+  color: var(--muted);
+}
+.memo-q-tidy-dest {
+  border: 0;
+  margin: 0 0 0 22px;
+  padding: 0;
+  min-width: 0;
+}
+.memo-tidy {
+  margin-top: 12px;
+}
+.memo-tidy-title {
+  font-size: 12px;
+  font-weight: 600;
+  margin: 0 0 4px;
+}
+.memo-tidy-row {
+  flex-wrap: wrap;
+}
+.memo-tidy-row.focus {
+  box-shadow: 0 0 0 1px var(--accent);
+  border-radius: 4px;
+}
+.memo-tidy-state.s-failed,
+.memo-tidy-state.s-dropped {
+  color: var(--warn, var(--accent));
+}
+.memo-tidy-blocked {
+  flex-basis: 100%;
+  font-size: 11px;
+  color: var(--warn, var(--accent));
+}
+
+/* Tidy operations preview (MemoTidyOpsModal) */
+.memo-tidy-op {
+  font-weight: 600;
+  color: var(--fg);
+}
+.memo-tidy-effect {
+  font-size: 11px;
+  color: var(--accent);
+}
+.memo-tidy-leftout {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+.memo-tidy-leftout .memo-tidy-row {
+  cursor: default;
+  opacity: 0.85;
+}
+.memo-tidy-done p {
+  margin: 0 0 6px;
+}
+
+/* The folded line for started / replaced memos of a queue category. */
+.memo-sent-fold {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  background: var(--leftpane-bg, var(--panel));
+  color: var(--fg-muted);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+/* Open, the line pins under the category head so the history can be closed from anywhere in it. */
+.memo-sent-fold[aria-expanded="true"] {
+  position: sticky;
+  top: calc(var(--sec-head-h, 34px) + var(--memo-repo-head-h, 0px) + var(--memo-cat-head-h, 28px));
+  z-index: 1;
+}
+.memo-sent-fold:hover {
+  color: var(--fg);
+}
+
+/* Inline run list under an auto-run category (same look as the schedule run rows). */
+.memo-runs-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: none;
+  border: none;
+  padding: 1px 4px;
+  margin: 2px 0 0 18px;
+  font-size: 10.5px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.memo-runs-toggle:hover {
+  color: var(--fg);
+}
+.memo-runs {
+  margin: 3px 0 4px 21px;
+  padding-left: 8px;
+  border-left: 2px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.memo-runs-note {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.memo-runs-err {
+  font-size: 10.5px;
+  color: var(--warn, var(--accent));
+}
+.memo-run {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  padding: 1px 4px;
+  margin: 0 -4px;
+  border-radius: 4px;
+  min-width: 0;
+}
+.memo-run.is-openable {
+  cursor: pointer;
+}
+.memo-run.is-openable:hover {
+  background: var(--hover, rgba(127, 127, 127, 0.1));
+}
+.memo-run.is-openable:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.memo-run-time {
+  color: var(--fg);
+  flex: 0 0 auto;
+}
+.memo-run-held {
+  color: var(--muted);
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.memo-run-open {
+  margin-left: auto;
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--muted);
+}
+.memo-run-end {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  margin-left: auto;
+}
+.memo-run-end + .memo-run-open {
+  margin-left: 0;
+}
+.memo-runs-all {
+  font-size: 10.5px;
+  align-self: flex-start;
+}
+/* The row is one line: only the hold reason ellipsizes, the chips keep their width. */
+.memo-run > .memo-d-state,
+.memo-run > .memo-d-tag,
+.memo-run-time {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* A note its run handed back (ADR 0137, addendum 2026-11-19, part B): when it may run again, and
+   the session's reason, which the person reads and no later run ever does. A note's own start time
+   (addendum 2026-11-22) reads the same way. */
+.memo-scheduled,
+.memo-deferred {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.memo-deferred-reason {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-style: italic;
+}
+.memo-d-defer {
+  flex-basis: 100%;
+  font-size: 12px;
+}
+.memo-d-defer.dropped {
+  color: var(--muted);
+}
+.memo-addcat-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.memo-addcat-repo {
+  font: inherit;
+  font-size: 11.5px;
+  color: var(--muted);
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px 4px;
+}
+
+.memo-cat-head[draggable="true"] {
+  cursor: grab;
+}
+.memo-cat-menu-txt {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.memo-cat-menu-why {
+  font-size: 10px;
+  color: var(--muted);
+  white-space: normal;
+  max-width: 240px;
+}
+.memo-cat-menu-item[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+/* A narrow rail shows the state badge as its icon alone (the words stay as its accessible name). */
+.memo-cat {
+  container-type: inline-size;
+}
+@container (max-width: 260px) {
+  .memo-q-badge-txt {
+    display: none;
+  }
+}
+
+.memo-edit-recipe {
+  border: 1px solid var(--border2, var(--border));
+  border-radius: 6px;
+  padding: 4px 8px;
+  margin: 0;
+  font-size: 11px;
+}
+.memo-edit-recipe legend {
+  padding: 0 4px;
+  color: var(--muted);
+}
+.memo-edit-recipe-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.memo-edit-recipe-row input {
+  flex: 1 1 100px;
+  min-width: 0;
+}
+.memo-release-recipe {
+  display: inline-block;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* Only locks the editor's controls while a save is out; it must not take part in the layout. */
+.memo-edit-lock {
+  display: contents;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}

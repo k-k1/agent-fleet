@@ -12,6 +12,7 @@ import {
   dedupeWorkItems,
   matchWorkItem,
   mergeGate,
+  checksPending,
   mergePending,
   promptForItem,
   readMergeResult,
@@ -278,11 +279,15 @@ describe("dedupeWorkItems", () => {
 });
 
 describe("stateTone", () => {
-  it("mutes done and warns on in_progress", () => {
-    expect(stateTone("done")).toBe("muted");
-    expect(stateTone("in_progress")).toBe("warn");
-    expect(stateTone("open")).toBe("ok");
-    expect(stateTone("weird")).toBe("ok");
+  it("uses green for an active GitHub issue and preserves other state tones", () => {
+    const issue = { kind: "issue", provider: "github" };
+    expect(stateTone({ ...issue, state: "done" })).toBe("muted");
+    expect(stateTone({ ...issue, state: "in_progress" })).toBe("ok");
+    expect(stateTone({ ...issue, state: "in_review" })).toBe("ok");
+    expect(stateTone({ ...issue, provider: "jira", state: "in_progress" })).toBe("warn");
+    expect(stateTone({ ...issue, kind: "pr", state: "in_progress" })).toBe("warn");
+    expect(stateTone({ ...issue, state: "open" })).toBe("ok");
+    expect(stateTone({ ...issue, state: "weird" })).toBe("ok");
   });
 });
 
@@ -676,6 +681,24 @@ describe("readWorkItemDetail", () => {
   it("mergeable defaults to unknown, never to clean", () => {
     expect(readWorkItemDetail({ key: "acme/web#1" }).detail?.mergeable).toBe("unknown");
   });
+
+  it("reads merge blockers only for Bitbucket and tolerates missing or unrecognized details", () => {
+    const mergeBlockers = [
+      null,
+      { kind: "constructor" },
+      { kind: "future_rule", name: "Ignore" },
+      { kind: "maximum_commits_behind", message: "Ignore" },
+      { kind: "custom", name: [], message: " Update the manifest. " },
+      { kind: "custom", name: " ", message: null },
+    ];
+    expect(readWorkItemDetail({ ...body, mergeBlockers }).detail?.mergeBlockers).toEqual([]);
+    const bitbucket = { ...body, provider: "bitbucket" };
+    expect(readWorkItemDetail(bitbucket).detail?.mergeBlockers).toEqual([]);
+    expect(readWorkItemDetail({ ...bitbucket, mergeBlockers }).detail?.mergeBlockers).toEqual([
+      expect.objectContaining({ kind: "maximum_commits_behind", name: "", message: "" }),
+      expect.objectContaining({ kind: "custom", name: "", message: "Update the manifest." }),
+    ]);
+  });
 });
 
 describe("live read helpers", () => {
@@ -809,7 +832,13 @@ describe("mergeGate", () => {
     expect(mergeGate(pr({ mergeableState: "blocked" })).whyKey).toBe("wi.merge_why_blocked");
     expect(mergeGate(pr({ mergeableState: "behind" })).whyKey).toBe("wi.merge_why_behind");
     expect(mergeGate(pr({ mergeableState: "dirty" })).whyKey).toBe("wi.merge_why_dirty");
-    expect(mergeGate(pr({ mergeableState: "unstable" })).whyKey).toBe("wi.merge_why_unstable");
+    // `unstable` is worded from the checks, the same state the list row shows (#4483).
+    const checks = (state: string, failed = 0, pending = 0) => ({ state, total: 39, failed, pending });
+    expect(mergeGate(pr({ mergeableState: "unstable", checks: checks("failure", 1, 2) })).whyKey).toBe("wi.merge_why_unstable");
+    expect(mergeGate(pr({ mergeableState: "unstable", checks: checks("pending", 0, 1) })).whyKey).toBe("wi.merge_why_pending");
+    expect(mergeGate(pr({ mergeableState: "unstable", checks: checks("success") })).whyKey).toBe("wi.merge_why_other");
+    expect(mergeGate(pr({ mergeableState: "unstable", checks: checks("") })).whyKey).toBe("wi.merge_why_other");
+    expect(mergeGate(pr({ mergeableState: "unstable" })).whyKey).toBe("wi.merge_why_other");
     expect(mergeGate(pr({ mergeableState: "unknown" })).whyKey).toBe("wi.merge_why_unknown");
     expect(mergeGate(pr({ mergeableState: "newstate" })).whyKey).toBe("wi.merge_why_other");
     // A draft is a draft whatever mergeable_state says.
@@ -888,5 +917,37 @@ describe("readMergeResult", () => {
   it("carries the code and the provider's wording", () => {
     expect(readMergeResult({ error: { code: "head_changed", message: "moved" } })).toEqual({ ok: false, code: "head_changed", message: "moved" });
     expect(readMergeResult({ error: "plain" })).toEqual({ ok: false, code: "", message: "plain" });
+  });
+});
+
+// CI running on an open pull request keeps the panel re-reading on a bounded schedule (#5504).
+describe("checksPending", () => {
+  const pr = (over: Record<string, unknown> = {}) =>
+    readWorkItemDetail({
+      provider: "github",
+      key: "acme/web#1",
+      kind: "pr",
+      state: "open",
+      checks: { state: "pending", total: 3, failed: 0, pending: 1 },
+      ...over,
+    }).detail;
+
+  it("holds while the checks run, for GitHub and Bitbucket", () => {
+    expect(checksPending(pr())).toBe(true);
+    expect(checksPending(pr({ provider: "bitbucket" }))).toBe(true);
+    expect(checksPending(pr({ draft: true }))).toBe(true);
+  });
+
+  it("stops once they settle", () => {
+    expect(checksPending(pr({ checks: { state: "success", total: 3, failed: 0, pending: 0 } }))).toBe(false);
+    expect(checksPending(pr({ checks: { state: "failure", total: 3, failed: 1, pending: 0 } }))).toBe(false);
+    expect(checksPending(pr({ checks: { state: "", total: 0, failed: 0, pending: 0 } }))).toBe(false);
+  });
+
+  it("never polls for an issue, a merged or closed pull request, or nothing", () => {
+    expect(checksPending(null)).toBe(false);
+    expect(checksPending(pr({ kind: "issue" }))).toBe(false);
+    expect(checksPending(pr({ merged: true }))).toBe(false);
+    expect(checksPending(pr({ state: "done" }))).toBe(false);
   });
 });

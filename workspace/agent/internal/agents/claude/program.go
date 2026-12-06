@@ -59,29 +59,42 @@ func envOr(key, def string) string {
 // silently.
 const nativePeerSettings = `{"permissions":{"deny":["ListAgents","SendMessage"]},"crossSessionInbound":"refuse"}`
 
-// nonessentialTrafficEnv is the image variable that also turns off claude's feature-flag
-// evaluation, and Remote Control refuses to start while it is set (measured on 2.1.293: with it set,
-// `--remote-control` creates no session and only logs a [WARN] line, so the failure is silent;
-// unset, it connects). The other image variables (DISABLE_TELEMETRY, DISABLE_ERROR_REPORTING,
-// DISABLE_AUTOUPDATER) are left alone.
-const nonessentialTrafficEnv = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
+// The two image variables that gate claude's feature-flag evaluation. Each one alone is enough
+// to switch it off, so both have to be gone for MCP skills to work (docs/log/139; the matrix
+// for cross-session messaging, which is gated the same way, is docs/log/58 §58.12). With
+// nonessentialTrafficEnv set, Remote Control also refuses to start (measured on 2.1.293:
+// `--remote-control` creates no session and only logs a [WARN] line, so the failure is silent).
+// DISABLE_ERROR_REPORTING and DISABLE_AUTOUPDATER are never touched.
+const (
+	nonessentialTrafficEnv = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
+	disableTelemetryEnv    = "DISABLE_TELEMETRY"
+)
 
-// remoteControlOn reads the toggle the Console writes (settings.go). It is read at every launch,
-// so a change reaches sessions started afterwards and never one already running.
-func remoteControlOn() bool { return settingBool(readSettings(), "remoteControlAtStartup") }
+// KeepTelemetryGatesEnv is the deployment-level opt-out, set by the Control Plane from its own
+// AF_WS_CLAUDE_KEEP_TELEMETRY_GATES=1. Exactly "1" keeps both gate variables set for claude, which
+// turns MCP skills and Remote Control off in claude.
+const KeepTelemetryGatesEnv = "AF_CLAUDE_KEEP_TELEMETRY_GATES"
 
-// launchCommand prefixes cmd so the claude process is exec'd without nonessentialTrafficEnv in its
-// inherited environment while Remote Control is on. The variable is presence-based, so it is
-// removed rather than set to 0 or empty; `tmux new-session -e` can only add variables, hence
-// `env -u` in the pane program. This does not reach claude's own settings.json `env` blocks
-// (user, project, local, managed): claude writes those entries into its environment after start,
-// so a copy there re-disables Remote Control and has to be removed from where it is set. Off
-// leaves the environment exactly as the image set it.
+// TelemetryGatesKept reports whether this deployment opted out of unsetting the gate variables.
+func TelemetryGatesKept() bool { return os.Getenv(KeepTelemetryGatesEnv) == "1" }
+
+// launchCommand prefixes cmd so the claude process is exec'd without the two gate variables in
+// its inherited environment, or, when the deployment kept them, with both set to 1. The variables are presence-based, so
+// they are removed rather than set to 0 or empty; `tmux new-session -e` can only add variables,
+// hence `env -u` in the pane program. The unset is per claude process: the image ENV stays, so
+// every other agent kind sees the variables exactly as before. This does not reach claude's own
+// settings.json `env` blocks (user, project, local, managed): claude writes those entries into its
+// environment after start, so a copy there re-disables feature flags and has to be removed from
+// where it is set. The cross-session channel does not depend on these variables
+// (nativePeerSettings is passed on every launch).
 func launchCommand(cmd string) string {
-	if remoteControlOn() {
-		return "env -u " + nonessentialTrafficEnv + " " + cmd
+	if TelemetryGatesKept() {
+		// Set them explicitly rather than rely on the inherited environment: a native workspace
+		// without a rootfs builds its process env without the image's ENV, so "leave it alone"
+		// would not keep them there and the Console's "Remote Control does not start" would be false.
+		return "env " + nonessentialTrafficEnv + "=1 " + disableTelemetryEnv + "=1 " + cmd
 	}
-	return cmd
+	return "env -u " + nonessentialTrafficEnv + " -u " + disableTelemetryEnv + " " + cmd
 }
 
 // nativePeerSettingsNoAutoMemory is nativePeerSettings plus claude's own auto-memory switched off
@@ -100,6 +113,9 @@ const nativePeerSettingsNoAutoMemory = `{"permissions":{"deny":["ListAgents","Se
 // wires it to the Agent memory switch (importing ui-prefs here would be an import cycle). Unset
 // means "leave claude's memory alone".
 var AutoMemoryOff func() bool
+
+// LimitResumeMode reads the Agent preference at process launch.
+var LimitResumeMode func() string
 
 // launchSettings is the `--settings` JSON for a real session.
 func launchSettings() string {
@@ -130,16 +146,19 @@ func ChatAutoMemorySettings() string {
 // bypass=false means the permission prompt is NOT skipped (the user's choice per docs/log/76,
 // or a plan launch).
 func buildProgram(sid, model, effort, mode, label, forkFrom string, bypass bool) string {
-	return buildProgramPinned(nil, sid, model, effort, mode, label, forkFrom, bypass)
+	return buildProgramPinned(nil, sid, model, effort, mode, label, forkFrom, bypass, false)
 }
 
 // buildProgramPinned is buildProgram with a route's pin (routeSettingsPin) merged into the one
 // `--settings` object; nil adds nothing, so a launch without a route is byte-for-byte unchanged.
-func buildProgramPinned(pin []string, sid, model, effort, mode, label, forkFrom string, bypass bool) string {
+// pointFork marks the first launch of a fork at a message: its transcript already exists by now
+// (MaterializeForkAt), so it takes the resume branch but is still a fresh start for the mode.
+func buildProgramPinned(pin []string, sid, model, effort, mode, label, forkFrom string, bypass bool, pointFork bool, limitMode ...string) string {
 	if override := os.Getenv("AGENT_SESSION_CMD"); override != "" {
 		return override
 	}
 	flags := envOr("AGENT_CLAUDE_FLAGS", "--dangerously-skip-permissions")
+	explicitMode := hasPermissionModeFlag(flags)
 	if !bypass {
 		// --dangerously-skip-permissions forces bypass mode, which is exactly what we
 		// are not doing here. Keep bypass available to the IN-SESSION mode cycle
@@ -154,7 +173,20 @@ func buildProgramPinned(pin []string, sid, model, effort, mode, label, forkFrom 
 	}
 	// Appended after AGENT_CLAUDE_FLAGS so it cannot be overridden: closing the channel is
 	// the point, so no environment variable is left that would disable it.
-	flags += " --settings " + session.ShellQuote(pinnedSettings(launchSettings(), pin))
+	settings := pinnedSettings(launchSettings(), pin)
+	if len(limitMode) > 0 {
+		var doc map[string]json.RawMessage
+		if json.Unmarshal([]byte(settings), &doc) == nil {
+			doc["autoContinueAtUsageLimit"] = json.RawMessage("false")
+			if limitMode[0] == "native" {
+				doc["autoContinueAtUsageLimit"] = json.RawMessage("true")
+			}
+			if encoded, err := json.Marshal(doc); err == nil {
+				settings = string(encoded)
+			}
+		}
+	}
+	flags += " --settings " + session.ShellQuote(settings)
 	if mode == "plan" {
 		flags += " --permission-mode plan"
 	}
@@ -167,6 +199,14 @@ func buildProgramPinned(pin []string, sid, model, effort, mode, label, forkFrom 
 	if label != "" {
 		flags += " --name " + session.ShellQuote(label)
 	}
+	// Prompts on must start in manual (ask) mode whatever the CLI's own default is: 2.1.330 came
+	// up in auto mode, which refuses every command a PreToolUse hook rewrites. Not added on a
+	// resume (below), so a mode the member cycled to with shift+tab is not undone; an explicit
+	// --permission-mode in AGENT_CLAUDE_FLAGS wins.
+	freshFlags := flags
+	if !bypass && mode != "plan" && !explicitMode {
+		freshFlags += " --permission-mode default"
+	}
 	// sid / forkFrom are embedded in the shell command too, so quote them like any other
 	// flag value.
 	// Resume the id claude is actually writing under, not necessarily our own: when
@@ -177,7 +217,11 @@ func buildProgramPinned(pin []string, sid, model, effort, mode, label, forkFrom 
 		// Already materialized (normal session, or a fork after its first launch):
 		// resume our own jsonl. ForkFrom is intentionally ignored here so a restart
 		// never re-copies the source.
-		return launchCommand(fmt.Sprintf("claude --resume %s %s", session.ShellQuote(resume), flags))
+		resumeFlags := flags
+		if pointFork {
+			resumeFlags = freshFlags
+		}
+		return launchCommand(fmt.Sprintf("claude --resume %s %s", session.ShellQuote(resume), resumeFlags))
 	}
 	if forkFrom != "" {
 		// First launch of a fork: copy the source conversation into OUR sid via the
@@ -185,9 +229,9 @@ func buildProgramPinned(pin []string, sid, model, effort, mode, label, forkFrom 
 		// exactly on our deterministic jsonl (verified: --session-id sets the fork's
 		// id). The source jsonl is left untouched.
 		return launchCommand(fmt.Sprintf("claude --resume %s --fork-session --session-id %s %s",
-			session.ShellQuote(forkFrom), session.ShellQuote(sid), flags))
+			session.ShellQuote(forkFrom), session.ShellQuote(sid), freshFlags))
 	}
-	return launchCommand(fmt.Sprintf("claude --session-id %s %s", session.ShellQuote(sid), flags))
+	return launchCommand(fmt.Sprintf("claude --session-id %s %s", session.ShellQuote(sid), freshFlags))
 }
 
 // rawJSONLPaths returns the conversation log file(s) claude stores UNDER THAT EXACT
@@ -244,6 +288,53 @@ func TranscriptSnapshot(sid string) map[string]int64 {
 		}
 	}
 	return snap
+}
+
+func observeSubmit(sid, prompt string) func() bool {
+	base, typed := TranscriptSnapshot(sid), ShapePrompt(prompt)
+	return func() bool { return PromptSubmittedSince(sid, base, typed) }
+}
+
+// PromptSubmittedSince looks for the submitted text in a new main-conversation user row.
+// A queue record only proves acceptance into Claude's in-memory queue, which can be lost.
+func PromptSubmittedSince(sid string, snap map[string]int64, prompt string) bool {
+	prompt = submittedPromptText(prompt)
+	if prompt == "" {
+		return false
+	}
+	var slash string
+	if strings.HasPrefix(prompt, "/") {
+		slash = prompt
+		if i := strings.IndexAny(prompt, " \t\n"); i >= 0 {
+			slash = prompt[:i] + " " + strings.TrimSpace(prompt[i:])
+		}
+	}
+	for _, p := range jsonlPaths(sid) {
+		for line := range bytes.SplitSeq(appendedSince(p, snap[p]), []byte("\n")) {
+			var row forkLine
+			if json.Unmarshal(line, &row) != nil || row.Type != "user" || row.Message.Role != "user" ||
+				row.IsMeta || row.IsSidechain || row.IsCompactSummary || !isUserPrompt(row.Message.Content) {
+				continue
+			}
+			raw := contentText(row.Message.Content)
+			if strings.HasPrefix(raw, "<task-notification>") {
+				continue
+			}
+			text := submittedPromptText(unwrapPasted(raw))
+			if text == prompt || slash != "" && CommandSlashForm(text) == slash {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Claude strips these zero-width characters at submit. Keep the comparison restricted
+// to text transformations the CLI makes, so a different user turn cannot confirm a send.
+var submitTextReplacer = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u200b", "", "\ufeff", "")
+
+func submittedPromptText(s string) string {
+	return strings.TrimSpace(submitTextReplacer.Replace(s))
 }
 
 // UserTurnAppendedSince reports whether a `"type":"user"` line landed in sid's log
@@ -489,6 +580,40 @@ func resumablePaths(paths []string) bool {
 		s := string(b)
 		if strings.Contains(s, `"type":"user"`) || strings.Contains(s, `"type":"assistant"`) {
 			return true
+		}
+	}
+	return false
+}
+
+// valueFlags are the claude options that take exactly one separate value, so the word after one
+// is that value and never a flag, whatever it spells. Variadic options (--add-dir,
+// --allowedTools, ...) and options whose value is optional (--resume, -r) are left out: claude stops them at the next dash-led word.
+var valueFlags = map[string]bool{
+	"--name": true, "-n": true, "--model": true, "--effort": true, "--fallback-model": true,
+	"--session-id": true, "--append-system-prompt": true,
+	"--system-prompt": true, "--settings": true, "--agent": true, "--agents": true,
+	"--output-format": true, "--input-format": true, "--setting-sources": true,
+	"--permission-prompt-tool": true, "--max-turns": true, "--max-budget-usd": true,
+	"--debug-file": true, "--plugin-dir": true,
+	"--system-prompt-file": true, "--append-system-prompt-file": true,
+	"--plugin-url": true, "--json-schema": true, "--permission-prompts": true,
+	"--autocompact": true, "--environment": true, "--system-prompt-snapshot": true,
+	"--remote-control-session-name-prefix": true,
+}
+
+// hasPermissionModeFlag reports whether the launch flags already choose a permission mode, as
+// `--permission-mode X` or `--permission-mode=X`. shellSplit reads the quoting the shell would, and
+// the value of a single-value option (valueFlags) is skipped, so neither a quoted --name holding
+// the text nor `--name --permission-mode` counts. An unterminated quote yields nil: no explicit mode.
+func hasPermissionModeFlag(flags string) bool {
+	toks := shellSplit(flags)
+	for i := 0; i < len(toks); i++ {
+		tok := toks[i]
+		if tok == "--permission-mode" || strings.HasPrefix(tok, "--permission-mode=") {
+			return true
+		}
+		if valueFlags[tok] {
+			i++
 		}
 	}
 	return false

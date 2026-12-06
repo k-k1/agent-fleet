@@ -5,6 +5,7 @@
 // Bitbucket is the one exception (§80.22): its query is not a dialect the member already
 // writes but a shape af invented (the `<workspace>/<repo>` prefix, `reviewers.uuid="@me"`),
 // so it is assembled from the connection's own repository list instead of typed.
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { useEffect, useState } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Button, IconButton } from "../../ui/Button.tsx";
@@ -259,7 +260,7 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
         {queries.length > 0 && (
           <ul className="wi-qlist">
             {queries.map((q) => (
-              <li className={"wi-qrow" + (q.enabled ? "" : " off")} key={q.id}>
+              <li className={"wi-qrow" + (q.enabled ? "" : " wi-qrow--off")} key={q.id}>
                 <div className="wi-qinfo">
                   <div className="wi-qlabel">
                     <span className="wi-qprov">{q.provider}</span>
@@ -281,7 +282,7 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
         <div className="wi-qbranch">
           <label>
             <span>{tr("wi.branch_template")}</span>
-            <input
+            <input {...NO_AUTOFILL}
               value={settings.workItemBranchTemplate}
               placeholder={preview ? RESOLVER_DEFAULT_TEMPLATE : DEFAULT_BRANCH_TEMPLATE}
               spellCheck={false}
@@ -309,7 +310,7 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
                 <button
                   key={p.id}
                   type="button"
-                  className={"seg-btn" + (provider === p.id ? " active" : "")}
+                  className={"seg-btn" + (provider === p.id ? " seg-btn--active" : "")}
                   aria-pressed={provider === p.id}
                   onClick={() => pickProvider(p.id)}
                 >
@@ -320,7 +321,7 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
           </div>
           <label>
             <span>{tr("wi.query_label")}</span>
-            <input
+            <input {...NO_AUTOFILL}
               value={label}
               onChange={(e) => setLabel(e.target.value)}
               placeholder={tr("wi.query_label_ph")}
@@ -342,7 +343,7 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
                 <span>{tr("wi.bb_intent")}</span>
                 <div className="wi-qchecks" role="group" aria-label={tr("wi.bb_intent")}>
                   {BB_INTENTS.map((it) => (
-                    <label key={it} className="ssm-check">
+                    <label key={it} className="ssm-check wi-qcheck">
                       <input type="checkbox" checked={bbIntents.includes(it)} onChange={() => toggleIntent(it)} />
                       <span className="wi-qcheck-name">{tr(BB_LABEL[it])}</span>
                       <span className="wi-qcheck-desc">{tr(BB_DESC[it])}</span>
@@ -384,7 +385,7 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
             <>
               <label>
                 <span>{tr("wi.query_expr")}</span>
-                <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={DEFAULT_QUERY[provider]} spellCheck={false} />
+                <input {...NO_AUTOFILL} value={query} onChange={(e) => setQuery(e.target.value)} placeholder={DEFAULT_QUERY[provider]} spellCheck={false} />
               </label>
               {/* GitHub's note is about one trap only: `assignee:` lists no pull request, because
                   GitHub does not assign a PR to its author. Left unsaid, it is learned from a rail

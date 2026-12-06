@@ -1,6 +1,7 @@
 import { useMemo, useRef } from "react";
 import { raw, displayURL, downloadURL } from "../../../core/api/client.ts";
 import type { Session } from "../../../types/session.ts";
+import { sessionRepo } from "../../../lib/project.ts";
 import { expandThinking, type Settings } from "../../../lib/settings.ts";
 // Used by the failure block's re-auth link to open Settings > Agents (ErrorBlock).
 import { useSettingsUI } from "../../settings/store.ts";
@@ -17,6 +18,10 @@ import type { usePlanActions } from "./usePlanActions.ts";
 const q = encodeURIComponent;
 
 /** useTranscriptCaps builds what the mirror's transcript may do (TranscriptCaps), memoized. */
+/** The working copy a session's ticket links resolve against: none for a session in a space or
+ *  home, whatever its row's `repo` says. The pending cards read the same. */
+export const ticketRepoOf = (meta: Session | null | undefined): string | null => (meta && sessionRepo(meta)) || null;
+
 export function useTranscriptCaps({
   session,
   sessionMeta,
@@ -34,6 +39,7 @@ export function useTranscriptCaps({
   translate,
   toolCard,
   toolNote,
+  workNote,
   maxSpend,
 }: {
   session: string;
@@ -52,6 +58,7 @@ export function useTranscriptCaps({
   translate: ReturnType<typeof useTranslate>;
   toolCard?: TranscriptCaps["toolCard"];
   toolNote?: TranscriptCaps["toolNote"];
+  workNote?: TranscriptCaps["workNote"];
   maxSpend: number;
 }) {
   const { setLightbox, rejectedPlansRef, rejectedGen } = st;
@@ -78,7 +85,7 @@ export function useTranscriptCaps({
     sendPlanComments: (plan: string) => void sendPlanComments(plan),
     forkAt: openForkAt,
     // The card of the agent whose login failed: the session's own kind, not Claude by default.
-    onReauth: () => useSettingsUI.getState().openSettings("agents", { target: sessionMeta?.kind || undefined }),
+    onReauth: () => useSettingsUI.getState().openSettings("credentials", { target: sessionMeta?.kind || undefined }),
     isRejectedPlan: (p: string) => rejectedPlansRef.current.has(p.trim()),
     queue: { restore: (id) => void takeQueued(id, true), remove: (id) => void takeQueued(id, false) },
   };
@@ -90,10 +97,11 @@ export function useTranscriptCaps({
   // Memoized because every turn holds this object: a fresh one per render would re-render the
   // whole conversation on every keystroke in the composer, whatever TranscriptTurn does. So what
   // a block READS while rendering is a dependency here, and what it CALLS goes through actsRef.
+  const metaRepo = ticketRepoOf(sessionMeta);
   const caps: TranscriptCaps = useMemo(
     (): TranscriptCaps => ({
       agentName,
-      repo: sessionMeta?.repo ?? null,
+      repo: metaRepo,
       workItemRefs: true,
       previewLinks: true,
       loadPastedImage: (name) => actsRef.current.loadPastedImage!(name),
@@ -131,6 +139,7 @@ export function useTranscriptCaps({
       toolCard,
       // Likewise: a new one exactly when a run lands or a call it could belong to does.
       toolNote,
+      workNote,
       // Only the owner of a Managed session can edit its queue; a Terminal (CLI) session's
       // queue lives in the CLI (ADR 0105 decision 6).
       queue:
@@ -141,7 +150,7 @@ export function useTranscriptCaps({
     [
       rejectedGen,
       agentName,
-      sessionMeta?.repo,
+      metaRepo,
       sessionMeta?.authOkAt,
       session,
       planSendBlocked,
@@ -153,6 +162,7 @@ export function useTranscriptCaps({
       translate,
       toolCard,
       toolNote,
+      workNote,
       managed,
       readOnly,
     ],

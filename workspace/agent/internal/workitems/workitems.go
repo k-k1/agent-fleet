@@ -60,7 +60,7 @@ type workItemQueryIn struct {
 }
 
 // workItemOut is one row. Kind is "issue" or "pr"; State is normalised across providers
-// to open / in_progress / done / other; Repo is "owner/name" when the provider has one
+// to open / in_progress / in_review / done / other; Repo is "owner/name" when the provider has one
 // (the Console seeds the launch target from it).
 type workItemOut struct {
 	QueryID  string   `json:"queryId"`
@@ -92,6 +92,11 @@ type workItemOut struct {
 	// the same as "no checks", and never as green.
 	Checks    workItemChecksOut `json:"checks"`
 	Mergeable string            `json:"mergeable"`
+	// CIHead is the head commit Checks and Mergeable were read for (a full id from GitHub, the
+	// list payload's abbreviated source hash from Bitbucket), set only on a row whose CI the
+	// refresh actually read. The Control Plane keeps a CI value only for the same head and orders
+	// it by its own stamp (#5514). "" = not read, or a row of a provider that has none.
+	CIHead string `json:"ciHead,omitempty"`
 	// CanComment is set on Bitbucket rows only, and only when the stored connection is known to
 	// hold the pull request write scope (gitx.BitbucketCanComment). Absent or false = the Console
 	// draws no report-back control. GitHub and Jira rows leave it false: their comment path has
@@ -100,6 +105,12 @@ type workItemOut struct {
 
 	// nodeID is GitHub's global ID, the key the enrichment call looks rows up by. Not on the wire.
 	nodeID string
+	// srcHash and dstHash are a Bitbucket pull request's source and destination commit ids as the
+	// list read them: the cache key of its status enrichment. Not on the wire.
+	srcHash, dstHash string
+	// bbAuth is the Authorization header the Bitbucket list was read with; the status reads reuse it
+	// so enrichment never starts a token refresh of its own.
+	bbAuth string
 }
 
 // gitHubLabel is one entry of a GitHub issue's or pull request's `labels` array.
@@ -163,7 +174,19 @@ func HandleWorkItemsFetch(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
 		return
 	}
-	for _, q := range in.Queries {
+	items, errs, truncs = fetchWorkItems(s, in.Queries)
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items, "errors": errs, "truncated": truncs})
+}
+
+// fetchWorkItems resolves every query, then enriches the Bitbucket rows once over all of them:
+// the status budget, the rate-limit stop and the deadline are per refresh, not per query.
+func fetchWorkItems(s *secrets.Data, queries []workItemQueryIn) ([]workItemOut, []workItemErrOut, []workItemTruncOut) {
+	started := time.Now()
+	seq := bitbucketNextRefresh()
+	items := []workItemOut{}
+	errs := []workItemErrOut{}
+	truncs := []workItemTruncOut{}
+	for _, q := range queries {
 		rows, total, err := fetchWorkItemQuery(s, q)
 		if err != nil {
 			errs = append(errs, workItemErrOut{QueryID: q.ID, Message: err.Error()})
@@ -174,7 +197,8 @@ func HandleWorkItemsFetch(w http.ResponseWriter, r *http.Request) {
 			truncs = append(truncs, workItemTruncOut{QueryID: q.ID, Total: total})
 		}
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items, "errors": errs, "truncated": truncs})
+	bitbucketEnrichItems(s, items, started, seq)
+	return items, errs, truncs
 }
 
 // workItemFetchCap is the page size asked of the provider a query names.
@@ -305,6 +329,15 @@ func githubErrorText(body []byte) string {
 			}
 		}
 	}
+	text = workItemProviderText(text)
+	if text == "" {
+		return "no reason given"
+	}
+	return text
+}
+
+// workItemProviderText bounds remote text and removes controls that can disguise it in the UI.
+func workItemProviderText(text string) string {
 	text = strings.Join(strings.Fields(strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return ' '
@@ -312,10 +345,7 @@ func githubErrorText(body []byte) string {
 		return r
 	}, text)), " ")
 	if r := []rune(text); len(r) > 300 {
-		text = string(r[:300]) + "…"
-	}
-	if text == "" {
-		return "no reason given"
+		return string(r[:300]) + "…"
 	}
 	return text
 }
@@ -378,16 +408,17 @@ func knownCount(p *int) *int {
 func parseGitHubSearchItems(body []byte, queryID string) ([]workItemOut, error) {
 	var gr struct {
 		Items []struct {
-			NodeID      string `json:"node_id"`
-			Number      int    `json:"number"`
-			Title       string `json:"title"`
-			State       string `json:"state"`
-			StateReason string `json:"state_reason"`
-			HTMLURL     string `json:"html_url"`
-			RepoURL     string `json:"repository_url"`
-			UpdatedAt   string `json:"updated_at"`
-			Comments    *int   `json:"comments"`
-			Draft       bool   `json:"draft"`
+			NodeID      string          `json:"node_id"`
+			Number      int             `json:"number"`
+			Title       string          `json:"title"`
+			State       string          `json:"state"`
+			StateReason string          `json:"state_reason"`
+			Status      json.RawMessage `json:"status"`
+			HTMLURL     string          `json:"html_url"`
+			RepoURL     string          `json:"repository_url"`
+			UpdatedAt   string          `json:"updated_at"`
+			Comments    *int            `json:"comments"`
+			Draft       bool            `json:"draft"`
 			PullRequest *struct {
 				URL string `json:"url"`
 			} `json:"pull_request"`
@@ -408,8 +439,12 @@ func parseGitHubSearchItems(body []byte, queryID string) ([]workItemOut, error) 
 	for _, it := range gr.Items {
 		repo := repoFromGitHubAPIURL(it.RepoURL)
 		kind := "issue"
+		var state string
 		if it.PullRequest != nil {
 			kind = "pr"
+			state = normalizeGitHubState(it.State, it.Draft)
+		} else {
+			state = normalizeGitHubIssueState(it.State, it.Status)
 		}
 		assignee := ""
 		if len(it.Assignees) > 0 {
@@ -429,13 +464,36 @@ func parseGitHubSearchItems(body []byte, queryID string) ([]workItemOut, error) 
 		}
 		out = append(out, workItemOut{
 			QueryID: queryID, Provider: "github", Kind: kind, Key: key,
-			Title: it.Title, State: normalizeGitHubState(it.State, it.Draft),
+			Title: it.Title, State: state,
 			URL: it.HTMLURL, Assignee: assignee, Labels: labels, Type: typ,
 			LabelColors: gitHubLabelColors(it.Labels), Repo: repo, UpdatedAt: it.UpdatedAt, CommentCount: knownCount(it.Comments),
 			nodeID: it.NodeID,
 		})
 	}
 	return out, nil
+}
+
+func normalizeGitHubIssueState(state string, status json.RawMessage) string {
+	base := normalizeGitHubState(state, false)
+	if base != "open" || len(status) == 0 {
+		return base
+	}
+	// Both active statuses belong to the started category. An unfamiliar status shape
+	// must leave the issue's state readable while the GitHub API field is in preview.
+	var issueStatus struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(status, &issueStatus); err != nil {
+		return base
+	}
+	switch issueStatus.Name {
+	case "In progress":
+		return "in_progress"
+	case "In review":
+		return "in_review"
+	default:
+		return base
+	}
 }
 
 // normalizeGitHubState maps GitHub's two states onto the shared vocabulary. A draft PR

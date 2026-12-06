@@ -3,6 +3,61 @@
 Release notes index for [Agent Fleet](https://github.com/k-k1/agent-fleet-dist). Each entry links
 to the release, where the full notes are. 日本語は [CHANGELOG.ja.md](CHANGELOG.ja.md)。
 
+## [0.55.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.55.0) — 2026-12-06
+
+Sessions can now watch a GitHub issue or a Jira ticket, and the AWS CloudShell installer also pauses, resumes and tears down an ECS deployment, keeping its NAT Elastic IP for the next build. Codex sessions get Agent Fleet's own tools back, the account menu shows the running release on Docker Compose, and Compose backups and upgrades no longer trip over shell characters in `.env` secrets.
+
+## [0.54.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.54.0) — 2026-12-04
+
+A single command in AWS CloudShell now builds or upgrades an ECS or ec2-single deployment, and on Linux the Docker Compose installer now writes `.env`; Compose also gets a one-command `update.sh`. Deployment administrators are told when a newer release is out, MCP tool calls are counted with an optional daily limit per member, and the Terminals view shows cards you can duplicate.
+
+## [0.53.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.53.0) — 2026-12-02
+
+Claude Code sessions can now use skills served by MCP servers and Remote Control, because Agent Fleet no longer switches off Claude Code's feature-flag fetching by default. Settings gets a subscription limit history chart, the Active view can archive the stopped sessions of a worktree in one step, and Antigravity's quota handling and model pins follow its latest release.
+
+## [0.52.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.52.0) — 2026-11-29
+
+Distributed MCP servers can ask members to confirm a tool call on a card in the Console, and tenant administrators can distribute Google Workspace from one preset. Auto-run gets a per-member limit and per-category headings in the Active view, pull request status stays current across the Console, and Antigravity sessions show what they ran.
+
+## [0.51.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.51.0) — 2026-11-27
+
+Spaces now support more ways to start and hand off work, and share one Agent memory project. Distributed MCP servers can share a sign-in, the Active view shows recent stops, and Auto-run keeps tracking a session when you move it to another agent.
+
+## [0.50.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.50.0) — 2026-11-25
+
+Spaces give work that belongs to no repository a folder of its own, started from a reorganised
+Start screen, and shells and SSM sessions get a Terminals view. A new Active view lists what is going
+on now, the launch dialog picks agent, route and model in one strip under the first prompt, and
+Web Push can be switched off per origin.
+
+## [0.49.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.49.0) — 2026-11-23
+
+Sessions can reach your phone or computer with Web Push while the Console is closed. Memo auto-run
+memos can each name their own agent, model and effort and a start time, and a repository can carry
+its queue settings in a file. Schedules that a session writes now wait for your approval.
+
+## [0.48.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.48.0) — 2026-11-21
+
+Agent memory gets its own view in the Console, and each memory opens and edits like a file. Memo
+auto-run gets an Auto-run view of its runs, and queue messages can wait for one another or be
+handed back. Members and tenant administrators can see a daily usage history, and Claude Code lets
+you choose who resumes a session after a usage limit.
+
+## [0.47.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.47.0) — 2026-11-18
+
+Tenant and deployment administrators can now choose which model routes members may use, and
+whatever they forbid disappears from members' screens. The Console's left pane becomes an activity
+bar with one view at a time, memo auto-run can tidy the waiting memos and take work items, and an
+ECS EC2 member can boost their next start one size up. On ECS, read the Upgrade notes before
+running `update.sh`: `10-data` has to be updated first.
+
+## [0.46.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.46.0) — 2026-11-16
+
+Memo categories can now run their waiting memos as sessions, by a press or by themselves within
+limits you set, once a tenant administrator allows it. Re-authenticating an agent keeps the current
+login until the new one completes, and a quarantined ECS EC2 slot can be returned from the Console.
+On ECS, read the Upgrade notes before running `update.sh`: `10-data` has to be updated first.
+
 ## [0.45.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.45.0) — 2026-11-13
 
 `watch` can now wait for GitHub releases and tags, a PR's first failing check, and another

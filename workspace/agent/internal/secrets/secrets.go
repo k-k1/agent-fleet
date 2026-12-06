@@ -184,6 +184,18 @@ type LcppConn struct {
 	APIKey string `json:"apiKey,omitempty"`
 }
 
+// CustomAPIConn is the one place the member's custom opencode provider (route custom-api) has its
+// base URL held by the Agent, so the route policy can judge the host a call goes to (ADR 0138 §2,
+// "Endpoint approval"). Provider is the provider id the URL belongs to in opencode's configuration;
+// only a model on that provider is on this endpoint. PUT/DELETE /connections/custom-api write it
+// through Update; Save leaves a connection its caller did not change to the stored one, so a stale
+// Load then Save elsewhere cannot put an old URL back.
+type CustomAPIConn struct {
+	Provider string `json:"provider"`
+	URL      string `json:"url"`
+	APIKey   string `json:"apiKey,omitempty"`
+}
+
 // AWSProfileRef points an ops integration at an AWS profile. It holds NO secret:
 // auth is the AWS credential chain already in the container (the user's SSO login,
 // same as ssm sessions). Profile selects the profile; Region optionally overrides
@@ -370,6 +382,27 @@ type MCPServer struct {
 	// 0119 decision 9); never set on a user row. It carries no secret: a confidential client's
 	// secret stays in the CP, which then runs the token and revocation requests.
 	OAuthClient *MCPTenantClient `json:"oauthClient,omitempty"`
+	// Scopes, when set, is the scope list of the first authorization request: it replaces the
+	// 401 challenge's scope and the protected resource's scopes_supported (ADR 0146 decision 2).
+	// A server whose tool list is public never challenges, and its scopes_supported can include
+	// full mailbox control. Tenant rows only, like OAuthClient: the member's form neither shows
+	// nor keeps it, so an edit would silently drop it from a user row.
+	Scopes []string `json:"scopes,omitempty"`
+	// Elicitation is "" or "relay". "relay" has the Agent's relay answer the server's form
+	// elicitation (input_required) itself, with a person's choice from the Console, instead of
+	// passing it to the CLI (ADR 0146 decision 6). Only an OAuth definition goes through the relay.
+	Elicitation string `json:"elicitation,omitempty"`
+	// GroupLabel is the tenant's name for the shared sign-in this definition is in, e.g. "Google
+	// Workspace". Display only: grouping is grantGroup, never this text. Tenant rows only.
+	GroupLabel string `json:"groupLabel,omitempty"`
+	// DailyCallLimit caps each member's tool calls a day through the relay (ADR 0149 decision 5);
+	// 0 is no limit. Tenant OAuth rows only: the relay never sees a static-header server, and a
+	// member's own server is not the tenant's to cap.
+	DailyCallLimit int64 `json:"dailyCallLimit,omitempty"`
+	// Revision is the CP's revision of a tenant definition, raised by every change to it; the meter
+	// reports the one it adopted, so a tenant admin can see a limit that has not landed (ADR 0149
+	// decision 5). 0 = from a CP that sends none. Tenant rows only.
+	Revision int64 `json:"revision,omitempty"`
 
 	Enabled   bool       `json:"enabled"`
 	Targets   MCPTargets `json:"targets"`
@@ -392,6 +425,13 @@ type MCPTenantClient struct {
 	Issuer       string `json:"issuer"`
 	ClientID     string `json:"clientId"`
 	Confidential bool   `json:"confidential,omitempty"`
+}
+
+// MCPOAuthStepUp is the scope the server ServerID asked for at At (unix seconds).
+type MCPOAuthStepUp struct {
+	ServerID string `json:"serverId"`
+	Scope    string `json:"scope"`
+	At       int64  `json:"at"`
 }
 
 // MCPTargets selects where a server is handed to. Both false means the definition is
@@ -428,12 +468,46 @@ type MCPOAuthGrant struct {
 	// ExpiresAt is the access token's expiry (unix seconds); 0 when the AS did not say.
 	ExpiresAt   int64 `json:"expiresAt,omitempty"`
 	ConnectedAt int64 `json:"connectedAt"`
-	RefreshedAt int64 `json:"refreshedAt,omitempty"`
+	// SignInID is a random id given at each completed sign-in and kept by renewals, so two
+	// sign-ins within the same second are still told apart (the relay sends a confirmed call
+	// only on the sign-in it was first sent with). Empty on grants made before it existed.
+	SignInID    string `json:"signInId,omitempty"`
+	RefreshedAt int64  `json:"refreshedAt,omitempty"`
 	// SignInAgain is set when the refresh grant was refused (invalid_grant) or the access
 	// token expired with no refresh token. The tokens are dropped; nothing retries it.
 	SignInAgain bool `json:"signInAgain,omitempty"`
-	// StepUpScope is the scope a 403 insufficient_scope asked for and the grant lacks.
+	// StepUpScope is the scope a 403 insufficient_scope asked for and the grant lacks, as recorded
+	// before step-ups were kept per server. Read for a grant of one server only; never written.
 	StepUpScope string `json:"stepUpScope,omitempty"`
+	// StepUps are the scopes 403 insufficient_scope answers asked for, one record per server (a
+	// shared grant's other members do not need what one member's tool asked for). They end with
+	// the grant (a disconnect or a new sign-in) and after 30 days.
+	StepUps []MCPOAuthStepUp `json:"stepUps,omitempty"`
+	// Members are the definitions the sign-in was made for, each with the URL and the scopes it
+	// was asked for (ADR 0146 decision 4: one grant per tenant client and issuer). Empty on grants
+	// made before it existed, which cover ServerID at Resource only.
+	Members []MCPOAuthGrantMember `json:"members,omitempty"`
+	// Group is the tenant client's group key (issuer, client id, public or confidential) of a grant
+	// made with that client; it then applies to every definition of the group. Empty otherwise,
+	// and on grants made before it existed, which apply to ServerID only.
+	Group string `json:"group,omitempty"`
+	// TokenResources are the resources the current access token was requested for (the code
+	// exchange or the last renewal). A member outside them is sent a renewed token, never this one.
+	TokenResources []string `json:"tokenResources,omitempty"`
+	// Left are the servers that disconnected from a shared grant on their own: it no longer
+	// applies to them, while the others keep it.
+	Left []string `json:"left,omitempty"`
+	// SetRefused is set when the AS refused to renew the grant for its set of resources. It is not
+	// renewed again; each member keeps the bearer while it lasts, then needs a sign-in of its own.
+	SetRefused bool `json:"setRefused,omitempty"`
+}
+
+// MCPOAuthGrantMember is one definition a grant was made for.
+type MCPOAuthGrantMember struct {
+	ServerID string `json:"serverId"`
+	// Resource is the definition's URL in canonical form, sent as an RFC 8707 resource.
+	Resource string   `json:"resource"`
+	Scopes   []string `json:"scopes,omitempty"`
 }
 
 // MCPOAuthClient is an OAuth client identity for one authorization server: either entered by
@@ -472,15 +546,21 @@ type Data struct {
 	// they are meaningful only when ghBaseSet is true.
 	jiraBase *JiraCreds
 	bbBase   *BitbucketCreds
+	// customBase is the custom provider's connection as this snapshot was loaded: Save leaves a
+	// connection the caller did not touch to whatever the store holds now.
+	customBase *CustomAPIConn
 	// ghBase is the GitHub entry as this snapshot was loaded (or last saved); ghBaseSet is
 	// false for a Data that did not come from the store. Save uses it to tell "the caller
 	// left the GitHub connection alone" from "the caller changed it".
-	ghBase      ghSnap
-	ghBaseSet   bool
-	Git         map[string]GitEntry    `json:"git"`                   // host -> https cred
-	GitIdentity map[string]GitIdentity `json:"gitIdentity,omitempty"` // host -> explicit commit identity
-	Claude      string                 `json:"claude"`                // CLAUDE_CODE_OAUTH_TOKEN
-	Bitbucket   *BitbucketCreds        `json:"bitbucket"`             // OAuth refresh creds (bitbucket.org)
+	ghBase    ghSnap
+	ghBaseSet bool
+	// mcpOAuthBase is MCPOAuth and MCPOAuthClients as loaded (JSON), nil for a Data that never
+	// came from load; Save compares against it.
+	mcpOAuthBase []byte
+	Git          map[string]GitEntry    `json:"git"`                   // host -> https cred
+	GitIdentity  map[string]GitIdentity `json:"gitIdentity,omitempty"` // host -> explicit commit identity
+	Claude       string                 `json:"claude"`                // CLAUDE_CODE_OAUTH_TOKEN
+	Bitbucket    *BitbucketCreds        `json:"bitbucket"`             // OAuth refresh creds (bitbucket.org)
 	// GitOAuthBridge points at the CP endpoint that runs the git OAuth refresh grant on
 	// this workspace's behalf (docs/log/71 §71.8). Not a provider credential — it is how the
 	// cred helper reaches the CP without holding the tenant's client secret.
@@ -490,6 +570,7 @@ type Data struct {
 	Grafana        *GrafanaCreds     `json:"grafana,omitempty"`    // ops MCP credential (docs/log/25)
 	Jira           *JiraCreds        `json:"jira,omitempty"`       // work item inbox source (docs/log/80 P1)
 	Lcpp           *LcppConn         `json:"lcpp,omitempty"`       // member's own llama.cpp connection (docs/log/107)
+	CustomAPI      *CustomAPIConn    `json:"customApi,omitempty"`  // custom opencode provider's endpoint (route custom-api)
 	CloudWatch     *CloudWatchConn   `json:"cloudwatch,omitempty"` // ops MCP settings (docs/log/25; no secret — AWS cred chain)
 	AWS            *AWSConn          `json:"aws,omitempty"`        // Agent Toolkit for AWS MCP settings (docs/log/25; no secret — AWS cred chain)
 	Discord        *DiscordCreds     `json:"discord,omitempty"`    // chat-bridge connection (docs/log/37)
@@ -879,6 +960,24 @@ func (s *Data) Save() error {
 			s.Jira = keepRotated(s.Jira, s.jiraBase, cur.Jira, jiraTokens, setJiraTokens)
 			s.Bitbucket = keepRotated(s.Bitbucket, s.bbBase, cur.Bitbucket, bbTokens, setBBTokens)
 		}
+		// A snapshot loaded before the custom connection was written or removed must not put the
+		// old one back: the route policy's approval is of the stored URL. The baseline moves with
+		// the adopted value, so a retry after a failed write still reads it as untouched. A Data
+		// that never came from Load has a nil baseline and keeps the stored connection too unless
+		// it sets one.
+		if reflect.DeepEqual(s.CustomAPI, s.customBase) {
+			s.CustomAPI = cur.CustomAPI
+			s.customBase = cloneCustom(cur.CustomAPI)
+		}
+		// A caller that left the MCP sign-ins alone must not write back the ones it loaded: a
+		// sign-in replaced or removed since would come back, and the in-memory refusal records
+		// of a removed one may already be reclaimed. The stored ones win.
+		if s.mcpOAuthBase != nil && string(mcpOAuthJSON(s)) == string(s.mcpOAuthBase) {
+			s.MCPOAuth, s.MCPOAuthClients = cur.MCPOAuth, cur.MCPOAuthClients
+			// The baseline moves with the adopted value, so a retry after a failed write still
+			// reads them as untouched.
+			s.mcpOAuthBase = cur.mcpOAuthBase
+		}
 		if err := s.save(); err != nil {
 			return err
 		}
@@ -893,6 +992,24 @@ func (s *Data) Save() error {
 // compares against.
 func (s *Data) setOAuthBase() {
 	s.jiraBase, s.bbBase = cloneJira(s.Jira), cloneBB(s.Bitbucket)
+	s.customBase = cloneCustom(s.CustomAPI)
+	s.mcpOAuthBase = mcpOAuthJSON(s)
+}
+
+func mcpOAuthJSON(s *Data) []byte {
+	b, err := json.Marshal([2]any{s.MCPOAuth, s.MCPOAuthClients})
+	if err != nil {
+		return nil // no baseline: the caller's sign-ins are written as they are
+	}
+	return b
+}
+
+func cloneCustom(c *CustomAPIConn) *CustomAPIConn {
+	if c == nil {
+		return nil
+	}
+	n := *c
+	return &n
 }
 
 func cloneJira(c *JiraCreds) *JiraCreds {

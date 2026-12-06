@@ -377,6 +377,7 @@ function TranscriptTurnImpl({
           baseDir={turn.cwd}
           repo={caps.repo}
           onOpenFile={caps.openFile}
+          onOpenImage={caps.openImage}
           workItemRefs={caps.workItemRefs}
           previewLinks={caps.previewLinks}
         />
@@ -408,6 +409,7 @@ function TranscriptTurnImpl({
               baseDir={turn.cwd}
               repo={caps.repo}
               onOpenFile={caps.openFile}
+              onOpenImage={caps.openImage}
               workItemRefs={caps.workItemRefs}
           previewLinks={caps.previewLinks}
               // Marks are counted within this one part (docs/log/69 §69.3). The root comes from
@@ -434,6 +436,9 @@ function TranscriptTurnImpl({
   // the turn was cut off. Nobody typed it and no operator sent it, so it needs its own badge — an
   // unattributed 「続けて」 in the transcript is the most confusing kind of injected turn.
   const fromAutoResume = isUser && turn.source === "auto-resume";
+  // Memo auto-run (ADR 0137): the Agent stamps the first turn of a session a category's auto-run
+  // (or its "Run now") started with source "queue". Nobody typed it, so it gets its own badge.
+  const fromQueue = isUser && turn.source === "queue";
   // Stalled-tree notice: the agent's automated check to a parent whose children are all idle.
   // Badged by the envelope's kind: watch and PR-feedback notices share the origin tag.
   const fromNotice = isUser && turn.source === "notice";
@@ -455,6 +460,7 @@ function TranscriptTurnImpl({
         (turn.sidechain ? " sidechain" : "") +
         (fromOperator ? " from-operator" : "") +
         (fromSchedule ? " from-schedule" : "") +
+        (fromQueue ? " from-schedule" : "") +
         (fromAutoResume || fromNotice ? " from-schedule" : "") +
         (fromPeer || fromMcp ? " from-peer" : "") +
         (chatProvider ? " from-chat" : "")
@@ -480,6 +486,11 @@ function TranscriptTurnImpl({
           >
             <Icon name={scheduleManual ? "play" : "clock"} />{" "}
             {tr(scheduleManual ? "mirror.from_schedule_manual" : "mirror.from_schedule")}
+          </span>
+        )}
+        {fromQueue && (
+          <span className="mt-op mt-sched" title={tr("mirror.from_queue_title")}>
+            <Icon name="checklist" /> {tr("mirror.from_queue")}
           </span>
         )}
         {fromAutoResume && (
@@ -608,6 +619,7 @@ function TranscriptTurnImpl({
                     baseDir={turn.cwd}
                     repo={caps.repo}
                     onOpenFile={caps.openFile}
+                    onOpenImage={caps.openImage}
                     workItemRefs={caps.workItemRefs}
           previewLinks={caps.previewLinks}
                     // A user bubble renders the block's text rather than its parts, so the root
@@ -632,6 +644,7 @@ function TranscriptTurnImpl({
               }}
             >
               {renderAssistantParts(turn.parts.slice(0, split.at), true)}
+              {caps.workNote?.(turn)}
             </WorkDisclosure>
             {/* Shared files the work produced, hoisted out of the closed disclosure and kept in
                 order just above the final answer. A shared file is a DELIVERABLE, and the
@@ -646,7 +659,10 @@ function TranscriptTurnImpl({
             {renderAssistantParts(turn.parts.slice(split.at), false, split.at)}
           </>
         ) : (
-          renderAssistantParts(turn.parts)
+          <>
+            {renderAssistantParts(turn.parts)}
+            {caps.workNote?.(turn)}
+          </>
         )}
       </div>
       {/* Files this reply edited, as chips — the answer to "which one did it just change"
@@ -717,7 +733,7 @@ function TranscriptTurnImpl({
         {txOffered && tx && (
           <button
             type="button"
-            className={"ghost xs mt-translate" + (txShown ? " on" : "")}
+            className={"ghost xs mt-translate" + (txShown ? " mt-translate--on" : "")}
             title={tr(txShown ? "mirror.translate_off_title" : "mirror.translate_title")}
             disabled={tx.busy(txKey)}
             onClick={() => tx.toggle(txKey, txTexts)}

@@ -64,6 +64,18 @@ func TestAuditActionTarget(t *testing.T) {
 		{"POST", "/api/aws-confirm/0123456789abcdef01234567/deny?profile=prod-admin&session=s1", "", "aws.use.deny",
 			"0123456789abcdef01234567 (profile hint: prod-admin, session hint: s1)", true},
 		{"GET", "/api/aws-confirm", "", "", "", false},
+		{"POST", "/api/connections/unusable/remove", "", "connection.unusable.remove", "", true},
+		{"GET", "/api/connections/unusable", "", "", "", false},
+		// ADR 0142 decisions 1 and 3: making and renaming a space are audited; listing them is a read.
+		{"POST", "/api/spaces", "", "space.create", "", true},
+		{"PATCH", "/api/spaces/q3-abc123", "", "space.rename", "q3-abc123", true},
+		{"PATCH", "/api/spaces/Not-A-Folder", "", "space.rename", "", true},
+		// The Agent's folder names are at most 48 characters; a longer one is no target.
+		{"PATCH", "/api/spaces/" + strings.Repeat("a", 48), "", "space.rename", strings.Repeat("a", 48), true},
+		{"PATCH", "/api/spaces/" + strings.Repeat("a", 49), "", "space.rename", "", true},
+		{"DELETE", "/api/spaces/q3-abc123", "", "space.delete", "q3-abc123", true},
+		{"DELETE", "/api/spaces/Not-A-Folder", "", "space.delete", "", true},
+		{"GET", "/api/spaces", "", "", "", false},
 		{"GET", "/api/aws-login", "", "", "", false},
 		// ADR 0107 decision 3: the presses, the cancel and the code; the code route names the
 		// attempt by its reference only. Polls and lists are reads.
@@ -79,6 +91,8 @@ func TestAuditActionTarget(t *testing.T) {
 		// #2883: fs, git and session changes the relays used to leave unrecorded.
 		{"POST", "/api/sessions/s1/archive", "s1", "session.archive", "s1", true},
 		{"POST", "/api/sessions/s1/restore", "s1", "session.restore", "s1", true},
+		// #5354: the target comes from the answer (archivedStoppedAudit), never the body.
+		{"POST", "/api/sessions/archive-stopped", "", "session.archive_stopped", "", true},
 		{"POST", "/api/sessions/s1/recreate", "s1", "session.recreate", "s1", true},
 		{"POST", "/api/sessions/s1/start", "s1", "session.start", "s1", true},
 		{"POST", "/api/sessions/s1/rename-branch", "s1", "session.rename_branch", "s1", true},
@@ -119,6 +133,9 @@ func TestAuditActionTarget(t *testing.T) {
 		r := httptest.NewRequest(c.method, c.target, nil)
 		if c.name != "" {
 			r.SetPathValue("name", c.name)
+		}
+		if folder, ok := strings.CutPrefix(c.target, "/api/spaces/"); ok {
+			r.SetPathValue("folder", folder)
 		}
 		if strings.Contains(c.target, "/attempts/abc") {
 			r.SetPathValue("attempt", "abc")
@@ -221,5 +238,29 @@ func TestRemovedAnyOnlyForAnswersThatListRemovals(t *testing.T) {
 		if got := removedAny([]byte(body)); got != want {
 			t.Errorf("%s: got %v want %v", body, got, want)
 		}
+	}
+}
+
+// The bulk archive is audited only when it archived something, naming only the archived sessions
+// and only in the session slug's shape (#5354).
+func TestArchiveStoppedAuditReadsTheAnswer(t *testing.T) {
+	for body, want := range map[string]bool{
+		`{"results":[{"name":"a1","outcome":"skipped","reason":"live"}],"archived":0,"skipped":1}`: false,
+		`{"results":[{"name":"a1","outcome":"archived"}],"archived":1}`:                            true,
+		`not json`: false,
+	} {
+		if got := archivedAnyStopped([]byte(body)); got != want {
+			t.Errorf("archivedAnyStopped(%s) = %v, want %v", body, got, want)
+		}
+	}
+	body := `{"results":[{"name":"a1","outcome":"archived"},{"name":"b2","outcome":"skipped","reason":"live"},` +
+		`{"name":"bad name;x","outcome":"archived"},{"name":"c3","outcome":"failed","reason":"disk full"},` +
+		`{"name":"d4","outcome":"archived"}],"archived":3,"skipped":1,"failed":1}`
+	target, detail := archivedStoppedAudit([]byte(body))
+	if target != "a1 d4" || detail != "archived=3 skipped=1 failed=1" {
+		t.Errorf("audit = %q / %q, want \"a1 d4\" / \"archived=3 skipped=1 failed=1\"", target, detail)
+	}
+	if target, detail := archivedStoppedAudit([]byte("not json")); target != "" || detail != "unknown" {
+		t.Errorf("unreadable answer: %q / %q", target, detail)
 	}
 }

@@ -1,0 +1,313 @@
+/* The Memory view of the left pane (ADR 0141). Dense rows in the rail idiom of the memo queue and
+   schedules: the name on one line, one muted line under it, ellipsis rather than wrapping, since the
+   pane is 320px wide. */
+
+.memrail {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 8px;
+}
+
+/* Pinned under the Memories head (--sec-head-h, published by Section); its own height is
+   published as --memrail-filter-h for the group heads below. z-index descends: head 3, filter 2,
+   group heads 1. */
+.memrail-filter {
+  position: sticky;
+  top: var(--sec-head-h, 34px);
+  z-index: 2;
+  background: var(--leftpane-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 8px 8px;
+}
+.memrail-filter input[type="search"],
+.memrail-filter select {
+  width: 100%;
+  min-width: 0;
+  font-size: 12px;
+}
+.memrail-selects {
+  display: flex;
+  gap: 6px;
+}
+.memrail-selects > select {
+  flex: 1 1 0;
+}
+
+.memrail-chips {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.memrail-chip,
+.memrail-toggle {
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.memrail-chip.memrail-chip--active,
+.memrail-toggle.memrail-toggle--active {
+  color: var(--fg);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.memrail-chip:focus-visible,
+.memrail-toggle:focus-visible,
+.memrail-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.memrail-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.memrail-row {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  min-width: 0;
+  padding: 4px 10px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+.memrail-row:hover {
+  background: var(--hover, rgba(127, 127, 127, 0.08));
+}
+.memrail-row.memrail-row--active {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.memrail-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.memrail-row.gone .memrail-name {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.memrail-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+.memrail-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.memrail-pin {
+  flex: none;
+  color: var(--accent);
+  font-size: 12px;
+}
+.memrail-status {
+  flex: none;
+}
+/* One pill per type, the hue from an existing theme token. The text mixes 60% of the hue into
+   --fg and the tint is 10%, which keeps every type at 5.4:1 or better on the plain row and on the
+   selected row (accent 16%) in both themes (computed from the token values; the bare token on its
+   own tint fell to 3.5-4.4:1). An unknown type stays neutral. */
+.memrail-type {
+  flex: none;
+  font-size: 10.5px;
+  line-height: 1.5;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--badge, var(--muted)) 55%, transparent);
+  background: color-mix(in srgb, var(--badge, var(--muted)) 10%, transparent);
+  color: color-mix(in srgb, var(--badge, var(--muted)) 60%, var(--fg));
+}
+.memrail-type.t-user {
+  --badge: var(--accent);
+}
+.memrail-type.t-feedback {
+  --badge: var(--warn);
+}
+.memrail-type.t-project {
+  --badge: var(--ok);
+}
+.memrail-type.t-reference {
+  --badge: var(--peer);
+}
+.memrail-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Leaves a gap so a group's last row is not glued to the next head. */
+.memrail-group {
+  margin-bottom: 8px;
+}
+.memrail-group-head {
+  position: sticky;
+  top: calc(var(--sec-head-h, 34px) + var(--memrail-filter-h, 0px));
+  z-index: 1;
+  width: 100%;
+  padding: 6px 10px 2px;
+  border: none;
+  background: var(--leftpane-bg);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.memrail-group-head:hover {
+  color: var(--fg);
+}
+.memrail-group-head:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.memrail-group-chev {
+  flex: none;
+}
+.memrail-group-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.memrail-group-count {
+  flex: none;
+  font-weight: 400;
+}
+
+.memrail-note {
+  margin: 0;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--muted);
+  list-style: none;
+}
+.memrail-note.memrail-note--warn {
+  color: var(--warn);
+}
+
+.memrail-link {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 6px 10px 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  cursor: pointer;
+}
+.memrail-link:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+/* One proposal opened from the view: the detail takes the pane's whole width. */
+.mview-back {
+  align-self: flex-start;
+  margin-bottom: 8px;
+}
+
+/* One memory in a pane of its own (ADR 0141 decision 4): the file viewer's shape, a head band and
+   a body that scrolls; in edit mode the form sits above an editor that takes the rest. */
+.mentry {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.mentry-where {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 12px;
+}
+.mentry-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.mentry-form {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mentry-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: flex-end;
+}
+.mentry-fields label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.mentry-desc {
+  flex: 1 1 260px;
+}
+.mentry-fields input,
+.mentry-fields select {
+  font-size: 13px;
+}
+.mentry-editor {
+  flex: 1;
+  min-height: 240px;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.mentry-meta {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 12px;
+  margin: 0;
+  font-size: 12px;
+}
+.mentry-meta dt {
+  color: var(--muted);
+}
+.mentry-meta dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.mentry-desc-read {
+  margin: 0;
+  color: var(--muted);
+}
+.mentry-history {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}

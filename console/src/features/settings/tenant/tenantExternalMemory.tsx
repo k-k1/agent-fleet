@@ -6,7 +6,9 @@
 // every member's setting still starts off. The server owns the answer; this screen shows what it
 // stores and never infers it.
 import { useCallback, useEffect, useState } from "react";
-import { api, apiJSON, errText } from "../../../core/api/client.ts";
+import { errText } from "../../../core/api/client.ts";
+import { isOk } from "../api.ts";
+import { getTenantExternalMemory, putTenantExternalMemory } from "./tenantApi.ts";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 
@@ -16,12 +18,11 @@ export function TenantExternalMemoryView({ slug }: { slug: string }) {
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
-  const path = `api/admin/tenants/${encodeURIComponent(slug)}/external-memory`;
 
   const load = useCallback(async () => {
     try {
-      const d = await api(path);
-      if (d && !d.error && typeof d.enabled === "boolean") {
+      const d = await getTenantExternalMemory(slug);
+      if (isOk(d) && typeof d.enabled === "boolean") {
         setEnabled(d.enabled);
         setFailed(false);
         return;
@@ -30,7 +31,7 @@ export function TenantExternalMemoryView({ slug }: { slug: string }) {
       /* falls through to the failed note */
     }
     setFailed(true);
-  }, [path]);
+  }, [slug]);
   useEffect(() => {
     load();
   }, [load]);
@@ -39,12 +40,12 @@ export function TenantExternalMemoryView({ slug }: { slug: string }) {
     if (next === enabled) return;
     setBusy(true);
     try {
-      const res = await apiJSON(path, "PUT", { enabled: next });
-      if (res?.error) {
+      const res = await putTenantExternalMemory(slug, next);
+      if (res && !isOk(res)) {
         toast(errText(res.error));
         return;
       }
-      setEnabled(res?.enabled ?? next);
+      setEnabled(isOk(res) ? (res.enabled ?? next) : next);
     } catch {
       toast(tr("tenant.ext_memory_save_failed"));
     } finally {
@@ -57,7 +58,7 @@ export function TenantExternalMemoryView({ slug }: { slug: string }) {
       <h4>{tr("tenant.ext_memory_title")}</h4>
       <p className="admin-hint">{tr("tenant.ext_memory_note")}</p>
       {enabled === null ? (
-        <p className={failed ? "admin-hint warn" : "muted"}>
+        <p className={failed ? "admin-hint admin-hint--warn" : "muted"}>
           {failed ? tr("tenant.ext_memory_load_failed") : tr("common.loading")}
         </p>
       ) : (
@@ -67,7 +68,7 @@ export function TenantExternalMemoryView({ slug }: { slug: string }) {
               type="button"
               role="radio"
               aria-checked={enabled}
-              className={"seg-btn" + (enabled ? " active" : "")}
+              className={"seg-btn" + (enabled ? " seg-btn--active" : "")}
               disabled={busy}
               onClick={() => put(true)}
             >
@@ -77,7 +78,7 @@ export function TenantExternalMemoryView({ slug }: { slug: string }) {
               type="button"
               role="radio"
               aria-checked={!enabled}
-              className={"seg-btn" + (!enabled ? " active" : "")}
+              className={"seg-btn" + (!enabled ? " seg-btn--active" : "")}
               disabled={busy}
               onClick={() => put(false)}
             >

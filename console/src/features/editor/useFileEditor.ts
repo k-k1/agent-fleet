@@ -5,6 +5,7 @@ import {
   suggestEdit,
   type EditableFile,
   type FileProbeResult,
+  type PutFileResult,
 } from "./api.ts";
 import {
   CLEAN_PHASES,
@@ -46,6 +47,33 @@ import {
 } from "./dirtyRegistry.ts";
 import { errText } from "../../core/api/client.ts";
 
+/** Where the buffer's text comes from and goes to. `path` is the pane's identity for the thing
+ *  edited (a file path for the default adapter, any stable key for another).
+ *
+ *  Contract the model enforces, which the adapter must meet:
+ *  - `revision` is `revisionOf(content)` (`sha256:` plus the content hash), never an ETag or a
+ *    counter: the model compares it with the hash of the buffer. A store with its own CAS token
+ *    keeps the mapping inside the adapter.
+ *  - A save on a stale base answers `{ok:false, status:409, error:{code:"revision_conflict"}}`,
+ *    which starts the conflict flow (it then calls `load`).
+ *  - A save whose outcome is unknown (the store may have committed) must throw, or answer
+ *    `write_state_unknown` / an `http_5xx` code; any other `ok:false` is a confirmed failure and
+ *    the buffer is kept against the old base without re-reading. */
+export interface FileEditorIO {
+  /** The buffer may be dropped while a save's outcome cannot be confirmed (the member is asked
+   *  first): for a store whose saves of this text are refused if it had landed. */
+  discardUnconfirmed?: boolean;
+  load(path: string): Promise<EditableFile>;
+  save(path: string, content: string, baseRevision: string): Promise<PutFileResult>;
+}
+
+/** Working-copy files through the file API; what every caller without an adapter gets. The
+ *  calls are made through the imports at call time, never captured. */
+export const fileEditorIO: FileEditorIO = {
+  load: (path) => getEditableFile(path),
+  save: (path, content, baseRevision) => putFile(path, content, baseRevision),
+};
+
 interface InitialEditableFile {
   path: string;
   content: string;
@@ -69,8 +97,11 @@ interface EditorSlot {
   recovery: RecoveryCoordinator;
   mounted: number;
   listeners: Set<(model: FileEditorModel | null) => void>;
-  /** The newest mounted hook's save / discard; they stay bound to this slot after it unmounts. */
+  /** Save / discard bound to this slot and to `io`, whatever a hook points at: they serve the
+   *  close / reload guards after the hook unmounted or moved to another memory. */
   api: { save(): Promise<boolean>; discard(signal?: AbortSignal): Promise<boolean> } | null;
+  /** The adapter this slot was opened with (the latest mounted hook's), for the guard's calls. */
+  io: FileEditorIO | null;
   unregister: (() => void) | null;
 }
 
@@ -88,6 +119,7 @@ function newSlot(key: string, path: string, model: FileEditorModel | null): Edit
     mounted: 0,
     listeners: new Set(),
     api: null,
+    io: null,
     unregister: null,
   };
 }
@@ -106,6 +138,16 @@ function releaseIfIdle(slot: EditorSlot): void {
   slot.recovery.invalidate();
   slot.unregister?.();
   slot.unregister = null;
+}
+
+/** The unsaved buffer a pane holds for `path`, shaped as the file it rests on. A caller that can
+ *  lose its fetched file (a failed re-read, a retarget) passes this to the hook instead of
+ *  `null`: a hook that leaves a slot with unsaved work and no older mount behind it leaves the
+ *  close / reload guards with nothing that can save or discard it. The revision is the buffer's
+ *  base, so the hook sees no external change in it. */
+export function heldEditorBuffer(paneId: string, path: string): InitialEditableFile | null {
+  const model = slots.get(slotKey(paneId, path))?.model.current;
+  return model?.dirty ? { path, content: model.content, revision: model.baseDiskRevision } : null;
 }
 
 /** Test hook. */
@@ -147,7 +189,11 @@ function remoteFromFile(
   );
 }
 
-export function useFileEditor(paneId: string, initial: InitialEditableFile | null) {
+export function useFileEditor(paneId: string, initial: InitialEditableFile | null, io: FileEditorIO = fileEditorIO) {
+  // Read at call time: the guards' save / discard outlive a render and must use the adapter of
+  // the hook that registered them, not the one of the render that created the callback.
+  const ioRef = useRef(io);
+  ioRef.current = io;
   const initialPath = initial?.path;
   // Keyed on the path, not the object: a refetch of the same file keeps the buffer.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -166,25 +212,28 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
   const mergeMineRef = refs.mergeMine;
   const recoveryRef = refs.recovery;
 
-  const setModel = useCallback((next: FileEditorModel) => {
-    const target = slotRef.current;
+  // Writes into a given slot. A save and its recoveries run on the slot the save started on,
+  // never on whichever slot the hook points at when the answer arrives: a pane that went to
+  // another memory and back would otherwise leave this one in `saving` for good.
+  const setModelOn = useCallback((target: EditorSlot, next: FileEditorModel) => {
     target.model.current = next;
     notifyDirtyEditorChanged();
     for (const listener of target.listeners) listener(next);
     // Unmounted, this is the guard's save / discard, or a save that outlived the view.
     releaseIfIdle(target);
   }, []);
+  const setModel = useCallback((next: FileEditorModel) => setModelOn(slotRef.current, next), [setModelOn]);
 
-  const recoverConflict = useCallback((): Promise<void> => {
-    const current = modelRef.current;
+  const runConflictRecovery = useCallback((owner: EditorSlot, io: FileEditorIO): Promise<void> => {
+    const current = owner.model.current;
     if (!current) return Promise.resolve();
     const path = current.path;
     const baseDiskRevision = current.baseDiskRevision;
-    return recoveryRef.current!.run(
+    return owner.recovery.run(
       `conflict:${path}:${baseDiskRevision}`,
       async () => {
         try {
-          const remote = remoteFromFile(await getEditableFile(path));
+          const remote = remoteFromFile(await io.load(path));
           if (remote.path !== path) throw new Error("path mismatch");
           return { ok: true as const, remote };
         } catch (error) {
@@ -192,24 +241,26 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
         }
       },
       (result) => {
-        const latest = modelRef.current;
+        const latest = owner.model.current;
         if (
           !latest ||
           latest.path !== path ||
           latest.baseDiskRevision !== baseDiskRevision ||
           !["saving", "conflict", "conflict_remote_unavailable"].includes(latest.phase)
         ) return;
-        setModel(
+        setModelOn(
+          owner,
           result.ok
             ? conflictFound(latest, result.remote)
             : conflictUnavailable(latest, result.message),
         );
       },
     );
-  }, [setModel]);
+  }, [setModelOn]);
+  const recoverConflict = useCallback((): Promise<void> => runConflictRecovery(slotRef.current, ioRef.current), [runConflictRecovery]);
 
-  const recoverUnknown = useCallback((snapshot?: SaveSnapshot): Promise<void> => {
-    const current = modelRef.current;
+  const runUnknownRecovery = useCallback((owner: EditorSlot, io: FileEditorIO, snapshot?: SaveSnapshot): Promise<void> => {
+    const current = owner.model.current;
     const sent = snapshot || current?.saveSnapshot;
     if (!current || !sent) return Promise.resolve();
     const path = current.path;
@@ -218,11 +269,11 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
       sent.bufferRevision,
       sent.baseDiskRevision,
     ].join(":");
-    return recoveryRef.current!.run(
+    return owner.recovery.run(
       `unknown:${path}:${snapshotKey}`,
       async () => {
         try {
-          const remote = remoteFromFile(await getEditableFile(path));
+          const remote = remoteFromFile(await io.load(path));
           if (remote.path !== path) throw new Error("path mismatch");
           return { ok: true as const, remote };
         } catch (error) {
@@ -230,7 +281,7 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
         }
       },
       (result) => {
-        const latest = modelRef.current;
+        const latest = owner.model.current;
         const latestSnapshot = latest?.saveSnapshot;
         if (
           !latest ||
@@ -241,7 +292,8 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
           latestSnapshot.bufferRevision !== sent.bufferRevision ||
           latestSnapshot.baseDiskRevision !== sent.baseDiskRevision
         ) return;
-        setModel(
+        setModelOn(
+          owner,
           observeUnknown(
             latest,
             result.ok
@@ -251,11 +303,15 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
         );
       },
     );
-  }, [setModel]);
+  }, [setModelOn]);
+  const recoverUnknown = useCallback(
+    (snapshot?: SaveSnapshot): Promise<void> => runUnknownRecovery(slotRef.current, ioRef.current, snapshot),
+    [runUnknownRecovery],
+  );
 
-  const save = useCallback(async (): Promise<boolean> => {
-    if (savingRef.current) return savingRef.current;
-    const current = modelRef.current;
+  const saveOn = useCallback(async (owner: EditorSlot, io: FileEditorIO): Promise<boolean> => {
+    if (owner.saving.current) return owner.saving.current;
+    const current = owner.model.current;
     if (!current || !current.dirty) return true;
     let saving: FileEditorModel;
     let snapshot: SaveSnapshot;
@@ -264,47 +320,42 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
     } catch {
       return false;
     }
-    setModel(saving);
+    setModelOn(owner, saving);
+    // `io` is the adapter of the memory this save is for: the hook may point at another one by the
+    // time a recovery read is needed, and that adapter would read the wrong thing.
     const operation = (async () => {
       try {
-        const result = await putFile(snapshot.path, snapshot.content, snapshot.baseDiskRevision);
-        // The hook moved to another file while the PUT was out: its refs now read that file's
-        // buffer, which must not take this save's outcome. The save's own slot stays dirty
-        // and guarded.
-        if (modelRef.current?.path !== snapshot.path) return false;
+        const result = await io.save(snapshot.path, snapshot.content, snapshot.baseDiskRevision);
+        // The outcome lands on the slot the save started on, whatever the hook points at now.
         if (result.ok) {
           try {
             if (result.path !== snapshot.path) throw new Error("save response path mismatch");
-            const next = saveSucceeded(modelRef.current!, snapshot, result.revision);
-            if (!next.dirty) mergeMineRef.current = null;
-            setModel(next);
+            const next = saveSucceeded(owner.model.current!, snapshot, result.revision);
+            if (!next.dirty) owner.mergeMine.current = null;
+            setModelOn(owner, next);
           } catch (error) {
-            setModel(saveStateUnknown(modelRef.current!, snapshot, String(error)));
-            await recoverUnknown(snapshot);
+            setModelOn(owner, saveStateUnknown(owner.model.current!, snapshot, String(error)));
+            await runUnknownRecovery(owner, io, snapshot);
           }
         } else if (result.status === 409 && result.error.code === "revision_conflict") {
-          await recoverConflict();
+          await runConflictRecovery(owner, io);
         } else if (
           result.error.code === "write_state_unknown" ||
           /^http_5\d\d$/.test(result.error.code)
         ) {
-          setModel(saveStateUnknown(modelRef.current!, snapshot, result.error.message));
-          await recoverUnknown(snapshot);
+          setModelOn(owner, saveStateUnknown(owner.model.current!, snapshot, result.error.message));
+          await runUnknownRecovery(owner, io, snapshot);
         } else {
-          setModel(saveFailed(modelRef.current!, errText(result.error)));
+          setModelOn(owner, saveFailed(owner.model.current!, errText(result.error)));
         }
       } catch (error) {
-        if (modelRef.current?.path !== snapshot.path) return false; // moved away, as above
         // A thrown transport failure may have lost a response after the Agent
         // committed the rename. It is never treated as an ordinary failed save.
-        setModel(saveStateUnknown(modelRef.current!, snapshot, String(error)));
-        await recoverUnknown(snapshot);
+        setModelOn(owner, saveStateUnknown(owner.model.current!, snapshot, String(error)));
+        await runUnknownRecovery(owner, io, snapshot);
       }
-      return !modelRef.current?.dirty;
+      return !owner.model.current?.dirty;
     })();
-    // The slot the save started on: if the hook moves to another file meanwhile, clearing the
-    // marker there would leave this one pending, and never released.
-    const owner = slotRef.current;
     owner.saving.current = operation;
     try {
       return await operation;
@@ -312,7 +363,8 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
       owner.saving.current = null;
       releaseIfIdle(owner);
     }
-  }, [recoverConflict, recoverUnknown, setModel]);
+  }, [runConflictRecovery, runUnknownRecovery, setModelOn]);
+  const save = useCallback((): Promise<boolean> => saveOn(slotRef.current, ioRef.current), [saveOn]);
 
   const edit = useCallback((content: string) => {
     const current = modelRef.current;
@@ -320,8 +372,8 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
     setModel(editBuffer(current, content));
   }, [setModel]);
 
-  const discard = useCallback(async (signal?: AbortSignal): Promise<boolean> => {
-    const requested = modelRef.current;
+  const discardOn = useCallback(async (owner: EditorSlot, io: FileEditorIO, signal?: AbortSignal): Promise<boolean> => {
+    const requested = owner.model.current;
     if (!requested) return true;
     if (signal?.aborted) return false;
     const path = requested.path;
@@ -332,46 +384,54 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
       // discard target. The waits themselves are cancellable: when the guard
       // request aborts (Back/cancel while this discard is pending), the
       // navigation was already refused, so the buffer must never be cleaned.
-      if (savingRef.current) await savingRef.current;
+      if (owner.saving.current) await owner.saving.current;
       if (signal?.aborted) return false;
-      let current = modelRef.current;
+      let current = owner.model.current;
       if (!current || current.path !== path) return false;
 
       if (
         current.phase === "save_state_unknown" &&
         (!current.unknownObservation || current.unknownObservation.kind === "unavailable")
       ) {
-        await recoverUnknown();
+        await runUnknownRecovery(owner, io);
       } else if (current.phase === "conflict_remote_unavailable") {
-        await recoverConflict();
+        await runConflictRecovery(owner, io);
       }
       if (signal?.aborted) return false;
-      current = modelRef.current;
+      current = owner.model.current;
       if (!current || current.path !== path) return false;
 
-      mergeMineRef.current = null;
-      setModel(discardToBase(current));
+      // Another discard of the same buffer waited on the same save / read and finished first:
+      // the buffer is already clean, which is what this one was asked for.
+      if (!current.dirty && current.bufferGeneration !== requested.bufferGeneration) return true;
+      // Text typed while the saves and reads above were out is newer than the decision to drop
+      // the buffer: it stays, and the guard / button answers "not discarded".
+      if (current.bufferGeneration !== requested.bufferGeneration || current.bufferRevision !== requested.bufferRevision) return false;
+
+      owner.mergeMine.current = null;
+      setModelOn(owner, discardToBase(current, !!io.discardUnconfirmed));
       return true;
     } catch {
       // Without a verified live snapshot, marking the buffer clean would invent
       // a disk base. Keep the guard open so the user can retry or cancel.
       return false;
     }
-  }, [recoverConflict, recoverUnknown, setModel]);
+  }, [runConflictRecovery, runUnknownRecovery, setModelOn]);
+  const discard = useCallback((signal?: AbortSignal): Promise<boolean> => discardOn(slotRef.current, ioRef.current, signal), [discardOn]);
 
   useEffect(() => {
-    const previous = slot.api;
-    const api = { save, discard };
-    slot.api = api;
-    return () => {
-      // Unmounted, these callbacks stay bound to this slot and keep serving its guard. But a
-      // hook moving to another file (the render already pointed slotRef there) takes them
-      // along: left with unsaved work, this slot goes back to the api it had before (an
-      // unmounted hook's, still bound to it) or to none, which the guard treats as unable to
-      // proceed.
-      if (slot.api === api && slotRef.current !== slot) slot.api = previous;
+    slot.io = io;
+  }, [slot, io]);
+
+  // Bound to this slot and its adapter, never to the hook's current pointer: when the hook moves
+  // to another memory (or unmounts) a failed save or text added after a send must still be
+  // savable / discardable from the guard.
+  useEffect(() => {
+    slot.api = {
+      save: () => saveOn(slot, slot.io ?? ioRef.current),
+      discard: (signal) => discardOn(slot, slot.io ?? ioRef.current, signal),
     };
-  }, [slot, save, discard]);
+  }, [slot, saveOn, discardOn]);
 
   useEffect(() => {
     const listener = (next: FileEditorModel | null) => setReactModel(next);
@@ -442,27 +502,38 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
   // buffer holds no edits, so fetch the full body and rebuild the model on it.
   // Returns the fetched file when the model actually followed, so the caller
   // can refresh its own copy of the pane data from the same response.
-  const followExternalChange = useCallback(async (): Promise<EditableFile | null> => {
+  const followSeq = useRef(0);
+  const followFlight = useRef<{ slot: EditorSlot; key: string; promise: Promise<EditableFile | null> } | null>(null);
+  const runFollow = useCallback(async (confirmBase: boolean): Promise<EditableFile | null> => {
+    // A follow for another observation supersedes this one: its answer may be older than the one
+    // already applied, on the success and on the error side alike.
+    const seq = ++followSeq.current;
+    // The slot this GET was made for: a pane that went to another file and back has a new clean
+    // buffer on the same path, which this GET's answer (either side) must not touch.
+    const startSlot = slotRef.current;
     const current = modelRef.current;
     if (!current || savingRef.current || !isCleanForFollow(current)) return null;
     const path = current.path;
     try {
-      const file = await getEditableFile(path);
+      const file = await ioRef.current.load(path);
       const remote = remoteFromFile(file);
       if (remote.path !== path) return null;
       const latest = modelRef.current;
       // Typing or a save that started while the GET was in flight wins; the
       // next probe re-observes and reports the change as an advisory instead.
-      if (!latest || latest.path !== path || savingRef.current || !isCleanForFollow(latest)) return null;
+      if (!latest || slotRef.current !== startSlot || latest.path !== path || savingRef.current || !isCleanForFollow(latest) || seq !== followSeq.current) return null;
       if (remote.revision === latest.baseDiskRevision) {
         if (latest.externalObservation) setModel(observeExternal(latest, null));
-        return null;
+        // The buffer already rests on what was read. Only a caller that asked (an edit form held
+        // while the body lags) is told so; the others take a returned file as a follow and
+        // refresh their data from it.
+        return confirmBase ? file : null;
       }
       setModel(followExternal(latest, remote));
       return file;
     } catch (error) {
       const latest = modelRef.current;
-      if (!latest || latest.path !== path || !isCleanForFollow(latest)) return null;
+      if (!latest || slotRef.current !== startSlot || latest.path !== path || !isCleanForFollow(latest) || seq !== followSeq.current) return null;
       const code = error instanceof Error ? error.message : "";
       // The full GET can disagree with the probe (§7.5): the file may have
       // become uneditable or vanished in between. Those become advisories;
@@ -477,13 +548,37 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
       return null;
     }
   }, [setModel]);
+  // The same observation of the same file shares the GET in flight: a slow GET that a periodic probe
+  // keeps re-asking must still be allowed to finish.
+  const followExternalChange = useCallback(
+    (observed: string, observation = "", confirmBase = false): Promise<EditableFile | null> => {
+      const key = `${modelRef.current?.path}|${observed}|${observation}|${confirmBase}`;
+      const flight = followFlight.current;
+      // Of this slot only: a pane that went to another file and back has a new buffer, which must
+      // not wait for (and take the answer of) a GET made for the old one.
+      if (flight && flight.slot === slotRef.current && flight.key === key) return flight.promise;
+      const promise = runFollow(confirmBase);
+      followFlight.current = { slot: slotRef.current, key, promise };
+      void promise.finally(() => {
+        if (followFlight.current?.promise === promise) followFlight.current = null;
+      });
+      return promise;
+    },
+    [runFollow],
+  );
 
   // Route one probe observation into the model (docs/log/44 §7.3–§7.5). Advisory
   // by contract: apart from the clean auto-follow, the phase never moves.
   const applyProbeResult = useCallback(
-    async (result: FileProbeResult): Promise<EditableFile | null> => {
+    async (result: FileProbeResult, opts?: { confirmBase?: boolean }): Promise<EditableFile | null> => {
       const current = modelRef.current;
       if (!current || savingRef.current) return null;
+      // An observation that needs no GET still outranks a follow GET started earlier: that GET's
+      // late answer describes an older moment and must not overwrite it.
+      if (result.kind !== "unavailable" && !(result.kind === "revision" && isCleanForFollow(current) && result.revision !== current.baseDiskRevision)) {
+        followSeq.current++;
+        followFlight.current = null;
+      }
       switch (result.kind) {
         case "unavailable":
           return null;
@@ -503,7 +598,7 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
             if (current.externalObservation) setModel(observeExternal(current, null));
             return null;
           }
-          if (isCleanForFollow(current)) return followExternalChange();
+          if (isCleanForFollow(current)) return followExternalChange(result.revision, result.observation, opts?.confirmBase);
           setModel(
             observeExternal(current, {
               kind: result.revision === current.bufferRevision ? "same_as_buffer" : "changed",
@@ -526,7 +621,7 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
     if (!current || current.phase !== "dirty" || savingRef.current) return;
     const path = current.path;
     try {
-      const remote = remoteFromFile(await getEditableFile(path));
+      const remote = remoteFromFile(await ioRef.current.load(path));
       if (remote.path !== path) throw new Error("path mismatch");
       const latest = modelRef.current;
       if (!latest || latest.path !== path || latest.phase !== "dirty") return;

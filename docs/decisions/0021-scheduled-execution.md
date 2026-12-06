@@ -195,3 +195,60 @@ work-item queries, fingerprint mode, the two caps, and a read-only "last checked
 stored spec from it. Still open: the cap-held-back notice, gate backoff, `stop_after_run` default, `refire_after`, and the
 live run (#3809).
 
+**Note (2026-11-14, ADR 0137):** [ADR 0137](0137-message-queues.md) amends decision 10, and the 2026-10-03 addendum's
+exclusion of "chaining one run's output into the next", for queue fires only. A queue fire's prompt is the queue's
+standing instruction, which a person registered, followed by the queued messages marked as data, or by the path of a
+file in the workspace that holds them when the batch is over the size cap or has attachments (0137 §5). Each message
+names its origin and reached the queue in one of three ways: the member wrote it, the member released it, or the
+member turned on that queue's standing switch for sessions they started, which is a guard rail and not a wall
+(0137 §3). A tidy step may rewrite those messages before the fire, by a call that has no tools and whose reply is
+validated (0137 §8). Schedules are unchanged: a schedule's prompt still carries only the fixed variables and
+`{{gate.refs}}`. Nothing of 0137 is built yet (#4148).
+
+**Note (2026-11-23, #4631):** the decision above is unchanged. `AF_SCHEDULE_TOKEN` is still set on the workspace
+environment, so any session process can reach `POST /internal/schedules`. What changed is what a write on that face
+does. A schedule created through the token starts held (`approval_pending`): the due query skips it, it does not wake
+a stopped workspace, and run-now is refused until the member approves it in the Console (`POST /api/schedules/{id}/approve`,
+member face only). A token-face edit that changes the run shape (prompt, spec, time zone, target, delivery, policies) or
+the gate puts an approved schedule back on hold; pause and resume do not. A generation counter makes an approval apply
+only to the version the member looked at. The token-face answer carries `approval_pending` and a warning, and the
+operator persona and tool descriptions tell the user that the schedule waits. The Fleet Operator is not told apart from
+a session (same token), so its schedules wait too (#4853).
+
+**Note (2026-11-26, #5212):** one write on the token face is no longer held: the Agent's usage-limit auto-resume booking.
+Held, the resume of a limited session never fired on its own, and a queue run that reached the limit kept its slot
+until a person approved a card that was already past its time. The exemption is not a flag the caller sets. The Agent
+posts `session`, `resume_at`, `agent_kind`, `locale` and `tz` to `POST /internal/schedules/limit-resume`, and the CP
+builds the row itself: `once`, `reuse` into that session, `missing_target_policy=fail`, `overlap_policy=skip`, `wake`,
+no report, no gate, one of two fixed prompts picked by `locale`, and a time no more than eight days ahead. The token
+does not say which session its caller is, so "that session" can only be any session of the member's own membership.
+Every other token write, including the same shape sent to `POST /internal/schedules`, stays held; delete needed no change,
+and a token cannot run-now or resume such a row, so it fires once at its time. The resume text opens with
+`[agent-fleet:notice kind=limit-resume reply=none]`, like the other automatic inputs, and says it carries no new
+instruction. Held rows an earlier Agent left, with exactly that shape and label, never run or shown, and a time inside
+the window counted from their creation, are released at CP start by a pass that is attempted once per database (approved when still ahead, deleted
+when past, both conditional on the version read). The pass claims a marker row first and is never run again, even after a
+crash, so a row it did not reach stays held; only wordings an earlier Agent sent and rows that existed at the claim count. Anything else stays held. An older Agent keeps booking through the generic route, and a newer Agent falls back to
+it when the CP lacks the dedicated one, so in both mixes the booking is held as before.
+
+**Note (2026-12-03, #5693):** the token face has one more read, `GET /internal/schedules/{id}/outcome`, so the Agent can
+learn whether its usage-limit resume ran and how it ended instead of guessing from the clock. A booking whose time has
+passed may still be waiting for a tick (a CP that was down or starting) or be inside the retry window. The answer is
+classified from one read of the schedule row:
+
+- `pending`: the row is armed (enabled, with a `next_run`, not held for approval), whatever its time. It does not say
+  that this CP runs a scheduler; `scheduler_off: true` says its scheduler is turned off (`AF_SCHEDULER_INTERVAL=0`).
+- `paused`: not armed, and either never run or armed again by a person after its last run and then stopped (run-now,
+  resume or approval, then pause). A new column, `rearmed_after_run`, records the second case. Only the writes that arm
+  a row set it (resume, run-now, approval, an edit that arms it, a moved time, a restore), and the scheduler clears it when
+  it records a run. A write that arms nothing new (an empty PATCH, a new label, an approval that leaves the row disabled,
+  an edit or resume that keeps an armed row's `next_run`) keeps the last run's result. It runs only
+  if a person acts.
+- Otherwise the result of the last run: `fired`, `skipped` (`skipped_*`, and `fired_noop`, which delivered nothing) or
+  `failed` (`error:*`, and any status this build does not know), with `status` and `fired_at`.
+
+The run history is not read: its rows are keyed by a one-second fire time two fires can share. The one correction only
+the history holds, a not-executed report, comes from the Agent itself. So `fired` is the CP's account of the fire: the
+Agent accepted the prompt, which for a Managed session may mean it queued it behind a running turn. Someone else's
+row, a missing one and a wake-only row answer 404 `not_found` in JSON. Any other answer, such as the bare 404 or the
+Console page of a CP without the route, is to be read as "unknown".

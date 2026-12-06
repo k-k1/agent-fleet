@@ -36,6 +36,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cloudruns"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionsearch"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
@@ -87,7 +88,7 @@ func agentContractFamilies() []contractFamily {
 			binding: sessionSearchHitBinding,
 			tsPath:  "../../console/src/features/keys/talkSearch.ts",
 			tsName:  "SessionSearchHit",
-			tsKeys:  keySet("session", "display", "kind", "repo", "archived", "idx", "role", "ts", "snippet", "score"),
+			tsKeys:  keySet("session", "display", "kind", "repo", "space", "dir", "branch", "archived", "idx", "role", "ts", "snippet", "score"),
 			tsOnly:  map[string]string{},
 			goOnly:  map[string]string{},
 		},
@@ -99,7 +100,7 @@ func agentContractFamilies() []contractFamily {
 			binding: cleanupManifestBinding,
 			tsPath:  "../../console/src/features/sessions/CleanupModal.tsx",
 			tsName:  "CleanupArchive",
-			tsKeys:  keySet("id", "at", "reason", "sessions", "branches", "worktree", "bytes"),
+			tsKeys:  keySet("id", "at", "reason", "sessions", "branches", "worktree", "space", "bytes", "bytesPartial"),
 			tsOnly:  map[string]string{},
 			goOnly:  map[string]string{},
 		},
@@ -156,7 +157,7 @@ func agentContractFamilies() []contractFamily {
 			binding: profileLoginStateBinding,
 			tsPath:  "../../console/src/features/awslogin/store.ts",
 			tsName:  "AwsProfileState",
-			tsKeys:  keySet("name", "label", "accountId", "roleName", "state", "source", "expiresAt", "expiring", "deadline", "signIn"),
+			tsKeys:  keySet("name", "label", "accountId", "roleName", "state", "source", "expiresAt", "expiring", "deadline", "signIn", "startUrl"),
 			tsOnly: map[string]string{
 				"deadline": "Intended: the store turns expiresInSec into a deadline on this browser's clock (deadlineFrom).",
 			},
@@ -205,6 +206,62 @@ func agentContractFamilies() []contractFamily {
 			tsPath:  "../../console/src/features/awsconfirm/store.ts",
 			tsName:  "AwsConfirmTarget",
 			tsKeys:  keySet("profile", "label", "accountId", "roleName", "region", "source"),
+			tsOnly:  map[string]string{},
+			goOnly:  map[string]string{},
+		},
+
+		// A tool call the MCP relay holds for a person's confirmation (ADR 0146 decision 6),
+		// GET /mcp-elicitations. The list's arguments go out as their text (mcpx), under the same key.
+		{
+			name:    "mcpreg.PendingElicitation",
+			goType:  reflect.TypeOf(mcpreg.PendingElicitation{}),
+			binding: pendingElicitationBinding,
+			tsPath:  "../../console/src/features/mcpelicit/store.ts",
+			tsName:  "McpElicitation",
+			tsKeys: keySet("id", "serverId", "server", "serverLabel", "origin", "tool", "session", "sessionVerified", "arguments", "toolParams", "inputs",
+				"createdAt", "deadline", "expiresInMs"),
+			tsOnly: map[string]string{
+				"expiresInMs": "Intended: mcpx's pendingElicitationWire adds it at GET time, and the store turns it into a time on the browser's monotonic clock.",
+			},
+			goOnly: map[string]string{},
+		},
+		{
+			name:    "mcpreg.ToolParam",
+			goType:  reflect.TypeOf(mcpreg.ToolParam{}),
+			binding: toolParamBinding,
+			tsPath:  "../../console/src/features/mcpelicit/store.ts",
+			tsName:  "McpElicitToolParam",
+			tsKeys:  keySet("name", "title"),
+			tsOnly:  map[string]string{},
+			goOnly:  map[string]string{},
+		},
+		{
+			name:    "mcpreg.ElicitInput",
+			goType:  reflect.TypeOf(mcpreg.ElicitInput{}),
+			binding: elicitInputBinding,
+			tsPath:  "../../console/src/features/mcpelicit/store.ts",
+			tsName:  "McpElicitInput",
+			tsKeys:  keySet("key", "message", "fields"),
+			tsOnly:  map[string]string{},
+			goOnly:  map[string]string{},
+		},
+		{
+			name:    "mcpreg.ElicitField",
+			goType:  reflect.TypeOf(mcpreg.ElicitField{}),
+			binding: elicitFieldBinding,
+			tsPath:  "../../console/src/features/mcpelicit/store.ts",
+			tsName:  "McpElicitField",
+			tsKeys:  keySet("name", "title", "required", "options"),
+			tsOnly:  map[string]string{},
+			goOnly:  map[string]string{},
+		},
+		{
+			name:    "mcpreg.ElicitOption",
+			goType:  reflect.TypeOf(mcpreg.ElicitOption{}),
+			binding: elicitOptionBinding,
+			tsPath:  "../../console/src/features/mcpelicit/store.ts",
+			tsName:  "McpElicitOption",
+			tsKeys:  keySet("value", "label"),
 			tsOnly:  map[string]string{},
 			goOnly:  map[string]string{},
 		},
@@ -408,7 +465,7 @@ var loginRequestBinding = map[string]string{
 var profileLoginStateBinding = map[string]string{
 	"Name": "name", "State": "state", "Source": "source", "Label": "label", "AccountID": "accountId",
 	"RoleName": "roleName", "ExpiresAt": "expiresAt", "ExpiresInSec": "expiresInSec", "Expiring": "expiring",
-	"SignIn": "signIn",
+	"SignIn": "signIn", "StartURL": "startUrl",
 }
 
 var signInStateBinding = map[string]string{
@@ -425,6 +482,19 @@ var confirmRequestBinding = map[string]string{
 	"ID": "id", "Session": "session", "Targets": "targets", "Commands": "commands", "FirstAt": "firstAt",
 	"LastAt": "lastAt", "ExpiresInSec": "expiresInSec",
 }
+
+var pendingElicitationBinding = map[string]string{
+	"ID": "id", "ServerID": "serverId", "ServerName": "server", "ServerLabel": "serverLabel", "Origin": "origin", "Tool": "tool",
+	"Session": "session", "SessionVerified": "sessionVerified", "Arguments": "arguments", "ToolParams": "toolParams", "Inputs": "inputs", "CreatedAt": "createdAt", "Deadline": "deadline",
+}
+
+var toolParamBinding = map[string]string{"Name": "name", "Title": "title"}
+
+var elicitInputBinding = map[string]string{"Key": "key", "Message": "message", "Fields": "fields"}
+
+var elicitFieldBinding = map[string]string{"Name": "name", "Title": "title", "Required": "required", "Options": "options"}
+
+var elicitOptionBinding = map[string]string{"Value": "value", "Label": "label"}
 
 var confirmTargetBinding = map[string]string{
 	"Profile": "profile", "Label": "label", "AccountID": "accountId", "RoleName": "roleName", "Region": "region",
@@ -457,12 +527,12 @@ var branchInfoBinding = map[string]string{
 
 var cleanupManifestBinding = map[string]string{
 	"ID": "id", "At": "at", "Reason": "reason", "Sessions": "sessions",
-	"Branches": "branches", "Worktree": "worktree", "Bytes": "bytes",
+	"Branches": "branches", "Worktree": "worktree", "Space": "space", "Bytes": "bytes", "BytesPartial": "bytesPartial",
 }
 
 var sessionSearchHitBinding = map[string]string{
-	"Session": "session", "Display": "display", "Kind": "kind", "Repo": "repo", "Archived": "archived",
-	"Idx": "idx", "Role": "role", "TS": "ts", "Snippet": "snippet", "Score": "score",
+	"Session": "session", "Display": "display", "Kind": "kind", "Repo": "repo", "Space": "space", "Dir": "dir",
+	"Branch": "branch", "Archived": "archived", "Idx": "idx", "Role": "role", "TS": "ts", "Snippet": "snippet", "Score": "score",
 }
 
 var browserAttachmentBinding = map[string]string{
@@ -474,7 +544,7 @@ func TestContractFamilies(t *testing.T) {
 	fams := agentContractFamilies()
 	// Guard the population being scanned (the #320 shape): a family that silently
 	// disappears is caught here.
-	if len(fams) != 21 {
+	if len(fams) != 26 {
 		t.Fatalf("only %d families - one has dropped out of the table (if you added one, fix the count too)", len(fams))
 	}
 	for _, f := range fams {

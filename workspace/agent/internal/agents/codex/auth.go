@@ -1,8 +1,10 @@
 package codex
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/credbind"
 	"net/http"
 	"os"
 	"os/exec"
@@ -14,6 +16,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 )
 
 // Codex auth is driven from the WebUI, like Claude: codex owns its credential file
@@ -136,6 +139,10 @@ type keyReq struct {
 // `codex login --with-api-key` (codex writes its own auth.json).
 // POST /connections/codex/api-key.
 func HandleAPIKey(w http.ResponseWriter, r *http.Request) {
+	if ref := agents.CredentialEntryRefusal(routes.RouteOpenAIAPI); ref != nil {
+		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
+		return
+	}
 	var req keyReq
 	if !httpx.DecodeJSON(w, r, &req) {
 		return
@@ -145,6 +152,11 @@ func HandleAPIKey(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_key", "key is required")
 		return
 	}
+	loginOp, began := agents.BeginLoginChange(w, routes.RouteChatGPTSubscription)
+	if !began {
+		return
+	}
+	defer loginOp.Finish()
 	cmd := exec.Command("codex", "login", "--with-api-key")
 	cmd.Stdin = strings.NewReader(key)
 	out, err := cmd.CombinedOutput()
@@ -170,21 +182,44 @@ var (
 // the URL + code. The device code expires in ~15 min.
 const flowTTL = 16 * time.Minute
 
-var flows = agents.NewFlowStore(flowTTL)
+var flows = agents.NewFlowStore(flowTTL).GuardLogins(routes.RouteChatGPTSubscription)
+
+// deviceLoginCmd is the device-auth process HandleDeviceStart launches under a staging
+// CODEX_HOME. The CLI contract test starts the same command.
+func deviceLoginCmd(stage string) *exec.Cmd {
+	cmd := exec.Command("codex", "login", "--device-auth")
+	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "CODEX_HOME="+stage)
+	return cmd
+}
 
 // HandleDeviceStart launches `codex login --device-auth`, scrapes the
 // verification URL + one-time code, and returns them with a flow_id the client
 // polls. The codex process is kept alive to do the OpenAI-side polling.
 // POST /connections/codex/device/start.
+//
+// codex signs in under a staging CODEX_HOME, never the live one: measured on 0.169.0,
+// `codex login --device-auth` deletes the existing auth.json as soon as it starts, so signing in
+// in place would drop a working login for a device code the user may never approve.
+// HandleDevicePoll installs the staged auth.json once the sign-in completes; until then the
+// current login stays in use, and an abandoned flow only removes its staging directory.
 func HandleDeviceStart(w http.ResponseWriter, r *http.Request) {
+	if ref := agents.CredentialEntryRefusal(routes.RouteChatGPTSubscription); ref != nil {
+		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
+		return
+	}
 	flows.Reap()
-	cmd := exec.Command("codex", "login", "--device-auth")
-	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
-	f, err := agents.StartFlow(cmd)
+	stage, err := newStagingHome()
 	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, "stage_failed", err.Error())
+		return
+	}
+	f, err := agents.StartFlow(deviceLoginCmd(stage))
+	if err != nil {
+		_ = os.RemoveAll(stage)
 		httpx.WriteErr(w, http.StatusInternalServerError, "pty_failed", err.Error())
 		return
 	}
+	agents.Stage(f, stage)
 
 	url := f.WaitFor(urlRe, 20*time.Second)
 	if url == "" {
@@ -205,34 +240,50 @@ type pollReq struct {
 }
 
 // HandleDevicePoll reports whether the device-auth login has completed. On
-// success it tears down the flow; codex has written auth.json by then.
+// success it installs the staged auth.json and tears down the flow.
 // POST /connections/codex/device/poll.
 func HandleDevicePoll(w http.ResponseWriter, r *http.Request) {
 	var req pollReq
 	if !httpx.DecodeJSON(w, r, &req) {
 		return
 	}
-	if loggedIn() {
-		// stored: this call consumed a live flow, i.e. it is the one that saw the sign-in
-		// finish. A repeat, or a poll with no flow while already signed in, says connected
-		// without it; the Control Plane audits only the former.
-		stored := false
-		if f := flows.Take(req.FlowID); f != nil {
-			f.Close()
-			stored = true
-		}
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"connected": true, "stored": stored})
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"connected": false})
+	devicePoll.Serve(w, req.FlowID)
+}
+
+// devicePoll reads the package's seams through closures so a test can substitute them.
+var devicePoll = &agents.StagedPoll{
+	Flows:        flows,
+	Logins:       []string{routes.RouteChatGPTSubscription},
+	SignedInAt:   func(home string) bool { return loggedInAt(home) },
+	Install:      func(stage string) error { return installAuth(stage, codexHome()) },
+	LiveSignedIn: func() bool { return loggedIn() },
+	Detail:       func(f *agents.Flow) string { return outputTail(f.Clean(), 3) },
 }
 
 // HandleDisconnect logs codex out (clears auth.json) via the CLI.
 // DELETE /connections/codex.
 func HandleDisconnect(w http.ResponseWriter, r *http.Request) {
-	_ = exec.Command("codex", "logout").Run()
+	if err := logout(); err != nil {
+		agents.WriteLoginChangeUnrecorded(w, err)
+		return
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"disconnected": "codex"})
 }
+
+// logout is the disconnect itself, for the handler and for RemoveCredential. Its only error is
+// a login change that could not be recorded, in which case nothing was changed.
+func logout() error {
+	loginOp, err := credbind.Begin(routes.RouteChatGPTSubscription)
+	if err != nil {
+		return err
+	}
+	defer loginOp.Finish()
+	_ = clearLogin(context.Background())
+	return nil
+}
+
+// clearLogin is the logout itself, with no login change recorded. Its error is the CLI's.
+func clearLogin(ctx context.Context) error { return exec.CommandContext(ctx, "codex", "logout").Run() }
 
 // ensureFolderTrusted pre-accepts codex's per-directory trust gate ("Do you trust
 // the contents of this directory?") for dir, the way claude's ensureFolderTrusted does
@@ -246,8 +297,16 @@ func ensureFolderTrusted(dir string) {
 	if dir == "" {
 		return
 	}
-	p := filepath.Join(paths.HomeDir(), ".codex", "config.toml")
-	b, _ := os.ReadFile(p)
+	paths.CodexConfigMu.Lock()
+	defer paths.CodexConfigMu.Unlock()
+	p, err := paths.CodexConfigWritePath()
+	if err != nil {
+		return
+	}
+	b, err := os.ReadFile(p)
+	if err != nil && !os.IsNotExist(err) {
+		return
+	}
 	// tomlString quotes+escapes the path as a TOML key, matching codex's own format.
 	header := "[projects." + tomlString(dir) + "]"
 	if strings.Contains(string(b), header) {

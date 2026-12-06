@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"net/http"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
@@ -141,6 +142,32 @@ func (d cpDeps) ProvidedRouteErr(ctx context.Context, membershipID, route string
 	return nil
 }
 
+func (d cpDeps) RoutePolicyErr(ctx context.Context, mv store.MembershipView, rt runtime.Runtime, kind, route string) error {
+	if aerr := routePolicyCreateRefusal(ctx, d.m.store, mv.TenantID, route); aerr != nil {
+		return errors.New(aerr.message)
+	}
+	if aerr := agentPolicyRefusal(ctx, d.m.store, mv.TenantID, kind, rt); aerr != nil {
+		return errors.New(aerr.message)
+	}
+	return nil
+}
+
+func (d cpDeps) HiddenKinds(ctx context.Context, tenantID string) (map[string]bool, error) {
+	v, err := routepolicysrv.TenantPolicy(ctx, d.m.store, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return v.HiddenKinds(), nil
+}
+
+func (d cpDeps) AllowedRoutes(ctx context.Context, tenantID string) (map[string][]string, error) {
+	v, err := routepolicysrv.TenantPolicy(ctx, d.m.store, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return v.AllowedRoutes(), nil
+}
+
 func (d cpDeps) ScheduleGuardErr(ctx context.Context, membershipID, repoName, sessionName string) error {
 	return scheduleGuardErr(ctx, d.m.store, membershipID, repoName, sessionName)
 }
@@ -149,32 +176,53 @@ func (d cpDeps) MemoList(ctx context.Context, membershipID string) (any, error) 
 	return memoListFor(ctx, d.m.store, membershipID)
 }
 
-func (d cpDeps) MemoCreate(ctx context.Context, mv store.MembershipView, repo, category, kind, body, refPath string) (any, error) {
-	dto, aerr := memoCreateFor(ctx, d.m.store, mv, memoDTO{
-		Repo: repo, Category: category, Kind: kind, Body: body, RefPath: refPath,
-	})
+// The memo methods below are the /mcp face: memoFaceMCP is fixed here, and the producer is
+// the connection id mcpsrv reads from the authenticated principal.
+func (d cpDeps) MemoCreate(ctx context.Context, mv store.MembershipView, connection, repo, category, kind, body, refPath string, ref *mcpsrv.MemoRef, after []string, startAfter string, recipe mcpsrv.MemoRecipe, runNext bool) (any, error) {
+	dto, _, aerr := memoCreateVia(ctx, d.m.store, mv, memoDTO{
+		Repo: repo, Category: category, Kind: kind, Body: body, RefPath: refPath, Reference: memoRefFromMCP(ref), After: after,
+		StartAfter: startAfter, AgentKind: derefStr(recipe.AgentKind), Model: derefStr(recipe.Model),
+		Effort: derefStr(recipe.Effort), Route: derefStr(recipe.Route), RunNext: runNext,
+	}, memoVia{face: memoFaceMCP, producer: connection})
 	if aerr != nil {
 		return nil, errors.New(aerr.message)
 	}
 	return dto, nil
 }
 
-func (d cpDeps) MemoUpdate(ctx context.Context, membershipID, id string, repo, category, body, refPath *string, position *int) (any, error) {
+func (d cpDeps) MemoUpdate(ctx context.Context, membershipID, id string, repo, category, body, refPath *string, position *int, ref *mcpsrv.MemoRef, after *[]string, startAfter *string, recipe mcpsrv.MemoRecipe) (any, error) {
 	dto, aerr := memoUpdateFor(ctx, d.m.store, membershipID, id, memoPatch{
-		Repo: repo, Category: category, Body: body, RefPath: refPath, Position: position,
-	})
+		Repo: repo, Category: category, Body: body, RefPath: refPath, Position: position, Reference: memoRefFromMCP(ref), After: after,
+		StartAfter: startAfter, AgentKind: recipe.AgentKind, Model: recipe.Model, Effort: recipe.Effort, Route: recipe.Route,
+	}, memoVia{face: memoFaceMCP})
 	if aerr != nil {
 		return nil, errors.New(aerr.message)
 	}
 	return dto, nil
+}
+
+// memoRefFromMCP is a tool's reference as the memo core takes it: nil stays absent, and an empty
+// one stays an object with all three fields empty, which a patch reads as "clear".
+func memoRefFromMCP(r *mcpsrv.MemoRef) *memoRefWire {
+	if r == nil {
+		return nil
+	}
+	return &memoRefWire{Provider: r.Provider, Key: r.Key, URL: r.URL}
 }
 
 func (d cpDeps) MemoFlush(ctx context.Context, rt runtime.Runtime, membershipID, sessionName string, ids []string) (map[string]any, error) {
-	out, aerr := memoFlushFor(ctx, d.m.store, rt, membershipID, sessionName, ids, "")
+	out, aerr := memoFlushFor(ctx, d.m.store, rt, membershipID, sessionName, ids, "", false, memoVia{face: memoFaceMCP})
 	if aerr != nil {
 		return nil, errors.New(aerr.message)
 	}
 	return out, nil
+}
+
+func (d cpDeps) MemoDelete(ctx context.Context, membershipID, id string) error {
+	if aerr := memoDeleteFor(ctx, d.m.store, membershipID, id, memoVia{face: memoFaceMCP}); aerr != nil {
+		return errors.New(aerr.message)
+	}
+	return nil
 }
 
 // mcpAPIError converts the CP's apiError (unexported fields) to the seam's copy.
@@ -183,4 +231,11 @@ func mcpAPIError(e *apiError) *mcpsrv.APIError {
 		return nil
 	}
 	return &mcpsrv.APIError{Status: e.status, Code: e.code, Message: e.message}
+}
+
+func derefStr(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }

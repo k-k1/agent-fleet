@@ -41,7 +41,7 @@
 .uh-metric:last-child {
   border-right: 0;
 }
-.uh-metric.active {
+.uh-metric.uh-metric--active {
   background: var(--sel-bg);
   color: var(--fg);
 }
@@ -213,4 +213,29 @@
 .uh-table th {
   color: var(--muted);
   font-weight: 500;
+}
+
+/* --- Resource history table ---------------------------------------------- */
+
+.uh-history-wrap {
+  margin-top: 16px;
+  overflow-x: auto;
+}
+/* A tenant roll-up is members x days x boxes: scroll it inside the panel, header pinned. */
+.uh-roll-scroll {
+  max-height: 480px;
+  overflow-y: auto;
+}
+.uh-roll .uh-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
+}
+.uh-sub {
+  font-size: 11px;
+}
+.uh-unmeasured {
+  color: var(--muted);
+  font-style: italic;
 }

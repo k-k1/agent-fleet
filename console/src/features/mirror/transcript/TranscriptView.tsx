@@ -120,6 +120,7 @@ export function TranscriptView({
           after={ctxSizeAfter(groups, i)}
           repo={caps.repo}
           onOpenFile={caps.openFile}
+          onOpenImage={caps.openImage}
           workItemRefs={caps.workItemRefs}
           previewLinks={caps.previewLinks}
         />

@@ -85,7 +85,7 @@
    tallest thing in the bar and sets the bar's height (as a flex box it is 26px and the whole
    top bar, and every pane under it, moves up 1.6px). */
 .notification-btn { position: relative; display: inline-block; padding: 4px 7px; }
-.notification-badge { position: absolute; top: -6px; right: -7px; min-width: 16px; height: 16px; padding: 0 3px; border-radius: 9px; background: var(--err); color: white; font-size: 10px; line-height: 16px; text-align: center; }
+.notification-badge { position: absolute; top: -6px; right: -7px; min-width: 16px; height: 16px; padding: 0 3px; border-radius: 9px; background: var(--err); color: var(--on-err); font-size: 10px; line-height: 16px; text-align: center; }
 .notification-panel { position: absolute; z-index: 70; top: calc(100% + 7px); right: 0; width: min(380px, calc(100vw - 20px)); max-height: min(560px, calc(100vh - 64px)); display: flex; flex-direction: column; background: var(--panel2, var(--panel)); border: 1px solid var(--border2, var(--border)); border-radius: 10px; box-shadow: 0 12px 36px rgba(0,0,0,.45); overflow: hidden; }
 .notification-panel > header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--border); }
 .notification-titles { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
@@ -101,7 +101,7 @@
 /* Audio-notification (ttsSessionNotify) quick toggle — mirrors Settings > Text-to-speech. */
 .notification-mute { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border: 1px solid var(--border2, var(--border)); border-radius: 999px; background: transparent; color: var(--muted); font-size: 11px; cursor: pointer; }
 .notification-mute .codicon { font-size: 13px; }
-.notification-mute.on { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+.notification-mute.notification-mute--on { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
 .notification-permission { margin: 8px 10px 2px; padding: 3px 10px; justify-content: center; }
 .notification-list { overflow-y: auto; padding: 5px; }
 .notification-row { display: flex; align-items: center; border-radius: 4px; }
@@ -146,12 +146,12 @@
 .tts-status:hover {
   background: color-mix(in srgb, var(--accent, #6b8fc4) 26%, transparent);
 }
-.tts-status.off {
+.tts-status.tts-status--off {
   color: var(--muted);
   background: transparent;
   border-color: var(--btn-border);
 }
-.tts-status.off:hover {
+.tts-status.tts-status--off:hover {
   background: var(--btn-h);
 }
 .tts-status.speaking .tts-status-ic {
@@ -424,7 +424,7 @@
   border-radius: 999px;
   font-size: 10px;
   font-weight: 600;
-  color: #fff;
+  color: var(--on-accent);
   background: var(--accent, #6b9fff);
 }
 .acct-update .codicon {
@@ -444,6 +444,20 @@
   font-size: 20px;
   padding: 4px 6px;
   cursor: pointer;
+}
+/* Desktop: the menu button heads the icon column that runs down the left edge (power below
+   it in the WS bar, then the activity bar), so it takes that column's width. */
+@media (min-width: 761px) {
+  .topbar {
+    padding-left: 0;
+  }
+  .topbar-left {
+    gap: 4px;
+  }
+  .nav-toggle {
+    width: var(--actbar-w);
+    padding: 4px 0;
+  }
 }
 
 /* Mobile (≤760px): hamburger in, secondary chrome trimmed to fit a phone. */

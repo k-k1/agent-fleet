@@ -1,0 +1,37 @@
+# Findings release-gate.yml accepts in the release images (docs/build/94-patch-release.md §94.2).
+#
+# The gate fails on a fixable finding (HIGH/CRITICAL with a fixed version, or a govulncheck
+# finding with a fix) that has no row here, and on a row whose review_by date has passed.
+# Accept one with a one-line PR: a reason a reviewer can check, the tracking issue, and a
+# review_by date no further out than you would look again (weeks, not a year).
+#
+# Columns, tab-separated:
+#   id         the scanner's id: a CVE, or for govulncheck its GO- id or one alias (one row per finding)
+#   package    the package or Go module as the scanner names it (stdlib, golang.org/x/crypto, tar)
+#   where      a language package's own path when Trivy gives one (an npm copy's package.json),
+#              else its Trivy target (usr/local/bin/gitleaks); `os` for a Debian package; the binary
+#              for a govulncheck finding (af-cp, workspace-agent). Copy the row from accept-rows.tsv
+#              in the release-gate run's artifact, where the key is exactly as the gate matches it.
+#   reason     why it ships anyway
+#   issue      the tracking issue, #N
+#   review_by  YYYY-MM-DD; the gate fails on this row from the day after
+id	package	where	reason	issue	review_by
+CVE-2026-140234	tar	usr/local/lib/node_modules/npm/node_modules/tar/package.json	npm's bundled tar (7.5.24 override); the fix is tar 8, which no npm release bundles or can load	#5689	2027-01-15
+CVE-2026-140235	tar	usr/local/lib/node_modules/npm/node_modules/tar/package.json	npm's bundled tar (7.5.24 override); the fix is tar 8, which no npm release bundles or can load	#5689	2027-01-15
+CVE-2026-140236	tar	usr/local/lib/node_modules/npm/node_modules/tar/package.json	npm's bundled tar (7.5.24 override); the fix is tar 8, which no npm release bundles or can load	#5689	2027-01-15
+CVE-2026-140238	tar	usr/local/lib/node_modules/npm/node_modules/tar/package.json	npm's bundled tar (7.5.24 override); the fix is tar 8, which no npm release bundles or can load	#5689	2027-01-15
+CVE-2026-140239	tar	usr/local/lib/node_modules/npm/node_modules/tar/package.json	npm's bundled tar (7.5.24 override); the fix is tar 8, which no npm release bundles or can load	#5689	2027-01-15
+CVE-2026-140240	tar	usr/local/lib/node_modules/npm/node_modules/tar/package.json	npm's bundled tar (7.5.24 override); the fix is tar 8, which no npm release bundles or can load	#5689	2027-01-15
+CVE-2026-140241	tar	usr/local/lib/node_modules/npm/node_modules/tar/package.json	npm's bundled tar (7.5.24 override); the fix is tar 8, which no npm release bundles or can load	#5689	2027-01-15
+CVE-2026-140244	tar	usr/local/lib/node_modules/npm/node_modules/tar/package.json	npm's bundled tar (7.5.24 override); the fix is tar 8, which no npm release bundles or can load	#5689	2027-01-15
+CVE-2026-140245	tar	usr/local/lib/node_modules/npm/node_modules/tar/package.json	npm's bundled tar (7.5.24 override); the fix is tar 8, which no npm release bundles or can load	#5689	2027-01-15
+CVE-2026-140246	tar	usr/local/lib/node_modules/npm/node_modules/tar/package.json	npm's bundled tar (7.5.24 override); the fix is tar 8, which no npm release bundles or can load	#5689	2027-01-15
+CVE-2026-140247	tar	usr/local/lib/node_modules/npm/node_modules/tar/package.json	npm's bundled tar (7.5.24 override); the fix is tar 8, which no npm release bundles or can load	#5689	2027-01-15
+CVE-2026-140248	tar	usr/local/lib/node_modules/npm/node_modules/tar/package.json	npm's bundled tar (7.5.24 override); the fix is tar 8, which no npm release bundles or can load	#5689	2027-01-15
+CVE-2026-140249	tar	usr/local/lib/node_modules/npm/node_modules/tar/package.json	npm's bundled tar (7.5.24 override); the fix is tar 8, which no npm release bundles or can load	#5689	2027-01-15
+CVE-2026-140250	tar	usr/local/lib/node_modules/npm/node_modules/tar/package.json	npm's bundled tar (7.5.24 override); the fix is tar 8, which no npm release bundles or can load	#5689	2027-01-15
+CVE-2026-140251	tar	usr/local/lib/node_modules/npm/node_modules/tar/package.json	npm's bundled tar (7.5.24 override); the fix is tar 8, which no npm release bundles or can load	#5689	2027-01-15
+CVE-2026-140252	tar	usr/local/lib/node_modules/npm/node_modules/tar/package.json	npm's bundled tar (7.5.24 override); the fix is tar 8, which no npm release bundles or can load	#5689	2027-01-15
+CVE-2026-140230	tar	usr/local/lib/node_modules/npm/node_modules/tar/package.json	npm's bundled tar (7.5.24 override); the fix is tar 8, which no npm release bundles or can load	#5689	2027-01-15
+CVE-2026-140231	tar	usr/local/lib/node_modules/npm/node_modules/tar/package.json	npm's bundled tar (7.5.24 override); the fix is tar 8, which no npm release bundles or can load	#5689	2027-01-15
+CVE-2026-140229	tar	usr/local/lib/node_modules/npm/node_modules/tar/package.json	npm's bundled tar (7.5.24 override); the fix is tar 8, which no npm release bundles or can load	#5689	2027-01-15

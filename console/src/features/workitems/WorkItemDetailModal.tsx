@@ -11,7 +11,9 @@
 //
 // It still does NOT show the body. The CP is not allowed to hold ticket bodies (ADR 0061
 // decision 2) and the live read does not fetch one either — it is read inside the session by
-// `gh` or the MCP (§80.9). Nothing the live read returns is stored, here or in the CP.
+// `gh` or the MCP (§80.9). The fields the rail rows also hold (title, state, labels, CI,
+// mergeability) are written into the CP's cache by the relay, and the rail re-reads that cache
+// (#5501), so the rail and the panel do not disagree; the rest is not stored.
 //
 // Choosing where to launch (repository, new worktree vs. existing working copy) is folded in here.
 // A ticket does not know where its work happens: a GitHub item names a repository but
@@ -34,12 +36,9 @@
 // fires when the live read actually resolved a head branch; an existing copy the user picked
 // by hand is left on whatever branch it already has (§80.24.4).
 //
-// A GitHub pull request that GitHub says can be merged also gets a Merge button in the footer
-// (ADR 0061, 2026-10-25 note on #2632). It is the one write this panel makes: it opens a confirm
-// dialog naming the pull request, base ← head and the method, and merges only the head commit this
-// panel displayed. It is drawn only for a connection that looks able to merge, never for Bitbucket,
-// and its footer slot is reserved from the first render so the answer does not move the buttons.
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+// A GitHub or Bitbucket pull request gets a Merge button for a connection with confirmed merge
+// permissions (ADR 0061). Its footer slot stays reserved while the live read determines the gate.
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -48,20 +47,46 @@ import { useT } from "../../lib/i18n/index.ts";
 import { errText } from "../../core/api/client.ts";
 import type { Repo } from "../repos/store.ts";
 import { workItemDetail, workItemMerge } from "./api.ts";
+import { useWorkItemStore } from "./store.ts";
+import { pushHealthy } from "../../core/push/events.ts";
 import { LabelBadge } from "./LabelBadge.tsx";
+import { AddToAutoRunDialog } from "../memo/AddToAutoRunDialog.tsx";
 import type { ResolvedSessionRef } from "./sessionRefs.ts";
 import { linkPRState } from "../sessions/sessionLinks.ts";
+
+const CLOSE_SOURCE_KEY = "af.merge-close-source";
+
+/** The last confirmed "Close source branch" choice of this browser, or null when none is stored. */
+function loadCloseSource(): boolean | null {
+  try {
+    const v = localStorage.getItem(CLOSE_SOURCE_KEY);
+    return v === "true" ? true : v === "false" ? false : null;
+  } catch {
+    return null; // private mode: the preference is auxiliary, fall back to the PR's own flag
+  }
+}
+
+function saveCloseSource(v: boolean) {
+  try {
+    localStorage.setItem(CLOSE_SOURCE_KEY, String(v));
+  } catch {
+    // storage unavailable or full: the merge itself must not be affected
+  }
+}
 import {
+  BITBUCKET_MERGE_BLOCKER_LABELS,
   canComment,
   canReadLive,
   checksText,
   detailStateLabel,
-  detailStateTone,
   checksTone,
   fullLocal,
   mergeGate,
+  checksPending,
+  CHECKS_RECHECK_DELAYS_MS,
   mergePending,
   MERGE_RECHECK_DELAYS_MS,
+  PROVIDER_NAMES,
   readMergeResult,
   readWorkItemDetail,
   relTime,
@@ -71,11 +96,14 @@ import {
   stateBadge,
   stateLabel,
   stateTone,
+  workItemIcon,
   type LaunchRepoSource,
   type WorkItem,
   type WorkItemDetail,
   type WorkItemSessionRef,
 } from "./read.ts";
+import { JiraWorkTypeIcon } from "./JiraWorkTypeIcon.tsx";
+import { WorkItemStateIcon } from "./WorkItemStateIcon.tsx";
 
 /** Sentinel for "create a new working copy (worktree)" — not a folder name, so it cannot
  * collide with one. */
@@ -101,11 +129,22 @@ function StartSection({ fold, title, children }: { fold: boolean; title: string;
   );
 }
 
+/** Bring the rail up to the CP's cache after a live read of a pull request. The CP has just
+ * written the read into the cache, unless a later one was already there, so the cache, not this
+ * answer, is what the rail must show. While the push stream is healthy it carries the change on
+ * its next tick and nothing is done here: a REST read racing the stream could land after a newer
+ * frame and put an older snapshot back, which the stream (changes only) would never correct.
+ * Without the stream, the rail re-reads the cache once, as its fallback poll would. */
+function syncRail(d: WorkItemDetail) {
+  if (d.kind !== "pr" || (d.provider !== "github" && d.provider !== "bitbucket") || pushHealthy()) return;
+  void useWorkItemStore.getState().refresh();
+}
+
 /** Read the pull request again, live, when the panel opens (docs/log/80 §80.24).
  *
  * Only pull requests, and only on a human opening the panel — this spends provider calls, which
- * is exactly why the rail's own refresh stays on a five-minute timer and why nothing here is
- * cached: neither af nor the CP stores the answer.
+ * is exactly why the rail's own refresh stays on a five-minute timer. Each answer also refreshes
+ * the rail rows of the pull request (#5501).
  *
  * A stopped Workspace answers 409 and is NOT started for a panel (ADR 0061 decision 1). That is
  * the feature working as designed, not a failure, so it is told apart from a real error: the
@@ -138,6 +177,7 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
         const got = readWorkItemDetail(res);
         if (got.detail) {
           setDetail(got.detail);
+          syncRail(got.detail);
           return;
         }
         const code = got.error && typeof got.error === "object" ? got.error.code : "";
@@ -160,28 +200,45 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
     };
   }, [provider, key, kind, reference, attempt]);
 
-  // Re-read while GitHub has not decided whether the pull request can merge. Unlike the read
-  // above it keeps `detail` on screen and swaps it only for an answer: blanking it would flash
-  // every row back to skeletons once per poll. A failed poll keeps what is shown and counts
-  // against the budget, so a provider outage cannot keep it polling.
-  const pending = mergePending(detail);
+  // Re-read while GitHub has not decided whether the pull request can merge, or while its checks
+  // run. Unlike the read above it keeps `detail` on screen and swaps it only for an answer:
+  // blanking it would flash every row back to skeletons once per poll. A failed poll keeps what
+  // is shown and counts against the budget, so a provider outage cannot keep it polling. The two
+  // reasons share one counter, so a pull request that is undecided and then running checks
+  // still stays within the longer of the two budgets.
+  const mergeUndecided = mergePending(detail);
+  const checksRunning = checksPending(detail);
+  const delays = mergeUndecided ? MERGE_RECHECK_DELAYS_MS : CHECKS_RECHECK_DELAYS_MS;
+  const pending = mergeUndecided || checksRunning;
+  // A hidden tab pauses the schedule (an open panel on an idle tab would keep spending provider
+  // calls); coming back restarts the current step with the budget that is left.
+  const [visible, setVisible] = useState(() => typeof document === "undefined" || document.visibilityState !== "hidden");
   useEffect(() => {
-    if (!pending || polls >= MERGE_RECHECK_DELAYS_MS.length) return;
+    const on = () => setVisible(document.visibilityState !== "hidden");
+    document.addEventListener("visibilitychange", on);
+    return () => document.removeEventListener("visibilitychange", on);
+  }, []);
+  useEffect(() => {
+    if (!pending || !visible || polls >= delays.length) return;
     let current = true;
     const timer = setTimeout(
       () => {
-        void workItemDetail({ provider, key, kind: reference ? "" : kind })
-          .then((res) => {
-            if (!current) return;
-            const got = readWorkItemDetail(res);
-            if (got.detail) setDetail(got.detail);
-          })
-          .catch(() => {})
-          .finally(() => {
-            if (current) setPolls((n) => n + 1);
-          });
+        // The answer and the budget it spends are applied in one synchronous block, so one
+        // render sees both. Spending it in a later `finally` lets a render in between (the answer
+        // flips merge/checks, so `delays` changes) run the cleanup first, and a poll that
+        // never counts would repeat without bound.
+        const finish = (detail: WorkItemDetail | null) => {
+          if (!current) return;
+          if (detail) setDetail(detail);
+          setPolls((n) => n + 1);
+          if (detail) syncRail(detail);
+        };
+        void workItemDetail({ provider, key, kind: reference ? "" : kind }).then(
+          (res) => finish(readWorkItemDetail(res).detail),
+          () => finish(null),
+        );
       },
-      polls < 0 ? 0 : MERGE_RECHECK_DELAYS_MS[polls],
+      polls < 0 ? 0 : delays[polls],
     );
     return () => {
       current = false;
@@ -190,7 +247,7 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
     // `attempt` too: a fresh read (after a merge attempt) must cancel a poll in flight. Its own
     // setDetail(null) does not reliably do it — batched with a fast answer that is again
     // "unknown", `pending` never changes, and the old poll would land on top of the newer read.
-  }, [pending, polls, provider, key, kind, reference, attempt]);
+  }, [pending, visible, delays, polls, provider, key, kind, reference, attempt]);
 
   return {
     detail,
@@ -199,9 +256,13 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
     busy,
     retry: () => setAttempt((n) => n + 1),
     /** GitHub is still computing mergeability and another automatic read is coming. */
-    rechecking: pending && polls < MERGE_RECHECK_DELAYS_MS.length,
+    rechecking: mergeUndecided && polls < MERGE_RECHECK_DELAYS_MS.length,
     /** Still undecided after the whole budget: the panel offers `recheck` by hand. */
-    recheckSpent: pending && polls >= MERGE_RECHECK_DELAYS_MS.length,
+    recheckSpent: mergeUndecided && polls >= MERGE_RECHECK_DELAYS_MS.length,
+    /** Checks are running and another automatic read is coming. */
+    checksPolling: !mergeUndecided && checksRunning && polls < CHECKS_RECHECK_DELAYS_MS.length,
+    /** Checks still running after the whole budget: `recheck` by hand. */
+    checksSpent: !mergeUndecided && checksRunning && polls >= CHECKS_RECHECK_DELAYS_MS.length,
     recheck: () => setPolls(-1),
   };
 }
@@ -254,7 +315,6 @@ const MERGE_METHOD_LABEL = {
   rebase_merge: "wi.merge_method_rebase_merge",
 } as const;
 
-const PROVIDER_NAMES: Record<string, string> = { github: "GitHub", bitbucket: "Bitbucket", jira: "Jira" };
 
 interface Props {
   item: WorkItem;
@@ -370,7 +430,11 @@ export function WorkItemDetailModal({
   const d = live.detail;
 
   const gate = mergeGate(d);
+  const mergeInfoId = useId();
   const [mergeDlg, setMergeDlg] = useState<MergeDialog | null>(null);
+  // "Add to auto-run" (ADR 0137 §4): a pointer to this item in a category of notes. The address
+  // is the live read's when it has answered, the row's otherwise.
+  const [addRun, setAddRun] = useState(false);
   // Removing a session's link (#3166). removed hides the row at once: the session list that
   // feeds `started` only drops it on its next poll.
   const [unlinkDlg, setUnlinkDlg] = useState<WorkItemSessionRef | null>(null);
@@ -417,13 +481,14 @@ export function WorkItemDetailModal({
       sha: d.headSha,
       methods: d.mergeMethods,
       method: d.defaultMergeMethod || d.mergeMethods[0] || "",
-      closeSource: d.provider === "bitbucket" ? d.closeSourceBranch : null,
+      closeSource: d.provider === "bitbucket" ? (loadCloseSource() ?? d.closeSourceBranch) : null,
     });
   };
   const confirmMerge = async () => {
     if (!mergeDlg || mergeBusy) return;
     setMergeBusy(true);
     setMergeErr("");
+    if (mergeDlg.closeSource !== null) saveCloseSource(mergeDlg.closeSource);
     let result = readMergeResult(null);
     try {
       result = readMergeResult(
@@ -471,6 +536,7 @@ export function WorkItemDetailModal({
       : item;
   // A stand-in's own state is unread, so the dot and the State row come from the live answer.
   const stateText = d ? detailStateLabel(d) : view.state ? stateLabel(view.state) : "";
+  const titleTone = d || view.state ? stateTone(view) : "muted";
   const badge = stateBadge(item, d);
 
   // If the review branch already has a working copy, default straight to it. Left at "new
@@ -502,10 +568,7 @@ export function WorkItemDetailModal({
     onPick(chosen, true, reviewBranch, launchItem);
   };
 
-  // "Can this be merged" in one phrase. Draft comes before the merge check because a draft is
-  // not waiting on anyone, and "unknown" is said out loud: GitHub answers null while it is still
-  // computing and Bitbucket never answers at all, and calling either of those "no conflicts"
-  // would send a reviewer to a branch that does not apply.
+  // Keep an unavailable Git verdict distinct from a definite conflict-free result.
   const mergeText = (pr: WorkItemDetail): string =>
     pr.merged
       ? tr("wi.detail_merge_merged")
@@ -523,12 +586,11 @@ export function WorkItemDetailModal({
     return tr("wi.detail_reviews_sum", { ok: c.approved, ng: c.changes, waiting: c.pending });
   };
 
-  // The footer's Merge slot. GitHub pull requests only: Bitbucket is read-only (decision 19) and
-  // an issue has nothing to merge.
-  //   enabled  GitHub says the merge would succeed
-  //   disabled the button is shown with the reason (a state GitHub will not merge, or no read)
-  //   hold     reserve the room, draw nothing: still reading, or the answer says no button
-  // The reason sits in the footer beside the button; the full text is also its title.
+  const bitbucketMergeInfo = d?.provider === "bitbucket" && d.kind === "pr" && d.state === "open" && !d.draft && !d.merged && (
+    d.mergeBlockers.length > 0 || d.mergeableState === "blocked" || d.mergeableState === "unknown" || d.mergeableState === ""
+  );
+
+  // Keep the footer slot reserved until the live read determines whether the button is available.
   const mergeSlot: { button: "none" | "hold" | "enabled" | "disabled"; note: { text: string; bad: boolean } | null } = (() => {
     if (mergeNote) return { button: gate.show ? (gate.enabled ? "enabled" : "disabled") : "hold", note: mergeNote };
     if ((item.provider !== "github" && item.provider !== "bitbucket") || !isPR || neutral) return { button: "none", note: null };
@@ -536,7 +598,7 @@ export function WorkItemDetailModal({
       // While the panel is re-reading by itself, "try again in a moment" would ask the user to do
       // what is already happening.
       const why = gate.whyKey === "wi.merge_why_unknown" && live.rechecking ? "wi.merge_why_checking" : gate.whyKey;
-      return { button: gate.enabled ? "enabled" : "disabled", note: why ? { text: tr(why, { name: providerName }), bad: false } : null };
+      return { button: gate.enabled ? "enabled" : "disabled", note: why && !bitbucketMergeInfo ? { text: tr(why, { name: providerName }), bad: false } : null };
     }
     if (live.stopped) return { button: "disabled", note: { text: tr("wi.merge_why_stopped", { name: providerName }), bad: false } };
     if (live.err) return { button: "disabled", note: { text: tr("wi.merge_why_unread"), bad: false } };
@@ -563,10 +625,11 @@ export function WorkItemDetailModal({
           frame. */}
       <div className="ui-modal-body">
         <div className="wi-dhead">
-          {/* No state read (a stand-in) is muted: stateTone's default would paint it as open. */}
-          <span className={`wi-dot tone-${d ? detailStateTone(d) : view.state ? stateTone(view.state) : "muted"}`} title={stateText || undefined}>
-            <Icon name={!kindKnown ? "link" : shownPR ? "git-pull-request" : "issues"} />
-          </span>
+          {item.provider === "jira" ? <JiraWorkTypeIcon type={issueType} /> : (
+            <span className={`wi-dot tone-${titleTone}`} title={stateText || undefined}>
+              <WorkItemStateIcon name={kindKnown ? workItemIcon(view) : "link"} />
+            </span>
+          )}
           {/* Never ellipsised here: this is the panel people open to read what the rail row cut
               to one line, so it wraps and shows the title in full. */}
           <h3 className="wi-dtitle">{view.title || item.key}</h3>
@@ -578,7 +641,7 @@ export function WorkItemDetailModal({
             {/* Out of the facts list the value would be read with no name; this restores it. */}
             <span className="wi-vh">{tr("wi.detail_state")}</span>
             <span className={`wi-dstate tone-${badge.tone}`}>
-              <Icon name={badge.icon} />
+              <WorkItemStateIcon name={badge.icon} />
               <span>{stateText}</span>
             </span>
           </div>
@@ -598,7 +661,7 @@ export function WorkItemDetailModal({
             row looks exactly like one showing the live pull request, and the difference is the
             whole point of the live read (§80.24). */}
         {canReadLive(item, reference) && (
-          <p className={"wi-dlive" + (live.err ? " bad" : "")} role="status" title={live.err || undefined}>
+          <p className={"wi-dlive" + (live.err ? " wi-dlive--bad" : "")} role="status" title={live.err || undefined}>
             <Icon
               name={reading ? "sync" : live.err ? "warning" : live.stopped ? "debug-pause" : "check"}
               spin={reading}
@@ -731,7 +794,15 @@ export function WorkItemDetailModal({
           {d && d.checks.total > 0 && (
             <>
               <dt>{tr("wi.detail_checks")}</dt>
-              <dd className={`tone-${checksTone(d.checks)}`}>{checksText(d.checks)}</dd>
+              <dd className={`tone-${checksTone(d.checks)}`}>
+                {live.checksPolling && <Icon name="sync" spin />}
+                {checksText(d.checks)}
+                {live.checksSpent && (
+                  <button type="button" className="linklike" onClick={live.recheck}>
+                    {tr("wi.detail_merge_recheck")}
+                  </button>
+                )}
+              </dd>
             </>
           )}
           {d && d.comments > 0 && (
@@ -759,6 +830,24 @@ export function WorkItemDetailModal({
             </>
           )}
         </dl>
+
+        {bitbucketMergeInfo && (
+          <section className="wi-dmergeinfo" aria-labelledby={`${mergeInfoId}-heading`}>
+            <h4 id={`${mergeInfoId}-heading`}>{tr(d.mergeBlockers.length > 0 ? "wi.bb_merge_blockers" : "wi.bb_merge_checks")}</h4>
+            {d.mergeBlockers.length > 0 ? (
+              <ul id={mergeInfoId}>
+                {d.mergeBlockers.map(({ key, kind, name, message }) => (
+                  <li key={key}>
+                    {name ? <bdi>{name}</bdi> : tr(BITBUCKET_MERGE_BLOCKER_LABELS[kind])}
+                    {message && <p><bdi>{message}</bdi></p>}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p id={mergeInfoId}>{tr(d.mergeableState === "blocked" ? "wi.bb_merge_blocked" : "wi.bb_merge_unavailable")}</p>
+            )}
+          </section>
+        )}
 
         {/* The body is not shown here, so where to go and read it always is (same reason as
             §80.9). A pull request carries the same link as the footer's main button, so it is
@@ -909,17 +998,21 @@ export function WorkItemDetailModal({
         </StartSection>
         )}
       </div>
-      <footer className="ui-modal-foot">
+      <footer className={`ui-modal-foot wi-dfoot${bitbucketMergeInfo ? " wi-dfoot--wrap" : ""}`}>
         {mergeSlot.note && (
           <span
             id="wi-dmerge-why"
-            className={"wi-dmergewhy" + (mergeSlot.note.bad ? " bad" : "")}
+            className={"wi-dmergewhy" + (mergeSlot.note.bad ? " wi-dmergewhy--bad" : "")}
             title={mergeSlot.note.text}
             role="status"
           >
             {mergeSlot.note.text}
           </span>
         )}
+        <Button variant="ghost" disabled={neutral} onClick={() => setAddRun(true)}>
+          <Icon name="add" />
+          {tr("memo.addrun_action")}
+        </Button>
         <Button variant="ghost" onClick={onClose}>
           {tr("common.cancel")}
         </Button>
@@ -935,7 +1028,7 @@ export function WorkItemDetailModal({
           <Button
             onClick={openMerge}
             disabled={mergeSlot.button === "disabled" || !!mergeDlg}
-            aria-describedby={mergeSlot.note ? "wi-dmerge-why" : undefined}
+            aria-describedby={mergeSlot.note ? "wi-dmerge-why" : bitbucketMergeInfo ? mergeInfoId : undefined}
           >
             <Icon name="git-merge" />
             {tr("wi.merge")}
@@ -958,6 +1051,14 @@ export function WorkItemDetailModal({
           </Button>
         )}
       </footer>
+      {addRun && (
+        <AddToAutoRunDialog
+          reference={{ provider: item.provider, key: item.key, url: view.url || item.url }}
+          repos={repos}
+          defaultRepo={defaultRepo}
+          onClose={() => setAddRun(false)}
+        />
+      )}
       {mergeDlg && (
         <ConfirmDialog
           title={tr("wi.merge_title")}

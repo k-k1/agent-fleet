@@ -30,6 +30,10 @@ var ErrTranscriptRestore = errors.New("could not restore the conversation log fr
 // an older slot log. Lives in the agent state dir, so it survives a stop.
 var talked = agents.NewSidStore("claude-talked")
 
+// pointForkPending marks a slot whose point-fork transcript is written but whose first launch
+// has not finished building.
+var pointForkPending = agents.NewSidStore("claude-pointfork")
+
 // NoteTalked records the log id of slot's conversation after a finished turn (Stop hook).
 // Rewritten only when the id changes, so the steady-state cost is one small read per turn.
 func NoteTalked(slot string) {
@@ -182,4 +186,37 @@ func exactLogs(id string) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// clearPointForkMarker removes the marker and reports a failure other than "already gone".
+// SidStore.Remove and Read both swallow errors, so one permission fault would look like success.
+func clearPointForkMarker(sid string) error {
+	if err := os.Remove(pointForkPending.Path(sid)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// DiscardForkLaunch removes what the first launch of a POINT fork wrote under m's slot: the
+// truncated transcript and the first-launch marker. The fork handler calls it when the fork
+// fails before its meta is saved; the retry runs under a new slug, so these would otherwise stay
+// behind for good (a transcript of the user's conversation with nothing that lists it).
+// A whole-conversation fork writes nothing of its own before its pane starts.
+func (agentImpl) DiscardForkLaunch(m session.Meta) error {
+	if m.ForkAt == "" || m.ForkFrom == "" {
+		return nil
+	}
+	sid := session.UUID(m.Dir, m.Name)
+	// Exactly <sid>.jsonl, the file MaterializeForkAt wrote: no ledger lookup that could lead
+	// to another conversation, and an unreadable projects tree is an error, not "nothing there".
+	logs, err := exactLogs(sid)
+	errs := []error{err}
+	for _, p := range logs {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	// Last, and reported on its own: with the transcript gone a surviving marker is the
+	// only trace left, and SidStore.Remove would swallow the error.
+	return errors.Join(append(errs, clearPointForkMarker(sid))...)
 }

@@ -13,6 +13,9 @@ deploy/compose/.env
 # Local backup archives (backup.sh default OUT_DIR). Sensitive — never commit.
 deploy/compose/backups/
 
+# update.sh keeps a new release's bundle here while it waits for you to review a change.
+deploy/compose/.update/
+
 # Release bundles built by release.sh / deploy/release/build.sh.
 deploy/compose/dist/
 deploy/release/dist/
@@ -35,3 +38,6 @@ memengine/run/
 # Python bytecode cache. scripts/docs-check.py は import されると生成する。
 __pycache__/
 *.pyc
+
+/deploy/release/scan/scan
+/scripts/model-id-lint/model-id-lint

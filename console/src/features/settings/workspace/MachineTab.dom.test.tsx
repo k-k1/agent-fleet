@@ -15,6 +15,8 @@ import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MachineView } from "./MachineTab.tsx";
+import { getSettings } from "../../../lib/settings.ts";
+import { setLocale } from "../../../lib/i18n/index.ts";
 import type { WsMachine } from "../../../lib/machine.ts";
 import { __test as feed } from "../../../core/store/wsStatsFeed.ts";
 
@@ -42,6 +44,7 @@ vi.mock("../../../core/api/client.ts", () => {
     getTenant: () => "default",
   };
 });
+vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 // The feed is driven directly (feed.sample()) rather than by its 4s timer.
 vi.mock("../../../core/push/events.ts", () => ({ onPush: () => () => {}, pushHealthy: () => true, pushPaused: () => false }));
 
@@ -61,6 +64,7 @@ async function mount(d: WsMachine) {
 const g = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
 beforeEach(() => {
   g.IS_REACT_ACT_ENVIRONMENT = true;
+  setLocale("ja"); // importing settings.ts resolves the jsdom browser language to en
   feed.reset();
   answers.byPath = {};
   answers.calls = [];
@@ -201,6 +205,36 @@ describe("MachineView", () => {
     expect(host!.querySelectorAll("svg.trend").length).toBe(3);
   });
 
+  it("offers the boost beside the pressure only when the pressure is high and a boost is available", async () => {
+    const sizing = (available: boolean) => ({
+      supported: true,
+      runtime: "ecs-ec2",
+      restart_offered: false,
+      boost: { enabled: true, active: false, available, default_hours: 4, max_hours: 24, budget: { monthly_hours: 0, counted: false, used_hours: 0, spent: false } },
+    });
+    const press = (some: number) => {
+      feed.setLatest({ running: true, mem_used: 1, mem_max: 6979321856, cpu_pct: 5, mem_pressure: { available: true, some_avg10: some, full_avg10: 1, agent_latency_ms: 7 } });
+      feed.sample();
+      feed.sample();
+    };
+    answers.byPath["api/workspace/sizing"] = sizing(true);
+    press(40);
+    expect(await mount(ec2)).toContain("ブーストで次回起動を大きいマシンに");
+    act(() => root?.unmount());
+    host?.remove();
+
+    feed.reset();
+    press(5);
+    expect(await mount(ec2)).not.toContain("ブーストで次回起動を大きいマシンに");
+    act(() => root?.unmount());
+    host?.remove();
+
+    feed.reset();
+    answers.byPath["api/workspace/sizing"] = sizing(false);
+    press(40);
+    expect(await mount(ec2)).not.toContain("ブーストで次回起動を大きいマシンに");
+  });
+
   it("draws no pressure line when the Agent cannot measure it", async () => {
     feed.setLatest({ running: true, mem_used: 1, mem_max: 10737418240, cpu_pct: 5, mem_pressure: { available: false, reason: "x" } });
     feed.sample();
@@ -252,7 +286,7 @@ describe("MachineView", () => {
     expect(text).toContain("ホームディスク");
     expect(text).not.toContain("ディスク全体");
     const bar = [...host!.querySelectorAll(".mu-chart")].find((el) => el.querySelector(".mu-bar"))!;
-    expect(bar.className).toContain("is-crit");
+    expect(bar.className).toContain("mu-crit");
   });
 
   it("breaks down what Agent Fleet stores and opens the cleanup in place of Settings", async () => {
@@ -283,7 +317,7 @@ describe("MachineView", () => {
     expect(text).toContain("うち削除済みの分");
     expect(text).toContain("486 MB（1082 件）・最古 2026-07-26");
 
-    const btn = [...host!.querySelectorAll("button")].find((b) => b.textContent?.includes("掃除を開く"))!;
+    const btn = [...host!.querySelectorAll("button")].find((b) => b.textContent?.includes("クリーンアップを開く"))!;
     await act(async () => {
       btn.click();
     });
@@ -398,6 +432,17 @@ describe("MachineView", () => {
     expect(answers.calls).toContain("DELETE api/cleanup/tool-caches/go-build");
     expect(host!.textContent).toContain("go-build を空にしました");
     expect(document.body.querySelector(".confirm-title")).toBeNull();
+  });
+
+  it("offers the Go cache auto-trim switch: on by default, and off writes goCacheAutoTrim", async () => {
+    expect(getSettings().goCacheAutoTrim).toBe(true);
+    await mount(shared);
+    const off = [...document.body.querySelectorAll("button")].find((b) => b.textContent === "オフ");
+    expect(off).toBeTruthy();
+    await act(async () => {
+      off!.click();
+    });
+    expect(getSettings().goCacheAutoTrim).toBe(false);
   });
 
   it("measures the leftovers only on a press, and deletes one kind without asking", async () => {

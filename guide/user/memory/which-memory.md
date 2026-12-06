@@ -7,13 +7,13 @@ source_of_truth: "the Console's ⚙ Settings > Agent instructions, Agent memory 
 
 English | [日本語](which-memory.ja.md)
 
-There are three things an agent "remembers".
+Compare the three sources of instructions and memory available to agents.
 
-- **Instruction files**: rules you or your team write down (`CLAUDE.md`, `AGENTS.md`, ⚙ Settings > Agent instructions)
-- **The agent's own memory**: what each kind of agent writes down by itself (Claude Code's auto-memory, Codex's memories, Muse Code's memory)
-- **Agent Fleet memory**: the memory every kind of agent shares (⚙ Settings > Agent memory)
+- **Instruction files**: rules you or your team write down (`CLAUDE.md`, `AGENTS.md`, ⚙ Settings > Agent instructions).
+- **The agent's own memory**: what each kind of agent writes down by itself (Claude Code's auto-memory, Codex's memories, Muse Code's memory).
+- **Agent Fleet memory**: the memory every kind of agent shares (⚙ Settings > Agent memory).
 
-## How it works
+## Memory and instruction sources
 
 | | Instruction files | The agent's own memory | Agent Fleet memory |
 |---|---|---|---|
@@ -25,17 +25,17 @@ There are three things an agent "remembers".
 
 The switch is **Let sessions use Agent Fleet memory** under ⚙ Settings > Agent memory > Settings (off by default). How to turn it on is in [Set how memory is used](settings.md).
 
-## What the switch does to the agent's own memory
+## Effect on the agent's own memory
 
-| Kind | Switched off while on? | Imported when switched on? | Written back when switched off? | Kept in snapshots? |
+| Agent | Memory setting while enabled | Import on enablement | Write-back on disablement | Snapshots |
 |---|---|---|---|---|
-| claude | Yes (new sessions and the assistant chat) | Yes, by itself | Yes. It stays off until that has finished | Yes |
-| codex | Yes (`features.memories`). Switching off puts back the earlier value | No | No | Yes (once Codex's memories folder exists) |
-| muse | Yes (sessions started from then on) | Not by itself. **Import from muse** brings it in by hand | No | No |
-| agy, copilot, cursor, opencode, kiro, lcpp | Agent Fleet does not switch it off | No | No | Agent Fleet keeps no history of it |
+| claude | Agent Fleet disables it in new sessions and in the assistant chat. | Yes, by itself. | Yes. It stays off until that has finished. | Yes. |
+| codex | Agent Fleet disables `features.memories`. Disabling Agent Fleet memory restores the previous value. | No. | No. | Yes (once Codex's memories folder exists). |
+| muse | Agent Fleet disables it in newly launched sessions. | Not by itself. **Import from muse** brings it in by hand. | No. | No. |
+| agy, copilot, cursor, opencode, kiro, lcpp | Agent Fleet does not switch it off. | No. | No. | Agent Fleet keeps no history of it. |
 
-- For every kind, a flip reaches sessions started after it
-- Importing and writing back are in [Import and export memory](import-export.md); history and restoring are in [Restore memory from a snapshot](snapshots.md)
+- For every kind, a flip reaches sessions started after it.
+- Importing and writing back are in [Import and export memory](import-export.md). For history and restoration, see [Restore memory from a snapshot](snapshots.md).
 
 ## Whether to turn Agent Fleet memory on
 
@@ -48,10 +48,10 @@ The switch is **Let sessions use Agent Fleet memory** under ⚙ Settings > Agent
 
 ## Related
 
-- [Write down how you work, once](../agents/instructions.md): instruction files and Agent instructions
+- [Configure agent instructions](../agents/instructions.md): instruction files and Agent instructions
 - [Set how memory is used](settings.md): the switch, and carrying Claude Code's memory across
 - [Read and correct agent memory](overview.md): read and correct Agent Fleet memory
 - [Restore memory from a snapshot](snapshots.md): the history of the agent's own memory
 - [Import and export memory](import-export.md): bring Claude Code's or muse's memory in
 - [Use memory from an external agent](external.md): use it from outside Agent Fleet
-- [Agents — what each kind can do](../../ref/agents.md#each-agents-own-memory): what each kind supports
+- [Agents — what each kind can do](../../ref/agents.md#agent-specific-memory): what each kind supports

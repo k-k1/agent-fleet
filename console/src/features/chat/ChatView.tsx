@@ -13,6 +13,8 @@ import { errText, isTransientErr } from "../../core/api/client.ts";
 import { takeChatSeed } from "./chatSeed.ts";
 import { useDraft, moveDraft, clearDraft } from "../../lib/draft.ts";
 import { autoGrowTextarea } from "../../lib/autoGrow.ts";
+import { useReadGuard } from "../../lib/readGuard.ts";
+import { useInterval } from "../../lib/useInterval.ts";
 import { scrollComposerViewport } from "../../lib/keyScroll.ts";
 import { t, useT } from "../../lib/i18n/index.ts";
 import { coarsePointer } from "../../lib/device.ts";
@@ -31,6 +33,7 @@ import {
 } from "./tts.ts";
 import { ContextBar } from "../mirror/ContextBar.tsx";
 import { ChatPlan } from "./ChatPlan.tsx";
+import { useOfferedChatKinds } from "../settings/personal/offeredChatKinds.ts";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { buildImagePrompt } from "../../lib/pastedImages.ts";
@@ -39,7 +42,7 @@ import { useDismiss } from "../../lib/useDismiss.ts";
 import { placeFixed } from "../../lib/placeFixed.ts";
 import { getCachedConns, subscribeConns } from "../repos/connsCache.ts";
 import { assistantName, assistantDesc } from "./assistantI18n.ts";
-import { ChatMarkdown, StreamingMarkdown } from "./parts/ChatMarkdown.tsx";
+import { ChatImageOpenContext, ChatMarkdown, StreamingMarkdown } from "./parts/ChatMarkdown.tsx";
 import { ChatSteps } from "./parts/ChatSteps.tsx";
 import { ChatAuthError } from "./parts/ChatAuthError.tsx";
 import { isClaudeAuthExpired } from "./claudeAuthError.ts";
@@ -174,6 +177,8 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
   // warm, the same way HandoffModal does it. A cold cache is null, meaning "unknown", and the
   // picker then blocks nothing.
   const chatConns = useSyncExternalStore(subscribeConns, getCachedConns, getCachedConns);
+  // The backends the credential policy allows and the member has not switched off (ADR 0138 D10a).
+  const offeredKinds = useOfferedChatKinds();
   // Open state of the work-plan panel (docs/log/33 stage 5). Pure view state, never carried
   // across panes.
   const [planOpen, setPlanOpen] = useState(false);
@@ -369,6 +374,18 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
     applyConv(snapshot);
   }, [snapshot, conversationId]);
 
+  // One guard orders every poll read of this conversation: the reattach poller below and the
+  // report poller after it. Without a shared order, a report read still saying in_progress could
+  // answer after a reattach read had seen the turn end, and its in_progress mismatch would be
+  // adopted as news, restarting reattach polling on a turn that is over. A switch of
+  // conversation, or a send starting, kills the reads in flight from that commit.
+  const reportCapable = conv?.tools === "af_write";
+  const reportPolling = !!conversationId && reportCapable && !sending;
+  const pollGuard = useReadGuard();
+  useLayoutEffect(() => {
+    pollGuard.reset(conversationId);
+  }, [pollGuard, conversationId, reportPolling]);
+
   // Re-attach after a reload: a streaming turn is detached from its SSE request on the
   // backend, so a browser reload aborts the stream but the turn keeps running and saves
   // its reply. chatGet reports in_progress while that turn runs; poll until the reply
@@ -388,9 +405,12 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
     const tick = async () => {
       if (!alive) return;
       try {
+        const tk = pollGuard.begin(conversationId);
         const c = await chatGet(conversationId);
         if (!alive) return;
-        if (c && c.id) {
+        // An answer older than one a poller already landed is dropped, and the turn stays
+        // in flight as far as this poller knows: the next read decides.
+        if (c && c.id && tk.land()) {
           applyConv(c);
           if (!c.in_progress) {
             setReattachKey(null);
@@ -422,29 +442,28 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
   // it also starved the reattach poller below, which only kicks in once THIS client has
   // observed in_progress. A fresher updated_at adopts the server copy; a turn in flight
   // flips in_progress, which the reattach poller above then takes over.
-  const reportCapable = conv?.tools === "af_write";
-  useEffect(() => {
-    if (!conversationId || !reportCapable) return;
-    let alive = true;
-    const timer = window.setInterval(async () => {
-      if (!alive || sending) return;
-      try {
-        const c = await chatGet(conversationId);
-        if (!alive || sending || !c || !c.id) return;
-        const cur = convRef.current;
-        if (!cur || cur.id !== c.id || c.updated_at > cur.updated_at || !!c.in_progress !== !!cur.in_progress) {
-          applyConv(c);
-        }
-      } catch {
-        /* transient — keep polling */
-      }
-    }, 5000);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conversationId, reportCapable, sending]);
+  //
+  // Every read is ticketed from the guard shared with the reattach poller (declared above): a
+  // slow read still saying in_progress cannot land after a newer one that said the turn was
+  // over and hand the pane back to the reattach poller.
+  useInterval(
+    () => {
+      if (!conversationId || !reportPolling) return;
+      const tk = pollGuard.begin(conversationId);
+      chatGet(conversationId)
+        .then((c) => {
+          if (!c || !c.id || !tk.land()) return;
+          const cur = convRef.current;
+          if (!cur || cur.id !== c.id || c.updated_at > cur.updated_at || !!c.in_progress !== !!cur.in_progress) {
+            applyConv(c);
+          }
+        })
+        .catch(() => {
+          /* transient — keep polling */
+        });
+    },
+    reportPolling ? 5000 : null,
+  );
 
   // Keep the transcript pinned to the newest turn (and to the thinking indicator). While
   // live karaoke is following the spoken sentence, defer to its scrollIntoView instead —
@@ -1024,8 +1043,9 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
   const asstAccent = surfaceAccent(settings.assistantColor);
 
   return (
+    <ChatImageOpenContext.Provider value={setLightbox}>
     <div
-      className="chatview"
+      className="chatview ui-bare-btns"
       data-theme={settings.assistantTheme !== "inherit" ? settings.assistantTheme : undefined}
       style={{
         ...(asstBg ? { "--chat-bg": asstBg } : {}),
@@ -1046,6 +1066,7 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
         onToggleAgentPicker={() => setAgentPickerOpen((o) => !o)}
         onSwitchAgent={(k) => void doSwitchAgent(k)}
         chatConns={chatConns}
+        offeredKinds={offeredKinds}
         switching={switching}
         showStreaming={showStreaming}
         compacting={compacting}
@@ -1176,7 +1197,7 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
         (isClaudeAuthExpired(error) ? (
           <ChatAuthError
             text={error}
-            onReauth={() => useSettingsUI.getState().openSettings("agents", { target: "claude" })}
+            onReauth={() => useSettingsUI.getState().openSettings("credentials", { target: "claude" })}
             onRetry={
               failedTurnRef.current && failedTurnRef.current.convId === paneKey
                 ? () => void send(undefined, undefined, failedTurnRef.current!)
@@ -1247,5 +1268,6 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
       </div>
       {lightbox && createPortal(<ImageLightbox src={lightbox} onClose={() => setLightbox(null)} />, document.body)}
     </div>
+    </ChatImageOpenContext.Provider>
   );
 }

@@ -650,9 +650,20 @@
   },
   "tools": {
     "add_memo": {
-      "description": "Add a note to your memo queue - what the user means by \"memo\" (メモ) here, not your own agent memory or notes file. kind=text needs `body`; kind=file needs `refPath` (a ~/repos/... path) with `body` as an optional comment. `repo` ('' = 共通/未分類) and `category` (free label) group it. Capture TODOs/ideas here to flush together later.",
+      "description": "Add a note to your memo queue - what the user means by \"memo\" (メモ) here, not your own agent memory or notes file. kind=text needs `body`; kind=file needs `refPath` (a ~/repos/... path) with `body` as an optional comment. `repo` ('' = 共通/未分類) and `category` (free label) group it. Capture TODOs/ideas here to flush together later. To point at a work item (GitHub, Jira, Bitbucket) instead of describing it, pass `reference`; `body` may then be empty.",
       "inputSchema": {
         "properties": {
+          "after": {
+            "description": "Optional: the notes of the same auto-run category this one waits for, each a memo id (from list_memos) or a work-item key such as owner/repo#12 (it names the newest note of the category holding that item). Any note of the category may be one, earlier or later, but a note cannot wait for itself, directly or through the notes it waits for. A note with prerequisites is started only after every one of them was run and its run ended cleanly with every pull request merged, or, for a run that opened none, with a last answer that starts with Done:; if one went wrong the note goes back to wait for the user.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "agentKind": {
+            "description": "Optional, for a note of an auto-run category only: the agent kind that runs it (one create_session accepts). Left out, the category's own setting is used, field by field. A refused value is an error, never ignored. Approving the note approves this too.",
+            "type": "string"
+          },
           "body": {
             "description": "note text (kind=text) or comment (kind=file)",
             "type": "string"
@@ -661,16 +672,54 @@
             "description": "sub-project label (optional)",
             "type": "string"
           },
+          "effort": {
+            "description": "Optional, for a note of an auto-run category only: the effort level it runs at (e.g. low, medium, high). Left out, the category's own setting is used, field by field. A refused value is an error, never ignored. Approving the note approves this too.",
+            "type": "string"
+          },
           "kind": {
             "description": "text | file",
+            "type": "string"
+          },
+          "model": {
+            "description": "Optional, for a note of an auto-run category only: the model it runs on (an id from list_models; must suit the agent). Left out, the category's own setting is used, field by field. A refused value is an error, never ignored. Approving the note approves this too.",
             "type": "string"
           },
           "refPath": {
             "description": "~/repos/... path (kind=file)",
             "type": "string"
           },
+          "reference": {
+            "description": "Optional pointer to a work item, never a copy of it: {provider: github|jira|bitbucket, key: owner/repo#12 (GitHub, Bitbucket) or PROJ-12 (Jira), url}. All three are needed. The item's text is not stored; the session that gets the note reads the item itself. In a queue category, a second note for an item that already has one waiting answers that note (existing: true) instead of adding another. A note may be only a reference (no body).",
+            "properties": {
+              "key": {
+                "description": "owner/repo#12 or PROJ-12",
+                "type": "string"
+              },
+              "provider": {
+                "description": "github | jira | bitbucket",
+                "type": "string"
+              },
+              "url": {
+                "description": "http(s) address of the item",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
           "repo": {
             "description": "repo bucket, '' = 共通/未分類 (optional)",
+            "type": "string"
+          },
+          "route": {
+            "description": "Optional, for a note of an auto-run category only: the route the run uses (leave empty unless the model needs one). Left out, the category's own setting is used, field by field. A refused value is an error, never ignored. Approving the note approves this too.",
+            "type": "string"
+          },
+          "runNext": {
+            "description": "Optional, for a note of an auto-run category only: true puts this note ahead of the waiting notes that are not marked: when a slot frees, the marked notes that can run are taken first, oldest of them first (its prerequisites, its start time and the user's approval, where one is needed, still apply). Use it for a fix that unblocks other queued work. Only the note this call adds is marked; the user changes the mark in the Console.",
+            "type": "boolean"
+          },
+          "startAfter": {
+            "description": "Optional: the earliest time this note of an auto-run category may be started, as an RFC 3339 time WITH its offset (e.g. 2026-12-04T09:00:00+09:00 for 9:00 in Japan). A time without an offset is refused, and one already past means no constraint. At most 60 days ahead. Before that time the note is not started, even when the user presses Run now. Approving the note approves its start time too.",
             "type": "string"
           }
         },
@@ -698,7 +747,7 @@
       "name": "archive_session"
     },
     "create_session": {
-      "description": "Start a NEW coding session in your Workspace. `dir` selects the repo to launch in (a `dir` from list_my_sessions or a `path` from list_repos; omitted = home). Set `worktree=true` to create an isolated git worktree from that repo before launch; `branch` optionally selects its base and `new_branch` optionally names the new branch (omitted = server-generated temporary branch). Before a model override (any kind), call list_models and use a returned model id; codex, copilot, cursor, kiro and opencode sessions default to the managed driver, not TUI; lcpp and muse are always managed. If `initial_prompt` is set it is delivered as the session's first task once its CLI boots (no separate send_to_session needed); like send_to_session it arrives with a header naming this connection, so the session knows it came through MCP and not from the member typing, and a prompt that itself starts with \"[agent-fleet:\" is refused — use it to hand off context from another session (read it first with get_session_output) or to kick off a task decided in chat. Returns the new session; drive it with get_session_status / get_session_output by the returned `name`.",
+      "description": "Start a NEW coding session in your Workspace. `dir` selects the repo to launch in (a `dir` from list_my_sessions or a `path` from list_repos; omitted = home). Set `worktree=true` to create an isolated git worktree from that repo before launch; `branch` optionally selects its base and `new_branch` optionally names the new branch (omitted = server-generated temporary branch). Set `space` to the folder name of an EXISTING space (the `space` field of a session in list_my_sessions) to start the session there instead; it replaces `dir` and cannot be combined with `dir` or `worktree=true`. A space that does not exist or is being deleted is refused, and so is one where another AI session is running (a `shell` session is a person's terminal and may share it). Take the folder from the `space` field of a session in list_my_sessions. Before a model override (any kind), call list_models and use a returned model id; codex, copilot, cursor, kiro and opencode sessions default to the managed driver, not TUI; lcpp and muse are always managed. If `initial_prompt` is set it is delivered as the session's first task once its CLI boots (no separate send_to_session needed); like send_to_session it arrives with a header naming this connection, so the session knows it came through MCP and not from the member typing, and a prompt that itself starts with \"[agent-fleet:\" is refused — use it to hand off context from another session (read it first with get_session_output) or to kick off a task decided in chat. Returns the new session; drive it with get_session_status / get_session_output by the returned `name`.",
       "inputSchema": {
         "properties": {
           "branch": {
@@ -730,7 +779,11 @@
             "type": "string"
           },
           "route_connection": {
-            "description": "stable reference to the connection the route runs on (optional; only with route). anthropic-api takes empty or ANTHROPIC_API_KEY, the Anthropic API key you saved under Settings > Connections > Agents > the OpenCode card > API keys (Anthropic preset); bedrock takes <profile id>@<region> for one of your Settings AWS profiles marked as a model route (the region may be empty for the profile's own); bedrock-deployment takes none",
+            "description": "stable reference to the connection the route runs on (optional; only with route). anthropic-api takes empty or ANTHROPIC_API_KEY, the Anthropic API key you saved under Settings > Connections > Model credentials > Anthropic API key; bedrock takes <profile id>@<region> for one of your Settings AWS profiles marked as a model route (the region may be empty for the profile's own); bedrock-deployment takes none",
+            "type": "string"
+          },
+          "space": {
+            "description": "folder name of an existing space (the `space` field of a session in list_my_sessions) to start the session in (optional). Replaces dir; refused together with dir or worktree=true, and when the space does not exist or is being deleted. A new AI session is also refused while another AI session is running there; a `shell` session may share it.",
             "type": "string"
           },
           "subdir": {
@@ -844,7 +897,7 @@
       "name": "flush_memos"
     },
     "get_agent_usage": {
-      "description": "Subscription usage and rate limits for the agent CLIs in your Workspace (claude, codex, agy and muse; opencode, copilot, cursor and kiro have no usage source). claude and codex report fiveHour / sevenDay windows with pct (percent used, 0-100) and resetsAt (ISO instant the limit lifts); codex may add planType and resetCredits. agy has a different shape: account / plan plus groups (each quota pool's label, remainingPct and resetsAt — e.g. the experimental Starter pool). authed=false means that CLI has no subscription login; ageSec is the capture age in seconds. Use when asked how much quota remains or when a limit resets.",
+      "description": "Subscription usage and rate limits for the agent CLIs in your Workspace (claude, codex, agy and muse; opencode, copilot, cursor and kiro have no usage source). claude and codex report fiveHour / sevenDay windows with pct (percent used, 0-100) and resetsAt (ISO instant the limit lifts); codex may add planType and resetCredits. agy has a different shape: account / plan plus groups (each quota pool's label, remainingPct and resetsAt — e.g. the Starter pool). authed=false means that CLI has no subscription login; ageSec is the capture age in seconds. Use when asked how much quota remains or when a limit resets.",
       "inputSchema": {
         "properties": {},
         "type": "object"
@@ -935,7 +988,7 @@
       "name": "list_allowlist"
     },
     "list_cleanup_archives": {
-      "description": "List the cleanup archives (the gz safety net that delete_session / delete_branch write before removing anything). Each has an id, timestamp, reason and the sessions/branches it holds. Use to find an archive to restore_cleanup_archive (undo) or purge_cleanup_archive (reclaim for good).",
+      "description": "List the cleanup archives (the gz safety net that delete_session / delete_branch write before removing anything). Each has an id, timestamp, reason and the sessions/branches/spaces it holds (for a space the archive is only a manifest; the member's own files wait in a sibling <id>.space folder). Use to find an archive to restore_cleanup_archive (undo) or purge_cleanup_archive (reclaim for good).",
       "inputSchema": {
         "properties": {},
         "type": "object"
@@ -1357,7 +1410,7 @@
       "name": "propose_allowlist_change"
     },
     "purge_cleanup_archive": {
-      "description": "Permanently delete a cleanup archive and reclaim its space (no longer restorable). Use only for archives confirmed no longer needed. id from list_cleanup_archives. Confirm with the user first.",
+      "description": "Permanently delete a cleanup archive and reclaim its space (no longer restorable). A space entry holds the member's own files, so purging it deletes that folder and the files permanently. Use only for archives confirmed no longer needed. id from list_cleanup_archives. Confirm with the user first.",
       "inputSchema": {
         "properties": {
           "id": {
@@ -1551,6 +1604,17 @@
       "description": "Edit an existing memo (by `id`). Only the fields you pass change; omit the rest. Use to tidy wording, re-categorize, or reorder (position).",
       "inputSchema": {
         "properties": {
+          "after": {
+            "description": "Optional: the notes of the same auto-run category this one waits for, each a memo id (from list_memos) or a work-item key such as owner/repo#12 (it names the newest note of the category holding that item). Any note of the category may be one, earlier or later, but a note cannot wait for itself, directly or through the notes it waits for. A note with prerequisites is started only after every one of them was run and its run ended cleanly with every pull request merged, or, for a run that opened none, with a last answer that starts with Done:; if one went wrong the note goes back to wait for the user. Omit to leave them as they are; [] clears them. Changing them on a released note sends it back to wait for release.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "agentKind": {
+            "description": "Optional, for a note of an auto-run category only: the agent kind that runs it (one create_session accepts). Left out, the category's own setting is used, field by field. A refused value is an error, never ignored. Approving the note approves this too. Omit to leave it as it is; \"\" clears it. Changing it on a released note sends it back to wait for release.",
+            "type": "string"
+          },
           "body": {
             "description": "new body (optional)",
             "type": "string"
@@ -1559,8 +1623,16 @@
             "description": "new category (optional)",
             "type": "string"
           },
+          "effort": {
+            "description": "Optional, for a note of an auto-run category only: the effort level it runs at (e.g. low, medium, high). Left out, the category's own setting is used, field by field. A refused value is an error, never ignored. Approving the note approves this too. Omit to leave it as it is; \"\" clears it. Changing it on a released note sends it back to wait for release.",
+            "type": "string"
+          },
           "id": {
             "description": "memo id (from list_memos)",
+            "type": "string"
+          },
+          "model": {
+            "description": "Optional, for a note of an auto-run category only: the model it runs on (an id from list_models; must suit the agent). Left out, the category's own setting is used, field by field. A refused value is an error, never ignored. Approving the note approves this too. Omit to leave it as it is; \"\" clears it. Changing it on a released note sends it back to wait for release.",
             "type": "string"
           },
           "position": {
@@ -1571,8 +1643,34 @@
             "description": "new ref path (optional)",
             "type": "string"
           },
+          "reference": {
+            "description": "Optional pointer to a work item, never a copy of it: {provider: github|jira|bitbucket, key: owner/repo#12 (GitHub, Bitbucket) or PROJ-12 (Jira), url}. All three are needed. The item's text is not stored; the session that gets the note reads the item itself. In a queue category, a second note for an item that already has one waiting answers that note (existing: true) instead of adding another. A note may be only a reference (no body). Omit to leave the reference as it is; {} clears it.",
+            "properties": {
+              "key": {
+                "description": "owner/repo#12 or PROJ-12",
+                "type": "string"
+              },
+              "provider": {
+                "description": "github | jira | bitbucket",
+                "type": "string"
+              },
+              "url": {
+                "description": "http(s) address of the item",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
           "repo": {
             "description": "new repo bucket (optional)",
+            "type": "string"
+          },
+          "route": {
+            "description": "Optional, for a note of an auto-run category only: the route the run uses (leave empty unless the model needs one). Left out, the category's own setting is used, field by field. A refused value is an error, never ignored. Approving the note approves this too. Omit to leave it as it is; \"\" clears it. Changing it on a released note sends it back to wait for release.",
+            "type": "string"
+          },
+          "startAfter": {
+            "description": "Optional: the earliest time this note of an auto-run category may be started, as an RFC 3339 time WITH its offset (e.g. 2026-12-04T09:00:00+09:00 for 9:00 in Japan). A time without an offset is refused, and one already past means no constraint. At most 60 days ahead. Before that time the note is not started, even when the user presses Run now. Approving the note approves its start time too. Omit to leave it as it is; \"\" clears it. Changing it on a released note sends it back to wait for release.",
             "type": "string"
           }
         },

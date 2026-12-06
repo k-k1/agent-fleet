@@ -205,10 +205,11 @@ describe("session menu sections", () => {
     expect(css).toMatch(/\.ui-menu-sep \{[^}]*flex-shrink: 0;/);
   });
 
-  it("a dead shell keeps only the sections that have items", async () => {
+  it("a dead shell can be duplicated from Run without offering Resume", async () => {
     await renderMenu(base({ kind: "shell", alive: false, resumable: false }));
-    expect(sectionIds()).toEqual(["view", "behaviour", "cleanup"]);
-    expect(menuEl().querySelectorAll(".ui-menu-sep")).toHaveLength(2);
+    expect(sectionIds()).toEqual(["run", "view", "behaviour", "cleanup"]);
+    expect(menuEl().querySelector('[data-menu-section="run"]')?.textContent?.trim()).toBe("Duplicate");
+    expect(menuEl().querySelectorAll(".ui-menu-sep")).toHaveLength(3);
   });
 
   it("arrow keys step from section to section without landing on a rule", async () => {
@@ -254,7 +255,7 @@ describe("session menu sections", () => {
       );
     });
     await act(async () => {
-      host.querySelector<HTMLElement>(".ovw-card")!.dispatchEvent(
+      host.querySelector<HTMLElement>(".ovw-open")!.dispatchEvent(
         new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }),
       );
     });

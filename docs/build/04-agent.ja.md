@@ -41,6 +41,13 @@ source_of_truth: "コード（本書は地図と設計意図）"
 - **メタデータは `~/.local/state/agent-fleet/sessions` に保存する**（`session.MetaDir`。
   `AF_SESSIONS_DIR` で上書き可）。home ボリューム上にあり、ファイルブラウザからは隠れている。
   だから **Stop → Start を跨いで一覧と再開が生きる**。
+  - **meta は原子的に書く。** `WriteMeta`（ベストエフォート、fsync なし）も `WriteMetaChecked`（fsync あり、
+    エラーを返す）も、同じディレクトリに `.meta-*.tmp`（mode 0600）を書いて、削除ガードの下で
+    `<name>.json` へ rename する。読み手は古い meta か新しい meta のどちらかを見て、空や途中で切れたファイルは見ない。
+    ディレクトリを歩く処理は `*.json` だけを拾うので、一時ファイルはセッションではなく、クラッシュで残ったものも無視される。
+  - **判断する読み手は「無い」と「読めない」を区別する。** `session.ReadMetaState` と `ListMetasChecked` は
+    無い / 読めない / 読めた を返す（表示用の `ReadMeta` と `ListMetas` はそのまま）。retire（木の一覧を含む）、
+    自動の `/start`、人の操作の記録は、存在するのに読めない meta を疑いとして扱う（下の retire を参照）。
 - **停止したセッションは TTL を過ぎると自動でアーカイブへ移る。消しはしない**
   （[decisions/0097](../decisions/0097-session-retention.ja.md)）。
   - TTL は利用者の設定（`sessionStoppedArchiveDays`。「しない」も選べる）、無ければ
@@ -65,8 +72,10 @@ source_of_truth: "コード（本書は地図と設計意図）"
 | 操作 | エンドポイント | 効果 |
 |---|---|---|
 | halt | `POST /sessions/{name}/halt` | driver を止め、メタデータは残す。停止中として一覧に残り、再開できる |
+| retire | `POST /sessions/{name}/retire` | セッションを再び起動しうるものを Agent が持っている分すべて終わらせ、そのセッションが始めたセッションにも同じことをして、全部を halt する。下記 |
 | 削除 | `DELETE /sessions/{name}[?stop=1]`、または旧名の `POST /sessions/{name}/stop` | セッションを**ごみ箱へ移す**（`trashSession`、[decisions/0101](../decisions/0101-session-delete-via-trash.ja.md)）。下記 |
-| archive / restore | `POST /sessions/{name}/archive`・`…/restore` | 行を隠す／停止中として戻す |
+| archive / restore | `POST /sessions/{name}/archive`・`…/restore` | 行を隠す／停止中として戻す。棚への印と、それに続く手元の後片付け（保留中の入力・未配達の peer メッセージ・グラフの行）はセッションのライフサイクルゲートを持ったまま行い、restore はゲートを排他で取る（10 秒以内に取れないとき、またはリクエストが終わっていたときは `503 restore_busy`）。だから restore は後片付けの全体より前か後にしか入らない。ゲートの外で行うのは利用上限の予約の取り消しだけ。単体の archive はゲートを共有で持ち、取れないとき（移動済み・ルート切り替え中・メタが読めない・移動が 10 秒を超えて持っている）はこれまでどおりゲートなしで進める。restore が後片付けと順序づけられないのはこの場合だけ。作業コピーの復元は削除ゲートと cleanup ロックを持ったまま動くので、対象から外れたセッションは待たずに飛ばし、セッション全体で 2 秒の待ちを共有する。それを過ぎるとゲートが塞がったセッションは失敗（復元は未完了となり、もう一度実行する）、空いているセッションはそのまま取る。アーカイブ中のセッションへの `/start` と、そこへの Managed の入力（ランタイムが動いていても）は `409 session_archived` で断る。先に restore する（#5590）。`?unless_run_child=1` を付けると（Console の「終了した実行を片付ける」）、その実行が下で始めたセッション（origin=session の辺を、セッション一覧と同じく queue の移動を反映して、アーカイブ済みのものも通ってたどる）が棚の外にある間は `409 run_child_listed` で、読めないセッションのメタがあれば `503 session_list_unreadable` で断る。判定は何かを畳む前に 1 回、棚への印の直前にメタのロックの中でもう 1 回行うので、子の restore とは順序がつく（#5646） |
+| archive stopped | `POST /sessions/archive-stopped` `{"names":[…]}` | 名前を挙げたセッションを、まだ停止中のときだけアーカイブする。判定はセッションのライフサイクルゲート（`lifegate.Lock`）を排他で持って行う（起動の経路はマネージドの再接続や引き継ぎ提案の新規作成も含めて、これを共有で持つ）ので、Console のプレビュー後に再開したセッションは止めずに飛ばす。ロック中・shell / SSM・移動中、route switch 中や retire 済みのセッションは飛ばす。停止を証明できないもの（`unverified`。ペインが無くても共有サーバーでターンが続きうる OpenCode の Terminal すべてと、Managed すべて。halt はランタイムがターンを終えたことを確かめずにハンドルを捨てるし、ランタイムは Agent より長生きしうるから）も飛ばす。利用者の応答待ち（持ち越した、または保留中のやり取り。読めないものも含む。未実行または読めない引き継ぎ）も飛ばす。判定のあいだは何も持ち越さず、何も消さない。tmux が応答しなければ、そのセッションは何も書かずに failed にする。セッションごとの結果（`archived`／理由付きの `skipped`／`failed`）と件数を返す。1 回 100 件・15 秒まで。棚に移した分の使用量制限の予約は、ロックが 0.5 秒以内に空けば応答の前に取り消しを記録する（空かなければ裏で記録する）。取り消しの送信は裏で行う（#5354） |
 | recreate | `POST /sessions/{name}/recreate` | 旧スロットをアーカイブし、同じディレクトリ・kind・driver・設定で新しい会話を始める。起動に失敗したら旧スロットを戻す |
 | lock | `POST /sessions/{name}/lock` | 削除と TTL アーカイブを断る（403）。archive はできる |
 
@@ -78,6 +87,227 @@ source_of_truth: "コード（本書は地図と設計意図）"
   - **削除は作業コピーに触らない**。だから戻したセッションが消えたフォルダへ戻ることはない。
 - **セッションを畳む経路はどれも、持ち越し中の作業を先に昇格させる**（`PromoteCarriedFor`。
   kill やハンドル破棄より前）。そういう経路を新しく足すときも同じにすること。
+- **セッションを再び起動しうるものと retire**（ADR 0137 §6）。halt は watch・タイマー・予約済みの
+  利用上限の再開を残し、どれもセッションを起動し直す。生きている行も停止中の行も、まだ持っているものを
+  行に載せる。
+  - `wakers: {watches, timers}` は、セッションが持ち、まだそれを起動するか入力を入れうる購読の数。
+    組み込みの PR 購読と、通知を配達している最中のものは数える。メンバー宛ての組み込みは数えない。
+    `notify: parent` の watch は親に数える。`timers` は期限のあるもの。両方 0 なら項目ごと出さない。
+    watch の状態を読めないときは `wakers` を付けず `wakersUnknown: true` を付ける。確信のない 0 は
+    返さない（`Engine.Wakers`、`internal/watch/owner.go`）。
+  - `pendingPeers: {count, newestAt}` は、セッション宛てでまだ届いていない peer メッセージの数。
+    pending スプール（利用者の回答待ち）、そこから取り出して `/input` に渡している最中の 1 通、
+    Managed の実行系がまだ受け取っていない held の peer 入力を数える。`newestAt` は最新のものを
+    積んだ時刻。Managed の実行系へ渡している 1 通は、実行系がターンの後ろに積むと `/input` が戻るまで
+    二重に数えることがあるので、数は上限である。スプールのファイルやディレクトリが在るのに読めないときは、
+    その更新時刻に積まれた 1 通として数える。スプールは稼働状態より先に読むので、行を組み立てる間に
+    届いたメッセージは、その行に残るか、始めたターンが行に出る。無ければ項目ごと出さない（`pendingPeersOf`、`internal/sessionx/peer_pending.go`、#5270）。
+  - `GET /sessions` は `sessions` の隣に `"queueReport": 1` を載せる。Control Plane が、何も持たないから
+    `wakers` を省く Agent と、何も言わない古い Agent を見分けるため。
+    同じ応答は、配信の prompt を参照つき item に対して組み、下のとおりブランチを決める Agent では
+    `"queueRefs": 1` も載せる。Control Plane は参照を含む配信を、これを送る Agent にだけ送る（`queueRefsVersion`）。
+  - **参照つきのキューの create**（ADR 0137 §4、`session_queue.go`・`session_queue_branch.go`）。item は
+    `reference: {provider, key, url}` を持てる（3 項目そろえる。欠ければ `bad_queue_delivery` で断る）。prompt は
+    それをメンバーのメモの隣に引用つきのデータ行として示し、参照だけの item も空には出さない。データのラベルの後ろに
+    Agent Fleet 自身の 1 文を足し、項目は取得されていないこと、`gh`・`jira`・`bkt` で自分で読むことを伝える。
+    standing instruction はメンバーのもので、item はデータのまま。`work_item` を持ち、worktree を求め、
+    ブランチを指定しない create は、メンバーの命名規則がその項目に与えるブランチ名（`QueueBranchName`。`branch_name`
+    ツールの背後のリゾルバーに配線。既定は `feature/<番号>` か `feature/PROJ-7`）とその規則の base を使う。Console の
+    作業項目からの起動が送るのと同じ。項目の title は分からないので、slug が要る規則は名前を返さない。そのブランチが既に
+    ある（前回の実行）ときは、Console の「既存のブランチで作業」が同じ衝突に対してするのと同じくチェックアウトする。
+    別の作業コピーが持っている、git が名前を断る、リゾルバーが名前を返さない場合は、使い捨ての `temp/<slug>` で始める。
+    名前のために配信を失敗させない。`work_item` の無い create や、自分のブランチを持つ create は変わらない。
+  - **memo relay**（`internal/memorelay`）は create と update の `reference` を Control Plane の 3 通りの意味で
+    転送する: 無い（または `null`）は据え置き、`{}` は外す、完全な object は設定。ツール（`add_memo`・`update_memo`）は
+    Control Plane の答えをそのまま返すので、セッションは `existing` と state を見る。参照を送ったのに答えに参照が無い
+    呼び出しは、参照が保たれなかったと伝えるエラーを返す（古い Control Plane はこの項目を無視する）。
+  - **tidy**（ADR 0137 §8、`internal/memotidy`）。`GET /sessions` は `"queueTidy": 1` を載せる。これは
+    `POST /memos/tidy` があることと、配信が `curator` item を持てることの両方を表す
+    （`queueTidyVersion`。Control Plane は `>=` で読む）。
+    `POST /memos/tidy`（Agent token。Control Plane の中継なし）は `{run, trigger:"auto", queue:{id,label},
+    items:[{id, kind:"text"|"file", text, file, group, merge, move}], destinations:[{id, name, queue}],
+    limits:{mergeSources, splitParts, textBytes, operations}}` を取り、`200 {run, operations, kind, model}` を返す。
+    `operations` は `merge{ids,text}`・`split{id,texts}`・`move{id,to}`・`keep{id}`。`chatx.OneShotDenyAll` を
+    1 回だけ呼び（usage の feature は `memo.tidy`、prose tier、trigger は `auto`）、ツールを持つ呼び出しへの
+    フォールバックも再試行もしない。prompt は固定のペルソナと作業文のあとに、キュー・item・宛先を 1 行の
+    JSON として置く。キューの standing instruction と run id は入れない。40 件、本文 96 KiB、重複する id、
+    `auto` 以外の trigger、10 / 5 / 16 KiB / 80 を超える limits は `400 bad_tidy_request`。返答は JSON object 1 つ
+    （コードフェンス 1 つで囲むのは可）で 256 KiB 以下、未知のキーも後続のデータも無く、各 operation の形と
+    `limits` に収まること。規則は Control Plane がもう一度検証する。コード: `409 tidy_busy`（ワークスペースで
+    同時に 1 回）、`422 tidy_malformed`、`502 tidy_failed`（呼び出しの失敗、または実行自身の出力が deny-all の
+    姿勢を示さなかった。返答は捨てる）、`503 deny_all_unavailable`（`errors.Is(err, chatx.ErrDenyAllUnavailable)`
+    のときだけ。モデルに何も届かず、ledger の行も無い）、`504 tidy_timeout`（handler 全体を probe 込みで 120 秒
+    で区切る）、資格情報ポリシーの `403 route_forbidden` / `503 policy_unconfirmed` / `403 agent_disabled` はそのまま（最後は解決と起動の間に kind が切られたときだけ）、prompt を組めないときの `500 tidy_failed`（検証済みの要求では届かないガード）。エラーのとき
+    返答の本文は返さず、ログにも書かない。
+    `provenance: "curator"` の配信 item は `sourceProvenance`（`member`・`workspace`・`mcp`）、`derivedFrom`
+    （元のメモの数、1〜100）、元の `producer` / `producerOrigin` を持つ。参照・パス・添付の無いテキストのメモで、
+    この 2 項目は他の provenance では断る。出所の行はこの項目だけから作る（「tidied by Agent Fleet from 3 notes
+    your user added in the Console」）。本文は他の item と同じく引用されたデータのまま。
+  - **PR スナップショット**（ADR 0137 追記 2026-11-19 の A の段 2、`internal/sessionx/queue_pr_snapshot.go`）。
+    `GET /sessions` は `"queuePRs": 1` を載せる（`queuePRsVersion`、`>=` で読む）。`POST /memos/pr-snapshot`
+    （Agent token。Control Plane の中継なし）は初回は `{session, since}` を取り、セッションの作業コピーが今いる
+    ブランチと開始時のブランチの PR、および `started`・`created`・`working` で持つ PR リンクを返す。以後は
+    `{since, prs:[{provider,key}]}` を取り、それらの PR を番号で返す（セッションは要らない）。答えは
+    `200 {prs:[{provider,key,state,url}], readAt}` で、`[]` は PR なし。`since` より後に送った問い合わせへの
+    プロバイダの答えだけで作る（`branchpr.Cache.FetchSince`）。プロバイダが答えなかったキー、プロバイダのエラー、
+    名前を付けられない PR、meta・作業コピー・origin を読めないときは `503`（`pr_snapshot_unanswered` /
+    `pr_snapshot_unreadable`）、meta が無いときは `404 pr_snapshot_no_session`、不正な body は
+    `400 bad_pr_snapshot_request`。どの答えにも `X-AF-PR-Snapshot: 1` が付く。
+  - **差し戻し**（ADR 0137 2026-11-19 追記の B）。`GET /sessions` は `"queueDefer": 1`（`queueDeferVersion`、`>=` で読む）
+    と、各行の `lastTurnStartAt`（セッションの最新ターンが始まった時刻、このホストの時計）を載せる。`status.TurnStart`
+    がファイル `session-turn-start/<sid>.json` に、sid ごとのロックの下で最初のターン台帳と同じ開始の規則で書き、停止を
+    越えて残し、最初のターンの孤児と一緒に掃除する。MCP ツール `defer_queue_item(reason, not_before, cancel)` は meta に
+    `queueDelivery` があるセッションにだけ広告する。ツールは自分のセッション名で `POST /memos/defer`
+    （`memorelay.HandleDefer`）を呼び、中継は meta が指す配信について `{session, reason, notBefore, cancel, at}` を
+    Control Plane の `POST /internal/memo-deliveries/{delivery}/defer` に送る（`at` はこのホストでの呼び出し時刻）。配信の
+    無いセッションは `409 no_queue_delivery`。Control Plane の答えはそのまま返す。
+  - `POST /sessions/{name}/retire` は、そのセッションと、それが始めた全セッション（深さを問わない。
+    `origin == "session"` と `originSession` の連鎖で、`spendDescendants` と同じ辿り方）について、
+    上のものを全部終わらせ、予約済みの再開を取り消し、halt する。答えは、セッションの一覧、それぞれで
+    終わらせたもの、終わらせられなかったもの（Control Plane が確認しなかった取り消しで、再試行される）と、retire の最中に人が start したセッション。後者は `released: true` で実際の状態（`running`）を返し、`stopped` とは言わない。retire はそれとその下を一切触らず、答えの `complete` は false になる。
+    2 回目は同じセッションを返し、それ以上は何も終わらせない。MCP ツールは無い。
+    retire は root 専用で、他のセッションが始めたセッションには、root の名前を添えた
+    `409 retire_not_root` を返す。だから 2 つの retire の木は交わらず、意図が別の root の retire の
+    印に出会うことはない（Control Plane が retire するのは配達自身のセッションで、それは常に root）。
+    1 つの root の retire は、意図から終わりまで同時に 1 つだけ走り、起動時の回復も同じ root ごとの
+    ロックを取る。2 つ目の要求は、1 つ目が終わるまで待ってから走る。待っている間（またはロックが空いた瞬間）に期限が切れた要求は `503 retire_wait_cancelled` を返し、何もしない。意図の無い印は終わった retire で、回復は触らない。
+  - **act mark と条件付き retire**（issue #4218）。Control Plane は少し前に読んだ一覧から retire する。
+    その間に人が起動した・入力したセッションを止めてはならない。両者の順序は Agent 全体で 1 つの数が決める。
+    `GET /sessions` は、何かを読む*前*に新しい数を取り、`queueReport` の隣に `"actMark": n` として返す
+    （上限をディスクに書けなかったときは付けない）。数は再利用されず、再起動後も下がらない。ディスクに上限
+    （`act-mark/mark.json`。ひとかたまり先まで上げる）を持ち、配った数は常にそれ未満で、再起動はその上限と
+    時計の高いほうから始める。act は、一覧が新しい数を取るのと同じロックの下で*現在の*数を読み、セッションの
+    retire gate の**読み取り側**の下で meta の `personActMark` に書く（数とセッションごとに高々 1 回。
+    数が変わっていないキー入力は map の参照だけでディスクに書かない）。だから「その一覧のあとの act」は
+    ちょうど `personActMark >= n` になる。順序はこの数だけで決め、時計も、セッションの状態からの推測も使わない。
+    `POST /sessions/{name}/retire` は任意の body `{"ifNoActSince": n}` を取る。各メンバーの gate の中で、
+    何かを印す前に、印が付いておらず `personActMark >= n` のメンバーを、この retire から release する。
+    retire が始まったあとの人の start と同じ書込み（`retireClearedID` = この retire の id）なので、
+    `releasedFrom` / `releasedAncestor` と、その下を除く辿り方は 1 本の経路。答えは実際の状態つきの
+    `released: true`、released の root は retire を終わらせ、`complete` は false。この retire がすでに印した
+    メンバーは見直さない（印のあとの act は、retire 済みのセッションに届いたことになる）。だから retire と
+    競った act は、released か、retire 済みのセッションに act が届くか、の 2 つのどちらかで終わる。
+    条件は retire の意図（`ifNoActSince`）に残るので、起動時の回復も同じ条件を適用する。body なし、または 0 は
+    従来どおりの retire。
+    act に数えるもの（迷ったら act）: 自動でない `POST /start`（自動とは、Agent 内部の印、または Control Plane のスケジューラが付ける
+    `?origin=automatic`。何も言わない呼び出しは意図した操作に数える。古い Control Plane が Console の Start を中継するものも含む）、出どころのフィールド（任意の値の `source`・`peer_from`・`peer_intent`・`report_to`・
+    `schedule_id`・`schedule_slot`・`schedule_delivery`・`/mcp` の印）を一切持たない `/input`
+    （`inputCarriesOrigin`。mirror の `typedByMember` ではない。prompt・keys・seq とも）、`/turn` の start と steer、
+    `/respond`・`/answer`・許可とプランの判断（自動プランレビューは `expect_plan` を付けるので含まない）、
+    carried の回答（停止したセッションへのものは人の開始で、retire gate の読み取り側の下で `/start` と同じ順:
+    操作の記録、起動、自分の起動のあとで引退の印を外す。起動が失敗すれば印はそのまま、印を外せなければ
+    `retire_clear_failed`）、driver の切替と route の切替（この 2 つは `/start` を通らないので、
+    起動の間 retire gate の読み取り側を持ち、retire が印したセッションには `409 session_retired` を返す。先に再開する）、
+    チャットブリッジの返信とボタン（member の origin で `injectSessionPrompt`）、ターミナルペインのキー入力
+    （`/ws/pty`。ライフサイクル gate を取る前に記録する）。ただし focus 報告（`ESC [ I`・`ESC [ O` を 1 つ以上）だけの
+    書込みは act に数えない（ブラウザのタブを切り替えると送られ、それで誰も触っていないセッションを release
+    してはならない）。例外はこれだけ。バイト列の文法ではターミナルの他の返答とキーを区別できず
+    （xterm.js は Shift+F3 を `ESC [ 1 ; 2 R` で送り、文法上はカーソル位置報告）、この 2 つの列を出す xterm.js の
+    キーは無い。ほかの書込みはすべて act で、focus 報告にバイトが続くもの、2 回の書込みに分かれたものも含む。
+    限界: bracketed paste が無効のとき、リテラルの `ESC [ I` / `ESC [ O` を貼り付けると focus 報告と同じ
+    バイト列になり、数えられない。gate の読み取り側が取れないことは印の証拠ではなく
+    （待っている retire は、長い `/start` が読み取り側を持つ間も新しい reader を止める）、meta の retired は
+    以前の retire のものかもしれない。だからキーは読み取り側で記録できるまで保留し（その時点で retire が印した
+    セッションに届く。「retire 済みのセッションに act が届く」状態）、30 秒で捨てる。
+    数えないもの: watch の起動、プランレビュー役の start、出どころを持つ入力（peer・schedule・`/mcp`・notice・
+    auto-resume・キュー配信の prompt）。Agent 自身のカウンタより大きい `ifNoActSince`（古い状態ファイルの復元）は
+    ここで順序を証明できないので act と読み、木は release する（retire しない）。単調性の保証は状態ファイルが
+    残っている間のもの。古い `act-mark/mark.json` を復元しただけでは、これだけで単調性が壊れるわけではない。再起動は復元した上限と時計の
+    高いほうから始まるため。ただし復元前に配った番号が、両方より大きいとき（時計がそれより後ろにある、または
+    時計より先に予約したブロックの中で復元した）に再利用されうる。その番号の retire は、再利用された番号と区別できない。
+    この穴は **incarnation**（#4265）で塞ぐ。カウンタを読み込むたび（Agent の起動ごと）に作る、メモリの中だけの
+    ランダムな値。状態ファイルを作るときには作らない: 古いコピーは同じ識別子を持つので、復元に気づけない。プロセスの
+    中だけにある値は復元できない。一覧は `"actIncarnation"` として `actMark` の隣に載せ（mark を送るときだけ）、
+    Control Plane が retire の body の `actIncarnation` で返し、人の操作は mark の隣に記録する（meta の
+    `personActIncarnation`。別の実行の操作は、この実行の識別子に書き直すが、番号は高いほうを残す。番号だけで比べる側にも、一覧より後の操作に見えるように）。不一致で断ることはせず、木の各セッションを
+    それ自身の meta が知っていることで判断する（`actAfterList`）。**(a)** 識別子が無い、またはこの実行のもの:
+    従来どおり番号で比べる。**(b)** 一覧が別の実行のもので、操作はこの実行で記録された: 以前の実行の一覧は
+    このプロセスの起動前に取ったものなので、操作はそれより後。番号に関係なく release する（復元の場合に当たる。復元後の
+    実行で再利用された番号が配られる。retire が保留のまま再起動したあと、人がセッションを起動した通常の場合も同じ）。
+    **(c)** 一覧が別の実行のもので、操作がその実行の識別子を持つ: 同じ実行なので番号で比べる。**(d)** 操作が第三の識別子、
+    または識別子なし（アップグレード前に記録）: 従来どおり番号で比べる。(d) が残る穴で、retire が保留のまま 2 回再起動し、
+    かつカウンタが巻き戻った場合に限る。識別子の無い retire（古い Control Plane）は (a)。retire の intent も識別子を持つので、
+    再起動後の回復も同じ規則で各セッションを判断する。
+  - **読めない meta は疑いとして扱う。** retire は、判断も、印または release の書込みも、meta ロックの下で
+    その更新が読んだ meta に対する 1 回の checked な更新で行い、購読を終わらせて停止するのは印を確実に書いたあとだけ
+    （印や release が書けない、または更新の中で meta が読めない場合は、何も終わらせず止めず、`unended` に載せる）。meta が存在するのに読めないメンバー、または
+    祖先の meta が読めないメンバーは、その回は印も停止もせず `unended` に載せる（`complete` は false になり、
+    Control Plane は繰り返す）。起動時の回復は、読めない root の意図を残す。木を歩く一覧も同じで、
+    ディレクトリ内の読めないファイルは子かもしれないので、root の `unended` に名前を載せ、`complete` にはしない。
+    meta が読めない root の retire は 404 ではなく `503 meta_unreadable`。そのセッションの自動の `/start` は
+    `409 session_retired` で断り（最初からライフサイクルゲートで読めなかった場合も同じ。人の起動は `503 meta_unreadable`）、購読も禁止する。人の操作の記録（`recordPersonAct`）は、読めないときに
+    「記録済み」とは読まずエラーを返す。
+  - **ずっと壊れている meta は Agent 起動時に脇へ退ける**（`SetAsideBrokenMetas`。`serve()` で、何も起動せず
+    リクエストも受ける前に行う）。読めない `*.json` で、同名の tmux セッションが無いものは、その場で
+    `<name>.json.broken-<unix 秒>` に rename し（削除はしない。この名前はどの走査にも拾われない）、1 行ログを出す。
+    以後どの読み手にもそのセッションは「無い」と見え、retire の `complete` を妨げなくなる。直すときは中身を修復して
+    `<name>.json` に戻す。そのセッションはまたセッションになり、与えられたことのない retire の印は持たない。
+    tmux セッションがあるものはそのまま残してログに出す（Agent が説明できないものが動いているので疑いのまま）。
+    tmux の問い合わせは、exit 1 かつ tmux 自身の「can't find session」「no server running」「ソケットが無い」のメッセージのときだけ「無い」とし、タイムアウト・他の終了コード・「Permission denied」などは「動いているかもしれない」として残す。
+    再起動後に Agent が引き継ぐ Managed ランタイム（opencode の `serve` daemon と codex の app-server。
+    `MayBeRunning` は、接続拒否か unix ソケット無しのときだけ「動いていない」と答える）が 1 つでも動いているかもしれないときは、
+    退避全体を見送り、疑いのまま残した個数を 1 行ログに出す。他の Managed の kind は Agent 自身の stdio 子プロセスか
+    プロセス無しなので引き継ぎ対象にならない。引き継げるランタイムを増やすときは、`serve()` の `SetAsideBrokenMetas` の
+    呼び出しに probe を足す。上の実行時の扱いは緩めない。
+  - meta の `retiredAt` が、終わらせたものを終わったままにする。付けた瞬間から、
+    watch の sink は起動も注入もせず、Managed への入力は、自動の出どころのものを `409 session_retired`
+    で断り（意図した出どころのものはセッションを起動する。下記）、自動の `/start` も断り、子の枠も取らせず、エンジンは新しい購読と組み込みを断り、予約された
+    利用上限の再開も断る。retire の意図（root と retire id）はディスクに残り、途中で終わった retire は（子孫ごと）次の起動で
+    Agent が完了させる。各メンバーは gate の中で読む。その retire の印があれば続きをやり、人の start が
+    同じ meta 書込みで残す墓標（`retireClearedID`）があれば触らず、どちらも無ければ未到達として初めて印を付ける。
+    利用上限の予約経路は印の付いたセッションを断るので、retire は episode にあるものを取り消す。ロックの順は、ライフサイクル gate → retire gate。`POST /sessions/{name}/start` が外すので、利用者が Console から再開すれば
+    普通のセッションに戻る。
+  - **停止中の Terminal セッションへの入力。** tmux セッションが無いセッションへの
+    `POST /sessions/{name}/input` は `409 not_running` を返す。自動実行が停止した（引退の印がある）ときは
+    `409 session_retired`。`{"prompt", "when_ready": true}` も同じで、以前は `202` を返し、黙って待ったあとで
+    プロンプトを捨てていた。`when_ready` を断るのは、進行中の起動が無いときだけ（`launching`。
+    `startSessionTmux` と、経路・実行方式の切り替えハンドラが印を付ける）。起動そのもの（`startSessionTmux`）以降と、経路・実行方式の
+    切り替えの全期間は受け付けてペインを待つ。作成の起動前と、開始がライフサイクルゲートを待つ間は印が付かない。
+    `202` で `initialPromptState` は（すでに delivered か pending でなければ）pending になり、あきらめると
+    `failed` に落ち着く。meta がまだ無い場合と delivered 済みの場合、あきらめはログにだけ残る。後の開始まで
+    プロンプトを保持することはしない。MCP の `send_to_session` は `session_retired` でも `not_running` と同様に再開する。
+  - **引退したセッションを再び起動するもの**（#4249。ADR 0137 §6、2026-11-16 の追記）。意図した操作は起動して印を
+    外す。利用者本人の操作（開始、運ばれた答え、Managed セッションに打ったメッセージ）と、利用者自身のセッションや
+    接続の操作（peer・オペレーターのメッセージ、`resume_session`）である。自動で起きるもの（スケジュール、watch や
+    タイマーの通知、予約した利用上限の再開、プルリクエストのフィードバック、プランレビューのレビュアー）は決して
+    起動せず、`409 session_retired` で断り、印は残る。2 つの実行方式で規則は同じ。
+    - `POST /start` が自動なのは、リクエストに Agent 内部の印があるか、クエリが `origin=automatic`
+      （`StartOriginQuery`、`startIsAutomatic`）のとき。それ以外は、知らない値も含めて意図した操作。自動の start は
+      操作を記録せず、引退したセッションでは断られる。これより古い Control Plane はパラメータを送らない（スケジュールの
+      start は従来どおり意図した操作に読まれる）。これより古い Agent はパラメータを無視する。
+    - 引退して停止した Managed セッションへの入力（`resumeManagedAs`）が意図したものなのは、利用者が打った
+      （出どころのフィールドなし。`discord`・`slack`）、peer が送った（`peer_from`）、オペレーターが送った（`source` が
+      `operator`、または `report_to` 付きで `source` なし）、`/mcp` から来た（ルートが付ける `source` `mcp`）とき。
+      自動なのは、`schedule_id`・`schedule_slot`・`schedule_delivery`、またはそれ以外の `source`（`schedule`・
+      `schedule-manual`・`notice`・`auto-resume`・`queue`・`spawn`・知らない値）を持つとき。迷ったら意図した操作に
+      しない（`deliberateInput`・`deliberateOrigin`）。セッション自身のプランレビュー（auto 有効）のために Agent が
+      動かすレビュアーの peer メッセージは自動（`planReviewerAutoReply`）。根拠は、レビュアーの項目に auto のループがあること
+      （今有効かどうかではない）なので、断られた・保留された・遅れた再送も出どころは変わらない。停止中のセッションへの peer
+      メッセージの前に行う start は送り手を伝え（`?peer_from=`、`StartPeerFromQuery`）、同じように断られる。プランレビュー
+      自身がレビュアーへ送るフォローアップは、本文に関わらず自動（`autoInputKey`）。
+    - 意図した Managed 入力は `/start` の順序に従い、`resumeManagedAs` の中で取るセッションの retire gate の読み取り側を、
+      確認から起動の終わりまで持つ。操作を記録し、起動し、そのあとで印を外す。起動に失敗すれば印は残る。読めない meta は
+      疑わしい扱い（断る。起動しない）。印を外せなければ `/start` と同じく `retire_clear_failed`。ロックの順はライフサイクル
+      gate → retire gate で、読み取り側を 1 つの経路で 2 度取らない。稼働中のセッション、または引退していない停止中の
+      セッションへのメッセージは今までどおりの扱い: 利用者本人の素の `/input` と `/turn` の start/steer は `notePersonAct` が
+      act に記録し、出どころ付き（peer・オペレーター・`/mcp`）のメッセージは記録しない。出どころ付きのメッセージが act を残すのは、
+      引退したセッションを起動するときだけ。
+    - メッセージを届けない操作は、引退して停止した Managed セッションでは断られたまま: 割り込み、キューの編集、
+      id による interaction への返答、設定の読み書き、チャットブリッジのボタン選択。
+- **キュー配信の最初のターンの終わり方**（ADR 0137 §7）: `queueDelivery` を持つセッションの行に
+  `queueTurn: {outcome, ms, endedAt}`。`outcome` は `clean`・`turn-failed`・`turn-aborted`
+  （スケジュール実行が記録する値）で、理由を記録しない kind では空。専用の台帳（`status.FirstTurn`）に
+  持つ。プロンプトを配る前に用意し、ターンの開始がちょうど 1 回あった後の最初の終了で確定する
+  （driver が自分で始めたターンは、記録の状態によらず開始 1 回と数える。create の楽観的な working 書込みを
+  確認できるのは、配達入力自身（ClientMessageID）の開始だけで、それ以外の開始・id の無い開始・未確認の
+  まま Agent が再起動した場合は ledger を void にする。最初の prompt id も保持する）。
+  だから停止で消えず、後のターンが書き換えることもない。それを示せないとき（開始か終了を見逃した、
+  間の停止で status が消えた）は、項目を出さないままにする。
+  人が中断した最初のターンは `turn-aborted` と読ませ、ブレーカーが数える。Managed driver の
+  cancelled の終了は開いている台帳に印を付ける（`status.NoteFirstTurnCancelled`。status の終了理由は
+  空のまま）。Esc で Stop フックが走らない Terminal の claude は、ペインの自己修復（`claude.HealIdle`）が
+  transcript の `[Request interrupted by user…]` から確定する（ターン開始より古い記録は使わない）。
+  そのような根拠がない kind は項目が無いか outcome が空のままで、ブレーカーの 1 分の規則が受け持つ。
 
 ### 再開
 
@@ -210,7 +440,7 @@ managed driver は `managedDrivers`（`internal/sessionx/session_turn.go`）に�
 codex・opencode を実例に使う。
 どの kind がどの driver に対応するか、利用者が各 kind にどうログインするかは
 [ref/agents](../../guide/ref/agents.ja.md)（ログインは
-[ログインの仕方](../../guide/ref/agents.ja.md#ログインの仕方)の節）。ログインのフローは
+[サインイン方法](../../guide/ref/agents.ja.md#サインイン方法)の節）。ログインのフローは
 [08](08-integrations.ja.md)。
 
 - **tmux での起動と id の持ち方**（Terminal の経路を持つ kind）: kind の `BuildLaunch` が
@@ -435,6 +665,10 @@ tmux 3.5a で実測: 素の OSC も tmux のパススルー包み（`ESC P tmux;
     メッセージカーソルは残す**ので、戻せば native のセッションが続きから使える。
   - 相手のバックエンドが見ていない履歴は次の送信で再生する（`syncProviderPrompt`）。フォールバックと
     同じ経路。
+- **`POST /chat/ask`** はステートレスな助言 1 ターンで、ツールは常に off。アシスタントを名指しした
+  リクエスト（id、次に完全一致の名前）はその persona・モデル・knowledge を載せ、存在しない名前は
+  `404 chat_assistant_not_found`。名指ししないリクエスト（Console のメモ整理と読み上げ要約）は素のターン
+  になる: アシスタントの persona も knowledge も無く（汎用のチャット persona と出力ルールは付く）、使える headless エージェントの既定とそのモデル既定で動く。
 
 ### prompt をどの言語で書くか
 

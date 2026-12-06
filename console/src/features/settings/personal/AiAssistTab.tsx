@@ -2,6 +2,8 @@ import { useSettings, setSetting, ASSISTANT_AGENT_KINDS, normalizeAssistantOrder
 import { AI_ASSIST_FEATURES, AI_FEATURE_MODEL_FOLLOW_DEFAULT, type AiAssistFeatureDef } from "./aiAssistFeatures.ts";
 import { useAiAssistResolution, type AiAssistResolutionRow } from "./aiAssistResolution.ts";
 import { agentOf } from "../../../agents/registry.ts";
+import { mergeVisibleOrder } from "../../../agents/launchAccess.ts";
+import { useOfferedChatKinds } from "./offeredChatKinds.ts";
 import { OnOff, OrderList, Row, Select } from "../parts/controls.tsx";
 import { AiModelRow, useResolvedModelLabel, type AiAgentKind } from "../parts/aiModelRow.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
@@ -25,6 +27,9 @@ import { useT } from "../../../lib/i18n/index.ts";
 export function AiAssistTab() {
   const tr = useT();
   const s = useSettings();
+  // Only the backends the policy allows and the member has not switched off are listed; a hidden
+  // one keeps its place in the stored order (mergeVisibleOrder).
+  const offered = useOfferedChatKinds();
   // Called ONCE here, not once per card (103-impl-review 重大2: a per-card call fanned one GET
   // /ai-assist/resolution out into 8 identical requests per mount — measured 48 req/min while
   // the tab stayed open — even though the Agent already answers all 8 features in one
@@ -34,17 +39,21 @@ export function AiAssistTab() {
     <>
       <section className="ds-group">
         <Row label={tr("aiassist.agent_order")}>
-          <OrderList
-            value={normalizeAssistantOrder(s.aiAssistOrder)}
-            labels={Object.fromEntries(ASSISTANT_AGENT_KINDS.map((k) => [k, agentOf(k).assistantName]))}
-            onChange={(v) => setSetting("aiAssistOrder", v)}
-          />
+          {offered ? (
+            <OrderList
+              value={normalizeAssistantOrder(s.aiAssistOrder).filter((k) => offered.has(k))}
+              labels={Object.fromEntries(ASSISTANT_AGENT_KINDS.map((k) => [k, agentOf(k).assistantName]))}
+              onChange={(v) => setSetting("aiAssistOrder", mergeVisibleOrder(normalizeAssistantOrder(s.aiAssistOrder), v))}
+            />
+          ) : (
+            <span className="muted">{tr("assistant.order_unavailable")}</span>
+          )}
         </Row>
         <p className="muted ds-note">{tr("aiassist.note_agent_order")}</p>
 
         <h4 className="ds-title">{tr("aiassist.short_models")}</h4>
         <p className="muted ds-note">{tr("aiassist.note_short_models")}</p>
-        {ASSISTANT_AGENT_KINDS.map((kind) => (
+        {ASSISTANT_AGENT_KINDS.filter((k) => offered?.has(k)).map((kind) => (
           <AiModelRow
             key={`short-${kind}`}
             kind={kind}
@@ -56,7 +65,7 @@ export function AiAssistTab() {
 
         <h4 className="ds-title">{tr("aiassist.prose_models")}</h4>
         <p className="muted ds-note">{tr("aiassist.note_prose_models")}</p>
-        {ASSISTANT_AGENT_KINDS.map((kind) => (
+        {ASSISTANT_AGENT_KINDS.filter((k) => offered?.has(k)).map((kind) => (
           <AiModelRow
             key={`prose-${kind}`}
             kind={kind}
@@ -71,14 +80,22 @@ export function AiAssistTab() {
         <h4 className="ds-title">{tr("aiassist.features")}</h4>
         <p className="muted ds-note">{tr("aiassist.note_features")}</p>
         {AI_ASSIST_FEATURES.filter((f) => !f.visible || f.visible(s)).map((f) => (
-          <AiFeatureCard key={f.id} f={f} row={resolution?.[f.id]} />
+          <AiFeatureCard key={f.id} f={f} row={resolution?.[f.id]} offered={offered} />
         ))}
       </section>
     </>
   );
 }
 
-function AiFeatureCard({ f, row }: { f: AiAssistFeatureDef; row: AiAssistResolutionRow | undefined }) {
+function AiFeatureCard({
+  f,
+  row,
+  offered,
+}: {
+  f: AiAssistFeatureDef;
+  row: AiAssistResolutionRow | undefined;
+  offered: Set<string> | null;
+}) {
   const tr = useT();
   const s = useSettings();
   // A feature with no switch of its own is on whenever its card is shown (AiAssistFeatureDef.visible).
@@ -122,7 +139,12 @@ function AiFeatureCard({ f, row }: { f: AiAssistFeatureDef; row: AiAssistResolut
               value={pin}
               options={[
                 ["", tr("aiassist.feature_agent_auto")],
-                ...ASSISTANT_AGENT_KINDS.map((k): [string, string] => [k, agentOf(k).assistantName]),
+                // The current pin stays listed even when the policy now forbids it, so it is
+                // never shown as "auto" nor dropped; nothing else is until the catalogue answers.
+                ...ASSISTANT_AGENT_KINDS.filter((k) => k === pin || !!offered?.has(k)).map((k): [string, string] => [
+                  k,
+                  agentOf(k).assistantName,
+                ]),
               ]}
               onChange={(v: string) => setSetting("aiFeatureAgents", { ...s.aiFeatureAgents, [f.id]: v })}
             />

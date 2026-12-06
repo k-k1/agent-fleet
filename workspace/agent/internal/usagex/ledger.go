@@ -40,6 +40,7 @@ const (
 	FeatureSuggestEdit      = "suggest.edit"       // the editor's ✨ AI edit suggestion (docs/log/44 Phase 4)
 	FeatureTranslate        = "translate.mirror"   // the mirror's per-answer translation (docs/log/97)
 	FeatureMemoryReview     = "memory.review"      // the background memory review's helper call (ADR 0117)
+	FeatureMemoTidy         = "memo.tidy"          // the tidy run's deny-all call over a queue's pending notes (ADR 0137 §8)
 	FeatureSession          = "session"            // the interactive session itself (folded in from the transcript)
 	FeatureToolImagegen     = "tool.imagegen"      // the image generation tool (ADR 0069)
 	// FeatureEngineLLM is one call to the fleet's OWN llama.cpp engine, routed through the
@@ -171,8 +172,13 @@ type Record struct {
 	// written before they existed.
 	Route   string `json:"route,omitempty"`
 	Billing string `json:"billing,omitempty"`
-	Ref     string `json:"ref,omitempty"`  // session name or conversation id
-	Verb    string `json:"verb,omitempty"` // sub-dimension of assistant.chat (translate|summarize)
+	// Connection is the non-secret binding of the credential instance the call ran on (ADR 0138
+	// D5b, internal/credbind): two keys, or two accounts, on one route are two connections. A
+	// dimension like Route, captured when the call runs; empty = not recorded (rows written
+	// before it existed, or a call whose credential cannot be identified).
+	Connection string `json:"connection,omitempty"`
+	Ref        string `json:"ref,omitempty"`  // session name or conversation id
+	Verb       string `json:"verb,omitempty"` // sub-dimension of assistant.chat (translate|summarize)
 	// Sidechain is a sub-dimension of feature=session (subagent / Workflow consumption).
 	Sidechain bool `json:"sidechain,omitempty"`
 	// Idx is the running number of a feature=session logical turn (1-based). The writer's

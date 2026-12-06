@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 )
 
@@ -13,6 +14,7 @@ type Tenant struct {
 	// allowed_emails among them. HiddenProviders (0042) is the one that is DISPLAY
 	// only — accepted methods to leave off this tenant's login page (§61.15.9).
 	AllowedProviders, AutoJoinDomains, AllowedDomains, HiddenProviders string
+	MemoRunLimit                                                       int
 }
 
 // TenantLoginRules is the login-relevant slice of a tenant, as loaded in bulk by
@@ -39,6 +41,7 @@ type TenantStore interface {
 	GetTenant(ctx context.Context, id string) (Tenant, error)
 	GetTenantBySlug(ctx context.Context, slug string) (Tenant, bool, error)
 	SetTenantLimits(ctx context.Context, tenantID, limitsJSON string) error
+	SetTenantLimitsWithMemoRunLimit(ctx context.Context, tenantID, limitsJSON string, memoRunLimit int) error
 	ListTenants(ctx context.Context) ([]Tenant, error)
 	// DataRootCollisions lists stored tenant slugs and default-tenant user keys that
 	// already share a directory under the data root (store_dataroot.go). Report-only.
@@ -69,6 +72,10 @@ type TenantStore interface {
 	// sources (ADR 0133 §8, #3631). Off by default. Unknown tenant = error.
 	GetTenantWatchSources(ctx context.Context, tenantID string) (bool, error)
 	SetTenantWatchSources(ctx context.Context, tenantID string, enabled bool) error
+	// GetTenantMemoQueues / SetTenantMemoQueues: the tenant-wide switch that lets a member make
+	// a memo category a queue (ADR 0137). Off by default. Unknown tenant = error.
+	GetTenantMemoQueues(ctx context.Context, tenantID string) (bool, error)
+	SetTenantMemoQueues(ctx context.Context, tenantID string, enabled bool) error
 }
 
 func (s *SQL) EnsureDefaultTenant(ctx context.Context) (Tenant, error) {
@@ -118,15 +125,22 @@ func (s *SQL) SetTenantLimits(ctx context.Context, tenantID, limitsJSON string) 
 	return err
 }
 
+// SetTenantLimitsWithMemoRunLimit saves both settings in one write.
+func (s *SQL) SetTenantLimitsWithMemoRunLimit(ctx context.Context, tenantID, limitsJSON string, memoRunLimit int) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE tenant SET limits=?, memo_run_limit=? WHERE id=?`,
+		limitsJSON, memoRunLimit, tenantID)
+	return err
+}
+
 func (s *SQL) getTenant(ctx context.Context, id string) (Tenant, error) {
 	var t Tenant
 	var keyRef sql.NullString
 	err := s.db.QueryRowContext(ctx,
 		`SELECT id, slug, name, status, limits, isolation, COALESCE(key_ref,''), created_at,
-		        allowed_providers, auto_join_domains, allowed_domains, hidden_providers
+		        allowed_providers, auto_join_domains, allowed_domains, hidden_providers, memo_run_limit
 		 FROM tenant WHERE id=?`, id).
 		Scan(&t.ID, &t.Slug, &t.Name, &t.Status, &t.Limits, &t.Isolation, &keyRef, &t.CreatedAt,
-			&t.AllowedProviders, &t.AutoJoinDomains, &t.AllowedDomains, &t.HiddenProviders)
+			&t.AllowedProviders, &t.AutoJoinDomains, &t.AllowedDomains, &t.HiddenProviders, &t.MemoRunLimit)
 	t.KeyRef = keyRef.String
 	return t, err
 }
@@ -193,6 +207,20 @@ func (s *SQL) GetTenantWatchSources(ctx context.Context, tenantID string) (bool,
 	return v != 0, err
 }
 
+// SetTenantMemoQueues writes the tenant-wide switch for memo queues.
+func (s *SQL) SetTenantMemoQueues(ctx context.Context, tenantID string, enabled bool) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE tenant SET memo_queues=? WHERE id=?`, b2i(enabled), tenantID)
+	return err
+}
+
+// GetTenantMemoQueues reads it. An unknown tenant is an error, never "enabled": the caller
+// that gates on it fails closed.
+func (s *SQL) GetTenantMemoQueues(ctx context.Context, tenantID string) (bool, error) {
+	var v int
+	err := s.db.QueryRowContext(ctx, `SELECT memo_queues FROM tenant WHERE id=?`, tenantID).Scan(&v)
+	return v != 0, err
+}
+
 // ListTenantLoginRules loads every tenant's rules in one query, already split into
 // slices — the shape the entry-gate cache and the auto-join resolution want.
 func (s *SQL) ListTenantLoginRules(ctx context.Context) ([]TenantLoginRules, error) {
@@ -223,7 +251,7 @@ func (s *SQL) ListTenantLoginRules(ctx context.Context) ([]TenantLoginRules, err
 func (s *SQL) ListTenants(ctx context.Context) ([]Tenant, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, slug, name, status, limits, isolation, COALESCE(key_ref,''), created_at,
-		        allowed_providers, auto_join_domains, allowed_domains, hidden_providers
+		        allowed_providers, auto_join_domains, allowed_domains, hidden_providers, memo_run_limit
 		 FROM tenant ORDER BY slug`)
 	if err != nil {
 		return nil, err
@@ -233,7 +261,7 @@ func (s *SQL) ListTenants(ctx context.Context) ([]Tenant, error) {
 	for rows.Next() {
 		var t Tenant
 		if err := rows.Scan(&t.ID, &t.Slug, &t.Name, &t.Status, &t.Limits, &t.Isolation, &t.KeyRef, &t.CreatedAt,
-			&t.AllowedProviders, &t.AutoJoinDomains, &t.AllowedDomains, &t.HiddenProviders); err != nil {
+			&t.AllowedProviders, &t.AutoJoinDomains, &t.AllowedDomains, &t.HiddenProviders, &t.MemoRunLimit); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -252,11 +280,24 @@ func (s *SQL) ListTenants(ctx context.Context) ([]Tenant, error) {
 // The tenant's history — audit_log, usage_daily, cloud_cost_daily — is deliberately kept,
 // exactly as for a membership.
 func (s *SQL) DeleteTenant(ctx context.Context, tenantID string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginTenantMCPMutation(ctx, tenantID)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if s.dialect == "postgres" {
+		// The tenant row first, before any membership or child row: the order of a limit write
+		// (tenant, membership, epoch), of the MCP OAuth grant and of the memo transactions that
+		// switch on the tenant. Children first and the tenant last meets them the other way
+		// round (40P01). NO KEY UPDATE, not UPDATE: a session or inbox share locks its membership
+		// and then checks the tenant foreign key (a key share), which must not wait for this
+		// transaction while this one waits for that membership. The final DELETE FROM tenant
+		// takes the full lock once the children are gone.
+		var one int
+		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM tenant WHERE id=? FOR NO KEY UPDATE`, tenantID).Scan(&one); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT id FROM membership WHERE tenant_id=?`, tenantID)
 	if err != nil {
 		return err
@@ -293,6 +334,8 @@ func (s *SQL) DeleteTenant(ctx context.Context, tenantID string) error {
 		`DELETE FROM provided_route_source WHERE tenant_id=?`,
 		`DELETE FROM provided_route_grant WHERE tenant_id=?`,
 		`DELETE FROM provided_route_member WHERE tenant_id=?`,
+		// Credential policy: the tenant's cap and its own rule (ADR 0138 D8).
+		`DELETE FROM route_policy WHERE tenant_id=?`,
 		`DELETE FROM tenant_branch_rules WHERE tenant_id=?`,
 		`DELETE FROM tenant_member_defaults WHERE tenant_id=?`,
 		`DELETE FROM limit_board_tenant WHERE tenant_id=?`,

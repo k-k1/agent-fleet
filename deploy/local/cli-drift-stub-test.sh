@@ -41,12 +41,12 @@ mkdir -p "$STUB" "$PINS"
 
 # The checker resolves workspace/Dockerfile from its own location, so "in sync" means
 # "the stub answered the pin that is really in the tree". Read the same name -> ARG
-# mapping out of the checker's own TARGETS table: a row whose ARG was renamed then
+# mapping out of the CLI manifest the checker reads: a row whose ARG was renamed then
 # shows up as the ARG-not-found failure it is, instead of as a passing fixture.
 while read -r name arg; do
   found="$(sed -n "s/^ARG $arg=//p" "$ROOT/workspace/Dockerfile")"
   printf '%s' "${found%%$'\n'*}" > "$PINS/$name"
-done < <(sed -n 's/^  "\([a-z][a-z]*\)|\([A-Z_][A-Z_]*\)|.*/\1 \2/p' "$CHECK")
+done < <(. "$ROOT/deploy/local/cli-manifest.sh" && manifest_load && for n in "${M_NAMES[@]}"; do echo "$n ${M_arg[$n]}"; done)
 
 fail() {
   echo "NG: $1"
@@ -71,6 +71,7 @@ case "$2" in
   @opencode/cli)             name=opencode ;;
   @openai/codex)             name=codex ;;
   @github/copilot)           name=copilot ;;
+  confluence-cli)            name=confluence ;;
   *) echo "$2" >> "$STUB_NPM_LOG"; exit 1 ;;
 esac
 echo "$2" >> "$STUB_NPM_LOG"
@@ -81,7 +82,7 @@ case ",${STUB_DRIFT:-}," in *",$name,"*) echo "9.9.9"; exit 0 ;; esac
 cat "$STUB_PINS/$name"; echo
 FAKE
 
-# curl answers the agy / cursor / kiro / muse / rtk rows. The cursor body is deliberately far
+# curl answers the agy / cursor / kiro / muse / rtk rows and the GitHub rows of the image tools. The cursor body is deliberately far
 # bigger than a pipe buffer (64 KiB on Linux): that row used to be
 # `curl | sed | head -1`, and a fixture that fits in the buffer never makes the writer
 # block, so the SIGPIPE the split exists for cannot happen and the case passes either
@@ -89,12 +90,22 @@ FAKE
 cat > "$STUB/curl" <<'FAKE'
 #!/usr/bin/env bash
 url="${!#}"
+[ -z "${STUB_CURL_LOG:-}" ] || printf '%s\n' "$*" >> "$STUB_CURL_LOG"
 case "$url" in
   *antigravity*) name=agy ;;
   *cursor.com*)  name=cursor ;;
   *kiro.dev*)    name=kiro ;;
   *muse-code/channels*) name=muse ;;
   *rtk-ai/rtk*)  name=rtk ;;
+  *cli/cli/*)    name=gh ;;
+  *avivsinai/bitbucket-cli*) name=bkt ;;
+  *ankitpokhrel/jira-cli*)   name=jira ;;
+  *gitleaks/gitleaks*)       name=gitleaks ;;
+  *go.dev/dl*)               name=go ;;
+  *cloudsdk/channels*)       name=gcloud ;;
+  *grafana/mcp-grafana*)     name=mcp_grafana ;;
+  *pypi.org/pypi/awslabs.cloudwatch-mcp-server/*) name=cloudwatch_mcp ;;
+  *pypi.org/pypi/mcp-proxy-for-aws/*)             name=aws_mcp_proxy ;;
   *) exit 22 ;;
 esac
 case ",${STUB_FAIL:-}," in *",$name,"*) exit 22 ;; esac
@@ -114,15 +125,37 @@ case ",${STUB_DRIFT:-}," in
 esac
 case "$name" in
   agy|kiro|muse) printf '{"version":"%s"}\n' "$version" ;;
-  rtk)      printf '{"tag_name":"v%s"}\n' "$version" ;;
+  rtk|gh|bkt|jira|gitleaks|mcp_grafana) printf '{"tag_name":"v%s"}\n' "$version" ;;
+  # An unstable entry first, as go.dev/dl lists a release candidate ahead of the stable line.
+  go)  printf '[{"version":"go9.99rc1","stable":false},{"version":"go%s","stable":true},{"version":"go1.0.1","stable":true}]\n' "$version" ;;
+  gcloud) printf '{"version":"%s"}\n' "$version" ;;
+  cloudwatch_mcp|aws_mcp_proxy) printf '{"info":{"version":"%s"}}\n' "$version" ;;
   cursor)
     # The real install script is a long shell file with the version buried in a URL.
     seq 1 4000 | sed 's/^/# leading padding line /'
     echo "  url=\"https://downloads.cursor.com/versions/${version}/linux\""
     seq 1 4000 | sed 's/^/# trailing padding line /' ;;
 esac
+# STUB_PARTIAL names rows whose body arrived whole and whose transfer then failed.
+case ",${STUB_PARTIAL:-}," in *",$name,"*) exit 18 ;; esac
 FAKE
-chmod +x "$STUB"/npm "$STUB"/curl
+# git answers `ls-remote --tags --refs <url> <glob>` for the awscli row. Tags come out in
+# lexicographic order, as the real command prints them, with a pre-release and a lower
+# two-digit minor around the answer: a reader that sorted as text, or took the last line,
+# would pick the wrong one (2.9.x sorts after 2.36.x as text).
+cat > "$STUB/git" <<'FAKE'
+#!/usr/bin/env bash
+[ "$1" = ls-remote ] || exit 1
+case ",${STUB_FAIL:-}," in *",awscli,"*) exit 128 ;; esac
+v="$(cat "$STUB_PINS/awscli")"
+case ",${STUB_DRIFT:-}," in *",awscli,"*) v="9.9.9" ;; esac
+for t in "$v" "2.1.0" "2.10.0" "2.9.9" "2.99.99dev0" "2.99" "2.99.1.2"; do
+  printf '0123456789abcdef0123456789abcdef01234567\trefs/tags/%s\n' "$t"
+done
+# STUB_GIT_PARTIAL: a listing cut short by a failed run (output, then non-zero exit).
+[ -z "${STUB_GIT_PARTIAL:-}" ] || exit 128
+FAKE
+chmod +x "$STUB"/npm "$STUB"/curl "$STUB"/git
 export PATH="$STUB:$PATH" STUB_PINS="$PINS" STUB_NPM_LOG="$WORK/npm.log"
 : > "$WORK/npm.log"
 
@@ -153,13 +186,13 @@ code_is()   { [ "$rc" = "$1" ] || fail "expected exit $1, got $rc"; }
 
 # If the real script grows a row, this test must grow with it rather than quietly
 # exercise fewer rows than it claims.
-ROWS="$(grep -cE '^  "[a-z]+\|' "$CHECK")"
-[ "$ROWS" = 9 ] || fail "cli-drift-check.sh has $ROWS target rows, the stubs answer 9"
+ROWS="$(. "$ROOT/deploy/local/cli-manifest.sh" && manifest_load && echo "${#M_NAMES[@]}")"
+[ "$ROWS" = 20 ] || fail "the CLI manifest has $ROWS rows, the stubs answer 20"
 
 echo "== case 1: nothing fails and every pin matches -> exit 0, no failed rows =="
 STUB_FAIL="" STUB_DRIFT="" run_check
 code_is 0
-for name in claude opencode codex copilot agy cursor kiro rtk; do
+for name in claude opencode codex copilot agy cursor kiro rtk confluence gh bkt jira gitleaks go awscli gcloud mcp_grafana cloudwatch_mcp aws_mcp_proxy; do
   in_sync "$name"
 done
 out_has '^failed=$'
@@ -183,9 +216,9 @@ err_has "cli-drift-check: warning: rtk:"
 sum_has "could not be read"
 
 echo "== case 3: every source fails -> exit 2 (the control for case 2) =="
-STUB_FAIL="claude,opencode,codex,copilot,agy,cursor,kiro,muse,rtk" STUB_DRIFT="" run_check
+STUB_FAIL="claude,codex,opencode,copilot,agy,cursor,kiro,muse,rtk,confluence,gh,bkt,jira,gitleaks,go,awscli,gcloud,mcp_grafana,cloudwatch_mcp,aws_mcp_proxy" STUB_DRIFT="" run_check
 code_is 2
-out_has '^failed=claude,opencode,codex,copilot,agy,cursor,kiro,muse,rtk$'
+out_has '^failed=claude,codex,opencode,copilot,agy,cursor,kiro,muse,rtk,confluence,gh,bkt,jira,gitleaks,go,awscli,gcloud,mcp_grafana,cloudwatch_mcp,aws_mcp_proxy$'
 err_has "No release source could be read."
 
 echo "== case 4: two rows fail and a third drifts -> still exit 1, both named =="
@@ -204,6 +237,60 @@ code_is 0
 out_has '^failed=cursor$'
 out_has '^latest_cursor=$'
 says "Could not read: cursor"
+
+echo "== case 5b: a watch-only npm row (confluence) and a GitHub row (gh) read their sources and report drift =="
+: > "$WORK/npm.log"
+STUB_FAIL="" STUB_DRIFT="confluence,gh" run_check
+code_is 1
+grep -qx 'confluence-cli' "$WORK/npm.log" || fail "the confluence row did not ask npm for confluence-cli"
+out_has '^latest_confluence=9\.9\.9$'
+out_has '^latest_gh=9\.9\.9$'
+in_sync bkt
+in_sync jira
+in_sync gitleaks
+says "gh"
+# Control: the same run with nothing drifting is green, so the exit 1 above is the rows' doing.
+STUB_FAIL="" STUB_DRIFT="" run_check
+code_is 0
+
+echo "== case 5e: go (go.dev/dl), awscli (tags), gcloud, mcp-grafana and the PyPI rows read their sources =="
+STUB_FAIL="" STUB_DRIFT="go,awscli,gcloud,mcp_grafana,cloudwatch_mcp,aws_mcp_proxy" run_check
+code_is 1
+for name in go awscli gcloud mcp_grafana cloudwatch_mcp aws_mcp_proxy; do
+  out_has "^latest_$name=9\\.9\\.9\$"
+done
+# One of them unreadable is named and the others still answer.
+STUB_FAIL="awscli" STUB_DRIFT="" run_check
+code_is 0
+out_has '^failed=awscli$'
+in_sync go
+in_sync gcloud
+
+# A listing that printed and then failed is an unreadable row, not the highest tag of a subset.
+STUB_GIT_PARTIAL=1 STUB_FAIL="" STUB_DRIFT="" run_check
+out_has '^failed=awscli$'
+out_has '^latest_awscli=$'
+
+# The same for every curl-read new row: a full body followed by a failed transfer is no answer.
+for name in mcp_grafana go gcloud cloudwatch_mcp; do
+  STUB_PARTIAL="$name" STUB_FAIL="" STUB_DRIFT="" run_check
+  out_has "^failed=$name\$"
+  out_has "^latest_$name=\$"
+done
+
+echo "== case 5d: GH_TOKEN goes to api.github.com only, and nothing is sent without it =="
+export STUB_CURL_LOG="$WORK/curl.log"
+: > "$STUB_CURL_LOG"
+GH_TOKEN=dummy-token STUB_FAIL="" STUB_DRIFT="" run_check
+code_is 0
+grep -q 'Authorization: Bearer dummy-token .*api.github.com/repos/cli/cli/releases/latest' "$STUB_CURL_LOG" || fail "the GitHub call carried no Bearer header"
+if grep -v 'api.github.com' "$STUB_CURL_LOG" | grep -q 'Authorization'; then fail "the token was sent to a host other than api.github.com"; fi
+grep -q 'antigravity' "$STUB_CURL_LOG" || fail "control: the non-GitHub rows were not read"
+: > "$STUB_CURL_LOG"
+env -u GH_TOKEN STUB_FAIL="" STUB_DRIFT="" GITHUB_OUTPUT="$WORK/gh_out" GITHUB_STEP_SUMMARY="$WORK/summary.md" "$CHECK" > "$WORK/out" 2> "$WORK/err" || fail "the check failed without GH_TOKEN"
+grep -q 'api.github.com/repos/cli/cli' "$STUB_CURL_LOG" || fail "control: the GitHub row was not read without a token"
+if grep -q 'Authorization' "$STUB_CURL_LOG"; then fail "an Authorization header was sent without GH_TOKEN"; fi
+unset STUB_CURL_LOG
 
 echo "== case 5c: the opencode row reads @opencode/cli =="
 : > "$WORK/npm.log"
@@ -292,6 +379,16 @@ out_hasnt '^watcher_ok='      # a run with an unreadable row is not a clean run
 out_has '^watcher_at=2026-09-11T05:30:12Z$'
 sum_has 'not a dispatch target'
 sum_has '`claude=2.1.267`'
+
+echo "== case 8b: a drifting watch-only row is no edge, and nothing is dispatched for it =="
+run_edges LATEST_CONFLUENCE=9.9.9 LATEST_GH=9.9.9 LATEST_BKT=9.9.9 LATEST_JIRA=9.9.9 LATEST_GITLEAKS=9.9.9 LATEST_RTK=9.9.9 LATEST_GO=9.9.9 LATEST_AWSCLI=9.9.9 LATEST_MCP_GRAFANA=9.9.9
+out_has '^count=0$'
+out_hasnt '^(confluence|gh|bkt|jira|gitleaks|rtk|go|awscli|mcp_grafana)=true$'
+out_has '^skipped=$'
+# Control: the same call with a contract row drifting does dispatch it.
+run_edges LATEST_CONFLUENCE=9.9.9 LATEST_GH=9.9.9 LATEST_CLAUDE=9.9.9
+out_has '^claude=true$'
+out_has '^count=1$'
 
 echo "== case 9: the unreadable row IS a dispatch kind -> only that kind is held back =="
 run_edges FAILED=kiro LATEST_CLAUDE=2.1.267 LATEST_KIRO=
@@ -464,7 +561,7 @@ case "$1 $2" in
   "issue list")
     case "$*" in
       *"--label cli-drift"*)
-        kind="$(printf '%s' "$*" | sed -n 's/.*startswith("\([a-z0-9-]*\) CLI: ").*/\1/p')"
+        kind="$(printf '%s' "$*" | sed -n 's/.*startswith("\([a-z0-9_-]*\) CLI: ").*/\1/p')"
         # The search index has not caught up with a new issue yet: the kind has none.
         [ ! -e "$STUB_RUNS/nolist-$kind" ] || exit 0
         if [ -e "$STUB_RUNS/race-$kind" ]; then
@@ -780,6 +877,88 @@ releases rtk=0.51.0:0.52.0
 sync_ok rtk
 title_is rtk "rtk CLI: bump the pin to 0.52.0"
 has rtk 'RTK_VERSION'
+
+echo "== case 30b: watch-only image tools (npm-style and GitHub rows) get a hand-bump issue naming their own ARG, never a contract command =="
+releases jira=1.7.0:1.8.0 gitleaks=8.30.0:8.31.0
+sync_ok jira gitleaks
+title_is jira "jira CLI: bump the pin to 1.8.0"
+has jira 'JIRA_CLI_VERSION'
+hasnt jira 'gh workflow run'
+title_is gitleaks "gitleaks CLI: bump the pin to 8.31.0"
+has gitleaks 'GITLEAKS_VERSION'
+hasnt gitleaks 'RTK_VERSION'
+releases jira=1.8.0:1.8.0
+sync_ok jira
+no_issue jira
+
+echo "== case 30c: underscore-named watch-only rows open, update, hold and close their hand-bump issue =="
+releases aws_mcp_proxy=2.0.0:2.1.0 cloudwatch_mcp=0.2.1:0.3.2
+sync_ok aws_mcp_proxy cloudwatch_mcp
+title_is aws_mcp_proxy "aws_mcp_proxy CLI: bump the pin to 2.1.0"
+has aws_mcp_proxy 'AWS_MCP_PROXY_VERSION'
+hasnt aws_mcp_proxy 'gh workflow run'
+has cloudwatch_mcp 'CLOUDWATCH_MCP_VERSION'
+mg_num="$(issue_of aws_mcp_proxy)"
+releases aws_mcp_proxy=2.0.0:2.1.1
+sync_ok aws_mcp_proxy
+title_is aws_mcp_proxy "aws_mcp_proxy CLI: bump the pin to 2.1.1"
+[ "$(issue_of aws_mcp_proxy)" = "$mg_num" ] || fail "a second aws_mcp_proxy issue was opened"
+releases aws_mcp_proxy=2.0.0:2.1.1 failed=aws_mcp_proxy
+sync_ok aws_mcp_proxy
+[ "$(issue_of aws_mcp_proxy)" = "$mg_num" ] || fail "an unreadable aws_mcp_proxy source touched its issue"
+releases aws_mcp_proxy=2.1.1:2.1.1
+sync_ok aws_mcp_proxy
+no_issue aws_mcp_proxy
+[ "$(cat "$STUB_ISSUES/$mg_num/state")" = closed ] || fail "aws_mcp_proxy issue not closed when the pin caught up"
+
+echo "== case 30d: a pr-gated row opens no hand-bump issue; the bump PR carries it =="
+releases gh=2.105.0:2.106.0 mcp_grafana=2.2.0:2.3.0
+sync_ok gh mcp_grafana
+no_issue gh
+no_issue mcp_grafana
+
+echo "== case 30e: a hand-bump issue open from before the flag becomes 'merge the pin bump' =="
+releases awscli=2.42.3:2.42.4
+sync_ok awscli
+no_issue awscli
+echo old > "$WORK/old-awscli.md"
+"$STUB/gh" issue create --title "awscli CLI: bump the pin to 2.42.4" --body-file "$WORK/old-awscli.md" --label cli-drift >/dev/null
+aw_num="$(issue_of awscli)"
+[ -n "$aw_num" ] || fail "the stub did not open the old awscli issue"
+sync_ok awscli
+title_is awscli "awscli CLI: merge the pin bump to 2.42.4"
+has awscli 'it is `pr-gated`, so the bump PR'
+hasnt awscli 'by hand'
+has awscli 'opens the PR that bumps the pin'
+# The bump PR's evidence row for a pr-gated kind is found like a contract kind's; one for
+# another version is not.
+echo '[{"number":3001,"body":"| awscli | `2.42.3` → `2.42.2` | no contract | version only |"},{"number":3002,"body":"| awscli | `2.42.3` → `2.42.4` | no contract; `pr-gated`: this PR'"'"'s CI is the gate | version only |"}]' > "$STUB_PRS"
+sync_ok awscli
+has awscli 'merge #3002'
+hasnt awscli '#3001'
+echo '[]' > "$STUB_PRS"
+releases awscli=2.42.4:2.42.4
+sync_ok awscli
+[ "$(cat "$STUB_ISSUES/$aw_num/state")" = closed ] || fail "awscli issue not closed when the pin caught up"
+
+echo "== case 30f: a new major of a pr-gated, major-manual row is a hand bump again =="
+releases bkt=0.41.0:1.0.0
+sync_ok bkt
+title_is bkt "bkt CLI: bump the pin to 1.0.0"
+has bkt 'BKT_VERSION'
+echo "== case 30g: a 0.x minor of a pr-gated row is a new line too; a 0.x patch goes back to the PR =="
+releases bkt=0.41.0:0.42.0
+sync_ok bkt
+title_is bkt "bkt CLI: bump the pin to 0.42.0"
+releases bkt=0.41.0:0.41.1
+sync_ok bkt
+title_is bkt "bkt CLI: merge the pin bump to 0.41.1"   # the open issue follows; the PR closes it
+echo "== case 30h: a pr-gated release that is not a plain x.y.z is a hand bump, never a silent gap =="
+releases gh=2.105.0:2.106.0-rc1
+sync_ok gh
+title_is gh "gh CLI: bump the pin to 2.106.0-rc1"
+has gh 'is not a plain x.y.z'
+has gh 'the L1 version check'
 
 echo "== case 31: a red row for latest names the fix, keeps the section, and the dispatch fits the kind =="
 releases muse=1.4.4:1.4.7 codex=0.162.1:0.163.1

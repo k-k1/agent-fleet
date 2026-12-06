@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -31,6 +32,12 @@ type SQL struct {
 	// afterMCPOAuthSpend, when set by a test, runs right after ConsumeMCPOAuthToken's spending
 	// statement, so a test can land a rival caller in that window. Nil in production.
 	afterMCPOAuthSpend func()
+	// limitNow, when set by a test, is the clock SetLimitBoardEnabled reads resumed_at from.
+	limitNow func() time.Time
+	// afterLimitTenantLock runs in RecordLimitObservations right after the tenant row lock, and
+	// beforeLimitSwitchCommit in SetLimitBoardEnabled right before its commit. Tests only.
+	afterLimitTenantLock, beforeLimitSwitchCommit func()
+	onNotification                                func(Notification) // SetNotificationHook
 }
 
 // OpenSQLite opens the DB with the server-app pragmas (WAL + busy_timeout +

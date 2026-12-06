@@ -316,7 +316,7 @@
 
 /* The one the service's strategy points at, marked on the row rather than by re-ordering: where
    the CP fell through to the second offer, seeing that it is the second is the fact. */
-.engines-offer.on .engines-offer-label {
+.engines-offer.engines-offer--on .engines-offer-label {
   color: var(--accent);
   font-weight: 600;
 }
@@ -369,7 +369,7 @@
 
    🔴 It must not be DIMMED to say so: `opacity: 0.6` on a whole row is the look of a disabled
    control ("you cannot touch this" rather than "this one is off"), and in the light theme it
-   was barely a difference at all. The state is a badge (.engines-model-tag.off); the row keeps
+   was barely a difference at all. The state is a badge (.engines-model-tag.engines-model-tag--off); the row keeps
    full contrast, and an enabled one is marked by the accent rule down its leading edge. */
 .engines-model {
   border: 1px solid var(--border);
@@ -379,7 +379,7 @@
   border-inline-start: 3px solid var(--border);
 }
 
-.engines-model.on {
+.engines-model.engines-model--on {
   border-inline-start-color: var(--accent);
 }
 
@@ -424,16 +424,6 @@
   white-space: nowrap;
 }
 
-/* Forgetting a row is the destructive one, and it says so on hover rather than permanently:
-   the list is five rows long and five red buttons down the trailing edge out-shout the two
-   actions somebody actually came for. The confirm step below it is where the decision is
-   made anyway, so this only has to be recognisable at the moment of reaching for it.
-   (The shell's own `button.danger:hover` is a dark-theme fill; this is the light one too.) */
-.engines-model-actions button.danger:hover:not(:disabled) {
-  color: var(--err);
-  border-color: color-mix(in srgb, var(--err) 45%, var(--btn-border));
-  background: color-mix(in srgb, var(--err) 10%, var(--btn));
-}
 
 /* The badges. One pill, four tones — a tone is a claim, so an unknown state keeps the neutral
    one rather than borrowing a colour (engineJobTone). */
@@ -448,30 +438,30 @@
   white-space: nowrap;
 }
 
-.engines-model-tag.on {
+.engines-model-tag.engines-model-tag--on {
   color: var(--ok, #1a7f37);
   border-color: color-mix(in srgb, var(--ok, #1a7f37) 40%, var(--border));
   background: color-mix(in srgb, var(--ok, #1a7f37) 10%, var(--bg));
 }
 
-.engines-model-tag.off {
+.engines-model-tag.engines-model-tag--off {
   color: var(--dialog-muted);
 }
 
-.engines-model-tag.lead {
+.engines-model-tag.engines-model-tag--lead {
   color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
   background: color-mix(in srgb, var(--accent) 12%, var(--bg));
   font-weight: 600;
 }
 
-.engines-model-tag.warn {
+.engines-model-tag.engines-model-tag--warn {
   color: var(--warn, #d29922);
   border-color: color-mix(in srgb, var(--warn, #d29922) 45%, var(--border));
   background: color-mix(in srgb, var(--warn, #d29922) 12%, var(--bg));
 }
 
-.engines-model-tag.bad {
+.engines-model-tag.engines-model-tag--bad {
   color: var(--err);
   border-color: color-mix(in srgb, var(--err) 40%, var(--border));
   background: color-mix(in srgb, var(--err) 10%, var(--bg));
@@ -1126,7 +1116,7 @@ a.engines-model-source:hover {
   color: var(--dialog-muted);
 }
 
-.engine-catalog-role-tabs button.active {
+.engine-catalog-role-tabs button.engine-catalog-role-tabs--active {
   color: var(--fg);
   border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
   background: color-mix(in srgb, var(--accent) 11%, var(--panel2));
@@ -1368,7 +1358,7 @@ a.engines-model-source:hover {
   white-space: nowrap;
 }
 
-.engine-registered-families .engine-family-chip.active {
+.engine-registered-families .engine-family-chip.engine-family-chip--active {
   border-color: var(--accent);
   background: var(--panel2);
   color: var(--fg);
@@ -1660,8 +1650,7 @@ a.engines-model-source:hover {
 .engine-operation-grid input, .engine-operation-grid select { width: 100%; min-width: 0; color: var(--fg); }
 .engine-operation-facts { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; border-radius: 7px; background: var(--panel2); font-size: 12px; }
 .engine-operation-facts span { padding: 2px 7px; border: 1px solid var(--border); border-radius: 999px; }
-.engine-operation-facts .warn, .engine-operation-check.warn { color: var(--warn, #d29922); }
-.engine-operation-facts .ok { color: var(--ok, #1a7f37); }
+.engine-operation-facts .engine-operation-fact--warn { color: var(--warn, #d29922); }
 .engine-operation-hint { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .engine-operation-hint p, .engine-operation-fit, .engine-operation-vram-measured { margin: 0; font-size: 12px; }
 .engine-operation-check { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; }
@@ -1711,12 +1700,8 @@ a.engines-model-source:hover {
 .engine-complete-files select { grid-column: 1 / -1; width: 100%; min-width: 0; color: var(--fg); }
 .engine-complete-key { min-width: 0; overflow-wrap: anywhere; }
 
-/* The bucket. Orphans are tinted rather than badged alone: the whole reason this list exists is
-   that an object nobody declares was invisible while it went on costing money. */
-.engine-ledger { margin-top: 16px; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
 .engine-ledger-head { display: flex; align-items: baseline; gap: 8px; }
 .engine-ledger-head span { font-size: 11px; }
-.engine-ledger > .admin-hint { margin: 6px 0 10px; }
 .engine-ledger-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: 12px; }
 .engine-ledger-row {
   display: grid;
@@ -1826,4 +1811,11 @@ a.engines-model-source:hover {
 .engines-discover-err {
   flex-basis: 100%;
   margin: 0;
+}
+
+/* The new-release notice body, in the toast and in the panel: one fact per line. */
+.release-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }

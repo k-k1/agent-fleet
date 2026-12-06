@@ -14,14 +14,18 @@
 //
 // client_secret is write-only. A stored value is never returned, so saving with the field
 // empty means "leave unchanged" (the server keeps the same contract).
+import { FieldLabel } from "../../../ui/FieldLabel.tsx";
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useCallback, useEffect, useState } from "react";
-import { api, apiJSON, errText, raw } from "../../../core/api/client.ts";
+import { errText, raw } from "../../../core/api/client.ts";
+import { isOk } from "../api.ts";
+import { getTenantGitOAuth, putGitOAuthApp } from "./tenantApi.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { guideLinkProps } from "../../../lib/guideDocs.ts";
 
-interface GitOAuthApp {
+export interface GitOAuthApp {
   provider: string;
   client_id?: string;
   has_secret?: boolean;
@@ -126,8 +130,8 @@ export function TenantGitOAuthView({ slug }: { slug: string }) {
 
   const load = useCallback(async () => {
     try {
-      const d = await api(`api/admin/tenants/${encodeURIComponent(slug)}/git-oauth`);
-      if (d && !d.error) setApps(d.providers || []);
+      const d = await getTenantGitOAuth(slug);
+      if (isOk(d)) setApps(d.providers || []);
     } catch {
       /* transient; keep the previous values */
     }
@@ -175,12 +179,12 @@ function GitOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuthApp
   const save = async () => {
     setBusy(true);
     try {
-      const res = await apiJSON(base, "PUT", {
+      const res = await putGitOAuthApp(slug, app.provider, {
         client_id: clientID.trim(),
         client_secret: secret.trim(),
         scope_groups: groups,
       });
-      if (res?.error) {
+      if (res && !isOk(res)) {
         toast(errText(res.error), { kind: "warn" });
         return;
       }
@@ -211,21 +215,20 @@ function GitOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuthApp
       <div className="admin-fgrid">
         <label className="admin-fld wide">
           <span className="af-cap">{tr("tenant.git_oauth_client_id")}</span>
-          <input type="text" value={clientID} onChange={(e) => setClientID(e.target.value)} />
+          <input {...NO_AUTOFILL} type="text" value={clientID} onChange={(e) => setClientID(e.target.value)} />
         </label>
         {/* GitHub uses the device flow and has no secret. Omit the field entirely rather than
             greying it out: never show a field whose contents nobody can guess. */}
         {app.needs_secret && (
-          <label className="admin-fld wide">
-            <span className="af-cap">{tr("tenant.git_oauth_client_secret")}</span>
-            <input
+          <div className="admin-fld wide">
+            <FieldLabel htmlFor={`oauth-secret-${app.provider}`} plain className="af-cap" info={tr("tenant.git_oauth_secret_unit")}>{tr("tenant.git_oauth_client_secret")}</FieldLabel>
+            <input {...NO_AUTOFILL} id={`oauth-secret-${app.provider}`}
               type="password"
               placeholder={app.has_secret ? tr("tenant.git_oauth_secret_kept") : ""}
               value={secret}
               onChange={(e) => setSecret(e.target.value)}
             />
-            <span className="af-unit">{tr("tenant.git_oauth_secret_unit")}</span>
-          </label>
+          </div>
         )}
       </div>
       {/* The callback is what gets pasted into the provider's registration screen; withhold it
@@ -238,7 +241,7 @@ function GitOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuthApp
             {tr("tenant.git_oauth_redirect")} <code>{app.redirect_uri}</code>
           </p>
         ) : (
-          <p className="admin-hint warn">{tr("tenant.git_oauth_no_base_url")}</p>
+          <p className="admin-hint admin-hint--warn">{tr("tenant.git_oauth_no_base_url")}</p>
         ))}
       {app.provider === "github" && <p className="admin-hint">{tr("tenant.git_oauth_gh_device")}</p>}
       {/* Bitbucket puts no scope on the authorize URL: whatever is ticked in the consumer's
@@ -339,8 +342,8 @@ function GitHubOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuth
         body.client_id = clientID.trim();
         body.install_url = installURL.trim();
       }
-      const res = await apiJSON(base, "PUT", body);
-      if (res?.error) {
+      const res = await putGitOAuthApp(slug, "github", body);
+      if (res && !isOk(res)) {
         toast(errText(res.error), { kind: "warn" });
         return;
       }
@@ -374,7 +377,7 @@ function GitHubOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuth
       </h4>
       <div className="gh-src" role="radiogroup" aria-label={tr("tenant.gh_source_label")}>
         {offered.map((s) => (
-          <label key={s} className={available(s) ? "" : "off"}>
+          <label key={s} className={available(s) ? "" : "gh-src--off"}>
             <input
               type="radio"
               name={`gh-src-${slug}`}
@@ -393,25 +396,24 @@ function GitHubOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuth
         <p className="admin-hint">{tr("tenant.gh_builtin_off")}</p>
       ) : (
         (current === "builtin_oauth" || current === "builtin_app") &&
-        !available(current) && <p className="admin-hint warn">{tr("tenant.gh_builtin_missing")}</p>
+        !available(current) && <p className="admin-hint admin-hint--warn">{tr("tenant.gh_builtin_missing")}</p>
       )}
       {source === "custom" && (
         <>
           <div className="admin-fgrid">
             <label className="admin-fld wide">
               <span className="af-cap">{tr("tenant.git_oauth_client_id")}</span>
-              <input type="text" value={clientID} onChange={(e) => setClientID(e.target.value)} />
+              <input {...NO_AUTOFILL} type="text" value={clientID} onChange={(e) => setClientID(e.target.value)} />
             </label>
-            <label className="admin-fld wide">
-              <span className="af-cap">{tr("tenant.gh_install_url")}</span>
-              <input
+            <div className="admin-fld wide">
+              <FieldLabel htmlFor={`oauth-install-url-${app.provider}`} plain className="af-cap" info={tr("tenant.gh_install_url_unit")}>{tr("tenant.gh_install_url")}</FieldLabel>
+              <input id={`oauth-install-url-${app.provider}`} {...NO_AUTOFILL}
                 type="text"
                 placeholder="https://github.com/apps/…"
                 value={installURL}
                 onChange={(e) => setInstallURL(e.target.value)}
               />
-              <span className="af-unit">{tr("tenant.gh_install_url_unit")}</span>
-            </label>
+            </div>
           </div>
           {current === "custom" && app.client_id && clientID.trim() === app.client_id && (
             <p className="admin-hint">

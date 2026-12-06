@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "../../../core/api/client.ts";
+import { getHomeUsage } from "./workspaceApi.ts";
 import { publishWalk } from "../../../core/store/homeReclaim.ts";
 import { Button } from "../../../ui/Button.tsx";
 import { humanSize } from "../../../lib/filemeta.ts";
@@ -9,6 +9,7 @@ import { useSettingsUI } from "../store.ts";
 import { useSessionUI } from "../../sessions/ui.ts";
 import { Row } from "../parts/controls.tsx";
 import { PlaceLine, type Place } from "./machinePlace.tsx";
+import { useInterval } from "../../../lib/useInterval.ts";
 
 // The /cleanup/home answer (workspace/agent/internal/homeusage).
 interface HomePart extends Place {
@@ -51,7 +52,7 @@ export interface HomeUsage {
   measured_at: string;
   elapsed_ms: number;
 }
-interface HomeStatus {
+export interface HomeStatus {
   running: boolean;
   started_at?: string;
   scanned: number;
@@ -88,12 +89,13 @@ export function HomeBreakdownSection({ own }: { own: boolean }) {
 
   const read = useCallback(async (init?: RequestInit) => {
     try {
-      const res = await api(init ? "api/cleanup/home/measure" : "api/cleanup/home", init);
+      const res = await getHomeUsage(init);
       if (!alive.current) return;
       // A 404, or an answer without the shape, means an Agent older than the endpoint. Any
       // other error (a 502 while the Agent restarts, a refused POST) is a failure to say, and
       // the button stays to retry.
-      const notFound = res?.error?.status === 404 || res?.error?.code === "http_404"; // a plain-text 404 has no status
+      const apiErr = typeof res?.error === "object" ? res.error : undefined;
+      const notFound = apiErr?.status === 404 || apiErr?.code === "http_404"; // a plain-text 404 has no status
       if (notFound || (res && !res.error && typeof res.running !== "boolean")) {
         setUnsupported(true);
         return;
@@ -103,7 +105,7 @@ export function HomeBreakdownSection({ own }: { own: boolean }) {
         return;
       }
       setFailed(false);
-      setSt(res);
+      setSt(res as HomeStatus);
       // The low-disk notice quotes this walk's figure; it never starts one of its own.
       publishWalk(res.result);
     } catch {
@@ -120,11 +122,7 @@ export function HomeBreakdownSection({ own }: { own: boolean }) {
   }, [read]);
 
   const running = !!st?.running;
-  useEffect(() => {
-    if (!running) return;
-    const id = setInterval(() => read(), POLL_MS);
-    return () => clearInterval(id);
-  }, [running, read]);
+  useInterval(() => void read(), running ? POLL_MS : null);
 
   if (unsupported) return null;
 

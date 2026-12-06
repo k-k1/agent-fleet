@@ -1,12 +1,14 @@
 package sessionx
 
 import (
+	"errors"
 	"net/http"
 	"regexp"
 	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
@@ -40,6 +42,23 @@ type ssmLoginStatus struct {
 	Message string `json:"message,omitempty"`
 }
 
+// writeStartMetaUnreadable answers a start whose session's meta exists but cannot be read, at the
+// lifecycle gate or at the handler's own read. An automatic start is refused as a retired one (the
+// mark may be on the file); a person's gets 503, which is not "no such session".
+func writeStartMetaUnreadable(w http.ResponseWriter, auto bool) {
+	if auto {
+		httpx.WriteErr(w, http.StatusConflict, "session_retired", errSessionRetired.Error())
+		return
+	}
+	httpx.WriteErr(w, http.StatusServiceUnavailable, "meta_unreadable",
+		"the session's meta could not be read, so the start was not made; try again")
+}
+
+// afterStartGate is a test seam: it runs once HandleStartSession holds both gates, before it
+// reads the meta. The lifecycle gate has read the meta already, so only a hook can put a cut file
+// between that read and this handler's own.
+var afterStartGate func()
+
 // HandleStartSession (POST /sessions/{name}/start) relaunches a stopped session from
 // its recorded meta WITHOUT attaching a terminal — used by the SSM login modal so the
 // SSO handshake runs before the pane is shown (resume flow). ?force=1 forces re-login
@@ -50,23 +69,72 @@ func HandleStartSession(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_name", "invalid session name")
 		return
 	}
-	lease, ok := enterSessionGate(w, r, name)
-	if !ok {
+	// Lock order everywhere: the lifecycle gate, then the retire gate (a Managed input holds a
+	// lifecycle lease when it reaches resumeManaged). The retire gate is held from the check of
+	// the retired mark to the end of the launch and the clearing of the mark, so a retire cannot
+	// slip between them (retireGates).
+	auto := startIsAutomatic(r)
+	lease, err := lifegate.Enter(r.Context(), name)
+	if err != nil {
+		if errors.Is(err, lifegate.ErrMetaUnreadable) {
+			writeStartMetaUnreadable(w, auto)
+			return
+		}
+		writeGateErr(w, err)
 		return
 	}
 	defer lease.Release()
-	if _, ok := session.ReadMeta(name); !ok {
+	g := retireGate(name)
+	g.RLock()
+	defer g.RUnlock()
+	if afterStartGate != nil {
+		afterStartGate()
+	}
+	// One read decides both questions. An automatic start never goes ahead on a meta it could not
+	// read: the retired mark may be on it.
+	cur, st := readMetaDecide(name)
+	switch {
+	case st == session.MetaUnreadable:
+		writeStartMetaUnreadable(w, auto)
+		return
+	case st == session.MetaAbsent:
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session: "+name)
 		return
+	case cur.Archived:
+		// A shelved session comes back only through a restore, which waits for an archive's
+		// clean-up; a start here would launch it on the shelf, under inputs that clean-up drops.
+		httpx.WriteErr(w, http.StatusConflict, errCodeSessionArchived, errSessionArchived.Error())
+		return
+	case auto && isRetired(cur):
+		httpx.WriteErr(w, http.StatusConflict, "session_retired", errSessionRetired.Error())
+		return
+	}
+	// The retire gate's read side is already held, so the act is recorded without taking it again.
+	// Before the launch, and refused when it cannot be written: a person's start that goes
+	// unrecorded is one a retire decided on an older list would stop.
+	if !auto {
+		if err := recordPersonAct(name); err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, "act_not_recorded",
+				"the start was not made, because it could not be recorded as a person's: "+err.Error())
+			return
+		}
 	}
 	force := r.URL.Query().Get("force") == "1"
 	if r.URL.Query().Get("fresh") == "1" {
-		if err := startFresh(name); err != nil {
+		// Reserved before the fresh start moves the transcript aside, so a delete in flight
+		// refuses the start before anything is changed (reserveLaunch); the launch reserves again.
+		release, ref := reserveLaunch(cur, &cur)
+		if ref != nil {
+			httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
+			return
+		}
+		defer release()
+		if err := startFreshFn(name); err != nil {
 			httpx.WriteErr(w, http.StatusInternalServerError, "fresh_failed", err.Error())
 			return
 		}
 	}
-	if err := ensureSessionTmux(lease, name, force); err != nil {
+	if err := ensureSessionTmuxFrom(lease, name, force, &cur); err != nil {
 		if writeStartRefusal(w, err) {
 			return
 		}
@@ -78,8 +146,22 @@ func HandleStartSession(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	// A deliberate start makes a retired session an ordinary one again (ADR 0137 §6). An
+	// automatic one was refused above, so only a deliberate start reaches here with the mark.
+	if !auto {
+		if err := clearRetired(name); err != nil {
+			// Started, but still marked: the mark keeps the Agent's own starts away, and the
+			// person can press start again.
+			httpx.WriteErr(w, http.StatusInternalServerError, "retire_clear_failed",
+				"the session started, but its retired mark could not be cleared: "+err.Error())
+			return
+		}
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
+
+// startFreshFn is startFresh behind a test seam.
+var startFreshFn = startFresh
 
 // startFresh is the user's answer to transcript_lost: a new conversation in this slot, with no
 // old context. A fork's source is dropped too, or the "new" conversation would copy the parent

@@ -63,7 +63,7 @@
   color: var(--fg);
   background: var(--hover-bg);
 }
-.files-search-scope button.active {
+.files-search-scope button.files-search-scope--active {
   color: var(--fg);
   background: color-mix(in srgb, var(--lp-accent, var(--accent)) 18%, transparent);
 }
@@ -135,7 +135,7 @@
    would fight hover, selection, the active row and the working-set dimming, none of
    which the rail can give up. A copy with no family keeps the neutral accent above,
    so a colour on screen always means "there is a relative of this somewhere". */
-.proj-node.wt.lineage {
+.proj-node.wt.proj-lineage {
   border-left-color: var(--proj-lineage);
 }
 
@@ -368,4 +368,99 @@
 .files-home-btn .codicon {
   font-size: 12px;
   color: var(--muted);
+}
+
+/* Spaces section (ADR 0142 decision 9): one row per space, its sessions beneath it in the
+   same nested list the repository nodes use. The space row is a rail row (arrow keys reach
+   it) and carries a rename button that shows on hover or focus. */
+.space-group-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  padding: 3px 4px 1px;
+  color: var(--muted);
+  font-size: 12px;
+  border-radius: 4px;
+}
+.space-group-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.space-group-rename {
+  flex: none;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 4px;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+  opacity: 0;
+}
+.space-group-rename .codicon {
+  font-size: 12px;
+}
+.space-group-rename.space-group-delete {
+  margin-left: 0;
+}
+.space-group-row:hover .space-group-rename,
+.space-group-row:focus-within .space-group-rename,
+.space-group-rename:focus-visible {
+  opacity: 1;
+}
+.space-group-row .space-group-rename:disabled {
+  cursor: default;
+  opacity: 0;
+}
+.space-group-rename:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--fg) 9%, transparent);
+}
+.space-group-rename:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+/* Touch: no hover, so keep the button visible and tappable. A touch screen beside a mouse (the
+   primary input is the mouse) counts too. */
+@media (hover: none), (any-pointer: coarse) {
+  .space-group-rename {
+    opacity: 1;
+    padding: 3px 6px;
+  }
+}
+.sess-list.space-list {
+  padding-top: 2px;
+}
+/* Spaces a space's sessions spawned (spaceTree): nested like worktrees, with the same spine.
+   Display only; every space is still a flat folder under ~/spaces. */
+.space-children {
+  list-style: none;
+  margin: 1px 0 0 10px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.space-children.flat {
+  margin-left: 0;
+}
+/* Past the indentation cap the spine is painted inside the row instead of taking width, so
+   deeper rows stay aligned rather than creeping right by the border's width per level. */
+.space-children.flat > .proj-node.space-child {
+  border-left: 0;
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--lp-accent, var(--accent)) 45%, transparent);
+}
+.space-children.flat > .proj-node.space-child.proj-lineage {
+  box-shadow: inset 2px 0 0 var(--proj-lineage);
+}
+.proj-node.space-child {
+  border-left: 2px solid color-mix(in srgb, var(--lp-accent, var(--accent)) 45%, transparent);
+}
+.proj-node.space-child.proj-lineage {
+  border-left-color: var(--proj-lineage);
 }

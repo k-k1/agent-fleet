@@ -24,6 +24,8 @@ type fakeGitHub struct {
 	served  map[string]int // path -> 200s
 	n304    int
 	tokens  []string
+	reqs    []string // every request, whatever the answer
+	errBody string   // written with a status from status
 }
 
 func newFakeGitHub() *fakeGitHub {
@@ -35,11 +37,13 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	f.tokens = append(f.tokens, r.Header.Get("Authorization"))
 	key := r.URL.RequestURI()
+	f.reqs = append(f.reqs, key)
 	for k, v := range f.headers {
 		w.Header()[k] = v
 	}
 	if st, ok := f.status[key]; ok {
 		w.WriteHeader(st)
+		_, _ = w.Write([]byte(f.errBody))
 		return
 	}
 	body, ok := f.bodies[key]
@@ -103,7 +107,7 @@ func TestGitHubPollReportsChecksAndUses304(t *testing.T) {
 		map[string]any{"id": 1, "name": "build", "status": "completed", "conclusion": "success", "completed_at": "t1"},
 		map[string]any{"id": 2, "name": "lint\nfoo", "status": "completed", "conclusion": "failure", "completed_at": "t2", "html_url": "https://github.com/o/r/runs/2"},
 	}}
-	f.bodies[statusPath] = map[string]any{"statuses": []any{}}
+	f.bodies[statusPath] = map[string]any{"total_count": 0, "statuses": []any{}}
 	f.bodies[reviewsPath] = []any{}
 	g := newTestGitHub(t, f)
 
@@ -152,7 +156,7 @@ func TestGitHubPollRunningChecksConflictAndReviews(t *testing.T) {
 	f.bodies[runsPath] = map[string]any{"total_count": 1, "check_runs": []any{
 		map[string]any{"id": 1, "name": "build", "status": "in_progress"},
 	}}
-	f.bodies[statusPath] = map[string]any{"statuses": []any{}}
+	f.bodies[statusPath] = map[string]any{"total_count": 0, "statuses": []any{}}
 	f.bodies[reviewsPath] = []any{
 		map[string]any{"id": 10, "state": "CHANGES_REQUESTED", "user": map[string]any{"login": "rev"}},
 		map[string]any{"id": 11, "state": "COMMENTED", "user": map[string]any{"login": "rev"}},
@@ -560,5 +564,24 @@ func TestAPullRequestThatVanishedEndsItsWatchThroughTheEngine(t *testing.T) {
 	}
 	if len(sink.told) != 1 || sink.told[0] != "a:watch.ended:ended" || !strings.Contains(sink.notices[0], "This watch has ended: the pull request was deleted") {
 		t.Fatalf("told %v notices %v", sink.told, sink.notices)
+	}
+}
+
+// A poked read whose thread count failed still succeeds for the REST data, but must tell the
+// engine to keep the poke time for the next read.
+func TestGitHubThreadsFailureOnAPokedReadKeepsThePoke(t *testing.T) {
+	f := newFakeGitHub()
+	f.bodies[pullPath] = openPull(boolp(false), "dirty")
+	f.bodies[runsPath] = map[string]any{"total_count": 0, "check_runs": []any{}}
+	f.bodies[statusPath] = map[string]any{"total_count": 0, "statuses": []any{}}
+	f.bodies[reviewsPath] = []any{}
+	g := newTestGitHub(t, f)
+	g.Threads = func(context.Context, string, int) (int, error) { return 0, errors.New("graphql down") }
+	poked := WithPokedSince(context.Background(), time.Now())
+	if _, _, h, err := g.Poll(poked, "github:o/r#7", nil, []string{"pr.*"}); err != nil || !h.PokeUnserved {
+		t.Fatalf("poked read: err=%v PokeUnserved=%v", err, h.PokeUnserved)
+	}
+	if _, _, h, err := g.Poll(context.Background(), "github:o/r#7", nil, []string{"pr.*"}); err != nil || h.PokeUnserved {
+		t.Fatalf("scheduled read: err=%v PokeUnserved=%v", err, h.PokeUnserved)
 	}
 }

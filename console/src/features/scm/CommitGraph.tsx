@@ -115,7 +115,7 @@ function CommitRow({
   const nodeColor = laneColor(nodeLane);
   return (
     <li
-      className={"cgraph-row" + (selected ? " active" : "") + (commit.inBranch ? "" : " dim")}
+      className={"cgraph-row" + (selected ? " cgraph-row--active" : "") + (commit.inBranch ? "" : " dim")}
       // Plain click selects; Ctrl/⌘-click opens the detail in a new pane.
       onClick={(e) => (e.ctrlKey || e.metaKey ? onOpen?.(commit.sha, true) : onSelect(commit.sha))}
       // Middle-click also opens in a new pane (suppress the autoscroll on mousedown).
@@ -184,7 +184,7 @@ function RefBadge({ chip, current }: { chip: RefChip; current?: string }) {
           ? tr("scm.ref_synced", { name: chip.name, remotes: chip.remotes.map((r) => `${r}/${chip.name}`).join(", ") })
           : tr("scm.ref_local", { name: chip.name });
   return (
-    <span className={"cgraph-ref ref-" + chip.type + (isCurrent ? " current" : "")} title={title}>
+    <span className={"cgraph-ref ref-" + chip.type + (isCurrent ? " cgraph-ref-current" : "")} title={title}>
       <Icon name={icon} className="cgraph-ref-ic" />
       <span className="cgraph-ref-name">{chip.name}</span>
       {chip.remotes.length > 0 && (

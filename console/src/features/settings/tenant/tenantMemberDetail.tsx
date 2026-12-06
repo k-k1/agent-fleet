@@ -14,9 +14,24 @@
 //	                  does not mend.
 //	  Cannot be undone   ruled off below it: clean home, delete backups, remove, discard,
 //	                     delete.
-import { useCallback, useEffect, useRef, useState } from "react";
-import { api, apiJSON, errText, type ApiError } from "../../../core/api/client.ts";
-import { getWorkspaceSizing, isOk, type MemberStats, type Reply } from "../api.ts";
+import { FieldLabel } from "../../../ui/FieldLabel.tsx";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { errText, type ApiError } from "../../../core/api/client.ts";
+import { getWorkspaceSizing, isDefinitiveRefusal, isOk, type ErrorReply, type MemberStats } from "../api.ts";
+import {
+  cleanMemberHome,
+  deleteMemberHomeBackups,
+  deleteMemberRow as deleteMemberRowCall,
+  destroyMemberWorkspace,
+  getMemberHomeBackups,
+  getMemberSessions,
+  getMemberStats,
+  putMembershipRole,
+  putUserLimits,
+  removeMembership,
+  rotateMemberGitToken,
+  stopMemberWorkspace,
+} from "./tenantApi.ts";
 import type { Session } from "../../../types/session.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { ConfirmDialog } from "../../../ui/ConfirmDialog.tsx";
@@ -24,21 +39,32 @@ import { useToast } from "../../../ui/ToastProvider.tsx";
 import { kindClasses, kindIcon, kindLabel } from "../../../lib/sessionkind.ts";
 import { MemberCostPanel } from "../../cost/CloudCostView.tsx";
 import { MemberUptimePanel } from "../../usage/UptimeHeatmap.tsx";
+import { MemberBoostLine } from "./tenantBoost.tsx";
 import { tCount, useT } from "../../../lib/i18n/index.ts";
 import { fmtDateTime, relTime, DATETIME_FULL } from "../../../lib/intl.ts";
 import { useNow } from "../../../lib/useNow.ts";
 import { useTenantStore } from "../../../core/store/tenant.ts";
-import { stateInfo, stripLabelTag } from "../../../lib/sessionview.ts";
+import { stateClass, stateInfo, stripLabelTag } from "../../../lib/sessionview.ts";
 import type { HomeResize, Member, WsSizing, WsSlot } from "../parts/adminShared.ts";
 import { fmtG, fmtPct, fmtGbHint, ladderFor, memberClassID, slotFor, slotMemLabel, WS_SIZE_PRESETS, WS_SIZING_FALLBACK } from "../parts/adminShared.ts";
 import { bootReasonKey } from "../../../core/store/bootInstallReason.ts";
 import { bootFailures, bootSkipped, diskFigureNote, homeFullFigures, memberStopAvailable, nextMemberHomePressure } from "./memberRoster.ts";
 import { MemberAutoStopDetail, MemberIdleDetail, MemberSizeChips } from "./tenantMembers.tsx";
 import { MemberEngineAccessPanel } from "./tenantEngineAccess.tsx";
+import { useReadGuard } from "../../../lib/readGuard.ts";
+import { useInterval } from "../../../lib/useInterval.ts";
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
+
+// Whether a poll answer lands its lane: a real answer or a definitive refusal. Anything else is a
+// transient fault that must leave an older good answer free to land.
+const landsLane = (r: unknown): boolean => isOk(r as never) || isDefinitiveRefusal(r);
+
+// What a request that got no answer at all looks like to the handlers below.
+const networkFailure = (): ErrorReply => ({ error: { code: "network" } });
 
 // GET …/home-backups: the copies of a member's home kept outside it, and whether the home
 // itself still exists (control-plane runtime.HomeBackups).
-interface HomeBackupsView {
+export interface HomeBackupsView {
   count: number;
   newest?: string;
   home_exists?: boolean;
@@ -86,6 +112,7 @@ export function MemberView({
   const [busy, setBusy] = useState(false);
   const [limitOpen, setLimitOpen] = useState(false);
   const [limit, setLimit] = useState<number | string>(member.max_sessions ?? 0);
+  const [memoRunLimit, setMemoRunLimit] = useState<number | string>(member.memo_run_limit ?? 0);
   // The three workspace size axes. Memory is stored in bytes and edited in MB, CPU in
   // Fargate units (1024 = 1 vCPU) and disk in GiB — 0 means "unset → deployment default"
   // on every axis. They are independent on purpose (ADR 0044 decision 1): the presets below
@@ -120,25 +147,28 @@ export function MemberView({
   // the EC2 slot pool, and it used to describe all four as Fargate.
   const [sizing, setSizing] = useState<WsSizing>(WS_SIZING_FALLBACK);
   const [role, setMemberRole] = useState(member.role); // tenant-scoped role, live-updated on grant/revoke
-  const timer = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
   // Only setState on an actual change so an unchanged 4s poll doesn't re-render
   // (and flicker the cursor); mirrors the sessions poller in state.jsx.
   const statsSer = useRef("");
   const sessSer = useRef("");
 
   const key = member.user_key;
-  const base = `api/admin/tenants/${encodeURIComponent(slug)}/members/${encodeURIComponent(key)}`;
+  // The tick's period does not restart when another member is opened, and the re-reads after an
+  // action start late: tickets are bound to the member the poll was made for, so a read for the
+  // member just left never draws its stats or sessions here.
+  const guard = useReadGuard();
+  const subject = slug + "/" + key;
 
   // fetchBackups asks the CP and never throws: an answer, or why there is none.
   const fetchBackups = useCallback(async (): Promise<{ backups?: HomeBackupsView; error?: ApiError }> => {
     try {
-      const d = await api(`${base}/home-backups`);
-      if (d && !d.error) return { backups: { count: d.count ?? 0, newest: d.newest, home_exists: d.home_exists === true } };
+      const d = await getMemberHomeBackups(slug, key);
+      if (isOk(d)) return { backups: { count: d.count ?? 0, newest: d.newest, home_exists: d.home_exists === true } };
       return { error: d?.error ?? { code: "unknown" } };
     } catch {
       return { error: { code: "network" } };
     }
-  }, [base]);
+  }, [slug, key]);
   const loadBackups = useCallback(async () => {
     if (!homeBackups) return;
     const r = await fetchBackups();
@@ -173,9 +203,14 @@ export function MemberView({
   // Stats and sessions are applied independently: a slow sessions read must never hold back the
   // stats that decide whether Force-stop is offered.
   const poll = useCallback(async () => {
+    const tk = guard.begin(subject);
     const readStats = async () => {
       try {
-        const s: Reply<MemberStats> = await api(`${base}/stats`);
+        const s = await getMemberStats(slug, key);
+        // A transient error is shown as stopped but does not land the lane: it must not also drop
+        // an older read's good answer that arrives after it. A definitive refusal (member gone,
+        // access revoked) lands, so that older answer cannot put the member back on screen.
+        if (!(landsLane(s) ? tk.land("stats") : tk.fresh("stats"))) return;
         const st: MemberStats = isOk(s) ? s : { running: false };
         const stSer = JSON.stringify(st);
         if (stSer !== statsSer.current) {
@@ -189,8 +224,9 @@ export function MemberView({
     };
     const readSessions = async () => {
       try {
-        const ss = await api(`${base}/sessions`);
-        const list = ss && ss.sessions ? ss.sessions : [];
+        const ss = await getMemberSessions(slug, key);
+        if (!(landsLane(ss) ? tk.land("sessions") : tk.fresh("sessions"))) return;
+        const list = isOk(ss) && ss.sessions ? ss.sessions : [];
         const ssSer = JSON.stringify(list);
         if (ssSer !== sessSer.current) {
           sessSer.current = ssSer;
@@ -201,7 +237,7 @@ export function MemberView({
       }
     };
     await Promise.all([readStats(), readSessions()]);
-  }, [base]);
+  }, [guard, subject, slug, key]);
 
   // Deployment-wide and immutable while the Console runs, so it is read once per open
   // member rather than on the 4s poll.
@@ -219,18 +255,19 @@ export function MemberView({
     };
   }, []);
 
-  useEffect(() => {
+  // A layout effect, so the previous member's reads are dead from the commit that changed it.
+  useLayoutEffect(() => {
+    guard.reset(subject);
     statsSer.current = "";
     sessSer.current = "";
     setStats(null);
     setHomeFull(false);
     setSessions(null);
-    poll();
-    timer.current = setInterval(() => {
-      if (!document.hidden) poll(); // hidden tab: skip the tick
-    }, 4000);
-    return () => clearInterval(timer.current);
-  }, [poll]);
+    void poll();
+  }, [guard, subject, poll]);
+  useInterval(() => {
+    if (!document.hidden) void poll(); // hidden tab: skip the tick
+  }, 4000);
 
   const running = stats?.running;
   // Running per the runtime, but the Agent has not answered for minutes (CP dead-man check, #2518).
@@ -307,12 +344,10 @@ export function MemberView({
   const stop = async () => {
     setBusy(true);
     try {
-      const res = await apiJSON("api/admin/stop-workspace", "POST", { tenant_slug: slug, user_key: key }).catch(
-        () => ({ error: { code: "network" } }),
-      );
+      const res = await stopMemberWorkspace(slug, key).catch(networkFailure);
       // A refusal (another lifecycle operation holds the workspace) stopped nothing: say so
       // and keep the dialog, rather than closing it as if the workspace were stopping.
-      if (res?.error) {
+      if (res && !isOk(res)) {
         toast(errText(res.error));
         poll();
         return;
@@ -329,10 +364,8 @@ export function MemberView({
   const rotateGitToken = async () => {
     setBusy(true);
     try {
-      const res = await apiJSON("api/admin/rotate-git-token", "POST", { tenant_slug: slug, user_key: key }).catch(
-        () => ({ error: { code: "network" } }),
-      );
-      if (res?.error) {
+      const res = await rotateMemberGitToken(slug, key).catch(networkFailure);
+      if (res && !isOk(res)) {
         toast(errText(res.error));
         return;
       }
@@ -344,7 +377,7 @@ export function MemberView({
         failed: tr("admin.rotate_git_failed"),
         disabled: tr("admin.rotate_git_disabled"),
       };
-      toast(outcome[res?.workspace] ?? tr("admin.rotate_git_not_running"));
+      toast(outcome[(isOk(res) ? res.workspace : undefined) ?? ""] ?? tr("admin.rotate_git_not_running"));
     } finally {
       setBusy(false);
     }
@@ -352,14 +385,12 @@ export function MemberView({
   const cleanHome = async () => {
     setBusy(true);
     try {
-      const res = await apiJSON("api/admin/clean-home", "POST", { tenant_slug: slug, user_key: key }).catch(
-        () => ({ error: { code: "network" } }),
-      );
+      const res = await cleanMemberHome(slug, key).catch(networkFailure);
       // A refusal (not available here, another operation in progress) wiped nothing, and
       // closing the dialog as if it had is how an offboarding gets recorded as done. A
       // request that got no answer may have gone either way — the CP finishes an erase it
       // has started — so the member's state is read again rather than guessed.
-      if (res?.error) {
+      if (res && !isOk(res)) {
         toast(errText(res.error));
         if (res.error.code === "network") {
           poll();
@@ -371,7 +402,7 @@ export function MemberView({
       setConfirmClean(false);
       // On Fargate the erase is a task that takes minutes: the CP answers once the workspace
       // is stopped and records the outcome in the audit log, so say that rather than "done".
-      if (res?.pending) toast(tr("admin.clean_home_started"));
+      if (isOk(res) && res.pending) toast(tr("admin.clean_home_started"));
       poll();
       onChanged();
       void loadBackups();
@@ -384,25 +415,32 @@ export function MemberView({
   const deleteBackups = async () => {
     setBusy(true);
     try {
-      const res = await apiJSON(`${base}/home-backups`, "DELETE", {}).catch(() => ({ error: { code: "network" } }));
-      if (res?.error) {
+      const res = await deleteMemberHomeBackups(slug, key).catch(networkFailure);
+      if (res && !isOk(res)) {
         toast(errText(res.error));
         // Some copies may be gone even so; show what is left rather than the old count.
         void loadBackups();
         return;
       }
       setConfirmDeleteBackups(false);
-      toast(tCount("admin.delete_backups_done", res?.deleted ?? 0));
+      toast(tCount("admin.delete_backups_done", (isOk(res) ? res.deleted : undefined) ?? 0));
       void loadBackups();
     } finally {
       setBusy(false);
     }
   };
   const saveLimit = async () => {
-    const res = await apiJSON("api/admin/user-limits", "PUT", {
+    // Same convention as the session limit: 0 (or blank) = the tenant's default.
+    const runLimit = Number(memoRunLimit) || 0;
+    if (!Number.isInteger(runLimit) || runLimit < 0 || runLimit > 10) {
+      toast(tr("admin.memo_run_limit_member_range"));
+      return;
+    }
+    const res = await putUserLimits({
       user_key: key,
       tenant_slug: slug,
       max_sessions: +limit || 0,
+      memo_run_limit: runLimit,
       mem_limit: Math.round(+memMb || 0) * 1048576,
       cpu_limit: Math.round(+cpuUnits || 0),
       // Sent explicitly rather than omitted: the endpoint writes the whole quota row,
@@ -410,18 +448,30 @@ export function MemberView({
       disk_gb: Math.round(+diskGb || 0),
       slot_class: slotClass,
     });
+    if (res && !isOk(res)) {
+      toast(errText(res.error));
+      return;
+    }
+    const limits = isOk(res) ? res : null;
     setSavedLimits({
       max_sessions: +limit || 0,
+      memo_run_limit: limits?.memo_run_limit ?? runLimit,
+      memo_run_limit_effective: limits?.memo_run_limit_effective ?? (runLimit || cur.memo_run_limit_default),
+      // With no override the effective value IS the tenant default as of this save, which may
+      // differ from the one read when the page opened (another admin changed it meanwhile). A
+      // save with an override says nothing about the default, so the last known one is kept:
+      // this object replaces the previous saved one, and the member snapshot is older still.
+      memo_run_limit_default: runLimit === 0 && limits?.memo_run_limit_effective !== undefined ? limits.memo_run_limit_effective : cur.memo_run_limit_default,
       mem_limit: Math.round(+memMb || 0) * 1048576,
       cpu_limit: Math.round(+cpuUnits || 0),
       disk_gb: Math.round(+diskGb || 0),
       // The stored id, not slot_class_effective: this editor edits what is STORED, and
       // the substitution (when there is one) is reported separately rather than
       // silently rewritten into the control.
-      slot_class: typeof res?.slot_class === "string" ? res.slot_class : slotClass,
-      slot_class_effective: typeof res?.slot_class_effective === "string" ? res.slot_class_effective : undefined,
+      slot_class: typeof limits?.slot_class === "string" ? limits.slot_class : slotClass,
+      slot_class_effective: typeof limits?.slot_class_effective === "string" ? limits.slot_class_effective : undefined,
     });
-    setResize(res?.home_resize ?? null);
+    setResize(limits?.home_resize ?? null);
     setLimitOpen(false);
     poll(); // mem_max reflects the new cap after the next start; refresh sessions/stats
     onChanged();
@@ -435,13 +485,13 @@ export function MemberView({
   const removeMember = async () => {
     setBusy(true);
     try {
-      const res = await apiJSON("api/admin/memberships", "DELETE", { tenant_slug: slug, user_key: key, purge });
-      if (res?.error) {
+      const res = await removeMembership(slug, key, purge);
+      if (res && !isOk(res)) {
         toast(errText(res.error));
         return;
       }
       setConfirmRemove(false);
-      if (res?.pending) toast(tr("admin.remove_purge_started"));
+      if (isOk(res) && res.pending) toast(tr("admin.remove_purge_started"));
       onRemoved();
     } finally {
       setBusy(false);
@@ -456,15 +506,15 @@ export function MemberView({
   const destroyWorkspace = async () => {
     setBusy(true);
     try {
-      const res = await apiJSON("api/admin/workspaces", "DELETE", { tenant_slug: slug, user_key: key });
-      if (res?.error) {
+      const res = await destroyMemberWorkspace(slug, key);
+      if (res && !isOk(res)) {
         toast(errText(res.error));
         return;
       }
       setConfirmDestroy(false);
       // pending: removing the EFS home is a Fargate task; the outcome goes to the audit log.
-      if (res?.pending) toast(tr("admin.destroy_started"));
-      if (res?.leftovers?.length) toast(tr("admin.destroy_leftovers", { list: res.leftovers.join(", ") }));
+      if (isOk(res) && res.pending) toast(tr("admin.destroy_started"));
+      if (isOk(res) && res.leftovers?.length) toast(tr("admin.destroy_leftovers", { list: res.leftovers.join(", ") }));
       // The detail holds a snapshot of the member (has_workspace included), so going back to the
       // list and reloading is what lets the next open offer "Delete member for good".
       onRemoved();
@@ -482,12 +532,8 @@ export function MemberView({
   const deleteMemberRow = async () => {
     setBusy(true);
     try {
-      const res = await apiJSON(
-        `api/admin/tenants/${encodeURIComponent(slug)}/members/${encodeURIComponent(key)}`,
-        "DELETE",
-        {},
-      );
-      if (res?.error) {
+      const res = await deleteMemberRowCall(slug, key);
+      if (res && !isOk(res)) {
         toast(errText(res.error));
         return;
       }
@@ -500,7 +546,7 @@ export function MemberView({
   const setRoleTo = async (newRole: string) => {
     setBusy(true);
     try {
-      await apiJSON("api/admin/membership-role", "PUT", { user_key: key, tenant_slug: slug, role: newRole });
+      await putMembershipRole(slug, key, newRole);
       setMemberRole(newRole);
       setConfirmGrant(false);
       onChanged();
@@ -512,12 +558,12 @@ export function MemberView({
   return (
     <div className="admin-stage member-detail">
       <header className="member-head">
-        <span className={"state-dot " + (stats == null ? "" : running ? "on" : "off")} />
-        <span className={"state-word " + (stats == null ? "" : running ? "on" : "off")}>
+        <span className={"state-dot " + (stats == null ? "" : running ? "state-dot--on" : "state-dot--off")} />
+        <span className={"state-word " + (stats == null ? "" : running ? "state-word--on" : "state-word--off")}>
           {stats == null ? tr("admin.checking") : running ? tr("admin.running_state") : tr("admin.stopped_state")}
         </span>
         {agentSilent && (
-          <span className="state-word off" title={tr("admin.agent_silent_title")}>
+          <span className="state-word state-word--off" title={tr("admin.agent_silent_title")}>
             <Icon name="warning" /> {tr("admin.agent_silent")}
           </span>
         )}
@@ -586,7 +632,7 @@ export function MemberView({
         <h4>{tr("admin.ws_size_heading")}</h4>
         <div className="ws-size-now">
           <MemberSizeChips m={cur} sizing={sizing} />
-          {!cur.mem_limit && !cur.disk_gb && !cur.max_sessions && (
+          {!cur.mem_limit && !cur.disk_gb && !cur.max_sessions && !cur.memo_run_limit && (
             <span className="muted">{tr("admin.ws_size_unset")}</span>
           )}
           {/* Hidden while the editor is open: pressing it again re-seeds every field from
@@ -597,6 +643,7 @@ export function MemberView({
               className="ws-size-edit"
               onClick={() => {
                 setLimit(cur.max_sessions ?? 0);
+                setMemoRunLimit(cur.memo_run_limit ?? 0);
                 setMemMb(cur.mem_limit ? Math.round(cur.mem_limit / 1048576) : 0);
                 setCpuUnits(cur.cpu_limit ?? 0);
                 setDiskGb(cur.disk_gb ?? 0);
@@ -641,7 +688,7 @@ export function MemberView({
               <div className="le-presets">
                 <span className="af-cap">{tr("admin.ws_machine")}</span>
                 <button
-                  className={slotClass === "" ? "chip on" : "chip"}
+                  className={slotClass === "" ? "chip chip--on" : "chip"}
                   onClick={() => setSlotClass("")}
                 >
                   {tr("admin.ws_machine_tenant_default")}
@@ -649,7 +696,7 @@ export function MemberView({
                 {classes.map((c) => (
                   <button
                     key={c.id}
-                    className={slotClass === c.id ? "chip on" : "chip"}
+                    className={slotClass === c.id ? "chip chip--on" : "chip"}
                     onClick={() => setSlotClass(c.id)}
                   >
                     {c.label}
@@ -661,7 +708,7 @@ export function MemberView({
               <label className="admin-fld">
                 <span className="af-cap">{onSlots ? tr("admin.ws_mem_req") : tr("admin.ws_memory")}</span>
                 <span className="af-inputwrap">
-                  <input type="number" min="0" step="256" value={memMb} onChange={(e) => setMemMb(e.target.value)} autoFocus />
+                  <input {...NO_AUTOFILL} type="number" min="0" step="256" value={memMb} onChange={(e) => setMemMb(e.target.value)} autoFocus />
                   <span className="af-suffix">MB</span>
                 </span>
                 <span className="af-unit">{memHint}</span>
@@ -673,7 +720,7 @@ export function MemberView({
               {sizing.cpu_effective && (
                 <label className="admin-fld">
                   <span className="af-cap">{tr("admin.ws_cpu")}</span>
-                  <input type="number" min="0" step="256" value={cpuUnits} onChange={(e) => setCpuUnits(e.target.value)} />
+                  <input {...NO_AUTOFILL} type="number" min="0" step="256" value={cpuUnits} onChange={(e) => setCpuUnits(e.target.value)} />
                   <span className="af-unit">
                     {+cpuUnits > 0 ? tr("admin.ws_cpu_vcpu", { n: String(+cpuUnits / 1024) }) : tr("admin.zero_deploy_default_cpu")}
                   </span>
@@ -682,7 +729,7 @@ export function MemberView({
               <label className="admin-fld">
                 <span className="af-cap">{sizing.disk_meaning === "home" ? tr("admin.ws_disk_home") : tr("admin.ws_disk")}</span>
                 <span className="af-inputwrap">
-                  <input type="number" min="0" step="10" value={diskGb} onChange={(e) => setDiskGb(e.target.value)} />
+                  <input {...NO_AUTOFILL} type="number" min="0" step="10" value={diskGb} onChange={(e) => setDiskGb(e.target.value)} />
                   <span className="af-suffix">GB</span>
                 </span>
                 <span className="af-unit">{diskHint}</span>
@@ -698,7 +745,7 @@ export function MemberView({
                 ? ladder!.map((s) => (
                     <button
                       key={s.instance_type}
-                      className={+memMb === s.mem_mib ? "chip on" : "chip"}
+                      className={+memMb === s.mem_mib ? "chip chip--on" : "chip"}
                       onClick={() => setMemMb(s.mem_mib)}
                     >
                       {fmtGbHint(s.mem_mib)}
@@ -709,7 +756,7 @@ export function MemberView({
                     return (
                       <button
                         key={p.id}
-                        className={on ? "chip on" : "chip"}
+                        className={on ? "chip chip--on" : "chip"}
                         onClick={() => { setMemMb(p.mem); setCpuUnits(p.cpu); setDiskGb(p.disk); }}
                       >
                         {p.label}
@@ -732,7 +779,7 @@ export function MemberView({
                 architectures makes the next start reinstall them (docs/log/70 §70.5).
                 Shown only when the architecture actually changes: within one
                 architecture the home is portable and there is nothing to warn about. */}
-            {archChanged && <p className="admin-hint warn">{tr("admin.ws_machine_arch_warn")}</p>}
+            {archChanged && <p className="admin-hint admin-hint--warn">{tr("admin.ws_machine_arch_warn")}</p>}
             <p className="admin-hint">
               {tr("admin.mem_clamp_1")}<b>{tr("admin.ws_mem_hint_bold")}</b>{tr("admin.mem_clamp_2")}
             </p>
@@ -742,13 +789,19 @@ export function MemberView({
                 form read as a pile. It is still saved by the one request below. */}
             <div className="le-head">{tr("admin.session_limit_group")}</div>
             <div className="admin-fgrid">
-              <label className="admin-fld">
-                <span className="af-cap">{tr("admin.max_sessions_label")}</span>
-                <input type="number" min="0" value={limit} onChange={(e) => setLimit(e.target.value)} />
+              <div className="admin-fld">
+                <FieldLabel htmlFor="md-max-sessions" plain className="af-cap" info={tr("admin.max_sessions_hint")}>{tr("admin.max_sessions_label")}</FieldLabel>
+                <input {...NO_AUTOFILL} id="md-max-sessions" type="number" min="0" value={limit} onChange={(e) => setLimit(e.target.value)} />
                 <span className="af-unit">{tr("admin.max_sessions_zero")}</span>
-              </label>
+              </div>
+              <div className="admin-fld">
+                <FieldLabel htmlFor="md-memo-run-limit" plain className="af-cap" info={tr("admin.memo_run_limit_member_range")}>{tr("admin.memo_run_limit")}</FieldLabel>
+                <input {...NO_AUTOFILL} id="md-memo-run-limit" type="number" min="0" max="10" value={memoRunLimit} onChange={(e) => setMemoRunLimit(e.target.value)} />
+                <span className="af-unit">
+                  {cur.memo_run_limit_default !== undefined ? tr("admin.memo_run_limit_zero_n", { n: cur.memo_run_limit_default }) : tr("admin.memo_run_limit_zero")}
+                </span>
+              </div>
             </div>
-            <p className="admin-hint">{tr("admin.max_sessions_hint")}</p>
             <div className="le-actions">
               <button className="primary" onClick={saveLimit}>{tr("common.save")}</button>
               <button className="ghost" onClick={() => setLimitOpen(false)}>{tr("common.cancel")}</button>
@@ -767,6 +820,11 @@ export function MemberView({
           tiles above are measured every 4 seconds, this is billing roughly 24 hours behind,
           and they are read differently. */}
       <MemberCostPanel slug={slug} userKey={key} />
+
+      {/* This month's boosted running hours against the tenant's budget (ADR 0139 decision 5),
+          next to the cost they drive. Absent where there is no boost or the hours are not
+          counted. */}
+      <MemberBoostLine slug={slug} userKey={key} />
 
       {/* Directly below cost: the same period's uptime broken down by hour (docs/log/83). Side
           by side, the reason one day is expensive can be read on the spot — a band running all
@@ -787,12 +845,12 @@ export function MemberView({
               const st = stateInfo(s);
               return (
                 <div key={s.name} className="adm-session">
-                  <span className={"kind-tag " + kindClasses(s.kind)}>
+                  <span className={"kind-tag " + kindClasses(s.kind, "kind-tag")}>
                     <Icon name={kindIcon(s.kind)} /> {kindLabel(s.kind)}
                   </span>
                   <span className="as-name mono" title={s.dir || ""}>{s.label ? stripLabelTag(s.label) : s.name}</span>
                   <span className="as-repo muted">{s.repo || ""}</span>
-                  <span className={"session-state " + st.cls}>
+                  <span className={stateClass("session-state", st.cls)}>
                     <Icon name={st.icon} spin={st.spin} /> {st.text}
                   </span>
                   <span className="as-time muted">{s.started || ""}</span>
@@ -1029,13 +1087,13 @@ function HomeResizeNote({ resize }: { resize: HomeResize | null }) {
   const to = String(resize.to_gib ?? 0);
   switch (resize.outcome) {
     case "growing":
-      return <p className="admin-hint ok">{tr("admin.home_resize_growing", { from, to })}</p>;
+      return <p className="admin-hint admin-hint--ok">{tr("admin.home_resize_growing", { from, to })}</p>;
     case "shrink":
-      return <p className="admin-hint warn">{tr("admin.home_resize_shrink", { from, to })}</p>;
+      return <p className="admin-hint admin-hint--warn">{tr("admin.home_resize_shrink", { from, to })}</p>;
     case "no_home":
       return <p className="admin-hint">{tr("admin.home_resize_no_home", { to })}</p>;
     case "failed":
-      return <p className="admin-hint warn">{tr("admin.home_resize_failed", { detail: resize.detail ?? "" })}</p>;
+      return <p className="admin-hint admin-hint--warn">{tr("admin.home_resize_failed", { detail: resize.detail ?? "" })}</p>;
     default:
       // `same` — saving this form for any other reason lands here every time, so it says
       // nothing at all rather than reporting a non-event.
@@ -1060,7 +1118,7 @@ function ResTile({
   crit: number;
 }) {
   const level = ratio == null ? 0 : ratio >= crit ? 2 : ratio >= warn ? 1 : 0;
-  const cls = "res-tile" + (level === 2 ? " crit" : level === 1 ? " warn" : "");
+  const cls = "res-tile" + (level === 2 ? " res-tile--crit" : level === 1 ? " res-tile--warn" : "");
   return (
     <div className={cls}>
       <div className="rt-label">{label}</div>

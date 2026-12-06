@@ -97,6 +97,8 @@ export const viewer: Record<keyof typeof jaViewer, string> = {
   "view.preview_link.idle": "Nothing is listening on this port right now. It still opens.",
   "view.preview_link.not_running": "The workspace is not running, so this port cannot be opened.",
   "view.open_in_pane_aria": "Open {label} in a separate pane",
+  "view.open_image": "View {path}",
+  "view.open_image_aria": "View {label}",
   "view.reveal_in_files": "Show {path} in the file browser",
   "view.cannot_resolve_link": "Cannot resolve link: {href}",
   "view.cannot_load": "Cannot load",

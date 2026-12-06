@@ -37,6 +37,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -48,6 +49,10 @@ import (
 
 // serveStartTimeout bounds the wait for a spawned daemon to answer its probe.
 var serveStartTimeout = 20 * time.Second
+
+// serveBeforeView runs between the connection gate and the policy reading a spawn builds its pin
+// from. A seam for tests of a policy that moves in that gap; nil in production.
+var serveBeforeView func()
 
 const serveAddrEnv = "AF_OPENCODE_SERVE_ADDR"
 
@@ -83,6 +88,38 @@ type Supervisor struct {
 	askedStop *exec.Cmd
 	// watching: one zero-demand watcher (agents.WatchIdle, idlestop.go) is running.
 	watching bool
+	// credGen is the credential generation of the daemon this supervisor started
+	// (credentialGen): the policy's pin and keys it was given. "" for an adopted daemon, whose
+	// environment is unknown. securing: a security restart is replacing the daemon, and no
+	// turn is admitted to it meanwhile (policy_restart.go).
+	credGen string
+	// customPin is the custom pin digest (customPinDigest) the daemon was started with, "" for
+	// none or an adopted daemon; a turn judged on another pin is refused (servePinMatches).
+	customPin string
+	securing  bool
+	// lifting: a restart of a daemon started under a since-lifted restriction is running
+	// (liftRestartLocked), so a second one is not started.
+	lifting bool
+	// exited is closed by waitDaemon once the process in cmd is reaped. It stays set after cmd
+	// is cleared, so a stop that began earlier can still be told apart from a live process.
+	exited chan struct{}
+	// lastExit is the unix-nano time of the last owned daemon's exit (log context only).
+	lastExit atomic.Int64
+	// firstReading replaces the account reading a published daemon starts (readAccountAfterPublish).
+	// A seam for tests: it lets one Supervisor observe that reading without swapping the shared
+	// refreshOAuthAsync, which any other reader of the account cache would also reach.
+	firstReading func()
+}
+
+// readAccountAfterPublish is the first account reading of a published daemon's life: the cached
+// view is dropped, then one reading starts in the background.
+func (s *Supervisor) readAccountAfterPublish() {
+	if s.firstReading != nil {
+		s.firstReading()
+		return
+	}
+	invalidateOAuthStatus()
+	refreshOAuthAsync()
 }
 
 var supervisor = &Supervisor{}
@@ -239,6 +276,10 @@ func (s *Supervisor) Running() bool {
 // Serve returns the package-wide supervisor instance.
 func Serve() *Supervisor { return supervisor }
 
+// MayBeRunning reports whether a daemon this package adopts at start (Ensure / AdoptIfRunning)
+// may be up, started by the previous Agent: only a refused connection says it is not.
+func (s *Supervisor) MayBeRunning() bool { return agents.ListenerMayBeUp(serveAddr()) }
+
 func serveAddr() string {
 	if v := os.Getenv(serveAddrEnv); v != "" {
 		return v
@@ -248,6 +289,10 @@ func serveAddr() string {
 
 // Disabled reports whether managed opencode is switched off for this workspace.
 func (s *Supervisor) Disabled() bool { return os.Getenv("AF_OPENCODE_SERVE_DISABLE") == "1" }
+
+// genSnap is the runtime generation readable without s.mu (bind_intervals.go reads it from paths that
+// must not wait on the supervisor).
+var genSnap atomic.Int64
 
 // Generation returns the current runtime generation (§7).
 func (s *Supervisor) Generation() int {
@@ -287,6 +332,11 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	addr := serveAddr()
+	// Under a restriction, a daemon is only used when this supervisor started it with the
+	// policy's current credentials (policy_restart.go).
+	if err := s.policyAdmitLocked(addr); err != nil {
+		return "", 0, err
+	}
 	if s.up && healthy(addr) {
 		return addr, s.gen, nil
 	}
@@ -294,7 +344,10 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 	// restarted — same pattern as connectCodexAppServer's connect-first). No cmd:
 	// exit recording degrades to SSE-disconnect detection for an adopted daemon.
 	if healthy(addr) {
+		s.credGen = ""
+		s.customPin = ""
 		s.gen++
+		genSnap.Store(int64(s.gen))
 		s.cmd = nil
 		s.up = true
 		s.stopping = false
@@ -302,12 +355,19 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 		go s.monitorEvents(addr, s.gen)
 		log.Printf("opencode serve: adopted running daemon at %s (gen %d)", addr, s.gen)
 		recordLifecycle("adopted", s.gen, addr)
+		noteDaemonUnknown(s.gen) // its environment was set by an earlier Agent process
 		return addr, s.gen, nil
 	}
 	// Past this point a new process starts, i.e. new memory is paid for. Do not pay
 	// while unconnected. (An adopt is memory already paid for, so it passed above.)
-	if !allowUnauthed && !Connected() {
-		return "", 0, ErrNotConnected
+	var viaCustom bool
+	var gateAcct oauthState
+	if !allowUnauthed {
+		ok, via, oa := serveGate()
+		if !ok {
+			return "", 0, ErrNotConnected
+		}
+		viaCustom, gateAcct = via, oa
 	}
 	host, port, err := splitServeAddr(addr)
 	if err != nil {
@@ -341,28 +401,84 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 	if err := PrepareStart(spec); err != nil {
 		return "", 0, err
 	}
+	// A process this supervisor asked to stop may still be exiting although its listener is
+	// already gone; a replacement must not start beside it. Bounded, and waitDaemon closes
+	// exited before it needs this lock.
+	if s.askedStop != nil && s.exited != nil {
+		select {
+		case <-s.exited:
+		case <-time.After(stopTermWait + stopKillWait):
+			log.Printf("opencode serve: starting while the previous daemon is still exiting")
+		}
+	}
 	cmd := exec.Command(spec.Bin, "serve", "--hostname", host, "--port", port)
 	// Provider keys are env-injected (auth.go) — the same set a TUI launch gets, so
 	// managed turns authenticate identically. Re-keying requires a Restart (§7). The
 	// auth variables come last: a duplicate key keeps its final value.
 	cmd.Env = append(append(withoutEnv(os.Environ(), "AF_SESSION_SID", "AF_SESSION_NAME"), spec.Env()...),
 		"OPENCODE_SERVER_USERNAME="+serveUser, "OPENCODE_SERVER_PASSWORD="+password)
+	// Under a restriction the serve runs isolated (policy_isolation.go): no config file may
+	// override its provider pin, and it gets only the keys and providers the policy allows.
+	if serveBeforeView != nil {
+		serveBeforeView()
+	}
+	view := readView() // one reading: the gate, the file check, the pin and the generation agree on the connection
+	// The gate above judged the connection on its own reading. Under a restriction the pin is built
+	// from this view, so the connection is judged again on it (serveGateFrom): a key or connection
+	// deleted, a restriction lifted or the route switched ("off" above all) since would otherwise start
+	// a serve whose pin lacks what the gate counted. A policy moving after the view is caught by the
+	// comparison before the daemon is published.
+	gated := func(v policyView) bool { return allowUnauthed || serveGateFrom(v, viaCustom, gateAcct) }
+	if !gated(view) {
+		return "", 0, ErrNotConnected
+	}
+	if err := policyConfigErrFrom(globalConfigFiles(), view); err != nil {
+		return "", 0, err
+	}
+	cmd.Env, _ = servePolicyEnvFrom(cmd.Env, view)
+	credGen := credentialGenFrom(view)
 	if sharedWanted {
 		// Tells the plugins this is af's shared server: no AF_SESSION_SID here, sessions are told
 		// apart by metadata, and shell commands wait for their environment (agent-fleet-shared.js).
 		cmd.Env = append(cmd.Env, sharedServeEnv+"=1")
 	}
 	cmd.Dir = paths.HomeDir()
+	spawn := stampNow()
 	tail, err := agents.StartWithStderrTail(cmd)
 	if err != nil {
 		return "", 0, fmt.Errorf("opencode serve の起動に失敗しました / failed to start opencode serve: %w", err)
 	}
 	defer tail.Settle() // after any failure snapshot; see StderrTail.Release
-	deadline := time.Now().Add(serveStartTimeout)
+	began := time.Now()
+	deadline := began.Add(serveStartTimeout)
 	for time.Now().Before(deadline) {
 		time.Sleep(200 * time.Millisecond)
 		if healthy(addr) {
+			// The candidate was built from a policy read before the file check and the spawn. A
+			// policy accepted meanwhile finds no daemon up (onPolicyChange) and restarts nothing, so
+			// the generation is compared with the current one before the daemon is published: one
+			// that no longer matches is not adopted, and the caller retries on the current policy.
+			//
+			// The connection is also judged again here: the saved route going to "off" while the
+			// daemon came up leaves the pin and the generation of a custom-only start as they were
+			// (same custom provider list), so the generation comparison cannot detect it. A usage
+			// change can mark a pending restart but does not stop the daemon.
+			cur := readView()
+			if credGen != credentialGenFrom(cur) || !gated(cur) {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				tail.Release()
+				return "", 0, ErrServePolicyMoved
+			}
 			started = true
+			// The environment is fixed for this process's life. Recorded only once the daemon
+			// answers and this process is still running: one that exited (the port was taken) did
+			// not answer, and its environment must not stand for whoever did.
+			if ownsListener(cmd.Process.Pid, port) {
+				noteDaemonStart(spawn, cmd.Env, s.gen+1)
+			} else {
+				noteDaemonUnknown(s.gen + 1)
+			}
 			if err := persistServePassword(password); err != nil {
 				log.Printf("opencode serve: password not saved, a restarted Agent cannot adopt this daemon: %v", err)
 			}
@@ -370,24 +486,38 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 			// the reconnecting TUIs submit as soon as they can.
 			restoreTerminalEnvs(addr)
 			s.gen++
+			genSnap.Store(int64(s.gen))
 			s.cmd = cmd
 			s.up = true
 			s.stopping = false
+			s.credGen = credGen
+			s.customPin = customPinDigest(view.p, view.engines, view.custom)
 			gen := s.gen
 			s.armIdleWatchLocked()
-			go s.waitDaemon(cmd, tail, gen)
+			exited := make(chan struct{})
+			s.exited = exited
+			go s.waitDaemon(cmd, tail, gen, exited)
 			go s.monitorEvents(addr, gen)
-			log.Printf("opencode serve: started (gen %d, pid %d, %s)", gen, cmd.Process.Pid, addr)
+			// The first account reading of this daemon's life: calls bind only after it
+			// (bind_intervals.go), so do not wait for the next Console poll.
+			go s.readAccountAfterPublish() // not under s.mu: oauthMu is held across a daemon round trip
+			log.Printf("opencode serve: started (gen %d, pid %d, %s) in %v, %s", gen, cmd.Process.Pid, addr,
+				time.Since(began).Round(time.Millisecond), s.sinceOldExit())
 			recordLifecycle("started", gen, fmt.Sprintf("pid %d", cmd.Process.Pid))
 			return addr, gen, nil
 		}
 	}
+	log.Printf("opencode serve: start attempt gave up after %v (pid %d, %s)", time.Since(began).Round(time.Millisecond), cmd.Process.Pid, s.sinceOldExit())
 	err = tail.Wrap(errors.New("opencode serve が時間内に起動しませんでした / opencode serve did not start in time")) // before the kill adds noise
 	_ = cmd.Process.Kill()
 	_ = cmd.Wait() // reap: waitDaemon is only started on success — Kill alone leaves a zombie
 	tail.Release()
 	return "", 0, err
 }
+
+// ErrServePolicyMoved: the credential policy changed while the shared serve was starting, so the
+// daemon started for the old one was stopped instead of published; the caller retries.
+var ErrServePolicyMoved = errors.New("the credential policy changed while opencode was starting; try again")
 
 // armIdleWatchLocked starts the "fold up on zero demand" watcher, at most one at a time.
 // The caller must hold s.mu.
@@ -453,7 +583,7 @@ func (s *Supervisor) stopIfIdle() bool {
 		return false
 	}
 	addr := serveAddr()
-	cmd := s.cmd
+	cmd, exited := s.cmd, s.exited
 	gen := s.gen // read under the lock: the ledger write below runs without it
 	s.stopping, s.up, s.watching = true, false, false
 	s.askedStop = cmd
@@ -465,12 +595,14 @@ func (s *Supervisor) stopIfIdle() bool {
 		log.Printf("opencode serve: zero demand, but this daemon was adopted and cannot be stopped")
 	} else {
 		// Zero demand means no managed turn is running, so no drain is needed.
-		stopProcess(cmd, addr)
+		stopProcess(cmd, exited, addr)
 		log.Printf("opencode serve: stopped (zero demand)")
 		recordLifecycle("stopped", gen, "zero demand")
 	}
 	s.mu.Lock()
-	s.cmd = nil
+	if s.cmd == cmd { // a concurrent Ensure may have installed a replacement meanwhile
+		s.cmd = nil
+	}
 	s.mu.Unlock()
 	// stopping is deliberately NOT cleared, so a late SSE disconnect (monitorEvents) is
 	// not misread as an unintended loss. The next successful Ensure resets it to false.
@@ -504,8 +636,13 @@ func splitServeAddr(addr string) (host, port string, err error) {
 // waitDaemon records WHY the owned daemon exited (§10.2-2: exit recording moved from the
 // pane wrapper's record-exit into the supervisor) and kicks reconciliation for the
 // surviving sessions.
-func (s *Supervisor) waitDaemon(cmd *exec.Cmd, tail *agents.StderrTail, gen int) {
+func (s *Supervisor) waitDaemon(cmd *exec.Cmd, tail *agents.StderrTail, gen int, exited chan struct{}) {
 	err := cmd.Wait()
+	// Before s.mu: an Ensure holding it may be waiting for exactly this.
+	s.lastExit.Store(time.Now().UnixNano())
+	if exited != nil {
+		close(exited)
+	}
 	tail.Release()
 	s.mu.Lock()
 	// Deliberate means WE asked THIS process to end. Comparing gen alone would misread a
@@ -576,7 +713,7 @@ func (s *Supervisor) Restart(reason string) (replaced bool) {
 		return true
 	}
 	addr := serveAddr()
-	cmd := s.cmd
+	cmd, exited := s.cmd, s.exited
 	s.stopping = true
 	s.askedStop = cmd
 	s.mu.Unlock()
@@ -593,7 +730,7 @@ func (s *Supervisor) Restart(reason string) (replaced bool) {
 		s.mu.Unlock()
 		return false
 	}
-	stopProcess(cmd, addr)
+	stopProcess(cmd, exited, addr)
 	s.finishTeardown(cmd)
 	goReconcile("restart: " + reason)
 	ClearPendingRestart()
@@ -612,6 +749,11 @@ func (s *Supervisor) Restart(reason string) (replaced bool) {
 func (s *Supervisor) finishTeardown(cmd *exec.Cmd) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.finishTeardownLocked(cmd)
+}
+
+// finishTeardownLocked is finishTeardown with s.mu held.
+func (s *Supervisor) finishTeardownLocked(cmd *exec.Cmd) {
 	s.stopping = false
 	if s.cmd != cmd {
 		return // somebody already installed a replacement; it is theirs, not ours to forget
@@ -628,14 +770,14 @@ func (s *Supervisor) Shutdown() {
 		return
 	}
 	addr := serveAddr()
-	cmd := s.cmd
+	cmd, exited := s.cmd, s.exited
 	s.stopping = true
 	s.up = false
 	s.watching = false
 	s.askedStop = cmd
 	s.mu.Unlock()
 	s.drain(addr)
-	stopProcess(cmd, addr)
+	stopProcess(cmd, exited, addr)
 }
 
 // drainTimeout bounds how long a drain waits for running turns to finish before
@@ -651,13 +793,24 @@ func drainTimeout() time.Duration {
 
 // drain waits for the busy sessions to go idle, then aborts the stragglers: managed handles and,
 // on v2, the live Terminal slots, whose turns run on this same daemon.
-func (s *Supervisor) drain(addr string) {
+func (s *Supervisor) drain(addr string) { s.drainUntil(addr, nil) }
+
+// drainUntil is drain that also ends, aborting nothing, once over reports true: the daemon being
+// drained is gone, and the turns now at addr belong to whatever replaced it.
+func (s *Supervisor) drainUntil(addr string, over func() bool) {
+	ended := func() bool { return over != nil && over() }
 	deadline := time.Now().Add(drainTimeout())
 	for time.Now().Before(deadline) {
+		if ended() {
+			return
+		}
 		if len(busyManaged(addr)) == 0 && len(busyTerminals(addr)) == 0 {
 			return
 		}
 		time.Sleep(500 * time.Millisecond)
+	}
+	if ended() {
+		return
 	}
 	for _, h := range busyManaged(addr) {
 		log.Printf("opencode serve: drain timeout — aborting session %s", h.sessionID())
@@ -722,23 +875,88 @@ func busyManaged(addr string) []*threadHandle {
 
 func abortSession(addr, ses string) { _ = serveAbort(addr, ses) }
 
-// stopProcess terminates the owned daemon (SIGTERM → SIGKILL). For an adopted
-// daemon (cmd == nil) there is no handle to signal — best-effort skip.
-func stopProcess(cmd *exec.Cmd, addr string) {
+// Process exit is observable through Supervisor.exited, closed by waitDaemon, the only caller of
+// Wait on an owned daemon (cmd.ProcessState would race with it). A listener that stopped
+// answering is not an exit: the old process can still be flushing or holding its database while
+// the next start is already under way, which a security restart must not allow.
+
+// sinceOldExit is a log fragment only: how long ago an owned daemon last exited.
+func (s *Supervisor) sinceOldExit() string {
+	ns := s.lastExit.Load()
+	if ns == 0 {
+		return "no earlier exit seen"
+	}
+	return "previous daemon exited " + time.Since(time.Unix(0, ns)).Round(time.Millisecond).String() + " earlier"
+}
+
+// Bounds of the wait for an owned daemon to be gone: SIGTERM, then SIGKILL.
+var (
+	stopTermWait = 6 * time.Second
+	stopKillWait = 3 * time.Second
+)
+
+// stopProcess terminates the owned daemon (SIGTERM → SIGKILL) and returns once the process has
+// exited (exited is the channel waitDaemon closes; callers read it with cmd under s.mu).
+// Ensure also waits for a process in the middle of such a stop before it spawns. Both waits are bounded; a process that
+// survives SIGKILL is logged and left, never waited on forever. For an adopted daemon
+// (cmd == nil) there is no handle to signal — best-effort skip.
+func stopProcess(cmd *exec.Cmd, exited <-chan struct{}, addr string) {
 	if cmd == nil || cmd.Process == nil {
 		return
 	}
-	_ = cmd.Process.Signal(syscall.SIGTERM)
-	// Poll health only (same shape as codex): cmd.ProcessState would data-race with
-	// waitDaemon's cmd.Wait(), so it is left alone. Reaping is waitDaemon's job.
-	deadline := time.Now().Add(6 * time.Second)
-	for time.Now().Before(deadline) {
-		if !healthy(addr) {
-			return
+	if exited == nil {
+		// No exit channel (not started by Ensure): the listener is the only signal there is.
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		deadline := time.Now().Add(stopTermWait)
+		for time.Now().Before(deadline) {
+			if !healthy(addr) {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
 		}
-		time.Sleep(100 * time.Millisecond)
+		_ = cmd.Process.Kill()
+		return
 	}
-	_ = cmd.Process.Kill()
+	select {
+	case <-exited:
+		return // already reaped: nothing to signal, nothing worth logging
+	default:
+	}
+	began := time.Now()
+	ok, killed := awaitStop(func() { _ = cmd.Process.Signal(syscall.SIGTERM) },
+		func() { _ = cmd.Process.Kill() }, exited, stopTermWait, stopKillWait)
+	if !ok {
+		log.Printf("opencode serve: pid %d still alive %v after SIGTERM and SIGKILL; not waiting further", cmd.Process.Pid, time.Since(began).Round(time.Millisecond))
+		return
+	}
+	log.Printf("opencode serve: pid %d exited %v after SIGTERM (killed=%v)", cmd.Process.Pid, time.Since(began).Round(time.Millisecond), killed)
+}
+
+// awaitStop sends term, waits termWait for exited, then sends kill and waits killWait more.
+// ok: the process exited; killed: it took a kill to get there.
+func awaitStop(term, kill func(), exited <-chan struct{}, termWait, killWait time.Duration) (ok, killed bool) {
+	select {
+	case <-exited:
+		return true, false // already reaped: nothing to signal
+	default:
+	}
+	term()
+	t := time.NewTimer(termWait)
+	defer t.Stop()
+	select {
+	case <-exited:
+		return true, false
+	case <-t.C:
+	}
+	kill()
+	k := time.NewTimer(killWait)
+	defer k.Stop()
+	select {
+	case <-exited:
+		return true, true
+	case <-k.C:
+		return false, true
+	}
 }
 
 // --- SSE event monitor ------------------------------------------------------

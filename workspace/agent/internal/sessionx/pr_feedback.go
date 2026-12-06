@@ -7,11 +7,17 @@ package sessionx
 // decision about the base more often than an edit.
 //
 // Which PRs: the PR of the branch each session is on (the same cache key the session list asks,
-// so it costs no call of its own), and up to prFeedbackMaxLinks PR links a session holds as
-// started, created or working, asked by number. A link counts as a PR only by the state recorded
-// on it or a PR URL: a GitHub issue key and a PR key look the same, and a launch item carries no
-// URL, so one started from a PR counts once its state is recorded (the session reached its
-// branch). A link recorded as merged or closed is history and is not asked about.
+// so it costs no call of its own), and the PR links a session holds as started, created or
+// working, asked by number, at most prFeedbackMaxLinks of them per session a tick, in turn. A link
+// counts as a PR only by the state recorded on it or a PR URL: a GitHub issue key and a PR key look
+// the same, and a launch item carries no URL, so one started from a PR counts once its state is
+// recorded (the session reached its branch). A link recorded as merged is history and is not asked
+// about; one recorded as closed is asked again now and then, to see a reopen.
+//
+// The same reads write each held link's state and facts back (recordWatchedLinkStates), which is
+// what keeps a PR the session has left from showing open after its merge. That observation runs
+// with the notices off too, under the same per-session cap: without it a work-item board card
+// stays In review for good after the merge (ADR 0143 decision 5).
 //
 // Who owns a PR several sessions hold: the strongest role (started > created > working; a child
 // reviewing or watching from a shared working copy never owns it), the newest link on a tie.
@@ -30,7 +36,7 @@ package sessionx
 // times per PR, both in one notice when they come together. A conflict is told once per episode.
 
 import (
-	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -52,8 +58,8 @@ import (
 )
 
 const (
-	// prFeedbackMaxLinks bounds the held links one session has asked about by number. Each is a
-	// GraphQL alias on GitHub but a call of its own on Bitbucket, whose hourly budget the inbox
+	// prFeedbackMaxLinks bounds the held links one session asks about by number in one tick. Each
+	// is a GraphQL alias on GitHub but a call of its own on Bitbucket, whose hourly budget the inbox
 	// shares.
 	prFeedbackMaxLinks = 5
 	// prFeedbackMaxReview caps the review notices one PR gets: a reviewer who leaves a thread
@@ -70,12 +76,30 @@ var prFeedbackInterval = time.Minute
 
 // Side effects, replaceable by tests.
 var (
-	prFeedbackEnabled  = uiprefs.PRFeedback
-	prFeedbackLookup   = func(keys []branchpr.Key, now time.Time) map[branchpr.Key]*branchpr.PR { return lookupPRs(keys, now) }
-	prFeedbackBBLookup = func(keys []branchpr.Key, now time.Time) map[branchpr.Key]*branchpr.PR {
-		return lookupBitbucketPRs(keys, now)
+	prFeedbackEnabled = uiprefs.PRFeedback
+	prFeedbackLookup  = func(keys []branchpr.Key, now time.Time) (map[branchpr.Key]*branchpr.PR, bool) {
+		return sessionPRs.LookupHeld(keys, now)
 	}
-	prFeedbackPut = notice.PutOnce
+	prFeedbackBBLookup = func(keys []branchpr.Key, now time.Time) (map[branchpr.Key]*branchpr.PR, bool) {
+		return sessionBBPRs.LookupHeld(keys, now)
+	}
+	// prFeedbackHolding reports whether provider's cache would start no refresh now
+	// (branchpr.Cache.Holding).
+	prFeedbackHolding = func(provider string, now time.Time) bool {
+		if provider == "bitbucket" {
+			return sessionBBPRs.Holding(now)
+		}
+		return sessionPRs.Holding(now)
+	}
+	prFeedbackPeekAsked = func(provider string, keys []branchpr.Key, now time.Time) map[branchpr.Key]*branchpr.PR {
+		if provider == "bitbucket" {
+			return sessionBBPRs.PeekAsked(keys, now)
+		}
+		return sessionPRs.PeekAsked(keys, now)
+	}
+	prFeedbackPeek   = func(keys []branchpr.Key) map[branchpr.Key]*branchpr.PR { return sessionPRs.Peek(keys) }
+	prFeedbackBBPeek = func(keys []branchpr.Key) map[branchpr.Key]*branchpr.PR { return sessionBBPRs.Peek(keys) }
+	prFeedbackPut    = notice.PutOnce
 )
 
 // prFeedbackBranch remembers the branch PR key each session's row last asked (annotateLinks), so
@@ -164,15 +188,20 @@ func prKeyOfLink(linkKey string) (branchpr.Key, bool) {
 	return branchpr.Key{Repo: repo, Number: n}, true
 }
 
-// heldPRLinks are m's links the watch asks about by number, strongest and newest first.
+// heldPRLinks are m's PR links the watch reads by number, strongest and newest first: open, draft
+// or never observed, and closed too unless m is archived, because a closed PR can be reopened. A
+// merged one is final and is not read again. pickHeldPRLinks chooses which of them a tick asks.
 func heldPRLinks(m session.Meta) []session.WorkItemLink {
 	var out []session.WorkItemLink
 	for _, l := range session.LinksOf(m) {
 		if l.Provider != "github" && l.Provider != "bitbucket" {
 			continue
 		}
-		if !prFeedbackOwns(l.Role) || !prLinkIsPR(l) || l.State == "merged" || l.State == "closed" {
+		if !prFeedbackOwns(l.Role) || !prLinkIsPR(l) || l.State == "merged" || (l.State == "closed" && m.Archived) {
 			continue
+		}
+		if _, ok := prKeyOfLink(l.Key); !ok {
+			continue // cannot be asked by number, so it must not take a turn of the rotation
 		}
 		out = append(out, l)
 	}
@@ -183,15 +212,125 @@ func heldPRLinks(m session.Meta) []session.WorkItemLink {
 		}
 		return out[i].At > out[j].At
 	})
-	if len(out) > prFeedbackMaxLinks {
-		out = out[:prFeedbackMaxLinks]
-	}
 	return out
 }
 
-// collectPRFeedback gathers every PR the sessions hold and reads each from the caches. A PR the
-// cache has not answered yet is left out until a later tick.
-func collectPRFeedback(metas []session.Meta, now time.Time) []*prWatched {
+// prClosedRecheck is how long a held link recorded as closed rests after a completed recheck, to
+// see a reopen. Slow on purpose: a reopen is rare, and on Bitbucket each read is a call of the
+// hourly budget. It runs from a recheck that completed, not from an ask: Lookup answers what an
+// earlier refresh stored and may skip starting one (another is in flight), so a recheck counts
+// only once an answer read after it fell due has arrived, and until then the link takes its
+// turns in the rotation like an open one.
+const prClosedRecheck = 30 * time.Minute
+
+// prClosedPatience is how long a due recheck waits for that answer before it counts as done
+// anyway. A PR the provider no longer shows (access lost, a 404 kept as "no PR") never answers,
+// and without a bound its link would be asked at every turn for good. Longer than the cache's
+// settledTTL, so a refresh skipped once still lands within it.
+const prClosedPatience = 15 * time.Minute
+
+// prLinkReads is the watch's memory of its reads by number, for the life of the process. A
+// restart forgets it: the rotation starts again from the strongest and newest links, and a closed
+// link waits one prClosedRecheck from its first sight.
+var prLinkReads = struct {
+	sync.Mutex
+	// asked is when each session's link was last asked, answered or not: rotating by the last
+	// attempt rather than the last answer keeps a link whose read keeps failing (a lost
+	// permission) from holding the front for good. An ask the cache held (no refresh started:
+	// one in flight, or its backoff after a failure) is no attempt and stamps nothing, or one
+	// failing key, whose failure holds the whole cache, would keep the same turn coming back
+	// each time the backoff ends and starve every other turn.
+	asked map[string]time.Time // prLinkReadID
+	// closedDone is when each closed link's last recheck completed (or it was first seen
+	// closed). Zero: the last recheck saw the PR no longer closed, and the link stays due until
+	// that is recorded on it, so one failed write does not cost another prClosedRecheck. Dropped
+	// once the link is no longer closed, so the next close starts from a first sight.
+	closedDone map[string]time.Time // prLinkReadID
+	// waitLogged are the links never read that have been logged as waiting on a holding cache, so
+	// a long hold says so once per link rather than once per tick.
+	waitLogged map[string]bool // prLinkReadID
+	// beforeLogged are the links never read whose only answers were sent before the link was made,
+	// logged once for the same reason; the value is the link time logged for, so a link made anew
+	// between two sweeps is logged again.
+	beforeLogged map[string]string // prLinkReadID → link.At
+}{asked: map[string]time.Time{}, closedDone: map[string]time.Time{}, waitLogged: map[string]bool{}, beforeLogged: map[string]string{}}
+
+// prLinkReadID keys one session's hold on one link in prLinkReads.
+func prLinkReadID(name string, l session.WorkItemLink) string {
+	return name + "\x00" + l.Provider + ":" + l.Key
+}
+
+type prAnswerKey struct {
+	provider string
+	key      branchpr.Key
+}
+
+// prPRKey is the PR k names, whatever the spelling of its repository: link keys match without
+// case (session.SameLinkItem), and so must the answers shared between their holders.
+func prPRKey(provider string, k branchpr.Key) prAnswerKey {
+	return prAnswerKey{provider, branchpr.Key{Repo: strings.ToLower(k.Repo), Number: k.Number}}
+}
+
+// pickHeldPRLinks is the part of name's held links (heldPRLinks' order) a tick asks about: at
+// most prFeedbackMaxLinks, the least recently asked first, so with n open links each is asked
+// at least once every ceil(n/prFeedbackMaxLinks) ticks in which their cache takes an ask. A link
+// whose provider's cache is holding (holding) takes no place, so a backoff on one provider does
+// not keep the other's links from their turn: it is returned in waiting instead, every one that
+// would compete, to be read from the cache as asked links are, at no cost. A closed link competes
+// only once prClosedRecheck has passed since its last completed recheck. The caller stamps the
+// chosen links as asked once the cache took the ask (collectPRFeedback), and seen collects every
+// key considered, so the caller can forget the rest. The caller holds prLinkReads.
+func pickHeldPRLinks(name string, links []session.WorkItemLink, now time.Time, holding map[string]bool, seen map[string]bool) (picked, waiting []session.WorkItemLink) {
+	type cand struct {
+		l     session.WorkItemLink
+		asked time.Time
+	}
+	var cands []cand
+	for _, l := range links {
+		id := prLinkReadID(name, l)
+		seen[id] = true
+		if l.State != "closed" {
+			delete(prLinkReads.closedDone, id)
+		} else {
+			done, ok := prLinkReads.closedDone[id]
+			if !ok {
+				prLinkReads.closedDone[id] = now // first seen closed: history until the first recheck
+				continue
+			}
+			if !done.IsZero() {
+				if since := now.Sub(done); since < prClosedRecheck {
+					continue
+				} else if since >= prClosedRecheck+prClosedPatience {
+					prLinkReads.closedDone[id] = now // no answer came: rest, and try again later
+					continue
+				}
+			}
+		}
+		if holding[l.Provider] {
+			waiting = append(waiting, l)
+			continue
+		}
+		cands = append(cands, cand{l, prLinkReads.asked[id]})
+	}
+	sort.SliceStable(cands, func(i, j int) bool { return cands[i].asked.Before(cands[j].asked) })
+	if len(cands) > prFeedbackMaxLinks {
+		cands = cands[:prFeedbackMaxLinks]
+	}
+	picked = make([]session.WorkItemLink, 0, len(cands))
+	for _, c := range cands {
+		picked = append(picked, c.l)
+	}
+	return picked, waiting
+}
+
+// collectPRFeedback gathers every PR the sessions hold and reads each from the caches: asked (so a
+// stale answer is refreshed) for the links of this tick's turn (pickHeldPRLinks) and the branch
+// PRs, peeked for the rest, which keeps every held PR's built-ins in each sweep at no API cost (a
+// built-in missing from one sweep is retired, with any notice it still owed the owner session). A
+// PR no read has answered yet is left out until a later tick. With
+// branches false (observing only) the branch PRs are not asked: they serve the notices alone, as
+// the list records their state.
+func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*prWatched {
 	byID := map[string]*prWatched{}
 	var order []string
 	add := func(provider, linkKey string, key branchpr.Key, h prHolder) {
@@ -214,35 +353,87 @@ func collectPRFeedback(metas []session.Meta, now time.Time) []*prWatched {
 		}
 		w.holders = append(w.holders, h)
 	}
+	prLinkReads.Lock()
+	defer prLinkReads.Unlock()
+	seen := map[string]bool{}
 	ask := map[string][]branchpr.Key{}
+	stamp := map[string][]string{} // provider → prLinkReadID of the links picked this tick
+	wait := map[string][]branchpr.Key{}
+	holding := map[string]bool{"github": prFeedbackHolding("github", now), "bitbucket": prFeedbackHolding("bitbucket", now)}
 	type branchHold struct {
 		name string
 		ask  prBranchAsk
 	}
-	var branches []branchHold
+	var onBranch []branchHold
 	type numberHold struct {
 		name     string
 		archived bool
 		provider string
 		link     session.WorkItemLink
 		key      branchpr.Key
+		asked    bool // picked this tick, or waiting on a holding cache (pickHeldPRLinks)
+		waiting  bool
 	}
 	var numbers []numberHold
+	// Links with no state that wait on a holding cache, logged once the cache has had its say.
+	type statelessWait struct {
+		name string
+		link session.WorkItemLink
+	}
+	var stateless []statelessWait
 	names := map[string]bool{}
 	metaOf := map[string]session.Meta{}
 	for _, m := range metas {
 		names[m.Name] = true
 		metaOf[m.Name] = m
-		if v, ok := prFeedbackBranch.Load(m.Name); ok && !m.Archived {
+		if v, ok := prFeedbackBranch.Load(m.Name); ok && !m.Archived && branches {
 			b := v.(prBranchAsk)
-			branches = append(branches, branchHold{m.Name, b})
+			onBranch = append(onBranch, branchHold{m.Name, b})
 			ask[b.provider] = append(ask[b.provider], b.key)
 		}
-		for _, l := range heldPRLinks(m) {
-			if k, ok := prKeyOfLink(l.Key); ok {
-				numbers = append(numbers, numberHold{m.Name, m.Archived, l.Provider, l, k})
-				ask[l.Provider] = append(ask[l.Provider], k)
+		held := heldPRLinks(m)
+		picks, waits := pickHeldPRLinks(m.Name, held, now, holding, seen)
+		picked, waiting := map[string]bool{}, map[string]bool{}
+		for _, l := range picks {
+			picked[l.Provider+":"+l.Key] = true
+			stamp[l.Provider] = append(stamp[l.Provider], prLinkReadID(m.Name, l))
+		}
+		for _, l := range waits {
+			waiting[l.Provider+":"+l.Key] = true
+			if l.State == "" {
+				stateless = append(stateless, statelessWait{m.Name, l})
 			}
+		}
+		for _, l := range held {
+			k, _ := prKeyOfLink(l.Key)
+			id := l.Provider + ":" + l.Key
+			numbers = append(numbers, numberHold{m.Name, m.Archived, l.Provider, l, k, picked[id] || waiting[id], waiting[id]})
+			switch {
+			case picked[id]:
+				ask[l.Provider] = append(ask[l.Provider], k)
+			case waiting[id]:
+				wait[l.Provider] = append(wait[l.Provider], k)
+			}
+		}
+	}
+	for id := range prLinkReads.asked {
+		if !seen[id] {
+			delete(prLinkReads.asked, id)
+		}
+	}
+	for id := range prLinkReads.closedDone {
+		if !seen[id] {
+			delete(prLinkReads.closedDone, id)
+		}
+	}
+	for id := range prLinkReads.waitLogged {
+		if !seen[id] {
+			delete(prLinkReads.waitLogged, id)
+		}
+	}
+	for id := range prLinkReads.beforeLogged {
+		if !seen[id] {
+			delete(prLinkReads.beforeLogged, id)
 		}
 	}
 	prFeedbackBranch.Range(func(k, _ any) bool {
@@ -252,11 +443,88 @@ func collectPRFeedback(metas []session.Meta, now time.Time) []*prWatched {
 		return true
 	})
 	got := map[string]map[branchpr.Key]*branchpr.PR{}
-	if k := ask["github"]; len(k) > 0 {
-		got["github"] = prFeedbackLookup(k, now)
+	lookups := map[string]func([]branchpr.Key, time.Time) (map[branchpr.Key]*branchpr.PR, bool){
+		"github": prFeedbackLookup, "bitbucket": prFeedbackBBLookup,
 	}
-	if k := ask["bitbucket"]; len(k) > 0 {
-		got["bitbucket"] = prFeedbackBBLookup(k, now)
+	for _, provider := range []string{"github", "bitbucket"} {
+		k := ask[provider]
+		if len(k) == 0 {
+			continue
+		}
+		var heldAsk bool
+		got[provider], heldAsk = lookups[provider](k, now)
+		if heldAsk {
+			continue
+		}
+		for _, id := range stamp[provider] {
+			prLinkReads.asked[id] = now
+		}
+	}
+	// A link waiting on a holding cache is read from it as an asked one would be, and counts as
+	// asked there: a backoff longer than the cache's forgetAfter must not drop the entry, and with
+	// it a built-in's pending notice; and a closed link due for its recheck must take a merge the
+	// cache already holds.
+	waited := map[string]map[branchpr.Key]*branchpr.PR{}
+	for provider, k := range wait {
+		waited[provider] = prFeedbackPeekAsked(provider, k, now)
+	}
+	// A link with no state yet that is still unanswered because its cache is holding is the
+	// first-read delay of #5658; the cache's own log line says why it holds.
+	for _, sw := range stateless {
+		k, _ := prKeyOfLink(sw.link.Key)
+		if id := prLinkReadID(sw.name, sw.link); waited[sw.link.Provider][k] == nil && !prLinkReads.waitLogged[id] {
+			prLinkReads.waitLogged[id] = true
+			log.Printf("pr-feedback: first read of %s %s for session %s waits: the %s cache is holding off", sw.link.Provider, sw.link.Key, sw.name, sw.link.Provider)
+		}
+	}
+	// The links this tick did not ask are read without asking: the cache entry each one made on
+	// an earlier ask, which every other read of the same PR keeps current, and which goes when
+	// the cache drops it (a removed connection).
+	peek := map[string][]branchpr.Key{}
+	for _, n := range numbers {
+		if !n.asked {
+			peek[n.provider] = append(peek[n.provider], n.key)
+		}
+	}
+	peeked := map[string]map[branchpr.Key]*branchpr.PR{}
+	if k := peek["github"]; len(k) > 0 {
+		peeked["github"] = prFeedbackPeek(k)
+	}
+	if k := peek["bitbucket"]; len(k) > 0 {
+		peeked["bitbucket"] = prFeedbackBBPeek(k)
+	}
+	// One answer per PR (provider, repository in any case, number), settled before any holder is
+	// placed, so neither whose turn asked it nor which session's branch brought it decides who
+	// owns it: the newest read among them, since a refresh can land between two of this sweep's
+	// reads. A PR no read answers leaves the watch, as it always has.
+	settled := map[prAnswerKey]*branchpr.PR{}
+	settle := func(provider string, pr *branchpr.PR) {
+		if pr == nil || pr.Number <= 0 {
+			return
+		}
+		p, linkKey, ok := prLinkKey(pr)
+		if !ok || p != provider {
+			return
+		}
+		if key, ok := prKeyOfLink(linkKey); ok {
+			if ak := prPRKey(p, key); settled[ak] == nil || pr.ObservedAt.After(settled[ak].ObservedAt) {
+				settled[ak] = pr
+			}
+		}
+	}
+	for _, b := range onBranch {
+		settle(b.ask.provider, got[b.ask.provider][b.ask.key])
+	}
+	for _, n := range numbers {
+		answers := got
+		if n.waiting {
+			answers = waited
+		} else if !n.asked {
+			answers = peeked
+		}
+		if pr := answers[n.provider][n.key]; pr != nil && pr.Number == n.key.Number {
+			settle(n.provider, pr)
+		}
 	}
 	place := func(provider string, pr *branchpr.PR, h prHolder) {
 		p, linkKey, ok := prLinkKey(pr)
@@ -269,10 +537,10 @@ func collectPRFeedback(metas []session.Meta, now time.Time) []*prWatched {
 		}
 		add(provider, linkKey, key, h)
 		if w := byID[provider+":"+linkKey]; w.pr == nil {
-			w.pr = pr
+			w.pr = settled[prPRKey(provider, key)]
 		}
 	}
-	for _, b := range branches {
+	for _, b := range onBranch {
 		pr := got[b.ask.provider][b.ask.key]
 		if pr == nil || pr.Number <= 0 {
 			continue
@@ -297,7 +565,35 @@ func collectPRFeedback(metas []session.Meta, now time.Time) []*prWatched {
 		place(b.ask.provider, pr, prHolder{name: b.name, role: role, at: at, viaBranch: true})
 	}
 	for _, n := range numbers {
-		if pr := got[n.provider][n.key]; pr != nil && pr.Number == n.key.Number {
+		pr := settled[prPRKey(n.provider, n.key)]
+		if n.link.State == "closed" {
+			id := prLinkReadID(n.name, n.link)
+			switch {
+			case pr == nil:
+			case pr.State != "closed":
+				prLinkReads.closedDone[id] = time.Time{} // due until the new state is on the link
+			case n.asked:
+				if due := prLinkReads.closedDone[id].Add(prClosedRecheck); pr.ObservedAt.IsZero() || !pr.ObservedAt.Before(due) {
+					prLinkReads.closedDone[id] = now
+				}
+			}
+			// A closed link resting this tick joins only on news of a reopen, so its holder still
+			// counts as an owner of the reopened PR.
+			if !n.asked && (pr == nil || (pr.State != "open" && pr.State != "draft")) {
+				continue
+			}
+		}
+		// A link with no state yet takes no answer sent before it was made, neither as its state nor
+		// for the built-ins' conditions, which that answer could tell as news (a conflict a merge
+		// has since ended): it waits for a read of its own.
+		if pr != nil && n.link.State == "" && prReadBeforeLink(pr, n.link, now) {
+			if id := prLinkReadID(n.name, n.link); prLinkReads.beforeLogged[id] != n.link.At {
+				prLinkReads.beforeLogged[id] = n.link.At
+				log.Printf("pr-feedback: first read of %s %s for session %s waits: the %s cache only holds answers from before the link was made", n.provider, n.link.Key, n.name, n.provider)
+			}
+			continue
+		}
+		if pr != nil {
 			place(n.provider, pr, prHolder{name: n.name, role: n.link.Role, at: n.link.At, archived: n.archived})
 		}
 	}
@@ -495,36 +791,59 @@ func StartPRFeedbackWatch() {
 	}()
 }
 
-// prFeedbackTick is one sweep. Off, it asks nothing and ends the built-ins, whose records the
-// engine keeps, so turning it on again repeats nothing. A conflict seen but not yet in the
-// member's outbox still goes there: the engine delivers what a member-bound built-in owes before
-// it retires it (normally within one of its ticks).
+// prFeedbackTick is one sweep. Observing the held links (reading them and recording their state
+// and facts) and notifying about them are separate: notices follow the member's switch, and the
+// links are observed whether it is on or off (ADR 0143 decision 5).
+//
+// With notices off, the built-ins end, and the engine keeps their records, so turning notices on
+// again repeats nothing. A conflict seen but not yet in the member's outbox still goes there: the
+// engine delivers what a member-bound built-in owes before it retires it (normally within one of
+// its ticks).
 func prFeedbackTick(now time.Time) {
 	e := prFeedbackEngine()
-	if !prFeedbackEnabled() {
+	notify := prFeedbackEnabled()
+	if !notify {
 		for _, p := range prFeedbackPurposes {
 			e.SyncBuiltins(p, nil)
 		}
+		recordWatchedLinkStates(collectPRFeedback(session.ListMetas(), now, false), now)
 		return
 	}
-	watched := collectPRFeedback(session.ListMetas(), now)
+	watched := collectPRFeedback(session.ListMetas(), now, true)
 	legacy := prLegacy()
 	var ci, review, conflict []watch.BuiltinSpec
 	for _, w := range watched {
+		if prFeedbackSettled(w.pr) {
+			continue
+		}
 		c, r, k := prFeedbackSpecs(w, w.owner().name, legacy, now)
 		ci, review, conflict = append(ci, c), append(review, r), append(conflict, k)
 	}
+	// One feeder of the subjects' cursors at a time with the list poll: a read this tick feeds
+	// between a poll's recording a link state and its feeding the same PR would hold the poll's
+	// older read off after it recorded it (observePRRead).
+	recordBranchPRsMu.Lock()
 	// CI first: of one owner's notices, the engine offers the oldest subscription's first.
 	e.SyncBuiltins(prFeedbackCIPurpose, ci)
 	e.SyncBuiltins(prFeedbackReviewPurpose, review)
 	e.SyncBuiltins(prFeedbackConflictPurpose, conflict)
 	for _, w := range watched {
-		subject, pr := prSubject(w.provider, w.linkKey), w.pr
-		e.ObserveBuiltin(subject, func(cur json.RawMessage) ([]watch.Event, json.RawMessage, bool) {
-			return watch.PRConditions(subject, pr, cur, now)
-		})
+		observePRRead(e, prSubject(w.provider, w.linkKey), w.pr, now)
 	}
-	recordWatchedLinkStates(watched)
+	recordBranchPRsMu.Unlock()
+	recordWatchedLinkStates(watched, now)
+}
+
+// prFeedbackSettled reports whether pr is merged or closed. Such a PR has no CI, review or
+// conflict left to tell, and its built-ins must go: a session still on the merged PR's branch
+// keeps reading it from the branch cache, and a live built-in counts as a watch that can wake the
+// owner, so a finished memo-queue run would be held as "waiting on a watch" for good. Retired,
+// the built-ins keep Told and Sent, so a reopen does not tell a CI failure of a head already
+// told. A review or conflict condition that lasts through the merge can be told again: the
+// merge ends the episode on the subject's cursor, which the PR notices share, so a condition
+// still true at the reopen starts a new one.
+func prFeedbackSettled(pr *branchpr.PR) bool {
+	return pr.State == "merged" || pr.State == "closed"
 }
 
 // prFeedbackMemberNotice tells the member what an owner that cannot take a prompt would have been
@@ -568,8 +887,14 @@ func prFeedbackMember(kind string, sub watch.Subscription, what, once string) er
 
 // startSessionInProcess starts a stopped session through the Console's own start route.
 func startSessionInProcess(name string) error {
+	// HandleStartSession below clears the retired mark, because it is also what a person's start
+	// presses; this caller is not a person.
+	if m, ok := session.ReadMeta(name); ok && m.RetiredAt != "" {
+		return errors.New("session " + name + " is retired")
+	}
 	req, _ := http.NewRequest(http.MethodPost, "/sessions/"+name+"/start", nil)
 	req.SetPathValue("name", name)
+	req = asAutomaticStart(req)
 	rec := &captureWriter{header: http.Header{}}
 	HandleStartSession(rec, req)
 	if rec.status != 0 && (rec.status < 200 || rec.status >= 300) {
@@ -578,12 +903,25 @@ func startSessionInProcess(name string) error {
 	return nil
 }
 
-// recordWatchedLinkStates writes a held link's PR state when it moved, so a PR merged or closed
-// drops out of the watch (heldPRLinks skips it) and the row shows the state it has. A holder on
-// the PR's branch is left to recordBranchPRs, which reads the same answer.
-func recordWatchedLinkStates(watched []*prWatched) {
+// logFirstRead says how long a held link waited for its first read. With the cache's hold lines
+// it tells a late read from a link that was made late.
+func logFirstRead(name string, w *prWatched, l session.WorkItemLink, state string, now time.Time) {
+	after := "an unknown time"
+	if at, err := time.Parse(time.RFC3339, l.At); err == nil {
+		after = now.Sub(at).Round(time.Second).String()
+	}
+	log.Printf("pr-feedback: first read of %s %s for session %s, state %s, %s after it was linked", w.provider, w.linkKey, name, state, after)
+}
+
+// recordWatchedLinkStates writes a held link's PR state when it moved, so a merged PR drops out of
+// the watch and a closed one is only rechecked (heldPRLinks, pickHeldPRLinks) and the row shows the
+// state it has, and its merge conditions with it or when they are due (session.RecordPRRead). Only
+// this tick's answers are written; an answer older than the read the link holds writes and tells
+// nothing. A holder on the PR's branch is left to recordBranchPRs, which reads the same answer.
+func recordWatchedLinkStates(watched []*prWatched, now time.Time) {
 	for _, w := range watched {
 		state := prLinkState(w.pr)
+		facts := prLinkFacts(w.pr)
 		for _, h := range w.holders {
 			if h.viaBranch {
 				continue
@@ -593,7 +931,15 @@ func recordWatchedLinkStates(watched []*prWatched) {
 				continue
 			}
 			l, held := heldLink(session.LinksOf(m), w.provider, w.linkKey)
-			if !held || l.State == state {
+			if !held || session.PRReadStale(l.Facts, facts) {
+				continue
+			}
+			if l.State == "" && prReadBeforeLink(w.pr, l, now) {
+				continue // the link's first state comes from a read sent after it was made
+			}
+			moved := l.State != state
+			observed := facts != nil && session.PRFactsDue(l.Facts, *facts)
+			if !moved && !observed {
 				continue
 			}
 			// The merge or close of a working link is what recordBranchPRs tells, on this same
@@ -602,15 +948,21 @@ func recordWatchedLinkStates(watched []*prWatched) {
 			// once key, and recorded only once it is in the outbox.
 			// Asked as working whatever the link's own role: the list tells the session on a PR's
 			// branch as working too, and every holder here owns the PR.
-			if kind, extra := prNotice(w.pr, session.LinkWorking, l.State); kind == prMergedNotice || kind == prClosedNotice {
-				s := session.Session{Name: m.Name, Kind: m.Kind, Display: session.Display(m)}
-				if !sendPRNotice(&s, kind, w.provider, w.linkKey, extra, w.pr) {
-					continue
+			// A notice that could not be queued holds back the whole read, facts included: they are
+			// one observation with the state, and the next tick tries both again.
+			if moved {
+				if kind, extra := prNotice(w.provider, w.pr, session.LinkWorking, l, now); kind == prMergedNotice || kind == prClosedNotice {
+					s := session.Session{Name: m.Name, Kind: m.Kind, Display: session.Display(m)}
+					if !sendPRNotice(&s, kind, w.provider, w.linkKey, extra, w.pr) {
+						continue
+					}
 				}
 			}
-			UpdateSessionMeta(h.name, func(m *session.Meta) bool {
-				return session.SetLinkState(m, w.provider, w.linkKey, state)
-			})
+			if _, wrote := UpdateSessionMeta(h.name, func(m *session.Meta) bool {
+				return session.RecordPRRead(m, w.provider, w.linkKey, state, facts)
+			}); wrote && l.State == "" {
+				logFirstRead(h.name, w, l, state, now)
+			}
 		}
 	}
 }

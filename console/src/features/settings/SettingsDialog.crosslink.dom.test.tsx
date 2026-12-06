@@ -14,7 +14,7 @@ vi.mock("../../core/api/client.ts", async (importActual) => ({
 }));
 vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 vi.mock("./mcp/McpTab.tsx", () => ({
-  McpTab: () => <DirectionNote text="mcp.direction" linkLabel="mcp.direction_link" target="tokens" />,
+  McpTabForMember: () => <DirectionNote text="mcp.direction" linkLabel="mcp.direction_link" target="tokens" />,
 }));
 vi.mock("./connect/TokensTab.tsx", () => ({
   TokensTab: () => <DirectionNote text="tokens.direction" linkLabel="tokens.direction_link" target="mcp" />,
@@ -34,7 +34,7 @@ async function open(section: string) {
   root = createRoot(host);
   await act(async () => root!.render(<SettingsDialog />));
 }
-const active = () => document.querySelector(".settings-rail-item.active")?.textContent;
+const active = () => document.querySelector(".settings-rail-item.settings-rail-item--active")?.textContent;
 const railItem = (label: string) =>
   [...document.querySelectorAll<HTMLElement>(".settings-rail-item")].find((e) => e.textContent === label)!;
 const note = () => document.querySelector<HTMLElement>("[data-testid=direction-note]")!;

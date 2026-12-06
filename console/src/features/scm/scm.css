@@ -32,18 +32,6 @@
 .scmview > .view-head {
   padding-right: calc(var(--pane-ctl-w, 56px) + 28px);
 }
-.view-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 600;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.view-title .codicon {
-  color: var(--accent);
-}
 
 .scm-branch {
   display: inline-flex;
@@ -86,7 +74,7 @@
 /* Narrow pane: header action buttons collapse to icons (the commit detail's expand all /
    collapse all / wrap etc. — the icon + tooltip carry the meaning). */
 @container (max-width: 520px) {
-  .view-head .ui-btn .lbl {
+  .view-head .ui-btn .scm-lbl {
     display: none;
   }
 }
@@ -114,7 +102,7 @@
 .cgraph-row:hover {
   background: var(--hover-bg);
 }
-.cgraph-row.active {
+.cgraph-row.cgraph-row--active {
   background: var(--active-bg);
 }
 /* Off-branch commits fade only their message column. The graph keeps full opacity —
@@ -211,13 +199,13 @@
   margin-left: 1px;
   padding-left: 4px;
 }
-.cgraph-ref.ref-head.current {
+.cgraph-ref.ref-head.cgraph-ref-current {
   background: var(--accent);
   border-color: transparent;
   color: var(--on-accent);
   font-weight: 600;
 }
-.cgraph-ref.ref-head.current .cgraph-ref-sync {
+.cgraph-ref.ref-head.cgraph-ref-current .cgraph-ref-sync {
   border-left-color: color-mix(in srgb, var(--on-accent) 40%, transparent);
 }
 /* Tag chips ride the theme's warn hue. The old literal #d6a13a was a dark-theme amber
@@ -259,7 +247,7 @@
 .change:hover {
   background: var(--hover-bg);
 }
-.change.active {
+.change.change--active {
   background: var(--active-bg);
 }
 .chg {
@@ -298,7 +286,7 @@
   opacity: 0;
 }
 .change:hover .chg-acts,
-.change.active .chg-acts {
+.change.change--active .chg-acts {
   opacity: 1;
 }
 .chg-discard {
@@ -498,11 +486,11 @@
 .dl-text {
   white-space: pre;
 }
-.diff-files.wrap .dl-text {
+.diff-files.is-wrap .dl-text {
   white-space: pre-wrap;
   word-break: break-all;
 }
-.diff-files.wrap .diff-body .dl {
+.diff-files.is-wrap .diff-body .dl {
   min-width: 0;
 }
 .diff-body .dl.add {
@@ -553,7 +541,7 @@
   margin: 0;
   padding: 0;
 }
-.svnlog-row.active {
+.svnlog-row.svnlog-row--active {
   background: var(--active-bg);
 }
 .svnlog-row:hover {
@@ -603,7 +591,7 @@
   color: var(--warn);
   border-color: color-mix(in srgb, var(--warn) 45%, transparent);
 }
-.svnlog-tag.current {
+.svnlog-tag.svnlog-tag-current {
   color: var(--ok);
   border-color: color-mix(in srgb, var(--ok) 45%, transparent);
 }

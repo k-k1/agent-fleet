@@ -87,6 +87,7 @@ function wiring(
     calls,
     autoKeys,
     auto,
+    show: () => {},
     autoPress: (key: string, texts: string[]) => {
       autoKeys.push(key);
       if (fired.has(key)) return;

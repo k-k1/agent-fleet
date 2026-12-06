@@ -37,9 +37,11 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/opencode"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cpurl"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/credbind"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/harness"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/imagegen"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
@@ -85,6 +87,9 @@ func init() {
 	// Which Agent wrote a graph is provenance the sidecar carries and nothing else can: the
 	// templates change between releases and the record outlives the binary.
 	imagegen.Build = buildVersion
+	// The agy route's driver when its pinned model is no longer listed: the cheapest priced row,
+	// ranked by the models.dev prices chatx owns and internal/imagegen must not re-derive.
+	imagegen.AgyFallbackDriver = chatx.CheapestAgyModel
 	// ADR 0093 phase 1's LLM client (internal/harness) is the same seam shape again: it must
 	// never learn a Control Plane exists, so it gets the connection, the window and the
 	// availability bit through func-vars rather than reading AF_CP_BASE_URL itself.
@@ -1322,7 +1327,13 @@ func lcppMemberCacheReset() {
 func harnessEngineToken(ctx context.Context, key, session string) (harness.EngineConn, bool) {
 	if key == "llm" {
 		if conn, ok := harnessMemberConn(); ok {
-			return harness.EngineConn{BaseURL: lcppMemberBase(conn.URL) + "/v1", Token: conn.APIKey, Route: usagex.RouteMemberLcpp}, true
+			// The binding is evidence for the ledger, read within routes.ObserveBudget: a slow key
+			// file leaves it unproven and never holds the call.
+			b, _ := routes.Observe(routes.ObserveBudget, "lcpp member binding", func() routes.Launch {
+				return routes.Launch{Binding: credbind.Endpoint(usagex.RouteMemberLcpp, conn.URL, conn.APIKey)}
+			})
+			return harness.EngineConn{BaseURL: lcppMemberBase(conn.URL) + "/v1", Token: conn.APIKey, Route: usagex.RouteMemberLcpp,
+				Binding: b.Binding}, true
 		}
 	}
 	base := cpurl.Request()
@@ -1333,7 +1344,11 @@ func harnessEngineToken(ctx context.Context, key, session string) (harness.Engin
 	if tok == "" {
 		return harness.EngineConn{}, false
 	}
-	return harness.EngineConn{BaseURL: base + "/engine/" + key + "/v1", Token: tok, Route: engineRouteOf(key)}, true
+	ec := harness.EngineConn{BaseURL: base + "/engine/" + key + "/v1", Token: tok, Route: engineRouteOf(key)}
+	if ec.Route != "" {
+		ec.Binding = credbind.Named(ec.Route, key)
+	}
+	return ec, true
 }
 
 // engineRouteOf is the ledger route of a call served by the deployment's engine for one
@@ -1483,6 +1498,12 @@ func handleEngineUsage(w http.ResponseWriter, r *http.Request) {
 		MS:       req.MS,
 		OK:       req.OK,
 		Measured: measured,
+	}
+	// The engine catalogue key in the feature names the connection that served the call (ADR
+	// 0138 D2, D5b): attribution only, since the price lookup ignores the route of a non-session
+	// row.
+	if route := engineRouteOf(strings.TrimPrefix(feature, "engine.")); route != "" {
+		row.Route, row.Connection = route, credbind.Named(route, strings.TrimPrefix(feature, "engine."))
 	}
 	if err := usagex.AppendRows([]usagex.Record{row}); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "ledger_failed", err.Error())

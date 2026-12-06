@@ -99,11 +99,19 @@ describe("AWS profiles chip", () => {
     await mount();
     expect(chip()!.textContent).toContain("2/3");
     expect(chip()!.title).toBe("AWS profiles: 2 of 3 signed in");
-    expect(chip()!.className).toContain("ok");
+    expect(chip()!.className).toContain("ws-aws-btn--ok");
     // The usage chips' own classes give it their font, padding and height.
     expect(chip()!.classList.contains("kind-tag")).toBe(true);
     expect(chip()!.classList.contains("ws-usage-btn")).toBe(true);
-    expect(chip()!.className).not.toMatch(/warn|muted/);
+    expect(chip()!.className).not.toMatch(/ws-aws-btn--warn|muted/);
+  });
+
+  it("marks the chip muted, with its own modifier, when nothing is signed in", async () => {
+    profiles = [{ ...dev }];
+    await mount();
+    expect(chip()!.className).toContain("ws-aws-btn--muted");
+    expect(chip()!.classList.contains("muted")).toBe(true);
+    expect(chip()!.className).not.toMatch(/ws-aws-btn--(ok|warn)/);
   });
 
   it("names the profile when exactly one is signed in", async () => {
@@ -153,15 +161,83 @@ describe("AWS profiles chip", () => {
   it("warns for an expiring login and opens its login modal from the row", async () => {
     profiles = [{ ...prod, expiresAt: "2026-10-02T03:10:00Z", expiring: true }, dev];
     await mount();
-    expect(chip()!.className).toContain("warn");
+    expect(chip()!.className).toContain("ws-aws-btn--warn");
     expect(chip()!.className).not.toMatch(/\bok\b/);
     expect(chip()!.title).toBe("AWS profiles: a login ends soon");
     await openPop();
     const row = rows()[0];
-    expect(row.querySelector(".ws-aws-foot .warn")!.textContent).toMatch(/^Ends /);
+    expect(row.querySelector(".ws-aws-foot .ws-aws-foot--warn")!.textContent).toMatch(/^Ends /);
     await act(async () => (row.querySelector(".ws-aws-login") as HTMLButtonElement).click());
     expect(useAwsLoginStore.getState().profileModal?.name).toBe("prod");
     expect(host.querySelector(".ws-aws-pop")).toBeNull();
+  });
+
+  it("links each SSO row to the access portal's console shortcut, whatever its login state", async () => {
+    profiles = [
+      { ...prod, startUrl: "https://example.awsapps.com/start/" },
+      { ...dev, startUrl: "https://example.awsapps.com/start", roleName: "Dev Ops&x" },
+    ];
+    await mount();
+    await openPop();
+    const links = rows().map((r) => r.querySelector("a.ws-aws-console") as HTMLAnchorElement | null);
+    expect(links[0]!.getAttribute("href")).toBe(
+      "https://example.awsapps.com/start/#/console?account_id=111111111111&role_name=Admin",
+    );
+    expect(links[0]!.textContent).toBe("Open console");
+    expect(links[0]!.target).toBe("_blank");
+    expect(links[0]!.rel).toBe("noopener noreferrer");
+    expect(links[0]!.title).toContain("example.awsapps.com");
+    // Not signed in: the portal session is the browser's, so the link is still there.
+    expect(links[1]!.getAttribute("href")).toBe(
+      "https://example.awsapps.com/start/#/console?account_id=333333333333&role_name=Dev+Ops%26x",
+    );
+  });
+
+  it("keeps the portal's path and drops its fragment, for every portal shape", async () => {
+    const shapes: [string, string][] = [
+      ["https://example.awsapps.com/start#/", "https://example.awsapps.com/start/#/console"],
+      ["https://ssoins-1234567890abcdef.portal.us-east-1.app.aws/", "https://ssoins-1234567890abcdef.portal.us-east-1.app.aws/#/console"],
+      ["https://start.home.awsapps.cn/directory/d-1234567890", "https://start.home.awsapps.cn/directory/d-1234567890/#/console"],
+      // A company's vanity domain is a portal even when it starts like the issuer's host.
+      ["https://identitycenter.company.example/start", "https://identitycenter.company.example/start/#/console"],
+    ];
+    profiles = shapes.map(([u], i) => ({ ...prod, name: `p${i}`, label: `P${i}`, startUrl: u }));
+    await mount();
+    await openPop();
+    const hrefs = rows().map((r) => r.querySelector("a.ws-aws-console")?.getAttribute("href") ?? "");
+    for (const [i, [, want]] of shapes.entries()) {
+      expect(hrefs[i]).toBe(`${want}?account_id=111111111111&role_name=Admin`);
+    }
+  });
+
+  it("closes the popover when the console link is followed", async () => {
+    profiles = [{ ...prod, startUrl: "https://example.awsapps.com/start" }];
+    await mount();
+    await openPop();
+    const link = host.querySelector("a.ws-aws-console") as HTMLAnchorElement;
+    const ev = new MouseEvent("click", { bubbles: true, cancelable: true });
+    await act(async () => void link.dispatchEvent(ev));
+    await tick(0);
+    expect(ev.defaultPrevented).toBe(false);
+    expect(host.querySelector(".ws-aws-pop")).toBeNull();
+  });
+
+  it("offers no console link where the shortcut cannot open the role", async () => {
+    profiles = [
+      { ...prod, name: "a", label: "A", startUrl: "https://example.awsapps.com/start", source: "b" },
+      { ...prod, name: "b", label: "B", startUrl: "https://identitycenter.amazonaws.com/ssoins-1234567890abcdef" },
+      { ...prod, name: "b2", label: "B2", startUrl: "https://identitycenter.amazonaws.com.cn/ssoins-1234567890abcdef" },
+      { ...prod, name: "b4", label: "B4", startUrl: "https://identitycenter.amazonaws.com./ssoins-1234567890abcdef" },
+      { ...prod, name: "b3", label: "B3", startUrl: "https://user:pw@example.awsapps.com/start" },
+      { ...prod, name: "c", label: "C", startUrl: "http://example.awsapps.com/start" },
+      { ...prod, name: "d", label: "D", startUrl: "javascript:alert(1)" },
+      { ...prod, name: "e", label: "E" },
+      { ...prod, name: "f", label: "F", startUrl: "https://example.awsapps.com/start", roleName: "" },
+    ];
+    await mount();
+    await openPop();
+    expect(rows()).toHaveLength(9);
+    expect(host.querySelectorAll("a.ws-aws-console")).toHaveLength(0);
   });
 
   it("opens Settings on the AWS profiles tab", async () => {

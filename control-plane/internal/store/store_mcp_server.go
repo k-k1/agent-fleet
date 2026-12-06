@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"strings"
 )
 
 // MCPServerRow is one tenant-distributed MCP server definition (docs/log/48 P4 +
@@ -34,8 +36,30 @@ type MCPServerRow struct {
 	// OAuthKeyRef like HeadersEnc, and empty for a public client.
 	OAuthIssuer, OAuthClientID  string
 	OAuthSecretEnc, OAuthKeyRef string
-	CreatedBy                   string
-	CreatedAt, UpdatedAt        string
+	// OAuthScopes is the scope list of an oauth row's sign-in, space-separated; "" = none of its
+	// own (ADR 0146 decision 2).
+	OAuthScopes string
+	Elicitation string // "" or "relay"; relay is opt-in for OAuth definitions
+	// GroupLabel names the shared sign-in group the definition is in, for display only (#5474);
+	// "" = unnamed. Grouping never reads it.
+	GroupLabel string
+	// KeepGroupLabel makes UpdateMCPServer leave the column as it is in the database at that moment
+	// instead of writing GroupLabel (not stored).
+	KeepGroupLabel bool
+	// DailyCallLimit is the tool calls each member may make through the relay a day, 0 = none
+	// (ADR 0149 decision 5). An oauth row only.
+	DailyCallLimit int64
+	// KeepDailyCallLimit is KeepGroupLabel for DailyCallLimit, decided against the row's auth at
+	// the moment of the write: a row that was not oauth then has no limit to keep (not stored).
+	KeepDailyCallLimit bool
+	// Revision is raised by every update of the row and distributed with it, so an Agent's adopted
+	// revision can be compared with it. Set by the store; a write never takes it from the caller.
+	Revision int64
+	// LimitRevision is the revision at which the limit in force (DailyCallLimit of an enabled OAuth
+	// row, 0 otherwise) last changed, 0 = never limited. Set by the store.
+	LimitRevision        int64
+	CreatedBy            string
+	CreatedAt, UpdatedAt string
 }
 
 // MCPServerStore is the tenant-distributed MCP server registry (docs/log/48 P4 +
@@ -47,9 +71,26 @@ type MCPServerStore interface {
 	ListMCPServers(ctx context.Context, tenantID string) ([]MCPServerRow, error)
 	GetMCPServer(ctx context.Context, tenantID, id string) (MCPServerRow, bool, error)
 	CreateMCPServer(ctx context.Context, row MCPServerRow) error
+	CreateMCPServers(ctx context.Context, tenantID string, rows []MCPServerRow) (conflict string, err error)
 	UpdateMCPServer(ctx context.Context, row MCPServerRow) error
+	UpdateMCPServerSaved(ctx context.Context, row MCPServerRow) (MCPServerSaved, error)
+	LabelMCPServers(ctx context.Context, tenantID string, targets []MCPGroupLabelTarget) (ok bool, err error)
 	DeleteMCPServer(ctx context.Context, tenantID, id string) error
 }
+
+// ErrMCPServerNameTaken means another definition in the tenant uses the name, ignoring case.
+var ErrMCPServerNameTaken = errors.New("MCP server name already exists")
+
+// ErrMCPTenantNotFound means the tenant disappeared before the definition could be saved.
+var ErrMCPTenantNotFound = errors.New("MCP server tenant not found")
+
+// MaxTenantMCPServers bounds the definitions one tenant distributes. An Agent reports every
+// tenant definition with calls on a date, and the CP's bound on a report's body (mcpcalls) is
+// sized for a full window of this many: past it, a report could be cut short and refused whole.
+const MaxTenantMCPServers = 500
+
+// ErrMCPServerLimit means the save would take the tenant past MaxTenantMCPServers.
+var ErrMCPServerLimit = errors.New("too many MCP server definitions in the tenant")
 
 // --- Tenant-distributed MCP servers (docs/log/48 P4 + ADR0031) ----------------------
 //
@@ -59,15 +100,15 @@ type MCPServerStore interface {
 // one tenant from reaching another's row by guessing or replaying an id.
 
 const mcpServerCols = `SELECT id, tenant_id, name, label, transport, url, headers_enc, key_ref,
-	targets, kinds, timeout_ms, enabled, user_secret, auth, oauth_issuer, oauth_client_id, oauth_secret_enc, oauth_key_ref,
-	created_by, created_at, updated_at FROM mcp_server`
+	targets, kinds, timeout_ms, enabled, user_secret, auth, oauth_issuer, oauth_client_id, oauth_secret_enc, oauth_key_ref, oauth_scopes, elicitation, group_label,
+	daily_call_limit, revision, limit_revision, created_by, created_at, updated_at FROM mcp_server`
 
 func scanMCPServer(row scanner) (MCPServerRow, error) {
 	var m MCPServerRow
 	var enabled, userSecret int
 	err := row.Scan(&m.ID, &m.TenantID, &m.Name, &m.Label, &m.Transport, &m.URL, &m.HeadersEnc, &m.KeyRef,
-		&m.Targets, &m.Kinds, &m.TimeoutMS, &enabled, &userSecret, &m.Auth, &m.OAuthIssuer, &m.OAuthClientID, &m.OAuthSecretEnc, &m.OAuthKeyRef,
-		&m.CreatedBy, &m.CreatedAt, &m.UpdatedAt)
+		&m.Targets, &m.Kinds, &m.TimeoutMS, &enabled, &userSecret, &m.Auth, &m.OAuthIssuer, &m.OAuthClientID, &m.OAuthSecretEnc, &m.OAuthKeyRef, &m.OAuthScopes,
+		&m.Elicitation, &m.GroupLabel, &m.DailyCallLimit, &m.Revision, &m.LimitRevision, &m.CreatedBy, &m.CreatedAt, &m.UpdatedAt)
 	m.Enabled = enabled != 0
 	m.UserSecret = userSecret != 0
 	return m, err
@@ -99,28 +140,234 @@ func (s *SQL) GetMCPServer(ctx context.Context, tenantID, id string) (MCPServerR
 }
 
 func (s *SQL) CreateMCPServer(ctx context.Context, m MCPServerRow) error {
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO mcp_server(id, tenant_id, name, label, transport, url, headers_enc, key_ref,
-		   targets, kinds, timeout_ms, enabled, user_secret, auth, oauth_issuer, oauth_client_id, oauth_secret_enc, oauth_key_ref,
-		   created_by, created_at, updated_at)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		m.ID, m.TenantID, m.Name, m.Label, m.Transport, m.URL, m.HeadersEnc, m.KeyRef,
-		m.Targets, m.Kinds, m.TimeoutMS, b2i(m.Enabled), b2i(m.UserSecret), m.Auth, m.OAuthIssuer, m.OAuthClientID, m.OAuthSecretEnc, m.OAuthKeyRef,
-		m.CreatedBy, m.CreatedAt, m.UpdatedAt)
+	name, err := s.CreateMCPServers(ctx, m.TenantID, []MCPServerRow{m})
+	if name != "" {
+		return ErrMCPServerNameTaken
+	}
 	return err
 }
 
+// CreateMCPServers publishes the entire set at once so members never see a partial preset.
+func (s *SQL) CreateMCPServers(ctx context.Context, tenantID string, rows []MCPServerRow) (string, error) {
+	tx, err := s.beginMCPServerWrite(ctx, tenantID)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	// Counted under the tenant's definition lock (beginMCPServerWrite), so two saves cannot both
+	// pass it.
+	var have int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mcp_server WHERE tenant_id=?`, tenantID).Scan(&have); err != nil {
+		return "", err
+	}
+	if have+len(rows) > MaxTenantMCPServers {
+		return "", ErrMCPServerLimit
+	}
+	for _, row := range rows {
+		res, err := s.insertMCPServer(ctx, tx, tenantID, row)
+		if err != nil {
+			return "", err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return "", err
+		}
+		if n == 0 {
+			return row.Name, nil
+		}
+	}
+	return "", tx.Commit()
+}
+
+func (s *SQL) beginMCPServerWrite(ctx context.Context, tenantID string) (*sqlTx, error) {
+	tx, err := s.beginTenantMCPMutation(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	var exists bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tenant WHERE id=?)`, tenantID).Scan(&exists)
+	if err != nil || !exists {
+		_ = tx.Rollback()
+		if err != nil {
+			return nil, err
+		}
+		return nil, ErrMCPTenantNotFound
+	}
+	return tx, nil
+}
+
+// beginTenantMCPMutation serializes definition saves and tenant deletion. Postgres uses a
+// separate lock namespace so tenant deletion does not change its row-lock order relative to
+// other tenant operations. READ COMMITTED sees the winner's rows after waiting for its lock.
+// SQLite acquires the database writer lock before reading the tenant or any of its children.
+func (s *SQL) beginTenantMCPMutation(ctx context.Context, tenantID string) (*sqlTx, error) {
+	var opts *sql.TxOptions
+	lock := `UPDATE tenant SET status=status WHERE id=?`
+	key := tenantID
+	if s.dialect == "postgres" {
+		opts = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+		lock = `SELECT pg_advisory_xact_lock(hashtextextended(?, 0))`
+		key = "af:mcp-tenant:" + tenantID
+	}
+	tx, err := s.db.BeginTx(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, lock, key); err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	return tx, nil
+}
+
+// Server names use ASCII. Keep case folding independent of the database locale.
+func (s *SQL) mcpServerNameSQL() string {
+	if s.dialect == "postgres" {
+		return `lower(name COLLATE "C")`
+	}
+	return `lower(name)`
+}
+
+func (s *SQL) insertMCPServer(ctx context.Context, tx *sqlTx, tenantID string, m MCPServerRow) (sql.Result, error) {
+	return tx.ExecContext(ctx,
+		`INSERT INTO mcp_server(id, tenant_id, name, label, transport, url, headers_enc, key_ref,
+		   targets, kinds, timeout_ms, enabled, user_secret, auth, oauth_issuer, oauth_client_id, oauth_secret_enc, oauth_key_ref, oauth_scopes,
+		   elicitation, group_label, daily_call_limit, limit_revision, created_by, created_at, updated_at)
+		 SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+		 WHERE NOT EXISTS (SELECT 1 FROM mcp_server WHERE tenant_id=? AND `+s.mcpServerNameSQL()+`=?)
+		 ON CONFLICT(tenant_id, name) DO NOTHING`,
+		m.ID, tenantID, m.Name, m.Label, m.Transport, m.URL, m.HeadersEnc, m.KeyRef,
+		m.Targets, m.Kinds, m.TimeoutMS, b2i(m.Enabled), b2i(m.UserSecret), m.Auth, m.OAuthIssuer, m.OAuthClientID, m.OAuthSecretEnc, m.OAuthKeyRef, m.OAuthScopes,
+		m.Elicitation, m.GroupLabel, m.DailyCallLimit, limitRevisionAtCreate(m), m.CreatedBy, m.CreatedAt, m.UpdatedAt,
+		tenantID, strings.ToLower(m.Name))
+}
+
+// MCPGroupLabelTarget is one definition of a set that should be labeled, with what it must still
+// look like when the label is written. Had is the label it carried when it was read: a target
+// that already has one is only re-checked, never written.
+type MCPGroupLabelTarget struct {
+	ID, Name, URL, OAuthIssuer, OAuthClientID, Had, Label string
+	// Absent turns the target into a guard: no row with this name, URL, issuer and client may exist
+	// when the write happens (a service of the same run that was not selected and must stay so).
+	Absent bool
+}
+
+// LabelMCPServers sets group_label on the targets that have none, all or none. Under the tenant's
+// mutation lock it re-validates the whole snapshot, labeled targets included: a row whose id, name,
+// URL, OAuth issuer and client, or label no longer match (or that is gone) makes ok false and rolls
+// everything back. Only the label column is written, so a concurrent edit of anything else is
+// never overwritten.
+func (s *SQL) LabelMCPServers(ctx context.Context, tenantID string, targets []MCPGroupLabelTarget) (bool, error) {
+	tx, err := s.beginMCPServerWrite(ctx, tenantID)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	now := NowTS()
+	for _, t := range targets {
+		var n int
+		if t.Absent {
+			if err = tx.QueryRowContext(ctx,
+				`SELECT COUNT(*) FROM mcp_server WHERE tenant_id=? AND `+s.mcpServerNameSQL()+`=? AND url=? AND auth='oauth'
+				   AND oauth_issuer=? AND oauth_client_id=?`,
+				tenantID, strings.ToLower(t.Name), t.URL, t.OAuthIssuer, t.OAuthClientID).Scan(&n); err != nil {
+				return false, err
+			}
+			if n != 0 {
+				return false, nil
+			}
+			continue
+		}
+		if t.Had != "" {
+			err = tx.QueryRowContext(ctx,
+				`SELECT COUNT(*) FROM mcp_server WHERE tenant_id=? AND id=? AND name=? AND url=? AND auth='oauth'
+				   AND oauth_issuer=? AND oauth_client_id=? AND group_label=?`,
+				tenantID, t.ID, t.Name, t.URL, t.OAuthIssuer, t.OAuthClientID, t.Had).Scan(&n)
+		} else {
+			var res sql.Result
+			if res, err = tx.ExecContext(ctx,
+				`UPDATE mcp_server SET group_label=?, revision=revision+1, updated_at=?
+				 WHERE tenant_id=? AND id=? AND name=? AND url=? AND auth='oauth'
+				   AND oauth_issuer=? AND oauth_client_id=? AND group_label=''`,
+				t.Label, now, tenantID, t.ID, t.Name, t.URL, t.OAuthIssuer, t.OAuthClientID); err == nil {
+				var affected int64
+				affected, err = res.RowsAffected()
+				n = int(affected)
+			}
+		}
+		if err != nil {
+			return false, err
+		}
+		if n != 1 {
+			return false, nil
+		}
+	}
+	return true, tx.Commit()
+}
+
 func (s *SQL) UpdateMCPServer(ctx context.Context, m MCPServerRow) error {
-	_, err := s.db.ExecContext(ctx,
+	_, err := s.UpdateMCPServerSaved(ctx, m)
+	return err
+}
+
+// limitRevisionAtCreate is a new row's limit_revision: its first revision when it starts with a
+// limit in force. A limit is in force only on an enabled OAuth row, the only one distributed with
+// it, so enabling or disabling a limited row changes it as much as a new value does.
+func limitRevisionAtCreate(m MCPServerRow) int64 {
+	if m.Enabled && m.Auth == "oauth" && m.DailyCallLimit != 0 {
+		return 1
+	}
+	return 0
+}
+
+// MCPServerSaved are the columns of an updated row the store decides rather than the caller: the
+// label and limit a Keep flag left as they were, and the revision.
+type MCPServerSaved struct {
+	GroupLabel     string
+	DailyCallLimit int64
+	Revision       int64
+}
+
+// UpdateMCPServerSaved is UpdateMCPServer answering with what this write stored, read in the same
+// statement: a re-read after it could return another admin's later save.
+func (s *SQL) UpdateMCPServerSaved(ctx context.Context, m MCPServerRow) (MCPServerSaved, error) {
+	var saved MCPServerSaved
+	tx, err := s.beginMCPServerWrite(ctx, m.TenantID)
+	if err != nil {
+		return saved, err
+	}
+	defer tx.Rollback()
+	err = tx.QueryRowContext(ctx,
 		`UPDATE mcp_server SET name=?, label=?, transport=?, url=?, headers_enc=?, key_ref=?,
 		   targets=?, kinds=?, timeout_ms=?, enabled=?, user_secret=?, auth=?,
-		   oauth_issuer=?, oauth_client_id=?, oauth_secret_enc=?, oauth_key_ref=?, updated_at=?
-		 WHERE tenant_id=? AND id=?`,
+		   oauth_issuer=?, oauth_client_id=?, oauth_secret_enc=?, oauth_key_ref=?, oauth_scopes=?, elicitation=?, group_label=CASE WHEN ?=1 THEN group_label ELSE ? END,
+		   daily_call_limit=CASE WHEN ?=1 THEN (CASE WHEN auth='oauth' THEN daily_call_limit ELSE 0 END) ELSE ? END,
+		   limit_revision=CASE WHEN (CASE WHEN ?=1 AND ?='oauth' THEN (CASE WHEN ?=1 THEN (CASE WHEN auth='oauth' THEN daily_call_limit ELSE 0 END) ELSE ? END) ELSE 0 END)
+		     <> (CASE WHEN enabled<>0 AND auth='oauth' THEN daily_call_limit ELSE 0 END)
+		     THEN revision+1 ELSE limit_revision END,
+		   revision=revision+1, updated_at=?
+		 WHERE tenant_id=? AND id=?
+		 AND NOT EXISTS (SELECT 1 FROM mcp_server WHERE tenant_id=? AND id<>? AND `+s.mcpServerNameSQL()+`=?)
+		 RETURNING group_label, daily_call_limit, revision`,
 		m.Name, m.Label, m.Transport, m.URL, m.HeadersEnc, m.KeyRef,
 		m.Targets, m.Kinds, m.TimeoutMS, b2i(m.Enabled), b2i(m.UserSecret), m.Auth,
-		m.OAuthIssuer, m.OAuthClientID, m.OAuthSecretEnc, m.OAuthKeyRef, m.UpdatedAt,
-		m.TenantID, m.ID)
-	return err
+		m.OAuthIssuer, m.OAuthClientID, m.OAuthSecretEnc, m.OAuthKeyRef, m.OAuthScopes, m.Elicitation, b2i(m.KeepGroupLabel), m.GroupLabel,
+		b2i(m.KeepDailyCallLimit), m.DailyCallLimit, b2i(m.Enabled), m.Auth, b2i(m.KeepDailyCallLimit), m.DailyCallLimit, m.UpdatedAt,
+		m.TenantID, m.ID, m.TenantID, m.ID, strings.ToLower(m.Name)).Scan(&saved.GroupLabel, &saved.DailyCallLimit, &saved.Revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		var exists bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mcp_server WHERE tenant_id=? AND id=?)`, m.TenantID, m.ID).Scan(&exists); err != nil {
+			return saved, err
+		}
+		if exists {
+			return saved, ErrMCPServerNameTaken
+		}
+		return saved, tx.Commit()
+	}
+	if err != nil {
+		return saved, err
+	}
+	return saved, tx.Commit()
 }
 
 func (s *SQL) DeleteMCPServer(ctx context.Context, tenantID, id string) error {

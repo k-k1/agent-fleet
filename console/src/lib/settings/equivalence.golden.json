@@ -541,6 +541,8 @@
   "uiPrefsLoaded": "function/0",
   "usePrefsSyncState": "function/0",
   "useSettings": "function/0",
+  "useUIPrefsLoading": "function/0",
+  "useUIPrefsUnsettled": "function/0",
   "VOICEVOX_ZUNDAMON": [
    [
     "3",
@@ -567,6 +569,7 @@
     "ヒソヒソ"
    ]
   ],
+  "waitPrefsSaved": "function/0",
   "watchOtherTabs": "function/0"
  },
  "keyOrder": [
@@ -614,6 +617,7 @@
   "prFeedback",
   "sessionFleetSpawn",
   "sessionSearch",
+  "goCacheAutoTrim",
   "agentMemory",
   "externalMemory",
   "memoryConsolidation",
@@ -626,6 +630,7 @@
   "imageProviderOrder",
   "opencodeCatalog",
   "lcppEnabled",
+  "agentEnabled",
   "expandThinking",
   "streamReplies",
   "assistantTitleSuggest",
@@ -650,6 +655,8 @@
   "assistantAutoPilot",
   "assistantAutoResume",
   "rateLimitAutoResume",
+  "codexRememberDefaults",
+  "claudeLimitResumeMode",
   "claudeAbortAutoResume",
   "assistantAutoCompact",
   "assistantAutoCompactTokens",
@@ -705,7 +712,8 @@
   "workingSets",
   "workingSetActive",
   "launchTemplates",
-  "launchHistory"
+  "launchHistory",
+  "railViewsOff"
  ],
  "defaults": {
   "termFont": "Source Code Pro",
@@ -811,6 +819,7 @@
   "prFeedback": false,
   "sessionFleetSpawn": false,
   "sessionSearch": true,
+  "goCacheAutoTrim": true,
   "agentMemory": false,
   "externalMemory": "off",
   "memoryConsolidation": false,
@@ -828,6 +837,7 @@
   ],
   "opencodeCatalog": "off",
   "lcppEnabled": true,
+  "agentEnabled": {},
   "expandThinking": {},
   "streamReplies": {},
   "assistantTitleSuggest": true,
@@ -887,6 +897,8 @@
   "assistantAutoPilot": false,
   "assistantAutoResume": true,
   "rateLimitAutoResume": true,
+  "codexRememberDefaults": true,
+  "claudeLimitResumeMode": "inherit",
   "claudeAbortAutoResume": true,
   "assistantAutoCompact": true,
   "assistantAutoCompactTokens": 150000,
@@ -942,7 +954,8 @@
   "workingSets": [],
   "workingSetActive": "",
   "launchTemplates": {},
-  "launchHistory": {}
+  "launchHistory": {},
+  "railViewsOff": []
  },
  "defaultSetting": {
   "termFont": "Source Code Pro",
@@ -1048,6 +1061,7 @@
   "prFeedback": false,
   "sessionFleetSpawn": false,
   "sessionSearch": true,
+  "goCacheAutoTrim": true,
   "agentMemory": false,
   "externalMemory": "off",
   "memoryConsolidation": false,
@@ -1065,6 +1079,7 @@
   ],
   "opencodeCatalog": "off",
   "lcppEnabled": true,
+  "agentEnabled": {},
   "expandThinking": {},
   "streamReplies": {},
   "assistantTitleSuggest": true,
@@ -1124,6 +1139,8 @@
   "assistantAutoPilot": false,
   "assistantAutoResume": true,
   "rateLimitAutoResume": true,
+  "codexRememberDefaults": true,
+  "claudeLimitResumeMode": "inherit",
   "claudeAbortAutoResume": true,
   "assistantAutoCompact": true,
   "assistantAutoCompactTokens": 150000,
@@ -1179,7 +1196,8 @@
   "workingSets": [],
   "workingSetActive": "",
   "launchTemplates": {},
-  "launchHistory": {}
+  "launchHistory": {},
+  "railViewsOff": []
  },
  "loadedFromNothing": {
   "gets": [],
@@ -1397,6 +1415,10 @@
    "deviceLocal": false,
    "accumulated": false
   },
+  "goCacheAutoTrim": {
+   "deviceLocal": false,
+   "accumulated": false
+  },
   "agentMemory": {
    "deviceLocal": false,
    "accumulated": false
@@ -1442,6 +1464,10 @@
    "accumulated": false
   },
   "lcppEnabled": {
+   "deviceLocal": false,
+   "accumulated": false
+  },
+  "agentEnabled": {
    "deviceLocal": false,
    "accumulated": false
   },
@@ -1538,6 +1564,14 @@
    "accumulated": false
   },
   "rateLimitAutoResume": {
+   "deviceLocal": false,
+   "accumulated": false
+  },
+  "codexRememberDefaults": {
+   "deviceLocal": false,
+   "accumulated": false
+  },
+  "claudeLimitResumeMode": {
    "deviceLocal": false,
    "accumulated": false
   },
@@ -1764,6 +1798,10 @@
   "launchHistory": {
    "deviceLocal": false,
    "accumulated": true
+  },
+  "railViewsOff": {
+   "deviceLocal": false,
+   "accumulated": false
   }
  },
  "load.valid": {
@@ -1876,6 +1914,7 @@
    "prFeedback": true,
    "sessionFleetSpawn": true,
    "sessionSearch": false,
+   "goCacheAutoTrim": false,
    "agentMemory": true,
    "externalMemory": "read",
    "memoryConsolidation": true,
@@ -1960,6 +1999,7 @@
    "assistantAutoPilot": true,
    "assistantAutoResume": false,
    "rateLimitAutoResume": false,
+   "codexRememberDefaults": false,
    "claudeAbortAutoResume": false,
    "assistantAutoCompact": false,
    "assistantAutoCompactTokens": 150001,
@@ -2078,7 +2118,10 @@
       "a"
      ]
     }
-   }
+   },
+   "railViewsOff": [
+    "x"
+   ]
   },
   "absent": []
  },
@@ -2159,6 +2202,7 @@
    "assistantAutoPilot": "yes",
    "assistantAutoResume": "yes",
    "rateLimitAutoResume": "yes",
+   "codexRememberDefaults": "yes",
    "claudeAbortAutoResume": "yes",
    "assistantAutoCompact": "yes",
    "assistantAutoCompactTokens": "7",
@@ -2444,6 +2488,7 @@
     "prFeedback": true,
     "sessionFleetSpawn": true,
     "sessionSearch": false,
+    "goCacheAutoTrim": false,
     "agentMemory": true,
     "externalMemory": "read",
     "memoryConsolidation": true,
@@ -2528,6 +2573,7 @@
     "assistantAutoPilot": true,
     "assistantAutoResume": false,
     "rateLimitAutoResume": false,
+    "codexRememberDefaults": false,
     "claudeAbortAutoResume": false,
     "assistantAutoCompact": false,
     "assistantAutoCompactTokens": 150001,
@@ -2642,7 +2688,10 @@
        "a"
       ]
      }
-    }
+    },
+    "railViewsOff": [
+     "x"
+    ]
    },
    "absent": []
   },
@@ -2754,6 +2803,7 @@
     "prFeedback": true,
     "sessionFleetSpawn": true,
     "sessionSearch": false,
+    "goCacheAutoTrim": false,
     "agentMemory": true,
     "externalMemory": "read",
     "memoryConsolidation": true,
@@ -2838,6 +2888,7 @@
     "assistantAutoPilot": true,
     "assistantAutoResume": false,
     "rateLimitAutoResume": false,
+    "codexRememberDefaults": false,
     "claudeAbortAutoResume": false,
     "assistantAutoCompact": false,
     "assistantAutoCompactTokens": 150001,
@@ -2952,7 +3003,10 @@
        "a"
       ]
      }
-    }
+    },
+    "railViewsOff": [
+     "x"
+    ]
    },
    "absent": []
   },
@@ -3087,6 +3141,7 @@
     "assistantAutoPilot": "yes",
     "assistantAutoResume": "yes",
     "rateLimitAutoResume": "yes",
+    "codexRememberDefaults": "yes",
     "claudeAbortAutoResume": "yes",
     "assistantAutoCompact": "yes",
     "assistantAutoCompactTokens": "7",
@@ -3291,6 +3346,7 @@
     "assistantAutoPilot": "yes",
     "assistantAutoResume": "yes",
     "rateLimitAutoResume": "yes",
+    "codexRememberDefaults": "yes",
     "claudeAbortAutoResume": "yes",
     "assistantAutoCompact": "yes",
     "assistantAutoCompactTokens": "7",
@@ -3450,6 +3506,7 @@
       "prFeedback",
       "sessionFleetSpawn",
       "sessionSearch",
+      "goCacheAutoTrim",
       "agentMemory",
       "externalMemory",
       "memoryConsolidation",
@@ -3462,6 +3519,7 @@
       "imageProviderOrder",
       "opencodeCatalog",
       "lcppEnabled",
+      "agentEnabled",
       "expandThinking",
       "streamReplies",
       "assistantTitleSuggest",
@@ -3486,6 +3544,8 @@
       "assistantAutoPilot",
       "assistantAutoResume",
       "rateLimitAutoResume",
+      "codexRememberDefaults",
+      "claudeLimitResumeMode",
       "claudeAbortAutoResume",
       "assistantAutoCompact",
       "assistantAutoCompactTokens",
@@ -3536,7 +3596,8 @@
       "workItemRepoMap",
       "workingSets",
       "launchTemplates",
-      "launchHistory"
+      "launchHistory",
+      "railViewsOff"
      ],
      "set": {
       "termFont": "",
@@ -3770,6 +3831,7 @@
       "prFeedback",
       "sessionFleetSpawn",
       "sessionSearch",
+      "goCacheAutoTrim",
       "agentMemory",
       "externalMemory",
       "memoryConsolidation",
@@ -3782,6 +3844,7 @@
       "imageProviderOrder",
       "opencodeCatalog",
       "lcppEnabled",
+      "agentEnabled",
       "expandThinking",
       "streamReplies",
       "assistantTitleSuggest",
@@ -3806,6 +3869,8 @@
       "assistantAutoPilot",
       "assistantAutoResume",
       "rateLimitAutoResume",
+      "codexRememberDefaults",
+      "claudeLimitResumeMode",
       "claudeAbortAutoResume",
       "assistantAutoCompact",
       "assistantAutoCompactTokens",
@@ -3856,7 +3921,8 @@
       "workItemRepoMap",
       "workingSets",
       "launchTemplates",
-      "launchHistory"
+      "launchHistory",
+      "railViewsOff"
      ],
      "set": {
       "termFont": "",
@@ -4090,6 +4156,7 @@
       "prFeedback",
       "sessionFleetSpawn",
       "sessionSearch",
+      "goCacheAutoTrim",
       "agentMemory",
       "externalMemory",
       "memoryConsolidation",
@@ -4102,6 +4169,7 @@
       "imageProviderOrder",
       "opencodeCatalog",
       "lcppEnabled",
+      "agentEnabled",
       "expandThinking",
       "streamReplies",
       "assistantTitleSuggest",
@@ -4126,6 +4194,8 @@
       "assistantAutoPilot",
       "assistantAutoResume",
       "rateLimitAutoResume",
+      "codexRememberDefaults",
+      "claudeLimitResumeMode",
       "claudeAbortAutoResume",
       "assistantAutoCompact",
       "assistantAutoCompactTokens",
@@ -4176,7 +4246,8 @@
       "workItemRepoMap",
       "workingSets",
       "launchTemplates",
-      "launchHistory"
+      "launchHistory",
+      "railViewsOff"
      ],
      "set": {
       "termFont": "Source Code Pro-x",
@@ -4273,6 +4344,7 @@
       "prFeedback": true,
       "sessionFleetSpawn": true,
       "sessionSearch": false,
+      "goCacheAutoTrim": false,
       "agentMemory": true,
       "externalMemory": "read",
       "memoryConsolidation": true,
@@ -4357,6 +4429,7 @@
       "assistantAutoPilot": true,
       "assistantAutoResume": false,
       "rateLimitAutoResume": false,
+      "codexRememberDefaults": false,
       "claudeAbortAutoResume": false,
       "assistantAutoCompact": false,
       "assistantAutoCompactTokens": 150001,
@@ -4467,7 +4540,10 @@
          "a"
         ]
        }
-      }
+      },
+      "railViewsOff": [
+       "x"
+      ]
      },
      "absent": [
       "theme",
@@ -4605,6 +4681,7 @@
     "prFeedback": true,
     "sessionFleetSpawn": true,
     "sessionSearch": false,
+    "goCacheAutoTrim": false,
     "agentMemory": true,
     "externalMemory": "read",
     "memoryConsolidation": true,
@@ -4689,6 +4766,7 @@
     "assistantAutoPilot": true,
     "assistantAutoResume": false,
     "rateLimitAutoResume": false,
+    "codexRememberDefaults": false,
     "claudeAbortAutoResume": false,
     "assistantAutoCompact": false,
     "assistantAutoCompactTokens": 150001,
@@ -4807,7 +4885,10 @@
        "a"
       ]
      }
-    }
+    },
+    "railViewsOff": [
+     "x"
+    ]
    },
    "absent": []
   },
@@ -4875,6 +4956,7 @@
     "prFeedback": true,
     "sessionFleetSpawn": true,
     "sessionSearch": false,
+    "goCacheAutoTrim": false,
     "agentMemory": true,
     "externalMemory": "read",
     "memoryConsolidation": true,
@@ -4892,6 +4974,9 @@
     ],
     "opencodeCatalog": "go",
     "lcppEnabled": false,
+    "agentEnabled": {
+     "x": "y"
+    },
     "expandThinking": {
      "claude": true
     },
@@ -4941,6 +5026,8 @@
     "assistantAutoPilot": true,
     "assistantAutoResume": false,
     "rateLimitAutoResume": false,
+    "codexRememberDefaults": false,
+    "claudeLimitResumeMode": "inherit-x",
     "claudeAbortAutoResume": false,
     "assistantAutoCompact": false,
     "assistantAutoCompactTokens": 150001,
@@ -5056,7 +5143,10 @@
        "a"
       ]
      }
-    }
+    },
+    "railViewsOff": [
+     "x"
+    ]
    },
    "absent": []
   },
@@ -5103,6 +5193,7 @@
       "prFeedback",
       "sessionFleetSpawn",
       "sessionSearch",
+      "goCacheAutoTrim",
       "agentMemory",
       "externalMemory",
       "memoryConsolidation",
@@ -5115,6 +5206,7 @@
       "imageProviderOrder",
       "opencodeCatalog",
       "lcppEnabled",
+      "agentEnabled",
       "expandThinking",
       "streamReplies",
       "assistantTitleSuggest",
@@ -5139,6 +5231,8 @@
       "assistantAutoPilot",
       "assistantAutoResume",
       "rateLimitAutoResume",
+      "codexRememberDefaults",
+      "claudeLimitResumeMode",
       "claudeAbortAutoResume",
       "assistantAutoCompact",
       "assistantAutoCompactTokens",
@@ -5189,7 +5283,8 @@
       "workItemRepoMap",
       "workingSets",
       "launchTemplates",
-      "launchHistory"
+      "launchHistory",
+      "railViewsOff"
      ],
      "set": {
       "termFont": "",
@@ -5602,6 +5697,7 @@
       "prFeedback",
       "sessionFleetSpawn",
       "sessionSearch",
+      "goCacheAutoTrim",
       "agentMemory",
       "externalMemory",
       "memoryConsolidation",
@@ -5614,6 +5710,7 @@
       "imageProviderOrder",
       "opencodeCatalog",
       "lcppEnabled",
+      "agentEnabled",
       "expandThinking",
       "streamReplies",
       "assistantTitleSuggest",
@@ -5638,6 +5735,8 @@
       "assistantAutoPilot",
       "assistantAutoResume",
       "rateLimitAutoResume",
+      "codexRememberDefaults",
+      "claudeLimitResumeMode",
       "claudeAbortAutoResume",
       "assistantAutoCompact",
       "assistantAutoCompactTokens",
@@ -5688,7 +5787,8 @@
       "workItemRepoMap",
       "workingSets",
       "launchTemplates",
-      "launchHistory"
+      "launchHistory",
+      "railViewsOff"
      ],
      "set": {
       "claudeCustomModels": [
@@ -5698,6 +5798,7 @@
       "expandThinking": {
        "claude": true
       },
+      "claudeLimitResumeMode": "af",
       "ssmHostColors": {
        "x": "y"
       },
@@ -5814,6 +5915,7 @@
     "expandThinking": {
      "claude": true
     },
+    "claudeLimitResumeMode": "af",
     "ssmHostColors": {
      "x": "y"
     },
@@ -6073,7 +6175,6 @@
     "assistantQuietCompletion": true,
     "assistantAutoPilot": true,
     "assistantAutoResume": false,
-    "rateLimitAutoResume": false,
     "claudeAbortAutoResume": false,
     "assistantAutoCompact": false,
     "assistantAutoCompactTokens": 150001,
@@ -6126,7 +6227,10 @@
      "x"
     ],
     "workItemBranchTemplate": "x",
-    "workingSetActive": "x"
+    "workingSetActive": "x",
+    "railViewsOff": [
+     "x"
+    ]
    },
    "absent": []
   },
@@ -6174,6 +6278,7 @@
       "prFeedback",
       "sessionFleetSpawn",
       "sessionSearch",
+      "goCacheAutoTrim",
       "agentMemory",
       "externalMemory",
       "memoryConsolidation",
@@ -6186,6 +6291,7 @@
       "imageProviderOrder",
       "opencodeCatalog",
       "lcppEnabled",
+      "agentEnabled",
       "expandThinking",
       "streamReplies",
       "assistantTitleSuggest",
@@ -6210,6 +6316,8 @@
       "assistantAutoPilot",
       "assistantAutoResume",
       "rateLimitAutoResume",
+      "codexRememberDefaults",
+      "claudeLimitResumeMode",
       "claudeAbortAutoResume",
       "assistantAutoCompact",
       "assistantAutoCompactTokens",
@@ -6260,7 +6368,8 @@
       "workItemRepoMap",
       "workingSets",
       "launchTemplates",
-      "launchHistory"
+      "launchHistory",
+      "railViewsOff"
      ],
      "set": {
       "termFont": "",
@@ -6494,6 +6603,7 @@
     "sharedColor": "teal",
     "assistantColor": "mono",
     "appearancePerTenant": true,
+    "claudeLimitResumeMode": "af",
     "ttsEnabled": true,
     "ttsSessionNotify": true,
     "usageResetNotify": false,
@@ -6687,7 +6797,6 @@
     "assistantQuietCompletion": true,
     "assistantAutoPilot": true,
     "assistantAutoResume": false,
-    "rateLimitAutoResume": false,
     "claudeAbortAutoResume": false,
     "assistantAutoCompact": false,
     "assistantAutoCompactTokens": 150001,
@@ -6740,7 +6849,10 @@
      "x"
     ],
     "workItemBranchTemplate": "x",
-    "workingSetActive": "x"
+    "workingSetActive": "x",
+    "railViewsOff": [
+     "x"
+    ]
    },
    "absent": []
   },
@@ -6788,6 +6900,7 @@
       "prFeedback",
       "sessionFleetSpawn",
       "sessionSearch",
+      "goCacheAutoTrim",
       "agentMemory",
       "externalMemory",
       "memoryConsolidation",
@@ -6800,6 +6913,7 @@
       "imageProviderOrder",
       "opencodeCatalog",
       "lcppEnabled",
+      "agentEnabled",
       "expandThinking",
       "streamReplies",
       "assistantTitleSuggest",
@@ -6824,6 +6938,8 @@
       "assistantAutoPilot",
       "assistantAutoResume",
       "rateLimitAutoResume",
+      "codexRememberDefaults",
+      "claudeLimitResumeMode",
       "claudeAbortAutoResume",
       "assistantAutoCompact",
       "assistantAutoCompactTokens",
@@ -6874,7 +6990,8 @@
       "workItemRepoMap",
       "workingSets",
       "launchTemplates",
-      "launchHistory"
+      "launchHistory",
+      "railViewsOff"
      ],
      "set": {
       "termFont": "",
@@ -7287,6 +7404,7 @@
       "prFeedback",
       "sessionFleetSpawn",
       "sessionSearch",
+      "goCacheAutoTrim",
       "agentMemory",
       "externalMemory",
       "memoryConsolidation",
@@ -7299,6 +7417,7 @@
       "imageProviderOrder",
       "opencodeCatalog",
       "lcppEnabled",
+      "agentEnabled",
       "expandThinking",
       "streamReplies",
       "assistantTitleSuggest",
@@ -7323,6 +7442,8 @@
       "assistantAutoPilot",
       "assistantAutoResume",
       "rateLimitAutoResume",
+      "codexRememberDefaults",
+      "claudeLimitResumeMode",
       "claudeAbortAutoResume",
       "assistantAutoCompact",
       "assistantAutoCompactTokens",
@@ -7373,7 +7494,8 @@
       "workItemRepoMap",
       "workingSets",
       "launchTemplates",
-      "launchHistory"
+      "launchHistory",
+      "railViewsOff"
      ],
      "set": {
       "claudeCustomModels": [
@@ -7383,6 +7505,7 @@
       "expandThinking": {
        "claude": true
       },
+      "claudeLimitResumeMode": "af",
       "ssmHostColors": {
        "x": "y"
       },
@@ -7499,6 +7622,7 @@
     "expandThinking": {
      "claude": true
     },
+    "claudeLimitResumeMode": "af",
     "ssmHostColors": {
      "x": "y"
     },
@@ -7697,6 +7821,7 @@
     "prFeedback": true,
     "sessionFleetSpawn": true,
     "sessionSearch": false,
+    "goCacheAutoTrim": false,
     "agentMemory": true,
     "externalMemory": "read",
     "memoryConsolidation": true,
@@ -7781,6 +7906,7 @@
     "assistantAutoPilot": true,
     "assistantAutoResume": false,
     "rateLimitAutoResume": false,
+    "codexRememberDefaults": false,
     "claudeAbortAutoResume": false,
     "assistantAutoCompact": false,
     "assistantAutoCompactTokens": 150001,
@@ -7899,7 +8025,10 @@
        "a"
       ]
      }
-    }
+    },
+    "railViewsOff": [
+     "x"
+    ]
    },
    "absent": []
   },
@@ -7967,6 +8096,7 @@
     "prFeedback": true,
     "sessionFleetSpawn": true,
     "sessionSearch": false,
+    "goCacheAutoTrim": false,
     "agentMemory": true,
     "externalMemory": "read",
     "memoryConsolidation": true,
@@ -7984,6 +8114,9 @@
     ],
     "opencodeCatalog": "go",
     "lcppEnabled": false,
+    "agentEnabled": {
+     "x": "y"
+    },
     "expandThinking": {
      "claude": true
     },
@@ -8033,6 +8166,8 @@
     "assistantAutoPilot": true,
     "assistantAutoResume": false,
     "rateLimitAutoResume": false,
+    "codexRememberDefaults": false,
+    "claudeLimitResumeMode": "inherit-x",
     "claudeAbortAutoResume": false,
     "assistantAutoCompact": false,
     "assistantAutoCompactTokens": 150001,
@@ -8148,7 +8283,10 @@
        "a"
       ]
      }
-    }
+    },
+    "railViewsOff": [
+     "x"
+    ]
    },
    "absent": []
   },
@@ -8195,6 +8333,7 @@
       "prFeedback",
       "sessionFleetSpawn",
       "sessionSearch",
+      "goCacheAutoTrim",
       "agentMemory",
       "externalMemory",
       "memoryConsolidation",
@@ -8207,6 +8346,7 @@
       "imageProviderOrder",
       "opencodeCatalog",
       "lcppEnabled",
+      "agentEnabled",
       "expandThinking",
       "streamReplies",
       "assistantTitleSuggest",
@@ -8231,6 +8371,8 @@
       "assistantAutoPilot",
       "assistantAutoResume",
       "rateLimitAutoResume",
+      "codexRememberDefaults",
+      "claudeLimitResumeMode",
       "claudeAbortAutoResume",
       "assistantAutoCompact",
       "assistantAutoCompactTokens",
@@ -8281,7 +8423,8 @@
       "workItemRepoMap",
       "workingSets",
       "launchTemplates",
-      "launchHistory"
+      "launchHistory",
+      "railViewsOff"
      ],
      "set": {
       "termFont": "",
@@ -8694,6 +8837,7 @@
       "prFeedback",
       "sessionFleetSpawn",
       "sessionSearch",
+      "goCacheAutoTrim",
       "agentMemory",
       "externalMemory",
       "memoryConsolidation",
@@ -8706,6 +8850,7 @@
       "imageProviderOrder",
       "opencodeCatalog",
       "lcppEnabled",
+      "agentEnabled",
       "expandThinking",
       "streamReplies",
       "assistantTitleSuggest",
@@ -8730,6 +8875,8 @@
       "assistantAutoPilot",
       "assistantAutoResume",
       "rateLimitAutoResume",
+      "codexRememberDefaults",
+      "claudeLimitResumeMode",
       "claudeAbortAutoResume",
       "assistantAutoCompact",
       "assistantAutoCompactTokens",
@@ -8780,7 +8927,8 @@
       "workItemRepoMap",
       "workingSets",
       "launchTemplates",
-      "launchHistory"
+      "launchHistory",
+      "railViewsOff"
      ],
      "set": {
       "claudeCustomModels": [
@@ -8790,6 +8938,7 @@
       "expandThinking": {
        "claude": true
       },
+      "claudeLimitResumeMode": "af",
       "ssmHostColors": {
        "x": "y"
       },
@@ -8906,6 +9055,7 @@
     "expandThinking": {
      "claude": true
     },
+    "claudeLimitResumeMode": "af",
     "ssmHostColors": {
      "x": "y"
     },
@@ -9028,6 +9178,7 @@
       "prFeedback",
       "sessionFleetSpawn",
       "sessionSearch",
+      "goCacheAutoTrim",
       "agentMemory",
       "externalMemory",
       "memoryConsolidation",
@@ -9040,6 +9191,7 @@
       "imageProviderOrder",
       "opencodeCatalog",
       "lcppEnabled",
+      "agentEnabled",
       "expandThinking",
       "streamReplies",
       "assistantTitleSuggest",
@@ -9064,6 +9216,8 @@
       "assistantAutoPilot",
       "assistantAutoResume",
       "rateLimitAutoResume",
+      "codexRememberDefaults",
+      "claudeLimitResumeMode",
       "claudeAbortAutoResume",
       "assistantAutoCompact",
       "assistantAutoCompactTokens",
@@ -9115,7 +9269,7 @@
       "workingSets",
       "launchTemplates",
       "launchHistory",
-      "zzLegacyUnknown"
+      "railViewsOff"
      ],
      "set": {
       "termFont": "Source Code Pro-x",
@@ -9165,6 +9319,7 @@
       "prFeedback": true,
       "sessionFleetSpawn": true,
       "sessionSearch": false,
+      "goCacheAutoTrim": false,
       "agentMemory": true,
       "externalMemory": "read",
       "memoryConsolidation": true,
@@ -9182,6 +9337,9 @@
       ],
       "opencodeCatalog": "go",
       "lcppEnabled": false,
+      "agentEnabled": {
+       "x": "y"
+      },
       "expandThinking": {
        "claude": true
       },
@@ -9231,6 +9389,8 @@
       "assistantAutoPilot": true,
       "assistantAutoResume": false,
       "rateLimitAutoResume": false,
+      "codexRememberDefaults": false,
+      "claudeLimitResumeMode": "inherit-x",
       "claudeAbortAutoResume": false,
       "assistantAutoCompact": false,
       "assistantAutoCompactTokens": 150001,
@@ -9339,7 +9499,9 @@
         ]
        }
       },
-      "zzLegacyUnknown": 1
+      "railViewsOff": [
+       "x"
+      ]
      },
      "absent": [
       "theme",
@@ -9368,145 +9530,7 @@
   "syncState": "synced",
   "loaded": true,
   "state": {
-   "order": [
-    "termFont",
-    "termSize",
-    "termCtrlCV",
-    "termDragCopy",
-    "cjkFont",
-    "viewerFont",
-    "viewerSize",
-    "chatFont",
-    "chatSize",
-    "lineNumbers",
-    "wrap",
-    "tabSize",
-    "minimap",
-    "markdownCodeWrap",
-    "iconSet",
-    "theme",
-    "textContrast",
-    "paneLayout",
-    "locale",
-    "regionFormat",
-    "timeZone",
-    "browserTimeZone",
-    "mirrorTheme",
-    "sharedTheme",
-    "assistantTheme",
-    "topbarColor",
-    "leftpaneColor",
-    "viewerColor",
-    "chatColor",
-    "sharedColor",
-    "assistantColor",
-    "appearancePerTenant",
-    "appearanceShuffle",
-    "mirrorSend",
-    "defaultModel",
-    "agentLaunchDefaults",
-    "hiddenModels",
-    "claudeCustomModels",
-    "autoTitleSuggest",
-    "peerMessaging",
-    "imageGeneration",
-    "prFeedback",
-    "sessionFleetSpawn",
-    "sessionSearch",
-    "agentMemory",
-    "externalMemory",
-    "memoryConsolidation",
-    "memoryLintSchedule",
-    "agentSkillCuration",
-    "museContributorMode",
-    "sessionSpawnChildLimit",
-    "sessionStoppedArchiveDays",
-    "sessionSpendCapUsd",
-    "imageProviderOrder",
-    "opencodeCatalog",
-    "lcppEnabled",
-    "expandThinking",
-    "streamReplies",
-    "assistantTitleSuggest",
-    "branchSuggestEnabled",
-    "editSuggestEnabled",
-    "mirrorTranslateEnabled",
-    "mirrorAutoTranslate",
-    "planUpdateEnabled",
-    "outputLanguage",
-    "assistantAgentOrder",
-    "aiAssistOrder",
-    "aiFeatureAgents",
-    "aiFeatureModels",
-    "assistantModels",
-    "aiShortModels",
-    "aiProseModels",
-    "assistantAutoTurn",
-    "assistantAutoTurnLimit",
-    "assistantAutoTurnModel",
-    "assistantAutoTurnDelay",
-    "assistantQuietCompletion",
-    "assistantAutoPilot",
-    "assistantAutoResume",
-    "rateLimitAutoResume",
-    "claudeAbortAutoResume",
-    "assistantAutoCompact",
-    "assistantAutoCompactTokens",
-    "assistantOutputTailKiB",
-    "ssmHostColors",
-    "ttsEnabled",
-    "ttsProvider",
-    "ttsLang",
-    "ttsVoiceVoicevox",
-    "ttsVoicePolly",
-    "ttsSpeed",
-    "ttsZundamonVolume",
-    "ttsBackgroundPlayback",
-    "ttsBackgroundVolume",
-    "ttsStereoByPane",
-    "ttsSessionNotify",
-    "usageResetNotify",
-    "childIdleNotify",
-    "notifyUnread",
-    "notifyDevice",
-    "ttsEnglishKana",
-    "ttsUserDict",
-    "ttsCacheSec",
-    "ttsAutoReadMirror",
-    "ttsAutoReadAllPanes",
-    "ttsWorkRead",
-    "ttsWorkVolume",
-    "ttsVoicePerSession",
-    "ttsVoicePool",
-    "ttsEmotion",
-    "ttsReadPending",
-    "ttsSummaryRead",
-    "ttsAbbrevCode",
-    "ttsParticlePause",
-    "readerVertical",
-    "readerVoice",
-    "readerFont",
-    "readerSize",
-    "keybindings",
-    "terminalPriority",
-    "shellTermPassthrough",
-    "ssmHostUsage",
-    "quickRepliesEnabled",
-    "replySuggestEnabled",
-    "assistantReplySuggestEnabled",
-    "quickReplies",
-    "quickRepliesHidden",
-    "quickRepliesPinned",
-    "usageChipsPinned",
-    "usageChipsFolded",
-    "workItemBranchTemplate",
-    "workItemRepoMap",
-    "workingSets",
-    "workingSetActive",
-    "launchTemplates",
-    "launchHistory",
-    "zzLegacyUnknown"
-   ],
+   "order": "defaults",
    "set": {
     "termFont": "Source Code Pro-x",
     "termSize": 14,
@@ -9569,6 +9593,7 @@
     "prFeedback": true,
     "sessionFleetSpawn": true,
     "sessionSearch": false,
+    "goCacheAutoTrim": false,
     "agentMemory": true,
     "externalMemory": "read",
     "memoryConsolidation": true,
@@ -9586,6 +9611,9 @@
     ],
     "opencodeCatalog": "go",
     "lcppEnabled": false,
+    "agentEnabled": {
+     "x": "y"
+    },
     "expandThinking": {
      "claude": true
     },
@@ -9635,6 +9663,8 @@
     "assistantAutoPilot": true,
     "assistantAutoResume": false,
     "rateLimitAutoResume": false,
+    "codexRememberDefaults": false,
+    "claudeLimitResumeMode": "inherit-x",
     "claudeAbortAutoResume": false,
     "assistantAutoCompact": false,
     "assistantAutoCompactTokens": 150001,
@@ -9751,7 +9781,9 @@
       ]
      }
     },
-    "zzLegacyUnknown": 1
+    "railViewsOff": [
+     "x"
+    ]
    },
    "absent": []
   },
@@ -9803,6 +9835,7 @@
   "prFeedback": 1,
   "sessionFleetSpawn": 1,
   "sessionSearch": 1,
+  "goCacheAutoTrim": 1,
   "agentMemory": 1,
   "externalMemory": 1,
   "memoryConsolidation": 1,
@@ -9815,6 +9848,7 @@
   "imageProviderOrder": 1,
   "opencodeCatalog": 1,
   "lcppEnabled": 1,
+  "agentEnabled": 1,
   "expandThinking": 1,
   "streamReplies": 1,
   "assistantTitleSuggest": 1,
@@ -9839,6 +9873,8 @@
   "assistantAutoPilot": 1,
   "assistantAutoResume": 1,
   "rateLimitAutoResume": 1,
+  "codexRememberDefaults": 1,
+  "claudeLimitResumeMode": 1,
   "claudeAbortAutoResume": 1,
   "assistantAutoCompact": 1,
   "assistantAutoCompactTokens": 1,
@@ -9894,7 +9930,8 @@
   "workingSets": 1,
   "workingSetActive": 1,
   "launchTemplates": 1,
-  "launchHistory": 1
+  "launchHistory": 1,
+  "railViewsOff": 1
  },
  "localChange.coalesced": {
   "mid": 0,
@@ -9939,6 +9976,7 @@
       "prFeedback",
       "sessionFleetSpawn",
       "sessionSearch",
+      "goCacheAutoTrim",
       "agentMemory",
       "externalMemory",
       "memoryConsolidation",
@@ -9951,6 +9989,7 @@
       "imageProviderOrder",
       "opencodeCatalog",
       "lcppEnabled",
+      "agentEnabled",
       "expandThinking",
       "streamReplies",
       "assistantTitleSuggest",
@@ -9975,6 +10014,8 @@
       "assistantAutoPilot",
       "assistantAutoResume",
       "rateLimitAutoResume",
+      "codexRememberDefaults",
+      "claudeLimitResumeMode",
       "claudeAbortAutoResume",
       "assistantAutoCompact",
       "assistantAutoCompactTokens",
@@ -10026,12 +10067,11 @@
       "workingSets",
       "launchTemplates",
       "launchHistory",
-      "zzLegacyUnknown"
+      "railViewsOff"
      ],
      "set": {
       "tabSize": 2,
-      "iconSet": "seti",
-      "zzLegacyUnknown": 1
+      "iconSet": "seti"
      },
      "absent": [
       "theme",
@@ -10060,149 +10100,10 @@
   "syncState": "synced",
   "loaded": true,
   "state": {
-   "order": [
-    "termFont",
-    "termSize",
-    "termCtrlCV",
-    "termDragCopy",
-    "cjkFont",
-    "viewerFont",
-    "viewerSize",
-    "chatFont",
-    "chatSize",
-    "lineNumbers",
-    "wrap",
-    "tabSize",
-    "minimap",
-    "markdownCodeWrap",
-    "iconSet",
-    "theme",
-    "textContrast",
-    "paneLayout",
-    "locale",
-    "regionFormat",
-    "timeZone",
-    "browserTimeZone",
-    "mirrorTheme",
-    "sharedTheme",
-    "assistantTheme",
-    "topbarColor",
-    "leftpaneColor",
-    "viewerColor",
-    "chatColor",
-    "sharedColor",
-    "assistantColor",
-    "appearancePerTenant",
-    "appearanceShuffle",
-    "mirrorSend",
-    "defaultModel",
-    "agentLaunchDefaults",
-    "hiddenModels",
-    "claudeCustomModels",
-    "autoTitleSuggest",
-    "peerMessaging",
-    "imageGeneration",
-    "prFeedback",
-    "sessionFleetSpawn",
-    "sessionSearch",
-    "agentMemory",
-    "externalMemory",
-    "memoryConsolidation",
-    "memoryLintSchedule",
-    "agentSkillCuration",
-    "museContributorMode",
-    "sessionSpawnChildLimit",
-    "sessionStoppedArchiveDays",
-    "sessionSpendCapUsd",
-    "imageProviderOrder",
-    "opencodeCatalog",
-    "lcppEnabled",
-    "expandThinking",
-    "streamReplies",
-    "assistantTitleSuggest",
-    "branchSuggestEnabled",
-    "editSuggestEnabled",
-    "mirrorTranslateEnabled",
-    "mirrorAutoTranslate",
-    "planUpdateEnabled",
-    "outputLanguage",
-    "assistantAgentOrder",
-    "aiAssistOrder",
-    "aiFeatureAgents",
-    "aiFeatureModels",
-    "assistantModels",
-    "aiShortModels",
-    "aiProseModels",
-    "assistantAutoTurn",
-    "assistantAutoTurnLimit",
-    "assistantAutoTurnModel",
-    "assistantAutoTurnDelay",
-    "assistantQuietCompletion",
-    "assistantAutoPilot",
-    "assistantAutoResume",
-    "rateLimitAutoResume",
-    "claudeAbortAutoResume",
-    "assistantAutoCompact",
-    "assistantAutoCompactTokens",
-    "assistantOutputTailKiB",
-    "ssmHostColors",
-    "ttsEnabled",
-    "ttsProvider",
-    "ttsLang",
-    "ttsVoiceVoicevox",
-    "ttsVoicePolly",
-    "ttsSpeed",
-    "ttsZundamonVolume",
-    "ttsBackgroundPlayback",
-    "ttsBackgroundVolume",
-    "ttsStereoByPane",
-    "ttsSessionNotify",
-    "usageResetNotify",
-    "childIdleNotify",
-    "notifyUnread",
-    "notifyDevice",
-    "ttsEnglishKana",
-    "ttsUserDict",
-    "ttsCacheSec",
-    "ttsAutoReadMirror",
-    "ttsAutoReadAllPanes",
-    "ttsWorkRead",
-    "ttsWorkVolume",
-    "ttsVoicePerSession",
-    "ttsVoicePool",
-    "ttsEmotion",
-    "ttsReadPending",
-    "ttsSummaryRead",
-    "ttsAbbrevCode",
-    "ttsParticlePause",
-    "readerVertical",
-    "readerVoice",
-    "readerFont",
-    "readerSize",
-    "keybindings",
-    "terminalPriority",
-    "shellTermPassthrough",
-    "ssmHostUsage",
-    "quickRepliesEnabled",
-    "replySuggestEnabled",
-    "assistantReplySuggestEnabled",
-    "quickReplies",
-    "quickRepliesHidden",
-    "quickRepliesPinned",
-    "usageChipsPinned",
-    "usageChipsFolded",
-    "workItemBranchTemplate",
-    "workItemRepoMap",
-    "workingSets",
-    "workingSetActive",
-    "launchTemplates",
-    "launchHistory",
-    "zzLegacyUnknown"
-   ],
+   "order": "defaults",
    "set": {
     "tabSize": 2,
-    "iconSet": "seti",
-    "zzLegacyUnknown": 1
+    "iconSet": "seti"
    },
    "absent": []
   },
@@ -10286,6 +10187,7 @@
       "prFeedback",
       "sessionFleetSpawn",
       "sessionSearch",
+      "goCacheAutoTrim",
       "agentMemory",
       "externalMemory",
       "memoryConsolidation",
@@ -10298,6 +10200,7 @@
       "imageProviderOrder",
       "opencodeCatalog",
       "lcppEnabled",
+      "agentEnabled",
       "expandThinking",
       "streamReplies",
       "assistantTitleSuggest",
@@ -10322,6 +10225,8 @@
       "assistantAutoPilot",
       "assistantAutoResume",
       "rateLimitAutoResume",
+      "codexRememberDefaults",
+      "claudeLimitResumeMode",
       "claudeAbortAutoResume",
       "assistantAutoCompact",
       "assistantAutoCompactTokens",
@@ -10372,7 +10277,8 @@
       "workItemRepoMap",
       "workingSets",
       "launchTemplates",
-      "launchHistory"
+      "launchHistory",
+      "railViewsOff"
      ],
      "set": {
       "chatSize": 18,
@@ -10476,6 +10382,7 @@
       "prFeedback",
       "sessionFleetSpawn",
       "sessionSearch",
+      "goCacheAutoTrim",
       "agentMemory",
       "externalMemory",
       "memoryConsolidation",
@@ -10488,6 +10395,7 @@
       "imageProviderOrder",
       "opencodeCatalog",
       "lcppEnabled",
+      "agentEnabled",
       "expandThinking",
       "streamReplies",
       "assistantTitleSuggest",
@@ -10512,6 +10420,8 @@
       "assistantAutoPilot",
       "assistantAutoResume",
       "rateLimitAutoResume",
+      "codexRememberDefaults",
+      "claudeLimitResumeMode",
       "claudeAbortAutoResume",
       "assistantAutoCompact",
       "assistantAutoCompactTokens",
@@ -10562,7 +10472,8 @@
       "workItemRepoMap",
       "workingSets",
       "launchTemplates",
-      "launchHistory"
+      "launchHistory",
+      "railViewsOff"
      ],
      "set": {
       "iconSet": "seti"
@@ -10625,6 +10536,7 @@
       "prFeedback",
       "sessionFleetSpawn",
       "sessionSearch",
+      "goCacheAutoTrim",
       "agentMemory",
       "externalMemory",
       "memoryConsolidation",
@@ -10637,6 +10549,7 @@
       "imageProviderOrder",
       "opencodeCatalog",
       "lcppEnabled",
+      "agentEnabled",
       "expandThinking",
       "streamReplies",
       "assistantTitleSuggest",
@@ -10661,6 +10574,8 @@
       "assistantAutoPilot",
       "assistantAutoResume",
       "rateLimitAutoResume",
+      "codexRememberDefaults",
+      "claudeLimitResumeMode",
       "claudeAbortAutoResume",
       "assistantAutoCompact",
       "assistantAutoCompactTokens",
@@ -10711,7 +10626,8 @@
       "workItemRepoMap",
       "workingSets",
       "launchTemplates",
-      "launchHistory"
+      "launchHistory",
+      "railViewsOff"
      ],
      "set": {
       "tabSize": 8,
@@ -10802,6 +10718,7 @@
       "prFeedback",
       "sessionFleetSpawn",
       "sessionSearch",
+      "goCacheAutoTrim",
       "agentMemory",
       "externalMemory",
       "memoryConsolidation",
@@ -10814,6 +10731,7 @@
       "imageProviderOrder",
       "opencodeCatalog",
       "lcppEnabled",
+      "agentEnabled",
       "expandThinking",
       "streamReplies",
       "assistantTitleSuggest",
@@ -10838,6 +10756,8 @@
       "assistantAutoPilot",
       "assistantAutoResume",
       "rateLimitAutoResume",
+      "codexRememberDefaults",
+      "claudeLimitResumeMode",
       "claudeAbortAutoResume",
       "assistantAutoCompact",
       "assistantAutoCompactTokens",
@@ -10888,7 +10808,9 @@
       "workItemRepoMap",
       "workingSets",
       "launchTemplates",
-      "launchHistory"
+      "launchHistory",
+      "railViewsOff",
+      "zzServerUnknown"
      ],
      "set": {
       "tabSize": 2,
@@ -10992,7 +10914,8 @@
       "ttsLang": "en",
       "ttsBackgroundPlayback": "normal",
       "replySuggestEnabled": false,
-      "assistantReplySuggestEnabled": false
+      "assistantReplySuggestEnabled": false,
+      "zzServerUnknown": true
      },
      "absent": [
       "theme",
@@ -11021,7 +10944,150 @@
   "syncState": "synced",
   "loaded": true,
   "state": {
-   "order": "defaults",
+   "order": [
+    "termFont",
+    "termSize",
+    "termCtrlCV",
+    "termDragCopy",
+    "cjkFont",
+    "viewerFont",
+    "viewerSize",
+    "chatFont",
+    "chatSize",
+    "lineNumbers",
+    "wrap",
+    "tabSize",
+    "minimap",
+    "markdownCodeWrap",
+    "iconSet",
+    "theme",
+    "textContrast",
+    "paneLayout",
+    "locale",
+    "regionFormat",
+    "timeZone",
+    "browserTimeZone",
+    "mirrorTheme",
+    "sharedTheme",
+    "assistantTheme",
+    "topbarColor",
+    "leftpaneColor",
+    "viewerColor",
+    "chatColor",
+    "sharedColor",
+    "assistantColor",
+    "appearancePerTenant",
+    "appearanceShuffle",
+    "mirrorSend",
+    "defaultModel",
+    "agentLaunchDefaults",
+    "hiddenModels",
+    "claudeCustomModels",
+    "autoTitleSuggest",
+    "peerMessaging",
+    "imageGeneration",
+    "prFeedback",
+    "sessionFleetSpawn",
+    "sessionSearch",
+    "goCacheAutoTrim",
+    "agentMemory",
+    "externalMemory",
+    "memoryConsolidation",
+    "memoryLintSchedule",
+    "agentSkillCuration",
+    "museContributorMode",
+    "sessionSpawnChildLimit",
+    "sessionStoppedArchiveDays",
+    "sessionSpendCapUsd",
+    "imageProviderOrder",
+    "opencodeCatalog",
+    "lcppEnabled",
+    "agentEnabled",
+    "expandThinking",
+    "streamReplies",
+    "assistantTitleSuggest",
+    "branchSuggestEnabled",
+    "editSuggestEnabled",
+    "mirrorTranslateEnabled",
+    "mirrorAutoTranslate",
+    "planUpdateEnabled",
+    "outputLanguage",
+    "assistantAgentOrder",
+    "aiAssistOrder",
+    "aiFeatureAgents",
+    "aiFeatureModels",
+    "assistantModels",
+    "aiShortModels",
+    "aiProseModels",
+    "assistantAutoTurn",
+    "assistantAutoTurnLimit",
+    "assistantAutoTurnModel",
+    "assistantAutoTurnDelay",
+    "assistantQuietCompletion",
+    "assistantAutoPilot",
+    "assistantAutoResume",
+    "rateLimitAutoResume",
+    "codexRememberDefaults",
+    "claudeLimitResumeMode",
+    "claudeAbortAutoResume",
+    "assistantAutoCompact",
+    "assistantAutoCompactTokens",
+    "assistantOutputTailKiB",
+    "ssmHostColors",
+    "ttsEnabled",
+    "ttsProvider",
+    "ttsLang",
+    "ttsVoiceVoicevox",
+    "ttsVoicePolly",
+    "ttsSpeed",
+    "ttsZundamonVolume",
+    "ttsBackgroundPlayback",
+    "ttsBackgroundVolume",
+    "ttsStereoByPane",
+    "ttsSessionNotify",
+    "usageResetNotify",
+    "childIdleNotify",
+    "notifyUnread",
+    "notifyDevice",
+    "ttsEnglishKana",
+    "ttsUserDict",
+    "ttsCacheSec",
+    "ttsAutoReadMirror",
+    "ttsAutoReadAllPanes",
+    "ttsWorkRead",
+    "ttsWorkVolume",
+    "ttsVoicePerSession",
+    "ttsVoicePool",
+    "ttsEmotion",
+    "ttsReadPending",
+    "ttsSummaryRead",
+    "ttsAbbrevCode",
+    "ttsParticlePause",
+    "readerVertical",
+    "readerVoice",
+    "readerFont",
+    "readerSize",
+    "keybindings",
+    "terminalPriority",
+    "shellTermPassthrough",
+    "ssmHostUsage",
+    "quickRepliesEnabled",
+    "replySuggestEnabled",
+    "assistantReplySuggestEnabled",
+    "quickReplies",
+    "quickRepliesHidden",
+    "quickRepliesPinned",
+    "usageChipsPinned",
+    "usageChipsFolded",
+    "workItemBranchTemplate",
+    "workItemRepoMap",
+    "workingSets",
+    "workingSetActive",
+    "launchTemplates",
+    "launchHistory",
+    "railViewsOff",
+    "zzServerUnknown"
+   ],
    "set": {
     "tabSize": 2,
     "defaultModel": "opus",
@@ -11128,7 +11194,8 @@
      "turn-child.voice": true
     },
     "replySuggestEnabled": false,
-    "assistantReplySuggestEnabled": false
+    "assistantReplySuggestEnabled": false,
+    "zzServerUnknown": true
    },
    "absent": []
   },
@@ -11176,6 +11243,7 @@
       "prFeedback",
       "sessionFleetSpawn",
       "sessionSearch",
+      "goCacheAutoTrim",
       "agentMemory",
       "externalMemory",
       "memoryConsolidation",
@@ -11188,6 +11256,7 @@
       "imageProviderOrder",
       "opencodeCatalog",
       "lcppEnabled",
+      "agentEnabled",
       "expandThinking",
       "streamReplies",
       "assistantTitleSuggest",
@@ -11212,6 +11281,8 @@
       "assistantAutoPilot",
       "assistantAutoResume",
       "rateLimitAutoResume",
+      "codexRememberDefaults",
+      "claudeLimitResumeMode",
       "claudeAbortAutoResume",
       "assistantAutoCompact",
       "assistantAutoCompactTokens",
@@ -11262,7 +11333,9 @@
       "workItemRepoMap",
       "workingSets",
       "launchTemplates",
-      "launchHistory"
+      "launchHistory",
+      "railViewsOff",
+      "zzServerUnknown"
      ],
      "set": {
       "tabSize": 2,
@@ -11366,7 +11439,8 @@
       "ttsLang": "en",
       "ttsBackgroundPlayback": "normal",
       "replySuggestEnabled": false,
-      "assistantReplySuggestEnabled": false
+      "assistantReplySuggestEnabled": false,
+      "zzServerUnknown": true
      },
      "absent": [
       "theme",
@@ -11395,7 +11469,150 @@
   "syncState": "synced",
   "loaded": true,
   "state": {
-   "order": "defaults",
+   "order": [
+    "termFont",
+    "termSize",
+    "termCtrlCV",
+    "termDragCopy",
+    "cjkFont",
+    "viewerFont",
+    "viewerSize",
+    "chatFont",
+    "chatSize",
+    "lineNumbers",
+    "wrap",
+    "tabSize",
+    "minimap",
+    "markdownCodeWrap",
+    "iconSet",
+    "theme",
+    "textContrast",
+    "paneLayout",
+    "locale",
+    "regionFormat",
+    "timeZone",
+    "browserTimeZone",
+    "mirrorTheme",
+    "sharedTheme",
+    "assistantTheme",
+    "topbarColor",
+    "leftpaneColor",
+    "viewerColor",
+    "chatColor",
+    "sharedColor",
+    "assistantColor",
+    "appearancePerTenant",
+    "appearanceShuffle",
+    "mirrorSend",
+    "defaultModel",
+    "agentLaunchDefaults",
+    "hiddenModels",
+    "claudeCustomModels",
+    "autoTitleSuggest",
+    "peerMessaging",
+    "imageGeneration",
+    "prFeedback",
+    "sessionFleetSpawn",
+    "sessionSearch",
+    "goCacheAutoTrim",
+    "agentMemory",
+    "externalMemory",
+    "memoryConsolidation",
+    "memoryLintSchedule",
+    "agentSkillCuration",
+    "museContributorMode",
+    "sessionSpawnChildLimit",
+    "sessionStoppedArchiveDays",
+    "sessionSpendCapUsd",
+    "imageProviderOrder",
+    "opencodeCatalog",
+    "lcppEnabled",
+    "agentEnabled",
+    "expandThinking",
+    "streamReplies",
+    "assistantTitleSuggest",
+    "branchSuggestEnabled",
+    "editSuggestEnabled",
+    "mirrorTranslateEnabled",
+    "mirrorAutoTranslate",
+    "planUpdateEnabled",
+    "outputLanguage",
+    "assistantAgentOrder",
+    "aiAssistOrder",
+    "aiFeatureAgents",
+    "aiFeatureModels",
+    "assistantModels",
+    "aiShortModels",
+    "aiProseModels",
+    "assistantAutoTurn",
+    "assistantAutoTurnLimit",
+    "assistantAutoTurnModel",
+    "assistantAutoTurnDelay",
+    "assistantQuietCompletion",
+    "assistantAutoPilot",
+    "assistantAutoResume",
+    "rateLimitAutoResume",
+    "codexRememberDefaults",
+    "claudeLimitResumeMode",
+    "claudeAbortAutoResume",
+    "assistantAutoCompact",
+    "assistantAutoCompactTokens",
+    "assistantOutputTailKiB",
+    "ssmHostColors",
+    "ttsEnabled",
+    "ttsProvider",
+    "ttsLang",
+    "ttsVoiceVoicevox",
+    "ttsVoicePolly",
+    "ttsSpeed",
+    "ttsZundamonVolume",
+    "ttsBackgroundPlayback",
+    "ttsBackgroundVolume",
+    "ttsStereoByPane",
+    "ttsSessionNotify",
+    "usageResetNotify",
+    "childIdleNotify",
+    "notifyUnread",
+    "notifyDevice",
+    "ttsEnglishKana",
+    "ttsUserDict",
+    "ttsCacheSec",
+    "ttsAutoReadMirror",
+    "ttsAutoReadAllPanes",
+    "ttsWorkRead",
+    "ttsWorkVolume",
+    "ttsVoicePerSession",
+    "ttsVoicePool",
+    "ttsEmotion",
+    "ttsReadPending",
+    "ttsSummaryRead",
+    "ttsAbbrevCode",
+    "ttsParticlePause",
+    "readerVertical",
+    "readerVoice",
+    "readerFont",
+    "readerSize",
+    "keybindings",
+    "terminalPriority",
+    "shellTermPassthrough",
+    "ssmHostUsage",
+    "quickRepliesEnabled",
+    "replySuggestEnabled",
+    "assistantReplySuggestEnabled",
+    "quickReplies",
+    "quickRepliesHidden",
+    "quickRepliesPinned",
+    "usageChipsPinned",
+    "usageChipsFolded",
+    "workItemBranchTemplate",
+    "workItemRepoMap",
+    "workingSets",
+    "workingSetActive",
+    "launchTemplates",
+    "launchHistory",
+    "railViewsOff",
+    "zzServerUnknown"
+   ],
    "set": {
     "tabSize": 2,
     "defaultModel": "opus",
@@ -11502,7 +11719,8 @@
      "turn-child.voice": true
     },
     "replySuggestEnabled": false,
-    "assistantReplySuggestEnabled": false
+    "assistantReplySuggestEnabled": false,
+    "zzServerUnknown": true
    },
    "absent": []
   },
@@ -11638,6 +11856,7 @@
      "prFeedback",
      "sessionFleetSpawn",
      "sessionSearch",
+     "goCacheAutoTrim",
      "agentMemory",
      "externalMemory",
      "memoryConsolidation",
@@ -11650,6 +11869,7 @@
      "imageProviderOrder",
      "opencodeCatalog",
      "lcppEnabled",
+     "agentEnabled",
      "expandThinking",
      "streamReplies",
      "assistantTitleSuggest",
@@ -11674,6 +11894,8 @@
      "assistantAutoPilot",
      "assistantAutoResume",
      "rateLimitAutoResume",
+     "codexRememberDefaults",
+     "claudeLimitResumeMode",
      "claudeAbortAutoResume",
      "assistantAutoCompact",
      "assistantAutoCompactTokens",
@@ -11730,6 +11952,7 @@
      "workingSetActive",
      "launchTemplates",
      "launchHistory",
+     "railViewsOff",
      "assistantUtilityModels",
      "zzLocalUnknown"
     ],
@@ -11911,6 +12134,7 @@
      "prFeedback",
      "sessionFleetSpawn",
      "sessionSearch",
+     "goCacheAutoTrim",
      "agentMemory",
      "externalMemory",
      "memoryConsolidation",
@@ -11922,6 +12146,7 @@
      "sessionSpendCapUsd",
      "imageProviderOrder",
      "lcppEnabled",
+     "agentEnabled",
      "expandThinking",
      "streamReplies",
      "assistantTitleSuggest",
@@ -11943,6 +12168,8 @@
      "assistantAutoPilot",
      "assistantAutoResume",
      "rateLimitAutoResume",
+     "codexRememberDefaults",
+     "claudeLimitResumeMode",
      "claudeAbortAutoResume",
      "assistantAutoCompact",
      "assistantAutoCompactTokens",
@@ -11997,7 +12224,8 @@
      "workingSets",
      "workingSetActive",
      "launchTemplates",
-     "launchHistory"
+     "launchHistory",
+     "railViewsOff"
     ]
    },
    "storedOwner": "t|u"
@@ -12042,6 +12270,7 @@
        "prFeedback",
        "sessionFleetSpawn",
        "sessionSearch",
+       "goCacheAutoTrim",
        "agentMemory",
        "externalMemory",
        "memoryConsolidation",
@@ -12054,6 +12283,7 @@
        "imageProviderOrder",
        "opencodeCatalog",
        "lcppEnabled",
+       "agentEnabled",
        "expandThinking",
        "streamReplies",
        "assistantTitleSuggest",
@@ -12078,6 +12308,8 @@
        "assistantAutoPilot",
        "assistantAutoResume",
        "rateLimitAutoResume",
+       "codexRememberDefaults",
+       "claudeLimitResumeMode",
        "claudeAbortAutoResume",
        "assistantAutoCompact",
        "assistantAutoCompactTokens",
@@ -12129,8 +12361,7 @@
        "workingSets",
        "launchTemplates",
        "launchHistory",
-       "assistantUtilityModels",
-       "zzLocalUnknown"
+       "railViewsOff"
       ],
       "set": {
        "tabSize": 2,
@@ -12225,13 +12456,7 @@
        },
        "ttsLang": "ja",
        "replySuggestEnabled": false,
-       "assistantReplySuggestEnabled": false,
-       "assistantUtilityModels": {
-        "codex": "mini"
-       },
-       "zzLocalUnknown": [
-        1
-       ]
+       "assistantReplySuggestEnabled": false
       },
       "absent": [
        "theme",
@@ -12260,146 +12485,7 @@
    "syncState": "synced",
    "loaded": true,
    "state": {
-    "order": [
-     "termFont",
-     "termSize",
-     "termCtrlCV",
-     "termDragCopy",
-     "cjkFont",
-     "viewerFont",
-     "viewerSize",
-     "chatFont",
-     "chatSize",
-     "lineNumbers",
-     "wrap",
-     "tabSize",
-     "minimap",
-     "markdownCodeWrap",
-     "iconSet",
-     "theme",
-     "textContrast",
-     "paneLayout",
-     "locale",
-     "regionFormat",
-     "timeZone",
-     "browserTimeZone",
-     "mirrorTheme",
-     "sharedTheme",
-     "assistantTheme",
-     "topbarColor",
-     "leftpaneColor",
-     "viewerColor",
-     "chatColor",
-     "sharedColor",
-     "assistantColor",
-     "appearancePerTenant",
-     "appearanceShuffle",
-     "mirrorSend",
-     "defaultModel",
-     "agentLaunchDefaults",
-     "hiddenModels",
-     "claudeCustomModels",
-     "autoTitleSuggest",
-     "peerMessaging",
-     "imageGeneration",
-     "prFeedback",
-     "sessionFleetSpawn",
-     "sessionSearch",
-     "agentMemory",
-     "externalMemory",
-     "memoryConsolidation",
-     "memoryLintSchedule",
-     "agentSkillCuration",
-     "museContributorMode",
-     "sessionSpawnChildLimit",
-     "sessionStoppedArchiveDays",
-     "sessionSpendCapUsd",
-     "imageProviderOrder",
-     "opencodeCatalog",
-     "lcppEnabled",
-     "expandThinking",
-     "streamReplies",
-     "assistantTitleSuggest",
-     "branchSuggestEnabled",
-     "editSuggestEnabled",
-     "mirrorTranslateEnabled",
-     "mirrorAutoTranslate",
-     "planUpdateEnabled",
-     "outputLanguage",
-     "assistantAgentOrder",
-     "aiAssistOrder",
-     "aiFeatureAgents",
-     "aiFeatureModels",
-     "assistantModels",
-     "aiShortModels",
-     "aiProseModels",
-     "assistantAutoTurn",
-     "assistantAutoTurnLimit",
-     "assistantAutoTurnModel",
-     "assistantAutoTurnDelay",
-     "assistantQuietCompletion",
-     "assistantAutoPilot",
-     "assistantAutoResume",
-     "rateLimitAutoResume",
-     "claudeAbortAutoResume",
-     "assistantAutoCompact",
-     "assistantAutoCompactTokens",
-     "assistantOutputTailKiB",
-     "ssmHostColors",
-     "ttsEnabled",
-     "ttsProvider",
-     "ttsLang",
-     "ttsVoiceVoicevox",
-     "ttsVoicePolly",
-     "ttsSpeed",
-     "ttsZundamonVolume",
-     "ttsBackgroundPlayback",
-     "ttsBackgroundVolume",
-     "ttsStereoByPane",
-     "ttsSessionNotify",
-     "usageResetNotify",
-     "childIdleNotify",
-     "notifyUnread",
-     "notifyDevice",
-     "ttsEnglishKana",
-     "ttsUserDict",
-     "ttsCacheSec",
-     "ttsAutoReadMirror",
-     "ttsAutoReadAllPanes",
-     "ttsWorkRead",
-     "ttsWorkVolume",
-     "ttsVoicePerSession",
-     "ttsVoicePool",
-     "ttsEmotion",
-     "ttsReadPending",
-     "ttsSummaryRead",
-     "ttsAbbrevCode",
-     "ttsParticlePause",
-     "readerVertical",
-     "readerVoice",
-     "readerFont",
-     "readerSize",
-     "keybindings",
-     "terminalPriority",
-     "shellTermPassthrough",
-     "ssmHostUsage",
-     "quickRepliesEnabled",
-     "replySuggestEnabled",
-     "assistantReplySuggestEnabled",
-     "quickReplies",
-     "quickRepliesHidden",
-     "quickRepliesPinned",
-     "usageChipsPinned",
-     "usageChipsFolded",
-     "workItemBranchTemplate",
-     "workItemRepoMap",
-     "workingSets",
-     "workingSetActive",
-     "launchTemplates",
-     "launchHistory",
-     "assistantUtilityModels",
-     "zzLocalUnknown"
-    ],
+    "order": "defaults",
     "set": {
      "tabSize": 2,
      "defaultModel": "haiku",
@@ -12497,13 +12583,7 @@
       "turn-child.voice": true
      },
      "replySuggestEnabled": false,
-     "assistantReplySuggestEnabled": false,
-     "assistantUtilityModels": {
-      "codex": "mini"
-     },
-     "zzLocalUnknown": [
-      1
-     ]
+     "assistantReplySuggestEnabled": false
     },
     "absent": []
    },
@@ -12626,6 +12706,7 @@
     "prFeedback",
     "sessionFleetSpawn",
     "sessionSearch",
+    "goCacheAutoTrim",
     "agentMemory",
     "externalMemory",
     "memoryConsolidation",
@@ -12638,6 +12719,7 @@
     "imageProviderOrder",
     "opencodeCatalog",
     "lcppEnabled",
+    "agentEnabled",
     "expandThinking",
     "streamReplies",
     "assistantTitleSuggest",
@@ -12662,6 +12744,8 @@
     "assistantAutoPilot",
     "assistantAutoResume",
     "rateLimitAutoResume",
+    "codexRememberDefaults",
+    "claudeLimitResumeMode",
     "claudeAbortAutoResume",
     "assistantAutoCompact",
     "assistantAutoCompactTokens",
@@ -12717,7 +12801,8 @@
     "workingSets",
     "workingSetActive",
     "launchTemplates",
-    "launchHistory"
+    "launchHistory",
+    "railViewsOff"
    ]
   },
   "storedOwner": "t|a"
@@ -12786,6 +12871,7 @@
        "prFeedback",
        "sessionFleetSpawn",
        "sessionSearch",
+       "goCacheAutoTrim",
        "agentMemory",
        "externalMemory",
        "memoryConsolidation",
@@ -12798,6 +12884,7 @@
        "imageProviderOrder",
        "opencodeCatalog",
        "lcppEnabled",
+       "agentEnabled",
        "expandThinking",
        "streamReplies",
        "assistantTitleSuggest",
@@ -12822,6 +12909,8 @@
        "assistantAutoPilot",
        "assistantAutoResume",
        "rateLimitAutoResume",
+       "codexRememberDefaults",
+       "claudeLimitResumeMode",
        "claudeAbortAutoResume",
        "assistantAutoCompact",
        "assistantAutoCompactTokens",
@@ -12872,7 +12961,8 @@
        "workItemRepoMap",
        "workingSets",
        "launchTemplates",
-       "launchHistory"
+       "launchHistory",
+       "railViewsOff"
       ],
       "set": {},
       "absent": [
@@ -12954,13 +13044,13 @@
   "light": {
    "theme": "light",
    "lang": "ja",
-   "style": "--lp-active-bg: #d8ccc0; --lp-hover-bg: #e7dacd; --topbar-bg: #dbe7fb; --topbar-accent: #3b82f6; --leftpane-bg: #f6e8da; --lp-accent: #e0964a; --viewer-bg: #fceef8; --viewer-accent: #d872c8;",
+   "style": "--lp-active-bg: #d8ccc0; --lp-hover-bg: #e7dacd; --topbar-bg: #dbe7fb; --topbar-accent: #3b82f6; --on-topbar-accent: #05070a; --topbar-accent-hover: color-mix(in srgb, #3b82f6 85%, #ffffff); --leftpane-bg: #f6e8da; --lp-accent: #e0964a; --on-lp-accent: #05070a; --lp-accent-hover: color-mix(in srgb, #e0964a 85%, #ffffff); --viewer-bg: #fceef8; --viewer-accent: #d872c8;",
    "cjk": "@font-face{font-family:\"AF CJK Ambiguous\";src:local(\"Meiryo\"), local(\"Noto Sans Mono CJK JP\"), local(\"Noto Sans CJK JP\"), local(\"Hiragino Kaku Gothic ProN\"), local(\"Yu Gothic\"), local(\"Meiryo\"), local(\"MS Gothic\");unicode-range:U+2160-217F, U+2460-24FF, U+3200-32FF;}@font-face{font-family:\"AF CJK Ambiguous Prose\";src:local(\"Meiryo\"), local(\"Noto Sans Mono CJK JP\"), local(\"Noto Sans CJK JP\"), local(\"Hiragino Kaku Gothic ProN\"), local(\"Yu Gothic\"), local(\"Meiryo\"), local(\"MS Gothic\");unicode-range:U+2160-217F, U+2460-24FF, U+3200-32FF, U+25A0-25FF, U+2600-26FF;}"
   },
   "dark": {
    "theme": "dark",
    "lang": "en",
-   "style": "--lp-active-bg: #20303a; --lp-hover-bg: #1b2730; --topbar-bg: #16263f; --topbar-accent: #3b82f6; --viewer-bg: #1d111a; --viewer-accent: #d872c8;",
+   "style": "--lp-active-bg: #20303a; --lp-hover-bg: #1b2730; --topbar-bg: #16263f; --topbar-accent: #3b82f6; --on-topbar-accent: #05070a; --topbar-accent-hover: color-mix(in srgb, #3b82f6 85%, #ffffff); --viewer-bg: #1d111a; --viewer-accent: #d872c8;",
    "cjk": null
   },
   "helpers": {

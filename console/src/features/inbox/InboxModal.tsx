@@ -11,7 +11,9 @@
 // are not inbox items: they come from the handoff store (GET /api/session-handoff-offers/received)
 // and expanding one renders the same HandoffOfferRow the shared view and the handoff dialog use,
 // so taking it over, declining and giving back behave exactly as there.
-import { useEffect, useMemo, useState } from "react";
+import { FieldLabel } from "../../ui/FieldLabel.tsx";
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
+import { lazy, Suspense, useEffect, useId, useMemo, useState } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -20,6 +22,7 @@ import { api, apiJSON, errText, type ApiError } from "../../core/api/client.ts";
 import { useT, type MsgKey } from "../../lib/i18n/index.ts";
 import { relTime } from "../../lib/intl.ts";
 import { useLaunchSeed, useLaunchTarget, useReposStore } from "../repos/store.ts";
+import { useSpaceLaunch } from "./spaceLaunch.ts";
 import { HandoffOfferRow } from "../sharing/HandoffOfferRow.tsx";
 import { refreshReceivedIfStale, senderLabel, useHandoffStore, type HandoffOffer } from "../sharing/handoffStore.ts";
 import {
@@ -101,6 +104,7 @@ export function InboxModal({ onClose }: { onClose: () => void }) {
   const received = receivedItems(items);
   const sent = sentItems(items);
   return (
+    <>
     <Modal title={tr("inbox.title")} onClose={onClose} className="inbox-modal">
       <div className="ui-modal-body">
         <div className="ui-seg choice-seg inbox-tabs" role="tablist">
@@ -110,7 +114,7 @@ export function InboxModal({ onClose }: { onClose: () => void }) {
               type="button"
               role="tab"
               aria-selected={tab === t}
-              className={"seg-btn" + (tab === t ? " active" : "")}
+              className={"seg-btn" + (tab === t ? " seg-btn--active" : "")}
               onClick={() => setTab(t)}
             >
               {tr(TAB_LABEL[t])}
@@ -133,6 +137,8 @@ export function InboxModal({ onClose }: { onClose: () => void }) {
         {tab === "settings" && <SettingsPane />}
       </div>
     </Modal>
+    <SpaceLaunchHost />
+    </>
   );
 }
 
@@ -181,7 +187,7 @@ function HandoffItem({ offer, onClose }: { offer: HandoffOffer; onClose: () => v
   const tr = useT();
   const [open, setOpen] = useState(false);
   return (
-    <li className="inbox-card" data-state="handoff">
+    <li className="ui-card inbox-card" data-state="handoff">
       <button type="button" className="inbox-card-head" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         <span className="inbox-kind inbox-kind-handoff">{tr("inbox.kind_handoff")}</span>
         <span className="inbox-who">{tr("inbox.from", { who: senderLabel(offer) })}</span>
@@ -228,7 +234,7 @@ export function ItemCard({ item }: { item: InboxItem }) {
       : tr("inbox.from", { who: personName(tr, item.sender) });
   const firstLine = item.body.split("\n", 1)[0];
   return (
-    <li className={"inbox-card" + (item.unseen ? " is-unseen" : "")} data-state={item.state || "dm"}>
+    <li className={"ui-card inbox-card" + (item.unseen ? " is-unseen" : "")} data-state={item.state || "dm"}>
       <button type="button" className="inbox-card-head" aria-expanded={open} onClick={expand}>
         <span className={"inbox-kind inbox-kind-" + item.kind}>{tr(isRequest ? "inbox.kind_request" : "inbox.kind_dm")}</span>
         {isRequest && item.state && <span className="inbox-state">{tr(STATE_LABEL[item.state])}</span>}
@@ -321,15 +327,48 @@ export function ItemCard({ item }: { item: InboxItem }) {
   );
 }
 
-/** The assignee's launch: pick a working copy, then the ordinary launch dialog opens with
- *  the request as its prompt. The CP checks the claim again before the session exists. */
+/** The place value that stands for "a space" in the launch picker; no working copy has this name. */
+const SPACE_PLACE = "\u0000space";
+
+// Loaded on first use: the space form carries the whole launch dialog, which the inbox has no
+// other reason to bring in.
+const SpaceLaunchModal = lazy(() => import("../repos/SpaceLaunchModal.tsx").then((m) => ({ default: m.SpaceLaunchModal })));
+
+/** The space launch dialog, hosted outside the request cards (see spaceLaunch.ts). Closes with the inbox. */
+export function SpaceLaunchHost() {
+  const request = useSpaceLaunch((s) => s.request);
+  useEffect(() => () => useSpaceLaunch.getState().close(), []);
+  if (!request) return null;
+  return (
+    <Suspense fallback={null}>
+      <SpaceLaunchModal
+        key={request.id}
+        prompt={request.body}
+        inboxItemId={request.id}
+        onClose={() => useSpaceLaunch.getState().close(request)}
+      />
+    </Suspense>
+  );
+}
+
+/** The assignee's launch: pick a working copy or a space, then the ordinary launch dialog (or the
+ *  space form) opens with the request as its prompt. The CP checks the claim again before the
+ *  session exists. A member without working copies starts in a space: that is the default then. */
 function LaunchRow({ item }: { item: InboxItem }) {
   const tr = useT();
   const toast = useToast();
   const repos = useReposStore((s) => s.repos);
-  const [repoName, setRepoName] = useState(() => repos[0]?.name || "");
+  // Empty = not chosen yet: the first working copy, or a space when there is none.
+  const [pick, setPick] = useState("");
+  const repoId = useId();
+  const place = pick || (repos[0]?.name ?? SPACE_PLACE);
+  const inSpace = place === SPACE_PLACE;
   const launch = () => {
-    const repo = repos.find((r) => r.name === repoName);
+    if (inSpace) {
+      useSpaceLaunch.getState().open({ id: item.id, body: item.body });
+      return;
+    }
+    const repo = repos.find((r) => r.name === place);
     if (!repo?.path) {
       toast(tr("inbox.launch_no_repo"));
       return;
@@ -340,19 +379,20 @@ function LaunchRow({ item }: { item: InboxItem }) {
   };
   return (
     <div className="inbox-launch">
-      <label className="ui-field">
-        <span className="ui-field-label">{tr("inbox.launch_repo")}</span>
-        <select value={repoName} onChange={(e) => setRepoName(e.target.value)}>
+      <div className="ui-field">
+        <FieldLabel htmlFor={repoId} info={tr("inbox.launch_hint")}>
+          {tr("inbox.launch_repo")}
+        </FieldLabel>
+        <select id={repoId} value={place} onChange={(e) => setPick(e.target.value)}>
           {repos.map((r) => (
             <option key={r.name} value={r.name}>
               {r.name}
             </option>
           ))}
+          <option value={SPACE_PLACE}>{tr("inbox.launch_space")}</option>
         </select>
-      </label>
-      {repos.length === 0 && <p className="ui-field-hint inbox-warn">{tr("inbox.launch_no_repo")}</p>}
-      <p className="ui-field-hint">{tr("inbox.launch_hint")}</p>
-      <Button variant="primary" disabled={!repoName} onClick={launch}>
+      </div>
+      <Button variant="primary" onClick={launch}>
         <Icon name="run" /> {tr("inbox.launch")}
       </Button>
     </div>
@@ -372,11 +412,11 @@ function PRLink({ item }: { item: InboxItem }) {
     <div className="inbox-pr">
       <label className="ui-field">
         <span className="ui-field-label">{tr("inbox.pr_url")}</span>
-        <input type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://" />
+        <input {...NO_AUTOFILL} type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://" />
       </label>
       <label className="ui-field">
         <span className="ui-field-label">{tr("inbox.pr_branch")}</span>
-        <input value={branch} onChange={(e) => setBranch(e.target.value)} />
+        <input {...NO_AUTOFILL} value={branch} onChange={(e) => setBranch(e.target.value)} />
       </label>
       <Button small onClick={() => void save()}>
         {tr("inbox.pr_save")}
@@ -410,7 +450,7 @@ function MemberPicker({ chosen, onChange, max }: { chosen: InboxPerson[]; onChan
     <div className="inbox-picker">
       <ul className="inbox-chips">
         {chosen.map((c) => (
-          <li key={c.userKey} className="inbox-chip">
+          <li key={c.userKey} className="ui-chip inbox-chip">
             {c.email || c.userKey}
             <button type="button" aria-label={tr("inbox.remove")} onClick={() => onChange(chosen.filter((x) => x.userKey !== c.userKey))}>
               <Icon name="close" />
@@ -418,7 +458,7 @@ function MemberPicker({ chosen, onChange, max }: { chosen: InboxPerson[]; onChan
           </li>
         ))}
       </ul>
-      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={tr("inbox.compose_search")} aria-label={tr("inbox.compose_search")} />
+      <input {...NO_AUTOFILL} value={q} onChange={(e) => setQ(e.target.value)} placeholder={tr("inbox.compose_search")} aria-label={tr("inbox.compose_search")} />
       {full && <p className="ui-field-hint">{tr("inbox.compose_max_recipients", { max: String(max) })}</p>}
       <ul className="inbox-hits">
         {hits
@@ -477,7 +517,7 @@ function Compose({ onSent }: { onSent: () => void }) {
         <span className="ui-field-label">{tr("inbox.compose_kind")}</span>
         <div className="ui-seg choice-seg">
           {(["request", "dm"] as const).map((k) => (
-            <button key={k} type="button" className={"seg-btn" + (kind === k ? " active" : "")} onClick={() => setKind(k)}>
+            <button key={k} type="button" className={"seg-btn" + (kind === k ? " seg-btn--active" : "")} onClick={() => setKind(k)}>
               {tr(k === "dm" ? "inbox.kind_dm" : "inbox.kind_request")}
             </button>
           ))}
@@ -487,20 +527,21 @@ function Compose({ onSent }: { onSent: () => void }) {
         <span className="ui-field-label">{tr("inbox.compose_to")}</span>
         <MemberPicker chosen={to} onChange={setTo} max={INBOX_MAX_RECIPIENTS} />
       </div>
-      <label className="ui-field">
-        <span className="ui-field-label">{tr("inbox.compose_body")}</span>
-        <textarea rows={6} value={body} onChange={(e) => setBody(e.target.value)} />
+      <div className="ui-field">
+        <FieldLabel htmlFor="inbox-compose-body" info={tr("inbox.compose_agents_note")}>
+          {tr("inbox.compose_body")}
+        </FieldLabel>
+        <textarea {...NO_AUTOFILL} id="inbox-compose-body" rows={6} value={body} onChange={(e) => setBody(e.target.value)} />
         <span className={"ui-field-hint" + (bytes > INBOX_BODY_MAX_BYTES ? " inbox-warn" : "")}>
           {tr("inbox.compose_bytes", { n: String(bytes), max: String(INBOX_BODY_MAX_BYTES) })}
         </span>
-      </label>
+      </div>
       <label className="inbox-check">
         <input type="checkbox" checked={!!recipe} onChange={(e) => setRecipe(e.target.checked ? emptyRecipe() : null)} />
         <span>{tr("inbox.attach_recipe")}</span>
       </label>
       {recipe && <RecipeEditor value={recipe} onChange={setRecipe} />}
       <SessionAttachEditor value={sessions} recipients={to} onChange={setSessions} />
-      <p className="ui-field-hint">{tr("inbox.compose_agents_note")}</p>
       {err && (
         <p className="ui-field-hint inbox-warn" role="alert">
           {err}
@@ -554,7 +595,7 @@ function SettingsPane() {
             <button
               key={v}
               type="button"
-              className={"seg-btn" + (s.acceptFrom === v ? " active" : "")}
+              className={"seg-btn" + (s.acceptFrom === v ? " seg-btn--active" : "")}
               onClick={() => setS({ ...s, acceptFrom: v })}
             >
               {tr(v === "tenant" ? "inbox.accept_tenant" : "inbox.accept_chosen")}
@@ -568,11 +609,12 @@ function SettingsPane() {
           <MemberPicker chosen={s.allowed} onChange={(allowed) => setS({ ...s, allowed })} />
         </div>
       )}
-      <label className="inbox-check">
-        <input type="checkbox" checked={s.dnd} onChange={(e) => setS({ ...s, dnd: e.target.checked })} />
-        <span>{tr("inbox.settings_dnd")}</span>
-      </label>
-      <p className="ui-field-hint">{tr("inbox.settings_handoff_note")}</p>
+      <div className="ui-field">
+        <FieldLabel plain className="inbox-check" info={tr("inbox.settings_handoff_note")}>
+          <input type="checkbox" checked={s.dnd} onChange={(e) => setS({ ...s, dnd: e.target.checked })} />
+          <span>{tr("inbox.settings_dnd")}</span>
+        </FieldLabel>
+      </div>
       <div className="inbox-actions">
         <Button variant="primary" onClick={() => void save()}>
           {tr("inbox.settings_save")}

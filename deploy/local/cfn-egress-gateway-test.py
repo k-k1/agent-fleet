@@ -37,6 +37,10 @@ parses. So this fails when
     host verification refuses S3, ECR and STS, #2759), the relay and Squid disagree on its
     two ports, Squid trusts a PROXY header from anything but loopback, or the relay is not
     installed, started, or run as squid;
+  - the user data resolves the hot-attached interface before udev has renamed it (eth0 -> ens6,
+    #4211): the slice from the MAC lookup to `networkctl reconfigure` is run under bash with stub
+    ip / udevadm / networkctl, and must end on the final name in /etc/af-egress/dev, in the
+    drop-in directory and in the reconfigure call, whichever udev settle call the rename lands on;
   - af-egress-install stops retrying within a minute before the agent has its first policy
     (a missing configuration or token, or no policy yet), or the 10-minute timer that picks up
     releases goes away (#2758).
@@ -48,7 +52,9 @@ exit 0 pass, 1 a check failed, 2 the check could not run.
 import copy
 import os
 import re
+import subprocess
 import sys
+import tempfile
 
 try:
     import yaml
@@ -150,6 +156,7 @@ def check(net, ingress, platform, doc_lines):
         elif res[rid].get("Condition") != cond:
             f.append("%s is not behind %s" % (rid, cond))
     f += check_eip(net)
+    f += check_cost_role(net)
     for oid in ("EgressProxyAddr", "EgressTokenSecretArn", "GatewayEipAddress"):
         if net.get("Outputs", {}).get(oid, {}).get("Condition") != "GatewayOn":
             f.append("output %s exists without GatewayOn" % oid)
@@ -164,8 +171,23 @@ def check(net, ingress, platform, doc_lines):
         if rt != "WorkspaceRt" and names_eni:
             f.append("%s puts route table %s through the gateway" % (rid, rt))
     ws = (res.get("WorkspaceDefaultRoute") or {}).get("Properties") or {}
-    if ws.get("NetworkInterfaceId") != {"!If": ["GatewayOn", {"!Ref": "GatewayEni"}, {"!Ref": "AWS::NoValue"}]}:
-        f.append("WorkspaceDefaultRoute does not target GatewayEni under GatewayOn")
+    # The route moves to the gateway only when GatewayRouteEnabled says so (#4399): the switch is
+    # two deploys, so the CP can take the new token (update.sh) while workspaces still use the NAT.
+    # Without that split the gateway agent is refused until the CP rolls, and its closed
+    # bootstrap mode cuts every workspace off.
+    if ws.get("NetworkInterfaceId") != {"!If": ["GatewayRouteOn", {"!Ref": "GatewayEni"}, {"!Ref": "AWS::NoValue"}]}:
+        f.append("WorkspaceDefaultRoute does not target GatewayEni under GatewayRouteOn")
+    if ws.get("NatGatewayId") != {"!If": ["GatewayRouteOn", {"!Ref": "AWS::NoValue"}, {"!Ref": "Nat"}]}:
+        f.append("WorkspaceDefaultRoute leaves the NAT under GatewayRouteOn only")
+    if conds.get("GatewayRouteOn") != {"!And": [{"!Condition": "GatewayOn"},
+                                                {"!Equals": [{"!Ref": "GatewayRouteEnabled"}, "true"]}]}:
+        f.append("GatewayRouteOn is not GatewayOn and GatewayRouteEnabled == true")
+    gr = params.get("GatewayRouteEnabled", {})
+    if gr.get("Default") != "true" or set(gr.get("AllowedValues", [])) != {"true", "false"}:
+        f.append("GatewayRouteEnabled does not default to true (or offers other values)")
+    if (res.get("GatewayEni") or {}).get("Condition") != "GatewayOn" or \
+            (res.get("EgressTokenSecret") or {}).get("Condition") != "GatewayOn":
+        f.append("the interface and the token must exist with the gateway, whatever GatewayRouteEnabled says")
 
     # Security groups.
     sg = (res.get("GatewaySg") or {}).get("Properties") or {}
@@ -302,6 +324,78 @@ def check(net, ingress, platform, doc_lines):
     f += check_relay(ud)
     f += check_tcp_relay(ud)
     f += check_first_policy(ud)
+    f += check_dev_rename(ud)
+    return f
+
+
+_RENAME_RUNS = {}  # slice -> findings: ~100 controls share the same slice, and each run forks bash
+
+
+def check_dev_rename(ud):
+    """#4211: run the user data's interface steps against an interface that is renamed late."""
+    start = ud.find("settle_dev() {")
+    end_marker = 'networkctl reconfigure "$DEV"\n'
+    end = ud.find(end_marker)
+    if start < 0 or end < 0 or end < start:
+        return ["user data has no settle_dev ... networkctl reconfigure slice to run"]
+    seg = ud[start:end + len(end_marker)].replace("/etc/", "$T/etc/")
+    if seg not in _RENAME_RUNS:
+        _RENAME_RUNS[seg] = _run_dev_rename(seg)
+    return _RENAME_RUNS[seg]
+
+
+def _run_dev_rename(seg):
+    f = []
+    # block mode: the rename lands on the Nth `udevadm settle` (settle waits for it) or, failing
+    # that, on the 4th `ip` call: 1 = the first lookup already sees it, 2 and 3 = only a later
+    # lookup does (the drop-in is then placed under the old name and redone).
+    # time mode: settle times out (exit 1) until the rename, which lands on the Kth call of any stub
+    # (6-8 = after the last lookup, before or at networkctl reconfigure): a name read while settle
+    # said "not empty" must not be trusted.
+    for mode, n in (("block", 1), ("block", 2), ("block", 3), ("time", 6), ("time", 7), ("time", 8)):
+        with tempfile.TemporaryDirectory() as t:
+            bin_ = os.path.join(t, "bin")
+            os.mkdir(bin_)
+            tick = 'a=$(cat "$T/all" 2>/dev/null || echo 0); a=$((a+1)); echo $a > "$T/all"; ' \
+                   '[ "$MODE" = time ] && [ $a -ge "$RENAME_AT" ] && touch "$T/renamed"; '
+            stubs = {
+                "sleep": "exit 0",
+                "udevadm": tick + 'c=$(cat "$T/n" 2>/dev/null || echo 0); echo $((c+1)) > "$T/n"; '
+                           '[ "$MODE" = block ] && [ $((c+1)) -ge "$RENAME_AT" ] && touch "$T/renamed"; '
+                           '[ "$MODE" = block ] || [ -e "$T/renamed" ]',
+                "ip": tick + 'c=$(cat "$T/ipn" 2>/dev/null || echo 0); echo $((c+1)) > "$T/ipn"; '
+                      '[ "$MODE" = block ] && [ $((c+1)) -ge 4 ] && touch "$T/renamed"; '
+                      'if [ -e "$T/renamed" ]; then dev=ens6; else dev=eth0; fi; '
+                      'echo "1: lo: <LOOPBACK> link/loopback 00:00:00:00:00:00"; '
+                      'echo "3: $dev: <BROADCAST> link/ether $MAC brd ff:ff:ff:ff:ff:ff"',
+                "networkctl": tick + 'if [ "$1" = reconfigure ]; then cur=eth0; [ -e "$T/renamed" ] && cur=ens6; '
+                              '[ "$2" = "$cur" ] || { echo "networkctl reconfigure $2: No such device" >&2; exit 1; }; '
+                              'echo "$2" > "$T/reconfigured"; fi; exit 0',
+            }
+            for name, body in stubs.items():
+                path = os.path.join(bin_, name)
+                with open(path, "w") as fh:
+                    fh.write("#!/bin/bash\n" + body + "\n")
+                os.chmod(path, 0o755)
+            script = "set -euxo pipefail\nmkdir -p \"$T/etc\"\n" + seg
+            env = dict(os.environ, T=t, MAC="02:aa:bb:cc:dd:ee", RENAME_AT=str(n), MODE=mode,
+                       PATH=bin_ + ":" + os.environ["PATH"])
+            try:
+                r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60)
+            except subprocess.TimeoutExpired:
+                f.append("interface steps hang (%s rename at %d)" % (mode, n))
+                continue
+            def read(rel):
+                try:
+                    with open(os.path.join(t, rel)) as fh:
+                        return fh.read().strip()
+                except OSError:
+                    return None
+            if r.returncode != 0:
+                f.append("interface steps fail when udev renames (%s, %d): %s" % (mode, n, r.stderr.strip().splitlines()[-1:]))
+            elif read("etc/af-egress/dev") != "ens6" or read("reconfigured") != "ens6" \
+                    or not os.path.exists(os.path.join(t, "etc/systemd/network/70-ens6.network.d/zz-af-egress.conf")):
+                f.append("interface steps end on the wrong name when udev renames (%s, %d)" % (mode, n))
     return f
 
 
@@ -436,6 +530,34 @@ def check_hardening(ud):
     unit = ud.split("af-egress-route.service <<EOF", 1)[-1].split("\nEOF", 1)[0]
     if "WantedBy=multi-user.target" not in unit or "systemctl enable --now af-egress-route.service" not in ud:
         f.append("the default-route check does not run on every boot")
+    return f
+
+
+def check_cost_role(net):
+    """#4440: what the gateway bills carries af-role: egress-gateway (the cost view's own row).
+
+    The instance, its root volume, its device-0 interface, GatewayEni and a GatewayEip this stack creates. Never the NAT
+    gateway or NatEip: they serve the CP and the slots too, so a role there would mislabel them.
+    """
+    f = []
+    res = net["Resources"]
+    want = {"Key": "af-role", "Value": "egress-gateway"}
+
+    def tagged(tags):
+        return want in (tags or [])
+
+    props = lambda rid: res.get(rid, {}).get("Properties", {})
+    for rid in ("GatewayEni", "GatewayEip"):
+        if not tagged(props(rid).get("Tags")):
+            f.append("%s lacks the af-role: egress-gateway tag (its cost lands under 'No role tag')" % rid)
+    specs = {t.get("ResourceType"): t.get("Tags") for t in
+             props("GatewayLaunchTemplate").get("LaunchTemplateData", {}).get("TagSpecifications", [])}
+    for kind in ("instance", "volume", "network-interface"):  # the last is device 0; believed to carry the boot-time public IPv4 charge (unverified, #4440)
+        if not tagged(specs.get(kind)):
+            f.append("the launch template's %s tags lack af-role: egress-gateway" % kind)
+    for rid in ("Nat", "NatEip"):
+        if any(t.get("Key") == "af-role" for t in props(rid).get("Tags") or []):
+            f.append("%s carries af-role, but it also serves the CP and the slots" % rid)
     return f
 
 
@@ -602,6 +724,16 @@ def main():
     def r(t):
         return t["Resources"]
 
+    def untag(tags):
+        # Drop the af-role tag by value, so a reordered tag list cannot make a control fail for
+        # another reason.
+        tags[:] = [x for x in tags if x.get("Key") != "af-role"]
+
+    def untag_spec(t, kind):
+        for sp in r(t)["GatewayLaunchTemplate"]["Properties"]["LaunchTemplateData"]["TagSpecifications"]:
+            if sp.get("ResourceType") == kind:
+                untag(sp["Tags"])
+
     def role_stmts(t):
         return r(t)["GatewayRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
 
@@ -640,6 +772,17 @@ def main():
         ("secret output without a condition", m(lambda t: t["Outputs"]["EgressTokenSecretArn"].pop("Condition"))),
         ("private route table through the gateway", m(private_via_gateway)),
         ("workspace route not on the gateway", m(lambda t: r(t)["WorkspaceDefaultRoute"]["Properties"].pop("NetworkInterfaceId"))),
+        ("route ignores GatewayRouteEnabled", m(lambda t: r(t)["WorkspaceDefaultRoute"]["Properties"].update(
+            NetworkInterfaceId={"!If": ["GatewayOn", {"!Ref": "GatewayEni"}, {"!Ref": "AWS::NoValue"}]}))),
+        ("NAT dropped by GatewayOn alone", m(lambda t: r(t)["WorkspaceDefaultRoute"]["Properties"].update(
+            NatGatewayId={"!If": ["GatewayOn", {"!Ref": "AWS::NoValue"}, {"!Ref": "Nat"}]}))),
+        ("GatewayRouteEnabled defaults to false", m(lambda t: t["Parameters"]["GatewayRouteEnabled"].update(Default="false"))),
+        ("GatewayRouteOn without GatewayOn", m(lambda t: t["Conditions"].update(
+            GatewayRouteOn={"!Equals": [{"!Ref": "GatewayRouteEnabled"}, "true"]}))),
+        ("GatewayRouteEnabled inverted", m(lambda t: t["Conditions"].update(GatewayRouteOn={"!And": [
+            {"!Condition": "GatewayOn"}, {"!Equals": [{"!Ref": "GatewayRouteEnabled"}, "false"]}]}))),
+        ("interface waits for the route switch", m(lambda t: r(t)["GatewayEni"].update(Condition="GatewayRouteOn"))),
+        ("token waits for the route switch", m(lambda t: r(t)["EgressTokenSecret"].update(Condition="GatewayRouteOn"))),
         ("gateway open to the VPC", m(lambda t: r(t)["GatewaySg"]["Properties"]["SecurityGroupIngress"][0].update(CidrIp="10.20.0.0/16"))),
         ("gateway open to the internet", m(lambda t: r(t)["GatewaySg"]["Properties"]["SecurityGroupIngress"].append(
             {"IpProtocol": "tcp", "FromPort": 3128, "ToPort": 3128, "CidrIp": "0.0.0.0/0"}))),
@@ -652,6 +795,12 @@ def main():
         ("host interface takes inbound", m(lambda t: r(t)["GatewayHostSg"]["Properties"].update(
             SecurityGroupIngress=[{"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "CidrIp": "0.0.0.0/0"}]))),
         ("source/dest check on", m(lambda t: r(t)["GatewayEni"]["Properties"].update(SourceDestCheck=True))),
+        ("gateway interface untagged", m(lambda t: untag(r(t)["GatewayEni"]["Properties"]["Tags"]))),
+        ("gateway address untagged", m(lambda t: r(t)["GatewayEip"]["Properties"].update(Tags=[]))),
+        ("root volume untagged", m(lambda t: untag_spec(t, "volume"))),
+        ("device-0 interface untagged", m(lambda t: untag_spec(t, "network-interface"))),
+        ("instance untagged", m(lambda t: untag_spec(t, "instance"))),
+        ("NAT address tagged as the gateway", m(lambda t: r(t)["NatEip"]["Properties"].setdefault("Tags", []).append({"Key": "af-role", "Value": "egress-gateway"}))),
         ("IMDSv1 allowed", m(lambda t: r(t)["GatewayLaunchTemplate"]["Properties"]["LaunchTemplateData"]["MetadataOptions"].update(HttpTokens="optional"))),
         ("two instances", m(lambda t: r(t)["GatewayAsg"]["Properties"].update(MaxSize="2"))),
         ("paused group with MaxSize 0 under the rolling update", m(lambda t: r(t)["GatewayAsg"]["Properties"].update(MaxSize={"!If": ["GatewayUp", "1", "0"]}))),
@@ -724,6 +873,11 @@ def main():
         ("install succeeds without a policy", m(lambda t: set_ud(t, lambda s: s.replace("sleep 2; done\nexit 1\nEOF", "sleep 2; done\nEOF")))),
         ("bootstrap file taken for a policy", m(lambda t: set_ud(t, lambda s: s.replace("grep -q '^# mode: '", "grep -q '^# '")))),
         ("release timer gone", m(lambda t: set_ud(t, lambda s: s.replace("OnUnitInactiveSec=10min", "OnUnitInactiveSec=30s")))),
+        ("settle timeout ignored", m(lambda t: set_ud(t, lambda s: s.replace(
+            "udevadm settle --timeout=60 &&", "udevadm settle --timeout=60 || true;")))),
+        ("no udev settle before the lookup", m(lambda t: set_ud(t, lambda s: s.replace("udevadm settle --timeout=60 &&", "true &&")))),
+        ("name not re-resolved after the drop-in", m(lambda t: set_ud(t, lambda s: s.replace(
+            'if [ "$DEV" != "$OLD" ]; then place_dropin; fi\n', "")))),
         ("route check only on first boot", m(lambda t: set_ud(t, lambda s: s.replace(
             "[Install]\nWantedBy=multi-user.target\nEOF\nsystemctl daemon-reload\nsystemctl enable --now af-egress-route.service", "EOF\nsystemctl daemon-reload\nsystemctl enable --now af-egress-route.service")))),
     ]

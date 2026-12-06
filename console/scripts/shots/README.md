@@ -20,7 +20,7 @@ node console/scripts/shots/capture.mjs --locale en
 - `capture.mjs` starts the stub, drives headless Chromium over raw CDP (Node 22's
   global `WebSocket` — no Playwright/Puppeteer), seeds `localStorage` the way a
   returning user's browser would look (locale, theme, the saved pane layout, rail
-  section fold state), then screenshots each scene as WebP at `deviceScaleFactor: 2`.
+  section fold state, the left-pane view `af-left-view` picked by `railViewOf`), then screenshots each scene as WebP at `deviceScaleFactor: 2`.
 - Scenes live at the top of `capture.mjs`: a pane layout + a viewport, optionally a
   `settings` section to pre-select and an `action` snippet evaluated after boot (the
   launch-dialog scene clicks its way into the agent picker; the usage scene opens
@@ -94,7 +94,7 @@ node console/scripts/shots/capture.mjs --locale ja --only overview,fleetgraph --
 node console/scripts/shots/capture.mjs --locale en --only overview,fleetgraph --out guide/assets
 ```
 
-The container is shared, so pass `--port` / `--cdp-port` that nothing else is listening on.
+The container is shared, so pass a `--port` that nothing else is listening on. Chromium takes a free debugging port of its own (port 0, read back from `DevToolsActivePort`) and a per-run profile removed at exit; `--cdp-port` no longer exists. `--no-sandbox` is off unless you set `SHOTS_NO_SANDBOX=1` (or pass `--no-sandbox`), for hosts that cannot create the sandbox.
 
 Scenes marked `guide: true` are for the rewritten guide and the public docs site (ADR 0131). The
 default run skips them, so name them in `--only` and pass `--out`. A scene with its own stub data (`stubEnv`:
@@ -128,7 +128,7 @@ node console/scripts/shots/capture.mjs --locale ja --theme light --only team-han
 node console/scripts/shots/capture.mjs --locale ja --theme light --only chatpages-chat --out <dir>  # and every other chatpages-* scene, one per run
 node console/scripts/shots/capture.mjs --locale ja --theme light --only outside-token-issued --out <dir>  # and outside-apps, one per run
 node console/scripts/shots/capture.mjs --locale ja --theme light --only admin-audit --out <dir>  # and admin-usage-monthly, admin-mcp-form, admin-ext-memory, admin-watch-sources, one per run
-node console/scripts/shots/capture.mjs --locale ja --theme light --only settings-display --out <dir>  # and settings-notifications, settings-tts, one per run
+node console/scripts/shots/capture.mjs --locale ja --theme light --only settings-display --out <dir>  # and settings-notifications, settings-push-origins, settings-tts, one per run
 node console/scripts/shots/capture.mjs --locale ja --theme light --only start-tour,start-palette,start-appearance,start-phone --out <dir>
 node console/scripts/shots/capture.mjs --locale ja --theme light --only start-welcome --out <dir>  # and start-restart, one per run
 node console/scripts/shots/capture.mjs --locale ja --theme light --only memio-hub --out <dir>  # and memio-snapshots, memio-external, one per run
@@ -143,6 +143,54 @@ node console/scripts/shots/capture.mjs --locale ja --theme light --only operate-
   the whole page.
 - `stubEnv` changes what `server.mjs` serves for the whole run. `aws-toast` adds a pending login
   request, whose toast would cover every other scene, so a scene like that has to run on its own.
+
+## Model access scenes
+
+Tenant settings › Model access and Admin › Deployment › Model access, in the states a change to
+those pages is judged by (#4380). They are for before/after pictures in a pull request, not for
+`docs/img/`, so write them under `$AF_WORK_DIR` and run each on its own:
+
+```bash
+node console/scripts/shots/capture.mjs --locale ja --theme light --only mpol-tenant-provided --out "$AF_WORK_DIR/shots" --port <free>
+```
+
+| Scene | State |
+|---|---|
+| `mpol-tenant-open` | every layer unrestricted; the CP has no provided routes |
+| `mpol-tenant-hidden` | a ceiling, a cap and the tenant's rule hide harnesses; no provided routes |
+| `mpol-tenant-notgranted` | the operator allows Bedrock only; a provided route exists, not granted to the tenant |
+| `mpol-tenant-provided` | restricted as above, and granted the provided route: six members, budgets and spend |
+| `mpol-tenant-provided-phone` | the same at 390×844 |
+| `mpol-tenant-restrictions` | the Restrictions tab (the tenant's rule editor) under the restricted layers |
+| `mpol-tenant-super` | the tenant's Restrictions tab opened by the deployment administrator (the cap card) |
+| `mpol-admin-overview` | the admin overview under a ceiling, with a registered source |
+| `mpol-admin-deployment` | the admin editor for all tenants under an operator setting |
+| `mpol-admin-open` | the admin page, every layer unrestricted, no provided routes (its verify needs the tenants table, so it shoots builds from #4380 P-8 on) |
+| `mpol-admin-provided` | a ceiling, a cap on Demo Team, a registered source granted to it |
+| `mpol-admin-nosource` | a deployment rule without subscriptions, no source registered |
+
+- A scene with a `view` opens that tab of the page (`provided`, `tenants`); on a build from before
+  the pages had tabs the click finds nothing and the whole page is drawn, so one scene shoots
+  both sides of a change. The notgranted, provided and phone scenes open the provided tab, and
+  `mpol-admin-open` the per-tenant one.
+- `mpol-guide-*` are the guide's pictures: the open view's panel alone, without the first-screen
+  file, written with `--out guide/assets` (ja and en, light, one scene per run).
+- Each writes `<scene>-first-<locale>-light.webp`, the screen an administrator opens on, and
+  `<scene>-<locale>-light.webp`, the whole modal grown to its content (`unfold`).
+- They run with the desktop pointer flags (`desktop: true`), so hover-only controls stay hidden.
+- The answers are not hand-written. `model-access/*.json` are generated by the CP's real handlers:
+  the rule layers are written through the PUT routes and read back through the GETs, and the
+  provided-route spend is admitted and settled through the store. Each `go test` compares the
+  files with what the handlers answer now, so a wire change fails there, not in a picture.
+  Regenerate them after such a change and commit the diff:
+
+  ```bash
+  (cd control-plane && go test -run TestShotFixturesProvided -update-shot-fixtures .)
+  (cd control-plane && go test -run TestShotFixturesPolicy -update-shot-fixtures ./internal/routepolicysrv/)
+  ```
+
+- The stub refuses every write on these paths (`shot_read_only`), so a scene that presses Save
+  shows the page's inline refusal with the edits kept.
 
 ## Demo recordings
 

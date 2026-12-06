@@ -4,6 +4,7 @@
 // "the transport decides which half is sent", the CLI-narrowest name charset — are
 // pinned by unit tests instead of only by a running browser.
 
+import type { ApiError } from "../../../core/api/client.ts";
 import { tMaybe } from "../../../lib/i18n/index.ts";
 import { FALLBACK_KIND_FACTS, catalogKinds, kindFacts, useKindCatalogVersion } from "../../../agents/kindCatalog.ts";
 import { SESSION_KINDS, type SessionKind } from "../../../types/session.ts";
@@ -46,6 +47,9 @@ export const BEARER_MASKED_RE = /^bearer\s+\*\*\*$/i;
 // (codex writes the name as a TOML bare key).
 export const NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/;
 
+import { asRefusal } from "./mcpOAuth.ts";
+import type { Refusal } from "./mcpOAuth.ts";
+
 export interface McpServer {
   id: string;
   name: string;
@@ -69,6 +73,10 @@ export interface McpServer {
   // credential (docs/log/48 §5.2). Such a row is the one tenant row whose content a member
   // may write — through PUT /mcp-servers/{id}/secrets, not the normal edit path.
   userSecret?: boolean;
+  // OAuth: the tenant's pre-registered client (no secret is sent) and the scopes the definition asks
+  // for. A tenant fetch can change either without changing the id, URL or enabled state.
+  oauthClient?: { issuer: string; clientId: string; confidential?: boolean };
+  scopes?: string[];
   // Derived server-side (the Console must not recompute them): may this member edit
   // the row, and does it have everything it needs to actually start.
   editable: boolean;
@@ -136,6 +144,9 @@ export interface ProbeResult {
   params?: Record<string, string>;
   detail?: string;
   oauth?: OAuthReport;
+  // Why the upstream refused an authenticated tools/list sent with the member's sign-in, next to ok
+  // (the unauthenticated listing worked). Only when the definition has a grant.
+  refusal?: Refusal;
   elapsedMs: number;
 }
 
@@ -160,10 +171,15 @@ export const isOAuthRequired = (p: ProbeResult): boolean => !p.ok && p.oauth?.re
 // CP/Agent refused is an error ENVELOPE (`error` is an object with a code); a probe's own
 // failure also has a string `error`, and for an OAuth-protected server it rides together with
 // the `oauth` report, which must not be thrown away as if the request had failed.
-export const probeOfAnswer = (res: any, errMsg: (e: unknown) => string): ProbeResult =>
+export const probeOfAnswer = (
+  res: ProbeResult | { error: ApiError } | null,
+  errMsg: (e: ApiError) => string,
+): ProbeResult =>
   res && res.error && typeof res.error === "object"
     ? { ok: false, toolCount: 0, elapsedMs: 0, error: errMsg(res.error) }
-    : (res as ProbeResult);
+    : res && (res as ProbeResult).refusal
+      ? { ...(res as ProbeResult), refusal: asRefusal((res as ProbeResult).refusal) }
+      : (res as ProbeResult);
 
 export interface KV {
   k: string;
@@ -477,6 +493,16 @@ export interface TenantServer {
   // The client the tenant registered at the server's authorization server, if any. A stored
   // secret comes back as MASKED; none at all means a public client.
   oauth_client?: { issuer: string; client_id: string; client_secret?: string };
+  // OAuth only: the scopes the sign-in requests instead of what the server names (ADR 0146).
+  scopes?: string[];
+  elicitation?: "relay";
+  // OAuth only: the name the shared sign-in these servers are in is shown under. Display only.
+  group_label?: string;
+  // OAuth only: each member's tool calls a day through the relay (ADR 0149 decision 5). Absent
+  // = no limit.
+  daily_call_limit?: number;
+  // Raised by every change; compared with the revision each member's Agent adopted.
+  revision?: number;
   created_by?: string;
   updated_at?: string;
 }
@@ -512,6 +538,14 @@ export interface TenantForm {
   // stored secret only for the same pair, so changing either needs the secret typed again.
   oauthOrigIssuer: string;
   oauthOrigClientId: string;
+  // OAuth only: the definition's scopes as typed, separated by spaces or newlines. Empty = the
+  // sign-in requests what the server names.
+  oauthScopes: string;
+  relayElicitation: boolean;
+  // OAuth only: the name of the shared sign-in, as typed. Empty = unnamed.
+  groupLabel: string;
+  // OAuth only: the per-member daily call limit, as typed. Empty = no limit.
+  dailyCallLimit: string;
 }
 
 export const emptyTenantForm = (): TenantForm => ({
@@ -537,6 +571,10 @@ export const emptyTenantForm = (): TenantForm => ({
   oauthSecretDrop: false,
   oauthOrigIssuer: "",
   oauthOrigClientId: "",
+  oauthScopes: "",
+  relayElicitation: false,
+  groupLabel: "",
+  dailyCallLimit: "",
 });
 
 export const tenantFormOf = (s: TenantServer): TenantForm => ({
@@ -562,6 +600,10 @@ export const tenantFormOf = (s: TenantServer): TenantForm => ({
   oauthSecretDrop: false,
   oauthOrigIssuer: s.oauth_client?.issuer || "",
   oauthOrigClientId: s.oauth_client?.client_id || "",
+  oauthScopes: (s.scopes || []).join("\n"),
+  relayElicitation: s.auth === "oauth" && s.elicitation === "relay",
+  groupLabel: s.auth === "oauth" ? s.group_label || "" : "",
+  dailyCallLimit: s.auth === "oauth" && s.daily_call_limit ? String(s.daily_call_limit) : "",
 });
 
 // urlMoved mirrors the control plane's urlHostChanged: another host, another effective port
@@ -631,6 +673,26 @@ const tenantOAuthClient = (f: TenantForm) => {
   return { issuer: f.oauthIssuer.trim(), client_id: f.oauthClientId.trim(), client_secret: secret };
 };
 
+// tenantScopes is the scope list a tenant body carries: the typed tokens, OAuth only. Only ASCII
+// whitespace separates (space, tab, LF, VT, FF, CR), so another space character such as NBSP stays
+// inside a token, where tenantScopesValid refuses it the way the control plane would.
+export const tenantScopes = (f: TenantForm): string[] =>
+  f.auth === "oauth" ? f.oauthScopes.split(/[\x09-\x0d\x20]+/).filter((s) => s !== "") : [];
+
+// MAX_SCOPE_LEN is the Agent's bound on an authorization request's scope parameter.
+const MAX_SCOPE_LEN = 1024;
+const OFFLINE_ACCESS = "offline_access";
+
+// tenantScopesValid mirrors validDefScopes (control plane and Agent): each scope is visible ASCII
+// without a quote, a backslash or a comma, and the list fits in MAX_SCOPE_LEN with offline_access
+// appended. The control plane refuses anything else with mcp_oauth_scopes_invalid.
+export const tenantScopesValid = (f: TenantForm): boolean => {
+  const scopes = tenantScopes(f);
+  if (!scopes.every((s) => /^[\x21\x23-\x2b\x2d-\x5b\x5d-\x7e]+$/.test(s))) return false;
+  const joined = scopes.join(" ").length;
+  return (scopes.includes(OFFLINE_ACCESS) ? joined : joined + OFFLINE_ACCESS.length + 1) <= MAX_SCOPE_LEN;
+};
+
 // OAuth distributes no credential, so "each member supplies the value" has nothing to apply to:
 // the form hides the choice and the body never sends it with OAuth (the CP refuses the pair).
 export const tenantUserSecret = (f: TenantForm): boolean => f.userSecret && f.auth !== "oauth";
@@ -654,7 +716,27 @@ export const bodyOfTenant = (f: TenantForm, tenantSlug: string): Record<string, 
   user_secret: tenantUserSecret(f),
   ...(f.auth === "oauth" ? { auth: "oauth" } : {}),
   ...(tenantOAuthClient(f) ? { oauth_client: tenantOAuthClient(f) } : {}),
+  ...(tenantScopes(f).length > 0 ? { scopes: tenantScopes(f) } : {}),
+  ...(f.auth === "oauth" && f.relayElicitation ? { elicitation: "relay" } : {}),
+  // An OAuth save always says what the name is ("" clears it): the control plane keeps the stored one
+  // when the field is absent, which only a client that never heard of it sends.
+  ...(f.auth === "oauth" ? { group_label: f.groupLabel.trim() } : {}),
+  // Likewise the limit: an OAuth save always sends it, 0 when the field is empty (no limit).
+  ...(f.auth === "oauth" ? { daily_call_limit: tenantCallLimit(f) ?? 0 } : {}),
 });
+
+// MAX_DAILY_CALL_LIMIT is the Agent's bound on a daily call limit; the control plane refuses more.
+export const MAX_DAILY_CALL_LIMIT = 1_000_000_000;
+
+// tenantCallLimit is the typed daily call limit: 0 for an empty field, undefined for one the
+// control plane would refuse (not a whole number from 1 to MAX_DAILY_CALL_LIMIT).
+export const tenantCallLimit = (f: TenantForm): number | undefined => {
+  const typed = f.dailyCallLimit.trim();
+  if (f.auth !== "oauth" || typed === "") return 0;
+  if (!/^[0-9]+$/.test(typed)) return undefined;
+  const n = Number(typed);
+  return n >= 1 && n <= MAX_DAILY_CALL_LIMIT ? n : undefined;
+};
 
 // A tenant client names the authorization server it was registered at: an https issuer.
 export const tenantOAuthClientValid = (f: TenantForm): boolean =>
@@ -666,7 +748,9 @@ export const tenantFormValid = (f: TenantForm): boolean =>
   NAME_RE.test(f.name.trim()) &&
   /^https?:\/\/.+/.test(f.url.trim()) &&
   (tenantUserSecret(f) || bearerReady(f.auth, f.token, f.headers)) &&
-  tenantOAuthClientValid(f);
+  tenantOAuthClientValid(f) &&
+  tenantScopesValid(f) &&
+  tenantCallLimit(f) !== undefined;
 
 // NOTE: this file used to export a codexUnsupported() helper, on the premise that
 // codex could carry nothing but a bearer token on a remote MCP server. That premise

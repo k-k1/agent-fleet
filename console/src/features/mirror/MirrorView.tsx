@@ -33,7 +33,7 @@ import {
   TerminalUpdateNotice,
   WsStoppedNotice,
 } from "./parts/ComposerNotices.tsx";
-import { ContextBar } from "./ContextBar.tsx";
+import { agentWindow, ContextBar } from "./ContextBar.tsx";
 import { SpendChip } from "./SpendChip.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { t as tr, useLocale, useT } from "../../lib/i18n/index.ts";
@@ -57,6 +57,7 @@ import { CloudRunGroup, cloudRunCards, placeRuns, toolKey } from "../cloudruns/c
 import { MirrorConfirmCards } from "../awsconfirm/AwsConfirmCard.tsx";
 import { useAwsConfirmStore } from "../awsconfirm/store.ts";
 import { useDisplayed } from "../awsconfirm/useDisplayed.ts";
+import { MirrorElicitCards } from "../mcpelicit/McpElicitCard.tsx";
 import { FileChangeStrip } from "./FileChangeStrip.tsx";
 import { useSessionFilesStore } from "./sessionFiles.ts";
 // The transcript rendering layer, shared with the shared-session view (docs/log/59). What the
@@ -455,9 +456,12 @@ function MirrorViewBody({
   // claude and isn't in the transcript, but the cache breakdown is real usage data.
   // Fallback: an agent-reported session-level fill (agy — no per-turn usage exists),
   // rendered as a single un-broken-down segment against the agent's own window.
-  const ctxUsage =
-    latestContext(groups) ??
-    (agentCtx && agentCtx.tokens > 0
+  // The transcript's reading borrows the window from the sessions list (agentWindow), where the
+  // Agent puts claude's auto-compact point.
+  const logCtx = latestContext(groups);
+  const ctxUsage = logCtx
+    ? { ...logCtx, window: agentWindow(logCtx, sessionRow?.context) }
+    : (agentCtx && agentCtx.tokens > 0
       ? { read: 0, create: 0, fresh: agentCtx.tokens, model: undefined, window: agentCtx.window }
       : null);
 
@@ -467,16 +471,24 @@ function MirrorViewBody({
   const spends = groups.filter((g) => g.role !== "user").map(spendOf).filter((n) => n > 0);
   const maxSpend = spends.length ? Math.max(...spends) : 0;
 
-  // af-aws-exec / af-gcloud-exec runs go on the tool call that started them, inside the work
-  // fold; only the runs no call can take stand between the turns (cloudRunCards). Placed on the
-  // turns of the whole window, so a run whose call has not been paged in yet waits loose.
+  // Use the whole loaded window so a run whose tool call has not been paged in yet can
+  // move into the work trace when that page arrives.
   const placedRuns = useMemo(() => placeRuns(groups, cloudRuns), [groups, cloudRuns]);
   const toolNote = useMemo(() => {
     const { onTool } = placedRuns;
     if (!onTool.size) return undefined;
     return (turn: Group, i: number) => {
       const runs = typeof turn.idx === "number" ? onTool.get(toolKey(turn.idx, i)) : undefined;
-      return runs ? <CloudRunGroup runs={runs} attached /> : null;
+      return runs ? <CloudRunGroup runs={runs} placement="tool" /> : null;
+    };
+  }, [placedRuns]);
+
+  const workNote = useMemo(() => {
+    const { inWork } = placedRuns;
+    if (!inWork.size) return undefined;
+    return (turn: Group) => {
+      const runs = typeof turn.idx === "number" ? inWork.get(turn.idx) : undefined;
+      return runs ? <CloudRunGroup runs={runs} placement="work" /> : null;
     };
   }, [placedRuns]);
 
@@ -497,6 +509,7 @@ function MirrorViewBody({
     translate,
     toolCard,
     toolNote,
+    workNote,
     maxSpend,
   });
 
@@ -519,6 +532,7 @@ function MirrorViewBody({
         // From the meta, like rateLimitResumeAt: the polled status is a bare string, and
         // without it a pending handoff would lose to the watch chip against the documented order.
         handoffPending: sessionMeta?.handoffPending,
+        inputNotDelivered: sessionMeta?.inputNotDelivered,
         watchCount: st.watches.length,
       } as any)
     : sessionMeta
@@ -540,7 +554,7 @@ function MirrorViewBody({
   return (
     <div
       ref={scroll.mirrorRef}
-      className={"mirrorview" + (dragging ? " dragging" : "")}
+      className={"mirrorview ui-bare-btns ui-bare-btns--mirror" + (dragging ? " dragging" : "")}
       data-theme={settings.mirrorTheme !== "inherit" ? settings.mirrorTheme : undefined}
       style={{
         "--chat-font": chatFontStack(settings.chatFont),
@@ -744,14 +758,16 @@ function MirrorViewBody({
       {aboveComposer}
       <PendingPeersNotice items={pendingPeers} onDrop={(id) => void dropPendingPeer(id)} />
       {!readOnly && (
-        <BackgroundShellsPanel shells={st.bgShells} stopping={st.bgStopping} onStop={(sh) => void stopBackgroundShell(sh)} />
+        <BackgroundShellsPanel shells={st.bgShells} stopping={st.bgStopping} onStop={(sh) => void stopBackgroundShell(sh)} session={session} />
       )}
       <WatchesPanel
         watches={st.watches}
         ending={st.watchEnding}
         onEnd={readOnly ? undefined : (w) => void endWatch(w)}
+        session={session}
       />
       {!readOnly && <MirrorConfirmCards session={session} />}
+      {!readOnly && <MirrorElicitCards session={session} />}
       {managed && !readOnly && running && !composerBlock && (
         <DiscardNotice notices={discardView} draftBusy={draftBusy} onRestore={restoreDiscard} onClose={closeDiscard} />
       )}

@@ -21,6 +21,7 @@ import (
 	efstypes "github.com/aws/aws-sdk-go-v2/service/efs/types"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
+	"github.com/aws/smithy-go"
 )
 
 // --- fakes for the EC2-pool ports. They model just enough of EC2 to exercise the
@@ -389,9 +390,15 @@ func (f *fakeEC2) CreateVolume(_ context.Context, in *ec2.CreateVolumeInput, _ .
 	for _, ts := range in.TagSpecifications {
 		tags = append(tags, ts.Tags...)
 	}
+	// Like EBS: a request smaller than the snapshot's VolumeSize is not an error, the
+	// volume simply comes out at the snapshot's size.
+	size := in.Size
+	if snap := f.snapshots[aws.ToString(in.SnapshotId)]; snap != nil && aws.ToInt32(snap.VolumeSize) > aws.ToInt32(size) {
+		size = snap.VolumeSize
+	}
 	f.volumes[id] = &ec2types.Volume{
 		VolumeId: aws.String(id), AvailabilityZone: in.AvailabilityZone,
-		State: ec2types.VolumeStateAvailable, Size: in.Size, Tags: tags,
+		State: ec2types.VolumeStateAvailable, Size: size, Tags: tags,
 		SnapshotId: in.SnapshotId,
 	}
 	f.log("CreateVolume %s az=%s tags=%d", id, aws.ToString(in.AvailabilityZone), len(tags))
@@ -400,7 +407,7 @@ func (f *fakeEC2) CreateVolume(_ context.Context, in *ec2.CreateVolumeInput, _ .
 	// wrong direction of the usual fake bug, but still a fake that does not model AWS.
 	return &ec2.CreateVolumeOutput{
 		VolumeId: aws.String(id), AvailabilityZone: in.AvailabilityZone,
-		State: ec2types.VolumeStateAvailable, Tags: tags,
+		State: ec2types.VolumeStateAvailable, Size: size, Tags: tags,
 	}, nil
 }
 
@@ -825,10 +832,16 @@ func (f *fakeEC2) TerminateInstances(ctx context.Context, in *ec2.TerminateInsta
 type fakeSSMCmd struct {
 	mu sync.Mutex
 	// commands is what each script runs on the slot, by its helper line (ssmHelperLine);
-	// scripts is the full text sent.
+	// scripts is the full text sent, without the start guard every send puts before it;
+	// sent is every SendCommand input taken.
 	commands []string
 	scripts  []string
+	sent     []*ssm.SendCommandInput
+	// sentOpts are the options each SendCommand was given, in step with sent.
+	sentOpts [][]func(*ssm.Options)
 	fail     map[string]bool // substring of the command -> fail it
+	// statusErr, when set, is the stderr a failed command reports instead of "boom".
+	statusErr string
 	// sink shares the EC2 fake's call log so a test can assert the ORDER of an SSM
 	// command against an EC2 call — "umount before detach" spans both.
 	sink *fakeEC2
@@ -839,6 +852,8 @@ type fakeSSMCmd struct {
 	onList func()
 	// status, when set and non-empty for a command, is the invocation status reported for it.
 	status func(cmd string) string
+	// invocation, when set and non-nil for a command, is the whole invocation reported for it.
+	invocation func(cmd string) *ssm.GetCommandInvocationOutput
 	// unfinished are the commands ListCommands reports as Pending; cancelled collects the
 	// ids CancelCommand was given. online is the SSM ping state per instance (absent =
 	// not listed), and infoErr makes DescribeInstanceInformation fail.
@@ -854,6 +869,11 @@ type fakeSSMCmd struct {
 	pageSize int
 	// listCalls counts ListCommands calls that reached the list.
 	listCalls int
+	// denied are the commands SendCommand refused because the box was not af-role=slot.
+	denied []string
+	// refuse, when set and true for a command, makes SendCommand answer InvalidInstanceId,
+	// what a slot whose SSM agent has not registered since its boot gets.
+	refuse func(cmd string) bool
 }
 
 func (f *fakeSSMCmd) ListCommands(_ context.Context, in *ssm.ListCommandsInput, _ ...func(*ssm.Options)) (*ssm.ListCommandsOutput, error) {
@@ -928,13 +948,39 @@ func (f *fakeSSMCmd) DescribeInstanceInformation(_ context.Context, in *ssm.Desc
 	return out, nil
 }
 
-func (f *fakeSSMCmd) SendCommand(_ context.Context, in *ssm.SendCommandInput, _ ...func(*ssm.Options)) (*ssm.SendCommandOutput, error) {
+func (f *fakeSSMCmd) SendCommand(_ context.Context, in *ssm.SendCommandInput, opts ...func(*ssm.Options)) (*ssm.SendCommandOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	script := in.Parameters["commands"][0]
+	lines := in.Parameters["commands"]
+	script := lines[len(lines)-1]
 	cmd := ssmHelperLine(script)
+	// The CP role's SsmSlotCommandInstances (cfn/20-platform.yaml) allows SendCommand only
+	// on af-role=slot. Without this a step that re-tags a box and then commands it passes
+	// here and is AccessDenied on every real deployment.
+	if f.sink != nil && len(in.InstanceIds) == 1 {
+		f.sink.mu.Lock()
+		inst := f.sink.instances[in.InstanceIds[0]]
+		role := ""
+		if inst != nil {
+			role = ec2TagValue(inst.Tags, EC2TagRole)
+		}
+		f.sink.mu.Unlock()
+		if inst != nil && role != ec2RoleSlot {
+			f.denied = append(f.denied, cmd)
+			return nil, &smithy.GenericAPIError{
+				Code:    "AccessDeniedException",
+				Message: fmt.Sprintf("not authorized to perform: ssm:SendCommand on resource: instance/%s (af-role=%s)", in.InstanceIds[0], role),
+				Fault:   smithy.FaultClient,
+			}
+		}
+	}
+	if f.refuse != nil && f.refuse(cmd) {
+		return nil, &smithy.GenericAPIError{Code: "InvalidInstanceId", Message: "Instances not in a valid state for account", Fault: smithy.FaultClient}
+	}
 	f.scripts = append(f.scripts, script)
 	f.commands = append(f.commands, cmd)
+	f.sent = append(f.sent, in)
+	f.sentOpts = append(f.sentOpts, opts)
 	if f.sink != nil {
 		f.sink.log("SSM %s", cmd)
 	}
@@ -962,6 +1008,11 @@ func (f *fakeSSMCmd) GetCommandInvocation(_ context.Context, in *ssm.GetCommandI
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	cmd := aws.ToString(in.CommandId)
+	if f.invocation != nil {
+		if inv := f.invocation(cmd); inv != nil {
+			return inv, nil
+		}
+	}
 	if f.status != nil {
 		if st := f.status(cmd); st != "" {
 			return &ssm.GetCommandInvocationOutput{Status: ssmtypes.CommandInvocationStatus(st)}, nil
@@ -969,7 +1020,11 @@ func (f *fakeSSMCmd) GetCommandInvocation(_ context.Context, in *ssm.GetCommandI
 	}
 	for sub := range f.fail {
 		if strings.Contains(cmd, sub) {
-			return &ssm.GetCommandInvocationOutput{Status: "Failed", StandardErrorContent: aws.String("boom")}, nil
+			msg := "boom"
+			if f.statusErr != "" {
+				msg = f.statusErr
+			}
+			return &ssm.GetCommandInvocationOutput{Status: "Failed", StandardErrorContent: aws.String(msg)}, nil
 		}
 	}
 	return &ssm.GetCommandInvocationOutput{Status: "Success"}, nil
@@ -1059,6 +1114,10 @@ func (f *fakeContainerInstances) ListTasks(_ context.Context, in *ecs.ListTasksI
 	}
 	out := &ecs.ListTasksOutput{}
 	for _, t := range f.stopping[start:end] {
+		// A task that names another service is that service's (two workspaces in one test).
+		if g := aws.ToString(t.Group); g != "" && g != "service:"+aws.ToString(in.ServiceName) {
+			continue
+		}
 		out.TaskArns = append(out.TaskArns, aws.ToString(t.TaskArn))
 	}
 	if end < len(f.stopping) {
@@ -1227,6 +1286,7 @@ func newEC2Harness(t *testing.T) *ec2Harness {
 		now:          time.Now,
 		sleep:        func(context.Context, time.Duration) error { return nil },
 	}
+	stopRetryingWhenRefused(h)
 	return h
 }
 
@@ -1744,8 +1804,9 @@ func TestECSEC2LostSlotIsAbandonedAndTheWorkspaceMovesOn(t *testing.T) {
 		t.Fatalf("home ended up on %q, want i-good", inst)
 	}
 	// 5. and the workspace actually came up there, with no second Start from the user
-	if !strings.HasPrefix(h.ssmc.commands[len(h.ssmc.commands)-1], "af-mount vol-1 /af-home/M-1") {
-		t.Errorf("home was never mounted on the replacement slot: %v", h.ssmc.commands)
+	if n := len(h.ssmc.commands); n < 2 || !strings.HasPrefix(h.ssmc.commands[n-2], "af-mount vol-1 /af-home/M-1") ||
+		!strings.Contains(h.ssmc.commands[n-1], "mount -t efs") {
+		t.Errorf("home and access points were never mounted on the replacement slot: %v", h.ssmc.commands)
 	}
 	up := false
 	for _, c := range h.ecs.updateCalls {
@@ -2533,12 +2594,13 @@ func TestECSEC2ReleaseUnmountsBeforeDetach(t *testing.T) {
 	if err := h.rt.releaseSlot(ctx); err != nil {
 		t.Fatalf("releaseSlot: %v", err)
 	}
-	if len(h.ssmc.commands) != 1 || !strings.HasPrefix(h.ssmc.commands[0], "af-umount") {
-		t.Fatalf("expected an umount, got %v", h.ssmc.commands)
+	if len(h.ssmc.commands) != 2 || !strings.HasPrefix(h.ssmc.commands[0], "af-umount") ||
+		!strings.HasPrefix(h.ssmc.commands[1], "EFSDIR=/af-efs/M-1 ") {
+		t.Fatalf("expected the home's umount, then the access points', got %v", h.ssmc.commands)
 	}
 	umount, detach := -1, -1
 	for i, c := range h.ec2.calls {
-		if strings.HasPrefix(c, "SSM af-umount") {
+		if strings.HasPrefix(c, "SSM af-umount") || strings.HasPrefix(c, "SSM EFSDIR=") {
 			umount = i
 		}
 		if strings.HasPrefix(c, "DetachVolume") {
@@ -4425,6 +4487,111 @@ func TestECSEC2QuarantinesASlotThatCannotMount(t *testing.T) {
 	}
 }
 
+// stopRetryingWhenRefused ends runOnSlot's retries at the first send the IAM fence refuses.
+// The harness sleep is otherwise a no-op, so a refused send would spin until the test
+// times out instead of failing on its assertions. newEC2Harness installs it.
+func stopRetryingWhenRefused(h *ec2Harness) {
+	h.rt.sleep = func(context.Context, time.Duration) error {
+		h.ssmc.mu.Lock()
+		defer h.ssmc.mu.Unlock()
+		if len(h.ssmc.denied) > 0 {
+			return errors.New("refused")
+		}
+		return nil
+	}
+}
+
+// The unmount is an SSM command, and the CP role may send those to af-role=slot only: a
+// quarantine that re-tags the box first has every af-umount refused, and the home it was
+// meant to free stays attached, so the operator's Terminate is refused too (#4510).
+func TestECSEC2QuarantineUnmountsBeforeItRetagsTheSlot(t *testing.T) {
+	ctx := context.Background()
+	h := newEC2Harness(t)
+	h.ec2.addHomeVolume("vol-1", "M-1", "af-ws-acme-alice", "ap-northeast-1a")
+	h.ec2.addSlot("i-bad", "ap-northeast-1a", "m7i.large", true, false)
+	h.ci.registered["i-bad"] = true
+	h.ssmc.fail["af-mount"] = true
+
+	if err := h.rt.Start(ctx); err == nil {
+		t.Fatal("Start returned nil although the home could not be mounted")
+	}
+	if len(h.ssmc.denied) > 0 {
+		t.Fatalf("SSM commands sent to a box that was no longer af-role=slot: %q", h.ssmc.denied)
+	}
+	if !slices.ContainsFunc(h.ssmc.commands, func(c string) bool { return strings.HasPrefix(c, "af-umount ") }) {
+		t.Fatalf("positive control: no af-umount reached the slot: %q", h.ssmc.commands)
+	}
+	if got := ec2TagValue(h.ec2.instances["i-bad"].Tags, EC2TagRole); got != ec2RoleQuarantined {
+		t.Errorf("slot af-role = %q, want %q", got, ec2RoleQuarantined)
+	}
+	if inst := attachedInstance(h.ec2.volumes["vol-1"]); inst != "" {
+		t.Errorf("the home is still attached to %s", inst)
+	}
+	if _, err := h.factory().TerminateQuarantinedSlot(ctx, "i-bad"); err != nil {
+		t.Errorf("TerminateQuarantinedSlot right after the quarantine: %v", err)
+	}
+}
+
+// A re-tag that fails leaves the box af-role=slot. Detaching the home then would make it
+// a free slot again, offered to the next Start; attached, the home keeps it out.
+func TestECSEC2QuarantineKeepsTheHomeWhenTheRetagFails(t *testing.T) {
+	ctx := context.Background()
+	h := newEC2Harness(t)
+	h.ec2.addHomeVolume("vol-1", "M-1", "af-ws-acme-alice", "ap-northeast-1a")
+	h.ec2.addSlot("i-bad", "ap-northeast-1a", "m7i.large", true, false)
+	h.ec2.attach("vol-1", "i-bad", time.Now())
+	h.ec2.createTagsErr = map[string]error{ec2TagQuarantineReason: errors.New("throttled")}
+
+	h.rt.quarantineSlot(ctx, ec2Placement{volumeID: "vol-1", instanceID: "i-bad"}, errors.New("mount failed"))
+
+	if got := ec2TagValue(h.ec2.instances["i-bad"].Tags, EC2TagRole); got != ec2RoleSlot {
+		t.Fatalf("positive control: the re-tag was meant to fail, af-role = %q", got)
+	}
+	if got := attachedInstance(h.ec2.volumes["vol-1"]); got != "i-bad" {
+		t.Errorf("the home was detached from a box still tagged af-role=slot (attached to %q)", got)
+	}
+}
+
+// ctxDetachHook fails a DetachVolume whose context has ended, as the SDK does.
+type ctxDetachHook struct {
+	ec2API
+}
+
+func (c *ctxDetachHook) DetachVolume(ctx context.Context, in *ec2.DetachVolumeInput, opts ...func(*ec2.Options)) (*ec2.DetachVolumeOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return c.ec2API.DetachVolume(ctx, in, opts...)
+}
+
+// quarantineLockBudget bounds the wait for the mount lock, not the work under it: an
+// umount that takes longer than that wait (45s budget against 30s) must not take the
+// detach after it down with it.
+func TestECSEC2QuarantineDetachOutlivesTheLockWaitBudget(t *testing.T) {
+	ctx := context.Background()
+	h := newEC2Harness(t)
+	defer func(d time.Duration) { quarantineLockBudget = d }(quarantineLockBudget)
+	quarantineLockBudget = 20 * time.Millisecond
+	h.rt.ec2 = &ctxDetachHook{ec2API: h.ec2}
+	h.ec2.addHomeVolume("vol-1", "M-1", "af-ws-acme-alice", "ap-northeast-1a")
+	h.ec2.addSlot("i-bad", "ap-northeast-1a", "m7i.large", true, false)
+	h.ec2.attach("vol-1", "i-bad", time.Now())
+	h.ssmc.onSend = func(cmd string) {
+		if strings.HasPrefix(cmd, "af-umount ") {
+			time.Sleep(4 * quarantineLockBudget)
+		}
+	}
+
+	h.rt.quarantineSlot(ctx, ec2Placement{volumeID: "vol-1", instanceID: "i-bad"}, errors.New("mount failed"))
+
+	if !slices.ContainsFunc(h.ssmc.commands, func(c string) bool { return strings.HasPrefix(c, "af-umount ") }) {
+		t.Fatalf("positive control: no af-umount reached the slot: %q", h.ssmc.commands)
+	}
+	if inst := attachedInstance(h.ec2.volumes["vol-1"]); inst != "" {
+		t.Errorf("a slow umount left the home attached to %s: %q", inst, ec2Calls(h))
+	}
+}
+
 // …and the very next Start must go somewhere else. Quarantine that only relabels the box
 // would be cosmetic; what matters is that placement stops choosing it.
 func TestECSEC2StartAfterQuarantineGrowsAFreshSlot(t *testing.T) {
@@ -6128,5 +6295,50 @@ func TestECSEC2TmpfsOptsOverride(t *testing.T) {
 	t.Setenv("AF_ECS_EC2_TMP_OPTS", " noexec, nosuid ,nodev")
 	if got := ec2TmpfsOpts(); !slices.Equal(got, []string{"noexec", "nosuid", "nodev"}) {
 		t.Errorf("override = %v, want [noexec nosuid nodev]", got)
+	}
+}
+
+// The start policy changes at every start (its issuedAt) and travels through the secret channel,
+// so re-waking the same slot with only that changed reuses the task definition while the new
+// value reaches the container.
+func TestECSEC2FreshStartPolicyKeepsTheTaskDefinition(t *testing.T) {
+	ctx := context.Background()
+	h := newEC2Harness(t)
+	h.ec2.addHomeVolume("vol-1", "M-1", "af-ws-acme-alice", "ap-northeast-1a")
+	h.ec2.addSlot("i-hot", "ap-northeast-1a", "m7i.large", true, false)
+	h.ci.registered["i-hot"] = true
+	policy := func(issued int) string {
+		return fmt.Sprintf(`AF_ROUTE_POLICY={"revision":0,"restricted":false,"ceilingRestricted":false,"allowed":[],"issuedAt":%d}`, issued)
+	}
+	h.rt.base.extraEnv = []string{policy(1)}
+	if err := h.rt.Start(ctx); err != nil {
+		t.Fatalf("first Start: %v", err)
+	}
+	if err := h.rt.Stop(ctx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	h.ecs.services["af-ws-acme-alice"] = ecstypes.Service{Status: aws.String("ACTIVE"), DesiredCount: 0}
+	h.rt.base.extraEnv = []string{policy(2)}
+	if err := h.rt.Start(ctx); err != nil {
+		t.Fatalf("second Start: %v", err)
+	}
+	if len(h.ecs.regCalls) != 1 {
+		t.Fatalf("regCalls = %d, want 1: a fresh start policy must not register a new task definition", len(h.ecs.regCalls))
+	}
+	for _, c := range h.ecs.regCalls[0].ContainerDefinitions {
+		for _, kv := range c.Environment {
+			if aws.ToString(kv.Name) == "AF_ROUTE_POLICY" {
+				t.Errorf("AF_ROUTE_POLICY is plain task-definition environment: %q", aws.ToString(kv.Value))
+			}
+		}
+	}
+	var last string
+	for _, p := range h.ssm.puts {
+		if strings.HasSuffix(aws.ToString(p.Name), "/"+secretEnvParamSuffix("AF_ROUTE_POLICY")) {
+			last = aws.ToString(p.Value)
+		}
+	}
+	if !strings.Contains(last, `"issuedAt":2`) {
+		t.Errorf("the second start's policy did not reach its parameter: %q", last)
 	}
 }

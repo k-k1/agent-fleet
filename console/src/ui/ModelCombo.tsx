@@ -40,6 +40,7 @@ import { filterModelOptions } from "../lib/modelFilter.ts";
 import { modelInfoOf, modelIsRetiring, modelProviderOf } from "../lib/agentModels.ts";
 import { modelInfoCompact } from "./ModelInfoLine.tsx";
 import type { ModelOption } from "../lib/agentModels.ts";
+import { NO_AUTOFILL } from "./noAutofill.ts";
 
 interface ModelComboProps {
   kind: string;
@@ -210,7 +211,7 @@ export function ModelCombo({ kind, options, value, onChange }: ModelComboProps) 
           aria-controls={open ? listId : undefined}
           aria-activedescendant={open && filtered[active] ? `${listId}-${active}` : undefined}
           aria-autocomplete="list"
-          autoComplete="off"
+          {...NO_AUTOFILL}
           onChange={(e) => {
             setQuery(e.target.value);
             setActive(0);
@@ -271,7 +272,7 @@ export function ModelCombo({ kind, options, value, onChange }: ModelComboProps) 
                   key={v || "default"}
                   id={`${listId}-${i}`}
                   ref={i === active ? activeRef : undefined}
-                  className={"model-combo-item" + (i === active ? " sel" : "") + (v === value ? " on" : "")}
+                  className={"model-combo-item" + (i === active ? " model-combo-item--sel" : "") + (v === value ? " model-combo-item--on" : "")}
                   role="option"
                   aria-selected={v === value}
                   onMouseMove={() => setActive(i)}

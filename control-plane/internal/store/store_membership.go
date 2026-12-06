@@ -454,6 +454,7 @@ func membershipCascade(membershipID string) []struct {
 		args []any
 	}{
 		{`DELETE FROM user_limit WHERE membership_id=?`, id},
+		{`DELETE FROM workspace_size_override WHERE membership_id=?`, id},
 		{`DELETE FROM engine_access_grant WHERE membership_id=?`, id},
 		// A provided route's grant and budget override go with the seat. Its monthly spend and
 		// reservations (provided_route_period, provided_route_call) stay, like usage_daily: that
@@ -482,10 +483,19 @@ func membershipCascade(membershipID string) []struct {
 		{`DELETE FROM watch_hook WHERE membership_id=?`, id},
 		{`DELETE FROM memo WHERE membership_id=?`, id},
 		{`DELETE FROM memo_category WHERE membership_id=?`, id},
+		{`DELETE FROM memo_queue WHERE membership_id=?`, id},
+		{`DELETE FROM memo_queue_intake WHERE membership_id=?`, id},
+		{`DELETE FROM memo_chain WHERE membership_id=?`, id},
+		{`DELETE FROM memo_tidy_run WHERE membership_id=?`, id},
+		{`DELETE FROM memo_delivery WHERE membership_id=?`, id},
+		{`DELETE FROM memo_pr_wake WHERE membership_id=?`, id},
+		// The generation row first: it is the work item writers' lock (lockWorkItems), and they
+		// take it, after the membership row lockMemberships took above, before the cache rows.
+		// Deleting in the other order deadlocks with a refresh or a live write on Postgres.
+		{`DELETE FROM work_item_comment_gen WHERE membership_id=?`, id},
 		{`DELETE FROM work_item_cache WHERE membership_id=?`, id},
 		{`DELETE FROM work_item_query WHERE membership_id=?`, id},
 		{`DELETE FROM work_item_session WHERE membership_id=?`, id},
-		{`DELETE FROM work_item_comment_gen WHERE membership_id=?`, id},
 		{`DELETE FROM notification WHERE membership_id=?`, id},
 		{`DELETE FROM notification_usage_state WHERE membership_id=?`, id},
 		{`DELETE FROM notification_usage_epoch WHERE membership_id=?`, id},
@@ -495,6 +505,7 @@ func membershipCascade(membershipID string) []struct {
 		{`DELETE FROM limit_publication WHERE membership_id=?`, id},
 		{`DELETE FROM limit_observation WHERE membership_id=?`, id},
 		{`DELETE FROM limit_epoch WHERE membership_id=?`, id},
+		{`DELETE FROM limit_series_label WHERE membership_id=?`, id},
 		{`DELETE FROM limit_session_state WHERE membership_id=?`, id},
 		// A share has two ends: one of them going away ends the share, however alive
 		// the other one is.

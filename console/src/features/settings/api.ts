@@ -17,6 +17,17 @@ export function isOk<T>(r: Reply<T> | null | undefined): r is T {
   return !!r && !(r as { error?: unknown }).error;
 }
 
+/** An error reply that settles the question rather than reporting a fault: the subject is gone
+ *  (404) or the caller may no longer see it (403). A 5xx, a dropped connection or any other
+ *  error says nothing about the subject, so an older good answer may still stand after it.
+ *  `http_<status>` is the code api() synthesizes for a body that is not JSON. */
+export function isDefinitiveRefusal(r: unknown): boolean {
+  const err = (r as { error?: { code?: string; status?: number } } | null | undefined)?.error;
+  if (!err || typeof err !== "object") return false;
+  if (err.status === 404 || err.status === 403) return true;
+  return err.code === "http_404" || err.code === "http_403";
+}
+
 // --- CP-owned workspace settings: GET/PUT /api/env/ws-settings -----------------------------
 // control-plane/ws_settings.go assembles these as map[string]any (get / put / reissuePreview),
 // so the optionality below is what each handler actually emits. The core trio is always
@@ -127,7 +138,10 @@ export const putToolchains = (next: ToolchainsPatch): Promise<Reply<Toolchains>>
 export type ToolBin = { path: string; version: string; raw: string };
 export type BootInstall = { status: "ok" | "skipped" | "failed"; reason?: "no_space" | "network" | "checksum" | "other" };
 export type ToolReport = {
+  /** Stable key (the command-ish name); `title`/`url` are the product name and home page. */
   name: string;
+  title?: string;
+  url?: string;
   pin?: string;
   /** null when absent. */
   effective: ToolBin | null;
@@ -151,12 +165,16 @@ export type ClaudeSettings = {
   agentPushNotifEnabled: boolean;
   skipDangerousModePermissionPrompt: boolean;
   idleCompaction: boolean;
+  /** autoCompactWindow left at "auto" (about 400K for a 1M model since claude 2.1.334). Absent on an older Agent. */
+  autoCompactAuto?: boolean;
   rtk_enabled: boolean;
   rtk_available: boolean;
+  /** The deployment kept claude's telemetry gate variables: Remote Control and MCP skills cannot work. Absent on an older Agent. */
+  telemetryGatesKept?: boolean;
 };
 /** The PUT body: every key optional, only those present are applied (settingsReq). */
 export type ClaudeSettingsPatch = Partial<
-  Pick<ClaudeSettings, "remoteControlAtStartup" | "agentPushNotifEnabled" | "idleCompaction"> & { rtk: boolean }
+  Pick<ClaudeSettings, "remoteControlAtStartup" | "agentPushNotifEnabled" | "idleCompaction" | "autoCompactAuto"> & { rtk: boolean }
 >;
 
 /** GET/PUT /api/codex/settings (agents/codex/settings.go settingsBody). */
@@ -238,8 +256,18 @@ export type AuditRow = {
   http_status: number;
   at: string;
 };
-export const getAdminAudit = (tenant: string): Promise<Reply<{ audit: AuditRow[] }>> =>
-  api("api/admin/audit" + (tenant ? "?tenant=" + encodeURIComponent(tenant) : ""));
+/**
+ * `q` is searched by the server over the whole ledger (a client-side filter would only see the
+ * newest page). `truncated` is true when more rows matched than `limit` returned.
+ */
+export type AuditReply = { audit: AuditRow[]; truncated?: boolean; limit?: number };
+export const getAdminAudit = (tenant: string, q = ""): Promise<Reply<AuditReply>> => {
+  const qs = new URLSearchParams();
+  if (tenant) qs.set("tenant", tenant);
+  if (q) qs.set("q", q);
+  const s = qs.toString();
+  return api("api/admin/audit" + (s ? "?" + s : ""));
+};
 
 /** One member's total of GET /api/admin/usage (usageTotal). */
 export type UsageTotal = {

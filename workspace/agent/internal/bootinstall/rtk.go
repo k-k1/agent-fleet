@@ -1,0 +1,80 @@
+package bootinstall
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// rtkNeedMiB is the free space an rtk install asks of home: the tarball plus the unpacked binary.
+const rtkNeedMiB = 150
+
+// rtkAsset names the release asset for an architecture (the Dockerfile bake uses the same ones).
+func rtkAsset(arch string) (string, error) {
+	switch arch {
+	case "amd64", "x86_64":
+		return "rtk-oss-x86_64-unknown-linux-musl.tar.gz", nil
+	case "arm64", "aarch64":
+		return "rtk-oss-aarch64-unknown-linux-gnu.tar.gz", nil
+	}
+	return "", fmt.Errorf("unsupported arch: %s", arch)
+}
+
+// rtkVersion parses "rtk <version>" from a --version answer, "" when it is not that shape.
+func rtkVersion(out string) string {
+	line, _, _ := strings.Cut(out, "\n")
+	if f := strings.Fields(line); len(f) >= 2 {
+		return f[1]
+	}
+	return ""
+}
+
+// RTK installs the pinned rtk build into ~/.local/bin when it is missing, broken, or (with
+// Repin) not at the pin. It returns the process exit code and records the outcome.
+func RTK(ctx context.Context, e Env) int {
+	pin := e.Pins["rtk"]
+	bin := filepath.Join(e.localBin(), "rtk")
+	need := false
+	if pin != "" {
+		// One bounded probe answers both "does it run" and "which version".
+		if _, err := os.Stat(bin); err != nil {
+			need = !e.cliPresent("rtk")
+		} else if out, _, err := e.probe(bin); err != nil {
+			need = true // present but does not answer --version: counts as not present
+		} else if cur := rtkVersion(out); e.Repin && cur != "" && cur != pin {
+			need = true
+		}
+	}
+	if !need {
+		if e.cliPresent("rtk") {
+			e.note("rtk", statusSkip, "")
+			fmt.Fprintln(e.Stdout, "[entrypoint] boot-install: rtk already present (skip)")
+		}
+		return ExitOK
+	}
+	if free, ok := e.FreeMiB(e.Home); ok && free < rtkNeedMiB {
+		fmt.Fprintf(e.Stdout, "[entrypoint] WARN: only %d MiB free in home, %d MiB needed for rtk; skipping (keeping what is installed)\n", free, rtkNeedMiB)
+		// A tool with a usable copy keeps working: its skipped upgrade is "skipped", not "failed".
+		if e.cliUsable("rtk") {
+			e.note("rtk", statusSkip, ReasonNoSpace)
+		} else {
+			e.note("rtk", statusFailed, ReasonNoSpace)
+		}
+		return ExitNoSpace
+	}
+	if err := e.installRTK(ctx, pin); err != nil {
+		fmt.Fprintln(e.Stderr, err)
+		fmt.Fprintln(e.Stdout, "[entrypoint] WARN: rtk boot-install failed (retrying next start)")
+		e.note("rtk", statusFailed, classify(err))
+		return ExitFailed
+	}
+	fmt.Fprintf(e.Stdout, "[entrypoint] boot-install rtk %s\n", pin)
+	e.note("rtk", statusOK, "")
+	return ExitOK
+}
+
+func (e Env) installRTK(ctx context.Context, ver string) error {
+	return e.installRTKFrom(ctx, fmt.Sprintf("%s/v%s", e.RTKBaseURL, ver))
+}

@@ -51,6 +51,9 @@ const { launchBranchTiming } = await import("./useLaunchBranchName.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { resetAttachDraftDB } = await import("../../lib/attachDraft.ts");
 import type { LaunchOpts, LaunchResult } from "./LaunchModal.tsx";
+import { openAccess } from "../../test/launchAccess.ts";
+
+const ACCESS = openAccess();
 
 type Launch = (o: LaunchOpts) => Promise<LaunchResult>;
 
@@ -77,7 +80,12 @@ const field = (label: string) =>
     `field "${label}"`,
   );
 const nameField = () => field("Branch name (optional)");
-const baseField = () => field("Base branch");
+// The base label is a real <label for>: the ⓘ sits beside the input, not inside a wrapping label.
+const baseField = () =>
+  must(
+    [...document.querySelectorAll<HTMLLabelElement>("label.ui-field-label")].find((l) => l.textContent === "Base branch")?.control as HTMLInputElement | null | undefined,
+    'field "Base branch"',
+  );
 const warnings = () => [...document.querySelectorAll(".launch-branch-warns li")].map((l) => l.textContent?.trim());
 
 async function settle(): Promise<void> {
@@ -115,6 +123,7 @@ async function render(withItem = true, repo = "web", it: typeof item = item, pro
       // The app wraps every dialog in it; the Git Flow dialog toasts on save.
       <ToastProvider>
         <LaunchModal
+          access={ACCESS}
           repo={repo}
           branch="main"
           kinds={["claude"]}
@@ -489,7 +498,7 @@ describe("work-item launch through the branch-name resolver", () => {
     const renderPR = (existing: string) =>
       act(async () => {
         root!.render(
-          <LaunchModal repo="web" branch="main" kinds={["claude"]} initialExistingBranch={existing} onClose={() => {}} onLaunch={onLaunch} />,
+          <LaunchModal access={ACCESS} repo="web" branch="main" kinds={["claude"]} initialExistingBranch={existing} onClose={() => {}} onLaunch={onLaunch} />,
         );
       });
     await renderPR("pr-a");

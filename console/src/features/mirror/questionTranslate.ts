@@ -36,8 +36,9 @@ const marker = (qi: number, field: Field, oi?: number): string =>
 /** The card as one Markdown text: one marked paragraph per non-empty field. "" when the card
  *  has nothing to translate. Previews are left out: they are mockups and code, which the
  *  translation must not touch anyway. */
-export function questionTranslateSource(qs: Question[]): string {
-  return fieldsSource(questionFields(qs));
+export function questionTranslateSource(qs: Question[], head = ""): string {
+  const body = fieldsSource(questionFields(qs));
+  return body && head ? head + "\n\n" + body : body;
 }
 
 /** The card's non-empty fields as [marker, text], in card order. */
@@ -57,6 +58,12 @@ function questionFields(qs: Question[]): Array<[string, string]> {
   return out;
 }
 
+/** The markers a reply carries, in order, repeats included. A caller whose texts are not its
+ *  own (an MCP server's) uses it to refuse a reply with a marker twice or one never asked for. */
+export function translationMarkers(translated: string): string[] {
+  return Array.from(translated.matchAll(MARKER_RE), (m) => m[1]);
+}
+
 const fieldsSource = (fields: Array<[string, string]>): string =>
   fields.map(([m, v]) => "`" + m + "` " + v).join("\n\n");
 
@@ -69,9 +76,9 @@ const FOLLOW_UP_HEAD = "Remaining fields:";
 
 /** The follow-up request for the fields a translation came back without, in the same marked
  *  form as the card itself. "" when nothing is missing. */
-export function missingFieldsSource(qs: Question[], fields: Map<string, string>): string {
+export function missingFieldsSource(qs: Question[], fields: Map<string, string>, head = ""): string {
   const rest = questionFields(qs).filter(([m]) => !fields.has(m));
-  return rest.length ? FOLLOW_UP_HEAD + "\n\n" + fieldsSource(rest) : "";
+  return rest.length ? (head ? head + "\n\n" : "") + FOLLOW_UP_HEAD + "\n\n" + fieldsSource(rest) : "";
 }
 
 const MARKER_RE = /^[ \t]*`(Q\d+\.(?:header|text|O\d+\.(?:label|desc)))`[ \t]*/gm;
@@ -117,6 +124,8 @@ export interface QuestionTranslateView {
   busy: boolean;
   error?: string;
   toggle: () => void;
+  /** Switches the translation on if it is held and not shown; never switches it off. */
+  show: () => void;
 }
 
 /**
@@ -124,6 +133,8 @@ export interface QuestionTranslateView {
  * the card already reads in the reader's language (the same looksForeign test as an answer).
  * `lead` is the prose shown above the questions (the managed session's pendingText, a carried
  * interaction's text); it goes out as a second part and is displayed like a turn's prose.
+ * `head` is a line put before the card (and its follow-up), so a card of another kind with the
+ * same markers never shares a request text, hence a cache entry, with this one.
  * `autoEligible` is the transcript's "the live reply or newer when the session was opened"
  * (TranscriptView arrivedAfter): without it, opening a long session with automatic translation on would press
  * for every question in its history.
@@ -133,8 +144,9 @@ export function useQuestionTranslate(
   qs: Question[],
   lead = "",
   autoEligible = true,
+  head = "",
 ): QuestionTranslateView | undefined {
-  const source = tx ? questionTranslateSource(qs) : "";
+  const source = tx ? questionTranslateSource(qs, head) : "";
   const texts = [lead.trim() ? lead : "", source].filter((s) => s !== "");
   const key = tx ? turnTranslateKey(texts) : "";
   const shown = !!key && !!tx?.shown(key);
@@ -155,7 +167,7 @@ export function useQuestionTranslate(
   // translation is on screen: nobody is reading a gap in a card shown in the original.
   const got = offered && shown ? tx?.get(source) : undefined;
   const fields = got ? parseQuestionTranslation(got) : undefined;
-  const rest = fields ? missingFieldsSource(qs, fields) : "";
+  const rest = fields ? missingFieldsSource(qs, fields, head) : "";
   const restKey = rest ? turnTranslateKey([rest]) : "";
   const restGot = rest ? tx?.get(rest) : undefined;
   const repair = !!restKey && !restGot;
@@ -175,5 +187,6 @@ export function useQuestionTranslate(
     busy: tx.busy(key) || (repair && tx.busy(restKey)),
     error: tx.error(key),
     toggle: () => tx.toggle(key, texts),
+    show: () => tx.show(key, texts),
   };
 }

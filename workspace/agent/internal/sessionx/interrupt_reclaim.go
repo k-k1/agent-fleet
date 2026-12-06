@@ -4,6 +4,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -25,9 +26,11 @@ const (
 	clearHint = "Esc again to clear"
 )
 
-// reclaimCapture reads the pane; replaceable in tests.
+// reclaimCapture reads the pane; replaceable in tests. The read is bounded (tmuxx.Output): its
+// callers hold the terminal lock, and an Agent notice also holds the watch engine's tick. A read
+// that fails or times out is "", which no guard takes for an empty box, so the send is refused.
 var reclaimCapture = func(pane string) string {
-	out, err := tmuxx.Cmd("capture-pane", "-p", "-t", pane).Output()
+	out, err := tmuxx.Output("capture-pane", "-p", "-t", pane)
 	if err != nil {
 		return ""
 	}
@@ -64,6 +67,11 @@ var reclaimSleep = time.Sleep
 // Japanese title's box unreadable, so a stop's guard never lifted and every send was refused
 // (issue #3408); the "❯" row and the indentation rule are what keep typed text out of the frame.
 func claudeBox(captured string) (draft, above string, ok bool) {
+	draft, above, _, ok = claudeBoxAt(captured)
+	return draft, above, ok
+}
+
+func claudeBoxAt(captured string) (draft, above string, promptRow int, ok bool) {
 	lines := strings.Split(strings.TrimRight(captured, "\n"), "\n")
 	bottom := -1
 	for i := len(lines) - 1; i >= 0; i-- {
@@ -80,15 +88,15 @@ func claudeBox(captured string) (draft, above string, ok bool) {
 		}
 	}
 	if top < 0 || bottom-top < 2 || boxRule(lines[top]) && ruleWidth(lines[top]) != ruleWidth(lines[bottom]) {
-		return "", "", false
+		return "", "", 0, false
 	}
 	rows := lines[top+1 : bottom]
 	if !strings.HasPrefix(rows[0], "❯") {
-		return "", "", false
+		return "", "", 0, false
 	}
 	for _, r := range rows[1:] {
 		if r != "" && !strings.HasPrefix(r, " ") {
-			return "", "", false
+			return "", "", 0, false
 		}
 	}
 	draft = strings.TrimPrefix(strings.Join(rows, "\n"), "❯")
@@ -98,7 +106,7 @@ func claudeBox(captured string) (draft, above string, ok bool) {
 			break
 		}
 	}
-	return draft, above, true
+	return draft, above, top + 1, true
 }
 
 // boxRule reports a line that is one of claude's input box rules: "─" from column 0 to the end,
@@ -181,7 +189,7 @@ func reclaimInterruptedPrompt(m session.Meta, pane string, before string) string
 		break
 	}
 	if !composerEmpty(reclaimCapture(pane)) {
-		strandedPrompts.Store(m.Name, struct{}{})
+		markStranded(m.Name)
 	} else {
 		// The box reads empty now, but claude may restore the prompt after the window on a slow
 		// host: the next send looks again (lateRestoredBlocks).
@@ -286,7 +294,7 @@ func armLateWatch(name, pane, own string) {
 			// Dropping the entry would drop the guard: the prompt may have reappeared since.
 			// Hand it to the stranded mark, which holds until the box reads empty. Delete only
 			// the value that was read, never a newer entry another goroutine stored.
-			strandedPrompts.Store(k, struct{}{})
+			markStranded(k.(string))
 			lateWatch.CompareAndDelete(k, v)
 		}
 		return true
@@ -301,15 +309,33 @@ func armLateWatch(name, pane, own string) {
 // placeholder, scrolled, unreadable, the prompt mixed with more text — marks the session
 // stranded and refuses, until the box reads empty (strandedPromptBlocks). An entry for another
 // pane is stale (the session was restarted) and is dropped.
-func lateRestoredBlocks(name, pane string) bool {
-	v, ok := lateWatch.LoadAndDelete(name)
-	if !ok || v.(lateWatchEntry).pane != pane {
+//
+// erase is false for a send nobody at the Console typed (Agent notices, the chat bridge, the
+// auto-resumes): the box may hold the only copy of the stopped prompt (own, with the transcript
+// still empty), and nobody would be shown it. Any text then refuses the send, and the entry is
+// never consumed: the prompt can still come back after an empty look (the send may yet be refused
+// by a later check, or the restore lands after it), and the member's next send settles it.
+func lateRestoredBlocks(name, pane string, erase bool) bool {
+	v, ok := lateWatch.Load(name)
+	if !ok {
+		return false
+	}
+	if v.(lateWatchEntry).pane != pane {
+		lateWatch.CompareAndDelete(name, v)
 		return false
 	}
 	captured := reclaimCapture(pane)
 	if composerEmpty(captured) {
+		if erase {
+			lateWatch.CompareAndDelete(name, v)
+		}
 		return false
 	}
+	if !erase {
+		log.Printf("interrupt: %s: the input box holds text after a stop; an automatic send is refused", name)
+		return true
+	}
+	lateWatch.CompareAndDelete(name, v)
 	if m, ok := session.ReadMeta(name); ok && restoresInterruptedPrompt(m.Kind) &&
 		time.Since(v.(lateWatchEntry).at) <= lateEraseTTL {
 		if prompt := matchingPrompt(captured, interruptedPrompt(m), v.(lateWatchEntry).own); prompt != "" &&
@@ -318,7 +344,7 @@ func lateRestoredBlocks(name, pane string) bool {
 		}
 	}
 	log.Printf("interrupt: %s: the input box holds text after a stop; the send is refused", name)
-	strandedPrompts.Store(name, struct{}{})
+	markStranded(name)
 	return true
 }
 
@@ -355,43 +381,70 @@ func armUnprovenBox(name, pane, before string) {
 // empty box, or one equal to the baseline, lifts it. Trade-off: a pane that stays unreadable
 // refuses sends until the box reads empty or a new stop supersedes the mark.
 func unprovenBoxBlocks(name, pane string) bool {
+	blocks, lift := unprovenBoxCheck(name, pane)
+	lift()
+	return blocks
+}
+
+// unprovenBoxCheck is unprovenBoxBlocks with the lift handed back instead of done: lift (never
+// nil) takes the mark off, and the caller runs it only once the send is going out.
+func unprovenBoxCheck(name, pane string) (blocks bool, lift func()) {
 	v, ok := unprovenBoxes.Load(name)
 	if !ok {
-		return false
+		return false, noLift
 	}
 	e := v.(unprovenEntry)
-	lift := func() bool { unprovenBoxes.CompareAndDelete(name, v); return false }
+	lift = func() { unprovenBoxes.CompareAndDelete(name, v) }
 	if e.pane != pane {
-		return lift()
+		return false, lift
 	}
 	if draft, _, ok := claudeBox(reclaimCapture(pane)); ok {
 		d := squashSpace(draft)
 		if d == "" || (e.baselineOK && d == e.baseline) {
-			return lift()
+			return false, lift
 		}
 	}
 	log.Printf("interrupt: %s: the input box holds text it did not hold before the stop; the send is refused", name)
-	return true
+	return true, noLift
 }
 
 // strandedPrompts holds the sessions whose input box a stop left holding text it could not take
 // out: a prompt shown as a paste placeholder or scrolled, one that would not clear. The next send
-// would be typed after it and both would run as one prompt (issue #3290), so submitPromptTUIRev
+// would be typed after it and both would run as one prompt (issue #3290), so submitPromptTUI
 // refuses until the box reads empty.
 var strandedPrompts sync.Map
+
+// strandedSeq numbers the stranded marks, so that a deferred lift (strandedPromptCheck) removes
+// only the mark it read: armLateWatch can mark a session without its terminal lock, and a plain
+// Delete would take that newer mark with it.
+var strandedSeq atomic.Uint64
+
+func markStranded(name string) {
+	strandedPrompts.Store(name, strandedSeq.Add(1))
+}
 
 // strandedPromptBlocks reports that a send to name must be refused: a stop left text in the
 // input box and the box does not read empty yet. Reading it empty lifts the mark.
 func strandedPromptBlocks(name, pane string) bool {
-	if _, marked := strandedPrompts.Load(name); !marked {
-		return false
+	blocks, lift := strandedPromptCheck(name, pane)
+	lift()
+	return blocks
+}
+
+// strandedPromptCheck is strandedPromptBlocks with the lift handed back instead of done: lift
+// (never nil) takes the mark off, and the caller runs it only once the send is going out.
+func strandedPromptCheck(name, pane string) (blocks bool, lift func()) {
+	v, marked := strandedPrompts.Load(name)
+	if !marked {
+		return false, noLift
 	}
 	if composerEmpty(reclaimCapture(pane)) {
-		strandedPrompts.Delete(name)
-		return false
+		return false, func() { strandedPrompts.CompareAndDelete(name, v) }
 	}
-	return true
+	return true, noLift
 }
+
+func noLift() {}
 
 // clearComposer empties claude's input box with its own "Esc, Esc to clear" and reports
 // whether the box reads empty afterwards. Line-wise deletion (C-u) works per wrapped row and
@@ -429,8 +482,27 @@ const (
 	stopLockWait = 10 * time.Second
 )
 
-// terminalLocks holds one mutex per session name (lockTerminal).
-var terminalLocks sync.Map
+// terminalLocks holds one reference-counted mutex per session name (lockTerminal). An entry is
+// created by the first caller and removed when the last one is done with it, so the table does
+// not grow with deleted sessions and a name never has two live mutexes: nobody can take a fresh
+// lock while an older holder or waiter still has the old one.
+var terminalLocks = struct {
+	mu sync.Mutex
+	m  map[string]*terminalLock
+}{m: map[string]*terminalLock{}}
+
+type terminalLock struct {
+	mu   sync.Mutex
+	refs int // holders and waiters; guarded by terminalLocks.mu
+}
+
+func releaseTerminalRef(name string, l *terminalLock) {
+	terminalLocks.mu.Lock()
+	if l.refs--; l.refs == 0 {
+		delete(terminalLocks.m, name)
+	}
+	terminalLocks.mu.Unlock()
+}
 
 // lockTerminal serialises what types into a Terminal pane's input box: a send's guards and
 // typing, and a stop's keys and reclaim. Interleaved, a send typed between the stop and the
@@ -438,13 +510,20 @@ var terminalLocks sync.Map
 // It returns the unlock, or ok=false when the other party held the pane past wait; the caller
 // then must not type or send keys.
 func lockTerminal(name string, wait time.Duration) (unlock func(), ok bool) {
-	v, _ := terminalLocks.LoadOrStore(name, &sync.Mutex{})
-	mu := v.(*sync.Mutex)
+	terminalLocks.mu.Lock()
+	l := terminalLocks.m[name]
+	if l == nil {
+		l = &terminalLock{}
+		terminalLocks.m[name] = l
+	}
+	l.refs++
+	terminalLocks.mu.Unlock()
 	for waited := time.Duration(0); ; waited += reclaimPoll {
-		if mu.TryLock() {
-			return mu.Unlock, true
+		if l.mu.TryLock() {
+			return func() { l.mu.Unlock(); releaseTerminalRef(name, l) }, true
 		}
 		if waited >= wait {
+			releaseTerminalRef(name, l)
 			return nil, false
 		}
 		reclaimSleep(reclaimPoll)

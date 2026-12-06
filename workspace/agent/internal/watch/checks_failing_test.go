@@ -26,7 +26,7 @@ func TestGitHubTellsTheFirstFailureWhileOthersRun(t *testing.T) {
 	f := newFakeGitHub()
 	f.bodies[pullPath] = openPull(boolp(true), "unstable")
 	f.bodies[runsPath] = ghRunsBody(fixRun(1, "console", "completed", "failure"), fixRun(2, "e2e", "in_progress", ""))
-	f.bodies[statusPath] = map[string]any{"statuses": []any{}}
+	f.bodies[statusPath] = map[string]any{"total_count": 0, "statuses": []any{}}
 	f.bodies[reviewsPath] = []any{}
 	g := newTestGitHub(t, f)
 	evs, cur, hint, err := g.Poll(context.Background(), "github:o/r#7", nil, nil)

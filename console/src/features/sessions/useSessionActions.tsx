@@ -23,16 +23,19 @@ import type { Session } from "../../types/session.ts";
 // of its conversation, or is being resumed or switched by another request.
 const SWITCH_REFUSALS = new Set(["codex_stop_first", "codex_releasing", "driver_switching"]);
 
-const tidyOne = (s: Session, op: "archive" | "delete") =>
+// `stop`: a delete stops a running session first. A tidy of rows the member saw as stopped passes
+// false, so a session resumed since (another tab, an Agent that answered late) is refused by the
+// Agent (409, counted as failed) instead of being stopped and trashed.
+const tidyOne = (s: Session, op: "archive" | "delete", stop = true) =>
   (op === "archive"
     ? raw(`api/sessions/${encodeURIComponent(s.name)}/archive`, { method: "POST" })
-    : sessionDelete(s.name, { stop: true })
+    : sessionDelete(s.name, { stop })
   )
     .then((res) => ({ s, ok: res.ok }))
     .catch(() => ({ s, ok: false }));
 
 export interface SessionActions {
-  /** Hide from the list but KEEP it (restorable). Live sessions stop first. */
+  /** Confirm before moving the session to the archive. Live sessions stop first. */
   archive(s: Session): Promise<void>;
   /** Archive a session whose PRs all merged (#3131), after a confirm that says why it is offered. */
   archiveMerged(s: Session): Promise<void>;
@@ -76,24 +79,29 @@ export function useSessionActions(): SessionActions {
   const closeSessionPanes = useLayoutStore((s) => s.closeSessionPanes);
   const refreshSessions = useSessionsStore((s) => s.refresh);
 
-  const archive = async (s: Session) => {
-    const res = await raw(`api/sessions/${encodeURIComponent(s.name)}/archive`, { method: "POST" });
-    if (!res.ok) {
-      toast(t("sess.archive_failed"));
+  const confirmArchive = async (s: Session, reason?: string) => {
+    const body = tr("srow.archive_body");
+    if (
+      !(await askConfirm({
+        title: tr("srow.archive_title", { name: displayName(s) }),
+        body: reason ? <>{reason}<br />{body}</> : body,
+        confirmLabel: tr("srow.archive_confirm"),
+        danger: false,
+      }))
+    )
+      return;
+
+    const { ok } = await tidyOne(s, "archive");
+    if (!ok) {
+      toast(tr("sess.archive_failed"));
       return;
     }
     closeSessionPanes(s.name);
     void refreshSessions();
   };
 
-  const archiveMerged = async (s: Session) => {
-    const ok = await askConfirm({
-      title: tr("srow.prs_merged_title"),
-      body: tr("srow.prs_merged_body", { name: displayName(s) }),
-      confirmLabel: tr("srow.prs_merged_confirm"),
-    });
-    if (ok) await archive(s);
-  };
+  const archive = (s: Session) => confirmArchive(s);
+  const archiveMerged = (s: Session) => confirmArchive(s, tr("srow.prs_merged_reason"));
 
   const deleteSession = async (s: Session) => {
     if (
@@ -220,7 +228,7 @@ export function useSessionActions(): SessionActions {
       return;
     const results = await Promise.all([
       ...keepable.map((s) => tidyOne(s, "archive")),
-      ...ephemeral.map((s) => tidyOne(s, "delete")),
+      ...ephemeral.map((s) => tidyOne(s, "delete", false)),
     ]);
     const done = results.filter((r) => r.ok).length;
     const failed = results.length - done;
@@ -315,7 +323,9 @@ export function useSessionActions(): SessionActions {
       toast(
         code === "busy_switch"
           ? t("sess.switch_busy")
-          : (SWITCH_REFUSALS.has(code) && tMaybe("err." + code)) || j?.error?.message || t("sess.switch_failed"),
+          : code === "session_retired"
+            ? t("sess.switch_retired")
+            : (SWITCH_REFUSALS.has(code) && tMaybe("err." + code)) || j?.error?.message || t("sess.switch_failed"),
       );
       return;
     }

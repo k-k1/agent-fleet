@@ -96,7 +96,7 @@ func TestWorkspaceListenerServesOnlyWorkspaceRoutes(t *testing.T) {
 		{"GET", "/api/whoami"},
 		{"POST", "/internal/egress"},
 		{"GET", "/internal/egress/policy"},
-		{"GET", "/internal/memo-categories"},
+		{"POST", "/internal/memo-categories"},
 		{"GET", "/mcp"},
 		{"DELETE", "/internal/docs"}, // a listed path under a method it is not listed for
 	} {
@@ -237,10 +237,14 @@ func TestWorkspaceListenerServesKnownAgentCalls(t *testing.T) {
 	calls := []struct{ method, path string }{
 		{"GET", "/internal/docs"},
 		{"GET", "/internal/branch-rules"},
+		{"GET", "/internal/route-policy"},
 		{"PUT", "/internal/watch-subjects"},
 		{"GET", "/internal/mcp-servers"},
 		{"GET", "/internal/aws-profiles"},
 		{"GET", "/internal/gcp-profiles"},
+		{"GET", "/internal/memo-queues"},
+		{"GET", "/internal/memo-queues/c1/deliveries"},
+		{"GET", "/internal/memo-categories"},
 		{"GET", "/internal/memos"},
 		{"POST", "/internal/memos"},
 		{"POST", "/internal/memos/flush"},
@@ -248,6 +252,7 @@ func TestWorkspaceListenerServesKnownAgentCalls(t *testing.T) {
 		{"DELETE", "/internal/memos/m1"},
 		{"GET", "/internal/schedules"},
 		{"POST", "/internal/schedules"},
+		{"POST", "/internal/schedules/limit-resume"},
 		{"PATCH", "/internal/schedules/s1"},
 		{"DELETE", "/internal/schedules/s1"},
 		{"POST", "/internal/schedules/s1/pause"},

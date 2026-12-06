@@ -7,36 +7,27 @@ source_of_truth: "セッションの confluence コマンド（Agent Fleet の�
 
 [English](confluence.md) | 日本語
 
-Jira を接続しておくと、同じ Atlassian の接続で、エージェントが `confluence` コマンドで Confluence のページを探し、読み、書けます。
-Confluence のための設定やログインは要りません。
+Jira を接続しておくと、同じ Atlassian の接続を使用して、エージェントが `confluence` コマンドで Confluence のページの検索、参照、作成、および更新を行えます。Confluence 個別の設定やログインは不要です。
 
-## 全体像
+`confluence` はすべての種類のエージェントのセッションで利用できます。OAuth トークンは呼び出しのたびに確認され、有効期限が近づくと自動更新されるため、トークン更新のためにセッションを再起動する必要はありません。
 
-| あなたがやること | エージェントがやること |
-|---|---|
-| Jira を接続する | `confluence` コマンドでページを探す・読む・作る・更新する |
-| やってほしいことを頼む | あなたの Atlassian アカウントとして書き込む |
-| 接続が切れたらつなぎ直す | 接続が使えないときは、そう伝えて止まる |
+## 前提条件
 
-`confluence` は、どのエージェントのセッションでも使えます。OAuth のトークンは呼び出しのたびに確かめられ、期限が近づくと更新されるので、そのためにセッションを再起動することはありません。
+**⚙設定** →「**課題管理**」で Jira を接続します。手順は [課題管理サービスを接続する](issue-tracker.ja.md#jira-を接続する)を参照してください。
 
-## 始める前に
+- API トークンで接続している場合、追加の準備は不要です。
+- OAuth で接続している場合は、テナントの Atlassian アプリに Confluence のスコープが必要です。不足していると Jira のカードに警告が表示されます。
 
-**⚙設定 →「課題管理」** で Jira を接続します。手順は [課題管理サービスを接続する](issue-tracker.ja.md#jira-を接続する) にあります。
-
-- API トークンで接続していれば、ほかに準備は要りません
-- OAuth で接続しているときは、テナントの Atlassian アプリに Confluence のスコープが要ります。足りないと Jira のカードに注意が出ます
-
-| Jira のカードの表示 | 使えないもの |
+| Jira のカードの表示 | 利用できない操作 |
 |---|---|
 | Confluence: 利用できません。 | `confluence` のすべてのコマンド |
-| Confluence: 検索とコメントは使えますが… | ページの閲覧・作成・更新 |
+| Confluence: 検索は使えますが… | `info`、`create-child`、`copy-tree` などのページ操作（401 エラーになります） |
 
-どちらも、テナント管理者がアプリにスコープを追加したあとで、あなたが Jira をつなぎ直すと使えるようになります。
+いずれの場合も、テナント管理者がアプリにスコープを追加したあとで Jira を再接続すると利用できるようになります。
 
 ## エージェントに頼む
 
-ふだんどおりにお願いするだけです。
+通常どおりプロンプトで依頼します。
 
 > Confluence で「リリース手順」のページを探して、要点をまとめて
 
@@ -44,60 +35,57 @@ Confluence のための設定やログインは要りません。
 
 > ページ 123456 の「既知の問題」の節に、今回の不具合を書き足して
 
-エージェントは次のようなコマンドを使います。
+エージェントは主に次のようなコマンドを使用します。
 
-| やること | 例 |
+| 操作 | コマンド例 |
 |---|---|
-| ページを探す | `confluence search "リリースノート"` |
-| ページを読む | `confluence read PAGE_ID --format markdown` |
-| スペースを調べる | `confluence space-lookup KEY` |
-| ページを作る | `confluence create "タイトル" SPACE --content "…"` |
-| ページを更新する | `confluence update PAGE_ID …` |
+| ページの検索 | `confluence search "リリースノート"` |
+| ページの参照 | `confluence read PAGE_ID --format markdown` |
+| スペースの照会 | `confluence space-lookup KEY` |
+| ページの作成 | `confluence create "タイトル" SPACE --content "…"` |
+| ページの更新 | `confluence update PAGE_ID …` |
 
-- **書き込みはあなたの名前で残ります。** できることは、あなたの Atlassian アカウントに許されている範囲までです
-- **Markdown で読み書きできます。** 日本語・絵文字・表・リスト、日本語の隣の `code` や **太字** も、そのまま保たれます
-- **ほかの人の編集を上書きしません。** 読んだあとでほかの人が同じページを変えていると、更新は断られます。エージェントはページを読み直してからやり直します
+- **書き込みはユーザーの名前で記録されます。** 実行できる操作は、ユーザーの Atlassian アカウントに許可された範囲に限られます。
+- **Markdown で読み書きできます。** 日本語、絵文字、表、リスト、および日本語の隣の `code` や **太字**もそのまま保持されます。
+- **他者の編集を上書きしません。** 読み取り後にほかのユーザーが同じページを更新していた場合、更新は拒否されます。エージェントはページを読み直してから再度更新します。
 
 ## 自分で使う
 
-ターミナルからも同じように使えます。`confluence init` は要りません。
+ターミナルからも同じコマンドを実行できます。`confluence init` は不要です。
 
 ```sh
 confluence search "リリースノート"
 confluence --help
 ```
 
-## 困ったとき
+## トラブルシューティング
 
 ### 「Reconnect Jira in Settings」と出る
 
-接続の期限が切れたか、取り消されているか、Confluence のスコープが足りません。
-**⚙設定 →「課題管理」** の Jira のカードを確かめ、Jira をつなぎ直してください。
+接続の有効期限が切れたか、取り消されているか、Confluence のスコープが不足しています。**⚙設定** →「**課題管理**」の Jira カードを確認し、Jira を再接続してください。
 
 ### 「may or may not have been …」と出る
 
-送ったあとで通信が切れ、ページができたかどうかわかりません。書き込みは自動ではやり直しません。
-同じタイトルで検索するか、ページを読んで確かめてから、もう一度実行してください。
+リクエスト送信後に通信が切れ、ページが書き込まれたかどうか判別できない状態です。書き込みは自動で再実行されません。同じタイトルで検索するかページを読み直して確認してから、必要に応じて再実行してください。
 
-### 「410」で失敗するコマンドがある
+### 「410」「401」「403」で失敗するコマンドがある
 
-次のコマンドは、Atlassian が廃止した古い API を使っているため、失敗することがあります。
+ページ操作は Atlassian の新しい API へ自動で切り替わりますが、次のコマンドはエラーになります。
 
-- `move`・`delete`・`children`・`find`・`spaces`・`copy-tree`
-- ページのバージョン、プロパティ（front matter）
+- **「410」（Atlassian が廃止した API を使用しているコマンド）**：コメントの一覧、フッターコメントの追加、`--inline-properties`、`--inline-original-selection`、`--inline-marker-ref` を使用するインラインコメントの追加、添付ファイル、ページバージョン、プロパティ（front matter）。`export` を使用する場合は `--skip-attachments` を付けてください。
+- **OAuth 接続での「401」「403」（権限を意図的に要求していないコマンド）**：`delete`、コメントへの返信（`--parent`）、`--inline-selection` のみを指定したインラインコメント、`comment-resolve`。API トークン接続の場合は、トークンに付与された権限に従います。
 
-フォルダは `create --type folder` で作れません。
+`info` や `create-child` などが 401 になり、`confluence` が新しいスコープに関する案内を 1 行出力する場合は、スコープ追加前の古い接続です。[前提条件](#前提条件)の Jira カードの表を参照して再接続してください。
 
 ### 「--jq is not available」と出る
 
-保存済みの接続では `confluence api --jq` を使えません。代わりに `confluence api … | jq '…'` のようにパイプで渡してください。
+保存済みの接続では `confluence api --jq` を使用できません。`confluence api … | jq '…'` のようにパイプで渡してください。
 
 ### Confluence Data Center を使う
 
-設定画面からは接続できません。`confluence init`、`--profile`、`CONFLUENCE_DOMAIN` や `CONFLUENCE_API_TOKEN` などの変数で、自分で設定してください。
-そのときの `confluence` は、保存済みの接続を使わず、あなたの設定どおりに動きます。
+設定画面からは接続できません。`confluence init`、`--profile`、または `CONFLUENCE_DOMAIN` や `CONFLUENCE_API_TOKEN` などの環境変数で自身で設定してください。その場合、`confluence` は保存済みの接続を使用せず、ユーザー自身の設定で動作します。
 
 ## 関連
 
-- [課題管理サービスを接続する](issue-tracker.ja.md)：Jira の接続（Confluence も同じ接続を使います）
-- [Jira を使う](jira.ja.md)：同じ接続で Jira の課題を扱う
+- [課題管理サービスを接続する](issue-tracker.ja.md)：Jira の接続（Confluence でも同じ接続を使用）
+- [Jira を使う](jira.ja.md)：同じ接続での Jira 課題操作

@@ -54,19 +54,24 @@ func (c goldenCP) MemoList(_ context.Context, _ string) (any, error) {
 	return map[string]any{"ok": true}, nil
 }
 
-func (c goldenCP) MemoCreate(_ context.Context, _ store.MembershipView, repo, category, kind, body, refPath string) (any, error) {
-	c.record("MEMO-CREATE", repo, category, kind, body, refPath)
+func (c goldenCP) MemoCreate(_ context.Context, _ store.MembershipView, connection, repo, category, kind, body, refPath string, ref *MemoRef, after []string, startAfter string, recipe MemoRecipe, runNext bool) (any, error) {
+	c.record("MEMO-CREATE", connection, repo, category, kind, body, refPath, ref, after, startAfter, recipe, runNext)
 	return map[string]any{"ok": true}, nil
 }
 
-func (c goldenCP) MemoUpdate(_ context.Context, _, id string, repo, category, body, refPath *string, position *int) (any, error) {
-	c.record("MEMO-UPDATE", id, repo, category, body, refPath, position)
+func (c goldenCP) MemoUpdate(_ context.Context, _, id string, repo, category, body, refPath *string, position *int, ref *MemoRef, after *[]string, startAfter *string, recipe MemoRecipe) (any, error) {
+	c.record("MEMO-UPDATE", id, repo, category, body, refPath, position, ref, after, startAfter, recipe)
 	return map[string]any{"ok": true}, nil
 }
 
 func (c goldenCP) MemoFlush(_ context.Context, _ runtime.Runtime, _, sessionName string, ids []string) (map[string]any, error) {
 	c.record("MEMO-FLUSH", sessionName, ids)
 	return map[string]any{"ok": true}, nil
+}
+
+func (c goldenCP) MemoDelete(_ context.Context, _, id string) error {
+	c.record("MEMO-DELETE", id)
+	return nil
 }
 
 func goldenJSON(t *testing.T, v any) []byte {

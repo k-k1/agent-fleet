@@ -79,7 +79,7 @@
   align-items: center;
   padding: 0;
 }
-.mirror-files.open .mirror-files-head {
+.mirror-files.mirror-files--open .mirror-files-head {
   border-bottom: 1px solid var(--border);
 }
 .mirror-files-toggle {
@@ -109,6 +109,9 @@
 /* The collapsed summary's file name (and the mark strip's author count): it gives up its
    width first, so the counters stay readable on a narrow split pane. The mark strip shares
    these rules instead of redeclaring them in marks.css. */
+/* The mark strip's header band (the toggle inside it is in marks.css). */
+.mirror-marks-head { display: flex; align-items: center; padding: 0; }
+.mirror-marks-head.mirror-marks-head-open { border-bottom: 1px solid var(--border); }
 .mirror-files-head .mfl-lead,
 .mirror-marks-head .mfl-lead {
   min-width: 0;
@@ -214,14 +217,14 @@
    commit made since the session started. All they have to convey is "this one is settled", so
    they are quieter than rows still open to editing (unstaged / untracked) but louder than an
    unsubstantiated "no diff". */
-.chg-badge.st-done {
+.st-done {
   color: var(--ok);
   background: color-mix(in srgb, var(--ok) 12%, transparent);
 }
 /* Edited but with nothing left in the working tree AND no commit we can point at, plus
    files outside ~/repos: kept in the list — they ARE part of what the session did — but
    muted so the eye lands on the rows that still have a diff to open. */
-.chg-badge.st-muted {
+.st-muted {
   color: var(--muted);
   background: color-mix(in srgb, var(--muted) 15%, transparent);
 }
@@ -324,7 +327,7 @@
 .mtk-dismiss .codicon {
   font-size: 13px;
 }
-.mirror-tasks.open .mirror-tasks-head {
+.mirror-tasks.mirror-tasks--open .mirror-tasks-head {
   border-bottom: 1px solid var(--border);
 }
 .mirror-tasks-list-wrap {

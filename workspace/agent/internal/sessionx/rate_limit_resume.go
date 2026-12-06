@@ -52,6 +52,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/notice"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
 )
@@ -118,6 +119,22 @@ type rateLimitState struct {
 	// the SAME file write as the new ScheduleID, so a crash or a failed cancel can never forget
 	// the old booking; settleMovedFrom retires it.
 	MovedFrom string `json:"movedFrom,omitempty"`
+	// OpenedAt is when the episode opened, to the nanosecond: At is cut to the second, and a turn
+	// that starts within that second must still count as after it (movedOffStop).
+	OpenedAt string `json:"openedAt,omitempty"`
+	// OpenedMark is where the kind's polled turn identity stood when the episode opened
+	// (LiveStateTraits.TurnMark; agy's newest step), so a turn whose start hook was lost still
+	// shows as one that ended after the stop (agentSawTurnSince).
+	OpenedMark string `json:"openedMark,omitempty"`
+	// Held is the ScheduleID the CP last answered pending or paused for past its instant
+	// (rateLimitBookingVerdict). Only that answer lets the chip outlive the clock.
+	Held string `json:"held,omitempty"`
+	// Unlanded is when the episode was retired because its booking ended (the CP's terminal answer)
+	// while nothing moved the session since it opened: the resume did not land, and the session is at
+	// the same stop. Its row is deleted and nothing is booked for that stop again; something moving
+	// the session (a new stop), the session leaving its limit, or rateLimitUnlandedTTL ends it
+	// (retireUnlandedEpisode, docs/log/47 §4-16).
+	Unlanded string `json:"unlanded,omitempty"`
 }
 
 var RateLimitStates = fstore.JSON[rateLimitState](paths.AgentStateDir, "session-rate-limit", ".json")
@@ -160,6 +177,8 @@ func StartRateLimitWatch() {
 // reading a pane for them would only cost a tmux call that can never say yes.
 func rateLimitTick(now time.Time) {
 	retryRateLimitScheduleCleanups()
+	pruneRefusedInMemory(time.Now())
+	pruneDeliveredInputs(time.Now())
 	metas := session.ListMetas()
 	refreshEarlyLiftEvidence(metas, now)
 	for _, m := range metas {
@@ -219,6 +238,19 @@ func rateLimitTickSession(m session.Meta, now time.Time) {
 	episodeMu := rateLimitEpisodeLock(m.Name)
 	episodeMu.Lock()
 	defer episodeMu.Unlock()
+	// A retired session books nothing. Checked under the episode lock the retire's snapshot also
+	// takes, after the mark: either this step holds the lock first (the retire waits and cancels
+	// what it books) or it sees the mark.
+	if fresh, ok := session.ReadMeta(m.Name); !ok || isRetired(fresh) {
+		return
+	} else if fresh.Archived {
+		// An archived session books nothing either, and a booking it still holds is cancelled
+		// (rate_limit_archive.go).
+		if !shelvedProvisionally(m.Name) {
+			settleArchivedEpisode(m.Name)
+		}
+		return
+	}
 	st, has := RateLimitStates.Read(m.Name)
 	if has && st.MovedFrom != "" {
 		st = settleMovedFrom(m, st)
@@ -275,6 +307,56 @@ func rateLimitWatched(m session.Meta) bool {
 	return ok && (!tr.ManagedOnly || m.DriverKind() == session.DriverManaged)
 }
 
+func claudeLaunchLimitMode(m session.Meta) string {
+	const key = "AF_CLAUDE_LIMIT_RESUME_MODE"
+	raw, err := tmuxx.Output("show-environment", "-t", "="+session.TmuxName(m.Name), key)
+	if err == nil {
+		switch mode := strings.TrimSpace(strings.TrimPrefix(string(raw), key+"=")); mode {
+		case "af", "native", "off":
+			return mode
+		}
+	}
+	return uiprefs.ClaudeLimitResumeMode()
+}
+
+func hasNativeLimitResume(m session.Meta) bool {
+	tr, ok := usageLimitTraits(m)
+	return ok && tr.NativeResume
+}
+
+func rateLimitBookingEnabled(m session.Meta) bool {
+	if hasNativeLimitResume(m) {
+		return claudeLaunchLimitMode(m) == "af"
+	}
+	return uiprefs.RateLimitAutoResume()
+}
+
+func claudeTurnAfterLimit(m session.Meta, st rateLimitState) bool {
+	episode, err := time.Parse(time.RFC3339, st.At)
+	if err != nil {
+		return false
+	}
+	if tr, ok := usageLimitTraits(m); ok && tr.RanTurnSince != nil && tr.RanTurnSince(m, episode) {
+		return true
+	}
+	sid := session.UUID(m.Dir, m.Name)
+	start, err := time.Parse(time.RFC3339Nano, status.LastTurnStart(sid))
+	return err == nil && !start.Before(episode.Add(time.Second)) &&
+		SessionAlive(m) && status.LiveState(sid) == "working" && !claudeStillAtLimit(m)
+}
+
+func claudeStillAtLimit(m session.Meta) bool {
+	_, limited := atUsageLimit(m)
+	return limited
+}
+
+func claudeOwnsLimitWait(m session.Meta) bool {
+	if !hasNativeLimitResume(m) {
+		return false
+	}
+	return tmuxx.ClaudeUsageLimitWait(tmuxx.CapturePane(session.TmuxName(m.Name)))
+}
+
 // usageLimitTraits is the kind's agents.UsageLimitTraits, resolved by the normalised kind so an
 // empty or legacy kind is claude's. ok=false means the kind has no capability: its limit cannot
 // be seen, so the sweep never asks it anything.
@@ -308,17 +390,43 @@ func usageLimitResetAt(m session.Meta, st rateLimitState, now time.Time) (time.T
 // is: true = the pane is pinned on the /rate-limit-options menu, false = the transcript tail
 // is a turn cut off by the limit (no menu, and the session can accept input).
 func rateLimitRecover(m session.Meta, st rateLimitState, now time.Time, onMenu bool, kind agents.LimitKind) {
-	if episodeStale(st, now) || episodeSpent(st, now) {
-		// The previous episode is over - treat this as a new limit. Its once-schedule has
-		// already fired (or is past saving); leaving the row behind would pile dead entries up
-		// in the Console's scheduled-execution list, and the id is about to be forgotten.
-		if st.ScheduleID != "" {
-			cancelRateLimitSchedule(m.Name, st.ScheduleID)
+	heldPaused := false // a person's paused row: not deleted below, whatever the claude side wants
+	if st.Unlanded != "" {
+		if !movedOffStop(m, st) && !unlandedExpired(st, now) {
+			return // the same stop its resume already failed to move: not booked again
 		}
-		st = rateLimitState{}
+		st = rateLimitState{} // something moved the session since, so this limit is a new stop
+	} else if episodeStale(st, now) || episodeSpent(st, now) {
+		// A spend limit opens an episode of its own that books nothing (below), so a window
+		// booking cannot be held on it.
+		v, o := rateLimitBookingVerdict(m, st, now, kind != agents.LimitSpend)
+		switch v {
+		case bookingHeld:
+			// The CP may still fire the row, or a person holds it: the episode stays as it is.
+			st = markHeld(st)
+			heldPaused = o == outcomePaused
+		case bookingNotLanded:
+			retireUnlandedEpisode(m, st, now)
+			return
+		case bookingReleased:
+			st = rateLimitState{}
+		default:
+			// The previous episode is over - treat this as a new limit. Its once-schedule has
+			// already fired (or is past saving); leaving the row behind would pile dead entries
+			// up in the Console's scheduled-execution list, and the id is about to be forgotten.
+			if st.ScheduleID != "" {
+				cancelRateLimitSchedule(m.Name, st.ScheduleID)
+			}
+			st = rateLimitState{}
+		}
 	}
 	if st.At == "" {
-		st.At = now.Format(time.RFC3339)
+		// OpenedAt is this session's own instant, not the sweep's: the sweep reaches it after the
+		// sessions before it, and a turn that started (and stopped) in between is the stop itself.
+		st.At, st.OpenedAt = now.Format(time.RFC3339), time.Now().Format(time.RFC3339Nano)
+		if t := liveStateTraits(m.Kind); t.TurnMark != nil {
+			st.OpenedMark, _ = t.TurnMark(m)
+		}
 		switch {
 		case onMenu:
 			log.Printf("rate-limit: %s is stopped on the usage-limit menu", m.Name)
@@ -345,11 +453,17 @@ func rateLimitRecover(m session.Meta, st rateLimitState, now time.Time, onMenu b
 		_ = RateLimitStates.Write(m.Name, st)
 		return
 	}
+	if hasNativeLimitResume(m) && !heldPaused && (!rateLimitBookingEnabled(m) || claudeOwnsLimitWait(m)) && st.ScheduleID != "" {
+		if cancelRateLimitSchedule(m.Name, st.ScheduleID) == nil {
+			st.ScheduleID, st.ResumeAt, st.FiredDuringMove = "", "", ""
+			st.ScheduleTries = 0
+		}
+	}
 	st = scheduleRateLimitResume(m, st, now)
 	st = rateLimitMoveEarly(m, st, now)
 	notifyRateLimitReached(m, st)
 
-	if onMenu && !st.Dismissed && st.DismissTries < maxRateLimitDismissTries && !triedRecently(st, now) {
+	if onMenu && claudeLaunchLimitMode(m) != "native" && !st.Dismissed && st.DismissTries < maxRateLimitDismissTries && !triedRecently(st, now) {
 		st.DismissTries++
 		st.LastTry = now.Format(time.RFC3339)
 		// Record before sending: a crash midway must not roll the count back and let the key
@@ -421,6 +535,14 @@ func rateLimitFollowUp(m session.Meta, st rateLimitState, now time.Time, alive b
 		}
 		return
 	}
+	if st.Unlanded != "" {
+		// A live session that is no longer at its limit has moved on. A stopped one may come back
+		// still at the same stop, which must not be booked again, so the episode is kept.
+		if alive {
+			RateLimitStates.Remove(m.Name)
+		}
+		return
+	}
 	if _, done := rateLimitMovedOn(m, st, now); done {
 		return
 	}
@@ -431,6 +553,26 @@ func rateLimitFollowUp(m session.Meta, st rateLimitState, now time.Time, alive b
 	st = rateLimitMoveEarly(m, st, now)
 	if !episodeStale(st, now) {
 		return
+	}
+	// A stopped session still waits on its resume unless the Agent saw it work after the stop (it
+	// was worked by hand, then stopped): the resume would then wake it for work that is done. The
+	// kind's own record is not enough here: a false "moved" would delete the booking it waits on.
+	switch v, _ := rateLimitBookingVerdict(m, st, now, !alive && !agentSawTurnSince(m, st)); v {
+	case bookingHeld:
+		// A stopped session's resume may still wake it: the row is not deleted.
+		if st.Held != st.ScheduleID {
+			_ = RateLimitStates.Write(m.Name, markHeld(st))
+		}
+		return
+	case bookingReleased:
+		RateLimitStates.Remove(m.Name) // the paused row is the person's: forgotten, not deleted
+		return
+	case bookingNotLanded:
+		if !alive {
+			retireUnlandedEpisode(m, st, now)
+			return
+		}
+		// A live session that is not at its limit has nothing left to dedupe: clean up below.
 	}
 	// Do not leave the spent once-schedule behind: dead rows pile up in the Console's list.
 	if st.ScheduleID != "" {
@@ -451,7 +593,7 @@ func rateLimitFollowUp(m session.Meta, st rateLimitState, now time.Time, alive b
 // has passed and episodeSpent re-books it (docs/log/47 §4-13), so a wrong reading costs one
 // refused turn.
 func rateLimitMoveEarly(m session.Meta, st rateLimitState, now time.Time) rateLimitState {
-	if st.Spend || st.ScheduleID == "" || st.FiredDuringMove != "" || !uiprefs.RateLimitAutoResume() {
+	if st.Spend || st.ScheduleID == "" || st.FiredDuringMove != "" || !rateLimitBookingEnabled(m) {
 		return st
 	}
 	tr, ok := usageLimitTraits(m)
@@ -467,18 +609,26 @@ func rateLimitMoveEarly(m session.Meta, st rateLimitState, now time.Time) rateLi
 		return st
 	}
 	at := now.Add(rateLimitResumeLead)
-	id, err := putRateLimitSchedule(m, at)
+	id, err := bookRateLimitSchedule(m, at)
 	if err != nil {
 		log.Printf("rate-limit: could not move the auto-resume of %s earlier: %v", m.Name, err)
 		return st
 	}
 	next := st
-	next.MovedFrom, next.ScheduleID = st.ScheduleID, id
+	// The CP moves a booking that is only minutes away in place and answers with the same id: there
+	// is no old row to cancel, and cancelling it would remove the only booking.
+	inPlace := id == st.ScheduleID
+	if !inPlace {
+		next.MovedFrom = st.ScheduleID
+	}
+	next.ScheduleID = id
 	next.ResumeAt, next.Source = at.Format(time.RFC3339), rateLimitSourceResetEarly
 	if err := RateLimitStates.Write(m.Name, next); err != nil {
 		// The new id is not recorded anywhere, so it would be an orphan: drop it and keep the old one.
 		log.Printf("rate-limit: could not record the moved auto-resume of %s: %v", m.Name, err)
-		cancelRateLimitSchedule(m.Name, id)
+		if !inPlace {
+			cancelRateLimitSchedule(m.Name, id)
+		}
 		return st
 	}
 	st = settleMovedFrom(m, next)
@@ -533,7 +683,7 @@ func rateLimitMovedOn(m session.Meta, st rateLimitState, now time.Time) (rateLim
 // scheduleRateLimitResume registers the one-shot resume when it is wanted and not yet
 // in place. It returns the updated state; the caller writes it.
 func scheduleRateLimitResume(m session.Meta, st rateLimitState, now time.Time) rateLimitState {
-	if st.ScheduleID != "" || !uiprefs.RateLimitAutoResume() || st.ScheduleTries >= maxRateLimitScheduleTries {
+	if st.ScheduleID != "" || !rateLimitBookingEnabled(m) || st.ScheduleTries >= maxRateLimitScheduleTries || claudeOwnsLimitWait(m) {
 		return st
 	}
 	at, source, ok := usageLimitResetAt(m, st, now)
@@ -550,9 +700,12 @@ func scheduleRateLimitResume(m session.Meta, st rateLimitState, now time.Time) r
 	}
 	st.ScheduleTries++
 	st.ResumeAt, st.Source = at.Format(time.RFC3339), source
-	id, err := putRateLimitSchedule(m, at)
+	id, err := bookRateLimitSchedule(m, at)
 	if err != nil {
 		log.Printf("rate-limit: could not register the auto-resume for %s: %v", m.Name, err)
+		if errors.Is(err, errBookingBeingCancelled) {
+			st.ScheduleTries-- // the CP answered; the cleanup sweep clears the old row first
+		}
 		return st
 	}
 	st.ScheduleID = id
@@ -585,48 +738,30 @@ func scheduleRateLimitResume(m session.Meta, st rateLimitState, now time.Time) r
 // StateBlocked. codex managed says the same thing through its own turn error, which is
 // likewise cleared by the next turn starting.
 func rateLimitWaiting(m session.Meta, now time.Time) (state, resumeAt string, ok bool) {
+	st, state := currentRateLimitEpisode(m, now)
+	if state != agents.StateLimited {
+		return state, "", state != ""
+	}
+	// A past instant is no longer useful even if the episode is within its cleanup grace.
+	return state, futureInstant(st.ResumeAt, now), true
+}
+
+func currentRateLimitEpisode(m session.Meta, now time.Time) (rateLimitState, string) {
 	st, has := RateLimitStates.Read(m.Name)
-	if !has || episodeStale(st, now) {
-		return "", "", false
+	if !has || (episodeStale(st, now) && !(st.ScheduleID != "" && st.Held == st.ScheduleID && withinOutcomeHold(st, now))) {
+		// A booking past its instant that the CP said it still holds (rateLimitBookingVerdict)
+		// is still what the session waits on, so the chip stays. The transcript check below is
+		// what keeps this from outliving the limit itself.
+		return rateLimitState{}, ""
 	}
 	kind, atLimit := atUsageLimit(m)
 	if !atLimit {
-		return "", "", false
+		return rateLimitState{}, ""
 	}
 	if kind == agents.LimitSpend {
-		return agents.StateSpendLimit, "", true // no booking exists: no instant clears this
+		return st, agents.StateSpendLimit
 	}
-	// A booked instant that has passed is not an answer to "when does this move again": the
-	// resume fired and the session is plainly still at its limit. The chip then says only that
-	// it is waiting, which stays true while the next booking is worked out (docs/log/47 §4-13 -
-	// a chip reading "waiting until 10:25" at 10:41 is what the user reported).
-	return agents.StateLimited, futureInstant(st.ResumeAt, now), true
-}
-
-// rateLimitBookedAt is the display-side answer for a STOPPED session: the instant its booked
-// auto-resume is due, "" when none is. The booking lives in the episode file and the CP
-// scheduler, both of which outlive the session, so a stop does not cancel it - but wireSession's
-// live reinterpretation never ran for the row and the user saw a plain "Stopped" with a resume
-// button. It carries the instant ALONE: the state stays "stopped", which the reaper and the idle
-// logic read, so this never makes a stopped row look busy.
-//
-// Requires a ScheduleID (an instant without a booking is a promise nobody keeps), a still-future
-// instant, a window limit (a spend limit books nothing), and the same at-limit evidence the live
-// path uses, so a session whose limit has since moved on does not claim a resume. No network and
-// no full-file read: an episode file stat/read plus the kind's tail read.
-func rateLimitBookedAt(m session.Meta, now time.Time) string {
-	st, has := RateLimitStates.Read(m.Name)
-	if !has || st.ScheduleID == "" || episodeStale(st, now) {
-		return ""
-	}
-	at := futureInstant(st.ResumeAt, now)
-	if at == "" {
-		return ""
-	}
-	if kind, atLimit := atUsageLimit(m); !atLimit || kind == agents.LimitSpend {
-		return ""
-	}
-	return at
+	return st, agents.StateLimited
 }
 
 // futureInstant passes an RFC3339 instant through only while it is still ahead of now.
@@ -650,7 +785,7 @@ func episodeStale(st rateLimitState, now time.Time) bool {
 	if st.At == "" {
 		return true
 	}
-	if st.Spend {
+	if st.Spend || st.Unlanded != "" {
 		return false // no instant ends it - retired only when the transcript changes (rateLimitFollowUp)
 	}
 	if st.ResumeAt != "" {
@@ -674,6 +809,9 @@ func episodeStale(st rateLimitState, now time.Time) bool {
 // Deliberately NOT folded into episodeStale: that one also answers "may this file be dropped
 // and its schedule deleted" on the follow-up path, where the session is idle and a booking that
 // has just fired is exactly what must be left alone until the grace is over.
+//
+// Both are now only the point at which the CP is asked: rateLimitBookingVerdict has the last word
+// (docs/log/47 §4-16), and the clock alone decides only against a CP that cannot answer.
 func episodeSpent(st rateLimitState, now time.Time) bool {
 	if st.At == "" || st.Spend || st.ResumeAt == "" {
 		return false
@@ -682,26 +820,30 @@ func episodeSpent(st rateLimitState, now time.Time) bool {
 	return err == nil && now.After(t.Add(rateLimitRebookSettle))
 }
 
-// createRateLimitSchedule books the resume with the CP scheduler (docs/log/38).
-//
-//	spec_kind=once           - fires once, then disables itself.
-//	session_mode=reuse       - injects into the session that stopped, not into a new one.
-//	reuse_target=<name>      - pinned reuse; rotation does not apply to a user's session.
-//	missing_target_policy=fail - do not recreate a session that is gone. Spawning some other
-//	                           session that cannot carry on the interrupted work does more harm.
-//	overlap_policy=skip      - if a person is already driving it at that instant, skip silently.
-//	wake_policy=wake         - deliver even if the workspace stopped during the wait, which is
-//	                           the whole reason this is a CP schedule and not an in-process timer.
-//	report=false             - do not report this injection to an operator conversation: there
-//	                           is none to report to (owner_conv is empty). The resumed turn
-//	                           still raises the usual "answer ready" notice when it ends, so it
-//	                           does not become invisible to the user.
+// createRateLimitSchedule books the resume with the CP scheduler (docs/log/38) through the one
+// route whose rows the CP builds itself and does not hold for approval (#5212): the CP makes it a
+// once-schedule, injected into this session by name (pinned reuse; never recreated if the session
+// is gone; skipped if a person is driving it at that instant; waking a stopped workspace, which is
+// the whole reason this is a CP schedule and not an in-process timer), with the fixed resume
+// prompt and no operator report. The body names only the pieces the CP cannot know.
 func createRateLimitSchedule(m session.Meta, at time.Time) (string, error) {
 	body, err := rateLimitScheduleBody(m, at)
 	if err != nil {
 		return "", err
 	}
-	out, err := mcpx.CPScheduleDo(http.MethodPost, "/internal/schedules", body)
+	out, err := scheduleDo(http.MethodPost, "/internal/schedules/limit-resume", body)
+	var cpErr *mcpx.CPScheduleError
+	if errors.As(err, &cpErr) && (cpErr.Status == http.StatusNotFound || cpErr.Status == http.StatusMethodNotAllowed) {
+		// A CP from before the route existed (or one rolled back to it): the answer says the route is
+		// absent, so nothing was created. Book the old way, which that CP holds for approval as it
+		// always did, rather than losing the booking. Any other failure may have been accepted and is
+		// left to the caller's retry, so it cannot create a second row here.
+		legacy, lerr := legacyRateLimitScheduleBody(m, at)
+		if lerr != nil {
+			return "", lerr
+		}
+		out, err = scheduleDo(http.MethodPost, "/internal/schedules", legacy)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -718,12 +860,13 @@ func createRateLimitSchedule(m session.Meta, at time.Time) (string, error) {
 	return wire.ID, nil
 }
 
-// rateLimitScheduleBody is the request itself, kept apart from the call so a test can read
-// what would be sent without a CP. agent_kind follows the session rather than being a constant:
-// it is the kind the CP would create a session with, and although missing_target_policy=fail
-// means it can never do so here, a schedule row that names the wrong agent is a lie in the
-// Console's scheduled-execution list.
-func rateLimitScheduleBody(m session.Meta, at time.Time) ([]byte, error) {
+// scheduleDo is the CP call, replaceable in tests.
+var scheduleDo = mcpx.CPScheduleDo
+
+// legacyRateLimitScheduleBody is the generic booking an Agent sent before the dedicated route: every
+// policy field spelled out, with the wording as that Agent sent it (no notice line, so an older
+// Agent still recognises the delivery). A CP that has the route never sees it; one that lacks it holds it.
+func legacyRateLimitScheduleBody(m session.Meta, at time.Time) ([]byte, error) {
 	return json.Marshal(map[string]any{
 		"spec_kind":             "once",
 		"spec":                  at.UTC().Format(time.RFC3339),
@@ -735,8 +878,23 @@ func rateLimitScheduleBody(m session.Meta, at time.Time) ([]byte, error) {
 		"overlap_policy":        "skip",
 		"wake_policy":           "wake",
 		"agent_kind":            NormalizeKind(m.Kind),
-		"prompt":                rateLimitResumePrompt(),
+		"prompt":                rateLimitResumeBodyFor(uiprefs.Locale()),
 		"report":                false,
+	})
+}
+
+// rateLimitScheduleBody is the request itself, kept apart from the call so a test can read
+// what would be sent without a CP. agent_kind follows the session rather than being a constant:
+// it is the kind the CP would create a session with, and although the CP never recreates a missing
+// target here, a schedule row that names the wrong agent is a lie in the Console's scheduled list.
+// locale picks which of the CP's two fixed prompts is booked; the prompt text itself is not sent.
+func rateLimitScheduleBody(m session.Meta, at time.Time) ([]byte, error) {
+	return json.Marshal(map[string]any{
+		"session":    m.Name,
+		"resume_at":  at.UTC().Format(time.RFC3339),
+		"agent_kind": NormalizeKind(m.Kind),
+		"locale":     uiprefs.Locale(),
+		"tz":         scheduleTZName(),
 	})
 }
 
@@ -778,7 +936,16 @@ func rateLimitResumePrompt() string {
 	return rateLimitResumePromptFor(uiprefs.Locale())
 }
 
+// rateLimitResumeNotice opens every resume prompt: the notice line every automatic input carries, so
+// the session can tell the nudge from its user typing. It says the text brings no instruction.
+const rateLimitResumeNotice = "[agent-fleet:notice kind=limit-resume reply=none] "
+
 func rateLimitResumePromptFor(locale string) string {
+	return rateLimitResumeNotice + rateLimitResumeBodyFor(locale)
+}
+
+// rateLimitResumeBodyFor is the wording alone, as builds before the notice line booked it.
+func rateLimitResumeBodyFor(locale string) string {
 	if locale == "en" {
 		return "The usage limit has reset. Continue the work that was cut off, from where it stopped. " +
 			"If the limit refused the latest request before you started it and you have done none of it yet, " +
@@ -797,6 +964,8 @@ func rateLimitResumePromptFor(locale string) string {
 // from booking time, so a resume that spans an upgrade still arrives in the old words and must
 // still count as one - otherwise its "resumed" notice is silently dropped.
 var legacyRateLimitResumePrompts = []string{
+	rateLimitResumeBodyFor("en"),
+	rateLimitResumeBodyFor("ja"),
 	"The usage limit has reset. Continue the work that was cut off, from where it stopped. " +
 		"This is an automatic resume — there is no new instruction. " +
 		"If you cannot tell where it stopped, say so instead of starting something new.",

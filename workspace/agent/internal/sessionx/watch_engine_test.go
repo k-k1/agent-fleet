@@ -3,15 +3,19 @@ package sessionx
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/jirax"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/watch"
 )
@@ -69,6 +73,29 @@ func TestWatchSinkWaitsForTwoReadyLooksAndStartsAStoppedOwner(t *testing.T) {
 	}
 	if !strings.HasPrefix(f.sent[0], "a|[agent-fleet:notice kind=watch source=github type=pr.merged subject=github:o/r#1 watch=w1 reply=none] ") {
 		t.Fatalf("notice = %q", f.sent[0])
+	}
+}
+
+// A live stop-after-turn arm holds the notice: injectSessionPrompt would refuse it, and the
+// engine would claim and release the event on every tick. Released, the usual two looks follow.
+func TestWatchSinkWaitsWhileArmedToStop(t *testing.T) {
+	f := newWatchFixture(t)
+	now := time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)
+	session.WriteMeta(session.Meta{Name: "a", Kind: session.KindClaude, Dir: t.TempDir(),
+		StopAfterTurnAt: now.Format(time.RFC3339)})
+	f.alive["a"], f.ready["a"] = true, true
+	s := newWatchSink()
+	for i := 0; i < 3; i++ {
+		if got := s.Ready("a", now.Add(time.Duration(i)*5*time.Second)); got != watch.Wait {
+			t.Fatalf("look %d on an armed owner: %v", i, got)
+		}
+	}
+	setStopArm("a", false)
+	if got := s.Ready("a", now.Add(20*time.Second)); got != watch.Wait {
+		t.Fatalf("first look after the release: %v", got)
+	}
+	if got := s.Ready("a", now.Add(25*time.Second)); got != watch.Ready {
+		t.Fatalf("second look after the release: %v", got)
 	}
 }
 
@@ -374,6 +401,118 @@ func TestWatchRoutesAnActionsReferenceToItsSource(t *testing.T) {
 	}
 }
 
+// An issue reference goes to the issues source: an issue URL always, the pull request shapes
+// only when the watch asks for an issue type. A pull request type on an issue is refused by the
+// issues source's own type list.
+func TestWatchRoutesAnIssueReferenceToItsSource(t *testing.T) {
+	newWatchFixture(t)
+	session.WriteMeta(session.Meta{Name: "a", Kind: session.KindClaude, Dir: t.TempDir()})
+	useWatchEngine(t, watch.New(watchDiskStore{}, newWatchSink(), stubSource{},
+		stubIssues{stubReleases{kind: watch.IssuesKind, subject: "github:o/r/issues/3"}}))
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /sessions/{name}/watches", HandleWatchCreate)
+	do := func(body string) (int, watch.Subscription) {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("POST", "/sessions/a/watches", strings.NewReader(body)))
+		var c struct{ Watch watch.Subscription }
+		_ = json.Unmarshal(rec.Body.Bytes(), &c)
+		return rec.Code, c.Watch
+	}
+	if code, w := do(`{"ref":"o/r#3","types":["issue.closed"]}`); code != 200 || w.Source != watch.IssuesKind {
+		t.Fatalf("issue ref: %d %+v", code, w)
+	}
+	if code, w := do(`{"ref":"https://github.com/o/r/issues/3","types":["issue.*"]}`); code != 200 || w.Source != watch.IssuesKind {
+		t.Fatalf("issue url: %d %+v", code, w)
+	}
+	if code, _ := do(`{"ref":"https://github.com/o/r/issues/3","types":["pr.merged"]}`); code == 200 {
+		t.Fatal("an issue watch accepted a pull request type")
+	}
+	// A mixed list goes to the issues source, whose type check refuses the pull request part.
+	if code, _ := do(`{"ref":"o/r#3","types":["pr.merged","issue.closed"]}`); code != 400 {
+		t.Fatalf("mixed pull request and issue types: %d", code)
+	}
+	if code, w := do(`{"ref":"o/r#1","types":["pr.merged"]}`); code != 200 || w.Source != "github" {
+		t.Fatalf("pr ref: %d %+v", code, w)
+	}
+}
+
+// A watch that asks for Jira types goes to the Jira source even when its source was left at the
+// github default; an explicit source jira works too.
+func TestWatchRoutesJiraTypesToTheJiraSource(t *testing.T) {
+	newWatchFixture(t)
+	session.WriteMeta(session.Meta{Name: "a", Kind: session.KindClaude, Dir: t.TempDir()})
+	useWatchEngine(t, watch.New(watchDiskStore{}, newWatchSink(), stubSource{},
+		stubJira{stubReleases{kind: watch.JiraKind, subject: "jira:acme.atlassian.net/PROJ-7"}}))
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /sessions/{name}/watches", HandleWatchCreate)
+	do := func(body string) (int, watch.Subscription) {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("POST", "/sessions/a/watches", strings.NewReader(body)))
+		var c struct{ Watch watch.Subscription }
+		_ = json.Unmarshal(rec.Body.Bytes(), &c)
+		return rec.Code, c.Watch
+	}
+	if code, w := do(`{"ref":"PROJ-7:done","types":["jira.status.changed"]}`); code != 200 || w.Source != watch.JiraKind {
+		t.Fatalf("default source: %d %+v", code, w)
+	}
+	if code, w := do(`{"source":"jira","ref":"PROJ-7","types":["jira.resolved"]}`); code != 200 || w.Source != watch.JiraKind {
+		t.Fatalf("source jira: %d %+v", code, w)
+	}
+	if code, _ := do(`{"source":"jira","ref":"PROJ-7","types":["pr.merged"]}`); code == 200 {
+		t.Fatal("a Jira watch accepted a pull request type")
+	}
+}
+
+// A refused read keeps its status only, and a failed one a fixed text: Jira's error body and the
+// renewal path's text (which can name the bridge) never reach a watch error.
+func TestJiraWatchAnswerHidesProviderText(t *testing.T) {
+	ctx := context.Background()
+	a, err := jiraWatchAnswer(ctx, jirax.OnceAnswer{Body: []byte("Jira could not parse: SECRET-BODY"), Status: http.StatusBadRequest, Sent: 1}, nil)
+	if a.Status != http.StatusBadRequest || err != nil || a.Body != nil || a.Sent != 1 {
+		t.Fatalf("http error: %+v %v", a, err)
+	}
+	a, err = jiraWatchAnswer(ctx, jirax.OnceAnswer{Status: http.StatusTooManyRequests, RetryAfter: time.Minute, Sent: 2}, nil)
+	if a.Status != http.StatusTooManyRequests || a.RetryAfter != time.Minute || a.Sent != 2 || err != nil {
+		t.Fatalf("429: %+v %v", a, err)
+	}
+	a, err = jiraWatchAnswer(ctx, jirax.OnceAnswer{Sent: 1}, errors.New("POST https://cp.internal/bridge/refresh?t=SECRET-TOKEN: 502"))
+	if a.Status != 0 || a.Sent != 1 || err == nil || strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), "internal") {
+		t.Fatalf("plain error: %+v %v", a, err)
+	}
+	done, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err = jiraWatchAnswer(done, jirax.OnceAnswer{}, errors.New("x")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a cut read: %v", err)
+	}
+	a, err = jiraWatchAnswer(ctx, jirax.OnceAnswer{Body: []byte(`{"key":"PROJ-7"}`), Status: http.StatusOK, Sent: 1}, nil)
+	if a.Status != http.StatusOK || err != nil || string(a.Body) != `{"key":"PROJ-7"}` {
+		t.Fatalf("ok: %+v %v", a, err)
+	}
+}
+
+type stubJira struct{ stubReleases }
+
+func (s stubJira) Types() []string { return (&watch.Jira{}).Types() }
+
+func TestJiraSiteHost(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://Acme.atlassian.net":  "acme.atlassian.net",
+		"https://acme.atlassian.net/": "acme.atlassian.net",
+		"https://jira.corp:8443":      "jira.corp:8443",
+		"":                            "",
+		"acme.atlassian.net":          "",
+		"ftp://acme.atlassian.net":    "",
+	} {
+		if got := jiraSiteHost(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
+type stubIssues struct{ stubReleases }
+
+func (s stubIssues) Types() []string { return watch.NewGitHubIssues(nil).Types() }
+
 type stubReleases struct {
 	stubSource
 	kind, subject, typ string
@@ -416,5 +555,87 @@ func TestWatchRoutesAReleasesReferenceToItsSource(t *testing.T) {
 	}
 	if code, w := do(`{"ref":"o/r#1","types":["pr.merged"]}`); code != 200 || w.Source != "github" {
 		t.Fatalf("pr ref: %d %+v", code, w)
+	}
+}
+
+// Unreachable agrees with Ready on who can take no notice, and starts nobody. A gone owner (no
+// meta) is Gone, not Unreachable: its built-ins do not go to the member.
+func TestWatchSinkUnreachableStartsNobody(t *testing.T) {
+	f := newWatchFixture(t)
+	session.WriteMeta(session.Meta{Name: "a", Kind: session.KindClaude, Dir: t.TempDir()})
+	session.WriteMeta(session.Meta{Name: "old", Kind: session.KindClaude, Dir: t.TempDir(), Archived: true})
+	s := newWatchSink()
+	if s.Unreachable("a") || !s.Unreachable("old") || s.Unreachable("missing") {
+		t.Fatalf("a %v, old %v, missing %v", s.Unreachable("a"), s.Unreachable("old"), s.Unreachable("missing"))
+	}
+	if r := s.Ready("missing", time.Now()); r != watch.Gone {
+		t.Fatalf("Ready(missing) = %v", r)
+	}
+	if len(f.started) != 0 {
+		t.Fatalf("started %v", f.started)
+	}
+}
+
+// The disk store tells the engine a damaged state, which it may save over, from one it could not
+// read, which it must not.
+func TestWatchDiskStoreTellsDamageFromAFailedRead(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	path := watchStateStore.Path(watchStateKey)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string][]byte{"empty": {}, "cut": []byte(`{"subs":[`)} {
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, err := (watchDiskStore{}).LoadState(); found || !errors.Is(err, watch.ErrStateDamaged) {
+			t.Fatalf("%s: found=%v err=%v, want ErrStateDamaged", name, found, err)
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil { // a read that fails
+		t.Fatal(err)
+	}
+	if _, found, err := (watchDiskStore{}).LoadState(); found || err == nil || errors.Is(err, watch.ErrStateDamaged) {
+		t.Fatalf("a failed read: found=%v err=%v, want an error that is not ErrStateDamaged", found, err)
+	}
+}
+
+// An unwatch asked for while the state cannot be read is not "no such watch": the watch is in the
+// state that cannot be read yet, so the caller is told to try again.
+func TestWatchDeleteWhileTheStateCannotBeReadIsUnavailable(t *testing.T) {
+	newWatchFixture(t)
+	session.WriteMeta(session.Meta{Name: "a", Kind: session.KindClaude, Dir: t.TempDir()})
+	if err := os.MkdirAll(watchStateStore.Path(watchStateKey), 0o700); err != nil { // a read that fails
+		t.Fatal(err)
+	}
+	useWatchEngine(t, watch.New(watchDiskStore{}, newWatchSink(), stubSource{}))
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("DELETE", "/sessions/a/watches/w1", nil)
+	req.SetPathValue("name", "a")
+	req.SetPathValue("id", "w1")
+	HandleWatchDelete(rec, req)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "state_unreadable") {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A watch asked for while the state cannot be read is answered as a passing failure of this
+// Workspace, not of the provider, so the caller knows to try again.
+func TestWatchCreateWhileTheStateCannotBeReadIsUnavailable(t *testing.T) {
+	newWatchFixture(t)
+	session.WriteMeta(session.Meta{Name: "a", Kind: session.KindClaude, Dir: t.TempDir()})
+	if err := os.MkdirAll(watchStateStore.Path(watchStateKey), 0o700); err != nil { // a read that fails
+		t.Fatal(err)
+	}
+	useWatchEngine(t, watch.New(watchDiskStore{}, newWatchSink(), stubSource{}))
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/sessions/a/watches", strings.NewReader(`{"ref":"o/r#1","types":["pr.merged"]}`))
+	req.SetPathValue("name", "a")
+	HandleWatchCreate(rec, req)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "state_unreadable") {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
 	}
 }

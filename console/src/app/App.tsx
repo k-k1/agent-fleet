@@ -11,6 +11,7 @@ import { reloadCloudProfiles } from "./cloudProfilesReload.ts";
 import { useTenantStore } from "../core/store/tenant.ts";
 import { useT } from "../lib/i18n/index.ts";
 import { startPushChannel, restartPush } from "../core/push/events.ts";
+import { forgetProvidedRev } from "../features/settings/tenant/providedRevision.ts";
 import { wirePushApply } from "../core/push/wire.ts";
 import { PushPausedNote } from "./PushPausedNote.tsx";
 import { useWorkspaceStore, startWorkspacePolling } from "../core/store/workspace.ts";
@@ -19,7 +20,7 @@ import { wireKeys } from "../features/keys/dispatcher.ts";
 import { useLeftRail } from "../core/store/leftRail.ts";
 import { wireTerminalReconcile } from "../terminal/service.ts";
 import { wireAttentionBeacon } from "../lib/attention.ts";
-import { disposeAllBrowsers, resetBrowserRuntime, wireBrowserReconcile } from "../features/browser/service.ts";
+import { disposeAllBrowsers, wireBrowserReconcile } from "../features/browser/service.ts";
 import {
   disposeAllBrowserAttachments,
   wireBrowserAttachmentReconcile,
@@ -31,6 +32,7 @@ import { AwsLoginHost } from "../features/awslogin/AwsLoginHost.tsx";
 import { useAwsLoginStore } from "../features/awslogin/store.ts";
 import { useAwsConfirmStore } from "../features/awsconfirm/store.ts";
 import { AwsConfirmHost } from "../features/awsconfirm/AwsConfirmHost.tsx";
+import { McpElicitHost } from "../features/mcpelicit/McpElicitHost.tsx";
 import { useGcpLoginStore } from "../features/gcplogin/store.ts";
 import { clearCachedConns } from "../features/repos/connsCache.ts";
 import { loadKindCatalogAfter, resetKindCatalog, syncKindCatalogTenant } from "../agents/kindCatalogLoad.ts";
@@ -40,20 +42,23 @@ import { ProviderRequiredModal } from "../features/auth/ProviderRequiredModal.ts
 import { NotProvisioned } from "../features/auth/NotProvisioned.tsx";
 import { WsStartingDialog } from "./WsStartingDialog.tsx";
 import { useSigninStart } from "../features/home/signinStart.ts";
+import { usePushViewing } from "../features/push/usePushViewing.ts";
 import { useSessionNotifications } from "../features/sessions/useSessionNotifications.ts";
 import { useReposStore, startReposPolling } from "../features/repos/store.ts";
 import { startRepoJobsPolling, useRepoJobsStore } from "../features/repos/jobs.ts";
-import { useFilesStore } from "../features/files/store.ts";
 import { wireFilesSessionRefresh } from "../features/files/sessionRefresh.ts";
 import { useChatStore, startChatPolling } from "../features/chat/store.ts";
 import { publishBrowserTimeZone } from "../lib/browserTimeZone.ts";
 import { startAppearanceShuffle } from "../lib/appearanceShuffle.ts";
 import { applyTenantAppearance, watchOtherTabs, getSettings, hydrateUIPrefs, refreshUIPrefs, resyncAccumulatedForIdentitySwitch, setPrefsOwnerSource, useSettings } from "../lib/settings.ts";
 import { getTenant, getUser } from "../core/api/client.ts";
-import { MOBILE_QUERY, coarsePointer } from "../lib/device.ts";
+import { MOBILE_QUERY, coarsePointer, useIsMobile } from "../lib/device.ts";
 import { PaneHost } from "../features/panes/PaneHost.tsx";
-import { LayoutMap } from "../features/panes/LayoutMap.tsx";
-import { WorkingSetBar } from "./WorkingSetBar.tsx";
+import { ActivityBar } from "./ActivityBar.tsx";
+import { RailView } from "./RailView.tsx";
+import { ActiveSection } from "../features/active/ActiveSection.tsx";
+import { MemoryRailSection } from "../features/memory/MemoryRailSection.tsx";
+import { wireRailReveals } from "./activity/reveals.ts";
 import { AssistantSection } from "../features/chat/AssistantSection.tsx";
 import { MemoQueueSection } from "../features/memo/MemoQueueSection.tsx";
 import { WorkItemsSection } from "../features/workitems/WorkItemsSection.tsx";
@@ -61,10 +66,14 @@ import { WorkItemModalHost } from "../features/workitems/WorkItemModalHost.tsx";
 import { SchedulesSection } from "../features/schedules/SchedulesSection.tsx";
 import { ProjectTree } from "../features/project/ProjectTree.tsx";
 import { OtherSessionsSection } from "../features/project/OtherSessionsSection.tsx";
+import { SpacesSection } from "../features/project/SpacesSection.tsx";
+import { TerminalsSection } from "../features/terminals/TerminalsSection.tsx";
+import { useSpacesStore } from "../features/spaces/store.ts";
 import { StoppedSessionsSection } from "../features/project/StoppedSessionsSection.tsx";
+import { AutoRunSection } from "../features/autorun/AutoRunSection.tsx";
 import { SharedSessionsSection } from "../features/sharing/SharedSessionsSection.tsx";
 import { FilesSection } from "../features/project/FilesSection.tsx";
-import { Section } from "../ui/Section.tsx";
+import { Section, SoloSection } from "../ui/Section.tsx";
 import { WsBar } from "./WsBar.tsx";
 import { TopBar } from "./TopBar.tsx";
 import { useSettingsUI } from "../features/settings/store.ts";
@@ -80,6 +89,7 @@ import { WhichKey } from "../features/keys/WhichKey.tsx";
 import { CommandPalette } from "../features/keys/CommandPalette.tsx";
 import { CheatSheet } from "../features/keys/CheatSheet.tsx";
 import { useUpdateCheck } from "../lib/useUpdateCheck.tsx";
+import { useReleaseNotice } from "../features/settings/admin/useReleaseNotice.tsx";
 import { consumeSessionDeepLink } from "../lib/sessionDeepLink.ts";
 import { layoutModeFor, popoutMode, usePopoutMode } from "../lib/popoutMode.ts";
 import { installSwipeGestures } from "./swipeGestures.ts";
@@ -94,34 +104,8 @@ import { toast } from "../ui/toast.ts";
 import { t } from "../lib/i18n/index.ts";
 import { DirtyGuardHost } from "../features/editor/DirtyGuardHost.tsx";
 import { browserAttachmentIdFromPath } from "../layout/browserAttachmentAction.ts";
+import { wireWorkspaceRefresh } from "./workspaceRefresh.ts";
 import { openBrowserAttachment } from "../features/browser/attachmentAction.ts";
-
-// Refresh FILES (and repos/sessions/chat list on start) whenever the workspace
-// actually flips running↔stopped — including external changes the 4s sync catches
-// (admin stop, OOM, restart). Keyed on the transition, and on the RUNNING edge (not
-// the "starting…" click), so trees load once the agent is really up. Transient "…"
-// states — and the server-reported "starting" (ECS cold pull) — are unsettled and
-// ignored, so the refresh fires exactly once on the starting→running flip.
-// Returns the unsubscribe (StrictMode-safe).
-function wireWorkspaceRefresh(): () => void {
-  const settle = (s: string) => (s === "running" ? "running" : s === "none" || s === "stopped" ? "stopped" : "");
-  let prevRaw = useWorkspaceStore.getState().state;
-  return useWorkspaceStore.subscribe((s) => {
-    const from = settle(prevRaw);
-    const to = settle(s.state);
-    prevRaw = s.state;
-    if (to === "" || to === from) return;
-    resetBrowserRuntime(to === "running");
-    useFilesStore.getState().bump();
-    if (to === "running") {
-      void useReposStore.getState().refresh();
-      void useSessionsStore.getState().refresh();
-      // Chat conversations are proxied into the workspace agent, so the list fails
-      // while it's still starting — re-fetch once it's really up.
-      useChatStore.getState().bumpList();
-    }
-  });
-}
 
 // Phone horizontal swipe: move to the running session one row below (right) or above (left)
 // in the left rail. The whole screen changes, so a short toast reports where it landed (which
@@ -147,6 +131,7 @@ export function App() {
   const tr = useT();
   const tenant = useTenantStore((s) => s.tenant);
   const identityRev = useTenantStore((s) => s.identityRev);
+  const tenantResolved = useTenantStore((s) => s.resolved);
   const notProvisioned = useTenantStore((s) => s.notProvisioned);
   // Deployment gate: only show the schedules rail when the CP scheduler is enabled
   // (AF_SCHEDULER_INTERVAL set) — otherwise schedules can never fire, so hide the section.
@@ -155,7 +140,11 @@ export function App() {
   // gone", which is worse than showing a section the deployment may not drive. Only an
   // answered whoami can hide it — and that answer is re-read on push reconnect (wire.ts),
   // so enabling the scheduler no longer needs a browser reload.
-  const schedulerEnabled = useTenantStore((s) => (s.whoami ? !!s.whoami.scheduler_enabled : true));
+  const schedulerOn = useTenantStore((s) => (s.whoami ? !!s.whoami.scheduler_enabled : true));
+  // Sessions a schedule started are listed only in the Schedules view, so the view stays while
+  // any exist even where the scheduler was switched off afterwards.
+  const hasScheduledSessions = useSessionsStore((s) => s.sessions.some((x) => x.origin === "schedule"));
+  const schedulerEnabled = schedulerOn || hasScheduledSessions;
   const layout = useLayoutStore((s) => s.layout);
   const paneLayout = useSettings().paneLayout;
   const settingsOpen = useSettingsUI((s) => s.settingsOpen);
@@ -186,6 +175,8 @@ export function App() {
 
   // Detect a newer deployed build and offer a one-tap, cache-busting reload.
   useUpdateCheck();
+  // Tell a deployment administrator (only) that a newer release is out.
+  useReleaseNotice();
 
   // Left rail visibility. Desktop: leftOpen (persisted) + leftMode "push" (docks,
   // main reflows) / "overlay" (floats above main). Mobile (≤760px): the rail is an
@@ -199,6 +190,8 @@ export function App() {
   // too, so open/close from any path (swipe / hamburger / Ctrl+B) stays consistent.
   const leftOpen = useLeftRail((s) => s.open);
   const leftMode = useLeftRail((s) => s.mode);
+  const storedRailView = useLeftRail((s) => s.view);
+  const isMobile = useIsMobile();
   const swipeOverlay = useLeftRail((s) => s.swipeOverlay);
   const toggleLeft = useLeftRail((s) => s.toggle);
   const closeLeft = useLeftRail((s) => s.close);
@@ -312,6 +305,7 @@ export function App() {
     window.addEventListener("focus", refreshPrefs);
     const unHistory = wireLayoutHistory();
     const unKeys = wireKeys();
+    const unRailReveals = wireRailReveals();
     const unReconcile = wireTerminalReconcile();
     // Attention beacon (docs/log/75 P3): report real interaction while visible, at most
     // once every 60s, so someone who is only reading does not look absent and get their
@@ -368,6 +362,7 @@ export function App() {
       window.removeEventListener("focus", refreshPrefs);
       unHistory();
       unKeys();
+      unRailReveals();
       unReconcile();
       unBrowserReconcile();
       unBrowserAttachmentReconcile();
@@ -415,6 +410,7 @@ export function App() {
       // The rail's repos are the previous tenant's workspace. When both workspaces are running
       // no running edge fires, so nothing else drops them; ProjectTree reloads on the switch.
       useReposStore.getState().clear();
+      useSpacesStore.getState().clear();
       // Same for the other workspace-proxied snapshots: the Agent's answers (connections, import
       // jobs, cloud logins, the chat list) are not keyed on the tenant, so drop and re-ask. The
       // FILES tree, the connection hook and the chat rail reload on the tenant themselves.
@@ -444,6 +440,7 @@ export function App() {
     // Tear down the old tenant's push stream before resetting the notification store; the
     // other order lets one of its frames slip in after the reset.
     restartPush();
+    forgetProvidedRev();
     useNotificationStore.getState().reset();
     void useNotificationStore.getState().refresh();
     // The member's UI state is per membership (ADR 0114), so a tenant switch reads it again.
@@ -528,12 +525,19 @@ export function App() {
   // suppresses them: the main console tab already fires the same notifications,
   // so a satellite tab would just duplicate every ping.
   useSessionNotifications(notificationSource === "unsupported" && popout !== "popout");
+  // Tells the CP which session is on screen so a phone is not pushed for it (#4750 decision 2).
+  usePushViewing(booted);
 
   // With no membership yet (not invited), land on a screen that says so rather than
   // opening the Console (docs/log/61 §61.10.2, P7-2). Invite-only is the default for a new
   // install, so this is the first step, not an edge case; opening the Console would just
   // 403 every request and emit one toast per failure. Placed before the popout branch:
   // with no membership there is no pane to open either.
+  // A stored choice of the schedules view outlives the scheduler being switched off; show the
+  // default view rather than an empty pane.
+  const railView = storedRailView === "schedules" && !schedulerEnabled ? "sessions" : storedRailView;
+  const railShown = isMobile ? navOpen : leftOpen;
+
   if (notProvisioned) return <NotProvisioned />;
 
   // Minimal pop-out chrome: title bar + the (1-pane) PaneHost, plus the overlay
@@ -560,6 +564,8 @@ export function App() {
             open the same instance (#1659). */}
         <WorkItemModalHost />
         <WsStartingDialog />
+        {/* Held MCP calls for this pane's mirror; their toasts stay in the main window. */}
+        {booted && tenantResolved && <McpElicitHost toasts={false} />}
         <AuthExpiredModal />
         <ProviderRequiredModal />
         <DirtyGuardHost />
@@ -582,52 +588,120 @@ export function App() {
       <TopBar toggleNav={toggleNav} toggleLeft={toggleLeft} toggleLeftMode={toggleLeftMode} />
       <WsBar />
       <div className="app-body">
-        {/* Desktop mouse-only: hovering the left edge while the rail is
-            collapsed peeks it open, mirroring the tablet edge-swipe below.
-            Hidden via CSS (hover:hover + pointer:fine) on touch/mobile, so
-            this never fires from a tap there. */}
-        <div
-          className="app-edge-hotzone"
-          onMouseEnter={() => {
-            if (!useLeftRail.getState().open) useLeftRail.getState().openOverlay();
-          }}
-        />
-        <nav className="app-rail">
-          <LayoutMap />
-          {/* Working sets (docs/log/52): pinned OUTSIDE the scroll area so the active
-              scope stays visible however far the rail scrolls — rendered for the
-              stopped rail too (the switcher works without the agent). */}
-          <WorkingSetBar />
-          {/* Project-first IA: Assistant + Memo pinned on top (global tools), then
-              the repo tree (each base node nests its sessions + worktrees), then
-              the repo-less session catch-all, and the global file browser at the
-              foot (default collapsed; a reveal opens it). */}
-          <div className="app-rail-scroll">
-            {workspaceRunning ? (
-              <>
-                <AssistantSection />
-                {schedulerEnabled && <SchedulesSection />}
+        {/* The icon column and the pane it steers. The column stays when the pane is folded
+            away, so every view is one click from anywhere; on a phone the two slide out
+            together as the drawer. */}
+        <nav className="app-side">
+          <ActivityBar view={railView} shown={railShown} foldable={!isMobile} schedulerEnabled={schedulerEnabled} />
+          {/* One view at a time (ADR 0140). Once mounted a view stays mounted — a section's
+              poller, its draft and its scroll position live in the section — and only the
+              chosen one is displayed. */}
+          <div className="app-rail">
+            {/* Working sets (docs/log/52): pinned OUTSIDE the scroll area so the active scope
+                stays visible however far the view scrolls. On every view the set narrows —
+                a view that lost rows to a scope with no switcher in sight cannot be widened
+                from where the member is looking — and rendered for a stopped workspace too
+                (the switcher works without the agent). */}
+            <RailView id="sessions" active={railView} shown={railShown} scoped>
+              {workspaceRunning ? (
+                <>
+                  <SoloSection>
+                    <ProjectTree />
+                  </SoloSection>
+                  <SpacesSection />
+                  <OtherSessionsSection />
+                </>
+              ) : (
+                <>
+                  <SoloSection>
+                    <StoppedRailSection id="repos" title={tr("ui.repositories")} icon="repo" />
+                  </SoloSection>
+                  <StoppedSessionsSection />
+                </>
+              )}
+            </RailView>
+            {/* What is running now (ADR 0145). It reads only what the Sessions view already
+                loads, so it mounts with the shell: nothing to defer. */}
+            <RailView id="active" active={railView} shown={railShown} scoped>
+              <SoloSection>
+                <ActiveSection />
+              </SoloSection>
+            </RailView>
+            {/* Shells and SSM logins (ADR 0142 decision 10). Mounted on first show: it reads the
+                registered SSM hosts, which a member who never opens the view has no use for. A
+                working set narrows it as it narrows the sessions it was split from. */}
+            <RailView id="terminals" active={railView} shown={railShown} scoped lazy>
+              {workspaceRunning ? (
+                <SoloSection>
+                  <TerminalsSection />
+                </SoloSection>
+              ) : (
+                <SoloSection>
+                  <StoppedRailSection id="terminals" title={tr("rail.view.terminals")} icon="terminal" />
+                </SoloSection>
+              )}
+            </RailView>
+            {/* Not scoped: a shared session belongs to another member's working copy, so a
+                working set of this member's repositories has nothing to narrow. */}
+            <RailView id="shared" active={railView} shown={railShown}>
+              <SharedSessionsSection />
+            </RailView>
+            <RailView id="assistant" active={railView} shown={railShown} scoped>
+              <SoloSection>
+                {workspaceRunning ? (
+                  <AssistantSection />
+                ) : (
+                  <StoppedRailSection id="assistant" title={tr("ui.assistant")} icon="comment-discussion" />
+                )}
+              </SoloSection>
+            </RailView>
+            {/* Shown for a stopped workspace too, and that is the point (docs/log/80): it
+                reads the CP's cache, which is what makes waking a stopped Workspace from a
+                ticket work. */}
+            <RailView id="workitems" active={railView} shown={railShown}>
+              <SoloSection>
                 <WorkItemsSection />
+              </SoloSection>
+            </RailView>
+            <RailView id="memo" active={railView} shown={railShown}>
+              <SoloSection>
                 <MemoQueueSection />
-                <ProjectTree />
-                <OtherSessionsSection />
-                <SharedSessionsSection />
-                <FilesSection />
-              </>
-            ) : (
-              <>
-                <StoppedRailSection id="assistant" title={tr("ui.assistant")} icon="comment-discussion" />
-                {schedulerEnabled && <SchedulesSection />}
-                {/* The stopped state is the point (docs/log/80): this reads the CP's cache,
-                    which is what makes waking a stopped Workspace from a ticket work. */}
-                <WorkItemsSection />
-                <MemoQueueSection />
-                <StoppedRailSection id="repos" title={tr("ui.repositories")} icon="repo" />
-                <StoppedSessionsSection />
-                <SharedSessionsSection />
-                <StoppedRailSection id="files" title={tr("ui.files")} icon="files" defaultOpen={false} />
-              </>
+              </SoloSection>
+            </RailView>
+            {/* Scoped by the category's repository: a category is listed when its repository is in the
+                working set, and a category without a repository is listed under every set. */}
+            <RailView id="autorun" active={railView} shown={railShown} scoped>
+              <SoloSection>
+                <AutoRunSection />
+              </SoloSection>
+            </RailView>
+            {/* Mounted on first show, like Files: the memory list is a read of the Agent. The
+                activity bar's proposal badge does not wait for it (features/memory/store.ts). */}
+            <RailView id="memory" active={railView} shown={railShown} lazy>
+              {/* The view lays out its own sections; only its head is solo. */}
+              {workspaceRunning ? (
+                <MemoryRailSection />
+              ) : (
+                <SoloSection>
+                  <StoppedRailSection id="memory" title={tr("rail.view.memory")} icon="archive" />
+                </SoloSection>
+              )}
+            </RailView>
+            {schedulerEnabled && (
+              <RailView id="schedules" active={railView} shown={railShown} scoped>
+                <SoloSection>
+                  <SchedulesSection />
+                </SoloSection>
+              </RailView>
             )}
+            {/* Mounted on first show: the tree reads the Workspace's file system, and a load
+                that pays for a view nobody opened was a burst big enough to stall every other
+                connection to the Console (#4426). */}
+            <RailView id="files" active={railView} shown={railShown} scoped lazy>
+              <SoloSection>
+                {workspaceRunning ? <FilesSection /> : <StoppedRailSection id="files" title={tr("ui.files")} icon="files" />}
+              </SoloSection>
+            </RailView>
           </div>
         </nav>
         {/* Dims the main area and dismisses the pane: the mobile drawer, and the
@@ -653,6 +727,9 @@ export function App() {
       <SessionModals />
       <AwsLoginHost />
       <AwsConfirmHost />
+      {/* Once the tenant and member are settled (boot can finish before a retry settles them):
+          a list read for the wrong ones would show their calls. */}
+      {booted && tenantResolved && <McpElicitHost />}
       <GcpLoginHost />
       <WsStartingDialog />
       <PushPausedNote />

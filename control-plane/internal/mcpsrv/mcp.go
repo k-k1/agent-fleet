@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -478,7 +479,10 @@ type mcpTool struct {
 
 // memberTools are the Phase-1 member/drive tools (E). Each runs against the
 // caller's own Workspace, resolved from the PAT's membership.
-func memberTools() []mcpTool {
+func memberTools() []mcpTool { return memberToolsHiding(nil, allAllowed) }
+
+// memberToolsHiding is memberTools whose texts leave out the kinds hidden names (#4241) and the routes routes does not allow (#4323).
+func memberToolsHiding(hidden hiddenKinds, routes allowedRoutes) []mcpTool {
 	nameArg := map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"name": map[string]any{"type": "string", "description": "session name"}},
@@ -644,7 +648,7 @@ func memberTools() []mcpTool {
 		},
 		{
 			name: "list_cleanup_archives", minScope: scopeRead,
-			desc:   "List the cleanup archives (the gz safety net that delete_session / delete_branch write before removing anything). Each has an id, timestamp, reason and the sessions/branches it holds. Use to find an archive to restore_cleanup_archive (undo) or purge_cleanup_archive (reclaim for good).",
+			desc:   "List the cleanup archives (the gz safety net that delete_session / delete_branch write before removing anything). Each has an id, timestamp, reason and the sessions/branches/spaces it holds (for a space the archive is only a manifest; the member's own files wait in a sibling <id>.space folder). Use to find an archive to restore_cleanup_archive (undo) or purge_cleanup_archive (reclaim for good).",
 			schema: map[string]any{"type": "object", "properties": map[string]any{}},
 			run: func(ctx context.Context, a API, res *Resolved, _ map[string]any) (string, error) {
 				return a.cp.AgentText(ctx, res.RT, "GET", "/cleanup/archives", nil)
@@ -662,7 +666,7 @@ func memberTools() []mcpTool {
 		},
 		{
 			name: "purge_cleanup_archive", minScope: scopeWrite,
-			desc: "Permanently delete a cleanup archive and reclaim its space (no longer restorable). Use only for archives confirmed no longer needed. id from list_cleanup_archives. Confirm with the user first.",
+			desc: "Permanently delete a cleanup archive and reclaim its space (no longer restorable). A space entry holds the member's own files, so purging it deletes that folder and the files permanently. Use only for archives confirmed no longer needed. id from list_cleanup_archives. Confirm with the user first.",
 			schema: map[string]any{"type": "object", "properties": map[string]any{
 				"id": map[string]any{"type": "string", "description": "archive id from list_cleanup_archives"},
 			}, "required": []string{"id"}},
@@ -672,7 +676,7 @@ func memberTools() []mcpTool {
 		},
 		{
 			name: "get_session_usage", minScope: scopeRead,
-			desc: "Per-session context fill and cumulative token consumption for transcript-capable sessions (claude/codex/opencode/agy/copilot/cursor; shell/ssm excluded). Optional `name` narrows to one session; omitted returns all. `context` is the current context size (tokens with read/create/fresh breakdown, pct of window; absent until the first assistant reply, reset by auto-compaction). `cumulative` sums consumption (logical turns, inTok/outTok/cacheRead/cacheCreate, spend = inTok+cacheCreate+outTok). NOTE: agy and cursor are listed but their transcripts record no token counts, so their `context` is absent and `cumulative` is all zeros — not a sign of no usage (check get_agent_usage for agy's quota instead). kiro also lacks per-turn tokens, but while a managed (ACP) session is running it returns live `context` (pct + estimated tokens against the real window) and `cumulative.credits` (metered credit spend) from its _kiro.dev/metadata; a stopped or TUI kiro session has no `context`. copilot records outTok only (inTok/cache stay 0, `context` absent). Use when asked which session is near its context limit or how much a session has consumed. When the all-sessions answer carries `pending` > 0 the list is partial (sessions whose transcripts are still being parsed are left out): call again shortly before totalling it. Subscription quota is get_agent_usage (separate tool).",
+			desc: sessionUsageDesc(hidden),
 			schema: map[string]any{"type": "object", "properties": map[string]any{
 				"name": map[string]any{"type": "string", "description": "session name (optional; omitted = all sessions)"},
 			}},
@@ -686,25 +690,27 @@ func memberTools() []mcpTool {
 		},
 		{
 			name: "get_agent_usage", minScope: scopeRead,
-			desc:   "Subscription usage and rate limits for the agent CLIs in your Workspace (claude, codex, agy and muse; opencode, copilot, cursor and kiro have no usage source). claude and codex report fiveHour / sevenDay windows with pct (percent used, 0-100) and resetsAt (ISO instant the limit lifts); codex may add planType and resetCredits. agy has a different shape: account / plan plus groups (each quota pool's label, remainingPct and resetsAt — e.g. the experimental Starter pool). authed=false means that CLI has no subscription login; ageSec is the capture age in seconds. Use when asked how much quota remains or when a limit resets.",
+			desc:   agentUsageDesc(hidden),
 			schema: map[string]any{"type": "object", "properties": map[string]any{}},
 			run: func(ctx context.Context, a API, res *Resolved, _ map[string]any) (string, error) {
-				cl, err := a.cp.AgentText(ctx, res.RT, "GET", "/claude/usage", nil)
-				if err != nil {
-					return "", err
-				}
-				cx, err := a.cp.AgentText(ctx, res.RT, "GET", "/codex/usage", nil)
-				if err != nil {
-					return "", err
-				}
 				// agy usage sits under the connections path with a distinct shape; it
 				// self-reports authed=false when signed out and never 500s, so merging
-				// its raw blob under an "agy" key is safe.
-				ag, err := a.cp.AgentText(ctx, res.RT, "GET", "/connections/agy/usage", nil)
-				if err != nil {
-					return "", err
+				// its raw blob under an "agy" key is safe. A kind the tenant hides is neither
+				// asked nor answered for (D10a).
+				out := map[string]any{}
+				for _, u := range []struct{ kind, path string }{
+					{"claude", "/claude/usage"}, {"codex", "/codex/usage"}, {"agy", "/connections/agy/usage"},
+				} {
+					if hidden[u.kind] {
+						continue
+					}
+					body, err := a.cp.AgentText(ctx, res.RT, "GET", u.path, nil)
+					if err != nil {
+						return "", err
+					}
+					out[u.kind] = json.RawMessage(body)
 				}
-				return jsonText(map[string]any{"claude": json.RawMessage(cl), "codex": json.RawMessage(cx), "agy": json.RawMessage(ag)})
+				return jsonText(out)
 			},
 		},
 		{
@@ -718,42 +724,62 @@ func memberTools() []mcpTool {
 		{
 			name: "list_models", minScope: scopeRead,
 			// model-id-lint:allow an example id in the tool description; it names no default.
-			desc: "List the launch-time models for `kind`. claude returns its fixed tier aliases; codex, opencode, agy, copilot, cursor and kiro return the live catalog reflecting the user's connected providers; copilot's reflects the account's Copilot plan (empty on Free = Auto only; omit model for auto routing); cursor's is an account-linked catalog with effort folded into the model id (omit model for Auto, which a Free plan allows); kiro's is account-linked and allows named models even on Free (default auto); lcpp needs no sign-in and returns the models in the deployment's own engine catalog (empty on a deployment with no engine); muse returns its signed-in account catalog. Before creating a session with a model override, call this and use a returned id. Resolve a user shorthand such as `terra` to its matching returned full id (for example `gpt-5.6-terra`). The list already excludes models the user turned off in settings — never pass a model name from memory or an earlier conversation; a create_session naming an excluded model is rejected.",
+			desc: "List the launch-time models for `kind`. " + listModelsKindNotes(hidden) + "Before creating a session with a model override, call this and use a returned id. Resolve a user shorthand such as `terra` to its matching returned full id (for example `gpt-5.6-terra`). The list already excludes models the user turned off in settings — never pass a model name from memory or an earlier conversation; a create_session naming an excluded model is rejected.",
 			schema: map[string]any{"type": "object", "properties": map[string]any{
-				"kind": map[string]any{"type": "string", "description": joinKinds(modelKinds(), " | ", "")},
+				"kind": map[string]any{"type": "string", "description": joinKinds(modelKinds(hidden), " | ", "")},
 			}, "required": []string{"kind"}},
 			run: func(ctx context.Context, a API, res *Resolved, args map[string]any) (string, error) {
 				kind := argStr(args, "kind")
-				if !slices.Contains(modelKinds(), kind) {
-					return "", fmt.Errorf("kind must be %s", listKinds(modelKinds(), "or"))
+				if !slices.Contains(modelKinds(hidden), kind) {
+					return "", fmt.Errorf("kind must be %s", listKinds(modelKinds(hidden), "or"))
 				}
 				return a.cp.AgentText(ctx, res.RT, "GET", "/agents/"+url.PathEscape(kind)+"/models", nil)
 			},
 		},
 		{
 			name: "create_session", minScope: scopeWrite,
-			desc: "Start a NEW coding session in your Workspace. `dir` selects the repo to launch in (a `dir` from list_my_sessions or a `path` from list_repos; omitted = home). Set `worktree=true` to create an isolated git worktree from that repo before launch; `branch` optionally selects its base and `new_branch` optionally names the new branch (omitted = server-generated temporary branch). Before a model override (any kind), call list_models and use a returned model id; " + managedKindsSentence() + " If `initial_prompt` is set it is delivered as the session's first task once its CLI boots (no separate send_to_session needed); like send_to_session it arrives with a header naming this connection, so the session knows it came through MCP and not from the member typing, and a prompt that itself starts with \"[agent-fleet:\" is refused — use it to hand off context from another session (read it first with get_session_output) or to kick off a task decided in chat. Returns the new session; drive it with get_session_status / get_session_output by the returned `name`.",
+			desc: "Start a NEW coding session in your Workspace. `dir` selects the repo to launch in (a `dir` from list_my_sessions or a `path` from list_repos; omitted = home). Set `worktree=true` to create an isolated git worktree from that repo before launch; `branch` optionally selects its base and `new_branch` optionally names the new branch (omitted = server-generated temporary branch). Set `space` to the folder name of an EXISTING space (the `space` field of a session in list_my_sessions) to start the session there instead; it replaces `dir` and cannot be combined with `dir` or `worktree=true`. A space that does not exist or is being deleted is refused, and so is one where another AI session is running (a `shell` session is a person's terminal and may share it). Take the folder from the `space` field of a session in list_my_sessions. Before a model override (any kind), call list_models and use a returned model id; " + spaced(managedKindsSentence(hidden)) + "If `initial_prompt` is set it is delivered as the session's first task once its CLI boots (no separate send_to_session needed); like send_to_session it arrives with a header naming this connection, so the session knows it came through MCP and not from the member typing, and a prompt that itself starts with \"[agent-fleet:\" is refused — use it to hand off context from another session (read it first with get_session_output) or to kick off a task decided in chat. Returns the new session; drive it with get_session_status / get_session_output by the returned `name`.",
 			schema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"dir":              map[string]any{"type": "string", "description": "working directory (repo working copy); omitted = home"},
 					"title":            map[string]any{"type": "string", "description": "display name (optional)"},
-					"kind":             map[string]any{"type": "string", "description": "agent kind: " + joinKinds(createKinds(), " | ", " (default)") + ". agy is the Antigravity CLI (launchable only when connected). copilot is the GitHub Copilot CLI (needs the GitHub connection + a Copilot subscription). cursor is the Cursor CLI (launchable only when connected). kiro is the Kiro CLI (launchable only when connected; defaults to the managed driver). lcpp is the built-in llama.cpp harness (no sign-in; always managed, no TUI route); pick its model from list_models(kind=\"lcpp\"). muse is Meta's Muse Code (launchable only once installed on demand and signed in; always managed, no TUI route). shell is a raw shell with no agent guardrails — a shell session takes no initial_prompt over MCP (it would run as a command), and send_to_session does not reach it either."},
-					"model":            map[string]any{"type": "string", "description": "model override (optional). claude on route=bedrock requires one: a Bedrock model id or system inference profile id as Bedrock writes it (anthropic.… or <scope>.anthropic.…, scope us, eu, apac, jp, au, us-gov or global). Aliases such as opus, claude-… ids and ARNs are refused; the session then runs on that one model for every call, subagents included, with no fallback to another"},
+					"kind":             map[string]any{"type": "string", "description": createKindDesc(hidden)},
+					"model":            map[string]any{"type": "string", "description": createModelDesc(hidden, routes)},
 					"initial_prompt":   map[string]any{"type": "string", "description": "first task/hand-off text, auto-sent after boot (optional)"},
 					"worktree":         map[string]any{"type": "boolean", "description": "create a new isolated worktree from dir before launch (optional; default false)"},
 					"branch":           map[string]any{"type": "string", "description": "base branch for the new worktree (optional; default current HEAD)"},
 					"new_branch":       map[string]any{"type": "string", "description": "branch to create in the new worktree (optional; omitted = temporary branch)"},
+					"space":            map[string]any{"type": "string", "description": "folder name of an existing space (the `space` field of a session in list_my_sessions) to start the session in (optional). Replaces dir; refused together with dir or worktree=true, and when the space does not exist or is being deleted. A new AI session is also refused while another AI session is running there; a `shell` session may share it."},
 					"subdir":           map[string]any{"type": "string", "description": "relative path INSIDE the working copy to start the agent in, e.g. \"console\" or \"apps/web\" (optional; default = the working copy root). With worktree=true it is resolved inside the newly created worktree. A path that does not exist is rejected."},
-					"route":            map[string]any{"type": "string", "description": "explicit model route id (optional; omit to keep the kind's own default resolution). claude accepts anthropic-subscription, anthropic-api, bedrock or bedrock-deployment (Bedrock the deployment pays for, within the budget your tenant administrator sets), opencode accepts bedrock (with an amazon-bedrock/<id> model); all Terminal sessions only, and bedrock / bedrock-deployment only on a workspace where their acceptance switch is set. Any other kind, or a route the kind does not declare, is refused with the reason, never run on the default route instead."},
-					"route_connection": map[string]any{"type": "string", "description": "stable reference to the connection the route runs on (optional; only with route). anthropic-api takes empty or ANTHROPIC_API_KEY, the Anthropic API key you saved under Settings > Connections > Agents > the OpenCode card > API keys (Anthropic preset); bedrock takes <profile id>@<region> for one of your Settings AWS profiles marked as a model route (the region may be empty for the profile's own); bedrock-deployment takes none"},
+					"route":            map[string]any{"type": "string", "description": createRouteDesc(hidden, routes)},
+					"route_connection": map[string]any{"type": "string", "description": createRouteConnectionDesc(hidden, routes)},
 				},
 			},
 			run: func(ctx context.Context, a API, res *Resolved, args map[string]any) (string, error) {
 				kind := argStr(args, "kind")
+				// While the tenant's policy hides a kind, or every model kind because the policy
+				// cannot be read, a kind is checked against the shown ones first, so neither a
+				// hidden kind nor an unknown one gets an answer naming what is hidden (D10a).
+				// "" is claude.
+				if len(hidden) > 0 {
+					k := kind
+					if k == "" {
+						k = "claude"
+					}
+					if !slices.Contains(createKinds(hidden), k) {
+						return "", fmt.Errorf("kind must be one of %s", listKinds(createKinds(hidden), "or"))
+					}
+				}
 				// Refused here, with the Workspace untouched, rather than left to the Agent.
 				if err := agentkinds.CheckCreateKind(kind); err != nil {
 					return "", err
+				}
+				// Checked before the route policy, which can call the Workspace: a bad `space` is
+				// refused with the Workspace untouched.
+				folder, serr := createSpaceArg(args)
+				if serr != nil {
+					return "", serr
 				}
 				route, aerr := createRouteArgs(kind, args)
 				if aerr != nil {
@@ -763,6 +789,13 @@ func memberTools() []mcpTool {
 					if err := a.cp.ProvidedRouteErr(ctx, res.MV.MembershipID, argStr(args, "route")); err != nil {
 						return "", err
 					}
+				}
+				routeID := ""
+				if route != nil {
+					routeID = argStr(args, "route")
+				}
+				if err := a.cp.RoutePolicyErr(ctx, res.MV, res.RT, kind, routeID); err != nil {
+					return "", err
 				}
 				driver := ""
 				// An MCP caller cannot drive a pane, so it asks for managed wherever the Agent's
@@ -785,6 +818,9 @@ func memberTools() []mcpTool {
 				}
 				if route != nil {
 					fields["route"] = route
+				}
+				if folder != "" {
+					fields["space"] = map[string]any{"folder": folder}
 				}
 				body, err := createSessionBody(ctx, fields)
 				if err != nil {
@@ -811,22 +847,58 @@ func memberTools() []mcpTool {
 		},
 		{
 			name: "add_memo", minScope: scopeWrite,
-			desc: "Add a note to your memo queue - what the user means by \"memo\" (メモ) here, not your own agent memory or notes file. kind=text needs `body`; kind=file needs `refPath` (a ~/repos/... path) with `body` as an optional comment. `repo` ('' = 共通/未分類) and `category` (free label) group it. Capture TODOs/ideas here to flush together later.",
+			desc: "Add a note to your memo queue - what the user means by \"memo\" (メモ) here, not your own agent memory or notes file. kind=text needs `body`; kind=file needs `refPath` (a ~/repos/... path) with `body` as an optional comment. `repo` ('' = 共通/未分類) and `category` (free label) group it. Capture TODOs/ideas here to flush together later. To point at a work item (GitHub, Jira, Bitbucket) instead of describing it, pass `reference`; `body` may then be empty.",
 			schema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"kind":     map[string]any{"type": "string", "description": "text | file"},
-					"body":     map[string]any{"type": "string", "description": "note text (kind=text) or comment (kind=file)"},
-					"refPath":  map[string]any{"type": "string", "description": "~/repos/... path (kind=file)"},
-					"repo":     map[string]any{"type": "string", "description": "repo bucket, '' = 共通/未分類 (optional)"},
-					"category": map[string]any{"type": "string", "description": "sub-project label (optional)"},
+					"kind":       map[string]any{"type": "string", "description": "text | file"},
+					"body":       map[string]any{"type": "string", "description": "note text (kind=text) or comment (kind=file)"},
+					"refPath":    map[string]any{"type": "string", "description": "~/repos/... path (kind=file)"},
+					"repo":       map[string]any{"type": "string", "description": "repo bucket, '' = 共通/未分類 (optional)"},
+					"category":   map[string]any{"type": "string", "description": "sub-project label (optional)"},
+					"reference":  memoRefSchema(false),
+					"after":      memoAfterSchema(false),
+					"startAfter": memoStartAfterSchema(false),
+					"agentKind":  memoRecipeSchema("agentKind", false),
+					"model":      memoRecipeSchema("model", false),
+					"effort":     memoRecipeSchema("effort", false),
+					"route":      memoRecipeSchema("route", false),
+					"runNext":    memoRunNextSchema,
 				},
 				"required": []string{"kind"},
 			},
 			run: func(ctx context.Context, a API, res *Resolved, args map[string]any) (string, error) {
-				dto, err := a.cp.MemoCreate(ctx, res.MV,
+				ref, err := argMemoRef(args)
+				if err != nil {
+					return "", err
+				}
+				after, err := argMemoAfter(args)
+				if err != nil {
+					return "", err
+				}
+				var afterList []string
+				if after != nil {
+					afterList = *after
+				}
+				startAfter, err := argMemoStartAfter(args)
+				if err != nil {
+					return "", err
+				}
+				var start string
+				if startAfter != nil {
+					start = *startAfter
+				}
+				recipe, err := argMemoRecipe(args)
+				if err != nil {
+					return "", err
+				}
+				runNext, err := argMemoRunNext(args)
+				if err != nil {
+					return "", err
+				}
+				dto, err := a.cp.MemoCreate(ctx, res.MV, mcpCallFrom(ctx).patID,
 					argStr(args, "repo"), argStr(args, "category"),
-					argStr(args, "kind"), argStr(args, "body"), argStr(args, "refPath"))
+					argStr(args, "kind"), argStr(args, "body"), argStr(args, "refPath"), ref, afterList, start, recipe, runNext)
 				if err != nil {
 					return "", err
 				}
@@ -839,20 +911,43 @@ func memberTools() []mcpTool {
 			schema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"id":       map[string]any{"type": "string", "description": "memo id (from list_memos)"},
-					"body":     map[string]any{"type": "string", "description": "new body (optional)"},
-					"repo":     map[string]any{"type": "string", "description": "new repo bucket (optional)"},
-					"category": map[string]any{"type": "string", "description": "new category (optional)"},
-					"refPath":  map[string]any{"type": "string", "description": "new ref path (optional)"},
-					"position": map[string]any{"type": "integer", "description": "new position within its group (optional)"},
+					"id":         map[string]any{"type": "string", "description": "memo id (from list_memos)"},
+					"body":       map[string]any{"type": "string", "description": "new body (optional)"},
+					"repo":       map[string]any{"type": "string", "description": "new repo bucket (optional)"},
+					"category":   map[string]any{"type": "string", "description": "new category (optional)"},
+					"refPath":    map[string]any{"type": "string", "description": "new ref path (optional)"},
+					"position":   map[string]any{"type": "integer", "description": "new position within its group (optional)"},
+					"reference":  memoRefSchema(true),
+					"after":      memoAfterSchema(true),
+					"startAfter": memoStartAfterSchema(true),
+					"agentKind":  memoRecipeSchema("agentKind", true),
+					"model":      memoRecipeSchema("model", true),
+					"effort":     memoRecipeSchema("effort", true),
+					"route":      memoRecipeSchema("route", true),
 				},
 				"required": []string{"id"},
 			},
 			run: func(ctx context.Context, a API, res *Resolved, args map[string]any) (string, error) {
+				ref, err := argMemoRef(args)
+				if err != nil {
+					return "", err
+				}
+				after, err := argMemoAfter(args)
+				if err != nil {
+					return "", err
+				}
+				startAfter, err := argMemoStartAfter(args)
+				if err != nil {
+					return "", err
+				}
+				recipe, err := argMemoRecipe(args)
+				if err != nil {
+					return "", err
+				}
 				dto, err := a.cp.MemoUpdate(ctx, res.MV.MembershipID, argStr(args, "id"),
 					argStrPtr(args, "repo"), argStrPtr(args, "category"),
 					argStrPtr(args, "body"), argStrPtr(args, "refPath"),
-					argIntPtr(args, "position"))
+					argIntPtr(args, "position"), ref, after, startAfter, recipe)
 				if err != nil {
 					return "", err
 				}
@@ -864,7 +959,7 @@ func memberTools() []mcpTool {
 			desc:   "Delete a memo by `id`.",
 			schema: map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"type": "string", "description": "memo id (from list_memos)"}}, "required": []string{"id"}},
 			run: func(ctx context.Context, a API, res *Resolved, args map[string]any) (string, error) {
-				if err := a.cp.Store().DeleteMemo(ctx, argStr(args, "id"), res.MV.MembershipID); err != nil {
+				if err := a.cp.MemoDelete(ctx, res.MV.MembershipID, argStr(args, "id")); err != nil {
 					return "", err
 				}
 				return `{"ok":true}`, nil
@@ -904,7 +999,9 @@ func memberTools() []mcpTool {
 func (a API) toolsFor(ctx context.Context, prin *mcpPrincipal) []mcpTool {
 	var out []mcpTool
 	if !a.memoryOnly {
-		for _, t := range memberTools() {
+		tenantID, known := a.tenantOf(ctx, prin)
+		hidden := a.hiddenKinds(ctx, tenantID, known)
+		for _, t := range memberToolsHiding(hidden, a.allowedRoutes(ctx, tenantID, known)) {
 			if a.cp.ScopeRank(prin.scope) >= a.cp.ScopeRank(t.minScope) {
 				out = append(out, t)
 			}
@@ -1084,6 +1181,167 @@ func argStrings(a map[string]any, k string) []string {
 		}
 	}
 	return out
+}
+
+// memoRefSchema is the `reference` argument of add_memo and update_memo.
+func memoRefSchema(update bool) map[string]any {
+	desc := "Optional pointer to a work item, never a copy of it: {provider: github|jira|bitbucket, key: owner/repo#12 (GitHub, Bitbucket) or PROJ-12 (Jira), url}. All three are needed. " +
+		"The item's text is not stored; the session that gets the note reads the item itself. " +
+		"In a queue category, a second note for an item that already has one waiting answers that note (existing: true) instead of adding another. A note may be only a reference (no body)."
+	if update {
+		desc += " Omit to leave the reference as it is; {} clears it."
+	}
+	return map[string]any{
+		"type":        "object",
+		"description": desc,
+		"properties": map[string]any{
+			"provider": map[string]any{"type": "string", "description": "github | jira | bitbucket"},
+			"key":      map[string]any{"type": "string", "description": "owner/repo#12 or PROJ-12"},
+			"url":      map[string]any{"type": "string", "description": "http(s) address of the item"},
+		},
+	}
+}
+
+// memoAfterSchema is the `after` argument of add_memo and update_memo.
+func memoAfterSchema(update bool) map[string]any {
+	desc := "Optional: the notes of the same auto-run category this one waits for, each a memo id (from list_memos) or a work-item key such as owner/repo#12 (it names the newest note of the category holding that item). " +
+		"Any note of the category may be one, earlier or later, but a note cannot wait for itself, directly or through the notes it waits for. A note with prerequisites is started only after every one of them was run and its run ended cleanly with every pull request merged, or, for a run that opened none, with a last answer that starts with Done:; if one went wrong the note goes back to wait for the user."
+	if update {
+		desc += " Omit to leave them as they are; [] clears them. Changing them on a released note sends it back to wait for release."
+	}
+	return map[string]any{
+		"type":        "array",
+		"description": desc,
+		"items":       map[string]any{"type": "string"},
+	}
+}
+
+// memoStartAfterSchema is the `startAfter` argument of add_memo and update_memo.
+func memoStartAfterSchema(update bool) map[string]any {
+	desc := "Optional: the earliest time this note of an auto-run category may be started, as an RFC 3339 time WITH its offset (e.g. 2026-12-04T09:00:00+09:00 for 9:00 in Japan). A time without an offset is refused, and one already past means no constraint. At most 60 days ahead. " +
+		"Before that time the note is not started, even when the user presses Run now. Approving the note approves its start time too."
+	if update {
+		desc += " Omit to leave it as it is; \"\" clears it. Changing it on a released note sends it back to wait for release."
+	}
+	return map[string]any{"type": "string", "description": desc}
+}
+
+// memoRecipeSchema is one of the run-recipe arguments of add_memo and update_memo: agentKind,
+// model, effort and route. They apply only to a note of an auto-run category, and a field left out
+// uses that category's own setting.
+func memoRecipeSchema(field string, update bool) map[string]any {
+	what := map[string]string{
+		"agentKind": "the agent kind that runs it (one create_session accepts)",
+		"model":     "the model it runs on (an id from list_models; must suit the agent)",
+		"effort":    "the effort level it runs at (e.g. low, medium, high)",
+		"route":     "the route the run uses (leave empty unless the model needs one)",
+	}[field]
+	desc := "Optional, for a note of an auto-run category only: " + what + ". Left out, the category's own setting is used, field by field. A refused value is an error, never ignored. Approving the note approves this too."
+	if update {
+		desc += " Omit to leave it as it is; \"\" clears it. Changing it on a released note sends it back to wait for release."
+	}
+	return map[string]any{"type": "string", "description": desc}
+}
+
+// argMemoRecipe reads the recipe arguments: absent or null is nil (leave it), a string is the value
+// ("" means clear on an update), anything else is refused rather than dropped.
+func argMemoRecipe(a map[string]any) (MemoRecipe, error) {
+	var r MemoRecipe
+	for _, f := range []struct {
+		key string
+		dst **string
+	}{{"agentKind", &r.AgentKind}, {"model", &r.Model}, {"effort", &r.Effort}, {"route", &r.Route}} {
+		v, ok := a[f.key]
+		if !ok || v == nil {
+			continue
+		}
+		s, ok := v.(string)
+		if !ok {
+			return r, errors.New(f.key + " must be a string")
+		}
+		*f.dst = &s
+	}
+	return r, nil
+}
+
+// argMemoStartAfter reads the `startAfter` argument: absent or null is nil (leave it), a string is
+// the time ("" means clear), anything else is refused rather than dropped, so a number of seconds
+// never turns into a note that waits for nothing.
+func argMemoStartAfter(a map[string]any) (*string, error) {
+	v, ok := a["startAfter"]
+	if !ok || v == nil {
+		return nil, nil
+	}
+	s, ok := v.(string)
+	if !ok {
+		return nil, errors.New("startAfter must be a string: an RFC 3339 time with its offset")
+	}
+	return &s, nil
+}
+
+// memoRunNextSchema is the `runNext` argument of add_memo. update_memo has none: only the member
+// marks or unmarks a message already waiting, from the Console.
+var memoRunNextSchema = map[string]any{"type": "boolean", "description": "Optional, for a note of an auto-run category only: true puts this note ahead of the waiting notes that are not marked: when a slot frees, the marked notes that can run are taken first, oldest of them first (its prerequisites, its start time and the user's approval, where one is needed, still apply). " +
+	"Use it for a fix that unblocks other queued work. Only the note this call adds is marked; the user changes the mark in the Console."}
+
+// argMemoRunNext reads the `runNext` argument: absent or null is false, a boolean is the value,
+// anything else is refused rather than read as false.
+func argMemoRunNext(a map[string]any) (bool, error) {
+	v, ok := a["runNext"]
+	if !ok || v == nil {
+		return false, nil
+	}
+	b, ok := v.(bool)
+	if !ok {
+		return false, errors.New("runNext must be true or false")
+	}
+	return b, nil
+}
+
+// argMemoAfter reads the `after` argument: absent or null is nil (leave it), an array of strings is
+// the list (empty means clear), anything else is refused.
+func argMemoAfter(a map[string]any) (*[]string, error) {
+	v, ok := a["after"]
+	if !ok || v == nil {
+		return nil, nil
+	}
+	raw, ok := v.([]any)
+	if !ok {
+		return nil, errors.New("after must be an array of memo ids or work-item keys")
+	}
+	out := make([]string, 0, len(raw))
+	for _, x := range raw {
+		s, ok := x.(string)
+		if !ok {
+			return nil, errors.New("after must be an array of strings")
+		}
+		out = append(out, s)
+	}
+	return &out, nil
+}
+
+// argMemoRef reads the `reference` argument: absent or null is nil (leave it), an object is a
+// MemoRef (all three empty means clear), anything else is refused.
+func argMemoRef(a map[string]any) (*MemoRef, error) {
+	v, ok := a["reference"]
+	if !ok || v == nil {
+		return nil, nil
+	}
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil, errors.New("reference must be an object {provider, key, url}")
+	}
+	out := &MemoRef{}
+	for k, dst := range map[string]*string{"provider": &out.Provider, "key": &out.Key, "url": &out.URL} {
+		if x, ok := m[k]; ok && x != nil {
+			s, ok := x.(string)
+			if !ok {
+				return nil, fmt.Errorf("reference.%s must be a string", k)
+			}
+			*dst = s
+		}
+	}
+	return out, nil
 }
 
 func jsonText(v any) (string, error) {
@@ -1440,13 +1698,17 @@ var sessionLabelTagRe = regexp.MustCompile(`^\[AF(?::[A-Za-z0-9][A-Za-z0-9_-]*)?
 
 // sessionRowDisplay is the DB-mirror fallback for a human-readable session name (the
 // Agent supplies Session.Display live; the store row has no title). Prefer the claude
-// --name label (minus the "[AF:<name>] " tag), else the repo, else the opaque slug.
+// --name label (minus the "[AF:<name>] " tag), else the repo, else the directory's own name
+// (a space or home session records no repo), else the opaque slug.
 func sessionRowDisplay(r store.SessionRow) string {
 	if r.Label != "" {
 		return strings.TrimSpace(sessionLabelTagRe.ReplaceAllString(r.Label, ""))
 	}
 	if r.Repo != "" {
 		return r.Repo
+	}
+	if d := strings.TrimRight(r.Dir, "/"); d != "" {
+		return d[strings.LastIndex(d, "/")+1:]
 	}
 	return r.Name
 }
@@ -1561,14 +1823,17 @@ func (a API) mcpSetUserQuota(ctx context.Context, ac *adminCtx, userKey string, 
 	if err != nil {
 		return "", err
 	}
+	// Resolved before the write, as in the admin API's save (tenantsrv SetUserLimits).
+	ws := store.Workspace{MembershipID: mem.ID, TenantID: ac.tenant.ID}
+	_, _, prevDisk := a.cp.ResolveWorkspaceSize(ctx, ws)
 	if err := a.cp.Store().PutUserLimit(ctx, mem.ID, q); err != nil {
 		return "", err
 	}
 	// The size axes feed the built runtime, so drop the cached one → applied at next start.
 	a.cp.EvictMembershipCache(mem.ID)
-	ws := store.Workspace{MembershipID: mem.ID, TenantID: ac.tenant.ID}
 	effMem, effCPU, effDisk := a.cp.ResolveWorkspaceSize(ctx, ws)
 	effClass, classNote := a.cp.ResolveSlotClass(ctx, ws)
+	diskChanged := effDisk != prevDisk
 	a.mcpAudit(ctx, ac, "set_user_quota", userKey, fmt.Sprintf("max_sessions=%d disk_gb=%d mem=%s cpu=%d class=%s",
 		q.MaxSessions, effDisk, formatMemHuman(effMem), effCPU, effClass))
 	out := map[string]any{
@@ -1581,7 +1846,7 @@ func (a API) mcpSetUserQuota(ctx context.Context, ac *adminCtx, userKey string, 
 	// Same step, and the same order, as the admin API's save: the disk axis is the only
 	// one that reaches a resource that already exists. Without it this tool would be the
 	// route by which a disk request is stored and quietly never applied.
-	if hr, err := a.cp.ResizeHomeByMembership(ctx, mem.ID); err == nil && hr.Outcome != "" {
+	if hr, err := a.cp.ResizeHomeByMembership(ctx, mem.ID); err == nil && hr.ReportOnSave(diskChanged) {
 		out["home_resize"] = hr
 	}
 	return jsonText(out)

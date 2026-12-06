@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -28,9 +30,10 @@ type notificationDTO struct {
 	Kind        string                `json:"kind"`
 	Target      notificationTargetDTO `json:"target"`
 	DisplayName string                `json:"displayName"`
-	Payload     map[string]any        `json:"payload"`
-	CreatedAt   string                `json:"createdAt"`
-	Seen        bool                  `json:"seen"`
+	// Payload is always a JSON object (boundedPayload): the Console reads its fields directly.
+	Payload   json.RawMessage `json:"payload"`
+	CreatedAt string          `json:"createdAt"`
+	Seen      bool            `json:"seen"`
 }
 
 type notificationAPI struct {
@@ -54,11 +57,228 @@ func notificationCutoff() string {
 }
 
 func notificationToDTO(n store.Notification) notificationDTO {
-	p := map[string]any{}
-	_ = json.Unmarshal([]byte(n.Payload), &p)
 	return notificationDTO{Seq: n.Seq, ID: n.EventID, Kind: n.Kind,
 		Target:      notificationTargetDTO{Type: n.TargetType, ID: n.TargetID, Kind: n.TargetKind},
-		DisplayName: n.DisplayName, Payload: p, CreatedAt: n.CreatedAt, Seen: n.SeenAt != ""}
+		DisplayName: n.DisplayName, Payload: json.RawMessage(boundedPayload([]byte(n.Payload))),
+		CreatedAt: n.CreatedAt, Seen: n.SeenAt != ""}
+}
+
+// The bounds on the payload one notification keeps. The payload is kept as raw JSON and never
+// expanded into a map: a response of many small values decodes to several times its byte size.
+// A healthy payload is a few KiB (the Agent caps its own at maxPayloadBytes in package notice,
+// half of this, so nothing it sends today is cut here).
+const (
+	maxNotificationPayload      = 256 << 10
+	maxNotificationPayloadDepth = 32
+	// maxNotificationPayloadValue bounds each member shrinkPayload keeps of an oversized payload.
+	maxNotificationPayloadValue = 8 << 10
+)
+
+// omittedPayload replaces a payload that is not a JSON object. The rest of the notification is
+// still stored and acked: dropping the whole entry would leave it queued at the Agent, where it
+// holds back every entry after it.
+const omittedPayload = `{"payloadOmitted":true}`
+
+// payloadTruncatedKey marks a payload shrinkPayload cut; the Agent uses the same key.
+const payloadTruncatedKey = "payloadTruncated"
+
+// boundedPayload returns raw when it is a JSON object within maxNotificationPayload and
+// maxNotificationPayloadDepth, "{}" for an empty or null payload, the shrunk object for one past
+// a bound, and omittedPayload for anything else. The result is always a valid UTF-8 JSON object,
+// which notificationDTO relies on: an invalid json.RawMessage fails the marshal of the whole
+// list, and Postgres refuses invalid UTF-8 in a TEXT column, which would refuse the entry on
+// every drain.
+func boundedPayload(raw []byte) string {
+	t := bytes.Trim(raw, " \t\r\n") // JSON's whitespace only
+	if len(t) == 0 || string(t) == "null" {
+		return "{}"
+	}
+	if t[0] != '{' {
+		return omittedPayload
+	}
+	// json.Valid accepts invalid UTF-8 inside a string, and RawMessage keeps it. A map decode
+	// replaced each invalid byte with U+FFFD; repairUTF8 does the same.
+	if !utf8.Valid(t) {
+		t = repairUTF8(t)
+	}
+	if !json.Valid(t) {
+		return omittedPayload
+	}
+	if len(t) <= maxNotificationPayload && jsonDepthWithin(t, maxNotificationPayloadDepth) {
+		return string(t)
+	}
+	return string(shrinkPayload(t, maxNotificationPayload, maxNotificationPayloadValue, maxNotificationPayloadDepth))
+}
+
+// shrinkPayload keeps what fits of a valid JSON object past a bound, in order: each top-level
+// member whose value encodes within maxValue (and nests within maxDepth), a long string cut to
+// an encoding of maxValue bytes, and a long "questions" list reduced to each question's text, which Web Push
+// shows (pushsrv.questionText). What the Console navigates by and the short reasons it words
+// (a schedule's status beside a long spec) survive this way. The result carries
+// payloadTruncatedKey and stays within max. Each member is decoded raw, so nothing is expanded.
+func shrinkPayload(obj []byte, max, maxValue, maxDepth int) []byte {
+	const mark = `"` + payloadTruncatedKey + `":true}`
+	dec := json.NewDecoder(bytes.NewReader(obj))
+	out := []byte{'{'}
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return []byte(omittedPayload)
+	}
+	for dec.More() {
+		kt, err := dec.Token()
+		if err != nil {
+			break
+		}
+		var v json.RawMessage
+		if dec.Decode(&v) != nil {
+			break
+		}
+		k, _ := kt.(string)
+		if k == payloadTruncatedKey || len(k) > 256 {
+			continue
+		}
+		var keep []byte
+		switch {
+		case len(v) <= maxValue && jsonDepthWithin(v, maxDepth-1):
+			keep = v
+		case v[0] == '"':
+			var s string
+			if json.Unmarshal(v, &s) == nil {
+				keep = fitString(s, maxValue)
+			}
+		case k == "questions":
+			keep = questionHeads(v, maxValue)
+		}
+		if keep == nil {
+			continue
+		}
+		kb, _ := json.Marshal(k)
+		if len(out)+len(kb)+len(keep)+2+len(mark) > max {
+			continue
+		}
+		out = append(append(append(append(out, kb...), ':'), keep...), ',')
+	}
+	return append(out, mark...)
+}
+
+// questionHeads reduces a questions list to the first questions' text (leading space trimmed,
+// as Web Push trims it) and header, encoded within maxValue, or nil when it does not start as a
+// list of objects. It reads the list element by element and stops after maxQuestions, so a list
+// of millions of small elements is never decoded.
+func questionHeads(v []byte, maxValue int) []byte {
+	const maxQuestions = 4
+	dec := json.NewDecoder(bytes.NewReader(v))
+	if t, err := dec.Token(); err != nil || t != json.Delim('[') {
+		return nil
+	}
+	out := []byte{'['}
+	for n := 0; n < maxQuestions && dec.More(); n++ {
+		// Raw fields, so a field of the wrong type costs only that field, as it does in
+		// pushsrv.questionText, which reads the question alone.
+		var q struct {
+			Question json.RawMessage `json:"question"`
+			Header   json.RawMessage `json:"header"`
+		}
+		if dec.Decode(&q) != nil {
+			return nil
+		}
+		var question, header string
+		_ = json.Unmarshal(q.Question, &question)
+		_ = json.Unmarshal(q.Header, &header)
+		if n > 0 {
+			out = append(out, ',')
+		}
+		out = append(append(out, `{"question":`...), fitString(strings.TrimSpace(question), maxValue/maxQuestions-192)...)
+		if header != "" {
+			out = append(append(out, `,"header":`...), fitString(header, 128)...)
+		}
+		out = append(out, '}')
+	}
+	if len(out) == 1 {
+		return nil
+	}
+	return append(out, ']')
+}
+
+// fitString is the longest head of s, cut on a rune boundary, whose encoding as a JSON string
+// fits n bytes. The bound is on the encoding, not the text: an escaped character such as '<'
+// takes six bytes. The encoded length only grows with the head, so a binary search finds it.
+func fitString(s string, n int) []byte {
+	s = headBytes(s, n)
+	if b, _ := json.Marshal(s); len(b) <= n {
+		return b
+	}
+	lo, hi := 0, len(s) // the head of lo bytes fits, the head of hi does not
+	for hi-lo > 1 {
+		mid := (lo + hi) / 2
+		if b, _ := json.Marshal(headBytes(s, mid)); len(b) <= n {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	b, _ := json.Marshal(headBytes(s, lo))
+	return b
+}
+
+// repairUTF8 replaces each byte that is not part of valid UTF-8 with U+FFFD, one per byte, which
+// is what decoding the JSON into a Go string does.
+func repairUTF8(b []byte) []byte {
+	out := make([]byte, 0, len(b)+len(b)/8)
+	for len(b) > 0 {
+		r, size := utf8.DecodeRune(b)
+		if r == utf8.RuneError && size == 1 {
+			out = append(out, "\uFFFD"...)
+		} else {
+			out = append(out, b[:size]...)
+		}
+		b = b[size:]
+	}
+	return out
+}
+
+// headBytes cuts s to at most n bytes without splitting a UTF-8 sequence.
+func headBytes(s string, n int) string {
+	if n < 0 {
+		n = 0
+	}
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+// jsonDepthWithin reports whether no object or array in b nests deeper than max. It only counts
+// brackets outside strings, so it is meaningful for valid JSON alone; callers check validity.
+func jsonDepthWithin(b []byte, max int) bool {
+	depth, inStr, esc := 0, false, false
+	for _, c := range b {
+		if inStr {
+			switch {
+			case esc:
+				esc = false
+			case c == '\\':
+				esc = true
+			case c == '"':
+				inStr = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inStr = true
+		case '{', '[':
+			depth++
+			if depth > max {
+				return false
+			}
+		case '}', ']':
+			depth--
+		}
+	}
+	return true
 }
 
 type agentNotification struct {
@@ -68,10 +288,28 @@ type agentNotification struct {
 	SessionKind string `json:"sessionKind"`
 	// Empty = "session" (see drainAgentOutbox): the Agent only learned to send
 	// workspace-level events later, and old Agents must keep their meaning.
-	TargetType  string         `json:"targetType"`
-	DisplayName string         `json:"displayName"`
-	CreatedAt   string         `json:"createdAt"`
-	Payload     map[string]any `json:"payload"`
+	TargetType  string `json:"targetType"`
+	DisplayName string `json:"displayName"`
+	CreatedAt   string `json:"createdAt"`
+	// Raw, not a map: any JSON value decodes, so a payload of the wrong type no longer fails the
+	// entry, and boundedPayload sees the bytes before anything is expanded.
+	Payload json.RawMessage `json:"payload"`
+	// OriginRoot / OriginChild: who started the session (own, autorun, schedule; and whether
+	// another session did). An older Agent sends neither: it reads as own, not a child.
+	// Raw, so one entry with a wrongly typed origin cannot fail the decode of the whole response
+	// (readOutboxEntries); originOf reads them leniently.
+	OriginRoot  json.RawMessage `json:"originRoot"`
+	OriginChild json.RawMessage `json:"originChild"`
+}
+
+// originOf reads the origin an Agent sent; anything that is not a string root / a boolean child
+// reads as own / not a child.
+func (in agentNotification) originOf() (string, bool) {
+	var root string
+	var child bool
+	_ = json.Unmarshal(in.OriginRoot, &root)
+	_ = json.Unmarshal(in.OriginChild, &child)
+	return normalizeOriginRoot(root), child
 }
 
 func (a notificationAPI) drainAgent(ctx context.Context, res *resolved) string {
@@ -81,16 +319,15 @@ func (a notificationAPI) drainAgent(ctx context.Context, res *resolved) string {
 	return drainAgentOutbox(ctx, a.store, res.rt, res.mv.MembershipID)
 }
 
-// agentEventIDPrefix namespaces the event ids a workspace's Agent sends. Every id the Control
-// Plane generates itself (schedules, usage, deadlines, hand-offs) is built from other prefixes,
-// so an id chosen inside a workspace can never equal one of them.
+// agentEventIDPrefix namespaces the event ids a workspace's Agent sends. A
+// failed turn the queue observed uses the same Agent id as the outbox event.
+// Control Plane events about other subjects use separate prefixes.
 const agentEventIDPrefix = "agent:"
 
 // agentNotificationRow turns one outbox entry into the row stored for membershipID. The stored
 // id carries agentEventIDPrefix and the row is unique per (membership, id), so the same id sent
 // twice by one Agent is still one row, and another member's Agent cannot take it over.
 func agentNotificationRow(in agentNotification, membershipID string) store.Notification {
-	payload, _ := json.Marshal(in.Payload)
 	// The Agent's outbox was session-only until workspace-level events appeared
 	// (arch-residue). An empty targetType therefore has to keep meaning "session",
 	// or an older Agent's events would all become untargeted after a CP upgrade.
@@ -103,11 +340,106 @@ func agentNotificationRow(in agentNotification, membershipID string) store.Notif
 	}
 	n := store.Notification{EventID: agentEventIDPrefix + in.ID, MembershipID: membershipID, Kind: in.Kind,
 		TargetType: targetType, TargetID: targetID, TargetKind: targetKind,
-		DisplayName: in.DisplayName, Payload: string(payload), CreatedAt: in.CreatedAt}
+		DisplayName: in.DisplayName, Payload: boundedPayload(in.Payload), CreatedAt: in.CreatedAt,
+	}
+	n.OriginRoot, n.OriginChild = in.originOf()
 	if n.CreatedAt == "" {
 		n.CreatedAt = store.NowTS()
 	}
 	return n
+}
+
+// The bounds on one /notifications response, vars only so a test can lower them. The Agent
+// returns at most 100 entries and caps each entry's payload, but an older Agent does not, and the
+// drain runs on a timer for every workspace, so the CP stops reading at a byte count and an entry
+// count far above anything a healthy Agent sends. Entries read whole before a bound is hit are stored and
+// acked; the rest stays queued for the next drain.
+var (
+	maxOutboxBody    int64 = 64 << 20
+	maxOutboxEntries       = 200
+)
+
+// boundedReader is io.LimitReader that remembers it stopped the read, so a body cut by the
+// bound can be told from one the Agent cut short.
+type boundedReader struct {
+	r   io.Reader
+	n   int64
+	hit bool
+}
+
+func (b *boundedReader) Read(p []byte) (int, error) {
+	if b.n <= 0 {
+		b.hit = true
+		return 0, io.EOF
+	}
+	if int64(len(p)) > b.n {
+		p = p[:b.n]
+	}
+	n, err := b.r.Read(p)
+	b.n -= int64(n)
+	return n, err
+}
+
+// readOutboxEntries decodes {"notifications":[...]} entry by entry. A null or empty list is an
+// empty success (the Agent sends null for an empty outbox). The body must be complete: a
+// connection cut mid-body is not ok and yields nothing. Only a bound (bytes or entries) may
+// end the read early; then the entries read whole are returned with more=true, and the caller
+// asks again after acking them.
+func readOutboxEntries(r io.Reader, limit int64) (entries []agentNotification, more, ok bool) {
+	br := &boundedReader{r: r, n: limit}
+	dec := json.NewDecoder(br)
+	cut := func() ([]agentNotification, bool, bool) {
+		if br.hit && len(entries) > 0 {
+			return entries, true, true
+		}
+		return nil, false, false
+	}
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return nil, false, false
+	}
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return cut()
+		}
+		if key != "notifications" {
+			var skip json.RawMessage
+			if dec.Decode(&skip) != nil {
+				return cut()
+			}
+			continue
+		}
+		t, err := dec.Token()
+		if err != nil {
+			return cut()
+		}
+		if t == nil {
+			continue
+		}
+		if t != json.Delim('[') {
+			return nil, false, false
+		}
+		for dec.More() {
+			if len(entries) >= maxOutboxEntries {
+				return entries, true, true
+			}
+			var in agentNotification
+			if dec.Decode(&in) != nil {
+				return cut()
+			}
+			// Bounded here as well as in agentNotificationRow, so an oversized payload is not
+			// held while the rest of the response is read.
+			in.Payload = json.RawMessage(boundedPayload(in.Payload))
+			entries = append(entries, in)
+		}
+		if t, err := dec.Token(); err != nil || t != json.Delim(']') {
+			return cut()
+		}
+	}
+	if t, err := dec.Token(); err != nil || t != json.Delim('}') {
+		return cut()
+	}
+	return entries, false, true
 }
 
 // drainAgentOutbox pulls the Agent's notification outbox into the store and acks it.
@@ -118,47 +450,96 @@ func agentNotificationRow(in agentNotification, membershipID string) store.Notif
 // until somebody woke the workspace again — the stop-for-cost decision swallowing the one
 // notification that announces it.
 func drainAgentOutbox(ctx context.Context, st store.NotificationStore, rt runtime.Runtime, membershipID string) string {
+	state := "offline"
+	var acked []string
+	for round := 0; round < maxDrainRounds; round++ {
+		var more bool
+		state, more, acked = drainAgentOutboxOnce(ctx, st, rt, membershipID, acked)
+		if state != "ready" || !more || ctx.Err() != nil {
+			break
+		}
+	}
+	return state
+}
+
+// maxDrainRounds bounds how many times one drain asks again after a response cut by a bound.
+const maxDrainRounds = 8
+
+// drainAgentOutboxOnce reads one response, stores it and acks it. prevAcked is what the
+// previous round acked (nil on the first round); acked is what this round acked, for the next.
+// more is true when a bound cut the response, the ack was answered with a 2xx, and this read
+// does not show that the previous round's ack moved nothing, so asking again can make
+// progress.
+//
+// The previous ack moved nothing when this read starts with the same id and still holds every
+// id it acked. The first id alone is not enough: the Agent answers the ack with a 204 even
+// when some deletes failed, so the first entry can stay while the rest moved on. A different
+// first id keeps the drain going even when every acked id is still there: a new entry may be
+// listed ahead or the entries reordered, and once this round's ack goes through the next read
+// can move past them. A round that meets the stop condition is still stored and acked before
+// the drain stops: an entry new to it must not be left unstored, and a delete that failed
+// only once gets its second try. Only ids stored the round before skip the insert, because
+// the store already holds them.
+func drainAgentOutboxOnce(ctx context.Context, st store.NotificationStore, rt runtime.Runtime, membershipID string, prevAcked []string) (state string, more bool, acked []string) {
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, rt.Endpoint()+"/notifications", nil)
 	if tok := rt.Token(); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	resp, err := agentHTTPClient.Do(req)
 	if err != nil {
-		return "offline"
+		return "offline", false, nil
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return "unsupported"
+		return "unsupported", false, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "offline"
+		return "offline", false, nil
 	}
-	var body struct {
-		Notifications []agentNotification `json:"notifications"`
+	// Bounded by maxOutboxBody / maxOutboxEntries; see there. An unreadable first entry stores
+	// nothing, so a single entry past the byte bound stays queued; only an Agent without the
+	// payload cap in package notice can send one.
+	entries, more, ok := readOutboxEntries(resp.Body, maxOutboxBody)
+	resp.Body.Close() // before the ack, so one connection is not held across both requests
+	if !ok {
+		return "offline", false, nil
 	}
-	if json.NewDecoder(resp.Body).Decode(&body) != nil {
-		return "offline"
+	stored := make(map[string]struct{}, len(prevAcked))
+	for _, id := range prevAcked {
+		stored[id] = struct{}{}
 	}
-	acked := make([]string, 0, len(body.Notifications))
-	for _, in := range body.Notifications {
-		n := agentNotificationRow(in, membershipID)
-		if err := st.InsertNotification(ctx, n); err != nil {
-			return "offline"
+	seen := make(map[string]struct{}, len(stored))
+	acked = make([]string, 0, len(entries))
+	for _, in := range entries {
+		if _, ok := stored[in.ID]; ok {
+			seen[in.ID] = struct{}{}
+		} else if err := st.InsertNotification(ctx, agentNotificationRow(in, membershipID)); err != nil {
+			return "offline", false, nil
 		}
 		acked = append(acked, in.ID)
 	}
-	if len(acked) > 0 {
-		b, _ := json.Marshal(map[string]any{"ids": acked})
-		req, _ = http.NewRequestWithContext(ctx, http.MethodPost, rt.Endpoint()+"/notifications/ack", bytes.NewReader(b))
-		req.Header.Set("Content-Type", "application/json")
-		if tok := rt.Token(); tok != "" {
-			req.Header.Set("Authorization", "Bearer "+tok)
-		}
-		if ackResp, err := agentHTTPClient.Do(req); err == nil {
-			ackResp.Body.Close()
-		}
+	if len(acked) == 0 {
+		return "ready", false, nil
 	}
-	return "ready"
+	b, _ := json.Marshal(map[string]any{"ids": acked})
+	req, _ = http.NewRequestWithContext(ctx, http.MethodPost, rt.Endpoint()+"/notifications/ack", bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	if tok := rt.Token(); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	ackResp, err := agentHTTPClient.Do(req)
+	if err != nil {
+		return "ready", false, nil
+	}
+	ackResp.Body.Close()
+	if ackResp.StatusCode/100 != 2 {
+		return "ready", false, nil
+	}
+	// Asking again would most likely read this same response once more.
+	if len(prevAcked) > 0 && acked[0] == prevAcked[0] && len(seen) == len(stored) {
+		return "ready", false, acked
+	}
+	return "ready", more, acked
 }
 
 // listPayload composes the GET /api/notifications body (drain the Agent's
@@ -244,15 +625,24 @@ func (a notificationAPI) observeUsage(w http.ResponseWriter, r *http.Request, _ 
 		// LimitEpochSince that login's time, which orders it against the stored epoch.
 		LimitEpoch      string `json:"limitEpoch,omitempty"`
 		LimitEpochSince string `json:"limitEpochSince,omitempty"`
+		// Limits is the chip's own snapshot envelope (ADR 0148 decision 1): the chip's one kind,
+		// with its epoch and every unit admitted to that epoch on its own observation time. It
+		// feeds the board and the history. The fields above feed only the reset notification.
+		Limits json.RawMessage `json:"limits,omitempty"`
 	}
 	if json.NewDecoder(r.Body).Decode(&in) != nil {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
 		return
 	}
 	in.Source = strings.ToLower(strings.TrimSpace(in.Source))
-	if in.Source != "claude" && in.Source != "codex" {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_source", "source must be claude or codex"})
+	notifies := in.Source == "claude" || in.Source == "codex"
+	// muse and agy have no reset notification: they post only their `limits` envelope.
+	if !notifies && in.Source != "muse" && in.Source != "agy" {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_source", "source must be claude, codex, muse or agy"})
 		return
+	}
+	if !notifies {
+		in.Windows = nil
 	}
 	for _, obs := range in.Windows {
 		if obs.WindowKey != "5h" && obs.WindowKey != "7d" || obs.Percent < 0 || obs.Percent > 100 {
@@ -268,7 +658,37 @@ func (a notificationAPI) observeUsage(w http.ResponseWriter, r *http.Request, _ 
 	if a.now != nil {
 		now = a.now()
 	}
-	a.recordBoardObservations(r.Context(), mv, in.Source, in.LimitEpoch, in.LimitEpochSince, in.Windows, now)
+	// The legacy epoch is a value this CP stores (the notification's fence) and must look like
+	// one; a raw identifier there is dropped to "no epoch" rather than kept.
+	if !validLimitEpoch(in.LimitEpoch) {
+		in.LimitEpoch, in.LimitEpochSince = "", ""
+	}
+	var env *limitKindRecord
+	if len(in.Limits) > 0 {
+		env = a.recordBoardEnvelope(r.Context(), mv, in.Source, in.Limits, now)
+	} else if notifies {
+		// An older Console: the current value only, never the history.
+		a.recordBoardObservations(r.Context(), mv, in.Source, in.LimitEpoch, in.LimitEpochSince, in.Windows, now)
+	}
+	if !notifies {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	// A valid envelope speaks for the login the Agent recognised when it built the response. The
+	// notification takes its input only from a response whose legacy stamp names that same login
+	// (the epoch AND its generation: an A that was signed in again is a newer login than the A
+	// the stamp may still describe), and never from one with nothing admitted to it, or with no
+	// stamp at all: a chip that stamped account A and was switched to B before posting, or whose
+	// stamp was left off because one of its windows predates the login, would otherwise arm or
+	// fire A's reset. An envelope that does not parse (an unknown version) or is absent leaves
+	// the legacy input as it was.
+	if env != nil {
+		stampGen, _ := limitEpochSince(in.LimitEpochSince, now)
+		if len(env.Obs) == 0 || in.LimitEpoch == "" || in.LimitEpoch != env.Epoch || stampGen != env.EpochSince {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
 	// The reset notification is fenced by the same login generation as the board, but on its
 	// own row per source, so it keeps working with the tenant's board switched off. The whole
 	// read-decide-write runs in one store transaction (ApplyUsageObservation).
@@ -341,20 +761,14 @@ func (a notificationAPI) observeUsage(w http.ResponseWriter, r *http.Request, _ 
 // re-login never brings the previous account back.
 func (a notificationAPI) recordBoardObservations(ctx context.Context, mv store.MembershipView, kind, epoch, epochSince string,
 	windows []usageObservation, now time.Time) {
-	if a.limits == nil || epoch == "" || len(epoch) > 64 {
+	if a.limits == nil || !validLimitEpoch(epoch) {
 		return
 	}
 	since, ok := limitEpochSince(epochSince, now)
 	if !ok {
 		return
 	}
-	tenantID := mv.TenantID
-	if tenantID == "" {
-		if m, ok, err := a.limits.GetMembershipByID(ctx, mv.MembershipID); err == nil && ok {
-			tenantID = m.TenantID
-		}
-	}
-	if on, err := a.limits.LimitBoardEnabled(ctx, tenantID); err != nil || !on {
+	if !a.boardOn(ctx, mv) {
 		return
 	}
 	units := make([]limitUnitWire, 0, len(windows))
@@ -369,7 +783,60 @@ func (a notificationAPI) recordBoardObservations(ctx context.Context, mv store.M
 	if len(obs) == 0 {
 		return
 	}
+	// These windows carry one observation time for both, the older window's, and no per-window
+	// attribution to the account: good for the current value, never for history.
+	for i := range obs {
+		obs[i].History = false
+	}
 	if _, err := a.limits.RecordLimitObservations(ctx, mv.MembershipID, kind, epoch, since, now.UTC().Format(time.RFC3339), obs); err != nil {
 		log.Printf("limit board: browser observation %s/%s: %v", mv.MembershipID, kind, err)
 	}
+}
+
+// boardOn reads the tenant switch for the member's tenant. A read that fails reads as off.
+func (a notificationAPI) boardOn(ctx context.Context, mv store.MembershipView) bool {
+	tenantID := mv.TenantID
+	if tenantID == "" {
+		if m, ok, err := a.limits.GetMembershipByID(ctx, mv.MembershipID); err == nil && ok {
+			tenantID = m.TenantID
+		}
+	}
+	on, err := a.limits.LimitBoardEnabled(ctx, tenantID)
+	return err == nil && on
+}
+
+// recordBoardEnvelope feeds the board and the history from the `limits` member of a chip post,
+// through the same parser as the reaper's snapshot, so both paths carry the same units, lengths
+// and times (ADR 0148 decision 1). The post speaks for one kind, the one it names as its source:
+// any other kind in the envelope is ignored. An envelope with no units is an epoch alone, which
+// clears the previous account's current values exactly as the snapshot does. The time this post
+// was sent never stands in for an epoch or an observation time.
+//
+// It returns the source's record when the envelope is valid (with the board off nothing is
+// stored, but the notification still needs to know what the envelope said), nil otherwise.
+func (a notificationAPI) recordBoardEnvelope(ctx context.Context, mv store.MembershipView, source string, raw json.RawMessage, now time.Time) *limitKindRecord {
+	for _, k := range parseLimitSnapshotFrom(raw, now, "browser") {
+		if k.Kind != source {
+			continue
+		}
+		k := k
+		if a.limits != nil && a.boardOn(ctx, mv) {
+			if _, err := a.limits.RecordLimitObservations(ctx, mv.MembershipID, k.Kind, k.Epoch, k.EpochSince,
+				now.UTC().Format(time.RFC3339), k.Obs); err != nil {
+				log.Printf("limit board: browser envelope %s/%s: %v", mv.MembershipID, k.Kind, err)
+			}
+		}
+		return &k
+	}
+	return nil
+}
+
+// normalizeOriginRoot keeps the three roots the push preferences know and reads anything else
+// (empty from an older Agent, a value a newer one adds) as the member's own.
+func normalizeOriginRoot(r string) string {
+	switch r {
+	case "autorun", "schedule":
+		return r
+	}
+	return "own"
 }

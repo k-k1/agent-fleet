@@ -16,6 +16,7 @@ export interface Tenant {
   running?: number;
   max_workspaces?: number;
   max_sessions?: number;
+  memo_run_limit?: number;
   max_git_repos?: number;
   max_lfs_bytes?: number;
   max_workspace_mem?: number; // per-workspace RAM cap in bytes (0 = no tenant cap)
@@ -69,6 +70,9 @@ export interface Member {
    *  surviving row on some runtimes). Absent from an older CP. */
   has_workspace?: boolean;
   max_sessions?: number | null;
+  memo_run_limit?: number;
+  memo_run_limit_default?: number;
+  memo_run_limit_effective?: number;
   mem_limit?: number | null; // per-workspace RAM cap in bytes (0/undefined = unset)
   cpu_limit?: number | null; // per-workspace CPU cap in Fargate units, 1024 = 1 vCPU (0/undefined = unset)
   disk_gb?: number | null; // per-workspace working disk in GiB (0/undefined = unset → 20 GiB free default)
@@ -83,6 +87,9 @@ export interface Member {
   slot_class_effective?: string | null;
   /** What "" (follow the tenant default) resolves to for this member, whatever is stored. */
   slot_class_default?: string | null;
+  /** The box the next start lands on with any boost laid over the stored choice, as the CP
+   *  resolved it (ADR 0139). The roster draws THIS; the stored mem_limit alone no longer says. */
+  next_start?: { slot_class: string; mem_mib: number; source: "stored" | "boost" | "auto"; until?: string };
   /** "active" | "removed". A removed member is off the roster and can no longer
    *  sign in, but stays on THIS list so the rest of the offboarding sequence
    *  (stop workspace → clean home) is still reachable (docs/log/61 §61.10.6). */

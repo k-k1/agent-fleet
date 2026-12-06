@@ -14,6 +14,7 @@ vi.mock("../../../core/api/client.ts", () => ({
   rel: (p: string) => p,
 }));
 
+import { t } from "../../../lib/i18n/index.ts";
 import { McpTrustedHostsView } from "./adminMcpTrusted.tsx";
 
 let root: Root | null = null;
@@ -95,8 +96,8 @@ describe("McpTrustedHostsView", () => {
     await mount();
     expect(api).toHaveBeenCalledWith("api/admin/mcp-oauth/trusted-hosts");
     expect(area().value).toBe("chatgpt.com\nclaude.ai\nclaude.com");
-    expect(host!.textContent).toContain("組み込みの既定値");
-    expect(button("既定に戻す")!.disabled).toBe(true);
+    expect(host!.textContent).toContain("組み込みのデフォルト値");
+    expect(button("デフォルトに戻す")!.disabled).toBe(true);
   });
 
   it("saves the edited list, a removed default vendor included, and sends commas and blanks cleanly", async () => {
@@ -109,7 +110,7 @@ describe("McpTrustedHostsView", () => {
       hosts: ["claude.ai", "af.peer.example"],
     });
     expect(host!.textContent).toContain("ここで保存した一覧");
-    expect(button("既定に戻す")!.disabled).toBe(false);
+    expect(button("デフォルトに戻す")!.disabled).toBe(false);
   });
 
   it("saves an empty list as none and says only loopback clients remain", async () => {
@@ -128,8 +129,8 @@ describe("McpTrustedHostsView", () => {
     await mount();
     expect(host!.textContent).toContain("mcp.corp.example");
     expect(host!.textContent).toContain("環境変数");
-    await click(button("既定に戻す"));
-    expect(apiJSON).toHaveBeenCalledWith("api/admin/mcp-oauth/trusted-hosts", "DELETE", undefined);
+    await click(button("デフォルトに戻す"));
+    expect(apiJSON).toHaveBeenCalledWith("api/admin/mcp-oauth/trusted-hosts", "DELETE");
     expect(host!.textContent).toContain("AF_MCP_OAUTH_TRUSTED_HOSTS");
     expect(area().value).toBe("mcp.corp.example");
   });
@@ -148,5 +149,21 @@ describe("McpTrustedHostsView", () => {
     api.mockResolvedValue(view("default", ["claude.ai"], { served: false }));
     await mount();
     expect(host!.textContent).toContain("まだ MCP OAuth を提供していません");
+  });
+
+  it("reports a load error when a write answers a null body, and does not say saved", async () => {
+    api.mockResolvedValue(view("default", ["claude.ai"]));
+    apiJSON.mockResolvedValue(null);
+    await mount();
+    await type("claude.ai, af.peer.example");
+    await click(button("保存"));
+    expect(host!.textContent).toContain(t("admin.load_error"));
+    expect(host!.textContent).not.toContain("ここで保存した一覧");
+  });
+
+  it("drops the list and reports an error when a null body answers the read", async () => {
+    api.mockResolvedValue(null);
+    await mount();
+    expect(host!.textContent).toContain(t("admin.load_error"));
   });
 });

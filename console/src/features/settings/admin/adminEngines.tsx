@@ -1,6 +1,9 @@
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { apiJSON, errDetail } from "../../../core/api/client.ts";
+import { errDetail } from "../../../core/api/client.ts";
+import { isOk } from "../api.ts";
+import { putEngineClass, putEngineIdle, putEngineMode, putEngineModelWindow, putEngineNegative, putEngineSpot, replaceEngineBox } from "./adminApi.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { fmtNum, zonedMdHm } from "../../../lib/intl.ts";
@@ -21,6 +24,7 @@ import {
   type EngineRow,
 } from "./engineTypes.ts";
 import { useEngineRows } from "./useEngineRows.ts";
+import { useInterval } from "../../../lib/useInterval.ts";
 
 // The self-hosted inference engines as MACHINES (ADR 0071): one row per engine, each with the
 // same off / on-demand / always-on control the VOICEVOX panel has, plus what that engine is
@@ -53,7 +57,7 @@ import { useEngineRows } from "./useEngineRows.ts";
 
 export function EnginesAdminView() {
   const tr = useT();
-  const { rows, isSuper, sources, comfyLan, err, setErr, setRows, load } = useEngineRows();
+  const { rows, isSuper, sources, comfyLan, err, setErr, load, editRow } = useEngineRows();
   const [busy, setBusy] = useState("");
   /** What the last class change did to the windows, so an automatic edit is never a silent one.
    *  Null until a rung is picked, and cleared by the next pick. */
@@ -80,29 +84,28 @@ export function EnginesAdminView() {
   // Poll only while something is actually moving. An engine parked at "off", or stopped under
   // on-demand with nobody asking, is a settled state, and a GPU panel that polls forever is a
   // request per five seconds for a screen nobody is watching.
-  useEffect(() => {
-    if (!rows) return;
-    const moving = rows.some(
-      (e) =>
-        e.state === "starting" ||
-        e.state === "stopping" ||
-        (e.mode === "ondemand" && e.state === "running"),
-    );
-    if (!moving) return;
-    const t = setInterval(load, 5000);
-    return () => clearInterval(t);
-  }, [rows, load]);
+  // An edit below begins with editRow and lands its answer through it, which claims that row's
+  // lane (and setErr claims "err"), so a poll read begun before that cannot put the row back the
+  // way it was, while the other rows in the same answer still land.
+  const moving = !!rows?.some(
+    (e) =>
+      e.state === "starting" ||
+      e.state === "stopping" ||
+      (e.mode === "ondemand" && e.state === "running"),
+  );
+  useInterval(() => void load(), moving ? 5000 : null);
 
   const setMode = async (key: string, mode: string) => {
     setBusy(key);
+    const landRow = editRow(key);
     try {
-      const d = await apiJSON("api/admin/engines/" + encodeURIComponent(key), "PUT", { mode });
-      if (d?.error) {
+      const d = await putEngineMode(key, mode);
+      if (!isOk(d)) {
         setErr(errDetail(d.error));
         return;
       }
       setErr("");
-      setRows((cur) => (cur || []).map((e) => (e.key === key ? { ...e, ...d } : e)));
+      landRow(d);
     } finally {
       setBusy("");
     }
@@ -113,14 +116,15 @@ export function EnginesAdminView() {
    *  request, and the control plane holds that start until the old box has left the cluster. */
   const replaceBox = async (key: string) => {
     setBusy(key);
+    const landRow = editRow(key);
     try {
-      const d = await apiJSON(`api/admin/engines/${encodeURIComponent(key)}/replace-box`, "POST", {});
-      if (d?.error) {
+      const d = await replaceEngineBox(key);
+      if (!isOk(d)) {
         setErr(errDetail(d.error));
         return;
       }
       setErr("");
-      setRows((cur) => (cur || []).map((x) => (x.key === key ? { ...x, ...d } : x)));
+      landRow(d);
     } finally {
       setBusy("");
     }
@@ -164,11 +168,10 @@ export function EnginesAdminView() {
       let caught = false;
       let threw = "";
       try {
-        answer = await apiJSON(
-          `api/admin/engines/${encodeURIComponent(key)}/models/${encodeURIComponent(p.id)}`,
-          "PUT",
-          { context_tokens: p.to, max_output_tokens: outputForWindow(p.to) },
-        );
+        answer = await putEngineModelWindow(key, p.id, {
+          context_tokens: p.to,
+          max_output_tokens: outputForWindow(p.to),
+        });
       } catch (e) {
         // 🔴 A boolean, not the message. `reject("")` and `new Error("")` both give an empty
         // string, and keying off that counted a throw as a success.
@@ -200,13 +203,10 @@ export function EnginesAdminView() {
    *  turns that into an explicit "replace it now", which costs a cold start. */
   const setClass = async (key: string, cls: string) => {
     setBusy(key);
+    const landRow = editRow(key);
     try {
-      const d = await apiJSON(
-        `api/admin/engines/${encodeURIComponent(key)}/class`,
-        "PUT",
-        { class: cls },
-      );
-      if (d?.error) {
+      const d = await putEngineClass(key, cls);
+      if (!isOk(d)) {
         setErr(errDetail(d.error));
         // 🔴 A refusal here is not a request that did nothing: the CP stores the choice before
         // it applies it, so the rung on screen is already stale and the failure it should be
@@ -218,7 +218,7 @@ export function EnginesAdminView() {
       }
       setErr("");
       const moved = { ...((rows || []).find((e) => e.key === key) || ({} as EngineRow)), ...d } as EngineRow;
-      setRows((cur) => (cur || []).map((e) => (e.key === key ? { ...e, ...d } : e)));
+      landRow(d);
       await refitToClass(key, moved);
     } finally {
       setBusy("");
@@ -233,14 +233,15 @@ export function EnginesAdminView() {
    * right now keeps answering, which the panel says rather than implying the opposite. */
   const setSpot = async (key: string, spot: boolean) => {
     setBusy(key);
+    const landRow = editRow(key);
     try {
-      const d = await apiJSON(`api/admin/engines/${encodeURIComponent(key)}/spot`, "PUT", { spot });
-      if (d?.error) {
+      const d = await putEngineSpot(key, spot);
+      if (!isOk(d)) {
         setErr(errDetail(d.error));
         return;
       }
       setErr("");
-      setRows((cur) => (cur || []).map((e) => (e.key === key ? { ...e, ...d } : e)));
+      landRow(d);
     } finally {
       setBusy("");
     }
@@ -254,18 +255,15 @@ export function EnginesAdminView() {
    * families do not have at all. It is a default, not a gate. */
   const setNegative = async (key: string, negative: string) => {
     setBusy(key + "/negative");
+    const landRow = editRow(key);
     try {
-      const d = await apiJSON(
-        `api/admin/engines/${encodeURIComponent(key)}/negative`,
-        "PUT",
-        { negative },
-      );
-      if (d?.error) {
+      const d = await putEngineNegative(key, negative);
+      if (!isOk(d)) {
         setErr(errDetail(d.error));
         return;
       }
       setErr("");
-      setRows((cur) => (cur || []).map((e) => (e.key === key ? { ...e, ...d } : e)));
+      landRow(d);
     } finally {
       setBusy("");
     }
@@ -273,16 +271,15 @@ export function EnginesAdminView() {
 
   const setIdle = async (key: string, idleSecs: number) => {
     setBusy(key + "/idle");
+    const landRow = editRow(key);
     try {
-      const d = await apiJSON(`api/admin/engines/${encodeURIComponent(key)}/idle`, "PUT", {
-        idle_secs: idleSecs,
-      });
-      if (d?.error) {
+      const d = await putEngineIdle(key, idleSecs);
+      if (!isOk(d)) {
         setErr(errDetail(d.error));
         return;
       }
       setErr("");
-      setRows((cur) => (cur || []).map((e) => (e.key === key ? { ...e, ...d } : e)));
+      landRow(d);
     } finally {
       setBusy("");
     }
@@ -321,7 +318,7 @@ export function EnginesAdminView() {
                   <button
                     key={m}
                     type="button"
-                    className={"seg-btn" + (e.mode === m ? " active" : "")}
+                    className={"seg-btn" + (e.mode === m ? " seg-btn--active" : "")}
                     disabled={busy === e.key}
                     onClick={() => setMode(e.key, m)}
                   >
@@ -350,7 +347,7 @@ export function EnginesAdminView() {
               the reduced row does not carry the fields it is drawn from. */}
           {isSuper && (
           <div className="engines-state">
-            <span className={"engines-model-tag " + engineStateTone(e)}>{engineStateLabel(e, tr)}</span>
+            <span className={"engines-model-tag" + (engineStateTone(e) ? " engines-model-tag--" + engineStateTone(e) : "")}>{engineStateLabel(e, tr)}</span>
             {/* Where an engine this deployment does not own points. The one fact this panel can
                 give about a machine it does not own — and without it "externally managed" names
                 nothing an operator could go and look at. Printed verbatim, as the CP composed it.
@@ -502,7 +499,7 @@ function EngineIdle({ row, busy, onSave }: { row: EngineRow; busy: boolean; onSa
     <div className="engines-negative">
       <label className="engines-model-add-row">
         <span>{tr("admin.engines_idle_label")}</span>
-        <input
+        <input {...NO_AUTOFILL}
           type="number"
           min={minimum}
           max={1440}
@@ -572,7 +569,7 @@ function EngineNegative({
     <div className="engines-negative">
       <label className="engines-model-add-row">
         <span>{tr("admin.engines_negative_label")}</span>
-        <input
+        <input {...NO_AUTOFILL}
           type="text"
           value={draft}
           maxLength={max + 1}
@@ -769,7 +766,7 @@ function EngineClassPicker({
           <p className="muted">{tr("admin.engines_offers_head")}</p>
           <ul className="engines-offers">
             {offers.map((o, i) => (
-              <li key={o.id} className={row.offer?.id === o.id ? "engines-offer on" : "engines-offer"}>
+              <li key={o.id} className={row.offer?.id === o.id ? "engines-offer engines-offer--on" : "engines-offer"}>
                 <span className="mono engines-offer-order">{i + 1}</span>
                 <span className="engines-offer-label">{o.label}</span>
                 <span className="engines-model-tag">{engineBuyLabel(o.buy, tr)}</span>
@@ -783,7 +780,7 @@ function EngineClassPicker({
                     written to: dimming a whole row reads as "you may not touch this" rather than
                     as the state it is in, and in the light theme it barely reads at all. */}
                 {spotBlocked(o) && (
-                  <span className="engines-model-tag off">{tr("admin.engines_spot_blocked")}</span>
+                  <span className="engines-model-tag engines-model-tag--off">{tr("admin.engines_spot_blocked")}</span>
                 )}
               </li>
             ))}
@@ -983,11 +980,7 @@ const ENGINE_TICK_MS = 15_000;
 
 function useSecondHand(active: boolean): number {
   const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!active) return;
-    const t = setInterval(() => setNow(Date.now()), ENGINE_TICK_MS);
-    return () => clearInterval(t);
-  }, [active]);
+  useInterval(() => setNow(Date.now()), active ? ENGINE_TICK_MS : null);
   return now;
 }
 

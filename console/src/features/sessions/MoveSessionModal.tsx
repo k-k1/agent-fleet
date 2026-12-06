@@ -16,6 +16,7 @@
 // The preview is read without the Agent's gate and can be stale by the time the user confirms;
 // the move checks everything again, so a refusal it answers is shown as the result, not guessed
 // at here.
+import { FieldLabel } from "../../ui/FieldLabel.tsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -27,6 +28,7 @@ import { kindColorClasses, kindDisplayName } from "../../lib/sessionkind.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { getSettings, agentLaunchDefault } from "../../lib/settings.ts";
 import { resolveModel } from "../../lib/repoLast.ts";
+import { routelessModel, routeModelFilter } from "../repos/bedrockProfiles.ts";
 import { displayName } from "../../lib/sessionview.ts";
 import { useSessionsStore } from "./store.ts";
 import { openSessionByName } from "./open.ts";
@@ -44,8 +46,9 @@ import {
   type MoveUsage,
 } from "./move.ts";
 import { MOVE_POLL_MS, moveCancel, moveDeliver, movePreview, moveReopen, moveRetry, moveSession } from "./moveApi.ts";
-import { useConnectedKinds, useMoveUsage } from "./moveHooks.ts";
+import { useMoveGate, useMoveUsage } from "./moveHooks.ts";
 import type { Session, SessionKind } from "../../types/session.ts";
+import { sessionRepo } from "../../lib/project.ts";
 
 interface MoveSessionModalProps {
   session: Session;
@@ -157,10 +160,10 @@ export function MoveSessionModal({ session, fromLimit = false, onClose }: MoveSe
           </div>
         )}
         {load.state === "ready" && load.stale && (
-          <div className="ui-field-hint warn move-stale">{tr("move.reread_failed", { reason: errText(load.stale) })}</div>
+          <div className="ui-field-hint ui-field-hint--warn move-stale">{tr("move.reread_failed", { reason: errText(load.stale) })}</div>
         )}
         {load.state === "error" && !result && (
-          <div className="ui-field-hint warn move-load-error">{tr("move.load_failed", { reason: errText(load.error) })}</div>
+          <div className="ui-field-hint ui-field-hint--warn move-load-error">{tr("move.load_failed", { reason: errText(load.error) })}</div>
         )}
         {result && (
           <MoveDone result={result} delivery={doneDelivery} busy={busy} onDeliver={(t) => run("deliver", () => moveDeliver(t), delivered)} />
@@ -232,8 +235,13 @@ function MoveForm({
   onMove: (kind: SessionKind, model: string, driver: string) => void;
 }) {
   const tr = useT();
-  const connected = useConnectedKinds();
-  const offered = useMemo(() => offeredTargets(preview, connected), [preview, connected]);
+  const { connected, pending: catalogPending, loggedIn } = useMoveGate();
+  // Until the catalogue has answered nothing is offered or chosen: the dialog would otherwise
+  // default to, and could confirm, a kind the policy forbids.
+  const offered = useMemo(
+    () => (catalogPending ? [] : offeredTargets(preview, connected)),
+    [preview, connected, catalogPending],
+  );
   const usage = useMoveUsage(offered);
   // From a limit banner the kinds with quota left lead; a kind with no usage source stays
   // selectable and unmarked (only a kind with a source can be judged).
@@ -253,13 +261,22 @@ function MoveForm({
   const driver = driverPick ?? (kind && agentOf(kind).managedDriver ? "managed" : "");
   // Model and driver default the way the new-session dialog defaults them for this working
   // copy: the per-repo memory, then the user's per-kind default; managed wherever it exists.
+  // A session in a space or home has no working copy, so only the per-kind default applies.
+  const folder = sessionRepo(session);
   useEffect(() => {
     if (!kind) return;
-    setModel(resolveModel(kind, session.repo || "", agentLaunchDefault(getSettings(), kind).model));
+    setModel(routelessModel(kind, resolveModel(kind, folder, agentLaunchDefault(getSettings(), kind).model)));
     setDriverPick(null);
-  }, [kind, session.repo]);
+  }, [kind, folder]);
 
-  const notOffered = preview.targets.filter((t) => !offered.includes(t.kind));
+  // A connected kind the policy forbids or the member switched off is not named here, as the launch
+  // dialog names nothing it hides (ADR 0138 D10a); it would read as "not connected" and no
+  // reconnecting fixes it. Nothing is listed while the catalogue is out.
+  const notOffered = catalogPending
+    ? []
+    : preview.targets.filter(
+        (t) => !offered.includes(t.kind) && !(t.eligible && connected && !connected(t.kind) && loggedIn(t.kind)),
+      );
   const reasonText = (k: SessionKind, reason?: string): string => {
     if (reason === "same_kind") return tr(preview.canFork ? "move.reason.same_kind_fork" : "move.reason.same_kind");
     if (reason === "cannot_read_file" || reason === "not_measured" || reason === "not_an_agent") return tr(`move.reason.${reason}` as const);
@@ -267,6 +284,8 @@ function MoveForm({
     return reason || "";
   };
   const a = kind ? agentOf(kind) : null;
+  // A move names no route, so a model that runs only on one (opencode's amazon-bedrock/…) is not offered.
+  const modelFilter = useMemo(() => (kind ? routeModelFilter(kind, "") : undefined), [kind]);
   const children = preview.children ?? [];
   const warnings = preview.warnings ?? [];
 
@@ -281,14 +300,16 @@ function MoveForm({
     >
       <div className="ui-field-hint">{tr("move.intro", { kind: kindDisplayName(preview.kind) })}</div>
       {preview.refusal && (
-        <div className="ui-field-hint warn move-refusal" role="alert">
+        <div className="ui-field-hint ui-field-hint--warn move-refusal" role="alert">
           <Icon name="warning" /> {refusalText(preview.refusal, tr)}
         </div>
       )}
 
       <div className="ui-field">
         <span className="ui-field-label">{tr("move.target_label")}</span>
-        {offered.length === 0 && <div className="muted launch-noagents">{tr("move.no_targets")}</div>}
+        {offered.length === 0 && (
+          <div className="muted launch-noagents">{tr(catalogPending ? "launch.agents_checking" : "move.no_targets")}</div>
+        )}
         <div className="ui-seg big">
           {picks.map((k) => {
             const ag = agentOf(k);
@@ -300,7 +321,7 @@ function MoveForm({
                 type="button"
                 data-kind={k}
                 title={tr(ag.launchHintKey)}
-                className={"seg-btn " + kindColorClasses(ag.cssClass) + (kind === k ? " active" : "") + (left ? " quota-left" : "")}
+                className={"seg-btn " + kindColorClasses(ag.cssClass, "seg-btn") + (kind === k ? " seg-btn--active" : "") + (left ? " quota-left" : "") + (left && kind === k ? " move-quota-picked" : "")}
                 onClick={() => {
                   chosen.current = true;
                   setKind(k);
@@ -328,17 +349,17 @@ function MoveForm({
       {a?.caps.model && kind && (
         <div className="ui-field">
           <span className="ui-field-label">{tr("launch.field.model")}</span>
-          <ModelPicker kind={kind} model={model} onChange={setModel} />
+          <ModelPicker kind={kind} model={model} onChange={setModel} filter={modelFilter} />
         </div>
       )}
       {a?.managedDriver && a.terminalDriver !== false && (
         <div className="ui-field">
           <span className="ui-field-label">{tr("launch.field.driver")}</span>
           <div className="ui-seg">
-            <button type="button" className={"seg-btn" + (driver === "managed" ? " active" : "")} onClick={() => setDriverPick("managed")}>
+            <button type="button" className={"seg-btn" + (driver === "managed" ? " seg-btn--active" : "")} onClick={() => setDriverPick("managed")}>
               <Icon name="server-process" /> {tr("launch.driver_managed")}
             </button>
-            <button type="button" className={"seg-btn" + (driver !== "managed" ? " active" : "")} onClick={() => setDriverPick("")}>
+            <button type="button" className={"seg-btn" + (driver !== "managed" ? " seg-btn--active" : "")} onClick={() => setDriverPick("")}>
               <Icon name="terminal" /> {tr("launch.driver_terminal")}
             </button>
           </div>
@@ -346,7 +367,7 @@ function MoveForm({
       )}
 
       {warnings.includes("managed_cursor_mirror_empty") && (
-        <div className="ui-field-hint warn move-warn-cursor">
+        <div className="ui-field-hint ui-field-hint--warn move-warn-cursor">
           <Icon name="warning" /> {tr("move.warn.managed_cursor_mirror_empty")}
         </div>
       )}
@@ -355,8 +376,7 @@ function MoveForm({
 
       {(preview.queued?.length ?? 0) > 0 && (
         <div className="ui-field move-queued">
-          <span className="ui-field-label">{tr("move.queued_label", { n: preview.queued!.length })}</span>
-          <div className="ui-field-hint">{tr("move.queued_hint")}</div>
+          <FieldLabel as="span" info={tr("move.queued_hint")}>{tr("move.queued_label", { n: preview.queued!.length })}</FieldLabel>
           <ul className="move-list">
             {preview.queued!.map((q, i) => (
               <li key={i}>{q.text}</li>
@@ -366,8 +386,7 @@ function MoveForm({
       )}
       {(preview.peers?.length ?? 0) > 0 && (
         <div className="ui-field move-peers">
-          <span className="ui-field-label">{tr("move.peers_label", { n: preview.peers!.length })}</span>
-          <div className="ui-field-hint">{tr("move.peers_hint")}</div>
+          <FieldLabel as="span" info={tr("move.peers_hint")}>{tr("move.peers_label", { n: preview.peers!.length })}</FieldLabel>
           <ul className="move-list">
             {preview.peers!.map((p, i) => (
               <li key={i}>
@@ -380,13 +399,12 @@ function MoveForm({
       )}
       {(children.length > 0 || (preview.proposals?.length ?? 0) > 0) && (
         <div className="ui-field move-children">
-          <span className="ui-field-label">{tr("move.children_label")}</span>
+          <FieldLabel as="span" info={tr("move.children_hint")}>{tr("move.children_label")}</FieldLabel>
           {warnings.includes("children_running") && (
-            <div className="ui-field-hint warn move-warn-children">
+            <div className="ui-field-hint ui-field-hint--warn move-warn-children">
               <Icon name="warning" /> {tr("move.warn.children_running")}
             </div>
           )}
-          <div className="ui-field-hint">{tr("move.children_hint")}</div>
           <ul className="move-list">
             {children.map((c) => (
               <li key={c.name}>
@@ -420,7 +438,7 @@ function MoveGitSection({ preview }: { preview: MovePreview }) {
         <div className="ui-field-hint">{tr("move.git_unavailable")}</div>
       ) : g.dirty ? (
         <>
-          <div className="ui-field-hint warn move-git-dirty">
+          <div className="ui-field-hint ui-field-hint--warn move-git-dirty">
             <Icon name="warning" /> {tr("move.git_dirty")}
           </div>
           <pre className="move-pre">{[g.status, g.diffStat].filter(Boolean).join("\n\n")}</pre>
@@ -465,7 +483,7 @@ function MovePendingView({
   const running = !!p?.busy;
   return (
     <div className="move-pending">
-      <div className="ui-field-hint warn" role="alert">
+      <div className="ui-field-hint ui-field-hint--warn" role="alert">
         <Icon name="warning" /> {tr(running ? "move.pending_running" : "move.pending_intro", { target })}
       </div>
       {p?.error && <div className="ui-field-hint move-pending-error">{tr("move.pending_error", { reason: p.error })}</div>}
@@ -543,7 +561,7 @@ function MoveDone({
       <div className="ui-field-hint">{tr("move.done_file", { file: result.file, size: fmtSize(result.sizeBytes ?? 0) })}</div>
       {!!result.cut && <div className="ui-field-hint">{tr("move.done_cut", { n: result.cut })}</div>}
       {!result.sourceStopped && (
-        <div className="ui-field-hint warn">{tr("move.done_not_stopped", { reason: result.stopError || "" })}</div>
+        <div className="ui-field-hint ui-field-hint--warn">{tr("move.done_not_stopped", { reason: result.stopError || "" })}</div>
       )}
       {delivery && <DeliveryRow delivery={delivery} busy={busy} onDeliver={() => onDeliver(delivery.target)} />}
     </div>
@@ -558,7 +576,7 @@ function DeliveryRow({ delivery, busy, onDeliver }: { delivery: { target: string
   const key = st === "pending" ? "move.delivery_pending" : st === "failed" ? "move.delivery_failed" : "move.delivery_unknown";
   return (
     <div className="ui-field move-delivery">
-      <div className="ui-field-hint warn">
+      <div className="ui-field-hint ui-field-hint--warn">
         <Icon name="warning" /> {tr(key, { target: sessionLabel(delivery.target) })}
       </div>
       {delivery.deliverable && (
@@ -575,7 +593,7 @@ function DeliveryRow({ delivery, busy, onDeliver }: { delivery: { target: string
 function MoveFailure({ failure }: { failure: MoveRefusal }) {
   const tr = useT();
   return (
-    <div className="ui-field-hint warn move-failure" role="alert">
+    <div className="ui-field-hint ui-field-hint--warn move-failure" role="alert">
       <Icon name="warning" /> {refusalText(failure, tr)}
     </div>
   );

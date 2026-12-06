@@ -66,6 +66,12 @@ func (f *wakeFirer) fireReuse(ctx context.Context, res *resolved, sch store.Sche
 		// (Re)create is required. A pinned schedule whose target is absent honors the
 		// missing-target policy before creating a replacement.
 		if pinned && reuseMissingPolicy(sch) == "fail" {
+			// GET /sessions omits the shelf, so an archived target and a deleted one look the
+			// same here; the member's next step differs (restore it, or point the schedule
+			// elsewhere), so the skip says which.
+			if f.sessionArchived(ctx, res.rt, curName) {
+				return statusTargetArchived, "", nil
+			}
 			return "skipped_target_missing", "", nil
 		}
 		title := reuseCreateTitle(sch, pinned)
@@ -103,6 +109,70 @@ func (f *wakeFirer) fireReuse(ctx context.Context, res *resolved, sch store.Sche
 	}
 	f.saveReuse(ctx, sch.ID, cur.Name, started, sch.ReuseRunCount+1)
 	return "fired", cur.Name, nil
+}
+
+// statusTargetArchived is the run status of a fire skipped because its pinned target is on the
+// archive shelf (missing_target_policy=fail). It is a soft skip like skipped_target_missing and
+// notifies the same way.
+const statusTargetArchived = "skipped_target_archived"
+
+const (
+	shelfLookupTimeout = 10 * time.Second
+	shelfBodyCap       = 16 << 20
+)
+
+// sessionArchived reports whether the Agent's archive shelf holds a session called name. It is
+// asked only after the live list lacked the name, and it answers false for anything it cannot
+// establish (an old Agent without the route, an error, an unreadable body): the caller then
+// records the plain "missing" status it recorded before the shelf was consulted.
+func (f *wakeFirer) sessionArchived(ctx context.Context, rt runtime.Runtime, name string) bool {
+	if name == "" {
+		return false
+	}
+	// A short bound of its own: this lookup is an add-on to a skip that main records at once, so a
+	// stalled shelf must not hold the tick (which waits for every fire) for the shared client's 2 min.
+	limit := f.shelfTimeout
+	if limit <= 0 {
+		limit = shelfLookupTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rt.Endpoint()+"/sessions/archived", nil)
+	if err != nil {
+		return false
+	}
+	if rt.Token() != "" {
+		req.Header.Set("Authorization", "Bearer "+rt.Token())
+	}
+	resp, err := agentHTTPClient.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return false
+	}
+	// The whole body, then one decode: a stream cut mid-array, a read error after a complete first
+	// object, or trailing garbage is not an answer, and neither is a body past the cap (not agentReq:
+	// its 64 KiB cap would cut a long shelf and read as "not there").
+	body, err := io.ReadAll(io.LimitReader(resp.Body, shelfBodyCap+1))
+	if err != nil || len(body) > shelfBodyCap {
+		return false
+	}
+	var env struct {
+		Sessions []struct {
+			Name string `json:"name"`
+		} `json:"sessions"`
+	}
+	if json.Unmarshal(body, &env) != nil {
+		return false
+	}
+	for _, s := range env.Sessions {
+		if s.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // deliverReuse resolves the overlap policy against the target's live state, then sends
@@ -188,11 +258,20 @@ func (f *wakeFirer) sendToSession(ctx context.Context, rt runtime.Runtime, name 
 	return nil
 }
 
+// startOriginAutomaticQuery is how a start that fires by itself says so to the Agent (its
+// StartOriginQuery). The Agent then records no act for it and refuses it on a retired session
+// with 409 session_retired; a caller that says nothing is a person's start, which is what the
+// Console's relay of the Start button must stay, and an older Agent ignores the parameter.
+const startOriginAutomaticQuery = "?origin=automatic"
+
 func (f *wakeFirer) resumeAndSend(ctx context.Context, rt runtime.Runtime, name, inputPath string, body []byte) error {
-	if _, status, err := f.agentReq(ctx, rt, http.MethodPost, "/sessions/"+url.PathEscape(name)+"/start", nil); err != nil {
+	// The schedule fired by itself, so its start is automatic: a retired session stays stopped,
+	// and the refusal (with its reason) is the run's recorded failure.
+	startBody, status, err := f.agentReq(ctx, rt, http.MethodPost, "/sessions/"+url.PathEscape(name)+"/start"+startOriginAutomaticQuery, nil)
+	if err != nil {
 		return fmt.Errorf("resume: %w", err)
 	} else if status >= 300 {
-		return fmt.Errorf("resume %d", status)
+		return startRefusalError(status, startBody)
 	}
 	// Wait for input-readiness (alive AND composer drawn), not mere aliveness: a freshly
 	// resumed TUI has a pane before its composer is up, and a prompt typed into that boot
@@ -209,6 +288,33 @@ func (f *wakeFirer) resumeAndSend(ctx context.Context, rt runtime.Runtime, name,
 		return fmt.Errorf("send after resume %d: %s", status, strings.TrimSpace(string(respBody)))
 	}
 	return nil
+}
+
+// startRefusalError is the failure of a refused resume: the status, the Agent's code and its
+// message when the body carries them, so a run's recorded outcome (cut to 120 characters) says
+// why, e.g. "resume 409 session_retired: this session was retired; ...".
+func startRefusalError(status int, body []byte) error {
+	var b struct {
+		Code  string `json:"code"`
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &b) != nil {
+		return fmt.Errorf("resume %d", status)
+	}
+	code := b.Error.Code
+	if code == "" {
+		code = b.Code
+	}
+	switch {
+	case code != "" && b.Error.Message != "":
+		return fmt.Errorf("resume %d %s: %s", status, code, strings.TrimPrefix(b.Error.Message, code+": "))
+	case code != "":
+		return fmt.Errorf("resume %d %s", status, code)
+	}
+	return fmt.Errorf("resume %d", status)
 }
 
 // createReuseSession creates the long-lived session for reuse and returns the Agent's

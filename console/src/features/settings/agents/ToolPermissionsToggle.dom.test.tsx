@@ -15,7 +15,7 @@ vi.mock("../../../ui/ConfirmProvider.tsx", () => ({
   useConfirm: () => () => Promise.resolve(true),
 }));
 
-const { ClaudeCard } = await import("./ClaudeCard.tsx");
+const { ClaudeBehavior } = await import("./AgentBehaviors.tsx");
 const { t: tr } = await import("../../../lib/i18n/index.ts");
 const { getSettings, setSettings } = await import("../../../lib/settings.ts");
 
@@ -30,7 +30,7 @@ async function mount(skipPermissions: boolean) {
   root = createRoot(host);
   await act(async () => {
     root!.render(
-      <ClaudeCard running st={{ connected: true }} reload={() => {}} claude={{ rtk_available: true }} updateClaude={() => {}} />,
+      <ClaudeBehavior claude={{ rtk_available: true }} updateClaude={() => {}} />,
     );
   });
   await act(async () => {
@@ -59,16 +59,16 @@ describe("Tool permissions toggle", () => {
   it("shows Off and no approvals note while prompts are skipped (skipPermissions=true)", async () => {
     await mount(true);
     const [on, off] = toggle();
-    expect(on.classList.contains("active")).toBe(false);
-    expect(off.classList.contains("active")).toBe(true);
+    expect(on.classList.contains("seg-btn--active")).toBe(false);
+    expect(off.classList.contains("seg-btn--active")).toBe(true);
     expect(note()).toBe(false);
   });
 
   it("shows On with the approvals note when asking (skipPermissions=false)", async () => {
     await mount(false);
     const [on, off] = toggle();
-    expect(on.classList.contains("active")).toBe(true);
-    expect(off.classList.contains("active")).toBe(false);
+    expect(on.classList.contains("seg-btn--active")).toBe(true);
+    expect(off.classList.contains("seg-btn--active")).toBe(false);
     expect(note()).toBe(true);
   });
 

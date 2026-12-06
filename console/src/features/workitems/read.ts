@@ -10,6 +10,9 @@ import { t } from "../../lib/i18n/index.ts";
 import { fmtDateTime } from "../../lib/intl.ts";
 import { normalizeHex } from "./labelColor.ts";
 
+/** How each provider is written for a person. */
+export const PROVIDER_NAMES: Record<string, string> = { github: "GitHub", bitbucket: "Bitbucket", jira: "Jira" };
+
 export interface WorkItem {
   id: string;
   queryId: string;
@@ -19,7 +22,7 @@ export interface WorkItem {
   /** "owner/name#45" (GitHub) or "PROJ-123" (Jira, P1). */
   key: string;
   title: string;
-  /** Normalised across providers: open / in_progress / done / other. */
+  /** Normalised across providers: open / in_progress / in_review / done / other. */
   state: string;
   url: string;
   assignee: string;
@@ -188,8 +191,40 @@ export interface WorkItemChecks {
   pending: number;
 }
 
-/** A pull request read live, when its panel was opened (docs/log/80 §80.24). Nothing here is
- * cached — neither af nor the CP stores it; it is fetched, rendered and dropped. */
+export const BITBUCKET_MERGE_BLOCKER_LABELS = {
+  maximum_commits_behind: "wi.bb_merge_commits_behind",
+  minimum_approvals: "wi.bb_merge_approvals",
+  minimum_successful_builds: "wi.bb_merge_builds",
+  resolved_tasks: "wi.bb_merge_tasks",
+  permission: "wi.bb_merge_permission",
+  custom: "wi.bb_merge_custom",
+} as const;
+
+interface BitbucketMergeBlocker {
+  key: string;
+  kind: keyof typeof BITBUCKET_MERGE_BLOCKER_LABELS;
+  name: string;
+  message: string;
+}
+
+function readBitbucketMergeBlockers(raw: unknown): BitbucketMergeBlocker[] {
+  if (!Array.isArray(raw)) return [];
+  const result = new Map<string, BitbucketMergeBlocker>();
+  for (const entry of raw) {
+    const kind = str(entry?.kind) as BitbucketMergeBlocker["kind"];
+    if (!Object.hasOwn(BITBUCKET_MERGE_BLOCKER_LABELS, kind)) continue;
+    const name = kind === "custom" ? str(entry.name).trim() : "";
+    const message = kind === "custom" ? str(entry.message).trim() : "";
+    if (kind === "custom" && !name && !message) continue;
+    const key = JSON.stringify([kind, name, message]);
+    result.set(key, { key, kind, name, message });
+  }
+  return [...result.values()];
+}
+
+/** A pull request read live, when its panel was opened (docs/log/80 §80.24). The CP writes the
+ * fields its cached rows also hold (title, state, labels, CI, mergeability) into those rows
+ * (#5501); the rest is rendered and dropped. */
 export interface WorkItemDetail {
   provider: string;
   key: string;
@@ -224,9 +259,9 @@ export interface WorkItemDetail {
   /** The head commit this read was drawn from — what a merge sends back so that a pull request
    * that moved since is refused. "" outside a GitHub pull request or from an older Agent. */
   headSha: string;
-  /** GitHub's `mergeable_state`: "clean" | "blocked" | "behind" | "dirty" | "unstable" |
-   * "has_hooks" | "draft" | "unknown", "" when not a GitHub pull request or an older Agent. */
+  /** GitHub's mergeable_state or Bitbucket's verdict in the same vocabulary. */
   mergeableState: string;
+  mergeBlockers: BitbucketMergeBlocker[];
   /** The merge methods the repository (GitHub) or the destination branch (Bitbucket) allows. */
   mergeMethods: string[];
   /** The method the dialog starts on ("" when none is allowed). */
@@ -281,6 +316,7 @@ export function readWorkItemDetail(res: unknown): { detail: WorkItemDetail | nul
       checks: readChecks(d.checks),
       headSha: str(d.headSha),
       mergeableState: str(d.mergeableState),
+      mergeBlockers: d.provider === "bitbucket" ? readBitbucketMergeBlockers(d.mergeBlockers) : [],
       mergeMethods: Array.isArray(d.mergeMethods)
         ? d.mergeMethods.filter((m): m is string => typeof m === "string" && MERGE_METHODS.includes(m))
         : [],
@@ -337,6 +373,7 @@ export type MergeWhyKey =
   | "wi.merge_why_behind"
   | "wi.merge_why_dirty"
   | "wi.merge_why_unstable"
+  | "wi.merge_why_pending"
   | "wi.merge_why_unknown"
   | "wi.merge_why_other";
 
@@ -344,7 +381,6 @@ const MERGE_WHY: Record<string, MergeWhyKey> = {
   blocked: "wi.merge_why_blocked",
   behind: "wi.merge_why_behind",
   dirty: "wi.merge_why_dirty",
-  unstable: "wi.merge_why_unstable",
   unknown: "wi.merge_why_unknown",
   "": "wi.merge_why_unknown",
 };
@@ -358,6 +394,20 @@ export function mergeGate(d: WorkItemDetail | null): MergeGate {
   if (!d.canMerge || !d.headSha || d.mergeMethods.length === 0) return none;
   if (d.draft) return { show: true, enabled: false, whyKey: "wi.merge_why_draft" };
   if (MERGEABLE_STATES.includes(d.mergeableState)) return { show: true, enabled: true, whyKey: "" };
+  // `unstable` is GitHub's "head status is not success", which running checks satisfy as well as
+  // failing ones. failure and pending are worded from the same `checks.state` the list row and the
+  // Checks line read, so they agree. Any other state (none, success, unreadable) is GitHub's
+  // verdict against our own tally, which can race; the note then says only what GitHub says
+  // (merge_why_other), so it never claims a failure or contradicts a green Checks line.
+  if (d.mergeableState === "unstable") {
+    const whyKey: MergeWhyKey =
+      d.checks.state === "failure"
+        ? "wi.merge_why_unstable"
+        : d.checks.state === "pending"
+          ? "wi.merge_why_pending"
+          : "wi.merge_why_other";
+    return { show: true, enabled: false, whyKey };
+  }
   const whyKey = MERGE_WHY[d.mergeableState] ?? "wi.merge_why_other";
   return { show: true, enabled: false, whyKey };
 }
@@ -377,6 +427,23 @@ export function mergePending(d: WorkItemDetail | null): boolean {
  * covers GitHub's usual few seconds with room to spare and bounds the provider calls one open
  * panel can make. After the last one the panel offers a manual re-check instead. */
 export const MERGE_RECHECK_DELAYS_MS: readonly number[] = [2000, 3000, 5000, 8000, 8000];
+
+/** Whether the head commit's checks are still running on an open pull request, so the panel
+ * should read it again by itself: without that its "latest state" falls behind the watch bar
+ * within a minute while CI runs. Never for a closed or merged pull request (its checks are
+ * final) and never for an issue. Unlike `mergePending` this covers Bitbucket too: its pipelines
+ * report a pending state that does change. */
+export function checksPending(d: WorkItemDetail | null): boolean {
+  if (!d || d.kind !== "pr" || (d.provider !== "github" && d.provider !== "bitbucket")) return false;
+  if (d.merged || d.state === "done") return false;
+  return d.checks.state === "pending";
+}
+
+/** Delays before each automatic re-read while `checksPending` holds: 215 s in total, six reads.
+ * Each read costs about 3-6 provider calls through the Agent, so one open panel spends at most
+ * about 18-36 calls on a CI run; CI takes minutes, hence the longer steps than
+ * `MERGE_RECHECK_DELAYS_MS`. After the last one the panel offers a manual re-check instead. */
+export const CHECKS_RECHECK_DELAYS_MS: readonly number[] = [15000, 20000, 30000, 30000, 60000, 60000];
 
 export interface WorkItemSearchResult {
   items: WorkItem[];
@@ -434,9 +501,14 @@ export function detailStateLabel(d: Pick<WorkItemDetail, "kind" | "state" | "mer
   return stateLabel(d.state);
 }
 
-/** Dot tone for a live read: a merged pull request is its own tone, not the muted "closed". */
-export function detailStateTone(d: Pick<WorkItemDetail, "kind" | "state" | "merged">): "ok" | "warn" | "muted" | "merged" {
-  return d.kind === "pr" && d.merged ? "merged" : stateTone(d.state);
+/** The glyph shared by the rail and detail title. */
+export function workItemIcon({ kind, provider, state }: Pick<WorkItem, "kind" | "provider" | "state">): string {
+  if (kind === "pr") return "git-pull-request";
+  if (kind === "issue" && provider === "github") {
+    if (state === "in_progress") return "issue-in-progress";
+    if (state === "in_review") return "eye";
+  }
+  return "issues";
 }
 
 export type StateBadgeTone = "green" | "amber" | "blue" | "grey" | "purple" | "red";
@@ -445,7 +517,7 @@ export type StateBadgeTone = "green" | "amber" | "blue" | "grey" | "purple" | "r
  * so it reads at a glance:
  *   GitHub / Bitbucket pull request  open green, draft grey, merged purple, closed-unmerged red
  *                                    (Bitbucket DECLINED / SUPERSEDED included)
- *   GitHub issue                     open green, closed as completed purple, not planned grey
+ *   GitHub issue                     active green, closed as completed purple, not planned grey
  *   Jira issue                       Jira's status categories: To Do grey, In Progress blue,
  *                                    Done green — Jira users read those, not GitHub's purple
  * `d` is the live read when there is one. Without it only the cached kind and state are known, so
@@ -480,7 +552,9 @@ export function stateBadge(
     if (d.stateReason === "not_planned") return { tone: "grey", icon: "circle-slash" };
     return { tone: "purple", icon: "issue-closed" };
   }
-  if (st === "open" || st === "in_progress") return { tone: "green", icon: "issues" };
+  if (st === "open" || st === "in_progress" || (provider === "github" && st === "in_review")) {
+    return { tone: "green", icon: workItemIcon({ kind, provider, state: st }) };
+  }
   return { tone: "grey", icon: "issues" };
 }
 
@@ -570,12 +644,12 @@ function better(a: WorkItem, b: WorkItem, rank: (s: string) => number): boolean 
   return a.queryId < b.queryId;
 }
 
-/** How many rows the rail draws before folding, and the threshold above which the
- * one-line filter appears (docs/log/80 §80.18.4).
+/** The row count above which the one-line filter appears (docs/log/80 §80.18.4). It never
+ * caps the rows drawn: the rail renders every row and scrolls.
  *
- * The fold is a DISPLAY decision, not a fetch one: the stopped rail draws the CP cache
- * and cannot go and get "more" — going would mean waking the Workspace to render a list,
- * which ADR 0061 decision 1 forbids. So the payload stays whole and the section folds. */
+ * The payload always stays whole: the stopped rail draws the CP cache and cannot go and get
+ * "more" — going would mean waking the Workspace to render a list, which ADR 0061 decision 1
+ * forbids. */
 export const RAIL_VISIBLE = 10;
 
 /** Every label of a row, in the order the rail draws them: priority labels first, the rest in
@@ -686,13 +760,14 @@ export function fullLocal(iso: string): string {
   });
 }
 
-/** State → the rail's existing tone vocabulary (same words the session chips use). */
-export function stateTone(state: string): "ok" | "warn" | "muted" {
+/** Icon tone for the rail and detail title. */
+export function stateTone({ kind, provider, state, merged }: Pick<WorkItem, "kind" | "provider" | "state"> & { merged?: boolean }): "ok" | "warn" | "muted" | "merged" {
+  if (kind === "pr" && merged) return "merged";
   switch (state) {
     case "done":
       return "muted";
     case "in_progress":
-      return "warn";
+      return kind === "issue" && provider === "github" ? "ok" : "warn";
     default:
       return "ok";
   }
@@ -704,6 +779,8 @@ export function stateLabel(state: string): string {
       return t("wi.state_done");
     case "in_progress":
       return t("wi.state_in_progress");
+    case "in_review":
+      return t("wi.state_in_review");
     case "open":
       return t("wi.state_open");
     default:

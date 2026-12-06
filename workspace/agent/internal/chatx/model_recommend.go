@@ -211,7 +211,12 @@ func agyRecommendIDs(v visibility) []string {
 // (the CLI default, which is what runs); an unreadable one keeps the name, as before, which older
 // agy builds accept as-is.
 func agyNamedModel(v visibility, name string) string {
-	all := agyModels()
+	return agyNamedModelIn(v, agyModels(), name)
+}
+
+// agyNamedModelIn is agyNamedModel against a catalog the caller already read, so one decision
+// costs one read (agy.Models may spawn the CLI for 15 s when its cache is stale).
+func agyNamedModelIn(v visibility, all []agents.ModelChoice, name string) string {
 	if len(all) == 0 {
 		return v.model(session.KindAgy, name)
 	}
@@ -301,6 +306,23 @@ func cheapestListedModel(kind string, ids []string) string {
 		}
 	}
 	return best
+}
+
+// CheapestAgyModel is the cheapest priced model in list that "Models to exclude" leaves, ""
+// when none is priced: the agy image route's driver once its pin is no longer listed
+// (imagegen.AgyFallbackDriver). Unlike the short tier it never falls back to the chat pin — a
+// driver with nothing cheap to name leaves the choice to agy's own default.
+func CheapestAgyModel(list []agents.ModelChoice) string {
+	return cheapestListedModel(session.KindAgy, prefsVisibility.ids(session.KindAgy, modelChoiceIDs(list)))
+}
+
+// agyEffortRank is effortRank of an agy row, read from its id and, when the id names no effort,
+// from its display name ("Gemini 4 Neon (Medium)").
+func agyEffortRank(c agents.ModelChoice) int {
+	if e := effortRank(c.ID); e != effortRank("") {
+		return e
+	}
+	return effortRank(c.Label)
 }
 
 // effortRank orders effort variants of one model, lowest first; an id naming no effort sits in

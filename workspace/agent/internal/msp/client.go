@@ -107,6 +107,30 @@ func Settled(err error) bool {
 // ErrClosed is returned once the child's stdout has closed; every in-flight call fails with it.
 var ErrClosed = errors.New("Muse Code との接続が切れました")
 
+// ErrAckLost marks a Call whose request was written to the child and whose answer never came:
+// the wait timed out, or the connection closed first. The child may have acted on the command
+// either way, so a caller that must not repeat a command (a turn/start carries the user's text)
+// reads it as "outcome unknown", unlike a failed write or a JSON-RPC error, which the child did
+// not accept. Test with errors.Is; the error keeps its own message and its own chain
+// (ErrClosed stays visible through it).
+var ErrAckLost = errors.New("msp: acknowledgement lost after the request was written")
+
+// ackLostError is err tagged as ErrAckLost without changing err's message.
+type ackLostError struct{ err error }
+
+func (e *ackLostError) Error() string        { return e.err.Error() }
+func (e *ackLostError) Unwrap() error        { return e.err }
+func (e *ackLostError) Is(target error) bool { return target == ErrAckLost }
+
+// ackLost tags err, the end of a wait that started after the request was written. A JSON-RPC
+// error answer is the child's own verdict and passes through untouched.
+func ackLost(err error) error {
+	if errors.Is(err, ErrClosed) {
+		return &ackLostError{err}
+	}
+	return err
+}
+
 // NewClient starts reading stdout and returns a client writing to stdin. It does not own the
 // child process: the caller starts and reaps it.
 func NewClient(stdin io.Writer, stdout io.Reader, h Handler) *Client {
@@ -164,17 +188,22 @@ func (c *Client) deliver(rawID, result json.RawMessage, rpcErr *Error) {
 	if json.Unmarshal(rawID, &id) != nil {
 		return
 	}
-	c.mu.Lock()
-	ch := c.pending[id]
-	delete(c.pending, id)
-	c.mu.Unlock()
-	if ch == nil {
-		return
-	}
 	var err error
 	if rpcErr != nil {
 		err = rpcErr
 	}
+	// The answer is published under the same lock that removes the entry. A waiter whose timer
+	// fired takes this lock to remove the entry itself; if the answer went in after the unlock, it
+	// could find the entry gone and the channel still empty, and report a refusal as a lost ACK.
+	// The send cannot block: ch has room for one, and only deliver or markClosed, both holding
+	// c.mu with the entry in the map, ever write to it.
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ch := c.pending[id]
+	if ch == nil {
+		return
+	}
+	delete(c.pending, id)
 	ch <- rpcResult{result: result, err: err}
 }
 
@@ -239,22 +268,38 @@ func (c *Client) Call(method string, params any, timeout time.Duration) (json.Ra
 		defer t.Stop()
 		timer = t.C
 	}
+	return c.awaitAck(id, method, ch, timer)
+}
+
+// awaitAck waits for the answer to a request that is already on the child's stdin: every way out
+// of the wait except the answer itself is an ErrAckLost. An answer that was received before the
+// connection closed or the timer fired is the child's verdict and wins over either: select picks
+// among ready cases at random, and an explicit refusal read as "outcome unknown" would tell the
+// sender its text may be in the session when it is not.
+func (c *Client) awaitAck(id int64, method string, ch chan rpcResult, timer <-chan time.Time) (json.RawMessage, error) {
 	select {
 	case r := <-ch:
-		return r.result, r.err
+		return r.result, ackLost(r.err)
 	case <-c.closed:
 		// markClosed may already have delivered into ch, so collect it before giving up.
 		select {
 		case r := <-ch:
-			return r.result, r.err
+			return r.result, ackLost(r.err)
 		default:
-			return nil, ErrClosed
+			return nil, ackLost(ErrClosed)
 		}
 	case <-timer:
+		// Off the pending map first: a response that deliver took before this lock is already in
+		// ch, and one that comes later finds nobody.
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
-		return nil, fmt.Errorf("Muse Code が応答しません: %s", method)
+		select {
+		case r := <-ch:
+			return r.result, ackLost(r.err)
+		default:
+			return nil, &ackLostError{fmt.Errorf("Muse Code が応答しません: %s", method)}
+		}
 	}
 }
 

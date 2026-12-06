@@ -51,8 +51,9 @@ CLI は通常 §10.2.2 が自動で開く版上げ PR で上がる。下の手�
 
 1. **latest を確かめる。** `deploy/local/cli-drift-check.sh [cli]` が、全エージェント CLI と
    `rtk` についてピンと公開 latest を並べて出す（CI と同じ取得元を読む）。gh はその releases
-   ページ。Go は `workspace/agent/go.mod` の `go` ディレクティブと歩調を合わせる（go.mod を
-   上げないなら据え置く）。
+   ページ。Go は `workspace/Dockerfile`・`control-plane/Dockerfile`・`deploy/release/native/Dockerfile.afcp` の
+   `GO_VERSION` と、全 `go.mod` の `go` ディレクティブ（`git grep -n -E '^go 1\.'`。`liveproject` の
+   testdata は対象外）をまとめて上げる。全部を上げないなら据え置く。
 2. **ビルド引数を書き換える**（`workspace/Dockerfile`）。バイナリで配られる CLI（agy・cursor・
    kiro・muse）はアーキテクチャ別の sha256 もピンしている。取り方は各引数の上のコメントにある。
    引数の変更は確実にキャッシュを破るので `--no-cache` は不要。
@@ -147,6 +148,22 @@ contract を `GITHUB_TOKEN` で dispatch し、そうして始まった実行は
   なので、数えるのはワークフロー（`github-actions`）か owner・member・collaborator が書いた
   マーカーだけで、しかもワークフローが開いた issue のものに限る。それ以外の人の `tested`
   コメントは無視する。
+- **`pr-gated` のツール**。マニフェストの監視専用の行（contract なし）に `pr-gated` を付けると、
+  `tested` なしで latest へ上げる。門番はこの PR 自身の CI（`e2e.yml` がイメージを作り、L1 が
+  入った版と pin を突き合わせる。通常のスイートも回る）で、マージは人がする。書き換えるのは版の
+  `ARG` だけなので、版が唯一の pin であるツールに限る（チェックサムの `ARG` を持つ行は
+  `TestPRGatedRowsPinOnlyTheirVersion` が拒む）。新しいメジャーは手で上げるよう `major-manual` と
+  組にする（メジャーが 0 の間は、新しいマイナーもメジャー扱い）。受け付けるのは素の `x.y.z` だけで、
+  それ以外は手で上げる。その CI は amd64 しかビルドしないので、`cli-pin-bump.sh` は先に、新しい版で
+  Dockerfile が取りに行くアーキ別のダウンロードがすべて存在するかを確かめる（ツールごとの手順は
+  `assets_ready`。時間制限は短く、再試行しない。`bkt` はリリースの `checksums.txt` に資産名ごとの行が
+  ちょうど 1 行あることも、ビルドと同じ数え方で見る。手順の無いツールは pin のまま）。判定できなかった確認
+  （タイムアウト・5xx）は、取得元を読めなかった行と同じ扱い。404 は資産がまだ無いという意味。L1 は `aws` と `mcp-grafana` の実物に版を聞く。
+  いまは `awscli`・`gh`・`bkt`・`confluence`・`mcp_grafana`。`awscli` では workflow が新しい版から
+  `workspace/agent/internal/cloudruns/aws_commands.txt.gz` も作り直し（`TestAWSCommandsMatchPin`）、
+  Dockerfile と一緒にコミットする。マニフェストの取得先は `2.*` のタグしか見ないので、aws-cli 3 は
+  そもそも検知されない。取得元を読めなかった `pr-gated` の行は、その回だけ pin のままにし、contract の
+  ある種類の版上げは止めず、それを載せた開いている PR もそのせいで閉じない。
 - **チェックサム**は Dockerfile のコメントが名指しする取得元から取る。agy はアーキ別
   manifest（両アーカイブを落として manifest の sha512 と照合し、sha256 を計算する。release
   build id は manifest の URL から取る）。kiro は stable manifest、muse は版付き release
@@ -173,8 +190,12 @@ contract を `GITHUB_TOKEN` で dispatch し、そうして始まった実行は
   `routeOverridesFrom` の版と新しいピンの linux-x64 バイナリに `strings` をかけ、プロバイダ・
   エンドポイント・認証情報の変数名を比べる。同じなら同じコミットで `routeOverridesFrom` を
   動かし、PR は緑になれる。違う、またはバイナリを読めなかったときは何も書き換えず、テストは
-  赤のまま、PR 本文に `routeOverrides` へ手で振り分ける名前を並べる。これを固定するのが
-  `claude-route-overrides-stub-test.sh`。
+  赤のまま、PR 本文に手で振り分ける名前を並べる。プロバイダ・エンドポイント・認証情報を選ばない
+  名前は `deploy/local/claude-route-overrides.reviewed`（`NAME<TAB>理由`）へ、`main` への PR で
+  足す。次の実行から、ピンで増えた名前がそのリストにあれば変化とみなさず、
+  `routeOverridesFrom` を自分で動かす。この判断を bump ブランチに積んではいけない。別の CLI の
+  contract が通るたびに `cli-pin-bump.yml` が `main` からブランチを作り直して force-push する。
+  選ぶ名前は `routeOverrides` へ。これを固定するのが `claude-route-overrides-stub-test.sh`。
 - **PR** には証拠表が載る — kind ごとの `ピン → latest`、`tested` を記録した contract 実行への
   リンク（`cli-release-state.sh` が実行 URL をマーカーのコメントに書く）、チェックサムの出どころ。
   ブランチの force-push は Dockerfile の書き換えが変わったときだけ。自動ではマージしない。
@@ -195,7 +216,7 @@ issue が開くのは次のときだけ:
 | `<kind> CLI: contract failed on <v>` | latest で contract が赤（行と実行は issue の `Red contracts` 欄。`deploy/local/cli-contract-report.sh`） | 直した contract が通ったあとの版上げ PR |
 | `<kind> CLI: contract fails on main` | 版に関係なく `main` で直近 2 回落ちた: ハーネスか secret が壊れている | contract が通りピンが最新になれば自分で閉じる |
 | `<kind> CLI: upstream message fragments gone in <v>` | 新しい版から Agent Fleet が照合する文言が消えた（`Red contracts` に名前が載る）。照合するコードを確かめ、直し、レジストリも更新する | 版上げ PR、または新しい版 |
-| `rtk CLI: bump the pin to <v>` | rtk は取得元はあるが contract が無く `tested` で門番できない。手で上げる（§10.2.1） | 手での版上げ PR |
+| `<tool> CLI: bump the pin to <v>`（`rtk`・`jira`・`gitleaks`・`go`・`gcloud`・`cloudwatch_mcp`・`aws_mcp_proxy`。`pr-gated` のツールは新しいメジャーのときだけ） | マニフェストの監視専用の行。取得元はあるが contract が無く `tested` で門番できないので、手で上げる（§10.2.1）。contract の dispatch も bump PR も出ない。`pr-gated` の行は開かない（bump PR が運ぶ）。すでに開いている Issue は `merge the pin bump` に改題される | 手での版上げ PR |
 
 開いた issue は CLI に付いていく: latest が通れば同じ issue が `<kind> CLI: merge the pin bump to <v>`
 に改題され、版上げ PR を名指す。ピンが latest に等しく赤い contract も無いとき、または watcher が
@@ -327,7 +348,7 @@ npm --prefix console run build
   | `control-plane`・`workspace-agent` | `gofmt -l`・`go vet`・`go build`（arm64 へのクロスコンパイルも）・`go test`、build tag 付きファイルの `go vet`。Agent 側は `entrypoint.sh` の構文も検査する |
   | `console` | 型検査・lint・i18n lint・モデル ID lint・vitest・実ブラウザの検査 2 つ（`pdf:check`・`doc:check`）・本番ビルド |
   | `deploy-scripts` | デプロイ用スクリプトとリリース監視の判断を、スタブの `aws` / `npm` / `curl` / `gh` に当てて検査。CloudFormation テンプレートが ASCII のみであることも |
-  | `secret-scan` | 全履歴に対する資格情報の混入検知（後述）|
+  | `secret-scan` | 資格情報の混入検知。PR では PR のマージコミットから辿れる範囲、`main` への push では全 ref（後述）|
   | `release-scan` | 追跡ツリーに対する禁止トークンのゲート——pre-commit フックがステージ内容にかけるのと同じスキャナ |
   | `model-id-lint` | 両 Go モジュールで `workspace/agent/internal/modelfallback` の外にモデル ID の形の文字列リテラルが無いこと。モデルを選ばないものは `// model-id-lint:allow <理由>` で印を付ける |
   | `migration-versions` | `main` 向けの開いている PR すべてに `migration-version` コミットステータスを付ける。PR が足すマイグレーションのバージョンを `main` が既に持っている（ランナーと同じく数値で比べるので `95_x` と `0095_y` も衝突）、同じ PR の別ファイルも同じバージョンを取っている、または読めるバージョンが無い、のどれかなら failure。このジョブはスクリプトの自己テストで、ステータスを付けるのは cancel-in-progress の無い `migration-version.yml`。PR 自身のイベント（`main` への付け替えも含む）で回り、`main` への push のたびに開いている全 PR を検査し直す。`scripts/migration-versions.sh` |
@@ -455,7 +476,7 @@ Pod（cordon するノード上のメンバーのワークスペースなど）�
 - `TestKubernetesLivePlannedUpgrade` は、テストのあいだ `AF_K8S_LIVE_CORDON_NODES`（カンマ区切り）を cordon し、
   起動がほかのノードに着くことを確かめる。drain はしない。
 - `TestKubernetesLiveNodeUnreachable` は、ワークスペースが着いたノードを切り離し、「応答しなくなったノード」
-  （[ガイド](../../guide/operate/kubernetes/nodes.ja.md#応答しなくなったノード)）の手順をたどる。オートスケーラーが
+  （[ガイド](../../guide/operate/kubernetes/nodes.ja.md#応答しないノードから復旧する)）の手順をたどる。オートスケーラーが
   そのためにノードを足すよう、ほかのワークスペースのノードはすべて `AF_K8S_LIVE_CORDON_NODES` で cordon する。
   テストは始まる前に作られたノードを拒み、Pod を確かめる前にそのノードを自分で cordon する。そのノード上の Pod は
   すべて、ハーネス自身のもの、DaemonSet のもの、static Pod、または `AF_K8S_LIVE_NODE_ALLOW_PODS`
@@ -531,7 +552,7 @@ Pod（cordon するノード上のメンバーのワークスペースなど）�
 
 ドリフトは**常態**（数日で版が進む CLI もある）なので、ドリフトのワークフローは赤くならない。
 その大半は人の手も要らない。人が何かすべき CLI にだけ issue を開き（§10.2.2）、済めば閉じる。検査する行は
-`deploy/local/cli-drift-check.sh` の `TARGETS`: 版をピンしている全エージェント CLI と `rtk`。
+CLI マニフェスト `workspace/agent/internal/climanifest/cli-manifest.psv`: 版をピンしている全エージェント CLI と `rtk`。
 lcpp は入らない——セルフホストのエンジンに対してプロセス内で動き、上流の CLI を持たない。
 
 同じワークフローの `apt-pins` ジョブは Debian パッケージのピンを `deploy/local/apt-pin-check.sh`
@@ -632,17 +653,57 @@ opencode・copilot・cursor で、kiro（ログインが要る）と agy（ラ�
 - **`permissions:` を全ワークフローで明示する。** 既定が変わっても最小権限が残るように。
 
 **資格情報の混入検知**（`ci.yml` の `secret-scan`・gitleaks）。公開リポジトリでは混入は
-即公開で取り返しがつかないので、差分ではなく**毎回全履歴**を走査する。押さえどころ:
+即公開で取り返しがつかないので、差分ではなく履歴を走査する。範囲は誰が走らせるかで変わる
+（`scripts/secret-scan.sh`）:
+
+- **PR** は、そのマージコミットから辿れる範囲（`main` の履歴＋PR 自身のコミット）を走査する。
+  無関係なブランチにある資格情報らしい値では落ちない。（以前は全 PR が全 ref を走査していたので、
+  どのブランチに push した 1 件のフィクスチャでも、許可リストの項目が `main` に入るまで開いている
+  PR がすべて赤くなり、再実行しても古いマージコミットを走査し直すだけで直らなかった。）
+- **`main` への push と手動実行**は全 ref を走査する。毎日走る `secret-sweep.yml` も同じ。
+  見つかるとその実行が失敗し、sweep は Issue を 1 件作る（または更新する。載せるのはルールと
+  コミットだけで、値もパスも載せない）。最初に clean になった sweep がそれを閉じる。Issue を
+  触るのは、走査が最後まで完了した `main` 上の実行だけ。
+- **手放したもの:** PR の無いブランチへの混入は、次の PR ではなく、次の `main` への push か毎日の
+  sweep が報告する。しかも、その時点でブランチかタグがそのコミットに届いている間だけ。push した
+  時点で公開済みなので、PR のゲートはもともと混入を防げておらず、報告していただけだった。
+
+どちらでも押さえどころは同じ:
 
 - **`-m` を必ず付ける。** 無いとスキャナは merge commit を飛ばし、**衝突解決で入った内容が
   未走査のまま緑になる**——導入時点でこのリポジトリには該当する merge が 138 件あり、初回の
   スキャンは実際にこの穴を抱えていた。
+- **リビジョンの並びを `--` で閉じる。** リポジトリ直下に `HEAD` という追跡ファイルがあると
+  `git log HEAD` が曖昧になり、git はエラーを出し、スキャナは 0 コミットを走査して「問題なし」と
+  報告する。同じ理由で `scripts/secret-scan.sh` は、`git log` が失敗した（git が stderr に何も出さ
+  ないと、スキャナはその失敗を捨てる）か、スキャナがエラーをログに出したら（終了コード 3）、完了した
+  走査として扱わない。
+- **ファイル名を公開ログに出さない。** 走査は `--verbose` なしで回し、発見ごとに JSON レポートから
+  ルール・コミット・行番号を 1 行で出す。パスは出さない：スキャナは一致した文字列は伏せるがパスは
+  伏せないので、資格情報の形をした値がファイル名にも含まれていると、ログ経由で公開されてしまう。
+  パスを見るにはローカルで `scripts/secret-scan.sh pr --verbose` を回すか `git show --stat <commit>`。
+  受け付けるのは `--report-format json`・`--report-path FILE`・`--verbose` だけで、他のフラグは終了コード 2 で拒否する（gitleaks には「標準出力へ」「別形式」の書き方が多く、1 つずつ弾けないため）。
 - **スキャナの版とチェックサムを固定する。** marketplace action に依存しない。
 - **偽陽性は値そのものを正規表現で外す——パスだけでの除外はしない**（`.gitleaks.toml`。
   `condition = "AND"` で値を 1 ファイルに絞ることはある）。パスで外すと、そのファイルに
   本物が入っても気づけない。
 - 最初の全履歴監査（2026-08-01）は**本物の資格情報ゼロ**。コミットログを辿るのでなく、到達
   可能な全 blob を展開して走査する方法でも裏を取った。
+- **Workspace イメージにも同じスキャナを入れている**（`workspace/Dockerfile` の
+  `GITLEAKS_VERSION`。`/usr/local/bin/gitleaks` に置く）。セッションが push 前に走査できるようにするためで、
+  イメージでは固定した上流のタグを Dockerfile の `gitleaksbuild` ステージでビルドする（Go は
+  `GO_VERSION`、`GITLEAKS_COMMIT` でタグのコミットを固定）。リリースのバイナリは落とさない：上流の
+  8.30.1 は Go 標準ライブラリと `x/crypto` の指摘を抱えていて、作り直さないと消えない（#4959）。CI は
+  配布しないので上流のリリースバイナリ（SHA-256 固定。通常の経路）のまま。自動では何も走らせず、利用者のリポジトリにフックも入れない。
+  **版を上げるときは** `.github/actions/install-gitleaks/action.yml`
+  （`ci.yml` の `secret-scan` と `secret-sweep.yml` が共有するインストール手順）の `VERSION` と `SHA256`、Dockerfile の `GITLEAKS_VERSION` と `GITLEAKS_COMMIT` を同じ変更で直す。版が 2 つでずれると
+  `TestGitleaksPinMatchesCI`（`workspace/agent`）が落ち、`GITLEAKS_COMMIT` がタグのコミットでなければ
+  イメージのビルドが失敗する。ビルドしたバイナリに
+  `govulncheck -mode=binary` をかける：ステージで上げているモジュールは前回その走査が指摘したもので、
+  新しい版では別のものが要ることがある。`cli-pin-bump.sh` の対象外
+  （あちらはエージェント CLI）で、`gh`・`bkt` と同じ扱い。イメージのスモーク
+  （`deploy/local/e2e-smoke.sh`）が固定した版を確かめ、ガイドのページは
+  `python3 scripts/workspace_image.py` で作り直す。
 
 ## 10.5 コミットとブランチ
 
@@ -830,7 +891,7 @@ setext 見出しは下線直前の 1 行だけでなく、直前の Markdown 段
 ローカル専用の計画・編集ツールです。CI には載せず、TypeScript の評価も外部サービスへの
 接続も行いません。ツールの導入 PR ではカタログを変更しません。サインイン／ログイン、
 配備、端末、利用枠、畳むなどの用語判断は B2、ボタンの動作による表記判断は手動です。
-[日本語の表記規則](../CONVENTIONS.ja.md#11-ui-文言とガイドの日本語表記)と
+[UI 文言とガイドの文体・用語・表記](../CONVENTIONS.ja.md#11-ui-文言とガイドの文体用語表記)と
 [用語集](../../guide/ref/glossary.ja.md)に従います。
 
 - **R1:** 欧文・数字と日本語の間に半角スペースを挿入します。

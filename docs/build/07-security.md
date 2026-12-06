@@ -105,7 +105,7 @@ This table is what separates one member's workspace from another's, and from the
 
 | Concern | docker (the default) | ecs (Fargate) | ecs-ec2 (production) | kubernetes |
 |---|---|---|---|---|
-| Files between users | the member's home, bind-mounted from `<WS_DATA>/[<slug>/]<key>/home`. **No other user's home is mounted at all** | EFS access points per membership (`/home/<membership>`, `/claude-config/<membership>`) fixing the root directory; one uid/gid for everyone (`AF_ECS_POSIX_UID` / `_GID`). The file system's policy (`10-data.yaml`) refuses a mount without TLS, without an access point or outside a mount target, so the root is unreachable from a workspace; only the home task's role (IAM-authorized) mounts it. **The access point is still chosen by the client**: workspace volumes mount without IAM authorization and the task role is shared, so a task that knows another member's access point ID can mount it until a per-membership role binds each task to its own (#3455) | the member's own EBS volume, attached to a slot that serves **one member at a time** ([decisions/0045](../decisions/0045-ec2-persistent-workspace.md) decision 8) and mounted by the CP over SSM. The Claude state and the kept dotfiles stay on EFS access points, under the same file-system policy and with the same limit | one pair of claims per workspace, referenced by that workspace's StatefulSet alone, `ReadWriteOncePod` where the storage driver supports it. Members have no Kubernetes API access to the workspace namespace: whoever can create pods there can mount any claim |
+| Files between users | the member's home, bind-mounted from `<WS_DATA>/[<slug>/]<key>/home`. **No other user's home is mounted at all** | EFS access points per membership (`/home/<membership>`, `/claude-config/<membership>`) fixing the root directory; one uid/gid for everyone (`AF_ECS_POSIX_UID` / `_GID`). The file system's policy (`10-data.yaml`) refuses a mount without TLS, without an access point or outside a mount target, so the root is unreachable from a workspace; only the home task's role (IAM-authorized) mounts it. **The access point is still chosen by the client**: workspace volumes mount without IAM authorization and the task role is shared, so on `ecs` a task that knows another member's access point ID can mount it (a task role per membership was not adopted: [SECURITY.md](../../SECURITY.md)). On `ecs-ec2` the slot mounts the access points and the task binds them, so with `EfsWorkspaceIngress=deny` (`10-data`) no workspace task can open an NFS connection at all | the member's own EBS volume, attached to a slot that serves **one member at a time** ([decisions/0045](../decisions/0045-ec2-persistent-workspace.md) decision 8) and mounted by the CP over SSM. The Claude state and the kept dotfiles stay on EFS access points, under the same file-system policy and with the same limit | one pair of claims per workspace, referenced by that workspace's StatefulSet alone, `ReadWriteOncePod` where the storage driver supports it. Members have no Kubernetes API access to the workspace namespace: whoever can create pods there can mount any claim |
 | Process and memory | one membership, one container: `--memory` (`WS_MEMORY`, default `1g`, overridable per workspace), `--cpus` when set | one task; Fargate shares no kernel between tasks | one task per slot, memory capped below the slot's size (`AF_ECS_EC2_HOST_RESERVE_MB`). `/tmp` is a tmpfs, because the slot's root volume outlives its previous member | one pod per workspace, with CPU, memory and ephemeral-storage requests and limits from the workspace sizing. `/tmp` is an `emptyDir` with a size limit. The ephemeral-storage limit is enforced by eviction after the fact, so node disk headroom and a disk-pressure alert do the rest |
 | Network | a network per workspace (`af-net-…`), so containers cannot reach each other; the agent is published on the host's loopback only | `awsvpc`: each task has its own ENI in the workspace security group, which admits the agent port from the CP's security group only — never from another workspace — and assigns no public IP. Outbound is open, unless `EgressRoute=gateway` sends it through the egress gateway (§7.8) | the same as ecs. The slot's own security group has no ingress | NetworkPolicies, enforced only by a CNI that implements them: the agent port admits the CP's pods only; egress to cluster DNS, to the CP's workspace-only listener, and to the internet minus private, link-local and the cluster's own ranges. Outbound is open otherwise (§7.8) |
 | Privileges | not privileged; runs as `dev`. **`SYS_ADMIN` is added to the bounding set** so Chromium's setuid sandbox can create namespaces; the image build fails if any other setuid/setgid binary remains, so `dev` itself holds no effective capability | no privileged mode, no added capabilities (Fargate cannot add `SYS_ADMIN`, so there is no browser: `BrowserUnavailable`) | not privileged; **`SYS_ADMIN` is added to the agent container's bounding set** (task definition `linuxParameters.capabilities`) for the same reason as docker, because the slot's Docker default seccomp profile otherwise refuses the namespaces and Chromium dies at startup; the image keeps `chrome-sandbox` the only setuid path. Two slot measures go with it (`cfn/40-ec2-pool.yaml` user data): `user.max_user_namespaces=0`, so `SYS_ADMIN` is reachable only through the setuid helper and no other process can create user namespaces (measured: `unshare -U` fails with ENOSPC, browser-smoke still passes), and the home volume mounted `nosuid,nodev`. `kernel.unprivileged_bpf_disabled` (1) and `kernel.perf_event_paranoid` (2) were measured already strict on AL2023 and are left alone. Slots are not patched in place: kernel fixes arrive by AMI refresh plus slot replacement, and both measures reach only slots launched after the template carries them | the `restricted` Pod Security Standard, enforced on the namespace by a label the CP cannot change: not privileged, non-root, no added capabilities, no host namespaces, no `hostPath` — Fargate's level, so no `SYS_ADMIN` for Chromium |
@@ -115,7 +115,7 @@ This table is what separates one member's workspace from another's, and from the
 **On `kubernetes` the column holds only on a cluster that meets the preconditions**
 (a NetworkPolicy-enforcing CNI, Secrets encryption, a private or authorised-network control
 plane, the kubelet's read-only port off), which the CP cannot see
-([guide/operate/kubernetes/overview.md](../../guide/operate/kubernetes/overview.md#preconditions), [decisions/0106](../decisions/0106-kubernetes-runtime.md) decision 7).
+([guide/operate/kubernetes/overview.md](../../guide/operate/kubernetes/overview.md#prerequisites), [decisions/0106](../decisions/0106-kubernetes-runtime.md) decision 7).
 A compromised CP there reaches the workspace namespace — every workspace's Secret, and pods it
 can create but not make privileged — and, through its read-only cluster role, nothing else.
 
@@ -760,7 +760,7 @@ Implemented:
   `169.254.169.254`) too, since the proxy refuses link-local destinations. A per-start
   variable of the same name wins over the deployment-wide one.
 
-**The fence exists on AWS only, behind an option.** With `00-network`'s
+**A fence exists on AWS and on docker, each behind an option.** With `00-network`'s
 `EgressRoute=gateway` ([ADR 0122](../decisions/0122-egress-gateway.md)), the workspace
 route table's default route leads to an egress gateway (Squid, with nftables for what
 Squid does not see): internet-bound TCP 80 and 443 go through Squid, so a workspace
@@ -772,6 +772,18 @@ traffic, git over SSH and direct DNS elsewhere included, is dropped; traffic ins
 the VPC (the CP, EFS on 2049) follows the security groups and never passes the
 gateway; and workspaces leave from the gateway's own address, not the NAT gateway's (the guide page
 [Control outbound traffic with a gateway](../../guide/operate/aws-ecs/egress-gateway.md)).
+
+On `docker`, `AF_EGRESS_DOCKER_GATEWAY` names the egress proxy's container (the compose
+`egress` profile). Each per-user network is then created `--internal`, the CP attaches that
+container to it, and the proxy is the workspace's only way out: a process that ignores the
+proxy variables connects to nothing, non-HTTP traffic included, and such an attempt is not
+recorded. What the proxy lets through is still the mode, and DNS is not claimed closed:
+docker's embedded resolver may forward a lookup outward, depending on the engine version. The CP reaches the Agent by the container's address instead of a published port,
+the Agent reaches the CP through the proxy (the `NO_PROXY` entry for `AF_CP_INTERNAL_URL`
+is not added), and the proxy runs with `AF_EGRESS_REFUSE_ATTACHED=1`, refusing destinations
+on the networks it is attached to so that it never joins two workspaces. It is off by
+default and **has not run on a real Docker host** ([#4373](https://github.com/k-k1/agent-fleet/issues/4373);
+[ADR 0122](../decisions/0122-egress-gateway.md), addendum of 2026-11-17).
 
 Everywhere else the fence is missing: there is no internal-only network on `docker`,
 `native` shares the host's network, Kubernetes' NetworkPolicy admits the internet, and
@@ -794,8 +806,9 @@ from what you measured, and only then switch to enforce.
 4. **Supply chain** — provenance and regular updates for what is baked into the
    workspace image ([04](04-agent.md)).
 5. **Egress enforcement constrains workspaces only on AWS with `EgressRoute=gateway`**
-   (a preview) — elsewhere the proxy blocks, but no network fence routes a workspace
-   through it (§7.8, [#1181](https://github.com/k-k1/agent-fleet/issues/1181)).
+   (a preview) and on docker with `AF_EGRESS_DOCKER_GATEWAY` (not yet run on a real host,
+   [#4373](https://github.com/k-k1/agent-fleet/issues/4373)) — elsewhere the proxy blocks, but
+   no network fence routes a workspace through it (§7.8, [#1181](https://github.com/k-k1/agent-fleet/issues/1181)).
 6. The outward-facing threat model and the vulnerability reporting channel are
    [SECURITY.md](../../SECURITY.md).
 

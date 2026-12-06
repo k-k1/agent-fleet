@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseWatches, safeWatchUrl, sameWatches, sourceIcon, timeLeftMs, typeLabel } from "./WatchesPanel.tsx";
+import { parseWatches, safeWatchUrl, watchChips, sameWatches, sourceIcon, timeLeftMs, typeLabel } from "./WatchesPanel.tsx";
 import { t } from "../../../lib/i18n/index.ts";
 
 describe("safeWatchUrl", () => {
@@ -39,6 +39,54 @@ describe("parseWatches", () => {
       { id: "w2", source: "ext.jira", ref: "", types: [], error: "boom" },
     ]);
     expect(parseWatches(undefined)).toEqual([]);
+  });
+
+  it("keeps a well-formed PR view and leaves out unknown or malformed values", () => {
+    const got = parseWatches([
+      {
+        id: "w1", source: "github", ref: "o/r#1", types: [], title: "A title", state: "open", merge: "conflict",
+        checks: { state: "failed", total: 12, pending: 0, failed: 2 }, polledAt: "2026-11-12T09:55:00Z",
+      },
+      { id: "w2", source: "github", ref: "o/r#2", types: [], title: 7, state: "weird", merge: "yes", checks: { state: "green", total: 3 } },
+      { id: "w3", source: "github", ref: "o/r#3", types: [], checks: { state: "running", total: -1, pending: 1.5, failed: "2" } },
+      { id: "w4", source: "github", ref: "o/r#4", types: [], checks: "passed" },
+    ]);
+    expect(got[0]).toMatchObject({
+      title: "A title", state: "open", merge: "conflict", polledAt: "2026-11-12T09:55:00Z",
+      checks: { state: "failed", total: 12, failed: 2 },
+    });
+    expect(got[1]).toEqual({ id: "w2", source: "github", ref: "o/r#2", types: [] });
+    expect(got[2].checks).toEqual({ state: "running" });
+    expect(got[3]).toEqual({ id: "w4", source: "github", ref: "o/r#4", types: [] });
+  });
+
+  it("drops a read time that is not an RFC 3339 instant, and counts that contradict the total", () => {
+    const got = parseWatches([
+      { id: "a", source: "github", types: [], polledAt: "1" },
+      { id: "b", source: "github", types: [], polledAt: "2026-13-45T25:00:00Z" },
+      { id: "c", source: "github", types: [], polledAt: "2026-11-12T09:55:00+09:00", stale: true },
+      { id: "d", source: "github", types: [], checks: { state: "running", total: 2, pending: 9 } },
+      { id: "e", source: "github", types: [], checks: { state: "running", total: 12, pending: 9, failed: 1 } },
+      { id: "f", source: "github", types: [], polledAt: "2026-02-30T09:00:00Z" },
+      { id: "g", source: "github", types: [], checks: { state: "running", total: 2, pending: 2, failed: 1 } },
+      { id: "h", source: "github", types: [], checks: { state: "partial", total: 9007199254740993, partial: true } },
+    ]);
+    expect(got[5].polledAt).toBeUndefined();
+    expect(got[6].checks).toEqual({ state: "running" });
+    expect(got[7].checks).toEqual({ state: "partial", partial: true });
+    // Unread checks are never a pass, whatever state the sender gave.
+    expect(parseWatches([{ id: "i", source: "github", types: [], checks: { state: "passed", partial: true } }])[0].checks)
+      .toEqual({ state: "partial", partial: true });
+    expect(got[0].polledAt).toBeUndefined();
+    expect(got[1].polledAt).toBeUndefined();
+    expect(got[2]).toMatchObject({ polledAt: "2026-11-12T09:55:00+09:00", stale: true });
+    expect(got[3].checks).toEqual({ state: "running" });
+    expect(got[4].checks).toEqual({ state: "running", total: 12, pending: 9, failed: 1 });
+  });
+
+  it("watchChips says nothing for a row without a view", () => {
+    expect(watchChips({ id: "w", source: "github", ref: "o/r#1", types: [] })).toEqual([]);
+    expect(watchChips({ id: "w", source: "github", ref: "o/r#1", types: [], merge: "unknown" })).toEqual([]);
   });
 
   it("sameWatches keeps the old array for an unchanged poll", () => {

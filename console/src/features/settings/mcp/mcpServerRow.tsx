@@ -6,8 +6,9 @@ import { isOAuthRequired, needsMemberSecrets, probeErrText } from "./mcpWire.ts"
 import type { McpServer, OAuthReport, ProbeResult } from "./mcpWire.ts";
 import { Meta } from "../parts/mcpForm.tsx";
 import { EgressNote } from "./EgressNote.tsx";
-import { OAuthPanel, useOAuthFlow } from "./mcpOAuthPanel.tsx";
-import type { OAuthReturn } from "./mcpOAuth.ts";
+import { ScopeList } from "./mcpScopeList.tsx";
+import { OAuthPanel, OAuthRowDiff, RefusalNote, refusalText, stepUpHidden, useOAuthFlow } from "./mcpOAuthPanel.tsx";
+import type { OAuthReturn, Refusal } from "./mcpOAuth.ts";
 import type { EgressCheck } from "./egressCheck.ts";
 
 export function OriginBadge({ origin }: { origin: string }) {
@@ -28,6 +29,7 @@ export function ServerRow({
   onDelete,
   onEnterSecrets,
   failedReturn,
+  grouped,
 }: {
   s: McpServer;
   probe?: ProbeResult;
@@ -40,10 +42,13 @@ export function ServerRow({
   onEnterSecrets: () => void;
   // The failed sign-in the browser just came back from, for the DCR retry offer.
   failedReturn?: OAuthReturn | null;
+  // The server's sign-in is one shared with other rows and shown once, in the group panel above
+  // them: the row keeps only how it differs.
+  grouped?: boolean;
 }) {
   const tr = useT();
   const askConfirm = useConfirm();
-  const oauth = useOAuthFlow(s, failedReturn);
+  const oauth = useOAuthFlow(s, failedReturn, !!grouped);
   const del = async () => {
     const ok = await askConfirm({
       title: tr("mcp.del_title"),
@@ -56,7 +61,7 @@ export function ServerRow({
   const kinds = s.kinds && s.kinds.length > 0 ? s.kinds.map((k) => agentOf(k).label).join(" / ") : tr("mcp.kinds_all");
 
   return (
-    <li className={"ssm-item mcp-item" + (s.enabled ? "" : " off")}>
+    <li className={"ssm-item mcp-item" + (s.enabled ? "" : " mcp-item--off") + (grouped ? " mcp-item--grouped" : "")}>
       <div className="ssm-item-head">
         <span className={"ssm-alias mcp-title" + (s.label ? "" : " mcp-name")} title={s.label ? s.name : undefined}>
           {s.label || s.name}
@@ -126,6 +131,7 @@ export function ServerRow({
         check={egress}
         defaultReason={tr("mcp.egress_reason_for", { name: s.name })}
         onProposed={onProposed}
+        distributed={s.origin === "tenant"}
       />
       {/* The builtin "af" server has no connection details (it is the session-side server of the
           self-reporting fast path, docs/log/51 Phase 3), so showing it the same "configure this
@@ -136,8 +142,20 @@ export function ServerRow({
       {s.origin === "tenant" && (
         <p className="ps-note">{s.userSecret ? tr("mcp.tenant_user_secret_note") : tr("mcp.tenant_note")}</p>
       )}
-      <OAuthPanel flow={oauth} />
-      <ProbeView probe={probe} onSignIn={oauth.active ? () => void oauth.signIn() : undefined} />
+      {grouped ? <OAuthRowDiff flow={oauth} enabled={s.enabled} /> : <OAuthPanel flow={oauth} />}
+      {/* A row on its own shows its refusal inside its sign-in card (OAuthPanel); a member of a shared
+          sign-in has no card of its own, so its refusal stays here. */}
+      {oauth.active && grouped && <RefusalNote refusal={oauth.status?.lastRefusal} />}
+      {/* A member of a shared sign-in does not sign in from its test result: that would start one from a
+          switched-off server or past the group's panel. The result stays; the panel (or this row's
+          fix) is where signing in happens. */}
+      {/* An earlier test result that said "sign-in required" is not a reason to offer a sign-in once the
+          latest refusal says what is missing is a permission the tenant does not distribute. */}
+      <ProbeView
+        probe={probe}
+        onSignIn={oauth.active && !grouped && !stepUpHidden(oauth.status) ? () => void oauth.signIn() : undefined}
+        hideSignInHint={grouped || stepUpHidden(oauth.status)}
+      />
     </li>
   );
 }
@@ -155,13 +173,22 @@ export function targetsText(tg: { assistant: boolean; session: boolean; watch?: 
 // ProbeView renders one connection-test outcome (docs/log/48 §10). On failure the server's
 // own stderr / body tail is shown verbatim — a broken command almost always explains
 // itself there, and paraphrasing it would only hide the cause.
-export function ProbeView({ probe, onSignIn }: { probe?: ProbeResult; onSignIn?: () => void }) {
+export function ProbeView({ probe, onSignIn, hideSignInHint }: { probe?: ProbeResult; onSignIn?: () => void; hideSignInHint?: boolean }) {
   const tr = useT();
   if (!probe) return null;
-  if (isOAuthRequired(probe) && probe.oauth) return <OAuthProbeView report={probe.oauth} onSignIn={onSignIn} />;
+  if (isOAuthRequired(probe) && probe.oauth) {
+    // A refusal of the member's own authenticated call is the more specific news: a sign-in is not
+    // what is missing, so it comes first.
+    return (
+      <>
+        {probe.refusal && <RefusalProbe refusal={probe.refusal} />}
+        <OAuthProbeView report={probe.oauth} onSignIn={probe.refusal ? undefined : onSignIn} hideSignInHint={hideSignInHint || !!probe.refusal} />
+      </>
+    );
+  }
   if (!probe.ok) {
     return (
-      <div className="mcp-probe bad">
+      <div className="mcp-probe mcp-probe--bad">
         <Icon name="error" />
         <div>
           <div>{probeErrText(probe) || tr("mcp.test_failed")}</div>
@@ -171,20 +198,34 @@ export function ProbeView({ probe, onSignIn }: { probe?: ProbeResult; onSignIn?:
     );
   }
   return (
-    <div className="mcp-probe ok">
-      <Icon name="pass" />
-      <div>
+    <>
+      <div className="mcp-probe mcp-probe--ok">
+        <Icon name="pass" />
         <div>
-          {tr("mcp.test_ok", {
-            name: probe.serverName || "?",
-            version: probe.serverVersion || "?",
-            count: probe.toolCount,
-            ms: probe.elapsedMs,
-          })}
+          <div>
+            {tr("mcp.test_ok", {
+              name: probe.serverName || "?",
+              version: probe.serverVersion || "?",
+              count: probe.toolCount,
+              ms: probe.elapsedMs,
+            })}
+          </div>
+          {probe.revision && <div className="muted mcp-probe-muted">{tr("mcp.test_revision", { rev: probe.revision })}</div>}
+          {probe.tools && probe.tools.length > 0 && <div className="muted mono mcp-probe-muted mcp-probe-mono">{probe.tools.join(", ")}</div>}
         </div>
-        {probe.revision && <div className="muted">{tr("mcp.test_revision", { rev: probe.revision })}</div>}
-        {probe.tools && probe.tools.length > 0 && <div className="muted mono">{probe.tools.join(", ")}</div>}
       </div>
+      {probe.oauth && <OAuthProbeView report={probe.oauth} publicTools />}
+      {probe.refusal && <RefusalProbe refusal={probe.refusal} />}
+    </>
+  );
+}
+
+function RefusalProbe({ refusal }: { refusal: Refusal }) {
+  const tr = useT();
+  return (
+    <div className="mcp-probe mcp-probe--bad" data-testid="mcp-probe-refusal">
+      <Icon name="error" />
+      <div>{refusalText(tr, refusal)}</div>
     </div>
   );
 }
@@ -192,7 +233,12 @@ export function ProbeView({ probe, onSignIn }: { probe?: ProbeResult; onSignIn?:
 // OAuthProbeView is the test result of a server that wants an OAuth sign-in: what it offers,
 // and anything the Agent refused to trust. The Sign in button appears for a saved server whose
 // authentication is OAuth (onSignIn); otherwise the note says how to get there.
-function OAuthProbeView({ report, onSignIn }: { report: OAuthReport; onSignIn?: () => void }) {
+function OAuthProbeView({ report, onSignIn, hideSignInHint, publicTools }: {
+  report: OAuthReport;
+  onSignIn?: () => void;
+  hideSignInHint?: boolean;
+  publicTools?: boolean;
+}) {
   const tr = useT();
   const problems = report.problems || [];
   const regLabel = (reg: string[]) =>
@@ -209,27 +255,27 @@ function OAuthProbeView({ report, onSignIn }: { report: OAuthReport; onSignIn?: 
     <div className="mcp-probe info" data-testid="mcp-oauth-probe">
       <Icon name="info" />
       <div>
-        <div>{tr("mcp.oauth_required")}</div>
+        <div>{tr(publicTools ? "mcp.oauth_metadata_found" : "mcp.oauth_required")}</div>
         {onSignIn ? (
           <button className="primary mcp-btn" onClick={onSignIn}>
             {tr("mcp.oauth_probe_signin")}
           </button>
-        ) : (
-          <div className="muted">{tr("mcp.oauth_soon")}</div>
+        ) : !hideSignInHint && !publicTools && (
+          <div className="muted mcp-probe-muted">{tr("mcp.oauth_soon")}</div>
         )}
-        {report.challengedScope && <div className="muted mono">{tr("mcp.oauth_scope", { scope: report.challengedScope })}</div>}
+        {report.challengedScope && <div className="muted mono mcp-probe-muted mcp-probe-mono">{tr("mcp.oauth_scope", { scope: report.challengedScope })}</div>}
         {report.scopesSupported && report.scopesSupported.length > 0 && (
-          <div className="muted mono">{tr("mcp.oauth_scopes", { scopes: report.scopesSupported.join(" ") })}</div>
+          <ScopeList scopes={report.scopesSupported} inlineKey="mcp.oauth_scopes" summaryKey="mcp.oauth_scopes_summary" className="muted mcp-probe-muted" monoClassName="mcp-probe-mono" />
         )}
         {(report.servers || []).map((s) => (
           <div className="mcp-probe-as" key={s.issuer}>
-            <div className="mono">
+            <div className="mono mcp-probe-mono">
               {tr("mcp.oauth_as", { issuer: s.issuer })}
               {report.selected === s.issuer && <> {tr("mcp.oauth_as_selected")}</>}
             </div>
-            <div className="muted">{tr("mcp.oauth_reg", { paths: regLabel(s.registration || []) })}</div>
-            <div className="muted">{tr(s.s256 ? "mcp.oauth_s256_yes" : "mcp.oauth_s256_no")}</div>
-            <div className="muted">{tr(s.issParam ? "mcp.oauth_iss_yes" : "mcp.oauth_iss_no")}</div>
+            <div className="muted mcp-probe-muted">{tr("mcp.oauth_reg", { paths: regLabel(s.registration || []) })}</div>
+            <div className="muted mcp-probe-muted">{tr(s.s256 ? "mcp.oauth_s256_yes" : "mcp.oauth_s256_no")}</div>
+            <div className="muted mcp-probe-muted">{tr(s.issParam ? "mcp.oauth_iss_yes" : "mcp.oauth_iss_no")}</div>
           </div>
         ))}
         {problems.length > 0 && (

@@ -10,24 +10,31 @@
 }
 .ovw-count {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
   white-space: nowrap;
 }
 .ovw-toggle {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   white-space: nowrap;
 }
-.ovw-toggle.on {
+.ovw-toggle.ovw-toggle--on {
   color: var(--accent);
 }
 /* A narrow pane (a side column) has no room for the toggle's wording next to the title;
    the icon and its tooltip carry it. Container, not viewport: a popped-out tab is narrow
    at any window size. */
 @container paneview (max-width: 460px) {
-  .ovw-toggle .lbl {
+  .ovw-toggle .ovw-lbl {
+    display: none;
+  }
+}
+/* The shared ViewHead collapses its action buttons to icons below 520px (the nearest container,
+   as scm.css does for its own header): this view's toggle labels follow it. */
+@container (max-width: 520px) {
+  .view-head .ui-btn .ovw-lbl {
     display: none;
   }
 }
@@ -53,7 +60,7 @@
   margin: 0 0 6px;
   padding-bottom: 4px;
   border-bottom: 1px solid var(--border);
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-weight: 600;
   color: var(--muted);
   /* The heading stays put while its own cards scroll past, so it is always clear which
@@ -101,42 +108,61 @@
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 8px;
-  cursor: pointer;
   text-align: left;
   color: var(--fg);
 }
+/* "Open the session": one button stretched under the whole card — the Tab stop and the
+   accessible name. Everything else in the card is lifted above it so it keeps its own tooltips
+   and hit-testing; a click on that content opens the session through the article's handlers. */
+.ovw-open {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.ovw-card > :not(.ovw-open) {
+  position: relative;
+  cursor: pointer;
+}
+.ovw-card--dead .ovw-open,
+.ovw-card--dead > :not(.ovw-open) {
+  cursor: default;
+}
 .ovw-card:hover,
-.ovw-card.hover {
+.ovw-card.ovw-card-hover {
   border-color: var(--accent);
 }
-.ovw-card:focus-visible {
+.ovw-open:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 /* The states that need the person now colour the whole frame, not just the chip — in a
    grid of a dozen cards the chip alone is too small to be spotted from across the room.
    Same tones as .session-state so the frame and the chip agree. */
-.ovw-card.question {
+.ovw-card.ovw-card--question {
   border-color: color-mix(in srgb, var(--warn) 60%, transparent);
   background: color-mix(in srgb, var(--warn) 6%, var(--panel));
 }
-.ovw-card.question.limited {
+.ovw-card.ovw-card--question.ovw-card--limited {
   background: var(--panel);
 }
-.ovw-card.working {
+.ovw-card.ovw-card--working {
   border-color: color-mix(in srgb, var(--accent) 45%, transparent);
 }
-.ovw-card.stopped {
+.ovw-card.ovw-card--stopped {
   opacity: 0.72;
 }
-.ovw-card.dead {
-  cursor: default;
-}
-.ovw-card.dead .ovw-title {
+.ovw-card.ovw-card--dead .ovw-title {
   text-decoration: line-through;
 }
 /* Spawn lineage (ADR 0073): the family's colour as a left spine, as on the rail row. */
-.ovw-card.lineage {
+.ovw-card.ovw-card-lineage {
   border-left: 3px solid var(--sess-lineage);
 }
 .ovw-head {
@@ -152,7 +178,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 600;
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .ovw-menu-wrap {
   flex: none;
@@ -166,7 +192,7 @@
 }
 .ovw-card:hover .ovw-menu-btn,
 .ovw-card:focus-within .ovw-menu-btn,
-.ovw-card.hover .ovw-menu-btn {
+.ovw-card.ovw-card-hover .ovw-menu-btn {
   opacity: 1;
   pointer-events: auto;
 }
@@ -182,7 +208,7 @@
   gap: 6px;
   min-width: 0;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
   white-space: nowrap;
 }
 .ovw-project {
@@ -197,13 +223,7 @@
   text-overflow: ellipsis;
 }
 .ovw-wt .codicon {
-  font-size: 11px;
-}
-.ovw-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
+  font-size: var(--fs-11);
 }
 /* The state chip sits in the head, right of the title and left of the ⋯ (ADR 0078 decision
    10). It never shrinks: the title ellipsizes first, because "which session" is recoverable
@@ -218,30 +238,61 @@
 }
 /* A narrow card (4 columns in a wide pane, or a phone) cannot show a full title AND a full
    state. The calm states fold back to their icon, exactly as the rail's row does; the states
-   that need a person (question / plan / permission — all carry .question) keep their words,
+   that need a person (question / plan / permission — all carry .ovw-card--question) keep their words,
    because those are the cards the grid exists to find. */
 @container ovwcard (max-width: 320px) {
-  .ovw-head .session-state:not(.question) .lbl {
+  .ovw-card:where(:not(.ovw-card--question)) .ovw-head .session-state .ovw-lbl {
     display: none;
   }
-  .ovw-head .session-state:not(.question) {
+  .ovw-card:where(:not(.ovw-card--question)) .ovw-head .session-state {
     padding: 1px 4px;
   }
 }
-/* Parent-diff chip: the rail's own chip, one size down to sit in a card's caption line. */
-.ovw-where .repo-chip {
-  flex: none;
-  font-size: 10px;
+/* A wait for a person outranks the age of the last answer: on a narrow card that has both, the
+   age folds away (the chip, with its tooltip, is hidden; a wider card still shows it). */
+@container ovwcard (max-width: 320px) {
+  .ovw-answered--yield {
+    display: none;
+  }
 }
-.ovw-waited.on {
+/* Parent-diff chip and drift chip: the rail's own chip, allowed to shrink and ellipsize so a
+   long one cannot push the fixed ordinals / state icons out of the card. */
+.ovw-where .repo-chip,
+.ovw-where .ovw-drift {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Everything that may shrink (project, branch, chips) is ONE flex child with a zero basis, so
+   the line wraps only when the fixed parts (ordinals, state icons) alone do not fit: wrapping
+   is decided on pre-shrink widths, and a long chip must not push the icons to a second line. */
+.ovw-where-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 0;
+  min-width: 0;
+  /* Clip, so the chips' own padding and the gaps can never paint over the icons. */
+  overflow: hidden;
+}
+.ovw-card--rail .ovw-where {
+  flex-wrap: wrap;
+}
+.ovw-waited.ovw-waited--on {
   color: var(--warn);
+}
+/* The model a card falls back to when no answer has recorded one: set apart in italics, so a
+   selected-but-unproven model does not read as the one that answered. */
+.ovw-model-selected {
+  font-style: italic;
 }
 .ovw-meta {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 10px;
   color: var(--muted2);
-  font-size: 11px;
+  font-size: var(--fs-11);
   min-width: 0;
 }
 .ovw-meta > span {
@@ -249,75 +300,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 100%;
-}
-/* The mirror's own context gauge and token-spend trend, rescaled for a card (ADR 0078
-   decision 13). The component is borrowed whole (ContextBar), so everything here is about
-   SIZE — no rule may change what it says, or the card and the chat would disagree.
-
-   Every selector is two classes deep on purpose: it has to outrank contextbar.css without
-   depending on which sheet main.tsx imports last. */
-.ovw-ctx {
-  min-width: 0;
-}
-.ovw-ctx .mirror-ctxbar {
-  /* It is a strip under the mirror's header there, a line inside a box here. */
-  padding: 0;
-  border-bottom: 0;
-  background: none;
-  gap: 6px;
-  font-size: 10.5px;
-}
-/* Gauge and trend sit on ONE row, as they do in the mirror (the user's call, 2026-09-12).
-   NOT the mirror's even 50/50 though: at a card's width an even split starves the gauge,
-   whose own label and figure ("ctx … 216k / 1M・22%") are wider than the trend's. 3:2 is what
-   measured clear of overflow at the grid's floor, the narrowest a card can get. */
-.ovw-ctx .cb-ctx {
-  flex: 3 1 0;
-  gap: 5px;
-}
-.ovw-ctx .cb-trend {
-  flex: 2 1 0;
-  gap: 5px;
-}
-/* Always the short labels ("ctx" / "token"): a card is never wide — the grid's floor is
-   300px — so the full wording never fits, whatever the PANE's width says. The tooltip keeps
-   the long form. */
-.ovw-ctx .cb-lbl-full {
-  display: none;
-}
-.ovw-ctx .cb-lbl-short {
-  display: inline;
-}
-/* The peak figure is what gives way to put the two side by side. The sparkline is read for
-   its SHAPE — which turns were heavy — and the exact peak is in the tooltip. */
-.ovw-ctx .cb-trend-peak {
-  display: none;
-}
-/* Both floors come down from the mirror's 40px: on the narrowest card the room left after the
-   labels and the gauge's figure is less than that, and a bar or a line 24px wide still reads. */
-.ovw-ctx .cb-track {
-  height: 5px;
-  min-width: 24px;
-}
-.ovw-ctx .cb-trend .spark {
-  height: 12px;
-  min-width: 24px;
-}
-/* A narrow card cannot have the words AND the figures on one row: at the grid's floor,
-   "ctx" + the bar + "970k / 1M・97%" (with its warning icon) runs past the half it is
-   given. The WORDS give way, because a segmented bar and a sparkline do not look alike and
-   the tooltip names both — where dropping the figure would take the one number the gauge is
-   read for. The gauge also takes a larger share here, its figure being the wider of the two.
-   Same breakpoint as the state chip's fold above: a card should not have two vocabularies for
-   "narrow". */
-@container ovwcard (max-width: 320px) {
-  .ovw-ctx .cb-ctx-label,
-  .ovw-ctx .cb-trend-label {
-    display: none;
-  }
-  .ovw-ctx .cb-ctx {
-    flex: 4 1 0;
-  }
 }
 /* The agent's newest utterance (ADR 0078 decision 12). ONE line, ellipsized: the text arrives
    already folded and capped by the Agent, so this only has to refuse to wrap — a card that
@@ -330,25 +312,11 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 1.4;
 }
-/* The rail's caption row grows a button that opens the overview. (`.lm-cap` itself is in
-   app/app.css.) */
-.lm-cap-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-.lm-cap .ui-iconbtn {
-  width: 18px;
-  height: 18px;
-  font-size: 12px;
-}
-
 /* Family fold on a card (ADR 0078's families, folded the way the fleet graph folds its
-   lanes). It sits inside the card's own click target, so its handler stops the event —
-   pressing it must not also open the session. */
+   lanes). It is a sibling of the open button, lifted above it. */
 .ovw-fold {
   flex: none;
   display: inline-flex;
@@ -361,7 +329,7 @@
   border-radius: 3px;
   background: transparent;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
   cursor: pointer;
 }
 .ovw-fold:hover,
@@ -373,9 +341,193 @@
 .ovw-hidden {
   flex: none;
   color: var(--muted);
-  font-size: 10px;
+  font-size: var(--fs-10);
   padding: 0 4px;
   border: 1px solid var(--border2);
   border-radius: 999px;
   white-space: nowrap;
+}
+
+/* The card in the left pane's Active view (ADR 0145): one column at the rail's width. The
+   rules live here, next to the card they vary, because a second file redefining .ovw-*
+   would be a second place to keep in step. */
+.act-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 8px 10px;
+}
+.act-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+/* Below the section's own sticky header, not under it. */
+.act-gtitle {
+  top: var(--sec-head-h, 34px);
+  background: var(--leftpane-bg);
+}
+.act-gheading {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font: inherit;
+}
+.act-gfold {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.act-gfold:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.act-gwait {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  color: var(--warn);
+}
+.act-launch-menu {
+  max-width: calc(100vw - 16px);
+}
+.act-launch-menu [role="menuitem"] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (pointer: coarse) {
+  .act-launch-menu [role="menuitem"] {
+    min-height: 44px;
+  }
+}
+/* A child sits in from its parent: in one column the order alone does not say whose it is. */
+.act-item {
+  min-width: 0;
+  margin-left: calc(var(--act-depth, 0) * 12px);
+}
+.ovw-card.ovw-card--rail {
+  gap: 4px;
+  padding: 7px 9px;
+}
+/* The session in the focused pane, as the rail's row marks it. The ring is drawn outside
+   the border so a waiting card keeps its own frame colour and still reads as selected. */
+.ovw-card.ovw-card--selected {
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.ovw-card.ovw-card--selected:not(.ovw-card--question) {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, var(--panel));
+}
+.ovw-hidden.ovw-hidden--waiting {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 60%, transparent);
+}
+.ovw-icons {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  margin-left: auto;
+}
+.ovw-where .ovw-ords {
+  flex: none;
+}
+/* The foot of a group: stopped sessions that left the 24-hour window are counted, not listed. */
+.act-older {
+  padding: 2px 8px;
+  color: var(--muted);
+  font-size: 0.85em;
+}
+
+/* "Archive stopped sessions in worktrees…" (#5354): the heading menu and the dialog. */
+.act-gmenu {
+  max-width: calc(100vw - 16px);
+}
+@media (pointer: coarse) {
+  .act-gmenu [role="menuitem"] {
+    min-height: 44px;
+  }
+}
+.act-arch-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.act-arch-lead,
+.act-arch-keep {
+  margin: 0;
+  color: var(--fg-dim, inherit);
+}
+.act-arch-all,
+.act-arch-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.act-arch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.act-arch-name {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.act-arch-folder,
+.act-arch-branch {
+  overflow-wrap: anywhere;
+}
+.act-arch-branch,
+.act-arch-counts,
+.act-arch-why {
+  color: var(--fg-dim, inherit);
+  font-size: 0.9em;
+}
+.act-arch-counts {
+  text-align: right;
+}
+.act-arch-sessions {
+  margin: 2px 0 0 26px;
+}
+.act-arch-sessions ul,
+.act-arch-result ul {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.act-arch-s {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.act-arch-s--skipped {
+  opacity: 0.8;
+}
+.act-arch-s--failed {
+  color: var(--danger, inherit);
+}
+.act-arch-progress {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }

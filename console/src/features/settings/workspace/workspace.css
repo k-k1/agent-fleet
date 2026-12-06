@@ -278,6 +278,15 @@
   font-family: var(--mono, monospace);
 }
 
+.tool-ver-title {
+  font-family: var(--font-sans, inherit);
+}
+
+.tool-ver-cmd {
+  color: var(--muted);
+  font-size: 11px;
+}
+
 .tool-ver-badge {
   margin-left: 6px;
   padding: 1px 6px;
@@ -479,11 +488,11 @@ button.mv-path:focus-visible {
   color: var(--accent);
 }
 
-.mu-chart.is-warn {
+.mu-chart.mu-warn {
   color: var(--warn);
 }
 
-.mu-chart.is-crit {
+.mu-chart.mu-crit {
   color: var(--err);
 }
 
@@ -684,9 +693,9 @@ button.mv-path:focus-visible {
   color: var(--muted);
 }
 
-.db-url-mode.is-active {
+.db-url-mode.db-url-mode-active {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 
 .db-url-text {
@@ -900,7 +909,7 @@ button.mv-path:focus-visible {
   cursor: pointer;
 }
 
-.dip-tab.active {
+.dip-tab.dip-tab--active {
   color: var(--fg);
   border-bottom-color: var(--topbar-accent, var(--accent));
 }
@@ -1060,52 +1069,6 @@ button.mv-path:focus-visible {
   font-size: 12px;
 }
 
-.aws-import-rows {
-  max-height: 50vh;
-  overflow: auto;
-}
-
-.aws-import-pick {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.aws-import-row.blocked .ssm-alias,
-.aws-import-row.unselected .ssm-alias {
-  color: var(--muted);
-}
-
-.aws-import-status {
-  font-size: 12px;
-  margin: 2px 0 6px;
-}
-
-.aws-import-row .ssm-fld {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  font-size: 12px;
-}
-
-.aws-import-row .ssm-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  font-size: 11.5px;
-}
-
-/* "Confirm before use" (ADR 0126) under the profile form's fields. */
-.ssm-confirm-use {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  margin: 8px 0 0;
-}
-.ssm-confirm-use .field-help {
-  display: block;
-}
-
 /* Home breakdown (HomeBreakdownSection): each category's share of home as a thin bar after
    its size, so the one that filled the disk stands out before any number is read. */
 .hb-bar {
@@ -1149,4 +1112,39 @@ button.mv-path:focus-visible {
   border: 1px solid var(--border);
   border-radius: 8px;
   font-size: 11px;
+}
+
+/* Boost (ADR 0139): the action row under the next-start box. */
+.boost-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+}
+.boost-hours {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.boost-hours input {
+  width: 4.5em;
+}
+
+/* Destructive actions in the member detail, ruled off below the operations that can be taken
+   back. The zone's own spacing is tighter here than in the workspace tab, hence the scoped
+   rules below; they stay after the base `.danger-zone` rules above. */
+.member-detail .danger-zone {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.member-detail .danger-zone-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 10px;
+  font-size: 12px;
+  color: var(--err);
 }

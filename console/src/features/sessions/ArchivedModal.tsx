@@ -5,6 +5,7 @@
 // working dir, filterable, bulk-prunable by age (>7 days). A group whose folder was a
 // deleted worktree offers to recreate it at the same path (RecreateWorktreeModal), which is
 // what makes its sessions resumable again.
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { useEffect, useMemo, useState } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Button, IconButton } from "../../ui/Button.tsx";
@@ -14,6 +15,7 @@ import { useToast } from "../../ui/ToastProvider.tsx";
 import { api, raw } from "../../core/api/client.ts";
 import { kindClasses, kindIcon, kindLabel } from "../../lib/sessionkind.ts";
 import { displayName } from "../../lib/sessionview.ts";
+import { restoreFailText } from "./restoreError.ts";
 import { t, useLocale, useT } from "../../lib/i18n/index.ts";
 import { compareText, fmtDateTime } from "../../lib/intl.ts";
 import type { Session } from "../../types/session.ts";
@@ -30,6 +32,8 @@ interface ArchivedModalProps {
   onRestored?: () => void;
   /** Open scoped to one working copy's folder (the working-copy row menu). */
   dir?: string | null;
+  /** Open narrowed to one session by name (a past-session search hit). Wins over `dir`. */
+  session?: string | null;
 }
 
 // Group heading, split into the base repo (a prefix) and a branch/folder label.
@@ -65,9 +69,10 @@ const isOld = (s: ArchivedSession, now: number) => {
   return !isNaN(ts) && now - ts > OLD_DAYS * 86400_000;
 };
 
-export function ArchivedModal({ onClose, onRestored, dir: scopeDir }: ArchivedModalProps) {
+export function ArchivedModal({ onClose, onRestored, dir: scopeDir, session: scopeSession }: ArchivedModalProps) {
   const [items, setItems] = useState<ArchivedSession[] | null>(null);
   const [scope, setScope] = useState<string | null>(scopeDir || null);
+  const [only, setOnly] = useState<string | null>(scopeSession || null);
   const [recreate, setRecreate] = useState<{ dir: string; list: ArchivedSession[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [q, setQ] = useState("");
@@ -92,12 +97,13 @@ export function ArchivedModal({ onClose, onRestored, dir: scopeDir }: ArchivedMo
   // live or archived, so both lists feed the lineage.
   const scoped = useMemo(() => {
     const all = items || [];
+    if (only) return all.filter((s) => s.name === only);
     if (!scope) return all;
     const pool = [...live, ...all];
     const roots = pool.filter((s) => s.dir === scope).map((s) => s.name);
     const kin = descendantNames(roots, pool);
     return all.filter((s) => s.dir === scope || kin.has(s.name));
-  }, [items, live, scope]);
+  }, [items, live, scope, only]);
 
   const filtered = useMemo(() => {
     const list = scoped;
@@ -152,7 +158,7 @@ export function ArchivedModal({ onClose, onRestored, dir: scopeDir }: ArchivedMo
     try {
       const res = await raw(`api/sessions/${encodeURIComponent(name)}/restore`, { method: "POST" });
       if (!res.ok) {
-        toast(t("arch.restore_failed"));
+        toast(await restoreFailText(res));
         return;
       }
       await load();
@@ -187,7 +193,7 @@ export function ArchivedModal({ onClose, onRestored, dir: scopeDir }: ArchivedMo
 
   const delOld = async () => {
     const now = Date.now();
-    const old = (items || []).filter((s) => isOld(s, now));
+    const old = filtered.filter((s) => isOld(s, now));
     if (old.length === 0) return;
     const ok = await askConfirm({
       title: tr("arch.bulk_title"),
@@ -209,12 +215,14 @@ export function ArchivedModal({ onClose, onRestored, dir: scopeDir }: ArchivedMo
     }
   };
 
+  // The bulk actions act on the rows on screen — the session or folder scope and the filter —
+  // never on archives the user cannot see.
   const oldCount = useMemo(() => {
     const now = Date.now();
-    return (items || []).filter((s) => isOld(s, now)).length;
-  }, [items]);
+    return filtered.filter((s) => isOld(s, now)).length;
+  }, [filtered]);
 
-  const restorable = useMemo(() => (items || []).filter((s) => s.resumable !== false), [items]);
+  const restorable = useMemo(() => filtered.filter((s) => s.resumable !== false), [filtered]);
 
   const restoreAll = async () => {
     if (restorable.length === 0) return;
@@ -246,6 +254,9 @@ export function ArchivedModal({ onClose, onRestored, dir: scopeDir }: ArchivedMo
   };
 
   const total = items?.length ?? 0;
+  // The narrowed session's title, or its slug once it is no longer on the shelf.
+  const onlyItem = only ? (items || []).find((s) => s.name === only) : undefined;
+  const onlyLabel = onlyItem ? displayName(onlyItem) : only || "";
 
   // Once there are enough rows to fill the panel, pin the panel height so typing
   // in the filter scrolls the list instead of resizing/recentering the modal.
@@ -253,7 +264,7 @@ export function ArchivedModal({ onClose, onRestored, dir: scopeDir }: ArchivedMo
 
   return (
     <Modal title={tr("arch.title")} onClose={onClose} className={tall ? "arch-modal arch-modal-tall" : "arch-modal"}>
-      <div className="ui-modal-body">
+      <div className="ui-modal-body arch-modal-body">
         {items === null && <p className="sm-muted">{tr("chat.ph_loading")}</p>}
         {items && total === 0 && <p className="sm-muted">{tr("arch.empty")}</p>}
         {items && total > 0 && (
@@ -261,7 +272,7 @@ export function ArchivedModal({ onClose, onRestored, dir: scopeDir }: ArchivedMo
             <div className="arch-toolbar">
               <div className="arch-search">
                 <Icon name="search" />
-                <input
+                <input {...NO_AUTOFILL}
                   type="search"
                   placeholder={tr("arch.filter_ph")}
                   value={q}
@@ -290,7 +301,18 @@ export function ArchivedModal({ onClose, onRestored, dir: scopeDir }: ArchivedMo
               </Button>
             </div>
 
-            {scope && (
+            {only && (
+              <div className="arch-scope">
+                <Icon name="filter" />
+                <span className="arch-scope-dir" title={"ID: " + only}>
+                  {tr("arch.scope_session", { name: onlyLabel })}
+                </span>
+                <Button small variant="ghost" onClick={() => setOnly(null)}>
+                  {tr("arch.scope_clear")}
+                </Button>
+              </div>
+            )}
+            {!only && scope && (
               <div className="arch-scope">
                 <Icon name="filter" />
                 <span className="arch-scope-dir" title={scope}>
@@ -344,7 +366,7 @@ export function ArchivedModal({ onClose, onRestored, dir: scopeDir }: ArchivedMo
                           <div className="arch-info" title={"ID: " + s.name}>
                             <span className="arch-name">{displayName(s)}</span>
                             <span className="arch-sub">
-                              <span className={"kind-tag " + kindClasses(s.kind)}>
+                              <span className={"kind-tag " + kindClasses(s.kind, "kind-tag")}>
                                 <Icon name={kindIcon(s.kind)} /> {kindLabel(s.kind)}
                               </span>
                               {s.started ? " · " + s.started : ""}

@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 const calls: string[] = [];
 let putStatus = 200;
 let created: Record<string, unknown> = { name: "snew001" };
+let createGate: Promise<void> | null = null;
 let current: { title: string; updated_at: string } | null = null;
 vi.mock("../../core/api/client.ts", () => ({
   raw: async (path: string, init?: { method?: string }) => {
@@ -15,11 +16,14 @@ vi.mock("../../core/api/client.ts", () => ({
   },
   apiJSON: async (path: string, method: string, body: { studio?: string }) => {
     calls.push(`${method} ${path} studio=${body.studio}`);
+    if (createGate) await createGate;
     return created;
   },
   errText: () => "",
   errDetail: () => "",
 }));
+const repoRefresh = vi.fn(async () => true);
+vi.mock("../repos/store.ts", () => ({ useReposStore: { getState: () => ({ refresh: repoRefresh }) } }));
 vi.mock("./api.ts", () => ({
   bindStudio: async (id: string, session: string) => {
     calls.push(`bind ${id} "${session}"`);
@@ -45,7 +49,34 @@ describe("switching the studio's agent", () => {
       opts: { dir: "/home/u/repos/r", kind: "codex", driver: "managed", worktree: true } as never,
     });
     expect(r).toEqual({ studioId: "st1", session: "snew001" });
+    // Halted before the create: a session limit counts the old session until it is.
     expect(calls).toEqual(['bind st1 ""', "POST api/sessions/sold001/halt", "POST api/sessions studio=st1"]);
+  });
+
+  it("says when the Agent refused the space, so the place is not sent again", async () => {
+    created = { error: { code: "space_busy", message: "an agent is running there" } };
+    const refused = await attachAgent({ studioId: "st1", draft: () => ({}), opts: { dir: "", kind: "claude", driver: "tui", space: { folder: "s-abc" } } as never });
+    created = { error: { code: "runtime_failed", message: "boom" } };
+    const other = await attachAgent({ studioId: "st1", draft: () => ({}), opts: { dir: "", kind: "claude", driver: "tui", space: { folder: "s-abc" } } as never });
+    created = { name: "snew001" };
+    expect(refused.spaceRefused).toBe(true);
+    expect(other.spaceRefused).toBeUndefined();
+  });
+
+  it("refetches the repo list after a worktree create, and not for an in-place one", async () => {
+    repoRefresh.mockClear();
+    let release!: () => void;
+    createGate = new Promise<void>((r) => (release = r));
+    const pending = attachAgent({ studioId: "st1", draft: () => ({}), opts: { dir: "/r", kind: "codex", driver: "managed", worktree: true } as never });
+    await new Promise((r) => setTimeout(r, 20));
+    // The create has not answered: a refetch now would still read the placeholder.
+    expect(repoRefresh).not.toHaveBeenCalled();
+    release();
+    await pending;
+    createGate = null;
+    expect(repoRefresh).toHaveBeenCalledTimes(1);
+    await attachAgent({ studioId: "st1", draft: () => ({}), opts: { dir: "/r", kind: "codex", driver: "managed", worktree: false } as never });
+    expect(repoRefresh).toHaveBeenCalledTimes(1);
   });
 });
 

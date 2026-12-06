@@ -30,3 +30,13 @@ func TestInjectSessionPromptRefusesNonPeerTargets(t *testing.T) {
 		t.Errorf("no meta: err = %v, want errInjectTargetForbidden", err)
 	}
 }
+
+// A chat reply refused by the composer guards says why, rather than the generic line, so the
+// member knows to wait or clear the box.
+func TestInjectFailureReasonNamesTheComposerGuards(t *testing.T) {
+	for _, err := range []error{errInjectStopInProgress, errInjectPromptInBox} {
+		if reason := injectFailureReason(err); !strings.Contains(reason, "⚠️") || strings.Contains(reason, "Couldn't deliver") || strings.Contains(reason, "届けられませんでした") {
+			t.Errorf("%v: reply = %q, want the specific refusal", err, reason)
+		}
+	}
+}

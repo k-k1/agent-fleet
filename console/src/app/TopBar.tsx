@@ -7,6 +7,7 @@ import { useTtsStore, toggleTtsPlayback } from "../core/store/tts.ts";
 import { useSettingsUI } from "../features/settings/store.ts";
 import { useHostUpdate } from "../features/settings/hostUpdate.ts";
 import { useDeploymentVersion, imageLabel } from "../features/settings/deploymentVersion.ts";
+import { releasePushForSignOut } from "../features/push/webPush.ts";
 import { rel, clearLocalState } from "../core/api/client.ts";
 import { useSettings, setSetting, THEMES, SURFACE_TARGETS, LOCALES, PANE_LAYOUTS } from "../lib/settings.ts";
 import { useT } from "../lib/i18n/index.ts";
@@ -120,10 +121,15 @@ export function TopBar({ toggleNav, toggleLeft, toggleLeftMode }: TopBarProps) {
   const hostUpdate = useHostUpdate();
   const updateReady = !!hostUpdate?.restartRequired;
   // Deployment identity (version + images). Fetched only once the menu is opened —
-  // nothing outside this menu shows it. The image half exists only where code arrives
-  // as an image (ECS); elsewhere the CP omits the keys and these lines stay away.
+  // nothing outside this menu shows it. The release version exists on every runtime;
+  // the image half exists only where code arrives as an image (ECS), and elsewhere the CP
+  // omits those keys so the image lines stay away.
   const deployment = useDeploymentVersion(menuOpen);
-  const deployImages = !!(deployment?.image || deployment?.workspace_image);
+  // A native host already prints its own "Agent Fleet v<current>" line above; that is the
+  // same CP version, so a second line would only repeat it. (An update-ready host shows the
+  // CTA instead, which names the staged version, so the running one is still worth a line.)
+  const hostVersionShown = !!hostUpdate && !updateReady;
+  const showServerVersion = !!deployment?.version && !hostVersionShown;
   const [verCopied, setVerCopied] = useState(false);
   // One block with every fact a bug report needs — the point of the version zone
   // (docs/log/35 §35.6.1). Built at click time so it always matches what is on screen.
@@ -188,7 +194,7 @@ export function TopBar({ toggleNav, toggleLeft, toggleLeftMode }: TopBarProps) {
             decision 10. Renders nothing when no role is visible to this tenant/deployment. */}
         <EnginesPill />
         <Button
-          className={"tts-status" + (ttsBusy ? " speaking" : s.ttsEnabled ? "" : " off")}
+          className={"tts-status" + (ttsBusy ? " speaking" : s.ttsEnabled ? "" : " tts-status--off")}
           title={
             ttsBusy
               ? tr("topbar.tts.stop_off")
@@ -270,7 +276,7 @@ export function TopBar({ toggleNav, toggleLeft, toggleLeftMode }: TopBarProps) {
                       <button
                         key={l.id}
                         type="button"
-                        className={"seg-btn" + (s.locale === l.id ? " active" : "")}
+                        className={"seg-btn" + (s.locale === l.id ? " seg-btn--active" : "")}
                         onClick={() => setSetting("locale", l.id)}
                       >
                         {l.label}
@@ -290,7 +296,7 @@ export function TopBar({ toggleNav, toggleLeft, toggleLeftMode }: TopBarProps) {
                       <button
                         key={p.id}
                         type="button"
-                        className={"seg-btn" + (s.paneLayout === p.id ? " active" : "")}
+                        className={"seg-btn" + (s.paneLayout === p.id ? " seg-btn--active" : "")}
                         onClick={() => setSetting("paneLayout", p.id)}
                       >
                         {tr(p.labelKey)}
@@ -305,7 +311,7 @@ export function TopBar({ toggleNav, toggleLeft, toggleLeftMode }: TopBarProps) {
                       <button
                         key={t.id}
                         type="button"
-                        className={"seg-btn" + (s.theme === t.id ? " active" : "")}
+                        className={"seg-btn" + (s.theme === t.id ? " seg-btn--active" : "")}
                         onClick={() => setSetting("theme", t.id)}
                       >
                         {tr(t.labelKey)}
@@ -321,7 +327,7 @@ export function TopBar({ toggleNav, toggleLeft, toggleLeftMode }: TopBarProps) {
                         <button
                           key={String(on)}
                           type="button"
-                          className={"seg-btn" + (!!s.appearancePerTenant === on ? " active" : "")}
+                          className={"seg-btn" + (!!s.appearancePerTenant === on ? " seg-btn--active" : "")}
                           onClick={() => setSetting("appearancePerTenant", on)}
                         >
                           {tr(on ? "common.on" : "common.off")}
@@ -430,8 +436,11 @@ export function TopBar({ toggleNav, toggleLeft, toggleLeftMode }: TopBarProps) {
                       className="acct-item"
                       role="menuitem"
                       onClick={() => {
-                        void confirmDirtyNavigation("logout").then((proceed) => {
+                        void confirmDirtyNavigation("logout").then(async (proceed) => {
                           if (!proceed) return;
+                          // Stop pushes to this browser while the session still authorizes it
+                          // (bounded; the unsubscribe also happens locally).
+                          await releasePushForSignOut().catch(() => {});
                           // Drop all client-side state BEFORE bouncing to the CP logout,
                           // so a different account on this browser can't see the prior
                           // user's layout / drafts / tenant selection.
@@ -466,31 +475,30 @@ export function TopBar({ toggleNav, toggleLeft, toggleLeftMode }: TopBarProps) {
                       <Icon name="rocket" /> {tr("topbar.host_version", { v: hostUpdate.current })}
                     </div>
                   ))}
-                {/* Deployment identity, ECS only (see useDeploymentVersion): on a
-                    deployment where code ships as an image, "which version" and "which
-                    image" are two different questions and a report needs both — the CP
-                    and the workspace share one ImageTag by convention, but a rollback
-                    can move just one of them. The digest rides along because `:dev` is
-                    mutable. Nothing here is compared against anything: backend drift is
-                    the WS-bar "restart required" badge's job, and a second opinion here would be
-                    the version-comparison trap workspace_stale.go warns about. */}
-                {deployImages && (
-                  <>
-                    <div className="acct-build">
-                      <Icon name="rocket" /> {tr("topbar.server_version", { v: deployment!.version })}
-                    </div>
-                    {deployment!.image && (
-                      <div className="acct-build" title={deployment!.image.digest}>
-                        <Icon name="package" /> {tr("topbar.image_cp", { ref: imageLabel(deployment!.image) })}
-                      </div>
-                    )}
-                    {deployment!.workspace_image && (
-                      <div className="acct-build" title={deployment!.workspace_image.digest}>
-                        <Icon name="package" />{" "}
-                        {tr("topbar.image_ws", { ref: imageLabel(deployment!.workspace_image) })}
-                      </div>
-                    )}
-                  </>
+                {/* Deployment identity (see useDeploymentVersion). The release version is shown
+                    on every runtime: an operator who has just upgraded needs to see which
+                    release is running, and a compose / native CP serves it just like ECS.
+                    The image rows are ECS only: where code ships as an image, "which
+                    version" and "which image" are two different questions and a report
+                    needs both — the CP and the workspace share one ImageTag by convention,
+                    but a rollback can move just one of them. The digest rides along because
+                    `:dev` is mutable. Nothing here is compared against anything: backend
+                    drift is the WS-bar "restart required" badge's job, and a second opinion
+                    here would be the version-comparison trap workspace_stale.go warns about. */}
+                {showServerVersion && (
+                  <div className="acct-build">
+                    <Icon name="rocket" /> {tr("topbar.server_version", { v: deployment!.version })}
+                  </div>
+                )}
+                {deployment?.image && (
+                  <div className="acct-build" title={deployment.image.digest}>
+                    <Icon name="package" /> {tr("topbar.image_cp", { ref: imageLabel(deployment.image) })}
+                  </div>
+                )}
+                {deployment?.workspace_image && (
+                  <div className="acct-build" title={deployment.workspace_image.digest}>
+                    <Icon name="package" /> {tr("topbar.image_ws", { ref: imageLabel(deployment.workspace_image) })}
+                  </div>
                 )}
                 {/* Build stamp — so the running version is visible at a glance (no more
                     guessing which build a phone is on). Selectable for easy reporting,

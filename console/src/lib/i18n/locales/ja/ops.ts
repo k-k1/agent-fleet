@@ -36,7 +36,7 @@ export const ops = {
   "ops.aws_endpoint_option": "MCP エンドポイント: {region}",
   "ops.aws_write": "書き込みツール",
   "ops.aws_write_sub":
-    "オンにすると AWS API の呼び出し（call_aws）とスクリプト実行（run_script）が使えるようになります。実際に AWS のリソースを作成・変更・削除できるため、既定はオフ（読み取り専用）です。",
+    "オンにすると AWS API の呼び出し（call_aws）とスクリプト実行（run_script）が使えるようになります。実際に AWS のリソースを作成・変更・削除できるため、デフォルトはオフ（読み取り専用）です。",
   "ops.aws_mode_read": "読み取り専用",
   "ops.aws_mode_write": "書き込み可",
   "ops.aws_hint":
@@ -56,19 +56,19 @@ export const ops = {
   "ops.dc_threads_label": "セッション毎にスレッド分割",
   "ops.dc_threads_sub": "初回通知からスレッドを作り、以後の通知を同じスレッドにまとめます（24 時間で自動でアーカイブされ、投稿があると自動で復帰します）",
   "ops.dc_mention_label": "メンション先ユーザー ID",
-  "ops.dc_mention_auto": "サーバーオーナー @{name} を自動設定（あなた自身のはず — 違う場合のみ書き換え）",
+  "ops.dc_mention_auto": "サーバーオーナー @{name} を自動設定（自分のアカウントと異なる場合は修正してください）",
   "ops.dc_mention_placeholder": "空でメンションなし",
   "ops.dc_receive_label": "返信で操縦（双方向）",
   "ops.dc_receive_sub": "セッションのスレッドに返信すると、その本文がセッションへ入力されます。質問・許可・プラン承認はボタンで回答できます。専用スレッド「🛰 フリート・オペレーター」も作成され、そこへ返信するとフリート・オペレーターと会話できます（稼働確認・セッション起動・指示）。Discord 開発者ポータルで Bot の MESSAGE CONTENT INTENT を有効化してください（届くのは本人の返信・押下だけです）",
   "ops.dc_mirror_label": "入力もスレッドへ写す",
-  "ops.dc_mirror_sub": "Console で送った入力を、そのセッションのスレッドにも投稿します（スレッドが双方向の写しになります。既定ではオンです）。オペレーターや MCP 由来の注入は対象外です",
+  "ops.dc_mirror_sub": "Console で送った入力を、そのセッションのスレッドにも投稿します（スレッドが双方向の写しになります。デフォルトではオンです）。オペレーターや MCP 由来の注入は対象外です",
   "ops.dc_pill_threads": "スレッド",
   "ops.dc_pill_receive": "受信",
   "ops.dc_pill_operator": "オペレーター",
   "ops.dc_pill_fulltext": "全文",
   "ops.dc_pill_mirror": "入力写し",
   "ops.dc_fulltext_label": "全文モード（応答本文をチャットに載せる）",
-  "ops.dc_fulltext_sub": "応答完了時に、最終ターンの本文をチャットへ投稿します。Console を外から開けないローカル環境向けで、既定ではオフです。秘密の疑いは自動で伏字化し、2000 字ごとに分割します。本人が両端を所有する前提でのみ有効化してください",
+  "ops.dc_fulltext_sub": "応答完了時に、最終ターンの本文をチャットへ投稿します。Console を外から開けないローカル環境向けで、デフォルトではオフです。秘密の疑いは自動で伏字化し、2000 字ごとに分割します。本人が両端を所有する前提でのみ有効化してください",
   "ops.dc_edit": "編集",
   "ops.dc_events_all": "すべて",
   "ops.dc_events_label": "送る通知",
@@ -91,7 +91,7 @@ export const ops = {
   "ops.sl_hint":
     "Slack アプリを作成し（api.slack.com/apps → From scratch）、Socket Mode を有効化します。Bot スコープ（chat:write, channels:read, channels:history, groups:history, im:history, reactions:write, users:read, users:read.email）と connections:write を持つ App-level トークンを追加し、message 系イベントを購読してからインストールして、/invite で Bot をチャンネルに招待します。両方のトークンをここに貼り付けてください。トークンはワークスペース内に暗号化保存され、通知の送信にだけ使われます。送るのはセッションの表示名と状態、質問・許可リクエストの選択肢で、全文モードをオンにすると最終回答の本文も送ります（秘密らしき文字列は自動で伏せます）。生のログやツール出力は送りません。",
   // --- EC2 スロットプール（features/settings/ec2Pool.tsx・AF_RUNTIME=ecs-ec2 のみ）---
-  "pool.not_ec2": "この配備は EC2 スロットプールを使っていません。",
+  "pool.not_ec2": "このデプロイメントは EC2 スロットプールを使っていません。",
   "pool.slots_title": "スロット",
   "pool.provisioned": "確保中",
   "pool.of_max": "上限 {n} 台",
@@ -102,7 +102,7 @@ export const ops = {
   "pool.free": "空き",
   "pool.free_sub": "上のうち home が付いていないもの",
   "pool.at_cap": "上限に達しています。次に起動する人には新しいスロットではなく、最も長く休眠しているユーザーのスロットが割り当てられます（立ち退き）。",
-  "pool.timers": "タスクが無くなって {sleep} でスロットを停止します。home はテナント側で指定が無ければ {hibernate} で snapshot へ退避します（配備の既定）。",
+  "pool.timers": "タスクが無くなって {sleep} でスロットを停止します。home はテナント側で指定が無ければ {hibernate} で snapshot へ退避します（デプロイメントのデフォルト）。",
   "pool.timers_no_hibernate": "タスクが無くなって {sleep} でスロットを停止します。home の退避はテナント側で指定しない限り行いません（テナント → 使われない home の退避）。",
   "pool.timers_terminate": "停止したまま {terminate} 経過したスロットは終了し、root ボリュームの課金も終わります（次にその大きさを使う人の起動は 110 秒ではなく 135 秒になります）。",
   "pool.timers_no_terminate": "スロットを終了しない設定です。インスタンスは上限 {max} 台まで残り続け、その root ボリュームを課金し続けます（Ec2SlotTerminateAfterSec）。",
@@ -165,6 +165,10 @@ export const ops = {
   "pool.rung_releasing": "home を解放中",
   "pool.rung_release_blocked": "解放が停止中",
   "pool.rung_released": "home を解放済み",
+  "audit.action.workspace.queue_pr_wake": "自動実行が、待機中のメモが依存するプルリクエストの状態を読むために、メンバーの停止中のワークスペースの起動を要求しました",
+  "audit.action.workspace.queue_settle_wake": "自動実行が、カテゴリの「同時に動かすセッション数」に数えられている実行を片付けるために、メンバーの停止中のワークスペースの起動を要求しました",
+  "audit.action.pool.home_remounted": "スロットの再起動でアタッチされたままマウントが外れていた home を、マウントし直しました。ワークスペースの次のタスクは ECS がその上で起動します",
+  "audit.action.pool.home_remount_failed": "スロットの再起動でアタッチされたままマウントが外れていた home を、マウントし直せませんでした。運用者が対応するか、停止して起動し直すまで、ワークスペースは起動に失敗し続けます",
   "audit.action.pool.slot_wedged_released": "固着したスロットの home を解放しました（アンマウントしてデタッチ。スロットはプールに残ります）",
   "audit.action.pool.slot_wedged_blocked": "固着したスロットの解放が止まり、運用者の対応待ちです（SSM がオフライン、またはアンマウントが終わらないなど）",
   "audit.action.pool.slot_wedged_detected": "home を持つスロットが、検知時間のあいだ固着しました（エージェントは応答するが、タスクが停止中のまま進まない、または Agent がプローブに応答しない）",
@@ -214,7 +218,7 @@ export const ops = {
   "pool.golden_none": "ありません。新規 home は空から作られるので、新しいメンバーは初回起動で boot-install とキャッシュ空を払います。通常は CP が {image} 用を自動で焼きます（スロットが 2 つ空くまで待ちます）。自動焼きを切っている場合は deploy/aws/ecs/bake-golden.sh で焼いてください。",
   "pool.golden_baking": "{image} 用を用意しています。焼いたあと、それが本当に起動することを確かめてから使い始めます。それまで新規 home は空から作られます（初回起動が遅いだけで、使えなくなることはありません）。",
   "pool.golden_rejected": "{snapshot} は使いません: {reason}。起動を確かめられなかったものは配らないので、新規 home は空から作られます（初回起動が遅いだけで、使えなくなることはありません）。同じイメージでの焼き直しは 2 回で打ち切ります。",
-  "pool.golden_stale": "{snapshot} は {baked} から焼かれていますが、この配備は {running} を動かしています。この golden は使われず、焼き直すまで新規 home は空から作られます（初回起動が遅くなります）。",
+  "pool.golden_stale": "{snapshot} は {baked} から焼かれていますが、このデプロイメントは {running} を動かしています。この golden は使われず、焼き直すまで新規 home は空から作られます（初回起動が遅くなります）。",
   "pool.golden_ok": "{image} から焼いたもの",
   // 焼き込みの進み具合（docs/log/64 §64.30）。焼きは 11 分前後かかり、前半には snapshot が
   // まだ存在しない——「用意しています」の 1 行だけでは、動いているのか固まっているのか
@@ -248,12 +252,12 @@ export const ops = {
   "cost.admin_title": "メンバー別のクラウド費用",
   "cost.admin_intro":
     "AWS の請求を、コスト配分タグでメンバーごとに割り当てたものです。人にひも付いた分だけがここに出ます。共有インフラは別に出していて、頭割りはしません。",
-  "cost.my_title": "あなたのワークスペースのクラウド費用",
+  "cost.my_title": "自分のワークスペースのクラウド費用",
   // ⚠️ この文言こそが本体である。実測では請求のうち人に紐づけられるのは 2 割ほどで、
   // それを「あなたのコスト」と呼ぶと、実際に払っている額の 1/5 を指すことになる。
   "cost.my_intro":
-    "あなたのワークスペースに直接ひも付いている分です（スロットの稼働時間・永続ホームのボリューム・そのスナップショット）。共有インフラ（NAT・DNS・ロードバランサ・データベース・空きスロット）は含まないため、ワークスペースを動かす費用の全部ではありません。",
-  "cost.my_total_label": "あなたのワークスペースに直接ひも付く費用（共有分は含みません）",
+    "自分のワークスペースに直接ひも付いている分です（スロットの稼働時間・永続ホームのボリューム・そのスナップショット）。共有インフラ（NAT・DNS・ロードバランサ・データベース・空きスロット）は含まないため、ワークスペースを動かす費用の全部ではありません。",
+  "cost.my_total_label": "自分のワークスペースに直接ひも付く費用（共有分は含みません）",
   "cost.attributed_label": "メンバーにひも付く費用",
   // メンバー詳細（管理）向け。⚠️ 「このメンバーのコスト」とは絶対に書かない——
   // 実測で人に紐づくのは請求の 2 割ほどなので、そう書くと会社が払っている額の
@@ -295,14 +299,14 @@ export const ops = {
   "cost.load_error": "クラウド費用を取得できませんでした。",
   "cost.lag": "Cost Explorer は約 {h} 時間遅れです。",
   "cost.estimated_note": "直近の日はまだ確定しておらず、あとから変わります。",
-  // ⚠️ 有効化は遡らないので、これは読み込み中ではなく恒久的な欠測である。
+  // A day that has left the poller's re-read window never changes, so an old gap is permanent.
   "cost.no_backfill":
-    "{day} より前は取得できません。コスト配分タグは有効化した時点より後にしか適用されず、遡って埋めることはできません。",
+    "現時点では {day} より前のデータはありません。Control Plane が読み直す範囲（デフォルトでは直近 7 日）から外れた日は、AWS 側でバックフィルしても、あとから埋まりません。",
   "cost.unverified_runtime":
     "このランタイムでのタグ付けは実環境でまだ確認できていないため、数字が欠けている可能性があります。",
   "cost.poll_error": "Cost Explorer を読めていないため、この数字は古いか空です:",
   "cost.tags_pending":
-    "{keys} はまだ集計されていません。AWS 側の登録が終わっていないためで、この間の費用はいま失われつつあり、あとから取り戻せません。通常は 1 日以内に解消します。",
+    "{keys} はまだ集計されていません。AWS 側の登録が終わっていないためで、この間の費用は誰の分にも振り分けられていません。通常は 1 日以内に解消します。この間の分があとから振り分けられるのは、管理アカウントが AWS でタグの有効化をバックフィルし、それが終わって Cost Explorer が更新されたあと、その日がまだ Control Plane の読み直す範囲（デフォルトでは直近 7 日）にあるうちに読み直されたときだけです。",
   "cost.tags_error":
     "コスト配分タグを自動で有効化できませんでした。費用が誰にも割り当てられておらず、この欠測は取り戻せません:",
   "cost.tags_declined": "請求コンソールで無効にされているため、そのままにしています: {keys}",
@@ -339,6 +343,8 @@ export const ops = {
   "cost.role_home": "ホームボリューム",
   "cost.role_golden": "ゴールデンスナップショット",
   "cost.role_backup": "バックアップ",
+  "cost.role_egress_gateway": "egress ゲートウェイ",
+  "cost.role_egress_archive": "egress アーカイブ",
   "uptime.my_title": "ワークスペースが動いていた時間",
   "uptime.my_intro":
     "1 マスが 1 時間です。灰色は停止していた時間、濃いほど同時に開いていたセッションが多い時間です。金額ではありません。その日のクラウド費用がそうなっている理由の方です。",
@@ -354,6 +360,27 @@ export const ops = {
   "uptime.metric_running": "稼働時間",
   "uptime.state_unobserved": "記録なし",
   "uptime.state_stopped": "停止",
+  "usage_history.title": "日別・ボックス別のリソース使用",
+  "usage_history.intro": "UTC の日とボックスごとに、ワークスペースが動いていた時間と、ボックスで測れた値です。「未計測」は標本がなかったという意味で、0 とは違います。CPU の割合はコア 1 つ分です。",
+  "usage_history.not_measured": "未計測",
+  "usage_history.of_minutes": "（計測 {n} 分）",
+  "usage_history.load_error": "リソースの履歴を読み込めませんでした。",
+  "usage_history.loading": "読み込み中…",
+  "usage_history.empty": "この期間のリソース履歴はありません。",
+  "usage_history.col_day": "日（UTC）",
+  "usage_history.col_box": "ボックス",
+  "usage_history.col_running": "稼働",
+  "usage_history.col_cpu_p50": "CPU p50",
+  "usage_history.col_cpu_p95": "CPU p95",
+  "usage_history.col_ws_p95": "メモリ p95",
+  "usage_history.col_ws_max": "メモリ最大",
+  "usage_history.col_psi_peak": "PSI ピーク",
+  "usage_history.col_psi_warn": "警告超過",
+  "usage_history.col_refault": "リフォルト p95",
+  "usage_history.col_tenant": "テナント",
+  "usage_history.col_member": "メンバー",
+  "usage_history.roll_title": "メンバー・日・ボックス別のリソース使用",
+  "usage_history.roll_intro": "表示中の全メンバーについて、UTC の日とボックスごとに、ワークスペースが動いていた時間と、ボックスで測れた値です。「未計測」は標本がなかったという意味で、0 とは違います。CPU の割合はコア 1 つ分です。",
   "uptime.state_unmeasured": "稼働中・本数不明",
   "uptime.legend_zero": "稼働中・セッション 0 本",
   "uptime.ro_workspaces": "平均 {n} 台",
@@ -377,5 +404,5 @@ export const ops = {
   "ops.jira_site_placeholder": "https://example.atlassian.net",
   "ops.jira_email_placeholder": "Atlassian アカウントのメール",
   "ops.jira_token_placeholder": "API トークン",
-  "ops.jira_hint": "課題管理レールに Jira の課題を出すための接続です。API トークンは Atlassian のアカウント設定で発行できます（読み取り権限だけで足ります）。メールとトークンはこのコンテナの暗号化ストアに保存され、Control Plane には渡りません。保存前に接続を検証します。",
+  "ops.jira_hint": "課題管理レールに Jira の課題を出すための接続です。API トークンは Atlassian のアカウント設定で発行できます（読み取り権限だけで足ります）。「Create API token」で作ってください（「Create API token with scopes」のスコープ付きトークンはここでは拒否されます）。メールとトークンはこのコンテナの暗号化ストアに保存され、Control Plane には渡りません。保存前に接続を検証します。",
 };

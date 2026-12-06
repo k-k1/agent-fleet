@@ -7,6 +7,7 @@ package agents
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -154,6 +155,13 @@ type LaunchPlan struct {
 	// caller records them for the mirror; nil for a launch that has nothing to say, which
 	// is every kind but the ones that name a notice below.
 	Notices []string
+	// OnStarted, when set, runs after the pane has actually started. A launch that leaves
+	// state meaning "first launch not finished" clears it here rather than while the plan is
+	// built: a failure between the two (tmux new-session) must leave the state for the retry.
+	// It must be idempotent: the caller runs it again once after a failure, and when it still
+	// fails the caller stops the pane and fails the launch, so the retry starts from the
+	// same state.
+	OnStarted func() error
 }
 
 // Notice keys a LaunchPlan can carry. The Console owns the wording per key.
@@ -166,6 +174,7 @@ const (
 // LiveInfo is the slice of a wire Session whose values depend on the kind and live
 // state. wireSession fills the static fields and asks the agent for this.
 type LiveInfo struct {
+	UsageLimitWait bool
 	State          string                // claude/opencode/codex live state; "" for shell/ssm
 	RemoteURL      string                // claude Remote Control URL, "" otherwise
 	Context        *session.ContextUsage // context fill; nil = sessionx derives it from Transcript()
@@ -225,6 +234,16 @@ type GracefulStopper interface {
 // (sessionx's TestManagedRuntimeFollowsCaps).
 type ManagedRuntime interface {
 	ManagedRuntime() ManagedRuntimeOps
+}
+
+// SlotPurger is implemented by a kind that keeps per-conversation state under the Agent's
+// own state dir, which nothing else removes once the session is gone. It runs when a session
+// is purged from the trash for good (a restorable session in the trash keeps its state), and
+// must be safe to call for a slot that never launched. trashed are the sessions other trash
+// archives still hold: their metas are gone from the live list, but restoring one resumes
+// its conversation, so state shared with them must stay.
+type SlotPurger interface {
+	PurgeSlot(m session.Meta, trashed []session.Meta)
 }
 
 // ManagedRuntimeOps are the kind package's own handle functions. They are function values
@@ -306,6 +325,9 @@ type TranscriptData struct {
 	Turns []transcript.Turn
 	Path  string
 	Tasks []transcript.Task
+	// StepIndexed opts into paging by stable Turn.Idx when turns can materialize
+	// between already published turns. Other readers use a turn-count cursor.
+	StepIndexed bool
 	// Mode is the agent's current permission/collaboration mode, normalized to "plan"
 	// (plan mode) or "normal", so the Console can show the plan indicator and drive the
 	// plan-mode toggle. "" when unknown.
@@ -350,6 +372,55 @@ type RetryInfo struct {
 	NextMs int64 `json:"nextMs,omitempty"`
 	// Failed means the driver stopped retrying and failed the turn with Message.
 	Failed bool `json:"failed,omitempty"`
+}
+
+// AnswerReader is an optional Agent capability for the kinds whose newest COMPLETED answer
+// has to be read off the CLI's own store rather than folded from Transcript(): a transcript
+// mixes commentary, final text and live fragments, and carries no per-answer model. It is
+// called from the overview card's background refresh (sessionx/overview_facts.go), never from
+// a request, and a kind that implements it is not also read through Transcript() there: its
+// Answer carries the usage facts too.
+//
+// ok=false is a failed or unreadable store; the caller keeps the last good Answer. An Answer
+// with an empty Say is a readable store with no completed answer yet. alive says the session
+// is running now: an answer whose completion cannot be proven from the store alone (no phase
+// recorded) is trusted only when no turn can still be in flight.
+type AnswerReader interface {
+	LastAnswer(m session.Meta, alive bool) (Answer, bool)
+}
+
+// Answer is the card's view of an agent's newest completed answer.
+type Answer struct {
+	// Say is the answer's opening line, already folded to one capped line (SayLine).
+	Say string
+	// At is when the answer was recorded (RFC 3339); "" when the store gives no trustworthy time.
+	At string
+	// Model is the model that wrote the answer; "" when the store did not record it.
+	Model string
+	// Ctx and Spends are the context fill and per-reply token spends the same pass found in the
+	// store (transcript.UsageFacts), nil when it records none. Ctx.Model is left empty: the
+	// model that answered is Model, and a context reading's model belongs to the newest reply,
+	// which need not be this answer's.
+	Ctx    *session.ContextUsage
+	Spends []int
+}
+
+// SayMax caps the utterance a card shows in RUNES, here rather than in the Console: a card
+// shows one ellipsized line whatever the number, so anything longer is payload nobody reads, on
+// every poll, for every session. 120 fills a wide card and truncates a narrow one.
+const SayMax = 120
+
+// SayLine folds an utterance into the single line a card can show: every run of whitespace
+// — the paragraph breaks and the indentation of a Markdown answer included — becomes one
+// space, and the result is capped at SayMax runes. Runes, not bytes: cutting a Japanese answer
+// mid-codepoint would emit invalid UTF-8 onto the wire. It lives here, not in the claude
+// package, because claude cannot be imported by every kind's reader (claude -> imagegen -> agy).
+func SayLine(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > SayMax {
+		return strings.TrimRight(string(r[:SayMax]), " ") + "…"
+	}
+	return s
 }
 
 // SettingsRecaller is an optional Agent capability for TUI sessions: what the conversation
@@ -419,6 +490,27 @@ type ContextReporter interface {
 // must not block: it runs on the list poll.
 type BackgroundReporter interface {
 	BackgroundWork(m session.Meta) (busy bool, reason string)
+}
+
+// PanelessRunner is an optional Agent capability: whether a Terminal slot's turn can keep running
+// on a server after its pane is gone (opencode's shared serve), so that no pane is no proof the
+// session has stopped. A caller that must never touch a running session leaves such a slot alone.
+type PanelessRunner interface {
+	RunsWithoutPane(m session.Meta) bool
+}
+
+// BackgroundWaker is an optional Agent capability, and the opt-in to the background-done
+// nudge (sessionx/background_wake.go, #4581): the kind's CLI is supposed to start a turn by
+// itself when background work an earlier turn left running finishes, and is known to miss it
+// sometimes. FinishedTurnMark identifies the newest finished turn in the kind's own state
+// source; the nudge fires only while it has not moved since the background work began, so a
+// turn the CLI did start (and finish) on its own cancels it. ok=false when the source cannot
+// say, which never nudges. InputIdle reports that the pane sits at the idle prompt (no turn
+// running on screen), the last guard before typing into it: the state source can lag a turn
+// that has just begun. Neither may block: they run on the watch's tick.
+type BackgroundWaker interface {
+	FinishedTurnMark(m session.Meta) (mark string, ok bool)
+	InputIdle(m session.Meta) bool
 }
 
 // ProgressReporter is an optional Agent capability: the mtime of the file or store the kind's
@@ -512,6 +604,16 @@ type SubagentUsageReader interface {
 // launch (each kind's BuildLaunch turns ForkFrom into its CLI's fork invocation).
 type Forker interface {
 	ForkSource(m session.Meta) (string, error)
+}
+
+// ForkDiscarder is implemented by a kind whose launch of a fork writes state of its own under
+// the fork's slot before the pane starts (claude's point fork writes a truncated transcript and
+// a first-launch marker). The fork handler calls it when the fork fails before its meta is
+// saved: a retry allocates a new slug, so nothing else would ever read or remove what the
+// first attempt left. m is the fork's would-be meta; the slot is brand new, so everything under
+// it belongs to the failed attempt. The caller guarantees no pane or runtime of m is alive.
+type ForkDiscarder interface {
+	DiscardForkLaunch(m session.Meta) error
 }
 
 // ForkAtResolver is the optional "fork at a point" capability behind Caps().CanForkAt

@@ -6,6 +6,7 @@ import {
   normalizeStatus,
   parseOAuthReturn,
   safeAuthorizeUrl,
+  signInFinished,
   stepUpRequest,
   stripOAuthReturn,
 } from "./mcpOAuth.ts";
@@ -52,6 +53,10 @@ describe("parseOAuthReturn", () => {
     });
   });
 
+  it("reads the group-changed reason the Agent can end a callback with", () => {
+    expect(parseOAuthReturn("?mcp_oauth=failed&server=mcp-1&reason=grant_group_changed")?.reason).toBe("grant_group_changed");
+  });
+
   it("reads anything outside the closed sets as nothing", () => {
     const r = parseOAuthReturn(
       "?mcp_oauth=failed&server=" + encodeURIComponent("<img src=x onerror=1>") +
@@ -93,5 +98,48 @@ describe("normalizeStatus", () => {
     expect(s.registration).toBeUndefined();
     expect(s.scopes).toEqual(["a"]);
     expect(s.expiresAt).toBeUndefined();
+  });
+
+  it("reads the shared sign-in fields, and only true as a set change", () => {
+    const s = normalizeStatus({ state: "needs_more_permission", setChange: true, sharedWith: ["Drive", 1, "Docs"] }, "mcp-1");
+    expect(s.setChange).toBe(true);
+    expect(s.sharedWith).toEqual(["Drive", "Docs"]);
+    expect(normalizeStatus({ state: "connected", setChange: "yes", sharedWith: "Drive" }, "mcp-1")).toMatchObject({
+      setChange: false,
+      sharedWith: undefined,
+    });
+  });
+});
+
+describe("lastRefusal", () => {
+  it("is read from the closed set of kinds and text fields only", () => {
+    const at = 1893456000;
+    expect(normalizeStatus({ state: "connected", lastRefusal: { kind: "service_disabled", service: "docsmcp.googleapis.com", at } }, "a").lastRefusal)
+      .toEqual({ kind: "service_disabled", service: "docsmcp.googleapis.com", scope: undefined, at });
+    expect(normalizeStatus({ state: "connected", lastRefusal: { kind: "insufficient_scope", scope: "gmail.modify", at } }, "a").lastRefusal?.scope).toBe("gmail.modify");
+    // An unknown kind, a missing kind and a non-object read as no refusal; non-text fields are dropped.
+    for (const bad of [{ kind: "weird", at }, { service: "x" }, "service_disabled", null, 7]) {
+      expect(normalizeStatus({ state: "connected", lastRefusal: bad }, "a").lastRefusal).toBeUndefined();
+    }
+    expect(normalizeStatus({ state: "connected", lastRefusal: { kind: "permission_denied", service: 5, scope: {}, at: "x" } }, "a").lastRefusal)
+      .toEqual({ kind: "permission_denied", service: undefined, scope: undefined, at: 0 });
+  });
+});
+
+describe("signInFinished", () => {
+  const c = (connectedAt?: number, pendingRegistration?: "cimd") => ({ state: "connected" as const, connectedAt, pendingRegistration });
+  it("a first sign-in is finished once connected and nothing is pending", () => {
+    expect(signInFinished(c(5), undefined)).toBe(true);
+    expect(signInFinished(c(5, "cimd"), undefined)).toBe(false);
+    expect(signInFinished({ state: "not_signed_in" }, undefined)).toBe(false);
+    expect(signInFinished(null, undefined)).toBe(false);
+  });
+  it("a re-sign-in needs another grant, whatever the old one carried", () => {
+    expect(signInFinished(c(100), 100)).toBe(false);
+    expect(signInFinished(c(200), 100)).toBe(true);
+    expect(signInFinished(c(200, "cimd"), 100)).toBe(false);
+    // An old grant with no connectedAt starts from 0; a new one always has a time.
+    expect(signInFinished(c(undefined), 0)).toBe(false);
+    expect(signInFinished(c(200), 0)).toBe(true);
   });
 });

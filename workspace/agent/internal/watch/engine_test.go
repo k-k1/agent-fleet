@@ -16,10 +16,21 @@ type fakeSource struct {
 	err    error
 	polls  int
 	want   []string
+	// pokedSince is what the last Poll's context said about a poke (the zero time for none).
+	pokedSince time.Time
+	onPoll     func()
+	// types, when set, replaces the types the source offers; eventsFor and errFor, when they hold
+	// the subject, replace events and err for it.
+	types     []string
+	eventsFor map[SubjectID][]Event
+	errFor    map[SubjectID]error
 }
 
 func (f *fakeSource) Kind() string { return "fake" }
 func (f *fakeSource) Types() []string {
+	if f.types != nil {
+		return f.types
+	}
 	return []string{"pr.checks.completed", "pr.checks.failing", "pr.checks.failed", "pr.merged"}
 }
 func (f *fakeSource) Resolve(_ context.Context, ref, _ string) (Resolved, error) {
@@ -28,10 +39,21 @@ func (f *fakeSource) Resolve(_ context.Context, ref, _ string) (Resolved, error)
 	}
 	return Resolved{Subject: SubjectID("fake:" + ref)}, nil
 }
-func (f *fakeSource) Poll(_ context.Context, id SubjectID, cur json.RawMessage, want []string) ([]Event, json.RawMessage, Hint, error) {
+func (f *fakeSource) Poll(ctx context.Context, id SubjectID, cur json.RawMessage, want []string) ([]Event, json.RawMessage, Hint, error) {
 	f.polls++
 	f.want = want
-	return f.events, cur, f.hint, f.err
+	f.pokedSince = PokedSince(ctx)
+	if f.onPoll != nil {
+		f.onPoll()
+	}
+	evs, err := f.events, f.err
+	if v, ok := f.eventsFor[id]; ok {
+		evs = v
+	}
+	if v, ok := f.errFor[id]; ok {
+		err = v
+	}
+	return evs, cur, f.hint, err
 }
 
 type memStore struct {
@@ -73,9 +95,12 @@ type fakeSink struct {
 	// answers overrides answer per owner.
 	answers map[string]Readiness
 	onReady func()
+	// unreachable is what Unreachable answers, per owner.
+	unreachable map[string]bool
 }
 
 func (f *fakeSink) OwnerExists(o string) bool { return !f.gone[o] }
+func (f *fakeSink) Unreachable(o string) bool { return f.unreachable[o] }
 func (f *fakeSink) Ready(owner string, _ time.Time) Readiness {
 	if f.asked == nil {
 		f.asked = map[string]int{}
@@ -438,10 +463,10 @@ func TestUnsubscribeDropsPendingEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.Tick(ctx)
-	if e.Unsubscribe("b", sub.ID) {
+	if ended, _ := e.Unsubscribe("b", sub.ID); ended {
 		t.Fatal("another owner ended the watch")
 	}
-	if !e.Unsubscribe("a", sub.ID) {
+	if ended, _ := e.Unsubscribe("a", sub.ID); !ended {
 		t.Fatal("unsubscribe failed")
 	}
 	sink.answer = Ready
@@ -639,5 +664,189 @@ func TestAnotherErrorBetweenGoneReadsRestartsTheConfirmation(t *testing.T) {
 	e.Tick(ctx)
 	if len(sink.told) != 0 {
 		t.Fatalf("a good read did not reset: %v", sink.told)
+	}
+}
+
+// #5503: OnRead hears of every successful read that made a view, with how long ago the read
+// began, and of nothing else (a failed read, or a source with no view).
+func TestOnReadReportsViewsOfSuccessfulReadsWithTheirAge(t *testing.T) {
+	src := &fakeSource{hint: Hint{After: time.Minute, View: &SubjectView{Title: "t", State: ViewOpen, Head: "abc"}}}
+	e, _, c := newTestEngine(src, &fakeSink{answer: Ready})
+	type seen struct {
+		source string
+		id     SubjectID
+		v      SubjectView
+		age    time.Duration
+	}
+	var got []seen
+	e.OnRead = func(source string, id SubjectID, v SubjectView, age time.Duration) {
+		got = append(got, seen{source, id, v, age})
+	}
+	if _, err := e.Subscribe(context.Background(), Request{Owner: "a", Source: "fake", Ref: "o/r#1", Types: []string{"pr.checks.*"}}); err != nil {
+		t.Fatal(err)
+	}
+	src.onPoll = func() { c.t = c.t.Add(3 * time.Second) } // the provider answers 3 s after the read began
+	e.Tick(context.Background())
+	if len(got) != 1 || got[0].source != "fake" || got[0].id != "fake:o/r#1" || got[0].v.Head != "abc" || got[0].age < 3*time.Second {
+		t.Fatalf("OnRead = %+v, want one report of the view with an age of at least 3s", got)
+	}
+	// A failed read, and a read with no view, report nothing.
+	got = nil
+	src.err = errors.New("boom")
+	c.t = c.t.Add(time.Hour)
+	e.Tick(context.Background())
+	src.err, src.hint.View = nil, nil
+	c.t = c.t.Add(time.Hour)
+	e.Tick(context.Background())
+	if len(got) != 0 {
+		t.Fatalf("OnRead = %+v after a failed read and a view-less one", got)
+	}
+}
+
+// judgeSource is a fakeSource and a StaleJudge: a watch's Resolve gets the seed next, and an
+// event is stale for a watch made during the read when that seed is "stale".
+type judgeSource struct {
+	fakeSource
+	next string
+}
+
+func (j *judgeSource) Resolve(_ context.Context, ref, _ string) (Resolved, error) {
+	seed, _ := json.Marshal(j.next)
+	return Resolved{Subject: SubjectID("fake:" + ref), Seed: seed}, nil
+}
+
+func (*judgeSource) Stale(_ Event, _, seed json.RawMessage) bool { return string(seed) == `"stale"` }
+
+// Poll fails a read sent after its deadline.
+func (j *judgeSource) Poll(ctx context.Context, id SubjectID, cur json.RawMessage, want []string) ([]Event, json.RawMessage, Hint, error) {
+	evs, out, hint, err := j.fakeSource.Poll(ctx, id, cur, want)
+	if ctx.Err() != nil {
+		return nil, cur, Hint{}, ctx.Err()
+	}
+	return evs, out, hint, err
+}
+
+// onceSource tells each event once and then forgets it, the way a cursor consumes a resolved
+// incident or a lifted usage limit: the next read does not report it again.
+type onceSource struct {
+	fakeSource
+	queued []Event
+}
+
+func (o *onceSource) Poll(ctx context.Context, id SubjectID, raw json.RawMessage, want []string) ([]Event, json.RawMessage, Hint, error) {
+	_, _, hint, err := o.fakeSource.Poll(ctx, id, raw, want)
+	var told int
+	_ = json.Unmarshal(raw, &told)
+	evs := o.queued[min(told, len(o.queued)):]
+	out, _ := json.Marshal(len(o.queued))
+	return evs, out, hint, err
+}
+
+// duringRead runs do while the next read is in flight, after the source has its answer.
+func duringRead(f *fakeSource, do func()) {
+	f.onPoll = func() {
+		f.onPoll = nil
+		do()
+	}
+}
+
+func watchFor(t *testing.T, e *Engine, owner, ref string, types ...string) Subscription {
+	t.Helper()
+	sub, err := e.Subscribe(context.Background(), Request{Owner: owner, Source: "fake", Ref: ref, Types: types, Until: UntilDeadline})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sub
+}
+
+func TestAReadInFlightTellsAWatchMadeDuringItOnlyWhatItsSourceDoesNotShowStale(t *testing.T) {
+	for _, seed := range []string{"stale", "fresh"} {
+		src := &judgeSource{fakeSource: fakeSource{events: []Event{ev("pr.merged", "m1")}, hint: Hint{After: time.Hour}}}
+		sink := &fakeSink{answer: Ready}
+		e, _, c := newTestEngine(src, sink)
+		ctx := context.Background()
+		watchFor(t, e, "a", "o/r#1", "pr.merged")
+		duringRead(&src.fakeSource, func() {
+			src.next = seed
+			watchFor(t, e, "b", "o/r#1", "pr.merged")
+		})
+		e.Tick(ctx)
+		want := "a:pr.merged:m1,b:pr.merged:m1"
+		if seed == "stale" {
+			want = "a:pr.merged:m1"
+		}
+		if strings.Join(sink.told, ",") != want {
+			t.Fatalf("%s: told = %v, want %s", seed, sink.told, want)
+		}
+		if got := e.List("b"); len(got) != 1 || !got[0].NextPoll.Equal(c.t.Add(time.Hour)) {
+			t.Fatalf("%s: the subject keeps the read's schedule: %+v", seed, got)
+		}
+		// Its own read tells it what holds then; a watch made before the read never asks the judge.
+		c.add(time.Hour)
+		e.Tick(ctx)
+		if strings.Join(sink.told, ",") != "a:pr.merged:m1,b:pr.merged:m1" {
+			t.Fatalf("%s: told = %v", seed, sink.told)
+		}
+	}
+}
+
+func TestAWatchMadeBeforeItsSubjectsReadIsSentIsNotLate(t *testing.T) {
+	src := &judgeSource{fakeSource: fakeSource{events: []Event{ev("pr.merged", "m1")}, hint: Hint{After: time.Hour}}}
+	sink := &fakeSink{answer: Ready}
+	e, _, _ := newTestEngine(src, sink)
+	watchFor(t, e, "a", "o/r#1", "pr.merged")
+	watchFor(t, e, "c", "o/r#2", "pr.merged")
+	// o/r#2 is due in this tick but read after o/r#1: b's watch exists when its read is sent.
+	duringRead(&src.fakeSource, func() {
+		src.next = "stale"
+		watchFor(t, e, "b", "o/r#2", "pr.merged")
+	})
+	e.Tick(context.Background())
+	if len(sink.told) != 3 || src.polls != 2 {
+		t.Fatalf("told = %v polls = %d, want b told by the read sent after its watch", sink.told, src.polls)
+	}
+}
+
+func TestAnotherSourcesReadInFlightIsMatchedAgainstAWatchMadeDuringIt(t *testing.T) {
+	src := &onceSource{fakeSource: fakeSource{hint: Hint{After: time.Hour}}}
+	sink := &fakeSink{answer: Ready}
+	e, _, _ := newTestEngine(src, sink)
+	watchFor(t, e, "a", "o/r#1", "pr.merged")
+	duringRead(&src.fakeSource, func() {
+		watchFor(t, e, "b", "o/r#1", "pr.merged")
+		src.queued = []Event{ev("pr.merged", "m1")} // after b's watch; the read consumes it
+	})
+	e.Tick(context.Background())
+	if strings.Join(sink.told, ",") != "a:pr.merged:m1,b:pr.merged:m1" {
+		t.Fatalf("told = %v, want both: the cursor consumed the event", sink.told)
+	}
+}
+
+// A read is sent without waiting for the engine's lock, which a store write can hold: the tick's
+// deadline is not spent on it.
+func TestAReadIsSentWithoutWaitingForTheEnginesLock(t *testing.T) {
+	src := &judgeSource{fakeSource: fakeSource{events: []Event{ev("pr.merged", "m1")}, hint: Hint{After: time.Hour}}}
+	sink := &fakeSink{answer: Ready}
+	e, _, _ := newTestEngine(src, sink)
+	watchFor(t, e, "a", "o/r#1", "pr.merged")
+	watchFor(t, e, "c", "o/r#2", "pr.merged")
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	released := make(chan struct{})
+	duringRead(&src.fakeSource, func() {
+		held := make(chan struct{})
+		go func() {
+			defer close(released)
+			e.mu.Lock()
+			close(held)
+			time.Sleep(300 * time.Millisecond) // past the tick's deadline
+			e.mu.Unlock()
+		}()
+		<-held
+	})
+	e.Tick(ctx)
+	<-released
+	if src.polls != 2 || len(sink.told) != 2 {
+		t.Fatalf("polls = %d told = %v, want both subjects read and told", src.polls, sink.told)
 	}
 }

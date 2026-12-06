@@ -21,6 +21,8 @@ import { chatList } from "../chat/api.ts";
 import { openAssistantDraft } from "../chat/open.ts";
 import { useUIStateStore } from "../../core/store/uiState.ts";
 import { AGENTS, MEMBER_DEFAULT_AGENTS, agentOf, loginExpired } from "../../agents/registry.ts";
+import { kindLaunchable } from "../../agents/launchAccess.ts";
+import { useMemberCatalog } from "../settings/credentials/memberCatalog.ts";
 import type { ConnectionsStatus } from "../../types/session.ts";
 
 // The flagship builtin assistant (workspace/agent/assistants.go: afAssistantID).
@@ -51,6 +53,10 @@ function useGuideState(): GuideState {
   const openSettings = useSettingsUI((s) => s.openSettings);
   const connKey = useSettingsUI((s) => s.connTick);
   const [conns, setConns] = useState<ConnectionsStatus | null>(null);
+  // Which harnesses the credential policy lets this member launch (ADR 0138 D10a). Until the
+  // catalogue answers (or when it cannot be vouched for) the step falls back to the login check
+  // alone: the step is a hint, and the Agent refuses a forbidden create regardless.
+  const { kinds } = useMemberCatalog(wsState === "running");
 
   useEffect(() => {
     let alive = true;
@@ -69,7 +75,10 @@ function useGuideState(): GuideState {
     gitOk: !!(conns?.github?.connected || conns?.bitbucket?.connected),
     // Any kind a tenant may name completes the step, judged by the registry's own launch
     // predicate: a tenant that names Cursor must not leave its members stuck after connecting it.
-    agentOk: MEMBER_DEFAULT_AGENTS.some((k) => AGENTS[k].available({ conns }) && !loginExpired(k, conns)),
+    agentOk: MEMBER_DEFAULT_AGENTS.some(
+      (k) =>
+        (kinds ? kindLaunchable(k, { conns }, kinds) : AGENTS[k].available({ conns })) && !loginExpired(k, conns),
+    ),
     conns,
     startWs,
     openStart,
@@ -86,7 +95,7 @@ interface Step {
 
 function StepRow({ s, next }: { s: Step; next: boolean }) {
   return (
-    <li className={"onboard-step" + (s.done ? " done" : "") + (next ? " next" : "")}>
+    <li className={"onboard-step" + (s.done ? " onboard-step--done" : "") + (next ? " next" : "")}>
       <span className="onboard-mark">
         <Icon name={s.done ? "pass-filled" : next ? "arrow-right" : "circle-large-outline"} />
       </span>
@@ -96,7 +105,7 @@ function StepRow({ s, next }: { s: Step; next: boolean }) {
       </span>
       {s.cta && (
         <button
-          className={"onboard-cta" + (next ? " primary" : "")}
+          className={"onboard-cta" + (next ? " primary onboard-cta--primary" : "")}
           disabled={s.cta.disabled}
           title={s.cta.title}
           onClick={s.cta.on}
@@ -159,7 +168,7 @@ function GuideBody({ g, onNavigate }: { g: GuideState; onNavigate?: () => void }
       // Connecting runs through the in-container Agent, so it needs the workspace up.
       cta: g.agentOk
         ? null
-        : { text: tr("onb.connect"), icon: "plug", disabled: !g.running, title: wsFirst, on: after(() => g.openSettings("agents")) },
+        : { text: tr("onb.connect"), icon: "plug", disabled: !g.running, title: wsFirst, on: after(() => g.openSettings("credentials")) },
     },
   ];
   const dev: Step[] = [
@@ -197,7 +206,7 @@ function GuideBody({ g, onNavigate }: { g: GuideState; onNavigate?: () => void }
         ))}
       </ol>
       <div className="onboard-div">{tr("onb.which_start")}</div>
-      <div className={"onboard-tiles" + (tilesHot ? " hot" : "")}>
+      <div className={"onboard-tiles" + (tilesHot ? " onboard-tiles-hot" : "")}>
         <div className="onboard-tile">
           <span className="onboard-tile-ic">
             <Icon name="comment-discussion" />
@@ -205,7 +214,7 @@ function GuideBody({ g, onNavigate }: { g: GuideState; onNavigate?: () => void }
           <span className="onboard-tile-title">{tr("onb.tile_chat_title")}</span>
           <span className="onboard-tile-desc">{tr("onb.tile_chat_desc")}</span>
           <button
-            className={"onboard-cta" + (tilesHot ? " primary" : "")}
+            className={"onboard-cta" + (tilesHot ? " primary onboard-cta--primary" : "")}
             disabled={!setupDone}
             title={setupDone ? undefined : tr("onb.chat_needs_setup")}
             onClick={after(() => openAssistantDraft(AF_ASSISTANT_ID))}
@@ -213,7 +222,7 @@ function GuideBody({ g, onNavigate }: { g: GuideState; onNavigate?: () => void }
             <Icon name="comment" /> {tr("onb.start_chat")}
           </button>
         </div>
-        <div className={"onboard-tile" + (track === "dev" ? " on" : "")}>
+        <div className={"onboard-tile" + (track === "dev" ? " onboard-tile--on" : "")}>
           <span className="onboard-tile-ic">
             <Icon name="repo" />
           </span>
@@ -288,7 +297,7 @@ export function SetupCard({ setup }: { setup: SetupState }) {
   const tr = useT();
   if (!setup.show) return null;
   return (
-    <section className="onboard-scope onboard-card home-setup">
+    <section className="onboard-scope ui-bare-btns onboard-card home-setup">
       <div className="onboard-title">{tr("onb.welcome")}</div>
       <div className="onboard-sub">{tr("onb.welcome_sub")}</div>
       <GuideBody g={setup.g} />
@@ -310,7 +319,7 @@ export function GuideModal() {
   const g = useGuideState();
   return (
     <Modal title={tr("onb.guide_title")} onClose={closeGuide} className="guide-modal">
-      <div className="ui-modal-body onboard-scope">
+      <div className="ui-modal-body onboard-scope ui-bare-btns">
         <div className="onboard-sub">{tr("onb.guide_sub")}</div>
         {g.conns !== null && <GuideBody g={g} onNavigate={closeGuide} />}
       </div>

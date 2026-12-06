@@ -1,6 +1,9 @@
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useCallback, useEffect, useState } from "react";
-import { api, apiJSON, errText } from "../../../core/api/client.ts";
+import { useApiSave } from "../parts/useApiSave.ts";
 import { useT } from "../../../lib/i18n/index.ts";
+import { checkEgress, proposeEgress } from "./mcpApi.ts";
+import { isOk } from "../api.ts";
 import { checkQuery, egressLevel, hostOf } from "./egressCheck.ts";
 import type { EgressCheck } from "./egressCheck.ts";
 
@@ -28,8 +31,8 @@ export function useEgressCheck(hosts: string[]): { check: EgressCheck | null; re
       setCheck(null);
       return;
     }
-    api("api/egress/check?" + checkQuery(key.split(",")))
-      .then((d) => setCheck(d && !d.error ? (d as EgressCheck) : null))
+    checkEgress(checkQuery(key.split(",")))
+      .then((d) => setCheck(isOk(d) ? d : null))
       .catch(() => setCheck(null));
   }, [key]);
 
@@ -46,50 +49,54 @@ export function useEgressCheck(hosts: string[]): { check: EgressCheck | null; re
  * EgressNote renders the warning for one MCP server URL, with the request form when the
  * member can act. `defaultReason` is prefilled into the reason box so the approving admin
  * gets context ("which MCP server is this for") without the member having to type it.
+ *
+ * `distributed` marks a definition the tenant distributed, shown on a member's list. Its host is
+ * the tenant administrator's to get allowed (the distribution screen warns them and offers the
+ * request), so the member is told only when it actually cannot connect, with no request button.
  */
 export function EgressNote({
   url,
   check,
   defaultReason,
   onProposed,
+  distributed,
 }: {
   url?: string;
   check: EgressCheck | null;
   defaultReason?: string;
   onProposed: () => void;
+  distributed?: boolean;
 }) {
   const tr = useT();
   const host = hostOf(url);
   const level = egressLevel(check, host);
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
-  const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  const { saving: busy, save: propose } = useApiSave(proposeEgress);
 
   if (level === "none") return null;
+  if (distributed) {
+    // A pending request does not connect either while egress is enforced.
+    const cannot = level === "blocked" || (level === "pending" && !!check?.enforce);
+    return cannot ? <p className="ps-note ps-note-warn egress-mcp-note">{tr("mcp.egress_blocked_distributed", { host })}</p> : null;
+  }
   if (level === "pending") {
     return <p className="ps-note egress-mcp-note">{tr("mcp.egress_pending", { host })}</p>;
   }
 
   const send = async () => {
-    setBusy(true);
     setErr("");
-    try {
-      const d = await apiJSON("api/egress/propose", "POST", {
-        entry: host,
-        reason: reason.trim() || defaultReason || "",
-      });
-      if (d && d.error) {
-        setErr(tr("mcp.egress_propose_failed", { msg: errText(d.error) }));
-        return;
-      }
-      setOpen(false);
-      // Re-check rather than assuming: the CP may answer "already active", in which case
-      // the right outcome is the warning disappearing, not a "requested" message.
-      onProposed();
-    } finally {
-      setBusy(false);
+    const r = await propose(host, reason.trim() || defaultReason || "");
+    if (r.status === "failed") {
+      setErr(tr("mcp.egress_propose_failed", { msg: r.error }));
+      return;
     }
+    if (r.status === "busy") return;
+    setOpen(false);
+    // Re-check rather than assuming: the CP may answer "already active", in which case
+    // the right outcome is the warning disappearing, not a "requested" message.
+    onProposed();
   };
 
   return (
@@ -97,7 +104,7 @@ export function EgressNote({
       <div>{level === "blocked" ? tr("mcp.egress_blocked", { host }) : tr("mcp.egress_would_block", { host })}</div>
       {open ? (
         <div className="egress-mcp-ask">
-          <input
+          <input {...NO_AUTOFILL}
             className="cinput"
             placeholder={tr("mcp.egress_reason_ph")}
             value={reason}

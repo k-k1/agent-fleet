@@ -13,6 +13,7 @@
 // mirror's battery measurements are the precedent. The status is read once per mount and on
 // the manual refresh; it does not change on its own except for `warm`, which the job phases
 // already report.
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -60,7 +61,7 @@ import { JobList } from "./parts/JobList.tsx";
 import { ResultCards, TrialSlot, resultsOf, type ResultItem } from "./parts/ResultCards.tsx";
 import { DraftBar } from "./parts/DraftBar.tsx";
 import { pressBlocked, useArrivals, useChatMark, useUnseenCount } from "./loop.ts";
-import { AttachAgentModal, type AttachOpts } from "./parts/AttachAgentModal.tsx";
+import { AttachAgentModal, type AttachDone, type AttachOpts } from "./parts/AttachAgentModal.tsx";
 import { DraftLog } from "./parts/DraftLog.tsx";
 import { KnowledgeMemo } from "./parts/KnowledgeMemo.tsx";
 import { StudioAgent } from "./parts/StudioAgent.tsx";
@@ -129,7 +130,7 @@ function LegacyPane({ paneId, headerActions }: { paneId: string; headerActions?:
   return (
     <div className="igen">
       <ViewHead actions={headerActions}>
-        <span className="view-title">
+        <span className="view-title igen-view-title">
           <Icon name="wand" /> {tr("imggen.title")}
         </span>
       </ViewHead>
@@ -473,7 +474,7 @@ function StudioPane({
   }, []);
 
   const attach = useCallback(
-    async (o: AttachOpts): Promise<boolean> => {
+    async (o: AttachOpts): Promise<AttachDone> => {
       // Prompts are written for a model (revision 9): the dialog picks one and will not start
       // without it, and attachAgent writes it into the studio before the persona is read.
       const cur = studio.studio;
@@ -493,7 +494,7 @@ function StudioPane({
         if (r.studioId !== studioId) openStudio(r.studioId);
         else void studio.reload();
       }
-      return !!r.session;
+      return r.session ? true : r.spaceRefused ? "space_refused" : false;
     },
     [studioId, draft, provider, attachOpen, studio, toast, tr, refreshSessions, openStudio],
   );
@@ -827,7 +828,7 @@ function StudioPane({
           </>
         }
       >
-        <span className="view-title">
+        <span className="view-title igen-view-title">
           <Icon name="wand" /> <span className="igen-title-text">{tr("imggen.title")}</span>
         </span>
         {/* The studio this pane edits (ADR 0100 decision 10), and "＋ New studio" beside it. */}
@@ -851,7 +852,7 @@ function StudioPane({
                 {tr("imggen.studio_rename")}
                 {/* Keyed by the stored title so an answer from the Agent (or another pane)
                     replaces what is shown; saved on blur or Enter, "" goes back to the date. */}
-                <input
+                <input {...NO_AUTOFILL}
                   key={studio.studio.title}
                   className="ds-input"
                   defaultValue={studio.studio.title}
@@ -900,7 +901,7 @@ function StudioPane({
                 type="button"
                 role="tab"
                 aria-selected={tab === k}
-                className={"igen-tab" + (tab === k ? " active" : "")}
+                className={"igen-tab" + (tab === k ? " igen-tab--active" : "")}
                 onClick={() => {
                   tabPicked.current = true;
                   setTab(k);

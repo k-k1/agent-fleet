@@ -1,5 +1,11 @@
 package main
 
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
 // sessionRelays are the session operations the Agent answers: lifecycle, cleanup, drive I/O,
 // transcripts, and the cloud CLI logins af-aws-exec and af-gcloud-exec start from a session.
 // Deleting a session (to the trash, ADR 0101) is audited under both of its routes: /stop is its
@@ -20,6 +26,9 @@ var sessionRelays = []agentRelay{
 	{route: "POST /api/sessions/{name}/recreate", audit: auditByName("session.recreate")},
 	{route: "GET /api/sessions/archived"},
 	{route: "POST /api/sessions/{name}/archive", audit: auditByName("session.archive")},
+	// Bulk archive of the sessions a member confirmed, each only while still stopped (#5354).
+	// Audited only when something was archived, with the archived names as the target.
+	{route: "POST /api/sessions/archive-stopped", audit: auditAs("session.archive_stopped", nil), auditIf: archivedAnyStopped, auditAnswer: archivedStoppedAudit},
 	{route: "POST /api/sessions/{name}/restore", audit: auditByName("session.restore")},
 	// Cleanup (docs/log/32): survey, per-session usage, delete-with-reclaim, and the gz
 	// safety-net archive (list/restore/purge). Proxied verbatim; also used by the MCP
@@ -28,6 +37,11 @@ var sessionRelays = []agentRelay{
 	// Per-feature usage time series (docs/log/46 P3 / ADR0029) — relayed verbatim; the
 	// Agent has already aggregated it.
 	{route: "GET /api/usage/series"},
+	// The member's own MCP tool-call counts and detail log (ADR 0149 decision 3): answered by
+	// the Agent and relayed verbatim to the workspace's owner. Never stored, its body never
+	// logged, and no admin API reaches it: tool and session names stay the member's.
+	{route: "GET /api/usage/mcp-calls"},
+	{route: "GET /api/usage/mcp-calls/{date}"},
 	// Past-session search (ADR 0110): the full-text index lives in the workspace, so the
 	// Console's search box reaches it through the relay like every other workspace read.
 	{route: "GET /api/session-search"},
@@ -176,4 +190,39 @@ var sessionRelays = []agentRelay{
 	{route: "POST /api/gcp-login/{id}/start", audit: auditGCPLogin, wrapped: true},
 	{route: "POST /api/gcp-login/profiles/{name}/start", audit: auditGCPLogin, wrapped: true},
 	{route: "POST /api/gcp-login/profiles/{name}/attempts/{attempt}/code", audit: auditGCPLogin, wrapped: true},
+}
+
+// archiveStoppedAnswer is the part of the Agent's POST /sessions/archive-stopped answer the audit
+// reads.
+type archiveStoppedAnswer struct {
+	Results []struct {
+		Name    string `json:"name"`
+		Outcome string `json:"outcome"`
+	} `json:"results"`
+	Archived int `json:"archived"`
+	Skipped  int `json:"skipped"`
+	Failed   int `json:"failed"`
+}
+
+// archivedAnyStopped holds the audit until the answer says at least one session was archived: a
+// batch that skipped every session changed nothing.
+func archivedAnyStopped(body []byte) bool {
+	var out archiveStoppedAnswer
+	return json.Unmarshal(body, &out) == nil && out.Archived > 0
+}
+
+// archivedStoppedAudit names the archived sessions (space-separated, each only in the session
+// slug's shape) and carries the three counts as the detail.
+func archivedStoppedAudit(body []byte) (target, detail string) {
+	var out archiveStoppedAnswer
+	if json.Unmarshal(body, &out) != nil {
+		return "", "unknown"
+	}
+	var names []string
+	for _, r := range out.Results {
+		if r.Outcome == "archived" && auditSessionNameRe.MatchString(r.Name) {
+			names = append(names, r.Name)
+		}
+	}
+	return strings.Join(names, " "), fmt.Sprintf("archived=%d skipped=%d failed=%d", out.Archived, out.Skipped, out.Failed)
 }

@@ -1,6 +1,7 @@
 package sessionx
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -104,6 +106,46 @@ func TestRememberCodexTUIModePersistsMirrorToggle(t *testing.T) {
 // Codex and OpenCode need an explicit bracketed-paste boundary before the submit
 // Enter. A raw send-keys -l burst leaves their paste detector active and can swallow
 // Enter, which is especially visible in create_session's first prompt delivery.
+// A paste whose buffer never loaded sent nothing to the pane: the error says so, and neither the
+// paste nor the Enter runs. One that failed at the paste may have landed, and does not.
+func TestTypeLineAndSubmitMarksAFailureBeforeAnythingWasTyped(t *testing.T) {
+	bin := t.TempDir()
+	logPath := filepath.Join(bin, "tmux.log")
+	script := `#!/bin/sh
+printf '%s\n' "$*" >> "$TMUX_TEST_LOG"
+case "$1" in
+  load-buffer) /bin/cat > /dev/null; [ -n "$FAIL_LOAD" ] && exit 1 ;;
+  paste-buffer) [ -n "$FAIL_PASTE" ] && exit 1 ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv("TMUX_TEST_LOG", logPath)
+	t.Setenv("AGENT_INPUT_SUBMIT_DELAY_MS", "0")
+	t.Setenv("AF_SESSIONS_DIR", filepath.Join(t.TempDir(), "sessions"))
+	name := "paste_fail"
+	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindCodex})
+
+	t.Setenv("FAIL_LOAD", "1")
+	err := typeLineAndSubmit(name, "%7", "first line\nsecond line")
+	if err == nil || !errors.Is(err, errPromptNotTyped) {
+		t.Fatalf("load-buffer failure = %v, want errPromptNotTyped", err)
+	}
+	got, _ := os.ReadFile(logPath)
+	if strings.Contains(string(got), "paste-buffer -p") || strings.Contains(string(got), "Enter") {
+		t.Fatalf("tmux commands after a failed load = %q, want no paste and no Enter", got)
+	}
+
+	t.Setenv("FAIL_LOAD", "")
+	t.Setenv("FAIL_PASTE", "1")
+	if err := typeLineAndSubmit(name, "%7", "first line\nsecond line"); err == nil || errors.Is(err, errPromptNotTyped) {
+		t.Fatalf("paste-buffer failure = %v, want an error that is not errPromptNotTyped", err)
+	}
+}
+
 func TestTypeLineAndSubmitUsesBracketedPasteForTUIs(t *testing.T) {
 	bin := t.TempDir()
 	logPath := filepath.Join(bin, "tmux.log")
@@ -569,7 +611,7 @@ func TestTypePromptTextSendsLeadingDashLiterally(t *testing.T) {
 		t.Fatalf("new-session: %v\n%s", err, out)
 	}
 	for _, text := range []string{"--account foo", "- item"} {
-		if err := typePromptText(name, tn, text); err != nil {
+		if err := typePromptText(name, tn, text, nil); err != nil {
 			t.Fatalf("typePromptText(%q): %v", text, err)
 		}
 		deadline := time.Now().Add(5 * time.Second)
@@ -660,5 +702,30 @@ esac
 				t.Fatalf("pasted %d bytes, want %d (head %.40q)", len(got), len(tc.want), got)
 			}
 		})
+	}
+}
+
+// injectSessionPrompt passes a failure from before anything was typed through as it is, so the
+// Agent notices that retry it do not take it for one that may have landed.
+func TestInjectSessionPromptKeepsANotTypedFailureRetryable(t *testing.T) {
+	bin := t.TempDir()
+	script := `#!/bin/sh
+case "$1" in
+  list-panes) echo "1 %7" ;;
+  load-buffer) /bin/cat > /dev/null; exit 1 ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv("AGENT_INPUT_SUBMIT_DELAY_MS", "0")
+	t.Setenv("AF_SESSIONS_DIR", filepath.Join(t.TempDir(), "sessions"))
+	name := "inject_notyped"
+	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindCodex})
+	err := injectSessionPrompt(name, "first line\nsecond line", agents.Origin{Kind: agents.OriginNotice})
+	if err == nil || !errors.Is(err, errPromptNotTyped) || errors.Is(err, errInjectTyped) {
+		t.Fatalf("inject with a failed load = %v, want errPromptNotTyped and not errInjectTyped", err)
 	}
 }

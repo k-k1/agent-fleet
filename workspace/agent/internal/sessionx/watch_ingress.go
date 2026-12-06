@@ -13,10 +13,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/branchpr"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cpurl"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/redirectpolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/watch"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/workitems"
 )
 
 // Webhook ingress, Agent side (ADR 0133 §4). The Control Plane receives provider webhooks and
@@ -190,6 +192,60 @@ func HandleWatchPoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusAccepted, watchPokeResp{Held: held})
+}
+
+// ApplyPullRequestRead is the hook of the work-item panel's detail read (#5501, #5502): it keeps
+// what the panel just read beside the matching PR cache, so the session list's chip shows it
+// (branchpr.LookupDisplay), then brings forward the next read of every live watch on that PR. The
+// poke is the same one a webhook delivery makes, so a read it causes is bounded the same way.
+//
+// The read is display-only: it never becomes the snapshot a notice is made from (see
+// branchpr.NoteRead). A Bitbucket watch poked here therefore makes its own read of the PR, with
+// the poke's freshness requirement, rather than answering from the panel's partial one; that read
+// refreshes the chip's source too. GitHub's watch reads REST itself.
+func ApplyPullRequestRead(r workitems.PRRead) {
+	read := cacheReadOf(r)
+	switch r.Provider {
+	case "github":
+		sessionPRs.NoteRead(r.Repo, r.Number, read)
+		watchEngine().PokeMatching("github", watch.GitHubPullRequest(r.Repo, r.Number))
+	case "bitbucket":
+		sessionBBPRs.NoteRead(r.Repo, r.Number, read)
+		watchEngine().PokeMatching("bitbucket", watch.BitbucketPullRequest(r.Repo, r.Number))
+	}
+}
+
+// cacheReadOf maps a detail read's vocabulary to the cache's: the detail's "open" / "in_progress"
+// / "done" plus Merged against "open" / "merged" / "closed", and its mergeability words.
+func cacheReadOf(r workitems.PRRead) branchpr.Read {
+	read := branchpr.Read{
+		At: r.SentAt, Title: r.Title, Draft: r.Draft, Head: r.HeadSHA,
+		ChecksRead: r.ChecksRead, Checks: r.Checks, ChecksPending: r.ChecksPending,
+		MergeableRead: r.MergeableRead, Mergeable: mergeableOfDetail(r.Mergeable),
+	}
+	switch r.State {
+	case "open", "in_progress":
+		read.State = "open"
+	case "done":
+		read.State = "closed"
+		if r.Merged {
+			read.State = "merged"
+		}
+	}
+	return read
+}
+
+// mergeableOfDetail maps the detail's "clean" / "conflict" / "unknown" to the cache's GraphQL
+// words. Anything else is "UNKNOWN": claiming MERGEABLE from a word nobody recognises is how a
+// ready-to-merge notice goes out wrongly.
+func mergeableOfDetail(m string) string {
+	switch m {
+	case "clean":
+		return "MERGEABLE"
+	case "conflict":
+		return "CONFLICTING"
+	}
+	return "UNKNOWN"
 }
 
 // watchPokeResp is POST /watch/poke's answer.

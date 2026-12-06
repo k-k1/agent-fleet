@@ -6,11 +6,15 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fleetgraph"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fsx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memconsol"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/memorelay"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memoryx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/memotidy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memreview"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionsearch"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/skillcurator"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/svnx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagesvc"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/workitems"
@@ -32,8 +36,11 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/imagegen"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitlabels"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mempressure"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usageall"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/watchhook"
 )
@@ -50,6 +57,15 @@ func buildMux() *http.ServeMux {
 	// What the workspace RUNS ON (arch / vCPU / memory / EC2 instance type). Its own route
 	// rather than a part of the stats above: this does not change while the container lives.
 	mux.HandleFunc("GET /workspace/machine", handleWorkspaceMachine)
+	// The mem-pressure series' one-minute windows after a cursor, for the CP's per-member usage
+	// history (ADR 0139 decision 3). CP-only, like the two above.
+	mux.HandleFunc("GET /workspace/usage-windows", mempressure.HandleWindows)
+	// Tenant definitions' MCP tool-call totals per date, for the CP's collection (ADR 0149
+	// decision 4). CP-only, like the three above.
+	mux.HandleFunc("GET /workspace/mcp-calls", mcpreg.HandleMeterReport)
+	// The CP's stored totals a report came in below: the counter's store went back (ADR 0149
+	// decision 5). CP-only, like the pull above.
+	mux.HandleFunc("PUT /workspace/mcp-calls/collected", mcpreg.HandleMeterCollected)
 	mux.HandleFunc("GET /sessions", sessionx.HandleListSessions)
 	mux.HandleFunc("GET /sessions/catalog", sessionx.HandleSessionCatalog)
 	// Fleet session graph (ADR 0096 decision 7): lanes = sessions, x = time. CP allowlist
@@ -66,8 +82,9 @@ func buildMux() *http.ServeMux {
 	mux.Handle("POST /work-items/comment", memberorigin.Require(workitems.WorkItemCommentMaxRequest, http.HandlerFunc(workitems.HandleWorkItemsComment)))
 	// One pull request, read live because a member opened its panel (docs/log/80 §80.24).
 	// Relayed by the CP like the comment above, and like it, only ever on a human's action —
-	// the timer-driven job is /work-items/fetch.
-	mux.HandleFunc("POST /work-items/detail", workitems.HandleWorkItemsDetail)
+	// the timer-driven job is /work-items/fetch. A pull request read here also pokes the watches
+	// on it (#5501).
+	mux.HandleFunc("POST /work-items/detail", workitems.WorkItemsDetailHandler(sessionx.ApplyPullRequestRead))
 	// The second write-back (ADR 0061, 2026-10-25 note on #2632): merge a GitHub pull request.
 	// AGENT_TOKEN is in every session's shell, so "no MCP tool" does not keep an agent out: the
 	// route takes only a request the CP marked as the workspace's own member's confirm press
@@ -109,6 +126,10 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /sessions/{name}/route-switch", sessionx.HandleSessionRouteSwitch)
 	mux.HandleFunc("POST /sessions/{name}/stop", sessionx.HandleStopSession)
 	mux.HandleFunc("POST /sessions/{name}/halt", sessionx.HandleHaltSession)
+	// Retire (ADR 0137 §6): end what would start the session again and everything it started, then
+	// stop them all. Called by the Control Plane, which needs the same path registered; there is
+	// no MCP tool, so a session cannot retire another.
+	mux.HandleFunc("POST /sessions/{name}/retire", sessionx.HandleSessionRetire)
 	mux.HandleFunc("POST /sessions/{name}/recreate", sessionx.HandleRecreateSession)
 	mux.HandleFunc("GET /sessions/archived", sessionx.HandleListArchived)
 	mux.HandleFunc("GET /sessions/usage", sessionx.HandleSessionsUsage)
@@ -119,6 +140,16 @@ func buildMux() *http.ServeMux {
 	// Per-feature usage time series (docs/log/46 P3 / ADR0029), aggregated server-side.
 	// control-plane/routes.go needs the same path registered: the CP is an explicit allowlist.
 	mux.HandleFunc("GET /usage/series", usagesvc.HandleSeries)
+	// The member's own MCP tool-call counts and detail log, every definition (ADR 0149 decision 3).
+	// The CP relays them verbatim to the owner only (relays_sessions.go), never to an admin.
+	// no-store: the CP passes the Agent's headers on, and one /api URL answers each member and
+	// tenant with their own counts.
+	mux.Handle("GET /usage/mcp-calls", noStoreHandler(http.HandlerFunc(mcpreg.HandleMeterView)))
+	mux.Handle("GET /usage/mcp-calls/{date}", noStoreHandler(http.HandlerFunc(mcpreg.HandleMeterViewDate)))
+	// The masked account names of the subscription limit history (ADR 0148 decision 2). They name
+	// accounts, so only the CP's own route may ask, after its owner, membership and board checks.
+	// no-store is set outside the signature check so a refused call is not cacheable either.
+	mux.Handle("GET /usage/account-labels", noStoreHandler(memberorigin.Require(1<<10, http.HandlerFunc(limitlabels.Handle))))
 	mux.HandleFunc("GET /sessions/cleanup", sessionx.HandleSessionsCleanup)
 	mux.HandleFunc("DELETE /sessions/{name}", handleDeleteSession)
 	// Cleanup archive (docs/log/32): the gz safety net for destructive tidy-up.
@@ -169,6 +200,8 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /sessions/{name}/spend-cap", sessionx.HandleSessionSpendCap)
 	mux.HandleFunc("GET /sessions/{name}/spend", sessionx.HandleSessionSpend)
 	mux.HandleFunc("POST /sessions/{name}/archive", sessionx.HandleArchiveSession)
+	// Bulk archive that never stops a session: each one is archived only while still stopped (#5354).
+	mux.HandleFunc("POST /sessions/archive-stopped", sessionx.HandleArchiveStopped)
 	mux.HandleFunc("POST /sessions/{name}/restore", sessionx.HandleRestoreSession)
 	// Programmatic drive I/O for the MCP tools (docs/0006 P3-6 E).
 	mux.HandleFunc("POST /sessions/{name}/input", sessionx.HandleSessionInput)
@@ -246,6 +279,20 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /memos/paste-image", handleMemoPasteImage)
 	mux.HandleFunc("GET /memos/images/{file}", handleMemoPastedImage)
 	mux.HandleFunc("POST /memos/images/gc", handleMemoImageGC)
+	// The memo tools' relay (ADR 0137 §3): list_memos, add_memo and update_memo call these, and
+	// the Agent stamps the calling session on a create. Called from inside the workspace only;
+	// the CP relays none of them.
+	mux.HandleFunc("GET /memos", memorelay.HandleList)
+	mux.HandleFunc("POST /memos", memorelay.HandleCreate)
+	mux.HandleFunc("PATCH /memos/{id}", memorelay.HandleUpdate)
+	// defer_queue_item's relay: the queue run of the calling session hands its message back.
+	mux.HandleFunc("POST /memos/defer", memorelay.HandleDefer)
+	// A queue's tidy run (ADR 0137 §8): the one deny-all model call over the pending notes. The
+	// Control Plane's dispatcher calls it directly; no browser relay exists for it.
+	mux.HandleFunc("POST /memos/tidy", memotidy.HandleTidy)
+	// A queue delivery's PR snapshot (ADR 0137, addendum 2026-11-19, part A step 2): the dispatcher
+	// asks it, after the delivery closed, before it fires a message that waits for that delivery.
+	mux.HandleFunc("POST /memos/pr-snapshot", sessionx.HandleQueuePRSnapshot)
 	mux.HandleFunc("GET /sessions/{name}/status", sessionx.HandleSessionStatus)
 	mux.HandleFunc("GET /sessions/{name}/output", sessionx.HandleSessionOutput)
 	mux.HandleFunc("GET /sessions/{name}/ssm-login", sessionx.HandleSSMLoginStatus)
@@ -279,6 +326,8 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /sessions/{name}/start", sessionx.HandleStartSession)
 	// Structured transcript (role + text + timestamp) for the Console chat view.
 	mux.HandleFunc("GET /sessions/{name}/messages", sessionx.HandleSessionMessages)
+	// The same window slimmed to what a memo delivery's last-answer read uses (no tool bodies).
+	mux.HandleFunc("GET /sessions/{name}/answer-turns", sessionx.HandleSessionAnswerTurns)
 	// The whole conversation as one Markdown file, for download (#2183).
 	mux.HandleFunc("GET /sessions/{name}/export", sessionx.HandleSessionExport)
 	// Session-side MCP may propose the prompt for a follow-up session. Creation itself
@@ -396,6 +445,14 @@ func buildMux() *http.ServeMux {
 	// Unlike clone / svn checkout it is synchronous — it touches no network, so making it a
 	// job would buy nothing.
 	mux.HandleFunc("POST /repos/init", gitx.HandleInitRepo)
+	// Spaces (ADR 0142): folders under ~/spaces where agents run without a repository. A create
+	// names an existing space or asks for a new one through POST /sessions' "space" field; this
+	// lists them, makes an empty one, renames one's display name (never its folder) and deletes one
+	// through the trash with its sessions.
+	mux.HandleFunc("GET /spaces", spacex.HandleList)
+	mux.HandleFunc("POST /spaces", spacex.HandleCreate)
+	mux.HandleFunc("PATCH /spaces/{folder}", spacex.HandleRename)
+	mux.HandleFunc("DELETE /spaces/{folder}", handleDeleteSpace)
 	// Repository import jobs (docs/log/78). clone / svn checkout answer 202 and move here;
 	// progress and outcome are observed through this list. DELETE aborts a running job and
 	// marks a finished one as read.
@@ -434,6 +491,11 @@ func buildMux() *http.ServeMux {
 	// Launch prompt templates (repo launch modal): .claude/commands, .claude/skills,
 	// .agent-fleet/launch-prompts.md — aggregated read-only from the working copy.
 	mux.HandleFunc("GET /repos/{name}/prompt-templates", handleRepoPromptTemplates)
+	// The memo queue settings file as committed on origin's default branch (#4881). The Control
+	// Plane asks for it and parses it; never the working tree.
+	mux.HandleFunc("GET /repos/{name}/autorun-file", gitx.HandleAutorunFile)
+	// The file a category's instruction_file names, from the commit the settings file was read at.
+	mux.HandleFunc("GET /repos/{name}/autorun-file/instruction", gitx.HandleAutorunInstruction)
 	// The launch modal's skill picker: the mirror's list for a session not started yet
 	// (?kind=, ?subdir=). Registered in control-plane/routes.go too.
 	mux.HandleFunc("GET /repos/{name}/skills", sessionx.HandleRepoSkills)
@@ -518,6 +580,7 @@ func buildMux() *http.ServeMux {
 	// Every chip above (and agy's) in one response, for the WS bar's single poll (#3127).
 	mux.HandleFunc("GET /usage/all", usageall.Handle)
 	mux.HandleFunc("GET /codex/settings", codex.HandleSettingsGet)
+	mux.HandleFunc("GET /codex/launch-defaults", codex.HandleLaunchDefaultsGet)
 	mux.HandleFunc("PUT /codex/settings", codex.HandleSettingsPut)
 	// codex / opencode rtk toggle (durable pref → on-disk artifacts) — Console.
 	mux.HandleFunc("GET /agents/rtk", handleAgentRTKGet)
@@ -534,6 +597,8 @@ func buildMux() *http.ServeMux {
 	// The kind catalog (#1077): every registered kind with its caps, for the CP and Console
 	// to derive their kind lists from.
 	mux.HandleFunc("GET /agents/kinds", handleAgentKinds)
+	// The credential policy this Workspace holds and whether it is confirmed (ADR 0138 D12).
+	mux.HandleFunc("GET /route-policy", routepolicy.HandleState)
 	// Agent memory version control (docs/log/39 / ADR 0022 P1-P3): snapshots claude/codex
 	// memory md into a bare repo, giving history, diffs, rollback to a chosen point and
 	// transfer between environments.
@@ -620,6 +685,16 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /agents/memory/entries/lint-apply", memoryx.HandleAgentMemoryLintApply)
 	mux.HandleFunc("GET /agents/memory/entries/lint-terms", memoryx.HandleAgentMemoryLintTerms)
 	mux.Handle("POST /agents/memory/entries/lint-terms", memberorigin.Require(memoryx.MemberWriteMaxRequest, http.HandlerFunc(memoryx.HandleAgentMemoryLintTermsSave)))
+	// Promotion candidates (ADR 0130 decision 11): read-only, like the lint report it builds on.
+	mux.HandleFunc("GET /agents/memory/entries/promotion-candidates", memoryx.HandleAgentMemoryPromoteCandidates)
+	// The proposed change for one candidate writes nothing (it runs the repository's pre-commit
+	// hook in a throwaway clone); the supersede by the merged document is the member's, behind the mark.
+	mux.HandleFunc("POST /agents/memory/entries/promotion-proposal", memoryx.HandleAgentMemoryPromoteProposal)
+	mux.Handle("POST /agents/memory/entries/supersede-document", memberorigin.Require(memoryx.MemberWriteMaxRequest, http.HandlerFunc(memoryx.HandleAgentMemorySupersedeDocument)))
+	// The repairs of a document target lint reports (moved, heading gone, merge reverted): re-point
+	// it, or revert the supersede. The member's, behind the mark.
+	mux.Handle("POST /agents/memory/entries/document-retarget", memberorigin.Require(memoryx.MemberWriteMaxRequest, http.HandlerFunc(memoryx.HandleAgentMemoryDocumentRetarget)))
+	mux.Handle("POST /agents/memory/entries/document-restore", memberorigin.Require(memoryx.MemberWriteMaxRequest, http.HandlerFunc(memoryx.HandleAgentMemoryDocumentRestore)))
 	mux.HandleFunc("GET /agents/memory/entries/member-latest", memoryx.HandleAgentMemoryMemberLatest)
 	mux.HandleFunc("GET /agents/memory/entries/member-forgotten", memoryx.HandleAgentMemoryMemberForgotten)
 	// The member's purge of one memory's past revisions from the history (#1982): a read-only
@@ -707,9 +782,18 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("GET /mcp-servers/{id}/oauth", mcpx.HandleOAuthStatus)
 	mux.HandleFunc("DELETE /mcp-servers/{id}/oauth", mcpx.HandleOAuthDisconnect)
 	mux.HandleFunc("PUT /mcp-servers/{id}/oauth/client", mcpx.HandleOAuthClient)
+	// Calls the relay holds for a person's confirmation (ADR 0146 decision 6). The answer takes
+	// the member-origin mark (an agent must not confirm its own call), so its path is literal and
+	// the call's id is in the body.
+	mux.Handle("GET /mcp-elicitations", memberorigin.Require(1<<10, http.HandlerFunc(mcpx.HandleElicitationsGet)))
+	mux.Handle("POST /mcp-elicitations/answer", memberorigin.Require(mcpx.ElicitAnswerMaxRequest, http.HandlerFunc(mcpx.HandleElicitationAnswer)))
 
 	// Connections — per-user provider credentials (git tokens; Claude in Stage 3).
 	mux.HandleFunc("GET /connections", handleConnectionsGet)
+	// Stored credentials the credential policy forbids (ADR 0138 D14a): a count and a token, and
+	// the member's confirmed removal of exactly those.
+	mux.HandleFunc("GET /connections/unusable", handleUnusableGet)
+	mux.Handle("POST /connections/unusable/remove", memberorigin.Require(unusableRemoveMaxRequest, http.HandlerFunc(handleUnusableRemove)))
 	mux.HandleFunc("GET /connections/git/{host}/repos", gitx.HandleListRemoteRepos)
 	mux.HandleFunc("GET /connections/git/{host}/branches", gitx.HandleListRemoteBranches)
 	mux.HandleFunc("PUT /connections/git/{host}", handlePutGitConn)
@@ -739,6 +823,8 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("PUT /connections/lcpp", handlePutLcppConn)
 	mux.HandleFunc("DELETE /connections/lcpp", handleDeleteLcppConn)
 	mux.HandleFunc("POST /connections/lcpp/check", handleCheckLcppConn)
+	mux.HandleFunc("PUT /connections/custom-api", handlePutCustomAPIConn)
+	mux.HandleFunc("DELETE /connections/custom-api", handleDeleteCustomAPIConn)
 	mux.HandleFunc("POST /connections/claude/start", claude.HandleStart)
 	mux.HandleFunc("POST /connections/claude/complete", claude.HandleComplete)
 	mux.HandleFunc("DELETE /connections/claude", claude.HandleDisconnect)
@@ -823,4 +909,12 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /connections/slack/channels", handleSlackChannels)
 
 	return mux
+}
+
+// noStoreHandler marks every answer of h, a refusal included, Cache-Control: no-store.
+func noStoreHandler(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		h.ServeHTTP(w, r)
+	})
 }

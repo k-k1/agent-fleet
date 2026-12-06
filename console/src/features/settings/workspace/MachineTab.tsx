@@ -1,14 +1,16 @@
 import { useEffect, useState } from "react";
-import { api } from "../../../core/api/client.ts";
+import { deleteCleanupLeftover, getCleanupLeftovers, getCleanupUsage, getWorkspaceMachine } from "./workspaceApi.ts";
 import { Button } from "../../../ui/Button.tsx";
 import { ConfirmDialog } from "../../../ui/ConfirmDialog.tsx";
 import { humanSize } from "../../../lib/filemeta.ts";
 import { useSettingsUI } from "../store.ts";
 import { useSessionUI } from "../../sessions/ui.ts";
 import { useWorkspaceStore } from "../../../core/store/workspace.ts";
-import { Row } from "../parts/controls.tsx";
+import { OnOff, Row } from "../parts/controls.tsx";
+import { setSetting, useSettings } from "../../../lib/settings.ts";
 import { PlaceLine, type Place } from "./machinePlace.tsx";
 import { emptyToolCache, loadToolCaches, type ToolCacheRow } from "./toolCaches.ts";
+import { BoostSection, useSizing } from "./BoostSection.tsx";
 import { HomeBreakdownSection } from "./HomeBreakdownSection.tsx";
 import { AfWorkAgeSection } from "./AfWorkAgeSection.tsx";
 import { tMaybe, useT } from "../../../lib/i18n/index.ts";
@@ -54,8 +56,8 @@ export function MachineTab() {
   useEffect(() => {
     let cancelled = false;
     setErr(false);
-    api("api/workspace/machine")
-      .then((res: any) => {
+    getWorkspaceMachine()
+      .then((res) => {
         if (cancelled) return;
         if (!res || res.error) throw new Error("");
         setD(res);
@@ -83,6 +85,8 @@ export function MachineView({ d }: { d: WsMachine }) {
   const disk = machineDisk(d);
   const next = machineNextStart(d);
   const quota = d.measured?.cpu_quota;
+  // The CP's own answer to "which box does the next start use, and why" — never recomputed here.
+  const sizing = useSizing();
 
   const gib = (bytes: number) => fmtGiB(bytes) + " GiB";
   // The source marker qualifies the number rather than judging it: "configured" is the
@@ -151,7 +155,10 @@ export function MachineView({ d }: { d: WsMachine }) {
         <p className="muted ds-note">{own ? tr("machine.note_own_box") : tr("machine.note_shared_host")}</p>
         <p className="muted ds-note">{tr("machine.note_who_changes")}</p>
       </section>
-      {d.running && <UsageSection memMax={memLimit.value} vcpu={vcpu.value} own={own} />}
+      <BoostSection sizing={sizing} />
+      {d.running && (
+        <UsageSection memMax={memLimit.value} vcpu={vcpu.value} own={own} boostable={!!sizing.d?.boost?.available} />
+      )}
       {d.running && <HomeBreakdownSection own={own} />}
       {d.running && <DiskSection />}
       {d.running && <ToolCacheSection />}
@@ -169,7 +176,7 @@ export function MachineView({ d }: { d: WsMachine }) {
 //
 // The samples come from wsStatsFeed, which keeps its own clock — see that module for why the
 // push stream alone cannot produce a moving chart.
-function UsageSection({ memMax, vcpu, own }: { memMax: number; vcpu: number; own: boolean }) {
+function UsageSection({ memMax, vcpu, own, boostable }: { memMax: number; vcpu: number; own: boolean; boostable: boolean }) {
   const tr = useT();
   const samples = useWsStatsSeries();
   const last = samples[samples.length - 1];
@@ -184,7 +191,7 @@ function UsageSection({ memMax, vcpu, own }: { memMax: number; vcpu: number; own
   const memPct = memCeil && last.memUsed != null ? (last.memUsed / memCeil) * 100 : null;
   const diskPct = last.diskTotal && last.diskUsed != null ? (last.diskUsed / last.diskTotal) * 100 : null;
   const lvl = (pct: number | null, warn: number, crit: number) =>
-    pct == null ? "" : pct >= crit ? " is-crit" : pct >= warn ? " is-warn" : "";
+    pct == null ? "" : pct >= crit ? " mu-crit" : pct >= warn ? " mu-warn" : "";
 
   return (
     <section className="ds-group">
@@ -221,7 +228,7 @@ function UsageSection({ memMax, vcpu, own }: { memMax: number; vcpu: number; own
         </div>
         <TrendChart points={samples.map((s) => ({ t: s.t, v: s.cpu }))} max={cpuCeil} spanMs={spanMs} />
       </div>
-      <PressureChart samples={samples} spanMs={spanMs} />
+      <PressureChart samples={samples} spanMs={spanMs} boostable={boostable} />
       {/* Disk is a level, not a rate: it moves in steps over hours, so a trend line of it
           says nothing a bar does not.
           The figure is a statfs of the filesystem home sits on. Only on a box of one's own is
@@ -250,10 +257,14 @@ function UsageSection({ memMax, vcpu, own }: { memMax: number; vcpu: number; own
   );
 }
 
+/** Provisional, like every ADR 0120 threshold: the `some` avg10 percentage from which the
+ *  pressure line suggests a boost. */
+const PRESSURE_BOOST_HINT_SOME10 = 20;
+
 // PressureChart — memory pressure (PSI) beside the Agent's own latency. Measurement only: no
 // threshold tints it, because the thresholds are exactly what the data is being collected to fix
 // (ADR 0120). An Agent that cannot measure it says so instead of drawing a calm line.
-function PressureChart({ samples, spanMs }: { samples: StatSample[]; spanMs: number }) {
+function PressureChart({ samples, spanMs, boostable }: { samples: StatSample[]; spanMs: number; boostable: boolean }) {
   const tr = useT();
   const last = samples[samples.length - 1]?.memPressure;
   if (!last) return null; // an Agent from before the axis: nothing to say
@@ -280,12 +291,18 @@ function PressureChart({ samples, spanMs }: { samples: StatSample[]; spanMs: num
         />
       )}
       <p className="muted ds-note">{tr("machine.pressure_note")}</p>
+      {/* ADR 0139 decision 5: where the warning of ADR 0120 will sit, the notice offers the boost
+          next to "close a session". That warning is not built yet (ADR 0120 phase 0 is measure
+          only), so this line stands in for it with a provisional level. */}
+      {boostable && last.available && (last.some10 ?? 0) >= PRESSURE_BOOST_HINT_SOME10 && (
+        <p className="ds-note boost-hint">{tr("boost.pressure_hint")}</p>
+      )}
     </div>
   );
 }
 
 // The /cleanup/usage answer (workspace/agent/cleanup_cache.go).
-interface CleanupUsage {
+export interface CleanupUsage {
   cache?: { bytes: number; files: number; parts?: ({ name: string; bytes: number; files: number } & Place)[] } & Place;
   orphans?: { ok: boolean; bytes: number; files: number; dirs: number; unjudged?: number };
   /** oldest = YYYY-MM-DD of the oldest archive; nothing in the trash expires on its own. */
@@ -316,8 +333,8 @@ function DiskSection() {
 
   useEffect(() => {
     let cancelled = false;
-    api("api/cleanup/usage")
-      .then((res: CleanupUsage & { error?: unknown }) => {
+    getCleanupUsage()
+      .then((res) => {
         if (cancelled) return;
         // An Agent older than the endpoint answers with an error or without the fields.
         if (!res || res.error || !res.cache) throw new Error("");
@@ -399,6 +416,7 @@ function DiskSection() {
 // of it, and when to pay the slower next build is the person's call.
 function ToolCacheSection() {
   const tr = useT();
+  const s = useSettings();
   // The outcome of the last "empty", said under the rows it changed.
   const [msg, setMsg] = useState("");
   const [rows, setRows] = useState<ToolCacheRow[] | null>(null);
@@ -467,6 +485,10 @@ function ToolCacheSection() {
       {msg && <p className="ds-note">{msg}</p>}
       {truncated && <p className="muted ds-note">{tr("machine.disk_truncated")}</p>}
       <p className="muted ds-note">{tr("machine.tool_note")}</p>
+      <Row label={tr("machine.go_trim_switch")}>
+        <OnOff value={s.goCacheAutoTrim} onChange={(v) => setSetting("goCacheAutoTrim", v)} />
+      </Row>
+      <p className="muted ds-note">{tr("machine.go_trim_note")}</p>
       {confirm && (
         <ConfirmDialog
           title={tr("machine.tool_confirm_title", { name: confirm.name })}
@@ -483,7 +505,7 @@ function ToolCacheSection() {
 }
 
 // The /cleanup/leftovers answer (workspace/agent/leftovers.go).
-interface LeftoverRow extends Place {
+export interface LeftoverRow extends Place {
   kind: string;
   count: number;
   bytes: number;
@@ -519,7 +541,7 @@ function LeftoverSection() {
     setMeasuring(true);
     setErr(false);
     try {
-      const res = await api("api/cleanup/leftovers");
+      const res = await getCleanupLeftovers();
       if (!res || res.error || !Array.isArray(res.kinds)) throw new Error("");
       setHidden(!!res.unsupported);
       setRows(res.kinds);
@@ -535,9 +557,7 @@ function LeftoverSection() {
     const label = leftoverLabel(row.kind);
     setBusy(row.kind);
     try {
-      const res = await api("api/cleanup/leftovers/" + encodeURIComponent(row.kind) + (row.confirm ? "?confirm=1" : ""), {
-        method: "DELETE",
-      });
+      const res = await deleteCleanupLeftover(row.kind, !!row.confirm);
       if (res?.error) setMsg(tr("machine.left_failed_delete", { name: label }) + (res.error.message ?? res.error.code));
       else {
         const done = tr("machine.left_deleted", { name: label, count: res?.count ?? 0, size: humanSize(res?.bytes ?? 0) });

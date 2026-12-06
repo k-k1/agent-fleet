@@ -72,6 +72,9 @@ export interface AgentCaps {
   // (ADR 0095 P2-13's closing note).
   scheduledRuns: boolean;
   ephemeral: boolean; // archiving deletes it (no keep) — shell / ssm
+  // A Terminal slot's turn can outlive its pane (opencode's shared serve), so a stopped pane does
+  // not prove the work ended and the Agent's bulk archive leaves it to the member (#5354).
+  runsWithoutPane: boolean;
   runsInDir: boolean; // launches in a working dir (clone / dir source) — the agents
   launchableFromRepo: boolean; // offered in a repo row's launch menu (ssm is not)
   fixedAliveChip: boolean; // liveness shown as a fixed "running" chip (no state model) — shell
@@ -87,7 +90,7 @@ export interface AgentCaps {
   skillsCatalog: boolean;
   // A member connects it with an account of their own, so a tenant may name it as the default
   // agent (ADR 0114 decision 8) and connecting it completes the first-run card. shell and ssm
-  // need no connection, lcpp is governed by engine access, and agy is experimental.
+  // need no connection and lcpp is governed by engine access.
   // control-plane/tenant_member_defaults.go accepts exactly these (memberDefaultAgents;
   // derivedKindLists.test.ts reads it).
   memberDefault: boolean;
@@ -131,12 +134,17 @@ export interface AgentDescriptor {
   // Full product name for the roomy launch pickers ("start work" / "start") only.
   // Optional: falls back to `label` (kindDisplayName), so only kinds whose full name
   // differs from the compact label set it — claude "Claude Code", copilot "GitHub
-  // Copilot". The tight chips (LayoutMap, kt-full) always show `label`.
+  // Copilot". The tight chips (kt-full) always show `label`.
   displayName?: string;
   // Model routes (ADR 0128) whose models are this kind's ids under one prefix: on that route the
   // launch dialog offers only those ids, and without it it hides them. opencode: its
   // amazon-bedrock provider on the bedrock route.
   routeModelPrefix?: Record<string, string>;
+  // The route a create with no route selection runs on, for a kind whose CLI picks it the same
+  // way every time (ADR 0138 D11b). Its available() checks that route's login alone, so the
+  // launch menus judge such a kind on the catalogue's usable routes instead, and a launch with no
+  // route is offered only while this one is allowed and held.
+  noSelectionRoute?: string;
   assistantName: string; // how the agent signs its chat turns ("Claude" / "Codex" / …)
   short: string; // 2-char abbrev for tight headers (cc/cx/oc/sh/aw)
   cssClass: string; // .kind-<slug> color class slug
@@ -144,6 +152,12 @@ export interface AgentDescriptor {
   launchHintKey: MsgKey; // the seg-button sub-label (i18n key; resolved at render via t())
   // repo-launch session-name suffix (so a repo's shell/oc/cx sessions stay distinct)
   launchSuffix: string;
+  // An empty launch effort follows Settings and is remembered as that choice.
+  launchEffortUsesSettings?: boolean;
+  // A launch left on Default inherits a model and reasoning level the CLI saved in its own user
+  // config, which the Agent reports at GET /api/codex/launch-defaults. The launch dialog
+  // names them before the launch.
+  savedLaunchDefaults?: boolean;
   // the TUI key that cycles permission/collaboration mode (Shift+Tab for claude/codex,
   // Tab for opencode's agent cycle), sent by the chat's plan-mode toggle. "" when none.
   planCycleKey: string;
@@ -204,6 +218,7 @@ function caps(overrides: Partial<AgentCaps>): AgentCaps {
     forkAtManagedOnly: true,
     scheduledRuns: false,
     ephemeral: false,
+    runsWithoutPane: false,
     runsInDir: false,
     launchableFromRepo: false,
     fixedAliveChip: false,
@@ -224,6 +239,7 @@ const PRESENTATION: Record<SessionKind, Presentation> = {
     icon: "brand:claude",
     label: "Claude",
     displayName: "Claude Code",
+    noSelectionRoute: "anthropic-subscription",
     assistantName: "Claude",
     short: "cc",
     cssClass: "claude",
@@ -274,6 +290,8 @@ const PRESENTATION: Record<SessionKind, Presentation> = {
     cssClass: "codex",
     launchHintKey: "agent.launch_hint.codex",
     launchSuffix: "-cx",
+    launchEffortUsesSettings: true,
+    savedLaunchDefaults: true,
     planCycleKey: "BTab", // Shift+Tab cycles the collaboration mode (used to exit plan)
     planEnterCmd: "/plan", // codex also has /plan ("switch to Plan mode")
     defaultModeLabel: "Default",
@@ -405,6 +423,7 @@ const PRESENTATION: Record<SessionKind, Presentation> = {
       slashSkillsManaged: true, // injection is a plain prompt (agy has no managed mode; stated anyway)
       runsInDir: true,
       launchableFromRepo: true,
+      memberDefault: true,
     }),
     // Hidden on hosts that cannot run agy (supported === false — the RDRAND guard,
     // docs/log/32 Track B); an unfetched conns bag falls back to visible
@@ -551,6 +570,7 @@ const PRESENTATION: Record<SessionKind, Presentation> = {
     tuiMemoryCost: "300MiB",
     assistantRank: 3,
     caps: caps({
+      runsWithoutPane: true,
       questionByIdOnly: true,
       liveModels: true,
       skillsCatalog: true,

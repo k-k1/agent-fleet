@@ -1,5 +1,8 @@
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useCallback, useEffect, useState } from "react";
-import { api, apiJSON, errDetail } from "../../../core/api/client.ts";
+import { errDetail } from "../../../core/api/client.ts";
+import { isOk } from "../api.ts";
+import { addEngineModel, callEngineModel, completeEngineModel, deleteEngineObject, dismissIngestJob, fillEngineModelMeta, getEngineObjects, registerEngineObject } from "./adminApi.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import { Button, IconButton } from "../../../ui/Button.tsx";
 import { Modal } from "../../../ui/Modal.tsx";
@@ -14,6 +17,7 @@ import { EngineLedger, inFlight } from "./adminEngineAddLedger.tsx";
 import { RegisteredEditDialog } from "./adminEngineAddRegisteredEdit.tsx";
 import { type CatalogProps, EngineRefusal, formatBytes, objectsPath, otherOf } from "./adminEngineAddShared.tsx";
 import { fmtNum } from "../../../lib/intl.ts";
+import { useInterval } from "../../../lib/useInterval.ts";
 
 /** Whether a `complete` answer has a question in it. Two things are worth a dialog and nothing
  * else is: a role the CP wants a pick for — which it asks even with ONE candidate, because
@@ -87,12 +91,12 @@ export function RegisteredCatalog({ row, kind, onKind, paneId, isSuper, readOnly
   const listRef = useScrollMemory(memoryKey)("list");
 
   const loadObjects = useCallback(async () => {
-    const answer = await api(objectsPath(row.key));
-    if (answer?.error) { setObjects(null); setLedgerFailed(true); return; }
+    const answer = await getEngineObjects(objectsPath(row.key));
+    if (!isOk(answer)) { setObjects(null); setLedgerFailed(true); return; }
     setLedgerFailed(false);
-    const rows: EngineObjectRow[] = Array.isArray(answer?.objects) ? answer.objects : [];
+    const rows: EngineObjectRow[] = Array.isArray(answer.objects) ? answer.objects : [];
     setObjects(rows);
-    setCheckedAt(answer?.checked_at || "");
+    setCheckedAt(answer.checked_at || "");
     saveObjectsMemory(row.key, { objects: rows, checkedAt: answer?.checked_at || "" });
     // A key the listing no longer returns is gone — that, and nothing else, ends "deleting".
     setDeletingKeys((current) => current.filter((key) => rows.some((object) => object.key === key)));
@@ -105,11 +109,7 @@ export function RegisteredCatalog({ row, kind, onKind, paneId, isSuper, readOnly
   // while a task writes over it (engine_objects.go:354 only promotes an ABSENT object to
   // `uploading`), so an ingest in flight is invisible if only the state is consulted.
   const live = deletingKeys.length > 0 || (objects || []).some(inFlight);
-  useEffect(() => {
-    if (!live) return;
-    const timer = setInterval(() => void loadObjects(), 5000);
-    return () => clearInterval(timer);
-  }, [live, loadObjects]);
+  useInterval(() => void loadObjects(), live ? 5000 : null);
 
   const visible = [...models].filter((model) => {
     // The publisher's name is searched too, and it is the half people type: a catalogue where
@@ -138,12 +138,8 @@ export function RegisteredCatalog({ row, kind, onKind, paneId, isSuper, readOnly
   const callModel = async (model: EngineModel, method: string, body?: Record<string, unknown>, purgeBytes = false) => {
     setBusy(model.id); setErr(null);
     try {
-      const answer = await apiJSON(
-        `api/admin/engines/${encodeURIComponent(row.key)}/models/${encodeURIComponent(model.id)}${purgeBytes ? "?purge=1" : ""}`,
-        method,
-        body,
-      );
-      if (answer?.error) {
+      const answer = await callEngineModel(row.key, model.id, method, body, purgeBytes);
+      if (!isOk(answer)) {
         if (method === "PUT" && body && answer.error.code === "engine_vram_confirm") {
           setEdit(null);
           setVramAsk({ model, patch: body, message: answer.error.message });
@@ -164,11 +160,9 @@ export function RegisteredCatalog({ row, kind, onKind, paneId, isSuper, readOnly
   const completeModel = useCallback(async (id: string, body: Record<string, unknown> = {}): Promise<CompleteAnswer | undefined> => {
     setBusy(id); setErr(null);
     try {
-      const answer = await apiJSON(
-        `api/admin/engines/${encodeURIComponent(row.key)}/models/${encodeURIComponent(id)}/complete`, "POST", body,
-      );
-      if (answer?.error) { setErr(answer.error as EngineApiError); return undefined; }
-      return answer as CompleteAnswer;
+      const answer = await completeEngineModel(row.key, id, body);
+      if (!isOk(answer)) { setErr(answer.error as EngineApiError); return undefined; }
+      return answer;
     } finally { setBusy(""); }
   }, [row.key]);
 
@@ -216,9 +210,8 @@ export function RegisteredCatalog({ row, kind, onKind, paneId, isSuper, readOnly
     if (!key) return;
     setBusy(`object:${key}`); setErr(null); setNote("");
     try {
-      const answer = await apiJSON(objectsPath(row.key) + "/register", "POST", { key });
-      if (answer?.error) { setErr(answer.error as EngineApiError); return; }
-      const registered = answer as { model_id?: string; complete?: CompleteAnswer };
+      const registered = await registerEngineObject(objectsPath(row.key), key);
+      if (!isOk(registered)) { setErr(registered.error as EngineApiError); return; }
       const head = (tr("admin.catalog_ledger_registered" as never) as string).replace("{id}", registered.model_id || "");
       setNote(registered.complete ? `${head} ${completeNote(registered.complete)}` : head);
       await onChanged();
@@ -252,9 +245,8 @@ export function RegisteredCatalog({ row, kind, onKind, paneId, isSuper, readOnly
       setBusy(`meta:${model.id}`);
       setNote((tr("admin.catalog_meta_busy" as never) as string)
         .replace("{n}", String(done + 1)).replace("{m}", String(targets.length)));
-      const answer = await apiJSON(
-        `api/admin/engines/${encodeURIComponent(row.key)}/models/${encodeURIComponent(model.id)}/meta`, "POST");
-      if (answer?.error) last = answer.error as EngineApiError; else done += 1;
+      const answer = await fillEngineModelMeta(row.key, model.id);
+      if (!isOk(answer)) last = answer.error as EngineApiError; else done += 1;
     }
     setBusy("");
     const failed = targets.length - done;
@@ -267,8 +259,8 @@ export function RegisteredCatalog({ row, kind, onKind, paneId, isSuper, readOnly
   const deleteObject = async (key: string) => {
     setBusy(`object:${key}`); setErr(null); setNote("");
     try {
-      const answer = await apiJSON(objectsPath(row.key), "DELETE", { key });
-      if (answer?.error) { setErr(answer.error as EngineApiError); return; }
+      const answer = await deleteEngineObject(objectsPath(row.key), key);
+      if (!isOk(answer)) { setErr(answer.error as EngineApiError); return; }
       // The answer is `{deleting}`, not `{deleted}`: draw the row as such AT ONCE and keep
       // reloading until the bucket stops listing it.
       setDeletingKeys((current) => current.includes(key) ? current : [...current, key]);
@@ -286,8 +278,8 @@ export function RegisteredCatalog({ row, kind, onKind, paneId, isSuper, readOnly
   const addModel = async (body: Record<string, unknown>) => {
     setBusy("discover"); setErr(null);
     try {
-      const answer = await apiJSON(`api/admin/engines/${encodeURIComponent(row.key)}/models`, "POST", body);
-      if (answer?.error) { setErr(answer.error as EngineApiError); return answer; }
+      const answer = await addEngineModel(row.key, body);
+      if (!isOk(answer)) { setErr(answer.error as EngineApiError); return answer; }
       await onChanged();
       return answer;
     } finally { setBusy(""); }
@@ -296,8 +288,8 @@ export function RegisteredCatalog({ row, kind, onKind, paneId, isSuper, readOnly
   const dismissJob = async (id: string) => {
     setBusy(`job:${id}`); setErr(null);
     try {
-      const answer = await apiJSON(`api/admin/engines/${encodeURIComponent(row.key)}/ingest/${encodeURIComponent(id)}`, "DELETE");
-      if (answer?.error) { setErr(answer.error as EngineApiError); return; }
+      const answer = await dismissIngestJob(row.key, id);
+      if (!isOk(answer)) { setErr(answer.error as EngineApiError); return; }
       await loadObjects();
     } finally { setBusy(""); }
   };
@@ -327,8 +319,8 @@ export function RegisteredCatalog({ row, kind, onKind, paneId, isSuper, readOnly
     {!isSuper && <p className="admin-hint">{tr("admin.engines_tenant_scope")}</p>}
     <div className="engine-catalog-toolbar">
       <span className="seg sm">{(["model", "lora"] as const).map((next) => <Button key={next} variant="ghost" small
-        className={"seg-btn" + (kind === next ? " active" : "")} onClick={() => onKind(next)}>{tr(next === "lora" ? "admin.engines_tab_loras" : "admin.engines_tab_models")}</Button>)}</span>
-      <label className="engine-registered-search"><span>{tr("admin.catalog_registered_search" as never)}</span><input value={query} onChange={(event) => setQuery(event.currentTarget.value)} /></label>
+        className={"seg-btn" + (kind === next ? " seg-btn--active" : "")} onClick={() => onKind(next)}>{tr(next === "lora" ? "admin.engines_tab_loras" : "admin.engines_tab_models")}</Button>)}</span>
+      <label className="engine-registered-search"><span>{tr("admin.catalog_registered_search" as never)}</span><input {...NO_AUTOFILL} value={query} onChange={(event) => setQuery(event.currentTarget.value)} /></label>
       <label className="engine-catalog-sort"><span>{tr("admin.catalog_sort" as never)}</span><select value={sort} onChange={(event) => setSort(event.currentTarget.value)}>
         <option value="name">{tr("admin.catalog_sort_name" as never)}</option><option value="enabled">{tr("admin.catalog_sort_enabled" as never)}</option><option value="default">{tr("admin.catalog_sort_default" as never)}</option>
       </select></label>
@@ -346,12 +338,12 @@ export function RegisteredCatalog({ row, kind, onKind, paneId, isSuper, readOnly
         the one fact nobody could scan a page by. */}
     {groups.length > 1 && <div className="engine-registered-families" role="tablist" aria-label={tr("admin.catalog_family" as never)}>
       <Button variant="ghost" small role="tab" aria-selected={openFamily === null}
-        className={"engine-family-chip" + (openFamily === null ? " active" : "")} onClick={() => setFamily(null)}>
+        className={"engine-family-chip" + (openFamily === null ? " engine-family-chip--active" : "")} onClick={() => setFamily(null)}>
         {tr("admin.catalog_family_all" as never)} <span className="muted">{visible.length}</span>
       </Button>
       {groups.map((group) => <Button key={group.key || "*"} variant="ghost" small role="tab"
         aria-selected={group.key === openFamily}
-        className={"engine-family-chip" + (group.key === openFamily ? " active" : "")}
+        className={"engine-family-chip" + (group.key === openFamily ? " engine-family-chip--active" : "")}
         onClick={() => setFamily(group.key === openFamily ? null : group.key)}>
         {groupLabel(group.key, tr)} <span className="muted">{group.models.length}</span>
       </Button>)}
@@ -380,10 +372,10 @@ export function RegisteredCatalog({ row, kind, onKind, paneId, isSuper, readOnly
           <strong>{name.title}</strong>
           {name.version && <span className="engine-registered-version">{name.version}</span>}
         </span>
-          <span className={`engines-model-tag ${model.enabled ? "on" : "off"}`}>{tr(model.enabled ? "admin.engines_model_is_on" : "admin.engines_model_is_off")}</span>
-          {started && <span className="engines-model-tag lead">{tr("admin.engines_model_started")}</span>}
-          <span className={`engines-model-tag ${status.tone}`}>{tr((`admin.catalog_registered_${status.state}`) as never, { present: status.present, total: status.total } as never)}</span>
-          {!!model.files_missing?.length && <span className="engines-model-tag warn">{(tr("admin.engines_model_files_missing_tag" as never) as string).replace("{f}", model.files_missing.join(" "))}</span>}</header>
+          <span className={`engines-model-tag engines-model-tag--${model.enabled ? "on" : "off"}`}>{tr(model.enabled ? "admin.engines_model_is_on" : "admin.engines_model_is_off")}</span>
+          {started && <span className="engines-model-tag engines-model-tag--lead">{tr("admin.engines_model_started")}</span>}
+          <span className={`engines-model-tag${status.tone ? " engines-model-tag--" + status.tone : ""}`}>{tr((`admin.catalog_registered_${status.state}`) as never, { present: status.present, total: status.total } as never)}</span>
+          {!!model.files_missing?.length && <span className="engines-model-tag engines-model-tag--warn">{(tr("admin.engines_model_files_missing_tag" as never) as string).replace("{f}", model.files_missing.join(" "))}</span>}</header>
         {/* The id keeps its own line under the title. It is the key the launch menu, the active
             set and every S3 path are written in, so it is on every card — and on a row whose
             title IS the id it is not repeated, because two copies of one string in two fonts
@@ -588,8 +580,8 @@ function ImageRegisteredCardBody({ model }: { model: EngineModel }) {
     {model.precision && <span className="engines-model-tag">{model.precision}</span>}
     {model.vram_need_mib && <span className="engines-model-tag">VRAM {model.vram_need_mib} MiB</span>}
     {(model.license_name || model.license) && <span className="engines-model-tag">{model.license_name || model.license}</span>}
-    {model.vae_missing && <span className="engines-model-tag warn">VAE</span>}
-    {model.commercial_use === "no" && <span className="engines-model-tag warn">{tr("admin.engines_model_noncommercial")}</span>}
+    {model.vae_missing && <span className="engines-model-tag engines-model-tag--warn">VAE</span>}
+    {model.commercial_use === "no" && <span className="engines-model-tag engines-model-tag--warn">{tr("admin.engines_model_noncommercial")}</span>}
   </div></div>;
 }
 
@@ -646,7 +638,7 @@ function RegisteredParts({ model, objects }: { model: EngineModel; objects: Engi
             that is on every line is one nobody reads. Every other state keeps it, which is what
             makes a chip mean "this line needs a hand"; `unknown` in particular is the whole
             card's state when the bucket could not be listed, and must stay visible. */}
-        {state !== "present" && <span className={`engines-model-tag ${state === "missing" || state === "failed" ? "bad" : ""}`}>{tr((`admin.catalog_file_${state}`) as never)}</span>}
+        {state !== "present" && <span className={`engines-model-tag${state === "missing" || state === "failed" ? " engines-model-tag--bad" : ""}`}>{tr((`admin.catalog_file_${state}`) as never)}</span>}
         {part.source_url ? <a href={part.source_url} target="_blank" rel="noopener noreferrer">{tr("admin.catalog_source_page" as never)}</a> : part.source ? <span className="muted mono">{part.source}</span> : null}
       </span>
     </li>;

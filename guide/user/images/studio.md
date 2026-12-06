@@ -1,5 +1,5 @@
 ---
-audience: "anyone who wants to work an image prompt out with an agent"
+audience: "anyone who wants to refine image prompts in conversation with an agent"
 source_of_truth: "the Console's image generation pane (the studio)"
 ---
 
@@ -7,180 +7,179 @@ source_of_truth: "the Console's image generation pane (the studio)"
 
 English | [日本語](studio.ja.md)
 
-Attach an agent to a studio and it refines the image generation form (the draft) with you in conversation.
-Say "read `docs/chars/aoi.md` and put her in a harbour at dusk", then "darker", and the agent reads the material and rewrites the draft.
+Attach an agent to a studio to refine the image generation form (the draft) through conversation. Instructions such as "read `docs/chars/aoi.md` and place her in a harbor at dusk" or "make it darker" let the agent read your files and update the draft directly.
 
-## How it works
+## Overview
 
-| What you do | What the agent does |
+| User action | Agent action |
 |---|---|
-| Attach an agent to the studio | Receives its role and reads the draft with the studio's tools |
-| Say what you want drawn | Reads the material and rewrites the prompt and settings |
-| Ask for a trial in the conversation | Runs one trial of the current draft, only when asked |
-| Say what you think of the results | Uses it for the next rewrite; records it in the knowledge notes when asked |
+| Attach an agent to the studio. | Receives its role prompt and reads the draft through the studio tools. |
+| Describe the desired image or changes. | Reads reference files and updates the prompt and parameters. |
+| Request a trial run in conversation. | Runs a single trial of the current draft, only when asked. |
+| Share feedback on generated results. | Applies feedback to the next draft revision and updates knowledge notes when asked. |
 
-- **You are always the one who presses generate.** The agent never draws picture after picture on its own
-- What a press runs is the same queue as in [Generate images](generate.md)
+- **Only you press the generate buttons.** The agent never launches multiple batches autonomously.
+- Generating runs through the same queue described in [Generate images](generate.md).
 
 ![The image generation studio. Left, the conversation with the agent and a "Draft updated" card; middle, the draft with the prompt outlined and the negative locked; right, the latest trial, the queue and the finished pictures](../../assets/images-studio-en-light.webp)
 
-## Before you start
+## Prerequisites
 
-- Image generation is available ([Generate images](generate.md#before-you-start))
-- Commit the material you want the agent to read. Inside a worktree, uncommitted material cannot be seen
+- The image generation pane is available ([Generate images](generate.md#prerequisites)). Studios work whenever the deployment's image engine and models are available, even if the **Image generation** toggle for sessions is off.
+- Commit any reference files the agent needs to read. Uncommitted files are not visible inside a Git worktree.
 
 ## Attach an agent
 
-Start from either of these:
+Start from either location:
 
-| Where | What to press |
+| Entry point | Action |
 |---|---|
-| The image generation pane | "**Attach an agent**" |
-| A working copy's row in the left rail (its ▼ menu or right-click) | "**Start an image studio**". Starts a new studio in that working copy |
+| Image generation pane | Press "**Attach an agent**". |
+| Repository or worktree entry in the Sessions view (▼ menu or right-click) | Select "**Start an image studio**" to open a new studio in that directory. |
 
-The dialog asks what starting a session asks.
+Configure the session options in the dialog as you would for a regular session:
 
-| Field | What to choose |
+| Field | Configuration |
 |---|---|
-| Execution method | "**Terminal (CLI)**" or "**Managed**" |
-| Agent, "**Agent model**", effort, permission prompts | As when starting a session |
-| "**Image model**" | The draft's model. Prompts are written differently for each model, so you cannot start until one is chosen |
-| "**Repository (working folder)**" and subfolder | Where the agent reads its material. "**Home (no repository)**" can be chosen too |
-| "**Open in a worktree**" | The default depends on the working copy; see below |
+| Execution method | Choose "**Terminal (CLI)**" or "**Managed**". |
+| Agent, "**Agent model**", effort, permission prompts | Same as starting a regular session. |
+| "**Image model**" | Select the draft's model. Prompt conventions differ by model, so an image model is required before starting. |
+| "**Place (repository or space)**" and subfolder | Directory where the agent reads reference material. You can choose "**Home (no repository)**", a new space, or an existing space (a new space is the default without a repository). Spaces with an active session are listed but disabled. |
+| "**Open in a worktree**" | Default depends on the directory type (see below). |
 
-- **There is no prompt field.** The first turn is the role the studio sends; until it arrives the pane shows "Sending the agent its role…". Only if it could not be sent does "**Resend**" appear
-- **The choices you made last time** fold into one line, "**Same as last time**", so you can start straight away
-- Opening the pane does not create a session. If the session fails to start, the studio and its draft remain
+- **No initial prompt box**: The studio sends the initial role prompt automatically. Until delivery completes, the pane displays "Sending the agent its role…"; "**Resend**" appears only if delivery fails.
+- **Same as last time**: Previous selections fold into one "**Same as last time**" entry for quick launch.
+- Opening the pane alone does not create a session. If session startup fails, the studio and draft remain intact.
 
-### Agents and execution methods
+### Supported agents and execution methods
 
-Some agents cannot yet tell the studio's tools which studio session they are, so some combinations cannot be chosen.
+Some agents cannot yet report which studio session they belong to, restricting available combinations:
 
-| Shown | Meaning |
+| Message shown | Affected combination |
 |---|---|
-| "Not under Managed: another session in the same folder could rewrite the draft (Terminal works)" | opencode under Managed |
-| "Under Managed the session cannot be told apart yet; Terminal only for now" | copilot, cursor and kiro under Managed |
-| "Not yet: it cannot reach the studio's tools" | An agent that cannot be attached for now |
+| "Not under Managed: another session in the same folder could rewrite the draft (Terminal works)" | `opencode` under Managed |
+| "Under Managed the session cannot be told apart yet; Terminal only for now" | `copilot`, `cursor`, and `kiro` under Managed |
+| "Not yet: it cannot reach the studio's tools" | Agents not yet supported by studio tools |
 
-The full list is the "Bound to an image studio" row of the [agent reference](../../ref/agents.md) and its footnote.
+See the "Bound to an image studio" row and footnote in the [Agent reference](../../ref/agents.md) for the full compatibility matrix.
 
-### Worktree
+### Worktree behavior
 
-- **From an ordinary clone**, a new worktree is the default, so the agent can be sure which studio it belongs to
-- **From a worktree's row**, the studio opens in that worktree directly
-- Home, and working copies that cannot make a worktree, use none
-- Only Terminal (CLI) sessions and lcpp can turn the worktree off. Elsewhere it says "This combination needs a worktree to tell the session apart."
+- **Regular clones**: Open in a new Git worktree by default so the agent can reliably identify its studio.
+- **Worktree entries**: Open directly in that worktree.
+- **Non-worktree locations**: Home, spaces, and directories that cannot create worktrees run without a worktree.
+- **Disabling worktrees**: Only Terminal (CLI) sessions and `lcpp` allow turning off worktrees. Other combinations display "This combination needs a worktree to tell the session apart."
 
 ### Switch agent
 
-"**Switch agent**" binds the studio to another session at any time (sonnet to opus, claude to codex).
+Use "**Switch agent**" at any time to bind the studio to another session (for example, switching from `sonnet` to `opus` or from `claude` to `codex`).
 
-- The current session is stopped and a new one is bound to the studio
-- The draft, the edit history and the versions belong to the studio, so they stay
-- Opening a session bound to a studio opens this studio, not the mirror
+- The current session stops and the new session binds to the studio.
+- Drafts, edit history, and versions belong to the studio and are preserved.
+- Opening a session bound to a studio opens the studio pane rather than the regular mirror.
 
 ## Refine the draft in conversation
 
-The pane has three columns: the conversation on the left, the draft in the middle, results and history on the right. In a narrow pane they fold into the "**Chat**", "**Settings**" and "**Results**" tabs.
+The pane uses three columns: conversation on the left, draft in the middle, and results and history on the right. In narrow panes, these collapse into "**Chat**", "**Settings**", and "**Results**" tabs.
 
-| Field | Who can change it |
+| Field | Editable by |
 |---|---|
-| Prompt, negative, steps, cfg, sampler, scheduler, clip skip, guidance, shift, size, LoRAs, operation, reference images, "How much of the input to change" | The agent and you |
-| Model, seed and seed policy, pictures, batch_size, "Full steps", output folder, label, mask, locks | You only |
+| Prompt, negative, `steps`, `cfg`, `sampler`, `scheduler`, `clip skip`, `guidance`, `shift`, size, LoRAs, operation, reference images, "How much of the input to change" | Agent and user |
+| Model, `seed` and seed policy, pictures, `batch_size`, "Full steps", output folder, label, mask, locks | User only |
 
-- A field the agent changed stays outlined until you edit that field or press trial or enqueue ("**Outlined fields were changed by the agent**")
-- The agent can suggest another model, but you are the one who switches. A new model changes the fields read, the sizes and the first picture's wait
-- When you switch models, the agent rewrites the prompt in the new model's style
-- When the agent changes the draft, a "**Draft updated**" card appears in the conversation
+- Fields modified by the agent remain outlined until you edit them or run a trial or batch ("**Outlined fields were changed by the agent**").
+- The agent can suggest switching models, but only you can change the model because doing so changes supported fields, default sizes, and startup wait times.
+- After you switch models, the agent rewrites the prompt to fit the new model's syntax.
+- Each agent update posts a "**Draft updated**" card in the conversation.
 
 ### Lock a field
 
-You can lock (🔒, "**Lock (keep the agent from changing it)**") each field.
+Click the lock toggle (🔒, "**Lock (keep the agent from changing it)**") on any field.
 
-- A write to a locked field is dropped for that field alone, and the agent is told why
-- Nothing is ever locked automatically
+- Writes from the agent to a locked field are rejected for that field alone, and the agent receives the reason.
+- Fields are never locked automatically.
 
-### On a phone
+### Mobile layout
 
-- While you type, the headings, tabs and suggestions step aside, and the draft strip (the draft's first line and "**Trial run**") stays above the keyboard
-- "N pictures are ready" stays under the tabs until you look at the results or close it
+- While typing, headings, tabs, and suggestion chips hide so the draft strip (the first line of the prompt and "**Trial run**") remains above the keyboard.
+- The "N pictures are ready" banner remains beneath the tabs until you view the results or dismiss it.
 
 ## Trial runs and enqueueing
 
-| Action | Who can do it |
+| Action | Allowed for |
 |---|---|
-| Trial run | You and the agent |
-| Enqueue N pictures | You only |
+| Trial run | User and agent |
+| Enqueue N pictures | User only |
 
-- An agent's trial draws **exactly the draft on screen, once**. The agent has no say in what the trial uses
-- Turn the agent's trials off with "**Let the agent run a trial**" (on by default) in the gear's "**Studio settings**". The change applies from the agent's next trial. While it is off, the agent is told it is not allowed to run trials
-- In a studio session the agent cannot use the image generation tool (`generate_image`), so pictures are only made through this pane's buttons. An image tool of the CLI's own (codex's built-in one, for example) is outside this rule
+- An agent's trial renders **one image of the exact draft currently on screen**; the agent cannot override trial parameters.
+- Disable agent-triggered trials with "**Let the agent run a trial**" (on by default) under the gear icon's "**Studio settings**". Changes take effect on the agent's next trial attempt; while off, the agent is informed that trials are disallowed.
+- Inside a studio session, the `generate_image` tool is disabled so all generation goes through the studio pane. Built-in CLI image tools (such as `codex`'s built-in tool) are outside this restriction.
 
-## Go back to an earlier draft
+## History and versions
 
-| Record | What it gives you |
+| Record | Behavior |
 |---|---|
-| "**Edit history**" | One entry per draft change (time, author, the field before and after). "**Back to this point**" returns to it |
-| Versions | A copy of the draft at the moment trial, enqueue or the agent's trial was pressed. Editing alone makes none |
-| "**This studio's pictures**" | The studio's pictures, newest first. Each remembers the version it was made from |
+| "**Edit history**" | Logs each draft modification with timestamp, author, and before/after values. Press "**Back to this point**" to restore. |
+| Versions | Captures a snapshot of the draft whenever "**Trial run**", "**Enqueue**", or an agent trial is triggered. Edits alone do not create versions. |
+| "**This studio's pictures**" | Lists generated images newest first, each linked to the version that produced it. |
 
-- "Back to this point" is also on the conversation's "Draft updated" cards
-- Going back erases nothing; the return is itself an entry. It is your action, so locked fields go back too (the locks themselves stay as they are)
+- "**Back to this point**" is also available directly on "**Draft updated**" cards in the conversation.
+- Restoring an earlier state never erases history; the restore itself is recorded as a new entry. Because restoring is a user action, locked fields revert as well while keeping their locks active.
 
-The pictures in "This studio's pictures" have these buttons:
+Each image in "**This studio's pictures**" provides three buttons:
 
-| Button | What it does |
+| Button | Behavior |
 |---|---|
-| "**Back to this picture's settings**" | Returns to the draft that made the picture |
-| "**Use as reference**" | Puts the picture in as the reference image for the next edit |
-| "**Fix this part**" | Switches to inpaint on the picture and opens the mask painting |
+| "**Back to this picture's settings**" | Restores the draft that produced that image. |
+| "**Use as reference**" | Sets that image as the reference input for the next edit. |
+| "**Fix this part**" | Switches the operation to inpaint on that image and opens the mask painter. |
 
-## Keep several studios
+## Manage multiple studios
 
-You can have as many studios as you like. Switch with "**Studio**" at the top of the pane.
+Create as many studios as needed and switch between them using "**Studio**" at the top of the pane.
 
-- "+ New studio" ("**New image studio**" in the command palette) opens an empty studio in the pane beside. On a phone it opens in the current pane
-- A studio without a name is listed by when it was made ("Studio 9/27 14:05"). Rename it from the gear menu
-- "**Delete studio**" removes the draft, the edit history and the versions. **The pictures stay**
-- The results and trial slots show only jobs pressed in that studio
-- "**Open in image generation**" in a picture's properties creates and opens a new studio with that picture's settings
+- "**+ New studio**" ("**New image studio**" in the command palette) opens an empty studio in an adjacent pane (or the current pane on mobile).
+- Unnamed studios are labeled with their creation timestamp (for example, `Studio 9/27 14:05`). Rename studios from the gear menu.
+- "**Delete studio**" deletes the draft, edit history, and versions. **Generated images are preserved.**
+- Results and trial slots display only jobs triggered from the active studio.
+- Selecting "**Open in image generation**" in any image's properties creates a new studio pre-populated with that image's settings.
 
 ## Grow the knowledge notes
 
-There is one note per model and one per family, which the agent and you grow together. Open it with the pane's "**Notes**".
+Each model and model family has a shared note file maintained by you and the agent. Open it from "**Notes**" in the pane.
 
 | Section | Contents |
 |---|---|
-| Summary | A short section the agent reads every time |
-| Settings | Settings that work well |
-| Prompts | Ways of writing that work well |
-| Records | What you noticed, appended over time |
+| Summary | Short overview returned whenever the studio state is read. |
+| Settings | Parameters that produced good results. |
+| Prompts | Effective prompt patterns. |
+| Records | Dated observations appended over time. |
 
-- They live in `~/imagegen-knowledge/`, as `families/<family>.md` and `models/<model>.md` (the family and model IDs). That is outside `~/repos`, so Recreate does not remove them
-- The agent writes only when told to remember something, or when you say what you think of a result. It writes only to the note of the model picked in the studio or of its family
-- Deleting is yours to do. They are ordinary files, so you can open and edit them from the file tree
-- Where the file tree does not show the whole home folder, edit all four sections in the pane's "Notes"
+- Notes are stored under `~/imagegen-knowledge/` as `families/<family>.md` and `models/<model>.md` (by family and model ID). Because this sits outside `~/repos`, Recreate preserves these files.
+- The agent writes to notes only when explicitly asked to remember something or given feedback on a result, and only to the note for the active model or its family.
+- You manage deletions directly: notes are plain Markdown files editable from the file tree.
+- In deployments where the file tree hides the home directory, edit all four sections in the pane's "**Notes**" view.
 
-## When it goes wrong
+## Troubleshooting
 
-### The conversation's input box cannot be used
+### The chat input box is disabled
 
-No image model is chosen. Choose a model first (in a narrow pane it is at the top of the "**Settings**" tab).
+No image model is selected. Choose an image model first (at the top of the "**Settings**" tab on narrow screens).
 
 ### "Could not send the agent its role"
 
-The first role message did not arrive. Press "**Resend**".
+The initial role message failed to deliver. Press "**Resend**".
 
-### The agent cannot read the material
+### The agent cannot read reference files
 
-The studio is in a worktree and the material is not committed. Commit it, then ask the agent to read it again.
+The studio is running in a worktree and the files are not committed yet. Commit the files, then ask the agent to read them again.
 
-### The agent does not change a field
+### The agent does not modify a field
 
-That field is locked, or it is one only you can change. The agent is told why and says so in the conversation. Unlock it, or change it yourself.
+That field is locked or restricted to user edits. The agent receives the reason and reports it in conversation; unlock the field or update it manually.
 
 ## Related
 
-- [Generate images](generate.md): the form's fields, trial runs, enqueueing and editing in detail
-- [Use the image gallery](gallery.md): look through the finished pictures
-- [Agent reference](../../ref/agents.md): the agents a studio can take
+- [Generate images](generate.md): detailed reference for form fields, trials, enqueueing, and editing
+- [Use the image gallery](gallery.md): browse generated images in one place
+- [Agent reference](../../ref/agents.md): agents compatible with image studios

@@ -19,6 +19,28 @@ import type { SessionKind } from "../agents/kindTable.ts";
 // shell/ssm emit nothing (their liveness is shown from `alive`).
 export type SessionState = "" | "working" | "idle" | "question" | "plan" | "permission";
 
+/** Where a session runs, decided once by the Agent when it was created (session.Place). `id` is the
+ *  folder under ~/repos (repo, worktree) or ~/spaces (space), absent for home and other; `parent`
+ *  is a worktree's main working copy under ~/repos. */
+export interface SessionPlace {
+  kind: "repo" | "worktree" | "space" | "home" | "other";
+  id?: string;
+  parent?: string;
+}
+
+/** Which machine an SSM session logs in to, and how. A title is no key (it can be renamed). */
+export interface SessionSSMTarget {
+  /** EC2 instance id (i-...). */
+  target: string;
+  /** Instance region; absent = the profile's default. */
+  region?: string;
+  /** SSO account id of the profile; absent for a profile that carries none. */
+  accountId?: string;
+  profile?: string;
+  /** Run-as SSM document; absent = the default shell. */
+  document?: string;
+}
+
 // A session as returned by GET /api/sessions and used across the left pane, the
 // terminal header, and the chat mirror. Optional fields may be absent per kind.
 export interface Session {
@@ -45,6 +67,24 @@ export interface Session {
   color?: string; // terminal background hue (hex); SSM sessions carry their host color
   label?: string; // claude --name (with an "[AF] " tag); absent for shell
   repo?: string | null; // working-copy folder the (agent) session runs in
+  /** The space folder (~/spaces/<folder>, ADR 0142) the session runs in; absent outside a
+   *  space. Decided by the Agent from the directory's root, so a space never passes for the
+   *  repository that shares its folder name. */
+  space?: string;
+  /** Where the session runs, as the Agent stored it at create; absent for a session created
+   *  before the Agent stored it, which only the folder-name fallbacks can place. A space and a
+   *  repository that share a folder name differ here. */
+  place?: SessionPlace;
+  /** The non-secret target of an SSM session (the Agent's session.SSMTarget); absent for every
+   *  other kind, and for a list the Control Plane served from its stopped-workspace mirror. The
+   *  Terminal view groups SSM sessions by machine from it (ADR 0142 decision 10). */
+  ssm?: SessionSSMTarget;
+  // Active-pane facts reported for live shell and SSM sessions.
+  termTitle?: string;
+  currentCommand?: string;
+  currentPath?: string;
+  lastUsedAt?: string; // RFC3339: tmux session activity
+  lastOutputAt?: string; // RFC3339: tmux window activity
   workingCopyId?: string;
   path?: string; // absolute working dir
   dir?: string; // working dir shown in the row tooltip
@@ -55,6 +95,9 @@ export interface Session {
   // The explicit model route selection (ADR 0128), absent for a session with none: the route id and
   // a stable reference to the connection it runs on.
   route?: { route: string; connection?: string };
+  // What the session was launched on (ADR 0138 D11): the route its create resolved to and a
+  // non-secret binding of the credential. Absent for a session created before the record existed.
+  launchRoute?: { route?: string; binding?: string };
   // claude.ai Remote Control URL, set only while RC is bridged (agents/claude: RemoteSessionURL).
   // NOT the working copy's clone URL — the repository a session runs in is identified through
   // its working copy (repos: remote + remotePath).
@@ -74,11 +117,10 @@ export interface Session {
   backgroundSince?: string; // RFC3339: when the current background-busy period began (admin forecast)
   backgroundAgeSec?: number; // the same as an age on the Workspace's clock; what the reaper reads (#2338)
   progressAgeSec?: number; // the same instant as an age on the Workspace's clock; what the reaper reads
-  // The reserved auto-resume instant (RFC3339), present only while state === "limited"
-  // (waiting for a usage limit to reset). Empty = no resume is scheduled (auto-resume off,
-  // nothing to derive a time from, or a per-model limit). Display-only, so the chip can say
-  // when the session moves again (docs/log/47 §4-9).
+  // The reserved auto-resume instant (RFC3339), which can survive a stop.
   rateLimitResumeAt?: string;
+  // Confirmed usage limit on a stopped row, independent of its lifecycle state.
+  stoppedLimit?: "limited" | "spend_limit";
   // When the agent's CURRENT login was written (RFC3339, claude only; empty when there is
   // nothing to judge on — an environment token, no credentials file). Never read as "the
   // login is fine now": it only means anything against a TURN'S timestamp. A turn that died
@@ -86,6 +128,10 @@ export interface Session {
   // the mirror's error block stop offering a fix the user already applied (docs/log/47 §4-11).
   authOkAt?: string;
   createdAt?: string; // ISO timestamp
+  // RFC3339: when the Agent first saw the session stopped. Present only on a stopped row, and
+  // absent for one stopped before the Agent stamped it (an older Agent): that is "unknown", never
+  // "recent". The Active view lists a stopped session for 24 hours after it (ADR 0145 decision 8).
+  stoppedAt?: string;
   // The session this one CAME FROM (ADR 0073) — the parent that spawned it with
   // create_session, the session a fork branched off, or the one whose handoff proposal
   // was launched into this session. Empty when nobody raised it.
@@ -102,6 +148,13 @@ export interface Session {
   // "session" | "unknown". "session" is a child another session spawned with create_session —
   // the only reliable "child" test, since a fork or a launched handoff carries originSession too.
   origin?: string;
+  // The schedule that started this session (origin "schedule" only); absent for any other session
+  // and for one started before the field existed. The Schedules view groups by it.
+  scheduleId?: string;
+  // The message-queue category whose delivery started this session (origin "queue" only); absent
+  // for any other session and for one started before the field existed. The Auto-run view groups
+  // a run by it once its delivery has left the history window.
+  queueCategoryId?: string;
   // The image studio this session is bound to (ADR 0100 decision 2); such a session opens in
   // the studio pane, not the mirror. Absent for an ordinary session.
   studio?: string;
@@ -115,6 +168,11 @@ export interface Session {
   // session's input; only "resume here anyway" (POST …/move/reopen) clears movedTo.
   moving?: string;
   movedTo?: string;
+  // The Agent's retire mark is set: nothing starts this session on its own (a schedule's start
+  // is refused with `session_retired`) until a person starts it.
+  retired?: boolean;
+  queueReplaces?: string[];
+  queueSuccessor?: string;
   model?: string; // claude model
   context?: SessionContextUsage; // context-window usage (the Agent's session.ContextUsage); absent for agy/shell/ssm
   branch?: string; // git branch the working copy was on when the session started
@@ -138,12 +196,25 @@ export interface Session {
   // notification, so without this the row of a session that handed its next step on is the row
   // of one with nothing left to do.
   handoffPending?: boolean;
+  // The Agent marked a hook-less kind idle because the input of its last turn never reached
+  // the CLI (agy / copilot / cursor, after a 30-45 s window). Not a turn end: the prompt may
+  // still sit unsent in the composer. Cleared by the Agent on a resend or the next turn.
+  inputNotDelivered?: boolean;
   // The opening line of the agent's newest utterance — one line, already whitespace-collapsed
   // and capped at 120 runes by the Agent (ADR 0078 decision 12). Absent until the session has
   // said something, and for agy, shell and ssm. Display only, on the overview card:
   // it is a fragment of an answer with no turn boundary and no timestamp, so nothing may
   // decide anything from it.
   lastSay?: string;
+  // When the newest COMPLETED answer was recorded (RFC 3339) and the model that wrote it, read
+  // off the CLI's own store by the Agent for the kinds that have a reader (muse; agy later).
+  // They belong to the answer lastSay shows, survive a new prompt, a restart and a failed later
+  // turn, and are absent when the store gives no trustworthy value. Display only.
+  lastAnswerAt?: string;
+  lastAnswerModel?: string;
+  // The model the session is set to run (launch choice or a later switch): the card's labelled
+  // fallback until an answer records its own model. A switch alone never relabels an answer.
+  selectedModel?: string;
   // Each recent REPLY's newly-consumed tokens (uncached input + newly-cached + output),
   // oldest first, capped at the newest two dozen by the Agent — the trend the overview card
   // draws beside its context gauge (ADR 0078 decision 13). One point per reply, folded the
@@ -209,6 +280,12 @@ export interface SessionContextUsage {
   // otherwise, and then a 32k self-hosted engine renders against 200k.
   window?: number;
   windowSource?: "recorded" | "estimated";
+  // Where the fill tops out below the model's window (claude's auto-compact point): what an
+  // estimated window drops back to once a newer, smaller fill is read (agentWindow).
+  compactAt?: number;
+  // The window the model runs with when it is smaller than the name suggests (claude's
+  // CLAUDE_CODE_DISABLE_1M_CONTEXT): the step after compactAt.
+  modelWindow?: number;
 }
 
 // isManagedSession: a managed (paneless) session has no tmux pane — the chat
@@ -271,6 +348,9 @@ export interface ProviderConn {
   // drawn differently from `false` ("observed, and it did not answer") — collapsing the two
   // would read as unreachable for every member the moment their workspace starts.
   reachable?: boolean;
+  // lcpp (ADR 0138 D5b): the endpoint's non-secret binding, the connection a default route on
+  // member-llamacpp is saved with. Absent with no endpoint, or one the policy does not allow.
+  binding?: string;
   // lcpp (docs/log/107, 2026-09-21 addendum): the model id from the last successful
   // /v1/models read against the member's own connection, and how many that read returned.
   // Exists because a member can swap the LAN box under the SAME saved URL — a live run
@@ -285,7 +365,7 @@ export interface ProviderConn {
   // no authentication at all, so the launch gate reads this and allows opencode even when
   // not connected. "off" is the opposite: an explicit disable that closes the launch gate
   // even when a key or OAuth exists (connected becomes false).
-  usage?: "off" | "free" | "go" | "zen";
+  usage?: "off" | "own" | "free" | "go" | "zen";
   // opencode: an opencode account connection, which coexists with API keys (envs) (docs/log/54).
   oauth?: boolean; // connected through the Console account
   oauth_label?: string; // organisation name of the connection (the label opencode returns)
@@ -298,6 +378,15 @@ export interface ProviderConn {
   workspace_id_source?: "manual" | "learned";
   workspace_url?: string;
   last_limit?: { name?: string; reset_at?: string };
+  // opencode: connected says the serve may start; launch_ready says whether the serve that is live
+  // now offers a model on the launch menu of `usage`'s route. Absent = not known (no serve live,
+  // or its listing not read yet): go by connected alone. launch_ready_pending = a serve is live and
+  // its listing is being read, so asking again shortly gets the answer.
+  launch_ready?: boolean;
+  launch_ready_pending?: boolean;
+  // launch_ready_busy = the Agent's serve supervisor is busy (a start, or a health check), so the
+  // answer is not known yet either; asking again shortly gets it.
+  launch_ready_busy?: boolean;
   // opencode: settings changed since the running serve daemon started (opencode PendingRestart).
   // Absent = what is stored is what serve is using.
   restart_required?: { reasons?: string[]; since?: string };
@@ -356,6 +445,19 @@ export interface SessionWorkLink {
   at?: string;
   /** Last state seen for a pull request link (#3166); absent when never seen or not a PR. */
   state?: "open" | "draft" | "merged" | "closed";
+  /** A PR link's merge conditions as last observed (#5052, ADR 0143 decision 4); absent when never observed, which is not ready. */
+  facts?: SessionWorkLinkFacts;
+}
+
+export interface SessionWorkLinkFacts {
+  /** CI rollup of the head commit; absent when nothing ran — which is not green. */
+  checks?: "success" | "failure" | "pending";
+  changesRequested?: boolean;
+  conflict?: boolean;
+  /** The Agent's own ready-to-merge verdict; never rebuild it from the other facts. */
+  ready?: boolean;
+  /** When the facts were read (RFC3339). */
+  observedAt: string;
 }
 
 export interface SessionPR {

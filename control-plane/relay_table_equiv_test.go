@@ -198,13 +198,16 @@ var frozenMemberOriginRoutes = map[string]bool{
 	// Every settings write is signed, because some settings are the member's alone: Muse
 	// Code's contributor mode is one, and a session holds the same AGENT_TOKEN the relay uses.
 	// The Agent asks for the mark only on a write that arms such a setting (workspace/agent/ui_prefs.go); the rest ignore it.
-	"PUT /api/env/ui-prefs":                        true,
-	"POST /api/agents/memory/entries/pin":          true,
-	"POST /api/agents/memory/entries/lint-terms":   true, // added after the freeze (ADR 0130)
-	"POST /api/agents/memory/entries/revert":       true,
-	"POST /api/agents/memory/entries/member-save":  true,
-	"POST /api/agents/memory/entries/purge":        true,
-	"POST /api/agents/memory/entries/project-move": true,
+	"PUT /api/env/ui-prefs":                              true,
+	"POST /api/agents/memory/entries/pin":                true,
+	"POST /api/agents/memory/entries/lint-terms":         true, // added after the freeze (ADR 0130)
+	"POST /api/agents/memory/entries/supersede-document": true, // added after the freeze (ADR 0130 decision 11)
+	"POST /api/agents/memory/entries/document-retarget":  true, // added after the freeze (ADR 0130 decision 11)
+	"POST /api/agents/memory/entries/document-restore":   true, // added after the freeze (ADR 0130 decision 11)
+	"POST /api/agents/memory/entries/revert":             true,
+	"POST /api/agents/memory/entries/member-save":        true,
+	"POST /api/agents/memory/entries/purge":              true,
+	"POST /api/agents/memory/entries/project-move":       true,
 	// Undoing a past review run (ADR 0117 decision 5): it writes into every kind's memory, so a
 	// session's own AGENT_TOKEN must not be able to do it.
 	"POST /api/agents/memory-review/runs/revert": true,
@@ -225,6 +228,13 @@ var frozenMemberOriginRoutes = map[string]bool{
 	"POST /api/agents/memory/import/apply": true,
 	// A multipart upload: signed by body hash (memberOriginHashedRoutes), not buffered.
 	"POST /api/agents/memory/import": true,
+	// The member's removal of stored credentials the policy forbids (ADR 0138 D14a), added after
+	// the freeze.
+	"POST /api/connections/unusable/remove": true,
+	// ADR 0146 decision 6: the member's answer to a held MCP call's confirmation.
+	"POST /api/mcp-elicitations/answer": true,
+	// The list of held calls carries their raw arguments, so the read is the member's too (#5315).
+	"GET /api/mcp-elicitations": true,
 }
 
 var frozenMemberOriginHashedRoutes = map[string]bool{
@@ -390,11 +400,30 @@ var auditedAfterTheFreeze = map[string]bool{
 	"POST /api/aws-confirm/{id}/deny":    true,
 	// ADR 0130 decision 5: the member's retired-term list for the memory lint report.
 	"POST /api/agents/memory/entries/lint-terms": true,
+	// ADR 0130 decision 11: the member supersedes a memory by the document its promotion became.
+	"POST /api/agents/memory/entries/supersede-document": true,
+	// ADR 0130 decision 11: a promotion proposal runs the repository's pre-commit hook.
+	"POST /api/agents/memory/entries/promotion-proposal": true,
+	// ADR 0130 decision 11: the member's repairs of a document target lint reported.
+	"POST /api/agents/memory/entries/document-retarget": true,
+	"POST /api/agents/memory/entries/document-restore":  true,
 	// ADR 0130 decisions 6 and 7: the member's decisions on the consolidator's proposals.
 	"POST /api/agents/memory-consolidation/proposals/approve": true,
 	"POST /api/agents/memory-consolidation/proposals/reject":  true,
 	"POST /api/agents/memory-consolidation/proposals/retry":   true,
 	"POST /api/agents/memory-consolidation/run":               true, // #3702
+	// ADR 0138 D14a: the member's removal of stored credentials the policy forbids.
+	"POST /api/connections/unusable/remove": true,
+	// ADR 0146 decision 6: the member's answer to a held MCP call's confirmation.
+	"POST /api/mcp-elicitations/answer": true,
+	// ADR 0142 decision 1: a new, empty space under ~/spaces.
+	"POST /api/spaces": true,
+	// ADR 0142 decision 3: renaming a space's display name.
+	"PATCH /api/spaces/{folder}": true,
+	// ADR 0142 decision 2: deleting a space through the trash.
+	"DELETE /api/spaces/{folder}": true,
+	// #5354: the bulk archive of confirmed sessions that are still stopped.
+	"POST /api/sessions/archive-stopped": true,
 }
 
 // auditAddedSinceTheFreeze are routes that existed at the freeze and that the frozen switch

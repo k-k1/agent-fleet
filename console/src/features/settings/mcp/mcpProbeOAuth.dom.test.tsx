@@ -53,7 +53,7 @@ describe("OAuth connection-test result", () => {
   it("renders as sign-in required, not as a failure", () => {
     setLocale("en");
     const el = render(oauth);
-    expect(el.querySelector(".mcp-probe.bad")).toBeNull();
+    expect(el.querySelector(".mcp-probe.mcp-probe--bad")).toBeNull();
     expect(el.querySelector(".mcp-probe.info")).not.toBeNull();
     const text = el.textContent || "";
     expect(text).toContain("OAuth sign-in required");
@@ -64,6 +64,19 @@ describe("OAuth connection-test result", () => {
     expect(text).toContain("mcp:read mcp:write");
     expect(text).not.toContain("OAuth ..."); // the agent's raw error text is not shown
     expect(el.querySelector("button")).toBeNull(); // no sign-in button yet
+  });
+
+  it("collapses a long list of the scopes the server lists", () => {
+    setLocale("ja");
+    const scopesSupported = Array.from({ length: 13 }, (_, i) => `api-${i}.read`);
+    const el = render({ ...oauth, oauth: { ...oauth.oauth!, scopesSupported } });
+    const list = el.querySelector<HTMLDetailsElement>('[data-testid="mcp-scope-list"]')!;
+    expect(list.open).toBe(false);
+    expect(list.querySelector("summary")!.textContent).toBe("サーバーが挙げたスコープ（13 個）");
+    expect(list.textContent).toContain("api-12.read");
+    // A short list (the fixture's two) is not wrapped.
+    act(() => root!.render(<ProbeView probe={oauth} />));
+    expect(el.querySelector('[data-testid="mcp-scope-list"]')).toBeNull();
   });
 
   it("words each problem code, and names the issuer it concerns", () => {
@@ -96,6 +109,6 @@ describe("OAuth connection-test result", () => {
 
   it("leaves an ordinary failure red", () => {
     const el = render({ ok: false, toolCount: 0, elapsedMs: 1, error: "HTTP 401" });
-    expect(el.querySelector(".mcp-probe.bad")).not.toBeNull();
+    expect(el.querySelector(".mcp-probe.mcp-probe--bad")).not.toBeNull();
   });
 });

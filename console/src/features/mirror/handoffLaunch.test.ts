@@ -46,6 +46,24 @@ describe("handoffLaunchTarget", () => {
     expect(t).toEqual({ error: "no_parent" });
   });
 
+  // #5219: a session started through a link spells another path and stores no repository place.
+  // Its working-copy id is not taken alone: a file copy outside the list carries the clone's id,
+  // and a link re-pointed under a running session reads the new target's.
+  it("does not match a row by the working-copy id alone", () => {
+    const a: Repo = { ...WT, workingCopyId: "wc_a" };
+    const linked = sess({ repo: "current", dir: "/home/dev/links/current", worktree: true, place: { kind: "other" }, workingCopyId: "wc_a" });
+    expect(handoffLaunchTarget(linked, [GIT, a], true)).toEqual({ error: "no_parent" });
+    expect(handoffLaunchTarget(linked, [GIT, a], false)).toMatchObject({ repo: { name: "current", path: "/home/dev/links/current" } });
+  });
+
+  it("does not pick a parent from a stored place the dir no longer proves", () => {
+    // A meta stored while `current/..` led to app@wip-x (an earlier Agent placed it so); the link
+    // now leads under a worktree of another repository, whose branch the list reports.
+    const other: Repo = { name: "lib", path: "/home/dev/repos/lib", branch: "main" };
+    const stale = sess({ repo: "..", dir: "/home/dev/links/current/..", worktree: true, place: { kind: "worktree", id: "app@wip-x", parent: "app" }, currentBranch: "temp/lib" });
+    expect(handoffLaunchTarget(stale, [GIT, WT, other], true)).toEqual({ error: "no_parent" });
+  });
+
   it("reports no_dir for a session with no working directory", () => {
     expect(handoffLaunchTarget(sess({}), [GIT], false)).toEqual({ error: "no_dir" });
   });
@@ -53,5 +71,48 @@ describe("handoffLaunchTarget", () => {
   it("falls back to the session's own fields when the rail has no row for it", () => {
     const t = handoffLaunchTarget(sess({ repo: "ghost", dir: "/home/dev/repos/ghost", branch: "main" }), [], false);
     expect(t).toEqual({ repo: { name: "ghost", path: "/home/dev/repos/ghost", branch: "main", worktree: undefined } });
+  });
+
+  // A space is never a row of the repos rail. Built from the session alone it would pass for a
+  // git working copy (no vcs) and the launch dialog would offer a worktree and a branch in it.
+  describe("a session running in a space", () => {
+    const inSpace = (o: Partial<Session> = {}) => sess({ space: "research-aaa", dir: "/home/dev/spaces/research-aaa", ...o });
+
+    it("targets the space by its folder and carries nothing a repository dialog could read", () => {
+      const t = handoffLaunchTarget(inSpace(), [GIT], false);
+      expect(t).toEqual({ space: "research-aaa", dir: "/home/dev/spaces/research-aaa" });
+      expect("repo" in t).toBe(false);
+    });
+
+    it("stays on the space even when a repository row happens to share its folder name or path", () => {
+      const clash: Repo = { name: "research-aaa", path: "/home/dev/spaces/research-aaa", branch: "main" };
+      expect(handoffLaunchTarget(inSpace({ repo: "research-aaa" }), [clash], false)).toMatchObject({ space: "research-aaa" });
+    });
+
+    it("ignores the new-worktree opt-in: a space has no parent clone to branch from", () => {
+      expect(handoffLaunchTarget(inSpace({ worktree: true }), [GIT, WT], true)).toMatchObject({ space: "research-aaa" });
+    });
+
+    it("prefers the Agent's current space over a stale stored place (#5278)", () => {
+      const row = sess({ space: "notes-b", place: { kind: "space", id: "notes-a" }, dir: "/home/dev/links/current/.." });
+      expect(handoffLaunchTarget(row, [], false)).toMatchObject({ space: "notes-b" });
+    });
+
+    it("keeps a stored repo place, and the stored space for a session started in a subdir (#5278)", () => {
+      const repo = sess({ space: "x", place: { kind: "repo", id: "r" }, repo: "r", dir: "/home/dev/repos/r" });
+      expect("space" in handoffLaunchTarget(repo, [GIT], false)).toBe(false);
+      const sub = sess({ space: "notes-b", subdir: "src", place: { kind: "space", id: "notes-a" }, dir: "/home/dev/spaces/notes-a/current/.." });
+      expect(handoffLaunchTarget(sub, [], false)).toMatchObject({ space: "notes-a" });
+    });
+
+    it("takes the space from the stored place on a row that carries no space (#5219)", () => {
+      const clash: Repo = { name: "research-aaa", path: "/home/dev/repos/research-aaa", branch: "main" };
+      const stopped = sess({ repo: "research-aaa", place: { kind: "space", id: "research-aaa" }, dir: "/home/dev/spaces/research-aaa" });
+      expect(handoffLaunchTarget(stopped, [clash], false)).toEqual({ space: "research-aaa", dir: "/home/dev/spaces/research-aaa" });
+    });
+
+    it("needs no directory to name the space", () => {
+      expect(handoffLaunchTarget(inSpace({ dir: undefined }), [], false)).toEqual({ space: "research-aaa", dir: "" });
+    });
   });
 });

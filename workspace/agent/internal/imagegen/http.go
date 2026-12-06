@@ -16,6 +16,8 @@ import (
 	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -51,6 +53,14 @@ type statusResponse struct {
 	// readable without guessing at a preference file, and a settings UI has something to
 	// render when there is more than one provider to rank.
 	Order []string `json:"order,omitempty"`
+	// OrderFiltered is always true from an Agent that leaves out of Order (and Providers) what
+	// the credential policy forbids or cannot confirm (ADR 0138 D10a). An older Agent sends the
+	// same shape unfiltered, so the Console lists Order only when this is set.
+	OrderFiltered bool `json:"orderFiltered"`
+	// OrderKinds names the client kind (comfy, openai-compat) of each declared images row in
+	// Order, ready or not, so the Console can expand a legacy kind alias in the stored preference to the rows
+	// it can see, the way normalizeStoredProviderOrder does, before writing a reorder back.
+	OrderKinds map[string]string `json:"orderKinds,omitempty"`
 	// Providers is EVERY ready provider, in the effective order, each with its own capability
 	// list. The flat fields above describe only the first one — which was enough while the
 	// caller could not choose, and stopped being enough the moment `generate_image` grew a
@@ -260,6 +270,40 @@ func HandleStatus(w http.ResponseWriter, r *http.Request) {
 	byID := map[string]Provider{}
 	for _, p := range Providers() {
 		byID[p.ID()] = p
+	}
+	// A provider whose call would run on a route the credential policy forbids, or on one that
+	// cannot be told, is not listed (ADR 0138 D10a): neither among the providers nor in the order,
+	// which the Console shows as the member's provider list. The stored preference
+	// (imageProviderOrder) is not rewritten here.
+	// A policy that cannot be confirmed or recorded (ADR 0138 D12) cannot tell what is allowed:
+	// nothing is listed, and orderFiltered stays false so the Console lists nothing either.
+	if routepolicy.Active().Gate() != nil {
+		out.Order = nil
+		httpx.WriteJSON(w, http.StatusOK, out)
+		return
+	}
+	out.OrderFiltered = true
+	hide, hiding := routepolicy.Hiding()
+	if hiding {
+		shown := make([]string, 0, len(out.Order))
+		for _, id := range out.Order {
+			if p, ok := byID[id]; ok {
+				if l := providerLaunch(p); l.Route != "" && hide.Allows(l.Route) {
+					shown = append(shown, id)
+				}
+			}
+		}
+		out.Order = shown
+	}
+	for _, id := range out.Order {
+		for _, row := range imageProviderRowsSafe() {
+			if row.Key == id {
+				if out.OrderKinds == nil {
+					out.OrderKinds = map[string]string{}
+				}
+				out.OrderKinds[id] = row.Provider
+			}
+		}
 	}
 	for _, id := range out.Order {
 		p, ok := byID[id]
@@ -489,7 +533,7 @@ type loraRequest struct {
 func HandleGenerate(w http.ResponseWriter, r *http.Request) {
 	if !enabled() {
 		httpx.WriteErr(w, http.StatusForbidden, "imagegen_disabled",
-			"image generation is off (Settings > Agents)")
+			"image generation is off (Settings > Image generation)")
 		return
 	}
 	var body generateRequest
@@ -615,6 +659,11 @@ func HandleGenerate(w http.ResponseWriter, r *http.Request) {
 // prompt was refused" call for opposite responses.
 func writeGenerateErr(w http.ResponseWriter, err error) {
 	switch {
+	case policyOnly(err) && (errors.Is(err, routepolicy.ErrUnconfirmed) || errors.Is(err, routepolicy.ErrUnrecorded)):
+		httpx.WriteErr(w, http.StatusServiceUnavailable, routes.CodePolicyUnconfirmed, err.Error())
+	case policyOnly(err):
+		// Every candidate was refused or stopped by the credential policy (ADR 0138 D12).
+		httpx.WriteErr(w, http.StatusForbidden, routes.CodePolicyForbidden, err.Error())
 	case errors.Is(err, ErrNoProvider):
 		httpx.WriteErr(w, http.StatusServiceUnavailable, "imagegen_no_provider", err.Error())
 	case errors.Is(err, ErrUnknownProvider):

@@ -123,7 +123,7 @@ describe("CleanupModal cache section", () => {
     const cacheStage = stages.find((s) => s.textContent?.includes("削除済みセッションのキャッシュ"))!;
     expect(cacheStage.textContent).toContain("貼り付け・添付したファイル");
     expect(cacheStage.textContent).toContain("117 件・25 MB");
-    const stage2 = stages.find((s) => s.textContent?.includes("作業コピー・ブランチを削除"))!;
+    const stage2 = stages.find((s) => s.textContent?.includes("ワークツリー・ブランチを削除"))!;
     expect(stage2.textContent).not.toContain("貼り付け");
   });
 
@@ -254,7 +254,7 @@ describe("CleanupModal cache section", () => {
     await render();
     await click(document.querySelectorAll<HTMLButtonElement>(".clean-tab")[1]);
     const row = document.querySelector(".clean-arch-what")?.textContent || "";
-    expect(row).toContain("作業コピー削除（app@wip）");
+    expect(row).toContain("ワークツリー削除（app@wip）");
     expect(row).toContain("未コミットの変更を含む");
     await click(document.querySelector<HTMLButtonElement>(".clean-arch-actions button"));
     // Not the "stopped part way, restore again" text: that would send the person round in a loop.
@@ -265,5 +265,50 @@ describe("CleanupModal cache section", () => {
     expect(fetchMock.mock.calls.map((c) => String(c[0]))).toContainEqual(
       expect.stringContaining("api/repos/app%40wip/recreate"),
     );
+  });
+
+  it("names a deleted space in the trash, says what a restore refused for, and warns that a purge removes the files", async () => {
+    candidates = [];
+    archives = [
+      {
+        id: "20260901-000000-space-q3",
+        at: "2026-09-01T00:00:00Z",
+        reason: "delete_space",
+        space: { folder: "q3-abcdef", name: "Q3 report", path: "/home/dev/spaces/q3-abcdef" },
+        bytes: 3 * 2 ** 20,
+      },
+    ];
+    restoreStatus = 409;
+    restoreBody = { error: { code: "space_restore_exists", message: "x" } };
+    await render();
+    await click(document.querySelectorAll<HTMLButtonElement>(".clean-tab")[1]);
+    expect(document.querySelector(".clean-arch-what")?.textContent).toContain("スペース削除（Q3 report）");
+    // The folder's size: what a purge gives back.
+    expect(document.querySelector(".clean-arch-what")?.textContent).toContain("3.0 MB");
+    await click(document.querySelector<HTMLButtonElement>(".clean-arch-actions button"));
+    // Not "restore again to finish it": the folder's place has to be cleared first.
+    expect(document.body.textContent).toContain("フォルダ名の場所に、すでに何かがあるため戻しませんでした");
+    expect(document.body.textContent).not.toContain("もう一度「復元」すると続きから終わります");
+    await click(document.querySelectorAll<HTMLButtonElement>(".clean-arch-actions button")[1]);
+    expect(document.querySelector(".ui-confirm")?.textContent ?? document.body.textContent).toContain(
+      "スペースのフォルダとその中のファイルがすべて完全に削除され",
+    );
+  });
+
+  it("marks a deleted space's size as a lower bound when the Agent could not measure the whole folder", async () => {
+    candidates = [];
+    archives = [
+      {
+        id: "20260901-000000-space-big",
+        at: "2026-09-01T00:00:00Z",
+        reason: "delete_space",
+        space: { folder: "big-abcdef", name: "Big", path: "/home/dev/spaces/big-abcdef" },
+        bytes: 3 * 2 ** 20,
+        bytesPartial: true,
+      },
+    ];
+    await render();
+    await click(document.querySelectorAll<HTMLButtonElement>(".clean-tab")[1]);
+    expect(document.querySelector(".clean-arch-what")?.textContent).toContain("3.0 MB 以上");
   });
 });

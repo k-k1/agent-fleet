@@ -59,7 +59,6 @@ func (f *fakeGateway) CheckRoute(_ context.Context, sel agents.RouteSelection, _
 
 func withGateway(t *testing.T, g agents.RouteGateway) {
 	t.Helper()
-	t.Setenv(bedrockGateEnv, "1") // the release gate has its own test
 	prev := agents.CurrentRouteGateway()
 	agents.SetRouteGateway(g)
 	t.Cleanup(func() { agents.SetRouteGateway(prev) })
@@ -238,14 +237,15 @@ func TestBedrockIsItsOwnCredentialAndMetered(t *testing.T) {
 }
 
 // routeOverridesFrom is the CLI version routeOverrides was taken from.
-const routeOverridesFrom = "2.1.325"
+const routeOverridesFrom = "2.1.337"
 
 // The list was read off the pinned CLI's own lists of provider switches, credentials, base URLs
 // and auth skips. A bump of the pin has to look again: run `strings` on the new binary and
 // compare its arrays naming CLAUDE_CODE_USE_*, *_BASE_URL, *_API_KEY / *_AUTH_TOKEN and
 // CLAUDE_CODE_SKIP_*_AUTH with routeOverrides, then update routeOverridesFrom.
 // deploy/local/claude-route-overrides.sh does that in the bump PR when the names are the same
-// as in routeOverridesFrom; when they differ it edits nothing, so this stays red for a human.
+// as in routeOverridesFrom, apart from names deploy/local/claude-route-overrides.reviewed holds;
+// any other change it leaves alone, so this stays red for a human.
 func TestRouteOverridesCoverTheCLIsLists(t *testing.T) {
 	df, err := os.ReadFile("../../../../Dockerfile")
 	if err != nil {
@@ -265,6 +265,30 @@ func TestRouteOverridesCoverTheCLIsLists(t *testing.T) {
 	} {
 		if !slices.Contains(routeOverrides, n) {
 			t.Errorf("%s is missing from routeOverrides", n)
+		}
+	}
+}
+
+// The reviewed list is the names a person decided to leave out of routeOverrides. A line needs a
+// reason, and a name cannot be both left out and listed in routeOverrides: the script ignores it
+// then, so the contradiction would hide a reviewed-looking name that is in fact enforced.
+func TestReviewedRouteNamesAreLeftOut(t *testing.T) {
+	raw, err := os.ReadFile("../../../../../deploy/local/claude-route-overrides.reviewed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nameRe := regexp.MustCompile(`^[A-Z][A-Z0-9_]+$`)
+	for i, line := range strings.Split(string(raw), "\n") {
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		// Split on every tab, like the script's awk: NAME<TAB><TAB>reason has an empty reason.
+		f := strings.Split(line, "\t")
+		switch {
+		case len(f) < 2 || !nameRe.MatchString(f[0]) || strings.TrimSpace(f[1]) == "":
+			t.Errorf("line %d: want NAME<TAB>reason, got %q", i+1, line)
+		case slices.Contains(routeOverrides, f[0]):
+			t.Errorf("line %d: %s is in routeOverrides, so it is not left out", i+1, f[0])
 		}
 	}
 }
@@ -345,37 +369,28 @@ func TestBedrockBindRouteIsTheGateways(t *testing.T) {
 	}
 }
 
-// Until decision 14's acceptance run, the bedrock route is declared but closed: refused at check,
-// bind and launch, and not offered; AF_CLAUDE_BEDROCK_ROUTE=1 opens it.
-func TestBedrockReleaseGate(t *testing.T) {
+// The member's bedrock route has no release gate (ADR 0128 decision 14 passed): offered, checked,
+// bound and launched with no switch in the environment, and a leftover AF_CLAUDE_BEDROCK_ROUTE
+// from the acceptance run, whatever its value, changes nothing.
+func TestBedrockRouteHasNoReleaseGate(t *testing.T) {
 	isolateSlot(t)
 	isolateClaudeConfig(t)
 	withGateway(t, &fakeGateway{})
-	t.Setenv(bedrockGateEnv, "")
-	m := bedrockMeta(t, "gate-1")
-	m.Route.Connection += "#00112233aabbccdd"
-	gated := func(what string, ref *agents.RouteRefusal) {
-		t.Helper()
-		if ref == nil || !strings.Contains(ref.Message, bedrockGateEnv) {
-			t.Errorf("%s with the gate closed = %v", what, ref)
+	for _, v := range []string{"", "0", "1"} {
+		t.Setenv("AF_CLAUDE_BEDROCK_ROUTE", v)
+		m := bedrockMeta(t, "nogate-"+v)
+		if !slices.Contains(agentImpl{}.OfferedRoutes(), RouteBedrock) {
+			t.Errorf("switch %q: not offered: %v", v, agentImpl{}.OfferedRoutes())
 		}
-	}
-	gated("CheckRoute", agentImpl{}.CheckRoute(context.Background(), *m.Route, testBedrockModel))
-	_, ref := agentImpl{}.BindRoute(*m.Route)
-	gated("BindRoute", ref)
-	_, err := launchOf(t, m)
-	var lref *agents.RouteRefusal
-	errors.As(err, &lref)
-	gated("the launch", lref)
-	if slices.Contains(agentImpl{}.OfferedRoutes(), RouteBedrock) || !slices.Contains(agentImpl{}.Routes(), RouteBedrock) {
-		t.Errorf("closed: offered %v, declared %v", agentImpl{}.OfferedRoutes(), agentImpl{}.Routes())
-	}
-	t.Setenv(bedrockGateEnv, "1")
-	if !slices.Contains(agentImpl{}.OfferedRoutes(), RouteBedrock) {
-		t.Error("open, but not offered")
-	}
-	if ref := (agentImpl{}).CheckRoute(context.Background(), *m.Route, testBedrockModel); ref != nil {
-		t.Errorf("open: CheckRoute = %v", ref)
+		if ref := (agentImpl{}).CheckRoute(context.Background(), *m.Route, testBedrockModel); ref != nil {
+			t.Errorf("switch %q: CheckRoute = %v", v, ref)
+		}
+		if _, ref := (agentImpl{}).BindRoute(*m.Route); ref != nil {
+			t.Errorf("switch %q: BindRoute = %v", v, ref)
+		}
+		if _, err := launchOf(t, m); err != nil {
+			t.Errorf("switch %q: launch = %v", v, err)
+		}
 	}
 }
 
@@ -430,5 +445,22 @@ func TestBedrockModelIsRequiredAndPinned(t *testing.T) {
 	withAPIKey(t, "sk-ant-api03-test-0123456789abcdef", nil)
 	if ref := (agentImpl{}).CheckRoute(context.Background(), *sel(RouteAPI, ""), "opus"); ref != nil {
 		t.Errorf("anthropic-api with opus = %v", ref)
+	}
+}
+
+// The member's bedrock route is offered only while the route gateway runs: without it nothing can
+// serve the calls, and the launch dialog would offer an option that can only fail.
+func TestBedrockRouteIsNotOfferedWithoutAGateway(t *testing.T) {
+	isolateSlot(t)
+	isolateClaudeConfig(t)
+	prev := agents.CurrentRouteGateway()
+	agents.SetRouteGateway(nil)
+	t.Cleanup(func() { agents.SetRouteGateway(prev) })
+	if slices.Contains(agentImpl{}.OfferedRoutes(), RouteBedrock) {
+		t.Errorf("offered with no gateway: %v", agentImpl{}.OfferedRoutes())
+	}
+	withGateway(t, &fakeGateway{})
+	if !slices.Contains(agentImpl{}.OfferedRoutes(), RouteBedrock) {
+		t.Errorf("not offered with a gateway: %v", agentImpl{}.OfferedRoutes())
 	}
 }

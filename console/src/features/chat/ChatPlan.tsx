@@ -15,6 +15,7 @@
 // over a newer agreement. The edit affordance is the only remedy for that, so the panel can
 // be collapsed but not removed: the header button is always present on a conversation that
 // has a plan.
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { useEffect, useState } from "react";
 import { MarkdownView } from "../viewer/MarkdownView.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -85,7 +86,7 @@ export function ChatPlan({ conversationId, plan, updatedAt, disabled, onUpdated,
   return (
     <section className="chat-plan" aria-label={tr("chat.plan.title")}>
       <header className="cp-head">
-        <span className="cp-title">
+        <span className="plan-title">
           <Icon name="checklist" /> {tr("chat.plan.title")}
         </span>
         {updatedAt ? <span className="cp-ts">{fmtDateTime(updatedAt)}</span> : null}
@@ -133,7 +134,7 @@ export function ChatPlan({ conversationId, plan, updatedAt, disabled, onUpdated,
         </div>
       )}
       {editing ? (
-        <textarea
+        <textarea {...NO_AUTOFILL}
           className="cp-edit"
           value={draft}
           spellCheck={false}
@@ -145,7 +146,7 @@ export function ChatPlan({ conversationId, plan, updatedAt, disabled, onUpdated,
           <MarkdownView source={plan} previewLinks />
         </div>
       ) : (
-        <p className="cp-empty muted">{tr("chat.plan.empty")}</p>
+        <p className="plan-empty muted">{tr("chat.plan.empty")}</p>
       )}
       <p className="cp-note muted">{tr("chat.plan.note")}</p>
     </section>

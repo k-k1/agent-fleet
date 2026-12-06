@@ -1,30 +1,34 @@
 package gitx
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cpurl"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/rmtree"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
 
 // Repositories are plain working copies under ~/repos/<name>. The folder name
@@ -67,6 +71,7 @@ type Repo struct {
 	Dirty         bool   `json:"dirty"`
 	Ahead         int    `json:"ahead"`
 	Behind        int    `json:"behind"`
+	Pushed        bool   `json:"pushed,omitempty"`   // linked worktrees: HeadOnRemote
 	Provider      string `json:"provider,omitempty"` // origin host slug: github/bitbucket/gitlab, or the bare host
 	Remote        string `json:"remote,omitempty"`   // origin host (for a tooltip); no path/token
 	// RemotePath is the repository's path on that host ("owner/name"), credentials stripped
@@ -98,6 +103,17 @@ type Repo struct {
 	// temp/<slug> worktrees). Empty for plain clones (their `.git` is a directory
 	// whose mtime churns) and when the stat fails.
 	CreatedAt string `json:"createdAt,omitempty"`
+	// CreatedBy is the name of the session whose launch ran `git worktree add` for this
+	// linked worktree (WriteWorktreeCreator). It is what lets the Console prove who made a
+	// copy: the first session still listed in a folder is only a guess once the creator was
+	// archived. Empty for a worktree made before the field existed, one made outside a
+	// session launch, and plain clones; a client must read empty as "unknown", never as "nobody".
+	CreatedBy string `json:"createdBy,omitempty"`
+	// CreatedByState qualifies an empty CreatedBy: "none" (a launch created the copy and no session
+	// owns it, e.g. the launch failed after `git worktree add`) or "unreadable" (a record exists
+	// but cannot be read). Absent: never recorded. Clients treat "none" and "unreadable" as "not
+	// provably anyone's", never as the never-recorded guess.
+	CreatedByState string `json:"createdByState,omitempty"`
 	// Integration describes the linked worktree's commit relationship to the
 	// upstream of the parent working copy's branch (parent HEAD when it has none).
 	// It is deliberately separate from Ahead/Behind above, which describe this
@@ -165,6 +181,194 @@ func workingCopyMarkerPath(dir string) (string, error) {
 		return filepath.Join(svnMarker, "agent-fleet-working-copy-id"), nil
 	}
 	return "", fmt.Errorf("working-copy metadata not found")
+}
+
+// worktreeCreatorFile sits beside the working-copy id in the worktree's own git dir, so it
+// goes away with the worktree and is never shared with the parent.
+const worktreeCreatorFile = "agent-fleet-created-by"
+
+// worktreeCreatorNone is the marker body for "this launch created the copy, no session owns it
+// (yet)". It is written the moment the worktree exists, ahead of any later validation, so a launch
+// that fails afterwards still leaves a record; WriteWorktreeCreator replaces it with the session.
+// A session name never contains "-" alone, so the two cannot be confused.
+const worktreeCreatorNone = "-"
+
+// Values of Repo.CreatedByState. Absent means no record was ever made (a copy from before the
+// record, or one made outside a launch), which clients answer with their older guess.
+const (
+	// CreatorStateNone: a launch created the copy and no session took it over.
+	CreatorStateNone = "none"
+	// CreatorStateUnreadable: a record exists but cannot be read back. A client must not guess
+	// an owner from it, and must not read it as "never recorded".
+	CreatorStateUnreadable = "unreadable"
+)
+
+func worktreeCreatorPath(dir string) string {
+	id, err := workingCopyMarkerPath(dir)
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(id), worktreeCreatorFile)
+}
+
+// publishNew writes body to a temp file beside p and hard-links it to p, which fails when p
+// exists: the marker appears complete or not at all, never empty or half written, and a racing
+// writer cannot be overwritten. exists reports that p was already there.
+// linkFn is os.Link; a test swaps it to stand in for a filesystem without hard links.
+var linkFn = os.Link
+
+func publishNew(p, body string) (exists bool, err error) {
+	tmp, err := os.CreateTemp(filepath.Dir(p), worktreeCreatorFile+".tmp-*")
+	if err != nil {
+		return false, err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err = tmp.WriteString(body + "\n"); err == nil {
+		err = tmp.Sync()
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return false, err
+	}
+	if err = linkFn(tmp.Name(), p); err != nil {
+		if os.IsExist(err) {
+			return true, nil
+		}
+		// A filesystem without hard links: create the final path exclusively and write it in
+		// place, as the marker always was. A crash in between reads as unreadable, never as a name.
+		return publishExclusive(p, body)
+	}
+	return false, nil
+}
+
+func publishExclusive(p, body string) (exists bool, err error) {
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return os.IsExist(err), ignoreExist(err)
+	}
+	_, err = f.WriteString(body + "\n")
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(p)
+	}
+	return false, err
+}
+
+func ignoreExist(err error) error {
+	if os.IsExist(err) {
+		return nil
+	}
+	return err
+}
+
+// RecordWorktreeCreated marks the linked worktree at dir as created by a launch with no owning
+// session yet. Write-once, like WriteWorktreeCreator.
+func RecordWorktreeCreated(dir string) error {
+	p := worktreeCreatorPath(dir)
+	if p == "" {
+		return fmt.Errorf("no worktree metadata for %s", dir)
+	}
+	_, err := publishNew(p, worktreeCreatorNone)
+	return err
+}
+
+// WriteWorktreeCreator records the session whose launch created the linked worktree at dir.
+// The first creator stays, so a later call can never re-attribute a copy; the one exception is
+// the "no session yet" record of RecordWorktreeCreated, which the launch's own session replaces.
+func WriteWorktreeCreator(dir, session string) error {
+	p := worktreeCreatorPath(dir)
+	session = strings.TrimSpace(session)
+	if p == "" || session == "" || session == worktreeCreatorNone {
+		return fmt.Errorf("no worktree metadata for %s", dir)
+	}
+	exists, err := publishNew(p, session)
+	if err != nil || !exists {
+		return err
+	}
+	if cur, ok := readCreatorFile(p); !ok || cur != worktreeCreatorNone {
+		return nil
+	}
+	// rename replaces the placeholder in one step; only the launch that made the copy calls this.
+	tmp, err := os.CreateTemp(filepath.Dir(p), worktreeCreatorFile+".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.WriteString(session + "\n")
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), p)
+}
+
+// readCreatorFile returns the trimmed marker body; ok is false when it cannot be read, is empty,
+// or is not a small regular file (readSmallRegular: the delete path reads it while holding the
+// deletion gate, so a named pipe in its place must never block it).
+func readCreatorFile(p string) (string, bool) {
+	b, ok := readSmallRegular(p, smallFileMax)
+	if !ok {
+		return "", false
+	}
+	v := strings.TrimSpace(string(b))
+	return v, v != ""
+}
+
+// ReadWorktreeCreatorState returns the recorded creator session and the record's state: an empty
+// state with a name or nothing at all, CreatorStateNone for a copy no session took over, and
+// CreatorStateUnreadable for a record that exists but cannot be read.
+func ReadWorktreeCreatorState(dir string) (session, state string) {
+	p := worktreeCreatorPath(dir)
+	if p == "" {
+		return "", ""
+	}
+	if _, err := os.Lstat(p); os.IsNotExist(err) {
+		return "", ""
+	}
+	v, ok := readCreatorFile(p)
+	switch {
+	case !ok:
+		return "", CreatorStateUnreadable
+	case v == worktreeCreatorNone:
+		return "", CreatorStateNone
+	}
+	return v, ""
+}
+
+// ReadWorktreeCreator returns the recorded creator session, "" when none.
+func ReadWorktreeCreator(dir string) string {
+	session, _ := ReadWorktreeCreatorState(dir)
+	return session
+}
+
+// RestoreWorktreeCreator puts back a creator record taken from a tombstone (see
+// WorktreeTombstone.Creator) on a worktree recreated at dir. Write-once; the error is the caller's to report.
+func RestoreWorktreeCreator(dir, raw string) error {
+	switch raw {
+	case "":
+		return nil
+	case worktreeCreatorNone:
+		return RecordWorktreeCreated(dir)
+	}
+	return WriteWorktreeCreator(dir, raw)
+}
+
+// worktreeCreatorRaw is the marker body as stored: "" when there is none, "-" for a record no
+// session owns or one that cannot be read. A tombstone keeps it so a restore can put the same record back.
+func worktreeCreatorRaw(dir string) string {
+	session, state := ReadWorktreeCreatorState(dir)
+	if state != "" {
+		// An unreadable record is kept as "no session": the copy stays unprovable instead of
+		// reverting to "never recorded" (and its guess) once it is restored.
+		return worktreeCreatorNone
+	}
+	return session
 }
 
 func ReadWorkingCopyID(path string) string {
@@ -331,6 +535,21 @@ type RepoStatus struct {
 	Staged    int  `json:"staged"`
 	Unstaged  int  `json:"unstaged"`
 	Untracked int  `json:"untracked"`
+	// OnRemote is HeadOnRemote, filled only by the repository list for linked worktrees (the
+	// list caches it with the status); GitStatus leaves it false.
+	OnRemote bool `json:"-"`
+}
+
+// HeadOnRemote reports whether the commit checked out in dir is reachable from a remote-
+// tracking ref, i.e. a fetch saw it on a remote. Ahead 0 cannot say that: a branch with no
+// upstream, one tracking a local branch (branch.<b>.remote = "."), and a detached HEAD all
+// read 0. Any error answers false: this is the evidence that deleting the copy loses no
+// commit, so when in doubt it is absent.
+func HeadOnRemote(dir string) bool { return headOnRemoteEnv(dir, nil) }
+
+func headOnRemoteEnv(dir string, env []string) bool {
+	out, err := runEnv(dir, env, "for-each-ref", "--count=1", "--contains=HEAD", "--format=%(refname)", "refs/remotes/")
+	return err == nil && strings.TrimSpace(out) != ""
 }
 
 // GitStatus parses `git status --porcelain=v2 --branch` into a RepoStatus.
@@ -666,14 +885,39 @@ func gitCheckoutNewBranch(dir, newBranch string) error {
 
 // IsLinkedWorktree reports whether dir is a linked worktree (from `git worktree
 // add`), as opposed to a normal/main working copy. A linked worktree's git dir lives
-// under the parent's common dir (…/.git/worktrees/<name>).
+// under the parent's common dir (…/.git/worktrees/<name>). A git that fails or does not
+// answer in time reads as false.
 func IsLinkedWorktree(dir string) bool {
-	out, err := Run(dir, "rev-parse", "--absolute-git-dir")
-	if err != nil {
-		return false
-	}
-	return strings.Contains(filepath.ToSlash(out), "/.git/worktrees/")
+	linked, _ := linkedWorktreeByGitDir(dir)
+	return linked
 }
+
+// linkedWorktreeByGitDir is IsLinkedWorktree plus whether git answered, so a caller can tell git
+// failing from a git directory the "/.git/worktrees/" rule does not match: git prints the
+// physical directory, so a registry entry moved by hand behind a link (worktrees/<id> ->
+// records/<id>, or the whole registry elsewhere) misses the rule while git reads it fine. The run
+// is bounded (mainCopyTimeout): a commondir that is a named pipe holds git's read of it forever,
+// and the delete asks this inside the deletion gate, which every delete and lock waits on.
+func linkedWorktreeByGitDir(dir string) (linked, answered bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), gitDirTimeout)
+	defer cancel()
+	cmd := gitDirCmd(ctx, dir)
+	cmd.WaitDelay = time.Second // a child holding stdout must not outlive the bound either
+	out, err := cmd.Output()
+	if err != nil || ctx.Err() != nil {
+		return false, false
+	}
+	return strings.Contains(filepath.ToSlash(strings.TrimSpace(string(out))), "/.git/worktrees/"), true
+}
+
+// gitDirTimeout and gitDirCmd are linkedWorktreeByGitDir's bound and git run; tests replace them
+// to hold the run past a shorter bound.
+var (
+	gitDirTimeout = mainCopyTimeout
+	gitDirCmd     = func(ctx context.Context, dir string) *exec.Cmd {
+		return CmdContext(ctx, dir, "rev-parse", "--absolute-git-dir")
+	}
+)
 
 // worktreeCreatedAt returns a linked worktree's creation time (RFC3339) from the
 // mtime of its `.git` gitfile. `git worktree add` writes that file once and normal
@@ -696,6 +940,457 @@ func WorktreeParent(dir string) string {
 		return ""
 	}
 	return filepath.Dir(out) // …/repos/app/.git -> …/repos/app
+}
+
+// worktreeHome is where git runs for the repository the linked worktree dir belongs to, the way
+// a delete records it as its tombstone's Parent: the folder above a common git directory called
+// .git (WorktreeParent), or the common git directory itself for a repository with no working
+// copy of its own (a bare repository, a --separate-git-dir copy), whose parent folder is no
+// repository at all. "" when git does not answer.
+func worktreeHome(dir string) string {
+	raw, err := Cmd(dir, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+	// Only git's line end is dropped: a directory name may end in a space.
+	out := strings.TrimSuffix(string(raw), "\n")
+	if err != nil || out == "" {
+		return ""
+	}
+	if filepath.Base(out) == ".git" {
+		return filepath.Dir(out)
+	}
+	return realPath(out)
+}
+
+// IsRepositoryHome reports whether git can run at p for a repository: a working copy
+// (IsGitRepo), or a git directory itself, which is where a repository without a working copy of
+// its own is run from (worktreeHome).
+func IsRepositoryHome(p string) bool {
+	return p != "" && (IsGitRepo(p) || isGitDirectory(p))
+}
+
+// isGitDirectory asks of p what git asks of a directory before it takes it for a git directory:
+// a HEAD file, objects/ and refs/. Nothing runs git.
+func isGitDirectory(p string) bool {
+	if fi, err := os.Stat(filepath.Join(p, "HEAD")); err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	for _, d := range []string{"objects", "refs"} {
+		if fi, err := os.Stat(filepath.Join(p, d)); err != nil || !fi.IsDir() {
+			return false
+		}
+	}
+	return true
+}
+
+// isBareRepository reports whether git reads dir as a bare repository. Its HEAD then names a
+// branch that no worktree has checked out: git lets a worktree take it.
+func isBareRepository(dir string) bool {
+	out, err := Run(dir, "rev-parse", "--is-bare-repository")
+	return err == nil && out == "true"
+}
+
+// sameRepository reports whether a and b are places git runs for one repository: the same
+// folder, or two that share a common git directory (a --separate-git-dir copy and that
+// directory itself, where its worktree delete recorded it). Both must be such places: git run in
+// a folder that is not one walks up to whatever repository holds it.
+func sameRepository(a, b string) bool {
+	if !IsRepositoryHome(a) || !IsRepositoryHome(b) {
+		return false
+	}
+	if realPath(a) == realPath(b) {
+		return true
+	}
+	ca := commonGitDir(a)
+	return ca != "" && ca == commonGitDir(b)
+}
+
+// LinkedWorktreeMain reports whether dir is a linked worktree (`git worktree add`) and, when it
+// is, the main working copy it hangs off. Whether dir is a linked worktree is read from the
+// .git gitfile and commondir the way git reads them, without running git; a submodule's
+// gitfile has no commondir and is not a linked worktree. Only naming the parent may run git
+// (one short rev-parse run under a timeout, ownsCommonDir).
+//
+// wantParent, when non-nil, is asked about the candidate main copy before that git run, and a
+// false answer means no parent and no git run: a caller that would discard the parent anyway
+// (PlaceOf keeps one only directly under ~/repos) must not pay git's up-to-3-second bound on a
+// slow directory for an answer it throws away. nil asks for every candidate.
+//
+// main is "" whenever the folder above the common git directory is not, as git reads it, a
+// working copy that owns it: a --separate-git-dir, a bare repository (whatever its directory
+// is called), a core.worktree that points elsewhere, or a git that does not answer. A parent
+// named there would be invented, so when in doubt there is none.
+func LinkedWorktreeMain(dir string, wantParent func(candidate string) bool) (main string, linked bool) {
+	main, linked, _ = linkedWorktreeMain(dir, wantParent)
+	return main, linked
+}
+
+// linkedWorktreeMain is LinkedWorktreeMain plus whether an empty main is an answer: answered is
+// false when git was asked to confirm the candidate and did not answer (killed, timed out, a
+// lock, a transient error), so a caller that remembers results can leave this one out.
+func linkedWorktreeMain(dir string, wantParent func(candidate string) bool) (main string, linked, answered bool) {
+	_, common, linked := linkedGitDirs(dir)
+	if !linked {
+		return "", false, true
+	}
+	// A common dir not called .git is never a working copy's own; skip the git run for it.
+	main = filepath.Dir(common) // …/repos/app/.git -> …/repos/app
+	if filepath.Base(common) != ".git" || (wantParent != nil && !wantParent(main)) {
+		return "", true, true
+	}
+	owns, answered := ownsCommonDir(main, common)
+	if !owns {
+		return "", true, answered
+	}
+	return main, true, true
+}
+
+// linkedGitDirs is the file-only half of the rule: whether dir is a linked worktree, and its
+// physical git directory and common git directory when it is. Nothing here runs git, so nothing can wait on it.
+func linkedGitDirs(dir string) (gitDir, common string, linked bool) {
+	gitDir, ok := gitfileDir(dir)
+	if !ok {
+		return "", "", false
+	}
+	c, ok := readSmallRegular(filepath.Join(gitDir, "commondir"), smallFileMax)
+	if !ok {
+		return "", "", false
+	}
+	rest := strings.TrimRight(string(c), "\r\n")
+	if rest == "" {
+		return "", "", false
+	}
+	common, ok = physicalFrom(gitDir, rest)
+	if !ok || common == gitDir {
+		return "", "", false
+	}
+	return gitDir, common, true
+}
+
+// gitfileDir is the physical git directory dir's .git gitfile names, and false when dir has no
+// such gitfile (a .git directory, as a main copy has, none, or not a regular file).
+func gitfileDir(dir string) (string, bool) {
+	body, ok := readSmallRegular(filepath.Join(dir, ".git"), smallFileMax)
+	if !ok {
+		return "", false
+	}
+	// git accepts a gitfile only as "gitdir: <path>", dropping trailing line ends alone.
+	rest, ok := strings.CutPrefix(strings.TrimRight(string(body), "\r\n"), "gitdir: ")
+	if !ok || rest == "" {
+		return "", false
+	}
+	return physicalFrom(dir, rest)
+}
+
+// linkedGitDirsByGit is linkedGitDirs for a git directory whose commondir file that rule refused
+// (over smallFileMax, say) while git, which reads the file whole, may still take dir for a linked
+// worktree: git is asked for the common directory then. Without it the delete took such a
+// worktree for a plain copy and counted the worktree itself as one hanging off it. answered is
+// false when the commondir file is there and git gave no common directory. Git runs only for a
+// regular commondir file the rule could not read (one over the size limit): one it read and found
+// naming no other directory, or none at all, keeps the rule's answer, and anything but a regular
+// file is no answer without a git run, which could block on a pipe there. The run is bounded
+// (mainCopyTimeout) because it runs inside the deletion gate, which every delete and lock waits on.
+func linkedGitDirsByGit(dir string) (gitDir, common string, linked, answered bool) {
+	gitDir, ok := gitfileDir(dir)
+	if !ok {
+		return "", "", false, true
+	}
+	path := filepath.Join(gitDir, "commondir")
+	if _, ok := readSmallRegular(path, smallFileMax); ok {
+		return "", "", false, true
+	}
+	// git follows a link to a regular file, so the type is that of the target (Stat); a link that
+	// does not resolve is there for git (it dies reading it), and no answer.
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return "", "", false, true
+	} else if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
+		return "", "", false, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), commonDirTimeout)
+	defer cancel()
+	cmd := commonDirCmd(ctx, dir)
+	cmd.WaitDelay = time.Second // a child holding stdout must not outlive the bound either
+	raw, err := cmd.Output()
+	// Only the line end git adds is dropped: Run's TrimSpace would also take spaces that end the
+	// path itself and name another folder.
+	out := strings.TrimSuffix(string(raw), "\n")
+	if err != nil || ctx.Err() != nil || out == "" {
+		return "", "", false, false
+	}
+	common, err = filepath.EvalSymlinks(out)
+	if err != nil {
+		return "", "", false, false
+	}
+	if common == gitDir {
+		return "", "", false, true
+	}
+	return gitDir, common, true, true
+}
+
+// commonDirTimeout and commonDirCmd are linkedGitDirsByGit's bound and git run; tests replace
+// them to hold the run past a shorter bound.
+var (
+	commonDirTimeout = mainCopyTimeout
+	commonDirCmd     = func(ctx context.Context, dir string) *exec.Cmd {
+		return CmdContext(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	}
+)
+
+// registeredWorktree reports whether the common git directory registers dir as one of its
+// worktrees, the way `git worktree list` reads it: gitDir is an entry of <common>/worktrees (that
+// folder, or the entry alone, may be a link) and the entry's gitdir file points back at dir's .git.
+// A hand-made commondir that merely names a repository, or an entry nothing points back from, is
+// not one.
+//
+// unreadable is true when the entry's gitdir file exists but cannot be read (a permission, a
+// pipe): git may still register the worktree then, so the caller must not take it for a plain copy.
+func registeredWorktree(dir, gitDir, common string) (registered, unreadable bool) {
+	registry, err := filepath.EvalSymlinks(filepath.Join(common, "worktrees"))
+	if err != nil || !inRegistry(registry, gitDir) {
+		return false, false
+	}
+	backPath := filepath.Join(gitDir, "gitdir")
+	back, ok := readSmallRegular(backPath, smallFileMax)
+	if !ok {
+		_, err := os.Lstat(backPath)
+		return false, err == nil
+	}
+	target, ok := physicalFrom(gitDir, strings.TrimRight(string(back), "\r\n"))
+	if !ok {
+		return false, false
+	}
+	own, err := filepath.EvalSymlinks(filepath.Join(dir, ".git"))
+	return err == nil && target == own, false
+}
+
+// registeredLinkedWorktree reports whether dir is a linked worktree its common git directory
+// registers, read from the files alone (linkedGitDirs, registeredWorktree): the rule that also
+// finds a worktree of a repository with no working copy of its own, which IsLinkedWorktree's
+// "/.git/worktrees/" substring misses.
+func registeredLinkedWorktree(dir string) bool {
+	gitDir, common, linked := linkedGitDirs(dir)
+	if !linked {
+		return false
+	}
+	registered, _ := registeredWorktree(dir, gitDir, common)
+	return registered
+}
+
+// inRegistry reports whether gitDir (a physical path) is an entry of registry, the resolved
+// <common>/worktrees, as git lists them: by reading each entry's name and following it, so an
+// entry that is a link (worktrees/<id> -> records/<id>) counts as the folder it resolves to.
+func inRegistry(registry, gitDir string) bool {
+	if filepath.Dir(gitDir) == registry {
+		return true
+	}
+	entries, err := os.ReadDir(registry)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.Type()&os.ModeSymlink == 0 {
+			continue // a real folder resolves to itself, which the check above already compared
+		}
+		if real, err := filepath.EvalSymlinks(filepath.Join(registry, e.Name())); err == nil && real == gitDir {
+			return true
+		}
+	}
+	return false
+}
+
+// physicalFrom resolves p, taken relative to base when it is not absolute, to its physical
+// path, the way git reads the relative paths in a gitfile and in commondir: with ~/repos a
+// symlink, "../../x" leaves from the link's target, not from its spelling. The two are joined
+// as text, never through filepath.Join, whose Clean would fold the ".." lexically first;
+// EvalSymlinks resolves each component before it applies a ".." that follows.
+func physicalFrom(base, p string) (string, bool) {
+	if !filepath.IsAbs(p) {
+		p = base + string(filepath.Separator) + p
+	}
+	real, err := filepath.EvalSymlinks(p)
+	return real, err == nil
+}
+
+// mainCopyTimeout bounds the git run that confirms a parent. It reads only local
+// files and answers in milliseconds; the bound is for a named pipe planted where git reads, which
+// would otherwise hold the create (and a recreate, after it stopped the old slot) forever.
+const mainCopyTimeout = 3 * time.Second
+
+// ownsCommonDir reports whether candidate is, as git itself reads it, a non-bare working copy
+// whose top level is candidate and whose common git directory is common. git is asked rather
+// than the config parsed here: core.bare and core.worktree follow git's full config syntax
+// (comments, subsections, includes), and a parser of our own that misread one would name a
+// folder that holds no working copy. answered is false when git (or the filesystem) failed to
+// give an answer, as opposed to answering no.
+func ownsCommonDir(candidate, common string) (owns, answered bool) {
+	// The main copy's own config.worktree is read by this run and by nothing the worktree's
+	// session needs (its git reads the worktree's own), so a fault there must not cost the
+	// create even the timeout: anything but a regular file means no parent and no git run.
+	if fi, err := os.Stat(filepath.Join(common, "config.worktree")); err == nil && !fi.Mode().IsRegular() {
+		return false, false // a pipe planted there: no git run, and no answer to remember
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), mainCopyTimeout)
+	defer cancel()
+	// One git process answers all three questions, so they come from one reading of the
+	// repository: separate runs can see the metadata at different moments, and a mix of two
+	// states (top level from one, common dir from the other) may match when neither does.
+	// Git itself reads commondir twice inside that process (once to check the repository
+	// format, again once the working tree is decided), so the metadata it decides from is read
+	// before and after the run: any change means the answer may mix two states and is none.
+	tok, ok := newSplitToken()
+	if !ok {
+		return false, false
+	}
+	before, ok := readCommonDirMeta(common)
+	if !ok {
+		return false, false
+	}
+	// A folder name may hold a newline, so the paths cannot be split at line ends. rev-parse
+	// echoes an option it does not know as its own line, which puts a random line between them
+	// that no path can spell (the token is drawn per call). It also prints each answer before
+	// it fails on the next, so a bare repository (--show-toplevel fails there) still leaves its
+	// "true" on stdout.
+	out, err := CmdContext(ctx, candidate, "rev-parse", "--path-format=absolute",
+		"--is-bare-repository", tok, "--show-toplevel", tok, "--git-common-dir", tok).Output()
+	if revParseSeen != nil {
+		revParseSeen(out, err)
+	}
+	if after, ok := readCommonDirMeta(common); !ok || !before.equal(after) {
+		return false, false
+	}
+	bare, top, cd, ok := splitRevParse(string(out), tok)
+	if bare == "true" && !ok {
+		// Only git's own die() (exit 128) after the bare answer is "bare repository", and its
+		// stdout is then exactly "true" plus one token line (splitRevParse's !ok shape). A run
+		// that printed all three records, or was killed or timed out after the answer, is no
+		// answer, as in any other failure.
+		var ee *exec.ExitError
+		return false, errors.As(err, &ee) && ee.ExitCode() == 128 && ctx.Err() == nil
+	}
+	if err != nil || !ok || bare != "false" || top == "" || cd == "" {
+		return false, false
+	}
+	cand, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		return false, false
+	}
+	realTop, err := filepath.EvalSymlinks(top)
+	if err != nil {
+		return false, false
+	}
+	realCD, err := filepath.EvalSymlinks(cd)
+	if err != nil {
+		return false, false
+	}
+	return realTop == cand && realCD == common, true
+}
+
+// revParseSeen, set only by tests, receives the output and error of ownsCommonDir's git run, so
+// a test can tell a refusal from the snapshot apart from one git itself caused.
+var revParseSeen func(out []byte, err error)
+
+// commonDirMeta is what git reads of a candidate's own git directory to decide its common dir,
+// top level and bareness, and what can change under one git run: commondir (its text compared
+// too, since a rewrite of the same length within one mtime tick keeps the signature, and the
+// physical path that text resolves to, since a symlink on that path can be swapped while the
+// text stays), config and config.worktree.
+type commonDirMeta struct {
+	commondir                      []byte
+	target                         string
+	commondirSig, config, worktree fileSig
+}
+
+// readCommonDirMeta reads commondir only when its stat says it is a regular file, so a pipe found
+// there is never opened (one swapped in after the stat is caught by readSmallRegular's
+// non-blocking open and its check of the opened file). ok is false when commondir exists but
+// cannot be read whole or resolved: git reads it with no size limit, so a text or target this
+// side could not see would hide a swap of the path it names. It has no deadline of its own: a hung mount under
+// the git directory stalls it, as it stalls linkedGitDirs' read of the same kind of file.
+func readCommonDirMeta(common string) (m commonDirMeta, ok bool) {
+	p := filepath.Join(common, "commondir")
+	fi, err := os.Stat(p)
+	switch {
+	case err == nil:
+		if !fi.Mode().IsRegular() {
+			return m, false
+		}
+		m.commondirSig = fileSig{fi: fi}
+		if m.commondir, ok = readSmallRegular(p, smallFileMax); !ok {
+			return m, false
+		}
+		// A text this side cannot resolve may still resolve for git (it stops a path at a NUL
+		// byte), so a swap of what it names would be invisible: no answer either.
+		if rest := strings.TrimRight(string(m.commondir), "\r\n"); rest != "" {
+			if m.target, ok = physicalFrom(common, rest); !ok {
+				return m, false
+			}
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return m, false
+	}
+	m.config = sigOf(filepath.Join(common, "config"))
+	m.worktree = sigOf(filepath.Join(common, "config.worktree"))
+	return m, true
+}
+
+func (a commonDirMeta) equal(b commonDirMeta) bool {
+	return bytes.Equal(a.commondir, b.commondir) && a.target == b.target &&
+		a.commondirSig.equal(b.commondirSig) && a.config.equal(b.config) && a.worktree.equal(b.worktree)
+}
+
+// newSplitToken returns an unguessable option-shaped argument for rev-parse to echo.
+func newSplitToken() (string, bool) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", false
+	}
+	return "--af-split-" + hex.EncodeToString(b[:]), true
+}
+
+// splitRevParse splits the output of `git rev-parse <bare> tok <top> tok <common> tok`, the
+// three flags of ownsCommonDir. A path may hold newlines, so only the token lines split it: each
+// answer is followed by "\n<tok>\n", and the output must hold exactly three of them. A run that
+// failed after the bare answer (a bare repository has no top level) leaves just that answer
+// and a token, returned with ok false. Any other shape (a token missing or repeated, a stray
+// line) is refused whole.
+func splitRevParse(out, tok string) (bare, top, common string, ok bool) {
+	sep := "\n" + tok + "\n"
+	if n := strings.Count(out, tok); n != 3 {
+		if rest, found := strings.CutSuffix(out, sep); found && n == 1 && !strings.Contains(rest, "\n") {
+			return rest, "", "", false
+		}
+		return "", "", "", false
+	}
+	parts := strings.Split(out, sep)
+	if len(parts) != 4 || parts[3] != "" {
+		return "", "", "", false
+	}
+	return parts[0], parts[1], parts[2], true
+}
+
+// smallFileMax bounds a gitfile, a commondir or a creator marker: each holds one path or one
+// session name.
+const smallFileMax = 4096
+
+// readSmallRegular reads p only when it is a regular file of at most max bytes. The open is
+// non-blocking and the type is checked on the opened descriptor, so a named pipe or device in
+// its place (or swapped in after a stat) never blocks the reader. One byte over the limit is
+// read so a longer file is refused rather than taken truncated.
+func readSmallRegular(p string, max int64) ([]byte, bool) {
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return nil, false
+	}
+	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil || int64(len(b)) > max {
+		return nil, false
+	}
+	return b, true
 }
 
 // LinkedWorktreeCount returns how many linked worktrees hang off dir (0 for a plain
@@ -1120,6 +1815,26 @@ func GitOriginURL(dir string) (string, bool) {
 	return out, true
 }
 
+// GitOriginURLs is GitOriginURL for several working copies at once, for a caller that asks
+// about a whole list (the session list's origin lookup). Each git runs on a snapshot of the
+// global config taken once for the batch, so the real ~/.gitconfig (on EFS: NFS opens, three
+// per git) is read once instead of once per working copy. The snapshot keeps url.*.insteadOf,
+// so the answers equal GitOriginURL's. Directories without an origin are absent from the result.
+func GitOriginURLs(dirs []string) map[string]string {
+	out := make(map[string]string, len(dirs))
+	if len(dirs) == 0 {
+		return out
+	}
+	g := globalConfigPaths()
+	defer g.done()
+	for _, dir := range dirs {
+		if origin, err := runEnv(dir, g.statusEnv, "remote", "get-url", "origin"); err == nil {
+			out[dir] = origin
+		}
+	}
+	return out
+}
+
 // normalizeRemote canonicalizes a clone URL for equality comparison: SSH→HTTPS,
 // drop a trailing ".git"/slash, lowercase (hosts and GitHub/Bitbucket owner/repo
 // are case-insensitive). Good enough to tell "same repo" from "different repo".
@@ -1203,8 +1918,15 @@ func EnsureRepo(remoteURL, branch, newBranch, name string) (string, error) {
 // disturbs the parent's submodules. git refuses to check out a branch already live in
 // another worktree, which the error surfaces as-is.
 func EnsureWorktree(parentDir, base, newBranch, folderSeg string) (string, error) {
+	dir, _, err := EnsureWorktreeNew(parentDir, base, newBranch, folderSeg)
+	return dir, err
+}
+
+// EnsureWorktreeNew is EnsureWorktree that also reports whether this call ran
+// `git worktree add`; false means an existing worktree was reused, which the caller did not create.
+func EnsureWorktreeNew(parentDir, base, newBranch, folderSeg string) (string, bool, error) {
 	if !IsGitRepo(parentDir) {
-		return "", fmt.Errorf("not a git working copy: %s", parentDir)
+		return "", false, fmt.Errorf("not a git working copy: %s", parentDir)
 	}
 	base = strings.TrimSpace(base)
 	newBranch = strings.TrimSpace(newBranch)
@@ -1215,7 +1937,7 @@ func EnsureWorktree(parentDir, base, newBranch, folderSeg string) (string, error
 		target = base
 	}
 	if target == "" || strings.HasPrefix(base, "-") || strings.HasPrefix(newBranch, "-") {
-		return "", fmt.Errorf("a base or new branch is required and must not start with '-'")
+		return "", false, fmt.Errorf("a base or new branch is required and must not start with '-'")
 	}
 	// folderSeg lets the folder name diverge from the branch (e.g. an auto branch
 	// temp/<slug> living in a wip-<slug> folder); default to the branch-derived name.
@@ -1228,7 +1950,7 @@ func EnsureWorktree(parentDir, base, newBranch, folderSeg string) (string, error
 	name := worktreeNamePrefix(parentDir) + "@" + seg
 	dir, ok := ResolveRepoDir(name)
 	if !ok {
-		return "", fmt.Errorf("worktree name is invalid: %q", name)
+		return "", false, fmt.Errorf("worktree name is invalid: %q", name)
 	}
 	// Reuse an existing worktree at that path (idempotent re-launch); a non-git path of
 	// the same name is a conflict the caller must resolve with a different branch.
@@ -1238,10 +1960,10 @@ func EnsureWorktree(parentDir, base, newBranch, folderSeg string) (string, error
 			// name. Only the worktree already on this branch is the idempotent re-launch;
 			// anything else belongs to another session and must not be handed over.
 			if !sameRepoWorktree(parentDir, dir) {
-				return "", fmt.Errorf("%s already exists and is not a worktree of %s: pick a different folder name", name, filepath.Base(parentDir))
+				return "", false, fmt.Errorf("%s already exists and is not a worktree of %s: pick a different folder name", name, filepath.Base(parentDir))
 			}
 			if cur := GitCurrentBranch(dir); cur != target {
-				return "", fmt.Errorf("worktree %s already exists on branch %q, not %q: pick a different folder name", name, cur, target)
+				return "", false, fmt.Errorf("worktree %s already exists on branch %q, not %q: pick a different folder name", name, cur, target)
 			}
 			// A previous launch may have left submodules unfetched or wedged (the sync is
 			// time-boxed, and a killed clone does not resume by itself — git_submodule.go).
@@ -1251,9 +1973,9 @@ func EnsureWorktree(parentDir, base, newBranch, folderSeg string) (string, error
 				seedSubmodulesFromParent(dir, parentDir)
 				gitSubmodulesEnsure(dir)
 			}
-			return dir, nil
+			return dir, false, nil
 		}
-		return "", fmt.Errorf("path already exists and is not a worktree: %s", name)
+		return "", false, fmt.Errorf("path already exists and is not a worktree: %s", name)
 	}
 	// git worktree add [-b <newBranch>] <dir> [<base>]
 	args := []string{"worktree", "add"}
@@ -1269,10 +1991,15 @@ func EnsureWorktree(parentDir, base, newBranch, folderSeg string) (string, error
 		args = append(args, dir, base)
 	}
 	if out, err := Combined(parentDir, args...); err != nil {
-		return "", fmt.Errorf("worktree add: %v: %s", err, out)
+		return "", false, fmt.Errorf("worktree add: %v: %s", err, out)
+	}
+	// Before the submodule and scratch work below, which a killed Agent can interrupt: a copy
+	// that exists is known to have no owning session until a launch names one.
+	if err := RecordWorktreeCreated(dir); err != nil {
+		log.Printf("recording the creation of %s: %v", dir, err)
 	}
 	finishNewWorktree(dir, parentDir)
-	return dir, nil
+	return dir, true, nil
 }
 
 // worktreeNamePrefix is the folder-name prefix for a worktree created from parentDir:
@@ -1300,8 +2027,11 @@ func sameRepoWorktree(parentDir, dir string) bool {
 }
 
 func commonGitDir(dir string) string {
-	out, err := Run(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil {
+	raw, err := Cmd(dir, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+	// Only git's line end is dropped: a directory name may end in a space, and trimmed it names
+	// another folder.
+	out := strings.TrimSuffix(string(raw), "\n")
+	if err != nil || out == "" {
 		return ""
 	}
 	if r, err := filepath.EvalSymlinks(out); err == nil {
@@ -1850,36 +2580,279 @@ func HandleRepoFetch(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, st)
 }
 
-// HandleDeleteRepo deletes a working copy. Everything from the guards to settling its sessions
-// runs inside the deletion gate, which the lock endpoints take too: a lock set on the working
-// copy or on a session in it while the delete is in flight either lands before the guards read
-// it (and the delete is refused) or waits until the delete is over — it can no longer be
-// "accepted" and then deleted anyway (ADR 0101).
+// HandleDeleteRepo deletes a working copy. Only the decision runs inside the deletion gate,
+// which the lock endpoints take too: the guards, and the "being deleted" mark (delete_mark.go).
+// A lock set on the working copy or on a session in it while the delete is in flight either
+// lands before the guards read it (and the delete is refused) or meets the mark and is refused
+// itself — it can no longer be "accepted" and then deleted anyway (ADR 0101). The slow work
+// (tombstone, trash, `git worktree remove`) runs after the gate is released, so deletes of
+// different copies overlap.
 func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
-	withDeletionGate(func() { handleDeleteRepoGated(w, r) })
-}
-
-func handleDeleteRepoGated(w http.ResponseWriter, r *http.Request) {
 	dir, ok := RepoAnyDirFromPath(w, r)
 	if !ok {
 		return
 	}
+	stop, ok := deleteStopNames(w, r)
+	if !ok {
+		return
+	}
+	tm := newDeleteTimer(dir)
+	defer tm.log()
+
+	// An entry that is itself a link. One to a linked worktree deletes the worktree it points at
+	// (`git worktree remove` would follow it anyway): its physical path is taken here, once, and the
+	// whole delete runs on it (guards, mark, status, tombstone, sessions, the remove), so neither
+	// the link nor ~/repos re-pointed meanwhile can send a step elsewhere. It must be an entry of the
+	// repositories folder (reposEntryOf), which a restore finds it by (IsReposEntryPath). Any other
+	// link is removed as the link alone, and only what is spelt through it is settled (linkOnly).
+	linkOnly, ofWorktree := false, false
+	if fi, err := os.Lstat(dir); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		real, err := filepath.EvalSymlinks(dir)
+		switch {
+		case err != nil:
+			httpx.WriteErr(w, http.StatusConflict, "delete_failed",
+				"this entry is a link that does not resolve, so it was left as it is: "+err.Error())
+			return
+		case IsLinkedWorktree(real):
+			if _, ok := reposEntryOf(real); !ok {
+				httpx.WriteErr(w, http.StatusConflict, "delete_failed",
+					"this entry is a link to a worktree that is not itself an entry of the repositories folder, so it could not be restored from the trash; it was left as it is")
+				return
+			}
+			dir, ofWorktree = real, true
+		default:
+			linkOnly = true
+		}
+	}
+	fireDeleteHook("pre-gate", dir)
+	var (
+		end         func()
+		parent      string
+		linked, svn bool
+	)
+	tm.step("gate", func() {
+		withDeletionGate(func() {
+			tm.step("guards", func() {
+				svn = !IsGitRepo(dir) && isSvnRepo(dir)
+				gitAnswered := false
+				if !svn && !linkOnly { // a link alone goes as the link: no git run inside the gate
+					linked, gitAnswered = linkedWorktreeByGitDir(dir)
+				}
+				if ofWorktree && !linked {
+					// Classified as a worktree a moment ago and not now (git failing, say): taken
+					// for a plain folder it would be removed without its status or tombstone.
+					httpx.WriteErr(w, http.StatusServiceUnavailable, "delete_failed",
+						"could not tell again what this worktree is, so it was left as it is; try again in a moment")
+					return
+				}
+				if linked {
+					parent = WorktreeParent(dir)
+				}
+				if !linked && !svn && !linkOnly {
+					gitDir, common, wt := linkedGitDirs(dir)
+					if !wt {
+						var answered bool
+						if gitDir, common, wt, answered = linkedGitDirsByGit(dir); !answered {
+							httpx.WriteErr(w, http.StatusServiceUnavailable, "delete_failed",
+								"could not tell what this working copy is, so it was left as it is; try again in a moment")
+							return
+						}
+					}
+					registered, unreadable := false, false
+					if wt {
+						registered, unreadable = registeredWorktree(dir, gitDir, common)
+					}
+					if registered || unreadable {
+						// A worktree the common git directory itself registers, which the git-dir
+						// substring rule above did not call linked. Taken for a plain copy it would
+						// answer has_worktrees or be removed behind git's back. A copy whose
+						// commondir names a repository that does not register it is no worktree and
+						// goes on as before.
+						switch {
+						case unreadable || !gitAnswered: // !gitAnswered: the substring rule's git run failed just now
+							httpx.WriteErr(w, http.StatusServiceUnavailable, "delete_failed",
+								"could not tell again what this worktree is, so it was left as it is; try again in a moment")
+							return
+						case filepath.Base(common) != ".git":
+							// A repository with no working copy of its own (a bare repository, a
+							// --separate-git-dir copy): git runs in the common git directory itself,
+							// which is also where the trash entry's pin lives, what a restore adds the
+							// worktree back from, and what the delete marks are keyed by.
+							linked, parent = true, common
+						default:
+							// git read the worktree and printed a git directory the substring rule
+							// misses: its registry entry, or the whole registry, was moved by hand
+							// behind a link. It is deleted as the same layout without the link is, a
+							// linked worktree of the folder above .git (WorktreeParent's rule), rather
+							// than answering "try again" on every try.
+							linked, parent = true, filepath.Dir(common)
+						}
+					}
+				}
+				end = decideDeleteRepo(w, r, dir, parent, linked, stop)
+			})
+		})
+	})
+	if end == nil {
+		return
+	}
+	defer end()
+	deleteRepoMarked(w, r, dir, parent, linked, svn, linkOnly, stop, tm)
+}
+
+// deleteStopNames is a delete's ?stop= list: the running sessions the client showed and asks the
+// delete to stop, given as repeated or comma-separated names. Only these may be running when the
+// delete is decided. They are stopped once the refusals that need nothing stopped are answered,
+// and before the worktree's status and snapshot are read; a refusal after that (what they wrote
+// dirtied the worktree, a nested repository, the trash entry, the removal) leaves them stopped,
+// never shelved. Archiving them in the client first left them shelved under a copy the Agent then
+// refused to delete, and off its tombstone (#5639).
+func deleteStopNames(w http.ResponseWriter, r *http.Request) (map[string]bool, bool) {
+	stop := map[string]bool{}
+	for _, v := range r.URL.Query()["stop"] {
+		for _, n := range strings.Split(v, ",") {
+			if n == "" {
+				continue
+			}
+			if !session.ValidName(n) {
+				httpx.WriteErr(w, http.StatusBadRequest, "bad_name", "invalid session name in stop: "+n)
+				return nil, false
+			}
+			stop[n] = true
+		}
+	}
+	return stop, true
+}
+
+// reposEntryOf is the entry of the repositories folder that real (a resolved path) is, spelt
+// under ReposRoot as a restore looks it up (ResolveRepoDir), and false when real is not directly
+// in the repositories folder, or that entry is a link or names another folder.
+func reposEntryOf(real string) (string, bool) {
+	root, err := filepath.EvalSymlinks(ReposRoot())
+	if err != nil || filepath.Dir(real) != root {
+		return "", false
+	}
+	entry, ok := ResolveRepoDir(filepath.Base(real))
+	if !ok {
+		return "", false
+	}
+	if fi, err := os.Lstat(entry); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+		return "", false
+	}
+	if again, err := filepath.EvalSymlinks(entry); err != nil || again != real {
+		return "", false
+	}
+	return entry, true
+}
+
+// IsReposEntryPath reports whether p is the entry name of the repositories folder, spelt under
+// ReposRoot or under its resolved path: a delete through a link records the physical one.
+func IsReposEntryPath(p, name string) bool {
+	entry, ok := ResolveRepoDir(name)
+	if !ok {
+		return false
+	}
+	p = filepath.Clean(p)
+	if p == entry {
+		return true
+	}
+	root, err := filepath.EvalSymlinks(ReposRoot())
+	return err == nil && p == filepath.Join(root, name)
+}
+
+// decideDeleteRepo is the part of a delete that runs inside the gate. It returns the function
+// that clears the mark, or nil after answering the refusal itself.
+func decideDeleteRepo(w http.ResponseWriter, r *http.Request, dir, parent string, linked bool, stop map[string]bool) (end func()) {
 	// An import in flight is writing into this very folder; deleting it underneath
 	// leaves the git/svn process writing into a removed tree. Cancel the job first
 	// (DELETE /repos/jobs/{id}) — then the folder is an ordinary working copy again.
 	if repoJobActive(filepath.Base(dir)) {
 		httpx.WriteErr(w, http.StatusConflict, "job_running",
 			"this working copy is still being imported; cancel the import first")
-		return
+		return nil
 	}
+	release, ok := decideAgainstLaunches(w, dir, parent, linked, stop)
+	if !ok {
+		return nil
+	}
+	handedOver := false
+	defer func() {
+		if !handedOver { // a panic below must not leave the mark behind
+			release()
+		}
+	}()
+	// Existence is read only once the mark is held: a delete of this same copy that finished
+	// before the mark was taken has taken the folder with it, and this one answers 404 as it did
+	// before the gate was narrowed. Read before the mark, that delete could finish in between and
+	// both would answer 200. (The kind of copy was read before the mark; a gone folder reads as
+	// neither, which the recheck then turns into the 404.)
+	if _, ok := RepoAnyDirFromPath(w, r); !ok {
+		return nil
+	}
+	handedOver = true
+	return release
+}
+
+// decideAgainstLaunches is the part of decideDeleteRepo that launches race with: the running
+// sessions, the locks, and the mark. The running sessions are read outside the launch gate (the
+// read waits for tmux); the reservations, the releases since that read and the mark are taken
+// inside it, so a launch either meets the mark or is seen by the delete (ReserveLaunch).
+func decideAgainstLaunches(w http.ResponseWriter, dir, parent string, linked bool, stop map[string]bool) (release func(), ok bool) {
+	for reread := 0; ; reread++ {
+		epoch := LaunchEpoch()
+		// One read decides the guards and the names the mark records, outside the launch gate: it
+		// waits for tmux and reads every meta.
+		sessions, err := ReadDirSessions(dir)
+		if err != nil {
+			httpx.WriteErr(w, http.StatusServiceUnavailable, errCodeSessionsUnobservable,
+				"could not tell which sessions live in this working copy, so it was left as it is: "+err.Error())
+			return nil, false
+		}
+		if !guardsBeforeMark(w, dir, parent, linked, sessions, stop) {
+			return nil, false
+		}
+		end, out, why := MarkAgainstLaunches(dir, parent, epoch, sessions.Names())
+		switch {
+		case out == MarkReread && reread < MaxLaunchRereads:
+			continue
+		case out == MarkLaunching:
+			httpx.WriteErr(w, http.StatusConflict, runningCode(stop),
+				"a session is starting in this working copy; deleting it would break it. Stop that session first.")
+			return nil, false
+		case out == MarkReread:
+			httpx.WriteErr(w, http.StatusConflict, runningCode(stop),
+				"sessions kept starting while the delete checked this working copy; try again in a moment.")
+			return nil, false
+		case out == MarkBusy:
+			httpx.WriteErr(w, http.StatusConflict, errCodeDeleteInProgress, why)
+			return nil, false
+		}
+		return end, true
+	}
+}
+
+// runningCode is the code of a delete refused for a running or starting session. A delete that named
+// sessions to stop gets its own code: the Console reads the shared one, which an Agent that does not
+// know ?stop= answers to that same request, as the sign to stop the sessions itself and ask again.
+func runningCode(stop map[string]bool) string {
+	if len(stop) > 0 {
+		return errCodeSessionsRunningUnlisted
+	}
+	return errCodeSessionsRunningDelete
+}
+
+// guardsBeforeMark refuses, answering itself, while a session the client did not ask to stop runs
+// in dir or a lock protects it.
+func guardsBeforeMark(w http.ResponseWriter, dir, parent string, linked bool, sessions DirSessions, stop map[string]bool) bool {
 	// Deleting the working copy out from under live sessions is even worse than a
 	// branch switch: their cwd vanishes mid-flight. Refuse while any session runs
-	// there — the user must stop/archive them first (same guard as checkout).
-	if running := liveSessionsInDir(dir); len(running) > 0 {
-		httpx.WriteErr(w, http.StatusConflict, errCodeSessionsRunningDelete,
+	// there — the user must stop/archive them first (same guard as checkout), or name them in
+	// stop for the delete to stop them once nothing else refuses it.
+	if running := sessions.RunningExcept(stop); len(running) > 0 {
+		httpx.WriteErr(w, http.StatusConflict, runningCode(stop),
 			fmt.Sprintf("%d session(s) are running in this working copy (%s); deleting it would break them. Stop those sessions first.",
 				len(running), strings.Join(running, ", ")))
-		return
+		return false
 	}
 	// Deletion lock (docs/log/45): the working copy's own lock, and locked sessions living
 	// in it being taken down with it. Neither is passable with force=true — unlocking is the
@@ -1887,27 +2860,124 @@ func handleDeleteRepoGated(w http.ResponseWriter, r *http.Request) {
 	if repoLocked(dir) {
 		httpx.WriteErr(w, http.StatusForbidden, errCodeLocked,
 			"working copy is locked against deletion; unlock it first")
-		return
+		return false
 	}
-	if locked := lockedSessionsInDir(session.ListMetas(), dir); len(locked) > 0 {
+	if locked := sessions.Locked(); len(locked) > 0 {
 		httpx.WriteErr(w, http.StatusForbidden, errCodeLockedSessions,
 			fmt.Sprintf("%d locked session(s) live in this working copy (%s); deleting it would strand them. Unlock them first.",
 				len(locked), strings.Join(locked, ", ")))
+		return false
+	}
+	if linked && parent == "" {
+		httpx.WriteErr(w, http.StatusInternalServerError, "delete_failed", "cannot resolve worktree parent")
+		return false
+	}
+	fireDeleteHook("pre-mark", dir)
+	return true
+}
+
+func underPath(p, dir string) bool {
+	return p == dir || strings.HasPrefix(p, dir+string(filepath.Separator))
+}
+
+// deleteRepoMarked is the rest of a delete, outside the gate, with dir marked as being deleted.
+// linkOnly removes dir as a link and nothing else.
+func deleteRepoMarked(w http.ResponseWriter, r *http.Request, dir, parent string, linked, svn, linkOnly bool, stop map[string]bool, tm *deleteTimer) {
+	// The sessions this delete settles are read once with the mark held, as late as the steps
+	// allow (after the worktree's status and tombstone are prepared): the tombstone's shelf list,
+	// the shells trashed before the removal and the sessions settled after it come from that read.
+	var settle []session.Meta
+	done := func() {
+		if err := tm.stepErr("shelve", func() error { return settleAfterRemoval(dir, settle, false) }); err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, "delete_failed",
+				"the working copy was deleted; retry the remaining session operations: "+err.Error())
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"deleted": r.PathValue("name")})
+	}
+	// halt stops the sessions named in stop. Each kind of copy calls it once the refusals that
+	// need nothing stopped are answered, and before anything reads what those sessions could still
+	// write (the worktree's status and its snapshot for the trash): a file written between the
+	// snapshot and the stop would not come back with a restore. The mark keeps the stopped ones
+	// from being resumed. A failure after it (a dirty status, the trash entry, the removal) leaves
+	// them stopped, not shelved.
+	halt := func() bool {
+		if len(stop) == 0 {
+			return true
+		}
+		ok := false
+		tm.step("halt", func() {
+			sessions, err := ReadDirSessions(dir)
+			if err != nil {
+				httpx.WriteErr(w, http.StatusServiceUnavailable, errCodeSessionsUnobservable,
+					"could not tell which sessions live in this working copy, so it was left as it is: "+err.Error())
+				return
+			}
+			// The guards again, on this read: a session can have come to live here since the
+			// decision (a link re-pointed into the folder), and it is neither stopped nor passed over.
+			if locked := sessions.Locked(); len(locked) > 0 {
+				httpx.WriteErr(w, http.StatusForbidden, errCodeLockedSessions,
+					fmt.Sprintf("%d locked session(s) live in this working copy (%s); deleting it would strand them. Unlock them first.",
+						len(locked), strings.Join(locked, ", ")))
+				return
+			}
+			if running := sessions.RunningExcept(stop); len(running) > 0 {
+				httpx.WriteErr(w, http.StatusConflict, runningCode(stop),
+					fmt.Sprintf("%d session(s) are running in this working copy (%s); deleting it would break them. Stop those sessions first.",
+						len(running), strings.Join(running, ", ")))
+				return
+			}
+			if name, err := sessions.haltNamed(stop); err != nil {
+				httpx.WriteErr(w, http.StatusInternalServerError, errCodeSessionsStopFailed,
+					fmt.Sprintf("could not stop session %s, so the working copy was left as it is: %v", name, err))
+				return
+			}
+			ok = true
+		})
+		return ok
+	}
+	readSettle := func() bool {
+		sessions, err := ReadDirSessions(dir)
+		if err != nil {
+			httpx.WriteErr(w, http.StatusServiceUnavailable, errCodeSessionsUnobservable,
+				"could not tell which sessions live in this working copy, so it was left as it is: "+err.Error())
+			return false
+		}
+		// A halt can answer without having stopped anything (tmux not answering whether the pane
+		// is there), and ToSettle passes over a running session: without this the folder would go
+		// with the session still running in it, and off the shelf and the tombstone.
+		if running := sessions.Running(); len(stop) > 0 && len(running) > 0 {
+			httpx.WriteErr(w, http.StatusInternalServerError, errCodeSessionsStopFailed,
+				fmt.Sprintf("session(s) %s still run after being stopped, so the working copy was left as it is", strings.Join(running, ", ")))
+			return false
+		}
+		settle = sessions.ToSettle()
+		return true
+	}
+
+	// An entry that is a link (not to a linked worktree) goes as the link alone: the stopped
+	// sessions spelt through it are settled (SessionLivesIn takes only the link's own spelling for a
+	// folder that is a link), and what it points at is left as it is.
+	if linkOnly {
+		if !halt() || !readSettle() {
+			return
+		}
+		if removeRepoWithSessions(w, dir, settle, tm, func() error { return os.Remove(dir) }, "") {
+			done()
+		}
 		return
 	}
+
 	// An SVN working copy has no worktree registry — just a folder with a .svn dir.
 	// Remove it directly (after the session guard above); the git worktree logic below
 	// applies only to git working copies.
-	if !IsGitRepo(dir) && isSvnRepo(dir) {
-		if !trashShellSessionsUnder(w, dir) {
+	if svn {
+		if !halt() || !readSettle() {
 			return
 		}
-		if err := os.RemoveAll(dir); err != nil {
-			httpx.WriteErr(w, http.StatusInternalServerError, "delete_failed", err.Error())
-			return
+		if removeRepoWithSessions(w, dir, settle, tm, func() error { return rmtree.RemoveAll(dir) }, "") {
+			done()
 		}
-		shelveSessionsUnder(dir)
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"deleted": r.PathValue("name")})
 		return
 	}
 	force := r.URL.Query().Get("force") == "true" || r.URL.Query().Get("force") == "1"
@@ -1917,78 +2987,109 @@ func handleDeleteRepoGated(w http.ResponseWriter, r *http.Request) {
 	// worktree has submodules). Use `remove --force`, but gate it on our own dirty/ahead
 	// check so uncommitted or unpushed work isn't silently destroyed — the client must
 	// re-request with force=true to override.
-	if IsLinkedWorktree(dir) {
-		if !force {
-			if st, err := GitStatus(dir); err == nil && (st.Dirty || st.Ahead > 0) {
+	if linked {
+		// git's own lock refuses the removal (`worktree remove --force` needs a second --force for
+		// it). Without sessions to stop that refusal comes from git at the end, as it always has;
+		// with them it is answered here, before they are stopped.
+		if len(stop) > 0 && worktreeLocked(parent, dir) {
+			httpx.WriteErr(w, http.StatusConflict, errCodeWorktreeRemoveFailed,
+				"git has this worktree locked (git worktree lock), or could not say whether it has; unlock it first. Nothing was stopped or deleted")
+			return
+		}
+		// A status that cannot be read refuses the delete: git failing in the worktree alone (a
+		// broken config.worktree) would otherwise read as clean, and `worktree remove --force`,
+		// run from the parent where git still works, would take the uncommitted work with it.
+		clean := func() bool {
+			if force {
+				return true
+			}
+			dirty := false
+			var err error
+			tm.step("status", func() {
+				var st RepoStatus
+				st, err = GitStatus(dir)
+				dirty = err == nil && (st.Dirty || st.Ahead > 0)
+			})
+			switch {
+			case dirty:
 				httpx.WriteErr(w, http.StatusConflict, errCodeWorktreeDirty,
 					"worktree has uncommitted or unpushed changes; pass force=true to delete anyway")
-				return
+				return false
+			case err != nil:
+				httpx.WriteErr(w, http.StatusServiceUnavailable, "delete_failed",
+					"could not read the worktree's status, so it was left as it is: "+err.Error())
+				return false
 			}
+			return true
 		}
-		parent := WorktreeParent(dir)
-		if parent == "" {
-			httpx.WriteErr(w, http.StatusInternalServerError, "delete_failed", "cannot resolve worktree parent")
+		// Checked before the sessions named in stop are stopped, so a dirty worktree refuses with
+		// them still running, and again after, for what they wrote until they stopped.
+		if !clean() || !halt() || (len(stop) > 0 && !clean()) {
 			return
 		}
 		// Record it in the trash before anything is removed, so the delete can be taken back:
 		// its commit pinned, its uncommitted work (untracked files included) snapshotted.
 		// Failing that, nothing is deleted — the same rule as the shell sessions below.
-		undo, ok := recordWorktreeTombstone(w, dir, parent)
-		if !ok {
+		var finish func(bool)
+		if !tm.stepOK("tombstone", func() bool {
+			var ok bool
+			finish, ok = recordWorktreeTombstone(w, dir, parent, readSettle, &settle)
+			return ok
+		}) {
 			return
 		}
-		if !trashShellSessionsUnder(w, dir) {
-			undo()
-			return
+		ranRemove := false
+		// Once git has run, keep the tombstone even on failure: the remove can take files
+		// or the registration before it fails.
+		defer func() { finish(ranRemove) }()
+		if removeRepoWithSessions(w, dir, settle, tm, func() error {
+			ranRemove = true
+			if out, err := removeWorktree(parent, dir); err != nil {
+				return fmt.Errorf("%w: %s", err, out)
+			}
+			return nil
+		}, errCodeWorktreeRemoveFailed) {
+			done()
 		}
-		if out, err := Combined(parent, "worktree", "remove", "--force", dir); err != nil {
-			// No undo once the remove has run: one that fails part way (a directory it may not
-			// delete) has already taken files and often the registration — measured — and the
-			// trash entry is then the only copy of the uncommitted work. A worktree that is in
-			// fact still whole only leaves an entry whose restore finds the folder there.
-			httpx.WriteErr(w, http.StatusBadGateway, errCodeWorktreeRemoveFailed, out)
-			return
-		}
-		_ = Cmd(parent, "worktree", "prune").Run()
-		shelveSessionsUnder(dir)
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"deleted": r.PathValue("name")})
 		return
 	}
 
 	// A main working copy with linked worktrees must not be removed — os.RemoveAll would
 	// break every worktree hanging off it. Refuse and let the user delete the worktrees
-	// first.
+	// first. (A worktree being deleted right now is refused by BeginDelete.)
 	if n := LinkedWorktreeCount(dir); n > 0 {
 		httpx.WriteErr(w, http.StatusConflict, errCodeHasWorktrees,
 			fmt.Sprintf("this working copy has %d worktree(s) branched off it; delete those first", n))
 		return
 	}
-	if !trashShellSessionsUnder(w, dir) {
+	if !halt() || !readSettle() {
 		return
 	}
-	if err := os.RemoveAll(dir); err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, "delete_failed", err.Error())
-		return
+	if removeRepoWithSessions(w, dir, settle, tm, func() error { return rmtree.RemoveAll(dir) }, "") {
+		done()
 	}
-	shelveSessionsUnder(dir)
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"deleted": r.PathValue("name")})
 }
 
 // recordWorktreeTombstone writes the trash entry for a worktree about to be deleted and returns
-// the way to take it back. It answers 500 itself, removing nothing, when the entry cannot be
-// written. A worktree with no commit yet has nothing to pin and is deleted unrecorded.
-func recordWorktreeTombstone(w http.ResponseWriter, dir, parent string) (undo func(), ok bool) {
+// the function completing the entry. It answers 500 itself when the entry cannot be
+// written. A worktree with no commit yet has nothing to pin and is deleted unrecorded. The
+// sessions to settle are read (readSettle, into *settle) once the tombstone is prepared, right
+// before the shelf list is taken from them; a read that fails has answered itself.
+func recordWorktreeTombstone(w http.ResponseWriter, dir, parent string, readSettle func() bool, settle *[]session.Meta) (finish func(bool), ok bool) {
 	t, has, err := PrepareTombstone(dir, parent)
+	if err == nil && !readSettle() {
+		return nil, false
+	}
 	if err == nil && !has {
-		return func() {}, true
+		return func(bool) {}, true
 	}
 	if err == nil {
-		for _, m := range sessionsToSettleUnder(dir) {
+		for _, m := range *settle {
 			if m.Kind != session.KindShell && m.Kind != session.KindSSM {
 				t.Shelved = append(t.Shelved, m.Name)
 			}
 		}
-		undo, err = recordDeletedWorktree(t)
+		finish, err = recordDeletedWorktree(t)
 	}
 	if IsNestedRepos(err) {
 		httpx.WriteErr(w, http.StatusConflict, errCodeWorktreeNestedRepo,
@@ -2000,74 +3101,33 @@ func recordWorktreeTombstone(w http.ResponseWriter, dir, parent string) (undo fu
 			fmt.Sprintf("could not record the worktree in the trash, so it was left as it is: %v", err))
 		return nil, false
 	}
-	return undo, true
+	return finish, true
 }
 
-// trashShellSessionsUnder moves the stopped shell / ssm sessions of dir to the trash BEFORE the
-// working copy is removed, and answers 500 (removing nothing) if one cannot be — the trash can
-// fail (a full disk), and deleting the folder first would leave that session listed with no
-// folder, contrary to what the delete promised. Reports whether the delete may go on.
-func trashShellSessionsUnder(w http.ResponseWriter, dir string) bool {
-	for _, m := range sessionsToSettleUnder(dir) {
-		if m.Kind != session.KindShell && m.Kind != session.KindSSM {
-			continue
-		}
-		if err := trashSession(m); err != nil {
-			httpx.WriteErr(w, http.StatusInternalServerError, errCodeSessionsTrashFailed,
-				fmt.Sprintf("could not move session %s to the trash, so the working copy was left as it is: %v", m.Name, err))
-			return false
-		}
+func removeRepoWithSessions(w http.ResponseWriter, dir string, settle []session.Meta, tm *deleteTimer, remove func() error, removeCode string) bool {
+	fireDeleteHook("trash-shell", dir)
+	name, err := RemoveWithShellTrash(dir, settle, func() error { return tm.stepErr("remove", remove) })
+	switch {
+	case err == nil:
+		return true
+	case name != "":
+		httpx.WriteErr(w, http.StatusInternalServerError, errCodeSessionsTrashFailed,
+			fmt.Sprintf("could not move session %s to the trash, so the working copy was left as it is: %v", name, err))
+	case removeCode != "":
+		httpx.WriteErr(w, http.StatusBadGateway, removeCode, err.Error())
+	default:
+		httpx.WriteErr(w, http.StatusInternalServerError, "delete_failed", err.Error())
 	}
-	return true
+	return false
 }
 
-// sessionsToSettleUnder lists the sessions a delete of dir settles: at or under dir, not
-// running, not locked, not already on the shelf.
-func sessionsToSettleUnder(dir string) []session.Meta {
-	live := tmuxx.LiveSessionNames()
-	var out []session.Meta
-	for _, m := range session.ListMetas() {
-		if m.Dir != dir && !strings.HasPrefix(m.Dir, dir+string(os.PathSeparator)) {
-			continue
-		}
-		if live[m.Name] || (m.DriverKind() == session.DriverManaged && managedAlive(m)) {
-			continue
-		}
-		if m.Locked || m.Archived {
-			continue
-		}
-		out = append(out, m)
+// sessionsToSettleUnder lists the sessions a delete of dir settles: living in dir
+// (SessionLivesIn), not running, not locked, not already on the shelf. It fails when it cannot
+// tell (ReadDirSessions), and the delete then removes nothing.
+func sessionsToSettleUnder(dir string) ([]session.Meta, error) {
+	sessions, err := ReadDirSessions(dir)
+	if err != nil {
+		return nil, err
 	}
-	return out
-}
-
-// shelveSessionsUnder settles the stopped sessions whose cwd was at or under a working copy
-// that has just been deleted (ADR 0101 decision 4). Deleting a working copy is a decision
-// about the files, not about the conversations, so:
-//
-//   - a stopped AI session moves to the shelf — its conversation stays readable and deleting
-//     it is a separate act, from the shelf;
-//   - a stopped shell / ssm moves to the trash — without its folder there is nothing to go
-//     back to, and the trash can still restore the row. trashShellSessionsUnder does this
-//     BEFORE the removal, so a trash that fails stops the delete;
-//   - archived (already on the shelf) and deletion-locked sessions are left alone, and a live
-//     one cannot be here: HandleDeleteRepo refuses while any session runs there or is locked.
-//     Liveness is re-checked anyway (belt-and-suspenders).
-//
-// It runs on every delete of a working copy. It used to be opt-in (?prune_sessions=1, sent by
-// the cleanup modal and the MCP tool) and FORGOT the metas outright, without the trash; without
-// the flag it left metas pointing at a folder that no longer existed. The flag is still
-// accepted and means nothing.
-func shelveSessionsUnder(dir string) {
-	for _, m := range sessionsToSettleUnder(dir) {
-		if m.Kind == session.KindShell || m.Kind == session.KindSSM {
-			// trashShellSessionsUnder took these before the removal; one left here appeared
-			// since. Same treatment, and a failure can only be logged now.
-			if err := trashSession(m); err != nil {
-				log.Printf("delete working copy %s: could not move %s to the trash, leaving it listed: %v", dir, m.Name, err)
-			}
-			continue
-		}
-		shelveSession(m)
-	}
+	return sessions.ToSettle(), nil
 }

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/notice"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
 )
@@ -46,6 +48,10 @@ type rateLimitFixture struct {
 	museLimited bool
 	museReset   time.Time
 	museResetOK bool
+	// The CP's answer for a booking whose time has passed (rate_limit_outcome.go); the zero value
+	// is an older CP that cannot say, which keeps the clock-based behaviour.
+	outcome      bookingOutcome
+	outcomeCalls int
 }
 
 func newRateLimitFixture(t *testing.T) *rateLimitFixture {
@@ -54,7 +60,9 @@ func newRateLimitFixture(t *testing.T) *rateLimitFixture {
 	t.Setenv("AF_SESSIONS_DIR", t.TempDir())
 	f := &rateLimitFixture{dismissOK: true, resetOK: true, resetSource: "banner"}
 	origDismiss, origPut := dismissRateLimitModal, putRateLimitSchedule
-	origDrop := dropRateLimitSchedule
+	origDrop, origOutcome := dropRateLimitSchedule, readRateLimitOutcome
+	readRateLimitOutcome = func(string) bookingOutcome { f.outcomeCalls++; return f.outcome }
+	deliveredInputs.Range(func(k, _ any) bool { deliveredInputs.Delete(k); return true })
 	dismissRateLimitModal = func(string) bool { f.dismissed++; return f.dismissOK }
 	putRateLimitSchedule = func(_ session.Meta, at time.Time) (string, error) {
 		f.scheduled++
@@ -88,7 +96,7 @@ func newRateLimitFixture(t *testing.T) *rateLimitFixture {
 	})
 	t.Cleanup(func() {
 		dismissRateLimitModal, putRateLimitSchedule = origDismiss, origPut
-		dropRateLimitSchedule = origDrop
+		dropRateLimitSchedule, readRateLimitOutcome = origDrop, origOutcome
 	})
 	return f
 }
@@ -112,6 +120,26 @@ func setRateLimitPref(t *testing.T, on bool) {
 
 func rlMeta() session.Meta {
 	return session.Meta{Name: "rl1", Dir: "/tmp/rl1", Kind: session.KindClaude}
+}
+
+func TestRateLimitFailedProbeDoesNotSupersedeBooking(t *testing.T) {
+	newRateLimitFixture(t)
+	m := rlMeta()
+	completed := false
+	editUsageLimitTraits(t, session.KindClaude, func(tr *agents.UsageLimitTraits) {
+		tr.RanTurnSince = func(session.Meta, time.Time) bool { return completed }
+	})
+	st := rateLimitState{At: time.Now().Add(-time.Minute).Format(time.RFC3339)}
+	sid := session.UUID(m.Dir, m.Name)
+	status.Persist(sid, "working")
+	status.Persist(sid, "idle")
+	if status.LastTurnStart(sid) == "" || claudeTurnAfterLimit(m, st) {
+		t.Fatal("a failed attempt must leave the original booking eligible")
+	}
+	completed = true
+	if !claudeTurnAfterLimit(m, st) {
+		t.Fatal("a completed turn must supersede the original booking")
+	}
 }
 
 func stateOf(t *testing.T, name string) rateLimitState {
@@ -646,9 +674,10 @@ func TestRateLimitScheduleBodyNamesTheSessionsKind(t *testing.T) {
 		if got["agent_kind"] != tc.want {
 			t.Errorf("agent_kind = %v, want %q", got["agent_kind"], tc.want)
 		}
-		if got["reuse_target"] != tc.m.Name || got["session_mode"] != "reuse" ||
-			got["missing_target_policy"] != "fail" || got["wake_policy"] != "wake" {
-			t.Errorf("body = %v, want a pinned reuse of %s that is never recreated and wakes the workspace", got, tc.m.Name)
+		// The CP builds the rest of the row; a body that named policy fields would be the
+		// caller choosing what the CP is meant to fix (#5212).
+		if got["session"] != tc.m.Name || got["resume_at"] == "" || len(got) != 5 {
+			t.Errorf("body = %v, want exactly session, resume_at, agent_kind, locale, tz for %s", got, tc.m.Name)
 		}
 	}
 }
@@ -840,4 +869,45 @@ func TestIsRateLimitResumePromptAcceptsBookedWordings(t *testing.T) {
 	if isRateLimitResumePrompt("利用上限がリセットされました。続けてください。") {
 		t.Error("an unrelated scheduled prompt was taken for the resume prompt")
 	}
+}
+
+// TestRateLimitResumePromptsMatchTheCP: the CP books the resume prompt itself (#5212) from its own
+// copy of the wording, and this Agent recognises its resume by the exact text. A copy that drifts
+// would drop the "resumed" notice, so every wording is looked for in the CP's source.
+func TestRateLimitResumePromptsMatchTheCP(t *testing.T) {
+	src, err := os.ReadFile("../../../../control-plane/internal/schedlimit/schedlimit.go")
+	if err != nil {
+		t.Skipf("control-plane source not beside the agent: %v", err)
+	}
+	for _, p := range append([]string{rateLimitResumePromptFor("ja"), rateLimitResumePromptFor("en")}, legacyRateLimitResumePrompts...) {
+		if !cpSourceHasPrompt(string(src), p) {
+			t.Errorf("control-plane/internal/schedlimit/schedlimit.go lacks the prompt %q", p)
+		}
+	}
+}
+
+// cpSourceHasPrompt joins the CP's string-literal pieces (a literal per source line, "+" between)
+// back into prompts and looks for p among them.
+func cpSourceHasPrompt(src, p string) bool {
+	var cur strings.Builder
+	var all []string
+	for _, line := range strings.Split(src, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "\"") {
+			if cur.Len() > 0 {
+				all = append(all, cur.String())
+				cur.Reset()
+			}
+			continue
+		}
+		end := strings.LastIndex(line, "\"")
+		if end > 0 {
+			cur.WriteString(line[1:end])
+		}
+		if !strings.HasSuffix(line, "+") {
+			all = append(all, cur.String())
+			cur.Reset()
+		}
+	}
+	return slices.Contains(all, p)
 }

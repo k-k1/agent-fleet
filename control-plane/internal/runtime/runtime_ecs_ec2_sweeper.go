@@ -35,8 +35,8 @@ func (f *ecsEC2Factory) sweepLoop(ctx context.Context) {
 	}
 }
 
-func (f *ecsEC2Factory) sweep(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, f.pool.waitBudget)
+func (f *ecsEC2Factory) sweep(parent context.Context) error {
+	ctx, cancel := context.WithTimeout(parent, f.pool.waitBudget)
 	defer cancel()
 	vols, err := f.ec2.DescribeVolumes(ctx, &ec2.DescribeVolumesInput{
 		Filters: []ec2types.Filter{
@@ -61,7 +61,12 @@ func (f *ecsEC2Factory) sweep(ctx context.Context) error {
 	// truth is "who is attached right now", and that is exactly what `vols` holds.
 	f.sweepSlotOwnerTags(ctx, vols.Volumes)
 	f.sweepFreeSlots(ctx, vols.Volumes)
-	return f.sweepGhostInstances(ctx)
+	err = f.sweepGhostInstances(ctx)
+	// Last, under a budget of its own taken from the loop's context rather than what the
+	// stages above left: a re-mount waits on SSM, and a slot whose SSM agent is silent must
+	// not cost them their pass, nor they it.
+	f.sweepUnmountedHomes(parent, vols.Volumes)
+	return err
 }
 
 // sweepSlotOwnerTags takes af-membership/af-tenant off any slot that is not actually

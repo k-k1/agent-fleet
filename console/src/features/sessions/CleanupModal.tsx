@@ -27,7 +27,7 @@ import { t, tMaybe, useT } from "../../lib/i18n/index.ts";
 import { fmtDateTime, DATETIME_FULL } from "../../lib/intl.ts";
 import { humanSize } from "../../lib/filemeta.ts";
 import { cleanupReasonParts } from "./cleanupReason.ts";
-import { groupCandidates, rowLabel, type CleanupCandidate, type CleanupRepoGroup } from "./cleanupGroups.ts";
+import { safetyBadgeClass, groupCandidates, rowLabel, type CleanupCandidate, type CleanupRepoGroup } from "./cleanupGroups.ts";
 import { useSessionUI } from "./ui.ts";
 import { RecreateWorktreeModal } from "./RecreateWorktreeModal.tsx";
 import { WorktreeOutputSection } from "./WorktreeOutputSection.tsx";
@@ -45,8 +45,12 @@ interface CleanupArchive {
   branches?: { repo: string; name: string }[];
   /** A deleted worktree's tombstone (reason "delete_worktree"). */
   worktree?: { name: string; path: string; branch?: string; snapshot?: string };
-  /** Size of the archive's tarball (what purging it reclaims). */
+  /** A deleted space (reason "delete_space"); its folder waits in the trash. */
+  space?: { folder: string; name?: string; path: string; shelved?: string[] };
+  /** Size of the archive's tarball and, for a deleted space, of its folder (what purging it reclaims). */
   bytes?: number;
+  /** The walk of the folder ran out of budget: `bytes` is a lower bound. */
+  bytesPartial?: boolean;
 }
 
 /** "Delete permanently: older ones" in the trash tab (ADR 0101 decision 6). A person presses it —
@@ -304,18 +308,23 @@ export function CleanupModal({ onClose, onChanged }: CleanupModalProps) {
   const purge = async (id: string) => {
     const ok = await askConfirm({
       title: tr("clean.purge_title"),
-      body: tr("clean.purge_body"),
+      body: archives?.find((a) => a.id === id)?.space ? tr("clean.purge_space_body") : tr("clean.purge_body"),
       confirmLabel: tr("clean.purge_do"),
       danger: true,
     });
     if (!ok) return;
     setBusy(true);
     try {
-      // A refusal has to be seen: the one the Agent gives on purpose (409) is an archive
-      // whose restore did not finish, which only restoring it again resolves.
       const res = await raw(`api/cleanup/archives/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => null);
       if (!res || !res.ok) {
-        toast(res?.status === 409 ? t("clean.purge_restore_incomplete") : t("clean.purge_failed"));
+        const code = res?.status === 409 ? (await res.json().catch(() => null))?.error?.code : undefined;
+        toast(
+          code === "delete_in_progress"
+            ? errText({ code, message: t("clean.purge_failed") })
+            : res?.status === 409
+              ? t("clean.purge_restore_incomplete")
+              : t("clean.purge_failed"),
+        );
       }
       await loadArchives();
     } finally {
@@ -338,7 +347,9 @@ export function CleanupModal({ onClose, onChanged }: CleanupModalProps) {
   const purgeOld = async () => {
     const ok = await askConfirm({
       title: tr("clean.purge_old_title", { days: PURGE_OLDER_DAYS }),
-      body: tr("clean.purge_old_body", { count: oldArchives.length, size: humanSize(oldBytes) }),
+      // Always said: the list this was drawn from can be older than the Agent's cut-off, and a
+      // deleted space's folder goes with its entry, as the single purge says.
+      body: tr("clean.purge_old_body", { count: oldArchives.length, size: humanSize(oldBytes) }) + " " + tr("clean.purge_old_space"),
       confirmLabel: tr("clean.purge_do"),
       danger: true,
     });
@@ -393,7 +404,7 @@ export function CleanupModal({ onClose, onChanged }: CleanupModalProps) {
         ) : (
           <span className="clean-check" aria-hidden="true" />
         )}
-        <span className={"clean-badge clean-badge-" + c.safety}>{tMaybe("clean.safety_" + c.safety) ?? c.safety}</span>
+        <span className={safetyBadgeClass(c.safety)}>{tMaybe("clean.safety_" + c.safety) ?? c.safety}</span>
         <span className="clean-type clean-type-cache">{tr("clean.type_cache")}</span>
         <span className="clean-target" title={c.id}>
           {cacheLabel(c.id)}
@@ -408,7 +419,7 @@ export function CleanupModal({ onClose, onChanged }: CleanupModalProps) {
         </span>
         <span className="clean-act">{c.action ? (tMaybe("clean.action_" + c.action) ?? c.action) : ""}</span>
         <span className="clean-reason">
-          {reason.badge && <span className="clean-reason-badge">{reason.badge}</span>}
+          {reason.badge && <span className="ui-badge clean-reason-badge">{reason.badge}</span>}
           {reason.text && <span className="clean-reason-text">{reason.text}</span>}
         </span>
       </li>
@@ -495,7 +506,7 @@ export function CleanupModal({ onClose, onChanged }: CleanupModalProps) {
                                 {/* A dynamic key from the Agent can be a value we do not know
                                     — rather than an unchecked cast that would print the raw
                                     key, fall back to the Agent's own text. */}
-                                <span className={"clean-badge clean-badge-" + c.safety}>
+                                <span className={safetyBadgeClass(c.safety)}>
                                   {tMaybe("clean.safety_" + c.safety) ?? c.safety}
                                 </span>
                                 <span className={"clean-type clean-type-" + c.type}>
@@ -512,7 +523,7 @@ export function CleanupModal({ onClose, onChanged }: CleanupModalProps) {
                                 {/* Line 2: state badge + note. On one line the reason column
                                     was squeezed until it was cut off. */}
                                 <span className="clean-reason">
-                                  {reason.badge && <span className="clean-reason-badge">{reason.badge}</span>}
+                                  {reason.badge && <span className="ui-badge clean-reason-badge">{reason.badge}</span>}
                                   {reason.text && <span className="clean-reason-text">{reason.text}</span>}
                                 </span>
                               </li>
@@ -542,7 +553,7 @@ export function CleanupModal({ onClose, onChanged }: CleanupModalProps) {
           <button
             role="tab"
             aria-selected={tab === "candidates"}
-            className={"clean-tab" + (tab === "candidates" ? " is-active" : "")}
+            className={"clean-tab" + (tab === "candidates" ? " clean-tab-active" : "")}
             onClick={() => setTab("candidates")}
           >
             {tr("clean.tab_candidates")}
@@ -550,7 +561,7 @@ export function CleanupModal({ onClose, onChanged }: CleanupModalProps) {
           <button
             role="tab"
             aria-selected={tab === "archives"}
-            className={"clean-tab" + (tab === "archives" ? " is-active" : "")}
+            className={"clean-tab" + (tab === "archives" ? " clean-tab-active" : "")}
             onClick={() => setTab("archives")}
           >
             {tr("clean.tab_archives")}
@@ -713,8 +724,11 @@ export function CleanupModal({ onClose, onChanged }: CleanupModalProps) {
                           ? tr("clean.archive_reason_delete_branch")
                           : a.reason === "delete_worktree"
                             ? tr("clean.archive_reason_delete_worktree", { name: a.worktree?.name || "" })
-                            : tr("clean.archive_reason_delete_session")}
+                            : a.reason === "delete_space"
+                              ? tr("clean.archive_reason_delete_space", { name: a.space?.name || a.space?.folder || "" })
+                              : tr("clean.archive_reason_delete_session")}
                         {a.worktree?.snapshot ? " · " + tr("clean.archive_worktree_snapshot") : ""}
+                        {a.space && a.bytes ? " · " + humanSize(a.bytes) + (a.bytesPartial ? tr("clean.archive_size_partial") : "") : ""}
                         {a.sessions && a.sessions.length > 0
                           ? " · " + tr("clean.archive_sessions_n", { count: a.sessions.length })
                           : ""}

@@ -20,7 +20,7 @@ func TestWithStoredFallsBackToTheLastReading(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".codex", "auth.json"), []byte(`{"tokens":{"account_id":"acct-1"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if u := withStored(usage{}); u.OK {
+	if u := withStored(accountIdentity(), usage{}); u.OK {
 		t.Fatalf("nothing stored yet, got %+v", u)
 	}
 	observed := time.Now().Add(-30 * time.Minute).Truncate(time.Second)
@@ -30,9 +30,9 @@ func TestWithStoredFallsBackToTheLastReading(t *testing.T) {
 		t.Fatal("classifyWindows")
 	}
 	live.ObservedAt = observed
-	withStored(live)
+	withStored(accountIdentity(), live)
 
-	u := withStored(usage{})
+	u := withStored(accountIdentity(), usage{})
 	if !u.OK || u.FiveHour == nil || u.FiveHour.Pct != 42 || u.PlanType != "plus" {
 		t.Fatalf("fallback = %+v, want the stored 42%% plus reading", u)
 	}

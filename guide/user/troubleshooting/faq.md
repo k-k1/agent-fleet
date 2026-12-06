@@ -7,116 +7,110 @@ source_of_truth: "the Console itself and the pages linked from each answer"
 
 English | [日本語](faq.ja.md)
 
-What to try first when something goes wrong, and short answers to the questions people ask most. When the symptom is clear, look it up from the pages under [Related](#related).
+Initial troubleshooting checks and brief answers to common questions. For specific symptoms, follow the pages listed under [Related](#related).
 
 ## What to try first
 
-1. **When items vanish from the left pane**, check that the bar at the very top of the left pane says **"All"**. With a working set selected, only that set is shown
-2. **Reload** the page in the browser
-3. **Check that the workspace is running.** While it is stopped, most features do not work
-4. If that does not help, do not struggle on: **ask your administrator**. Logins, connections and permissions are theirs to look after
+1. **If items are missing from the left pane**, check that the bar at the top of the left pane (in the **Sessions**, **Assistants**, **Schedules**, and **Files** views) is set to **"All"**. When a working set is active, only items in that set appear.
+2. **Reload** the page in your browser.
+3. **Verify that the workspace is running.** Most features are unavailable while stopped.
+4. **Contact your administrator** if the issue persists; logins, connections, and permissions are managed by administrators.
 
-## Can a session you removed be brought back?
+## Restoring a removed session
 
-Yes. How depends on what you did.
+Removed sessions can be restored; the method depends on how they were removed.
 
-| What you did | How to bring it back |
+| Action | Recovery method |
 |---|---|
-| Archived it | **"Restore"** in the archive list |
-| Stopped it | It stays in the list as stopped. Open it to resume |
-| Deleted it (shell and SSM too) | It is in the trash. Bring it back from the cleanup screen |
+| Archived session | Select **"Restore"** in the archive list. |
+| Stopped session | The session remains in the list as stopped; open it to resume. |
+| Deleted session (including `shell` and `ssm`) | The session is in the trash; restore it from the cleanup screen. |
 
-What stays and what goes is in [Clear away finished sessions](../sessions/cleanup.md#what-stays-and-what-goes).
+See [Clear away finished sessions](../sessions/cleanup.md#what-stays-and-what-goes) for what is retained and deleted.
 
-## What is the difference between stop, delete, archive and recreate?
+## Differences between stop, delete, archive, and recreate
 
-| Action | What it does |
+| Action | Behavior |
 |---|---|
-| Stop | Only stops it. You can resume later |
-| Delete | Takes it off the list and moves it to the trash |
-| Archive | Hides it from the list. You can restore it later |
-| Recreate | Starts a new conversation in the same place. The current one goes to the archive |
+| Stop | Pauses execution; you can resume later. |
+| Delete | Removes the session from the list and moves it to the trash. |
+| Archive | Hides the session from the list; you can restore it later. |
+| Recreate | Starts a new conversation in the same directory; the previous conversation moves to the archive. |
 
-The details are in [Stop and resume a session](../sessions/stop-resume.md#choose-how-to-stop).
+See [Stop and resume a session](../sessions/stop-resume.md#choose-how-to-stop) for details.
 
-## Does stopping the workspace lose your work?
+## Work preservation when stopping the workspace
 
-No. Clones, uncommitted changes, the session list and connections all stay.
-Uncommitted changes exist only inside the workspace, though. Commit and push the work you want to keep ([Connect a Git service](../code/connect-git.md#push)).
+Stopping the workspace preserves clones, uncommitted changes, the session list, and connections. Because uncommitted changes exist only inside the workspace, commit and push work you want to keep remotely ([Connect a Git service](../code/connect-git.md#push)).
 
-## Can you use it from both a work and a home computer?
+## Using multiple computers
 
-Yes. Logins, connections and display settings such as the font and text size are saved on the server, so another computer or browser gets the same.
+You can access Agent Fleet from multiple computers and browsers (such as work and home). Logins, connections, and display preferences including font and text size are stored on the server and follow your account.
 
-## Can you use it on a phone?
+## Using Agent Fleet on a phone
 
-Yes, for checking progress and sending short replies. The left pane opens from the ≡ at the top left.
-Longer work is easier on a computer ([Fix the terminal, keys and phone layout](terminal-phone.md)).
+You can monitor progress and send short replies from a phone; open the left pane from **≡** at the top left. For extended work, a desktop browser is more practical ([Fix the terminal, keys and phone layout](terminal-phone.md)).
 
-## Can you use it without touching the terminal?
+## Using Agent Fleet without the terminal
 
-Yes. Giving a session instructions, replying, reading files and committing all work with buttons and input fields.
+You can use Agent Fleet without opening the terminal. Giving instructions to sessions, answering prompts, reading files, and committing changes all work through Console buttons and input fields.
 
-## How is the chat different from a session?
+## Differences between assistant chat and sessions
 
-| | Suited to |
+| Feature | Suited to |
 |---|---|
-| The assistant chat | Questions that need no repository, translation, tidying up text |
-| A session | Real work, such as having an agent rewrite files |
+| Assistant chat | Repository-free questions, translation, and drafting or editing text. |
+| Session | Development tasks in a repository, such as having an agent read and edit files or run commands. |
 
-How to use the chat is in [Ask an assistant](../chat/assistant.md#choose-between-a-chat-and-a-session).
+See [Ask an assistant](../chat/assistant.md#choose-between-a-chat-and-a-session) for chat usage.
 
-## Who receives your memos?
+## Where memos are delivered
 
-Nothing is delivered automatically. When you send them, they go to the running session you chose ([Collect memos and hand them over](../chat/memos.md)).
+Memos are never delivered automatically. When you trigger delivery, they are sent to the running session you select ([Collect memos and hand them over](../chat/memos.md)).
 
-## Is it fine to run several jobs at once?
+## Running multiple tasks in parallel
 
-Yes. Give each session its own working copy (worktree) and their edits do not collide.
-A worktree is created by default ([Work in parallel with worktrees](../sessions/worktrees.md)).
+You can run multiple tasks concurrently. Giving each session its own worktree prevents edits from colliding. A separate worktree is created by default ([Work in parallel with worktrees](../sessions/worktrees.md)).
 
-## opencode does not appear among the kinds of new session
+## opencode does not appear under new session kinds
 
-On the opencode card in ⚙ Settings → Agents, both of these must hold:
+Both of the following conditions must be met on the `opencode` card under **⚙ Settings → Model credentials**:
 
-- **"Use opencode"** is on. While it is off, opencode does not appear even with keys registered
-- What you chose under **"opencode.ai billing"** has what it needs
+- **"Use opencode"** is enabled (when off, `opencode` is hidden even if keys are configured).
+- The option chosen under **"opencode.ai billing"** has its required credentials configured.
 
-| Billing choice | What it needs |
+| Billing choice | Requirements |
 |---|---|
-| **"Free models only"** | Nothing |
-| **"Go (subscription)"** | An opencode.ai API key |
-| **"Zen (metered)"** | An opencode.ai account login or an API key |
-| **"None (my own keys)"** | Your own provider's API key, or the deployment's own engine |
+| **"Free models only"** | No additional credentials are required. |
+| **"Go (subscription)"** | An `opencode.ai` API key is required. |
+| **"Zen (metered)"** | An `opencode.ai` account login or API key is required. |
+| **"None (my own keys)"** | Your own provider API key or a deployment-provided engine is required. |
 
-The details are in [Connect OpenCode](../agents/opencode.md#choose-the-billing).
+See [Connect OpenCode](../agents/opencode.md#configure-opencodeai-billing) for details.
 
-## Does putting a model in "Models to exclude" prevent charges?
+## Models to exclude and billing
 
-No. It prevents picking the wrong model. The model disappears from the launch dialog, the settings and the assistant's list, and launching it by name is refused,
-but the CLI itself, such as typing `/model` in the terminal, is not stopped ([Choose an agent](../agents/choose.md#exclude-models)).
+This setting does not prevent billing; it prevents accidental selection. Excluded models disappear from the launch dialog, settings, and assistant lists, and launches specifying them by name are refused, but direct CLI commands inside a terminal (such as `/model`) are not blocked ([Choose an agent](../agents/choose.md#exclude-models)).
 
-## Does stopping a share remove it from the other person too?
+## Recipient access after stopping a share
 
-No. Only access from then on stops. They can save what was shown, and anything already saved cannot be taken back.
-Before you share, check that no secrets appear in the conversation. Nothing finds them for you ([Share a conversation](../team/share.md)).
+Stopping a share revokes future access only; anything the recipient already viewed or saved cannot be recalled. Always confirm a conversation contains no secrets before sharing, as nothing detects them automatically ([Share a conversation](../team/share.md)).
 
-## A build runs out of memory and dies or freezes
+## Builds fail or freeze due to out-of-memory errors
 
-The host is shared, and memory has a limit.
+The host is shared and memory is capped.
 
-- Raise the Node heap only for the command that needs it (for example `NODE_OPTIONS=--max-old-space-size=2048`)
-- Keep test runners' parallelism down
-- Do not leave watchers or dev servers running
-- After Gradle, run `./gradlew --stop`
-- Run heavy builds one at a time
+- Increase the Node heap only for commands that require it (for example, `NODE_OPTIONS=--max-old-space-size=2048`).
+- Limit test runner parallelism.
+- Do not leave file watchers or dev servers running when idle.
+- Run `./gradlew --stop` after Gradle builds.
+- Run heavy builds one at a time.
 
-You can check the memory limit and usage in [See your machine and its usage](../workspace/machine.md).
+Check memory limits and current usage in [See your machine and its usage](../workspace/machine.md).
 
-## `sudo` or `git-delta` is missing
+## Why `sudo` and `git-delta` are not preinstalled
 
-They are left out of the workspace image on purpose. You can install the tools you need inside your own home.
-Anything installed with `pip install --user` stays when the workspace stops.
+They are omitted from the workspace image intentionally. Install tools you need inside your home directory; packages installed with tools such as `pip install --user` persist across workspace restarts.
 
 ## Related
 

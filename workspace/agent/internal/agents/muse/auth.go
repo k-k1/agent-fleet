@@ -34,6 +34,8 @@ package muse
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/credbind"
 	"net/http"
 	"os"
 	"os/exec"
@@ -44,6 +46,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 )
 
 // mechanismAccount is the value muse stores for a device-code account login — the
@@ -87,8 +90,11 @@ func hasValue(raw json.RawMessage) bool {
 // readCredential parses auth.json. A missing file, an unparseable one and an empty
 // `providers` all mean the same thing to the card — not connected — and none of them is an
 // error worth surfacing: the member's next action is the same either way.
-func readCredential() credential {
-	b, err := os.ReadFile(authPath())
+func readCredential() credential { return readCredentialAt(authPath()) }
+
+// readCredentialAt is readCredential for the auth.json at path.
+func readCredentialAt(path string) credential {
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return credential{}
 	}
@@ -182,30 +188,46 @@ var loginCodeRe = regexp.MustCompile(`\b[A-Z0-9]{4}-[A-Z0-9]{4}\b`)
 // The device-approval window is short; don't keep orphan login children around.
 const loginFlowTTL = 15 * time.Minute
 
-var loginFlows = agents.NewFlowStore(loginFlowTTL)
+var loginFlows = agents.NewFlowStore(loginFlowTTL).GuardLogins(routes.RouteMuseLogin)
+
+// loginCmd is the device-code login process HandleStart launches under a staging HOME. The CLI
+// contract test starts the same command.
+func loginCmd(stage string) *exec.Cmd {
+	cmd := exec.Command(Bin(), "login")
+	// The pin is AF's, not the launcher's, on the login path too (decision 8).
+	cmd.Env = agents.WithHome(append(os.Environ(), "MUSE_NO_AUTO_UPDATE=1"), stage)
+	return cmd
+}
 
 // HandleStart launches the device-code login, scrapes the URL and code, and returns them
 // with a flow_id the client polls. The muse process is kept alive because it is the thing
 // doing the Meta-side polling. POST /connections/muse/start.
+//
+// The login runs under a staging HOME (agents.StagedPoll): a signed-in muse prints no login
+// URL, so this is also what lets a connected card sign in again while the current login stays
+// in use.
 func HandleStart(w http.ResponseWriter, r *http.Request) {
+	if ref := agents.CredentialEntryRefusal(routes.RouteMuseLogin); ref != nil {
+		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
+		return
+	}
 	if !Installed() {
 		httpx.WriteErr(w, http.StatusConflict, "muse_unsupported", "Muse Code is not installed")
 		return
 	}
-	if readCredential().Present {
-		// A signed-in muse prints no login URL, so the scrape below would only time out.
-		httpx.WriteErr(w, http.StatusConflict, "already_connected", "already connected; disconnect first to re-authenticate")
+	loginFlows.Reap()
+	stage, err := agents.NewStagingHome("muse")
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, "stage_failed", err.Error())
 		return
 	}
-	loginFlows.Reap()
-	cmd := exec.Command(Bin(), "login")
-	// The pin is AF's, not the launcher's, on the login path too (decision 8).
-	cmd.Env = append(os.Environ(), "MUSE_NO_AUTO_UPDATE=1")
-	f, err := agents.StartPipeFlow(cmd)
+	f, err := agents.StartPipeFlow(loginCmd(stage))
 	if err != nil {
+		_ = os.RemoveAll(stage)
 		httpx.WriteErr(w, http.StatusInternalServerError, "spawn_failed", err.Error())
 		return
 	}
+	agents.Stage(f, stage)
 	url := f.WaitFor(loginURLRe, 20*time.Second)
 	if url == "" {
 		detail := strings.TrimSpace(f.Clean())
@@ -227,39 +249,32 @@ type pollReq struct {
 
 // HandlePoll reports whether the browser approval has landed. POST /connections/muse/poll.
 //
-// The signal is auth.json, not the child's output: muse writes the credential before it says
-// anything, and a reader of its final line would be guessing at wording that is not a
-// contract. A child that has EXITED without one, though, is a finished failure — an expired
-// code, a refused approval — and reporting that ends the poll instead of leaving the card
-// spinning to its 15-minute deadline for something that can no longer happen.
+// The signal is the staged auth.json, not the child's output: muse writes the credential before
+// it says anything, and a reader of its final line would be guessing at wording that is not a
+// contract.
 func HandlePoll(w http.ResponseWriter, r *http.Request) {
 	var req pollReq
 	if !httpx.DecodeJSON(w, r, &req) {
 		return
 	}
-	if readCredential().Present {
-		// stored: this call consumed a live flow (see the cursor poll); a repeat or a
-		// flow-less poll while signed in reports connected without it.
-		stored := false
-		if f := loginFlows.Take(req.FlowID); f != nil {
-			f.Close()
-			stored = true
-		}
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"connected": true, "stored": stored})
-		return
-	}
-	// An unknown or already-reaped flow id leaves nothing to wait on; report it as still
-	// unconnected rather than as a failure, because the TTL reaper is one of the ways to get
-	// here and it says nothing about the approval.
-	f := loginFlows.Get(req.FlowID)
-	if f == nil || !f.Ended() {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"connected": false})
-		return
-	}
-	detail := strings.TrimSpace(f.Clean())
-	loginFlows.Take(req.FlowID)
-	f.Close()
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"connected": false, "failed": true, "detail": detail})
+	loginPoll.Serve(w, req.FlowID)
+}
+
+// loginPoll reads the package's seams through closures so a test can substitute them.
+//
+// Only auth.json is installed. A sign-in also writes model-catalog/*.credential under the data
+// directory, named by a digest and read here as a cache muse keeps for itself; that a home with
+// only the new auth.json works was not exercised end to end (it spends the member's usage).
+var loginPoll = &agents.StagedPoll{
+	Flows:  loginFlows,
+	Logins: []string{routes.RouteMuseLogin},
+	SignedInAt: func(home string) bool {
+		return readCredentialAt(filepath.Join(home, ".config", "muse", "auth.json")).Present
+	},
+	Install: func(stage string) error {
+		return agents.InstallFile(filepath.Join(stage, ".config", "muse", "auth.json"), authPath(), 0o600)
+	},
+	LiveSignedIn: func() bool { return readCredential().Present },
 }
 
 // HandleDisconnect signs muse out with `muse logout`, which removes the stored credential
@@ -269,8 +284,39 @@ func HandleDisconnect(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusConflict, "muse_unsupported", "Muse Code is not installed")
 		return
 	}
-	// logout reaches the network, so without a timeout this handler blocks indefinitely.
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	var failed logoutFailed
+	switch err := logout(r.Context()); {
+	case errors.As(err, &failed):
+		httpx.WriteErr(w, http.StatusBadGateway, "logout_failed", failed.detail)
+	case err != nil:
+		agents.WriteLoginChangeUnrecorded(w, err)
+	default:
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"disconnected": "muse"})
+	}
+}
+
+// logoutFailed is a logout that left the credential in place; detail is the CLI's output.
+type logoutFailed struct{ detail string }
+
+func (e logoutFailed) Error() string { return "muse logout failed: " + e.detail }
+
+// logout is the disconnect itself (the CLI must be installed), for the handler and for
+// RemoveCredential: a logoutFailed, with the CLI's output, when the credential
+// is still there afterwards; any other error a login change that could not be recorded.
+func logout(ctx context.Context) error {
+	loginOp, err := credbind.Begin(routes.RouteMuseLogin)
+	if err != nil {
+		return err
+	}
+	defer loginOp.Finish()
+	return clearLogin(ctx)
+}
+
+// clearLogin is the logout itself, with no login change recorded: a logoutFailed when the
+// credential is still there afterwards.
+func clearLogin(ctx context.Context) error {
+	// logout reaches the network, so without a timeout the caller blocks indefinitely.
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, Bin(), "logout").CombinedOutput()
 	// The credential is the outcome that matters: a non-zero exit with the entry gone is a
@@ -280,10 +326,9 @@ func HandleDisconnect(w http.ResponseWriter, r *http.Request) {
 		if detail == "" && err != nil {
 			detail = err.Error()
 		}
-		httpx.WriteErr(w, http.StatusBadGateway, "logout_failed", detail)
-		return
+		return logoutFailed{detail}
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"disconnected": "muse"})
+	return nil
 }
 
 type keyReq struct {
@@ -299,6 +344,10 @@ type keyReq struct {
 // flat-rate subscription onto metered billing, in one unconfirmed button press. Disconnecting
 // first makes that a deliberate two-step, and the card says so.
 func HandleAPIKey(w http.ResponseWriter, r *http.Request) {
+	if ref := agents.CredentialEntryRefusal(routes.RouteMetaAPI); ref != nil {
+		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
+		return
+	}
 	if !Installed() {
 		httpx.WriteErr(w, http.StatusConflict, "muse_unsupported", "Muse Code is not installed")
 		return
@@ -317,6 +366,11 @@ func HandleAPIKey(w http.ResponseWriter, r *http.Request) {
 			"an account sign-in is stored; an API key would replace it and move this workspace onto metered billing — disconnect first")
 		return
 	}
+	loginOp, began := agents.BeginLoginChange(w, routes.RouteMuseLogin)
+	if !began {
+		return
+	}
+	defer loginOp.Finish()
 	cmd := exec.Command(Bin(), "auth", "set", "--api-key-stdin")
 	cmd.Env = append(os.Environ(), "MUSE_NO_AUTO_UPDATE=1")
 	cmd.Stdin = strings.NewReader(key)

@@ -1,167 +1,170 @@
 ---
-audience: "People who want to clear finished sessions and working copies out of the list"
-source_of_truth: "The Console's Clean up and archive windows, and the menus of session rows and working-copy rows"
+audience: "People who want to clear finished sessions and unneeded worktrees from the list"
+source_of_truth: "The Console's Clean up and archive dialogs, and session and working-copy menus"
 ---
 
 # Clear away finished sessions
 
 English | [日本語](cleanup.ja.md)
 
-You can archive finished sessions and delete the working copies and branches you no longer need. Whatever you delete goes to the
-trash first, so deleting too much can be undone.
+You can archive finished sessions and clean up worktrees and branches you no longer need. Deleting a session moves its list entry to the trash, and immediately deletes any conversation highlights, answer translations, and handoff proposals (these do not return on restore).
 
-## How it works
-
-| What you do | What happens |
-|---|---|
-| Archive a session | It leaves the list with its conversation kept, and can be restored at any time |
-| Delete it from the archive list | It moves to the trash, and can be restored from Clean up's "Trash (restore)" |
-| Tidy up in bulk with Clean up | Stopped sessions, and working copies and branches judged safe, are cleared away |
-| Delete a working copy | The working copy and the sessions in it are cleared in one go |
-| Lock something against deletion | Neither cleanup nor automatic tidying removes it |
-
-You can also ask the [Fleet Operator](../fleet/operator.md) to do the same survey and tidy-up from chat.
+The session's work folder is also deleted; only the handover file created when moving to another agent goes to the trash. You can also ask the [Fleet Operator](../fleet/operator.md) to run the same survey and cleanup from chat.
 
 ## What stays and what goes
 
-The only thing that goes on its own is an archived session's work folder. A conversation is gone for good only when you delete it permanently from the trash.
+For sessions without a deletion lock, the work folder is automatically removed 7 days after archiving. The table below shows where data is stored and what remains after each action.
 
-| | Archive | Delete (to the trash) | Delete permanently from the trash |
+| Item | Archive | Delete (to the trash) | Delete permanently from the trash |
 |---|---|---|---|
-| The row in the list | Moves to the archive list | Moves to the trash | **Gone** |
-| A claude conversation | Stays | Goes into the trash | **Gone** |
-| Other kinds' conversations | Stay | Stay in the agent's own store; the trash holds the row only | The row is **gone** (the conversation files stay in the agent's own store) |
-| Scratch folder (`~/.af-work/<session name>`) | **Removed** 7 days after archiving | **Removed** at once (only a [move](handoff.md#move-to-another-agent)'s handover file goes into the trash) | **Gone** |
-| Highlights in the conversation, answer translations, handoff proposals | Stay | **Removed** (a restore does not bring them back) | **Gone** |
-| The working copy (worktree) | Stays | Stays | Stays |
+| List entry | Moves to the archive list | Moves to the trash | **Deleted** |
+| claude conversation | Kept | Moves to the trash | **Deleted** |
+| Other kinds' conversations | Kept | Remains in the agent's own store (trash holds the entry only) | Entry is **deleted** (conversation files stay in the agent's own store) |
+| Work folder (`~/.af-work/<session name>`) | **Deleted** 7 days after archiving | **Deleted** immediately (only a [move](handoff.md#move-to-another-agent)'s handover file moves to the trash) | **Deleted** |
+| Highlights, answer translations, handoff proposals | Kept | **Deleted** (cannot be restored) | **Deleted** |
+| Worktree | Kept | Kept | Kept |
 
-- Archiving or deleting a running session stops it first
-- Working copies are removed only by [deleting a working copy](#delete-one-jobs-working-copies) or by [Clean up](#tidy-up-in-bulk-cleanup) ②
-- An archived or deleted session's tabs close on their own. When you tidied up from another tab, another device or Clean up,
-  a notice says **"Closed the tab for “…” because the session was archived or deleted"**. Tabs of files and plans opened from that session stay
+- Archiving or deleting a running session stops it first.
+- Worktrees are removed only via [Delete one job's working copies](#delete-one-jobs-working-copies) or stage ② of [Clean up](#tidy-up-in-bulk-cleanup).
+- Tabs for an archived or deleted session close automatically. When tidied up from another tab, another device, or Clean up, a notice displays: **"Closed the tab for “…” because the session was archived or deleted"**. File and plan tabs opened from that session stay open.
 
 ## Archive and restore
 
-Clear an AI session out of the list with **"Archive (remove from the list)"** in its ⋯ menu.
+To clear an AI session from the active list, choose **"Archive (remove from the list)"** in its ⋯ menu. A confirmation dialog names the session and notes that archiving stops it if it is running; select **"Archive"** to confirm.
 
-Archived sessions are listed behind the **"Open archive (restore)"** icon in the **Repositories** heading.
+Archived sessions appear in the list opened from the **"Open archive (restore)"** icon in the **Repositories** heading.
 
-| Button | What it does |
+| Button | Action |
 |---|---|
-| **"Restore"** | Brings it back to the everyday list |
-| **"Restore all"** | Brings back every one whose folder still exists |
-| **"Delete (moved to trash)"** | Moves it to the trash |
-| **"Delete old ones"** | Moves everything archived 30 or more days ago to the trash |
+| **"Restore"** | Returns the session to the active list. |
+| **"Restore all"** | Restores every archived session whose folder still exists. |
+| **"Delete (moved to trash)"** | Moves the session to the trash. |
+| **"Delete old ones"** | Moves everything archived 30 or more days ago to the trash. |
 
-- A session left stopped for 7 days moves to the archive on its own ([Stop and resume a session](stop-resume.md#leave-a-session-stopped))
-- Nothing leaves the archive on its own, except the session's work folder (where its agent keeps throwaway files), which is removed 7 days after archiving
-- Restore within 7 days and the work folder is kept. One already removed is created afresh at the next launch
-- While a session is locked, its work folder is kept. To free the space sooner, delete it from [See your machine and its usage](../workspace/machine.md#leftover-files)
+- A session left stopped for 7 days is archived automatically ([Stop and resume a session](stop-resume.md#leave-a-session-stopped)).
+- An archived session cannot be started or sent input ("This session is archived. Restore it before starting it."); restore it first.
+- Attempting to restore a session while it is being archived, moved, or started fails ("…so it was not restored. Try again."); wait a moment and retry.
+- Nothing is removed automatically from the archive, except the session's work folder (for throwaway files), which is deleted 7 days after archiving. Restoring within 7 days keeps the work folder; if already deleted, a new one is created on the next launch.
+- While a session has a deletion lock, its work folder is retained. To free disk space sooner, delete it from [See your machine and its usage](../workspace/machine.md#leftover-files).
 
-A throwaway shell / SSM is not archived: **"Delete"** in its ⋯ menu moves it to the trash.
+Throwaway shell / SSM sessions are not archived; choose **"Delete"** in their ⋯ menu to move them to the trash.
+
+## Archive stopped sessions of several worktrees at once
+
+In the **Active** view, right-click a repository heading (or press the Menu key / Shift+F10, or long-press on touch screens) and choose **"Archive stopped sessions in worktrees…"**. A session's **⋯** menu offers **"Archive stopped sessions in this worktree…"**, which opens the same dialog listing and pre-selecting only that worktree.
+
+This option appears only when the workspace is connected, the worktree is visible in the current working set, and the linked worktree has at least one archivable stopped session (base checkout sessions never show it).
+
+- The dialog lists linked worktrees that contain sessions by folder and branch, showing how many sessions can be archived and how many are excluded. Tick the desired worktrees and expand **"Sessions"** to inspect which sessions are included.
+- Only stopped sessions are eligible (never base checkout sessions). Worktrees with mixed states still contribute their eligible stopped sessions.
+  - Excluded sessions (with reasons shown) include running or locked sessions, sessions awaiting a reply or handoff, sessions being moved or already moved/retired, terminal logins, and sessions whose stop cannot be confirmed (Managed sessions and OpenCode terminals; archive these individually via **"Archive (remove from the list)"** in their ⋯ menu).
+- Sessions collapsed under a parent or stopped long ago are included, filtered by the active working set.
+- Just before archiving, the Agent re-checks each session and skips any that resumed after the dialog opened, leaving them running.
+- Progress is shown while archiving, followed by counts of archived, skipped, and failed sessions. Failed sessions and their tabs remain in place.
+- Worktree folders, branches, and files are untouched. Archived sessions can be restored from **"Open archive (restore)"**.
 
 ## Tidy up in bulk (cleanup)
 
-Press **"Open cleanup (survey & tidy)"** (the trash icon) in the **Repositories** heading to open the **"Clean up"** window.
-It is split into two stages so that the riskier things come last.
+Press **"Open cleanup (survey & tidy)"** (the trash icon) in the **Repositories** heading to open the **"Clean up"** dialog. Operations are staged so safer actions come before riskier ones.
 
 ![The "Clean up" window. The "Candidates" tab lists ① Tidy sessions (Tidy all) and ② Delete working copies & branches (Delete all safe), each row with its safety and reason](../../assets/sessions-cleanup-en-light.webp)
 
-| Stage | Button | What it does |
+| Stage | Button | Action |
 |---|---|---|
-| ① Tidy sessions | **"Tidy all"** | Archives stopped AI sessions and moves shell / SSM to the trash |
-| ② Delete working copies & branches | **"Delete all safe"** | Removes only the working copies and branches judged "Safe" |
-| Cache of deleted sessions | **"Delete all"** | Removes the files pasted or attached into, and the images codex looked at in, sessions that are deleted and not in the trash |
+| ① Tidy sessions | **"Tidy all"** | Archives stopped AI sessions and moves shell / SSM sessions to the trash. |
+| ② Delete working copies & branches | **"Delete all safe"** | Deletes only the working copies and branches rated **Safe**. |
+| Cache of deleted sessions | **"Delete all"** | Removes pasted/attached files and images read by codex for sessions that are deleted and no longer in the trash. |
 
-To go row by row, tick the rows and press **"Clean up selected"**. **"Select all safe"** ticks every safe row at once.
+To select items individually, tick rows and press **"Clean up selected"**. **"Select all safe"** ticks every row rated Safe.
 
-Every candidate carries a safety rating and a reason.
+Each candidate carries a safety rating and reason:
 
 | Safety | Meaning |
 |---|---|
-| **Safe** | Merged and clean, and so on: nothing is lost by removing it |
-| **Review** | A stopped session, a clean but unmerged worktree, and the like. Look before you decide |
-| **Keep** | Running, uncommitted or unpushed, or locked against deletion. Cleanup leaves it alone |
+| **Safe** | Merged and clean; nothing is lost by removing it. A clean worktree with no remaining sessions also qualifies when its checked-out commit is reachable from a remote branch (because a squash merge does not bring branch commits into the parent's history). |
+| **Review** | A stopped session, or a clean but unmerged worktree; review before deciding. |
+| **Keep** | Running, has uncommitted or unpushed changes, or is locked against deletion; skipped by cleanup. |
 
-- When every pull request of a stopped session is finished and at least one is merged, the reason says **"PRs merged"** (as last seen)
-- To clear a **Keep**, stop it or push first
-- Archived sessions are not cleanup candidates
+- When every pull request of a stopped session is finished and at least one is merged, the reason displays **"PRs merged"** (based on the last fetch).
+- To clear a **Keep** item, stop the session, commit and push changes, or unlock it depending on the reason ([A "Keep" row cannot be cleared](#a-keep-row-cannot-be-cleared)).
+- Archived sessions are excluded from cleanup candidates.
 
 > [!WARNING]
-> **Deleting the cache of deleted sessions skips the trash. It cannot be undone.**
-> It covers only sessions that are already gone for good. Anything a trashed session, or a fork made from it, could still need is left alone.
+> **Deleting the cache of deleted sessions bypasses the trash and cannot be undone.**
+> Only permanently deleted sessions are covered; caches that a trashed session or a fork from one might still reference are preserved.
 
 ## Restore from the trash
 
-The **"Trash (restore)"** tab of the Clean up window lists the sessions, branches and worktrees you deleted.
+The **"Trash (restore)"** tab of the Clean up dialog lists deleted sessions, branches, and worktrees.
 
-| Button | What it does |
+| Button | Action |
 |---|---|
-| **"Restore"** | Puts it back |
-| **"Delete permanently"** | Makes it unrecoverable and frees the space |
-| **"Delete permanently: older than 30 days"** | Deletes everything older than 30 days permanently, in one go |
+| **"Restore"** | Returns the item to its previous state. |
+| **"Delete permanently"** | Permanently deletes the item and frees disk space. |
+| **"Delete permanently: older than 30 days"** | Permanently deletes all items trashed more than 30 days ago. |
 
-- The trash never empties on its own. Its size is also shown in **⚙ Settings → "Machine"**
-- If a restore stopped part way, **"Restore"** again finishes it. Until then it cannot be deleted permanently
+- The trash never empties automatically. Its disk usage is also visible under **⚙ Settings → "Machine"**.
+- If a restore was interrupted part way, press **"Restore"** again to finish it. Until then, **"Delete permanently"** is blocked.
+
+### When you delete a space
+
+[Deleting a space](spaces.md#delete-a-space) goes through the trash as **"Space deleted (name)"**, showing the folder's size.
+
+- **"Restore"** moves the folder back to `~/spaces` and unarchives its sessions. Restore is refused if an entry already exists at that folder name.
+- **"Delete permanently"** removes the folder and all its files for good.
 
 ### When you delete a worktree
 
-Deleting a worktree goes through the trash too.
+Deleting a worktree also goes through the trash.
 
-- Just before the delete, it records the commit, the branch and the uncommitted changes (untracked files included). The recorded commit is protected from git's garbage collection
-- **"Restore"** recreates the worktree at the same path with those changes, and puts the sessions that delete archived back in the list. The changes all come back unstaged
-- When it cannot come back as it was (the branch moved after the delete, or another working copy has it checked out), the [Recreate working copy](stop-resume.md#folder-missing-cant-resume-and-the-row-will-not-open) dialog opens instead. It brings it back on a new branch
-- Of the sessions in it, stopped AI sessions go to the archive and shell / SSM to the trash. The archived ones cannot resume until the working copy is recreated
-- The worktree is not deleted if the record cannot be written (a full disk, for example), or if it holds a repository git does not track (a clone inside it)
+- Immediately before deletion, the current commit, branch, and uncommitted changes (including untracked files) are recorded, and the recorded commit is protected from `git gc`.
+- **"Restore"** recreates the worktree at the same path with those changes (all unstaged) and restores the archived sessions to the list.
+- If the branch moved after deletion or another working copy has it checked out, the [Recreate working copy](stop-resume.md#folder-missing-cant-resume-and-the-row-will-not-open) dialog opens so you can restore it onto a new branch.
+- Inside a deleted worktree, stopped AI sessions move to the archive and shell / SSM sessions move to the trash. Archived sessions cannot resume until the working copy is recreated.
+- Deletion is aborted if the snapshot cannot be written (for example, disk full) or if the worktree contains an untracked nested git repository.
 
-Some things do not come back:
+The following are not restored:
 
-- Ignored files (build output, `.env` and so on)
-- Which changes were staged. A new file that was staged comes back as an untracked file
+- Ignored files (such as build artifacts or `.env`)
+- Which changes were staged (previously staged new files return as untracked files)
 
 ## Delete one job's working copies
 
-Clean up surveys the whole workspace. To clear just one finished job (a parent worktree and the worktrees of the child sessions it started),
-right-click the working copy's row and choose **"Delete the working copy"**.
+Clean up surveys the entire workspace. To clear a single finished job (a parent worktree and the worktrees of child sessions it launched), right-click the working copy row and choose **"Delete the working copy"**.
 
-The copies the left pane nests under that row are listed, so **archiving the sessions and deleting the working copies happen in one go**.
-Only the local working copies are removed: history and the remote stay.
+Nested copies shown under that row in the left pane are listed together, **archiving their sessions and deleting their working copies in one step**. Only local working copies are removed; commit history and remote branches remain.
 
-- **Only rows that lose nothing are ticked for you** (already in the parent, nothing uncommitted, nobody working in them).
-  A row with uncommitted or unmerged work stays empty, and ticking it is the "delete it anyway" confirmation
-- For a row with a running session, tick **"Stop the running sessions first (N)"** to stop them before the delete. A turn in flight is cut off
-- **"Delete the merged branches too (N)"** also removes the throwaway `temp/…` branches. The trash can restore them
-- Adding **"Delete the branch on the remote (origin) too"** removes it on origin as well. **That one cannot be undone**
-- A branch that is not in the parent's history cannot be deleted from here
-- A row locked against deletion cannot be ticked. Remove the lock first
+- **Only rows that lose no work are pre-ticked** (merged into parent, no uncommitted changes, no active sessions). Rows with uncommitted or unmerged work start unticked so ticking them serves as confirmation.
+- For rows with running sessions, tick **"Stop the running sessions first (N)"** to stop them before deleting (in-flight turns are interrupted).
+- **"Delete the merged branches too (N)"** also removes throwaway `temp/…` branches (recoverable from the trash).
+- Adding **"Delete the branch on the remote (origin) too"** deletes the branch on `origin` as well. **This action cannot be undone.**
+- Branches not yet merged into the parent's history cannot be deleted here.
+- Rows locked against deletion cannot be ticked; unlock them first.
 
 ## Lock something against deletion
 
-A lock marks something that must not go away. Use it for the conversation you will need at the end of the quarter, or a worktree you have not finished with.
+Protect important conversations or active worktrees from being cleaned up or auto-archived.
 
-- **A session**: **"Lock against deletion"** in its ⋯ menu. The row carries the badge **"Locked against deletion (skipped by cleanup, and stays in this list)"**
-- **A working copy**: right-click its row and choose **"Lock against deletion"**
+- **Session**: Choose **"Lock against deletion"** in its ⋯ menu. The row shows the **"Locked against deletion (skipped by cleanup, and stays in this list)"** badge.
+- **Working copy**: Right-click its row and choose **"Lock against deletion"**.
 
-A locked item is never swept up by cleanup, or by the automatic archiving of stopped sessions.
-A working copy that holds a locked session cannot be deleted: rather than quietly working around you, it tells you to unlock first.
-To remove the lock, choose **"Unlock (allow deletion)"** in the same menu.
+Locked items are skipped by cleanup and by automatic archiving of stopped sessions. Attempting to delete a working copy containing a locked session prompts you to unlock it first instead of silently skipping it. Choose **"Unlock (allow deletion)"** in the same menu to remove the lock.
 
-## When it goes wrong
+## Troubleshooting
 
 ### A "Keep" row cannot be cleared
 
-It is running, or has uncommitted or unpushed changes. Stop the session or push the changes, then survey again.
-To delete it anyway, use **"Delete the working copy"** on the working copy's row and tick that row.
+The row has a running session, uncommitted or unpushed changes, or a deletion lock. Stop a running session, commit uncommitted changes, push unpushed changes, or unlock a locked item depending on the reason, then survey again. To force deletion anyway, unlock any locked row first, then right-click the working copy row, choose **"Delete the working copy"**, and tick that row.
 
-### "Locked session inside" stops a worktree delete
+### A locked session blocks worktree deletion
 
-A session in it is locked against deletion. Choose **"Unlock (allow deletion)"** in that session's ⋯ menu, then delete.
+A session inside the worktree is locked against deletion. Choose **"Unlock (allow deletion)"** in that session's ⋯ menu, then delete the worktree.
 
 ### "Delete permanently" is refused
 
-A restore of that archive stopped part way. **"Restore"** it again, then delete it.
+A previous restore of that archive stopped partway through. Press **"Restore"** again to complete it before deleting permanently.
 
 ## Related
 
 - [Stop and resume a session](stop-resume.md)
-- [See your machine and its usage](../workspace/machine.md): free up space on the home disk
+- [See your machine and its usage](../workspace/machine.md): free up disk space in home

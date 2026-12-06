@@ -7,7 +7,7 @@ mechanical parts; run it before you push.
 
 ```
 python3 scripts/docs-check.py           # what CI runs
-python3 scripts/docs-check.py --strict  # warnings become errors
+python3 scripts/docs-check.py --strict  # also enforce legacy vocabulary rules on guide pages; size warnings stay warnings
 ```
 
 ## 1. One lifetime per file
@@ -94,6 +94,25 @@ side to believe.
   chapter has one genuinely useful sentence there, write it as the opening of the body,
   not as a quote.
 
+### Search keywords (optional)
+
+A task page that readers look for by a word its prose does not carry (the Japanese
+reader types 「ワークツリー」, the page says "worktree") may add one more line:
+
+```markdown
+search_keywords: "worktree, working copy, parallel work"
+```
+
+- One double-quoted line, comma-separated, in the page's own language: the `.ja.md` twin
+  lists the words a Japanese reader types (katakana forms included).
+- The site's Starlight conversion emits the value as a hidden element with
+  `data-pagefind-weight="7"`, so the page ranks for those words without its prose
+  changing (measured in `docs/log/138-docs-search-japanese-compounds.md`).
+- Use it for the answer word of a page that ranks too low; do not tag every page. Words
+  the title or the first paragraph already carry add nothing.
+- `check_header` rejects an unquoted, empty, duplicated or indented value, and any backslash. Nothing in the Console reads it:
+  it shows up in the metadata panel like any other key.
+
 ## 4. Vocabulary per shelf
 
 - **`guide/user/` and `guide/admin/` speak in screen names only.** The words the
@@ -134,6 +153,12 @@ The same rule applies to agents talking to people: say "execution method" and
 - A button is written "Clone"; a command is written `git clone`.
 - An **icon** is picture-only, a **status display** is a coloured state, and a **badge**
   is a small count or pane number.
+- **The guide describes current behaviour only.** No release status ("fixed in X", "not yet
+  released") and no untested hedge ("not yet verified", "untested", "has not been confirmed"). A reader
+  cannot act on either, and the sentence is never removed when the work is done. Open work is
+  an issue, and a pending live check follows section 10; if a cell or a lever is untested, leave it out
+  or state what is known. `scripts/docs-check.py` (`check_vocab`) rejects the common phrasings;
+  product terms such as the self-declared app name "(unverified)" are not covered by this rule.
 
 ## 5. Bilingual
 
@@ -293,8 +318,8 @@ hardware that has not happened, and a residual that a review left.
   `bug`, `enhancement` or `documentation` — and one priority: `priority: high` for data
   integrity, user-facing regressions or operational risk, `priority: medium` for planned
   work after those, `priority: low` for deferred work. Add `follow-up` for something a
-  merged change left behind and `needs-live-run` when it can only be closed by a run on
-  real hardware or a deployment. The issue forms under `.github/ISSUE_TEMPLATE/` set the
+  merged change left behind. `needs-live-run` goes on the PR whose change still needs a
+  run on a deployment, and on an issue only in the case kept open below. The issue forms under `.github/ISSUE_TEMPLATE/` set the
   type for issues filed on github.com; `gh issue create` does not use them, and neither
   sets a priority.
 - **Two labels say why an issue is not ready to build.** Each is removed the moment its
@@ -309,11 +334,17 @@ hardware that has not happened, and a residual that a review left.
 - **Close an issue with a three-line comment**, so the reason survives the closed state:
   the evidence (PR, commit or live-check comment), why it is closed, and what would
   reopen it. Reopening is always fine. The reason is one of:
-  - *Completed*: every acceptance item has been seen. A live check that could not be run
-    is acceptable only when tests cover the behaviour, the comment names them and says
-    "not seen live: …". Whatever can only be shown on real hardware or a deployment gets
-    or keeps `needs-live-run` and stays open; an issue that carries that label is never
-    closed on tests plus "not seen live", only by the run itself.
+  - *Completed*: every acceptance item is built, merged and covered by tests. A live check
+    that is still owed does not keep the issue open: the last PR says `Closes #N`, carries
+    `needs-live-run`, and its `## Live check` section is the one place that check is
+    tracked — the sandbox pass before a release runs it from there. An issue left open for
+    the same check is a second copy nobody clears (measured: the 2026-11-28 inventory found
+    38 such issues, and the verify-in-a-Workspace class had not moved in two days). A failed
+    check reopens the issue, or files a `bug` that links the PR.
+  - The exception: a check that needs something the release's sandbox pass does not have
+    — real hardware, an outside account or organisation, a real usage limit, a specific
+    host. That one stays as an open issue labelled `needs-live-run`, names what it needs,
+    and closes only by the run itself, never on tests plus "not seen live".
   - *Not planned* (`gh issue close N --reason "not planned"`): the premise is gone
     (feature retired, superseded by #N, the CLI or version moved on, measured as no
     longer relevant), or the issue has been idle for 4+ weeks and is not on the current
@@ -326,8 +357,10 @@ hardware that has not happened, and a residual that a review left.
   is concrete, file the rest as a new `follow-up` issue and close the parent with a
   pointer. An ongoing "keep lowering X" issue (a ceiling, a test time) stays open with
   its target stated in the body.
-- **When a PR that only `Refs` an issue is merged, its author comments on the issue**
-  with what remains (the PR's "Not verified" items), so the issue body plus its last comment always say what is left.
+- **A PR says `Refs #N` only while implementation is left** (a part of a series, a
+  finding set aside), not because a live check is owed. When such a PR is merged, its
+  author comments on the issue with what remains to build, so the issue body plus its last
+  comment always say what is left.
 - **Take inventory periodically.** A pass classifies every open issue (done / verify
   here / verify on a deployment / verify unavailable / partial / ready / needs-decision /
   obsolete / waiting) and is recorded as one tracking issue with a table. The
@@ -338,85 +371,167 @@ hardware that has not happened, and a residual that a review left.
   forbidden-token scans the repository runs. Write it as carefully as a public commit:
   no hostnames of real deployments, account IDs, tokens or customer names.
 
-## 11. Japanese notation in UI text and the guide
+## 11. Style, terminology, and notation (UI text and the guide)
 
-Terms are decided by the "Screen" column of `guide/ref/glossary.md`. This section covers
-**notation**. It applies to the Japanese catalogue
-(`console/src/lib/i18n/locales/ja/`) and the Japanese guide alike, and not to English.
+This section defines the writing style, terminology, and notation for the user guide
+(`guide/**/*.{md,ja.md}`) and the Console UI catalogues (`console/src/lib/i18n/locales/{en,ja}/`).
+All guide pages should read like standard, neutral OSS technical documentation (comparable to
+Kubernetes, Docker, GitHub Docs, or Cloudflare Docs): clear, objective, concise, and predictable.
 
-- **Half-width space.** Put a space between Latin letters and Japanese, and between
-  digits and Japanese (`Git ホスティング`, `{n} 人`, `30 日`).
+### Terminology alignment (Japanese UI, glossary, and guide)
+
+Screen terms live in the "Screen" column of `guide/ref/glossary.md` / `guide/ref/glossary.ja.md`.
+Both the Japanese UI catalogue (`console/src/lib/i18n/locales/ja/`) and the Japanese guide follow
+the standard terminology below (rolled out across the UI and guide under #5839):
+
+| Avoid | Standard term | Notes |
+|---|---|---|
+| 既定 | デフォルト | e.g. デフォルトではオフ、デフォルト設定、デフォルトリージョン |
+| 配備 / 配備管理者 / 配備形態 | デプロイメント / デプロイメント管理者 / デプロイ形態 | Verb stays デプロイする |
+| 掃除 | クリーンアップ | e.g. ホームのクリーンアップ. Keep ごみ箱 as-is |
+| 作業コピー (when referring to a Git worktree) | ワークツリー (first mention / emphasis: Git ワークツリー) | Use リポジトリ or 作業ディレクトリ for checkouts in general; reserve 作業コピー for Subversion or literal VCS working-copy contexts. Unify mixed `worktree` / ワークツリー prose to ワークツリー |
+| 畳む | 折りたたむ | — |
+| サインイン方式 / 資格情報の扱い / モデルのルート (UI mismatches) | サインイン方法 / 認証情報の扱い / モデル経路 | Align Console UI labels with guide prose so glossary exceptions are unnecessary |
+
+Keep 実行方式 and ごみ箱 as-is.
+
+### Japanese prose, tone, and vocabulary
+
+- **Neutral, objective technical writing in です・ます調.** Avoid essayist, opinionated, or
+  conversational phrasing (`〜で決まり`, `最初に 20 分かけて選んでください`, `〜しても大丈夫`)
+  and casual question headings (`〜は戻せる？`). State facts, procedures, constraints, and
+  trade-offs plainly.
+- **Omit second-person あなた by default.** Drop the subject when it is obvious from context.
+  When roles must be distinguished, name the role (`ユーザー`, `メンバー`, `テナント管理者`,
+  `デプロイメント管理者`).
+- **Use words Japanese engineers actually use.** Prefer standard technical katakana loanwords
+  and kanji compounds over forced native-Japanese paraphrases or archaic wording (target ~30–35%
+  kanji rather than overly hiragana-heavy prose). `docs-check.py` (vocab) enforces `SLANG_BANNED`
+  (ツール not 道具, インスタンス not 箱, S3 Bucket not バケツ, etc.). Also avoid second-wave
+  informal/archaic phrasing:
+
+| Avoid | Prefer |
+|---|---|
+| 断る / 断られる | 拒否する / 拒否される / エラーになる / 利用できない |
+| 要る / 要らない | 必要（です） / 不要（です） |
+| 訊く / たずねる | 問い合わせる / 確認する / 入力を求める |
+| 引き受ける (for constraints / trade-offs) | 許容する / 前提とする / 考慮する (keep where domain-specific, e.g. IAM AssumeRole) |
+| 持ち物 / 持ち主 | 所有者 / オーナー |
+| 命令を取り下げる / ひとりでに / 面倒を見る | 命令を無効化する / 自動で / 管理する・監視する |
+| 大もと / 天井 / 窓 / 代償 | ルート（親） / 上限 / ウィンドウ（期間） / 影響・トレードオフ |
+| 帯 / 印 / 枠 / 欄 / 役 | バー（領域） / バッジ・アイコン / 上限・スロット / フィールド・項目 / 役割 |
+| 見かた / 分けかた / 付けかた / しかた | 確認方法 / 構成方法 / 命名規則 / 方法・手順 |
+| ふだん / たいてい / わざと / いっしょに | 通常 / 多くの場合 / 意図的に / 同時に |
+| 非テーブル UI 要素を指す「行」（リポジトリの行、セッション行等） | 項目 / 対象リポジトリ / 対象セッション / 対象プロファイル / エントリ（テーブル行のみ「行」） |
+| 過度な「の」連鎖（リリースのバンドル、データのディレクトリ等） | 複合名詞（リリースバンドル、データディレクトリ、公開パッケージ） |
+
+- **ログイン and サインイン are verbs.** Write 「ログインしていないとき」「ほかのプロファイルでログインしていれば」, not
+  「ログインが無いとき」「ログインを持つ」「ログインを使い回す」. Natural noun uses stay
+  (「ログインが切れる」「ログインを承認する」), as do UI labels such as 「専用のサインイン」.
+- **Kana.** Write すでに and ない in hiragana, not 既に / 無い.
+- **Standard headings and table headers.** Avoid vague endings such as `〜もの`, `〜こと`, `〜とき`,
+  `〜かた`, or literal `What you do` / `What happens` translations:
+  - Role-split tables (only where used): `ユーザーの操作` / `エージェントの動作` (not `あなたがやること` / `エージェントがやること`)
+  - Parameter / option tables: `設定値` or `入力内容` (not `入れるもの`), `選択肢` (not `選ぶもの`), `動作` or `処理内容` (not `起きること` / `することは`), `前提条件` (not `用意するもの`)
+  - Section headings: unify `困ったとき` / `うまくいかないとき` to `トラブルシューティング`; use `注意事項` or `補足` instead of `知っておくこと`
+
+### Japanese punctuation, formatting, and UI notation
+
+- **Guide prose and full-sentence lists use です・ます調 with trailing `。`.** Every full sentence
+  in the Japanese guide — including list items that end with a predicate — uses the polite form
+  (`読みます。`, `ありません。`, `必要です。`) and ends with `。`. Noun-phrase fragments without a
+  predicate omit `。`. Do not mix full sentences and fragments within the same list. Short forms
+  stay where the text is not prose: badges, headings, checklist items (`- [ ]`), the short
+  description after `：` in a link list, bold lead-in labels (`**秘密は表示しない。** …`), and
+  quoted text (「…」, code). `docs-check.py` (polite) checks prose and polite list items; exceptions
+  require a reason in `POLITE_EXEMPT`.
+- **Consistent style per table.** Within a single table, use either short noun-phrase fragments
+  (no `。`) or full polite sentences (`です・ます。`) consistently; never mix plain (`〜する`) and
+  polite (`〜します`) forms across rows of the same table.
+- **Half-width space and bold emphasis.** Put a space between Latin letters and Japanese, and
+  between digits and Japanese (`Git ホスティング`, `{n} 人`, `30 日`). Do **not** put an
+  unnecessary space after a bold span ending in kanji, kana, or alphanumerics before a particle or
+  verb (`**保存**を`, not `**保存** を`; `**取得**します`, not `**取得** します`). When bold
+  touches punctuation (`「」`, `（）`, `)` in links), keep punctuation outside bold (`[**リファレンス**](...)で`,
+  `「**設定**」の`) so CommonMark renders cleanly without stray spaces (`docs-check.py` `check_emphasis`).
+- **Commas over chained middle dots.** Use `、` for lists of three or more items
+  (`質問、許可、プラン`); reserve `・` for short pairs or tightly bound compounds (`起動・停止`).
+- **Keep list items concise.** Aim for ≤ 150–200 characters per bullet item. Split dense
+  multi-condition explanations into subsections (`###`), tables, callouts (`> [!NOTE]`,
+  `> [!WARNING]`), or `guide/ref/` without dropping any facts.
 - **Ellipsis and spelling variants.** "…" goes only on in-progress displays (`保存中…`) and on
   buttons that open a dialog. Everywhere else use the majority form (`送信`,
   `セッションを削除`, `API トークン`).
-- **Kana.** Write すでに and ない in hiragana, not 既に / 無い.
-- **Guide prose is です・ます調.** Every sentence that ends with 。 in the Japanese guide ends in the
-  polite form (`読みます`, `ありません`, `必要です`), not the plain one (`読む`, `無い`, `必要`). The short
-  form stays where it is not prose: table cells, badges, headings, list items that are not full
-  sentences (no 。), checklist items (`- [ ]`), the description after `：` in a link list, a bold
-  lead-in label (`**秘密は表示しない。** …`), and quoted text (「…」, code).
-  `docs-check.py` (polite) enforces part of this rule: it refuses a sentence elsewhere that ends in a
-  plain-form predicate (a verb including its past and negative forms, an adjective, or だ), such as
-  `読む。` or `終わった。`. It does not detect a noun-ended sentence such as `これは必要。`, so review
-  still has to catch those. A sentence that must stay plain goes into its `POLITE_EXEMPT` with a
-  reason.
-- **Words Japanese engineers use.** Write the term an engineer would say, usually the katakana loanword: ツール, not
-  道具; インスタンス, not 箱; S3 Bucket, not バケツ. A plain native word that only translates the English reads as
-  odd. `docs-check.py` (vocab) refuses the ones met so far; add a word to its `SLANG_BANNED` when a review finds
-  another.
-- **ログイン and サインイン are verbs.** Write 「ログインしていないとき」「ほかのプロファイルでログインしていれば」, not
-  「ログインが無いとき」「ログインを持つ」「ログインを使い回す」. A noun use that reads naturally stays
-  (「ログインが切れる」「ログインを承認する」), and so do UI labels such as 「専用のサインイン」.
 - **Button form.** Buttons use the noun form only (`削除`, `停止`, `再開`). The する form
   (`削除する`) is allowed only on a confirmation dialog's execute button.
 - **Boilerplate becomes sentences.** Rewrite noun-ended fixed phrases as sentences
-  ("既定 OFF。" → "既定ではオフです。", "1〜10・既定 3。" → "1〜10 の範囲で指定します。既定は 3 です。",
+  ("デフォルト OFF。" → "デフォルトではオフです。", "1〜10・デフォルト 3。" → "1〜10 の範囲で指定します。デフォルトは 3 です。",
   "0 = 無制限" → "0 を指定すると無制限になります。"). Do not join sentences with "＝" or "—";
   split them or use a connective.
 - **Exception: badges, table cells and input placeholders** keep the short form
   ("要ログイン", "（任意）", "商用可"). A label's "0 = …" uses a half-width `=`.
-  Placeholders are unified as "空欄: 配備の既定（1h）".
+  Placeholders are unified as "空欄: デプロイメントのデフォルト（1h）".
+
+### English prose and formatting
+
+- **Neutral OSS technical English.** Write crisp, objective, direct technical English. Avoid
+  literary, British-essayist, or opinionated phrasing (e.g. "spend twenty minutes on it first",
+  "no contest", "cannot earn back its floor", "Clear up", "Where the kernel has withdrawn the
+  instruction").
+- **Standard headings and table headers.** Use concise, predictable labels (`User action` /
+  `Agent action`, `Value`, `Options`, `Behavior`, `Prerequisites`, `Troubleshooting`, `Notes`)
+  instead of conversational clauses (`What you decide`, `What happens at it`, `What reaches the
+  parent`, `Have it start a child`).
+- **Consistent trailing periods.** Full-sentence list items and table cells end with `.`; short
+  noun-phrase fragments omit `.`. Do not mix within a list or table.
+- **Concise blocks synchronized with Japanese.** Break long prose paragraphs and monolithic list
+  items into subsections, tables, or callouts, keeping the section and table structure aligned
+  with the paired `.ja.md` page.
 
 Apply these rules in the PR that edits the text for another reason. A notation-only change
 ships separately for labels and for sentences.
 
 ## 12. Task pages and screenshots
 
-The guide is being rewritten into short task pages for the public docs site (ADR 0131). The page map in
-`k-k1/agent-fleet-site` (`docs/research/page-map.ja.md`) says which page every section of `guide/` and of the shipped
-runbooks goes to. A page written for the new structure follows the rules below. The old chapters keep their form
-until they are rewritten.
+The guide uses short task-focused pages for the public docs site (ADR 0131, amended 2026-12-05).
+The page map in `k-k1/agent-fleet-site` (`docs/research/page-map.ja.md`) assigns sections of
+`guide/` and of the shipped runbooks to pages. Every guide page follows the rules below.
 
 ### One page, one task
 
 - **One feature per page**, even when the page is short. Do not merge small pages to save navigation.
-- **The title is what the reader wants to do**, as a verb phrase: "Use AWS SSO" (「AWS SSO を使う」), "Log in to
-  EC2 with SSM" (「SSM で EC2 にログインする」), not "AWS" and not a list of features. No preamble in it either (not
-  「社内の別のホストに…」) and no trailing parenthesis (not 「…（SSM）」): put the tool's name in the verb phrase.
+- **The title is what the reader wants to do**, as a verb phrase for task pages ("Use AWS SSO" /
+  「AWS SSO を使う」, "Log in to EC2 with SSM" / 「SSM で EC2 にログインする」), not "AWS" and not
+  a list of features. No preamble in it either (not 「社内の別のホストに…」) and no trailing
+  parenthesis (not 「…（SSM）」): put the tool's name in the verb phrase.
   `docs-check.py --only history` refuses both on the `TASK_PAGES`.
-- **The lead** is one or two sentences on what the reader can do afterwards.
-- **How it works** (「全体像」) comes next: a two-column table, *what you do* / *what the agent does*. Agents use Agent
-  Fleet's tools, so the reader needs this split before anything else. In Japanese, write 「全体像」, not 「しくみ」.
-  For a feature agents do not touch (an SSM terminal), the second column is *what happens*.
-- Then, as far as they apply: **Set it up** (with the screen), **Use it** (including what appears on screen, such as
-  a login toast), **Use it more safely**, **When it goes wrong** (by symptom), **Related**.
-- **Leave out** preamble ("your company's…"), how secrets are handled (that is one cross-cutting page, "How
-  credentials are handled"), spec edge cases (they go to `guide/ref/`) and design reasons (they stay in
-  `docs/decisions/`).
-- **No history.** No ADR numbers, links or paths into `docs/`, issue numbers, or the date and version something was
-  measured with. The reader wants the rule as it is now; when a fact rests on one observation, say so in words
-  ("seen in one account") without the story. `docs-check.py --only history` enforces this on the pages listed in its
-  `TASK_PAGES`.
-- **Exit statuses are numbers with their name**: "exits with status 4", 「終了コード 4 で終わります」, not "exits
-  with 4" or 「4 で終わります」.
-- **Material for contributors is not published.** A procedure that only someone changing Agent Fleet runs, such as
-  verifying a template on real infrastructure, belongs in `docs/`, even when it sits in a runbook today.
+- **The lead** is one or two sentences stating what the reader can do or learn on the page.
+- **Page structure (flexible per page type — ADR 0131 addendum 2026-12-05)**:
+  - Use a two-column role-split table (`## Overview` / `## 全体像` with `User action` / `Agent action`
+    or `ユーザーの操作` / `エージェントの動作`) **only** on pages where user-vs-agent responsibility
+    is central to understanding the feature (such as AWS SSO, child sessions, or memo auto-run).
+  - On all other pages (deployment selection, installation, operations, configuration, concepts,
+    reference, troubleshooting), omit the forced two-column table and use standard OSS sections as
+    applicable: **Overview** (lead), **Prerequisites**, **Setup / Configuration** (with screenshots),
+    **Usage**, **Security / Best practices**, **Troubleshooting** (by symptom), **Related**.
+- **Leave out** preamble ("your company's…"), how secrets are handled (that is one cross-cutting page,
+  "How credentials are handled"), spec edge cases (they go to `guide/ref/`) and design reasons (they
+  stay in `docs/decisions/`).
+- **No history.** No ADR numbers, links or paths into `docs/`, issue numbers, or the date and version
+  something was measured with. The reader wants the rule as it is now; when a fact rests on one
+  observation, say so in words ("observed in testing") without the story.
+  `docs-check.py --only history` enforces this on the pages listed in its `TASK_PAGES`.
+- **Exit statuses are numbers with their name**: "exits with status 4", 「終了コード 4 で終わります」,
+  not "exits with 4" or 「4 で終わります」.
+- **Material for contributors is not published.** A procedure that only someone changing Agent Fleet
+  runs, such as verifying a template on real infrastructure, belongs in `docs/`, even when it sits
+  in a runbook today.
 - UI labels are quoted from the catalogues (§4, §5).
-- **Short blocks, not long prose.** A paragraph over about four lines becomes a list, a table or numbered steps. Show
+- **Short blocks, not long prose.** A paragraph over about four lines or a bullet item over ~150–200
+  Japanese characters becomes a subsection, a list, a table, a callout, or numbered steps. Show
   output with an example block (a `--list` with its rows) rather than describing its columns.
-- **The reader's words.** Japanese is written first and read by the user in Japanese, so it must not read as a
-  translation: no 「あなたの申告にすぎません」-style phrasing, ログイン / サインイン as verbs (§11), 「ない」「すでに」 in
-  hiragana. When a sentence carried over from an English page reads stiff, rewrite it, do not polish it.
+- **Natural in both languages.** Neither language should read as a stiff translation or an informal
+  blog post; both follow the OSS style rules in §11 while keeping facts, sections, and tables in sync.
 
 ### Screenshots
 
@@ -446,3 +561,19 @@ A page that moves, or a section that moves out of a page, gets a row in `guide/_
 `python3 scripts/docs-check.py --only redirects`. It lists every link, policy note, topic note, Go string, Console
 string and runbook that still uses the old path, with the new path to put there. Fix them in the same change. Frozen
 records (`docs/decisions/`, `docs/log/`, published release notes) keep the old path.
+
+## 13. Field explanations in Console forms
+
+A form field's label and its control are all that is inline by default. Under the field:
+
+- **Static explanation** (true whatever the value or state: what the field means, units,
+  `0 = no limit`, a format) goes behind an ⓘ next to the label, using the shared
+  `console/src/ui/FieldLabel.tsx`. The ⓘ is a real button (keyboard reachable, toggles on
+  Enter / Space, Escape closes) and the text is wired with `aria-describedby`. Do not
+  hand-roll a `ui-field-hint` under a label for this.
+- **State notices stay inline**: anything that reports the current state or the reason
+  something is blocked or invalid (a validation error, "no repositories", "turned off by the
+  administrator", a warning) is shown next to the field, not behind ⓘ.
+- **An option's meaning** (radio / segmented options) stays on the option.
+- Placeholders are short examples, not sentences.
+- Warnings are never hidden behind ⓘ, even in administrator-facing settings.

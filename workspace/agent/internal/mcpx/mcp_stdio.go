@@ -367,10 +367,19 @@ func mcpStdioVersionSupported(v string) bool {
 // mcpStdioDiscoverResult answers server/discover. serverInfo is emitted BOTH top-level
 // (SEP-2575's DiscoverResult) and under `_meta` (the draft documentation's example): the
 // two disagree, and an extra field is harmless, so a client reading either one finds it.
+//
+// ttlMs / cacheScope are required here as on the list results: the discover result is
+// cacheable in 2026-07-28. codex 0.173's client opens every stdio server with
+// server/discover and, when either field is missing, cannot read the answer as a
+// DiscoverResult and fails the server ("expect initialized result"). It does not fall
+// back to initialize, so every codex session loses af's tools (#5803; measured against
+// the real binary: without them failed, with them connected).
 func mcpStdioDiscoverResult() map[string]any {
 	info := map[string]any{"name": "agent-fleet-local", "version": "q1"}
 	return map[string]any{
 		"resultType":        "complete",
+		"ttlMs":             60000,
+		"cacheScope":        "private",
 		"supportedVersions": mcpStdioSupportedVersions,
 		"capabilities":      map[string]any{"tools": map[string]any{"listChanged": true}},
 		"serverInfo":        info,

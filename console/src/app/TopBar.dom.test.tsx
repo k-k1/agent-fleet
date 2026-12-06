@@ -4,8 +4,9 @@
 //      "which version" but "which image". The CP and the workspace are built from one
 //      ImageTag by convention, but either can be rolled back alone, so they get separate
 //      rows; `:dev` is mutable, so a digest rides along. That layout must come out as is.
-//   2. Elsewhere the CP omits the keys entirely, so the rows must disappear. An empty
-//      "image" row would report something that points at nothing.
+//   2. Elsewhere the CP omits the image keys entirely, so those rows must disappear (an
+//      empty "image" row would report something that points at nothing) — but the release
+//      version row stays on every runtime that reports one.
 //   3. Nothing is fetched until the menu is opened. The lazy fetch exists so no start-up
 //      request is added for every tab and every user, so calls while closed must be 0.
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
@@ -34,8 +35,10 @@ vi.mock("../features/notifications/NotificationCenter.tsx", () => ({
 // The inbox button (ADR 0111) is its own feature with its own tests; here it would only need
 // a ToastProvider and an inbox API.
 vi.mock("../features/inbox/InboxButton.tsx", () => ({ InboxButton: () => null }));
-// The native self-update row does not exist on ECS (the CP registers no route = null).
-vi.mock("../features/settings/hostUpdate.ts", () => ({ useHostUpdate: () => null }));
+// The native self-update row does not exist off native (the CP registers no route = null).
+// A test that needs the native row sets `hostUpdateStatus`.
+let hostUpdateStatus: unknown = null;
+vi.mock("../features/settings/hostUpdate.ts", () => ({ useHostUpdate: () => hostUpdateStatus }));
 
 import { TopBar } from "./TopBar.tsx";
 import { useBrandStore } from "../lib/brand.ts";
@@ -81,6 +84,7 @@ const versionRows = () => Array.from(host!.querySelectorAll(".acct-build")).map(
 
 beforeEach(() => {
   api.mockReset();
+  hostUpdateStatus = null;
   resetDeploymentVersionCache();
   // The brand store is module-global: leave it set and the next test mounts a top bar
   // that still thinks it is on a labelled deployment.
@@ -131,6 +135,57 @@ describe("TopBar version zone", () => {
     expect(text()).not.toContain("af-control-plane");
     // The build stamp (the frontend bundle) is always shown, so it stays.
     expect(versionRows().length).toBeGreaterThan(0);
+  });
+
+  // compose / ec2-single: the CP reports a version but no images. The release version must
+  // still be on screen — an operator who just upgraded reads it off this menu.
+  it("shows the release version on a deployment without images", async () => {
+    api.mockResolvedValue({ version: "9.9.9", runtime: "local" });
+    await mount();
+    await openMenu();
+
+    expect(versionRows().filter((r) => r.includes("9.9.9"))).toHaveLength(1);
+  });
+
+  it("shows no version row when the CP reports none", async () => {
+    api.mockResolvedValue({ error: "http_404" });
+    await mount();
+    await openMenu();
+
+    expect(versionRows().some((r) => r.includes("9.9.9"))).toBe(false);
+    expect(versionRows().some((r) => r.startsWith("Server"))).toBe(false);
+  });
+
+  // Native already prints "Agent Fleet v<current>" (the host-update zone): the same CP
+  // version, so the server row must not repeat it. When an update is staged that line gives
+  // way to the CTA and the running version is worth a row again.
+  it("does not repeat the version beside the native host row", async () => {
+    hostUpdateStatus = { current: "9.9.9", installed: "9.9.9", restartRequired: false };
+    api.mockResolvedValue({ version: "9.9.9", runtime: "native" });
+    await mount();
+    await openMenu();
+
+    expect(versionRows().filter((r) => r.includes("9.9.9"))).toHaveLength(1);
+  });
+
+  // The host-update status is fetched on its own and may be slow or fail (the route is native
+  // only): until it is known, the server row is the only version on screen.
+  it("shows the version on native while the host-update status is unknown", async () => {
+    hostUpdateStatus = null;
+    api.mockResolvedValue({ version: "9.9.9", runtime: "native" });
+    await mount();
+    await openMenu();
+
+    expect(versionRows().filter((r) => r.includes("9.9.9"))).toHaveLength(1);
+  });
+
+  it("shows the running version beside the native update CTA", async () => {
+    hostUpdateStatus = { current: "9.9.9", installed: "9.9.10", restartRequired: true };
+    api.mockResolvedValue({ version: "9.9.9", runtime: "native" });
+    await mount();
+    await openMenu();
+
+    expect(versionRows().filter((r) => r.includes("9.9.9"))).toHaveLength(1);
   });
 
   it("copies version, images and build as one block", async () => {

@@ -39,6 +39,21 @@ export function tenantModel(st: MemberUIState, kind: string, s: Settings): strin
   return source === kind && (memberSet || !modelChosen(s, kind)) ? m : undefined;
 }
 
+/** The model candidates for `kind` in the CP's order, each layer kept apart: the member's own, the
+ *  Settings value when it differs from the built-in one, then the team's. When the first is not
+ *  offered any more the next one still is a candidate, and a Settings value that cannot be used
+ *  does not hide the team's. The merged answer comes last, for a cache that holds only that. */
+export function tenantModelLayers(st: MemberUIState, kind: string, s: Settings): string[] {
+  const out: string[] = [];
+  const memberAgent = st.launch?.agent || st.defaults?.agent;
+  if (st.launch?.model && memberAgent === kind) out.push(st.launch.model);
+  if (modelChosen(s, kind)) out.push(agentLaunchDefault(s, kind).model);
+  if (st.defaults?.launch?.model && st.defaults.agent === kind) out.push(st.defaults.launch.model);
+  const m = tenantModel(st, kind, s);
+  if (m) out.push(m);
+  return out.filter((v, i) => v && out.indexOf(v) === i);
+}
+
 /** "managed" / "" (Terminal) for a kind that offers both, or null = follow the kind's own default. */
 export function tenantDriver(st: MemberUIState, kind: string): string | null {
   const a = agentOf(kind);
@@ -62,7 +77,9 @@ export function tenantBudget(st: MemberUIState, _kind: string, s: Settings): str
 }
 
 export const MAX_OWN_BUDGET = 10000;
-const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@#[\]-]{0,99}$/;
+// Same pattern as launchModelRe in control-plane/tenant_member_defaults.go. Spaces and
+// parentheses are for agy's older CLI, whose id is its display name ("Gemini 3.5 Flash (Medium)").
+const MODEL_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._:/@#[\]() -]{0,98}[A-Za-z0-9._:/@#[\]()-])?$/;
 
 /** Why the dialog's current values cannot be saved as the member's default (the CP would answer
  *  400), or "" when they can. Keeps the button honest instead of failing silently. */

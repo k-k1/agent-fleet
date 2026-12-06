@@ -6,6 +6,7 @@
 // here; sending is the mirror's plan card, because the route depends on the target's state
 // (awaiting approval vs already rejected) and that decision belongs to whoever holds the session
 // state.
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -21,6 +22,7 @@ import { useLayoutStore } from "../../layout/store.ts";
 import { useFilesStore } from "../files/store.ts";
 import { useSessionsStore } from "../sessions/store.ts";
 import { useT } from "../../lib/i18n/index.ts";
+import { sessionRepo } from "../../lib/project.ts";
 import { applyQuoteMarks, selectionAnchor } from "./quoteMarks.ts";
 import {
   addPlanComment,
@@ -75,7 +77,10 @@ export function DocView({ title, content, session, headerActions }: DocViewProps
   const revealInFiles = useFilesStore((s) => s.revealInFiles);
   const settings = useSettings();
   const bodyRef = useRef<HTMLDivElement>(null);
-  const docRepo = useSessionsStore((s) => (session ? s.sessions.find((x) => x.name === session)?.repo ?? null : null));
+  const docRepo = useSessionsStore((s) => {
+    const meta = session ? s.sessions.find((x) => x.name === session) : undefined;
+    return (meta && sessionRepo(meta)) || null;
+  });
   const key = session ? planKey(session, content || "") : null;
   const comments = usePlanComments(key);
   // The pill attached to a selection (null = hidden), and the comment input opened from it.
@@ -220,7 +225,7 @@ export function DocView({ title, content, session, headerActions }: DocViewProps
               {comments.map((c, i) => {
                 const open = expanded.has(c.id);
                 return (
-                  <li key={c.id} className={"doc-comment" + (c.sentAt ? " sent" : "") + (open ? " open" : "")}>
+                  <li key={c.id} className={"doc-comment" + (c.sentAt ? " is-sent" : "") + (open ? " doc-comment--open" : "")}>
                     <span className="doc-comment-n">{i + 1}</span>
                     <button
                       type="button"
@@ -281,7 +286,7 @@ export function DocView({ title, content, session, headerActions }: DocViewProps
         createPortal(
           <div className="doc-comment-pop" ref={popRef} style={{ left: draft.x, top: Math.max(EDGE, draft.y) }}>
             <div className="doc-comment-pop-quote">{draft.quote}</div>
-            <textarea
+            <textarea {...NO_AUTOFILL}
               className="doc-comment-pop-input"
               autoFocus
               rows={3}

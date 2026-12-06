@@ -59,6 +59,16 @@ var Entries = []string{
 	// A hook-less kind's source position at turn start (status.RecordTurnMark). Introduced
 	// directly under AgentStateDir.
 	"session-turn-mark",
+	// A queue delivery's first turn (status.FirstTurn). Introduced directly under AgentStateDir.
+	"session-first-turn",
+	// Every session's latest turn start (status.TurnStart). Introduced directly under
+	// AgentStateDir.
+	"session-turn-start",
+	// A retire in progress, for the start-up recovery (sessionx session_retire.go).
+	"session-retire-intent",
+	// The Agent-wide act mark's reserved ceiling (sessionx session_actmark.go). Introduced
+	// directly under AgentStateDir.
+	"act-mark",
 	"session-injections",
 	"session-auth-resume",
 	"session-abort-resume",
@@ -73,6 +83,9 @@ var Entries = []string{
 	// A move target's first prompt until it is known to have arrived (session_move_deliver.go).
 	// Introduced directly under AgentStateDir.
 	"session-move-delivery",
+	// Siblings still to be told that a session was started in their working copy (sessionx
+	// shared_copy_notice.go). Introduced directly under AgentStateDir.
+	"shared-copy-notice",
 	// A route switch between begin and its end, for crash recovery (sessionx
 	// session_route_switch.go). Introduced directly under AgentStateDir.
 	"session-route-switch",
@@ -87,6 +100,10 @@ var Entries = []string{
 	// requires every store under AgentStateDir to be named. Introduced directly under
 	// AgentStateDir.
 	"kiro-acp",
+	// Staging homes of sign-ins (agents/staging.go). Transient: a home lives for one flow and
+	// is swept after it, so nothing is lost by leaving it behind; listed for the drift test.
+	// Introduced directly under AgentStateDir.
+	"login-staging",
 	"session-report",
 	"session-resume",
 	"session-translations",
@@ -107,6 +124,9 @@ var Entries = []string{
 	// The durable outcome of a create under an idempotency key (sessionx
 	// session_idempotency.go). Introduced directly under AgentStateDir.
 	"session-create-outcomes",
+	// The record of the spaces the Agent made, which restores a removed marker (spacex record.go).
+	// Introduced directly under AgentStateDir.
+	"spaces.json",
 	// Archives being built for a folder download (internal/fsx/fs_zip.go). Introduced directly under
 	// AgentStateDir, and empty between requests; listed only so the drift check stays honest.
 	"zip-export",
@@ -124,6 +144,9 @@ var Entries = []string{
 	// Slots whose claude conversation has had a finished turn (claude.NoteTalked). Introduced
 	// directly under AgentStateDir.
 	"claude-talked",
+	// Slots whose point fork was materialized but whose first launch has not completed
+	// (claude.BuildLaunch). Introduced directly under AgentStateDir.
+	"claude-pointfork",
 	"codex-sid",
 	// An open PreCompact on a Terminal codex session (codex.MarkCompacting). Introduced
 	// directly under AgentStateDir; it never existed under .config.
@@ -144,6 +167,7 @@ var Entries = []string{
 	"agy-sid",
 	"agy-prelaunch",
 	"agy-brain-prelaunch",
+	"agy-command-steps",
 	"agy-hook",
 	"agy-launch",
 	"agy-hooks.lock",
@@ -153,6 +177,9 @@ var Entries = []string{
 	"copilot-msgledger",
 	"cursor-msgledger",
 	"kiro-msgledger",
+	// The Managed agy route's ClientMessageID ledger (agy/managed.go), same shape as the other
+	// *-msgledger entries. Introduced directly under AgentStateDir; it never existed under .config.
+	"agy-msgledger",
 	// lcpp's own ClientMessageID ledger (agents.NewMsgLedger, driver.go) — a different store
 	// from "lcpp" above (that one is the transcript, keyed by sid; this one is the resend/
 	// idempotency ledger, keyed by session name, same shape as the other *-msgledger entries).
@@ -176,6 +203,11 @@ var Entries = []string{
 	// The last observed usage of every agent kind (internal/usagestore, #3127). Introduced
 	// directly under AgentStateDir; it never existed under .config.
 	"usage-last.json",
+	// The credential policy's floor mirror (internal/routepolicy MirrorPath, ADR 0138 D12).
+	// Introduced directly under AgentStateDir; it never existed under .config. The copy and its
+	// own floor (route-policy.json, route-policy.json.floor) stay in the config directory and must
+	// never be listed here: the mirror is worth something only on the other volume.
+	"route-policy.floor",
 	// The route gateway's Unix socket (internal/routegw). Recreated by every Agent start and
 	// never under .config, so run() no-ops on it.
 	"route-gateway.sock",

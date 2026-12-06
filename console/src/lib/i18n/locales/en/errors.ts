@@ -9,6 +9,12 @@ import type { errors as jaErrors } from "../ja/errors.ts";
 export const errors: Record<keyof typeof jaErrors, string> = {
   // --- API errors (mirror of ERR_TEXT + inline fallbacks) ---
   "err.not_configured": "That feature is not enabled on this deployment. Ask your operator.",
+  "err.boost_disabled": "Boost is not enabled for this tenant.",
+  "err.boost_class": "This machine class is not allowed for the tenant, so it cannot be boosted.",
+  "err.boost_top_rung": "There is no bigger machine in this class.",
+  "err.boost_limit": "The next size up is above a limit your administrator set.",
+  "err.boost_budget_spent": "This month's boost hours are used up.",
+  "err.boost_unsupported": "This deployment has no machine sizes to boost between.",
   "err.no_preview_domain":
     "The development OIDC IdP needs preview subdomains, and this deployment has no preview domain. Ask your operator.",
   "err.tts_engine_off":
@@ -37,6 +43,10 @@ export const errors: Record<keyof typeof jaErrors, string> = {
     "Another working copy already has this branch checked out. git allows one working copy per branch. Open that copy, or pick a different branch.",
   "err.sessions_running_delete":
     "This working copy has running sessions. Deleting would remove the working directory those sessions run in and leave them unable to continue, so stop those sessions first.",
+  "err.sessions_running_unlisted":
+    "A session this delete cannot stop (one that was not listed, or one using the same folder through another path) is running or starting in this working copy, so it was not deleted (the sessions it was going to stop were left as they are). Check that session, stop it yourself, then try again.",
+  "err.sessions_stop_failed":
+    "Couldn't stop a session in this working copy, so the working copy was not deleted.",
   "err.worktree_dirty":
     "This worktree has uncommitted/unpushed changes. Force-deleting it will lose them.",
   "err.has_worktrees":
@@ -53,6 +63,14 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.recreate_stale":
     "That way of recreating it is no longer available (the branch may have changed). The options were reloaded; choose again.",
   "err.recreate_failed": "Couldn't recreate the working copy.",
+  "err.space_protected":
+    "This is a space's folder (or the file that makes it a space), so it can't be renamed or deleted here. To delete the space, use its menu under Spaces in Sessions.",
+  "err.space_holder":
+    "This folder contains the place where ~/spaces keeps your spaces, so renaming or deleting it here would take them with it.",
+  "err.space_restore_exists":
+    "Something already exists at this space's folder under ~/spaces, so it was not put back. Move or delete that, then restore again.",
+  "err.space_restore_missing":
+    "This space's folder is no longer in the trash, so it can't be restored.",
   "err.worktree_archive_failed":
     "Couldn't record the worktree in the trash, so it was not deleted (check the free disk space).",
   "err.recreate_needs_new_branch":
@@ -62,6 +80,8 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.git_index_lock_stale":
     "A stale git lock file (index.lock) is left in this working copy, and no git was found running there.",
   "err.session_resumed": "The session was resumed while it was being moved to the trash, so it was not deleted.",
+  "err.sessions_unobservable":
+    "Couldn't tell which sessions are in this working copy (a session record could not be read, or tmux did not answer), so the working copy was not deleted. Try again in a moment.",
   "err.sessions_trash_failed":
     "Couldn't move this working copy's shell/ssm sessions to the trash, so the working copy was not deleted (check the free disk space).",
   "err.branch_unmerged":
@@ -82,9 +102,9 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.interaction_pending":
     "The agent is showing an interactive prompt. Answer it from its card (or in the terminal when there is none) before sending.",
   "err.auth_expired":
-    "This workspace's Claude login has expired. Re-authenticate it (account menu > Settings > Connections > Agents) before sending, because the terminal would take the text but no turn would ever start.",
+    "This workspace's Claude login has expired. Re-authenticate it (account menu > Settings > Connections > Model credentials) before sending, because the terminal would take the text but no turn would ever start.",
   "err.auth_expired_kind":
-    "This workspace's {agent} login has expired. Re-authenticate it (account menu > Settings > Connections > Agents) before sending.",
+    "This workspace's {agent} login has expired. Re-authenticate it (account menu > Settings > Connections > Model credentials) before sending.",
   "err.codex_releasing":
     "codex has not let go of this conversation yet (usually about a minute after the stop). Try again shortly.",
   "err.driver_switching": "This session is switching its execution method. Try again once the switch is done.",
@@ -101,6 +121,9 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.busy_switch": "A turn is running. Wait for it to finish or stop it before switching.",
   "err.stop_in_progress": "A stop is still being delivered to this session. Send again in a moment.",
   "err.stopped_prompt_in_box": "The stopped message is still in the terminal's input box. Clear it there and send again.",
+  "err.composer_not_ready": "Claude's input box is unavailable. Check the terminal before sending again.",
+  "err.composer_not_empty": "The terminal still has an unsent draft. Clear or submit it there before sending again.",
+  "err.send_cancelled": "The request ended before the prompt was sent.",
   "err.terminal_busy": "A message is still being typed into this session. Stop again in a moment.",
   "err.member_origin_required": "Only the Console can do this. It was not sent from your signed-in session.",
   "err.member_origin_invalid": "The request could not be verified as yours (it may have expired). Try again.",
@@ -111,6 +134,8 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.cli_install_network": "This agent's CLI could not be installed when the workspace started because of a network error. Restart the workspace to try again.",
   "err.cli_install_checksum": "This agent's CLI could not be installed when the workspace started because the download did not match its checksum. Restart the workspace to try again.",
   "err.cli_install_other": "This agent's CLI could not be installed when the workspace started. See Settings › Toolchains and the workspace log.",
+  // Appended by errDetail() after a launch failure whose message is copilot's "Model … is not available".
+  "err.model_not_available_hint": "Your Copilot plan may not include this model (the Free plan offers Auto only). Start the session again with the model set to \"Default\"; see Troubleshooting › Agents.",
   "err.runtime_failed": "Couldn't start the agent. Wait a moment and try again.",
   // The line above is for failures that waiting fixes. A shared daemon that was not
   // started because the CLI is not signed in never fixes itself, so it gets its own
@@ -118,7 +143,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   // Agent). Which login is missing differs per kind — errDetail() appends the server's
   // message for that.
   "err.agent_not_connected":
-    "Couldn't start: you aren't signed in to this agent. Connect it from Settings > Agents.",
+    "Couldn't start: you aren't signed in to this agent. Connect it from Settings > Model credentials.",
   // An unsupported opencode (1.x) was found. Waiting never fixes it (paired with runtime_err.go
   // on the Agent). errDetail() does not append the server's bilingual message for this code.
   "err.agent_unsupported_version":
@@ -185,6 +210,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.conn_jira_fields_required": "Enter the Jira account email and API token.",
   "err.conn_url_scheme": "The URL must start with http(s)://.",
   "err.conn_lcpp_url_required": "Enter the connection URL.",
+  "err.conn_custom_api_fields": "Enter a valid provider id that no built-in route uses.",
   "err.conn_aws_profile_required": "Specify an AWS profile.",
   "err.conn_sso_region_missing": "No SSO region found (check the SSM profile configuration).",
   "err.conn_discord_token_required": "Enter a Discord bot token.",
@@ -201,6 +227,8 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.mcp_read_only": "This server is not editable.",
   "err.mcp_not_toggleable": "A built-in server cannot be disabled or enabled.",
   "err.mcp_name_taken": "A server with this name is already registered.",
+  "err.mcp_server_limit": "A tenant can distribute at most 500 MCP servers. Delete enough to make room for the ones you are adding.",
+  "err.mcp_workspace_selection_invalid": "Choose at least one supported Google Workspace service and a scope bundle.",
   "err.mcp_invalid": "The MCP server definition is invalid.",
   "err.mcp_name_invalid": "Use 1-48 characters of letters, digits, dash or underscore, starting with a letter or digit.",
   "err.mcp_name_reserved": "That name is reserved by Agent Fleet.",
@@ -221,6 +249,15 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.mcp_oauth_authorization_header": "An OAuth server takes no static headers. Remove them, or choose another authentication.",
   "err.mcp_oauth_client_invalid": "The tenant's client needs a client ID and the authorization server's issuer as an https URL, and belongs only to an OAuth server.",
   "err.mcp_oauth_client_tenant_only": "Only a tenant-distributed server carries a client registered by the tenant.",
+  "err.mcp_oauth_scopes_invalid": "Scopes belong only to an OAuth server, each one a single scope without spaces, commas or quotes, and together short enough to fit in 1024 bytes with offline_access added.",
+  "err.mcp_oauth_scopes_tenant_only": "Only a tenant-distributed server carries scopes of its own.",
+  "err.mcp_call_limit_invalid": "A daily call limit belongs to an OAuth server and is a whole number from 1 to 1,000,000,000.",
+  "err.mcp_call_limit_tenant_only": "Only a tenant-distributed server carries a daily call limit.",
+  "err.mcp_elicitation_unknown": "That way of answering the server's confirmations is not known.",
+  "err.mcp_elicitation_oauth_only": "Agent Fleet can answer a server's confirmations only for a server signed in to with OAuth.",
+  "err.mcp_group_label_invalid": "A sign-in group name belongs to an OAuth server and can be 64 characters at most, with no control characters.",
+  "err.mcp_elicitation_gone": "This confirmation is no longer waiting: it was answered, its time ran out, or the agent stopped the call.",
+  "err.mcp_elicitation_answer": "The answer does not match the choices the server offered.",
   "err.mcp_header_secret_reenter": "Enter the header values again: the server URL points at a different host, so the stored values are not carried over.",
   "err.mcp_oauth_secret_reenter": "Enter the client secret again: the issuer or client ID changed, or no secret is stored.",
   "err.mcp_oauth_user_secret": "An OAuth server asks members for no header values. Turn off \"Each member enters the credential\", or choose another authentication.",
@@ -288,7 +325,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.move_delivery_done": "The first prompt has already arrived (or the session is gone).",
   "err.move_delivery_in_flight": "The first prompt is being sent right now.",
   "err.move_target_not_created": "The move has not created this session yet. Finish or cancel it from the source session.",
-  "err.meta_write_failed": "The session started, but its record could not be written to disk.",
+  "err.meta_write_failed": "The session record could not be written to disk.",
   "err.session_gate": "Could not wait for this session's move to finish. Try again.",
   "err.bad_kind": "Unknown agent kind.",
   "err.title_feature_disabled": "This AI feature is off (turn it on under \"Features that use AI assistance\" in Settings > AI assistance).",
@@ -325,6 +362,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.no_selector": "The agent did not show the sign-in method options.",
   "err.serve_unavailable": "The agent's service could not be started.",
   "err.login_failed": "The sign-in did not complete.",
+  "err.login_change_unrecorded": "The Agent could not record this sign-in change in its settings folder, so it did not make it. Check that the workspace's disk is not full or read-only, then try again.",
   "err.bad_method": "That sign-in method is not valid.",
   "err.method_unsupported": "That sign-in method is not available yet.",
   "err.opencode_unsupported": "opencode was not found (the image may be out of date).",
@@ -351,6 +389,8 @@ export const errors: Record<keyof typeof jaErrors, string> = {
     "This opencode serve was started by another process, so the Agent cannot replace it. Restart the workspace to apply the settings.",
   "err.serve_not_ready": "The agent's service did not respond.",
   "err.agy_unsupported": "agy was not found (the image may be out of date).",
+  "err.stage_failed": "Could not prepare a temporary folder for the sign-in.",
+  "err.install_failed": "The sign-in succeeded, but its credentials could not be installed. The current login is unchanged.",
   "err.no_flow": "That sign-in attempt is unknown or has expired. Start again.",
   "err.bad_code": "Enter the code.",
   "err.bad_key": "Enter the key.",
@@ -472,4 +512,52 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.route_switch_busy": "A switch of this session is in progress or not yet settled. Wait a moment and check again.",
   "err.route_switch_failed": "The switch did not complete. The Agent tried to undo it, but this cannot be confirmed from here: the detail says what state the session is in, and the session may be held until the undo is settled.",
   "err.route_switch_booking": "The automatic resume could not be cancelled, so nothing was changed. Try again.",
+  "err.memo_locked": "This memo has already been handed to a session and cannot be changed.",
+  "err.memo_sending": "This memo is being sent. Wait a moment and try again.",
+  "err.memo_in_queue": "A memo in an auto-run category cannot be sent or deleted from inside the workspace. Do it from the Console.",
+  "err.memo_queue_category": "An auto-run category cannot be renamed, merged or deleted from inside the workspace. Do it from the Console.",
+  "err.memo_inbox_in_queue": "A memo taken in from the inbox cannot go into an auto-run category.",
+  "err.memo_release_stale": "A memo changed after it was shown, so nothing was approved. Check it again.",
+  "err.memo_tidy_not_undoable": "This tidy run cannot be undone: a message it made or moved was sent, taken into a run, changed, deleted or used by a later tidy, or bringing one back would duplicate a link to the same item.",
+  "err.memo_too_large": "The memo is too large. Shorten it.",
+  "err.memo_envelope": "A memo body cannot start with [agent-fleet:.",
+  "err.memo_rate_limited": "Memos are being added too fast. Wait a moment and try again.",
+  "err.memo_queue_no_instruction": "An instruction is required to turn auto-run on.",
+  "err.memo_queue_bad_settings": "The auto-run settings hold a value that cannot be used.",
+  "err.memo_queues_disabled": "This organization has not allowed auto-run settings yet. Ask an organization administrator.",
+  "err.memo_queue_nothing_pending": "Nothing is waiting to run in this category.",
+  "err.memo_queue_no_slot": "This category is already running as many sessions as it allows. Wait for one to finish, or raise “Sessions at the same time” in its settings.",
+  "err.memo_queue_member_limit": "You have reached your auto-run limit across all categories. Try again when there is a free slot.",
+  "err.bad_memo_run_limit": "Enter a whole number from 1 to 10, or clear the override to use the default.",
+  "err.memo_queue_bad_repo": "This category's place is neither a single repository folder name nor a space (spaces/<folder>, lower-case letters, digits and -), so no session can be started in it.",
+  "err.memo_queue_item_invalid": "A memo in this category cannot be sent to a session as it is (too long, too many attachments, or an unusable attachment path). Edit the memo and try again.",
+  "err.memo_queue_memo_not_ready": "This memo cannot run right now: it may be held for approval, already part of a run, or waiting for other memos or for its time.",
+  "err.memo_ref_invalid": "This item needs a valid link: provider (github, jira or bitbucket), key like owner/repo#12 or PROJ-12, and an http(s) url — all three together.",
+  "err.memo_ref_duplicate": "This item is already in this auto-run category.",
+  "err.memo_after_invalid": "These prerequisites cannot be used. A prerequisite must be a note of the same auto-run category, and must not itself wait for this note, directly or through others.",
+  "err.memo_start_after_invalid": "This start time cannot be used. Give a date and time no more than 60 days ahead.",
+  "err.memo_recipe_invalid": "This agent, model, effort or route cannot be used for a memo. Check the value, and that the memo is in an auto-run category.",
+  "err.memo_run_next_invalid": "“Run next” is only for a memo added to an auto-run category.",
+  "err.session_retired": "Auto-run stopped this session. Start the session first, then send again.",
+  "err.session_archived": "This session is archived. Restore it before starting it.",
+  "err.restore_busy": "This session is being archived, moved or started, so it was not restored. Try again.",
+  "err.run_child_listed": "A session this run started below it is back on the list, so it was not archived. The next clear tries again.",
+  "err.session_list_unreadable": "The session list could not be read whole, so it was not archived. Try again.",
+  // ADR 0138 M2 P8: the credential policy's refusals on the Model access pages.
+  "err.invalid_route_policy": "The restriction has a value the Control Plane does not accept.",
+  "err.route_policy_exceeds_ceiling": "The restriction would allow something the operator setting forbids. A restriction below it can only narrow it.",
+  "err.route_policy_endpoint_not_approvable": "That host cannot be approved as a self-hosted server: a restriction above does not let it through, or it is a vendor's host.",
+  "err.route_policy_stale": "Someone else changed this rule after it was loaded, so nothing was saved. Your edits are still here; reopen the page to see the current rule.",
+  // ADR 0138 M2 P10: the provided-route admin refusals.
+  "err.invalid_source": "The Control Plane did not accept the source's registration.",
+  "err.invalid_input": "The Control Plane did not accept that amount or setting.",
+  "err.no_member": "That member is not in this tenant.",
+  "err.memo_tidy_stale": "A note changed after it was shown, so nothing was applied. Tidy again.",
+  "err.memo_tidy_invalid": "The tidy proposal was refused, so nothing was changed.",
+  "err.memo_tidy_busy": "Another tidy is in progress. Wait a moment and try again.",
+  "err.memo_queue_no_repo": "This category belongs to no repository, so there is no repository settings file.",
+  "err.memo_queue_repo_unreadable": "The settings file could not be read from the repository's default branch. Your current settings stay as they are.",
+  "err.memo_queue_repo_stale": "The repository settings file or your settings changed since you looked at the difference. Check again before approving.",
+  "err.memo_queue_repo_export_name": "The category's name looks like a credential, so it is not written into a file. Rename the category, then export again.",
+  "err.memo_queue_repo_export_size": "These settings make a file larger than a repository settings file may be (64 KiB). Shorten the instruction, then export again.",
 };

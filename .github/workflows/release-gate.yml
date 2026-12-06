@@ -12,6 +12,9 @@
 # P4 (docs/log/35 §35.7.4): adds dist-gate (stub run of publish/install + real chromium
 # CDN download check). The dev WS network gets 400s from the PRSS CDN, so the CI
 # network is the authoritative place to measure the CDN.
+# Gate (m) (docs/build/94-patch-release.md §94.2): compose-gate scans the release
+# images with Trivy and govulncheck and fails on a fixable finding not on
+# deploy/release/vuln-accepted.tsv.
 name: release-gate
 
 # Least privilege for GITHUB_TOKEN. The repo default is already read-only, but this
@@ -207,6 +210,72 @@ jobs:
             fi
             echo "== boot-install gate OK =="'
 
+      # Gate (m) (docs/build/94-patch-release.md §94.2): the images publish-dist would ship carry
+      # no fixable finding that deploy/release/vuln-accepted.tsv does not accept, or accepts past
+      # its review_by date. Same scanners, counting and remedy column as the post-publish
+      # image-vuln-scan.yml, so a fix the release lacks is seen before it ships, not after.
+      # These are the release-path images (lean, as published), not default-image-gate's baked
+      # variant, whose agent CLIs do not ship. The native rootfs is left to the post-publish
+      # scan: it is built from the same workspace/Dockerfile with BAKE_OPTIONAL_TOOLS=0, which
+      # only leaves tools out, so its findings are a subset of the workspace image's. The arm64
+      # halves are not built here, so an arm64-only advisory is seen only after publish.
+      - uses: ./.github/actions/install-vuln-scanners
+
+      - name: vulnerability scan of the release images (gate m)
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/vuln"; mkdir -p "$out"
+          # --image-src docker: the images exist only in this runner's daemon, and a fallback
+          # to a registry pull of the same name would scan something else. Run from $out, where
+          # no trivy.yaml or .trivyignore can drop a finding before the accept list sees it.
+          trivy() { (cd "$out" && "$RUNNER_TEMP/bin/trivy" image --image-src docker --scanners vuln \
+            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 --timeout 20m --format json "$@"); }
+          trivy --output "$out/control-plane.json" "agent-fleet/control-plane:$VERSION"
+          trivy --output "$out/workspace.json" "agent-fleet/workspace:$VERSION"
+          # govulncheck exits 3 when it finds something; 0 and 3 are both a completed scan.
+          for spec in control-plane:/usr/local/bin/af-cp workspace:/usr/local/bin/workspace-agent; do
+            path="${spec#*:}"; bin="${path##*/}"
+            cid="$(docker create "agent-fleet/${spec%%:*}:$VERSION")"
+            docker cp "$cid:$path" "$out/$bin"
+            docker rm "$cid" >/dev/null
+            rc=0; "$RUNNER_TEMP/bin/govulncheck" -mode=binary -format json "$out/$bin" > "$out/$bin.json" || rc=$?
+            [ "$rc" = 0 ] || [ "$rc" = 3 ] || { echo "::error::govulncheck failed on $bin (exit $rc)"; exit 1; }
+          done
+          # Exit 1 = a finding not on the list or past its review_by, 2 = it could not judge.
+          rc=0
+          python3 -I deploy/local/vuln-scan-report.py --accept deploy/release/vuln-accepted.tsv \
+            --out "$out/summary.md" --keys "$out/accept-rows.tsv" --pinned-dockerfile workspace/Dockerfile \
+            --trivy "control-plane image=$out/control-plane.json" --trivy "workspace image=$out/workspace.json" \
+            --govulncheck "af-cp=$out/af-cp.json" --govulncheck "workspace-agent=$out/workspace-agent.json" || rc=$?
+          # GitHub drops a step summary over 1 MiB entirely, so a longer one is cut at a line
+          # boundary (blocking rows come first); the whole table is in the artifact.
+          if [ -f "$out/summary.md" ]; then
+            {
+              echo "## Release image vulnerability scan (gate m)"; echo
+              if [ "$(wc -c < "$out/summary.md")" -le 900000 ]; then
+                cat "$out/summary.md"
+              else
+                head -c 900000 "$out/summary.md" | sed '$d'
+                echo; echo "…cut here; the full table is summary.md in the release-gate-vuln-scan artifact."
+              fi
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          [ "$rc" = 0 ] || echo "::error::vulnerability gate failed (exit $rc); the job summary lists the findings"
+          exit "$rc"
+
+      # Scanner JSON (public advisories), the whole summary, and accept-rows.tsv: each new
+      # finding as an accept-list row, its key exactly as the gate matches it (docs/build/94 §94.2).
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: release-gate-vuln-scan
+          path: |
+            ${{ runner.temp }}/vuln/*.json
+            ${{ runner.temp }}/vuln/summary.md
+            ${{ runner.temp }}/vuln/accept-rows.tsv
+          if-no-files-found: ignore
+          retention-days: 14
+
   # Gates (d)+(e) (P2 — docs/log/35 §35.7.2): build and content-check C (native tar) +
   # R (lean rootfs), then live-run on the runner = af start --rootfs → workspace
   # boots under bwrap → the rootfs entrypoint boot-installs the pins into the
@@ -400,14 +469,17 @@ jobs:
           for f in deploy/aws/ecs/release-ecr.sh deploy/aws/ecs/update.sh \
                    deploy/aws/ecs/dev-deploy.sh deploy/aws/ecs/capture-env.sh \
                    deploy/aws/ecs/standup.sh deploy/aws/ecs/teardown.sh \
-                   deploy/aws/ecs/pause.sh deploy/aws/ecs/clear-params.sh; do
+                   deploy/aws/ecs/pause.sh deploy/aws/ecs/clear-params.sh \
+                   deploy/aws/ec2-single/lib.sh deploy/aws/ec2-single/pause.sh \
+                   deploy/aws/ec2-single/teardown.sh; do
             bash -n "$f"
           done
           # -x so the sourced env.sh is followed rather than warned about.
           shellcheck -x deploy/aws/ecs/release-ecr.sh deploy/aws/ecs/update.sh \
             deploy/aws/ecs/dev-deploy.sh deploy/aws/ecs/capture-env.sh \
             deploy/aws/ecs/standup.sh deploy/aws/ecs/teardown.sh deploy/aws/ecs/pause.sh \
-            deploy/aws/ecs/clear-params.sh
+            deploy/aws/ecs/clear-params.sh \
+            deploy/aws/ec2-single/pause.sh deploy/aws/ec2-single/teardown.sh
 
       - name: release-ecr.sh stub run (call-sequence gate)
         run: deploy/local/release-ecr-stub-test.sh
@@ -440,28 +512,43 @@ jobs:
         run: |
           set -eux
           for f in deploy/release/publish-dist.sh deploy/release/dist-repo/install.sh \
-                   deploy/release/dist-repo/install-compose.sh \
+                   deploy/release/dist-repo/install-compose.sh deploy/release/dist-repo/install-ecs.sh \
+                   deploy/local/install-ecs-stub-test.sh \
                    deploy/release/notes-body.sh deploy/release/gen-changelog.sh \
                    deploy/release/scan-forbidden.sh \
                    deploy/release/republish-dist.sh deploy/release/cli-drift-warn.sh \
-                   deploy/local/dist-stub-test.sh deploy/local/republish-stub-test.sh; do
+                   deploy/release/check-gate-run.sh \
+                   deploy/local/dist-stub-test.sh deploy/local/republish-stub-test.sh \
+                   deploy/local/release-gate-check-stub-test.sh; do
             bash -n "$f"
           done
           shellcheck deploy/release/publish-dist.sh deploy/release/dist-repo/install.sh \
-            deploy/release/dist-repo/install-compose.sh \
+            deploy/release/dist-repo/install-compose.sh deploy/release/dist-repo/install-ecs.sh \
+            deploy/local/install-ecs-stub-test.sh \
             deploy/release/notes-body.sh deploy/release/gen-changelog.sh \
             deploy/release/scan-forbidden.sh \
             deploy/release/republish-dist.sh deploy/release/cli-drift-warn.sh \
             deploy/local/dist-stub-test.sh deploy/local/republish-stub-test.sh \
-            deploy/local/cli-drift-warn-stub-test.sh
+            deploy/local/cli-drift-warn-stub-test.sh \
+            deploy/release/check-gate-run.sh deploy/local/release-gate-check-stub-test.sh
 
       - name: publish/install stub run (call-sequence + file:// flow)
         run: deploy/local/dist-stub-test.sh
+
+      # The ECS installer ships in the same dist repository; the release commit has to pass its
+      # stub run too, not only the PR that last touched it.
+      - name: CloudShell ECS installer stub run (stub aws, file:// release)
+        run: deploy/local/install-ecs-stub-test.sh
 
       # republish-dist.sh rewrites a published release body in place; the stub
       # pins that it replaces the notice without eating the notes underneath.
       - name: republish stub run (notice rewrite + refusal paths)
         run: deploy/local/republish-stub-test.sh
+
+      # publish-dist's preflight refuses a commit with no green release-gate run; the stub pins
+      # the lookup (latest completed run for the exact sha) and the logged skip.
+      - name: publish preflight release-gate run lookup (stub gh)
+        run: deploy/local/release-gate-check-stub-test.sh
 
       # The seeded CHANGELOGs are generated from notes/index.tsv + the notes files;
       # this catches a ledger row or notes edit that was not regenerated.

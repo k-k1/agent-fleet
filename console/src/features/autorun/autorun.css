@@ -1,0 +1,51 @@
+.autorun-view { display: flex; flex-direction: column; gap: 8px; padding: 4px 0; }
+/* The sticky stack, top to bottom: the section head (z 3, --sec-head-h), the category head (z 2),
+   the sub-head of the group on screen (z 1). Every band is opaque so rows never show through. */
+.autorun-cat-head {
+  padding: 6px 10px 2px;
+  position: sticky; top: calc(var(--sec-head-h, 34px) + var(--autorun-filter-h, 33px)); z-index: 2; background: var(--leftpane-bg, var(--panel));
+}
+.autorun-cat-name { flex: 1; min-width: 0; margin: 0; font: inherit; letter-spacing: inherit; text-transform: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.autorun-cat-act { flex: none; display: inline-flex; align-items: center; padding: 0 4px; border: 0; background: none; color: var(--muted2); cursor: pointer; }
+.autorun-cat-act:hover { color: var(--fg); }
+.autorun-resumed { flex: none; font-size: 11px; padding: 0 5px; border-radius: 8px; border: 1px solid currentColor; opacity: 0.7; }
+.autorun-list, .autorun-kids { list-style: none; margin: 0; padding: 0; }
+.autorun-kids { padding-left: 20px; }
+.autorun-run { position: relative; }
+.autorun-run-main, .autorun-kid, .autorun-sub-head {
+  display: flex; align-items: center; gap: 6px; width: 100%; padding: 3px 10px;
+  background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.autorun-run-main:hover, .autorun-kid:hover { background: var(--hover, rgba(127, 127, 127, 0.12)); }
+/* The session open in the focused pane: the Sessions view's active-row look (.sess-row.active). */
+.autorun-run-main.autorun-run-main--active, .autorun-kid.autorun-kid--active {
+  background: var(--lp-active-bg, var(--active-bg));
+  box-shadow: inset 2px 0 0 var(--lp-accent, var(--accent));
+}
+/* After the shared button rule above, which resets the background. Opaque, with the hover tint
+   laid over the base: a pinned band must never show the rows scrolling under it. */
+.autorun-sub-head {
+  position: sticky; top: calc(var(--sec-head-h, 34px) + var(--autorun-filter-h, 33px) + var(--autorun-cat-head-h, 0px)); z-index: 1;
+  background: var(--leftpane-bg, var(--panel));
+}
+.autorun-sub-head:hover {
+  background-image: linear-gradient(var(--hover, rgba(127, 127, 127, 0.12)), var(--hover, rgba(127, 127, 127, 0.12)));
+}
+.autorun-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.autorun-elapsed { flex: none; font-size: 11px; opacity: 0.7; }
+/* The tone rules are scoped under .autorun-pr: autorun.css loads before ui.css, so a bare class of the same specificity would lose to .ui-badge's --badge. */
+/* The dimming stays on the number: on the badge it would drop the text below the contrast its tokens were chosen for. */
+.autorun-pr { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; }
+.autorun-pr-n { opacity: 0.7; }
+.autorun-pr .autorun-pr-merged { --badge: var(--pr-merged); --badge-mix: 16%; }
+.autorun-pr .autorun-pr-closed { --badge: var(--err); --badge-mix: 16%; }
+.autorun-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: currentColor; opacity: 0.4; }
+.autorun-dot.is-running { background: var(--ok, #3fb950); opacity: 1; }
+.autorun-dot.is-waiting { background: var(--warn, #d29922); opacity: 1; }
+.autorun-sub-head { font-size: 12px; }
+.autorun-sub-head.is-ended { color: var(--muted); }
+.autorun-run { display: flex; flex-wrap: wrap; align-items: center; }
+.autorun-run-main { flex: 1; min-width: 0; width: auto; }
+.autorun-kids { flex-basis: 100%; }
+.autorun-run-menu { flex: none; background: none; border: 0; color: inherit; cursor: pointer; padding: 3px 6px; opacity: 0; }
+.autorun-run:hover .autorun-run-menu, .autorun-run-menu:focus-visible, .autorun-run-menu[aria-expanded="true"] { opacity: 1; }

@@ -27,6 +27,8 @@ let tree: Record<string, string[]> = {};
 let lcppModels: { id: string; label: string }[] = [];
 // The member's Settings AWS profiles (GET api/ssm/profiles), for the bedrock route's picker.
 let ssmProfiles: unknown[] = [];
+// When set, GET api/ssm/profiles waits on it (the Bedrock default's profiles arrive late).
+let ssmGate: Promise<unknown> | null = null;
 // opencode's launch model catalog (GET /agents/opencode/models).
 let opencodeModels: { id: string; label: string }[] = [];
 // Whether PATCH api/me/ui-state (the member's own default) succeeds.
@@ -34,6 +36,7 @@ let patchResult = true;
 const apiMock = vi.fn(async (url: string) => {
   if (url.includes("api/me/ui-state")) return patchResult ? {} : { error: { message: "offline" } };
   if (url.includes("api/ssm/profiles")) {
+    if (ssmGate) await ssmGate;
     return ssmProfiles;
   }
   if (url.includes("agents/opencode/models")) {
@@ -49,6 +52,19 @@ const apiMock = vi.fn(async (url: string) => {
   return { branches: served };
 });
 
+// The usage hub behind the real useUsage: each subscription is answered once, the first with
+// `usageReading` and every later one with a failed read (a re-read during a network blip).
+let usageReading: Record<string, unknown> | null = null;
+let usageSubs = 0;
+vi.mock("../../app/wsbar/usageAll.ts", async (orig) => ({
+  ...((await orig()) as object),
+  subscribeUsage: (_t: unknown, _k: unknown, _e: unknown, listener: (d: unknown) => void) => {
+    usageSubs++;
+    const d = usageSubs === 1 ? usageReading : { ok: false, authed: true, error: "offline" };
+    if (d) queueMicrotask(() => listener(d));
+    return () => {};
+  },
+}));
 vi.mock("../../core/api/client.ts", () => ({
   apiJSON: async () => ({}),
   getTenant: () => "",
@@ -64,7 +80,12 @@ const { LaunchModal } = await import("./LaunchModal.tsx");
 const { useUIStateStore: uiStore } = await import("../../core/store/uiState.ts");
 const { parseKindCatalog, setKindCatalog } = await import("../../agents/kindCatalog.ts");
 const { resetAttachDraftDB } = await import("../../lib/attachDraft.ts");
+const { t } = await import("../../lib/i18n/index.ts");
+const device = await import("../../lib/device.ts");
 import type { LaunchOpts, LaunchResult } from "./LaunchModal.tsx";
+import { openAccess } from "../../test/launchAccess.ts";
+
+const ACCESS = openAccess();
 
 type Launch = (o: LaunchOpts) => Promise<LaunchResult>;
 
@@ -104,6 +125,7 @@ async function render(kinds = ["claude"], extra: { repo?: string; initialPrompt?
   await act(async () => {
     root!.render(
       <LaunchModal
+        access={ACCESS}
         repo={extra.repo ?? "app"}
         branch="main"
         kinds={kinds}
@@ -185,6 +207,12 @@ const launchedWith = (): LaunchOpts => onLaunch.mock.calls[0][0] as LaunchOpts;
 
 beforeEach(() => {
   localStorage.clear();
+  usageReading = null;
+  usageSubs = 0;
+  // These suites drive the agent, model and advanced controls, which sit in the Details fold
+  // (ADR 0142 decision 7); start with it open, as a device that left it open does. The fold
+  // itself is tested in LaunchModal.dom.test.tsx ("what -> where -> details").
+  localStorage.setItem("af.launch-open.details", "1");
   // The attachment draft lives in IndexedDB (lib/attachDraft). Start every test with a fresh
   // DB and a connection re-opened against it.
   globalThis.indexedDB = new IDBFactory();
@@ -209,6 +237,151 @@ afterEach(() => {
   act(() => root?.unmount());
   root = null;
   host.remove();
+});
+
+it("focuses the prompt on open and restores the opener when the dialog closes", async () => {
+  const pointer = vi.spyOn(device, "coarsePointer").mockReturnValue(false);
+  const opener = document.createElement("button");
+  host.before(opener);
+  try {
+    opener.focus();
+    onClose.mockImplementation(() => root?.render(null));
+    await render();
+    expect(document.activeElement).toBe(promptBox());
+    await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  } finally {
+    opener.remove();
+    pointer.mockRestore();
+  }
+});
+
+// ADR 0142 decision 7: what -> where -> details. The prompt comes first with the run-with strip
+// (agent, route, model) under it, then the place, then one Details fold holding the rest; nothing
+// that blocks the launch, and no expired login the launch would run on, is ever left behind a fold.
+describe("LaunchModal what -> where -> details", () => {
+  // These tests are about the fold, so they start from a device that never opened it.
+  beforeEach(() => localStorage.removeItem("af.launch-open.details"));
+  const strip = () => must(document.querySelector<HTMLElement>('[data-testid="run-strip"]'), "run-with strip");
+  const follows = (a: Node, b: Node) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+
+  it("puts the prompt first, the run-with strip under it, then Location, then a folded Details without agent or model", async () => {
+    await render(["claude", "codex"]);
+    expect([...document.querySelectorAll(".launch-sec-label")].map((el) => el.textContent)).toEqual(["Location", "Details"]);
+    expect(follows(promptBox(), strip())).toBe(true);
+    expect(follows(strip(), secHead("Location"))).toBe(true);
+    expect(follows(secHead("Location"), secHead("Details"))).toBe(true);
+    expect(secHead("Details").getAttribute("aria-expanded")).toBe("false");
+    // The strip names the agent; Details no longer lists agent, route or model.
+    expect(strip().textContent).toContain("Claude Code");
+    expect(summaryOf("Details")).not.toMatch(/Claude Code/);
+    expect(strip().contains(document.querySelector(".ui-seg.big"))).toBe(true);
+    expect(secHead("Details").closest("section")!.querySelector(".ui-seg.big")).toBeNull();
+  });
+
+  it("launches the agent the strip names, without opening anything", async () => {
+    await render(["claude", "codex"]);
+    await click(byText("Start in a worktree with Claude Code"));
+    expect(launchedWith().kind).toBe("claude");
+  });
+
+  it("remembers an opened Details for the next dialog", async () => {
+    await render(["claude", "codex"]);
+    await expand("Details");
+    expect(localStorage.getItem("af.launch-open.details")).toBe("1");
+    await reopen();
+    expect(secHead("Details").getAttribute("aria-expanded")).toBe("true");
+    await expand("Details");
+    expect(localStorage.getItem("af.launch-open.details")).toBe(null);
+  });
+
+  it("says an expired Claude login under the strip, with Details still folded", async () => {
+    await render(["claude"], { claudeExpired: true });
+    expect(secHead("Details").getAttribute("aria-expanded")).toBe("false");
+    expect(strip().textContent).toContain("Claude login has expired");
+  });
+
+  it("leaves the expired-login note out when another agent is picked", async () => {
+    await render(["codex", "claude"], { claudeExpired: true });
+    expect(document.body.textContent).not.toContain("Claude login has expired");
+  });
+
+  it("explains in the strip, not in Details, when no agent can be launched", async () => {
+    await render([]);
+    expect(secHead("Details").getAttribute("aria-expanded")).toBe("false");
+    expect(strip().querySelector('[data-testid="launch-noagents"]')).not.toBeNull();
+  });
+
+  it("keeps the launch disabled while a model must be picked and none can be (empty lcpp catalog)", async () => {
+    lcppModels = [];
+    await render(["lcpp"]);
+    await settle();
+    expect(byText("Start in a worktree").disabled).toBe(true);
+    expect(secHead("Details").getAttribute("aria-expanded")).toBe("false");
+    // lcpp has no default model: the button must not read as launching on one, and the strip says a pick is needed.
+    expect(byText("Start in a worktree").textContent).not.toContain("default model");
+    // One explanation, not two: the picker says the catalog is empty; the strip adds nothing contradictory.
+    expect(strip().textContent).toContain("catalog is empty");
+    expect(strip().textContent).not.toContain("Only the default model");
+    expect(strip().textContent).not.toContain("pick one to launch");
+  });
+
+  it("names the model on the button once the catalog delivers one", async () => {
+    lcppModels = [{ id: "local-7b", label: "local-7b" }];
+    await render(["lcpp"]);
+    await settle();
+    expect(byText("Start in a worktree").disabled).toBe(false);
+    expect(byText("Start in a worktree").textContent).toContain("local-7b");
+    // One real model is not "an empty catalog".
+    expect(strip().textContent).not.toContain("catalog is empty");
+    expect(strip().textContent).not.toContain("Only the default model");
+  });
+
+  it("keeps Details open over an invalid budget, and folds it again once fixed", async () => {
+    await render(["claude"]);
+    await expand("Details");
+    const input = must(document.querySelector<HTMLInputElement>('input[inputmode="decimal"]'), "budget field");
+    const type = (v: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, v);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    await type("abc");
+    await expand("Details"); // asks to fold it
+    expect(secHead("Details").getAttribute("aria-expanded")).toBe("true");
+    expect(byText("Start in a worktree").disabled).toBe(true);
+    await type("5");
+    expect(secHead("Details").getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("keeps the Copilot Free-plan note in view, folded or open, without re-reading the plan", async () => {
+    usageReading = { ok: true, authed: true, plan: "Free" };
+    localStorage.setItem("af.repo-model.copilot.app", "claude-sonnet-4.6");
+    await render(["copilot"]);
+    await settle();
+    const note = t("launch.copilot_free_model");
+    expect(secHead("Details").getAttribute("aria-expanded")).toBe("false");
+    expect(document.body.textContent).toContain(note);
+    // Opening and folding again keeps the one reading: a re-read here would fail (see the mock).
+    await expand("Details");
+    expect(document.body.textContent!.split(note)).toHaveLength(2);
+    await expand("Details");
+    await settle();
+    expect(document.body.textContent).toContain(note);
+    expect(usageSubs).toBe(1);
+  });
+
+  it("shows no Free-plan note for a paid Copilot plan, folded or open", async () => {
+    usageReading = { ok: true, authed: true, plan: "Pro" };
+    localStorage.setItem("af.repo-model.copilot.app", "claude-sonnet-4.6");
+    await render(["copilot"]);
+    await settle();
+    const note = t("launch.copilot_free_model");
+    expect(document.body.textContent).not.toContain(note);
+    await expand("Details");
+    expect(document.body.textContent).not.toContain(note);
+  });
 });
 
 describe("LaunchModal branch mode", () => {
@@ -340,6 +513,19 @@ describe("LaunchModal branch mode", () => {
     expect(localStorage.getItem("af.launch-prompt.app")).toBe(null);
     await reopen();
     expect(promptBox().value).toBe("");
+  });
+
+  it("clears the launch fields after transferring them to the created session's retry draft", async () => {
+    onLaunch = vi.fn<Launch>(async () => ({
+      ok: true, name: "s1", incomplete: { files: ["shot.png"], prompt: true, saved: false, held: true },
+    }));
+    await render();
+    await type("直して");
+    await pasteImage("shot.png");
+    await click(byText("Start in a worktree"));
+    await reopen();
+    expect(promptBox().value).toBe("");
+    expect(chips()).toHaveLength(0);
   });
 
   // Coming back from a failed launch, the typed text is still needed (fix the collision and
@@ -507,14 +693,12 @@ describe("LaunchModal branch mode", () => {
 describe("LaunchModal driver choice — terminalDriver gate", () => {
   it("offers Managed / Terminal for a kind with no terminalDriver override — negative control", async () => {
     await render(["codex"]);
-    await expand("More");
     expect(byText("Managed (recommended)")).toBeTruthy();
     expect(byText("Terminal (CLI)")).toBeTruthy();
   });
 
   it("offers no driver choice at all for lcpp (terminalDriver: false)", async () => {
     await render(["lcpp"]);
-    await expand("More");
     expect(buttons().find((b) => b.textContent?.includes("Terminal (CLI)"))).toBeUndefined();
     expect(buttons().find((b) => b.textContent?.includes("Managed (recommended)"))).toBeUndefined();
   });
@@ -529,20 +713,18 @@ describe("LaunchModal driver choice — catalog arriving late", () => {
 
   it("offers the choice and defaults an untouched driver to Managed", async () => {
     await render(["claude"]);
-    await expand("More");
     expect(buttons().find((b) => b.textContent?.includes("Managed (recommended)"))).toBeUndefined();
     await act(async () => setKindCatalog(claudeManaged()));
-    expect(byText("Managed (recommended)").classList.contains("active")).toBe(true);
-    expect(byText("Terminal (CLI)").classList.contains("active")).toBe(false);
+    expect(byText("Managed (recommended)").classList.contains("seg-btn--active")).toBe(true);
+    expect(byText("Terminal (CLI)").classList.contains("seg-btn--active")).toBe(false);
   });
 
   it("leaves a driver the user picked alone", async () => {
     await act(async () => setKindCatalog(claudeManaged()));
     await render(["claude"]);
-    await expand("More");
     await click(byText("Terminal (CLI)"));
     await act(async () => setKindCatalog(parseKindCatalog({ kinds: [{ kind: "claude", managedOnly: false, managedDefault: true, mcpClient: "yes" }, { kind: "x", managedOnly: false, managedDefault: false, mcpClient: "no" }] })));
-    expect(byText("Terminal (CLI)").classList.contains("active")).toBe(true);
+    expect(byText("Terminal (CLI)").classList.contains("seg-btn--active")).toBe(true);
   });
 });
 
@@ -607,7 +789,6 @@ describe("LaunchModal model route picker (ADR 0128)", () => {
 
   it("shows no picker without a catalog, or for a kind that declares none", async () => {
     await render(["claude", "codex"]);
-    await expand("More");
     expect(routeSelect()).toBeUndefined();
     await act(async () => setKindCatalog(catalog()));
     expect(routeSelect()).toBeUndefined();
@@ -616,7 +797,6 @@ describe("LaunchModal model route picker (ADR 0128)", () => {
   it("offers the declared routes, sends nothing by default and the id once chosen", async () => {
     await act(async () => setKindCatalog(catalog(["anthropic-api", "anthropic-subscription"])));
     await render(["claude", "codex"]);
-    await expand("More");
     const sel = must(routeSelect(), "the route picker");
     expect(sel.value).toBe("");
     expect([...sel.options].map((o) => o.value)).toEqual(["", "anthropic-api", "anthropic-subscription"]);
@@ -627,7 +807,6 @@ describe("LaunchModal model route picker (ADR 0128)", () => {
   it("sends the chosen route id", async () => {
     await act(async () => setKindCatalog(catalog(["anthropic-api", "anthropic-subscription"])));
     await render(["claude", "codex"]);
-    await expand("More");
     const sel = must(routeSelect(), "the route picker");
     await act(async () => {
       sel.value = "anthropic-api";
@@ -640,7 +819,6 @@ describe("LaunchModal model route picker (ADR 0128)", () => {
   it("drops the choice when the kind changes", async () => {
     await act(async () => setKindCatalog(catalog(["anthropic-api"])));
     await render(["claude", "codex"]);
-    await expand("More");
     const sel = must(routeSelect(), "the route picker");
     await act(async () => {
       sel.value = "anthropic-api";
@@ -680,11 +858,43 @@ describe("LaunchModal bedrock route (ADR 0128 P2b)", () => {
     act(() => setKindCatalog(null));
   });
 
+  it("keeps the remembered effort and Bedrock id while the saved Bedrock default's profiles are still loading", async () => {
+    ssmProfiles = [{ id: "p-marked", label: "Bedrock invoke", region: "eu-west-1", modelRoute: true }];
+    await act(async () => setKindCatalog(catalog));
+    const { setSettings, getSettings } = await import("../../lib/settings.ts");
+    const { rememberBedrockModel } = await import("./bedrockProfiles.ts");
+    setSettings({ agentLaunchDefaults: { ...getSettings().agentLaunchDefaults, claude: { ...getSettings().agentLaunchDefaults.claude, route: { route: "bedrock", connection: "p-marked@" } } } });
+    rememberBedrockModel("p-marked", "eu.anthropic.claude-opus-5-5");
+    // What the previous Bedrock launch wrote for this repository.
+    localStorage.setItem("af.repo-model.app", "eu.anthropic.claude-opus-5-5");
+    localStorage.setItem("af.repo-effort.claude.app", "high");
+    let release!: (v: unknown) => void;
+    ssmGate = new Promise((r) => (release = r));
+    try {
+      await render(["claude"]);
+      await settle();
+      // The profiles have not answered: the Bedrock default is not yet the route, so nothing launches.
+      expect(byText("Start in a worktree").disabled).toBe(true);
+      await click(byText("Start in a worktree"));
+      expect(onLaunch).not.toHaveBeenCalled();
+      await act(async () => release(undefined));
+      ssmGate = null;
+      await settle();
+      expect(modelInput()?.value).toBe("eu.anthropic.claude-opus-5-5");
+      await click(byText("Start in a worktree"));
+      expect(launchedWith().route).toBe("bedrock");
+      expect(launchedWith().model).toBe("eu.anthropic.claude-opus-5-5");
+      expect(launchedWith().effort).toBe("high");
+    } finally {
+      ssmGate = null;
+      setSettings({ agentLaunchDefaults: { ...getSettings().agentLaunchDefaults, claude: { ...getSettings().agentLaunchDefaults.claude, route: undefined } } });
+    }
+  });
+
   it("is not offered without a marked profile", async () => {
     ssmProfiles = [{ id: "p-plain", label: "Plain", region: "us-east-1" }];
     await act(async () => setKindCatalog(catalog));
     await render(["claude"]);
-    await expand("More");
     await settle();
     const sel = must(routeSelect(), "the route picker");
     expect([...sel.options].map((o) => o.value)).toEqual(["", "anthropic-api", "anthropic-subscription"]);
@@ -697,7 +907,6 @@ describe("LaunchModal bedrock route (ADR 0128 P2b)", () => {
     ];
     await act(async () => setKindCatalog(catalog));
     await render(["claude"]);
-    await expand("More");
     await settle();
     const sel = must(routeSelect(), "the route picker");
     expect([...sel.options].map((o) => o.value)).toContain("bedrock");
@@ -714,7 +923,6 @@ describe("LaunchModal bedrock route (ADR 0128 P2b)", () => {
     ssmProfiles = [{ id: "p-marked", label: "Bedrock invoke", region: "eu-west-1", modelRoute: true }];
     await act(async () => setKindCatalog(catalog));
     await render(["claude"]);
-    await expand("More");
     await settle();
     await choose(must(routeSelect(), "the route picker"), "bedrock");
     await type(must(modelInput(), "the model id field"), "eu.anthropic.claude-opus-5-5");
@@ -734,11 +942,35 @@ describe("LaunchModal bedrock route (ADR 0128 P2b)", () => {
     expect(launchedWith().routeConnection).toBe("p-marked@us-west-2");
   });
 
+  it("keeps the launch refused, with the fields in the strip, while the Bedrock model id or region would refuse it", async () => {
+    localStorage.removeItem("af.launch-open.details");
+    ssmProfiles = [{ id: "p-marked", label: "Bedrock invoke", region: "eu-west-1", modelRoute: true }];
+    await act(async () => setKindCatalog(catalog));
+    await render(["claude"]);
+    await settle();
+    await choose(must(routeSelect(), "the route picker"), "bedrock");
+    await type(must(modelInput(), "the model id field"), "");
+    expect(byText("Start in a worktree").disabled).toBe(true);
+    // The route chip carries the reason: warned, and described by the line that says what to fix.
+    const chip = must(document.querySelector<HTMLElement>(".run-chip--route"), "route chip");
+    expect(chip.className).toContain("run-chip--warn");
+    expect(document.getElementById(chip.getAttribute("aria-describedby")!)?.textContent).toMatch(/Bedrock|model/i);
+    expect(secHead("Details").getAttribute("aria-expanded")).toBe("false");
+    await type(must(modelInput(), "the model id field"), "eu.anthropic.claude-opus-5-5");
+    expect(byText("Start in a worktree").disabled).toBe(false);
+    await type(must(regionInput(), "the region field"), "not a region");
+    expect(byText("Start in a worktree").disabled).toBe(true);
+    await type(must(regionInput(), "the region field"), "us-west-2");
+    expect(byText("Start in a worktree").disabled).toBe(false);
+    expect(chip.className).not.toContain("run-chip--warn");
+    expect(chip.getAttribute("aria-describedby")).toBeNull();
+    expect(secHead("Details").getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("sends no connection for a route that takes none", async () => {
     ssmProfiles = [{ id: "p-marked", label: "Bedrock invoke", region: "eu-west-1", modelRoute: true }];
     await act(async () => setKindCatalog(catalog));
     await render(["claude"]);
-    await expand("More");
     await settle();
     await choose(must(routeSelect(), "the route picker"), "anthropic-api");
     await click(byText("Start in a worktree"));
@@ -752,7 +984,6 @@ describe("LaunchModal bedrock route (ADR 0128 P2b)", () => {
     ssmProfiles = [{ id: "p-marked", label: "Bedrock invoke", region: "eu-west-1", modelRoute: true }];
     await act(async () => setKindCatalog(catalog));
     await render(["claude"]);
-    await expand("More");
     await settle();
     expect(modelInput()).toBeNull();
     await choose(must(routeSelect(), "the route picker"), "bedrock");
@@ -777,7 +1008,6 @@ describe("LaunchModal bedrock route (ADR 0128 P2b)", () => {
     localStorage.setItem("af.bedrock-model.p-marked", "anthropic.claude-sonnet-4-5-20250929-v1:0");
     await act(async () => setKindCatalog(catalog));
     await render(["claude"]);
-    await expand("More");
     await settle();
     await choose(must(routeSelect(), "the route picker"), "bedrock");
     expect(must(modelInput(), "the model id field").value).toBe("anthropic.claude-sonnet-4-5-20250929-v1:0");
@@ -831,7 +1061,6 @@ describe("LaunchModal opencode on the bedrock route (ADR 0128 P2c)", () => {
     ssmProfiles = [];
     await act(async () => setKindCatalog(catalog));
     await render(["opencode"]);
-    await expand("More");
     await settle();
     expect(routeSelect()).toBeUndefined();
     const plain = await listed();
@@ -846,7 +1075,6 @@ describe("LaunchModal opencode on the bedrock route (ADR 0128 P2c)", () => {
       setKindCatalog(parseKindCatalog({ kinds: [{ kind: "opencode", managedOnly: false, managedDefault: true, mcpClient: "yes", routes: ["bedrock"] }] })),
     );
     await render(["opencode"]);
-    await expand("More");
     await settle();
     // No route chosen: the route's models stay out of the menu.
     const plain = await listed();
@@ -866,10 +1094,24 @@ describe("LaunchModal opencode on the bedrock route (ADR 0128 P2c)", () => {
     expect(launchedWith().driver).toBe("managed");
   });
 
+  it("refuses the launch, naming why in the strip, until a model the route can run is picked", async () => {
+    localStorage.removeItem("af.launch-open.details");
+    await act(async () => setKindCatalog(catalog));
+    localStorage.setItem("af.repo-model.opencode.app", "opencode/big-pickle");
+    await render(["opencode"]);
+    await settle();
+    await choose(must(routeSelect(), "the route picker"), "bedrock");
+    await settle();
+    expect(byText("Start in a worktree").disabled).toBe(true);
+    expect(secHead("Details").getAttribute("aria-expanded")).toBe("false");
+    expect(must(document.querySelector('[data-testid="run-strip"]'), "strip").textContent).toContain("Pick an Amazon Bedrock model");
+    // The model the route cannot run is dropped with a short notice naming it.
+    expect(document.querySelector(".run-strip-notice")?.textContent).toContain("opencode/big-pickle");
+  });
+
   it("offers the route's models only on the route, and needs one to start", async () => {
     await act(async () => setKindCatalog(catalog));
     await render(["opencode"]);
-    await expand("More");
     await settle();
     const before = await listed();
     expect(before.some((t) => t.includes("big-pickle"))).toBe(true);
@@ -920,7 +1162,7 @@ describe("tenant launch defaults", () => {
 
   it("fills in a late CP answer for untouched fields only (C2)", async () => {
     await render(["claude", "codex"]);
-    expect(buttons().find((b) => b.classList.contains("active") && /claude/i.test(b.textContent || ""))).toBeTruthy();
+    expect(buttons().find((b) => b.classList.contains("seg-btn--active") && /claude/i.test(b.textContent || ""))).toBeTruthy();
     await act(async () => useUIStateStore.setState({ state: answer("codex") as never }));
     await click(byText("Start in a worktree"));
     expect(launchedWith().kind).toBe("codex");
@@ -930,7 +1172,6 @@ describe("tenant launch defaults", () => {
 
   it("leaves a budget the member typed when the late answer arrives (C2)", async () => {
     await render(["claude", "codex"]);
-    await expand("More");
     const input = must(document.querySelector<HTMLInputElement>('input[inputmode="decimal"]'), "budget field");
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "9");
@@ -944,14 +1185,13 @@ describe("tenant launch defaults", () => {
   it("re-resolves the tenant's agent when the kinds list lands after a cached answer (C2)", async () => {
     useUIStateStore.setState({ state: answer("codex") as never });
     await render([]);
-    await act(async () => root!.render(<LaunchModal repo="app" branch="main" kinds={["claude", "codex"]} onClose={onClose} onLaunch={onLaunch} />));
+    await act(async () => root!.render(<LaunchModal access={ACCESS} repo="app" branch="main" kinds={["claude", "codex"]} onClose={onClose} onLaunch={onLaunch} />));
     await click(byText("Start in a worktree"));
     expect(launchedWith().kind).toBe("codex");
   });
 
   it("does not save a default the CP would refuse, and reports a failed save (C6)", async () => {
     await render(["claude"]);
-    await expand("More");
     const save = byText("Use as my default");
     expect(save.disabled).toBe(false);
     patchResult = false;
@@ -961,7 +1201,6 @@ describe("tenant launch defaults", () => {
 
   it("keeps a permission the member set by hand when a late answer changes the agent (C8)", async () => {
     await render(["claude", "cursor"]);
-    await expand("More");
     // The permission selector is only offered for kinds with that choice; set it through the UI.
     const sel = must([...document.querySelectorAll<HTMLSelectElement>("select")].find((e) => [...e.options].some((o) => o.value === "skip")), "permission select");
     await act(async () => {
@@ -987,7 +1226,6 @@ describe("tenant launch defaults", () => {
 
   it("will not save an unparsable budget as unset (C10)", async () => {
     await render(["claude"]);
-    await expand("More");
     const input = must(document.querySelector<HTMLInputElement>('input[inputmode="decimal"]'), "budget field");
     for (const bad of ["abc", "1.234", "100001"]) {
       await act(async () => {
@@ -1001,13 +1239,12 @@ describe("tenant launch defaults", () => {
   it("keeps a budget typed while the kinds list was still resolving (C11)", async () => {
     useUIStateStore.setState({ state: answer("codex") as never });
     await render([]);
-    await expand("More");
     const input = must(document.querySelector<HTMLInputElement>('input[inputmode="decimal"]'), "budget field");
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "9");
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await act(async () => root!.render(<LaunchModal repo="app" branch="main" kinds={["codex"]} onClose={onClose} onLaunch={onLaunch} />));
+    await act(async () => root!.render(<LaunchModal access={ACCESS} repo="app" branch="main" kinds={["codex"]} onClose={onClose} onLaunch={onLaunch} />));
     await click(byText("Start in a worktree"));
     expect(launchedWith().kind).toBe("codex");
     expect(launchedWith().spendCapUsd).toBe(9);

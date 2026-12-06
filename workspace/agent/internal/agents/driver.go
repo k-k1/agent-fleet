@@ -72,6 +72,7 @@ const (
 	OriginAutoResume     = "auto-resume"
 	OriginNotice         = "notice"
 	OriginMCP            = "mcp"
+	OriginQueue          = "queue"
 )
 
 // Origin says where a TurnInput came from.
@@ -274,6 +275,15 @@ var ErrInteractionNotPending = errors.New("interaction is not pending")
 
 // ErrTerminalRespond: this Terminal slot has no API route for its pending Interaction.
 var ErrTerminalRespond = errors.New("this terminal session cannot be answered by id")
+
+// ErrDeliveryUnconfirmed: a Send or Steer wrote the input to the runtime and then lost the
+// runtime's acknowledgement (a timeout, or the connection closing first), so the input may
+// already be in the session. A driver wraps its own error with it only once the command is on
+// the wire; a failure before that stays plain, because nothing was delivered. runtimeFailure
+// answers it 502 delivery_unconfirmed, the code the CP's memo send and the Console's send
+// dialog already read as "check the session before sending again"; a plain runtime failure
+// reads as a refusal there.
+var ErrDeliveryUnconfirmed = errors.New("the input was written to the agent runtime but its acknowledgement did not arrive; it may already be in the session, so check before sending again")
 
 // QueueingSender is implemented by a handle whose Send can hold input behind a running turn.
 // SendQueued is Send that also says which happened: queued = true when the input waits in the

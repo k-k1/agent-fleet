@@ -32,6 +32,7 @@ import { useLayoutButtons } from "./useLayoutButtons.tsx";
 import { usePortPreview } from "./usePortPreview.tsx";
 import { useWsPower } from "./useWsPower.ts";
 import { useWsResourceChips } from "./resourceStats.ts";
+import { wsDiskTile, wsLoadTile } from "./wsTiles.ts";
 import { UsageChipFold } from "./usageFold.tsx";
 import { REMAINING_SOURCES, USAGE_SOURCES } from "./usageSources.ts";
 
@@ -101,7 +102,7 @@ function tile({
   return (
     // The key is the static k only: title carries live values (memory use and the like),
     // so folding it in would remount on every change and make the sparkline flicker.
-    <span className={"ws-graph" + (level === 2 ? " crit" : level === 1 ? " warn" : "")} title={title} key={k}>
+    <span className={"ws-graph" + (level === 2 ? " ws-graph--crit" : level === 1 ? " ws-graph--warn" : "")} title={title} key={k}>
       <span className="ws-graph-k">{k}</span>
       <Sparkline data={series} max={max} track={track} />
       <span className="ws-graph-v">{value}</span>
@@ -160,7 +161,7 @@ export function WsBar() {
   const powerStops = wsPowerStops(wsState);
 
   const { startQueued, onStart, onToggle, onRestart } = useWsPower(running, busy, powerStops);
-  const { splitRightBtn, splitDownBtn, closeAllBtn, homeBtn, overviewBtn, imagegenBtn } = useLayoutButtons(isMobile);
+  const { splitRightBtn, splitDownBtn, closeAllBtn } = useLayoutButtons(isMobile);
 
   // Backend drift (CP-detected): the running container predates the deployed build,
   // so a stop→start would pick up the new backend. Shown only while genuinely
@@ -192,6 +193,8 @@ export function WsBar() {
   // container itself survived). Flag the memory tile crit so it's noticed even after
   // usage falls back — a build/agent likely just died. (metrics.go oom_recent.)
   const oomRecent = !!(hasWs && wsStats.oom_recent);
+  const ldTile = hasWs ? wsLoadTile(wsStats) : null;
+  const diskTile = hasWs ? wsDiskTile(wsStats) : null;
   const containerTiles = hasWs && (
     <>
       {tile({
@@ -214,10 +217,34 @@ export function WsBar() {
         level: lvl(wsStats.cpu_pct ?? null, 60, 90),
         title: tr("wsbar.tile.ws_cpu"),
       })}
+      {ldTile &&
+        tile({
+          k: "ld",
+          series: wsHist.map((p) => p.load),
+          max: 1,
+          track: true,
+          value: ldTile.load1.toFixed(2),
+          level: lvl(ldTile.norm, 0.7, 1),
+          title: tr("wsbar.tile.ws_load", { load: ldTile.load1.toFixed(2), ncpu: ldTile.ncpu }),
+        })}
+      {diskTile &&
+        tile({
+          k: "dsk",
+          // Two equal points draw the current fill as a flat line; an empty series would read as "not measured".
+          series: [diskTile.ratio, diskTile.ratio],
+          max: 1,
+          track: true,
+          value: `${Math.round(diskTile.ratio * 100)}%`,
+          level: diskTile.leveled ? lvl(diskTile.ratio, 0.8, 0.92) : 0,
+          title: tr("wsbar.tile.ws_disk", { disk: `${fg(diskTile.used)}/${fg(diskTile.total)}` }),
+        })}
     </>
   );
 
   // Host (super_admin only): load average (normalized to cores) + total memory fill.
+  // When the workspace reports its own load, the host tiles are the CP host's, not the box
+  // the workspace runs on: label them so an admin cannot mistake one for the other.
+  const hostLabel = ldTile ? "wsbar.tile.cp_host_note" : null;
   const hasHost = hostStats && hostStats.mem_total != null;
   const loadNorm = hasHost && hostStats.ncpu ? hostStats.load1 / hostStats.ncpu : null;
   const hostMemRatio = hasHost ? hostStats.mem_used / hostStats.mem_total : null;
@@ -230,7 +257,9 @@ export function WsBar() {
         track: true,
         value: Number(hostStats.load1).toFixed(2),
         level: lvl(loadNorm, 0.7, 1),
-        title: tr("wsbar.tile.host_load", { load: Number(hostStats.load1).toFixed(2), ncpu: hostStats.ncpu ?? "?" }),
+        title:
+          tr("wsbar.tile.host_load", { load: Number(hostStats.load1).toFixed(2), ncpu: hostStats.ncpu ?? "?" }) +
+          (hostLabel ? "\n" + tr(hostLabel) : ""),
       })}
       {tile({
         k: "mem",
@@ -239,7 +268,9 @@ export function WsBar() {
         track: true,
         value: hostMemRatio != null ? `${Math.round(hostMemRatio * 100)}%` : "",
         level: lvl(hostMemRatio, 0.8, 0.92),
-        title: tr("wsbar.tile.host_mem", { mem: `${fg(hostStats.mem_used)}/${fg(hostStats.mem_total)}` }),
+        title:
+          tr("wsbar.tile.host_mem", { mem: `${fg(hostStats.mem_used)}/${fg(hostStats.mem_total)}` }) +
+          (hostLabel ? "\n" + tr(hostLabel) : ""),
       })}
     </>
   );
@@ -248,6 +279,11 @@ export function WsBar() {
     <>
       {containerTiles}
       {containerTiles && hostTiles && <span className="ws-graph-sep" />}
+      {hostTiles && hostLabel && (
+        <span className="ws-graph-grp" title={tr(hostLabel)}>
+          {tr("wsbar.tile.cp_host_label")}
+        </span>
+      )}
       {hostTiles}
     </>
   );
@@ -322,18 +358,18 @@ export function WsBar() {
 
   return (
     <div className="wsbar" ref={barRef}>
-      <span className="ws-label">
-        <span className="lbl">Workspace</span>
-        <span className="lbl-short">WS</span>
-      </span>
       {/* Power toggle: a single icon-only ⏻ to the LEFT of the state chip — the chip
           says running/stopped, this starts or stops accordingly (no separate labeled
           button). The bar auto-syncs wsState from the 4s workspace poll, so an
           externally-changed workspace (admin stop / OOM) reflects without a manual
           refresh. Disabled mid-transition (starting…/stopping…), where it shows a
           spinner instead of the glyph. */}
+      {/* The slot is as wide as the activity bar below it, so menu, power and the view icons
+          form one column down the left edge (ADR 0140). The bar carries no "Workspace"
+          caption: the state text beside the button says what it powers. */}
+      <span className="ws-power-slot">
       <Button
-        className={"ws-power " + (running ? "on" : powerStops ? "starting" : "off") + (staleShown ? " stale" : "")}
+        className={"ws-power " + (running ? "ws-power--on" : powerStops ? "starting" : "ws-power--off") + (staleShown ? " stale" : "")}
         onClick={onToggle}
         disabled={inFlight}
         title={
@@ -368,9 +404,10 @@ export function WsBar() {
           </svg>
         )}
       </Button>
-      <span className={"ws-dot " + (running ? "on" : "off")}>●</span>
+      </span>
+      <span className={"ws-dot " + (running ? "ws-dot--on" : "ws-dot--off")}>●</span>
       <span
-        className={"ws-state" + (wsState === "stopped" && wsStats?.oom_killed ? " warn" : "")}
+        className={"ws-state" + (wsState === "stopped" && wsStats?.oom_killed ? " ws-state--warn" : "")}
         title={
           noTenant
             ? tr(superAdmin ? "wsbar.state_title.no_tenant_admin" : "wsbar.state_title.no_tenant")
@@ -409,23 +446,16 @@ export function WsBar() {
         onClick={() => void onStart()}
       >
         <Icon name={startQueued ? "loading" : "add"} spin={startQueued} />
-        <span className="lbl">{tr("wsbar.start_here")}</span>
+        <span className="ws-lbl">{tr("wsbar.start_here")}</span>
       </Button>
-      {splitRightBtn}
-      {splitDownBtn}
-      {closeAllBtn}
-      {/* The sessions overview (ADR 0078). It sits with the pane buttons because it IS a
-          pane; the rail's layout map has the same button, but that map hides itself while
-          there is a single pane — which is exactly when someone reaches for the overview.
-          Home (#2028) goes first: it is the way back to "what is next" from anywhere. */}
-      {homeBtn}
-      {overviewBtn}
-      {/* The image-generation studio (ADR 0081), beside the overview for the same reason:
-          it is a pane, and the layout map's copy of this button hides itself while there is
-          only one pane. Shown only while the fleet has an image engine to offer (decision 1):
-          a button that opens onto "the engine cannot be used" is a promise the bar cannot
-          keep, and most fleets have no engine at all. */}
-      {imagegenBtn}
+      {/* The pane buttons, as one icon-only group: "Start" is the bar's only labelled action.
+          What opens a pane (Home, the sessions overview, the image studio) is on the activity
+          bar, which is there whatever the bar's width. */}
+      <span className="ws-panes" role="group" aria-label={tr("wsbar.panes_aria")}>
+        {splitRightBtn}
+        {splitDownBtn}
+        {closeAllBtn}
+      </span>
 
       <span className="ws-spacer" />
 
@@ -436,9 +466,6 @@ export function WsBar() {
           phoneFold={phoneFold}
           splitDownBtn={splitDownBtn}
           closeAllBtn={closeAllBtn}
-          homeBtn={homeBtn}
-          overviewBtn={overviewBtn}
-          imagegenBtn={imagegenBtn}
           statsBlock={statsBlock}
           previewPop={previewPop}
         />

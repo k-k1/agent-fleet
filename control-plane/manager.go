@@ -12,6 +12,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/errref"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/pushsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -24,6 +25,8 @@ import (
 // (MetadataStore) is the source of truth; `rts` is an in-memory cache of built
 // runtimes keyed by membership id. The Agent contract is unchanged.
 type manager struct {
+	// push is the Web Push sender (push.go); nil unless AF_WEB_PUSH=true and configured.
+	push *pushsrv.Service
 	// gitDataRefusal is the 503 message of the internal git feature while the data root is
 	// not durable but the deployment requires it (data_durable.go); "" = feature on.
 	gitDataRefusal string
@@ -123,6 +126,10 @@ type manager struct {
 	// per-user mem_limit on top of the per-tenant cap so no single workspace can be
 	// sized past what the shared host can bear. See resolveWorkspaceMemBytes.
 	memMaxBytes int64
+	// boostHours counts a member's boosted RUNNING hours for the monthly budget (ADR 0139
+	// decision 5). main wires boostHoursFor, nil when the usage sampler is off. nil makes
+	// boostBudgetOf report "not counted", and the budget is not enforced.
+	boostHours boostHoursCounter
 	// cpuMaxUnits and diskMaxGB are the deployment-wide ceilings for a per-workspace CPU
 	// request (Fargate units, 1024 = 1 vCPU) and working disk (GiB), the same shape as
 	// memMaxBytes: 0 = no ceiling, which is what a manager built without them has. main.go
@@ -232,6 +239,10 @@ type manager struct {
 	// which is on when unset; a workspace still has to opt in.
 	devIdPEnvOff bool
 	devIdPSw     devIdPSwitch
+	// memoRepoSettings is AF_MEMO_QUEUE_REPO_SETTINGS: the routes that compare a repository's
+	// queue settings file with the member's settings and apply what the member approves
+	// (memo_queue_repo.go). On by default.
+	memoRepoSettings bool
 }
 
 // apiError carries an HTTP status + machine code for handlers to return.
@@ -264,6 +275,9 @@ type cachedRT struct {
 	// gitEpoch is the internal git token epoch read before rt's env was built (-1 when
 	// it could not be read). refreshGitTokenForStart compares it with the live one.
 	gitEpoch int64
+	// sizeUntil is when the boost rt was built under ends (zero = no end). A boost ends by the
+	// clock and nothing evicts the memo then, so cachedRTFor treats an entry past this as a miss.
+	sizeUntil time.Time
 }
 
 // resolved is the full per-request resolution: runtime + workspace record +

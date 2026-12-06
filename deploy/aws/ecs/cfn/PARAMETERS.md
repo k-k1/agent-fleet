@@ -205,7 +205,9 @@ those are reservations against the instance). EC2 on-demand pricing is perfectly
 vCPU, so bigger slots are not more expensive per user (ADR 0045 decision 8). The vCPU field is
 optional and display-only: the Console prints it so a tenant admin can see which instance a
 memory number lands on, and omitting it just omits the label (ADR 0045 decision 21 — asking EC2
-instead would mean an extra IAM action for a label).
+instead would mean an extra IAM action for a label). A fourth field, `type:memoryMiB:vcpu:baselinePct`,
+declares a burstable rung's CPU baseline (percent of the whole box, 1-99) for the usage history's
+"minutes above baseline" figure only (ADR 0139 decision 3).
 
 Two shapes, and the old one is not deprecated (docs/log/70 §70.4.2):
 
@@ -660,7 +662,7 @@ SSM SecureString path prefix holding the CP secrets, created out of band before 
 `master-key`, plus `google-client-secret` / `oidc-client-secret` / `github-client-secret`
 depending on the IdPs in use.
 Optional, each behind its own switch: `github-login-client-secret`, `comfy-api-key`,
-`remote-engine-token` ([below](#control-plane-timers-github-sign-in-extras-and-lan--borrowed-engines)).
+`remote-engine-token`, `web-push-vapid-key` ([below](#control-plane-timers-github-sign-in-extras-and-lan--borrowed-engines)).
 
 ## Sign-in
 
@@ -821,7 +823,7 @@ Measured 2026-10-11 on throwaway stacks in a sandbox account (deleted afterwards
 Before turning it on: kept homes keep the derived key until their first start with the flag;
 turning it off only stops keys for new homes (homes that have one keep using it, no
 reconnecting), while going back to a CP that does not know the home's key, or losing `home_dek`,
-can need credentials reconnected (see `guide/operate/keys/home-keys.md#when-it-goes-wrong`); unmigrated homes and old snapshots are not shredded (#1956). The
+can need credentials reconnected (see `guide/operate/keys/home-keys.md#troubleshooting`); unmigrated homes and old snapshots are not shredded (#1956). The
 per-workspace SSM parameter `secret-key-next` (deleted best-effort by the next start after confirm, or by Destroy) is under `/af-ws/*`: the CP role's
 `SsmWorkspaceParams` (20-platform: Put/Get/Delete) and the workspace execution role's `ssm-read`
 (GetParameters) already cover it, so no IAM statement was added. Operator view:
@@ -882,6 +884,42 @@ unaffected (they mount with an access point and TLS). A failed home operation le
 in place and is run again by the CP's reconciler or by retrying once 30-ingress has moved.
 Rolling 10-data back removes the policy and the export, so roll 30-ingress back first.
 A file-system policy applied by hand is replaced by the template's on the 10-data update.
+
+### EFS: who may reach the mount targets
+
+The file-system policy cannot bind a member to their own access points: the workspace task role
+is shared, and EFS enforces only `aws:SecureTransport`, `aws:SourceIp`,
+`elasticfilesystem:AccessPointArn` and `elasticfilesystem:AccessedViaMountTarget` for NFS
+clients, so no tag or principal condition can tell two members apart. A task role per membership
+would (IAM authorization with a condition on the member's access point ARNs), and was not
+adopted: the CP task role would gain `iam:CreateRole` / `iam:PutRolePolicy` / `iam:DeleteRole`,
+and the account's role quota (1,000, 10,000 at most) would become a ceiling on members.
+
+On `ecs-ec2` the security groups do it instead. The CP mounts the member's access points on the
+slot over SSM (`/af-efs/<membership>/<access point>`, TLS, `nosuid,nodev`) and the task
+definition binds those directories; ECS-managed EFS volumes would be mounted through the task's
+ENI. Three rules on 10-data's `EfsSg` decide who can open an NFS connection:
+
+| Source | Declared in | For |
+|---|---|---|
+| `HomeOpsSg` | 10-data, always | the home task (30-ingress passes the group as `AF_ECS_HOME_OPS_SECURITY_GROUP`) |
+| `SlotSg` | 40-ec2-pool, `SlotEfsIngress` | the slots; a rule rather than a second group on the launch template, so running slots get it |
+| the workspace group | 10-data, only under `EfsWorkspaceIngress=allow` (default) | Fargate tasks, and ecs-ec2 tasks started before the slots mounted |
+
+`EfsWorkspaceIngress=deny` is what closes the gap, and it is the operator's step: only they know
+when the last workspace started before the upgrade has been restarted. `WsRuntime=ecs` must keep
+`allow`, because Fargate mounts through the task's ENI; there a task that learns another member's
+access point ID can still mount it.
+
+A slot that cannot mount (no rule, wrong `DataStackName` on the pool stack) fails the Start with
+the script's message in the CP log and is not quarantined: the cause is the deployment's, and a
+quarantine would cost one slot per Start. Mounts are taken off when the slot is released;
+a mount left behind by a failed unmount is reachable only by root on the slot.
+
+**Upgrade order: 10-data, then `update.sh`**, as for the home task above: `update.sh` stops
+before touching anything when the data stack lacks `HomeOpsSgId` or `EfsSgId`, then deploys
+40-ec2-pool (naming this deployment's data stack) before the CP moves. Verified offline by
+`deploy/local/cfn-efs-policy-test.py`; the slot-side mount has not been run on a real pool yet.
 
 ### Home task grant
 
@@ -1060,6 +1098,30 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 AWS identity from its environment for this (the task role here). `ec2-single` has none and does
 not offer provided routes (`guide/operate/aws-ec2-single.md`, "Protect the instance metadata").
 
+### `ModelRouteCeiling`
+
+Empty by default, and empty adds nothing: no environment entry, so an existing stack is
+unchanged. A value becomes `AF_MODEL_ROUTE_CEILING`, the operator's credential ceiling (ADR 0138
+D9): the outermost layer of the policy on which model routes members may use. Administrators can
+only narrow it from the Console, never widen it. The value is `key=value` pairs separated by `;`,
+with list values separated by `,`:
+
+| Key | Value |
+|---|---|
+| `classes` | credential classes allowed (`member-key,provided`), or every class but those listed, each prefixed with `-` (`-subscription`) |
+| `destinations` | destinations allowed (`aws-bedrock`), or every one but those listed with `-` (`-opencode.ai`) |
+| `except` | route ids allowed although the classes or destinations above would not (`copilot-login`) |
+| `deny` | route ids forbidden although they would be allowed |
+| `endpoints` | host patterns that may be approved as self-hosted endpoints at all: an exact host (an IP literal counts as one) or `*.suffix`, no port (`*.corp.example,10.0.0.5`). Unset under a `destinations` restriction, none may be. A tenant_admin approves exact hosts inside what is left; an approved endpoint is the destination `self-hosted` |
+
+For example, `classes=-subscription;destinations=-opencode.ai` is "No subscriptions", and
+`destinations=aws-bedrock` is "Bedrock only". An unparsable value, an unknown class,
+destination or route id, a per-connection route (`member-llamacpp`, `custom-api`) in
+`except`, or an endpoint pattern that is malformed, covers a public suffix (`*.com`) or a vendor's
+hosts (`*.openai.com`) stops the Control Plane at start instead of reading as "allow all": a failed
+deployment rolls back rather than running unrestricted. The ceiling is shown read-only to
+super_admins, with its source.
+
 ### `SessionTtl` / `CookiePurposeKeys` / `GithubAllowedEmails` / `KmsDataKeyCacheTtl`
 
 Pass-throughs for CP variables the operator guide calls configurable and that had no ECS
@@ -1106,6 +1168,17 @@ live stack; to return to empty use `clear-params.sh` ([Clear a parameter](../../
 (default `3m`, not exposed as a parameter) to be on; see
 `guide/operate/run/idle-stop.md#stop-a-silent-agent-automatically`.
 
+### Claude telemetry gate variables
+
+| Parameter | CP variable | Empty means |
+|---|---|---|
+| `ClaudeKeepTelemetryGates` | `AF_WS_CLAUDE_KEEP_TELEMETRY_GATES`: `1` keeps `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` and `DISABLE_TELEMETRY` set for claude sessions (no MCP skills, no Remote Control in claude) | off: claude starts without them |
+
+Set it on the ingress stack **before** the update that ships the new default: `update.sh` introduces a new parameter
+empty. The steps (deploy the new template at the live `ImageTag` with `ClaudeKeepTelemetryGates=1`, then run
+`update.sh`) are in `guide/operate/aws-ecs/options.md`, "Keep Claude's telemetry gates through an update". A later deploy that omits the override keeps the stack's current value. It reaches Workspaces at their
+next Start. Only the exact value `1` counts. See `guide/operate/secure/controls.md`.
+
 ### GitHub sign-in extras
 
 `GithubLoginClientId` (`AF_GITHUB_LOGIN_CLIENT_ID`) and the switch `GithubLoginSecret=on`
@@ -1150,6 +1223,33 @@ grant). With the default `SsmPrefix=/af-cp` the three names above fall under it,
 `cfn-cp-settings-env-test.py` checks. **A non-default `SsmPrefix` outside `/af-cp/` and `/af-ws/`
 is not covered, and that was already true for `cookie-secret` and `master-key`:** widen the
 execution role's `ssm-read` policy to your prefix (least privilege: the prefix, not `*`).
+
+### Web Push
+
+`WebPush=on` switches the CP's Web Push on (`guide/operate/run/web-push.md`, section "On ECS").
+`off` (the default) adds none of the entries below, so the CP keeps Web Push off.
+
+| Parameter | CP variable | Notes |
+|---|---|---|
+| `WebPush` (`off` / `on`) | `AF_WEB_PUSH=true`, and `AF_WEB_PUSH_VAPID_PRIVATE_KEY` from the SSM SecureString `<SsmPrefix>/web-push-vapid-key` | The switch. Create the parameter first: a `Secrets` entry for a missing one stops the task, and `standup.sh` refuses to run without it |
+| `WebPushSubject` | `AF_WEB_PUSH_SUBJECT` | `mailto:you@example.com` or an `https://` URL. Required with `WebPush=on`: a Rule refuses an empty value, and `standup.sh` checks the format (`mailto:` with one plain address, or `https:` with a host and an optional numeric port) and refuses anything else; the CP has the last word and leaves Web Push off, with a log warning, for a value it rejects |
+| `WebPushEndpointHosts` | `AF_WEB_PUSH_ENDPOINT_HOSTS` | Optional, comma list of extra push-service hosts. Empty = the CP's built-in list |
+| `NotificationDrainInterval` | `AF_NOTIFICATION_DRAIN_INTERVAL` | Optional, a Go duration. Empty = the CP default (15s) |
+
+The three knobs are read only while `WebPush=on`: with the switch off a value set in them reaches
+nothing (the CP ignores them then, and the template does not pass them). The private key is the
+only secret and, like the other `Secrets`, is never an `Environment` entry. Keep it stable: a new key
+invalidates every member's subscription (`guide/operate/run/web-push.md`).
+
+**IAM.** No change with the default `SsmPrefix=/af-cp` and the AWS-managed `aws/ssm` key.
+`web-push-vapid-key` falls under the `/af-cp/*` grant of `ExecRole`'s `ssm-read` policy
+(`cfn-cp-settings-env-test.py` checks it), the same as the three secrets above. A `SsmPrefix`
+outside `/af-cp/` and `/af-ws/` needs the policy widened. A customer-managed KMS key on the
+parameter needs a `kms:Decrypt` grant of its own: the role's existing one is for `master-key` only
+(`MasterKeyKmsKeyArn`).
+
+**Egress.** Nothing to open. The CP task leaves through the VPC's NAT gateway (the workspace egress
+gateway governs workspaces only) and the NAT gateway lets HTTPS to the push services through.
 
 ### Not exposed: `WS_ENV`
 
@@ -1307,8 +1407,18 @@ are redirected to Squid and the 443 relay, 3128 is the explicit proxy, and every
 entry and records the rest. A security group cannot name ports an organisation adds later and drops
 without a record, so nftables' `input` chain admits only 3128 and the redirected flows. The group has
 no egress rules (all outbound), which the relay needs to dial named ports (ADR 0122, addendum
-2026-11-05; guide/operate/aws-ecs/egress-gateway.md). The template is within 19 bytes of its size budget
+2026-11-05; guide/operate/aws-ecs/egress-gateway.md). The template is within a few bytes of its size budget
 (`cfn-template-size-test.py`): put prose here, not in the template.
+
+The user data finds the hot-attached interface by MAC, and udev renames it (`eth1` to `ens6`) a moment
+after it appears. A name read before the rename is gone when `networkctl reconfigure` runs
+(`No such device`), and `set -e` then ends the script before Squid is installed (#4211). So every
+lookup is preceded by a bounded `udevadm settle`; a timeout (nonzero status: the queue is not empty,
+so the name may still change) counts as "not resolved yet" and is retried, never trusted. The name is resolved again after the route-metric drop-in is placed, and the drop-in and
+`/etc/af-egress/dev` (read by `af-egress-route` on every boot) are redone if it changed. Under the
+default network the drop-in must also sort after amazon-ec2-net-utils' `eni.conf`
+(`/run/systemd/network/70-<dev>.network.d/`; drop-ins merge in file-name order whatever their
+directory), which is why it is named `zz-af-egress.conf`.
 
 ### Egress gateway group
 
@@ -1334,6 +1444,20 @@ execution role reads `af-*-egress-token-*`, 20-platform). A deleted secret keeps
 recovery window, so a name that repeated on gateway → nat-gateway → gateway would fail the second
 create; the interface id makes it new each time the gateway is created.
 
+The CP only holds the token once 30-ingress has been updated (`update.sh`) and a new CP task has
+started. Until then `egressAPI.tokenOK` answers 401, the gateway agent never gets a first policy,
+and its bootstrap mode stays closed (ADR 0122), which cuts every workspace off that is routed
+through the gateway. So the route must not move first: `GatewayRouteEnabled=false` builds the
+gateway (interface, token, instance, address) while `WorkspaceDefaultRoute` stays on the NAT
+gateway; after `update.sh` and the agent's first policy, `GatewayRouteEnabled=true` moves it. The
+default is `true`, the single-deploy switch, and `update.sh` warns when it finds the route on the
+gateway while 30-ingress lacks the token. Closed-until-first-policy and `ip_forward=0` are
+unchanged (#4399). A gateway recreate that replaces `GatewayEni` (a new `PublicSubnet0`, or
+`EgressRoute` going away and back) makes a new token the same way, so it takes the same two
+deploys. A replaced instance keeps the interface and the token. `standup.sh` forces `true`: a
+rebuild has no workspace to cut off. 00-network is a few bytes from its size budget, so this
+prose is here and not in the template.
+
 ## Execution roles
 
 Two execution roles in 20-platform, because the secrets they read have different owners.
@@ -1341,17 +1465,16 @@ Two execution roles in 20-platform, because the secrets they read have different
 - `ExecRole` (export `ExecRoleArn`) is the Control Plane's: `/af-cp/*` (master key, cookie
   secret, OAuth client secrets), the RDS-managed password and the egress token. The CP task
   and the home task name it.
-- `WsExecRole` (export `WsExecRoleArn`) is the workspaces': `/af-ws/*` only. The CP passes it to
-  every new workspace task definition (`AF_ECS_EXEC_ROLE`); 50-tts and 60-engines name it too.
-  It can never read `/af-cp/*`.
+- `WsExecRole` (export `WsExecRoleArn`) reads `/af-ws/*` and receives the Secrets Manager grants
+  for the Hugging Face and Civitai tokens from 60-engines. The CP passes this role to every new
+  workspace task definition (`AF_ECS_EXEC_ROLE`). The 50-tts and 60-engines task definitions also
+  name it, and the role has no access to `/af-cp/*`.
 
-Transitional: `ExecRole` keeps `/af-ws/*`, and 60-engines attaches its Secrets Manager grants to
-both roles. Task definitions registered before the split, and the ECS services running them,
-still name `ExecRole`; a service replaces a stopped task from that definition until the CP next
-starts the workspace, so removing the grant at once would break those restarts. Removing it
-(and the second role on the 60-engines policies) is a separate change, after every workspace
-service has moved to a definition naming `WsExecRole`. Until then the CP execution role can
-still read `/af-ws/*`; the slot role no longer can.
+Before applying these templates to a deployment that still has the transitional grants, check
+that each active workspace service and every 50-tts and 60-engines service uses a task definition
+with `WsExecRole`. ECS replaces a failed task using its service's current definition. If a service
+still uses the old role, move it to the new definition before removing the grants. A stopped
+workspace picks up the new definition on its next start from the Console.
 
 Scoping `WsExecRole` per workspace (`/af-ws/<name>/*`) is not done (#3469, decided 2026-11-08).
 A shared role cannot be scoped per task: ECS injects `secrets:` by calling `ssm:GetParameters`
@@ -1363,8 +1486,7 @@ the CP does not have today (it only passes three fixed roles), so it was not ado
 reasoned from the ECS/IAM model, not tested live; revisit if ECS gains a per-task value usable
 in the execution role's IAM context.
 
-The ids and the `ExecRoleArn` export are kept, so no stack update removes an export
-that is still imported, and the update order does not matter for task starts.
+The `ExecRoleArn` export still serves the Control Plane and home task definitions.
 
 `SlotRole` (40-ec2-pool) carries an explicit Deny of `ssm:GetParameter*` on `/af-cp` and
 `/af-ws` (inline policy `af-slot-deny-af-parameters`), because `AmazonSSMManagedInstanceCore`

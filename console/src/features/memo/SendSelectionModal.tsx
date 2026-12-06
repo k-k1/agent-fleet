@@ -9,6 +9,7 @@
 //     the caller passes `withAssistants` (the gallery's "send", ADR 0080): a picture is
 //     something to LOOK at, which an assistant can do, so it is offered both, the assistant
 //     through the same attach_path chat the quote mode opens.
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { Modal } from "../../ui/Modal.tsx";
@@ -22,12 +23,15 @@ import { openChat } from "../chat/open.ts";
 import { memoCreate, memoList } from "./api.ts";
 import { useMemoStore } from "./store.ts";
 import { useSessionsStore } from "../sessions/store.ts";
+import { useReposStore } from "../repos/store.ts";
+import { folderBase, noteRepoOf } from "../../lib/workingSets.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import { displayName, stateInfo } from "../../lib/sessionview.ts";
 import { sessionPanes, ordClass } from "../../layout/badges.ts";
 import { agentOf } from "../../agents/registry.ts";
 import { baseName, langFor } from "../../lib/filemeta.ts";
 import type { Session } from "../../types/session.ts";
+import { sessionRepo } from "../../lib/project.ts";
 import type { Assistant } from "../../types/assistant.ts";
 
 // Remember the session the user last sent to, so it's re-selected next time (if it is
@@ -83,13 +87,32 @@ export function SendSelectionModal({
 
   // The repo the file lives in (repos/<repo>/…), used to prefer a session in it.
   const fileRepo = filePath.startsWith("repos/") ? filePath.split("/")[1] : null;
+  // A note is filed under the base repository, never under a worktree folder: a queue set on
+  // the base's category must see it. The repo record knows its parent (a worktree without one leaves
+  // the repository unset); the folder name is the fallback only when there is no record.
+  // `fileRepo` stays the working copy for ranking sessions.
+  const fileRepoRec = useReposStore((st) => (fileRepo ? st.repos.find((r) => r.name === fileRepo) : undefined));
+  const recRepo = !fileRepo ? "" : fileRepoRec ? noteRepoOf(fileRepoRec) : folderBase(fileRepo);
+  // A listed worktree that names no parent has no repository to file under: the member picks one
+  // (or leaves it in the shared bucket), since the note cannot be steered to a clone's queue otherwise.
+  const needsRepoChoice = !!fileRepoRec && fileRepoRec.worktree && !fileRepoRec.parent;
+  const allRepos = useReposStore((st) => st.repos);
+  const repoChoices = useMemo(() => [...new Set(allRepos.map(noteRepoOf).filter(Boolean))].sort(), [allRepos]);
+  const [pickedRepo, setPickedRepo] = useState("");
+  // A pick that left the list falls back to Common for good, so the same name reappearing later is
+  // not filed under silently.
+  useEffect(() => {
+    if (pickedRepo && !repoChoices.includes(pickedRepo)) setPickedRepo("");
+  }, [pickedRepo, repoChoices]);
+  const memoRepo = needsRepoChoice ? (repoChoices.includes(pickedRepo) ? pickedRepo : "") : recRepo;
   // "Waiting for input": an alive coding-agent session that's idle (not working/question/…) — the
   // best target since it picks the instruction up immediately (see sessionview stateInfo).
   const isWaiting = (s: Session) =>
     !!s.alive && agentOf(s.kind).caps.chat && (!s.state || s.state === "idle");
   // Rank alive sessions: same repo first, then waiting for input. Used for both the default
   // selection and the option order.
-  const rank = (s: Session) => (fileRepo && s.repo === fileRepo ? 2 : 0) + (isWaiting(s) ? 1 : 0);
+  const sameRepo = (s: Session) => !!fileRepo && sessionRepo(s) === fileRepo;
+  const rank = (s: Session) => (sameRepo(s) ? 2 : 0) + (isWaiting(s) ? 1 : 0);
   const sortedSessions = useMemo(
     () => sessions.slice().sort((a, b) => rank(b) - rank(a)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -191,8 +214,8 @@ export function SendSelectionModal({
     setBusy(true);
     try {
       const input = fileMode
-        ? { kind: "file" as const, repo: fileRepo || "", category: category.trim(), refPath: pathRef, body: comment.trim() }
-        : { kind: "text" as const, repo: fileRepo || "", category: category.trim(), body: composed };
+        ? { kind: "file" as const, repo: memoRepo, category: category.trim(), refPath: pathRef, body: comment.trim() }
+        : { kind: "text" as const, repo: memoRepo, category: category.trim(), body: composed };
       const res = await memoCreate(input);
       if ((res as { error?: unknown }).error) {
         toast(t("memo.add_failed"));
@@ -223,7 +246,7 @@ export function SendSelectionModal({
         <div className="ui-field">
           <div className="ui-field-label">{tr("send.destination")}</div>
           {noTarget ? (
-            <div className="ui-field-hint warn">
+            <div className="ui-field-hint ui-field-hint--warn">
               {tr("send.no_running")}
             </div>
           ) : (
@@ -240,7 +263,7 @@ export function SendSelectionModal({
                   {sortedSessions.map((s) => (
                     <option key={s.name} value={`session:${s.name}`}>
                       {displayName(s)}（{s.name}{tr("sx.sep")}{stateInfo(s).text}
-                      {fileRepo && s.repo === fileRepo ? tr("send.same_repo") : ""}）
+                      {sameRepo(s) ? tr("send.same_repo") : ""}）
                     </option>
                   ))}
                 </optgroup>
@@ -256,7 +279,7 @@ export function SendSelectionModal({
               )}
             </select>
           )}
-          <div className={"ui-field-hint" + (sessionStopped ? " warn" : "")}>
+          <div className={"ui-field-hint" + (sessionStopped ? " ui-field-hint--warn" : "")}>
             {sessionStopped
               ? tr("send.hint_stopped")
               : isAssistant
@@ -269,7 +292,7 @@ export function SendSelectionModal({
 
         <div className="ui-field">
           <div className="ui-field-label">{tr("send.comment_label")}</div>
-          <textarea
+          <textarea {...NO_AUTOFILL}
             value={comment}
             onChange={(e) => setComment(e.target.value)}
             onKeyDown={(e) => {
@@ -289,9 +312,24 @@ export function SendSelectionModal({
           />
         </div>
 
+        {needsRepoChoice && (
+          <div className="ui-field">
+            <div className="ui-field-label">{tr("send.repo_label")}</div>
+            <select value={memoRepo} onChange={(e) => setPickedRepo(e.target.value)} aria-label={tr("send.repo_label")}>
+              <option value="">{tr("memo.common")}</option>
+              {repoChoices.map((r) => (
+                <option key={r} value={r}>
+                  {r}
+                </option>
+              ))}
+            </select>
+            <div className="ui-field-hint">{tr("send.repo_hint")}</div>
+          </div>
+        )}
+
         <div className="ui-field">
           <div className="ui-field-label">{tr("send.category_label")}</div>
-          <input
+          <input {...NO_AUTOFILL}
             type="text"
             list="sendsel-cat-suggest"
             value={category}

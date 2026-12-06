@@ -3,18 +3,17 @@ audience: "everyone"
 source_of_truth: "this table (maintained by hand — there is no single provider registry in the code)"
 ---
 
-# Repository providers — what each supports
+# Repository providers
 
 English | [日本語](repos.ja.md)
 
-Where a working copy can come from, and what the Console can do with it afterwards.
-The differences are not cosmetic: a provider with no cross-repository search changes
-how the work-item inbox has to be driven, and one without pull requests changes what
-the review flow can offer at all.
+This page lists supported repository sources and the operations available in the Console. Each provider determines the search options in the work-item inbox and the review actions available from pull requests.
+
+## Capabilities
 
 ✓ = supported, — = not supported or not applicable.
 
-| Capability | GitHub | Bitbucket | Internal git | SVN | Local |
+| Capability | GitHub | Bitbucket | Internal Git | SVN | Local |
 |---|:--:|:--:|:--:|:--:|:--:|
 | Connect an account from the Console | ✓ | ✓ | ✓¹ | ✓² | — |
 | Sign in with OAuth | ✓³ | ✓ | — | — | — |
@@ -23,7 +22,7 @@ the review flow can offer at all.
 | Browse and pick a repository | ✓ | ✓ | ✓ | — | — |
 | Private repositories | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Clone / checkout | ✓ | ✓ | ✓ | ✓ | ✓⁴ |
-| Push with credentials applied transparently | ✓ | ✓ | ✓ | ✓ | — |
+| Push with automatic credential handling | ✓ | ✓ | ✓ | ✓ | — |
 | Branches and worktrees | ✓ | ✓ | ✓ | —⁵ | ✓ |
 | Commit graph and diff | ✓ | ✓ | ✓ | —⁵ | ✓ |
 | Large files (LFS) | ✓ | ✓ | ✓ | — | ✓ |
@@ -31,58 +30,40 @@ the review flow can offer at all.
 | Pull requests in the work-item inbox | ✓ | ✓⁶ | — | — | — |
 | Start a review from a pull request (its head branch checked out) | ✓ | ✓⁶ | — | — | — |
 | Search across repositories | ✓ | —⁷ | — | — | — |
-| Write back to the item (comment) | ✓ | ✓⁸ | — | — | — |
-| Pull request chip on a session's row (state, draft, checks) | ✓ | ✓ | — | — | — |
+| Comments on work items | ✓ | ✓⁸ | — | — | — |
+| Pull request chip in the session list (state, draft, checks) | ✓ | ✓ | — | — | — |
 | Notification when the branch's pull request is merged or closed | ✓ | ✓ | — | — | — |
 | Notification when the branch's pull request is ready to merge | ✓ | — | — | — | — |
 
-¹ The internal provider is hosted by the deployment itself, and credentials are
-derived per membership rather than stored; there is nothing for you to connect.
+¹ The deployment hosts Internal Git. Credentials are derived on demand per membership and are never stored. No manual connection is required.
 
-² A URL plus basic authentication. Self-signed certificates can be trusted explicitly
-per checkout.
+² SVN uses a URL and basic authentication. Explicit trust for a self-signed certificate can be configured per checkout.
 
-³ GitHub also carries the Copilot agent connection: connecting GitHub connects it, and
-disconnecting takes it away too.
+³ Connecting GitHub also connects the Copilot agent. Disconnecting GitHub disconnects Copilot.
 
-⁴ "Local" means a working copy that is not backed by a remote: a new folder you
-started here, or a clone you made yourself. It works, but nothing is pushed anywhere.
+⁴ **Local** covers Git working directories used without a provider connection, including new workspace folders and repositories cloned manually. Agent Fleet does not provide push with automatic credential handling for this category.
 
-⁵ SVN checkouts are flat working copies. The branch, worktree and commit-graph views
-are git-shaped and do not apply; an svn row has a read-only **Show log** (linear revision
-list and per-revision diff) and **Local changes** (`svn status`) instead.
+⁵ SVN checkouts are flat working copies. The Git branch, worktree, and commit graph views do not apply. SVN repositories offer read-only **Show log** for a linear list of revisions and per-revision diffs. **Local changes** displays the results of `svn status`.
 
-⁶ Bitbucket contributes **pull requests only**; its issue tracker is not read.
+⁶ Agent Fleet retrieves Bitbucket pull requests. It does not read the Bitbucket issue tracker.
 
-⁷ Bitbucket has no cross-repository search API, so a query has to name the workspace
-(and usually the repository) it applies to. The Console builds those queries for you
-rather than asking you to write them. A query with no workspace comes back empty,
-which is easy to mistake for "there is nothing assigned to me".
+⁷ Bitbucket's search API requires a workspace in the query and usually also a repository. The Console builds the query automatically. A query without a workspace returns the same empty result as a query with no assigned items.
 
-⁸ Posting a comment on a Bitbucket pull request needs the pull request write permission
-(`pullrequest:write` on the OAuth app), which means a tenant administrator widening the scope
-and **every member re-authorising**; reading was added without it on purpose. The Console
-offers the button on a Bitbucket row only when the connection is known to hold that scope, and
-otherwise Agent Fleet only reads ([Bitbucket scopes](../user/integrations/bitbucket-cli.md#scopes)). Bitbucket issues are
-never listed, so only pull requests can be commented on.
+⁸ Posting a comment on a Bitbucket pull request requires the `pullrequest:write` scope on the OAuth app. A tenant administrator must add the scope and every member must reauthorize. Read access is available without it. The Console displays the comment button only when the connection is known to have the scope. Otherwise the integration is read-only. The inbox lists no Bitbucket issues, so comments are available only on pull requests. See [Bitbucket scopes](../user/integrations/bitbucket-cli.md#scopes).
 
-## Issue trackers are a separate axis
+## Issue trackers
 
-The tracker is not always the same product as the code host: Jira sits beside
-Bitbucket or GitHub, and is connected separately.
+Jira connects separately from Git hosting providers such as GitHub and Bitbucket.
 
-| Tracker | Contributes | Write back |
+| Tracker | Work items | Write access |
 |---|---|---|
-| GitHub | issues and pull requests, in one query | ✓ comment |
-| Jira | issues | ✓ comment |
-| Bitbucket | pull requests | ✓ comment (needs the write scope⁸) |
+| GitHub | Issues and pull requests (one query) | Comments |
+| Jira | Issues | Comments |
+| Bitbucket | Pull requests | Comments (requires write scope⁸) |
 
-**A 404 from a provider is never evidence that a thing does not exist.** It is equally
-consistent with "you cannot see it", and treating it as absence is how an inbox
-silently under-reports.
+> [!NOTE]
+> A provider may return HTTP 404 when a work item is missing or when the connection has no permission to see it. Treating every 404 as absence can cause the inbox to omit work items.
 
-## Not in this table
+## Network access
 
-Whether a *deployment* can reach a provider at all is an egress question, not a
-provider capability; see [deploy-targets.md](deploy-targets.md) and the tenant
-settings.
+Deployment egress settings determine whether a provider is reachable. See [deployment targets](deploy-targets.md) and the tenant settings.

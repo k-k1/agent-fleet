@@ -133,6 +133,8 @@ func (m *manager) agentStats(ctx context.Context, rt runtime.Runtime) (map[strin
 		OOMKillTotal *uint64  `json:"oom_kill_total"`
 		DiskUsed     *uint64  `json:"disk_used"`
 		DiskTotal    *uint64  `json:"disk_total"`
+		Load1        *float64 `json:"load1"`
+		Ncpu         *int     `json:"ncpu"`
 		// Only failures, tool to reason; absent when none or unknown (Agent boot_install_status.go).
 		BootInstallFailed map[string]string `json:"boot_install_failed"`
 		MemPressure       *memPressure      `json:"mem_pressure"`
@@ -161,6 +163,13 @@ func (m *manager) agentStats(ctx context.Context, rt runtime.Runtime) (map[strin
 	}
 	if body.DiskTotal != nil {
 		out["disk_total"] = *body.DiskTotal
+	}
+	// load1 / ncpu describe the machine the workspace runs on. Only a Dedicated box is the
+	// member's own; on a shared host they would show other tenants' activity, so they are
+	// dropped here, at the one place every caller of the Agent's stats goes through.
+	if body.Load1 != nil && *body.Load1 >= 0 && body.Ncpu != nil && *body.Ncpu > 0 && runtimeIsDedicated(rt) {
+		out["load1"] = *body.Load1
+		out["ncpu"] = *body.Ncpu
 	}
 	// An Agent from before the sampler sends none; one that cannot measure sends available=false.
 	// Either way the Console is told only what the Agent said, never a filled-in zero.
@@ -316,7 +325,87 @@ type agentSessionsEnvelope struct {
 	RepoJobs  int             `json:"repoJobs"`
 	ImageJobs int             `json:"imageJobs"`
 	Limits    json.RawMessage `json:"limits,omitempty"`
+	// QueueReport is the marker of an Agent that reports what would start a session again
+	// (sessionWire.Wakers, ADR 0137 section 6), and the version of that report. The rows of an
+	// older Agent carry no wakers either, and an Agent omits them when there are none, so only
+	// this number tells "nothing would start it" from "this Agent does not say".
+	QueueReport int `json:"queueReport,omitempty"`
+	// QueueRefs is the marker of an Agent that composes a queue delivery's items that carry a
+	// reference (ADR 0137 section 4), and the version of that item. It is a number apart from
+	// QueueReport, which is compared for equality and is not bumped for it. An older Agent sends
+	// none, and would write a prompt with an empty item, so a delivery that holds a reference is
+	// never sent to one.
+	QueueRefs int `json:"queueRefs,omitempty"`
+	// QueueTidy is the marker of an Agent that has POST /memos/tidy and takes a curator item on a
+	// delivery (ADR 0137 section 8). Read with >=, as QueueRefs is: an older Agent sends none, and
+	// would refuse the item.
+	QueueTidy int `json:"queueTidy,omitempty"`
+	// QueuePRs is the marker of an Agent that has POST /memos/pr-snapshot (ADR 0137, addendum
+	// 2026-11-19, part A, step 2). Read with >=. An older Agent sends none and is never asked, so a
+	// message that waits for a delivery's PRs keeps waiting: no answer is never "no PR".
+	QueuePRs int `json:"queuePRs,omitempty"`
+	// QueueDefer is the marker of an Agent that reports each session's last turn start
+	// (sessionWire.LastTurnStartAt) and relays defer_queue_item (ADR 0137, addendum 2026-11-19,
+	// part B). Read with >=. A hand-back is applied only on a report that carries it: without the
+	// turn starts a run that went on to do the work could be handed back.
+	QueueDefer int `json:"queueDefer,omitempty"`
+	// QueueSpace is the marker of an Agent that takes a queue create naming a space
+	// (space: {folder}) and refuses a queue's dir that is not a repository (ADR 0137, addendum
+	// 2026-11-26). Read with >=. An older Agent ignores the unknown space field and would start
+	// the run in home, so a space bucket's delivery is never sent to one.
+	QueueSpace int `json:"queueSpace,omitempty"`
+	// ActMark orders this answer against the acts of a person that follow it (the Agent's
+	// session act mark): a retire sent with it as ifNoActSince leaves a session a person started or
+	// typed into after this read. 0 when the Agent sends none, and no condition is sent then.
+	ActMark int64 `json:"actMark,omitempty"`
+	// ActIncarnation names the run of the Agent's counter that handed ActMark out. The retire
+	// echoes it, and the Agent compares a person's act against the list by it: an act recorded in
+	// a later run is after the list whatever the numbers say. "" when the Agent sends none.
+	ActIncarnation string `json:"actIncarnation,omitempty"`
 }
+
+// queueReportVersion is the one version of the report this Control Plane understands. Any other
+// number is treated as no report: the delivery keeps the rule that needs none, and nothing is
+// retired for it.
+const queueReportVersion = 1
+
+// reportsQueue says the Agent that sent this envelope reports what would start a session.
+func (e agentSessionsEnvelope) reportsQueue() bool { return e.QueueReport == queueReportVersion }
+
+// queueRefsVersion is the version of the reference item this Control Plane sends. An Agent that
+// reports a later one still understands it.
+const queueRefsVersion = 1
+
+// showsReferences says the Agent that sent this envelope can show a queue item that carries a
+// reference.
+func (e agentSessionsEnvelope) showsReferences() bool { return e.QueueRefs >= queueRefsVersion }
+
+// queueTidyVersion is the version of the tidy endpoint and the curator item this Control Plane
+// speaks. An Agent that reports a later one still understands it.
+const queueTidyVersion = 1
+
+// showsTidy says the Agent that sent this envelope can tidy and takes a curator item.
+func (e agentSessionsEnvelope) showsTidy() bool { return e.QueueTidy >= queueTidyVersion }
+
+// queuePRsVersion is the version of the PR snapshot endpoint this Control Plane speaks.
+const queuePRsVersion = 1
+
+// readsPRs says the Agent that sent this envelope answers the PR snapshot of a delivery.
+func (e agentSessionsEnvelope) readsPRs() bool { return e.QueuePRs >= queuePRsVersion }
+
+// queueDeferVersion is the version of the turn starts and the defer relay this Control Plane
+// reads.
+const queueDeferVersion = 1
+
+// readsDefers says the Agent that sent this envelope reports the turn starts a hand-back is
+// checked against.
+func (e agentSessionsEnvelope) readsDefers() bool { return e.QueueDefer >= queueDeferVersion }
+
+// queueSpaceVersion is the version of the queue create in a space this Control Plane speaks.
+const queueSpaceVersion = 1
+
+// runsSpaces says the Agent that sent this envelope starts a queue's run in the space it names.
+func (e agentSessionsEnvelope) runsSpaces() bool { return e.QueueSpace >= queueSpaceVersion }
 
 // jobsRunning reports whether session-less work is in flight in the workspace.
 func (e agentSessionsEnvelope) jobsRunning() bool { return e.RepoJobs > 0 || e.ImageJobs > 0 }

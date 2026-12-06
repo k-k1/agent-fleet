@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"log"
 	"os"
 	"path/filepath"
@@ -193,7 +194,7 @@ func (m *manager) stopWorkspaceByMembershipIf(ctx context.Context, membershipID 
 			return err
 		}
 	}
-	if err := rt.Stop(lease.Context()); err != nil {
+	if err := m.stopRecorded(lease.Context(), ws, rt, true); err != nil {
 		return err
 	}
 	if err := lease.checkpoint(ctx); err != nil {
@@ -339,7 +340,7 @@ func (m *manager) cleanHomePreamble(ctx context.Context, ws store.Workspace, rt 
 	}
 	// As in the member's clean-home: a failed Stop is tolerated only when nothing is left
 	// running, because erasing under a live workspace leaves its home inconsistent.
-	if err := rt.Stop(lease.Context()); err != nil && runtime.WorkspaceAlive(rt.State(ctx)) {
+	if err := m.stopRecorded(lease.Context(), ws, rt, true); err != nil && runtime.WorkspaceAlive(rt.State(ctx)) {
 		return fmt.Errorf("stop %s: %w (still running; clean home aborted)", ws.ContainerName, err)
 	}
 	return lease.checkpoint(ctx)
@@ -425,6 +426,7 @@ func (m *manager) runtimeForUnattended(ctx context.Context, res *resolved) (runt
 // happen and returns a runtime whose env names the URLs it will answer on
 // (docs/log/81 §4 + §8). nil = nothing to do (previews off for this deployment) or the
 // slug could not be minted — the caller then starts with the runtime it already had.
+// res.ws must already be resolved for this start (withResolvedSizeSource).
 //
 // The runtime has to be rebuilt because container env is fixed at the instant of the start
 // and the runtime buildResolved assembled does not yet know this start's slug. "The URL was
@@ -441,7 +443,6 @@ func (m *manager) armPreviewForStart(ctx context.Context, res *resolved, keys ru
 	}
 	ws := res.ws
 	ws.PreviewSlug = slug
-	ws = m.withResolvedSize(ctx, ws)
 	return m.runtimeFor(ws, keys, append(m.workspaceExtraEnv(ctx, ws), extraEnv...)...)
 }
 
@@ -453,7 +454,7 @@ func (m *manager) armPreviewForStart(ctx context.Context, res *resolved, keys ru
 // would otherwise inject the dead token at every start. Called under the start lock and
 // the lifecycle lease, right before Start. A rotation on another replica in the moment
 // between this check and Start still goes unseen (docs/build/91 §91.5). extraEnv is
-// carried over, as armPreviewForStart does.
+// carried over, and res.ws must already be resolved, as for armPreviewForStart.
 func (m *manager) refreshGitTokenForStart(ctx context.Context, res *resolved, keys runtime.SecretKeys, extraEnv []string) runtime.Runtime {
 	if m.internalGitHost == "" || res.ws.MembershipID == "" {
 		return nil
@@ -463,7 +464,6 @@ func (m *manager) refreshGitTokenForStart(ctx context.Context, res *resolved, ke
 		return nil
 	}
 	ws := res.ws
-	ws = m.withResolvedSize(ctx, ws)
 	// Next resolve rebuilds the memo too, so the stale env is not kept for later starts.
 	m.evictMembershipCache(res.ws.MembershipID)
 	return m.runtimeFor(ws, keys, append(m.workspaceExtraEnv(ctx, ws), extraEnv...)...)
@@ -564,17 +564,11 @@ func (m *manager) workspaceExtraEnv(ctx context.Context, ws store.Workspace) []s
 	if os.Getenv("AF_WS_WORKLOAD_AWS") == "1" {
 		env = append(env, "AF_WS_WORKLOAD_AWS=1")
 	}
-	// The claude bedrock route is gated off in the Agent until its live acceptance (ADR 0128
-	// decision 14); the Agent opens it only when it runs with AF_CLAUDE_BEDROCK_ROUTE=1. Like
-	// the opt-in above, nothing but this function reaches an ECS task, so the acceptance run's
-	// switch travels from the CP. Exactly "1": any other value leaves the gate shut. Lifting
-	// the gate is a separate change; this switch is not a release setting.
-	if os.Getenv("AF_WS_CLAUDE_BEDROCK_ROUTE") == "1" {
-		env = append(env, "AF_CLAUDE_BEDROCK_ROUTE=1")
-	}
-	// The same for opencode's bedrock row, which passes its own acceptance (ADR 0128 P2c).
-	if os.Getenv("AF_WS_OPENCODE_BEDROCK_ROUTE") == "1" {
-		env = append(env, "AF_OPENCODE_BEDROCK_ROUTE=1")
+	// Deployment opt-out of unsetting claude's telemetry gate variables (they gate feature-flag
+	// evaluation, so MCP skills and Remote Control). The Agent reads the AF_CLAUDE_ name; like
+	// AF_WS_WORKLOAD_AWS it has to travel from here to reach the ECS runtimes. Exactly "1".
+	if os.Getenv("AF_WS_CLAUDE_KEEP_TELEMETRY_GATES") == "1" {
+		env = append(env, "AF_CLAUDE_KEEP_TELEMETRY_GATES=1")
 	}
 	// Internal git provider: inject the host + this membership's deterministic git
 	// token so the Agent seeds its cred store (secrets.go seedInternalGit) and
@@ -658,7 +652,14 @@ func (m *manager) workspaceExtraEnv(ctx context.Context, ws store.Workspace) []s
 			// Watch ingress bridge (ADR 0133 step 4): the agent registers the subjects it
 			// wants poked about and creates tenant hooks. Its own credential; a leak does
 			// that for this member and nothing else.
-			"AF_WATCH_TOKEN="+watchingress.MintToken(at(watchingress.SignKey(root)), ws.MembershipID))
+			"AF_WATCH_TOKEN="+watchingress.MintToken(at(watchingress.SignKey(root)), ws.MembershipID),
+			// Credential policy bridge (ADR 0138 D12): the agent pulls its effective policy at
+			// least every 30 s. Its own credential; a leak reads that policy and nothing else.
+			routepolicysrv.EnvToken+"="+routepolicysrv.MintToken(at(routepolicysrv.SignKey(root)), ws.MembershipID))
+		// The effective policy at start, so the Agent judges by it before its first pull.
+		if m.store != nil {
+			env = append(env, routepolicysrv.PolicyEnv(ctx, m.store, ws.TenantID)...)
+		}
 		// Provided model routes (ADR 0129 G3), only with AF_PROVIDED_ROUTES=1.
 		env = append(env, providedRouteIssueEnv(root, at, ws.MembershipID)...)
 		// Where the workspace reaches the CP by an internal address (ADR 0106 decision 8),
@@ -739,9 +740,25 @@ func (m *manager) resolveWorkspaceSize(ctx context.Context, ws store.Workspace) 
 // leaves SlotClass empty, and ecs-ec2 then places the member on the deployment default
 // class instead of the tenant's.
 func (m *manager) withResolvedSize(ctx context.Context, ws store.Workspace) store.Workspace {
+	ws, _ = m.withResolvedSizeSource(ctx, ws)
+	return ws
+}
+
+// withResolvedSizeSource is withResolvedSize plus what chose the box: "boost" (later "auto"),
+// or "" for the member's own setting. A Start resolves once with it and builds its runtime and
+// its launch record from that one answer: resolved twice, a boost ending between the two would
+// put an unboosted box under a "boost" record and charge its hours to the boost budget.
+func (m *manager) withResolvedSizeSource(ctx context.Context, ws store.Workspace) (store.Workspace, string) {
 	ws.MemBytes, ws.CPUUnits, ws.DiskGB = m.resolveWorkspaceSize(ctx, ws)
 	ws.SlotClass, _ = m.resolveSlotClass(ctx, ws)
-	return ws
+	// A live boost (and later the auto override) is laid over the stored choice here, so every
+	// start and resize path sees it and the stored choice is never rewritten (ADR 0139).
+	ns := m.overlaySizeOverrides(ctx, ws, ws.MemBytes, ws.SlotClass)
+	ws.MemBytes, ws.SlotClass = ns.MemBytes, ns.SlotClass
+	if ns.Source == "stored" {
+		return ws, ""
+	}
+	return ws, ns.Source
 }
 
 // resolveSlotClass returns the machine class ws's NEXT container start lands on, and

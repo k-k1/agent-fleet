@@ -1,3 +1,4 @@
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { Icon } from "../../../ui/Icon.tsx";
@@ -41,7 +42,7 @@ export function Meta({ k, v, mono = true, wide = false }: { k: ReactNode; v?: Re
   return (
     <div className={"ssm-meta-row" + (wide ? " wide" : "")}>
       <span className="ssm-meta-k">{k}</span>
-      <span className={"ssm-meta-v" + (mono ? " mono" : "")}>{v || "—"}</span>
+      <span className={"ssm-meta-v" + (mono ? " mono ssm-meta-v--mono" : "")}>{v || "—"}</span>
     </div>
   );
 }
@@ -73,14 +74,14 @@ export function KVEditor({
     <div className="mcp-kv">
       {rows.map((r, i) => (
         <div key={i} className={"mcp-kv-row" + (noValue ? " keyonly" : "")}>
-          <input
+          <input {...NO_AUTOFILL}
             className="cinput"
             placeholder={keyPlaceholder}
             value={r.k}
             onChange={(e) => patch(i, { k: e.target.value })}
           />
           {!noValue && (
-            <input
+            <input {...NO_AUTOFILL}
               className="cinput"
               type="password"
               placeholder={tr("mcp.kv_value")}
@@ -180,7 +181,7 @@ export function AuthFields({
             <button
               key={m}
               type="button"
-              className={"seg-btn" + (auth === m ? " active" : "")}
+              className={"seg-btn" + (auth === m ? " seg-btn--active" : "")}
               onClick={() => onAuth(m)}
             >
               {tr(AUTH_LABEL[m])}
@@ -194,7 +195,7 @@ export function AuthFields({
             <input
               className="cinput"
               type="password"
-              autoComplete="off"
+              {...NO_AUTOFILL}
               placeholder={tokenStored ? tr("mcp.token_kept") : tr("mcp.token_placeholder")}
               value={token}
               onChange={(e) => onToken(e.target.value)}

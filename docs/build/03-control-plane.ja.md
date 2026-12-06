@@ -201,10 +201,407 @@ Workspace を起こさない。
   送信済みと打刻する。送信には Agent が要るので、flush は runtime を解決する。
 - **コンテナ内のオペレーター**は同じ handler に `/internal/memos` から `AF_MEMO_TOKEN` で届く。
 - **保持**: 送信済みは送信時に消さず 7 日残し、一覧取得時に lazy に掃除する。
+- **キュー**（[decisions/0137](../decisions/0137-message-queues.ja.md) の段 1a）: 設定のある
+  カテゴリ（`GET /api/memo-queues`、`PUT` / `DELETE /api/memo-queues/{categoryId}`）がキューで、
+  テナントのスイッチ（`/api/admin/tenants/{slug}/memo-queues`、既定 off）が off の間は `PUT` を拒む。
+  on にするのはすべての CP がこのバイナリになってから（[06](06-data.ja.md)）。
+  その中のメモは状態を持つメッセージになる。要求が来た面 — Console・トークン面・`/mcp` — は
+  ルートの登録時に決まり、provenance と入るときの状態を決める（`pending` は、Console からの
+  メンバー自身のメモと、キューの `acceptOwnSessions` スイッチが on のときの、中継された
+  `producerOrigin` がちょうど `user` であるトークン面の作成。ほかは `held`で、`/mcp` と、空や未知の
+  origin もそう）。スイッチは `memo_queue.accept_own_sessions`（マイグレーション 0139 と 0124）で、
+  既定は off、書けるのは設定の PUT だけ（省略は off）。スイッチで `pending` になったメッセージは、
+  press と同じく release（ハッシュ・時刻・`release_*` の写し）を記録し、さらに
+  `memo.released_by = 'setting'` を持つ。一覧の答えでは `releasedBy`、release とともに消える。
+  記録された provenance が `workspace`・origin が `user` の pending メッセージへの、スイッチが on の
+  キューの中でのトークン面からの変更は `pending` のまま release を取り直す。更新は呼び出し元の
+  身元を運ばないので、規則が読めるのは記録された origin だけ。下の上限はスイッチが on でも効く。スイッチの変更は既存の行に触れず、`user` セッションが移した plain ノートは作成と同じく入り、held の移動は状態を変えず、すでに pending への press は何も変えない。
+  `POST /api/memos/release` は held を `pending` に
+  全部か無しで移す。1 件ずつ、その行自身への条件付き書き込みで、カードに見せた内容ハッシュも
+  条件にする。設定と解放は Console だけ。トークン面と `/mcp` からは、キューのメッセージを
+  flush も削除もできず、解放済みを編集すると `held` に戻り、キューの改名・統合・削除はできず、
+  キューへの作成には上限がある（16 KiB、`[agent-fleet:` で始まる本文は不可、同じ本文が待って
+  いればそれを返す、1 分 30 件）。
+- **整理（Tidy）**（[decisions/0137](../decisions/0137-message-queues.ja.md) §8、段 5、slice S1）: 「発火の前の整理」の
+  Control Plane 側の核。返答を適用するルートはまだない（dispatcher の自動実行は次の項目）。
+  *設定*: `PUT /api/memo-queues/{categoryId}` は `tidy`（bool、省略は off）と `tidyDestinations`（カテゴリ id、最大 10、
+  重複は除く。各 id は自分のこのキュー以外のキューで、そうでなければ `400 memo_queue_bad_settings`）を受ける。
+  `GET /api/memo-queues` は `tidy`、`tidyDestinations`（キューの設定が消えた id は出さない）、読み取り専用の
+  `noTidyAt`（整理できない Agent を見つけた発火だけが立てる）を返す。メモの答えには `derivedFrom`（元の id）、
+  `sourceProvenance`、`tidyRunId`、`tidyFrom`（`{id, repo, name}`。1 件の作成・更新の答えと、消えたカテゴリでは repo と
+  name が空）、`releasedBy: "tidy"` が加わる。*操作*: モデルの返答は `{"operations":[merge|split|move|keep ...]}`。
+  `control-plane/internal/memotidy` が純粋な検証器で（上限はすべて名前付き定数: 操作は 80 まで、merge の元は 2〜10、
+  split の部分は 2〜5、本文は 1 バイト〜16 KiB、merge の本文と split の部分の合計は元より 1 KiB までしか長くならず、
+  1 回の run が読むメッセージは 40、提示する宛先は 100 まで、1 日 10 回。40 や 100 を超える入力は run 全体を理由 `bad_shape` で `dropped` にする）、1 つでも違反があれば返答全体を拒む。merge と split は plain なテキストノート（ファイル・添付・参照なし）
+  だけで、merge は 1 つのグループの元だけ。グループは（provenance、producer、producer origin）で、`curator` のメッセージは
+  `source_provenance` で読む。*適用*（`memo_tidy.go` の `memoTidyApply`、1 つの `MemoTx`）: 入力のメッセージはすべて、
+  まだそのキューにあり、`pending`（手動のときは `pending` か `held`）で、未送信・未 claim・flush 中でなく、run が読んだ
+  ハッシュのままでなければならない。そうでなければ run は理由 `stale_input` で `dropped` になり何も変わらない。
+  merge と split の元は `superseded` になり、`sent_at`（7 日の掃除が拾うため）と run の id が付く。派生メッセージは
+  `provenance='curator'`、`source_provenance`、元の producer、`derived_from`、元の状態（1 つでも `held` なら `held`）、
+  最も古い `created_at`、`released_by='tidy'`、見た印つき。move は適用時に保存されたキューの設定を読む: キューでない
+  カテゴリならプレーンなノート、`tidy_destinations` にあるキューならそこで `pending`（`held` は `held` のまま）、
+  それ以外のキューなら `tidy_from` つきの `held`。結果にかかわらず入力は見た印がつく（`memo.tidy_seen_hash` = run が
+  読んだハッシュ。あとで編集か移動があればハッシュが変わり、書き込みなしで未見に戻る）。*run の記録*: `memo_tidy_run`
+  （状態は `running`・`applied`・`kept`・`dropped`・`skipped`・`failed`・`undone`。id・ハッシュ・件数だけで本文は持たない）。
+  ユニークインデックスがメンバーごとに `running` を 1 つに制限する。*取り消し*: `POST /api/memo-tidy-runs/{runId}/undo`
+  （Console だけ。トークン面と `/mcp` にはない）は `200 {"run", "restored":[memo], "removed":["id"]}` か、
+  `409 memo_tidy_not_undoable`（`error.blocked: [{"id","why"}]`。`why` は `claimed`（claim 済みか flush 中）、`sent`、
+  `changed`、`gone`、`later_run`、`duplicate_ref`）。全部か無しで、適用済みでない run では `blocked` が空。派生行は削除され、
+  元と移したメッセージは元の状態に戻る（`pending` に戻るのは、保存した release がまだ合い、カテゴリがまだキューのときだけ。
+  そうでなければ `held`、キューでなければプレーンなノート）。run は `undone`。
+  `GET /api/memo-queues/{categoryId}/tidy-runs` は `{"runs":[{id, trigger, state, reason, createdAt, finishedAt, undoneAt,
+  merged, split, moved, held, sourceIds, resultIds, movedIds, undoable, blocked}], "usedToday", "dailyCap"}`（新しい 20 件。
+  `held` は `held` に着いた移動の数）。*ほかの書き込み経路*: superseded の行はロックされたままで、undo 以外では
+  `held` にも `pending` にもならない（store が拒む: `ErrMemoSuperseded`）。手での送信は `409 memo_locked`、設定やカテゴリの
+  削除は送信済みノートにし、派生メッセージはほかと同じに編集・移動・release できる（プレーンなカテゴリからキューへの移動は
+  `held` で入る）。整理のスイッチは壁ではなくガードレール: 返答はワークスペースの中で作られるので、Agent の代わりに答え
+  られるコードは、この上限の中で派生メッセージの本文を選べる。マイグレーションは 0142（SQLite）と 0127（Postgres）。
+- **整理の手動実行**（[decisions/0137](../decisions/0137-message-queues.ja.md) §8、段 5、slice S5。コードは `memo_tidy.go` の
+  `applyTidy`）: `POST /api/memo-tidy/apply`。Console だけ（トークン面と `/mcp` にはない）。Console が `POST /api/chat/ask` で
+  提案をもらってプレビューを見せ、承認すると `{"repo","category","items":[{"id","contentHash"}],"operations":[...]}` を
+  送る。1 回の呼び出しで自動実行のカテゴリ 1 つ。操作は契約のもの（`merge`・`split`・`move`・`keep`、id だけ）。Agent は
+  呼ばず、カテゴリの `tidy` 設定も読まない。items はプレビューが見せたとおりのメッセージで、違うもの（ハッシュ、`pending` か
+  `held` でない、claim 済み、送信済み、flush 中）が 1 つでもあれば、run を作る前に全体を断る。移動先は自動実行と同じ
+  `memoTidyDestinations` が決める（一覧にある移動先、続いてキュー自身のリポジトリのカテゴリ。キュー自身は含めず、最大 100）。
+  呼び出しは `Trigger: "manual"`・`RunID: ""` の `memoTidyApply` なので、効果は自動実行とまったく同じ。答え:
+  `200 {"run", "memos"}`（run は run 一覧と同じ形。memos は置き換え済みになった元、派生メッセージ、移したメッセージ。何も
+  変えなかった run でも同じ）、`409 memo_tidy_stale`（`error.stale` に違うものの id。run は残らない。読み取りと apply の
+  ロックのあいだの変化も同じ答えで、apply が `stale_input` として見つける。こちらは `dropped` の run が残り、入力に見た印がつく）、`400 memo_tidy_invalid`（`error.tidyCode` に
+  検証の code。読めない operations は `bad_shape`。run は `dropped` で記録され入力は見た印がつくが、`bad_shape` は run に
+  届かない）、`409 memo_tidy_busy`（メンバーのもう 1 つの run が実行中）、`404`（自動実行のカテゴリでない、またはそこにない
+  メモ）、`400 bad_request`（items が無い、重複、41 件以上）。*1 日の上限*: 手動の run は上限で断られず、
+  `CountMemoTidyRunsSince` も手動を数えないので、人が押した分は自動実行の 10 回を減らさない（上限はモデル呼び出しを
+  抑えるもので、この経路は呼ばない）。run 一覧には trigger `manual` で出て、取り消しは同じ route。
+- **整理の自動実行**（[decisions/0137](../decisions/0137-message-queues.ja.md) §8、段 5、slice S3。コードは
+  `memo_tidy_run.go` と `memo_dispatch.go` の `fireQueue`）: キューに `tidy` が入るまで、配備先では動かない（入れられる
+  のは Console の設定 PUT だけ）。*tick のどこにあるか*: settle（突き合わせと close）、dispatch、送信、そして dispatch が
+  返したジョブ（wake と整理の run。tick の fire スロットで動く）。dispatch はメンバーごとに、後始末、古い run の引き継ぎ
+  （`takeOverTidy`: ロックなしの読み取りで、期限を過ぎた run があるときだけトランザクション）、続いてキューごとに
+  `fireQueue`（待ちの一番古いメッセージの順）。`fireQueue` の `MemoTx` の中で、`memoWaitingFor` が発火を許したあと、
+  `memoReserveAndClaim` の前に、`tidy` が on で、Agent が整理でき、見ていない `pending` メッセージ（`tidy_seen_hash` が内容の
+  ハッシュと違う）を持つキューは、claim せずに run を予約し（`reserveTidy`、状態 `running`）、ジョブを返す。claim は次の
+  tick。Agent が整理できるとは、動いているワークスペースが今の `GET /sessions` で `queueTidy >= 1` を見せること。止まって
+  いて誰も尋ねていないワークスペースでは、キューの `no_tidy_at` が空であること（ジョブが wake のあとにマーカーを読む）。
+  見ていないものがない、24 時間にそのキューで 10 回予約済み（`memotidy.DailyCap`、メンバーのロックの内側で数える）、
+  Agent が整理できない、のいずれかなら run を作らず、そのまま発火する。「今すぐ実行」は整理しない。*同時に 1 つ*:
+  メンバーの `running` は 1 つ（ユニークインデックス。`tidy` が on のキューは、run が動いている間 `memoWaitingFor` が
+  `tidying` を返し、整理も発火もしない）。1 tick に予約するのは 2 つまで（`memoTidyRunsPerTick`）、超えたキューは次の
+  tick を待つ。`memoTidyTakeoverAfter`（10 分 = 冷たい起動の待ち最大 5 分 + セッション読み取り 15 秒 + 150 秒の呼び出し + 余裕）を過ぎた run は、それに出会った次の
+  tick が理由 `takeover` の `failed` で終え、入力を見た印にする。最初のプロセスの遅い apply は
+  `errMemoTidyNotRunning` になり何も書かない。*入力*: 一番古い `pending` から最大 40 件、本文 96 KiB（`memoTidyTextBytes`）
+  まで。残りは見た印をつけてそのまま発火し、選んだ中に見ていないものがなければ run は予約しない。*ジョブ*（`runTidy`）:
+  送信と同じ keep-alive つきの wake（`wakeAndWait`。`wake` と共有）、`GET /sessions`、続いて `agentLongCallClient` で
+  150 秒（`memoTidyCallWait`）の期限つきの `POST /memos/tidy`、`Content-Type: application/json`: `trigger: "auto"`、上限は
+  10 / 5 / 16384 / 80、古い順の items（`group` は実効的な元の provenance・producer・producer origin ごとに 1 つの数で、派生
+  メッセージは `source_provenance` で読む。`merge` はプレーンなテキストノートだけ、`move` は run がすでに移したものを false）、
+  宛先はキュー自身のリポジトリのカテゴリ（`queue` は true か false）と列挙された `tidyDestinations`（別リポジトリも可）。
+  キュー自身は含めず、最大 100。返答は `memotidy.Parse` と、run の id・送った items・出した宛先の id を渡した
+  `memoTidyApply` を通る。*コード*（ステータスではなく `error.code` で分ける）: 拒否された 200 と `422 tidy_malformed` は
+  `dropped`（理由は拒否のコードか `tidy_malformed`）、`409 tidy_busy`・`503 deny_all_unavailable`・`503 policy_unconfirmed`・
+  `403 route_forbidden`・`403 agent_disabled`・`400 bad_tidy_request` は、そのコードを理由に `skipped`、`502`/`500 tidy_failed`・
+  `504 tidy_timeout`・切れたか失われた呼び出し（`timeout`、`call_failed`）・その他の答え（`agent_error`）は `failed`、wake の
+  あとにマーカーがない・Agent に届かない・wake の失敗は `skipped`（`no_marker`、`agent_unreachable`、`wake_failed`）。apply
+  以外の終わり方はすべて入力を丸ごと見た印にし、メッセージもキューの行も変えないので、次の tick は元のものを発火する。
+  *`no_tidy_at`* を立てるのは、マーカーを見せない動いているワークスペース（`no_refs_at` と同じく毎 tick）、wake のあとに
+  マーカーを読めなかったジョブ、`503 deny_all_unavailable`、マーカーのない Agent への派生メッセージの送信。マーカーを
+  見せる動いているワークスペースが消し（だから `deny_all_unavailable` のあとは次の run でまた立つ）、マーカーを見つけた
+  送信も消す。設定の PUT は触らない。*派生（`curator`）メッセージが送れる*: item は `provenance: "curator"`、
+  `sourceProvenance`、`derivedFrom`（元の数）、元の producer と producer origin を持ち、テキストだけ
+  （`memoCuratorItemProblem` が壊れたものを拒む）。自動の claim は `no_tidy_at` が立っている間それを `pending` に残し、
+  送信は wake のあとにマーカーを確かめ、なければ何も送らない。*待ちの理由*に `tidying` と `no_tidy`（待っているものが
+  すべて派生で Agent が受けられない）が加わる。Console は知らない理由を捨てる。*しきい値のキュー*は N 件で開いたあと、
+  予約が draining にするので、merge で N 件を下回っても残りは発火する。
+- **配信**（decisions/0137 §6、段 1c）: 配信はキューの 1 回の発火。閉じていない配信は 1 つずつ
+  キューの `maxActive` の枠を 1 つ占め、メンバー全体の上限 4 にも数える。
+  `POST /api/memo-queues/{categoryId}/fire`（Console だけ）は 1 つの `MemoTx` で枠を予約し、
+  古い順に `batch` 件までの `pending`（`sent_at` が空、`send_token` が無く、解放ハッシュが内容
+  ハッシュと一致するもの。一致しないものは `held` に戻す）を確保して、`claimed` の配信を 202 で
+  返す。待っているものが無い・空き枠が無い・テナントのスイッチが off・指示が無い・`max_sessions`
+  の上限（動いているセッションと未送信の配信の和）のとき、Agent が拒むメッセージがあるとき
+  （`memo_queue_item_invalid`: 64 KiB を超える本文、21 件以上の添付、4 KiB を超えるパス）は拒む。
+  `enabled` は関係しない。`POST /api/memo-queues/{categoryId}/fire/{memoId}`（#4919）は名前を指定した 1 件
+  だけの同じ操作で、同じ検査を通る。実行できないメモは `memo_queue_memo_not_ready` と理由で断り、
+  ほかのメモに置き換えない。カテゴリにないメモは 404（キューの上限より先に確かめる）。古い
+  レプリカが 404 を返して何も始めないよう、本文ではなく別のルートにしてある。上限は `sending` へ移す書き込みでも membership のロックの下で数え直すので、
+  同じメンバーの 2 つの送信が両方通ることはない。送信は
+  スケジューラの次の tick（§3.7）で行う: スケジュールと同じく起こして待ち、Agent に耐久キー
+  `q_<配信>` を予約し、配信の状態への条件付き書き込みで `sending` に移し、`source: "queue"`・
+  `queue_delivery`・`idempotency_durable` と `~/repos/<repo>` からの新しい worktree でセッションを
+  作る。答えが来れば配信はそのセッション名で `open`、メッセージは `delivered`。create の結果を
+  持たない答え（Agent による本文の拒否や、プロキシのエラー）は、その場で下の abandon の答えで決める。
+  `GET /api/memo-queues/{categoryId}/deliveries` は新しい順に 50 件。セッションの行は
+  `queueDelivery` を、メモは自分を確保した配信（`deliveryId`）を運ぶ。
+  `POST /api/memo-queues/{categoryId}/deliveries/{id}/end`（Console だけ、メンバーシップで絞る）は、
+  open の配信を人の言葉で終える。1 つの `MemoTx` で `open` から `closed` へ、outcome は `ended`
+  （`aborted` ではない。セッションはアーカイブしない）に動かし、act mark なしで retire を待ち状態にするので、
+  retire のパスがセッションの木を止める。答えは配信（200）。すでに closed の配信はそのまま答えるので、
+  2 回目の押下や tick との競合は何も書かない。別メンバー・別キューの配信は `404 not_found`、
+  まだ `claimed` / `sending` のものは `409 delivery_not_open`。
+  **差し戻し**（[decisions/0137](../decisions/0137-message-queues.ja.md) 2026-11-19 追記の B、`memo_defer.go`、
+  `store_memo_defer.go`、migration 0146 / pg 0131）。`POST /internal/memo-deliveries/{id}/defer`（token の面。Agent の
+  `POST /memos/defer` が中継する）は `{session, reason, notBefore, cancel, at}` を受け、依頼を配信に記録するだけ
+  （`defer_reason`・`defer_not_before`・`defer_at` は Agent の時計）。配信が `open` でなければ `409 delivery_not_open`、
+  `session` を指していなければ `409 delivery_not_yours`、キューの batch が 1 で配信のメッセージが 1 件でなければ `409 defer_needs_batch_1`、
+  理由なし・1 KiB 超・`notBefore` が 10 分後から 7 日後の外（既定 1 時間後。境界から 1 分以内は境界へ寄せる）・`at` が
+  この時計から 10 分超ずれていれば `400 bad_defer`。後の呼び出しが置き換え、`cancel` が取り下げる。適用するのは、動いて
+  いる Agent の報告での clean な閉じ（`memoCloseClean`）だけで、閉じる前の tick でロックの外で読む。木のセッションの
+  `lastTurnStartAt` が `defer_at` より後、`POST /memos/pr-snapshot` `{session, since: defer_at}` が `closed` 以外の PR を
+  返す、Agent に `queueDefer` / `queuePRs` が無いか答えが無い、のどれかなら依頼は捨てられ（`defer_result` は `turn`・
+  `pr`・`unread`）、閉じは `clean`。そうでなければ outcome は `deferred` で、`clean` と同じく retire を求める。その retire が
+  `confirmed` になり、その後で読んだ一覧と PR の答えにも後のターンも PR も無いときだけ（`settleDeferred`。`released`・
+  `done`・`fault` は `defer_result` が `released`。どの取り消しも outcome を `clean` に書き直すので、それまで待つ側は
+  実行中と読む）、戻す遷移（`ReturnDelivered`）が `delivery_id` がその配信で状態が `delivered` か `unconfirmed` のメッセージを `pending` に戻す
+  （`sent_at`・`delivery_id` を消し、解放のコピーを書き直し、`not_before` を設定）。前回の解放から 3 回目の差し戻しは
+  `held`（`held_reason` は `deferred`、解放は消える）。キューの別のメッセージが同じ参照を `held` / `pending` /
+  `claimed` で持っていれば、そのメッセージは動かさず `return_blocked` に載せる。ワークスペース停止中の保持報告からの
+  閉じはそうした配信を `open` のまま残し、settle の起動は動いている Agent にしか片付けられない配信として数える。
+  breaker（`RecentTurnDeliveries`）は `deferred` を飛ばす。メッセージは `not_before` を過ぎてから適格
+  （`memoafter.Deferred`、`store.memoNotBeforeSQL`）で、待っているメッセージがすべてそれを待つときキューの待ち理由は
+  `until` 付きの `deferred`。整理はそうしたメッセージを残すだけ。解放（と、`held` を `pending` にする Console の書き込み）
+  は `not_before`・`defer_count`・`defer_reasons` を消す。`POST /api/memo-queues/{categoryId}/deliveries/{id}/return`
+  （Console だけ）は閉じた配信の「キューに戻す」で、同じ遷移で `not_before` と回数を消す。`409 delivery_not_closed`、
+  参照を持つメッセージを示す `409 memo_ref_taken`（何も戻さない）、`409 nothing_to_return`。`returned_at` を記録する。
+  メモは `notBefore` と `deferCount` を持ち、`deferReasons` は `GET /api/memos` にだけ載る（token の面と `/mcp` には
+  載せない。セッションの理由が後のセッションに届かないように）。配信は `defer {reason, notBefore, at, result}`・
+  `returnBlocked`・`returnedAt` を持つ。
+- **開始日時（`startAfter`）**（ADR 0137 の付記 2026-11-22、#4777、`internal/memoafter/startafter.go`）。`memo.start_after`
+  （固定幅の UTC、無しは `""`、移行 0152 / pg 0137）は、メッセージを取れる最も早い時刻。`not_before` と違って中身であり、
+  作成と更新がどの面でも受ける（REST の `startAfter`、`add_memo` / `update_memo` の `startAfter`。オフセット付きの
+  RFC 3339 でなければ `400 memo_start_after_invalid`、過ぎた時刻は外す、60 日先まで、更新では省略で据え置き・`""` で外す）。
+  あるときだけ `memoContentHash` に足し、CHECK 付きの `release_start_after` に写し、承認は消さない。取り出しは両方の時刻を
+  待つ（`memoafter.Waits`、`store.memoNotBeforeSQL`）。待っているメッセージがすべて開始日時を待ち、差し戻されたものが
+  無いとき待ち理由は `until` 付きの `scheduled` で、`detail.scheduled` が数える。整理はそうしたメッセージを残し、
+  どのキューからも出たメッセージでは消える。Agent の中継は、未来の時刻を送ったのに答えに無い作成・更新を「残らなかった」
+  と返す（古い Control Plane）。
+
+- **実行レシピ（`agentKind`・`model`・`effort`・`route`）**（ADR 0137 の付記 2026-11-23、#4845、`internal/memorecipe`）。
+  `memo.recipe`（正規化した JSON。なしは `""`。migration 0156 / pg 0141）がカテゴリの実行設定を項目ごとに上書きする
+  （別のエージェントを指定したメッセージは、カテゴリのモデル・effort・route を引き継がない。支出上限はカテゴリのまま）。
+  作成と更新はどの面でも受ける（REST、`add_memo` / `update_memo`。キュー設定と同じ検査で、外れたら
+  REST では `400 memo_recipe_invalid`（`/mcp` では `isError` のツール結果）。キューのないメモへの指定も同じ。更新では省略で据え置き、`""` で外す）。設定したときだけ
+  `memoContentHash` に足し、`release_recipe` に CHECK 付きで写す。取り出しは実効レシピが同じメッセージだけを
+  バッチにし（最も古い対象が決める）、配信の作成本体はそれを使い、整理は保存されたレシピの違うメッセージをマージせず、
+  継続は自分で書かなければ引き継ぐ。
+
+- **型付きの参照**（[decisions/0137](../decisions/0137-message-queues.ja.md) §4、step 3 の Control Plane 側）。
+  メッセージは作業項目への指し先を持てる。本文は写さない。Agent（step 3b、実装済み）と Console（step 3c）はこの契約の上に作る。
+  - *wire。* `reference` は `{"provider": "github", "key": "acme/app#12", "url": "https://github.com/acme/app/issues/12"}`
+    の object で、無ければ出ない。`POST /api/memos`・`POST /internal/memos`（作成）と、両方の `PATCH`（無ければそのまま、
+    完全な object で設定、`{}` か 3 項目とも空で外す、`null` は無いのと同じ）が読み、`GET /api/memos`・`GET /internal/memos` の
+    各 memo に載る。ホストされた `/mcp` の memo ツール（`add_memo`・`update_memo`）も同じ `reference` を同じ意味と同じ検証で受け取り、`held` で入る。参照を持つメッセージは `text` で、`body` が空でよいのは
+    参照があるときだけ（画像だけは従来どおり）。保存は `memo.ref_provider`・`ref_key`・`ref_url` の 3 列で、無ければ `''`
+    （移行 0138、Postgres は 0123）。
+  - *検証*（`400 memo_ref_invalid`）。3 つそろうか、3 つとも無いか。`provider` は小文字にし、作業項目が知るもの
+    （`github`・`jira`・`bitbucket`）だけ。`key` は `github`・`bitbucket` が `owner/repo#N`（小文字にする。`#N` だけは不可）、`jira` が
+    `PROJ-12`（大文字にする）で、200 バイトまで。`url` は host のある http / https で、空白なし、2048 バイトまで。
+    保存されるのは正規化した形。
+  - *状態と由来は経路のもの*（§3）。Console は `pending`、token 面と `/mcp` は `held` で release の 1 回の押下を待つ。
+    セッションからの参照だけのメッセージも免除しない（ADR の未決 2 は未決のまま）。release の hash（`memoContentHash`）は
+    参照を含め、参照の無いメッセージの hash は従来と同じ。token 面や `/mcp` からの参照の設定・変更・解除は、本文の変更と
+    同じく release 済みを `held` に戻す。Console からの同じ変更は `pending` のまま hash を取り直す。pending の行は
+    `release_ref_*` に写しを持ち、他の内容と同じく CHECK で守られる。
+  - *キューごと・(provider, key) ごとに開いているメッセージは 1 つ。* 開いている = `held`・`pending`・`claimed`（発火できる、
+    または発火中）。`unconfirmed`・`delivered`・`superseded` は閉じている（`unconfirmed` は自動では発火されず、人が見る）ので、
+    同じ項目をまた追加できる。`github`・`bitbucket` の key は大文字小文字を区別せず比べる。強制は、メンバーの lock の中の
+    トランザクションで行う（メンバーの memo 書き込みは既に直列化されるので、SQLite でも Postgres でも複数の Control Plane
+    プロセスをまたいで効く）。検査を飛ばす書き手のために、開いている行への部分 UNIQUE index `idx_memo_open_ref`
+    （membership・repo・category・provider・key）が二重目の守り。
+    - *作成* で、そのキューに既に開いている参照を足しても、エラーにしない。既存のメッセージを `201` でなく `200` と
+      `"existing": true` で返す。何も足さず、token 面の回数制限にも数えない。繰り返しても安全。
+    - *更新* で参照を設定・変更した結果、または別のキューのカテゴリへ移した結果が、開いているものと重なれば
+      `409 memo_ref_duplicate`（どのメッセージが持つかをメッセージに書く）。
+    - *カテゴリがキューになる* とき、同じ参照で両方が開くことになる 2 つのメモがあれば、また *rename で統合* するとき、移す行が
+      残る側の行（または移す行どうし）と重なれば、同じ `409 memo_ref_duplicate` で全体を断り、何も動かさない。どちらを捨てるかは
+      メンバーが決める。送信済みのメモは `delivered` になり数えない。メッセージを `pending` に戻す場合（送られなかった配信が
+      claimed を返す）は、`claimed` も開いているので重ならない。
+  - *発火。* Agent の `POST /sessions` が受ける `queue_delivery.items[]` の item に `"reference": {"provider","key","url"}` が
+    加わる（無ければ出ない。`body` は `""` でありうる）。配信の item が持つ参照がちょうど 1 つのとき、create に
+    `"work_item": {"provider": "github", "key": "acme/app#12"}` も載せる。Agent の `session_create` が作業項目からの起動で
+    既に受け取る object で（title・type・labels は参照が保たないので送らない）、セッションの作業項目のリンクは作業項目の規則に従う。ブランチは Agent の側にある: キューの create はブランチを送らず、Agent が `work_item` からメンバーの命名規則で名前を付ける（[04](04-agent.ja.md) のキューの create）。
+    0 個か 2 個以上なら `work_item` は無く、セッションは Agent の `temp/<slug>` ブランチのままになる。
+  - *マーカー。* Agent が参照を持つ item の prompt を組めるとき、`GET /sessions` が `"queueRefs": 1` を返す（`queueReport` とは
+    別の数で、そちらは 1 のまま）。参照を含む配信は、これの無い Agent には送らない。step 3b より前の Agent には無い。
+    送信は wake のあと、key を予約する前に Agent に尋ねる。無ければ配信は `not_sent` で閉じ、メッセージは元の `pending` に戻り、
+    キューの `noRefsAt` が立つ。立っている間、自動の発火は参照を持つメッセージをそのままにして残りを発火し、「今すぐ送る」は
+    もう一度試し、参照だけが待っているときキューの `waiting` は `{"reason": "no_references"}` になる。動いている Workspace の
+    Agent がマーカーを送ると dispatcher が `noRefsAt` を外す。`noRefsAt` はキューの JSON に `noReportAt` と並ぶ。断られた送信は
+    他の not sent と同じくキューを back-off させる。
+  - *手動送信の文面。* 手動で送るメッセージの参照は `buildFlushMessage` が `作業項目: <key> (<url>)` の行にする。Console 自身の
+    組み立て（`composeMemoMessage`）をそろえるのは step 3c。
+- **前提（`after`）**（ADR 0137 の 2026-11-19 追記 A の step 1、`internal/memoafter`）。メッセージの `after` は、待つ相手となる
+  同じキューのメッセージの id の JSON 配列（`memo.after_ids`、なしは `""`、最大 10）。作成は id か参照のキーを受け取り（キーは
+  書き込みの時点で、そのキューでその参照を持つ `superseded` でない最新のメッセージに解決する）、更新も同じで、なし = 据え置き、
+  `[]` = 外す。全経路（Console、Agent の中継経由のトークン面、`/mcp` の `add_memo` / `update_memo`）で同じ。前提は
+  `(created_at, position, id)` でそのメッセージより前にあり、循環しないこと。それ以外、キューの外のメッセージ、リストを持ったままの
+  別カテゴリへの移動は `400 memo_after_invalid`。リストは `memoContentHash` の一部（空でないときだけ足すので既存の解放は変わらない）で、
+  解放の写し（CHECK 付きの `release_after_ids`）にも入る。*満たされた* は: 配信（手動送信でなく）で `delivered` になり、
+  その配信が `clean` で閉じ、期限超過で retire されておらず、さらに「最初のターンが記録されて悪くなく、PR スナップショットが
+  `none` か `merged`」または「最初のターンが記録されず、スナップショットが `merged`」（`store.AfterDeliverySatisfies`）。**PR
+  スナップショット** は配信に持つ（`pr_snapshot`、`pr_state` = `""`/`waiting`/`none`/`merged`/`closed`/`gone`、`pr_read_at`、
+  `pr_tried_at`、`pr_changed_at`、migration 0145 / pg 0130）。settle パスが、`queuePRs` を送る稼働中の Agent に
+  `POST /memos/pr-snapshot` で聞く（初回は `{session, since: closed_at}`、以後は `{since, prs: [{provider,key}]}` で番号指定）。
+  pending のメッセージが待つ配信ごとに最短 10 分おき（`ListPRSnapshotsDue`）。Agent はセッションのブランチの PR と
+  `started`/`created`/`working` の PR リンクを、`since` より後のプロバイダの答えだけで返す（`branchpr.Cache.FetchSince`）。答えには
+  必ず `X-AF-PR-Snapshot: 1` が付く。`[]` は「PR なし」。エラー、マーカーなし、ヘッダなしの答えは何も決めない。スナップショット前の
+  `404 pr_snapshot_no_session` は `gone`。`none`・`merged`・`closed`・`gone` は確定で、`none` と `gone` はまだ答えのない配信にしか
+  書かれない。開いているキューの pending がすべてスナップショットだけを待ち、枠が空き、ワークスペースが停止しているとき、
+  dispatcher は起こしてよい（`memo_pr_wake`、メンバーごとに 1 時間に 1 回・1 日 24 回まで、24 時間変化のないスナップショットのため
+  には起こさない、監査 `workspace.queue_pr_wake`）。この起動は配信ではないので、1 日の発火数にも `CountMemberWakesSince` にも
+  入らない。メッセージが待つスナップショットが 24 時間変わらなければ 1 回通知する（`memo-queue-pr-stale`）。dispatcher の
+  `ListQueuePendingStats` は同じ規則を SQL で書いて（`store.memoEligibleSQL`）`Count` の横に `Eligible` を数える。`Eligible` が
+  しきい値を開き claim が取る数で、`Count` は drain を続ける。待っているメッセージは枠を使わず、claim（押した場合も）は飛ばす。
+  毎 tick、前提がもう満たされえない pending のメッセージ（aborted・unknown などの clean でない閉じ方、悪い最初のターン、期限超過の
+  retire、マージされずにクローズされた PR（`pr_closed`）、スナップショット前にセッションが消えた（`session_gone`）、閉じてから
+  24 時間たっても最初のターンも PR もない（`no_pr`）、`unconfirmed`、削除、移動、superseded、手動送信）は `held` に戻り、
+  `memo.held_reason`（`{"after","reason","at"}`、`held` を出る書き込みで消える）を持つ。pending になってから `max_task_hours` を
+  超えて待っているものは 1 回通知する（`memo-queue-blocked`）。一覧は held と pending のメッセージに `afterStatus`
+  （`[{id,label,state,reason,prs}]`、`prs` は理由 `pr` と `pr_closed` のとき）と `heldReason` を返す。キューの `waiting` に `prerequisites`（`detail.blocked`）が加わり、
+  `below_threshold` にも `detail.blocked` が付く。sweep は、同じキューの held か pending のメッセージが指す `delivered` を消さない。
+  整理は、前提を持つ・前提になっているメッセージを残すだけ（`keep_only`）。
 
 ## 3.7 バックグラウンドジョブ
 
 いずれも CP 内の goroutine。間隔は env で、`0` は無効化。
+
+- **メッセージキューの配信**はスケジューラの tick（`AF_SCHEDULER_INTERVAL`）に乗るので、
+  `AF_SCHEDULER_INTERVAL=0` ならキューの送信も止まる。各 tick はまず 60 秒以内で片付ける:
+  発火の持ち時間（起動待ちのタイムアウト + 10 分）より古い `claimed` は `not_sent` で閉じる。
+  同じく古い `sending` は Agent の `POST /sessions-idempotency/{key}/abandon` の答えで決める
+  （200 は open、202 は保持、404 `not_created` は `not_sent` で閉じる、503 はその `queueDelivery`
+  を持つセッションを探し、あれば open、無ければ `unknown` で閉じてメッセージは `unconfirmed`、
+  答えが無ければ保持）。`open` は**占有の規則**（下）で決める。
+  Workspace が止まっている間、`sending` は枠を保持する。
+  動いているのに Agent が答えない Workspace や、起動中・停止中の Workspace では何も閉じない。
+  そのあと、キューの送信は最大 2 本まで、tick の並列 4 発火をスケジュールと分け合う。配信の状態の
+  移動はすべてその状態への条件付き書き込みなので、遅れた送信と照合のどちらか一方だけが動く。
+
+  **占有の規則**（[decisions/0137](../decisions/0137-message-queues.ja.md) §6 の表）。
+  `GET /sessions` に `queueReport: 1` を載せる Agent の Workspace では、`open` の配信は、
+  その木（配信のセッションと、`origin == "session"` で `originSession` の連鎖がそこへ着く
+  全セッション。深さを問わない。辿るときに名前を覚えるので循環は終わる）のどれかが
+  保持されている間、枠を持つ: 機械が働いている（`machine`）、人が動く必要がある。運ぶ対話つきで
+  停止中も含む（`person`）、利用上限を待っている。`limited` か予約済みの `rateLimitResumeAt`（`limit`）、
+  `wakers` が 0 でない（`wakers`）、`wakersUnknown` が立っている、または状態が分からない（`unknown`）。
+  木の中のアーカイブ済みセッションは何も保持しない。次の 2 つは保持ではなく理由も残さないが、その
+  読み取りで配信を閉じさせない: アイドルの親がまだ読んでいない子の回答（#4643）と、木のセッション宛てで
+  まだ届いていない peer メッセージ（`pendingPeers`、#5270）。後者は、最新のものを積んだ時刻と、
+  行が報告するセッションの最後のターン終了（明示的な停止で消え、そのときはキュー時刻だけで数える）の
+  遅い方から 15 分まで。そういうメッセージを見た読み取りは clean な読み取りの回数を 0 に戻すので、閉じる
+  には、それの無い読み取りが 2 回続く必要がある。Workspace の停止中は保存した理由だけが効き、配送中の
+  メッセージは理由を残さない。どれにも当たらない読み取りが 2 回続いたとき
+  `clean` で閉じ、セッションがアーカイブされたか Agent の一覧から消えたとき `aborted` で閉じる。
+  読み取りは先に配信へ保存する（`held_by`・`held_session`・`held_seen_at`・`idle_ticks`・
+  `progress_seen_at`）。membership のロックの後ろで書き、clean な読み取りの回数は保存済みの行から
+  数える。読み取りは始める前にデータベースが番号を振り（`read_gen`）、保存済み（`held_gen`）より
+  古い番号の読み取りは断るので、時計は順序を決めない。閉じるのも同じトランザクション。2 回の読み取りの間に作られた watch や、
+  別の Control Plane が保存した新しい読み取りは、これで閉じるのを止める。**Workspace が止まって
+  いる間や Agent が答えない間は、読めた報告だけが答えを変える**: 最後に保持されていた配信は
+  ミラーが何と言っても open のまま、何も保持されていなかった配信は、ミラーがそのセッションの稼働中
+  や運ぶ対話を示さない限り 2 回目の tick でミラーから閉じる。`queueReport` を送らない Agent
+  （別の数を送る Agent も）は、報告のいらない規則のまま（アーカイブ・削除・運ぶ対話なしの停止・
+  2 tick 続けての idle）で、何も retire しない。
+
+  **閉じたら止める。** クリーンな close は同じトランザクションで `retire_pending` を立てる。
+  以後の tick は、それが立った閉じた配信について、Workspace が動いていて `queueReport` を返す間
+  `POST /sessions/{name}/retire` を呼ぶ。終わらせるのは Agent 自身の言葉で、
+  `memo_delivery.retire_result` に残す: `complete: true`（`confirmed`）、root が `released`
+  （retire が始まったあとに人がそのセッションを起動した。もう人のもの）、root の下の一部だけが
+  released で残りは止まっている（`done`）、成功した報告がそのセッションをもう載せていない（`gone`）、
+  409 `retire_not_root`（`fault`。ログに残し、繰り返さない。配信のセッションは必ず root）。
+  404 は確認にならず、503 `retire_wait_cancelled` やタイムアウトは後の tick で繰り返す
+  （Agent は root ごとに 1 度に 1 つの retire しか走らせず、呼び出しが待たされることがある）。
+  止まった Workspace は起こさない。また機械が働き出したセッションも他と同じく retire する
+  （失敗した retire のあとで watch が再発火した場合と見分けがつかないため）。時間では終わらない。
+  読み取りから Agent が retire を始めるまでの間に人が再開したセッションは Agent が守る:
+  エンベロープの `actMark` を報告と一緒に保存し（`memo_delivery.act_mark`。`ObserveDelivery` が残りと
+  一緒に書く）、retire はすべて、判断の元になった報告の `{"ifNoActSince": mark}` を付けて送る。
+  クリーンな close の保存済み報告（動いている Workspace の読み取りも、止まっている Workspace の保存済み報告も）と、
+  overdue の retire の最初の試行時の保存済み報告である。この mark は `memo_delivery.retire_act_mark` に固定され
+  （close か overdue の最初の試行が設定し、progress を見たら消す）、確認できない再試行は毎回同じ値を送る。
+  overdue の配信は open のまま `act_mark` を新しい読み取りで上書きし続けるため。overdue の固定は、判断した
+  報告の世代（`retire_gen`。0 は未固定、固定された mark の 0 は「mark なし」の固定）に対する 1 回の条件付き書込みで、
+  先に新しい報告が保存されたら何も送らず次の tick でやり直す。progress は固定を消し、試行の完了記録も同じ世代で条件付ける。その読み取りのあとに人が起動・入力したセッションは
+  `released`（root）か `done`（root の下）で返り、どちらも従来どおり保留中の retire を終わらせる。
+  `actMark` を送らない Agent には body を付けない。
+  エンベロープの `actIncarnation`（その mark を配った Agent のカウンタの実行を指す識別子。#4265）は mark と一緒に保存し
+  （`memo_delivery.act_incarnation`）、一緒に固定し（`retire_act_incarnation`。progress で一緒に消える）、retire の body に
+  `{"ifNoActSince": mark, "actIncarnation": id}` として載せる。保存した識別子が無い（古い Agent、またはアップグレード前の行）
+  ときは載せず、従来どおり。Control Plane は組を保存して送るだけで、固定した組は Agent が再起動しても mark と同じく固定の
+  まま。Agent がセッションごとに判断する（現在の実行で記録された人の操作は、以前の実行の一覧より後）。古い Control Plane が
+  同じ DB にいると、古いほうは `act_mark` だけを書いて識別子を書かないので組が食い違いうるが、Agent は同じ規則で読む
+  （最悪でも従来どおり番号で比べる）。
+  `aborted` の close は何も retire しない。
+
+  **Overdue。** キューの `maxTaskHours`（1〜72、既定 12）より長く open の配信には `overdue_at` を
+  付け、メンバーへ通知を 1 件出す（kind `memo-delivery-overdue`、`EventID` は
+  `memo-overdue-<配信>` なので 2 つの Control Plane でも 1 回）。Agent が報告するかどうかにかかわらず
+  全配信が対象。Overdue だけでは何も空かない。報告が読めて、木のどのセッションも 1 時間
+  進捗を見せなかった（busy の行で進捗が新しい、または `busyProgressLapse` より若い
+  バックグラウンドジョブ）ときに木を retire し、Agent が確認する（`retired_at`。あとで進捗が
+  見えたら消す）まで tick ごとに繰り返す。枠は、報告が木に何も保持が無いと言った時点で通常の規則が
+  空ける。人の返事を待つセッションは設計どおり占有のまま。配信のセッションの最初のターン
+  （`queueTurn`）は、現れたときに配信へ写す。配信の DTO には `heldBy`・`heldSession`・
+  `overdueAt`・`firstTurn` が付く。
+
+  **dispatcher**（[decisions/0137](../decisions/0137-message-queues.ja.md) §6・§7。settle のあと、
+  tick のキュー用 2 枠のうち settle の送信が残した分で、45 秒の持ち時間で動く）。「今すぐ送る」と
+  同じ `memoReserveAndClaim` を membership の行のロックの下で通してキューが自分で発火するので、
+  2 つの Control Plane が空き枠より多く確保することはなく、条件はすべて保存した状態から読む
+  （メモリには持たない）。発火するのは、テナントのスイッチが on で、`enabled`、`paused` でなく、
+  開いていて、`pending` があり、同じ agent kind のキューに属するセッションで利用上限を待っているもの
+  （`held_by = limit`）がメンバーに無いとき。**開く条件**: 常時、窓（`openCron` が直近 `openMinutes`
+  以内に当たっている。IANA ゾーン `tz`、空なら UTC）、閾値（`openAfter` 件が pending で、1 分間
+  何も追加・リリースされていない。そのあと pending が空になるまで `draining` を行に残す）。**上限**:
+  `maxFiresPerDay`（既定 20、1〜200）は直近 24 時間に作った配信を数え、claim の中で読む。決済だけの
+  起こしも含む。**順序**: 最も長く待つメッセージを持つメンバー、メンバーの中では最も古い
+  メッセージのキュー、1 ラウンドにつきメンバー 1 発火。**バックオフ**: 未送信で閉じた配信（Agent が拒否、起こしに失敗、
+  上限に当たった）があるとキューは待つ。5 分から始め、続くたびに倍にして 4 時間まで。キューの新しい
+  配信から読む。**サーキットブレーカー**: 最初のターンが
+  記録されていて、最後の再開（`breaker_after`）より後に作られた直近 2 つの配信が、どちらも失敗・
+  中断・クリーンな終わりなしの 1 分以内の終了だったとき、キューを止め（`paused`・`paused_reason`）、
+  1 回だけ通知する（`memo-queue-paused`）。`POST /api/memo-queues/{id}/resume` で戻す。一時停止が止める
+  のは自動の発火で、「今すぐ送る」は止めない。**`queueReport` を送らない Agent** には自動では
+  発火しない: 動いている Workspace は読んで `no_report_at` を立て（キューの DTO に出る）、止まって
+  いるものは読まない。自動で撃った配信（`memo_delivery.auto`）は起こしたあとに確かめ、報告が無ければ
+  メッセージを戻す。**pending があるのに何も始まらない理由**:
+  `GET /api/memo-queues` はキューごとに `waiting: {reason, until?, detail?}` を足す（実行できるとき、
+  待っているものが無いとき、古い CP からは無い）。保存はしない。発火してよいかを決める関数は
+  `memoWaitingFor`（`memo_dispatch.go`）の 1 つで、dispatcher は membership のロックの中で、一覧は
+  ロックを取らない `MemoRead` で呼ぶ。理由はこの順に調べ、最初に当てはまったものを返す:
+  `tenant_off`、`disabled`、`no_report`、`paused`、`window_closed`（`until` = 窓の次の開始。キューの
+  タイムゾーン）、`below_threshold`（`detail.needed`・`detail.waiting`）、`quiet_minute`（`until` =
+  静かな 1 分の終わり）、`daily_cap`（`until` = 直近 24 時間の数が上限を下回るまでに古い実行が抜ける時刻）、
+  `backoff`（`until` = バックオフの終わり）、`usage_limit`（`detail.agentKind`）、`no_place`
+  （`detail.by` = `category` か `member`）。セッション数のクォータ不足はこの中に入らない。**決済だけの起こし**: pending があるキューの全枠が、止まった Workspace の
+  `sending` か、retire を待つ overdue の配信で埋まっているとき、Workspace を起こす（tick の発火枠の
+  1 つで、キューごとに 10 分に 1 回まで、Workspace ごとに tick に 1 回まで。tick の送信がキューの枠を
+  使い切っていても起こす）。結果 `wake` の閉じた配信として記録し、その日の発火に数え、一覧には出さない。
+  **通知**（それぞれ `EventID` で 1 回）: `memo-queue-paused`、`memo-queue-waiting`（全枠が人の返事待ちの
+  セッションで埋まっている。配信の組ごと）、`memo-delivery-unconfirmed`。**ロックの後ろでの再確認**: 自動発火の claim と決済の起こしの記録は、
+  テナントの行を取り（スイッチを off にする側はそれを待つ）、スイッチ・キュー（`enabled`・`paused`・上限）・
+  未送信のバックオフ・利用上限を membership のトランザクションの中で読み直すので、tick が先に読んだ
+  ものでセッションが始まることはない。利用上限は `memo_delivery.limit_kinds`（木のどのセッションでも
+  上限待ちのものの kind。最も強い理由だけを持つ `held_by` とは別に持つ）を読むので、上限待ちの親に
+  動いている子がいても kind は保持され、kind を変えたキューは古い kind に止められない。ブレーカーの
+  pause も現在の `breaker_after` から membership のトランザクションで決め、resume も同じ中で行うので、
+  resume より前の失敗で決めた pause が後から入ることはない。`draining` は pending が 0 になる
+  トランザクションの中で終わる（`MemoTx` は commit の前に確かめる）ので、空の瞬間のあとに足した
+  メッセージは新しいバッチになる。pause は、メッセージが残る間 draining を残し、resume で続きを流す。
+  **起こしの上限など**: 決済の起こしは 1 tick に最大 2 つ（tick はそれを待つ）、同じ Workspace は、
+  どのキューが頼んでも 10 分に 1 回まで（メンバー単位で、membership のロックの中で数える）。最後の
+  pending を claim して drain を終わらせたバッチが未送信で戻ったときは、キューを draining に戻す
+  （`memo_delivery.drain`）ので、通り越した閾値をまた待つことはない。配信が閉じたあとに最初のターンが
+  見えたセッション（先にアーカイブ・停止した）は、閉じてから 1 日、閉じた配信へ写すのでブレーカーが
+  数える。届いた配信は試す前に、パスの期限を引き継がない context で `turn_tried_at` を付け（このパスには 20 秒の専用の持ち時間がある）、最も前に試したものから順に読むので、いつまでも埋まらない 50 件が残りを止めることはない。最初のターンを見る前に削除されたセッションは読むものが無く、その配信は数えない。drain の印は共通の claim が付けるので、手動の発火で最後のバッチが戻っても drain は戻る。**idle の
+  回数と `gone`**: 2 回目の clear は、保存済みの行自身が clear（`held_by` が空）のときだけ数えるので、
+  古い Control Plane の idle の回数が 1 回の clear で閉じさせることはない。保留中の retire が `gone` で
+  終わるのは、閉じたあとに行った読み取りのときだけ（tick のキャッシュに root が無いときは読み直す）。
+  **削除ガード**: 有効な
+  キューはスケジュールと同じようにリポジトリの削除を止める（`schedule_in_use`）。**版が混在するとき**:
+  古い Control Plane は自分では発火せず、その設定 PUT は新しい列を 1 つも書かないので、設定も状態も
+  （一時停止も）そのまま残り、古い版が作ったキューは今までの既定値（常時開・1 日 20 回）になる。新しい
+  Control Plane の PUT は設定を置き換え、状態には触れない。
 
 - **reaper（idle-stop）** — `AF_IDLE_SWEEP_INTERVAL`（1 分）。**既定で有効**: セッションは 1 時間で
   （`AF_SESSION_IDLE_TIMEOUT`）、人の判断待ち — 質問・プラン承認・許可 — のセッションは

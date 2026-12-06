@@ -3,9 +3,11 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
 import { ToastProvider } from "../ui/ToastProvider.tsx";
+import { LaunchDeliveryRecovery } from "../features/repos/LaunchDeliveryRetry.tsx";
 import { ConfirmProvider } from "../ui/ConfirmProvider.tsx";
 import { PaneHoverProvider } from "../lib/panehover.tsx";
 import { wireViewport } from "./viewport.ts";
+import { listenPushOpen } from "../lib/sessionDeepLink.ts";
 import { registerShareSW } from "../features/memo/share.ts";
 import { consumePopoutBoot } from "../features/panes/popout.ts";
 import "@vscode/codicons/dist/codicon.css";
@@ -22,6 +24,7 @@ import "../features/browser/browser.css";
 import "../features/sessions/sessions.css";
 import "../features/repos/repos.css";
 import "../features/project/project.css";
+import "../features/terminals/terminals.css";
 import "../features/files/files.css";
 import "../features/scm/scm.css";
 import "../features/viewer/viewer.css";
@@ -29,6 +32,7 @@ import "../features/chat/chat.css";
 import "../features/mirror/mirror.css";
 import "../features/memo/memo.css";
 import "../features/schedules/schedules.css";
+import "../features/memory/memory-rail.css";
 import "../features/usage/usage.css";
 import "../features/settings/settings.css";
 import "../features/keys/keys.css";
@@ -44,10 +48,12 @@ consumePopoutBoot();
 // Install the Web Share Target service worker so the installed PWA can receive shares
 // from Android's share sheet into the memo queue (docs/log/21 image attachments). Best-effort.
 registerShareSW();
+listenPushOpen();
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <ToastProvider>
+      <LaunchDeliveryRecovery />
       <ConfirmProvider>
         <PaneHoverProvider>
           <App />

@@ -43,6 +43,7 @@ func TestMemberOriginWireVector(t *testing.T) {
 // The CP signs exactly these routes, and each is a relayed route of the real mux.
 func TestMemberOriginRoutesAreTheMemberWrites(t *testing.T) {
 	want := []string{
+		"GET /api/mcp-elicitations",
 		"POST /api/agents/memory-consolidation/proposals/approve",
 		"POST /api/agents/memory-consolidation/proposals/reject",
 		"POST /api/agents/memory-consolidation/proposals/retry",
@@ -50,15 +51,20 @@ func TestMemberOriginRoutesAreTheMemberWrites(t *testing.T) {
 		"POST /api/agents/memory-review/runs/revert",
 		"POST /api/agents/memory/af-import",
 		"POST /api/agents/memory/auto-sync",
+		"POST /api/agents/memory/entries/document-restore",
+		"POST /api/agents/memory/entries/document-retarget",
 		"POST /api/agents/memory/entries/lint-terms",
 		"POST /api/agents/memory/entries/member-save",
 		"POST /api/agents/memory/entries/pin",
 		"POST /api/agents/memory/entries/project-move",
 		"POST /api/agents/memory/entries/purge",
 		"POST /api/agents/memory/entries/revert",
+		"POST /api/agents/memory/entries/supersede-document",
 		"POST /api/agents/memory/import",
 		"POST /api/agents/memory/import/apply",
 		"POST /api/agents/memory/snapshots",
+		"POST /api/connections/unusable/remove",
+		"POST /api/mcp-elicitations/answer",
 		"PUT /api/env/ui-prefs",
 	}
 	var got []string
@@ -152,6 +158,53 @@ func TestRelaySignsOnlyMemberWrites(t *testing.T) {
 		if s.mark != "" {
 			t.Fatalf("%s went out with a mark %q", s.path, s.mark)
 		}
+	}
+}
+
+// The list of held MCP calls is a signed read (#5315): the Console's GET has no content type, and
+// the mark covers the Agent's path and an empty body. A cross-origin page is still refused.
+func TestRelaySignsTheHeldCallsRead(t *testing.T) {
+	var marks []string
+	proxy, res, _, cleanup := newFSProxyTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		marks = append(marks, r.Header.Get(memberOriginHeader))
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer cleanup()
+	t.Setenv(memberOriginKeyVersionEnv, "")
+	get := func(h map[string]string) int {
+		req := httptest.NewRequest(http.MethodGet, "https://console.example/api/mcp-elicitations", nil)
+		req.Header.Set(memberOriginHeader, "v1.forged.byTheBrowser")
+		for k, v := range h {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		proxy.rest(rec, req, res)
+		return rec.Code
+	}
+	if got := get(map[string]string{"Sec-Fetch-Site": "same-origin"}); got != http.StatusOK {
+		t.Fatalf("the Console's read: %d", got)
+	}
+	if got := get(map[string]string{"Sec-Fetch-Site": "cross-site"}); got != http.StatusForbidden {
+		t.Fatalf("a cross-site read: %d", got)
+	}
+	// A read with a body is not what is signed.
+	{
+		req := httptest.NewRequest(http.MethodGet, "https://console.example/api/mcp-elicitations", strings.NewReader(`{"a":1}`))
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		rec := httptest.NewRecorder()
+		proxy.rest(rec, req, res)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("a read with a body: %d", rec.Code)
+		}
+	}
+	if len(marks) != 1 {
+		t.Fatalf("%d requests reached the Agent, want 1", len(marks))
+	}
+	pub := memberOriginKey(proxy.mgr.tokenSignMaster(), 1).Public().(ed25519.PublicKey)
+	c := decodeMark(t, pub, marks[0])
+	sum := sha256.Sum256(nil)
+	if c.Method != "GET" || c.Path != "/mcp-elicitations" || c.BodySHA256 != hex.EncodeToString(sum[:]) || c.Subject != "user1" {
+		t.Fatalf("claims %+v", c)
 	}
 }
 

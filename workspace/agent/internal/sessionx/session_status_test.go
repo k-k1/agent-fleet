@@ -652,3 +652,40 @@ func TestCodexCompactHooksMarkWithoutTouchingState(t *testing.T) {
 		t.Fatal("UserPromptSubmit left a stale compaction mark open")
 	}
 }
+
+func TestQueuedPolledFailuresAfterContinuationHaveDistinctOutboxIDs(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := session.Meta{Name: "s-queue-failures", Dir: t.TempDir(), Kind: session.KindAgy, QueueDelivery: "delivery"}
+	session.WriteMeta(m)
+	sid := session.UUID(m.Dir, m.Name)
+	for i := 0; i < 2; i++ {
+		rev := status.PersistRev(sid, "working")
+		status.RecordTurnEnd(sid)
+		status.RecordTurnEndFailure(sid, rev, "executor failure")
+		at, _ := status.SettleObservedFailure(sid, rev)
+		RecordSessionNotificationWithTurnEnd(sid, "working", agents.StateFailed, "executor failure", at)
+	}
+	events := notice.List()
+	if len(events) != 2 || events[0].Kind != "turn-failed" || events[1].Kind != "turn-failed" || events[0].ID == events[1].ID {
+		t.Fatalf("outbox events = %+v", events)
+	}
+	// The meta carries no queue origin, as when Put's own metadata read fails: the event must
+	// still name auto-run, or the push switch for the wrong row decides it.
+	for _, e := range events {
+		if e.OriginRoot != notice.OriginRootAutorun || e.OriginChild {
+			t.Fatalf("turn-failed origin = (%q, %v), want (autorun, false)", e.OriginRoot, e.OriginChild)
+		}
+	}
+}
+
+func TestQueuedManagedFailureDoesNotUseTerminalFailureID(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := session.Meta{Name: "managed-failure", Dir: t.TempDir(), Kind: session.KindAgy, Driver: session.DriverManaged, QueueDelivery: "delivery"}
+	session.WriteMeta(m)
+	sid := session.UUID(m.Dir, m.Name)
+	RecordSessionNotificationWithTurnEnd(sid, "working", agents.StateFailed, "failure", "2026-11-27T11:00:00Z")
+	events := notice.List()
+	if len(events) != 1 || events[0].Kind != "answer-ready" {
+		t.Fatalf("events = %+v", events)
+	}
+}

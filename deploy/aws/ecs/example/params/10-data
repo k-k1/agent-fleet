@@ -1,0 +1,6 @@
+# 10-data — EFS and RDS. Every parameter has a default.
+#
+# delete: removing this stack removes the data. retain: it survives, and the stack name must be
+# at most 37 characters (the EFS backup vault name stops at 50). Decide before the first build.
+Persistence=delete
+DbInstanceClass=db.t4g.micro

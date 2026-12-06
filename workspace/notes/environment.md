@@ -96,7 +96,8 @@ a **cgroup v2** container: read *your own* numbers from inside and do NOT trust 
   Terminal session exists has no env-gate plugin mode, so it runs without the variable.
   Whenever `$AF_WORK_DIR` is actually empty (a directory that could not be created, or that
   opencode case), use
-  `mkdir -p ~/.af-work/"$(basename "$(git rev-parse --show-toplevel)")"` and remove it when the
+  `mkdir -p ~/.af-work/"$(basename "$PWD")"` (the working directory's base name; a space has no git, so
+  `git rev-parse --show-toplevel` fails there) and remove it when the
   task is done (an unmarked directory is kept at boot but offered for deletion in Settings >
   Machine). The name is the session's slug and a rename changes only the title, so the directory
   never moves. One directory
@@ -104,7 +105,7 @@ a **cgroup v2** container: read *your own* numbers from inside and do NOT trust 
   `~` were measured at 190+ unowned directories in one home. Not `/tmp` (shared by every session,
   wiped on restart) and not `~/.cache`, which is for tools' own caches.
   **`~/.af-work` is throwaway, never a place for files to keep** — tell members to keep their own
-  files elsewhere (`~/repos`, or a folder of their own in home). The boot prune, which also runs once a day, removes only
+  files elsewhere (`~/repos` for code; for work with no repository, a space under `~/spaces/<folder>`, which Recreate keeps but Clean home deletes). The boot prune, which also runs once a day, removes only
   orphaned directories (and those of sessions archived 7+ days ago) the Agent marked
   (`.af-session-workdir`), logs each path, and leaves unmarked ones for the member to remove from Settings > Machine.
 - **Reclaiming cache space** (all regenerable; the next build or install is slower once):
@@ -113,6 +114,20 @@ a **cgroup v2** container: read *your own* numbers from inside and do NOT trust 
   `ps -eo pid,args` for `go build`/`go test`/`npm ci` first, since they share these caches.
   The user can do the same from Settings > Machine > Tool caches, which refuses while a
   build is running.
+  The Agent also trims `~/.cache/go-build` by itself when home has less than 15% free: entries
+  unused for more than 24 h go, oldest first, until 20% is free; nothing used in the last day is
+  touched, and a cache on `/scratch` is skipped. The member's switch is Settings > Machine > Tool
+  caches > "Trim the Go build cache when home runs low" (on by default).
+- **Go builds run with `GOFLAGS=-trimpath`** (set in the image), so worktrees at different paths
+  share `~/.cache/go-build` entries instead of each adding its own copy. Anything that needs a
+  source file's real path at run time must not use `runtime.Caller` (under `-trimpath` it returns
+  a module-relative path); walk up from the working directory instead. An exported `GOFLAGS`
+  replaces the default (append `-trimpath` yourself); one set with `go env -w GOFLAGS=…` is
+  shadowed by it, so `go env GOFLAGS` shows what a build really uses.
+  To get real paths back (a debugger, a stack trace you need to open), run that command with
+  `GOFLAGS=` or add `-trimpath=false`. Entries already in `~/.cache/go-build` from before this
+  default were built untrimmed and stay until Go's own 5-day trim, the Agent's low-space trim, or
+  a manual `go clean -cache` (Settings > Machine > Tool caches); only new builds share.
 - N worktrees means N copies of every per-project dependency tree unless the ecosystem shares one
   (Go, Gradle/Maven and Cargo do; **npm does not** — 300 MB+ per worktree). Sharing a
   `node_modules` between worktrees has its own hazards: `/usr/local/share/agent-fleet/notes/worktrees.md`.

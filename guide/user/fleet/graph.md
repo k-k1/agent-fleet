@@ -7,83 +7,68 @@ source_of_truth: "The Console's fleet graph pane"
 
 English | [日本語](graph.ja.md)
 
-The fleet graph shows on one figure which session started which, what passed between them, and when each was working, waiting or stopped.
-The sessions overview is a snapshot of now; this is how it got there.
+Use the fleet graph to see when sessions ran, waited, or stopped, and to trace their relationships and events. The sessions overview shows current state. The graph adds a timeline, with one lane per session and the current time at the right edge of the default view.
 
-## How it works
+## Open the fleet graph
 
-| What you do | What appears on screen |
+Use any of the following options:
+
+- Select **Graph** in the sessions overview header. Select **List** in the graph header to return to the overview in the same pane.
+- Press the leader keys `g f`.
+- Select **Open the fleet graph** in the command palette.
+
+Ctrl (⌘)-click or middle-click **Graph** or **List** to open it in a separate pane.
+
+![The fleet graph with session names and states on the left, timeline lanes on the right, and arrows linking sessions](../../assets/fleet-graph-en-light.webp)
+
+## Navigate the timeline
+
+The default view covers the last 24 hours. The time scale stays at the top while scrolling.
+
+| Action | Controls |
 |---|---|
-| Open the fleet graph | One lane per session on a time axis, with now at the right edge |
-| Move along or widen the time axis | Past lanes and the arrows between sessions can be followed |
-| Click a lane's name | That session opens beside the graph |
+| Pan to an earlier or later time | Header arrows, horizontal scroll, or drag |
+| Change the time range | Header zoom buttons or a two-finger pinch on mobile |
+| Return to the last 24 hours | Reset button in the header |
+| Move between lanes | Vertical scroll |
 
-## Open it
+## Session lanes
 
-Use any of these:
+The left column displays each session's agent icon, name, and state chip. Select the name to open the session beside the graph. Clicking the lane itself is safe while dragging because it does not open the session.
 
-- **Graph** in the sessions overview's header (the same pane switches; **List** in the graph's header switches back)
-- The leader keys `g f`
-- **Open the fleet graph** in the command palette
-
-Ctrl (⌘)-click or middle-click on Graph or List opens it in another pane instead.
-
-![The fleet graph: session names and state chips on the left, lanes on a time axis on the right, child lanes drawn under their parents and arrows between sessions](../../assets/fleet-graph-en-light.webp)
-
-## Move in time
-
-It starts on the last 24 hours.
-
-| To do this | Use |
+| Lane appearance | State |
 |---|---|
-| Move into the past or towards now | The arrows in the header. Scroll sideways or drag on the figure |
-| Narrow or widen the window | The zoom buttons in the header. On a phone, pinch with two fingers |
-| Return to the last 24 hours | The reset button in the header |
-| Move up and down the lanes | Scroll vertically |
+| Solid line with a colored activity band that pulses at the right edge | Running, including Working, Waiting on you, and Idle |
+| Dotted line from × to the right edge | Stopped and resumable |
+| Line ending in × | Archived or deleted |
+| Multiple intervals in one lane | Stopped and resumed |
 
-The time scale stays at the top however far you scroll.
+Lanes missing from the list display **Stopped — resumable**, **Archived — restorable**, or **Gone**. The × tooltip identifies when the system detected the stop. This time can be later than the actual stop time.
 
-## Read a lane
+## Session relationships and events
 
-The left column holds the agent kind's icon, the session's name and its state chip.
+A child session, fork, or handoff appears directly below its parent. A line connects the parent lane to the point at which the new session started. Select **Collapse child sessions** on the parent to hide its descendants. The **+N** badge counts hidden sessions.
 
-| How the lane looks | What it means |
+If the parent is outside the visible range or no longer exists, the lane displays "Parent lane … isn't drawn in this figure".
+
+| Arrow | Event |
 |---|---|
-| A solid line with a coloured band (working, waiting on you, idle) | Running. It pulses at the right edge |
-| A dotted line from an × to the right edge | Stopped. It can be resumed |
-| It ends in an × | Archived or deleted |
-| Several stretches on one lane | A session that was stopped and resumed |
+| Spawned, forked, handoff | Session creation |
+| Instruction, report | An instruction or its report |
+| Session-to-session message | A [message between sessions](messages.md) with its type, such as request or question |
+| Short arrow with a dot at the tip | An external event, identified by color and label: conversation, user, scheduled execution, Discord bridge, Slack bridge, or auto-resume |
 
-- A lane no longer in the list shows **Stopped — resumable**, **Archived — restorable** or **Gone**
-- The × is when the stop was **noticed**. It can be later than the session actually stopped, and its tooltip says so
-- Only the **name** opens the session. Clicking the lane opens nothing, so dragging the figure never opens a session by accident
+Select an arrow to open its conversation or lane.
 
-## Read families and arrows
+## Historical data
 
-- **A session started from another session** (a child session, a fork, a handoff) is drawn right under its parent's lane, with a line from the parent to where it was born
-- **Collapse child sessions** on the parent's row hides its descendants. The number hidden shows as "+N"
-- When the parent is outside the window or gone, the lane says "Parent lane … isn't drawn in this figure"
-
-Arrows are what passed between sessions.
-
-| Arrow | What passed |
-|---|---|
-| Spawned, forked, handoff | A new session was born |
-| Instruction, report | An instruction, and its report |
-| Session-to-session message | A [message between sessions](messages.md), with its kind (request, question and so on) |
-| A short arrow with a dot at its tip | Something that came from outside the sessions: a conversation, a person, a scheduled execution, the Discord bridge, the Slack bridge or auto-resume, told apart by colour and label |
-
-Clicking an arrow opens its conversation or lane.
-
-## Look into the past
-
-- **Archived** in the header shows or hides archived lanes. In this figure they are shown from the start
-- Stopped sessions are always drawn
-- Far enough back, a line marks the edge of what is kept. There are three: where activity bands and arrows end, where lineage ends, and where only the outline of births and ends is left
-- A stretch with nothing drawn still keeps its axis and controls, so you can come back from it
+- Use **Archived** in the header to show or hide archived lanes. The graph shows them by default.
+- Stopped sessions are always visible.
+- The graph marks three retention boundaries: the end of detailed activity bands and arrows, the end of parent-child history, and the end of approximate start and end positions.
+- The timeline and controls remain available in ranges with no recorded data, so you can navigate back.
 
 ## Related
 
-- [See every running session](overview.md)
+- [View sessions as cards](overview.md)
 - [Start child sessions from a session](child-sessions.md)
 - [Hand off to another session or agent](../sessions/handoff.md)

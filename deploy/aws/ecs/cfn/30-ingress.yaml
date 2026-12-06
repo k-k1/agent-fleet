@@ -312,6 +312,10 @@ Parameters:
     Default: "off"
     AllowedValues: ["off", "on"]
     Description: on = AF_PROVIDED_ROUTES=1 (ADR 0129), the route role and the internal CP path. PARAMETERS.md.
+  ModelRouteCeiling:
+    Type: String
+    Default: ""
+    Description: AF_MODEL_ROUTE_CEILING, the operator's credential ceiling (ADR 0138 D9). Empty = none. A bad value stops the CP. PARAMETERS.md.
   SessionTtl:
     Type: String
     Default: ""
@@ -341,6 +345,10 @@ Parameters:
     Type: String
     Default: ""
     Description: "AF_WS_IDLE_TIMEOUT; empty = default. PARAMETERS.md"
+  ClaudeKeepTelemetryGates:
+    Type: String
+    Default: ""
+    Description: "AF_WS_CLAUDE_KEEP_TELEMETRY_GATES; 1 keeps claude's DISABLE_TELEMETRY and CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC set (no MCP skills, no Remote Control); empty = off. PARAMETERS.md"
   PresenceIdleTimeout:
     Type: String
     Default: ""
@@ -412,6 +420,23 @@ Parameters:
     Default: "off"
     AllowedValues: ["off", "on"]
     Description: "on = AF_REMOTE_ENGINE_TOKEN from SSM remote-engine-token. PARAMETERS.md"
+  WebPush:
+    Type: String
+    Default: "off"
+    AllowedValues: ["off", "on"]
+    Description: "on = AF_WEB_PUSH=true, with the VAPID key from SSM web-push-vapid-key. PARAMETERS.md"
+  WebPushSubject:
+    Type: String
+    Default: ""
+    Description: "AF_WEB_PUSH_SUBJECT (mailto: or https:); read only with WebPush=on. PARAMETERS.md"
+  WebPushEndpointHosts:
+    Type: String
+    Default: ""
+    Description: "AF_WEB_PUSH_ENDPOINT_HOSTS; read only with WebPush=on; empty = default. PARAMETERS.md"
+  NotificationDrainInterval:
+    Type: String
+    Default: ""
+    Description: "AF_NOTIFICATION_DRAIN_INTERVAL; read only with WebPush=on; empty = default. PARAMETERS.md"
 
 Rules:
   McpOAuthNeedsMcp:
@@ -425,6 +450,12 @@ Rules:
     Assertions:
       - Assert: !Not [!Equals [!Ref CustodianKmsKeyArn, ""]]
         AssertDescription: WorkspaceDekRandom=on needs CustodianKmsKeyArn (AF_KEY_CUSTODIAN=kms).
+  # The CP runs with Web Push off (and a warning) when the contact is empty; fail the deploy instead.
+  WebPushNeedsSubject:
+    RuleCondition: !Equals [!Ref WebPush, "on"]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref WebPushSubject, ""]]
+        AssertDescription: WebPush=on needs WebPushSubject (AF_WEB_PUSH_SUBJECT).
 
 Conditions:
   HasWorkspaceSubnets: !Not [!Equals [!Ref WorkspaceSubnets, ""]]
@@ -458,9 +489,11 @@ Conditions:
   McpOAuthOn: !Equals [!Ref McpOAuth, "on"]
   HasMcpTrustedHosts: !Not [!Equals [!Ref McpOAuthTrustedHosts, ""]]
   ProvidedRoutesOn: !Equals [!Ref ProvidedRoutes, "on"]
+  HasModelRouteCeiling: !Not [!Equals [!Ref ModelRouteCeiling, ""]]
   HasSessionIdleTimeout: !Not [!Equals [!Ref SessionIdleTimeout, ""]]
   HasInteractionIdleTimeout: !Not [!Equals [!Ref InteractionIdleTimeout, ""]]
   HasWsIdleTimeout: !Not [!Equals [!Ref WsIdleTimeout, ""]]
+  HasClaudeKeepTelemetryGates: !Not [!Equals [!Ref ClaudeKeepTelemetryGates, ""]]
   HasPresenceIdleTimeout: !Not [!Equals [!Ref PresenceIdleTimeout, ""]]
   HasBackgroundHoldMax: !Not [!Equals [!Ref BackgroundHoldMax, ""]]
   HasWorkspaceStartDeadline: !Not [!Equals [!Ref WorkspaceStartDeadline, ""]]
@@ -478,6 +511,10 @@ Conditions:
   GithubLoginSecretOn: !Equals [!Ref GithubLoginSecret, "on"]
   ComfyApiKeyOn: !Equals [!Ref ComfyApiKey, "on"]
   RemoteEngineTokenOn: !Equals [!Ref RemoteEngineToken, "on"]
+  # Web Push: the optional knobs mean something only while the switch is on (the CP ignores them otherwise).
+  WebPushOn: !Equals [!Ref WebPush, "on"]
+  HasWebPushEndpointHosts: !And [!Condition WebPushOn, !Not [!Equals [!Ref WebPushEndpointHosts, ""]]]
+  HasNotificationDrainInterval: !And [!Condition WebPushOn, !Not [!Equals [!Ref NotificationDrainInterval, ""]]]
   HasCpAlarms: !Not [!Equals [!Ref CpAlarmEmail, ""]]
   HasAlbLogs: !Not [!Equals [!Ref AlbAccessLogBucket, ""]]
   HasWaf: !Not [!Equals [!Ref WafRateLimitPer5Min, 0]]
@@ -921,9 +958,11 @@ Resources:
             - !If [ProvidedRoutesOn, {Name: AF_PROVIDED_ROUTE_DEADLINE, Value: 15m}, !Ref "AWS::NoValue"]
             - !If [ProvidedRoutesOn, {Name: AF_CP_INTERNAL_LISTEN, Value: "0.0.0.0:8098"}, !Ref "AWS::NoValue"]
             - !If [ProvidedRoutesOn, {Name: AF_CP_INTERNAL_URL, Value: "http://af-cp-internal:8098"}, !Ref "AWS::NoValue"]
+            - !If [HasModelRouteCeiling, {Name: AF_MODEL_ROUTE_CEILING, Value: !Ref ModelRouteCeiling}, !Ref "AWS::NoValue"]
             - !If [HasSessionIdleTimeout, {Name: AF_SESSION_IDLE_TIMEOUT, Value: !Ref SessionIdleTimeout}, !Ref "AWS::NoValue"]
             - !If [HasInteractionIdleTimeout, {Name: AF_INTERACTION_IDLE_TIMEOUT, Value: !Ref InteractionIdleTimeout}, !Ref "AWS::NoValue"]
             - !If [HasWsIdleTimeout, {Name: AF_WS_IDLE_TIMEOUT, Value: !Ref WsIdleTimeout}, !Ref "AWS::NoValue"]
+            - !If [HasClaudeKeepTelemetryGates, {Name: AF_WS_CLAUDE_KEEP_TELEMETRY_GATES, Value: !Ref ClaudeKeepTelemetryGates}, !Ref "AWS::NoValue"]
             - !If [HasPresenceIdleTimeout, {Name: AF_PRESENCE_IDLE_TIMEOUT, Value: !Ref PresenceIdleTimeout}, !Ref "AWS::NoValue"]
             - !If [HasBackgroundHoldMax, {Name: AF_BACKGROUND_HOLD_MAX, Value: !Ref BackgroundHoldMax}, !Ref "AWS::NoValue"]
             - !If [HasWorkspaceStartDeadline, {Name: AF_WORKSPACE_START_DEADLINE, Value: !Ref WorkspaceStartDeadline}, !Ref "AWS::NoValue"]
@@ -938,6 +977,10 @@ Resources:
             - !If [HasComfyUrl, {Name: AF_COMFY_URL, Value: !Ref ComfyUrl}, !Ref "AWS::NoValue"]
             - !If [HasRemoteEngineUrl, {Name: AF_REMOTE_ENGINE_URL, Value: !Ref RemoteEngineUrl}, !Ref "AWS::NoValue"]
             - !If [HasRemoteEngineKeys, {Name: AF_REMOTE_ENGINE_KEYS, Value: !Ref RemoteEngineKeys}, !Ref "AWS::NoValue"]
+            - !If [WebPushOn, {Name: AF_WEB_PUSH, Value: "true"}, !Ref "AWS::NoValue"]
+            - !If [WebPushOn, {Name: AF_WEB_PUSH_SUBJECT, Value: !Ref WebPushSubject}, !Ref "AWS::NoValue"]
+            - !If [HasWebPushEndpointHosts, {Name: AF_WEB_PUSH_ENDPOINT_HOSTS, Value: !Ref WebPushEndpointHosts}, !Ref "AWS::NoValue"]
+            - !If [HasNotificationDrainInterval, {Name: AF_NOTIFICATION_DRAIN_INTERVAL, Value: !Ref NotificationDrainInterval}, !Ref "AWS::NoValue"]
             # No BITBUCKET_OAUTH_* / workspace GITHUB_OAUTH_CLIENT_ID (per-tenant rows). AF_RUNTIME and AF_ECS_*: PARAMETERS.md.
             - {Name: AF_RUNTIME, Value: !Ref WsRuntime}
             - {Name: AF_ECS_REGION, Value: !Ref "AWS::Region"}
@@ -948,6 +991,7 @@ Resources:
             - !If [HasEgressArchive, {Name: AF_EGRESS_ARCHIVE_URL, Value: !Sub "s3://${EgressArchiveBucket}"}, !Ref "AWS::NoValue"]
             - !If [HasEgressEventRetention, {Name: AF_EGRESS_EVENT_RETENTION_DAYS, Value: !Ref EgressEventRetentionDays}, !Ref "AWS::NoValue"]
             - {Name: AF_ECS_SECURITY_GROUP, Value: !ImportValue {"Fn::Sub": "${NetworkStackName}-WsSgId"}}
+            - {Name: AF_ECS_HOME_OPS_SECURITY_GROUP, Value: !ImportValue {"Fn::Sub": "${DataStackName}-HomeOpsSgId"}}
             - {Name: AF_EFS_BACKUP, Value: !Ref EfsBackup}
             - {Name: AF_ECS_EFS_ID, Value: !ImportValue {"Fn::Sub": "${DataStackName}-EfsId"}}
             - {Name: AF_ECS_NAMESPACE_ARN, Value: !ImportValue {"Fn::Sub": "${PlatformStackName}-NamespaceArn"}}
@@ -1025,6 +1069,11 @@ Resources:
               - RemoteEngineTokenOn
               - Name: AF_REMOTE_ENGINE_TOKEN
                 ValueFrom: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SsmPrefix}/remote-engine-token"
+              - !Ref "AWS::NoValue"
+            - !If
+              - WebPushOn
+              - Name: AF_WEB_PUSH_VAPID_PRIVATE_KEY
+                ValueFrom: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SsmPrefix}/web-push-vapid-key"
               - !Ref "AWS::NoValue"
             - Name: AF_COOKIE_SECRET
               ValueFrom: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SsmPrefix}/cookie-secret"

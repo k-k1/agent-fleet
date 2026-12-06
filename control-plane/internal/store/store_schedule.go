@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 )
 
 // Schedule is one operator-authored scheduled task (docs/log/38 + ADR0021). It lives
@@ -49,7 +50,11 @@ type Schedule struct {
 	DeliverTo string
 	// Silent lets a run whose final answer is exactly the sentinel ([SILENT]) deliver
 	// nothing: the run is recorded as fired_silent instead. Failures are never silent.
-	Silent               bool
+	Silent bool
+	// ShowInSessions lists the worktree children a run of this schedule starts in the Console's
+	// repository tree and Sessions list as the member's own (issue #5070). Display only: it never
+	// changes what a fire runs. Default false = they stay in the Schedules view.
+	ShowInSessions       bool
 	Enabled              bool
 	NextRun, LastRun     string
 	LastStatus           string
@@ -63,12 +68,31 @@ type Schedule struct {
 	Rotation                     string
 	MissingTargetPolicy          string
 	// ManualFirePending is set by run-now and read+cleared by the scheduler on the next
-	// fire to tag that run as manual (docs/log/38). Transient — not part of the schedule DTO.
+	// fire to tag that run as manual (docs/log/38). A write that replaces the booking (pause,
+	// resume, an edit that moves or disarms it or holds it for approval) clears it too,
+	// so a regular slot never runs as manual, past a gate. Transient — not part of the schedule DTO.
 	ManualFirePending bool
 	// HeldByRemoval: the scheduler paused this row because its owner had been removed
 	// (issue #1087); a re-invite resumes it. Cleared by any change the owner makes. Not
 	// part of the schedule DTO.
 	HeldByRemoval bool
+	// RearmedAfterRun: a person armed the row again after its last recorded run (resume, run-now,
+	// approval, an arming edit, a moved time, a restore), so LastRun and LastStatus no longer
+	// describe it until the scheduler records the next run, which clears it (#5693). A write that
+	// arms nothing new (an approval or edit that leaves it disabled, an edit or resume that keeps
+	// an armed row's next run) leaves it as it was. In an UPDATE's SET, enabled and next_run are the
+	// values before the write on both dialects.
+	RearmedAfterRun bool
+	// ApprovalPending marks a schedule a session wrote through the schedule token (#4631) that
+	// the member has not approved yet. ListDueSchedules skips it, so it never fires and never
+	// wakes a stopped workspace. Only ApproveSchedule clears it.
+	ApprovalPending bool
+	// Generation counts the writes that change what the member approved or whether it runs: a
+	// config edit, pause/resume and an approval each bump it. A write that read the row first
+	// (PATCH) or a member who looked at a version (approve) carries the generation it saw, and
+	// the write is refused when it moved (#4834). Scheduler bookkeeping (fire ledger) does not bump it,
+	// so UpdateSchedule compares the booking (ScheduleArm) as well.
+	Generation int
 	// Gate (ADR 0021 addendum 2026-11-10). GateKind is "" (no gate) or "work_items"; GateSpec is
 	// the JSON the kind reads. The rest is the gate's ledger: the fingerprint it last fired on and
 	// when, the 24 hour fire window the daily cap counts in, and the last evaluation (what the
@@ -108,19 +132,40 @@ type ScheduleStore interface {
 	CreateSchedule(ctx context.Context, s Schedule) error
 	GetSchedule(ctx context.Context, id string) (Schedule, bool, error)
 	ListSchedules(ctx context.Context, membershipID string) ([]Schedule, error)
+	// ListApprovalPendingSchedules returns every held schedule of every membership. It exists for
+	// the one-off release of held usage-limit resumes (#5212), which has no member in scope.
+	ListApprovalPendingSchedules(ctx context.Context) ([]Schedule, error)
+	// DeleteHeldSchedule deletes a schedule only while it is still the held version the caller read:
+	// same membership, approval_pending still set, same generation. false means something changed it.
+	DeleteHeldSchedule(ctx context.Context, id, membershipID string, generation int) (bool, error)
+	// MoveScheduleTime changes the instant of a live once-schedule in one conditional write: the row must
+	// still be enabled, approved, at the generation, spec and next_run the caller read, and not yet due
+	// (next_run after nowRFC). false means a fire or another write got there first.
+	MoveScheduleTime(ctx context.Context, id, membershipID string, generation int, oldSpec, oldNextRun, spec, nextRun, nowRFC, updatedAt string) (bool, error)
+	// ClaimOneOff atomically records that a start-time pass named name has begun on this database and
+	// reports whether this caller is the one that recorded it.
+	ClaimOneOff(ctx context.Context, name, at string) (bool, error)
 	// ListDueSchedules returns enabled schedules whose next_run is non-empty and at
 	// or before nowRFC (an RFC3339 UTC cutoff; RFC3339 sorts chronologically).
 	ListDueSchedules(ctx context.Context, nowRFC string) ([]Schedule, error)
-	UpdateSchedule(ctx context.Context, s Schedule) error
+	// UpdateSchedule writes the row only if its generation is still s.Generation and its booking is
+	// still from (both as the caller read them), else ErrScheduleChanged. It bumps the generation.
+	UpdateSchedule(ctx context.Context, s Schedule, from ScheduleArm) error
 	SetScheduleEnabled(ctx context.Context, id, membershipID string, enabled bool, nextRun, updatedAt string) error
 	// MarkManualFirePending is run-now: it sets next_run so the ticker fires immediately and
 	// flags manual_fire_pending so the resulting run is tagged as a manual fire (docs/log/38).
 	MarkManualFirePending(ctx context.Context, id, membershipID, nextRun, updatedAt string) error
 	DeleteSchedule(ctx context.Context, id, membershipID string) error
-	// RecordScheduleFire stamps the ledger after a fire attempt: last_run/last_status
-	// and the recomputed next_run, disabling the row (enabled=0) when next_run is ""
-	// (a spent "once"). The scheduler is the only caller, so no membership scoping.
-	RecordScheduleFire(ctx context.Context, id, lastRun, lastStatus, nextRun string, enabled bool, updatedAt string) error
+	// RecordScheduleFire stamps the ledger after a fire attempt: last_run/last_status, and,
+	// while the row still holds the booking `from` the fire was taken from, the recomputed
+	// next_run, disabling the row (enabled=0) when next_run is "" (a spent "once"). A row armed
+	// again meanwhile (a resume, run-now, an edit that moved its time, a pause) keeps that newer
+	// booking: advanced=false. The scheduler is the only caller, so no membership scoping.
+	RecordScheduleFire(ctx context.Context, id string, from ScheduleArm, lastRun, lastStatus, nextRun string, enabled bool, updatedAt string) (advanced bool, err error)
+	// ApproveSchedule clears approval_pending and sets next_run (the member's act). approved=false
+	// means the row was not pending, so a repeated approval changes nothing.
+	// ApproveSchedule only approves the version the member saw: generation must still match.
+	ApproveSchedule(ctx context.Context, id, membershipID string, generation int, nextRun, updatedAt string) (approved bool, err error)
 	// HoldScheduleForRemoval / ResumeScheduleHeldByRemoval are the two halves of member
 	// removal (issue #1087): the scheduler pauses a slot that came due while the owner
 	// was inactive, and a re-invite resumes it. Both are conditional single statements —
@@ -190,18 +235,18 @@ const scheduleCols = `SELECT id, membership_id, tenant_id, owner_conv, spec_kind
 	reuse_session, reuse_started_at, reuse_run_count, rotation, missing_target_policy,
 	manual_fire_pending, report, stop_after_run, held_by_removal, deliver_to, silent,
 	route, route_connection, gate_kind, gate_spec, gate_fired_fingerprint, gate_fired_at,
-	gate_window_start, gate_window_count, gate_last_eval_at, gate_last_verdict FROM schedule`
+	gate_window_start, gate_window_count, gate_last_eval_at, gate_last_verdict, approval_pending, generation, show_in_sessions, rearmed_after_run FROM schedule`
 
 func scanSchedule(row scanner) (Schedule, error) {
 	var s Schedule
-	var newBranch, enabled, manualFire, report, stopAfterRun, held, silent int
+	var newBranch, enabled, manualFire, report, stopAfterRun, held, silent, pending, showInSessions, rearmed int
 	err := row.Scan(&s.ID, &s.MembershipID, &s.TenantID, &s.OwnerConv, &s.SpecKind, &s.Spec, &s.SpecLabel, &s.TZ,
 		&s.WakePolicy, &s.SessionMode, &s.ReuseTarget, &s.AgentKind, &s.Model, &s.Repo, &s.Worktree, &newBranch, &s.Prompt,
 		&s.OverlapPolicy, &enabled, &s.NextRun, &s.LastRun, &s.LastStatus, &s.CreatedAt, &s.UpdatedAt,
 		&s.ReuseSession, &s.ReuseStartedAt, &s.ReuseRunCount, &s.Rotation, &s.MissingTargetPolicy,
 		&manualFire, &report, &stopAfterRun, &held, &s.DeliverTo, &silent, &s.Route, &s.RouteConnection,
 		&s.GateKind, &s.GateSpec, &s.GateFiredFingerprint, &s.GateFiredAt, &s.GateWindowStart,
-		&s.GateWindowCount, &s.GateLastEvalAt, &s.GateLastVerdict)
+		&s.GateWindowCount, &s.GateLastEvalAt, &s.GateLastVerdict, &pending, &s.Generation, &showInSessions, &rearmed)
 	s.NewBranch = newBranch != 0
 	s.Enabled = enabled != 0
 	s.ManualFirePending = manualFire != 0
@@ -209,6 +254,9 @@ func scanSchedule(row scanner) (Schedule, error) {
 	s.StopAfterRun = stopAfterRun != 0
 	s.HeldByRemoval = held != 0
 	s.Silent = silent != 0
+	s.ShowInSessions = showInSessions != 0
+	s.ApprovalPending = pending != 0
+	s.RearmedAfterRun = rearmed != 0
 	return s, err
 }
 
@@ -218,13 +266,13 @@ func (s *SQL) CreateSchedule(ctx context.Context, sc Schedule) error {
 		   wake_policy, session_mode, reuse_target, agent_kind, model, repo, worktree, new_branch, prompt,
 		   overlap_policy, enabled, next_run, last_run, last_status, created_at, updated_at,
 		   reuse_session, reuse_started_at, reuse_run_count, rotation, missing_target_policy, report,
-		   stop_after_run, deliver_to, silent, route, route_connection, gate_kind, gate_spec)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		   stop_after_run, deliver_to, silent, route, route_connection, gate_kind, gate_spec, approval_pending, show_in_sessions)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		sc.ID, sc.MembershipID, sc.TenantID, sc.OwnerConv, sc.SpecKind, sc.Spec, sc.SpecLabel, sc.TZ,
 		sc.WakePolicy, sc.SessionMode, sc.ReuseTarget, sc.AgentKind, sc.Model, sc.Repo, sc.Worktree, b2i(sc.NewBranch), sc.Prompt,
 		sc.OverlapPolicy, b2i(sc.Enabled), sc.NextRun, sc.LastRun, sc.LastStatus, sc.CreatedAt, sc.UpdatedAt,
 		sc.ReuseSession, sc.ReuseStartedAt, sc.ReuseRunCount, sc.Rotation, sc.MissingTargetPolicy, b2i(sc.Report),
-		b2i(sc.StopAfterRun), sc.DeliverTo, b2i(sc.Silent), sc.Route, sc.RouteConnection, sc.GateKind, sc.GateSpec)
+		b2i(sc.StopAfterRun), sc.DeliverTo, b2i(sc.Silent), sc.Route, sc.RouteConnection, sc.GateKind, sc.GateSpec, b2i(sc.ApprovalPending), b2i(sc.ShowInSessions))
 	return err
 }
 
@@ -253,12 +301,8 @@ func (s *SQL) ListSchedules(ctx context.Context, membershipID string) ([]Schedul
 	return out, rows.Err()
 }
 
-// ListDueSchedules returns enabled rows with a non-empty next_run at or before
-// nowRFC. The empty-string guard matters: next_run=” (a paused/spent schedule)
-// must never look due, and ” sorts before any real RFC3339 stamp.
-func (s *SQL) ListDueSchedules(ctx context.Context, nowRFC string) ([]Schedule, error) {
-	rows, err := s.db.QueryContext(ctx,
-		scheduleCols+` WHERE enabled=1 AND next_run!='' AND next_run<=? ORDER BY next_run`, nowRFC)
+func (s *SQL) ListApprovalPendingSchedules(ctx context.Context) ([]Schedule, error) {
+	rows, err := s.db.QueryContext(ctx, scheduleCols+` WHERE approval_pending=1 ORDER BY created_at`)
 	if err != nil {
 		return nil, err
 	}
@@ -274,19 +318,56 @@ func (s *SQL) ListDueSchedules(ctx context.Context, nowRFC string) ([]Schedule, 
 	return out, rows.Err()
 }
 
-func (s *SQL) UpdateSchedule(ctx context.Context, sc Schedule) error {
-	// membership_id in the WHERE so a member can only update their own row.
-	_, err := s.db.ExecContext(ctx,
+// ListDueSchedules returns enabled, approved rows with a non-empty next_run at or before
+// nowRFC. The empty-string guard matters: next_run=” (a paused/spent schedule)
+// must never look due, and ” sorts before any real RFC3339 stamp.
+func (s *SQL) ListDueSchedules(ctx context.Context, nowRFC string) ([]Schedule, error) {
+	rows, err := s.db.QueryContext(ctx,
+		scheduleCols+` WHERE enabled=1 AND approval_pending=0 AND next_run!='' AND next_run<=? ORDER BY next_run`, nowRFC)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Schedule
+	for rows.Next() {
+		sc, err := scanSchedule(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sc)
+	}
+	return out, rows.Err()
+}
+
+// ErrScheduleChanged is returned by UpdateSchedule when another write moved the row's generation or
+// its booking after the caller read it.
+var ErrScheduleChanged = errors.New("schedule changed since it was read")
+
+func (s *SQL) UpdateSchedule(ctx context.Context, sc Schedule, from ScheduleArm) error {
+	// membership_id in the WHERE so a member can only update their own row. The booking is compared
+	// as well as the generation because the writes that spend or move a booking without the member
+	// (a fire's record, a gate evaluation, a hold for removal, run-now) leave the generation alone:
+	// an edit read before one of them would otherwise write the spent slot back, and it fires again.
+	res, err := s.db.ExecContext(ctx,
 		`UPDATE schedule SET owner_conv=?, spec_kind=?, spec=?, spec_label=?, tz=?, wake_policy=?,
 		   session_mode=?, reuse_target=?, agent_kind=?, model=?, repo=?, worktree=?, new_branch=?, prompt=?,
 		   overlap_policy=?, enabled=?, next_run=?, updated_at=?, rotation=?, missing_target_policy=?, report=?,
-		   stop_after_run=?, deliver_to=?, silent=?, route=?, route_connection=?, gate_kind=?, gate_spec=?, held_by_removal=0
-		 WHERE id=? AND membership_id=?`,
+		   stop_after_run=?, deliver_to=?, silent=?, route=?, route_connection=?, gate_kind=?, gate_spec=?, held_by_removal=0, approval_pending=?, show_in_sessions=?, generation=generation+1,
+		   manual_fire_pending=CASE WHEN ?=1 OR ?=0 OR next_run<>? THEN 0 ELSE manual_fire_pending END,
+		   rearmed_after_run=CASE WHEN ?=1 AND ?<>'' AND (enabled=0 OR next_run<>?) THEN 1 ELSE rearmed_after_run END
+		 WHERE id=? AND membership_id=? AND generation=? AND next_run=? AND enabled=? AND manual_fire_pending=?`,
 		sc.OwnerConv, sc.SpecKind, sc.Spec, sc.SpecLabel, sc.TZ, sc.WakePolicy,
 		sc.SessionMode, sc.ReuseTarget, sc.AgentKind, sc.Model, sc.Repo, sc.Worktree, b2i(sc.NewBranch), sc.Prompt,
 		sc.OverlapPolicy, b2i(sc.Enabled), sc.NextRun, sc.UpdatedAt, sc.Rotation, sc.MissingTargetPolicy, b2i(sc.Report),
-		b2i(sc.StopAfterRun), sc.DeliverTo, b2i(sc.Silent), sc.Route, sc.RouteConnection, sc.GateKind, sc.GateSpec, sc.ID, sc.MembershipID)
-	return err
+		b2i(sc.StopAfterRun), sc.DeliverTo, b2i(sc.Silent), sc.Route, sc.RouteConnection, sc.GateKind, sc.GateSpec, b2i(sc.ApprovalPending), b2i(sc.ShowInSessions), b2i(sc.ApprovalPending), b2i(sc.Enabled), sc.NextRun, b2i(sc.Enabled), sc.NextRun, sc.NextRun, sc.ID, sc.MembershipID, sc.Generation,
+		from.NextRun, b2i(from.Enabled), b2i(from.ManualFirePending))
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return ErrScheduleChanged
+	}
+	return nil
 }
 
 // SetScheduleReuse persists the reuse ledger (P6) after a reuse fire: which long-lived
@@ -301,11 +382,62 @@ func (s *SQL) SetScheduleReuse(ctx context.Context, id, reuseSession, reuseStart
 	return err
 }
 
+// SetScheduleEnabled is pause and resume. Either one replaces a pending run-now (a pause cancels
+// it, a resume books the regular slot), so the flag goes too: left set, the resumed slot would
+// run as a manual fire, past a gate.
 func (s *SQL) SetScheduleEnabled(ctx context.Context, id, membershipID string, enabled bool, nextRun, updatedAt string) error {
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE schedule SET enabled=?, next_run=?, updated_at=?, held_by_removal=0 WHERE id=? AND membership_id=?`,
-		b2i(enabled), nextRun, updatedAt, id, membershipID)
+		`UPDATE schedule SET enabled=?, next_run=?, updated_at=?, held_by_removal=0, generation=generation+1, manual_fire_pending=0,
+		   rearmed_after_run=CASE WHEN ?=1 AND (enabled=0 OR next_run<>?) THEN 1 ELSE rearmed_after_run END WHERE id=? AND membership_id=?`,
+		b2i(enabled), nextRun, updatedAt, b2i(enabled), nextRun, id, membershipID)
 	return err
+}
+
+// ApproveSchedule is the member's approval of a held schedule: one conditional write, so a second
+// approval (or one racing an edit that put the row back on hold) is a no-op rather than a re-arm.
+func (s *SQL) ApproveSchedule(ctx context.Context, id, membershipID string, generation int, nextRun, updatedAt string) (bool, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE schedule SET approval_pending=0, next_run=?, updated_at=?, generation=generation+1,
+		   rearmed_after_run=CASE WHEN ?<>'' THEN 1 ELSE rearmed_after_run END
+		 WHERE id=? AND membership_id=? AND approval_pending=1 AND generation=?`,
+		nextRun, updatedAt, nextRun, id, membershipID, generation)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+func (s *SQL) DeleteHeldSchedule(ctx context.Context, id, membershipID string, generation int) (bool, error) {
+	res, err := s.db.ExecContext(ctx,
+		`DELETE FROM schedule WHERE id=? AND membership_id=? AND approval_pending=1 AND generation=?`,
+		id, membershipID, generation)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+func (s *SQL) MoveScheduleTime(ctx context.Context, id, membershipID string, generation int, oldSpec, oldNextRun, spec, nextRun, nowRFC, updatedAt string) (bool, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE schedule SET spec=?, next_run=?, updated_at=?, generation=generation+1, rearmed_after_run=1
+		 WHERE id=? AND membership_id=? AND enabled=1 AND approval_pending=0 AND generation=? AND spec=? AND next_run=? AND next_run>?`,
+		spec, nextRun, updatedAt, id, membershipID, generation, oldSpec, oldNextRun, nowRFC)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+func (s *SQL) ClaimOneOff(ctx context.Context, name, at string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `INSERT INTO cp_oneoff (name, done_at) VALUES (?, ?) ON CONFLICT (name) DO NOTHING`, name, at)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 func (s *SQL) DeleteSchedule(ctx context.Context, id, membershipID string) error {
@@ -313,13 +445,45 @@ func (s *SQL) DeleteSchedule(ctx context.Context, id, membershipID string) error
 	return err
 }
 
-func (s *SQL) RecordScheduleFire(ctx context.Context, id, lastRun, lastStatus, nextRun string, enabled bool, updatedAt string) error {
+// ScheduleArm is the booking a fire is taken from: the row's next_run, enabled and
+// manual_fire_pending as the scheduler listed them. Every write that arms or disarms a row
+// changes at least one of them, while an edit that keeps an armed row's time changes none,
+// so the fire still spends that slot. Generation is deliberately not part of it: an edit
+// that leaves the time alone bumps it, and refusing the advance then would fire the slot again.
+type ScheduleArm struct {
+	NextRun           string
+	Enabled           bool
+	ManualFirePending bool
+}
+
+// Arm is the booking the row holds as read.
+func (sc Schedule) Arm() ScheduleArm {
+	return ScheduleArm{NextRun: sc.NextRun, Enabled: sc.Enabled, ManualFirePending: sc.ManualFirePending}
+}
+
+func (s *SQL) RecordScheduleFire(ctx context.Context, id string, from ScheduleArm, lastRun, lastStatus, nextRun string, enabled bool, updatedAt string) (bool, error) {
 	// Clear manual_fire_pending on every fire: the run-now signal is consumed once the
 	// fire it requested has happened (the scheduler already read it to tag the run).
-	_, err := s.db.ExecContext(ctx,
-		`UPDATE schedule SET last_run=?, last_status=?, next_run=?, enabled=?, updated_at=?, manual_fire_pending=0, held_by_removal=0 WHERE id=?`,
-		lastRun, lastStatus, nextRun, b2i(enabled), updatedAt, id)
-	return err
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE schedule SET last_run=?, last_status=?, next_run=?, enabled=?, updated_at=?, manual_fire_pending=0, held_by_removal=0, rearmed_after_run=0
+		 WHERE id=? AND next_run=? AND enabled=? AND manual_fire_pending=?`,
+		lastRun, lastStatus, nextRun, b2i(enabled), updatedAt, id, from.NextRun, b2i(from.Enabled), b2i(from.ManualFirePending))
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n > 0 {
+		return n > 0, err
+	}
+	// Changed (or deleted) while the fire was delivered. The run still happened, so it is stamped;
+	// the booking, its run-now flag and rearmed_after_run belong to the newer write and stay, which
+	// also keeps that run reading as superseded until the scheduler records the next. The flag is
+	// still set only by a run-now pressed during the delivery: every write that replaces a booking
+	// (pause, resume, an edit that moves or disarms it) clears it; a move needs a booking that is
+	// not due yet, which a pending run-now never is.
+	_, err = s.db.ExecContext(ctx,
+		`UPDATE schedule SET last_run=?, last_status=?, updated_at=? WHERE id=?`,
+		lastRun, lastStatus, updatedAt, id)
+	return false, err
 }
 
 // ClaimScheduleGateFire: see the interface. The compare is on next_run and the stored
@@ -378,7 +542,7 @@ func (s *SQL) ResetScheduleGateLedger(ctx context.Context, id, membershipID stri
 func (s *SQL) HoldScheduleForRemoval(ctx context.Context, id, slot, lastRun, lastStatus, updatedAt string) (bool, error) {
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE schedule SET last_run=?, last_status=?, next_run='', enabled=0, updated_at=?,
-		   manual_fire_pending=0, held_by_removal=1
+		   manual_fire_pending=0, held_by_removal=1, rearmed_after_run=0
 		 WHERE id=? AND enabled=1 AND next_run=?
 		   AND NOT EXISTS (SELECT 1 FROM membership m WHERE m.id=schedule.membership_id AND m.status='active')`,
 		lastRun, lastStatus, updatedAt, id, slot)
@@ -394,7 +558,7 @@ func (s *SQL) HoldScheduleForRemoval(ctx context.Context, id, slot, lastRun, las
 // wins. resumed=false means there was nothing to resume.
 func (s *SQL) ResumeScheduleHeldByRemoval(ctx context.Context, id, membershipID, nextRun, updatedAt string) (bool, error) {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE schedule SET enabled=1, next_run=?, updated_at=?, held_by_removal=0
+		`UPDATE schedule SET enabled=1, next_run=?, updated_at=?, held_by_removal=0, rearmed_after_run=1
 		 WHERE id=? AND membership_id=? AND held_by_removal=1`,
 		nextRun, updatedAt, id, membershipID)
 	if err != nil {
@@ -410,7 +574,7 @@ func (s *SQL) ResumeScheduleHeldByRemoval(ctx context.Context, id, membershipID,
 // true (run-now on a paused schedule is rejected earlier). membership_id scopes the write.
 func (s *SQL) MarkManualFirePending(ctx context.Context, id, membershipID, nextRun, updatedAt string) error {
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE schedule SET enabled=1, next_run=?, manual_fire_pending=1, updated_at=?, held_by_removal=0 WHERE id=? AND membership_id=?`,
+		`UPDATE schedule SET enabled=1, next_run=?, manual_fire_pending=1, updated_at=?, held_by_removal=0, rearmed_after_run=1 WHERE id=? AND membership_id=?`,
 		nextRun, updatedAt, id, membershipID)
 	return err
 }

@@ -11,6 +11,13 @@ import type { Whoami, Tenant } from "../../types/app.ts";
 import { invalidateJiraProjects } from "../../features/workitems/jiraProjects.ts";
 import { confirmDirtyNavigation } from "../../features/editor/dirtyRegistry.ts";
 
+/** The scope a pending, scope-bound piece of UI state belongs to: the active tenant and the
+ *  signed-in identity, named the way this store names it (email first, then user: the real
+ *  whoami carries the email and no user key). A switch of either changes the string. */
+export function identityScope(s: { tenant: string; whoami: Whoami | null }): string {
+  return s.tenant + "|" + (s.whoami?.email || s.whoami?.user || "");
+}
+
 interface TenantStore {
   whoami: Whoami | null;
   tenants: Tenant[];
@@ -32,6 +39,10 @@ interface TenantStore {
    *  (otherwise the layout loaded under the shared no-user key would be persisted
    *  back into the user's key once setUser lands). */
   identityRev: number;
+  /** resolved turns true once init() has a terminal answer about the member and the tenant
+   *  (the first attempt, or a retry after it failed). Until then the tenant is the one this
+   *  browser saved, not necessarily the one asked for. */
+  resolved: boolean;
   /** Resolve identity + memberships once at boot. */
   init(): Promise<void>;
   /** Re-read whoami AND the memberships after a CP reconnect (see refreshWhoami). */
@@ -52,7 +63,16 @@ let lastWhoamiAt = 0;
 // tenantHintFromURL reads the ?tenant= the Control Plane appends after a sign-in
 // that started at /login/<slug>. Read once at boot and never trusted beyond
 // picking among memberships the server itself returned.
+//
+// A push link's tenant arrives differently: sessionDeepLink.ts strips it from the URL at once and
+// hands it over here, so a reload after the person switched tenants is not pulled back to it.
+// It is dropped once the memberships have been resolved, so it serves the retries of one boot only.
+let landingHint = "";
+export function setLandingTenantHint(slug: string): void {
+  landingHint = slug;
+}
 function tenantHintFromURL(): string {
+  if (landingHint) return landingHint;
   try {
     return new URLSearchParams(location.search).get("tenant") || "";
   } catch {
@@ -92,6 +112,8 @@ const loadTenants = async (set: (p: Partial<TenantStore>) => void, boot: boolean
   // A later attempt succeeding clears it (an admin added them while the tab
   // was open, and the retry loop or a reconnect re-read /api/tenants).
   set({ notProvisioned: false });
+  const hint = boot ? tenantHintFromURL() : "";
+  if (boot) landingHint = "";
   const list: Tenant[] = data.tenants || [];
   set({ superAdmin: !!data.super_admin, tenants: list });
   if (list.length <= 1) {
@@ -107,7 +129,7 @@ const loadTenants = async (set: (p: Partial<TenantStore>) => void, boot: boolean
   // honoured only when the server already listed that tenant among this
   // person's memberships, and every request is authorized server-side
   // regardless (ADR0043 decision 14).
-  let cur = (boot && tenantHintFromURL()) || getTenant();
+  let cur = hint || getTenant();
   if (!list.some((t) => t.slug === cur)) cur = list[0].slug;
   setTenant(cur);
   set({ tenant: cur, showPicker: true });
@@ -122,6 +144,7 @@ export const useTenantStore = create<TenantStore>((set) => ({
   superAdmin: false,
   notProvisioned: false,
   identityRev: 0,
+  resolved: false,
 
   async init() {
     // One resolution attempt. Returns true on a terminal result (success or a
@@ -165,7 +188,10 @@ export const useTenantStore = create<TenantStore>((set) => ({
     // mirroring useRetryLoad.
     let tries = 0;
     const loop = async (): Promise<void> => {
-      if (await attempt()) return;
+      if (await attempt()) {
+        set({ resolved: true });
+        return;
+      }
       const delay = Math.min(5000, 700 * 2 ** Math.min(tries, 3));
       tries++;
       setTimeout(() => void loop(), delay);

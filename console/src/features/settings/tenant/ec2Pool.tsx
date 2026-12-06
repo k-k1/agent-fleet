@@ -11,12 +11,22 @@
 //
 // Other runtimes have no notion of a pool. An empty table would read as "every slot is gone" on
 // a Fargate deployment, so there the whole tab is omitted (in AdminTab).
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { api, apiJSON, errText, type ApiError } from "../../../core/api/client.ts";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { errText } from "../../../core/api/client.ts";
+import { isOk } from "../api.ts";
+import {
+  forcePoolSlotStop,
+  getEc2PoolStatus,
+  reserveOutdatedSlots,
+  returnPoolSlot,
+  setPoolSlotReserved,
+  terminatePoolSlot,
+} from "./tenantApi.ts";
 import { Button } from "../../../ui/Button.tsx";
 import { ConfirmDialog } from "../../../ui/ConfirmDialog.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useT, type MsgKey } from "../../../lib/i18n/index.ts";
+import { useInterval } from "../../../lib/useInterval.ts";
 
 export type PoolBudget = {
   max_slots: number;
@@ -162,7 +172,7 @@ type Slot = {
   wedged_rung?: "observing" | "releasing" | "blocked" | "released" | "";
 };
 /** The reply to a force-stop (#2449). */
-type ForceStopReply = {
+export type ForceStopReply = {
   instance_id: string;
   cancelled_commands: number;
   cancel_failed: number;
@@ -172,7 +182,7 @@ type ForceStopReply = {
   /** 202: accepted, still running on the Control Plane. */
   in_progress?: boolean;
 };
-type BulkReply = {
+export type BulkReply = {
   reserved?: { instance_id: string }[];
   skipped?: { instance_id: string; code: string; message: string }[];
 };
@@ -248,12 +258,11 @@ export function PoolView() {
   // Return of a rung-L2 slot to the pool (#4019): the row being confirmed, and its last refusal.
   const [returning, setReturning] = useState<Slot | null>(null);
   const [returnErr, setReturnErr] = useState("");
-  const timer = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
 
   const poll = useCallback(async () => {
     try {
-      const d = await api("api/admin/ec2-pool");
-      if (d?.error) {
+      const d = await getEc2PoolStatus();
+      if (d && !isOk(d)) {
         setErr(errText(d.error));
         return;
       }
@@ -266,11 +275,10 @@ export function PoolView() {
 
   useEffect(() => {
     poll();
-    timer.current = setInterval(() => {
-      if (!document.hidden) poll();
-    }, 10000);
-    return () => clearInterval(timer.current);
   }, [poll]);
+  useInterval(() => {
+    if (!document.hidden) poll();
+  }, 10000);
 
   // Terminating is the one write on this screen. A refusal is kept on the page rather than
   // thrown away: the server's reasons ("it is not quarantined", "a home is still attached")
@@ -278,9 +286,9 @@ export function PoolView() {
   const terminate = async (s: Slot) => {
     setBusy(true);
     setKillErr("");
-    const d = await api("api/admin/ec2-pool/slots/" + encodeURIComponent(s.instance_id), { method: "DELETE" });
+    const d = await terminatePoolSlot(s.instance_id);
     setBusy(false);
-    if (d?.error) {
+    if (d && !isOk(d)) {
       setKillErr(tr("pool.terminate_failed", { msg: errText(d.error) }));
       return;
     }
@@ -293,13 +301,9 @@ export function PoolView() {
   const returnToPool = async (s: Slot) => {
     setBusy(true);
     setReturnErr("");
-    const d = await apiJSON(
-      "api/admin/ec2-pool/slots/" + encodeURIComponent(s.instance_id) + "/return",
-      "POST",
-      { token: s.quarantine_token },
-    );
+    const d = await returnPoolSlot(s.instance_id, s.quarantine_token);
     setBusy(false);
-    if (d?.error) {
+    if (d && !isOk(d)) {
       setReturnErr(tr("pool.return_failed", { msg: errText(d.error) }));
       poll();
       return;
@@ -311,13 +315,9 @@ export function PoolView() {
   const forceStop = async (s: Slot) => {
     setBusy(true);
     setStopErr("");
-    const d: ForceStopReply & { error?: ApiError } = await apiJSON(
-      "api/admin/ec2-pool/slots/" + encodeURIComponent(s.instance_id) + "/force-stop",
-      "POST",
-      stopOverride ? { override_healthy: true } : {},
-    );
+    const d = await forcePoolSlotStop(s.instance_id, stopOverride);
     setBusy(false);
-    if (d?.error) {
+    if (d && !isOk(d)) {
       setStopErr(tr("pool.force_stop_failed", { msg: errText(d.error) }));
       // The server's gate is the sweeper's predicates, which the row cannot show (a slot that
       // is registered but SSM-online, one still booting, a stale wedged badge, a read that
@@ -337,11 +337,9 @@ export function PoolView() {
   const setReserved = async (s: Slot, reserve: boolean) => {
     setReserving(s.instance_id);
     setReserveErr("");
-    const d = await api("api/admin/ec2-pool/slots/" + encodeURIComponent(s.instance_id) + "/replace", {
-      method: reserve ? "PUT" : "DELETE",
-    });
+    const d = await setPoolSlotReserved(s.instance_id, reserve);
     setReserving("");
-    if (d?.error) {
+    if (d && !isOk(d)) {
       setReserveErr(tr("pool.reserve_failed", { id: s.instance_id, msg: errText(d.error) }));
       return;
     }
@@ -353,15 +351,13 @@ export function PoolView() {
   const reserveBulk = async (list: Slot[]) => {
     setBusy(true);
     setBulkErr("");
-    const d: BulkReply & { error?: ApiError } = await apiJSON("api/admin/ec2-pool/reserve-outdated", "POST", {
-      instance_ids: list.map((s) => s.instance_id),
-    });
+    const d = await reserveOutdatedSlots(list.map((s) => s.instance_id));
     setBusy(false);
-    if (d?.error) {
+    if (d && !isOk(d)) {
       setBulkErr(tr("pool.reserve_failed", { id: String(list.length), msg: errText(d.error) }));
       return;
     }
-    const skipped = d?.skipped || [];
+    const skipped = (isOk(d) && d.skipped) || [];
     if (skipped.length) {
       setBulkErr(
         tr("pool.reserve_bulk_skipped", {
@@ -495,10 +491,10 @@ export function PoolView() {
               <tbody>
                 {slots.map((s) => (
                   <tr key={s.instance_id}>
-                    <td className="mono">{s.instance_id}</td>
-                    <td className="mono">{s.instance_type}<span className="pool-az muted" title={s.az}>{s.az}</span></td>
+                    <td className="mono pool-td-mono">{s.instance_id}</td>
+                    <td className="mono pool-td-mono">{s.instance_type}<span className="pool-az muted" title={s.az}>{s.az}</span></td>
                     <td>
-                      <span className={"state-dot " + (s.terminable ? "off" : s.state === "running" ? "on" : "off")} />
+                      <span className={"state-dot " + (s.terminable ? "state-dot--off" : s.state === "running" ? "state-dot--on" : "state-dot--off")} />
                       {s.terminable ? (
                         <span className="warn-text" title={s.quarantine_reason || ""}>{tr("pool.state_quarantined")}</span>
                       ) : s.state === "stopped" ? (
@@ -540,7 +536,7 @@ export function PoolView() {
                         </span>
                       )}
                     </td>
-                    <td className="mono pool-ws-cell">
+                    <td className="mono pool-td-mono pool-ws-cell">
                       {s.workspace ? <WsName name={s.workspace} /> : <span className="muted">{tr("pool.free_slot")}</span>}
                       {bakeWS.has(s.workspace) && <span className="pool-badge bake">{tr("pool.bake_owner")}</span>}
                     </td>
@@ -642,11 +638,11 @@ export function PoolView() {
               <tbody>
                 {homes.map((h) => (
                   <tr key={h.volume_id || h.workspace}>
-                    <td className="mono pool-ws-cell">
+                    <td className="mono pool-td-mono pool-ws-cell">
                       <WsName name={h.workspace} />
                       {bakeWS.has(h.workspace) && <span className="pool-badge bake">{tr("pool.bake_owner")}</span>}
                     </td>
-                    <td className="mono">
+                    <td className="mono pool-td-mono">
                       {h.volume_id ? <>{h.volume_id}<span className="pool-az muted">{h.size_gib} GiB</span></> : <span className="muted">{tr("pool.no_volume")}</span>}
                     </td>
                     <td>
@@ -874,7 +870,7 @@ function GoldenBake({ g, st, showArch }: { g: Golden; st: PoolStatus; showArch: 
       ) : at >= 0 ? (
         <>
           <p className="golden-head">
-            <span className="state-dot on" />
+            <span className="state-dot state-dot--on" />
             {tr("pool.bake_running", { image: running })}
             {g.phase_since && <span className="muted"> {fmtElapsed(g.phase_since, tr)}</span>}
           </p>
@@ -916,7 +912,7 @@ function BakeSteps({ at }: { at: number }) {
   return (
     <ol className="bake-steps">
       {BAKE_STEPS.map((s, i) => (
-        <li key={s} className={"bake-step" + (i < at ? " done" : i === at ? " now" : "")}>
+        <li key={s} className={"bake-step" + (i < at ? " bake-step--done" : i === at ? " now" : "")}>
           <span className="bake-dot" />
           <span className="bake-label">{tr(STEP_LABEL[s])}</span>
         </li>
@@ -976,7 +972,7 @@ function fmtElapsed(since: string, tr: TR): string {
 
 function PoolTile({ label, value, sub, warn }: { label: string; value: string; sub: string; warn?: boolean }) {
   return (
-    <div className={"res-tile" + (warn ? " warn" : "")}>
+    <div className={"res-tile" + (warn ? " res-tile--warn" : "")}>
       <div className="rt-label">{label}</div>
       <div className="rt-value">{value}</div>
       <div className="rt-sub muted">{sub}</div>

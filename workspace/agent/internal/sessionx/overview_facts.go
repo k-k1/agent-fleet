@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
@@ -26,12 +27,11 @@ import (
 const overviewFactsRefresh = 10 * time.Second
 
 // overviewFactsSkip lists the kinds this must not read. claude fills the fields itself from a
-// cheaper tail read; agy's Transcript() probes its conversation DB for pending prompts and its
-// transcript carries no token counts anyway (its fill comes from a TUI scrape the mirror asks
-// for explicitly); shell/ssm have no conversation.
+// cheaper tail read; shell/ssm have no conversation. agy is read through its AnswerReader, not
+// its Transcript(): that one probes the conversation DB for pending prompts, and its fill comes
+// from a TUI scrape the mirror asks for explicitly.
 var overviewFactsSkip = map[string]bool{
 	session.KindClaude: true,
-	session.KindAgy:    true,
 	session.KindShell:  true,
 	session.KindSSM:    true,
 }
@@ -40,6 +40,10 @@ type overviewFacts struct {
 	ctx    *session.ContextUsage
 	spends []int
 	say    string
+	// answerAt / answerModel belong to the answer say shows. Only a kind with an
+	// agents.AnswerReader fills them: the generic fold cannot tell which turn a line came from.
+	answerAt    string
+	answerModel string
 }
 
 type overviewFactsEntry struct {
@@ -62,6 +66,16 @@ var (
 	overviewFactsRead = func(m session.Meta) ([]transcript.Turn, bool) {
 		td, ok := AgentOf(m.Kind).Transcript(m)
 		return td.Turns, ok
+	}
+	// overviewAnswerRead is the answer source for the kinds that own one; handled=false means
+	// the kind has none and the transcript fold applies. Tests swap it.
+	overviewAnswerRead = func(m session.Meta, alive bool) (ans agents.Answer, ok, handled bool) {
+		r, isReader := AgentOf(m.Kind).(agents.AnswerReader)
+		if !isReader {
+			return agents.Answer{}, false, false
+		}
+		ans, ok = r.LastAnswer(m, alive)
+		return ans, ok, true
 	}
 )
 
@@ -122,6 +136,17 @@ func refreshOverviewFacts(e *overviewFactsEntry, m session.Meta, alive bool) {
 	}()
 	overviewFactsSem <- struct{}{}
 	defer func() { <-overviewFactsSem }()
+	// A kind with its own answer reader is not also read through Transcript(): the reader parses
+	// its store once, behind its own cache, and returns the line, its time and its model with
+	// the context fill and spend trend it found in the same pass (the transcript's last text
+	// mixes commentary and streaming fragments, and carries no model per answer).
+	if ans, readAns, handled := overviewAnswerRead(m, alive); handled {
+		if readAns {
+			facts = overviewFacts{ctx: ans.Ctx, spends: ans.Spends, say: ans.Say, answerAt: ans.At, answerModel: ans.Model}
+		}
+		ok = readAns
+		return
+	}
 	turns, read := overviewFactsRead(m)
 	if read {
 		facts = foldOverviewFacts(turns) // inside the recovered region, like the read
@@ -156,57 +181,17 @@ func pruneOverviewFacts(exists func(name string) bool) {
 // A user turn with neither text nor parts is not a person speaking, so it does not split a reply.
 func foldOverviewFacts(turns []transcript.Turn) overviewFacts {
 	var f overviewFacts
-	var out, in, read, create int
-	var model string
-	var window int
-	inReply := false
-	flush := func() {
-		if !inReply {
-			return
-		}
-		if n := in + create + out; n > 0 {
-			f.spends = append(f.spends, n)
-		}
-		if in+read+create > 0 {
-			f.ctx = &session.ContextUsage{Read: read, Create: create, Fresh: in, Model: model, Window: window}
-			if window > 0 {
-				f.ctx.WindowSource = "recorded"
-			}
-		}
-		out, in, read, create, model, window = 0, 0, 0, 0, "", 0
-		inReply = false
-	}
+	f.ctx, f.spends = transcript.UsageFacts(turns, claude.TokenSpendMax)
 	for _, t := range turns {
-		if t.Sidechain {
+		if t.Sidechain || t.Role != "assistant" {
 			continue
-		}
-		if t.Role != "assistant" {
-			if len(t.Parts) > 0 || strings.TrimSpace(t.Text) != "" {
-				flush()
-			}
-			continue
-		}
-		inReply = true
-		out += t.OutTok
-		if t.InTok+t.CacheRead+t.CacheCreate > 0 {
-			in, read, create = t.InTok, t.CacheRead, t.CacheCreate
-		}
-		if model == "" {
-			model = t.Model
-		}
-		if t.CtxWindow > 0 {
-			window = t.CtxWindow
 		}
 		if s := strings.TrimSpace(t.Text); s != "" {
 			f.say = s
 		}
 	}
-	flush()
 	if f.say != "" {
 		f.say = claude.LastSayLine(f.say)
-	}
-	if len(f.spends) > claude.TokenSpendMax {
-		f.spends = f.spends[len(f.spends)-claude.TokenSpendMax:]
 	}
 	return f
 }

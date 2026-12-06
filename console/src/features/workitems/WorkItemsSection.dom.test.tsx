@@ -14,6 +14,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { t } from "../../lib/i18n/index.ts";
 
 const workItemList = vi.fn();
+const workItemRefresh = vi.fn();
 const workItemQueryCreate = vi.fn();
 const bitbucketRepoList = vi.fn();
 const workItemDetail = vi.fn();
@@ -24,7 +25,7 @@ vi.mock("./api.ts", () => ({
   workItemSearch: (...a: unknown[]) => workItemSearch(...a),
   workItemList: (...a: unknown[]) => workItemList(...a),
   workItemDetail: (...a: unknown[]) => workItemDetail(...a),
-  workItemRefresh: vi.fn(async () => ({ items: [], queries: [] })),
+  workItemRefresh: (...a: unknown[]) => workItemRefresh(...a),
   workItemQueryCreate: (...a: unknown[]) => workItemQueryCreate(...a),
   workItemQueryUpdate: vi.fn(),
   workItemQueryDelete: vi.fn(),
@@ -145,6 +146,7 @@ beforeEach(() => {
   openTerminal.mockReset();
   useSessionsStore.setState({ sessions: [], refresh: vi.fn(async () => {}) });
   workItemList.mockReset();
+  workItemRefresh.mockReset().mockResolvedValue({ items: [], queries: [] });
   workItemMerge.mockReset();
   workItemSearch.mockReset();
   workItemQueryCreate.mockReset();
@@ -271,7 +273,9 @@ describe("WorkItemsSection", () => {
     expect(row("acme/web#1").getAttribute("aria-label")).toBe(
       [t("wi.open_detail", { key: "acme/web#1" }), ci, t("wi.detail_merge_conflict")].join(" — "),
     );
-    expect(row("acme/web#5").getAttribute("aria-label")).toBe(t("wi.open_detail", { key: "acme/web#5" }));
+    expect(row("acme/web#5").getAttribute("aria-label")).toBe(
+      [t("wi.open_detail", { key: "acme/web#5" }), t("wi.state_open")].join(" — "),
+    );
     // "unknown" mergeability is not a conflict and not drawn.
     expect([...flags("acme/web#2")].map((f) => f.className)).toEqual(["wi-flag tone-warn"]);
     expect([...flags("acme/web#3")].map((f) => f.className)).toEqual(["wi-flag tone-ok"]);
@@ -389,6 +393,115 @@ describe("WorkItemsSection", () => {
     expect(shown).toContain("@taro");
     expect(shown).toContain("bug");
     expect(modal.querySelector<HTMLAnchorElement>(".wi-dlink")?.href).toBe("https://github.com/acme/web/issues/45");
+  });
+
+  it("shows bundled Jira type glyphs and preserves custom names in a stopped mixed-provider rail", async () => {
+    const types = [
+      ["Task", "task", "check"],
+      ["Bug", "bug", "bug"],
+      ["ストーリー", "story", "bookmark"],
+      ["Epic", "epic", "zap"],
+      ["Sub-task", "subtask", "layers"],
+      ["Customer Bug", "unknown", "issues"],
+      [undefined, "unknown", "issues"],
+    ] as const;
+    workItemList.mockResolvedValue({
+      items: [item({ type: "Bug" }), ...types.map(([type], i) => item({
+        id: `j${i}`, provider: "jira", key: `PROJ-${i}`, type,
+      }))],
+      queries: [query], sessions: [], fetchedAt: query.fetchedAt, running: false,
+    });
+    await render();
+
+    const rowFor = (key: string) => [...host.querySelectorAll<HTMLElement>(".wi-row")]
+      .find((row) => row.querySelector(".wi-key")?.getAttribute("title") === key)!;
+    for (const [i, [type, style, glyph]] of types.entries()) {
+      const row = rowFor(`PROJ-${i}`);
+      const icon = row.querySelector(`.wi-jira-type.wi-jira-${style}`);
+      expect(icon?.querySelector(`.codicon-${glyph}`)).toBeInstanceOf(HTMLElement);
+      expect(icon?.getAttribute("title")).toBe(type ?? null);
+      expect(row.getAttribute("aria-label")).toContain(t("wi.state_open"));
+      if (type) expect(row.getAttribute("aria-label")).toContain(type);
+    }
+    expect(rowFor("acme/web#45").querySelector(".wi-dot.tone-ok .codicon-issues")).not.toBeNull();
+
+    await act(async () => rowFor("PROJ-5").click());
+    expect(document.querySelector(".wi-dhead .wi-jira-unknown .codicon-issues")).not.toBeNull();
+    expect(document.querySelector(".wi-dmodal")?.textContent).toContain("Customer Bug");
+  });
+
+  it("marks done rows of every provider with the one dimming class, and open rows not", async () => {
+    const payload = { queries: [query], sessions: [], fetchedAt: query.fetchedAt, running: true };
+    workItemList.mockResolvedValue({
+      ...payload,
+      items: [
+        item({ key: "acme/web#1", state: "done" }),
+        item({ key: "acme/web#2", state: "open" }),
+        item({ provider: "jira", key: "PROJ-1", type: "Task", state: "done" }),
+        item({ provider: "jira", key: "PROJ-2", type: "Task", state: "in_progress" }),
+      ],
+    });
+    await render();
+    const done = (key: string) => [...host.querySelectorAll<HTMLElement>(".wi-row")]
+      .find((row) => row.querySelector(".wi-key")?.getAttribute("title") === key)!.classList.contains("wi-row--done");
+    expect([done("acme/web#1"), done("acme/web#2"), done("PROJ-1"), done("PROJ-2")]).toEqual([true, false, true, false]);
+  });
+
+  it("renders Jira workflow cues independently of the type in the rail and detail", async () => {
+    const payload = { queries: [query], sessions: [], fetchedAt: query.fetchedAt, running: true };
+    const task = item({ provider: "jira", key: "PROJ-1", type: "タスク" });
+    workItemList.mockResolvedValue({ ...payload, items: [task] });
+    await render();
+
+    for (const [state, tone] of [["open", "grey"], ["in_progress", "blue"], ["done", "green"], ["other", "grey"]] as const) {
+      if (state !== "open") {
+        workItemRefresh.mockResolvedValue({ ...payload, items: [{ ...task, state }] });
+        const button = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("wi.refresh")}"]`)!;
+        await act(async () => button.click());
+      }
+      const row = host.querySelector(".wi-row")!;
+      expect(row.querySelector(".wi-jira-task .codicon-check")).not.toBeNull();
+      expect(row.querySelector(`.wi-jira-state--${state}`)?.getAttribute("title")).toBe(t(`wi.state_${state}`));
+      // The rail cue takes its tone from stateBadge, as the detail pill does.
+      expect(row.querySelector(`.wi-jira-state.tone-${tone}`)).not.toBeNull();
+      expect(row.getAttribute("aria-label")).toContain(t(`wi.state_${state}`));
+      await openRow();
+      expect(document.querySelector(".wi-dhead .wi-jira-task .codicon-check")).not.toBeNull();
+      expect(document.querySelector(`.wi-dstate.tone-${tone}`)?.textContent).toBe(t(`wi.state_${state}`));
+      await act(async () => useWorkItemModal.getState().close());
+    }
+  });
+
+  it("refreshes the GitHub issue icon and badge in an already-open detail", async () => {
+    const payload = { queries: [query], sessions: [], fetchedAt: "", running: true };
+    workItemList.mockResolvedValue({ ...payload, items: [item()] });
+    await render();
+    await openRow();
+    const modal = document.querySelector(".wi-dmodal")!;
+    const expectState = (icon: string, label: string) => {
+      const row = host.querySelector(".wi-row")!;
+      expect(row.querySelector(`.wi-dot.tone-ok ${icon}`)).not.toBeNull();
+      expect(row.getAttribute("aria-label")).toContain(label);
+      expect(modal.querySelector(`.wi-dhead .wi-dot.tone-ok ${icon}`)).not.toBeNull();
+      expect(modal.querySelector(`.wi-dstate.tone-green ${icon}`)).not.toBeNull();
+      expect(modal.querySelector(".wi-dstate")?.textContent).toBe(label);
+    };
+    const refreshTo = async (state: string) => {
+      workItemRefresh.mockResolvedValue({ ...payload, items: [item({ state })] });
+      const button = [...host.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === t("wi.refresh"))!;
+      await act(async () => button.click());
+    };
+
+    expectState(".codicon-issues", t("wi.state_open"));
+    await refreshTo("in_progress");
+    expectState(".wi-issue-progress", t("wi.state_in_progress"));
+    await refreshTo("open");
+    expectState(".codicon-issues", t("wi.state_open"));
+    await refreshTo("in_review");
+    expectState(".codicon-eye", t("wi.state_in_review"));
+    await refreshTo("open");
+    expectState(".codicon-issues", t("wi.state_open"));
+    expect(workItemDetail).not.toHaveBeenCalled();
   });
 
   it("does not open the detail modal from the row's link or started badge (nested controls)", async () => {
@@ -528,99 +641,14 @@ describe("WorkItemsSection", () => {
       }),
     );
 
-  it("draws 10 rows by default even for 41 items, keeps the badge at the full count and names the remainder", async () => {
-    workItemList.mockResolvedValue({ items: jiraRows(41), queries: [query], sessions: [], fetchedAt: "2026-08-26T09:00:00Z", running: true });
+  it("draws every row past RAIL_VISIBLE with no fold, and the badge counts them all (#4448)", async () => {
+    workItemList.mockResolvedValue({ items: jiraRows(150), queries: [query], sessions: [], fetchedAt: "2026-08-26T09:00:00Z", running: true });
     await render();
-    expect(rows()).toBe(10);
-    // Folded, not hidden: the section badge still reads 41.
-    expect(host.querySelector(".ui-section-count")?.textContent).toBe("41");
-    const more = host.querySelector<HTMLButtonElement>(".wi-more")!;
-    expect(more.textContent).toBe(t("wi.show_more", { n: 31 }));
-    await act(async () => more.click());
-    expect(rows()).toBe(41);
-    // Collapsing takes it back, so it does not stay expanded.
-    await act(async () => host.querySelector<HTMLButtonElement>(".wi-more")!.click());
-    expect(rows()).toBe(10);
-  });
-
-  // jsdom computes no layout, so the pin is checked at its source: only Collapse carries the
-  // sticky class (#3296), and that class sticks to the scroller's bottom.
-  it("pins only the Collapse button to the bottom of the rail", async () => {
-    workItemList.mockResolvedValue({ items: jiraRows(41), queries: [query], sessions: [], fetchedAt: "2026-08-26T09:00:00Z", running: true });
-    await render();
-    expect(host.querySelector<HTMLButtonElement>(".wi-more")!.classList.contains("wi-less")).toBe(false);
-    await act(async () => host.querySelector<HTMLButtonElement>(".wi-more")!.click());
-    const less = host.querySelectorAll<HTMLButtonElement>(".wi-less");
-    expect(less).toHaveLength(1);
-    expect(less[0].textContent).toBe(t("wi.show_less"));
-    const { readFileSync } = await import("node:fs");
-    const css = readFileSync("src/features/workitems/workitems.css", "utf8");
-    expect(css).toMatch(/\.wi-less \{[^}]*position: sticky;[^}]*bottom: 0;/);
-    // Rows keep clear of the pinned button when focus scrolls them into view.
-    expect(css).toMatch(/:has\(> \.wi-less\) :is\(a, button, input, \[tabindex\]\):not\(\.wi-less\) \{[^}]*scroll-margin-bottom: \d+px;/);
-  });
-
-  it("pins the section top to the scroller when collapsing the expanded list (#1348)", async () => {
-    workItemList.mockResolvedValue({ items: jiraRows(41), queries: [query], sessions: [], fetchedAt: "2026-08-26T09:00:00Z", running: true });
-    await act(async () => {
-      root!.render(
-        <ToastProvider>
-          <ConfirmProvider>
-            <div className="app-rail-scroll">
-              <WorkItemsSection />
-              <WorkItemModalHost />
-            </div>
-          </ConfirmProvider>
-        </ToastProvider>,
-      );
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
-    await act(async () => host.querySelector<HTMLButtonElement>(".wi-more")!.click());
-    expect(rows()).toBe(41);
-    const scroller = host.querySelector(".app-rail-scroll") as HTMLElement;
-    const sec = host.querySelector(".ui-section") as HTMLElement;
-    // Scrolled deep into the expanded list: the section top sits above the scroller top.
-    scroller.scrollTop = 2500;
-    scroller.getBoundingClientRect = () => ({ top: 0 }) as unknown as DOMRect;
-    sec.getBoundingClientRect = () => ({ top: -2000 }) as unknown as DOMRect;
-    await act(async () => host.querySelector<HTMLButtonElement>(".wi-more")!.click());
-    expect(rows()).toBe(10);
-    // The section top is pinned back to the scroller top instead of leaving scrollTop
-    // behind for the browser to clamp onto a later section.
-    expect(scroller.scrollTop).toBe(500);
-  });
-
-  it("leaves scrollTop alone when the section top is still visible on collapse", async () => {
-    workItemList.mockResolvedValue({ items: jiraRows(41), queries: [query], sessions: [], fetchedAt: "2026-08-26T09:00:00Z", running: true });
-    await act(async () => {
-      root!.render(
-        <ToastProvider>
-          <ConfirmProvider>
-            <div className="app-rail-scroll">
-              <WorkItemsSection />
-              <WorkItemModalHost />
-            </div>
-          </ConfirmProvider>
-        </ToastProvider>,
-      );
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
-    await act(async () => host.querySelector<HTMLButtonElement>(".wi-more")!.click());
-    expect(rows()).toBe(41);
-    const scroller = host.querySelector(".app-rail-scroll") as HTMLElement;
-    const sec = host.querySelector(".ui-section") as HTMLElement;
-    // Everything fits on screen: the section top sits below the scroller top, so no rows
-    // above the viewport disappear and the browser keeps scrollTop on its own.
-    scroller.scrollTop = 0;
-    scroller.getBoundingClientRect = () => ({ top: 0 }) as unknown as DOMRect;
-    sec.getBoundingClientRect = () => ({ top: 80 }) as unknown as DOMRect;
-    await act(async () => host.querySelector<HTMLButtonElement>(".wi-more")!.click());
-    expect(rows()).toBe(10);
-    expect(scroller.scrollTop).toBe(0);
+    expect(rows()).toBe(150);
+    expect(host.querySelector(".ui-section-count")?.textContent).toBe("150");
+    // The filter box still appears on a crowded rail; only the fold is gone.
+    expect(host.querySelector(".wi-filter")).not.toBeNull();
+    expect(host.querySelector(".wi-more, .wi-less")).toBeNull();
   });
 
   // docs/log/80 §80.20: reported from the real rail — the same JQL saved twice turned 41 items
@@ -637,7 +665,6 @@ describe("WorkItemsSection", () => {
     });
     await render();
     expect(host.querySelector(".ui-section-count")?.textContent).toBe("41");
-    await act(async () => host.querySelector<HTMLButtonElement>(".wi-more")!.click());
     expect(rows()).toBe(41);
   });
 
@@ -649,7 +676,7 @@ describe("WorkItemsSection", () => {
     // Only the rendering was dropped: the assignee is still in the row's tooltip.
     expect(host.querySelector(".wi-title")?.getAttribute("title")).toContain("Rin Aoyagi");
     // In place of the freed height, the reason for the sort order appears (relative update time).
-    expect(host.querySelectorAll(".wi-when").length).toBe(10);
+    expect(host.querySelectorAll(".wi-when").length).toBe(41);
   });
 
   it("shows the assignee when it varies (a team query)", async () => {
@@ -659,14 +686,13 @@ describe("WorkItemsSection", () => {
     expect(text()).toContain("@Rin Aoyagi");
   });
 
-  it("filters the rail by reducing rows only, filtering before folding", async () => {
+  it("filters the rail by reducing rows only", async () => {
     const mixed = [...jiraRows(40), item({ id: "gh", key: "acme/web#45", title: "ログイン後に一覧が空になる" })];
     workItemList.mockResolvedValue({ items: mixed, queries: [query], sessions: [], fetchedAt: "2026-08-26T09:00:00Z", running: true });
     await render();
     const input = host.querySelector<HTMLInputElement>(".wi-filter input")!;
     await act(async () => typeInto(input, "ログイン"));
     expect(rows()).toBe(1);
-    expect(host.querySelector(".wi-more")).toBeNull(); // one remaining row needs no fold
     await act(async () => typeInto(input, "存在しない語"));
     expect(rows()).toBe(0);
     expect(text()).toContain(t("wi.filter_empty"));
@@ -679,7 +705,7 @@ describe("WorkItemsSection", () => {
     workItemSearch.mockResolvedValue({
       items: [
         item({ id: "github:acme/web#45", key: "acme/web#45" }), // already on the rail
-        item({ id: "github:acme/web#1028", key: "acme/web#1028", title: "SSM login" }),
+        item({ id: "github:acme/web#1028", key: "acme/web#1028", title: "SSM login", state: "in_progress" }),
       ],
       errors: [],
       skipped: [],
@@ -698,9 +724,36 @@ describe("WorkItemsSection", () => {
     const found = host.querySelectorAll(".wi-remote .wi-row");
     expect(found.length).toBe(1);
     expect(found[0].textContent).toContain("SSM login");
+    expect(found[0].querySelector(".wi-dot.tone-ok .wi-issue-progress")).not.toBeNull();
+    await openRow();
+    expect(document.querySelector(".wi-dstate")?.textContent).toBe(t("wi.state_in_progress"));
     // Typing on drops the answer to the old needle.
     await act(async () => typeInto(input, "10289"));
     expect(host.querySelector(".wi-remote")).toBeNull();
+  });
+
+  it("shows the Jira type in tracker results and live detail for a direct reference", async () => {
+    const bug = item({ provider: "jira", key: "PROJ-123", title: "Search result", type: "Bug" });
+    workItemList.mockResolvedValue({ items: jiraRows(40), queries: [query], sessions: [], fetchedAt: query.fetchedAt, running: true });
+    workItemSearch.mockResolvedValue({ items: [bug], errors: [], skipped: [] });
+    await render();
+    await act(async () => typeInto(host.querySelector<HTMLInputElement>(".wi-filter input")!, "PROJ-123"));
+    await act(async () => host.querySelector<HTMLButtonElement>(".wi-search")!.click());
+    expect(host.querySelector(".wi-remote .wi-jira-bug .codicon-bug")).not.toBeNull();
+
+    const { item: reference } = resolveWorkItemRef({ provider: "jira", key: "PROJ-123" }, []);
+    workItemDetail.mockResolvedValue({ ...bug, provider: undefined, type: "Epic" });
+    await act(async () => useWorkItemModal.getState().openDetail(reference, { reference: true }));
+    expect(document.querySelector(".wi-dhead .wi-jira-epic .codicon-zap")).not.toBeNull();
+  });
+
+  it("shows the neutral Jira type for a direct reference when live detail is unavailable", async () => {
+    workItemList.mockResolvedValue({ items: [], queries: [query], sessions: [], fetchedAt: query.fetchedAt, running: false });
+    await render();
+    const { item: reference } = resolveWorkItemRef({ provider: "jira", key: "PROJ-123" }, []);
+    await act(async () => useWorkItemModal.getState().openDetail(reference, { reference: true }));
+    expect(document.querySelector(".wi-dhead .wi-jira-unknown .codicon-issues")).not.toBeNull();
+    expect(document.querySelector(".wi-dref")?.textContent).toBe(t("wi.detail_ref_note", { name: "Jira" }));
   });
 
   it("does not offer the tracker search as usable while the workspace is stopped", async () => {
@@ -722,13 +775,13 @@ describe("WorkItemsSection", () => {
     expect(rows()).toBe(1);
     await act(async () => host.querySelector<HTMLButtonElement>(".wi-filter .proj-filter-clear")!.click());
     expect(input.value).toBe("");
-    expect(rows()).toBe(10);
+    expect(rows()).toBe(41);
     expect(host.querySelector(".wi-filter .proj-filter-clear")).toBeNull();
 
     await act(async () => typeInto(input, "ログイン"));
     await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     expect(input.value).toBe("");
-    expect(rows()).toBe(10);
+    expect(rows()).toBe(41);
   });
 
   it("returns focus to the filter only when the × was pressed from the keyboard", async () => {
@@ -752,54 +805,6 @@ describe("WorkItemsSection", () => {
     expect(document.activeElement).not.toBe(input);
   });
 
-  it("hands focus to the opposite fold button only when the fold was toggled from the keyboard (#1360)", async () => {
-    workItemList.mockResolvedValue({ items: jiraRows(41), queries: [query], sessions: [], fetchedAt: "2026-08-26T09:00:00Z", running: true });
-    await render();
-    const fold = () => host.querySelector<HTMLButtonElement>(".wi-more")!;
-    // jsdom never scrolls on focus, so the option is what proves the handoff leaves the
-    // collapse pin (#1348) alone.
-    const focusSpy = vi.spyOn(HTMLElement.prototype, "focus");
-    const press = async (detail: number) => {
-      fold().focus();
-      focusSpy.mockClear();
-      await act(async () => fold().dispatchEvent(new MouseEvent("click", { bubbles: true, detail })));
-      for (const call of focusSpy.mock.calls) expect(call).toEqual([{ preventScroll: true }]);
-    };
-
-    // Keyboard (detail 0): the pressed button unmounts, focus lands on the one that replaced it.
-    await press(0);
-    expect(fold().textContent).toBe(t("wi.show_less"));
-    expect(document.activeElement).toBe(fold());
-    await press(0);
-    expect(fold().textContent).toBe(t("wi.show_more", { n: 31 }));
-    expect(document.activeElement).toBe(fold());
-
-    // Pointer (detail >= 1): no focus jump in either direction.
-    await press(1);
-    expect(fold().textContent).toBe(t("wi.show_less"));
-    expect(document.activeElement).not.toBe(fold());
-    await press(1);
-    expect(fold().textContent).toBe(t("wi.show_more", { n: 31 }));
-    expect(document.activeElement).not.toBe(fold());
-    focusSpy.mockRestore();
-  });
-
-  it("falls back to the filter when a keyboard collapse leaves no show-more to land on", async () => {
-    workItemList.mockResolvedValue({ items: jiraRows(41), queries: [query], sessions: [], fetchedAt: "2026-08-26T09:00:00Z", running: true });
-    await render();
-    await act(async () => host.querySelector<HTMLButtonElement>(".wi-more")!.click());
-    const input = host.querySelector<HTMLInputElement>(".wi-filter input")!;
-    // One match: nothing is hidden once folded, so show-more will not render.
-    await act(async () => typeInto(input, "G3M-100"));
-    expect(rows()).toBe(1);
-    const less = host.querySelector<HTMLButtonElement>(".wi-more")!;
-    expect(less.textContent).toBe(t("wi.show_less"));
-    less.focus();
-    await act(async () => less.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 })));
-    expect(host.querySelector(".wi-more")).toBeNull();
-    expect(document.activeElement).toBe(input);
-  });
-
   it("drops the error of a tracker search that was still in flight when the filter was cleared", async () => {
     workItemList.mockResolvedValue({ items: jiraRows(41), queries: [query], sessions: [], fetchedAt: "2026-08-26T09:00:00Z", running: true });
     let fail!: (v: unknown) => void;
@@ -821,7 +826,6 @@ describe("WorkItemsSection", () => {
     workItemList.mockResolvedValue({ items: jiraRows(4), queries: [query], sessions: [], fetchedAt: "", running: true });
     await render();
     expect(host.querySelector(".wi-filter")).toBeNull();
-    expect(host.querySelector(".wi-more")).toBeNull();
     expect(rows()).toBe(4);
   });
 
@@ -1391,7 +1395,7 @@ describe("WorkItemDetailModal — merging a GitHub pull request", () => {
     ["blocked", "wi.merge_why_blocked"],
     ["behind", "wi.merge_why_behind"],
     ["dirty", "wi.merge_why_dirty"],
-    ["unstable", "wi.merge_why_unstable"],
+    ["unstable", "wi.merge_why_other"],
     // While the panel re-reads by itself (#3012); the spent-budget wording is tested below.
     ["unknown", "wi.merge_why_checking"],
     ["something_new", "wi.merge_why_other"],
@@ -1402,6 +1406,20 @@ describe("WorkItemDetailModal — merging a GitHub pull request", () => {
     expect(footer(modal).querySelector(".wi-dmergewhy")?.textContent).toBe(t(why, { name: "GitHub" }));
     await act(async () => mergeBtn(modal)!.click());
     expect(dialog()).toBeNull();
+  });
+
+  it.each([
+    [{ state: "pending", total: 39, failed: 0, pending: 1 }, "wi.merge_why_pending"],
+    [{ state: "failure", total: 39, failed: 1, pending: 0 }, "wi.merge_why_unstable"],
+    [{ state: "success", total: 39, failed: 0, pending: 0 }, "wi.merge_why_other"],
+    [{ state: "", total: 0, failed: 0, pending: 0 }, "wi.merge_why_other"],
+  ] as const)("words an unstable pull request from its checks (#4483): %j", async (checks, why) => {
+    workItemDetail.mockResolvedValue({ ...mergeable, mergeableState: "unstable", checks });
+    const modal = await open();
+    expect(mergeBtn(modal)?.disabled).toBe(true);
+    const note = footer(modal).querySelector(".wi-dmergewhy");
+    expect(note?.textContent).toBe(t(why, { name: "GitHub" }));
+    expect(note?.getAttribute("title")).toBe(t(why, { name: "GitHub" }));
   });
 
   it("disables Merge for a draft", async () => {
@@ -1446,6 +1464,92 @@ describe("WorkItemDetailModal — merging a GitHub pull request", () => {
     expect(mergeBtn(modal)).toBeUndefined();
   });
 
+  const greenChecks = { state: "success", total: 1, failed: 0, pending: 0 };
+
+  it("shows Bitbucket merge blockers in the body with no conflicts and green CI", async () => {
+    const message = '<img src=x onerror="alert(1)"> Update the release manifest.';
+    workItemDetail.mockResolvedValue({
+      ...bbMergeable,
+      mergeableState: "blocked",
+      checks: greenChecks,
+      mergeBlockers: [
+        { kind: "maximum_commits_behind" },
+        { kind: "custom", name: "Release policy", message },
+        { kind: "custom", name: "Release policy", message },
+      ],
+    });
+    const modal = await open(bbRow());
+    const button = mergeBtn(modal)!;
+    expect(button.disabled).toBe(true);
+    expect(modal.querySelector(".wi-dmerge")?.textContent).toBe(t("wi.detail_merge_clean"));
+    expect(modal.querySelector(".wi-dfacts .tone-ok")?.textContent).toBe(t("wi.detail_checks_ok", { total: 1 }));
+    const reasons = modal.querySelector(".ui-modal-body .wi-dmergeinfo");
+    expect(reasons?.querySelectorAll("li")).toHaveLength(2);
+    expect(reasons?.textContent).toContain(t("wi.bb_merge_commits_behind"));
+    expect(reasons?.textContent).toContain("Release policy");
+    expect(reasons?.textContent).toContain(message);
+    expect(reasons?.querySelector("img")).toBeNull();
+    expect(button.getAttribute("aria-describedby")).toBe(reasons?.querySelector("ul")?.id);
+    expect(footer(modal).querySelector(".wi-dmergewhy")).toBeNull();
+    await act(async () => button.click());
+    expect(dialog()).toBeNull();
+  });
+
+  it.each([
+    ["conflict", "dirty", t("wi.detail_merge_conflict"), false],
+    ["clean", "clean", t("wi.detail_merge_clean"), true],
+  ])("keeps Bitbucket's %s/%s result separate from blocking reasons", async (mergeable, mergeableState, fact, enabled) => {
+    // The Agent drops advisory checks before sending detail, so the advisory arrives as clean.
+    workItemDetail.mockResolvedValue({ ...bbMergeable, mergeable, mergeableState, checks: greenChecks });
+    const modal = await open(bbRow());
+    expect(mergeBtn(modal)?.disabled).toBe(!enabled);
+    expect(modal.querySelector(".wi-dmerge")?.textContent).toBe(fact);
+    expect(modal.querySelector(".wi-dmergeinfo")).toBeNull();
+  });
+
+  it("shows the Git conflict and the blocking branch rule in separate places", async () => {
+    workItemDetail.mockResolvedValue({
+      ...bbMergeable,
+      mergeable: "conflict",
+      mergeableState: "dirty",
+      mergeBlockers: [{ kind: "maximum_commits_behind" }],
+    });
+    const modal = await open(bbRow());
+    expect(mergeBtn(modal)?.disabled).toBe(true);
+    expect(modal.querySelector(".wi-dmerge")?.textContent).toBe(t("wi.detail_merge_conflict"));
+    const reasons = modal.querySelector(".wi-dmergeinfo");
+    expect(reasons?.querySelector("h4")?.textContent).toBe(t("wi.bb_merge_blockers"));
+    expect([...reasons!.querySelectorAll("li")].map((li) => li.textContent)).toEqual([t("wi.bb_merge_commits_behind")]);
+  });
+
+  it("explains a blocking Bitbucket permission check without drawing Merge", async () => {
+    workItemDetail.mockResolvedValue({
+      ...bbMergeable,
+      mergeableState: "blocked",
+      canMerge: false,
+      mergeBlockers: [{ kind: "permission" }],
+    });
+    const modal = await open(bbRow());
+    expect(mergeBtn(modal)).toBeUndefined();
+    expect(modal.querySelector(".wi-dmergeinfo li")?.textContent).toBe(t("wi.bb_merge_permission"));
+  });
+
+  it.each([
+    ["blocked", "clean", true, "wi.bb_merge_blocked"],
+    ["unknown", "unknown", true, "wi.bb_merge_unavailable"],
+    ["", "unknown", false, "wi.bb_merge_unavailable"],
+  ] as const)("shows a readable fallback for Bitbucket merge state %j", async (mergeableState, mergeable, canMerge, why) => {
+    workItemDetail.mockResolvedValue({ ...bbMergeable, mergeable, mergeableState, canMerge });
+    const modal = await open(bbRow());
+    const expected = mergeable === "clean" ? "wi.detail_merge_clean" : "wi.detail_merge_unknown";
+    expect(modal.querySelector(".wi-dmerge")?.textContent).toBe(t(expected));
+    const info = modal.querySelector(".ui-modal-body .wi-dmergeinfo");
+    expect(info?.querySelector("h4")?.textContent).toBe(t("wi.bb_merge_checks"));
+    expect(info?.querySelector("p")?.textContent).toBe(t(why));
+    expect(mergeBtn(modal)?.disabled).toBe(canMerge ? true : undefined);
+    expect(footer(modal).querySelector(".wi-dmergewhy")).toBeNull();
+  });
+
   it("merges a Bitbucket pull request with the chosen strategy and the close-source choice", async () => {
     workItemDetail.mockResolvedValue(bbMergeable);
     workItemMerge.mockResolvedValue({ merged: true, sha: "feedface" });
@@ -1469,6 +1573,60 @@ describe("WorkItemDetailModal — merging a GitHub pull request", () => {
     await settle();
     expect(workItemMerge).toHaveBeenCalledWith({
       provider: "bitbucket", key: "ws/repo#3", sha: "ab37a6993eb10000000000000000000000000000", method: "squash", closeSourceBranch: false,
+    });
+  });
+
+  describe("remembering the close-source choice per device", () => {
+    const KEY = "af.merge-close-source";
+    const openBb = async (flag: boolean) => {
+      workItemDetail.mockResolvedValue({ ...bbMergeable, closeSourceBranch: flag });
+      workItemMerge.mockResolvedValue({ merged: true, sha: "feedface" });
+      const modal = await open(bbRow());
+      await act(async () => mergeBtn(modal)!.click());
+      return dialog()!.querySelector<HTMLInputElement>("input[type=checkbox]")!;
+    };
+    beforeEach(() => localStorage.removeItem(KEY));
+    afterEach(() => {
+      vi.restoreAllMocks();
+      localStorage.removeItem(KEY);
+    });
+
+    it("starts from the pull request's own flag when nothing is stored", async () => {
+      expect((await openBb(true)).checked).toBe(true);
+    });
+
+    it("restores the stored choice over the pull request's flag", async () => {
+      localStorage.setItem(KEY, "false");
+      expect((await openBb(true)).checked).toBe(false);
+    });
+
+    it("saves the choice only on confirm, not on toggle or cancel", async () => {
+      const box = await openBb(true);
+      await act(async () => box.click());
+      expect(localStorage.getItem(KEY)).toBeNull();
+      await act(async () => {
+        [...dialog()!.querySelectorAll<HTMLButtonElement>(".confirm-actions button")].find((b) => b !== confirmBtn())!.click();
+      });
+      expect(localStorage.getItem(KEY)).toBeNull();
+      const modal = document.querySelector(".wi-dmodal")!;
+      await act(async () => mergeBtn(modal)!.click());
+      await act(async () => dialog()!.querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
+      await act(async () => confirmBtn().click());
+      await settle();
+      expect(localStorage.getItem(KEY)).toBe("false");
+    });
+
+    it("still merges when localStorage is unavailable", async () => {
+      vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+        throw new Error("denied");
+      });
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("denied");
+      });
+      expect((await openBb(true)).checked).toBe(true);
+      await act(async () => confirmBtn().click());
+      await settle();
+      expect(workItemMerge).toHaveBeenCalledWith(expect.objectContaining({ closeSourceBranch: true }));
     });
   });
 
@@ -1644,6 +1802,106 @@ describe("WorkItemDetailModal — merging a GitHub pull request", () => {
       await act(async () => cancel.click());
       expect(document.querySelector(".wi-dmodal")).toBeNull();
       await tick(60000);
+      expect(workItemDetail).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // CI running on an open pull request: the panel follows it on a fixed budget (#5504).
+  describe("while the checks run", () => {
+    const running = { ...mergeable, checks: { state: "pending", total: 3, failed: 0, pending: 2 } };
+    const done = { ...mergeable, checks: { state: "success", total: 3, failed: 0, pending: 0 } };
+    beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
+    afterEach(() => vi.useRealTimers());
+    const tick = async (ms: number) => {
+      await act(async () => {
+        vi.advanceTimersByTime(ms);
+      });
+      await settle();
+    };
+    const recheckBtn = (m: Element) =>
+      [...m.querySelectorAll<HTMLButtonElement>("dd button")].find((b) => b.textContent === t("wi.detail_merge_recheck"));
+
+    it("re-reads without blanking and stops once the checks finish", async () => {
+      workItemDetail.mockResolvedValue(running);
+      const modal = await open();
+      expect(modal.querySelector(".wi-dmerge .codicon-spin")).toBeNull(); // mergeability is decided
+      let release: (v: unknown) => void = () => {};
+      workItemDetail.mockImplementationOnce(() => new Promise((r) => (release = r)));
+      await tick(14000);
+      expect(workItemDetail).toHaveBeenCalledTimes(1);
+      await tick(1000);
+      expect(workItemDetail).toHaveBeenCalledTimes(2);
+      expect(modal.textContent).toContain("feature/x");
+      expect(modal.querySelector(".wi-dskel")).toBeNull();
+      await act(async () => release(done));
+      await settle();
+      expect(modal.textContent).toContain(t("wi.detail_checks_ok", { total: 3 }));
+      await tick(120000);
+      expect(workItemDetail).toHaveBeenCalledTimes(2);
+    });
+
+    it("stops after its budget and offers a manual re-check that gets a fresh budget", async () => {
+      workItemDetail.mockResolvedValue(running);
+      const modal = await open();
+      expect(modal.querySelector("dd.tone-warn .codicon-spin")).not.toBeNull();
+      for (let i = 0; i < 12; i++) await tick(30000);
+      expect(workItemDetail).toHaveBeenCalledTimes(7); // the open + six re-reads
+      const again = recheckBtn(modal)!;
+      expect(again).toBeDefined();
+      workItemDetail.mockResolvedValue(done);
+      await act(async () => again.click());
+      await tick(0);
+      expect(workItemDetail).toHaveBeenCalledTimes(8);
+      expect(recheckBtn(modal)).toBeUndefined();
+    });
+
+    it("never re-reads a merged pull request", async () => {
+      workItemDetail.mockResolvedValue({ ...running, merged: true, state: "done" });
+      await open();
+      await tick(120000);
+      expect(workItemDetail).toHaveBeenCalledTimes(1);
+    });
+
+    it("pauses while the tab is hidden and resumes with the budget that is left", async () => {
+      const setVis = (v: string) => {
+        Object.defineProperty(document, "visibilityState", { configurable: true, get: () => v });
+        document.dispatchEvent(new Event("visibilitychange"));
+      };
+      workItemDetail.mockResolvedValue(running);
+      try {
+        const modal = await open();
+        await tick(15000);
+        expect(workItemDetail).toHaveBeenCalledTimes(2); // first poll spent
+        await act(async () => setVis("hidden"));
+        await tick(300000);
+        expect(workItemDetail).toHaveBeenCalledTimes(2);
+        await act(async () => setVis("visible"));
+        await tick(19999);
+        expect(workItemDetail).toHaveBeenCalledTimes(2);
+        await tick(1); // the second step (20 s), not the first again
+        expect(workItemDetail).toHaveBeenCalledTimes(3);
+        expect(modal.querySelector(".wi-dskel")).toBeNull();
+      } finally {
+        delete (document as unknown as Record<string, unknown>).visibilityState;
+      }
+    });
+
+    it("spends its budget even when every answer flips between merge-undecided and checks-running", async () => {
+      const unknownRunning = { ...running, mergeable: "unknown", mergeableState: "unknown" };
+      let n = 0;
+      workItemDetail.mockImplementation(async () => (n++ % 2 === 0 ? running : unknownRunning));
+      await open();
+      for (let i = 0; i < 40; i++) await tick(30000);
+      // The open plus at most one budget's worth (the longer of the two, six reads).
+      expect(workItemDetail.mock.calls.length).toBeLessThanOrEqual(1 + 6);
+    });
+
+    it("stops re-reading when the panel closes", async () => {
+      workItemDetail.mockResolvedValue(running);
+      const modal = await open();
+      const cancel = [...footer(modal).querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t("common.cancel"))!;
+      await act(async () => cancel.click());
+      await tick(300000);
       expect(workItemDetail).toHaveBeenCalledTimes(1);
     });
   });
@@ -1908,6 +2166,14 @@ describe("WorkItemModalHost — opened from a ticket link outside the rail (#165
       expect(modal.querySelector(".wi-dstatebar")?.textContent).toBe(t("wi.detail_state") + t("wi.detail_merge_merged"));
       expect(modal.textContent).toContain(t("wi.detail_live_fresh_ref", { name: "GitHub" }));
       expect(modal.querySelector(".wi-dref")).toBeNull();
+    });
+
+    it("shows the progress glyph and label for a GitHub issue read outside the cache", async () => {
+      workItemDetail.mockResolvedValue(live({ state: "in_progress" }));
+      const modal = await openRef();
+      expect(modal.querySelector(".wi-dhead .wi-dot.tone-ok .wi-issue-progress")).not.toBeNull();
+      expect(modal.querySelector(".wi-dstate.tone-green .wi-issue-progress")).not.toBeNull();
+      expect(modal.querySelector(".wi-dstate")?.textContent).toBe(t("wi.state_in_progress"));
     });
 
     it("reads a Jira key live and says Jira, without a completed/not-planned reason", async () => {

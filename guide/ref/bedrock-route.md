@@ -7,104 +7,97 @@ source_of_truth: "the AWS profiles/SSM tab of the Console's Settings, the claude
 
 English | [日本語](bedrock-route.ja.md)
 
-A claude or opencode session can run its models on Amazon Bedrock with one of your Settings > "AWS profiles/SSM" profiles. The
-session never receives AWS credentials: a gateway in the workspace signs each model call.
+Use an AWS profile in **Settings** → **AWS profiles/SSM** to run claude or opencode on Amazon Bedrock. The workspace gateway signs model calls with the profile's temporary AWS credentials and keeps the credentials out of the session.
 
-## The mark and the gateway
+## Profile configuration
 
-Mark the profile "Model route" in its form under Settings > "AWS profiles/SSM".
+In the profile form, enable **Model route** after verifying that the role allows only `bedrock:InvokeModel*`. Agent Fleet cannot inspect or verify the role's permissions. The gateway rejects unmarked profiles and returns the reason.
 
-- **What the mark says**: that the profile's role carries only `bedrock:InvokeModel*` (the calls that run a model)
-  and nothing broader. It is only your statement: Agent Fleet cannot read the role's permissions, so mark a profile only when
-  you have checked them.
-- **What the gateway does**: it runs inside the workspace, signs each model call with the profile's short-lived
-  credentials and forwards it, so the session that makes the calls never receives AWS credentials.
-- **What it forwards**: only `invoke`, `invoke-with-response-stream`, `converse` and `converse-stream`. It cannot list
-  models or call any other AWS operation.
-- **An unmarked profile** is refused as a route, with the reason in the answer to the call.
-- **The route token** is tied to one session, to the profile as it is now and to the route the session selected. It
-  is served only to that session's own processes: the gateway listens on a socket in the workspace and checks which
-  process is calling, so another session that copies the token is refused.
-- **The token ends** when the session is stopped, deleted, archived or recreated, when the selection changes, and
-  when the profile is edited, unmarked or deleted. One that nothing ended runs out ten minutes after its session stops
-  running.
-- **When a change takes effect**: a create or a start, and any model call that needs new AWS credentials, reads
-  Settings again first, so a change you saved before it is enforced at once when that read succeeds. A session that is
-  already running and still has credentials the gateway holds can make further calls for up to 30 seconds after the
-  change. When the read fails (the workspace cannot reach the Control Plane, or the read takes longer than 15
-  seconds), the gateway uses the last list it read successfully, for creates, starts and new credentials as well as for
-  calls, until 15 minutes after that read, and then refuses every call.
-- **A profile set to "Confirm before use"** is asked about when the session starts, and is checked again on
-  every model call: until you allow it, each call fails at once with the reason.
-- **To use it**: in the launch dialog of a claude session, choose **Amazon Bedrock** under **Model route** (see
-  [the claude routes](agents.md#claude-the-api-key-route)). The option appears only when at least one of your
-  profiles is marked. The route is not offered generally yet: for now it appears only on a workspace whose operator
-  has turned it on.
-- **opencode**: a Terminal (CLI) or Managed session can choose it the same way, with one of the **amazon-bedrock/…** models
-  ([opencode: the Amazon Bedrock route](agents.md#opencode-the-amazon-bedrock-route)).
+The gateway forwards only `invoke`, `invoke-with-response-stream`, `converse`, and `converse-stream`. Listing models and other AWS operations are unavailable through the gateway.
 
-## Before the first Bedrock call
+## Prerequisites for the first Bedrock call
 
-What follows was seen in one account, not taken from AWS documentation; check AWS's current Bedrock model-access
-documentation for your account.
-A model that is already enabled for the account may need none of it.
+The following setup was observed in testing with one account. Check the current AWS Bedrock model access documentation for the account. If the model is already enabled, these steps may be unnecessary.
 
-- Submit Anthropic's use-case form in the Bedrock console.
-- When the model has not been invoked in the account before, its first invocation has to come from a principal that
-  is allowed `aws-marketplace:Subscribe` (and `aws-marketplace:ViewSubscriptions`). A role with only
-  `bedrock:InvokeModel*` is refused with AccessDenied on that first call. Make the first call once with a broader
-  principal; after that the narrow route role works.
+1. Submit the Anthropic use case form in the Bedrock console.
+2. If the account has never invoked the model, make the first call as a principal with `aws-marketplace:Subscribe` and `aws-marketplace:ViewSubscriptions`. A role with only `bedrock:InvokeModel*` receives AccessDenied on the first call. After the initial call, use the restricted route role.
 
-## Region and model
+## Session setup
 
-For a claude session on this route you type the model as Bedrock writes it, in the **Bedrock model ID** field beside the
-region: a model ID such as `anthropic.claude-sonnet-4-5-20250929-v1:0`, or a system inference profile ID, which is the same
-ID behind `us.`, `eu.`, `apac.`, `jp.`, `au.`, `us-gov.` or `global.` (for example `us.anthropic.claude-opus-4-6-v1`). The
-field is required, and the launch dialog's ordinary model picker is hidden while the route is chosen. Pick an ID that the
-Bedrock console lists for the route's region and that your account has access to. The session uses that one ID for every
-call, its subagents and claude's own small background calls included, and never falls back to another model; a call that
-names a different model is refused by the gateway (`route_model_not_selected`) before it reaches AWS. Tier aliases (Opus /
-Sonnet / Haiku), `claude-…` IDs and ARNs are refused at launch: with them claude picks Bedrock IDs of its own and, when
-the account lacks one, tries older models one after another, one gateway call (and one usage row) each. Agent Fleet cannot check
-the ID against your account (the route's role may only invoke models), so an ID the account or region does not serve
-fails on the first turn with Bedrock's own answer, such as AccessDenied or `model_not_found`; start a new session with
-another ID. The dialog remembers the last ID per profile in this browser. Over the REST API or the af MCP tools, send the
-ID as `model` with the route.
+In the claude launch dialog, select **Amazon Bedrock** under **Model route**. The option is available when at least one profile has **Model route** enabled. See [Claude model routes](agents.md#claude-model-routes).
 
-## Budgets and reservations (the deployment's Bedrock route)
+For opencode, select the same route in **Terminal (CLI)** or **Managed** execution, then select an `amazon-bedrock/…` model. See [opencode Amazon Bedrock route](agents.md#opencode-amazon-bedrock-route).
 
-This applies when the deployment itself provides the Bedrock route and a tenant administrator sets a monthly budget
-per member and a monthly ceiling for the tenant.
+### Claude model IDs
 
-- **Reservation**: before a call is sent, the gateway reserves its pre-call upper bound: the model's whole context
-  window at its dearest input rate plus the requested output cap at its dearest output rate. The call is admitted only
-  when that whole amount fits under both the member's budget and the tenant's ceiling; the reservation is settled
-  to the real cost afterwards. Claude Code asks for tens of thousands of output tokens, so its reservation is far
-  above that of a short call.
-- **Floor**: the smallest budget that admits one call of the cheapest model on the list, that is, the smallest of the
-  models' one-token-output reservations. Below it no call of any model can ever be admitted. The tenant view (`GET /api/admin/tenants/{slug}/provided-routes/deployment`) lists
-  each model's reservations and the floor (`reservations`, `floor_micro`).
-- **A 400 on save**: a member or default budget, or a ceiling while the grant is on, above zero and below the floor is
-  refused, because no call could ever be admitted. Set at least the floor, or 0 for no use. 0 is accepted for a budget
-  and for a ceiling while the grant is off; a ceiling of 0 with the grant on is refused for a different reason (a
-  granted tenant needs a ceiling above zero). While the grant is off the ceiling is inert and is not checked against the floor.
-- **A warning on save**: an amount at or above the floor but below a model's full-output reservation is saved, and the
-  answer carries a warning. Calls fit only while the output cap they ask for is small.
-- **A 503 at call time** (`route_budget_exhausted`): the call's reservation does not fit in what is left of the
-  budget or ceiling this month. When nothing has been spent, the message says the budget is smaller than one call's
-  reservation. Ask the tenant administrator to raise it. A refused call writes no usage row.
+Enter the ID in the required **Bedrock model ID** field next to the region. The regular model picker is hidden while this route is selected. Use an ID listed in the Bedrock console for the route's region and available to the account.
 
-## When a call is refused
+- Direct model ID, for example `anthropic.claude-sonnet-4-5-20250929-v1:0`
+- System inference profile ID, for example `us.anthropic.claude-opus-4-6-v1`, with a prefix of `us.`, `eu.`, `apac.`, `jp.`, `au.`, `us-gov.`, or `global.`
 
-The gateway answers a refusal itself, always with `x-should-retry: false`. A refusal about the route token or the AWS login goes out as HTTP 401, one about what you
-may use (a profile that is not marked, a grant that is off, a model that is not allowed) as 412, one that waiting may
-clear as 503. Claude Code prints "AWS authentication failed · refresh your AWS credentials …" before the message of a
-401 only; the 401, 412 and 503 refusals are shown once, not retried. (Requests the gateway cannot forward keep their own status, and claude may retry them (a 400 goes out eight times): `route_operation_not_allowed` 404,
-`route_model_not_selected` 404, `route_bad_model` 400, `route_request_too_large` 413.)
+The session uses this ID for every call, including subagent calls and Claude Code's background calls. The gateway rejects calls to a different model with `route_model_not_selected` before sending them to AWS. The session has no fallback model.
 
-| Code | Meaning | What to do |
+Launch rejects tier aliases such as Opus, Sonnet, and Haiku, as well as `claude-…` IDs and ARNs. With those inputs, Claude Code can choose its own Bedrock IDs and retry older models when an ID is unavailable. Each attempt makes a gateway call and adds a usage row.
+
+Agent Fleet cannot verify model availability because the role may only be able to invoke models. If the region or account cannot use the ID, the first turn fails with the Bedrock response, such as AccessDenied or `model_not_found`. Start a new session with an available ID.
+
+The launch dialog remembers the last ID per profile in the current browser. In the REST API and af MCP tools, pass the Bedrock ID as `model` with the route.
+
+## Gateway authorization and configuration updates
+
+A route token belongs to one session, the current profile configuration, and the selected route. The gateway checks the calling process on a workspace-local socket and accepts only processes belonging to the issuing session.
+
+The token is revoked when the session stops, is deleted, is archived, or is recreated, when the route selection changes, or when the profile is edited, unmarked, or deleted. A token that has not been revoked expires 10 minutes after the session stops running.
+
+| Condition | Behavior |
+|---|---|
+| Session creation, session start, or a call that needs new AWS credentials | The gateway reloads Settings first. A successful read applies saved changes immediately. |
+| Running session with cached AWS credentials | Calls can continue for up to 30 seconds after a change. |
+| Control Plane unreachable or Settings read exceeds 15 seconds | The gateway uses the last successful profile list for calls, session creation and start, and new credential requests. This fallback lasts up to 15 minutes after the last successful read. After that, the gateway rejects all calls. |
+| **Confirm before use** enabled | Agent Fleet requests approval at session start and checks it for every model call. Until approved, each call fails immediately with the reason. |
+
+## Budgets and reservations
+
+For a deployment-provided Bedrock route, the deployment administrator grants access to a tenant with a monthly pool. The tenant administrator sets monthly member budgets. The Control Plane API and messages call the tenant pool the ceiling (`ceiling_micro`). See [Configure Amazon Bedrock budgets](../admin/access/model-access.md#configure-amazon-bedrock-budgets).
+
+### Reservation calculation
+
+Before forwarding a call, the gateway reserves the cost of the full model context window at the highest input rate plus the requested output limit at the highest output rate. Both the member budget and the tenant pool must cover the full reservation. When the call finishes, the gateway settles the reservation at the actual cost.
+
+Claude Code requests tens of thousands of output tokens, so its reservation is substantially larger than for a short call.
+
+The **floor** is the lowest reservation across the listed models with one output token. A budget below the floor admits zero calls. `GET /api/admin/tenants/{slug}/provided-routes/deployment` reports each model's reservations and the floor in `reservations` and `floor_micro`.
+
+### Budget validation
+
+| Condition | Result |
+|---|---|
+| Saving a positive member or default budget below the floor, or a positive pool below the floor with the grant enabled | The save returns HTTP 400 because no call would fit. Set an amount at or above the floor to allow usage. |
+| Saving zero | A budget of zero disables use. A zero pool is rejected when the grant is enabled because the grant requires a positive tenant pool. This validation is separate from the floor check. With the grant disabled, the pool is unused, accepts zero, and is exempt from the floor check. |
+| Saving an amount at or above the floor but below a model's full-output reservation | The save succeeds with a warning. Calls fit only with a small enough requested output limit. |
+| The reservation exceeds the remaining monthly budget or pool | The gateway returns HTTP 503 (`route_budget_exhausted`) and records no usage. If current usage is zero, the error says the budget is below the reservation for one call. Ask the tenant administrator to increase the budget. |
+
+## Troubleshooting
+
+The gateway includes `x-should-retry: false` in its refusals. Claude Code displays HTTP 401, 412, and 503 refusals once without retrying. For HTTP 401 only, it prefixes the message with "AWS authentication failed · refresh your AWS credentials …".
+
+| HTTP status | Cause |
+|---|---|
+| 401 | Route token or AWS sign-in issue |
+| 412 | Access denied by the route configuration, such as an unmarked profile, a disabled grant, or a disallowed model |
+| 503 | A condition that may clear later |
+
+Requests the gateway cannot forward retain their own status. Claude Code may retry them. HTTP 400 is sent eight times.
+
+| HTTP status | Code |
+|---|---|
+| 400 | `route_bad_model` |
+| 404 | `route_operation_not_allowed`, `route_model_not_selected` |
+| 413 | `route_request_too_large` |
+
+| Code | Cause | Resolution |
 |---|---|---|
-| `route_token_invalid` (401) | The route token is missing, unknown, expired, or was revoked (the session stopped, or the profile or selection changed). | Start the session again. |
+| `route_token_invalid` (401) | The route token is missing, unknown, expired, or revoked. Stopping the session or changing the profile or route selection can revoke it. | Start the session again. |
 | `route_caller_forbidden` (401) | The token was presented by a process outside the session it was issued to. The token is not revoked. | Call the model from the session's own terminal, not from another session. |
 | `route_connection_forbidden` (412) | The profile was unmarked as a model route or deleted since the session started (at session creation the same refusal is 403). The token is revoked. | Mark the profile again, or start a new session on another profile. |
 | `route_session_ended`, `route_selection_changed` (401), `route_connection_changed` (401, or 412 when the profile is found edited at a call) | The session ended, no longer selects this route, or its profile was edited. The token is revoked. | Start a new session. |
@@ -114,4 +107,4 @@ clear as 503. Claude Code prints "AWS authentication failed · refresh your AWS 
 | `route_model_mismatch` (400, at launch) | A claude session on this route was started with a model that is not a Bedrock model ID: empty, a tier alias such as `opus`, a `claude-…` ID or an ARN (from the launch dialog, the REST API, the af MCP tools or a schedule). Nothing was started. | Send a Bedrock model ID such as `us.anthropic.…` as the model. |
 | `route_model_not_selected` (404) | The call named a model other than the Bedrock model ID the session was started with. Nothing was sent to AWS; the token stays valid. | Start a new session with the other ID. |
 
-A Bedrock answer such as AccessDenied or `model_not_found` is forwarded as it is; it is not a gateway code.
+The gateway forwards Bedrock responses such as AccessDenied or `model_not_found` unchanged. These codes originate in Bedrock.

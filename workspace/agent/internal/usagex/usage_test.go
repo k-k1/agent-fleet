@@ -54,3 +54,22 @@ func TestContextWindowGuess(t *testing.T) {
 		}
 	}
 }
+
+func TestCompactAwareWindow(t *testing.T) {
+	cases := []struct {
+		native, compactAt, used, want int
+	}{
+		{1_000_000, 400_000, 0, 400_000},
+		{1_000_000, 400_000, 400_000, 400_000},
+		{1_000_000, 400_000, 400_001, 1_000_000}, // did not compact at 400K: grow to the native window
+		{1_000_000, 1_000_000, 10, 1_000_000},    // the lowered window switched off
+		{1_000_000, 2_000_000, 10, 1_000_000},    // never above the model's own window
+		{1_000_000, 0, 10, 1_000_000},            // unknown
+		{200_000, 400_000, 10, 200_000},          // a 200k model is not lowered
+	}
+	for _, c := range cases {
+		if got := CompactAwareWindow(c.native, c.compactAt, c.used); got != c.want {
+			t.Errorf("CompactAwareWindow(%d, %d, %d) = %d, want %d", c.native, c.compactAt, c.used, got, c.want)
+		}
+	}
+}

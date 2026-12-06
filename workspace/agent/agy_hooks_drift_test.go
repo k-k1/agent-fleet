@@ -26,17 +26,20 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/agy"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/modelfallback"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
 // agyContractModel is the model the contract's real turn runs on. agy's default model has
 // an exhausted quota on the contract sign-in, which turned this contract red as INCONCLUSIVE;
-// an explicit cheap model keeps it independent of that. AF_AGY_CONTRACT_MODEL overrides it.
+// an explicit cheap model keeps it independent of that. It is the image route's driver pin, so
+// there is one cheap agy id to move, and TestDriftAgyModelsCatalog names it when agy drops it.
+// AF_AGY_CONTRACT_MODEL overrides it.
 func agyContractModel() string {
 	if m := strings.TrimSpace(os.Getenv("AF_AGY_CONTRACT_MODEL")); m != "" {
 		return m
 	}
-	return "gemini-3.8-flash-low"
+	return modelfallback.ImagegenAgyDriver
 }
 
 func TestDriftAgyToolHooks(t *testing.T) {

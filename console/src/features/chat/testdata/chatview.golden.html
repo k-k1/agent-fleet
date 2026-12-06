@@ -1,14 +1,14 @@
-<div class="chatview">
+<div class="chatview ui-bare-btns">
 <header class="view-head fileinfo">
 <span class="fi-name">
 <span class="codicon codicon-comment-discussion" aria-hidden="true">
 </span> テスト会話</span>
-<button type="button" class="kind-tag kind kind-claude chat-agent-pick" title="この会話を動かすエージェント（CLI）を切り替えます" aria-haspopup="menu" aria-expanded="false">
+<button type="button" class="kind-tag kind-tag--kind kind-claude chat-agent-pick" title="この会話を動かすエージェント（CLI）を切り替えます" aria-haspopup="menu" aria-expanded="false">
 <span class="codicon brandicon bi-agent-claude" aria-hidden="true">
 </span>Claude<span class="codicon codicon-chevron-down chat-agent-caret" aria-hidden="true">
 </span>
 </button>
-<span class="session-state on">
+<span class="session-state session-state--on">
 <span class="codicon codicon-check" aria-hidden="true">
 </span> 待機中</span>
 <button type="button" class="chat-plan-toggle has-plan" title="作業計画を開く（圧縮しても要約されず、原文のまま新しいセッションへ引き継がれます）" aria-expanded="false">
@@ -176,7 +176,7 @@
 <span class="codicon codicon-sparkle" aria-hidden="true">
 </span>
 </button>
-<button type="button" class="chat-suggest-chip pinned" title="クリックで入力欄へ・Ctrl/⌘/Alt＋クリックで即送信（入力途中なら Tab で候補を順に補完・入力欄が空なら Tab で候補へ・←/→ で候補選択／右クリック・長タップでピン留めと削除）">
+<button type="button" class="chat-suggest-chip is-pinned" title="クリックで入力欄へ・Ctrl/⌘/Alt＋クリックで即送信（入力途中なら Tab で候補を順に補完・入力欄が空なら Tab で候補へ・←/→ で候補選択／右クリック・長タップでピン留めと削除）">
 <span class="codicon codicon-pinned chat-suggest-pin" aria-hidden="true">
 </span>続けて</button>
 <button type="button" class="chat-suggest-chip" title="クリックで入力欄へ・Ctrl/⌘/Alt＋クリックで即送信（入力途中なら Tab で候補を順に補完・入力欄が空なら Tab で候補へ・←/→ で候補選択／右クリック・長タップでピン留めと削除）">ありがとう</button>
@@ -196,7 +196,7 @@
 </span>
 </button>
 </div>
-<textarea class="chat-input" placeholder="メッセージを入力（Ctrl+Enter で送信 / Enter で改行 / 画像は貼り付け）" rows="2">
+<textarea autocomplete="af-no-autofill" class="chat-input" placeholder="メッセージを入力（Ctrl+Enter で送信 / Enter で改行 / 画像は貼り付け）" rows="2">
 </textarea>
 <button type="button" class="btn primary chat-send" disabled="" title="送信">
 <span class="codicon codicon-send" aria-hidden="true">

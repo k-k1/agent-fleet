@@ -123,6 +123,8 @@ export interface ApiError {
   code?: string;
   message?: string;
   status?: number;
+  /** memo_release_stale: the ids of the messages whose content changed since the card showed them. */
+  stale?: string[];
 }
 
 // The common file-management result: an HTTP status plus whatever JSON the
@@ -180,10 +182,20 @@ const BILINGUAL_MESSAGE_CODES = new Set([
   "stop_in_progress",
   "stopped_prompt_in_box",
   "terminal_busy",
+  // The Agent's refusal of input to a session it retired: its message only repeats the line.
+  "session_retired",
   // The invite refusals whose English message only repeats the catalogue line.
   "identity_in_other_tenant",
   "identity_bound_to_other_tenant",
 ]);
+
+// copilot's refusal of a model outside the account's plan (a Free plan allows Auto alone), as it
+// reaches the Console inside a runtime_failed launch failure's message (the only code the Agent
+// gives a managed child that died at start; the hint is never added under any other code, since
+// errDetail serves every feature and agent). The wording is copilot's, so it
+// is matched here on the message, not on a code the Agent does not have; a miss only drops the
+// hint. The catalogue line points at the troubleshooting section for this error.
+const MODEL_NOT_AVAILABLE_RE = /Model "[^"]+" is not available/;
 
 // errDetail appends the server's raw message to errText's wording. A generic code such as
 // `*_failed` can only say WHAT failed; WHY it failed lives only in the message, and a failure
@@ -198,7 +210,9 @@ export const errDetail = (error: ApiError | string | null | undefined): string =
   // the member's language.
   if (error && typeof error === "object" && error.code && BILINGUAL_MESSAGE_CODES.has(error.code)) return head;
   const detail = error && typeof error === "object" ? (error.message ?? "").trim() : "";
-  return detail && detail !== head ? head + ": " + detail : head;
+  const out = detail && detail !== head ? head + ": " + detail : head;
+  const generic = error && typeof error === "object" && error.code === "runtime_failed";
+  return generic && MODEL_NOT_AVAILABLE_RE.test(detail) ? out + " " + t("err.model_not_available_hint") : out;
 };
 
 // api() resolves the path against baseURI and parses JSON. Mirrors the legacy
@@ -341,10 +355,11 @@ export const apiHeld = (path: string, method: string, body?: unknown): Promise<a
 
 // apiJSON is a convenience for the common "POST/PUT JSON body" shape.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export const apiJSON = (path: string, method: string, body?: unknown): Promise<any> =>
+export const apiJSON = (path: string, method: string, body?: unknown, headers?: Record<string, string>, init?: Pick<RequestInit, "signal">): Promise<any> =>
   api(path, {
+    ...init,
     method,
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...headers },
     body: JSON.stringify(body),
   });
 
@@ -506,7 +521,7 @@ export type TurnOp = "start" | "steer" | "interrupt" | "remove" | "dismiss_disca
 // --- two-stage stop (ADR 0105; wire frozen in workspace/agent/testdata/stop-queue-wire.json) ---
 
 /** Where a queued or discarded input came from, in the injection-badge vocabulary
- *  (member / peer / spawn / operator / schedule / schedule-manual / discord / slack /
+ *  (member / peer / spawn / operator / schedule / schedule-manual / queue / discord / slack /
  *  auto-resume). `from` names the sending session of a peer and the parent of a spawn. */
 export interface TurnOrigin {
   kind: string;
@@ -599,6 +614,28 @@ export interface SessionWatch {
   by?: string;
   /** The provider's last read error: it is not answering. */
   error?: string;
+  /** What the latest successful read of a pull request saw. The title is the PR author's text:
+   *  render it as text only. All absent before the first read and for other watches. */
+  title?: string;
+  /** "open" | "draft" | "merged" | "closed" */
+  state?: string;
+  /** The head commit's CI. The counts are absent when the provider's read does not count. */
+  checks?: WatchChecks;
+  /** "mergeable" | "conflict" | "unknown" */
+  merge?: string;
+  /** RFC 3339: when the provider's answer behind them was read. */
+  polledAt?: string;
+  /** The latest read could not refresh part of them; they are what an earlier read saw. */
+  stale?: boolean;
+}
+
+export interface WatchChecks {
+    state: "running" | "passed" | "failed" | "partial";
+  total?: number;
+  pending?: number;
+  failed?: number;
+  /** Some checks were not read: pending and failed are what was seen, at least. */
+  partial?: boolean;
 }
 
 /** sessionEndWatch ends one watch of the session. code "not_found" means it had already gone. */
@@ -1030,12 +1067,14 @@ export const sessionSettings = async (
 export function pasteImage(
   session: string,
   file: File,
+  signal?: AbortSignal,
 ): Promise<{ status: number; path?: string; name?: string; error?: unknown }> {
   const fd = new FormData();
   fd.append("file", file, file.name || "pasted.png");
   return statusJSON(`api/sessions/${encodeURIComponent(session)}/paste-image`, {
     method: "POST",
     body: fd,
+    signal,
   });
 }
 
@@ -1403,10 +1442,19 @@ export const repoSkills = (repo: string, kind: string, subdir: string): Promise<
 // Per-membership notes accumulated across devices, then flushed to a session as one
 // message. Persisted in the Control Plane (membership-scoped), so they sync between
 // devices; there is no server push, so callers refetch on open + poll while open.
-import type { Memo, MemoInput, MemoPatch, MemoCategory, MemoCategoryInput, MemoCategoryPatch } from "../../types/memo.ts";
+import type {
+  Memo,
+  MemoInput,
+  MemoCreated,
+  MemoPatch,
+  MemoCategory,
+  MemoCategoryInput,
+  MemoCategoryPatch,
+  MemoQueueInput,
+} from "../../types/memo.ts";
 
 export const memoList = (): Promise<Memo[]> => api("api/memos");
-export const memoCreate = (input: MemoInput): Promise<Memo> =>
+export const memoCreate = (input: MemoInput): Promise<MemoCreated> =>
   apiJSON("api/memos", "POST", input);
 export const memoUpdate = (id: string, patch: MemoPatch): Promise<Memo> =>
   apiJSON(`api/memos/${encodeURIComponent(id)}`, "PATCH", patch);
@@ -1433,20 +1481,22 @@ export const memoImageURL = (name: string): string =>
   `api/memos/images/${encodeURIComponent(name)}`;
 
 // Best-effort disk hygiene: tell the workspace agent which memo-image basenames are
-// still referenced by a memo; it unlinks every other stored image. Fire-and-forget —
+// still referenced by a memo; it unlinks every other image stored more than a grace
+// period ago (an upload still on its way back to a client is spared). Fire-and-forget —
 // a failure (container stopped, network) just leaves stale files for the next sweep.
 export const memoImageGC = (keep: string[]): Promise<Response> =>
   rawJSON("api/memos/images/gc", "POST", { keep });
 // Flush concatenates the selected memos (by id) into one message, sends it once to
 // the session, and stamps them sent. `text`, when given, is sent verbatim instead of the
 // server-composed message (the send modal lets the user edit it first). Returns
-// {sent, sentAt, ids} or {error}.
+// {sent, sentAt, ids} or {error}. `keep` sends without stamping: the memos stay unsent.
 export const memoFlush = (
   sessionName: string,
   ids: string[],
   text?: string,
+  keep?: boolean,
 ): Promise<{ sent?: number; sentAt?: string; ids?: string[]; error?: ApiError }> =>
-  apiJSON("api/memos/flush", "POST", { sessionName, ids, ...(text ? { text } : {}) });
+  apiJSON("api/memos/flush", "POST", { sessionName, ids, ...(text ? { text } : {}), ...(keep ? { keep: true } : {}) });
 
 // First-class categories (docs/log/21 UI overhaul): add empty, rename (cascades onto memos),
 // reorder by drag. Membership-scoped like the memos.
@@ -1457,6 +1507,80 @@ export const memoCategoryUpdate = (id: string, patch: MemoCategoryPatch): Promis
   apiJSON(`api/memo-categories/${encodeURIComponent(id)}`, "PATCH", patch);
 export const memoCategoryDelete = (id: string): Promise<Response> =>
   raw(`api/memo-categories/${encodeURIComponent(id)}`, { method: "DELETE" });
+
+/** A write's answer: the saved body, or {error}. apiJSON resolves an HTTP error as {error}. */
+export type MemoWriteResult = { error?: ApiError } & Record<string, unknown>;
+
+// Auto-run settings of categories (ADR 0137). The reads answer the raw body: the caller
+// normalises it (features/memo/queues.ts), because the CP can answer a JSON null where an array
+// is expected and nothing above the memo section would catch the throw.
+export const memoQueueList = (): Promise<unknown> => api("api/memo-queues");
+export const memoQueuePut = (categoryId: string, body: MemoQueueInput): Promise<MemoWriteResult> =>
+  apiJSON(`api/memo-queues/${encodeURIComponent(categoryId)}`, "PUT", body);
+export const memoQueueDelete = (categoryId: string): Promise<Response> =>
+  raw(`api/memo-queues/${encodeURIComponent(categoryId)}`, { method: "DELETE" });
+// The repository's settings file of a category (#4881): the difference from the member's
+// settings (raw: readRepoSettings normalises it), the approval of some or all of it, and the
+// member's settings written as a file. The approval names keys only: the values come from the
+// file at the commit the difference showed.
+export const memoRepoSettings = (categoryId: string): Promise<unknown> =>
+  api(`api/memo-queues/${encodeURIComponent(categoryId)}/repo-settings`);
+export const memoRepoApprove = (categoryId: string, body: { commit: string; approvalTag: string; keys: string[] }): Promise<MemoWriteResult> =>
+  apiJSON(`api/memo-queues/${encodeURIComponent(categoryId)}/repo-settings/approve`, "POST", body);
+export const memoRepoExport = (categoryId: string): Promise<unknown> =>
+  api(`api/memo-queues/${encodeURIComponent(categoryId)}/repo-settings/export`);
+// Release held messages, each with the content hash its card showed. All or none: a changed
+// message answers 409 memo_release_stale with error.stale.
+export const memoRelease = (items: { id: string; contentHash: string }[]): Promise<MemoWriteResult> =>
+  apiJSON("api/memos/release", "POST", { items });
+// Stop chain (ADR 0137, addendum 2026-11-20): the next continuation of the chain a message belongs to is held.
+export const memoStopChain = (id: string): Promise<MemoWriteResult> =>
+  apiJSON(`api/memos/${encodeURIComponent(id)}/stop-chain`, "POST", {});
+// Run next / Clear run next (#5021): the claim takes a marked waiting message before the oldest.
+// Member login only. 409 memo_locked when the message is no longer waiting.
+export const memoSetRunNext = (id: string, runNext: boolean): Promise<MemoWriteResult> =>
+  apiJSON(`api/memos/${encodeURIComponent(id)}/run-next`, "POST", { runNext });
+export const memoConfirmPrerequisite = (id: string, prerequisiteId: string, deliveryId: string): Promise<MemoWriteResult> =>
+  apiJSON(`api/memos/${encodeURIComponent(id)}/confirm-prerequisite`, "POST", { prerequisiteId, deliveryId });
+// The manual Tidy's apply (ADR 0137 section 8): the operations the member approved, as one run.
+// 409 memo_tidy_stale (error.stale names the changed notes) and 400 memo_tidy_invalid
+// (error.tidyCode is the validator's code) both change nothing.
+export const memoTidyApply = (body: unknown): Promise<MemoWriteResult> => apiJSON("api/memo-tidy/apply", "POST", body);
+export const memoQueueFire = (categoryId: string): Promise<MemoWriteResult> =>
+  apiJSON(`api/memo-queues/${encodeURIComponent(categoryId)}/fire`, "POST", {});
+// The same press for one waiting memo, on a route of its own: a Control Plane that predates it
+// answers 404 and starts nothing, where a body on the plain route would be ignored and the oldest
+// memos started instead. 409 memo_queue_memo_not_ready when the memo cannot run now, 404 when it is
+// not in this category.
+export const memoQueueFireOne = (categoryId: string, memoId: string): Promise<MemoWriteResult> =>
+  apiJSON(`api/memo-queues/${encodeURIComponent(categoryId)}/fire/${encodeURIComponent(memoId)}`, "POST", {});
+// Lifts a pause: the Control Plane stopped starting runs by itself after two in a row failed at
+// their first turn. 204 without a body on success.
+export const memoQueueResume = (categoryId: string): Promise<MemoWriteResult> =>
+  apiJSON(`api/memo-queues/${encodeURIComponent(categoryId)}/resume`, "POST", {});
+// Ends an open run from the history: it closes as "ended", frees its slot and its session is
+// stopped (not archived). Idempotent; 409 delivery_not_open for a run with no session yet.
+export const memoQueueDeliveryEnd = (categoryId: string, deliveryId: string): Promise<MemoWriteResult> =>
+  apiJSON(`api/memo-queues/${encodeURIComponent(categoryId)}/deliveries/${encodeURIComponent(deliveryId)}/end`, "POST", {});
+// Returns a closed run's notes to the queue (ADR 0137, addendum 2026-11-19, part B): they wait
+// again with no time and no hand-backs counted. 409 memo_ref_taken names the waiting note that holds
+// the same work item, nothing_to_return when no note is still the run's.
+export const memoQueueDeliveryReturn = (categoryId: string, deliveryId: string): Promise<MemoWriteResult> =>
+  apiJSON(`api/memo-queues/${encodeURIComponent(categoryId)}/deliveries/${encodeURIComponent(deliveryId)}/return`, "POST", {});
+// `openToo` also asks for every run that is not closed, however old: the plain list is the newest
+// fifty. `closedSince` adds the runs closed at or after it, so a run that closed after it left the
+// newest fifty still gets its end. include=open is sent with it: a Control Plane that does not know
+// closed_since still answers the open runs.
+export const memoQueueDeliveries = (categoryId: string, openToo = false, closedSince = ""): Promise<unknown> => {
+  const q = closedSince ? `?include=open&closed_since=${encodeURIComponent(closedSince)}` : openToo ? "?include=open" : "";
+  return api(`api/memo-queues/${encodeURIComponent(categoryId)}/deliveries${q}`);
+};
+// The tidy runs of a category, newest first. Raw like the other reads: readTidyRuns normalises it.
+export const memoTidyRuns = (categoryId: string): Promise<unknown> =>
+  api(`api/memo-queues/${encodeURIComponent(categoryId)}/tidy-runs`);
+// Puts a tidy run back, all or none. 409 memo_tidy_not_undoable names the messages in the way.
+export const memoTidyUndo = (runId: string): Promise<MemoWriteResult> =>
+  apiJSON(`api/memo-tidy-runs/${encodeURIComponent(runId)}/undo`, "POST", {});
 
 // --- assistant one-shot ask (docs/log/21 memo tidy-up) ---
 // Stateless advisory turn (tools off) used to tidy up + auto-categorize memos. The

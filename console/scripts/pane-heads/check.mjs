@@ -27,21 +27,21 @@
 //
 // Exit status is the check: 0 = every header puts the cluster where the floating one
 // sits, with no stray hole in the row.
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pathToFileURL } from "node:url";
+import { launchChromium } from "../lib/chromium-launch.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.join(HERE, "../../src");
 const argv = process.argv.slice(2);
+if (argv.includes("--cdp-port")) console.warn("[pane-heads] --cdp-port was removed and is ignored: Chromium takes a free port itself");
 const arg = (n, d) => {
   const i = argv.indexOf(`--${n}`);
   return i >= 0 && argv[i + 1] ? argv[i + 1] : d;
 };
-const CDP_PORT = Number(arg("cdp-port", 9257));
 const CHROME = arg("chrome", process.env.CHROMIUM || "/usr/bin/chromium");
 const WIDTHS = arg("widths", "480,700,1100").split(",").map(Number);
 const ONLY = arg("only", "");
@@ -85,8 +85,8 @@ const ACTIONS = `<span class="tab-pane-actions">
     <button type="button" class="ui-btn ui-btn-ghost ui-iconbtn"><span class="codicon codicon-link-external"></span></button>
     <button type="button" class="ui-btn ui-btn-ghost ui-iconbtn pane-close"><span class="codicon codicon-close"></span></button>
   </span>`;
-const TOGGLE = `<div class="ui-seg sm mirror-toggle"><button class="seg-btn">チャット</button><button class="seg-btn active">ターミナル</button></div>`;
-const SESSION_CHIP = `<span class="pane-session"><span class="kind-tag kind kind-claude"><span class="codicon codicon-hubot"></span>claude</span><span class="pane-session-name">wip-sy7itrh</span><span class="session-state on">待機中</span></span>`;
+const TOGGLE = `<div class="ui-seg sm mirror-toggle"><button class="seg-btn">チャット</button><button class="seg-btn seg-btn--active">ターミナル</button></div>`;
+const SESSION_CHIP = `<span class="pane-session"><span class="kind-tag kind-tag--kind kind-claude"><span class="codicon codicon-hubot"></span>claude</span><span class="pane-session-name">wip-sy7itrh</span><span class="session-state session-state--on">待機中</span></span>`;
 
 // Where the mirror/terminal head puts the cluster RELATIVE to the switch is a JSX
 // decision, not a CSS one, so read it out of the source instead of transcribing it —
@@ -118,7 +118,7 @@ const VIEWS = {
     "chatview",
     `<header class="view-head fileinfo"><span class="fi-name">何ができるの？</span>` +
       `<button class="kind-tag kind-claude chat-agent-pick">Claude</button>` +
-      `<span class="session-state on">待機中</span>` +
+      `<span class="session-state session-state--on">待機中</span>` +
       `<button class="chat-plan-toggle">作業計画</button>` +
       `<span class="view-head-actions">${ACTIONS}</span></header>`,
   ],
@@ -167,9 +167,9 @@ ${sheets.map((p) => `<link rel="stylesheet" href="${pathToFileURL(p).href}">`).j
 ${kinds
   .map(
     ([kind, [rootClass, head]]) => `<div class="host" data-kind="${kind}">
-  <div class="pane tabbed active" style="--pane-ctl-n: 2">
+  <div class="pane tabbed pane--active" style="--pane-ctl-n: 2">
     <div class="pane-tabs" role="tablist">
-      <div class="pane-tab selected"><button type="button" role="tab"><span class="pane-tab-title">タブ1</span></button><button class="pane-tab-close">×</button></div>
+      <div class="pane-tab pane-tab--selected"><button type="button" role="tab"><span class="pane-tab-title">タブ1</span></button><button class="pane-tab-close">×</button></div>
       <div class="pane-tab"><button type="button" role="tab"><span class="pane-tab-title">タブ2</span></button><button class="pane-tab-close">×</button></div>
     </div>
     <button type="button" class="pane-grip pane-ord ord1">1</button>
@@ -182,7 +182,7 @@ ${kinds
      what every tabbed header above has to reproduce — so the expected value is
      derived from the shipping non-tabbed rule, not hard-coded here. -->
 <div class="host" data-kind="__reference__">
-  <div class="pane active" style="--pane-ctl-n: 2">
+  <div class="pane pane--active" style="--pane-ctl-n: 2">
     <button type="button" class="pane-grip pane-ord ord1">1</button>
     <div class="pane-controls">
       <button type="button" class="ui-btn ui-btn-ghost ui-iconbtn"><span class="codicon codicon-link-external"></span></button>
@@ -287,22 +287,10 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pane-heads-"));
 const html = path.join(dir, "harness.html");
 fs.writeFileSync(html, page(list, kinds));
 
-const chrome = spawn(
-  CHROME,
-  [
-    "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
-    // The harness reads the repo's CSS off disk from a file:// page.
-    "--allow-file-access-from-files",
-    // Headless reports a coarse pointer by default, which flips the hover/pointer
-    // media queries some header controls are gated on.
-    "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
-    `--remote-debugging-port=${CDP_PORT}`, "--remote-allow-origins=*", "--lang=ja-JP", "about:blank",
-  ],
-  { stdio: ["ignore", "ignore", "ignore"] },
-);
+let chrome = null; // set by launchChromium below, after the exit handlers are in
 const cleanup = () => {
   try {
-    chrome.kill();
+    chrome?.close();
   } catch {
     /* already gone */
   }
@@ -313,6 +301,20 @@ process.on("SIGINT", () => {
   cleanup();
   process.exit(1);
 });
+
+chrome = await launchChromium({
+  bin: CHROME,
+  args: [
+    "--disable-gpu", "--hide-scrollbars",
+    // The harness reads the repo's CSS off disk from a file:// page.
+    "--allow-file-access-from-files",
+    // Headless reports a coarse pointer by default, which flips the hover/pointer
+    // media queries some header controls are gated on.
+    "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
+    "--remote-allow-origins=*", "--lang=ja-JP", "about:blank",
+  ],
+});
+const CDP_PORT = chrome.port;
 
 let failed = 0;
 try {

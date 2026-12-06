@@ -10,7 +10,7 @@
 import type { Session } from "../../types/session.ts";
 import type { StateInfo } from "../../agents/registry.ts";
 import { kindClasses, kindIcon, kindLabel, kindShort } from "../../lib/sessionkind.ts";
-import { displayName } from "../../lib/sessionview.ts";
+import { displayName, stateClass } from "../../lib/sessionview.ts";
 import { Icon } from "../../ui/Icon.tsx";
 
 interface PaneSessionChipProps {
@@ -24,14 +24,14 @@ export function PaneSessionChip({ session, state }: PaneSessionChipProps) {
     // The name ellipsizes in a narrow pane and the slug stays hidden (it is an
     // internal id) — the hover tip carries both in full.
     <span className="pane-session" title={displayName(session) + "\nID: " + session.name}>
-      <span className={"kind-tag " + kindClasses(session.kind)}>
+      <span className={"kind-tag " + kindClasses(session.kind, "kind-tag")}>
         <Icon name={kindIcon(session.kind)} />
         <span className="kt-full">{kindLabel(session.kind)}</span>
         <span className="kt-short">{kindShort(session.kind)}</span>
       </span>
       <span className="pane-session-name">{displayName(session)}</span>
       {state && (
-        <span className={"session-state " + state.cls}>
+        <span className={stateClass("session-state", state.cls)}>
           <Icon name={state.icon} spin={state.spin} /> {state.text}
         </span>
       )}

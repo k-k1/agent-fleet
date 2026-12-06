@@ -10,7 +10,7 @@
 // 🔴 The hourly figure is NOT written into the message any more (ADR 0074): the box is
 // selectable, so a number in the catalogue would be wrong for every deployment that moved off
 // its default rung. The price comes from the ladder the operator declared, or not at all.
-import { describe, it, expect, afterEach, vi } from "vitest";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
@@ -32,7 +32,15 @@ const openEngineAdd = vi.fn();
 vi.mock("./openEngineAdd.ts", () => ({ openEngineAdd: (...args: unknown[]) => openEngineAdd(...args) }));
 
 import { EnginesAdminView, engineOfferResultKey } from "./adminEngines.tsx";
-import { clearCatalogMemory } from "./catalogMemory.ts";
+import { beginEnginesEdit, clearCatalogMemory, loadEngines } from "./catalogMemory.ts";
+import { useEngineRows } from "./useEngineRows.ts";
+
+// A second screen that holds its own rows, as the catalogue pane does.
+let probeLoad: () => Promise<void> = async () => {};
+function EngineRowsProbe() {
+  probeLoad = useEngineRows().load;
+  return null;
+}
 
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
@@ -137,7 +145,7 @@ describe("EnginesAdminView with no engine", () => {
   it("embeds the browse-only catalogue instead of pointing at a deleted screen", async () => {
     api.mockResolvedValue({ super_admin: true, engines: [] });
     await mount();
-    expect(host!.textContent).toContain("この配備は自前の推論エンジンを動かしていません。");
+    expect(host!.textContent).toContain("このデプロイメントは自前の推論エンジンを動かしていません。");
     // EngineBrowse's own search box, proof this is the real screen and not a placeholder.
     expect(host!.textContent).toContain("検索");
   });
@@ -177,12 +185,249 @@ describe("EnginesAdminView", () => {
     expect(host!.textContent).toContain("停止処理中");
   });
 
+  it("drops a poll read that was in flight when the mode change landed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let answerPoll: (v: unknown) => void = () => {};
+      const before = { super_admin: true, engines: [row({ state: "starting", desired: 1 })] };
+      api.mockResolvedValueOnce(before).mockImplementationOnce(() => new Promise((r) => (answerPoll = r)));
+      apiJSON.mockResolvedValue(row({ mode: "off", enabled: false, state: "stopping" }));
+      await mount();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5100); // the poll's read is now in flight
+      });
+      expect(api).toHaveBeenCalledTimes(2);
+      await click(seg("無効"));
+      expect(host!.textContent).toContain("停止処理中");
+      await act(async () => {
+        answerPoll(before); // started before the click, answered after it
+        await Promise.resolve();
+      });
+      expect(seg("無効")?.className).toContain("seg-btn--active");
+      expect(host!.textContent).toContain("停止処理中");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  describe("a poll read racing an edit", () => {
+    let pending: ((v: unknown) => void)[] = [];
+    const held = () => new Promise((r) => pending.push(r));
+    const answer = async (v: unknown, i = 0) => {
+      await act(async () => {
+        pending[i](v);
+        await Promise.resolve();
+      });
+    };
+    const tick = async () => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+    };
+    const panel = (i: number) => host!.querySelectorAll("section.admin-panel")[i] as HTMLElement;
+    const segIn = (el: HTMLElement, label: string) =>
+      Array.from(el.querySelectorAll(".seg-btn")).find((b) => b.textContent === label) as HTMLButtonElement;
+    beforeEach(() => {
+      pending = [];
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("drops a read begun after the edit was sent but answered after it", async () => {
+      const before = { super_admin: true, engines: [row({ state: "starting", desired: 1 })] };
+      api.mockResolvedValueOnce(before).mockImplementation(held);
+      apiJSON.mockImplementation(held);
+      await mount();
+      await click(seg("無効")); // the PUT is in flight
+      await tick(); // a poll read begins while it is
+      expect(api).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      // apiJSON's promise is pending[0], the poll's is pending[1].
+      await answer(row({ mode: "off", enabled: false, state: "stopping" }), 0);
+      expect(host!.textContent).toContain("停止処理中");
+      await answer(before, 1); // served before the server applied the PUT
+      expect(seg("無効")?.className).toContain("seg-btn--active");
+      expect(host!.textContent).toContain("停止処理中");
+    });
+
+    it("keeps an edited row as the edit left it, and still lands the other rows of the same read", async () => {
+      const a = row({ key: "image", mode: "ondemand", state: "running" });
+      const b = row({ key: "llm", api: "chat", provider: "vllm", models: ["m"], state: "stopped" });
+      api.mockResolvedValueOnce({ super_admin: true, engines: [a, b] }).mockImplementation(held);
+      apiJSON.mockResolvedValue({ ...a, mode: "on" });
+      await mount();
+      await tick(); // the poll read begins: it will see b starting, and a before the edit
+      await click(segIn(panel(0), "常時稼働"));
+      expect(segIn(panel(0), "常時稼働").className).toContain("seg-btn--active");
+      await answer({ super_admin: true, engines: [a, { ...b, state: "starting", desired: 1 }] });
+      expect(segIn(panel(0), "常時稼働").className).toContain("seg-btn--active");
+      expect(panel(1).querySelector(".engines-model-tag")!.textContent).toContain("起動中");
+
+      // Mounted again, the held rows are what was on screen, not the read's answer before the merge.
+      act(() => root?.unmount());
+      host?.remove();
+      await mount(); // its first read is held
+      expect(segIn(panel(0), "常時稼働").className).toContain("seg-btn--active");
+      expect(panel(1).querySelector(".engines-model-tag")!.textContent).toContain("起動中");
+    });
+
+    it("an edit on one screen patches only its own row in the cache another screen has refreshed", async () => {
+      const a = row({ key: "image", mode: "ondemand", state: "running" });
+      const b = row({ key: "llm", api: "chat", provider: "vllm", models: ["m"], state: "stopped" });
+      api.mockResolvedValue({ super_admin: true, engines: [a, b] });
+      apiJSON.mockResolvedValue({ ...a, mode: "on" });
+      await mount();
+      const first = host!;
+      const firstRoot = root!;
+      await mount(); // a second screen with its own rows, sharing the cache
+      const second = host!;
+      api.mockResolvedValue({ super_admin: true, engines: [a, { ...b, state: "starting", desired: 1 }] });
+      const refresh = second.querySelector("section.admin-panel button.ghost[title='更新']") as HTMLButtonElement;
+      await click(refresh); // the second screen reads b starting
+      const firstPanel = first.querySelectorAll("section.admin-panel")[0] as HTMLElement;
+      await click(segIn(firstPanel, "常時稼働")); // the first screen, still holding b stopped, edits a
+      act(() => root?.unmount());
+      second.remove();
+      act(() => firstRoot.unmount());
+      first.remove();
+      api.mockImplementation(held);
+      await mount(); // its first read is held: what it draws is the cache
+      expect(segIn(panel(0), "常時稼働").className).toContain("seg-btn--active");
+      expect(panel(1).querySelector(".engines-model-tag")!.textContent).toContain("起動中");
+    });
+
+    it("an edit answering after its screen closed leaves the shared cache alone", async () => {
+      const a = row({ key: "image", mode: "ondemand", state: "running" });
+      api.mockResolvedValue({ super_admin: true, engines: [a] });
+      apiJSON.mockImplementation(held);
+      await mount();
+      await click(seg("常時稼働")); // the PUT is in flight
+      act(() => root?.unmount());
+      host?.remove();
+      root = null;
+      api.mockResolvedValue({ super_admin: true, engines: [{ ...a, mode: "on", state: "running" }] });
+      await mount(); // another screen reads a running, into the cache
+      act(() => root?.unmount());
+      host?.remove();
+      root = null;
+      await answer({ ...a, mode: "on", state: "starting", desired: 1 }); // the closed screen's PUT
+      api.mockImplementation(held);
+      await mount(); // its first read is held: what it draws is the cache
+      expect(panel(0).querySelector(".engines-model-tag")!.textContent).not.toContain("起動中");
+      expect(seg("常時稼働")?.className).toContain("seg-btn--active");
+    });
+
+    it("a slow edit answer does not take back a later state this screen's read already cached", async () => {
+      const a = row({ key: "image", mode: "ondemand", state: "starting", desired: 1 });
+      api.mockResolvedValueOnce({ super_admin: true, engines: [a] });
+      apiJSON.mockImplementation(held);
+      await mount();
+      await click(seg("常時稼働")); // the PUT is in flight, its answer made while still starting
+      api.mockResolvedValueOnce({ super_admin: true, engines: [{ ...a, mode: "on", state: "running" }] });
+      await tick(); // the poll reads the box running and caches it
+      await answer({ ...a, mode: "on", state: "starting", desired: 1 }); // the slow PUT answer
+      act(() => root?.unmount());
+      host?.remove();
+      root = null;
+      api.mockImplementation(held);
+      await mount(); // its first read is held: what it draws is the cache
+      expect(panel(0).querySelector(".engines-model-tag")!.textContent).not.toContain("起動中");
+      expect(seg("常時稼働")?.className).toContain("seg-btn--active");
+    });
+
+    it("an edit's cache write is not undone by another screen's older read answering after it", async () => {
+      const a = row({ key: "image", mode: "ondemand", state: "running" });
+      const c = row({ key: "llm", api: "chat", state: "starting", desired: 1 });
+      api.mockResolvedValueOnce({ super_admin: true, engines: [a, c] });
+      await mount(); // screen A
+      api.mockImplementationOnce(held); // screen B's read stays in flight
+      const hostB = document.createElement("div");
+      document.body.appendChild(hostB);
+      const rootB = createRoot(hostB);
+      await act(async () => {
+        rootB.render(<EngineRowsProbe />);
+      });
+      apiJSON.mockImplementation(held);
+      try {
+        await click(seg("常時稼働")); // A's PUT: pending[1]
+        await answer({ ...a, mode: "on" }, 1);
+        expect(loadEngines()?.rows.map((e) => e.mode)).toEqual(["on", "ondemand"]);
+        // B's read was served before the PUT: the old image row, and a changed llm row.
+        await answer({ super_admin: true, engines: [a, { ...c, state: "running", desired: 1 }] }, 0);
+        expect(loadEngines()?.rows.map((e) => `${e.key}:${e.mode}:${e.state}`)).toEqual([
+          "image:on:running",
+          "llm:ondemand:running",
+        ]);
+      } finally {
+        act(() => rootB.unmount());
+        hostB.remove();
+      }
+    });
+
+    it("an older read this screen drops locally still reaches the cache after a newer one was refused there", async () => {
+      const b = row({ key: "llm", api: "chat", state: "stopped" });
+      const a = row({ key: "image" });
+      api.mockResolvedValueOnce({ super_admin: true, engines: [b] }).mockImplementation(held);
+      host = document.createElement("div");
+      document.body.appendChild(host);
+      root = createRoot(host);
+      await act(async () => {
+        root!.render(<EngineRowsProbe />);
+      });
+      expect(loadEngines()?.rows.map((e) => e.state)).toEqual(["stopped"]);
+      act(() => void probeLoad()); // R1: served before a was added
+      act(() => void probeLoad()); // R2: begun later, sees a
+      beginEnginesEdit("image")({ mode: "on" }); // another screen's edit of a row this cache lacks
+      await answer({ super_admin: true, engines: [{ ...b, state: "starting" }, a] }, 1); // R2: cache gives up
+      await answer({ super_admin: true, engines: [{ ...b, state: "starting" }] }, 0); // R1: this screen drops it
+      expect(loadEngines()?.rows.map((e) => e.state)).toEqual(["starting"]);
+    });
+
+    it("a read answering after its screen closed leaves the shared cache alone", async () => {
+      api.mockImplementation(held);
+      host = document.createElement("div");
+      document.body.appendChild(host);
+      root = createRoot(host);
+      await act(async () => {
+        root!.render(<EngineRowsProbe />);
+      }); // the first read is in flight
+      act(() => root?.unmount());
+      host.remove();
+      root = null;
+      await answer({ super_admin: true, engines: [row({ key: "image" })] });
+      expect(loadEngines()).toBeNull();
+    });
+
+    it("keeps an edit's error over an older read's success, and an edit's cleared error over an older failure", async () => {
+      api.mockResolvedValueOnce({ super_admin: true, engines: [row({ state: "starting", desired: 1 })] }).mockImplementation(held);
+      apiJSON.mockResolvedValueOnce({ error: { code: "boom", message: "edit refused" } });
+      await mount();
+      await tick();
+      await click(seg("無効"));
+      const shown = () => host!.querySelector(".form-err, .admin-err, .err")?.textContent ?? host!.textContent;
+      expect(shown()).toContain("edit refused");
+      await answer({ super_admin: true, engines: [row({ state: "starting", desired: 1 })] });
+      expect(host!.textContent).toContain("edit refused");
+
+      apiJSON.mockResolvedValueOnce(row({ mode: "off", enabled: false, state: "stopping" }));
+      await tick(); // another read begins, then the edit succeeds and clears the error
+      await click(seg("無効"));
+      expect(host!.textContent).not.toContain("edit refused");
+      await answer({ error: { code: "boom", message: "stale read failed" } }, 1);
+      expect(host!.textContent).not.toContain("stale read failed");
+    });
+  });
+
   it("shows the mode the admin chose, not what ECS is still doing", async () => {
     // The disagreement window: mode off, task still going away.
     api.mockResolvedValue({ super_admin: true, engines: [row({ mode: "off", enabled: false, state: "stopping" })] });
     await mount();
-    expect(seg("無効")?.className).toContain("active");
-    expect(seg("常時稼働")?.className).not.toContain("active");
+    expect(seg("無効")?.className).toContain("seg-btn--active");
+    expect(seg("常時稼働")?.className).not.toContain("seg-btn--active");
   });
 
   // ADR 0083 decision 5: a row naming an images provider this build does not implement a client
@@ -250,8 +495,8 @@ describe("EnginesAdminView", () => {
     });
     await mount();
     // The sentence that keeps "temporarily try a bigger box" from becoming a permanent bill.
-    expect(host!.textContent).toContain("既定と違います");
-    expect(host!.textContent).toContain("既定に戻す");
+    expect(host!.textContent).toContain("デフォルトと違います");
+    expect(host!.textContent).toContain("デフォルトに戻す");
   });
 
   it("says the saved class has not reached the running box, and what replacing costs", async () => {
@@ -364,7 +609,7 @@ describe("EnginesAdminView", () => {
     const opts = Array.from(host!.querySelectorAll(".engines-class option")).map((o) => o.textContent);
     expect(opts).toHaveLength(2);
     expect(opts.join("|")).not.toContain("自動");
-    expect(host!.textContent).toContain("既定と違います");
+    expect(host!.textContent).toContain("デフォルトと違います");
     expect(host!.textContent).not.toContain("固定されています");
     // The purchase form is not invented for a rung that never carried one.
     expect(opts.join("|")).not.toContain("オンデマンド");
@@ -378,7 +623,7 @@ describe("EnginesAdminView", () => {
     await mount();
     expect(host!.querySelector(".engines-offers")).not.toBeNull();
     expect(host!.querySelector(".engines-offer-now")).not.toBeNull();
-    expect(host!.textContent).toContain("自動（既定）");
+    expect(host!.textContent).toContain("自動（デフォルト）");
   });
 
   it("lists the offers in the order they were declared, with the purchase form and declared price", async () => {
@@ -420,8 +665,8 @@ describe("EnginesAdminView", () => {
     expect(now).toContain("Spot");
     // Marked on the row it is, rather than by moving it to the top: that it is the SECOND offer
     // is the fact worth seeing.
-    expect(offerRows()[1].className).toContain("on");
-    expect(offerRows()[0].className).not.toContain("on");
+    expect(offerRows()[1].className).toContain("engines-offer--on");
+    expect(offerRows()[0].className).not.toContain("engines-offer--on");
   });
 
   it("shows how far down the list this demand walked, and why each offer was left", async () => {
@@ -470,7 +715,7 @@ describe("EnginesAdminView", () => {
     await mount();
     const sel = () => host!.querySelector(".engines-class select") as HTMLSelectElement;
     const opts = Array.from(host!.querySelectorAll(".engines-class option"));
-    expect(opts[0].textContent).toBe("自動（既定）");
+    expect(opts[0].textContent).toBe("自動（デフォルト）");
     expect((opts[0] as HTMLOptionElement).value).toBe("");
     expect(opts).toHaveLength(4);
     // Automatic is what the picker sits on while nothing is pinned — `class` then names the CP's
@@ -594,7 +839,7 @@ describe("EnginesAdminView", () => {
     // The ADR 0074 decision 7 badge, re-worded: what a pinned role gives up is the fall-through,
     // not the default rung.
     expect(host!.textContent).toContain("自動ではなく固定されています");
-    expect(host!.textContent).not.toContain("既定と違います");
+    expect(host!.textContent).not.toContain("デフォルトと違います");
     expect((host!.querySelector(".engines-class select") as HTMLSelectElement).value).toBe("l40s");
 
     apiJSON.mockResolvedValue(withOffers({ class_is_default: true }));

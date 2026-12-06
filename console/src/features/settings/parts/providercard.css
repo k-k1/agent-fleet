@@ -73,15 +73,7 @@
   color: var(--pb-fg, #0c0c0c);
 }
 
-/* A brand mark in the badge (the agent cards) is sized in px rather than inheriting the 11px
-   monogram size: .brandicon is 1em, and 11px in a 26px tile reads as a speck. It still paints
-   in currentColor, so it takes the same per-fill label colour the two letters had. */
-.p-badge .brandicon {
-  width: 16px;
-  height: 16px;
-}
-
-.p-badge.kind { background: var(--kind); }
+.p-badge.p-badge--kind { background: var(--kind); }
 
 .p-badge.pb-github { background: #c9d1d9; }
 
@@ -116,7 +108,7 @@
 /* The agent-kind fills follow --kind, which flips with the theme: light hues in the
    dark theme (near-black label reads), dark hues in the light theme (it did not — the
    claude/codex/cursor/kiro badges sat at 2.8–3.2:1). */
-[data-theme="light"] .p-badge.kind {
+[data-theme="light"] .p-badge.p-badge--kind {
   --pb-fg: #fff;
 }
 
@@ -314,6 +306,14 @@
 /* Re-authenticate — sign in again without losing the card's connected framing (providerCard). */
 .conn-reauth {
   font-size: 12px;
+}
+
+/* The badge's only element child is the brand mark (the monogram is bare text); it is sized in px rather than inheriting the 11px monogram size:
+   .brandicon is 1em, and 11px in a 26px tile reads as a speck. It still paints in
+   currentColor, so it takes the same per-fill label colour the two letters had. */
+.p-badge > * {
+  width: 16px;
+  height: 16px;
 }
 
 /* Subversion — the project's own logo blue. Light enough for the default near-black

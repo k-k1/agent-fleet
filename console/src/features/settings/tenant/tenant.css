@@ -118,11 +118,6 @@
   display: inline-flex;
 }
 
-/* The tenant-admin tag, kept apart from the user key it follows. */
-.engine-access-table .af-note {
-  margin-left: 6px;
-}
-
 .usage-csv {
   display: inline-flex;
   align-items: center;
@@ -250,6 +245,35 @@
   min-width: 62px;
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+
+/* Per-service breakdown. Uptime rows have a bar (.ur-bar) filling the middle, but this
+   table has only two columns (name and amount), so the amount has to be pushed to the
+   right edge or it looks like it is floating. */
+.cloud-cost .usage-row.cc-svc {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.cloud-cost .usage-row.cc-svc .ur-key {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cloud-cost .usage-row.cc-svc .ur-hrs {
+  flex: 0 0 auto;
+  margin-left: auto;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Indented so an open disclosure reads as detail OF the list above rather than a second list
+   of the same rank - the two carry the same money and would otherwise look additive. */
+.cloud-cost .cc-roles .usage-rows {
+  padding-left: 14px;
+  border-left: 2px solid var(--border, #2a2f3a);
 }
 
 /* all-sessions overview */
@@ -387,7 +411,7 @@
   padding-left: 10px;
 }
 
-.mc-head {
+.mcard-head {
   display: flex;
   align-items: flex-start;
   gap: 8px;
@@ -400,14 +424,14 @@
   min-width: 0;
 }
 
-.mc-title,
+.mcard-title,
 .mc-key {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.mc-title {
+.mcard-title {
   font-size: 13px;
   font-weight: 600;
 }
@@ -464,19 +488,19 @@
   font-size: 11px;
 }
 
-.mc-disk.warn {
+.mc-disk.mc-disk--warn {
   color: var(--warn);
 }
 
-.mc-disk.error {
+.mc-disk.mc-disk--error {
   color: var(--err);
 }
 
-.mc-disk.warn .mc-bar-fill {
+.mc-disk.mc-disk--warn .mcard-bar-fill {
   background: var(--warn);
 }
 
-.mc-disk.error .mc-bar-fill {
+.mc-disk.mc-disk--error .mcard-bar-fill {
   background: var(--err);
 }
 
@@ -488,13 +512,13 @@
   overflow: hidden;
 }
 
-.mc-bar-fill {
+.mcard-bar-fill {
   display: block;
   height: 100%;
   background: var(--fg);
 }
 
-.mc-bar.full .mc-bar-fill {
+.mc-bar.full .mcard-bar-fill {
   background: var(--warn);
 }
 
@@ -750,28 +774,6 @@
   margin-left: auto;
 }
 
-/* Destructive actions, ruled off below the operations that can be taken back. Same visual
-   language as the workspace tab's danger zone.
-   ⚠️ That one declares `.danger-zone` / `.danger-zone-title` BARE (workspace.css), and every
-   stylesheet here ends up in one bundle — so it already reaches this markup whether or not
-   these rules exist. They are scoped and kept anyway: what this block looks like must not
-   be decided by another tab's file, which can retune its own spacing at any time and would
-   silently retune the member detail with it (the lesson of .view-head). */
-.member-detail .danger-zone {
-  margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
-}
-
-.member-detail .danger-zone-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0 0 10px;
-  font-size: 12px;
-  color: var(--err);
-}
-
 .role-now {
   display: inline-flex;
   align-items: center;
@@ -916,7 +918,7 @@
 }
 
 /* IDs, type/AZ and the action buttons never break mid-token. */
-.pool-table td.mono,
+.pool-table td.pool-td-mono,
 .pool-table td.pool-actions {
   white-space: nowrap;
 }
@@ -1116,4 +1118,407 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 2px 8px;
+}
+
+/* Model access (ADR 0138 D16): the rule editor's tick lists and the read-only layer summaries. */
+.mpol-field {
+  border: 0;
+  padding: 0;
+  margin: 12px 0 0;
+}
+
+.mpol-field .seg {
+  display: inline-flex;
+}
+
+.mpol-ticks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 4px 12px;
+  margin-top: 6px;
+}
+
+.mpol-endpoints {
+  width: 100%;
+  margin-top: 6px;
+  font-family: var(--mono);
+}
+
+.mpol-layers {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+}
+
+.mpol-summary {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 10px;
+  margin: 4px 0 0;
+  font-size: 12.5px;
+}
+
+.mpol-summary dt {
+  color: var(--muted);
+}
+
+.mpol-summary dd {
+  margin: 0;
+}
+
+.mpol-summary-head {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.mpol-routes {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+}
+
+.mpol-no {
+  color: var(--warn);
+}
+
+/* What the policy hides (ADR 0138 M2 P9): one row per hidden item, its routes beneath. */
+.mpol-hidden {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+}
+
+.mpol-hidden > li + li {
+  margin-top: 6px;
+}
+
+/* The rule editor (#4380 P-5): a line under each credential type saying what it covers, the
+ * individual allow/block lists folded into one row, and the servers as rows. */
+.mpol-desc {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* #4380 P-5b: the presets, the marks on options stopped above, and the warning before a save the
+ * operator setting would refuse. */
+.mpol-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.mpol-preset[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.mpol-mark {
+  margin-left: 2px;
+  color: var(--warn);
+}
+
+.mpol-exceeds {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--warn);
+  border-radius: 6px;
+}
+
+.mpol-exceeds > p {
+  margin: 0 0 6px;
+}
+
+.mpol-preview {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--warn);
+  border-radius: 6px;
+}
+
+.mpol-preview > p {
+  margin: 0 0 6px;
+}
+
+.mpol-preview > ul {
+  margin: 0 0 6px;
+  padding-left: 20px;
+}
+
+.mpol-individual > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.mpol-server-rows {
+  margin: 4px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mpol-server-rows > li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 0;
+}
+
+.mpol-server-rows > li > button {
+  margin-left: auto;
+}
+
+.mpol-server-add {
+  display: flex;
+  gap: 8px;
+  max-width: 32em;
+}
+
+.mpol-server-add input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* What members can use (tenant Overview, #4380 P-4): one row per agent, image provider and chat
+ * backend, which opens onto its routes. */
+.mpol-use {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+}
+
+.mpol-use > li {
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.mpol-use summary {
+  cursor: pointer;
+}
+
+.mpol-use .mpol-routes {
+  list-style: none;
+  padding-left: 22px;
+}
+
+.mpol-ok {
+  color: var(--ok);
+}
+
+/* Who restricts what: one line per layer, top first. */
+.mpol-who {
+  margin: 4px 0 0;
+  padding-left: 22px;
+  font-size: 13px;
+}
+
+.mpol-who > li + li {
+  margin-top: 6px;
+}
+
+.mpol-hosts {
+  margin-top: 2px;
+  font-size: 12.5px;
+}
+
+.mpol-host + .mpol-host {
+  margin-left: 12px;
+}
+
+/* The provided-route tab (#4380 P-6): the status line or the not-granted banner, the month against
+ * the pool as a bar, and each member's month against their budget. */
+.prov-banner {
+  padding: 8px 10px;
+  border: 1px solid var(--warn);
+  border-radius: 6px;
+}
+
+.prov-banner > p {
+  margin: 0;
+}
+
+.prov-banner > p + p {
+  margin-top: 4px;
+}
+
+.prov-usage {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.prov-usage meter {
+  width: 10em;
+  max-width: 100%;
+}
+
+.prov-tenant-use meter {
+  width: 18em;
+}
+
+/* The provided-route members table at phone width: one card per member, each value under its
+ * column's name (data-label), so no column is cut off past the screen's edge. */
+@media (max-width: 760px) {
+  .prov-members thead {
+    display: none;
+  }
+
+  .prov-members,
+  .prov-members tbody {
+    display: block;
+  }
+
+  .prov-members tr {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: center;
+    gap: 4px 10px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .prov-members td {
+    padding: 0;
+    border: 0;
+  }
+
+  .prov-members td.prov-member-name,
+  .prov-members td.prov-member-save {
+    grid-column: 1 / -1;
+  }
+
+  .prov-members td.prov-member-name {
+    font-weight: 600;
+  }
+
+  /* The cell itself steps aside: its label and its value become the row's two grid cells. */
+  .prov-members td[data-label] {
+    display: contents;
+  }
+
+  .prov-members td[data-label]::before {
+    content: attr(data-label);
+    color: var(--muted);
+  }
+
+  .prov-members input[type="text"] {
+    width: 100%;
+    max-width: 12em;
+  }
+}
+
+/* The shared bucket by af-role (ADR 0048 decision 15). Two levels: the group totals read as the
+   answer, the per-role rows behind a disclosure read as the evidence. The detail is collapsed
+   because a reader asking "what are the engines costing" is done after the first list. */
+.cloud-cost .cc-roles {
+  margin: 6px 0 4px;
+}
+.cloud-cost .cc-roles > summary {
+  cursor: pointer;
+  font-size: 0.82rem;
+  color: var(--muted, #8a94a6);
+  padding: 4px 0;
+}
+
+/* Cloud cost (docs/log/67 + ADR 0048).
+   Deliberately reuses the uptime surface (.usage-rows / .usage-toolbar, settings.css):
+   identical row shapes read as "the same kind of table", so the only difference that
+   registers is the unit. Add only cost-specific elements here. */
+
+.cloud-cost .cc-lede {
+  margin: 0 0 12px;
+}
+
+/* Headline amount. The label must sit below the amount: that this is directly
+   attributable cost rather than "your cost" goes unread unless it falls in the same
+   glance as the number. */
+.cloud-cost .cc-headline {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 10px;
+}
+.cloud-cost .cc-total {
+  font-size: 1.9rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+.cloud-cost .cc-total-lab {
+  font-size: 0.82rem;
+}
+
+/* Caveats. Directly below the number, not as a footnote. */
+.cloud-cost .cc-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 14px;
+}
+.cloud-cost .cc-notes p {
+  margin: 0;
+  font-size: 0.82rem;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Daily bars. Not enough of a chart to warrant SVG, so plain flex is enough. */
+.cloud-cost .cc-days {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 96px;
+  margin: 4px 0 18px;
+  padding-bottom: 16px;
+  position: relative;
+}
+.cloud-cost .cc-day {
+  flex: 1 1 0;
+  min-width: 6px;
+  height: 100%;
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+}
+.cloud-cost .cc-day-fill {
+  width: 100%;
+  min-height: 2px;
+  background: var(--accent, #4c8bf5);
+  border-radius: 2px 2px 0 0;
+}
+/* An unsettled day can still move. The weaker fill says "do not read this with the
+   same weight as a settled day". */
+.cloud-cost .cc-day.est .cc-day-fill {
+  opacity: 0.55;
+  background-image: repeating-linear-gradient(
+    45deg,
+    transparent,
+    transparent 3px,
+    rgba(255, 255, 255, 0.35) 3px,
+    rgba(255, 255, 255, 0.35) 6px
+  );
+}
+.cloud-cost .cc-day-lab {
+  position: absolute;
+  bottom: -16px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 0.66rem;
+  white-space: nowrap;
+}
+/* Date labels overlap as the day count grows. The numbers are in the tooltip, so drop
+   the labels when the pane is narrow. */
+@media (max-width: 720px) {
+  .cloud-cost .cc-day-lab {
+    display: none;
+  }
+}
+
+.cloud-cost .cc-sub {
+  margin: 18px 0 8px;
+  font-size: 0.9rem;
 }

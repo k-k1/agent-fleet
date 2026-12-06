@@ -1,7 +1,7 @@
 # Every (method, path) buildMux() registers. Generated - do not edit by hand.
 # Update: cd workspace/agent && go test -run TestRouteTableGolden -update-routes-golden .
 # ANY = registered without a method.
-# count: 453
+# count: 489
 GET /agents/kinds
 GET /agents/memory-consolidation
 GET /agents/memory-consolidation/proposal
@@ -27,6 +27,8 @@ GET /agents/memory/entries
 POST /agents/memory/entries
 GET /agents/memory/entries/changes
 GET /agents/memory/entries/diff
+POST /agents/memory/entries/document-restore
+POST /agents/memory/entries/document-retarget
 POST /agents/memory/entries/feedback
 POST /agents/memory/entries/forget
 GET /agents/memory/entries/lint
@@ -44,11 +46,14 @@ POST /agents/memory/entries/pin
 POST /agents/memory/entries/project-move
 GET /agents/memory/entries/project-move-preview
 GET /agents/memory/entries/projects
+GET /agents/memory/entries/promotion-candidates
+POST /agents/memory/entries/promotion-proposal
 POST /agents/memory/entries/purge
 GET /agents/memory/entries/purge-preview
 GET /agents/memory/entries/read
 POST /agents/memory/entries/revert
 GET /agents/memory/entries/search
+POST /agents/memory/entries/supersede-document
 GET /agents/memory/export
 GET /agents/memory/external/entries
 POST /agents/memory/external/entries
@@ -132,6 +137,8 @@ POST /chat/report
 GET /claude/settings
 PUT /claude/settings
 GET /claude/usage
+GET /cleanup/af-work
+POST /cleanup/af-work
 DELETE /cleanup/archives
 GET /cleanup/archives
 DELETE /cleanup/archives/{id}
@@ -141,13 +148,12 @@ GET /cleanup/home
 POST /cleanup/home/measure
 GET /cleanup/leftovers
 DELETE /cleanup/leftovers/{kind}
-GET /cleanup/af-work
-POST /cleanup/af-work
 GET /cleanup/tool-caches
 DELETE /cleanup/tool-caches/{name}
 GET /cleanup/usage
 GET /cleanup/worktree-output
 POST /cleanup/worktree-output
+GET /codex/launch-defaults
 GET /codex/settings
 PUT /codex/settings
 GET /codex/usage
@@ -170,6 +176,8 @@ POST /connections/codex/device/start
 DELETE /connections/cursor
 POST /connections/cursor/poll
 POST /connections/cursor/start
+DELETE /connections/custom-api
+PUT /connections/custom-api
 DELETE /connections/discord
 PUT /connections/discord
 POST /connections/discord/guilds
@@ -216,6 +224,8 @@ POST /connections/slack/channels
 POST /connections/slack/inspect
 DELETE /connections/svn
 PUT /connections/svn
+GET /connections/unusable
+POST /connections/unusable/remove
 GET /copilot/usage
 POST /engine/catalog-changed
 POST /engine/usage
@@ -287,6 +297,8 @@ GET /imagegen/studios/{id}/persona
 POST /imagegen/studios/{id}/press
 POST /imagegen/studios/{id}/rewind
 PUT /internal-git/token
+GET /mcp-elicitations
+POST /mcp-elicitations/answer
 GET /mcp-servers
 POST /mcp-servers
 POST /mcp-servers/tenant-refresh
@@ -300,9 +312,15 @@ POST /mcp-servers/{id}/oauth/callback
 PUT /mcp-servers/{id}/oauth/client
 POST /mcp-servers/{id}/oauth/start
 PUT /mcp-servers/{id}/secrets
+GET /memos
+POST /memos
+POST /memos/defer
 POST /memos/images/gc
 GET /memos/images/{file}
 POST /memos/paste-image
+POST /memos/pr-snapshot
+POST /memos/tidy
+PATCH /memos/{id}
 GET /muse/usage
 GET /notifications
 POST /notifications/ack
@@ -315,6 +333,8 @@ POST /repos
 POST /repos/init
 POST /repos/svn
 DELETE /repos/{name}
+GET /repos/{name}/autorun-file
+GET /repos/{name}/autorun-file/instruction
 DELETE /repos/{name}/branch
 POST /repos/{name}/branch-name
 POST /repos/{name}/branch-name/check
@@ -355,6 +375,7 @@ GET /repos/{name}/svn-log
 GET /repos/{name}/svn-show
 POST /repos/{name}/svn-update
 POST /repos/{name}/unstage
+GET /route-policy
 GET /session-search
 GET /session-search/turns
 GET /sessions
@@ -363,12 +384,14 @@ GET /sessions-idempotency/{key}
 POST /sessions-idempotency/{key}/abandon
 POST /sessions-idempotency/{key}/reserve
 POST /sessions-mcp
+POST /sessions/archive-stopped
 GET /sessions/archived
 GET /sessions/catalog
 GET /sessions/cleanup
 GET /sessions/usage
 DELETE /sessions/{name}
 POST /sessions/{name}/answer-question
+GET /sessions/{name}/answer-turns
 POST /sessions/{name}/archive
 POST /sessions/{name}/background-stop
 POST /sessions/{name}/carried-answer
@@ -410,6 +433,7 @@ POST /sessions/{name}/recreate
 POST /sessions/{name}/rename-branch
 POST /sessions/{name}/respond
 POST /sessions/{name}/restore
+POST /sessions/{name}/retire
 GET /sessions/{name}/route-switch
 POST /sessions/{name}/route-switch
 GET /sessions/{name}/settings
@@ -437,8 +461,15 @@ DELETE /sessions/{name}/watches/{id}
 GET /share-operations/{key}
 GET /skills/catalog
 GET /skills/file
+GET /spaces
+POST /spaces
+DELETE /spaces/{folder}
+PATCH /spaces/{folder}
 POST /ssm/instances
+GET /usage/account-labels
 GET /usage/all
+GET /usage/mcp-calls
+GET /usage/mcp-calls/{date}
 GET /usage/series
 GET /user-notes
 PUT /user-notes
@@ -453,7 +484,10 @@ POST /work-items/fetch
 POST /work-items/jira-projects
 POST /work-items/merge
 GET /workspace/machine
+GET /workspace/mcp-calls
+PUT /workspace/mcp-calls/collected
 GET /workspace/stats
+GET /workspace/usage-windows
 GET /ws/browser
 GET /ws/browser-attachments
 GET /ws/pty

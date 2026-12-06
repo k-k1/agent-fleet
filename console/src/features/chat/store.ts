@@ -94,9 +94,21 @@ export const useChatStore = create<ChatStore>((set) => ({
 // need slug lookup before AssistantSection has fetched (or when it isn't mounted).
 // A single in-flight promise dedups concurrent callers. A transport failure or a
 // transient gateway error (api() resolves those as {error: http_5xx} while the
-// agent boots — the ws-boot-view-stuck class of bug) leaves convs = null instead
+// agent boots — the ws-boot-view-stuck class of bug), or any other error body, leaves convs = null instead
 // of confirming an empty list, so a later caller retries.
 let convsLoading: Promise<void> | null = null;
+
+/** The conversations out of a chatList() answer, or null when it is not a good one. api() RESOLVES
+ * an error body (a 429, a 502) and an empty 200 body as `{}` instead of throwing, and none of them
+ * is "no conversations": written into the shared list as one, they would call every existing
+ * conversation missing. Only an answer without an error whose `conversations` is an array counts;
+ * the Agent always sends one (`[]` for none). */
+export function convsOf(r: unknown): ConversationMeta[] | null {
+  const body = r as { error?: unknown; conversations?: unknown } | null;
+  if (!body || body.error || isTransientErr(r) || !Array.isArray(body.conversations)) return null;
+  return body.conversations as ConversationMeta[];
+}
+
 export function ensureConvs(): Promise<void> {
   if (useChatStore.getState().convs !== null) return Promise.resolve();
   if (!convsLoading) {
@@ -104,7 +116,8 @@ export function ensureConvs(): Promise<void> {
     const p: Promise<void> = chatList()
       .then((r) => {
         // An answer for the tenant that was active when it was asked must not land after a switch.
-        if (!isTransientErr(r) && getTenant() === tenant) useChatStore.getState().setConvs(r.conversations || []);
+        const list = convsOf(r);
+        if (list && getTenant() === tenant) useChatStore.getState().setConvs(list);
       })
       .catch(() => {})
       .finally(() => {

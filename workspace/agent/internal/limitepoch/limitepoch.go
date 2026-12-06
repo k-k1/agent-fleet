@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -60,6 +61,10 @@ type ledger struct {
 	// strictly after it, so two logins recognised in the same instant, or after the clock went
 	// back, are still ordered.
 	Last time.Time `json:"last"`
+	// Labels is kind -> epoch -> masked account label. It outlives the account's time as the
+	// current one: the history keeps runs of earlier logins, and a member picking between them
+	// needs to tell them apart. Never an unmasked e-mail.
+	Labels map[string]map[string]string `json:"labels,omitempty"`
 }
 
 var (
@@ -123,6 +128,11 @@ func save() {
 func Current(kind, identity string, now time.Time) (Stamp, bool) {
 	mu.Lock()
 	defer mu.Unlock()
+	return currentLocked(kind, identity, now)
+}
+
+// currentLocked is Current with mu held.
+func currentLocked(kind, identity string, now time.Time) (Stamp, bool) {
 	load()
 	if len(cur.Key) == 0 {
 		return Stamp{}, false
@@ -152,6 +162,54 @@ func Current(kind, identity string, now time.Time) (Stamp, bool) {
 	return Stamp{Epoch: id[:16], Since: e.Since, Seen: e.Seen}, true
 }
 
+// Lookup is Current for a caller that only wants to attribute a value to an account, never to
+// recognise one: it answers for identity only while the ledger already holds that account as
+// kind's current one (or holds none yet), and never issues a login. A reader that took an
+// identity before a sign-in and acts on it after the new account was recorded would otherwise
+// re-register the old account as the newest login, and the CP would accept it over the new one.
+// Recognising an account is the job of the step that reads the credentials and records the login
+// together (Serialize, limitwire.Capture); ok is false here for any other account.
+func Lookup(kind, identity string, now time.Time) (Stamp, bool) {
+	mu.Lock()
+	defer mu.Unlock()
+	return lookupLocked(kind, identity, now)
+}
+
+// lookupLocked is Lookup with mu held; recognising an account that is not known yet is part of
+// the same critical section, so no other account can be issued between the check and the issue.
+func lookupLocked(kind, identity string, now time.Time) (Stamp, bool) {
+	load()
+	if len(cur.Key) == 0 {
+		return Stamp{}, false
+	}
+	e, known := cur.Kinds[kind]
+	if known && !e.Seen.IsZero() {
+		m := hmac.New(sha256.New, cur.Key)
+		m.Write([]byte(kind + "\x00" + identity))
+		id := hex.EncodeToString(m.Sum(nil))
+		if e.ID != id {
+			return Stamp{}, false
+		}
+		return Stamp{Epoch: id[:16], Since: e.Since, Seen: e.Seen}, true
+	}
+	return currentLocked(kind, identity, now)
+}
+
+// While is Lookup that also runs fn with the stamp while the ledger is held, so fn's effect is
+// ordered against every recognition: no other account can be issued between the check and fn.
+// fn runs only if identity is still kind's current account, and must not call this package.
+// It reports whether fn ran.
+func While(kind, identity string, now time.Time, fn func(Stamp)) bool {
+	mu.Lock()
+	defer mu.Unlock()
+	st, ok := lookupLocked(kind, identity, now)
+	if !ok {
+		return false
+	}
+	fn(st)
+	return true
+}
+
 // Admit reports whether a reading observed at observedAt may be shown under the account first
 // seen at since. A reading with no observation time is never admitted: its age is unknown.
 //
@@ -165,6 +223,21 @@ func Admit(since, observedAt time.Time) bool {
 	return since.IsZero() || observedAt.After(since)
 }
 
+var kindLocks sync.Map
+
+// Serialize runs fn holding kind's lock. The caller reads the provider's account identity inside
+// fn and records it with Current before returning, so two readers of one kind are ordered the
+// same way at both steps: a reader that took the identity of an account before a sign-in cannot
+// record it after the sign-in has been recorded, which would issue the old account a newer login
+// than the new one and make the CP accept it over the new one. Do not nest it for one kind.
+func Serialize(kind string, fn func()) {
+	l, _ := kindLocks.LoadOrStore(kind, &sync.Mutex{})
+	m := l.(*sync.Mutex)
+	m.Lock()
+	defer m.Unlock()
+	fn()
+}
+
 // Annotate adds to a usage-chip response what the Console's usage-observation post needs to
 // honour the observation contract: when the reading was really observed, and the opaque
 // epoch of the account it belongs to. Both are left out when the reading predates the account
@@ -172,10 +245,84 @@ func Admit(since, observedAt time.Time) bool {
 // as this one's, and never has to make a time up.
 func Annotate(out map[string]any, kind, identity string, observedAt time.Time) {
 	st, ok := Current(kind, identity, time.Now())
-	if !ok || !Admit(st.Since, observedAt) {
+	if !ok {
+		return
+	}
+	AnnotateFrom(out, st, observedAt)
+}
+
+// AnnotateFrom is Annotate for a stamp the caller already holds, so a response's legacy fields
+// and its `limits` envelope come from one recognition of the account.
+func AnnotateFrom(out map[string]any, st Stamp, observedAt time.Time) {
+	if !Admit(st.Since, observedAt) {
 		return
 	}
 	out["observedAt"] = observedAt.UTC().Format(time.RFC3339)
 	out["limitEpoch"] = st.Epoch
 	out["limitEpochSince"] = st.SeenText()
+}
+
+// maxLabelsPerKind bounds the label map: one entry per login the Agent has ever recognised, which
+// is a handful in practice. A kind past it keeps the labels it has and stops adding.
+const maxLabelsPerKind = 64
+
+// MaskEmail is how an account is named to the member: the first characters of the local part,
+// "***", and the domain, as in k1***@example.com. At most two characters are kept and never more
+// than the local part's length minus two, so a short local part is hidden whole (a***@ would
+// give the address away). "" for anything that is not an e-mail: no label is better than a wrong
+// one.
+func MaskEmail(email string) string {
+	email = strings.TrimSpace(email)
+	local, domain, ok := strings.Cut(email, "@")
+	if !ok || local == "" || domain == "" || strings.Contains(domain, "@") {
+		return ""
+	}
+	keep := []rune(local)
+	n := min(2, len(keep)-2)
+	if n < 0 {
+		n = 0
+	}
+	return string(keep[:n]) + "***@" + domain
+}
+
+// RememberLabel records the masked label of the account that epoch names for kind. It is called
+// where a reading is attributed to an account, with whatever e-mail the kind's own credentials
+// give; "" (or something that is not an e-mail) records nothing.
+func RememberLabel(kind, epoch, email string) {
+	label := MaskEmail(email)
+	if label == "" || epoch == "" {
+		return
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	load()
+	if cur.Labels == nil {
+		cur.Labels = map[string]map[string]string{}
+	}
+	m := cur.Labels[kind]
+	if m == nil {
+		m = map[string]string{}
+		cur.Labels[kind] = m
+	}
+	if m[epoch] == label || (m[epoch] == "" && len(m) >= maxLabelsPerKind) {
+		return
+	}
+	m[epoch] = label
+	save()
+}
+
+// Labels is a copy of the label map: kind -> epoch -> masked label.
+func Labels() map[string]map[string]string {
+	mu.Lock()
+	defer mu.Unlock()
+	load()
+	out := make(map[string]map[string]string, len(cur.Labels))
+	for k, m := range cur.Labels {
+		c := make(map[string]string, len(m))
+		for e, l := range m {
+			c[e] = l
+		}
+		out[k] = c
+	}
+	return out
 }

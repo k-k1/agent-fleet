@@ -1,5 +1,8 @@
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useState } from "react";
-import { apiJSON, errDetail } from "../../../core/api/client.ts";
+import { errDetail } from "../../../core/api/client.ts";
+import { isOk } from "../api.ts";
+import { searchEngineCatalog } from "./adminApi.ts";
 import { tMaybe, useT } from "../../../lib/i18n/index.ts";
 import { fmtDateTime } from "../../../lib/intl.ts";
 import { CATALOG_SOURCES_DEFAULT, type CatalogSource, type IngestHit } from "./engineTypes.ts";
@@ -68,17 +71,17 @@ function EngineBrowse({ sources }: { sources: CatalogSource[] }) {
     setErr("");
     try {
       const k = opts.kind ?? kind;
-      const d = await apiJSON(`api/admin/engines/search?kind=${encodeURIComponent(k)}`, "POST", {
+      const d = await searchEngineCatalog(k, {
         q,
         source: opts.source ?? source,
         sort: opts.sort ?? sort,
       });
-      if (d?.error) {
+      if (!isOk(d)) {
         setHits(null);
         setErr(errDetail(d.error));
         return;
       }
-      setHits((Array.isArray(d?.hits) ? d.hits : []) as IngestHit[]);
+      setHits((Array.isArray(d.hits) ? d.hits : []) as IngestHit[]);
     } finally {
       setBusy(false);
     }
@@ -88,7 +91,7 @@ function EngineBrowse({ sources }: { sources: CatalogSource[] }) {
     <div className="engines-model-add engines-ingest">
       <label className="engines-search-row">
         <span>{tr("admin.engines_ingest_search")}</span>
-        <input
+        <input {...NO_AUTOFILL}
           value={q}
           placeholder={kind === "gguf" ? "qwen2.5 coder" : "sdxl"}
           onChange={(ev) => setQ(ev.currentTarget.value)}
@@ -107,7 +110,7 @@ function EngineBrowse({ sources }: { sources: CatalogSource[] }) {
             <button
               key={k}
               type="button"
-              className={"seg-btn" + (kind === k ? " active" : "")}
+              className={"seg-btn" + (kind === k ? " seg-btn--active" : "")}
               onClick={() => {
                 setKind(k);
                 setHits(null);
@@ -128,7 +131,7 @@ function EngineBrowse({ sources }: { sources: CatalogSource[] }) {
               <button
                 key={sr}
                 type="button"
-                className={"seg-btn" + (source === sr ? " active" : "")}
+                className={"seg-btn" + (source === sr ? " seg-btn--active" : "")}
                 onClick={() => {
                   setSource(sr);
                   setHits(null);
@@ -144,7 +147,7 @@ function EngineBrowse({ sources }: { sources: CatalogSource[] }) {
             <button
               key={sr}
               type="button"
-              className={"seg-btn" + (sort === sr ? " active" : "")}
+              className={"seg-btn" + (sort === sr ? " seg-btn--active" : "")}
               onClick={() => {
                 setSort(sr);
                 run({ sort: sr });
@@ -285,7 +288,7 @@ function HitCard({ hit }: { hit: IngestHit }) {
             Civitai's own ranking puts on the first screen. Absent means the CP could not tell
             — never "anyone may have it" — so nothing is drawn for it. */}
         {hit.login_required === "yes" && (
-          <span className="engines-model-tag warn" title={tr("admin.engines_hit_login_note")}>
+          <span className="engines-model-tag engines-model-tag--warn" title={tr("admin.engines_hit_login_note")}>
             {tr("admin.engines_hit_login_required")}
           </span>
         )}
@@ -302,12 +305,12 @@ function HitCard({ hit }: { hit: IngestHit }) {
             it has had since P4 just because the field it now prefers is missing. */}
         {hit.restrictions?.length
           ? hit.restrictions.map((code) => (
-              <span key={code} className={"engines-model-tag" + (engineRestrictIsHard(code) ? " warn" : "")}>
+              <span key={code} className={"engines-model-tag" + (engineRestrictIsHard(code) ? " engines-model-tag--warn" : "")}>
                 {engineRestrictLabel(code)}
               </span>
             ))
           : hit.gated && (
-              <span className="engines-model-tag warn">{tr("admin.engines_ingest_hit_gated")}</span>
+              <span className="engines-model-tag engines-model-tag--warn">{tr("admin.engines_ingest_hit_gated")}</span>
             )}
         {lic && <span className="engines-model-tag">{lic}</span>}
         {hit.base_model && <span className="engines-model-tag">{hit.base_model}</span>}

@@ -15,31 +15,34 @@
 //   folder) stopped matching the rail once worktrees nested by lineage.
 import { repoInSet, sessionInSet } from "../../lib/workingSets.ts";
 import type { WorkingSet } from "../../lib/workingSets.ts";
-import { orphanSessions, repoTree, sessionsInFolder } from "../../lib/project.ts";
-import type { RepoTreeNode } from "../../lib/project.ts";
+import { orphanSessions, placeByWorkingCopy, railNodeSessions, repoTree, spaceGroups, storedSession } from "../../lib/project.ts";
 import type { Repo } from "../repos/store.ts";
 import type { Session } from "../../types/session.ts";
 
 /** Every session in the order the left rail lists it: the repo tree depth first (a node's own
- *  sessions, then its nested worktrees), then the other-sessions section. Fold state and the
+ *  sessions, then its nested worktrees), then the Spaces section, then the other-sessions
+ *  section. Fold state and the
  *  rail's search box are ignored — a folded node still holds its place.
+ *
+ *  Shells and SSM logins are in it although the Sessions view no longer lists them: this order is
+ *  a position for the swipe to step on from, and a shell pane has to keep the place it always had.
  *
  *  A working set scopes it the way the rail does (ProjectTree / OtherSessionsSection): a repo
  *  root is in or out by repoInSet with its whole subtree, and only the repo-less sessions go
  *  through sessionInSet. Filtering every session by sessionInSet instead disagrees with the
  *  rail both ways: a directly assigned session in an out-of-set repo, and a worktree whose
  *  folder carries no "@<base>". set=null means no scope. */
-export function railOrder(sessions: Session[], repos: Repo[], set: WorkingSet | null): Session[] {
+export function railOrder(rawSessions: Session[], repos: Repo[], set: WorkingSet | null, shown?: ReadonlySet<string>): Session[] {
+  // Grouped by the placed rows (a session started through a link sits in its copy), listed as stored.
+  const sessions = placeByWorkingCopy(rawSessions, repos, set);
   const out: Session[] = [];
-  const walk = (n: RepoTreeNode) => {
-    out.push(...sessionsInFolder(sessions, n.repo.name));
-    n.children.forEach(walk);
-  };
-  repoTree(repos, sessions)
+  const byName = new Map(sessions.map((s) => [s.name, s]));
+  repoTree(repos, rawSessions, shown)
     .filter((t) => !set || repoInSet(set, t.repo))
-    .forEach(walk);
-  out.push(...orphanSessions(sessions, repos).filter((s) => !set || sessionInSet(set, s)));
-  return out;
+    .forEach((t) => out.push(...railNodeSessions(t, sessions, byName, true, shown)));
+  for (const g of spaceGroups(sessions, true, shown)) out.push(...g.sessions.filter((s) => !set || sessionInSet(set, s)));
+  out.push(...orphanSessions(rawSessions, repos, true, shown, set).filter((s) => !set || sessionInSet(set, s)));
+  return out.map(storedSession);
 }
 
 const terminalKind = (s: Session) => s.kind === "shell" || s.kind === "ssm";

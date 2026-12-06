@@ -7,6 +7,7 @@
 // "open folder" on a repo row) opens the section so the target is visible — hence the
 // controlled Section + own persistence (the old console's af-section-files key,
 // so an existing collapse choice carries over).
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { useFold } from "../../lib/useFold.ts";
 import { openGeneratedGallery } from "../gallery/open.ts";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -102,7 +103,7 @@ export const FilesSection = memo(function FilesSection() {
           <span className="ui-seg sm files-view sel-scope">
             <button
               type="button"
-              className={"seg-btn" + (view === "tree" ? " active" : "")}
+              className={"seg-btn" + (view === "tree" ? " seg-btn--active" : "")}
               title={tr("pj.tree")}
               onClick={() => setViewPersist("tree")}
             >
@@ -110,7 +111,7 @@ export const FilesSection = memo(function FilesSection() {
             </button>
             <button
               type="button"
-              className={"seg-btn" + (view === "changes" ? " active" : "")}
+              className={"seg-btn" + (view === "changes" ? " seg-btn--active" : "")}
               title={tr("pj.changes_only")}
               onClick={() => setViewPersist("changes")}
             >
@@ -133,7 +134,7 @@ export const FilesSection = memo(function FilesSection() {
           <div ref={filterBarRef} className="proj-filter-bar">
             <div className="proj-filter">
               <Icon name="search" />
-              <input
+              <input {...NO_AUTOFILL}
                 ref={filterRef}
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
@@ -151,7 +152,7 @@ export const FilesSection = memo(function FilesSection() {
               <span className="files-search-scope" role="group" aria-label={tr("pj.search_scope")}>
                 <button
                   type="button"
-                  className={scope === "repos" ? "active" : ""}
+                  className={scope === "repos" ? "files-search-scope--active" : ""}
                   aria-pressed={scope === "repos"}
                   title={tr("pj.search_from_repos")}
                   aria-label={tr("pj.search_from_repos")}
@@ -161,7 +162,7 @@ export const FilesSection = memo(function FilesSection() {
                 </button>
                 <button
                   type="button"
-                  className={scope === "home" ? "active" : ""}
+                  className={scope === "home" ? "files-search-scope--active" : ""}
                   aria-pressed={scope === "home"}
                   title={tr("pj.search_from_home")}
                   aria-label={tr("pj.search_from_home")}

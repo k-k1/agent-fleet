@@ -4,13 +4,10 @@
 // / clone-target / delete / fast-forward / open-SCM logic that used to live inline
 // in ReposSection lives here once.
 import { useMemo, useState } from "react";
-import { apiJSON, errDetail, errText, repoSetLock } from "../../core/api/client.ts";
+import type { ReactNode } from "react";
+import { apiJSON, errText, repoSetLock } from "../../core/api/client.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { useToast } from "../../ui/ToastProvider.tsx";
-import { agentOf } from "../../agents/registry.ts";
-import { resolveEffort, writeRepoLast, resolveModel, resolveStartMode } from "../../lib/repoLast.ts";
-import { agentLaunchDefault, useSettings } from "../../lib/settings.ts";
-import { resolveQuickLaunchModel } from "../../lib/agentModels.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import { useReposStore } from "./store.ts";
 import type { Repo } from "./store.ts";
@@ -18,11 +15,11 @@ import { useFilesStore } from "../files/store.ts";
 import type { Session } from "../../types/session.ts";
 import { useSessionsStore } from "../sessions/store.ts";
 import { useSessionUI } from "../sessions/ui.ts";
-import { openSessionTerminal, openSessionTerminalSplit, openSessionChat, openSessionChatSplit } from "../sessions/open.ts";
 import { RepoRow } from "./RepoRow.tsx";
 import { parentFFFailedText, parentFFSuccessText } from "./parentSync.ts";
 import { postFastForward } from "./staleIndexLock.ts";
 import { useStartWork } from "./useStartWork.ts";
+import { useQuickLaunch } from "./useQuickLaunch.ts";
 import { SvnAuthModal } from "./SvnAuthModal.tsx";
 import { GitflowInitModal } from "./GitflowInitModal.tsx";
 import { DeleteCopyModal } from "./DeleteCopyModal.tsx";
@@ -41,6 +38,8 @@ interface RepoRowConnectedProps {
   onToggle?: () => void;
   /** Session tally badge (see RepoRow.sess) — computed by the owning node. */
   sess?: { alive: number; total: number };
+  /** The shells' count chip (see RepoRow.termChip). */
+  termChip?: ReactNode;
   /** Unread-notification dot for the sessions this row currently hides (see RepoRow.unread). */
   unread?: boolean;
   /** Session summary shown on the folded row (see RepoRow.peek). */
@@ -51,18 +50,23 @@ interface RepoRowConnectedProps {
    * count and a handler scoped to the sessions directly under this folder. */
   onArchiveStopped?: () => void;
   stoppedCount?: number;
+  /** aria-level of the row's treeitem (see RepoRow.level). */
+  level?: number;
+  /** See RepoRow.owns. */
+  owns?: string;
+  /** See RepoRow.expanded. */
+  expanded?: boolean;
 }
 
-export function RepoRowConnected({ r, ctx, node, onToggle, sess, unread, peek, alsoRunning, onArchiveStopped, stoppedCount }: RepoRowConnectedProps) {
-  const settings = useSettings(); // default model for a claude launch
+export function RepoRowConnected({ r, ctx, node, onToggle, sess, termChip, unread, peek, alsoRunning, onArchiveStopped, stoppedCount, level, owns, expanded }: RepoRowConnectedProps) {
   const tr = useT();
   const toast = useToast();
   const openTarget = useLayoutStore((s) => s.openTarget);
   const openTargetInNew = useLayoutStore((s) => s.openTargetInNew);
   const setActive = useLayoutStore((s) => s.setActive);
   const refreshRepos = useReposStore((s) => s.refresh);
-  const refreshSessions = useSessionsStore((s) => s.refresh);
-  const startWork = useStartWork();
+  const startWork = useStartWork({ policyInline: true });
+  const quickLaunch = useQuickLaunch(ctx.access);
   // SVN re-authentication (docs/log/41 amendment). Owned here rather than in RepoRow
   // because both routes into it are here: the menu item, and an update that came back
   // svn_auth_required — the failure IS the moment to ask, and answering it retries.
@@ -100,13 +104,18 @@ export function RepoRowConnected({ r, ctx, node, onToggle, sess, unread, peek, a
   return (
     <>
     <RepoRow
+      level={level}
+      owns={owns}
+      expanded={expanded}
       r={r}
       kinds={ctx.launchKinds}
+      access={ctx.access}
       claudeExpired={ctx.claudeExpired}
       running={ctx.running}
       active={ctx.scmRepo === r.name}
       selected={r.name === ctx.activeRepo}
       sess={sess}
+      termChip={termChip}
       unread={unread}
       peek={peek}
       alsoRunning={alsoRunning}
@@ -177,50 +186,8 @@ export function RepoRowConnected({ r, ctx, node, onToggle, sess, unread, peek, a
       // force question is asked per row there instead of as a second dialog.
       onDelete={() => setDelOpen(true)}
       onOpenArchived={r.path ? () => useSessionUI.getState().openArchived(r.path) : undefined}
-      // Quick launch (▼ / right-click): no prompt, straight to a session.
-      onLaunch={async (kind, split) => {
-        const hasModel = agentOf(kind).caps.model;
-        const defaults = agentLaunchDefault(settings, kind);
-        // Shared per-kind chain: repo last-used → kind default (repoLast.ts resolveModel).
-        // resolveQuickLaunchModel is a no-op for every kind but lcpp — it exists because this
-        // path has no mounted picker to react to a catalog fetch the way useAutoConcreteModel
-        // does (docs/log/109), so it awaits the live catalog once here instead.
-        const model = hasModel ? await resolveQuickLaunchModel(kind, resolveModel(kind, r.name, defaults.model)) : "";
-        const effort = agentOf(kind).caps.effort ? resolveEffort(kind, r.name, defaults.effort) : "";
-        // Kinds that can start in plan mode (planMode or tuiStartMode) honour the saved
-        // default, so the per-repo start mode picked in the launch modal also applies to a
-        // quick launch.
-        const startMode =
-          agentOf(kind).caps.planMode || agentOf(kind).caps.tuiStartMode
-            ? resolveStartMode(kind, r.name, defaults.startMode)
-            : "normal";
-        const body: Record<string, unknown> = { dir: r.path, kind };
-        // A quick launch defaults to managed like any new session (docs/log/27 §9.2 —
-        // opencode). The CLI is reachable through the driver choice in the start-work modal.
-        if (agentOf(kind).managedDriver) body.driver = "managed";
-        if (model) body.model = model;
-        if (effort) body.effort = effort;
-        body.mode = startMode;
-        let res = await apiJSON("api/sessions", "POST", body);
-        // An old Agent (the P1.5 generation) rejects managed outright; retry with tui.
-        if (res?.error && body.driver === "managed" && (res.error as { code?: string }).code === "driver_unsupported") {
-          delete body.driver;
-          if (!agentOf(kind).caps.tuiEffort) delete body.effort;
-          if (!agentOf(kind).caps.tuiStartMode) delete body.mode;
-          res = await apiJSON("api/sessions", "POST", body);
-        }
-        if (res && res.error) {
-          // errDetail: a generic code (runtime_failed and friends) carries the why in message only.
-          toast(tr("rp.launch_failed", { err: errDetail(res.error) }));
-          return;
-        }
-        writeRepoLast(r.name, kind, hasModel ? model : undefined, effort, startMode);
-        void refreshSessions();
-        const chat = agentOf(kind).caps.chat;
-        (chat
-          ? split ? openSessionChatSplit : openSessionChat
-          : split ? openSessionTerminalSplit : openSessionTerminal)(res.name);
-      }}
+      // Quick launch (▼): no prompt, straight to a session. Shared with the Active view's heading.
+      onLaunch={(kind, split) => quickLaunch(r, kind, split)}
       // Start work: worktree (default) or in-place, with an optional first prompt the
       // Agent delivers once the CLI is ready. Shared with the Start hub (useStartWork).
       onStartWork={(opts) => startWork({ dir: r.path || "", repo: r.name }, opts)}

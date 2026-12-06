@@ -12,14 +12,16 @@ import { useStartWork, type HandoffTake } from "./useStartWork.ts";
 import { StartModal } from "./StartModal.tsx";
 import { branchItemOf } from "./branchRule.ts";
 import { LaunchModal } from "./LaunchModal.tsx";
-import { useLaunchTarget, useLaunchSeed } from "./store.ts";
+import { useLaunchTarget, useLaunchSeed, useSpaceHandoff } from "./store.ts";
 import { markHandoffLaunched } from "../mirror/HandoffProposal.tsx";
 import { launchFromHandoffOffer } from "../sharing/acceptHandoff.ts";
 import { useToast } from "../../ui/ToastProvider.tsx";
+import { identityScope, useTenantStore } from "../../core/store/tenant.ts";
 import { recordWorkItemLaunch } from "../workitems/launch.ts";
 import { workItemLaunchBranch } from "../workitems/read.ts";
 import { stashStoredDraft } from "../memo/launchStash.ts";
 import { t } from "../../lib/i18n/index.ts";
+import { draftHasContent, useHubDraft, type HubDraft } from "./hubDraft.ts";
 
 export function StartHost() {
   const startTick = useSessionsStore((s) => s.startTick);
@@ -27,8 +29,11 @@ export function StartHost() {
   // The repo-less (home) start-work dialog, stacked on the hub like a picked repo's.
   const [home, setHome] = useState(false);
   const launch = useLaunchTarget((s) => s.target);
+  // Which opening of the repository dialog this render belongs to (see LaunchTargetStore.id).
+  const launchId = useLaunchTarget((s) => s.id);
   const launchExisting = useLaunchTarget((s) => s.existingBranch);
   const launchInPlace = useLaunchTarget((s) => s.inPlace);
+  const launchKind = useLaunchTarget((s) => s.initialKind);
   const openLaunch = useLaunchTarget((s) => s.open);
   const clearLaunch = useLaunchTarget((s) => s.clear);
   // First-prompt seed (memo send modal -> launch a new session). Read once into the
@@ -39,21 +44,112 @@ export function StartHost() {
   const seedHandoff = useLaunchSeed((s) => s.handoffSession);
   const seedHandoffId = useLaunchSeed((s) => s.handoffId);
   const seedOfferId = useLaunchSeed((s) => s.handoffOfferId);
+  // A handoff from a member's space (its own store: nothing that reads the launch seed can take it).
+  const spaceHandoff = useSpaceHandoff((s) => s.offerId);
+  const spaceHandoffPrompt = useSpaceHandoff((s) => s.prompt);
+  const spaceHandoffTitle = useSpaceHandoff((s) => s.title);
   // A launch that came from a work item (docs/log/80). The ledger is written only AFTER the
   // launch succeeded.
   const seedWorkItem = useLaunchSeed((s) => s.workItem);
   const clearSeed = useLaunchSeed((s) => s.clear);
-  // Open the hub whenever the global tick changes (skip the mount value).
+  // A tenant or account switch drops a space handoff at once: it names an offer of the previous
+  // scope, and its launch would send that id to the new one. Here, not in the inbox button, so the
+  // pop-out shell (which mounts this host without the button) gets it too.
+  const scope = useTenantStore(identityScope);
+  const scopeRef = useRef(scope);
+  useEffect(() => {
+    if (scopeRef.current === scope) return;
+    scopeRef.current = scope;
+    useSpaceHandoff.getState().clear();
+  }, [scope]);
+  // The hub's one draft (ADR 0142 decision 5). Every opening starts it from the seed, so a memo
+  // being sent or restored is the text the hub opens with.
+  const draft = useHubDraft();
+  // A repository picked in the hub with something in the draft takes the draft into its dialog;
+  // with nothing in it, the dialog shows that repository's own stored draft as before.
+  const [carry, setCarry] = useState(false);
+  // A pick waiting for a memo restore to set the repository's draft aside: the hub takes no other
+  // way out meanwhile, or the late save would open that dialog over a launch already under way.
+  const [pickPending, setPickPending] = useState(false);
+  // A memo whose files did not all come back is not finished by a launch: deleting it would lose
+  // the ones that never reached the session.
+  // The seed is the one the launch was sent with (taken when it started), never the one a newer
+  // opening has put in the store since.
+  const finishSeed = (sent: { onLaunched: ((name: string) => void) | null }, name: string, incomplete?: unknown) => {
+    if (draft.missing === 0 && !incomplete) sent.onLaunched?.(name);
+  };
+  // The last start request looked at, however it was answered.
   const lastTickRef = useRef(startTick);
+  // The opening the hub shows now (the tick of the request that restarted it): a form rendered
+  // for an earlier one is stale, and its late success must touch neither the newer opening's
+  // draft, screen nor seed. A request the hub did not act on (a handoff dialog kept the screen)
+  // is no opening, so it makes nothing stale. `opened` is what a render captures; the ref is
+  // what is true now.
+  //
+  // The space and title the opening was seeded with are taken in the same state update as its
+  // tick. Read live from the seed, they changed a render before the tick did, and the form
+  // mounted once for the new seed under the old opening and again under the new one.
+  const [opening, setOpening] = useState({ tick: startTick, space: "", title: "", scope });
+  // The seed this opening took belongs to the scope it was taken in: a tenant or account switch
+  // clears the seed without a start request, and the hub must not stay locked to a space of the
+  // previous tenant.
+  const sameScope = opening.scope === scope;
+  const { tick: opened } = opening;
+  // A switch away drops the seed for good: switching back must not bring the old place back, so
+  // the snapshot is emptied rather than only hidden.
+  useEffect(() => {
+    setOpening((o) => (o.scope === scope ? o : { ...o, space: "", title: "", scope }));
+  }, [scope]);
+  const seedSpace = sameScope ? opening.space : "";
+  const openingTitle = sameScope ? opening.title : "";
+  const openedRef = useRef(opened);
+  // The draft as this opening of the hub hands it to its forms. A form keeps the object it was
+  // rendered with, so a launch that answers after a newer opening restarted the draft finds the
+  // opening it belonged to gone, and leaves what the newer one holds alone.
+  const openingDraft: HubDraft = {
+    ...draft,
+    clearAfterLaunch: () => {
+      if (openedRef.current !== opened) return;
+      draft.setPrompt("");
+      draft.attach.clear();
+    },
+  };
+  // The repository dialog opening that last took the hub's draft. Two dialogs opened one over the
+  // other share it, so a launch that answers after a newer dialog took it clears nothing: the text
+  // and files there are the newer dialog's. A dialog that carries no draft leaves the owner as it
+  // was, and the launch that did carry it still empties what it sent.
+  const draftOwner = useRef(0);
+  useEffect(() => {
+    if (launch && show && carry) draftOwner.current = launchId;
+  }, [launch, show, carry, launchId]);
+  const dialogDraft: HubDraft = {
+    ...openingDraft,
+    clearAfterLaunch: () => {
+      if (draftOwner.current !== launchId) return;
+      openingDraft.clearAfterLaunch?.();
+    },
+  };
   useEffect(() => {
     if (startTick !== lastTickRef.current) {
       lastTickRef.current = startTick;
+      // A handoff from a member's space has a launch of its own, holding the offer. The hub would
+      // copy its text into a draft that a repository launch could then send under the same offer
+      // (a workspace that finished starting opens the hub by itself), so the dedicated launch
+      // keeps the screen and the hub does not open over it.
+      if (useSpaceHandoff.getState().offerId) return;
+      openedRef.current = startTick;
+      const seed = useLaunchSeed.getState();
+      setOpening({ tick: startTick, space: seed.space, title: seed.title, scope });
       clearLaunch();
       setHome(false);
+      setCarry(false);
+      draft.reset({ prompt: seed.prompt, attachments: seed.attachments });
       setShow(true);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- draft.reset is a fresh closure each render
   }, [startTick, clearLaunch]);
 
+  const sameLaunch = () => useLaunchTarget.getState().id === launchId;
   const toast = useToast();
   // Hub picks that restore a memo await a draft save before opening (onPickRepo below).
   // picking stops a second click from saving twice; hubGen tells a save that finished
@@ -61,7 +157,7 @@ export function StartHost() {
   const picking = useRef(false);
   const hubGen = useRef(0);
   const ctx = useRepoRailContext(); // connection-gated kinds, like the repo rows
-  const startWork = useStartWork();
+  const startWork = useStartWork({ policyInline: true });
   // Coding agents only (runsInDir) — shell/ssm have their own rows in the hub.
   // Not caps.chat: agy is terminal-only (no chat mirror) but still launches here.
   const agentKinds = ctx.launchKinds.filter((k) => agentOf(k).caps.runsInDir);
@@ -77,23 +173,59 @@ export function StartHost() {
     <>
       {show && (
         <StartModal
+          // A space-seeded opening starts the hub over, also when one is already open: the form
+          // reads its space and title only when it mounts.
+          key={seedSpace ? `space:${opened}` : "hub"}
           kinds={agentKinds}
+          access={ctx.access}
+          claudeExpired={ctx.claudeExpired}
+          settling={ctx.connsSettling}
+          draft={openingDraft}
+          onLaunchSpace={async (o) => {
+            // The seed this launch carries, taken now: a hub opened for another seed while the
+            // create is in flight must not have that seed finished by this launch's result.
+            const sent = useLaunchSeed.getState();
+            // dir "" with a space: the Agent makes ~/spaces/<folder> and starts the session there.
+            const r = await startWork({ dir: "", repo: "" }, o);
+            if (r.ok) {
+              // Seeded by a handoff proposal (from a session in a space): badge it as launched now
+              // that a session really exists, as the repository dialog's success path does.
+              if (sent.handoffSession && sent.handoffId) void markHandoffLaunched(sent.handoffSession, sent.handoffId);
+              // A memo that seeded the draft is done with once its text reached a session.
+              if (draft.missing === 0 && !r.incomplete) sent.onLaunched?.(r.name || "");
+            }
+            return r;
+          }}
+          seedSpace={seedSpace}
+          seedTitle={openingTitle}
           onClose={() => {
+            // A hub since replaced by a newer opening (this instance's launch finished late) must
+            // not close the new one or drop its seed.
+            if (openedRef.current !== opened) return;
             hubGen.current++;
             setShow(false);
             clearSeed();
           }}
+          pickPending={pickPending}
           onPickHome={() => setHome(true)}
-          onPickRepo={async (r) => {
+          onPickRepo={async (r, fromRepoSection) => {
             // A memo being restored (#3289) outranks the picked repo's stored draft: set that
             // draft aside first, and open nothing when it could not be saved.
             const { memoId, prompt, attachments } = useLaunchSeed.getState();
-            if (!memoId) return openLaunch(r);
+            // Only a repository picked in its own section takes the draft: Other's draft is the
+            // home launch's, and a folder cloned or created there must not receive it.
+            const take = fromRepoSection && draftHasContent(draft);
+            setCarry(take);
+            // A dialog that does not take the draft shows the repository's own stored draft and
+            // restores nothing, so there is nothing to set aside.
+            if (!memoId || !take) return openLaunch(r);
             if (picking.current) return; // one save at a time; a second click would save it twice
             picking.current = true;
+            setPickPending(true);
             const gen = hubGen.current;
             const s = await stashStoredDraft(r.name, { body: prompt, attachments }).finally(() => {
               picking.current = false;
+              setPickPending(false);
             });
             // The hub was closed (or another memo seeded) while saving: do not reopen anything.
             if (gen !== hubGen.current || useLaunchSeed.getState().memoId !== memoId) return;
@@ -111,19 +243,55 @@ export function StartHost() {
           home
           repo=""
           kinds={agentKinds}
+          access={ctx.access}
           claudeExpired={ctx.claudeExpired}
           settling={ctx.connsSettling}
           allowWorktree={false}
-          onClose={() => setHome(false)}
+          shared={openingDraft}
+          onClose={() => {
+            if (openedRef.current === opened) setHome(false);
+          }}
           onBack={() => setHome(false)}
           onLaunch={async (o) => {
+            const sent = useLaunchSeed.getState();
             // dir "" = the home directory, no working copy; useStartWork skips the repo-scoped
             // bookkeeping and adds the new session to the active working set.
             const r = await startWork({ dir: "", repo: "" }, o);
             if (r.ok) {
+              finishSeed(sent, r.name || "", r.incomplete);
+              // A hub opened over this one meanwhile is not this launch's to close.
+              if (openedRef.current !== opened) return r;
               setHome(false);
               setShow(false); // launched — drop the hub underneath too
+              clearSeed();
             }
+            return r;
+          }}
+        />
+      )}
+      {/* A handoff from another member's space: no repository to open it in, so the launch is a
+          dialog of its own that starts in a new space of the recipient's (never home). The offer
+          is taken around the launch exactly as for a repository. It stays mounted when another dialog
+          opens over it (a clone toast's repository dialog): unmounting would drop what the member
+          has typed into it. */}
+      {spaceHandoff && (
+        <LaunchModal
+          newSpace
+          repo=""
+          kinds={agentKinds}
+          access={ctx.access}
+          claudeExpired={ctx.claudeExpired}
+          settling={ctx.connsSettling}
+          allowWorktree={false}
+          initialPrompt={spaceHandoffPrompt || undefined}
+          initialTitle={spaceHandoffTitle || undefined}
+          onClose={() => useSpaceHandoff.getState().clear()}
+          onLaunch={async (o) => {
+            // seedless: another launch's seed (a memo or inbox request the hub holds, a work item, a
+            // proposal's lineage) must not decide this create's route or body.
+            const run = (take?: HandoffTake) => startWork({ dir: "", repo: "", seedless: true }, o, take);
+            const r = await launchFromHandoffOffer(spaceHandoff, run, toast);
+            if (r.ok) useSpaceHandoff.getState().clear();
             return r;
           }}
         />
@@ -131,28 +299,42 @@ export function StartHost() {
       {launch && (
         <LaunchModal
           repo={launch.name}
+          openingId={launchId}
           branch={launch.branch}
           path={launch.path}
           kinds={agentKinds}
+          access={ctx.access}
           claudeExpired={ctx.claudeExpired}
           settling={ctx.connsSettling}
+          // Stacked over a space handoff's dialog: while the create is out, Escape and back must
+          // not fall to it, or its close drops what was typed there.
+          holdKeys={!!spaceHandoff}
           allowWorktree={!launch.worktree && launch.vcs !== "svn" && !launch.unborn}
           isSvn={launch.vcs === "svn"}
           isUnborn={!!launch.unborn}
-          initialPrompt={seedPrompt || undefined}
-          initialAttachments={seedAttachments.length ? seedAttachments : undefined}
+          // From the hub the seed is already in the hub's draft (and may have been edited or
+          // emptied there), so only a launch opened without the hub reads it.
+          shared={show && carry ? dialogDraft : undefined}
+          initialPrompt={!show && seedPrompt ? seedPrompt : undefined}
+          initialAttachments={!show && seedAttachments.length ? seedAttachments : undefined}
           initialTitle={seedTitle || undefined}
           initialNewBranch={seedWorkItem?.branch || undefined}
           workItem={seedWorkItem && !launchExisting ? branchItemOf(seedWorkItem) : undefined}
           initialWorktree={launchInPlace ? false : undefined}
           initialExistingBranch={launchExisting || undefined}
+          initialKind={launchKind || undefined}
+          // Closed over the hub, it goes back to the hub like Back: the seed stays with the hub's
+          // draft, so a launch from there still finishes the memo it holds.
           onClose={() => {
+            if (openedRef.current !== opened || !sameLaunch()) return;
             clearLaunch();
-            clearSeed();
+            if (!show) clearSeed();
           }}
           onBack={show ? clearLaunch : undefined}
           onLaunch={async (o) => {
-            const run = (take?: HandoffTake) => startWork({ dir: launch.path || "", repo: launch.name }, o, take);
+            const sent = useLaunchSeed.getState();
+            // Over the hub without its draft, the seed (a memo) never reached this session.
+            const run = (take?: HandoffTake) => startWork({ dir: launch.path || "", repo: launch.name, seedless: show && !carry }, o, take);
             // A handoff received from another member (docs/log/77) is taken BEFORE the session
             // is created and given back if the launch fails, so a just-withdrawn offer is never
             // launched (#2020).
@@ -167,7 +349,13 @@ export function StartHost() {
               if (seedWorkItem && r.name) {
                 void recordWorkItemLaunch(seedWorkItem, r.name, launch.name, workItemLaunchBranch(o, launch.branch || ""));
               }
-              useLaunchSeed.getState().onLaunched?.(r.name || "");
+              // Over the hub the memo is finished only by a launch that took the hub's draft (the
+              // seed is in it); without the hub the dialog was seeded directly, as before.
+              if (!show) { if (!r.incomplete) sent.onLaunched?.(r.name || ""); }
+              else if (carry) finishSeed(sent, r.name || "", r.incomplete);
+              // A newer hub keeps its screen and seed; so does another repository dialog opened
+              // over this one while it was out.
+              if (openedRef.current !== opened || !sameLaunch()) return r;
               setShow(false); // launched — drop the hub underneath too
               clearSeed();
             }

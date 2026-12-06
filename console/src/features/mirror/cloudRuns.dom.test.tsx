@@ -66,7 +66,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
     const url = String(input);
     const body = url.includes(`/sessions/${SESSION}/messages`)
-      ? { cursor: 3, alive: true, status: "idle", messages: turns, ...(runs ? { cloudRuns: runs } : {}) }
+      ? { cursor: turns.length, alive: true, status: "idle", messages: turns, ...(runs ? { cloudRuns: runs } : {}) }
       : {};
     return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
   });
@@ -80,11 +80,11 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function mount() {
+async function mount(kind = "claude") {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
-  const meta = { name: SESSION, kind: "claude", alive: true } as unknown as Session;
+  const meta = { name: SESSION, kind, alive: true } as unknown as Session;
   await act(async () => {
     root!.render(
       <ToastProvider>
@@ -134,5 +134,93 @@ describe("af-aws-exec runs in the mirror", () => {
     expect(tool).toBeTruthy();
     await until(() => !!document.querySelector(".mt-tool-noted .cloud-run-head"), "the runs under the call");
     expect(document.querySelector(".mt-tool-noted .cloud-run-head")!.textContent).toContain("2 runs");
+  });
+
+  it.each([
+    { label: "a multiline command", launch: { tool: "exec_command", info: "set -e", command: "set -e\naf-aws-exec --profile prod-admin -- aws s3 ls" }, attached: true },
+    { label: "a double-quoted command", launch: { tool: "exec_command", info: "af-aws-exec --profile prod-admin -- aws s3 ls" }, attached: true },
+    { label: "an opaque cell", launch: { tool: "exec", info: '// @exec: {"yield_time_ms": 1}' }, attached: false },
+  ])("places a Codex run from $label", async ({ launch, attached }) => {
+    turns = [
+      TURNS[0],
+      { role: "assistant", idx: 1, ts: "2026-10-30T12:01:00Z", parts: [{ kind: "tool", tool: "exec_command", info: "af-aws-exec --list" }] },
+      { role: "assistant", idx: 2, ts: "2026-10-30T12:04:00Z", parts: [{ kind: "tool", ...launch, output: "Script running with cell ID 1" }] },
+      { role: "assistant", idx: 3, ts: "2026-10-30T12:04:30Z", parts: [{ kind: "tool", tool: "wait", info: '{"cell_id":"1"}', output: "Script completed" }] },
+      { ...TURNS[1], idx: 4, ts: "2026-10-30T12:06:00Z" },
+      { ...TURNS[2], idx: 5 },
+    ];
+    const [run] = runs as Array<Record<string, unknown>>;
+    runs = [
+      run,
+      { ...run, id: "second-run", startedAt: "2026-10-30T12:05:30Z", operation: "cp", refused: "confirm_required" },
+      { ...run, id: "ssm-pane", startedAt: "2026-10-30T12:05:45Z", service: "ssm", operation: "start-session", identityFromSettings: true },
+    ];
+    await mount("codex");
+    await until(() => document.body.textContent!.includes("thanks"), "the transcript");
+    await act(async () => document.querySelector<HTMLButtonElement>('.mt-work-head[aria-expanded="false"]')?.click());
+    const tools = document.querySelector<HTMLButtonElement>(".mt-work .mt-toolrun-head");
+    expect(tools).toBeTruthy();
+    if (attached) await act(async () => tools!.click());
+
+    const heads = [...document.querySelectorAll<HTMLButtonElement>(".cloud-run-head")];
+    expect(heads).toHaveLength(1);
+    const [head] = heads;
+    expect(head.closest(".mt-work")).toBeTruthy();
+    expect(head.textContent).toContain("2 runs");
+    expect(head.textContent).toContain("1 failed");
+    expect(head.getAttribute("aria-expanded")).toBe("false");
+    const noted = head.closest(".mt-tool-noted");
+    if (attached) {
+      expect(noted?.querySelector(".mt-tool")?.textContent).toContain(launch.info);
+    } else {
+      expect(noted).toBeNull();
+      expect(head.textContent).toContain("Tool unknown");
+      expect(tools!.getAttribute("aria-expanded")).toBe("false");
+      await act(async () => head.click());
+      const details = [...document.querySelectorAll(".mt-work .cloud-run-list .cloud-run")];
+      expect(details.map((row) => row.querySelector("time")?.dateTime)).toEqual([run.startedAt, "2026-10-30T12:05:30Z"]);
+      expect(details[0].textContent).toContain("prod-admin");
+      expect(details[0].textContent).toContain("aws s3 ls · started");
+      expect(details[1].textContent).toContain("aws s3 cp · not run: confirmation not given");
+    }
+    const loose = [...document.querySelectorAll(".cloud-run")].filter((row) => !row.closest(".mt-work"));
+    expect(loose).toHaveLength(1);
+    expect(loose[0].textContent).toContain("aws ssm start-session");
+    const text = document.body.textContent!;
+    expect(text.indexOf("aws ssm start-session")).toBeGreaterThan(text.indexOf("Listing them now."));
+    expect(text.indexOf("aws ssm start-session")).toBeLessThan(text.indexOf("thanks"));
+  });
+
+  it.each([
+    { refused: undefined, outcome: "started" },
+    { refused: "confirm_required", outcome: "not run: confirmation not given" },
+  ])("shows a single unmatched run in a tool-only Codex turn ($outcome)", async ({ refused, outcome }) => {
+    turns = [
+      TURNS[0],
+      { role: "assistant", idx: 1, ts: "2026-10-30T12:04:00Z", parts: [{ kind: "tool", tool: "exec", info: "tools.exec_command({cmd})" }] },
+      TURNS[2],
+    ];
+    const [run] = runs as Array<Record<string, unknown>>;
+    runs = [{ ...run, refused }];
+    await mount("codex");
+    await until(() => document.body.textContent!.includes("thanks"), "the transcript");
+
+    const heads = [...document.querySelectorAll<HTMLButtonElement>(".cloud-run-head")];
+    expect(heads).toHaveLength(1);
+    const [head] = heads;
+    expect(head.closest("[data-turn-idx]")?.querySelector(".mt-tool")).toBeTruthy();
+    expect(head.closest(".mt-work, .mt-tool-noted")).toBeNull();
+    expect(head.textContent).toContain("Tool unknown");
+    expect(head.textContent).toContain("1 run");
+    expect(head.textContent?.includes("1 failed")).toBe(!!refused);
+    expect(head.getAttribute("aria-expanded")).toBe("false");
+
+    await act(async () => head.click());
+    const rows = [...document.querySelectorAll(".cloud-run-list .cloud-run")];
+    expect(rows).toHaveLength(1);
+    const [row] = rows;
+    expect(row.querySelector("time")?.dateTime).toBe(run.startedAt);
+    expect(row.textContent).toContain("prod-admin");
+    expect(row.textContent).toContain("aws s3 ls · " + outcome);
   });
 });

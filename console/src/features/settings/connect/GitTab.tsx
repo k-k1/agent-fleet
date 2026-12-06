@@ -1,3 +1,4 @@
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useEffect, useState } from "react";
 import { usePolling } from "../parts/usePolling.ts";
 import { useWorkspaceStore, wsStartBusy } from "../../../core/store/workspace.ts";
@@ -192,20 +193,20 @@ function SvnCard({ servers, reload }: { servers: SvnServer[]; reload: () => void
       ))}
       <div className="p-body">
         <div className="gi-row">
-          <input
+          <input {...NO_AUTOFILL}
             className="cinput"
             placeholder={tr("git.svn_prefix_ph")}
             value={prefix}
             onChange={(e) => setPrefix(e.target.value)}
           />
-          <input className="cinput" placeholder={tr("git.svn_user_ph")} value={user} onChange={(e) => setUser(e.target.value)} />
+          <input autoComplete="username" className="cinput" placeholder={tr("git.svn_user_ph")} value={user} onChange={(e) => setUser(e.target.value)} />
           <input
             className="cinput"
             type="password"
             placeholder={tr("git.svn_pass_ph")}
             value={pass}
             onChange={(e) => setPass(e.target.value)}
-            autoComplete="off"
+            {...NO_AUTOFILL}
           />
           <button disabled={busy || !prefix.trim()} onClick={save}>
             {tr("common.save")}
@@ -255,8 +256,8 @@ function IdentityFields({ host, name0, email0 }: { host: string; name0?: string;
     <div className="git-identity">
       <div className="gi-title">{tr("git.identity_title")}</div>
       <div className="gi-row">
-        <input className="cinput" placeholder={tr("git.name_placeholder_ex")} value={name} onChange={(e) => setName(e.target.value)} />
-        <input className="cinput" placeholder="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+        <input autoComplete="name" className="cinput" placeholder={tr("git.name_placeholder_ex")} value={name} onChange={(e) => setName(e.target.value)} />
+        <input autoComplete="email" className="cinput" placeholder="email" value={email} onChange={(e) => setEmail(e.target.value)} />
         <button disabled={busy} onClick={save}>
           {tr("common.save")}
         </button>
@@ -300,10 +301,10 @@ function GlobalIdentity() {
   return (
     <>
       <div className="ds-title">{tr("git.global_identity_cat")}</div>
-      <div className="git-identity solo">
+      <div className="git-identity git-identity-solo">
         <div className="gi-row">
-          <input className="cinput" placeholder="name" value={name} onChange={(e) => setName(e.target.value)} />
-          <input className="cinput" placeholder="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+          <input autoComplete="name" className="cinput" placeholder="name" value={name} onChange={(e) => setName(e.target.value)} />
+          <input autoComplete="email" className="cinput" placeholder="email" value={email} onChange={(e) => setEmail(e.target.value)} />
           <button disabled={busy} onClick={save}>
             {tr("common.save")}
           </button>
@@ -430,7 +431,7 @@ function GithubRow({ st, reload, oauthAvailable, installURL }: RowProps & { inst
       ) : mode === "token" ? (
         <div className="p-body">
           <div className="flow">
-            <input
+            <input {...NO_AUTOFILL}
               className="cinput"
               type="password"
               placeholder={tr("git.github_token_ph")}
@@ -582,13 +583,13 @@ function BitbucketRow({ st, reload, oauthAvailable }: RowProps) {
       ) : mode === "token" ? (
         <div className="p-body">
           <div className="flow">
-            <input
+            <input autoComplete="email"
               className="cinput"
               placeholder={tr("git.bb_email_ph")}
               value={username}
               onChange={(e) => setUsername(e.target.value)}
             />
-            <input
+            <input {...NO_AUTOFILL}
               className="cinput"
               type="password"
               placeholder={tr("git.bb_token_ph")}
@@ -616,6 +617,9 @@ function BitbucketRow({ st, reload, oauthAvailable }: RowProps) {
             {tr("git.bb_token_hint_pr")}
             <code>write:pipeline:bitbucket</code>
             {tr("git.bb_token_hint_pr_end")}
+            <br />
+            <code>read:webhook:bitbucket</code> <code>write:webhook:bitbucket</code> <code>delete:webhook:bitbucket</code>
+            {tr("git.bb_token_hint_webhook")}
           </Hint>
         </div>
       ) : (

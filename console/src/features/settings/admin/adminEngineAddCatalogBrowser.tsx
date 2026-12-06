@@ -1,5 +1,8 @@
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, apiJSON, errDetail } from "../../../core/api/client.ts";
+import { errDetail } from "../../../core/api/client.ts";
+import { isOk } from "../api.ts";
+import { getEngineObjects, searchEngineCatalog, searchEngineIngest } from "./adminApi.ts";
 import { fmtDateTime } from "../../../lib/intl.ts";
 import { tMaybe, useT } from "../../../lib/i18n/index.ts";
 import { Icon } from "../../../ui/Icon.tsx";
@@ -88,12 +91,12 @@ export function CatalogBrowser({ row, kind, onKind, paneId, sources, readOnly, o
     // saying it again would blank every card's badge on the way back from another tab.
     if (!listed.current) setLedgerState("checking");
     try {
-      const answer = await api(objectsPath(row.key));
-      if (answer?.error) { setObjects(null); listed.current = false; setLedgerState("failed"); return; }
-      const rows: EngineObjectRow[] = Array.isArray(answer?.objects) ? answer.objects : [];
+      const answer = await getEngineObjects(objectsPath(row.key));
+      if (!isOk(answer)) { setObjects(null); listed.current = false; setLedgerState("failed"); return; }
+      const rows: EngineObjectRow[] = Array.isArray(answer.objects) ? answer.objects : [];
       setObjects(rows);
       listed.current = true;
-      saveObjectsMemory(row.key, { objects: rows, checkedAt: answer?.checked_at || "" });
+      saveObjectsMemory(row.key, { objects: rows, checkedAt: answer.checked_at || "" });
       setLedgerState("ready");
     } catch { setObjects(null); listed.current = false; setLedgerState("failed"); }
   }, [row.key]);
@@ -107,9 +110,9 @@ export function CatalogBrowser({ row, kind, onKind, paneId, sources, readOnly, o
     };
     setBusy(true); setBusyMore(more); setErr("");
     try {
-      const answer = await apiJSON(`api/admin/engines/${encodeURIComponent(row.key)}/ingest/search`, "POST", body);
+      const answer = await searchEngineIngest(row.key, body);
       if (seq !== requestSeq.current) return;
-      if (answer?.error) { setErr(errDetail(answer.error)); if (!more) setHits(null); return; }
+      if (!isOk(answer)) { setErr(errDetail(answer.error)); if (!more) setHits(null); return; }
       const page = (answer || {}) as IngestSearchAnswer;
       const next = Array.isArray(page.hits) ? page.hits : [];
       setHits((current) => more && current ? [...current, ...next] : next);
@@ -159,16 +162,16 @@ export function CatalogBrowser({ row, kind, onKind, paneId, sources, readOnly, o
       <div className="engine-catalog-toolbar">
         <span className="seg sm">
           {(["model", "lora"] as const).map((next) => <Button key={next} variant="ghost" small
-            className={"seg-btn" + (kind === next ? " active" : "")} onClick={() => onKind(next)}>
+            className={"seg-btn" + (kind === next ? " seg-btn--active" : "")} onClick={() => onKind(next)}>
             {tr(next === "lora" ? "admin.engines_tab_loras" : "admin.engines_tab_models")}
           </Button>)}
         </span>
         {image && <span className="seg sm">{(["civitai", "civitai-red", "hf"] as const).filter((next) => sources.includes(next)).map((next) => <Button key={next} variant="ghost" small
-          className={"seg-btn" + (source === next ? " active" : "")} onClick={() => switchSource(next)}>
+          className={"seg-btn" + (source === next ? " seg-btn--active" : "")} onClick={() => switchSource(next)}>
           {tr((`admin.engines_ingest_source_${next}`) as never)}
         </Button>)}</span>}
         <form className="engine-catalog-search" onSubmit={(event) => { event.preventDefault(); void search(false); }}>
-          <input value={query} aria-label={tr("admin.engines_ingest_search")} placeholder={image ? "SDXL, Flux, style…" : "Qwen, Llama, coder…"}
+          <input {...NO_AUTOFILL} value={query} aria-label={tr("admin.engines_ingest_search")} placeholder={image ? "SDXL, Flux, style…" : "Qwen, Llama, coder…"}
             onChange={(event) => setQuery(event.currentTarget.value)} />
           <Button type="submit" variant="primary" small disabled={busy}>
             {busy && !busyMore && <Icon name="loading" spin />}
@@ -362,11 +365,11 @@ function BrowseCardFooter({ hit, readOnly, onTakeIn }: Pick<BrowseCardProps, "hi
 function CatalogRestrictionTags({ value }: { value: Pick<IngestHit, "restrictions" | "gated" | "login_required" | "commercial_use" | "gated_needs_acceptance" | "trained_words"> }) {
   const tr = useT();
   return <>
-    {value.login_required === "yes" && <span className="engines-model-tag warn" title={tr("admin.engines_hit_login_note")}>{tr("admin.engines_hit_login_required")}</span>}
-    {value.restrictions?.length ? value.restrictions.map((code) => <span key={code} className={`engines-model-tag${CATALOG_HARD_RESTRICTIONS.has(code) ? " warn" : ""}`}>{tMaybe(`admin.engines_limit_${code}`) ?? code}</span>)
-      : value.gated && <span className="engines-model-tag warn">{tr("admin.engines_ingest_hit_gated")}</span>}
-    {value.commercial_use === "no" && <span className="engines-model-tag warn">{tr("admin.engines_model_noncommercial")}</span>}
-    {value.gated_needs_acceptance && <span className="engines-model-tag warn">{tr("admin.catalog_gate_accept" as never)}</span>}
+    {value.login_required === "yes" && <span className="engines-model-tag engines-model-tag--warn" title={tr("admin.engines_hit_login_note")}>{tr("admin.engines_hit_login_required")}</span>}
+    {value.restrictions?.length ? value.restrictions.map((code) => <span key={code} className={`engines-model-tag${CATALOG_HARD_RESTRICTIONS.has(code) ? " engines-model-tag--warn" : ""}`}>{tMaybe(`admin.engines_limit_${code}`) ?? code}</span>)
+      : value.gated && <span className="engines-model-tag engines-model-tag--warn">{tr("admin.engines_ingest_hit_gated")}</span>}
+    {value.commercial_use === "no" && <span className="engines-model-tag engines-model-tag--warn">{tr("admin.engines_model_noncommercial")}</span>}
+    {value.gated_needs_acceptance && <span className="engines-model-tag engines-model-tag--warn">{tr("admin.catalog_gate_accept" as never)}</span>}
     {!!value.trained_words?.length && <span className="engines-model-tag">{tr("admin.engines_hit_trigger")}: {value.trained_words.join(", ")}</span>}
   </>;
 }
@@ -394,11 +397,11 @@ export function NoEngineCatalog({ sources }: { sources: CatalogSource[] }) {
     setBusy(true); setErr("");
     try {
       const wireKind = image ? "checkpoint" : "gguf";
-      const answer = await apiJSON(`api/admin/engines/search?kind=${encodeURIComponent(wireKind)}`, "POST", {
+      const answer = await searchEngineCatalog(wireKind, {
         q: more ? submittedQuery : query, source, sort, lora: kind === "lora", ...(more && cursor ? { cursor } : {}),
       });
       if (seq !== requestSeq.current) return;
-      if (answer?.error) { setErr(errDetail(answer.error)); if (!more) setHits(null); return; }
+      if (!isOk(answer)) { setErr(errDetail(answer.error)); if (!more) setHits(null); return; }
       const page = answer as IngestSearchAnswer;
       const next = Array.isArray(page?.hits) ? page.hits : [];
       setHits((current) => more && current ? [...current, ...next] : next);
@@ -420,16 +423,16 @@ export function NoEngineCatalog({ sources }: { sources: CatalogSource[] }) {
   return <section className="engine-catalog-browser engine-catalog-no-engine" aria-label={tr(image ? "admin.catalog_image_title" as never : "admin.catalog_llm_title" as never)}>
     <div className="engine-catalog-nav engine-catalog-no-engine-nav">
       <div className="engine-catalog-role-tabs" role="tablist" aria-label={tr("admin.catalog_role_label" as never)}>
-        <Button variant="ghost" small role="tab" aria-selected={image} className={image ? "active" : ""} onClick={() => switchRole("image")}><Icon name="file-media" />{tr("admin.engines_role_image")}</Button>
-        <Button variant="ghost" small role="tab" aria-selected={!image} className={!image ? "active" : ""} onClick={() => switchRole("llm")}><Icon name="comment" />{tr("admin.engines_role_llm")}</Button>
+        <Button variant="ghost" small role="tab" aria-selected={image} className={image ? "engine-catalog-role-tabs--active" : ""} onClick={() => switchRole("image")}><Icon name="file-media" />{tr("admin.engines_role_image")}</Button>
+        <Button variant="ghost" small role="tab" aria-selected={!image} className={!image ? "engine-catalog-role-tabs--active" : ""} onClick={() => switchRole("llm")}><Icon name="comment" />{tr("admin.engines_role_llm")}</Button>
       </div>
-      <span className="engines-model-tag lead">{tr("admin.catalog_view_search" as never)}</span>
+      <span className="engines-model-tag engines-model-tag--lead">{tr("admin.catalog_view_search" as never)}</span>
     </div>
     <p className="admin-hint">{tr("admin.engines_browse_note")}</p>
     <div className="engine-catalog-toolbar">
-      <span className="seg sm">{(["model", "lora"] as const).map((next) => <Button key={next} variant="ghost" small className={`seg-btn${kind === next ? " active" : ""}`} onClick={() => setKind(next)}>{tr(next === "lora" ? "admin.engines_tab_loras" : "admin.engines_tab_models")}</Button>)}</span>
-      {image && <span className="seg sm">{(["civitai", "civitai-red", "hf"] as const).filter((next) => sources.includes(next)).map((next) => <Button key={next} variant="ghost" small className={`seg-btn${source === next ? " active" : ""}`} onClick={() => switchSource(next)}>{tr((`admin.engines_ingest_source_${next}`) as never)}</Button>)}</span>}
-      <form className="engine-catalog-search" onSubmit={(event) => { event.preventDefault(); void search(false); }}><input aria-label={tr("admin.engines_ingest_search")} value={query} onChange={(event) => setQuery(event.currentTarget.value)} /><Button type="submit" variant="primary" small disabled={busy}>{tr(query.trim() ? "admin.engines_ingest_search_go" : "admin.engines_ingest_browse_go")}</Button></form>
+      <span className="seg sm">{(["model", "lora"] as const).map((next) => <Button key={next} variant="ghost" small className={`seg-btn${kind === next ? " seg-btn--active" : ""}`} onClick={() => setKind(next)}>{tr(next === "lora" ? "admin.engines_tab_loras" : "admin.engines_tab_models")}</Button>)}</span>
+      {image && <span className="seg sm">{(["civitai", "civitai-red", "hf"] as const).filter((next) => sources.includes(next)).map((next) => <Button key={next} variant="ghost" small className={`seg-btn${source === next ? " seg-btn--active" : ""}`} onClick={() => switchSource(next)}>{tr((`admin.engines_ingest_source_${next}`) as never)}</Button>)}</span>}
+      <form className="engine-catalog-search" onSubmit={(event) => { event.preventDefault(); void search(false); }}><input {...NO_AUTOFILL} aria-label={tr("admin.engines_ingest_search")} value={query} onChange={(event) => setQuery(event.currentTarget.value)} /><Button type="submit" variant="primary" small disabled={busy}>{tr(query.trim() ? "admin.engines_ingest_search_go" : "admin.engines_ingest_browse_go")}</Button></form>
       <label className="engine-catalog-sort"><span>{tr("admin.catalog_sort" as never)}</span><select value={sort} onChange={(event) => setSort(event.currentTarget.value)}>{sortOptions.map((option) => <option key={option} value={option}>{tr((`admin.engines_ingest_sort_${option}`) as never)}</option>)}</select></label>
     </div>
     {(source === "civitai" || source === "civitai-red") && sort === "newest" && <p className="muted engine-catalog-sort-note">{tr("admin.catalog_civitai_newest_note" as never)}</p>}

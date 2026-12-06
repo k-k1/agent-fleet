@@ -44,7 +44,12 @@ af_state_dir() {
   echo "$(af_state_root)/$key"
 }
 
-# af_env_init <profile> <region> <ingress-stack> — resolve the deployment.
+# af_env_init <profile> <region> <ingress-stack> [<params-dir>] — resolve the deployment.
+#
+# <params-dir> is standup.sh --params-dir: a first build reads a directory the operator filled
+# in, because nothing has been captured yet. It is an argument and not an environment variable
+# on purpose: one inherited from a parent shell would make teardown.sh take the fill-in file
+# for a capture and capture-env.sh write into it. af_state_dir keeps naming the capture alone.
 #
 # The live deployment is the source of truth: stack names, FQDN and persistence are all
 # read from it (copy them into an alias or a naming convention and you silently touch
@@ -55,10 +60,14 @@ af_env_init() {
   AF_REGION="${2:?--region is required}"
   AF_STACK_INGRESS="${3:-af-ecs-ingress}"
   AWS=(aws --profile "$AF_PROFILE" --region "$AF_REGION")
-  AF_ENV_DIR="$(af_state_dir)"
+  AF_ENV_DIR="${4:-$(af_state_dir)}"
   AF_LIVE=0
 
-  if af_stack_exists "$AF_STACK_INGRESS"; then
+  # REVIEW_IN_PROGRESS is a stack whose first change set never ran: it holds nothing yet, and
+  # a first build cut off at that point has to be able to start again.
+  local ingress_status
+  ingress_status="$(af_stack_status "$AF_STACK_INGRESS")" || exit 1
+  if [ -n "$ingress_status" ] && [ "$ingress_status" != REVIEW_IN_PROGRESS ]; then
     AF_LIVE=1
     AF_FQDN="$(af_stack_param "$AF_STACK_INGRESS" Fqdn)"
     AF_STACK_NETWORK="$(af_stack_param "$AF_STACK_INGRESS" NetworkStackName)"
@@ -224,6 +233,20 @@ af_confirm() {
 # af_stack_exists <stack>
 af_stack_exists() {
   "${AWS[@]}" cloudformation describe-stacks --stack-name "$1" >/dev/null 2>&1
+}
+
+# af_stack_status <stack> — prints the stack's status, nothing when it does not exist; returns 1
+# (and says why) on any other failure. Only the ValidationError "does not exist" means absent: a
+# throttled or denied read taken for "no stack" would start a first build beside a live one.
+af_stack_status() {
+  local out
+  if out="$("${AWS[@]}" cloudformation describe-stacks --stack-name "$1" --query 'Stacks[0].StackStatus' --output text 2>&1)"; then
+    printf '%s' "$out"
+  else
+    case "$out" in *ValidationError*"does not exist"*) return 0 ;; esac
+    echo "ERROR: cannot read stack $1: $out" >&2
+    return 1
+  fi
 }
 
 # af_stack_param <stack> <key> — read one parameter off a live stack (empty when absent).
@@ -433,6 +456,48 @@ af_gateway_wait() {
   done
 }
 
+# af_cp_tasks_wait <cluster> <cp service> — until every task of the CP service has reached
+# lastStatus STOPPED (AF_CP_TASK_WAIT_SEC, default 600). Neither services-stable nor a
+# runningCount of 0 is that: both settle as soon as the task is told to stop, and a task in
+# STOPPING still runs its shutdown, during which the CP can raise a slot or a golden-bake
+# service (measured: RunInstances 50 s after the task's stoppingAt). The STOPPED listing is what
+# still holds a task that is stopping: once desired 0 is written, its desired status is STOPPED.
+# Fails on timeout and when the tasks cannot be read: unknown is not stopped.
+af_cp_tasks_wait() {
+  local cluster="$1" service="$2" deadline st arns all left cnt got
+  deadline=$(( $(date +%s) + ${AF_CP_TASK_WAIT_SEC:-600} ))
+  while :; do
+    all=""
+    for st in RUNNING STOPPED; do
+      arns="$("${AWS[@]}" ecs list-tasks --cluster "$cluster" --service-name "$service" \
+        --desired-status "$st" --query taskArns --output text)" || return 1
+      case "$arns" in None) arns="" ;; esac
+      all="$all $arns"
+    done
+    left=""
+    if [ -n "${all//[[:space:]]/}" ]; then
+      # list-tasks pages at 100 and a service keeps few tasks; more than that is read as unknown.
+      # shellcheck disable=SC2086
+      cnt=$(set -- $all; echo $#)
+      [ "$cnt" -le 100 ] || { echo "    $cnt tasks listed for $service; cannot read them in one call" >&2; return 1; }
+      # shellcheck disable=SC2086
+      got="$("${AWS[@]}" ecs describe-tasks --cluster "$cluster" --tasks $all \
+        --query 'failures[].arn' --output text)" || return 1
+      case "$got" in ''|None) ;; *) echo "    describe-tasks reported failures for $service's tasks" >&2; return 1 ;; esac
+      # shellcheck disable=SC2086
+      left="$("${AWS[@]}" ecs describe-tasks --cluster "$cluster" --tasks $all \
+        --query "tasks[?lastStatus!='STOPPED'].taskArn" --output text)" || return 1
+      case "$left" in None) left="" ;; esac
+    fi
+    [ -n "${left//[[:space:]]/}" ] || return 0
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      echo "    still not STOPPED: $(printf '%s\n' "$left" | tr -s '[:space:]' ' ')" >&2
+      return 1
+    fi
+    sleep "${AF_GATEWAY_POLL_SEC:-15}"
+  done
+}
+
 # --- Does the restore point (the captured AF_IMAGE_TAG) actually exist? -------------
 #
 # The captured state only guarantees that the arguments are complete. It does not guarantee
@@ -494,6 +559,65 @@ af_engine_tools_copy() {
   af_run crane copy "$AF_GHCR_DEFAULT/engine-tools:$tag" "$host/af-engine-tools:$tag"
 }
 
+# af_ecr_login <host> — log crane in to ECR for this process only. `crane auth login` writes the
+# token to $DOCKER_CONFIG/config.json in plain text and it stays valid for 12 hours, so the login
+# goes to a private directory that is removed on exit and never to ~/.docker. The user's own
+# config.json is copied in first so a GHCR login of theirs still reaches the copy.
+af_ecr_login() {
+  local host="$1"
+  af_docker_config_private "$host" || return 1
+  "${AWS[@]}" ecr get-login-password | crane auth login "$host" -u AWS --password-stdin
+}
+# af_docker_config_private <ecr-host> — point DOCKER_CONFIG at a private copy removed on exit, once
+# per process. Any registry login (crane or docker) made afterwards lands there, never in ~/.docker.
+# The copy keeps the user's other logins and docker contexts (a named context holds the daemon
+# address, so a bare config.json would lose the daemon), and sets credHelpers[<ecr-host>] to "" so
+# the ECR token goes to the copy's file and not into a shared credsStore/credHelper that outlives it.
+# Callers sit on the left of ||, where errexit is off, so every step returns its own failure.
+af_docker_config_private() {
+  [ -z "${AF_DOCKER_CONFIG_TMP:-}" ] || return 0
+  local host="$1" src="${DOCKER_CONFIG:-$HOME/.docker}" prev cmd=af_docker_config_cleanup
+  AF_DOCKER_CONFIG_TMP="$(mktemp -d)" || { AF_DOCKER_CONFIG_TMP=""; return 1; }
+  # Armed before anything is written to it. A trap the script already owns is kept and runs
+  # after the cleanup, so the directory is removed whoever set the EXIT trap first. A trap set
+  # AFTER this call replaces the cleanup: do not re-arm EXIT once it has run.
+  prev="$(trap -p EXIT)"
+  if [ -n "$prev" ]; then eval "set -- $prev"; cmd="af_docker_config_cleanup; $3"; fi
+  trap "$cmd" EXIT
+  if ! chmod 700 "$AF_DOCKER_CONFIG_TMP" || ! af_docker_config_copy "$src" "$AF_DOCKER_CONFIG_TMP" "$host"; then
+    af_docker_config_cleanup; AF_DOCKER_CONFIG_TMP=""
+    return 1
+  fi
+  export DOCKER_CONFIG="$AF_DOCKER_CONFIG_TMP"
+}
+# af_docker_config_copy <src-dir> <dst-dir> <host> — see af_docker_config_private. The ECR override
+# needs python3 or jq when a config.json exists; with neither it fails before any login rather than
+# let the ECR token reach a shared credential store.
+af_docker_config_copy() {
+  local src dst="$2" host="$3"
+  src="$(CDPATH= cd "$1" >/dev/null 2>&1 && pwd)" || src="$1"   # absolute: a relative link target would dangle
+  if [ -d "$src/contexts" ]; then ln -s "$src/contexts" "$dst/contexts" || return 1; fi
+  if [ ! -f "$src/config.json" ]; then
+    printf '{"credHelpers":{"%s":""}}\n' "$host" > "$dst/config.json" || return 1
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import json, sys
+c = json.load(open(sys.argv[1]))
+if not isinstance(c.get("credHelpers"), dict): c["credHelpers"] = {}
+c["credHelpers"][sys.argv[3]] = ""
+json.dump(c, open(sys.argv[2], "w"))' "$src/config.json" "$dst/config.json" "$host" || return 1
+  elif command -v jq >/dev/null 2>&1; then
+    jq --arg h "$host" '.credHelpers = (if (.credHelpers|type) == "object" then .credHelpers else {} end) | .credHelpers[$h] = ""' \
+      "$src/config.json" > "$dst/config.json" || return 1
+    # jq prints nothing for an empty source; an empty copy would let docker fall back to a default helper.
+    [ -s "$dst/config.json" ] || { echo "ERROR: could not build a private docker config from $src/config.json" >&2; return 1; }
+  else
+    echo "ERROR: $src/config.json exists and neither python3 nor jq is installed to keep the $host" >&2
+    echo "       token out of a shared docker credential store; install one of them." >&2
+    return 1
+  fi
+}
+af_docker_config_cleanup() { [ -z "${AF_DOCKER_CONFIG_TMP:-}" ] || rm -rf "$AF_DOCKER_CONFIG_TMP"; }
+
 # af_engine_tools_ensure <ecr-host> <tag> — make sure af-engine-tools:<tag> is in ECR.
 #   0 = it is there (already, or copied just now)
 #   1 = GHCR has not got it either — nothing here can produce it, the caller says so
@@ -510,7 +634,7 @@ af_engine_tools_ensure() {
   [ "$ghcr" = 2 ] && return 2
   [ "$ghcr" = 0 ] || return 1
   if [ "${AF_DRY:-0}" != 1 ]; then
-    "${AWS[@]}" ecr get-login-password | crane auth login "$host" -u AWS --password-stdin
+    af_ecr_login "$host"
   fi
   af_engine_tools_copy "$host" "$tag"
 }
@@ -576,7 +700,7 @@ af_comfy_ensure() {
     # The read-back goes through crane and needs ECR auth. No crane means nothing to read with,
     # which af_ecr_pin_verify already reports; it must not turn a present image into an error.
     if [ "${AF_DRY:-0}" != 1 ] && command -v crane >/dev/null 2>&1; then
-      "${AWS[@]}" ecr get-login-password | crane auth login "$host" -u AWS --password-stdin
+      af_ecr_login "$host"
     fi
   else
     src="$AF_GHCR_DEFAULT/comfyui:$tag"
@@ -585,7 +709,7 @@ af_comfy_ensure() {
     [ "$ghcr" = 2 ] && return 2
     [ "$ghcr" = 0 ] || return 1
     if [ "${AF_DRY:-0}" != 1 ]; then
-      "${AWS[@]}" ecr get-login-password | crane auth login "$host" -u AWS --password-stdin
+      af_ecr_login "$host"
     fi
     echo "    · crane copy $src"
     af_run crane copy "$src" "$host/af-comfyui:$tag" || return 3
@@ -663,7 +787,20 @@ af_cfn_bucket() {
 # is the big one, so S3" — repeats the same incident on the next template that grows.
 af_cfn_deploy() {
   local stack="$1" tpl="$2"; shift 2
-  local size bucket extra=()
+  local size bucket extra=() st i
+  # A run that was cut off (a CloudShell session ending, a closed laptop) leaves the stack
+  # deploying on AWS, and `cloudformation deploy` refuses a stack in progress. Wait for it,
+  # so running the same command again is how to continue.
+  for i in $(seq 1 "${AF_CFN_WAIT_TRIES:-360}"); do
+    st="$(af_stack_status "$stack")" || return 1
+    case "$st" in REVIEW_IN_PROGRESS) break ;; *_IN_PROGRESS) ;; *) break ;; esac
+    [ "$i" != 1 ] || echo "    · $stack is $st (an earlier run is still deploying it); waiting"
+    sleep "${AF_CFN_WAIT_SEC:-10}"
+  done
+  case "$st" in
+    REVIEW_IN_PROGRESS) ;;
+    *_IN_PROGRESS) echo "ERROR: $stack is still $st after the wait; run again once it settles" >&2; return 1 ;;
+  esac
   size="$(wc -c < "$tpl" | tr -d ' ')"
   if [ "$size" -gt "$AF_CFN_TEMPLATE_MAX" ]; then
     bucket="$(af_cfn_bucket)"
@@ -929,7 +1066,9 @@ af_read_params() {
   AF_PARAMS=()
   [ -r "$f" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in ""|\#*) continue ;; esac
+    # Blank and comment lines, indented ones included: an indented "  # note" would otherwise
+    # reach --parameter-overrides as a parameter.
+    [[ "$line" =~ ^[[:space:]]*(#.*)?$ ]] && continue
     AF_PARAMS+=("$line")
   done < "$f"
 }

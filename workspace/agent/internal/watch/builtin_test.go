@@ -50,7 +50,7 @@ func TestBuiltinIsDeliveredOnceNeverPolledListedOrCounted(t *testing.T) {
 	if _, err := e.Subscribe(context.Background(), Request{Owner: "a", Source: "fake", Ref: "o/r#1", Types: []string{"pr.merged"}}); err != nil {
 		t.Fatalf("built-ins count against the session's limit: %v", err)
 	}
-	if e.Unsubscribe("a", BuiltinID("ci", bSubject)) {
+	if ended, _ := e.Unsubscribe("a", BuiltinID("ci", bSubject)); ended {
 		t.Fatal("a session could unwatch a built-in")
 	}
 }
@@ -212,12 +212,23 @@ func TestBuiltinIsQuietWhileALiveWatchCoversIt(t *testing.T) {
 	e.SyncBuiltins("ci", []BuiltinSpec{ciSpec("a")})
 	e.SyncBuiltins("ci-b", []BuiltinSpec{{Subject: bSubject, Owner: "b", Types: []string{"pr.checks.failed"}}})
 	observe(e, ev("pr.checks.failed", "h1"))
+	c.add(time.Minute)
+	e.Tick(context.Background())
+	// "b" has no watch of its own and is told; "a"'s built-in waits for its watch to tell it.
+	if strings.Join(sink.told, ",") != "b:pr.checks.failed:h1" {
+		t.Fatalf("told = %v", sink.told)
+	}
+	src.events = []Event{ev("pr.checks.failed", "h1:fp")}
+	src.hint = Hint{After: time.Minute}
+	e.mu.Lock()
+	e.state.Subjects[bSubject] = SubjectState{} // due now
+	e.mu.Unlock()
 	for i := 0; i < 2; i++ {
 		c.add(time.Minute)
 		e.Tick(context.Background())
 	}
-	// "b" has no watch of its own and is told; "a" hears it from its watch.
-	if strings.Join(sink.told, ",") != "b:pr.checks.failed:h1" {
+	// The watch tells the failure, and "a" hears it from its watch alone.
+	if strings.Join(sink.told, ",") != "b:pr.checks.failed:h1,a:pr.checks.failed:h1:fp" {
 		t.Fatalf("told = %v", sink.told)
 	}
 	if s := e.state.Subs[e.subIndexLocked(BuiltinID("ci", bSubject))]; s.Told["pr.checks.failed"] != "h1" {
@@ -647,6 +658,62 @@ func TestAClosedPRsLaterUpdatesAreNotANewClose(t *testing.T) {
 	}
 }
 
+// GitHub's close time is a real one: a PR reopened and closed again between two observations is a
+// new close even though the cursor never saw it open, and an older or missing close time (a lite
+// read, a stale answer) moves nothing.
+func TestAGitHubPRClosedAgainBetweenObservationsIsANewClose(t *testing.T) {
+	now := time.Now()
+	var cur json.RawMessage
+	version := func(pr branchpr.PR) string {
+		evs, next, _ := PRConditions("github:o/r#1", &pr, cur, now)
+		cur = next
+		for _, e := range evs {
+			if e.Type == "pr.merged" || e.Type == "pr.closed" {
+				return e.Type + "@" + e.Version
+			}
+		}
+		return ""
+	}
+	got := []string{
+		version(branchpr.PR{State: "closed", ClosedAt: "2026-12-03T10:00:00Z"}),
+		version(branchpr.PR{State: "closed", ClosedAt: "2026-12-03T10:00:00Z"}),
+		version(branchpr.PR{State: "closed", ClosedAt: "2026-12-03T11:00:00Z"}), // reopened and closed again
+		version(branchpr.PR{State: "closed", ClosedAt: "2026-12-03T10:30:00Z"}), // a stale answer
+		version(branchpr.PR{State: "closed"}),                                   // no close time
+		version(branchpr.PR{State: "merged", ClosedAt: "2026-12-03T12:00:00Z"}),
+	}
+	want := "pr.closed@2026-12-03T10:00:00Z,pr.closed@2026-12-03T10:00:00Z,pr.closed@2026-12-03T11:00:00Z," +
+		"pr.closed@2026-12-03T11:00:00Z,pr.closed@2026-12-03T11:00:00Z,pr.merged@2026-12-03T12:00:00Z"
+	if strings.Join(got, ",") != want {
+		t.Fatalf("versions = %v", got)
+	}
+}
+
+// Bitbucket reports its last update as the close time, and a comment on a closed PR moves it to a
+// later real timestamp: one close is one event whatever the later times are.
+func TestABitbucketClosedPRsLaterRealUpdateTimesAreNotANewClose(t *testing.T) {
+	now := time.Now()
+	var cur json.RawMessage
+	version := func(pr branchpr.PR) string {
+		evs, next, _ := PRConditions("bitbucket:w/r#1", &pr, cur, now)
+		cur = next
+		for _, e := range evs {
+			if e.Type == "pr.merged" || e.Type == "pr.closed" {
+				return e.Version
+			}
+		}
+		return ""
+	}
+	got := []string{
+		version(branchpr.PR{State: "closed", ClosedAt: "2026-12-03T10:00:00Z"}),
+		version(branchpr.PR{State: "closed", ClosedAt: "2026-12-03T11:00:00Z"}),
+		version(branchpr.PR{State: "closed", ClosedAt: "2026-12-03T12:00:00Z"}),
+	}
+	if strings.Join(got, ",") != strings.Repeat("2026-12-03T10:00:00Z,", 2)+"2026-12-03T10:00:00Z" {
+		t.Fatalf("versions = %v", got)
+	}
+}
+
 func TestAMemberBuiltinLeavingTheSetDeliversWhatItOwesFirst(t *testing.T) {
 	sink := &fakeSink{notifyErr: errors.New("outbox down")}
 	e, _, _ := newTestEngine(&fakeSource{}, sink)
@@ -681,5 +748,69 @@ func TestASessionBuiltinLeavingTheSetOwesNothingMore(t *testing.T) {
 	e.Tick(context.Background())
 	if len(sink.told) != 0 || e.subIndexLocked(BuiltinID("ci", bSubject)) >= 0 {
 		t.Fatalf("a session no longer holding the PR was told %v", sink.told)
+	}
+}
+
+// The cursor remembers whether the open PR's checks still run, which is what keeps an idle owner
+// waiting for the CI notice; a merged PR or finished checks clear it.
+func TestPRConditionsRecordRunningChecks(t *testing.T) {
+	now := time.Now()
+	pending := func(raw json.RawMessage, pr branchpr.PR) bool {
+		_, next, _ := PRConditions("github:o/r#1", &pr, raw, now)
+		var c PRCursor
+		_ = json.Unmarshal(next, &c)
+		return c.ChecksPending
+	}
+	if !pending(nil, branchpr.PR{State: "open", Head: "h", Checks: "pending", ChecksPending: true}) {
+		t.Fatal("running checks were not recorded")
+	}
+	if pending(nil, branchpr.PR{State: "open", Head: "h", Checks: "failure"}) {
+		t.Fatal("finished checks are recorded as running")
+	}
+	if pending(nil, branchpr.PR{State: "merged", ChecksPending: true}) {
+		t.Fatal("a merged PR is recorded as having running checks")
+	}
+}
+
+// A push whose checks do not exist yet must not read as settled (the owner would be let go before
+// the result), only finished checks of the same head release a running state, and a state that
+// is not refreshed stops holding after checksPendingTTL.
+func TestChecksRunningStateAcrossAPush(t *testing.T) {
+	now := time.Now()
+	step := func(raw json.RawMessage, pr branchpr.PR, at time.Time) (bool, json.RawMessage) {
+		_, next, _ := PRConditions("github:o/r#1", &pr, raw, at)
+		var c PRCursor
+		_ = json.Unmarshal(next, &c)
+		return c.ChecksPending, next
+	}
+	_, cur := step(nil, branchpr.PR{State: "open", Head: "h1", Checks: "success"}, now)
+	if on, c2 := step(cur, branchpr.PR{State: "open", Head: "h2"}, now); !on {
+		t.Fatal("a new head with no checks reported yet is not held")
+	} else if on, c3 := step(c2, branchpr.PR{State: "open", Head: "h2"}, now.Add(time.Minute)); !on {
+		t.Fatal("the running state dropped while the same head still reports nothing")
+	} else if on, _ := step(c3, branchpr.PR{State: "open", Head: "h2", Checks: "success"}, now.Add(2*time.Minute)); on {
+		t.Fatal("finished checks of the same head did not release it")
+	}
+	// A repository without CI reports no check for ever: held while the head is new, let go after.
+	_, cur = step(nil, branchpr.PR{State: "open", Head: "h3"}, now)
+	if on, _ := step(cur, branchpr.PR{State: "open", Head: "h3"}, now.Add(checksUnreportedGrace-time.Minute)); !on {
+		t.Fatal("released inside the grace")
+	}
+	if on, _ := step(cur, branchpr.PR{State: "open", Head: "h3"}, now.Add(checksUnreportedGrace+time.Minute)); on {
+		t.Fatal("a head that never reports a check is held for ever")
+	}
+	// An unrefreshed observation is not held forever.
+	e, _, c := newTestEngine(&fakeSource{}, &fakeSink{answer: Wait})
+	e.SyncBuiltins("ci", []BuiltinSpec{ciSpec("a")})
+	_, raw := step(nil, branchpr.PR{State: "open", Head: "h", Checks: "pending", ChecksPending: true}, c.now())
+	e.mu.Lock()
+	e.state.Cursors[bSubject] = raw
+	e.mu.Unlock()
+	if w, _, _ := e.Wakers("a"); w != 1 {
+		t.Fatalf("fresh running state not held: %d", w)
+	}
+	c.add(checksPendingTTL + time.Minute)
+	if w, _, _ := e.Wakers("a"); w != 0 {
+		t.Fatalf("a stale running state still holds: %d", w)
 	}
 }

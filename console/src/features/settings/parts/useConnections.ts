@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import { create } from "zustand";
-import { api } from "../../../core/api/client.ts";
+import { getConnections } from "../connect/connectApi.ts";
+import { isOk } from "../api.ts";
 import { useTenantStore } from "../../../core/store/tenant.ts";
 import { useWorkspaceStore } from "../../../core/store/workspace.ts";
 import { useSettingsUI } from "../store.ts";
@@ -23,17 +24,37 @@ import type { ConnectionsStatus } from "../../../types/session.ts";
 // starting from null and waiting out the whole GET /connections again. It is only ever
 // replaced by a real answer (or set to {} when nothing was ever loaded), never cleared by a
 // failure; resetConnectionsCache() is for when the workspace it described is gone.
-const useConnectionsCache = create<{ conns: ConnectionsStatus | null; failed: boolean }>(() => ({ conns: null, failed: false }));
+// answered / failures count the fetches that came back with an answer, and the reloads that gave
+// up, so a consumer that must not show a snapshot from before it mounted (Model credentials: a
+// policy may have tightened since) can tell a fresh answer from the cached one.
+// lastOk says whether the latest reload to finish came back with an answer.
+const useConnectionsCache = create<{
+  conns: ConnectionsStatus | null;
+  failed: boolean;
+  answered: number;
+  failures: number;
+  lastOk: boolean;
+}>(() => ({ conns: null, failed: false, answered: 0, failures: 0, lastOk: false }));
 
 // Request generation, at the same scope as the snapshot: the latest reload from ANY consumer
 // wins, and a reset invalidates every request still out, so a slow GET from an earlier mount
 // (or from before a workspace stop) can neither overwrite a newer state nor repopulate the
 // cleared cache.
 let connSeq = 0;
+// Snapshots are published in the order their requests started: a reload and a quiet refresh can
+// both be out under one generation, and the older answer must not replace the newer one.
+let reqSeq = 0;
+let publishedSeq = 0;
+const publishable = (started: number): boolean => {
+  if (started < publishedSeq) return false;
+  publishedSeq = started;
+  return true;
+};
 
 export function resetConnectionsCache() {
   connSeq++;
   useConnectionsCache.setState({ conns: null, failed: false });
+  useConnectionsCache.setState((s) => ({ failures: s.failures + 1, lastOk: false }));
 }
 
 // Any path that takes the Agent away (stop, restart, recreate) clears the snapshot, whether or
@@ -62,27 +83,62 @@ export function useConnections() {
     // Nothing loaded and every retry failed: consumers still get {} (they treat it as "no
     // data"), but `failed` tells the Agents tab this is not an answer, so it shows a retryable
     // error instead of "not connected".
-    const giveUp = () =>
-      useConnectionsCache.setState((s) => (s.conns ? s : { conns: {}, failed: true }));
+    // A request that started after this attempt and has already published is a newer answer than
+    // this failure: marking the page failed would take every card down under a snapshot that is on
+    // screen and fresher than the failure.
+    const giveUp = (started: number) => {
+      if (publishedSeq > started) return;
+      useConnectionsCache.setState((s) => ({ ...(s.conns ? s : { conns: {}, failed: true }), failures: s.failures + 1, lastOk: false }));
+    };
     const attempt = (retriesLeft: number) => {
-      api("api/connections")
+      const started = ++reqSeq;
+      getConnections()
         .then((d) => {
           if (id !== connSeq) return;
-          if (d && !d.error) {
+          if (isOk(d)) {
+            if (!publishable(started)) return;
             setConns(d);
+            useConnectionsCache.setState((s) => ({ answered: s.answered + 1, lastOk: true }));
             return;
           }
           if (retriesLeft > 0) setTimeout(() => attempt(retriesLeft - 1), 1200);
-          else giveUp();
+          else giveUp(started);
         })
         .catch(() => {
           if (id !== connSeq) return;
           if (retriesLeft > 0) setTimeout(() => attempt(retriesLeft - 1), 1200);
-          else giveUp();
+          else giveUp(started);
         });
     };
     attempt(2);
     bumpConn();
   }, [bumpConn, setConns]);
-  return { conns, reload, failed };
+  // refresh is a quiet, single GET /connections for a card asking again about state that changed
+  // on the Agent's side alone: it tells no global listener, and a failure changes nothing on the
+  // page (lastOk / failures are what take every card down), it only resolves false. It does not
+  // take a new request generation, so a reload already out is not cancelled by it, and its
+  // answer is dropped when a reload started after it.
+  const refresh = useCallback((): Promise<boolean> => {
+    const id = connSeq;
+    const started = ++reqSeq;
+    return getConnections()
+      .then((d) => {
+        if (id !== connSeq || !isOk(d)) return false;
+        if (!publishable(started)) return true; // a newer answer is already on the page
+        setConns(d);
+        useConnectionsCache.setState((s) => ({ answered: s.answered + 1, lastOk: true }));
+        return true;
+      })
+      .catch(() => false);
+  }, [setConns]);
+  const answered = useConnectionsCache((s) => s.answered);
+  const failures = useConnectionsCache((s) => s.failures);
+  const lastOk = useConnectionsCache((s) => s.lastOk);
+  return { conns, reload, refresh, failed, answered, failures, lastOk };
 }
+
+/** The answered / failures counters now, for a consumer to mark where its mount began. */
+export const connectionsProgress = (): { answered: number; failures: number } => {
+  const s = useConnectionsCache.getState();
+  return { answered: s.answered, failures: s.failures };
+};

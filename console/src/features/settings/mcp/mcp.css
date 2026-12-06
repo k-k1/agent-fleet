@@ -202,6 +202,46 @@
   border-left-color: var(--warn, #d29922);
 }
 
+/* The grant is valid but the upstream refused the last call: a warning, not the green of a working server. */
+.mcp-oauth-connected.mcp-oauth-refused {
+  border-left-color: var(--warn, #d29922);
+}
+
+.mcp-oauth-flag {
+  font-weight: 400;
+  color: var(--warn, #d29922);
+}
+
+/* A shared sign-in (ADR 0146 decision 4): one panel above its member rows, which are indented under it
+   and carry only a one-line difference. */
+.mcp-group > .mcp-oauth {
+  margin-top: 0;
+}
+
+/* The group is one card: the panel on top, its members in a nested list inside the same border. The
+   members keep a card of their own on the card's background so they read as inset, not as siblings. */
+.mcp-group-members {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0 0 0 12px;
+  border-left: 2px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mcp-group-members > li {
+  background: var(--panel);
+}
+
+.mcp-oauth-diff {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
 .mcp-oauth-head {
   display: flex;
   align-items: center;
@@ -246,4 +286,29 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+/* A long OAuth scope list on a server row: closed by default, the summary shows the count. */
+.mcp-scopes > summary {
+  cursor: pointer;
+}
+
+.mcp-scopes > .mcp-scopes-mono {
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+
+/* One scope per row; a long value wraps inside its own row only. */
+.mcp-scopes > .mcp-scopes-list {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+}
+
+.mcp-scopes-list > li {
+  overflow-wrap: anywhere;
+}
+
+.mcp-scopes-list > li + li {
+  margin-top: 2px;
 }

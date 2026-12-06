@@ -740,12 +740,12 @@ func TestLateRestoreClearsOwnSubmission(t *testing.T) {
 	session.WriteMeta(session.Meta{Name: "late_first", Dir: t.TempDir(), Kind: session.KindClaude})
 	t.Cleanup(func() { lateWatch.Delete("late_first") })
 	armLateWatch("late_first", "%7", "SLOW 再レビュー")
-	if lateRestoredBlocks("late_first", "%7") {
+	if lateRestoredBlocks("late_first", "%7", true) {
 		t.Fatal("send refused; the own submission should have been cleared")
 	}
 	reclaimCapture = func(string) string { return paneRestored } // restored by stubReclaim's cleanup
 	armLateWatch("late_first", "%7", "")
-	if !lateRestoredBlocks("late_first", "%7") {
+	if !lateRestoredBlocks("late_first", "%7", true) {
 		t.Fatal("without a known prompt the send must stay refused")
 	}
 }
@@ -1006,5 +1006,30 @@ func TestSendAllowedAfterAStopOnAQuestionUnderAWideTitle(t *testing.T) {
 	pane = paneWideTitledEmpty
 	if code := unprovenSend(t); code != http.StatusOK {
 		t.Fatalf("send status = %d, want 200", code)
+	}
+}
+
+// A deferred lift removes only the stranded mark it read: a session marked again before the lift
+// runs (armLateWatch marks without the session's terminal lock) stays marked.
+func TestStrandedLiftKeepsANewerMark(t *testing.T) {
+	t.Cleanup(clearStrandedPrompts)
+	old := reclaimCapture
+	reclaimCapture = func(string) string { return paneEmpty }
+	t.Cleanup(func() { reclaimCapture = old })
+	name := "stranded_newer"
+	markStranded(name)
+	blocks, lift := strandedPromptCheck(name, "%7")
+	if blocks {
+		t.Fatal("an empty box blocked")
+	}
+	markStranded(name)
+	lift()
+	if _, kept := strandedPrompts.Load(name); !kept {
+		t.Fatal("the lift removed a mark set after its look")
+	}
+	_, lift = strandedPromptCheck(name, "%7")
+	lift()
+	if _, kept := strandedPrompts.Load(name); kept {
+		t.Fatal("the lift left the mark it read")
 	}
 }

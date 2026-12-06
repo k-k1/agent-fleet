@@ -8,9 +8,12 @@
 //     drag — memos within/between categories, and the categories themselves;
 //   - the send button (「送信…」) opens SendMemoModal to edit the concatenated text and
 //     pick a destination.
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { useFold } from "../../lib/useFold.ts";
+import { usePublishedHeight } from "../../lib/usePublishedHeight.ts";
+import { useInterval } from "../../lib/useInterval.ts";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { MouseEvent as RMouseEvent, DragEvent as RDragEvent, RefObject } from "react";
+import type { ComponentProps, MouseEvent as RMouseEvent, DragEvent as RDragEvent, RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Section } from "../../ui/Section.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -30,17 +33,48 @@ import {
   memoCategoryDelete,
   memoPasteImage,
   memoImageGC,
+  memoQueueList,
+  memoQueueDeliveries,
+  memoRelease,
+  memoStopChain,
+  memoSetRunNext,
+  memoConfirmPrerequisite,
+  memoQueueResume,
 } from "./api.ts";
-import { useMemoStore } from "./store.ts";
+import { memoScope, useMemoStore } from "./store.ts";
 import { useDismiss } from "../../lib/useDismiss.ts";
 import { useMenuRoving } from "../../lib/useMenuRoving.ts";
 import { placeFixed } from "../../lib/placeFixed.ts";
+import { useReposStore } from "../repos/store.ts";
+import { noteRepoOf } from "../../lib/workingSets.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { useDraft } from "../../lib/draft.ts";
 import { autoGrowTextarea } from "../../lib/autoGrow.ts";
 import { useSettings } from "../../lib/settings.ts";
-import type { Memo, MemoCategory, MemoAttachment } from "../../types/memo.ts";
+import type { Memo, MemoAfterItem, MemoCategory, MemoAttachment } from "../../types/memo.ts";
+import { errText } from "../../core/api/client.ts";
+import { MemoQueueSettingsModal } from "./MemoQueueSettingsModal.tsx";
+import { useQueueSettings, useQueueSettingsCache } from "./queueSettingsCache.ts";
+import { MemoProducerText } from "./MemoProducerText.tsx";
+import { MemoQueueRuns } from "./MemoQueueRuns.tsx";
+import { MemoQueueDeliveriesModal } from "./MemoQueueDeliveriesModal.tsx";
+import { CatHeadMenu, type CatHeadMenuAt } from "./CatHeadMenu.tsx";
+import { isPressing, memoRunNowWhy, runMemoNow, usePressVersion, type RunNowResult } from "./runNow.ts";
+import { MemoReleaseCard } from "./MemoReleaseCard.tsx";
+import { MemoRecipeBadge, MemoRecipeFields, recipeDraftOf, recipePatch, type RecipeDraft } from "./MemoRecipe.tsx";
+import { MemoReferenceLink } from "./MemoReferenceLink.tsx";
+import { memoReference } from "./reference.ts";
+import { confirmNotes, forgetNotes, trackNotes } from "./shownNotes.ts";
+import { MemoQueueNotices } from "./MemoQueueNotices.tsx";
+import { tidySelection } from "./tidyOps.ts";
+import { effectiveTimeZone, fmtDateTime } from "../../lib/intl.ts";
+import { confirmReturnRun } from "./runReturn.ts";
+import { useSessionsStore } from "../sessions/store.ts";
+import type { MemoDelivery } from "../../types/memo.ts";
+import { canReturnRun, readDeliveries } from "./queues.ts";
+import { MemoAfterPicker, type AfterOption } from "./MemoAfterPicker.tsx";
+import { afterChoices, afterItemMessage, continuationHeldKey, heldRecipeKey, afterItemWords, deferredUntil, scheduledUntil, fmtStartAfter, startAfterFromInput, startAfterInputValue, hasRecipe, isStaleRelease, isSuperseded, memoOriginWords, memoStateWords, pendingCount, readMemoQueues, releaseCards, releasedByTidy, staleIdsOf, tidyMarks } from "./queues.ts";
 import { MemoTidyModal } from "./MemoTidyModal.tsx";
 import { SendMemoModal } from "./SendMemoModal.tsx";
 import { MemoImageThumb } from "./MemoImageThumb.tsx";
@@ -69,11 +103,14 @@ const catLabel = (cat: string) => cat || t("memo.uncategorized");
 const groupKey = (repo: string, category: string) => repo + "\x00" + category;
 
 // Keep memo composition fields as compact as their content permits, while letting a
-// longer note grow without the user having to drag the resize handle first.
-function useAutosizeTextarea(ref: RefObject<HTMLTextAreaElement | null>, value: string) {
+// longer note grow without the user having to drag the resize handle first. Once the member drags
+// the handle their height is kept until the text is emptied or the editor closes (autoGrowTextarea).
+// `mounted` changes when the text area is mounted again with the same text (an editor opened on a long
+// note, a draft shown again), which would otherwise leave the new element at its rows height.
+function useAutosizeTextarea(ref: RefObject<HTMLTextAreaElement | null>, value: string, mounted: unknown = true) {
   useLayoutEffect(() => {
-    autoGrowTextarea(ref.current);
-  }, [ref, value]);
+    autoGrowTextarea(ref.current, { respectResize: true });
+  }, [ref, value, mounted]);
 }
 
 // Group memos into repo → ordered categories. Category ORDER comes from the categories
@@ -129,16 +166,32 @@ function groupMemos(memos: Memo[], cats: MemoCategory[]): RepoBlock[] {
 export const MemoQueueSection = memo(function MemoQueueSection() {
   const workspaceRunning = useWorkspaceStore((s) => s.state) === "running";
   const tenant = useTenantStore((s) => s.tenant);
+  const identity = useTenantStore((s) => s.identityRev);
   const memosKey = useMemoStore((s) => s.tick);
   const bumpMemos = useMemoStore((s) => s.bump);
   const composeReq = useMemoStore((s) => s.composeReq);
+  const reveal = useMemoStore((s) => s.reveal);
   const toast = useToast();
   const askConfirm = useConfirm();
   const tr = useT();
 
   const [memos, setMemos] = useState<Memo[]>([]);
+  // The tenant the list in `memos` was read for (null before the first read). The change tracking
+  // folds the list in only while it belongs to the tenant on screen: the empty list before the first
+  // read, and the old tenant's list right after a switch, are not "every note is gone".
+  const [memosTenant, setMemosTenant] = useState<string | null>(null);
   const [cats, setCats] = useState<MemoCategory[]>([]);
   const [sel, setSel] = useState<Record<string, boolean>>({});
+  // Where the bottom "Add category" files the new category: "" = unfiled, else a base repository.
+  const [newCatRepo, setNewCatRepo] = useState("");
+  const workRepos = useReposStore((st) => st.repos);
+  // Worktree folders file under their base repo (as add_memo does), so offer each base once.
+  const repoChoices = useMemo(() => [...new Set(workRepos.map(noteRepoOf).filter(Boolean))].sort(), [workRepos]);
+  // A selection that left the list (repo removed, tenant switched) falls back to unfiled for good,
+  // so the same name reappearing later is not picked up silently.
+  useEffect(() => {
+    if (newCatRepo && !repoChoices.includes(newCatRepo)) setNewCatRepo("");
+  }, [newCatRepo, repoChoices]);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   // Collapsed category groups, keyed by repo\x00category and persisted so the fold state
   // survives reloads (clicking a category header toggles it).
@@ -159,7 +212,21 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
       }
       return n;
     });
+  // Categories whose folded "Sent N" line is open. Session-only: a fold that reopened by itself would defeat it.
+  const [sentOpenCats, setSentOpenCats] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<string | null>(null);
+  // Drop the open flag of a category with nothing left to fold, or a later started note would arrive already open.
+  useEffect(() => {
+    setSentOpenCats((o) => {
+      const live = new Set<string>();
+      for (const m of memos) if ((m.state === "delivered" || m.state === "superseded") && m.id !== editing) live.add(groupKey(m.repo, m.category));
+      const keys = Object.keys(o).filter((k) => !live.has(k));
+      if (keys.length === 0) return o;
+      const n = { ...o };
+      for (const k of keys) delete n[k];
+      return n;
+    });
+  }, [memos, editing]);
   const [renameCat, setRenameCat] = useState<string | null>(null); // category id being renamed
   const [composerOpen, setComposerOpen] = useState(false);
   // Where the composer writes. null = the section-top composer, whose free-form category
@@ -172,45 +239,111 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   // committed into the memo on Add). Not draft-persisted — the bytes live server-side
   // and a page reload would leave them orphaned, so a fresh composer starts empty.
   const [newImages, setNewImages] = useState<MemoAttachment[]>([]);
+  // The sweep after a bulk delete runs after a confirmation and a loop of requests; an upload that
+  // finishes meanwhile must still be kept, so it reads the composer's images through this ref
+  // rather than the closure of the click.
+  const newImagesRef = useRef(newImages);
+  newImagesRef.current = newImages;
   const [imgBusy, setImgBusy] = useState(false);
   const imgInputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [tidy, setTidy] = useState<Memo[] | null>(null);
+  // Auto-run settings (ADR 0137), read with the memo poll below. tenantEnabled false: the
+  // tenant's administrator has not allowed new settings.
+  // The settings live in the cache the Auto-run view shares (queueSettingsCache.ts).
+  const queueKey = (tenant ?? "") + "\u0000" + identity;
+  const { queues, tenantEnabled, known: tenantKnown } = useQueueSettings(queueKey);
+  // The dialogs hold a category id, never a copy of the category or its settings: each render
+  // looks the live row up, so a poll that renames or removes it is seen by the dialog.
+  const [settingsFor, setSettingsFor] = useState<string | null>(null);
+  const [deliveriesFor, setDeliveriesFor] = useState<string | null>(null);
+  // The history was opened by a "Run now" that found every slot taken: it names who holds them.
+  const [slotsFullFor, setSlotsFullFor] = useState(false);
+  // Categories whose inline run list is expanded. Not persisted: it reads the Control Plane on
+  // open, so a reload starts quiet.
+  const [runsOpen, setRunsOpen] = useState<Record<string, boolean>>({});
+  // The tidy run the history opened for, so that its row stands out.
+  const [focusRun, setFocusRun] = useState("");
+  const [releasing, setReleasing] = useState<string | null>(null); // release card key in flight
+  const [changedIds, setChangedIds] = useState<ReadonlySet<string>>(new Set());
+  // What the cards have shown of each held note lives in shownNotes.ts, outside this component, so
+  // drawing the section again does not forget it. Confirming bumps this counter to redraw.
+  const [shownTick, setShownTick] = useState(0);
+  const [resuming, setResuming] = useState(false);
   const [sendOpen, setSendOpen] = useState(false);
+  // The send dialog holds a batch that may already have reached the session. It stays up with
+  // every selected memo gone from the list, because its note is the only place that says so.
+  const [sendHoldsUnknown, setSendHoldsUnknown] = useState(false);
   // Section open/closed, owned here (controlled) so the leader command can force it open.
   const [openStored, setSectionOpen] = useFold(SECTION_KEY);
   const open = openStored !== false;
   const setOpen = setSectionOpen;
   const serRef = useRef("");
   const composerTextRef = useRef<HTMLTextAreaElement>(null);
-  useAutosizeTextarea(composerTextRef, newText);
+
+  // While mounted this list is the one the activity bar's badge counts from (store.ts): the bar's
+  // own feed stands down, so api/memos is read by one timer.
+  // App mounts one panel; the badge's hand-over assumes that. A second instance would poll on its
+  // own timer too, and sharing one poller across instances is not worth the machinery for a case
+  // the app does not have.
+  useEffect(() => useMemoStore.getState().attachPanel(), []);
 
   // Refetch memos + categories on mount / bump / tenant switch, and poll while mounted.
+  //
+  // gen is bumped on every refetch trigger and on unmount, so a read started under an older
+  // scope never lands; a read lands only if it started after the last one that did, so a slow
+  // older answer cannot overwrite a newer one while answers slower than the period still show.
+  const gen = useRef(0);
+  const seq = useRef(0);
+  const applied = useRef(0);
+  const load = () => {
+    const g = gen.current;
+    const n = ++seq.current;
+    const scope = memoScope(workspaceRunning, tenant ?? "");
+    // Numbered when the request starts, and tied to the scope it starts in (store.ts).
+    const ticket = useMemoStore.getState().begin();
+    const queueTicket = useQueueSettingsCache.getState().begin();
+    // Published by its own read, so that a failed or slow memo or category read neither holds it
+    // back nor drops it: Run now's enabled state follows it. A failed settings read (an older
+    // Control Plane, an error body) keeps the cached one and never takes the memo list down.
+    const queues = memoQueueList()
+      .catch(() => null)
+      .then((qRaw) => {
+        if (g !== gen.current) return;
+        const fresh = readMemoQueues(qRaw);
+        if (fresh) useQueueSettingsCache.getState().publish(queueKey, queueTicket, fresh);
+      });
+    return Promise.all([memoList(), memoCategoryList(), queues])
+      .then(([mList, cList]) => {
+        if (g !== gen.current || n < applied.current) return;
+        // An error body (api() resolves HTTP errors as {error}) is a failed read, not an empty
+        // list: keep what is on screen, and with it the records of the changed notes.
+        const readOk = (v: unknown) => v === null || Array.isArray(v);
+        if (!readOk(mList) || !readOk(cList)) return;
+        applied.current = n;
+        const marr = Array.isArray(mList) ? mList : [];
+        const carr = Array.isArray(cList) ? cList : [];
+        useMemoStore.getState().publish(marr, ticket, scope);
+        setMemosTenant(tenant ?? "");
+        const ser = JSON.stringify([marr, carr]);
+        if (ser !== serRef.current) {
+          serRef.current = ser;
+          setMemos(marr);
+          setCats(carr);
+        }
+      })
+      .catch(() => {});
+  };
   useEffect(() => {
-    let alive = true;
-    const load = () =>
-      Promise.all([memoList(), memoCategoryList()])
-        .then(([mList, cList]) => {
-          if (!alive) return;
-          const marr = Array.isArray(mList) ? mList : [];
-          const carr = Array.isArray(cList) ? cList : [];
-          const ser = JSON.stringify([marr, carr]);
-          if (ser !== serRef.current) {
-            serRef.current = ser;
-            setMemos(marr);
-            setCats(carr);
-          }
-        })
-        .catch(() => {});
+    gen.current++;
     load();
-    const id = setInterval(() => {
-      if (!document.hidden) load(); // hidden tab: skip the tick (mobile data / battery)
-    }, POLL_MS);
     return () => {
-      alive = false;
-      clearInterval(id);
+      gen.current++;
     };
-  }, [memosKey, tenant]);
+  }, [memosKey, tenant, identity, workspaceRunning]);
+  useInterval(() => {
+    if (!document.hidden) load(); // hidden tab: skip the tick (mobile data / battery)
+  }, POLL_MS);
 
   // Leader Ctrl/⌘+K → M (or any requestCompose) reveals + focuses the composer.
   useEffect(() => {
@@ -221,6 +354,13 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   }, [composeReq]);
 
   const blocks = useMemo(() => groupMemos(memos, cats), [memos, cats]);
+  // What a card showed first, against what the poll serves now (shownNotes.ts). Idempotent for one
+  // list, so a double render marks nothing new.
+  const { edited, awaiting } = useMemo(
+    () => (memosTenant === (tenant ?? "") ? trackNotes(tenant ?? "", memos) : { edited: new Set<string>(), awaiting: new Set<string>() }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [memos, memosTenant, tenant, shownTick],
+  );
   // The composer only follows a target that is still on screen: a category deleted (or
   // renamed) while it was open would otherwise leave an open composer nowhere to render.
   const target = useMemo(() => {
@@ -230,31 +370,229 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
     return alive ? composeTarget : null;
   }, [composeTarget, blocks]);
   const targetKey = target ? groupKey(target.repo, target.category) : "";
+  useAutosizeTextarea(composerTextRef, newText, composerOpen + "\x00" + targetKey);
   const unsent = useMemo(() => memos.filter((m) => !m.sentAt), [memos]);
   const catNames = useMemo(() => [...new Set(cats.map((c) => c.name))], [cats]);
   const selectedIds = useMemo(() => memos.filter((m) => sel[m.id]).map((m) => m.id), [memos, sel]);
   const selectedMemos = useMemo(() => memos.filter((m) => sel[m.id]), [memos, sel]);
+  // A replaced note is selectable (so a fold can be cleared in bulk) but read-only: it is never sent.
+  const sendableMemos = useMemo(() => selectedMemos.filter((m) => !isSuperseded(m)), [selectedMemos]);
 
   const toggle = (id: string) => setSel((s) => ({ ...s, [id]: !s[id] }));
+  const queueByCat = useMemo(() => new Map(queues.map((q) => [q.categoryId, q])), [queues]);
+
+  // Approve what a release card showed, each message with the hash its row carried. A 409
+  // means something changed after the card was drawn: nothing was approved, the stale ids
+  // are marked, and the list is re-read so the card shows what is there now.
+  // The menu holds a memo id and asks again on every render, so a poll that moves the note out of
+  // reach (it ran, the allowance went to 0, it changed category) also removes the item.
+  // A root has no chain id: it can be stopped before its first follow-up exists, while the
+  // category allows follow-ups and the note a person or the switch approved points at a work item.
+  const canStopChain = (m: Memo) => {
+    if (m.state !== "pending" && m.state !== "delivered") return false;
+    if (m.chainId) return true;
+    const cat = cats.find((c) => c.repo === m.repo && c.name === m.category);
+    const queue = cat ? queueByCat.get(cat.id) : undefined;
+    return (
+      (!!queue || !!cat?.queue) && (queue?.continuationMax ?? 0) > 0 && !!memoReference(m) && !(m.releasedBy && m.releasedBy !== "setting")
+    );
+  };
+  const stopChain = async (m: Memo) => {
+    try {
+      const res = await memoStopChain(m.id);
+      if (res?.error) toast(errText(res.error) || t("memo.continuation_stop_failed"), { kind: "warn" });
+      else toast(t("memo.continuation_stopped"), { kind: "success" });
+    } catch {
+      toast(t("memo.continuation_stop_failed"), { kind: "warn" });
+    }
+    bumpMemos();
+  };
+
+  // What a press of Run now did, for the category head and a memo's menu alike: the refusal for a
+  // taken slot is explained by the history, which names who holds them.
+  const onRunResult = (catId: string, r: RunNowResult) => {
+    if (r === "started") bumpMemos();
+    if (r === "no_slot") {
+      setSlotsFullFor(true);
+      setDeliveriesFor(catId);
+    }
+  };
+  // The category of a waiting memo that sits in an auto-run category; undefined for any other memo.
+  // The menu below reads the press state of its category; this re-renders it when a press starts or ends.
+  usePressVersion();
+  const runOneCat = (m: Memo) => {
+    if (m.state !== "pending" && m.state !== "held") return undefined;
+    const cat = cats.find((c) => c.repo === m.repo && c.name === m.category);
+    return cat && (queueByCat.get(cat.id) || cat.queue) ? cat : undefined;
+  };
+
+  // Run next / Clear run next (#5021): the mark only decides which eligible waiting note a free
+  // slot takes first, so it is offered on any waiting note no run has taken.
+  const canRunNext = (m: Memo) => !!runOneCat(m) && !m.deliveryId && !m.sentAt;
+  // One write per note at a time: a second press sent before the first answers could land after a
+  // later clear and bring the mark back.
+  const [runNextBusy, setRunNextBusy] = useState<ReadonlySet<string>>(() => new Set());
+  const runNextBusyRef = useRef(new Set<string>());
+  const setRunNextBusyFor = (id: string, on: boolean) => {
+    if (on) runNextBusyRef.current.add(id);
+    else runNextBusyRef.current.delete(id);
+    setRunNextBusy(new Set(runNextBusyRef.current));
+  };
+  const toggleRunNext = async (m: Memo) => {
+    if (runNextBusyRef.current.has(m.id)) return;
+    setRunNextBusyFor(m.id, true);
+    const on = !m.runNext;
+    try {
+      const res = await memoSetRunNext(m.id, on);
+      if (res?.error) {
+        // Both codes mean the list is behind (the note ran, or its category stopped being a queue);
+        // the shared catalogue lines for them speak of sending from the workspace.
+        const gone = res.error.code === "memo_locked" || res.error.code === "memo_in_queue";
+        toast(gone ? t("memo.run_next_not_waiting") : errText(res.error) || t("memo.run_next_failed"), { kind: "warn" });
+      } else {
+        // Show the answer at once: a failed or slow re-read must not leave the old mark on screen,
+        // where the next press would send the same value again. A read already in flight started
+        // before the write, so it is dropped (load's applied check).
+        const now = res.runNext === true;
+        applied.current = seq.current + 1;
+        serRef.current = "";
+        setMemos((list) => list.map((x) => (x.id === m.id ? { ...x, runNext: now } : x)));
+        toast(t(now ? "memo.run_next_done" : "memo.run_next_cleared"), { kind: "success" });
+      }
+    } catch {
+      toast(t("memo.run_next_failed"), { kind: "warn" });
+    } finally {
+      setRunNextBusyFor(m.id, false);
+    }
+    bumpMemos();
+  };
+
+  const confirmPrerequisite = async (memoId: string, item: MemoAfterItem) => {
+    if (!item.confirmDeliveryId) return;
+    const ok = await askConfirm({
+      title: tr("memo.after_confirm"),
+      body: tr("memo.after_confirm_body", { label: item.label || item.id }),
+      confirmLabel: tr("memo.after_confirm"),
+      safeFocus: true,
+    });
+    const scope = useTenantStore.getState();
+    if (!ok || scope.tenant !== tenant || scope.identityRev !== identity) return;
+    try {
+      const res = await memoConfirmPrerequisite(memoId, item.id, item.confirmDeliveryId);
+      if (res?.error) {
+        const message = res.error.code === "memo_prerequisite_changed" ? tr("memo.after_confirm_changed") : errText(res.error);
+        toast(message || tr("memo.after_confirm_failed"), { kind: "warn" });
+      } else {
+        toast(tr("memo.after_confirm_done"), { kind: "success" });
+      }
+    } catch {
+      toast(tr("memo.after_confirm_failed"), { kind: "warn" });
+    }
+    bumpMemos();
+  };
+
+  const release = async (cardKey: string, items: Memo[]) => {
+    if (releasing) return;
+    setReleasing(cardKey);
+    try {
+      const res = await memoRelease(items.map((m) => ({ id: m.id, contentHash: m.contentHash ?? "" })));
+      if (res?.error) {
+        if (isStaleRelease(res)) {
+          setChangedIds(new Set(staleIdsOf(res)));
+          toast(t("memo.release_stale"), { kind: "warn" });
+        } else toast(errText(res.error) || t("memo.release_failed"), { kind: "warn" });
+        bumpMemos();
+        return;
+      }
+      forgetNotes(tenant ?? "", items);
+      setChangedIds(new Set());
+      toast(t("memo.release_done", { count: items.length }), { kind: "success" });
+      bumpMemos();
+    } catch {
+      toast(t("memo.release_failed"), { kind: "warn" });
+    } finally {
+      setReleasing(null);
+    }
+  };
+
+  // The person has read what changed: the next press on the card approves the text drawn now.
+  const confirmChange = (items: Memo[]) => {
+    confirmNotes(tenant ?? "", items);
+    setShownTick((n) => n + 1);
+  };
+
+  // Lifts a category's pause (the Control Plane's circuit breaker). Resolves true when lifted.
+  const resume = async (categoryId: string): Promise<boolean> => {
+    setResuming(true);
+    try {
+      const res = await memoQueueResume(categoryId);
+      if (res?.error) {
+        toast(errText(res.error) || t("memo.paused_resume_failed"), { kind: "warn" });
+        return false;
+      }
+      toast(t("memo.paused_resume_done"), { kind: "success" });
+      bumpMemos();
+      return true;
+    } catch {
+      toast(t("memo.paused_resume_failed"), { kind: "warn" });
+      return false;
+    } finally {
+      setResuming(false);
+    }
+  };
+
+  // A notification asked to show a category: open the section, unfold the category, bring it into
+  // view, and open its run history for the kinds that ask what happened to a run.
+  const revealN = useRef(reveal.n);
+  useEffect(() => {
+    if (reveal.n === revealN.current || !reveal.id) return;
+    const c = cats.find((x) => x.id === reveal.id);
+    // Not loaded yet: the effect runs again when the categories arrive.
+    if (!c) return;
+    revealN.current = reveal.n;
+    setOpen(true);
+    setCollapsedCats((s) => ({ ...s, [groupKey(c.repo, c.name)]: false }));
+    if (reveal.history) {
+      setSlotsFullFor(!!reveal.slotsFull);
+      setDeliveriesFor(c.id);
+    }
+    requestAnimationFrame(() => {
+      document.querySelector(`[data-memo-cat="${CSS.escape(c.id)}"]`)?.scrollIntoView({ block: "nearest" });
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reveal.n, cats]);
 
   // ---- composer ----------------------------------------------------------------
+  // Each "+" is a toggle for its own target: touch keyboards have no Esc, so pressing the
+  // "+" that owns the open composer is how a phone closes it.
   const openComposer = () => {
+    if (composerOpen && !target) {
+      setComposerOpen(false);
+      return;
+    }
     setComposeTarget(null);
     setComposerOpen(true);
   };
   // "+" on a category header: write into that group, with the composer rendered under its
   // header (and the group unfolded, or the composer would be hidden with its memos).
   const openComposerFor = (repo: string, category: string) => {
+    if (composerOpen && targetKey === groupKey(repo, category)) {
+      setComposerOpen(false);
+      return;
+    }
     setComposeTarget({ repo, category });
     setComposerOpen(true);
     const key = groupKey(repo, category);
     if (collapsedCats[key]) toggleCollapse(key);
   };
   // Focus on open AND whenever the composer moves to another category: it is one node
-  // re-parented into the target group, so it remounts and loses focus.
+  // re-parented into the target group, so it remounts and loses focus. Also on every compose
+  // request: the composer may already be open with a draft from an earlier visit, and then
+  // neither of the other two changes, while the keystrokes that follow the shortcut would go
+  // wherever focus was left.
   useEffect(() => {
     if (composerOpen) requestAnimationFrame(() => composerTextRef.current?.focus());
-  }, [composerOpen, targetKey]);
+  }, [composerOpen, targetKey, composeReq]);
 
   // Upload image files (paste / drop / picker) into the container's memo-images dir and
   // append them to the composer's attachments. Non-image files are ignored — memo
@@ -281,7 +619,9 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   const removeNewImage = (name: string) => setNewImages((cur) => cur.filter((a) => a.name !== name));
 
   // Best-effort prune of orphaned container images: keep everything referenced by a memo
-  // plus the composer's in-flight uploads (not yet committed to a memo). Fire-and-forget.
+  // plus the composer's uploads (not yet committed to a memo). An upload whose response has
+  // not arrived cannot be named here; the agent spares recently stored files for that
+  // (memoImageGCGrace). Fire-and-forget.
   const runImageGC = (memoList: Memo[], pending: MemoAttachment[]) => {
     const keep = new Set<string>();
     for (const m of memoList) for (const a of m.attachments || []) keep.add(a.name);
@@ -310,11 +650,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
         toast(t("memo.add_failed"));
         return;
       }
-      // A brand-new category becomes first-class so it's reorderable straight away. Match
-      // on (repo, name) — that is the server's uniqueness key, and a name alone would skip
-      // creating the row for a repo bucket that borrows a common-bucket category's name.
-      if (category && !cats.some((c) => c.repo === repo && c.name === category))
-        await memoCategoryCreate({ repo, name: category }).catch(() => {});
+      // The Control Plane makes the category row when the note arrives under a new name.
       setNewText("");
       setNewImages([]);
       bumpMemos();
@@ -344,22 +680,37 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   }, []);
 
   // ---- memo edit / delete ------------------------------------------------------
-  const saveEdit = async (m: Memo, body: string, category: string) => {
-    setEditing(null);
+  // Resolves to the refusal's words when the save did not go through, null when it did. The editor
+  // stays open until then: a refused save must not cost the member the draft, so the row keeps it and
+  // shows the words.
+  const saveEdit = async (m: Memo, body: string, category: string, clearRef: boolean, after?: string[], startAfter?: string, recipe?: Partial<RecipeDraft>): Promise<SaveRefusal | null> => {
     try {
-      const res = await memoUpdate(m.id, { body: body.trim(), category: category.trim() });
+      // The reference is left out unless the member removed it: absent keeps it, `{}` clears it. The
+      // notes it waits for are sent only when the member changed them: absent keeps them, [] clears.
+      const res = await memoUpdate(m.id, {
+        body: body.trim(),
+        category: category.trim(),
+        ...(clearRef ? { reference: {} } : {}),
+        ...(after ? { after } : {}),
+        ...(startAfter !== undefined ? { startAfter } : {}),
+        ...(recipe ?? {}),
+      });
       // apiJSON resolves a server error as {error} rather than throwing, so check it or a
       // false success toast is shown.
       if ((res as { error?: unknown }).error) {
-        toast(t("common.send_failed"));
-        return;
+        // A queue's own refusals (locked, sending, ...) have their own wording.
+        const err = (res as unknown as { error: { code?: string } }).error;
+        const text = err.code?.startsWith("memo_") ? errText(err) : t("common.send_failed");
+        // The refusal can come from a list that moved under the editor (a prerequisite left the
+        // category): reload it so the picker can say which chip is the offender.
+        if (err.code === "memo_after_invalid") bumpMemos();
+        return { code: err.code ?? "", text };
       }
-      if (category.trim() && !catNames.includes(category.trim()))
-        await memoCategoryCreate({ repo: m.repo, name: category.trim() }).catch(() => {});
       bumpMemos();
       toast(t("memo.updated"), { kind: "success" });
+      return null;
     } catch {
-      toast(t("common.send_failed"));
+      return { code: "", text: t("common.send_failed") };
     }
   };
   const remove = async (id: string) => {
@@ -389,10 +740,95 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
     }
   };
 
+  // Delete every selected memo the Control Plane allows. A claimed memo is skipped up front (the
+  // Control Plane refuses it from the Console), and any other refusal is counted as left rather
+  // than failing the batch. One image sweep runs after the batch, from a fresh list; a memo whose
+  // delete failed still sits in that list, so its images are kept.
+  const removeSelected = async () => {
+    const picked = memos.filter((m) => sel[m.id]);
+    if (picked.length === 0) return;
+    const ok = await askConfirm({
+      title: t("memo.delete_selected"),
+      body: t("memo.delete_selected_confirm", { count: picked.length }),
+      confirmLabel: t("common.delete"),
+      danger: true,
+    });
+    if (!ok) return;
+    await deleteMemos(picked);
+  };
+
+  // Delete memos one by one, skipping a claimed one up front and counting any refusal as left. One
+  // image sweep runs after the batch; reports through a toast.
+  const deleteMemos = async (picked: Memo[]) => {
+    const deletable = picked.filter((m) => m.state !== "claimed");
+    let left = picked.length - deletable.length;
+    let deleted = 0;
+    const gone = new Set<string>();
+    for (const m of deletable) {
+      try {
+        const res = await memoDelete(m.id);
+        if (res.ok) {
+          deleted++;
+          gone.add(m.id);
+        } else left++;
+      } catch {
+        left++;
+      }
+    }
+    if (gone.size > 0) {
+      setSel((s) => {
+        const n = { ...s };
+        for (const id of gone) delete n[id];
+        return n;
+      });
+      const fresh = await memoList().catch(() => null);
+      if (Array.isArray(fresh)) runImageGC(fresh, newImagesRef.current);
+      bumpMemos();
+    }
+    if (left > 0) toast(t("memo.delete_selected_left", { deleted, count: left }), { kind: "warn" });
+    else toast(t("memo.delete_selected_done", { count: deleted }), { kind: "success" });
+  };
+
+  // Delete a category's finished memos (delivered, or replaced by a tidy run). Run history keeps
+  // its rows and counts (a delivery stores message ids, not text) and the continuation count lives
+  // on the chain row, so both stay readable. Two things are lost, and the dialog says so: undoing a
+  // tidy run needs the replaced originals, and a memo that waits for a deleted one would never
+  // start (its prerequisite row is gone), so a finished memo another memo still waits for is kept.
+  const clearableOf = (c: MemoCategory) => {
+    const finished = memos.filter((m) => m.repo === c.repo && m.category === c.name && (m.state === "delivered" || m.state === "superseded"));
+    const finishedIds = new Set(finished.map((m) => m.id));
+    const awaited = new Set<string>();
+    for (const m of memos) if (!finishedIds.has(m.id)) for (const id of m.after ?? []) awaited.add(id);
+    const picked = finished.filter((m) => !awaited.has(m.id));
+    return { picked, kept: finished.length - picked.length };
+  };
+  const clearFinished = async (c: MemoCategory) => {
+    const { picked, kept } = clearableOf(c);
+    if (picked.length === 0) {
+      toast(t("memo.clear_finished_none"));
+      return;
+    }
+    const ok = await askConfirm({
+      title: t("memo.clear_finished"),
+      body: t("memo.clear_finished_confirm", { count: picked.length, name: c.name }) + (kept > 0 ? " " + t("memo.clear_finished_kept", { count: kept }) : ""),
+      confirmLabel: t("common.delete"),
+      danger: true,
+    });
+    if (!ok) return;
+    await deleteMemos(picked);
+  };
+
   // ---- categories --------------------------------------------------------------
-  const addCategory = async () => {
+  // `repo` is the group the "+" sits in; "" files the row in the unfiled area. A queue is keyed by
+  // (repo, category), so a row created without the repo cannot be used for repository work.
+  const addCategory = async (repo = "") => {
     try {
-      const res = await memoCategoryCreate({ repo: "", name: t("memo.new_category") });
+      const res = await memoCategoryCreate({ repo, name: t("memo.new_category") });
+      // apiJSON resolves a server error as {error} rather than throwing.
+      if ((res as { error?: unknown }).error) {
+        toast(t("memo.add_failed"));
+        return;
+      }
       bumpMemos();
       if (res && res.id) setRenameCat(res.id);
     } catch {
@@ -451,13 +887,30 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
     const patches: Promise<unknown>[] = [];
     for (const { repo, category } of groups) {
       const grp = list.filter((m) => m.repo === repo && m.category === category);
-      grp.forEach((m, i) => patches.push(memoUpdate(m.id, { position: i, category, repo })));
+      // A replaced note is locked: the Control Plane refuses every write to it, which would undo the whole move.
+      grp.forEach((m, i) => {
+        if (!isSuperseded(m)) patches.push(memoUpdate(m.id, { position: i, category, repo }));
+      });
     }
+    let refused: unknown = null;
     try {
-      await Promise.all(patches);
+      // apiJSON resolves a refusal as {error} rather than throwing.
+      for (const res of await Promise.all(patches)) {
+        const err = (res as { error?: { code?: string } } | null)?.error;
+        if (err && !refused) refused = err;
+      }
     } finally {
+      // The refetch puts a refused note back where the server still has it. The poll skips an
+      // answer equal to the last one it applied, and a refused move changed nothing there, so the
+      // optimistic order would stay on screen: forget the last answer to make it apply.
+      if (refused) serRef.current = "";
       bumpMemos();
     }
+    if (refused) {
+      const err = refused as { code?: string };
+      toast(err.code?.startsWith("memo_") ? errText(err) : t("common.send_failed"));
+    }
+    return !refused;
   };
 
   // Reorder a memo before another memo (adopting the target's repo/category if different).
@@ -494,8 +947,9 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
     const placed = { ...moved, repo, category };
     arr.push(placed);
     setMemos(arr);
-    if (category) toast(t("memo.moved", { cat: category }));
-    void persistGroups(arr, dedupeGroups([from, { repo, category }]));
+    void persistGroups(arr, dedupeGroups([from, { repo, category }])).then((ok) => {
+      if (ok && category) toast(t("memo.moved", { cat: category }));
+    });
   };
 
   // Reorder categories within a repo by rewriting positions.
@@ -538,6 +992,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   // instead of a one-tap trash button (mirrors the chat assistant rows).
   const [memoMenu, setMemoMenu] = useState<{ x: number; y: number; m: Memo; anchor?: DOMRect } | null>(null);
   const memoMenuRef = useRef<HTMLUListElement>(null);
+  const menuLive = memoMenu ? memos.find((x) => x.id === memoMenu.m.id) : undefined;
   const openMemoMenu = (e: RMouseEvent, m: Memo) => {
     e.preventDefault();
     e.stopPropagation();
@@ -549,6 +1004,47 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
     const r = e.currentTarget.getBoundingClientRect();
     setMemoMenu({ x: r.left, y: r.bottom + 2, m, anchor: r });
   };
+  // The run that delivered the menu's memo, read when the menu opens on a delivered memo of a queue
+  // category: "loading" until the answer, null when it is not there or the read failed (no item).
+  const [menuRun, setMenuRun] = useState<{ memoId: string; run: MemoDelivery | null | "loading" | "missing" } | null>(null);
+  const sessionList = useSessionsStore((s) => s.sessions);
+  const menuMemoId = memoMenu?.m.id;
+  useEffect(() => {
+    const m = memoMenu?.m;
+    if (!m || m.state !== "delivered" || !m.deliveryId) {
+      setMenuRun(null);
+      return;
+    }
+    const cat = cats.find((c) => c.repo === m.repo && c.name === m.category);
+    if (!cat || !(queueByCat.get(cat.id) || cat.queue)) {
+      setMenuRun(null);
+      return;
+    }
+    let live = true;
+    setMenuRun({ memoId: m.id, run: "loading" });
+    // Open runs however old, and the runs closed since the memo was sent: the plain list is the newest fifty.
+    void memoQueueDeliveries(cat.id, true, m.sentAt || "")
+      .then((raw) => {
+        if (!live) return;
+        const all = readDeliveries(raw);
+        // A failed read shows no item; a read that does not hold the run shows it disabled, naming where to look.
+        setMenuRun({ memoId: m.id, run: all ? (all.find((d) => d.id === m.deliveryId) ?? "missing") : null });
+      })
+      .catch(() => {
+        if (live) setMenuRun({ memoId: m.id, run: null });
+      });
+    return () => {
+      live = false;
+    };
+    // Re-read only when the menu opens on another memo, not on every list refresh.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [menuMemoId]);
+  const returnMenuRun = async (m: Memo, d: MemoDelivery) => {
+    const cat = cats.find((c) => c.repo === m.repo && c.name === m.category);
+    if (!cat) return;
+    const done = await confirmReturnRun({ categoryId: cat.id, d, session: sessionList.find((x) => x.name === d.session), askConfirm, toast, tr });
+    if (done) bumpMemos();
+  };
   useDismiss(memoMenuRef, !!memoMenu, () => setMemoMenu(null));
   useMenuRoving(memoMenuRef, !!memoMenu);
   useLayoutEffect(() => {
@@ -558,6 +1054,10 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
     if (memoMenu.anchor) placeFixed(el, memoMenu.anchor.right - el.offsetWidth, memoMenu.anchor.bottom + 2, bounds);
     else placeFixed(el, memoMenu.x, memoMenu.y, bounds);
   });
+  // Category head menu (⋯, right-click, Menu / Shift+F10): one at a time, for the category named by `cat`.
+  const [catMenu, setCatMenu] = useState<{ at: CatHeadMenuAt; catId: string } | null>(null);
+  // Sendable ids per category, refreshed each render, so an open menu acts on the current list and not on the one it opened with.
+  const catSendIds = useRef(new Map<string, string[]>());
   const runMemoMenu = (fn: () => void) => {
     setMemoMenu(null);
     fn();
@@ -585,7 +1085,14 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
             toast(t("memo.select_to_organize"), { kind: "warn" });
             return;
           }
-          setTidy(selectedMemos);
+          // A replaced note is read-only and is never a source of a tidy.
+          const { memos: tidyable, dropped } = tidySelection(selectedMemos);
+          if (tidyable.length === 0) {
+            toast(t("memo.tidyop_replaced_all"), { kind: "warn" });
+            return;
+          }
+          if (dropped > 0) toast(t("memo.tidyop_replaced_some", { count: dropped }));
+          setTidy(tidyable);
         }}
       />
     </>
@@ -606,7 +1113,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
         }
       }}
     >
-      <textarea
+      <textarea {...NO_AUTOFILL}
         ref={composerTextRef}
         className="memo-add-text"
         value={newText}
@@ -647,7 +1154,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
         {target ? (
           <span className="memo-add-target">{catLabel(target.category)}</span>
         ) : (
-          <input
+          <input {...NO_AUTOFILL}
             className="memo-add-cat"
             list="memo-cat-suggest"
             value={newCat}
@@ -684,6 +1191,16 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
         </Button>
         <Button
           small
+          variant="ghost"
+          className="memo-add-close"
+          title={tr("common.close")}
+          aria-label={tr("common.close")}
+          onClick={() => setComposerOpen(false)}
+        >
+          <Icon name="close" />
+        </Button>
+        <Button
+          small
           variant="primary"
           disabled={(!newText.trim() && newImages.length === 0) || busy}
           onClick={() => void addMemo()}
@@ -700,12 +1217,39 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
     </div>
   );
 
+  const addCatRow = (
+    <span className="memo-addcat-row">
+      <button
+        type="button"
+        className="memo-addcat"
+        onClick={() => void addCategory(repoChoices.includes(newCatRepo) ? newCatRepo : "")}
+      >
+        <Icon name="add" /> {tr("memo.add_category")}
+      </button>
+      {repoChoices.length > 0 && (
+        <select
+          className="memo-addcat-repo"
+          aria-label={tr("memo.add_category_where")}
+          value={repoChoices.includes(newCatRepo) ? newCatRepo : ""}
+          onChange={(e) => setNewCatRepo(e.target.value)}
+        >
+          <option value="">{tr("memo.common")}</option>
+          {repoChoices.map((r) => (
+            <option key={r} value={r}>
+              {r}
+            </option>
+          ))}
+        </select>
+      )}
+    </span>
+  );
+
   return (
     <>
       <Section
         id="memos"
         title={tr("memo.title")}
-        icon="checklist"
+        icon="note"
         count={unsent.length}
         actions={actions}
         open={open}
@@ -714,26 +1258,98 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
         {!target && composer}
 
         {memos.length === 0 && cats.length === 0 ? (
-          <div className="pane-empty">{tr("memo.empty")}</div>
+          <>
+            <div className="pane-empty">{tr("memo.empty")}</div>
+            {addCatRow}
+          </>
         ) : (
           <>
             {blocks.map((rb) => (
               <div key={rb.repo} className="memo-repo">
                 {rb.repo && (
-                  <div className="memo-repo-head">
-                    <Icon name="repo" className="memo-repo-ic" />
-                    {repoLabel(rb.repo)}
-                  </div>
+                  <MemoRepoHead repo={rb.repo} label={repoLabel(rb.repo)} onAdd={() => void addCategory(rb.repo)} />
                 )}
                 {rb.groups.map((g) => {
-                  const ids = g.memos.map((m) => m.id);
-                  const allSel = ids.length > 0 && ids.every((id) => sel[id]);
                   const cat = g.catId ? cats.find((c) => c.id === g.catId) : undefined;
                   const dropKey = groupKey(rb.repo, g.category);
                   const collapsed = !!collapsedCats[dropKey];
+                  const queue = cat ? queueByCat.get(cat.id) : undefined;
+                  const isQueue = !!queue || !!cat?.queue;
+                  // Delivered and replaced notes are history, not work: a queue folds them into one line so the
+                  // waiting ones lead. "Needs a look" (unconfirmed) stays in the list because it wants a decision.
+                  // A note being edited stays visible: folding it would unmount the draft.
+                  const folded = isQueue ? g.memos.filter((m) => (m.state === "delivered" || isSuperseded(m)) && m.id !== editing) : [];
+                  const foldedIds = new Set(folded.map((m) => m.id));
+                  const shown = folded.length > 0 ? g.memos.filter((m) => !foldedIds.has(m.id)) : g.memos;
+                  const sentOpen = !!sentOpenCats[dropKey];
+                  // Opening the fold adds the history below the fold line; the waiting notes and the line stay put.
+                  // Newest first, like the Auto-run view's "Ended N".
+                  const history = sentOpen
+                    ? [...folded].sort((a, b) => histTime(b) - histTime(a))
+                    : [];
+                  const visible = [...shown, ...history];
+                  // A select-all covers what is on screen, replaced notes in an open fold included (so the
+                  // fold can be deleted in bulk); a folded one that is not on screen is left out. A replaced
+                  // note is read-only and cannot be sent, so the category's Send skips it.
+                  const ids = visible.map((m) => m.id);
+                  if (cat) catSendIds.current.set(cat.id, visible.filter((m) => !isSuperseded(m)).map((m) => m.id));
+                  const allSel = ids.length > 0 && ids.every((id) => sel[id]);
+                  // Selected rows that are folded away (the fold was closed after ticking them) still count
+                  // in the selection bar. With nothing else on screen the head box drops them; otherwise it
+                  // keeps its ordinary select / unselect meaning for the visible rows.
+                  const hiddenSel = g.memos.some((m) => sel[m.id] && !ids.includes(m.id));
+                  const clearing = allSel || (ids.length === 0 && hiddenSel);
+                  const renderRow = (m: Memo, isHistory = false) => (
+                    <MemoRow
+                      key={m.id}
+                      memo={m}
+                      selected={!!sel[m.id]}
+                      expanded={!!expanded[m.id]}
+                      editing={editing === m.id}
+                      currentCat={g.category}
+                      onToggle={() => toggle(m.id)}
+                      onExpand={() => setExpanded((s) => ({ ...s, [m.id]: true }))}
+                      onCollapse={() => setExpanded((s) => ({ ...s, [m.id]: false }))}
+                      onEdit={() => setEditing(m.id)}
+                      onCancelEdit={() => setEditing(null)}
+                      onSave={(body, category, clearRef, after, startAfter, recipe) => saveEdit(m, body, category, clearRef, after, startAfter, recipe)}
+                      isQueueCategory={(name) => !!cats.find((c) => c.repo === m.repo && c.name === name)?.queue}
+                      recipeAgent={isQueue && (m.state === "held" || m.state === "pending") ? (queue?.agentKind ?? "") : undefined}
+                      afterChoices={isQueue && (m.state === "held" || m.state === "pending") ? afterChoices(g.memos, m) : undefined}
+                      afterPool={g.memos}
+                      onConfirmPrerequisite={isQueue && memosTenant === (tenant ?? "") ? (item) => void confirmPrerequisite(m.id, item) : undefined}
+                      onOpenTidyRuns={
+                        cat && isQueue
+                          ? () => {
+                              setFocusRun(m.tidyRunId ?? "");
+                              setDeliveriesFor(cat.id);
+                            }
+                          : undefined
+                      }
+                      continuationMax={queue?.continuationMax}
+                      onOpenMenu={(e) => openMemoMenu(e, m)}
+                      onOpenKebab={(e) => openMemoMenuBtn(e, m)}
+                      onDragStart={(e) => {
+                        dragMemo.current = m.id;
+                        // Also carry the memo's text so a drop onto a session composer
+                        // inserts it (a copy — the memo stays queued).
+                        setMemoDragData(e.dataTransfer, m);
+                      }}
+                      onDragEnd={() => {
+                        dragMemo.current = null;
+                        setDropCat(null);
+                      }}
+                      onDropBefore={() => {
+                        // History notes are not drop targets: their server position says nothing about the waiting order.
+                        if (dragMemo.current && !isHistory) dropMemoOnMemo(dragMemo.current, m.id);
+                      }}
+                    />
+                  );
+                  const cards = releaseCards(g.memos);
                   return (
                     <div
                       key={g.category || "\x00unfiled"}
+                      data-memo-cat={cat?.id}
                       className={"memo-cat" + (dropCat === dropKey ? " drop" : "")}
                       onDragOver={(e) => {
                         if (dragMemo.current || dragCat.current) {
@@ -754,9 +1370,28 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
                       {/* The header bar toggles the group's fold on click; interactive
                           children (grip, checkbox, name, buttons) stop propagation so they
                           keep their own behaviour. */}
-                      <div
+                      <MemoCatHead
                         className={"memo-cat-head" + (collapsed ? " collapsed" : "")}
                         onClick={() => toggleCollapse(dropKey)}
+                        // The head is the drag handle for reordering categories (the uncategorised bucket has none).
+                        // Not while renaming: a draggable ancestor stops the name field from selecting text.
+                        draggable={!!cat && renameCat !== cat.id}
+                        onDragStart={cat ? (e) => {
+                          if ((e.target as HTMLElement).closest("input")) return;
+                          dragCat.current = cat.id;
+                        } : undefined}
+                        onDragEnd={cat ? () => (dragCat.current = null) : undefined}
+                        onContextMenu={cat ? (e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setCatMenu({ at: { x: e.clientX, y: e.clientY }, catId: cat.id });
+                        } : undefined}
+                        onKeyDown={cat ? (e) => {
+                          if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
+                          e.preventDefault();
+                          const r = (e.currentTarget.querySelector(".memo-cat-more") ?? e.currentTarget).getBoundingClientRect();
+                          setCatMenu({ at: { x: r.left, y: r.bottom + 2, anchor: r }, catId: cat.id });
+                        } : undefined}
                       >
                         <button
                           type="button"
@@ -770,38 +1405,24 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
                         >
                           <Icon name={collapsed ? "chevron-right" : "chevron-down"} />
                         </button>
-                        {cat ? (
-                          <span
-                            className="memo-cat-grip"
-                            draggable
-                            title={tr("memo.reorder_category")}
-                            onClick={(e) => e.stopPropagation()}
-                            onDragStart={() => (dragCat.current = cat.id)}
-                            onDragEnd={() => (dragCat.current = null)}
-                          >
-                            <Icon name="gripper" />
-                          </span>
-                        ) : (
-                          // The uncategorised bucket isn't reorderable/deletable, but keep the grip column so its
-                          // header aligns with the named categories below.
-                          <span className="memo-cat-grip placeholder" aria-hidden="true" />
-                        )}
                         <input
                           type="checkbox"
                           className="memo-cat-check"
                           checked={allSel}
-                          disabled={ids.length === 0}
+                          disabled={ids.length === 0 && !hiddenSel}
                           onClick={(e) => e.stopPropagation()}
                           onChange={() =>
                             setSel((s) => {
                               const n = { ...s };
-                              for (const id of ids) n[id] = !allSel;
+                              // Clearing also drops folded rows that were selected while the fold was open.
+                              const target = clearing ? g.memos.map((m) => m.id) : ids;
+                              for (const id of target) n[id] = !clearing;
                               return n;
                             })
                           }
                         />
                         {cat && renameCat === cat.id ? (
-                          <input
+                          <input {...NO_AUTOFILL}
                             className="memo-cat-rename"
                             defaultValue={cat.name}
                             autoFocus
@@ -827,8 +1448,32 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
                             {catLabel(g.category)}
                           </span>
                         )}
-                        <span className="memo-cat-n">{g.memos.length}</span>
-                        {ids.length > 0 && (
+                        <span className="memo-cat-n">{isQueue ? g.memos.filter(isWaiting).length : g.memos.length}</span>
+                        {isQueue && (() => {
+                          // One badge for the three states; the words stay as its accessible name when the rail is
+                          // narrow enough to show the icon alone.
+                          const b = queue?.paused
+                            ? { cls: " paused", icon: "debug-pause", label: tr("memo.autorun_badge_paused"), title: tr("memo.autorun_badge_paused_title") }
+                            : queue && !queue.enabled
+                              ? { cls: " memo-q-badge--off", icon: "circle-slash", label: tr("memo.autorun_badge_off"), title: tr("memo.autorun_badge_off_title") }
+                              : { cls: "", icon: "play-circle", label: tr("memo.autorun_badge"), title: tr("memo.autorun_badge_title") };
+                          return (
+                            <span className={"memo-q-badge" + b.cls} title={b.title} aria-label={b.label}>
+                              <Icon name={b.icon} />
+                              <span className="memo-q-badge-txt">{b.label}</span>
+                            </span>
+                          );
+                        })()}
+                        {isQueue && (queue?.repoCheck?.state === "differs" || queue?.repoCheck?.state === "invalid") && (() => {
+                          // The last read of the repository's settings file: the settings dialog shows the difference.
+                          const label = tr(queue.repoCheck.state === "differs" ? "memo.repo_badge_differs" : "memo.repo_badge_invalid");
+                          return (
+                            <span className="memo-q-repo" role="img" title={label} aria-label={label}>
+                              <Icon name="git-compare" />
+                            </span>
+                          );
+                        })()}
+                        {!cat && ids.length > 0 && (
                           <button
                             type="button"
                             className="memo-cat-send linkish sm"
@@ -855,54 +1500,68 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
                         {cat && (
                           <button
                             type="button"
-                            className="memo-cat-del"
-                            title={tr("memo.delete_category")}
-                            aria-label={tr("memo.delete_category")}
+                            className="memo-cat-more"
+                            title={tr("memo.cat_menu_btn")}
+                            aria-label={tr("memo.cat_menu_btn")}
+                            aria-haspopup="menu"
                             onClick={(e) => {
                               e.stopPropagation();
-                              void deleteCategory(cat);
+                              const r = e.currentTarget.getBoundingClientRect();
+                              setCatMenu({ at: { x: r.left, y: r.bottom + 2, anchor: r }, catId: cat.id });
                             }}
                           >
-                            <Icon name="trash" />
+                            <Icon name="ellipsis" />
                           </button>
                         )}
-                      </div>
+                      </MemoCatHead>
+
+                      {queue && <MemoQueueNotices queue={queue} busy={resuming} onResume={() => void resume(queue.categoryId)} />}
+
+                      {cat && isQueue && !collapsed && (
+                        <>
+                          <button
+                            type="button"
+                            className="memo-runs-toggle"
+                            aria-expanded={!!runsOpen[cat.id]}
+                            onClick={() => setRunsOpen((o) => ({ ...o, [cat.id]: !o[cat.id] }))}
+                          >
+                            <Icon name={runsOpen[cat.id] ? "chevron-down" : "chevron-right"} />
+                            {tr("memo.d_runs_toggle")}
+                          </button>
+                          {runsOpen[cat.id] && <MemoQueueRuns categoryId={cat.id} onShowAll={() => setDeliveriesFor(cat.id)} />}
+                        </>
+                      )}
 
                       {targetKey === dropKey && composer}
 
+                      {cards.map((c) => (
+                        <MemoReleaseCard
+                          key={c.key}
+                          card={c}
+                          continuationMax={queue?.continuationMax}
+                          busy={releasing === dropKey + "\x00" + c.key}
+                          changedIds={changedIds}
+                          edited={edited}
+                          awaiting={awaiting}
+                          onConfirm={confirmChange}
+                          onRelease={(items) => void release(dropKey + "\x00" + c.key, items)}
+                        />
+                      ))}
+
                       {!collapsed && (
                         <div className="memo-cat-items">
-                          {g.memos.map((m) => (
-                            <MemoRow
-                              key={m.id}
-                              memo={m}
-                              selected={!!sel[m.id]}
-                              expanded={!!expanded[m.id]}
-                              editing={editing === m.id}
-                              currentCat={g.category}
-                              onToggle={() => toggle(m.id)}
-                              onExpand={() => setExpanded((s) => ({ ...s, [m.id]: true }))}
-                              onCollapse={() => setExpanded((s) => ({ ...s, [m.id]: false }))}
-                              onEdit={() => setEditing(m.id)}
-                              onCancelEdit={() => setEditing(null)}
-                              onSave={(body, category) => void saveEdit(m, body, category)}
-                              onOpenMenu={(e) => openMemoMenu(e, m)}
-                              onOpenKebab={(e) => openMemoMenuBtn(e, m)}
-                              onDragStart={(e) => {
-                                dragMemo.current = m.id;
-                                // Also carry the memo's text so a drop onto a session composer
-                                // inserts it (a copy — the memo stays queued).
-                                setMemoDragData(e.dataTransfer, m);
-                              }}
-                              onDragEnd={() => {
-                                dragMemo.current = null;
-                                setDropCat(null);
-                              }}
-                              onDropBefore={() => {
-                                if (dragMemo.current) dropMemoOnMemo(dragMemo.current, m.id);
-                              }}
-                            />
-                          ))}
+                          {shown.map((m) => renderRow(m))}
+                          {folded.length > 0 && (
+                            <button
+                              type="button"
+                              className="memo-sent-fold"
+                              aria-expanded={sentOpen}
+                              onClick={() => setSentOpenCats((s) => ({ ...s, [dropKey]: !s[dropKey] }))}
+                            >
+                              <Icon name={sentOpen ? "chevron-down" : "chevron-right"} /> {tr("memo.sent_fold", { count: folded.length })}
+                            </button>
+                          )}
+                          {history.map((m) => renderRow(m, true))}
                         </div>
                       )}
                     </div>
@@ -911,9 +1570,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
               </div>
             ))}
 
-            <button type="button" className="memo-addcat" onClick={() => void addCategory()}>
-              <Icon name="add" /> {tr("memo.add_category")}
-            </button>
+            {addCatRow}
           </>
         )}
 
@@ -923,11 +1580,45 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
             <Button small variant="ghost" className="memo-selbar-clear" onClick={() => setSel({})}>
               {tr("memo.clear_selection")}
             </Button>
-            <Button small variant="primary" onClick={() => setSendOpen(true)}>
+            <Button small variant="danger" onClick={() => void removeSelected()}>
+              {tr("common.delete")}
+            </Button>
+            <Button small variant="primary" disabled={sendableMemos.length === 0} onClick={() => setSendOpen(true)}>
               {tr("memo.open_send")}
             </Button>
           </div>
         )}
+
+        {catMenu && (() => {
+          const c = cats.find((x) => x.id === catMenu.catId);
+          if (!c) return null;
+          const sendIds = catSendIds.current.get(c.id) ?? [];
+          const q = queueByCat.get(c.id);
+          const isQ = !!q || !!c.queue;
+          // A category that already is a queue stays openable while the tenant blocks new setups: the
+          // dialog still lets the member remove it. Until a settings read has succeeded the dialog would
+          // edit a draft built from defaults, and a save would overwrite an existing queue's setting.
+          const note = !tenantKnown ? tr("memo.q_unread") : tenantKnown && !tenantEnabled && !isQ ? tr("memo.q_tenant_off") : "";
+          return (
+            <CatHeadMenu
+              at={catMenu.at}
+              categoryId={c.id}
+              isQueue={isQ}
+              queue={q}
+              sendCount={sendIds.length}
+              settingsNote={note}
+              onClose={() => setCatMenu(null)}
+              onSend={() => sendGroup(sendIds)}
+              onRunResult={(r) => onRunResult(c.id, r)}
+              onHistory={() => setDeliveriesFor(c.id)}
+              onSettings={() => setSettingsFor(c.id)}
+              onRename={() => setRenameCat(c.id)}
+              finishedCount={clearableOf(c).picked.length}
+              onClearFinished={() => void clearFinished(c)}
+              onDelete={() => void deleteCategory(c)}
+            />
+          );
+        })()}
 
         {memoMenu &&
           createPortal(
@@ -945,16 +1636,81 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
                   </button>
                 </li>
               )}
-              <li>
-                <button type="button" className="ui-menu-item" onClick={() => runMemoMenu(() => setEditing(memoMenu.m.id))}>
-                  <Icon name="edit" /> {tr("memo.edit")}
-                </button>
-              </li>
-              <li>
-                <button type="button" className="ui-menu-item" onClick={() => runMemoMenu(() => sendGroup([memoMenu.m.id]))}>
-                  <Icon name="send" /> {tr("memo.send_one")}
-                </button>
-              </li>
+              {/* A replaced note is read-only: the Control Plane refuses an edit and a send of it. */}
+              {!isSuperseded(memoMenu.m) && (
+                <>
+                  <li>
+                    <button type="button" className="ui-menu-item" onClick={() => runMemoMenu(() => setEditing(memoMenu.m.id))}>
+                      <Icon name="edit" /> {tr("memo.edit")}
+                    </button>
+                  </li>
+                  <li>
+                    <button type="button" className="ui-menu-item" onClick={() => runMemoMenu(() => sendGroup([memoMenu.m.id]))}>
+                      <Icon name="send" /> {tr("memo.send_one")}
+                    </button>
+                  </li>
+                </>
+              )}
+              {menuLive && (() => {
+                const cat = runOneCat(menuLive);
+                if (!cat) return null;
+                const busy = isPressing(cat.id);
+                const why = memoRunNowWhy(menuLive, queueByCat.get(cat.id), Date.now(), (iso) => fmtDateTime(iso));
+                const reason = busy ? tr("memo.run_one_busy") : why ? tr(why.key, why.params) : "";
+                return (
+                  <li>
+                    <button
+                      type="button"
+                      className="ui-menu-item memo-cat-menu-item memo-menu-runone"
+                      role="menuitem"
+                      // aria-disabled, not disabled: the menu's arrow keys skip a native disabled item, so the
+                      // reason would be out of keyboard reach. The click guard below is what stops the press.
+                      aria-disabled={reason ? true : undefined}
+                      title={reason ? tr("memo.run_one_blocked", { why: reason }) : tr("memo.run_one_hint")}
+                      onClick={() => {
+                        if (reason) return;
+                        const id = menuLive.id;
+                        runMemoMenu(() =>
+                          void runMemoNow(cat.id, id).then((r) => {
+                            if (!r) return;
+                            onRunResult(cat.id, r);
+                            // A refusal means the list is behind: read it again so the menu shows the memo's state.
+                            if (r === "failed") bumpMemos();
+                          }),
+                        );
+                      }}
+                    >
+                      <Icon name={busy ? "loading" : "play"} spin={busy} />
+                      <span className="memo-cat-menu-txt">
+                        {tr("memo.run_one")}
+                        {reason && <span className="memo-cat-menu-why">{reason}</span>}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })()}
+              {menuLive && canRunNext(menuLive) && (
+                <li>
+                  <button
+                    type="button"
+                    className="ui-menu-item memo-cat-menu-item memo-menu-runnext"
+                    // Set here: useMenuRoving tags only the items present when the menu opened, and this one can appear later.
+                    role="menuitem"
+                    // aria-disabled, not disabled, as for Run now: the arrow keys skip a native disabled item.
+                    aria-disabled={runNextBusy.has(menuLive.id) ? true : undefined}
+                    onClick={() => {
+                      if (runNextBusy.has(menuLive.id)) return;
+                      runMemoMenu(() => void toggleRunNext(menuLive));
+                    }}
+                  >
+                    <Icon name={runNextBusy.has(menuLive.id) ? "loading" : "arrow-up"} spin={runNextBusy.has(menuLive.id)} />
+                    <span className="memo-cat-menu-txt">
+                      {tr(menuLive.runNext ? "memo.run_next_clear" : "memo.run_next")}
+                      <span className="memo-cat-menu-why">{tr(menuLive.runNext ? "memo.run_next_clear_hint" : "memo.run_next_hint")}</span>
+                    </span>
+                  </button>
+                </li>
+              )}
               {canStartFromMemo(memoMenu.m) && (
                 <li>
                   <button type="button" className="ui-menu-item" onClick={() => {
@@ -983,6 +1739,53 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
                   <Icon name="copy" /> {tr("memo.copy")}
                 </button>
               </li>
+              {menuLive && canStopChain(menuLive) && (
+                <li>
+                  <button
+                    type="button"
+                    className="ui-menu-item memo-cat-menu-item memo-menu-stopchain"
+                    // Set here: useMenuRoving tags only the items present when the menu opened, and this one can appear later.
+                    role="menuitem"
+                    onClick={() => runMemoMenu(() => void stopChain(menuLive))}
+                  >
+                    <Icon name="debug-stop" />
+                    <span className="memo-cat-menu-txt">
+                      {tr("memo.continuation_stop")}
+                      <span className="memo-cat-menu-why">{tr("memo.continuation_stop_title")}</span>
+                    </span>
+                  </button>
+                </li>
+              )}
+              {menuRun && menuRun.memoId === memoMenu.m.id && menuRun.run && (() => {
+                const run = menuRun.run;
+                const checking = run === "loading";
+                const missing = run === "missing";
+                const ok = !checking && !missing && canReturnRun(run);
+                const why = checking ? tr("memo.menu_return_run_checking") : missing ? tr("memo.menu_return_run_missing") : tr("memo.menu_return_run_no");
+                return (
+                  <li>
+                    <button
+                      type="button"
+                      className="ui-menu-item memo-cat-menu-item memo-menu-returnrun"
+                      // Set here: useMenuRoving tags only the items present when the menu opened, and this one appears later.
+                      role="menuitem"
+                      disabled={!ok}
+                      title={ok ? tr("memo.d_return_hint") : why}
+                      onClick={() => {
+                        const m = memoMenu.m;
+                        if (!ok || checking || missing) return;
+                        runMemoMenu(() => void returnMenuRun(m, run));
+                      }}
+                    >
+                      <Icon name="refresh" />
+                      <span className="memo-cat-menu-txt">
+                        {tr("memo.menu_return_run")}
+                        {!ok && <span className="memo-cat-menu-why">{why}</span>}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })()}
               <li className="ui-menu-sep" aria-hidden="true" />
               <li>
                 <button type="button" className="ui-menu-item danger" onClick={() => runMemoMenu(() => void remove(memoMenu.m.id))}>
@@ -994,9 +1797,55 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
           )}
       </Section>
 
+      {settingsFor && (() => {
+        const c = cats.find((x) => x.id === settingsFor);
+        if (!c) return null;
+        return (
+          <MemoQueueSettingsModal
+            key={c.id}
+            categoryId={c.id}
+            categoryName={c.name}
+            repo={c.repo}
+            queue={queueByCat.get(c.id)}
+            tenantEnabled={tenantEnabled}
+            destinations={queues
+              .filter((q) => q.categoryId !== c.id)
+              .map((q) => ({ id: q.categoryId, label: q.repo ? q.repo + " / " + q.category : q.category }))}
+            onClose={() => setSettingsFor(null)}
+            onChanged={bumpMemos}
+          />
+        );
+      })()}
+      {deliveriesFor && (() => {
+        const c = cats.find((x) => x.id === deliveriesFor);
+        if (!c) return null;
+        return (
+          <MemoQueueDeliveriesModal
+            key={c.id}
+            categoryId={c.id}
+            categoryName={c.name}
+            queue={queueByCat.get(c.id)}
+            waiting={pendingCount(memos.filter((m) => m.repo === c.repo && m.category === c.name))}
+            messages={memos.filter((m) => m.repo === c.repo && m.category === c.name)}
+            focusRun={focusRun}
+            slotsFull={slotsFullFor}
+            onClose={() => {
+              setDeliveriesFor(null);
+              setSlotsFullFor(false);
+              setFocusRun("");
+            }}
+            onFired={bumpMemos}
+            onUndone={bumpMemos}
+            onResume={() => resume(c.id)}
+          />
+        );
+      })()}
       {tidy && (
         <MemoTidyModal
           memos={tidy}
+          categories={cats}
+          allMemos={memos}
+          onReload={bumpMemos}
           onClose={() => setTidy(null)}
           onDone={() => {
             setTidy(null);
@@ -1004,20 +1853,55 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
           }}
         />
       )}
-      {sendOpen && selectedMemos.length > 0 && (
+      {sendOpen && (sendableMemos.length > 0 || sendHoldsUnknown) && (
         <SendMemoModal
-          memos={selectedMemos}
+          memos={sendableMemos}
+          onHoldsUnknown={setSendHoldsUnknown}
           onClose={() => setSendOpen(false)}
           onSent={() => {
             setSel({});
             setSendOpen(false);
             bumpMemos();
           }}
+          onProgress={bumpMemos}
         />
       )}
     </>
   );
 });
+
+/** Counts toward an auto-run category's number: a memo still waiting, not started, delivered or replaced. */
+const isWaiting = (m: Memo): boolean => !["claimed", "delivered", "unconfirmed", "superseded"].includes(m.state ?? "");
+
+/** Category head. Publishes its height on `.memo-cat` as `--memo-cat-head-h` so the open fold line pins
+ *  directly below it however tall the head grows (larger text, wrapping). */
+function MemoCatHead(props: ComponentProps<"div">) {
+  const ref = usePublishedHeight<HTMLDivElement>("--memo-cat-head-h");
+  return <div {...props} ref={ref} />;
+}
+
+/** Repo row of the queue. Publishes its height on `.memo-repo` as `--memo-repo-head-h` so the
+ *  pinned category rows (memo.css) sit directly below it, wrapped or not. Rendered only for a
+ *  named repo; without it the variable stays unset and the offset falls back to 0. */
+function MemoRepoHead({ repo, label, onAdd }: { repo: string; label: string; onAdd: () => void }) {
+  const tr = useT();
+  const ref = usePublishedHeight<HTMLDivElement>("--memo-repo-head-h");
+  return (
+    <div className="lp-group-head memo-repo-head" ref={ref}>
+      <Icon name="repo" className="lp-group-head-ic" />
+      <span className="memo-repo-name">{label}</span>
+      <button
+        type="button"
+        className="memo-repo-add"
+        title={tr("memo.add_category_to_repo", { repo: label })}
+        aria-label={tr("memo.add_category_to_repo", { repo: label })}
+        onClick={onAdd}
+      >
+        <Icon name="add" />
+      </button>
+    </div>
+  );
+}
 
 function dedupeGroups(groups: { repo: string; category: string }[]): { repo: string; category: string }[] {
   const seen = new Set<string>();
@@ -1029,7 +1913,13 @@ function dedupeGroups(groups: { repo: string; category: string }[]): { repo: str
   });
 }
 
-// One memo row: collapsed to 2 lines, click to expand full text, click again to edit.
+/** A refused save: the Control Plane's code and the words to show. */
+interface SaveRefusal {
+  code: string;
+  text: string;
+}
+
+// One memo row: collapsed to 1 line, click to expand full text, click again to edit.
 interface MemoRowProps {
   memo: Memo;
   selected: boolean;
@@ -1041,13 +1931,35 @@ interface MemoRowProps {
   onCollapse: () => void;
   onEdit: () => void;
   onCancelEdit: () => void;
-  onSave: (body: string, category: string) => void;
+  /** after is the notes it waits for when the member changed them, absent otherwise. */
+  /** after and startAfter are sent only when the member changed them (absent keeps them). */
+  onSave: (body: string, category: string, clearRef: boolean, after?: string[], startAfter?: string, recipe?: Partial<RecipeDraft>) => Promise<SaveRefusal | null>;
+  /** The category's own agent when the note may carry a run recipe of its own (a held or waiting note
+   *  of an auto-run category; "" when its settings are not read); absent elsewhere. */
+  recipeAgent?: string;
+  /** Whether a category name (as typed in the edit) is an auto-run category of this note's repo. */
+  isQueueCategory?: (name: string) => boolean;
+  /** The notes of its auto-run category it may wait for; absent outside one, or once it has run. */
+  afterChoices?: { id: string; label: string }[];
+  /** The notes of the category as loaded, to name a prerequisite by its text and state. */
+  afterPool?: Memo[];
+  onConfirmPrerequisite?: (item: MemoAfterItem) => void;
+  /** Opens the run history of this note's category; absent outside an auto-run category. */
+  onOpenTidyRuns?: () => void;
+  /** The category's follow-up allowance, for "follow-up K of M". */
+  continuationMax?: number;
   onOpenMenu: (e: RMouseEvent) => void;
   onOpenKebab: (e: RMouseEvent) => void;
   onDragStart: (e: RDragEvent) => void;
   onDragEnd: () => void;
   onDropBefore: () => void;
 }
+
+/** Sort key of a history note: sent time, else created time; an unparsable stamp sorts last. */
+const histTime = (m: Memo): number => {
+  const t = Date.parse(m.sentAt || m.createdAt);
+  return Number.isFinite(t) ? t : -Infinity;
+};
 
 function MemoRow(props: MemoRowProps) {
   const { memo: m, selected, expanded, editing, currentCat } = props;
@@ -1056,28 +1968,180 @@ function MemoRow(props: MemoRowProps) {
   const [dragOver, setDragOver] = useState(false);
   const [body, setBody] = useState(m.body);
   const [cat, setCat] = useState(currentCat);
+  // The member asked to drop the note's reference; it is sent with the save, not before.
+  const [clearRef, setClearRef] = useState(false);
+  const [after, setAfter] = useState<string[]>(m.after ?? []);
+  const [afterBase, setAfterBase] = useState<string[]>(m.after ?? []);
+  // The start time as the datetime-local input holds it, a wall time of the member's time zone, and
+  // what it held when the edit began: a list refresh that brings a time set elsewhere must not read
+  // as the member clearing it.
+  // The zone is fixed when the edit begins, so a change of the setting meanwhile cannot move the
+  // instant the field shows.
+  const [startZone, setStartZone] = useState(effectiveTimeZone);
+  const [start, setStart] = useState(() => startAfterInputValue(m.startAfter, startZone));
+  const [startBase, setStartBase] = useState(start);
+  const [startBad, setStartBad] = useState(false);
+  // The last refusal of a save; the editor stays open with the draft until a save goes through.
+  const [refusal, setRefusal] = useState<SaveRefusal | null>(null);
+  const [saving, setSaving] = useState(false);
+  // An answer applies only to the edit it was sent for: a cancel and re-edit while the request is out
+  // must neither be closed nor overwritten by it.
+  const editGen = useRef(0);
+  const savingRef = useRef(false);
+  const editingNow = useRef(editing);
+  editingNow.current = editing;
+  const ref = memoReference(m);
+  // The notes on offer, then every chosen one that is no longer on offer (deleted, moved, replaced,
+  // kept past the list's window, or gone while the editor was open): those stay visible as chips so
+  // they can be removed, and stay in the list so that no save can drop them. What was last seen of
+  // such a note names it when the Control Plane has nothing to say about it.
+  const seenRef = useRef(new Map<string, AfterOption>());
+  // Only an open editor builds the list (and only it looks notes up): every row of a busy category
+  // would otherwise pay for it on each draw.
+  const afterOptions: AfterOption[] | undefined =
+    editing && props.afterChoices
+      ? (() => {
+          const byId = new Map((props.afterPool ?? []).map((x) => [x.id, x]));
+          const offeredIds = new Set(props.afterChoices.map((c) => c.id));
+          const offered = props.afterChoices.map((c): AfterOption => {
+            const o = { ...c, offered: true, memo: byId.get(c.id) };
+            // Kept only for a chosen note, which is the one that can leave the list under the member.
+            if (after.includes(c.id)) seenRef.current.set(c.id, o);
+            return o;
+          });
+          const rest = [...new Set([...(m.after ?? []), ...after])]
+            .filter((id) => !offeredIds.has(id))
+            .map((id): AfterOption => {
+              const st = m.afterStatus?.find((a) => a.id === id);
+              const seen = seenRef.current.get(id);
+              return {
+                id,
+                label: st?.label || seen?.label || id,
+                offered: false,
+                memo: byId.get(id) ?? seen?.memo,
+                // Without a word from the Control Plane, a note seen on offer that is gone now: the
+                // save would be refused, so the chip says so.
+                why: st ? afterItemWords(st) : seen ? (refusal?.code === "memo_after_invalid" ? "memo.after_refused" : "memo.after_gone") : undefined,
+              };
+            });
+          return [...offered, ...rest];
+        })()
+      : undefined;
+  // Sent only when it differs from what is stored, so a plain text edit never touches it.
+  // The baseline is the choice when the edit began, so a refresh that brings another device's change
+  // is neither sent back as if it were ours nor reordered; the picker keeps the draft in the
+  // category's order, which is the order a changed choice is sent in.
+  // Serialised with the list as it is at the save: the category's order may have moved while the
+  // editor was open (two notes made in the same second swap places), and the chips follow it.
+  const afterChanged = (): string[] | undefined =>
+    after.length === afterBase.length && after.every((id) => afterBase.includes(id))
+      ? undefined
+      : afterOptions
+        ? afterOptions.map((o) => o.id).filter((id) => after.includes(id))
+        : after;
+  // Sent only when the member changed the field, so an untouched one never re-sends a stored time
+  // (which may have passed, and the Control Plane would then clear it) nor clears one set elsewhere.
+  const save = async () => {
+    if (savingRef.current) return;
+    const startAfter = start === startBase ? undefined : startAfterFromInput(start, startZone);
+    if (startAfter === null) {
+      setStartBad(true);
+      return;
+    }
+    // Only the recipe fields the member changed, so a text edit never rewrites them.
+    // A move out of every auto-run category drops the recipe at the Control Plane, and a recipe sent
+    // there would be refused, so it is not sent.
+    const recipeChange = props.recipeAgent === undefined || !recipeApplies ? {} : recipePatch(recipeBase, recipe);
+    const gen = editGen.current;
+    savingRef.current = true;
+    setSaving(true);
+    const answer = await props.onSave(body, cat, clearRef, afterChanged(), startAfter, Object.keys(recipeChange).length > 0 ? recipeChange : undefined);
+    if (gen !== editGen.current) return;
+    savingRef.current = false;
+    setSaving(false);
+    setRefusal(answer);
+    // The draft cannot change while the request is out (the editor is locked), so what was sent is
+    // what is stored and the editor can close.
+    if (!answer && editingNow.current) props.onCancelEdit();
+    else requestAnimationFrame(() => taRef.current?.focus());
+  };
+  // The recipe as it was when the edit began is the baseline: a refresh that brings another device's
+  // change must neither be overwritten by a save of the text nor discard what is being typed.
+  const [recipe, setRecipe] = useState<RecipeDraft>(() => recipeDraftOf(m));
+  const [recipeBase, setRecipeBase] = useState<RecipeDraft>(() => recipeDraftOf(m));
+  const recipeApplies = props.isQueueCategory ? props.isQueueCategory(cat.trim()) : true;
   const taRef = useRef<HTMLTextAreaElement>(null);
-  useAutosizeTextarea(taRef, body);
+  useAutosizeTextarea(taRef, body, editing);
 
   useEffect(() => {
     if (editing) {
       setBody(m.body);
       setCat(currentCat);
+      setClearRef(false);
       requestAnimationFrame(() => {
         const ta = taRef.current;
-        if (ta) {
+        // Not taken back from a field the member already moved on to inside the editor.
+        const elsewhere = document.activeElement;
+        if (ta && !(elsewhere && elsewhere !== ta && ta.closest(".memo-edit")?.contains(elsewhere))) {
           ta.focus();
           ta.setSelectionRange(ta.value.length, ta.value.length);
         }
       });
     }
   }, [editing, m.body, currentCat]);
+  // The start time's draft and zone are taken once, when the edit begins: a refresh of the note
+  // while it is open (its text changed elsewhere) must not drop what the member typed, nor move it
+  // to another zone. The time it brings is not lost: the field is sent only when changed.
+  useEffect(() => {
+    if (!editing) return;
+    const zone = effectiveTimeZone();
+    setStartZone(zone);
+    setStart(startAfterInputValue(m.startAfter, zone));
+    setStartBase(startAfterInputValue(m.startAfter, zone));
+    setStartBad(false);
+    setRefusal(null);
+    editGen.current++;
+    savingRef.current = false;
+    setSaving(false);
+    setAfter(m.after ?? []);
+    setAfterBase(m.after ?? []);
+    setRecipe(recipeDraftOf(m));
+    setRecipeBase(recipeDraftOf(m));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only the start of an edit resets it
+  }, [editing]);
+
+  // Any change of the draft retires the refusal shown for the one before it.
+  useEffect(() => {
+    setRefusal(null);
+  }, [body, cat, clearRef, after, start, recipe]);
 
   if (editing) {
     return (
       <div className="memo-row editing">
+        {/* Locked while a save is out: text typed meanwhile would be neither sent nor kept once the saved
+            memo is reloaded. */}
+        <fieldset className="memo-edit-lock" disabled={saving}>
         <div className="memo-edit">
-          <textarea
+          {ref && (
+            <div className="memo-edit-ref">
+              {clearRef ? (
+                <div className="memo-ref-removing">
+                  <span>{tr("memo.ref_remove_pending", { key: ref.key })}</span>
+                  <Button small variant="ghost" onClick={() => setClearRef(false)}>
+                    {tr("memo.ref_keep")}
+                  </Button>
+                </div>
+              ) : (
+                <>
+                  <MemoReferenceLink reference={ref} />
+                  <Button small variant="ghost" onClick={() => setClearRef(true)}>
+                    {tr("memo.ref_remove")}
+                  </Button>
+                </>
+              )}
+            </div>
+          )}
+          <textarea {...NO_AUTOFILL}
             ref={taRef}
             className="memo-edit-text"
             value={body}
@@ -1093,37 +2157,158 @@ function MemoRow(props: MemoRowProps) {
               const submitWithKey = settings.mirrorSend !== "enter" ? mod : !e.shiftKey && !mod;
               if (submitWithKey) {
                 e.preventDefault();
-                props.onSave(body, cat);
+                void save();
               }
             }}
           />
           <div className="memo-edit-row">
-            <input
+            <input {...NO_AUTOFILL}
               className="memo-edit-cat"
               list="memo-cat-suggest"
               value={cat}
               placeholder={tr("memo.category_ph")}
               onChange={(e) => setCat(e.target.value)}
             />
-            <Button small variant="primary" onClick={() => props.onSave(body, cat)}>
+            <Button small variant="primary" disabled={saving} onClick={() => void save()}>
               {tr("memo.save")}
             </Button>
             <Button small variant="ghost" onClick={props.onCancelEdit}>
               {tr("common.cancel")}
             </Button>
           </div>
+          {props.recipeAgent !== undefined && (
+            <MemoRecipeFields value={recipe} onChange={setRecipe} categoryAgent={props.recipeAgent} dropped={!recipeApplies} />
+          )}
+          {afterOptions && (
+            <fieldset className="memo-edit-after">
+              <legend>{tr("memo.after_edit_label")}</legend>
+              {afterOptions.length === 0 ? (
+                <div className="memo-edit-hint">{tr("memo.after_edit_none")}</div>
+              ) : (
+                <>
+                  <MemoAfterPicker options={afterOptions} value={after} onChange={setAfter} onEscape={props.onCancelEdit} />
+                  <div className="memo-edit-hint">{tr("memo.after_edit_hint")}</div>
+                </>
+              )}
+            </fieldset>
+          )}
+          {/* Offered where the prerequisites are: a note of a queue that is held or waiting. */}
+          {afterOptions && (
+            <fieldset className="memo-edit-start">
+              <legend>{tr("memo.start_edit_label")}</legend>
+              <div className="memo-edit-start-row">
+                <input
+                  type="datetime-local"
+                  className="memo-edit-start-input"
+                  aria-label={tr("memo.start_edit_label")}
+                  value={start}
+                  onChange={(e) => {
+                    setStart(e.target.value);
+                    setStartBad(false);
+                  }}
+                />
+                {start && (
+                  <Button
+                    small
+                    variant="ghost"
+                    onClick={() => {
+                      setStart("");
+                      setStartBad(false);
+                    }}
+                  >
+                    {tr("memo.start_clear")}
+                  </Button>
+                )}
+              </div>
+              {startBad && (
+                <div className="memo-edit-after-why" role="alert">
+                  {tr("memo.start_invalid")}
+                </div>
+              )}
+              <div className="memo-edit-hint">{tr("memo.start_edit_hint", { zone: startZone })}</div>
+            </fieldset>
+          )}
+          {refusal && (
+            <div className="memo-edit-after-why" role="alert">
+              {refusal.text}
+            </div>
+          )}
           <div className="memo-edit-hint">{m.kind === "file" ? tr("memo.edit_hint_file") : tr("memo.edit_hint")}</div>
         </div>
+        </fieldset>
       </div>
     );
   }
 
+  const stateWords = memoStateWords(m.state);
+  const originWords = memoOriginWords(m);
+  const marks = tidyMarks(m);
+  const replaced = isSuperseded(m);
   const isLong = (m.body || "").length > 60 || (m.body || "").includes("\n");
+  // The Control Plane sends the mark only on a waiting note; a stale list must not show it on one that ran.
+  const runNext = !!m.runNext && (m.state === "pending" || m.state === "held") && !m.deliveryId;
+  const metaNode = (stateWords || originWords || marks.length > 0 || hasRecipe(m) || runNext) && (
+    <div className="memo-qmeta">
+      {stateWords && (
+        <span className={"memo-qstate s-" + m.state} title={tr(stateWords.title)}>
+          {tr(stateWords.label)}
+        </span>
+      )}
+      {runNext && (
+        <span className="memo-qorigin memo-qrunnext" title={tr("memo.run_next_badge_title")}>
+          <Icon name="arrow-up" /> {tr("memo.run_next_badge")}
+        </span>
+      )}
+      {originWords && (
+        <span className="memo-qorigin">
+          <MemoProducerText k={originWords.key} name={originWords.name ?? ""} link={m.provenance === "workspace" && !!originWords.name} />
+        </span>
+      )}
+      <MemoRecipeBadge memo={m} />
+      {m.state === "pending" && m.releasedBy === "setting" && (
+        <span className="memo-qorigin" title={tr("memo.accepted_by_setting_title")}>
+          {tr("memo.accepted_by_setting")}
+        </span>
+      )}
+      {m.releasedBy === "continuation" && (m.state === "pending" || m.state === "delivered") && (
+        <span className="memo-qorigin" title={tr("memo.continuation_title")}>
+          {(m.chainSeq ?? 0) === 0
+            ? tr("memo.continuation_badge_plain")
+            : (props.continuationMax ?? 0) >= m.chainSeq! && (props.continuationMax ?? 0) > 0
+              ? tr("memo.continuation_badge_of", { seq: m.chainSeq!, max: props.continuationMax! })
+              : tr("memo.continuation_badge", { seq: m.chainSeq! })}
+        </span>
+      )}
+      {releasedByTidy(m) && (
+        <span className="memo-qorigin" title={tr("memo.released_by_tidy_title")}>
+          {tr("memo.released_by_tidy")}
+        </span>
+      )}
+      {marks.map((k) => (
+        <span key={k.key} className="memo-qorigin memo-qtidy" title={k.title ? tr(k.title) : undefined}>
+          {tr(k.key, k.params)}
+        </span>
+      ))}
+      {replaced && props.onOpenTidyRuns && (
+        <button
+          type="button"
+          className="linkish memo-qtidy-link"
+          title={tr("memo.tidy_replaced_title")}
+          onClick={(e) => {
+            e.stopPropagation();
+            props.onOpenTidyRuns!();
+          }}
+        >
+          {tr("memo.tidy_replaced_link")}
+        </button>
+      )}
+    </div>
+  );
   return (
     <div
       className={
         "memo-row" +
-        (selected ? " sel" : "") +
+        (selected ? " memo-row--sel" : "") +
         (m.sentAt ? " sent" : "") +
         (expanded ? " exp" : "") +
         (dragOver ? " dragover" : "")
@@ -1143,7 +2328,7 @@ function MemoRow(props: MemoRowProps) {
     >
       <span
         className="memo-grip"
-        draggable
+        draggable={!replaced}
         title={tr("memo.reorder_memo")}
         onDragStart={props.onDragStart}
         onDragEnd={props.onDragEnd}
@@ -1156,7 +2341,7 @@ function MemoRow(props: MemoRowProps) {
         onClick={(e) => {
           if ((e.target as HTMLElement).closest("code")) return;
           if (!expanded) props.onExpand();
-          else props.onEdit();
+          else if (!replaced) props.onEdit();
         }}
       >
         {m.origin && (
@@ -1164,13 +2349,25 @@ function MemoRow(props: MemoRowProps) {
             <Icon name="inbox" /> {tr("inbox.memo_origin", { who: m.origin.sender })}
           </span>
         )}
+        {/* A file note shows its path instead; the server flush ignores a reference on one, and the
+            Console never attaches one. The edit view and the approval card still show it, so a
+            reference that reached it through the token face is never hidden where it is approved. */}
+        {ref && m.kind !== "file" && <MemoReferenceLink reference={ref} trailing={metaNode} inApp />}
         {m.kind === "file" ? (
           <>
             <code className="memo-ref">{m.refPath}</code>
-            {m.body && <div className="memo-comment memo-text">{m.body}</div>}
+            {m.body && (
+              <div className="memo-comment memo-text" title={isLong && !expanded ? tr("memo.expand_memo") : undefined}>
+                {m.body}
+              </div>
+            )}
           </>
         ) : (
-          m.body && <div className="memo-text">{m.body}</div>
+          m.body && (
+            <div className="memo-text" title={isLong && !expanded ? tr("memo.expand_memo") : undefined}>
+              {m.body}
+            </div>
+          )
         )}
         {m.attachments && m.attachments.length > 0 && (
           <div className="memo-row-thumbs" onClick={(e) => e.stopPropagation()}>
@@ -1179,9 +2376,70 @@ function MemoRow(props: MemoRowProps) {
             ))}
           </div>
         )}
-        {(m.sentAt || isLong) && (
+        {/* Without a reference line to ride on, state and producer stay below the body. */}
+        {!(ref && m.kind !== "file") && metaNode}
+        {m.state === "held" && m.heldReason?.reason === "deferred" && (
+          <div className="memo-after-held memo-deferred" title={(m.deferReasons ?? []).map((r) => r.reason).join("\n") || undefined}>
+            {tr("memo.defer_held", { count: m.deferCount ?? 0 })}
+            {(m.deferReasons ?? []).map((r, i) => (
+              <span key={i} className="memo-deferred-reason">
+                {r.reason}
+              </span>
+            ))}
+          </div>
+        )}
+        {scheduledUntil(m) && <div className="memo-scheduled">{tr("memo.start_until", { at: fmtStartAfter(scheduledUntil(m)!) })}</div>}
+        {deferredUntil(m) && (
+          <div className="memo-deferred" title={(m.deferReasons ?? []).at(-1)?.reason || undefined}>
+            {tr("memo.defer_until", { at: fmtDateTime(deferredUntil(m)!) })}
+            {(m.deferReasons ?? []).length > 0 && <span className="memo-deferred-reason">{(m.deferReasons ?? []).at(-1)!.reason}</span>}
+          </div>
+        )}
+        {m.state === "held" && continuationHeldKey(m.heldReason?.reason) && (
+          <div className="memo-after-held">{tr("memo.continuation_held", { why: tr(continuationHeldKey(m.heldReason?.reason)!) })}</div>
+        )}
+        {m.state === "held" && heldRecipeKey(m.heldReason?.reason) && (
+          <div className="memo-after-held">{tr(heldRecipeKey(m.heldReason?.reason)!)}</div>
+        )}
+        {m.state === "held" && m.heldReason && m.heldReason.reason !== "deferred" && !continuationHeldKey(m.heldReason.reason) && !heldRecipeKey(m.heldReason.reason) && (
+          <div className="memo-after-held">
+            {m.afterStatus?.some((a) => a.id === m.heldReason!.after && a.state === "satisfied")
+              ? tr("memo.after_confirm_approve")
+              : tr("memo.after_held", {
+                  label: m.afterStatus?.find((a) => a.id === m.heldReason!.after)?.label || m.heldReason.after,
+                  reason: tr(afterItemWords({ state: "failed", reason: m.heldReason.reason })),
+                })}
+          </div>
+        )}
+        {m.afterStatus && m.afterStatus.length > 0 && (
+          <div className="memo-after" title={tr("memo.after_title")}>
+            <span className="memo-after-head">{tr("memo.after_label")}</span>
+            {m.afterStatus.map((a) => (
+              <span key={a.id} className={"memo-after-item a-" + a.state}>
+                {a.label || a.id}: {tr(afterItemMessage(a).key, afterItemMessage(a).params)}
+                {props.onConfirmPrerequisite && a.confirmDeliveryId && (
+                  <>
+                    {" "}
+                    <button
+                      type="button"
+                      className="linkish"
+                      aria-label={tr("memo.after_confirm_named", { label: a.label || a.id })}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        props.onConfirmPrerequisite?.(a);
+                      }}
+                    >
+                      {tr("memo.after_confirm")}
+                    </button>
+                  </>
+                )}
+              </span>
+            ))}
+          </div>
+        )}
+        {((m.sentAt && !stateWords) || (isLong && expanded)) && (
           <div className="memo-meta">
-            {m.sentAt && <span className="memo-sent-tag">{tr("memo.sent_tag")}</span>}
+            {m.sentAt && !stateWords && <span className="memo-sent-tag">{tr("memo.sent_tag")}</span>}
             {isLong &&
               (expanded ? (
                 // Expanding is a click on the body, but a second one edits — without this
@@ -1197,9 +2455,7 @@ function MemoRow(props: MemoRowProps) {
                 >
                   <Icon name="fold" /> {tr("memo.collapse_hint")}
                 </button>
-              ) : (
-                <span className="memo-more">{tr("memo.expand_hint")}</span>
-              ))}
+              ) : null)}
           </div>
         )}
       </div>

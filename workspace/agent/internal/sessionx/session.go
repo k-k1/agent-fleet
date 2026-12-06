@@ -11,7 +11,9 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fleetgraph"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/watch"
 )
 
 // recordFleetGraphBirth appends the fleet graph's birth line for a session that was just
@@ -93,24 +95,44 @@ func stoppedResumable(m session.Meta) bool {
 func wireArchivedRow(m session.Meta) session.Session {
 	return session.Session{
 		Name: m.Name, Tmux: session.TmuxName(m.Name), Dir: m.Dir, Subdir: m.Subdir, Kind: m.Kind, Driver: m.Driver,
-		Repo: m.Repo, Title: m.Title, TitleSetBy: m.TitleSetBy,
+		Repo: m.Repo, Space: spacex.FolderOf(m.Dir), Place: m.Place.Clone(), Title: m.Title, TitleSetBy: m.TitleSetBy,
 		Display: session.Display(m), Color: m.Color, Label: m.Label,
 		Started: startedLabel(m), CreatedAt: m.CreatedAt, Branch: m.Branch,
 		Resumable: stoppedResumable(m),
 		Locked:    m.Locked, Archived: m.Archived, ArchivedAt: m.ArchivedAt,
-		Origin: session.OriginOf(m), OriginSession: m.OriginSession,
+		Origin: session.OriginOf(m), OriginSession: m.OriginSession, ScheduleID: m.ScheduleID, QueueCategoryID: m.QueueCategoryID,
+		QueueDelivery: m.QueueDelivery,
 	}
+}
+
+// selectedModelOf is the model the card falls back to, for the kinds whose answers record the
+// model themselves (agents.AnswerReader). It is not relayed for the others: their cards name a
+// model from the context reading as before, and a fallback label there would change every
+// existing card for no answer to compare it with.
+func selectedModelOf(m session.Meta) string {
+	if _, ok := AgentOf(m.Kind).(agents.AnswerReader); !ok {
+		return ""
+	}
+	return m.Model
 }
 
 // wireSession builds the API representation from a meta and liveness.
 func wireSession(m session.Meta, alive bool) session.Session {
 	started := startedLabel(m)
+	// Read before the live state: a message delivered while this row is built is then either
+	// still seen here, or its /input has returned, and /input records the turn it started before
+	// it returns, so the state below reads busy. Read after it, an idle from before the delivery
+	// and an empty spool from after it would make one row that shows neither (#5270).
+	pendingPeers := pendingPeersOf(m.Name)
 	// The live-dependent fields (state / remote URL / context / resumable / bg-busy)
 	// diverge by kind — the agent computes them (see WireLive per implementation).
 	if alive {
 		reconcileInputDelivery(m)
 	}
 	li := AgentOf(m.Kind).WireLive(m, alive)
+	if alive && li.State == "idle" {
+		li.BackgroundBusy, li.BackgroundBusyReason = withAwaitedTurn(m, li.BackgroundBusy, li.BackgroundBusyReason)
+	}
 	// The overview card's usage facts, for the kinds whose WireLive does not read them itself
 	// (overview_facts.go). A field the agent did fill wins: lcpp knows its window exactly.
 	f := overviewFactsFor(m, alive)
@@ -130,29 +152,38 @@ func wireSession(m session.Meta, alive bool) session.Session {
 	if alive {
 		recordPolledTurnEnd(m, li.State)
 	}
+	turnEndAt, turnEndReason := status.LatestTurnEnd(session.UUID(m.Dir, m.Name))
+	if !queueTurnFailureCounts(m) {
+		turnEndReason = ""
+	}
 	s := session.Session{
-		Route: m.Route.Clone(),
-		Name:  m.Name, Tmux: session.TmuxName(m.Name), Dir: m.Dir, Subdir: m.Subdir, Kind: m.Kind, Driver: m.Driver,
-		Repo: m.Repo, WorkingCopyID: gitx.WorkingCopyID(m.Dir), Title: m.Title, TitleSetBy: m.TitleSetBy,
+		Route: m.Route.Clone(), LaunchRoute: m.LaunchRoute.Clone(),
+		Name: m.Name, Tmux: session.TmuxName(m.Name), Dir: m.Dir, Subdir: m.Subdir, Kind: m.Kind, Driver: m.Driver,
+		Repo: m.Repo, Space: spacex.FolderOf(m.Dir), Place: m.Place.Clone(), WorkingCopyID: gitx.WorkingCopyID(m.Dir), Title: m.Title, TitleSetBy: m.TitleSetBy,
+		SSM:           session.SSMTargetOf(m),
 		PlanReviewers: planReviewersOrEmpty(m.PlanReviewers),
 		Display:       session.Display(m), Color: m.Color, Label: m.Label,
 		Started: started, CreatedAt: m.CreatedAt, Branch: m.Branch,
 		RemoteUrl: li.RemoteURL, State: li.State, Alive: alive, Resumable: li.Resumable,
 		BackgroundBusy: li.BackgroundBusy, BackgroundBusyReason: li.BackgroundBusyReason,
 		Context: li.Context, LastSay: li.LastSay, TokenSpends: li.TokenSpends,
+		LastAnswerAt: f.answerAt, LastAnswerModel: f.answerModel, SelectedModel: selectedModelOf(m),
 		Locked: m.Locked, Archived: m.Archived,
 		KeepAwakeUntil: m.KeepAwakeUntil, StopAfterTurnAt: stopArmVisible(m),
 		SpendCapUSD: m.SpendCapUSD, SpendCapHitAt: m.SpendCapHitAt,
-		LastTurnEndAt: lastTurnEndAt(m),
+		LastTurnEndAt: turnEndAt, LastTurnEndReason: turnEndReason,
+		// A queue run's hand-back is dropped when a turn of its tree started after the call
+		// (ADR 0137, addendum 2026-11-19, part B).
+		LastTurnStartAt: status.LastTurnStart(session.UUID(m.Dir, m.Name)),
 		// The list's own reason for an idle that is not a turn end (status.InputNotDelivered).
 		InputNotDelivered: alive && status.InputNotDelivered(session.UUID(m.Dir, m.Name)),
 		// Origin / OriginSession ride the wire so a caller outside this process can answer
 		// "is this one of MY children" without reading metas off disk (ADR 0073): the MCP
 		// server's steering gate and per-parent budget, and the Console's mirror attribution
 		// for a spawned session's first turn.
-		Origin: session.OriginOf(m), OriginSession: m.OriginSession,
+		Origin: session.OriginOf(m), OriginSession: m.OriginSession, ScheduleID: m.ScheduleID, QueueCategoryID: m.QueueCategoryID,
 		Studio: m.Studio, InitialPromptState: m.InitialPromptState, InitialPromptReason: m.InitialPromptReason,
-		Moving: m.Moving, MovedTo: m.MovedTo,
+		Moving: m.Moving, MovedTo: m.MovedTo, Retired: m.RetiredAt != "", QueueDelivery: m.QueueDelivery,
 		// An outstanding handoff proposal is work this session has already described and
 		// handed on, and it is the row's only trace: the card lives in the mirror and nothing
 		// notifies. Read for stopped rows as well — a folded session with an unlaunched
@@ -182,13 +213,41 @@ func wireSession(m session.Meta, alive bool) session.Session {
 			s.RateLimitResumeAt = at
 		}
 	}
-	if !alive && rateLimitWatched(m) {
-		s.RateLimitResumeAt = rateLimitBookedAt(m, time.Now())
+	// A queue run that stopped on a quota refusal must read limited before the sweep opened an
+	// episode: an idle read is taken for a finished run and closes it (control-plane
+	// memoSessionLimit). Same AtLimit the sweep asks, so the list and the sweep cannot disagree.
+	if alive && s.State == "idle" && m.QueueDelivery != "" && rateLimitWatched(m) {
+		if tr, ok := usageLimitTraits(m); ok && tr.ListProbe && tr.AtLimit != nil {
+			if kind, atLimit := tr.AtLimit(m); atLimit {
+				// The kind decides the state as rateLimitWaiting does: a spend limit is no wait.
+				s.State = agents.StateLimited
+				if kind == agents.LimitSpend {
+					s.State = agents.StateSpendLimit
+				}
+			}
+		}
 	}
+	if !alive && rateLimitWatched(m) {
+		now := time.Now()
+		episode, limit := currentRateLimitEpisode(m, now)
+		s.StoppedLimit = limit
+		// A candidate resume time without a scheduler booking is no promise to restart.
+		if limit == agents.StateLimited && episode.ScheduleID != "" {
+			s.RateLimitResumeAt = futureInstant(episode.ResumeAt, now)
+		}
+	}
+	fillWakers(&s, m)
+	s.PendingPeers = pendingPeers
+	fillQueueTurn(&s, m)
 	fillStateSince(&s, m, realSinceProbes)
 	fillBackgroundSince(&s, time.Now())
 	if alive {
-		fillProgress(&s, m, realProgressProbes)
+		if li.UsageLimitWait {
+			// The live footer confirms a wait even when the pane is unchanged for hours.
+			s.ProgressAt = time.Now().Format(time.RFC3339)
+		} else {
+			fillProgress(&s, m, realProgressProbes)
+		}
 	}
 	// When the login in force was written. Sent for a stopped session too: the mirror of a
 	// session that died on an expired login is exactly where the reader goes to see whether
@@ -213,6 +272,7 @@ func wireSession(m session.Meta, alive bool) session.Session {
 	// captured a cause. A clean quit (exited) or a deliberate stop (empty reason) leaves
 	// the fields unset so the row shows the plain stopped chip.
 	if !alive {
+		s.StoppedAt = m.StoppedAt
 		if e, ok := status.ReadExit(m.Name); ok && e.Reason != "" && e.Reason != "exited" && e.Reason != "stopped" {
 			s.ExitReason = e.Reason
 			s.ExitCode = e.Code
@@ -225,8 +285,21 @@ func wireSession(m session.Meta, alive bool) session.Session {
 		if c, ok := status.ReadCarried(session.UUID(m.Dir, m.Name)); ok {
 			s.Carried = c.Kind
 		}
+	} else if c, ok := status.ReadCarried(session.UUID(m.Dir, m.Name)); ok {
+		// Not shown as Carried (see above), but a person still has to answer it: a message
+		// queue's run reads this to stay open on a session that was started again unanswered.
+		s.CarriedLive = c.Kind
 	}
 	return s
+}
+
+// queueTurnFailureCounts reports whether a failed turn of m is an outcome the queue acts on: a
+// queue-delivered Terminal session of a kind that opts in (LiveStateTraits.QueueTurnFailure). A
+// Managed driver records its own outcome (RecordTurnOutcome), so a poll never reads one for it.
+// The list's reason and the notification's turn-failed id must agree on this, or the same turn is
+// closed under one identity and notified under another.
+func queueTurnFailureCounts(m session.Meta) bool {
+	return m.QueueDelivery != "" && m.DriverKind() != session.DriverManaged && liveStateTraits(m.Kind).QueueTurnFailure
 }
 
 // lastTurnEndAt reads the moment this session's newest turn ENDED off the status store, or
@@ -251,22 +324,8 @@ func wireSession(m session.Meta, alive bool) session.Session {
 // therefore means "nothing here ended a turn since it last started", never "it never
 // finished".
 func lastTurnEndAt(m session.Meta) string {
-	sid := session.UUID(m.Dir, m.Name)
-	st, ok := status.Read(sid)
-	if !ok {
-		return ""
-	}
-	if st.TurnEnd {
-		return st.TurnEndAt // settled by the route that notifies; it adopted the time below
-	}
-	// Not settled yet: on the four hook-less TUI kinds a poll of this very listing may have
-	// seen the end first, and until something calls DriveState nothing settles it. The
-	// observation counts only while a turn was in flight and only while it is newer than the
-	// status record it was taken against (status.ObservedTurnEnd).
-	if st.State != "working" {
-		return ""
-	}
-	return status.ObservedTurnEnd(sid)
+	at, _ := status.LatestTurnEnd(session.UUID(m.Dir, m.Name))
+	return at
 }
 
 // remoteSessionURL (deriving the claude.ai Remote Control URL) lives in
@@ -356,3 +415,41 @@ func forkTitle(src session.Meta) string {
 }
 
 // shellQuote lives in internal/session as session.ShellQuote.
+
+// watchWakers is the engine's answer to "what does this session hold that could start it?", with
+// who holds it, read in one go. Replaceable by tests that must not build the Agent's engine.
+var watchWakers = func(name string) (watch.WakersSnapshot, bool) {
+	return watchEngine().WakersSnapshot(name)
+}
+
+// fillWakers sets what would start the session again, on live and stopped rows alike (ADR 0137
+// §6). Nothing is sent when it holds nothing; when the engine's state could not be read the row
+// says so instead, because a zero it is not sure of would let the Control Plane close a
+// delivery whose session a watch can still wake.
+func fillWakers(s *session.Session, m session.Meta) {
+	snap, ok := watchWakers(m.Name)
+	switch {
+	case !ok:
+		s.WakersUnknown = true
+	case snap.Watches > 0 || snap.Timers > 0 || snap.Listed > 0:
+		s.Wakers = &session.Wakers{Watches: snap.Watches, Timers: snap.Timers, Listed: snap.Listed}
+		for _, h := range snap.Holders {
+			s.Wakers.Holders = append(s.Wakers.Holders, session.WakerHolder(h))
+		}
+	}
+}
+
+// fillQueueTurn sets how a queue delivery's first turn ended (ADR 0137 §7). The ledger is
+// settled once (status.FirstTurn) and survives a stop and a restart. A delivery whose prompt
+// never went in, or whose delivery nothing confirmed (unknown after a restart), has no first turn,
+// whatever the ledger says.
+func fillQueueTurn(s *session.Session, m session.Meta) {
+	if m.QueueDelivery == "" || m.InitialPromptState != session.InitialPromptDelivered {
+		return
+	}
+	t, ok := status.ReadFirstTurn(session.UUID(m.Dir, m.Name))
+	if !ok {
+		return
+	}
+	s.QueueTurn = &session.QueueTurn{Outcome: t.Outcome, Ms: t.Ms, EndedAt: t.EndedAt}
+}

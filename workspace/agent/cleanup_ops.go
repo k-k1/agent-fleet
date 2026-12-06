@@ -17,20 +17,26 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagesvc"
 	"io"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/kiro"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
 
 // nowUTC is the clock for archive ids; a var so tests can pin it.
@@ -92,10 +98,18 @@ func handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 //
 // It never touches the working copy (ADR 0101 decision 3). The managed kinds' ClientMessageID
 // ledger stays: a session in the trash can be restored and resumed, so purging the archive is
-// what drops it (purgeCleanupArchive). The terminal history does not go into the archive: it
-// is short-lived on purpose and its retention is the tenant's setting, which a trash with no
-// expiry would override.
+// what drops it (purgeCleanupArchive). A shell's terminal history goes into the archive only
+// while the tenant's history retention is on, and a restore drops it once it is older than that
+// retention (restoreTerminalHistory), so the trash does not outlive the tenant's setting.
 func trashSession(m session.Meta, stop bool) (string, string, error) {
+	return trashSessionIn(m, stop, nil)
+}
+
+// trashSessionIn is trashSession for a session trashed because of where it lives (a working-copy
+// or space delete): belongs, when set, is asked of the meta as it is read under the name lock and
+// again at the point of removal, and a session that no longer belongs (a link it is spelt through
+// was re-pointed meanwhile) is left as it is, with an error that wraps gitx.ErrSessionLeftFolder.
+func trashSessionIn(m session.Meta, stop bool, belongs func(session.Meta) bool) (string, string, error) {
 	// One delete of a name at a time: two in the same second used to race each other's archive
 	// (the loser saw the meta gone and purged what it took for its own copy — the only one).
 	unlock := lockTrashName(m.Name)
@@ -106,6 +120,9 @@ func trashSession(m session.Meta, stop bool) (string, string, error) {
 		return "", "not_found", errors.New("no such session: " + m.Name)
 	}
 	m = cur
+	if belongs != nil && !belongs(m) {
+		return "", "not_found", fmt.Errorf("%w: %s", gitx.ErrSessionLeftFolder, m.Name)
+	}
 	if m.Locked {
 		return "", errCodeLocked, errors.New("session is locked against deletion; unlock it first")
 	}
@@ -132,6 +149,7 @@ func trashSession(m session.Meta, stop bool) (string, string, error) {
 	if err != nil {
 		return "", sessionx.TrashErrArchive, err
 	}
+	defer releaseTrash(arch)
 	if trashAfterArchive != nil {
 		trashAfterArchive(m)
 	}
@@ -139,7 +157,8 @@ func trashSession(m session.Meta, stop bool) (string, string, error) {
 	// takes a while, and in that time the session may have been locked, resumed (it is running
 	// again, or its transcript grew), or deleted by something else. In each case nothing is
 	// removed, and the archive just written goes — it would be a stale duplicate.
-	abort, code, why := false, "", ""
+	abort, left, code, why := false, false, "", ""
+	var releaseMeta func()
 	sessionx.WithSessionMetaLock(func() {
 		cur, ok := session.ReadMeta(m.Name)
 		switch {
@@ -150,15 +169,48 @@ func trashSession(m session.Meta, stop bool) (string, string, error) {
 		case sessionx.SessionAlive(cur) || transcriptGrew(m, before):
 			abort, code, why = true, sessionx.TrashErrResumed, "the session was resumed while it was being moved to the trash; nothing was deleted"
 		default:
-			session.RemoveMetaAndLineage(m.Name) // a person's delete (ADR 0096 decision 6)
+			if err := sessionx.PreserveQueueMoveBeforeTrash(cur); err != nil {
+				abort, code, why = true, sessionx.TrashErrArchive, err.Error()
+				return
+			}
+			// Asked last, right before the meta goes: the checks above wait for tmux, and a link
+			// the session is spelt through can be re-pointed in that time.
+			if belongs != nil && !belongs(cur) {
+				abort, left, code = true, true, "not_found"
+				return
+			}
+			var err error
+			if releaseMeta, err = session.RemoveMetaAndLineage(m.Name); err != nil {
+				abort, code, why = true, sessionx.TrashErrArchive, "could not remove the session meta: "+err.Error()
+			}
 		}
 	})
 	if abort {
-		sessionx.WithCleanupLock(func() { _, _ = purgeCleanupArchive(arch) })
+		discardPreparedTrash(arch)
+		if left {
+			return "", code, fmt.Errorf("%w: %s", gitx.ErrSessionLeftFolder, m.Name)
+		}
 		return "", code, errors.New(why)
 	}
-	// Now that the conversation is safely bundled and the meta is gone, delete the live jsonl(s).
-	if m.Kind == session.KindClaude {
+	defer releaseMeta()
+	finishTrashedSession(m)
+	return arch, "", nil
+}
+
+func discardPreparedTrash(id string) {
+	sessionx.WithCleanupLock(func() {
+		root, err := os.OpenRoot(cleanupStoreDir())
+		if err != nil {
+			return
+		}
+		defer root.Close()
+		removeOwnEntry(root, id)
+	})
+}
+
+// finishTrashedSession runs only after the meta is gone and the archive can restore it.
+func finishTrashedSession(m session.Meta) {
+	if keepsLocalTranscript(m) {
 		if _, _, matched := claude.TranscriptRead(session.UUID(m.Dir, m.Name)); len(matched) > 0 {
 			for _, p := range matched {
 				_ = os.Remove(p)
@@ -171,40 +223,183 @@ func trashSession(m session.Meta, stop bool) (string, string, error) {
 		}
 	}
 	sessionx.ForgetRuntime(m)
+	// The delivery's first-turn ledger survives a stop and goes only with the session.
+	status.RemoveFirstTurn(session.UUID(m.Dir, m.Name))
+	status.RemoveTurnStart(session.UUID(m.Dir, m.Name))
 	sessionsearch.Forget(m.Name) // the trash bundle is now the only copy of its text (ADR 0110)
 	removeSessionSideFiles(m.Name)
 	removeTerminalHistory(m.Name)
-	invalidateCleanupUsage() // the trash just grew
-	return arch, "", nil
+	invalidateCleanupUsage()
+}
+
+// removeWithShellTrash prepares every archive before hiding the first meta. A failed removal
+// restores the original metas before returning, while their runtime and side files still exist.
+// Each prepared archive remains pinned until either rollback or cleanup under its name finishes.
+func removeWithShellTrash(shells []session.Meta, belongs func(session.Meta) bool, remove func() error) (failed string, err error) {
+	if len(shells) == 0 {
+		return "", remove()
+	}
+	names := make([]string, 0, len(shells))
+	for _, m := range shells {
+		if !session.ValidName(m.Name) {
+			return m.Name, errors.New("invalid terminal session name")
+		}
+		names = append(names, m.Name)
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+	for _, name := range names {
+		unlock := lockTrashName(name)
+		defer unlock()
+	}
+
+	type preparedShell struct {
+		meta   session.Meta
+		id     string
+		staged *session.StagedMeta
+	}
+	var prepared []preparedShell
+	committed := false
+	defer func() {
+		for _, p := range prepared {
+			if p.staged == nil {
+				discardPreparedTrash(p.id)
+			} else if !committed {
+				if rollbackErr := p.staged.Rollback(); rollbackErr != nil {
+					err = errors.Join(err, fmt.Errorf("could not put session %s back; restore archive %s: %w", p.meta.Name, p.id, rollbackErr))
+					invalidateCleanupUsage()
+				} else {
+					discardPreparedTrash(p.id)
+				}
+			} else {
+				p.staged.Commit()
+				finishTrashedSession(p.meta)
+				p.staged.Release()
+			}
+			releaseTrash(p.id)
+		}
+	}()
+
+	for _, name := range names {
+		m, st := session.ReadMetaState(name)
+		if st == session.MetaUnreadable {
+			return name, errors.New("could not read the session meta")
+		}
+		if st == session.MetaAbsent || m.Archived || !belongs(m) {
+			continue
+		}
+		if m.Name != name || (m.Kind != session.KindShell && m.Kind != session.KindSSM) {
+			return name, errors.New("session identity changed while preparing its archive")
+		}
+		if m.Locked || sessionx.SessionAlive(m) {
+			return name, errors.New("session is running or locked")
+		}
+		usagesvc.FinalizeSessionUsage(m)
+		id, err := archiveSessionForDelete(m)
+		if err != nil {
+			return name, err
+		}
+		prepared = append(prepared, preparedShell{meta: m, id: id})
+		if trashAfterArchive != nil {
+			trashAfterArchive(m)
+		}
+	}
+
+	sessionx.WithSessionMetaLock(func() {
+		for i := range prepared {
+			p := &prepared[i]
+			cur, st := session.ReadMetaState(p.meta.Name)
+			if st == session.MetaAbsent {
+				continue
+			}
+			failed = p.meta.Name
+			switch {
+			case st == session.MetaUnreadable:
+				err = errors.New("could not read the session meta")
+			case cur.Archived && !cur.Locked:
+				failed = ""
+				continue
+			case cur.Locked || sessionx.SessionAlive(cur):
+				err = errors.New("session is running or locked")
+			case !belongs(cur):
+				failed = ""
+				continue
+			case !reflect.DeepEqual(p.meta, cur):
+				err = errors.New("session changed while preparing its archive; try again")
+			default:
+				if err = sessionx.PreserveQueueMoveBeforeTrash(cur); err != nil {
+					return
+				}
+				if !belongs(cur) {
+					failed = ""
+					continue
+				}
+				var staged session.StagedMeta
+				staged, err = stageShellMetaRemoval(cur.Name)
+				if err == nil {
+					p.staged = &staged
+				}
+			}
+			if err != nil {
+				return
+			}
+			failed = ""
+		}
+	})
+	if err != nil {
+		return failed, err
+	}
+	err = remove()
+	committed = err == nil
+	return "", err
 }
 
 // trashAfterArchive is a test seam: it runs between writing the archive and the final check,
 // where a resume or a lock can land. Nil in production.
 var trashAfterArchive func(m session.Meta)
 
-// trashNameLocks serialises trashSession per session name.
+// stageShellMetaRemoval lets a test fail one rename after earlier metas have been staged.
+var stageShellMetaRemoval = session.StageMetaRemoval
+
+// trashNameLocks serialises trash and archive restore per session name.
 var trashNameLocks = struct {
 	mu sync.Mutex
 	m  map[string]*sync.Mutex
 }{m: map[string]*sync.Mutex{}}
 
 func lockTrashName(name string) func() {
+	l := sessionTrashLock(name)
+	l.Lock()
+	return l.Unlock
+}
+
+func sessionTrashLock(name string) *sync.Mutex {
 	trashNameLocks.mu.Lock()
+	defer trashNameLocks.mu.Unlock()
 	l, ok := trashNameLocks.m[name]
 	if !ok {
 		l = &sync.Mutex{}
 		trashNameLocks.m[name] = l
 	}
-	trashNameLocks.mu.Unlock()
-	l.Lock()
-	return l.Unlock
+	return l
+}
+
+// keepsLocalTranscript reports whether the session's kind holds its conversation in files the
+// trash takes. The kind is read as stored: an empty or unknown kind keeps none, as before.
+func keepsLocalTranscript(m session.Meta) bool {
+	a, ok := sessionx.RegisteredAgent(m.Kind)
+	if !ok {
+		return false
+	}
+	k, ok := a.(agents.LocalTranscriptKeeper)
+	return ok && k.KeepsLocalTranscript()
 }
 
 // transcriptSizes is the size of each transcript file of a claude session (other kinds keep
 // their conversation in their own store, which the trash does not take).
 func transcriptSizes(m session.Meta) map[string]int64 {
 	out := map[string]int64{}
-	if m.Kind != session.KindClaude {
+	if !keepsLocalTranscript(m) {
 		return out
 	}
 	_, _, matched := claude.TranscriptRead(session.UUID(m.Dir, m.Name))
@@ -229,9 +424,9 @@ func transcriptGrew(m session.Meta, before map[string]int64) bool {
 
 // trashStoppedSession is trashSession for a session that must already be stopped (gitx's
 // TrashSession: the shell / ssm sessions of a deleted working copy). A named function rather
-// than a closure so git_wiring_test can check the wiring by identity.
-func trashStoppedSession(m session.Meta) error {
-	_, _, err := trashSession(m, false)
+// than a closure so git_wiring_test can check the wiring by identity. belongs: trashSessionIn.
+func trashStoppedSession(m session.Meta, belongs func(session.Meta) bool) error {
+	_, _, err := trashSessionIn(m, false, belongs)
 	return err
 }
 
@@ -299,7 +494,7 @@ func archiveSessionForDelete(m session.Meta) (string, error) {
 	metaJSON := marshalMeta(m)
 	payloads := map[string][]byte{}
 	as := cleanupArchivedSession{Name: m.Name, Display: session.Display(m), Kind: m.Kind, Meta: metaJSON}
-	if m.Kind == session.KindClaude {
+	if keepsLocalTranscript(m) {
 		// Deleting the session removes the Agent's backup of the log, so the archive always holds
 		// its bytes (read once, under the backup lock). Where a live log sits at the very path the
 		// backup would restore to, the read bytes of both decide who takes that path: the live
@@ -360,14 +555,72 @@ func archiveSessionForDelete(m session.Meta) (string, error) {
 	if err := addHandoverPayloads(m.Name, &as, payloads); err != nil {
 		return "", err
 	}
+	addTerminalHistoryPayload(m, &as, payloads)
 	man := cleanupManifest{
 		ID: newCleanupID(nowUTC(), idSlug(m.Name)), At: nowUTC().Format(time.RFC3339),
 		Reason: "delete_session", Sessions: []cleanupArchivedSession{as},
 	}
-	if err := writeCleanupArchive(&man, payloads); err != nil {
+	err := cleanupBundleWriter(&man, payloads, true)
+	if err != nil && as.History != "" {
+		// The history is a convenience: a trash that cannot hold it (a full disk) must still take
+		// the session, as it did before histories were carried.
+		log.Printf("trash %s: archive with terminal history failed (%v); retrying without it", m.Name, err)
+		delete(payloads, as.History)
+		as.History, as.HistoryMod = "", ""
+		man = cleanupManifest{
+			ID: newCleanupID(nowUTC(), idSlug(m.Name)), At: nowUTC().Format(time.RFC3339),
+			Reason: "delete_session", Sessions: []cleanupArchivedSession{as},
+		}
+		err = cleanupBundleWriter(&man, payloads, true)
+	}
+	if err != nil {
 		return "", err
 	}
 	return man.ID, nil
+}
+
+// cleanupBundleWriter is writeCleanupBundle; a var only so a test can fail the first write.
+var cleanupBundleWriter = writeCleanupBundle
+
+// addTerminalHistoryPayload carries a trashed shell's terminal history in its archive while the
+// tenant keeps history at all (AF_TERMINAL_HISTORY_RETENTION_DAYS > 0). With retention off the
+// history stays short-lived and goes with the shell, as before. The history is a convenience, not
+// the session's only copy of anything, so a file that cannot be read is logged and left out
+// rather than refusing the delete.
+func addTerminalHistoryPayload(m session.Meta, as *cleanupArchivedSession, payloads map[string][]byte) {
+	if m.Kind != session.KindShell && m.Kind != session.KindSSM {
+		return
+	}
+	retention := terminalHistoryRetention()
+	if retention <= 0 {
+		return
+	}
+	// One descriptor decides everything: no symlink is followed (a link would archive some other
+	// file for good) and a raced-in FIFO cannot block the delete while the name lock is held.
+	f, err := os.OpenFile(terminalHistoryPath(m.Name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("trash %s: terminal history not archived: %v", m.Name, err)
+		}
+		return
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || time.Since(fi.ModTime()) >= retention {
+		return
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxCleanupEntryBytes+1))
+	if err != nil || len(b) > maxCleanupEntryBytes {
+		log.Printf("trash %s: terminal history not archived (read error or too large): %v", m.Name, err)
+		return
+	}
+	if len(b) == 0 {
+		return
+	}
+	entry := "sessions/" + idSlug(m.Name) + "/terminal-history.ansi"
+	payloads[entry] = b
+	as.History = entry
+	as.HistoryMod = fi.ModTime().UTC().Format(time.RFC3339Nano)
 }
 
 // readHandoverBounded reads p, refusing a file a restore could not read back
@@ -527,13 +780,17 @@ func deleteRemoteBranch(dir, branch string) (string, error) {
 }
 
 func handleListCleanupArchives(w http.ResponseWriter, r *http.Request) {
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"archives": listCleanupArchives()})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"archives": listCleanupArchivesSized()})
 }
 
 func handleRestoreCleanupArchive(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	// restoreCleanupArchive takes the cleanup lock itself, for the meta hand-over only.
 	restored, err := restoreCleanupArchive(id)
+	if errors.Is(err, errTrashPending) {
+		httpx.WriteErr(w, http.StatusConflict, gitx.ErrCodeDeleteInProgress(), err.Error())
+		return
+	}
 	if errors.Is(err, errRestoreStopped) {
 		// Not "no such archive": it exists, part of it may be back, and restoring again is
 		// what finishes it — the Console says so.
@@ -572,7 +829,17 @@ func handlePurgeOldCleanupArchives(w http.ResponseWriter, r *http.Request) {
 	purged, kept := 0, 0
 	var bytes int64
 	var gone []cleanupManifest
-	for _, m := range listCleanupArchives() {
+	var archives []cleanupManifest
+	root, openErr := os.OpenRoot(cleanupStoreDir())
+	if openErr == nil {
+		defer root.Close()
+		budget := cleanupUsageMaxEntries
+		archives = listArchivesIn(root, &budget, false)
+	} else if !errors.Is(openErr, fs.ErrNotExist) {
+		httpx.WriteErr(w, http.StatusInternalServerError, "purge_failed", openErr.Error())
+		return
+	}
+	for _, m := range archives {
 		at, err := time.Parse(time.RFC3339, m.At)
 		if err != nil {
 			kept++ // no readable date: it cannot be said to be old, so it stays, and says so
@@ -583,14 +850,18 @@ func handlePurgeOldCleanupArchives(w http.ResponseWriter, r *http.Request) {
 		}
 		var perr error
 		var man cleanupManifest
-		sessionx.WithCleanupLock(func() { man, perr = purgeCleanupArchive(m.ID) })
+		sessionx.WithCleanupLock(func() { man, perr = purgeCleanupArchiveIn(root, m.ID) })
 		if perr != nil {
 			kept++
 			continue
 		}
+		unpinPurged(man)
 		gone = append(gone, man)
 		purged++
 		bytes += m.Bytes
+	}
+	if openErr == nil {
+		sweepStrayRestoreRecords(root)
 	}
 	dropPurgedLedgers(gone)
 	invalidateCleanupUsage()
@@ -599,9 +870,17 @@ func handlePurgeOldCleanupArchives(w http.ResponseWriter, r *http.Request) {
 
 func handlePurgeCleanupArchive(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	var err error
 	var man cleanupManifest
-	sessionx.WithCleanupLock(func() { man, err = purgeCleanupArchive(id) })
+	root, err := os.OpenRoot(cleanupStoreDir())
+	if err == nil {
+		defer root.Close()
+		sessionx.WithCleanupLock(func() { man, err = purgeCleanupArchiveIn(root, id) })
+		sweepStrayRestoreRecords(root)
+	}
+	if errors.Is(err, errTrashPending) {
+		httpx.WriteErr(w, http.StatusConflict, gitx.ErrCodeDeleteInProgress(), err.Error())
+		return
+	}
 	if errors.Is(err, errRestoreIncomplete) {
 		httpx.WriteErr(w, http.StatusConflict, "restore_incomplete", err.Error())
 		return
@@ -610,6 +889,7 @@ func handlePurgeCleanupArchive(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusNotFound, "purge_failed", err.Error())
 		return
 	}
+	unpinPurged(man)
 	dropPurgedLedgers([]cleanupManifest{man})
 	invalidateCleanupUsage()
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"purged": id})

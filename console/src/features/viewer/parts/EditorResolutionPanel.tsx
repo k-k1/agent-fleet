@@ -18,6 +18,17 @@ export interface EditorResolutionPanelProps {
   onManualMerge(): void;
   onCopyMine(): void;
   onClose(): void;
+  /** False where a resave of the text already stored would only be refused (a new memory at
+   *  revision 0); the choice left is to accept it. Default true. */
+  canResaveStored?: boolean;
+  /** Offered with the unavailable-remote answer when the memory the save was for exists but cannot
+   *  be matched to it: opens that memory. */
+  onOpenExisting?: () => void;
+  /** Replaces the generic unavailable text; shown whether or not `onOpenExisting` is offered, so a
+   *  surface that cannot open the memory still explains the state. */
+  existingText?: string;
+  /** Replaces the "sent content is live" sentence for a store that is not a file. */
+  sentLiveText?: string;
 }
 
 export function EditorResolutionPanel(props: EditorResolutionPanelProps) {
@@ -66,16 +77,16 @@ export function EditorResolutionPanel(props: EditorResolutionPanelProps) {
       <h4>{tr("editor.status.unknown")}</h4>
       <p>
         {observation?.kind === "sent_live"
-          ? tr("editor.unknown.sent_live")
+          ? (props.sentLiveText ?? tr("editor.unknown.sent_live"))
           : observation?.kind === "old_base_live"
             ? tr("editor.unknown.old_base")
-            : tr("editor.unknown.unavailable")}
+            : props.existingText || tr("editor.unknown.unavailable")}
       </p>
       <div className="file-editor-actions">
         {observation?.kind === "sent_live" && (
           <>
-            <button type="button" autoFocus onClick={props.onResave}>{tr("editor.unknown.resave")}</button>
-            <button type="button" onClick={props.onRiskAccept}>{tr("editor.unknown.accept_risk")}</button>
+            {props.canResaveStored !== false && <button type="button" autoFocus onClick={props.onResave}>{tr("editor.unknown.resave")}</button>}
+            <button type="button" autoFocus={props.canResaveStored === false} onClick={props.onRiskAccept}>{tr("editor.unknown.accept_risk")}</button>
           </>
         )}
         {observation?.kind === "old_base_live" && (
@@ -83,6 +94,9 @@ export function EditorResolutionPanel(props: EditorResolutionPanelProps) {
         )}
         {(!observation || observation.kind === "unavailable") && (
           <button type="button" autoFocus onClick={props.onRetryUnknown}>{tr("editor.unknown.retry")}</button>
+        )}
+        {props.onOpenExisting && (!observation || observation.kind === "unavailable") && (
+          <button type="button" onClick={props.onOpenExisting}>{tr("mem.br_open_existing")}</button>
         )}
         <button type="button" onClick={props.onCopyMine}>{tr("editor.copy_mine")}</button>
         <button type="button" onClick={props.onClose}>{tr("editor.close_without_save")}</button>

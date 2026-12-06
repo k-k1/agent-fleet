@@ -43,7 +43,7 @@ export const usage = {
   "usage.table_view": "表",
   "usage.truncated": "一部の期間は復元できません",
   "usage.truncated_hint":
-    "時間粒度は生ログの保持期間内だけ復元できます。畳んだ後に消えた期間は表示されていません（消費が無かったわけではありません）。",
+    "時間粒度は生ログの保持期間内だけ復元できます。ログを集約した後に消えた期間は表示されていません（消費が無かったわけではありません）。",
   "usage.total": "合計",
   "usage.col_bucket": "期間",
   "usage.col_calls": "回数",
@@ -57,7 +57,7 @@ export const usage = {
   "usage.no_rows": "データがありません",
   "usage.matrix_title": "機能 × モデル",
   "usage.matrix_hint":
-    "その機能がどのモデルで動いているかを見ます。補助呼び出しが CLI 既定のフラッグシップに流れていれば、ここに回数と 1 回あたりの消費で出ます。",
+    "その機能がどのモデルで動いているかを見ます。補助呼び出しが CLI デフォルトのフラッグシップに流れていれば、ここに回数と 1 回あたりの消費で出ます。",
   "usage.kpi_spend": "消費トークン",
   "usage.kpi_calls": "呼び出し",
   "usage.kpi_cread": "キャッシュ読取",
@@ -114,13 +114,14 @@ export const usage = {
   "usage.val.feature.suggest.edit": "変更提案（エディタ）",
   "usage.val.feature.translate.mirror": "回答の翻訳（ミラー）",
   "usage.val.feature.memory.review": "メモリのバックグラウンドレビュー",
+  "usage.val.feature.memo.tidy": "自動実行前のメモ整理",
   // 画像生成（ADR 0069）。ここに出るトークンは画像を作った側のモデルの分だけで、
   // 画像そのものが消費するプラン枠はトークンでは表せないため計上していない。
   "usage.val.feature.tool.imagegen": "画像生成",
   // The fleet's own inference engine (ADR 0071). Real measured tokens with no price: what
   // that answer cost is a share of a GPU instance's hour, shown as a component cost instead.
   "usage.val.feature.engine.llm": "自前 LLM",
-  "usage.val.feature.route.gateway": "モデルのルート（ゲートウェイ）",
+  "usage.val.feature.route.gateway": "モデル経路（ゲートウェイ）",
   "usage.val.feature.unknown": "未分類",
   "usage.val.trigger.user": "ユーザー",
   "usage.val.trigger.auto": "自動",
@@ -151,4 +152,33 @@ export const usage = {
   "usage.rtk_time_avg": "{total}（平均 {avg}）",
   "usage.note_rtk_gain":
     "rtk がコマンド出力を圧縮して節約したトークン量です（上部の数値は全期間の累積）。上の台帳とは別系のコンテナ内計測で、計上範囲は各エージェントの RTK 設定（設定 > エージェント）により変わります。",
+  // === MCP call counts (ADR 0149 decision 5, features/usage/McpCallsView.tsx) ===
+  "usage.mcp_calls.title": "MCP 呼び出し数",
+  "usage.mcp_calls.intro_me": "自分のワークスペースがテナント配布の MCP サーバーへ送ったツール呼び出しの数です（Control Plane が集めたもの）。自分で登録した MCP サーバーは含みません。金額ではなく回数です。",
+  "usage.mcp_calls.intro_tenant": "各メンバーのワークスペースがテナント配布の MCP サーバーへ送ったツール呼び出しの数です（Control Plane が各 Agent から集めたもの）。この期間に一度も集まっていないメンバーは表示されません。金額ではなく回数です。",
+  "usage.mcp_calls.legend": "「送信」は推定分を含みます（応答を確かめられないまま送った呼び出しは送ったものとして数えます）。「未収集」の日は 0 回ではなく、Control Plane がその日の数を受け取っていないという意味です。「一部欠け」の日は数が実際より少ないことがあります。",
+  "usage.mcp_calls.range_days": "直近 {n} 日",
+  "usage.mcp_calls.shown_range": "{from} 〜 {to}（計測日）",
+  "usage.mcp_calls.load_error": "MCP 呼び出し数を読み込めませんでした。",
+  "usage.mcp_calls.empty_me": "この期間に集まった MCP 呼び出し数はまだありません。テナント配布の MCP サーバーを使っていないか、ワークスペースが止まっていて集められていません。",
+  "usage.mcp_calls.empty_tenant": "この期間に集まった MCP 呼び出し数はまだありません。",
+  "usage.mcp_calls.member_summary": "送信 {sent}（推定 {assumed}）・上限で拒否 {limited}・一部欠け {partial} 日・未収集 {missing} 日",
+  "usage.mcp_calls.col_day": "日付",
+  "usage.mcp_calls.col_server": "MCP サーバー",
+  "usage.mcp_calls.col_sent": "送信",
+  "usage.mcp_calls.col_assumed": "うち推定",
+  "usage.mcp_calls.col_limited": "上限で拒否",
+  "usage.mcp_calls.col_closure": "締め",
+  "usage.mcp_calls.col_coverage": "網羅",
+  "usage.mcp_calls.not_collected": "未収集",
+  "usage.mcp_calls.no_calls": "呼び出しなし",
+  "usage.mcp_calls.removed_server": "削除された定義",
+  "usage.mcp_calls.closed": "確定",
+  "usage.mcp_calls.open": "集計中",
+  "usage.mcp_calls.partial": "一部欠け",
+  "usage.mcp_calls.complete": "完全",
+  "usage.mcp_calls.google_note": "Agent Fleet が数えるのは送ったツール呼び出し（推定分を含む）です。Google が課金するのは成功したリクエストで、1 回のツール呼び出しが複数のリクエストになることもあるため、この数は請求額とは一致しません。費用は Google Cloud コンソールで確認してください。",
+  "usage.mcp_calls.google_estimator": "費用見積もりツール（Google）",
+  "usage.mcp_calls.google_billing": "プロジェクトの課金対象使用量（Google）",
+  "usage.mcp_calls.limit_pending": "このメンバーのワークスペースは、{servers} の今の設定（1 日の呼び出し上限を含む）をまだ取り込んでいません。動いている間は 5 分ごとに取得します。",
 };

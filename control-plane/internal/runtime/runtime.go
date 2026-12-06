@@ -188,6 +188,13 @@ var _ RuntimeFactory = (*dockerFactory)(nil)
 // container pulls the same subset over the CP's /internal/docs (docs_bridge.go).
 type DocsMounter interface{ mountsStagedDocs() }
 
+// AgentAddrHealer marks the adapters that record the container's address on file at
+// start (docker with the egress fence). The start path calls it when State already says
+// running: a CP killed between the container launch and that record leaves a running
+// container nobody can reach, and Start is never reached to repair it. Best-effort and
+// idempotent; it must not start or stop anything.
+type AgentAddrHealer interface{ HealAgentAddr(ctx context.Context) }
+
 // NewFactory selects the Runtime adapter by deployment profile (AF_RUNTIME):
 // "" / "local" / "docker" → Docker Engine (compose, the on-prem default); "ecs" /
 // "aws" → AWS ECS on Fargate (P3-7); "ecs-ec2" → the same ECS substrate on the EC2
@@ -207,14 +214,18 @@ type DocsMounter interface{ mountsStagedDocs() }
 func NewFactory(profile string, mcfg Config) (RuntimeFactory, error) {
 	switch profile {
 	case "", "local", "docker":
+		if err := validateDockerFence(mcfg); err != nil {
+			return nil, err
+		}
 		return &dockerFactory{
-			image:       mcfg.Image,
-			agentHost:   mcfg.AgentHost,
-			memory:      mcfg.Memory,
-			sessionCmd:  mcfg.SessionCmd,
-			extraEnv:    mcfg.ExtraEnv,
-			rootDataDir: mcfg.rootedDataDir,
-			onRelease:   mcfg.OnAddressesReleasing,
+			egressGateway: mcfg.DockerEgressGateway,
+			image:         mcfg.Image,
+			agentHost:     mcfg.AgentHost,
+			memory:        mcfg.Memory,
+			sessionCmd:    mcfg.SessionCmd,
+			extraEnv:      mcfg.ExtraEnv,
+			rootDataDir:   mcfg.rootedDataDir,
+			onRelease:     mcfg.OnAddressesReleasing,
 		}, nil
 	case "ecs", "aws":
 		return newECSFactory(mcfg)

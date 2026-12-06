@@ -15,6 +15,10 @@ export interface Repo {
   dirty?: boolean;
   ahead?: number;
   behind?: number;
+  /** Linked worktrees: HEAD is reachable from a remote-tracking ref, so a remote has every
+   *  commit. `ahead` 0 cannot say that (no upstream, a local upstream, a detached HEAD). Absent
+   *  when not, and from an Agent that predates the field. */
+  pushed?: boolean;
   provider?: string; // origin host slug: github/bitbucket/gitlab, or a bare host
   remote?: string; // origin host (tooltip)
   /** The repository's path on that host ("owner/name"), credentials stripped. `remote` +
@@ -25,6 +29,13 @@ export interface Repo {
   worktree?: boolean; // linked git worktree (not a standalone clone)
   parent?: string; // for a worktree, the parent working copy's folder name
   createdAt?: string; // for a worktree, its creation time (RFC3339); orders worktrees under a base
+  /** The session whose launch created this worktree. Absent means unknown (a copy made before
+   * the Agent recorded it), never "nobody": a present value is proof, an absent one is not. */
+  createdBy?: string;
+  /** Qualifies an empty `createdBy`: "none" = a launch created the copy and no session owns it (a
+   * failed launch left it behind); "unreadable" = a record exists but cannot be read. Neither is
+   * proof of any session, and neither is the "never recorded" case that falls back to a guess. */
+  createdByState?: "none" | "unreadable";
   /** Deletion lock (docs/log/45): while true, deletion is refused with 403 even when
    * forced, and an emptied worktree is excluded from automatic pruning. */
   locked?: boolean;
@@ -62,6 +73,9 @@ export type ReposLoadState = "loading" | "ok" | "unreachable" | "failed";
 interface ReposStore {
   repos: Repo[];
   loadState: ReposLoadState;
+  /** True once any list was committed, even an empty one; only clear() resets it. loadState
+   * cannot say this: a later failed read moves it to "unreachable" while the list stays. */
+  loaded: boolean;
   /** Loads GET /api/repos. Only a 2xx result whose `repos` is an array replaces the list; every
    * other outcome leaves `repos` untouched and records loadState "unreachable", because "could
    * not read the list" is not "there are no repos" — committing it is what used to drop the
@@ -88,6 +102,7 @@ let generation = 0;
 export const useReposStore = create<ReposStore>((set) => ({
   repos: [],
   loadState: "loading",
+  loaded: false,
   async refresh() {
     const tenant = getTenant();
     const mine = ++generation;
@@ -112,7 +127,7 @@ export const useReposStore = create<ReposStore>((set) => ({
       set({ loadState: "failed" });
       return true;
     }
-    set({ repos: d.repos as Repo[], loadState: "ok" });
+    set({ repos: d.repos as Repo[], loadState: "ok", loaded: true });
     return true;
   },
   setLocked(name, locked) {
@@ -120,7 +135,7 @@ export const useReposStore = create<ReposStore>((set) => ({
   },
   clear: () => {
     generation++;
-    set({ repos: [], loadState: "loading" });
+    set({ repos: [], loadState: "loading", loaded: false });
   },
 }));
 
@@ -145,6 +160,11 @@ export const useRepoReveal = create<RepoRevealStore>((set) => ({
  * StartHost renders the LaunchModal on it. */
 interface LaunchTargetStore {
   target: Repo | null;
+  /** Counts the openings. A dialog's late answer compares the count it was rendered with to the
+   * current one: a different count means another dialog has the target now, and the answer must
+   * neither close it nor drop the seed it reads. clear() keeps the count, so a close of the same
+   * launch stays a harmless repeat. */
+  id: number;
   /** Preselect this EXISTING branch in the launch dialog instead of the usual
    * new-branch flow ("" = new branch). Set by the SCM view's "start work on this branch",
    * which knows the branch before the dialog exists. */
@@ -153,16 +173,21 @@ interface LaunchTargetStore {
    * working copy — new worktree or an existing one — before the launch dialog opens).
    * The dialog would otherwise re-default to "new worktree" and undo that answer. */
   inPlace: boolean;
-  open(r: Repo, existingBranch?: string, inPlace?: boolean): void;
+  /** Preselect this agent kind in the dialog ("" = the dialog's own pick). Set when a quick
+   *  launch needs a choice only the dialog offers (a route) and hands the kind over. */
+  initialKind: string;
+  open(r: Repo, existingBranch?: string, inPlace?: boolean, initialKind?: string): void;
   clear(): void;
 }
 
 export const useLaunchTarget = create<LaunchTargetStore>((set) => ({
   target: null,
+  id: 0,
   existingBranch: "",
   inPlace: false,
-  open: (r, existingBranch = "", inPlace = false) => set({ target: r, existingBranch, inPlace }),
-  clear: () => set({ target: null, existingBranch: "", inPlace: false }),
+  initialKind: "",
+  open: (r, existingBranch = "", inPlace = false, initialKind = "") => set((s) => ({ target: r, id: s.id + 1, existingBranch, inPlace, initialKind })),
+  clear: () => set({ target: null, existingBranch: "", inPlace: false, initialKind: "" }),
 }));
 
 /** The work item a launch was seeded from (docs/log/80). */
@@ -219,6 +244,10 @@ interface LaunchSeedStore {
 	 *  cancel). Gets the new session's name ("" when the launch did not report one). Dropped by set()/clear(), so a cancelled dialog leaves nothing behind. */
 	onLaunched: ((sessionName: string) => void) | null;
 	setOnLaunched(fn: ((sessionName: string) => void) | null): void;
+	/** The existing space (its folder) the Start hub's space form opens on; "" = none. A launch
+	 *  seeded by a session that runs in a space goes back to that space. */
+	space: string;
+	setSpace(folder: string): void;
 	setInboxItem(id: string): void;
 	setInboxMemo(id: string): void;
   clear(): void;
@@ -235,17 +264,43 @@ export const useLaunchSeed = create<LaunchSeedStore>((set) => ({
 	inboxMemoId: "",
 	attachments: [],
 	memoId: "",
+	space: "",
 	onLaunched: null,
+	setSpace: (space) => set({ space }),
 	setAttachments: (attachments) => set({ attachments }),
 	setMemoId: (memoId) => set({ memoId }),
 	setOnLaunched: (onLaunched) => set({ onLaunched }),
 	// set() drops inboxItemId: a seed left over from a cancelled inbox launch must not send an
 	// unrelated launch through the request route. The inbox calls setInboxItem after set().
 	set: (prompt, title = "", handoffSession = "", handoffId = "", handoffOfferId = "", workItem = null) =>
-		set({ prompt, title, handoffSession, handoffId, handoffOfferId, workItem, inboxItemId: "", inboxMemoId: "", attachments: [], memoId: "", onLaunched: null }),
+		set({ prompt, title, handoffSession, handoffId, handoffOfferId, workItem, inboxItemId: "", inboxMemoId: "", attachments: [], memoId: "", space: "", onLaunched: null }),
 	setInboxItem: (inboxItemId) => set({ inboxItemId }),
 	setInboxMemo: (inboxMemoId) => set({ inboxMemoId }),
-	clear: () => set({ prompt: "", title: "", handoffSession: "", handoffId: "", handoffOfferId: "", workItem: null, inboxItemId: "", inboxMemoId: "", attachments: [], memoId: "", onLaunched: null }),
+	clear: () => set({ prompt: "", title: "", handoffSession: "", handoffId: "", handoffOfferId: "", workItem: null, inboxItemId: "", inboxMemoId: "", attachments: [], memoId: "", space: "", onLaunched: null }),
+}));
+
+/** A handoff from another member's space (docs/log/77, #5233): the offer, its text and title, held
+ *  for the dialog that starts it in a new space of the recipient's own.
+ *
+ *  Kept apart from useLaunchSeed on purpose. Everything that reads the seed (the repository dialog
+ *  a clone toast or the rail opens, the Start hub's draft) would otherwise be able to take this
+ *  offer's id and send the text to a working copy, accepting the offer there. Only the dialog in
+ *  StartHost reads this store, and anything else that starts a launch leaves it alone. */
+interface SpaceHandoffStore {
+	/** "" = none. */
+	offerId: string;
+	prompt: string;
+	title: string;
+	open(offerId: string, prompt: string, title: string): void;
+	clear(): void;
+}
+
+export const useSpaceHandoff = create<SpaceHandoffStore>((set) => ({
+	offerId: "",
+	prompt: "",
+	title: "",
+	open: (offerId, prompt, title) => set({ offerId, prompt, title }),
+	clear: () => set({ offerId: "", prompt: "", title: "" }),
 }));
 
 /** Poll every 60s while the tab is visible AND the workspace is running, so the
@@ -259,7 +314,12 @@ export const useLaunchSeed = create<LaunchSeedStore>((set) => ({
  * ~/.gitconfig), so an unattended window would otherwise keep that cost for as long as it
  * stays open. */
 export function startReposPolling(): () => void {
+  // A tick skipped because the tab is hidden is owed on the next show: a session started in a
+  // new worktree meanwhile would otherwise have no row in the list until the next tick, and
+  // the Active view files it under "Other sessions" for that long.
+  let missedHidden = false;
   const load = () => {
+    if (document.hidden) missedHidden = true;
     if (document.hidden || pushPaused() || !wsRunning(useWorkspaceStore.getState().state)) return;
     void useReposStore.getState().refresh();
   };
@@ -278,8 +338,9 @@ export function startReposPolling(): () => void {
     wasPaused = now;
   });
   const onVis = () => {
-    if (document.hidden || !owed) return;
+    if (document.hidden || !(owed || missedHidden)) return;
     owed = false;
+    missedHidden = false;
     load();
   };
   document.addEventListener("visibilitychange", onVis);

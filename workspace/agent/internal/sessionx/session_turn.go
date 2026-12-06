@@ -47,7 +47,7 @@ var managedDrivers = map[string]agents.Driver{
 // switch to Terminal (switch_guard.go).
 func driverOf(m session.Meta) (agents.Driver, bool) {
 	d, ok := managedDrivers[m.Kind]
-	if ok && m.Kind == session.KindCodex {
+	if ok && terminalSwitchNeedsStopped(m.Kind) {
 		return switchGuardedDriver{d}, true
 	}
 	return d, ok
@@ -64,6 +64,9 @@ type turnReq struct {
 	// ClientMessageID is an AF-assigned idempotency key (docs/log/27 §4) that lets a managed
 	// driver's ledger dedupe resends. Empty means the driver assigns one.
 	ClientMessageID string `json:"clientMessageID"`
+	// ConfirmSubmit asks Claude Terminal to verify this prompt in its transcript. The
+	// success reply echoes submit_confirmed so callers can detect an older Agent.
+	ConfirmSubmit bool `json:"confirm_submit"`
 
 	// DiscardQueue is interrupt's emergency brake (ADR 0105 decision 3): stop and discard
 	// everything still cancellable, whatever the stop episode says. Managed only.
@@ -94,6 +97,12 @@ func HandleSessionTurn(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_op", "op must be start, steer, interrupt, remove or dismiss_discard")
 		return
 	}
+	// Ahead of every side effect, on both drivers: the queue envelope is written only by a
+	// queue's own create (session_queue.go).
+	if (req.Op == "start" || req.Op == "steer") && queueEnvelopeForged(req.Prompt) {
+		httpx.WriteErr(w, http.StatusBadRequest, "queue_forged_envelope", queueForgedMessage)
+		return
+	}
 	// Every op, not only start and steer: on Managed each one Resumes the runtime, which starts
 	// a process on a stopped session (ADR 0115 decision 11.1).
 	lease, ok := enterSessionGate(w, r, name)
@@ -105,6 +114,11 @@ func HandleSessionTurn(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session: "+name)
 		return
+	}
+	// A start or a steer is the member's own input (its origin is member on both drivers). The
+	// other ops deliver nothing, and stopping work is not an act that keeps a session alive.
+	if req.Op == "start" || req.Op == "steer" {
+		notePersonAct(name)
 	}
 	// The queue ops belong to the Managed drivers (ADR 0105 decision 6): on Terminal the queue
 	// lives inside the CLI and Agent Fleet can neither empty it nor list it. Refused before
@@ -201,7 +215,15 @@ func HandleSessionTurn(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "empty_prompt", "prompt is required for start/steer")
 		return
 	}
-	if !submitPromptTUI(lease, w, name, pane, req.Prompt) {
+	if _, ok := submitPromptTUI(r.Context(), lease, w, name, pane, req.Prompt, req.ConfirmSubmit); !ok {
+		return
+	}
+	writeTurnSent(w, name, req)
+}
+
+func writeTurnSent(w http.ResponseWriter, name string, req turnReq) {
+	if req.ConfirmSubmit {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"sent": name, "op": req.Op, "submit_confirmed": true})
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"sent": name, "op": req.Op})
@@ -225,7 +247,10 @@ func handleManagedTurn(lease *lifegate.Lease, w http.ResponseWriter, meta sessio
 		handleQueueEdit(w, d, meta, req)
 		return
 	}
-	h, err := resumeManaged(d, meta)
+	// An interrupt delivers nothing, so the credential policy does not stand in its way.
+	// The Console's own start / steer is the member's message and starts a retired session; an
+	// interrupt delivers nothing and never does.
+	h, err := resumeManagedAs(d, meta, req.Op != "interrupt", req.Op == "start" || req.Op == "steer")
 	if err != nil {
 		writeRuntimeErr(w, err)
 		return
@@ -274,7 +299,7 @@ func handleManagedTurn(lease *lifegate.Lease, w http.ResponseWriter, meta sessio
 		markSessionWorking(meta.Name)
 		cancelStopArmOnNewPrompt(meta.Name) // new work supersedes a stop-after-turn arm (docs/log/85)
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"sent": meta.Name, "op": req.Op})
+	writeTurnSent(w, meta.Name, req)
 }
 
 // handleQueueEdit applies remove and dismiss_discard (ADR 0105 decisions 4-5) to the live
@@ -291,7 +316,7 @@ func handleQueueEdit(w http.ResponseWriter, d agents.Driver, meta session.Meta, 
 		h, _ = lh.LiveHandle(meta)
 	} else {
 		var err error
-		if h, err = resumeManaged(d, meta); err != nil {
+		if h, err = resumeManagedFor(d, meta, false); err != nil { // a queue edit delivers nothing
 			writeRuntimeErr(w, err)
 			return
 		}
@@ -362,6 +387,7 @@ func HandleSessionRespond(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session: "+name)
 		return
 	}
+	notePersonAct(name) // a person's click on a pending interaction
 	var respond func(agents.InteractionReply) error
 	if meta.DriverKind() != session.DriverManaged {
 		// A Terminal slot whose runtime has an API for the pending Interaction (opencode 2 on

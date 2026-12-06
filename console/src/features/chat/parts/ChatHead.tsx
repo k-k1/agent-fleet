@@ -9,6 +9,7 @@ import { SESSION_KINDS } from "../../../types/session.ts";
 import type { Conversation } from "../../../types/chat.ts";
 import type { Assistant } from "../../../types/assistant.ts";
 import type { ConnectionsStatus, SessionKind } from "../../../types/session.ts";
+import { stateClass } from "../../../lib/sessionview.ts";
 
 // Backends a conversation can run on, straight off the registry cap — the same source as
 // the assistant form's picker and the Agent's chatProviders map.
@@ -32,6 +33,7 @@ export function ChatHead({
   onToggleAgentPicker,
   onSwitchAgent,
   chatConns,
+  offeredKinds,
   switching,
   showStreaming,
   compacting,
@@ -53,6 +55,8 @@ export function ChatHead({
   onToggleAgentPicker: () => void;
   onSwitchAgent: (kind: SessionKind) => void;
   chatConns: ConnectionsStatus | null;
+  /** Backends the live catalogue offers (chatOffered); null while there is no fresh answer. */
+  offeredKinds: Set<string> | null;
   switching: boolean;
   showStreaming: boolean;
   compacting: boolean;
@@ -73,7 +77,7 @@ export function ChatHead({
             <button
               type="button"
               ref={agentTagRef}
-              className={"kind-tag " + kindClasses(agentKind!) + " chat-agent-pick"}
+              className={"kind-tag " + kindClasses(agentKind!, "kind-tag") + " chat-agent-pick"}
               title={tr("chat.switch_agent_tip")}
               aria-haspopup="menu"
               aria-expanded={agentPickerOpen}
@@ -86,7 +90,7 @@ export function ChatHead({
             </button>
           )}
           {agent && !conversationId && (
-            <span className={"kind-tag " + kindClasses(agentKind!)}>
+            <span className={"kind-tag " + kindClasses(agentKind!, "kind-tag")}>
               <Icon name={agent.icon} />
               {agent.assistantName}
             </span>
@@ -95,7 +99,10 @@ export function ChatHead({
             createPortal(
               <div className="ui-menu chat-agent-menu" ref={agentMenuRef} role="menu" onMouseDown={(e) => e.stopPropagation()}>
                 <div className="assistant-picker-label">{tr("chat.switch_agent")}</div>
-                {CHAT_KINDS.map((k) => (
+                {/* A backend the policy forbids or the member switched off is not offered, but the
+                    conversation's current one stays listed (checked) so it is never silently
+                    dropped. With no catalogue answer only that one is listed. */}
+                {CHAT_KINDS.filter((k) => k === conv?.agent || !!offeredKinds?.has(k)).map((k) => (
                   <button
                     key={k}
                     type="button"
@@ -126,7 +133,7 @@ export function ChatHead({
               document.body,
             )}
           {(conv || showStreaming || !wsRunning) && (
-            <span className={"session-state " + stateChip.cls}>
+            <span className={stateClass("session-state", stateChip.cls)}>
               <Icon name={stateChip.icon} spin={stateChip.spin} /> {stateChip.text}
             </span>
           )}
@@ -136,7 +143,7 @@ export function ChatHead({
           {conversationId && (
             <button
               type="button"
-              className={"chat-plan-toggle" + (conv?.plan ? " has-plan" : "") + (planOpen ? " open" : "")}
+              className={"chat-plan-toggle" + (conv?.plan ? " has-plan" : "") + (planOpen ? " chat-plan-toggle--open" : "")}
               title={tr("chat.plan.toggle_tip")}
               aria-expanded={planOpen}
               onClick={onTogglePlan}

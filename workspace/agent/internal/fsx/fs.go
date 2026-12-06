@@ -21,6 +21,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/imagegen"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/pathguard"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
 )
 
 // Read-only file browser for the Console explorer (docs/17 P3-5 stage 2). Rooted at
@@ -208,6 +209,41 @@ func fsWriteRefused(full, rel string, allowRoot bool) bool {
 
 // writeRefusedMsg is the 403 the Console already renders for a refused mutation.
 const writeRefusedMsg = "this path is protected and cannot be changed"
+
+// spaceProtectedCode / spaceProtectedMsg refuse deleting or renaming ~/spaces, a space's folder or
+// its marker (spacex.Protected). The Console words the code (err.space_protected).
+const (
+	spaceProtectedCode = "space_protected"
+	spaceProtectedMsg  = "this is a space's folder or its marker file; delete the space from Spaces in the Console instead"
+)
+
+// spaceHolderCode / spaceHolderMsg refuse deleting or renaming a real folder that contains where
+// ~/spaces really is (spacex.HoldsSpaces): a folder above the target of a linked ~/spaces, or home
+// under a wider browse root. The Console words the code (err.space_holder).
+const (
+	spaceHolderCode = "space_holder"
+	spaceHolderMsg  = "this folder contains the place where ~/spaces keeps the spaces, so deleting or renaming it would take them with it"
+)
+
+// refuseSpaceChange answers 403 and true when deleting or renaming one of the entries at targets (or
+// putting something onto it) would break a space: ~/spaces itself, a space's folder or marker, or
+// a real folder that contains where ~/spaces really is. Every path is checked for the first kind
+// before any for the second, so a rename between the two answers the older code.
+func refuseSpaceChange(w http.ResponseWriter, targets ...string) bool {
+	for _, p := range targets {
+		if spacex.Protected(p) {
+			httpx.WriteErr(w, http.StatusForbidden, spaceProtectedCode, spaceProtectedMsg)
+			return true
+		}
+	}
+	for _, p := range targets {
+		if spacex.HoldsSpaces(p, BrowseRoot()) {
+			httpx.WriteErr(w, http.StatusForbidden, spaceHolderCode, spaceHolderMsg)
+			return true
+		}
+	}
+	return false
+}
 
 // SafeBrowsePath resolves a query path to an absolute file the browser may serve, plus a
 // display path. Two forms are accepted:
@@ -509,6 +545,11 @@ func HandleTree(w http.ResponseWriter, r *http.Request) {
 		if IsDenied(childRel) || IsDenied(denyRel) {
 			continue
 		}
+		// A space's marker is the Agent's, not the member's: shown, it invites the delete that
+		// would drop the space.
+		if e.Name() == spacex.MarkerFile && spacex.Protected(filepath.Join(full, e.Name())) {
+			continue
+		}
 		fe := fsEntry{Name: e.Name(), Type: "file"}
 		if e.IsDir() {
 			fe.Type = "dir"
@@ -738,6 +779,11 @@ func HandleRename(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusForbidden, "denied", writeRefusedMsg)
 		return
 	}
+	// The destination too: renaming a folder onto the marker's place while the marker is missing
+	// would leave a directory there that the repair never replaces.
+	if refuseSpaceChange(w, srcFull, dstFull) {
+		return
+	}
 	if _, err := os.Stat(srcFull); err != nil {
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such path: "+srcRel)
 		return
@@ -763,6 +809,9 @@ func HandleDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	if fsWriteRefused(full, rel, false) {
 		httpx.WriteErr(w, http.StatusForbidden, "denied", writeRefusedMsg)
+		return
+	}
+	if refuseSpaceChange(w, full) {
 		return
 	}
 	if _, err := os.Stat(full); err != nil {

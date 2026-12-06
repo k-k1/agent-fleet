@@ -8,8 +8,7 @@
 // `started`, `model_request_configured`, `assistant_message_committed`, `terminal`,
 // `goal_usage_attribution`, …), not a list of wire `Item`s. A reader for it would be exactly
 // the transcript reverse-engineering this kind was supposed to get for free, against an
-// internal format with no stability promise. The one narrow exception is the commentary the
-// wire omits, which the read layer splices in beside its tool call (commentary.go).
+// internal format with no stability promise.
 //
 // The protocol's own answer is `session/read`, which returns `SessionHistory.items` — the
 // stable surface. But it needs a running host, and `Transcript` is called from the usage
@@ -48,6 +47,11 @@ type record struct {
 	// Model is the model the host reported as selected when AF saw the item; items carry no
 	// model of their own. Empty on lines written before it was recorded.
 	Model string `json:"model,omitempty"`
+	// FirstModel, when present, is the model stamped on the item's FIRST record, empty included,
+	// for a line that stands in for several (a fork copies one item as one line: Model is then
+	// the mirror's badge model and this the stamp an answer's model reads). Absent on every
+	// ordinary line, whose Model is its own first stamp.
+	FirstModel *string `json:"firstModel,omitempty"`
 	// Images are the paths of the attachments AF sent as `image` parts, on a `userMessage`
 	// only. The wire echoes their metadata but never the path (handle.go's sentImages).
 	Images []string `json:"images,omitempty"`
@@ -96,8 +100,14 @@ func (s *store) AppendFrom(it msp.Item, model string) error {
 	return s.appendRecord(record{Item: it, Model: model})
 }
 
+// appendFault runs before every append; tests use it to fail one write and let the next succeed.
+var appendFault = func(record) error { return nil }
+
 // appendRecord writes one record, stamping when AF saw it.
 func (s *store) appendRecord(r record) error {
+	if err := appendFault(r); err != nil {
+		return err
+	}
 	r.Seen = time.Now().UTC().Format(time.RFC3339Nano)
 	line, err := json.Marshal(r)
 	if err != nil {
@@ -130,15 +140,26 @@ func (s *store) Items() ([]msp.Item, error) {
 type itemMeta struct {
 	model  string
 	images []string
+	// first is the model stamped on the item's FIRST record, empty included. model above lets
+	// a later revision fill an empty stamp (right for the mirror's badge); an answer's model
+	// must not be filled by one that arrived after a switch (answer.go).
+	first string
 }
 
 // itemsWithMeta is Items plus AF's own stamps on each item, by item id.
 func (s *store) itemsWithMeta() ([]msp.Item, map[string]itemMeta, error) {
+	return s.readItemsFile(false)
+}
+
+// readItemsFile is itemsWithMeta; strict makes a missing file an error instead of an empty
+// conversation, for a reader (the overview's answer) that must not publish "never spoke" for a
+// store that went missing between its own checks and the open.
+func (s *store) readItemsFile(strict bool) ([]msp.Item, map[string]itemMeta, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f, err := os.Open(s.Path())
 	if err != nil {
-		if os.IsNotExist(err) {
+		if os.IsNotExist(err) && !strict {
 			return nil, nil, nil // a session that has not spoken yet is not an error
 		}
 		return nil, nil, err
@@ -177,6 +198,12 @@ func (s *store) itemsWithMeta() ([]msp.Item, map[string]itemMeta, error) {
 		// The first stamp wins: a later revision of the same item may arrive after a switch,
 		// and only the first revision of a user message carries its images.
 		m := meta[r.Item.ItemID]
+		if !seen {
+			m.first = r.Model
+			if r.FirstModel != nil {
+				m.first = *r.FirstModel
+			}
+		}
 		if m.model == "" {
 			m.model = r.Model
 		}
@@ -185,6 +212,7 @@ func (s *store) itemsWithMeta() ([]msp.Item, map[string]itemMeta, error) {
 		}
 		meta[r.Item.ItemID] = m
 	}
+	order = placeTurnErrors(order, byID)
 	items := make([]msp.Item, 0, len(order))
 	for _, id := range order {
 		items = append(items, byID[id])
@@ -243,6 +271,7 @@ func (s *store) Remove() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_ = os.Remove(s.Path())
+	forgetAnswer(s.sid)
 }
 
 // --- items to turns ----------------------------------------------------------
@@ -274,20 +303,11 @@ func withImagePaths(t *transcript.Turn, images []string) {
 // `turnId`, but it is not the grouping key — a turn that was steered carries items from
 // before and after the injection, and the host also emits items with no turn id at all
 // (a compaction between turns), so grouping on it would drop them.
-func turnsFromItems(items []msp.Item) []transcript.Turn { return turnsWithCommentary(items, nil) }
-
-// turnsWithCommentary is turnsFromItems with the runtime log's commentary (commentary.go) put
-// in front of the tool call it introduced. A commentary the wire did deliver — an agentMessage
-// with the same id, which is the commit's message_id — is not added a second time.
-func turnsWithCommentary(items []msp.Item, cs *commentarySet) []transcript.Turn {
-	delivered := map[string]bool{}
-	if cs != nil {
-		for _, it := range items {
-			if it.Kind == msp.ItemKindAgentMessage {
-				delivered[it.ItemID] = true
-			}
-		}
-	}
+//
+// The text the model writes before a tool call is an ordinary `agentMessage` with
+// `messagePhase: "commentary"`, so it renders in place like any answer text. Measured on
+// 1.4.20-R8619.1 (#2168): it arrives on both `item/*` and `session/read`, ahead of the call.
+func turnsFromItems(items []msp.Item) []transcript.Turn {
 	var turns []transcript.Turn
 	assistant := -1 // index of the open assistant turn, -1 when none
 
@@ -379,14 +399,6 @@ func turnsWithCommentary(items []msp.Item, cs *commentarySet) []transcript.Turn 
 
 		case msp.ItemKindToolCall:
 			t := openAssistant(it)
-			if it.CallID != nil {
-				for _, c := range cs.take(*it.CallID) {
-					if !delivered[c.id] {
-						t.Parts = append(t.Parts, transcript.Part{Kind: "text", Text: c.text})
-						t.Text = joinText(t.Text, c.text)
-					}
-				}
-			}
 			if str(it.Tool) == "request_user_input" {
 				// A question stays in the history as a question, the way claude's and codex's
 				// do, rather than as a raw tool line. While it waits it adds nothing: the
@@ -417,6 +429,13 @@ func turnsWithCommentary(items []msp.Item, cs *commentarySet) []transcript.Turn 
 				Text:  text,
 			})
 			assistant = -1
+
+		case itemKindTurnError:
+			t := openAssistant(it)
+			t.Parts = append(t.Parts, turnErrorPart(it))
+
+		case itemKindTurnEnd:
+			// Bookkeeping for the answer reader (turnend.go); nothing to show.
 
 		default:
 			// `hookRun` and any kind a later muse adds: the schema's rule is that an unknown
@@ -758,7 +777,9 @@ func (s *store) ForkAt(newSID, cutTurnID string) error {
 	if cutTurnID != "" {
 		cut = -1
 		for i, it := range items {
-			if it.TurnID != nil && *it.TurnID == cutTurnID {
+			// A turnEnd can reach the store late, behind the next turn's items; it says
+			// where its turn ended, not where the conversation reaches.
+			if it.Kind != itemKindTurnEnd && it.TurnID != nil && *it.TurnID == cutTurnID {
 				cut = i
 			}
 		}
@@ -770,9 +791,31 @@ func (s *store) ForkAt(newSID, cutTurnID string) error {
 	if _, err := os.Stat(dst.Path()); err == nil {
 		return nil
 	}
+	// A late turnEnd of a kept turn sits beyond the cut and still belongs in the copy; one of a
+	// turn the cut drops does not.
+	kept := map[string]bool{}
 	for i := 0; i <= cut && i < len(items); i++ {
+		if it := items[i]; it.Kind != itemKindTurnEnd && it.TurnID != nil {
+			kept[*it.TurnID] = true
+		}
+	}
+	for i := 0; i < len(items); i++ {
+		it := items[i]
+		if cutTurnID != "" && it.Kind == itemKindTurnEnd {
+			// Whatever its position (a backfill can order one ahead of its turn's last item):
+			// kept with its turn, dropped with it.
+			if it.TurnID == nil || !kept[*it.TurnID] {
+				continue
+			}
+		} else if i > cut {
+			continue
+		}
 		m := meta[items[i].ItemID]
-		if err := dst.appendRecord(record{Item: items[i], Model: m.model, Images: m.images}); err != nil {
+		// One line per item, as in the source: Model is the mirror's badge model and FirstModel
+		// the first stamp (empty included) an answer's model reads. A second line would write a
+		// long tool output twice and could be cut short by a full disk.
+		first := m.first
+		if err := dst.appendRecord(record{Item: items[i], Model: m.model, FirstModel: &first, Images: m.images}); err != nil {
 			return err
 		}
 	}
@@ -786,7 +829,7 @@ func turnOrder(items []msp.Item) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, it := range items {
-		if it.TurnID == nil || *it.TurnID == "" || seen[*it.TurnID] {
+		if it.Kind == itemKindTurnEnd || it.TurnID == nil || *it.TurnID == "" || seen[*it.TurnID] {
 			continue
 		}
 		seen[*it.TurnID] = true

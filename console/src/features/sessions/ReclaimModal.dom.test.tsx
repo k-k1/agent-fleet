@@ -10,6 +10,7 @@ interface Call {
 }
 let calls: Call[] = [];
 let toolCaches: unknown;
+let noWorktrees = false; // the survey finds nothing to list
 let extraDir = false; // a directory that appears after the list was drawn
 let cacheDelete: (name: string) => { status: number; body: unknown };
 
@@ -29,7 +30,7 @@ const fetchMock = vi.fn(async (url: string, opts?: RequestInit) => {
   let status = 200;
   let body: unknown = {};
   if (u.includes("api/cleanup/worktree-output") && method === "GET") {
-    body = { dormant_days: 7, worktrees: [wt("a", 2 * GiB), wt("b", GiB, "empty"), wt("c", GiB)], measured_at: "x" };
+    body = { dormant_days: 7, worktrees: noWorktrees ? [] : [wt("a", 2 * GiB), wt("b", GiB, "empty"), wt("c", GiB)], measured_at: "x" };
   } else if (u.includes("api/cleanup/worktree-output")) {
     const name = new URL(u, "http://x").searchParams.get("worktree")!;
     body = wt(name, name === "a" ? 2 * GiB : GiB);
@@ -73,6 +74,7 @@ beforeEach(async () => {
   setLocale("en");
   calls = [];
   extraDir = false;
+  noWorktrees = false;
   onClose.mockClear();
   onChanged.mockClear();
   store.__test.reset();
@@ -107,10 +109,58 @@ describe("ReclaimModal", () => {
   it("lists exactly the removable items and deletes nothing on open", () => {
     const ids = [...document.body.querySelectorAll("[data-testid=reclaim-items] > li")].map((l) => l.getAttribute("data-id"));
     // a, c (candidates, from dry runs), go-build only: busy, skipped and empty rows are out.
-    expect(ids).toEqual(["wt:a", "wt:c", "cache:go-build"]);
+    // Largest first, so the 4 GiB go-build cache leads the 2 GiB and 1 GiB working copies.
+    expect(ids).toEqual(["cache:go-build", "wt:a", "wt:c"]);
     expect(document.body.textContent).toContain("node_modules");
     expect(real()).toEqual([]);
     expect(confirmBtn().textContent).toContain("7.0 GB");
+  });
+
+  it("shows what the automatic go-build trim last freed, and nothing when none ran", async () => {
+    expect(document.body.querySelector("[data-testid=reclaim-go-trim]")).toBeNull();
+    act(() => root.unmount());
+    host.remove();
+    document.body.innerHTML = "";
+    noWorktrees = true;
+    toolCaches = { caches: [], go_trim: { at: "2026-11-23T01:02:03Z", bytes: 6 * GiB, files: 1234 } };
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <ToastProvider>
+          <ReclaimModal onClose={onClose} onChanged={onChanged} />
+        </ToastProvider>,
+      );
+    });
+    await flush();
+    const note = document.body.querySelector("[data-testid=reclaim-go-trim]");
+    expect(note?.textContent).toContain("6.0 GB");
+    expect(note?.textContent).toContain("1234 files");
+    expect(note?.textContent).toContain("2026"); // formatted through the Console's date settings
+    expect(document.body.textContent).toContain("Nothing regenerable can be removed");
+  });
+
+  it("shows the last automatic trim next to a non-empty list too", async () => {
+    act(() => root.unmount());
+    host.remove();
+    document.body.innerHTML = "";
+    toolCaches = { caches: [{ name: "go-build", bytes: 4 * GiB, files: 1 }], go_trim: { at: "2026-11-23T01:02:03Z", bytes: 6 * GiB, files: 1234 } };
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <ToastProvider>
+          <ReclaimModal onClose={onClose} onChanged={onChanged} />
+        </ToastProvider>,
+      );
+    });
+    await flush();
+    expect(document.body.querySelector("[data-testid=reclaim-items]")).not.toBeNull();
+    const note = document.body.querySelector("[data-testid=reclaim-go-trim]");
+    expect(note?.textContent).toContain("6.0 GB");
+    expect(note?.textContent).toContain("1234 files");
   });
 
   it("goes through the existing worktree and tool-cache calls on confirm, and spends the walk", async () => {
@@ -119,9 +169,9 @@ describe("ReclaimModal", () => {
     await act(async () => confirmBtn().click());
     await flush();
     expect(real().map((c) => c.method + " " + decodeURIComponent(c.url).replace(/^.*cleanup\//, ""))).toEqual([
+      "DELETE tool-caches/go-build",
       "POST worktree-output?worktree=a",
       "POST worktree-output?worktree=c",
-      "DELETE tool-caches/go-build",
     ]);
     expect(store.reclaimEstimate()).toBeNull();
     expect(onChanged).toHaveBeenCalled();

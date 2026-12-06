@@ -21,9 +21,19 @@
 // accept. The take happens on the launch press, not when the dialog opens, so a dialog that is
 // cancelled never holds the offer.
 //
+// A launch belongs to the tenant and account it began under. The API client stamps every request
+// with the CURRENT tenant, so a switch while the chain is in flight would send the create (and
+// the release or accept) to a tenant the take was never made in, and an automatic workspace
+// start there is decided before the CP's take check. Each step between the take and the create
+// therefore asks `sameScope` and stops when the scope moved; the take it leaves behind lapses
+// with the CP's take window. A create that already went out is settled by its own CP, or, for an
+// Agent that cannot confirm it, by the accept this module keeps and sends the next time the
+// member presses the offer in the scope it was made under.
+//
 // It lives in sharing, not in the launch flow, to avoid a circular import (an offer's lifetime
 // is subordinate to the share ACL).
-import { apiJSON, errText } from "../../core/api/client.ts";
+import { apiJSON, errText, getTenant } from "../../core/api/client.ts";
+import { useTenantStore } from "../../core/store/tenant.ts";
 import { t } from "../../lib/i18n/index.ts";
 import type { LaunchResult } from "../repos/LaunchModal.tsx";
 import type { HandoffTake } from "../repos/useStartWork.ts";
@@ -70,6 +80,52 @@ function takeRefusal(e: HandoffErrorBody | undefined): string {
 }
 
 /**
+ * What a launch needs to know about the tenant and account it began under. Two sources must
+ * agree: the store (what the Console shows) and the API client's selection (what the next
+ * request is stamped with); a tenant switch whose storage write throws updates only the second.
+ * An account that was still unresolved at the start (whoami arrives late, with the same login) is
+ * not a switch: the first identity seen afterwards is the one the launch then holds. The store is
+ * watched for the whole launch, so a switch is remembered even if the scope returns (A to B to A)
+ * and a late identity is latched when it arrives, not when the first check happens to look.
+ */
+function scopeWatch() {
+  const who = () => {
+    const w = useTenantStore.getState().whoami;
+    return w?.email || w?.user || "";
+  };
+  const tenant = useTenantStore.getState().tenant;
+  const sent = getTenant();
+  let account = who();
+  // The key names the scope as the launch held it: the identity latched before any switch, never
+  // one seen afterwards, so a kept accept is found again when the member returns to this scope.
+  const key = () => [tenant, sent, account].join("|");
+  const began = key();
+  let moved = false;
+  const same = () => {
+    if (useTenantStore.getState().tenant !== tenant || getTenant() !== sent) moved = true;
+    if (!moved) {
+      const now = who();
+      if (!account) account = now;
+      else if (now !== account) moved = true;
+    }
+    return !moved;
+  };
+  const stop = useTenantStore.subscribe(same);
+  return { same, stop, began, key };
+}
+
+/** Forgets the launches this tab remembers across presses (tests: the maps outlive a mounted dialog). */
+export function forgetHandoffLaunches(): void {
+  lostTakes.clear();
+  lostAccepts.clear();
+}
+
+// The create of an offer finished, but its accept could not be sent because the scope had
+// switched. An Agent that cannot confirm a create leaves the take unsettled on the CP, so the
+// accept is kept (with the scope it belongs to) and sent before the next take in that scope.
+const lostAccepts = new Map<string, { token: string; sessionName: string; scope: string }>();
+
+/**
  * Takes the offer, runs the launch, then accepts or gives it back. A refused take launches
  * nothing and tells the user why through `notify`. The launch's own result is returned as it
  * is, so the dialog behaves exactly as for any other launch.
@@ -79,9 +135,48 @@ export async function launchFromHandoffOffer(
   launch: (take: HandoffTake) => Promise<LaunchResult>,
   notify: (msg: string) => void,
 ): Promise<LaunchResult> {
+  const watch = scopeWatch();
+  try {
+    return await launchWatched(offerId, launch, notify, watch);
+  } finally {
+    watch.stop();
+  }
+}
+
+async function launchWatched(
+  offerId: string,
+  launch: (take: HandoffTake) => Promise<LaunchResult>,
+  notify: (msg: string) => void,
+  watch: ReturnType<typeof scopeWatch>,
+): Promise<LaunchResult> {
+  const sameScope = watch.same;
+  const pending = lostAccepts.get(offerId);
+  if (pending && pending.scope === watch.began) {
+    const d = await apiJSON(offerPath(offerId, "accept"), "POST", { sessionName: pending.sessionName, token: pending.token }).catch(() => ({
+      error: { message: t("err.network") },
+    }));
+    if (!sameScope()) return { ok: false };
+    const code = (d?.error as HandoffErrorBody | undefined)?.code;
+    if (!d?.error) {
+      lostAccepts.delete(offerId);
+      lostTakes.delete(offerId);
+      notify(t("handoff.launch_recovered", { name: pending.sessionName }));
+      void useHandoffStore.getState().refresh();
+      void useSessionsStore.getState().refresh();
+      return { ok: true, name: pending.sessionName };
+    }
+    // A decided offer answers for itself below; any other failure keeps the accept for a retry.
+    if (code === "handoff_already_decided" || code === "not_found" || code === "handoff_not_taken") lostAccepts.delete(offerId);
+  }
   const prev = lostTakes.get(offerId);
   const taken = await apiJSON(offerPath(offerId, "take"), "POST", prev ? { token: prev } : {}).catch(() => ({ error: {} }));
   let token = typeof taken?.token === "string" ? taken.token : "";
+  if (!sameScope()) {
+    // The answer belongs to the tenant the take was sent to: report nothing about it here, and
+    // create nothing. A take that was granted lapses on its own; the token it replaced is spent.
+    if (token || taken?.status === "accepted") lostTakes.delete(offerId);
+    return { ok: false };
+  }
   if (taken?.status === "accepted" && typeof taken?.sessionName === "string" && taken.sessionName) {
     // The lost launch did create its session; the CP has now accepted the offer with it.
     lostTakes.delete(offerId);
@@ -100,21 +195,31 @@ export async function launchFromHandoffOffer(
   try {
     // The CP gave a refused create's take back already; the release is for any other case.
     const renew = async (): Promise<HandoffTake | null> => {
+      if (!sameScope()) return null;
       await apiJSON(offerPath(offerId, "release"), "POST", { token }).catch(() => undefined);
+      if (!sameScope()) return null;
       const again = await apiJSON(offerPath(offerId, "take"), "POST", {}).catch(() => ({ error: {} }));
+      if (!sameScope()) return null;
       if (typeof again?.token !== "string" || !again.token) {
         notify(takeRefusal(again?.error));
         return null;
       }
       token = again.token;
-      return { offerId, token, renew };
+      return { offerId, token, renew, sameScope };
     };
-    r = await launch({ offerId, token, renew });
+    r = await launch({ offerId, token, renew, sameScope });
   } catch {
     // A launch that threw part-way may have created its session.
     r = { ok: false, unknown: true };
   } finally {
-    if (r.unknown) {
+    if (!sameScope()) {
+      // Neither the accept nor the release may go to another tenant. A create that was already
+      // out reached the tenant it began under, whose CP settles the take itself; the token is
+      // kept either way, so the next press there reconciles a create the CP could not settle
+      // (an Agent that cannot confirm it) instead of taking the offer afresh.
+      if (r.unknown || r.ok) lostTakes.set(offerId, token);
+      if (r.ok && r.name) lostAccepts.set(offerId, { token, sessionName: r.name, scope: watch.key() });
+    } else if (r.unknown) {
       lostTakes.set(offerId, token);
       notify(t("handoff.launch_unknown"));
     } else if (r.ok) {

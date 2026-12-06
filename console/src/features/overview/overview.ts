@@ -18,8 +18,8 @@
 //            scatter a family across the group every time one member answered.
 import { sessionTier } from "../sessions/order.ts";
 import { childrenIndex, familyRows } from "../sessions/family.ts";
-import { sessionFolder } from "../../lib/project.ts";
-import { sessionInSet } from "../../lib/workingSets.ts";
+import { placeByWorkingCopy, sessionFolder, storedSession } from "../../lib/project.ts";
+import { sessionInWorkingSet } from "../../lib/workingSets.ts";
 import { compareText } from "../../lib/intl.ts";
 import type { Repo } from "../repos/store.ts";
 import type { WorkingSet } from "../../lib/workingSets.ts";
@@ -58,7 +58,7 @@ export interface FoldInfo {
 /** The bucket for a session that runs in no working copy (a shell in home). Sorts last. */
 export const NO_REPO_GROUP = "";
 
-interface GroupId {
+export interface GroupId {
   key: string;
   label: string;
   hint: string;
@@ -68,7 +68,7 @@ interface GroupId {
  *  two clones of one repository are two folders, a linked worktree is a third, and the user
  *  renames all of them. Falls back to the BASE folder (a worktree's parent) so a local-only
  *  repo or an SVN copy still groups its worktrees together. */
-function repoGroupId(folder: string, byFolder: Map<string, Repo>): GroupId {
+export function repoGroupId(folder: string, byFolder: Map<string, Repo>): GroupId {
   const repo = byFolder.get(folder);
   // A linked worktree carries its own origin, but fall back to the parent's when it has
   // none (a worktree of a local-only repo), which is also the folder we group by then.
@@ -166,17 +166,22 @@ export function foldFamilies(
 
 /** The grid, grouped by repository. set=null means every session (no filter). */
 export function overviewGroups(
-  sessions: Session[],
+  rawSessions: Session[],
   repos: Repo[],
   set: WorkingSet | null,
   showStopped: boolean,
   collapsed: ReadonlySet<string> = new Set(),
 ): OverviewGroup[] {
+  // A session started through a link is placed by its working-copy id, as the tree places it.
+  const sessions = placeByWorkingCopy(rawSessions, repos, set);
   const byFolder = new Map(repos.map((r) => [r.name, r]));
-  const scoped = sessions.filter((s) => (showStopped || !!s.alive) && (!set || sessionInSet(set, s)));
+  const scoped = sessions.filter((s) => (showStopped || !!s.alive) && (!set || sessionInWorkingSet(set, s, byFolder)));
   const groups = new Map<string, OverviewGroup>();
   for (const s of scoped) {
-    const folder = sessionFolder(s);
+    const own = sessionFolder(s);
+    // A worktree the list has not caught up with groups under the parent its stored place names.
+    const parent = s.place?.kind === "worktree" ? s.place.parent || "" : "";
+    const folder = own && !byFolder.has(own) && parent ? parent : own;
     const id: GroupId = folder ? repoGroupId(folder, byFolder) : { key: NO_REPO_GROUP, label: "", hint: "" };
     const g = groups.get(id.key) || { ...id, sessions: [], alive: 0, total: 0, fold: new Map<string, FoldInfo>() };
     g.sessions.push(s);
@@ -188,7 +193,7 @@ export function overviewGroups(
     g.alive = aliveCount(ordered);
     g.total = ordered.length;
     const folded = foldFamilies(ordered, collapsed);
-    g.sessions = folded.sessions;
+    g.sessions = folded.sessions.map(storedSession);
     g.fold = folded.fold;
   }
   // Headings in name order, stable while sessions come and go: a grid that is watched must

@@ -888,7 +888,9 @@ func TestUnreadableAnswerLogsWhichFieldItWas(t *testing.T) {
 		t.Errorf("panel message = %q, want the host-only sentence", aerr.message)
 	}
 	line := logged.String()
-	for _, want := range []string{"downloads", "engineHFSearchRow", "/api/models"} {
+	// Go 1.27 names the field by its path in the answer (".0.downloads"), no longer by the
+	// Go struct type, so the type name is not a requirement here.
+	for _, want := range []string{".downloads", "/api/models"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("log line %q does not say %q — the field has to be findable from it", line, want)
 		}

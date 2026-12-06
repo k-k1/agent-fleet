@@ -15,10 +15,11 @@ vi.mock("../../viewer/MarkdownView.tsx", () => ({
 }));
 
 import { TranscriptView } from "./TranscriptView.tsx";
-import { THINKING_FOOT_MIN_PX, thinkingPreview } from "./blocks.tsx";
+import { THINKING_FOOT_MIN_PX, ToolTrace, thinkingPreview } from "./blocks.tsx";
 import { coalesceUserActions, groupTurns } from "./model.ts";
+import { groupWithQueue } from "../parts/mirrorGroups.ts";
 import type { TranscriptCaps } from "./capabilities.ts";
-import type { Part, Turn } from "./types.ts";
+import type { Group, Part, Turn } from "./types.ts";
 import { t as tr, setLocale } from "../../../lib/i18n/index.ts";
 
 let root: Root | null = null;
@@ -27,10 +28,14 @@ let host: HTMLDivElement | null = null;
 type LiveProps = { working?: boolean; autoCollapseWork?: boolean };
 
 function render(turns: Turn[], caps: TranscriptCaps, props: LiveProps = {}) {
+  return renderGroups(groupTurns(turns), caps, props);
+}
+
+function renderGroups(groups: Group[], caps: TranscriptCaps, props: LiveProps = {}) {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
-  act(() => root!.render(<TranscriptView groups={groupTurns(turns)} caps={caps} {...props} />));
+  act(() => root!.render(<TranscriptView groups={groups} caps={caps} {...props} />));
   return host;
 }
 
@@ -58,7 +63,7 @@ const EDIT_TURN: Turn[] = [
     parts: [
       // `file` is the coordinate the Agent always attaches to an edit-family tool
       // (docs/log/68). Without it there is no chip for the files this turn changed.
-      { kind: "tool", tool: "Edit", info: "app.ts", file: "src/app.ts", edits: [{ old: "const a = 1", new: "const a = 2" }] },
+      { kind: "tool", tool: "Edit", info: "app.ts", file: "src/app.ts", edits: [{ old: "const a = 1", new: "const a = 2" }], output: "Raw edit result" },
       { kind: "text", text: "直しました" },
     ],
   },
@@ -75,6 +80,32 @@ const OWNER: TranscriptCaps = {
 };
 // All a recipient gets — exactly what the shared view actually passes.
 const RECIPIENT: TranscriptCaps = { agentName: "Claude" };
+
+it("keeps raw tool output independently expandable beside the diff action", () => {
+  host = document.createElement("div");
+  root = createRoot(host);
+  const openDiff = vi.fn();
+  const part: Part = {
+    kind: "tool",
+    tool: "EDIT_FILE",
+    info: "src/app.ts",
+    edits: [{ old: "before", new: "after" }],
+    output: "Raw edit result",
+  };
+  act(() => root!.render(<ToolTrace p={part} onOpenDiff={openDiff} />));
+  const diff = host.querySelector<HTMLButtonElement>(".mt-tool-diff")!;
+  const toggle = host.querySelector<HTMLButtonElement>(".mt-tool-edit-output")!;
+  expect(diff.textContent).toContain("src/app.ts");
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(host.querySelector(".mt-tool-output")).toBeNull();
+  act(() => toggle.click());
+  expect(host.querySelector(".mt-tool-output")?.textContent).toBe(part.output);
+  expect(openDiff).not.toHaveBeenCalled();
+  act(() => diff.click());
+  expect(openDiff).toHaveBeenCalledWith(part);
+  act(() => toggle.click());
+  expect(host.querySelector(".mt-tool-output")).toBeNull();
+});
 
 describe("TranscriptCaps: no capability, no control", () => {
   it("gives the owner a button to open the diff pane and a fork route", () => {
@@ -99,12 +130,14 @@ describe("TranscriptCaps: no capability, no control", () => {
     expect(el.querySelector(".mt-fork")).toBeNull();
   });
 
-  it("turns a recipient's edit trace into an inline diff rather than a dead button", () => {
+  it("expands the diff and raw edit result inline for recipients", () => {
     const el = render(EDIT_TURN, RECIPIENT);
     expect(el.querySelector(".mt-tool-diff")).toBeNull(); // no button to open a pane
+    expect(el.querySelector(".mt-tool-edit-output")).toBeNull();
     const head = el.querySelector<HTMLButtonElement>(".mt-tool-outhead");
     expect(head).not.toBeNull();
     expect(el.querySelector(".mt-tool-diff-inline")).toBeNull(); // collapsed by default
+    expect(el.querySelector(".mt-tool-output")).toBeNull();
     act(() => head!.click());
     const inline = el.querySelector(".mt-tool-diff-inline");
     expect(inline).not.toBeNull();
@@ -112,6 +145,7 @@ describe("TranscriptCaps: no capability, no control", () => {
     expect(inline!.querySelectorAll(".dv-row.dv-add").length).toBe(1);
     expect(inline!.querySelectorAll(".dv-row.dv-del").length).toBe(1);
     expect(inline!.textContent).toContain("const a = 2");
+    expect(el.querySelector(".mt-tool-output")?.textContent).toBe("Raw edit result");
   });
 
   it("lets a recipient expand a plan in full in place, with no pane", () => {
@@ -268,6 +302,53 @@ describe("a stalled-tree notice is badged, not shown as typed input", () => {
       const el = render([{ role: "user", text, idx: 1, source: "notice" }], OWNER);
       expect(el.querySelector(".mt-op")?.textContent).toContain(tr("mirror.from_notice_other"));
     }
+  });
+});
+
+describe("Watch notice boundaries", () => {
+  const notice = {
+    role: "user",
+    text: "[agent-fleet:notice kind=watch reply=none] Checks completed",
+    source: "notice",
+    anchorId: "codex-turn",
+  };
+  const member = { role: "user", text: "Review the changes", anchorId: "codex-turn" };
+
+  it.each([
+    { label: "notice then member", rows: [notice, member], pending: false },
+    { label: "member then notice", rows: [member, notice], pending: false },
+    { label: "notice then pending member", rows: [notice, member], pending: true },
+  ])("renders each input with its own actions: $label", async ({ rows, pending }) => {
+    const turns = rows.map((row, i) => ({ ...row, idx: i + 1 }));
+    const groups = pending
+      ? groupWithQueue(turns.slice(0, 1), [{ id: 1, sinceIdx: 1, text: member.text }], [])
+      : groupWithQueue(turns, [], []);
+    const forkAt = vi.fn();
+    const el = renderGroups(groups, { ...OWNER, agentName: "Codex", forkAt });
+    const bubbles = [...el.querySelectorAll(".mirror-turn.user")];
+    expect(bubbles).toHaveLength(2);
+    expect(bubbles.map((b) => b.querySelector(".mirror-turn-body")?.textContent)).toEqual(rows.map((row) => row.text));
+    expect(bubbles.map((b) => b.querySelector(".mt-op")?.textContent?.trim())).toEqual(
+      rows.map((row) => row === notice ? tr("mirror.from_notice_watch") : undefined),
+    );
+    expect(bubbles.map((b) => !!b.querySelector(".mt-pending"))).toEqual([false, pending]);
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      for (const bubble of bubbles) {
+        await act(async () => bubble.querySelector<HTMLButtonElement>(".mt-copy")!.click());
+        act(() => bubble.querySelector<HTMLButtonElement>(".mt-fork")?.click());
+      }
+    } finally {
+      if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+    expect(writeText.mock.calls).toEqual(rows.map((row) => [row.text]));
+    expect(forkAt.mock.calls.map(([g]) => [g.idx, g.anchorId, g.text])).toEqual(
+      (pending ? turns.slice(0, 1) : turns).map((row) => [row.idx, row.anchorId, row.text]),
+    );
   });
 });
 

@@ -7,25 +7,25 @@ source_of_truth: "The Console's Settings > Danger zone, and Stop / Start in the 
 
 English | [日本語](recreate.ja.md)
 
-When the environment is broken, you can recreate the workspace from the latest image. Only `~/repos` is deleted; your
-logins and the rest of your home stay.
+When the environment is broken, you can recreate the workspace from the latest image. Within your home directory,
+recreating deletes `~/repos` and keeps your logins and other files.
 
-## How it works
+## Workspace reset options
 
-| What you do | What happens |
+| Operation | Effect |
 |---|---|
-| Stop the workspace and start it again | It starts again from the latest image, and nothing is deleted |
-| Press **Recreate** | `~/repos` is deleted and the workspace is recreated from the latest image |
-| Press **Clean** | Everything in your home except logins and connections is deleted, and the workspace is recreated from the latest image |
+| Stop and start | The latest image starts with the home directory intact. Deployments with a working disk clear `/scratch`. |
+| **Recreate** | The latest image starts after deleting `~/repos`. |
+| **Clean** | The latest image starts after deleting everything in the home directory except sign-ins and connections. |
 
-In every case, everything outside your home (`/usr`, `/opt`, `/tmp` and so on) goes back to what the image has. Install
-your own tools into `~/.local`.
+All three operations reset files outside the home directory, including `/usr`, `/opt`, and `/tmp`, to the image contents. Install additional tools under `~/.local`.
 
-## What stays and what goes
+## Data retention
 
 | | Stop → Start | Recreate | Clean home |
 |---|---|---|---|
 | `~/repos` (working copies, including uncommitted changes) | stays | **deleted** | **deleted** |
+| `~/spaces` (your [spaces](../sessions/spaces.md), where agents work without a repository) | stays | stays | **deleted** |
 | The rest of your home (`~/.local`, caches, dotfiles, `~/.af-work`, `af-db` data) | stays | stays | **deleted** |
 | Logins and connections (`~/.config`, `~/.ssh`, `~/.gitconfig`, `~/.git-credentials`, `~/.claude`, `~/.claude.json`, `~/.codex`) | stays | stays | stays |
 | Claude's settings and state (`$CLAUDE_CONFIG_DIR`, saved memory included) | stays | stays | stays |
@@ -36,29 +36,19 @@ your own tools into `~/.local`.
 > [!WARNING]
 > **Recreate and Clean home delete uncommitted changes too.** Commit and push first.
 
-## Pick up a new image
+## Start from the latest image
 
 To use a new image you do not need to recreate anything. Stop the workspace from the workspace bar and start it again:
 it then runs on the latest image.
 
-- When a new image is out, the workspace bar shows **Restart needed**. Press it, then **Restart now**, to stop and start
-- With **Restart automatically onto a new image when idle** turned on under **⚙ Settings → Toolchains**, the Control
-  Plane restarts the workspace for you once nothing has been happening for a while. It is off by default
-
-The automatic restart waits while a session is running a turn or background work or is pinned with Keep awake, while
-someone is typing in a terminal or using the browser pane, or when a request came in recently. A session waiting for
-your answer, or a terminal left open without typing, does not hold it off. Unless the deployment set another value,
-"nothing has been happening" means 15 minutes. The details are in
-[Choose your toolchains](toolchains.md#restart-onto-a-new-image-automatically).
-
-- You get one notification when it restarts. You can resume your sessions afterwards
-- It tries the same image once. If the start fails, the workspace stays stopped and the badge stays
+- When a new image is out, the workspace bar shows **Restart needed**. Press it, then **Restart now**, to stop and start.
+- To update automatically, set up [Automatic image refresh in Toolchains](toolchains.md#restart-onto-a-new-image-automatically).
 
 ## Recreate
 
-1. Open **⚙ Settings → Danger zone**
-2. Under **Recreate the workspace**, press **Recreate**
-3. The confirmation lists what stays and what goes; check it and press **Recreate**
+1. Open **⚙ Settings → Danger zone**.
+2. Under **Recreate the workspace**, press **Recreate**.
+3. Review which data is retained and deleted, then press **Recreate** in the confirmation dialog.
 
 ![The "Recreate the workspace?" confirmation. It says logins/connections and the home outside ~/repos are kept, and running sessions and cloned repositories are lost](../../assets/ws-recreate-en-light.webp)
 
@@ -72,7 +62,7 @@ in `~/.local` is broken, or a cache or dotfile has gone wrong. For that, use **C
 Try **Recreate** first, and clean home only when that does not fix it. Your logins and connections keep working after
 a clean.
 
-## When it goes wrong
+## Troubleshooting
 
 ### There is no Danger zone tab
 

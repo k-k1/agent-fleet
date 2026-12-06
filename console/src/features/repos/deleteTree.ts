@@ -14,13 +14,13 @@
 import type { Repo } from "./store.ts";
 import type { Session } from "../../types/session.ts";
 import type { MsgKey } from "../../lib/i18n/index.ts";
-import type { RepoTreeNode } from "../../lib/project.ts";
-import { sessionsInFolder } from "../../lib/project.ts";
+import { childNodes, sessionsActedOnInFolder, type RepoTreeNode } from "../../lib/project.ts";
 import { agentOf } from "../../agents/registry.ts";
 
 /**
- * safe    — nothing is lost by removing it: merged into the parent, clean, nobody working in it.
- * review  — removable, but something goes with it (uncommitted, unpushed, or not in the parent).
+ * safe    — nothing is lost by removing it: clean, nobody working in it, and its commits are in the
+ *           parent or on a remote.
+ * review  — removable, but something goes with it (uncommitted, unpushed, or kept nowhere else).
  * blocked — the Agent will refuse it (a lock, a live session), and no force flag gets past that.
  */
 export type CopyGrade = "safe" | "review" | "blocked";
@@ -28,6 +28,9 @@ export type CopyGrade = "safe" | "review" | "blocked";
 /** One working copy's row in the plan. */
 export interface CopyPlan {
   repo: Repo;
+  /** True when the rail shows this copy elsewhere: it was started from a copy in this subtree
+   *  but sits outside the subtree's group. It is still part of what this action covers. */
+  detached: boolean;
   /** 0 = the copy that was right-clicked; each nested worktree adds one. */
   depth: number;
   /** Sessions living in this copy. Archived ones are not in the list the rail holds. */
@@ -37,8 +40,8 @@ export interface CopyPlan {
   /** Stopped shell/ssm sessions to forget — no conversation worth shelving. */
   forget: Session[];
   /** Live sessions holding this copy open. They are what the "stop them first" tick acts
-   *  on: /archive and /stop both kill the pane themselves, so stopping is not a separate
-   *  call — it is the same clearing pass, over more sessions. */
+   *  on: the copy's DELETE is asked to stop them (sessionsToStop) and settles them with the
+   *  stopped ones. */
   alive: Session[];
   grade: CopyGrade;
   /** Live sessions are the ONLY thing blocking this row, so the "stop them first" tick makes
@@ -73,16 +76,28 @@ type Graded = Pick<CopyPlan, "grade" | "whyKey" | "whyCount">;
 
 /** What deleting this copy would COST, sessions aside — most immediate first: work never
  *  committed cannot be recovered from anywhere, commits the parent does not have are
- *  recoverable only by reflog, and unpushed commits at least exist in the parent's history. */
+ *  recoverable only by reflog, and unpushed commits at least exist in the parent's history.
+ *
+ *  Commits a remote has (`pushed`) are not lost with the folder either. A squash-merged branch
+ *  never enters the parent's history, so without this every finished run's worktree would ask
+ *  for review, and a hundred of them is a hundred ticks nobody gives. A merged PR alone is no
+ *  evidence: the branch can have moved past the PR's head. */
 function gradeWork(r: Repo): Graded {
   if (r.dirty) return { grade: "review", whyKey: "rp.del.why_dirty", whyCount: 0 };
   const rel = r.integration?.relation;
+  const ahead = r.ahead || 0;
+  if (rel !== "same" && rel !== "contained" && ahead === 0 && r.pushed) {
+    return { grade: "safe", whyKey: "rp.del.why_pushed", whyCount: 0 };
+  }
   if (rel === "unmerged" || rel === "diverged") {
     return { grade: "review", whyKey: "rp.del.why_unmerged", whyCount: r.integration?.worktreeUnique || 0 };
   }
-  if ((r.ahead || 0) > 0) return { grade: "review", whyKey: "rp.del.why_unpushed", whyCount: r.ahead || 0 };
+  if (ahead > 0) return { grade: "review", whyKey: "rp.del.why_unpushed", whyCount: ahead };
   // "unknown" is not "fine": it is the answer when the comparison could not be made at all.
-  if (rel === "unknown") return { grade: "review", whyKey: "rp.del.why_unknown", whyCount: 0 };
+  // A worktree listed without a comparison is one whose parent the Agent could not confirm
+  // (a main copy outside ~/repos, a bare or separate git dir): what it holds beyond its own
+  // branch is unknown, which is not "nothing".
+  if (rel === "unknown" || (r.worktree && !r.integration)) return { grade: "review", whyKey: "rp.del.why_unknown", whyCount: 0 };
   return { grade: "safe", whyKey: "", whyCount: 0 };
 }
 
@@ -133,9 +148,21 @@ function branchOf(r: Repo): { branch: string; branchIn: string } {
 }
 
 /** Flattens the rail's subtree into rows, the right-clicked copy first (pre-order). */
-export function planTree(node: RepoTreeNode, sessions: Session[], depth = 0): CopyPlan[] {
+export function planTree(
+  node: RepoTreeNode,
+  sessions: Session[],
+  depth = 0,
+  seen: Set<string> = new Set(),
+  detached = false,
+): CopyPlan[] {
   const r = node.repo;
-  const mine = sessionsInFolder(sessions, r.name);
+  // A copy is reachable twice when the rail displays it under the root but its lineage
+  // runs through a grouped copy (RepoTreeNode.detached): plan it once, at the first stop.
+  if (seen.has(r.name)) return [];
+  seen.add(r.name);
+  // The run stops or shelves these before the folder goes, so they are what an action may touch
+  // (sessionsActedOnInFolder), less any the Agent now reads another copy's working-copy id for.
+  const mine = sessionsActedOnInFolder(sessions, r.name).filter((s) => !(s.workingCopyId && r.workingCopyId && s.workingCopyId !== r.workingCopyId));
   const stopped = mine.filter((s) => !s.alive && !s.locked);
   const { branch, branchIn } = branchOf(r);
   const row: CopyPlan = {
@@ -151,8 +178,13 @@ export function planTree(node: RepoTreeNode, sessions: Session[], depth = 0): Co
     force: !!r.dirty || (r.ahead || 0) > 0,
     branch,
     branchIn,
+    detached,
   };
-  return [row, ...node.children.flatMap((c) => planTree(c, sessions, depth + 1))];
+  return [
+    row,
+    ...childNodes(node).flatMap((c) => planTree(c, sessions, depth + 1, seen, detached)),
+    ...(node.detached ?? []).flatMap((c) => planTree(c, sessions, depth + 1, seen, true)),
+  ];
 }
 
 /** Ticked when the modal opens: the rows that lose nothing. A row that would take work
@@ -170,10 +202,9 @@ export function defaultSelection(plans: CopyPlan[]): Set<string> {
 export const effectiveGrade = (p: CopyPlan, withStop: boolean): CopyGrade =>
   withStop && p.aliveOnlyBlock ? p.stoppedGrade : p.grade;
 
-/** The sessions the run has to clear before this copy's folder goes. Without the tick that
- *  is the stopped ones only (a live session blocks the row anyway); with it, the live ones
- *  join them — /archive and /stop kill the pane themselves, so "stop first" needs no extra
- *  call, and a session left with a meta after its folder went is a row pointing at nothing. */
+/** The sessions the run settles with this copy, as the footer counts them. Without the tick
+ *  that is the stopped ones only (a live session blocks the row anyway); with it, the live
+ *  ones join them — the DELETE stops them and settles them the same way. */
 export function sessionsToClear(p: CopyPlan, withStop: boolean): { archive: Session[]; forget: Session[] } {
   if (!withStop || p.alive.length === 0) return { archive: p.archive, forget: p.forget };
   const ephemeral = (s: Session) => agentOf(s.kind).caps.ephemeral;
@@ -181,6 +212,17 @@ export function sessionsToClear(p: CopyPlan, withStop: boolean): { archive: Sess
     archive: [...p.archive, ...p.alive.filter((s) => !ephemeral(s))],
     forget: [...p.forget, ...p.alive.filter(ephemeral)],
   };
+}
+
+/** The live sessions the copy's DELETE is asked to stop (?stop=): the row's live ones with the
+ *  tick, none without. The dialog clears no session itself. The Agent stops these only once
+ *  nothing else refuses the delete, then settles them with the stopped ones (archive for an AI
+ *  session, trash for a shell) and records the AI ones on the worktree's tombstone, so restoring
+ *  the copy brings them back. Archiving them here first would make a refused DELETE (a locked
+ *  session the dialog never listed, say) leave the copy standing with its sessions archived out
+ *  of the list, and off the tombstone (#5639). */
+export function sessionsToStop(p: CopyPlan, withStop: boolean): Session[] {
+  return withStop ? p.alive : [];
 }
 
 /** Live sessions the "stop them first" option could stop: every row held ONLY by a running
@@ -208,6 +250,98 @@ export function deleteOrder(plans: CopyPlan[], selected: Set<string>, withStop =
     .map((p, i) => ({ p, i }))
     .sort((a, b) => b.p.depth - a.p.depth || a.i - b.i)
     .map(({ p }) => p);
+}
+
+/** How many rows the run works on at once. Archives and HTTP round trips dominate a row's
+ *  time (the Agent's delete gate is a single lock), so a small pool hides them without piling
+ *  requests onto the gate. */
+export const DELETE_CONCURRENCY = 3;
+
+/** `deleteOrder` cut into waves that may each run concurrently inside, one wave after the
+ *  other: a wave starts only once the deeper one has fully settled, so a copy is never removed
+ *  while a worktree nested under it still exists. A base clone (not a linked worktree) is a
+ *  wave of its own, last: git refuses to remove it while any worktree of it is registered. */
+export function deleteWaves(order: CopyPlan[]): CopyPlan[][] {
+  const waves: CopyPlan[][] = [];
+  const bases: CopyPlan[] = [];
+  for (const p of order) {
+    if (!p.repo.worktree) {
+      bases.push(p);
+      continue;
+    }
+    const last = waves[waves.length - 1];
+    if (last && last[0].depth === p.depth) last.push(p);
+    else waves.push([p]);
+  }
+  if (bases.length) waves.push(bases);
+  return waves;
+}
+
+/** Runs `fn` over `items` with at most `limit` in flight; resolves once all have settled.
+ *  `fn` must not throw (a row's failure is its own result). Items start in list order. */
+export async function runPool<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) await fn(items[next++]);
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker));
+}
+
+/** Rows that must not go because a row they depend on stays: `holds` maps a copy to the copies
+ *  that have to go with it (Clear finished runs: the copies holding sessions a run started from
+ *  this one). Deleting the copy archives its sessions, and a session archived while one it started
+ *  stays in a kept copy leaves that one unreachable from its run. A dependency stays when it is
+ *  not selected, blocked, or itself held, so this runs to a fixpoint. Copies that depend on each
+ *  other (a session started into a copy it was itself started from) have no order that keeps the
+ *  rule, so they are held outright. Depends on the SELECTION. */
+export function heldByDependents(
+  plans: CopyPlan[],
+  selected: ReadonlySet<string>,
+  holds: ReadonlyMap<string, readonly string[]>,
+  withStop = false,
+): Set<string> {
+  const byName = new Map(plans.map((p) => [p.repo.name, p]));
+  const goes = (name: string) => {
+    const p = byName.get(name);
+    return !!p && selected.has(name) && effectiveGrade(p, withStop) !== "blocked";
+  };
+  const held = new Set<string>();
+  const reaches = (from: string, to: string, seen: Set<string>): boolean =>
+    (holds.get(from) ?? []).some((d) => d === to || (!seen.has(d) && (seen.add(d), reaches(d, to, seen))));
+  for (const name of holds.keys()) if (goes(name) && reaches(name, name, new Set())) held.add(name);
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const [name, deps] of holds) {
+      if (held.has(name) || !goes(name)) continue;
+      if (deps.some((d) => !goes(d) || held.has(d))) {
+        held.add(name);
+        changed = true;
+      }
+    }
+  }
+  return held;
+}
+
+/** `order` cut into levels by `holds`: a copy comes after every copy it depends on, so its delete
+ *  can check that they went first. Rows outside `holds` are level 0. */
+export function holdLevels(order: CopyPlan[], holds: ReadonlyMap<string, readonly string[]>): CopyPlan[][] {
+  const level = new Map<string, number>();
+  const of = (name: string, seen: Set<string>): number => {
+    const known = level.get(name);
+    if (known !== undefined) return known;
+    if (seen.has(name)) return 0;
+    seen.add(name);
+    const deps = holds.get(name) ?? [];
+    const l = deps.length === 0 ? 0 : 1 + Math.max(...deps.map((d) => of(d, seen)));
+    level.set(name, l);
+    return l;
+  };
+  const out: CopyPlan[][] = [];
+  for (const p of order) {
+    const l = of(p.repo.name, new Set());
+    (out[l] ??= []).push(p);
+  }
+  return out.filter((rows) => rows.length > 0);
 }
 
 /** A base clone cannot go while any linked worktree of it survives — the Agent answers

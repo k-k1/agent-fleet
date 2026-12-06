@@ -6,7 +6,8 @@ import { useOpenSignal } from "../../core/store/uiOpen.ts";
 import { kindClasses, kindIcon, kindLabel } from "../../lib/sessionkind.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { pickNearCap } from "../usageNearCap.ts";
-import { agoText, resetChipText, untilText, UsageBreakdownLink, UsageRow, useUsage, whenText } from "./usageCommon.tsx";
+import { useUsageResetNotify } from "../usageResetNotify.ts";
+import { agoText, resetChipText, untilText, UsageBreakdownLink, LimitHistoryLink, UsageRow, useUsage, whenText } from "./usageCommon.tsx";
 import { placeChip, UsageChipPlace, useChipSlot } from "./usageFold.tsx";
 import { AGY_USAGE, COPILOT_USAGE, type RemainingSource } from "./usageSources.ts";
 
@@ -16,7 +17,10 @@ import { AGY_USAGE, COPILOT_USAGE, type RemainingSource } from "./usageSources.t
 // agent isn't signed in (authed:false), same rule as the generic chip.
 export function RemainingUsageChip({ src, tenant }: { src: RemainingSource; tenant: string | null }) {
   const tr = useT();
-  const { usage, refreshing, refresh } = useUsage(tenant, src);
+  const { usage, latest, refreshing, refresh } = useUsage(tenant, src);
+  // Agy posts its `limits` envelope for the limit history; copilot is not an observable kind, so
+  // the same hook posts nothing for it. The chip stays mounted while the workspace is up.
+  useUsageResetNotify(src, latest, refresh);
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useDismiss(ref, open, () => setOpen(false));
@@ -63,14 +67,14 @@ export function RemainingUsageChip({ src, tenant }: { src: RemainingSource; tena
     host,
     <div className="ws-usage-wrap" ref={ref}>
       <Button
-        className={"kind-tag " + kindClasses(src.kind) + " ws-usage-btn"}
+        className={"kind-tag " + kindClasses(src.kind, "kind-tag") + " ws-usage-btn"}
         title={chipTitle}
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
       >
         <Icon name={kindIcon(src.kind)} />
         <span className="ws-usage-name">{kindLabel(src.kind)}</span>
-        <span className={"ws-usage-nums" + (bind ? " crit" : unavailable ? " muted" : "")}>{label}</span>
+        <span className={"ws-usage-nums" + (bind ? " ws-usage-nums--crit" : unavailable ? " muted" : "")}>{label}</span>
         <Icon name="chevron-down" />
       </Button>
       {open && (
@@ -123,6 +127,7 @@ export function RemainingUsageChip({ src, tenant }: { src: RemainingSource; tena
           </div>
           <UsageChipPlace kind={src.kind} />
           <UsageBreakdownLink onNavigate={() => setOpen(false)} />
+          <LimitHistoryLink kind={src.kind} onNavigate={() => setOpen(false)} />
           {/* Manage link on its own row (same as the generic UsageChip) — cramming it into
               wu-foot alongside the fetched-at line and refresh broke the layout. */}
           {src.manageURL && (

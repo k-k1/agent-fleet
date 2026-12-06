@@ -8,9 +8,11 @@
 // isSuper only decides whether to show the operations that mean something to a deployment
 // admin alone (granting and revoking the role). PUT /api/admin/membership-role is fixed at
 // withSuperAdmin, so hiding the button here is presentation only.
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { api, errDetail, rawJSON } from "../../../core/api/client.ts";
+import { errDetail, rawJSON } from "../../../core/api/client.ts";
+import { getTenantMembers } from "./tenantApi.ts";
 import { getWorkspaceSizing, isOk } from "../api.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
@@ -76,8 +78,8 @@ export function MembersPanel({
 
   const loadMembers = useCallback(async () => {
     try {
-      const d = await api(`api/admin/tenants/${encodeURIComponent(slug)}/members`);
-      setMembers(d.members || []);
+      const d = await getTenantMembers(slug);
+      setMembers((isOk(d) && d.members) || []);
     } catch {
       setMembers([]);
     }
@@ -180,7 +182,7 @@ function MemberGrid({
             <button
               key={f}
               type="button"
-              className={"seg-btn" + (f === filter ? " active" : "")}
+              className={"seg-btn" + (f === filter ? " seg-btn--active" : "")}
               aria-pressed={f === filter}
               onClick={() => setFilter(f)}
             >
@@ -196,7 +198,7 @@ function MemberGrid({
           <option value="disk">{tr("admin.roster_sort_disk")}</option>
           <option value="last_active">{tr("admin.roster_sort_last_active")}</option>
         </select>
-        <input
+        <input {...NO_AUTOFILL}
           type="search"
           className="member-search"
           aria-label={tr("admin.roster_search_ph")}
@@ -264,9 +266,9 @@ function MemberCard({
   const title = memberTitle(m);
   return (
     <button ref={ref} type="button" className={"member-card" + (reasons.length ? " attn" : "")} onClick={onOpen}>
-      <span className="mc-head">
+      <span className="mcard-head">
         <span className="mc-name">
-          <span className="mc-title" title={title}>
+          <span className="mcard-title" title={title}>
             {title}
           </span>
           {m.email && (
@@ -336,7 +338,7 @@ function MemberSessions({ m }: { m: Member }) {
               aria-valuenow={Math.min(s.live, max)}
               aria-valuetext={text}
             >
-              <span className="mc-bar-fill" style={{ width: pct + "%" }} />
+              <span className="mcard-bar-fill" style={{ width: pct + "%" }} />
             </span>
           )}
           <span className="mc-sess-text">{text}</span>
@@ -384,7 +386,7 @@ function MemberDisk({ m, now }: { m: Member; now: number }) {
   const stopped = m.state !== "running" && m.state !== "starting";
   const ago = stopped && d.observed_at ? relTime(d.observed_at, now) : "";
   return (
-    <span className={"mc-disk" + (level && level !== "ok" ? " " + level : "")}>
+    <span className={"mc-disk" + (level && level !== "ok" ? " mc-disk--" + level : "")}>
       {level && level !== "ok" && <Icon name="warning" />}
       {ratio !== null && (
         <span
@@ -396,7 +398,7 @@ function MemberDisk({ m, now }: { m: Member; now: number }) {
           aria-valuenow={Math.min(100, Math.round(ratio * 100))}
           aria-valuetext={text}
         >
-          <span className="mc-bar-fill" style={{ width: Math.min(100, ratio * 100) + "%" }} />
+          <span className="mcard-bar-fill" style={{ width: Math.min(100, ratio * 100) + "%" }} />
         </span>
       )}
       <span className="mc-disk-text">{text}</span>
@@ -455,7 +457,7 @@ function LiveRow({ label, text, ratio }: { label: string; text: string; ratio: n
           aria-valuenow={pct}
           aria-valuetext={text}
         >
-          <span className="mc-bar-fill" style={{ width: pct + "%" }} />
+          <span className="mcard-bar-fill" style={{ width: pct + "%" }} />
         </span>
       )}
       <span className="mc-live-text">{text}</span>
@@ -687,14 +689,23 @@ export function MemberSizeChips({ m, sizing }: { m: Member; sizing: WsSizing }) 
   const onSlots = sizing.mem_meaning === "slot" && !!sizing.slots?.length;
   const classID = memberClassID(m);
   const cls = (sizing.slot_classes ?? []).find((c) => c.id === (classID || sizing.default_slot_class));
-  const box = onSlots ? slotFor(ladderFor(sizing, classID), m.mem_limit ? Math.round(m.mem_limit / 1048576) : 0) : null;
+  // The CP's resolved answer wins: with a boost live the box is not the stored size's.
+  const ns = m.next_start;
+  const box = onSlots
+    ? slotFor(ladderFor(sizing, ns?.slot_class ?? classID), ns ? ns.mem_mib : m.mem_limit ? Math.round(m.mem_limit / 1048576) : 0)
+    : null;
 
   const out: ReactNode[] = [];
   if (box) {
     out.push(
-      <span key="box" className="mr-size mono" title={cls ? cls.label : undefined}>
+      <span key="box" className="mr-size mono mr-size--mono" title={cls ? cls.label : undefined}>
         {box.instance_type}
       </span>,
+      ns && ns.source !== "stored" ? (
+        <span key="src" className="mr-size muted" title={ns.until ? fmtDateTime(ns.until) : undefined}>
+          {tr(ns.source === "auto" ? "boost.roster_auto" : "boost.roster_boost")}
+        </span>
+      ) : null,
       <span key="spec" className="mr-size muted">
         {box.vcpu ? tr("admin.roster_spec", { n: String(box.vcpu), mem: slotMemLabel(tr, box) }) : slotMemLabel(tr, box)}
       </span>,
@@ -706,6 +717,14 @@ export function MemberSizeChips({ m, sizing }: { m: Member; sizing: WsSizing }) 
   }
   if (m.disk_gb) out.push(<span key="disk" className="mr-size muted">{tr("admin.roster_disk", { n: String(m.disk_gb) })}</span>);
   if (m.max_sessions) out.push(<span key="s" className="mr-lim muted">s≤{m.max_sessions}</span>);
+  // Only an override: a member on the tenant default says nothing, like every chip here.
+  if (m.memo_run_limit) {
+    out.push(
+      <span key="r" className="mr-lim muted" title={tr("admin.memo_run_limit_effective", { n: m.memo_run_limit })}>
+        {tr("admin.memo_run_limit_chip", { n: m.memo_run_limit })}
+      </span>,
+    );
+  }
   return <>{out}</>;
 }
 
@@ -737,8 +756,8 @@ function AddMember({ slug, isSuper, onAdded }: { slug: string; isSuper: boolean;
     <form className="form add-member" onSubmit={submit}>
       <h5 className="admin-subhead">{tr("admin.add_member")}</h5>
       <div className="form-row">
-        <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="email" />
-        <input value={key} onChange={(e) => setKey(e.target.value)} placeholder={tr("admin.or_user_key")} />
+        <input autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="email" />
+        <input {...NO_AUTOFILL} value={key} onChange={(e) => setKey(e.target.value)} placeholder={tr("admin.or_user_key")} />
         {isSuper && (
           <select value={role} onChange={(e) => setRole(e.target.value)}>
             <option value="member">member</option>

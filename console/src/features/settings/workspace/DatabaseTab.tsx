@@ -1,12 +1,15 @@
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useConfirm } from "../../../ui/ConfirmProvider.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
-import { api, apiJSON } from "../../../core/api/client.ts";
+import { assertBody, createShellSession, getDatabases, postDatabaseAction } from "./workspaceApi.ts";
 import { useWorkspaceStore } from "../../../core/store/workspace.ts";
 import { useSettingsUI } from "../store.ts";
 import { openSessionTerminal } from "../../sessions/open.ts";
 import { useSessionsStore } from "../../sessions/store.ts";
 import { useT } from "../../../lib/i18n/index.ts";
+import { useReadGuard } from "../../../lib/readGuard.ts";
+import { useInterval } from "../../../lib/useInterval.ts";
 
 // The name a member may type for a new database. Same shape the Agent enforces
 // (validateExplicitDB): checking it here turns a 400 into a disabled button with
@@ -40,7 +43,7 @@ interface DBEngine {
   lastError: string;
 }
 
-interface DBPayload {
+export interface DBPayload {
   engines: DBEngine[];
 }
 
@@ -90,23 +93,14 @@ function EngineRow({ eng, onRefresh }: { eng: DBEngine; onRefresh: () => void })
     };
   }, []);
 
-  // Poll while installing or starting (5 s interval). setInterval keeps firing even when the
-  // refreshed state is still installing/starting; the effect cleanup stops it on unmount or
-  // when the state transitions away from those two values.
-  useEffect(() => {
-    if (eng.state !== "installing" && eng.state !== "starting") return;
-    const id = setInterval(() => {
-      if (!alive.current) return;
-      onRefresh();
-    }, 5000);
-    return () => clearInterval(id);
-  }, [eng.state, onRefresh]);
+  // Poll while installing or starting. The tab's load is guarded, so a tick that overlaps the
+  // refresh after an action cannot land the older answer over the newer one.
+  useInterval(() => onRefresh(), eng.state === "installing" || eng.state === "starting" ? 5000 : null);
 
   const doAction = async (action: string, query = "") => {
     setBusy(true);
     setStopMenu(false);
-    const path = `api/env/databases/${eng.engine}/${action}${query ? "?" + query : ""}`;
-    const res = await apiJSON(path, "POST", {});
+    const res = await postDatabaseAction(eng.engine, action, query);
     setBusy(false);
     if (!alive.current) return false;
     if (res && res.error) {
@@ -143,13 +137,12 @@ function EngineRow({ eng, onRefresh }: { eng: DBEngine; onRefresh: () => void })
   // brand-new session's environment predates nothing.
   const handleConnect = async (db: DBDatabase) => {
     setBusy(true);
-    const res = await apiJSON("api/sessions", "POST", {
-      kind: "shell",
-      // No dir: a home session. The database is not tied to the working copy the
-      // member happens to have open, and the Connect button names it explicitly.
-      initial_prompt: `af-db connect ${eng.engine} --db=${db.name}`,
-      title: `${eng.engine === "postgres" ? "psql" : "mysql"} ${db.name}`,
-    });
+    // No dir: a home session. The database is not tied to the working copy the
+    // member happens to have open, and the Connect button names it explicitly.
+    const res = await createShellSession(
+      `af-db connect ${eng.engine} --db=${db.name}`,
+      `${eng.engine === "postgres" ? "psql" : "mysql"} ${db.name}`,
+    );
     setBusy(false);
     if (!alive.current) return;
     if (res && res.error) {
@@ -159,6 +152,7 @@ function EngineRow({ eng, onRefresh }: { eng: DBEngine; onRefresh: () => void })
     void useSessionsStore.getState().refresh();
     // The settings modal covers the pane the session just opened in.
     useSettingsUI.getState().closeSettings();
+    assertBody(res);
     openSessionTerminal(res.name);
   };
 
@@ -241,13 +235,13 @@ function EngineRow({ eng, onRefresh }: { eng: DBEngine; onRefresh: () => void })
               <div className="db-engine-url">
                 <span className="db-url-toggle">
                   <button
-                    className={"db-url-mode" + (urlMode === "socket" ? " is-active" : "")}
+                    className={"db-url-mode" + (urlMode === "socket" ? " db-url-mode-active" : "")}
                     onClick={() => setUrlMode("socket")}
                   >
                     {tr("env.db_url_socket")}
                   </button>
                   <button
-                    className={"db-url-mode" + (urlMode === "tcp" ? " is-active" : "")}
+                    className={"db-url-mode" + (urlMode === "tcp" ? " db-url-mode-active" : "")}
                     onClick={() => setUrlMode("tcp")}
                   >
                     {tr("env.db_url_tcp")}
@@ -298,7 +292,7 @@ function EngineRow({ eng, onRefresh }: { eng: DBEngine; onRefresh: () => void })
             handleCreate();
           }}
         >
-          <input
+          <input {...NO_AUTOFILL}
             className="db-create-name"
             value={newName}
             placeholder={tr("env.db_create_placeholder")}
@@ -381,19 +375,27 @@ export function DatabaseTab() {
   const [data, setData] = useState<DBPayload | null>(null);
   const [err, setErr] = useState("");
 
+  // The rows' poll and the refresh after each action overlap, and their answers can come back
+  // out of order: only a read newer than the last one landed may replace the list (or the
+  // error, which replaces it too).
+  const guard = useReadGuard();
   const load = useCallback(() => {
     if (!running) return;
+    const tk = guard.begin();
     setErr("");
-    api("api/env/databases")
+    getDatabases()
       .then((res) => {
         if (res && res.error) throw new Error(res.error.message || "");
+        if (!tk.land()) return;
+        setErr(""); // an older read's failure may have landed first
         setData(res as DBPayload);
       })
       .catch((e: unknown) => {
+        if (!tk.land()) return;
         setErr(e instanceof Error ? e.message : "");
         setData(null);
       });
-  }, [running]);
+  }, [guard, running]);
 
   useEffect(load, [load]);
 

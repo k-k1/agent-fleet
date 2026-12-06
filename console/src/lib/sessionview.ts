@@ -41,12 +41,14 @@ export const LABEL_TAG_RE = /^\[AF(?::[A-Za-z0-9][A-Za-z0-9_-]*)?\]\s*/;
 export const stripLabelTag = (label: string): string => label.replace(LABEL_TAG_RE, "").trim();
 
 // displayName: the user-supplied title when set (any kind); else a claude session's
-// --name minus the "[AF:<name>] " tag; else "{repo} @MMDD-HHMM". The kind is shown by the
+// --name minus the "[AF:<name>] " tag; else "{repo} @MMDD-HHMM", with the directory's own name
+// standing in for a space or home session, which records no repo. The kind is shown by the
 // badge, so no [AF]/[SH] prefix is needed. namedByLabel is false only for shell.
 export const displayName = (s: Session): string => {
   if (s.title) return s.title;
   if (agentOf(s.kind).caps.namedByLabel && s.label) return stripLabelTag(s.label);
-  return `${s.repo || s.name} @${stamp(s.createdAt)}`;
+  const dirName = (s.dir || s.path || "").split("/").filter(Boolean).pop();
+  return `${s.repo || dirName || s.name} @${stamp(s.createdAt)}`;
 };
 
 // What stateInfo actually reads. Structural on purpose: Session satisfies it, and so
@@ -69,11 +71,21 @@ export interface SessionState {
   carried?: string;
   /** The last handoff this session proposed has not been launched. Live and stopped rows alike. */
   handoffPending?: boolean;
+  /** The Agent settled the session to idle because the input of its last turn never reached the CLI. */
+  inputNotDelivered?: boolean;
   /**
-   * Live watches the session is waiting on. Only the mirror header knows it (the transcript
-   * poll carries the list); session rows have no such field on their wire, so they never set it.
+   * Live watches the session is waiting on, as counted by the mirror header from its own
+   * subscription list. Session rows never carry it; they carry `wakers` instead.
    */
   watchCount?: number;
+  /**
+   * What would start the session again, from the Agent's row (absent when it holds nothing, and
+   * when `wakersUnknown`). `listed` is the size of the member's watch list; stateInfo uses only
+   * that, and only when `watchCount` is not given. `watches` / `timers` count built-in
+   * subscriptions and notices in delivery too, so they are not the number to print.
+   */
+  wakers?: { watches: number; timers: number; listed?: number };
+  wakersUnknown?: boolean;
 }
 
 // handoffChip is the "…, and a handoff is waiting to be launched" chip, in the two run states
@@ -86,6 +98,17 @@ const handoffChip = (idle: boolean): StateInfo => ({
   text: idle ? t("state.idle_handoff") : t("state.stopped_handoff"),
   short: t("state.handoff_short"),
 });
+
+// An older Agent can confirm a stopped window limit by reporting a future booking alone.
+export function usageLimitState(
+  s: Pick<Session, "alive" | "state" | "rateLimitResumeAt" | "stoppedLimit">,
+  state = s.state,
+  now = Date.now(),
+): "limited" | "spend_limit" | undefined {
+  if (state === "limited" || state === "spend_limit") return state;
+  if (s.alive || (state && state !== "stopped")) return undefined;
+  return s.stoppedLimit ?? (Date.parse(s.rateLimitResumeAt ?? "") > now ? "limited" : undefined);
+}
 
 // resumeClock renders a reserved resume instant for the rate-limited chip: "19:50",
 // or "08/20 07:15" when it is not today (a weekly window can land days out, and a bare
@@ -127,6 +150,13 @@ export const exitLabel = (s: SessionState): { text: string; hint: string } | nul
       return null;
   }
 };
+
+// stateClass turns a stateInfo `cls` ("off question", "on handoff", …) into the class list of a
+// chip of block `block`: every state token becomes `<block>--<token>` ("session-state
+// session-state--off session-state--question"). A bare `.off` / `.question` is a name many
+// feature stylesheets reuse, so each block owns its own modifiers.
+export const stateClass = (block: string, cls: string): string =>
+  [block, ...cls.split(" ").filter(Boolean).map((c) => `${block}--${c}`)].join(" ");
 
 // stateInfo maps a session to its status chip (codicon + label + color class).
 export const stateInfo = (s: SessionState): StateInfo => {
@@ -230,6 +260,13 @@ export const stateInfo = (s: SessionState): StateInfo => {
       // back to the generic text rather than showing nothing.
       if (s.backgroundBusy)
         return { cls: "bg", icon: "loading", spin: true, text: t(backgroundBusyKey(s.backgroundBusyReason)) };
+      // Idle only because the input never reached the CLI (hook-less kinds): not a finished
+      // turn, and the composer may still hold the prompt. Ranked above the handoff and watch
+      // chips because the next move is the member's (resend or open the terminal), and below
+      // backgroundBusy, which is a fact about work that really is running. The Agent clears the
+      // flag on a resend or the next turn, so the chip needs no state of its own.
+      if (s.inputNotDelivered)
+        return { cls: "question undelivered", icon: "warning", text: t("state.input_not_delivered"), short: t("state.input_not_delivered_short") };
       // Idle, and the turn left a handoff proposal behind that nobody has launched. Ranked
       // BELOW backgroundBusy on purpose: background work still finishes on its own and the
       // handoff chip takes its place as soon as it does, whereas a session showing the plain
@@ -239,8 +276,14 @@ export const stateInfo = (s: SessionState): StateInfo => {
       // user cannot otherwise see from the header. Ranked below backgroundBusy (a running
       // command is the more urgent fact and keeps its own chip) and below a pending handoff
       // (an action the user has to take); 0 / absent keeps the plain idle chip.
-      if (s.watchCount && s.watchCount > 0)
-        return { cls: "on", icon: "eye", text: tCount("state.idle_watches", s.watchCount) };
+      //
+      // N is the member's watch list size (timers included), so the row, the card and the mirror
+      // header print the same number. The row's `wakers.listed` carries it; watches + timers is
+      // never a stand-in because it also counts built-ins and notices in delivery, which the list
+      // leaves out. An Agent that does not send `listed` gives the plain idle chip rather than a
+      // wrong count. The mirror's live count wins over the row's when both are given.
+      const watches = s.watchCount ?? s.wakers?.listed ?? 0;
+      if (watches > 0) return { cls: "on", icon: "eye", text: tCount("state.idle_watches", watches) };
       return { cls: "on", icon: "check", text: t("state.idle") };
   }
 };

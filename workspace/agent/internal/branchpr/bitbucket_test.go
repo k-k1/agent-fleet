@@ -284,8 +284,8 @@ func TestBitbucket401RenewsOnce(t *testing.T) {
 
 func TestBitbucketRollup(t *testing.T) {
 	for body, want := range map[string]string{
-		`{"values":[]}`:                       "",
-		`{"values":[{"state":"SUCCESSFUL"}]}`: "success",
+		`{"values":[]}`:                                              "",
+		`{"values":[{"state":"SUCCESSFUL"}]}`:                        "success",
 		`{"values":[{"state":"SUCCESSFUL"},{"state":"INPROGRESS"}]}`: "pending",
 		`{"values":[{"state":"INPROGRESS"},{"state":"STOPPED"}]}`:    "failure",
 		`{"values":[{"state":"FAILED"}]}`:                            "failure",
@@ -832,5 +832,111 @@ func TestBitbucketClosedPRCarriesItsLastUpdate(t *testing.T) {
 	got, _, err := parseBitbucketPulls([]byte(`{"values":[`+pr+`]}`), "w/r", []Key{{Repo: "w/r", Branch: "a"}})
 	if err != nil || got[Key{Repo: "w/r", Branch: "a"}].pr.ClosedAt != "2026-11-08T10:00:00Z" {
 		t.Fatalf("closedAt = %+v err %v", got[Key{Repo: "w/r", Branch: "a"}].pr, err)
+	}
+}
+
+// The count of checks is the statuses as counted, not the names kept for a notice: failures
+// beyond maxFailingChecks and under one name are still counted, and a page left unread makes
+// the total and the running count unknown (Complete false).
+func TestRollupCountsStatusesAsTheyAre(t *testing.T) {
+	var vals []string
+	for i := 0; i < 11; i++ {
+		vals = append(vals, `{"state":"FAILED","name":"job`+itoa(i)+`","key":"k`+itoa(i)+`"}`)
+	}
+	vals = append(vals, `{"state":"FAILED","name":"same","key":"a"}`, `{"state":"FAILED","name":"same","key":"b"}`,
+		`{"state":"INPROGRESS","key":"p"}`, `{"state":"SUCCESSFUL","key":"s"}`)
+	body := `{"values":[` + strings.Join(vals, ",") + `]}`
+	r := rollupPages([][]byte{[]byte(body)}, "", false)
+	if r.count != (ChecksCount{Total: 15, Failed: 13, Pending: 1, Complete: true}) {
+		t.Fatalf("count = %+v", r.count)
+	}
+	if len(r.failing) != maxFailingChecks {
+		t.Fatalf("names = %d, want the notice's bound %d", len(r.failing), maxFailingChecks)
+	}
+	if r := rollupPages([][]byte{[]byte(body)}, "", true); r.count.Complete || r.count.Failed != 13 {
+		t.Fatalf("with an unread page: %+v", r.count)
+	}
+}
+
+// A status list that cannot be read says so, and a commit with no status does not.
+func TestBitbucketChecksReadFailureIsNotAnEmptyCommit(t *testing.T) {
+	b := &bbServer{
+		main:     map[string]string{"/2.0/repositories/w/r": "main"},
+		pulls:    map[string]string{"/2.0/repositories/w/r": `{"values":[` + bbPR(4, "OPEN", false, "a", "w/r") + `]}`},
+		statuses: map[string]string{"/2.0/repositories/w/r/commit/c0ffee4/statuses": `{"values":[]}`},
+	}
+	c := newBBCache(t, b)
+	keys := []Key{{Repo: "w/r", Branch: "a"}}
+	c.Lookup(keys, time.Now())
+	pr := c.Lookup(keys, time.Now())[keys[0]]
+	if pr == nil || pr.ChecksCount.ReadFailed || pr.Checks != "" || !pr.ChecksCount.Complete {
+		t.Fatalf("no statuses: %+v", pr)
+	}
+	if pr.ObservedAt.IsZero() {
+		t.Fatal("the answer carries no time it was read")
+	}
+
+	b2 := &bbServer{
+		main:  map[string]string{"/2.0/repositories/w/r": "main"},
+		pulls: map[string]string{"/2.0/repositories/w/r": `{"values":[` + bbPR(4, "OPEN", false, "a", "w/r") + `]}`},
+		// No statuses entry: the fake answers 500 for it.
+	}
+	c2 := newBBCache(t, b2)
+	c2.Lookup(keys, time.Now())
+	pr = c2.Lookup(keys, time.Now())[keys[0]]
+	if pr == nil || !pr.ChecksCount.ReadFailed || pr.Checks != "" {
+		t.Fatalf("a 500 on the statuses: %+v", pr)
+	}
+}
+
+// A later page of statuses that fails is a failed read for the watch row (it keeps its last
+// view), while the page limit alone is not: the rollup the events use stays "not known green".
+func TestBitbucketLaterStatusPageFailureIsAReadFailure(t *testing.T) {
+	b := &bbServer{
+		main:  map[string]string{"/2.0/repositories/w/r": "main"},
+		pulls: map[string]string{"/2.0/repositories/w/r": `{"values":[` + bbPR(4, "OPEN", false, "a", "w/r") + `]}`},
+	}
+	c := newBBCache(t, b)
+	first := "/2.0/repositories/w/r/commit/c0ffee4/statuses"
+	b.statuses = map[string]string{
+		// The second page has no entry in the fake: it answers 500.
+		first: `{"next":"` + c.Endpoint + first + `?page=2","values":[{"state":"SUCCESSFUL","key":"a"}]}`,
+	}
+	keys := []Key{{Repo: "w/r", Branch: "a"}}
+	c.Lookup(keys, time.Now())
+	pr := c.Lookup(keys, time.Now())[keys[0]]
+	if pr == nil || !pr.ChecksCount.ReadFailed || !pr.ChecksPending || pr.Checks != "pending" {
+		t.Fatalf("page 2 failed: %+v", pr)
+	}
+
+	// The same list with a next link that is not this API's (the bound): partial, not failed.
+	b2 := &bbServer{
+		main:  map[string]string{"/2.0/repositories/w/r": "main"},
+		pulls: map[string]string{"/2.0/repositories/w/r": `{"values":[` + bbPR(4, "OPEN", false, "a", "w/r") + `]}`},
+		statuses: map[string]string{
+			first: `{"next":"https://elsewhere.invalid/x","values":[{"state":"SUCCESSFUL","key":"a"}]}`,
+		},
+	}
+	c2 := newBBCache(t, b2)
+	c2.Lookup(keys, time.Now())
+	pr = c2.Lookup(keys, time.Now())[keys[0]]
+	if pr == nil || pr.ChecksCount.ReadFailed || pr.ChecksCount.Complete || pr.Checks != "pending" {
+		t.Fatalf("unread page: %+v", pr)
+	}
+}
+
+// A status list that answers 200 with a body that cannot be read is a failed read too: the
+// decode failure must survive the later-page bookkeeping.
+func TestBitbucketUnreadableStatusBodyIsAReadFailure(t *testing.T) {
+	b := &bbServer{
+		main:     map[string]string{"/2.0/repositories/w/r": "main"},
+		pulls:    map[string]string{"/2.0/repositories/w/r": `{"values":[` + bbPR(4, "OPEN", false, "a", "w/r") + `]}`},
+		statuses: map[string]string{"/2.0/repositories/w/r/commit/c0ffee4/statuses": `{"values":"not-an-array"}`},
+	}
+	c := newBBCache(t, b)
+	keys := []Key{{Repo: "w/r", Branch: "a"}}
+	c.Lookup(keys, time.Now())
+	if pr := c.Lookup(keys, time.Now())[keys[0]]; pr == nil || !pr.ChecksCount.ReadFailed || pr.Checks != "" {
+		t.Fatalf("an unreadable 200 body: %+v", pr)
 	}
 }

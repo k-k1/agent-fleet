@@ -8,11 +8,17 @@ export const errors = {
   // --- API エラー（core/api/client.ts の ERR_TEXT ＋ インライン fallback）---
   // Go 側の安定コード（control-plane/errcodes.go, workspace/agent/errcodes.go）と対。
   "err.not_configured": "この環境ではその機能が有効になっていません。運用者に確認してください。",
+  "err.boost_disabled": "このテナントではブーストが有効になっていません。",
+  "err.boost_class": "このマシンのクラスはテナントで許可されていないため、ブーストできません。",
+  "err.boost_top_rung": "このクラスにはこれより大きいマシンがありません。",
+  "err.boost_limit": "ひとつ上のサイズは、管理者が設定した上限を超えています。",
+  "err.boost_budget_spent": "今月のブースト時間を使い切りました。",
+  "err.boost_unsupported": "このデプロイメントにはブーストで切り替えられるマシンサイズがありません。",
   "err.no_preview_domain": "開発用 OIDC IdP にはプレビューのサブドメインが必要ですが、この環境にはプレビュー用ドメインがありません。運用者に確認してください。",
   "err.tts_engine_off":
-    "この配備では読み上げエンジン（ずんだもん）が管理者によって無効化されています。有効化は管理者に依頼してください。",
+    "このデプロイメントでは読み上げエンジン（ずんだもん）が管理者によって無効化されています。有効化は管理者に依頼してください。",
   "err.tts_engine_unmanaged":
-    "この配備のエンジンは Console から起動できません（外部で常駐させる構成です）。",
+    "このデプロイメントのエンジンは Console から起動できません（外部で常駐させる構成です）。",
   "err.tts_wake_rate_limited":
     "エンジンはすでに呼び出し済みです。起動には 70 秒ほどかかります。しばらく待ってから試してください。",
   "err.tts_text_too_long":
@@ -30,42 +36,56 @@ export const errors = {
   "err.slot_rescue_active":
     "このスロットでは救出（または解放）がすでに動いています。「停止が止まった」と表示されるまで、または 10 分たってから、もう一度押してください。止まった救出は、そのときに引き継いで続行できます。",
   "err.sessions_running":
-    "この作業コピーでは稼働中のセッションがあります。切り替えると、稼働中のセッションが使っているファイルが別のブランチの内容に入れ替わって作業が食い違うため、ここでは切り替えできません。ブランチは別の作業コピーとして開いてください。",
+    "この作業ディレクトリでは稼働中のセッションがあります。切り替えると、稼働中のセッションが使っているファイルが別のブランチの内容に入れ替わって作業が食い違うため、ここでは切り替えできません。ブランチは別の作業ディレクトリとして開いてください。",
   "err.branch_in_use":
-    "このブランチは別の作業コピーがすでにチェックアウトしています。git は同じブランチを2つの作業コピーに置けません。そちらの作業コピーを開くか、別のブランチを選んでください。",
+    "このブランチは別のワークツリーがすでにチェックアウトしています。Git は同じブランチを 2 つのワークツリーに置けません。そのワークツリーを開くか、別のブランチを選んでください。",
   "err.sessions_running_delete":
-    "この作業コピーでは稼働中のセッションがあります。削除すると、稼働中のセッションの作業ディレクトリが消えて動けなくなるため、先にそれらのセッションを停止してください。",
+    "この作業ディレクトリでは稼働中のセッションがあります。削除すると、稼働中のセッションの作業ディレクトリが消えて動けなくなるため、先にそれらのセッションを停止してください。",
+  "err.sessions_running_unlisted":
+    "この作業ディレクトリで、ここから停止できないセッション（一覧に無かったもの、または別のパスから同じフォルダを使っているもの）が稼働中か起動中のため、削除しませんでした（止めるはずだったセッションもそのままです）。そのセッションを確認して手動で停止してから、もう一度試してください。",
+  "err.sessions_stop_failed":
+    "この作業ディレクトリのセッションを停止できなかったため、作業ディレクトリは削除していません。",
   "err.worktree_dirty":
-    "この worktree には未コミット/未pushの変更があります。強制削除すると失われます。",
+    "このワークツリーには未コミット/未pushの変更があります。強制削除すると失われます。",
   "err.has_worktrees":
-    "この作業コピーには派生した worktree があります。先に worktree 側を削除してください。",
+    "この作業ディレクトリには派生したワークツリーがあります。先にワークツリー側を削除してください。",
   "err.locked":
     "削除ロックがかかっています。先にロックを解除してから削除してください。",
   "err.locked_sessions":
-    "この作業コピーには削除ロック中のセッションがあります。削除すると再開できなくなるため、先にそのセッションのロックを解除してください。",
-  "err.worktree_remove_failed": "worktree の削除に失敗しました。",
+    "この作業ディレクトリには削除ロック中のセッションがあります。削除すると再開できなくなるため、先にそのセッションのロックを解除してください。",
+  "err.worktree_remove_failed": "ワークツリーの削除に失敗しました。",
   "err.recreate_path_exists":
     "そのパスにはすでに何かがあります。作り直せるのは消えたフォルダだけです。",
   "err.recreate_parent_missing":
-    "この worktree の元になった作業コピーが見つからないため、作り直せません。",
+    "このワークツリーの元になった作業ディレクトリが見つからないため、作り直せません。",
   "err.recreate_stale":
     "この作り直し方はもう使えません（ブランチが変わった可能性があります）。候補を読み直したので、選び直してください。",
-  "err.recreate_failed": "作業コピーを作り直せませんでした。",
+  "err.recreate_failed": "ワークツリーを作り直せませんでした。",
+  "err.space_protected":
+    "これはスペースのフォルダ（またはスペースの目印のファイル）なので、ここでは名前の変更も削除もできません。スペースを削除するには、セッション一覧のスペースのメニューから行ってください。",
+  "err.space_holder":
+    "このフォルダの中に ~/spaces の保存先（スペースの実体）があるため、ここで名前の変更や削除をするとスペースも一緒に失われます。",
+  "err.space_restore_exists":
+    "~/spaces のこのスペースのフォルダ名の場所に、すでに何かがあるため戻しませんでした。それを動かすか削除してから、もう一度復元してください。",
+  "err.space_restore_missing":
+    "このスペースのフォルダはごみ箱にもうないため、復元できません。",
   "err.worktree_archive_failed":
-    "worktree をごみ箱に記録できなかったため、削除していません（ディスクの空きを確認してください）。",
+    "ワークツリーをごみ箱に記録できなかったため、削除していません（ディスクの空きを確認してください）。",
   "err.recreate_needs_new_branch":
     "ブランチが削除後に動いたか、削除時にブランチが無かったため、そのままでは戻せません。新しいブランチ名を付けて作り直してください。",
   "err.worktree_nested_repo":
-    "この worktree の中に git 管理外のリポジトリ（中で clone したものなど）があり、その中身はごみ箱に残せません。先に移動か削除をしてください。worktree はそのままです。",
+    "このワークツリーの中に git 管理外のリポジトリ（中で clone したものなど）があり、その中身はごみ箱に残せません。先に移動か削除をしてください。ワークツリーはそのままです。",
   "err.git_index_lock_stale":
     "古い git のロックファイル（index.lock）が残っているため実行できませんでした。動いている git は見つかりませんでした。",
   "err.session_resumed": "ごみ箱へ移している間にセッションが再開されたため、削除しませんでした。",
+  "err.sessions_unobservable":
+    "作業ディレクトリにどのセッションがあるかを確かめられなかった（セッションの記録を読めない、または tmux が応答しない）ため、作業ディレクトリは削除していません。少し待ってからもう一度試してください。",
   "err.sessions_trash_failed":
-    "作業コピーの shell/ssm セッションをごみ箱へ移せなかったため、作業コピーは削除していません（ディスクの空きを確認してください）。",
+    "作業ディレクトリの shell/ssm セッションをごみ箱へ移せなかったため、作業ディレクトリは削除していません（ディスクの空きを確認してください）。",
   "err.branch_unmerged":
     "このブランチはまだマージされていないため削除しませんでした。マージか push をしてから削除してください。",
   "err.branch_not_in_head":
-    "このブランチのコミットは、この作業コピーの現在の履歴に入っていません。リモートまで消すとコミットの行き場が無くなるため、先に取り込んでください。",
+    "このブランチのコミットは、この作業ディレクトリの現在の履歴に入っていません。リモートまで消すとコミットの行き場が無くなるため、先に取り込んでください。",
   // ADR 0105: the /turn queue ops (remove / dismiss_discard / interrupt with discard_queue).
   "err.already_started": "すでに始まっているため、取り戻せません。",
   "err.not_queued": "もうキューにありません。",
@@ -80,9 +100,9 @@ export const errors = {
   "err.interaction_pending":
     "エージェントが対話中のプロンプトを表示しています。カード（ないときは端末）から回答してから送信してください。",
   "err.auth_expired":
-    "このワークスペースの Claude のログインが期限切れです。再認証（アカウントメニュー > 設定 > 接続 > エージェント）してから送信してください（この状態で送るとターミナルは文字を受け取りますが、ターンは一つも始まりません）。",
+    "このワークスペースの Claude のログインが期限切れです。再認証（アカウントメニュー > 設定 > 接続 > モデルの認証情報）してから送信してください（この状態で送るとターミナルは文字を受け取りますが、ターンは一つも始まりません）。",
   "err.auth_expired_kind":
-    "このワークスペースの {agent} のログインが期限切れです。再認証（アカウントメニュー > 設定 > 接続 > エージェント）してから送信してください。",
+    "このワークスペースの {agent} のログインが期限切れです。再認証（アカウントメニュー > 設定 > 接続 > モデルの認証情報）してから送信してください。",
   "err.codex_releasing":
     "codex がまだこの会話を手放していません（停止から通常 1 分ほど）。少し待ってからもう一度お試しください。",
   "err.driver_switching": "実行方式を切り替えています。切り替えが終わってからもう一度お試しください。",
@@ -100,9 +120,12 @@ export const errors = {
   "err.busy_switch": "実行中のターンがあります。完了を待つか停止してから切り替えてください。",
   "err.stop_in_progress": "停止をまだ送っている途中です。少し待ってから送り直してください。",
   "err.stopped_prompt_in_box": "止めたメッセージが端末の入力欄に残っています。端末で消してから送り直してください。",
+  "err.composer_not_ready": "Claude の入力欄が使える状態になっていません。端末を確認してから送り直してください。",
+  "err.composer_not_empty": "端末の入力欄に下書きが残っています。端末で消すか送信してから送り直してください。",
+  "err.send_cancelled": "メッセージの送信前にリクエストが終了しました。",
   "err.terminal_busy": "このセッションへの送信がまだ終わっていません。少し待ってから停止し直してください。",
   "err.member_origin_required": "この操作は Console からのみ行えます。ログイン中のセッションから送られた要求ではありません。",
-  "err.member_origin_invalid": "要求があなたのものだと確認できませんでした（期限切れの可能性があります）。もう一度お試しください。",
+  "err.member_origin_invalid": "リクエストが現在のアカウントから送信されたことを確認できませんでした（期限切れの可能性があります）。もう一度お試しください。",
   "err.member_origin_unavailable": "ワークスペースのエージェントが起動直後か、再起動が必要です。1 分ほど待ってから再試行してください。",
   "err.too_many_uploads": "別のメモリのインポートが実行中です。完了してから再度お試しください。",
   "err.upload_timeout": "アップロードが止まったか、時間がかかりすぎました。もう一度お試しください。",
@@ -110,13 +133,15 @@ export const errors = {
   "err.cli_install_network": "ワークスペースの起動時に、このエージェントの CLI をインストールできませんでした。ネットワークエラーです。ワークスペースを再起動してもう一度お試しください。",
   "err.cli_install_checksum": "ワークスペースの起動時に、このエージェントの CLI をインストールできませんでした。ダウンロードがチェックサムと一致しませんでした。ワークスペースを再起動してもう一度お試しください。",
   "err.cli_install_other": "ワークスペースの起動時に、このエージェントの CLI をインストールできませんでした。設定 › ツールチェーンとワークスペースのログを確認してください。",
+  // Appended by errDetail() after a launch failure whose message is copilot's "Model … is not available".
+  "err.model_not_available_hint": "Copilot のプランにこのモデルが含まれていない可能性があります（Free プランは Auto のみ）。モデルを「デフォルト」にして起動し直してください（トラブルシューティング › エージェント を参照）。",
   "err.runtime_failed": "エージェントを起動できませんでした。しばらく待ってから再試行してください。",
   // ↑ は「待てば直る」失敗のための文言。共有 daemon が未認証で起こされなかった場合は
   // 待っても直らないので、runtime_failed に潰さず専用コードで出す（workspace/agent の
   // runtime_err.go と対）。何のログインが要るかは kind ごとに違うので、詳細は
   // errDetail() がサーバの message を併記して伝える。
   "err.agent_not_connected":
-    "このエージェントにログインしていないため起動できませんでした。設定 > エージェント から接続してください。",
+    "このエージェントにログインしていないため起動できませんでした。設定 > モデルの認証情報 から接続してください。",
   // An unsupported opencode (1.x) was found. Waiting never fixes it (paired with runtime_err.go
   // on the Agent). errDetail() does not append the server's bilingual message for this code.
   "err.agent_unsupported_version":
@@ -133,13 +158,13 @@ export const errors = {
   "err.auto_join_conflict": "その自動参加ドメインはすでに別のテナントが使っています。",
   // A tenant slug or a default-tenant user key would share a directory under the data root.
   "err.tenant_slug_reserved": "そのスラグは Control Plane が自身のファイルに使う名前です。別のスラグを選んでください。",
-  "err.tenant_slug_conflict": "そのスラグは既定テナントのメンバーのホームディレクトリと同じ名前です。別のスラグを選んでください。",
-  "err.user_key_reserved": "このユーザーキーは Control Plane が自身のファイルに使う名前のため、既定テナントに追加できません。",
+  "err.tenant_slug_conflict": "そのスラグはデフォルトテナントのメンバーのホームディレクトリと同じ名前です。別のスラグを選んでください。",
+  "err.user_key_reserved": "このユーザーキーは Control Plane が自身のファイルに使う名前のため、デフォルトテナントに追加できません。",
   "err.identity_in_other_tenant": "このユーザーキーはすでに別テナントの利用者のもので、メールアドレスを紐づけられません。メールアドレスを空にして、ユーザーキーだけで招待してください（アドレスは本人のサインイン時に設定されます）。",
   "err.identity_bound_to_other_tenant": "この人はすでに別のテナントのサインイン方法で入っているため、このテナントには追加できません。そのテナントの管理者に相談してください。",
   "err.claimed_by_other_tenant": "この人は別のテナントの名簿に載っているため、まだここにサインインできません。そのテナントから外してもらってください。",
-  "err.user_key_conflict": "このユーザーキーはすでにテナントのディレクトリ名として使われているため、既定テナントに追加できません。管理者に相談してください。",
-  "err.unknown_provider": "そのサインイン方法はこの配備で有効になっていません。",
+  "err.user_key_conflict": "このユーザーキーはすでにテナントのディレクトリ名として使われているため、デフォルトテナントに追加できません。管理者に相談してください。",
+  "err.unknown_provider": "そのサインイン方法はこのデプロイメントで有効になっていません。",
   "err.self_removal": "自分の最後のメンバーシップは外せません（戻る方法がなくなるため）。他の管理者に依頼してください。",
   "err.bad_share": "共有リクエストが不正です。",
   "err.member_not_found": "指定した相手は同じテナントのメンバーではありません。検索候補から選び直してください。",
@@ -183,6 +208,7 @@ export const errors = {
   "err.conn_jira_fields_required": "Jira のアカウントメールアドレスと API トークンを入力してください",
   "err.conn_url_scheme": "URL は http(s):// で始めてください",
   "err.conn_lcpp_url_required": "接続先の URL を入力してください",
+  "err.conn_custom_api_fields": "組み込みの経路が使っていない、有効なプロバイダー ID を入力してください",
   "err.conn_aws_profile_required": "AWS プロファイルを指定してください",
   "err.conn_sso_region_missing": "SSO リージョンがありません（SSM プロファイルの設定を確認してください）",
   "err.conn_discord_token_required": "Discord Bot トークンを入力してください",
@@ -199,6 +225,8 @@ export const errors = {
   "err.mcp_read_only": "このサーバーは編集できません",
   "err.mcp_not_toggleable": "組み込みサーバーは無効化・有効化できません",
   "err.mcp_name_taken": "同じ名前のサーバーがすでに登録されています",
+  "err.mcp_server_limit": "テナントで配布できる MCP サーバーは 500 件までです。追加する分の空きができるまで削除してください",
+  "err.mcp_workspace_selection_invalid": "対応する Google Workspace サービスを 1 つ以上と、スコープのセットを選んでください。",
   "err.mcp_invalid": "MCP サーバーの定義が不正です",
   "err.mcp_name_invalid": "名前は英数字・ハイフン・アンダースコア 48 文字以内で、先頭は英数字にしてください",
   "err.mcp_name_reserved": "その名前は Agent Fleet が使用する予約名です",
@@ -211,14 +239,23 @@ export const errors = {
   "err.mcp_url_invalid": "URL を解釈できません",
   "err.mcp_url_scheme": "URL は http / https で指定してください",
   "err.mcp_url_host": "URL にホストがありません",
-  "err.mcp_url_credentials": "URL に資格情報を埋め込まないでください（ヘッダを使ってください）",
-  "err.mcp_url_own_endpoint": "これはこの配備自身の /mcp エンドポイントです。接続するとセッションにあなたの /mcp の全権限（任意セッションの操作・削除・管理ツール）が渡るため登録できません。別の Agent Fleet の配備なら接続できます",
-  "err.mcp_url_own_memory_endpoint": "これはこの配備自身の /mcp/memory エンドポイントです。セッションは組み込みの af ツールで Agent Fleet のメモリをすでに使えるため、接続しても同じツールが重複するだけです。",
+  "err.mcp_url_credentials": "URL に認証情報を埋め込まないでください（ヘッダを使ってください）",
+  "err.mcp_url_own_endpoint": "これはこのデプロイメント自身の /mcp エンドポイントです。接続するとセッションに自分の /mcp に対する全権限（任意セッションの操作・削除・管理ツール）が渡るため登録できません。別の Agent Fleet のデプロイメントなら接続できます",
+  "err.mcp_url_own_memory_endpoint": "これはこのデプロイメント自身の /mcp/memory エンドポイントです。セッションは組み込みの af ツールで Agent Fleet のメモリをすでに使えるため、接続しても同じツールが重複するだけです。",
   "err.mcp_auth_unknown": "その認証方式は不明です",
   "err.mcp_oauth_remote_only": "OAuth のサインインはリモートサーバー専用です",
   "err.mcp_oauth_authorization_header": "OAuth のサーバーには固定のヘッダを付けられません。外すか、別の認証を選んでください",
   "err.mcp_oauth_client_invalid": "テナントのクライアントには、クライアント ID と https の URL の認可サーバー（issuer）が必要です。OAuth のサーバーにだけ設定できます",
   "err.mcp_oauth_client_tenant_only": "テナントが登録したクライアントは、テナント配布のサーバーにだけ設定できます",
+  "err.mcp_oauth_scopes_invalid": "スコープは OAuth のサーバーにだけ設定できます。1 つずつ空白・カンマ・引用符を含めずに書き、offline_access を足しても合計 1024 バイトに収まる長さにしてください",
+  "err.mcp_oauth_scopes_tenant_only": "独自のスコープは、テナント配布のサーバーにだけ設定できます",
+  "err.mcp_call_limit_invalid": "1 日の呼び出し上限は OAuth のサーバーにだけ設定でき、1 から 1,000,000,000 までの整数です",
+  "err.mcp_call_limit_tenant_only": "1 日の呼び出し上限は、テナント配布のサーバーにだけ設定できます",
+  "err.mcp_elicitation_unknown": "サーバーの確認への答え方が不明です",
+  "err.mcp_group_label_invalid": "サインイングループの名前は OAuth のサーバーにだけ付けられ、64 文字まで、制御文字は使えません",
+  "err.mcp_elicitation_oauth_only": "サーバーの確認に Agent Fleet が答えられるのは、OAuth でサインインするサーバーだけです",
+  "err.mcp_elicitation_gone": "この確認はもう待っていません（回答済み・時間切れ、またはエージェントが呼び出しをやめました）",
+  "err.mcp_elicitation_answer": "回答がサーバーの選択肢と合いません",
   "err.mcp_header_secret_reenter": "ヘッダーの値を入力し直してください。サーバー URL が別のホストを指しているため、保存済みの値は引き継がれません",
   "err.mcp_oauth_secret_reenter": "クライアントシークレットを入力し直してください。issuer かクライアント ID が変わったか、シークレットが保存されていません",
   "err.mcp_oauth_user_secret": "OAuth のサーバーでは、メンバーにヘッダの値を入力させられません。「認証の値は各メンバーが入力する」を外すか、別の認証を選んでください",
@@ -285,7 +322,7 @@ export const errors = {
   "err.move_delivery_done": "最初の指示はすでに届いています（またはセッションがありません）。",
   "err.move_delivery_in_flight": "最初の指示をいま送っているところです。",
   "err.move_target_not_created": "移動がまだ移動先を作っていません。移動元のセッションで完了するか取り消してください。",
-  "err.meta_write_failed": "セッションは起動しましたが、その情報をディスクに書けませんでした。",
+  "err.meta_write_failed": "セッション情報をディスクに書き込めませんでした。",
   "err.session_gate": "このセッションの移動が終わるのを待てませんでした。もう一度試してください。",
   "err.bad_kind": "知らないエージェントの種類です。",
   "err.title_feature_disabled": "この AI 補助機能がオフです（設定 > AI 補助の「AI 補助生成を使う機能」でオンにしてください）",
@@ -309,11 +346,11 @@ export const errors = {
   "err.memory_too_large": "ファイルが大きすぎます",
   "err.memory_not_found": "そのメモリはありません",
   "err.memory_conflict": "メモリが先に更新されています。読み直してからやり直してください",
-  "err.memory_no_project": "このセッションには作業コピーがないため、プロジェクトのメモリを使えません",
+  "err.memory_no_project": "このセッションには作業ディレクトリがないため、プロジェクトのメモリを使えません",
   "err.memory_disabled": "Agent Fleet のメモリは設定でオフになっています（設定 → エージェントメモリ → 設定）",
   "err.tenant_idp_link_claim_required":
-    "この配備には、同じ発行元のサインイン方法がすでにあります。この発行元はアプリ登録ごとに同じ人へ違う subject を割り当てるため、" +
-    "「同一アカウントの見分け方」を指定しないと、すでにこの配備を使っている人が全員サインインできなくなります（メールアドレス重複として拒否されます）。",
+    "このデプロイメントには、同じ発行元のサインイン方法がすでにあります。この発行元はアプリ登録ごとに同じ人へ違う subject を割り当てるため、" +
+    "「同一アカウントの見分け方」を指定しないと、すでにこのデプロイメントを使っている人が全員サインインできなくなります（メールアドレス重複として拒否されます）。",
 
   // Agent sign-in / OAuth (opencode, kiro, agy, cursor). The codes are shared across
   // drivers on purpose: the wording holds for every one of them, and the driver-specific
@@ -323,6 +360,7 @@ export const errors = {
   "err.no_selector": "エージェントがログイン方式の選択肢を表示しませんでした",
   "err.serve_unavailable": "エージェントのサービスを起動できませんでした",
   "err.login_failed": "ログインが完了しませんでした",
+  "err.login_change_unrecorded": "このログインの変更を Agent が設定フォルダに記録できなかったため、変更しませんでした。ワークスペースのディスクが満杯や読み取り専用になっていないか確かめてから、もう一度お試しください",
   "err.bad_method": "ログイン方式の指定が不正です",
   "err.method_unsupported": "このログイン方式はまだ使えません",
   "err.opencode_unsupported": "opencode が見つかりません（イメージが古い可能性があります）",
@@ -349,6 +387,8 @@ export const errors = {
     "この opencode serve は別のプロセスが起動したもので、Agent からは入れ替えられません。設定を反映するにはワークスペースを再起動してください",
   "err.serve_not_ready": "エージェントのサービスが応答しませんでした",
   "err.agy_unsupported": "agy が見つかりません（イメージが古い可能性があります）",
+  "err.stage_failed": "ログイン用の一時フォルダを用意できませんでした",
+  "err.install_failed": "ログインはできましたが、その認証情報を取り込めませんでした。今のログインはそのままです",
   "err.no_flow": "ログインの手続きが見つからないか期限切れです。やり直してください",
   "err.bad_code": "コードを入力してください",
   "err.bad_key": "キーを入力してください",
@@ -357,18 +397,18 @@ export const errors = {
   // --- 推論エンジンの管理とモデルの取り込み（ADR 0072 決定 6・7・10）---
   // 🔴 どれも「何が」だけを言う。「どのファイルが」「どのホストが」は CP の message 側に
   // しか無いので、パネルは errText ではなく errDetail で読む（訳だけ足すと理由が消える）。
-  "err.engine_unknown": "そのエンジンはこの配備にありません",
+  "err.engine_unknown": "そのエンジンはこのデプロイメントにありません",
   "err.model_unknown": "そのモデルはこのエンジンのカタログにありません",
   "err.bad_body": "要求の内容が不正です",
   "err.engine_ecs_error": "ECS の更新に失敗しました",
-  "err.engine_publish_failed": "カタログを配備に反映できませんでした",
+  "err.engine_publish_failed": "カタログをデプロイメントに反映できませんでした",
   "err.engine_class_unknown": "そのインスタンスクラスは宣言されていません",
-  "err.engine_not_ours": "そのエンジンは別の配備から借りているので、この画面からは変更できません",
+  "err.engine_not_ours": "そのエンジンは別のデプロイメントから借りているので、この画面からは変更できません",
   "err.membership_inactive": "そのメンバーシップは有効ではないので、発行しても使えません",
   // テナント / user_key の打ち間違いが 404 で返ってくる先（engine_issue_token.go の
   // membershipFor・admin_stats.go も同じコード）。訳が無いと、いちばん起きやすい失敗が
   // "unknown tenant" という英語のまま日本語の画面に出る。
-  "err.no_tenant": "そのスラッグのテナントはこの配備にありません",
+  "err.no_tenant": "そのスラッグのテナントはこのデプロイメントにありません",
   "err.no_membership": "その user_key はそのテナントのメンバーではありません",
   "err.engine_vram_confirm": "そのモデルは選択中のインスタンスクラスの VRAM を超えます",
   "err.engine_files_missing": "そのモデルファミリーのワークフローが読むファイルが、この行に揃っていません",
@@ -378,18 +418,18 @@ export const errors = {
   "err.engine_discover_unsupported": "この行は外部の ComfyUI ではないので、モデルの発見はできません",
   "err.engine_discover_unreachable": "その機械に問い合わせられませんでした（電源が入っていないか、ネットワークに繋がっていません）",
   "err.gated_not_accepted": "そのアカウントはこのリポジトリの条項にまだ同意していません",
-  "err.civitai_login_required": "Civitai のトークンは届きましたが、この配備のアカウントではこの資産を取得できません",
-  "err.civitai_gated_no_token": "この資産はログイン済みのアカウントが必要ですが、この配備に Civitai のトークンがありません",
+  "err.civitai_login_required": "Civitai のトークンは届きましたが、このデプロイメントのアカウントではこの資産を取得できません",
+  "err.civitai_gated_no_token": "この資産はログイン済みのアカウントが必要ですが、このデプロイメントに Civitai のトークンがありません",
   "err.bad_source": "取り込み元の指定が不正です",
   "err.file_unknown": "そのリポジトリにそのファイルがありません",
   "err.no_checksum": "取り込み元が sha256 を公開していません。url と sha256 を直接指定してください",
   "err.source_unreachable": "取り込み元に接続できませんでした",
-  "err.source_forbidden": "取り込み元がこの配備からの読み取りを拒否しました",
+  "err.source_forbidden": "取り込み元がこのデプロイメントからの読み取りを拒否しました",
   "err.source_error": "取り込み元が想定外の応答を返しました",
   "err.ingest_start_failed": "取り込みタスクを起動できませんでした",
-  "err.ingest_unavailable": "この配備では Console からの取り込みが構成されていません",
+  "err.ingest_unavailable": "このデプロイメントでは Console からの取り込みが構成されていません",
   "err.license_not_accepted": "ライセンスへの同意が必要です",
-  "err.gated_no_token": "gated のリポジトリですが、この配備に Hugging Face のトークンがありません",
+  "err.gated_no_token": "gated のリポジトリですが、このデプロイメントに Hugging Face のトークンがありません",
   "err.model_id_exists": "その id のモデルはこのエンジンにすでにあります",
   // 履歴から 1 行を消すときの 2 つの断り。「まだ走っています」は待てば済む話で、行を消しても
   // ECS のタスクは止まらない（終わったらカタログ行を書く）ことがそのまま理由になる。
@@ -398,19 +438,19 @@ export const errors = {
   "err.engine_plan_stale": "画面の取り込み計画は最新ではありません。新しい計画で取り込み直してください",
   "err.engine_comfy_url_invalid": "ホストを含む http:// または https:// の URL を入力してください（クエリやフラグメントは使えません）",
   "err.engine_comfy_url_credentials": "URL にユーザー名やパスワードが含まれています。Bearer はキーの欄に入れてください",
-  "err.engine_comfy_managed": "画像エンジンはこの配備のエンジンスタックが管理しており、パネルより優先されます",
+  "err.engine_comfy_managed": "画像エンジンはこのデプロイメントのエンジンスタックが管理しており、パネルより優先されます",
   "err.engine_comfy_unsupported": "この Control Plane には ComfyUI の URL を保存する場所がありません",
   "err.engine_comfy_store_failed": "ComfyUI の設定を保存または読み込みできませんでした",
-  "err.hf_token_unsupported": "この配備のエンジンスタックにはトークンの置き場がありません。60-engines を更新してください",
+  "err.hf_token_unsupported": "このデプロイメントのエンジンスタックにはトークンの置き場がありません。60-engines を更新してください",
   "err.hf_token_empty": "トークンが空です",
   "err.hf_token_store_failed": "トークンを保存できませんでした",
-  "err.hf_token_put_failed": "トークンを配備の秘密に書き込めませんでした",
-  "err.civitai_token_unsupported": "この配備のエンジンスタックにはトークンの置き場がありません。60-engines を更新してください",
-  "err.engine_civitai_red_off": "この配備は Civitai Red を提供していません",
-  "err.engine_civitai_red_unavailable": "この配備には Civitai Red がありません。Control Plane に AF_ENGINE_CIVITAI_RED を設定してください",
+  "err.hf_token_put_failed": "トークンをデプロイメントの秘密に書き込めませんでした",
+  "err.civitai_token_unsupported": "このデプロイメントのエンジンスタックにはトークンの置き場がありません。60-engines を更新してください",
+  "err.engine_civitai_red_off": "このデプロイメントは Civitai Red を提供していません",
+  "err.engine_civitai_red_unavailable": "このデプロイメントには Civitai Red がありません。Control Plane に AF_ENGINE_CIVITAI_RED を設定してください",
   "err.civitai_token_empty": "トークンが空です",
   "err.civitai_token_store_failed": "トークンを保存できませんでした",
-  "err.civitai_token_put_failed": "トークンを配備の秘密に書き込めませんでした",
+  "err.civitai_token_put_failed": "トークンをデプロイメントの秘密に書き込めませんでした",
   // --- 画像生成の待ち行列（ADR 0081 レーン A）。これまで proxy されていなかった経路なので、
   // 符号はここが初出になる。Agent の message は英語なので、目録に無いと英語がそのまま出る。
   "err.queue_full": "画像のキューがいっぱいです。今の分が処理されてから投入してください。",
@@ -432,18 +472,18 @@ export const errors = {
   "err.no_browse_root": "ワークスペースのファイル領域を読めませんでした。",
   "err.not_found": "見つかりませんでした。",
   "err.imagegen_no_provider": "この要求を処理できる画像エンジンがありません。",
-  "err.imagegen_unknown_provider": "その画像エンジンはこの配備にありません。",
-  "err.home_wipe_unsupported": "この配備では使えない操作です。ホームが Control Plane から届かない場所にあるため、何も停止せずに断りました。",
+  "err.imagegen_unknown_provider": "その画像エンジンはこのデプロイメントにありません。",
+  "err.home_wipe_unsupported": "このデプロイメントでは使えない操作です。ホームが Control Plane から届かない場所にあるため、何も停止せずに断りました。",
   "err.home_wipe_while_starting": "ワークスペースがまだ起動中です。何も停止していません。起動し終わってからもう一度実行してください。",
   "err.home_operation_in_progress": "このワークスペースの home に対する前の操作がまだ実行中です。何も停止していません。数分後にもう一度実行してください。",
-  "err.home_backups_unsupported": "この配備はホームのバックアップを取っていません。",
+  "err.home_backups_unsupported": "このデプロイメントはホームのバックアップを取っていません。",
   "err.audit_unavailable": "何もしませんでした。誰が依頼したかを監査ログに記録できなかったためです。データベースが復旧してから再度お試しください。",
-  "err.git_repo_create_forbidden": "このテナントでのあなたの役割では、リポジトリを作成できません。",
+  "err.git_repo_create_forbidden": "このテナントで割り当てられたロールでは、リポジトリを作成できません。",
   "err.git_repo_manage_forbidden": "リポジトリの名前の変更と削除は、作成した人かテナント管理者だけができます。",
-  "err.git_data_not_durable": "内部 Git は止められています。この配備の Control Plane のデータ領域が永続ストレージにないため、Control Plane の入れ替えでリポジトリが失われてしまいます。運用担当者に連絡してください（AF_DATA_DURABLE_REQUIRED）。",
+  "err.git_data_not_durable": "内部 Git は止められています。このデプロイメントの Control Plane のデータ領域が永続ストレージにないため、Control Plane の入れ替えでリポジトリが失われてしまいます。運用担当者に連絡してください（AF_DATA_DURABLE_REQUIRED）。",
   "err.handoff_take_lost": "起動の前に引き継ぎが取り下げられたか、別の画面で確保されました。セッションは作っていません。",
   "err.inbox_invalid_recipient": "宛先に、このテナントで受け取れないメンバーが含まれています。",
-  "err.inbox_recipient_not_accepting": "宛先に、あなたからは受け取らない設定の人がいます。",
+  "err.inbox_recipient_not_accepting": "宛先に、送信元のアカウントからの引き継ぎを受け付けていないユーザーがいます。",
   "err.inbox_too_many_recipients": "宛先が多すぎます（20 人まで）。",
   "err.inbox_body_too_large": "本文が長すぎます（16 KiB まで）。",
   "err.inbox_rate_limited": "1 時間に送れる数（30 件）を超えました。しばらくしてから送ってください。",
@@ -455,17 +495,65 @@ export const errors = {
   "err.inbox_launch_unknown": "この依頼からセッションが起動した可能性があります。自分のセッション一覧を確認してください。やり直すときは依頼を手放してから引き受け直してください。",
   "err.inbox_attachment_invalid": "添付が正しくないか、そのセッションは添付できません。",
   "err.inbox_repo_invalid": "リポジトリは github.com か bitbucket.org の owner/repo で指定してください。",
-  "err.inbox_share_not_owner": "セッションを共有できるのは、その持ち主だけです。",
+  "err.inbox_share_not_owner": "セッションを共有できるのは、その所有者だけです。",
   "err.inbox_share_unconfirmed": "共有する前に、すべての宛先と共有の範囲を確認してください。",
   "err.memo_origin_alone": "受信箱から取り込んだメモは、ほかのメモと一緒には送れません。1 件ずつ送ってください。",
   // --- 利用上限での API ルートへの切り替え（ADR 0128 決定 10）---
-  "err.route_switch_unsupported": "このエージェントには、切り替えられる従量課金のルートがありません。",
-  "err.route_switch_not_subscription": "このセッションはサブスクリプションのルートで動いていないため、切り替えられません。",
+  "err.route_switch_unsupported": "このエージェントには、切り替えられる従量課金の経路がありません。",
+  "err.route_switch_not_subscription": "このセッションはサブスクリプションの経路で動いていないため、切り替えられません。",
   "err.route_switch_route_unproven": "このセッションがどの認証情報で動いているかを確認できないため、切り替えられません。",
   "err.route_switch_no_limit": "サブスクリプションの上限で止まった記録がないため、切り替えません。",
-  "err.route_switch_spend_limit": "止まった原因は利用額の上限です。待っても、API ルートへ切り替えても解消しません。",
+  "err.route_switch_spend_limit": "止まった原因は利用額の上限です。待っても、API 経路へ切り替えても解消しません。",
   "err.route_switch_state": "このセッションはいま切り替えられない状態です。ターンの終了を待ってから、もう一度試してください。",
   "err.route_switch_busy": "このセッションの切り替えが進行中か、まだ片付いていません。少し待ってからもう一度確認してください。",
   "err.route_switch_failed": "切り替えが完了しませんでした。Agent は元に戻そうとしましたが、ここからは元に戻ったことを確認できません。詳細にセッションの状態が出ます。元に戻す処理が片付くまで、セッションが保留されることがあります。",
   "err.route_switch_booking": "自動再開の予約を取り消せなかったため、何も変更していません。もう一度試してください。",
+  "err.memo_locked": "このメモはすでにセッションへ渡されているため、変更できません。",
+  "err.memo_sending": "このメモは送信の途中です。少し待ってからもう一度試してください。",
+  "err.memo_in_queue": "自動実行のカテゴリにあるメモは、ワークスペースの中からは送信や削除ができません。Console から操作してください。",
+  "err.memo_queue_category": "自動実行のカテゴリは、ワークスペースの中からは名前の変更、統合、削除ができません。Console から操作してください。",
+  "err.memo_inbox_in_queue": "受信箱から取り込んだメモは、自動実行のカテゴリに入れられません。",
+  "err.memo_release_stale": "表示後に内容が変わったメモがあるため、何も承認していません。もう一度確認してください。",
+  "err.memo_tidy_not_undoable": "この整理は取り消せません。整理で作った・移したメモが、すでに実行に取り込まれた、送信された、変更された、削除された、あとの整理で使われた、または戻すと同じ項目へのリンクが重複します。",
+  "err.memo_too_large": "メモが大きすぎます。短くしてください。",
+  "err.memo_envelope": "メモの本文を [agent-fleet: で始めることはできません。",
+  "err.memo_rate_limited": "メモを短時間に追加しすぎています。少し待ってからもう一度試してください。",
+  "err.memo_queue_no_instruction": "自動実行をオンにするには指示が必要です。",
+  "err.memo_queue_bad_settings": "自動実行の設定に使えない値があります。",
+  "err.memo_queues_disabled": "この組織では、自動実行の設定がまだ許可されていません。組織の管理者に依頼してください。",
+  "err.memo_queue_nothing_pending": "このカテゴリには、実行待ちのメモがありません。",
+  "err.memo_queue_no_slot": "このカテゴリで同時に動かせるセッション数の上限に達しています。実行中のセッションが終わるか、設定の「同時に動かすセッション数」を増やしてください。",
+  "err.memo_queue_member_limit": "すべてのカテゴリを合わせた自動実行の上限に達しています。枠が空いてからもう一度お試しください。",
+  "err.bad_memo_run_limit": "1〜10 の整数を入力してください。空欄にするとデフォルト値を使います。",
+  "err.memo_queue_bad_repo": "このカテゴリの場所が、1 つのリポジトリのフォルダ名でも、スペース（spaces/<フォルダ>。英小文字・数字・-）でもないため、セッションを起動できません。",
+  "err.memo_queue_item_invalid": "このカテゴリのメモに、そのままセッションへ送れないものがあります（本文が長すぎる、添付が多すぎる、添付のパスが使えない）。メモを直してからもう一度お試しください。",
+  "err.memo_queue_memo_not_ready": "このメモは今は実行できません。承認待ち、すでに実行に含まれている、先に終わるべきメモや時刻の待ち、のどれかです。",
+  "err.memo_ref_invalid": "項目のリンクが正しくありません。provider（github・jira・bitbucket）、key（owner/repo#12 または PROJ-12）、url（http(s)）を3つそろえてください。",
+  "err.memo_ref_duplicate": "この項目は、この自動実行のカテゴリにすでに入っています。",
+  "err.memo_after_invalid": "前提のメモを指定できません。前提にできるのは同じ自動実行のカテゴリのメモで、このメモを（ほかのメモを通してでも）待っているものは指定できません。",
+  "err.memo_start_after_invalid": "この開始日時は使えません。60 日先までの日時を指定してください。",
+  "err.memo_recipe_invalid": "このメモのエージェント・モデル・effort・経路は使えません。値と、メモが自動実行カテゴリにあることを確かめてください。",
+  "err.memo_run_next_invalid": "「次に実行」は自動実行のカテゴリに入れるメモにだけ付けられます。",
+  "err.session_retired": "このセッションは自動実行によって停止されています。先にセッションを開始してから、もう一度送ってください。",
+  "err.session_archived": "このセッションはアーカイブされています。開始する前に元に戻してください。",
+  "err.restore_busy": "このセッションはアーカイブ・移動・開始の途中のため、元に戻せませんでした。もう一度試してください。",
+  "err.run_child_listed": "この実行が下で始めたセッションが一覧に戻っているため、アーカイブしませんでした。次の片付けでもう一度試します。",
+  "err.session_list_unreadable": "セッションの一覧を読み切れなかったため、アーカイブしませんでした。もう一度試してください。",
+  // ADR 0138 M2 P8: the credential policy's refusals on the Model access pages.
+  "err.invalid_route_policy": "制限に Control Plane が受け付けない値があります。",
+  "err.route_policy_exceeds_ceiling": "運用者の設定が禁じているものを許す内容になっています。その下の制限は狭めることしかできません。",
+  "err.route_policy_endpoint_not_approvable": "そのホストはセルフホストのサーバーとして承認できません。上の制限が通していないか、ベンダーのホストです。",
+  "err.route_policy_stale": "読み込んだ後に、ほかの人がこの規則を更新しています。保存していません。編集した内容は残っています。最新の規則を見るには、ページを開き直してください。",
+  // ADR 0138 M2 P10: the provided-route admin refusals.
+  "err.invalid_source": "送り元の登録内容を Control Plane が受け付けませんでした。",
+  "err.invalid_input": "その金額や設定を Control Plane が受け付けませんでした。",
+  "err.no_member": "このテナントにそのメンバーはいません。",
+  "err.memo_tidy_stale": "表示したあとに内容が変わったメモがあるため、何も反映していません。もう一度整理してください。",
+  "err.memo_tidy_invalid": "整理の提案が受け付けられなかったため、何も変更していません。",
+  "err.memo_tidy_busy": "別の整理が進行中です。少し待ってからもう一度お試しください。",
+  "err.memo_queue_no_repo": "このカテゴリはリポジトリに属していないため、リポジトリの設定ファイルはありません。",
+  "err.memo_queue_repo_unreadable": "リポジトリのデフォルトブランチから設定ファイルを読めませんでした。いまの設定はそのままです。",
+  "err.memo_queue_repo_stale": "差分を表示した後に、リポジトリの設定ファイルかいまの設定が変わりました。もう一度確認してから承認してください。",
+  "err.memo_queue_repo_export_name": "カテゴリ名が認証情報に見えるため、ファイルに書き出しません。カテゴリ名を変えてから、もう一度書き出してください。",
+  "err.memo_queue_repo_export_size": "この設定はリポジトリの設定ファイルの上限（64 KiB）を超えます。指示を短くしてから、もう一度書き出してください。",
 };

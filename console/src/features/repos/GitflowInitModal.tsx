@@ -10,6 +10,7 @@
 // overwrite what it never showed. It never switches a branch; the only one it creates is a
 // local branch tracking an origin-only production or development branch, which gitflow-avh
 // needs (ADR 0103 decision 9's amendment).
+import { FieldLabel } from "../../ui/FieldLabel.tsx";
 import { useEffect, useId, useState } from "react";
 import type { FormEvent } from "react";
 import { Modal } from "../../ui/Modal.tsx";
@@ -18,6 +19,7 @@ import { useToast } from "../../ui/ToastProvider.tsx";
 import { useT } from "../../lib/i18n/index.ts";
 import { branchPlace, fetchGitflow, gitflowChanges, saveGitflow, upstreamCommand } from "./gitflow.ts";
 import type { GitflowState, GitflowValues } from "./gitflow.ts";
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 
 interface GitflowInitModalProps {
   repo: string;
@@ -146,7 +148,7 @@ export function GitflowInitModal({ repo, onClose, onSaved }: GitflowInitModalPro
       case "origin":
         return <span className="ui-field-hint gitflow-place">{tr("gitflow.origin_only", { branch: name })}</span>;
       default:
-        return <span className="ui-field-hint warn gitflow-place">{tr("gitflow.missing", { branch: name })}</span>;
+        return <span className="ui-field-hint ui-field-hint--warn gitflow-place">{tr("gitflow.missing", { branch: name })}</span>;
     }
   };
 
@@ -161,15 +163,15 @@ export function GitflowInitModal({ repo, onClose, onSaved }: GitflowInitModalPro
     >
       <div className="ui-modal-body">
         <p className="ui-field-hint">{tr("gitflow.intro")}</p>
-        <p className="ui-field-hint warn">{tr("gitflow.shared")}</p>
+        <p className="ui-field-hint ui-field-hint--warn">{tr("gitflow.shared")}</p>
         {st === undefined && <p className="ui-field-hint">{tr("common.loading")}</p>}
         {st === null && <p className="ui-field-hint svn-auth-err">{tr("gitflow.unavailable")}</p>}
         {st && v && (
           <>
             {st.committed.length > 0 && (
-              <p className="ui-field-hint warn">{tr("gitflow.committed", { files: st.committed.join(", ") })}</p>
+              <p className="ui-field-hint ui-field-hint--warn">{tr("gitflow.committed", { files: st.committed.join(", ") })}</p>
             )}
-            {st.native && <p className="ui-field-hint warn">{tr("gitflow.native")}</p>}
+            {st.native && <p className="ui-field-hint ui-field-hint--warn">{tr("gitflow.native")}</p>}
             <datalist id={listId}>
               {options.map((b) => (
                 <option key={b} value={b} />
@@ -184,7 +186,7 @@ export function GitflowInitModal({ repo, onClose, onSaved }: GitflowInitModalPro
                   value={v[f]}
                   list={listId}
                   onChange={(e) => set(f)(e.target.value)}
-                  autoComplete="off"
+                  {...NO_AUTOFILL}
                   spellCheck={false}
                   aria-invalid={err?.field === f || undefined}
                 />
@@ -193,25 +195,27 @@ export function GitflowInitModal({ repo, onClose, onSaved }: GitflowInitModalPro
             ))}
             <div className="gitflow-prefixes">
               {PREFIX_FIELDS.map((f) => (
-                <label key={f} className="ui-field">
-                  <span className="ui-field-label">{tr(`gitflow.field.${f}`)}</span>
+                <div key={f} className="ui-field">
+                  <FieldLabel htmlFor={`${listId}-${f}`} info={f === "bugfix" ? tr("gitflow.bugfix_hint") : undefined}>
+                    {tr(`gitflow.field.${f}`)}
+                  </FieldLabel>
                   <input
                     type="text"
+                    id={`${listId}-${f}`}
                     name={f}
                     value={v[f]}
                     onChange={(e) => set(f)(e.target.value)}
-                    autoComplete="off"
+                    {...NO_AUTOFILL}
                     spellCheck={false}
                     placeholder={f === "bugfix" || f === "versiontag" ? tr("gitflow.optional") : undefined}
                     aria-invalid={err?.field === f || undefined}
                   />
-                </label>
+                </div>
               ))}
             </div>
-            <p className="ui-field-hint">{tr("gitflow.bugfix_hint")}</p>
             {changes.length > 0 && (
               <div className="gitflow-changes" role="status">
-                <span className="ui-field-hint warn">{tr("gitflow.overwrites")}</span>
+                <span className="ui-field-hint ui-field-hint--warn">{tr("gitflow.overwrites")}</span>
                 <ul>
                   {changes.map((c) => (
                     <li key={c.key}>

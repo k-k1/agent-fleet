@@ -1,34 +1,30 @@
 ---
 audience: "someone wiping the data of the native Agent Fleet, or removing it"
-source_of_truth: "`af reset` in `deploy/native/af` (a contradiction is a bug in this page)"
+source_of_truth: "`af reset` in `deploy/native/af` (authoritative if the guide differs)"
 ---
 
 # Reset or uninstall
 
 English | [日本語](uninstall.ja.md)
 
-Wipe the native package's data and start over, or remove Agent Fleet from the host.
-The program and the data live in different places, so you can remove either one alone.
+Reset native workspace data or remove Agent Fleet from the host. The program and its data are stored separately and can be removed independently.
 
-## How it works
+## Reset data
 
-| What you do | What happens |
+Stop the Control Plane before running `af reset`. The command exits with an error if the Control Plane is running.
+
+| Command | Effect |
 |---|---|
-| Run `af reset` | The fixed user's home and claude-config (including the Claude login) are deleted. The DB and the rootfs are kept |
-| Run `af reset --all` | All of `WS_DATA` is deleted: the DB, every home, claude-config, the extracted rootfs |
-| Remove the unit, the data and the program in turn | Agent Fleet is gone from the host |
-
-## Wipe the data
-
-Stop the Control Plane first; `af reset` refuses while it runs.
+| `af reset` | Deletes the fixed user’s home and claude-config, including the Claude login. Preserves the database and rootfs. |
+| `af reset --all` | Deletes all of `WS_DATA`, including the database, all homes, claude-config, and the extracted rootfs. |
 
 ```bash
 ./af reset          # dev user's data only (DB and rootfs are kept)
 ./af reset --all    # all of WS_DATA (full wipe incl. the extracted rootfs)
 ```
 
-- It asks before deleting. `--yes` skips the question
-- `./af` is the form for running it in the extracted tar's directory. After an installer install, `af` is `~/.local/bin/af`, so run `af reset` from anywhere
+- The command prompts for confirmation before deleting data. Pass `--yes` to skip confirmation.
+- For a manually extracted archive, run `./af reset` from the extracted directory. The installer places `af` at `~/.local/bin/af`, so you can run `af reset` from any directory.
 
 ## Uninstall
 
@@ -36,9 +32,12 @@ Stop the Control Plane first; `af reset` refuses while it runs.
 # 1. If you set up the systemd user unit, stop and remove it first
 systemctl --user disable --now agent-fleet 2>/dev/null
 systemctl --user disable --now agent-fleet-update.timer 2>/dev/null   # auto-update timer
-rm -f ~/.config/systemd/user/agent-fleet.service \
-      ~/.config/systemd/user/agent-fleet-update.service \
-      ~/.config/systemd/user/agent-fleet-update.timer
+# Units created by the guide live in ~/.config; the installer's units and drop-ins live in
+# ${XDG_CONFIG_HOME:-$HOME/.config} as it was when you ran install.sh (set it the same way here).
+rm -f -- ~/.config/systemd/user/agent-fleet.service
+U="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+rm -f -- "$U/agent-fleet-update.service" "$U/agent-fleet-update.timer"
+rm -rf -- "$U/agent-fleet.service.d" "$U/agent-fleet-update.service.d"   # drop-ins of these units (everything in them)
 # otherwise just stop `af start` with Ctrl-C
 
 # 2. Wipe all data (skip to keep it — data is separate from the program)
@@ -55,21 +54,21 @@ rm -f ~/.local/bin/af && rm -rf ~/.local/opt/agent-fleet
 
 | Step | Notes |
 |---|---|
-| 1. Stop and remove the units | Without systemd, just stop `af start` with Ctrl-C |
-| 2. Wipe the data | `af reset --all` after an installer install; `./af reset --all` in the extracted directory for a tar. Do it before removing the program, or the data stays behind ("When `af` is already gone" below). Skip it to keep the data |
-| 3. Remove the program | If you extracted the tar directly, delete that directory |
+| 1. Stop and remove the units | For a foreground process, stop `af start` with Ctrl-C. |
+| 2. Wipe the data | Run `af reset --all` for an installer-managed package or `./af reset --all` from the extracted directory. Run this before removing the program, or use [Manual data removal](#manual-data-removal) afterward. Skip this step to retain the data. |
+| 3. Remove the program | For a manually extracted archive, delete the extracted directory. |
 
-### When `af` is already gone
+### Manual data removal
 
-Remove the data by hand. Go module caches inside workspace homes are write-protected, so restore write permission first.
+If the `af` command has already been removed, delete the data directory manually. Restore write permission first to remove the write-protected Go module caches in workspace homes.
 
 ```bash
 chmod -R u+w ~/.local/share/agent-fleet && rm -rf ~/.local/share/agent-fleet
 ```
 
-Use your `$WS_DATA` path if you overrode it.
+If `WS_DATA` specifies a different path, use that path.
 
 ## Related
 
 - [Install the native package](install.md)
-- [Run it as a systemd service](service.md)
+- [Run Agent Fleet as a systemd service](service.md)

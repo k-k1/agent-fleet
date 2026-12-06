@@ -10,6 +10,8 @@ var settingsRelays = []agentRelay{
 	{route: "GET /api/codex/usage"},
 	{route: "GET /api/codex/settings"},
 	{route: "PUT /api/codex/settings"},
+	// What a Codex launch left on Default inherits from Codex's own config.
+	{route: "GET /api/codex/launch-defaults"},
 	// Copilot account credit usage (WsBar chip) — proxied to the Agent.
 	{route: "GET /api/copilot/usage"},
 	// muse subscription quota (WsBar chip) — proxied to the Agent (ADR 0095 decision 10).

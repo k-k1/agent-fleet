@@ -16,6 +16,7 @@ export const common: Record<keyof typeof jaCommon, string> = {
   // --- shared toggles / font names ---
   "common.on": "On",
   "common.off": "Off",
+  "common.unsaved_changes": "unsaved changes",
   "common.move_up": "Move up",
   "common.move_down": "Move down",
   "font.sys_mono": "System mono",
@@ -61,6 +62,7 @@ export const common: Record<keyof typeof jaCommon, string> = {
 
   // --- common ---
   "common.close": "Close",
+  "common.field_info": "Show explanation",
 
   // --- common (load/start) ---
   "common.loading": "Loading…",
@@ -134,6 +136,11 @@ export const common: Record<keyof typeof jaCommon, string> = {
   // hides the next step entirely. handoff_short is what the narrow rail row shows; the full
   // wording above goes to the tooltip and the pane head.
   "state.idle_handoff": "Ready · handoff to launch",
+  // Idle only because the input never reached the CLI (inputNotDelivered). Not a turn end, so
+  // it must not read as "Ready". The full wording goes to the tooltip and the pane head;
+  // input_not_delivered_short is for the narrow rail row.
+  "state.input_not_delivered": "Input not delivered · resend or check the terminal",
+  "state.input_not_delivered_short": "Not delivered",
   "state.stopped_auto_resume": "Stopped · auto-resume {at}",
   "state.stopped_handoff": "Stopped · handoff to launch",
   "state.handoff_short": "Handoff",
@@ -209,11 +216,7 @@ export const common: Record<keyof typeof jaCommon, string> = {
   "common.send_failed": "Failed to send",
   "common.copy_failed": "Failed to copy",
 
-  // === P2 LayoutMap (features/panes/LayoutMap.tsx) ===
-  "pane.map_aria": "Pane layout",
-  "pane.layout": "Layout",
-  "pane.open_sessions": "Open the sessions overview",
-  "pane.open_imagegen": "Open image generation",
+  // === Panes ===
   "pane.open_generated": "Open generated images",
   "pane.pane_n": "Pane {ord}",
   "pane.no_session": "No session",
@@ -236,6 +239,7 @@ export const common: Record<keyof typeof jaCommon, string> = {
   "pane.kind.fleetgraph": "Fleet graph",
   "pane.kind.home": "Home",
   "pane.kind.memory": "Memory",
+  "pane.kind.memory_new": "New memory",
   "pane.open_home": "Open Home",
   "home.autostart_starting": "Starting your workspace… (you can keep using Home)",
   "home.autostart_quota": "Your workspace was not started automatically: your organization\u2019s workspace limit is reached. Start it yourself once another one stops.",
@@ -361,6 +365,78 @@ export const common: Record<keyof typeof jaCommon, string> = {
   "ui.repositories": "Repositories",
   "ui.files": "Files",
   "ui.starts_when_workspace_running": "Appears once the workspace is running.",
+  "rail.bar_aria": "Left pane views and pane shortcuts",
+  "rail.menu_title": "Icons on the bar",
+  "rail.menu_reset": "Reset to the default icons",
+  "rail.lock.current": "on screen",
+  "rail.lock.last": "the last icon",
+  "rail.lock.loading": "loading your settings",
+  "rail.lock.no_scheduler": "no scheduler here",
+  "rail.hidden_waiting": "Waiting for you, icon off: {names}",
+  "rail.view.sessions": "Sessions",
+  "rail.view.terminals": "Terminals",
+  "rail.view.active": "Active",
+  "active.empty": "Nothing is running. Start a session, or look in Sessions for the stopped ones.",
+  "active.empty_in_set": "Nothing is running in the working set \"{set}\".",
+  "active.launch_repo": "Launch in {repo}",
+  "active.launch_quick_repo": "Quick launch in {repo}",
+  "active.launch_choose": "Choose a local checkout",
+  "active.launch_stopped": "Start the workspace to launch a session.",
+  "active.launch_missing": "No local checkout is available for this repository.",
+  "active.hidden_waiting_hint_one": "{count} folded child session is waiting for your answer",
+  "active.hidden_waiting_hint_other": "{count} folded child sessions are waiting for your answer",
+  "active.group_waiting_hint_one": "{count} session in this group is waiting for your answer",
+  "active.group_waiting_hint_other": "{count} sessions in this group are waiting for your answer",
+  "active.older_stopped_one": "{count} more stopped session not shown (older than 24 hours, or no stop time)",
+  "active.older_stopped_other": "{count} more stopped sessions not shown (older than 24 hours, or no stop time)",
+  "active.empty_stopped": "The workspace is stopped and nothing stopped recently. Start it, or look in Sessions for the history.",
+  "active.menu_label": "Actions for {repo}",
+  "active.menu_archive_worktrees": "Archive stopped sessions in worktrees…",
+  "active.arch_title": "Archive stopped sessions in {repo}",
+  "active.arch_lead": "Choose the linked worktrees whose stopped sessions to archive. Each session is checked again just before it is archived, and one that has been resumed since is left running.",
+  "active.arch_keep": "Worktree folders, branches and files are kept. Archived sessions can be restored from the session archive.",
+  "active.arch_none": "No linked worktree of this repository has a session in it.",
+  "active.arch_none_left": "No sessions are left in these worktrees.",
+  "active.arch_select_all": "Select all worktrees",
+  "active.arch_eligible_one": "{count} to archive",
+  "active.arch_eligible_other": "{count} to archive",
+  "active.arch_skipped_one": "{count} skipped",
+  "active.arch_skipped_other": "{count} skipped",
+  "active.arch_inspect": "Sessions",
+  "active.arch_do_one": "Archive {count} session",
+  "active.arch_do_other": "Archive {count} sessions",
+  "active.arch_progress": "Archiving… {done} of {total}",
+  "active.arch_result": "Archived {archived}, skipped {skipped}, failed {failed}.",
+  "active.arch_reason_live": "Running again",
+  "active.arch_reason_locked": "Locked against deletion",
+  "active.arch_reason_terminal": "Terminal login",
+  "active.arch_reason_needs_member": "Waiting for your answer or a handoff",
+  "active.arch_reason_moving": "Being moved or retired",
+  "active.arch_reason_unverified": "Cannot confirm it stopped; archive it with “Archive (remove from the list)” in its own menu",
+  "active.arch_reason_archived": "Already archived",
+  "active.arch_reason_not_found": "No longer exists",
+  "active.arch_reason_busy": "Busy; try again",
+  "active.arch_reason_timeout": "Not reached in time; try again",
+  "active.arch_reason_no_answer": "No answer from the workspace",
+  "active.arch_reason_unknown": "Not archived",
+  "rail.badge.waiting_one": "{count} session waiting for your answer",
+  "rail.badge.waiting_other": "{count} sessions waiting for your answer",
+  "rail.badge.news_one": "{count} new update",
+  "rail.badge.news_other": "{count} new updates",
+  "rail.badge.open_runs_one": "{count} open auto-run",
+  "rail.badge.open_runs_other": "{count} open auto-runs",
+  "rail.badge.runs_one": "{count} auto-run waiting for your answer",
+  "rail.badge.runs_other": "{count} auto-runs waiting for your answer",
+  "rail.badge.run_failed": "a run failed",
+  "rail.badge.unread": "unread",
+  "rail.badge.failed": "the latest run failed",
+  "rail.badge.handoffs_one": "{count} handoff waiting for your decision",
+  "rail.badge.handoffs_other": "{count} handoffs waiting for your decision",
+  "rail.view.memory": "Memory",
+  "rail.badge.memos_one": "{count} memo waiting for approval",
+  "rail.badge.memos_other": "{count} memos waiting for approval",
+  "rail.badge.proposals_one": "{count} suggestion waiting for your decision",
+  "rail.badge.proposals_other": "{count} suggestions waiting for your decision",
   "ui.filter_models": "Filter models…",
   "ui.kind_model": "{kind} model",
   "ui.claude_registered_model": "Select a registered model",
@@ -373,11 +449,12 @@ export const common: Record<keyof typeof jaCommon, string> = {
   // not say why. It must stay true for EVERY reason that produces it — not signed in, signed
   // in but unable to reach the provider, a plan that only offers the default (Copilot Free is
   // Auto-only, where empty is correct). It must not name a cause.
+  "ui.model_none_concrete": "This agent has no default model and its catalog is empty: check that it is running and has a model.",
   "ui.model_default_only": "Only the default model is available (check this agent's connection and plan).",
   // The two the Agent can name. Both are this workspace's own settings, so sending the user
   // to check the connection or the plan would point at something that was never wrong.
   "ui.model_none_hidden": "Every model is excluded in settings (Settings → Agents → models you don't use).",
-  "ui.model_none_route": "The current billing choice leaves no model to pick (Settings → Agents → opencode).",
+  "ui.model_none_route": "The current billing choice leaves no model to pick (Settings → Model credentials → opencode).",
   // The request itself never landed. Right after a workspace starts the Agent is not
   // listening yet and the CP answers 502 — NOT a connection or plan problem, so this must not
   // send anyone to look at either. Shown only once the retries are used up.

@@ -3,9 +3,13 @@ package main
 import (
 	"net/http"
 	"slices"
+	"sync"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 )
 
@@ -20,6 +24,35 @@ import (
 // kindCatalogWire is the response envelope.
 type kindCatalogWire struct {
 	Kinds []kindEntryWire `json:"kinds"`
+	// Access is what the member's launch screens may say about what is hidden (ADR 0138 D10a).
+	// Live only.
+	Access *memberAccessWire `json:"access,omitempty"`
+}
+
+// memberAccessWire is the member-facing summary behind the launch dialog's one line and the
+// "hidden by your own settings" line. It is booleans only on purpose: a member's screens never
+// name a layer or list a hidden item (D10a), so nothing here could.
+type memberAccessWire struct {
+	// NoRouteAvailable: no harness has a route the policy allows. The member is sent to an
+	// administrator.
+	NoRouteAvailable bool `json:"noRouteAvailable"`
+	// AllOffByOwnSettings: the policy allows some harness, and the member's own switches have
+	// turned every such harness off. The member is offered the reset, not sent to an
+	// administrator.
+	AllOffByOwnSettings bool `json:"allOffByOwnSettings"`
+	// SomeOffByOwnSettings: the member's own switches hide at least one harness the policy
+	// allows. A harness the policy forbids anyway never counts, so this cannot reveal one.
+	SomeOffByOwnSettings bool `json:"someOffByOwnSettings"`
+	// PolicyConfirmed: the held policy is confirmed and recorded (routepolicy Gate), so the kinds
+	// and routes beside it are filtered by the policy in force. False while it cannot be: the
+	// catalogue may then be unfiltered (no policy held yet) or filtered by a stale one, and a
+	// member's settings pages list nothing from it (D10a, D12).
+	PolicyConfirmed bool `json:"policyConfirmed"`
+	// AddableRoutes are the per-connection routes the policy does not allow on the connection
+	// stored now (or with none stored) but would allow on a host it approves, for a harness the
+	// member has not switched off, sorted. A member's credentials page offers their entry from it;
+	// it names no host. Empty with no restriction.
+	AddableRoutes []string `json:"addableRoutes,omitempty"`
 }
 
 // kindEntryWire is one kind. The tri-state fields carry "yes" / "no" / "unverified"
@@ -43,6 +76,16 @@ type kindEntryWire struct {
 	// so the kind snapshot does not carry them twice. The Console offers a route picker only for
 	// a kind that lists some.
 	Routes []string `json:"routes,omitempty"`
+	// FixedRoutes are the routes the kind runs on with no selection (agents.FixedRouter, ADR
+	// 0138 D2), sorted. Live only, for the same reason as Routes.
+	FixedRoutes []string `json:"fixedRoutes,omitempty"`
+	// UsableRoutes are the routes, selectable or fixed, whose credential this Workspace holds now
+	// (agents.CredentialResolver), sorted. Live only. Absent when the kind has no resolver or did
+	// not answer within usableRoutesBudget (unknown, not "none"); an empty list is "none".
+	UsableRoutes *[]string `json:"usableRoutes,omitempty"`
+	// Chat says whether the kind's assistant chat backend is offered: true when it has one and the
+	// policy allows one of the backend's routes. Absent for a kind with no chat backend. Live only.
+	Chat *bool `json:"chat,omitempty"`
 	// InstructionsReason is instrUnsupportedOf's reason when Instructions is "no".
 	InstructionsReason string `json:"instructionsReason,omitempty"`
 }
@@ -61,7 +104,27 @@ type kindCapsWire struct {
 func buildKindCatalog(live bool) kindCatalogWire {
 	kinds := sessionx.RegisteredKinds()
 	out := kindCatalogWire{Kinds: make([]kindEntryWire, 0, len(kinds))}
+	var usable map[string][]string
+	if live {
+		usable = usableRoutesOf(kinds)
+	}
+	// The live catalog hides what the credential policy forbids (ADR 0138 D10a): a kind none of
+	// whose routes is allowed is absent, and one with some allowed lists only those.
+	// The member's own switches hide a kind the same way (the member layer, D7 layer 4).
+	hide, hiding := routepolicy.Hiding()
+	chatRoutes := chatx.ChatBackendRoutes()
+	if live {
+		a := memberAccessOf(kinds, hide, hiding, sessionx.KindSwitchedOff)
+		a.PolicyConfirmed = routepolicy.Active().Gate() == nil
+		if hiding {
+			a.AddableRoutes = addableRoutesOf(kinds, hide, sessionx.KindSwitchedOff)
+		}
+		out.Access = &a
+	}
 	for _, k := range kinds {
+		if live && (hiding && hide.HidesKind(kindRoutesOf(k)) || sessionx.KindSwitchedOff(k)) {
+			continue
+		}
 		c := sessionx.AgentOf(k).Caps()
 		e := kindEntryWire{
 			Kind:           k,
@@ -85,8 +148,139 @@ func buildKindCatalog(live bool) kindCatalogWire {
 			} else if ra, ok := sessionx.AgentOf(k).(agents.RouteAdapter); ok {
 				e.Routes = slices.Sorted(slices.Values(ra.Routes()))
 			}
+			if f := agents.FixedRoutesOf(sessionx.AgentOf(k)); len(f) > 0 {
+				e.FixedRoutes = slices.Sorted(slices.Values(f))
+			}
+			if u, ok := usable[k]; ok {
+				u = slices.Sorted(slices.Values(u))
+				if hiding {
+					u = hide.Filter(u)
+				}
+				if u == nil {
+					u = []string{}
+				}
+				e.UsableRoutes = &u
+			}
+			if hiding {
+				e.Routes, e.FixedRoutes = hide.Filter(e.Routes), hide.Filter(e.FixedRoutes)
+			}
+			if rs, ok := chatRoutes[k]; ok {
+				offered := !hiding || !hide.HidesKind(rs)
+				e.Chat = &offered
+			}
 		}
 		out.Kinds = append(out.Kinds, e)
+	}
+	return out
+}
+
+// memberAccessOf folds the policy and the member's switches into memberAccessWire, over the kinds
+// that run on a model (a kind with no route, shell or ssm, is not a harness here).
+func memberAccessOf(kinds []string, hide routepolicy.Policy, hiding bool, switchedOff func(string) bool) memberAccessWire {
+	allowed, on := 0, 0
+	for _, k := range kinds {
+		rs := kindRoutesOf(k)
+		if len(rs) == 0 || hiding && hide.HidesKind(rs) {
+			continue
+		}
+		allowed++
+		if !switchedOff(k) {
+			on++
+		}
+	}
+	return memberAccessWire{
+		NoRouteAvailable:     allowed == 0,
+		AllOffByOwnSettings:  allowed > 0 && on == 0,
+		SomeOffByOwnSettings: on < allowed,
+	}
+}
+
+// addableRoutesOf is memberAccessWire.AddableRoutes over kinds.
+func addableRoutesOf(kinds []string, hide routepolicy.Policy, switchedOff func(string) bool) []string {
+	var out []string
+	for _, k := range kinds {
+		if switchedOff(k) {
+			continue
+		}
+		for _, r := range kindRoutesOf(k) {
+			if !hide.Allows(r) && hide.AddableOnEndpoint(r) && !slices.Contains(out, r) {
+				out = append(out, r)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// kindRoutesOf is every route kind may run on: the selectable routes it offers or declares and the
+// fixed ones it resolves to with no selection. Empty for a kind that runs no model.
+func kindRoutesOf(kind string) []string {
+	a, ok := sessionx.RegisteredAgent(kind)
+	if !ok {
+		return nil
+	}
+	var out []string
+	if ro, ok := a.(agents.RouteOfferer); ok {
+		out = append(out, ro.OfferedRoutes()...)
+	} else if ra, ok := a.(agents.RouteAdapter); ok {
+		out = append(out, ra.Routes()...)
+	}
+	return append(out, agents.FixedRoutesOf(a)...)
+}
+
+// usableRoutesBudget bounds how long the catalog waits for the kinds' UsableRoutes. Some read a
+// cached CLI probe that is cold right after the Agent starts (cursor, kiro: seconds); the catalog
+// is on the Console's boot path, so a kind that misses the budget is reported as unknown rather
+// than holding the answer up.
+var usableRoutesBudget = 2 * time.Second
+
+// kindProbes counts the UsableRoutes goroutines still running. The catalog stops waiting for them
+// after usableRoutesBudget but cannot stop them, and a slow probe can write under HOME later
+// (measured: under load it removed a test's temporary HOME from beneath it). Production never
+// waits on it; tests drain it with awaitKindProbes before their temporary directories go.
+var kindProbes sync.WaitGroup
+
+// awaitKindProbes blocks until every probe the catalog started has returned, including the CLI
+// status probes (agents.SWRProbe) that a kind's UsableRoutes starts and does not wait for.
+func awaitKindProbes() {
+	kindProbes.Wait()
+	agents.AwaitProbes()
+}
+
+// usableRoutesOf asks every kind with an agents.CredentialResolver for its usable routes, in
+// parallel, and returns the answers that arrived within usableRoutesBudget.
+func usableRoutesOf(kinds []string) map[string][]string {
+	type answer struct {
+		kind   string
+		routes []string
+	}
+	ch := make(chan answer, len(kinds))
+	n := 0
+	for _, k := range kinds {
+		a, ok := sessionx.RegisteredAgent(k)
+		if !ok {
+			continue
+		}
+		cr, ok := a.(agents.CredentialResolver)
+		if !ok {
+			continue
+		}
+		n++
+		kindProbes.Add(1)
+		go func() {
+			defer kindProbes.Done()
+			ch <- answer{k, cr.UsableRoutes()}
+		}()
+	}
+	out := map[string][]string{}
+	timeout := time.After(usableRoutesBudget)
+	for ; n > 0; n-- {
+		select {
+		case a := <-ch:
+			out[a.kind] = a.routes
+		case <-timeout:
+			return out
+		}
 	}
 	return out
 }

@@ -1,7 +1,8 @@
 # gitleaks 設定（docs/build/10 §10.4「公開リポジトリでの CI の前提」）。
 #
 # 公開リポジトリなので、資格情報の混入は「入った時点で公開」＝取り返しがつかない。
-# ci.yml の secret-scan ジョブが全履歴を毎回走査する（1995 commit / 18MB で約 3 秒）。
+# ci.yml's secret-scan job scans it: a PR what its merge commit reaches, a push to main and the
+# daily secret-sweep.yml every ref (docs/build/10 §10.4).
 #
 # 許可リストの原則: **パスまるごとの除外はしない**（そのファイルに本物が入っても
 # 気づけなくなる）。実在しないと確認できた「その値そのもの」だけを正規表現で外す。
@@ -21,6 +22,9 @@ regexes = [
   # workspace/agent/internal/memconsol/run_test.go in ef15ff9b8: a made-up key in a note, to prove an
   # observation carrying a secret is never sent to a model. Later commits build it at run time.
   '''AKIAABCDEFGHIJKLMNOP''',
+  # control-plane/internal/autorunfile/autorunfile_test.go in 39caf2b7b and bfaf60cdd (#4881): a
+  # made-up key the settings file parser must refuse. Later commits build it at run time.
+  '''AKIAIOSFODNN7EXAMPLQ''',
   # internal/bridge/*_test.go（Discord/Slack へ流す本文の伏字化）
   '''xoxb-123456789012-[A-Za-z]+''',
   '''ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789''',
@@ -118,3 +122,21 @@ value, in those test files, is excluded; later commits use an af-test-fixture- v
 condition = "AND"
 paths = ['''workspace/agent/internal/routegw/.*_test\.go''']
 regexes = ['''SECRETKEYsecretkeySECRETKEYsecretkey0000''']
+
+# GitHub's stateless installation tokens are `ghs_APPID_JWT`, about 520 characters, with `.`, `-`
+# and `_` in the body (user-to-server ghu_ is announced next). The default github-app-token rule
+# of gitleaks 8.30.1, the pinned version and the latest release, matches exactly 36
+# alphanumerics, so it misses such a token, or catches only a 36-character JWT header when the
+# APPID is absent; no release fixes it yet. The pattern is workspace/agent/internal/secretpat's
+# GitHubStatelessPattern: an optional numeric APPID and a three-segment JWT whose header starts
+# as base64url of a JSON object does, up to its first key's quote (the Go side also decodes the
+# header; gitleaks cannot). It is held to that structure rather than to GitHub's looser
+# `ghs_[A-Za-z0-9._-]{36,}`, which also takes ordinary names such as
+# `ghs_status_dashboard_for_enterprise_repositories.md`. No leading boundary: a token glued to a
+# word (`cache_ghs_…`) is still one.
+[[rules]]
+id = "github-stateless-token"
+description = "GitHub stateless token (ghs_APPID_JWT and the same without the APPID)"
+regex = '''gh[pousr]_(?:[0-9]+_)?(?:ey[IJ]|eyAi|ewo[ig]|ewki|ew0[iK]|IHsi|Cnsi|CXsi|DXsi)[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{32,}'''
+entropy = 3
+keywords = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"]

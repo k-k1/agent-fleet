@@ -55,14 +55,24 @@ var sessionWireBinding = map[string]string{
 	"Kind":                 "kind",
 	"Driver":               "driver",
 	"Route":                "route",
+	"LaunchRoute":          "launchRoute",
 	"Dir":                  "dir",
 	"Subdir":               "subdir",
 	"Repo":                 "repo",
+	"Space":                "space",
+	"Place":                "place",
+	"SSM":                  "ssm",
 	"WorkingCopyID":        "workingCopyId",
 	"Title":                "title",
+	"TermTitle":            "termTitle",
+	"CurrentCommand":       "currentCommand",
+	"CurrentPath":          "currentPath",
+	"LastUsedAt":           "lastUsedAt",
+	"LastOutputAt":         "lastOutputAt",
 	"TitleSetBy":           "titleSetBy",
 	"PlanReviewers":        "planReviewers",
 	"Display":              "display",
+	"StoppedAt":            "stoppedAt",
 	"Color":                "color",
 	"Label":                "label",
 	"Started":              "started",
@@ -81,6 +91,7 @@ var sessionWireBinding = map[string]string{
 	"ProgressAgeSec":       "progressAgeSec",
 	"StateSince":           "stateSince",
 	"RateLimitResumeAt":    "rateLimitResumeAt",
+	"StoppedLimit":         "stoppedLimit",
 	"AuthOkAt":             "authOkAt",
 	"ForkAtTerminal":       "forkAtTerminal",
 	"Context":              "context",
@@ -96,11 +107,17 @@ var sessionWireBinding = map[string]string{
 	"SpendCapUSD":          "spendCapUsd",
 	"SpendCapHitAt":        "spendCapHitAt",
 	"Carried":              "carried",
+	"CarriedLive":          "carriedLive",
 	"HandoffPending":       "handoffPending",
 	"OriginSession":        "originSession",
+	"ScheduleID":           "scheduleId",
+	"QueueCategoryID":      "queueCategoryId",
 	"Origin":               "origin",
 	"InboxOrigin":          "inboxOrigin",
 	"LastSay":              "lastSay",
+	"LastAnswerAt":         "lastAnswerAt",
+	"LastAnswerModel":      "lastAnswerModel",
+	"SelectedModel":        "selectedModel",
 	"TokenSpends":          "tokenSpends",
 	"PR":                   "pr",
 	"Ports":                "ports",
@@ -111,7 +128,19 @@ var sessionWireBinding = map[string]string{
 	"InitialPromptState":   "initialPromptState",
 	"InitialPromptReason":  "initialPromptReason",
 	"Moving":               "moving",
+	"QueueSuccessor":       "queueSuccessor",
+	"QueueReplaces":        "queueReplaces",
 	"MovedTo":              "movedTo",
+	"Retired":              "retired",
+	"QueueDelivery":        "queueDelivery",
+	"InputNotDelivered":    "inputNotDelivered",
+	"Wakers":               "wakers",
+	"WakersUnknown":        "wakersUnknown",
+	"PendingPeers":         "pendingPeers",
+	"QueueTurn":            "queueTurn",
+	"LastTurnStartAt":      "lastTurnStartAt",
+	"LastTurnEndAt":        "lastTurnEndAt",
+	"LastTurnEndReason":    "lastTurnEndReason",
 }
 
 // --- 2. exemption tables for the correspondence check (the family list itself is
@@ -143,6 +172,27 @@ var goOnlyExempt = map[string]string{
 	"started":  "[gap] ArchivedModal.tsx:19 adds it locally with an intersection type. Putting it on the shared Session is the right move, but that changes the type at existing call sites.",
 	"display":  "[gap] sessionWire emits it, but Session has no declaration for it.",
 	"archived": "[gap] sessionWire emits it, but Session has no declaration for it.",
+	// Not a gap: the Control Plane slice of message queues relays it before the Console slice
+	// (#4164) declares it. That slice removes this entry when it adds the key to Session.
+	"queueDelivery": "the Console declares it in the message-queue Console slice (#4164)",
+	// The queue reads these three off the session list (ADR 0137 sections 6 and 7) and the
+	// Console slice declares them with the rest of its queue display.
+	"wakers":        "the Console declares it in the message-queue Console slice (#4164)",
+	"wakersUnknown": "the Console declares it in the message-queue Console slice (#4164)",
+	"queueTurn":     "the Console declares it in the message-queue Console slice (#4164)",
+	// Read by the Control Plane alone (a run stays open on it); the Console's list shows the
+	// card through `carried` and must not change.
+	"carriedLive": "read only by the Control Plane's queue rule (#4291); the Console does not draw it",
+	// Read by the Control Plane alone: a queue run's hand-back is dropped when a turn of its tree
+	// started after the call (ADR 0137, addendum 2026-11-19, part B). The Console draws nothing from it.
+	"lastTurnStartAt": "read only by the Control Plane's queue hand-back (#4541); the Console does not draw it",
+	// Read by the Control Plane alone: a queue run is not closed while a child's finished turn is
+	// unread by its idle parent (#4643). The Console draws nothing from it.
+	"lastTurnEndAt":     "read only by the Control Plane's queue close rule (#4643); the Console does not draw it",
+	"lastTurnEndReason": "read by the queue runner to close a failed turn; the Console uses the delivery outcome",
+	// Read by the Control Plane alone: a queue run is not closed while a peer message to a member
+	// of its tree is in transit (#5270). The Console draws nothing from it.
+	"pendingPeers": "read only by the Control Plane's queue hold (#5270); the Console does not draw it",
 }
 
 // sessionContractFamily describes the sessionWire family. The body of the check lives in
@@ -156,13 +206,14 @@ func sessionContractFamily() contractFamily {
 		binding: sessionWireBinding,
 		tsPath:  consoleSessionTS,
 		tsName:  "Session",
-		tsKeys: keySet("name", "kind", "driver", "title", "titleSetBy", "planReviewers", "color", "label", "repo", "workingCopyId",
-			"path", "dir", "subdir", "route", "remoteUrl", "state", "alive", "resumable", "backgroundBusy",
-			"backgroundBusyReason", "backgroundSince", "backgroundAgeSec", "progressAt", "progressAgeSec", "stateSince", "rateLimitResumeAt", "authOkAt", "forkAtTerminal", "createdAt", "model", "context", "branch",
+		tsKeys: keySet("name", "kind", "driver", "title", "titleSetBy", "planReviewers", "color", "label", "repo", "space", "place", "ssm", "workingCopyId",
+			"termTitle", "currentCommand", "currentPath", "lastUsedAt", "lastOutputAt",
+			"path", "dir", "subdir", "route", "launchRoute", "remoteUrl", "state", "alive", "resumable", "backgroundBusy",
+			"backgroundBusyReason", "backgroundSince", "backgroundAgeSec", "progressAt", "progressAgeSec", "stateSince", "rateLimitResumeAt", "stoppedLimit", "authOkAt", "forkAtTerminal", "createdAt", "stoppedAt", "model", "context", "branch",
 			"currentBranch", "branchDrift", "worktree", "exitReason", "exitCode", "exitSignal",
 			"carried", "handoffPending", "locked", "keepAwakeUntil", "stopAfterTurnAt",
-			"spendCapUsd", "spendCapHitAt", "originSession", "origin", "lastSay", "tokenSpends", "pr", "ports", "links", "generatedImages", "generatedImagesPath",
-			"studio", "initialPromptState", "initialPromptReason", "moving", "movedTo", "inboxOrigin"),
+			"spendCapUsd", "spendCapHitAt", "originSession", "origin", "scheduleId", "queueCategoryId", "lastSay", "lastAnswerAt", "lastAnswerModel", "selectedModel", "tokenSpends", "pr", "ports", "links", "generatedImages", "generatedImagesPath",
+			"studio", "initialPromptState", "initialPromptReason", "moving", "movedTo", "retired", "queueReplaces", "queueSuccessor", "inboxOrigin", "inputNotDelivered"),
 		tsOnly: consoleOnlyExempt,
 		goOnly: goOnlyExempt,
 	}

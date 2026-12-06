@@ -118,3 +118,37 @@ func TestWatchRowOfBoundsALongError(t *testing.T) {
 		t.Fatalf("short error = %q", got)
 	}
 }
+
+// A pull request's view rides the row, bounded and on one line (it is the author's text, repeated
+// on every poll answer); a row without a view carries none of its fields.
+func TestWatchRowOfCarriesTheViewBounded(t *testing.T) {
+	polled := time.Date(2026, 11, 12, 9, 55, 0, 0, time.UTC)
+	long := strings.Repeat("あ", 500)
+	row := watchRowOf(watch.Listed{
+		Subscription: watch.Subscription{ID: "w"},
+		LastPoll:     polled.Add(5 * time.Minute), // a later failed read does not make the view newer
+		View: &watch.SubjectView{
+			ReadAt: polled, Stale: true,
+			Title: "  Fix\n the\tthing " + long, State: watch.ViewOpen, Merge: watch.MergeConflict,
+			Checks: watch.ViewChecks{State: watch.ChecksRunning, Total: 12, Pending: 9, Failed: 1},
+		},
+	})
+	if !strings.HasPrefix(row.Title, "Fix the thing あ") || utf8.RuneCountInString(row.Title) != watchTitleRunes || !strings.HasSuffix(row.Title, "…") {
+		t.Fatalf("title = %q (%d runes)", row.Title, utf8.RuneCountInString(row.Title))
+	}
+	if row.Stale != true || row.State != "open" || row.Merge != "conflict" || row.PolledAt != "2026-11-12T09:55:00Z" ||
+		row.Checks == nil || *row.Checks != (watchChecksWire{State: "running", Total: 12, Pending: 9, Failed: 1}) {
+		t.Fatalf("row = %+v", row)
+	}
+
+	b, _ := json.Marshal(watchRowOf(watch.Listed{Subscription: watch.Subscription{ID: "w", Source: "time"}, LastPoll: polled}))
+	for _, k := range []string{"title", "state", "checks", "merge", "polledAt"} {
+		if strings.Contains(string(b), `"`+k+`"`) {
+			t.Fatalf("a row without a view has %q: %s", k, b)
+		}
+	}
+	// A view with no CI state (nothing ran) has no checks object: it must not read as passed.
+	if r := watchRowOf(watch.Listed{View: &watch.SubjectView{Title: "t", State: watch.ViewOpen}}); r.Checks != nil {
+		t.Fatalf("checks = %+v", r.Checks)
+	}
+}

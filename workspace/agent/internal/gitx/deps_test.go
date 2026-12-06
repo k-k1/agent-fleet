@@ -80,18 +80,27 @@ func testDeps() Deps {
 		},
 
 		// --- the 15 not reached in the measurement ---
-		AbsPath:             func(s string) string { unreached("AbsPath"); return s },
-		RepoLocked:          func(string) bool { unreached("RepoLocked"); return false },
-		LockedRepoDirs:      func() map[string]bool { unreached("LockedRepoDirs"); return nil },
-		LiveSessionsInDir:   func(string) []string { unreached("LiveSessionsInDir"); return nil },
-		LockedSessionsInDir: func([]session.Meta, string) []string { unreached("LockedSessionsInDir"); return nil },
-		ManagedAlive:        func(session.Meta) bool { unreached("ManagedAlive"); return false },
-		ShelveSession:       func(session.Meta) { unreached("ShelveSession") },
-		TrashSession:        func(session.Meta) error { unreached("TrashSession"); return nil },
-		WithDeletionGate:    func(fn func()) { fn() },
-		RecordDeletedWorktree: func(WorktreeTombstone) (func(), error) {
+		AbsPath:           func(s string) string { unreached("AbsPath"); return s },
+		RepoLocked:        func(string) bool { unreached("RepoLocked"); return false },
+		LockedRepoDirs:    func() map[string]bool { unreached("LockedRepoDirs"); return nil },
+		LiveSessionsInDir: func(string) []string { unreached("LiveSessionsInDir"); return nil },
+		ManagedAlive:      func(session.Meta) bool { unreached("ManagedAlive"); return false },
+		ShelveSession:     func(session.Meta) error { unreached("ShelveSession"); return nil },
+		TrashSession:      func(session.Meta, func(session.Meta) bool) error { unreached("TrashSession"); return nil },
+		RemoveWithShellTrash: func(shells []session.Meta, _ func(session.Meta) bool, remove func() error) (string, error) {
+			if len(shells) > 0 {
+				unreached("RemoveWithShellTrash")
+			}
+			return "", remove()
+		},
+		HaltSession: func(m session.Meta) (session.Meta, error) {
+			unreached("HaltSession")
+			return m, nil
+		},
+		WithDeletionGate: func(fn func()) { fn() },
+		RecordDeletedWorktree: func(WorktreeTombstone) (func(bool), error) {
 			unreached("RecordDeletedWorktree")
-			return func() {}, nil
+			return func(bool) {}, nil
 		},
 		RepoJobActive: func(string) bool { unreached("RepoJobActive"); return false },
 		StartRepoJob: func(string, string, string, string, func(context.Context, RepoJobSink) error) any {
@@ -109,18 +118,21 @@ func testDeps() Deps {
 		// which the gitx tests never call.
 		GitHosts: map[string]string{"gitx-test.invalid": "gitx-test"},
 
-		ErrCodeSessionsRunning:       "gitx-test-sessions_running",
-		ErrCodeSessionsRunningDelete: "gitx-test-sessions_running_delete",
-		ErrCodeBranchInUse:           "gitx-test-branch_in_use",
-		ErrCodeWorktreeDirty:         "gitx-test-worktree_dirty",
-		ErrCodeWorktreeRemoveFailed:  "gitx-test-worktree_remove_failed",
-		ErrCodeHasWorktrees:          "gitx-test-has_worktrees",
-		ErrCodeLocked:                "gitx-test-locked",
-		ErrCodeLockedSessions:        "gitx-test-locked_sessions",
-		ErrCodeSessionsTrashFailed:   "gitx-test-sessions_trash_failed",
-		ErrCodeWorktreeArchiveFailed: "gitx-test-worktree_archive_failed",
-		ErrCodeWorktreeNestedRepo:    "gitx-test-worktree_nested_repo",
-		ErrCodeIndexLockStale:        "gitx-test-git_index_lock_stale",
+		ErrCodeSessionsRunning:         "gitx-test-sessions_running",
+		ErrCodeSessionsRunningDelete:   "gitx-test-sessions_running_delete",
+		ErrCodeSessionsRunningUnlisted: "gitx-test-sessions_running_unlisted",
+		ErrCodeBranchInUse:             "gitx-test-branch_in_use",
+		ErrCodeWorktreeDirty:           "gitx-test-worktree_dirty",
+		ErrCodeWorktreeRemoveFailed:    "gitx-test-worktree_remove_failed",
+		ErrCodeHasWorktrees:            "gitx-test-has_worktrees",
+		ErrCodeLocked:                  "gitx-test-locked",
+		ErrCodeLockedSessions:          "gitx-test-locked_sessions",
+		ErrCodeSessionsTrashFailed:     "gitx-test-sessions_trash_failed",
+		ErrCodeSessionsStopFailed:      "gitx-test-sessions_stop_failed",
+		ErrCodeSessionsUnobservable:    "gitx-test-sessions_unobservable",
+		ErrCodeWorktreeArchiveFailed:   "gitx-test-worktree_archive_failed",
+		ErrCodeWorktreeNestedRepo:      "gitx-test-worktree_nested_repo",
+		ErrCodeIndexLockStale:          "gitx-test-git_index_lock_stale",
 	}
 }
 

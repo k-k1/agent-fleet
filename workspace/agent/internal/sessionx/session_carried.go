@@ -20,6 +20,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/notice"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
@@ -226,6 +227,7 @@ func HandleSessionCarriedAnswer(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session: "+name)
 		return
 	}
+	notePersonAct(name) // a person's answer, which relaunches the session when it is stopped
 	sid := session.UUID(m.Dir, name)
 	c, ok := status.ReadCarried(sid)
 	if !ok {
@@ -261,22 +263,19 @@ func HandleSessionCarriedAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	// Do not send while a live session has a new modal up: the carried prose turns into a
 	// selection in that modal (the misdelivery class in docs/build/92).
+	// The check holds whatever the session's mark.
 	if SessionAlive(m) {
 		if blocked := promptBlocker(name); blocked != "" {
 			writeBlockedErr(w, blocked, m.Kind)
 			return
 		}
-	} else if err := ensureSessionTmux(lease, name, false); err != nil {
-		if writeStartRefusal(w, err) {
+	}
+	// A session that is stopped, or running yet still marked (a mark a carried answer could not
+	// clear after its launch, retire_clear_failed), goes through the start, which clears it.
+	if !SessionAlive(m) || isRetired(m) {
+		if !startForCarriedAnswer(w, lease, name, &m) {
 			return
 		}
-		if writeLaunchRefusal(w, err) {
-			return
-		}
-		if !writeCodexReleasingErr(w, err) {
-			httpx.WriteErr(w, http.StatusInternalServerError, "start_failed", err.Error())
-		}
-		return
 	}
 	// The carried entry is dropped here: delivery is asynchronous (there is a CLI boot to
 	// wait for), so this keeps the card from being pressed twice while the response is
@@ -298,8 +297,59 @@ func HandleSessionCarriedAnswer(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, http.StatusAccepted, map[string]any{"delivering": true, "prompt": prompt, "kind": c.Kind})
 		return
 	}
-	go deliverInitialPrompt(name, prompt)
+	go deliverInitialPromptFn(name, prompt)
 	httpx.WriteJSON(w, http.StatusAccepted, map[string]any{"delivering": true, "prompt": prompt, "kind": c.Kind})
+}
+
+// startForCarriedAnswer launches a stopped session for a carried answer and reports whether the
+// answer may go on to be delivered; when it did not, the response is already written.
+//
+// A carried answer is a person's start (ADR 0137 §6), so it follows /start's order under the read
+// side of the session's retire gate, held from the check to the end: record the act, launch, take
+// the retired mark off, and only after its own launch. A launch that fails leaves the mark as it
+// was, so nothing is left marked and running. The gate is released before the caller delivers a
+// Managed answer, because resumeManaged takes the read side itself and a second read on one path
+// can deadlock behind a waiting retire.
+func startForCarriedAnswer(w http.ResponseWriter, lease *lifegate.Lease, name string, first *session.Meta) bool {
+	g := retireGate(name)
+	g.RLock()
+	defer g.RUnlock()
+	cur, ok := readMetaStable(name)
+	if !ok && metaFileExists(name) { // unreadable is in doubt: not launched
+		httpx.WriteErr(w, http.StatusConflict, "session_retired", errSessionRetired.Error())
+		return false
+	}
+	// Before the launch, and refused when it cannot be written: an answer that goes unrecorded
+	// is one a retire decided on an older list would stop.
+	if err := recordPersonAct(name); err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, "act_not_recorded",
+			"the answer was not sent, because it could not be recorded as a person's: "+err.Error())
+		return false
+	}
+	// Judged against the request's first read (first): the reads here may already show a delete's
+	// shelving that landed after the answer was composed (reserveLaunch).
+	snap := first
+	if snap == nil && ok {
+		snap = &cur
+	}
+	if err := ensureSessionTmuxFrom(lease, name, false, snap); err != nil {
+		if writeStartRefusal(w, err) || writeLaunchRefusal(w, err) || writeCodexReleasingErr(w, err) {
+			return false
+		}
+		httpx.WriteErr(w, http.StatusInternalServerError, "start_failed", err.Error())
+		return false
+	}
+	if ok && isRetired(cur) {
+		if err := clearRetired(name); err != nil {
+			// Started, but still marked: the same exception /start has. The mark only keeps the Agent's
+			// own starts away; pressing again clears it and then delivers, and the carried entry stays
+			// for that.
+			httpx.WriteErr(w, http.StatusInternalServerError, "retire_clear_failed",
+				"the session started, but its retired mark could not be cleared: "+err.Error())
+			return false
+		}
+	}
+	return true
 }
 
 // promoteCarriedOther copies a NON-claude session's live pending modal into the
@@ -319,11 +369,7 @@ func HandleSessionCarriedAnswer(w http.ResponseWriter, r *http.Request) {
 // What cannot be obtained (an ACP or a pane after the container was SIGKILLed) is simply lost.
 // We never pretend otherwise.
 func promoteCarriedOther(m session.Meta) bool {
-	mr, ok := AgentOf(m.Kind).(agents.ModalReporter)
-	if !ok {
-		return false // kinds with no notion of a pending interaction (shell / ssm)
-	}
-	pm, ok := mr.PendingModal(m)
+	c, ok := pendingModalCarried(m)
 	if !ok {
 		return false
 	}
@@ -331,15 +377,28 @@ func promoteCarriedOther(m session.Meta) bool {
 	if SessionAlive(m) {
 		reason = "halt"
 	}
+	return status.PutCarried(session.UUID(m.Dir, m.Name), c, reason)
+}
+
+// pendingModalCarried is a NON-claude session's pending modal as the carried record it would
+// become; ok is false when the kind reports none. A question whose form cannot be encoded comes
+// back without it, which PutCarried refuses: it was found, but cannot be carried.
+func pendingModalCarried(m session.Meta) (status.Carried, bool) {
+	mr, ok := AgentOf(m.Kind).(agents.ModalReporter)
+	if !ok {
+		return status.Carried{}, false // kinds with no notion of a pending interaction (shell / ssm)
+	}
+	pm, ok := mr.PendingModal(m)
+	if !ok {
+		return status.Carried{}, false
+	}
 	c := status.Carried{Kind: pm.Kind, Permission: strings.TrimSpace(pm.Detail), Plan: strings.TrimSpace(pm.Plan), Text: strings.TrimSpace(pm.Text)}
 	if pm.Kind == "question" {
-		raw, err := json.Marshal(pm.Questions)
-		if err != nil {
-			return false
+		if raw, err := json.Marshal(pm.Questions); err == nil {
+			c.Questions = raw
 		}
-		c.Questions = raw
 	}
-	return status.PutCarried(session.UUID(m.Dir, m.Name), c, reason)
+	return c, true
 }
 
 // sendManagedPrompt delivers one prose turn to a managed thread.

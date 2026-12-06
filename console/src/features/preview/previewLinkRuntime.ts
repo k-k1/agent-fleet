@@ -4,7 +4,7 @@ import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { t } from "../../lib/i18n/index.ts";
 import { openPort } from "./PortOpen.tsx";
 import { currentPreviewInfo, usePreviewStore } from "./previewState.ts";
-import { portTargets, type PortTarget } from "./portTargets.ts";
+import { linkDefaultTarget, portTargets, type PortTarget } from "./portTargets.ts";
 
 /** What a click does, decided now: the stores are read at click time and nothing is awaited before
  *  the window opens (popup blockers). A stopped workspace is reported instead of opening a dead tab. */
@@ -16,10 +16,13 @@ export function activate(port: number, path: string, inNew: boolean, onError: (m
     return;
   }
   const targets = portTargets({ port, running, browserUnavailable: ws.browserUnavailable, info: currentPreviewInfo() });
-  if (!targets.def) return;
-  // Ctrl/⌘/middle-click keeps the pane one gesture away, as on the chip; where the pane is
-  // unavailable the same gesture opens the default.
-  const target: PortTarget = inNew ? (targets.state.pane === "" ? "pane" : targets.def) : targets.def;
+  // A link is usually a one-off look at a static page or an image, so a plain click takes the
+  // lightweight preview (the subdomain still wins when issued; it is a real origin). Unlike the
+  // port chip, whose default favours the pane. Ctrl/⌘/middle-click keeps the pane one gesture
+  // away; where the pane is unavailable the same gesture opens the default.
+  const plain = linkDefaultTarget(targets);
+  const target: PortTarget | null = inNew ? (targets.state.pane === "" ? "pane" : plain) : plain;
+  if (!target) return;
   openPort(target, port, path, inNew);
 }
 

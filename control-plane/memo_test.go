@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -129,26 +128,26 @@ func TestValidateMemoAttachments(t *testing.T) {
 
 func TestSendMemoPromptUsesSemanticTurn(t *testing.T) {
 	const prompt = "まとめたメモ"
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srvURL, closeSrv := registerInMemAgent(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/sessions/codex_one/turn" {
 			t.Errorf("path = %q, want semantic /turn", r.URL.Path)
 		}
 		if got := r.Header.Get("Authorization"); got != "Bearer tok" {
 			t.Errorf("Authorization = %q", got)
 		}
-		var body map[string]string
+		var body map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Fatal(err)
 		}
-		if body["op"] != "start" || body["prompt"] != prompt {
+		if body["op"] != "start" || body["prompt"] != prompt || body["confirm_submit"] != true {
 			t.Errorf("body = %#v", body)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"sent":"codex_one","op":"start"}`))
+		_, _ = w.Write([]byte(`{"sent":"codex_one","op":"start","submit_confirmed":true}`))
 	}))
-	defer srv.Close()
+	defer closeSrv()
 
-	rt := stubRuntime{endpoint: srv.URL, token: "tok"}
+	rt := stubRuntime{endpoint: srvURL, token: "tok"}
 	if aerr := sendMemoPrompt(context.Background(), rt, "codex_one", prompt); aerr != nil {
 		t.Fatalf("sendMemoPrompt: %v", aerr)
 	}
@@ -156,7 +155,7 @@ func TestSendMemoPromptUsesSemanticTurn(t *testing.T) {
 
 func TestSendMemoPromptFallsBackForOldAgent(t *testing.T) {
 	var paths []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srvURL, closeSrv := registerInMemAgent(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		paths = append(paths, r.URL.Path)
 		switch r.URL.Path {
 		case "/sessions/s1/turn":
@@ -174,27 +173,57 @@ func TestSendMemoPromptFallsBackForOldAgent(t *testing.T) {
 			t.Errorf("unexpected path %q", r.URL.Path)
 		}
 	}))
-	defer srv.Close()
+	defer closeSrv()
 
-	if aerr := sendMemoPrompt(context.Background(), stubRuntime{endpoint: srv.URL}, "s1", "memo"); aerr != nil {
-		t.Fatalf("sendMemoPrompt: %v", aerr)
+	if aerr := sendMemoPrompt(context.Background(), stubRuntime{endpoint: srvURL}, "s1", "memo"); !memoSendUnknown(aerr) || aerr.code != "delivery_unconfirmed" {
+		t.Fatalf("legacy success without confirmation: %#v", aerr)
 	}
 	if got := strings.Join(paths, ","); got != "/sessions/s1/turn,/sessions/s1/input" {
 		t.Fatalf("paths = %q", got)
 	}
 }
 
+func TestSendMemoPromptDoesNotRetryUnconfirmedTurn(t *testing.T) {
+	for _, reply := range []string{
+		`{"sent":"s1","op":"start"}`,
+		`{"sent":"other","op":"start","submit_confirmed":true}`,
+		`{"error":{"code":"delivery_unconfirmed","message":"no new user turn"}}`,
+		`{"error":{"code":"tmux_failed","message":"Enter timed out"}}`,
+	} {
+		t.Run(reply, func(t *testing.T) {
+			calls := 0
+			srvURL, closeSrv := registerInMemAgent(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if !strings.HasSuffix(r.URL.Path, "/turn") {
+					t.Errorf("unexpected fallback: %s", r.URL.Path)
+				}
+				if strings.Contains(reply, "tmux_failed") {
+					w.WriteHeader(http.StatusInternalServerError)
+				} else if strings.Contains(reply, "delivery_unconfirmed") {
+					w.WriteHeader(http.StatusBadGateway)
+				}
+				_, _ = w.Write([]byte(reply))
+			}))
+			defer closeSrv()
+			aerr := sendMemoPrompt(context.Background(), stubRuntime{endpoint: srvURL}, "s1", "memo")
+			if !memoSendUnknown(aerr) || calls != 1 {
+				t.Fatalf("outcome = %#v, requests = %d, want unknown after one attempt", aerr, calls)
+			}
+		})
+	}
+}
+
 func TestSendMemoPromptPreservesStructuredAgentError(t *testing.T) {
 	var calls int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srvURL, closeSrv := registerInMemAgent(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusConflict)
 		_, _ = w.Write([]byte(`{"error":{"code":"question_pending","message":"answer first"}}`))
 	}))
-	defer srv.Close()
+	defer closeSrv()
 
-	aerr := sendMemoPrompt(context.Background(), stubRuntime{endpoint: srv.URL}, "s1", "memo")
+	aerr := sendMemoPrompt(context.Background(), stubRuntime{endpoint: srvURL}, "s1", "memo")
 	if aerr == nil || aerr.status != http.StatusConflict || aerr.code != "question_pending" {
 		t.Fatalf("error = %#v", aerr)
 	}

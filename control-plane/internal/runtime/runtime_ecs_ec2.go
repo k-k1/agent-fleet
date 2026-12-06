@@ -66,8 +66,10 @@ type ecsEC2Runtime struct {
 	// resolution that placement uses rather than a second one computed elsewhere.
 	slotMemMiB int64
 	slotVCPU   int
-	classID    string
-	classLabel string
+	// slotBaseline is the rung's declared burst baseline (ec2Slot.baselinePct), 0 = undeclared.
+	slotBaseline int
+	classID      string
+	classLabel   string
 
 	// azOfSubnet resolves the deployment's subnets to their AZ (cached in the factory):
 	// an EBS volume never leaves its AZ, so the volume pins the AZ and the AZ picks
@@ -108,8 +110,10 @@ type ecsEC2Runtime struct {
 	// replica separates the process-local maps of two CPs a test stands up in one
 	// process (localKey). Always empty in production.
 	replica string
-	// leaseTTL and leasePoll override homeLeaseTTL and homeLeasePoll in tests.
-	leaseTTL, leasePoll time.Duration
+	// leaseTTL and leasePoll override homeLeaseTTL and homeLeasePoll in tests, clockSkew
+	// slotClockSkew (a lease shorter than the skew leaves no start to send at), and
+	// runBound how long a started slot command may run (slotCommandRunBound).
+	leaseTTL, leasePoll, clockSkew, runBound time.Duration
 }
 
 var _ Runtime = (*ecsEC2Runtime)(nil)

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/modelfallback"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
@@ -127,3 +128,35 @@ func (agentImpl) StopContinued(m session.Meta, _ string, marker time.Time) bool 
 func (agentImpl) ProgressSignals() agents.ProgressTraits {
 	return agents.ProgressTraits{Signal: agents.ProgressPaneOnly}
 }
+
+// StopBackgroundBusy is agents.StopBackgroundBusyer: a Managed codex answers from its thread;
+// a Terminal one has no process tree that is read.
+func (agentImpl) StopBackgroundBusy(m session.Meta) bool {
+	if m.DriverKind() != session.DriverManaged {
+		return false
+	}
+	busy, _ := BackgroundWork(m.Name)
+	return busy
+}
+
+// ManagedAbortSignals is agents.ManagedAbortSignaler.
+func (agentImpl) ManagedAbortSignals() bool { return true }
+
+// PaneStartMarker is agents.PaneStartMarker.
+func (agentImpl) PaneStartMarker() string { return "codex" }
+
+// SwitchNeedsStopped is agents.TerminalSwitchGuard: the TUI cannot open a thread the shared
+// app-server still has loaded (see release.go), so the switch needs a stopped session.
+func (agentImpl) SwitchNeedsStopped() bool { return true }
+
+// DropForTerminalSwitch is agents.TerminalSwitchGuard: codex has no lock to wait on.
+func (agentImpl) DropForTerminalSwitch(string) bool { return false }
+
+// ModelRetirement is agents.ModelRetirer: this package's Retirement.
+func (agentImpl) ModelRetirement(id string) (agents.ModelRetiring, bool) { return Retirement(id) }
+
+// ChatFallbackModel is agents.ChatFallbackModeler.
+func (agentImpl) ChatFallbackModel() string { return modelfallback.ChatCodex }
+
+// AttentionViaHooks is agents.AttentionHooker.
+func (agentImpl) AttentionViaHooks() bool { return true }

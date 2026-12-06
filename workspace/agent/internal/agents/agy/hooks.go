@@ -2,7 +2,7 @@ package agy
 
 // agy's lifecycle hooks as the primary signal for a slot's conversation UUID and its
 // working / idle state (#2156). agy runs the commands in ~/.gemini/config/hooks.json at
-// SessionStart / PreInvocation / PreToolUse / Stop with a camelCase JSON object on stdin and
+// SessionStart / PreInvocation / PreToolUse / PostToolUse / Stop with a camelCase JSON object on stdin and
 // the launching pane's environment (measured on 1.3.5: AF_SESSION_NAME arrives, so the slot is
 // named by the env af set at launch, never guessed from a cwd or a conversation id).
 //
@@ -52,7 +52,8 @@ const hookTimeout = 10
 // hookRecord is the latest lifecycle event of one slot, written by the hook process and read
 // by the agent's list / mirror routes.
 type hookRecord struct {
-	ConvID string `json:"conv,omitempty"`
+	ConvID  string `json:"conv,omitempty"`
+	Failure string `json:"failure,omitempty"`
 	// State is "working" or "idle"; "" for SessionStart, which only names the conversation.
 	State string `json:"state,omitempty"`
 	At    string `json:"at"` // RFC3339
@@ -95,7 +96,14 @@ var hookRecords = fstore.JSON[hookRecord](paths.AgentStateDir, "agy-hook", ".jso
 
 // hookInput is the subset of the hook's stdin the agent reads.
 type hookInput struct {
-	ConversationID string `json:"conversationId"`
+	ConversationID    string `json:"conversationId"`
+	TerminationReason string `json:"terminationReason"`
+	Error             string `json:"error"`
+	StepIdx           *int   `json:"stepIdx"`
+	ToolCall          struct {
+		Name string          `json:"name"`
+		Args json.RawMessage `json:"args"`
+	} `json:"toolCall"`
 	// FullyIdle is a pointer so a Stop without the key reads as "unknown" rather than busy.
 	FullyIdle *bool `json:"fullyIdle"`
 }
@@ -158,16 +166,28 @@ func recordHook(name, gen, event string, in hookInput, now time.Time) {
 	if want := launchGens.Read(slotSid); want == "" || gen != want {
 		return
 	}
-	if conv := sids.Read(slotSid); conv != "" && conv != in.ConversationID {
+	conv := sids.Read(slotSid)
+	if conv != "" && conv != in.ConversationID {
+		return
+	}
+	prev, hadPrev := currentRecord(slotSid)
+	if hadPrev && prev.ConvID != "" && prev.ConvID != in.ConversationID {
+		return
+	}
+	if event == "PostToolUse" {
+		// A background command can complete after Stop. Its result must never reopen the turn
+		// or claim a conversation that SessionStart and the slot have yet to identify.
+		if conv != "" || prev.ConvID == in.ConversationID {
+			recordCommandStep(in)
+		}
 		return
 	}
 	state := hookStateFor(event, in)
 	if state == "" && event != "SessionStart" {
 		return
 	}
-	prev, hadPrev := currentRecord(slotSid)
-	if hadPrev && prev.ConvID != "" && prev.ConvID != in.ConversationID {
-		return
+	if event == "PreInvocation" {
+		reopenTurn(slotSid)
 	}
 	rec := hookRecord{ConvID: in.ConversationID, State: state, At: now.Format(time.RFC3339), Gen: gen}
 	if event == "Stop" {
@@ -176,6 +196,9 @@ func recordHook(name, gen, event string, in hookInput, now time.Time) {
 		if idx, ok := lastStepIdx(in.ConversationID); ok {
 			rec.StepIdx = &idx
 		}
+		if state == "idle" && in.TerminationReason == "error" {
+			rec.Failure = executorErrorText(in.Error)
+		}
 	}
 	if state == "" && hadPrev {
 		// SessionStart names the conversation but says nothing about the turn.
@@ -183,6 +206,30 @@ func recordHook(name, gen, event string, in hookInput, now time.Time) {
 	}
 	_ = hookRecords.Write(slotSid, rec)
 }
+
+// reopenTurn puts the slot's status record back to "working" when a turn starts that no input
+// route announced: the follow-up turn agy starts by itself once a background command finishes
+// (#4267), or a prompt typed straight into the pane. The turn-end notification is gated on that
+// record being "working", so without this such a turn ended unreported. A record already
+// "working" (an input route wrote it, with its turn mark) is left alone. Written before the hook
+// record, so the Stop that closes this turn captures this write's Rev (newInputSince). No turn
+// mark: agy's EndedAfter pairs an end with a user step, and a self-started turn has none, so the
+// settle window decides instead.
+//
+// Compare-and-set (status.PersistIf): this hook is another process than the Agent, and an input
+// route that typed a prompt a moment ago may write its own "working" (with the turn mark and the
+// Rev its delivery check withdraws by) between the read and the write here. That write wins.
+func reopenTurn(slotSid string) {
+	st, ok := status.Read(slotSid)
+	if ok && st.State == "working" {
+		return
+	}
+	reopenGap()
+	status.PersistIf(slotSid, "working", st.Rev, ok)
+}
+
+// reopenGap runs between reopenTurn's read and its write; tests put a racing input route there.
+var reopenGap = func() {}
 
 // idleGrace is how long after a Stop the conversation DB may still be landing the turn's own
 // last steps; a Stop is not contradicted by the DB before it has passed.
@@ -281,6 +328,7 @@ func hookEntry(exe string) map[string]any {
 		"SessionStart":  []any{handler("SessionStart")},
 		"PreInvocation": []any{handler("PreInvocation")},
 		"PreToolUse":    []any{map[string]any{"matcher": "*", "hooks": []any{handler("PreToolUse")}}},
+		"PostToolUse":   []any{map[string]any{"matcher": "run_command", "hooks": []any{handler("PostToolUse")}}},
 		"Stop":          []any{handler("Stop")},
 	}
 }

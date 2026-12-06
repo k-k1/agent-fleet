@@ -13,6 +13,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -21,15 +22,26 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentkinds"
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentroutes"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedlimit"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
 type scheduleAPI struct {
 	memberAuth
 	store store.ScheduleStore
+	// holdTokenWrites holds a schedule written on the schedule-token face until the member
+	// approves it in the Console (#4631). The token is shared by every process of the workspace, so
+	// the Fleet Operator's schedules are held too: nothing tells it apart from a session without a
+	// credential the sessions cannot read.
+	holdTokenWrites bool
 }
 
-func newScheduleAPI(m *manager) scheduleAPI { return scheduleAPI{memberAuth{m}, m.store} }
+func newScheduleAPI(m *manager) scheduleAPI {
+	return scheduleAPI{memberAuth: memberAuth{m}, store: m.store, holdTokenWrites: true}
+}
+
+// scheduleHeldNotice is what a token-face answer says about a schedule waiting for approval.
+const scheduleHeldNotice = "このスケジュールはメンバーの承認待ちです。Console で承認されるまで実行されません。"
 
 // scheduleDTO is the wire shape for a schedule (create input + list/get output). Snake
 // case matches the MCP tool args, forwarded verbatim as the request body.
@@ -74,8 +86,17 @@ type scheduleDTO struct {
 	// report; the output always names the resolved list.
 	DeliverTo []string `json:"deliver_to"`
 	// Silent lets an answer that is exactly scheduleSilentSentinel deliver nothing.
-	Silent       bool   `json:"silent"`
-	Enabled      bool   `json:"enabled"`
+	Silent bool `json:"silent"`
+	// ShowInSessions lists the worktree children a run starts in the Console's repository tree and
+	// Sessions list as the member's own (#5070). Default false = Schedules view only.
+	ShowInSessions bool `json:"show_in_sessions"`
+	Enabled        bool `json:"enabled"`
+	// ApprovalPending is true while a schedule a session wrote waits for the member's approval:
+	// it does not fire until then (#4631).
+	ApprovalPending bool `json:"approval_pending,omitempty"`
+	// Generation is the version the Console sends back on approve, so approving a version the member
+	// did not see (an edit landed in between) is refused with 409 (#4834).
+	Generation   int    `json:"generation"`
 	NextRun      string `json:"next_run,omitempty"`
 	NextRunLocal string `json:"next_run_local,omitempty"` // next_run rendered in the schedule's tz
 	LastRun      string `json:"last_run,omitempty"`
@@ -111,7 +132,7 @@ func scheduleToDTO(s store.Schedule) scheduleDTO {
 		Rotation: s.Rotation, MissingTargetPolicy: s.MissingTargetPolicy,
 		ReuseSession: s.ReuseSession, ReuseRunCount: s.ReuseRunCount,
 		OwnerConv: s.OwnerConv, Report: s.Report, StopAfterRun: s.StopAfterRun,
-		DeliverTo: scheduleTargets(s.DeliverTo), Silent: s.Silent, Enabled: s.Enabled, NextRun: s.NextRun, LastRun: s.LastRun,
+		DeliverTo: scheduleTargets(s.DeliverTo), Silent: s.Silent, ShowInSessions: s.ShowInSessions, Enabled: s.Enabled, ApprovalPending: s.ApprovalPending, Generation: s.Generation, NextRun: s.NextRun, LastRun: s.LastRun,
 		LastStatus: s.LastStatus, CreatedAt: s.CreatedAt, UpdatedAt: s.UpdatedAt,
 		Gate: scheduleGateToDTO(s),
 	}
@@ -153,6 +174,16 @@ func applyScheduleDefaults(s *store.Schedule) {
 
 // validateScheduleDTO normalizes + validates a create input into a Schedule (id/ledger
 // unset). It enforces the enum fields and the spec/tz, and requires a prompt.
+// scheduleRoutePolicyRefusal is the credential policy at a schedule's save (ADR 0138 D12): a
+// route the policy forbids is not saved. An assistant or wake-only schedule launches no session,
+// and an empty selection is the Agent's to judge at the fire.
+func scheduleRoutePolicyRefusal(ctx context.Context, st store.Store, s store.Schedule) *apiError {
+	if s.SessionMode == "assistant" || s.SessionMode == scheduleModeWake {
+		return nil
+	}
+	return routePolicyCreateRefusal(ctx, st, s.TenantID, s.Route)
+}
+
 func validateScheduleDTO(mv store.MembershipView, in scheduleDTO) (store.Schedule, *apiError) {
 	s := store.Schedule{
 		MembershipID: mv.MembershipID, TenantID: mv.TenantID,
@@ -166,7 +197,7 @@ func validateScheduleDTO(mv store.MembershipView, in scheduleDTO) (store.Schedul
 		Worktree: strings.TrimSpace(in.Worktree), NewBranch: in.NewBranch,
 		Prompt: in.Prompt, OverlapPolicy: strings.TrimSpace(in.OverlapPolicy),
 		Rotation: strings.TrimSpace(in.Rotation), MissingTargetPolicy: strings.TrimSpace(in.MissingTargetPolicy),
-		Report: in.Report, StopAfterRun: in.StopAfterRun, Silent: in.Silent,
+		Report: in.Report, StopAfterRun: in.StopAfterRun, Silent: in.Silent, ShowInSessions: in.ShowInSessions,
 	}
 	// Checked on the raw value: the trim above would turn " codex" into a registered kind, and
 	// the create paths take a kind exactly or not at all (the stored row is then exact too).
@@ -374,6 +405,10 @@ func (a scheduleAPI) create(w http.ResponseWriter, r *http.Request, mv store.Mem
 		writeAPIErr(w, aerr)
 		return
 	}
+	if aerr := scheduleRoutePolicyRefusal(r.Context(), a.mgr.store, s); aerr != nil {
+		writeAPIErr(w, aerr)
+		return
+	}
 	if in.Gate != nil {
 		if _, aerr := applyGateDTO(r.Context(), a.mgr.store, &s, *in.Gate); aerr != nil {
 			writeAPIErr(w, aerr)
@@ -390,6 +425,7 @@ func (a scheduleAPI) create(w http.ResponseWriter, r *http.Request, mv store.Mem
 		return
 	}
 	s.ID = "sch_" + store.NewID()
+	s.ApprovalPending = a.holdTokenWrites && viaScheduleToken(r)
 	s.Enabled = true
 	s.NextRun = next
 	s.CreatedAt = store.NowTS()
@@ -398,7 +434,11 @@ func (a scheduleAPI) create(w http.ResponseWriter, r *http.Request, mv store.Mem
 		writeAPIErr(w, internalErr(err))
 		return
 	}
-	writeJSON(w, http.StatusCreated, withSchedulerWarning(scheduleToDTO(s)))
+	d := withSchedulerWarning(scheduleToDTO(s))
+	if s.ApprovalPending {
+		d.Warning = scheduleHeldNotice
+	}
+	writeJSON(w, http.StatusCreated, d)
 }
 
 // update patches a schedule. Nil pointer fields are left unchanged; when the spec or tz
@@ -416,18 +456,29 @@ func (a scheduleAPI) update(w http.ResponseWriter, r *http.Request, mv store.Mem
 		return
 	}
 	oldReuseTarget, oldSessionMode := sch.ReuseTarget, sch.SessionMode
+	before := sch
 	specChanged, aerr := p.apply(&sch)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
 	applyScheduleDefaults(&sch)
+	// A re-sent identical timing must not move an approved next fire (#4631): only a token-face
+	// write under the hold is judged, so the Console and the default keep recomputing as before.
+	if specChanged && a.holdTokenWrites && viaScheduleToken(r) &&
+		before.SpecKind == sch.SpecKind && before.Spec == sch.Spec && before.TZ == sch.TZ {
+		specChanged = false
+	}
 	// Re-pin (P6): an edited reuse_target / session_mode must actually take effect.
 	// The adopted-session ledger otherwise keeps pointing at the old session for as
 	// long as it lives, and fires never move to the new target.
 	reuseChanged := (p.ReuseTarget != nil && sch.ReuseTarget != oldReuseTarget) ||
 		(p.SessionMode != nil && sch.SessionMode != oldSessionMode)
 	if aerr := validateScheduleFields(sch); aerr != nil {
+		writeAPIErr(w, aerr)
+		return
+	}
+	if aerr := scheduleRoutePolicyRefusal(r.Context(), a.mgr.store, sch); aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
@@ -459,11 +510,19 @@ func (a scheduleAPI) update(w http.ResponseWriter, r *http.Request, mv store.Mem
 		}
 		sch.NextRun = next
 	}
+	if a.holdTokenWrites && viaScheduleToken(r) && (before.GateKind != sch.GateKind || before.GateSpec != sch.GateSpec || scheduleRunShapeChanged(before, sch)) {
+		sch.ApprovalPending = true
+	}
 	sch.UpdatedAt = store.NowTS()
-	if err := a.store.UpdateSchedule(r.Context(), sch); err != nil {
+	if err := a.store.UpdateSchedule(r.Context(), sch, before.Arm()); err != nil {
+		if errors.Is(err, store.ErrScheduleChanged) {
+			writeAPIErr(w, &apiError{http.StatusConflict, "schedule_changed", "schedule was changed by another request or a run since it was read; read it again and retry"})
+			return
+		}
 		writeAPIErr(w, internalErr(err))
 		return
 	}
+	sch.Generation++
 	if resetGate {
 		if err := a.mgr.store.ResetScheduleGateLedger(r.Context(), sch.ID, sch.MembershipID); err != nil {
 			writeAPIErr(w, internalErr(err))
@@ -479,7 +538,81 @@ func (a scheduleAPI) update(w http.ResponseWriter, r *http.Request, mv store.Mem
 		}
 		sch.ReuseSession, sch.ReuseStartedAt, sch.ReuseRunCount = "", "", 0
 	}
-	writeJSON(w, http.StatusOK, scheduleToDTO(sch))
+	d := scheduleToDTO(sch)
+	if sch.ApprovalPending {
+		d.Warning = scheduleHeldNotice
+	}
+	writeJSON(w, http.StatusOK, d)
+}
+
+// scheduleRunShapeChanged reports whether an edit changed anything a fire does or when it fires:
+// prompt, timing, target, delivery, and the policies that alter whether or how a fire starts.
+// The member approved that whole shape, so a session changing any of it puts the schedule back on
+// hold (#4631). spec_label is included because a prompt may reference it as a template value, and
+// silent because it appends to the instruction.
+func scheduleRunShapeChanged(a, b store.Schedule) bool {
+	return a.Prompt != b.Prompt || a.SpecKind != b.SpecKind || a.Spec != b.Spec || a.TZ != b.TZ ||
+		a.SpecLabel != b.SpecLabel || a.WakePolicy != b.WakePolicy || a.OverlapPolicy != b.OverlapPolicy ||
+		a.AgentKind != b.AgentKind || a.Model != b.Model || a.Route != b.Route || a.RouteConnection != b.RouteConnection ||
+		a.Repo != b.Repo || a.Worktree != b.Worktree || a.NewBranch != b.NewBranch ||
+		a.SessionMode != b.SessionMode || a.ReuseTarget != b.ReuseTarget ||
+		a.Rotation != b.Rotation || a.MissingTargetPolicy != b.MissingTargetPolicy ||
+		a.Report != b.Report || a.StopAfterRun != b.StopAfterRun || a.Silent != b.Silent || a.DeliverTo != b.DeliverTo
+}
+
+// approve is the member's approval of a held schedule (Console face only). It re-arms next_run
+// from the stored timing when the schedule is enabled.
+func (a scheduleAPI) approve(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+	id := r.PathValue("id")
+	sch, aerr := a.getOwned(r, id, mv)
+	if aerr != nil {
+		writeAPIErr(w, aerr)
+		return
+	}
+	// The member approves the version they looked at: without its generation an edit that landed
+	// after they opened the row would be approved unseen (#4834).
+	var body struct {
+		Generation *int `json:"generation"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&body); err != nil || body.Generation == nil {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "generation (the version being approved) is required"})
+		return
+	}
+	// Generation first: an approval made in another tab bumps it, and the stale modal then gets the
+	// same "changed" answer as for an edit rather than a bare not_pending.
+	if *body.Generation != sch.Generation {
+		writeAPIErr(w, &apiError{http.StatusConflict, "schedule_changed", "schedule changed since you opened it; review the new version"})
+		return
+	}
+	if !sch.ApprovalPending {
+		writeAPIErr(w, &apiError{http.StatusConflict, "not_pending", "schedule is not waiting for approval"})
+		return
+	}
+	next := ""
+	if sch.Enabled {
+		if sch.SpecKind == "once" {
+			if t, perr := parseOnce(sch.Spec); perr == nil && !t.After(time.Now().UTC()) {
+				writeAPIErr(w, &apiError{http.StatusBadRequest, "once_in_past",
+					"この once スケジュールは指定時刻を過ぎています。承認せず、新しく作成してください"})
+				return
+			}
+		}
+		var err error
+		if next, err = initialNextRun(sch, time.Now().UTC()); err != nil {
+			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_spec", err.Error()})
+			return
+		}
+	}
+	ok, err := a.store.ApproveSchedule(r.Context(), id, mv.MembershipID, sch.Generation, next, store.NowTS())
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	if !ok {
+		writeAPIErr(w, &apiError{http.StatusConflict, "schedule_changed", "schedule changed since you opened it; review the new version"})
+		return
+	}
+	a.writeOne(w, r, id, mv)
 }
 
 func (a scheduleAPI) delete(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
@@ -510,10 +643,25 @@ func (a scheduleAPI) pause(w http.ResponseWriter, r *http.Request, mv store.Memb
 	a.writeOne(w, r, id, mv)
 }
 
+// limitResumeTokenRefusal keeps the token face from firing or re-arming a usage-limit resume. The
+// booking is exempt from the approval hold only for its one timed fire; run-now, or a resume after
+// a spent fire, would let a session deliver the fixed nudge as often as it likes.
+func (a scheduleAPI) limitResumeTokenRefusal(r *http.Request, sch store.Schedule) *apiError {
+	if a.holdTokenWrites && viaScheduleToken(r) && schedlimit.IsBooking(sch) {
+		return &apiError{http.StatusConflict, "limit_resume_fixed",
+			"a usage-limit resume fires once at its time; book a new one instead of running or resuming it"}
+	}
+	return nil
+}
+
 func (a scheduleAPI) resume(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
 	id := r.PathValue("id")
 	sch, aerr := a.getOwned(r, id, mv)
 	if aerr != nil {
+		writeAPIErr(w, aerr)
+		return
+	}
+	if aerr := a.limitResumeTokenRefusal(r, sch); aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
@@ -549,6 +697,14 @@ func (a scheduleAPI) runNow(w http.ResponseWriter, r *http.Request, mv store.Mem
 	sch, aerr := a.getOwned(r, id, mv)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
+		return
+	}
+	if aerr := a.limitResumeTokenRefusal(r, sch); aerr != nil {
+		writeAPIErr(w, aerr)
+		return
+	}
+	if sch.ApprovalPending {
+		writeAPIErr(w, &apiError{http.StatusConflict, "approval_pending", "schedule is waiting for the member's approval"})
 		return
 	}
 	if !sch.Enabled {
@@ -595,6 +751,85 @@ func (a scheduleAPI) runs(w http.ResponseWriter, r *http.Request, mv store.Membe
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"schedule_id": id, "runs": out})
+}
+
+// The values of scheduleOutcomeDTO.Outcome. pending and paused mean the row is not (or no
+// longer) described by a recorded run; fired, skipped and failed are the result of its last run.
+const (
+	// pending: armed, the due query lists it, also once its time has passed. It says nothing about
+	// whether this CP runs a scheduler at all: SchedulerOff does.
+	scheduleOutcomePending = "pending"
+	scheduleOutcomePaused  = "paused" // not armed, and never run or armed again since its last run: it runs only if a person acts
+	scheduleOutcomeFired   = "fired"
+	scheduleOutcomeSkipped = "skipped"
+	scheduleOutcomeFailed  = "failed"
+)
+
+// scheduleOutcomeDTO is the answer of GET /internal/schedules/{id}/outcome.
+type scheduleOutcomeDTO struct {
+	ScheduleID string `json:"schedule_id"`
+	Outcome    string `json:"outcome"`
+	Status     string `json:"status,omitempty"`   // last_status, when the outcome is a run's result
+	FiredAt    string `json:"fired_at,omitempty"` // last_run, likewise
+	NextRun    string `json:"next_run,omitempty"`
+	// SchedulerOff: this CP's scheduler is turned off (AF_SCHEDULER_INTERVAL=0), so a pending row
+	// will not fire here however long the caller waits.
+	SchedulerOff bool `json:"scheduler_off,omitempty"`
+}
+
+// outcome is GET /internal/schedules/{id}/outcome: whether a once-schedule the caller booked has
+// been run, and how it ended (#5693). The Agent's usage-limit resume needs it: a booking whose time
+// has passed may still be waiting for a tick (a CP that was down or starting), or be inside the
+// retry window, and only the CP knows that. Judged from the clock, the Agent could give up on, and
+// delete, a resume that was still going to fire. 404 not_found = no such schedule of the caller's.
+func (a scheduleAPI) outcome(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+	sch, aerr := a.getOwned(r, r.PathValue("id"), mv)
+	if aerr != nil {
+		writeAPIErr(w, aerr)
+		return
+	}
+	out := scheduleOutcomeOf(sch)
+	out.SchedulerOff = !schedulerRunning
+	writeJSON(w, http.StatusOK, out)
+}
+
+// scheduleOutcomeOf classifies one read of a schedule row. The run history is deliberately not
+// read: its rows are keyed by a one-second fire time that two fires can share, and the one
+// correction only it holds (runNotExecuted) is the Agent's own report, which the Agent already
+// knows. So fired is the CP's account of the fire: the Agent accepted the prompt, which for a
+// Managed session may mean it was queued behind a running turn.
+//
+// A row that is armed is pending whatever its past runs were (a once a member moved after it
+// fired waits again). A row a person armed again after its last run and then disarmed (run-now,
+// resume, then pause) is no longer described by that run: RearmedAfterRun, which only the arming
+// writes set and the scheduler's record of a run clears, makes it read as paused rather than as
+// the old result. An edit that arms nothing (an empty PATCH, a new label) leaves the result.
+func scheduleOutcomeOf(sch store.Schedule) scheduleOutcomeDTO {
+	out := scheduleOutcomeDTO{ScheduleID: sch.ID, NextRun: sch.NextRun}
+	switch {
+	case sch.Enabled && sch.NextRun != "" && !sch.ApprovalPending:
+		out.Outcome = scheduleOutcomePending
+		return out
+	case sch.LastRun == "" || sch.RearmedAfterRun:
+		// Paused or held for approval before it ran, or armed again and then stopped by a person:
+		// the due query skips it.
+		out.Outcome = scheduleOutcomePaused
+		return out
+	}
+	out.Status, out.FiredAt = sch.LastStatus, sch.LastRun
+	switch {
+	case out.Status == "fired_noop":
+		// The logging firer of a CP with no real firer: nothing was delivered.
+		out.Outcome = scheduleOutcomeSkipped
+	case strings.HasPrefix(out.Status, "fired"):
+		out.Outcome = scheduleOutcomeFired
+	case strings.HasPrefix(out.Status, "skipped"):
+		out.Outcome = scheduleOutcomeSkipped
+	default:
+		// "error:…", and anything this build does not know: it is not a delivery.
+		out.Outcome = scheduleOutcomeFailed
+	}
+	return out
 }
 
 // runNotExecuted records that a run the scheduler recorded as fired never ran (#1257): a
@@ -751,6 +986,7 @@ type schedulePatch struct {
 	StopAfterRun        *bool            `json:"stop_after_run"`
 	DeliverTo           *[]string        `json:"deliver_to"`
 	Silent              *bool            `json:"silent"`
+	ShowInSessions      *bool            `json:"show_in_sessions"`
 	Gate                *scheduleGateDTO `json:"gate"`
 	// owner_conv is intentionally NOT patchable: create stamps it to the operator's own
 	// conversation (mcp_stdio withOwnerConv) so completion reports always return to the
@@ -849,6 +1085,9 @@ func (p schedulePatch) apply(sch *store.Schedule) (specChanged bool, aerr *apiEr
 	}
 	if p.Silent != nil {
 		sch.Silent = *p.Silent
+	}
+	if p.ShowInSessions != nil {
+		sch.ShowInSessions = *p.ShowInSessions
 	}
 	return specChanged, nil
 }
@@ -960,3 +1199,111 @@ func (a scheduleAPI) deleteWake(w http.ResponseWriter, r *http.Request, mv store
 	}
 	writeJSON(w, http.StatusOK, wakeDeletedResp{Deleted: true, ID: id})
 }
+
+// --- usage-limit resume (internal/schedlimit) ------------------------------------
+
+type limitResumeIn struct {
+	Session   string `json:"session"`
+	ResumeAt  string `json:"resume_at"`
+	AgentKind string `json:"agent_kind"`
+	Locale    string `json:"locale"`
+	TZ        string `json:"tz"`
+}
+
+// createLimitResume is POST /internal/schedules/limit-resume. The body names no field of the row
+// beyond the target session, the instant and the kind; everything else is fixed here.
+func (a scheduleAPI) createLimitResume(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+	var in limitResumeIn
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&in); err != nil {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
+		return
+	}
+	session := strings.TrimSpace(in.Session)
+	if session == "" || len(session) > 128 {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_session", "session is required"})
+		return
+	}
+	at, err := time.Parse(time.RFC3339, strings.TrimSpace(in.ResumeAt))
+	if err != nil {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_spec", "resume_at must be RFC3339"})
+		return
+	}
+	if at.After(time.Now().UTC().Add(schedlimit.MaxAhead)) {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_spec", "resume_at is further ahead than any usage-limit window"})
+		return
+	}
+	s, aerr := validateScheduleDTO(mv, scheduleDTO{
+		SpecKind: "once", Spec: at.UTC().Format(time.RFC3339), SpecLabel: schedlimit.Label(in.Locale, session),
+		TZ: in.TZ, WakePolicy: "wake", SessionMode: "reuse", ReuseTarget: session,
+		AgentKind: in.AgentKind, Prompt: schedlimit.PromptFor(in.Locale), OverlapPolicy: "skip",
+		MissingTargetPolicy: "fail", Report: false,
+	})
+	if aerr != nil {
+		writeAPIErr(w, aerr)
+		return
+	}
+	if !schedlimit.IsShape(s) { // defence: the builder above and the matcher must agree
+		writeAPIErr(w, internalErr(errLimitResumeShape))
+		return
+	}
+	next, err := initialNextRun(s, time.Now().UTC())
+	if err != nil {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_spec", err.Error()})
+		return
+	}
+	// A live booking for the same session within a few minutes of this instant answers a request
+	// whose reply was lost (the Agent recomputes a near or past reset as "now + 2 minutes", so the
+	// resend can differ by seconds): hand back its id rather than a second live row the Agent could
+	// not track. A lookup that fails creates nothing.
+	rows, lerr := a.store.ListSchedules(r.Context(), mv.MembershipID)
+	if lerr != nil {
+		writeAPIErr(w, internalErr(lerr))
+		return
+	}
+	for _, old := range rows {
+		if !old.Enabled || old.ApprovalPending || old.ReuseTarget != s.ReuseTarget || !schedlimit.IsBooking(old) {
+			continue
+		}
+		if ot, oerr := time.Parse(time.RFC3339, old.Spec); oerr == nil {
+			if d := ot.Sub(at); d < 5*time.Minute && d > -5*time.Minute {
+				// The same booking, asked again or moved by a few minutes: keep its id and set its time
+				// to the one asked for, so the Agent's record of the time and the row agree.
+				if old.Spec != s.Spec {
+					// One conditional write: a booking the scheduler may already hold, or one it has fired,
+					// is neither moved nor answered as live, and no second enabled row is made for it.
+					nowTS := store.NowTS()
+					ok, uerr := a.store.MoveScheduleTime(r.Context(), old.ID, mv.MembershipID, old.Generation, old.Spec, old.NextRun, s.Spec, next, nowTS, nowTS)
+					if uerr != nil {
+						writeAPIErr(w, internalErr(uerr))
+						return
+					}
+					if !ok {
+						writeAPIErr(w, &apiError{http.StatusConflict, "booking_due",
+							"the booking for this session is due or already fired; read it again before booking"})
+						return
+					}
+					old.Spec, old.NextRun, old.UpdatedAt = s.Spec, next, nowTS
+					old.Generation++
+				}
+				writeJSON(w, http.StatusOK, withSchedulerWarning(scheduleToDTO(old)))
+				return
+			}
+		}
+	}
+	s.ID = "sch_" + store.NewID()
+	s.Enabled = true
+	s.NextRun = next
+	s.CreatedAt = store.NowTS()
+	s.UpdatedAt = s.CreatedAt
+	if err := a.store.CreateSchedule(r.Context(), s); err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	writeJSON(w, http.StatusCreated, withSchedulerWarning(scheduleToDTO(s)))
+}
+
+type limitResumeShapeError struct{}
+
+func (limitResumeShapeError) Error() string { return "limit-resume row does not match its own shape" }
+
+var errLimitResumeShape error = limitResumeShapeError{}

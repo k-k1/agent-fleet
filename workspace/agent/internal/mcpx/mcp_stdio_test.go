@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -32,8 +34,12 @@ func TestAgentDoReturnsHTTPError(t *testing.T) {
 
 func TestMCPSendToSessionResumesStoppedSessionAndConfirmsSend(t *testing.T) {
 	var paths []string
+	startQuery := "unset"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		paths = append(paths, r.Method+" "+r.URL.Path)
+		if strings.HasSuffix(r.URL.Path, "/start") {
+			startQuery = r.URL.RawQuery
+		}
 		if strings.HasSuffix(r.URL.Path, "/status") {
 			alive := len(paths) > 1
 			_, _ = fmt.Fprintf(w, `{"alive":%t,"ready":%t}`, alive, alive)
@@ -59,8 +65,46 @@ func TestMCPSendToSessionResumesStoppedSessionAndConfirmsSend(t *testing.T) {
 	if got, want := strings.Join(paths, ","), "GET /sessions/slot01/status,POST /sessions/slot01/start,GET /sessions/slot01/status,POST /sessions/slot01/input"; got != want {
 		t.Fatalf("Agent calls = %q, want %q", got, want)
 	}
+	// A message to a stopped session is deliberate (#4249): its start says nothing about its origin.
+	if startQuery != "" {
+		t.Fatalf("start carried %q, want no origin parameter", startQuery)
+	}
 	if !strings.Contains(string(resp), `\"sent\":true`) || !strings.Contains(string(resp), `\"resumed\":true`) {
 		t.Fatalf("MCP response = %s, want sent/resumed confirmation", resp)
+	}
+}
+
+// The session is alive when the status is read and auto-run retires it before the input lands:
+// the input answers session_retired, and the sender's own message resumes it like not_running.
+func TestMCPSendToSessionResumesAfterRetiredAnswer(t *testing.T) {
+	var paths []string
+	inputs := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.Method+" "+r.URL.Path)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/status"):
+			_, _ = w.Write([]byte(`{"alive":true,"ready":true}`))
+		case strings.HasSuffix(r.URL.Path, "/input"):
+			if inputs++; inputs == 1 {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"error":{"code":"session_retired","message":"retired"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"sent":"slot01"}`))
+		default:
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	t.Setenv("AGENT_ADDR", u.Host)
+
+	out, resumed, err := AgentSendToSession("slot01", []byte(`{"prompt":"x"}`))
+	if err != nil || !resumed || !strings.Contains(out, "sent") {
+		t.Fatalf("out=%q resumed=%v err=%v, want a resumed send", out, resumed, err)
+	}
+	if got := strings.Join(paths, ","); !strings.Contains(got, "POST /sessions/slot01/start") {
+		t.Fatalf("calls = %s, want a start between the two inputs", got)
 	}
 }
 
@@ -333,6 +377,20 @@ func TestMCPGetAgentUsageMergesEndpoints(t *testing.T) {
 	}
 }
 
+func TestMCPCleanupDescriptionNamesWorktreeTool(t *testing.T) {
+	for _, tool := range operatorTools(false) {
+		if tool["name"] != "list_cleanup_candidates" {
+			continue
+		}
+		description, _ := tool["description"].(string)
+		if !strings.Contains(description, "archive_session / delete_worktree") {
+			t.Error("cleanup instructions must refer to the registered delete_worktree tool")
+		}
+		return
+	}
+	t.Fatal("list_cleanup_candidates is missing")
+}
+
 // TestMCPCleanupToolsRelay covers the cleanup tools: list_cleanup_candidates is a
 // READ tool → GET /sessions/cleanup; archive_session (write) → POST .../archive;
 // delete_worktree (write) → DELETE /repos/{name} with no flags, and NEVER force.
@@ -435,14 +493,14 @@ func TestMCPCleanupToolsRelay(t *testing.T) {
 // resume_session must relay to /start.
 func TestMCPStopResumeSessionRelay(t *testing.T) {
 	type hit struct {
-		path string
-		body map[string]any
+		path, query string
+		body        map[string]any
 	}
 	got := make(chan hit, 2)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		got <- hit{path: r.Method + " " + r.URL.Path, body: body}
+		got <- hit{path: r.Method + " " + r.URL.Path, query: r.URL.RawQuery, body: body}
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	defer srv.Close()
@@ -476,6 +534,9 @@ func TestMCPStopResumeSessionRelay(t *testing.T) {
 	}
 	if h = awaitHit(t, got, "resume_session"); h.path != "POST /sessions/slot01/start" {
 		t.Fatalf("resume_session hit %q, want POST /sessions/slot01/start", h.path)
+	} else if h.query != "" {
+		// A session's own resume is deliberate (#4249): it must not say the start is automatic.
+		t.Fatalf("resume_session start carried %q, want no origin parameter", h.query)
 	}
 
 	// Without --write the tools are refused in-band and the Agent is never called.
@@ -831,20 +892,23 @@ func TestFleetObserveToolsAreAlwaysOnForSessions(t *testing.T) {
 // still gated at writeEnabled(), and tools/list cannot see it. That shipped once already
 // (list_models, ADR 0073), so every set gets this test.
 //
-// The Agent and the memo store are not stubbed: what is under test is the GATE, so any other
-// failure is fine as long as it is not "you are not allowed".
+// What is under test is the GATE, so any other failure is fine as long as it is not "you are
+// not allowed".
 //
-// Redirecting HOME does not isolate the memo tools: cpMemoDo posts to the CP over
-// AF_CP_BASE_URL/AF_MEMO_TOKEN, which the CP injects live into every Workspace container.
-// Measured: with the two vars left alone, every run of this test files a real memo reading
-// "note" into the developer's own queue. Emptying them closes the write and costs the test
-// nothing — the gate under test is checked before cpMemoDo is ever reached.
+// Nothing here may reach a real Control Plane or the live Agent. The memo tools go through the
+// Agent's relay (memorelay), and the live Agent relays to the real CP with the workspace's
+// AF_MEMO_TOKEN; measured before the relay existed, a run with the CP variables left alone filed
+// a real memo reading "note" into the developer's own queue. So the Agent is a fake that records
+// what reached it, and the CP variables point at a tripwire that fails the test when anything
+// calls it directly.
 func TestFleetObserveToolsAreCallableNotJustAdvertised(t *testing.T) {
 	asSession(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("AF_SESSIONS_DIR", t.TempDir())
-	t.Setenv("AF_CP_BASE_URL", "")
-	t.Setenv("AF_MEMO_TOKEN", "")
+	cp := memoTripwireCP(t)
+	t.Setenv("AF_CP_BASE_URL", cp)
+	t.Setenv("AF_MEMO_TOKEN", "tripwire-token")
+	agent := memoFakeAgent(t)
 	mcpSourceSession = "slot01"
 	t.Cleanup(func() { mcpSourceSession = "" })
 
@@ -862,15 +926,85 @@ func TestFleetObserveToolsAreCallableNotJustAdvertised(t *testing.T) {
 		if strings.Contains(resp, "許可されていません") {
 			t.Errorf("%s is advertised to a session but refuses the call: %s", name, resp)
 		}
-		// The guard for the paragraph above: a memo tool that got PAST cpMemoDo's own
-		// unset-CP check reached a real CP with a real membership token. Failing here is
-		// what stops the next edit from quietly filing memos again.
-		if strings.HasSuffix(name, "_memo") || name == "list_memos" {
-			if !strings.Contains(resp, "メモ機能はこの環境では利用できません") {
-				t.Errorf("%s talked to a CP instead of stopping at the unset bridge: %s", name, resp)
-			}
-		}
 	}
+	got := agent.memoCalls()
+	want := []string{"GET /memos", `POST /memos {"from":"slot01","memo":{"body":"note","kind":"text"}}`,
+		`PATCH /memos/m1 {"body":"corrected","id":"m1"}`}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("memo tools reached the Agent as\n%q\nwant\n%q", got, want)
+	}
+}
+
+// memoTripwireCP is a Control Plane that fails the test when it is called.
+func memoTripwireCP(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("a test called the Control Plane directly: %s %s", r.Method, r.URL.Path)
+		http.Error(w, "tripwire", http.StatusTeapot)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// memoFake is a fake Agent: it records every /memos call and answers {} to everything.
+type memoFake struct {
+	mu    sync.Mutex
+	calls []string
+	// queries is each call's raw query, in the order of calls.
+	queries []string
+	// answer is what /memos* answers; "" is {}.
+	answer string
+}
+
+func (f *memoFake) memoCalls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.calls...)
+}
+
+func (f *memoFake) memoQueries() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.queries...)
+}
+
+// memoFakeAgent starts a memoFake and points AGENT_ADDR at it.
+func memoFakeAgent(t *testing.T) *memoFake {
+	t.Helper()
+	f := &memoFake{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/memos") {
+			b, _ := io.ReadAll(r.Body)
+			line := r.Method + " " + r.URL.Path
+			if len(b) > 0 {
+				line += " " + canonicalJSON(b)
+			}
+			f.mu.Lock()
+			f.calls = append(f.calls, line)
+			f.queries = append(f.queries, r.URL.RawQuery)
+			f.mu.Unlock()
+		}
+		f.mu.Lock()
+		ans := f.answer
+		f.mu.Unlock()
+		if ans == "" {
+			ans = `{}`
+		}
+		_, _ = w.Write([]byte(ans))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("AGENT_ADDR", strings.TrimPrefix(srv.URL, "http://"))
+	return f
+}
+
+// canonicalJSON re-encodes b with sorted keys, so a recorded body compares stably.
+func canonicalJSON(b []byte) string {
+	var v any
+	if json.Unmarshal(b, &v) != nil {
+		return string(b)
+	}
+	out, _ := json.Marshal(v)
+	return string(out)
 }
 
 // What observation opens, and what it still does not: nothing that drives, answers for or
@@ -1191,5 +1325,44 @@ func TestMCPStdioInstructionsFollowSessionSurface(t *testing.T) {
 	withMCPFlags(t, true, false, false)
 	if got := mcpStdioInstructions(); !strings.Contains(got, "steer") {
 		t.Errorf("--write assistant instructions = %s", got)
+	}
+}
+
+// A peer message to a stopped Terminal session starts it first, and that start is deliberate
+// (#4249): it carries no origin parameter, so a retired session is started by it and the mark is
+// taken off. Only a caller that fires by itself says ?origin=automatic.
+func TestSendToPeerSessionStartsAStoppedSessionAsDeliberate(t *testing.T) {
+	withFleetSpawn(t, false)
+	mcpPeerMessagingEnabled = true
+	var starts []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sessions/child1/status":
+			alive := len(starts) > 0
+			_, _ = fmt.Fprintf(w, `{"alive":%t,"ready":%t,"status":"idle"}`, alive, alive)
+		case "/sessions/child1/start":
+			starts = append(starts, r.URL.RawQuery)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/sessions/child1/input":
+			_, _ = w.Write([]byte(`{"sent":"child1"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	t.Setenv("AGENT_ADDR", u.Host)
+
+	args, _ := json.Marshal(map[string]any{"name": "child1", "intent": "notice", "message": "PR #1 is up"})
+	params, _ := json.Marshal(map[string]any{"name": "send_to_peer_session", "arguments": json.RawMessage(args)})
+	if resp := mcpStdioCall(mcpReq{ID: json.RawMessage(`1`), Params: params}); strings.Contains(string(resp), `"isError":true`) {
+		t.Fatalf("resp = %s", resp)
+	}
+	if len(starts) != 1 || strings.Contains(starts[0], "origin") {
+		t.Fatalf("starts = %q, want one start with no origin parameter", starts)
+	}
+	// The start says who sends the message, so the Agent can refuse an automatic sender's.
+	if !strings.HasPrefix(starts[0], "peer_from=") {
+		t.Fatalf("start query = %q, want peer_from=<sender>", starts[0])
 	}
 }

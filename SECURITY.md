@@ -108,11 +108,16 @@ informed choice — not undisclosed bugs.
   to exfiltrate that user's connected credentials. See
   [07 §7.2](docs/build/07-security.md#72-isolation-controls).
 
-- **Workspace egress is fenced only on AWS with the egress gateway.** On `docker`,
-  `native`, `kubernetes` and on AWS with the default `EgressRoute=nat-gateway`,
-  nothing forces a workspace's traffic through the egress proxy, so enforce does not
-  constrain it and a workload can send data anywhere its network reaches
-  ([#1181](https://github.com/k-k1/agent-fleet/issues/1181)). On AWS (`ecs` /
+- **Workspace egress is fenced only where an option turns the fence on.** On `docker`
+  by default, on `native`, `kubernetes` and on AWS with the default
+  `EgressRoute=nat-gateway`, nothing forces a workspace's traffic through the egress
+  proxy, so enforce does not constrain it and a workload can send data anywhere its
+  network reaches ([#1181](https://github.com/k-k1/agent-fleet/issues/1181)). On
+  `docker` with `AF_EGRESS_DOCKER_GATEWAY`, workspace networks have no route out and
+  the proxy is the only exit; this has not yet run on a real Docker host
+  ([#4373](https://github.com/k-k1/agent-fleet/issues/4373)), blocked direct
+  connections are not recorded, nothing but HTTP(S) passes, and name lookups may
+  still leave through Docker's resolver. On AWS (`ecs` /
   `ecs-ec2`) with `00-network`'s `EgressRoute=gateway`, the workspace route table's
   default route leads to the egress gateway: internet-bound HTTP (80) and HTTPS (443)
   leave through it, enforce applies there, and other internet-bound traffic, git
@@ -186,12 +191,24 @@ declare.
   authorization. The policy is an allow-list, so it binds anonymous (workspace) mounts; an
   IAM principal of the same account whose own policy grants the EFS client actions is not
   stopped by it, which stays inside the account trust boundary above (no template role has
-  such a grant). Workspace volumes still mount without IAM authorization and the task role
-  is shared across memberships, so a workspace task that learns another member's access
-  point ID can mount it. Binding each task to its own access points needs a per-membership
-  role ([#3455](https://github.com/k-k1/agent-fleet/issues/3455)). On `ecs-ec2` the access
-  points also carry no `PosixUser`, and neither target can mount the volume `nosuid`: ECS
-  exposes no mount options for EFS volumes.
+  such a grant). The policy cannot bind a member to their own access points: the task role
+  is shared across memberships and EFS enforces no tag condition for NFS clients, so only a
+  task role per membership could, and that was not adopted (the Control Plane would need
+  `iam:CreateRole`, and the account's role quota would cap the number of members).
+  - On `ecs-ec2` the binding is done by the network instead. The slot mounts the member's
+    access points (`nosuid,nodev`) and the task bind-mounts them, so the task is not an NFS
+    client. Set `EfsWorkspaceIngress=deny` on `10-data` once every workspace has restarted
+    on such a release: the mount targets then admit only the slots and the home task, and
+    no process in a workspace can open an NFS connection, whatever access point ID it
+    knows. Until it is set, the workspace security group still reaches NFS. A connection
+    a task already held stopped answering as soon as the rule was removed on the one
+    deployment where this was measured; that is an observation, not something the
+    security group promises, so restart the workspaces first rather than count on it
+    either way. The access points carry no `PosixUser` on this target.
+  - On `ecs` (Fargate) this limit stays: volumes mount through the task's own network
+    interface, without IAM authorization, so a workspace task that learns another member's
+    access point ID can mount it, and ECS exposes no mount options (`nosuid`) for EFS
+    volumes. Use `ecs-ec2` where members must be kept apart at this level.
 
 - **Give each deployment its own AWS account.** The CP task role (`CpTaskRole` in
   `20-platform.yaml`) is scoped to the account, not to one deployment: its ECS
@@ -247,7 +264,7 @@ declare.
   NetworkPolicy-enforcing CNI, application-layer encryption of Secrets, a private or
   authorised-network control-plane endpoint, the kubelet's read-only port off, and the
   rest of the list in
-  [guide/operate/kubernetes/overview.md](guide/operate/kubernetes/overview.md#preconditions). The CP cannot
+  [guide/operate/kubernetes/overview.md](guide/operate/kubernetes/overview.md#prerequisites). The CP cannot
   check any of them: a cluster that misses one runs, and is not isolated.
 
 - **Pod creation in the workspace namespace is access to every member.** Each

@@ -31,13 +31,16 @@ vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 
 import { MemberView } from "./tenantMemberDetail.tsx";
 import { useTenantStore } from "../../../core/store/tenant.ts";
-import { setLocale } from "../../../lib/i18n/index.ts";
+import { setLocale, t } from "../../../lib/i18n/index.ts";
 
 const MEMBER = {
   user_key: "a-x-com",
   email: "a@x.com",
   role: "member",
   max_sessions: 2,
+  memo_run_limit: 0,
+  memo_run_limit_default: 7,
+  memo_run_limit_effective: 7,
   mem_limit: 4 * 1024 * 1024 * 1024,
   cpu_limit: 1024,
   disk_gb: 40,
@@ -104,8 +107,8 @@ describe("member limit editing", () => {
     await mount();
     await openEditor();
     // Current values in the order the two groups put them: memory (MB) / CPU (units) /
-    // disk (GB), then the session limit.
-    expect(numbers()).toEqual(["4096", "1024", "40", "2"]);
+    // disk (GB), then the session limit and the inherited auto-run limit.
+    expect(numbers()).toEqual(["4096", "1024", "40", "2", "0"]);
 
     const save = buttonWith("保存");
     await act(async () => save!.click());
@@ -129,12 +132,105 @@ describe("member limit editing", () => {
     const xl = buttonWith("XL");
     await act(async () => xl!.click());
     // XL = 4 vCPU / 16 GiB / 80 GB, a combination Fargate actually accepts.
-    expect(numbers()).toEqual(["16384", "4096", "80", "2"]);
+    expect(numbers()).toEqual(["16384", "4096", "80", "2", "0"]);
 
     const save = buttonWith("保存");
     await act(async () => save!.click());
     const [, , body] = apiJSON.mock.calls.find((c) => c[0] === "api/admin/user-limits")!;
     expect(body).toMatchObject({ mem_limit: 16384 * 1048576, cpu_limit: 4096, disk_gb: 80 });
+  });
+
+  it("clears an auto-run override with 0, the same convention as the session limit, and shows the override as a chip", async () => {
+    await mount({ ...MEMBER, memo_run_limit: 5, memo_run_limit_effective: 5 });
+    // Summary: a chip for the override, no loose sentence.
+    const chip = host!.querySelector<HTMLElement>(".ws-size-now .mr-lim[title]");
+    expect(chip?.textContent).toBe("実行≤5");
+    expect(host?.textContent).not.toContain("自動実行の上限 5 件");
+    await openEditor();
+    const input = host!.querySelector<HTMLInputElement>("#md-memo-run-limit")!;
+    expect(input.min).toBe("0");
+    expect(input.value).toBe("5");
+    expect(host?.textContent).toContain("0 = テナントのデフォルト値（7 件）");
+    apiJSON.mockResolvedValue({ memo_run_limit: 0, memo_run_limit_effective: 7 });
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "0");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => buttonWith("保存")!.click());
+
+    const [, , body] = apiJSON.mock.calls.find((c) => c[0] === "api/admin/user-limits")!;
+    expect(body).toMatchObject({ memo_run_limit: 0, max_sessions: 2 });
+    // Inheriting says nothing in the summary.
+    expect(host!.querySelector(".ws-size-now .mr-lim[title]")).toBeNull();
+  });
+
+  it("an override alone is a size: the chip replaces the \"all deployment defaults\" line, and clearing it brings the line back", async () => {
+    const bare = { ...MEMBER, max_sessions: 0, mem_limit: 0, cpu_limit: 0, disk_gb: 0 };
+    const setValue = async (input: HTMLInputElement, v: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, v);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    const save = async (override: number, effective: number) => {
+      apiJSON.mockResolvedValue({ memo_run_limit: override, memo_run_limit_effective: effective });
+      await act(async () => buttonWith("保存")!.click());
+      return apiJSON.mock.calls.filter((c) => c[0] === "api/admin/user-limits").at(-1)![2];
+    };
+    await mount(bare);
+    expect(host?.textContent).toContain("すべてデプロイメントのデフォルト");
+    await openEditor();
+    await setValue(host!.querySelector<HTMLInputElement>("#md-memo-run-limit")!, "3");
+    expect(await save(3, 3)).toMatchObject({ memo_run_limit: 3 });
+    expect(host!.querySelector(".ws-size-now .mr-lim[title]")?.textContent).toBe("実行≤3");
+    expect(host?.textContent).not.toContain("すべてデプロイメントのデフォルト");
+    await openEditor();
+    const input = host!.querySelector<HTMLInputElement>("#md-memo-run-limit")!;
+    expect(input.value).toBe("3");
+    await setValue(input, "0");
+    expect(await save(0, 7)).toMatchObject({ memo_run_limit: 0 });
+    expect(host!.querySelector(".ws-size-now .mr-lim[title]")).toBeNull();
+    expect(host?.textContent).toContain("すべてデプロイメントのデフォルト");
+  });
+
+  it("names the tenant default as of the save, not the one read when the page opened", async () => {
+    // Another admin moved the tenant default from 7 (MEMBER's) to 8 while the page was open.
+    await mount({ ...MEMBER, memo_run_limit: 5, memo_run_limit_effective: 5 });
+    await openEditor();
+    const input = host!.querySelector<HTMLInputElement>("#md-memo-run-limit")!;
+    apiJSON.mockResolvedValue({ memo_run_limit: 0, memo_run_limit_effective: 8 });
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "0");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => buttonWith("保存")!.click());
+    await openEditor();
+    expect(host?.textContent).toContain("0 = テナントのデフォルト値（8 件）");
+    expect(host?.textContent).not.toContain("（7 件）");
+    // A later save with an override says nothing about the default: the 8 stays known.
+    const again = host!.querySelector<HTMLInputElement>("#md-memo-run-limit")!;
+    apiJSON.mockResolvedValue({ memo_run_limit: 3, memo_run_limit_effective: 3 });
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(again, "3");
+      again.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => buttonWith("保存")!.click());
+    await openEditor();
+    expect(host?.textContent).toContain("0 = テナントのデフォルト値（8 件）");
+    expect(host?.textContent).not.toContain("（7 件）");
+  });
+
+  it("states no override for a member on the tenant default, and rejects values above 10", async () => {
+    await mount(MEMBER);
+    expect(host!.querySelector(".ws-size-now .mr-lim[title]")).toBeNull();
+    await openEditor();
+    const input = host!.querySelector<HTMLInputElement>("#md-memo-run-limit")!;
+    expect(input.value).toBe("0");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "11");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => buttonWith("保存")!.click());
+    expect(apiJSON.mock.calls.find((c) => c[0] === "api/admin/user-limits")).toBeUndefined();
   });
 
   // A member's 0 falls back to the tenant's max sessions (sessionQuotaExceeded), so labelling
@@ -150,7 +246,7 @@ describe("member limit editing", () => {
         const c = ZERO_COPY[loc];
         await mount();
         await openEditor();
-        const field = Array.from(document.querySelectorAll(".limit-edit label.admin-fld")).find((l) =>
+        const field = Array.from(document.querySelectorAll(".limit-edit .admin-fld")).find((l) =>
           (l.textContent || "").includes(c.label),
         )!;
         expect(field.querySelector(".af-unit")!.textContent).toBe(c.unit);
@@ -254,8 +350,8 @@ describe("member limit editing (ecs-ec2)", () => {
   it("hides the CPU field but still sends the stored cpu_limit back on save", async () => {
     await mount();
     await openEditor();
-    // Memory (MB) / disk (GB) / max sessions: the CPU field is gone.
-    expect(numbers()).toEqual(["4096", "40", "2"]);
+    // Memory (MB), disk (GB), max sessions, and the inherited auto-run limit.
+    expect(numbers()).toEqual(["4096", "40", "2", "0"]);
 
     const save = buttonWith("保存");
     await act(async () => save!.click());
@@ -272,7 +368,7 @@ describe("member limit editing (ecs-ec2)", () => {
     expect(chips).toEqual(["8 GiB", "16 GiB", "32 GiB"]);
 
     await act(async () => buttonWith("16 GiB")!.click());
-    expect(numbers()).toEqual(["16384", "40", "2"]);
+    expect(numbers()).toEqual(["16384", "40", "2", "0"]);
   });
 
   it("states the instance actually landed on, not a cap, in the memory field", async () => {
@@ -336,7 +432,7 @@ describe("member machine class", () => {
     useSizing(SIZING_EC2);
     await mount();
     await openEditor();
-    expect(buttonWith("テナントの既定")).toBeUndefined();
+    expect(buttonWith("テナントのデフォルト")).toBeUndefined();
   });
 
   it("switches the memory ladder and the instance landed on to the chosen class", async () => {
@@ -381,7 +477,7 @@ describe("member machine class", () => {
     useSizing(SIZING_CLASSES);
     await mount();
     await openEditor();
-    const warned = () => !!document.querySelector(".limit-edit .admin-hint.warn");
+    const warned = () => !!document.querySelector(".limit-edit .admin-hint.admin-hint--warn");
     expect(warned()).toBe(false);
 
     await act(async () => buttonWith("大きい（Intel）")!.click()); // x86_64 → x86_64
@@ -398,7 +494,7 @@ describe("member machine class", () => {
     const follower = { ...MEMBER, slot_class: "", slot_class_effective: "arm", slot_class_default: "arm" };
     await mount(follower);
     await openEditor();
-    const warned = () => !!document.querySelector(".limit-edit .admin-hint.warn");
+    const warned = () => !!document.querySelector(".limit-edit .admin-hint.admin-hint--warn");
     const units = () => Array.from(document.querySelectorAll(".limit-edit .af-unit")).map((e) => (e.textContent || "").trim());
     expect(units()).toContain("→ m7g.large（2 vCPU / 8 GiB・専有）");
     expect(warned()).toBe(false);
@@ -415,10 +511,10 @@ describe("member machine class", () => {
     useSizing(SIZING_CLASSES);
     await mount({ ...MEMBER, slot_class: "standard", slot_class_effective: "standard", slot_class_default: "arm" });
     await openEditor();
-    const warned = () => !!document.querySelector(".limit-edit .admin-hint.warn");
+    const warned = () => !!document.querySelector(".limit-edit .admin-hint.admin-hint--warn");
     const units = () => Array.from(document.querySelectorAll(".limit-edit .af-unit")).map((e) => (e.textContent || "").trim());
     expect(warned()).toBe(false);
-    await act(async () => buttonWith("テナントの既定")!.click()); // x86_64 → arm64
+    await act(async () => buttonWith("テナントのデフォルト")!.click()); // x86_64 → arm64
     expect(units()).toContain("→ m7g.large（2 vCPU / 8 GiB・専有）");
     expect(warned()).toBe(true);
   });
@@ -427,8 +523,8 @@ describe("member machine class", () => {
     useSizing(SIZING_CLASSES);
     await mount({ ...MEMBER, slot_class: "arm", slot_class_effective: "arm", slot_class_default: "arm" });
     await openEditor();
-    await act(async () => buttonWith("テナントの既定")!.click()); // arm64 → arm64
-    expect(!!document.querySelector(".limit-edit .admin-hint.warn")).toBe(false);
+    await act(async () => buttonWith("テナントのデフォルト")!.click()); // arm64 → arm64
+    expect(!!document.querySelector(".limit-edit .admin-hint.admin-hint--warn")).toBe(false);
   });
 
   // A stored id the deployment no longer offers is substituted by the CP; the editor must show
@@ -468,8 +564,8 @@ describe("saved values survive reopening the editor", () => {
 
     // Reopen. The member prop is still stale, which is where implementations diverge.
     await openEditor();
-    expect(buttonWith("省コスト（Arm）")!.className).toContain("on");
-    expect(buttonWith("テナントの既定")!.className).not.toContain("on");
+    expect(buttonWith("省コスト（Arm）")!.className).toContain("chip--on");
+    expect(buttonWith("テナントのデフォルト")!.className).not.toContain("chip--on");
     expect(numbers()[0]).toBe("16384");
   });
 
@@ -477,11 +573,11 @@ describe("saved values survive reopening the editor", () => {
     await mount();
     await openEditor();
     await act(async () => buttonWith("省コスト（Arm）")!.click());
-    expect(!!document.querySelector(".limit-edit .admin-hint.warn")).toBe(true);
+    expect(!!document.querySelector(".limit-edit .admin-hint.admin-hint--warn")).toBe(true);
     await act(async () => buttonWith("保存")!.click());
     await openEditor();
     // It is already arm, so on reopening there is nothing that would change.
-    expect(!!document.querySelector(".limit-edit .admin-hint.warn")).toBe(false);
+    expect(!!document.querySelector(".limit-edit .admin-hint.admin-hint--warn")).toBe(false);
   });
 });
 
@@ -587,7 +683,7 @@ describe("member detail information architecture", () => {
     // Clean home is offered only where the runtime can reach the home.
     useTenantStore.setState({ whoami: { home_erase: true } });
     await mount();
-    expect(inDangerZone("home を掃除")).toBe(true);
+    expect(inDangerZone("ホームのクリーンアップ")).toBe(true);
     expect(inDangerZone("メンバーを外す")).toBe(true);
   });
 
@@ -622,14 +718,14 @@ describe("home resize outcome", () => {
     await saveWith({ outcome: "growing", from_gib: 50, to_gib: 100 });
     expect(note()).toContain("50");
     expect(note()).toContain("100");
-    expect(document.querySelector(".ws-size .admin-hint")!.className).toContain("ok");
+    expect(document.querySelector(".ws-size .admin-hint")!.className).toContain("admin-hint--ok");
   });
 
   // EBS cannot shrink. The number is stored and the disk is untouched, which is the one
   // outcome most likely to be read as "done" if it were not said.
   it("warns that a smaller number left the existing home alone", async () => {
     await saveWith({ outcome: "shrink", from_gib: 100, to_gib: 50 });
-    expect(document.querySelector(".ws-size .admin-hint")!.className).toContain("warn");
+    expect(document.querySelector(".ws-size .admin-hint")!.className).toContain("admin-hint--warn");
     expect(note()).toContain("100");
   });
 
@@ -655,5 +751,52 @@ describe("home resize outcome", () => {
   it("says nothing at all on a runtime with no home to grow", async () => {
     await saveWith(undefined);
     expect(document.querySelector(".ws-size .admin-hint")).toBeFalsy();
+  });
+});
+
+// The session-limit explanation sits behind the ⓘ of its own field (docs/CONVENTIONS.md §13);
+// the "0 = tenant's limit" unit stays beside the input.
+
+// Elements outside `panel` whose text still carries the explanation: a copy left behind as a
+// caption or hint next to the field. Ancestors of the panel contain it by construction.
+function looseCopies(root: ParentNode, panel: HTMLElement, text: string): Element[] {
+  return Array.from(root.querySelectorAll("*")).filter(
+    (el) => !el.contains(panel) && !panel.contains(el) && (el.textContent || "").includes(text),
+  );
+}
+describe("member session limit field explanation", () => {
+  beforeEach(() => setLocale("ja"));
+
+  it("pairs the max-sessions input with its own ⓘ and opens and closes it", async () => {
+    await mount();
+    await openEditor();
+    const input = host!.querySelector<HTMLInputElement>("#md-max-sessions")!;
+    expect(input).toBeTruthy();
+    expect(input.labels?.length).toBe(1);
+    expect(input.labels![0].textContent).toBe(t("admin.max_sessions_label"));
+    const row = input.closest(".admin-fld")!;
+    const btn = row.querySelector<HTMLButtonElement>("button.ui-field-info")!;
+    const panel = document.getElementById(btn.getAttribute("aria-controls")!)!;
+    expect(row.contains(panel)).toBe(true);
+    expect(panel.textContent).toBe(t("admin.max_sessions_hint"));
+    expect(panel.hidden).toBe(true);
+    // The label targets the input, so clicking it leaves the explanation closed.
+    await act(async () => input.labels![0].click());
+    expect(panel.hidden).toBe(true);
+    await act(async () => btn.click());
+    expect(panel.hidden).toBe(false);
+    await act(async () => btn.click());
+    expect(panel.hidden).toBe(true);
+  });
+
+  it("keeps the 0 = tenant limit unit next to the input and no loose copy of the explanation", async () => {
+    await mount();
+    await openEditor();
+    const row = host!.querySelector("#md-max-sessions")!.closest(".admin-fld")!;
+    expect(row.querySelector(".af-unit")!.textContent).toBe(t("admin.max_sessions_zero"));
+    const panel = document.getElementById(
+      row.querySelector("button.ui-field-info")!.getAttribute("aria-controls")!,
+    )!;
+    expect(looseCopies(host!.querySelector(".limit-edit")!, panel, t("admin.max_sessions_hint"))).toEqual([]);
   });
 });

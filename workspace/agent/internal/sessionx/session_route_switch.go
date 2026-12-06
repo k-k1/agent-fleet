@@ -68,6 +68,12 @@ type routeSwitchRecord struct {
 	From    *routes.Selection `json:"from,omitempty"`
 	To      routes.Selection  `json:"to"`
 	Step    string            `json:"step"`
+	// FromLaunch and ToLaunch are the session's launch-time record before and after (ADR 0138
+	// D11): a consented switch is the one recorded transition that moves it, written with the new
+	// selection in one write and put back by a rollback. FromLaunch is nil on a session created
+	// before the record existed.
+	FromLaunch *routes.Launch `json:"fromLaunch,omitempty"`
+	ToLaunch   *routes.Launch `json:"toLaunch,omitempty"`
 	// At is the boundary instant (Meta.RouteSwitch.At); empty until the old runtime is stopped.
 	At       string `json:"at,omitempty"`
 	WasAlive bool   `json:"wasAlive,omitempty"`
@@ -194,6 +200,9 @@ func checkRouteSwitch(ctx context.Context, m session.Meta, want string) (routes.
 	}
 	cand := m
 	cand.Route = target.Clone()
+	// The candidate carries the launch record the switch would store (r.store), not the old
+	// route's: judged against the old one, every allowed target would read as a replacement.
+	cand.LaunchRoute = switchLaunchOf(m.Kind, target)
 	if ref := startRefusalOf(cand); ref != nil {
 		return routes.Selection{}, refusal(ref.Status, ref.Code, ref.Message)
 	}
@@ -293,6 +302,8 @@ func HandleSessionRouteSwitch(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_name", "invalid session name")
 		return
 	}
+	// The switch stops the pane and relaunches it: between the two there is no tmux session.
+	defer markLaunching(name)()
 	var req routeSwitchRequest
 	if r.ContentLength != 0 && !httpx.DecodeJSON(w, r, &req) {
 		return
@@ -342,6 +353,13 @@ func runRouteSwitch(ctx context.Context, name, want string) (*routeSwitchWire, e
 	if !ok {
 		return nil, refusal(http.StatusNotFound, "not_found", "no such session: "+name)
 	}
+	// A person's relaunch: held under the retire gate (after the lifecycle gate, the usual order)
+	// and refused on a session a retire has marked.
+	releaseRelaunch, herr := holdPersonRelaunch(name)
+	if herr != nil {
+		return nil, refusal(http.StatusConflict, "session_retired", herr.Error())
+	}
+	defer releaseRelaunch()
 	to, rerr := checkRouteSwitch(ctx, m, want)
 	if rerr != nil {
 		return nil, rerr
@@ -351,7 +369,8 @@ func runRouteSwitch(ctx context.Context, name, want string) (*routeSwitchWire, e
 	ctx = context.WithoutCancel(ctx)
 	run := &routeSwitchRun{name: name, orig: m, rec: routeSwitchRecord{
 		Session: name, From: m.Route.Clone(), To: to, WasAlive: routeSwitchAlive(m),
-		StartedAt: time.Now().Format(time.RFC3339),
+		StartedAt:  time.Now().Format(time.RFC3339),
+		FromLaunch: m.LaunchRoute.Clone(), ToLaunch: switchLaunchOf(m.Kind, to),
 	}}
 	log.Printf("route-switch: %s: %s -> %s", name, routeNameOf(m.Route), to.Route)
 	if err := run.persist(rsBegun); err != nil {
@@ -374,6 +393,13 @@ func runRouteSwitch(ctx context.Context, name, want string) (*routeSwitchWire, e
 	}
 	log.Printf("route-switch: %s: now on %s", name, to.Route)
 	return res, nil
+}
+
+// switchLaunchOf is the launch record a switch to sel writes: the target selection as a create
+// on it would record it (launchOfSelection, bound by the time the switch runs).
+func switchLaunchOf(kind string, sel routes.Selection) *routes.Launch {
+	a, _ := RegisteredAgent(NormalizeKind(kind))
+	return launchOfSelection(a, sel)
 }
 
 func routeNameOf(s *routes.Selection) string {
@@ -467,6 +493,7 @@ func (r *routeSwitchRun) store() error {
 			return false
 		}
 		cur.Route = r.rec.To.Clone()
+		cur.LaunchRoute = r.rec.ToLaunch.Clone()
 		cur.RouteSwitches = append(cur.RouteSwitches, session.RouteSwitch{At: r.rec.At, From: r.rec.From.Clone(), To: r.rec.To})
 		return true
 	})
@@ -489,10 +516,9 @@ func (r *routeSwitchRun) resume() error {
 	if !ok {
 		return errMoveSourceGone
 	}
-	if ref := startRefusalOf(cur); ref != nil {
+	if ref := recallAndRefuse(&cur); ref != nil {
 		return errors.New(ref.Message)
 	}
-	recallSettings(&cur)
 	if err := routeSwitchLaunch(cur, false); err != nil {
 		return fmt.Errorf("starting on %s: %w", r.rec.To.Route, err)
 	}
@@ -591,6 +617,7 @@ func rollbackRouteSwitch(name string, rec routeSwitchRecord) (relaunch, rollback
 			}
 			c.RouteSwitches = kept
 			c.Route = rec.From.Clone()
+			c.LaunchRoute = rec.FromLaunch.Clone()
 			return true
 		})
 		// The new selection's tokens end with it; the old route's relaunch below mints its own.
@@ -610,10 +637,9 @@ func rollbackRouteSwitch(name string, rec routeSwitchRecord) (relaunch, rollback
 	}
 	if rec.WasAlive {
 		if m, ok := session.ReadMeta(name); ok && !routeSwitchAlive(m) {
-			if ref := startRefusalOf(m); ref != nil {
+			if ref := recallAndRefuse(&m); ref != nil {
 				relaunch = errors.New(ref.Message)
 			} else {
-				recallSettings(&m)
 				if err := routeSwitchLaunch(m, false); err != nil {
 					relaunch = err
 				} else {
@@ -714,16 +740,29 @@ func recoverRouteSwitch(name string, rec routeSwitchRecord) {
 // "the limit has reset, carry on" that was in flight when a switch started would be typed into
 // the session on the metered route.
 func refuseCancelledResume(name, source, prompt, scheduleID string) bool {
-	if scheduleID == "" || injectionSource(source) != TurnSourceSchedule || !isRateLimitResumePrompt(prompt) {
+	if injectionSource(source) != TurnSourceSchedule || !isRateLimitResumePrompt(prompt) {
+		return false
+	}
+	// A retired, stopped session takes no resume at all, whatever became of its booking's
+	// cancel: that is what retire promised (ADR 0137 §6).
+	m, ok := session.ReadMeta(name)
+	st, has := RateLimitStates.Read(name)
+	booked := has && scheduleID != "" && st.ScheduleID == scheduleID
+	if ok && booked && hasNativeLimitResume(m) && claudeTurnAfterLimit(m, st) {
+		return true
+	}
+	if ok && (isRetired(m) || (hasNativeLimitResume(m) &&
+		(claudeOwnsLimitWait(m) || (!booked && !rateLimitBookingEnabled(m))))) {
+		return true
+	}
+	if scheduleID == "" {
 		return false
 	}
 	if rateLimitCancelRecorded(scheduleID) {
 		return true
 	}
-	m, ok := session.ReadMeta(name)
 	if !ok || len(m.RouteSwitches) == 0 {
 		return false
 	}
-	st, has := RateLimitStates.Read(name)
-	return !has || st.ScheduleID != scheduleID
+	return !booked
 }

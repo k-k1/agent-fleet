@@ -18,7 +18,10 @@
 #   streak      the contract failed its last 2 runs on main, whatever the version
 #   dispatch    cursor / kiro: the credential rotates, so the watcher never runs them
 #   credential  claude / copilot / agy while their CI secret is not configured
-#   manual      rtk: no contract exists, it is bumped by hand
+#   manual      a watch-only row (rtk, gh, gitleaks…): no contract exists, it is bumped by hand.
+#               A `pr-gated` row is not one: the bump PR carries it, so it is in `merge`,
+#               except a release the PR never carries: a new major (or 0.x minor) of a
+#               `major-manual` one, or a version that is not a plain x.y.z
 #   fragments   the latest release no longer contains upstream text Agent Fleet matches on
 #               (a row in `Red contracts`, written by cli-pin-bump.sh via cli-fragment-check.sh)
 #
@@ -48,12 +51,15 @@ RELEASE_STATE="${RELEASE_STATE:-$HERE/cli-release-state.sh}"
 REPORT="${REPORT:-$HERE/cli-contract-report.sh}"
 LABEL=cli-drift
 BUMP_BRANCH=automation/cli-pin-bump
-ALL_KINDS=(claude codex opencode copilot agy cursor kiro muse rtk)
+# shellcheck source=cli-manifest.sh
+. "$HERE/cli-manifest.sh"
+manifest_load || exit 1
+ALL_KINDS=("${M_NAMES[@]}")
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-valid_kind() { [[ "$1" =~ ^[a-z0-9-]+$ ]] || { echo "invalid kind: $1" >&2; exit 2; }; }
+valid_kind() { [[ "$1" =~ ^[a-z0-9_-]+$ ]] || { echo "invalid kind: $1" >&2; exit 2; }; }
 
 # The title prefix is the key. Only issues the workflows opened count: the repository is
 # public, and anyone can open an issue with the same title.
@@ -62,28 +68,15 @@ number() {
     --jq "[.[] | select((.title | startswith(\"$1 CLI: \")) and .author.login == \"app/github-actions\") | .number] | first // empty"
 }
 
-workflow_of() { case "$1" in claude) echo claude-tui-contract.yml ;; *) echo "$1-contract.yml" ;; esac; }
+workflow_of() { echo "${M_contract[$1]}"; }
 
 dispatch_cmd() {
-  local wf; wf="$(workflow_of "$1")"
-  case "$1" in
-    codex|opencode) echo "gh workflow run $wf --ref main" ;;
-    muse)           echo "gh workflow run $wf --ref main -f version=latest" ;;
-    *)              echo "gh workflow run $wf --ref main -f cli_version=latest" ;;
-  esac
+  local args; args="$(manifest_dispatch_args "$1")"
+  echo "gh workflow run ${M_contract[$1]} --ref main${args:+ $args}"
 }
 
 # Markdown for the issue body; the backticks are literal.
-# shellcheck disable=SC2016
-secret_of() {
-  case "$1" in
-    claude)  echo '`E2E_CLAUDE_OAUTH_TOKEN` or `E2E_ANTHROPIC_API_KEY`' ;;
-    copilot) echo '`E2E_COPILOT_GITHUB_TOKEN`' ;;
-    agy)     echo '`E2E_AGY_OAUTH_TOKEN`' ;;
-    cursor)  echo '`E2E_CURSOR_AUTH_JSON`' ;;
-    kiro)    echo '`E2E_KIRO_AUTH_DB_B64_1..8` (`deploy/local/set-kiro-ci-auth.sh`)' ;;
-  esac
-}
+secret_of() { manifest_secret_text "$1"; }
 
 # The open bump PR that carries <kind> at <latest>, read from its evidence table row
 # (`| kiro | `2.29.1` → `2.30.0` | …`). Best effort: a token without pull-requests:read
@@ -114,18 +107,20 @@ sync_kind() { # sync_kind <kind> <pin> <latest>
   # The watcher's `red` marker says the same thing without a row: a failure recorded before
   # this issue existed, or a row a concurrent rewrite dropped. Never ignore it — the marker
   # also stops the watcher from running the contract again, so nothing else would ask.
-  [ -n "$red_ver" ] || [ "$kind" = rtk ] || red_ver="$("$RELEASE_STATE" get red "$kind")"
+  [ -n "$red_ver" ] || [ "${M_contract[$kind]}" = - ] || red_ver="$("$RELEASE_STATE" get red "$kind")"
   grep -q "<!-- cli-contract-streak $(workflow_of "$kind" | sed 's/\.yml$//') -->" "$WORK/rows" && streak=true
-  [ "$kind" = rtk ] || tested="$("$RELEASE_STATE" get tested "$kind")"
+  [ "${M_contract[$kind]}" = - ] || tested="$("$RELEASE_STATE" get tested "$kind")"
   eval "cred=\${CRED_$(printf '%s' "$kind" | tr '[:lower:]-' '[:upper:]_'):-}"
 
   if [ -n "$red_ver" ] && [ "$red_ver" = "$latest" ]; then state=red
   elif [ "$streak" = true ]; then state=streak
   elif [ "$pin" = "$latest" ]; then state=current
-  elif [ "$kind" = rtk ]; then state=manual
+  elif [ "${M_contract[$kind]}" = - ] && manifest_has_flag "$kind" pr-gated && manifest_plain_version "$latest" &&
+       ! { manifest_has_flag "$kind" major-manual && [ "$(manifest_line_of "$pin")" != "$(manifest_line_of "$latest")" ]; }; then state=merge
+  elif [ "${M_contract[$kind]}" = - ]; then state=manual
   elif [ "$tested" = "$latest" ]; then state=merge
-  elif [ "$kind" = cursor ] || [ "$kind" = kiro ]; then state=dispatch
-  elif [ "$cred" = false ] && case "$kind" in claude|copilot|agy) true ;; *) false ;; esac; then state=credential
+  elif [ "${M_dispatch[$kind]}" = manual ]; then state=dispatch
+  elif [ "$cred" = false ] && [ "${M_secrets[$kind]}" != - ]; then state=credential
   else state=waiting
   fi
 
@@ -175,13 +170,19 @@ sync_kind() { # sync_kind <kind> <pin> <latest>
       cmd="$(dispatch_cmd "$kind")" ;;
     manual)
       title="$kind CLI: bump the pin to $latest"
-      next="No contract covers \`$kind\`. Bump \`RTK_VERSION\` in \`workspace/Dockerfile\` to \`$latest\` by hand (\`docs/build/10-development.md\` §10.2.1) in a PR that closes this issue." ;;
+      next="No contract covers \`$kind\`. Bump \`${M_arg[$kind]}\` in \`workspace/Dockerfile\` to \`$latest\` by hand (\`docs/build/10-development.md\` §10.2.1) in a PR that closes this issue."
+      if manifest_has_flag "$kind" pr-gated && ! manifest_plain_version "$latest"; then
+        next="\`$latest\` is not a plain x.y.z, so the pin-bump PR does not carry it. Check the tag, the asset names and what the binary prints for its version, then bump \`${M_arg[$kind]}\` by hand together with whatever the Dockerfile install and the L1 version check (\`deploy/local/e2e-smoke.sh\`) need, in a PR that closes this issue."
+      fi ;;
     merge)
       local pr; pr="$(bump_pr_for "$kind" "$latest")"
       title="$kind CLI: merge the pin bump to $latest"
-      local run; run="$("$RELEASE_STATE" evidence tested "$kind" "$latest" || true)"
+      local run=""
+      [ "$wf" = - ] || run="$("$RELEASE_STATE" evidence tested "$kind" "$latest" || true)"
       local passed="\`$wf\` passed on \`$latest\`"
       [ -z "$run" ] || passed="[$passed]($run)"
+      # pr-gated: no contract ran; the bump PR's own CI is the gate.
+      [ "$wf" != - ] || passed="No contract covers \`$kind\`; it is \`pr-gated\`, so the bump PR's CI is the gate for \`$latest\`"
       if [ -n "$pr" ]; then
         next="$passed. Review and merge #$pr; it bumps the pin and closes this issue."
       else
@@ -209,7 +210,7 @@ sync_kind() { # sync_kind <kind> <pin> <latest>
     printf '**Next step:** %s\n' "$next"
     if [ -n "$cmd" ]; then printf '\n```\n%s\n```\n' "$cmd"; fi
     printf '\n| CLI | Pin | Latest | Contract passed on |\n|---|---|---|---|\n'
-    printf '| %s | `%s` | `%s` | %s |\n' "$kind" "$pin" "$latest" "$([ "$kind" = rtk ] && echo 'no contract' || echo "\`${tested:-none}\`")"
+    printf '| %s | `%s` | `%s` | %s |\n' "$kind" "$pin" "$latest" "$([ "${M_contract[$kind]}" = - ] && echo 'no contract' || echo "\`${tested:-none}\`")"
     printf '\n<sub>One issue per CLI, kept by `cli-drift.yml` (`deploy/local/cli-update-issues.sh`) while a person has something to do. A PR that bumps the pin closes it; it also closes itself once nothing is left to do.</sub>\n'
     printf '<!-- cli-update kind=%s -->\n' "$kind"
   } > "$WORK/body.md"

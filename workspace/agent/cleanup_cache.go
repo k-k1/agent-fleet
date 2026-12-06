@@ -237,6 +237,11 @@ func measureCleanupUsage(now time.Time) *cleanupUsage {
 	tents, _ := os.ReadDir(cleanupStoreDir())
 	for _, e := range tents {
 		if e.IsDir() {
+			// A deleted space's folder (space_delete.go): the bytes a purge gives back.
+			if strings.HasSuffix(e.Name(), ".space") {
+				b, _ := walkSize(filepath.Join(cleanupStoreDir(), e.Name()), &budget)
+				u.Trash.Bytes += b
+			}
 			continue
 		}
 		if info, err := e.Info(); err == nil {
@@ -261,7 +266,11 @@ func measureCleanupUsage(now time.Time) *cleanupUsage {
 // walkSize sums the regular files under dir, spending one unit of budget per entry and
 // stopping when it runs out.
 func walkSize(dir string, budget *int) (bytes int64, files int) {
-	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+	return measureWalk(func(visit fs.WalkDirFunc) error { return filepath.WalkDir(dir, visit) }, budget)
+}
+
+func measureWalk(walk func(fs.WalkDirFunc) error, budget *int) (bytes int64, files int) {
+	_ = walk(func(_ string, d fs.DirEntry, err error) error {
 		if *budget <= 0 {
 			return filepath.SkipAll
 		}
@@ -290,7 +299,9 @@ var homeUsageRunner homeusage.Runner
 // homeRoots lists the classified directories for home. The tool-cache rows come from
 // toolCaches, so a GOCACHE pointed to another place inside home is still filed where the
 // button would empty it. One pointed outside home is not walked and is left out rather than
-// listed with a zero; the Tool caches section still measures it.
+// listed with a zero; the Tool caches section still measures it. ~/spaces holds the member's
+// own work and is never reclaimable: Recreate keeps it and Clean home deletes it with the rest;
+// a cache row that overlaps it is left out (overlapsSpaces).
 func homeRoots(home string) map[string]homeusage.Root {
 	at := func(rel ...string) string { return filepath.Join(append([]string{home}, rel...)...) }
 	r := map[string]homeusage.Root{
@@ -312,6 +323,7 @@ func homeRoots(home string) map[string]homeusage.Root {
 		at(".pyenv"):                   {Cat: homeusage.CatTools, Part: ".pyenv"},
 		at(".android"):                 {Cat: homeusage.CatTools, Part: ".android"},
 		at(".af-work"):                 {Cat: homeusage.CatAfWork, Part: ".af-work"},
+		at("spaces"):                   {Cat: homeusage.CatSpaces, Part: "spaces"},
 		paths.AgentDataDir():           {Cat: homeusage.CatAgent, Part: ".local/share/agent-fleet"},
 		sessionx.CacheRoot():           {Cat: homeusage.CatAgent, Part: ".cache/agent-fleet"},
 		cleanupStoreDir():              {Cat: homeusage.CatTrash, Part: "trash", Reclaimable: true},
@@ -321,7 +333,9 @@ func homeRoots(home string) map[string]homeusage.Root {
 	}
 	for _, c := range toolCaches {
 		// A partial row (Gradle) frees only part of its folder, so the folder is not "reclaimable".
-		if d := c.dir(); c.plan == nil && strings.HasPrefix(d, home+string(filepath.Separator)) {
+		// A row overlapping ~/spaces is no root: it would overwrite the Spaces root (or sit
+		// inside it) and file the member's own work as reclaimable.
+		if d := c.dir(); c.plan == nil && strings.HasPrefix(d, home+string(filepath.Separator)) && !overlapsSpaces(d) {
 			r[d] = homeusage.Root{Cat: homeusage.CatToolCache, Part: c.Name, Reclaimable: true}
 		}
 	}

@@ -23,6 +23,7 @@ type Store interface {
 	MembershipStore
 	WorkspaceStore
 	QuotaStore
+	SizeOverrideStore
 	DEKStore
 	SessionIndexStore
 	PATStore
@@ -36,6 +37,8 @@ type Store interface {
 	EgressAttributionStore
 	SettingsStore
 	UsageStore
+	UsageHistoryStore
+	MCPCallStore
 	EngineModelStore
 	EngineIngestStore
 	EngineUsageAttributionStore
@@ -45,6 +48,8 @@ type Store interface {
 	MemoStore
 	WorkItemStore
 	NotificationStore
+	PushSubscriptionStore
+	PushSubscribedMembershipStore
 	ScheduleStore
 	MCPServerStore
 	SessionShareStore
@@ -64,6 +69,7 @@ type Store interface {
 	LimitBoardStore
 	InboxStore
 	ProvidedRouteStore
+	RoutePolicyStore
 	WatchIngressStore
 
 	// Ping backs GET /readyz. Not in a sub-interface: "is the database reachable"

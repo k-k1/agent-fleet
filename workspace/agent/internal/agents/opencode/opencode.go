@@ -109,6 +109,14 @@ func (agentImpl) UsageTurns(m session.Meta) []transcript.Turn { return usageTurn
 //
 // The pending state lives in opencode's own store (a running question tool in the part
 // table) and survives the process dying, so a trigger later than halt can still pick it up.
+// RunsWithoutPane is agents.PanelessRunner: a slot attached to the shared serve keeps its turn and
+// its queued input on the server when its pane goes. Every Terminal slot counts, whatever its
+// mode record says: the record is written best effort at launch (markSlotMode), so a standalone
+// record can outlive a later launch on the shared serve.
+func (agentImpl) RunsWithoutPane(m session.Meta) bool {
+	return m.Kind == session.KindOpencode && m.DriverKind() == session.DriverTUI
+}
+
 func (a agentImpl) PendingModal(m session.Meta) (agents.PendingModal, bool) {
 	td, _ := a.Transcript(m)
 	if len(td.Pending) == 0 {
@@ -117,10 +125,21 @@ func (a agentImpl) PendingModal(m session.Meta) (agents.PendingModal, bool) {
 	return agents.PendingModal{Kind: "question", Questions: td.Pending}, true
 }
 
+// LaunchRefusal implements agents.LaunchGuard: the approved custom endpoint is refused on the
+// driver that carries no provider pin (customManagedOnlyErr).
+func (agentImpl) LaunchRefusal(m session.Meta) error {
+	return customManagedOnlyErr(m, m.DriverKind() == session.DriverManaged && m.Route == nil)
+}
+
 func (agentImpl) BuildLaunch(m session.Meta, _ agents.LaunchOpts) (agents.LaunchPlan, error) {
 	// opencode resumes (or starts) in its real project dir; refuse if it's gone.
 	if !session.DirExists(m.Dir) {
 		return agents.LaunchPlan{}, agents.DirGoneErr(m.Dir)
+	}
+	// Terminal launches carry no provider pin, so the approved custom endpoint is not served here.
+	// Before PrepareStart: a refused launch must not touch the store.
+	if err := customManagedOnlyErr(m, false); err != nil {
+		return agents.LaunchPlan{}, err
 	}
 	// AF_SESSION_SID lets the bundled opencode plugin report this session's
 	// working/idle state back keyed by OUR deterministic sid (same store claude
@@ -137,7 +156,11 @@ func (agentImpl) BuildLaunch(m session.Meta, _ agents.LaunchOpts) (agents.Launch
 	// An explicit route runs on a private server in this pane, with none of the workspace's
 	// provider keys or engine token (route.go).
 	if m.Route != nil {
-		return buildRouteLaunch(spec, m, ocSid)
+		plan, err := buildRouteLaunch(spec, m, ocSid)
+		if err == nil {
+			noteSessionProcess(m.Name, procRoute, nil)
+		}
+		return plan, err
 	}
 	// The fleet's own inference engines (ADR 0071): env() already carries a workspace-scoped
 	// engine token (it has to, for the managed route's shared daemon), and this route can do
@@ -153,6 +176,7 @@ func (agentImpl) BuildLaunch(m session.Meta, _ agents.LaunchOpts) (agents.Launch
 			return agents.LaunchPlan{}, err
 		}
 		if ok {
+			noteSessionProcess(m.Name, procShared, nil)
 			return agents.LaunchPlan{Program: plan.Program, Cwd: m.CWD(), Env: mergeCommandEnv(envs, plan.Env)}, nil
 		}
 	} else {
@@ -162,6 +186,7 @@ func (agentImpl) BuildLaunch(m session.Meta, _ agents.LaunchOpts) (agents.Launch
 	if err != nil {
 		return agents.LaunchPlan{}, err
 	}
+	noteSessionProcess(m.Name, procPane, envs)
 	return agents.LaunchPlan{Program: buildProgramV2(spec, m.Model, m.Mode, resume, fork), Cwd: m.CWD(), Env: envs}, nil
 }
 

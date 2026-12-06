@@ -6,8 +6,10 @@
 // An entry's diff is the Changes view's own ChangeDiffBody.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, errText, isTransientErr } from "../../../core/api/client.ts";
-import { useRetryLoad } from "../../../lib/retryLoad.ts";
+import { errText } from "../../../core/api/client.ts";
+import { isOk } from "../api.ts";
+import { useApiLoad } from "../parts/useApiLoad.ts";
+import { getMemoryChanges } from "./memoryApi.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import { fmtDateTime, DATETIME_FULL } from "../../../lib/intl.ts";
 import { ChangeDiffBody, opLabel } from "./memoryChanges.tsx";
@@ -46,33 +48,30 @@ export function useAllChanges(version: number): AllChanges {
   const [olderErr, setOlderErr] = useState(false);
   // An answer for an older read (a reload moved on meanwhile) is dropped.
   const gen = useRef(0);
-  const load = useCallback(async (signal: AbortSignal) => {
-    const res = await api(`api/agents/memory/entries/changes?limit=${HISTORY_LIMIT}`);
-    if (signal.aborted) return true;
-    if (isTransientErr(res)) return false;
-    gen.current++;
-    setBusy(false);
-    setOlderErr(false);
-    const all: MemoryChange[] = res?.error ? [] : (res?.changes ?? []);
-    setNext(res?.error ? "" : (res?.next ?? ""));
-    setState({
-      changes: all,
-      capped: !res?.error && !!res?.next,
-      err: res?.error ? errText(res.error) : "",
-    });
-    return true;
-  }, []);
-  useRetryLoad(load, [version]);
+  useApiLoad(
+    () => getMemoryChanges(HISTORY_LIMIT),
+    (res) => {
+      gen.current++;
+      setBusy(false);
+      setOlderErr(false);
+      const all: MemoryChange[] = isOk(res) ? (res.changes ?? []) : [];
+      setNext(isOk(res) ? (res.next ?? "") : "");
+      setState({
+        changes: all,
+        capped: isOk(res) && !!res.next,
+        err: isOk(res) ? "" : errText(res.error),
+      });
+    },
+    [version],
+  );
   const loadOlder = useCallback(async () => {
     const g = gen.current;
     setBusy(true);
     setOlderErr(false);
-    const res = await api(`api/agents/memory/entries/changes?limit=${HISTORY_LIMIT}&before=${encodeURIComponent(next)}`).catch(
-      () => ({ error: true }),
-    );
+    const res = await getMemoryChanges(HISTORY_LIMIT, next).catch(() => null);
     if (g !== gen.current) return;
     setBusy(false);
-    if (res?.error) return setOlderErr(true);
+    if (!isOk(res)) return setOlderErr(true);
     const older: MemoryChange[] = res?.changes ?? [];
     setNext(res?.next ?? "");
     setState((prev) => {
@@ -91,10 +90,14 @@ export function MemoryHistory({
   target,
   data,
   onOpenChanges,
+  labelledBy,
 }: {
   target: HistoryTarget;
   data: AllChanges;
   onOpenChanges?: () => void;
+  /** The id of a heading that already names this section (a disclosure's toggle): the section's
+   *  own title is then left out instead of saying the same words twice. */
+  labelledBy?: string;
 }) {
   const tr = useT();
   const [sel, setSel] = useState("");
@@ -116,8 +119,8 @@ export function MemoryHistory({
     c.authorKind === "member" ? tr("mem.af_by_member") : `${c.authorKind} · ${c.authorSession}`;
 
   return (
-    <section className="mem-md-history" aria-labelledby="mem-md-history-h">
-      <h5 id="mem-md-history-h">{tr("mem.md_hist_title")}</h5>
+    <section className="mem-md-history" aria-labelledby={labelledBy ?? "mem-md-history-h"}>
+      {!labelledBy && <h5 id="mem-md-history-h">{tr("mem.md_hist_title")}</h5>}
       {err && <p className="mem-warn">{err}</p>}
       {capped && <p className="muted ds-hint">{tr("mem.md_hist_capped", { n: data.changes?.length ?? 0 })}</p>}
       {olderErr && <p className="mem-warn">{tr("mem.md_hist_more_failed")}</p>}
@@ -131,7 +134,7 @@ export function MemoryHistory({
             <li key={c.commit}>
               <button
                 type="button"
-                className={"mem-snap" + (c.commit === sel ? " active" : "")}
+                className={"mem-snap" + (c.commit === sel ? " mem-snap--active" : "")}
                 aria-pressed={c.commit === sel}
                 onClick={() => setSel(c.commit === sel ? "" : c.commit)}
               >

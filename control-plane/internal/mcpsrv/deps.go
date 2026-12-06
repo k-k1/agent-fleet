@@ -31,6 +31,15 @@ import (
 
 // CP is everything mcpsrv needs from the control plane. The implementation is
 // control-plane/mcp_wiring.go's adapter over *manager.
+// MemoRef is a memo's typed reference as a tool call carries it: the fields before validation,
+// which the memo core does the same for every face.
+type MemoRef struct{ Provider, Key, URL string }
+
+// MemoRecipe is the run recipe a tool call asks for (agentKind, model, effort, route). On a create
+// an empty string is no field; on an update nil leaves a field and "" clears it. The memo core
+// validates it for every face.
+type MemoRecipe struct{ AgentKind, Model, Effort, Route *string }
+
 type CP interface {
 	// --- Data ------------------------------------------------------------------
 	// Store is the CP metadata store. mcpsrv reads PATs, identities, memberships,
@@ -105,10 +114,30 @@ type CP interface {
 	// ProvidedRouteErr is the create paths' pre-wake refusal of a provided route the member
 	// cannot use now (ADR 0129 D3); nil for every other route and for a usable one.
 	ProvidedRouteErr(ctx context.Context, membershipID, route string) error
+	// RoutePolicyErr is the credential policy's refusal of a create (ADR 0138 D12): its explicit
+	// route ("" for none, which the Agent judges) and, for a restricted member, an Agent at rt
+	// that does not enforce the policy. kind is the create's kind; one that runs no model is not
+	// judged.
+	RoutePolicyErr(ctx context.Context, mv store.MembershipView, rt runtime.Runtime, kind, route string) error
+	// HiddenKinds is the set of harnesses the tenant's credential policy forbids altogether
+	// (ADR 0138 D10a), which the tool texts leave out (#4241). An error means it cannot be read.
+	HiddenKinds(ctx context.Context, tenantID string) (map[string]bool, error)
+	// AllowedRoutes is, per harness, the routes the tenant's effective policy allows (the tenant
+	// view's owners[].allowed), for create_session's route text (#4323).
+	AllowedRoutes(ctx context.Context, tenantID string) (map[string][]string, error)
 	MemoList(ctx context.Context, membershipID string) (any, error)
-	MemoCreate(ctx context.Context, mv store.MembershipView, repo, category, kind, body, refPath string) (any, error)
-	MemoUpdate(ctx context.Context, membershipID, id string, repo, category, body, refPath *string, position *int) (any, error)
+	// MemoCreate's connection is the authenticated connection id, recorded as the producer.
+	// ref is the typed reference of a create (nil for none). An update's ref is three-way: nil
+	// leaves the reference, an empty MemoRef clears it, a full one sets it. after is the
+	// prerequisites (ids or reference keys of the same queue); on an update nil leaves them and an
+	// empty list clears them. startAfter is the start time (RFC 3339 with an offset); on an update
+	// nil leaves it and "" clears it. recipe is the run recipe (agent, model, effort, route).
+	// runNext marks the message the create adds to run next; an update has no such argument.
+	MemoCreate(ctx context.Context, mv store.MembershipView, connection, repo, category, kind, body, refPath string, ref *MemoRef, after []string, startAfter string, recipe MemoRecipe, runNext bool) (any, error)
+	MemoUpdate(ctx context.Context, membershipID, id string, repo, category, body, refPath *string, position *int, ref *MemoRef, after *[]string, startAfter *string, recipe MemoRecipe) (any, error)
 	MemoFlush(ctx context.Context, rt runtime.Runtime, membershipID, sessionName string, ids []string) (map[string]any, error)
+	// MemoDelete is delete_memo through the shared core, which refuses a message in a queue.
+	MemoDelete(ctx context.Context, membershipID, id string) error
 
 	// --- Policy and primary sources (a copy becomes a second source of truth) ---
 	// ScopeRank is the PAT scope ladder (pat.go). Taken from the CP because a tier

@@ -22,6 +22,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/opencode"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistants"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/modelfallback"
@@ -457,7 +459,27 @@ var assistantModelRules = map[string]func(v visibility) string{
 		return recommendedCatalogModel(v.ids(session.KindOpencode, opencode.Models()), modelfallback.ChatOpencodeGo,
 			v.model(session.KindOpencode, defaultOpencodeChatModel))
 	},
-	session.KindAgy: func(v visibility) string { return agyNamedModel(v, defaultAgyChatModel) },
+	session.KindAgy: agyChatDefault,
+}
+
+// agyChatDefault is agy's chat recommendation: defaultAgyChatModel or its family's newest row
+// (agyNamedModel). When agy has retired the whole family — 1.5.21 dropped Gemini 3.8 Flash
+// (#5655) — it is the cheapest priced listed model at the default's effort, the property the
+// pin was chosen for (quota-cheapest), rather than agy's own default, which may be an expensive
+// or quota-exhausted model. Without prices it stays "" (the CLI default), as before.
+func agyChatDefault(v visibility) string {
+	all := agyModels()
+	if m := agyNamedModelIn(v, all, defaultAgyChatModel); m != "" {
+		return m
+	}
+	effort := effortRank(defaultAgyChatModel)
+	var ids []string
+	for _, c := range v.list(session.KindAgy, all) {
+		if agyEffortRank(c) == effort {
+			ids = append(ids, c.ID)
+		}
+	}
+	return cheapestListedModel(session.KindAgy, ids)
 }
 
 // ResolveChatModel applies an agent-specific default only when the assistant did not
@@ -504,16 +526,27 @@ func chatModel(c *ChatConversation) string {
 // contract implemented here is what the settings screen promises ("If priority falls back to
 // another CLI, that CLI uses its row's model"). A provider only has to pass its own kind.
 func chatModelFor(c *ChatConversation, kind string) string {
-	if c.modelOverride != "" && kind == session.KindClaude {
+	if c.modelOverride != "" && usesDeploymentChatModel(kind) {
 		return c.modelOverride // the auto-turn model is claude's alone
 	}
 	if c.Agent != "" && kind != c.Agent {
 		return ResolveChatModel(kind, "")
 	}
-	if kind == session.KindClaude {
+	if usesDeploymentChatModel(kind) {
 		return chatModel(c) // keep the historical AF_CHAT_MODEL default
 	}
 	return c.Model // empty = leave it to that CLI's own default (pass no --model)
+}
+
+// usesDeploymentChatModel reports whether kind runs the assistant chat on the deployment-wide
+// chat model (claude): its auto turns may override the model and its default is AF_CHAT_MODEL.
+func usesDeploymentChatModel(kind string) bool {
+	if a, ok := agentreg.Lookup(kind); ok {
+		if d, ok := a.(agents.ChatModelDefaulter); ok {
+			return d.UsesDeploymentChatModel()
+		}
+	}
+	return false
 }
 
 // chatTimeout bounds a single CLI turn so a hung process can't wedge the request.

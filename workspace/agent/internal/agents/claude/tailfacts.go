@@ -9,17 +9,16 @@ package claude
 import (
 	"encoding/json"
 	"os"
-	"strings"
 	"sync"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 )
 
-// lastSayMax caps the utterance in RUNES, here rather than in the Console: a card shows one
-// ellipsized line whatever the number, so anything longer is payload nobody reads, on every
-// poll, for every session. 120 fills a wide card and truncates a narrow one.
-const lastSayMax = 120
+// lastSayMax caps the utterance in runes (agents.SayMax).
+const lastSayMax = agents.SayMax
 
-// TokenSpendMax caps the trend at the newest N turns, for the same reason: the card draws a
+// TokenSpendMax caps the trend at the newest N turns, for the same reason as agents.SayMax: the card draws a
 // sparkline about 120px wide, so more points than this are pixels nobody can tell apart —
 // paid for per session, per poll. The Console needs two to draw anything at all.
 const TokenSpendMax = 24
@@ -238,10 +237,4 @@ func tailLines(p string) (lines [][]byte, truncated bool) {
 // whitespace — the paragraph breaks and the indentation of a Markdown answer included —
 // becomes one space, and the result is capped at lastSayMax runes. Runes, not bytes: cutting
 // a Japanese answer mid-codepoint would emit invalid UTF-8 onto the wire.
-func LastSayLine(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if r := []rune(s); len(r) > lastSayMax {
-		return strings.TrimRight(string(r[:lastSayMax]), " ") + "…"
-	}
-	return s
-}
+func LastSayLine(s string) string { return agents.SayLine(s) }

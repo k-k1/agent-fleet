@@ -12,6 +12,320 @@
 <https://github.com/k-k1/agent-fleet/issues>（不具合と要望の管理先）へリンクしています。
 
 ---
+## [0.55.0](0.55.0.ja.md) — 2026-12-06
+
+**CLI ピン** — Claude Code 2.1.337 / OpenCode 2.4.5 / Codex 0.174.0 / Copilot 1.0.121 / Antigravity 1.5.25 / Cursor 2026.12.04-3564be9 / Kiro 3.8.2
+
+**New / Improved**
+
+- **[ウォッチ]** GitHub の Issue（`issue.closed`・`issue.reopened`・`issue.labeled`）と Jira のチケット（`jira.status.changed`・`jira.resolved`・`PROJ-12:done`）をウォッチ ([#5801](https://github.com/k-k1/agent-fleet/issues/5801), [#5840](https://github.com/k-k1/agent-fleet/issues/5840))
+- **[ECS]** AWS CloudShell から `install-ecs.sh pause`・`resume`・`teardown`。`--yes` なしの `pause`・`teardown` は計画だけ、ターミナルでは削除の前にドメイン名を入力 ([#5931](https://github.com/k-k1/agent-fleet/issues/5931))
+- **[ECS]** 削除で NAT の Elastic IP を残す（`--release-nat-eip` か質問に「いいえ」で解放）。`install-ecs.sh` で作り直すと、空いていればその IP を使い直す ([#5878](https://github.com/k-k1/agent-fleet/issues/5878), [#5982](https://github.com/k-k1/agent-fleet/issues/5982))
+- **[Console]** Docker Compose でもアカウントメニューに動いているリリース。リリースのビルドはコミットも示す ([#5812](https://github.com/k-k1/agent-fleet/issues/5812))
+- **[配備]** `standup.sh`・`release-ecr.sh`・エンジンのイメージの手順・CloudShell のインストーラは ECR のログインを `~/.docker/config.json` に残さない ([#5879](https://github.com/k-k1/agent-fleet/issues/5879), [#5940](https://github.com/k-k1/agent-fleet/issues/5940))
+- **[Console]** 日本語のラベルを 1 つの用語集にそろえ、利用ガイドを一貫した書き方に改めた ([#5839](https://github.com/k-k1/agent-fleet/issues/5839), [#5842](https://github.com/k-k1/agent-fleet/issues/5842))
+- **[ワークスペース]** AWS CLI 2.43.3
+
+**Fixed**
+
+- **[codex]** Codex 0.173 のセッションが Agent Fleet のツールなしで始まっていた。Agent Fleet の MCP サーバーの起動に失敗したら、動いているマネージドのセッションと親に知らせる ([#5803](https://github.com/k-k1/agent-fleet/issues/5803), [#5835](https://github.com/k-k1/agent-fleet/issues/5835))
+- **[ウォッチ]** 状態の一時的な読み取り失敗でウォッチとタイマーが消えない。新しいタグのウォッチがタグを隠さない。知らせていないウォッチのせいで組み込みの PR の通知（チェックの失敗、準備完了）が落ちない ([#5819](https://github.com/k-k1/agent-fleet/issues/5819), [#5924](https://github.com/k-k1/agent-fleet/issues/5924), [#5958](https://github.com/k-k1/agent-fleet/issues/5958), [#5980](https://github.com/k-k1/agent-fleet/issues/5980), [#5983](https://github.com/k-k1/agent-fleet/issues/5983))
+- **[起動導線]** 保存した既定のモデル経路が反映される前に起動を送らない ([#5953](https://github.com/k-k1/agent-fleet/issues/5953))
+- **[MCP]** 一時的な読み取り失敗でその日の MCP 呼び出し数が空にならない ([#5788](https://github.com/k-k1/agent-fleet/issues/5788))
+- **[compose]** `backup.sh`・`restore.sh` は `.env` をデータとして読む。`update.sh` は運用者が設定した `COMPOSE_FILE` を記録済みのファイルの一覧より優先。`restore.sh` が大きなアーカイブで 141 で止まらない ([#5815](https://github.com/k-k1/agent-fleet/issues/5815), [#5817](https://github.com/k-k1/agent-fleet/issues/5817), [#5923](https://github.com/k-k1/agent-fleet/issues/5923), [#5935](https://github.com/k-k1/agent-fleet/issues/5935), [#5828](https://github.com/k-k1/agent-fleet/issues/5828))
+- **[ECS]** 削除は Control Plane のタスクが止まるのを待つ（確かめられなければ再実行を促す）。retain では `--purge-retained` が以前の削除で残ったファイルシステムも消す。`install-ecs.sh` のアップグレードで「No such file」を出さない ([#5875](https://github.com/k-k1/agent-fleet/issues/5875), [#5877](https://github.com/k-k1/agent-fleet/issues/5877), [#5874](https://github.com/k-k1/agent-fleet/issues/5874))
+- **[ecs-ec2]** スロットに送るホームのコマンドに制限時間。遅れて届いたら何もしない ([#5648](https://github.com/k-k1/agent-fleet/issues/5648))
+
+## [0.54.0](0.54.0.ja.md) — 2026-12-04
+
+**CLI ピン** — Claude Code 2.1.336 / OpenCode 2.4.4 / Codex 0.173.0 / Copilot 1.0.120 / Antigravity 1.5.23
+
+**New / Improved**
+
+- **[配備]** `install-ecs.sh` が AWS CloudShell から ECS と ec2-single を作成・アップグレード。`standup.sh --params-dir` で ECS の初回構築を例のファイルから始められる ([#5782](https://github.com/k-k1/agent-fleet/issues/5782), [#5787](https://github.com/k-k1/agent-fleet/issues/5787), [#5743](https://github.com/k-k1/agent-fleet/issues/5743))
+- **[compose]** Linux では `install-compose.sh` が `.env` を書く。`./update.sh` で 1 コマンドのアップグレード（バックアップ、`--dry-run`） ([#5786](https://github.com/k-k1/agent-fleet/issues/5786), [#5785](https://github.com/k-k1/agent-fleet/issues/5785))
+- **[配備]** 新しいリリースが出ると配備管理者に Console で通知（管理 → 配備全体 → 新リリースの通知） ([#5784](https://github.com/k-k1/agent-fleet/issues/5784))
+- **[mcp]** 設定 → ワークスペースに日ごと・サーバーごとの MCP 呼び出し数、テナント設定 → 運用に全メンバー分。OAuth のサーバーにメンバーごとの 1 日の呼び出し上限 ([#5629](https://github.com/k-k1/agent-fleet/issues/5629), [#5630](https://github.com/k-k1/agent-fleet/issues/5630), [#5631](https://github.com/k-k1/agent-fleet/issues/5631))
+- **[ターミナル]** カードにコマンド・フォルダまたは SSM のプロファイルと最終使用。シェルと SSM ログインを複製 ([#5773](https://github.com/k-k1/agent-fleet/issues/5773), [#5772](https://github.com/k-k1/agent-fleet/issues/5772))
+- **[claude]** コンテキストのゲージが約 40 万トークンの自動圧縮に追従。設定をオフにすると圧縮点は約 100 万トークンに戻る ([#5770](https://github.com/k-k1/agent-fleet/issues/5770))
+- **[セッション]** 上限で締めくくった Claude のターンも再開を予約。届かなかった再開はすぐには予約し直さない ([#5691](https://github.com/k-k1/agent-fleet/issues/5691), [#5693](https://github.com/k-k1/agent-fleet/issues/5693), [#5806](https://github.com/k-k1/agent-fleet/issues/5806))
+- **[PR フィードバック]** 新しいリンクを最初に読む前に閉じた PR、再オープン後にまた閉じた PR を通知 ([#5658](https://github.com/k-k1/agent-fleet/issues/5658), [#5713](https://github.com/k-k1/agent-fleet/issues/5713))
+- **[oauth]** Bitbucket・Jira のトークン交換の失敗を、プロバイダーのエラーとともにログに記録 ([#4976](https://github.com/k-k1/agent-fleet/issues/4976), [#5704](https://github.com/k-k1/agent-fleet/issues/5704))
+- **[ワークスペース]** 共有のホームで、セッション一覧と記憶のスナップショットが読むファイルを削減 ([#5751](https://github.com/k-k1/agent-fleet/issues/5751), [#5752](https://github.com/k-k1/agent-fleet/issues/5752))
+- **[イメージ]** AWS CLI 2.43.2、GitHub CLI 2.106.1、mcp-grafana 2.5.0、Chromium 156.0.8078.129。gitleaks と npm の tar を修正。DOMPurify 3.5.1 ([#5680](https://github.com/k-k1/agent-fleet/issues/5680), [#5681](https://github.com/k-k1/agent-fleet/issues/5681))
+
+**Fixed**
+
+- **[メモの自動実行]** 止まった実行が「不明」のまま枠を占めない。実行履歴で「終了」 ([#5816](https://github.com/k-k1/agent-fleet/issues/5816))
+- **[セッション]** アーカイブしたセッションは開始できない。アーカイブ・移動・開始と重なった復元はその旨を伝える。ごみ箱の削除が復元と競合しない ([#5590](https://github.com/k-k1/agent-fleet/issues/5590), [#5718](https://github.com/k-k1/agent-fleet/issues/5718), [#5414](https://github.com/k-k1/agent-fleet/issues/5414))
+- **[稼働中]** 一括アーカイブのダイアログで、別のタブで復元したセッションを表示し続ける ([#5607](https://github.com/k-k1/agent-fleet/issues/5607), [#5702](https://github.com/k-k1/agent-fleet/issues/5702))
+- **[muse]** カードにそのターンの本当の回答。**[agy]** 再開はチャットに出ているモデルを使う ([#5535](https://github.com/k-k1/agent-fleet/issues/5535), [#5722](https://github.com/k-k1/agent-fleet/issues/5722), [#5538](https://github.com/k-k1/agent-fleet/issues/5538))
+- **[メモ]** 答えが失われた送信の再送は、その間に消したメモを除く。実行の回答の読み取りがワークスペースのアップグレードで壊れない ([#5024](https://github.com/k-k1/agent-fleet/issues/5024), [#5415](https://github.com/k-k1/agent-fleet/issues/5415), [#5728](https://github.com/k-k1/agent-fleet/issues/5728))
+- **[セッション]** シンボリックリンク経由のセッションは作業コピーの下に。親の分からない worktree のファイルもリポジトリを選んでキューへ。遅れた起動が新しい下書きを消さない。スクリーンリーダーにツリーの階層 ([#5267](https://github.com/k-k1/agent-fleet/issues/5267), [#5612](https://github.com/k-k1/agent-fleet/issues/5612), [#5604](https://github.com/k-k1/agent-fleet/issues/5604), [#5622](https://github.com/k-k1/agent-fleet/issues/5622), [#5679](https://github.com/k-k1/agent-fleet/issues/5679))
+- **[compose]** 自前のプロキシの配備で `backup.sh` が動いているデータベースをアーカイブしない ([#5767](https://github.com/k-k1/agent-fleet/issues/5767))
+- **[worktree]** 読み取り中に git のメタデータが変わった作業コピーを誤って置かない。断った共有は確認できなかったと伝える ([#5615](https://github.com/k-k1/agent-fleet/issues/5615), [#5616](https://github.com/k-k1/agent-fleet/issues/5616), [#5489](https://github.com/k-k1/agent-fleet/issues/5489))
+
+## [0.53.0](0.53.0.ja.md) — 2026-12-02
+
+**CLI ピン** — Claude Code 2.1.334 / OpenCode 2.4.3 / Copilot 1.0.118 / Antigravity 1.5.21 / Cursor 2026.12.01-2cce722 / Kiro 3.8.1 / rtk 1.3.0
+
+**New / Improved**
+
+- **[claude]** テレメトリのゲート変数を付けずに起動し、MCP のスキルと Remote Control が使える。利用状況のテレメトリは `AF_WS_CLAUDE_KEEP_TELEMETRY_GATES=1` で止める（アップグレード手順） ([#5632](https://github.com/k-k1/agent-fleet/issues/5632))
+- **[使用量]** 設定 > サブスク使用量が、アカウントごとの上限の枠を時間に沿って描く（リセットの印、呼び名、予測） ([#5626](https://github.com/k-k1/agent-fleet/issues/5626), [#5662](https://github.com/k-k1/agent-fleet/issues/5662))
+- **[セッション]** リポジトリの見出しとセッションのメニューから、ワークツリーの停止中セッションをアーカイブ ([#5354](https://github.com/k-k1/agent-fleet/issues/5354))
+- **[スペース]** 開始画面の「場所」からスペースを削除。子のスペースは親の下に入れ子表示 ([#5120](https://github.com/k-k1/agent-fleet/issues/5120), [#5620](https://github.com/k-k1/agent-fleet/issues/5620))
+- **[aws]** ワークスペースバーのポップオーバーで SSO プロファイルごとに「コンソールを開く」 ([#5569](https://github.com/k-k1/agent-fleet/issues/5569))
+- **[セッション]** Muse と Antigravity のカードに最後の回答、モデル、経過時間 ([#5355](https://github.com/k-k1/agent-fleet/issues/5355))
+- **[mcp]** 運用 MCP の `create_session` に `space` を追加 ([#5220](https://github.com/k-k1/agent-fleet/issues/5220))
+- **[agy]** Error ID 行付き・閉じられる通知の下の上限バナーを認識。固定モデルを Gemini 3.8 Flash から移し、廃止された固定モデルから切り替え ([#5379](https://github.com/k-k1/agent-fleet/issues/5379), [#5528](https://github.com/k-k1/agent-fleet/issues/5528), [#5572](https://github.com/k-k1/agent-fleet/issues/5572), [#5655](https://github.com/k-k1/agent-fleet/issues/5655), [#5663](https://github.com/k-k1/agent-fleet/issues/5663))
+- **[codex]** 「既定」の起動に、Codex の設定から引き継ぐモデルと推論の強さを表示 ([#4590](https://github.com/k-k1/agent-fleet/issues/4590))
+- **[ミラー]** ループバックのリンクの通常クリックで軽量プレビュー、画像のパスはライトボックス（ない画面ではファイルのペイン） ([#5524](https://github.com/k-k1/agent-fleet/issues/5524), [#5525](https://github.com/k-k1/agent-fleet/issues/5525))
+- **[mcp]** Google Workspace プリセットの定義で確認カードをオン。カードは引数の説明をやめ、太字とコードを描く。配布した定義の egress 警告をメンバーに出さない ([#5552](https://github.com/k-k1/agent-fleet/issues/5552), [#5554](https://github.com/k-k1/agent-fleet/issues/5554), [#5555](https://github.com/k-k1/agent-fleet/issues/5555))
+- **[作業項目]** 保持した PR リンクを、PR フィードバックのオン・オフに関係なく順番に読む ([#5053](https://github.com/k-k1/agent-fleet/issues/5053))
+- **[監査]** 検索がログ全体に及ぶ ([#5256](https://github.com/k-k1/agent-fleet/issues/5256))
+- **[ワークスペース]** AWS CLI 2.43.1、Confluence CLI 2.31.4。全モジュールとイメージを Go 1.27.4 に ([#5136](https://github.com/k-k1/agent-fleet/issues/5136))
+
+**Fixed**
+
+- **[ecs-ec2]** スロットのその場の再起動でマウントされなかったホームを再マウント ([#5255](https://github.com/k-k1/agent-fleet/issues/5255))
+- **[ワークツリー]** 削除で停止中のセッションを先にアーカイブしない。「終わった実行を片付ける」は独自の作業がない worktree を候補に出し、未確認のものは残す。作業コピーのないリポジトリの worktree の削除は拒否 ([#5606](https://github.com/k-k1/agent-fleet/issues/5606), [#5596](https://github.com/k-k1/agent-fleet/issues/5596), [#5566](https://github.com/k-k1/agent-fleet/issues/5566))
+- **[ワークツリー]** リポジトリの一覧とセッションカードで worktree の親を同じ規則に（`@` のクローン、外にあるメインのコピー、bare リポジトリ） ([#5200](https://github.com/k-k1/agent-fleet/issues/5200), [#5229](https://github.com/k-k1/agent-fleet/issues/5229), [#5239](https://github.com/k-k1/agent-fleet/issues/5239), [#5562](https://github.com/k-k1/agent-fleet/issues/5562), [#5565](https://github.com/k-k1/agent-fleet/issues/5565), [#5568](https://github.com/k-k1/agent-fleet/issues/5568))
+- **[スペース]** 作成中の同時開始を防止、開始フォルダをスペース内に限定、名前の変更で一覧の位置が変わらない、リンクした `~/spaces` を二重計上しない ([#5577](https://github.com/k-k1/agent-fleet/issues/5577), [#5108](https://github.com/k-k1/agent-fleet/issues/5108), [#5104](https://github.com/k-k1/agent-fleet/issues/5104), [#5242](https://github.com/k-k1/agent-fleet/issues/5242))
+- **[セッション]** 通知が書きかけの入力を尊重。確認を失った Muse のターンは未確認として報告 ([#5488](https://github.com/k-k1/agent-fleet/issues/5488), [#5025](https://github.com/k-k1/agent-fleet/issues/5025))
+- **[開始画面]** 遅れた起動が新しい下書きを消さない、引き継ぎはスコープ切替で停止、開始ボタンの折り返し、タッチの余白 ([#5243](https://github.com/k-k1/agent-fleet/issues/5243), [#5579](https://github.com/k-k1/agent-fleet/issues/5579), [#5254](https://github.com/k-k1/agent-fleet/issues/5254), [#5187](https://github.com/k-k1/agent-fleet/issues/5187), [#5196](https://github.com/k-k1/agent-fleet/issues/5196), [#5409](https://github.com/k-k1/agent-fleet/issues/5409))
+- **[console]** 設定の読み込みが保存と重なっても新しい設定を上書きしない。既存ブランチで続けるボタンを開始ボタンと同じ条件にした ([#5157](https://github.com/k-k1/agent-fleet/issues/5157))
+- **[console]** 古い一覧での折りたたみを無効に。Chrome の自動入力ポップアップを抑止 ([#5161](https://github.com/k-k1/agent-fleet/issues/5161), [#5123](https://github.com/k-k1/agent-fleet/issues/5123))
+- **[opencode]** カスタムエンドポイントのみの serve が遅れた「オフ」に従う ([#4980](https://github.com/k-k1/agent-fleet/issues/4980))
+- **[セキュリティ]** 改行で `=` と離れたシークレット名を隠す。キューのファイルのパスを引用 ([#4989](https://github.com/k-k1/agent-fleet/issues/4989), [#5014](https://github.com/k-k1/agent-fleet/issues/5014))
+
+## [0.52.0](0.52.0.ja.md) — 2026-11-29
+
+**CLI ピン** — Copilot 1.0.117 / Antigravity 1.5.20
+
+**New / Improved**
+
+- **[MCP]** 配布する OAuth サーバーの確認カードを Console に表示。引数の表とサーバーの文面の翻訳つき。Claude Code・OpenCode が対象 ([#5174](https://github.com/k-k1/agent-fleet/issues/5174), [#5449](https://github.com/k-k1/agent-fleet/issues/5449), [#5451](https://github.com/k-k1/agent-fleet/issues/5451))
+- **[MCP]** Google Workspace プリセット: 1 つのクライアントで配布し、メンバーは 1 回のサインインで使う。管理者向けに Google の規約のガイド ([#5175](https://github.com/k-k1/agent-fleet/issues/5175), [#5177](https://github.com/k-k1/agent-fleet/issues/5177), [#5426](https://github.com/k-k1/agent-fleet/issues/5426))
+- **[MCP]** 共有サインインごとに 1 枚のカード。グループに名前を付けられ、付与済みのスコープは 1 行に 1 つ ([#5448](https://github.com/k-k1/agent-fleet/issues/5448), [#5474](https://github.com/k-k1/agent-fleet/issues/5474), [#5473](https://github.com/k-k1/agent-fleet/issues/5473))
+- **[メモ]** 管理者が決めるメンバーごとの自動実行の上限を「自動実行」ビューに表示 ([#5361](https://github.com/k-k1/agent-fleet/issues/5361))
+- **[セッション]** 稼働中のビューで自動実行のカテゴリごとの見出しと、リポジトリの見出しの「起動」分割ボタン ([#5286](https://github.com/k-k1/agent-fleet/issues/5286), [#5356](https://github.com/k-k1/agent-fleet/issues/5356))
+- **[スケジュール]** 行のメニューから送信先を開き、送信先の状態をバッジ表示、引き継ぎ先への付け替え ([#5462](https://github.com/k-k1/agent-fleet/issues/5462), [#5463](https://github.com/k-k1/agent-fleet/issues/5463), [#5298](https://github.com/k-k1/agent-fleet/issues/5298))
+- **[ミラー]** PR のウォッチにタイトルと CI・マージの状態、ウォッチとバックグラウンドコマンドのパネルを畳める ([#5454](https://github.com/k-k1/agent-fleet/issues/5454), [#5455](https://github.com/k-k1/agent-fleet/issues/5455))
+- **[セッション]** 別の子の作業コピーで子を起動 ([#5453](https://github.com/k-k1/agent-fleet/issues/5453))
+- **[作業項目]** PR を取り直すと行・セッション一覧・ウォッチも更新、CI 実行中は詳細が自動で取り直す ([#5501](https://github.com/k-k1/agent-fleet/issues/5501), [#5502](https://github.com/k-k1/agent-fleet/issues/5502), [#5503](https://github.com/k-k1/agent-fleet/issues/5503), [#5504](https://github.com/k-k1/agent-fleet/issues/5504), [#5505](https://github.com/k-k1/agent-fleet/issues/5505), [#5514](https://github.com/k-k1/agent-fleet/issues/5514))
+- **[課題管理]** Jira の作業タイプのアイコン、GitHub の「進行中」「レビュー中」 ([#5363](https://github.com/k-k1/agent-fleet/issues/5363), [#5359](https://github.com/k-k1/agent-fleet/issues/5359))
+- **[agy]** ミラーでコマンド・ファイルの読み取り・MCP の呼び出しを名前付きで表示、フィードバックのアンケートを既定でオフ ([#5335](https://github.com/k-k1/agent-fleet/issues/5335), [#5496](https://github.com/k-k1/agent-fleet/issues/5496), [#5340](https://github.com/k-k1/agent-fleet/issues/5340))
+- **[起動導線]** 起動後に添付のアップロードが失敗しても最初のメッセージを保留し、送り直せる ([#5279](https://github.com/k-k1/agent-fleet/issues/5279), [#5368](https://github.com/k-k1/agent-fleet/issues/5368), [#5375](https://github.com/k-k1/agent-fleet/issues/5375))
+- **[ミラー]** Codex の Code Mode からの AWS 実行をそのターンに表示 ([#5337](https://github.com/k-k1/agent-fleet/issues/5337))
+- **[セッション]** 1 つだけのアーカイブも確認、ごみ箱のシェルが端末の履歴を保持 ([#5357](https://github.com/k-k1/agent-fleet/issues/5357), [#5122](https://github.com/k-k1/agent-fleet/issues/5122), [#5374](https://github.com/k-k1/agent-fleet/issues/5374))
+- **[ワークスペース]** AWS CLI 2.42.5、Chromium 156.0.8078.114 に更新。ビルド時に Debian のセキュリティ更新を適用し、脆弱性のある Go モジュールを更新 ([#4959](https://github.com/k-k1/agent-fleet/issues/4959), [#5376](https://github.com/k-k1/agent-fleet/issues/5376))
+- **[ガイド]** 停止・再開、引き継ぎ、起動画面の「詳細」の説明を日英で改善 ([#5328](https://github.com/k-k1/agent-fleet/issues/5328), [#5422](https://github.com/k-k1/agent-fleet/issues/5422))
+
+**Fixed**
+
+- **[メモ]** 立ち直った前提でメモが動き、「完了を確認」、失敗した自動実行のターンを記録して通知 ([#5343](https://github.com/k-k1/agent-fleet/issues/5343), [#5339](https://github.com/k-k1/agent-fleet/issues/5339))
+- **[agy]** 失敗したターンをエラー付きで報告、ターミナル（CLI）で利用上限に達したら制限解除を待つ ([#5382](https://github.com/k-k1/agent-fleet/issues/5382), [#5379](https://github.com/k-k1/agent-fleet/issues/5379))
+- **[使用量]** アーカイブで利用上限後の自動再開の予約を取り消す ([#5461](https://github.com/k-k1/agent-fleet/issues/5461))
+- **[メモ]** 起動直後の Claude Code のターミナル（CLI）のセッションへのメモ送信を確認 ([#5285](https://github.com/k-k1/agent-fleet/issues/5285))
+- **[Codex]** 起動時の推論の強さに「設定に従う」、リポジトリごとの選択を再び記憶 ([#5338](https://github.com/k-k1/agent-fleet/issues/5338))
+- **[MCP]** 無効な Google API や足りないスコープの理由を表示、追加の権限はそのサーバーの行だけ ([#5445](https://github.com/k-k1/agent-fleet/issues/5445), [#5498](https://github.com/k-k1/agent-fleet/issues/5498), [#5508](https://github.com/k-k1/agent-fleet/issues/5508), [#5447](https://github.com/k-k1/agent-fleet/issues/5447))
+- **[MCP]** 中継の呼び出しが止まらない、agy の確認が必要な呼び出しはすぐ終わる、issuer の末尾スラッシュの違いでも OAuth クライアントを再利用 ([#5446](https://github.com/k-k1/agent-fleet/issues/5446), [#5486](https://github.com/k-k1/agent-fleet/issues/5486), [#5274](https://github.com/k-k1/agent-fleet/issues/5274))
+- **[スペース]** 削除の途中失敗を元に戻し、復元のやり直しを安全に、作り直しの失敗時は復元を案内 ([#5122](https://github.com/k-k1/agent-fleet/issues/5122), [#5346](https://github.com/k-k1/agent-fleet/issues/5346))
+- **[ターミナル]** 終了間際のセッションに接続しても素のシェルを起動しない、同じ 1 秒に終わったターンの通知を分ける ([#5304](https://github.com/k-k1/agent-fleet/issues/5304), [#5384](https://github.com/k-k1/agent-fleet/issues/5384))
+- **[Console]** タイマーのウォッチは設定のタイムゾーン、自分からの共有だけでも共有セッションのビューが空白にならない ([#5324](https://github.com/k-k1/agent-fleet/issues/5324), [#5424](https://github.com/k-k1/agent-fleet/issues/5424))
+- **[Console]** 質問の選択肢のコントラスト、セッションのカードのボタン、メニューのフォーカス ([#4835](https://github.com/k-k1/agent-fleet/issues/4835), [#5160](https://github.com/k-k1/agent-fleet/issues/5160), [#5103](https://github.com/k-k1/agent-fleet/issues/5103))
+
+## [0.51.0](0.51.0.ja.md) — 2026-11-27
+
+**CLI ピン** — OpenCode 2.4.2 / Copilot 1.0.116 / Antigravity 1.5.18
+
+**New / Improved**
+
+- **[スペース]** 受信箱・画像スタジオ・メモの自動実行・引き継ぎ・プランレビュー・子セッションでスペースに対応 ([#5220](https://github.com/k-k1/agent-fleet/issues/5220), [#5222](https://github.com/k-k1/agent-fleet/issues/5222), [#5223](https://github.com/k-k1/agent-fleet/issues/5223), [#5232](https://github.com/k-k1/agent-fleet/issues/5232))
+- **[メモリ]** 自分のスペースでエージェントメモリのプロジェクトを共有 ([#5221](https://github.com/k-k1/agent-fleet/issues/5221))
+- **[MCP]** 配布する HTTPS サーバーのスコープ指定とサインイン共有、Google Workspace の OAuth 互換性 ([#5173](https://github.com/k-k1/agent-fleet/issues/5173), [#5175](https://github.com/k-k1/agent-fleet/issues/5175))
+- **[Bedrock]** 従来のデプロイ設定なしで AWS プロファイルを Claude Code・OpenCode の Bedrock 経路に利用可能 ([#3282](https://github.com/k-k1/agent-fleet/issues/3282))
+- **[セッション]** 24 時間以内に停止したセッションをカードに表示し、古い停止や時刻不明の停止は件数で表示 ([#5155](https://github.com/k-k1/agent-fleet/issues/5155))
+- **[スケジュール]** スケジュールの詳細から再利用セッションを開く ([#5298](https://github.com/k-k1/agent-fleet/issues/5298))
+- **[ウォッチ]** GitHub と Atlassian のクラウドサービスの復旧をウォッチ ([#5204](https://github.com/k-k1/agent-fleet/issues/5204))
+- **[ミラー]** セッションのウォッチに表示名とブランチ、タイマーの予定時刻をブラウザのタイムゾーンで表示 ([#5305](https://github.com/k-k1/agent-fleet/issues/5305), [#5324](https://github.com/k-k1/agent-fleet/issues/5324))
+- **[ガイド]** 日英ガイドの検索キーワードと Console の説明を更新 ([#5064](https://github.com/k-k1/agent-fleet/issues/5064), [#5321](https://github.com/k-k1/agent-fleet/issues/5321))
+- **[ワークスペース]** 同梱ツールを更新。AWS CLI 2.42.4、GitHub CLI 2.106.0、bkt 0.41.1 ([#5211](https://github.com/k-k1/agent-fleet/issues/5211))
+
+**Fixed**
+
+- **[メモ]** 利用上限後の自動再開が動き、停止中でもエージェントを移せる。移動後も実行枠を維持 ([#5212](https://github.com/k-k1/agent-fleet/issues/5212), [#5292](https://github.com/k-k1/agent-fleet/issues/5292), [#5293](https://github.com/k-k1/agent-fleet/issues/5293))
+- **[メモ]** セッション間メッセージの配送を待ち、起動後に送信が失敗してもメモを保持 ([#5270](https://github.com/k-k1/agent-fleet/issues/5270), [#5077](https://github.com/k-k1/agent-fleet/issues/5077))
+- **[スペース]** 使用中のスペースで起動を確認し、スペースと作業コピーの削除を保護 ([#5230](https://github.com/k-k1/agent-fleet/issues/5230), [#5122](https://github.com/k-k1/agent-fleet/issues/5122))
+- **[スペース]** スペースのフォルダと目印を保護し、セッションを正しい見出しに表示 ([#5231](https://github.com/k-k1/agent-fleet/issues/5231), [#5219](https://github.com/k-k1/agent-fleet/issues/5219), [#5278](https://github.com/k-k1/agent-fleet/issues/5278))
+- **[引き継ぎ]** 受け取ったスペースの引き継ぎは新しいスペースで開始し、日本語の引き継ぎでは要約の境界を指定 ([#5233](https://github.com/k-k1/agent-fleet/issues/5233), [#5291](https://github.com/k-k1/agent-fleet/issues/5291))
+- **[プルリクエスト]** Bitbucket でマージを妨げる理由を表示し、詳細が取れない場合の確認先を案内 ([#5306](https://github.com/k-k1/agent-fleet/issues/5306))
+- **[ミラー]** ウォッチ通知をメンバーのメッセージと分け、Codex の AWS プロファイルのバッジを正しい呼び出しに表示 ([#5299](https://github.com/k-k1/agent-fleet/issues/5299), [#5295](https://github.com/k-k1/agent-fleet/issues/5295))
+- **[Docker]** Docker ワークスペースの起動操作で古い Agent のアドレスを修復 ([#5257](https://github.com/k-k1/agent-fleet/issues/5257))
+
+## [0.50.0](0.50.0.ja.md) — 2026-11-25
+
+**CLI ピン** — Claude Code 2.1.332 / OpenCode 2.4.1 / Codex 0.172.0 / Copilot 1.0.115 / Antigravity 1.5.17
+
+**New / Improved**
+
+- **[スペース]** スペース: `~/spaces` の下の新しい・既存のフォルダで始める、セッションのビューの欄、名前の変更、セッションごとごみ箱へ削除、添付を写す ([#4963](https://github.com/k-k1/agent-fleet/issues/4963), [#4965](https://github.com/k-k1/agent-fleet/issues/4965))
+- **[セッション]** 「はじめる」画面を 3 つの欄（スペース・リポジトリ・その他）に、下書きは共通。「作業を始める」は何を→場所→詳細の順 ([#4963](https://github.com/k-k1/agent-fleet/issues/4963))
+- **[ターミナル]** ターミナルのビュー: シェルは場所ごと、SSM はホストごと、「ターミナルを開始」 ([#4966](https://github.com/k-k1/agent-fleet/issues/4966), [#5169](https://github.com/k-k1/agent-fleet/issues/5169))
+- **[セッション]** 稼働中のビュー: 動いている・待っているセッションをリポジトリとスペースごとにカードで、子のセッションは親の下に折りたたみ、自動実行とスケジュールのグループは折りたたんで始まる ([#5154](https://github.com/k-k1/agent-fleet/issues/5154), [#5165](https://github.com/k-k1/agent-fleet/issues/5165))
+- **[console]** アクティビティバーのメニューでビューごとにアイコンを出す・隠す（同期）、隠したビューが待つと琥珀色の点 ([#4964](https://github.com/k-k1/agent-fleet/issues/4964))
+- **[セッション]** 実行する設定の帯: 最初のプロンプトの下でエージェント・経路・モデル、最近のモデル、起動ボタンに何を始めるか ([#5146](https://github.com/k-k1/agent-fleet/issues/5146))
+- **[メモ]** 待っているメモに「次に実行」の印、`add_memo` でも付けられる ([#5021](https://github.com/k-k1/agent-fleet/issues/5021))
+- **[スケジュール]** 「セッション一覧にも表示」: スケジュールのワークツリーのセッションをあなたのものとして並べる ([#5070](https://github.com/k-k1/agent-fleet/issues/5070))
+- **[通知]** Web Push を発生元（自動実行・スケジュール・それらが起動したセッション）ごとに止める、タイトルに発生元 ([#5081](https://github.com/k-k1/agent-fleet/issues/5081))
+- **[メモリ]** プロジェクトの文書へ昇格: 候補、変更の提案、マージ後にメモリを退かせる、lint が文書の行き先を確かめる ([#3498](https://github.com/k-k1/agent-fleet/issues/3498))
+- **[ブースト]** 月ごとのブーストの予算が効く、ブーストのカードとメンバーの詳細にメンバーごとの時間 ([#4417](https://github.com/k-k1/agent-fleet/issues/4417))
+- **[メモ]** 自動実行のビューに絞り込み欄 ([#5115](https://github.com/k-k1/agent-fleet/issues/5115))
+- **[console]** 起動のフォーム・ダイアログ・テナントの設定で、欄の説明を ⓘ へ ([#5147](https://github.com/k-k1/agent-fleet/issues/5147), [#5148](https://github.com/k-k1/agent-fleet/issues/5148))
+- **[ツールチェーン]** 製品名と配布元へのリンク、gitleaks と Session Manager プラグインの行 ([#5072](https://github.com/k-k1/agent-fleet/issues/5072), [#5068](https://github.com/k-k1/agent-fleet/issues/5068))
+- **[メモ]** 最後の回答をより遡って読み、止まっているメンバーで滞らない ([#4891](https://github.com/k-k1/agent-fleet/issues/4891))
+- **[ワークスペース]** OpenCode 2.4 に対応、ツールを更新: Chromium 156.0.8078.108 / Go 1.26.11 / AWS CLI 2.42.3 / gcloud 594.0.1 / bkt 0.41.0 / Confluence CLI 2.31.3 / mcp-grafana 2.4.0 / CloudWatch MCP 0.3.2 / AWS MCP Proxy 2.0.0 ([#4982](https://github.com/k-k1/agent-fleet/issues/4982), [#5180](https://github.com/k-k1/agent-fleet/issues/5180), [#5181](https://github.com/k-k1/agent-fleet/issues/5181))
+
+**Fixed**
+
+- **[カスタム API]** カスタムのエンドポイントだけのとき、マネージドのセッションが始まらない ([#4789](https://github.com/k-k1/agent-fleet/issues/4789))
+- **[メモ]** 保存を断られると下書きが失われる、送信のやり直しで再送、削除直前に貼った画像が消える、指しているメモがずれる ([#4939](https://github.com/k-k1/agent-fleet/issues/4939), [#4830](https://github.com/k-k1/agent-fleet/issues/4830), [#4827](https://github.com/k-k1/agent-fleet/issues/4827), [#4943](https://github.com/k-k1/agent-fleet/issues/4943))
+- **[スケジュール]** 断られた後の「確認して承認」が古い内容を開く、「終了」の折りたたみが開き直る ([#4856](https://github.com/k-k1/agent-fleet/issues/4856), [#4762](https://github.com/k-k1/agent-fleet/issues/4762))
+- **[通知]** Web Push のタップが別のテナントで開く、サインアウト・登録し直し後のスイッチの状態、セッションを離れてもプッシュが止まったまま ([#4870](https://github.com/k-k1/agent-fleet/issues/4870), [#4841](https://github.com/k-k1/agent-fleet/issues/4841), [#4866](https://github.com/k-k1/agent-fleet/issues/4866))
+- **[通知]** 大きすぎる・壊れた通知 1 件が後の通知を止める ([#4862](https://github.com/k-k1/agent-fleet/issues/4862), [#4863](https://github.com/k-k1/agent-fleet/issues/4863))
+- **[セキュリティ]** 伏せたトークンの直後の文字が伏せられない、短い `ghs_` トークンの一部を見逃す ([#4945](https://github.com/k-k1/agent-fleet/issues/4945), [#4948](https://github.com/k-k1/agent-fleet/issues/4948))
+- **[console]** メモリの「今すぐ実行」が別のテナントへ書く、外したメンバーが戻って見える、自由入力欄のブラウザの自動入力 ([#4925](https://github.com/k-k1/agent-fleet/issues/4925), [#4903](https://github.com/k-k1/agent-fleet/issues/4903), [#5123](https://github.com/k-k1/agent-fleet/issues/5123))
+- **[ecs]** `--purge-secrets` なしの撤去が `/af-ws/` の下の SsmPrefix の CP の秘密情報を消す ([#4894](https://github.com/k-k1/agent-fleet/issues/4894))
+
+## [0.49.0](0.49.0.ja.md) — 2026-11-23
+
+**CLI ピン** — Antigravity 1.5.15 / gitleaks 8.30.1（新規）
+
+**New / Improved**
+
+- **[通知]** Console を閉じた端末へ Web Push。端末ごとの選択、画面で見ているセッションは送らない、質問の文面はテナントの設定 ([#4750](https://github.com/k-k1/agent-fleet/issues/4750))
+- **[スケジュール]** セッションが作った・実行先を変えたスケジュールは、スケジュールのビューの「確認して承認」まで待つ ([#4631](https://github.com/k-k1/agent-fleet/issues/4631))
+- **[メモ]** メモごとのエージェント・モデル・エフォート（「実行する設定」、`add_memo` / `update_memo`） ([#4845](https://github.com/k-k1/agent-fleet/issues/4845))
+- **[メモ]** キューのメモに「この日時より前は実行しない」、承認しても残る ([#4777](https://github.com/k-k1/agent-fleet/issues/4777))
+- **[メモ]** リポジトリの設定ファイル `.agent-fleet/autorun.yaml`: 違いの表示、項目ごとの承認、書き出し ([#4881](https://github.com/k-k1/agent-fleet/issues/4881))
+- **[ワークスペース]** ホームの空きが少ないと Go のビルドキャッシュを古い順に整理、設定 →「マシン」で切り替え ([#4560](https://github.com/k-k1/agent-fleet/issues/4560))
+- **[ワークスペース]** イメージに gitleaks ([#4904](https://github.com/k-k1/agent-fleet/issues/4904))
+- **[メモ]** カテゴリ見出しのメニューと「完了したメモを削除…」、まとめて削除、1 件をすぐ実行、「先に終わるべきメモ」は検索で後ろのメモも、入力欄の大きさ、送信後もメモを残す、連鎖を止める・キューに戻すはメモのメニューへ、チェックしたメモだけ承認、実行履歴に作業項目、入力欄の閉じるボタン ([#4816](https://github.com/k-k1/agent-fleet/issues/4816), [#4817](https://github.com/k-k1/agent-fleet/issues/4817), [#4919](https://github.com/k-k1/agent-fleet/issues/4919), [#4927](https://github.com/k-k1/agent-fleet/issues/4927), [#4818](https://github.com/k-k1/agent-fleet/issues/4818), [#4823](https://github.com/k-k1/agent-fleet/issues/4823), [#4878](https://github.com/k-k1/agent-fleet/issues/4878), [#4877](https://github.com/k-k1/agent-fleet/issues/4877), [#4899](https://github.com/k-k1/agent-fleet/issues/4899))
+- **[メモ]** PR のない実行は最後の回答が `Done:` のときだけ後続を動かす、履歴に回答の 1 行目 ([#4876](https://github.com/k-k1/agent-fleet/issues/4876))
+- **[メモ]** 自動実行のビュー: PR の状態のバッジ、終了した実行の片付けで PR のないきれいなワークツリーも、削除ダイアログはすぐ開き横並びで同時に削除 ([#4897](https://github.com/k-k1/agent-fleet/issues/4897), [#4872](https://github.com/k-k1/agent-fleet/issues/4872), [#4832](https://github.com/k-k1/agent-fleet/issues/4832), [#4735](https://github.com/k-k1/agent-fleet/issues/4735), [#4736](https://github.com/k-k1/agent-fleet/issues/4736), [#4833](https://github.com/k-k1/agent-fleet/issues/4833))
+- **[bitbucket]** PR の行に CI とコンフリクトの状態 ([#4840](https://github.com/k-k1/agent-fleet/issues/4840))
+- **[接続]** Jira はクラシックの API トークンが必要と表示、Bitbucket のカードと `af-watch-hook` は webhook のスコープを示す ([#4714](https://github.com/k-k1/agent-fleet/issues/4714))
+- **[アシスタント]** チャットのタブの右クリックで左のペインの行と同じメニュー ([#4953](https://github.com/k-k1/agent-fleet/issues/4953))
+- **[セッション]** 自動実行・子のセッションのタイトルは封筒でなく作業の中身から ([#4804](https://github.com/k-k1/agent-fleet/issues/4804))
+
+**Fixed**
+
+- **[メモ]** 自動実行のビュー: 終わった実行の順番が入れ替わる、スケジュール一覧が遅れると「終了」の折りたたみが閉じる ([#4795](https://github.com/k-k1/agent-fleet/issues/4795), [#4706](https://github.com/k-k1/agent-fleet/issues/4706))
+- **[メモリ]** ペインの切り替えで保存前の文字が失われる、作り直した忘れたメモリが空と表示・保存で競合 ([#4619](https://github.com/k-k1/agent-fleet/issues/4619), [#4754](https://github.com/k-k1/agent-fleet/issues/4754), [#4666](https://github.com/k-k1/agent-fleet/issues/4666))
+- **[ウォッチ]** 断られた Bitbucket の PR が webhook のあとも open と読まれた ([#4712](https://github.com/k-k1/agent-fleet/issues/4712))
+- **[claude]** やり直したフォークのセッションや一部の起動オプションで auto モードで始まった ([#4718](https://github.com/k-k1/agent-fleet/issues/4718), [#4742](https://github.com/k-k1/agent-fleet/issues/4742))
+- **[ワークスペース]** 中断した Cursor / npm の CLI 更新が手で入れたものを巻き戻す・バックアップが残る ([#4723](https://github.com/k-k1/agent-fleet/issues/4723), [#4632](https://github.com/k-k1/agent-fleet/issues/4632), [#4770](https://github.com/k-k1/agent-fleet/issues/4770), [#4716](https://github.com/k-k1/agent-fleet/issues/4716))
+- **[セキュリティ]** GitHub の JWT 形の `ghs_` トークンを見分けて丸ごと伏せる（メモリ、Slack/Discord 中継、監査ログ、設定ファイル） ([#4929](https://github.com/k-k1/agent-fleet/issues/4929))
+- **[console]** 回答済みの質問カードのコントラスト、画像スタジオのワークツリーが「セッションなし」 ([#4835](https://github.com/k-k1/agent-fleet/issues/4835), [#4709](https://github.com/k-k1/agent-fleet/issues/4709))
+
+## [0.48.0](0.48.0.ja.md) — 2026-11-21
+
+**CLI ピン** — Claude Code 2.1.330 / Codex 0.171.0 / Copilot 1.0.114 / Antigravity 1.5.14 / Muse Code 1.4.25-R9361.1 / rtk 1.2.1
+
+**New / Improved**
+
+- **[メモリ]** アクティビティバーのメモリのビュー（検索、絞り込み、整理の提案）。メモリは専用のペインで読む・編集・ピン留め・忘れる・履歴、保存前の文字は守られる ([#4567](https://github.com/k-k1/agent-fleet/issues/4567), [#4568](https://github.com/k-k1/agent-fleet/issues/4568), [#4569](https://github.com/k-k1/agent-fleet/issues/4569))
+- **[メモ]** 「自動実行」ビュー: カテゴリごとの実行と作業項目・PR・子のセッション、行のメニュー、「終了した実行を片付ける」、印。自動実行のセッションは「セッション」から外れ、スケジュールのセッションはスケジュールの下に ([#4646](https://github.com/k-k1/agent-fleet/issues/4646), [#4670](https://github.com/k-k1/agent-fleet/issues/4670), [#4674](https://github.com/k-k1/agent-fleet/issues/4674), [#4727](https://github.com/k-k1/agent-fleet/issues/4727), [#4728](https://github.com/k-k1/agent-fleet/issues/4728))
+- **[Console]** 共有セッションにアクティビティバーの専用のビュー ([#4645](https://github.com/k-k1/agent-fleet/issues/4645))
+- **[メモ]** キューのメッセージが同じキューのほかのメッセージの実行とマージを待つ。実行はメッセージをキューに戻せ、人も実行をキューに戻せる ([#4540](https://github.com/k-k1/agent-fleet/issues/4540), [#4541](https://github.com/k-k1/agent-fleet/issues/4541))
+- **[メモ]** メモの承認で続きのメモを決まった数まで承認なしで受け付け（カテゴリごと、既定 4）、「連鎖を止める」 ([#4606](https://github.com/k-k1/agent-fleet/issues/4606))
+- **[メモ]** 開いている実行を実行履歴の行から終了 ([#4515](https://github.com/k-k1/agent-fleet/issues/4515))
+- **[利用]** 稼働時間のグリッドの下に日ごとの利用の履歴。管理者はメンバーごととテナント全体 ([#4414](https://github.com/k-k1/agent-fleet/issues/4414), [#4493](https://github.com/k-k1/agent-fleet/issues/4493))
+- **[claude]** 使用量上限後の再開: AF で自動再開（既定）、Claude の自動継続、オフ ([#1422](https://github.com/k-k1/agent-fleet/issues/1422))
+- **[codex]** 「Codex 自身のモデルと推論レベルを記憶」をオフにできる ([#4590](https://github.com/k-k1/agent-fleet/issues/4590))
+- **[operator]** Fleet Operator がメモの自動実行のカテゴリと実行履歴を読める ([#4626](https://github.com/k-k1/agent-fleet/issues/4626))
+- **[メモ]** 実行履歴と「今すぐ実行」をカテゴリの見出しに（理由つき）、開始済みのメモを畳む、見出しの固定、リポジトリの下にカテゴリ、承認待ちの印、「送信済み」→「開始済み」、対応が要る待ちの理由は警告 ([#4534](https://github.com/k-k1/agent-fleet/issues/4534), [#4682](https://github.com/k-k1/agent-fleet/issues/4682), [#4512](https://github.com/k-k1/agent-fleet/issues/4512), [#4654](https://github.com/k-k1/agent-fleet/issues/4654), [#4607](https://github.com/k-k1/agent-fleet/issues/4607), [#4514](https://github.com/k-k1/agent-fleet/issues/4514), [#4647](https://github.com/k-k1/agent-fleet/issues/4647))
+- **[メモ]** 監視で開いたままの実行はその監視の名前を出す ([#4542](https://github.com/k-k1/agent-fleet/issues/4542))
+- **[モデルの利用]** 保存前のプレビュー、テナントより上の CIDR（メタデータのアドレスは拒否）、テナントに提供元の状態、同時編集で上書きしない ([#4446](https://github.com/k-k1/agent-fleet/issues/4446), [#4268](https://github.com/k-k1/agent-fleet/issues/4268), [#4577](https://github.com/k-k1/agent-fleet/issues/4577), [#4403](https://github.com/k-k1/agent-fleet/issues/4403), [#4367](https://github.com/k-k1/agent-fleet/issues/4367))
+- **[エージェント]** Kiro と Muse Code のインストールと更新は「エージェント」ページから ([#4352](https://github.com/k-k1/agent-fleet/issues/4352))
+- **[ecs-ec2]** WS バーでメンバーにも負荷とホームのディスク、テナント設定にブーストのサイズ ([#4550](https://github.com/k-k1/agent-fleet/issues/4550), [#4521](https://github.com/k-k1/agent-fleet/issues/4521))
+- **[Console]** PR のチップは作業項目を Console で開く、Bitbucket のマージは「ソースブランチを閉じる」を覚える、スマートフォンでアクティビティバーをスワイプ ([#4652](https://github.com/k-k1/agent-fleet/issues/4652), [#4592](https://github.com/k-k1/agent-fleet/issues/4592), [#4557](https://github.com/k-k1/agent-fleet/issues/4557))
+- **[antigravity]** 使用量の読み取りが安定、使用量のページへのリンク ([#4694](https://github.com/k-k1/agent-fleet/issues/4694))
+- **[ワークスペース]** エージェント CLI の自己更新が失敗したら前の版に戻す ([#4641](https://github.com/k-k1/agent-fleet/issues/4641), [#4664](https://github.com/k-k1/agent-fleet/issues/4664))
+- **[ワークスペース]** Go のビルドは既定で -trimpath、worktree どうしでビルドキャッシュを共有 ([#4560](https://github.com/k-k1/agent-fleet/issues/4560))
+
+**Fixed**
+
+- **[メモ]** PR のマージ後やチェックが止まっているのに実行が開いたまま。親が子の答えを待つ間に実行が閉じられた ([#4508](https://github.com/k-k1/agent-fleet/issues/4508), [#4532](https://github.com/k-k1/agent-fleet/issues/4532), [#4643](https://github.com/k-k1/agent-fleet/issues/4643))
+- **[claude]** 2.1.330 で再認証が失敗。確認ありのセッションが auto モードで始まった ([#4687](https://github.com/k-k1/agent-fleet/issues/4687), [#4713](https://github.com/k-k1/agent-fleet/issues/4713))
+- **[antigravity]** バックグラウンドのコマンドが終わったセッションが待機のまま。途中のターンの終わりを終わりと報告 ([#4581](https://github.com/k-k1/agent-fleet/issues/4581), [#4267](https://github.com/k-k1/agent-fleet/issues/4267))
+- **[opencode]** セキュリティのための再起動のあとマネージドのセッションが止まったまま ([#4552](https://github.com/k-k1/agent-fleet/issues/4552), [#4281](https://github.com/k-k1/agent-fleet/issues/4281))
+- **[モデルの利用]** 禁止したエージェントが切り替え、チャットのメニュー、AI アシストの固定、オンボーディングに残った ([#4360](https://github.com/k-k1/agent-fleet/issues/4360))
+- **[ecs-ec2]** ホームのアタッチが遅いと正常なスロットを隔離。隔離したスロットを終了できなかった ([#4511](https://github.com/k-k1/agent-fleet/issues/4511), [#4510](https://github.com/k-k1/agent-fleet/issues/4510))
+- **[Console]** ライトテーマのアクセント上の文字・セグメント・印が読みにくい。空の「でリセット（）」。チェック中なのに失敗と言うマージの注記 ([#4525](https://github.com/k-k1/agent-fleet/issues/4525), [#4595](https://github.com/k-k1/agent-fleet/issues/4595), [#4549](https://github.com/k-k1/agent-fleet/issues/4549), [#4483](https://github.com/k-k1/agent-fleet/issues/4483))
+- **[エージェント]** 起動されたセッションのプロンプトが呼び出し元の返事の指定を上書き ([#4642](https://github.com/k-k1/agent-fleet/issues/4642))
+- **[セキュリティ]** ワークスペースの GitHub CLI（CVE-2026-78661）と Control Plane の zlib（CVE-2026-85091）を更新 ([#4703](https://github.com/k-k1/agent-fleet/issues/4703), [#3339](https://github.com/k-k1/agent-fleet/issues/3339))
+
+## [0.47.0](0.47.0.ja.md) — 2026-11-18
+
+**CLI ピン** — Claude Code 2.1.327 / OpenCode 2.3.2 / Codex 0.169.1 / Copilot 1.0.113 / Antigravity 1.5.10
+
+**New / Improved**
+
+- **[モデルの利用]** モデルの利用: テナントと配備の管理者が資格情報の種類と送り先で経路を制限。各層は上を狭めるだけ、層ごとに隠したものを表示、提供される経路の出どころ・付与・予算。禁止した経路はメンバーの画面から消える ([#4169](https://github.com/k-k1/agent-fleet/issues/4169), [#4376](https://github.com/k-k1/agent-fleet/issues/4376))
+- **[設定]** 設定 ›「モデルの認証情報」を送り先ごとにまとめ「使えるエージェント」を表示。「エージェント」はエージェントごと（オン・オフ、既定の経路、実行場所）。「セッション」「画像生成」のページ ([#4169](https://github.com/k-k1/agent-fleet/issues/4169))
+- **[Console]** アクティビティバー: 左ペインは一度に一つのビュー、見ていないビューは印で知らせる
+- **[メモ]** 自動実行の整理: 実行前にモデルが待っているメモを統合・分割・移動、選んだメモを手でプレビューして整理。実行履歴に残り元に戻せる ([#4152](https://github.com/k-k1/agent-fleet/issues/4152))
+- **[メモ]** 作業項目の「自動実行に追加」。リンクが一つの実行はセッションを項目に結び付けブランチ名を付ける ([#4404](https://github.com/k-k1/agent-fleet/issues/4404))
+- **[メモ]** カテゴリごとに、自分で起動したセッションのメモを承認なしで受け付ける（初期値オフ） ([#4151](https://github.com/k-k1/agent-fleet/issues/4151))
+- **[メモ]** worktree のセッションのメモは親のリポジトリの下に入る ([#4175](https://github.com/k-k1/agent-fleet/issues/4175))
+- **[ecs-ec2]** テナントの管理者が許可すると、次の起動を期限付きで一段上のサイズにブースト（月の予算はまだ強制しない） ([#4335](https://github.com/k-k1/agent-fleet/issues/4335))
+- **[ecs-ec2]** 任意の軽い 4 GiB のスロットのクラス（m8g.medium、t4g、t3）をガイドに掲載 ([#4332](https://github.com/k-k1/agent-fleet/issues/4332))
+- **[egress]** Docker Compose の囲い: ワークスペースのネットワークに外への経路を持たせずプロキシだけを出口に（任意、実機の Docker では未確認） ([#1181](https://github.com/k-k1/agent-fleet/issues/1181))
+- **[egress]** 組み込みの許可リストがエージェント CLI の実行時のホストを通す ([#4392](https://github.com/k-k1/agent-fleet/issues/4392))
+- **[egress]** ゲートウェイにクラウド費用の専用の行、最初のポリシーまでは「closed」とログ、splice した TLS は一回と数える ([#4440](https://github.com/k-k1/agent-fleet/issues/4440), [#4394](https://github.com/k-k1/agent-fleet/issues/4394), [#4393](https://github.com/k-k1/agent-fleet/issues/4393))
+- **[Console]** Agent があきらめた最初の指示はどれもトーストで知らせる ([#4343](https://github.com/k-k1/agent-fleet/issues/4343))
+- **[Console]** 課題トラッカーのビューは 10 行で折りたたまずすべて出す
+
+**Fixed**
+
+- **[ターミナル]** 遅い回線でペインが空のまま（正常な接続が切られ再試行が終わらない） ([#4432](https://github.com/k-k1/agent-fleet/issues/4432))
+- **[エージェント]** 止まったセッションへの「準備ができたら」の入力が受け付け後に捨てられた。今は断る ([#4202](https://github.com/k-k1/agent-fleet/issues/4202))
+- **[Console]** 設定の保存で起動の既定の一部が消えた。エージェントを選び直すと経路が戻された ([#4427](https://github.com/k-k1/agent-fleet/issues/4427))
+- **[メモ]** 遅いワークスペースがほかのメンバーの実行の締めを遅らせた。新しいカテゴリ名のメモにカテゴリができなかった ([#4245](https://github.com/k-k1/agent-fleet/issues/4245), [#4411](https://github.com/k-k1/agent-fleet/issues/4411))
+- **[mcp]** `create_session` の説明がテナントのポリシーで禁止した経路を挙げていた ([#4323](https://github.com/k-k1/agent-fleet/issues/4323))
+- **[Console]** 「ファイル」の変更一覧がテナント切り替え後も前のまま。セッションのビューでリポジトリの行が折り返した ([#4431](https://github.com/k-k1/agent-fleet/issues/4431), [#4357](https://github.com/k-k1/agent-fleet/issues/4357))
+- **[ecs-ec2]** メンバーの上限を保存するたびにホームの縮小を報告していた ([#4406](https://github.com/k-k1/agent-fleet/issues/4406))
+
+## [0.46.0](0.46.0.ja.md) — 2026-11-16
+
+**CLI ピン** — Claude Code 2.1.325 / Copilot 1.0.112 / Antigravity 1.5.9 / Kiro 3.3.0 / Muse 1.4.20-R8619.1
+
+**New / Improved**
+
+- **[メモ]** メモの自動実行: カテゴリの実行待ちのメモを「今すぐ実行」または自動（いつでも・時間帯・件数）でセッションとして実行。セッションが追加したメモは承認制、実行履歴・一時停止と再開・通知。テナントの管理者が許可するまでブロック ([#4148](https://github.com/k-k1/agent-fleet/issues/4148), [#4149](https://github.com/k-k1/agent-fleet/issues/4149))
+- **[ecs-ec2]** 隔離されたスロットをプールの画面から戻す ([#4019](https://github.com/k-k1/agent-fleet/issues/4019))
+- **[エージェント]** 入力が CLI に届かなかったセッションに「未配信」のチップ ([#4222](https://github.com/k-k1/agent-fleet/issues/4222))
+- **[エージェント]** 再認証は新しいサインインが終わるまで今のログインを保つ（Claude・Codex・Antigravity・Cursor・Kiro・Muse） ([#4231](https://github.com/k-k1/agent-fleet/issues/4231))
+- **[ウォッチ]** セッションの一覧とホームのカードに「入力待ち · ウォッチ N 件」、`fleet` のウォッチはセッションへリンク、終わった Actions の再実行に 1 分ほどで気づく、止まった Pipelines の実行は間隔を空け PR の実行にブランチ ([#4251](https://github.com/k-k1/agent-fleet/issues/4251), [#4310](https://github.com/k-k1/agent-fleet/issues/4310), [#4147](https://github.com/k-k1/agent-fleet/issues/4147), [#4221](https://github.com/k-k1/agent-fleet/issues/4221))
+- **[agy]** Antigravity の実験的な扱いを終了 ([#4238](https://github.com/k-k1/agent-fleet/issues/4238))
+- **[copilot]** 失敗したターンはエラーを表示して失敗で終わる。Free プランを見分け、「Model is not available」でプランを案内 ([#4083](https://github.com/k-k1/agent-fleet/issues/4083), [#4082](https://github.com/k-k1/agent-fleet/issues/4082), [#4128](https://github.com/k-k1/agent-fleet/issues/4128))
+- **[muse]** 失敗したターンはエラーを表示（コンテキストあふれにはヒント）。メモリの取り込みが `MEMORY.md` の事実も読む ([#4102](https://github.com/k-k1/agent-fleet/issues/4102), [#4301](https://github.com/k-k1/agent-fleet/issues/4301))
+- **[Console]** 会話の検索でアーカイブをヒットしたセッションに絞り、スラッグとブランチを表示 ([#4158](https://github.com/k-k1/agent-fleet/issues/4158))
+- **[mcp]** 長い OAuth のスコープの一覧を件数の後ろに畳む ([#4259](https://github.com/k-k1/agent-fleet/issues/4259))
+- **[confluence]** 日本語や韓国語の隣の Markdown の太字を正しく変換 ([#4206](https://github.com/k-k1/agent-fleet/issues/4206))
+
+**Fixed**
+
+- **[Console]** ダイアログを開いているとき Ctrl/Cmd+P で印刷ダイアログが開いていた ([#4165](https://github.com/k-k1/agent-fleet/issues/4165))
+- **[ミラー]** 停止したセッションに残った質問が切り替え後の別セッションに出て、再び動いても「停止中」のまま。ウォッチの PR リンクの横の空白で PR が開いていた ([#4307](https://github.com/k-k1/agent-fleet/issues/4307), [#4313](https://github.com/k-k1/agent-fleet/issues/4313), [#4131](https://github.com/k-k1/agent-fleet/issues/4131))
+- **[ターミナル]** 順番待ちの入力が逆順で届くことがあり、権限の確認への答えが見た目の同じ新しいコマンドに当たることがあった ([#4178](https://github.com/k-k1/agent-fleet/issues/4178), [#4190](https://github.com/k-k1/agent-fleet/issues/4190), [#3521](https://github.com/k-k1/agent-fleet/issues/3521))
+- **[kiro]** ターンが終わってもチップが「作業中」のままになることがあった ([#4047](https://github.com/k-k1/agent-fleet/issues/4047))
+- **[ecs-ec2]** ゴールデンのベイクのスロットが dark・固着と報告され、プールの画面の隔離の表示が食い違い、`pause.sh` がベイクを残したり見落としたりしていた ([#4100](https://github.com/k-k1/agent-fleet/issues/4100), [#4088](https://github.com/k-k1/agent-fleet/issues/4088), [#4108](https://github.com/k-k1/agent-fleet/issues/4108), [#4180](https://github.com/k-k1/agent-fleet/issues/4180))
+- **[ecs]** egress ゲートウェイが起動に失敗することがあった（`00-network` の更新が必要） ([#4211](https://github.com/k-k1/agent-fleet/issues/4211))
+- **[ecs]** 内部の Git リポジトリが Control Plane のタスクの入れ替えのたびに失われていた。専用のファイルシステムへ（先に `10-data` を更新） ([#4089](https://github.com/k-k1/agent-fleet/issues/4089))
+
 ## [0.45.0](0.45.0.ja.md) — 2026-11-13
 
 **CLI ピン** — Claude Code 2.1.323 / Codex 0.169.0 / Copilot 1.0.111 / OpenCode 2.3.0 / Antigravity 1.5.8

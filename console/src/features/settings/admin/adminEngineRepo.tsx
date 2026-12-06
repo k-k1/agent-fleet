@@ -9,8 +9,10 @@
 // So the card is the REPOSITORY, the rows under it stay one per quantisation (a member has to be
 // able to choose between IQ2_XXS and IQ2_S, so they cannot be merged), and the ladder of sizes
 // that are not here yet is one press away with a verdict on every line.
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useCallback, useEffect, useState } from "react";
-import { apiJSON } from "../../../core/api/client.ts";
+import { isOk } from "../api.ts";
+import { getIngestFiles, getIngestVersions } from "./adminApi.ts";
 import { fmtDateTime } from "../../../lib/intl.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import { Button } from "../../../ui/Button.tsx";
@@ -30,7 +32,7 @@ export function FitTag({ fit }: { fit: Fit }) {
   const label = fit.state === "over" && fit.nextClass
     ? (tr("admin.fit_over_next" as never) as string).replace("{c}", fit.nextClass.label || fit.nextClass.id)
     : (tr((`admin.fit_${fit.state}`) as never) as string).replace("{p}", String(Math.round(fit.used * 100)));
-  return <span className={`engines-model-tag ${tone}`}>{label}</span>;
+  return <span className={`engines-model-tag engines-model-tag--${tone}`}>{label}</span>;
 }
 
 /** Which of a repository's files this deployment already holds.
@@ -91,9 +93,8 @@ export function RepoQuantLadder({ engine, repo, rows, readOnly, startOpen, onTak
       // One press, one listing (and one 1 MiB header read behind it). NOT on mount: a catalogue
       // of eight repositories would open as eight upstream requests nobody asked for, at a host
       // that sheds load with a 503.
-      const got = await apiJSON(`api/admin/engines/${encodeURIComponent(engine.key)}/ingest/files`, "POST",
-        { source: { hf: { repo } } }) as LadderAnswer;
-      setAnswer(got || {});
+      const got = await getIngestFiles(engine.key, { hf: { repo } });
+      setAnswer(got as LadderAnswer);
       setOpen(true);
     } finally { setBusy(false); }
   }, [engine.key, repo]);
@@ -113,7 +114,7 @@ export function RepoQuantLadder({ engine, repo, rows, readOnly, startOpen, onTak
     {open && <>
       <div className="engine-repo-ladder-head">
         <label><span>{tr("admin.engines_model_window_context")}</span>
-          <input inputMode="numeric" value={ctx} onChange={(event) => setCtx(event.currentTarget.value)} /></label>
+          <input {...NO_AUTOFILL} inputMode="numeric" value={ctx} onChange={(event) => setCtx(event.currentTarget.value)} /></label>
         {!!cardMiB && <span className="muted">{(tr("admin.fit_card" as never) as string).replace("{c}", String(cardMiB))}</span>}
         {busy && <span className="muted"><Icon name="loading" spin /> {tr("admin.repo_ladder_loading" as never)}</span>}
         {/* In a modal the dialog's own close is the way out; a second one inside it would leave
@@ -139,7 +140,7 @@ export function RepoQuantLadder({ engine, repo, rows, readOnly, startOpen, onTak
           <span className="muted">{fit.kvMiB ? `+ ${formatMiB(fit.kvMiB)} = ${formatMiB(fit.needMiB)}` : ""}</span>
           <FitTag fit={fit} />
           {have
-            ? <span className="engines-model-tag on">{tr("admin.repo_ladder_held" as never)}</span>
+            ? <span className="engines-model-tag engines-model-tag--on">{tr("admin.repo_ladder_held" as never)}</span>
             : !readOnly && <Button small variant={fit.state === "fits" ? "primary" : undefined}
               aria-label={`${tr("admin.catalog_add" as never)}: ${file.name}`}
               onClick={() => onTakeIn(file.name)}>{tr("admin.catalog_add" as never)}</Button>}
@@ -182,10 +183,9 @@ export function CivitaiVersionLadder({ engine, versionRef, rows, readOnly, onTak
   useEffect(() => {
     let live = true;
     setBusy(true);
-    apiJSON(`api/admin/engines/${encodeURIComponent(engine.key)}/ingest/versions`, "POST",
-      { source: "civitai", ref: versionRef }).then((got) => {
+    getIngestVersions(engine.key, { source: "civitai", ref: versionRef }).then((got) => {
       if (!live) return;
-      if (got?.error) setErr((got.error as EngineApiError).message || "");
+      if (!isOk(got)) setErr((got.error as EngineApiError).message || "");
       else setAnswer(got as IngestVersionsAnswer);
     }).finally(() => { if (live) setBusy(false); });
     return () => { live = false; };
@@ -214,7 +214,7 @@ export function CivitaiVersionLadder({ engine, versionRef, rows, readOnly, onTak
           <span className="muted">{version.published_at ? fmtDateTime(version.published_at) : ""}</span>
           <FitTag fit={fit} />
           {have
-            ? <span className="engines-model-tag on">{tr("admin.repo_ladder_held" as never)}</span>
+            ? <span className="engines-model-tag engines-model-tag--on">{tr("admin.repo_ladder_held" as never)}</span>
             : !readOnly && <Button small variant={fit.state === "fits" ? "primary" : undefined}
               aria-label={`${tr("admin.catalog_add" as never)}: ${version.name}`}
               onClick={() => onTakeIn(modelRef, version)}>{tr("admin.catalog_add" as never)}</Button>}

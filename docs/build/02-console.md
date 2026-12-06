@@ -347,7 +347,7 @@ shape a change has to fit.
   Files listed in `scripts/i18n-lint-pending.json` are a backlog that only warns, and a
   file leaves that list once it is clean; `// i18n-exempt` marks text that is never
   translated.
-- A concrete model id lives only in `src/lib/modelFallbacks.ts`, with its owner, its
+- A concrete model id lives only in `src/features/settings/agents/modelFallbacks.ts`, with its owner, its
   source and why the live catalog cannot supply it. `npm run models:lint` fails on a
   model-id-shaped literal anywhere else in `src/`; `// model-id-lint:allow <reason>` marks
   one that chooses no model. The Agent's counterpart is
@@ -374,6 +374,27 @@ result).
   stylesheet. CI runs it with `--max-dups` / `--max-bare` ceilings at the current counts, so the
   counts can fall but not grow. A fall never fails; the script then suggests lowering the
   ceilings in `package.json` (`css:dup:ci`), which is optional and can wait for a clean-up PR.
+- **State modifiers are `<block>--<state>`** (`.res-tile.res-tile--warn`, set from data as
+  `"res-tile res-tile--" + level`). A bare `.warn` / `.on` / `.failed` is a name every feature
+  stylesheet reuses, so `is-<state>` / `tone-<tone>` would only move the collision; prefixing the
+  owning block keeps each modifier unique to one file. Keep the `.block.block--state` compound so
+  the specificity is unchanged.
+  A session's run state is the one place where the token list comes from data: `stateInfo().cls`
+  (`off question`, `on handoff`, …) stays a plain token list and `stateClass(block, cls)`
+  (`lib/sessionview.ts`) prefixes each token for the chip, card, tab or dot that shows it.
+  The same goes for the kind colour: for a registered kind `kindColorClasses(slug, block)` writes
+  `<block>--kind kind-<slug>` (`lib/sessionkind.ts`; any other slug gets `kind-<slug>` alone), so
+  each chip that paints with `var(--kind)` selects on its own marker.
+  The global text utilities `.muted` / `.mono` live in `styles/base.css` (with the two dialog
+  overrides of `.muted`); a block that needs to adjust one keeps the utility on the element and adds
+  its own `<block>--muted` / `<block>--mono`. A rule that styled the utility inside a container
+  (`.mcp-probe .muted`) names a class of its own on the children instead (`mcp-probe-muted`).
+- **Button variants** (`.ghost`, `.primary`, `.danger` on a raw `<button>`) are skinned once, in
+  `ui/ui.css`, for the views that carry `ui-bare-btns` on their root (chat, mirror, shared view,
+  settings, onboarding; `--mirror` / `--shared` / `--settings` pick the primary fill). Do not
+  restyle them from a feature stylesheet: that is what put the names in five files. A button that
+  needs more than that variant adds a `<block>--ghost` modifier next to `ghost`. The size modifier `.ghost.xs` /
+  `.btn.xs` is the one global exception: it applies outside the scopes too.
 - **CI** (`.github/workflows/ci.yml`, job `console`) runs typecheck, lint, i18n lint,
   the css-dup ceiling, vitest, two checks in real headless Chromium (`pdf:check`, `doc:check`) and the build.
 - The other scripts in `package.json` (screenshots, mirror and viewer scroll checks, the

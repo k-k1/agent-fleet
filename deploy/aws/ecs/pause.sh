@@ -119,11 +119,22 @@ ws_services() {
   done
 }
 
+# described_rows <text> — splits what a `[length(failures), join(' ', <rows>)]` query printed
+# into _nf and _rows, and succeeds only when failures[] was empty. Take failures and the rows
+# from the same response (never a second call) so one cannot be dropped while the other is read.
+described_rows() {
+  case "$1" in
+    *$'\t'*) _nf="${1%%$'\t'*}"; _rows="${1#*$'\t'}" ;;
+    *) _nf="$1"; _rows="" ;;
+  esac
+  [ "$_nf" = 0 ]
+}
+
 # ws_tasks_alive — Workspace tasks that have not reached STOPPED, whatever their service's desired
 # count: a workspace its user stopped a moment ago, or one an earlier pause cut short, still has
 # connections open through the egress gateway. Fails when it cannot tell.
 ws_tasks_alive() {
-  local st arns all="" batch i got
+  local st arns all="" batch i got t
   for st in RUNNING STOPPED; do
     arns="$("${AWS[@]}" ecs list-tasks --cluster "$CLUSTER" --desired-status "$st" \
       --query taskArns --output text)" || return 1
@@ -135,12 +146,74 @@ ws_tasks_alive() {
   while [ $# -gt 0 ]; do
     batch=""; i=0
     while [ $# -gt 0 ] && [ $i -lt 100 ]; do batch="$batch $1"; shift; i=$((i + 1)); done
+    # failures[] and the tasks come from ONE response: a 200 can carry a task in failures[], and a
+    # second call for the data could be answered differently. A task that cannot be read is not a
+    # task that is gone.
     # shellcheck disable=SC2086
     got="$("${AWS[@]}" ecs describe-tasks --cluster "$CLUSTER" --tasks $batch \
-      --query "tasks[?starts_with(group,'service:af-ws-') && lastStatus!='STOPPED'].taskArn" --output text)" || return 1
-    case "$got" in None) got="" ;; esac
-    [ -z "$got" ] || echo "$got"
+      --query "[length(failures), join(' ', tasks[?starts_with(group,'service:af-ws-') && lastStatus!='STOPPED'].taskArn)]" \
+      --output text)" || return 1
+    described_rows "$got" || return 1
+    got="$_rows"
+    # shellcheck disable=SC2086
+    for t in $got; do echo "$t"; done
   done
+}
+
+# golden_name — exactly the four reserved bake workspaces: seed and probe, each with its arm64
+# twin (control-plane/internal/runtime/golden_keys.go: af-ws-<slug>-<key>). Not a prefix: an
+# ordinary member whose key merely starts with one of them is not a bake.
+golden_name() {
+  case "$1" in
+    af-ws-af-golden-af-golden-seed|af-ws-af-golden-af-golden-seed-arm64) ;;
+    af-ws-af-golden-af-golden-probe|af-ws-af-golden-af-golden-probe-arm64) ;;
+    *) return 1 ;;
+  esac
+}
+
+# golden_bake — what a golden bake still holds, for --status only. ws_services counts desired>0,
+# which says nothing about a seed or probe whose service was just lowered to 0 while its task
+# is still running (or whose task outlived its service). Looks at golden services with
+# runningCount>0 and at not-yet-STOPPED Workspace tasks (ws_tasks_alive) whose service is a
+# golden one. Always prints one line and returns 0: a read that fails says "cannot tell", never
+# "none", and the answer must not move --status's exit code.
+golden_bake() {
+  local arns a got seen="" alive t
+  local -a names=() batch=() tasks=()
+  if ! arns="$("${AWS[@]}" ecs list-services --cluster "$CLUSTER" --query 'serviceArns' --output text 2>/dev/null)"; then
+    echo "(cannot tell: the service list could not be read)"; return 0
+  fi
+  case "$arns" in None) arns="" ;; esac
+  for a in $arns; do
+    ! golden_name "${a##*/}" || names+=("${a##*/}")
+  done
+  while [ ${#names[@]} -gt 0 ]; do
+    batch=("${names[@]:0:10}"); names=("${names[@]:10}")
+    # shellcheck disable=SC2016  # backticks are JMESPath literals
+    if ! got="$("${AWS[@]}" ecs describe-services --cluster "$CLUSTER" --services "${batch[@]}" \
+        --query "[length(failures), join(' ', services[?runningCount>\`0\`].serviceName)]" --output text 2>/dev/null)" \
+        || ! described_rows "$got"; then
+      echo "(cannot tell: the golden services could not be read)"; return 0
+    fi
+    got="$_rows"
+    for a in $got; do seen="$seen $a (service running)"; done
+  done
+  if ! alive="$(ws_tasks_alive 2>/dev/null)"; then
+    echo "(cannot tell: the cluster's tasks could not be read)${seen:+ —$seen}"; return 0
+  fi
+  # shellcheck disable=SC2206  # word splitting is the batching
+  tasks=($alive)
+  while [ ${#tasks[@]} -gt 0 ]; do
+    batch=("${tasks[@]:0:100}"); tasks=("${tasks[@]:100}")
+    if ! got="$("${AWS[@]}" ecs describe-tasks --cluster "$CLUSTER" --tasks "${batch[@]}" \
+        --query "[length(failures), join(' ', tasks[].group)]" --output text 2>/dev/null)" \
+        || ! described_rows "$got"; then
+      echo "(cannot tell: the golden tasks could not be read)${seen:+ —$seen}"; return 0
+    fi
+    got="$_rows"
+    for t in $got; do ! golden_name "${t#service:}" || seen="$seen ${t#service:} (task not STOPPED)"; done
+  done
+  echo "${seen:-(none)}"
 }
 
 # ws_tasks_wait — until no Workspace task is left (AF_WS_TASK_WAIT_SEC, default 600). Fails on
@@ -196,45 +269,6 @@ slots_checked() {
     --filters "Name=tag:af-pool,Values=$CLUSTER" "Name=tag:af-role,Values=slot" \
       "Name=instance-state-name,Values=$(IFS=,; echo "$*")" \
     --query 'Reservations[].Instances[].InstanceId' --output text
-}
-
-# cp_tasks_wait — until every task of the CP service has reached lastStatus STOPPED
-# (AF_CP_TASK_WAIT_SEC, default 600). services-stable only says runningCount == desiredCount; a
-# task in STOPPING still runs its shutdown, and the golden bake can still write to ECS from it.
-# Fails on timeout and when the tasks cannot be read: unknown is not stopped.
-cp_tasks_wait() {
-  local deadline st arns all left cnt got
-  deadline=$(( $(date +%s) + ${AF_CP_TASK_WAIT_SEC:-600} ))
-  while :; do
-    all=""
-    for st in RUNNING STOPPED; do
-      arns="$("${AWS[@]}" ecs list-tasks --cluster "$CLUSTER" --service-name "$CP_SERVICE" \
-        --desired-status "$st" --query taskArns --output text)" || return 1
-      case "$arns" in None) arns="" ;; esac
-      all="$all $arns"
-    done
-    left=""
-    if [ -n "${all//[[:space:]]/}" ]; then
-      # list-tasks pages at 100 and a service keeps few tasks; more than that is read as unknown.
-      # shellcheck disable=SC2086
-      cnt=$(set -- $all; echo $#)
-      [ "$cnt" -le 100 ] || { echo "    $cnt tasks listed for $CP_SERVICE; cannot read them in one call" >&2; return 1; }
-      # shellcheck disable=SC2086
-      got="$("${AWS[@]}" ecs describe-tasks --cluster "$CLUSTER" --tasks $all \
-        --query 'failures[].arn' --output text)" || return 1
-      case "$got" in ''|None) ;; *) echo "    describe-tasks reported failures for $CP_SERVICE's tasks" >&2; return 1 ;; esac
-      # shellcheck disable=SC2086
-      left="$("${AWS[@]}" ecs describe-tasks --cluster "$CLUSTER" --tasks $all \
-        --query "tasks[?lastStatus!='STOPPED'].taskArn" --output text)" || return 1
-      case "$left" in None) left="" ;; esac
-    fi
-    [ -n "${left//[[:space:]]/}" ] || return 0
-    if [ "$(date +%s)" -ge "$deadline" ]; then
-      echo "    still not STOPPED: $(printf '%s\n' "$left" | tr -s '[:space:]' ' ')" >&2
-      return 1
-    fi
-    sleep "${AF_GATEWAY_POLL_SEC:-15}"
-  done
 }
 
 slots() {  # <state> ...
@@ -362,7 +396,8 @@ nat_enabled() {
 # (`deploy` leaves what it is not given at UsePreviousValue). For the NAT the wait is the point:
 # on `--up` nothing may start until the route exists again. Both default routes (private and
 # workspace route table) follow NatEnabled, except that under EgressRoute=gateway the workspace
-# route stays on GatewayEni whatever either switch says.
+# route stays on GatewayEni whatever either switch says, unless GatewayRouteEnabled=false holds
+# it on the NAT (the first half of the switch, #4399).
 #
 # This deploys the checkout's template, so a network stack older than it gains what it adds. The
 # workspace subnets are harmless before the CP uses them, but the S3 endpoint is not: its policy
@@ -406,9 +441,12 @@ ws_subnets_check() {
 }
 
 status() {
-  local running stopped ws boxes helpers db cp nat gw gwi eni restop
+  local running stopped ws golden boxes helpers db cp nat gw gwi eni restop
   running="$(slots pending running | tr '\t' ' ')"; stopped="$(slots stopping stopped | tr '\t' ' ')"
   ws="$(ws_services | tr '\n' ' ')"
+  # Only for an explicit --status: the pause plan prints this report first, and the extra task
+  # reads would land before the sweep that the pause tests order its own reads against.
+  golden=""; [ "${1:-}" != --golden ] || golden="$(golden_bake)"
   boxes="$(engine_boxes | tr '\t' ' ')"; helpers="$(helpers_up)"
   db="$(db_status)"; cp="$(cp_counts | tr '\t' '/')"
   nat="$(nat_enabled)"
@@ -421,6 +459,7 @@ status() {
   echo "==> $AF_FQDN (profile=$AF_PROFILE region=$AF_REGION)"
   echo "    control plane : desired/running = $cp"
   echo "    workspaces up : ${ws:-(none)}"
+  [ "${1:-}" != --golden ] || echo "    golden bake   : $golden"
   echo "    slots running : ${running:-(none)}"
   echo "    slots stopped : ${stopped:-(none)}"
   echo "    engine boxes  : ${boxes:-(none)}"
@@ -457,7 +496,7 @@ status() {
 
 case "$MODE" in
   status)
-    status
+    status --golden
     exit 0
     ;;
 
@@ -654,7 +693,7 @@ EOF
     sweepfail=""
     if [ "$AF_DRY" != 1 ]; then
       echo "==> waiting until the CP's tasks have reached STOPPED"
-      if ! cp_tasks_wait; then
+      if ! af_cp_tasks_wait "$CLUSTER" "$CP_SERVICE"; then
         sweepfail=1
         echo "ERROR: could not confirm that the CP's task is STOPPED; it may still be changing workspace services." >&2
         echo "       Sweeping anyway; run pause.sh again to confirm." >&2

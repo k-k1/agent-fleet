@@ -95,6 +95,20 @@ function accumulated<T>(d: T, opts: PrefOpts<T> = {}): Pref<T> {
 
 const isTrue = (v: unknown): boolean => v === true;
 
+// normalizeAgentEnabled keeps only boolean entries, the shape the Agent reads (uiprefs.AgentEnabled
+// takes anything else as on).
+const normalizeAgentEnabled = (v: unknown): Record<string, boolean> => {
+  const out: Record<string, boolean> = {};
+  if (v && typeof v === "object" && !Array.isArray(v)) {
+    for (const [k, b] of Object.entries(v)) if (typeof b === "boolean") out[k] = b;
+  }
+  return out;
+};
+
+
+// A list of distinct non-empty strings; anything else is dropped.
+const normalizeStringList = (v: unknown): string[] =>
+  Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === "string" && x !== ""))] : [];
 
 const normalizeAppearanceShuffle = (v: unknown): AppearanceShuffleMode =>
   APPEARANCE_SHUFFLE_MODES.find((m) => m.id === v)?.id ?? "off";
@@ -243,6 +257,9 @@ const PREFS = {
   // missing-key answer: it only reads this user's transcripts, which a session's shell can
   // already open. The Console's own search (the palette's conversations mode) ignores it.
   sessionSearch: agentDefaulted(true), // opt-out (ADR 0110) — read-only, and the Agent treats a missing key as on
+  // Automatic trim of the Go build cache by last use when home runs low (#4560, Settings > Machine). Default true, like the
+  // Agent's own missing-key answer (uiprefs.GoCacheAutoTrim): it only deletes entries Go rebuilds, and a full home stops every build.
+  goCacheAutoTrim: agentDefaulted(true, { normalize: (v: unknown): boolean => v !== false }), // the Agent reads any non-boolean as ON, so the Console must too; // opt-out (#4560) — deletes only entries Go rebuilds on demand
   // AF-owned agent memory for sessions (ADR 0108): whether the session-side MCP server offers the
   // memory_* tools, and whether the Agent answers them. Default FALSE, like the Agent's own
   // missing-key answer: what one session saves is read by every kind in later sessions, so it is
@@ -334,6 +351,11 @@ const PREFS = {
   // upgrading to this setting must not silently stop them. The Agent reads the same key
   // (ui-prefs lcppEnabled) as the actual, server-side gate — this switch is not decorative.
   lcppEnabled: synced(true), // opt-out (docs/log/105 §106.2) — an existing deployment launches lcpp today
+  // The member's own on/off per harness (ADR 0138 D16, the member layer): ui-prefs
+  // agentEnabled[<kind>], false meaning switched off. The Agent enforces it on every create and
+  // hides the kind; an absent kind is on. It has to be a known key here, because the ui-prefs save
+  // is a whole-object PUT of the known keys: unknown to the Console, any save would clear it.
+  agentEnabled: agentDefaulted<Record<string, boolean>>({}, { normalize: normalizeAgentEnabled }),
   // Show the mirror's thinking block expanded from the start (kind-scoped; Settings > Agents >
   // each card > behaviour settings). Default off for every kind, i.e. collapsed as before and
   // opened by a click. How much thinking a backend emits varies enormously by kind and model, so
@@ -493,7 +515,11 @@ const PREFS = {
   // stopped in the meantime is woken for it). Default ON. Note this toggle governs the
   // RESUME only — dismissing the limit menu itself ("stop and wait", the no-charge
   // option) happens either way, because while it is up the session accepts nothing at all.
-  rateLimitAutoResume: synced(true),
+  rateLimitAutoResume: agentDefaulted(true),
+  codexRememberDefaults: agentDefaulted(true),
+  claudeLimitResumeMode: agentDefaulted("inherit", {
+    normalize: (v) => v === "af" || v === "native" || v === "off" ? v : "inherit",
+  }),
   // Auto-resume a cut-off turn (docs/log/47 §4-6): when a claude turn dies on something that
   // clears on its own (dropped connection, temporary rate limit, stream idle timeout),
   // the agent itself re-sends 「続けて」 (continue) after a short backoff, up to maxAutoResumeAttempts.
@@ -771,6 +797,11 @@ const PREFS = {
   // The launch modal's recent first prompts, newest first, keyed by base repository. Capped and
   // wrapped by lib/promptHistory.ts for the same reasons.
   launchHistory: accumulated<PromptHistoryStore>({}),
+  // The activity bar's views whose icon the member turned off (its context menu, ADR 0142
+  // decision 11). The off list rather than the shown list, so a view added later appears by
+  // default. Synced: it follows the member across browsers. Ids this build does not know are
+  // kept, so a newer build's choice survives a round trip through an older one.
+  railViewsOff: synced<string[]>([], { normalize: normalizeStringList }),
 } satisfies Record<string, Pref<unknown>>;
 
 type PrefValues = { -readonly [K in keyof typeof PREFS]: (typeof PREFS)[K]["default"] };

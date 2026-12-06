@@ -8,12 +8,16 @@
 // runsInDir agent set, same order, same `ui-seg big` seg-buttons). It reads the shared
 // connections cache the always-mounted repo rail warms, so the list appears instantly
 // instead of a beat late; it only self-fetches when the cache is still cold.
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { api } from "../../core/api/client.ts";
 import { agentOf, repoLaunchKinds } from "../../agents/registry.ts";
+import { kindLaunchable } from "../../agents/launchAccess.ts";
+import { useWorkspaceStore } from "../../core/store/workspace.ts";
+import { useMemberCatalog } from "../settings/credentials/memberCatalog.ts";
 import { getCachedConns, setCachedConns, subscribeConns } from "../repos/connsCache.ts";
 import { kindColorClasses, kindDisplayName } from "../../lib/sessionkind.ts";
 import { useT } from "../../lib/i18n/index.ts";
@@ -38,11 +42,15 @@ export function HandoffModal({ session, actions, onClose }: HandoffModalProps) {
   const [busy, setBusy] = useState(false);
 
   // Same agent set the launch modal offers: a connected, in-a-dir agent (runsInDir drops
-  // shell/ssm), in repoLaunchKinds order. Every such kind also owns a conversation, so it
-  // can be a handoff target.
+  // shell/ssm) that the credential policy allows and the member has not switched off
+  // (kindLaunchable over the live catalogue, ADR 0138 D10a), in repoLaunchKinds order. Every such
+  // kind also owns a conversation, so it can be a handoff target. Nothing is offered until the
+  // catalogue has answered, and the empty list then reads "checking".
+  const running = useWorkspaceStore((s) => s.state) === "running";
+  const access = useMemberCatalog(running);
   const targets = useMemo(
-    () => repoLaunchKinds.filter((k) => agentOf(k).caps.runsInDir && !!conns && agentOf(k).available({ conns })),
-    [conns],
+    () => repoLaunchKinds.filter((k) => agentOf(k).caps.runsInDir && !!conns && kindLaunchable(k, { conns }, access.kinds)),
+    [conns, access.kinds],
   );
 
   // Only fetch when the rail hasn't already warmed the cache — the common case is a hit,
@@ -63,11 +71,14 @@ export function HandoffModal({ session, actions, onClose }: HandoffModalProps) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- run once on open; `conns` is the warm-cache guard
   }, []);
-  const settling = !conns && !tried;
+  const settling = (!conns && !tried) || (running && !!access.pending);
 
   // Default the target once the list settles: prefer the source session's own kind (a
   // like-for-like handoff), else the first available.
   useEffect(() => {
+    // A refreshed catalogue can drop the chosen kind: fall back to the default rather than
+    // submit one that is no longer offered.
+    if (target && !targets.includes(target)) setTarget("");
     if (target || targets.length === 0) return;
     setTarget(targets.includes(session.kind) ? session.kind : targets[0]);
   }, [targets, target, session.kind]);
@@ -110,10 +121,19 @@ export function HandoffModal({ session, actions, onClose }: HandoffModalProps) {
         <div className="ui-field">
           <span className="ui-field-label">{tr("handoff.target_label")}</span>
           {targets.length === 0 && (
-            // Empty means one of two things — still checking, or nothing is connected.
-            // Same copy as the launch modal so the two pickers read identically.
+            // Empty means one of several things — still checking, a policy that cannot be
+            // confirmed, nothing the policy routes, or nothing connected. Same branches and copy as
+            // the launch modal so the two pickers read identically.
             <div className="muted launch-noagents">
-              {tr(settling ? "launch.agents_checking" : "launch.agents_none")}
+              {tr(
+                settling
+                  ? "launch.agents_checking"
+                  : running && !access.kinds
+                    ? "launch.policy.policy_unconfirmed"
+                    : access.noRoute
+                      ? "launch.no_route_line"
+                      : "launch.agents_none",
+              )}
             </div>
           )}
           <div className="ui-seg big">
@@ -124,7 +144,7 @@ export function HandoffModal({ session, actions, onClose }: HandoffModalProps) {
                   key={k}
                   type="button"
                   title={tr(a.launchHintKey)}
-                  className={"seg-btn " + kindColorClasses(a.cssClass) + (target === k ? " active" : "")}
+                  className={"seg-btn " + kindColorClasses(a.cssClass, "seg-btn") + (target === k ? " seg-btn--active" : "")}
                   onClick={() => setTarget(k)}
                 >
                   <Icon name={a.icon} className="seg-ic" />
@@ -139,7 +159,7 @@ export function HandoffModal({ session, actions, onClose }: HandoffModalProps) {
           <div className="ui-field-label">{tr("handoff.note_label")}</div>
           <div className="ui-field-hint">{tr("handoff.note_hint")}</div>
           <label className="ui-field">
-            <textarea
+            <textarea {...NO_AUTOFILL}
               value={note}
               onChange={(e) => setNote(e.target.value)}
               onKeyDown={onNoteKeyDown}

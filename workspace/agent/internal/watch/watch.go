@@ -35,6 +35,10 @@ type Event struct {
 	// Failed marks a pr.checks.completed whose result is a failure, so a session's watch on
 	// completed checks is known to have told what a built-in's pr.checks.failed would.
 	Failed bool `json:"failed,omitempty"`
+	// Occurred is when the thing the event reports happened, for a source whose subject is
+	// shared by watches made at different times. A subscription created at or after it treats the
+	// event as history and is not told. Zero means the event is about the present.
+	Occurred time.Time `json:"occurred,omitempty"`
 	// Count is the number of unresolved review threads on a pr.review.threads_unresolved, so a
 	// watch that told two threads stands in for a built-in's two and not for its three.
 	Count int `json:"count,omitempty"`
@@ -52,6 +56,76 @@ type Hint struct {
 	// Settled marks a subject that will not change on its own any more (a merged PR); the
 	// engine keeps reading it rarely, because a closed PR can be reopened.
 	Settled bool
+	// PokeUnserved says the read could not refresh what a poke was about (it still succeeded
+	// for the rest), so the engine keeps the poke time for the next read.
+	PokeUnserved bool
+	// View is what the read saw of the subject, for the member's watch row. nil: this source has
+	// nothing to show. It is built from the reads the poll already made; a source never makes a
+	// request for it.
+	View *SubjectView
+}
+
+// Subject states and merge states a SubjectView carries.
+const (
+	ViewOpen   = "open"
+	ViewDraft  = "draft"
+	ViewMerged = "merged"
+	ViewClosed = "closed"
+
+	MergeMergeable = "mergeable"
+	MergeConflict  = "conflict"
+	MergeUnknown   = "unknown"
+
+	ChecksPassed  = "passed"
+	ChecksFailed  = "failed"
+	ChecksRunning = "running"
+	// ChecksPartial: some checks were not read (a page limit) and none of those read is running
+	// or failed, so the CI is neither known to have passed nor to be running.
+	ChecksPartial = "partial"
+)
+
+// SubjectView is a source-neutral snapshot of a watched pull request as the latest successful
+// read saw it. Title is provider text written by the PR's author.
+type SubjectView struct {
+	Title string `json:"title,omitempty"`
+	// State is one of the View* constants; Merge one of the Merge* constants, "" for a PR that is
+	// no longer open (mergeability says nothing then).
+	State  string     `json:"state,omitempty"`
+	Merge  string     `json:"merge,omitempty"`
+	Checks ViewChecks `json:"checks,omitempty"`
+	// ReadAt is when the provider's answer behind this view was read. The engine stamps the poll's
+	// time when the source leaves it zero; a source that reuses a cached answer (Bitbucket) says
+	// when that answer was read, so a cache hit does not make an old view look new.
+	ReadAt time.Time `json:"read_at,omitempty"`
+	// Head is the commit the checks and the mergeability were read for ("" for a merged or closed
+	// PR, or a source that does not say). The Control Plane keeps CI per head.
+	Head string `json:"head,omitempty"`
+	// MergeUnread says the answer had no mergeability at all (not GitHub's null, "still
+	// computing"): Merge is then no reading of the pull request.
+	MergeUnread bool `json:"merge_unread,omitempty"`
+	// Stale says part of the view (CI or merge state) could not be refreshed on this read and is
+	// what an earlier read saw.
+	Stale bool `json:"stale,omitempty"`
+}
+
+// ViewChecks is the head commit's CI. State is "" when nothing ran, so it never reads as green.
+// Total and Pending are 0 when the provider's read does not count them (Bitbucket), Failed is
+// then the failing checks the read named.
+//
+// Partial says some checks were left unread: Pending and Failed are then what was observed (a
+// lower bound), never a claim about the rest, and Total is what the provider reported.
+type ViewChecks struct {
+	State   string `json:"state,omitempty"`
+	Total   int    `json:"total,omitempty"`
+	Pending int    `json:"pending,omitempty"`
+	Failed  int    `json:"failed,omitempty"`
+	Partial bool   `json:"partial,omitempty"`
+	// Observed is, on a partial read only, how many checks were actually counted (Total adds the
+	// unread ones), so the counts of a partial read can be told as a lower bound.
+	Observed int `json:"observed,omitempty"`
+	// Unverified says the answer behind the counts was not whole (a missing array or count, an
+	// entry without a status or a conclusion): a state of "passed" or "" is then no confirmation.
+	Unverified bool `json:"unverified,omitempty"`
 }
 
 // Resolved is what Resolve made of a reference.
@@ -123,6 +197,34 @@ type TypeChecker interface {
 // CursorSeeder is a Source that takes the Seed of a Resolve into the subject's cursor.
 type CursorSeeder interface {
 	SeedCursor(cursor, seed json.RawMessage) json.RawMessage
+}
+
+// BaselineSeeder is a CursorSeeder whose seed is the state that is history for the watch being
+// made, on a subject other watches may already read. Taking all of it into the shared cursor
+// would hide from those watches what changed since their last read, so SplitSeed takes in only
+// what is history for every watch on the subject (all of it when the cursor was never seeded)
+// and returns the rest, which the engine keeps on the new subscription (Own). Rebase is asked
+// for each event matched against a subscription that holds an Own: it returns ev as that watch
+// sees it, with cursor the read's answer, or ok false when nothing in ev is news to it. Settle
+// runs after each read made for that watch (not one that was in flight when it was made) and
+// returns what of own the shared cursor does not yet keep as history, nil once it all does.
+type BaselineSeeder interface {
+	CursorSeeder
+	SplitSeed(cursor, seed json.RawMessage) (next, own json.RawMessage)
+	Rebase(ev Event, cursor, own json.RawMessage) (Event, bool)
+	Settle(own, cursor json.RawMessage) json.RawMessage
+}
+
+// StaleJudge is a Source that can show that a read which began before a watch was made reports,
+// for that watch, a condition that had already ended when it was made. Stale is asked about a
+// watch made while the read was in flight, with the read's answer (cursor) and the Seed of the
+// watch's own Resolve; true keeps ev from that watch, whose next read tells it what holds then.
+// It answers true only when it can show both that the read observed the subject before that
+// Resolve did and that the condition did not hold in what the Resolve saw. Without that proof the
+// event is matched as for any watch, since a condition the read alone saw may have begun after
+// the watch was made.
+type StaleJudge interface {
+	Stale(ev Event, cursor, seed json.RawMessage) bool
 }
 
 // SubscriptionAuthorizer is a Source whose access rule can change after Resolve judged it (a
@@ -227,6 +329,11 @@ type Subscription struct {
 	// Told is the version last delivered per event type. Sources report only what holds now,
 	// so the last version per type is all de-duplication needs, and it cannot grow.
 	Told map[string]string `json:"told,omitempty"`
+	// RunSeen is the pr.checks.completed version in Told whose result this agent saw: its claim
+	// of the watch's notice, or a read of that version. A watch saved by an earlier agent has
+	// none, and a built-in keeps the cover by type for a failure of that run's head until a read
+	// shows whether the run it told failed (coverLocked).
+	RunSeen string `json:"run_seen,omitempty"`
 	// Pending are matched events not yet delivered, at most one per type (the newest state
 	// replaces an older one that was never delivered, ADR 0133 §5).
 	Pending []Event `json:"pending,omitempty"`
@@ -234,6 +341,10 @@ type Subscription struct {
 	// disk before the injection, so a crash in between loses that notice instead of repeating
 	// it; a load drops it.
 	Done bool `json:"done,omitempty"`
+	// Own is what this watch alone counts as history on a subject it shares with watches made
+	// earlier (BaselineSeeder). Reads made for the watch settle it until the shared cursor
+	// holds all of it.
+	Own json.RawMessage `json:"own,omitempty"`
 
 	// Built-in subscriptions only (builtin.go); a session's watch leaves them empty.
 	// Builtin is the purpose that keeps the subscription.

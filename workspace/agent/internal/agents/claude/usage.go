@@ -6,6 +6,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitepoch"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitwire"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagewin"
 )
 
@@ -33,6 +34,9 @@ type usageWindow struct {
 func HandleUsage(w http.ResponseWriter, r *http.Request) {
 	authed := oauthToken() != ""
 	cap, at := currentCapture()
+	// The account is read and recorded once for this response: the legacy epoch stamp and the
+	// `limits` envelope below describe the same login.
+	captured, haveLimits := limitwire.Capture("claude", LimitReading, time.Now)
 
 	out := map[string]any{"ok": false, "authed": authed}
 	// Plan (subscription tier) + account for the chip's popover — the rate_limits capture
@@ -60,8 +64,15 @@ func HandleUsage(w http.ResponseWriter, r *http.Request) {
 			if !at.IsZero() {
 				out["ageSec"] = int(time.Since(at).Seconds())
 			}
-			limitepoch.Annotate(out, "claude", accountID(), cap.observedAt())
+			if haveLimits {
+				limitepoch.AnnotateFrom(out, captured.Stamp, cap.observedAt())
+			}
 		}
+	}
+	// The per-window envelope (ADR 0148 decision 1), whether or not there is a reading: an
+	// epoch alone is what clears the previous account's values after a re-login.
+	if haveLimits {
+		out["limits"] = captured.Snapshot("claude")
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
 }

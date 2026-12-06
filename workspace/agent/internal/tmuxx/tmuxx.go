@@ -5,8 +5,13 @@
 package tmuxx
 
 import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -72,6 +77,95 @@ func Cmd(args ...string) *exec.Cmd {
 		return exec.Command("tmux", append([]string{"-L", s}, args...)...)
 	}
 	return exec.Command("tmux", args...)
+}
+
+// OneShotTimeout bounds one request/response tmux call (OneShotCmd and the Output / Run /
+// CombinedOutput wrappers). Such a call takes milliseconds when tmux answers, so 30 s is
+// three orders of magnitude of slack: a slow, loaded host still finishes, while a tmux
+// process that stopped answering ends in an error instead of holding its caller (and, for a
+// when_ready delivery, every later input of the session) forever. A var so a test can
+// shorten it.
+var OneShotTimeout = 30 * time.Second
+
+// killGrace is how long Wait lets a killed tmux client's pipes drain before giving up on them.
+const killGrace = 2 * time.Second
+
+// OneShotCmd is Cmd with a deadline of OneShotTimeout; the caller must call cancel. On expiry
+// only the tmux client is killed: the tmux server is a separate process and is left as it
+// was, but the request may already have reached it, so a timed-out call is "outcome unknown",
+// not "not applied". Never use it for attach or control-mode streams, which are meant to
+// outlive any deadline.
+func OneShotCmd(args ...string) (*exec.Cmd, context.CancelFunc) {
+	c, _, cancel := oneShot(args)
+	return c, cancel
+}
+
+func oneShot(args []string) (*exec.Cmd, context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.Background(), OneShotTimeout)
+	return commandContext(ctx, args...), ctx, cancel
+}
+
+func commandContext(ctx context.Context, args ...string) *exec.Cmd {
+	c := Cmd(args...)
+	// Rebuild on the same binary and arguments so exec owns the deadline.
+	cc := exec.CommandContext(ctx, c.Path, c.Args[1:]...)
+	cc.Env, cc.WaitDelay = c.Env, killGrace
+	return cc
+}
+
+// timedOut turns the "signal: killed" a deadline leaves behind into an error that satisfies
+// errors.Is(err, context.DeadlineExceeded), so a caller can tell a hung tmux from a refusal.
+func timedOut(ctx context.Context, args []string, err error) error {
+	if err != nil && ctx.Err() != nil {
+		return fmt.Errorf("tmux %s timed out after %v (outcome unknown): %w (%v)", args[0], OneShotTimeout, ctx.Err(), err)
+	}
+	return err
+}
+
+// Output runs a one-shot tmux call under OneShotTimeout and returns its stdout.
+func Output(args ...string) ([]byte, error) {
+	c, ctx, cancel := oneShot(args)
+	defer cancel()
+	out, err := c.Output()
+	return out, timedOut(ctx, args, err)
+}
+
+// ErrNotStarted marks a CombinedOutput / CombinedOutputStdin failure from before the tmux client
+// ran: the binary was not found, fork/exec failed, or the pipes could not be made (EMFILE). Nothing
+// reached the server, so a caller that types into a pane may retry it without a second copy.
+var ErrNotStarted = errors.New("tmux was not started")
+
+// CombinedOutput is Output with stderr folded into the result.
+func CombinedOutput(args ...string) ([]byte, error) {
+	c, ctx, cancel := oneShot(args)
+	defer cancel()
+	return combined(c, ctx, args)
+}
+
+// CombinedOutputStdin is CombinedOutput with stdin supplied (load-buffer -).
+func CombinedOutputStdin(stdin string, args ...string) ([]byte, error) {
+	c, ctx, cancel := oneShot(args)
+	defer cancel()
+	c.Stdin = strings.NewReader(stdin)
+	return combined(c, ctx, args)
+}
+
+// combined is exec.Cmd.CombinedOutput with a failed Start told apart (ErrNotStarted).
+func combined(c *exec.Cmd, ctx context.Context, args []string) ([]byte, error) {
+	var b bytes.Buffer
+	c.Stdout, c.Stderr = &b, &b
+	if err := c.Start(); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrNotStarted, err)
+	}
+	err := c.Wait()
+	return b.Bytes(), timedOut(ctx, args, err)
+}
+
+// Run runs a one-shot tmux call under OneShotTimeout, discarding its output.
+func Run(args ...string) error {
+	c, ctx, cancel := oneShot(args)
+	defer cancel()
+	return timedOut(ctx, args, c.Run())
 }
 
 // spinnerRe matches claude's live working-spinner header — the "<glyph> <Gerund>…
@@ -216,7 +310,7 @@ func atPromptFooter(s string) bool {
 }
 
 func HasSession(tn string) bool {
-	return Cmd("has-session", "-t", session.ExactTarget(tn)).Run() == nil
+	return Run("has-session", "-t", session.ExactTarget(tn)) == nil
 }
 
 // CLIRecordsSince is the instant that separates what the CLI now running in tmux session tn
@@ -257,7 +351,7 @@ func CLIStartedAfter(tn string) (time.Time, bool) {
 // it. Compare launches by id, never by at: where /proc has the start, at is recomputed against
 // the clock on every read and moves by milliseconds between two reads of one launch.
 func PaneLaunch(tn string) (id string, at time.Time, ok bool) {
-	out, err := Cmd("list-panes", "-t", session.ExactTarget(tn), "-F", "#{session_created} #{pane_pid} #{pane_id}").Output()
+	out, err := Output("list-panes", "-t", session.ExactTarget(tn), "-F", "#{session_created} #{pane_pid} #{pane_id}")
 	if err != nil {
 		return "", time.Time{}, false
 	}
@@ -284,7 +378,7 @@ func PaneLaunch(tn string) (id string, at time.Time, ok bool) {
 // paneStart reads tmux session tn's creation stamp (whole seconds) and, where /proc has it,
 // the start of the pane's process (exact). ok is false when there is no such session.
 func paneStart(tn string) (sec int64, start time.Time, exact, ok bool) {
-	out, err := Cmd("list-panes", "-t", session.ExactTarget(tn), "-F", "#{session_created} #{pane_pid}").Output()
+	out, err := Output("list-panes", "-t", session.ExactTarget(tn), "-F", "#{session_created} #{pane_pid}")
 	if err != nil {
 		return 0, time.Time{}, false, false
 	}
@@ -349,7 +443,7 @@ func ProcessStart(pid int) (time.Time, bool) {
 // window, or "" if none. Uses the "=" exact target for list-panes (a target-
 // SESSION context, where "=" is honored), then returns the active pane.
 func SessionPaneID(tn string) string {
-	out, err := Cmd("list-panes", "-t", session.ExactTarget(tn), "-F", "#{pane_active} #{pane_id}").Output()
+	out, err := Output("list-panes", "-t", session.ExactTarget(tn), "-F", "#{pane_active} #{pane_id}")
 	if err != nil {
 		return ""
 	}
@@ -378,22 +472,43 @@ func CapturePane(tn string) string {
 	if pane == "" {
 		return ""
 	}
-	out, err := Cmd("capture-pane", "-p", "-t", pane).Output()
+	out, err := Output("capture-pane", "-p", "-t", pane)
 	if err != nil {
 		return ""
 	}
 	return string(out)
 }
 
-// LiveSessionNames returns the set of currently-running claude_* tmux session
-// slugs. A missing tmux server / no sessions yields an error, which we treat as
-// "none live". Shared by the session list and the branch-switch guard so both
-// agree on what "running" means.
+// LiveSessionNames returns the set of currently-running claude_* tmux session slugs, and an
+// empty set when tmux cannot be asked. Shared by the session list and the branch-switch guard so
+// both agree on what "running" means. A decision that destroys something uses
+// LiveSessionNamesChecked instead: a failed probe here reads as "nothing runs".
 func LiveSessionNames() map[string]bool {
+	live, _ := LiveSessionNamesChecked()
+	return live
+}
+
+// LiveSessionNamesChecked is LiveSessionNames that tells "no session runs" from "tmux could not
+// say". tmux's "no server running", a socket that does not exist, or no tmux binary to ask, is an
+// empty set only when no tmux server process for that socket exists either: a server outlives its
+// socket being removed or replaced and its binary being replaced. Any other
+// failure (a socket the Agent may not open, a timeout, an unexpected exit) is an error, and the set
+// is empty.
+func LiveSessionNamesChecked() (map[string]bool, error) {
 	live := map[string]bool{}
-	out, err := Cmd("list-sessions", "-F", "#{session_name}").Output()
+	out, err := Output("list-sessions", "-F", "#{session_name}")
 	if err != nil {
-		return live
+		var ee *exec.ExitError
+		switch {
+		case errors.Is(err, exec.ErrNotFound) && !serverMayRun(ownSocket()):
+			return live, nil
+		case errors.As(err, &ee) && ee.ExitCode() == 1 && SaysAbsent(string(ee.Stderr)) &&
+			!serverMayRun(socketNamed(string(ee.Stderr))) && !serverMayRun(ownSocket()):
+			return live, nil
+		case errors.As(err, &ee):
+			return live, fmt.Errorf("tmux list-sessions: %w: %s", err, strings.TrimSpace(string(ee.Stderr)))
+		}
+		return live, fmt.Errorf("tmux list-sessions: %w", err)
 	}
 	for _, tn := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		if tn == "" || !strings.HasPrefix(tn, session.TmuxPrefix) {
@@ -401,32 +516,171 @@ func LiveSessionNames() map[string]bool {
 		}
 		live[strings.TrimPrefix(tn, session.TmuxPrefix)] = true
 	}
-	return live
+	return live, nil
 }
 
-// PaneKind sniffs a session's kind from its tmux pane start command. This is a LAST
-// RESORT, used ONLY for orphan sessions that have no meta (handleListSessions); a
-// session with a meta always takes the recorded meta.Kind and never reaches here.
-// The match is a fragile substring test: a claude/shell pane that merely RAN
-// `opencode`/`codex` as a command (or a wrapper whose path contains one of these
-// words) would misclassify. Kept because an orphan has no other signal, and the only
-// cost is a wrong badge on a session that already lost its meta. Defaults to shell.
-func PaneKind(name string) string {
-	out, err := Cmd("list-panes", "-t", session.ExactTarget(session.TmuxName(name)), "-F", "#{pane_start_command}").Output()
+// serverMayRun reports whether a tmux server process serving the socket at path may be running. A
+// var so a test can answer for the host's own tmux.
+var serverMayRun = tmuxServerMayRun
+
+// ownSocket is the socket Cmd addresses, as tmux derives it: -L AF_TMUX_SOCKET, else the socket of
+// an inherited $TMUX, else the default one.
+func ownSocket() string {
+	if l := os.Getenv("AF_TMUX_SOCKET"); l != "" {
+		return socketPath(os.Getenv("TMUX_TMPDIR"), l, "")
+	}
+	if t := os.Getenv("TMUX"); t != "" {
+		if p, _, _ := strings.Cut(t, ","); p != "" {
+			return socketPath("", "", p)
+		}
+	}
+	return socketPath(os.Getenv("TMUX_TMPDIR"), "", "")
+}
+
+// socketNamed is the socket path in tmux's "no server running on <path>" or "error connecting to
+// <path> (<reason>)", and the socket Cmd addresses when the message names none. Both it and the
+// socket Cmd addresses are asked for: either one served by a server process means "may run".
+func socketNamed(msg string) string {
+	if _, rest, ok := strings.Cut(msg, "error connecting to "); ok {
+		// The reason is the last parenthesis on the line; the path may hold one of its own.
+		line := strings.SplitN(rest, "\n", 2)[0]
+		if i := strings.LastIndex(line, " ("); i > 0 {
+			return physical(line[:i])
+		}
+	}
+	if _, rest, ok := strings.Cut(msg, "no server running on "); ok {
+		if p := strings.TrimSpace(strings.SplitN(rest, "\n", 2)[0]); p != "" {
+			return physical(p)
+		}
+	}
+	return ownSocket()
+}
+
+// tmuxServerMayRun looks for a process named "tmux: server" (the name tmux gives its server) whose
+// socket is want: the socket path follows from the server's own command line (-L, -S), its
+// inherited $TMUX and its TMUX_TMPDIR, as tmux derives it. A process whose command line or
+// environment cannot be read, or a process list that cannot be read, may be it.
+func tmuxServerMayRun(want string) bool {
+	ents, err := os.ReadDir("/proc")
 	if err != nil {
-		return session.KindShell
+		return true
 	}
-	s := string(out)
-	switch {
-	case strings.Contains(s, "opencode"):
-		return session.KindOpencode
-	case strings.Contains(s, "codex"):
-		return session.KindCodex
-	case strings.Contains(s, "claude"):
-		return session.KindClaude
-	default:
-		return session.KindShell
+	for _, e := range ents {
+		if _, err := strconv.Atoi(e.Name()); err != nil {
+			continue
+		}
+		comm, err := os.ReadFile("/proc/" + e.Name() + "/comm")
+		if err != nil || !strings.HasPrefix(string(comm), "tmux: server") {
+			continue
+		}
+		raw, err := os.ReadFile("/proc/" + e.Name() + "/cmdline")
+		if err != nil {
+			return true
+		}
+		env, err := os.ReadFile("/proc/" + e.Name() + "/environ")
+		if err != nil {
+			return true
+		}
+		tmpdir, inherited := "", ""
+		for _, kv := range strings.Split(string(env), "\x00") {
+			if v, ok := strings.CutPrefix(kv, "TMUX_TMPDIR="); ok {
+				tmpdir = v
+			}
+			if v, ok := strings.CutPrefix(kv, "TMUX="); ok {
+				inherited, _, _ = strings.Cut(v, ",")
+			}
+		}
+		label, path := serverSocketFlags(strings.Split(strings.TrimRight(string(raw), "\x00"), "\x00"))
+		if label == "" && path == "" {
+			path = inherited // as for ownSocket: no -L / -S, an inherited $TMUX names the socket
+		}
+		if socketPath(tmpdir, label, path) == want {
+			return true
+		}
 	}
+	return false
+}
+
+// socketPath is the socket tmux uses, its directory resolved: path when -S gave one, else
+// <TMUX_TMPDIR or /tmp>/tmux-<uid>/<-L label or "default">.
+func socketPath(tmpdir, label, path string) string {
+	if path != "" {
+		return physical(path)
+	}
+	if tmpdir == "" {
+		tmpdir = "/tmp"
+	}
+	if label == "" {
+		label = "default"
+	}
+	return physical(filepath.Join(tmpdir, fmt.Sprintf("tmux-%d", os.Getuid()), label))
+}
+
+// physical is p with its directory resolved through its nearest existing ancestor, the form tmux
+// reports a socket in (it resolves TMUX_TMPDIR); the socket itself may be gone, so its own name is
+// kept as it is.
+func physical(p string) string {
+	p = filepath.Clean(p)
+	rest := filepath.Base(p)
+	for d := filepath.Dir(p); ; {
+		if r, err := filepath.EvalSymlinks(d); err == nil {
+			return filepath.Join(r, rest)
+		}
+		up := filepath.Dir(d)
+		if up == d {
+			return p
+		}
+		rest = filepath.Join(filepath.Base(d), rest)
+		d = up
+	}
+}
+
+// serverSocketFlags reads the socket a tmux command line addresses from its global options, which
+// come before the command: the -L label and the -S path.
+func serverSocketFlags(args []string) (label, path string) {
+	for i := 1; i < len(args); i++ {
+		a := args[i]
+		if !strings.HasPrefix(a, "-") || a == "-" || a == "--" {
+			break
+		}
+		if len(a) < 2 {
+			continue
+		}
+		switch flag, rest := a[:2], a[2:]; flag {
+		case "-L", "-S", "-f", "-c", "-T":
+			v := rest
+			if v == "" && i+1 < len(args) {
+				i++
+				v = args[i]
+			}
+			switch flag {
+			case "-L":
+				label = v
+			case "-S":
+				path = v
+			}
+		}
+	}
+	return label, path
+}
+
+// SaysAbsent reports whether tmux's message on exit 1 means "not there": its own "can't find
+// session", "no server running", or a socket that does not exist. Exit 1 alone is not enough: tmux
+// uses it for "error connecting to <socket> (Permission denied)" as well, a running server the
+// Agent cannot reach.
+func SaysAbsent(msg string) bool {
+	return strings.Contains(msg, "can't find session") || strings.Contains(msg, "no server running") ||
+		(strings.Contains(msg, "error connecting to") && strings.Contains(msg, "No such file or directory"))
+}
+
+// PaneStartCommand returns a session's tmux pane start command, and false when tmux cannot
+// say. PaneKind in sessionx sniffs a kind from it, for an orphan session that has no meta.
+func PaneStartCommand(name string) (string, bool) {
+	out, err := Output("list-panes", "-t", session.ExactTarget(session.TmuxName(name)), "-F", "#{pane_start_command}")
+	if err != nil {
+		return "", false
+	}
+	return string(out), true
 }
 
 // AtIdlePrompt reports whether a claude pane is sitting at its ready input
@@ -442,7 +696,7 @@ func AtIdlePrompt(name string) bool {
 	if pane == "" {
 		return false
 	}
-	out, err := Cmd("capture-pane", "-p", "-t", pane).Output()
+	out, err := Output("capture-pane", "-p", "-t", pane)
 	if err != nil {
 		return false
 	}
@@ -468,7 +722,7 @@ func AgentsViewActive(name string) bool {
 	if pane == "" {
 		return false
 	}
-	out, err := Cmd("capture-pane", "-p", "-t", pane).Output()
+	out, err := Output("capture-pane", "-p", "-t", pane)
 	if err != nil {
 		return false
 	}
@@ -508,6 +762,13 @@ func agentsViewActive(s string) bool {
 		return true
 	}
 	return railMainUnselectedRe.MatchString(tail)
+}
+
+// ClaudeMainComposer reports whether the captured footer belongs to the main conversation's
+// composer. It stays visible during a turn, so it also permits a submit while Claude is busy.
+func ClaudeMainComposer(s string) bool {
+	footer := afterLastComposerBorder(s)
+	return atPromptFooter(footer) && !modalActive(footer) && !agentsViewActive(s)
 }
 
 // afterLastComposerBorder returns the chrome region: everything below the input box's
@@ -550,7 +811,7 @@ func LeaveAgentsView(name string) bool {
 		return false
 	}
 	for _, k := range keys {
-		if err := Cmd("send-keys", "-t", pane, k).Run(); err != nil {
+		if err := Run("send-keys", "-t", pane, k); err != nil {
 			return false
 		}
 		time.Sleep(250 * time.Millisecond)
@@ -601,7 +862,7 @@ func ModalActive(name string) bool {
 	if pane == "" {
 		return false
 	}
-	out, err := Cmd("capture-pane", "-p", "-t", pane).Output()
+	out, err := Output("capture-pane", "-p", "-t", pane)
 	if err != nil {
 		return false
 	}
@@ -652,6 +913,7 @@ func atIdlePrompt(s string) bool {
 // It is as width-fragile as modalMarkers; the line-start anchor is there so the repo's own
 // prose (this comment included) cannot match.
 var rateLimitOptionRe = regexp.MustCompile(`(?m)^\s*(?:\x{276F} )?\d+\.\s+(?:Stop and wait for limit|Ask your admin for more usage)`)
+var currentRateLimitOptionRe = regexp.MustCompile(`(?m)^\s*(?:\x{276F} )?\d+\.\s+(?:Switch to usage|Add funds to continue with usage|Upgrade your plan|Wait here, then continue automatically|Don.t continue automatically)`)
 
 // AtRateLimitModal reports whether a claude pane is parked on that menu.
 //
@@ -670,7 +932,7 @@ func AtRateLimitModal(name string) bool {
 	if pane == "" {
 		return false
 	}
-	out, err := Cmd("capture-pane", "-p", "-t", pane).Output()
+	out, err := Output("capture-pane", "-p", "-t", pane)
 	if err != nil {
 		return false
 	}
@@ -682,18 +944,53 @@ func AtRateLimitModal(name string) bool {
 // (claude echoes the chosen option into the transcript, so the option text alone can
 // linger after the menu is gone — the same reason isCodexUpdateMenu needs two markers).
 func atRateLimitModal(s string) bool {
-	return strings.Contains(s, "Enter to confirm") && rateLimitOptionRe.MatchString(s)
+	return strings.Contains(s, "Enter to confirm") &&
+		(rateLimitOptionRe.MatchString(s) || currentRateLimitOptionRe.MatchString(s))
 }
 
-// rateLimitDefaultRe matches the menu's FIRST option while it is the marked one
-// ("❯ 1. Stop and wait for limit to reset"). DismissRateLimitModal requires it: Enter
-// confirms whatever the cursor stands on, so pressing it blind would pick option 2
-// ("Ask your admin for more usage" — a billing request) if a human had already moved
-// down. Press only while the cursor stands on the default option.
-var rateLimitDefaultRe = regexp.MustCompile(`(?m)^\s*\x{276F} 1\.\s+Stop and wait for limit`)
+// rateLimitDefaultRe recognizes the selected stop action regardless of menu order.
+// Enter can otherwise spend credits or start Claude's own continuation.
+var rateLimitDefaultRe = regexp.MustCompile(`(?m)^\s*\x{276F} \d+\.\s+(?:Stop and wait for limit|Stop[ \t]*$)`)
 
-// DismissRateLimitModal confirms the usage-limit menu's DEFAULT option ("1. Stop and
-// wait for limit to reset") and reports whether the menu is gone afterwards.
+// ClaudeUsageLimitWait uses the live footer because the transcript banner survives cancellation.
+func ClaudeUsageLimitWait(frame string) bool {
+	lines := strings.Split(strings.TrimSpace(frame), "\n")
+	for i := max(0, len(lines)-12); i < len(lines); i++ {
+		line := strings.TrimSpace(lines[i])
+		if line != "Usage limit reached" && !strings.HasPrefix(line, "Usage limit reached ·") {
+			continue
+		}
+		end := i + 1
+		for end < len(lines) && end < i+4 {
+			next := strings.TrimSpace(lines[end])
+			if next == "" || strings.HasPrefix(next, "❯") || strings.HasPrefix(next, "──") {
+				break
+			}
+			end++
+		}
+		footer := strings.Join(strings.Fields(strings.Join(lines[i:end], " ")), " ")
+		if nativeLimitWaitFooter.MatchString(footer) {
+			return true
+		}
+	}
+	return false
+}
+
+var nativeLimitWaitFooter = regexp.MustCompile(`^Usage limit reached(?: · limit resets [^·]+)? (?:Continuing automatically (?:at [^·]+|when it resets)|Continuing shortly) · Esc to cancel(?:$| · )`)
+
+var selectedFirstLimitOption = regexp.MustCompile(`(?m)^\s*\x{276F} 1\.\s+`)
+
+func dismissLimitKey(frame string) string {
+	if rateLimitDefaultRe.MatchString(frame) {
+		return "Enter"
+	}
+	if selectedFirstLimitOption.MatchString(frame) && strings.Contains(frame, "Esc to cancel") {
+		return "Escape"
+	}
+	return ""
+}
+
+// DismissRateLimitModal confirms a selected stop action and reports whether the menu is gone.
 //
 // Why pressing it automatically is acceptable: the choices are "wait for the reset" and "ask
 // your admin for more usage", and only the latter carries a billing decision. The former
@@ -715,10 +1012,11 @@ func DismissRateLimitModal(name string) bool {
 	if !atRateLimitModal(frame) {
 		return true // the menu is already gone
 	}
-	if !rateLimitDefaultRe.MatchString(frame) {
-		return false // the selection has moved off 1 — a human is mid-choice, so leave it alone
+	key := dismissLimitKey(frame)
+	if key == "" {
+		return false
 	}
-	if err := Cmd("send-keys", "-t", pane, "Enter").Run(); err != nil {
+	if err := Run("send-keys", "-t", pane, key); err != nil {
 		return false
 	}
 	time.Sleep(400 * time.Millisecond) // wait for the repaint (same interval as LeaveAgentsView)
@@ -738,9 +1036,10 @@ type PaneRead struct {
 	// this — not Idle — to conclude "the turn is over" (self-heal, turn-end events),
 	// because a frame that merely LOOKS idle is also what claude draws while it renders
 	// an answer, for up to 21s at a time (idlesettle.go).
-	IdleSettled   bool
-	RateLimitMenu bool // parked on the usage-limit menu (AtRateLimitModal)
-	OK            bool
+	IdleSettled    bool
+	RateLimitMenu  bool // parked on the usage-limit menu (AtRateLimitModal)
+	UsageLimitWait bool
+	OK             bool
 }
 
 // ReadPane captures a session's pane once and returns all pane-derived verdicts.
@@ -755,7 +1054,7 @@ func ReadPane(name string) PaneRead {
 		ForgetPane(name)
 		return PaneRead{}
 	}
-	out, err := Cmd("capture-pane", "-p", "-t", pane).Output()
+	out, err := Output("capture-pane", "-p", "-t", pane)
 	if err != nil {
 		return PaneRead{}
 	}
@@ -763,11 +1062,12 @@ func ReadPane(name string) PaneRead {
 	idle := atIdlePrompt(s)
 	settled := observeFrame(name, s)
 	return PaneRead{
-		Busy:          spinnerActive(s),
-		Idle:          idle,
-		IdleSettled:   idle && settled,
-		RateLimitMenu: atRateLimitModal(s),
-		OK:            true,
+		Busy:           spinnerActive(s),
+		Idle:           idle,
+		IdleSettled:    idle && settled,
+		RateLimitMenu:  atRateLimitModal(s),
+		UsageLimitWait: ClaudeUsageLimitWait(s),
+		OK:             true,
 	}
 }
 
@@ -786,7 +1086,7 @@ func IsBusy(name string) bool {
 	if pane == "" {
 		return false
 	}
-	out, err := Cmd("capture-pane", "-p", "-t", pane).Output()
+	out, err := Output("capture-pane", "-p", "-t", pane)
 	if err != nil {
 		return false
 	}

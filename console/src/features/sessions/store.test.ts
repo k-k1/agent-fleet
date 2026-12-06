@@ -25,9 +25,12 @@ vi.mock("../../ui/toast.ts", () => ({
 }));
 
 let useSessionsStore: typeof import("./store.ts")["useSessionsStore"];
+let foldScopeKey: typeof import("../../lib/foldStore.ts")["foldScopeKey"];
+let setFoldScope: typeof import("../../lib/foldStore.ts")["setFoldScope"];
 let tMaybe: typeof import("../../lib/i18n/index.ts")["tMaybe"];
 beforeAll(async () => {
   ({ useSessionsStore } = await import("./store.ts"));
+  ({ foldScopeKey, setFoldScope } = await import("../../lib/foldStore.ts"));
   ({ tMaybe } = await import("../../lib/i18n/index.ts"));
 });
 
@@ -82,6 +85,38 @@ describe("sessions store", () => {
     fetchMock.mockResolvedValueOnce(res());
     await useSessionsStore.getState().refresh();
     expect(useSessionsStore.getState().sessions.map((s) => s.name)).toEqual([name]);
+  });
+
+  // The Active view keeps its folds inert while the list on screen belongs to another scope.
+  it("stamps a list with the fold scope its request went out under, even when it lands after a switch", async () => {
+    setFoldScope({ user: "u", tenant: "t1" });
+    let release!: (r: Response) => void;
+    fetchMock.mockReturnValueOnce(new Promise<Response>((res) => (release = res)));
+    const asked = foldScopeKey();
+    const pending = useSessionsStore.getState().refresh();
+    setFoldScope({ tenant: "t2" });
+    release(jsonResponse({ sessions: [row("sowner1", false)] }));
+    await pending;
+    expect(useSessionsStore.getState().owner).toBe(asked);
+    expect(useSessionsStore.getState().owner).not.toBe(foldScopeKey());
+    // The same rows answered for the new scope: the owner moves although the list is unchanged.
+    const rows = useSessionsStore.getState().sessions;
+    fetchMock.mockResolvedValueOnce(jsonResponse({ sessions: [row("sowner1", false)] }));
+    await useSessionsStore.getState().refresh();
+    expect(useSessionsStore.getState().owner).toBe(foldScopeKey());
+    expect(useSessionsStore.getState().sessions).toBe(rows);
+  });
+
+  it("does not let an older fetch that resolves late put its list over a newer one", async () => {
+    let releaseA!: (r: Response) => void;
+    fetchMock.mockReturnValueOnce(new Promise<Response>((res) => (releaseA = res))); // A: sent while the workspace ran
+    fetchMock.mockResolvedValueOnce(jsonResponse({ sessions: [row("s1", false)] })); // B: sent after the stop
+    const a = useSessionsStore.getState().refresh();
+    await useSessionsStore.getState().refresh(); // B resolves first
+    expect(useSessionsStore.getState().sessions.map((s) => s.alive)).toEqual([false]);
+    releaseA(jsonResponse({ sessions: [row("s1", true)] }));
+    await a;
+    expect(useSessionsStore.getState().sessions.map((s) => s.alive)).toEqual([false]);
   });
 
   it("reports a failed resume instead of swallowing it", async () => {

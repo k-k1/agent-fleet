@@ -25,13 +25,14 @@ NAT=${AF_HARNESS_NAT:-0}
 # which is exactly how it was found (a dead `@wip-…` path, months later). Resolve it, and
 # say so instead of failing three stack-creations later.
 if [ -z "${AF_HARNESS_REPO_DIR:-}" ] && [ -f "$(dirname "$0")/../cfn/20-platform.yaml" ]; then
-  AF_HARNESS_REPO_DIR=$(cd "$(dirname "$0")/../../../.." && pwd)   # running in place
+  AF_HARNESS_REPO_DIR=$(CDPATH= cd "$(dirname "$0")/../../../.." >/dev/null && pwd)   # running in place
 fi
 REPO_DIR=${AF_HARNESS_REPO_DIR:-}
 if [ ! -f "$REPO_DIR/deploy/aws/ecs/cfn/20-platform.yaml" ]; then
   echo "set AF_HARNESS_REPO_DIR to the agent-fleet checkout (this script needs cfn/20-platform.yaml and cfn/40-ec2-pool.yaml)" >&2
   exit 2
 fi
+REPO_DIR="$(CDPATH= cd "$REPO_DIR" >/dev/null && pwd)"   # absolute before the cd below, for the env.sh source
 cd ~/af-ec2c
 ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
 
@@ -110,8 +111,18 @@ echo "EFS=$EFS"
 # --- ECR plus a copy of the same image production uses (no docker needed — crane) ---
 aws ecr create-repository --repository-name $N-ws >/dev/null 2>&1 || true
 ECR="$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com/$N-ws"
-aws ecr get-login-password | crane auth login "$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com" -u AWS --password-stdin
-crane copy ghcr.io/k-k1/agent-fleet/workspace:0.8.0 "$ECR:dev"
+# Login and copy share one private DOCKER_CONFIG (a copy of the user's, so a GHCR login still
+# reaches `crane copy`) removed when the subshell exits; the 12-hour ECR token never reaches
+# ~/.docker/config.json. The copy logic is env.sh's, shared with release-ecr.sh.
+(
+  set -e
+  # shellcheck source=deploy/aws/ecs/env.sh
+  . "$REPO_DIR/deploy/aws/ecs/env.sh"
+  ECR_HOST="$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com"
+  af_docker_config_private "$ECR_HOST" || exit 1
+  aws ecr get-login-password | crane auth login "$ECR_HOST" -u AWS --password-stdin
+  crane copy ghcr.io/k-k1/agent-fleet/workspace:0.8.0 "$ECR:dev"
+)
 echo "ECR=$ECR:dev"
 
 # --- ECS cluster plus the Service Connect namespace ---

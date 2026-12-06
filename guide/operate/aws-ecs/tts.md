@@ -10,13 +10,11 @@ English | [日本語](tts.ja.md)
 Add the VOICEVOX (Zundamon) read-aloud engine to an ECS deployment.
 The engine normally runs at zero: the Control Plane starts it when read-aloud demand builds up, and stops it when nobody is listening.
 
-## How it works
+## Engine management
 
-| What you do | What happens |
-|---|---|
-| Put `params/50-tts` in the captured state and run `standup.sh` | The image is copied into ECR, `50-tts` is built and scaled to 0, and `30-ingress` learns where the engine is |
-| Choose a mode in Admin → "**Read aloud**" | The Control Plane starts and stops the engine by moving the ECS desired count |
-| Nothing | While the engine cannot be reached, Amazon Polly reads |
+Place `params/50-tts` in the directory saved by `capture-env.sh` and run `standup.sh`. It copies the image into ECR, deploys `50-tts`, scales the service to zero, and passes the engine endpoint to `30-ingress`.
+
+Select a mode under **Read aloud** in the admin area. The Control Plane starts or stops the engine by changing the ECS desired count. Amazon Polly handles requests while the engine is unreachable.
 
 Read-aloud works on every deployment without this stack: the Control Plane's `auto` routing sends everything to Polly whenever no engine is reachable. What `50-tts` adds is the Zundamon voice.
 The engine's mode and the reading dictionary are set in the admin screen ([Run the read-aloud engine](../engines/read-aloud.md)).
@@ -25,8 +23,8 @@ The engine's mode and the reading dictionary are set in the admin screen ([Run t
 
 The engine is an ECS **Fargate** service, **normally scaled to zero**.
 
-- Left running at 2 vCPU / 4 GiB it is about $90 a month, against a standing cost of about $107 a month plus EFS for the rest of the deployment ([Keep costs down](cost.md#the-standing-cost))
-- Most of the day nobody is listening, so it runs only when there is demand
+- Left running at 2 vCPU / 4 GiB it is about $90 a month, against a standing cost of about $107 a month plus EFS for the rest of the deployment ([Keep costs down](cost.md#baseline-costs)).
+- Most of the day nobody is listening, so it runs only when there is demand.
 
 ## Turn it on
 
@@ -54,18 +52,18 @@ TaskMemory=4096
 
 `standup.sh` then does this, in order:
 
-1. Carries the pinned image into ECR with `crane` during its images step
-2. Deploys `50-tts` after the slot pool and before `30-ingress`
-3. Scales the new service to 0
-4. Hands `30-ingress` the stack's `TtsEcsService` / `VoicevoxUrl` outputs
+1. Carries the pinned image into ECR with `crane` during its images step.
+2. Deploys `50-tts` after the slot pool and before `30-ingress`.
+3. Scales the new service to 0.
+4. Hands `30-ingress` the stack's `TtsEcsService` / `VoicevoxUrl` outputs.
 
-### Add it to a running deployment by hand
+### Enable manually on an existing deployment
 
-1. Deploy `20-platform` (it creates the repository)
-2. `crane copy` the image into ECR
-3. Deploy `50-tts`
-4. Scale it to 0 with `ecs update-service --desired-count 0`
-5. Re-deploy `30-ingress` with the two parameters. This step replaces the Control Plane task
+1. Deploy `20-platform` (it creates the repository).
+2. `crane copy` the image into ECR.
+3. Deploy `50-tts`.
+4. Scale it to 0 with `ecs update-service --desired-count 0`.
+5. Re-deploy `30-ingress` with the two parameters. This step replaces the Control Plane task.
 
 > [!WARNING]
 > **The image has to be in ECR before `50-tts` is created, not after.** CloudFormation blocks on ECS service stabilisation, so a service created against an empty repository repeats `CannotPullContainerError` and leaves the stack in `CREATE_IN_PROGRESS`; no later step can rescue it. That is why the repository is a `20-platform` resource.
@@ -73,25 +71,41 @@ TaskMemory=4096
 
 The Control Plane side needs only `30-ingress`'s two parameters. `AF_TTS_ECS_CLUSTER` and `AF_TTS_ECS_REGION` follow the existing `AF_ECS_*`, and `CpTaskRole` already carries the `ecs:DescribeServices` / `ecs:UpdateService` this needs. The parameters are described in "Speech (the VOICEVOX engine)" in `deploy/aws/ecs/cfn/PARAMETERS.md`.
 
-## Know this before you turn it on
+## Operational considerations
 
-- **The placement is spelled out in the template and must stay spelled out.** Normally `LaunchType: FARGATE`; with `UseSpot=on` an explicit `CapacityProviderStrategy` instead (the two are mutually exclusive). Saying neither is what breaks it: the API default is EC2, which puts a 2 vCPU engine inside the workspace slot pool, breaks the sweeper's "an instance with zero ECS tasks is idle" premise, and takes a seat somebody's workspace needed
-- **`UseSpot=on` is not the default.** Fargate Spot is around 70 % cheaper, and an interruption costs nothing but a fallback to Polly: the engine holds no state, and a task that disappears is treated as a replacement (`tts.engine.replaced`), not a failed start. It is off by default because idle stop has already made the bill small, and a capacity shortfall shows up as an engine that never arrives
-- Switching `UseSpot` changes the placement, which CloudFormation applies by **replacing the service**. A new service starts at desired 1, so expect a cold start, and scale it back to 0
-- **`DesiredCount` is deliberately absent from the template.** CloudFormation starts a new service at 1 and then leaves the count out of every later update, which is what lets the admin switch own it. Declaring `0` would reset the count on every stack update, stopping the engine while somebody is listening
-- **The engine is addressed by a Cloud Map DNS name, not Service Connect.** At desired 0 the name has no A record, the engine counts as not ready, and Polly reads
-- **Every start pulls the whole image (about 2 GB).** Fargate keeps no image cache. On this stack it took 70–77 s from desired 1 to a running engine (34 s of it the pull), plus another 67–73 s before the Cloud Map A record appeared. Polly reads throughout
-- The engine holds no per-tenant state; the reading dictionaries are applied client-side, so destroying it loses nothing
-- **One huge synthesis request kills the engine, so the Control Plane refuses one.** A single 684-character request OOM-killed the engine at 4 GiB (exit status 137) while the `/version` health check stayed healthy; until ECS replaced the task, Polly read for everybody for about 2.5 minutes. The Control Plane caps one request at `AF_TTS_MAX_CHARS` characters (default 300, `0` = no cap) and answers `413 tts_text_too_long` above it. The Console splits at 60 characters, so this is a guard rail for scripts
-- **Concurrent requests queue, they do not scale.** At 2 vCPU / 4 GiB, four concurrent 328-character requests came back at 40 s, 80 s, 119 s and 159 s. A second listener does not halve anyone's latency; it doubles the tail
+### Launch type and Spot
+
+Keep an explicit placement setting in the template. It selects `LaunchType: FARGATE` for standard capacity or `CapacityProviderStrategy` when `UseSpot=on`. These properties are mutually exclusive. If neither is set, the ECS API defaults to EC2 and places the 2 vCPU engine in the workspace slot pool. This uses a workspace slot and violates the sweeper assumption that an instance with no ECS tasks is idle.
+
+Fargate Spot is about 70% cheaper. An interruption falls back to Polly. The engine is stateless and the controller records a lost task as a replacement (`tts.engine.replaced`) rather than a failed start. Spot is off by default because idle stop already limits costs and insufficient Spot capacity can delay startup indefinitely.
+
+Switching `UseSpot` changes the placement, which CloudFormation applies by **replacing the service**. A new service starts at desired 1, so expect a cold start, and scale it back to 0.
+
+### Task count and readiness
+
+**`DesiredCount` is deliberately absent from the template.** CloudFormation starts a new service at 1 and then leaves the count out of every later update, which is what lets the admin switch own it. Declaring `0` would reset the count on every stack update, stopping the engine while somebody is listening.
+
+**The engine is addressed by a Cloud Map DNS name, not Service Connect.** At desired 0 the name has no A record, the engine counts as not ready, and Polly reads.
+
+**Every start pulls the whole image (about 2 GB).** Fargate keeps no image cache. On this stack it took 70–77 s from desired 1 to a running engine (34 s of it the pull), plus another 67–73 s before the Cloud Map A record appeared. Polly reads throughout.
+
+The engine stores no per-tenant state. Clients apply pronunciation dictionaries, so deleting the engine does not remove those dictionaries or other tenant data.
+
+### Request size and concurrency
+
+**One huge synthesis request kills the engine, so the Control Plane refuses one.** A single 684-character request OOM-killed the engine at 4 GiB (exit status 137) while the `/version` health check stayed healthy; until ECS replaced the task, Polly read for everybody for about 2.5 minutes.
+
+The Control Plane caps one request at `AF_TTS_MAX_CHARS` characters (default 300, `0` = no cap) and answers `413 tts_text_too_long` above it. The Console splits at 60 characters, so this is a guard rail for scripts.
+
+The engine processes concurrent requests sequentially. At 2 vCPU / 4 GiB, four concurrent 328-character requests completed after 40 s, 80 s, 119 s, and 159 s. With two listeners, the second waits about twice as long as the first.
 
 ## Tune the automatic start and stop
 
 The admin switch stores one of three modes, `off`, `on` and `ondemand`; on a managed engine an unset value means `ondemand`.
 
-- In `ondemand` the Control Plane starts the engine once read-aloud demand builds up, and stops it once nobody is listening
-- **Every automatic start and stop is in the audit log** (`tts.engine.auto`, actor `tts-controller`)
-- The defaults need no configuration. Each is a Control Plane environment variable, and these templates set none of them
+- In `ondemand` the Control Plane starts the engine once read-aloud demand builds up, and stops it once nobody is listening.
+- **Every automatic start and stop is in the audit log** (`tts.engine.auto`, actor `tts-controller`).
+- The defaults need no configuration. Each is a Control Plane environment variable, and these templates set none of them.
 
 | Variable | Default | What it does |
 |---|---|---|

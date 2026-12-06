@@ -14,6 +14,7 @@ export const common = {
   // --- 共通トグル / フォント名（controls.tsx / lib/settings.ts のフォント配列）---
   "common.on": "オン",
   "common.off": "オフ",
+  "common.unsaved_changes": "未保存の変更あり",
   "common.move_up": "上へ",
   "common.move_down": "下へ",
   "font.sys_mono": "システム等幅",
@@ -31,7 +32,7 @@ export const common = {
   "iconset.seti": "Seti（単色・タイプ別着色）",
 
   // --- サーフェス色（lib/settings.ts SURFACE_COLORS）---
-  "surface_color.default": "既定",
+  "surface_color.default": "デフォルト",
   "surface_color.slate": "スレート",
   "surface_color.blue": "ブルー",
   "surface_color.green": "グリーン",
@@ -59,6 +60,7 @@ export const common = {
 
   // --- 共通 ---
   "common.close": "閉じる",
+  "common.field_info": "説明を表示",
 
   // --- 共通（ロード/起動）---
   "common.loading": "読み込み中…",
@@ -84,7 +86,7 @@ export const common = {
   "color.gray": "グレー",
 
   // --- 共通（既定）---
-  "common.default": "既定",
+  "common.default": "デフォルト",
 
   // --- 共通（保存/戻る）---
   "common.save": "保存",
@@ -134,6 +136,11 @@ export const common = {
   // 通知も出ないので、行が「入力待ち」のままだと次の一歩が誰にも見えない。handoff_short は
   // 幅の狭いレール行に出す短縮形で、上の全文はツールチップとペイン見出しに出る。
   "state.idle_handoff": "入力待ち・引継あり",
+  // Idle only because the input never reached the CLI (inputNotDelivered). Not a turn end, so
+  // it must not read as "入力待ち". The full wording goes to the tooltip and the pane head;
+  // input_not_delivered_short is for the narrow rail row.
+  "state.input_not_delivered": "入力が届いていません・再送するかターミナルで確認",
+  "state.input_not_delivered_short": "未配信",
   "state.stopped_auto_resume": "停止中・自動再開 {at}",
   "state.stopped_handoff": "停止中・引継あり",
   "state.handoff_short": "引継あり",
@@ -155,7 +162,7 @@ export const common = {
   "wsstart.installing_clis": "エージェント CLI を導入中…（初回だけです。数分かかることがあります）",
   "wsstart.fetching_tool": "追加ツールを取得中…",
   "wsstart.toolchain": "ツールチェーンを導入中…",
-  "wsstart.slot_making_room": "空いているマシンを片付けて、あなたに合う大きさのものを用意しています…（この経路がいちばん時間がかかります）",
+  "wsstart.slot_making_room": "空いているマシンを片付けて、設定に合う大きさのものを用意しています…（この経路がいちばん時間がかかります）",
   "wsstart.slot_creating": "実行するマシンを用意しています…（新しく起動するので数分かかります）",
   "wsstart.slot_renewing": "新しいマシンへ移っています…（以前のマシンは管理者が入れ替え対象にしました。ファイルはそのまま引き継がれます）",
   "wsstart.slot_waking": "マシンを起こしています…",
@@ -163,7 +170,7 @@ export const common = {
   "wsstart.home_creating": "home のディスクを作成しています…（初回のみ）",
   "wsstart.home_restoring": "退避してあった home を復元しています…",
   "wsstart.home_attaching": "home のディスクを接続しています…",
-  "wsstart.home_clearing": "作り直し・ホームの掃除で消す分を home から削除しています…",
+  "wsstart.home_clearing": "作り直し・ホームのクリーンアップで消す分を home から削除しています…",
   "pushpause.note": "ライブ更新を一時停止中 — クリックで再開",
   "wsstart.hint": "進捗は agent.log にも記録されます。このダイアログは閉じても起動は続きます。",
 
@@ -209,11 +216,7 @@ export const common = {
   "common.send_failed": "送信に失敗しました",
   "common.copy_failed": "コピーに失敗しました",
 
-  // === P2 LayoutMap（features/panes/LayoutMap.tsx）===
-  "pane.map_aria": "ペイン配置",
-  "pane.layout": "レイアウト",
-  "pane.open_sessions": "セッション一覧を開く",
-  "pane.open_imagegen": "画像生成を開く",
+  // === Panes ===
   "pane.open_generated": "生成した画像を開く",
   "pane.pane_n": "ペイン{ord}",
   "pane.no_session": "セッション未接続",
@@ -236,10 +239,11 @@ export const common = {
   "pane.kind.fleetgraph": "フリート俯瞰図",
   "pane.kind.home": "ホーム",
   "pane.kind.memory": "メモリ",
+  "pane.kind.memory_new": "新しいメモリ",
   "pane.open_home": "ホームを開く",
   "home.autostart_starting": "ワークスペースを起動しています…（ホームはそのまま使えます）",
   "home.autostart_quota": "組織のワークスペース上限に達しているため、自動では起動しませんでした。ほかのワークスペースが止まってから、自分で起動してください。",
-  "home.waiting": "あなたの返事を待っています",
+  "home.waiting": "返事を待っています",
   "home.waiting_hint": "質問・許可・プランの承認を待っているセッションです",
   "home.continue": "続きから",
   "home.start": "新しく始める",
@@ -286,12 +290,12 @@ export const common = {
   // === P5 オンボーディング/ターミナル（OnboardingCard/TerminalView/term） ===
   "onb.ws_first": "先にワークスペースを起動してください",
   "onb.start_ws": "ワークスペースを起動",
-  "onb.start_ws_hint": "あなた専用のコンテナを立ち上げます",
+  "onb.start_ws_hint": "専用コンテナを起動します",
   "onb.starting": "起動中…",
   "onb.start": "起動",
   "onb.connect_agent": "エージェントを接続",
   "onb.connect_agent_hint": "Claude / Codex / opencode のいずれかにログイン",
-  "onb.connect_agent_hint_default": "このチームの既定は {agent} です（ほかのエージェントでも構いません）",
+  "onb.connect_agent_hint_default": "このチームのデフォルトは {agent} です（ほかのエージェントでも構いません）",
   "onb.connect": "接続",
   "onb.connect_git": "git プロバイダを接続",
   "onb.optional": "任意",
@@ -363,6 +367,78 @@ export const common = {
   "ui.repositories": "リポジトリ",
   "ui.files": "ファイル",
   "ui.starts_when_workspace_running": "ワークスペースを起動すると表示されます。",
+  "rail.bar_aria": "左ペインのビューとペインを開くボタン",
+  "rail.menu_title": "バーに出すアイコン",
+  "rail.menu_reset": "アイコンを初期の状態に戻す",
+  "rail.lock.current": "表示中",
+  "rail.lock.last": "最後のアイコン",
+  "rail.lock.loading": "設定を読み込み中",
+  "rail.lock.no_scheduler": "ここにはスケジューラがありません",
+  "rail.hidden_waiting": "アイコンを消したビューに返事待ちがあります: {names}",
+  "rail.view.sessions": "セッション",
+  "rail.view.terminals": "ターミナル",
+  "rail.view.active": "稼働中",
+  "active.empty": "稼働中のセッションはありません。セッションを開始するか、停止中のものは「セッション」で探せます。",
+  "active.empty_in_set": "作業グループ「{set}」に稼働中のセッションはありません。",
+  "active.launch_repo": "{repo} で起動する",
+  "active.launch_quick_repo": "{repo} でクイック起動する",
+  "active.launch_choose": "ローカルの作業ディレクトリを選択",
+  "active.launch_stopped": "セッションを起動するにはワークスペースを起動してください。",
+  "active.launch_missing": "このリポジトリで使えるローカルの作業ディレクトリがありません。",
+  "active.hidden_waiting_hint_one": "折りたたんだ子セッションのうち {count} 本が回答を待っています",
+  "active.hidden_waiting_hint_other": "折りたたんだ子セッションのうち {count} 本が回答を待っています",
+  "active.group_waiting_hint_one": "このグループの {count} 本が回答を待っています",
+  "active.group_waiting_hint_other": "このグループの {count} 本が回答を待っています",
+  "active.older_stopped_one": "ほかに停止中のセッション {count} 本（24 時間より前、または停止時刻が不明）",
+  "active.older_stopped_other": "ほかに停止中のセッション {count} 本（24 時間より前、または停止時刻が不明）",
+  "active.empty_stopped": "ワークスペースは停止中で、最近停止したセッションもありません。起動するか、履歴は「セッション」で探せます。",
+  "active.menu_label": "{repo} の操作",
+  "active.menu_archive_worktrees": "ワークツリーの停止中セッションをアーカイブ…",
+  "active.arch_title": "{repo} の停止中セッションをアーカイブ",
+  "active.arch_lead": "停止中セッションをアーカイブするリンク済みワークツリーを選びます。アーカイブの直前に各セッションをもう一度確認し、その間に再開されたものは動かしたまま残します。",
+  "active.arch_keep": "ワークツリーのフォルダ・ブランチ・ファイルはそのまま残ります。アーカイブしたセッションはセッションのアーカイブから戻せます。",
+  "active.arch_none": "このリポジトリのリンク済みワークツリーに、セッションはありません。",
+  "active.arch_none_left": "これらのワークツリーにセッションは残っていません。",
+  "active.arch_select_all": "すべてのワークツリーを選ぶ",
+  "active.arch_eligible_one": "{count} 本をアーカイブ",
+  "active.arch_eligible_other": "{count} 本をアーカイブ",
+  "active.arch_skipped_one": "{count} 本は対象外",
+  "active.arch_skipped_other": "{count} 本は対象外",
+  "active.arch_inspect": "セッション",
+  "active.arch_do_one": "{count} 本をアーカイブ",
+  "active.arch_do_other": "{count} 本をアーカイブ",
+  "active.arch_progress": "アーカイブ中… {done} / {total}",
+  "active.arch_result": "アーカイブ {archived} 本、対象外 {skipped} 本、失敗 {failed} 本。",
+  "active.arch_reason_live": "再び動いています",
+  "active.arch_reason_locked": "削除ロック中",
+  "active.arch_reason_terminal": "ターミナルのログイン",
+  "active.arch_reason_needs_member": "回答またはハンドオフを待っています",
+  "active.arch_reason_moving": "移動中または退役中",
+  "active.arch_reason_unverified": "停止を確認できません。セッション自身のメニューの「アーカイブする（一覧から消す）」からアーカイブしてください",
+  "active.arch_reason_archived": "アーカイブ済み",
+  "active.arch_reason_not_found": "もう存在しません",
+  "active.arch_reason_busy": "処理中です。もう一度お試しください",
+  "active.arch_reason_timeout": "時間内に処理できませんでした。もう一度お試しください",
+  "active.arch_reason_no_answer": "ワークスペースから応答がありません",
+  "active.arch_reason_unknown": "アーカイブされませんでした",
+  "rail.badge.waiting_one": "返事待ちのセッション {count} 件",
+  "rail.badge.waiting_other": "返事待ちのセッション {count} 件",
+  "rail.badge.news_one": "新着 {count} 件",
+  "rail.badge.news_other": "新着 {count} 件",
+  "rail.badge.run_failed": "失敗した実行があります",
+  "rail.badge.unread": "未読あり",
+  "rail.badge.open_runs_one": "進行中の自動実行 {count} 件",
+  "rail.badge.open_runs_other": "進行中の自動実行 {count} 件",
+  "rail.badge.runs_one": "返事待ちの自動実行 {count} 件",
+  "rail.badge.runs_other": "返事待ちの自動実行 {count} 件",
+  "rail.badge.failed": "直近の実行が失敗",
+  "rail.badge.handoffs_one": "判断待ちの引き継ぎ {count} 件",
+  "rail.badge.handoffs_other": "判断待ちの引き継ぎ {count} 件",
+  "rail.view.memory": "メモリ",
+  "rail.badge.memos_one": "承認待ちのメモ {count} 件",
+  "rail.badge.memos_other": "承認待ちのメモ {count} 件",
+  "rail.badge.proposals_one": "判断待ちの提案 {count} 件",
+  "rail.badge.proposals_other": "判断待ちの提案 {count} 件",
   "ui.filter_models": "モデルを絞り込み…",
   "ui.kind_model": "{kind} のモデル",
   "ui.claude_registered_model": "登録したモデルから選択",
@@ -376,11 +452,12 @@ export const common = {
   // **原因は断定しない**: このピッカーは「まだログインしていない」「認証はあるが
   // プロバイダへ到達できない」「プランが既定のみ（Copilot Free は Auto だけ＝空が正常）」
   // を区別できない。**どの場合にも真である一文**にしてあるので、断定形へ書き換えないこと。
-  "ui.model_default_only": "既定のモデルのみ利用できます（接続とプランをご確認ください）",
+  "ui.model_none_concrete": "このエージェントにはデフォルトのモデルがなく、カタログも空です。起動していてモデルが読み込まれているかご確認ください。",
+  "ui.model_default_only": "デフォルトのモデルのみ利用できます（接続とプランをご確認ください）",
   // 原因が分かっている 2 つ。どちらもこのワークスペース自身の設定なので、接続やプランを
   // 見に行かせるのは誤誘導になる——名指してよい。
   "ui.model_none_hidden": "選べるモデルを設定ですべて除外しています（設定 > エージェント > 使わないモデル）",
-  "ui.model_none_route": "いまの課金の選択では、選べるモデルが 1 つもありません（設定 > エージェント > opencode）",
+  "ui.model_none_route": "いまの課金の選択では、選べるモデルが 1 つもありません（設定 > モデルの認証情報 > opencode）",
   // 取得そのものが届かなかったとき。ワークスペース起動直後は Agent がまだ待ち受けておらず
   // CP が 502 を返す——**接続やプランの問題ではない**ので、そこへ人を送ってはいけない。
   // 数回の再試行を使い切ってから出す。
@@ -433,9 +510,9 @@ export const common = {
     "バックエンドも更新されています。反映には任意のタイミングでワークスペースの停止→起動が必要です（実行中のセッションは停止し、あとで再開できます）。",
   "ui.update": "更新",
   "ui.recreate_failed": "作り直しに失敗しました",
-  "ws.home_wipe_failed": "作り直し・ホームの掃除が完了しなかったため、ワークスペースは停止したままです: {reason}",
-  "ui.cleanup_failed": "掃除に失敗しました",
-  "ui.default": "既定",
-  "ui.default_with": "既定（{effort}）",
-  "ui.default_claude_xhigh": "既定（Claude Code = xhigh）",
+  "ws.home_wipe_failed": "作り直し・ホームのクリーンアップが完了しなかったため、ワークスペースは停止したままです: {reason}",
+  "ui.cleanup_failed": "クリーンアップに失敗しました",
+  "ui.default": "デフォルト",
+  "ui.default_with": "デフォルト（{effort}）",
+  "ui.default_claude_xhigh": "デフォルト（Claude Code = xhigh）",
 };

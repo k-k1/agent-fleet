@@ -41,29 +41,50 @@ import (
 //
 // Cached briefly with stale-if-error, mirroring codex.Models(): the Console
 // fetches on every launch-modal open.
+// modelsMu guards the cached list only; modelsFetchMu serializes the CLI runs. A reader of the
+// cached list (a transcript badge, a resume, a card's model name) must never wait on the
+// command, which may take its whole 15 s timeout.
 var modelsMu sync.Mutex
+var modelsFetchMu sync.Mutex
 var modelsAt time.Time
 var modelsList []agents.ModelChoice
 
 func Models() []agents.ModelChoice {
-	modelsMu.Lock()
-	defer modelsMu.Unlock()
-	if modelsList != nil && time.Since(modelsAt) < time.Minute {
-		return modelsList
+	if list, fresh := cachedModels(); fresh {
+		return list
+	}
+	modelsFetchMu.Lock()
+	defer modelsFetchMu.Unlock()
+	if list, fresh := cachedModels(); fresh {
+		return list // another caller fetched while this one waited
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	out, err := modelsCommand(ctx)
+	if err == nil {
+		if list := parseModels(out); list != nil {
+			modelsMu.Lock()
+			modelsList = list
+			modelsAt = time.Now()
+			modelsMu.Unlock()
+		}
+	}
+	// stale-if-error: an expired cache still beats an empty picker
+	list, _ := cachedModels()
+	return list
+}
+
+// modelsCommand runs `agy models`; tests replace it.
+var modelsCommand = func(ctx context.Context) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "agy", "models")
 	cmd.Env = Env(os.Environ())
-	out, err := cmd.Output()
-	if err != nil {
-		return modelsList // stale-if-error: an expired cache still beats an empty picker
-	}
-	if list := parseModels(out); list != nil {
-		modelsList = list
-		modelsAt = time.Now()
-	}
-	return modelsList
+	return cmd.Output()
+}
+
+func cachedModels() (list []agents.ModelChoice, fresh bool) {
+	modelsMu.Lock()
+	defer modelsMu.Unlock()
+	return modelsList, modelsList != nil && time.Since(modelsAt) < time.Minute
 }
 
 // parseModels turns the line-per-model output into choices, defensively

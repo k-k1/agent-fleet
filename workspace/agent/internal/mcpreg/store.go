@@ -260,7 +260,7 @@ func ForAssistant(kind string) (map[string]ServerDef, error) {
 		if d.Auth == AuthOAuth {
 			// Through the relay, and only while a grant is live (see ForSession).
 			var ok bool
-			if d, ok = relayDef(d); !ok {
+			if d, ok = relayDefFor(d, callerAssistant); !ok {
 				continue
 			}
 		}
@@ -354,7 +354,7 @@ func Create(in ServerDef) (ServerDef, error) {
 	// client bug rather than "keep the old one" — drop it the same way.
 	in = MergeSecrets(in, ServerDef{})
 	s.MCP = append(s.MCP, in)
-	if err := s.Save(); err != nil {
+	if err := saveDefs(s, ""); err != nil {
 		return ServerDef{}, err
 	}
 	return in, nil
@@ -416,7 +416,7 @@ func Update(id string, in ServerDef) (ServerDef, error) {
 	}
 	in = MergeSecrets(in, stored)
 	s.MCP[idx] = in
-	if err := s.Save(); err != nil {
+	if err := saveDefs(s, ""); err != nil {
 		return ServerDef{}, err
 	}
 	return in, nil
@@ -431,8 +431,7 @@ func Delete(id string) error {
 	for i := range s.MCP {
 		if s.MCP[i].ID == id {
 			s.MCP = append(s.MCP[:i], s.MCP[i+1:]...)
-			purgeOAuthLocked(s, id) // a deleted server must not leave its tokens behind
-			return s.Save()
+			return saveDefs(s, id)
 		}
 	}
 	if _, gerr := Get(id); gerr == nil {
@@ -514,7 +513,7 @@ func SetTenantSecrets(id string, incoming map[string]string) error {
 	} else {
 		s.MCPSecrets[id] = next
 	}
-	return s.Save()
+	return saveDefs(s, "")
 }
 
 // SetEnabled toggles a definition. For a user row it flips the stored flag; for a
@@ -530,7 +529,7 @@ func SetEnabled(id string, on bool) error {
 		if s.MCP[i].ID == id {
 			s.MCP[i].Enabled = on
 			s.MCP[i].UpdatedAt = nextUpdatedAt(s.MCP[i].UpdatedAt)
-			return s.Save()
+			return saveDefs(s, "")
 		}
 	}
 	for _, d := range loadTenantCache().Servers {

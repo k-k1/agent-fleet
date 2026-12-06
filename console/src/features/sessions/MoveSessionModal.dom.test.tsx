@@ -32,7 +32,8 @@ vi.mock("./open.ts", () => ({ openSessionByName: (n: string) => opened.push(n) }
 const { MoveSessionModal } = await import("./MoveSessionModal.tsx");
 const { parseKindCatalog, setKindCatalog } = await import("../../agents/kindCatalog.ts");
 const { useSessionsStore } = await import("./store.ts");
-const { setCachedConns } = await import("../repos/connsCache.ts");
+const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
+const { setCachedConns, clearCachedConns } = await import("../repos/connsCache.ts");
 const { t } = await import("../../lib/i18n/index.ts");
 type Session = import("../../types/session.ts").Session;
 type MovePreview = import("./move.ts").MovePreview;
@@ -79,8 +80,14 @@ beforeEach(() => {
   calls.length = 0;
   opened.length = 0;
   routes = { [PREVIEW]: preview() };
+  // The live, policy-filtered catalogue the offered kinds are judged by (ADR 0138 D10a).
+  routes["GET api/agents/kinds"] = {
+    kinds: ["claude", "codex", "opencode", "muse", "cursor", "lcpp"].map((kind) => ({ kind })),
+    access: { policyConfirmed: true },
+  };
+  useWorkspaceStore.setState({ state: "running" } as never);
   // Null = the connection check has not answered: the picker then takes the Agent's word alone.
-  setCachedConns(null);
+  clearCachedConns();
   useSessionsStore.setState({ sessions: [], refresh: async () => {} } as never);
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -110,6 +117,31 @@ describe("MoveSessionModal: before the move", () => {
     expect(missing[2].textContent).toContain(t("move.reason.cannot_read_file"));
   });
 
+  it("drops an eligible kind the live catalogue does not list (policy forbids it)", async () => {
+    setCachedConns({ codex: { connected: true }, opencode: { connected: true } } as never);
+    routes["GET api/agents/kinds"] = {
+      kinds: [{ kind: "claude" }, { kind: "opencode" }],
+      access: { policyConfirmed: true },
+    };
+    await render();
+    expect(kindButtons()).toEqual(["opencode"]);
+    // A logged-in kind the policy hides is not named as "not connected": reconnecting would not fix it.
+    expect([...document.querySelectorAll<HTMLElement>(".move-not-offered li")].map((li) => li.dataset.kind)).not.toContain("codex");
+  });
+
+  it("offers and selects nothing, and posts nothing, while the catalogue is still out", async () => {
+    setCachedConns({ codex: { connected: true }, opencode: { connected: true } } as never);
+    // Settled at the end: an in-flight catalogue request is shared by later mounts.
+    let release!: (v: unknown) => void;
+    routes["GET api/agents/kinds"] = () => new Promise((r) => (release = r));
+    await render();
+    expect(kindButtons()).toEqual([]);
+    expect(text()).toContain(t("launch.agents_checking"));
+    await click(confirmBtn());
+    expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+    release({ kinds: [], access: { policyConfirmed: true } });
+  });
+
   it("keeps the Agent's order, and marks nothing, when not opened from a limit banner", async () => {
     routes["GET api/codex/usage"] = { ok: true, fiveHour: { pct: 10 } };
     await render();
@@ -133,7 +165,12 @@ describe("MoveSessionModal: before the move", () => {
     expect(kindButtons()).toEqual(["muse", "opencode", "codex"]);
     const marked = [...document.querySelectorAll<HTMLElement>(".seg-btn.quota-left")].map((b) => b.dataset.kind);
     expect(marked).toEqual(["muse"]);
-    expect(document.querySelector(".seg-btn.active")?.getAttribute("data-kind")).toBe("muse");
+    expect(document.querySelector(".seg-btn.seg-btn--active")?.getAttribute("data-kind")).toBe("muse");
+    // The selected quota-left card carries the class the combined ring rule keys on (sessions.css).
+    const picked = () => [...document.querySelectorAll<HTMLElement>(".seg-btn.move-quota-picked")].map((b) => b.dataset.kind);
+    expect(picked()).toEqual(["muse"]);
+    await click(document.querySelector('.seg-btn[data-kind="codex"]'));
+    expect(picked()).toEqual([]);
   });
 
   it("does not move the user's choice when usage reorders the picks", async () => {
@@ -147,7 +184,7 @@ describe("MoveSessionModal: before the move", () => {
     });
     await render(src, true);
     await click(document.querySelector('.seg-btn[data-kind="codex"]'));
-    expect(document.querySelector(".seg-btn.active")?.getAttribute("data-kind")).toBe("codex");
+    expect(document.querySelector(".seg-btn.seg-btn--active")?.getAttribute("data-kind")).toBe("codex");
   });
 
   it("points a same-kind source at fork when its kind can fork, and says another kind is needed when not", async () => {
@@ -208,7 +245,7 @@ describe("MoveSessionModal: before the move", () => {
     routes[PREVIEW] = preview();
     await render();
     const toggle = () => [...document.querySelectorAll(".seg-btn")].find((b) => b.textContent?.includes(t("launch.driver_managed")));
-    expect(toggle()?.classList.contains("active")).toBe(true); // the first offered target defaults to managed
+    expect(toggle()?.classList.contains("seg-btn--active")).toBe(true); // the first offered target defaults to managed
     await act(async () => setKindCatalog(parseKindCatalog({ kinds: ["codex", "opencode"].map((kind) => ({ kind, managedOnly: false, managedDefault: false, mcpClient: "yes" })) })));
     expect(toggle()).toBeUndefined(); // the catalog says the offered kinds have no managed default
     await act(async () => setKindCatalog(null));
@@ -246,6 +283,28 @@ describe("MoveSessionModal: the move", () => {
     expect(document.querySelector(".move-done")?.textContent).toContain("/home/dev/.af-work/t9/handover-s1.md");
     await click(document.querySelector(".move-open-target"));
     expect(opened).toEqual(["t9"]);
+  });
+
+  // #5219: the per-repo model memory belongs to a working copy; a space named like a repository
+  // has none, whatever its row's `repo` still says.
+  it("defaults the model from the working copy's memory, never a same-named repository's for a space", async () => {
+    routes["POST api/sessions/s1/move"] = { source: "s1", target: { name: "t9", kind: "codex", alive: true } };
+    localStorage.setItem("af.repo-model.codex.notes", "remembered-model");
+    try {
+      const postedModel = async (s: Session) => {
+        calls.length = 0;
+        await render(s);
+        await click(document.querySelector('.seg-btn[data-kind="codex"]'));
+        await click(confirmBtn());
+        return (calls.find((c) => c.method === "POST")?.body as { model?: string } | undefined)?.model;
+      };
+      expect(await postedModel({ ...src, repo: "notes", place: { kind: "repo", id: "notes" } })).toBe("remembered-model");
+      act(() => root?.unmount());
+      root = createRoot(host);
+      expect(await postedModel({ ...src, repo: "notes", place: { kind: "space", id: "notes" } })).not.toBe("remembered-model");
+    } finally {
+      localStorage.removeItem("af.repo-model.codex.notes");
+    }
   });
 
   it("shows the move in flight where it stays visible, and locks the dialog meanwhile", async () => {

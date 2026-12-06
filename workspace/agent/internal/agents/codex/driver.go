@@ -163,7 +163,7 @@ func (managedDriver) Resume(m session.Meta) (agents.ThreadHandle, error) {
 }
 
 // resume is Resume without the held peer messages.
-func (managedDriver) resume(m session.Meta) (agents.ThreadHandle, error) {
+func (d managedDriver) resume(m session.Meta) (agents.ThreadHandle, error) {
 	if m.Kind != session.KindCodex {
 		return nil, errors.New("codex driver は codex セッション専用です")
 	}
@@ -174,6 +174,11 @@ func (managedDriver) resume(m session.Meta) (agents.ThreadHandle, error) {
 	if err != nil {
 		return nil, err
 	}
+	return d.resumeThread(m, cl, gen)
+}
+
+func (managedDriver) resumeThread(m session.Meta, cl *appClient, gen int) (agents.ThreadHandle, error) {
+	var err error
 	slotSid := session.UUID(m.Dir, m.Name) // identity: the working copy, never the subdir
 	cwd := m.CWD()                         // where the thread runs (Dir, or a chosen subdir)
 	handlesMu.Lock()
@@ -230,6 +235,9 @@ func (managedDriver) resume(m session.Meta) (agents.ThreadHandle, error) {
 		if m.ForkFrom != "" {
 			st, err = threadFork(cl, m.ForkFrom, cwd, m.ForkAt, m.Name)
 		} else {
+			if err := prepareFreshLaunch(); err != nil {
+				return nil, err
+			}
 			st, err = threadStart(cl, cwd, firstNonEmpty(h.settings.Model, m.Model), m.Name)
 		}
 		if err != nil {
@@ -244,6 +252,7 @@ func (managedDriver) resume(m session.Meta) (agents.ThreadHandle, error) {
 	// A stop had the observer stay off this thread (release.go); the managed session owns it
 	// again now.
 	RestoreObservedThread(tid)
+	watchAFStartup(tid, m.Name)
 	// After resume the policies can have fallen back to the config defaults (measured), so
 	// re-assert them. A failure is not fatal: the turn still runs, only on the readOnly side.
 	if _, err := cl.call("thread/settings/update", mergeMaps(map[string]any{"threadId": tid}, bypassPolicies()), 10*time.Second); err != nil {
@@ -529,6 +538,7 @@ func DropHandle(name string) {
 	}
 	h.mu.Unlock()
 	if tid != "" {
+		forgetAFStartup(tid)
 		ReleaseObservedThread(tid)
 		// The observer's turn/completed is what clears a compaction cut off without its
 		// item/completed; released, it never sees the interrupted turn end, and the thread would
@@ -1417,7 +1427,7 @@ func deliverUserInputRequest(c *appClient, reqID json.RawMessage, p userInputReq
 // pump receives the terminal state through turnEnd.
 func dispatchNotification(msg rpcMsg) {
 	// Any notification naming a thread is a sign of life for its handle. The account-wide ones
-	// (rate limits, MCP startup) name none and must not keep every session looking alive.
+	// (rate limits) name none and must not keep every session looking alive.
 	var named struct {
 		ThreadID string `json:"threadId"`
 		Item     struct {
@@ -1440,6 +1450,8 @@ func dispatchNotification(msg rpcMsg) {
 		}
 	}
 	switch msg.Method {
+	case "mcpServer/startupStatus/updated":
+		noteMCPStartup(msg.Params)
 	case "turn/started":
 		var p struct {
 			ThreadID string `json:"threadId"`

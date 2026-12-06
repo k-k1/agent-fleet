@@ -1,12 +1,15 @@
 package managed
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -33,6 +36,7 @@ func (h *downHandle) Down() func() {
 func newLife[H Handle](t *testing.T) (*Lifecycle[H], *map[string]H) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AF_SESSIONS_DIR", t.TempDir()) // the state dir under HOME is resolved once per process
 	var mu sync.Mutex
 	m := map[string]H{}
 	return &Lifecycle[H]{Kind: session.KindCodex, Name: "codex", Mu: &mu, Handles: &m,
@@ -153,4 +157,72 @@ func TestReconcileResumesWhatTheKindOwns(t *testing.T) {
 	if after != 1 {
 		t.Errorf("AfterReconcile ran %d times", after)
 	}
+}
+
+// A reconcile that read the list before a stopped-only archive shelved the session must not
+// resume it: the meta is judged again inside the session's lifecycle gate (#5354).
+func TestReconcileSkipsASessionShelvedWhileItWaitedForTheGate(t *testing.T) {
+	lifegate.ResetForTest()
+	t.Cleanup(lifegate.ResetForTest)
+	l, _ := newLife[*fakeHandle](t)
+	session.WriteMeta(session.Meta{Name: "shelf1", Dir: t.TempDir(), Kind: session.KindCodex, Driver: session.DriverManaged})
+	var resumed []string
+	var mu sync.Mutex
+	l.Resume = func(m session.Meta) error {
+		mu.Lock()
+		resumed = append(resumed, m.Name)
+		mu.Unlock()
+		return nil
+	}
+
+	// The first judgement is made on the list read before the mark; the signal says it passed.
+	passed := make(chan struct{}, 2)
+	l.SkipReconcile = func(session.Meta) bool { passed <- struct{}{}; return false }
+
+	x, err := lifegate.Lock(context.Background(), "shelf1") // the archive's decision
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { l.Reconcile("daemon death"); close(done) }()
+	<-passed // judged on the stale meta; now it waits behind the hold
+	m, _ := session.ReadMeta("shelf1")
+	m.Archived = true
+	session.WriteMeta(m)
+	x.Unlock()
+	<-done
+	if len(resumed) != 0 {
+		t.Fatalf("resumed %v after the session was shelved", resumed)
+	}
+}
+
+// The reconcile holds the gate shared through Resume, so an exclusive taker (a stopped-only
+// archive) cannot decide "not running" while the runtime is coming up.
+func TestReconcileHoldsTheGateThroughResume(t *testing.T) {
+	lifegate.ResetForTest()
+	t.Cleanup(lifegate.ResetForTest)
+	l, _ := newLife[*fakeHandle](t)
+	session.WriteMeta(session.Meta{Name: "boot1", Dir: t.TempDir(), Kind: session.KindCodex, Driver: session.DriverManaged})
+	entered, finish := make(chan struct{}), make(chan struct{})
+	l.Resume = func(session.Meta) error {
+		close(entered)
+		<-finish
+		return nil
+	}
+	done := make(chan struct{})
+	go func() { l.Reconcile("agent boot"); close(done) }()
+	<-entered
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if x, err := lifegate.Lock(ctx, "boot1"); err == nil {
+		x.Unlock()
+		t.Fatal("the gate was free while Resume ran")
+	}
+	close(finish)
+	<-done
+	x, err := lifegate.Lock(context.Background(), "boot1")
+	if err != nil {
+		t.Fatalf("the gate was not released after Resume: %v", err)
+	}
+	x.Unlock()
 }

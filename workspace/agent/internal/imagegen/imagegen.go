@@ -15,10 +15,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/agy"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/credbind"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
 )
@@ -251,6 +258,10 @@ type Result struct {
 	// that the call was free.
 	CostUSD float64
 	Usage   Usage
+	// ModelDefaulted marks a run that passed the CLI no model, leaving it to the CLI's own
+	// default (the agy route with nothing listed to drive): Model is then what the CLI reported,
+	// and the usage ledger files it as reported rather than as a model we asked for.
+	ModelDefaulted bool
 }
 
 // Caps is what a provider can do for ONE (provider, model) pair — never per provider.
@@ -526,6 +537,98 @@ var providerRanks = []providerRank{
 	{ID: ProviderComfy, Fleet: true},
 	{ID: ProviderAgy},
 	{ID: ProviderCodex},
+}
+
+// ErrRoutePolicy marks an image call the credential policy refuses before it runs (ADR 0138 D12).
+var ErrRoutePolicy = errors.New("the credential policy does not allow this image provider")
+
+// policyCancelErr is the error of a call the credential policy stopped while it ran.
+func policyCancelErr() error { return fmt.Errorf("%w: %w", ErrRoutePolicy, routepolicy.ErrCancelled) }
+
+// policyOnly reports whether every reason in err is the credential policy's: a single refusal or
+// cancel, or a run each of whose candidates the policy refused or stopped.
+func policyOnly(err error) bool {
+	// Only a run's joined attempts are walked: an error that wraps ErrRoutePolicy itself (with a
+	// second cause beside it, such as the cancel) is the policy's whatever else it carries.
+	j, ok := err.(interface{ Unwrap() []error })
+	if !ok || slices.Contains(j.Unwrap(), ErrRoutePolicy) {
+		return errors.Is(err, ErrRoutePolicy)
+	}
+	es := j.Unwrap()
+	return len(es) > 0 && !slices.ContainsFunc(es, func(e error) bool { return !policyOnly(e) })
+}
+
+// providerPolicyErr is the credential policy's answer for a call on provider id, about to run on
+// launch: nil when it may run. Under a restriction a call whose route cannot be told is refused
+// too; while the policy cannot be confirmed or recorded, every call waits (the store's Gate).
+func providerPolicyErr(id string, launch routes.Launch) error {
+	if err := routepolicy.Active().Gate(); err != nil {
+		return fmt.Errorf("%w: %w", ErrRoutePolicy, err)
+	}
+	p, restricted := routepolicy.Hiding()
+	switch {
+	case !restricted:
+	case launch.Route == "":
+		return fmt.Errorf("%w: the route %s would run on cannot be told", ErrRoutePolicy, id)
+	case !p.Allows(launch.Route):
+		return fmt.Errorf("%w: %s would run on %s", ErrRoutePolicy, id, launch.Route)
+	}
+	return nil
+}
+
+// providerRoutes is the routes each image provider can run on (ADR 0138 D2). The codex provider
+// runs on whichever login codex's auth.json holds (it accepts an API-key login), agy on its own
+// Google login, and the fleet's providers on the deployment's engine. TestProviderRoutes holds
+// it to providerRanks.
+var providerRoutes = map[string][]string{
+	ProviderOpenAICompat: {routes.RouteAFEngineImage},
+	ProviderComfy:        {routes.RouteAFEngineImage},
+	ProviderAgy:          {routes.RouteAgyLogin},
+	ProviderCodex:        {routes.RouteChatGPTSubscription, routes.RouteOpenAIAPI},
+}
+
+// launcher is a provider that knows what its next call runs on (ADR 0138 D2, D5b): the exact
+// credential it will execute with.
+type launcher interface{ launch() routes.Launch }
+
+// launch implements launcher: the login in the auth.json of the home this provider runs codex
+// with ($CODEX_HOME), not the default one.
+func (p *codexProvider) launch() routes.Launch { return codex.LoginAt(p.home) }
+
+// launch implements launcher: agy's own Google login.
+func (p *agyProvider) launch() routes.Launch { return agy.Login() }
+
+// providerObserveBudget bounds providerLaunch (routes.Observe). A var for tests.
+var providerObserveBudget = routes.ObserveBudget
+
+// providerLaunch is what an image call on p runs on and the binding of its credential, resolved
+// when the call starts and within providerObserveBudget: a slow or hung read leaves the row
+// unresolved and never holds the generation. The fleet's providers run on the deployment's
+// engine, named by provider id.
+var providerLaunch = func(p Provider) routes.Launch {
+	if p == nil {
+		return routes.Launch{}
+	}
+	id := p.ID()
+	l, _ := routes.Observe(providerObserveBudget, id+" image launch", func() routes.Launch {
+		if lp, ok := p.(launcher); ok {
+			return lp.launch()
+		}
+		if providerIsFleet(id) {
+			return routes.Launch{Route: routes.RouteAFEngineImage, Binding: credbind.Named(routes.RouteAFEngineImage, id)}
+		}
+		return routes.Launch{}
+	})
+	return l
+}
+
+// ProviderRoutes returns every image provider's routes by provider id, each list sorted.
+func ProviderRoutes() map[string][]string {
+	out := make(map[string][]string, len(providerRoutes))
+	for id, rs := range providerRoutes {
+		out[id] = slices.Sorted(slices.Values(rs))
+	}
+	return out
 }
 
 func providerIDsOf(ranks []providerRank) []string {
@@ -890,13 +993,47 @@ func Run(ctx context.Context, job Job) (Stored, error) {
 			return Stored{}, err
 		}
 
+		launch := providerLaunch(p)
+		// The credential policy, at the point the call would run (ADR 0138 D12): a provider on a
+		// route it forbids is not called, and the order moves on to the next one.
+		if err := providerPolicyErr(name, launch); err != nil {
+			attempts = append(attempts, attemptFailure{id: name, err: err})
+			continue
+		}
 		started := time.Now()
-		res, err := p.Generate(ctx, req)
+		// Tracked while it runs: a tighter policy that forbids its route stops it (D12), and the
+		// order moves on as for a provider it refused; such a stopped call leaves no row.
+		// The engine's id for the request is kept (Request.OnUpstream): a stopped call's context
+		// only ends the wait here, and the engine keeps running what it accepted until it is
+		// asked to drop that one request (Canceller), as a queued job's cancel does.
+		var upMu sync.Mutex
+		upstream, attemptReq, prevUp := "", req, req.OnUpstream
+		attemptReq.OnUpstream = func(id string) {
+			upMu.Lock()
+			upstream = id
+			upMu.Unlock()
+			if prevUp != nil {
+				prevUp(id)
+			}
+		}
+		gctx, tracked := routepolicy.Track(ctx, launch.Route)
+		res, err := p.Generate(gctx, attemptReq)
+		tracked.Done()
+		if routepolicy.Cancelled(gctx) {
+			upMu.Lock()
+			up := upstream
+			upMu.Unlock()
+			if c, ok := p.(Canceller); ok && up != "" {
+				_ = c.Cancel(context.Background(), up)
+			}
+			attempts = append(attempts, attemptFailure{id: name, err: policyCancelErr()})
+			continue
+		}
 		// Record on every path, including the failed one: an attempt that burned driver tokens
 		// and produced nothing still consumed the user's plan, and a row with ok:false is what
 		// keeps that visible (ADR 0029 §3). Recording INSIDE the loop is what makes a
 		// fall-through cost two honest rows rather than one that hides the wasted attempt.
-		recordUsage(ctx, job.Session, name, res, err == nil && len(res.Images) > 0, started)
+		recordUsage(ctx, job.Session, name, launch, res, err == nil && len(res.Images) > 0, started)
 		if err == nil && len(res.Images) == 0 {
 			err = errors.New("the provider returned no image")
 		}
@@ -1122,16 +1259,24 @@ func parseSize(s string) (w, h int, ok bool) {
 // ref is the session the picture was made for, and it is EMPTY for the Console's job queue
 // (ADR 0081): that path has no session, and naming one that does not exist would file a
 // member's own volume under a conversation nobody had.
-func recordUsage(ctx context.Context, ref string, chosen string, res Result, ok bool, started time.Time) {
+func recordUsage(ctx context.Context, ref string, chosen string, launch routes.Launch, res Result, ok bool, started time.Time) {
 	tag := usagex.Tag{Feature: usagex.FeatureToolImagegen, Trigger: usagex.TriggerUser, Ref: ref}
 	call := usagex.Call{
-		Kind:     usageKindOf(res.Provider, chosen),
-		ModelReq: res.Model,
-		OK:       ok,
-		CostUSD:  res.CostUSD,
-		Measured: usagex.MeasuredPartial,
+		Kind:       usageKindOf(res.Provider, chosen),
+		ModelReq:   res.Model,
+		OK:         ok,
+		CostUSD:    res.CostUSD,
+		Measured:   usagex.MeasuredPartial,
+		Route:      launch.Route,
+		Connection: launch.Binding,
 	}
 	call.SetTotals(res.Usage.In, res.Usage.Out, res.Usage.CacheRead, res.Usage.CacheCreate)
+	if res.ModelDefaulted {
+		call.ModelReq = ""
+		if res.Model != "" {
+			call.Models = []usagex.ModelRow{{ModelRaw: res.Model, Tokens: call.Totals}}
+		}
+	}
 	if !res.Usage.Measured {
 		// Nothing at all came back from the route: say none rather than partial, so a
 		// provider that reports no tokens is not mistaken for one that reports some.

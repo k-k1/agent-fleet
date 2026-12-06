@@ -7,7 +7,9 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
 
@@ -58,11 +60,17 @@ func keyEnv() []string {
 	// engine are independent: a workspace can have no provider key at all and still be
 	// entitled to the engine. Same for an unreadable store: that is a reason to lose the keys,
 	// not a reason to lose the engine.
+	// Under a restriction, a key whose routes the credential policy all forbids is withheld, and
+	// so is the engine token when af-engine-llm is (policy_isolation.go).
+	hide, restricted := policyRestriction()
 	if s, err := secrets.Load(); err == nil {
 		noOpencodeAI := UsagePref() == UsageFree || UsagePref() == UsageOwn
 		names := make([]string, 0, len(s.Opencode))
 		for k := range s.Opencode {
 			if noOpencodeAI && k == opencodeKeyEnv {
+				continue
+			}
+			if restricted && !keyAllowed(hide, k) {
 				continue
 			}
 			names = append(names, k)
@@ -82,6 +90,9 @@ func keyEnv() []string {
 	// Workspace-scoped for the same reason: one daemon serves every session in the workspace,
 	// so there is no session to scope it to at this point. BuildLaunch overrides it with a
 	// session-scoped one where the route allows that.
+	if restricted && !hide.Allows(routes.RouteAFEngineLLM) {
+		return out
+	}
 	return append(out, EngineEnv("")...)
 }
 
@@ -110,7 +121,13 @@ func Available() bool {
 // setting) is a hard lock a security policy can rely on even if a key gets pasted in
 // later without anyone flipping the route back.
 func connected(s *secrets.Data, oa oauthState) bool {
-	switch UsagePref() {
+	return connectedOf(s.Opencode, UsagePref(), oa, HasEngineProviders)
+}
+
+// connectedOf is connected on values the caller already read: the stored keys, the billing
+// choice, the account and whether an engine is configured (asked only on "own").
+func connectedOf(keys map[string]string, pref string, oa oauthState, engine func() bool) bool {
+	switch pref {
 	case UsageOff:
 		return false
 	case UsageOwn:
@@ -120,15 +137,38 @@ func connected(s *secrets.Data, oa oauthState) bool {
 		// the safe direction: reporting connected with nothing behind it would let a launch
 		// fall through to opencode's own default model, which is a zero-auth opencode.ai one
 		// — exactly the unasked-for outside call this setting exists to prevent.
-		return hasDirectProviderKey(s) || HasEngineProviders()
+		return hasDirectProviderKey(keys) || engine()
 	}
-	return UsagePref() == UsageFree || len(s.Opencode) > 0 || oa.connected
+	return pref == UsageFree || len(keys) > 0 || oa.connected
+}
+
+// servable is connected plus the one case only the shared serve can honour: on "own", the stored
+// custom connection while the held policy approves it. The serve is started with that policy's pin,
+// which hands it the endpoint and enables nothing else; every other way of running opencode (the
+// assistant's headless runs, a Terminal launch) carries no such pin and keeps asking connected, so
+// a policy lifted after an availability answer was cached cannot send them anywhere new.
+func servable(s *secrets.Data, oa oauthState) bool {
+	return servableAt(s, oa, UsagePref())
+}
+
+// servableAt is servable on a billing choice the caller already read, so an answer that reports
+// the choice judges by that same reading (Status).
+func servableAt(s *secrets.Data, oa oauthState, pref string) bool {
+	return connectedOf(s.Opencode, pref, oa, HasEngineProviders) || (pref == UsageOwn && !Serve().Disabled() && hasApprovedCustom(s))
+}
+
+// hasApprovedCustom reports whether the stored custom connection is one the held policy approves:
+// the only case in which the shared serve is given it (the pin). Unrestricted, nothing pins the
+// provider, so a stored connection alone is not.
+func hasApprovedCustom(s *secrets.Data) bool {
+	p, restricted := policyRestriction()
+	return restricted && allowedCustom(p, engineProviderIDs(), s.CustomAPI) != nil
 }
 
 // hasDirectProviderKey reports whether any stored key belongs to a provider other than
 // opencode.ai itself (ANTHROPIC_API_KEY and the like — the user's own bill).
-func hasDirectProviderKey(s *secrets.Data) bool {
-	for k := range s.Opencode {
+func hasDirectProviderKey(keys map[string]string) bool {
+	for k := range keys {
 		if k != opencodeKeyEnv {
 			return true
 		}
@@ -152,6 +192,42 @@ func Connected() bool {
 	return connected(s, oauthStatus())
 }
 
+// serveGate is the gate for starting the shared serve: Connected, or the approved custom endpoint
+// on "own" (servable). viaCustom is set when only the custom endpoint got it through, and oa is the
+// account it judged; serveGateFrom takes both.
+func serveGate() (ok, viaCustom bool, oa oauthState) {
+	s, err := secrets.Load()
+	if err != nil {
+		s = &secrets.Data{}
+	}
+	oa = oauthStatus()
+	if connected(s, oa) {
+		return true, false, oa
+	}
+	ok = servable(s, oa)
+	return ok, ok, oa
+}
+
+// serveGateFrom is serveGate judged again on v, the reading the serve's pin is built from, so a key
+// or connection removed, the route switched or the restriction lifted after serveGate cannot start
+// a serve whose pin lacks what the gate counted.
+//   - Under a restriction the whole condition is judged on v's store reading. The account is the one
+//     serveGate read (oa): v's cached one may not be current, and the account lives in opencode's
+//     own store, which no pin is built from.
+//   - Unrestricted, v carries no store reading (the launch path must not wait on the store) and
+//     nothing is pinned, so serveGate's answer stands, except that the custom endpoint counts only
+//     while a restriction pins it.
+func serveGateFrom(v policyView, viaCustom bool, oa oauthState) bool {
+	if !v.restricted {
+		return !viaCustom
+	}
+	engine := func() bool { return len(v.engines) > 0 }
+	if connectedOf(v.keys, v.pref, oa, engine) {
+		return true
+	}
+	return v.pref == UsageOwn && !Serve().Disabled() && allowedCustom(v.p, v.engines, v.custom) != nil
+}
+
 // Status reports which provider env vars are configured (names only,
 // never the keys) for the Console Connections panel (GET /connections), plus the
 // state of the second, independent path: the opencode Console account (OAuth device
@@ -166,15 +242,36 @@ func Status(s *secrets.Data) map[string]any {
 	oa := oauthStatus()
 	usage := UsagePref()
 	m := map[string]any{
-		// connected is what decides whether this kind can be launched, for both
-		// registry.ts and headlessAgentAvailable — the same formula Connected uses.
-		"connected":      connected(s, oa),
+		// connected is "may the serve start", what decides whether this kind can be launched
+		// (registry.ts); launch_ready below says whether it then has a model. The formula
+		// Connected uses, plus the approved custom endpoint on "own" (servable), which only a
+		// Managed session on the shared serve can use, so not while the serve is disabled.
+		// headlessAgentAvailable asks Connected. Judged on the usage reported beside it (read
+		// once), which is what the Console compares with the route it shows.
+		"connected":      servableAt(s, oa, usage),
 		"envs":           names,
 		"usage":          usage,
 		"supported":      Available(), // no binary (old image) means not even the free tier can launch
 		"oauth":          oa.connected,
 		"oauth_known":    oa.known, // false = daemon not started, so unverified (not necessarily disconnected)
 		"oauth_disabled": Serve().Disabled(),
+	}
+	// launch_ready splits "ready to launch" from connected's "may start the serve"
+	// (launch_ready.go). Absent while unknown: the Console then goes by connected alone.
+	// launch_ready_pending: a serve is live but its listing is not read yet (asked for now);
+	// launch_ready_busy: the supervisor is busy (a start or a health check). Either way the Console
+	// may ask again shortly rather than take the absence as "no serve".
+	if m["connected"] == true {
+		ready, known, wait := launchReadiness(usage)
+		if known {
+			m["launch_ready"] = ready
+		}
+		switch wait {
+		case waitListing:
+			m["launch_ready_pending"] = true
+		case waitBusy:
+			m["launch_ready_busy"] = true
+		}
 	}
 	if oa.label != "" {
 		m["oauth_label"] = oa.label // the Console org name (label resolution, measured)
@@ -243,16 +340,19 @@ func HandlePutConn(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_key", "key is required")
 		return
 	}
-	s, err := secrets.Load()
-	if err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
+	if ref := agents.CredentialEntryRefusalAt("", keyEnvRoutes(env)...); ref != nil {
+		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
 		return
 	}
-	if s.Opencode == nil {
-		s.Opencode = map[string]string{}
-	}
-	s.Opencode[env] = key
-	if err := s.Save(); err != nil {
+	// Under the store's lock, like every other write of the slot: a conditional removal
+	// (RemoveCredential) reads and deletes inside the same lock, so it can never take this key.
+	if err := secrets.Update(func(s *secrets.Data) error {
+		if s.Opencode == nil {
+			s.Opencode = map[string]string{}
+		}
+		s.Opencode[env] = key
+		return nil
+	}); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
 		return
 	}
@@ -300,16 +400,22 @@ func HandleDeleteConn(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_env", "invalid env name")
 		return
 	}
-	s, err := secrets.Load()
-	if err != nil {
+	if err := deleteKey(env); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
 		return
 	}
-	delete(s.Opencode, env)
-	if err := s.Save(); err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
-		return
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"disconnected": env})
+}
+
+// deleteKey removes the provider key stored under env, for the handler and for
+// RemoveCredential.
+func deleteKey(env string) error {
+	if err := secrets.Update(func(s *secrets.Data) error {
+		delete(s.Opencode, env)
+		return nil
+	}); err != nil {
+		return err
 	}
 	applyKeyChange("provider key removed: " + env)
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"disconnected": env})
+	return nil
 }

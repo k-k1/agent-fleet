@@ -180,6 +180,9 @@ type WorkspaceMachine struct {
 	// VCPU is the rung's DECLARED vCPU count (0 = the operator did not declare one, so
 	// nothing is shown rather than a guess — see WorkspaceSlot.VCPU).
 	VCPU int `json:"vcpu,omitempty"`
+	// BurstBaselinePct is the rung's DECLARED burst baseline as a percent of the whole box's CPU
+	// (0 = not declared). The usage history counts minutes above it only where it is declared.
+	BurstBaselinePct int `json:"burst_baseline_pct,omitempty"`
 	// SlotMemMiB is the box's memory, MemCapMiB the share the workspace container is
 	// actually given (0 = uncapped, where the box IS the answer).
 	SlotMemMiB int64 `json:"slot_mem_mib,omitempty"`
@@ -200,13 +203,14 @@ type WorkspaceMachine struct {
 // within its class.
 func (e *ecsEC2Runtime) MachineProfile() WorkspaceMachine {
 	m := WorkspaceMachine{
-		InstanceType: e.instanceType,
-		Arch:         e.arch,
-		VCPU:         e.slotVCPU,
-		SlotMemMiB:   e.slotMemMiB,
-		MemCapMiB:    e.memCapMiB,
-		HomeGiB:      e.homeGiB,
-		Dedicated:    true,
+		InstanceType:     e.instanceType,
+		Arch:             e.arch,
+		VCPU:             e.slotVCPU,
+		BurstBaselinePct: e.slotBaseline,
+		SlotMemMiB:       e.slotMemMiB,
+		MemCapMiB:        e.memCapMiB,
+		HomeGiB:          e.homeGiB,
+		Dedicated:        true,
 	}
 	// Named only where the operator declared more than one class, for the same reason
 	// SizingProfile omits SlotClasses there: a single unnamed ladder has no class name.
@@ -258,6 +262,18 @@ const (
 	// press save again later; Detail says why.
 	HomeResizeFailed = "failed"
 )
+
+// ReportOnSave reports whether a quota save should surface this result. A shrink is
+// news only when this save changed the stored disk number: the volume stays larger than
+// the setting for as long as the member keeps it, so repeating the warning on every
+// unrelated save (slot class, memory, a disk of 0 meaning "default") tells an admin they
+// asked for a smaller disk when they did not. Every other outcome is reported as before.
+func (h HomeResize) ReportOnSave(diskChanged bool) bool {
+	if h.Outcome == "" {
+		return false
+	}
+	return h.Outcome != HomeResizeShrink || diskChanged
+}
 
 // --- cost -----------------------------------------------------------------------
 
@@ -326,6 +342,10 @@ func CostRoleGroup(role string) string {
 		return CostRoleGroupPlatform
 	case ttsEngineRole:
 		return CostRoleGroupTTS
+	case egressGatewayRole, egressArchiveRole:
+		// Base infrastructure with a tag of its own: shown as its own row, grouped with the
+		// NAT / ALB / RDS residual rather than as "other" (a value this build does not know).
+		return CostRoleGroupPlatform
 	case ec2RoleHome, ec2RoleSlot, ec2RoleBackup, ec2RoleQuarantined,
 		EC2RoleGolden, EC2RoleGoldenCandidate, EC2RoleGoldenRejected:
 		// Workspace infrastructure that no member is holding right now: unclaimed warm
@@ -344,7 +364,7 @@ const (
 	CostRoleGroupEngine   = "engine"   // engine-llm / engine-image / engine-models / engine-logs
 	CostRoleGroupTTS      = "tts"      // tts-engine
 	CostRoleGroupPool     = "pool"     // workspace resources nobody is holding
-	CostRoleGroupPlatform = "platform" // no af-role: NAT, ALB, RDS, DNS, tax
+	CostRoleGroupPlatform = "platform" // no af-role (NAT, ALB, RDS, DNS, tax), or egress-gateway / egress-archive
 	CostRoleGroupOther    = "other"    // a tag value this build does not know
 )
 
@@ -356,6 +376,10 @@ const (
 	// ttsEngineRole is 50-tts.yaml's, and it is NOT `engine-tts` — renaming it now would
 	// split its history in the bill, where the old value keeps the spend it already has.
 	ttsEngineRole = "tts-engine"
+	// The egress gateway's instance, volume, interface and address (00-network.yaml), and the
+	// egress archive bucket (10-data.yaml). Written by CloudFormation, like the engine roles.
+	egressGatewayRole = "egress-gateway"
+	egressArchiveRole = "egress-archive"
 )
 
 // CostProfile — docker: the operator's own hardware. There is no invoice to read.

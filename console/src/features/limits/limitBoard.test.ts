@@ -69,18 +69,56 @@ describe("usage observation post", () => {
   });
   it("never makes an observation time up", () => {
     const body = usageObservationBody("codex", { fiveHour: win(40) });
-    expect(body?.windows[0]).not.toHaveProperty("observedAt");
+    expect(body?.windows?.[0]).not.toHaveProperty("observedAt");
     expect(body).not.toHaveProperty("limitEpoch");
   });
   it("posts nothing for a kind the API refuses as a source", () => {
-    expect(usageObservationBody("muse", { fiveHour: win(40), sevenDay: win(50) })).toBeNull();
     expect(usageObservationBody("opencode", { fiveHour: win(40) })).toBeNull();
+    expect(usageObservationBody("copilot", { limits: { v: 1, kinds: {} } })).toBeNull();
+    // muse and agy are sources, but only through their envelope: their windows never post.
+    expect(usageObservationBody("muse", { fiveHour: win(40), sevenDay: win(50) })).toBeNull();
     expect(usageObservationBody("claude", { fiveHour: win(40) })).not.toBeNull();
     expect(usageObservationBody("codex", { sevenDay: win(40) })).not.toBeNull();
+  });
+  const envelope = (kind: string) => ({
+    v: 1,
+    kinds: { [kind]: { epoch: "e1", epochSince: "2026-10-12T08:00:00.000000000Z", units: [] as unknown[] } },
+  });
+  it("forwards the limits envelope verbatim, for claude, codex, muse and agy", () => {
+    for (const kind of ["claude", "codex", "muse", "agy"]) {
+      const limits = envelope(kind);
+      const body = usageObservationBody(kind, { limits });
+      expect(body?.limits).toBe(limits); // the same object: never rebuilt, completed or reordered
+      expect(body?.source).toBe(kind);
+    }
+  });
+  it("posts an epoch-only envelope with no windows at all", () => {
+    expect(usageObservationBody("claude", { limits: envelope("claude") })).toEqual({ source: "claude", limits: envelope("claude") });
+  });
+  it("keeps the legacy fields beside the envelope for the reset notification", () => {
+    const limits = envelope("claude");
+    const body = usageObservationBody("claude", {
+      fiveHour: win(95),
+      observedAt: "2026-10-12T11:50:00Z",
+      limitEpoch: "e1",
+      limitEpochSince: "2026-10-12T08:00:00Z",
+      limits,
+    });
+    expect(body).toMatchObject({ source: "claude", limitEpoch: "e1", windows: [{ windowKey: "5h", percent: 95 }], limits });
+  });
+  it("sends no envelope the Agent did not send", () => {
+    expect(usageObservationBody("claude", { fiveHour: win(40) })).not.toHaveProperty("limits");
+    expect(usageObservationBody("agy", {})).toBeNull();
+  });
+  it("labels agy's group windows", () => {
+    expect(unitLabel(t, "agy", { unit: "gemini:5h", status: "current" })).toBe("Gemini モデル · 5 時間");
+    expect(unitLabel(t, "agy", { unit: "claude_gpt:7d", status: "current" })).toBe("Claude / GPT モデル · 週");
+    expect(unitLabel(t, "agy", { unit: "argon:7d", status: "current" })).toBe("Gemini Argon · 週");
+    expect(unitLabel(t, "agy", { unit: "mystery:7d", status: "current" })).toBe("mystery:7d");
   });
   it("drops stale windows and flags derived ones", () => {
     expect(usageObservationBody("codex", { fiveHour: win(0, { stale: true, derived: true }) })).toBeNull();
     const body = usageObservationBody("codex", { sevenDay: win(0, { derived: true }) });
-    expect(body?.windows[0]).toMatchObject({ windowKey: "7d", derived: true });
+    expect(body?.windows?.[0]).toMatchObject({ windowKey: "7d", derived: true });
   });
 });

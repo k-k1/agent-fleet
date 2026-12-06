@@ -140,3 +140,40 @@ func TestDisconnectRemovesTheServerFromTheKindConfigs(t *testing.T) {
 		t.Fatalf("a disconnected server is still in claude's config:\n%s", b)
 	}
 }
+
+// A grantGroup guard that does not parse, is repeated or is empty is a 400 and removes nothing; read
+// as "no guard" it would be the unconditional disconnect the guard exists to prevent. A digest that
+// is not the server's group is a 409 grant_group_changed with the grant still stored.
+func TestDisconnectRefusesAMalformedGuardAndAWrongGroup(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	d, err := mcpreg.Create(mcpreg.ServerDef{Name: "hosted", Transport: mcpreg.TransportHTTP, URL: "https://m.example.com/mcp",
+		Auth: mcpreg.AuthOAuth, Enabled: true, Targets: mcpreg.Targets{Session: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.MCPOAuth = append(s.MCPOAuth, secrets.MCPOAuthGrant{ServerID: d.ID, Issuer: "https://as.example.com", Resource: d.URL, AccessToken: "x"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	del := func(query string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodDelete, "/mcp-servers/"+d.ID+"/oauth"+query, nil)
+		r.SetPathValue("id", d.ID)
+		w := httptest.NewRecorder()
+		HandleOAuthDisconnect(w, r)
+		return w
+	}
+	for _, q := range []string{"?grantGroup=%zz", "?grantGroup=a&grantGroup=b", "?grantGroup="} {
+		if w := del(q); w.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", q, w.Code, w.Body)
+		}
+	}
+	if w := del("?grantGroup=0123456789abcdef"); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "grant_group_changed") {
+		t.Errorf("wrong group: %d %s", w.Code, w.Body)
+	}
+	data, _ := secrets.Load()
+	if len(data.MCPOAuth) != 1 {
+		t.Fatalf("a refused disconnect left %d grants, want 1", len(data.MCPOAuth))
+	}
+}

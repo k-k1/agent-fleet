@@ -26,6 +26,29 @@ type watchRowWire struct {
 	By string `json:"by,omitempty"`
 	// Error is the subject's last read error: the provider is not answering.
 	Error string `json:"error,omitempty"`
+	// Title, State, Checks and Merge are what the latest successful read of a pull request saw
+	// (nothing for other watches, and nothing before the first read). Title is the PR author's
+	// text; the Console renders it as text only. PolledAt is when the provider's answer behind
+	// them was read (RFC 3339), so a stale view is recognisable.
+	Title    string           `json:"title,omitempty"`
+	State    string           `json:"state,omitempty"`
+	Checks   *watchChecksWire `json:"checks,omitempty"`
+	Merge    string           `json:"merge,omitempty"`
+	PolledAt string           `json:"polledAt,omitempty"`
+	// Stale says the chips are in part what an earlier read saw: the latest read could not
+	// refresh them.
+	Stale bool `json:"stale,omitempty"`
+}
+
+// watchChecksWire is the CI of a pull request's head commit. State is "running", "passed" or
+// "failed" or "partial"; the counts are 0 when the provider's read does not count them.
+type watchChecksWire struct {
+	State   string `json:"state"`
+	Total   int    `json:"total,omitempty"`
+	Pending int    `json:"pending,omitempty"`
+	Failed  int    `json:"failed,omitempty"`
+	// Partial says some checks were not read: Pending and Failed are then what was seen, at least.
+	Partial bool `json:"partial,omitempty"`
 }
 
 // watchRowsWire lists name's live watches for the transcript poll. It reads the engine's
@@ -43,6 +66,9 @@ func watchRowsWire(name string) []watchRowWire {
 // watchErrorRunes bounds the error text on the wire. The engine stores a provider or MCP
 // transport error verbatim, and the poll repeats every row's copy on each answer.
 const watchErrorRunes = 200
+
+// watchTitleRunes bounds a PR title on the wire, for the same reason.
+const watchTitleRunes = 200
 
 // watchWireText cuts s to at most max runes (never mid-rune), marking a cut with an ellipsis.
 func watchWireText(s string, max int) string {
@@ -63,6 +89,20 @@ func watchRowOf(l watch.Listed) watchRowWire {
 	}
 	if !l.Expires.IsZero() {
 		row.Expires = l.Expires.UTC().Format(time.RFC3339)
+	}
+	if v := l.View; v != nil {
+		row.Title = watchWireText(strings.Join(strings.Fields(v.Title), " "), watchTitleRunes)
+		row.State = v.State
+		row.Merge = v.Merge
+		if v.Checks.State != "" {
+			row.Checks = &watchChecksWire{State: v.Checks.State, Total: v.Checks.Total, Pending: v.Checks.Pending, Failed: v.Checks.Failed, Partial: v.Checks.Partial}
+		}
+		// When the answer behind the view was read: not the last poll, which a failed read or a
+		// cached answer moves without refreshing anything.
+		if !v.ReadAt.IsZero() {
+			row.PolledAt = v.ReadAt.UTC().Format(time.RFC3339)
+		}
+		row.Stale = v.Stale
 	}
 	return row
 }

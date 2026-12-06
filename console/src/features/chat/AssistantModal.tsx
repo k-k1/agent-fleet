@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { FieldLabel } from "../../ui/FieldLabel.tsx";
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -11,6 +13,7 @@ import type { McpServer } from "../settings/mcp/mcpWire.ts";
 import { readerVoiceChoices } from "./tts.ts";
 import { loadSpeakers } from "./ttsSpeakers.ts";
 import { useT, type MsgKey } from "../../lib/i18n/index.ts";
+import { useOfferedChatKinds } from "../settings/personal/offeredChatKinds.ts";
 
 // AssistantModal creates or edits a user-defined assistant template (docs/log/19 Q2):
 // name, backend agent, optional model, a persona (system prompt), a tool grant, and
@@ -42,6 +45,17 @@ export function AssistantModal({ initial, onClose, onSave }: AssistantModalProps
   const [description, setDescription] = useState(initial?.description ?? "");
   const [icon, setIcon] = useState(initial?.icon ?? ICONS[0]);
   const [agent, setAgent] = useState<SessionKind>(initial?.agent ?? chatKinds[0] ?? "claude");
+  // Only the backends the policy allows and the member has not switched off are offered (ADR 0138
+  // D10a); the assistant's own backend stays listed when editing. A new assistant's default moves
+  // to the first offered backend once the catalogue answers, unless the member already chose.
+  const offered = useOfferedChatKinds();
+  const agentTouched = useRef(!!initial);
+  const shownKinds = chatKinds.filter((k) => k === initial?.agent || !!offered?.has(k));
+  useEffect(() => {
+    if (agentTouched.current || !offered || offered.has(agent)) return;
+    const first = chatKinds.find((k) => offered.has(k));
+    if (first) setAgent(first);
+  }, [offered, agent]);
   const [model, setModel] = useState(initial?.model ?? "");
   const [persona, setPersona] = useState(initial?.persona ?? "");
   const [tools, setTools] = useState<ToolGrant>(initial?.tools ?? "none");
@@ -84,7 +98,9 @@ export function AssistantModal({ initial, onClose, onSave }: AssistantModalProps
   const voiceChoices: [string, string][] = [["", tr("asst.voice_auto")], ...readerVoiceChoices().slice(1)];
   if (voice && !voiceChoices.some(([v]) => v === voice)) voiceChoices.push([voice, voice]); // show a saved value from outside the pool too
 
-  const canSubmit = name.trim().length > 0 && !busy;
+  // A new assistant is saved only on a backend offered now (nothing is, until the catalogue has
+  // answered, or when it offers none); an edited one keeps its own backend unconditionally.
+  const canSubmit = name.trim().length > 0 && !busy && (!!initial || !!offered?.has(agent));
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -127,15 +143,16 @@ export function AssistantModal({ initial, onClose, onSave }: AssistantModalProps
         <div className="ui-field">
           <div className="ui-field-label">{tr("asst.name")}</div>
           <label className="ui-field">
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder={tr("asst.name_ph")} autoFocus />
+            <input {...NO_AUTOFILL} value={name} onChange={(e) => setName(e.target.value)} placeholder={tr("asst.name_ph")} autoFocus />
           </label>
         </div>
 
         <div className="ui-field">
-          <div className="ui-field-label">{tr("asst.desc_label")}</div>
-          <div className="ui-field-hint">{tr("asst.desc_hint")}</div>
+          <FieldLabel as="span" info={tr("asst.desc_hint")}>
+            {tr("asst.desc_label")}
+          </FieldLabel>
           <label className="ui-field">
-            <textarea
+            <textarea {...NO_AUTOFILL}
               className="assistant-persona"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
@@ -152,7 +169,7 @@ export function AssistantModal({ initial, onClose, onSave }: AssistantModalProps
               <button
                 key={ic}
                 type="button"
-                className={"icon assistant-icon-opt" + (icon === ic ? " active" : "")}
+                className={"icon assistant-icon-opt" + (icon === ic ? " assistant-icon-opt--active" : "")}
                 title={ic}
                 onClick={() => setIcon(ic)}
               >
@@ -162,16 +179,19 @@ export function AssistantModal({ initial, onClose, onSave }: AssistantModalProps
           </div>
         </div>
 
-        {chatKinds.length > 1 && (
+        {shownKinds.length > 1 && (
           <div className="ui-field">
             <div className="ui-field-label">{tr("asst.agent")}</div>
             <div className="ui-seg">
-              {chatKinds.map((k) => (
+              {shownKinds.map((k) => (
                 <button
                   key={k}
                   type="button"
-                  className={"seg-btn" + (agent === k ? " active" : "")}
-                  onClick={() => setAgent(k)}
+                  className={"seg-btn" + (agent === k ? " seg-btn--active" : "")}
+                  onClick={() => {
+                    agentTouched.current = true;
+                    setAgent(k);
+                  }}
                 >
                   {AGENTS[k].assistantName}
                 </button>
@@ -183,13 +203,14 @@ export function AssistantModal({ initial, onClose, onSave }: AssistantModalProps
         <div className="ui-field">
           <div className="ui-field-label">{tr("asst.model")}</div>
           <label className="ui-field">
-            <input value={model} onChange={(e) => setModel(e.target.value)} placeholder={tr("asst.model_ph")} />
+            <input {...NO_AUTOFILL} value={model} onChange={(e) => setModel(e.target.value)} placeholder={tr("asst.model_ph")} />
           </label>
         </div>
 
         <div className="ui-field">
-          <div className="ui-field-label">{tr("asst.voice_label")}</div>
-          <div className="ui-field-hint">{tr("asst.voice_hint")}</div>
+          <FieldLabel as="span" info={tr("asst.voice_hint")}>
+            {tr("asst.voice_label")}
+          </FieldLabel>
           <label className="ui-field">
             <select value={voice} onChange={(e) => setVoice(e.target.value)}>
               {voiceChoices.map(([v, label]) => (
@@ -202,10 +223,11 @@ export function AssistantModal({ initial, onClose, onSave }: AssistantModalProps
         </div>
 
         <div className="ui-field">
-          <div className="ui-field-label">{tr("asst.persona_label")}</div>
-          <div className="ui-field-hint">{tr("asst.persona_hint")}</div>
+          <FieldLabel as="span" info={tr("asst.persona_hint")}>
+            {tr("asst.persona_label")}
+          </FieldLabel>
           <label className="ui-field">
-            <textarea
+            <textarea {...NO_AUTOFILL}
               className="assistant-persona"
               value={persona}
               onChange={(e) => setPersona(e.target.value)}
@@ -222,7 +244,7 @@ export function AssistantModal({ initial, onClose, onSave }: AssistantModalProps
               <button
                 key={t.value}
                 type="button"
-                className={"seg-btn" + (tools === t.value ? " active" : "")}
+                className={"seg-btn" + (tools === t.value ? " seg-btn--active" : "")}
                 onClick={() => setTools(t.value)}
               >
                 {tr(t.labelKey)}
@@ -233,8 +255,9 @@ export function AssistantModal({ initial, onClose, onSave }: AssistantModalProps
         </div>
 
         <div className="ui-field">
-          <div className="ui-field-label">{tr("asst.mcp_label")}</div>
-          <div className="ui-field-hint">{tr("asst.mcp_hint")}</div>
+          <FieldLabel as="span" info={tr("asst.mcp_hint")}>
+            {tr("asst.mcp_label")}
+          </FieldLabel>
           {mcp !== null && mcp.length === 0 && <div className="ui-field-hint">{tr("asst.mcp_empty")}</div>}
           {mcp?.map((s) => {
             // A definition scoped away from this backend, or still missing a value it
@@ -260,10 +283,11 @@ export function AssistantModal({ initial, onClose, onSave }: AssistantModalProps
         </div>
 
         <div className="ui-field">
-          <div className="ui-field-label">{tr("asst.knowledge_label")}</div>
-          <div className="ui-field-hint">{tr("asst.knowledge_hint")}</div>
+          <FieldLabel as="span" info={tr("asst.knowledge_hint")}>
+            {tr("asst.knowledge_label")}
+          </FieldLabel>
           <label className="ui-field">
-            <textarea
+            <textarea {...NO_AUTOFILL}
               className="assistant-knowledge"
               value={knowledge}
               onChange={(e) => setKnowledge(e.target.value)}

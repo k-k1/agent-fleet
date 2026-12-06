@@ -36,6 +36,9 @@ import { MachineTab } from "./workspace/MachineTab.tsx";
 // picker. Only shown in the rail on deployments that issue them (usePreviewAvailable).
 import { PreviewTab, usePreviewAvailable } from "./workspace/PreviewTab.tsx";
 import { AgentsTab } from "./agents/AgentsTab.tsx";
+import { CredentialsTab } from "./credentials/CredentialsTab.tsx";
+import { SessionsTab } from "./sessions/SessionsTab.tsx";
+import { ImagegenTab } from "./imagegen/ImagegenTab.tsx";
 import { AssistantTab } from "./personal/AssistantTab.tsx";
 import { AiAssistTab } from "./personal/AiAssistTab.tsx";
 import { InstructionsTab } from "./personal/InstructionsTab.tsx";
@@ -47,13 +50,14 @@ import { GcpTab } from "./workspace/GcpTab.tsx";
 import { OpsTab } from "./connect/OpsTab.tsx";
 import { TrackerTab } from "./connect/TrackerTab.tsx";
 import { ChatTab } from "./chat/ChatTab.tsx";
-import { McpTab } from "./mcp/McpTab.tsx";
+import { McpTabForMember } from "./mcp/McpTab.tsx";
 import { TokensTab } from "./connect/TokensTab.tsx";
 import { DangerTab } from "./workspace/DangerTab.tsx";
 import { InternalReposTab } from "./workspace/InternalReposTab.tsx";
 import { BackupTab } from "./workspace/BackupTab.tsx";
 import { NotificationsTab } from "./personal/NotificationsTab.tsx";
 import { LimitBoardView } from "../limits/LimitBoardView.tsx";
+import { LimitHistoryView } from "../limits/LimitHistoryView.tsx";
 import { MemoryTab } from "./memory/MemoryTab.tsx";
 import { MemorySnapshotsTab } from "./memory/MemorySnapshotsTab.tsx";
 // The usage tab is a thin wrapper around the features/usage view, kept independent of the modal
@@ -64,6 +68,7 @@ import { UsageView } from "../usage/UsageView.tsx";
 // measured and the other is billed (ADR 0048 decision 5).
 import { MyCloudCostView, useCostProfile } from "../cost/CloudCostView.tsx";
 import { MyUptimeView } from "../usage/UptimeHeatmap.tsx";
+import { MyMcpCallsView } from "../usage/McpCallsView.tsx";
 
 // Rail groups. Each item = [section key, i18n label key]. Order here IS the rail order.
 // Exported for settingsRail.dom.test.tsx: which group a section sits in is a decision, not an
@@ -82,11 +87,17 @@ export const GROUPS: { key: string; label: string; items: [string, string][] }[]
       // The limit board (ADR 0111 decision 6): what the member publishes is a personal choice,
       // made per tenant, so it sits with the personal settings rather than under the workspace.
       ["limits", "limits.tab"],
+      // What applies to every session whatever its agent (ADR 0138 D16). Its own page so the
+      // Agents page holds harnesses only.
+      ["sessions", "set.tab_sessions"],
       ["assistant", "set.tab_assistant"],
       // AI assist (docs/log/84). Next to the assistant because both are "settings that call an
       // LLM", but a different thing: one-shot generation in the session, mirror and File panes
       // rather than a chat.
       ["aiassist", "set.tab_aiassist"],
+      // Image generation (ADR 0138 D16): a feature that uses credentials, neither a credential
+      // nor a harness, beside the other features that call a model.
+      ["imagegen", "set.tab_imagegen"],
       ["instructions", "set.tab_instructions"],
       // Personal skills (#2792): the other half of "what the member set up for every session",
       // next to the instructions.
@@ -105,6 +116,9 @@ export const GROUPS: { key: string; label: string; items: [string, string][] }[]
     key: "connections",
     label: "set.group_connections",
     items: [
+      // Model credentials before the harnesses that use them (ADR 0138 D16): every sign-in, key and
+      // endpoint a model runs on, grouped by who is paid.
+      ["credentials", "set.tab_credentials"],
       ["agents", "set.tab_agents"],
       ["git", "set.tab_git"],
       ["ops", "set.tab_ops"],
@@ -131,10 +145,17 @@ export const GROUPS: { key: string; label: string; items: [string, string][] }[]
     label: "set.group_workspace",
     items: [
       ["usage", "set.tab_usage"],
+      // The subscription window history answers "how much of the plan is left", a different
+      // question from the token tables beside it; its own tab keeps the agent switch (which
+      // reloads the charts) from living at the bottom of a long page.
+      ["subscription", "set.tab_subscription"],
       ["cost", "set.tab_cost"],
       // Uptime (docs/log/83). Usage = tokens, cloud cost = money, this = occupancy; all three
       // are offered because which one a person wants to see differs.
       ["uptime", "set.tab_uptime"],
+      // MCP tool calls (ADR 0149 decision 5): the tenant-distributed servers' counts the CP
+      // collected. Counts, beside the three views above, never money.
+      ["mcpcalls", "set.tab_mcp_calls"],
       // What the workspace runs on, above the toolchains it runs: the architecture here
       // is what decides which of those are even installable.
       ["machine", "set.tab_machine"],
@@ -214,7 +235,7 @@ export function SettingsDialog() {
   // Keep the active rail item in view as the section changes.
   const railRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const el = railRef.current?.querySelector(".settings-rail-item.active") as HTMLElement | null;
+    const el = railRef.current?.querySelector(".settings-rail-item.settings-rail-item--active") as HTMLElement | null;
     el?.scrollIntoView({ block: "nearest" });
   }, [section]);
 
@@ -236,8 +257,8 @@ export function SettingsDialog() {
   );
 
   return (
-    <Modal title={tr("set.title")} onClose={closeSettings} className="settings-modal">
-      <div className="ui-modal-body">
+    <Modal title={tr("set.title")} onClose={closeSettings} className="settings-modal ui-bare-btns ui-bare-btns--settings">
+      <div className="ui-modal-body settings-modal-body">
         <div className={"settings-layout" + (entered ? " entered" : "")}>
           <nav className="settings-rail" ref={railRef} aria-label={tr("set.title")}>
             {GROUPS.map((g) => (
@@ -251,7 +272,7 @@ export function SettingsDialog() {
                     <button
                       key={key}
                       type="button"
-                      className={"settings-rail-item" + (section === key ? " active" : "")}
+                      className={"settings-rail-item" + (section === key ? " settings-rail-item--active" : "")}
                       data-section={key}
                       aria-current={section === key ? "page" : undefined}
                       onClick={() => pick(key)}
@@ -272,7 +293,10 @@ export function SettingsDialog() {
               </span>
             </div>
             <PrefsSyncBanner />
+            {section === "credentials" && <CredentialsTab />}
             {section === "agents" && <AgentsTab />}
+            {section === "sessions" && <SessionsTab />}
+            {section === "imagegen" && <ImagegenTab />}
             {section === "assistant" && <AssistantTab />}
             {section === "aiassist" && <AiAssistTab />}
             {section === "instructions" && <InstructionsTab />}
@@ -282,10 +306,12 @@ export function SettingsDialog() {
             {section === "limits" && <LimitBoardView />}
             {section === "git" && <GitTab />}
             {section === "usage" && <UsageView />}
+            {section === "subscription" && <LimitHistoryView />}
             {section === "cost" && costProfile?.available && <MyCloudCostView />}
             {/* Unlike cost, this needs no capability check: occupancy is recorded on every
                 runtime, so even a deployment with no AWS bill knows when it was running. */}
             {section === "uptime" && <MyUptimeView />}
+            {section === "mcpcalls" && <MyMcpCallsView />}
             {section === "memory" && <MemoryTab />}
             {section === "memorysnapshots" && <MemorySnapshotsTab />}
             {section === "machine" && <MachineTab />}
@@ -300,7 +326,7 @@ export function SettingsDialog() {
             {section === "ops" && <OpsTab />}
             {section === "tracker" && <TrackerTab />}
             {section === "chat" && <ChatTab />}
-            {section === "mcp" && <McpTab />}
+            {section === "mcp" && <McpTabForMember />}
             {section === "tokens" && <TokensTab />}
             {section === "internalrepos" && <InternalReposTab />}
             {section === "backup" && <BackupTab />}

@@ -51,10 +51,10 @@ func TestFailedFirstScrapeServesTheStoredReading(t *testing.T) {
 		usageMu.Unlock()
 	})
 	writeToken(t, "a@example.com")
-	usagestore.Record("agy", "a@example.com", time.Now().Add(-time.Hour), &usageResult{
+	usagestore.Record("agy", "a@example.com", time.Now().Add(-time.Hour), storedUsage{Email: "a@example.com", Res: &usageResult{
 		Plan:   "Pro",
 		Groups: []UsageGroup{{Label: "Gemini", RemainingPct: 70, ResetsAt: time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)}},
-	})
+	}})
 
 	out := agyUsageJSON(t)
 	if out["ok"] != true || out["plan"] != "Pro" {

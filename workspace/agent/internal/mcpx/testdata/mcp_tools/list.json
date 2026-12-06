@@ -12,6 +12,8 @@
       "get_agent_usage#1",
       "list_repos#1",
       "list_memos#1",
+      "list_memo_queues#1",
+      "get_memo_queue_runs#1",
       "list_schedules#1",
       "get_schedule_runs#1",
       "list_memory_snapshots#1",
@@ -27,6 +29,8 @@
       "get_agent_usage#1",
       "list_repos#1",
       "list_memos#1",
+      "list_memo_queues#1",
+      "get_memo_queue_runs#1",
       "list_schedules#1",
       "get_schedule_runs#1",
       "list_memory_snapshots#1",
@@ -44,6 +48,8 @@
       "get_agent_usage#1",
       "list_repos#1",
       "list_memos#1",
+      "list_memo_queues#1",
+      "get_memo_queue_runs#1",
       "list_schedules#1",
       "get_schedule_runs#1",
       "list_memory_snapshots#1",
@@ -61,6 +67,8 @@
       "get_agent_usage#1",
       "list_repos#1",
       "list_memos#1",
+      "list_memo_queues#1",
+      "get_memo_queue_runs#1",
       "list_schedules#1",
       "get_schedule_runs#1",
       "list_memory_snapshots#1",
@@ -110,6 +118,8 @@
       "get_agent_usage#1",
       "list_repos#1",
       "list_memos#1",
+      "list_memo_queues#1",
+      "get_memo_queue_runs#1",
       "list_schedules#1",
       "get_schedule_runs#1",
       "list_memory_snapshots#1",
@@ -348,6 +358,23 @@
       "unwatch#1",
       "list_watches#1"
     ],
+    "session-queue-run": [
+      "propose_session_handoff#1",
+      "af_report#1",
+      "af_stop_after_turn#1",
+      "get_session_status#2",
+      "get_session_usage#2",
+      "list_memos#2",
+      "add_memo#2",
+      "update_memo#2",
+      "defer_queue_item#1",
+      "branch_name#1",
+      "link_work_item#1",
+      "skill_restore#1",
+      "watch#1",
+      "unwatch#1",
+      "list_watches#1"
+    ],
     "session-search": [
       "propose_session_handoff#1",
       "af_report#1",
@@ -464,9 +491,20 @@
       "name": "add_image_knowledge"
     },
     "add_memo#1": {
-      "description": "メモキューに1件追加する。kind=text は body（メモ本文）、kind=file は refPath（~/repos/... パス）が必須で body は任意コメント。repo（''=共通/未分類）と category（サブプロジェクトの自由ラベル）で仕分ける。チャット中に出た TODO・依頼・後で渡したい対象を溜めておく時に呼ぶ。",
+      "description": "メモキューに1件追加する。kind=text は body（メモ本文）、kind=file は refPath（~/repos/... パス）が必須で body は任意コメント。repo（''=共通/未分類）と category（サブプロジェクトの自由ラベル）で仕分ける。チャット中に出た TODO・依頼・後で渡したい対象を溜めておく時に呼ぶ。キュー（queue=true）のカテゴリに入れたメモはセッションへの仕事になり、利用者が解放するまで待つ。作業項目（GitHub / Jira / Bitbucket）を指すだけなら reference を渡す（その場合 body は空でもよい。項目の中身は写されず、受け取るセッションが自分で読む）。自動実行カテゴリに同じ項目の待機中メモが既にあれば、追加せずそのメモを返す（existing）。",
       "inputSchema": {
         "properties": {
+          "after": {
+            "description": "このメモが待つ、同じ自動実行カテゴリのメモ。各要素はメモ id（list_memos）か、作業項目のキー（owner/repo#12。その項目を持つカテゴリ内の最新のメモを指す）。どれもこのメモより前にあるものに限る。すべてが実行されてきれいに終わってから、このメモが始まる。どれかがうまくいかなければ、このメモは利用者の確認待ちに戻る。",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "agentKind": {
+            "description": "自動実行カテゴリ（queue=true）のメモだけ: 実行するエージェントの種類。省略するとカテゴリの設定を項目ごとに使う。拒否された値はエラーになり、解放するとこの指定ごと解放したことになる。",
+            "type": "string"
+          },
           "body": {
             "description": "メモ本文（kind=text）またはコメント（kind=file）",
             "type": "string"
@@ -475,16 +513,54 @@
             "description": "サブプロジェクトのラベル（任意）",
             "type": "string"
           },
+          "effort": {
+            "description": "自動実行カテゴリ（queue=true）のメモだけ: 実行する effort レベル。省略するとカテゴリの設定を項目ごとに使う。拒否された値はエラーになり、解放するとこの指定ごと解放したことになる。",
+            "type": "string"
+          },
           "kind": {
             "description": "text | file",
+            "type": "string"
+          },
+          "model": {
+            "description": "自動実行カテゴリ（queue=true）のメモだけ: 実行するモデル（エージェントに合う id）。省略するとカテゴリの設定を項目ごとに使う。拒否された値はエラーになり、解放するとこの指定ごと解放したことになる。",
             "type": "string"
           },
           "refPath": {
             "description": "~/repos/... のパス（kind=file）",
             "type": "string"
           },
+          "reference": {
+            "description": "メモが指す作業項目（写さずに指すだけ。受け取るセッションが自分で読む）。3 項目すべて必要。",
+            "properties": {
+              "key": {
+                "description": "GitHub / Bitbucket は owner/repo#12、Jira は PROJ-12",
+                "type": "string"
+              },
+              "provider": {
+                "description": "github | jira | bitbucket",
+                "type": "string"
+              },
+              "url": {
+                "description": "項目の http(s) アドレス",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
           "repo": {
-            "description": "レポのバケツ。''=共通/未分類（任意）",
+            "description": "レポのバケツ。''=共通/未分類（任意）。worktree のフォルダ（repo@slug）を渡しても元のレポ（repo）に入る。スペースは spaces/<フォルダ>",
+            "type": "string"
+          },
+          "route": {
+            "description": "自動実行カテゴリ（queue=true）のメモだけ: 実行に使う経路（モデルが必要な場合だけ）。省略するとカテゴリの設定を項目ごとに使う。拒否された値はエラーになり、解放するとこの指定ごと解放したことになる。",
+            "type": "string"
+          },
+          "runNext": {
+            "description": "任意。自動実行カテゴリのメモだけ: true にすると、このメモを印の無い待機中のメモより先にする。枠が空くと、実行できる印付きのメモを先に、その中では古い順に取る（前提のメモ・開始時刻・必要な場合の利用者の解放はそのまま）。ほかのキューの仕事を止めている修正に使う。印が付くのはこの呼び出しで追加するメモだけで、印の付け外しは利用者が Console で行う。",
+            "type": "boolean"
+          },
+          "startAfter": {
+            "description": "自動実行カテゴリのこのメモを始めてよい最も早い時刻。オフセット付きの RFC 3339（例: 日本時間 9:00 なら 2026-12-04T09:00:00+09:00）。オフセットの無い時刻は拒否され、過ぎた時刻は制約なしになる。60 日先まで。その時刻までは「今すぐ実行」でも始まらず、解放するとこの時刻ごと解放したことになる。",
             "type": "string"
           }
         },
@@ -496,16 +572,35 @@
       "name": "add_memo"
     },
     "add_memo#2": {
-      "description": "Agent Fleet: add one note to your user's memo queue. It is a message to the HUMAN, read in the Console later - not a message to another session (that is send_to_peer_session) and not a way to give yourself a to-do. When your user asks you to note something down - \"add this to my memo\", \"memo it\" - THIS queue is what they mean, not your own agent memory or notes file: write there only when they say memory, or name the file. Use it for something worth acting on that is outside what you were asked to do: a bug you had to step around, a stale document you noticed, follow-up work your change implies. Say what you found and where (repo, file:line); the queue is read away from this conversation, so nothing here is context the reader already has. Do not log progress, completion or thanks - your report and the Console already carry those. kind=text needs body; kind=file needs refPath (a ~/repos/... path) and takes body as a comment.",
+      "description": "Agent Fleet: add one note to your user's memo queue. It is a message to the HUMAN, read in the Console later - not a message to another session (that is send_to_peer_session) and not a way to give yourself a to-do. When your user asks you to note something down - \"add this to my memo\", \"memo it\" - THIS queue is what they mean, not your own agent memory or notes file: write there only when they say memory, or name the file. Use it for something worth acting on that is outside what you were asked to do: a bug you had to step around, a stale document you noticed, follow-up work your change implies. Say what you found and where (repo, file:line); the queue is read away from this conversation, so nothing here is context the reader already has. Do not log progress, completion or thanks - your report and the Console already carry those. kind=text needs body or reference; kind=file needs refPath (a ~/repos/... path) and takes body as a comment. To point at a work item (GitHub, Jira, Bitbucket) pass reference: the item itself is not copied (the session that gets the note reads it with gh, jira or bkt), and the note may be only that reference. If the category is an auto-run queue that already holds a waiting note for the same item, nothing is added and the answer is the note already there (existing: true). In a category that is a queue (queue=true) the note is work for a session instead, and waits until your user releases it; you cannot release, send or delete it.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "after": {
+            "description": "The notes of the same auto-run category (queue=true) this note waits for: each a memo id from list_memos, or a work-item key such as owner/repo#12, which names the newest note of the category holding that item. Any note of the category may be one, earlier or later, but a note cannot wait for itself, directly or through the notes it waits for. The note is started only after every one of them was run and its run ended cleanly with every pull request merged, or, for a run that opened none, with a last answer that starts with Done:; if one went wrong, the note goes back to wait for your user.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "agentKind": {
+            "description": "Only for a note of an auto-run category (queue=true): the agent kind that runs it. Left out, the category's own setting applies, field by field. Pick a heavier recipe only for work that needs it. A value the Control Plane refuses is an error, and releasing the note releases its recipe too.",
+            "type": "string"
+          },
           "body": {
             "description": "The note (kind=text), or a comment on the file (kind=file)",
             "type": "string"
           },
           "category": {
             "description": "Free-form sub-project label (optional; reuse one from list_memos)",
+            "type": "string"
+          },
+          "continuation": {
+            "description": "Only for a session a queue started: true when this note is the next part of the queued message you were given, for the same work item (give the same reference, repo and category). If your user's release of that message allows continuations, it runs without another release, up to the queue's limit. Otherwise it waits for a release like any note",
+            "type": "boolean"
+          },
+          "effort": {
+            "description": "Only for a note of an auto-run category (queue=true): the effort level it runs at. Left out, the category's own setting applies, field by field. Pick a heavier recipe only for work that needs it. A value the Control Plane refuses is an error, and releasing the note releases its recipe too.",
             "type": "string"
           },
           "kind": {
@@ -516,12 +611,47 @@
             ],
             "type": "string"
           },
+          "model": {
+            "description": "Only for a note of an auto-run category (queue=true): the model it runs on (an id that suits the agent). Left out, the category's own setting applies, field by field. Pick a heavier recipe only for work that needs it. A value the Control Plane refuses is an error, and releasing the note releases its recipe too.",
+            "type": "string"
+          },
           "refPath": {
             "description": "A ~/repos/... path (kind=file)",
             "type": "string"
           },
+          "reference": {
+            "additionalProperties": false,
+            "description": "A pointer to the work item this note is about; the item is not copied (the session that gets the note reads it itself). All three fields are needed.",
+            "properties": {
+              "key": {
+                "description": "owner/repo#12 for GitHub and Bitbucket, PROJ-12 for Jira",
+                "type": "string"
+              },
+              "provider": {
+                "description": "github | jira | bitbucket",
+                "type": "string"
+              },
+              "url": {
+                "description": "The item's http(s) address",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
           "repo": {
-            "description": "Which repo bucket it belongs to (optional; '' = unfiled)",
+            "description": "Which repo bucket it belongs to (optional; '' = unfiled). A worktree folder (repo@slug) is filed under its base repo. A space is spaces/<folder>; in a space, its own folder name files it under that space",
+            "type": "string"
+          },
+          "route": {
+            "description": "Only for a note of an auto-run category (queue=true): the route the run uses (leave out unless the model needs one). Left out, the category's own setting applies, field by field. Pick a heavier recipe only for work that needs it. A value the Control Plane refuses is an error, and releasing the note releases its recipe too.",
+            "type": "string"
+          },
+          "runNext": {
+            "description": "Optional, for a note of an auto-run category only: true puts this note ahead of the waiting notes that are not marked: when a slot frees, the marked notes that can run are taken first, oldest of them first (its prerequisites, its start time and your user's approval, where one is needed, still apply). Use it for a fix that unblocks other queued work, not to jump the queue with routine work. Only the note this call adds is marked; your user changes the mark in the Console.",
+            "type": "boolean"
+          },
+          "startAfter": {
+            "description": "The earliest time this note of an auto-run category (queue=true) may be started, as an RFC 3339 time WITH its offset, e.g. 2026-12-04T09:00:00+09:00 for 9:00 in Japan. A time without an offset is refused; one already past means no constraint; at most 60 days ahead. Before that time the note is not started, even when your user presses Run now, and releasing the note releases its start time too. Use it for work that must not begin before some event, instead of writing \"release after <date>\" in the body.",
             "type": "string"
           }
         },
@@ -733,15 +863,15 @@
       "name": "branch_name"
     },
     "create_schedule#1": {
-      "description": "定時実行スケジュールを登録する（docs/log/38）。指定時刻に、必要なら停止中のワークスペースを起こして新規セッションを起動し、prompt を最初のタスクとして投入する。report=true を指定した時だけ完了報告がこの会話に届く（既定 false=報告しない。実行履歴と失敗通知は report と無関係に残る）。利用者が報告を求めたら report=true にする。stop_after_run=true にすると、そのセッションは指示をやり切った時点で自動停止する（報告を先に届けてから停止・再開可能）。無人の発火が残したセッションがその後ずっと生きたままメモリを抱えるのを防げるので、定時実行では基本的に付けてよい（既定 false=起動したまま）。ワークスペース自体が止まる時刻は変わらない＝課金が減るとは説明しないこと。利用者の自然言語（「毎朝9時」「平日夕方6時」「6時間おき」等）は、あなたが構造化 spec に翻訳して渡すこと: spec_kind=cron なら spec は5フィールドの cron 式（分 時 日 月 曜日・曜日は0=日曜）、interval なら spec は秒数（最小60）、once なら spec は RFC3339 の絶対時刻。tz は IANA タイムゾーン（例 Asia/Tokyo）で cron/once の評価基準（DST 込み）。登録すると解釈した spec と next_run_local（次回発火の具体日時）が返るので、必ず利用者に読み上げて確認する（例『毎日 09:00 JST に実行、次回は 7/23 09:00 でよいですか?』）。元の自然言語表現は spec_label に入れておくと一覧で人に見せられる。prompt には固定メタ変数 {{date}} {{time}} {{datetime}} {{tz}} {{schedule_id}} {{schedule_label}} {{last_run}} を埋め込め、発火時に置換される（未定義の変数はそのまま残る）。session_mode=reuse を指定すると、毎回新規ではなく同一の長寿命セッションへ prompt を送り会話文脈を継続できる（既定は new）。reuse_target に既存セッション名を渡せばそこへ送り、省略すればスケジュール専用セッションを自動作成し rotation（ローテーション設定）で作り直す。reuse×自動作成では kind/model/repo は最初の作成時のみ使われ、以後は既存セッション側が正。session_mode=assistant を指定すると、セッションではなく【アシスタント会話】に1ターン投入する（アシスタント発火）。reuse_target に会話の slug（a始まり7字・list_schedules の履歴や Console で確認可）を渡せばその会話へ、省略すればこのオペレーター会話（owner_conv）に投入される＝「毎朝オペレーターに◯◯させる」が追加設定なしで成立。repo/agent_kind/model は無視（会話側の設定が正）。実行中の会話への発火は skipped_overlap になる。注意: 停止中WSを無人で起こして agent を回す強力な操作なので、登録前に必ず利用者へ内容（何時・何を・どのリポジトリ、reuse なら継続 or 新規かも）を確認すること。reuse は過去の会話が文脈に残り続ける点も踏まえて確認する。応答に warning フィールドがあれば（このデプロイでスケジューラが無効等）、その内容を必ず利用者に伝えること。",
+      "description": "定時実行スケジュールを登録する（docs/log/38）。指定時刻に、必要なら停止中のワークスペースを起こして新規セッションを起動し、prompt を最初のタスクとして投入する。report=true を指定した時だけ完了報告がこの会話に届く（デフォルト false=報告しない。実行履歴と失敗通知は report と無関係に残る）。利用者が報告を求めたら report=true にする。stop_after_run=true にすると、そのセッションは指示をやり切った時点で自動停止する（報告を先に届けてから停止・再開可能）。無人の発火が残したセッションがその後ずっと生きたままメモリを抱えるのを防げるので、定時実行では基本的に付けてよい（デフォルト false=起動したまま）。ワークスペース自体が止まる時刻は変わらない＝課金が減るとは説明しないこと。利用者の自然言語（「毎朝9時」「平日夕方6時」「6時間おき」等）は、あなたが構造化 spec に翻訳して渡すこと: spec_kind=cron なら spec は5フィールドの cron 式（分 時 日 月 曜日・曜日は0=日曜）、interval なら spec は秒数（最小60）、once なら spec は RFC3339 の絶対時刻。tz は IANA タイムゾーン（例 Asia/Tokyo）で cron/once の評価基準（DST 込み）。登録すると解釈した spec と next_run_local（次回発火の具体日時）が返るので、必ず利用者に読み上げて確認する（例『毎日 09:00 JST に実行、次回は 7/23 09:00 でよいですか?』）。元の自然言語表現は spec_label に入れておくと一覧で人に見せられる。prompt には固定メタ変数 {{date}} {{time}} {{datetime}} {{tz}} {{schedule_id}} {{schedule_label}} {{last_run}} を埋め込め、発火時に置換される（未定義の変数はそのまま残る）。session_mode=reuse を指定すると、毎回新規ではなく同一の長寿命セッションへ prompt を送り会話文脈を継続できる（デフォルトは new）。reuse_target に既存セッション名を渡せばそこへ送り、省略すればスケジュール専用セッションを自動作成し rotation（ローテーション設定）で作り直す。reuse×自動作成では kind/model/repo は最初の作成時のみ使われ、以後は既存セッション側が正。session_mode=assistant を指定すると、セッションではなく【アシスタント会話】に1ターン投入する（アシスタント発火）。reuse_target に会話の slug（a始まり7字・list_schedules の履歴や Console で確認可）を渡せばその会話へ、省略すればこのオペレーター会話（owner_conv）に投入される＝「毎朝オペレーターに◯◯させる」が追加設定なしで成立。repo/agent_kind/model は無視（会話側の設定が正）。実行中の会話への発火は skipped_overlap になる。注意: 停止中WSを無人で起こして agent を回す強力な操作なので、登録前に必ず利用者へ内容（何時・何を・どのリポジトリ、reuse なら継続 or 新規かも）を確認すること。reuse は過去の会話が文脈に残り続ける点も踏まえて確認する。応答に warning フィールドがあれば（このデプロイでスケジューラが無効等）、その内容を必ず利用者に伝えること。応答に approval_pending=true があれば、そのスケジュールはメンバーが Console で承認するまで実行されない。登録できたとは言わず、「承認待ち（Console のスケジュール画面で承認が必要）」と利用者に伝えること。承認待ちの間は run_schedule_now も拒否される。",
       "inputSchema": {
         "properties": {
           "agent_kind": {
-            "description": "エージェント種別（任意。claude 既定 | codex | opencode | copilot）",
+            "description": "エージェント種別（任意。claude デフォルト | codex | opencode | copilot）",
             "type": "string"
           },
           "deliver_to": {
-            "description": "report=true 時の届け先（任意・複数可）: operator（既定=この会話）| notifications | discord | slack。bridge は利用者が接続済みの場合だけ",
+            "description": "report=true 時の届け先（任意・複数可）: operator（デフォルト=この会話）| notifications | discord | slack。bridge は利用者が接続済みの場合だけ",
             "items": {
               "type": "string"
             },
@@ -751,7 +881,7 @@
             "description": "ゲート（任意）。到来した各 tick で、利用者が保存済みの作業項目クエリ（query_id）を評価し、結果が空でなく、前回発火時から変化した時だけセッションを起動する。何もなければ起動もターン消費もしない。cron / interval の session_mode=new のスケジュールだけに付けられる。prompt では {{gate.refs}}（一致した項目キー・最大20件）が使える。ワークスペース停止中はゲートのために起こさず、その tick は評価・発火・通知のいずれも行われない（変化なしの意味ではない）。run_schedule_now はゲートを通さず発火する。",
             "properties": {
               "fingerprint": {
-                "description": "変化の判定方法（任意）: keys（既定・項目キーの集合）| keys+updated（更新時刻も含める）",
+                "description": "変化の判定方法（任意）: keys（デフォルト・項目キーの集合）| keys+updated（更新時刻も含める）",
                 "type": "string"
               },
               "kind": {
@@ -759,11 +889,11 @@
                 "type": "string"
               },
               "max_fires_per_day": {
-                "description": "1日あたりの発火上限（任意。1..24。省略で CP の既定値）",
+                "description": "1日あたりの発火上限（任意。1..24。省略で CP のデフォルト値）",
                 "type": "integer"
               },
               "min_fire_gap_s": {
-                "description": "発火間隔の下限・秒（任意。60..86400。省略で CP の既定値）",
+                "description": "発火間隔の下限・秒（任意。60..86400。省略で CP のデフォルト値）",
                 "type": "integer"
               },
               "query_id": {
@@ -777,7 +907,7 @@
             "type": "object"
           },
           "missing_target_policy": {
-            "description": "reuse×reuse_target 時のみ。対象セッションが消えていた場合（recreate 既定=作り直す | fail=失敗通知で止める）",
+            "description": "reuse×reuse_target 時のみ。対象セッションが消えていた場合（recreate デフォルト=作り直す | fail=失敗通知で止める）",
             "type": "string"
           },
           "model": {
@@ -785,7 +915,7 @@
             "type": "string"
           },
           "overlap_policy": {
-            "description": "reuse 時のみ。前回実行が走行中に次が来た場合（skip 既定=見送り | queue=キュー投入 | restart=中断して送る）",
+            "description": "reuse 時のみ。前回実行が走行中に次が来た場合（skip デフォルト=見送り | queue=キュー投入 | restart=中断して送る）",
             "type": "string"
           },
           "prompt": {
@@ -797,7 +927,7 @@
             "type": "string"
           },
           "report": {
-            "description": "完了報告をこの会話に届けるか（任意。既定 false=報告しない。assistant モードでは無関係=投入自体が会話に届く）",
+            "description": "完了報告をこの会話に届けるか（任意。デフォルト false=報告しない。assistant モードでは無関係=投入自体が会話に届く）",
             "type": "boolean"
           },
           "reuse_target": {
@@ -809,7 +939,7 @@
             "type": "string"
           },
           "route": {
-            "description": "モデルの経路 id（任意。省略時は種別の既定のまま）。受け付けるのは claude の anthropic-subscription | anthropic-api だけで、他は登録時に理由つきで拒否される。assistant モードでは使えない",
+            "description": "モデルの経路 id（任意。省略時は種別のデフォルトのまま）。受け付けるのは claude の anthropic-subscription | anthropic-api だけで、他は登録時に理由つきで拒否される。assistant モードでは使えない",
             "type": "string"
           },
           "route_connection": {
@@ -817,8 +947,12 @@
             "type": "string"
           },
           "session_mode": {
-            "description": "new（既定・毎回新規セッション）| reuse（同一の長寿命セッションへ毎回送信し文脈を継続）| assistant（アシスタント会話へ1ターン投入）",
+            "description": "new（デフォルト・毎回新規セッション）| reuse（同一の長寿命セッションへ毎回送信し文脈を継続）| assistant（アシスタント会話へ1ターン投入）",
             "type": "string"
+          },
+          "show_in_sessions": {
+            "description": "この定時実行が起動した、専用ワークツリーを持つ子セッションを、リポジトリツリーとセッション一覧にも出すか（任意。デフォルト false=スケジュール画面にだけ出す）",
+            "type": "boolean"
           },
           "silent": {
             "description": "最終回答が [SILENT] だけなら何も届けない（監視向け・任意。失敗は必ず通知）",
@@ -837,7 +971,7 @@
             "type": "string"
           },
           "stop_after_run": {
-            "description": "実行が終わったらそのセッションを停止するか（任意。既定 false=起動したまま。報告は停止前に届く。再開可能。assistant モードでは無関係=セッションを使わない）",
+            "description": "実行が終わったらそのセッションを停止するか（任意。デフォルト false=起動したまま。報告は停止前に届く。再開可能。assistant モードでは無関係=セッションを使わない）",
             "type": "boolean"
           },
           "tz": {
@@ -845,7 +979,7 @@
             "type": "string"
           },
           "wake_policy": {
-            "description": "停止中WSの扱い（任意。wake 既定=起こす | skip=見送り | catch_up）",
+            "description": "停止中WSの扱い（任意。wake デフォルト=起こす | skip=見送り | catch_up）",
             "type": "string"
           }
         },
@@ -859,7 +993,7 @@
       "name": "create_schedule"
     },
     "create_session#1": {
-      "description": "新しいコーディングセッションを起こす。dir（作業ディレクトリ）で指定したリポジトリで claude 等を起動する。worktree=true なら dir のリポジトリから新しい独立 worktree を作って起動する（branch は基点、省略時は現在の HEAD。new_branch は新規ブランチ名、省略時は仮ブランチを自動生成）。initial_prompt を渡すと、起動後に最初のタスクとして自動で送信される（別コールの send_to_session は不要）。用途例：あるセッションの内容を引き継いで別セッションで続ける（先に get_session_output で文脈を読み、要約を initial_prompt に入れる）／壁打ちで固めた作業を新規セッションで開始する。dir は list_my_sessions の dir（走っているセッションと同じ場所）か list_repos の path から選ぶ。新規セッションはリソースを消費するので、起こす前に利用者へ一言確認すること。codex／copilot／cursor／kiro／opencode は既定で managed で開始し（TUI は使わない）、lcpp と muse は常に managed で開始する。model を指定する前には必ず list_models で利用可能な id を確認し、その id を渡す。作成したセッションが入力待ちになる／異常終了すると、この会話に自動で報告が届くのでポーリングは不要。報告が届いたら内容（必要なら get_session_output）を確認して次の行動を決める。",
+      "description": "新しいコーディングセッションを起こす。dir（作業ディレクトリ）で指定したリポジトリで claude 等を起動する。worktree=true なら dir のリポジトリから新しい独立したワークツリーを作って起動する（branch は基点、省略時は現在の HEAD。new_branch は新規ブランチ名、省略時は仮ブランチを自動生成）。initial_prompt を渡すと、起動後に最初のタスクとして自動で送信される（別コールの send_to_session は不要）。用途例：あるセッションの内容を引き継いで別セッションで続ける（先に get_session_output で文脈を読み、要約を initial_prompt に入れる）／壁打ちで固めた作業を新規セッションで開始する。dir は list_my_sessions の dir（走っているセッションと同じ場所）か list_repos の path から選ぶ。新規セッションはリソースを消費するので、起こす前に利用者へ一言確認すること。codex／copilot／cursor／kiro／opencode はデフォルトで managed で開始し（TUI は使わない）、lcpp と muse は常に managed で開始する。model を指定する前には必ず list_models で利用可能な id を確認し、その id を渡す。作成したセッションが入力待ちになる／異常終了すると、この会話に自動で報告が届くのでポーリングは不要。報告が届いたら内容（必要なら get_session_output）を確認して次の行動を決める。",
       "inputSchema": {
         "properties": {
           "branch": {
@@ -867,7 +1001,7 @@
             "type": "string"
           },
           "dir": {
-            "description": "作業ディレクトリ（リポジトリの作業コピー等）。省略時はホーム。list_my_sessions の dir か list_repos の path を渡す。",
+            "description": "作業ディレクトリ（リポジトリのフォルダなど）。省略時はホーム。list_my_sessions の dir か list_repos の path を渡す。",
             "type": "string"
           },
           "effort": {
@@ -879,7 +1013,7 @@
             "type": "string"
           },
           "kind": {
-            "description": "エージェント種別（任意）。claude（既定）| agy | codex | copilot | cursor | kiro | lcpp | muse | opencode | shell。agy は Antigravity CLI（接続済みのときのみ起動可）。copilot は GitHub Copilot CLI（GitHub 連携＋Copilot サブスクが前提）。cursor は Cursor CLI（接続済みのときのみ起動可）。kiro は Kiro CLI（接続済みのときのみ起動可・既定は managed ドライバ）。lcpp は自前の llama.cpp ハーネス（ログイン不要・常に managed・Terminal (CLI) 経路は無い）で、model は list_models(kind=\"lcpp\") が返す自前エンジンの目録から選ぶ。muse は Meta の Muse Code（オンデマンド導入＋ログイン済みのときのみ起動可・常に managed・Terminal (CLI) 経路は無い）。shell は生のシェルで initial_prompt/送信文字列がそのままコマンド実行される（エージェントのガードレール無し）ため、起動前に実行内容を利用者へ確認すること。",
+            "description": "エージェント種別（任意）。claude（デフォルト）| agy | codex | copilot | cursor | kiro | lcpp | muse | opencode | shell。agy は Antigravity CLI（接続済みのときのみ起動可）。copilot は GitHub Copilot CLI（GitHub 連携＋Copilot サブスクが前提）。cursor は Cursor CLI（接続済みのときのみ起動可）。kiro は Kiro CLI（接続済みのときのみ起動可・デフォルトは managed ドライバ）。lcpp は自前の llama.cpp ハーネス（ログイン不要・常に managed・Terminal (CLI) 経路は無い）で、model は list_models(kind=\"lcpp\") が返す自前エンジンの目録から選ぶ。muse は Meta の Muse Code（オンデマンド導入＋ログイン済みのときのみ起動可・常に managed・Terminal (CLI) 経路は無い）。shell は生のシェルで initial_prompt/送信文字列がそのままコマンド実行される（エージェントのガードレール無し）ため、起動前に実行内容を利用者へ確認すること。",
             "type": "string"
           },
           "model": {
@@ -891,15 +1025,15 @@
             "type": "string"
           },
           "route": {
-            "description": "モデルの経路 id（任意。省略時はその種別の既定の解決のまま）。経路を受け付ける種別は claude（anthropic-subscription | anthropic-api）だけで、それ以外の種別や宣言していない経路は理由つきで拒否される。既定の経路へ黙って戻ることはない。",
+            "description": "モデル経路 ID（任意。省略時はその種類のデフォルト経路を使用）。経路を受け付ける種別は claude（anthropic-subscription | anthropic-api | bedrock）と opencode（bedrock）だけで、それ以外の種別や宣言していない経路は理由つきで拒否される。bedrock には route_connection と、その経路専用のモデル（claude は Bedrock のモデル ID、opencode は amazon-bedrock/<id>）が必要です。デフォルトの経路へ黙って戻ることはない。",
             "type": "string"
           },
           "route_connection": {
-            "description": "経路が使う接続の安定した参照（任意・route と一緒に指定）。anthropic-api は空か ANTHROPIC_API_KEY（設定 > 接続 > エージェント > OpenCode カード > API キー の Anthropic プリセットに保存した自分のキー）だけ。",
+            "description": "経路が使う接続の安定した参照（任意・route と一緒に指定）。anthropic-api は空か ANTHROPIC_API_KEY（設定 > 接続 > モデルの認証情報 > Anthropic API キー に保存した自分のキー）だけ。bedrock は <プロファイル id>@<リージョン>（「モデル経路」のチェックを付けた自分の AWS プロファイル。リージョンは空ならプロファイル自身のもの）。",
             "type": "string"
           },
           "subdir": {
-            "description": "作業ディレクトリ内の相対パス（任意）。エージェントをその配下で起動する（例: console／apps/web）。worktree=true のときは新しく作られた worktree 内の相対パスとして解釈される。存在しないパスは拒否される。",
+            "description": "作業ディレクトリ内の相対パス（任意）。エージェントをその配下で起動する（例: console／apps/web）。worktree=true のときは新しく作られたワークツリー内の相対パスとして解釈される。存在しないパスは拒否される。",
             "type": "string"
           },
           "title": {
@@ -907,7 +1041,7 @@
             "type": "string"
           },
           "worktree": {
-            "description": "dir から新しい独立 worktree を作成して起動する（任意、既定 false）。",
+            "description": "dir から新しい独立したワークツリーを作成して起動する（任意、デフォルト false）。",
             "type": "boolean"
           }
         },
@@ -916,12 +1050,12 @@
       "name": "create_session"
     },
     "create_session#2": {
-      "description": "Agent Fleet: start a new session in this workspace and give it a task. It runs in parallel with you, with its own agent, model and context. Use it when work genuinely splits: a long independent subtask, a second repository, something that would fill your context and starve the rest. Do not use it for work you could just do - a session holds a whole agent's memory on a host shared with every other session. Tell the user you are starting one, and what for. It starts in a NEW worktree by default, so it never shares your working copy; pass worktree=false only for a directory nobody is working in. To run a child in YOUR OWN working copy on purpose (e.g. a reviewer on what you are implementing), pass worktree=false and allow_shared_working_copy=true: it shares your checkout, index and branch, so tell it (and keep to) no checkout/switch/stash/branch changes and stage and commit explicitly by path. It works only while you are running in a canonical path (no symlink in the one you were started with; naming the target dir through an alias is fine) and only for your own copy: another session's working copy cannot be shared this way, and if the refusal repeats with the flag, do not retry - use a worktree. Limits: at most 3 children at a time (a slot frees when the user deletes or archives that child, or when one you left stopped expires - list_child_sessions shows what you have), a session you started cannot start its own, and shell sessions cannot be started from here. You are NOT told when it finishes: poll get_session_status, or leave report_back on and it sends you one message when it is done. Children outlive you, so before your last turn list them and tell your user which ones you left and what state they are in - only they can delete one. Use list_repos for dir and list_models for model and effort - do not guess either. The child's permission mode is not yours to choose: it follows the user's per-kind default in Settings > Agents.",
+      "description": "Agent Fleet: start a new session in this workspace and give it a task. It runs in parallel with you, with its own agent, model and context. Use it when work genuinely splits: a long independent subtask, a second repository, something that would fill your context and starve the rest. Do not use it for work you could just do - a session holds a whole agent's memory on a host shared with every other session. Tell the user you are starting one, and what for. It starts in a NEW worktree by default, so it never shares your working copy; pass worktree=false only for a directory nobody is working in. A space (~/spaces/<folder>) is no git working copy: when you run in one and leave worktree and dir unset, the child starts in a NEW space of its own; pass space=<folder> to start it in an existing one (never together with dir or worktree=true). To run a child in YOUR OWN working copy on purpose (e.g. a reviewer on what you are implementing), pass worktree=false and allow_shared_working_copy=true: it shares your checkout, index and branch, so tell it (and keep to) no checkout/switch/stash/branch changes and stage and commit explicitly by path. It works only while you are running in a canonical path (no symlink in the one you were started with; naming the target dir through an alias is fine). The same flag also starts a child in the working copy of a child YOU started (e.g. a reviewer in your implementer's worktree), live or stopped, while that child is not archived, was started at the copy's root in a canonical path and its worktree exists, and no other session (a child of yours started through an alias included) runs there or below - your other children started the same way may stay, and all are named; the new child is told whom it shares with and the Agent tells the owner. Any other session's working copy cannot be shared, and if the refusal repeats with the flag, do not retry - use a worktree. Limits: at most 3 children at a time (a slot frees when the user deletes or archives that child, or when one you left stopped expires - list_child_sessions shows what you have), a session you started cannot start its own, and shell sessions cannot be started from here. You are NOT told when it finishes: poll get_session_status, or leave report_back on and it sends you one message when it is done. Children outlive you, so before your last turn list them and tell your user which ones you left and what state they are in - only they can delete one. Use list_repos for dir and list_models for model and effort - do not guess either. The child's permission mode is not yours to choose: it follows the user's per-kind default in Settings > Agents.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "allow_shared_working_copy": {
-            "description": "Opt in to starting the child in YOUR OWN working copy while you are running in it (default false). Needs worktree=false, dir = your working copy (an alias spelling of it is fine) and that you were started in a canonical path (no symlink); any other directory in use is still refused, and a repeated refusal means it cannot work - do not retry. You and the child then share one checkout, index and branch: no checkout/switch/stash/branch changes, stage and commit explicitly by path",
+            "description": "Opt in to starting the child in YOUR OWN working copy while you are running in it, or in the working copy of a child you started yourself (default false). Needs worktree=false and dir = that working copy (an alias spelling of it is fine). Your own copy needs that you were started in a canonical path (no symlink); a child's copy needs that child not archived (live or stopped), started at the copy's root in a canonical path, its worktree still there, and no other session running in it or below (a child of yours started through an alias included; your other children started the same way may stay). Any other directory in use is still refused, and a repeated refusal means it cannot work - do not retry. The sessions in the copy then share one checkout, index and branch: no checkout/switch/stash/branch changes, stage and commit explicitly by path",
             "type": "boolean"
           },
           "branch": {
@@ -957,11 +1091,15 @@
             "type": "boolean"
           },
           "route": {
-            "description": "Model route id (optional; omit to keep the kind's own default). Only claude accepts one today: anthropic-subscription or anthropic-api (Terminal sessions). Any other kind, or a route the kind does not declare, is refused with the reason - never run on the default route instead",
+            "description": "Model route id (optional; omit to keep the kind's own default). claude accepts anthropic-subscription, anthropic-api or bedrock, and opencode accepts bedrock. bedrock needs route_connection and a model that runs only on that route (a Bedrock model id for claude, amazon-bedrock/<id> for opencode). Any other kind, or a route the kind does not declare, is refused with the reason - never run on the default route instead",
             "type": "string"
           },
           "route_connection": {
-            "description": "Stable reference to the connection the route runs on (optional; only with route). anthropic-api takes empty or ANTHROPIC_API_KEY, the Anthropic API key you saved under Settings > Connections > Agents > the OpenCode card > API keys (Anthropic preset)",
+            "description": "Stable reference to the connection the route runs on (optional; only with route). anthropic-api takes empty or ANTHROPIC_API_KEY, the Anthropic API key you saved under Settings > Connections > Model credentials > Anthropic API key; bedrock takes <profile id>@<region>, one of your Settings AWS profiles marked as a model route (the region may be empty for the profile's own)",
+            "type": "string"
+          },
+          "space": {
+            "description": "Folder name of an EXISTING space to start the child in (optional; the folder shown on a session that runs in one). Replaces dir: refused together with dir or worktree=true, and when the space does not exist or is being deleted. A space where a session is live is refused like any busy working copy; the space you run in yourself is shared only with allow_shared_working_copy=true. Leave it out to get a new space when you run in one",
             "type": "string"
           },
           "spend_cap_usd": {
@@ -1007,7 +1145,7 @@
             "type": "object"
           },
           "worktree": {
-            "description": "Start in a new worktree off dir. Default TRUE from a session - two agents in one working copy corrupt each other's work",
+            "description": "Start in a new worktree off dir. Default TRUE from a session - two agents in one working copy corrupt each other's work. From a session that runs in a space the default is a new space instead (a space is not a git working copy), and worktree=true there is refused",
             "type": "boolean"
           }
         },
@@ -1015,8 +1153,31 @@
       },
       "name": "create_session"
     },
+    "defer_queue_item#1": {
+      "description": "Agent Fleet: hand the queue message that started this session back to its queue, to be run again later by a new session. Call it only when the work cannot be done now and nothing was changed for it - e.g. a prerequisite is not merged yet, or a service it needs is down - and then end your turn without doing the work. It takes effect only when this run ends: if you (or a session you started) take another turn afterwards, or this session holds an open or merged pull request, the request is dropped and the message is treated as done. reason (at most 1 KiB) is shown to your user, never to the next session. not_before is when the message may run again (RFC 3339, 10 minutes to 7 days ahead, default 1 hour). A later call replaces the request; cancel=true withdraws it. The third hand-back of one message sends it back to your user instead.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "cancel": {
+            "description": "true withdraws an earlier request",
+            "type": "boolean"
+          },
+          "not_before": {
+            "description": "RFC 3339 time the message may run again (optional; default 1 hour from now)",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why the work cannot be done now, for your user",
+            "maxLength": 1024,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "defer_queue_item"
+    },
     "delete_branch#1": {
-      "description": "マージ済みのローカルブランチを削除する（worktree を消した後に残る temp/* 等の掃除）。マージ済み（親に取り込み済み）のみ削除でき、未マージのブランチは固有コミットを失わないよう拒否される（push/マージするか Console で対応するよう案内）。消す前にブランチ名と SHA を gz アーカイブへ退避するので復元可能。list_cleanup_candidates で action=delete_branch の候補（repo=id, branch）を片付ける時に使う。実行前に対象を明示して利用者へ確認すること。",
+      "description": "マージ済みのローカルブランチを削除する（ワークツリーを消した後に残る temp/* 等のクリーンアップ）。マージ済み（親に取り込み済み）のみ削除でき、未マージのブランチは固有コミットを失わないよう拒否される（push/マージするか Console で対応するよう案内）。消す前にブランチ名と SHA を gz アーカイブへ退避するので復元可能。list_cleanup_candidates で action=delete_branch の候補（repo=id, branch）を片付ける時に使う。実行前に対象を明示して利用者へ確認すること。",
       "inputSchema": {
         "properties": {
           "branch": {
@@ -1085,11 +1246,11 @@
       "name": "delete_session"
     },
     "delete_worktree#1": {
-      "description": "不要になった worktree（作業コピー）を削除する。list_cleanup_candidates で action=delete_worktree の候補（マージ済みクリーン＝safe、未マージだがクリーン＝review）を片付ける時に使う。未コミット/未pushの変更がある worktree は保護のため削除できない（keep 候補。Console で強制削除するよう案内する）。その worktree の停止中の AI セッションはアーカイブ（棚）へ移り、shell/ssm はごみ箱へ入る（どちらも復元できる。会話は消えない）。ローカルの作業コピーだけが消え、履歴・リモート・ブランチは残る。削除した worktree もごみ箱に記録され、restore_cleanup_archive で同じパスに作り直せる。破壊的操作なので、どの worktree を消すかを一言添えて実行前に必ず利用者へ確認すること。",
+      "description": "不要になったワークツリーを削除する。list_cleanup_candidates で action=delete_worktree の候補（マージ済みクリーン＝safe、未マージだがクリーン＝review）を片付ける時に使う。未コミット/未pushの変更があるワークツリーは保護のため削除できない（keep 候補。Console で強制削除するよう案内する）。そのワークツリーの停止中の AI セッションはアーカイブ（棚）へ移り、shell/ssm はごみ箱へ入る（どちらも復元できる。会話は消えない）。ローカルの作業ディレクトリだけが消え、履歴・リモート・ブランチは残る。削除したワークツリーもごみ箱に記録され、restore_cleanup_archive で同じパスに作り直せる。破壊的操作なので、どのワークツリーを消すかを一言添えて実行前に必ず利用者へ確認すること。",
       "inputSchema": {
         "properties": {
           "name": {
-            "description": "削除する worktree の名前（list_cleanup_candidates の worktree 候補の id）",
+            "description": "削除するワークツリーの名前（list_cleanup_candidates のワークツリー候補の id）",
             "type": "string"
           }
         },
@@ -1210,7 +1371,7 @@
       "name": "generate_image"
     },
     "get_agent_usage#1": {
-      "description": "各エージェント CLI のサブスクリプション使用量とレート制限を返す（claude / codex / agy / muse。opencode / copilot / cursor / kiro は使用量ソースが無いため含まれない）。claude / codex は fiveHour（5時間利用枠）と sevenDay（週間利用枠）の pct が使用率（0–100）、resetsAt が解除日時（ISO 8601）で、codex は planType や resetCredits も付く。agy は形が異なり、account / plan と groups（クォータ枠ごとに label・remainingPct・resetsAt。実験枠 Starter 等）を返す。muse は claude / codex と同じ形だが、値はホストが最後に観測したもので、稼働中の muse セッションがターンを1つも終えていない間は ok=false になる（使用量ゼロではなく観測が無いという意味）。windowMins は現在の利用枠の長さ（分）。authed=false はその CLI に未ログイン、ageSec は計測の古さ（秒）。『あとどれくらい使える?』『制限はいつ解除?』と聞かれた時や、大きなタスクをセッションに振る前の判断材料に呼ぶ。",
+      "description": "各エージェント CLI のサブスクリプション使用量とレート制限を返す（claude / codex / agy / muse。opencode / copilot / cursor / kiro は使用量ソースが無いため含まれない）。claude / codex は fiveHour（5時間利用枠）と sevenDay（週間利用枠）の pct が使用率（0–100）、resetsAt が解除日時（ISO 8601）で、codex は planType や resetCredits も付く。agy は形が異なり、account / plan と groups（クォータ枠ごとに label・remainingPct・resetsAt。Starter 等）を返す。muse は claude / codex と同じ形だが、値はホストが最後に観測したもので、稼働中の muse セッションがターンを1つも終えていない間は ok=false になる（使用量ゼロではなく観測が無いという意味）。windowMins は現在の利用枠の長さ（分）。authed=false はその CLI に未ログイン、ageSec は計測の古さ（秒）。『あとどれくらい使える?』『制限はいつ解除?』と聞かれた時や、大きなタスクをセッションに振る前の判断材料に呼ぶ。",
       "inputSchema": {
         "properties": {},
         "type": "object"
@@ -1334,6 +1495,22 @@
         "type": "object"
       },
       "name": "get_image_studio"
+    },
+    "get_memo_queue_runs#1": {
+      "description": "指定したキューの実行履歴（新しい順）を返す。各行は run の id・状態・結果・開始したセッション・対象のメモなど。自動実行がちゃんと動いているか／失敗や一時停止していないかを確認する時に呼ぶ（読み取り専用）。再開が必要なら、止まった原因（失敗した run の結果）を伝えて Console の「再開」を案内する。実行を終えたい時は、対象の run とそのセッションを示して Console の実行の行の「終了」を案内する。他の session の hand-back の理由はここには含まれない（Console だけ）。categoryId は list_memo_queues で取得する。",
+      "inputSchema": {
+        "properties": {
+          "categoryId": {
+            "description": "キューのカテゴリ id（list_memo_queues で取得）",
+            "type": "string"
+          }
+        },
+        "required": [
+          "categoryId"
+        ],
+        "type": "object"
+      },
+      "name": "get_memo_queue_runs"
     },
     "get_memory_snapshot#1": {
       "description": "指定時点のエージェント自身のメモリ（claude / codex / muse。Agent Fleet のメモリは含まない）の中身を返す。その時点に何が入っていたか（kind 別・プロジェクト別のファイル数）と、その snapshot が入れた変更の差分を返す。rev（list_memory_snapshots の id）か at（日時。その時刻以前の直近 snapshot に解決）のどちらかを指定する。restore_memory_snapshot で戻す前に「戻したら何がどう変わるか」を確認するために呼ぶ。差分が大きい時は path で絞る。",
@@ -1588,7 +1765,7 @@
       }
     },
     "list_cleanup_archives#1": {
-      "description": "掃除で退避したアーカイブ（削除したセッションやブランチの gz 安全網）の一覧を返す。delete_session / delete_branch は消す前に必ずここへ退避するので、消しすぎた時は restore_cleanup_archive で復元、不要になったら purge_cleanup_archive で完全削除して容量を回収できる。各アーカイブは id・日時・理由・含まれるセッション/ブランチを持つ。",
+      "description": "クリーンアップで退避したアーカイブ（削除したセッションやブランチの gz 安全網。スペースは gz に manifest だけが入り、フォルダ本体は隣の <id>.space に移される）の一覧を返す。delete_session / delete_branch は消す前に必ずここへ退避するので、消しすぎた時は restore_cleanup_archive で復元、不要になったら purge_cleanup_archive で完全削除して容量を回収できる。各アーカイブは id・日時・理由・含まれるセッション/ブランチ/スペースを持つ。スペースの項目は利用者自身のファイルを <id>.space に保持しており、gz だけでは保全できず、purge すると一緒に完全に失われる。",
       "inputSchema": {
         "properties": {},
         "type": "object"
@@ -1596,19 +1773,27 @@
       "name": "list_cleanup_archives"
     },
     "list_cleanup_candidates#1": {
-      "description": "溜まったセッション・worktree の掃除候補を点検して返す。各候補は type（session|worktree）・action（archive_session|delete_worktree|空=手動のみ）・safety（safe=マージ済みクリーン等で安全／review=停止中セッションや未マージ worktree で要確認／keep=稼働中や未コミット・未pushで触らない）・reason を持つ。『リポジトリが散らかってきた・不要なものを片付けたい』時にまず呼び、safe/review の候補を利用者に提示してから archive_session / delete_worktree で実行する。keep は掃除せず、必要なら利用者が Console で対応する。",
+      "description": "溜まったセッションとワークツリーのクリーンアップ候補を点検して返す。各候補は type（session|worktree）・action（archive_session|delete_worktree|空=手動のみ）・safety（safe=マージ済みクリーン等で安全／review=停止中セッションや未マージのワークツリーで要確認／keep=稼働中や未コミット・未pushで触らない）・reason を持つ。『リポジトリが散らかってきた・不要なものを片付けたい』時にまず呼び、safe/review の候補を利用者に提示してから archive_session / delete_worktreeで実行する。keep はクリーンアップせず、必要なら利用者が Console で対応する。",
       "inputSchema": {
         "properties": {},
         "type": "object"
       },
       "name": "list_cleanup_candidates"
     },
+    "list_memo_queues#1": {
+      "description": "メモの自動実行カテゴリ（キュー）と、その設定を読む（読み取り専用。ADR 0137）。各キューは categoryId / repo / category / 常設の指示（instruction。無人のセッションに渡る文）/ enabled（自動で動かすか）/ maxActive（同時に動かす数）/ openCron・openMinutes・tz・openAfter・maxFiresPerDay（動く時間帯と日次上限）/ continuationMax / spendCapUsd / paused・pausedReason（一時停止）などを持つ。waiting は待機メモの件数ではない。待機メモがあるのに今は何も始まらないキューにだけ付く、その理由の説明で、実行できるキューや待機メモのないキューには付かない（無いことは待機が 0 件の意味ではない）。待機中のメモの件数と中身は list_memos の category / state で数える。利用者に「自動実行は今どうなっている?」と聞かれた時や、get_memo_queue_runs で対象の categoryId を選ぶ前に呼ぶ。このツールと get_memo_queue_runs は読むだけで、次のことはどのツールでもできない: 設定の変更（指示の書き換え、自動実行の on/off、同時数・時間帯・続きの上限・費用の上限）、自動実行の解除、メモの承認（解放）、今すぐ実行、一時停止の再開、実行の終了、実行のメモのキューへの返却。これらは利用者が Console で行う。利用者が設定の変更を望んだら、変更後の設定の全体（指示の全文を省略せず、変える項目の現在値と新しい値）をチャットに示し、Console の「メモ」パネル → そのカテゴリの「自動実行の設定」で自分で保存してもらうよう案内する。「今すぐ実行」「再開」、実行の行の「終了」「キューに戻す」も、どれを押すかを案内するだけにする。",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "list_memo_queues"
+    },
     "list_memory_snapshots#1": {
       "description": "エージェント自身のメモリ（claude の auto-memory / codex の memories / muse の個人メモリ）の変更履歴を新しい順に返す。memory_* ツールで読み書きする Agent Fleet のメモリとは別物で、そちらの変更はここに出ない（Console のエージェントメモリの「変更」で見る）。各行は時刻・契機（auto/manual/pre-restore/restore/import）・変更されたプロジェクトを持つ。「メモリがいつ変わったか」「おかしくなったのはいつからか」を聞かれた時や、restore_memory_snapshot で戻す時点を選ぶ前に呼ぶ。中身の差分は get_memory_snapshot を見る。",
       "inputSchema": {
         "properties": {
           "limit": {
-            "description": "返す件数（既定 20）",
+            "description": "返す件数（デフォルト 20）",
             "type": "integer"
           }
         },
@@ -1617,7 +1802,7 @@
       "name": "list_memory_snapshots"
     },
     "list_memos#1": {
-      "description": "メモキュー（溜めて一括でセッションへ送るメモ）の一覧を返す。未送信＋保持期間内の送信済みを含む。各メモは id/repo/category/kind(file|text)/body/refPath を持つ。利用者に「今どんなメモが溜まっている?」と聞かれた時や、flush_memos / update_memo / delete_memo で対象の id を選ぶ前に呼ぶ。",
+      "description": "メモキュー（溜めて一括でセッションへ送るメモ）の一覧を返す。未送信＋保持期間内の送信済みを含む。memos の各メモは id/repo/category/kind(file|text)/body/refPath/state を持ち、categories のうち queue=true のものはキュー（メモがセッションへの仕事になる）。利用者に「今どんなメモが溜まっている?」と聞かれた時や、flush_memos / update_memo / delete_memo で対象の id を選ぶ前に呼ぶ。",
       "inputSchema": {
         "properties": {},
         "type": "object"
@@ -1625,7 +1810,7 @@
       "name": "list_memos"
     },
     "list_memos#2": {
-      "description": "Agent Fleet: list your user's memo queue - what they call their \"memo\": the notes they collect and later send into a session in one batch. Each memo has id / repo / category / kind (file|text) / body / refPath. Call it before add_memo to see whether the point is already queued, and to match the repo and category labels already in use.",
+      "description": "Agent Fleet: list your user's memo queue - what they call their \"memo\": the notes they collect and later send into a session in one batch. Each memo has id / repo / category / kind (file|text) / body / refPath / state; a category with queue=true is a queue, whose notes are work for a session. Call it before add_memo to see whether the point is already queued, and to match the repo and category labels already in use.",
       "inputSchema": {
         "properties": {},
         "type": "object"
@@ -1633,7 +1818,7 @@
       "name": "list_memos"
     },
     "list_models#1": {
-      "description": "指定エージェントで現在選べるモデル一覧を返す。model 指定で create_session する前には必ず呼び、返った id を使うこと（一覧は利用者が「使わないモデル」で除外したものを除いてある — 記憶や過去の会話にあるモデル名を推測で渡さないこと。除外モデルを渡した create_session は拒否される）。claude は固定の最新ティア別名と、利用者がエージェント設定で登録した完全モデル ID を返す。Claude Code OAuth にはアカウント連動カタログがないため、登録モデルの可否は起動時に判定される。codex／opencode／agy／copilot／cursor／kiro は接続状態を反映したライブカタログ（copilot はプラン反映 — Free は Auto のみで空になる。cursor は effort をモデル id に畳んだアカウント連動カタログ。kiro は Free でも named 指定可・既定は auto。未指定は auto ルーティング）。lcpp はログイン不要で、自前エンジンの目録に載っているモデルをそのまま返す（エンジンが無い配備では空になる）。muse はログイン済みのアカウント連動カタログを返す（既定は「製品改善に使われうる」条項の付かない最新モデル）。利用者が terra のような略称で指定した場合も、一覧から対応する完全な id（例: gpt-5.6-terra）を選ぶ。opencode は同じモデルが 2 つの課金経路で並ぶことがある（opencode-go/… = Go サブスクの範囲内、opencode/… = Zen の従量課金）。同名が両方にある場合は先に並んでいる opencode-go/… を選ぶこと（一覧の並びは利用者の設定で整形済み）。利用者が Zen を明示した場合だけ opencode/… を使う。",
+      "description": "指定エージェントで現在選べるモデル一覧を返す。model 指定で create_session する前には必ず呼び、返った id を使うこと（一覧は利用者が「使わないモデル」で除外したものを除いてある — 記憶や過去の会話にあるモデル名を推測で渡さないこと。除外モデルを渡した create_session は拒否される）。claude は固定の最新ティア別名と、利用者がエージェント設定で登録した完全モデル ID を返す。Claude Code OAuth にはアカウント連動カタログがないため、登録モデルの可否は起動時に判定される。codex／opencode／agy／copilot／cursor／kiro は接続状態を反映したライブカタログ（copilot はプラン反映 — Free は Auto のみで空になる。cursor は effort をモデル id に畳んだアカウント連動カタログ。kiro は Free でも named 指定可・デフォルトは auto。未指定は auto ルーティング）。lcpp はログイン不要で、自前エンジンの目録に載っているモデルをそのまま返す（エンジンが無いデプロイメントでは空になる）。muse はログイン済みのアカウント連動カタログを返す（デフォルトは「製品改善に使われうる」条項の付かない最新モデル）。利用者が terra のような略称で指定した場合も、一覧から対応する完全な id（例: gpt-5.6-terra）を選ぶ。opencode は同じモデルが 2 つの課金経路で並ぶことがある（opencode-go/… = Go サブスクの範囲内、opencode/… = Zen の従量課金）。同名が両方にある場合は先に並んでいる opencode-go/… を選ぶこと（一覧の並びは利用者の設定で整形済み）。利用者が Zen を明示した場合だけ opencode/… を使う。",
       "inputSchema": {
         "properties": {
           "kind": {
@@ -1682,7 +1867,7 @@
       "name": "list_peer_sessions"
     },
     "list_repos#1": {
-      "description": "利用者のワークスペースにある git 作業コピー（~/repos 配下）の一覧を返す。新規セッションをどのディレクトリ（リポジトリ）で起こすか決める時に、まだセッションが動いていないリポジトリも含めて選ぶために呼ぶ。返る各リポジトリの path を create_session の dir に渡す。",
+      "description": "利用者のワークスペースにある git 作業ディレクトリ（~/repos 配下）の一覧を返す。新規セッションをどのディレクトリ（リポジトリ）で起動するか決める時に、まだセッションが動いていないリポジトリも含めて選ぶために呼ぶ。返る各リポジトリの path を create_session の dir に渡す。",
       "inputSchema": {
         "properties": {},
         "type": "object"
@@ -2083,7 +2268,7 @@
       "name": "propose_session_handoff"
     },
     "purge_cleanup_archive#1": {
-      "description": "掃除で退避したアーカイブを完全に削除して容量を回収する（復元不可になる）。もう戻す必要がないと確認できたアーカイブにのみ使う。id は list_cleanup_archives で取得する。完全削除なので実行前に利用者へ確認すること。",
+      "description": "クリーンアップで退避したアーカイブを完全に削除して容量を回収する（復元不可になる）。もう戻す必要がないと確認できたアーカイブにのみ使う。スペースの項目を含むアーカイブは利用者自身のファイルを保持しており、purge するとそのファイルも永久に失われる。id は list_cleanup_archives で取得する。完全削除なので実行前に利用者へ確認すること。",
       "inputSchema": {
         "properties": {
           "id": {
@@ -2216,7 +2401,7 @@
       "name": "respond_session_plan"
     },
     "restore_cleanup_archive#1": {
-      "description": "掃除で退避したアーカイブ（gz 安全網）を復元する。delete_session なら会話ログ jsonl とセッション一覧の行が戻り、delete_branch ならブランチが再作成される。消しすぎた・やっぱり要る時に使う。id は list_cleanup_archives で取得する。",
+      "description": "クリーンアップで退避したアーカイブ（gz 安全網）を復元する。delete_session なら会話ログ jsonl とセッション一覧の行が戻り、delete_branch ならブランチが再作成される。消しすぎた・復元が必要になった場合に使う。id は list_cleanup_archives で取得する。",
       "inputSchema": {
         "properties": {
           "id": {
@@ -2365,11 +2550,15 @@
             "type": "string"
           },
           "repo": {
-            "description": "Only sessions in this working copy (folder under ~/repos)",
+            "description": "Only sessions in this repository or worktree (folder under ~/repos), not a space of the same name",
             "type": "string"
           },
           "session": {
             "description": "Restrict to one session; with idx and no query, read around that turn",
+            "type": "string"
+          },
+          "space": {
+            "description": "Only sessions in this space (folder under ~/spaces)",
             "type": "string"
           }
         },
@@ -2634,7 +2823,7 @@
       "name": "skill_restore"
     },
     "stop_session#1": {
-      "description": "指定セッションを停止する（停止中＝再開可能。会話履歴と作業ディレクトリは保持され、resume_session や Console から再開できる）。暴走している・不要になった・リソースを空けたいセッションを畳む時に呼ぶ。実行中の作業は中断され、そのセッションへの未達の自動報告は取り消される。実行前に『どのセッションを止めるか』を一言添えて利用者に確認すること。",
+      "description": "指定セッションを停止する（停止中＝再開可能。会話履歴と作業ディレクトリは保持され、resume_session や Console から再開できる）。暴走している・不要になった・リソースを空けたいセッションを停止する時に呼ぶ。実行中の作業は中断され、そのセッションへの未達の自動報告は取り消される。実行前に『どのセッションを止めるか』を一言添えて利用者に確認すること。",
       "inputSchema": {
         "properties": {
           "name": {
@@ -2676,7 +2865,7 @@
             "type": "string"
           },
           "on": {
-            "description": "true=予約する（既定）、false=予約を解除する",
+            "description": "true=予約する（デフォルト）、false=予約を解除する",
             "type": "boolean"
           }
         },
@@ -2726,9 +2915,20 @@
       "name": "unwatch"
     },
     "update_memo#1": {
-      "description": "既存メモ（id 指定）を編集する。渡したフィールドだけ変わり、省略した項目はそのまま。文言の整形・カテゴリ変更・並び替え(position)に使う。id は list_memos で得る。",
+      "description": "既存メモ（id 指定）を編集する。渡したフィールドだけ変わり、省略した項目はそのまま。文言の整形・カテゴリ変更・並び替え(position)に使う。id は list_memos で得る。解放済みのキューのメッセージを編集すると解放待ちに戻る。reference は省略で据え置き、{} で外し、3 項目そろえた object で付け替える。",
       "inputSchema": {
         "properties": {
+          "after": {
+            "description": "このメモが待つ、同じ自動実行カテゴリのメモ。各要素はメモ id（list_memos）か、作業項目のキー（owner/repo#12。その項目を持つカテゴリ内の最新のメモを指す）。どれもこのメモより前にあるものに限る。すべてが実行されてきれいに終わってから、このメモが始まる。どれかがうまくいかなければ、このメモは利用者の確認待ちに戻る。省略で据え置き、[] で外す。",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "agentKind": {
+            "description": "自動実行カテゴリ（queue=true）のメモだけ: 実行するエージェントの種類。省略するとカテゴリの設定を項目ごとに使う。拒否された値はエラーになり、解放するとこの指定ごと解放したことになる。省略で据え置き、\"\" で外す。解放済みのメッセージで変えると解放待ちに戻る。",
+            "type": "string"
+          },
           "body": {
             "description": "新しい本文（任意）",
             "type": "string"
@@ -2737,8 +2937,16 @@
             "description": "新しいカテゴリ（任意）",
             "type": "string"
           },
+          "effort": {
+            "description": "自動実行カテゴリ（queue=true）のメモだけ: 実行する effort レベル。省略するとカテゴリの設定を項目ごとに使う。拒否された値はエラーになり、解放するとこの指定ごと解放したことになる。省略で据え置き、\"\" で外す。解放済みのメッセージで変えると解放待ちに戻る。",
+            "type": "string"
+          },
           "id": {
             "description": "メモ id（list_memos で取得）",
+            "type": "string"
+          },
+          "model": {
+            "description": "自動実行カテゴリ（queue=true）のメモだけ: 実行するモデル（エージェントに合う id）。省略するとカテゴリの設定を項目ごとに使う。拒否された値はエラーになり、解放するとこの指定ごと解放したことになる。省略で据え置き、\"\" で外す。解放済みのメッセージで変えると解放待ちに戻る。",
             "type": "string"
           },
           "position": {
@@ -2749,8 +2957,34 @@
             "description": "新しい参照パス（任意）",
             "type": "string"
           },
+          "reference": {
+            "description": "メモが指す作業項目（写さずに指すだけ。受け取るセッションが自分で読む）。3 項目すべて必要。省略で据え置き、{} で外す。",
+            "properties": {
+              "key": {
+                "description": "GitHub / Bitbucket は owner/repo#12、Jira は PROJ-12",
+                "type": "string"
+              },
+              "provider": {
+                "description": "github | jira | bitbucket",
+                "type": "string"
+              },
+              "url": {
+                "description": "項目の http(s) アドレス",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
           "repo": {
-            "description": "新しいレポバケツ（任意）",
+            "description": "新しいレポバケツ（任意）。worktree のフォルダ（repo@slug）は元のレポに入る。スペースは spaces/<フォルダ>",
+            "type": "string"
+          },
+          "route": {
+            "description": "自動実行カテゴリ（queue=true）のメモだけ: 実行に使う経路（モデルが必要な場合だけ）。省略するとカテゴリの設定を項目ごとに使う。拒否された値はエラーになり、解放するとこの指定ごと解放したことになる。省略で据え置き、\"\" で外す。解放済みのメッセージで変えると解放待ちに戻る。",
+            "type": "string"
+          },
+          "startAfter": {
+            "description": "自動実行カテゴリのこのメモを始めてよい最も早い時刻。オフセット付きの RFC 3339（例: 日本時間 9:00 なら 2026-12-04T09:00:00+09:00）。オフセットの無い時刻は拒否され、過ぎた時刻は制約なしになる。60 日先まで。その時刻までは「今すぐ実行」でも始まらず、解放するとこの時刻ごと解放したことになる。省略で据え置き、\"\" で外す。",
             "type": "string"
           }
         },
@@ -2762,10 +2996,21 @@
       "name": "update_memo"
     },
     "update_memo#2": {
-      "description": "Agent Fleet: edit one memo already in your user's queue, by id from list_memos. Only the fields you pass change. Call it when what you queued turns out to be wrong or incomplete - the cause was something else, the file moved, the follow-up you noted is already done - rather than adding a second memo that contradicts the first. The queue is your user's, and it holds notes from them and from other sessions too: correct your own, and leave someone else's alone unless you are fixing the thing it is about. You cannot delete a memo or send the queue; that stays with the user in the Console.",
+      "description": "Agent Fleet: edit one memo already in your user's queue, by id from list_memos. Only the fields you pass change. Call it when what you queued turns out to be wrong or incomplete - the cause was something else, the file moved, the follow-up you noted is already done - rather than adding a second memo that contradicts the first. The queue is your user's, and it holds notes from them and from other sessions too: correct your own, and leave someone else's alone unless you are fixing the thing it is about. Editing a released queue message sends it back to wait for release. reference: leave it out to keep the note's reference, pass {} to remove it, or pass all three fields to replace it; changing it onto an item another waiting note already holds is refused. You cannot delete, release or send a memo; that stays with the user in the Console.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "after": {
+            "description": "The notes of the same auto-run category (queue=true) this note waits for: each a memo id from list_memos, or a work-item key such as owner/repo#12, which names the newest note of the category holding that item. Any note of the category may be one, earlier or later, but a note cannot wait for itself, directly or through the notes it waits for. The note is started only after every one of them was run and its run ended cleanly with every pull request merged, or, for a run that opened none, with a last answer that starts with Done:; if one went wrong, the note goes back to wait for your user. Omit to keep them; [] removes them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "agentKind": {
+            "description": "Only for a note of an auto-run category (queue=true): the agent kind that runs it. Left out, the category's own setting applies, field by field. Pick a heavier recipe only for work that needs it. A value the Control Plane refuses is an error, and releasing the note releases its recipe too. Omit to keep it; \"\" removes it, and changing it on a released note sends it back to wait for release.",
+            "type": "string"
+          },
           "body": {
             "description": "Replacement note text (optional)",
             "type": "string"
@@ -2774,17 +3019,52 @@
             "description": "Change the sub-project label (optional)",
             "type": "string"
           },
+          "effort": {
+            "description": "Only for a note of an auto-run category (queue=true): the effort level it runs at. Left out, the category's own setting applies, field by field. Pick a heavier recipe only for work that needs it. A value the Control Plane refuses is an error, and releasing the note releases its recipe too. Omit to keep it; \"\" removes it, and changing it on a released note sends it back to wait for release.",
+            "type": "string"
+          },
           "id": {
             "description": "Memo id from list_memos",
             "minLength": 1,
+            "type": "string"
+          },
+          "model": {
+            "description": "Only for a note of an auto-run category (queue=true): the model it runs on (an id that suits the agent). Left out, the category's own setting applies, field by field. Pick a heavier recipe only for work that needs it. A value the Control Plane refuses is an error, and releasing the note releases its recipe too. Omit to keep it; \"\" removes it, and changing it on a released note sends it back to wait for release.",
             "type": "string"
           },
           "refPath": {
             "description": "Replacement ~/repos/... path (optional)",
             "type": "string"
           },
+          "reference": {
+            "additionalProperties": false,
+            "description": "A pointer to the work item this note is about; the item is not copied (the session that gets the note reads it itself). All three fields are needed. Omit to keep the current reference; {} removes it.",
+            "properties": {
+              "key": {
+                "description": "owner/repo#12 for GitHub and Bitbucket, PROJ-12 for Jira",
+                "type": "string"
+              },
+              "provider": {
+                "description": "github | jira | bitbucket",
+                "type": "string"
+              },
+              "url": {
+                "description": "The item's http(s) address",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
           "repo": {
-            "description": "Move it to another repo bucket (optional; '' = unfiled)",
+            "description": "Move it to another repo bucket (optional; '' = unfiled). A worktree folder (repo@slug) is filed under its base repo. A space is spaces/<folder>; in a space, its own folder name files it under that space",
+            "type": "string"
+          },
+          "route": {
+            "description": "Only for a note of an auto-run category (queue=true): the route the run uses (leave out unless the model needs one). Left out, the category's own setting applies, field by field. Pick a heavier recipe only for work that needs it. A value the Control Plane refuses is an error, and releasing the note releases its recipe too. Omit to keep it; \"\" removes it, and changing it on a released note sends it back to wait for release.",
+            "type": "string"
+          },
+          "startAfter": {
+            "description": "The earliest time this note of an auto-run category (queue=true) may be started, as an RFC 3339 time WITH its offset, e.g. 2026-12-04T09:00:00+09:00 for 9:00 in Japan. A time without an offset is refused; one already past means no constraint; at most 60 days ahead. Before that time the note is not started, even when your user presses Run now, and releasing the note releases its start time too. Use it for work that must not begin before some event, instead of writing \"release after <date>\" in the body. Omit to keep it; \"\" removes it.",
             "type": "string"
           }
         },
@@ -2814,7 +3094,7 @@
             "description": "ゲートの設定（任意）。省略すると既存のゲートはそのまま。kind=none で外す。query_id か fingerprint を変えると前回発火の記録は破棄される。ゲート（任意）。到来した各 tick で、利用者が保存済みの作業項目クエリ（query_id）を評価し、結果が空でなく、前回発火時から変化した時だけセッションを起動する。何もなければ起動もターン消費もしない。cron / interval の session_mode=new のスケジュールだけに付けられる。prompt では {{gate.refs}}（一致した項目キー・最大20件）が使える。ワークスペース停止中はゲートのために起こさず、その tick は評価・発火・通知のいずれも行われない（変化なしの意味ではない）。run_schedule_now はゲートを通さず発火する。",
             "properties": {
               "fingerprint": {
-                "description": "変化の判定方法（任意）: keys（既定・項目キーの集合）| keys+updated（更新時刻も含める）",
+                "description": "変化の判定方法（任意）: keys（デフォルト・項目キーの集合）| keys+updated（更新時刻も含める）",
                 "type": "string"
               },
               "kind": {
@@ -2822,11 +3102,11 @@
                 "type": "string"
               },
               "max_fires_per_day": {
-                "description": "1日あたりの発火上限（任意。1..24。省略で CP の既定値）",
+                "description": "1日あたりの発火上限（任意。1..24。省略で CP のデフォルト値）",
                 "type": "integer"
               },
               "min_fire_gap_s": {
-                "description": "発火間隔の下限・秒（任意。60..86400。省略で CP の既定値）",
+                "description": "発火間隔の下限・秒（任意。60..86400。省略で CP のデフォルト値）",
                 "type": "integer"
               },
               "query_id": {
@@ -2887,6 +3167,10 @@
             "description": "new | reuse | assistant（任意）",
             "type": "string"
           },
+          "show_in_sessions": {
+            "description": "起動した子セッション（専用ワークツリーを持つもの）をセッション画面にも出すか（任意。false=スケジュール画面だけ）",
+            "type": "boolean"
+          },
           "silent": {
             "description": "[SILENT] だけの回答を届けない（任意）",
             "type": "boolean"
@@ -2924,7 +3208,7 @@
       "name": "update_schedule"
     },
     "watch#1": {
-      "description": "Agent Fleet: get a notice in this session when a GitHub or Bitbucket pull request changes, instead of polling it yourself (no `gh pr checks --watch` in the background). source ext.<name> watches through an MCP server of yours that is marked as a watch source: ref is one line of printable ASCII (200 characters at most) that the server understands, and the types are that server's own, ext.<name>.* (the server's text arrives as quoted data). The notice arrives as your next input once you are idle, even after a restart; a stopped session is started for it. Types: pr.checks.completed, pr.checks.failing (the first failed check, told once per head commit while others still run; the failed checks so far arrive as quoted data), pr.checks.failed (every check finished, one or more failed), pr.conflict, pr.mergeable, pr.ready, pr.merged, pr.closed, pr.review.changes_requested, pr.review.threads_unresolved (GitHub only), or a prefix like pr.checks.* (which includes pr.checks.failing: with the default until first the watch ends on that early notice; to wait for the final result name pr.checks.completed / pr.checks.failed, and for both use until deadline). source bitbucket for a Bitbucket PR. notify parent sends the notices to the session that started you instead; that watch then belongs to it. CI runs not tied to a PR (GitHub Actions, Bitbucket Pipelines) use the same types on both providers: ci.run.completed (every finished run) and ci.run.failed (only failures), or ci.run.*; the old github.workflow_run.* names still work as aliases. GitHub Actions: ref is a run URL (https://github.com/o/r/actions/runs/<id>, optionally /attempts/<n>) or o/r:run/<id> for that run, which fires when it completes (at once if it already has; with until deadline a re-run is a new attempt and is told again), or o/r:<workflow file>.yml with an optional @branch (o/r:cli-pin-bump.yml@main) for the next run of that workflow (every branch and event unless @branch narrows it; the workflow URL takes no branch), which fires for a run that started after the watch is made or about 10 minutes before it (rounded down to the minute; a run chained from the one you just waited for starts seconds before your notice arrives; one that had already completed fires at once), never for an older one (several finished runs give one notice, the newest; a new watch inside the window repeats a run), and not for a re-run of an older one; when what you wait for is a PR the run opens, watch that PR (or the branch's PR) instead of the workflow's next run, and when a run is chained from one you just watched, check `gh run list` for it first; the workflow name and failed jobs arrive as quoted data. Such a ref is routed to source github_actions on its own. Bitbucket Pipelines (source bitbucket, or a bitbucket.org URL): ref is a run URL (https://bitbucket.org/w/r/pipelines/results/<n>) or w/r:run/<n> for that run, or w/r:pipelines[/<custom pipeline name>][@branch] (w/r:pipelines/nightly@main) for the next run, which fires for a run that started after the watch is made or about 10 minutes before it (rounded down to the minute), never an older one, with the same notice rules as GitHub; a cancelled or expired run counts as failed, and failed steps arrive as quoted data. Such a ref is routed to source bitbucket_pipelines. GitHub releases and tags: github.release.published (a new non-draft release) and github.tag.created (a new tag), with ref o/r:releases[@pattern] or o/r:tags[@pattern] (a https://github.com/o/r/releases URL works as o/r:releases); o/r:releases+pre also counts pre-releases, which are skipped otherwise, and drafts never fire. The optional pattern narrows the tag name: letters, digits and . _ - / + with * (any run) and ? (one character), 64 characters at most, anything else is refused (o/r:releases@v2.*). Only a release published, or a tag created, after the watch is made fires; one that already exists never does. The notice carries the repo and tag; a release's name and notes arrive as quoted data. A repository with more than 300 tags is refused for a tags watch (its list cannot be read in full); use o/r:releases there. A tag created again after being deleted is told again. Such a ref is routed to source github_releases or github_tags on its own. source time is a timer: ref is an RFC 3339 time with an offset (2026-11-09T15:00:00+09:00) or a wait (in 20m, 2h30m, 3d), at most 30 days ahead, and no types are needed; the notice type is time.fired. source fleet watches another session of this Workspace: ref is its name (from list_child_sessions, or list_peer_sessions when peer messaging is on; never yourself) and the types are fleet.session.idle (it ended a turn and is idle; each turn end is one notice, and a turn that ended before the watch was made does not count, so watch right after you message it), fleet.session.stopped (it is stopped; at once if it already is) and fleet.quota.reopened (its usage limit lifted), or fleet.*. To wait for a child or a reviewer, watch fleet.session.idle on it; do not set a time watch as a backstop. It fires whether or not the child also reports back, so unwatch once the report has arrived. For the four hook-less kinds (agy, copilot, cursor, kiro) the turn end is read off a poll and is best effort: a notice can come a poll late, and an idle left over from the previous turn that lasts longer than about 10 s after your message can be taken for the new turn's end (early or missed notice), so check the session's state (get_session_status) after the notice before acting on it. A session that is deleted ends the watch with a notice. A timer fires while the Workspace runs; wake true also books the Control Plane to start the Workspace if it is stopped then (refused where the Control Plane has no scheduler). Without wake a timer that fell due while stopped is told late at the next start. A condition that already holds is reported at once. until first (default) ends the watch after one notice; deadline keeps it until it expires (default 7 days, at most 30). Repeating a call that matches a watch you already hold (same subject, types, until and wake, and for a timer the same time) makes no second watch: it returns that one with existing true and its expiry moved to the later of the two. Two of your watches that match the same event give one notice, not two.",
+      "description": "Agent Fleet: get a notice in this session when a GitHub or Bitbucket pull request changes, instead of polling it yourself (no `gh pr checks --watch` in the background). source ext.<name> watches through an MCP server of yours that is marked as a watch source: ref is one line of printable ASCII (200 characters at most) that the server understands, and the types are that server's own, ext.<name>.* (the server's text arrives as quoted data). The notice arrives as your next input once you are idle, even after a restart; a stopped session is started for it. Types: pr.checks.completed, pr.checks.failing (the first failed check, told once per head commit while others still run; the failed checks so far arrive as quoted data), pr.checks.failed (every check finished, one or more failed), pr.conflict, pr.mergeable, pr.ready, pr.merged, pr.closed, pr.review.changes_requested, pr.review.threads_unresolved (GitHub only), or a prefix like pr.checks.* (which includes pr.checks.failing: with the default until first the watch ends on that early notice; to wait for the final result name pr.checks.completed / pr.checks.failed, and for both use until deadline). source bitbucket for a Bitbucket PR. notify parent sends the notices to the session that started you instead; that watch then belongs to it. CI runs not tied to a PR (GitHub Actions, Bitbucket Pipelines) use the same types on both providers: ci.run.completed (every finished run) and ci.run.failed (only failures), or ci.run.*; the old github.workflow_run.* names still work as aliases. GitHub Actions: ref is a run URL (https://github.com/o/r/actions/runs/<id>, optionally /attempts/<n>) or o/r:run/<id> for that run, which fires when it completes (at once if it already has; with until deadline a re-run is a new attempt and is told again), or o/r:<workflow file>.yml with an optional @branch (o/r:cli-pin-bump.yml@main) for the next run of that workflow (every branch and event unless @branch narrows it; the workflow URL takes no branch), which fires for a run that started after the watch is made or about 10 minutes before it (rounded down to the minute; a run chained from the one you just waited for starts seconds before your notice arrives; one that had already completed fires at once), never for an older one (several finished runs give one notice, the newest; a new watch inside the window repeats a run), and not for a re-run of an older one; when what you wait for is a PR the run opens, watch that PR (or the branch's PR) instead of the workflow's next run, and when a run is chained from one you just watched, check `gh run list` for it first; the workflow name and failed jobs arrive as quoted data. Such a ref is routed to source github_actions on its own. Bitbucket Pipelines (source bitbucket, or a bitbucket.org URL): ref is a run URL (https://bitbucket.org/w/r/pipelines/results/<n>) or w/r:run/<n> for that run, or w/r:pipelines[/<custom pipeline name>][@branch] (w/r:pipelines/nightly@main) for the next run, which fires for a run that started after the watch is made or about 10 minutes before it (rounded down to the minute), never an older one, with the same notice rules as GitHub; a cancelled or expired run counts as failed, and failed steps arrive as quoted data. Such a ref is routed to source bitbucket_pipelines. GitHub releases and tags: github.release.published (a new non-draft release) and github.tag.created (a new tag), with ref o/r:releases[@pattern] or o/r:tags[@pattern] (a https://github.com/o/r/releases URL works as o/r:releases); o/r:releases+pre also counts pre-releases, which are skipped otherwise, and drafts never fire. The optional pattern narrows the tag name: letters, digits and . _ - / + with * (any run) and ? (one character), 64 characters at most, anything else is refused (o/r:releases@v2.*). Only a release published, or a tag created, after the watch is made fires; one that already exists never does. The notice carries the repo and tag; a release's name and notes arrive as quoted data. A repository with more than 300 tags is refused for a tags watch (its list cannot be read in full); use o/r:releases there. A tag created again after being deleted is told again. Such a ref is routed to source github_releases or github_tags on its own. GitHub issues: issue.closed (at the first check if it already is, later if what closed it cannot be read yet; the notice carries the reason, completed / not_planned / duplicate, and the PR or commit GitHub records as the closer, with merged PRs only linked to it listed apart), issue.reopened and issue.labeled (only after the watch is made, an event in the same second counting as after; label names arrive as quoted data), or issue.*, with ref owner/repo#N, #N or the issue URL; the issue.* type routes it to source github_issues, and a PR number is refused. To wait for another issue to be done, watch issue.closed on it rather than its PR. Jira tickets (source jira, or any jira.* type; read with your Jira connection about every 2 minutes): ref PROJ-12 or its https://<site>/browse/PROJ-12 URL for jira.status.changed (a move to another status after the watch was made) and jira.resolved (a resolution is set; at once if it already is). To wait for a status, add a target after a colon to the key: PROJ-12:done fires when the ticket enters any status of that category (new, indeterminate or done; at once if it is in it already, not on moves within it), PROJ-12:In Review when it enters the status of that name of its issue type (at once if it is in it). Status and resolution names arrive as quoted data. source status waits for a hosted service to recover from an outage: ref is <service>[:<component>,…] with service github, bitbucket, jira or confluence (the public status pages of GitHub, Bitbucket Cloud, Jira Software Cloud and Confluence Cloud; no self-hosted Bitbucket or Jira), e.g. github:Actions,API Requests, or just bitbucket for the whole page. Types: status.recovered (every named component, or the whole page, is operational and no open incident names them), status.degraded (a named component is not operational), status.incident.resolved (an incident that names them was resolved after the watch was made; older ones never fire). A condition that already holds fires at once, so status.recovered on a healthy page returns immediately. Each watch is read every few minutes at most and one URL at most every 2 minutes, shared by all watches; the whole page counts non-group components, and naming a group is refused. The incident title and status arrive as quoted data. source time is a timer: ref is an RFC 3339 time with an offset (2026-11-09T15:00:00+09:00) or a wait (in 20m, 2h30m, 3d), at most 30 days ahead, and no types are needed; the notice type is time.fired. source fleet watches another session of this Workspace: ref is its name (from list_child_sessions, or list_peer_sessions when peer messaging is on; never yourself) and the types are fleet.session.idle (it ended a turn and is idle; each turn end is one notice, and a turn that ended before the watch was made does not count, so watch right after you message it), fleet.session.stopped (it is stopped; at once if it already is) and fleet.quota.reopened (its usage limit lifted), or fleet.*. To wait for a child or a reviewer, watch fleet.session.idle on it; do not set a time watch as a backstop. It fires whether or not the child also reports back, so unwatch once the report has arrived. For the four hook-less kinds (agy, copilot, cursor, kiro) the turn end is read off a poll and is best effort: a notice can come a poll late, and an idle left over from the previous turn that lasts longer than about 10 s after your message can be taken for the new turn's end (early or missed notice), so check the session's state (get_session_status) after the notice before acting on it. A session that is deleted ends the watch with a notice. A timer fires while the Workspace runs; wake true also books the Control Plane to start the Workspace if it is stopped then (refused where the Control Plane has no scheduler). Without wake a timer that fell due while stopped is told late at the next start. A condition that already holds is reported at once. until first (default) ends the watch after one notice; deadline keeps it until it expires (default 7 days, at most 30). Repeating a call that matches a watch you already hold (same subject, types, until and wake, and for a timer the same time) makes no second watch: it returns that one with existing true and its expiry moved to the later of the two. Two of your watches that match the same event give one notice, not two.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -2942,11 +3226,11 @@
             "type": "string"
           },
           "ref": {
-            "description": "owner/repo#45, #45 in your own repository, or the PR's URL; a session name for source fleet; a workflow run URL, o/r:run/<id>, o/r:<file>.yml[@branch] for GitHub Actions; o/r:releases[+pre][@pattern] or o/r:tags[@pattern] for GitHub releases and tags; a pipeline run URL, w/r:run/<n>, w/r:pipelines[/<name>][@branch] with source bitbucket for Bitbucket Pipelines; for source ext.<name>, whatever that server takes",
+            "description": "owner/repo#45, #45 in your own repository, or the PR's URL; a session name for source fleet; a workflow run URL, o/r:run/<id>, o/r:<file>.yml[@branch] for GitHub Actions; o/r:releases[+pre][@pattern] or o/r:tags[@pattern] for GitHub releases and tags; owner/repo#N or an issue URL for a GitHub issue; PROJ-12[:<status category or name>] or a browse URL for a Jira ticket; <service>[:<component>,…] (github, bitbucket, jira, confluence) for source status; a pipeline run URL, w/r:run/<n>, w/r:pipelines[/<name>][@branch] with source bitbucket for Bitbucket Pipelines; for source ext.<name>, whatever that server takes",
             "type": "string"
           },
           "source": {
-            "description": "github (default), bitbucket, time, or ext.<name> for an MCP server of yours that is marked as a watch source (its types start with ext.<name>.)",
+            "description": "github (default), bitbucket, jira, status, time, or ext.<name> for an MCP server of yours that is marked as a watch source (its types start with ext.<name>.)",
             "type": "string"
           },
           "types": {

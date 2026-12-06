@@ -2,13 +2,22 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/credbind"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/svnx"
 	"log"
+	"maps"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,10 +27,13 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/opencode"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/kinds"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
 )
@@ -66,10 +78,67 @@ func handleConnectionsGet(w http.ResponseWriter, r *http.Request) {
 	}
 	// One entry per agent kind, under its kind name (agents.ConnectionStatuser). copilot rides on
 	// the GitHub connection (docs/log/36 contract): no flow of its own.
+	// A kind the credential policy forbids altogether has no entry (ADR 0138 D10a): its card, its
+	// login and its install controls are not offered. The GitHub entry above is never hidden: git
+	// is not a model route, and only copilot's own entry speaks for copilot-login.
+	// A kind the member switched off with agentEnabled is left out the same way (the member layer);
+	// the Console's reset line is what turns it back on. lcpp's older lcppEnabled is not applied here
+	// yet: its entry carries the switch the lcpp card turns it back on with, until that switch moves
+	// to the reset line (#4169, P5/P6).
+	hide, hiding := routepolicy.Hiding()
+	out["provider_keys"] = providerKeysStatus(s, hide, hiding)
 	for k, st := range agentConnectionStatuses(agents.StatusInputs{Secrets: s, GithubConnected: ghConnected}) {
+		// A harness whose per-connection route the policy allows on an approved host keeps its entry,
+		// so the member can add a connection there (AddableOnEndpoint names no host).
+		if hiding && hide.HidesKind(kindRoutesOf(k)) && !slices.ContainsFunc(kindRoutesOf(k), hide.AddableOnEndpoint) ||
+			len(kindRoutesOf(k)) > 0 && !uiprefs.AgentEnabled(k) {
+			continue
+		}
+		// The member's endpoint on a host the policy does not approve is kept but not shown
+		// (D14a): its entry says only that nothing usable is connected, never the URL or the model
+		// it found, so the page can offer the entry on an approved host.
+		if hiding && slices.Contains(kindRoutesOf(k), routes.RouteMemberLlamacpp) && !hide.Allows(routes.RouteMemberLlamacpp) {
+			st = map[string]any{"enabled": uiprefs.LcppEnabled(), "connected": false}
+		}
+		// The key names opencode's entry lists follow the same rule as provider_keys: one whose
+		// every route the policy forbids is kept but not listed (D14a).
+		if m, ok := st.(map[string]any); ok && hiding {
+			if envs, ok := m["envs"].([]string); ok {
+				shown := make([]string, 0, len(envs))
+				for _, env := range envs {
+					if opencode.KeyListed(hide, env) {
+						shown = append(shown, env)
+					}
+				}
+				m = maps.Clone(m)
+				m["envs"] = shown
+				st = m
+			}
+		}
 		out[k] = st
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// providerKeysStatus is GET /connections' provider_keys entry: the names (never the keys) of the
+// provider API keys in the store opencode serves from, which claude's anthropic-api route reads
+// too (ADR 0138 D16, decision 3a: the Anthropic key is shown under Anthropic on the same slot).
+// It is not a harness's entry, so a harness the policy forbids or the member switched off does not
+// take it away from the other harness that uses the key. A key whose every route the policy
+// forbids is kept but not listed (D14a), and the opencode.ai key stays on opencode's own entry.
+func providerKeysStatus(s *secrets.Data, hide routepolicy.Policy, hiding bool) map[string]any {
+	envs := []string{}
+	for env := range s.Opencode {
+		if env == opencode.KeyEnvOpencode {
+			continue
+		}
+		if hiding && !opencode.KeyListed(hide, env) {
+			continue
+		}
+		envs = append(envs, env)
+	}
+	slices.Sort(envs)
+	return map[string]any{"envs": envs}
 }
 
 // agentConnectionStatuses is every registered kind's GET /connections entry, keyed by kind.
@@ -541,27 +610,23 @@ func handlePutGrafanaConn(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, errCodeConnURLScheme, "URL must start with http(s)://")
 		return
 	}
-	s, err := secrets.Load()
-	if err != nil {
+	var status map[string]any
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.Grafana = &secrets.GrafanaCreds{URL: url, Token: token}
+		status = grafanaStatus(s)
+		return nil
+	}); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
 		return
 	}
-	s.Grafana = &secrets.GrafanaCreds{URL: url, Token: token}
-	if err := s.Save(); err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, grafanaStatus(s))
+	httpx.WriteJSON(w, http.StatusOK, status)
 }
 
 func handleDeleteGrafanaConn(w http.ResponseWriter, r *http.Request) {
-	s, err := secrets.Load()
-	if err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
-		return
-	}
-	s.Grafana = nil
-	if err := s.Save(); err != nil {
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.Grafana = nil
+		return nil
+	}); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
 		return
 	}
@@ -585,6 +650,11 @@ func lcppStatus(s *secrets.Data) map[string]any {
 	if s.Lcpp != nil && s.Lcpp.URL != "" {
 		out["connected"] = true
 		out["url"] = s.Lcpp.URL
+		// binding: the endpoint's non-secret binding (ADR 0138 D5b, a MAC of the URL and key), the
+		// connection reference a default route on member-llamacpp is saved with. The Agent holds a
+		// launch on that default to this very endpoint (checkDefaultFixed), so the Console needs it
+		// to save one.
+		out["binding"] = credbind.Endpoint(routes.RouteMemberLlamacpp, s.Lcpp.URL, s.Lcpp.APIKey)
 		// reachable: the last OBSERVED outcome, never a fresh dial — this handler is on a hot
 		// path (see the doc comment above) and must not itself pay a LAN round trip.
 		// lcppMemberObservedReachable (engines.go) reads a fact this process already learned,
@@ -646,6 +716,13 @@ func handlePutLcppConn(w http.ResponseWriter, r *http.Request) {
 	normalized, err := normalizeLcppURL(req.URL)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, errCodeConnLcppURLRequired, err.Error())
+		return
+	}
+	// A member's own endpoint is the member-llamacpp route (ADR 0138 D12, credential entry): it
+	// is not added while the policy forbids it, which under a restriction is unless its host is
+	// an approved self-hosted endpoint (§2).
+	if ref := agents.CredentialEntryRefusalAt(routepolicy.HostOf(normalized), routes.RouteMemberLlamacpp); ref != nil {
+		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
 		return
 	}
 	conn := &secrets.LcppConn{URL: normalized, APIKey: strings.TrimSpace(req.APIKey)}
@@ -1180,4 +1257,380 @@ func gitConfigGlobal(key, val string) error {
 		return fmt.Errorf("git config %s: %v: %s", key, err, out)
 	}
 	return nil
+}
+
+// Stored credentials the policy forbids (ADR 0138 D14a). A credential whose every route the held
+// policy forbids is kept, unusable and hidden; the member's screens show one line, "Some stored
+// credentials cannot be used under your organisation's policy", with one action that removes
+// them after a confirmation. The line names none of them (D10a): GET answers only a count and an
+// opaque token, and the token stands for the exact credentials counted, by their bindings, so the
+// removal re-checks each one and removes only what is still present, unchanged and forbidden.
+
+// unusableOfferTTL bounds how long a counted set can be confirmed: past it the Console asks again.
+const unusableOfferTTL = 10 * time.Minute
+
+// unusableListBudget bounds how long one kind's StoredCredentials is waited for: some ask a CLI
+// (cursor, kiro) or opencode serve. A kind past it is left out of the count, never guessed.
+var unusableListBudget = 10 * time.Second
+
+// credentialSource is one owner of stored model credentials: a kind's agents.CredentialStore, or
+// the member's llama.cpp endpoint, which package main stores.
+type credentialSource struct {
+	owner string
+	store agents.CredentialStore
+}
+
+// unusableCred is one counted credential: who owns it, its id there, and the binding it had.
+type unusableCred struct{ owner, id, binding string }
+
+type unusableOffer struct {
+	creds   []unusableCred
+	expires time.Time
+}
+
+var (
+	unusableMu     sync.Mutex
+	unusableOffers = map[string]unusableOffer{}
+)
+
+// credentialSources is every source of member-owned, model-only credentials. Its seam lets tests
+// stand in stores without touching real CLIs.
+var credentialSources = func() []credentialSource {
+	var out []credentialSource
+	for _, k := range kinds.All() {
+		a, ok := agentreg.Lookup(k)
+		if !ok {
+			continue
+		}
+		if cs, ok := a.(agents.CredentialStore); ok {
+			out = append(out, credentialSource{owner: k, store: cs})
+		}
+	}
+	return append(out, credentialSource{owner: "lcpp", store: lcppEndpointStore{}})
+}
+
+// lcppEndpointStore is the member's llama.cpp endpoint as an agents.CredentialStore.
+type lcppEndpointStore struct{}
+
+func (lcppEndpointStore) StoredCredentials(context.Context) []agents.StoredCredential {
+	s, err := secrets.Load()
+	if err != nil || s.Lcpp == nil || strings.TrimSpace(s.Lcpp.URL) == "" {
+		return nil
+	}
+	return []agents.StoredCredential{{ID: "endpoint", Routes: []string{routes.RouteMemberLlamacpp},
+		Binding: credbind.Endpoint(routes.RouteMemberLlamacpp, s.Lcpp.URL, s.Lcpp.APIKey)}}
+}
+
+// RemoveCredential deletes the endpoint only if, inside the store's lock that its writer
+// (handlePutLcppConn) takes too, it is still the confirmed endpoint and still forbidden. The
+// policy is judged on the host of the endpoint this transaction holds: the endpoint callback the
+// policy registers for member-llamacpp would load the store again and wait on this very lock.
+func (lcppEndpointStore) RemoveCredential(_ context.Context, id, binding string, forbidden agents.Forbidden) error {
+	if id != "endpoint" {
+		return agents.ErrUnknownCredential
+	}
+	if err := secrets.Update(func(s *secrets.Data) error {
+		if s.Lcpp == nil || strings.TrimSpace(s.Lcpp.URL) == "" ||
+			credbind.Endpoint(routes.RouteMemberLlamacpp, s.Lcpp.URL, s.Lcpp.APIKey) != binding ||
+			!forbidden([]string{routes.RouteMemberLlamacpp}, routepolicy.HostOf(s.Lcpp.URL)) {
+			return agents.ErrCredentialChanged
+		}
+		s.Lcpp = nil
+		return nil
+	}); err != nil {
+		return err
+	}
+	lcppMemberCacheReset()
+	return nil
+}
+
+// unusableCredentials is every stored credential the held policy forbids on all its routes, in a
+// stable order. ok is false when nothing is restricted or the policy cannot be confirmed: then
+// nothing is unusable by this rule. A credential whose binding cannot be told is left out, since
+// a confirmation could never be checked against it.
+func unusableCredentials(ctx context.Context) ([]unusableCred, bool) {
+	if routepolicy.Active().Gate() != nil {
+		return nil, false
+	}
+	p, hiding := routepolicy.Hiding()
+	if !hiding {
+		return nil, false
+	}
+	srcs := credentialSources()
+	lists := make([][]agents.StoredCredential, len(srcs))
+	var wg sync.WaitGroup
+	for i, src := range srcs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ch := make(chan []agents.StoredCredential, 1)
+			go func() { ch <- src.store.StoredCredentials(ctx) }()
+			select {
+			case lists[i] = <-ch:
+			case <-time.After(unusableListBudget):
+				log.Printf("unusable credentials: %s did not list its credentials within %v", src.owner, unusableListBudget)
+			case <-ctx.Done():
+			}
+		}()
+	}
+	wg.Wait()
+	var out []unusableCred
+	for i, src := range srcs {
+		for _, c := range lists[i] {
+			if c.Binding == "" || len(c.Routes) == 0 || slices.ContainsFunc(c.Routes, p.Allows) {
+				continue
+			}
+			out = append(out, unusableCred{owner: src.owner, id: c.ID, binding: c.Binding})
+		}
+	}
+	return out, true
+}
+
+// stillForbidden is the policy's answer at the moment of a removal (agents.Forbidden): true only
+// while a confirmed, restricting policy allows none of routes on host. It uses AllowsAt, never
+// Allows, whose per-connection routes read their connection through a registered callback that
+// a store holding its own lock must not reach.
+func stillForbidden(routes []string, host string) bool {
+	if routepolicy.Active().Gate() != nil {
+		return false
+	}
+	p, hiding := routepolicy.Hiding()
+	return hiding && len(routes) > 0 && !slices.ContainsFunc(routes, func(r string) bool { return p.AllowsAt(r, host) })
+}
+
+// beforeUnusableRemoval runs between the snapshot's check of a credential and its store's
+// conditional removal. A seam for tests that change the credential or the policy there.
+var beforeUnusableRemoval = func(unusableCred) {}
+
+// offerUnusable records creds under a fresh token and returns it; "" for none.
+func offerUnusable(creds []unusableCred) string {
+	if len(creds) == 0 {
+		return ""
+	}
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return ""
+	}
+	tok := hex.EncodeToString(b[:])
+	now := time.Now()
+	unusableMu.Lock()
+	defer unusableMu.Unlock()
+	for k, o := range unusableOffers {
+		if now.After(o.expires) {
+			delete(unusableOffers, k)
+		}
+	}
+	unusableOffers[tok] = unusableOffer{creds: creds, expires: now.Add(unusableOfferTTL)}
+	return tok
+}
+
+// takeUnusableOffer returns and forgets the offer behind tok; a token is confirmed once.
+func takeUnusableOffer(tok string) ([]unusableCred, bool) {
+	unusableMu.Lock()
+	defer unusableMu.Unlock()
+	o, ok := unusableOffers[tok]
+	delete(unusableOffers, tok)
+	if !ok || time.Now().After(o.expires) {
+		return nil, false
+	}
+	return o.creds, true
+}
+
+// unusableWire is GET /connections/unusable: how many stored credentials the policy leaves
+// unusable, and the token that confirms removing exactly those. Nothing else, on purpose.
+type unusableWire struct {
+	Count int    `json:"count"`
+	Token string `json:"token,omitempty"`
+}
+
+func handleUnusableGet(w http.ResponseWriter, r *http.Request) {
+	creds, _ := unusableCredentials(r.Context())
+	httpx.WriteJSON(w, http.StatusOK, unusableWire{Count: len(creds), Token: offerUnusable(creds)})
+}
+
+// unusableRemoveMaxRequest bounds POST /connections/unusable/remove's body: a token.
+const unusableRemoveMaxRequest = 1024
+
+// unusableRemoveWire answers a removal: what was removed, skipped because it changed (replaced,
+// gone, or no longer forbidden) and failed, then the line recomputed.
+type unusableRemoveWire struct {
+	Removed int `json:"removed"`
+	Skipped int `json:"skipped"`
+	Failed  int `json:"failed"`
+	unusableWire
+}
+
+// handleUnusableRemove is POST /connections/unusable/remove {token}: the member's own act, so it
+// needs the member-origin mark (a session's shell holds the Agent's token too). Each counted
+// credential is removed only if it is still listed by its owner with the same binding and still
+// forbidden on every route; anything else is skipped. Nothing outside the counted set is touched.
+func handleUnusableRemove(w http.ResponseWriter, r *http.Request) {
+	if _, ok := memberorigin.FromContext(r.Context()); !ok {
+		httpx.WriteErr(w, http.StatusForbidden, "member_origin_required", "removing credentials needs the member's own request")
+		return
+	}
+	var req struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Token == "" {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "a token is required")
+		return
+	}
+	offered, ok := takeUnusableOffer(req.Token)
+	if !ok {
+		httpx.WriteErr(w, http.StatusConflict, "unusable_offer_expired", "the confirmation has expired; ask again")
+		return
+	}
+	if err := routepolicy.Active().Gate(); err != nil {
+		httpx.WriteErr(w, http.StatusServiceUnavailable, routes.CodePolicyUnconfirmed, err.Error())
+		return
+	}
+	current, _ := unusableCredentials(r.Context())
+	stores := map[string]agents.CredentialStore{}
+	for _, s := range credentialSources() {
+		stores[s.owner] = s.store
+	}
+	var out unusableRemoveWire
+	for _, c := range offered {
+		if !slices.Contains(current, c) || stores[c.owner] == nil {
+			out.Skipped++
+			continue
+		}
+		// The snapshot above is only a first pass: a credential can be replaced, or the policy
+		// loosened, after it. The store checks the binding again, and the policy through
+		// stillForbidden, under the lock its own writers take, at the moment it removes.
+		beforeUnusableRemoval(c)
+		switch err := stores[c.owner].RemoveCredential(r.Context(), c.id, c.binding, stillForbidden); {
+		case errors.Is(err, agents.ErrCredentialChanged):
+			out.Skipped++
+		case err != nil:
+			log.Printf("unusable credentials: removing %s/%s failed: %v", c.owner, c.id, err)
+			out.Failed++
+		default:
+			out.Removed++
+		}
+	}
+	left, _ := unusableCredentials(r.Context())
+	out.Count, out.Token = len(left), offerUnusable(left)
+	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// The member's custom opencode provider endpoint (route custom-api). The URL stored here is what
+// the route policy judges and what the Agent pins in opencode's inline configuration, so it is
+// the only place a member sets it; under a restriction it is Managed-only (ADR 0138 §2).
+
+type customAPIConnReq struct {
+	Provider string `json:"provider"`
+	URL      string `json:"url"`
+	APIKey   string `json:"apiKey"`
+}
+
+// customProviderID is the shape of an opencode provider id: it becomes a key in the configuration
+// and the prefix of a model id ("<provider>/<model>"), so it carries no "/" or whitespace.
+var customProviderID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// normalizeCustomAPIURL validates the endpoint's base URL: http(s) with a host, no credentials,
+// query or fragment. A trailing "/" is dropped; a "/v1" mount is kept, since it is part of the
+// base URL opencode is given.
+func normalizeCustomAPIURL(raw string) (string, error) {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" {
+		return "", errors.New("enter the endpoint URL")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", errors.New("URL must start with http(s)://")
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery || strings.ContainsAny(trimmed, "?#") {
+		return "", errors.New("URL must not carry credentials, a query or a fragment")
+	}
+	// The host judged here must be the host opencode reads: a port outside 1-65535 or a bracketed
+	// name that is not an IP literal parses in Go but not in a WHATWG URL parser.
+	if p := u.Port(); p != "" {
+		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
+			return "", errors.New("URL port must be 1-65535")
+		}
+	}
+	if strings.HasPrefix(u.Host, "[") {
+		if a, err := netip.ParseAddr(u.Hostname()); err != nil || !a.Is6() || a.Zone() != "" {
+			return "", errors.New("URL host in brackets must be an IPv6 address without a zone")
+		}
+	}
+	return trimmed, nil
+}
+
+// customAPIStatus is the connection as the Console may see it: never the API key.
+func customAPIStatus(s *secrets.Data) customAPIStatusWire {
+	if c := s.CustomAPI; c != nil && c.URL != "" {
+		return customAPIStatusWire{Connected: true, Provider: c.Provider, URL: c.URL}
+	}
+	return customAPIStatusWire{}
+}
+
+// customAPIStatusWire is the PUT response; it never carries the API key.
+type customAPIStatusWire struct {
+	Connected bool   `json:"connected"`
+	Provider  string `json:"provider,omitempty"`
+	URL       string `json:"url,omitempty"`
+}
+
+func handlePutCustomAPIConn(w http.ResponseWriter, r *http.Request) {
+	var req customAPIConnReq
+	if !httpx.DecodeJSON(w, r, &req) {
+		return
+	}
+	provider := strings.TrimSpace(req.Provider)
+	if !customProviderID.MatchString(provider) {
+		httpx.WriteErr(w, http.StatusBadRequest, errCodeConnCustomAPIFields, "enter the provider id (letters, digits, '.', '_' or '-')")
+		return
+	}
+	normalized, err := normalizeCustomAPIURL(req.URL)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, errCodeConnURLScheme, err.Error())
+		return
+	}
+	conn := &secrets.CustomAPIConn{Provider: provider, URL: normalized, APIKey: strings.TrimSpace(req.APIKey)}
+	if !opencode.CustomConnUsable(conn) {
+		httpx.WriteErr(w, http.StatusBadRequest, errCodeConnCustomAPIFields, "that provider id belongs to a built-in route; choose another")
+		return
+	}
+	// Not added while the policy forbids the route: under a restriction, unless the host is an
+	// approved self-hosted endpoint.
+	if ref := agents.CredentialEntryRefusalAt(routepolicy.HostOf(normalized), routes.RouteCustomAPI); ref != nil {
+		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
+		return
+	}
+	var status customAPIStatusWire
+	var refused *agents.RouteRefusal
+	if err := secrets.Update(func(s *secrets.Data) error {
+		// Judged again under the store's lock: the first check can be stale by the time the lock
+		// is won, and a policy that moved on must not have a connection stored under it.
+		if refused = agents.CredentialEntryRefusalAt(routepolicy.HostOf(normalized), routes.RouteCustomAPI); refused != nil {
+			return errors.New("refused")
+		}
+		s.CustomAPI = conn
+		status = customAPIStatus(s)
+		return nil
+	}); err != nil {
+		if refused != nil {
+			httpx.WriteErr(w, refused.Status, refused.Code, refused.Message)
+			return
+		}
+		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, status)
+}
+
+func handleDeleteCustomAPIConn(w http.ResponseWriter, r *http.Request) {
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.CustomAPI = nil
+		return nil
+	}); err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, struct {
+		Disconnected string `json:"disconnected"`
+	}{"custom-api"})
 }

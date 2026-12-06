@@ -1,4 +1,4 @@
-# Control Plane image (P3-10 段1). Multi-stage, self-contained:
+# Control Plane image (P3-10 stage 1). Multi-stage, self-contained:
 #   1. console  — builds the Vite + React Console into /app/console (served no-store)
 #   2. build    — compiles the CP into a static binary (CGO off; modernc/sqlite is pure Go)
 #   3. docs     — stages the user guide (deploy/release/stage-docs.sh)
@@ -31,17 +31,25 @@
 
 # --- 1. console (Vite + React) ----------------------------------------------
 # Native on the builder: the artifact is architecture-independent (see above).
+# Same Go as every go.mod `go` directive and the Workspace image's GO_VERSION: bump them together.
+# Declared before the first FROM so the `build` stage's FROM line can read it.
+ARG GO_VERSION=1.27.4
 FROM --platform=$BUILDPLATFORM node:22-trixie AS console
 WORKDIR /src/console
 COPY console/package.json console/package-lock.json ./
 RUN npm ci
 COPY console/ ./
+# The commit the Console stamp shows as `<time> (<sha>)` (console/vite.config.js reads
+# AF_BUILD_SHA). Without it the stamp has no SHA: the build context has no .git
+# (.dockerignore) for vite's `git rev-parse` fallback. Declared after `npm ci` so a new
+# commit does not invalidate the dependency layer.
+ARG AF_BUILD_SHA=
 # mermaid/marp are heavy; raise the Node heap so the prod build doesn't OOM.
 RUN NODE_OPTIONS=--max-old-space-size=4096 npm run build   # -> /src/console/dist
 
 # --- 2. control-plane (Go) ---------------------------------------------------
 # Native on the builder, cross-compiling to the target: see the header.
-FROM --platform=$BUILDPLATFORM golang:1.26-trixie AS build
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-trixie AS build
 WORKDIR /src/control-plane
 COPY control-plane/go.mod control-plane/go.sum ./
 RUN go mod download
@@ -100,7 +108,12 @@ LABEL org.opencontainers.image.source="https://github.com/k-k1/agent-fleet" \
       org.opencontainers.image.licenses="Apache-2.0"
 # git provides git-http-backend (/usr/lib/git-core/git-http-backend), which the
 # CP wraps to self-host tenant repos over smart-HTTP (docs/reference/internal-git-provider).
-RUN apt-get update \
+# The upgrade takes Debian security fixes for packages the base already ships: the
+# debian:trixie-slim tag is refreshed only every few weeks, so without it a rebuild keeps a
+# fixed CVE (zlib1g CVE-2026-85091 survived the 0.47.0 rebuild that way). --error-on=any
+# fails the build when an index cannot be fetched, instead of upgrading against a partial one.
+RUN apt-get update --error-on=any \
+ && apt-get upgrade -y --no-install-recommends \
  && apt-get install -y --no-install-recommends ca-certificates git \
  && rm -rf /var/lib/apt/lists/*
 # docker CLI (DooD). Pulled from the official docker image so it matches the

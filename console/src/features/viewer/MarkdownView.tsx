@@ -62,6 +62,9 @@ export interface MarkdownViewProps {
   /** openInNew is true for Ctrl/Cmd-click or a middle click. */
   onOpenFile?: (path: string, line?: number, column?: number, openInNew?: boolean) => void;
   onOpenDir?: (path: string) => void; // a relative link to a directory → reveal in FILES
+  // A plain click on a link to an image file opens this (the surface's lightbox) instead of
+  // onOpenFile. Omitted → images take the File-pane route like any other file.
+  onOpenImage?: (url: string, path: string) => void;
   // Click on an auto-linked session slug. openInNew is true for Ctrl/Cmd / middle click.
   // Omitted → the default: plain click reuses the active pane (openSessionChat), a modified
   // click opens a new pane. A surface whose own pane must not be replaced (the assistant
@@ -102,6 +105,7 @@ export function MarkdownView({
   streaming = false,
   onOpenFile,
   onOpenDir,
+  onOpenImage,
   onOpenSession,
   onOpenConversation,
   markRoot,
@@ -123,10 +127,12 @@ export function MarkdownView({
   // document and re-rendered mermaid async, making the preview width flap.
   const onOpenFileRef = useRef(onOpenFile);
   const onOpenDirRef = useRef(onOpenDir);
+  const onOpenImageRef = useRef(onOpenImage);
   const onOpenSessionRef = useRef(onOpenSession);
   const onOpenConversationRef = useRef(onOpenConversation);
   onOpenFileRef.current = onOpenFile;
   onOpenDirRef.current = onOpenDir;
+  onOpenImageRef.current = onOpenImage;
   onOpenSessionRef.current = onOpenSession;
   onOpenConversationRef.current = onOpenConversation;
   // Session links get a context menu only under a SessionLinkMenuHost (the mirror, the
@@ -239,6 +245,8 @@ export function MarkdownView({
       (message) => toast(message),
       hasPathMenu ? (target, x, y) => openPathMenuRef.current?.(target, x, y) : undefined,
       previewWiring,
+      // Read per click: absent on a surface without a lightbox, so its image links keep the File-pane route.
+      () => onOpenImageRef.current,
     );
     // Before the linkifiers: they skip anchors, so a loopback URL in backticks is claimed here.
     previewWiringRef.current = previewWiring;

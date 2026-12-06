@@ -1,8 +1,11 @@
 // The tenant's defaults for its members' Console (ADR 0114 decision 8): today the agent the
 // first-run card names. Tenants pay for different agents, so a new member is pointed at the
 // one their team uses instead of being asked to choose. It names, never restricts.
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useCallback, useEffect, useState } from "react";
-import { api, apiJSON, errDetail } from "../../../core/api/client.ts";
+import { errDetail } from "../../../core/api/client.ts";
+import { isOk } from "../api.ts";
+import { assertBody, getTenantMemberDefaults, putTenantMemberDefaults } from "./tenantApi.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { MEMBER_DEFAULT_AGENTS, agentOf } from "../../../agents/registry.ts";
@@ -30,11 +33,13 @@ export function parseBudgetText(text: string): number | null | undefined {
 }
 
 /** The PUT body: every group, always. The CP keeps a group the body leaves out, so sending all of
- *  them is what lets an admin clear one. `repos` is one owner/name per line. */
+ *  them is what lets an admin clear one. `repos` is one owner/name per line. The model is trimmed
+ *  here, not per keystroke: agy's older ids contain spaces ("Gemini 3.5 Flash (Medium)"), and a
+ *  trim on change eats each space as it is typed. */
 export function defaultsBody(agent: string, launch: LaunchDefaults, repos: string, ops: OpsSettings) {
   return {
     agent,
-    launch: { ...launch, agent: "" },
+    launch: { ...launch, agent: "", model: launch.model.trim() },
     repos: repos.split("\n").map((l) => l.trim()).filter(Boolean),
     ops,
   };
@@ -59,7 +64,6 @@ export function TenantMemberDefaultsPanel({ slug }: { slug: string }) {
   const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
-  const path = `api/admin/tenants/${encodeURIComponent(slug)}/member-defaults`;
   const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
   // A failed load says so and offers a retry: a panel stuck on "loading" gives the admin nothing
@@ -67,19 +71,19 @@ export function TenantMemberDefaultsPanel({ slug }: { slug: string }) {
   const load = useCallback(async () => {
     setLoadFailed(false);
     try {
-      const d = await api(path);
-      if (d && !d.error && d.defaults) {
+      const d = await getTenantMemberDefaults(slug);
+      if (isOk(d) && d.defaults) {
         setView(d);
         fill(d.defaults);
         setError("");
         return;
       }
-      setError(d?.error ? errDetail(d.error) : tr("tenant.member_defaults_load_failed", { error: "" }));
+      setError(d && !isOk(d) ? errDetail(d.error) : tr("tenant.member_defaults_load_failed", { error: "" }));
     } catch (e) {
       setError(tr("tenant.member_defaults_load_failed", { error: message(e) }));
     }
     setLoadFailed(true);
-  }, [path]);
+  }, [slug]);
   useEffect(() => {
     load();
   }, [load]);
@@ -93,12 +97,13 @@ export function TenantMemberDefaultsPanel({ slug }: { slug: string }) {
     setBusy(true);
     setError("");
     try {
-      const res = await apiJSON(path, "PUT", defaultsBody(agent, { ...launch, budget_usd: budget }, repos, ops));
-      if (res?.error) {
+      const res = await putTenantMemberDefaults(slug, defaultsBody(agent, { ...launch, budget_usd: budget }, repos, ops));
+      if (res && !isOk(res)) {
         setError(errDetail(res.error));
         return;
       }
       setView(res);
+      assertBody(res);
       if (res.defaults) fill(res.defaults);
       setSaved(true);
       setTimeout(() => setSaved(false), 1500);
@@ -113,7 +118,7 @@ export function TenantMemberDefaultsPanel({ slug }: { slug: string }) {
   if (!view)
     return loadFailed ? (
       <div className="pad">
-        <p className="admin-hint warn" role="alert">
+        <p className="admin-hint admin-hint--warn" role="alert">
           {error}
         </p>
         <button onClick={load}>{tr("tenant.member_defaults_retry")}</button>
@@ -148,7 +153,7 @@ export function TenantMemberDefaultsPanel({ slug }: { slug: string }) {
         <p className="admin-hint">{tr("tenant.member_defaults_launch_note")}</p>
         <label className="admin-fld">
           <span className="af-cap">{tr("tenant.member_defaults_model")}</span>
-          <input value={launch.model} onChange={(e) => setLaunch({ ...launch, model: e.target.value.trim() })} />
+          <input {...NO_AUTOFILL} value={launch.model} onChange={(e) => setLaunch({ ...launch, model: e.target.value })} />
         </label>
         <label className="admin-fld">
           <span className="af-cap">{tr("tenant.member_defaults_driver")}</span>
@@ -168,7 +173,7 @@ export function TenantMemberDefaultsPanel({ slug }: { slug: string }) {
         </label>
         <label className="admin-fld">
           <span className="af-cap">{tr("tenant.member_defaults_budget")}</span>
-          <input
+          <input {...NO_AUTOFILL}
             inputMode="decimal"
             value={budgetText}
             onChange={(e) => {
@@ -179,7 +184,7 @@ export function TenantMemberDefaultsPanel({ slug }: { slug: string }) {
         </label>
         <h4>{tr("tenant.member_defaults_repos")}</h4>
         <p className="admin-hint">{tr("tenant.member_defaults_repos_note")}</p>
-        <textarea rows={4} value={repos} onChange={(e) => setRepos(e.target.value)} aria-label={tr("tenant.member_defaults_repos")} />
+        <textarea {...NO_AUTOFILL} rows={4} value={repos} onChange={(e) => setRepos(e.target.value)} aria-label={tr("tenant.member_defaults_repos")} />
         <h4>{tr("tenant.member_defaults_ops")}</h4>
         <p className="admin-hint">{tr("tenant.member_defaults_ops_note")}</p>
         {(
@@ -192,11 +197,11 @@ export function TenantMemberDefaultsPanel({ slug }: { slug: string }) {
         ).map(([k, label]) => (
           <label className="admin-fld" key={k}>
             <span className="af-cap">{tr(label)}</span>
-            <input value={ops[k]} onChange={(e) => setOps({ ...ops, [k]: e.target.value.trim() })} />
+            <input {...NO_AUTOFILL} value={ops[k]} onChange={(e) => setOps({ ...ops, [k]: e.target.value.trim() })} />
           </label>
         ))}
         {error && (
-          <p className="admin-hint warn" role="alert">
+          <p className="admin-hint admin-hint--warn" role="alert">
             {error}
           </p>
         )}

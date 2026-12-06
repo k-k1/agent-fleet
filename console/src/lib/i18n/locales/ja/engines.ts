@@ -18,9 +18,9 @@ export const engines = {
   "engine.state_stopped": "停止中",
   "engine.state_available": "利用可",
   "engine.lifecycle_external": "外部管理",
-  "engine.lifecycle_external_hint": "この配備の外で動いています。起動・停止はこの配備からはできません。",
+  "engine.lifecycle_external_hint": "このデプロイメントの外で動いています。起動・停止はこのデプロイメントからはできません。",
   "engine.lifecycle_remote": "借用",
-  "engine.lifecycle_remote_hint": "別のフリートから借りています。起動・停止はこの配備からはできません。",
+  "engine.lifecycle_remote_hint": "別のフリートから借りています。起動・停止はこのデプロイメントからはできません。",
   "engine.stops_at": "自動停止 {t}",
   "engine.stops_in": "あと {d}",
   "engine.idle_policy": "誰も使わなくなってから {d} で自動停止します",
@@ -40,7 +40,7 @@ export const engines = {
   "engine.state_member_reachable": "接続中",
   "engine.state_member_unreachable": "届いていません",
   "engine.state_member_unknown": "確認中",
-  "engine.member_conn_hint": "自分の接続先です。この配備のエンジンではありません。",
+  "engine.member_conn_hint": "自分の接続先です。このデプロイメントのエンジンではありません。",
   // 直近の観測が見つけたモデル（2026-09-21 追補）。単機の llama-server は要求の model 欄を
   // 読まないので、箱を入れ替えてもここでしか気づけない——prefix として結合する。
   "engine.member_model": "モデル: ",

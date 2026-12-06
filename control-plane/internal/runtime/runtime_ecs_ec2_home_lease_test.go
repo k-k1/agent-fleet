@@ -242,6 +242,11 @@ func TestECSEC2ReleaseSeesAStartOnAnotherReplica(t *testing.T) {
 	if firstCall(calls, "SSM af-mount") < 0 {
 		t.Errorf("A did not re-mount the home for the Start: %q", calls)
 	}
+	// The re-mount is of the home alone, so the access points B's task binds must still
+	// be mounted: an unmount here would start that task on empty directories.
+	if firstCall(calls, "SSM EFSDIR=") >= 0 {
+		t.Errorf("A unmounted the EFS access points of a workspace B had started: %q", calls)
+	}
 }
 
 // A lease a dead CP left behind holds the home until it expires, and no longer.
@@ -283,6 +288,7 @@ func TestECSEC2ReleaseStopsWhenItsLeaseIsLost(t *testing.T) {
 	h, a, _, st := twoReplicas(t)
 	homeOnSlot(h)
 	a.leaseTTL = 60 * time.Millisecond
+	a.clockSkew = time.Millisecond // or no start would fit in the lease, and nothing be sent
 	lost := make(chan struct{})
 	var lose sync.Once
 	st.renewals = func(_ context.Context, name, _ string) (bool, error) {
@@ -472,6 +478,7 @@ func TestECSEC2MountSuccessAfterALostLeaseIsNoSuccess(t *testing.T) {
 	h, a, _, st := twoReplicas(t)
 	homeOnSlot(h)
 	a.leaseTTL = 60 * time.Millisecond
+	a.clockSkew = time.Millisecond // or no start would fit in the lease, and nothing be sent
 	lost := make(chan struct{})
 	var lose sync.Once
 	st.renewals = func(context.Context, string, string) (bool, error) {

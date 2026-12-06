@@ -6,12 +6,12 @@
 #   partial = the variable is assigned more than once, so the key set is not fully opened
 #   dyn     = a non-literal key is present, so the key set is not statically known and it cannot become a struct
 # A key gained or lost in this diff IS the wire possibly changing. State in the PR why it was retaken.
-# count: 152
+# count: 154
 admin_sessions.go adminAPI.allSessions x1 {sessions}
 admin_stats.go adminAPI.memberSessions x3 {sessions}
 admin_stats.go adminAPI.memberStats x1 {agent_silent,auto_stop,boot_failed,cpu_pct,disk_observed_at,disk_pending,disk_quota,disk_used,exit_code,home_own,mem_max,mem_pressure,oom_kill_total,oom_killed,oom_recent,running,starting} cond{agent_silent,auto_stop,boot_failed,cpu_pct,disk_observed_at,disk_pending,disk_quota,disk_used,exit_code,home_own,mem_max,mem_pressure,oom_kill_total,oom_killed,oom_recent,running,starting} dyn+partial
 admin_stats.go adminAPI.memberStats x1 {running}
-audit.go adminAPI.audit x1 {audit}
+audit.go adminAPI.audit x1 {audit,limit,truncated}
 cloudcost.go adminAPI.cloudCost x1 {attributed_micro,from,members,meta,monthly,monthly_members,monthly_members_total,shared_groups,shared_micro,shared_roles,shared_services,to} cond{monthly,monthly_members,monthly_members_total,shared_groups,shared_micro,shared_roles,shared_services}
 cloudcost.go adminAPI.oneMemberCloudCost x1 {days,from,meta,monthly,services,to,total_micro} cond{monthly}
 drawio_stencils.go drawioStencils.index x1 {cached,sets,version}
@@ -51,8 +51,9 @@ git_lfs_locks.go gitServerAPI.lfsLocksList x1 {locks,next_cursor}
 git_lfs_locks.go gitServerAPI.lfsLocksVerify x1 {next_cursor,ours,theirs}
 git_lfs_locks.go gitServerAPI.lfsUnlock x1 {lock}
 internal/mcpsrv/mcp_server.go ServerAPI.AdminDelete x1 {deleted,name}
-internal/mcpsrv/mcp_server.go ServerAPI.AdminList x1 {servers,tenant}
+internal/mcpsrv/mcp_server.go ServerAPI.AdminList x1 {google_workspace,servers,tenant}
 internal/mcpsrv/mcp_server.go ServerAPI.Distribute x1 {servers,unreadable,watchSources}
+internal/mcpsrv/mcp_workspace_preset.go ServerAPI.AdminCreateWorkspacePreset x1 {created}
 internal/tenantsrv/tenant_slot_class.go Admin.SetTenantSlotClass x1 {slot_class,tenant}
 internal/tenantsrv/tenants.go Admin.AddMembership x1 {role,tenant,user_key}
 internal/tenantsrv/tenants.go Admin.CleanHome x1 {cleaned,pending,tenant}
@@ -70,8 +71,8 @@ internal/tenantsrv/tenants.go Admin.PoolStatus x1 {runtime}
 internal/tenantsrv/tenants.go Admin.RemoveMembership x1 {leftovers,purged,removed,tenant,workspace_stop}
 internal/tenantsrv/tenants.go Admin.RemoveMembership x1 {pending,purged,removed,tenant}
 internal/tenantsrv/tenants.go Admin.SetMembershipRole x1 {role,tenant,user_key}
-internal/tenantsrv/tenants.go Admin.SetTenantLimits x1 {allow_agent_self_update,allow_engine_image,allow_engine_ingest,allow_engine_llm,allowed_slot_classes,autostart_on_signin,background_hold_max,home_backup_every,home_hibernate_after,image_refresh_quiet,interaction_idle_timeout,max_sessions,max_workspace_cpu,max_workspace_disk_gb,max_workspace_mem,max_workspaces,pat_max_days,pool_budget,session_idle_timeout,tenant,terminal_history_retention_days,ws_idle_timeout} cond{pool_budget}
-internal/tenantsrv/tenants.go Admin.SetUserLimit x1 {cpu_effective,cpu_limit,disk_effective,disk_gb,home_resize,max_sessions,mem_effective,mem_limit,slot_class,slot_class_effective,slot_class_note,tenant,user_key} cond{home_resize}
+internal/tenantsrv/tenants.go Admin.SetTenantLimits x1 {allow_agent_self_update,allow_engine_image,allow_engine_ingest,allow_engine_llm,allowed_slot_classes,autostart_on_signin,background_hold_max,home_backup_every,home_hibernate_after,image_refresh_quiet,interaction_idle_timeout,max_sessions,max_workspace_cpu,max_workspace_disk_gb,max_workspace_mem,max_workspaces,memo_run_limit,pat_max_days,pool_budget,session_idle_timeout,tenant,terminal_history_retention_days,ws_idle_timeout} cond{pool_budget}
+internal/tenantsrv/tenants.go Admin.SetUserLimit x1 {cpu_effective,cpu_limit,disk_effective,disk_gb,home_resize,max_sessions,mem_effective,mem_limit,memo_run_limit,memo_run_limit_effective,slot_class,slot_class_effective,slot_class_note,tenant,user_key} cond{home_resize}
 internal/tenantsrv/tenants.go Admin.StopWorkspace x1 {stopped,tenant}
 internal/tenantsrv/tenants.go Admin.TerminatePoolSlot x1 {instance_id,quarantine_reason,terminated}
 internal/tenantsrv/tenants.go Tenants.List x2 {super_admin,tenants}
@@ -81,7 +82,8 @@ internal_git.go gitServerAPI.reposList x1 {repos}
 internal_git_browse.go gitServerAPI.commits x2 {commits,path,ref}
 internal_git_browse.go gitServerAPI.tree x2 {entries,path,ref}
 login_provider_api.go loginProviderAPI.list x1 {providers}
-memo.go memoAPI.flush x1 {ids,sent,sentAt}
+memo.go memoAPI.flushVia x1 {ids,sent,sentAt}
+memo_delivery.go memoAPI.fireTarget x1 {error,runLimit}
 metrics.go workspaceAPI.stats x1 {cpu_pct,exit_code,home_own,mem_max,mem_pressure,oom_kill_total,oom_killed,oom_recent,running,starting} cond{cpu_pct,exit_code,home_own,mem_max,mem_pressure,oom_kill_total,oom_killed,oom_recent,running,starting} dyn+partial
 notification.go notificationAPI.list x1 {items,maxSeq,sourceState,unseenCount}
 oauth_bitbucket.go config.handleBitbucketOAuthStart x1 {authorize_url}

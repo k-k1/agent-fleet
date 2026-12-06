@@ -36,15 +36,17 @@ func TestAuditSlotDarkWritesOneActionPerEvent(t *testing.T) {
 	}
 }
 
-// Each wedged-slot event reaches the audit log under its own action, and a blocked one carries
-// its reason.
+// Each wedged-slot event reaches the audit log under its own action, and a blocked one or a
+// failed re-mount carries its reason.
 func TestAuditSlotWedgedWritesOneActionPerEvent(t *testing.T) {
 	st, ctx := newEgressMemberFixture(t)
 	m := &manager{store: st}
 	for action, want := range map[string]string{
-		"":         "pool.slot_wedged_detected",
-		"released": "pool.slot_wedged_released",
-		"blocked":  "pool.slot_wedged_blocked",
+		"":               "pool.slot_wedged_detected",
+		"released":       "pool.slot_wedged_released",
+		"blocked":        "pool.slot_wedged_blocked",
+		"remounted":      "pool.home_remounted",
+		"remount_failed": "pool.home_remount_failed",
 	} {
 		m.auditSlotWedged(ctx, runtime.SlotWedged{Slot: "i-" + want, Volume: "vol-1", Workspace: "af-ws-x",
 			MembershipID: "M-none", Since: time.Now(), Action: action, Reason: "ssm_offline"})
@@ -56,7 +58,7 @@ func TestAuditSlotWedgedWritesOneActionPerEvent(t *testing.T) {
 		for _, r := range rows {
 			if r.Action == want && r.Target == "i-"+want && r.ActorKind == "system" {
 				found = true
-				if hasReason := strings.Contains(r.Detail, "reason=ssm_offline"); hasReason != (action == "blocked") {
+				if hasReason := strings.Contains(r.Detail, "reason=ssm_offline"); hasReason != (action == "blocked" || action == "remount_failed") {
 					t.Fatalf("%s: detail %q", want, r.Detail)
 				}
 			}

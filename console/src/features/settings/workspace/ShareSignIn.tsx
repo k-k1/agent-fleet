@@ -26,6 +26,7 @@ import {
   type NameProblem,
   type SsmSignIn,
 } from "./ssmSignIns.ts";
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 
 type Outcome = { status: "joined" | "failed" | "unknown" | "not_run"; code?: string };
 
@@ -192,7 +193,7 @@ export function ShareSignIn({
             value={name}
             disabled={nameLocked}
             spellCheck={false}
-            autoComplete="off"
+            {...NO_AUTOFILL}
             onChange={(e) => setName(e.target.value)}
           />
         </Field>

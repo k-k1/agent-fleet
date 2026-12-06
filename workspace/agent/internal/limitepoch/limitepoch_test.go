@@ -78,3 +78,89 @@ func TestSeenIsStrictlyIncreasingEvenWithoutClockProgress(t *testing.T) {
 		t.Fatal("a reading from the switch's own second was admitted under the new account")
 	}
 }
+
+func TestMaskEmail(t *testing.T) {
+	for in, want := range map[string]string{
+		"k1.kami@example.com": "k1***@example.com",
+		"abc@example.com":     "a***@example.com",
+		"abcd@example.com":    "ab***@example.com",
+		"ab@example.com":      "***@example.com",
+		"a@example.com":       "***@example.com",
+		"日本語メール@example.jp":   "日本***@example.jp",
+		"":                    "",
+		"no-at-sign":          "",
+		"@example.com":        "",
+		"x@":                  "",
+		"a@b@c":               "",
+	} {
+		if got := MaskEmail(in); got != want {
+			t.Errorf("MaskEmail(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Two readers of one kind are ordered the same way at both steps (identity read, then login
+// recorded): a reader that read the old account before a sign-in cannot record it after the
+// sign-in was recorded.
+func TestSerializeOrdersReadAndRecordTogether(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t0 := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	var seenA, seenB Stamp
+	aRead, release := make(chan struct{}), make(chan struct{})
+	aDone, bDone := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(aDone)
+		Serialize("claude", func() {
+			close(aRead) // A's identity is read; the account changes to B from here on
+			<-release
+			seenA, _ = Current("claude", "a", t0)
+		})
+	}()
+	<-aRead
+	go func() {
+		defer close(bDone)
+		Serialize("claude", func() { seenB, _ = Current("claude", "b", t0) })
+	}()
+	select {
+	case <-bDone:
+		t.Fatal("B was recorded while A's read-and-record was in flight")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	<-aDone
+	<-bDone
+	if seenA.Epoch == seenB.Epoch || !seenB.Seen.After(seenA.Seen) {
+		t.Fatalf("A=%+v B=%+v: B must be the later login", seenA, seenB)
+	}
+	// The ledger now says B; nothing that read A earlier can stand as newer than it.
+	if cur, _ := Current("claude", "b", t0); cur.Seen != seenB.Seen {
+		t.Fatalf("B's login moved: %v -> %v", seenB.Seen, cur.Seen)
+	}
+}
+
+// While runs its function only for the account the ledger holds, and holds the ledger while it
+// does: a recognition of another account waits for it, so nothing can be issued in between.
+func TestWhileIsOrderedAgainstRecognition(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	Current("w", "a", time.Now().Add(-time.Hour))
+	inside, release, recognised := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	ranCh := make(chan bool, 1)
+	go func() {
+		ranCh <- While("w", "a", time.Now(), func(Stamp) { close(inside); <-release })
+	}()
+	<-inside
+	go func() { Current("w", "b", time.Now()); close(recognised) }()
+	select {
+	case <-recognised:
+		t.Fatal("another account was recognised while the function held the ledger")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	<-recognised
+	if !<-ranCh {
+		t.Fatal("While did not run for the current account")
+	}
+	if While("w", "a", time.Now(), func(Stamp) { t.Fatal("ran for a replaced account") }) {
+		t.Fatal("While reported success for a replaced account")
+	}
+}

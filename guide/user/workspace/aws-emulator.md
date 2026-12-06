@@ -7,18 +7,13 @@ source_of_truth: "MiniStack's documentation, and af-aws-exec --help"
 
 English | [日本語](aws-emulator.ja.md)
 
-Run [MiniStack](https://github.com/ministackorg/ministack), an open-source AWS API emulator, inside your workspace, and
-you can try code, templates and scripts without touching a real account.
+Use [MiniStack](https://github.com/ministackorg/ministack), an open-source AWS API emulator, to test code, templates, and scripts in the workspace without accessing an AWS account.
 
-## How it works
+## Prerequisites
 
-| What you do | What the agent does |
-|---|---|
-| Install and start MiniStack | Sends commands to the emulator with the dedicated profile |
-| Write the dedicated profile into `~/.aws/config` | Does its trial and error inside the emulator |
-| Check the result against real AWS at the end | Runs it against the real account with `af-aws-exec` |
+Install MiniStack in the workspace. The workspace image does not include it. Installation from PyPI requires no Docker, and MiniStack starts in seconds.
 
-Installed from PyPI, MiniStack needs no Docker and starts in seconds. It is not in the image, so install it yourself.
+Create a dedicated profile in `~/.aws/config` for commands sent to the emulator. For final verification against a real AWS account, use `af-aws-exec`.
 
 ## Install and start MiniStack
 
@@ -27,8 +22,8 @@ python3 -m venv ~/.local/ministack && ~/.local/ministack/bin/pip install minista
 GATEWAY_PORT=14566 ~/.local/ministack/bin/ministack
 ```
 
-- Ports are shared with other sessions. Pick a free one; the default 4566 may be taken
-- Stop the server when you are done
+- Ports are shared with other sessions. Select an available port. The default port, 4566, may already be in use.
+- Stop the server when you are done.
 
 ## Create a dedicated profile
 
@@ -42,14 +37,14 @@ aws_access_key_id = 000000000001
 aws_secret_access_key = test
 ```
 
-Pick a name that appears in none of these.
+Check that the profile name is unique in each configuration source.
 
 | Where to check | If the name is already there |
 |---|---|
-| `aws configure list-profiles` / `~/.aws/credentials` | The keys in `~/.aws/credentials` win, and real credentials are sent to the emulator |
-| `af-aws-exec --list` (the profiles in Settings) | The Settings profile of the same name is no longer written out |
+| `aws configure list-profiles` / `~/.aws/credentials` | The keys in `~/.aws/credentials` win, and real credentials are sent to the emulator. |
+| `af-aws-exec --list` (the profiles in Settings) | The Settings profile of the same name is no longer written out. |
 
-## Use it
+## Run commands against the emulator
 
 Name the profile on every command.
 
@@ -64,8 +59,8 @@ MiniStack is not used through `af-aws-exec`: `af-aws-exec` strips endpoint setti
 
 Only AWS CLI v2 and current SDKs read a profile's `endpoint_url`. These do not:
 
-- AWS SDK for Java 1.x, JavaScript v2, Go v1
-- Tools that resolve endpoints themselves
+- AWS SDK for Java 1.x, JavaScript v2, Go v1.
+- Tools that resolve endpoints themselves.
 
 They go to real AWS with the dummy keys. Give the client the endpoint itself: Terraform's `endpoints` block, or the
 SDK's endpoint setting.
@@ -73,7 +68,7 @@ SDK's endpoint setting.
 `AWS_ENDPOINT_URL*` or `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true` exported in the shell take precedence over the
 profile's endpoint. Check for those too.
 
-## Keep it away from real AWS
+## Isolate emulator commands from AWS
 
 > [!WARNING]
 > **Do not `export` dummy keys into your shell** (`AWS_ACCESS_KEY_ID=test` and so on). Every command then carries them,
@@ -83,11 +78,10 @@ What happens when you forget the profile depends on the workspace.
 
 | Workspace | A command without the profile |
 |---|---|
-| A workspace in the usual setup (no AWS identity handed in) | Stops with "Unable to locate credentials" |
-| A workspace whose administrator gave the workspace role back, or a workspace that runs directly on a machine, without a container, with the machine's own credentials | Runs against real AWS as that identity |
+| A workspace in the usual setup (no AWS identity handed in) | Stops with "Unable to locate credentials". |
+| A workspace whose administrator gave the workspace role back, or a workspace that runs directly on a machine, without a container, with the machine's own credentials | Runs against real AWS as that identity. |
 
-In either case of the second row, never leave the profile out. The details are in
-[af-aws-exec](../../ref/cli/af-aws-exec.md#why-a-command-needs-a-profile).
+Always specify the emulator profile. See [af-aws-exec](../../ref/cli/af-aws-exec.md#credential-isolation) for details.
 
 ## Share one server between several sessions
 
@@ -97,20 +91,20 @@ other's resources use different keys.
 Whether regions separate them depends on the service (an S3 Bucket, for example, is visible from every region). Do not
 rely on regions to keep two sessions apart.
 
-## What does not work
+## Limitations
 
-- **RDS, ElastiCache and ECS do not run.** They start real Docker containers, and the workspace has no Docker
+- **RDS, ElastiCache and ECS do not run.** They start real Docker containers, and the workspace has no Docker.
 - RDS still answers `available` and returns an endpoint such as `localhost:5432` where no database of yours is, and
   where another PostgreSQL in the workspace may be listening. When you need a database, use [`af-db`](../../ref/cli/af-db.md)
-  ([Run database-backed tests](databases.md))
+  ([Run database-backed tests](databases.md)).
 - **It is an emulator.** A template or IAM policy that works here can still fail on AWS.
-  Use it for trial and error, and check against real AWS with `af-aws-exec` before relying on it
+  Use it for trial and error, and check against real AWS with `af-aws-exec` before relying on it.
 
-## Keep the state
+## Persist emulator state
 
 State lives in memory and is gone when the server stops.
 
-| Environment variable | What it keeps |
+| Environment variable | Data retained |
 |---|---|
 | `PERSIST_STATE=1` | The services' state (not the contents of S3 objects) |
 | `S3_PERSIST=1` | The contents of S3 objects |

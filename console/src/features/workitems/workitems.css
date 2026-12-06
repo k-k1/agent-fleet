@@ -59,9 +59,6 @@
   appearance: none;
 }
 
-/* "Show more (N remaining)" / "Collapse". The count badge keeps reporting the full total, so
-   this row is what explains that the rest is collapsed, not hidden. */
-.wi-more,
 .wi-search {
   display: block;
   width: calc(100% - 16px);
@@ -74,32 +71,8 @@
   font-size: 11px;
   text-align: center;
 }
-.wi-more:hover,
 .wi-search:hover:not(:disabled) {
   color: var(--accent);
-}
-
-/* Collapse sits after up to a hundred rows; sticking it to the scroller's bottom keeps it one
-   press away from anywhere in the expanded list (#3296). Its containing block is the section
-   body, so it only sticks while the work items section is on screen and never covers a later
-   section. Opaque so rows scrolling under it do not show through; below the header's z-index 3. */
-.wi-less {
-  position: sticky;
-  bottom: 0;
-  z-index: 2;
-  width: 100%;
-  margin: 4px 0 0;
-  padding: 4px 0;
-  background: var(--leftpane-bg);
-  border-top: 1px solid var(--border2);
-}
-/* Focus scrolls its target only as far as the scroller's bottom edge, which is now under the
-   pinned button: Tab onto a half-visible row left it covered (measured in Chromium; the button is
-   25px). Every focusable in the body is covered — rows, their buttons and tracker links, the
-   tracker search — except the pinned button itself, which is always in view. Direct-child :has
-   only — the descendant form is slow in Chrome (see panes.css). */
-.ui-section-body:has(> .wi-less) :is(a, button, input, [tabindex]):not(.wi-less) {
-  scroll-margin-bottom: 32px;
 }
 
 .wi-search:disabled {
@@ -146,8 +119,11 @@
 .wi-row:hover {
   background: var(--hover, rgba(127, 127, 127, 0.08));
 }
-/* Done rows are dimmed, not dropped (never silently hide a row the query asked for). */
-.wi-row.done {
+/* One rule for every provider: a completed row dims its title only. Fading the row would wash
+   out the focus ring, hover background, unread dot, state/type cues, started badge and external
+   link (measured: focus ring 6.1:1 -> 2.5:1), and the key, time and meta lines keep their
+   contrast so a finished item can still be found by key. */
+.wi-row--done .wi-title {
   opacity: 0.55;
 }
 
@@ -169,6 +145,81 @@
 /* A merged pull request is finished work, not a muted "closed". */
 .wi-dot.tone-merged {
   color: var(--merged, #a371f7);
+}
+
+.wi-jira-type {
+  inline-size: 16px;
+  justify-content: center;
+  align-items: center;
+}
+.wi-jira-task {
+  color: var(--accent);
+}
+.wi-jira-type.wi-jira-task .codicon {
+  border: 1px solid currentColor;
+  border-radius: 2px;
+  font-size: 11px;
+}
+.wi-jira-bug {
+  color: var(--err);
+}
+.wi-jira-story {
+  color: var(--ok);
+}
+.wi-jira-epic {
+  color: var(--pr-merged);
+}
+.wi-jira-subtask {
+  color: var(--warn);
+}
+.wi-jira-unknown {
+  color: var(--muted);
+}
+.wi-jira-state {
+  align-self: center;
+  flex: 0 0 8px;
+  block-size: 8px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  color: #6e7781;
+  /* The fixed tones are not theme-adaptive, so the mark carries its own light backing and ring:
+     the outline and the half fill then stay distinguishable on any pane background (a dark
+     Slate pane gave #0c66e4 only 2.9:1). */
+  background-color: #fff;
+  box-shadow: 0 0 0 1px #fff;
+}
+.wi-jira-state--other {
+  border-style: dashed;
+}
+.wi-jira-state--in_progress {
+  background: linear-gradient(90deg, currentColor 50%, transparent 50%), #fff;
+}
+.wi-jira-state--done {
+  background: currentColor;
+}
+/* Fixed tones from stateBadge, the same hexes as the detail pill (.wi-dstate), not theme variables. */
+.wi-jira-state.tone-blue {
+  color: #0c66e4;
+}
+.wi-jira-state.tone-green {
+  color: #1f883d;
+}
+.wi-jira-state.tone-grey {
+  color: #6e7781;
+}
+
+.wi-issue-progress {
+  position: relative;
+}
+.wi-issue-progress::after {
+  content: "";
+  position: absolute;
+  inset: 29%;
+  border: 1.5px solid currentColor;
+  border-left-color: transparent;
+  border-bottom-color: transparent;
+  border-radius: 50%;
+  rotate: 45deg;
 }
 
 /* CI / conflict marker on a pull request row, between the title and the age. */
@@ -659,7 +710,7 @@
   border-radius: 6px;
   padding: 6px 8px;
 }
-.wi-qrow.off {
+.wi-qrow.wi-qrow--off {
   opacity: 0.55;
 }
 .wi-qinfo {
@@ -721,7 +772,7 @@
 /* Set flex-direction explicitly. This sits inside `.wi-qform label`, which stacks heading above
    control, so without it the row stacks vertically and the checkbox floats above its label
    (confirmed by rendering). */
-.wi-qchecks .ssm-check {
+.wi-qchecks .wi-qcheck {
   flex-direction: row;
   align-items: baseline;
   gap: 6px;
@@ -787,7 +838,7 @@
   font-size: 11px;
   color: var(--muted);
 }
-.wi-dlive.bad {
+.wi-dlive.wi-dlive--bad {
   color: var(--warn);
 }
 
@@ -926,20 +977,52 @@
 
 /* --- merge (ADR 0061, 2026-10-25 note on #2632) ----------------------------- */
 
-/* The reason beside the footer's Merge button. One line however long the wording: a wrapped note
-   would grow the footer and move the buttons when the live read answers (#2631); the whole text is
-   the element's title. */
+.wi-dmergeinfo {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  overflow-wrap: anywhere;
+}
+.wi-dmergeinfo h4,
+.wi-dmergeinfo p {
+  margin: 0;
+}
+.wi-dmergeinfo h4 {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.wi-dmergeinfo ul {
+  margin: 0;
+  padding-inline-start: 1.25em;
+}
+.wi-dfoot--wrap {
+  flex-wrap: wrap;
+}
+
+/* The reason beside the footer's Merge button. It wraps to at most two lines (the whole text is
+   also the element's title): one line cut a Japanese note down to its first few characters beside
+   four buttons. The footer centres its items so a two-line note never stretches the buttons. */
+.wi-dfoot {
+  align-items: center;
+}
 .wi-dmergewhy {
   flex: 1;
   min-width: 0;
   align-self: center;
   font-size: 11px;
+  line-height: 1.35;
   color: var(--muted);
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
-.wi-dmergewhy.bad {
+.wi-dmergewhy.wi-dmergewhy--bad {
   color: var(--warn);
 }
 /* Keeps Merge's room while the read is in flight, and when the answer says no button. */
@@ -975,7 +1058,7 @@
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
-.wi-row.unread .wi-title {
+.wi-row.is-unread .wi-title {
   font-weight: 600;
 }
 .wi-unread-total {

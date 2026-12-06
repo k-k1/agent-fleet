@@ -88,3 +88,16 @@ func WindowGuess(model string, used int) int {
 	}
 	return 200_000
 }
+
+// CompactAwareWindow is the gauge's window for a session whose CLI compacts at compactAt tokens,
+// below the model's native window. Until the fill passes compactAt that point is all the session
+// can reach before it compacts, so the gauge fills toward it; past it the session evidently did
+// not compact there (it started under another setting, or the CLI's default does not lower the
+// window for its model), and the native window is the ceiling. A compactAt that is unset or not
+// below native leaves native.
+func CompactAwareWindow(native, compactAt, used int) int {
+	if compactAt <= 0 || compactAt >= native || used > compactAt {
+		return native
+	}
+	return compactAt
+}

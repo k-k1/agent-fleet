@@ -49,11 +49,36 @@ func cpMemoDo(method, path string, body []byte) (string, error) {
 		return "", err
 	}
 	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, cpMemoMaxBody+1))
+	if err != nil {
+		return "", fmt.Errorf("CP メモAPI の応答を最後まで読めませんでした: %w", err)
+	}
+	// A body cut at the cap is not an answer: a truncated JSON list shown as a success would hide
+	// the queues after the cut, or hand the operator an instruction that ends mid-sentence.
+	if len(b) > cpMemoMaxBody && resp.StatusCode < 400 {
+		return "", fmt.Errorf("CP メモAPI の応答が上限（%d バイト）を超えたため、途中までしか読めません。切れた内容は使わないでください", cpMemoMaxBody)
+	}
+	if len(b) > cpMemoMaxBody {
+		b = b[:cpMemoMaxBody]
+	}
 	if resp.StatusCode >= 400 {
-		return "", fmt.Errorf("CP メモAPI エラー (%d): %s", resp.StatusCode, string(b))
+		return "", &cpMemoError{Status: resp.StatusCode, Body: string(b)}
 	}
 	return string(b), nil
+}
+
+// cpMemoMaxBody bounds what cpMemoDo reads of one answer.
+const cpMemoMaxBody = 1 << 20
+
+// cpMemoError is a CP memo API answer of 4xx/5xx. It is typed so a tool can turn the CP's error
+// code into a sentence; Error() is the text every caller has always shown.
+type cpMemoError struct {
+	Status int
+	Body   string
+}
+
+func (e *cpMemoError) Error() string {
+	return fmt.Sprintf("CP メモAPI エラー (%d): %s", e.Status, e.Body)
 }
 
 // CPScheduleDo calls the CP's /internal/schedules bridge (cpurl.Request, like cpMemoDo)
@@ -61,9 +86,36 @@ func cpMemoDo(method, path string, body []byte) (string, error) {
 // live in the CP store (docs/log/38), not the local Agent. Mirrors cpMemoDo; both env vars
 // are injected by the CP only when PUBLIC_BASE_URL is set.
 func CPScheduleDo(method, path string, body []byte) (string, error) {
+	status, b, _, err := cpScheduleRequest(method, path, body, 20*time.Second, false)
+	if err != nil {
+		return "", err
+	}
+	if status >= 400 {
+		return "", &CPScheduleError{Status: status, Body: b}
+	}
+	return b, nil
+}
+
+// CPScheduleGet is a GET on the same bridge that hands back the status code itself, for a caller
+// whose contract admits only some answers (a 2xx other than 200 is not one of them), bounded by
+// timeout. err is set when no whole answer arrived: no response, or a body cut off or past the
+// 1 MiB cap, which a caller acting on the answer must not read as one.
+func CPScheduleGet(path string, timeout time.Duration) (int, string, error) {
+	status, b, readErr, err := cpScheduleRequest(http.MethodGet, path, nil, timeout, true)
+	if err == nil {
+		err = readErr
+	}
+	return status, b, err
+}
+
+// cpScheduleRequest makes the call. readErr is the body read's failure, kept apart so CPScheduleDo
+// answers as it always has. overCap reads one byte past the cap to tell a body over it: only a
+// caller that refuses such a body asks, because the extra read waits for a byte (or the end) a CP
+// that stopped sending exactly at the cap never sends.
+func cpScheduleRequest(method, path string, body []byte, timeout time.Duration, overCap bool) (status int, b string, readErr, err error) {
 	base := cpurl.Request()
 	if base == "" || os.Getenv("AF_SCHEDULE_TOKEN") == "" {
-		return "", fmt.Errorf("定時実行機能はこの環境では利用できません（CP の公開URL/トークンが未設定）")
+		return 0, "", nil, fmt.Errorf("定時実行機能はこの環境では利用できません（CP の公開URL/トークンが未設定）")
 	}
 	var rdr io.Reader
 	if body != nil {
@@ -71,22 +123,27 @@ func CPScheduleDo(method, path string, body []byte) (string, error) {
 	}
 	req, err := http.NewRequest(method, base+path, rdr)
 	if err != nil {
-		return "", err
+		return 0, "", nil, err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Authorization", "Bearer "+os.Getenv("AF_SCHEDULE_TOKEN"))
-	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: timeout}).Do(req)
 	if err != nil {
-		return "", err
+		return 0, "", nil, err
 	}
 	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode >= 400 {
-		return "", &CPScheduleError{Status: resp.StatusCode, Body: string(b)}
+	const limit = 1 << 20
+	read := int64(limit)
+	if overCap {
+		read++
 	}
-	return string(b), nil
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, read))
+	if readErr == nil && len(raw) > limit {
+		raw, readErr = raw[:limit], fmt.Errorf("CP answer over %d bytes", limit)
+	}
+	return resp.StatusCode, string(raw), readErr, nil
 }
 
 // CPScheduleError is a CP schedule API answer of 4xx/5xx. It is typed so a caller can tell
@@ -234,7 +291,7 @@ func checkCreateEffort(kind, model, effort string) error {
 		// The default is the CLI's own choice (the user's Claude Code settings, codex's
 		// config), which no catalog row identifies and which may be a hidden or no-effort
 		// model, so no value is known to hold for it.
-		return fmt.Errorf("effort を指定するときは model も list_models から指定してください（既定モデルは CLI 側の設定で決まり、その effort を確かめられないため）")
+		return fmt.Errorf("effort を指定するときは model も list_models から指定してください（デフォルトモデルは CLI 側の設定で決まり、その effort を確かめられないため）")
 	}
 	out, err := agentGET("/agents/" + url.PathEscape(kind) + "/models")
 	if err != nil {
@@ -257,7 +314,7 @@ func checkCreateEffort(kind, model, effort string) error {
 	if len(m.Efforts) == 0 {
 		return fmt.Errorf("%s は effort を指定できません（effort を省略してください）", m.ID)
 	}
-	return fmt.Errorf("effort %q は %s では使えません。使える値: %s（省略するとモデルの既定）", effort, m.ID, strings.Join(m.Efforts, ", "))
+	return fmt.Errorf("effort %q は %s では使えません。使える値: %s（省略するとモデルのデフォルト）", effort, m.ID, strings.Join(m.Efforts, ", "))
 }
 
 // agentCreateSession POSTs /sessions and, crucially, does NOT let a client-side timeout
@@ -385,16 +442,27 @@ func AgentSendToSession(name string, body []byte) (out string, resumed bool, err
 		return out, false, nil
 	}
 	var httpErr *agentHTTPError
-	if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusConflict || !httpErr.hasCode("not_running") {
+	if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusConflict ||
+		!(httpErr.hasCode("not_running") || httpErr.hasCode("session_retired")) {
 		return "", false, err
 	}
-	// The session stopped between the status read and input POST. Apply the same
-	// resume path as an initially stopped session.
+	// The session stopped between the status read and input POST (session_retired: auto-run
+	// stopped it). Apply the same resume path as an initially stopped session, whose /start
+	// decides from the sender's origin whether a retired session may be started.
 	return agentResumeAndSend(name, inputPath, body)
 }
 
 func agentResumeAndSend(name, inputPath string, body []byte) (out string, resumed bool, err error) {
-	if _, err = AgentPOST("/sessions/"+url.PathEscape(name)+"/start", nil); err != nil {
+	startPath := "/sessions/" + url.PathEscape(name) + "/start"
+	// A peer message says who sends it, so the Agent can refuse a start that only an automatic
+	// sender (a plan review's reviewer) asks for on a retired session. Anything else is deliberate.
+	var peer struct {
+		PeerFrom string `json:"peer_from"`
+	}
+	if json.Unmarshal(body, &peer) == nil && peer.PeerFrom != "" {
+		startPath += "?peer_from=" + url.QueryEscape(peer.PeerFrom)
+	}
+	if _, err = AgentPOST(startPath, nil); err != nil {
 		return "", false, fmt.Errorf("停止中セッションの再開に失敗しました: %w", err)
 	}
 	if err = agentWaitSessionReady(name, 30*time.Second, 500*time.Millisecond); err != nil {

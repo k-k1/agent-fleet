@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -11,6 +12,8 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/notice"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
@@ -117,5 +120,244 @@ func TestTurnIdentityAgyMissingNewInputDoesNotExpireIntoCompletion(t *testing.T)
 	DriveState(m, true, false)
 	if st, _ := status.Read(sid); st.State != "idle" || !st.TurnEnd {
 		t.Fatalf("the real end was not recorded: %+v", st)
+	}
+}
+
+func TestTurnIdentityAgyQueueListReportsExecutorFailureWithoutDriveState(t *testing.T) {
+	m, sid, add := agyIdentityFixture(t, "agy_ident_failure")
+	m.QueueDelivery = "delivery1"
+	session.WriteMeta(m)
+	add([][2]int{{0, 14}, {1, 15}}, 1)
+	markSessionWorkingFrom(m.Name, captureTurnMark(m.Name))
+	add([][2]int{{2, 14}, {3, 21}, {4, 17}}, 4)
+
+	dbPath := filepath.Join(paths.GeminiHome(), "antigravity-cli", "conversations", "conv-"+m.Name+".db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	message := "expected pending tool step at index 3, got status CORTEX_STEP_STATUS_CANCELED"
+	details := append(binary.AppendUvarint([]byte{0x12}, uint64(len(message))), message...)
+	payload := append(binary.AppendUvarint([]byte{0x1a}, uint64(len(details))), details...)
+	if _, err := db.Exec(`UPDATE steps SET step_payload=? WHERE idx=4`, payload); err != nil {
+		t.Fatal(err)
+	}
+
+	got := wireSession(m, true)
+	if got.LastTurnEndAt == "" || got.LastTurnEndReason != status.TurnEndReasonFailed {
+		t.Fatalf("end = %q, reason = %q", got.LastTurnEndAt, got.LastTurnEndReason)
+	}
+	if st, _ := status.Read(sid); st.State != "working" {
+		t.Fatalf("queue listing consumed the notification gate: %+v", st)
+	}
+
+	markSessionWorkingFrom(m.Name, captureTurnMark(m.Name))
+	got = wireSession(m, true)
+	if got.LastTurnEndAt != "" || got.LastTurnEndReason != "" {
+		t.Fatalf("new input reused failed turn: end = %q, reason = %q", got.LastTurnEndAt, got.LastTurnEndReason)
+	}
+	add([][2]int{{5, 14}, {6, 15}}, 6)
+	got = wireSession(m, true)
+	if got.LastTurnEndAt == "" || got.LastTurnEndReason != "" {
+		t.Fatalf("new clean turn: end = %q, reason = %q", got.LastTurnEndAt, got.LastTurnEndReason)
+	}
+}
+
+// The newest turn ended on an executor error while the pane still shows an older quota banner: the
+// list keeps idle + turn-failed (what closes the queue run), never limited.
+func TestWireSessionAgyExecutorErrorWinsOverALaggingQuotaBanner(t *testing.T) {
+	m, _, add := agyIdentityFixture(t, "agy_ident_failure_banner")
+	m.QueueDelivery = "delivery1"
+	session.WriteMeta(m)
+	add([][2]int{{0, 14}, {1, 15}}, 1)
+	markSessionWorkingFrom(m.Name, captureTurnMark(m.Name))
+	add([][2]int{{2, 14}, {3, 21}, {4, 17}}, 4)
+
+	dbPath := filepath.Join(paths.GeminiHome(), "antigravity-cli", "conversations", "conv-"+m.Name+".db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	message := "expected pending tool step at index 3, got status CORTEX_STEP_STATUS_CANCELED"
+	details := append(binary.AppendUvarint([]byte{0x12}, uint64(len(message))), message...)
+	payload := append(binary.AppendUvarint([]byte{0x1a}, uint64(len(details))), details...)
+	if _, err := db.Exec(`UPDATE steps SET step_payload=? WHERE idx=4`, payload); err != nil {
+		t.Fatal(err)
+	}
+
+	agyFakePane(t, agyQuotaFrame) // the previous turn's refusal, still on screen
+	got := wireSession(m, true)
+	if got.LastTurnEndAt == "" || got.LastTurnEndReason != status.TurnEndReasonFailed {
+		t.Fatalf("end = %q, reason = %q", got.LastTurnEndAt, got.LastTurnEndReason)
+	}
+	if got.State == agents.StateLimited {
+		t.Fatalf("a stale banner turned a failed turn into limited: %q", got.State)
+	}
+}
+
+func TestAgyQueueFailureNotifiesAfterEveryFailureWithItsObservedText(t *testing.T) {
+	m, sid, add := agyIdentityFixture(t, "agy_queue_failure_notice")
+	m.QueueDelivery = "delivery1"
+	session.WriteMeta(m)
+	add([][2]int{{0, 14}, {1, 15}}, 1)
+	dbPath := filepath.Join(paths.GeminiHome(), "antigravity-cli", "conversations", "conv-"+m.Name+".db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	notified := make(chan struct{}, 2)
+	agents.SetStateNotifierWithTurnEnd(func(sid, prev, state, text, at string) {
+		RecordSessionNotificationWithTurnEnd(sid, prev, state, text, at)
+		notified <- struct{}{}
+	})
+	t.Cleanup(func() { agents.SetStateNotifier(nil) })
+
+	const message = "expected pending tool step at index 3, got status CORTEX_STEP_STATUS_CANCELED"
+	details := append(binary.AppendUvarint([]byte{0x12}, uint64(len(message))), message...)
+	payload := append(binary.AppendUvarint([]byte{0x1a}, uint64(len(details))), details...)
+	for i, last := range []int{4, 7} {
+		markSessionWorkingFrom(m.Name, captureTurnMark(m.Name))
+		add([][2]int{{last - 2, 14}, {last - 1, 21}, {last, 17}}, last)
+		if _, err := db.Exec(`UPDATE steps SET step_payload=? WHERE idx=?`, payload, last); err != nil {
+			t.Fatal(err)
+		}
+		if i == 1 {
+			// This manual continuation fails too. Simulate a later read that
+			// can still see the executor boundary but cannot read the error.
+			list := wireSession(m, true)
+			if list.LastTurnEndReason != status.TurnEndReasonFailed {
+				t.Fatalf("list missed failure before source changed: %+v", list)
+			}
+			if _, err := db.Exec(`UPDATE steps SET step_payload=x'' WHERE idx=?`, last); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if state := DriveState(m, true, false); state != "idle" {
+			t.Fatalf("failure left state %q", state)
+		}
+		select {
+		case <-notified:
+		case <-time.After(3 * time.Second):
+			t.Fatal("failure was not notified")
+		}
+		at, reason := status.LatestTurnEnd(sid)
+		if at == "" || reason != status.TurnEndReasonFailed {
+			t.Fatalf("end = %q, reason = %q", at, reason)
+		}
+		events := notice.List()
+		if len(events) != i+1 {
+			t.Fatalf("notifications after step %d = %+v", last, events)
+		}
+		var found bool
+		for _, event := range events {
+			if event.ID == "turn-failed:"+m.Name+":"+at {
+				found = event.Kind == "turn-failed" && event.Payload["body"] == message
+			}
+		}
+		if !found {
+			t.Fatalf("turn failure absent for %q in %+v", at, events)
+		}
+	}
+}
+
+// agyFakePane puts a tmux on PATH that answers list-panes and capture-pane with the frame, so the
+// agy pane reads see a refused turn without a terminal.
+func agyFakePane(t *testing.T, frame string) {
+	t.Helper()
+	dir := t.TempDir()
+	f := filepath.Join(dir, "frame")
+	if err := os.WriteFile(f, []byte(frame), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\ncase \"$1\" in\nlist-panes) echo '1 %1';;\ncapture-pane) cat " + f + ";;\nesac\n"
+	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+const agyQuotaFrame = "partial answer\nIndividual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h39m46s.\n─────\n> \n─────\n? for shortcuts      Gemini · high\n"
+
+// A queue run whose agy turn was quota-refused reads limited in the list BEFORE the sweep opened an
+// episode, and the same session reads limited after it: the queue closes an idle run as finished
+// and waits on a limited one, so the answer must not depend on which came first. A clean turn, and
+// a session that is not a queue run, stay idle.
+func TestWireSessionAgyQueueRunQuotaRefusalReadsLimitedBeforeTheSweep(t *testing.T) {
+	for _, tc := range []struct {
+		name, frame, delivery, want string
+	}{
+		{"refused queue run", agyQuotaFrame, "d1", agents.StateLimited},
+		{"clean queue run", "done\n─────\n> \n─────\n? for shortcuts      Gemini · high\n", "d1", "idle"},
+		{"refused, not a queue run", agyQuotaFrame, "", "idle"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, sid, add := agyIdentityFixture(t, "agy_quota_list_"+strings.ReplaceAll(tc.name, " ", "_"))
+			m.QueueDelivery = tc.delivery
+			session.WriteMeta(m)
+			add([][2]int{{0, 14}, {1, 15}}, 1)
+			status.Persist(sid, "working")
+			agyFakePane(t, tc.frame)
+			if got := wireSession(m, true).State; got != tc.want {
+				t.Fatalf("state %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A quota refusal the conversation records as an error step main does not call a failure is not a
+// finished run: with the banner on screen the queue run reads limited, not idle.
+func TestWireSessionAgyQuotaErrorStepWithBannerReadsLimited(t *testing.T) {
+	m, _, add := agyIdentityFixture(t, "agy_quota_errstep")
+	m.QueueDelivery = "d1"
+	session.WriteMeta(m)
+	add([][2]int{{0, 14}, {1, 15}}, 1)
+	markSessionWorkingFrom(m.Name, captureTurnMark(m.Name))
+	add([][2]int{{2, 14}, {3, 17}}, 3)
+	dbPath := filepath.Join(paths.GeminiHome(), "antigravity-cli", "conversations", "conv-"+m.Name+".db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	message := "RESOURCE_EXHAUSTED: Individual quota reached. Resets in 1h39m46s."
+	details := append(binary.AppendUvarint([]byte{0x12}, uint64(len(message))), message...)
+	payload := append(binary.AppendUvarint([]byte{0x1a}, uint64(len(details))), details...)
+	if _, err := db.Exec(`UPDATE steps SET step_payload=? WHERE idx=3`, payload); err != nil {
+		t.Fatal(err)
+	}
+	agyFakePane(t, agyQuotaFrame)
+	if got := wireSession(m, true).State; got != agents.StateLimited {
+		t.Fatalf("state %q, want %q", got, agents.StateLimited)
+	}
+}
+
+func TestQueueFailureReasonRequiresTerminalCapability(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, c := range []struct {
+		name     string
+		kind     string
+		driver   string
+		delivery string
+		want     bool
+	}{
+		{"terminal", session.KindAgy, "", "d", true},
+		{"managed", session.KindAgy, session.DriverManaged, "d", false},
+		{"no delivery", session.KindAgy, "", "", false},
+		{"unsupported", session.KindClaude, "", "d", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := session.Meta{Name: "gate-" + strings.ReplaceAll(c.name, " ", "-"), Dir: t.TempDir(), Kind: c.kind, Driver: c.driver, QueueDelivery: c.delivery}
+			sid := session.UUID(m.Dir, m.Name)
+			status.PersistTurnEndReason(sid, "idle", status.TurnEndReasonFailed)
+			got := wireSession(m, false)
+			if (got.LastTurnEndReason == status.TurnEndReasonFailed) != c.want {
+				t.Fatalf("reason = %q, want exposed=%v", got.LastTurnEndReason, c.want)
+			}
+		})
 	}
 }

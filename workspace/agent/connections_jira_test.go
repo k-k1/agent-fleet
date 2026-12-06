@@ -70,6 +70,8 @@ func TestJiraConnectVerifiesBeforeSaving(t *testing.T) {
 	// part is exercised directly here.
 	if _, err := jiraAccount(&secrets.JiraCreds{Site: bad.URL, Email: "a@example.com", Token: "t"}); err == nil {
 		t.Error("bad credentials were accepted")
+	} else if !strings.Contains(err.Error(), "classic") {
+		t.Errorf("token 401 does not point at a classic token: %v", err)
 	}
 	name, err := jiraAccount(&secrets.JiraCreds{Site: ok.URL, Email: "a@example.com", Token: "t"})
 	if err != nil || name != "山田 太郎" {
@@ -290,7 +292,10 @@ func TestJiraStatusConfluenceScopes(t *testing.T) {
 		s    *secrets.Data
 		want any
 	}{
-		{"granted", site("read:jira-work", "search:confluence", "read:page:confluence", "write:page:confluence", "read:space:confluence"), "granted"},
+		{"granted", site("read:jira-work", "search:confluence", "read:page:confluence", "write:page:confluence", "read:space:confluence",
+			"read:content.metadata:confluence", "read:blogpost:confluence", "read:folder:confluence",
+			"write:folder:confluence", "read:hierarchical-content:confluence"), "granted"},
+		{"the earlier three page scopes only: reconnect", site("read:jira-work", "search:confluence", "read:page:confluence", "write:page:confluence", "read:space:confluence"), "outdated"},
 		{"classic only: reconnect", site("read:jira-work", "search:confluence"), "outdated"},
 		{"missing", site("read:jira-work", "offline_access"), "missing"},
 		{"unrecorded", site(), nil},
@@ -313,7 +318,9 @@ func sitesOf(t *testing.T, st map[string]any) []map[string]any {
 func TestJiraStatusDedupesSitesByCloudID(t *testing.T) {
 	rows := []secrets.JiraSite{
 		{CloudID: "cid-1", URL: "https://one.atlassian.net", Name: "One", Scopes: []string{"read:jira-work", "write:page:confluence"}},
-		{CloudID: "cid-1", URL: "https://one.atlassian.net/wiki", Name: "One (Confluence)", Scopes: []string{"read:page:confluence", "read:space:confluence"}},
+		{CloudID: "cid-1", URL: "https://one.atlassian.net/wiki", Name: "One (Confluence)", Scopes: []string{"read:page:confluence", "read:space:confluence",
+			"read:content.metadata:confluence", "read:blogpost:confluence", "read:folder:confluence",
+			"write:folder:confluence", "read:hierarchical-content:confluence"}},
 	}
 	s := &secrets.Data{Jira: &secrets.JiraCreds{AuthKind: "oauth", AccessToken: "at", Expiry: time.Now().Unix() + 3600, CloudID: "cid-1", Site: "https://one.atlassian.net", Sites: rows}}
 	got := sitesOf(t, jiraStatus(s))
@@ -450,5 +457,27 @@ func TestJiraPutSiteDuringConcurrentWrites(t *testing.T) {
 				t.Errorf("site URL = %q, want the stored row's %q", s.Jira.Site, want)
 			}
 		})
+	}
+}
+
+// The classic-token advice belongs to the token path only: an OAuth 401/403 must not tell the
+// member to create a classic API token.
+func TestJiraRejectionHintByAuthKind(t *testing.T) {
+	for _, st := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(st)
+		}))
+		_, err := jiraAccount(&secrets.JiraCreds{Site: srv.URL, Email: "a@example.com", Token: "t"})
+		if err == nil || !strings.Contains(err.Error(), "classic") {
+			t.Errorf("token %d: %v", st, err)
+		}
+		old := jirax.CloudAPIBase
+		jirax.CloudAPIBase = srv.URL
+		_, err = jiraAccount(&secrets.JiraCreds{AuthKind: "oauth", CloudID: "c1", AccessToken: "a"})
+		jirax.CloudAPIBase = old
+		if err == nil || strings.Contains(err.Error(), "classic") {
+			t.Errorf("oauth %d: %v", st, err)
+		}
+		srv.Close()
 	}
 }

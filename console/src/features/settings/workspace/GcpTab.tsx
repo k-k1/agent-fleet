@@ -6,9 +6,10 @@
 // The profile name (gcloud configuration af-<name>) is the CP's: this page shows `name` and
 // `conflict` as the API returns them and never derives them, so it cannot disagree with what
 // the workspace receives.
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useCallback, useEffect, useState } from "react";
 import type { ChangeEvent } from "react";
-import { api } from "../../../core/api/client.ts";
+import { getGcpLoginStates, listGcpProfileRows } from "./workspaceApi.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useConfirm } from "../../../ui/ConfirmProvider.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
@@ -67,7 +68,7 @@ export function GcpTab() {
   const [loginFor, setLoginFor] = useState<{ profile: GcpLoginProfile; force: boolean } | null>(null);
   const [states, setStates] = useState<Record<string, { state: string; account: string }>>({});
   const loadStates = useCallback(() => {
-    api("api/gcp-login/profiles")
+    getGcpLoginStates()
       .then((d) => {
         // No prototype: a profile named "__proto__" would otherwise set it instead of a key.
         const m: Record<string, { state: string; account: string }> = Object.create(null);
@@ -84,13 +85,13 @@ export function GcpTab() {
   // A failed GET keeps the last list (null if none ever loaded) and says so, as SsmTab does:
   // replacing it with [] would close an open edit form as if its row had been deleted.
   const reload = useCallback(() => {
-    api("api/gcp/profiles")
+    listGcpProfileRows()
       .then((d) => {
         if (!Array.isArray(d)) throw new Error(d?.error?.message || "unexpected response");
         setProfiles(d);
         setLoadErr("");
       })
-      .catch((e: any) => setLoadErr(String(e?.message || e)));
+      .catch((e: unknown) => setLoadErr(String((e as Error | undefined)?.message || e)));
   }, []);
   useEffect(reload, [reload]);
 
@@ -173,7 +174,7 @@ export function GcpTab() {
       <fieldset className="ssm-fieldset" disabled={busy}>
         <FieldGroup>
           <Field label={tr("gcp.f_label")} req hint={tr("gcp.f_label_hint")}>
-            <input className="cinput" placeholder="prod" value={f.label} onChange={set("label")} autoFocus />
+            <input {...NO_AUTOFILL} className="cinput" placeholder="prod" value={f.label} onChange={set("label")} autoFocus />
           </Field>
           <Field label={tr("gcp.f_login_method")} hint={tr("gcp.f_login_method_hint")}>
             <select className="cinput" value="google" disabled>
@@ -181,16 +182,16 @@ export function GcpTab() {
             </select>
           </Field>
           <Field label={tr("gcp.f_project")} req hint={tr("gcp.f_project_hint")}>
-            <input className="cinput" placeholder="my-project-123" value={f.project} onChange={set("project")} />
+            <input {...NO_AUTOFILL} className="cinput" placeholder="my-project-123" value={f.project} onChange={set("project")} />
           </Field>
           <Field label={tr("gcp.f_quota_project")} hint={tr("gcp.f_quota_project_hint")}>
-            <input className="cinput" placeholder={f.project.trim() || "my-project-123"} value={f.quotaProject} onChange={set("quotaProject")} />
+            <input {...NO_AUTOFILL} className="cinput" placeholder={f.project.trim() || "my-project-123"} value={f.quotaProject} onChange={set("quotaProject")} />
           </Field>
           <Field label={tr("gcp.f_account")} hint={tr("gcp.f_account_hint")}>
-            <input className="cinput" placeholder="you@example.com" value={f.account} onChange={set("account")} />
+            <input autoComplete="email" className="cinput" placeholder="you@example.com" value={f.account} onChange={set("account")} />
           </Field>
           <Field label={tr("gcp.f_impersonate")} wide hint={tr("gcp.f_impersonate_hint")}>
-            <input
+            <input {...NO_AUTOFILL}
               className="cinput"
               placeholder="deployer@my-project-123.iam.gserviceaccount.com"
               value={f.impersonateServiceAccount}

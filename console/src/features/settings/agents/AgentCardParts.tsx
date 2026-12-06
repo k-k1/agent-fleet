@@ -1,3 +1,4 @@
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import type { ReactNode } from "react";
 import { useContext, useState } from "react";
 import { ConnChecking } from "../parts/providerCard.tsx";
@@ -7,7 +8,7 @@ import { useT } from "../../../lib/i18n/index.ts";
 import { agentLaunchDefault, useSettings, setSettings, streamReplies, ASSISTANT_RECOMMENDED_MODEL, CLAUDE_MODELS, type StreamRepliesMode } from "../../../lib/settings.ts";
 import { useAutoConcreteModel, useEffortOptions, useModelOptions, type ModelOption } from "../../../lib/agentModels.ts";
 import { modelMatchesHidden } from "../../../lib/modelDeny.ts";
-import { CLAUDE_CUSTOM_MODEL_PLACEHOLDER } from "../../../lib/modelFallbacks.ts";
+import { CLAUDE_CUSTOM_MODEL_PLACEHOLDER } from "./modelFallbacks.ts";
 import { forgetHiddenRepoModels } from "../../../lib/repoLast.ts";
 import { agentOf, nonPlanModeLabel } from "../../../agents/registry.ts";
 import { Choice, OnOff, Select } from "../parts/controls.tsx";
@@ -20,7 +21,8 @@ export type LoginFlow = { url: string; flow_id: string };
 
 /** A device-code sign-in in flight: adds the status line, plus the code (`user_code`; opencode
  *  keeps it in `code`) and opencode's `instructions` when the provider sends them. */
-export type DeviceFlow = LoginFlow & { status: string; user_code?: string; code?: string; instructions?: string };
+// ended: the flow is over (expired, failed) and nothing is being waited for.
+export type DeviceFlow = LoginFlow & { status: string; user_code?: string; code?: string; instructions?: string; ended?: boolean };
 
 // CardSettings: the per-agent behavior-settings disclosure. Its body is the client launch
 // defaults (always usable) + any container-backed toggles the card passes.
@@ -112,7 +114,7 @@ export function LaunchDefaults({ kind }: { kind: "claude" | "codex" | "cursor" |
   const desc = agentOf(kind);
   const row = agentLaunchDefault(s, kind);
   const models = useModelOptions(kind) || [["", tr("common.default")]] as [string, string][];
-  const efforts = useEffortOptions(kind, row.model);
+  const efforts = useEffortOptions(kind, row.model, desc.launchEffortUsesSettings ? tr("agents.effort_unspecified") : undefined);
   const update = (patch: Partial<typeof row>) => {
     const next = { ...row, ...patch };
     setSettings({
@@ -232,7 +234,7 @@ function ClaudeCustomModelsRow() {
           </div>
         )}
         <div className="ui-field-row">
-          <input
+          <input {...NO_AUTOFILL}
             className="ds-select"
             value={value}
             onChange={(e) => setValue(e.target.value)}

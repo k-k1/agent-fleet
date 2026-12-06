@@ -1,3 +1,4 @@
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { useEffect, useState } from "react";
 import { api } from "../../core/api/client.ts";
 import { listBrowserAttachments } from "../../features/browser/attachmentService.ts";
@@ -126,7 +127,7 @@ export function usePortPreview(
       <div className="pv-section">
         <label className="pv-label">{tr("wsbar.preview.port_label")}</label>
         <div className="pv-row">
-          <input
+          <input {...NO_AUTOFILL}
             className="preview-port"
             type="number"
             min="1"
@@ -141,7 +142,7 @@ export function usePortPreview(
             }}
             title={tr("wsbar.preview.port_hint")}
           />
-          <input
+          <input {...NO_AUTOFILL}
             className="preview-path"
             value={previewPath}
             onChange={(e) => setPreviewPath(e.target.value)}

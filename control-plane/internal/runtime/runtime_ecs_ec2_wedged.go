@@ -53,11 +53,14 @@ type SlotWedged struct {
 	// Since is when the sweeper first saw the slot wedged; the episode was reported once it
 	// had lasted wedgedAfter.
 	Since time.Time
-	// Signal is what the reporting pass saw: wedgedSignalStopping or wedgedSignalProbeFailed.
+	// Signal is what the reporting pass saw: wedgedSignalStopping, wedgedSignalProbeFailed,
+	// or homeSignalNotMounted for the re-mount of a home after its slot rebooted.
 	Signal string
 	// Action is "" for the detection of an episode, "released" when the release took the home
 	// off the slot, or "blocked" when it could not (Reason says why where it is known).
-	// Since is then when the release began, not when the slot was first seen wedged.
+	// Since is then when the release began, not when the slot was first seen wedged. With
+	// homeSignalNotMounted it is homeActionRemounted or homeActionRemountFailed (Reason), and
+	// Since is when the re-mount was sent.
 	Action, Reason string
 }
 

@@ -65,6 +65,7 @@ type Root struct {
 const (
 	CatSource      = "source"      // working copies: tracked and untracked files, git data
 	CatRegenerable = "regenerable" // build output inside working copies
+	CatSpaces      = "spaces"      // ~/spaces: the member's own work, kept by Recreate (ADR 0142)
 	CatToolCache   = "tool_cache"  // package-manager and build-tool caches
 	CatTools       = "tools"       // installed runtimes, JDKs, CLIs
 	CatAfWork      = "af_work"     // ~/.af-work
@@ -74,7 +75,7 @@ const (
 )
 
 var categoryOrder = []string{
-	CatSource, CatRegenerable, CatToolCache, CatTools,
+	CatSource, CatRegenerable, CatSpaces, CatToolCache, CatTools,
 	CatAfWork, CatTrash, CatAgent, CatOther,
 }
 
@@ -234,7 +235,18 @@ func newWalker(cfg Config, tracked map[string]map[string]bool, scanned *atomic.I
 	// from one walk to the next with map order.
 	w.roots = make(map[string]Root, len(cfg.Roots))
 	for _, dir := range slices.Sorted(maps.Keys(cfg.Roots)) {
-		if k := w.resolve(cfg.Home, dir); w.roots[k] == (Root{}) {
+		k := w.resolve(cfg.Home, dir)
+		// A root reached by a link into the working copies or ~/.af-work (~/spaces -> a copy's
+		// folder) must not carve its target out of them: the deepest root wins, so those bytes
+		// would leave "Working copies" for the link's category, and an af-work folder's would be
+		// counted as that category's orphans. They keep their classification. A root that is
+		// written under those folders (a cache directory inside a working copy, or ~/repos
+		// itself, or a path that names the link's target directly, so k == dir) is a real place
+		// there, whether or not ~/repos is a link, and stays.
+		if k != dir && !within(dir, cfg.Repos) && !within(dir, cfg.AfWork) && (within(k, w.repos) || within(k, w.afWork)) {
+			continue
+		}
+		if w.roots[k] == (Root{}) {
 			w.roots[k] = cfg.Roots[dir]
 		}
 	}
@@ -331,6 +343,11 @@ func (w *walker) resolve(home, dir string) string {
 	}
 	// The walk starts at home as given; map the target back under it.
 	return filepath.Join(home, real[len(realHome):])
+}
+
+// within reports whether p is root or lies under it. An empty root contains nothing.
+func within(p, root string) bool {
+	return root != "" && (p == root || strings.HasPrefix(p, root+string(filepath.Separator)))
 }
 
 // walk visits dir's entries; dir itself has been counted by the caller.

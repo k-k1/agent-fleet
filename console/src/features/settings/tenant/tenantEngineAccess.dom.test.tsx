@@ -70,10 +70,10 @@ afterEach(() => {
 describe("tenant engine access", () => {
   it("shows the mode per role and each member's ticks", async () => {
     await mount();
-    expect(seg("llm", "許可したメンバーだけ").className).toContain("active");
-    expect(seg("llm", "メンバー全員").className).not.toContain("active");
+    expect(seg("llm", "許可したメンバーだけ").className).toContain("seg-btn--active");
+    expect(seg("llm", "メンバー全員").className).not.toContain("seg-btn--active");
     // Positive control on the other role: an open role has the other button active.
-    expect(seg("image", "メンバー全員").className).toContain("active");
+    expect(seg("image", "メンバー全員").className).toContain("seg-btn--active");
     expect(tick("alice チャット（llm）").checked).toBe(true);
     expect(tick("bob チャット（llm）").checked).toBe(false);
   });
@@ -103,7 +103,7 @@ describe("tenant engine access", () => {
     expect(seg("llm", "メンバー全員").disabled).toBe(false);
     expect(seg("image", "許可したメンバーだけ").disabled).toBe(true);
     expect(tick("bob 画像生成（image）").disabled).toBe(true);
-    expect(group("image").textContent).toContain("配備管理者");
+    expect(group("image").textContent).toContain("デプロイメント管理者");
   });
 });
 

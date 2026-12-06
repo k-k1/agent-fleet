@@ -9,7 +9,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
+	"time"
 )
 
 // LimitObservation is one quota unit's last real observation. Times are RFC3339 UTC with
@@ -20,6 +22,11 @@ type LimitObservation struct {
 	ResetsAt                        string
 	WindowMins                      int
 	ObservedAt, ReceivedAt, Source  string
+	// ResetApprox says ResetsAt was derived from a coarse source (agy's TUI), which widens the
+	// tolerance of the history's window matching. History says the observation carries its own
+	// per-window time and account attribution and may be appended to the history. The current
+	// value is stored either way.
+	ResetApprox, History bool
 }
 
 // LimitSessionStates is the reaper's last read of a member's session limit states. States is
@@ -56,6 +63,19 @@ type LimitBoardStore interface {
 	// LimitBoardEnabled is the tenant switch. No row means on.
 	LimitBoardEnabled(ctx context.Context, tenantID string) (bool, error)
 	SetLimitBoardEnabled(ctx context.Context, tenantID string, enabled bool, at string) error
+	// PruneLimitHistory deletes at most limit runs whose last observation is before the cutoff
+	// (RFC3339 UTC seconds) and returns how many.
+	PruneLimitHistory(ctx context.Context, before string, limit int) (int, error)
+	// ListLimitHistory returns the runs of one (membership, kind) that overlap [from, to], oldest
+	// first per series. See LimitHistoryQuery for the caps.
+	ListLimitHistory(ctx context.Context, q LimitHistoryQuery) (LimitHistory, error)
+	// LimitPeriod is the tenant's collection period, which grows with every off to on switch.
+	LimitPeriod(ctx context.Context, tenantID string) (int, error)
+	// Put/DeleteLimitSeriesLabel write a member's nickname for one account line, only while the
+	// board is on (ok=false: off, or the membership is gone). The key is LimitSeriesKey.
+	PutLimitSeriesLabel(ctx context.Context, membershipID, kind, key, nickname, at string, maxPerKind int) (ok bool, err error)
+	DeleteLimitSeriesLabel(ctx context.Context, membershipID, kind, key string) (ok bool, err error)
+	ListLimitSeriesLabels(ctx context.Context, membershipID, kind string) (map[string]string, error)
 	// ListMembersByTenantPage is the board's roster: active members ordered by user key,
 	// starting after the given key, at most limit rows.
 	ListMembersByTenantPage(ctx context.Context, tenantID, afterUserKey string, limit int) ([]MemberInfo, error)
@@ -67,25 +87,67 @@ func (s *SQL) RecordLimitObservations(ctx context.Context, membershipID, kind, e
 		return false, err
 	}
 	defer tx.Rollback()
+	// Lock order, the same on every path: the tenant row (shared), the membership row (shared),
+	// then the (membership, kind) epoch row. SetLimitBoardEnabled takes the tenant row exclusively, so a switch and a write
+	// never interleave. Every read below runs on tx: on SQLite there is one connection, and a
+	// read on the pool would wait for this very transaction.
+	var tenantID string
+	if err := tx.QueryRowContext(ctx, `SELECT tenant_id FROM membership WHERE id=?`, membershipID).Scan(&tenantID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	// Tenant row (shared), then the membership row (shared), then the epoch row: the order of the
+	// MCP OAuth grant and PAT issue, of a tenant delete, and of the memo transactions that
+	// switch on the tenant (MemoTxSwitch). A delete that committed while this waited leaves no
+	// row, and nothing is written.
+	sw, err := s.lockLimitSwitch(ctx, tx, tenantID, false)
+	if errors.Is(err, errLimitTenantGone) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := s.lockLimitMembership(ctx, tx, membershipID); errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	if s.afterLimitTenantLock != nil {
+		s.afterLimitTenantLock()
+	}
+	// The switch is read again here, under the lock: a caller's earlier read of "on" can be
+	// overtaken by an "off" that committed since.
+	if !sw.Enabled {
+		return false, nil
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO limit_epoch(membership_id, kind, epoch, epoch_since, changed_at) VALUES(?,?,?,?,?)
 		ON CONFLICT(membership_id, kind) DO NOTHING`, membershipID, kind, epoch, epochSince, at); err != nil {
 		return false, err
 	}
-	// The generation (epoch_since) is what orders logins, not the epoch: the epoch is an HMAC of
-	// the account, so signing back in to A after B brings back A's epoch with a later
-	// generation. Only a strictly later generation replaces the stored one, and the UPDATE takes
-	// the row lock, so racing switches serialise here and the SELECT below sees the winner.
-	res, err := tx.ExecContext(ctx, `UPDATE limit_epoch SET epoch=?, epoch_since=?, changed_at=?
-		WHERE membership_id=? AND kind=? AND epoch_since < ?`,
-		epoch, epochSince, at, membershipID, kind, epochSince)
-	if err != nil {
-		return false, err
+	// The row lock serialises every writer of this (membership, kind), same generation or not.
+	// Without it two same-generation writers only meet at the observation upserts and the
+	// history append would read the same tail twice.
+	lock := ""
+	if s.dialect == "postgres" {
+		lock = " FOR UPDATE"
 	}
-	switched, _ := res.RowsAffected()
 	var curEpoch, curSince string
-	if err := tx.QueryRowContext(ctx, `SELECT epoch, epoch_since FROM limit_epoch WHERE membership_id=? AND kind=?`,
+	if err := tx.QueryRowContext(ctx, `SELECT epoch, epoch_since FROM limit_epoch WHERE membership_id=? AND kind=?`+lock,
 		membershipID, kind).Scan(&curEpoch, &curSince); err != nil {
 		return false, err
+	}
+	// The generation (epoch_since) is what orders logins, not the epoch: the epoch is an HMAC of
+	// the account, so signing back in to A after B brings back A's epoch with a later
+	// generation. Only a strictly later generation replaces the stored one.
+	switched := false
+	if curSince < epochSince {
+		if _, err := tx.ExecContext(ctx, `UPDATE limit_epoch SET epoch=?, epoch_since=?, changed_at=?
+			WHERE membership_id=? AND kind=?`, epoch, epochSince, at, membershipID, kind); err != nil {
+			return false, err
+		}
+		curEpoch, curSince, switched = epoch, epochSince, true
 	}
 	// Observations are taken only from the current generation itself. A report from an older
 	// login of the same account carries the same epoch, and must still be refused: it would
@@ -93,9 +155,9 @@ func (s *SQL) RecordLimitObservations(ctx context.Context, membershipID, kind, e
 	if curEpoch != epoch || curSince != epochSince {
 		return false, nil
 	}
-	if switched > 0 {
+	if switched {
 		// A new generation, of another account or the same one: everything stored for the
-		// kind belongs to an older login.
+		// kind belongs to an older login. The history is not touched.
 		if _, err := tx.ExecContext(ctx, `DELETE FROM limit_observation WHERE membership_id=? AND kind=?`,
 			membershipID, kind); err != nil {
 			return false, err
@@ -113,7 +175,73 @@ func (s *SQL) RecordLimitObservations(ctx context.Context, membershipID, kind, e
 			return false, err
 		}
 	}
+	if err := s.appendLimitHistory(ctx, tx, membershipID, kind, epoch, epochSince, at, sw, obs); err != nil {
+		return false, err
+	}
 	return true, tx.Commit()
+}
+
+// limitSwitch is the tenant switch as read under the tenant row lock. No row means on, period 0.
+type limitSwitch struct {
+	Enabled   bool
+	ResumedAt string
+	Period    int
+}
+
+// errLimitTenantGone: the tenant row is gone (a tenant delete committed while the caller waited).
+var errLimitTenantGone = errors.New("limit board: tenant is gone")
+
+// lockLimitSwitch locks the tenant row (shared, or exclusive when write) and reads the switch.
+// SQLite has no row locks: its single connection already serialises every transaction.
+func (s *SQL) lockLimitSwitch(ctx context.Context, tx *sqlTx, tenantID string, write bool) (limitSwitch, error) {
+	lock := ""
+	if s.dialect == "postgres" {
+		lock = " FOR SHARE"
+		if write {
+			// NO KEY UPDATE conflicts with the shared lock of the limit writes and with every
+			// tenant UPDATE, but lets the foreign-key check of a child insert (a session share
+			// or an inbox attachment share, which lock their membership first) through.
+			lock = " FOR NO KEY UPDATE"
+		}
+	}
+	var one int
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM tenant WHERE id=?`+lock, tenantID).Scan(&one); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return limitSwitch{}, errLimitTenantGone
+		}
+		return limitSwitch{}, err
+	}
+	sw := limitSwitch{Enabled: true}
+	var enabled int
+	err := tx.QueryRowContext(ctx, `SELECT enabled, resumed_at, period FROM limit_board_tenant WHERE tenant_id=?`, tenantID).
+		Scan(&enabled, &sw.ResumedAt, &sw.Period)
+	if errors.Is(err, sql.ErrNoRows) {
+		return sw, nil
+	}
+	sw.Enabled = enabled != 0
+	return sw, err
+}
+
+// lockLimitMembership takes the membership row shared on Postgres (it conflicts with the
+// status=status update a membership delete starts with). ErrNoRows: the membership is gone or no
+// longer active: a removal keeps the row and flips its status, so a write that committed after
+// that must not pass.
+func (s *SQL) lockLimitMembership(ctx context.Context, tx *sqlTx, membershipID string) error {
+	return s.lockLimitMembershipAs(ctx, tx, membershipID, false)
+}
+
+// lockLimitMembershipAs is lockLimitMembership with the lock strength chosen: exclusive also
+// serialises the writers of one membership's own rows against each other (nickname count caps).
+func (s *SQL) lockLimitMembershipAs(ctx context.Context, tx *sqlTx, membershipID string, exclusive bool) error {
+	lock := ""
+	if s.dialect == "postgres" {
+		lock = " FOR SHARE"
+		if exclusive {
+			lock = " FOR NO KEY UPDATE"
+		}
+	}
+	var one int
+	return tx.QueryRowContext(ctx, `SELECT 1 FROM membership WHERE id=? AND status='active'`+lock, membershipID).Scan(&one)
 }
 
 // inList renders "?,?,…" for n arguments.
@@ -264,10 +392,43 @@ func (s *SQL) LimitBoardEnabled(ctx context.Context, tenantID string) (bool, err
 }
 
 func (s *SQL) SetLimitBoardEnabled(ctx context.Context, tenantID string, enabled bool, at string) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO limit_board_tenant(tenant_id, enabled, updated_at) VALUES(?,?,?)
-		ON CONFLICT(tenant_id) DO UPDATE SET enabled=excluded.enabled, updated_at=excluded.updated_at`,
-		tenantID, b2i(enabled), at)
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// The tenant row is locked for update first, so the switch and RecordLimitObservations (which
+	// hold it shared) never interleave, the first "off" with no limit_board_tenant row included.
+	sw, err := s.lockLimitSwitch(ctx, tx, tenantID, true)
+	if err != nil {
+		return err
+	}
+	resumed, period := sw.ResumedAt, sw.Period
+	if enabled && !sw.Enabled {
+		// An actual off to on. The instant is read here, after the lock is held, and committed
+		// with the switch: a caller's earlier timestamp could be older than a write that
+		// slipped in before the lock. A PUT that changes nothing moves neither value.
+		resumed = s.limitClock().UTC().Format(limitResumedLayout)
+		period++
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO limit_board_tenant(tenant_id, enabled, updated_at, resumed_at, period) VALUES(?,?,?,?,?)
+		ON CONFLICT(tenant_id) DO UPDATE SET enabled=excluded.enabled, updated_at=excluded.updated_at,
+			resumed_at=excluded.resumed_at, period=excluded.period`,
+		tenantID, b2i(enabled), at, resumed, period); err != nil {
+		return err
+	}
+	if s.beforeLimitSwitchCommit != nil {
+		s.beforeLimitSwitchCommit()
+	}
+	return tx.Commit()
+}
+
+// limitClock is the CP clock for resumed_at; a test replaces it through limitNow.
+func (s *SQL) limitClock() time.Time {
+	if s.limitNow != nil {
+		return s.limitNow()
+	}
+	return time.Now()
 }
 
 func (s *SQL) ListMembersByTenantPage(ctx context.Context, tenantID, afterUserKey string, limit int) ([]MemberInfo, error) {

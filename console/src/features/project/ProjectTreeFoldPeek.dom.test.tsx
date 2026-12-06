@@ -90,8 +90,12 @@ describe("folded node summary", () => {
     });
     await render();
     expect(peekText()).toBe("new");
-    expect(nodeHead("af")?.querySelector(".repo-peek.stopped")).toBeNull();
+    expect(nodeHead("af")?.querySelector(".repo-peek.repo-peek--stopped")).toBeNull();
     expect(badge()?.title).toContain("mid\nold");
+    // A folded row that has something to unfold says so, and owns nothing while folded.
+    const row = nodeHead("af")!.querySelector("[data-rail-repo]")!;
+    expect(row.getAttribute("aria-expanded")).toBe("false");
+    expect(row.getAttribute("aria-owns")).toBeNull();
   });
 
   it("lists descendants' live sessions too, so the names add up to the badge", async () => {
@@ -128,7 +132,7 @@ describe("folded node summary", () => {
     });
     await render();
     expect(peekText()).toBe("newer");
-    expect(nodeHead("af")?.querySelector(".repo-peek.stopped")).not.toBeNull();
+    expect(nodeHead("af")?.querySelector(".repo-peek.repo-peek--stopped")).not.toBeNull();
   });
 
   it("shows nothing for a node whose only live session is a descendant's", async () => {

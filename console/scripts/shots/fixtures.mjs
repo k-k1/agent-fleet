@@ -13,6 +13,7 @@
 // pane rather than failing loudly.
 
 import { createHash } from "node:crypto";
+import fs from "node:fs";
 
 const L = (locale, ja, en) => (locale === "ja" ? ja : en);
 
@@ -159,6 +160,66 @@ export function sessions(locale) {
       createdAt: ago(320),
     },
   ];
+}
+
+// The Active view's guide shot (SHOT_ACTIVE_GUIDE): the default sessions plus a session in a
+// space and sessions from two auto-run queues, so the view shows ordinary headings followed
+// by the folded queue headings.
+export function sessionsActiveGuide(locale) {
+  return [
+    ...sessions(locale),
+    {
+      name: "ss7nq3d",
+      kind: "claude",
+      driver: "tui",
+      title: L(locale, "旅行プランのメモ", "Trip planning notes"),
+      repo: "",
+      dir: "~/spaces/trip-notes",
+      path: "/home/dev/spaces/trip-notes",
+      space: "trip-notes",
+      state: "working",
+      alive: true,
+      model: "claude-opus-5-5",
+      createdAt: ago(12),
+    },
+    {
+      name: "sq4mt9c",
+      kind: "claude",
+      driver: "managed",
+      title: L(locale, "依存パッケージの更新", "Dependency updates"),
+      repo: "webshop",
+      dir: "~/repos/webshop",
+      path: "/home/dev/repos/webshop",
+      state: "working",
+      alive: true,
+      model: "claude-sonnet-5-5",
+      origin: "queue",
+      queueCategoryId: "shot-active-deps",
+      createdAt: ago(9),
+    },
+    {
+      name: "sq7pd6f",
+      kind: "codex",
+      title: L(locale, "回帰テスト", "Regression tests"),
+      repo: "webshop",
+      state: "working",
+      alive: true,
+      origin: "queue",
+      queueCategoryId: "shot-active-tests",
+      createdAt: ago(7),
+    },
+  ];
+}
+
+export function queuesActiveGuide(locale) {
+  return { tenantEnabled: true, queues: [
+    { categoryId: "shot-active-deps", repo: "webshop", category: L(locale, "依存更新", "Deps"), categoryPosition: 0 },
+    { categoryId: "shot-active-tests", repo: "webshop", category: L(locale, "テスト", "Tests"), categoryPosition: 1 },
+  ] };
+}
+
+export function spacesActiveGuide(locale) {
+  return [{ folder: "trip-notes", name: L(locale, "旅行プラン", "Trip planning"), dir: "~/spaces/trip-notes", createdAt: ago(300) }];
 }
 
 // The sessions guide's budget page (SHOT_SESSIONS_GUIDE): the stopped opencode session was
@@ -2393,6 +2454,17 @@ export function memoryGuideLint(locale, scope) {
         { term: "cart session v1", kind: "superseded-adr", evidence: "ADR 12: Status: Superseded by ADR 31", memories: ["cart-session-cookie"] },
       ],
     },
+    // One memory superseded by a repository document whose file was renamed since.
+    documents: {
+      checked: 2,
+      findings: [
+        {
+          memory: "release-branch-naming", revision: 2, problem: "renamed", path: "docs/release-process.md", headingFound: true,
+          commit: "9d3e7a1c5b20",
+          target: { repo: "github.com/example/webshop", path: "docs/releases.md", heading: "Branch naming", commit: "4f2a9c1e8b37" },
+        },
+      ],
+    },
   };
 }
 // The tidy-up ran 5 hours ago (one a day, after 15 idle minutes), queued two proposals and left one
@@ -2508,12 +2580,17 @@ export function galleryTree(p) {
   return null;
 }
 
-// The status a current Agent sends, for the Agents tab's provider order: the deployment's engine
+// The status a current Agent sends, for the Image generation page's provider order: the deployment's engine
 // row marked as such, then the two CLI routes.
 export function imagegenStatusLive(locale) {
   const st = imagegenStatus(locale);
+  // The Image generation page draws its provider order only from a policy-filtered answer
+  // (orderFiltered), so the fixture carries the order and the declared rows' kinds.
   return {
     ...st,
+    order: ["comfy", "agy", "codex"],
+    orderFiltered: true,
+    orderKinds: { comfy: "comfy" },
     providers: [
       ...st.providers.map((p) => ({ ...p, kind: "comfy", fleet: true })),
       { id: "codex", kind: "codex", fleet: false, models: [] },
@@ -2892,6 +2969,90 @@ export function chatPagesMemos(locale) {
     m("m2", "webshop", ja ? "決済" : "Checkout", ja ? "0 円注文のログを Sentry に出す" : "Log zero-total orders to Sentry", 2),
     m("m4", "webshop", "", ja ? "トップページの読み込みが遅い気がする" : "The top page feels slow to load", 3),
     m("m3", "payments-api", ja ? "返金" : "Refunds", ja ? "返金の冪等キーを再設計" : "Redesign the refund idempotency key", 4),
+  ];
+}
+
+// ---- user guide: memo auto-run (SHOT_AUTORUN_GUIDE in server.mjs) ----
+// One webshop category with auto-run settings: memos you wrote waiting to run, two a session
+// added waiting for approval, and a sent one; plus the settings and a run history. Shapes follow
+// console/src/types/memo.ts (Memo, MemoCategory, MemoQueue, MemoDelivery).
+export function autorunMemos(locale) {
+  const ja = locale === "ja";
+  const cat = ja ? "決済" : "Checkout";
+  const m = (id, body, pos, extra) => ({
+    id, repo: "webshop", category: cat, kind: "text", body, refPath: "", position: pos,
+    createdAt: ago(pos * 30 + 40), sentAt: "", ...extra,
+  });
+  const mine = { provenance: "member", state: "pending", contentHash: "h-mine" };
+  const held = (hash) => ({ provenance: "workspace", producer: "cart-ui", state: "held", contentHash: hash });
+  return [
+    m("m1", ja ? "クーポン併用時の税計算を確認する" : "Check tax when coupons stack", 1, mine),
+    m("m2", ja ? "0 円注文のログを Sentry に出す" : "Log zero-total orders to Sentry", 2, mine),
+    m("m6", ja ? "0 円注文の経路に単体テストを足す" : "Add a unit test for the zero-total order path", 3, held("h-held-1")),
+    m("m7", ja ? "クーポン計算の端数処理を直す" : "Fix the rounding in the coupon calculation", 4, held("h-held-2")),
+    m("m5", ja ? "注文確認メールの件名を揃える" : "Align the order confirmation email subject", 5, {
+      provenance: "member", state: "delivered", sentAt: ago(300), contentHash: "h-sent",
+    }),
+    { id: "m3", repo: "payments-api", category: ja ? "返金" : "Refunds", kind: "text", body: ja ? "返金の冪等キーを再設計" : "Redesign the refund idempotency key", refPath: "", position: 6, createdAt: ago(220), sentAt: "" },
+  ];
+}
+export function autorunCategories(locale) {
+  const ja = locale === "ja";
+  return [
+    { id: "k1", repo: "webshop", name: ja ? "決済" : "Checkout", position: 1, createdAt: ago(9000), queue: true },
+    { id: "k2", repo: "payments-api", name: ja ? "返金" : "Refunds", position: 2, createdAt: ago(9000) },
+  ];
+}
+// variant: "" the plain category; "waiting" outside its time window with the next start; "paused" after
+// two failed runs; "norep" with a workspace whose Agent is too old to report.
+export function autorunQueues(locale, variant = "") {
+  const ja = locale === "ja";
+  const q = autorunQueuesBase(ja);
+  const row = q.queues[0];
+  if (variant === "waiting") {
+    // The next 22:00 in Asia/Tokyo (13:00 UTC) after now, the way the Control Plane's `until` is.
+    const next = new Date(NOW);
+    next.setUTCHours(13, 0, 0, 0);
+    if (next <= NOW) next.setUTCDate(next.getUTCDate() + 1);
+    row.waiting = { reason: "window_closed", until: next.toISOString() };
+  } else if (variant === "paused") {
+    row.paused = true;
+    row.pausedAt = ago(50);
+    row.pausedReason = "the first turns of the last two runs failed";
+    row.waiting = { reason: "paused" };
+  } else if (variant === "norep") {
+    row.noReportAt = ago(90);
+    row.waiting = { reason: "no_report" };
+  }
+  return q;
+}
+function autorunQueuesBase(ja) {
+  return {
+    tenantEnabled: true,
+    queues: [
+      {
+        categoryId: "k1", repo: "webshop", category: ja ? "決済" : "Checkout",
+        instruction: ja
+          ? "メモに書かれた不具合を直し、テストを足してください。触ってよいのはこのリポジトリだけです。ブランチを push してプルリクエストを作り、マージはしないでください。"
+          : "Fix the bug the memo describes and add a test. Touch this repository only. Push the branch and open a pull request, and do not merge.",
+        agentKind: "claude", model: "", effort: "", route: "", spendCapUsd: 5, worktree: true, maxActive: 2, batch: 2,
+        maxTaskHours: 12, openCron: "0 22 * * *", openMinutes: 240, tz: "Asia/Tokyo", openAfter: 0, maxFiresPerDay: 20,
+        paused: false, pausedAt: "", pausedReason: "", draining: false, noReportAt: "", enabled: true, generation: 1,
+        createdAt: ago(9000), updatedAt: ago(600),
+      },
+    ],
+  };
+}
+export function autorunDeliveries() {
+  const d = (id, state, outcome, session, n, minutesAgo, extra) => ({
+    id, state, outcome, session, messageIds: Array.from({ length: n }, (_, i) => id + "-" + i),
+    createdAt: ago(minutesAgo), sentAt: ago(minutesAgo - 1), closedAt: outcome ? ago(minutesAgo - 20) : "",
+    heldBy: "", heldSession: "", heldSeenAt: "", overdue: false, overdueAt: "", auto: true, retire: "", firstTurn: null, ...extra,
+  });
+  return [
+    d("d1", "open", "", "checkout-tax-1", 2, 35, { heldBy: "machine", heldSeenAt: ago(1), firstTurn: null }),
+    d("d2", "closed", "clean", "checkout-log-zero", 1, 260, { retire: "confirmed", firstTurn: { outcome: "clean", ms: 412000, endedAt: ago(250) } }),
+    d("d3", "closed", "clean", "checkout-email-subject", 1, 640, { auto: false, retire: "confirmed", firstTurn: { outcome: "clean", ms: 188000, endedAt: ago(630) } }),
   ];
 }
 // ---- end chat pages ----
@@ -3413,5 +3574,63 @@ export function operateEnginesLan() {
       updated_by: "admin@example.com",
       updated_at: "2026-11-02T09:30:00Z",
     },
+  };
+}
+
+// GET /api/agents/kinds, live form: the checked-in snapshot plus each kind's routes, what is usable
+// on this fictional workspace (matching /api/connections), and the member access summary.
+const LIVE_ROUTES = {
+  claude: { routes: ["anthropic-api", "anthropic-subscription", "bedrock"], usableRoutes: ["anthropic-subscription"], chat: true },
+  codex: { fixedRoutes: ["chatgpt-subscription", "openai-api"], usableRoutes: ["chatgpt-subscription"], chat: true },
+  cursor: { fixedRoutes: ["cursor-login"], usableRoutes: ["cursor-login"], chat: true },
+  copilot: { fixedRoutes: ["copilot-login"], usableRoutes: [], chat: true },
+  kiro: { fixedRoutes: ["kiro-login"], usableRoutes: [] },
+  agy: { fixedRoutes: ["agy-login"], usableRoutes: [] },
+  // The opencode.ai billing routes and the member's own llama-server route: the Model credentials
+  // page draws these two cards only when the policy allows one of their routes.
+  opencode: { routes: ["bedrock", "anthropic-api", "opencode-account", "opencode-go", "opencode-zen"], usableRoutes: ["opencode-zen"], chat: true },
+  lcpp: { fixedRoutes: ["member-llamacpp"], usableRoutes: ["member-llamacpp"], chat: true },
+};
+export function liveKinds(snapshot, policy) {
+  const access = { noRouteAvailable: false, allOffByOwnSettings: false, someOffByOwnSettings: false, policyConfirmed: true };
+  if (policy === "none") return { kinds: snapshot.filter((k) => !LIVE_ROUTES[k.kind] && k.kind !== "lcpp" && k.kind !== "muse"), access: { ...access, noRouteAvailable: true } };
+  if (policy === "alloff") return { kinds: snapshot.filter((k) => !LIVE_ROUTES[k.kind] && k.kind !== "lcpp" && k.kind !== "muse"), access: { ...access, allOffByOwnSettings: true, someOffByOwnSettings: true } };
+  const kinds = snapshot.map((k) => ({ ...k, ...(LIVE_ROUTES[k.kind] ?? {}) }));
+  if (policy === "keyonly") {
+    const c = kinds.find((k) => k.kind === "claude");
+    Object.assign(c, { routes: ["anthropic-api", "anthropic-subscription"], usableRoutes: ["anthropic-api"] });
+  }
+  return { kinds, access };
+}
+
+// ---- Model access (SHOT_MODEL_ACCESS) ---------------------------------------------------------
+// The answers are not written here: model-access/*.json are generated by the CP's own handlers
+// (control-plane/internal/routepolicysrv/shot_fixtures_test.go, control-plane/
+// provided_routes_shots_test.go) and compared against them on every go test, so a wire change
+// fails there instead of drawing a page from a shape the CP no longer sends.
+//
+// rules: open | restricted | bedrockonly | nosubs. provided: off (a CP without provided routes:
+// its paths answer a plain 404) | nosource | notgranted | granted.
+export function modelAccess(rules, provided) {
+  const read = (f) => JSON.parse(fs.readFileSync(new URL(`./model-access/${f}.json`, import.meta.url), "utf8"));
+  const pol = read(`policy-${rules}`);
+  const prov = provided === "off" ? null : read("provided");
+  if (prov && !prov[`${provided}/source`]) throw new Error(`SHOT_PROVIDED: no state ${provided}`);
+  const json = (status, body) => ({ status, type: "application/json; charset=utf-8", body: JSON.stringify(body) });
+  return (p, method) => {
+    if (!/^\/api\/admin\/(route-policy|provided-routes\/|tenants\/[^/]+\/(route-policy|provided-routes\/))/.test(p)) return undefined;
+    // Nothing is saved: a write is refused the way the CP refuses one, so the page keeps the edits.
+    if (method !== "GET") return json(400, { error: { code: "shot_read_only", message: "the screenshot stub does not save" } });
+    if (p === "/api/admin/route-policy") return json(200, pol.deployment);
+    let m;
+    // acme carries no layer of its own: any other tenant reads as it does.
+    if ((m = p.match(/^\/api\/admin\/tenants\/([^/]+)\/route-policy$/))) return json(200, pol[`tenant/${m[1]}`] ?? pol["tenant/acme"]);
+    const notFound = { status: 404, type: "text/plain; charset=utf-8", body: "404 page not found\n" };
+    if (!prov) return notFound;
+    if (p === "/api/admin/provided-routes/deployment") return json(200, prov[`${provided}/source`]);
+    if (/^\/api\/admin\/tenants\/[^/]+\/provided-routes\/deployment$/.test(p)) return json(200, prov[`${provided}/tenant/demo`]);
+    // The CP registers no GET under these paths beyond the ones above (…/cap, …/grant, …/policy,
+    // …/members are writes only): a plain 404, never the stub's catch-all {} drawn as an empty state.
+    return notFound;
   };
 }

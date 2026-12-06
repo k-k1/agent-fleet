@@ -1,10 +1,15 @@
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useId, useRef, useState, type MouseEvent } from "react";
 import { Icon } from "../../../ui/Icon.tsx";
 import { t as tr, tCount } from "../../../lib/i18n/index.ts";
+import { DATETIME_FULL, fmtDateTime, relTime } from "../../../lib/intl.ts";
+import { displayName } from "../../../lib/sessionview.ts";
 import { useConfirm } from "../../../ui/ConfirmProvider.tsx";
-import type { SessionWatch } from "../../../core/api/client.ts";
+import type { SessionWatch, WatchChecks } from "../../../core/api/client.ts";
 import { openWorkItemUrl } from "../../workitems/openUrl.ts";
 import { elapsedShort } from "./BackgroundShellsPanel.tsx";
+import { SessionRefLink } from "../../sessions/SessionRefLink.tsx";
+import { useSessionsStore } from "../../sessions/store.ts";
+import { PanelToggle, usePanelOpen } from "./PanelDisclosure.tsx";
 
 /** parseWatches keeps the well-formed entries of a messages payload's `watches`. */
 export function parseWatches(v: unknown): SessionWatch[] {
@@ -25,8 +30,96 @@ export function parseWatches(v: unknown): SessionWatch[] {
       ...(str(o.expires) ? { expires: str(o.expires) } : {}),
       ...(str(o.by) ? { by: str(o.by) } : {}),
       ...(str(o.error) ? { error: str(o.error) } : {}),
+      ...(str(o.title) ? { title: str(o.title) } : {}),
+      ...(oneOf(o.state, STATES) ? { state: o.state as string } : {}),
+      ...(oneOf(o.merge, MERGES) ? { merge: o.merge as string } : {}),
+      ...(parseChecks(o.checks) ? { checks: parseChecks(o.checks) } : {}),
+      ...(validTime(o.polledAt) ? { polledAt: o.polledAt as string } : {}),
+      ...(o.stale === true ? { stale: true } : {}),
     });
   }
+  return out;
+}
+
+const STATES = ["open", "draft", "merged", "closed"];
+const MERGES = ["mergeable", "conflict", "unknown"];
+const oneOf = (x: unknown, list: string[]) => typeof x === "string" && list.includes(x);
+const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-](\d{2}):(\d{2}))$/;
+/** validTime accepts an RFC 3339 date-time naming a real calendar day and clock time, which is
+ *  what the Agent sends; "2026-02-30T09:00:00Z", which Date would shift to March, is refused. */
+function validTime(x: unknown): boolean {
+  if (typeof x !== "string") return false;
+  const m = RFC3339.exec(x);
+  if (!m) return false;
+  const [y, mo, d, h, mi, sec, oh, om] = m.slice(1).map((v) => (v === undefined ? 0 : Number(v)));
+  if (mo < 1 || mo > 12 || h > 23 || mi > 59 || sec > 59 || oh > 23 || om > 59) return false;
+  return new Date(Date.UTC(y, mo - 1, d)).getUTCDate() === d && Number.isFinite(Date.parse(x));
+}
+const CHECK_STATES = ["running", "passed", "failed", "partial"];
+
+/** parseChecks keeps a well-formed `checks` object; an unknown state drops the whole thing and
+ *  a count that is not a non-negative integer is left out. */
+function parseChecks(v: unknown): WatchChecks | undefined {
+  if (!v || typeof v !== "object") return undefined;
+  const o = v as Record<string, unknown>;
+  if (!oneOf(o.state, CHECK_STATES)) return undefined;
+  const n = (x: unknown) => (typeof x === "number" && Number.isSafeInteger(x) && x > 0 ? x : undefined);
+  const total = n(o.total);
+  const pending = n(o.pending);
+  const failed = n(o.failed);
+  // With the total known, counts that cannot all be true together (more pending and failed than
+  // checks) are not counts: they are left out with the total a progress figure would be drawn
+  // from, rather than show "0/2 running" beside "1 failed".
+  const consistent = total === undefined || (pending ?? 0) + (failed ?? 0) <= total;
+  // A result that includes unread checks is never "passed", whatever the sender said.
+  const partial = o.partial === true;
+  return {
+    state: (partial && o.state === "passed" ? "partial" : o.state) as WatchChecks["state"],
+    ...(consistent && total ? { total } : {}),
+    ...(consistent && pending ? { pending } : {}),
+    ...(consistent && failed ? { failed } : {}),
+    ...(partial ? { partial: true } : {}),
+  };
+}
+
+type ChipTone = "ok" | "bad" | "wait" | "muted";
+
+/** watchChips words what the latest read of a pull request saw, in the order they are drawn: a
+ *  merged or closed PR is one chip, an open one has its CI and then its merge state. An unknown
+ *  merge state (GitHub still computing it) and a PR not read yet say nothing, so they never read
+ *  as mergeable. These are what was seen, not what the watch awaits (the types beside them). */
+export function watchChips(w: SessionWatch): { key: string; tone: ChipTone; text: string }[] {
+  const out: { key: string; tone: ChipTone; text: string }[] = [];
+  if (w.state === "merged") return [{ key: "merged", tone: "ok", text: tr("mirror.watch_chip_merged") }];
+  if (w.state === "closed") return [{ key: "closed", tone: "muted", text: tr("mirror.watch_chip_closed") }];
+  if (w.state === "draft") out.push({ key: "draft", tone: "muted", text: tr("mirror.watch_chip_draft") });
+  const c = w.checks;
+  if (c) {
+    // With checks left unread the counts are what was seen, at least.
+    const failedText = (count: number) =>
+      tr(c.partial ? "mirror.watch_chip_ci_failed_atleast" : "mirror.watch_chip_ci_failed_n", { count });
+    if (c.state === "running") {
+      // Progress stays while a check has failed: a failure does not end the run, and the failed
+      // count rides beside it instead of replacing it. With checks unread there is no fraction.
+      out.push({
+        key: "ci",
+        tone: "wait",
+        text:
+          !c.partial && c.total && c.pending !== undefined
+            ? tr("mirror.watch_chip_ci_running_n", { done: Math.max(0, c.total - c.pending), total: c.total })
+            : tr(c.partial ? "mirror.watch_chip_ci_running_partial" : "mirror.watch_chip_ci_running"),
+      });
+      if (c.failed) out.push({ key: "ci-failed", tone: "bad", text: failedText(c.failed) });
+    } else if (c.state === "failed") {
+      out.push({ key: "ci", tone: "bad", text: c.failed ? failedText(c.failed) : tr("mirror.watch_chip_ci_failed") });
+    } else if (c.state === "partial") {
+      out.push({ key: "ci", tone: "muted", text: tr("mirror.watch_chip_ci_partial") });
+    } else {
+      out.push({ key: "ci", tone: "ok", text: tr("mirror.watch_chip_ci_passed") });
+    }
+  }
+  if (w.merge === "conflict") out.push({ key: "merge", tone: "bad", text: tr("mirror.watch_chip_conflict") });
+  else if (w.merge === "mergeable") out.push({ key: "merge", tone: "ok", text: tr("mirror.watch_chip_mergeable") });
   return out;
 }
 
@@ -137,12 +230,15 @@ export function WatchesPanel({
   ending,
   onEnd,
   now: fixedNow,
+  session,
 }: {
   watches: SessionWatch[];
   ending: ReadonlySet<string>;
   onEnd?: (w: SessionWatch) => void;
   /** Pins the clock (tests). */
   now?: number;
+  /** Keys the remembered open/closed choice (af.mirror-watches-open.<session>). */
+  session?: string;
 }) {
   const askConfirm = useConfirm();
   // The dialog outlives the row: the watch may fire or end (or the panel unmount) while it is
@@ -157,7 +253,10 @@ export function WatchesPanel({
   }, []);
   const [tick, setTick] = useState(() => Date.now());
   const has = watches.length > 0;
-  const timed = watches.some((w) => w.due);
+  const { open, toggle, listRef, toggleRef } = usePanelOpen("af.mirror-watches-open", session, watches.length);
+  const listId = useId();
+  // The clock runs for a timer's countdown and for the "read N minutes ago" of a pull request.
+  const timed = watches.some((w) => w.due || w.polledAt);
   useEffect(() => {
     if (!timed || fixedNow !== undefined) return;
     setTick(Date.now());
@@ -166,39 +265,82 @@ export function WatchesPanel({
   }, [timed, fixedNow]);
   if (!has) return null;
   const now = fixedNow ?? tick;
+  const attentionCount = watches.filter(needsAttention).length;
   return (
-    <div className="mirror-watches" role="status">
+    <div className={"mirror-watches" + (open ? "" : " collapsed")} role="status">
       <div className="mw-head">
-        <Icon name="eye" />
-        <span className="mw-msg">{tCount("mirror.watches", watches.length)}</span>
+        <PanelToggle
+          open={open}
+          onToggle={toggle}
+          controls={listId}
+          buttonRef={toggleRef}
+          icon="eye"
+          msgClass="mw-msg"
+          attention={attentionCount > 0 ? tCount("mirror.watches_attention", attentionCount) : undefined}
+        >
+          {tCount("mirror.watches", watches.length)}
+        </PanelToggle>
       </div>
-      <ul className="mw-items">
+      <ul className="mw-items" ref={listRef as React.RefObject<HTMLUListElement>} id={listId} hidden={!open}>
         {watches.map((w) => {
           const left = timeLeftMs(w, now);
           const href = safeWatchUrl(w.url);
           const ref = w.ref || w.id;
+          const label = w.source === "time" && w.due && left !== null
+            ? fmtDateTime(w.due, DATETIME_FULL)
+            : ref;
           const busy = ending.has(w.id);
+          const fleet = w.source === "fleet" && Boolean(w.ref);
+          const chips = isPullRequest(w.source) ? watchChips(w) : [];
+          const title = isPullRequest(w.source) ? w.title : undefined;
+          const refEl = fleet ? (
+            <SessionRef name={w.ref} />
+          ) : href ? (
+            <a
+              className="mw-ref"
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={ref}
+              onClick={isPullRequest(w.source) ? (e) => openPullRequest(e, href) : undefined}
+            >
+              {label}
+            </a>
+          ) : (
+            <span className="mw-ref" title={ref}>
+              {label}
+            </span>
+          );
           return (
-            <li className={"mw-item" + (w.error ? " failing" : "")} key={w.id}>
+            <li className={"mw-item" + (w.error ? " failing" : "") + (fleet ? " mw-fleet" : "") + (title || chips.length > 0 || w.stale ? " mw-pr" : "")} key={w.id}>
               <Icon name={sourceIcon(w.source)} title={sourceLabel(w.source)} />
-              {href ? (
-                <a
-                  className="mw-ref"
-                  href={href}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  title={ref}
-                  onClick={isPullRequest(w.source) ? (e) => openPullRequest(e, href) : undefined}
-                >
-                  {ref}
-                </a>
+              {title ? (
+                // The reference and the title shrink together, so the chips and the End button
+                // wrap onto their own line instead of the reference taking the whole row.
+                <span className="mw-id">
+                  {refEl}
+                  <span className="mw-title" title={title}>
+                    {title}
+                  </span>
+                </span>
               ) : (
-                <span className="mw-ref" title={ref}>
-                  {ref}
+                refEl
+              )}
+              {(chips.length > 0 || w.stale) && (
+                <span className={"mw-chips" + (w.stale ? " mw-stale" : "")} title={seenTitle(w, now)}>
+                  {w.stale && <Icon name="warning" />}
+                  {chips.map((c) => (
+                    <span className={"mw-chip " + c.tone} key={c.key}>
+                      {c.text}
+                    </span>
+                  ))}
                 </span>
               )}
               <span className="mw-meta">
-                <span className="mw-types">{w.types.map(typeLabel).join(" · ")}</span>
+                <span className="mw-types">
+                  {chips.length > 0 && <span className="mw-awaiting">{tr("mirror.watch_awaiting")} </span>}
+                  {w.types.map(typeLabel).join(" · ")}
+                </span>
                 {left !== null && (
                   <span className="mw-left">{left > 0 ? tr("mirror.watch_in", { time: elapsedShort(left) }) : tr("mirror.watch_due")}</span>
                 )}
@@ -243,5 +385,38 @@ export function WatchesPanel({
         })}
       </ul>
     </div>
+  );
+}
+
+/** needsAttention: a watch whose source is failing, or a pull request whose latest read shows
+ *  failed CI or a conflict. A collapsed panel marks its header for these so a fold never hides
+ *  trouble. A merged or closed PR has nothing left to fail. */
+export function needsAttention(w: SessionWatch): boolean {
+  if (w.error) return true;
+  if (!isPullRequest(w.source) || w.state === "merged" || w.state === "closed") return false;
+  return w.checks?.state === "failed" || (w.checks?.failed ?? 0) > 0 || w.merge === "conflict";
+}
+
+/** seenTitle is the chips' tooltip: they are what the last read saw, so it says when that was,
+ *  and that part of them could not be refreshed when the Agent says so. */
+function seenTitle(w: SessionWatch, now: number): string {
+  const ago = w.polledAt ? relTime(w.polledAt, Math.max(now, Date.parse(w.polledAt))) : "";
+  if (w.stale) return ago ? tr("mirror.watch_seen_title_stale", { time: ago }) : tr("mirror.watch_seen_title_stale_plain");
+  return ago ? tr("mirror.watch_seen_title", { time: ago }) : tr("mirror.watch_seen_title_plain");
+}
+
+/** SessionRef shows a fleet watch's ref, the name of the session it waits on, as the shared
+ *  session link (SessionRefLink), followed by the session's display name and branch. A session
+ *  that no longer exists stays plain text. */
+function SessionRef({ name }: { name: string }) {
+  const session = useSessionsStore((st) => st.sessions.find((s) => s.name === name));
+  if (!session) return <SessionRefLink name={name} className="mw-ref" />;
+  const branch = session.currentBranch || session.branch;
+  return (
+    <span className="mw-fleet-ref">
+      <SessionRefLink name={name} className="mw-ref" />{" "}
+      <span>{displayName(session)}</span>
+      {branch && <>{" "}<span className="mw-fleet-branch">{branch}</span></>}
+    </span>
   );
 }
