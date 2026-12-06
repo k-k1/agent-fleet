@@ -83,6 +83,18 @@ func TestPrepareTombstoneCleanDetachedAndUnborn(t *testing.T) {
 	}
 }
 
+// A HEAD that does not resolve is unborn only when git's status says so: a worktree whose HEAD
+// names a missing commit (status fails there) is an error, not a worktree with nothing to pin.
+func TestPrepareTombstoneRefusesAHeadItCannotRead(t *testing.T) {
+	parent := recreateFixture(t)
+	dir := filepath.Join(filepath.Dir(parent), "app@bad")
+	gitAt(t, parent, "worktree", "add", "-q", "-b", "bad", dir, "main")
+	writeFile(t, filepath.Join(parent, ".git", "worktrees", "app@bad", "HEAD"), strings.Repeat("1", 40)+"\n")
+	if tomb, ok, err := PrepareTombstone(dir, parent); err == nil || ok {
+		t.Fatalf("PrepareTombstone = %+v, %v, %v; want an error", tomb, ok, err)
+	}
+}
+
 // The whole way round: delete a dirty worktree whose branch is then deleted too and whose
 // objects are gc'd, and bring it back from the tombstone alone.
 func TestRecreateFromTombstoneSurvivesGC(t *testing.T) {

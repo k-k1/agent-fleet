@@ -66,13 +66,20 @@ var snapshotIdentity = []string{
 
 // PrepareTombstone reads what a delete of the linked worktree dir would lose, snapshotting a
 // dirty working tree into a commit. ok is false for a worktree with no commit yet (an unborn
-// branch has nothing to pin; its delete proceeds unrecorded).
+// branch has nothing to pin; its delete proceeds unrecorded). A HEAD that does not resolve is
+// taken for unborn only when git's own status says so: a git that fails in the worktree (a broken
+// config.worktree, say) is an error, or the delete would go on with no trash entry.
 //
 // The snapshot is built in a temporary index, so the worktree's own index — and the shared
 // stash stack, which belongs to every session using this repository — are never touched.
 func PrepareTombstone(dir, parent string) (t WorktreeTombstone, ok bool, err error) {
 	head, herr := Run(dir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
 	if herr != nil || head == "" {
+		if st, err := GitStatus(dir); err != nil {
+			return t, false, fmt.Errorf("read HEAD: %v; status: %w", herr, err)
+		} else if !st.Unborn {
+			return t, false, fmt.Errorf("HEAD does not name a commit, and the branch is not unborn: %v", herr)
+		}
 		return t, false, nil
 	}
 	t = WorktreeTombstone{Path: dir, Name: filepath.Base(dir), Parent: parent, Head: head, Creator: worktreeCreatorRaw(dir)}

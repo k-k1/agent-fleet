@@ -960,16 +960,7 @@ func linkedWorktreeMain(dir string, wantParent func(candidate string) bool) (mai
 // linkedGitDirs is the file-only half of the rule: whether dir is a linked worktree, and its
 // physical git directory and common git directory when it is. Nothing here runs git, so nothing can wait on it.
 func linkedGitDirs(dir string) (gitDir, common string, linked bool) {
-	body, ok := readSmallRegular(filepath.Join(dir, ".git"), smallFileMax)
-	if !ok {
-		return "", "", false // a .git directory (a main copy), none, or not a regular file
-	}
-	// git accepts a gitfile only as "gitdir: <path>", dropping trailing line ends alone.
-	rest, ok := strings.CutPrefix(strings.TrimRight(string(body), "\r\n"), "gitdir: ")
-	if !ok || rest == "" {
-		return "", "", false
-	}
-	gitDir, ok = physicalFrom(dir, rest)
+	gitDir, ok := gitfileDir(dir)
 	if !ok {
 		return "", "", false
 	}
@@ -977,7 +968,7 @@ func linkedGitDirs(dir string) (gitDir, common string, linked bool) {
 	if !ok {
 		return "", "", false
 	}
-	rest = strings.TrimRight(string(c), "\r\n")
+	rest := strings.TrimRight(string(c), "\r\n")
 	if rest == "" {
 		return "", "", false
 	}
@@ -986,6 +977,56 @@ func linkedGitDirs(dir string) (gitDir, common string, linked bool) {
 		return "", "", false
 	}
 	return gitDir, common, true
+}
+
+// gitfileDir is the physical git directory dir's .git gitfile names, and false when dir has no
+// such gitfile (a .git directory, as a main copy has, none, or not a regular file).
+func gitfileDir(dir string) (string, bool) {
+	body, ok := readSmallRegular(filepath.Join(dir, ".git"), smallFileMax)
+	if !ok {
+		return "", false
+	}
+	// git accepts a gitfile only as "gitdir: <path>", dropping trailing line ends alone.
+	rest, ok := strings.CutPrefix(strings.TrimRight(string(body), "\r\n"), "gitdir: ")
+	if !ok || rest == "" {
+		return "", false
+	}
+	return physicalFrom(dir, rest)
+}
+
+// linkedGitDirsByGit is linkedGitDirs for a git directory whose commondir file that rule refused
+// (over smallFileMax, say) while git, which reads the file whole, may still take dir for a linked
+// worktree: git is asked for the common directory then. Without it the delete took such a
+// worktree for a plain copy and counted the worktree itself as one hanging off it. answered is
+// false when the commondir file is there and git gave no common directory. Git runs only for a
+// commondir file the rule could not read: one it read and found naming no other directory, or
+// none at all, keeps the rule's answer.
+func linkedGitDirsByGit(dir string) (gitDir, common string, linked, answered bool) {
+	gitDir, ok := gitfileDir(dir)
+	if !ok {
+		return "", "", false, true
+	}
+	path := filepath.Join(gitDir, "commondir")
+	if _, ok := readSmallRegular(path, smallFileMax); ok {
+		return "", "", false, true
+	}
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return "", "", false, true
+	} else if err != nil {
+		return "", "", false, false
+	}
+	out, err := Run(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil || out == "" {
+		return "", "", false, false
+	}
+	common, err = filepath.EvalSymlinks(out)
+	if err != nil {
+		return "", "", false, false
+	}
+	if common == gitDir {
+		return "", "", false, true
+	}
+	return gitDir, common, true, true
 }
 
 // registeredWorktree reports whether the common git directory registers dir as one of its
@@ -2461,6 +2502,14 @@ func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 				}
 				if !linked && !svn && !linkOnly {
 					gitDir, common, wt := linkedGitDirs(dir)
+					if !wt {
+						var answered bool
+						if gitDir, common, wt, answered = linkedGitDirsByGit(dir); !answered {
+							httpx.WriteErr(w, http.StatusServiceUnavailable, "delete_failed",
+								"could not tell what this working copy is, so it was left as it is; try again in a moment")
+							return
+						}
+					}
 					registered, unreadable := false, false
 					if wt {
 						registered, unreadable = registeredWorktree(dir, gitDir, common)
@@ -2792,10 +2841,10 @@ func deleteRepoMarked(w http.ResponseWriter, r *http.Request, dir, parent string
 				"git has this worktree locked (git worktree lock), or could not say whether it has; unlock it first. Nothing was stopped or deleted")
 			return
 		}
-		// strict refuses a status that cannot be read, rather than take it for clean as the
-		// check has always done: it is the check after the stop, the one that sees what the
-		// stopped sessions wrote.
-		clean := func(strict bool) bool {
+		// A status that cannot be read refuses the delete: git failing in the worktree alone (a
+		// broken config.worktree) would otherwise read as clean, and `worktree remove --force`,
+		// run from the parent where git still works, would take the uncommitted work with it.
+		clean := func() bool {
 			if force {
 				return true
 			}
@@ -2811,16 +2860,16 @@ func deleteRepoMarked(w http.ResponseWriter, r *http.Request, dir, parent string
 				httpx.WriteErr(w, http.StatusConflict, errCodeWorktreeDirty,
 					"worktree has uncommitted or unpushed changes; pass force=true to delete anyway")
 				return false
-			case err != nil && strict:
+			case err != nil:
 				httpx.WriteErr(w, http.StatusServiceUnavailable, "delete_failed",
-					"could not read the worktree's status once its sessions were stopped, so it was left as it is: "+err.Error())
+					"could not read the worktree's status, so it was left as it is: "+err.Error())
 				return false
 			}
 			return true
 		}
 		// Checked before the sessions named in stop are stopped, so a dirty worktree refuses with
 		// them still running, and again after, for what they wrote until they stopped.
-		if !clean(false) || !halt() || (len(stop) > 0 && !clean(true)) {
+		if !clean() || !halt() || (len(stop) > 0 && !clean()) {
 			return
 		}
 		// Record it in the trash before anything is removed, so the delete can be taken back:
