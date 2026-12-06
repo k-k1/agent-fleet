@@ -65,10 +65,11 @@ const (
 	statusPageTTL = 2 * time.Minute
 	// statusFailTTL keeps a failed read for a short while, so six subjects of one dead page cost one
 	// timeout and not six.
-	// statusMaxSkew is how far a provider time may be ahead of the Agent's clock and still be
-	// believed; statusToldMax bounds the reported-incident list in the cursor.
-	statusMaxSkew     = 5 * time.Minute
+	// statusToldMax is the length from which the reported-incident list in the cursor is pruned to
+	// the incidents the provider still lists; statusToldHardMax bounds it whatever the provider
+	// lists (the provider's window is 50, so a pruned list normally stays under it).
 	statusToldMax     = 30
+	statusToldHardMax = 100
 	statusFailTTL     = 30 * time.Second
 	statusResFresh    = 10 * time.Minute
 	statusMaxBody     = 4 << 20
@@ -383,9 +384,13 @@ func (s *Status) Resolve(ctx context.Context, ref, _ string) (Resolved, error) {
 	// The floor for incident.resolved is the subscriber's own moment. The provider's Date is used
 	// only for a read that really happened now: a cached answer's Date is up to statusPageTTL old
 	// and would make an incident resolved just before the watch count as new. Without a Date the
-	// Agent's clock stands in (a skewed clock moves the boundary by the skew, nothing else).
+	// Agent's clock stands in. The floor is never ahead of the Agent's clock: a Date ahead of it
+	// (skewed, or a proxy's) would drop a real resolution that happens in the gap. The price: when
+	// the Agent's clock is the one running behind, an incident resolved in the last few seconds
+	// before the watch was made can count as news. Resolve reads only the summary, so it cannot
+	// tell the two skews apart.
 	floor := s.now().UnixMilli()
-	if pr.fresh && pr.date > 0 && pr.date*1000 <= floor+statusMaxSkew.Milliseconds() {
+	if pr.fresh && pr.date > 0 && pr.date*1000 < floor {
 		floor = pr.date * 1000
 	}
 	var ids []string
@@ -466,8 +471,9 @@ func wantsStatus(want []string, typ string) bool {
 type statusCursor struct {
 	FloorMs int64  `json:"floor_ms,omitempty"` // also the mark: nothing at or before it is news
 	MarkID  string `json:"mark_id,omitempty"`
-	// Told are the last few incidents reported, so one whose resolution time is corrected later is
-	// not reported again and cannot pull the mark past a newer resolution.
+	// Told are the incidents reported that the provider may still list (see trimTold), so one whose
+	// resolution time is corrected later is not reported again and cannot pull the mark past a
+	// newer resolution.
 	Told    []string `json:"told,omitempty"`
 	RecGen  int      `json:"rec_gen,omitempty"`
 	RecHold bool     `json:"rec_hold,omitempty"`
@@ -535,7 +541,9 @@ func (s *Status) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 			answered++
 			var list spIncidents
 			_ = json.Unmarshal(pr.body, &list)
-			if ev := resolvedIncidentEvent(service, subject, list.Incidents, ids, at, &cur); ev != nil {
+			// The clock is read again: `at` predates both reads, and a resolution that landed while
+			// they ran is not from the future.
+			if ev := resolvedIncidentEvent(service, subject, list.Incidents, ids, s.now().UTC(), &cur); ev != nil {
 				evs = append(evs, *ev)
 			}
 		}
@@ -688,6 +696,11 @@ func statusLevelEvents(service string, subject SubjectID, watched []spComponent,
 // for one read, or whose time is edited, is never told twice. Occurred is the resolution time, so
 // the engine treats the event as history for a subscription created after it: the cursor is
 // shared and cannot do that per subscriber.
+//
+// A resolution time ahead of the Agent's clock is not believed yet, whatever the size of the skew:
+// it neither is told nor moves the mark, and is judged again on a later read, when the clock has
+// caught up (or the provider has corrected it). Believing it now would raise the mark above a real
+// resolution that happens before the clock catches up, and that one would be dropped for good.
 func resolvedIncidentEvent(service string, subject SubjectID, list []spIncident, ids []string, at time.Time, cur *statusCursor) *Event {
 	var best *spIncident
 	var bestMs int64
@@ -701,8 +714,8 @@ func resolvedIncidentEvent(service string, subject SubjectID, list []spIncident,
 			continue
 		}
 		ms := t.UnixMilli()
-		if ms > at.Add(statusMaxSkew).UnixMilli() {
-			continue // from the future: a damaged time must not move the mark out of reach
+		if ms > at.UnixMilli() {
+			continue // from the future: judged again on a later read, never moves the mark
 		}
 		if ms < cur.FloorMs || ms == cur.FloorMs && (cur.MarkID == "" || inc.ID <= cur.MarkID) {
 			continue
@@ -727,14 +740,37 @@ func resolvedIncidentEvent(service string, subject SubjectID, list []spIncident,
 		return nil
 	}
 	cur.FloorMs, cur.MarkID = bestMs, best.ID
-	cur.Told = append(cur.Told, best.ID)
-	if len(cur.Told) > statusToldMax {
-		cur.Told = cur.Told[len(cur.Told)-statusToldMax:]
-	}
+	cur.Told = trimTold(append(cur.Told, best.ID), list)
 	return &Event{
 		Source: StatusKind, Subject: subject, Type: EventStatusIncidentResolved, Version: best.ID, At: at,
 		Occurred: time.UnixMilli(bestMs).UTC(),
 		Summary:  fmt.Sprintf("%s status: an incident was resolved.", service),
 		Data:     []DataItem{{Text: CleanText(fmt.Sprintf("Incident: %s (status: %s)", best.Name, best.Status), statusDataMax), URL: SafeURL(best.Shortlink)}},
 	}
+}
+
+// trimTold bounds the reported-incident list. Past statusToldMax it keeps the last statusToldMax
+// ids and every older id the provider still lists, and drops the older ones that left its window:
+// a listed incident that is not remembered would be told again when the provider corrects its
+// resolution time past a newer one, and the mark would skip that newer one. Dropping by age alone
+// forgot listed ids once 30 further resolutions had been told. The hard cap keeps the cursor small
+// if the provider lists far more than its documented window; it drops the oldest first.
+func trimTold(told []string, list []spIncident) []string {
+	if len(told) <= statusToldMax {
+		return told
+	}
+	listed := make(map[string]bool, len(list))
+	for _, inc := range list {
+		listed[inc.ID] = true
+	}
+	kept := make([]string, 0, len(told))
+	for i, id := range told {
+		if listed[id] || i >= len(told)-statusToldMax {
+			kept = append(kept, id)
+		}
+	}
+	if len(kept) > statusToldHardMax {
+		kept = kept[len(kept)-statusToldHardMax:]
+	}
+	return kept
 }
