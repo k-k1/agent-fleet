@@ -570,9 +570,11 @@ func (e *Engine) extendExistingLocked(i int, expires time.Time) (Subscription, e
 }
 
 // answerOf is s as a watch answer carries it: without the baseline bookkeeping (Own), which
-// lists tag names the session never asked about.
+// lists tag names the session never asked about, nor the run whose result the agent saw
+// (RunSeen), which is bookkeeping for built-ins.
 func answerOf(s Subscription) Subscription {
 	s.Own = nil
+	s.RunSeen = ""
 	return s
 }
 
@@ -899,7 +901,7 @@ func (e *Engine) Tick(ctx context.Context) {
 	if dirty {
 		e.save()
 	}
-	cands := e.candidatesLocked()
+	cands := e.candidatesLocked(now)
 	onRead := e.OnRead
 	e.mu.Unlock()
 
@@ -997,15 +999,21 @@ func eventsKey(evs []Event) string {
 // candidatesLocked picks, per owner, the offer of its oldest subscription to that session that
 // has one: one notice per owner per tick, the next waits for the turn the first one starts.
 // What goes to the member waits for no turn, so every such subscription offers.
-func (e *Engine) candidatesLocked() []candidate {
+func (e *Engine) candidatesLocked(now time.Time) []candidate {
 	seen := map[string]bool{}
 	var out []candidate
 	for _, s := range e.state.Subs {
-		if s.Done || len(s.Pending) == 0 {
-			continue
+		if s.Done || len(s.Pending) == 0 || spent(s) {
+			continue // a spent built-in tells nothing more, and takes no turn
 		}
 		if s.Notify == NotifyMember {
 			out = append(out, candidate{s.ID, s.Owner, eventsKey(s.offer()), true})
+			continue
+		}
+		if s.Builtin != "" && !e.offersOwnerLocked(s, now) &&
+			(s.Fallback != NotifyMember || !e.unreachableLocked(s.Owner)) {
+			// What it holds is the owner's watches' to tell. An owner that can take no notice at
+			// all goes to the member instead: its watches will tell nothing.
 			continue
 		}
 		if seen[s.Owner] {
@@ -1081,17 +1089,24 @@ func (e *Engine) deliver(cands []candidate, now time.Time) {
 		if len(s.Pending) == 0 || eventsKey(s.offer()) != c.key {
 			continue // replaced by a newer state; the next tick offers that one
 		}
+		if spent(*s) {
+			// A spent built-in tells nothing more, whichever route it takes: its spec may also
+			// have changed its route or Max since the candidates were picked.
+			continue
+		}
 		evs := append([]Event(nil), s.offer()...)
 		if s.Builtin != "" && !member {
-			// The session's own watch tells it these; recorded as told so they do not come again
-			// once that watch ends.
+			// What the session's own watch told is recorded as told, so it does not come again
+			// once that watch ends; what that watch may still tell stays pending for it.
 			var left []Event
 			for _, ev := range evs {
-				if e.coveredLocked(s.Owner, s.Subject, ev.Type, now) {
+				switch e.coverLocked(s.Owner, ev, now) {
+				case coverTold, coverType:
 					s.setTold(ev)
 					s.dropPending(ev.Type)
 					changed = true
-				} else {
+				case coverWait:
+				default:
 					left = append(left, ev)
 				}
 			}
@@ -1160,7 +1175,13 @@ func (e *Engine) deliver(cands []candidate, now time.Time) {
 			e.releaseLocked(c)
 		} else {
 			if c.sub.Builtin == "" {
+				for _, d := range append([]claimed{c}, c.twins...) {
+					e.noteFailureToldLocked(d.sub.ID, append(slices.Clone(d.evs), d.extra...))
+				}
 				e.noteUserDeliveryLocked(c.sub.Owner, c.evs, now)
+			} else if i := e.subIndexLocked(c.sub.ID); i >= 0 && spent(e.state.Subs[i]) {
+				// Its last delivery: a part that waited for a watch is no longer owed.
+				e.state.Subs[i].Pending = nil
 			}
 			for _, d := range append([]claimed{c}, c.twins...) {
 				if d.wasEnd {
@@ -1298,6 +1319,9 @@ func (e *Engine) releaseLocked(c claimed) {
 		} else {
 			delete(s.Told, ev.Type)
 		}
+		if ev.Type == typeChecksCompleted {
+			s.RunSeen = c.sub.RunSeen
+		}
 		// First in line again, unless a newer state of the type is pending by now. A built-in's
 		// next observation replaces it if it no longer holds.
 		if !slices.ContainsFunc(s.Pending, func(p Event) bool { return p.Type == ev.Type }) {
@@ -1420,6 +1444,7 @@ func (e *Engine) matchLocked(id SubjectID, events []Event, stale func(Subscripti
 			if !ev.Occurred.IsZero() && !ev.Occurred.After(s.Created) {
 				continue // it happened before this subscription was made: history for it
 			}
+			recallRun(s, ev)
 			if stale != nil && stale(*s, ev) {
 				continue
 			}
