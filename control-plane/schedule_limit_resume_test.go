@@ -425,7 +425,7 @@ func TestLimitResumeMoveRacingAFireIsRefused(t *testing.T) {
 	read, _, _ := api.store.GetSchedule(ctx, a.ID)
 
 	// The fire completes after the read: the once-row is spent (disabled, no next run).
-	if err := api.store.RecordScheduleFire(ctx, a.ID, store.NowTS(), "ok", "", false, store.NowTS()); err != nil {
+	if _, err := api.store.RecordScheduleFire(ctx, a.ID, read.Arm(), store.NowTS(), "ok", "", false, store.NowTS()); err != nil {
 		t.Fatal(err)
 	}
 	moved, err := api.store.MoveScheduleTime(ctx, a.ID, mv.MembershipID, read.Generation, read.Spec, read.NextRun,

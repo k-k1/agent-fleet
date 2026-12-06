@@ -62,7 +62,7 @@ func (logFirer) fire(_ context.Context, sch store.Schedule, slot time.Time) (str
 // scheduleStore is the narrow store view the scheduler needs (docs/log/23 narrow view).
 type scheduleStore interface {
 	ListDueSchedules(ctx context.Context, nowRFC string) ([]store.Schedule, error)
-	RecordScheduleFire(ctx context.Context, id, lastRun, lastStatus, nextRun string, enabled bool, updatedAt string) error
+	RecordScheduleFire(ctx context.Context, id string, from store.ScheduleArm, lastRun, lastStatus, nextRun string, enabled bool, updatedAt string) (bool, error)
 	HoldScheduleForRemoval(ctx context.Context, id, slot, lastRun, lastStatus, updatedAt string) (bool, error)
 	ResumeScheduleHeldByRemoval(ctx context.Context, id, membershipID, nextRun, updatedAt string) (bool, error)
 	GetMembershipByID(ctx context.Context, membershipID string) (store.MembershipView, bool, error)
@@ -335,12 +335,15 @@ func (sc *scheduler) fireOne(ctx context.Context, sch store.Schedule, now time.T
 		if !sc.holdForRemoval(ctx, sch, nowRFC) {
 			return
 		}
-	} else if err := sc.store.RecordScheduleFire(ctx, sch.ID, nowRFC, status, next, sch.Enabled && keep, nowRFC); err != nil {
+	} else if advanced, err := sc.store.RecordScheduleFire(ctx, sch.ID, sch.Arm(), nowRFC, status, next, sch.Enabled && keep, nowRFC); err != nil {
 		// If the ledger does not advance, the next tick re-fires this slot. The reuse and
 		// assistant paths have no per-slot idempotency, so that means a prompt delivered
 		// twice — loud on purpose.
 		log.Printf("scheduler: WARNING record fire %s failed — ledger did not advance; "+
 			"next tick may re-fire this slot (possible duplicate prompt delivery): %v", sch.ID, err)
+	} else if !advanced {
+		log.Printf("scheduler: schedule %s was armed again during its fire (slot %s) — keeping that booking",
+			sch.ID, slot.UTC().Format(time.RFC3339))
 	}
 	// The claim is delivered once the fire is recorded: until then the verdict reads "claimed",
 	// which is how the next tick learns that a crash lost the fire (scheduler_gate.go).
@@ -795,7 +798,7 @@ const (
 // the Agent's own store the next time the workspace starts.
 func (sc *scheduler) finishWake(ctx context.Context, sch store.Schedule, status string, now time.Time) {
 	nowRFC := now.UTC().Format(time.RFC3339)
-	if err := sc.store.RecordScheduleFire(ctx, sch.ID, nowRFC, status, "", false, nowRFC); err != nil {
+	if _, err := sc.store.RecordScheduleFire(ctx, sch.ID, sch.Arm(), nowRFC, status, "", false, nowRFC); err != nil {
 		log.Printf("scheduler: wake %s: ledger did not advance (it may fire again): %v", sch.ID, err)
 		return
 	}

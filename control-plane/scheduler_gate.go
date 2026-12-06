@@ -265,7 +265,7 @@ func (sc *scheduler) gateStep(ctx context.Context, sch store.Schedule, slot, now
 		// listed every tick, and say why in the status.
 		log.Printf("scheduler: gated schedule %s advance: %v (disabling)", sch.ID, cerr)
 		status := "error:" + truncStatus(cerr.Error())
-		if err := sc.store.RecordScheduleFire(ctx, sch.ID, nowRFC, status, "", false, nowRFC); err != nil {
+		if _, err := sc.store.RecordScheduleFire(ctx, sch.ID, sch.Arm(), nowRFC, status, "", false, nowRFC); err != nil {
 			log.Printf("scheduler: gated schedule %s: record: %v", sch.ID, err)
 		}
 		sc.notifyOutcome(ctx, sch, slot, status, nowRFC)
@@ -357,7 +357,8 @@ func (sc *scheduler) gateStep(ctx context.Context, sch store.Schedule, slot, now
 		log.Printf("scheduler: gated schedule %s: slot already claimed or the row changed — not firing", sch.ID)
 		return sch, false
 	}
-	sch.GateRefs = d.Refs
+	// The claim moved next_run on: that is the booking the fire's record advances from.
+	sch.GateRefs, sch.NextRun = d.Refs, next
 	return sch, true
 }
 

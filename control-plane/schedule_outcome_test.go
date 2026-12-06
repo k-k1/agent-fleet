@@ -198,7 +198,7 @@ func TestScheduleOutcomeSameSecondRearmAndPause(t *testing.T) {
 	if err := st.CreateSchedule(ctx, sch); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.RecordScheduleFire(ctx, sch.ID, ts, "skipped_overlap", "", false, ts); err != nil {
+	if _, err := st.RecordScheduleFire(ctx, sch.ID, sch.Arm(), ts, "skipped_overlap", "", false, ts); err != nil {
 		t.Fatal(err)
 	}
 	got, _, _ := st.GetSchedule(ctx, sch.ID)
@@ -263,7 +263,8 @@ func testScheduleRearmedAfterRunWrites(t *testing.T, st *store.SQL) {
 	check("resume", sc.ID, true)
 	_ = st.SetScheduleEnabled(ctx, sc.ID, mid, false, "", now)
 	check("pause after the resume", sc.ID, true)
-	_ = st.RecordScheduleFire(ctx, sc.ID, now, "fired", "", false, now)
+	cur, _, _ := st.GetSchedule(ctx, sc.ID)
+	_, _ = st.RecordScheduleFire(ctx, sc.ID, cur.Arm(), now, "fired", "", false, now)
 	check("a recorded run", sc.ID, false)
 
 	sc = fresh(nil)

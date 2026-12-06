@@ -153,10 +153,12 @@ type ScheduleStore interface {
 	// flags manual_fire_pending so the resulting run is tagged as a manual fire (docs/log/38).
 	MarkManualFirePending(ctx context.Context, id, membershipID, nextRun, updatedAt string) error
 	DeleteSchedule(ctx context.Context, id, membershipID string) error
-	// RecordScheduleFire stamps the ledger after a fire attempt: last_run/last_status
-	// and the recomputed next_run, disabling the row (enabled=0) when next_run is ""
-	// (a spent "once"). The scheduler is the only caller, so no membership scoping.
-	RecordScheduleFire(ctx context.Context, id, lastRun, lastStatus, nextRun string, enabled bool, updatedAt string) error
+	// RecordScheduleFire stamps the ledger after a fire attempt: last_run/last_status, and,
+	// while the row still holds the booking `from` the fire was taken from, the recomputed
+	// next_run, disabling the row (enabled=0) when next_run is "" (a spent "once"). A row armed
+	// again meanwhile (a resume, run-now, an edit that moved its time, a pause) keeps that newer
+	// booking: advanced=false. The scheduler is the only caller, so no membership scoping.
+	RecordScheduleFire(ctx context.Context, id string, from ScheduleArm, lastRun, lastStatus, nextRun string, enabled bool, updatedAt string) (advanced bool, err error)
 	// ApproveSchedule clears approval_pending and sets next_run (the member's act). approved=false
 	// means the row was not pending, so a repeated approval changes nothing.
 	// ApproveSchedule only approves the version the member saw: generation must still match.
@@ -433,13 +435,48 @@ func (s *SQL) DeleteSchedule(ctx context.Context, id, membershipID string) error
 	return err
 }
 
-func (s *SQL) RecordScheduleFire(ctx context.Context, id, lastRun, lastStatus, nextRun string, enabled bool, updatedAt string) error {
+// ScheduleArm is the booking a fire is taken from: the row's next_run, enabled and
+// manual_fire_pending as the scheduler listed them. Every write that arms or disarms a row
+// changes at least one of them, while an edit that keeps an armed row's time changes none,
+// so the fire still spends that slot. Generation is deliberately not part of it: an edit
+// that leaves the time alone bumps it, and refusing the advance then would fire the slot again.
+type ScheduleArm struct {
+	NextRun           string
+	Enabled           bool
+	ManualFirePending bool
+}
+
+// Arm is the booking the row holds as read.
+func (sc Schedule) Arm() ScheduleArm {
+	return ScheduleArm{NextRun: sc.NextRun, Enabled: sc.Enabled, ManualFirePending: sc.ManualFirePending}
+}
+
+func (s *SQL) RecordScheduleFire(ctx context.Context, id string, from ScheduleArm, lastRun, lastStatus, nextRun string, enabled bool, updatedAt string) (bool, error) {
 	// Clear manual_fire_pending on every fire: the run-now signal is consumed once the
 	// fire it requested has happened (the scheduler already read it to tag the run).
-	_, err := s.db.ExecContext(ctx,
-		`UPDATE schedule SET last_run=?, last_status=?, next_run=?, enabled=?, updated_at=?, manual_fire_pending=0, held_by_removal=0, rearmed_after_run=0 WHERE id=?`,
-		lastRun, lastStatus, nextRun, b2i(enabled), updatedAt, id)
-	return err
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE schedule SET last_run=?, last_status=?, next_run=?, enabled=?, updated_at=?, manual_fire_pending=0, held_by_removal=0, rearmed_after_run=0
+		 WHERE id=? AND next_run=? AND enabled=? AND manual_fire_pending=?`,
+		lastRun, lastStatus, nextRun, b2i(enabled), updatedAt, id, from.NextRun, b2i(from.Enabled), b2i(from.ManualFirePending))
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n > 0 {
+		return n > 0, err
+	}
+	// Armed again (or deleted) while the fire was delivered. The run still happened, so it is
+	// stamped; the booking and rearmed_after_run belong to the newer write and stay, which also
+	// keeps that run reading as superseded until the scheduler records the next. A run-now flag
+	// this fire consumed is cleared unless the row is due now, which only a run-now made during
+	// the delivery leaves it (a resume or an edit books a later time, a pause none): left set, the
+	// resumed slot would be recorded as a manual run. "Now" is this write's wall clock, not the
+	// fire's: a delivery can take minutes, and a run-now pressed in them is later than the fire.
+	_, err = s.db.ExecContext(ctx,
+		`UPDATE schedule SET last_run=?, last_status=?, updated_at=?,
+		   manual_fire_pending=CASE WHEN ?=1 AND (next_run='' OR next_run>?) THEN 0 ELSE manual_fire_pending END
+		 WHERE id=?`,
+		lastRun, lastStatus, updatedAt, b2i(from.ManualFirePending), NowTS(), id)
+	return false, err
 }
 
 // ClaimScheduleGateFire: see the interface. The compare is on next_run and the stored
