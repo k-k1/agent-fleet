@@ -20,6 +20,7 @@ vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => toast }));
 import { LimitHistoryView } from "./LimitHistoryView.tsx";
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { useSettingsUI } from "../settings/store.ts";
+import { setFormatPrefs } from "../../lib/intl.ts";
 import { labelCacheKey, scopeMemberKey } from "./limitHistory.ts";
 
 const MEMBER = "m1m1m1m1m1m1";
@@ -344,6 +345,46 @@ describe("LimitHistoryView", () => {
     expect(document.querySelector(".lh-band")).not.toBeNull();
     expect(document.querySelectorAll(".lh-fline")).toHaveLength(2);
     expect(document.querySelector(".lh-runout")?.textContent).toContain("尽きる見込み");
+  });
+
+  describe("forecast times in the member's time zone", () => {
+    const at = (iso8601: string) => new Date(iso8601).toISOString();
+    beforeEach(() => setFormatPrefs("auto", "Asia/Tokyo"));
+    afterEach(() => {
+      setFormatPrefs("auto", "auto");
+      vi.useRealTimers();
+    });
+    const withForecast = (forecast: unknown) =>
+      route(answer({ units: [{ unit: "5h", series: [{ key: "bbbbbbbbbbbb", runs: [] }], forecast }] }), { member: MEMBER, labels: {} });
+
+    it("dates only the end of a range that crosses local midnight", async () => {
+      // 23:50 on 12/6 in Tokyo is still 12/6 in UTC, so a UTC day key would drop the 12/7.
+      vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-06T14:50:00Z") });
+      withForecast({
+        state: "forecast",
+        observedAt: at("2026-12-06T14:49:00Z"),
+        usedPct: 90,
+        resetsAt: at("2026-12-06T18:00:00Z"),
+        average: { usedAtReset: 100, runOutAt: at("2026-12-06T14:55:00Z") },
+        recent: { usedAtReset: 100, runOutAt: at("2026-12-06T15:30:00Z") },
+        runOutFrom: at("2026-12-06T14:55:00Z"),
+        runOutTo: at("2026-12-06T15:30:00Z"),
+      });
+      await mount();
+      const text = document.querySelector(".lh-runout")?.textContent ?? "";
+      expect(text).toContain("23:55");
+      expect(text).toContain("12/7");
+      expect(text).not.toContain("12/6");
+    });
+
+    it("dates a used-up time seen on the previous local day", async () => {
+      vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-06T15:05:00Z") }); // 12/7 00:05 in Tokyo
+      withForecast({ state: "exhausted", observedAt: at("2026-12-06T14:55:00Z"), usedPct: 100, resetsAt: at("2026-12-06T18:00:00Z") });
+      await mount();
+      const text = document.querySelector(".lh-runout")?.textContent ?? "";
+      expect(text).toContain("12/6");
+      expect(text).toContain("23:55");
+    });
   });
 
   it("marks a reset and a board-off gap", async () => {
