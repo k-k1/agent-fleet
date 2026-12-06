@@ -4,25 +4,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import type { Memo, MemoCategory, MemoInput } from "../../types/memo.ts";
+import type { Memo, MemoCategory } from "../../types/memo.ts";
 
 let servedMemos: Memo[] = [];
 let servedCats: MemoCategory[] = [];
-const created: MemoInput[] = [];
-const memoCreate = vi.fn(async (input: MemoInput) => {
-  created.push(input);
-  return { id: "new", ...input } as unknown as Memo;
-});
-const memoCategoryCreate = vi.fn(async (_input: { repo: string; name: string }) => ({ id: "cnew" }) as unknown as MemoCategory);
 const memoUpdate = vi.fn(async (_id: string, _patch: unknown) => ({}));
 
 vi.mock("./api.ts", () => ({
   memoList: async () => servedMemos,
   memoCategoryList: async () => servedCats,
-  memoCreate: (input: MemoInput) => memoCreate(input),
+  memoCreate: async () => ({}),
   memoUpdate: (id: string, patch: unknown) => memoUpdate(id, patch),
   memoDelete: async () => ({ ok: true }),
-  memoCategoryCreate: (input: { repo: string; name: string }) => memoCategoryCreate(input),
+  memoCategoryCreate: async () => ({}),
   memoCategoryUpdate: async () => ({}),
   memoCategoryDelete: async () => ({ ok: true }),
   memoPasteImage: async () => ({ status: 500 }),
@@ -71,7 +65,7 @@ const aCat = (over: Partial<MemoCategory>): MemoCategory => ({
   ...over,
 });
 
-// The rendered group whose header name matches — the block the composer must move into.
+// The rendered group whose header name matches.
 const groupFor = (name: string) =>
   must(
     [...document.querySelectorAll<HTMLElement>(".memo-cat")].find(
@@ -106,9 +100,6 @@ async function click(el: Element): Promise<void> {
 
 beforeEach(() => {
   localStorage.clear();
-  created.length = 0;
-  memoCreate.mockClear();
-  memoCategoryCreate.mockClear();
   memoUpdate.mockClear();
   servedMemos = [];
   servedCats = [];
@@ -208,5 +199,122 @@ describe("the editor's draft across a list refresh", () => {
 
     await openEditor("stored");
     expect(area().value).toBe("stored");
+  });
+});
+
+// A save the test settles by hand, to hold the request out while the list refreshes under the editor.
+function holdNextSave(): { settle: (answer: object) => void } {
+  let settle!: (answer: object) => void;
+  memoUpdate.mockImplementationOnce(() => new Promise((r) => (settle = r)) as Promise<object>);
+  return { settle: (a: object) => settle(a) };
+}
+const saveBtn = () => must([...row().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.classList.contains("ui-btn-primary")), "save button");
+const lock = () => must(row().querySelector<HTMLFieldSetElement>("fieldset.memo-edit-lock"), "edit lock");
+
+describe("a save out while the note moves to another category", () => {
+  const moved = (over: Partial<Memo> = {}) => [aMemo({ id: "m1", category: "beta", body: "stored", ...over })];
+  const setup = async () => {
+    servedCats = [aCat({ id: "c1", name: "alpha", position: 0 }), aCat({ id: "c2", name: "beta", position: 1 })];
+    servedMemos = [aMemo({ id: "m1", category: "alpha", body: "stored" })];
+    await render();
+    await openEditor("stored");
+    await typeInto(area(), "my draft");
+  };
+
+  it("keeps the editor locked on the remounted row and closes it when the save goes through", async () => {
+    await setup();
+    const save = holdNextSave();
+    await click(saveBtn());
+    expect(lock().disabled).toBe(true);
+    const before = row();
+
+    await refreshWith(moved());
+
+    expect(row()).not.toBe(before);
+    expect(lock().disabled).toBe(true);
+    expect(area().value).toBe("my draft");
+
+    await act(async () => save.settle({}));
+    await settle();
+    expect(document.querySelector(".memo-row.editing")).toBe(null);
+  });
+
+  it("shows the refusal on the remounted row, unlocked and with the draft", async () => {
+    await setup();
+    const save = holdNextSave();
+    await click(saveBtn());
+    await refreshWith(moved());
+
+    await act(async () => save.settle({ error: { code: "memo_locked" } }));
+    await settle();
+
+    expect(lock().disabled).toBe(false);
+    expect(row().querySelector('[role="alert"]')).not.toBeNull();
+    expect(area().value).toBe("my draft");
+  });
+
+  it("does not close the editor of another note when the save of the first one finishes late", async () => {
+    servedMemos = [aMemo({ id: "m1", category: "", body: "first" }), aMemo({ id: "m2", category: "", body: "second", position: 1 })];
+    await render();
+    await openEditor("first");
+    const save = holdNextSave();
+    await click(saveBtn());
+    // The editor of m1 is locked; the member opens m2 from its row meanwhile.
+    const second = [...document.querySelectorAll<HTMLElement>(".memo-body")].find((b) => b.textContent?.includes("second"))!;
+    await click(second);
+    await click(second);
+    expect(row().textContent).toContain("second");
+    await typeInto(area(), "second draft");
+
+    await act(async () => save.settle({}));
+    await settle();
+
+    expect(area().value).toBe("second draft");
+  });
+});
+
+describe("starting an edit", () => {
+  it("builds the draft from the note the context menu was opened for, as the list now stands", async () => {
+    servedMemos = [aMemo({ id: "m1", body: "stored" })];
+    await render();
+    await click(must(document.querySelector<HTMLElement>(".memo-menu-btn"), "row menu button"));
+    await refreshWith([aMemo({ id: "m1", body: "changed on another device" })]);
+    const edit = [...document.querySelectorAll<HTMLElement>(".ui-menu-item")].find((b) => /編集|Edit/.test(b.textContent ?? ""));
+    await click(must(edit, "edit item of the menu"));
+
+    expect(area().value).toBe("changed on another device");
+  });
+
+  it("starts the edit of another note from that note, not from the draft of the open one", async () => {
+    servedMemos = [aMemo({ id: "m1", body: "first" }), aMemo({ id: "m2", body: "second", position: 1 })];
+    await render();
+    await openEditor("first");
+    await typeInto(area(), "first draft");
+
+    const second = [...document.querySelectorAll<HTMLElement>(".memo-body")].find((b) => b.textContent?.includes("second"))!;
+    await click(second);
+    await click(second);
+
+    expect(document.querySelectorAll(".memo-row.editing").length).toBe(1);
+    expect(area().value).toBe("second");
+  });
+});
+
+describe("a reference the member removed in the open editor", () => {
+  it("stays marked for removal across a refresh that moves the note, and is sent with the save", async () => {
+    servedCats = [aCat({ id: "c1", name: "alpha", position: 0 }), aCat({ id: "c2", name: "beta", position: 1 })];
+    const reference = { provider: "github", key: "acme/app#12", url: "https://github.com/acme/app/issues/12" };
+    servedMemos = [aMemo({ id: "m1", category: "alpha", body: "stored", reference })];
+    await render();
+    await openEditor("stored");
+    const remove = must([...row().querySelectorAll<HTMLButtonElement>(".memo-edit-ref button")].at(-1), "remove reference button");
+    await click(remove);
+    expect(row().querySelector(".memo-ref-removing")).not.toBeNull();
+
+    await refreshWith([aMemo({ id: "m1", category: "beta", body: "stored", reference })]);
+
+    expect(row().querySelector(".memo-ref-removing")).not.toBeNull();
+    await click(saveBtn());
+    expect(memoUpdate.mock.calls[0]![1]).toMatchObject({ reference: {}, category: "alpha" });
   });
 });
