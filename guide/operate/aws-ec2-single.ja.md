@@ -84,6 +84,32 @@ CloudFormation スタックが作成済みの場合は、新しい `AF_VERSION` 
 
 CloudShell セッションが終了した場合は、同じコマンドを再実行してください。Run Command の ID は送信時に表示され、`~/agent-fleet-ecs/state/` に保存されます。再実行時に `AF_INSTALL_FQDN` を指定する場合は、既存スタックの FQDN と一致させます。異なる場合は誤更新を防ぐため停止します。
 
+### AWS CloudShell から一時停止・再開・撤去する
+
+スタックを構築したインストーラーで、一時停止、再開、撤去もできます（`ec2-single/pause.sh` を含むリリースから。それ以前のリリースは拒否します）。同じリリースをダウンロードし、バンドルの `ec2-single/pause.sh` と `ec2-single/teardown.sh` を実行します。何かを変更する前にアカウントとリージョンを表示します。対象は `AF_INSTALL_TARGET=ec2-single` と `AF_INSTALL_STACK_PREFIX=<stack>`（既定は `af-single`）で指定します。
+
+```bash
+export AF_INSTALL_TARGET=ec2-single
+curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash -s -- pause --yes
+curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash -s -- resume
+curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash -s -- teardown --yes
+```
+
+`--yes` がなければ、`pause` と `teardown` は計画を表示するだけで、何も変更しません。
+
+| コマンド | 動作 |
+|---|---|
+| `pause` | Run Command でインスタンス上の Docker Compose を止め、続いてインスタンスを停止して `stopped` になるまで待ちます。スタックは変更しません。 |
+| `resume` | インスタンスを起動し、`https://<fqdn>/healthz` が `ok` を返すまで待ちます。起動時サービスがデータボリューム上のデプロイメントを開始します。 |
+| `teardown` | インスタンスを停止し、データボリュームのスナップショットを取って完了を待ってから、スタックを削除します。スナップショット ID と、そこから再構築するコマンドを表示します。 |
+
+- **一時停止で節約できるのはインスタンスの計算料金だけです。** ルートボリューム、データボリューム、Elastic IP（パブリック IPv4）の料金は続きます。Console は同じアドレスで戻ります。これらも不要なら撤去してください。
+- **撤去するとスタックの Elastic IP も削除されます。** 再構築では新しいアドレスになり、DNS レコードも書き直されます。スナップショットが再構築の元です。`AF_INSTALL_DATA_SNAPSHOT=snap-…` を指定して構築します（[データボリュームのスナップショットから復元する](#データボリュームのスナップショットから復元する)）。`--no-snapshot` で省略できますが、`Persistence=delete` ではデータが失われます。計画にもそう表示されます。
+- `--purge-retained` は、`Persistence=retain` が残したデータボリュームも削除します。スナップショットは残り、削除するコマンドを表示します。`--purge-secrets` はスタックの `SsmPrefix` 配下の SSM パラメーターを削除します。指定しなければ残るので、同じアカウントでの再構築はマスターキーを再利用します。
+- 端末がある撤去は、FQDN の入力を求めます。端末がなければ `--yes` だけで確定します。AWS の ID には、構築に必要な権限に加えて `ec2:StopInstances`、`ec2:StartInstances`、`ec2:CreateSnapshot`、`ec2:DeleteVolume` が必要です。
+- CloudShell のセッションが切れたら、同じコマンドをもう一度実行します。どちらのスクリプトも AWS の現在の状態を読んで続きから進みます。撤去は、完了するまでボリューム、スナップショット、SSM プレフィックスの記録を `~/.config/agent-fleet/deploy/` に残します。
+- `pause --fast`、`--keep-db`、`--keep-nat` と NAT の Elastic IP のオプションは ECS 用で、ここでは拒否されます。
+
 ### 接続と非対話型インストール
 
 - インストーラーの最後に表示される `https://<fqdn>/oauth2/callback` を IdP に登録します。

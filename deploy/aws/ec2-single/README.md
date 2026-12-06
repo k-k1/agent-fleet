@@ -16,3 +16,4 @@ Systems Manager.
 | [Deploy with Docker Compose](../../../guide/operate/compose/install.md) | Compose configuration on the instance |
 | [Protect the instance metadata](../../../guide/operate/aws-ec2-single.md#protect-the-instance-metadata) | IMDSv2 and workspace access to instance metadata |
 | [Delete the stack](../../../guide/operate/aws-ec2-single.md#4-delete-the-stack) | Teardown and data retention |
+| [Pause, resume and tear down](../../../guide/operate/aws-ec2-single.md#pause-resume-and-tear-down-from-aws-cloudshell) | `pause.sh` and `teardown.sh`, run from CloudShell by the installer |

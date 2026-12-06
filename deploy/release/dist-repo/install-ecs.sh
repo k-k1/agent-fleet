@@ -31,7 +31,8 @@
 # The rest of an ECS deployment's life runs through the same file, with the same bundle download
 # and checksum, the same private AWS config and the same account and region:
 #
-#   curl -fsSL <this script> | bash -s -- pause [--fast] [--keep-db] [--keep-nat] [--yes]
+#   curl -fsSL <this script> | bash -s -- pause [--fast] [--keep-db] [--keep-nat] [--yes]   (ecs)
+#   curl -fsSL <this script> | bash -s -- pause [--yes]                                      (ec2-single)
 #   curl -fsSL <this script> | bash -s -- resume
 #   curl -fsSL <this script> | bash -s -- teardown [--purge-retained] [--purge-secrets] [--keep-nat-eip|--release-nat-eip] [--yes]
 #
@@ -41,8 +42,11 @@
 # missing, as it is once CloudShell reclaims the home directory, it is made again from the live
 # stacks first. A run cut off by the CloudShell session (the waits take up to 35 minutes) is run
 # again with the same command and carries on from what AWS holds; pause --fast shortens the waits.
-# ecs only (ec2-single has no pause and no teardown script). The stack prefix and the region come
-# from AF_INSTALL_STACK_PREFIX and AF_INSTALL_REGION as in a build.
+# For ec2-single (AF_INSTALL_TARGET=ec2-single) they run the bundle's ec2-single/pause.sh and
+# teardown.sh: a pause stops Compose and the instance, which keeps its volumes and its address; a
+# teardown snapshots the data volume first (--no-snapshot skips it) and prints the rebuild command.
+# The stack prefix and the region come from AF_INSTALL_STACK_PREFIX and AF_INSTALL_REGION as in a
+# build; the target is asked (ecs by default) or taken from AF_INSTALL_TARGET.
 #
 # Answers come from the terminal (/dev/tty, so `curl | bash` can ask), from the AF_INSTALL_*
 # variables below, or from a file of AF_INSTALL_*=value lines (AF_INSTALL_ANSWERS). As soon as
@@ -293,14 +297,16 @@ need() {
 # ---- subcommand -------------------------------------------------------------
 # No argument is a build or an upgrade, as before. The lifecycle flags are the deploy scripts' own;
 # the destructive ones are never taken from AF_INSTALL_YES, which a build's answers file may hold.
-SUBCMD="" LC_YES=0 LC_FAST=0 LC_KEEP_DB=0 LC_KEEP_NAT=0 LC_PURGE_RETAINED=0 LC_PURGE_SECRETS=0
+SUBCMD="" LC_YES=0 LC_FAST=0 LC_KEEP_DB=0 LC_KEEP_NAT=0 LC_PURGE_RETAINED=0 LC_PURGE_SECRETS=0 LC_NO_SNAPSHOT=0
 LC_NAT_EIP=ask   # teardown: ask (the terminal is asked, no terminal keeps) | keep | release
 lifecycle_usage() {
   cat >&2 <<'EOF'
 usage: install-ecs.sh                     build or upgrade (answers: see the top of this script)
        install-ecs.sh pause [--fast] [--keep-db] [--keep-nat] [--yes]
        install-ecs.sh resume
-       install-ecs.sh teardown [--purge-retained] [--purge-secrets] [--keep-nat-eip|--release-nat-eip] [--yes]
+       install-ecs.sh teardown [--purge-retained] [--purge-secrets] [--keep-nat-eip|--release-nat-eip] [--no-snapshot] [--yes]
+  an ec2-single deployment (AF_INSTALL_TARGET=ec2-single) takes --yes, --purge-retained, --purge-secrets
+  and --no-snapshot only
   --yes             do it (without it the plan is printed and nothing is changed)
   --fast            pause: stop the slots and the engines' GPU boxes directly instead of waiting
                     for the Control Plane to put them to sleep (saves up to 35 minutes)
@@ -312,6 +318,8 @@ usage: install-ecs.sh                     build or upgrade (answers: see the top
                     address (the default; a terminal is asked, and no terminal keeps it)
   --release-nat-eip teardown: release it, so nothing is left unattached and billed (a rebuild takes
                     a new address)
+  --no-snapshot     teardown, ec2-single: do not snapshot the data volume first (with Persistence=delete
+                    the data is lost)
 EOF
 }
 if [ $# -gt 0 ]; then
@@ -329,6 +337,7 @@ if [ $# -gt 0 ]; then
       pause:--keep-nat) LC_KEEP_NAT=1 ;;
       teardown:--purge-retained) LC_PURGE_RETAINED=1 ;;
       teardown:--purge-secrets) LC_PURGE_SECRETS=1 ;;
+      teardown:--no-snapshot) LC_NO_SNAPSHOT=1 ;;
       teardown:--keep-nat-eip)    [ "$LC_NAT_EIP" != release ] || die_usage "--keep-nat-eip and --release-nat-eip exclude each other"; LC_NAT_EIP=keep ;;
       teardown:--release-nat-eip) [ "$LC_NAT_EIP" != keep ] || die_usage "--keep-nat-eip and --release-nat-eip exclude each other"; LC_NAT_EIP=release ;;
       *) lifecycle_usage; die_usage "$SUBCMD does not take '$1'" ;;
@@ -385,10 +394,18 @@ if [ -z "$PROFILE" ]; then
 fi
 profile_region="$(aws configure get region --profile "$PROFILE" 2>/dev/null || true)"
 if [ -n "$SUBCMD" ]; then
-  # Only the ECS scripts pause and tear down; ec2-single would be read as an ECS deployment.
+  # Which kind of deployment the stack name belongs to: the two have different scripts, and their
+  # stack names differ (<prefix>-ingress, <prefix>).
+  # Never asked (a subcommand asks only the region and the prefix, as it always did): ecs unless
+  # AF_INSTALL_TARGET=ec2-single says otherwise.
   [ -n "$(ans TARGET)" ] || set_ans TARGET ecs
   check_one TARGET valid_target
-  [ "$(ans TARGET)" = ecs ] || die_usage "$SUBCMD works on an ecs deployment only (ec2-single has no pause or teardown script)"
+  if [ "$(ans TARGET)" = ec2-single ]; then
+    [ "$LC_FAST$LC_KEEP_DB$LC_KEEP_NAT" = 000 ] && [ "$LC_NAT_EIP" = ask ] \
+      || die_usage "--fast, --keep-db, --keep-nat, --keep-nat-eip and --release-nat-eip are for an ecs deployment; an ec2-single one takes --yes, --purge-retained, --purge-secrets and --no-snapshot"
+  else
+    [ "$LC_NO_SNAPSHOT" = 0 ] || die_usage "--no-snapshot is for an ec2-single deployment"
+  fi
 else
   need TARGET "what to build: ecs (ECS, several stacks) or ec2-single (one instance running Docker Compose)" ecs valid_target
 fi
@@ -905,14 +922,19 @@ exit "$rc"'
 # this only brings them the bundle, the profile and the stack, and makes the rebuild record that a
 # teardown cannot do without.
 if [ -n "$SUBCMD" ]; then
-  for f in pause.sh teardown.sh capture-env.sh; do
-    [ -x "$ECS/$f" ] || die "agent-fleet $VER has no $f; use a newer AF_VERSION"
+  # The scripts of the kind of deployment this is. ec2-single has no rebuild record to make: its
+  # teardown snapshots the data volume and keeps its own record of what it deleted.
+  if [ "$TARGET" = ec2-single ]; then LCD="$AWS_DIR/ec2-single"; lc_files="pause.sh teardown.sh lib.sh"
+  else LCD="$ECS"; lc_files="pause.sh teardown.sh capture-env.sh"; fi
+  for f in $lc_files; do
+    [ -f "$LCD/$f" ] || die "agent-fleet $VER has no $f; use a newer AF_VERSION"
   done
   # A bundle from before the NAT Elastic IP choice has no such flags: its teardown.sh stops on an
   # unknown argument. Keeping is what it always did, so the flags are simply not passed; releasing
   # cannot be done by it, and that is said before anything is changed.
   NAT_FLAGS=1
-  if [ "$SUBCMD" = teardown ] && ! grep -q -e '--release-nat-eip' "$ECS/teardown.sh"; then
+  [ "$TARGET" = ecs ] || NAT_FLAGS=0
+  if [ "$TARGET" = ecs ] && [ "$SUBCMD" = teardown ] && ! grep -q -e '--release-nat-eip' "$ECS/teardown.sh"; then
     NAT_FLAGS=0
     [ "$LC_NAT_EIP" != release ] || die_usage "agent-fleet $VER's teardown.sh cannot release the NAT Elastic IP; use a newer AF_VERSION. Nothing was changed"
   fi
@@ -936,7 +958,7 @@ if [ -n "$SUBCMD" ]; then
     DELETE_COMPLETE) kind=gone ;;
     *) kind=live ;;
   esac
-  rec="$(record_root)/$(record_key)"
+  rec=""; [ "$TARGET" = ec2-single ] || rec="$(record_root)/$(record_key)"
   fqdn=""
   # What the confirmation is about is fixed before anything is shown: the stack as it is now (its
   # ID and last update, read ahead of its FQDN), or that it is gone.
@@ -954,7 +976,7 @@ if [ -n "$SUBCMD" ]; then
   case "$kind" in
     live|partial) fqdn="$(stack_param "$STACK" Fqdn)" ;;
     gone)
-      [ -r "$TEARDOWN_MARK" ] && [ -r "$rec/params/30-ingress" ] \
+      { [ -r "$TEARDOWN_MARK" ] && { [ "$TARGET" = ec2-single ] || [ -r "$rec/params/30-ingress" ]; }; } \
         || die "nothing to tear down: $STACK is ${st:-absent} in account $ACCOUNT, $REGION, and no teardown of it is waiting to be finished here"
       fqdn="$(head -n 1 "$TEARDOWN_MARK")"
       say "==> $STACK is ${st:-gone}; carrying on with the teardown an earlier run began" ;;
@@ -968,16 +990,18 @@ if [ -n "$SUBCMD" ]; then
   # made again here from the live stacks, which also tells pause.sh and teardown.sh where it is. A
   # teardown makes it fresh and stops without one: the parameters are unreadable after the delete.
   # A half-deleted deployment cannot be read again: its earlier record is what there is.
-  case "$SUBCMD:$kind" in
-    pause:live) capture missing ;;
-    teardown:live) capture force keep-pending ;;
-    teardown:partial|teardown:gone)
-      [ -r "$rec/params/30-ingress" ] || die "$STACK is ${st:-gone} and there is no record of it under $rec to carry on from" ;;
-  esac
+  if [ "$TARGET" = ecs ]; then
+    case "$SUBCMD:$kind" in
+      pause:live) capture missing ;;
+      teardown:live) capture force keep-pending ;;
+      teardown:partial|teardown:gone)
+        [ -r "$rec/params/30-ingress" ] || die "$STACK is ${st:-gone} and there is no record of it under $rec to carry on from" ;;
+    esac
+  fi
   [ "$SUBCMD:$CAPTURE_FAILED" != teardown:1 ] \
     || die "the rebuild record could not be made, and the parameters are unreadable once the stacks are gone. Nothing was deleted; fix the error above and run this again"
 
-  cmd=("$ECS/pause.sh" --profile "$PROFILE" --region "$REGION" --stack "$STACK")
+  cmd=("$LCD/pause.sh" --profile "$PROFILE" --region "$REGION" --stack "$STACK")
   case "$SUBCMD" in
     pause)
       [ "$LC_FAST" = 0 ] || cmd+=(--fast)
@@ -985,7 +1009,8 @@ if [ -n "$SUBCMD" ]; then
       [ "$LC_KEEP_NAT" = 0 ] || cmd+=(--keep-nat) ;;
     resume) cmd+=(--up) ;;
     teardown)
-      cmd=("$ECS/teardown.sh" --profile "$PROFILE" --region "$REGION" --stack "$STACK")
+      cmd=("$LCD/teardown.sh" --profile "$PROFILE" --region "$REGION" --stack "$STACK")
+      [ "$LC_NO_SNAPSHOT" = 0 ] || cmd+=(--no-snapshot)
       [ "$LC_PURGE_RETAINED" = 0 ] || cmd+=(--purge-retained)
       [ "$LC_PURGE_SECRETS" = 0 ] || cmd+=(--purge-secrets)
       if [ "$NAT_FLAGS" = 1 ]; then
@@ -1004,7 +1029,11 @@ if [ -n "$SUBCMD" ]; then
       printf '%s\n' "$plan_out"
       [ "$plan_rc" = 0 ] || { say "==> the plan could not be shown (exit $plan_rc); nothing was deleted"; exit 1; }
       say ""
-      say "This deletes $fqdn ($STACK) in account $ACCOUNT, $REGION, and the contents of every home. It cannot be undone."
+      if [ "$TARGET" = ec2-single ]; then
+        say "This deletes $fqdn ($STACK) in account $ACCOUNT, $REGION: the instance, its address and its DNS record. The data volume is snapshotted first unless --no-snapshot."
+      else
+        say "This deletes $fqdn ($STACK) in account $ACCOUNT, $REGION, and the contents of every home. It cannot be undone."
+      fi
       printf 'Type the FQDN to go on: ' >&2
       if [ "$INTERACTIVE" = 1 ]; then IFS= read -r -u 3 typed || die "no answer on the terminal"
       else IFS= read -r typed < "$TTY" || die "no answer on the terminal"; fi
@@ -1058,8 +1087,12 @@ if [ -n "$SUBCMD" ]; then
     teardown)
       if [ "$LC_YES" = 1 ]; then
         rm -f "$TEARDOWN_MARK"
-        say "==> torn down. What a rebuild needs is recorded in $rec."
-        say "    To build it again, run this script without a subcommand (it asks its questions again), or see \"Rebuild from the record in CloudShell\" in guide/operate/aws-ecs/lifecycle.md."
+        if [ "$TARGET" = ec2-single ]; then
+          say "==> torn down. The rebuild command is printed above; the data is in the snapshot."
+        else
+          say "==> torn down. What a rebuild needs is recorded in $rec."
+          say "    To build it again, run this script without a subcommand (it asks its questions again), or see \"Rebuild from the record in CloudShell\" in guide/operate/aws-ecs/lifecycle.md."
+        fi
       else say "(plan only: add --yes to delete)"; fi ;;
   esac
   exit 0
