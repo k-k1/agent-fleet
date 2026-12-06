@@ -3,6 +3,7 @@ package sessionx
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -751,5 +752,65 @@ func TestABitbucketMergeSeenWhileTheWatchStateCannotBeReadIsToldOnceAfter(t *tes
 	f.poll(prRowsOf(later, "a"))
 	if len(*f.sent) != 1 || (*f.sent)[0].ev.Kind != prMergedNotice {
 		t.Fatalf("sent %+v, want the merge told once", *f.sent)
+	}
+}
+
+// A poll that began while the watch state could not be read must not sync the PR notices even if
+// the engine's retry read passes mid-poll: it would retire the notice of a PR this poll did not
+// feed. The next poll syncs them.
+func TestAPollBegunWhileTheWatchStateCannotBeReadDoesNotRetireNoticesWhenTheReadPassesMidPoll(t *testing.T) {
+	f, store, restart, reread := brokenWatchFixture(t)
+	for _, n := range []string{"a", "b"} {
+		session.WriteMeta(session.Meta{Name: n, Dir: "/wt/" + n, Kind: session.KindClaude,
+			Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#" + map[string]string{"a": "7", "b": "8"}[n], Role: "working", State: "open"}}})
+	}
+	prOf := func(n int, state string) *branchpr.PR {
+		return &branchpr.PR{Number: n, State: state, URL: "https://github.com/o/r/pull/" + strconv.Itoa(n),
+			Checks: "pending", Mergeable: "MERGEABLE", Head: "h1", ClosedAt: "2026-11-01T00:00:00Z"}
+	}
+	rows := func(aState string) []session.Session {
+		return append(prRowsOf(prOf(7, aState), "a"), prRowsOf(prOf(8, "open"), "b")...)
+	}
+	subOf := func(key string) (live, retired bool) {
+		st, _ := store.memWatchStore.Load()
+		id := watch.BuiltinID(prNoticesPurpose, prSubject("github", key))
+		for _, s := range st.Subs {
+			if s.ID == id && !s.Done {
+				live = true
+			}
+		}
+		_, retired = st.Retired[id]
+		return live, retired
+	}
+	f.poll(rows("open"))
+	if live, _ := subOf("o/r#8"); !live {
+		t.Fatal("setup: the notice of PR 8 is not subscribed")
+	}
+
+	store.broken = true
+	restart()
+	// The read passes while this poll tells the merge of PR 7, before it reaches its end.
+	ok := putPRNotice
+	passed := false
+	putPRNotice = func(once string, ev notice.Event) error {
+		store.broken = false
+		reread() // the engine, its read passed
+		passed = true
+		return ok(once, ev)
+	}
+	// Only PR 7 is in this poll's list: PR 8 is a notice this poll did not feed.
+	recordBranchPRs(prRowsOf(prOf(7, "merged"), "a"), time.Now())
+	putPRNotice = ok
+	if !passed || !f.e.TakesBuiltins() {
+		t.Fatal("setup: the read did not pass mid-poll, the test would prove nothing")
+	}
+	if live, retired := subOf("o/r#8"); !live || retired {
+		t.Fatalf("PR 8's notice live=%v retired=%v after a poll that began unreadable, want it kept", live, retired)
+	}
+	// The next poll begins with the read passed and syncs: PR 8, not in its list, is retired. A
+	// sync that never ran would leave it live.
+	f.poll(prRowsOf(prOf(7, "merged"), "a"))
+	if live, _ := subOf("o/r#8"); live {
+		t.Fatal("PR 8's notice is still live after a full poll that did not list it")
 	}
 }

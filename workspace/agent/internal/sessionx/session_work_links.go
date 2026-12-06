@@ -261,6 +261,13 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 			s.Links = session.LinksOf(m)
 		}
 	}
+	// A poll that began without the engine taking input kept only part of what it must feed, and
+	// the engine's retry read may pass before this line: SyncBuiltins would then retire the
+	// notices this poll merely did not feed. The next poll, which begins with the read passed,
+	// syncs them.
+	if !takes {
+		return
+	}
 	syncPRNotices(notices, now)
 }
 
