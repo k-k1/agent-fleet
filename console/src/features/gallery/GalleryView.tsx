@@ -74,6 +74,7 @@ import {
   galleryKey,
   prefetchGallery,
   readGallery,
+  readGalleryPlace,
   rememberGalleryView,
 } from "./galleryCache.ts";
 import "./gallery.css";
@@ -188,7 +189,7 @@ export function GalleryView({ paneId, path, sort, tile, flat, focus, sessionName
   const [entries, setEntries] = useState<FsEntry[] | null>(atMount?.entries ?? null);
   const [truncated, setTruncated] = useState(!!atMount?.truncated);
   const [failed, setFailed] = useState(false);
-  const [limit, setLimit] = useState(atMount?.limit ?? PAGE_SIZE);
+  const [limit, setLimit] = useState(() => readGalleryPlace(key).limit);
   /** True while the first read of a folder drawn FROM CACHE is still out. The grid is real and
    *  usable meanwhile; this only keeps the header honest about where it came from. */
   const [stale, setStale] = useState(!!atMount);
@@ -252,7 +253,7 @@ export function GalleryView({ paneId, path, sort, tile, flat, focus, sessionName
     setTruncated(!!cached?.truncated);
     setFailed(false);
     setStale(!!cached);
-    setLimit(cached?.limit ?? PAGE_SIZE);
+    setLimit(readGalleryPlace(key).limit);
     setZoomPath(null);
     setMenu(null); // it names an entry in the folder being left
     setFresh(new Set()); // the tint belongs to the folder it was worked out in
@@ -394,7 +395,7 @@ export function GalleryView({ paneId, path, sort, tile, flat, focus, sessionName
   useLayoutEffect(() => {
     if (entries === null || restoredFor.current === key) return;
     restoredFor.current = key;
-    const top = readGallery(key)?.scrollTop ?? 0;
+    const top = readGalleryPlace(key).scrollTop;
     if (top && bodyRef.current) bodyRef.current.scrollTop = top;
   }, [entries, key]);
 
@@ -805,9 +806,9 @@ export function GalleryView({ paneId, path, sort, tile, flat, focus, sessionName
         <div
           className="gal-body"
           ref={bodyRef}
-          // Where the reader is, kept with the listing, so coming back lands them there. A plain
-          // map write (galleryCache.ts) — a scroll handler that set state would re-render the
-          // whole grid on every wheel notch.
+          // Where the reader is, kept apart from the listing so coming back lands them there. A
+          // plain map write (galleryCache.ts) — a scroll handler that set state would re-render
+          // the whole grid on every wheel notch.
           onScroll={(e) => rememberGalleryView(key, { scrollTop: e.currentTarget.scrollTop })}
         >
           <div className={"gal-grid tile-" + (tile ?? "m")} role="list">

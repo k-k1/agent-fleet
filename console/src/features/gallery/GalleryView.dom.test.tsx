@@ -48,7 +48,7 @@ const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { allViews, freshLayout } = await import("../../layout/ops.ts");
 const { useSessionsStore } = await import("../sessions/store.ts");
 const { WORKING_TICK_MS } = await import("../files/refreshPolicy.ts");
-const { clearGalleryCache, readGallery } = await import("./galleryCache.ts");
+const { clearGalleryCache, readGallery, readGalleryPlace, writeGallery } = await import("./galleryCache.ts");
 const { clearImageSizeCache } = await import("../viewer/imageSize.ts");
 
 let host: HTMLDivElement;
@@ -637,13 +637,46 @@ describe("画像ギャラリーのペイン", () => {
     await act(async () => {
       body().dispatchEvent(new Event("scroll", { bubbles: true }));
     });
-    expect(readGallery("gen")).toMatchObject({ scrollTop: 420, limit: 600 });
+    expect(readGalleryPlace("gen")).toEqual({ scrollTop: 420, limit: 600 });
 
     await act(async () => root.unmount());
     await render();
     expect(cards()).toHaveLength(305);
     // jsdom has no layout, so this pins the WIRING (the position is put back before paint),
     // not that 420px lands on the same row — that needs a real browser.
+    expect(body().scrollTop).toBe(420);
+  });
+
+  it("一覧が追い出されても居場所は残り、読み直した一覧が同じ場所に出る（再マウントも、同じペインでの行き来も）", { timeout: HEAVY_RENDER_MS }, async () => {
+    served = Array.from({ length: 305 }, (_, n) => img(`i${String(n).padStart(3, "0")}.png`, 1000 + n));
+    const paneId = await render();
+    await click(byText("さらに表示"));
+    const body = () => host.querySelector<HTMLDivElement>(".gal-body")!;
+    body().scrollTop = 420;
+    await act(async () => {
+      body().dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    const evict = () => {
+      for (let i = 0; i < 30; i++) writeGallery(`filler${i}`, []);
+      expect(readGallery("gen")).toBeUndefined();
+    };
+
+    // (a) Remount with no listing to paint: the page size and the position still come back.
+    await act(async () => root.unmount());
+    evict();
+    await render({ paneId });
+    await vi.waitFor(() => expect(cards()).toHaveLength(305), { timeout: HEAVY_RENDER_MS });
+    expect(body().scrollTop).toBe(420);
+
+    // (b) The same pane walks to another folder and back, the listing evicted in between.
+    await act(async () => {
+      root.render(withProviders(<GalleryView paneId={paneId} path="other" />));
+    });
+    evict();
+    await act(async () => {
+      root.render(withProviders(<GalleryView paneId={paneId} path="gen" />));
+    });
+    await vi.waitFor(() => expect(cards()).toHaveLength(305), { timeout: HEAVY_RENDER_MS });
     expect(body().scrollTop).toBe(420);
   });
 
