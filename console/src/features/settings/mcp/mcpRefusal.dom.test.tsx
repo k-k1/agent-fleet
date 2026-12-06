@@ -86,6 +86,58 @@ describe("the row of a refused server", () => {
   });
 });
 
+describe("a refused server is not drawn as a working one", () => {
+  const panel = () => host.querySelector('[data-testid="mcp-oauth-panel"]')!;
+  const signInAgain = () =>
+    Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Sign in again") as HTMLButtonElement | undefined;
+
+  it("marks the card, keeps the state, and holds the note inside the card", async () => {
+    status = { state: "connected", lastRefusal: { kind: "insufficient_scope", at: 1 } };
+    await mount();
+    expect(panel().getAttribute("data-state")).toBe("connected");
+    expect(panel().getAttribute("data-refused")).toBe("insufficient_scope");
+    expect(panel().className).toContain("mcp-oauth-refused");
+    expect(panel().querySelector('[data-testid="mcp-oauth-flag"]')!.textContent).toContain("Needs attention");
+    expect(panel().contains(note())).toBe(true);
+    expect(host.querySelectorAll('[data-testid="mcp-refusal"]').length).toBe(1);
+  });
+
+  it("makes Sign in again the primary action for a missing permission only", async () => {
+    status = { state: "connected", lastRefusal: { kind: "insufficient_scope", at: 1 } };
+    await mount();
+    expect(signInAgain()!.className).toContain("primary");
+    for (const kind of ["service_disabled", "permission_denied", "scope_not_distributed"]) {
+      act(() => root.unmount());
+      root = createRoot(host);
+      status = { state: "connected", lastRefusal: { kind, at: 1 } };
+      await mount();
+      expect(panel().className).toContain("mcp-oauth-refused");
+      expect(signInAgain()!.className).toContain("ghost");
+    }
+  });
+
+  it("offers no re-consent where the state was only drawn as connected over a pending step-up", async () => {
+    // Raw needs_more_permission hidden behind a tenant refusal: a plain start would carry that scope.
+    status = { state: "needs_more_permission", stepUpScope: "s:a", lastRefusal: { kind: "scope_not_distributed", at: 1 } };
+    await mount();
+    expect(panel().getAttribute("data-state")).toBe("connected");
+    expect(signInAgain()).toBeUndefined();
+  });
+
+  it("is plain when nothing was refused, and says so in Japanese", async () => {
+    status = { state: "connected" };
+    await mount();
+    expect(panel().className).not.toContain("mcp-oauth-refused");
+    expect(panel().hasAttribute("data-refused")).toBe(false);
+    expect(panel().querySelector('[data-testid="mcp-oauth-flag"]')).toBeNull();
+    act(() => root.unmount());
+    root = createRoot(host);
+    status = { state: "connected", lastRefusal: { kind: "insufficient_scope", at: 1 } };
+    await mount("ja");
+    expect(panel().querySelector('[data-testid="mcp-oauth-flag"]')!.textContent).toContain("要対応");
+  });
+});
+
 describe("a step-up whose scope names are not published", () => {
   it("still offers the approval, and shows only the names the status carries", async () => {
     // The Agent publishes the names it can vouch for; the rest of what the server asked for stays with it.

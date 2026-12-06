@@ -6,6 +6,7 @@ import {
   normalizeStatus,
   parseOAuthReturn,
   safeAuthorizeUrl,
+  signInFinished,
   stepUpRequest,
   stripOAuthReturn,
 } from "./mcpOAuth.ts";
@@ -122,5 +123,23 @@ describe("lastRefusal", () => {
     }
     expect(normalizeStatus({ state: "connected", lastRefusal: { kind: "permission_denied", service: 5, scope: {}, at: "x" } }, "a").lastRefusal)
       .toEqual({ kind: "permission_denied", service: undefined, scope: undefined, at: 0 });
+  });
+});
+
+describe("signInFinished", () => {
+  const c = (connectedAt?: number, pendingRegistration?: "cimd") => ({ state: "connected" as const, connectedAt, pendingRegistration });
+  it("a first sign-in is finished once connected and nothing is pending", () => {
+    expect(signInFinished(c(5), undefined)).toBe(true);
+    expect(signInFinished(c(5, "cimd"), undefined)).toBe(false);
+    expect(signInFinished({ state: "not_signed_in" }, undefined)).toBe(false);
+    expect(signInFinished(null, undefined)).toBe(false);
+  });
+  it("a re-sign-in needs another grant, whatever the old one carried", () => {
+    expect(signInFinished(c(100), 100)).toBe(false);
+    expect(signInFinished(c(200), 100)).toBe(true);
+    expect(signInFinished(c(200, "cimd"), 100)).toBe(false);
+    // An old grant with no connectedAt starts from 0; a new one always has a time.
+    expect(signInFinished(c(undefined), 0)).toBe(false);
+    expect(signInFinished(c(200), 0)).toBe(true);
   });
 });

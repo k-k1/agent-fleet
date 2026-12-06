@@ -6,6 +6,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { errText } from "../../../core/api/client.ts";
 import type { McpServer } from "./mcpWire.ts";
 import { fetchOAuthStatus } from "./mcpOAuthApi.ts";
+import { signInFinished } from "./mcpOAuth.ts";
 import type { OAuthStatus } from "./mcpOAuth.ts";
 import { onSignInDone } from "./mcpOAuthSignal.ts";
 import type { SignInDone } from "./mcpOAuthSignal.ts";
@@ -68,8 +69,10 @@ export interface OAuthBoard {
   markPending: (id: string) => void;
   clearPending: (id: string) => void;
   // onNotice is told, once per notice for a pending sign-in and after the re-read, what the
-  // statuses are now. Notices for any other server are not acted on.
-  onNotice: (cb: (n: SignInNotice, all: Record<string, OAuthStatus | null>) => void) => () => void;
+  // statuses are now, and whether the sign-in the notice is about has ended (signInFinished against the
+  // grant it started from: a re-sign-in from a connected server reads "connected" before and after).
+  // Notices for any other server are not acted on.
+  onNotice: (cb: (n: SignInNotice, all: Record<string, OAuthStatus | null>, finished: boolean) => void) => () => void;
 }
 
 export const OAuthBoardContext = createContext<OAuthBoard | null>(null);
@@ -147,7 +150,7 @@ export function useOAuthBoardState(servers: McpServer[], enabled: boolean, epoch
     // the Agent (a re-sign-in begun from a connected server reads connected + pending until it ends).
     for (const [id, p] of [...pending.current]) {
       const st = all[id];
-      if (st?.state === "connected" && !st.pendingRegistration && st.connectedAt !== p.was) pending.current.delete(id);
+      if (signInFinished(st, p.was)) pending.current.delete(id);
     }
     return all;
   }, [load]);
@@ -157,7 +160,12 @@ export function useOAuthBoardState(servers: McpServer[], enabled: boolean, epoch
   }, [sig, loadAll]);
 
   const markPending = useCallback(
-    (id: string) => void pending.current.set(id, { until: Date.now() + PENDING_MS, was: statusesRef.current[id]?.connectedAt }),
+    (id: string) => {
+      // The grant a re-sign-in starts from; none when the server was not connected (then a connected
+      // status is itself the proof of the new grant).
+      const st = statusesRef.current[id];
+      pending.current.set(id, { until: Date.now() + PENDING_MS, was: st?.state === "connected" ? (st.connectedAt ?? 0) : undefined });
+    },
     [],
   );
   const clearPending = useCallback((id: string) => void pending.current.delete(id), []);
@@ -166,8 +174,8 @@ export function useOAuthBoardState(servers: McpServer[], enabled: boolean, epoch
     for (const [k, p] of pending.current) if (p.until <= now) pending.current.delete(k);
     return id === undefined ? pending.current.size > 0 : pending.current.has(id);
   };
-  const listeners = useRef(new Set<(n: SignInNotice, all: Record<string, OAuthStatus | null>) => void>());
-  const onNotice = useCallback((cb: (n: SignInNotice, all: Record<string, OAuthStatus | null>) => void) => {
+  const listeners = useRef(new Set<(n: SignInNotice, all: Record<string, OAuthStatus | null>, finished: boolean) => void>());
+  const onNotice = useCallback((cb: (n: SignInNotice, all: Record<string, OAuthStatus | null>, finished: boolean) => void) => {
     listeners.current.add(cb);
     return () => void listeners.current.delete(cb);
   }, []);
@@ -189,7 +197,9 @@ export function useOAuthBoardState(servers: McpServer[], enabled: boolean, epoch
     // a made-up return URL), and the answer is the status read after it.
     const off = onSignInDone((d) => {
       if (!isPending(d.server)) return;
-      void loadAll().then((all) => listeners.current.forEach((cb) => cb(d, all)));
+      // loadAll drops a finished sign-in from `pending`, so the grant it started from is read first.
+      const was = pending.current.get(d.server)?.was;
+      void loadAll().then((all) => listeners.current.forEach((cb) => cb(d, all, signInFinished(all[d.server], was))));
     });
     window.addEventListener("focus", wake);
     document.addEventListener("visibilitychange", wake);

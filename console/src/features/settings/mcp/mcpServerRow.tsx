@@ -143,7 +143,9 @@ export function ServerRow({
         <p className="ps-note">{s.userSecret ? tr("mcp.tenant_user_secret_note") : tr("mcp.tenant_note")}</p>
       )}
       {grouped ? <OAuthRowDiff flow={oauth} enabled={s.enabled} /> : <OAuthPanel flow={oauth} />}
-      {oauth.active && <RefusalNote refusal={oauth.status?.lastRefusal} />}
+      {/* A row on its own shows its refusal inside its sign-in card (OAuthPanel); a member of a shared
+          sign-in has no card of its own, so its refusal stays here. */}
+      {oauth.active && grouped && <RefusalNote refusal={oauth.status?.lastRefusal} />}
       {/* A member of a shared sign-in does not sign in from its test result: that would start one from a
           switched-off server or past the group's panel. The result stays; the panel (or this row's
           fix) is where signing in happens. */}

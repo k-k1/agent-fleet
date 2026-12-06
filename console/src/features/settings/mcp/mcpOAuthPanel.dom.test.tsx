@@ -126,6 +126,20 @@ describe("row states", () => {
     expect(button("Sign in")).toBeUndefined(); // "Connected" next to "Sign in" reads as not signed in
   });
 
+  it("connected: Sign in again starts a new consent without disconnecting, as the secondary action", async () => {
+    setStatus({ state: "connected" });
+    replies["POST api/mcp-servers/mcp-1/oauth/start"] = () => ({
+      authorize_url: "https://as.example.com/authorize?x=1", issuer: "https://as.example.com", registration: "dcr",
+    });
+    await mount(row());
+    expect(button("Sign in")).toBeUndefined();
+    expect(button("Sign in again")!.className).toContain("ghost");
+    await click(button("Sign in again"));
+    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+    expect(calls.find((c) => c.path.endsWith("/oauth/start"))!.body).toEqual({});
+    expect(tab.location.href).toContain("https://as.example.com/authorize");
+  });
+
   it("connected: a long scope list collapses to a closed disclosure with the count", async () => {
     const scopes = Array.from({ length: 40 }, (_, i) => `api-${i}.read`);
     setStatus({ state: "connected", scopes });
@@ -451,10 +465,24 @@ describe("DCR retry", () => {
     expect(button("Retry with dynamic registration")!.disabled).toBe(false);
   });
 
-  it("is not offered once connected, nor after a DCR failure", async () => {
-    setStatus({ state: "connected", pendingRegistration: "cimd" });
+  it("is offered on a connected server after its same-tab CIMD re-sign-in failed, and only then", async () => {
+    setStatus({ state: "connected", connectedAt: 100 });
+    await mount(row({ failedReturn: { ok: false, server: "mcp-1", reason: "token_exchange_failed", registration: "cimd" } }));
+    expect(button("Retry with dynamic registration")).toBeTruthy();
+    act(() => root!.unmount());
+    host!.remove();
+    await mount(row({ failedReturn: { ok: false, server: "mcp-other", reason: "failed", registration: "cimd" } }));
+    expect(button("Retry with dynamic registration")).toBeUndefined();
+    act(() => root!.unmount());
+    host!.remove();
     await mount(row());
     expect(button("Retry with dynamic registration")).toBeUndefined();
+  });
+
+  it("is offered while a re-sign-in of a connected server is unfinished, not after a DCR failure", async () => {
+    setStatus({ state: "connected", pendingRegistration: "cimd" });
+    await mount(row());
+    expect(button("Retry with dynamic registration")).toBeTruthy();
     act(() => root!.unmount());
     host!.remove();
     setStatus({ state: "not_signed_in" });
@@ -791,6 +819,85 @@ describe("cross-tab completion", () => {
     expect(reads()).toBeGreaterThan(n); // still waiting: the real completion is still found on focus
   });
 
+  describe("a re-sign-in begun from a connected server", () => {
+    const again = async () => {
+      setStatus({ state: "connected", connectedAt: 100, registration: "cimd" });
+      replies["POST api/mcp-servers/mcp-1/oauth/start"] = () => ({
+        authorize_url: "https://as.example.com/a", issuer: "https://as.example.com", registration: "cimd",
+      });
+      await mount(row());
+      await click(button("Sign in again"));
+      toasts.length = 0;
+      setStatus({ state: "connected", connectedAt: 100, pendingRegistration: "cimd" }); // the Agent holds the attempt
+    };
+
+    it("keeps waiting through a focus re-read of the old grant, then says Signed in for the new one", async () => {
+      await again();
+      await act(async () => void window.dispatchEvent(new Event("focus")));
+      await act(async () => {});
+      setStatus({ state: "connected", connectedAt: 200 });
+      await act(async () => announce({ server: "mcp-1", outcome: "ok" }));
+      await act(async () => {});
+      expect(toasts).toEqual(["Signed in."]);
+    });
+
+    it("a made-up ok while the old grant is still there claims nothing", async () => {
+      await again();
+      await act(async () => announce({ server: "mcp-1", outcome: "ok" }));
+      await act(async () => {});
+      expect(toasts).toHaveLength(0);
+    });
+
+    it("a real failure is said even though the old grant still reads connected, and the CIMD retry is offered", async () => {
+      await again();
+      setStatus({ state: "connected", connectedAt: 100 }); // the callback consumed the attempt; the old grant stays
+      await act(async () => announce({ server: "mcp-1", outcome: "token_exchange_failed" }));
+      await act(async () => {});
+      expect(toasts[0]).toContain("refused the code");
+      expect(button("Retry with dynamic registration")).toBeTruthy();
+    });
+
+    it("an ok notice does not claim success while the grant is still the old one, even with nothing pending", async () => {
+      await again();
+      setStatus({ state: "connected", connectedAt: 100 });
+      await act(async () => announce({ server: "mcp-1", outcome: "ok" }));
+      await act(async () => {});
+      expect(toasts).toHaveLength(0);
+    });
+
+    it("an old grant without a connectedAt is told apart from the new one", async () => {
+      setStatus({ state: "connected", registration: "cimd" }); // no connectedAt
+      replies["POST api/mcp-servers/mcp-1/oauth/start"] = () => ({
+        authorize_url: "https://as.example.com/a", issuer: "https://as.example.com", registration: "cimd",
+      });
+      await mount(row());
+      await click(button("Sign in again"));
+      toasts.length = 0;
+      setStatus({ state: "connected", registration: "cimd" }); // the attempt failed and was consumed; the old grant stays
+      await act(async () => announce({ server: "mcp-1", outcome: "ok" }));
+      await act(async () => {});
+      expect(toasts).toHaveLength(0); // a made-up ok is not a new grant
+      await act(async () => announce({ server: "mcp-1", outcome: "token_exchange_failed" }));
+      await act(async () => {});
+      expect(toasts[0]).toContain("refused the code");
+      expect(button("Retry with dynamic registration")).toBeTruthy();
+      toasts.length = 0;
+      await click(button("Sign in again")); // the failure ended that wait; this is a new start from the same old grant
+      toasts.length = 0;
+      setStatus({ state: "connected", connectedAt: 200 }); // and its real success
+      await act(async () => announce({ server: "mcp-1", outcome: "ok" }));
+      await act(async () => {});
+      expect(toasts).toEqual(["Signed in."]);
+    });
+
+    it("a made-up failure while the attempt is still held says nothing", async () => {
+      await again();
+      await act(async () => announce({ server: "mcp-1", outcome: "iss_mismatch" }));
+      await act(async () => {});
+      expect(toasts).toHaveLength(0);
+    });
+  });
+
   it("repeated notices say it once", async () => {
     await waiting();
     setStatus({ state: "connected" });
@@ -1039,9 +1146,14 @@ describe("unfinished sign-in note", () => {
     expect(host!.querySelector('[data-testid="mcp-oauth-unfinished"]')).toBeNull();
     act(() => root!.unmount());
     host!.remove();
-    setStatus({ state: "connected", pendingRegistration: "cimd" });
+    setStatus({ state: "connected" });
     await mount(row());
     expect(host!.querySelector('[data-testid="mcp-oauth-unfinished"]')).toBeNull();
+    act(() => root!.unmount());
+    host!.remove();
+    setStatus({ state: "connected", pendingRegistration: "cimd" }); // a re-sign-in the Agent still holds
+    await mount(row());
+    expect(host!.querySelector('[data-testid="mcp-oauth-unfinished"]')).toBeTruthy();
   });
 
   it("reads naturally in Japanese", async () => {
