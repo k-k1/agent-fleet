@@ -366,6 +366,7 @@ describe("the group on screen is the one acted on", () => {
     await click(button(groupPanel(), "Disconnect"));
     expect(toasts.join("\n")).toContain("changed");
     expect(toasts.join("\n")).not.toContain("disconnected");
+    expect(toastKinds).toEqual(["info"]); // a notice, not a failure
     // The refresh reads every member (the re-read before the call reads this server only) and the
     // panel is drawn from what it found: a left g1, so no group panel remains.
     expect(new Set(fake.reads)).toContain("b");
@@ -550,6 +551,7 @@ describe("round 2", () => {
     await click(button(groupPanel(), "Sign in"));
     expect(q('[data-testid="mcp-oauth-client"]')).toHaveLength(0);
     expect(toasts.join("\n")).toContain("could not be signed in together");
+    expect(toastKinds).toEqual(["warn"]);
     fake.startNeedsClient = true;
     await click(button(rowOf("SOLO"), "Sign in"));
     expect(rowOf("SOLO").querySelector('[data-testid="mcp-oauth-client"]')).toBeTruthy();
@@ -590,6 +592,19 @@ describe("round 2", () => {
     // Named by the covered servers' row labels (the Agent lists them by name), as a success toast.
     expect(toasts).toEqual(["Signed in to A, B, C."]);
     expect(toastKinds).toEqual(["success"]);
+  });
+
+  it("a failed first sign-in of a named group names the group, as an error toast", async () => {
+    fake.groupLabel = "Google Workspace";
+    fake.servers = [def("a"), def("b")];
+    await mount();
+    await click(button(groupPanel(), "Sign in")); // nothing granted yet: the status lists no covered servers
+    toasts.length = toastKinds.length = 0;
+    await act(async () => announceSignInDone({ server: "a", outcome: "authorization_denied" }));
+    await settle();
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]).toMatch(/^Sign-in to Google Workspace did not finish: /);
+    expect(toastKinds).toEqual(["error"]);
   });
 
   it("when every enabled member is uncovered the panel shows the state only and the rows carry the fix", async () => {

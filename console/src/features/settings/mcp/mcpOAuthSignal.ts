@@ -109,7 +109,9 @@ export const takeSameTab = (): boolean => {
 // the label the member sees on the row. More than three covered servers are cut to two and a count.
 export function signInSubject(tr: typeof t, own: string, st: OAuthStatus | null, labelOf: (name: string) => string = (n) => n): string {
   const others = (st?.sharedWith ?? []).map(labelOf).filter((n) => n !== "" && n !== own);
-  if (others.length === 0) return own;
+  // Before anyone has signed in the status lists no covered servers yet, but it already carries the
+  // group's name: a failed first sign-in of a shared group is the group's, not the representative's.
+  if (others.length === 0) return st?.state === "not_signed_in" && st.groupLabel ? st.groupLabel : own;
   if (st?.groupLabel) return st.groupLabel;
   const names = [own, ...others];
   if (names.length <= 3) return names.join(", ");

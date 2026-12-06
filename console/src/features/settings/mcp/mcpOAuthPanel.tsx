@@ -205,7 +205,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
       window.removeEventListener("focus", wake);
       document.removeEventListener("visibilitychange", wake);
     };
-  }, [active, s.id, board, reload, toast, tr]);
+  }, [active, s.id, s.label, s.name, board, reload, toast, tr]);
 
   // Opens the authorization server in a new tab, so the Console stays where it is. `pre` is a
   // tab the caller already opened inside its own click; without one this opens it, which only

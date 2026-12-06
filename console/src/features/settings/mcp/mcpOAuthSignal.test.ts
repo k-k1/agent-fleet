@@ -79,6 +79,11 @@ describe("signInSubject", () => {
     expect(signInSubject(t, "Calendar", st({ sharedWith: ["Drive", "Gmail"] }))).toBe("Calendar, Drive, Gmail");
   });
 
+  it("a group nobody has signed in to yet is named by the tenant's name, not its representative", () => {
+    expect(signInSubject(t, "Calendar", st({ state: "not_signed_in", grantGroup: "g", groupLabel: "Google" }))).toBe("Google");
+    expect(signInSubject(t, "Calendar", st({ state: "not_signed_in", grantGroup: "g" }))).toBe("Calendar");
+  });
+
   it("more than three members are cut to two and a count", () => {
     const s = st({ sharedWith: ["Drive", "Gmail", "Docs", "Sheets", "Meet", "Chat", "Keep", "Tasks"] });
     expect(signInSubject(t, "Calendar", s)).toBe("Calendar, Drive and 7 more");

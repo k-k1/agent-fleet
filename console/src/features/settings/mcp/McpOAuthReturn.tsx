@@ -48,9 +48,22 @@ export function McpOAuthReturn({ booted }: { booted: boolean }) {
   const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(closeTimer.current), []);
   const toast = useToast();
+  // False once this component is gone; a name still being resolved must not raise a toast or set
+  // state then. A ref, not a flag local to the effect: StrictMode runs that effect's cleanup after
+  // the first pass has already consumed the URL and the same-tab marker.
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
   const [shown, setShown] = useState<SignInDone["outcome"] | null>(null);
   // What the return tab's text names, once resolved; until then (and for an unknown id) it is generic.
   const [subject, setSubject] = useState<string | undefined>(undefined);
+  // A workspace that could not be reached cannot name the server either, and asking would only delay the failure.
+  const subjectOf = (server: string, outcome: SignInDone["outcome"]) =>
+    server && outcome !== "workspace_unreachable" ? resolveSubject(tr, server) : Promise.resolve(undefined);
   useEffect(() => {
     if (!booted) return;
     const r = parseOAuthReturn(window.location.search);
@@ -68,14 +81,16 @@ export function McpOAuthReturn({ booted }: { booted: boolean }) {
     if (takeSameTab()) {
       useSettingsUI.getState().openSettings("mcp");
       const kind = outcomeKind(outcome);
-      void (r.server ? resolveSubject(tr, r.server) : Promise.resolve(undefined)).then((name) =>
-        toast(outcomeText(tr, outcome, name), { kind }),
-      );
+      void subjectOf(r.server, outcome).then((name) => {
+        if (alive.current) toast(outcomeText(tr, outcome, name), { kind });
+      });
       return;
     }
     if (r.server) {
       announceSignInDone({ server: r.server, outcome });
-      void resolveSubject(tr, r.server).then(setSubject);
+      void subjectOf(r.server, outcome).then((name) => {
+        if (alive.current) setSubject(name);
+      });
     }
     setShown(outcome);
     // eslint-disable-next-line react-hooks/exhaustive-deps

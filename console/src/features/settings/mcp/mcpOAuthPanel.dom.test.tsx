@@ -643,6 +643,43 @@ describe("return from the authorization server", () => {
       open.mockRestore();
     });
 
+    it("same tab: a status that cannot be read still names the server by its own label", async () => {
+      setLocation("?mcp_oauth=ok&server=mcp-1");
+      known();
+      replies["GET api/mcp-servers/mcp-1/oauth"] = () => ({ error: { code: "internal" } });
+      const open = vi.spyOn(useSettingsUI.getState(), "openSettings").mockImplementation(() => {});
+      await mount(<McpOAuthReturn booted />);
+      expect(toasts).toEqual(["Signed in to My hosted."]);
+      open.mockRestore();
+    });
+
+    it("same tab: nothing is asked of an unreachable workspace, and the failure toast is not held back", async () => {
+      setLocation("?mcp_oauth=failed&server=mcp-1&reason=workspace_unreachable");
+      const open = vi.spyOn(useSettingsUI.getState(), "openSettings").mockImplementation(() => {});
+      await mount(<McpOAuthReturn booted />);
+      expect(calls).toHaveLength(0);
+      expect(toasts).toHaveLength(1);
+      expect(toasts[0]).not.toContain("hosted");
+      open.mockRestore();
+    });
+
+    it("same tab: no toast is raised once the component is gone", async () => {
+      setLocation("?mcp_oauth=ok&server=mcp-1");
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      replies["GET api/mcp-servers"] = async () => {
+        await gate;
+        return { servers: [server({ label: "My hosted" })] };
+      };
+      replies["GET api/mcp-servers/mcp-1/oauth"] = () => ({ serverId: "mcp-1", state: "connected" });
+      const open = vi.spyOn(useSettingsUI.getState(), "openSettings").mockImplementation(() => {});
+      await mount(<McpOAuthReturn booted />);
+      act(() => root!.unmount());
+      await act(async () => release());
+      expect(toasts).toHaveLength(0);
+      open.mockRestore();
+    });
+
     it("same tab: an id the registry does not hold keeps the generic sentence", async () => {
       setLocation("?mcp_oauth=ok&server=mcp-1");
       known([server({ id: "other", label: "Other" })]);
@@ -1117,6 +1154,15 @@ describe("return tab", () => {
     await mount(<McpOAuthReturn booted />);
     expect(host!.querySelector('[data-testid="mcp-oauth-return"]')!.textContent).toContain("Signed in to My hosted.");
     expect(toasts).toHaveLength(0); // the card says it; no toast on the return tab
+  });
+
+  it("a failure names the server too, and never shows the received reason", async () => {
+    replies["GET api/mcp-servers"] = () => ({ servers: [server({ label: "My hosted" })] });
+    replies["GET api/mcp-servers/mcp-1/oauth"] = () => ({ serverId: "mcp-1", state: "not_signed_in" });
+    at("?mcp_oauth=failed&server=mcp-1&reason=" + encodeURIComponent("https://evil.example.com"));
+    await mount(<McpOAuthReturn booted />);
+    expect(text()).toContain("Sign-in to My hosted did not finish");
+    expect(text()).not.toContain("evil");
   });
 
   it("a failure shows our own words, announces the code, and never the received reason", async () => {
