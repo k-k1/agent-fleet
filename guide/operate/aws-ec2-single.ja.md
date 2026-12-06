@@ -111,6 +111,7 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 - `--purge-retained` には `ec2:DeleteVolume`、`--purge-secrets` には `ssm:GetParametersByPath` と `ssm:DeleteParameters` も必要です。
 - CloudShell のセッションが切れたら、同じコマンドをもう一度実行します。どちらのスクリプトも AWS の現在の状態を読んで続きから進みます。撤去は、完了するまで記録（スタック ID、ボリューム、スナップショット、パラメーター名）を `~/.config/agent-fleet/deploy/` に、インストーラーは目印を `~/agent-fleet-ecs/state/` に残します。同じ名前の別のデプロイメントの記録があれば実行は止まります。スタックの削除を始める前に取ったスナップショットは再利用せず、取り直します。
 - スタックが消えた後に CloudShell のホームが回収された場合、残るのは `--purge-retained` と `--purge-secrets` の手作業だけです（[保持されたデータとシークレットを削除する](#保持したデータボリュームとシークレットを削除する)）。
+- ライフサイクルのコマンドは 1 度に 1 つだけ実行します。一時停止中にアップグレードしないでください。同じ名前のスタックは、撤去が終わるまで構築しないでください。`--purge-secrets` が新しいビルドのパラメーターを削除します。
 - `pause --fast`、`--keep-db`、`--keep-nat` と NAT の Elastic IP のオプションは ECS 用で、ここでは拒否されます。
 
 ### 接続と非対話型インストール

@@ -19,7 +19,8 @@ ec2_init() {
   POLL="${AF_EC2_POLL_SEC:-10}"
   # What to print for a command the user runs in their own shell (the installer sets it, with
   # the config files of the CloudShell profile).
-  AWS_SHOWN="${AF_AWS_SHOWN:-aws --profile $PROFILE --region $REGION}"
+  if [ -n "${AF_AWS_SHOWN:-}" ]; then AWS_SHOWN="$AF_AWS_SHOWN"
+  else printf -v AWS_SHOWN 'aws --profile %q --region %q' "$PROFILE" "$REGION"; fi
 }
 
 # stack_status: its status, nothing when it does not exist or is DELETE_COMPLETE. Only
@@ -33,14 +34,17 @@ stack_status() {
     case "$out" in *ValidationError*"does not exist"*) ;; *) die "cannot read stack $STACK: $out" ;; esac
   fi
 }
-# pin_stack [expected-id]: from here on every stack call goes to this very stack. An expected ID
-# (the one the caller was shown) that is not the stack's stops the run.
+# pin_stack [expected-id]: from here on every stack call goes to this very stack, waits for a
+# deletion included. Nothing happens when the stack does not exist. An expected ID (the one the
+# caller was shown) that is not the stack's stops the run.
 pin_stack() {
   local out
-  out="$("${A[@]}" cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].StackId' --output text 2>&1)" \
-    || die "cannot read the ID of stack $STACK: $out"
-  [ -z "${1:-}" ] || [ "$1" = "$out" ] || die "$STACK is not the stack that was shown (it was replaced meanwhile); nothing was changed. Run this again to see the new plan"
-  STACK_ID="$out" SREF="$out"
+  if out="$("${A[@]}" cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].StackId' --output text 2>&1)"; then
+    [ -z "${1:-}" ] || [ "$1" = "$out" ] || die "$STACK is not the stack that was shown (it was replaced meanwhile); nothing was changed. Run this again to see the new plan"
+    STACK_ID="$out" SREF="$out"
+  else
+    case "$out" in *ValidationError*"does not exist"*) ;; *) die "cannot read the ID of stack $STACK: $out" ;; esac
+  fi
 }
 # stack_param <key>: a parameter's value; empty when the stack has none (a manual stack leaves
 # several empty).
@@ -195,12 +199,11 @@ stop_compose() {
     say "==> the SSM agent on $id is not online; stopping the instance without stopping Docker Compose first"
     return 0
   fi
-  if run_compose "$id" stop; then
-    [ "${RUN_RC:-0}" != 7 ] || die "another installer command (an upgrade?) is running on $id; nothing was stopped. Run this again once it has ended"
-    [ "${RUN_RC:-0}" = 0 ] || say "==> Docker Compose did not stop cleanly (exit $RUN_RC); the instance is stopped anyway"
-  else
-    say "==> Docker Compose was not confirmed stopped; the instance is stopped anyway"
-  fi
+  # Not knowing how the command ended could mean an upgrade holds the host (exit 7): the instance
+  # is not stopped under it.
+  run_compose "$id" stop || die "could not confirm that Docker Compose stopped on $id; nothing was stopped. Run this again"
+  [ "${RUN_RC:-0}" != 7 ] || die "another installer command (an upgrade?) is running on $id; nothing was stopped. Run this again once it has ended"
+  [ "${RUN_RC:-0}" = 0 ] || say "==> Docker Compose did not stop cleanly (exit $RUN_RC); the instance is stopped anyway"
 }
 
 # pause_instance <id>: Compose, then the instance, until it is stopped. Idempotent: a stopped

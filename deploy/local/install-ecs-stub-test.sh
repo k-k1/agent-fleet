@@ -188,7 +188,10 @@ case "$args" in
   *"cloudformation wait stack-create-complete --stack-name afs"*) ;;
   # The ec2-single lifecycle: the instance's state is $STUB_STATE/inst-state (running by default),
   # the stack goes when it is deleted, and every call that changes something is in the log.
-  *"cloudformation delete-stack --stack-name arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/"*) rm -f "$STUB_STATE/ec2" ;;
+  *"cloudformation delete-stack --stack-name arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/"*)
+    # STUB_DELETE_DENIED=1: the call is refused (a permission, a termination protection).
+    if [ "${STUB_DELETE_DENIED:-0}" = 1 ]; then echo "An error occurred (AccessDenied) when calling the DeleteStack operation: denied" >&2; exit 254; fi
+    rm -f "$STUB_STATE/ec2" ;;
   *"cloudformation wait stack-delete-complete --stack-name arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/"*) ;;
   *"ec2 describe-volumes --volume-ids vol-0data"*)
     if [ -e "$STUB_STATE/vol-gone" ]; then echo "An error occurred (InvalidVolume.NotFound) when calling the DescribeVolumes operation: The volume 'vol-0data' does not exist." >&2; exit 254; fi
@@ -205,7 +208,10 @@ case "$args" in
   *"ssm send-command"*"agent-fleet compose-start"*) echo ok > "$STUB_STATE/public-health"; echo cmd-start ;;
   *"ssm get-command-invocation --command-id cmd-stop"*|*"ssm get-command-invocation --command-id cmd-start"*) printf 'Success\t0\n' ;;
   *"ssm get-parameters-by-path"*)
-    for f in "$STUB_STATE"/ssm_agent-fleet_afs_*; do [ -e "$f" ] || continue; n="${f##*/ssm_agent-fleet_afs_}"; printf '/agent-fleet/afs/%s\t' "$n"; done; echo ;;
+    # STUB_SSM_PAGES=2: the CLI prints one line per page, as it does.
+    i=0; for f in "$STUB_STATE"/ssm_agent-fleet_afs_*; do [ -e "$f" ] || continue; n="${f##*/ssm_agent-fleet_afs_}"
+      if [ "${STUB_SSM_PAGES:-1}" = 2 ] && [ "$i" = 1 ]; then echo; fi
+      printf '/agent-fleet/afs/%s\t' "$n"; i=$((i+1)); done; echo ;;
   *"ssm delete-parameters --names"*)
     n="${args#*--names }"; for x in $n; do rm -f "$STUB_STATE/ssm${x//\//_}"; done ;;
   *"cloudformation describe-stack-resource --stack-name afs "*|*"cloudformation describe-stack-resource --stack-name arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/"*)
@@ -1577,7 +1583,7 @@ ARN=arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/e1
 REC25="$W/deploy-state/ec2-single.ap-northeast-3.afs.teardown"
 up4; rm -f "$S4/ec2"
 e2rc t6 1 "nothing to tear down" teardown --yes
-printf 'stack_id=%s\naccount=123456789012\nfqdn=afs.example.test\npersistence=retain\nssm_prefix=/agent-fleet/afs\nvolume=vol-0data\nsnapshot=snap-0final\ndeleting=%s\nssm_names=/agent-fleet/afs/master-key\n' "$ARN" "$ARN" > "$REC25"
+printf 'stack_id=%s\naccount=123456789012\nfqdn=afs.example.test\npersistence=retain\nssm_prefix=/agent-fleet/afs\nvolume=vol-0data\nsnapshot=snap-0final\ndeleting=%s\nssm_listed=1\nssm_names=/agent-fleet/afs/master-key\n' "$ARN" "$ARN" > "$REC25"
 mkdir -p "$W/home/agent-fleet-ecs/state"; printf 'afs.example.test\n' > "$W/home/agent-fleet-ecs/state/$ACCT-ap-northeast-3-afs.teardown"
 e2 t7 teardown --yes --purge-retained --purge-secrets || { cat "$W/out.t7"; fail "the cut-off teardown was not carried on"; }
 grep -q "carrying on with the teardown an earlier run began" "$W/out.t7" || fail "carrying on was not said"
@@ -1592,6 +1598,31 @@ hasnt "cloudformation delete-stack"; hasnt "create-snapshot"; rm -f "$REC25"
 up4; printf 'stack_id=%s\naccount=123456789012\nsnapshot=snap-0old\n' "$ARN" > "$REC25"
 e2 t9 teardown --yes || { cat "$W/out.t9"; fail "the teardown with an old snapshot in the record failed"; }
 has "ec2 create-snapshot"; hasnt "snap-0old"
+# A delete-stack the AWS refuses leaves no proof of a deletion: the next run snapshots again (the
+# volume may have been written to after a resume) and the record is never taken as a deletion.
+up4; rm -f "$REC25"
+e2rc t9b 1 "cannot delete afs" teardown --yes STUB_DELETE_DENIED=1
+! grep -q '^deleting=' "$REC25" || fail "a refused delete-stack was recorded as a deletion"
+e2 t9c teardown --yes || { cat "$W/out.t9c"; fail "the run after a refused delete-stack failed"; }
+has "ec2 create-snapshot"
+# A stack that is gone and a record that never had its deletion accepted: nothing is deleted.
+up4; printf 'stack_id=%s\naccount=123456789012\nvolume=vol-0data\nsnapshot=snap-0final\nssm_listed=1\nssm_names=/agent-fleet/afs/master-key\n' "$ARN" > "$REC25"
+rm -f "$S4/ec2"; printf 'afs.example.test\n' > "$W/home/agent-fleet-ecs/state/$ACCT-ap-northeast-3-afs.teardown"
+e2rc t9d 1 "never had its deletion accepted" teardown --yes --purge-secrets --purge-retained
+hasnt "ssm delete-parameters"; hasnt "ec2 delete-volume"; rm -f "$REC25" "$W/home/agent-fleet-ecs/state/$ACCT-ap-northeast-3-afs.teardown"
+# The volume is already gone (Persistence=delete) when a cut-off teardown is run again: the
+# recorded snapshot is still named for the rebuild.
+up4; printf 'stack_id=%s\naccount=123456789012\nfqdn=afs.example.test\npersistence=delete\nssm_prefix=/agent-fleet/afs\nvolume=vol-0data\nsnapshot=snap-0final\ndeleting=%s\n' "$ARN" "$ARN" > "$REC25"
+rm -f "$S4/ec2"; : > "$S4/vol-gone"; printf 'afs.example.test\n' > "$W/home/agent-fleet-ecs/state/$ACCT-ap-northeast-3-afs.teardown"
+e2 t9e teardown --yes || { cat "$W/out.t9e"; fail "the teardown of a stack whose volume is gone failed"; }
+grep -q "AF_INSTALL_DATA_SNAPSHOT=snap-0final" "$W/out.t9e" || fail "the recorded snapshot was not named when the volume was gone"
+rm -f "$S4/vol-gone"
+# Parameters listed on two pages are all deleted.
+up4; printf '{"Name":"/agent-fleet/afs/oidc-client-secret"}' > "$S4/ssm_agent-fleet_afs_oidc-client-secret"; rm -f "$REC25"
+e2 t9f teardown --yes --purge-secrets STUB_SSM_PAGES=2 || { cat "$W/out.t9f"; fail "the purge of two pages failed"; }
+for k in master-key cookie-secret oidc-client-secret; do
+  [ ! -e "$S4/ssm_agent-fleet_afs_$k" ] || fail "--purge-secrets left $k (a second page was not read)"
+done
 # The snapshot decides: still pending, failed or of another volume, and nothing is deleted.
 for st in pending error; do
   up4; rm -f "$REC25"

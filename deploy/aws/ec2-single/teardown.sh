@@ -88,8 +88,11 @@ rec_put() {
 }
 rec_del() { [ ! -r "$REC" ] || rec_put "$1" ""; }
 
-# What is there now. A stack that is gone is carried on only from this script's own record, and
-# only for the very stack (ID) and account it was written for.
+# What is there now. The stack is pinned by its ID before anything else, the wait for a deletion
+# in progress included, so a stack of the same name built meanwhile is never the one that is
+# waited for and then deleted. A stack that is gone is carried on only from this script's own
+# record, and only when the record proves that a deletion of that very stack was accepted.
+pin_stack "$EXPECT_ID"
 while :; do
   st="$(stack_status)"
   [ "$st" = DELETE_IN_PROGRESS ] || break
@@ -100,12 +103,17 @@ case "$st" in
   "")
     { [ -n "$rec_stack" ] && [ "$(rec_get account)" = "$account" ]; } \
       || die "stack $STACK does not exist in region $REGION, and no teardown of it is waiting to be finished here"
+    { [ -z "$STACK_ID" ] || [ "$STACK_ID" = "$rec_stack" ]; } \
+      || die "$REC belongs to another deployment named $STACK (stack $rec_stack). Remove that file if it is stale, and run this again"
+    [ "$(rec_get deleting)" = "$rec_stack" ] \
+      || die "stack $STACK is gone, but the record shows that this teardown never had its deletion accepted: something else deleted it. Nothing is deleted from a record alone. Remove $REC, and delete what is left by hand (guide: Remove retained data and secrets)"
+    STACK_ID="$rec_stack"
     say "==> $STACK is gone; carrying on with the teardown an earlier run began" ;;
   *_IN_PROGRESS) die "$STACK is $st (a deploy is still going on AWS); run this again once it settles" ;;
 esac
 
+rec_vol="$(rec_get volume)"
 if [ -n "$st" ]; then
-  pin_stack "$EXPECT_ID"
   require_ec2_single
   [ -z "$rec_stack" ] || [ "$rec_stack" = "$STACK_ID" ] \
     || die "$REC belongs to an earlier deployment named $STACK (stack $rec_stack). Remove that file if it is stale, and run this again"
@@ -115,9 +123,8 @@ if [ -n "$st" ]; then
   vol="$(stack_data_volume)"
   id="$(stack_instance)"
 else
-  STACK_ID="$rec_stack"
   fqdn="$(rec_get fqdn)"; persistence="$(rec_get persistence)"; ssm_prefix="$(rec_get ssm_prefix)"
-  vol="$(rec_get volume)"; id=""
+  vol="$rec_vol"; id=""
   if [ -n "$vol" ] && ! volume_exists "$vol"; then vol=""; fi
 fi
 [ -n "$fqdn" ] || die "no FQDN for $STACK; nothing was changed"
@@ -155,12 +162,16 @@ say "==> teardown $fqdn ($STACK, $STACK_ID) in account $account, region $REGION"
 if [ "$AF_YES" != 1 ]; then say "(plan only: add --yes to delete)"; exit 0; fi
 
 rec_put stack_id "$STACK_ID"; rec_put account "$account"; rec_put fqdn "$fqdn"
-rec_put persistence "$persistence"; rec_put ssm_prefix "$ssm_prefix"; rec_put volume "$vol"
-# The parameters this deployment owns, as they are now.
-if [ "$PURGE_SECRETS" = 1 ] && [ -n "$ssm_prefix" ] && [ -z "$(rec_get ssm_names)" ]; then
+rec_put persistence "$persistence"; rec_put ssm_prefix "$ssm_prefix"
+[ -z "$vol" ] || rec_put volume "$vol"
+# The parameters this deployment owns, as they are while the stack exists, listed once. A list
+# is the only thing a later purge deletes: a record without one never lists again.
+if [ "$PURGE_SECRETS" = 1 ] && [ -n "$st" ] && [ -n "$ssm_prefix" ] && [ "$(rec_get ssm_listed)" != 1 ]; then
   names="$("${A[@]}" ssm get-parameters-by-path --path "$ssm_prefix" --recursive --query 'Parameters[].Name' --output text)" \
     || die "cannot list $ssm_prefix; nothing was deleted"
-  rec_put ssm_names "${names//$'\t'/ }"
+  # The CLI prints one line per page of results.
+  names="$(printf '%s' "$names" | tr '\t\n' '  ' | tr -s ' ')"
+  rec_put ssm_names "${names# }"; rec_put ssm_listed 1
 fi
 
 # 1. Quiet the instance.
@@ -170,44 +181,56 @@ case "$istate" in
   *) pause_instance "$id" ;;
 esac
 
-# 2. The snapshot. One taken before delete-stack was issued is not reused: the volume could have
-# been written to since. After it, the instance is going away and the snapshot is final.
+# 2. The snapshot. One taken before the deletion was accepted is not reused: the volume could have
+# been written to since (a refused delete-stack, a resume). After it, the instance is going away
+# and the snapshot is final, whether or not the volume still exists.
 snap=""
-if [ -n "$vol" ] && [ "$NO_SNAP" = 0 ]; then
+if [ "$NO_SNAP" = 0 ]; then
   snap="$(rec_get snapshot)"
   if [ -z "$snap" ] || [ "$(rec_get deleting)" != "$STACK_ID" ]; then
-    snap="$("${A[@]}" ec2 create-snapshot --volume-id "$vol" \
-      --description "agent-fleet $STACK final snapshot before teardown" \
-      --tag-specifications "ResourceType=snapshot,Tags=[{Key=Name,Value=agent-fleet-$STACK-final},{Key=agent-fleet:stack,Value=$STACK}]" \
-      --query SnapshotId --output text)" || die "cannot snapshot $vol; nothing was deleted"
-    rec_put snapshot "$snap"
-    say "==> snapshot $snap of $vol started"
+    snap=""
+    if [ -n "$vol" ]; then
+      snap="$("${A[@]}" ec2 create-snapshot --volume-id "$vol" \
+        --description "agent-fleet $STACK final snapshot before teardown" \
+        --tag-specifications "ResourceType=snapshot,Tags=[{Key=Name,Value=agent-fleet-$STACK-final},{Key=agent-fleet:stack,Value=$STACK}]" \
+        --query SnapshotId --output text)" || die "cannot snapshot $vol; nothing was deleted"
+      rec_put snapshot "$snap"
+      say "==> snapshot $snap of $vol started"
+    fi
   fi
-  # `wait` gives up after 10 minutes, and the first snapshot of a large volume can take longer.
-  for _ in $(seq 1 12); do
-    "${A[@]}" ec2 wait snapshot-completed --snapshot-ids "$snap" 2>/dev/null && break
-  done
-  if row="$("${A[@]}" ec2 describe-snapshots --snapshot-ids "$snap" --query 'Snapshots[0].[State,VolumeId,OwnerId]' --output text 2>&1)"; then
-    read -r sstate svol sowner <<< "$row"
-  else
-    case "$row" in *InvalidSnapshot.NotFound*) sstate=missing svol="" sowner="" ;; *) die "cannot read snapshot $snap: $row" ;; esac
+  if [ -n "$snap" ]; then
+    want_vol="${vol:-$rec_vol}"
+    # `wait` gives up after 10 minutes, and the first snapshot of a large volume can take longer.
+    for _ in $(seq 1 12); do
+      "${A[@]}" ec2 wait snapshot-completed --snapshot-ids "$snap" 2>/dev/null && break
+    done
+    if row="$("${A[@]}" ec2 describe-snapshots --snapshot-ids "$snap" --query 'Snapshots[0].[State,VolumeId,OwnerId]' --output text 2>&1)"; then
+      read -r sstate svol sowner <<< "$row"
+    else
+      case "$row" in *InvalidSnapshot.NotFound*) sstate=missing svol="" sowner="" ;; *) die "cannot read snapshot $snap: $row" ;; esac
+    fi
+    case "$sstate" in
+      completed) ;;
+      pending) die "snapshot $snap is still $sstate; nothing was deleted. Run this again" ;;
+      *) rec_put snapshot ""; die "snapshot $snap is $sstate; nothing was deleted. Run this again to take a new one" ;;
+    esac
+    if [ "$svol" != "$want_vol" ] || [ "$sowner" != "$account" ]; then
+      rec_put snapshot ""; die "snapshot $snap is not of $want_vol in account $account; nothing was deleted. Run this again to take a new one"
+    fi
+    say "==> snapshot $snap is completed"
   fi
-  case "$sstate" in
-    completed) ;;
-    pending) die "snapshot $snap is still $sstate; nothing was deleted. Run this again" ;;
-    *) rec_put snapshot ""; die "snapshot $snap is $sstate; nothing was deleted. Run this again to take a new one" ;;
-  esac
-  if [ "$svol" != "$vol" ] || [ "$sowner" != "$account" ]; then
-    rec_put snapshot ""; die "snapshot $snap is not of $vol in account $account; nothing was deleted. Run this again to take a new one"
-  fi
-  say "==> snapshot $snap is completed"
 fi
-rec_put deleting "$STACK_ID"
 
 # 3. The stack, by its ID.
 if [ -n "$st" ]; then
+  # The instance is still quiet: a resume while the snapshot was taken would make it stale.
+  if [ -n "$id" ]; then
+    case "$(instance_state "$id")" in stopped|terminated|gone|shutting-down) ;; *) die "$id was started again while the snapshot was taken; nothing was deleted. Run this again" ;; esac
+  fi
   say "==> deleting stack $STACK"
-  "${A[@]}" cloudformation delete-stack --stack-name "$SREF" || die "cannot delete $STACK"
+  "${A[@]}" cloudformation delete-stack --stack-name "$SREF" || die "cannot delete $STACK (the snapshot, if any, is kept)"
+  # Only now is the deletion accepted: the record says so, and a later run may use the snapshot.
+  rec_put deleting "$STACK_ID"
   "${A[@]}" cloudformation wait stack-delete-complete --stack-name "$SREF" \
     || die "the deletion of $STACK did not complete (the CloudFormation console has the failed resource). Run this again"
   say "==> stack $STACK deleted"
@@ -224,7 +247,9 @@ fi
 # 5. The secrets, only the ones listed when the teardown began.
 if [ "$PURGE_SECRETS" = 1 ]; then
   names="$(rec_get ssm_names)"
-  if [ -z "$names" ]; then say "==> no parameters under ${ssm_prefix:-(none)} to delete"
+  if [ -n "$ssm_prefix" ] && [ "$(rec_get ssm_listed)" != 1 ]; then
+    say "==> no list of the parameters under $ssm_prefix was recorded while the stack existed, so none is deleted. Delete them by hand if they are not wanted (guide: Remove retained data and secrets)"
+  elif [ -z "$names" ]; then say "==> no parameters under ${ssm_prefix:-(none)} to delete"
   else
     # shellcheck disable=SC2086
     set -- $names
