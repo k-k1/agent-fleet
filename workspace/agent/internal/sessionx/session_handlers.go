@@ -1360,6 +1360,11 @@ func WriteTrashErr(w http.ResponseWriter, code string, err error) {
 // notice would point at a session that is gone.
 func HaltSession(m session.Meta) (session.Meta, error) { return haltSession(m, false) }
 
+// HaltSessionKeepingRow is haltSessionMeta for another package: the halt button's stop, carry-over
+// promoted, for a session that stays listed if what stopped it goes no further (a working-copy
+// delete's ?stop=, which then shelves it with the copy or, refused, leaves it stopped).
+func HaltSessionKeepingRow(m session.Meta) (session.Meta, error) { return haltSessionMeta(m) }
+
 // ForgetRuntime drops what the Agent holds in memory and in status files for a session it is
 // about to forget: the managed handle, the live-state and exit records, the carried-over
 // question. Called by the trash after the session's archive is written.

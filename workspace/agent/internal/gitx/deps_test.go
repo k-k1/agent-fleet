@@ -93,6 +93,10 @@ func testDeps() Deps {
 			}
 			return "", remove()
 		},
+		HaltSession: func(m session.Meta) (session.Meta, error) {
+			unreached("HaltSession")
+			return m, nil
+		},
 		WithDeletionGate: func(fn func()) { fn() },
 		RecordDeletedWorktree: func(WorktreeTombstone) (func(bool), error) {
 			unreached("RecordDeletedWorktree")
@@ -114,19 +118,21 @@ func testDeps() Deps {
 		// which the gitx tests never call.
 		GitHosts: map[string]string{"gitx-test.invalid": "gitx-test"},
 
-		ErrCodeSessionsRunning:       "gitx-test-sessions_running",
-		ErrCodeSessionsRunningDelete: "gitx-test-sessions_running_delete",
-		ErrCodeBranchInUse:           "gitx-test-branch_in_use",
-		ErrCodeWorktreeDirty:         "gitx-test-worktree_dirty",
-		ErrCodeWorktreeRemoveFailed:  "gitx-test-worktree_remove_failed",
-		ErrCodeHasWorktrees:          "gitx-test-has_worktrees",
-		ErrCodeLocked:                "gitx-test-locked",
-		ErrCodeLockedSessions:        "gitx-test-locked_sessions",
-		ErrCodeSessionsTrashFailed:   "gitx-test-sessions_trash_failed",
-		ErrCodeSessionsUnobservable:  "gitx-test-sessions_unobservable",
-		ErrCodeWorktreeArchiveFailed: "gitx-test-worktree_archive_failed",
-		ErrCodeWorktreeNestedRepo:    "gitx-test-worktree_nested_repo",
-		ErrCodeIndexLockStale:        "gitx-test-git_index_lock_stale",
+		ErrCodeSessionsRunning:         "gitx-test-sessions_running",
+		ErrCodeSessionsRunningDelete:   "gitx-test-sessions_running_delete",
+		ErrCodeSessionsRunningUnlisted: "gitx-test-sessions_running_unlisted",
+		ErrCodeBranchInUse:             "gitx-test-branch_in_use",
+		ErrCodeWorktreeDirty:           "gitx-test-worktree_dirty",
+		ErrCodeWorktreeRemoveFailed:    "gitx-test-worktree_remove_failed",
+		ErrCodeHasWorktrees:            "gitx-test-has_worktrees",
+		ErrCodeLocked:                  "gitx-test-locked",
+		ErrCodeLockedSessions:          "gitx-test-locked_sessions",
+		ErrCodeSessionsTrashFailed:     "gitx-test-sessions_trash_failed",
+		ErrCodeSessionsStopFailed:      "gitx-test-sessions_stop_failed",
+		ErrCodeSessionsUnobservable:    "gitx-test-sessions_unobservable",
+		ErrCodeWorktreeArchiveFailed:   "gitx-test-worktree_archive_failed",
+		ErrCodeWorktreeNestedRepo:      "gitx-test-worktree_nested_repo",
+		ErrCodeIndexLockStale:          "gitx-test-git_index_lock_stale",
 	}
 }
 

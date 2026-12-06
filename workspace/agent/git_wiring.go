@@ -36,6 +36,7 @@ func gitDeps() gitx.Deps {
 		ShelveSession:        sessionx.ArchiveSession,
 		TrashSession:         trashStoppedSession,
 		RemoveWithShellTrash: removeWithShellTrash,
+		HaltSession:          sessionx.HaltSessionKeepingRow,
 
 		WithDeletionGate: sessionx.WithDeletionGate,
 
@@ -56,19 +57,21 @@ func gitDeps() gitx.Deps {
 
 		ScratchAutoRelocate: scratchAutoRelocate,
 
-		ErrCodeSessionsRunning:       errCodeSessionsRunning,
-		ErrCodeSessionsRunningDelete: errCodeSessionsRunningDelete,
-		ErrCodeBranchInUse:           errCodeBranchInUse,
-		ErrCodeWorktreeDirty:         errCodeWorktreeDirty,
-		ErrCodeWorktreeRemoveFailed:  errCodeWorktreeRemoveFailed,
-		ErrCodeHasWorktrees:          errCodeHasWorktrees,
-		ErrCodeLocked:                errCodeLocked,
-		ErrCodeLockedSessions:        errCodeLockedSessions,
-		ErrCodeSessionsTrashFailed:   errCodeSessionsTrashFailed,
-		ErrCodeSessionsUnobservable:  errCodeSessionsUnobservable,
-		ErrCodeWorktreeArchiveFailed: errCodeWorktreeArchiveFailed,
-		ErrCodeWorktreeNestedRepo:    errCodeWorktreeNestedRepo,
-		ErrCodeIndexLockStale:        errCodeIndexLockStale,
+		ErrCodeSessionsRunning:         errCodeSessionsRunning,
+		ErrCodeSessionsRunningDelete:   errCodeSessionsRunningDelete,
+		ErrCodeSessionsRunningUnlisted: errCodeSessionsRunningUnlisted,
+		ErrCodeBranchInUse:             errCodeBranchInUse,
+		ErrCodeWorktreeDirty:           errCodeWorktreeDirty,
+		ErrCodeWorktreeRemoveFailed:    errCodeWorktreeRemoveFailed,
+		ErrCodeHasWorktrees:            errCodeHasWorktrees,
+		ErrCodeLocked:                  errCodeLocked,
+		ErrCodeLockedSessions:          errCodeLockedSessions,
+		ErrCodeSessionsTrashFailed:     errCodeSessionsTrashFailed,
+		ErrCodeSessionsStopFailed:      errCodeSessionsStopFailed,
+		ErrCodeSessionsUnobservable:    errCodeSessionsUnobservable,
+		ErrCodeWorktreeArchiveFailed:   errCodeWorktreeArchiveFailed,
+		ErrCodeWorktreeNestedRepo:      errCodeWorktreeNestedRepo,
+		ErrCodeIndexLockStale:          errCodeIndexLockStale,
 	}
 }
 

@@ -180,10 +180,13 @@ func (s DirSessions) alive(m session.Meta) bool {
 
 // Running is the display names of the sessions that may run in the folder and are running,
 // archived ones aside.
-func (s DirSessions) Running() []string {
+func (s DirSessions) Running() []string { return s.RunningExcept(nil) }
+
+// RunningExcept is Running less the sessions named in skip.
+func (s DirSessions) RunningExcept(skip map[string]bool) []string {
 	var out []string
 	for _, m := range s.guarded {
-		if !m.Archived && s.alive(m) {
+		if !m.Archived && !skip[m.Name] && s.alive(m) {
 			out = append(out, session.Display(m))
 		}
 	}
@@ -225,6 +228,29 @@ func (s DirSessions) ToSettle() []session.Meta {
 		out = append(out, m)
 	}
 	return out
+}
+
+// haltNamedRunning stops the sessions named in stop that may run in dir and are running, and
+// leaves every other session alone: a name the client sent for a session elsewhere stops nothing.
+// It fails with name empty when the sessions cannot be read, and with the session's display name
+// when one could not be stopped.
+func haltNamedRunning(dir string, stop map[string]bool) (name string, err error) {
+	if len(stop) == 0 {
+		return "", nil
+	}
+	sessions, err := ReadDirSessions(dir)
+	if err != nil {
+		return "", err
+	}
+	for _, m := range sessions.guarded {
+		if !stop[m.Name] || m.Archived || !sessions.alive(m) {
+			continue
+		}
+		if _, err := deps.HaltSession(m); err != nil {
+			return session.Display(m), err
+		}
+	}
+	return "", nil
 }
 
 // ErrSessionLeftFolder is what a trash for a folder's sake answers for a session that no longer

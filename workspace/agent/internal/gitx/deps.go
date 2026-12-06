@@ -76,6 +76,10 @@ type Deps struct {
 	ShelveSession        func(m session.Meta) error
 	TrashSession         func(m session.Meta, belongs func(session.Meta) bool) error
 	RemoveWithShellTrash func(shells []session.Meta, belongs func(session.Meta) bool, remove func() error) (failed string, err error)
+	// HaltSession stops a running session the way the halt button does, its row kept and its
+	// pending question carried over (a delete's ?stop=, #5639). A no-op would let the delete
+	// remove the folder under a session that still runs.
+	HaltSession func(m session.Meta) (session.Meta, error)
 
 	// WithDeletionGate runs fn inside the gate the lock endpoints also take, so a working-copy
 	// delete and a lock on it (or on a session in it) never interleave (ADR 0101). A plain
@@ -125,13 +129,19 @@ type Deps struct {
 	// with two sources, the day one of them is fixed the screen shows a raw code.
 	ErrCodeSessionsRunning       string
 	ErrCodeSessionsRunningDelete string
-	ErrCodeBranchInUse           string
-	ErrCodeWorktreeDirty         string
-	ErrCodeWorktreeRemoveFailed  string
-	ErrCodeHasWorktrees          string
-	ErrCodeLocked                string
-	ErrCodeLockedSessions        string
-	ErrCodeSessionsTrashFailed   string
+	// ErrCodeSessionsRunningUnlisted is ErrCodeSessionsRunningDelete for a delete that named the
+	// sessions to stop (?stop=) while another one runs or starts.
+	ErrCodeSessionsRunningUnlisted string
+	ErrCodeBranchInUse             string
+	ErrCodeWorktreeDirty           string
+	ErrCodeWorktreeRemoveFailed    string
+	ErrCodeHasWorktrees            string
+	ErrCodeLocked                  string
+	ErrCodeLockedSessions          string
+	ErrCodeSessionsTrashFailed     string
+	// ErrCodeSessionsStopFailed answers a delete that could not stop a session it was asked to
+	// stop (?stop=), with nothing removed.
+	ErrCodeSessionsStopFailed string
 	// ErrCodeSessionsUnobservable answers a delete that cannot tell which sessions live in the
 	// folder (ReadDirSessions), with nothing removed.
 	ErrCodeSessionsUnobservable  string
@@ -175,6 +185,7 @@ func Configure(d Deps) {
 	gitHosts = d.GitHosts
 	errCodeSessionsRunning = d.ErrCodeSessionsRunning
 	errCodeSessionsRunningDelete = d.ErrCodeSessionsRunningDelete
+	errCodeSessionsRunningUnlisted = d.ErrCodeSessionsRunningUnlisted
 	errCodeBranchInUse = d.ErrCodeBranchInUse
 	errCodeWorktreeDirty = d.ErrCodeWorktreeDirty
 	errCodeWorktreeRemoveFailed = d.ErrCodeWorktreeRemoveFailed
@@ -182,6 +193,7 @@ func Configure(d Deps) {
 	errCodeLocked = d.ErrCodeLocked
 	errCodeLockedSessions = d.ErrCodeLockedSessions
 	errCodeSessionsTrashFailed = d.ErrCodeSessionsTrashFailed
+	errCodeSessionsStopFailed = d.ErrCodeSessionsStopFailed
 	errCodeSessionsUnobservable = d.ErrCodeSessionsUnobservable
 	errCodeWorktreeArchiveFailed = d.ErrCodeWorktreeArchiveFailed
 	errCodeWorktreeNestedRepo = d.ErrCodeWorktreeNestedRepo
@@ -208,20 +220,22 @@ func Wired() Deps { return deps }
 
 // Taken by value. Configure writes them once; everything after that only reads.
 var (
-	gitHosts                     map[string]string
-	errCodeSessionsRunning       string
-	errCodeSessionsRunningDelete string
-	errCodeBranchInUse           string
-	errCodeWorktreeDirty         string
-	errCodeWorktreeRemoveFailed  string
-	errCodeHasWorktrees          string
-	errCodeLocked                string
-	errCodeLockedSessions        string
-	errCodeSessionsTrashFailed   string
-	errCodeSessionsUnobservable  string
-	errCodeWorktreeArchiveFailed string
-	errCodeWorktreeNestedRepo    string
-	errCodeIndexLockStale        string
+	gitHosts                       map[string]string
+	errCodeSessionsRunning         string
+	errCodeSessionsRunningDelete   string
+	errCodeSessionsRunningUnlisted string
+	errCodeBranchInUse             string
+	errCodeWorktreeDirty           string
+	errCodeWorktreeRemoveFailed    string
+	errCodeHasWorktrees            string
+	errCodeLocked                  string
+	errCodeLockedSessions          string
+	errCodeSessionsTrashFailed     string
+	errCodeSessionsStopFailed      string
+	errCodeSessionsUnobservable    string
+	errCodeWorktreeArchiveFailed   string
+	errCodeWorktreeNestedRepo      string
+	errCodeIndexLockStale          string
 )
 
 // What follows are thin delegations under the same names the code used before the move, so

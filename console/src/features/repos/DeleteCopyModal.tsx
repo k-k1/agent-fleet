@@ -18,7 +18,7 @@ import type { CSSProperties } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
-import { raw, errText, sessionDelete } from "../../core/api/client.ts";
+import { raw, errText } from "../../core/api/client.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import type { MsgKey } from "../../lib/i18n/index.ts";
 import { useLayoutStore } from "../../layout/store.ts";
@@ -40,7 +40,7 @@ import {
   DELETE_CONCURRENCY,
   baseBlockedByWorktrees,
   effectiveGrade,
-  sessionsToPreClear,
+  sessionsToStop,
   stopUnblocks,
   stoppableSessions,
   summarize,
@@ -150,36 +150,45 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
       return next;
     });
 
-  /** Stops (archives or forgets) the row's LIVE sessions, which the Agent's DELETE refuses to
-   *  take along. Stopped ones are left to the DELETE itself (sessionsToPreClear). Returns the
-   *  first failure's text, "" when all landed — a row whose live sessions could not be cleared is
-   *  NOT deleted: removing the folder under a session that still runs leaves a row pointing at
-   *  nothing. */
-  const clearSessions = async (p: CopyPlan): Promise<string> => {
-    // AI sessions go to the archive; shell / ssm to the trash (restorable, ADR 0101).
-    const call = async (s: Session, op: "archive" | "delete") => {
-      const res = await (
-        op === "archive"
-          ? raw(`api/sessions/${enc(s.name)}/archive`, { method: "POST" })
-          : sessionDelete(s.name, { stop: true })
-      ).catch(() => null);
+  /** Halts (stops, keeping the row) the given sessions, for an Agent that does not stop them
+   *  itself. Returns the first failure's text, "" when all landed: a copy whose live sessions could
+   *  not be stopped is not asked again, since the Agent would refuse it anyway. */
+  const haltSessions = async (list: Session[]): Promise<string> => {
+    for (const s of list) {
+      const res = await raw(`api/sessions/${enc(s.name)}/halt`, { method: "POST" }).catch(() => null);
       if (!res?.ok) {
         const j = await res?.json().catch(() => null);
         return j?.error ? errText(j.error) : tr("rp.del.session_failed_generic", { name: s.name });
       }
-      closeSessionPanes(s.name);
-      return "";
-    };
-    const { archive, forget } = sessionsToPreClear(p, withStop);
-    for (const s of archive) {
-      const err = await call(s, "archive");
-      if (err) return err;
-    }
-    for (const s of forget) {
-      const err = await call(s, "delete");
-      if (err) return err;
     }
     return "";
+  };
+
+  /** The copy's DELETE, naming the live sessions it is to stop (sessionsToStop). The Agent refuses
+   *  with everything as it was, or stops them and settles them with the copy. An Agent that does
+   *  not know ?stop= answers sessions_running_delete with nothing changed (a current one answers
+   *  sessions_running_unlisted for a session the list missed): the dialog then halts them itself
+   *  and asks once more without the list, which settles them the same way and leaves them stopped,
+   *  not shelved, if refused. */
+  const deleteCopy = async (p: CopyPlan): Promise<{ ok: boolean; err: string; sessErr?: string }> => {
+    const send = async (stop: Session[]) => {
+      const q = new URLSearchParams();
+      if (p.force) q.set("force", "true");
+      if (stop.length) q.set("stop", stop.map((s) => s.name).join(","));
+      const qs = q.toString();
+      const res = await raw(`api/repos/${enc(p.repo.name)}${qs ? "?" + qs : ""}`, { method: "DELETE" }).catch(() => null);
+      const j = res?.ok ? null : await res?.json().catch(() => null);
+      return { res, j };
+    };
+    const stop = sessionsToStop(p, withStop);
+    let { res, j } = await send(stop);
+    if (!res?.ok && stop.length > 0 && j?.error?.code === "sessions_running_delete") {
+      const sessErr = await haltSessions(stop);
+      if (sessErr) return { ok: false, err: "", sessErr };
+      ({ res, j } = await send([]));
+    }
+    if (res?.ok) return { ok: true, err: "" };
+    return { ok: false, err: j?.error ? errText(j.error) : "" };
   };
 
   /** Deletes the copy's branch from the parent clone — after the copy is gone, because the
@@ -233,25 +242,18 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
           out.set(p.repo.name, { ok: false, note: tr("rp.del.why_dependents_kept") });
           return;
         }
-        const sessErr = await clearSessions(p);
-        if (sessErr) {
-          out.set(p.repo.name, { ok: false, note: tr("rp.del.kept_sessions_failed", { err: sessErr }) });
+        const del = await deleteCopy(p);
+        if (del.sessErr) {
+          out.set(p.repo.name, { ok: false, note: tr("rp.del.kept_sessions_failed", { err: del.sessErr }) });
           return;
         }
-        const res = await raw(`api/repos/${enc(p.repo.name)}${p.force ? "?force=true" : ""}`, {
-          method: "DELETE",
-        }).catch(() => null);
-        if (!res?.ok) {
-          const j = await res?.json().catch(() => null);
-          out.set(p.repo.name, {
-            ok: false,
-            note: tr("rp.del.row_failed", { err: j?.error ? errText(j.error) : "" }),
-          });
+        if (!del.ok) {
+          out.set(p.repo.name, { ok: false, note: tr("rp.del.row_failed", { err: del.err }) });
           return;
         }
-        // The stopped sessions went with the copy (the Agent settled them): their panes would
-        // otherwise stay open on a session that is gone, the last one included (the pane
-        // reconcile ignores an empty list on purpose).
+        // The sessions went with the copy (the Agent stopped the live ones it was asked to and
+        // settled them all): their panes would otherwise stay open on a session that is gone, the
+        // last one included (the pane reconcile ignores an empty list on purpose).
         for (const s of p.sessions) closeSessionPanes(s.name);
         deleted += 1;
         out.set(p.repo.name, { ok: true, note: tr("rp.del.row_done") + (await branchInTurn(p)) });
@@ -377,8 +379,8 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
 
         {/* The dead end this dialog used to have: a copy whose session is still running is
             refused by the Agent, and the only way out was to leave, stop the sessions by hand
-            and come back. Ticking this makes those rows actionable — /archive and /stop kill
-            the pane themselves, so the run stops them on its way through. The rows it frees
+            and come back. Ticking this makes those rows actionable — each copy's DELETE is asked
+            to stop them, which it does only once nothing else refuses it. The rows it frees
             and nothing else takes with it are ticked along with it; anything that would still
             lose work stays for the user to tick, as it does without the option. Offered for
             those rows too: a worktree still being worked on is usually one of them. */}

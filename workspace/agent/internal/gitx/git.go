@@ -2406,6 +2406,10 @@ func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	stop, ok := deleteStopNames(w, r)
+	if !ok {
+		return
+	}
 	tm := newDeleteTimer(dir)
 	defer tm.log()
 
@@ -2481,7 +2485,7 @@ func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 						return
 					}
 				}
-				end = decideDeleteRepo(w, r, dir, parent, linked)
+				end = decideDeleteRepo(w, r, dir, parent, linked, stop)
 			})
 		})
 	})
@@ -2489,7 +2493,30 @@ func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer end()
-	deleteRepoMarked(w, r, dir, parent, linked, svn, linkOnly, tm)
+	deleteRepoMarked(w, r, dir, parent, linked, svn, linkOnly, stop, tm)
+}
+
+// deleteStopNames is a delete's ?stop= list: the running sessions the client showed and asks the
+// delete to stop, given as repeated or comma-separated names. Only these may be running when the
+// delete is decided, and they are stopped (not shelved) after every refusal that can still come
+// before the removal has been passed, so a refused delete leaves them where they were. Stopping
+// them in the client first would leave them stopped, or shelved, under a copy the Agent then
+// refuses to delete, and off its tombstone (#5639).
+func deleteStopNames(w http.ResponseWriter, r *http.Request) (map[string]bool, bool) {
+	stop := map[string]bool{}
+	for _, v := range r.URL.Query()["stop"] {
+		for _, n := range strings.Split(v, ",") {
+			if n == "" {
+				continue
+			}
+			if !session.ValidName(n) {
+				httpx.WriteErr(w, http.StatusBadRequest, "bad_name", "invalid session name in stop: "+n)
+				return nil, false
+			}
+			stop[n] = true
+		}
+	}
+	return stop, true
 }
 
 // reposEntryOf is the entry of the repositories folder that real (a resolved path) is, spelt
@@ -2530,7 +2557,7 @@ func IsReposEntryPath(p, name string) bool {
 
 // decideDeleteRepo is the part of a delete that runs inside the gate. It returns the function
 // that clears the mark, or nil after answering the refusal itself.
-func decideDeleteRepo(w http.ResponseWriter, r *http.Request, dir, parent string, linked bool) (end func()) {
+func decideDeleteRepo(w http.ResponseWriter, r *http.Request, dir, parent string, linked bool, stop map[string]bool) (end func()) {
 	// An import in flight is writing into this very folder; deleting it underneath
 	// leaves the git/svn process writing into a removed tree. Cancel the job first
 	// (DELETE /repos/jobs/{id}) — then the folder is an ordinary working copy again.
@@ -2539,7 +2566,7 @@ func decideDeleteRepo(w http.ResponseWriter, r *http.Request, dir, parent string
 			"this working copy is still being imported; cancel the import first")
 		return nil
 	}
-	release, ok := decideAgainstLaunches(w, dir, parent, linked)
+	release, ok := decideAgainstLaunches(w, dir, parent, linked, stop)
 	if !ok {
 		return nil
 	}
@@ -2565,7 +2592,7 @@ func decideDeleteRepo(w http.ResponseWriter, r *http.Request, dir, parent string
 // sessions, the locks, and the mark. The running sessions are read outside the launch gate (the
 // read waits for tmux); the reservations, the releases since that read and the mark are taken
 // inside it, so a launch either meets the mark or is seen by the delete (ReserveLaunch).
-func decideAgainstLaunches(w http.ResponseWriter, dir, parent string, linked bool) (release func(), ok bool) {
+func decideAgainstLaunches(w http.ResponseWriter, dir, parent string, linked bool, stop map[string]bool) (release func(), ok bool) {
 	for reread := 0; ; reread++ {
 		epoch := LaunchEpoch()
 		// One read decides the guards and the names the mark records, outside the launch gate: it
@@ -2576,7 +2603,7 @@ func decideAgainstLaunches(w http.ResponseWriter, dir, parent string, linked boo
 				"could not tell which sessions live in this working copy, so it was left as it is: "+err.Error())
 			return nil, false
 		}
-		if !guardsBeforeMark(w, dir, parent, linked, sessions) {
+		if !guardsBeforeMark(w, dir, parent, linked, sessions, stop) {
 			return nil, false
 		}
 		end, out, why := MarkAgainstLaunches(dir, parent, epoch, sessions.Names())
@@ -2584,11 +2611,11 @@ func decideAgainstLaunches(w http.ResponseWriter, dir, parent string, linked boo
 		case out == MarkReread && reread < MaxLaunchRereads:
 			continue
 		case out == MarkLaunching:
-			httpx.WriteErr(w, http.StatusConflict, errCodeSessionsRunningDelete,
+			httpx.WriteErr(w, http.StatusConflict, runningCode(stop),
 				"a session is starting in this working copy; deleting it would break it. Stop that session first.")
 			return nil, false
 		case out == MarkReread:
-			httpx.WriteErr(w, http.StatusConflict, errCodeSessionsRunningDelete,
+			httpx.WriteErr(w, http.StatusConflict, runningCode(stop),
 				"sessions kept starting while the delete checked this working copy; try again in a moment.")
 			return nil, false
 		case out == MarkBusy:
@@ -2599,13 +2626,25 @@ func decideAgainstLaunches(w http.ResponseWriter, dir, parent string, linked boo
 	}
 }
 
-// guardsBeforeMark refuses, answering itself, while a session runs in dir or a lock protects it.
-func guardsBeforeMark(w http.ResponseWriter, dir, parent string, linked bool, sessions DirSessions) bool {
+// runningCode is the code of a delete refused for a running or starting session. A delete that named
+// sessions to stop gets its own code: the Console reads the shared one, which an Agent that does not
+// know ?stop= answers to that same request, as the sign to stop the sessions itself and ask again.
+func runningCode(stop map[string]bool) string {
+	if len(stop) > 0 {
+		return errCodeSessionsRunningUnlisted
+	}
+	return errCodeSessionsRunningDelete
+}
+
+// guardsBeforeMark refuses, answering itself, while a session the client did not ask to stop runs
+// in dir or a lock protects it.
+func guardsBeforeMark(w http.ResponseWriter, dir, parent string, linked bool, sessions DirSessions, stop map[string]bool) bool {
 	// Deleting the working copy out from under live sessions is even worse than a
 	// branch switch: their cwd vanishes mid-flight. Refuse while any session runs
-	// there — the user must stop/archive them first (same guard as checkout).
-	if running := sessions.Running(); len(running) > 0 {
-		httpx.WriteErr(w, http.StatusConflict, errCodeSessionsRunningDelete,
+	// there — the user must stop/archive them first (same guard as checkout), or name them in
+	// stop for the delete to stop them once nothing else refuses it.
+	if running := sessions.RunningExcept(stop); len(running) > 0 {
+		httpx.WriteErr(w, http.StatusConflict, runningCode(stop),
 			fmt.Sprintf("%d session(s) are running in this working copy (%s); deleting it would break them. Stop those sessions first.",
 				len(running), strings.Join(running, ", ")))
 		return false
@@ -2638,7 +2677,7 @@ func underPath(p, dir string) bool {
 
 // deleteRepoMarked is the rest of a delete, outside the gate, with dir marked as being deleted.
 // linkOnly removes dir as a link and nothing else.
-func deleteRepoMarked(w http.ResponseWriter, r *http.Request, dir, parent string, linked, svn, linkOnly bool, tm *deleteTimer) {
+func deleteRepoMarked(w http.ResponseWriter, r *http.Request, dir, parent string, linked, svn, linkOnly bool, stop map[string]bool, tm *deleteTimer) {
 	// The sessions this delete settles are read once with the mark held, as late as the steps
 	// allow (after the worktree's status and tombstone are prepared): the tombstone's shelf list,
 	// the shells trashed before the removal and the sessions settled after it come from that read.
@@ -2652,8 +2691,20 @@ func deleteRepoMarked(w http.ResponseWriter, r *http.Request, dir, parent string
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"deleted": r.PathValue("name")})
 	}
 	readSettle := func() bool {
-		var err error
-		if settle, err = sessionsToSettleUnder(dir); err != nil {
+		// The sessions named in stop are stopped here, right before the settle list is read: the
+		// refusals that need nothing stopped (locks, dirty without force, has worktrees, a commit
+		// that cannot be pinned) have been answered by then, and the mark keeps the stopped ones
+		// from being resumed. A failure after this point leaves them stopped, not shelved.
+		name, err := haltNamedRunning(dir, stop)
+		if err != nil && name != "" {
+			httpx.WriteErr(w, http.StatusInternalServerError, errCodeSessionsStopFailed,
+				fmt.Sprintf("could not stop session %s, so the working copy was left as it is: %v", name, err))
+			return false
+		}
+		if err == nil {
+			settle, err = sessionsToSettleUnder(dir)
+		}
+		if err != nil {
 			httpx.WriteErr(w, http.StatusServiceUnavailable, errCodeSessionsUnobservable,
 				"could not tell which sessions live in this working copy, so it was left as it is: "+err.Error())
 			return false
