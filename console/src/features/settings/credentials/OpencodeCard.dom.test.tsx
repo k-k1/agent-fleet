@@ -15,6 +15,11 @@ vi.mock("../../../core/api/client.ts", async (importActual) => ({
 }));
 const toast = vi.fn();
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => toast }));
+// The route choice is saved to the Agent before the card asks for the new answer.
+vi.mock("../../../lib/settings.ts", async (importActual) => ({
+  ...(await importActual<typeof import("../../../lib/settings.ts")>()),
+  waitPrefsSaved: () => Promise.resolve(true),
+}));
 
 const { OpencodeCard } = await import("./OpencodeCard.tsx");
 const { setSettings, settingsDefaults } = await import("../../../lib/settings.ts");
@@ -185,20 +190,59 @@ describe("OpencodeCard with no model to launch", () => {
     expect(hint()).toBe(false);
   });
 
-  it("asks again a bounded number of times while the serve's listing is being read", async () => {
+  const connGets = () => api.mock.calls.filter((c) => c[0] === "api/connections").length;
+  const advance = async (ms: number) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  };
+
+  it("asks again, GET /connections alone, for about half a minute while the listing is read", async () => {
     vi.useFakeTimers();
     const reload = vi.fn();
     await mount({ connected: true, usage: "free", envs: [], launch_ready_pending: true }, reload);
-    for (let i = 0; i < 8; i++) {
-      // Each answer is a new object, as a reload gives.
-      await act(async () => {
-        vi.advanceTimersByTime(2000);
-      });
-      await rerender({ connected: true, usage: "free", envs: [], launch_ready_pending: true }, reload);
-    }
-    expect(reload).toHaveBeenCalledTimes(5);
-
+    // A first read slower than 10 s is still waited for.
+    await advance(2000 + 4000 + 8000);
+    expect(connGets()).toBe(3);
     await rerender({ connected: true, usage: "free", envs: [], launch_ready: false }, reload);
+    expect(serveButtons()).toHaveLength(1);
+    // Nothing but the connections was asked again: reload also refetches the member catalogue.
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("stops asking after the last wait", async () => {
+    vi.useFakeTimers();
+    await mount({ connected: true, usage: "free", envs: [], launch_ready_pending: true });
+    await advance(60000);
+    expect(connGets()).toBe(4);
+  });
+
+  it("follows a restart until the new serve answers", async () => {
+    vi.useFakeTimers();
+    const reload = vi.fn();
+    await mount({ connected: true, usage: "free", envs: [], launch_ready: false }, reload);
+    await click(serveButtons()[0]);
+    expect(reload).toHaveBeenCalled();
+    // The old serve is gone and the new one is not live yet: no answer, and not pending either.
+    await rerender({ connected: true, usage: "free", envs: [] }, reload);
+    expect(serveButtons()).toHaveLength(0);
+    await advance(2000);
+    expect(connGets()).toBe(1);
+    await rerender({ connected: true, usage: "free", envs: [], launch_ready_pending: true }, reload);
+    await advance(4000);
+    expect(connGets()).toBe(2);
+    await rerender({ connected: true, usage: "free", envs: [], launch_ready: false }, reload);
+    expect(serveButtons()).toHaveLength(1);
+  });
+
+  it("asks for the new route's answer once the choice is saved", async () => {
+    await mount({ connected: true, usage: "free", envs: [], launch_ready: true });
+    const own = host!.querySelector<HTMLButtonElement>('[data-route="own"]');
+    expect(own).toBeTruthy();
+    await click(own!);
+    expect(connGets()).toBe(1);
+    // The answer for "own": the serve may start, and has no model on it.
+    await rerender({ connected: true, usage: "own", envs: [], launch_ready: false });
     expect(serveButtons()).toHaveLength(1);
   });
 

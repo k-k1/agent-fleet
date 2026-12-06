@@ -261,3 +261,24 @@ func TestModelsRecordsOnlyASettledListing(t *testing.T) {
 		t.Fatalf("background read = %v, %v; want both models", ids, ok)
 	}
 }
+
+// Status reports connected on the usage it reports beside it, read once: a route saved while the
+// answer is built cannot pair one route's name with another route's verdict.
+func TestStatusJudgesOnTheUsageItReports(t *testing.T) {
+	isolatedHome(t)
+	t.Setenv("AF_SECRET_KEY", "")
+	_ = newFakeDaemon(t)
+	stubUsagePref(t, UsageOff)
+	reads := 0
+	UsagePref = func() string {
+		reads++
+		if reads == 1 {
+			return UsageOff
+		}
+		return UsageFree
+	}
+	m := Status(&secrets.Data{})
+	if m["usage"] != UsageOff || m["connected"] != false {
+		t.Fatalf("usage=%v connected=%v, want off/false", m["usage"], m["connected"])
+	}
+}

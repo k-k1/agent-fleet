@@ -69,7 +69,9 @@ export function useConnections() {
       useConnectionsCache.setState((s) => ({ conns: typeof v === "function" ? v(s.conns) : v, failed: false })),
     [],
   );
-  const reload = useCallback(() => {
+  // load fetches the snapshot again. bump tells the global listeners too: for a connect or a
+  // disconnect, not for a card asking again about state that changed on the Agent's side alone.
+  const load = useCallback((bump: boolean) => {
     const id = ++connSeq; // a newer reload wins over an older retry chain
     // Nothing loaded and every retry failed: consumers still get {} (they treat it as "no
     // data"), but `failed` tells the Agents tab this is not an answer, so it shows a retryable
@@ -95,12 +97,15 @@ export function useConnections() {
         });
     };
     attempt(2);
-    bumpConn();
+    if (bump) bumpConn();
   }, [bumpConn, setConns]);
+  const reload = useCallback(() => load(true), [load]);
+  // refresh is reload without the notice: GET /connections alone, nothing else asked again.
+  const refresh = useCallback(() => load(false), [load]);
   const answered = useConnectionsCache((s) => s.answered);
   const failures = useConnectionsCache((s) => s.failures);
   const lastOk = useConnectionsCache((s) => s.lastOk);
-  return { conns, reload, failed, answered, failures, lastOk };
+  return { conns, reload, refresh, failed, answered, failures, lastOk };
 }
 
 /** The answered / failures counters now, for a consumer to mark where its mount began. */

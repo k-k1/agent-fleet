@@ -17,6 +17,7 @@ const tenantStore = create<{ tenant: string; identityRev: number }>(() => ({ ten
 vi.mock("../../../core/store/tenant.ts", () => ({ useTenantStore: tenantStore }));
 
 const { useConnections, resetConnectionsCache } = await import("./useConnections.ts");
+const { useSettingsUI } = await import("../store.ts");
 
 let latest: ReturnType<typeof useConnections> | null = null;
 function Probe() {
@@ -47,6 +48,21 @@ function deferred() {
 }
 
 describe("useConnections", () => {
+  it("refresh fetches again without telling the global listeners; reload tells them", async () => {
+    api.mockImplementation(() => Promise.resolve({ opencode: { connected: true } }));
+    await mount();
+    const tick = () => useSettingsUI.getState().connTick;
+    const before = tick();
+    act(() => latest!.refresh());
+    await flush();
+    expect(api).toHaveBeenCalledWith("api/connections");
+    expect(latest!.conns).toEqual({ opencode: { connected: true } });
+    expect(tick()).toBe(before);
+    act(() => latest!.reload());
+    await flush();
+    expect(tick()).toBe(before + 1);
+  });
+
   it("lets the latest reload win when an older request answers last", async () => {
     const reqs = deferred();
     await mount();
