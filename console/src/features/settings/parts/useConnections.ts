@@ -41,6 +41,15 @@ const useConnectionsCache = create<{
 // (or from before a workspace stop) can neither overwrite a newer state nor repopulate the
 // cleared cache.
 let connSeq = 0;
+// Snapshots are published in the order their requests started: a reload and a quiet refresh can
+// both be out under one generation, and the older answer must not replace the newer one.
+let reqSeq = 0;
+let publishedSeq = 0;
+const publishable = (started: number): boolean => {
+  if (started < publishedSeq) return false;
+  publishedSeq = started;
+  return true;
+};
 
 export function resetConnectionsCache() {
   connSeq++;
@@ -77,10 +86,12 @@ export function useConnections() {
     const giveUp = () =>
       useConnectionsCache.setState((s) => ({ ...(s.conns ? s : { conns: {}, failed: true }), failures: s.failures + 1, lastOk: false }));
     const attempt = (retriesLeft: number) => {
+      const started = ++reqSeq;
       getConnections()
         .then((d) => {
           if (id !== connSeq) return;
           if (isOk(d)) {
+            if (!publishable(started)) return;
             setConns(d);
             useConnectionsCache.setState((s) => ({ answered: s.answered + 1, lastOk: true }));
             return;
@@ -104,9 +115,11 @@ export function useConnections() {
   // answer is dropped when a reload started after it.
   const refresh = useCallback((): Promise<boolean> => {
     const id = connSeq;
+    const started = ++reqSeq;
     return getConnections()
       .then((d) => {
         if (id !== connSeq || !isOk(d)) return false;
+        if (!publishable(started)) return true; // a newer answer is already on the page
         setConns(d);
         useConnectionsCache.setState((s) => ({ answered: s.answered + 1, lastOk: true }));
         return true;

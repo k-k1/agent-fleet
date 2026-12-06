@@ -96,6 +96,19 @@ describe("useConnections", () => {
     expect(latest!.conns).toEqual({ opencode: { connected: false } });
   });
 
+  it("keeps the newer answer when a reload started earlier answers after a refresh", async () => {
+    const reqs = deferred();
+    await mount();
+    act(() => {
+      latest!.reload(); // started first
+      void latest!.refresh();
+    });
+    await act(async () => reqs[1]({ opencode: { launch_ready: false } }));
+    await act(async () => reqs[0]({ opencode: { launch_ready_pending: true } }));
+    await flush();
+    expect(latest!.conns).toEqual({ opencode: { launch_ready: false } });
+  });
+
   it("lets the latest reload win when an older request answers last", async () => {
     const reqs = deferred();
     await mount();

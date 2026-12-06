@@ -515,15 +515,22 @@ export function OpencodeCard({
           : restartedOn
             ? "restart"
             : "";
+  // A route chosen here is its own reason: picking another one starts its count afresh, and so
+  // does the bound on asks in a row, which applies while the same choice is followed.
+  const chaseKey = chasePhase === "route" ? `route:${usage}` : chasePhase;
   const [asked, setAsked] = useState(0);
-  const chase = useRef({ phase: "", n: 0, total: 0 });
+  const chase = useRef({ key: "", usage: "", n: 0, total: 0 });
   useEffect(() => {
     const c = chase.current;
-    if (chasePhase !== c.phase) {
-      c.phase = chasePhase;
+    if (usage !== c.usage) {
+      c.usage = usage;
+      c.total = 0;
+    }
+    if (chaseKey !== c.key) {
+      c.key = chaseKey;
       c.n = 0;
     }
-    if (!chasePhase) {
+    if (!chaseKey) {
       c.total = 0;
       return;
     }
@@ -544,7 +551,7 @@ export function OpencodeCard({
       current = false;
       clearTimeout(t);
     };
-  }, [chasePhase, asked, refresh]);
+  }, [chaseKey, chasePhase, usage, asked, refresh]);
   useEffect(() => {
     if (restartedOn && st !== restartedOn.st && st?.launch_ready !== undefined) setRestartedOn(null);
   }, [restartedOn, st]);

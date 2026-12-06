@@ -68,12 +68,17 @@ func currentListing(gen int64) ([]string, bool) {
 }
 
 // launchReadiness reports whether the launch menu for pref offers a model on the serve that is
-// live now (ready), and whether that is known. pending is set when a serve is live but its listing
-// has not been read yet: a read is then started in the background and the next Status can answer.
-// It never starts a serve and never waits on one.
+// live now (ready), and whether that is known. pending is set when asking again shortly will
+// answer: a serve is live but its listing has not been read yet (a read is then started in the
+// background), or the supervisor is busy (an Ensure checks the serve's health under its lock on
+// every session resume, so this is common and short). It never starts a serve and never waits on
+// one.
 func launchReadiness(pref string) (ready, known, pending bool) {
-	gen, ok := Serve().liveGen()
-	if !ok {
+	gen, st := Serve().liveState()
+	switch st {
+	case serveBusy:
+		return false, false, true
+	case serveNotLive:
 		return false, false, false
 	}
 	ids, ok := currentListing(gen)
@@ -84,18 +89,31 @@ func launchReadiness(pref string) (ready, known, pending bool) {
 	return menuOffers(ids, pref), true, false
 }
 
-// liveGen reports the generation of the serve that is live now, without waiting: ok is false
-// when no serve is up, when it is being stopped or replaced, or while the lock is held (a start or
-// a stop in progress), all of which the caller treats as not knowing.
-func (s *Supervisor) liveGen() (gen int64, ok bool) {
+// serveState is what liveState could tell about the serve without waiting.
+type serveState int
+
+const (
+	serveLive    serveState = iota
+	serveNotLive            // none up, or it is being stopped or replaced
+	serveBusy               // the supervisor's lock is held: a start, a stop or a health check
+)
+
+// liveState reports the generation of the serve that is live now, without waiting on the lock.
+func (s *Supervisor) liveState() (gen int64, st serveState) {
 	if !s.mu.TryLock() {
-		return 0, false
+		return 0, serveBusy
 	}
 	defer s.mu.Unlock()
 	if !s.up || s.stopping {
-		return 0, false
+		return 0, serveNotLive
 	}
-	return int64(s.gen), true
+	return int64(s.gen), serveLive
+}
+
+// liveGen is liveState for a writer: ok only for a serve known to be live.
+func (s *Supervisor) liveGen() (gen int64, ok bool) {
+	gen, st := s.liveState()
+	return gen, st == serveLive
 }
 
 // menuOffers reports whether Catalog(ids, pref) would be non-empty, without Catalog's price lookup:

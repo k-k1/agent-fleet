@@ -157,21 +157,23 @@ func TestStatusLaunchReady(t *testing.T) {
 	}
 }
 
-// While the supervisor's lock is held (a start or a stop in progress) the answer is "not known",
-// at once: Status must not wait on a serve that takes seconds to start.
+// While the supervisor's lock is held (a start, a stop, an Ensure's health check) the answer is
+// "pending", at once: Status must not wait on a serve that takes seconds to start, and the Console
+// asks again rather than take the gap for a serve that is not there.
 func TestLaunchReadinessDoesNotWaitOnTheSupervisor(t *testing.T) {
 	useListing(t, 7, []string{"mine/llama-4"})
 	supervisor.mu.Lock()
-	done := make(chan bool, 1)
+	type answer struct{ known, pending bool }
+	done := make(chan answer, 1)
 	go func() {
 		_, known, pending := launchReadiness(UsageOwn)
-		done <- known || pending
+		done <- answer{known, pending}
 	}()
 	select {
-	case answered := <-done:
+	case a := <-done:
 		supervisor.mu.Unlock()
-		if answered {
-			t.Error("an answer while the supervisor is busy")
+		if a.known || !a.pending {
+			t.Errorf("supervisor busy: known=%v pending=%v, want false/true", a.known, a.pending)
 		}
 	case <-time.After(5 * time.Second):
 		supervisor.mu.Unlock()

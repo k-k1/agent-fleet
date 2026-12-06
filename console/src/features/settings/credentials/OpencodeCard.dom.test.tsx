@@ -212,6 +212,27 @@ describe("OpencodeCard with no model to launch", () => {
     expect(connGets()).toBe(4);
   });
 
+  it("follows a route chosen after an earlier choice ran out of asks", async () => {
+    vi.useFakeTimers();
+    const oldAnswer = { connected: true, usage: "free", envs: [], launch_ready: true };
+    await mount(oldAnswer);
+    await click(host!.querySelector<HTMLButtonElement>('[data-route="go"]')!);
+    // The save to "go" failed: every answer is still for "free", and the four asks run out.
+    for (const wait of [2000, 4000, 8000, 16000]) {
+      await advance(wait);
+      await rerender({ ...oldAnswer });
+    }
+    expect(connGets()).toBe(4);
+    await advance(30000);
+    expect(connGets()).toBe(4);
+    // Choosing "own" is followed afresh, and its answer shows the hint.
+    await click(host!.querySelector<HTMLButtonElement>('[data-route="own"]')!);
+    await advance(2000);
+    expect(connGets()).toBe(5);
+    await rerender({ connected: true, usage: "own", envs: [], launch_ready: false });
+    expect(serveButtons()).toHaveLength(1);
+  });
+
   it("asks at most twelve times in a row, even when the reason keeps changing", async () => {
     vi.useFakeTimers();
     const pending = { connected: true, usage: "free", envs: [], launch_ready_pending: true };
@@ -222,6 +243,10 @@ describe("OpencodeCard with no model to launch", () => {
       await rerender(i % 2 === 0 ? otherRoute : pending);
     }
     expect(connGets()).toBe(12);
+    // A new choice is followed afresh.
+    await click(host!.querySelector<HTMLButtonElement>('[data-route="go"]')!);
+    await advance(2000);
+    expect(connGets()).toBe(13);
   });
 
   it("goes on after a failed request, without telling the page", async () => {
