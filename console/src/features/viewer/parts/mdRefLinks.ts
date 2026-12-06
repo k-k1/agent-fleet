@@ -649,16 +649,18 @@ export async function linkifyFileUrls(
   openMenu?: OpenPathLinkMenu,
 ) {
   const anchors: { a: HTMLAnchorElement; ref: PathRef | null; whole?: string }[] = [];
-  // The limit counts citations (the exact name when there is one), and only an adopted citation
-  // adds its candidates — the whole name and the file-and-line one — to the request, so a
-  // request stays within 2 × MAX_REFS_PER_DOC paths, under the Agent's own cap of 64.
+  // The limit counts citations (whole name + short reading), and only an adopted citation adds
+  // its candidates — those two paths — to the request, so a request stays within
+  // 2 × MAX_REFS_PER_DOC paths, under the Agent's own cap of 64.
   const quotes = new Set<string>();
   const refs = new Set<string>();
   el.querySelectorAll<HTMLAnchorElement>(`a[${FILE_URL_ATTR}]`).forEach((a) => {
     if (fileUrlDone.has(a)) return;
     const parsed = fileUrlRef(a.getAttribute(FILE_URL_ATTR));
     const { whole, ...ref } = parsed ?? { ref: "" };
-    const key = whole ?? ref.ref;
+    // The pair, not the whole name alone: `report:12:3` and `report%3A12:3` share a whole name but
+    // carry different short readings, and each reading is a path of its own in the request.
+    const key = `${whole ?? ""}\u0000${ref.ref}`;
     if (!parsed || (!quotes.has(key) && quotes.size >= MAX_REFS_PER_DOC)) {
       anchors.push({ a, ref: null });
       return;

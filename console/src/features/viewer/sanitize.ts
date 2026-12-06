@@ -79,28 +79,32 @@ function isFileUrl(u: string): boolean {
   return /^file:/i.test(u.replace(/^[\u0000-\u0020]+/, "").replace(/[\t\n\r]/g, ""));
 }
 
-// srcsetHasFileUrl walks a srcset the way the HTML parser does (parsing a srcset attribute): a
-// candidate's URL is the run up to whitespace, so a comma INSIDE a URL (…?v=a,file:b) is not a
-// candidate boundary; only trailing commas and a comma after the descriptors end one.
+// srcsetHasFileUrl walks a srcset the way the HTML parser does (parsing a srcset attribute): ASCII
+// whitespace only separates tokens, a comma INSIDE a URL (…?v=a,file:b) is not a candidate
+// boundary, and the descriptor reader treats "(" … first ")" as a unit without nesting — so a
+// malformed descriptor ends where the browser's does and the next candidate is still seen.
+const isAsciiWs = (c: string) => c === " " || c === "\t" || c === "\n" || c === "\f" || c === "\r";
+
 export function srcsetHasFileUrl(value: string): boolean {
   let i = 0;
   const n = value.length;
   while (i < n) {
-    while (i < n && /[\s,]/.test(value[i])) i++;
+    while (i < n && (isAsciiWs(value[i]) || value[i] === ",")) i++;
     if (i >= n) break;
     let j = i;
-    while (j < n && !/\s/.test(value[j])) j++;
+    while (j < n && !isAsciiWs(value[j])) j++;
     const token = value.slice(i, j);
     i = j;
     const url = token.replace(/,+$/, "");
     if (isFileUrl(url)) return true;
     if (url.length !== token.length) continue; // trailing comma: no descriptors
-    let depth = 0;
+    let inParens = false;
     while (i < n) {
       const c = value[i++];
-      if (c === "(") depth++;
-      else if (c === ")") depth = Math.max(0, depth - 1);
-      else if (c === "," && depth === 0) break;
+      if (inParens) {
+        if (c === ")") inParens = false;
+      } else if (c === "(") inParens = true;
+      else if (c === ",") break;
     }
   }
   return false;

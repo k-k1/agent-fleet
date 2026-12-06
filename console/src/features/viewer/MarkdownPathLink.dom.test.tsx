@@ -443,6 +443,27 @@ describe("MarkdownView file:// links", () => {
     expect(asked[0].refs.length).toBeLessThanOrEqual(64);
   });
 
+  it("bounds the request when citations share a whole name but not a short reading", async () => {
+    // `f:12:3` reads as f at 12:3, `f%3A12:3` as the file "f:12" at line 3; both are the file "f:12:3".
+    const src = Array.from({ length: 32 }, (_, n) =>
+      `[a${n}](file:///home/dev/f${n}:12:3) [b${n}](file:///home/dev/f${n}%3A12:3)`).join(" ");
+    for (let n = 0; n < 32; n++) resolved[`/home/dev/f${n}:12:3`] = { path: `f${n}:12:3`, type: "file" };
+    await render(src);
+    expect(asked[0].refs.length).toBeLessThanOrEqual(64);
+    expect(pathLinks()).toHaveLength(32);
+  });
+
+  it("reads srcset like the HTML parser: no nested parens, ASCII whitespace only", async () => {
+    const { srcsetHasFileUrl } = await import("./sanitize.ts");
+    // A broken descriptor ends at its first ")", so the next candidate is still seen.
+    expect(srcsetHasFileUrl("a.png 1x(( ), file:///etc/passwd 2x")).toBe(true);
+    expect(srcsetHasFileUrl("a.png (1x), file:///etc/passwd")).toBe(true);
+    // NBSP is not a separator: this is one relative URL, not a file: candidate.
+    expect(srcsetHasFileUrl("a.png,\u00a0file:///x")).toBe(false);
+    expect(srcsetHasFileUrl("\u00a0file:///x 1x")).toBe(false);
+    expect(srcsetHasFileUrl("https://h.test/r?v=a,file:b 2x")).toBe(false);
+  });
+
   it("keeps a srcset URL that contains a comma, refuses a real file: candidate", async () => {
     const { sanitizeMarkdownHtml } = await import("./sanitize.ts");
     // One candidate whose URL holds ",file:blue": not a file: URL, so it stays (deferred to click-to-load).
