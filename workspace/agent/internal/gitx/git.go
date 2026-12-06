@@ -999,8 +999,10 @@ func gitfileDir(dir string) (string, bool) {
 // worktree: git is asked for the common directory then. Without it the delete took such a
 // worktree for a plain copy and counted the worktree itself as one hanging off it. answered is
 // false when the commondir file is there and git gave no common directory. Git runs only for a
-// commondir file the rule could not read: one it read and found naming no other directory, or
-// none at all, keeps the rule's answer.
+// regular commondir file the rule could not read (one over the size limit): one it read and found
+// naming no other directory, or none at all, keeps the rule's answer, and anything but a regular
+// file is no answer without a git run, which could block on a pipe there. The run is bounded
+// (mainCopyTimeout) because it runs inside the deletion gate, which every delete and lock waits on.
 func linkedGitDirsByGit(dir string) (gitDir, common string, linked, answered bool) {
 	gitDir, ok := gitfileDir(dir)
 	if !ok {
@@ -1010,13 +1012,18 @@ func linkedGitDirsByGit(dir string) (gitDir, common string, linked, answered boo
 	if _, ok := readSmallRegular(path, smallFileMax); ok {
 		return "", "", false, true
 	}
-	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+	if fi, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		return "", "", false, true
-	} else if err != nil {
+	} else if err != nil || !fi.Mode().IsRegular() {
 		return "", "", false, false
 	}
-	out, err := Run(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil || out == "" {
+	ctx, cancel := context.WithTimeout(context.Background(), mainCopyTimeout)
+	defer cancel()
+	raw, err := CmdContext(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+	// Only the line end git adds is dropped: Run's TrimSpace would also take spaces that end the
+	// path itself and name another folder.
+	out := strings.TrimSuffix(string(raw), "\n")
+	if err != nil || ctx.Err() != nil || out == "" {
 		return "", "", false, false
 	}
 	common, err = filepath.EvalSymlinks(out)

@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // dirtyWorktree adds a worktree of parent on branch with one commit of its own, then leaves
@@ -92,6 +94,51 @@ func TestPrepareTombstoneRefusesAHeadItCannotRead(t *testing.T) {
 	writeFile(t, filepath.Join(parent, ".git", "worktrees", "app@bad", "HEAD"), strings.Repeat("1", 40)+"\n")
 	if tomb, ok, err := PrepareTombstone(dir, parent); err == nil || ok {
 		t.Fatalf("PrepareTombstone = %+v, %v, %v; want an error", tomb, ok, err)
+	}
+
+	// A half-written branch ref: `git status` reports "(initial)" as for an unborn branch, but
+	// the branch is there and holds commits.
+	torn := filepath.Join(filepath.Dir(parent), "app@torn")
+	gitAt(t, parent, "worktree", "add", "-q", "-b", "torn", torn, "main")
+	writeFile(t, filepath.Join(parent, ".git", "refs", "heads", "torn"), "abc")
+	if st, err := GitStatus(torn); err != nil || !st.Unborn {
+		t.Fatalf("the fixture's status = %+v, %v; want git to report it unborn", st, err)
+	}
+	if tomb, ok, err := PrepareTombstone(torn, parent); err == nil || ok {
+		t.Fatalf("PrepareTombstone(torn ref) = %+v, %v, %v; want an error", tomb, ok, err)
+	}
+}
+
+// The git run for a commondir the file rule cannot read is made only for a regular file: a pipe
+// there is no answer at once, never a git run that would block inside the deletion gate.
+func TestLinkedGitDirsByGitAnswersNoneForAPipe(t *testing.T) {
+	parent := recreateFixture(t)
+	dir := filepath.Join(filepath.Dir(parent), "app@pipe")
+	gitAt(t, parent, "worktree", "add", "-q", "-b", "pipe", dir, "main")
+	commondir := filepath.Join(parent, ".git", "worktrees", "app@pipe", "commondir")
+	if err := os.Remove(commondir); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(commondir, 0o644); err != nil {
+		t.Skip("mkfifo:", err)
+	}
+	start := time.Now()
+	done := make(chan bool, 1)
+	go func() {
+		_, _, linked, answered := linkedGitDirsByGit(dir)
+		done <- linked || answered
+	}()
+	select {
+	case got := <-done:
+		if got {
+			t.Fatal("a pipe as commondir was given an answer")
+		}
+		// No git run at all: one would block on the pipe until mainCopyTimeout killed it.
+		if d := time.Since(start); d >= mainCopyTimeout {
+			t.Fatalf("answered after %v: git ran and blocked on the pipe", d)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("linkedGitDirsByGit blocked on a pipe")
 	}
 }
 

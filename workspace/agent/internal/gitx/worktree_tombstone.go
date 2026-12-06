@@ -67,18 +67,18 @@ var snapshotIdentity = []string{
 // PrepareTombstone reads what a delete of the linked worktree dir would lose, snapshotting a
 // dirty working tree into a commit. ok is false for a worktree with no commit yet (an unborn
 // branch has nothing to pin; its delete proceeds unrecorded). A HEAD that does not resolve is
-// taken for unborn only when git's own status says so: a git that fails in the worktree (a broken
-// config.worktree, say) is an error, or the delete would go on with no trash entry.
+// taken for unborn only when HEAD is a symbolic ref to a branch git reports as absent: a git that
+// fails in the worktree (a broken config.worktree), a missing commit or a half-written branch ref
+// (which `git status` reports as "(initial)" too) is an error, or the delete would go on with no
+// trash entry.
 //
 // The snapshot is built in a temporary index, so the worktree's own index — and the shared
 // stash stack, which belongs to every session using this repository — are never touched.
 func PrepareTombstone(dir, parent string) (t WorktreeTombstone, ok bool, err error) {
 	head, herr := Run(dir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
 	if herr != nil || head == "" {
-		if st, err := GitStatus(dir); err != nil {
-			return t, false, fmt.Errorf("read HEAD: %v; status: %w", herr, err)
-		} else if !st.Unborn {
-			return t, false, fmt.Errorf("HEAD does not name a commit, and the branch is not unborn: %v", herr)
+		if err := confirmUnborn(dir); err != nil {
+			return t, false, fmt.Errorf("HEAD does not name a commit (%v), and the branch is not confirmed unborn: %w", herr, err)
 		}
 		return t, false, nil
 	}
@@ -102,6 +102,22 @@ func PrepareTombstone(dir, parent string) (t WorktreeTombstone, ok bool, err err
 	}
 	t.Snapshot = snap
 	return t, true, nil
+}
+
+// confirmUnborn returns nil only when dir's HEAD is a symbolic ref to a branch that does not exist.
+// `show-ref --exists` exits 2 for a ref that is absent and 1 for one it cannot read (measured with
+// git 2.47: a truncated loose ref), so only 2 confirms it.
+func confirmUnborn(dir string) error {
+	ref, err := Run(dir, "symbolic-ref", "--quiet", "HEAD")
+	if err != nil || !strings.HasPrefix(ref, "refs/heads/") {
+		return fmt.Errorf("HEAD is not a branch: %q, %v", ref, err)
+	}
+	err = Cmd(dir, "show-ref", "--exists", ref).Run()
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 2 {
+		return nil
+	}
+	return fmt.Errorf("branch %s is not absent: %v", ref, err)
 }
 
 var uncommittedNestedRe = regexp.MustCompile(`'([^']+)' does not have a commit checked out`)

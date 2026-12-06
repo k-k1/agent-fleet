@@ -162,3 +162,98 @@ func TestDeleteReadsAnOversizedCommondirAsGitDoes(t *testing.T) {
 		t.Fatalf("the uncommitted file is gone: %q, %v", got, err)
 	}
 }
+
+// A half-written branch ref reads as "(initial)" in `git status`, like an unborn branch, while the
+// branch holds commits: a forced delete would have removed the worktree with no trash entry. It
+// is refused, and nothing is removed.
+func TestForcedDeleteRefusesAWorktreeWithATornBranchRef(t *testing.T) {
+	home, srv := foreignGitDirEnv(t)
+	app, wt := gitFailureWorktree(t, home)
+	if err := os.WriteFile(filepath.Join(app, ".git", "refs", "heads", "temp", "wt"), []byte("abc"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Error struct{ Code, Message string }
+	}
+	do(t, srv, "DELETE", "/repos/app@wt?force=true", nil, http.StatusInternalServerError, &body)
+	if body.Error.Code != "worktree_archive_failed" {
+		t.Fatalf("forced delete answered %+v, want worktree_archive_failed", body.Error)
+	}
+	assertWorktreeKept(t, app, wt)
+}
+
+// padCommondir makes git dir gd's commondir longer than the file rule reads, keeping what git
+// reads from it (git drops the trailing line ends).
+func padCommondir(t *testing.T, gd, target string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(gd, "commondir"), []byte(target+strings.Repeat("\n", 4100)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// git's answer is taken as it spells the path: a git directory whose name ends in a space is
+// still the one git named. A plain copy whose padded commondir names its own git directory is
+// deleted as before, and a worktree of a bare repository whose name ends in a space is refused.
+func TestDeleteKeepsTrailingSpacesInGitsCommonDir(t *testing.T) {
+	t.Run("plain copy", func(t *testing.T) {
+		home, srv := foreignGitDirEnv(t)
+		app := filepath.Join(home, "repos", "app")
+		gd := filepath.Join(home, "gitdirs", "app.git ")
+		if err := os.MkdirAll(app, 0o755); err != nil || os.MkdirAll(filepath.Dir(gd), 0o755) != nil {
+			t.Fatal("mkdir")
+		}
+		gitAt(t, app, "init", "-q", "-b", "main", "--separate-git-dir", gd)
+		gitAt(t, app, "commit", "-q", "--allow-empty", "-m", "init")
+		padCommondir(t, gd, ".")
+		gitAt(t, app, "status")
+		do(t, srv, "DELETE", "/repos/app", nil, http.StatusOK, nil)
+		if _, err := os.Stat(app); err == nil {
+			t.Fatal("the copy is still there")
+		}
+	})
+	t.Run("worktree of a bare repository", func(t *testing.T) {
+		home, srv := foreignGitDirEnv(t)
+		seed := filepath.Join(home, "seed")
+		gitInit(t, seed)
+		bare := filepath.Join(home, "store", "app.git ")
+		gitAt(t, home, "clone", "-q", "--bare", seed, bare)
+		wt := filepath.Join(home, "repos", "app@wt")
+		gitAt(t, bare, "worktree", "add", "-q", "-b", "temp/wt", wt, "main")
+		gd := filepath.Join(bare, "worktrees", "app@wt")
+		body, err := os.ReadFile(filepath.Join(gd, "commondir"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		padCommondir(t, gd, strings.TrimRight(string(body), "\n"))
+		var out struct {
+			Error struct{ Code, Message string }
+		}
+		do(t, srv, "DELETE", "/repos/app@wt?force=true", nil, http.StatusConflict, &out)
+		if !strings.Contains(out.Error.Message, "without a working copy") {
+			t.Fatalf("delete answered %+v, want the worktree refused as one without a working copy", out.Error)
+		}
+		if _, err := os.Stat(wt); err != nil {
+			t.Fatalf("the worktree is gone: %v", err)
+		}
+	})
+}
+
+// A padded commondir git cannot follow (it names a folder that is gone) gets no answer from git:
+// the delete answers 503 and removes nothing. Taken for a plain copy, it was removed as a folder
+// behind its repository's back.
+func TestDeleteAnswers503WhenGitCannotReadAnOversizedCommondir(t *testing.T) {
+	home, srv := foreignGitDirEnv(t)
+	app, wt := gitFailureWorktree(t, home)
+	gd := filepath.Join(app, ".git", "worktrees", "app@wt")
+	padCommondir(t, gd, filepath.Join(home, "gone"))
+	var out struct {
+		Error struct{ Code, Message string }
+	}
+	do(t, srv, "DELETE", "/repos/app@wt?force=true", nil, http.StatusServiceUnavailable, &out)
+	if out.Error.Code != "delete_failed" {
+		t.Fatalf("delete answered %+v, want 503 delete_failed", out.Error)
+	}
+	if got, err := os.ReadFile(filepath.Join(wt, "wip.txt")); err != nil || string(got) != "wip" {
+		t.Fatalf("the uncommitted file is gone: %q, %v", got, err)
+	}
+}
