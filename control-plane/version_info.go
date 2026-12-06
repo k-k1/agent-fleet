@@ -264,11 +264,17 @@ func (a releaseNoticeAPI) noticeNow(ctx context.Context) (releaseNoticeWire, err
 	if updateEnabled() {
 		return out, nil // native: the launcher's own timer covers it
 	}
-	out.Target = releasenotice.Target(a.mgr.cloudCostProfile().Runtime)
+	out.Target = releasenotice.Target(a.mgr.declaredRuntime())
 	if !on || out.Target == "" {
 		return out, nil
 	}
-	if latest := a.cache.Snapshot(); releasenotice.IsNewer(latest, buildVersion) {
+	// The refresh re-reads the switch before it dials: a PUT that turned it off after the
+	// read above must not be followed by one more request to GitHub.
+	stillOn := func(ctx context.Context) bool {
+		on, err := a.enabled(ctx)
+		return err == nil && on
+	}
+	if latest := a.cache.Snapshot(stillOn); releasenotice.IsNewer(latest, buildVersion) {
 		out.Latest = latest
 		out.URL = a.cache.ReleaseURL(latest)
 	}

@@ -9,8 +9,10 @@ const getReleaseNotice = vi.fn();
 vi.mock("./adminApi.ts", () => ({ getReleaseNotice: (...a: unknown[]) => getReleaseNotice(...a) }));
 const toast = vi.fn();
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => toast }));
+const dismissToast = vi.fn();
+vi.mock("../../../ui/toast.ts", () => ({ dismissToast: (...a: unknown[]) => dismissToast(...a) }));
 
-const { useReleaseNotice, SEEN_KEY } = await import("./useReleaseNotice.tsx");
+const { useReleaseNotice, SEEN_KEY, TOAST_KEY } = await import("./useReleaseNotice.tsx");
 const { useTenantStore } = await import("../../../core/store/tenant.ts");
 
 function Probe() {
@@ -52,6 +54,7 @@ beforeEach(() => {
   localStorage.clear();
   getReleaseNotice.mockReset();
   toast.mockReset();
+  dismissToast.mockReset();
 });
 
 afterEach(async () => {
@@ -116,5 +119,62 @@ describe("useReleaseNotice", () => {
     await elapse(30 * 60 * 1000);
     expect(getReleaseNotice).toHaveBeenCalled();
     expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("shows the toast under a key, so it can be withdrawn", async () => {
+    getReleaseNotice.mockResolvedValue(status());
+    await mount(true);
+    await elapse(4_000);
+    expect(toast).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ key: TOAST_KEY, duration: 0 }));
+    expect(dismissToast).not.toHaveBeenCalled();
+  });
+
+  it("withdraws the toast when a later poll says the switch is off", async () => {
+    getReleaseNotice.mockResolvedValueOnce(status()).mockResolvedValue(status({ enabled: false, latest: "", url: "" }));
+    await mount(true);
+    await elapse(4_000);
+    expect(toast).toHaveBeenCalledTimes(1);
+    await elapse(30_000);
+    expect(dismissToast).toHaveBeenCalledWith(TOAST_KEY);
+  });
+
+  it.each([
+    ["the switch still on and nothing newer any more", { latest: "", url: "" }],
+    ["no upgrade path for this deployment", { target: "" }],
+  ])("withdraws the toast when a poll says %s", async (_name, over) => {
+    getReleaseNotice.mockResolvedValueOnce(status()).mockResolvedValue(status(over));
+    await mount(true);
+    await elapse(4_000);
+    expect(toast).toHaveBeenCalledTimes(1);
+    await elapse(30_000);
+    expect(dismissToast).toHaveBeenCalledWith(TOAST_KEY);
+  });
+
+  it.each([
+    ["a rejected read", () => Promise.reject(new Error("offline"))],
+    ["an error answer", () => Promise.resolve({ error: { code: "http_502", message: "bad gateway" } })],
+    ["an empty 2xx, which the API client folds to {}", () => Promise.resolve({})],
+    ["a null answer", () => Promise.resolve(null)],
+    ["an answer without the whole status shape", () => Promise.resolve({ enabled: true })],
+  ])("keeps the toast when a poll fails with %s", async (_name, next) => {
+    getReleaseNotice.mockResolvedValueOnce(status()).mockImplementation(next);
+    await mount(true);
+    await elapse(4_000);
+    expect(toast).toHaveBeenCalledTimes(1);
+    await elapse(30_000);
+    expect(getReleaseNotice.mock.calls.length).toBeGreaterThan(1);
+    expect(dismissToast).not.toHaveBeenCalled();
+  });
+
+  it("withdraws the toast when the user stops being a deployment administrator", async () => {
+    getReleaseNotice.mockResolvedValue(status());
+    await mount(true);
+    await elapse(4_000);
+    expect(dismissToast).not.toHaveBeenCalled();
+    await act(async () => useTenantStore.setState({ superAdmin: false }));
+    expect(dismissToast).toHaveBeenCalledWith(TOAST_KEY);
+    const calls = getReleaseNotice.mock.calls.length;
+    await elapse(60 * 60 * 1000);
+    expect(getReleaseNotice.mock.calls.length).toBe(calls);
   });
 });
