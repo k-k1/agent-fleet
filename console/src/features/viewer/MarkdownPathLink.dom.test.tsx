@@ -261,63 +261,102 @@ describe("$AF_WORK_DIR in inline code", () => {
 });
 
 describe("MarkdownView file:// links", () => {
-  const link = () => host.querySelector<HTMLAnchorElement>("a[href^='file:']");
+  // No element may carry a file: URL in an attribute a browser acts on.
+  const followable = () => host.querySelectorAll("[href^='file:' i], [src^='file:' i], [xlink\\:href^='file:' i], [srcset*='file:' i]");
 
-  it("opens the file the resolver placed, at its line, and keeps the href", async () => {
+  it("opens the file the resolver placed, at its line; no href is left to follow", async () => {
     resolved["/home/dev/repos/x/docs/a.md"] = { path: "repos/x/docs/a.md", type: "file" };
     await render("[docs/a.md](file:///home/dev/repos/x/docs/a.md#L12) を見て");
     expect(asked).toEqual([{ cwd: "", refs: ["/home/dev/repos/x/docs/a.md"] }]);
-    const a = link()!;
-    expect(a.classList.contains("md-path-link")).toBe(true);
-    expect(a.target).toBe(""); // never a _blank ext-link
-    expect(a.getAttribute("href")).toBe("file:///home/dev/repos/x/docs/a.md#L12");
+    const a = pathLinks()[0];
+    expect(a.textContent).toBe("docs/a.md");
+    expect(a.hasAttribute("href")).toBe(false);
+    expect(followable()).toHaveLength(0);
     await click(a);
     expect(opened).toEqual([{ path: "repos/x/docs/a.md", line: 12, openInNew: false }]);
     await click(a, { ctrlKey: true });
     expect(opened[1]).toEqual({ path: "repos/x/docs/a.md", line: 12, openInNew: true });
   });
 
-  it("decodes Japanese file names", async () => {
+  it("decodes Japanese names and keeps an escaped colon in the name", async () => {
     resolved["/home/dev/記事/下.md"] = { path: "記事/下.md", type: "file" };
-    await render("[下](file:///home/dev/%E8%A8%98%E4%BA%8B/%E4%B8%8B.md)");
-    await click(link()!);
-    expect(opened.map((o) => o.path)).toEqual(["記事/下.md"]);
+    resolved["/home/dev/report:12"] = { path: "report:12", type: "file" };
+    await render("[下](file:///home/dev/%E8%A8%98%E4%BA%8B/%E4%B8%8B.md) [r](file:///home/dev/report%3A12)");
+    const [a, b] = pathLinks();
+    await click(a);
+    await click(b);
+    expect(opened).toEqual([
+      { path: "記事/下.md", line: undefined, openInNew: false },
+      { path: "report:12", line: undefined, openInNew: false },
+    ]);
   });
 
   it("reveals a directory in the file rail", async () => {
     resolved["/home/dev/repos/x"] = { path: "repos/x", type: "dir" };
     await render("[x](file:///home/dev/repos/x/)");
-    await click(link()!);
+    await click(pathLinks()[0]);
     expect(revealed).toEqual([{ path: "repos/x", focus: true }]);
   });
 
-  it("turns a file the resolver cannot place into plain text, not a dead link", async () => {
+  it("turns a file the resolver cannot place into plain text", async () => {
     await render("見て: [gone.md](file:///home/dev/repos/x/gone.md) です");
-    expect(link()).toBeNull();
+    expect(host.querySelector("a")).toBeNull();
     expect(host.textContent).toContain("見て: gone.md です");
   });
 
-  it("never navigates before the answer: the click is swallowed", async () => {
+  it("classifies a padded / upper-case scheme like any other, and plants no href", async () => {
     resolved["/home/dev/a.md"] = { path: "a.md", type: "file" };
-    await act(async () => {
-      root.render(<MarkdownView source="[a](file:///home/dev/a.md)" baseDir="repos/x" onOpenFile={() => {}} />);
-    });
-    const a = link()!;
-    const ev = new MouseEvent("click", { bubbles: true, cancelable: true });
-    a.dispatchEvent(ev);
-    expect(ev.defaultPrevented).toBe(true);
+    await render('<a href="  FILE:///home/dev/a.md">pad</a> <a href="file:///home/dev/a.md" data-af-file-url="file:///etc/shadow">forged</a>');
+    expect(followable()).toHaveLength(0);
+    expect(asked.flatMap((x) => x.refs)).toEqual(["/home/dev/a.md"]);
+    expect(pathLinks()).toHaveLength(2);
   });
 
-  it("stays inert on a surface that cannot open files: no href, no request", async () => {
+  it("leaves no followable file: URL in other tags or attributes", async () => {
+    await render(
+      '<img src="file:///etc/passwd"><picture><source srcset="file:///a.png"><a href="file:///b.md">p</a></picture>' +
+        '<svg><a href="file:///c.md"><text>s</text></a><a xlink:href="file:///d.md"><text>t</text></a></svg>' +
+        '<a href="javascript:alert(1)">j</a>',
+    );
+    expect(followable()).toHaveLength(0);
+    expect(host.querySelector("a[href^='javascript']")).toBeNull();
+  });
+
+  it("is inert without an opener and while streaming: no href, no request", async () => {
     await render("[a](file:///home/dev/a.md)", { onOpenFile: undefined });
-    expect(link()).toBeNull();
     expect(host.querySelector("a")?.hasAttribute("href")).toBe(false);
     expect(asked).toEqual([]);
+    await render("[a](file:///home/dev/a.md)", { streaming: true });
+    expect(followable()).toHaveLength(0);
   });
 
-  it("does not let a file: URL through any other attribute", async () => {
-    await render('<img src="file:///etc/passwd"> <a href="javascript:alert(1)">x</a>');
-    expect(host.querySelector("img[src^='file:']")).toBeNull();
-    expect(host.querySelector("a[href^='javascript']")).toBeNull();
+  it("unwraps what is past the per-document limit instead of leaving a dead link", async () => {
+    const src = Array.from({ length: 40 }, (_, n) => `[f${n}](file:///home/dev/f${n}.md)`).join(" ");
+    for (let n = 0; n < 40; n++) resolved[`/home/dev/f${n}.md`] = { path: `f${n}.md`, type: "file" };
+    await render(src);
+    expect(pathLinks()).toHaveLength(32);
+    expect(host.querySelector("a:not(.md-path-link)")).toBeNull();
+    expect(host.textContent).toContain("f39");
+  });
+
+  it("starts linking when an opener appears for the same body", async () => {
+    resolved["/home/dev/a.md"] = { path: "a.md", type: "file" };
+    await render("[a](file:///home/dev/a.md)", { onOpenFile: undefined });
+    expect(pathLinks()).toHaveLength(0);
+    await render("[a](file:///home/dev/a.md)");
+    expect(pathLinks()).toHaveLength(1);
+  });
+
+  it("opens nothing when the body was replaced while the click was being re-resolved", async () => {
+    resolved["/home/dev/a.md"] = { path: "a.md", type: "file" };
+    await render("[a](file:///home/dev/a.md)");
+    const a = pathLinks()[0];
+    await act(async () => {
+      a.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      a.remove(); // the pane switched to another body before the answer came back
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(opened).toEqual([]);
   });
 });

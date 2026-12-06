@@ -103,8 +103,9 @@ export function pathRefCandidate(raw: string | null | undefined, workDir?: strin
  * absolute path like any other, so the resolver (POST fs/resolve) can place it.
  *
  * Only an empty or `localhost` host counts — `file://other-host/x` names another machine's
- * file. The percent-encoding is decoded (Japanese names arrive as %E6…), and a line is read
- * from `#L12` / `#L12C3` or a trailing `:12`.
+ * file. Windows drive and UNC-style paths are not Workspace paths. The percent-encoding is
+ * decoded (Japanese names arrive as %E6…); a line comes from `#L12` / `#L12C3` or an
+ * UNESCAPED trailing `:12` — an escaped colon (`report%3A12`) is part of the file name.
  */
 export function fileUrlRef(href: string | null | undefined): PathRef | null {
   const raw = (href ?? "").trim();
@@ -116,18 +117,26 @@ export function fileUrlRef(href: string | null | undefined): PathRef | null {
     return null;
   }
   if (u.host !== "" && u.host.toLowerCase() !== "localhost") return null;
+  const frag = u.hash.match(/^#L(\d+)(?:C(\d+))?$/i);
+  let encoded = u.pathname;
+  const suffix = frag ? null : encoded.match(LINE_SUFFIX);
+  if (suffix) encoded = encoded.slice(0, -suffix[0].length);
   let path: string;
   try {
-    path = decodeURIComponent(u.pathname);
+    path = decodeURIComponent(encoded);
   } catch {
     return null; // a literal "%" that is not valid encoding
   }
-  const frag = u.hash.match(/^#L(\d+)(?:C(\d+))?$/i);
-  const suffix = frag ? null : path.match(LINE_SUFFIX);
-  if (suffix) path = path.slice(0, -suffix[0].length);
+  // The resolver trims whitespace, so a name ending in one would be looked up under another
+  // name. A drive letter or a "//" start is not a POSIX path either.
+  if (/\s$/.test(path) || /^\/[A-Za-z]:(\/|$)/.test(path) || path.startsWith("//")) return null;
   path = path.replace(/\/+$/, "");
   if (!path.startsWith("/") || path.length > MAX_REF_LEN || path.includes("\0")) return null;
   const line = Number((frag ?? suffix)?.[1] ?? 0);
   const column = Number((frag ?? suffix)?.[2] ?? 0);
-  return { ref: path, ...(line > 0 ? { line } : {}), ...(column > 0 ? { column } : {}) };
+  return {
+    ref: path,
+    ...(Number.isSafeInteger(line) && line > 0 ? { line } : {}),
+    ...(Number.isSafeInteger(column) && column > 0 ? { column } : {}),
+  };
 }

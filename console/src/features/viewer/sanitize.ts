@@ -80,6 +80,12 @@ const FETCH_ATTRS_ANCHOR_SAFE = new Set(["href", "xlink:href"]); // only fetches
 // Where an external image's URL waits until the reader clicks it (see parts/mdExternalImages.ts).
 // The prefix is reserved: the sanitizer drops it from author HTML, so only this module sets it.
 export const EXT_ATTR_PREFIX = "data-md-ext-";
+
+// Where a file:// link's URL is kept once the href is gone. An <a> cannot carry a file: href
+// at all (the reader's browser would follow it, from any menu or middle click, whatever a
+// click handler does); the URL travels as data and wireLinks / linkifyFileUrls act on it.
+export const FILE_URL_ATTR = "data-af-file-url";
+const XHTML_NS = "http://www.w3.org/1999/xhtml";
 const DEFERRABLE = ["src", "srcset"] as const;
 
 // SVG presentation attributes whose value is CSS and may hold url(): the browser fetches
@@ -157,12 +163,18 @@ function instance() {
       data.keepAttr = false;
       return;
     }
-    // DOMPurify's default URI policy drops file: from an href, which leaves the <a> without
-    // any href and so out of reach of wireLinks. An agent cites files as [a.md](file:///abs/a.md);
-    // the anchor is rewired to a path link (or unwrapped) there and never navigates. Anchors
-    // only: no other attribute may carry a file: URL through.
-    if (name === "href" && node.nodeName.toLowerCase() === "a" && /^file:/i.test(data.attrValue.trim())) {
-      data.forceKeepAttr = true;
+    // An author cannot plant the data attribute below; only the rewrite of an href may set it.
+    if (name === FILE_URL_ATTR) {
+      data.keepAttr = false;
+      return;
+    }
+    // A file: href on an HTML anchor (agy cites files as [a.md](file:///abs/a.md)) is moved into
+    // FILE_URL_ATTR and the href dropped. data.attrValue is the value DOMPurify already
+    // normalised (trimmed), so a leading space or upper-case scheme classifies like any other.
+    // SVG <a> and every other attribute get no exception.
+    if (name === "href" && node.nodeName.toLowerCase() === "a" && (node as Element).namespaceURI === XHTML_NS && /^file:/i.test(data.attrValue)) {
+      (node as Element).setAttribute(FILE_URL_ATTR, data.attrValue);
+      data.keepAttr = false;
       return;
     }
     if (!FETCH_ATTRS.has(name)) return;

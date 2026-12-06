@@ -147,7 +147,8 @@ export function MarkdownView({
   openPathMenuRef.current = openPathMenu;
   const workDir = useSessionWorkDir();
   // The shared view passes no onOpenFile: no menu and no suppressed native menu there.
-  const hasPathMenu = openPathMenu !== null && !!onOpenFile;
+  const canOpenFile = !!onOpenFile;
+  const hasPathMenu = openPathMenu !== null && canOpenFile;
   // Port links likewise (PortLinkMenuHost), independent of onOpenFile.
   const openPortMenu = usePortLinkMenu();
   const openPortMenuRef = useRef(openPortMenu);
@@ -248,15 +249,6 @@ export function MarkdownView({
       // Read per click: absent on a surface without a lightbox, so its image links keep the File-pane route.
       () => onOpenImageRef.current,
     );
-    // wireLinks is always handed an opener, so it takes every file: link for a path link to be.
-    // On a surface that cannot open files (the shared view) there is no such file for the reader:
-    // drop the href, as the sanitizer did before it let file: through for anchors.
-    if (!onOpenFileRef.current) {
-      el.querySelectorAll("a.md-file-url").forEach((a) => {
-        a.removeAttribute("href");
-        a.classList.remove("md-file-url");
-      });
-    }
     // Before the linkifiers: they skip anchors, so a loopback URL in backticks is claimed here.
     previewWiringRef.current = previewWiring;
     if (previewWiring) {
@@ -411,7 +403,7 @@ export function MarkdownView({
       stickyCleanup();
     };
     // wiInputs is read for the relink bookkeeping only: a change to it is the effect below.
-  }, [source, basePath, baseDir, repo, breaks, streaming, theme, codeWrapDefault, toast, hasSessionMenu, hasPathMenu, workDir, workItemRefs, previewLinks, hasPortMenu, sourceLines]);
+  }, [source, basePath, baseDir, repo, breaks, streaming, theme, codeWrapDefault, toast, hasSessionMenu, hasPathMenu, canOpenFile, workDir, workItemRefs, previewLinks, hasPortMenu, sourceLines]);
 
   // Idempotent: existing anchors are skipped, and the links already there re-classify on click.
   useEffect(() => {

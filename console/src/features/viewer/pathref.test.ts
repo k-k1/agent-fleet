@@ -28,6 +28,10 @@ describe("pathRefCandidate", () => {
     expect(pathRefCandidate("docs/log/65")).toEqual({ ref: "docs/log/65" });
   });
 
+  it("keeps an escaped colon in the name and ignores absurd coordinates", () => {
+    expect(fileUrlRef("file:///a/report%3A12")).toEqual({ ref: "/a/report:12" });
+    expect(fileUrlRef("file:///a/b.ts#L" + "9".repeat(400))).toEqual({ ref: "/a/b.ts" });
+  });
   it("drops a trailing slash so a directory resolves like any other path", () => {
     expect(pathRefCandidate("_act-parts/")).toEqual({ ref: "_act-parts" });
     expect(pathRefCandidate("docs/build/")).toEqual({ ref: "docs/build" });
@@ -112,6 +116,10 @@ describe("fileUrlRef", () => {
     expect(fileUrlRef("file:///a/b.ts#L12C3")).toEqual({ ref: "/a/b.ts", line: 12, column: 3 });
     expect(fileUrlRef("file:///a/b.ts:7:2")).toEqual({ ref: "/a/b.ts", line: 7, column: 2 });
   });
+  it("keeps an escaped colon in the name and ignores absurd coordinates", () => {
+    expect(fileUrlRef("file:///a/report%3A12")).toEqual({ ref: "/a/report:12" });
+    expect(fileUrlRef("file:///a/b.ts#L" + "9".repeat(400))).toEqual({ ref: "/a/b.ts" });
+  });
   it("drops a trailing slash (a directory)", () => {
     expect(fileUrlRef("file:///home/dev/repos/x/")).toEqual({ ref: "/home/dev/repos/x" });
   });
@@ -122,6 +130,9 @@ describe("fileUrlRef", () => {
     expect(fileUrlRef("file:///a/%E0%A4%A.md")).toBeNull();
     expect(fileUrlRef("file:///a/b%00c")).toBeNull();
     expect(fileUrlRef("file:///")).toBeNull();
+    expect(fileUrlRef("file:///C:/Users/a.md")).toBeNull();
+    expect(fileUrlRef("file:////server/share/a.md")).toBeNull();
+    expect(fileUrlRef("file:///a/b%20")).toBeNull(); // the resolver would trim the name
     expect(fileUrlRef(null)).toBeNull();
   });
 });

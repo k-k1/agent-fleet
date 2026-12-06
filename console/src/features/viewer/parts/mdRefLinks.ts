@@ -2,6 +2,7 @@
 // file paths written as inline code into links that open the corresponding surface.
 import { fileUrlRef, pathRefCandidate, type PathRef } from "../pathref.ts";
 import { resolvePathRefs, type ResolvedPathRef } from "../pathResolve.ts";
+import { FILE_URL_ATTR } from "../sanitize.ts";
 import { api } from "../../../core/api/client.ts";
 import { t } from "../../../lib/i18n/index.ts";
 import { useSessionsStore } from "../../sessions/store.ts";
@@ -577,6 +578,9 @@ function wirePathAnchor(
         : t("view.open_in_pane", { path: hit.path });
   const open = async (openInNew: boolean) => {
     const fresh = (await resolvePathRefs(cwd, [ref.ref], { fresh: true })).get(ref.ref);
+    // The pane may have switched to another body while the answer was in flight; a link that is
+    // gone must not open a file for the old text.
+    if (!a.isConnected) return;
     if (!fresh) {
       onError(t("view.file_not_found", { path: hit.path }));
       return;
@@ -626,12 +630,16 @@ function wirePathAnchor(
   });
 }
 
-// linkifyFileUrls finishes what wireLinks started for `[name](file:///abs/path)` links (how agy
-// cites a file): the path is asked of the resolver like an inline-code path. A file that
-// exists becomes a path link (File view / Files rail / context menu); one that does not —
-// another machine's, denylisted, outside the browse root — is unwrapped to its text instead of
-// staying a link that answers a click with nothing. The href is kept on a linked anchor so
-// "copy link address" still copies what the agent wrote.
+// Anchors linkifyFileUrls has already wired. A WeakSet, not an attribute: Markdown can write any
+// attribute it likes, and none of them may mark a link as done.
+const fileUrlDone = new WeakSet<Element>();
+
+// linkifyFileUrls turns `[name](file:///abs/path)` links (how agy cites a file) into links. The
+// sanitizer kept no href on them — the URL sits in FILE_URL_ATTR, so the reader's browser has
+// nothing to follow — and the path is asked of the resolver like an inline-code path. A file
+// that exists becomes a path link (File view / Files rail / context menu); one that does not
+// (another machine's, denylisted, outside the browse root, past MAX_REFS_PER_DOC) is unwrapped
+// to its text rather than left as a link that answers a click with nothing.
 export async function linkifyFileUrls(
   el: HTMLElement,
   alive: () => boolean,
@@ -640,29 +648,28 @@ export async function linkifyFileUrls(
   onError: (message: string) => void,
   openMenu?: OpenPathLinkMenu,
 ) {
-  const anchors: { a: HTMLAnchorElement; ref: PathRef }[] = [];
-  el.querySelectorAll<HTMLAnchorElement>("a.md-file-url").forEach((a) => {
-    if (anchors.length >= MAX_REFS_PER_DOC || a.dataset.pathLink) return;
-    const ref = fileUrlRef(a.getAttribute("href"));
-    if (ref) anchors.push({ a, ref });
+  const anchors: { a: HTMLAnchorElement; ref: PathRef | null }[] = [];
+  const refs = new Set<string>();
+  el.querySelectorAll<HTMLAnchorElement>(`a[${FILE_URL_ATTR}]`).forEach((a) => {
+    if (fileUrlDone.has(a)) return;
+    let ref = fileUrlRef(a.getAttribute(FILE_URL_ATTR));
+    if (ref && !refs.has(ref.ref) && refs.size >= MAX_REFS_PER_DOC) ref = null;
+    if (ref) refs.add(ref.ref);
+    anchors.push({ a, ref });
   });
   if (!anchors.length) return;
   // Absolute paths: no cwd is needed to place them.
-  const resolved = await resolvePathRefs(
-    "",
-    anchors.map((x) => x.ref.ref),
-  );
+  const resolved = refs.size ? await resolvePathRefs("", [...refs]) : new Map<string, ResolvedPathRef>();
   if (!alive()) return;
   for (const { a, ref } of anchors) {
-    if (!a.isConnected || a.dataset.pathLink) continue;
-    const hit = resolved.get(ref.ref);
+    if (!a.isConnected || fileUrlDone.has(a)) continue;
+    const hit = ref && resolved.get(ref.ref);
     // Same limit as inline-code paths: a directory outside home has nowhere to be revealed.
-    if (!hit || (hit.type === "dir" && hit.path.startsWith("/"))) {
+    if (!ref || !hit || (hit.type === "dir" && hit.path.startsWith("/"))) {
       a.replaceWith(...Array.from(a.childNodes));
       continue;
     }
-    a.dataset.pathLink = "1";
-    a.classList.remove("md-file-url");
+    fileUrlDone.add(a);
     wirePathAnchor(a, "", ref, hit, onOpenFile, onOpenDir, onError, openMenu);
   }
 }

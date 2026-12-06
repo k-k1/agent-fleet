@@ -1,7 +1,6 @@
 // Wiring for the rendered <a> / <img>: external URLs, in-page anchors, repo-relative links.
 import { dirName, baseName, imageFormat, isExternalUrl, resolveMarkdownFileTarget } from "../../../lib/filemeta.ts";
 import { isInternalMediaUrl } from "../sanitize.ts";
-import { fileUrlRef } from "../pathref.ts";
 import { api, downloadURL } from "../../../core/api/client.ts";
 import { t } from "../../../lib/i18n/index.ts";
 import { browserAttachmentIdFromLink } from "../../../layout/browserAttachmentAction.ts";
@@ -137,20 +136,6 @@ export function wireLinks(
     const loopback = preview ? loopbackTarget(href) : null;
     if (preview && loopback) {
       wirePreviewLink(a, loopback, preview);
-      return;
-    }
-
-    // A file:// link (agy cites files this way). The browser cannot follow it from the
-    // Console's origin, and it would name the reader's machine, not the Workspace — so it must
-    // never become a _blank ext-link. linkifyFileUrls (mdRefLinks.ts) turns it into a path link
-    // once the resolver placed the file, or into plain text when it did not; until then the
-    // click does nothing. Where no file can be opened (the shared view) the href goes again,
-    // as the sanitizer used to do: a recipient has no such file.
-    if (/^file:/i.test(href)) {
-      if (onOpenFile && fileUrlRef(href)) {
-        a.classList.add("md-file-url");
-        a.addEventListener("click", (e) => e.preventDefault());
-      } else a.removeAttribute("href");
       return;
     }
 
