@@ -11,8 +11,8 @@ import (
 // no opencode provider reads, passes that gate and leaves the launch menu empty. launch_ready is
 // the second answer, read from the running serve's own listing: whether the launch menu this
 // route shows offers at least one model. It is reported only while it is known (a settled listing
-// of the serve that is up now), so a stopped serve or a new one says nothing rather than repeating
-// what an earlier serve answered; its configuration may have changed since.
+// of the serve that is live now), so a stopped serve or a new one says nothing rather than
+// repeating what an earlier serve answered; its configuration may have changed since.
 
 // serveListing is the model listing of one serve life, read once that serve had settled.
 type serveListing struct {
@@ -24,54 +24,78 @@ type serveListing struct {
 var (
 	listingMu   sync.Mutex
 	lastListing serveListing
+	// listingEpoch moves whenever the serve's catalogue may change without a new serve (an
+	// account login or logout reloads it in place, InvalidateModels). A read started before the
+	// move is dropped, so it cannot bring the old catalogue back.
+	listingEpoch atomic.Int64
 )
 
-// noteServeListing records ids as the settled listing of serve generation gen, unless a newer
-// serve was published while it was read.
-func noteServeListing(gen int64, ids []string) {
-	if genSnap.Load() != gen {
+// listingStart is what a listing read records before it asks the serve: the epoch it belongs to.
+func listingStart() int64 { return listingEpoch.Load() }
+
+// noteServeListing records ids as the settled listing of serve generation gen, read in epoch. It is
+// dropped unless that serve is still the live one (up, not stopping, same generation) and the
+// epoch has not moved; the checks run under listingMu, so a read that passed them cannot land
+// after a newer one, nor after invalidateListing.
+func noteServeListing(gen, epoch int64, ids []string) {
+	listingMu.Lock()
+	defer listingMu.Unlock()
+	live, ok := Serve().liveGen()
+	if !ok || live != gen || listingEpoch.Load() != epoch {
 		return
 	}
-	listingMu.Lock()
 	lastListing = serveListing{gen: gen, ids: append([]string(nil), ids...), ok: true}
+}
+
+// invalidateListing forgets the recorded listing and moves the epoch, so a read in flight is
+// dropped too.
+func invalidateListing() {
+	listingMu.Lock()
+	listingEpoch.Add(1)
+	lastListing = serveListing{}
 	listingMu.Unlock()
 }
 
-// currentListing returns the recorded listing when it belongs to the serve generation current now.
-func currentListing() ([]string, bool) {
+// currentListing returns the recorded listing when it belongs to serve generation gen.
+func currentListing(gen int64) ([]string, bool) {
 	listingMu.Lock()
 	l := lastListing
 	listingMu.Unlock()
-	if !l.ok || l.gen != genSnap.Load() {
+	if !l.ok || l.gen != gen {
 		return nil, false
 	}
 	return l.ids, true
 }
 
-// launchReadiness reports whether the launch menu for pref offers a model on the serve that is up
-// now (ready), and whether that is known. Without a current listing it asks the serve in the
-// background, so the next Status can answer; it never starts a serve and never waits on one.
-func launchReadiness(pref string) (ready, known bool) {
-	up, ok := Serve().upNow()
-	if !ok || !up {
-		return false, false
+// launchReadiness reports whether the launch menu for pref offers a model on the serve that is
+// live now (ready), and whether that is known. pending is set when a serve is live but its listing
+// has not been read yet: a read is then started in the background and the next Status can answer.
+// It never starts a serve and never waits on one.
+func launchReadiness(pref string) (ready, known, pending bool) {
+	gen, ok := Serve().liveGen()
+	if !ok {
+		return false, false, false
 	}
-	ids, ok := currentListing()
+	ids, ok := currentListing(gen)
 	if !ok {
 		refreshListingAsync()
-		return false, false
+		return false, false, true
 	}
-	return menuOffers(ids, pref), true
+	return menuOffers(ids, pref), true, false
 }
 
-// upNow is Running without waiting: ok is false while the lock is held (a start or a stop in
-// progress), which the caller treats as not knowing.
-func (s *Supervisor) upNow() (up, ok bool) {
+// liveGen reports the generation of the serve that is live now, without waiting: ok is false
+// when no serve is up, when it is being stopped or replaced, or while the lock is held (a start or
+// a stop in progress), all of which the caller treats as not knowing.
+func (s *Supervisor) liveGen() (gen int64, ok bool) {
 	if !s.mu.TryLock() {
-		return false, false
+		return 0, false
 	}
 	defer s.mu.Unlock()
-	return s.up, true
+	if !s.up || s.stopping {
+		return 0, false
+	}
+	return int64(s.gen), true
 }
 
 // menuOffers reports whether Catalog(ids, pref) would be non-empty, without Catalog's price lookup:
@@ -112,7 +136,8 @@ var refreshListingAsync = func() {
 // readServeListing records the listing of the serve that is up, when it has settled. It touches
 // nothing of Models' cache: the price and retirement tables belong to the list Models returned.
 func readServeListing() {
-	gen := genSnap.Load()
+	gen, _ := Serve().liveGen() // not live: noteServeListing drops the read
+	epoch := listingStart()
 	addr, up := oauthProbe()
 	if !up || !daemonSettled(addr) {
 		return
@@ -121,5 +146,5 @@ func readServeListing() {
 	if err := daemonJSON("GET", addr, "/api/model", nil, &env); err != nil {
 		return
 	}
-	noteServeListing(gen, filterDaemonModels(env.Data))
+	noteServeListing(gen, epoch, filterDaemonModels(env.Data))
 }

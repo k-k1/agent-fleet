@@ -108,55 +108,122 @@ describe("OpencodeCard restart notice", () => {
   });
 });
 
-// connected says only that the serve may start; launch_ready === false is the running serve
+// connected says only that the serve may start; launch_ready === false is the live serve
 // reporting no model on the route's launch menu, which the card must not show as connected.
 describe("OpencodeCard with no model to launch", () => {
   const pill = () => host?.querySelector(".p-status");
-  const noModelButton = () =>
+  const pillOn = () => !!pill()?.classList.contains("p-status--on");
+  const serveButtons = () =>
     [...(host?.querySelectorAll("button") ?? [])].filter((b) => (b.textContent || "").includes("opencode serve"));
+  const hint = () => (host?.textContent || "").includes("opencode serve");
+  const rerender = async (st: Record<string, unknown>, reload = () => {}) => {
+    await act(async () => {
+      root!.render(<OpencodeCard running st={st} reload={reload} allowed={ALL_ROUTES} />);
+    });
+  };
+  const click = async (b: HTMLButtonElement) => {
+    await act(async () => {
+      b.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+  };
 
-  beforeEach(() => setSettings({ opencodeCatalog: "own" }));
-  afterEach(() => setSettings(settingsDefaults()));
+  beforeEach(() => setSettings({ opencodeCatalog: "free" }));
+  afterEach(() => {
+    setSettings(settingsDefaults());
+    vi.useRealTimers();
+  });
 
   it("reads connected while the serve has a model, or nobody knows yet", async () => {
-    await mount({ connected: true, envs: [], launch_ready: true });
-    expect(pill()?.classList.contains("p-status--on")).toBe(true);
-    expect(noModelButton()).toHaveLength(0);
-    act(() => root?.unmount());
-    host?.remove();
-
-    // The approved custom endpoint alone: the Agent's connected is the only sign of it.
-    await mount({ connected: true, envs: [] });
-    expect(pill()?.classList.contains("p-status--on")).toBe(true);
-    expect(noModelButton()).toHaveLength(0);
+    await mount({ connected: true, usage: "free", envs: [], launch_ready: true });
+    expect(pillOn()).toBe(true);
+    expect(serveButtons()).toHaveLength(0);
+    await rerender({ connected: true, usage: "free", envs: [] });
+    expect(pillOn()).toBe(true);
+    expect(serveButtons()).toHaveLength(0);
   });
 
   it("does not read connected when the serve has no model, and offers the restart", async () => {
     const reload = vi.fn();
-    await mount({ connected: true, envs: [], launch_ready: false }, reload);
-    expect(pill()?.classList.contains("p-status--on")).toBe(false);
-    const buttons = noModelButton();
+    await mount({ connected: true, usage: "free", envs: [], launch_ready: false }, reload);
+    expect(pillOn()).toBe(false);
+    const buttons = serveButtons();
     expect(buttons).toHaveLength(1);
-    await act(async () => {
-      buttons[0].dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
+    await click(buttons[0]);
     expect(apiJSON).toHaveBeenCalledWith("api/connections/opencode/serve/restart", "POST", {});
     expect(reload).toHaveBeenCalled();
+  });
+
+  it("judges the answer only for the route it was given for", async () => {
+    // The Agent answered for "own"; the member has since picked "free" here.
+    await mount({ connected: true, usage: "own", envs: [], launch_ready: false });
+    expect(pillOn()).toBe(true);
+    expect(serveButtons()).toHaveLength(0);
+  });
+
+  it("does not light the pill from connected alone", async () => {
+    // A stored key the policy hides is still counted by the Agent's connected: the card keeps
+    // going by the keys and account it may show.
+    setSettings({ opencodeCatalog: "go" });
+    await mount({ connected: true, usage: "go", envs: [] });
+    expect(pillOn()).toBe(false);
   });
 
   it("offers one restart button when a change is pending too", async () => {
     await mount({
       connected: true,
+      usage: "free",
       envs: [],
       launch_ready: false,
-      restart_required: { reasons: ["opencode usage changed: go → own"], since: "2026-09-17T22:00:00+09:00" },
+      restart_required: { reasons: ["opencode usage changed: go → free"], since: "2026-09-17T22:00:00+09:00" },
     });
-    expect(noModelButton()).toHaveLength(1);
+    expect(serveButtons()).toHaveLength(1);
   });
 
   it("says nothing about models while off, even before the Agent's answer catches up", async () => {
     setSettings({ opencodeCatalog: "off" });
-    await mount({ connected: true, envs: [], launch_ready: false });
-    expect(noModelButton()).toHaveLength(0);
+    await mount({ connected: true, usage: "off", envs: [], launch_ready: false });
+    expect(hint()).toBe(false);
+  });
+
+  it("asks again a bounded number of times while the serve's listing is being read", async () => {
+    vi.useFakeTimers();
+    const reload = vi.fn();
+    await mount({ connected: true, usage: "free", envs: [], launch_ready_pending: true }, reload);
+    for (let i = 0; i < 8; i++) {
+      // Each answer is a new object, as a reload gives.
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+      });
+      await rerender({ connected: true, usage: "free", envs: [], launch_ready_pending: true }, reload);
+    }
+    expect(reload).toHaveBeenCalledTimes(5);
+
+    await rerender({ connected: true, usage: "free", envs: [], launch_ready: false }, reload);
+    expect(serveButtons()).toHaveLength(1);
+  });
+
+  it("can be pressed again after a request that got no answer", async () => {
+    apiJSON.mockImplementationOnce(() => Promise.reject(new Error("network down")));
+    await mount({ connected: true, usage: "free", envs: [], launch_ready: false });
+    await click(serveButtons()[0]);
+    expect(toast).toHaveBeenCalled();
+    expect(serveButtons()[0].disabled).toBe(false);
+    await click(serveButtons()[0]);
+    expect(apiJSON).toHaveBeenCalledTimes(2);
+  });
+
+  it("sends one restart while one is out, whichever row offers the button", async () => {
+    let finish: (v: unknown) => void = () => {};
+    apiJSON.mockImplementationOnce(() => new Promise((r) => (finish = r)));
+    const st = { connected: true, usage: "free", envs: [], launch_ready: false };
+    await mount(st);
+    await click(serveButtons()[0]);
+    // A change saved during the drain swaps in the pending row and its own button.
+    await rerender({ ...st, restart_required: { reasons: ["key stored: A"], since: "2026-09-17T22:00:00+09:00" } });
+    const [b] = serveButtons();
+    expect(b.disabled).toBe(true);
+    await click(b);
+    expect(apiJSON).toHaveBeenCalledTimes(1);
+    await act(async () => finish({}));
   });
 });

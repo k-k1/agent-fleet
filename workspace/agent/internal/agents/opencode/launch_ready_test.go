@@ -3,48 +3,46 @@ package opencode
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
 
-// setServeUp marks the package supervisor up (or down) for the test.
-func setServeUp(t *testing.T, up bool) {
+// useServe sets the package supervisor's state for the test and puts it back afterwards.
+func useServe(t *testing.T, gen int, up, stopping bool) {
 	t.Helper()
 	supervisor.mu.Lock()
-	was := supervisor.up
-	supervisor.up = up
+	wasGen, wasUp, wasStopping := supervisor.gen, supervisor.up, supervisor.stopping
+	supervisor.gen, supervisor.up, supervisor.stopping = gen, up, stopping
 	supervisor.mu.Unlock()
 	t.Cleanup(func() {
 		supervisor.mu.Lock()
-		supervisor.up = was
+		supervisor.gen, supervisor.up, supervisor.stopping = wasGen, wasUp, wasStopping
 		supervisor.mu.Unlock()
 	})
 }
 
-// useListing records ids as the settled listing of serve generation gen, and keeps the background
-// read from running; it returns how many times that read was asked for.
-func useListing(t *testing.T, gen int64, ids []string) *int {
+// useListing makes serve generation gen the live one, records ids as its settled listing (none
+// when ids is nil), and keeps the background read from running; it returns how many times that
+// read was asked for.
+func useListing(t *testing.T, gen int, ids []string) *int {
 	t.Helper()
-	wasGen := genSnap.Load()
 	listingMu.Lock()
 	wasListing := lastListing
+	lastListing = serveListing{}
 	listingMu.Unlock()
 	wasRefresh := refreshListingAsync
 	asked := new(int)
 	refreshListingAsync = func() { *asked++ }
 	t.Cleanup(func() {
 		refreshListingAsync = wasRefresh
-		genSnap.Store(wasGen)
 		listingMu.Lock()
 		lastListing = wasListing
 		listingMu.Unlock()
 	})
-	genSnap.Store(gen)
-	listingMu.Lock()
-	lastListing = serveListing{}
-	listingMu.Unlock()
+	useServe(t, gen, true, false)
 	if ids != nil {
-		noteServeListing(gen, ids)
+		noteServeListing(int64(gen), listingStart(), ids)
 	}
 	return asked
 }
@@ -83,9 +81,9 @@ func TestMenuOffersMatchesCatalog(t *testing.T) {
 	}
 }
 
-// launch_ready is reported only while the serve that is up now has a settled listing: a custom
+// launch_ready is reported only while the serve that is live now has a settled listing: a custom
 // provider with a model is ready, the custom endpoint alone with no model is not, and an older
-// serve's listing or a stopped serve says nothing.
+// serve's listing, a serve being stopped or a stopped serve says nothing.
 func TestStatusLaunchReady(t *testing.T) {
 	isolatedHome(t)
 	t.Setenv("AF_SECRET_KEY", "")
@@ -109,10 +107,9 @@ func TestStatusLaunchReady(t *testing.T) {
 		return fmt.Sprint(v)
 	}
 
-	setServeUp(t, true)
 	useListing(t, 7, []string{"mine/llama-4", "opencode/big-pickle"})
-	if m := status(); m["connected"] != true || ready(m) != "true" {
-		t.Fatalf("custom provider with a model: connected=%v launch_ready=%s, want true/true", m["connected"], ready(m))
+	if m := status(); m["connected"] != true || ready(m) != "true" || m["launch_ready_pending"] != nil {
+		t.Fatalf("custom provider with a model: connected=%v launch_ready=%s pending=%v, want true/true/absent", m["connected"], ready(m), m["launch_ready_pending"])
 	}
 
 	// The custom record alone: the serve may start, but its listing has nothing this route shows.
@@ -125,49 +122,108 @@ func TestStatusLaunchReady(t *testing.T) {
 		t.Errorf("an empty settled listing: launch_ready=%s, want false", ready(m))
 	}
 
-	// A listing of an earlier serve is not this one's: unknown, and a read is asked for.
+	// A listing of an earlier serve is not this one's: unknown and pending, and a read is asked for.
 	asked := useListing(t, 8, nil)
 	listingMu.Lock()
 	lastListing = serveListing{gen: 7, ok: true}
 	listingMu.Unlock()
-	if m := status(); ready(m) != "absent" {
-		t.Errorf("listing of an earlier serve: launch_ready=%s, want absent", ready(m))
+	if m := status(); ready(m) != "absent" || m["launch_ready_pending"] != true {
+		t.Errorf("listing of an earlier serve: launch_ready=%s pending=%v, want absent/true", ready(m), m["launch_ready_pending"])
 	}
 	if *asked == 0 {
 		t.Error("no current listing, yet no background read was asked for")
 	}
 
-	// A stopped serve says nothing, and asks nothing of a serve that is not there.
-	asked = useListing(t, 7, []string{})
-	setServeUp(t, false)
-	if m := status(); ready(m) != "absent" {
-		t.Errorf("serve down: launch_ready=%s, want absent", ready(m))
-	}
-	if *asked != 0 {
-		t.Error("a read was asked for with no serve up")
+	// A serve being stopped or replaced, or a stopped one, says nothing and asks nothing.
+	for _, c := range []struct {
+		name         string
+		up, stopping bool
+	}{{"stopping", true, true}, {"down", false, false}} {
+		asked = useListing(t, 7, []string{})
+		useServe(t, 7, c.up, c.stopping)
+		if m := status(); ready(m) != "absent" || m["launch_ready_pending"] != nil {
+			t.Errorf("serve %s: launch_ready=%s pending=%v, want absent/absent", c.name, ready(m), m["launch_ready_pending"])
+		}
+		if *asked != 0 {
+			t.Errorf("serve %s: a read was asked for", c.name)
+		}
 	}
 
 	// Not connected: no second answer either.
-	setServeUp(t, true)
+	useListing(t, 7, []string{})
 	stubUsagePref(t, UsageOff)
 	if m := status(); m["connected"] != false || ready(m) != "absent" {
 		t.Errorf("off: connected=%v launch_ready=%s, want false/absent", m["connected"], ready(m))
 	}
 }
 
-// A listing read while a newer serve was published is dropped: it can neither answer for that
-// serve nor replace the newer serve's own listing when it lands late.
-func TestNoteServeListingDropsAnOlderServe(t *testing.T) {
-	useListing(t, 5, nil)
-	genSnap.Store(6)
-	noteServeListing(5, []string{"mine/llama-4"})
-	if _, ok := currentListing(); ok {
+// While the supervisor's lock is held (a start or a stop in progress) the answer is "not known",
+// at once: Status must not wait on a serve that takes seconds to start.
+func TestLaunchReadinessDoesNotWaitOnTheSupervisor(t *testing.T) {
+	useListing(t, 7, []string{"mine/llama-4"})
+	supervisor.mu.Lock()
+	done := make(chan bool, 1)
+	go func() {
+		_, known, pending := launchReadiness(UsageOwn)
+		done <- known || pending
+	}()
+	select {
+	case answered := <-done:
+		supervisor.mu.Unlock()
+		if answered {
+			t.Error("an answer while the supervisor is busy")
+		}
+	case <-time.After(5 * time.Second):
+		supervisor.mu.Unlock()
+		t.Fatal("launchReadiness waited on the supervisor's lock")
+	}
+}
+
+// A listing is recorded only for the serve that is live when it lands: not for an earlier one
+// (it cannot replace the live serve's listing either), not for a serve being stopped or stopped.
+func TestNoteServeListingOnlyForTheLiveServe(t *testing.T) {
+	useListing(t, 6, nil)
+	noteServeListing(5, listingStart(), []string{"mine/llama-4"})
+	if _, ok := currentListing(6); ok {
 		t.Fatal("a listing of serve 5 was taken as serve 6's")
 	}
-	noteServeListing(6, []string{"mine/llama-4"})
-	noteServeListing(5, nil) // serve 5's read, finishing after serve 6's
-	if ids, ok := currentListing(); !ok || len(ids) != 1 {
+	noteServeListing(6, listingStart(), []string{"mine/llama-4"})
+	noteServeListing(5, listingStart(), nil) // serve 5's read, finishing after serve 6's
+	if ids, ok := currentListing(6); !ok || len(ids) != 1 {
 		t.Fatalf("serve 6's own listing = %v, %v", ids, ok)
+	}
+
+	// Generation 0 too: it is also what a read taken while no serve was live carries.
+	for _, c := range []struct {
+		name         string
+		gen          int
+		up, stopping bool
+	}{{"stopping", 6, true, true}, {"down", 6, false, false}, {"never started", 0, false, false}} {
+		useListing(t, c.gen, nil)
+		useServe(t, c.gen, c.up, c.stopping)
+		noteServeListing(int64(c.gen), listingStart(), []string{"mine/llama-4"})
+		if _, ok := currentListing(int64(c.gen)); ok {
+			t.Errorf("serve %s: its listing was recorded", c.name)
+		}
+	}
+}
+
+// An account login or logout reloads the serve's catalogue in place (InvalidateModels): the
+// recorded listing goes, and a read started before it cannot bring the old one back.
+func TestInvalidateModelsDropsTheListing(t *testing.T) {
+	useListing(t, 4, []string{})
+	epoch := listingStart() // a read in flight
+	InvalidateModels()
+	if _, ok := currentListing(4); ok {
+		t.Fatal("the listing survived InvalidateModels")
+	}
+	noteServeListing(4, epoch, []string{})
+	if _, ok := currentListing(4); ok {
+		t.Fatal("a read started before InvalidateModels was recorded")
+	}
+	noteServeListing(4, listingStart(), []string{"mine/llama-4"})
+	if ids, ok := currentListing(4); !ok || len(ids) != 1 {
+		t.Fatalf("a read after InvalidateModels = %v, %v", ids, ok)
 	}
 }
 
@@ -181,14 +237,14 @@ func TestModelsRecordsOnlyASettledListing(t *testing.T) {
 	modelsMu.Lock()
 	modelsFromDaemon()
 	modelsMu.Unlock()
-	if _, ok := currentListing(); ok {
+	if _, ok := currentListing(3); ok {
 		t.Fatal("an unsettled listing was recorded")
 	}
 	b.set(bootPlugins, `[`+bootBuiltin+`,`+bootLogin+`]`)
 	modelsMu.Lock()
 	modelsFromDaemon()
 	modelsMu.Unlock()
-	if ids, ok := currentListing(); !ok || len(ids) != 2 {
+	if ids, ok := currentListing(3); !ok || len(ids) != 2 {
 		t.Fatalf("settled listing = %v, %v; want both models", ids, ok)
 	}
 
@@ -196,12 +252,12 @@ func TestModelsRecordsOnlyASettledListing(t *testing.T) {
 	useListing(t, 3, nil)
 	b.set(`[]`, `[`+bootBuiltin+`]`)
 	readServeListing()
-	if _, ok := currentListing(); ok {
+	if _, ok := currentListing(3); ok {
 		t.Fatal("the background read recorded an unsettled listing")
 	}
 	b.set(bootPlugins, `[`+bootBuiltin+`,`+bootLogin+`]`)
 	readServeListing()
-	if ids, ok := currentListing(); !ok || len(ids) != 2 {
+	if ids, ok := currentListing(3); !ok || len(ids) != 2 {
 		t.Fatalf("background read = %v, %v; want both models", ids, ok)
 	}
 }

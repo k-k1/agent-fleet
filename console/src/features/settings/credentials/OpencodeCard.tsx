@@ -1,5 +1,5 @@
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { errDetail, raw } from "../../../core/api/client.ts";
 import { putOpencodeKey, restartOpencodeServe, putOpencodeWorkspace, startOpencodeOauth, pollOpencodeOauth, cancelOpencodeOauth } from "./credentialsApi.ts";
 import { useToast } from "../../../ui/ToastProvider.tsx";
@@ -189,9 +189,8 @@ function OpencodeRouteFallback() {
 // Taking the restart automatically is what this replaced: it drains, and a session still
 // answering when the drain times out loses that turn. Whoever just changed a setting is the
 // one who can judge whether now is the moment, so it is offered rather than taken.
-function OpencodeRestartRow({ st, reload }: { st: ProviderConn | undefined; reload: () => void }) {
+function OpencodeRestartRow({ st, restart }: { st: ProviderConn | undefined; restart: ServeRestart }) {
   const tr = useT();
-  const { busy, apply } = useServeRestart(reload);
   const pending = st?.restart_required;
   if (!pending) return null;
 
@@ -199,7 +198,7 @@ function OpencodeRestartRow({ st, reload }: { st: ProviderConn | undefined; relo
     <div className="p-body">
       <Hint>{tr("agents.oc_restart_pending", { count: (pending.reasons || []).length })}</Hint>
       <div className="flow">
-        <button type="button" disabled={busy} onClick={() => void apply()}>
+        <button type="button" disabled={restart.busy} onClick={() => void restart.apply()}>
           {tr("agents.oc_restart_apply")}
         </button>
       </div>
@@ -208,21 +207,32 @@ function OpencodeRestartRow({ st, reload }: { st: ProviderConn | undefined; relo
   );
 }
 
-// useServeRestart asks the Agent to replace the serve daemon and reports the outcome.
-function useServeRestart(reload: () => void) {
+type ServeRestart = { busy: boolean; apply: () => Promise<void> };
+
+// useServeRestart asks the Agent to replace the serve daemon and reports the outcome. The card
+// holds one for both rows that offer it, so a row swapped while a request is out (a pending
+// change appearing during the drain) cannot send a second one. A request that never got an
+// answer is reported like a refused one, and busy always ends, so the button can be pressed again.
+function useServeRestart(reload: () => void): ServeRestart {
   const tr = useT();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const apply = async () => {
+    if (busy) return;
     setBusy(true);
-    const res = await restartOpencodeServe();
-    setBusy(false);
-    if (res && res.error) {
-      toast(tr("agents.oc_restart_failed", { msg: errDetail(res.error) }));
-      return;
+    try {
+      const res = await restartOpencodeServe();
+      if (res && res.error) {
+        toast(tr("agents.oc_restart_failed", { msg: errDetail(res.error) }));
+        return;
+      }
+      toast(tr("agents.oc_restart_done"));
+      reload();
+    } catch (e) {
+      toast(tr("agents.oc_restart_failed", { msg: errDetail(e instanceof Error ? e.message : String(e)) }));
+    } finally {
+      setBusy(false);
     }
-    toast(tr("agents.oc_restart_done"));
-    reload();
   };
   return { busy, apply };
 }
@@ -231,22 +241,30 @@ function useServeRestart(reload: () => void) {
 // configuration once at start and the Agent does not watch that file, so a model added there
 // reaches the serve only through a restart, which is offered here. Not while a pending restart
 // is shown: that row already offers the same button.
-function OpencodeNoModelRow({ st, reload }: { st: ProviderConn | undefined; reload: () => void }) {
+function OpencodeNoModelRow({ st, restart }: { st: ProviderConn | undefined; restart: ServeRestart }) {
   const tr = useT();
-  const { busy, apply } = useServeRestart(reload);
   return (
     <div className="p-body">
       <Hint>{tr("agents.oc_no_model")}</Hint>
       {!st?.restart_required && (
-        <div className="flow">
-          <button type="button" disabled={busy} onClick={() => void apply()}>
-            {tr("agents.oc_no_model_restart")}
-          </button>
-        </div>
+        <>
+          <div className="flow">
+            <button type="button" disabled={restart.busy} onClick={() => void restart.apply()}>
+              {tr("agents.oc_no_model_restart")}
+            </button>
+          </div>
+          <p className="ps-note">{tr("agents.oc_restart_note")}</p>
+        </>
       )}
     </div>
   );
 }
+
+// LAUNCH_READY_RETRIES bounds how often the card asks again while a live serve's listing is being
+// read (launch_ready_pending): the Agent answers on a later request, and the page asks once on
+// open otherwise.
+const LAUNCH_READY_RETRIES = 5;
+const LAUNCH_READY_RETRY_MS = 2000;
 
 // The quota affordance (docs/log/54 §54.7). opencode.ai's quota page assumes a browser session
 // and there is no API to pull the numbers from (measured: the page 302s to /auth/authorize, and
@@ -450,18 +468,38 @@ export function OpencodeCard({
     .filter(Boolean)
     .join(" / ");
   // Mirrors the Agent's usability rule (auth.go's connected): free needs nothing, "own" needs
-  // a key that is NOT the opencode.ai one, anything else takes a key or the account. The rule
-  // answers at once after a local change; the Agent's connected adds what the Console cannot
-  // see (a self-hosted engine, the approved custom endpoint, the provider keys listed on their
-  // own cards). connected only says the serve may start: launch_ready === false is the running
-  // serve reporting that this route's launch menu has no model, so the pill does not read
-  // connected then. It summarises; registry.ts asks the Agent.
+  // a key that is NOT the opencode.ai one, anything else takes a key or the account. The one
+  // input the Console cannot see is a self-hosted engine, which also makes "own" usable — so
+  // this pill can read disconnected on a deployment where a launch works. It summarises;
+  // registry.ts asks the Agent.
   const directKeys = envs.filter((e: string) => e !== "OPENCODE_API_KEY");
-  const noModel = !off && !!st?.connected && st.launch_ready === false;
+  // The Agent's connected only says the serve may start; launch_ready === false is the live
+  // serve reporting that the launch menu has no model, so the pill does not read connected then.
+  // Both answer for the route the Agent had when asked: a route picked here since then is not
+  // judged by them until the next answer.
+  const sameRoute = st?.usage === usage;
+  const noModel = !off && sameRoute && !!st?.connected && st.launch_ready === false;
   const live =
     !off &&
     !noModel &&
-    (!!st?.connected || (usage === "free" ? true : usage === "own" ? directKeys.length > 0 : envs.length > 0 || account));
+    (usage === "free" ? true : usage === "own" ? directKeys.length > 0 : envs.length > 0 || account);
+  const restart = useServeRestart(reload);
+  // A live serve whose listing the Agent is still reading: ask again a few times, so the hint
+  // appears without reopening the page.
+  const readinessPending = running && !off && sameRoute && !!st?.connected && st.launch_ready_pending === true;
+  const retries = useRef(0);
+  useEffect(() => {
+    if (!readinessPending) {
+      retries.current = 0;
+      return;
+    }
+    if (retries.current >= LAUNCH_READY_RETRIES) return;
+    const t = setTimeout(() => {
+      retries.current += 1;
+      reload();
+    }, LAUNCH_READY_RETRY_MS);
+    return () => clearTimeout(t);
+  }, [readinessPending, st, reload]);
 
   return (
     <ProviderCard
@@ -473,8 +511,8 @@ export function OpencodeCard({
         <ConnPaused />
       ) : (
         <>
-          <OpencodeRestartRow st={st} reload={reload} />
-          {noModel && <OpencodeNoModelRow st={st} reload={reload} />}
+          <OpencodeRestartRow st={st} restart={restart} />
+          {noModel && <OpencodeNoModelRow st={st} restart={restart} />}
           <div className="p-body">
             <OpencodeUsageRows allowed={allowed} />
             <OpencodeRouteFallback />
