@@ -2498,10 +2498,11 @@ func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 
 // deleteStopNames is a delete's ?stop= list: the running sessions the client showed and asks the
 // delete to stop, given as repeated or comma-separated names. Only these may be running when the
-// delete is decided, and they are stopped (not shelved) after every refusal that can still come
-// before the removal has been passed, so a refused delete leaves them where they were. Stopping
-// them in the client first would leave them stopped, or shelved, under a copy the Agent then
-// refuses to delete, and off its tombstone (#5639).
+// delete is decided. They are stopped once the refusals that need nothing stopped are answered,
+// and before the worktree's status and snapshot are read; a refusal after that (what they wrote
+// dirtied the worktree, a nested repository, the trash entry, the removal) leaves them stopped,
+// never shelved. Archiving them in the client first left them shelved under a copy the Agent then
+// refused to delete, and off its tombstone (#5639).
 func deleteStopNames(w http.ResponseWriter, r *http.Request) (map[string]bool, bool) {
 	stop := map[string]bool{}
 	for _, v := range r.URL.Query()["stop"] {
@@ -2700,20 +2701,36 @@ func deleteRepoMarked(w http.ResponseWriter, r *http.Request, dir, parent string
 		if len(stop) == 0 {
 			return true
 		}
-		var name string
-		var err error
-		tm.step("halt", func() { name, err = haltNamedRunning(dir, stop) })
-		switch {
-		case err != nil && name != "":
-			httpx.WriteErr(w, http.StatusInternalServerError, errCodeSessionsStopFailed,
-				fmt.Sprintf("could not stop session %s, so the working copy was left as it is: %v", name, err))
-			return false
-		case err != nil:
-			httpx.WriteErr(w, http.StatusServiceUnavailable, errCodeSessionsUnobservable,
-				"could not tell which sessions live in this working copy, so it was left as it is: "+err.Error())
-			return false
-		}
-		return true
+		ok := false
+		tm.step("halt", func() {
+			sessions, err := ReadDirSessions(dir)
+			if err != nil {
+				httpx.WriteErr(w, http.StatusServiceUnavailable, errCodeSessionsUnobservable,
+					"could not tell which sessions live in this working copy, so it was left as it is: "+err.Error())
+				return
+			}
+			// The guards again, on this read: a session can have come to live here since the
+			// decision (a link re-pointed into the folder), and it is neither stopped nor passed over.
+			if locked := sessions.Locked(); len(locked) > 0 {
+				httpx.WriteErr(w, http.StatusForbidden, errCodeLockedSessions,
+					fmt.Sprintf("%d locked session(s) live in this working copy (%s); deleting it would strand them. Unlock them first.",
+						len(locked), strings.Join(locked, ", ")))
+				return
+			}
+			if running := sessions.RunningExcept(stop); len(running) > 0 {
+				httpx.WriteErr(w, http.StatusConflict, runningCode(stop),
+					fmt.Sprintf("%d session(s) are running in this working copy (%s); deleting it would break them. Stop those sessions first.",
+						len(running), strings.Join(running, ", ")))
+				return
+			}
+			if name, err := sessions.haltNamed(stop); err != nil {
+				httpx.WriteErr(w, http.StatusInternalServerError, errCodeSessionsStopFailed,
+					fmt.Sprintf("could not stop session %s, so the working copy was left as it is: %v", name, err))
+				return
+			}
+			ok = true
+		})
+		return ok
 	}
 	readSettle := func() bool {
 		sessions, err := ReadDirSessions(dir)
@@ -2775,24 +2792,35 @@ func deleteRepoMarked(w http.ResponseWriter, r *http.Request, dir, parent string
 				"git has this worktree locked (git worktree lock), or could not say whether it has; unlock it first. Nothing was stopped or deleted")
 			return
 		}
-		clean := func() bool {
+		// strict refuses a status that cannot be read, rather than take it for clean as the
+		// check has always done: it is the check after the stop, the one that sees what the
+		// stopped sessions wrote.
+		clean := func(strict bool) bool {
 			if force {
 				return true
 			}
 			dirty := false
+			var err error
 			tm.step("status", func() {
-				st, err := GitStatus(dir)
+				var st RepoStatus
+				st, err = GitStatus(dir)
 				dirty = err == nil && (st.Dirty || st.Ahead > 0)
 			})
-			if dirty {
+			switch {
+			case dirty:
 				httpx.WriteErr(w, http.StatusConflict, errCodeWorktreeDirty,
 					"worktree has uncommitted or unpushed changes; pass force=true to delete anyway")
+				return false
+			case err != nil && strict:
+				httpx.WriteErr(w, http.StatusServiceUnavailable, "delete_failed",
+					"could not read the worktree's status once its sessions were stopped, so it was left as it is: "+err.Error())
+				return false
 			}
-			return !dirty
+			return true
 		}
 		// Checked before the sessions named in stop are stopped, so a dirty worktree refuses with
 		// them still running, and again after, for what they wrote until they stopped.
-		if !clean() || !halt() || (len(stop) > 0 && !clean()) {
+		if !clean(false) || !halt() || (len(stop) > 0 && !clean(true)) {
 			return
 		}
 		// Record it in the trash before anything is removed, so the delete can be taken back:

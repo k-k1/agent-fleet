@@ -44,7 +44,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.sessions_running_delete":
     "This working copy has running sessions. Deleting would remove the working directory those sessions run in and leave them unable to continue, so stop those sessions first.",
   "err.sessions_running_unlisted":
-    "A session that was not listed is running or starting in this working copy, so it was not deleted (the sessions it was going to stop were left as they are). Reopen the dialog and try again.",
+    "A session this delete cannot stop (one that was not listed, or one using the same folder through another path) is running or starting in this working copy, so it was not deleted (the sessions it was going to stop were left as they are). Check that session, stop it yourself, then try again.",
   "err.sessions_stop_failed":
     "Couldn't stop a session in this working copy, so the working copy was not deleted.",
   "err.worktree_dirty":

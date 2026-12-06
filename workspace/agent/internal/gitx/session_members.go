@@ -183,7 +183,7 @@ func (s DirSessions) alive(m session.Meta) bool {
 func (s DirSessions) Running() []string { return s.RunningExcept(nil) }
 
 // RunningExcept is Running less the sessions named in stop that live in the folder: the ones a
-// delete may stop (haltNamedRunning). One that only may run in it (a link onto a folder it uses by
+// delete may stop (haltNamed). One that only may run in it (a link onto a folder it uses by
 // another path, say) is not passed: deleting the link would stop it and settle nothing.
 func (s DirSessions) RunningExcept(stop map[string]bool) []string {
 	member := map[string]bool{}
@@ -236,20 +236,12 @@ func (s DirSessions) ToSettle() []session.Meta {
 	return out
 }
 
-// haltNamedRunning stops the sessions named in stop that live in dir and are running, and leaves
-// every other session alone: a name the client sent for a session elsewhere stops nothing.
-// It fails with name empty when the sessions cannot be read, and with the session's display name
-// when one could not be stopped.
-func haltNamedRunning(dir string, stop map[string]bool) (name string, err error) {
-	if len(stop) == 0 {
-		return "", nil
-	}
-	sessions, err := ReadDirSessions(dir)
-	if err != nil {
-		return "", err
-	}
-	for _, m := range sessions.members {
-		if !stop[m.Name] || m.Archived || !sessions.alive(m) {
+// haltNamed stops the sessions named in stop that live in the folder and are running, and leaves
+// every other session alone: a name the client sent for a session elsewhere stops nothing. It
+// fails with the display name of a session that could not be stopped.
+func (s DirSessions) haltNamed(stop map[string]bool) (name string, err error) {
+	for _, m := range s.members {
+		if !stop[m.Name] || m.Archived || !s.alive(m) {
 			continue
 		}
 		if _, err := deps.HaltSession(m); err != nil {
