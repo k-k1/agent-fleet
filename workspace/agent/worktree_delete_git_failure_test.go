@@ -257,3 +257,56 @@ func TestDeleteAnswers503WhenGitCannotReadAnOversizedCommondir(t *testing.T) {
 		t.Fatalf("the uncommitted file is gone: %q, %v", got, err)
 	}
 }
+
+// An unborn worktree whose index git cannot read: HEAD names an absent branch, but `git status`
+// fails. A forced delete skips the dirty check, and without a readable status it is not taken for
+// an unborn worktree with nothing to record: it is refused and nothing is removed.
+func TestForcedDeleteRefusesAnUnbornWorktreeWithATornIndex(t *testing.T) {
+	home, srv := foreignGitDirEnv(t)
+	app := filepath.Join(home, "repos", "app")
+	gitInit(t, app)
+	wt := filepath.Join(home, "repos", "app@wt")
+	gitAt(t, app, "worktree", "add", "-q", "--orphan", "-b", "fresh", wt)
+	if err := os.WriteFile(filepath.Join(wt, "wip.txt"), []byte("wip"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(app, ".git", "worktrees", "app@wt", "index"), []byte("abc"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := exec.Command("git", "-C", wt, "status").Run(); err == nil {
+		t.Fatal("the fixture's git status succeeds; it must fail in the worktree")
+	}
+	var body struct {
+		Error struct{ Code, Message string }
+	}
+	do(t, srv, "DELETE", "/repos/app@wt?force=true", nil, http.StatusInternalServerError, &body)
+	if body.Error.Code != "worktree_archive_failed" {
+		t.Fatalf("forced delete answered %+v, want worktree_archive_failed", body.Error)
+	}
+	assertWorktreeKept(t, app, wt)
+}
+
+// A commondir that is a link to a regular file git reads is followed as git follows it: a plain
+// copy whose link leads to a padded commondir naming its own git directory is deleted as before.
+func TestDeleteFollowsACommondirLinkToARegularFile(t *testing.T) {
+	home, srv := foreignGitDirEnv(t)
+	app := filepath.Join(home, "repos", "app")
+	gd := filepath.Join(home, "gitdirs", "app.git")
+	if err := os.MkdirAll(app, 0o755); err != nil || os.MkdirAll(filepath.Dir(gd), 0o755) != nil {
+		t.Fatal("mkdir")
+	}
+	gitAt(t, app, "init", "-q", "-b", "main", "--separate-git-dir", gd)
+	gitAt(t, app, "commit", "-q", "--allow-empty", "-m", "init")
+	real := filepath.Join(home, "commondir.real")
+	if err := os.WriteFile(real, []byte("."+strings.Repeat("\n", 4100)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(gd, "commondir")); err != nil {
+		t.Fatal(err)
+	}
+	gitAt(t, app, "status")
+	do(t, srv, "DELETE", "/repos/app", nil, http.StatusOK, nil)
+	if _, err := os.Stat(app); err == nil {
+		t.Fatal("the copy is still there")
+	}
+}

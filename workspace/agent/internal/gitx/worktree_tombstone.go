@@ -104,20 +104,29 @@ func PrepareTombstone(dir, parent string) (t WorktreeTombstone, ok bool, err err
 	return t, true, nil
 }
 
-// confirmUnborn returns nil only when dir's HEAD is a symbolic ref to a branch that does not exist.
-// `show-ref --exists` exits 2 for a ref that is absent and 1 for one it cannot read (measured with
-// git 2.47: a truncated loose ref), so only 2 confirms it.
+// confirmUnborn returns nil only when dir's HEAD is a symbolic ref to a branch that does not exist
+// and git's status reads the worktree as on an unborn branch. `show-ref --exists` exits 2 for a ref
+// that is absent and 1 for one it cannot read (measured with git 2.47: a truncated loose ref), so
+// only 2 confirms it; the status must succeed as well, so a worktree git cannot read (a torn index)
+// is not deleted unrecorded. The ref name is taken as git prints it, less its line end: a branch
+// name may end in a character TrimSpace drops (U+00A0), which would name another branch.
 func confirmUnborn(dir string) error {
-	ref, err := Run(dir, "symbolic-ref", "--quiet", "HEAD")
+	raw, err := Cmd(dir, "symbolic-ref", "--quiet", "HEAD").Output()
+	ref := strings.TrimSuffix(string(raw), "\n")
 	if err != nil || !strings.HasPrefix(ref, "refs/heads/") {
 		return fmt.Errorf("HEAD is not a branch: %q, %v", ref, err)
 	}
 	err = Cmd(dir, "show-ref", "--exists", ref).Run()
 	var ee *exec.ExitError
-	if errors.As(err, &ee) && ee.ExitCode() == 2 {
-		return nil
+	if !errors.As(err, &ee) || ee.ExitCode() != 2 {
+		return fmt.Errorf("branch %s is not absent: %v", ref, err)
 	}
-	return fmt.Errorf("branch %s is not absent: %v", ref, err)
+	if st, err := GitStatus(dir); err != nil {
+		return fmt.Errorf("status: %w", err)
+	} else if !st.Unborn {
+		return fmt.Errorf("status does not read branch %s as unborn", ref)
+	}
+	return nil
 }
 
 var uncommittedNestedRe = regexp.MustCompile(`'([^']+)' does not have a commit checked out`)

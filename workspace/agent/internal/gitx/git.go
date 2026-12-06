@@ -1012,14 +1012,18 @@ func linkedGitDirsByGit(dir string) (gitDir, common string, linked, answered boo
 	if _, ok := readSmallRegular(path, smallFileMax); ok {
 		return "", "", false, true
 	}
-	if fi, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+	// git follows a link to a regular file, so the type is that of the target (Stat); a link that
+	// does not resolve is there for git (it dies reading it), and no answer.
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		return "", "", false, true
-	} else if err != nil || !fi.Mode().IsRegular() {
+	} else if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
 		return "", "", false, false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), mainCopyTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), commonDirTimeout)
 	defer cancel()
-	raw, err := CmdContext(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+	cmd := commonDirCmd(ctx, dir)
+	cmd.WaitDelay = time.Second // a child holding stdout must not outlive the bound either
+	raw, err := cmd.Output()
 	// Only the line end git adds is dropped: Run's TrimSpace would also take spaces that end the
 	// path itself and name another folder.
 	out := strings.TrimSuffix(string(raw), "\n")
@@ -1035,6 +1039,15 @@ func linkedGitDirsByGit(dir string) (gitDir, common string, linked, answered boo
 	}
 	return gitDir, common, true, true
 }
+
+// commonDirTimeout and commonDirCmd are linkedGitDirsByGit's bound and git run; tests replace
+// them to hold the run past a shorter bound.
+var (
+	commonDirTimeout = mainCopyTimeout
+	commonDirCmd     = func(ctx context.Context, dir string) *exec.Cmd {
+		return CmdContext(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	}
+)
 
 // registeredWorktree reports whether the common git directory registers dir as one of its
 // worktrees, the way `git worktree list` reads it: gitDir is an entry of <common>/worktrees (that

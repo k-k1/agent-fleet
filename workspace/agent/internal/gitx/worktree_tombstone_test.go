@@ -1,7 +1,9 @@
 package gitx
 
 import (
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -106,6 +108,46 @@ func TestPrepareTombstoneRefusesAHeadItCannotRead(t *testing.T) {
 	}
 	if tomb, ok, err := PrepareTombstone(torn, parent); err == nil || ok {
 		t.Fatalf("PrepareTombstone(torn ref) = %+v, %v, %v; want an error", tomb, ok, err)
+	}
+}
+
+// A branch name may end in U+00A0, which TrimSpace drops: the ref is taken as git prints it, so a
+// healthy unborn branch beside one named without that character is still unborn.
+func TestPrepareTombstoneKeepsTheBranchNameAsGitPrintsIt(t *testing.T) {
+	parent := recreateFixture(t)
+	gitAt(t, parent, "branch", "draft", "main")
+	dir := filepath.Join(filepath.Dir(parent), "app@nbsp")
+	gitAt(t, parent, "worktree", "add", "-q", "--orphan", "-b", "draft\u00a0", dir)
+	if tomb, ok, err := PrepareTombstone(dir, parent); err != nil || ok {
+		t.Fatalf("PrepareTombstone = %+v, %v, %v; want an unborn branch with nothing to record", tomb, ok, err)
+	}
+}
+
+// linkedGitDirsByGit's git run is bounded: a run that does not answer is no answer once
+// commonDirTimeout passes, so the deletion gate it runs in is released.
+func TestLinkedGitDirsByGitIsBounded(t *testing.T) {
+	parent := recreateFixture(t)
+	dir := filepath.Join(filepath.Dir(parent), "app@slow")
+	gitAt(t, parent, "worktree", "add", "-q", "-b", "slow", dir, "main")
+	writeFile(t, filepath.Join(parent, ".git", "worktrees", "app@slow", "commondir"), "../.."+strings.Repeat("\n", 4100))
+	prevT, prevC := commonDirTimeout, commonDirCmd
+	t.Cleanup(func() { commonDirTimeout, commonDirCmd = prevT, prevC })
+	ran := false
+	commonDirTimeout = 200 * time.Millisecond
+	commonDirCmd = func(ctx context.Context, _ string) *exec.Cmd {
+		ran = true
+		return exec.CommandContext(ctx, "sleep", "30")
+	}
+	start := time.Now()
+	_, _, linked, answered := linkedGitDirsByGit(dir)
+	if !ran {
+		t.Fatal("the padded regular commondir did not reach the git run")
+	}
+	if linked || answered {
+		t.Fatalf("linked=%v answered=%v for a run that never answered", linked, answered)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("returned after %v; the bound did not end the run", d)
 	}
 }
 
