@@ -400,8 +400,11 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
   // connected server that is still being signed in again (or whose re-sign-in failed) still offers it.
   const cimdUnfinished =
     !guardGroup &&
-    !signInFinished(status, startedWas.current) &&
-    (status?.pendingRegistration === "cimd" || failedCimd || (failedReturn?.server === s.id && failedReturn.registration === "cimd"));
+    ((!signInFinished(status, startedWas.current) && (status?.pendingRegistration === "cimd" || failedCimd)) ||
+      // A same-tab sign-in (pop-up blocked) that failed comes back to a freshly mounted Console that no
+      // longer knows which grant it started from: the failed return itself is the evidence, for as long
+      // as no sign-in was started from this mount (that one is judged against its own start).
+      (failedReturn?.server === s.id && failedReturn.registration === "cimd" && (status?.state !== "connected" || !startedFor.current)));
 
   // A sign-in the Agent still holds and nothing came back for (the authorization server may have
   // refused the client on its own error page, where it cannot redirect to us).

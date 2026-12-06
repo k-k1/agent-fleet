@@ -465,6 +465,20 @@ describe("DCR retry", () => {
     expect(button("Retry with dynamic registration")!.disabled).toBe(false);
   });
 
+  it("is offered on a connected server after its same-tab CIMD re-sign-in failed, and only then", async () => {
+    setStatus({ state: "connected", connectedAt: 100 });
+    await mount(row({ failedReturn: { ok: false, server: "mcp-1", reason: "token_exchange_failed", registration: "cimd" } }));
+    expect(button("Retry with dynamic registration")).toBeTruthy();
+    act(() => root!.unmount());
+    host!.remove();
+    await mount(row({ failedReturn: { ok: false, server: "mcp-other", reason: "failed", registration: "cimd" } }));
+    expect(button("Retry with dynamic registration")).toBeUndefined();
+    act(() => root!.unmount());
+    host!.remove();
+    await mount(row());
+    expect(button("Retry with dynamic registration")).toBeUndefined();
+  });
+
   it("is offered while a re-sign-in of a connected server is unfinished, not after a DCR failure", async () => {
     setStatus({ state: "connected", pendingRegistration: "cimd" });
     await mount(row());
