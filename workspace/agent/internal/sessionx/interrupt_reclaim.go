@@ -4,6 +4,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -188,7 +189,7 @@ func reclaimInterruptedPrompt(m session.Meta, pane string, before string) string
 		break
 	}
 	if !composerEmpty(reclaimCapture(pane)) {
-		strandedPrompts.Store(m.Name, struct{}{})
+		markStranded(m.Name)
 	} else {
 		// The box reads empty now, but claude may restore the prompt after the window on a slow
 		// host: the next send looks again (lateRestoredBlocks).
@@ -293,7 +294,7 @@ func armLateWatch(name, pane, own string) {
 			// Dropping the entry would drop the guard: the prompt may have reappeared since.
 			// Hand it to the stranded mark, which holds until the box reads empty. Delete only
 			// the value that was read, never a newer entry another goroutine stored.
-			strandedPrompts.Store(k, struct{}{})
+			markStranded(k.(string))
 			lateWatch.CompareAndDelete(k, v)
 		}
 		return true
@@ -343,7 +344,7 @@ func lateRestoredBlocks(name, pane string, erase bool) bool {
 		}
 	}
 	log.Printf("interrupt: %s: the input box holds text after a stop; the send is refused", name)
-	strandedPrompts.Store(name, struct{}{})
+	markStranded(name)
 	return true
 }
 
@@ -413,6 +414,15 @@ func unprovenBoxCheck(name, pane string) (blocks bool, lift func()) {
 // refuses until the box reads empty.
 var strandedPrompts sync.Map
 
+// strandedSeq numbers the stranded marks, so that a deferred lift (strandedPromptCheck) removes
+// only the mark it read: armLateWatch can mark a session without its terminal lock, and a plain
+// Delete would take that newer mark with it.
+var strandedSeq atomic.Uint64
+
+func markStranded(name string) {
+	strandedPrompts.Store(name, strandedSeq.Add(1))
+}
+
 // strandedPromptBlocks reports that a send to name must be refused: a stop left text in the
 // input box and the box does not read empty yet. Reading it empty lifts the mark.
 func strandedPromptBlocks(name, pane string) bool {
@@ -424,11 +434,12 @@ func strandedPromptBlocks(name, pane string) bool {
 // strandedPromptCheck is strandedPromptBlocks with the lift handed back instead of done: lift
 // (never nil) takes the mark off, and the caller runs it only once the send is going out.
 func strandedPromptCheck(name, pane string) (blocks bool, lift func()) {
-	if _, marked := strandedPrompts.Load(name); !marked {
+	v, marked := strandedPrompts.Load(name)
+	if !marked {
 		return false, noLift
 	}
 	if composerEmpty(reclaimCapture(pane)) {
-		return false, func() { strandedPrompts.Delete(name) }
+		return false, func() { strandedPrompts.CompareAndDelete(name, v) }
 	}
 	return true, noLift
 }

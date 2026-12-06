@@ -825,3 +825,32 @@ func TestRefusedInjectKeepsTheComposerMarks(t *testing.T) {
 		}
 	}
 }
+
+// A send whose text could not be typed at all (tmux never started for it) is retried, so it
+// leaves the stranded mark like a refusal does; one whose text went out lifts it, even when the
+// Enter then failed.
+func TestInjectLiftsTheComposerMarkOnlyOnceTheTextWentOut(t *testing.T) {
+	for _, c := range []struct {
+		trigger string
+		want    error
+		kept    bool
+	}{
+		{"list-panes", errPromptNotTyped, true}, // the text's send-keys fails in fork/exec
+		{"send-keys", nil, false},               // the text went out; the Enter fails
+	} {
+		t.Run(c.trigger, func(t *testing.T) {
+			swapTmux(t, c.trigger)
+			name := "inject_lift_" + c.trigger
+			session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindClaude})
+			stubNoticePane(t, func() string { return paneEmpty })
+			strandedPrompts.Store(name, struct{}{})
+			err := injectSessionPrompt(name, "a watch fired", noticeOrigin)
+			if (c.want == nil) != (err == nil) || (c.want != nil && !errors.Is(err, c.want)) {
+				t.Fatalf("inject = %v, want %v", err, c.want)
+			}
+			if _, kept := strandedPrompts.Load(name); kept != c.kept {
+				t.Fatalf("stranded mark kept = %v, want %v", kept, c.kept)
+			}
+		})
+	}
+}

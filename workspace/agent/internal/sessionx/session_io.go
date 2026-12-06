@@ -950,18 +950,19 @@ func lockSend(name string) (unlock func(), err error) {
 }
 
 // composerBlocks reports that the input box holds text a stop left there (lockComposer's guards).
-// A send that cannot erase reads it once, right before its text goes out, still under the lock: a
-// stopped prompt can come back into the box while the paste buffer loads, and an earlier empty
-// look would already have lifted the marks that make this read the box.
+// A look that reads the box empty lifts the marks at once; a send that cannot erase uses
+// composerCheck instead.
 func composerBlocks(name, pane string, erase bool) bool {
 	return strandedPromptBlocks(name, pane) || lateRestoredBlocks(name, pane, erase) || unprovenBoxBlocks(name, pane)
 }
 
 // composerCheck is composerBlocks for a send that cannot erase, with the marks an empty look would
-// lift handed back as lift (never nil) instead of lifted. A send that is then refused for another
-// reason (a dialog, a stop-after-turn arm) types nothing and must leave the marks in place: the
-// stopped prompt can still come back into the box after this look, and the next send has to see
-// it. A refused look lifts nothing.
+// lift handed back as lift (never nil) instead of lifted. Such a send reads the box once, right
+// before its text goes out, still under the lock: a stopped prompt can come back into the box
+// while the paste buffer loads. A send that is then refused for another reason (a dialog, a
+// stop-after-turn arm) or fails with nothing typed must leave the marks in place, since the
+// prompt can still come back after this look and the next send has to see it. A refused look
+// lifts nothing.
 func composerCheck(name, pane string) (blocks bool, lift func()) {
 	blocks, liftStranded := strandedPromptCheck(name, pane)
 	if blocks || lateRestoredBlocks(name, pane, false) {
