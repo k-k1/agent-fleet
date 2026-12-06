@@ -273,6 +273,30 @@ describe("a save out while the note moves to another category", () => {
   });
 });
 
+describe("a save that outlives its edit", () => {
+  it("does not stop the next edit of the same note from saving", async () => {
+    servedMemos = [aMemo({ id: "m1", body: "first" }), aMemo({ id: "m2", body: "second", position: 1 })];
+    await render();
+    await openEditor("first");
+    const held = holdNextSave();
+    await click(saveBtn());
+    expect(memoUpdate).toHaveBeenCalledTimes(1);
+
+    // Away to the other note and back, while the first request is still out.
+    const bodyOf = (text: string) => [...document.querySelectorAll<HTMLElement>(".memo-body")].find((b) => b.textContent?.includes(text))!;
+    for (const text of ["second", "first"]) {
+      for (let i = 0; i < 3 && !row().textContent?.includes(text); i++) await click(bodyOf(text));
+      expect(row().textContent).toContain(text);
+    }
+    await typeInto(area(), "first again");
+    await click(saveBtn());
+
+    expect(memoUpdate).toHaveBeenCalledTimes(2);
+    expect(memoUpdate.mock.calls[1]![1]).toMatchObject({ body: "first again" });
+    held.settle({});
+  });
+});
+
 describe("starting an edit", () => {
   it("builds the draft from the note the context menu was opened for, as the list now stands", async () => {
     servedMemos = [aMemo({ id: "m1", body: "stored" })];

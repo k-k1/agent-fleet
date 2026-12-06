@@ -2072,8 +2072,10 @@ function MemoRow(props: MemoRowProps) {
   const startBad = d?.startBad ?? false;
   const refusal = d?.refusal ?? null;
   const saving = d?.saving ?? false;
-  // Stops a second press before the draft's `saving` has been drawn; a remounted row relies on `saving`.
-  const savingRef = useRef(false);
+  // The edit whose save this row has out. Stops a second press before the draft's `saving` has been
+  // drawn; per edit, so a save that outlives its edit does not block the next edit of the same note,
+  // and a remounted row relies on `saving`.
+  const savingGen = useRef<number | null>(null);
   const ref = memoReference(m);
   // The notes on offer, then every chosen one that is no longer on offer (deleted, moved, replaced,
   // kept past the list's window, or gone while the editor was open): those stay visible as chips so
@@ -2126,7 +2128,7 @@ function MemoRow(props: MemoRowProps) {
   // Sent only when the member changed the field, so an untouched one never re-sends a stored time
   // (which may have passed, and the Control Plane would then clear it) nor clears one set elsewhere.
   const save = async () => {
-    if (!d || savingRef.current || d.saving) return;
+    if (!d || savingGen.current === d.gen || d.saving) return;
     const startAfter = start === startBase ? undefined : startAfterFromInput(start, startZone);
     if (startAfter === null) {
       props.onDraft({ startBad: true });
@@ -2137,21 +2139,25 @@ function MemoRow(props: MemoRowProps) {
     // there would be refused, so it is not sent.
     const recipeChange = props.recipeAgent === undefined || !recipeApplies ? {} : recipePatch(recipeBase, recipe);
     const gen = d.gen;
-    savingRef.current = true;
+    savingGen.current = gen;
     props.onDraft({ saving: true, refusal: null }, gen);
     const answer = await props.onSave(body, cat, clearRef, afterChanged(), startAfter, Object.keys(recipeChange).length > 0 ? recipeChange : undefined);
-    savingRef.current = false;
+    if (savingGen.current === gen) savingGen.current = null;
     // Both calls go through the section and apply only to the edit that was sent, even when this row
     // has been remounted meanwhile (the note moved to another category).
     props.onDraft({ saving: false, refusal: answer }, gen);
     // The draft cannot change while the request is out (the editor is locked), so what was sent is
     // what is stored and the editor can close.
     if (!answer) props.onClose(gen);
-    else requestAnimationFrame(() => taRef.current?.focus());
   };
   const recipeApplies = props.isQueueCategory ? props.isQueueCategory(cat.trim()) : true;
   const taRef = useRef<HTMLTextAreaElement>(null);
   useAutosizeTextarea(taRef, body, editing);
+
+  // A refused save hands the focus back to the text, also on a row that was remounted while it was out.
+  useEffect(() => {
+    if (editing && refusal) requestAnimationFrame(() => taRef.current?.focus());
+  }, [editing, refusal]);
 
   // Only the start of an edit takes focus: a refresh of the note while it is open must not touch the
   // draft, which the section holds.
