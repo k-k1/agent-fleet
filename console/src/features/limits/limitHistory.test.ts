@@ -3,6 +3,7 @@ import {
   accountName,
   forecastModel,
   forecastText,
+  forecastTimeFormatter,
   isHistoryKind,
   LABEL_CACHE_PREFIX,
   forgetScopeLabels,
@@ -222,6 +223,22 @@ describe("forecastText", () => {
     expect(forecastText(tr as never, base, fmt)).toContain("no_runout");
     expect(forecastText(tr as never, { state: "exhausted", lines: [], observedAt: T0 }, fmt)).toContain("exhausted");
     expect(forecastText(tr as never, { state: "none", lines: [] }, fmt)).toBe("");
+  });
+});
+
+describe("forecastTimeFormatter", () => {
+  const day = (t: number) => new Date(t).toISOString().slice(0, 10);
+  const now = Date.UTC(2026, 11, 6, 23, 0);
+  const f = forecastTimeFormatter(now, day, (t) => "T" + t, (t) => "D" + t);
+  it("is time-only today and dated on any other day", () => {
+    expect(f(now + 30 * 60_000)).toBe("T" + (now + 30 * 60_000));
+    expect(f(now + 2 * 86_400_000)).toBe("D" + (now + 2 * 86_400_000));
+  });
+  it("dates only the end of a range that crosses midnight", () => {
+    const from = now + 30 * 60_000;
+    const to = now + 90 * 60_000;
+    const text = forecastText(((k: string, v: Record<string, string>) => `${v.from}~${v.to}`) as never, { state: "forecast", lines: [], runOutFrom: from, runOutTo: to }, f);
+    expect(text).toBe(`T${from}~D${to}`);
   });
 });
 

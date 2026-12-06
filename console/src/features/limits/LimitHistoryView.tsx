@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, apiJSON, errText } from "../../core/api/client.ts";
 import { useTenantStore, identityScope } from "../../core/store/tenant.ts";
-import { fmtDateTime, TIME_HM } from "../../lib/intl.ts";
+import { fmtDateTime, TIME_HM, zonedDayKey } from "../../lib/intl.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { useInterval } from "../../lib/useInterval.ts";
 import { Button } from "../../ui/Button.tsx";
@@ -28,6 +28,7 @@ import {
   accountColorClass,
   accountName,
   forecastText,
+  forecastTimeFormatter,
   isHistoryKind,
   forgetScopeLabels,
   rememberScopeMember,
@@ -357,7 +358,11 @@ export function LimitHistoryView() {
           )}
           {units.map((u) => {
             const m = unitModel(u, now);
-            const text = forecastText(tr, m.forecast, (t) => fmtDateTime(t, TIME_HM));
+            const text = forecastText(
+              tr,
+              m.forecast,
+              forecastTimeFormatter(now, zonedDayKey, (t) => fmtDateTime(t, TIME_HM), (t) => fmtDateTime(t)),
+            );
             return (
               <div key={u.unit} className="lh-panel">
                 <h5>
