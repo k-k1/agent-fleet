@@ -279,9 +279,10 @@ func (e *Engine) normalizeLocked() {
 	}
 }
 
-// ErrStateUnreadable is Subscribe's answer while the stored state could not be read and saves are
-// refused: nothing was booked or recorded, and the same call can succeed once a read passes.
-var ErrStateUnreadable = errors.New("the watch state cannot be read right now, so nothing was recorded; try again in a minute")
+// ErrStateUnreadable is Subscribe's and Unsubscribe's answer while the stored state could not be
+// read and saves are refused: nothing was booked, recorded or ended, and the same call can
+// succeed once a read passes.
+var ErrStateUnreadable = errors.New("the watch state cannot be read right now, so nothing was changed; try again in a minute")
 
 // savesRefusedLocked reports whether save refuses now: the last read failed, and not because the
 // state is damaged.
@@ -637,12 +638,18 @@ func (e *Engine) limitsLocked(owner string) error {
 }
 
 // Unsubscribe ends one of owner's subscriptions, pending events included. It reports whether
-// there was one. When it was the owner's last, the sink forgets the owner, as on expiry, so a
-// later watch is not held back by an earlier start.
-func (e *Engine) Unsubscribe(owner, id string) bool {
+// there was one. While the stored state could not be read and saves are refused it answers
+// ErrStateUnreadable instead of false: the empty fallback holds none of the stored watches, and
+// they come back, timers included, once a read passes. When it was the owner's last, the sink
+// forgets the owner, as on expiry, so a later watch is not held back by an earlier start.
+func (e *Engine) Unsubscribe(owner, id string) (bool, error) {
 	e.mu.Lock()
 	found, last := false, true
 	e.load()
+	if e.savesRefusedLocked() {
+		e.mu.Unlock()
+		return false, ErrStateUnreadable
+	}
 	for i, s := range e.state.Subs {
 		if s.ID == id && s.Owner == owner && !s.Done && s.Builtin == "" {
 			e.state.Subs = append(e.state.Subs[:i], e.state.Subs[i+1:]...)
@@ -661,7 +668,7 @@ func (e *Engine) Unsubscribe(owner, id string) bool {
 	if found && last {
 		e.sink.Forget(owner)
 	}
-	return found
+	return found, nil
 }
 
 // Listed is one subscription with its subject's health, for list_watches.

@@ -603,6 +603,25 @@ func TestWatchDiskStoreTellsDamageFromAFailedRead(t *testing.T) {
 	}
 }
 
+// An unwatch asked for while the state cannot be read is not "no such watch": the watch is in the
+// state that cannot be read yet, so the caller is told to try again.
+func TestWatchDeleteWhileTheStateCannotBeReadIsUnavailable(t *testing.T) {
+	newWatchFixture(t)
+	session.WriteMeta(session.Meta{Name: "a", Kind: session.KindClaude, Dir: t.TempDir()})
+	if err := os.MkdirAll(watchStateStore.Path(watchStateKey), 0o700); err != nil { // a read that fails
+		t.Fatal(err)
+	}
+	useWatchEngine(t, watch.New(watchDiskStore{}, newWatchSink(), stubSource{}))
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("DELETE", "/sessions/a/watches/w1", nil)
+	req.SetPathValue("name", "a")
+	req.SetPathValue("id", "w1")
+	HandleWatchDelete(rec, req)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "state_unreadable") {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
+	}
+}
+
 // A watch asked for while the state cannot be read is answered as a passing failure of this
 // Workspace, not of the provider, so the caller knows to try again.
 func TestWatchCreateWhileTheStateCannotBeReadIsUnavailable(t *testing.T) {

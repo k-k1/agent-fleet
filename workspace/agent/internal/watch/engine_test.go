@@ -463,10 +463,10 @@ func TestUnsubscribeDropsPendingEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.Tick(ctx)
-	if e.Unsubscribe("b", sub.ID) {
+	if ended, _ := e.Unsubscribe("b", sub.ID); ended {
 		t.Fatal("another owner ended the watch")
 	}
-	if !e.Unsubscribe("a", sub.ID) {
+	if ended, _ := e.Unsubscribe("a", sub.ID); !ended {
 		t.Fatal("unsubscribe failed")
 	}
 	sink.answer = Ready

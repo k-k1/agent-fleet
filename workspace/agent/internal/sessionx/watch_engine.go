@@ -516,7 +516,13 @@ func HandleWatchDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if !watchEngine().Unsubscribe(name, id) {
+	ended, err := watchEngine().Unsubscribe(name, id)
+	if errors.Is(err, watch.ErrStateUnreadable) {
+		// Retryable: the watch may exist in the state that cannot be read yet.
+		httpx.WriteErr(w, http.StatusServiceUnavailable, "state_unreadable", err.Error())
+		return
+	}
+	if !ended {
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "this session has no watch "+id)
 		return
 	}
