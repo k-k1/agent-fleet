@@ -14,6 +14,7 @@ vi.mock("../../../ui/toast.ts", () => ({ dismissToast: (...a: unknown[]) => dism
 
 const { useReleaseNotice, SEEN_KEY, TOAST_KEY } = await import("./useReleaseNotice.tsx");
 const { useTenantStore } = await import("../../../core/store/tenant.ts");
+const { clearLocalState } = await import("../../../core/api/client.ts");
 
 function Probe() {
   useReleaseNotice();
@@ -72,7 +73,37 @@ describe("useReleaseNotice", () => {
     await elapse(30 * 60 * 1000 * 3);
     expect(getReleaseNotice.mock.calls.length).toBeGreaterThan(2);
     expect(toast).toHaveBeenCalledTimes(1);
-    expect(localStorage.getItem(SEEN_KEY)).toBe("0.55.0");
+    expect(JSON.parse(localStorage.getItem(SEEN_KEY) ?? "[]")).toEqual(["0.55.0"]);
+  });
+
+  it("remembers every announced version, so a moved-back latest is not announced again", async () => {
+    getReleaseNotice
+      .mockResolvedValueOnce(status({ latest: "0.55.0" }))
+      .mockResolvedValueOnce(status({ latest: "0.56.0" }))
+      .mockResolvedValue(status({ latest: "0.55.0" }));
+    await mount(true);
+    await elapse(4_000);
+    await elapse(30_000);
+    await elapse(30 * 60 * 1000 * 2);
+    expect(toast).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(localStorage.getItem(SEEN_KEY) ?? "[]")).toEqual(["0.55.0", "0.56.0"]);
+  });
+
+  it("reads the single version an older build stored, and keeps it in the set", async () => {
+    localStorage.setItem(SEEN_KEY, "0.54.1");
+    getReleaseNotice.mockResolvedValue(status());
+    await mount(true);
+    await elapse(4_000);
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(localStorage.getItem(SEEN_KEY) ?? "[]")).toEqual(["0.54.1", "0.55.0"]);
+  });
+
+  it("survives sign-out", () => {
+    localStorage.setItem(SEEN_KEY, JSON.stringify(["0.55.0"]));
+    localStorage.setItem("af-draft-1", "text");
+    clearLocalState();
+    expect(localStorage.getItem(SEEN_KEY)).toBe(JSON.stringify(["0.55.0"]));
+    expect(localStorage.getItem("af-draft-1")).toBeNull();
   });
 
   it("does not repeat a release this browser has already been told about", async () => {

@@ -33,6 +33,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -303,15 +304,16 @@ func (a releaseNoticeAPI) noticePut(w http.ResponseWriter, r *http.Request, iden
 	if *body.Enabled {
 		state = "on"
 	}
-	// Audit first and refuse when it cannot be written, like every deployment-wide switch.
-	if err := a.mgr.store.InsertAudit(ctx, store.AuditLog{
+	// One transaction with the audit row, refused when the row cannot be written: the log never
+	// records an "off" that did not happen, and the switch never moves unrecorded.
+	if err := a.mgr.store.SetSettingAudited(ctx, releaseNoticeSettingKey, state, store.AuditLog{
 		ID: store.NewID(), TenantID: "", ActorKind: "admin", ActorID: ident.ID,
 		Action: "release_notice.set", Target: state, HTTPStatus: http.StatusOK, At: store.NowTS(),
 	}); err != nil {
-		writeAPIErr(w, &apiError{http.StatusServiceUnavailable, errCodeAuditUnavailable, "nothing was changed: " + err.Error()})
-		return
-	}
-	if err := a.mgr.store.SetSetting(ctx, releaseNoticeSettingKey, state); err != nil {
+		if errors.Is(err, store.ErrAuditWrite) {
+			writeAPIErr(w, &apiError{http.StatusServiceUnavailable, errCodeAuditUnavailable, "nothing was changed: " + err.Error()})
+			return
+		}
 		writeAPIErr(w, internalErr(err))
 		return
 	}

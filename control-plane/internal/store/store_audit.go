@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 )
 
@@ -30,7 +31,16 @@ type AuditStore interface {
 var auditLikeEscape = strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
 
 func (s *SQL) InsertAudit(ctx context.Context, a AuditLog) error {
-	_, err := s.db.ExecContext(ctx,
+	return insertAuditRow(ctx, s.db, a)
+}
+
+// sqlExecer is what *sql.DB and *sql.Tx share, so one statement serves both.
+type sqlExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func insertAuditRow(ctx context.Context, x sqlExecer, a AuditLog) error {
+	_, err := x.ExecContext(ctx,
 		`INSERT INTO audit_log(id, tenant_id, actor_kind, actor_id, action, target, detail, at, http_status)
 		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.ID, a.TenantID, a.ActorKind, a.ActorID, a.Action, a.Target, a.Detail, a.At, a.HTTPStatus)

@@ -174,6 +174,7 @@ type idpStoreHook struct {
 	store.Store
 	getSetting    func(ctx context.Context, key string) (string, error)
 	insertAudit   func(ctx context.Context, a store.AuditLog) error
+	setAudited    func(ctx context.Context, key, value string, a store.AuditLog) error
 	getClientByID func(ctx context.Context, id string) (store.DevIdPClient, bool, error)
 }
 
@@ -189,6 +190,13 @@ func (h *idpStoreHook) InsertAudit(ctx context.Context, a store.AuditLog) error 
 		return h.insertAudit(ctx, a)
 	}
 	return h.Store.InsertAudit(ctx, a)
+}
+
+func (h *idpStoreHook) SetSettingAudited(ctx context.Context, key, value string, a store.AuditLog) error {
+	if h.setAudited != nil {
+		return h.setAudited(ctx, key, value, a)
+	}
+	return h.Store.SetSettingAudited(ctx, key, value, a)
 }
 
 func (h *idpStoreHook) GetDevIdPClientByID(ctx context.Context, id string) (store.DevIdPClient, bool, error) {
@@ -301,12 +309,20 @@ func TestDevIdPTokenIsRefusedWhenTheSwitchFlipsMidRequest(t *testing.T) {
 	}
 }
 
-// Audit comes first: when it cannot be written nothing changes and the answer is 503.
+// The audit row and the switch are one transaction: when the row cannot be written nothing
+// changes and the answer is 503. The row's id is made to collide with an existing one, so the
+// real store's insert fails inside its real transaction.
 func TestDevIdPAdminPutIsRefusedWhenTheAuditCannotBeWritten(t *testing.T) {
 	t.Parallel()
 	d := newDevIdPTestEnv(t)
 	h, real := hookStore(d)
-	h.insertAudit = func(context.Context, store.AuditLog) error { return errors.New("audit down") }
+	if err := real.InsertAudit(context.Background(), store.AuditLog{ID: "taken", ActorKind: "admin", Action: "seed", At: store.NowTS()}); err != nil {
+		t.Fatal(err)
+	}
+	h.setAudited = func(ctx context.Context, key, value string, a store.AuditLog) error {
+		a.ID = "taken"
+		return real.SetSettingAudited(ctx, key, value, a)
+	}
 	rec, _ := devIdPAdminPut(t, devIdPAdminAPI{memberAuth{d.mgr}}, `{"enabled":false}`)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("PUT with the audit down = %d, want 503", rec.Code)

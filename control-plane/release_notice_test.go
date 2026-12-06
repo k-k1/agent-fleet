@@ -279,6 +279,44 @@ func TestReleaseNoticePutIsAudited(t *testing.T) {
 	t.Errorf("no release_notice.set audit row among %+v", rows)
 }
 
+// The audit row and the switch are one transaction: a row that cannot be written leaves the
+// switch where it was and answers 503, and a switch that cannot be written leaves no row.
+func TestReleaseNoticePutWritesTheSwitchAndTheAuditRowTogether(t *testing.T) {
+	f := newReleaseNoticeFixture(t, "0.54.0")
+	ctx := context.Background()
+	if err := f.st.InsertAudit(ctx, store.AuditLog{ID: "taken", ActorKind: "admin", Action: "seed", At: store.NowTS()}); err != nil {
+		t.Fatal(err)
+	}
+	f.mgr.store = &auditCollidingStore{Store: f.mgr.store, id: "taken"}
+	if code, _ := f.call("PUT", rnAdmin, `{"enabled":false}`); code != http.StatusServiceUnavailable {
+		t.Fatalf("PUT with the audit row refused = %d, want 503", code)
+	}
+	if v, _ := f.st.GetSetting(ctx, releaseNoticeSettingKey); v != "" {
+		t.Errorf("the switch moved to %q without its audit row", v)
+	}
+	rows, err := f.st.ListAuditByTenant(ctx, "", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if r.Action == "release_notice.set" {
+			t.Errorf("an audit row for a change that did not happen: %+v", r)
+		}
+	}
+}
+
+// auditCollidingStore gives the audit row an id that is already taken, so the real store's
+// insert fails inside its real transaction.
+type auditCollidingStore struct {
+	store.Store
+	id string
+}
+
+func (c *auditCollidingStore) SetSettingAudited(ctx context.Context, key, value string, a store.AuditLog) error {
+	a.ID = c.id
+	return c.Store.SetSettingAudited(ctx, key, value, a)
+}
+
 // The routes as buildMux registers them, not as the fixture above re-registers them: a
 // member and a tenant admin are refused on both verbs, and nothing is looked up for them.
 func TestReleaseNoticeRegisteredRoutesAreSuperAdminOnly(t *testing.T) {
