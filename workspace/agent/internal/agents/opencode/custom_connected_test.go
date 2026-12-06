@@ -18,7 +18,7 @@ import (
 )
 
 func serveOK() bool {
-	ok, _ := serveGate()
+	ok, _, _ := serveGate()
 	return ok
 }
 

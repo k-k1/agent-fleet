@@ -596,7 +596,10 @@ the menu). So every utility call is treated as a launch:
   credential variables, pin the endpoint, and for opencode an inline configuration whose `enabled_providers` lists
   only allowed providers, with a file that sets `enabled_providers` refused as opencode's route already refuses it).
 - **Isolate** shared daemons the same way: the shared opencode `serve` and codex app-server run with only the
-  credentials and providers the policy and "Use for" allow, and are replaced when either narrows.
+  credentials and providers the policy and "Use for" allow, and are replaced when either narrows. When the
+  restriction is lifted altogether, an opencode `serve` the Agent started under it is restarted the ordinary way
+  (drained, not aborted) and admits no new turn meanwhile: unrestricted, nothing holds a session's project
+  configuration to its pin, and its start may have counted a connection only the pin made usable (#4977).
 - **A security restart, not the ordinary one.** The ordinary restart drains before stopping, waits up to 60 s and
   then aborts every turn still running (`opencode/serve.go:569-601`, `drain` at `:641-676`), and an adopted daemon,
   which the Agent did not start, is not replaced at all (`Restart` returns false when `cmd` is nil) and keeps its old
