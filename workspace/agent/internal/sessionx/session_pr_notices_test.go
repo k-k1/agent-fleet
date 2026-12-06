@@ -759,7 +759,7 @@ func TestABitbucketMergeSeenWhileTheWatchStateCannotBeReadIsToldOnceAfter(t *tes
 // the engine's retry read passes mid-poll: it would retire the notice of a PR this poll did not
 // feed. The next poll syncs them.
 func TestAPollBegunWhileTheWatchStateCannotBeReadDoesNotRetireNoticesWhenTheReadPassesMidPoll(t *testing.T) {
-	f, store, restart, _ := brokenWatchFixture(t)
+	f, store, restart, reread := brokenWatchFixture(t)
 	for _, n := range []string{"a", "b"} {
 		session.WriteMeta(session.Meta{Name: n, Dir: "/wt/" + n, Kind: session.KindClaude,
 			Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#" + map[string]string{"a": "7", "b": "8"}[n], Role: "working", State: "open"}}})
@@ -791,23 +791,26 @@ func TestAPollBegunWhileTheWatchStateCannotBeReadDoesNotRetireNoticesWhenTheRead
 	restart()
 	// The read passes while this poll tells the merge of PR 7, before it reaches its end.
 	ok := putPRNotice
-	engineOf := prNoticesEngine
+	passed := false
 	putPRNotice = func(once string, ev notice.Event) error {
 		store.broken = false
-		passed := watch.New(store, newWatchSink()) // the engine, its read passed
-		prNoticesEngine = func() *watch.Engine { return passed }
+		reread() // the engine, its read passed
+		passed = true
 		return ok(once, ev)
 	}
-	// Only PR 7 is in this poll's list: PR 8's session did not make it into this poll.
+	// Only PR 7 is in this poll's list: PR 8 is a notice this poll did not feed.
 	recordBranchPRs(prRowsOf(prOf(7, "merged"), "a"), time.Now())
-	putPRNotice, prNoticesEngine = ok, engineOf
+	putPRNotice = ok
+	if !passed || !f.e.TakesBuiltins() {
+		t.Fatal("setup: the read did not pass mid-poll, the test would prove nothing")
+	}
 	if live, retired := subOf("o/r#8"); !live || retired {
 		t.Fatalf("PR 8's notice live=%v retired=%v after a poll that began unreadable, want it kept", live, retired)
 	}
-	// The next poll begins with the read passed and syncs as usual.
-	f.e = watch.New(store, newWatchSink())
-	f.poll(rows("merged"))
-	if live, _ := subOf("o/r#8"); !live {
-		t.Fatal("PR 8's notice is gone after the next full poll")
+	// The next poll begins with the read passed and syncs: PR 8, not in its list, is retired. A
+	// sync that never ran would leave it live.
+	f.poll(prRowsOf(prOf(7, "merged"), "a"))
+	if live, _ := subOf("o/r#8"); live {
+		t.Fatal("PR 8's notice is still live after a full poll that did not list it")
 	}
 }
