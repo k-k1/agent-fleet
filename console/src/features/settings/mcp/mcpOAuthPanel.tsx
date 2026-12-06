@@ -11,7 +11,7 @@ import { disconnectOAuth, fetchOAuthStatus, saveClientId, startSignIn } from "./
 import { signInFinished, stepUpRequest } from "./mcpOAuth.ts";
 import type { SignInDone } from "./mcpOAuthSignal.ts";
 import type { OAuthRegistration, OAuthReturn, OAuthState, OAuthStatus, Refusal } from "./mcpOAuth.ts";
-import { clearSameTab, markSameTab, onSignInDone, outcomeText } from "./mcpOAuthSignal.ts";
+import { clearSameTab, markSameTab, onSignInDone, outcomeKind, outcomeText, signInSubject } from "./mcpOAuthSignal.ts";
 import { ScopeList } from "./mcpScopeList.tsx";
 
 // openSignInTab opens the tab the authorization server will be shown in. It has to run in the
@@ -150,12 +150,14 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
     const mine = (server: string) => server === s.id || server === startedFor.current;
     const confirm = (d: SignInDone, st: OAuthStatus | null, quiet = false) => {
       const finished = signInFinished(st, startedWas.current);
+      // Named only when the notice is about this hook's own server; the board path names it on the tab.
+      const subject = d.server === s.id ? signInSubject(tr, s.label || s.name, st) : undefined;
       if (finished) {
         awaiting.current = false;
         board?.clearPending(startedFor.current || s.id);
       }
       if (d.outcome === "ok") {
-        if (finished && !quiet) toast(outcomeText(tr, "ok"));
+        if (finished && !quiet) toast(outcomeText(tr, "ok", subject), { kind: "success" });
         return; // not finished yet: keep waiting, the focus re-read tries again
       }
       // A failure is confirmed the same way: the callback consumes the Agent's pending record
@@ -166,7 +168,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
       awaiting.current = false;
       board?.clearPending(startedFor.current || s.id);
       if (startedReg.current === "cimd") setFailedCimd(true);
-      if (!quiet) toast(outcomeText(tr, d.outcome));
+      if (!quiet) toast(outcomeText(tr, d.outcome, subject), { kind: outcomeKind(d.outcome) });
     };
     if (board) {
       // The board does the re-reading (once per notice, on focus too) and says the outcome itself,
@@ -235,7 +237,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
           const cur = await boardLoad(s.id);
           if (!alive.current || cur?.grantGroup !== shownGroup) {
             tab?.close();
-            if (alive.current) toast(tr("mcp.oauth_group_changed"));
+            if (alive.current) toast(tr("mcp.oauth_group_changed"), { kind: "info" });
             return;
           }
         }
@@ -255,7 +257,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
         if ("error" in r) {
           tab?.close();
           if (r.error.code === "grant_group_changed") {
-            toast(tr("mcp.oauth_group_changed"));
+            toast(tr("mcp.oauth_group_changed"), { kind: "info" });
             await refresh();
             return;
           }
@@ -281,7 +283,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
             if (guardGroup && opts.alone && shownGroup) {
               setAloneRetry({ grantGroup: shownGroup, scope: opts.scope });
               setClientFor(r.error.issuer);
-            } else if (guardGroup) toast(tr("mcp.oauth_group_client_needed"));
+            } else if (guardGroup) toast(tr("mcp.oauth_group_client_needed"), { kind: "warn" });
             else setClientFor(r.error.issuer);
             return;
           }
@@ -298,10 +300,10 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
           if (tab.closed) return; // the member closed it: they changed their mind
           tab.location.href = r.authorizeUrl;
           awaiting.current = true;
-          toast(tr("mcp.oauth_newtab_note"));
+          toast(tr("mcp.oauth_newtab_note"), { kind: "info" });
           return;
         }
-        toast(tr("mcp.oauth_popup_blocked"));
+        toast(tr("mcp.oauth_popup_blocked"), { kind: "warn" });
         markSameTab();
         window.location.assign(r.authorizeUrl);
       } catch (e) {
@@ -322,7 +324,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
         // The group on screen is not the one the member confirmed this for.
         setClientFor(null);
         setAloneRetry(null);
-        toast(tr("mcp.oauth_group_changed"));
+        toast(tr("mcp.oauth_group_changed"), { kind: "info" });
         return;
       }
       inFlight.current = true;
@@ -350,7 +352,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
         const cur = boardLoad ? await boardLoad(s.id) : null;
         if (!alive.current || cur?.grantGroup !== aloneRetry.grantGroup) {
           tab?.close();
-          if (alive.current) toast(tr("mcp.oauth_group_changed"));
+          if (alive.current) toast(tr("mcp.oauth_group_changed"), { kind: "info" });
           return;
         }
         await signIn({ scope: aloneRetry.scope, alone: true }, tab);
@@ -374,13 +376,13 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
       if (guardGroup && boardLoad) {
         const cur = await boardLoad(s.id);
         if (!alive.current || cur?.grantGroup !== shownGroup) {
-          if (alive.current) toast(tr("mcp.oauth_group_changed"));
+          if (alive.current) toast(tr("mcp.oauth_group_changed"), { kind: "info" });
           return;
         }
       }
       const r = await disconnectOAuth(s.id, guardGroup ? shownGroup : undefined);
       if (isGroupChanged(r.error)) {
-        toast(tr("mcp.oauth_group_changed"));
+        toast(tr("mcp.oauth_group_changed"), { kind: "info" });
         await refresh();
         return;
       }
@@ -388,7 +390,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
         toast(tr("mcp.save_failed", { msg: errText(r.error) }));
         return;
       }
-      toast(tr("mcp.oauth_disconnected", { name: s.label || s.name }));
+      toast(tr("mcp.oauth_disconnected", { name: s.label || s.name }), { kind: "success" });
       await refresh();
     } finally {
       setBusy(false);

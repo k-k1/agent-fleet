@@ -37,6 +37,7 @@ interface Fake {
 }
 let fake: Fake;
 const toasts: string[] = [];
+const toastKinds: (string | undefined)[] = [];
 // The wire of a definition: the group stays inside the fake, but the tenant's client is on the wire.
 const wire = ({ group, ...s }: Record<string, any>) => (group ? { ...s, oauthClient: { issuer: "https://as.example.com", clientId: "client-" + group } } : s);
 const statusOf = (id: string) => {
@@ -60,6 +61,8 @@ const statusOf = (id: string) => {
     issuer: "https://as.example.com",
     grantGroup: group,
     groupLabel: group && fake.groupLabel,
+    // As the Agent: the other servers this grant covers, by name.
+    sharedWith: fake.covers.filter((c) => c !== id).map((c) => fake.servers.find((x) => x.id === c)!.name),
     lastRefusal,
   };
 };
@@ -122,7 +125,7 @@ vi.mock("../../../core/api/client.ts", async (importActual) => ({
     return { ok: true, status: 200, json: async () => ({}) };
   },
 }));
-vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => (m: string) => void toasts.push(m) }));
+vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => (m: string, o?: { kind?: string }) => void (toasts.push(m), toastKinds.push(o?.kind)) }));
 const confirmState = vi.hoisted(() => ({ answer: true }));
 vi.mock("../../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => async () => confirmState.answer }));
 
@@ -143,7 +146,7 @@ const tab = { closed: false, close: vi.fn(), location: { href: "" }, opener: nul
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   fake = { servers: [def("a"), def("b"), def("solo", { group: "" })], granted: false, covers: [], reads: [], calls: [], tenantFetchedAt: 100, hold: {}, startNeedsClient: false, connectedAt: 1, pendingReg: false, throwFor: [], refusals: {}, stepUps: {}, probe: { ok: false, toolCount: 0, elapsedMs: 5, error: "OAuth required", oauth: { required: true, servers: [] } } };
-  toasts.length = 0;
+  toasts.length = toastKinds.length = 0;
   confirmState.answer = true;
   vi.stubGlobal("open", vi.fn(() => tab));
   setLocale("en");
@@ -574,7 +577,7 @@ describe("round 2", () => {
     fake.covers = ["a", "b", "c"];
 
     fake.reads.length = 0;
-    toasts.length = 0;
+    toasts.length = toastKinds.length = 0;
     await act(async () => announceSignInDone({ server: "zzz", outcome: "ok" }));
     await settle();
     expect(fake.reads).toEqual([]);
@@ -584,6 +587,9 @@ describe("round 2", () => {
     expect(fake.reads.sort()).toEqual(["a", "b", "c"]); // one round
     expect(groupPanel().getAttribute("data-state")).toBe("connected");
     expect(toasts.filter((m) => m.includes("Signed in"))).toHaveLength(1);
+    // Named by the covered servers' row labels (the Agent lists them by name), as a success toast.
+    expect(toasts).toEqual(["Signed in to A, B, C."]);
+    expect(toastKinds).toEqual(["success"]);
   });
 
   it("when every enabled member is uncovered the panel shows the state only and the rows carry the fix", async () => {

@@ -4,7 +4,11 @@ import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { useSettingsUI } from "../store.ts";
 import { parseOAuthReturn, rememberReturn, stripOAuthReturn } from "./mcpOAuth.ts";
-import { announceSignInDone, outcomeText, takeSameTab } from "./mcpOAuthSignal.ts";
+import type { OAuthStatus } from "./mcpOAuth.ts";
+import { isOk } from "../api.ts";
+import { getMcpRegistry } from "./mcpApi.ts";
+import { fetchOAuthStatus } from "./mcpOAuthApi.ts";
+import { announceSignInDone, labelByName, outcomeKind, outcomeText, signInSubject, takeSameTab } from "./mcpOAuthSignal.ts";
 import type { SignInDone } from "./mcpOAuthSignal.ts";
 
 // McpOAuthReturn handles the browser coming back from an MCP server's authorization server
@@ -20,6 +24,24 @@ import type { SignInDone } from "./mcpOAuthSignal.ts";
 // close is gone well within this, and one it will not (not opened by script) stays put.
 const CLOSE_GRACE_MS = 300;
 
+// resolveSubject names the server a return is about from the Console's own registry and the Agent's
+// status, never from the URL. Best effort: any failure, or an id the registry does not hold, reads
+// as undefined and the caller keeps the generic sentence.
+async function resolveSubject(tr: ReturnType<typeof useT>, id: string): Promise<string | undefined> {
+  try {
+    const [reg, st] = await Promise.all([
+      getMcpRegistry(),
+      fetchOAuthStatus(id).catch(() => null),
+    ]);
+    if (!isOk(reg) || !Array.isArray(reg.servers)) return undefined;
+    const own = reg.servers.find((x) => x.id === id);
+    if (!own) return undefined;
+    return signInSubject(tr, own.label || own.name, st && !("error" in st) ? (st as OAuthStatus) : null, labelByName(reg.servers));
+  } catch {
+    return undefined;
+  }
+}
+
 export function McpOAuthReturn({ booted }: { booted: boolean }) {
   const tr = useT();
   const [closeFailed, setCloseFailed] = useState(false);
@@ -27,6 +49,8 @@ export function McpOAuthReturn({ booted }: { booted: boolean }) {
   useEffect(() => () => clearTimeout(closeTimer.current), []);
   const toast = useToast();
   const [shown, setShown] = useState<SignInDone["outcome"] | null>(null);
+  // What the return tab's text names, once resolved; until then (and for an unknown id) it is generic.
+  const [subject, setSubject] = useState<string | undefined>(undefined);
   useEffect(() => {
     if (!booted) return;
     const r = parseOAuthReturn(window.location.search);
@@ -42,11 +66,17 @@ export function McpOAuthReturn({ booted }: { booted: boolean }) {
     rememberReturn(r);
     const outcome = r.ok ? "ok" : (r.reason ?? "failed");
     if (takeSameTab()) {
-      toast(outcomeText(tr, outcome));
       useSettingsUI.getState().openSettings("mcp");
+      const kind = outcomeKind(outcome);
+      void (r.server ? resolveSubject(tr, r.server) : Promise.resolve(undefined)).then((name) =>
+        toast(outcomeText(tr, outcome, name), { kind }),
+      );
       return;
     }
-    if (r.server) announceSignInDone({ server: r.server, outcome });
+    if (r.server) {
+      announceSignInDone({ server: r.server, outcome });
+      void resolveSubject(tr, r.server).then(setSubject);
+    }
     setShown(outcome);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [booted]);
@@ -62,7 +92,7 @@ export function McpOAuthReturn({ booted }: { booted: boolean }) {
   return (
     <div className="mcp-oauth-return" role="dialog" aria-modal="true" data-testid="mcp-oauth-return">
       <div className="mcp-oauth-return-card">
-        <strong>{outcomeText(tr, shown)}</strong>
+        <strong>{outcomeText(tr, shown, subject)}</strong>
         <p className="muted">{tr("mcp.oauth_return_tab_close")}</p>
         {closeFailed && (
           <p className="muted" role="status" data-testid="mcp-oauth-return-close-failed">
