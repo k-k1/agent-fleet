@@ -84,6 +84,34 @@ For the same version, the installer prints the Console URL again if the Control 
 
 If the CloudShell session ends, rerun the same command. The installer prints each Run Command ID when it sends the command and stores the ID in `~/agent-fleet-ecs/state/`. If you supply `AF_INSTALL_FQDN` when rerunning, it must match the existing stack. A mismatch stops the run to avoid upgrading a different deployment.
 
+### Pause, resume and tear down from AWS CloudShell
+
+The installer that builds the stack also pauses, resumes and tears it down (since the release that ships `ec2-single/pause.sh`; earlier releases refuse). It downloads the same release, runs the bundle's `ec2-single/pause.sh` and `ec2-single/teardown.sh`, and prints the account and Region before it changes anything. Name the deployment with `AF_INSTALL_TARGET=ec2-single` and `AF_INSTALL_STACK_PREFIX=<stack>` (`af-single` by default):
+
+```bash
+export AF_INSTALL_TARGET=ec2-single
+curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash -s -- pause --yes
+curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash -s -- resume
+curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash -s -- teardown --yes
+```
+
+Without `--yes`, `pause` and `teardown` print the plan and change nothing.
+
+| Command | What it does |
+|---|---|
+| `pause` | Stops Docker Compose on the instance through Run Command, then stops the instance and waits until it is `stopped`. The stack is not changed. |
+| `resume` | Starts the instance and waits for `https://<fqdn>/healthz` to answer `ok`. The boot service starts the deployment on the data volume. |
+| `teardown` | Stops the instance, snapshots the data volume and waits for the snapshot, then deletes the stack. It prints the snapshot ID and the command that rebuilds from it. |
+
+- **A pause saves only the instance's compute.** The root volume, the data volume and the Elastic IP (public IPv4) still bill. The Console returns on the same address. For none of those, tear down.
+- **A teardown deletes the stack's Elastic IP.** A rebuild is served from a new address and its DNS record is written again. The snapshot is the rebuild source: build with `AF_INSTALL_DATA_SNAPSHOT=snap-…` ([Restore from a snapshot](#restore-from-a-snapshot-of-the-data-volume)). `--no-snapshot` skips it; with `Persistence=delete` the data is then lost, and the plan says so.
+- `--purge-retained` also deletes the data volume that `Persistence=retain` kept. The snapshot stays, and the run prints the command that deletes it. It is refused together with `--no-snapshot`, which would delete the only copy. `--purge-secrets` deletes the SSM parameters that were under `/agent-fleet/<stack>/` when the teardown began, and refuses a stack whose `SsmPrefix` is anything else; without it they stay, so a rebuild in the same account reuses the master key.
+- A teardown with a terminal asks for the FQDN to be typed; without one, `--yes` alone confirms. It deletes the stack it was shown (by its stack ID) and only a stack made from this template; a stack of the same name built meanwhile, or an ECS stack named by mistake, stops it. Besides the rights of the build, the AWS identity needs `ssm:SendCommand` and `ssm:GetCommandInvocation`, `ec2:StopInstances`, `ec2:StartInstances`, `ec2:DescribeVolumes`, `ec2:CreateSnapshot` and `ec2:DescribeSnapshots` (with `ec2:CreateTags` on the snapshot), `ec2:DeleteVolume` for `--purge-retained`, `ssm:GetParametersByPath` and `ssm:DeleteParameters` for `--purge-secrets`, and `cloudformation:DeleteStack`.
+- If CloudShell ends the session, run the same command again. Both scripts read what AWS holds now and carry on. A teardown keeps a record (stack ID, volume, snapshot, parameter names) under `~/.config/agent-fleet/deploy/` until it finishes, and the installer keeps a marker beside its other state in `~/agent-fleet-ecs/state/`; a record of another deployment of the same name stops the run, and a snapshot taken before the stack's deletion began is taken afresh. If CloudShell reclaimed the home directory after the stack was gone, only `--purge-retained` and `--purge-secrets` are left to do by hand ([Remove retained data and secrets](#remove-retained-data-and-secrets)).
+- Run one lifecycle command at a time. Do not upgrade while pausing, and do not build a stack of the same name until a teardown has finished: its `--purge-secrets` would delete the new build's parameters.
+- With `--purge-retained`, do not attach the data volume to another instance, or write to it, from the moment the snapshot starts until the volume is deleted. The script checks the volume and the snapshot again just before it deletes the volume, but it cannot see a short attach and detach in between.
+- `pause --fast`, `--keep-db`, `--keep-nat` and the NAT Elastic IP options belong to the ECS deployment and are refused here.
+
 ### Access and non-interactive installation
 
 - Register `https://<fqdn>/oauth2/callback` with the IdP. The installer prints it at completion.
