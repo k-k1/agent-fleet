@@ -323,7 +323,7 @@ func TestMarkManualFirePending(t *testing.T) {
 		t.Fatal("cross-member mark mutated the row")
 	}
 	// A fire clears the flag.
-	if err := st.RecordScheduleFire(ctx, "sch_1", store.NowTS(), "fired", "2999-01-01T00:00:00Z", true, store.NowTS()); err != nil {
+	if _, err := st.RecordScheduleFire(ctx, "sch_1", got.Arm(), store.NowTS(), "fired", "2999-01-01T00:00:00Z", true, store.NowTS()); err != nil {
 		t.Fatalf("record fire: %v", err)
 	}
 	if got, _, _ := st.GetSchedule(ctx, "sch_1"); got.ManualFirePending {
