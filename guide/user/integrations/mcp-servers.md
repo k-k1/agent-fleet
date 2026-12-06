@@ -83,7 +83,7 @@ When you are signed in to the server, the test also performs one call using your
 | Account lacks permission for the call | Use an authorized account. Signing in again does not resolve this. |
 
 - Only these fixed reasons are displayed, never the server's raw error message; refusals outside these categories are not explained here.
-- The refusal reason stays on the server's entry until a subsequent call succeeds. While it does, the entry is drawn as a warning (amber, marked "**Needs attention**") instead of green, so a refused server does not look healthy while "**Connected**".
+- The refusal reason stays on the server's entry until a subsequent call succeeds. While it does, the entry is drawn as a warning (amber, marked "**Needs attention**") instead of green, so a refused server does not look healthy while "**Connected**". For a shared sign-in the reason (and the warning) is shown on the entry of the server that was refused, since a refusal belongs to one server; the shared card itself keeps reflecting the sign-in.
 - Remembered refusals are held in memory only and cleared when you disconnect the server (for a shared sign-in, across all servers in the group).
 
 ## Sign in to an OAuth server

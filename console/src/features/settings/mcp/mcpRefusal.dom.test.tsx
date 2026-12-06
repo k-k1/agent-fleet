@@ -116,6 +116,14 @@ describe("a refused server is not drawn as a working one", () => {
     }
   });
 
+  it("offers no re-consent where the state was only drawn as connected over a pending step-up", async () => {
+    // Raw needs_more_permission hidden behind a tenant refusal: a plain start would carry that scope.
+    status = { state: "needs_more_permission", stepUpScope: "s:a", lastRefusal: { kind: "scope_not_distributed", at: 1 } };
+    await mount();
+    expect(panel().getAttribute("data-state")).toBe("connected");
+    expect(signInAgain()).toBeUndefined();
+  });
+
   it("is plain when nothing was refused, and says so in Japanese", async () => {
     status = { state: "connected" };
     await mount();

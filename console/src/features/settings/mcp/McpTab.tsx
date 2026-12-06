@@ -99,13 +99,15 @@ export function McpTab() {
   const { onNotice, clearPending } = board;
   useEffect(
     () =>
-      onNotice((d, all) => {
+      onNotice((d, all, finished) => {
         const st = all[d.server] ?? null;
         if (d.outcome === "ok") {
-          if (st?.state === "connected") toast(outcomeText(tr, "ok"));
+          if (finished) toast(outcomeText(tr, "ok"));
           return;
         }
-        if (!st || st.state === "connected" || st.pendingRegistration) return;
+        // An old grant still reading "connected" is a failed re-sign-in, not a made-up notice: the
+        // Agent consumed the started sign-in (no pending record), which a made-up one never does.
+        if (!st || finished || st.pendingRegistration) return;
         clearPending(d.server);
         toast(outcomeText(tr, d.outcome));
       }),
