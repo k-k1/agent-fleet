@@ -125,7 +125,7 @@ func TestDeleteOfAnUnbornWorktreeStillGoesUnrecorded(t *testing.T) {
 
 // A commondir file longer than the file rule reads (git reads it whole, dropping trailing line
 // ends) still makes a linked worktree. For a bare repository the delete asks git, finds the
-// worktree registered, and refuses it as one without a working copy, instead of taking it for a
+// worktree registered, and deletes it as one without a working copy, instead of taking it for a
 // plain copy and counting the worktree itself as one hanging off it (has_worktrees).
 func TestDeleteReadsAnOversizedCommondirAsGitDoes(t *testing.T) {
 	home, srv := foreignGitDirEnv(t)
@@ -151,16 +151,7 @@ func TestDeleteReadsAnOversizedCommondirAsGitDoes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var out struct {
-		Error struct{ Code, Message string }
-	}
-	do(t, srv, "DELETE", "/repos/app@wt?force=true", nil, http.StatusConflict, &out)
-	if out.Error.Code != "delete_failed" || !strings.Contains(out.Error.Message, "without a working copy") {
-		t.Fatalf("delete answered %+v, want the worktree refused as one without a working copy", out.Error)
-	}
-	if got, err := os.ReadFile(filepath.Join(wt, "wip.txt")); err != nil || string(got) != "wip" {
-		t.Fatalf("the uncommitted file is gone: %q, %v", got, err)
-	}
+	deleteForeignWorktree(t, srv, bare, wt)
 }
 
 // A half-written branch ref reads as "(initial)" in `git status`, like an unborn branch, while the
@@ -193,7 +184,8 @@ func padCommondir(t *testing.T, gd, target string) {
 
 // git's answer is taken as it spells the path: a git directory whose name ends in a space is
 // still the one git named. A plain copy whose padded commondir names its own git directory is
-// deleted as before, and a worktree of a bare repository whose name ends in a space is refused.
+// deleted as before, and a worktree of a bare repository whose name ends in a space is deleted with
+// its trash entry pinned in that very directory.
 func TestDeleteKeepsTrailingSpacesInGitsCommonDir(t *testing.T) {
 	t.Run("plain copy", func(t *testing.T) {
 		home, srv := foreignGitDirEnv(t)
@@ -225,16 +217,10 @@ func TestDeleteKeepsTrailingSpacesInGitsCommonDir(t *testing.T) {
 			t.Fatal(err)
 		}
 		padCommondir(t, gd, strings.TrimRight(string(body), "\n"))
-		var out struct {
-			Error struct{ Code, Message string }
+		if err := os.WriteFile(filepath.Join(wt, "wip.txt"), []byte("wip"), 0o644); err != nil {
+			t.Fatal(err)
 		}
-		do(t, srv, "DELETE", "/repos/app@wt?force=true", nil, http.StatusConflict, &out)
-		if !strings.Contains(out.Error.Message, "without a working copy") {
-			t.Fatalf("delete answered %+v, want the worktree refused as one without a working copy", out.Error)
-		}
-		if _, err := os.Stat(wt); err != nil {
-			t.Fatalf("the worktree is gone: %v", err)
-		}
+		deleteForeignWorktree(t, srv, bare, wt)
 	})
 }
 
