@@ -214,7 +214,14 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
     });
   // Categories whose folded "Sent N" line is open. Session-only: a fold that reopened by itself would defeat it.
   const [sentOpenCats, setSentOpenCats] = useState<Record<string, boolean>>({});
-  const [editing, setEditing] = useState<string | null>(null);
+  // The open editor's draft. It lives here, above the rows: a list refresh remounts the row of a note
+  // that moved to another category, and a draft held by the row would be lost with it.
+  const [editDraft, setEditDraft] = useState<EditDraft | null>(null);
+  const editing = editDraft?.id ?? null;
+  // Only the start of an edit builds the draft from the stored note; a refresh never re-reads it.
+  const beginEdit = (m: Memo) => setEditDraft(newEditDraft(m));
+  const cancelEdit = () => setEditDraft(null);
+  const patchDraft = (id: string, p: Partial<EditDraft>) => setEditDraft((d) => (d && d.id === id ? { ...d, ...p } : d));
   // Drop the open flag of a category with nothing left to fold, or a later started note would arrive already open.
   useEffect(() => {
     setSentOpenCats((o) => {
@@ -1306,12 +1313,13 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
                       selected={!!sel[m.id]}
                       expanded={!!expanded[m.id]}
                       editing={editing === m.id}
-                      currentCat={g.category}
+                      draft={editDraft?.id === m.id ? editDraft : null}
+                      onDraft={(p) => patchDraft(m.id, p)}
                       onToggle={() => toggle(m.id)}
                       onExpand={() => setExpanded((s) => ({ ...s, [m.id]: true }))}
                       onCollapse={() => setExpanded((s) => ({ ...s, [m.id]: false }))}
-                      onEdit={() => setEditing(m.id)}
-                      onCancelEdit={() => setEditing(null)}
+                      onEdit={() => beginEdit(m)}
+                      onCancelEdit={cancelEdit}
                       onSave={(body, category, clearRef, after, startAfter, recipe) => saveEdit(m, body, category, clearRef, after, startAfter, recipe)}
                       isQueueCategory={(name) => !!cats.find((c) => c.repo === m.repo && c.name === name)?.queue}
                       recipeAgent={isQueue && (m.state === "held" || m.state === "pending") ? (queue?.agentKind ?? "") : undefined}
@@ -1640,7 +1648,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
               {!isSuperseded(memoMenu.m) && (
                 <>
                   <li>
-                    <button type="button" className="ui-menu-item" onClick={() => runMemoMenu(() => setEditing(memoMenu.m.id))}>
+                    <button type="button" className="ui-menu-item" onClick={() => runMemoMenu(() => beginEdit(memos.find((x) => x.id === memoMenu.m.id) ?? memoMenu.m))}>
                       <Icon name="edit" /> {tr("memo.edit")}
                     </button>
                   </li>
@@ -1913,6 +1921,48 @@ function dedupeGroups(groups: { repo: string; category: string }[]): { repo: str
   });
 }
 
+/** Everything an open editor holds. `*Base` fields are the stored values when the edit began: a refresh
+ *  that brings another device's change must neither be sent back as if it were ours nor discard what is
+ *  being typed. The start time's zone is fixed at the start too, so a change of the setting meanwhile
+ *  cannot move the instant the field shows. */
+interface EditDraft {
+  id: string;
+  body: string;
+  cat: string;
+  /** The member asked to drop the note's reference; it is sent with the save, not before. */
+  clearRef: boolean;
+  after: string[];
+  afterBase: string[];
+  startZone: string;
+  /** The start time as the datetime-local input holds it, a wall time of the member's zone. */
+  start: string;
+  startBase: string;
+  recipe: RecipeDraft;
+  recipeBase: RecipeDraft;
+}
+
+// Stable stand-ins for an idle row, so the effects keyed on the draft do not see a new value each draw.
+const NO_RECIPE: RecipeDraft = { agentKind: "", model: "", effort: "" };
+const NO_AFTER: string[] = [];
+
+const newEditDraft = (m: Memo): EditDraft => {
+  const zone = effectiveTimeZone();
+  const start = startAfterInputValue(m.startAfter, zone);
+  return {
+    id: m.id,
+    body: m.body,
+    cat: m.category,
+    clearRef: false,
+    after: m.after ?? [],
+    afterBase: m.after ?? [],
+    startZone: zone,
+    start,
+    startBase: start,
+    recipe: recipeDraftOf(m),
+    recipeBase: recipeDraftOf(m),
+  };
+};
+
 /** A refused save: the Control Plane's code and the words to show. */
 interface SaveRefusal {
   code: string;
@@ -1925,7 +1975,9 @@ interface MemoRowProps {
   selected: boolean;
   expanded: boolean;
   editing: boolean;
-  currentCat: string;
+  /** What the open editor holds (null when the row is not being edited). */
+  draft: EditDraft | null;
+  onDraft: (patch: Partial<EditDraft>) => void;
   onToggle: () => void;
   onExpand: () => void;
   onCollapse: () => void;
@@ -1962,24 +2014,28 @@ const histTime = (m: Memo): number => {
 };
 
 function MemoRow(props: MemoRowProps) {
-  const { memo: m, selected, expanded, editing, currentCat } = props;
+  const { memo: m, selected, expanded, editing } = props;
   const tr = useT();
   const settings = useSettings();
   const [dragOver, setDragOver] = useState(false);
-  const [body, setBody] = useState(m.body);
-  const [cat, setCat] = useState(currentCat);
-  // The member asked to drop the note's reference; it is sent with the save, not before.
-  const [clearRef, setClearRef] = useState(false);
-  const [after, setAfter] = useState<string[]>(m.after ?? []);
-  const [afterBase, setAfterBase] = useState<string[]>(m.after ?? []);
-  // The start time as the datetime-local input holds it, a wall time of the member's time zone, and
-  // what it held when the edit began: a list refresh that brings a time set elsewhere must not read
-  // as the member clearing it.
-  // The zone is fixed when the edit begins, so a change of the setting meanwhile cannot move the
-  // instant the field shows.
-  const [startZone, setStartZone] = useState(effectiveTimeZone);
-  const [start, setStart] = useState(() => startAfterInputValue(m.startAfter, startZone));
-  const [startBase, setStartBase] = useState(start);
+  // The draft is held by the section (see EditDraft); an idle row reads defaults it never shows.
+  const d = props.draft;
+  const body = d?.body ?? "";
+  const cat = d?.cat ?? "";
+  const clearRef = d?.clearRef ?? false;
+  const after = d?.after ?? NO_AFTER;
+  const afterBase = d?.afterBase ?? NO_AFTER;
+  const startZone = d?.startZone ?? "";
+  const start = d?.start ?? "";
+  const startBase = d?.startBase ?? "";
+  const recipe = d?.recipe ?? NO_RECIPE;
+  const recipeBase = d?.recipeBase ?? NO_RECIPE;
+  const setBody = (v: string) => props.onDraft({ body: v });
+  const setCat = (v: string) => props.onDraft({ cat: v });
+  const setClearRef = (v: boolean) => props.onDraft({ clearRef: v });
+  const setAfter = (v: string[]) => props.onDraft({ after: v });
+  const setStart = (v: string) => props.onDraft({ start: v });
+  const setRecipe = (v: RecipeDraft) => props.onDraft({ recipe: v });
   const [startBad, setStartBad] = useState(false);
   // The last refusal of a save; the editor stays open with the draft until a save goes through.
   const [refusal, setRefusal] = useState<SaveRefusal | null>(null);
@@ -2065,49 +2121,28 @@ function MemoRow(props: MemoRowProps) {
     if (!answer && editingNow.current) props.onCancelEdit();
     else requestAnimationFrame(() => taRef.current?.focus());
   };
-  // The recipe as it was when the edit began is the baseline: a refresh that brings another device's
-  // change must neither be overwritten by a save of the text nor discard what is being typed.
-  const [recipe, setRecipe] = useState<RecipeDraft>(() => recipeDraftOf(m));
-  const [recipeBase, setRecipeBase] = useState<RecipeDraft>(() => recipeDraftOf(m));
   const recipeApplies = props.isQueueCategory ? props.isQueueCategory(cat.trim()) : true;
   const taRef = useRef<HTMLTextAreaElement>(null);
   useAutosizeTextarea(taRef, body, editing);
 
-  useEffect(() => {
-    if (editing) {
-      setBody(m.body);
-      setCat(currentCat);
-      setClearRef(false);
-      requestAnimationFrame(() => {
-        const ta = taRef.current;
-        // Not taken back from a field the member already moved on to inside the editor.
-        const elsewhere = document.activeElement;
-        if (ta && !(elsewhere && elsewhere !== ta && ta.closest(".memo-edit")?.contains(elsewhere))) {
-          ta.focus();
-          ta.setSelectionRange(ta.value.length, ta.value.length);
-        }
-      });
-    }
-  }, [editing, m.body, currentCat]);
-  // The start time's draft and zone are taken once, when the edit begins: a refresh of the note
-  // while it is open (its text changed elsewhere) must not drop what the member typed, nor move it
-  // to another zone. The time it brings is not lost: the field is sent only when changed.
+  // Only the start of an edit takes focus and resets the save state: a refresh of the note while it
+  // is open must not touch the draft, which the section holds.
   useEffect(() => {
     if (!editing) return;
-    const zone = effectiveTimeZone();
-    setStartZone(zone);
-    setStart(startAfterInputValue(m.startAfter, zone));
-    setStartBase(startAfterInputValue(m.startAfter, zone));
     setStartBad(false);
     setRefusal(null);
     editGen.current++;
     savingRef.current = false;
     setSaving(false);
-    setAfter(m.after ?? []);
-    setAfterBase(m.after ?? []);
-    setRecipe(recipeDraftOf(m));
-    setRecipeBase(recipeDraftOf(m));
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- only the start of an edit resets it
+    requestAnimationFrame(() => {
+      const ta = taRef.current;
+      // Not taken back from a field the member already moved on to inside the editor.
+      const elsewhere = document.activeElement;
+      if (ta && !(elsewhere && elsewhere !== ta && ta.closest(".memo-edit")?.contains(elsewhere))) {
+        ta.focus();
+        ta.setSelectionRange(ta.value.length, ta.value.length);
+      }
+    });
   }, [editing]);
 
   // Any change of the draft retires the refusal shown for the one before it.
