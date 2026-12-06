@@ -94,7 +94,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
   // The server a sign-in was started for. The panel may move to another member of the group (or
   // vanish) before the sign-in returns; the return still names this one.
   const startedFor = useRef("");
-  // The connectedAt of the grant the sign-in was started from (none when not connected): a
+  // The connectedAt of the grant the sign-in was started from (0 when it has none; undefined when not connected): a
   // re-sign-in begun from a connected server reads "connected" until the new grant is stored.
   const startedWas = useRef<number | undefined>(undefined);
   const shownGroup = status?.grantGroup;
@@ -292,7 +292,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
         }
         startedReg.current = r.registration;
         startedFor.current = s.id;
-        startedWas.current = status?.state === "connected" ? status.connectedAt : undefined;
+        startedWas.current = status?.state === "connected" ? (status.connectedAt ?? 0) : undefined;
         markPending?.(s.id);
         if (tab) {
           if (tab.closed) return; // the member closed it: they changed their mind

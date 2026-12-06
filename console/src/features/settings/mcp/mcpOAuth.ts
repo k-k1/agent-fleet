@@ -67,10 +67,13 @@ export interface OAuthStatus {
 // signInFinished: the status shows a sign-in that has ended, as opposed to the grant it started from.
 // A re-sign-in begun from a connected server reads "connected" the whole time (the old grant stays
 // until the new one is stored), so "connected" alone proves nothing: the grant must be another one
-// (`was` is the connectedAt it started with; absent when there was none) and the Agent must no longer
-// hold the started sign-in.
+// (`was` is the connectedAt it started with, 0 for a connected grant that carries none; undefined when
+// it started from no grant) and the Agent must no longer hold the started sign-in. A new grant always
+// has a connectedAt, so a missing one on either side reads as 0 and still differs. (It is a time in
+// seconds, not a generation: a second consent finished within the same second as the first would not
+// be told apart, which a person cannot produce.)
 export function signInFinished(st: Pick<OAuthStatus, "state" | "pendingRegistration" | "connectedAt"> | null | undefined, was?: number): boolean {
-  return st?.state === "connected" && !st.pendingRegistration && (was === undefined || st.connectedAt !== was);
+  return st?.state === "connected" && !st.pendingRegistration && (was === undefined || (st.connectedAt ?? 0) !== was);
 }
 
 export const asRegistration = (v: unknown): OAuthRegistration | undefined =>

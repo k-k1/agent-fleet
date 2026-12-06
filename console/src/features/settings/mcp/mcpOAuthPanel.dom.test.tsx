@@ -851,6 +851,31 @@ describe("cross-tab completion", () => {
       expect(toasts).toHaveLength(0);
     });
 
+    it("an old grant without a connectedAt is told apart from the new one", async () => {
+      setStatus({ state: "connected", registration: "cimd" }); // no connectedAt
+      replies["POST api/mcp-servers/mcp-1/oauth/start"] = () => ({
+        authorize_url: "https://as.example.com/a", issuer: "https://as.example.com", registration: "cimd",
+      });
+      await mount(row());
+      await click(button("Sign in again"));
+      toasts.length = 0;
+      setStatus({ state: "connected", registration: "cimd" }); // the attempt failed and was consumed; the old grant stays
+      await act(async () => announce({ server: "mcp-1", outcome: "ok" }));
+      await act(async () => {});
+      expect(toasts).toHaveLength(0); // a made-up ok is not a new grant
+      await act(async () => announce({ server: "mcp-1", outcome: "token_exchange_failed" }));
+      await act(async () => {});
+      expect(toasts[0]).toContain("refused the code");
+      expect(button("Retry with dynamic registration")).toBeTruthy();
+      toasts.length = 0;
+      await click(button("Sign in again")); // the failure ended that wait; this is a new start from the same old grant
+      toasts.length = 0;
+      setStatus({ state: "connected", connectedAt: 200 }); // and its real success
+      await act(async () => announce({ server: "mcp-1", outcome: "ok" }));
+      await act(async () => {});
+      expect(toasts).toEqual(["Signed in."]);
+    });
+
     it("a made-up failure while the attempt is still held says nothing", async () => {
       await again();
       await act(async () => announce({ server: "mcp-1", outcome: "iss_mismatch" }));

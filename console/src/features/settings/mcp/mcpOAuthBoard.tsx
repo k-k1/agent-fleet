@@ -160,7 +160,12 @@ export function useOAuthBoardState(servers: McpServer[], enabled: boolean, epoch
   }, [sig, loadAll]);
 
   const markPending = useCallback(
-    (id: string) => void pending.current.set(id, { until: Date.now() + PENDING_MS, was: statusesRef.current[id]?.connectedAt }),
+    (id: string) => {
+      // The grant a re-sign-in starts from; none when the server was not connected (then a connected
+      // status is itself the proof of the new grant).
+      const st = statusesRef.current[id];
+      pending.current.set(id, { until: Date.now() + PENDING_MS, was: st?.state === "connected" ? (st.connectedAt ?? 0) : undefined });
+    },
     [],
   );
   const clearPending = useCallback((id: string) => void pending.current.delete(id), []);
