@@ -276,13 +276,14 @@ func testScheduleRearmedAfterRunWrites(t *testing.T, st *store.SQL) {
 	check("a resume that keeps an armed row's next run", sc.ID, false)
 	armed, _, _ := st.GetSchedule(ctx, sc.ID)
 	armed.UpdatedAt = now
-	if err := st.UpdateSchedule(ctx, armed); err != nil {
+	if err := st.UpdateSchedule(ctx, armed, armed.Arm()); err != nil {
 		t.Fatal(err)
 	}
 	check("an edit that keeps an armed row's next run", sc.ID, false)
 	armed, _, _ = st.GetSchedule(ctx, sc.ID)
+	from := armed.Arm()
 	armed.NextRun = time.Now().Add(3 * time.Hour).UTC().Format(time.RFC3339)
-	if err := st.UpdateSchedule(ctx, armed); err != nil {
+	if err := st.UpdateSchedule(ctx, armed, from); err != nil {
 		t.Fatal(err)
 	}
 	check("an edit that moves an armed row's next run", sc.ID, true)
@@ -309,13 +310,14 @@ func testScheduleRearmedAfterRunWrites(t *testing.T, st *store.SQL) {
 	sc = fresh(nil)
 	edit := sc
 	edit.SpecLabel, edit.UpdatedAt = "renamed", now
-	if err := st.UpdateSchedule(ctx, edit); err != nil {
+	if err := st.UpdateSchedule(ctx, edit, edit.Arm()); err != nil {
 		t.Fatal(err)
 	}
 	check("an edit that arms nothing", sc.ID, false)
 	edit, _, _ = st.GetSchedule(ctx, sc.ID)
+	from = edit.Arm()
 	edit.Enabled, edit.NextRun, edit.UpdatedAt = true, future, now
-	if err := st.UpdateSchedule(ctx, edit); err != nil {
+	if err := st.UpdateSchedule(ctx, edit, from); err != nil {
 		t.Fatal(err)
 	}
 	check("an edit that arms it", sc.ID, true)

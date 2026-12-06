@@ -179,8 +179,9 @@ func testSchedulerFireKeepsABookingMadeDuringDelivery(t *testing.T, st *store.SQ
 			if at == cur.NextRun {
 				at = time.Now().Add(time.Second).UTC().Format(time.RFC3339)
 			}
+			from := cur.Arm()
 			cur.NextRun, cur.UpdatedAt = at, at
-			must(t, st.UpdateSchedule(ctx, cur))
+			must(t, st.UpdateSchedule(ctx, cur, from))
 		})
 		got := get(t, sc.ID)
 		if got.NextRun != at || got.ManualFirePending {
@@ -204,8 +205,9 @@ func testSchedulerFireKeepsABookingMadeDuringDelivery(t *testing.T, st *store.SQ
 		tick(sc.ID, func() {
 			cur, _, err := st.GetSchedule(ctx, sc.ID)
 			must(t, err)
+			from := cur.Arm()
 			cur.Enabled, cur.UpdatedAt = false, store.NowTS()
-			must(t, st.UpdateSchedule(ctx, cur))
+			must(t, st.UpdateSchedule(ctx, cur, from))
 		})
 		got := get(t, sc.ID)
 		if got.Enabled || got.ManualFirePending {
@@ -274,7 +276,7 @@ func testSchedulerFireKeepsABookingMadeDuringDelivery(t *testing.T, st *store.SQ
 			cur, _, err := st.GetSchedule(ctx, sc.ID)
 			must(t, err)
 			cur.SpecLabel, cur.UpdatedAt = "renamed", store.NowTS()
-			must(t, st.UpdateSchedule(ctx, cur))
+			must(t, st.UpdateSchedule(ctx, cur, cur.Arm()))
 		})
 		got := get(t, sc.ID)
 		if got.Enabled || got.NextRun != "" || got.SpecLabel != "renamed" {
@@ -289,7 +291,7 @@ func testSchedulerFireKeepsABookingMadeDuringDelivery(t *testing.T, st *store.SQ
 		sc := runNow(t, "interval", "3600")
 		cur := get(t, sc.ID)
 		cur.SpecLabel, cur.UpdatedAt = "renamed", store.NowTS()
-		if err := st.UpdateSchedule(ctx, cur); err != nil {
+		if err := st.UpdateSchedule(ctx, cur, cur.Arm()); err != nil {
 			t.Fatal(err)
 		}
 		if got := get(t, sc.ID); !got.ManualFirePending || got.NextRun != past {

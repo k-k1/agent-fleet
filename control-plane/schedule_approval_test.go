@@ -213,7 +213,7 @@ func TestScheduleUpdateRefusesAStaleRead(t *testing.T) {
 		t.Fatal(rr.Body.String())
 	}
 	stale.Prompt = "from the stale read"
-	if err := api.store.UpdateSchedule(ctx, stale); !errors.Is(err, store.ErrScheduleChanged) {
+	if err := api.store.UpdateSchedule(ctx, stale, stale.Arm()); !errors.Is(err, store.ErrScheduleChanged) {
 		t.Fatalf("stale update: %v", err)
 	}
 	got, _, _ := api.store.GetSchedule(ctx, d.ID)

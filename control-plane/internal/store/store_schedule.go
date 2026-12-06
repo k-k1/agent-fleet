@@ -90,7 +90,8 @@ type Schedule struct {
 	// Generation counts the writes that change what the member approved or whether it runs: a
 	// config edit, pause/resume and an approval each bump it. A write that read the row first
 	// (PATCH) or a member who looked at a version (approve) carries the generation it saw, and
-	// the write is refused when it moved (#4834). Scheduler bookkeeping (fire ledger) does not bump it.
+	// the write is refused when it moved (#4834). Scheduler bookkeeping (fire ledger) does not bump it,
+	// so UpdateSchedule compares the booking (ScheduleArm) as well.
 	Generation int
 	// Gate (ADR 0021 addendum 2026-11-10). GateKind is "" (no gate) or "work_items"; GateSpec is
 	// the JSON the kind reads. The rest is the gate's ledger: the fingerprint it last fired on and
@@ -147,9 +148,9 @@ type ScheduleStore interface {
 	// ListDueSchedules returns enabled schedules whose next_run is non-empty and at
 	// or before nowRFC (an RFC3339 UTC cutoff; RFC3339 sorts chronologically).
 	ListDueSchedules(ctx context.Context, nowRFC string) ([]Schedule, error)
-	// UpdateSchedule writes the row only if its generation is still s.Generation (the one the caller
-	// read), else ErrScheduleChanged. It bumps the generation.
-	UpdateSchedule(ctx context.Context, s Schedule) error
+	// UpdateSchedule writes the row only if its generation is still s.Generation and its booking is
+	// still from (both as the caller read them), else ErrScheduleChanged. It bumps the generation.
+	UpdateSchedule(ctx context.Context, s Schedule, from ScheduleArm) error
 	SetScheduleEnabled(ctx context.Context, id, membershipID string, enabled bool, nextRun, updatedAt string) error
 	// MarkManualFirePending is run-now: it sets next_run so the ticker fires immediately and
 	// flags manual_fire_pending so the resulting run is tagged as a manual fire (docs/log/38).
@@ -338,12 +339,15 @@ func (s *SQL) ListDueSchedules(ctx context.Context, nowRFC string) ([]Schedule, 
 	return out, rows.Err()
 }
 
-// ErrScheduleChanged is returned by UpdateSchedule when another write moved the row's generation
-// after the caller read it.
+// ErrScheduleChanged is returned by UpdateSchedule when another write moved the row's generation or
+// its booking after the caller read it.
 var ErrScheduleChanged = errors.New("schedule changed since it was read")
 
-func (s *SQL) UpdateSchedule(ctx context.Context, sc Schedule) error {
-	// membership_id in the WHERE so a member can only update their own row.
+func (s *SQL) UpdateSchedule(ctx context.Context, sc Schedule, from ScheduleArm) error {
+	// membership_id in the WHERE so a member can only update their own row. The booking is compared
+	// as well as the generation because the writes that spend or move a booking without the member
+	// (a fire's record, a gate evaluation, a hold for removal, run-now) leave the generation alone:
+	// an edit read before one of them would otherwise write the spent slot back, and it fires again.
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE schedule SET owner_conv=?, spec_kind=?, spec=?, spec_label=?, tz=?, wake_policy=?,
 		   session_mode=?, reuse_target=?, agent_kind=?, model=?, repo=?, worktree=?, new_branch=?, prompt=?,
@@ -351,11 +355,12 @@ func (s *SQL) UpdateSchedule(ctx context.Context, sc Schedule) error {
 		   stop_after_run=?, deliver_to=?, silent=?, route=?, route_connection=?, gate_kind=?, gate_spec=?, held_by_removal=0, approval_pending=?, show_in_sessions=?, generation=generation+1,
 		   manual_fire_pending=CASE WHEN ?=1 OR ?=0 OR next_run<>? THEN 0 ELSE manual_fire_pending END,
 		   rearmed_after_run=CASE WHEN ?=1 AND ?<>'' AND (enabled=0 OR next_run<>?) THEN 1 ELSE rearmed_after_run END
-		 WHERE id=? AND membership_id=? AND generation=?`,
+		 WHERE id=? AND membership_id=? AND generation=? AND next_run=? AND enabled=? AND manual_fire_pending=?`,
 		sc.OwnerConv, sc.SpecKind, sc.Spec, sc.SpecLabel, sc.TZ, sc.WakePolicy,
 		sc.SessionMode, sc.ReuseTarget, sc.AgentKind, sc.Model, sc.Repo, sc.Worktree, b2i(sc.NewBranch), sc.Prompt,
 		sc.OverlapPolicy, b2i(sc.Enabled), sc.NextRun, sc.UpdatedAt, sc.Rotation, sc.MissingTargetPolicy, b2i(sc.Report),
-		b2i(sc.StopAfterRun), sc.DeliverTo, b2i(sc.Silent), sc.Route, sc.RouteConnection, sc.GateKind, sc.GateSpec, b2i(sc.ApprovalPending), b2i(sc.ShowInSessions), b2i(sc.ApprovalPending), b2i(sc.Enabled), sc.NextRun, b2i(sc.Enabled), sc.NextRun, sc.NextRun, sc.ID, sc.MembershipID, sc.Generation)
+		b2i(sc.StopAfterRun), sc.DeliverTo, b2i(sc.Silent), sc.Route, sc.RouteConnection, sc.GateKind, sc.GateSpec, b2i(sc.ApprovalPending), b2i(sc.ShowInSessions), b2i(sc.ApprovalPending), b2i(sc.Enabled), sc.NextRun, b2i(sc.Enabled), sc.NextRun, sc.NextRun, sc.ID, sc.MembershipID, sc.Generation,
+		from.NextRun, b2i(from.Enabled), b2i(from.ManualFirePending))
 	if err != nil {
 		return err
 	}
