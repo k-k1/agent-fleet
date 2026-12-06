@@ -95,3 +95,39 @@ export function pathRefCandidate(raw: string | null | undefined, workDir?: strin
   const column = suffix?.[2] ? Number(suffix[2]) : 0;
   return { ref, ...(line > 0 ? { line } : {}), ...(column > 0 ? { column } : {}) };
 }
+
+/**
+ * fileUrlRef returns the absolute path a `file://` link names, or null when the href is not
+ * one the Workspace could mean. An agent cites a file as `[a.md](file:///home/dev/…/a.md)`;
+ * the URL itself can never be followed from the Console's origin, but its path is an
+ * absolute path like any other, so the resolver (POST fs/resolve) can place it.
+ *
+ * Only an empty or `localhost` host counts — `file://other-host/x` names another machine's
+ * file. The percent-encoding is decoded (Japanese names arrive as %E6…), and a line is read
+ * from `#L12` / `#L12C3` or a trailing `:12`.
+ */
+export function fileUrlRef(href: string | null | undefined): PathRef | null {
+  const raw = (href ?? "").trim();
+  if (!/^file:/i.test(raw) || raw.length > MAX_REF_LEN * 3) return null;
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (u.host !== "" && u.host.toLowerCase() !== "localhost") return null;
+  let path: string;
+  try {
+    path = decodeURIComponent(u.pathname);
+  } catch {
+    return null; // a literal "%" that is not valid encoding
+  }
+  const frag = u.hash.match(/^#L(\d+)(?:C(\d+))?$/i);
+  const suffix = frag ? null : path.match(LINE_SUFFIX);
+  if (suffix) path = path.slice(0, -suffix[0].length);
+  path = path.replace(/\/+$/, "");
+  if (!path.startsWith("/") || path.length > MAX_REF_LEN || path.includes("\0")) return null;
+  const line = Number((frag ?? suffix)?.[1] ?? 0);
+  const column = Number((frag ?? suffix)?.[2] ?? 0);
+  return { ref: path, ...(line > 0 ? { line } : {}), ...(column > 0 ? { column } : {}) };
+}

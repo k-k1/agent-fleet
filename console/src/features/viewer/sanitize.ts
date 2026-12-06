@@ -157,6 +157,14 @@ function instance() {
       data.keepAttr = false;
       return;
     }
+    // DOMPurify's default URI policy drops file: from an href, which leaves the <a> without
+    // any href and so out of reach of wireLinks. An agent cites files as [a.md](file:///abs/a.md);
+    // the anchor is rewired to a path link (or unwrapped) there and never navigates. Anchors
+    // only: no other attribute may carry a file: URL through.
+    if (name === "href" && node.nodeName.toLowerCase() === "a" && /^file:/i.test(data.attrValue.trim())) {
+      data.forceKeepAttr = true;
+      return;
+    }
     if (!FETCH_ATTRS.has(name)) return;
     if (FETCH_ATTRS_ANCHOR_SAFE.has(name) && !isSvgImageTag(node.nodeName)) return;
     const value = data.attrValue;

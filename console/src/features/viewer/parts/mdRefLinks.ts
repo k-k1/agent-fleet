@@ -1,6 +1,6 @@
 // Turns bare commit hashes, session slugs, assistant-conversation slugs, ticket references and
 // file paths written as inline code into links that open the corresponding surface.
-import { pathRefCandidate, type PathRef } from "../pathref.ts";
+import { fileUrlRef, pathRefCandidate, type PathRef } from "../pathref.ts";
 import { resolvePathRefs, type ResolvedPathRef } from "../pathResolve.ts";
 import { api } from "../../../core/api/client.ts";
 import { t } from "../../../lib/i18n/index.ts";
@@ -550,7 +550,23 @@ function makePathLink(
   openMenu?: OpenPathLinkMenu,
 ): HTMLAnchorElement {
   const a = document.createElement("a");
-  a.className = "md-ref-link md-path-link";
+  wirePathAnchor(a, cwd, ref, hit, onOpenFile, onOpenDir, onError, openMenu);
+  return a;
+}
+
+// wirePathAnchor gives an anchor the path-link look and behaviour. Shared by the anchor built
+// for an inline-code path and the one a file:// Markdown link already is.
+function wirePathAnchor(
+  a: HTMLAnchorElement,
+  cwd: string,
+  ref: PathRef,
+  hit: ResolvedPathRef,
+  onOpenFile: (path: string, line?: number, column?: number, openInNew?: boolean) => void,
+  onOpenDir: (path: string) => void,
+  onError: (message: string) => void,
+  openMenu?: OpenPathLinkMenu,
+) {
+  a.classList.add("md-ref-link", "md-path-link");
   a.setAttribute("role", "link");
   a.tabIndex = 0;
   a.title =
@@ -608,5 +624,45 @@ function makePathLink(
       void open(e.ctrlKey || e.metaKey);
     }
   });
-  return a;
+}
+
+// linkifyFileUrls finishes what wireLinks started for `[name](file:///abs/path)` links (how agy
+// cites a file): the path is asked of the resolver like an inline-code path. A file that
+// exists becomes a path link (File view / Files rail / context menu); one that does not —
+// another machine's, denylisted, outside the browse root — is unwrapped to its text instead of
+// staying a link that answers a click with nothing. The href is kept on a linked anchor so
+// "copy link address" still copies what the agent wrote.
+export async function linkifyFileUrls(
+  el: HTMLElement,
+  alive: () => boolean,
+  onOpenFile: (path: string, line?: number, column?: number, openInNew?: boolean) => void,
+  onOpenDir: (path: string) => void,
+  onError: (message: string) => void,
+  openMenu?: OpenPathLinkMenu,
+) {
+  const anchors: { a: HTMLAnchorElement; ref: PathRef }[] = [];
+  el.querySelectorAll<HTMLAnchorElement>("a.md-file-url").forEach((a) => {
+    if (anchors.length >= MAX_REFS_PER_DOC || a.dataset.pathLink) return;
+    const ref = fileUrlRef(a.getAttribute("href"));
+    if (ref) anchors.push({ a, ref });
+  });
+  if (!anchors.length) return;
+  // Absolute paths: no cwd is needed to place them.
+  const resolved = await resolvePathRefs(
+    "",
+    anchors.map((x) => x.ref.ref),
+  );
+  if (!alive()) return;
+  for (const { a, ref } of anchors) {
+    if (!a.isConnected || a.dataset.pathLink) continue;
+    const hit = resolved.get(ref.ref);
+    // Same limit as inline-code paths: a directory outside home has nowhere to be revealed.
+    if (!hit || (hit.type === "dir" && hit.path.startsWith("/"))) {
+      a.replaceWith(...Array.from(a.childNodes));
+      continue;
+    }
+    a.dataset.pathLink = "1";
+    a.classList.remove("md-file-url");
+    wirePathAnchor(a, "", ref, hit, onOpenFile, onOpenDir, onError, openMenu);
+  }
 }

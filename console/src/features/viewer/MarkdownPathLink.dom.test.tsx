@@ -259,3 +259,65 @@ describe("$AF_WORK_DIR in inline code", () => {
     expect(pathLinks()).toHaveLength(0);
   });
 });
+
+describe("MarkdownView file:// links", () => {
+  const link = () => host.querySelector<HTMLAnchorElement>("a[href^='file:']");
+
+  it("opens the file the resolver placed, at its line, and keeps the href", async () => {
+    resolved["/home/dev/repos/x/docs/a.md"] = { path: "repos/x/docs/a.md", type: "file" };
+    await render("[docs/a.md](file:///home/dev/repos/x/docs/a.md#L12) を見て");
+    expect(asked).toEqual([{ cwd: "", refs: ["/home/dev/repos/x/docs/a.md"] }]);
+    const a = link()!;
+    expect(a.classList.contains("md-path-link")).toBe(true);
+    expect(a.target).toBe(""); // never a _blank ext-link
+    expect(a.getAttribute("href")).toBe("file:///home/dev/repos/x/docs/a.md#L12");
+    await click(a);
+    expect(opened).toEqual([{ path: "repos/x/docs/a.md", line: 12, openInNew: false }]);
+    await click(a, { ctrlKey: true });
+    expect(opened[1]).toEqual({ path: "repos/x/docs/a.md", line: 12, openInNew: true });
+  });
+
+  it("decodes Japanese file names", async () => {
+    resolved["/home/dev/記事/下.md"] = { path: "記事/下.md", type: "file" };
+    await render("[下](file:///home/dev/%E8%A8%98%E4%BA%8B/%E4%B8%8B.md)");
+    await click(link()!);
+    expect(opened.map((o) => o.path)).toEqual(["記事/下.md"]);
+  });
+
+  it("reveals a directory in the file rail", async () => {
+    resolved["/home/dev/repos/x"] = { path: "repos/x", type: "dir" };
+    await render("[x](file:///home/dev/repos/x/)");
+    await click(link()!);
+    expect(revealed).toEqual([{ path: "repos/x", focus: true }]);
+  });
+
+  it("turns a file the resolver cannot place into plain text, not a dead link", async () => {
+    await render("見て: [gone.md](file:///home/dev/repos/x/gone.md) です");
+    expect(link()).toBeNull();
+    expect(host.textContent).toContain("見て: gone.md です");
+  });
+
+  it("never navigates before the answer: the click is swallowed", async () => {
+    resolved["/home/dev/a.md"] = { path: "a.md", type: "file" };
+    await act(async () => {
+      root.render(<MarkdownView source="[a](file:///home/dev/a.md)" baseDir="repos/x" onOpenFile={() => {}} />);
+    });
+    const a = link()!;
+    const ev = new MouseEvent("click", { bubbles: true, cancelable: true });
+    a.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+  });
+
+  it("stays inert on a surface that cannot open files: no href, no request", async () => {
+    await render("[a](file:///home/dev/a.md)", { onOpenFile: undefined });
+    expect(link()).toBeNull();
+    expect(host.querySelector("a")?.hasAttribute("href")).toBe(false);
+    expect(asked).toEqual([]);
+  });
+
+  it("does not let a file: URL through any other attribute", async () => {
+    await render('<img src="file:///etc/passwd"> <a href="javascript:alert(1)">x</a>');
+    expect(host.querySelector("img[src^='file:']")).toBeNull();
+    expect(host.querySelector("a[href^='javascript']")).toBeNull();
+  });
+});

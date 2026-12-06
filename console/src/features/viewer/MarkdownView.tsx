@@ -19,7 +19,7 @@ import { cloneHosts, cloneHostsInputs, originOf, JIRA_HINT_RE, WORK_ITEM_HINT_RE
 import { SOURCE_LINE_ATTR, insertedLineMap, tagSourceLines } from "./parts/mdSourceLines.ts";
 import { markRepairedTables, renderFrontMatter } from "./parts/mdFrontMatter.ts";
 import { renderEmoji } from "./parts/mdEmoji.ts";
-import { CONV_HINT_RE, linkifyPathRefs, linkifyRefs } from "./parts/mdRefLinks.ts";
+import { CONV_HINT_RE, linkifyFileUrls, linkifyPathRefs, linkifyRefs } from "./parts/mdRefLinks.ts";
 import { setupStickyHeadings } from "./parts/mdStickyHeadings.ts";
 import { addCopyButton, addQuoteCopyButton } from "./parts/mdCopyButtons.ts";
 import { resolveImageSrc, wireImages, wireLinks } from "./parts/mdLinks.ts";
@@ -248,6 +248,15 @@ export function MarkdownView({
       // Read per click: absent on a surface without a lightbox, so its image links keep the File-pane route.
       () => onOpenImageRef.current,
     );
+    // wireLinks is always handed an opener, so it takes every file: link for a path link to be.
+    // On a surface that cannot open files (the shared view) there is no such file for the reader:
+    // drop the href, as the sanitizer did before it let file: through for anchors.
+    if (!onOpenFileRef.current) {
+      el.querySelectorAll("a.md-file-url").forEach((a) => {
+        a.removeAttribute("href");
+        a.classList.remove("md-file-url");
+      });
+    }
     // Before the linkifiers: they skip anchors, so a loopback URL in backticks is claimed here.
     previewWiringRef.current = previewWiring;
     if (previewWiring) {
@@ -332,6 +341,18 @@ export function MarkdownView({
         (message) => toast(message),
         hasPathMenu ? (target, x, y) => openPathMenuRef.current?.(target, x, y) : undefined,
         workDir,
+      );
+      // [name](file:///abs/path) links (agy): same surfaces, same resolver, same fallbacks.
+      void linkifyFileUrls(
+        el,
+        () => alive,
+        (p, line, column, openInNew) => onOpenFileRef.current?.(p, line, column, openInNew),
+        (p) =>
+          onOpenDirRef.current
+            ? onOpenDirRef.current(p)
+            : useFilesStore.getState().revealInFiles(p, { focus: true }),
+        (message) => toast(message),
+        hasPathMenu ? (target, x, y) => openPathMenuRef.current?.(target, x, y) : undefined,
       );
     }
 

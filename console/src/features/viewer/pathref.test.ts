@@ -3,7 +3,7 @@
 // that must NOT cost a request, and a real path (Japanese names, a worktree "@" directory,
 // a line suffix, a trailing slash) that must survive to the existence check.
 import { describe, it, expect } from "vitest";
-import { pathRefCandidate, sessionWorkDir } from "./pathref.ts";
+import { fileUrlRef, pathRefCandidate, sessionWorkDir } from "./pathref.ts";
 
 describe("pathRefCandidate", () => {
   it("accepts paths an agent actually cites", () => {
@@ -98,5 +98,30 @@ describe("$AF_WORK_DIR", () => {
     expect(sessionWorkDir("a/b")).toBe("");
     expect(sessionWorkDir("..")).toBe("");
     expect(sessionWorkDir(undefined)).toBe("");
+  });
+});
+
+describe("fileUrlRef", () => {
+  it("reads the absolute path out of a file:// URL, decoding percent-escapes", () => {
+    expect(fileUrlRef("file:///home/dev/repos/x/a.md")).toEqual({ ref: "/home/dev/repos/x/a.md" });
+    expect(fileUrlRef("file:///home/dev/%E8%A8%98%E4%BA%8B/%E4%B8%8B.md")).toEqual({ ref: "/home/dev/記事/下.md" });
+    expect(fileUrlRef("file://localhost/home/dev/a.md")).toEqual({ ref: "/home/dev/a.md" });
+  });
+  it("takes a line from #L12 / #L12C3 or a :12 suffix", () => {
+    expect(fileUrlRef("file:///a/b.ts#L12")).toEqual({ ref: "/a/b.ts", line: 12 });
+    expect(fileUrlRef("file:///a/b.ts#L12C3")).toEqual({ ref: "/a/b.ts", line: 12, column: 3 });
+    expect(fileUrlRef("file:///a/b.ts:7:2")).toEqual({ ref: "/a/b.ts", line: 7, column: 2 });
+  });
+  it("drops a trailing slash (a directory)", () => {
+    expect(fileUrlRef("file:///home/dev/repos/x/")).toEqual({ ref: "/home/dev/repos/x" });
+  });
+  it("rejects another machine's file, other schemes, and bad encoding", () => {
+    expect(fileUrlRef("file://other-host/a.md")).toBeNull();
+    expect(fileUrlRef("https://example.com/a.md")).toBeNull();
+    expect(fileUrlRef("/home/dev/a.md")).toBeNull();
+    expect(fileUrlRef("file:///a/%E0%A4%A.md")).toBeNull();
+    expect(fileUrlRef("file:///a/b%00c")).toBeNull();
+    expect(fileUrlRef("file:///")).toBeNull();
+    expect(fileUrlRef(null)).toBeNull();
   });
 });
