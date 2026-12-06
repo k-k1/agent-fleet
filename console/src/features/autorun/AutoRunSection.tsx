@@ -528,11 +528,15 @@ function ClearFinished({ runs }: { runs: RunRow[] }) {
             continue;
           }
           // An answer that never comes is not a success: the session may or may not have gone,
-          // and the list read afterwards decides what stays held.
+          // and the list read afterwards decides what stays held. The check above reads a list
+          // that can be behind a restore in another tab, so the Agent asks again under its meta
+          // lock and refuses (409 run_child_listed) while anything the run started below is
+          // listed; the refusal keeps the session and its ancestors like any failure. An Agent
+          // without the condition ignores it and archives as before.
           const res = await bounded(
             (agentOf(s.kind).caps.ephemeral
               ? sessionDelete(s.name, { stop: true })
-              : raw(`api/sessions/${encodeURIComponent(s.name)}/archive`, { method: "POST" })
+              : raw(`api/sessions/${encodeURIComponent(s.name)}/archive?unless_run_child=1`, { method: "POST" })
             ).catch(() => null),
           );
           if (res?.ok) {

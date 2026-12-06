@@ -537,6 +537,8 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.session_retired": "Auto-run stopped this session. Start the session first, then send again.",
   "err.session_archived": "This session is archived. Restore it before starting it.",
   "err.restore_busy": "This session is being archived, moved or started, so it was not restored. Try again.",
+  "err.run_child_listed": "A session this run started below it is back on the list, so it was not archived. The next clear tries again.",
+  "err.session_list_unreadable": "The session list could not be read whole, so it was not archived. Try again.",
   // ADR 0138 M2 P8: the credential policy's refusals on the Model access pages.
   "err.invalid_route_policy": "The restriction has a value the Control Plane does not accept.",
   "err.route_policy_exceeds_ceiling": "The restriction would allow something the operator setting forbids. A restriction below it can only narrow it.",

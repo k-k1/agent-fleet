@@ -1550,12 +1550,33 @@ func HandleArchiveSession(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_name", "invalid session name")
 		return
 	}
+	var guard func() error
+	switch v, set := r.URL.Query()["unless_run_child"]; {
+	case !set:
+	case len(v) == 1 && v[0] == "1":
+		guard = func() error { return refuseIfRunChildListed(name) }
+	default:
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "unless_run_child takes the value 1")
+		return
+	}
 	m, ok := session.ReadMeta(name)
 	if !ok {
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session: "+name)
 		return
 	}
-	if err := ArchiveSession(m); err != nil {
+	// Asked once before anything is folded away, so the common refusal stops nothing and promotes
+	// nothing; archiveSession asks again under the meta lock, which is what makes it hold.
+	if guard != nil {
+		if err := guard(); err != nil {
+			writeArchiveGuardErr(w, err)
+			return
+		}
+	}
+	if err := archiveSession(m, guard); err != nil {
+		if errors.Is(err, errRunChildListed) || errors.Is(err, errRunChildUnknown) {
+			writeArchiveGuardErr(w, err)
+			return
+		}
 		httpx.WriteErr(w, http.StatusInternalServerError, errCodeMetaWriteFailed, "could not shelve the session: "+err.Error())
 		return
 	}
@@ -1566,7 +1587,13 @@ func HandleArchiveSession(w http.ResponseWriter, r *http.Request) {
 // (killing a live pane or dropping the managed handle) and move it to the shelf. Deleting a
 // working copy calls it too, for the stopped AI sessions that lived in it (ADR 0101
 // decision 4): the working copy goes, the conversation stays on the shelf.
-func ArchiveSession(m session.Meta) error {
+func ArchiveSession(m session.Meta) error { return archiveSession(m, nil) }
+
+// archiveSession is ArchiveSession with a guard: when guard is not nil it is asked under the meta
+// lock right before the shelf mark, and an error from it writes nothing and is returned as is.
+// What the guard reads is then ordered against every meta write, a restore's included. The
+// fold-away before the mark has already run by then; callers ask the guard once beforehand too.
+func archiveSession(m session.Meta, guard func() error) error {
 	name := m.Name
 	// Captured BEFORE the kill below: HandleListSessions (write site ②) never sees this
 	// session again once it is archived (`if m.Archived { continue }`), so this is the
@@ -1594,10 +1621,19 @@ func ArchiveSession(m session.Meta) error {
 	// The mark and the clean-up after it hold the gate, so a restore lands before both or after
 	// both (shelf_gate.go).
 	lease := enterForShelf(name)
+	if beforeArchiveMark != nil {
+		beforeArchiveMark(name)
+	}
 	// Written onto the meta as it is now: m is a snapshot (a working-copy delete passes one from
 	// ListMetas), and writing it back would roll back a lock set meanwhile — or bring back a
 	// session deleted meanwhile.
+	var refused error
 	_, wrote, err := updateSessionMetaChecked(name, func(cur *session.Meta) bool {
+		if guard != nil {
+			if refused = guard(); refused != nil {
+				return false
+			}
+		}
 		markArchived(cur)
 		// Archiving folds the session away too, so it consumes the stop-after-turn arm for the
 		// same reason halt does (docs/log/85): an arm surviving into the restore would stop the
@@ -1607,6 +1643,9 @@ func ArchiveSession(m session.Meta) error {
 	})
 	if !wrote {
 		lease.Release()
+		if refused != nil {
+			return refused
+		}
 		return err
 	}
 	dropShelvedInputs(name)
