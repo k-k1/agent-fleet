@@ -50,7 +50,7 @@ func TestBuiltinIsDeliveredOnceNeverPolledListedOrCounted(t *testing.T) {
 	if _, err := e.Subscribe(context.Background(), Request{Owner: "a", Source: "fake", Ref: "o/r#1", Types: []string{"pr.merged"}}); err != nil {
 		t.Fatalf("built-ins count against the session's limit: %v", err)
 	}
-	if e.Unsubscribe("a", BuiltinID("ci", bSubject)) {
+	if ended, _ := e.Unsubscribe("a", BuiltinID("ci", bSubject)); ended {
 		t.Fatal("a session could unwatch a built-in")
 	}
 }

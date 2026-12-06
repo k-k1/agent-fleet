@@ -336,7 +336,7 @@ func TestWakeIsCancelledWhenTheWatchEndsOtherwise(t *testing.T) {
 	ctx := context.Background()
 	for name, end := range map[string]func(e *Engine, c *clock, sink *fakeSink, sub Subscription){
 		"unwatch": func(e *Engine, _ *clock, _ *fakeSink, sub Subscription) {
-			if !e.Unsubscribe("a", sub.ID) {
+			if ended, _ := e.Unsubscribe("a", sub.ID); !ended {
 				t.Fatal("unwatch found nothing")
 			}
 		},

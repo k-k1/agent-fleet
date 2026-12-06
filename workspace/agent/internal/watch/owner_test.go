@@ -347,6 +347,44 @@ func TestBuiltinsTakeInputOnceTheUnreadableStateIsGoneOrDamaged(t *testing.T) {
 	}
 }
 
+// The fallback in use while the read fails holds none of the stored watches, so "no such watch"
+// would be a false answer: the watch is back, timer included, once a read passes.
+func TestUnsubscribeWhileSavesAreRefusedIsUnreadableNotMissing(t *testing.T) {
+	e, st, c := flakyEngine(t)
+	ctx := context.Background()
+	id := ""
+	for _, s := range st.memStore.st.Subs {
+		id = s.ID
+	}
+	if id == "" {
+		t.Fatal("the stored state holds no watch to end")
+	}
+	if ended, err := e.Unsubscribe("a", id); ended || !errors.Is(err, ErrStateUnreadable) {
+		t.Fatalf("while unreadable: ended=%v err=%v, want ErrStateUnreadable", ended, err)
+	}
+	st.broken = false
+	c.add(loadRetryEvery)
+	e.Tick(ctx)
+	if w, _, ok := e.Wakers("a"); !ok || w != 1 {
+		t.Fatalf("the refused unwatch changed the stored watch: watches=%d ok=%v", w, ok)
+	}
+	if ended, err := e.Unsubscribe("a", id); !ended || err != nil {
+		t.Fatalf("once readable: ended=%v err=%v, want the watch ended", ended, err)
+	}
+	if ended, err := e.Unsubscribe("a", id); ended || err != nil {
+		t.Fatalf("a watch already ended: ended=%v err=%v, want a plain miss", ended, err)
+	}
+}
+
+// A damaged state is replaced by the fallback, so there a missing watch is really missing.
+func TestUnsubscribeOnADamagedStateIsAPlainMiss(t *testing.T) {
+	e, st, _ := flakyEngine(t)
+	st.broken, st.damaged = false, true
+	if ended, err := e.Unsubscribe("a", "w-missing"); ended || err != nil {
+		t.Fatalf("ended=%v err=%v, want a plain miss on a damaged state", ended, err)
+	}
+}
+
 func TestNoWakeIsBookedWhileSavesAreRefused(t *testing.T) {
 	e, st, c := flakyEngine(t)
 	e.sources["time"] = &Time{Now: c.now}
