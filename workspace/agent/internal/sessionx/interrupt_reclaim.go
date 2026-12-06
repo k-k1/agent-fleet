@@ -4,6 +4,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -188,7 +189,7 @@ func reclaimInterruptedPrompt(m session.Meta, pane string, before string) string
 		break
 	}
 	if !composerEmpty(reclaimCapture(pane)) {
-		strandedPrompts.Store(m.Name, struct{}{})
+		markStranded(m.Name)
 	} else {
 		// The box reads empty now, but claude may restore the prompt after the window on a slow
 		// host: the next send looks again (lateRestoredBlocks).
@@ -293,7 +294,7 @@ func armLateWatch(name, pane, own string) {
 			// Dropping the entry would drop the guard: the prompt may have reappeared since.
 			// Hand it to the stranded mark, which holds until the box reads empty. Delete only
 			// the value that was read, never a newer entry another goroutine stored.
-			strandedPrompts.Store(k, struct{}{})
+			markStranded(k.(string))
 			lateWatch.CompareAndDelete(k, v)
 		}
 		return true
@@ -343,7 +344,7 @@ func lateRestoredBlocks(name, pane string, erase bool) bool {
 		}
 	}
 	log.Printf("interrupt: %s: the input box holds text after a stop; the send is refused", name)
-	strandedPrompts.Store(name, struct{}{})
+	markStranded(name)
 	return true
 }
 
@@ -380,23 +381,31 @@ func armUnprovenBox(name, pane, before string) {
 // empty box, or one equal to the baseline, lifts it. Trade-off: a pane that stays unreadable
 // refuses sends until the box reads empty or a new stop supersedes the mark.
 func unprovenBoxBlocks(name, pane string) bool {
+	blocks, lift := unprovenBoxCheck(name, pane)
+	lift()
+	return blocks
+}
+
+// unprovenBoxCheck is unprovenBoxBlocks with the lift handed back instead of done: lift (never
+// nil) takes the mark off, and the caller runs it only once the send is going out.
+func unprovenBoxCheck(name, pane string) (blocks bool, lift func()) {
 	v, ok := unprovenBoxes.Load(name)
 	if !ok {
-		return false
+		return false, noLift
 	}
 	e := v.(unprovenEntry)
-	lift := func() bool { unprovenBoxes.CompareAndDelete(name, v); return false }
+	lift = func() { unprovenBoxes.CompareAndDelete(name, v) }
 	if e.pane != pane {
-		return lift()
+		return false, lift
 	}
 	if draft, _, ok := claudeBox(reclaimCapture(pane)); ok {
 		d := squashSpace(draft)
 		if d == "" || (e.baselineOK && d == e.baseline) {
-			return lift()
+			return false, lift
 		}
 	}
 	log.Printf("interrupt: %s: the input box holds text it did not hold before the stop; the send is refused", name)
-	return true
+	return true, noLift
 }
 
 // strandedPrompts holds the sessions whose input box a stop left holding text it could not take
@@ -405,18 +414,37 @@ func unprovenBoxBlocks(name, pane string) bool {
 // refuses until the box reads empty.
 var strandedPrompts sync.Map
 
+// strandedSeq numbers the stranded marks, so that a deferred lift (strandedPromptCheck) removes
+// only the mark it read: armLateWatch can mark a session without its terminal lock, and a plain
+// Delete would take that newer mark with it.
+var strandedSeq atomic.Uint64
+
+func markStranded(name string) {
+	strandedPrompts.Store(name, strandedSeq.Add(1))
+}
+
 // strandedPromptBlocks reports that a send to name must be refused: a stop left text in the
 // input box and the box does not read empty yet. Reading it empty lifts the mark.
 func strandedPromptBlocks(name, pane string) bool {
-	if _, marked := strandedPrompts.Load(name); !marked {
-		return false
+	blocks, lift := strandedPromptCheck(name, pane)
+	lift()
+	return blocks
+}
+
+// strandedPromptCheck is strandedPromptBlocks with the lift handed back instead of done: lift
+// (never nil) takes the mark off, and the caller runs it only once the send is going out.
+func strandedPromptCheck(name, pane string) (blocks bool, lift func()) {
+	v, marked := strandedPrompts.Load(name)
+	if !marked {
+		return false, noLift
 	}
 	if composerEmpty(reclaimCapture(pane)) {
-		strandedPrompts.Delete(name)
-		return false
+		return false, func() { strandedPrompts.CompareAndDelete(name, v) }
 	}
-	return true
+	return true, noLift
 }
+
+func noLift() {}
 
 // clearComposer empties claude's input box with its own "Esc, Esc to clear" and reports
 // whether the box reads empty afterwards. Line-wise deletion (C-u) works per wrapped row and
