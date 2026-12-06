@@ -151,6 +151,30 @@ func TestLinkedGitDirsByGitIsBounded(t *testing.T) {
 	}
 }
 
+// linkedWorktreeByGitDir's git run is bounded: a run that does not answer reads as not linked and
+// no answer once gitDirTimeout passes, so a caller can tell it from git answering.
+func TestLinkedWorktreeByGitDirIsBounded(t *testing.T) {
+	parent := recreateFixture(t)
+	dir := filepath.Join(filepath.Dir(parent), "app@slow")
+	gitAt(t, parent, "worktree", "add", "-q", "-b", "slow", dir, "main")
+	if linked, answered := linkedWorktreeByGitDir(dir); !linked || !answered {
+		t.Fatalf("linked=%v answered=%v for a plain linked worktree", linked, answered)
+	}
+	prevT, prevC := gitDirTimeout, gitDirCmd
+	t.Cleanup(func() { gitDirTimeout, gitDirCmd = prevT, prevC })
+	gitDirTimeout = 200 * time.Millisecond
+	gitDirCmd = func(ctx context.Context, _ string) *exec.Cmd {
+		return exec.CommandContext(ctx, "sleep", "30")
+	}
+	start := time.Now()
+	if linked, answered := linkedWorktreeByGitDir(dir); linked || answered {
+		t.Fatalf("linked=%v answered=%v for a run that never answered", linked, answered)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("returned after %v; the bound did not end the run", d)
+	}
+}
+
 // The git run for a commondir the file rule cannot read is made only for a regular file: a pipe
 // there is no answer at once, never a git run that would block inside the deletion gate.
 func TestLinkedGitDirsByGitAnswersNoneForAPipe(t *testing.T) {

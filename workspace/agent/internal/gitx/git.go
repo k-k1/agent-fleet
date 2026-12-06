@@ -885,14 +885,39 @@ func gitCheckoutNewBranch(dir, newBranch string) error {
 
 // IsLinkedWorktree reports whether dir is a linked worktree (from `git worktree
 // add`), as opposed to a normal/main working copy. A linked worktree's git dir lives
-// under the parent's common dir (…/.git/worktrees/<name>).
+// under the parent's common dir (…/.git/worktrees/<name>). A git that fails or does not
+// answer in time reads as false.
 func IsLinkedWorktree(dir string) bool {
-	out, err := Run(dir, "rev-parse", "--absolute-git-dir")
-	if err != nil {
-		return false
-	}
-	return strings.Contains(filepath.ToSlash(out), "/.git/worktrees/")
+	linked, _ := linkedWorktreeByGitDir(dir)
+	return linked
 }
+
+// linkedWorktreeByGitDir is IsLinkedWorktree plus whether git answered, so a caller can tell git
+// failing from a git directory the "/.git/worktrees/" rule does not match: git prints the
+// physical directory, so a registry entry moved by hand behind a link (worktrees/<id> ->
+// records/<id>, or the whole registry elsewhere) misses the rule while git reads it fine. The run
+// is bounded (mainCopyTimeout): a commondir that is a named pipe holds git's read of it forever,
+// and the delete asks this inside the deletion gate, which every delete and lock waits on.
+func linkedWorktreeByGitDir(dir string) (linked, answered bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), gitDirTimeout)
+	defer cancel()
+	cmd := gitDirCmd(ctx, dir)
+	cmd.WaitDelay = time.Second // a child holding stdout must not outlive the bound either
+	out, err := cmd.Output()
+	if err != nil || ctx.Err() != nil {
+		return false, false
+	}
+	return strings.Contains(filepath.ToSlash(strings.TrimSpace(string(out))), "/.git/worktrees/"), true
+}
+
+// gitDirTimeout and gitDirCmd are linkedWorktreeByGitDir's bound and git run; tests replace them
+// to hold the run past a shorter bound.
+var (
+	gitDirTimeout = mainCopyTimeout
+	gitDirCmd     = func(ctx context.Context, dir string) *exec.Cmd {
+		return CmdContext(ctx, dir, "rev-parse", "--absolute-git-dir")
+	}
+)
 
 // worktreeCreatedAt returns a linked worktree's creation time (RFC3339) from the
 // mtime of its `.git` gitfile. `git worktree add` writes that file once and normal
@@ -1051,14 +1076,15 @@ var (
 
 // registeredWorktree reports whether the common git directory registers dir as one of its
 // worktrees, the way `git worktree list` reads it: gitDir is an entry of <common>/worktrees (that
-// folder may itself be a link) and the entry's gitdir file points back at dir's .git. A hand-made
-// commondir that merely names a repository, or an entry nothing points back from, is not one.
+// folder, or the entry alone, may be a link) and the entry's gitdir file points back at dir's .git.
+// A hand-made commondir that merely names a repository, or an entry nothing points back from, is
+// not one.
 //
 // unreadable is true when the entry's gitdir file exists but cannot be read (a permission, a
 // pipe): git may still register the worktree then, so the caller must not take it for a plain copy.
 func registeredWorktree(dir, gitDir, common string) (registered, unreadable bool) {
 	registry, err := filepath.EvalSymlinks(filepath.Join(common, "worktrees"))
-	if err != nil || filepath.Dir(gitDir) != registry {
+	if err != nil || !inRegistry(registry, gitDir) {
 		return false, false
 	}
 	backPath := filepath.Join(gitDir, "gitdir")
@@ -1073,6 +1099,28 @@ func registeredWorktree(dir, gitDir, common string) (registered, unreadable bool
 	}
 	own, err := filepath.EvalSymlinks(filepath.Join(dir, ".git"))
 	return err == nil && target == own, false
+}
+
+// inRegistry reports whether gitDir (a physical path) is an entry of registry, the resolved
+// <common>/worktrees, as git lists them: by reading each entry's name and following it, so an
+// entry that is a link (worktrees/<id> -> records/<id>) counts as the folder it resolves to.
+func inRegistry(registry, gitDir string) bool {
+	if filepath.Dir(gitDir) == registry {
+		return true
+	}
+	entries, err := os.ReadDir(registry)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.Type()&os.ModeSymlink == 0 {
+			continue // a real folder resolves to itself, which the check above already compared
+		}
+		if real, err := filepath.EvalSymlinks(filepath.Join(registry, e.Name())); err == nil && real == gitDir {
+			return true
+		}
+	}
+	return false
 }
 
 // physicalFrom resolves p, taken relative to base when it is not absolute, to its physical
@@ -2509,7 +2557,10 @@ func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 		withDeletionGate(func() {
 			tm.step("guards", func() {
 				svn = !IsGitRepo(dir) && isSvnRepo(dir)
-				linked = !svn && IsLinkedWorktree(dir)
+				gitAnswered := false
+				if !svn && !linkOnly { // a link alone goes as the link: no git run inside the gate
+					linked, gitAnswered = linkedWorktreeByGitDir(dir)
+				}
 				if ofWorktree && !linked {
 					// Classified as a worktree a moment ago and not now (git failing, say): taken
 					// for a plain folder it would be removed without its status or tombstone.
@@ -2536,22 +2587,28 @@ func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 					}
 					if registered || unreadable {
 						// A worktree the common git directory itself registers, which the git-dir
-						// substring rule above did not call linked. A common directory called .git
-						// means that rule's git run failed just now: try again. Any other is a
-						// repository with no working copy of its own (a bare repository, a
-						// --separate-git-dir copy not called .git): the plain-copy branch would
-						// answer has_worktrees or remove the folder behind git's back, and nothing
-						// here knows where its trash entry or delete marks would live. A copy whose
-						// commondir names a repository that does not register it is no worktree and
-						// goes on as before.
-						if unreadable || filepath.Base(common) == ".git" {
-							httpx.WriteErr(w, http.StatusServiceUnavailable, "delete_failed",
-								"could not tell again what this worktree is, so it was left as it is; try again in a moment")
-						} else {
+						// substring rule above did not call linked. Any common directory not called
+						// .git is a repository with no working copy of its own (a bare repository, a
+						// --separate-git-dir copy): the plain-copy branch would answer has_worktrees
+						// or remove the folder behind git's back, and nothing here knows where its
+						// trash entry or delete marks would live. A copy whose commondir names a
+						// repository that does not register it is no worktree and goes on as before.
+						switch {
+						case filepath.Base(common) != ".git" && !unreadable:
 							httpx.WriteErr(w, http.StatusConflict, "delete_failed",
 								"this worktree belongs to a repository without a working copy of its own (a bare repository or a separate git directory), so it was left as it is; remove it with `git worktree remove` in that repository")
+							return
+						case unreadable || !gitAnswered: // !gitAnswered: the substring rule's git run failed just now
+							httpx.WriteErr(w, http.StatusServiceUnavailable, "delete_failed",
+								"could not tell again what this worktree is, so it was left as it is; try again in a moment")
+							return
 						}
-						return
+						// git read the worktree and printed a git directory the substring rule
+						// misses: its registry entry, or the whole registry, was moved by hand behind
+						// a link. It is deleted as the same layout without the link is, a linked
+						// worktree of the folder above .git (WorktreeParent's rule), rather than
+						// answering "try again" on every try.
+						linked, parent = true, filepath.Dir(common)
 					}
 				}
 				end = decideDeleteRepo(w, r, dir, parent, linked, stop)
