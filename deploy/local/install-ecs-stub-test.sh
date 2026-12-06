@@ -1592,7 +1592,11 @@ printf 'stack_id=%s\naccount=123456789012\nfqdn=afs.example.test\npersistence=re
 mkdir -p "$W/home/agent-fleet-ecs/state"; printf 'afs.example.test\n' > "$W/home/agent-fleet-ecs/state/$ACCT-ap-northeast-3-afs.teardown"
 e2 t7 teardown --yes --purge-retained --purge-secrets || { cat "$W/out.t7"; fail "the cut-off teardown was not carried on"; }
 grep -q "carrying on with the teardown an earlier run began" "$W/out.t7" || fail "carrying on was not said"
-has "ec2 delete-volume --volume-id vol-0data"; hasnt "cloudformation delete-stack"; hasnt "create-snapshot"
+# The stack is gone but the retained volume is not: it may have been attached elsewhere and written
+# to, so it is snapshotted afresh before it is deleted.
+c="$(grep -n 'ec2 create-snapshot' "$LOG" | head -1 | cut -d: -f1)"; d="$(grep -n 'ec2 delete-volume --volume-id vol-0data' "$LOG" | head -1 | cut -d: -f1)"
+{ [ -n "$c" ] && [ -n "$d" ] && [ "$c" -lt "$d" ]; } || fail "the retained volume was deleted without a new snapshot first (snapshot line '$c', delete line '$d')"
+hasnt "cloudformation delete-stack"
 has "ssm delete-parameters --names /agent-fleet/afs/master-key"; hasnt "cookie-secret"
 # A record of another deployment of the same name (another stack ID) is never carried on.
 up4; printf 'stack_id=arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/OLD\naccount=123456789012\nsnapshot=snap-0old\ndeleting=x\n' > "$REC25"
@@ -1657,6 +1661,9 @@ hasnt "ec2 stop-instances"
 # A deletion that was accepted and then failed leaves the stack and the volume: the instance may
 # have been started and written to since, so the recorded snapshot is not reused.
 up4; printf 'stack_id=%s\naccount=123456789012\nfqdn=afs.example.test\nvolume=vol-0data\nsnapshot=snap-0old\ndeleting=%s\n' "$ARN" "$ARN" > "$REC25"
+e2 t9k0 teardown || { cat "$W/out.t9k0"; fail "the plan after a failed deletion failed"; }
+grep -q "snapshot the data volume vol-0data" "$W/out.t9k0" || fail "the plan does not announce a new snapshot"
+! grep -q "was snapshotted as snap-0old" "$W/out.t9k0" || fail "the plan promised the old snapshot"
 e2 t9k teardown --yes || { cat "$W/out.t9k"; fail "the teardown after a failed deletion failed"; }
 has "ec2 create-snapshot"; hasnt "snap-0old"
 # The snapshot decides: still pending, failed or of another volume, and nothing is deleted.

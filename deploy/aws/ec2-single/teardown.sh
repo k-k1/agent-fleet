@@ -142,16 +142,22 @@ fi
 istate=""; [ -z "$id" ] || istate="$(instance_state "$id")"
 say "==> teardown $fqdn ($STACK, $STACK_ID) in account $account, region $REGION"
 
+# A recorded snapshot is final only when a deletion was accepted and the volume is gone. A volume
+# that is still there can have been written to since: by an instance started after a failed
+# deletion (DELETE_FAILED), or by one it was attached to after the stack was gone.
+reusable=0
+if [ "$(rec_get deleting)" = "$STACK_ID" ] && [ -z "$vol" ]; then reusable=1; fi
+
 {
   echo "plan:"
   case "$istate" in
     ""|gone|terminated) echo "  1. no instance to stop" ;;
     *) echo "  1. stop Docker Compose and the instance $id ($istate)" ;;
   esac
-  if [ -z "$vol" ]; then echo "  2. no data volume to snapshot"
-  elif [ "$NO_SNAP" = 1 ]; then echo "  2. no snapshot of $vol (--no-snapshot)"
-  elif [ "$(rec_get deleting)" = "$STACK_ID" ] && [ -n "$(rec_get snapshot)" ]; then echo "  2. the data volume $vol was snapshotted as $(rec_get snapshot)"
-  else echo "  2. snapshot the data volume $vol, and wait for it"; fi
+  if [ "$NO_SNAP" = 1 ]; then echo "  2. no snapshot (--no-snapshot)"
+  elif [ "$reusable" = 1 ] && [ -n "$(rec_get snapshot)" ]; then echo "  2. the data was snapshotted as $(rec_get snapshot); its volume is gone"
+  elif [ -n "$vol" ]; then echo "  2. snapshot the data volume $vol, and wait for it"
+  else echo "  2. no data volume to snapshot"; fi
   [ -z "$st" ] || echo "  3. delete stack $STACK: the instance, its root volume, the Elastic IP, the DNS record for $fqdn"
   if [ "$persistence" = delete ]; then
     echo "     Persistence=delete: the data volume is deleted with the stack"
@@ -190,11 +196,6 @@ esac
 # been written to since (a refused delete-stack, a resume). After it, the instance is going away
 # and the snapshot is final, whether or not the volume still exists.
 snap=""
-# A recorded snapshot is final only when a deletion was accepted and nothing can write to the volume
-# any more: the stack is gone, or the volume is. A deletion that failed (DELETE_FAILED) leaves the
-# stack and the volume, and an operator may have started the instance since.
-reusable=0
-if [ "$(rec_get deleting)" = "$STACK_ID" ] && { [ -z "$st" ] || [ -z "$vol" ]; }; then reusable=1; fi
 # What an earlier run recorded is not this run's snapshot: a run without one clears it, so a later
 # run never takes a snapshot of older data for the data that was deleted.
 [ "$NO_SNAP" = 0 ] || [ "$reusable" = 1 ] || rec_put snapshot ""
