@@ -132,9 +132,14 @@ func discardUnpublishedFork(ag agents.Agent, m session.Meta) {
 	if !ok {
 		return
 	}
-	alive := tmuxx.HasSession(session.TmuxName(m.Name))
+	// Same probe as stopUnpublishedLaunch: a tmux that cannot answer counts as alive, because
+	// the files must not be deleted from under a pane that may still be running.
+	var alive bool
 	if m.DriverKind() == session.DriverManaged {
 		alive = ManagedAlive(m)
+	} else {
+		live, err := tmuxx.LiveSessionNamesChecked()
+		alive = err != nil || live[m.Name]
 	}
 	if alive {
 		log.Printf("fork %s: not discarding its launch state, the process may still be running", m.Name)

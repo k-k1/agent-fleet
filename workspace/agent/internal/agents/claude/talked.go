@@ -207,8 +207,11 @@ func (agentImpl) DiscardForkLaunch(m session.Meta) error {
 		return nil
 	}
 	sid := session.UUID(m.Dir, m.Name)
-	var errs []error
-	for _, p := range jsonlPaths(sid) {
+	// Exactly <sid>.jsonl, the file MaterializeForkAt wrote: no ledger lookup that could lead
+	// to another conversation, and an unreadable projects tree is an error, not "nothing there".
+	logs, err := exactLogs(sid)
+	errs := []error{err}
+	for _, p := range logs {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)
 		}

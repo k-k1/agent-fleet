@@ -151,26 +151,76 @@ func (a discardRecorderAgent) DiscardForkLaunch(m session.Meta) error {
 }
 
 // Files under a pane that could not be stopped are not ours to delete: the discard waits for the
-// slot to be quiet.
-func TestDiscardUnpublishedForkSkipsASlotWhosePaneIsAlive(t *testing.T) {
-	for _, alive := range []bool{true, false} {
-		logPath, _ := failableTmux(t)
-		bin := filepath.Join(filepath.Dir(logPath), "tmux")
-		code := "1"
-		if alive {
-			code = "0"
-		}
-		if err := os.WriteFile(bin, []byte("#!/bin/sh\ncase \"$1\" in has-session) exit "+code+" ;; esac\nexit 0\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		var got []string
-		ag := discardRecorderAgent{Agent: AgentOf(session.KindClaude), discarded: &got}
-		discardUnpublishedFork(ag, session.Meta{Name: "fork-live", Dir: t.TempDir(), Kind: session.KindClaude})
-		if alive && len(got) != 0 {
-			t.Errorf("discarded under a live pane: %v", got)
-		}
-		if !alive && len(got) != 1 {
-			t.Errorf("a quiet slot was not discarded: %v", got)
-		}
+// slot to be quiet, and a tmux that cannot answer counts as a pane that may be running.
+func TestDiscardUnpublishedForkSkipsASlotWhosePaneMayBeAlive(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		list    string // what the fake tmux does for list-sessions
+		discard bool
+	}{
+		{"pane listed", `printf '%s\n' "$AF_TEST_PANE_NAME"`, false},
+		{"tmux cannot answer", `exit 2`, false},
+		{"no pane", `exit 0`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logPath, _ := failableTmux(t)
+			bin := filepath.Join(filepath.Dir(logPath), "tmux")
+			t.Setenv("AF_TEST_PANE_NAME", session.TmuxName("fork-live"))
+			if err := os.WriteFile(bin, []byte("#!/bin/sh\ncase \"$1\" in list-sessions) "+tc.list+" ;; esac\nexit 0\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			ag := discardRecorderAgent{Agent: AgentOf(session.KindClaude), discarded: &got}
+			discardUnpublishedFork(ag, session.Meta{Name: "fork-live", Dir: t.TempDir(), Kind: session.KindClaude})
+			if tc.discard != (len(got) == 1) {
+				t.Errorf("discarded = %v, want discard=%v", got, tc.discard)
+			}
+		})
+	}
+}
+
+// The meta cannot be written after the pane started (here: the sessions directory is read-only).
+// The pane is stopped, and the fork's transcript and marker go with it.
+func TestPointForkMetaWriteFailureLeavesNoOrphanedTranscriptOrMarker(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("a read-only directory does not stop root")
+	}
+	p := newCreateProbe(t)
+	cfg := filepath.Join(p.home, ".claude-fork-discard")
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	logPath, _ := failableTmux(t)
+	bin := filepath.Join(filepath.Dir(logPath), "tmux")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$TMUX_TEST_LOG\"\ncase \"$1\" in has-session) exit 1 ;; esac\nexit 0\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := session.Meta{Name: "fork-meta-src", Dir: p.repo, Kind: session.KindClaude, Driver: session.DriverTUI}
+	session.WriteMeta(src)
+	srcSid := session.UUID(src.Dir, src.Name)
+	pdir := filepath.Join(cfg, "projects", "-fork-discard")
+	if err := os.MkdirAll(pdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pdir, srcSid+".jsonl"), []byte(forkTranscriptLines(t)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(session.MetaDir(), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(session.MetaDir(), 0o700) })
+
+	rec := forkReq(t, src.Name, `{"at":"u2"}`)
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), errCodeMetaWriteFailed) {
+		t.Fatalf("fork = %d %s, want meta_write_failed", rec.Code, rec.Body)
+	}
+	log, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(log), "new-session ") || !strings.Contains(string(log), "kill-session -t ") {
+		t.Fatalf("the unpublished pane was not started and stopped: %s", log)
+	}
+	if got := forkSlotJSONLs(t, cfg, srcSid); len(got) != 0 {
+		t.Fatalf("the unpublished fork left a transcript behind: %v", got)
+	}
+	if got := pointForkMarkers(t); len(got) != 0 {
+		t.Fatalf("the unpublished fork left a marker behind: %v", got)
 	}
 }
