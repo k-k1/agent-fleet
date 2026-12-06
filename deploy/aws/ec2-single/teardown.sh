@@ -192,7 +192,7 @@ esac
 snap=""
 # What an earlier run recorded is not this run's snapshot: a run without one clears it, so a later
 # run never takes a snapshot of older data for the data that was deleted.
-[ "$NO_SNAP" = 0 ] || rec_put snapshot ""
+[ "$NO_SNAP" = 0 ] || [ "$(rec_get deleting)" = "$STACK_ID" ] || rec_put snapshot ""
 if [ "$NO_SNAP" = 0 ]; then
   snap="$(rec_get snapshot)"
   if [ -z "$snap" ] || [ "$(rec_get deleting)" != "$STACK_ID" ]; then
@@ -238,7 +238,10 @@ if [ -n "$st" ]; then
   say "==> deleting stack $STACK"
   # A call that failed after AWS accepted it (a timeout) is told by the stack: deleting, or gone.
   if ! "${A[@]}" cloudformation delete-stack --stack-name "$SREF"; then
-    case "$(stack_status)" in ""|DELETE_IN_PROGRESS) say "==> delete-stack returned an error, but $STACK is being deleted" ;; *) die "cannot delete $STACK (the snapshot, if any, is kept)" ;; esac
+    # A failed read is not an answer: only a status that says deleting or gone counts as accepted.
+    now_rc=0; now="$(stack_status)" || now_rc=$?
+    [ "$now_rc" = 0 ] || die "cannot delete $STACK, and its state could not be read to tell whether the deletion started. Nothing is recorded as deleted; run this again"
+    case "$now" in ""|DELETE_IN_PROGRESS) say "==> delete-stack returned an error, but $STACK is being deleted" ;; *) die "cannot delete $STACK (the snapshot, if any, is kept)" ;; esac
   fi
   # Only now is the deletion accepted: the record says so, and a later run may use the snapshot.
   rec_put deleting "$STACK_ID"
@@ -273,6 +276,8 @@ if [ "$PURGE_SECRETS" = 1 ]; then
   fi
 fi
 
+# A snapshot recorded with an accepted deletion is that deletion's: named even when this run took none.
+[ "$NO_SNAP" = 0 ] || [ "$(rec_get deleting)" != "$STACK_ID" ] || snap="$(rec_get snapshot)"
 rm -f "$REC" "$REC.lock"
 say "==> torn down."
 if [ -n "$snap" ]; then

@@ -152,7 +152,8 @@ case "$args" in
     case "$args" in
       # STUB_NOT_EC2=1: the stack has none of this template's parameters (an ECS stack).
       *"Parameters[].ParameterKey"*) if [ "${STUB_NOT_EC2:-0}" = 1 ]; then printf 'ImageTag\tFqdn\n'; else printf 'Persistence\tDataVolumeSizeGb\tLatestUbuntuAmi\tSsmPrefix\tFqdn\n'; fi ;;
-      *StackStatus*) case "$args" in *StackId*) printf '%s\tarn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/e1\tNone\n' "$(cat "$STUB_STATE/ec2")" ;; *) cat "$STUB_STATE/ec2" ;; esac ;;
+      *StackStatus*) [ ! -e "$STUB_STATE/throttle" ] || { echo "An error occurred (Throttling) when calling the DescribeStacks operation: Rate exceeded" >&2; exit 254; }
+        case "$args" in *StackId*) printf '%s\tarn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/e1\tNone\n' "$(cat "$STUB_STATE/ec2")" ;; *) cat "$STUB_STATE/ec2" ;; esac ;;
       *StackId*) echo "arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/e1" ;;
       *"'Fqdn'"*) echo afs.example.test ;;
       *"'Persistence'"*) echo "${STUB_PERSISTENCE:-retain}" ;;
@@ -190,7 +191,9 @@ case "$args" in
   # the stack goes when it is deleted, and every call that changes something is in the log.
   *"cloudformation delete-stack --stack-name arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/"*)
     # STUB_DELETE_DENIED=1: the call is refused (a permission, a termination protection).
-    if [ "${STUB_DELETE_DENIED:-0}" = 1 ]; then echo "An error occurred (AccessDenied) when calling the DeleteStack operation: denied" >&2; exit 254; fi
+    # STUB_DELETE_THROTTLE=1: and the reads that follow it fail too.
+    [ "${STUB_DELETE_THROTTLE:-0}" != 1 ] || : > "$STUB_STATE/throttle"
+    if [ "${STUB_DELETE_DENIED:-0}" = 1 ] || [ "${STUB_DELETE_THROTTLE:-0}" = 1 ]; then echo "An error occurred (AccessDenied) when calling the DeleteStack operation: denied" >&2; exit 254; fi
     rm -f "$STUB_STATE/ec2" ;;
   *"cloudformation wait stack-delete-complete --stack-name arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/"*) ;;
   *"ec2 describe-volumes --volume-ids vol-0data"*)
@@ -229,7 +232,9 @@ case "$args" in
       used) printf '203.0.113.9\teipassoc-1\n' ;;
       *) printf '203.0.113.9\tNone\n' ;;
     esac ;;
-  *"ssm describe-instance-information"*) echo "${STUB_PING:-Online}" ;;
+  *"ssm describe-instance-information"*)
+    [ "${STUB_PING_ERR:-0}" != 1 ] || { echo "An error occurred (AccessDeniedException) when calling the DescribeInstanceInformation operation: denied" >&2; exit 254; }
+    echo "${STUB_PING:-Online}" ;;
   # Run Command runs the helper here, its host paths moved under $STUB_STATE.
   *"ssm send-command"*)
     p="${args#*file://}"; p="${p%% *}"; cp "$p" "$STUB_STATE/last-cmd.json"
@@ -1634,6 +1639,21 @@ env -i "${run_env[@]}" PATH="$W/bin:$PATH" STUB_STATE="$S4" AF_EC2_POLL_SEC=0 ba
   --profile p --region ap-northeast-3 --stack afs --stack-id arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/OTHER --yes --purge-retained > "$W/out.t9h" 2>&1 || rc=$?
 { [ "$rc" = 1 ] && grep -q "is not the stack that was shown" "$W/out.t9h"; } || { cat "$W/out.t9h"; fail "a record of another stack was carried on ($rc)"; }
 hasnt "ec2 delete-volume"; rm -f "$REC25"
+# A refused delete-stack with a failing state read is not a deletion: nothing is recorded as one.
+up4; rm -f "$REC25" "$S4/throttle"
+e2rc t9i 1 "state could not be read" teardown --yes STUB_DELETE_THROTTLE=1
+! grep -q '^deleting=' "$REC25" || fail "a refused delete-stack with a failed read was recorded as a deletion"
+rm -f "$S4/throttle" "$REC25"
+# A teardown without a snapshot keeps naming the one recorded with the accepted deletion.
+up4; printf 'stack_id=%s\naccount=123456789012\nfqdn=afs.example.test\npersistence=delete\nvolume=vol-0data\nsnapshot=snap-0final\ndeleting=%s\n' "$ARN" "$ARN" > "$REC25"
+rm -f "$S4/ec2"; : > "$S4/vol-gone"; printf 'afs.example.test\n' > "$W/home/agent-fleet-ecs/state/$ACCT-ap-northeast-3-afs.teardown"
+e2 t9j teardown --yes --no-snapshot || { cat "$W/out.t9j"; fail "the no-snapshot run of an accepted deletion failed"; }
+grep -q "AF_INSTALL_DATA_SNAPSHOT=snap-0final" "$W/out.t9j" || fail "the snapshot of the accepted deletion was dropped"
+rm -f "$S4/vol-gone"
+# An SSM state that cannot be read stops the pause before anything is stopped.
+up4
+e2rc p9 1 "cannot read the SSM state" pause --yes STUB_PING_ERR=1
+hasnt "ec2 stop-instances"
 # The snapshot decides: still pending, failed or of another volume, and nothing is deleted.
 for st in pending error; do
   up4; rm -f "$REC25"

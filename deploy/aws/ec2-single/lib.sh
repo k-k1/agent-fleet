@@ -194,8 +194,10 @@ run_compose() {
 # is a warning, not a reason to leave the instance running: the caller asked for it to stop.
 stop_compose() {
   local id="$1" ping
+  # A failed query is not "offline": nothing is stopped without knowing.
   ping="$("${A[@]}" ssm describe-instance-information --filters "Key=InstanceIds,Values=$id" \
-    --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null || true)"
+    --query 'InstanceInformationList[0].PingStatus' --output text 2>&1)" \
+    || die "cannot read the SSM state of $id: $ping. Nothing was stopped"
   if [ "$ping" != Online ]; then
     say "==> the SSM agent on $id is not online; stopping the instance without stopping Docker Compose first"
     return 0
