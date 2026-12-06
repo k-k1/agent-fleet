@@ -297,6 +297,21 @@ NAT_PENDING_ID="" NAT_PENDING_NET=""
 if [ "$(env_get AF_NAT_EIP_FATE)" = pending-release ]; then
   NAT_PENDING_ID="$(env_get AF_NAT_EIP_ALLOCATION)"; NAT_PENDING_NET="$(env_get AF_NAT_EIP_NETWORK_ID)"
 fi
+# nat_unrecorded_stop <network stack status>: with nothing in the capture naming an address, a stack
+# that is being created or updated will name it once it settles, so the run waits for that: going on
+# would delete the stack and leave an allocated address no rebuild can find. A complete stack that
+# names none is an older template (nothing to record), one being deleted will not name one, and one
+# in REVIEW_IN_PROGRESS (its first change set never ran) holds nothing and never settles on its own.
+nat_unrecorded_stop() {
+  case "$1" in
+    DELETE_IN_PROGRESS|REVIEW_IN_PROGRESS) return 0 ;;
+    *_IN_PROGRESS)
+      [ -n "$(captured_param_in 00-network NatEipAllocationId)" ] || {
+        echo "ERROR: $AF_STACK_NETWORK is $1 and names no NAT Elastic IP yet, and the capture names none: the address that stays allocated could not be recorded. Nothing was deleted; run this again once the stack settles" >&2
+        exit 1
+      } ;;
+  esac
+}
 NAT_EIP_ALLOC="" NAT_EIP_ADDR="" NAT_EIP_OWN=0 NAT_EIP_STATE=none
 net_st="$(af_stack_status "$AF_STACK_NETWORK")" || exit 1
 NAT_NET_ID=none NAT_NET_UNKNOWN=0
@@ -314,7 +329,8 @@ case "$net_st" in
   "") ;;
   *_IN_PROGRESS)
     NAT_EIP_STATE=unreadable
-    echo "⚠️ $AF_STACK_NETWORK is $net_st: which NAT Elastic IP it ends up with is not settled, so it is left alone" >&2 ;;
+    echo "⚠️ $AF_STACK_NETWORK is $net_st: which NAT Elastic IP it ends up with is not settled, so it is left alone" >&2
+    nat_unrecorded_stop "$net_st" ;;
   *)
     if [ "$NAT_EIP_STATE" = unreadable ]; then :
     elif ! NAT_EIP_ALLOC="$(af_stack_output_strict "$AF_STACK_NETWORK" NatEipAllocationId)"; then
@@ -329,10 +345,14 @@ case "$net_st" in
 esac
 if [ "$NAT_EIP_STATE" != unreadable ] && [ -z "$NAT_EIP_ALLOC" ]; then
   if [ -n "$net_st" ]; then
-    # The stack exists and names no address (an update that moves it has no output while it runs):
-    # an older record's address may not be the one it ends up with, so none is acted on.
+    # The stack exists and names no address: a template that has no such output, or an update that
+    # began after its status was read. An older record's address may not be the one it ends up
+    # with, so none is acted on.
     NAT_EIP_STATE=unreadable
     echo "⚠️ $AF_STACK_NETWORK ($net_st) names no NatEipAllocationId: the NAT Elastic IP is left alone" >&2
+    # The status was read before the output: an update may have begun in between.
+    net_st2="$(af_stack_status "$AF_STACK_NETWORK")" || exit 1
+    nat_unrecorded_stop "$net_st2"
   else
     # Only with the stack gone may the run go on from what the earlier run wrote down. The address
     # it chose to release comes first: the parameter can hold an older one (a capture that was not
