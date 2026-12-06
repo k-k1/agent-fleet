@@ -924,11 +924,13 @@ exit "$rc"'
 if [ -n "$SUBCMD" ]; then
   # The scripts of the kind of deployment this is. ec2-single has no rebuild record to make: its
   # teardown snapshots the data volume and keeps its own record of what it deleted.
-  if [ "$TARGET" = ec2-single ]; then LCD="$AWS_DIR/ec2-single"; lc_files="pause.sh teardown.sh lib.sh"
+  if [ "$TARGET" = ec2-single ]; then LCD="$AWS_DIR/ec2-single"; lc_files="pause.sh teardown.sh"
   else LCD="$ECS"; lc_files="pause.sh teardown.sh capture-env.sh"; fi
   for f in $lc_files; do
-    [ -f "$LCD/$f" ] || die "agent-fleet $VER has no $f; use a newer AF_VERSION"
+    [ -x "$LCD/$f" ] || die "agent-fleet $VER has no executable $f; use a newer AF_VERSION"
   done
+  # Sourced by the ec2-single scripts, never run.
+  [ "$TARGET" != ec2-single ] || [ -r "$LCD/lib.sh" ] || die "agent-fleet $VER has no ec2-single/lib.sh; use a newer AF_VERSION"
   # A bundle from before the NAT Elastic IP choice has no such flags: its teardown.sh stops on an
   # unknown argument. Keeping is what it always did, so the flags are simply not passed; releasing
   # cannot be done by it, and that is said before anything is changed.
@@ -1071,6 +1073,12 @@ if [ -n "$SUBCMD" ]; then
     fi
     printf '%s\n' "$fqdn" > "$TEARDOWN_MARK"
   fi
+  # ec2-single: the scripts address the stack by the ID shown to the user, so a stack of the same
+  # name built meanwhile is refused, and print commands that work in this shell.
+  if [ "$TARGET" = ec2-single ]; then
+    [ "$SUBCMD" != teardown ] || [ "$kind" = gone ] || cmd+=(--stack-id "$(printf '%s' "$sid0" | cut -f2)")
+    AF_AWS_SHOWN="$AWS_SHOWN"; export AF_AWS_SHOWN
+  fi
   [ "$LC_YES" = 0 ] || cmd+=(--yes)
   rc=0
   "${cmd[@]}" </dev/null || rc=$?
@@ -1088,7 +1096,8 @@ if [ -n "$SUBCMD" ]; then
       if [ "$LC_YES" = 1 ]; then
         rm -f "$TEARDOWN_MARK"
         if [ "$TARGET" = ec2-single ]; then
-          say "==> torn down. The rebuild command is printed above; the data is in the snapshot."
+          if [ "$LC_NO_SNAPSHOT" = 1 ]; then say "==> torn down. No snapshot was taken (--no-snapshot)."
+          else say "==> torn down. The rebuild answers and the snapshot are printed above."; fi
         else
           say "==> torn down. What a rebuild needs is recorded in $rec."
           say "    To build it again, run this script without a subcommand (it asks its questions again), or see \"Rebuild from the record in CloudShell\" in guide/operate/aws-ecs/lifecycle.md."

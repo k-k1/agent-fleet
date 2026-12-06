@@ -7,21 +7,24 @@
 #
 # The order matters:
 #
-#  1. Stop Docker Compose and the instance. The snapshot is taken of a volume nothing writes to.
-#  2. Snapshot the data volume and wait for it. A retained volume cannot be attached to a new
-#     stack (the template only builds one from DataSnapshotId), so this snapshot is what a
-#     rebuild starts from (AF_INSTALL_DATA_SNAPSHOT=snap-…). --no-snapshot skips it.
-#  3. Delete the stack: the instance, its root volume, the Elastic IP (a rebuild gets a new
-#     address), the DNS record, the security group and the instance role. The data volume goes
-#     with it when Persistence=delete, and stays when it is retain.
+#  1. Stop Docker Compose and the instance, so the snapshot is of a volume nothing writes to.
+#  2. Snapshot the data volume and wait until it is completed and is of this volume. A retained
+#     volume cannot be attached to a new stack (the template builds one only from DataSnapshotId),
+#     so this snapshot is what a rebuild starts from. --no-snapshot skips it.
+#  3. Delete the stack, addressed by its ID: the instance, its root volume, the Elastic IP (a
+#     rebuild gets a new address), the DNS record, the security group and the instance role. The
+#     data volume goes with it when Persistence=delete and stays when it is retain.
 #  4. --purge-retained: delete the retained data volume. The snapshot stays; it is the rebuild
-#     source, and is deleted by hand (the command is printed).
-#  5. --purge-secrets: delete the SSM parameters under the stack's SsmPrefix. Kept by default, so a
-#     rebuild in the same account reuses the master key.
+#     source.
+#  5. --purge-secrets: delete the SSM parameters that were under /agent-fleet/<stack>/ when the
+#     teardown began. Kept by default, so a rebuild in the same account reuses the master key.
 #
-# What a run learns on the way (the volume, the snapshot, the SSM prefix) is written to a record
-# beside the CLI's state, because the stack's outputs are unreadable once it is gone. A run that
-# was cut off is run again with the same command: it reads what AWS holds now and carries on.
+# A record beside the CLI's state (one file per region and stack, written before anything is
+# changed) holds the stack's ID, the volume, the snapshot and the parameter names, because the
+# stack is unreadable once it is gone. A run that was cut off is run again with the same command.
+# The record is bound to one stack by its ID and one account: a record of another deployment of the
+# same name stops the run, and a snapshot is reused only after delete-stack was issued (until then
+# the volume can still change, so a live stack is snapshotted afresh).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -30,25 +33,28 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
   cat >&2 <<'USAGE'
-usage: teardown.sh --profile <p> --region <r> [--stack <s>] [--yes] [--no-snapshot] [--purge-retained] [--purge-secrets]
+usage: teardown.sh --profile <p> --region <r> [--stack <s>] [--stack-id <id>] [--yes] [--no-snapshot] [--purge-retained] [--purge-secrets]
   --profile         aws cli profile (this is how a deployment is addressed)
   --region          region of the deployment
   --stack           stack name (default af-single)
+  --stack-id        the stack's ID the caller showed its user: another stack of that name stops the run
   --yes             actually delete (without it: the plan only)
   --no-snapshot     do not snapshot the data volume first. With Persistence=delete the data is lost
-  --purge-retained  also delete the data volume that Persistence=retain kept. The snapshot stays
-  --purge-secrets   also delete the SSM parameters under the stack's SsmPrefix (master key, cookie
+  --purge-retained  also delete the data volume that Persistence=retain kept. The snapshot stays.
+                    Refused together with --no-snapshot: that would delete the only copy
+  --purge-secrets   also delete the SSM parameters under /agent-fleet/<stack>/ (master key, cookie
                     secret, IdP client secret). Keep them to rebuild in the same account
 USAGE
 }
 
-PROFILE=""; REGION=""; STACK="af-single"; AF_YES=0; NO_SNAP=0; PURGE_RETAINED=0; PURGE_SECRETS=0
+PROFILE=""; REGION=""; STACK="af-single"; EXPECT_ID=""; AF_YES=0; NO_SNAP=0; PURGE_RETAINED=0; PURGE_SECRETS=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --profile) PROFILE="${2:?--profile needs a value}"; shift ;;
-    --region)  REGION="${2:?--region needs a value}"; shift ;;
-    --stack)   STACK="${2:?--stack needs a value}"; shift ;;
-    --yes)     AF_YES=1 ;;
+    --profile)  PROFILE="${2:?--profile needs a value}"; shift ;;
+    --region)   REGION="${2:?--region needs a value}"; shift ;;
+    --stack)    STACK="${2:?--stack needs a value}"; shift ;;
+    --stack-id) EXPECT_ID="${2:?--stack-id needs a value}"; shift ;;
+    --yes)      AF_YES=1 ;;
     --no-snapshot)    NO_SNAP=1 ;;
     --purge-retained) PURGE_RETAINED=1 ;;
     --purge-secrets)  PURGE_SECRETS=1 ;;
@@ -58,57 +64,81 @@ while [ $# -gt 0 ]; do
   shift
 done
 if [ -z "$PROFILE" ] || [ -z "$REGION" ]; then usage; exit 2; fi
+[ "$NO_SNAP" = 0 ] || [ "$PURGE_RETAINED" = 0 ] \
+  || die_usage "--no-snapshot and --purge-retained together would delete the only copy of the data. Take the snapshot, or delete the volume by hand"
 ec2_init "$PROFILE" "$REGION" "$STACK"
+account="$("${A[@]}" sts get-caller-identity --query Account --output text 2>&1)" || die "the AWS credentials of profile $PROFILE do not work: $account"
 
 REC="${AF_DEPLOY_STATE_DIR:-$HOME/.config/agent-fleet/deploy}/ec2-single.$REGION.$STACK.teardown"
+mkdir -p "$(dirname "$REC")"
+# Two runs of one teardown would mix their records and snapshot twice.
+if command -v flock >/dev/null 2>&1; then
+  exec 8> "$REC.lock"
+  flock -n 8 || die "another teardown of $STACK is running here"
+fi
 # rec_get <key>: a value of the record, empty when there is none.
-rec_get() { [ -r "$REC" ] && sed -n "s/^$1=//p" "$REC" | tail -1 || true; }
-# rec_set <key> <value>: the record is key=value lines, read back with sed and never sourced.
-rec_set() {
-  mkdir -p "$(dirname "$REC")"
-  { [ ! -r "$REC" ] || grep -v "^$1=" "$REC" || true; printf '%s=%s\n' "$1" "$2"; } > "$REC.tmp"
-  mv "$REC.tmp" "$REC"
+rec_get() { if [ -r "$REC" ]; then sed -n "s/^$1=//p" "$REC" | tail -1; fi; }
+# rec_put <key> <value>: the record is key=value lines, read back with sed and never sourced; the
+# new file replaces the old in one rename.
+rec_put() {
+  local t
+  t="$(mktemp "$REC.XXXXXX")"
+  { if [ -r "$REC" ]; then grep -v "^$1=" "$REC" || true; fi; printf '%s=%s\n' "$1" "$2"; } > "$t"
+  mv "$t" "$REC"
 }
+rec_del() { [ ! -r "$REC" ] || rec_put "$1" ""; }
 
-# What is there now. A stack that is gone is carried on only from this script's own record: a
-# record alone proves nothing about what is deleted now, but one this script wrote before it
-# deleted says which volume and which parameters are left from that very deletion.
+# What is there now. A stack that is gone is carried on only from this script's own record, and
+# only for the very stack (ID) and account it was written for.
 while :; do
   st="$(stack_status)"
   [ "$st" = DELETE_IN_PROGRESS ] || break
   say "==> $STACK is being deleted; waiting"; sleep "$POLL"
 done
+rec_stack="$(rec_get stack_id)"
 case "$st" in
   "")
-    [ -r "$REC" ] || die "stack $STACK does not exist in region $REGION, and no teardown of it is waiting to be finished here"
+    { [ -n "$rec_stack" ] && [ "$(rec_get account)" = "$account" ]; } \
+      || die "stack $STACK does not exist in region $REGION, and no teardown of it is waiting to be finished here"
     say "==> $STACK is gone; carrying on with the teardown an earlier run began" ;;
   *_IN_PROGRESS) die "$STACK is $st (a deploy is still going on AWS); run this again once it settles" ;;
 esac
 
 if [ -n "$st" ]; then
+  pin_stack "$EXPECT_ID"
+  require_ec2_single
+  [ -z "$rec_stack" ] || [ "$rec_stack" = "$STACK_ID" ] \
+    || die "$REC belongs to an earlier deployment named $STACK (stack $rec_stack). Remove that file if it is stale, and run this again"
   fqdn="$(stack_param Fqdn)"
   persistence="$(stack_param Persistence)"; persistence="${persistence:-retain}"
   ssm_prefix="$(stack_param SsmPrefix)"
-  vol="$(stack_output DataVolumeId)"
+  vol="$(stack_data_volume)"
   id="$(stack_instance)"
 else
+  STACK_ID="$rec_stack"
   fqdn="$(rec_get fqdn)"; persistence="$(rec_get persistence)"; ssm_prefix="$(rec_get ssm_prefix)"
   vol="$(rec_get volume)"; id=""
+  if [ -n "$vol" ] && ! volume_exists "$vol"; then vol=""; fi
 fi
-snap="$(rec_get snapshot)"
 [ -n "$fqdn" ] || die "no FQDN for $STACK; nothing was changed"
-account="$("${A[@]}" sts get-caller-identity --query Account --output text 2>/dev/null || echo '?')"
-say "==> teardown $fqdn ($STACK) in account $account, region $REGION"
+# Only the parameters the installer wrote for this very stack: anything else under another or a
+# shared path belongs to something this script does not know.
+want_prefix="/agent-fleet/$STACK"
+if [ "$PURGE_SECRETS" = 1 ] && [ -n "$ssm_prefix" ] && [ "$ssm_prefix" != "$want_prefix" ]; then
+  die "SsmPrefix of $STACK is '$ssm_prefix', not $want_prefix; --purge-secrets would delete parameters this deployment may share. Nothing was changed"
+fi
+istate=""; [ -z "$id" ] || istate="$(instance_state "$id")"
+say "==> teardown $fqdn ($STACK, $STACK_ID) in account $account, region $REGION"
 
-# The plan.
 {
   echo "plan:"
-  if [ -n "$st" ]; then
-    [ -z "$id" ] || echo "  1. stop Docker Compose and the instance $id ($(instance_state "$id"))"
-  fi
+  case "$istate" in
+    ""|gone|terminated) echo "  1. no instance to stop" ;;
+    *) echo "  1. stop Docker Compose and the instance $id ($istate)" ;;
+  esac
   if [ -z "$vol" ]; then echo "  2. no data volume to snapshot"
-  elif [ -n "$snap" ]; then echo "  2. the data volume $vol was snapshotted as $snap"
   elif [ "$NO_SNAP" = 1 ]; then echo "  2. no snapshot of $vol (--no-snapshot)"
+  elif [ "$(rec_get deleting)" = "$STACK_ID" ] && [ -n "$(rec_get snapshot)" ]; then echo "  2. the data volume $vol was snapshotted as $(rec_get snapshot)"
   else echo "  2. snapshot the data volume $vol, and wait for it"; fi
   [ -z "$st" ] || echo "  3. delete stack $STACK: the instance, its root volume, the Elastic IP, the DNS record for $fqdn"
   if [ "$persistence" = delete ]; then
@@ -117,42 +147,68 @@ say "==> teardown $fqdn ($STACK) in account $account, region $REGION"
   else echo "  4. the data volume ${vol:-?} is kept (Persistence=retain); it bills until deleted (--purge-retained)"; fi
   if [ "$PURGE_SECRETS" = 1 ]; then echo "  5. delete the SSM parameters under ${ssm_prefix:-(none)} (--purge-secrets)"
   else echo "  5. the SSM parameters under ${ssm_prefix:-(none)} are kept (--purge-secrets deletes them)"; fi
-  if [ "$persistence" = delete ] && [ "$NO_SNAP" = 1 ] && [ -z "$snap" ]; then
+  if [ "$persistence" = delete ] && [ "$NO_SNAP" = 1 ] && [ -n "$vol" ]; then
     echo "  ⚠ Persistence=delete and no snapshot: the data is lost for good"
   fi
   echo "  The Elastic IP goes with the stack: a rebuild is served from a new address."
 } >&2
 if [ "$AF_YES" != 1 ]; then say "(plan only: add --yes to delete)"; exit 0; fi
 
-rec_set fqdn "$fqdn"; rec_set persistence "$persistence"; rec_set ssm_prefix "$ssm_prefix"; rec_set volume "$vol"
+rec_put stack_id "$STACK_ID"; rec_put account "$account"; rec_put fqdn "$fqdn"
+rec_put persistence "$persistence"; rec_put ssm_prefix "$ssm_prefix"; rec_put volume "$vol"
+# The parameters this deployment owns, as they are now.
+if [ "$PURGE_SECRETS" = 1 ] && [ -n "$ssm_prefix" ] && [ -z "$(rec_get ssm_names)" ]; then
+  names="$("${A[@]}" ssm get-parameters-by-path --path "$ssm_prefix" --recursive --query 'Parameters[].Name' --output text)" \
+    || die "cannot list $ssm_prefix; nothing was deleted"
+  rec_put ssm_names "${names//$'\t'/ }"
+fi
 
-# 1-2. Quiet the instance, then snapshot.
-if [ -n "$st" ] && [ -n "$id" ]; then
-  case "$(instance_state "$id")" in terminated|shutting-down) ;; *) pause_instance "$id" ;; esac
-fi
-if [ -n "$vol" ] && [ "$NO_SNAP" = 0 ] && [ -z "$snap" ]; then
-  snap="$("${A[@]}" ec2 create-snapshot --volume-id "$vol" \
-    --description "agent-fleet $STACK final snapshot before teardown" \
-    --tag-specifications "ResourceType=snapshot,Tags=[{Key=Name,Value=agent-fleet-$STACK-final},{Key=agent-fleet:stack,Value=$STACK}]" \
-    --query SnapshotId --output text)" || die "cannot snapshot $vol; nothing was deleted"
-  rec_set snapshot "$snap"
-  say "==> snapshot $snap of $vol started"
-fi
-if [ -n "$snap" ]; then
+# 1. Quiet the instance.
+case "$istate" in
+  ""|gone|terminated) ;;
+  shutting-down) "${A[@]}" ec2 wait instance-terminated --instance-ids "$id" || die "$id did not terminate; run this again" ;;
+  *) pause_instance "$id" ;;
+esac
+
+# 2. The snapshot. One taken before delete-stack was issued is not reused: the volume could have
+# been written to since. After it, the instance is going away and the snapshot is final.
+snap=""
+if [ -n "$vol" ] && [ "$NO_SNAP" = 0 ]; then
+  snap="$(rec_get snapshot)"
+  if [ -z "$snap" ] || [ "$(rec_get deleting)" != "$STACK_ID" ]; then
+    snap="$("${A[@]}" ec2 create-snapshot --volume-id "$vol" \
+      --description "agent-fleet $STACK final snapshot before teardown" \
+      --tag-specifications "ResourceType=snapshot,Tags=[{Key=Name,Value=agent-fleet-$STACK-final},{Key=agent-fleet:stack,Value=$STACK}]" \
+      --query SnapshotId --output text)" || die "cannot snapshot $vol; nothing was deleted"
+    rec_put snapshot "$snap"
+    say "==> snapshot $snap of $vol started"
+  fi
   # `wait` gives up after 10 minutes, and the first snapshot of a large volume can take longer.
   for _ in $(seq 1 12); do
     "${A[@]}" ec2 wait snapshot-completed --snapshot-ids "$snap" 2>/dev/null && break
   done
-  [ "$("${A[@]}" ec2 describe-snapshots --snapshot-ids "$snap" --query 'Snapshots[0].State' --output text)" = completed ] \
-    || die "snapshot $snap is not completed yet; nothing was deleted. Run this again"
+  if row="$("${A[@]}" ec2 describe-snapshots --snapshot-ids "$snap" --query 'Snapshots[0].[State,VolumeId,OwnerId]' --output text 2>&1)"; then
+    read -r sstate svol sowner <<< "$row"
+  else
+    case "$row" in *InvalidSnapshot.NotFound*) sstate=missing svol="" sowner="" ;; *) die "cannot read snapshot $snap: $row" ;; esac
+  fi
+  case "$sstate" in
+    completed) ;;
+    pending) die "snapshot $snap is still $sstate; nothing was deleted. Run this again" ;;
+    *) rec_put snapshot ""; die "snapshot $snap is $sstate; nothing was deleted. Run this again to take a new one" ;;
+  esac
+  if [ "$svol" != "$vol" ] || [ "$sowner" != "$account" ]; then
+    rec_put snapshot ""; die "snapshot $snap is not of $vol in account $account; nothing was deleted. Run this again to take a new one"
+  fi
   say "==> snapshot $snap is completed"
 fi
+rec_put deleting "$STACK_ID"
 
-# 3. The stack.
+# 3. The stack, by its ID.
 if [ -n "$st" ]; then
   say "==> deleting stack $STACK"
-  "${A[@]}" cloudformation delete-stack --stack-name "$STACK" || die "cannot delete $STACK"
-  "${A[@]}" cloudformation wait stack-delete-complete --stack-name "$STACK" \
+  "${A[@]}" cloudformation delete-stack --stack-name "$SREF" || die "cannot delete $STACK"
+  "${A[@]}" cloudformation wait stack-delete-complete --stack-name "$SREF" \
     || die "the deletion of $STACK did not complete (the CloudFormation console has the failed resource). Run this again"
   say "==> stack $STACK deleted"
 fi
@@ -165,26 +221,31 @@ if [ "$persistence" = retain ] && [ "$PURGE_RETAINED" = 1 ] && [ -n "$vol" ]; th
   fi
 fi
 
-# 5. The secrets.
+# 5. The secrets, only the ones listed when the teardown began.
 if [ "$PURGE_SECRETS" = 1 ]; then
-  case "$ssm_prefix" in
-    /agent-fleet/?*)
-      names="$("${A[@]}" ssm get-parameters-by-path --path "$ssm_prefix" --recursive --query 'Parameters[].Name' --output text)" \
-        || die "cannot list $ssm_prefix"
-      # shellcheck disable=SC2086
-      set -- $names
-      while [ $# -gt 0 ]; do
-        batch=("${@:1:10}"); shift "$(( $# < 10 ? $# : 10 ))"
-        "${A[@]}" ssm delete-parameters --names "${batch[@]}" >/dev/null || die "cannot delete parameters under $ssm_prefix"
-      done
-      say "==> parameters under $ssm_prefix deleted" ;;
-    *) say "==> SsmPrefix '$ssm_prefix' is not under /agent-fleet/; the parameters are left alone" ;;
-  esac
+  names="$(rec_get ssm_names)"
+  if [ -z "$names" ]; then say "==> no parameters under ${ssm_prefix:-(none)} to delete"
+  else
+    # shellcheck disable=SC2086
+    set -- $names
+    for n in "$@"; do case "$n" in "$want_prefix"/*) ;; *) die "'$n' is not under $want_prefix; no parameter was deleted" ;; esac; done
+    while [ $# -gt 0 ]; do
+      batch=("${@:1:10}"); shift "$(( $# < 10 ? $# : 10 ))"
+      "${A[@]}" ssm delete-parameters --names "${batch[@]}" >/dev/null || die "cannot delete parameters under $ssm_prefix"
+    done
+    say "==> parameters under $ssm_prefix deleted"
+  fi
 fi
 
-rm -f "$REC"
+rm -f "$REC" "$REC.lock"
 say "==> torn down."
 if [ -n "$snap" ]; then
-  say "    Rebuild from the data: AF_INSTALL_TARGET=ec2-single AF_INSTALL_STACK_PREFIX=$STACK AF_INSTALL_FQDN=$fqdn AF_INSTALL_DATA_SNAPSHOT=$snap, run the installer."
-  say "    Delete the snapshot when it is no longer needed: ${A[*]} ec2 delete-snapshot --snapshot-id $snap"
+  say "    The data is in snapshot $snap. To rebuild from it, run the installer (AF_INSTALL_TARGET=ec2-single) with:"
+  say "      AF_INSTALL_STACK_PREFIX=$STACK"
+  say "      AF_INSTALL_FQDN=$fqdn"
+  say "      AF_INSTALL_DATA_SNAPSHOT=$snap"
+  say "    and the sign-in answers (guide: Restore from a snapshot of the data volume)."
+  say "    Delete the snapshot when it is no longer needed: $AWS_SHOWN ec2 delete-snapshot --snapshot-id $snap"
+elif [ "$NO_SNAP" = 1 ]; then
+  say "    No snapshot was taken (--no-snapshot)."
 fi

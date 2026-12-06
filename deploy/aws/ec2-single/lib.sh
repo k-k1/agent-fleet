@@ -1,65 +1,105 @@
 # shellcheck shell=bash
+# shellcheck disable=SC2034,SC2016 # variables are read by the sourcing scripts; the remote script and the JSON are single-quoted on purpose
 # Shared helpers of pause.sh and teardown.sh (sourced, never run). They address one ec2-single
 # stack by profile, region and stack name, as the ECS scripts do, and read everything else from
-# the stack, so a run needs no record of its own.
+# the stack, so a run needs no record of its own beyond what teardown.sh writes.
 
 say() { printf '%s\n' "$*" >&2; }
 die() { echo "ERROR: $*" >&2; exit 1; }
 die_usage() { echo "ERROR: $*" >&2; exit 2; }
 
-# ec2_init <profile> <region> <stack>: sets A, the aws command every call goes through.
+# ec2_init <profile> <region> <stack>: sets A, the aws command every call goes through. SREF is
+# what stack calls address: the name until pin_stack replaces it with the stack's ID, after which
+# a stack of the same name built meanwhile is never read or deleted by mistake.
 ec2_init() {
   PROFILE="$1" REGION="$2" STACK="$3"
   command -v aws >/dev/null 2>&1 || die "aws is not installed"
   A=(aws --profile "$PROFILE" --region "$REGION")
+  SREF="$STACK" STACK_ID=""
   POLL="${AF_EC2_POLL_SEC:-10}"
+  # What to print for a command the user runs in their own shell (the installer sets it, with
+  # the config files of the CloudShell profile).
+  AWS_SHOWN="${AF_AWS_SHOWN:-aws --profile $PROFILE --region $REGION}"
 }
 
-# stack_status: its status, nothing when it does not exist. Only CloudFormation's "does not exist"
-# means absent; any other failure stops, because a throttled read taken for "no stack" would
-# report a live deployment as gone.
+# stack_status: its status, nothing when it does not exist or is DELETE_COMPLETE. Only
+# CloudFormation's "does not exist" means absent; any other failure stops, because a throttled
+# read taken for "no stack" would report a live deployment as gone.
 stack_status() {
   local out
-  if out="$("${A[@]}" cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].StackStatus' --output text 2>&1)"; then
-    printf '%s' "$out"
+  if out="$("${A[@]}" cloudformation describe-stacks --stack-name "$SREF" --query 'Stacks[0].StackStatus' --output text 2>&1)"; then
+    [ "$out" = DELETE_COMPLETE ] || printf '%s' "$out"
   else
     case "$out" in *ValidationError*"does not exist"*) ;; *) die "cannot read stack $STACK: $out" ;; esac
   fi
+}
+# pin_stack [expected-id]: from here on every stack call goes to this very stack. An expected ID
+# (the one the caller was shown) that is not the stack's stops the run.
+pin_stack() {
+  local out
+  out="$("${A[@]}" cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].StackId' --output text 2>&1)" \
+    || die "cannot read the ID of stack $STACK: $out"
+  [ -z "${1:-}" ] || [ "$1" = "$out" ] || die "$STACK is not the stack that was shown (it was replaced meanwhile); nothing was changed. Run this again to see the new plan"
+  STACK_ID="$out" SREF="$out"
 }
 # stack_param <key>: a parameter's value; empty when the stack has none (a manual stack leaves
 # several empty).
 stack_param() {
   local out
-  out="$("${A[@]}" cloudformation describe-stacks --stack-name "$STACK" \
+  out="$("${A[@]}" cloudformation describe-stacks --stack-name "$SREF" \
     --query "Stacks[0].Parameters[?ParameterKey=='$1'].ParameterValue" --output text 2>&1)" \
     || die "cannot read $1 of stack $STACK: $out"
   case "$out" in None) out="" ;; esac
   printf '%s' "$out"
 }
-stack_output() {
-  local out
-  out="$("${A[@]}" cloudformation describe-stacks --stack-name "$STACK" \
-    --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text 2>&1)" \
-    || die "cannot read output $1 of stack $STACK: $out"
-  case "$out" in None) out="" ;; esac
-  printf '%s' "$out"
+# require_ec2_single: the stack is one of this template's. The names are the template's own
+# parameters, which a stack has from its first moment (its resources may not exist yet), and no
+# other stack of the deployment has them: an ECS stack named by mistake is refused here.
+require_ec2_single() {
+  local keys k
+  keys="$("${A[@]}" cloudformation describe-stacks --stack-name "$SREF" --query 'Stacks[0].Parameters[].ParameterKey' --output text 2>&1)" \
+    || die "cannot read the parameters of stack $STACK: $keys"
+  for k in Persistence DataVolumeSizeGb LatestUbuntuAmi SsmPrefix; do
+    case " ${keys//$'\t'/ } " in *" $k "*) ;; *) die "stack $STACK is not an ec2-single stack (it has no $k parameter); nothing was changed" ;; esac
+  done
 }
-# stack_instance: the instance's ID, empty when the stack has none (a create that rolled back).
-stack_instance() {
+# stack_resource <logical id>: its physical ID, empty when the stack has no such resource yet.
+stack_resource() {
   local out
-  if out="$("${A[@]}" cloudformation describe-stack-resource --stack-name "$STACK" --logical-resource-id Instance \
+  if out="$("${A[@]}" cloudformation describe-stack-resource --stack-name "$SREF" --logical-resource-id "$1" \
         --query StackResourceDetail.PhysicalResourceId --output text 2>&1)"; then
-    case "$out" in i-*) printf '%s' "$out" ;; esac
+    case "$out" in None) ;; *) printf '%s' "$out" ;; esac
   else
-    case "$out" in *ValidationError*) ;; *) die "cannot read the instance of $STACK: $out" ;; esac
+    case "$out" in *ValidationError*) ;; *) die "cannot read $1 of $STACK: $out" ;; esac
   fi
 }
-# instance_state <id>: pending, running, stopping, stopped, shutting-down or terminated.
+stack_instance() { local o; o="$(stack_resource Instance)"; case "$o" in i-*) printf '%s' "$o" ;; esac; }
+# stack_data_volume: the data volume's ID when EC2 has it (the stack's outputs are not enough: a
+# create that failed late has the volume and no outputs, and a deleted one has the ID and no
+# volume).
+stack_data_volume() {
+  local o
+  o="$(stack_resource DataVolume)"
+  case "$o" in vol-*) if volume_exists "$o"; then printf '%s' "$o"; fi ;; esac
+}
+# volume_exists <id>: whether EC2 has it. "Not found" is an answer; any other failure stops.
+volume_exists() {
+  local out
+  if out="$("${A[@]}" ec2 describe-volumes --volume-ids "$1" --query 'Volumes[0].VolumeId' --output text 2>&1)"; then
+    [ "$out" = "$1" ]
+  else
+    case "$out" in *InvalidVolume.NotFound*) return 1 ;; *) die "cannot read volume $1: $out" ;; esac
+  fi
+}
+# instance_state <id>: pending, running, stopping, stopped, shutting-down or terminated; gone
+# when EC2 no longer knows it (a terminated instance is forgotten after about an hour).
 instance_state() {
   local out
-  out="$("${A[@]}" ec2 describe-instances --instance-ids "$1" --query 'Reservations[0].Instances[0].State.Name' --output text 2>&1)" \
-    || die "cannot read the state of $1: $out"
-  printf '%s' "$out"
+  if out="$("${A[@]}" ec2 describe-instances --instance-ids "$1" --query 'Reservations[0].Instances[0].State.Name' --output text 2>&1)"; then
+    printf '%s' "$out"
+  else
+    case "$out" in *InvalidInstanceID.NotFound*) printf gone ;; *) die "cannot read the state of $1: $out" ;; esac
+  fi
 }
 
 # require_settled_stack: the stack is there and settled; prints its status. A deploy still going
@@ -74,33 +114,93 @@ require_settled_stack() {
   printf '%s' "$st"
 }
 
-# stop_compose <instance>: ask the Control Plane and everything beside it to stop before the
-# instance does. Best effort: the OS shutdown stops the containers too, but a database that is
-# told to stop has its writes finished first, and a stop that took longer than the shutdown's
-# grace period is not left to chance. A failure is a warning, not a reason to leave the instance
-# running: the caller asked for it to stop.
-stop_compose() {
-  local id="$1" ping cid res st code
-  ping="$("${A[@]}" ssm describe-instance-information --filters "Key=InstanceIds,Values=$id" \
-    --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null || true)"
-  if [ "$ping" != Online ]; then
-    say "==> the SSM agent on $id is not online; stopping the instance without stopping Docker Compose first"
-    return 0
+# console_healthy <url>: the Console answers 200 and ok, as the installer's own check does. A
+# file:// URL (testing) has no status.
+console_healthy() {
+  local body code
+  body="$(curl -sS --max-time 10 -w '\n%{http_code}' "$1" 2>/dev/null)" || return 1
+  code="${body##*$'\n'}"; body="$(printf '%s' "${body%$'\n'*}")"
+  case "$1" in file://*) code=200 ;; esac
+  [ "$code" = 200 ] && [ "$body" = ok ]
+}
+
+# The script that runs on the instance. It enters the deployment the way the installer's helper
+# does (the real directory: compose names the project after it, and through the link it would be
+# "current"), keeps the compose files the stack was started with, and takes the host's installer
+# lock so it never runs beside an upgrade.
+REMOTE_COMPOSE='set -u
+exec 9>/run/agent-fleet-installer.lock
+flock -n 9 || { echo "another installer command is running on this host"; exit 7; }
+[ -f /srv/agent-fleet/current/.env ] || { echo "no deployment at /srv/agent-fleet/current"; exit 4; }
+cd -P /srv/agent-fleet/current
+q="$(printf "\047")"
+envv() {
+  local v
+  v="$(sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1=//p" .env | tail -n 1)"
+  v="${v#"${v%%[![:space:]]*}"}"
+  case "$v" in
+    \"*\"*) v="${v#\"}"; v="${v%%\"*}" ;;
+    "$q"*"$q"*) v="${v#"$q"}"; v="${v%%"$q"*}" ;;
+    *) v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}" ;;
+  esac
+  printf "%s" "$v"
+}
+if [ -z "${COMPOSE_FILE:-}" ] && [ -z "$(envv COMPOSE_FILE)" ]; then
+  id="$(docker compose ps -a -q cp 2>/dev/null | head -1)"
+  if [ -n "$id" ]; then
+    cf="$(docker inspect -f "{{ index .Config.Labels \"com.docker.compose.project.config_files\" }}" "$id")" || exit 1
+    case "$cf" in *,*) COMPOSE_FILE="${cf//,/:}"; export COMPOSE_FILE ;; esac
   fi
+fi
+case "$MODE" in
+  stop) docker compose stop -t 120 </dev/null ;;
+  start) docker compose up -d </dev/null ;;
+esac'
+
+# run_compose <instance> <stop|start>: run it on the instance and wait. Sets RUN_RC; the output
+# goes to the terminal. Returns 0 when the command ran to its end (check RUN_RC), 1 when it could
+# not be sent or did not end in time.
+run_compose() {
+  local id="$1" b64 d cid res st="" code=""
+  b64="$(printf 'MODE=%q\n%s\n' "$2" "$REMOTE_COMPOSE" | base64 -w0)"
+  d="$(mktemp -d)"
+  printf '{"commands":["f=$(mktemp /root/af-compose.XXXXXX) && echo %s | base64 -d > $f && bash $f; rc=$?; rm -f $f; exit $rc"],"executionTimeout":["900"]}' "$b64" > "$d/p.json"
   cid="$("${A[@]}" ssm send-command --instance-ids "$id" --document-name AWS-RunShellScript \
-    --comment "agent-fleet pause" \
-    --parameters '{"commands":["cd /srv/agent-fleet/current && docker compose stop -t 120"],"executionTimeout":["600"]}' \
-    --query Command.CommandId --output text 2>&1)" || { say "==> cannot send the stop command to $id ($cid); stopping the instance anyway"; return 0; }
-  say "==> stopping Docker Compose on $id (Run Command $cid)"
-  st=""
-  for _ in $(seq 1 120); do
+    --comment "agent-fleet compose-$2" --parameters "file://$d/p.json" --query Command.CommandId --output text 2>&1)" \
+    || { rm -rf "$d"; say "==> cannot send the $2 command to $id: $cid"; return 1; }
+  rm -rf "$d"
+  say "==> docker compose $2 on $id (Run Command $cid)"
+  for _ in $(seq 1 180); do
     sleep "$POLL"
     res="$("${A[@]}" ssm get-command-invocation --command-id "$cid" --instance-id "$id" \
       --query '[Status,ResponseCode]' --output text 2>/dev/null)" || continue
     read -r st code <<< "$res"
     case "$st" in Pending|InProgress|Delayed) ;; *) break ;; esac
   done
-  [ "$st" = Success ] || say "==> Docker Compose did not report a clean stop (${st:-no answer}, exit ${code:-?}); the instance is stopped anyway"
+  case "$st" in Pending|InProgress|Delayed|"") say "==> the $2 command $cid has not ended; follow it in the Systems Manager console"; return 1 ;; esac
+  RUN_RC="$code"; [ "$st" = Success ] || [ "$RUN_RC" != 0 ] || RUN_RC=1
+  "${A[@]}" ssm get-command-invocation --command-id "$cid" --instance-id "$id" \
+    --query StandardOutputContent --output text 2>/dev/null >&2 || true
+  return 0
+}
+
+# stop_compose <instance>: stop Compose before the instance does, so a database that is told to
+# stop finishes its writes. A host busy with an upgrade (exit 7) stops the run. Any other failure
+# is a warning, not a reason to leave the instance running: the caller asked for it to stop.
+stop_compose() {
+  local id="$1" ping
+  ping="$("${A[@]}" ssm describe-instance-information --filters "Key=InstanceIds,Values=$id" \
+    --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null || true)"
+  if [ "$ping" != Online ]; then
+    say "==> the SSM agent on $id is not online; stopping the instance without stopping Docker Compose first"
+    return 0
+  fi
+  if run_compose "$id" stop; then
+    [ "${RUN_RC:-0}" != 7 ] || die "another installer command (an upgrade?) is running on $id; nothing was stopped. Run this again once it has ended"
+    [ "${RUN_RC:-0}" = 0 ] || say "==> Docker Compose did not stop cleanly (exit $RUN_RC); the instance is stopped anyway"
+  else
+    say "==> Docker Compose was not confirmed stopped; the instance is stopped anyway"
+  fi
 }
 
 # pause_instance <id>: Compose, then the instance, until it is stopped. Idempotent: a stopped

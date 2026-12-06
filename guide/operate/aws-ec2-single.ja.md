@@ -86,7 +86,7 @@ CloudShell セッションが終了した場合は、同じコマンドを再実
 
 ### AWS CloudShell から一時停止・再開・撤去する
 
-スタックを構築したインストーラーで、一時停止、再開、撤去もできます（`ec2-single/pause.sh` を含むリリースから。それ以前のリリースは拒否します）。同じリリースをダウンロードし、バンドルの `ec2-single/pause.sh` と `ec2-single/teardown.sh` を実行します。何かを変更する前にアカウントとリージョンを表示します。対象は `AF_INSTALL_TARGET=ec2-single` と `AF_INSTALL_STACK_PREFIX=<stack>`（既定は `af-single`）で指定します。
+スタックを構築したインストーラーで、一時停止、再開、撤去もできます（`ec2-single/pause.sh` を含むリリースから。それ以前のリリースは拒否します）。同じリリースをダウンロードし、バンドルの `ec2-single/pause.sh` と `ec2-single/teardown.sh` を実行します。何かを変更する前にアカウントとリージョンを表示します。対象は `AF_INSTALL_TARGET=ec2-single` と `AF_INSTALL_STACK_PREFIX=<stack>`（デフォルトは `af-single`）で指定します。
 
 ```bash
 export AF_INSTALL_TARGET=ec2-single
@@ -105,9 +105,12 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 
 - **一時停止で節約できるのはインスタンスの計算料金だけです。** ルートボリューム、データボリューム、Elastic IP（パブリック IPv4）の料金は続きます。Console は同じアドレスで戻ります。これらも不要なら撤去してください。
 - **撤去するとスタックの Elastic IP も削除されます。** 再構築では新しいアドレスになり、DNS レコードも書き直されます。スナップショットが再構築の元です。`AF_INSTALL_DATA_SNAPSHOT=snap-…` を指定して構築します（[データボリュームのスナップショットから復元する](#データボリュームのスナップショットから復元する)）。`--no-snapshot` で省略できますが、`Persistence=delete` ではデータが失われます。計画にもそう表示されます。
-- `--purge-retained` は、`Persistence=retain` が残したデータボリュームも削除します。スナップショットは残り、削除するコマンドを表示します。`--purge-secrets` はスタックの `SsmPrefix` 配下の SSM パラメーターを削除します。指定しなければ残るので、同じアカウントでの再構築はマスターキーを再利用します。
-- 端末がある撤去は、FQDN の入力を求めます。端末がなければ `--yes` だけで確定します。AWS の ID には、構築に必要な権限に加えて `ec2:StopInstances`、`ec2:StartInstances`、`ec2:CreateSnapshot`、`ec2:DeleteVolume` が必要です。
-- CloudShell のセッションが切れたら、同じコマンドをもう一度実行します。どちらのスクリプトも AWS の現在の状態を読んで続きから進みます。撤去は、完了するまでボリューム、スナップショット、SSM プレフィックスの記録を `~/.config/agent-fleet/deploy/` に残します。
+- `--purge-retained` は、`Persistence=retain` が残したデータボリュームも削除します。スナップショットは残り、削除するコマンドを表示します。唯一のコピーを消すことになるので、`--no-snapshot` との併用は拒否されます。`--purge-secrets` は、撤去を始めた時点で `/agent-fleet/<stack>/` 配下にあった SSM パラメーターを削除します。`SsmPrefix` がそれ以外のスタックは拒否されます。指定しなければ残るので、同じアカウントでの再構築はマスターキーを再利用します。
+- 端末がある撤去は、FQDN の入力を求めます。端末がなければ `--yes` だけで確定します。表示したスタックだけを（スタック ID で）削除し、このテンプレートから作ったスタックだけが対象です。同じ名前で作り直されたスタックや、間違えて指定した ECS のスタックは拒否されます。
+- AWS の ID には、構築に必要な権限に加えて、`ssm:SendCommand`、`ssm:GetCommandInvocation`、`ec2:StopInstances`、`ec2:StartInstances`、`ec2:DescribeVolumes`、`ec2:CreateSnapshot`、`ec2:DescribeSnapshots`、スナップショットへの `ec2:CreateTags`、`cloudformation:DeleteStack` が必要です。
+- `--purge-retained` には `ec2:DeleteVolume`、`--purge-secrets` には `ssm:GetParametersByPath` と `ssm:DeleteParameters` も必要です。
+- CloudShell のセッションが切れたら、同じコマンドをもう一度実行します。どちらのスクリプトも AWS の現在の状態を読んで続きから進みます。撤去は、完了するまで記録（スタック ID、ボリューム、スナップショット、パラメーター名）を `~/.config/agent-fleet/deploy/` に、インストーラーは目印を `~/agent-fleet-ecs/state/` に残します。同じ名前の別のデプロイメントの記録があれば実行は止まります。スタックの削除を始める前に取ったスナップショットは再利用せず、取り直します。
+- スタックが消えた後に CloudShell のホームが回収された場合、残るのは `--purge-retained` と `--purge-secrets` の手作業だけです（[保持されたデータとシークレットを削除する](#保持したデータボリュームとシークレットを削除する)）。
 - `pause --fast`、`--keep-db`、`--keep-nat` と NAT の Elastic IP のオプションは ECS 用で、ここでは拒否されます。
 
 ### 接続と非対話型インストール

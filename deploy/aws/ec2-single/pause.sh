@@ -57,6 +57,8 @@ case "$st" in
   CREATE_COMPLETE|UPDATE_COMPLETE|UPDATE_ROLLBACK_COMPLETE) ;;
   *) die "$STACK is $st; there is nothing to pause" ;;
 esac
+pin_stack ""
+require_ec2_single
 id="$(stack_instance)"
 [ -n "$id" ] || die "$STACK has no instance"
 fqdn="$(stack_param Fqdn)"
@@ -69,6 +71,16 @@ billing() {
 Still billed while stopped: the root volume, the data volume and the Elastic IP (public IPv4).
 Billed only while running: the instance. For none of it, tear the deployment down.
 BILL
+}
+url="${AF_HEALTH_URL:-https://$fqdn/healthz}"
+# wait_console <tries>: until the Console answers ok on its public name.
+wait_console() {
+  local _
+  for _ in $(seq 1 "$1"); do
+    ! console_healthy "$url" || return 0
+    sleep "$POLL"
+  done
+  return 1
 }
 
 case "$MODE" in
@@ -84,24 +96,26 @@ case "$MODE" in
     billing
     if [ "$AF_YES" != 1 ]; then say "(plan only: add --yes to pause)"; exit 0; fi
     pause_instance "$id"
-    say "==> paused. Resume with: pause.sh --profile $PROFILE --region $REGION --stack $STACK --up" ;;
+    say "==> paused. Bring it back by running the installer with resume (AF_INSTALL_TARGET=ec2-single)." ;;
   up)
     case "$state" in
       stopped)
         say "==> starting $id"
         "${A[@]}" ec2 start-instances --instance-ids "$id" >/dev/null || die "cannot start $id"
         "${A[@]}" ec2 wait instance-running --instance-ids "$id" || die "$id did not reach running; run this again" ;;
-      running) say "==> $id is already running" ;;
+      running)
+        # A pause cut off after Compose stopped and before the instance did leaves this: running,
+        # and no Console. Say so, and start Compose again.
+        say "==> $id is already running"
+        if ! wait_console 3; then
+          say "==> the Console does not answer; starting Docker Compose again"
+          run_compose "$id" start && [ "${RUN_RC:-1}" = 0 ] || die "Docker Compose did not start on $id (Run Command exit ${RUN_RC:-?}); look at it: $AWS_SHOWN ssm start-session --target $id"
+        fi ;;
       stopping) die "$id is still stopping; run this again once it is stopped" ;;
       pending) ;;
       *) die "$id is $state; cannot resume" ;;
     esac
-    url="${AF_HEALTH_URL:-https://$fqdn/healthz}"
     say "==> waiting for $url (the boot service mounts the data volume and starts Compose)"
-    for _ in $(seq 1 "${AF_EC2_HEALTH_TRIES:-90}"); do
-      body="$(curl -sS --max-time 10 "$url" 2>/dev/null || true)"
-      if [ "$body" = ok ]; then say "==> resumed: https://$fqdn"; exit 0; fi
-      sleep "$POLL"
-    done
-    die "https://$fqdn/healthz does not answer ok yet. Look at the instance: aws ssm start-session --target $id, then sudo journalctl -u agent-fleet-boot" ;;
+    if wait_console "${AF_EC2_HEALTH_TRIES:-90}"; then say "==> resumed: https://$fqdn"; exit 0; fi
+    die "https://$fqdn/healthz does not answer ok yet. Look at the instance: $AWS_SHOWN ssm start-session --target $id, then sudo journalctl -u agent-fleet-boot" ;;
 esac

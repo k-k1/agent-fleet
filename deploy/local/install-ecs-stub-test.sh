@@ -140,21 +140,23 @@ case "$args" in
   *"configure get cli_history"*) [ "${STUB_CLI_HISTORY:-0}" = 1 ] && echo enabled; exit 0 ;;
   *"configure get region"*) [ -z "${STUB_PROFILE_REGION:-}" ] || echo "$STUB_PROFILE_REGION"; exit 0 ;;
   *"configure set"*) exit 0 ;;
+  *"get-caller-identity --query Account"*) echo 123456789012 ;;
   *"sts get-caller-identity"*) echo "cfg=${AWS_CONFIG_FILE:-} creds=${AWS_SHARED_CREDENTIALS_FILE:-}" >> "$STUB_LOG"
     printf '123456789012\tarn:aws:sts::123456789012:assumed-role/x/y\n' ;;
   # ec2-single, stack afs: it exists when $STUB_STATE/ec2 holds its status. The instance's data
   # volume is $STUB_STATE/srv, its Control Plane's image tag $STUB_STATE/cp-tag, its /healthz on
   # the host $STUB_STATE/cp-health and the public one (AF_HEALTH_URL) $STUB_STATE/public-health:
   # STUB_PUBLIC_DOWN=1 keeps the public one down (the proxy does not start).
-  *"cloudformation describe-stacks --stack-name afs "*)
+  *"cloudformation describe-stacks --stack-name afs "*|*"cloudformation describe-stacks --stack-name arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/"*)
     [ -s "$STUB_STATE/ec2" ] || { echo "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id afs does not exist" >&2; exit 254; }
     case "$args" in
-      *StackStatus*) cat "$STUB_STATE/ec2" ;;
+      # STUB_NOT_EC2=1: the stack has none of this template's parameters (an ECS stack).
+      *"Parameters[].ParameterKey"*) if [ "${STUB_NOT_EC2:-0}" = 1 ]; then printf 'ImageTag\tFqdn\n'; else printf 'Persistence\tDataVolumeSizeGb\tLatestUbuntuAmi\tSsmPrefix\tFqdn\n'; fi ;;
+      *StackStatus*) case "$args" in *StackId*) printf '%s\tarn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/e1\tNone\n' "$(cat "$STUB_STATE/ec2")" ;; *) cat "$STUB_STATE/ec2" ;; esac ;;
       *StackId*) echo "arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/e1" ;;
       *"'Fqdn'"*) echo afs.example.test ;;
       *"'Persistence'"*) echo "${STUB_PERSISTENCE:-retain}" ;;
-      *"'SsmPrefix'"*) echo /agent-fleet/afs ;;
-      *"'DataVolumeId'"*) echo vol-0data ;;
+      *"'SsmPrefix'"*) echo "${STUB_SSM_PREFIX:-/agent-fleet/afs}" ;;
       *"'DataSnapshotId'"*) cat "$STUB_STATE/snap" 2>/dev/null || true ;;
       *"'ClientSecretName'"*) sed -n 's/.*"ParameterKey":"ClientSecretName","ParameterValue":"\([^"]*\)".*/\1/p' "$STUB_STATE/ec2-params.json" ;;
     esac ;;
@@ -186,22 +188,28 @@ case "$args" in
   *"cloudformation wait stack-create-complete --stack-name afs"*) ;;
   # The ec2-single lifecycle: the instance's state is $STUB_STATE/inst-state (running by default),
   # the stack goes when it is deleted, and every call that changes something is in the log.
-  *"cloudformation delete-stack --stack-name afs"*) rm -f "$STUB_STATE/ec2" ;;
-  *"cloudformation wait stack-delete-complete --stack-name afs"*) ;;
+  *"cloudformation delete-stack --stack-name arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/"*) rm -f "$STUB_STATE/ec2" ;;
+  *"cloudformation wait stack-delete-complete --stack-name arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/"*) ;;
+  *"ec2 describe-volumes --volume-ids vol-0data"*)
+    if [ -e "$STUB_STATE/vol-gone" ]; then echo "An error occurred (InvalidVolume.NotFound) when calling the DescribeVolumes operation: The volume 'vol-0data' does not exist." >&2; exit 254; fi
+    echo vol-0data ;;
   *"ec2 describe-instances --instance-ids i-0abc"*) cat "$STUB_STATE/inst-state" 2>/dev/null || echo running ;;
   *"ec2 stop-instances"*) echo stopped > "$STUB_STATE/inst-state" ;;
   *"ec2 start-instances"*) echo running > "$STUB_STATE/inst-state"; [ "${STUB_NO_START_HEALTH:-0}" = 1 ] || echo ok > "$STUB_STATE/public-health" ;;
   *"ec2 wait instance-stopped"*|*"ec2 wait instance-running"*|*"ec2 wait snapshot-completed"*) ;;
   *"ec2 create-snapshot"*) echo snap-0final ;;
-  *"ec2 describe-snapshots --snapshot-ids snap-0final"*) echo completed ;;
+  # STUB_SNAP_STATE: pending | error | completed (default); STUB_SNAP_VOL: the volume it says it is of.
+  *"ec2 describe-snapshots --snapshot-ids snap-0final"*) printf '%s\t%s\t123456789012\n' "${STUB_SNAP_STATE:-completed}" "${STUB_SNAP_VOL:-vol-0data}" ;;
   *"ec2 delete-volume"*) ;;
-  *"ssm send-command"*"docker compose stop"*) echo cmd-stop ;;
-  *"ssm get-command-invocation --command-id cmd-stop"*) printf 'Success\t0\n' ;;
+  *"ssm send-command"*"agent-fleet compose-stop"*) echo cmd-stop ;;
+  *"ssm send-command"*"agent-fleet compose-start"*) echo ok > "$STUB_STATE/public-health"; echo cmd-start ;;
+  *"ssm get-command-invocation --command-id cmd-stop"*|*"ssm get-command-invocation --command-id cmd-start"*) printf 'Success\t0\n' ;;
   *"ssm get-parameters-by-path"*)
     for f in "$STUB_STATE"/ssm_agent-fleet_afs_*; do [ -e "$f" ] || continue; n="${f##*/ssm_agent-fleet_afs_}"; printf '/agent-fleet/afs/%s\t' "$n"; done; echo ;;
   *"ssm delete-parameters --names"*)
     n="${args#*--names }"; for x in $n; do rm -f "$STUB_STATE/ssm${x//\//_}"; done ;;
-  *"cloudformation describe-stack-resource --stack-name afs "*) echo i-0abc ;;
+  *"cloudformation describe-stack-resource --stack-name afs "*|*"cloudformation describe-stack-resource --stack-name arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/"*)
+    case "$args" in *"--logical-resource-id DataVolume"*) echo vol-0data ;; *) echo i-0abc ;; esac ;;
   *"route53 get-hosted-zone"*) if [ "${STUB_ZONE_PRIVATE:-0}" = 1 ]; then printf 'example.test.\tTrue\n'; else printf 'example.test.\tFalse\n'; fi ;;
   # STUB_RECORD: the first record at or after the FQDN, as name<TAB>type.
   *"route53 list-resource-record-sets"*) printf '%s\n' "${STUB_RECORD:-zz.example.test.	A}" ;;
@@ -1515,10 +1523,10 @@ e2rc p0 1 "does not exist" pause
 up4
 e2 p1 pause || { cat "$W/out.p1"; fail "the ec2-single pause plan failed"; }
 grep -q "plan only: add --yes to pause" "$W/out.p1" || fail "the pause plan did not say it changed nothing"
-hasnt "ec2 stop-instances"; hasnt "docker compose stop"
+hasnt "ec2 stop-instances"; hasnt "agent-fleet compose-stop"
 # pause --yes: Compose first, then the instance; the stack is not touched.
 e2 p2 pause --yes || { cat "$W/out.p2"; fail "the ec2-single pause failed"; }
-c="$(grep -n 'docker compose stop' "$LOG" | head -1 | cut -d: -f1)"; d="$(grep -n 'ec2 stop-instances' "$LOG" | head -1 | cut -d: -f1)"
+c="$(grep -n 'agent-fleet compose-stop' "$LOG" | head -1 | cut -d: -f1)"; d="$(grep -n 'ec2 stop-instances' "$LOG" | head -1 | cut -d: -f1)"
 { [ -n "$c" ] && [ -n "$d" ] && [ "$c" -lt "$d" ]; } || fail "the instance was stopped before Compose (compose line '$c', stop line '$d')"
 hasnt "cloudformation update-stack"; hasnt "cloudformation delete-stack"
 [ "$(cat "$S4/inst-state")" = stopped ] || fail "the instance is not stopped"
@@ -1563,14 +1571,57 @@ e2 t4 teardown --no-snapshot STUB_PERSISTENCE=delete || { cat "$W/out.t4"; fail 
 grep -q "the data is lost for good" "$W/out.t4" || fail "losing the data was not said"
 e2 t5 teardown --yes --no-snapshot STUB_PERSISTENCE=delete || { cat "$W/out.t5"; fail "the no-snapshot teardown failed"; }
 hasnt "create-snapshot"; has "cloudformation delete-stack"
-# A teardown cut off after the stack went (record kept) is carried on; with no record there is nothing to do.
+# A teardown cut off after delete-stack (the record names the stack and says it was deleting) is
+# carried on, and its snapshot is reused; with no record there is nothing to do.
+ARN=arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/e1
+REC25="$W/deploy-state/ec2-single.ap-northeast-3.afs.teardown"
 up4; rm -f "$S4/ec2"
 e2rc t6 1 "nothing to tear down" teardown --yes
-printf 'fqdn=afs.example.test\npersistence=retain\nssm_prefix=/agent-fleet/afs\nvolume=vol-0data\nsnapshot=snap-0final\n' > "$W/deploy-state/ec2-single.ap-northeast-3.afs.teardown"
-rm -f "$S4/ec2"
+printf 'stack_id=%s\naccount=123456789012\nfqdn=afs.example.test\npersistence=retain\nssm_prefix=/agent-fleet/afs\nvolume=vol-0data\nsnapshot=snap-0final\ndeleting=%s\nssm_names=/agent-fleet/afs/master-key\n' "$ARN" "$ARN" > "$REC25"
 mkdir -p "$W/home/agent-fleet-ecs/state"; printf 'afs.example.test\n' > "$W/home/agent-fleet-ecs/state/$ACCT-ap-northeast-3-afs.teardown"
-e2 t7 teardown --yes --purge-retained || { cat "$W/out.t7"; fail "the cut-off teardown was not carried on"; }
+e2 t7 teardown --yes --purge-retained --purge-secrets || { cat "$W/out.t7"; fail "the cut-off teardown was not carried on"; }
 grep -q "carrying on with the teardown an earlier run began" "$W/out.t7" || fail "carrying on was not said"
-has "ec2 delete-volume --volume-id vol-0data"; hasnt "cloudformation delete-stack"
+has "ec2 delete-volume --volume-id vol-0data"; hasnt "cloudformation delete-stack"; hasnt "create-snapshot"
+has "ssm delete-parameters --names /agent-fleet/afs/master-key"; hasnt "cookie-secret"
+# A record of another deployment of the same name (another stack ID) is never carried on.
+up4; printf 'stack_id=arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/OLD\naccount=123456789012\nsnapshot=snap-0old\ndeleting=x\n' > "$REC25"
+e2rc t8 1 "belongs to an earlier deployment" teardown --yes
+hasnt "cloudformation delete-stack"; hasnt "create-snapshot"; rm -f "$REC25"
+# A live stack is snapshotted afresh even when a record holds an older snapshot (the volume may have
+# been written to since); the old one is never read.
+up4; printf 'stack_id=%s\naccount=123456789012\nsnapshot=snap-0old\n' "$ARN" > "$REC25"
+e2 t9 teardown --yes || { cat "$W/out.t9"; fail "the teardown with an old snapshot in the record failed"; }
+has "ec2 create-snapshot"; hasnt "snap-0old"
+# The snapshot decides: still pending, failed or of another volume, and nothing is deleted.
+for st in pending error; do
+  up4; rm -f "$REC25"
+  e2rc "t10$st" 1 "snapshot snap-0final is " teardown --yes STUB_SNAP_STATE=$st
+  grep -q "snap-0final is .*$st" "$W/out.t10$st" || fail "the $st snapshot was not named"
+  hasnt "cloudformation delete-stack"; hasnt "ec2 delete-volume"
+done
+up4; rm -f "$REC25"
+e2rc t11 1 "is not of vol-0data" teardown --yes STUB_SNAP_VOL=vol-0other
+hasnt "cloudformation delete-stack"
+# Not an ec2-single stack (an ECS ingress stack named by mistake): refused before anything changes.
+up4; rm -f "$REC25"
+e2rc t12 1 "is not an ec2-single stack" teardown --yes STUB_NOT_EC2=1
+hasnt "cloudformation delete-stack"; hasnt "create-snapshot"; hasnt "ec2 stop-instances"
+# --no-snapshot with --purge-retained would delete the only copy; --purge-secrets refuses a prefix
+# that is not the stack's own.
+up4
+e2rc t13 2 "only copy of the data" teardown --yes --no-snapshot --purge-retained
+e2rc t14 1 "not /agent-fleet/afs" teardown --yes --purge-secrets STUB_SSM_PREFIX=/agent-fleet/other
+hasnt "cloudformation delete-stack"; hasnt "ssm delete-parameters"; rm -f "$REC25"
+# The stack it was shown is the stack it deletes: the script addressed directly, with another ID.
+up4
+: > "$LOG"; rc=0
+env -i "${run_env[@]}" PATH="$W/bin:$PATH" STUB_STATE="$S4" AF_EC2_POLL_SEC=0 bash "$W/home/agent-fleet-ecs/agent-fleet-$VER/aws/ec2-single/teardown.sh" \
+  --profile p --region ap-northeast-3 --stack afs --stack-id arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/OTHER --yes > "$W/out.t15" 2>&1 || rc=$?
+{ [ "$rc" = 1 ] && grep -q "is not the stack that was shown" "$W/out.t15"; } || { cat "$W/out.t15"; fail "a replaced stack was not refused ($rc)"; }
+hasnt "cloudformation delete-stack"; rm -f "$REC25"
+# A pause cut off after Compose stopped leaves the instance running with no Console: resume starts Compose.
+up4; rm -f "$S4/public-health"
+e2 r3 resume || { cat "$W/out.r3"; fail "resume of a running instance without a Console failed"; }
+has "agent-fleet compose-start"; hasnt "ec2 start-instances"
 
 echo "OK: install-ecs stub test passed"
