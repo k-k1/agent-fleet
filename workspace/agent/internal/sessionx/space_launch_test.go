@@ -583,8 +583,13 @@ func TestReserveSpaceUsesTheResolutionItWasGiven(t *testing.T) {
 
 	run := &createRun{w: httptest.NewRecorder(), r: httptest.NewRequest(http.MethodPost, "/sessions", nil),
 		req: &CreateReq{Kind: "claude", Dir: sp.Dir}}
-	if !run.reserveSpace(root, folder) || run.releaseSpace == nil {
-		t.Fatalf("no reservation after the root moved: releaseSpace nil = %v", run.releaseSpace == nil)
+	ok := run.reserveSpace(root, folder)
+	if run.releaseSpace != nil {
+		// Released even when an assertion below fails: the map is process-wide.
+		defer run.releaseSpace()
+	}
+	if !ok || run.releaseSpace == nil {
+		t.Fatalf("no reservation after the root moved: ok = %v, releaseSpace nil = %v", ok, run.releaseSpace == nil)
 	}
 	spaceLaunches.Lock()
 	held := len(spaceLaunches.inFlight[root])
@@ -592,5 +597,4 @@ func TestReserveSpaceUsesTheResolutionItWasGiven(t *testing.T) {
 	if held != 1 {
 		t.Fatalf("reservations at %s = %d, want 1", root, held)
 	}
-	run.releaseSpace()
 }

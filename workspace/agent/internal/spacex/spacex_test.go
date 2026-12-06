@@ -1487,9 +1487,9 @@ func TestFolderOfRealFollowsAMovedRoot(t *testing.T) {
 	if err := os.Symlink(realB, Root()); err != nil {
 		t.Fatal(err)
 	}
-	// B's space is laid down by hand, not through Create: Create resolves Root afresh and would
-	// drop the cached root FolderOf warmed on A, so reverting FolderOfReal to that cache would
-	// still pass. Here the cache is stale when FolderOfReal is asked.
+	// B's space is laid down by hand, not through Create: Create drops the cached root FolderOf
+	// warmed on A (realRoots.Delete), so reverting FolderOfReal to that cache would still pass.
+	// Here the cache is stale when FolderOfReal is asked.
 	moved := filepath.Join(realB, sp.Folder)
 	if err := os.MkdirAll(moved, 0o755); err != nil {
 		t.Fatal(err)
