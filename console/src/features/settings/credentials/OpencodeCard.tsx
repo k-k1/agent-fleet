@@ -503,7 +503,9 @@ export function OpencodeCard({
   const { refresh } = useConnections();
   // Why the card is waiting for another answer, if it is: the answer is for another route than the
   // one shown (a choice made here, not yet saved or not yet asked), the live serve's listing is
-  // being read, or a restart's new serve is not live yet.
+  // being read, the Agent's serve supervisor is busy (a start, or a health check), or a restart's
+  // new serve is not live yet. Each has its own count, so a serve still starting does not use up
+  // the asks that wait for its listing.
   const chasePhase = !running || off
     ? ""
     : !sameRoute
@@ -512,9 +514,11 @@ export function OpencodeCard({
         ? ""
         : st.launch_ready_pending === true
           ? "listing"
-          : restartedOn
-            ? "restart"
-            : "";
+          : st.launch_ready_busy === true
+            ? "busy"
+            : restartedOn
+              ? "restart"
+              : "";
   // A route chosen here is its own reason: picking another one starts its count afresh, and so
   // does the bound on asks in a row, which applies while the same choice is followed.
   const chaseKey = chasePhase === "route" ? `route:${usage}` : chasePhase;

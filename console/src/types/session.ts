@@ -384,6 +384,9 @@ export interface ProviderConn {
   // its listing is being read, so asking again shortly gets the answer.
   launch_ready?: boolean;
   launch_ready_pending?: boolean;
+  // launch_ready_busy = the Agent's serve supervisor is busy (a start, or a health check), so the
+  // answer is not known yet either; asking again shortly gets it.
+  launch_ready_busy?: boolean;
   // opencode: settings changed since the running serve daemon started (opencode PendingRestart).
   // Absent = what is stored is what serve is using.
   restart_required?: { reasons?: string[]; since?: string };

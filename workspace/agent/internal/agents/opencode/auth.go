@@ -258,15 +258,19 @@ func Status(s *secrets.Data) map[string]any {
 	}
 	// launch_ready splits "ready to launch" from connected's "may start the serve"
 	// (launch_ready.go). Absent while unknown: the Console then goes by connected alone.
-	// launch_ready_pending: a serve is live but its listing is not read yet (asked for now), so
-	// the Console may ask again shortly rather than take the absence as "no serve".
+	// launch_ready_pending: a serve is live but its listing is not read yet (asked for now);
+	// launch_ready_busy: the supervisor is busy (a start or a health check). Either way the Console
+	// may ask again shortly rather than take the absence as "no serve".
 	if m["connected"] == true {
-		ready, known, pending := launchReadiness(usage)
+		ready, known, wait := launchReadiness(usage)
 		if known {
 			m["launch_ready"] = ready
 		}
-		if pending {
+		switch wait {
+		case waitListing:
 			m["launch_ready_pending"] = true
+		case waitBusy:
+			m["launch_ready_busy"] = true
 		}
 	}
 	if oa.label != "" {

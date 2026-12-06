@@ -67,26 +67,37 @@ func currentListing(gen int64) ([]string, bool) {
 	return l.ids, true
 }
 
+// readinessWait says why launchReadiness has no answer yet although asking again shortly may give
+// one. The Console counts its asks per reason, so a serve still starting does not use up the asks
+// that wait for its listing.
+type readinessWait string
+
+const (
+	waitNone readinessWait = ""
+	// waitListing: a serve is live and its listing is being read in the background.
+	waitListing readinessWait = "listing"
+	// waitBusy: the supervisor's lock is held, by a start (seconds) or by the health check an
+	// Ensure makes on every session resume (common and short).
+	waitBusy readinessWait = "busy"
+)
+
 // launchReadiness reports whether the launch menu for pref offers a model on the serve that is
-// live now (ready), and whether that is known. pending is set when asking again shortly will
-// answer: a serve is live but its listing has not been read yet (a read is then started in the
-// background), or the supervisor is busy (an Ensure checks the serve's health under its lock on
-// every session resume, so this is common and short). It never starts a serve and never waits on
-// one.
-func launchReadiness(pref string) (ready, known, pending bool) {
+// live now (ready), whether that is known, and if not, whether asking again shortly may answer
+// (wait). It never starts a serve and never waits on one.
+func launchReadiness(pref string) (ready, known bool, wait readinessWait) {
 	gen, st := Serve().liveState()
 	switch st {
 	case serveBusy:
-		return false, false, true
+		return false, false, waitBusy
 	case serveNotLive:
-		return false, false, false
+		return false, false, waitNone
 	}
 	ids, ok := currentListing(gen)
 	if !ok {
 		refreshListingAsync()
-		return false, false, true
+		return false, false, waitListing
 	}
-	return menuOffers(ids, pref), true, false
+	return menuOffers(ids, pref), true, waitNone
 }
 
 // serveState is what liveState could tell about the serve without waiting.

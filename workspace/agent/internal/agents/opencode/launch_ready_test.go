@@ -127,8 +127,15 @@ func TestStatusLaunchReady(t *testing.T) {
 	listingMu.Lock()
 	lastListing = serveListing{gen: 7, ok: true}
 	listingMu.Unlock()
-	if m := status(); ready(m) != "absent" || m["launch_ready_pending"] != true {
-		t.Errorf("listing of an earlier serve: launch_ready=%s pending=%v, want absent/true", ready(m), m["launch_ready_pending"])
+	if m := status(); ready(m) != "absent" || m["launch_ready_pending"] != true || m["launch_ready_busy"] != nil {
+		t.Errorf("listing of an earlier serve: launch_ready=%s pending=%v busy=%v, want absent/true/absent", ready(m), m["launch_ready_pending"], m["launch_ready_busy"])
+	}
+	// The supervisor busy: no answer, and the reason is not the listing.
+	supervisor.mu.Lock()
+	m := status()
+	supervisor.mu.Unlock()
+	if ready(m) != "absent" || m["launch_ready_busy"] != true || m["launch_ready_pending"] != nil {
+		t.Errorf("supervisor busy: launch_ready=%s busy=%v pending=%v, want absent/true/absent", ready(m), m["launch_ready_busy"], m["launch_ready_pending"])
 	}
 	if *asked == 0 {
 		t.Error("no current listing, yet no background read was asked for")
@@ -158,22 +165,25 @@ func TestStatusLaunchReady(t *testing.T) {
 }
 
 // While the supervisor's lock is held (a start, a stop, an Ensure's health check) the answer is
-// "pending", at once: Status must not wait on a serve that takes seconds to start, and the Console
+// "busy", at once, apart from a listing being read: Status must not wait on a serve that takes seconds to start, and the Console
 // asks again rather than take the gap for a serve that is not there.
 func TestLaunchReadinessDoesNotWaitOnTheSupervisor(t *testing.T) {
 	useListing(t, 7, []string{"mine/llama-4"})
 	supervisor.mu.Lock()
-	type answer struct{ known, pending bool }
+	type answer struct {
+		known bool
+		wait  readinessWait
+	}
 	done := make(chan answer, 1)
 	go func() {
-		_, known, pending := launchReadiness(UsageOwn)
-		done <- answer{known, pending}
+		_, known, wait := launchReadiness(UsageOwn)
+		done <- answer{known, wait}
 	}()
 	select {
 	case a := <-done:
 		supervisor.mu.Unlock()
-		if a.known || !a.pending {
-			t.Errorf("supervisor busy: known=%v pending=%v, want false/true", a.known, a.pending)
+		if a.known || a.wait != waitBusy {
+			t.Errorf("supervisor busy: known=%v wait=%q, want false/busy", a.known, a.wait)
 		}
 	case <-time.After(5 * time.Second):
 		supervisor.mu.Unlock()

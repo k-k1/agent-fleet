@@ -299,6 +299,27 @@ describe("OpencodeCard with no model to launch", () => {
     expect(serveButtons()).toHaveLength(1);
   });
 
+  it("does not spend the listing's asks while the restarted serve is still starting", async () => {
+    vi.useFakeTimers();
+    const reload = vi.fn();
+    const busy = { connected: true, usage: "free", envs: [], launch_ready_busy: true };
+    await mount({ connected: true, usage: "free", envs: [], launch_ready: false }, reload);
+    await click(serveButtons()[0]);
+    await rerender({ ...busy }, reload);
+    for (const wait of [2000, 4000, 8000]) {
+      await advance(wait);
+      await rerender({ ...busy }, reload);
+    }
+    await advance(16000);
+    expect(connGets()).toBe(4);
+    // The fourth answer: the serve is live and its listing is being read now.
+    await rerender({ connected: true, usage: "free", envs: [], launch_ready_pending: true }, reload);
+    await advance(2000);
+    expect(connGets()).toBe(5);
+    await rerender({ connected: true, usage: "free", envs: [], launch_ready: false }, reload);
+    expect(serveButtons()).toHaveLength(1);
+  });
+
   it("asks for the new route's answer, however long its save takes", async () => {
     vi.useFakeTimers();
     await mount({ connected: true, usage: "free", envs: [], launch_ready: true });
