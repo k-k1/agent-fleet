@@ -88,10 +88,10 @@ func TestDeleteAndRestoreAWorktreeWhoseRegistryWasMovedBehindALink(t *testing.T)
 }
 
 // A bare repository's worktree whose registry entry alone is a link (worktrees/<id> ->
-// records/<id>) is still registered, and refused as one of a repository without a working copy,
+// records/<id>) is still registered, and deleted as one of a repository without a working copy,
 // as it is with the whole registry a link. Before, the entry was not recognised and the delete fell
 // through to the plain-copy branch.
-func TestDeleteRefusesAWorktreeOfABareRepositoryWhoseEntryIsALink(t *testing.T) {
+func TestDeleteAWorktreeOfABareRepositoryWhoseEntryIsALink(t *testing.T) {
 	home, srv := foreignGitDirEnv(t)
 	seed := filepath.Join(home, "seed")
 	gitInit(t, seed)
@@ -104,18 +104,9 @@ func TestDeleteRefusesAWorktreeOfABareRepositoryWhoseEntryIsALink(t *testing.T) 
 		t.Fatal(err)
 	}
 	session.WriteMeta(session.Meta{Name: "aibare01", Dir: wt, Kind: session.KindClaude})
-	for _, q := range []string{"", "?force=true"} {
-		var body struct {
-			Error struct{ Code, Message string }
-		}
-		do(t, srv, "DELETE", "/repos/app@wt"+q, nil, http.StatusConflict, &body)
-		if body.Error.Code != "delete_failed" || !strings.Contains(body.Error.Message, "without a working copy") {
-			t.Fatalf("delete%s answered %+v, want the refusal for a worktree without a working copy", q, body.Error)
-		}
-	}
-	assertWorktreeKept(t, bare, wt)
-	if m, ok := session.ReadMeta("aibare01"); !ok || m.Archived {
-		t.Fatalf("the session was settled by a refused delete: %+v %v", m, ok)
+	deleteForeignWorktree(t, srv, bare, wt)
+	if m, ok := session.ReadMeta("aibare01"); !ok || !m.Archived {
+		t.Fatalf("the stopped session was not shelved: %+v %v", m, ok)
 	}
 }
 

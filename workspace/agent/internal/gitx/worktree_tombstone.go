@@ -29,7 +29,9 @@ type WorktreeTombstone struct {
 	// Path is the worktree's absolute path; Name its folder name under ~/repos.
 	Path string `json:"path"`
 	Name string `json:"name"`
-	// Parent is the main working copy's absolute path: the repository the ref lives in.
+	// Parent is where git runs for the repository the ref lives in: the main working copy's
+	// absolute path, or the common git directory of a repository with no working copy of its own
+	// (a bare repository, a --separate-git-dir copy).
 	Parent string `json:"parent"`
 	// Branch is the branch it had checked out, "" when HEAD was detached.
 	Branch string `json:"branch,omitempty"`
@@ -222,7 +224,7 @@ func PinDeletedWorktree(t WorktreeTombstone) error {
 
 // UnpinDeletedWorktree drops the pin. Best-effort: a parent that is gone took the ref with it.
 func UnpinDeletedWorktree(t WorktreeTombstone) {
-	if !strings.HasPrefix(t.Ref, DeletedWorktreeRefPrefix) || !IsGitRepo(t.Parent) {
+	if !strings.HasPrefix(t.Ref, DeletedWorktreeRefPrefix) || !IsRepositoryHome(t.Parent) {
 		return
 	}
 	_ = Cmd(t.Parent, "update-ref", "-d", t.Ref).Run()

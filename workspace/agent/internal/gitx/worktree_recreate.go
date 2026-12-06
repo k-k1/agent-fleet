@@ -70,8 +70,9 @@ var ErrRecreatePathExists = errors.New("the path already exists")
 // RecreateParent finds the main working copy a deleted worktree folder name belonged to. A
 // worktree folder is "<parent folder>@<segment>", and the parent may itself have been a
 // worktree (repo@wip-A@wip-B was launched from repo@wip-A), so the prefixes are tried
-// longest first. A surviving linked worktree resolves to its main working copy, which holds
-// the registry `worktree add` writes to.
+// longest first. A surviving linked worktree resolves to where git runs for its repository
+// (worktreeHome): its main working copy, or the common git directory of a repository with no
+// working copy of its own, which holds the registry `worktree add` writes to.
 func RecreateParent(name string) (string, bool) {
 	for n := name; ; {
 		i := strings.LastIndex(n, "@")
@@ -83,8 +84,8 @@ func RecreateParent(name string) (string, bool) {
 		if !ok || !IsGitRepo(dir) {
 			continue
 		}
-		if IsLinkedWorktree(dir) {
-			if p := WorktreeParent(dir); p != "" {
+		if IsLinkedWorktree(dir) || registeredLinkedWorktree(dir) {
+			if p := worktreeHome(dir); p != "" && IsRepositoryHome(p) {
 				return p, true
 			}
 			continue
@@ -164,9 +165,11 @@ func ResolveRecreate(parent, name string, branches []string, trashSHA func(branc
 
 // deletedCandidate turns the tombstone into its candidate, or nothing when it belongs to
 // another repository or its commit is no longer there. A snapshot gc has taken (its pin was
-// dropped by hand) is left out rather than failing the checkout.
+// dropped by hand) is left out rather than failing the checkout. The repository is compared by
+// its common git directory too: a --separate-git-dir copy's worktree recorded that directory,
+// while the archive's recreate finds the repository by folder name, at its working copy.
 func deletedCandidate(parent string, t *WorktreeTombstone) []RecreateCandidate {
-	if t == nil || realPath(t.Parent) != realPath(parent) || !commitExists(parent, t.Head) {
+	if t == nil || !sameRepository(t.Parent, parent) || !commitExists(parent, t.Head) {
 		return nil
 	}
 	c := RecreateCandidate{Source: RecreateDeleted, Branch: t.Branch, SHA: t.Head}
@@ -191,7 +194,8 @@ func deletedCandidate(parent string, t *WorktreeTombstone) []RecreateCandidate {
 // holding it, parent included (WorktreeBranches leaves the queried copy out, and git refuses
 // the parent's branch just the same). A registration whose folder is gone is not an occupant:
 // a worktree deleted behind git's back is still listed with its branch until pruned, and that
-// entry is usually the very folder being recreated — RecreateWorktreeAt prunes it first.
+// entry is usually the very folder being recreated — RecreateWorktreeAt prunes it first. A bare
+// repository's HEAD is checked out nowhere, and git lets a worktree take its branch.
 func branchOccupants(parent string) map[string]string {
 	m := map[string]string{}
 	for b, p := range WorktreeBranches(parent) {
@@ -199,7 +203,7 @@ func branchOccupants(parent string) map[string]string {
 			m[b] = p
 		}
 	}
-	if b := GitCurrentBranch(parent); b != "" && b != "(detached)" {
+	if b := GitCurrentBranch(parent); b != "" && b != "(detached)" && !isBareRepository(parent) {
 		m[b] = parent
 	}
 	return m

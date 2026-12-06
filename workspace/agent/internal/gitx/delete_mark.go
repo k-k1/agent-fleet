@@ -55,12 +55,15 @@ func markKey(p string) string {
 	}
 }
 
-// BeginDelete marks dir as being deleted. parent is its base clone when dir is a linked
-// worktree. It refuses (ok=false, with a message for the 409) when the same copy is already
-// being deleted, when dir's base clone is, or when dir is a base clone one of whose worktrees
-// is: those deletes must not overlap, because the base clone's worktree registry has to stay
-// consistent under LinkedWorktreeCount. Call it inside the deletion gate. end clears the mark
-// and is safe to call more than once.
+// BeginDelete marks dir as being deleted. parent is where git runs for its repository when dir
+// is a linked worktree: its base clone, or the common git directory of a repository with no
+// working copy of its own, so two worktrees of one repository meet on that directory's
+// identity. It refuses (ok=false, with a message for the 409) when the same copy is already
+// being deleted, when dir's base clone is (or a folder holding it), or when dir is, or holds, a
+// base clone one of whose worktrees is: those deletes must not overlap, because the base clone's
+// worktree registry has to stay consistent under LinkedWorktreeCount, and a folder deleted as a
+// plain copy can hold a common git directory. Call it inside the deletion gate. end clears the
+// mark and is safe to call more than once.
 func BeginDelete(dir, parent string, sessions ...string) (end func(), ok bool, why string) {
 	rawDir := filepath.Clean(dir)
 	dir, parent = markKey(dir), markKeyOrEmpty(parent)
@@ -69,13 +72,11 @@ func BeginDelete(dir, parent string, sessions ...string) (end func(), ok bool, w
 	if _, busy := deleteMarks.m[dir]; busy {
 		return nil, false, "this working copy is already being deleted"
 	}
-	if parent != "" {
-		if _, busy := deleteMarks.m[parent]; busy {
-			return nil, false, "the base clone of this worktree is being deleted"
-		}
+	if parent != "" && underMarkLocked(parent) {
+		return nil, false, "the base clone of this worktree is being deleted"
 	}
 	for _, p := range deleteMarks.m {
-		if p == dir {
+		if p != "" && underPath(p, dir) {
 			return nil, false, "a worktree of this working copy is being deleted; try again once it is gone"
 		}
 	}
