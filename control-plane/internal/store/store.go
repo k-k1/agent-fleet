@@ -36,6 +36,7 @@ type Store interface {
 	EgressStore
 	EgressAttributionStore
 	SettingsStore
+	AuditedSettingStore
 	UsageStore
 	UsageHistoryStore
 	MCPCallStore
