@@ -168,6 +168,8 @@ type daemonRead struct {
 // for a picker refresh would be a surprise). nil ids mean there is no daemon or it could not
 // answer, so the caller falls back to the CLI. Called with modelsMu held (it refreshes freeIDs).
 var modelsFromDaemon = func() daemonRead {
+	gen, _ := Serve().liveGen() // not live: noteServeListing drops the read
+	epoch := listingStart()
 	addr, up := oauthProbe()
 	if !up {
 		return daemonRead{}
@@ -179,6 +181,9 @@ var modelsFromDaemon = func() daemonRead {
 		return daemonRead{up: true}
 	}
 	ids := filterDaemonModels(env.Data)
+	if settled {
+		noteServeListing(gen, epoch, ids) // Status's launch_ready (launch_ready.go)
+	}
 	// Refresh the zero-cost set from the same read, so the free-tier verdict and the list come
 	// from one snapshot.
 	free := make(map[string]bool, len(ids))
@@ -273,6 +278,8 @@ func InvalidateModels() {
 	modelsMu.Lock()
 	modelsAt = time.Time{}
 	modelsMu.Unlock()
+	// Status's launch_ready reads the same catalogue, which an account change reloads in place.
+	invalidateListing()
 	// The declared per-model windows come out of the config this same write just moved
 	// (window.go), so one entry point drops both caches.
 	invalidateWindows()

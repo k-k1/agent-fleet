@@ -148,7 +148,13 @@ func connectedOf(keys map[string]string, pref string, oa oauthState, engine func
 // assistant's headless runs, a Terminal launch) carries no such pin and keeps asking connected, so
 // a policy lifted after an availability answer was cached cannot send them anywhere new.
 func servable(s *secrets.Data, oa oauthState) bool {
-	return connected(s, oa) || (UsagePref() == UsageOwn && !Serve().Disabled() && hasApprovedCustom(s))
+	return servableAt(s, oa, UsagePref())
+}
+
+// servableAt is servable on a billing choice the caller already read, so an answer that reports
+// the choice judges by that same reading (Status).
+func servableAt(s *secrets.Data, oa oauthState, pref string) bool {
+	return connectedOf(s.Opencode, pref, oa, HasEngineProviders) || (pref == UsageOwn && !Serve().Disabled() && hasApprovedCustom(s))
 }
 
 // hasApprovedCustom reports whether the stored custom connection is one the held policy approves:
@@ -236,17 +242,36 @@ func Status(s *secrets.Data) map[string]any {
 	oa := oauthStatus()
 	usage := UsagePref()
 	m := map[string]any{
-		// connected is what decides whether this kind can be launched (registry.ts): the formula
+		// connected is "may the serve start", what decides whether this kind can be launched
+		// (registry.ts); launch_ready below says whether it then has a model. The formula
 		// Connected uses, plus the approved custom endpoint on "own" (servable), which only a
 		// Managed session on the shared serve can use, so not while the serve is disabled.
-		// headlessAgentAvailable asks Connected.
-		"connected":      servable(s, oa),
+		// headlessAgentAvailable asks Connected. Judged on the usage reported beside it (read
+		// once), which is what the Console compares with the route it shows.
+		"connected":      servableAt(s, oa, usage),
 		"envs":           names,
 		"usage":          usage,
 		"supported":      Available(), // no binary (old image) means not even the free tier can launch
 		"oauth":          oa.connected,
 		"oauth_known":    oa.known, // false = daemon not started, so unverified (not necessarily disconnected)
 		"oauth_disabled": Serve().Disabled(),
+	}
+	// launch_ready splits "ready to launch" from connected's "may start the serve"
+	// (launch_ready.go). Absent while unknown: the Console then goes by connected alone.
+	// launch_ready_pending: a serve is live but its listing is not read yet (asked for now);
+	// launch_ready_busy: the supervisor is busy (a start or a health check). Either way the Console
+	// may ask again shortly rather than take the absence as "no serve".
+	if m["connected"] == true {
+		ready, known, wait := launchReadiness(usage)
+		if known {
+			m["launch_ready"] = ready
+		}
+		switch wait {
+		case waitListing:
+			m["launch_ready_pending"] = true
+		case waitBusy:
+			m["launch_ready_busy"] = true
+		}
 	}
 	if oa.label != "" {
 		m["oauth_label"] = oa.label // the Console org name (label resolution, measured)

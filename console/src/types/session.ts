@@ -365,7 +365,7 @@ export interface ProviderConn {
   // no authentication at all, so the launch gate reads this and allows opencode even when
   // not connected. "off" is the opposite: an explicit disable that closes the launch gate
   // even when a key or OAuth exists (connected becomes false).
-  usage?: "off" | "free" | "go" | "zen";
+  usage?: "off" | "own" | "free" | "go" | "zen";
   // opencode: an opencode account connection, which coexists with API keys (envs) (docs/log/54).
   oauth?: boolean; // connected through the Console account
   oauth_label?: string; // organisation name of the connection (the label opencode returns)
@@ -378,6 +378,15 @@ export interface ProviderConn {
   workspace_id_source?: "manual" | "learned";
   workspace_url?: string;
   last_limit?: { name?: string; reset_at?: string };
+  // opencode: connected says the serve may start; launch_ready says whether the serve that is live
+  // now offers a model on the launch menu of `usage`'s route. Absent = not known (no serve live,
+  // or its listing not read yet): go by connected alone. launch_ready_pending = a serve is live and
+  // its listing is being read, so asking again shortly gets the answer.
+  launch_ready?: boolean;
+  launch_ready_pending?: boolean;
+  // launch_ready_busy = the Agent's serve supervisor is busy (a start, or a health check), so the
+  // answer is not known yet either; asking again shortly gets it.
+  launch_ready_busy?: boolean;
   // opencode: settings changed since the running serve daemon started (opencode PendingRestart).
   // Absent = what is stored is what serve is using.
   restart_required?: { reasons?: string[]; since?: string };

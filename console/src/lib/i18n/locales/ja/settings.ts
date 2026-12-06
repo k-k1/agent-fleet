@@ -469,6 +469,9 @@ export const settings = {
   "agents.oc_ws_edit": "変更",
   "agents.oc_restart_pending":
     "設定を {count} 件変更しました。稼働中の opencode serve は起動時の設定のまま動いているため、再起動するまで反映されません。",
+  "agents.oc_no_model":
+    "opencode serve は動いていますが、この経路で使えるモデルがありません。このままではセッションが応答できません。opencode の設定でプロバイダーにモデルを指定し（カスタムプロバイダーは provider.<id>.models）、opencode serve を再起動してください。",
+  "agents.oc_no_model_restart": "opencode serve を再起動",
   "agents.oc_restart_apply": "opencode serve を再起動して反映",
   "agents.oc_restart_note":
     "再起動すると、応答中の opencode セッションが終わるのを一定時間待ち、終わらないものは途中で打ち切ります。手が空いているときに押してください。",

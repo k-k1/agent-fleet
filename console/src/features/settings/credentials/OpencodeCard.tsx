@@ -1,5 +1,5 @@
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { errDetail, raw } from "../../../core/api/client.ts";
 import { putOpencodeKey, restartOpencodeServe, putOpencodeWorkspace, startOpencodeOauth, pollOpencodeOauth, cancelOpencodeOauth } from "./credentialsApi.ts";
 import { useToast } from "../../../ui/ToastProvider.tsx";
@@ -11,6 +11,7 @@ import { kindDisplayName } from "../../../lib/sessionkind.ts";
 import { Choice } from "../parts/controls.tsx";
 import { ProviderCard, StatusPill, Hint, DeviceSteps, DisconnectButton, IssueLink } from "../parts/providerCard.tsx";
 import { usePolling } from "../parts/usePolling.ts";
+import { useConnections } from "../parts/useConnections.ts";
 import { SettingRow, ConnPaused, type DeviceFlow } from "../agents/AgentCardParts.tsx";
 import type { ProviderConn } from "../../../types/session.ts";
 
@@ -91,6 +92,7 @@ const keyEnvRoutes = (env: string): string[] =>
 function OpencodeUsageRows({ allowed }: { allowed: Set<string> }) {
   const s = useSettings();
   const tr = useT();
+
   const selected = s.opencodeCatalog;
   const off = selected === "off";
   // The route to return to when the switch goes back on. Kept in the component rather than
@@ -189,30 +191,16 @@ function OpencodeRouteFallback() {
 // Taking the restart automatically is what this replaced: it drains, and a session still
 // answering when the drain times out loses that turn. Whoever just changed a setting is the
 // one who can judge whether now is the moment, so it is offered rather than taken.
-function OpencodeRestartRow({ st, reload }: { st: ProviderConn | undefined; reload: () => void }) {
+function OpencodeRestartRow({ st, restart }: { st: ProviderConn | undefined; restart: ServeRestart }) {
   const tr = useT();
-  const toast = useToast();
-  const [busy, setBusy] = useState(false);
   const pending = st?.restart_required;
   if (!pending) return null;
-
-  const apply = async () => {
-    setBusy(true);
-    const res = await restartOpencodeServe();
-    setBusy(false);
-    if (res && res.error) {
-      toast(tr("agents.oc_restart_failed", { msg: errDetail(res.error) }));
-      return;
-    }
-    toast(tr("agents.oc_restart_done"));
-    reload();
-  };
 
   return (
     <div className="p-body">
       <Hint>{tr("agents.oc_restart_pending", { count: (pending.reasons || []).length })}</Hint>
       <div className="flow">
-        <button type="button" disabled={busy} onClick={() => void apply()}>
+        <button type="button" disabled={restart.busy} onClick={() => void restart.apply()}>
           {tr("agents.oc_restart_apply")}
         </button>
       </div>
@@ -220,6 +208,69 @@ function OpencodeRestartRow({ st, reload }: { st: ProviderConn | undefined; relo
     </div>
   );
 }
+
+type ServeRestart = { busy: boolean; apply: () => Promise<void> };
+
+// useServeRestart asks the Agent to replace the serve daemon and reports the outcome. The card
+// holds one for both rows that offer it, so a row swapped while a request is out (a pending
+// change appearing during the drain) cannot send a second one. A request that never got an
+// answer is reported like a refused one, and busy always ends, so the button can be pressed again.
+function useServeRestart(reload: () => void, onRestarted: () => void): ServeRestart {
+  const tr = useT();
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const apply = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const res = await restartOpencodeServe();
+      if (res && res.error) {
+        toast(tr("agents.oc_restart_failed", { msg: errDetail(res.error) }));
+        return;
+      }
+      toast(tr("agents.oc_restart_done"));
+      onRestarted();
+      reload();
+    } catch (e) {
+      toast(tr("agents.oc_restart_failed", { msg: errDetail(e instanceof Error ? e.message : String(e)) }));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { busy, apply };
+}
+
+// The running serve offers no model on this route (launch_ready === false). opencode reads its
+// configuration once at start and the Agent does not watch that file, so a model added there
+// reaches the serve only through a restart, which is offered here. Not while a pending restart
+// is shown: that row already offers the same button.
+function OpencodeNoModelRow({ st, restart }: { st: ProviderConn | undefined; restart: ServeRestart }) {
+  const tr = useT();
+  return (
+    <div className="p-body">
+      <Hint>{tr("agents.oc_no_model")}</Hint>
+      {!st?.restart_required && (
+        <>
+          <div className="flow">
+            <button type="button" disabled={restart.busy} onClick={() => void restart.apply()}>
+              {tr("agents.oc_no_model_restart")}
+            </button>
+          </div>
+          <p className="ps-note">{tr("agents.oc_restart_note")}</p>
+        </>
+      )}
+    </div>
+  );
+}
+
+// LAUNCH_READY_RETRY_MS are the waits before each time the card asks again while the answer it
+// needs is still to come, per reason (chasePhase): the Agent reads a live serve's listing in the
+// background (up to 15 s per request, and a serve still settling answers on a later read), a
+// serve started after a restart is not live at once (up to 20 s), and a route chosen here
+// reaches the Agent with the next settings save. About half a minute per reason, and a new
+// reason starts its own count; LAUNCH_READY_MAX_ASKS bounds them together.
+const LAUNCH_READY_RETRY_MS = [2000, 4000, 8000, 16000];
+const LAUNCH_READY_MAX_ASKS = 12;
 
 // The quota affordance (docs/log/54 §54.7). opencode.ai's quota page assumes a browser session
 // and there is no API to pull the numbers from (measured: the page 302s to /auth/authorize, and
@@ -428,9 +479,86 @@ export function OpencodeCard({
   // this pill can read disconnected on a deployment where a launch works. It summarises;
   // registry.ts asks the Agent.
   const directKeys = envs.filter((e: string) => e !== "OPENCODE_API_KEY");
+  // The Agent's connected only says the serve may start; launch_ready === false is the live
+  // serve reporting that the launch menu has no model, so the pill does not read connected then.
+  // Both answer for the route the Agent had when asked: a route picked here since then is not
+  // judged by them until the next answer.
+  const sameRoute = st?.usage === usage;
+  const noModel = !off && sameRoute && !!st?.connected && st.launch_ready === false;
   const live =
     !off &&
+    !noModel &&
     (usage === "free" ? true : usage === "own" ? directKeys.length > 0 : envs.length > 0 || account);
+  // After a restart the new serve is not live at once, so for a while no answer is expected rather
+  // than final: chase it like a listing being read. restartedOn is the answer on screen when the
+  // restart came back; only a later answer can end the chase, since that one still describes the
+  // serve that was replaced.
+  const stNow = useRef(st);
+  stNow.current = st;
+  const [restartedOn, setRestartedOn] = useState<{ st: ProviderConn | undefined } | null>(null);
+  const restart = useServeRestart(reload, () => setRestartedOn({ st: stNow.current }));
+  // Asking again uses refresh: GET /connections alone, quiet, and a failure of it changes nothing
+  // on the page. reload would also refetch the member catalogue and count a failure against the
+  // whole page, either of which takes the other cards down.
+  const { refresh } = useConnections();
+  // Why the card is waiting for another answer, if it is: the answer is for another route than the
+  // one shown (a choice made here, not yet saved or not yet asked), the live serve's listing is
+  // being read, the Agent's serve supervisor is busy (a start, or a health check), or a restart's
+  // new serve is not live yet. Each has its own count, so a serve still starting does not use up
+  // the asks that wait for its listing.
+  const chasePhase = !running || off
+    ? ""
+    : !sameRoute
+      ? "route"
+      : !st?.connected || st.launch_ready !== undefined
+        ? ""
+        : st.launch_ready_pending === true
+          ? "listing"
+          : st.launch_ready_busy === true
+            ? "busy"
+            : restartedOn
+              ? "restart"
+              : "";
+  // A route chosen here is its own reason: picking another one starts its count afresh, and so
+  // does the bound on asks in a row, which applies while the same choice is followed.
+  const chaseKey = chasePhase === "route" ? `route:${usage}` : chasePhase;
+  const [asked, setAsked] = useState(0);
+  const chase = useRef({ key: "", usage: "", n: 0, total: 0 });
+  useEffect(() => {
+    const c = chase.current;
+    if (usage !== c.usage) {
+      c.usage = usage;
+      c.total = 0;
+    }
+    if (chaseKey !== c.key) {
+      c.key = chaseKey;
+      c.n = 0;
+    }
+    if (!chaseKey) {
+      c.total = 0;
+      return;
+    }
+    if (c.n >= LAUNCH_READY_RETRY_MS.length || c.total >= LAUNCH_READY_MAX_ASKS) {
+      if (chasePhase === "restart") setRestartedOn(null);
+      return;
+    }
+    let current = true;
+    const t = setTimeout(() => {
+      c.n += 1;
+      c.total += 1;
+      // The next wait starts when this answer (or its failure) is in, even an unchanged one.
+      void refresh().then(() => {
+        if (current) setAsked((x) => x + 1);
+      });
+    }, LAUNCH_READY_RETRY_MS[c.n]);
+    return () => {
+      current = false;
+      clearTimeout(t);
+    };
+  }, [chaseKey, chasePhase, usage, asked, refresh]);
+  useEffect(() => {
+    if (restartedOn && st !== restartedOn.st && st?.launch_ready !== undefined) setRestartedOn(null);
+  }, [restartedOn, st]);
 
   return (
     <ProviderCard
@@ -442,7 +570,8 @@ export function OpencodeCard({
         <ConnPaused />
       ) : (
         <>
-          <OpencodeRestartRow st={st} reload={reload} />
+          <OpencodeRestartRow st={st} restart={restart} />
+          {noModel && <OpencodeNoModelRow st={st} restart={restart} />}
           <div className="p-body">
             <OpencodeUsageRows allowed={allowed} />
             <OpencodeRouteFallback />

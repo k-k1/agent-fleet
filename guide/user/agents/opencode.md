@@ -82,6 +82,10 @@ After a change that needs it, the card shows "**N settings changed.** … do not
 
 A restart briefly waits for active OpenCode turns to finish and interrupts any still running when the wait ends. Restart after active work completes.
 
+When the running `opencode serve` offers no model on the selected route, the card does not show it as connected and says "**opencode serve is running, but it offers no model on this route**".
+This happens, for example, with a custom provider whose models are not set in opencode's configuration.
+Set the models (for a custom provider, under `provider.<id>.models`), then press "**Restart opencode serve**".
+
 ## Behavior
 
 The items under "**Behavior**" on the **OpenCode** card in **⚙Settings → Agents** are [the common agent settings](choose.md#choose-the-behavior).

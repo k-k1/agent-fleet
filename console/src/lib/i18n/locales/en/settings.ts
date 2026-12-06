@@ -469,6 +469,9 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "agents.oc_ws_edit": "Change",
   "agents.oc_restart_pending":
     "{count} settings changed. The running opencode serve still holds the configuration it started with, so they do not apply until it restarts.",
+  "agents.oc_no_model":
+    "opencode serve is running, but it offers no model on this route, so a session has nothing to answer with. Give the provider a model in opencode's configuration (for a custom provider, under provider.<id>.models), then restart opencode serve.",
+  "agents.oc_no_model_restart": "Restart opencode serve",
   "agents.oc_restart_apply": "Restart opencode serve to apply",
   "agents.oc_restart_note":
     "Restarting waits for opencode sessions to finish answering and cuts short any that do not. Press it when nothing is mid-turn.",
