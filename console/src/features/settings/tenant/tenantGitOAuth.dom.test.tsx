@@ -388,10 +388,19 @@ describe("GitHub app source", () => {
   }
 });
 
-// Issue #5153: the client_secret and install-page explanations sit behind the ⓘ of their own
-// field (docs/CONVENTIONS.md §13), not in a loose caption below it.
+// The client_secret and install-page explanations sit behind the ⓘ of their own field
+// (docs/CONVENTIONS.md §13), not in a loose caption below it.
+
+// Elements outside `panel` whose text still carries the explanation: a copy left behind as a
+// caption or hint next to the field. Ancestors of the panel contain it by construction.
+function looseCopies(root: ParentNode, panel: HTMLElement, text: string): Element[] {
+  return Array.from(root.querySelectorAll("*")).filter(
+    (el) => !el.contains(panel) && !panel.contains(el) && (el.textContent || "").includes(text),
+  );
+}
 describe("moved field explanations", () => {
-  // Pairs one input with its ⓘ and checks open/close; returns the panel for text checks.
+  // Pairs one input with its ⓘ, checks the panel's text and open/close, and that no copy of the
+  // explanation is left outside the panel.
   async function checkPairing(input: HTMLInputElement, labelKey: Parameters<typeof t>[0], hintKey: Parameters<typeof t>[0]) {
     expect(input.labels?.length).toBe(1);
     expect(input.labels![0].textContent).toBe(t(labelKey));
@@ -412,6 +421,7 @@ describe("moved field explanations", () => {
     // A single ⓘ per field, and no leftover caption repeating the text outside the panel.
     expect(row.querySelectorAll("button.ui-field-info").length).toBe(1);
     expect(row.querySelector(".af-unit")).toBeNull();
+    expect(looseCopies(input.closest(".admin-fgroup")!, panel, t(hintKey))).toEqual([]);
   }
 
   it("pairs the client secret with its own explanation", async () => {

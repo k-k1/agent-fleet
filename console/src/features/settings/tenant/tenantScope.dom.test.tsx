@@ -28,6 +28,7 @@ vi.mock("../../../core/api/client.ts", () => ({
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 
 import { admin as ja } from "../../../lib/i18n/locales/ja/admin.ts";
+import { setLocale, t } from "../../../lib/i18n/index.ts";
 import { TenantScopeBody, tenantScopeGroups } from "./tenantScope.tsx";
 
 const TENANT = { slug: "sales", name: "営業部", users: 0, running: 0 };
@@ -225,22 +226,33 @@ describe("limits form field explanations (docs/CONVENTIONS.md §13)", () => {
   });
 });
 
+// Elements outside `panel` whose text still carries the explanation: a copy left behind as a
+// caption or hint next to the field. Ancestors of the panel contain it by construction.
+function looseCopies(root: ParentNode, panel: HTMLElement, text: string): Element[] {
+  return Array.from(root.querySelectorAll("*")).filter(
+    (el) => !el.contains(panel) && !panel.contains(el) && (el.textContent || "").includes(text),
+  );
+}
+
 // The backup interval exists only where a pool can copy a home elsewhere (EC2 slot pool), so
 // its explanation must appear and disappear with the field instead of lingering as loose text.
 describe("backup interval field explanation (EC2 pool only)", () => {
-  const hint = JA["admin.backup_hint"];
+  beforeEach(() => setLocale("ja"));
+  const hint = () => t("admin.backup_hint");
 
   it("pairs the ⓘ with its own labelled input and opens and closes it", async () => {
     await mount(undefined, true);
     const input = document.getElementById("ts-backup-every") as HTMLInputElement;
     expect(input).toBeTruthy();
     expect(input.labels?.length).toBe(1);
-    expect(input.labels![0].textContent).toBe(JA["admin.backup_every"]);
+    expect(input.labels![0].textContent).toBe(t("admin.backup_every"));
     const row = input.closest(".admin-fld")!;
     const btn = row.querySelector<HTMLButtonElement>("button.ui-field-info")!;
     const panel = document.getElementById(btn.getAttribute("aria-controls")!)!;
     expect(row.contains(panel)).toBe(true);
-    expect(panel.textContent).toBe(hint);
+    expect(panel.textContent).toBe(hint());
+    // No second copy of the explanation anywhere outside the panel (the old loose hint).
+    expect(looseCopies(document.body, panel, hint())).toEqual([]);
     expect(btn.getAttribute("aria-expanded")).toBe("false");
     expect(panel.hidden).toBe(true);
     // Clicking the label targets the input, not the ⓘ.
@@ -257,7 +269,7 @@ describe("backup interval field explanation (EC2 pool only)", () => {
   it("keeps the data-loss warning inline, outside every ⓘ panel", async () => {
     await mount(undefined, true);
     const warn = Array.from(document.querySelectorAll<HTMLElement>("p.admin-hint")).find(
-      (p) => p.textContent === JA["admin.backup_warn"],
+      (p) => p.textContent === t("admin.backup_warn"),
     );
     expect(warn).toBeTruthy();
     expect(warn!.closest("[hidden]")).toBeNull();
@@ -266,6 +278,6 @@ describe("backup interval field explanation (EC2 pool only)", () => {
   it("draws neither the field nor its explanation without a pool", async () => {
     await mount(undefined, false);
     expect(document.getElementById("ts-backup-every")).toBeNull();
-    expect(document.body.textContent).not.toContain(hint);
+    expect(document.body.textContent).not.toContain(hint());
   });
 });

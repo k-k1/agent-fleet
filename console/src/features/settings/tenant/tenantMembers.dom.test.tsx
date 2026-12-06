@@ -754,8 +754,16 @@ describe("home resize outcome", () => {
   });
 });
 
-// Issue #5153: the session-limit explanation sits behind the ⓘ of its own field
-// (docs/CONVENTIONS.md §13); the "0 = tenant's limit" unit stays beside the input.
+// The session-limit explanation sits behind the ⓘ of its own field (docs/CONVENTIONS.md §13);
+// the "0 = tenant's limit" unit stays beside the input.
+
+// Elements outside `panel` whose text still carries the explanation: a copy left behind as a
+// caption or hint next to the field. Ancestors of the panel contain it by construction.
+function looseCopies(root: ParentNode, panel: HTMLElement, text: string): Element[] {
+  return Array.from(root.querySelectorAll("*")).filter(
+    (el) => !el.contains(panel) && !panel.contains(el) && (el.textContent || "").includes(text),
+  );
+}
 describe("member session limit field explanation", () => {
   beforeEach(() => setLocale("ja"));
 
@@ -786,9 +794,9 @@ describe("member session limit field explanation", () => {
     await openEditor();
     const row = host!.querySelector("#md-max-sessions")!.closest(".admin-fld")!;
     expect(row.querySelector(".af-unit")!.textContent).toBe(t("admin.max_sessions_zero"));
-    const loose = Array.from(host!.querySelectorAll("p.admin-hint")).filter(
-      (p) => p.textContent === t("admin.max_sessions_hint"),
-    );
-    expect(loose.length).toBe(0);
+    const panel = document.getElementById(
+      row.querySelector("button.ui-field-info")!.getAttribute("aria-controls")!,
+    )!;
+    expect(looseCopies(host!.querySelector(".limit-edit")!, panel, t("admin.max_sessions_hint"))).toEqual([]);
   });
 });
