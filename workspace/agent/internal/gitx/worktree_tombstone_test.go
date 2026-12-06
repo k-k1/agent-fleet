@@ -1,10 +1,14 @@
 package gitx
 
 import (
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // dirtyWorktree adds a worktree of parent on branch with one commit of its own, then leaves
@@ -80,6 +84,103 @@ func TestPrepareTombstoneCleanDetachedAndUnborn(t *testing.T) {
 	gitAt(t, parent, "worktree", "add", "-q", "--orphan", "-b", "unborn", unborn)
 	if tomb, ok, err := PrepareTombstone(unborn, parent); err != nil || ok {
 		t.Errorf("unborn = %+v, %v, %v; want nothing to record", tomb, ok, err)
+	}
+}
+
+// A HEAD that does not resolve is unborn only when git's status says so: a worktree whose HEAD
+// names a missing commit (status fails there) is an error, not a worktree with nothing to pin.
+func TestPrepareTombstoneRefusesAHeadItCannotRead(t *testing.T) {
+	parent := recreateFixture(t)
+	dir := filepath.Join(filepath.Dir(parent), "app@bad")
+	gitAt(t, parent, "worktree", "add", "-q", "-b", "bad", dir, "main")
+	writeFile(t, filepath.Join(parent, ".git", "worktrees", "app@bad", "HEAD"), strings.Repeat("1", 40)+"\n")
+	if tomb, ok, err := PrepareTombstone(dir, parent); err == nil || ok {
+		t.Fatalf("PrepareTombstone = %+v, %v, %v; want an error", tomb, ok, err)
+	}
+
+	// A half-written branch ref: `git status` reports "(initial)" as for an unborn branch, but
+	// the branch is there and holds commits.
+	torn := filepath.Join(filepath.Dir(parent), "app@torn")
+	gitAt(t, parent, "worktree", "add", "-q", "-b", "torn", torn, "main")
+	writeFile(t, filepath.Join(parent, ".git", "refs", "heads", "torn"), "abc")
+	if st, err := GitStatus(torn); err != nil || !st.Unborn {
+		t.Fatalf("the fixture's status = %+v, %v; want git to report it unborn", st, err)
+	}
+	if tomb, ok, err := PrepareTombstone(torn, parent); err == nil || ok {
+		t.Fatalf("PrepareTombstone(torn ref) = %+v, %v, %v; want an error", tomb, ok, err)
+	}
+}
+
+// A branch name may end in U+00A0, which TrimSpace drops: the ref is taken as git prints it, so a
+// healthy unborn branch beside one named without that character is still unborn.
+func TestPrepareTombstoneKeepsTheBranchNameAsGitPrintsIt(t *testing.T) {
+	parent := recreateFixture(t)
+	gitAt(t, parent, "branch", "draft", "main")
+	dir := filepath.Join(filepath.Dir(parent), "app@nbsp")
+	gitAt(t, parent, "worktree", "add", "-q", "--orphan", "-b", "draft\u00a0", dir)
+	if tomb, ok, err := PrepareTombstone(dir, parent); err != nil || ok {
+		t.Fatalf("PrepareTombstone = %+v, %v, %v; want an unborn branch with nothing to record", tomb, ok, err)
+	}
+}
+
+// linkedGitDirsByGit's git run is bounded: a run that does not answer is no answer once
+// commonDirTimeout passes, so the deletion gate it runs in is released.
+func TestLinkedGitDirsByGitIsBounded(t *testing.T) {
+	parent := recreateFixture(t)
+	dir := filepath.Join(filepath.Dir(parent), "app@slow")
+	gitAt(t, parent, "worktree", "add", "-q", "-b", "slow", dir, "main")
+	writeFile(t, filepath.Join(parent, ".git", "worktrees", "app@slow", "commondir"), "../.."+strings.Repeat("\n", 4100))
+	prevT, prevC := commonDirTimeout, commonDirCmd
+	t.Cleanup(func() { commonDirTimeout, commonDirCmd = prevT, prevC })
+	ran := false
+	commonDirTimeout = 200 * time.Millisecond
+	commonDirCmd = func(ctx context.Context, _ string) *exec.Cmd {
+		ran = true
+		return exec.CommandContext(ctx, "sleep", "30")
+	}
+	start := time.Now()
+	_, _, linked, answered := linkedGitDirsByGit(dir)
+	if !ran {
+		t.Fatal("the padded regular commondir did not reach the git run")
+	}
+	if linked || answered {
+		t.Fatalf("linked=%v answered=%v for a run that never answered", linked, answered)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("returned after %v; the bound did not end the run", d)
+	}
+}
+
+// The git run for a commondir the file rule cannot read is made only for a regular file: a pipe
+// there is no answer at once, never a git run that would block inside the deletion gate.
+func TestLinkedGitDirsByGitAnswersNoneForAPipe(t *testing.T) {
+	parent := recreateFixture(t)
+	dir := filepath.Join(filepath.Dir(parent), "app@pipe")
+	gitAt(t, parent, "worktree", "add", "-q", "-b", "pipe", dir, "main")
+	commondir := filepath.Join(parent, ".git", "worktrees", "app@pipe", "commondir")
+	if err := os.Remove(commondir); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(commondir, 0o644); err != nil {
+		t.Skip("mkfifo:", err)
+	}
+	start := time.Now()
+	done := make(chan bool, 1)
+	go func() {
+		_, _, linked, answered := linkedGitDirsByGit(dir)
+		done <- linked || answered
+	}()
+	select {
+	case got := <-done:
+		if got {
+			t.Fatal("a pipe as commondir was given an answer")
+		}
+		// No git run at all: one would block on the pipe until mainCopyTimeout killed it.
+		if d := time.Since(start); d >= mainCopyTimeout {
+			t.Fatalf("answered after %v: git ran and blocked on the pipe", d)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("linkedGitDirsByGit blocked on a pipe")
 	}
 }
 
