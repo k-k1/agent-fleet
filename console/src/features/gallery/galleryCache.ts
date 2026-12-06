@@ -15,17 +15,22 @@
 import { api, isTransientErr } from "../../core/api/client.ts";
 import { PAGE_SIZE, type FsEntry } from "./gallery.ts";
 
-/** Everything about one folder worth restoring. `limit` and `scrollTop` are the reader's
- *  PLACE in it: coming back to a folder that was scrolled halfway down, expanded past the
- *  first page, and being dropped at the top of the first 300 again is its own kind of slow. */
+/** One folder's last listing. Where the reader was in it lives apart (`GalleryPlace`). */
 interface CacheEntry {
   entries: FsEntry[];
   /** When the listing was read (epoch ms) — a prefetch skips a folder read moments ago. */
   at: number;
-  scrollTop: number;
-  limit: number;
   /** A flattened listing that left pictures out (`api/fs/images`'s bounds). */
   truncated?: boolean;
+}
+
+/** The reader's PLACE in a folder: coming back to one that was scrolled halfway down, expanded
+ *  past the first page, and being dropped at the top of the first 300 again is its own kind of
+ *  slow. Kept apart from the listing so that a listing the cache refuses as stale never has to
+ *  be stored just to give the place somewhere to live. */
+export interface GalleryPlace {
+  scrollTop: number;
+  limit: number;
 }
 
 /**
@@ -44,12 +49,20 @@ export function galleryKey(path: string, flat?: boolean): string {
  */
 const MAX_FOLDERS = 30;
 
+/** How many places are remembered. A place is two numbers, so the bound is looser than the
+ *  listings': a place outliving its evicted listing is what lets the reader land back where
+ *  they were once the listing is read again. */
+const MAX_PLACES = 200;
+
 /** A prefetch (hover / pointer-down on a folder card) skips a folder read this recently. The
  *  listing behind it still refreshes on the usual triggers once the folder is on screen. */
 const PREFETCH_FRESH_MS = 10_000;
 
 // Insertion order IS the LRU order: a read re-inserts, so the first key is the oldest use.
 const cache = new Map<string, CacheEntry>();
+
+// Same insertion-order LRU as `cache`, but a listing's write, refusal or eviction never touches it.
+const places = new Map<string, GalleryPlace>();
 
 /**
  * Read order, taken when a read STARTS. Answers can come back in any order (a hover prefetch
@@ -72,12 +85,21 @@ const active = new Map<string, number>();
 /** In-flight prefetches, so sweeping the mouse across a row of folder cards asks once. */
 const inflight = new Map<string, Promise<unknown>>();
 
-export function readGallery(path: string): CacheEntry | undefined {
+export function readGallery(path: string): Readonly<CacheEntry> | undefined {
   const hit = cache.get(path);
   if (!hit) return undefined;
   cache.delete(path); // re-insert to refresh the LRU position
   cache.set(path, hit);
   return hit;
+}
+
+/** Where the reader was in a folder; the top of the first page when nothing is remembered. */
+export function readGalleryPlace(key: string): GalleryPlace {
+  const hit = places.get(key);
+  if (!hit) return { scrollTop: 0, limit: PAGE_SIZE };
+  places.delete(key); // re-insert to refresh the LRU position
+  places.set(key, hit);
+  return { ...hit };
 }
 
 /** Take a place in the read order. Call before the request is sent, never after the await. */
@@ -101,34 +123,19 @@ function put(path: string, next: CacheEntry): void {
   }
 }
 
-function tryWrite(
-  key: string,
-  entries: FsEntry[],
-  truncated: boolean | undefined,
-  n: number,
-  onScreen = false,
-): boolean {
-  const prev = cache.get(key);
+function tryWrite(key: string, entries: FsEntry[], truncated: boolean | undefined, n: number): boolean {
   const floor = barrier.get(key);
-  const refused = !!floor && floor.n > n;
-  // A refused listing that a view is about to draw still gets an entry when none is cached
-  // (the newer one was evicted, or the folder was forgotten): rememberGalleryView has nowhere
-  // to keep the reader's scroll position and page size otherwise. The barrier is not moved, so
-  // the next read to begin still writes over it.
-  if (refused && (prev || !onScreen)) return false;
-  if (!refused) barrier.set(key, { n, forgot: false });
-  put(key, {
-    entries,
-    at: Date.now(),
-    scrollTop: prev?.scrollTop ?? 0,
-    limit: prev?.limit ?? PAGE_SIZE,
-    ...(truncated ? { truncated } : {}),
-  });
-  return !refused;
+  // A refused listing is dropped outright, even with nothing cached for the folder: the
+  // reader's place has its own home, so an older listing never has to stand in for it and
+  // paint first on the next visit. The barrier is not moved, so the next read to begin still writes.
+  if (floor && floor.n > n) return false;
+  barrier.set(key, { n, forgot: false });
+  put(key, { entries, at: Date.now(), ...(truncated ? { truncated } : {}) });
+  return true;
 }
 
-/** Remember a listing. The reader's place in the folder is kept — a background refresh that
- *  landed one new picture must not scroll them back to the top.
+/** Remember a listing. The reader's place in the folder is not touched — a background refresh
+ *  that landed one new picture must not scroll them back to the top.
  *
  *  `seq` is the order the read began in; the write is dropped when a read that began later has
  *  already been written, or the folder was forgotten after this read began. Without `seq` the
@@ -138,12 +145,19 @@ export function writeGallery(key: string, entries: FsEntry[], truncated?: boolea
 }
 
 /** Remember where in the folder the reader is. Written from a scroll handler and from "show
- *  more", so it must stay a plain map write. */
-export function rememberGalleryView(path: string, view: { scrollTop?: number; limit?: number }): void {
-  const prev = cache.get(path);
-  if (!prev) return; // nothing was read here; there is no listing to come back to
+ *  more", so it must stay a plain map write. Needs no listing in the cache: the view that is
+ *  drawing one may have been refused a cache write. */
+export function rememberGalleryView(key: string, view: { scrollTop?: number; limit?: number }): void {
+  const prev = places.get(key) ?? { scrollTop: 0, limit: PAGE_SIZE };
   if (typeof view.scrollTop === "number") prev.scrollTop = view.scrollTop;
   if (typeof view.limit === "number") prev.limit = view.limit;
+  places.delete(key);
+  places.set(key, prev);
+  while (places.size > MAX_PLACES) {
+    const oldest = places.keys().next();
+    if (oldest.done) break;
+    places.delete(oldest.value);
+  }
 }
 
 /**
@@ -152,6 +166,7 @@ export function rememberGalleryView(path: string, view: { scrollTop?: number; li
  */
 export function forgetGallery(path: string): void {
   cache.delete(path);
+  places.delete(path); // the folder is gone; a position in it would be a lie too
   barrier.set(path, { n: ++readSeq, forgot: true }); // a read begun before this cannot bring the listing back
   pruneBarrier(path);
 }
@@ -159,6 +174,7 @@ export function forgetGallery(path: string): void {
 /** Tests only — the cache outlives a component, which is the whole point. */
 export function clearGalleryCache(): void {
   cache.clear();
+  places.clear();
   inflight.clear();
   barrier.clear();
   active.clear();
@@ -215,9 +231,7 @@ export type ListingResult =
  *
  * `accept` only orders reads of ONE view. The cache orders the rest itself: a read that began
  * before the one whose listing is already cached (a hover prefetch that answers late, another
- * pane on the same folder) still returns its listing but does not overwrite it. A read the view
- * accepted keeps one exception: with nothing cached for the folder it is written so the
- * reader's place can be remembered.
+ * pane on the same folder) still returns its listing but does not overwrite it.
  */
 export async function fetchGalleryListing(
   path: string,
@@ -258,7 +272,7 @@ async function readListing(
   const truncated = d.truncated === true;
   // A refused write is not a failure: the listing is still this caller's to show (`accept`,
   // when given, already settled that it may be).
-  tryWrite(key, d.entries, truncated, seq, !!accept);
+  tryWrite(key, d.entries, truncated, seq);
   return { ok: true, entries: d.entries, ...(truncated ? { truncated } : {}) };
 }
 

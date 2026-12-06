@@ -33,6 +33,7 @@ const {
   galleryTreeURL,
   prefetchGallery,
   readGallery,
+  readGalleryPlace,
   rememberGalleryView,
   writeGallery,
 } = await import("./galleryCache.ts");
@@ -53,19 +54,44 @@ describe("ギャラリーのフォルダキャッシュ", () => {
   it("一覧と、そのフォルダでの居場所を覚える", () => {
     writeGallery("gen", [entry("a.png")]);
     expect(readGallery("gen")?.entries).toEqual([entry("a.png")]);
-    expect(readGallery("gen")?.limit).toBe(PAGE_SIZE);
+    expect(readGalleryPlace("gen")).toEqual({ scrollTop: 0, limit: PAGE_SIZE });
 
     rememberGalleryView("gen", { scrollTop: 420, limit: 600 });
-    expect(readGallery("gen")).toMatchObject({ scrollTop: 420, limit: 600 });
+    expect(readGalleryPlace("gen")).toEqual({ scrollTop: 420, limit: 600 });
 
     // A refresh that lands one new picture must not send the reader back to the top.
     writeGallery("gen", [entry("a.png"), entry("b.png")]);
-    expect(readGallery("gen")).toMatchObject({ scrollTop: 420, limit: 600 });
+    expect(readGalleryPlace("gen")).toEqual({ scrollTop: 420, limit: 600 });
   });
 
-  it("読んでいないフォルダの居場所は覚えない（一覧の無い場所へは戻れない）", () => {
+  it("居場所は一覧と別に持つ（一覧が無くても覚え、一覧を作らない）", () => {
     rememberGalleryView("never-read", { scrollTop: 99 });
     expect(readGallery("never-read")).toBeUndefined();
+    expect(readGalleryPlace("never-read")).toEqual({ scrollTop: 99, limit: PAGE_SIZE });
+    rememberGalleryView("never-read", { limit: 600 }); // a partial update keeps the other half
+    expect(readGalleryPlace("never-read")).toEqual({ scrollTop: 99, limit: 600 });
+  });
+
+  it("一覧が LRU で追い出されても居場所は残り、一覧は戻らない", () => {
+    writeGallery("gen", [entry("a.png")]);
+    rememberGalleryView("gen", { scrollTop: 300, limit: 600 });
+    for (let i = 0; i < 30; i++) writeGallery(`f${i}`, [entry(`${i}.png`)]);
+    expect(readGallery("gen")).toBeUndefined();
+    expect(readGalleryPlace("gen")).toEqual({ scrollTop: 300, limit: 600 });
+  });
+
+  it("居場所の数にも上限がある（古い使われ方のものから忘れる）", () => {
+    rememberGalleryView("first", { scrollTop: 1 });
+    for (let i = 0; i < 200; i++) rememberGalleryView(`p${i}`, { scrollTop: 2 });
+    expect(readGalleryPlace("first")).toEqual({ scrollTop: 0, limit: PAGE_SIZE });
+    expect(readGalleryPlace("p199").scrollTop).toBe(2);
+  });
+
+  it("フォルダを忘れると居場所も忘れる", () => {
+    writeGallery("gone", [entry("a.png")]);
+    rememberGalleryView("gone", { scrollTop: 50, limit: 600 });
+    forgetGallery("gone");
+    expect(readGalleryPlace("gone")).toEqual({ scrollTop: 0, limit: PAGE_SIZE });
   });
 
   it("30 フォルダで打ち切り、捨てるのは一番長く見ていないもの", () => {
@@ -242,16 +268,17 @@ describe("読み始めた順に一覧を書く（遅い答えが新しい一覧�
     expect(readGallery("gen")).toBeUndefined();
   });
 
-  it("画面が受け入れた遅い読みは、一覧が無ければ書く（居場所の置き場が要る）が、あれば上書きしない", async () => {
+  it("画面が受け入れた遅い読みでも、古ければ書かない（一覧が無いときも、あるときも）", async () => {
     // Forgotten by another pane's "gone" while this pane's first read was out.
     const releaseA = held(["a.png"]);
     const a = fetchGalleryListing("gen", 512, () => true);
     forgetGallery("gen");
     releaseA();
-    expect(await a).toEqual({ ok: true, entries: [entry("a.png")] });
-    expect(readGallery("gen")?.entries).toEqual([entry("a.png")]);
-    rememberGalleryView("gen", { scrollTop: 300, limit: 600 }); // the reader scrolls
-    expect(readGallery("gen")).toMatchObject({ scrollTop: 300, limit: 600 });
+    expect(await a).toEqual({ ok: true, entries: [entry("a.png")] }); // still this view's to draw
+    expect(readGallery("gen")).toBeUndefined(); // but no stale listing is left to paint first next time
+    rememberGalleryView("gen", { scrollTop: 300, limit: 600 }); // the reader scrolls: the place has its own home
+    expect(readGallery("gen")).toBeUndefined();
+    expect(readGalleryPlace("gen")).toEqual({ scrollTop: 300, limit: 600 });
 
     // A newer listing is cached: the slow accepted read leaves it alone.
     const releaseOld = held(["old.png"]);
@@ -263,7 +290,7 @@ describe("読み始めた順に一覧を書く（遅い答えが新しい一覧�
     releaseOld();
     await old;
     expect(readGallery("gen")?.entries).toEqual([entry("new.png")]);
-    expect(readGallery("gen")).toMatchObject({ scrollTop: 300, limit: 600 });
+    expect(readGalleryPlace("gen")).toEqual({ scrollTop: 300, limit: 600 });
   });
 
   it("読みが全部終わって一覧も無いフォルダは、次の読みが普通に書ける", async () => {

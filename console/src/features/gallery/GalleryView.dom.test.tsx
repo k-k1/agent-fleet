@@ -48,7 +48,7 @@ const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { allViews, freshLayout } = await import("../../layout/ops.ts");
 const { useSessionsStore } = await import("../sessions/store.ts");
 const { WORKING_TICK_MS } = await import("../files/refreshPolicy.ts");
-const { clearGalleryCache, readGallery } = await import("./galleryCache.ts");
+const { clearGalleryCache, readGallery, readGalleryPlace } = await import("./galleryCache.ts");
 const { clearImageSizeCache } = await import("../viewer/imageSize.ts");
 
 let host: HTMLDivElement;
@@ -637,7 +637,7 @@ describe("画像ギャラリーのペイン", () => {
     await act(async () => {
       body().dispatchEvent(new Event("scroll", { bubbles: true }));
     });
-    expect(readGallery("gen")).toMatchObject({ scrollTop: 420, limit: 600 });
+    expect(readGalleryPlace("gen")).toEqual({ scrollTop: 420, limit: 600 });
 
     await act(async () => root.unmount());
     await render();
