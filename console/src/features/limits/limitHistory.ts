@@ -322,6 +322,19 @@ export const panelTitle = (tr: Tr, kind: string, unit: string): string => unitLa
 /** One colour per account, by ordinal, from the chart palette. The class names are in limits.css. */
 export const accountColorClass = (ordinal: number): string => "lh-c" + (((ordinal - 1) % 6) + 1);
 
+/** Formats a forecast time: time-only when it falls on the same calendar day as `now` (judged by
+ *  `dayKey`, which must use the member's zone), otherwise with the date, so a weekly-window forecast
+ *  days ahead is never an ambiguous bare clock time. The formatters are injected to keep this pure. */
+export function forecastTimeFormatter(
+  now: number,
+  dayKey: (t: number) => string,
+  timeOnly: (t: number) => string,
+  withDate: (t: number) => string,
+): (t: number) => string {
+  const today = dayKey(now);
+  return (t) => (dayKey(t) === today ? timeOnly(t) : withDate(t));
+}
+
 /** The run-out sentence under a panel: an interval, "from", the exhausted state, or nothing. */
 export function forecastText(tr: Tr, f: ForecastModel, fmt: (t: number) => string): string {
   if (f.state === "exhausted" && f.observedAt) return tr("limits.history.exhausted", { time: fmt(f.observedAt) });
