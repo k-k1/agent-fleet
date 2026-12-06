@@ -109,6 +109,52 @@ describe("useConnections", () => {
     expect(latest!.conns).toEqual({ opencode: { launch_ready: false } });
   });
 
+  describe("a reload that runs out of retries", () => {
+    const down = { error: { code: "http_503", message: "down" } };
+    // Drives a reload to its last attempt: the first two answer 503 at once, the third stays out.
+    async function reloadToLastAttempt() {
+      vi.useFakeTimers();
+      const last: Array<(v: unknown) => void> = [];
+      let calls = 0;
+      api.mockImplementation(() => (++calls <= 2 ? Promise.resolve(down) : new Promise((r) => last.push(r))));
+      await mount();
+      await act(async () => latest!.reload());
+      await act(async () => vi.advanceTimersByTimeAsync(1200));
+      await act(async () => vi.advanceTimersByTimeAsync(1200));
+      expect(last).toHaveLength(1);
+      return { last, calls: () => calls };
+    }
+    afterEach(() => vi.useRealTimers());
+
+    it("marks the page failed when nothing newer answered", async () => {
+      const { last } = await reloadToLastAttempt();
+      const failures = latest!.failures;
+      await act(async () => last[0](down));
+      expect(latest!.lastOk).toBe(false);
+      expect(latest!.failures).toBe(failures + 1);
+      expect(latest!.failed).toBe(true);
+    });
+
+    it("does not override a refresh that started later and already published", async () => {
+      const { last } = await reloadToLastAttempt();
+      const failures = latest!.failures;
+      const answered = latest!.answered;
+      // The quiet refresh starts after the reload's last attempt and answers first.
+      api.mockImplementationOnce(() => Promise.resolve({ opencode: { connected: true } }));
+      await act(async () => {
+        expect(await latest!.refresh()).toBe(true);
+      });
+      expect(latest!.lastOk).toBe(true);
+      expect(latest!.answered).toBe(answered + 1);
+
+      await act(async () => last[0](down)); // the reload's final failure arrives late
+      expect(latest!.lastOk).toBe(true);
+      expect(latest!.failures).toBe(failures);
+      expect(latest!.failed).toBe(false);
+      expect(latest!.conns).toEqual({ opencode: { connected: true } });
+    });
+  });
+
   it("lets the latest reload win when an older request answers last", async () => {
     const reqs = deferred();
     await mount();

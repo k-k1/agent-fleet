@@ -83,8 +83,13 @@ export function useConnections() {
     // Nothing loaded and every retry failed: consumers still get {} (they treat it as "no
     // data"), but `failed` tells the Agents tab this is not an answer, so it shows a retryable
     // error instead of "not connected".
-    const giveUp = () =>
+    // A request that started after this attempt and has already published is a newer answer than
+    // this failure: marking the page failed would take every card down under a snapshot that is on
+    // screen and fresher than the failure.
+    const giveUp = (started: number) => {
+      if (publishedSeq > started) return;
       useConnectionsCache.setState((s) => ({ ...(s.conns ? s : { conns: {}, failed: true }), failures: s.failures + 1, lastOk: false }));
+    };
     const attempt = (retriesLeft: number) => {
       const started = ++reqSeq;
       getConnections()
@@ -97,12 +102,12 @@ export function useConnections() {
             return;
           }
           if (retriesLeft > 0) setTimeout(() => attempt(retriesLeft - 1), 1200);
-          else giveUp();
+          else giveUp(started);
         })
         .catch(() => {
           if (id !== connSeq) return;
           if (retriesLeft > 0) setTimeout(() => attempt(retriesLeft - 1), 1200);
-          else giveUp();
+          else giveUp(started);
         });
     };
     attempt(2);
