@@ -97,6 +97,9 @@ type Supervisor struct {
 	// none or an adopted daemon; a turn judged on another pin is refused (servePinMatches).
 	customPin string
 	securing  bool
+	// lifting: a restart of a daemon started under a since-lifted restriction is running
+	// (liftRestartLocked), so a second one is not started.
+	lifting bool
 	// exited is closed by waitDaemon once the process in cmd is reaped. It stays set after cmd
 	// is cleared, so a stop that began earlier can still be told apart from a live process.
 	exited chan struct{}
@@ -357,13 +360,14 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 	}
 	// Past this point a new process starts, i.e. new memory is paid for. Do not pay
 	// while unconnected. (An adopt is memory already paid for, so it passed above.)
-	viaCustom := false
+	var viaCustom bool
+	var gateAcct oauthState
 	if !allowUnauthed {
-		ok, via := serveGate()
+		ok, via, oa := serveGate()
 		if !ok {
 			return "", 0, ErrNotConnected
 		}
-		viaCustom = via
+		viaCustom, gateAcct = via, oa
 	}
 	host, port, err := splitServeAddr(addr)
 	if err != nil {
@@ -418,14 +422,14 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 	if serveBeforeView != nil {
 		serveBeforeView()
 	}
-	view := readView() // one reading: the file check, the pin and the generation agree on the connection
-	// The gate above judged the connection on its own reading. A workspace that got through on the
-	// approved custom endpoint alone is connected only on "own" and while the policy that pins it
-	// is held, so the view this spawn builds its pin from has to say the same: a restriction lifted
-	// or the route switched (to "off" above all) since would otherwise start the serve anyway. Nothing else is read again, so a start the
-	// ordinary conditions allowed does not gain a new way to fail. (A policy moving after the view
-	// is caught by the generation comparison below.)
-	if viaCustom && !customOnlyHeld(view) {
+	view := readView() // one reading: the gate, the file check, the pin and the generation agree on the connection
+	// The gate above judged the connection on its own reading. Under a restriction the pin is built
+	// from this view, so the connection is judged again on it (serveGateFrom): a key or connection
+	// deleted, a restriction lifted or the route switched ("off" above all) since would otherwise start
+	// a serve whose pin lacks what the gate counted. A policy moving after the view is caught by the
+	// comparison before the daemon is published.
+	gated := func(v policyView) bool { return allowUnauthed || serveGateFrom(v, viaCustom, gateAcct) }
+	if !gated(view) {
 		return "", 0, ErrNotConnected
 	}
 	if err := policyConfigErrFrom(globalConfigFiles(), view); err != nil {
@@ -455,12 +459,12 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 			// the generation is compared with the current one before the daemon is published: one
 			// that no longer matches is not adopted, and the caller retries on the current policy.
 			//
-			// A custom-only start is also held to "own" until here: the saved route going to "off"
-			// while the daemon came up leaves the pin and the generation as they were (same custom
-			// provider list), so the generation comparison cannot detect it. A usage change can mark a
-			// pending restart but does not stop the daemon.
+			// The connection is also judged again here: the saved route going to "off" while the
+			// daemon came up leaves the pin and the generation of a custom-only start as they were
+			// (same custom provider list), so the generation comparison cannot detect it. A usage
+			// change can mark a pending restart but does not stop the daemon.
 			cur := readView()
-			if credGen != credentialGenFrom(cur) || (viaCustom && !customOnlyHeld(cur)) {
+			if credGen != credentialGenFrom(cur) || !gated(cur) {
 				_ = cmd.Process.Kill()
 				_ = cmd.Wait()
 				tail.Release()
@@ -509,13 +513,6 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 	_ = cmd.Wait() // reap: waitDaemon is only started on success — Kill alone leaves a zombie
 	tail.Release()
 	return "", 0, err
-}
-
-// customOnlyHeld reports whether a workspace connected only through the approved custom endpoint
-// still is under v: a restriction is held, the route is "own" ("off" is a hard lock), and the
-// policy still approves the stored custom connection.
-func customOnlyHeld(v policyView) bool {
-	return v.restricted && v.pref == UsageOwn && allowedCustom(v.p, v.engines, v.custom) != nil
 }
 
 // ErrServePolicyMoved: the credential policy changed while the shared serve was starting, so the

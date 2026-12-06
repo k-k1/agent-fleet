@@ -15,8 +15,9 @@ import (
 )
 
 // The shared serve under a changing credential policy (ADR 0138 D12, "A security restart, not the
-// ordinary one"). Every step here acts only while the held policy restricts something: a tenant
-// that is not restricted never sees a daemon refused, aborted or restarted by it.
+// ordinary one"). Every step here acts only while the held policy restricts something, or on a
+// daemon this supervisor started under one: a tenant that was never restricted never sees a daemon
+// refused, aborted or restarted by it.
 //
 //   - Each daemon this supervisor starts carries a credential generation (credentialGen): the
 //     pin and the keys it was given. An adopted daemon has none, since its environment cannot be read.
@@ -28,8 +29,13 @@ import (
 //     every running turn on it is aborted without the ordinary restart's drain (the other
 //     sessions on the daemon are interrupted too, since one serve carries one set of keys), the
 //     process is stopped, and the next Ensure starts one with the narrowed credentials.
-//   - A looser policy forces nothing: the daemon keeps its narrower set until the member restarts
-//     it (the pending-restart notice the Console already shows for a key change).
+//   - A looser policy that still restricts forces nothing: the daemon keeps its narrower set until
+//     the member restarts it (the pending-restart notice the Console already shows for a key change).
+//   - A restriction lifted altogether restarts a daemon this supervisor started under it, with the
+//     ordinary drain, and no new turn is admitted to it meanwhile. Unrestricted, nothing checks a
+//     Managed session's project config against the pin, and the start-time gate counted what only
+//     the pin made usable (the approved custom endpoint on "own"), so the pinned daemon must not
+//     go on serving as if it had been started unrestricted.
 
 // openGen is the generation of a daemon started while nothing was restricted.
 const openGen = "open"
@@ -37,6 +43,13 @@ const openGen = "open"
 // ErrServeUnverified: under a restriction, the opencode serve is one this Agent did not start or
 // is being replaced, so no turn is sent to it.
 var ErrServeUnverified = errors.New("opencode is unavailable under the credential policy")
+
+// ErrServeLiftRestart: the credential policy no longer restricts this Workspace, and the serve
+// started under the restriction is being restarted, so no turn is sent to it.
+var ErrServeLiftRestart = errors.New("opencode is restarting because the credential policy no longer restricts this Workspace; try again shortly")
+
+// liftRestartReason is the restart's reason in the log and the lifecycle ledger.
+const liftRestartReason = "the credential policy no longer restricts this Workspace"
 
 // credentialGen is the credential generation a daemon started now carries: openGen while nothing
 // is restricted, otherwise a digest of what the policy lets it hold: the providers of its pin, the
@@ -75,8 +88,15 @@ func credentialGenFrom(v policyView) string {
 // policyAdmitLocked is Ensure's check under a restriction: nil when nothing is restricted, or the
 // daemon (if any) is this supervisor's own and of the wanted generation. A daemon of another
 // generation is not reused: a security restart is started, and the caller retries. s.mu is held.
+//
+// Unrestricted, a daemon this supervisor started under a restriction is not reused either: its
+// restart is started (liftRestartLocked) and the caller retries on the daemon that replaces it.
 func (s *Supervisor) policyAdmitLocked(addr string) error {
 	if _, restricted := policyRestriction(); !restricted {
+		if s.pinnedLocked() {
+			s.liftRestartLocked()
+			return ErrServeLiftRestart
+		}
 		return nil
 	}
 	switch {
@@ -171,17 +191,49 @@ func abortAll(addr string) {
 	}
 }
 
+// pinnedLocked reports whether the daemon is up, was started by this supervisor and was started
+// under a restriction (its environment carries a pin). An adopted daemon has no known environment
+// and no process handle to restart, so it is not. s.mu is held.
+func (s *Supervisor) pinnedLocked() bool {
+	return s.up && s.cmd != nil && s.credGen != "" && s.credGen != openGen
+}
+
+// liftRestartLocked starts the restart of a daemon started under a restriction that has since been
+// lifted, at most one at a time. It is the ordinary Restart (drain, stop, reconcile): a lift
+// narrows nothing, so running turns may finish, while policyAdmitLocked admits no new one. s.mu is
+// held.
+func (s *Supervisor) liftRestartLocked() {
+	if s.lifting {
+		return
+	}
+	s.lifting = true
+	reconcileInflight.Add(1)
+	go func() {
+		defer reconcileInflight.Done()
+		s.Restart(liftRestartReason)
+		s.mu.Lock()
+		s.lifting = false
+		s.mu.Unlock()
+	}()
+}
+
 // onPolicyChange is the shared serve's policy listener.
 func (s *Supervisor) onPolicyChange(p routepolicy.Policy) {
 	s.mu.Lock()
 	up, gen := s.up, s.credGen
+	if !p.Restricted && s.pinnedLocked() {
+		s.liftRestartLocked()
+		s.mu.Unlock()
+		return
+	}
 	s.mu.Unlock()
 	if !up {
 		return
 	}
 	if !p.Restricted {
 		if gen != openGen {
-			NotePendingRestart("the credential policy no longer restricts this Workspace")
+			// An adopted daemon: its environment is unknown and it cannot be restarted from here.
+			NotePendingRestart(liftRestartReason)
 		}
 		return
 	}
@@ -201,8 +253,8 @@ func init() { routepolicy.OnChange(func(p routepolicy.Policy) { supervisor.onPol
 // has an unknown environment and is not judged here.
 func (s *Supervisor) servePinMatches(v policyView) error {
 	if _, restricted := policyRestriction(); !v.restricted && !restricted {
-		// Nothing restricted then or now: a serve that kept its pin past a lifted restriction
-		// is reused (Ensure's own rule), and its pin binds no call.
+		// Nothing restricted then or now: a serve that kept its pin past a lifted restriction is
+		// refused by Ensure and restarted (policyAdmitLocked), and its pin binds no call.
 		return nil
 	}
 	s.mu.Lock()
