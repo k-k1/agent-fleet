@@ -36,7 +36,6 @@ package sessionx
 // times per PR, both in one notice when they come together. A conflict is told once per episode.
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -825,10 +824,7 @@ func prFeedbackTick(now time.Time) {
 	e.SyncBuiltins(prFeedbackReviewPurpose, review)
 	e.SyncBuiltins(prFeedbackConflictPurpose, conflict)
 	for _, w := range watched {
-		subject, pr := prSubject(w.provider, w.linkKey), w.pr
-		e.ObserveBuiltin(subject, func(cur json.RawMessage) ([]watch.Event, json.RawMessage, bool) {
-			return watch.PRConditions(subject, pr, cur, now)
-		})
+		observePRRead(e, prSubject(w.provider, w.linkKey), w.pr, now)
 	}
 	recordWatchedLinkStates(watched, now)
 }

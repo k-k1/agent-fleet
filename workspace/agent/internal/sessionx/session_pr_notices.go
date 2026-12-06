@@ -111,11 +111,62 @@ func syncPRNotices(holds []prNoticeHold, now time.Time) {
 	e := prNoticesEngine()
 	e.SyncBuiltins(prNoticesPurpose, specs)
 	for _, h := range fed {
-		subject, pr := prSubject(h.provider, h.key), h.pr
-		e.ObserveBuiltin(subject, func(cur json.RawMessage) ([]watch.Event, json.RawMessage, bool) {
-			return watch.PRConditions(subject, pr, cur, now)
-		})
+		observePRRead(e, prSubject(h.provider, h.key), h.pr, now)
 	}
+}
+
+// prReads is, per watch subject, the read time (branchpr.PR.ObservedAt) of the newest PR answer
+// fed to the engine's built-ins in this process: see observePRRead.
+var prReads struct {
+	mu     sync.Mutex
+	e      *watch.Engine
+	at     map[watch.SubjectID]time.Time
+	pruned time.Time
+}
+
+// prReadsKeep is how long a subject's newest read is remembered after it was fed. Two answers
+// for one PR reorder within one poll or one cache refresh (minutes); a day only bounds the map.
+const prReadsKeep = 24 * time.Hour
+
+// observePRRead feeds pr, the cache's answer about subject, to e's built-ins, unless an answer
+// from a later read was fed already. Two list polls each look a PR up and then feed it, so the one
+// that looked up first can feed last, and the engine would take the older condition after the
+// newer one (a ready PR told as failing again, an episode ended and restarted). The link's own
+// record cannot stop it: a poll judges staleness against the links it listed, which a poll after
+// it may have overtaken (session.PRReadStale).
+//
+// Kept in memory, not in the subject's cursor: the read times carry the monotonic clock, so a
+// wall-clock step can neither hold every later read off as older nor let an older one through,
+// and a restart begins with a cache that holds no older answer. An answer with no read time (a PR
+// built outside the cache) is fed as before and moves nothing.
+func observePRRead(e *watch.Engine, subject watch.SubjectID, pr *branchpr.PR, now time.Time) {
+	e.ObserveBuiltin(subject, func(cur json.RawMessage) ([]watch.Event, json.RawMessage, bool) {
+		var at time.Time
+		if pr != nil {
+			at = pr.ObservedAt
+		}
+		prReads.mu.Lock()
+		defer prReads.mu.Unlock()
+		if prReads.e != e || prReads.at == nil {
+			prReads.e, prReads.at = e, map[watch.SubjectID]time.Time{}
+		}
+		if !at.IsZero() && at.Before(prReads.at[subject]) {
+			return nil, cur, false
+		}
+		events, next, ok := watch.PRConditions(subject, pr, cur, now)
+		if ok && !at.IsZero() {
+			prReads.at[subject] = at
+			if time.Since(prReads.pruned) >= prReadsKeep {
+				for s, t := range prReads.at {
+					if time.Since(t) >= prReadsKeep {
+						delete(prReads.at, s)
+					}
+				}
+				prReads.pruned = time.Now()
+			}
+		}
+		return events, next, ok
+	})
 }
 
 // notifyPRNotices puts the notifications of one PR notices subscription. It is safe to repeat:
