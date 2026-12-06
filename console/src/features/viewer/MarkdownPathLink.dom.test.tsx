@@ -6,20 +6,25 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 const toasts: unknown[] = [];
+// One function for every render: toast is an effect dependency, so a fresh one each time would
+// re-run the render effect on its own and hide a missing dependency elsewhere.
+const toast = (m: unknown) => toasts.push(m);
 vi.mock("../../ui/ToastProvider.tsx", () => ({
-  useToast: () => (m: unknown) => toasts.push(m),
+  useToast: () => toast,
 }));
 
 // The Workspace agent's resolver (POST fs/resolve): every request it is asked, and the
 // answers this case wants to give. Keyed by ref, exactly like the real endpoint.
 let resolved: Record<string, { path: string; type: string }> = {};
 const asked: { cwd: string; refs: string[] }[] = [];
+let hold: Promise<void> | null = null;
 vi.mock("../../core/api/client.ts", () => ({
   // Read when the preview stores load (MarkdownView links loopback URLs to the workspace preview).
   getTenant: () => "",
   api: vi.fn(async () => ({})),
   apiJSON: vi.fn(async (_path: string, _method: string, body: { cwd: string; refs: string[] }) => {
     asked.push(body);
+    if (hold) await hold; // a case that wants the answer to arrive late
     const out: Record<string, { path: string; type: string }> = {};
     for (const ref of body.refs) if (resolved[ref]) out[ref] = resolved[ref];
     return { resolved: out };
@@ -81,6 +86,7 @@ beforeEach(() => {
   revealed.length = 0;
   asked.length = 0;
   resolved = {};
+  hold = null;
   clearPathRefCache();
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -358,5 +364,60 @@ describe("MarkdownView file:// links", () => {
       await Promise.resolve();
     });
     expect(opened).toEqual([]);
+  });
+
+  it("keeps a real link whatever the attribute order of a planted data-af-file-url", async () => {
+    resolved["/home/dev/a.md"] = { path: "a.md", type: "file" };
+    await render(
+      '<a data-af-file-url="file:///x" href="file:///home/dev/a.md">before</a> <a href="file:///home/dev/a.md" data-af-file-url="file:///x">after</a>',
+    );
+    expect(pathLinks().map((a) => a.textContent)).toEqual(["before", "after"]);
+    expect(asked.flatMap((x) => x.refs)).toEqual(["/home/dev/a.md"]);
+  });
+
+  it("refuses a file: candidate hidden behind an allowed first srcset entry", async () => {
+    await render('<img srcset="https://example.com/a.png 1x, file:///etc/passwd 2x">');
+    expect(host.innerHTML.toLowerCase()).not.toContain("file:");
+  });
+
+  it("asks for the exact name first when an unescaped ':12' may be part of it", async () => {
+    resolved["/home/dev/report:12"] = { path: "report:12", type: "file" };
+    resolved["/home/dev/report"] = { path: "report", type: "file" };
+    await render("[a](file:///home/dev/report:12)");
+    expect(asked[0].refs.sort()).toEqual(["/home/dev/report", "/home/dev/report:12"]);
+    await click(pathLinks()[0]);
+    expect(opened).toEqual([{ path: "report:12", line: undefined, openInNew: false }]);
+  });
+
+  it("falls back to the file and line when no file has the ':12' name", async () => {
+    resolved["/home/dev/report"] = { path: "report", type: "file" };
+    await render("[a](file:///home/dev/report:12)");
+    await click(pathLinks()[0]);
+    expect(opened).toEqual([{ path: "report", line: 12, openInNew: false }]);
+  });
+
+  it("adds and removes the opener for the same body without rendering anew", async () => {
+    resolved["/home/dev/a.md"] = { path: "a.md", type: "file" };
+    await render("[a](file:///home/dev/a.md)");
+    expect(pathLinks()).toHaveLength(1);
+    await render("[a](file:///home/dev/a.md)", { onOpenFile: undefined });
+    expect(pathLinks()).toHaveLength(0);
+    expect(host.querySelector("a")?.hasAttribute("href")).toBe(false);
+  });
+
+  it("does not wire a link when the body changed before the first answer arrived", async () => {
+    resolved["/home/dev/a.md"] = { path: "a.md", type: "file" };
+    let release!: () => void;
+    hold = new Promise<void>((r) => (release = r));
+    await render("[a](file:///home/dev/a.md)");
+    await render("plain text");
+    hold = null;
+    await act(async () => {
+      release();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(pathLinks()).toHaveLength(0);
+    expect(host.textContent?.trim()).toBe("plain text");
   });
 });

@@ -151,6 +151,9 @@ export interface SanitizeOptions {
   repoRelative?: boolean;
 }
 
+// The URL of a file: anchor between the two hooks above.
+const fileUrlStash = new WeakMap<Element, string>();
+
 let purifier: ReturnType<typeof DOMPurify> | null = null;
 let current: SanitizeOptions = {};
 
@@ -163,17 +166,19 @@ function instance() {
       data.keepAttr = false;
       return;
     }
-    // An author cannot plant the data attribute below; only the rewrite of an href may set it.
+    // The data attribute below is set only by the rewrite of an href, in afterSanitizeAttributes:
+    // DOMPurify visits attributes in reverse, so an author's own copy may come before OR after
+    // the href and is dropped either way, without touching the value we stash.
     if (name === FILE_URL_ATTR) {
       data.keepAttr = false;
       return;
     }
-    // A file: href on an HTML anchor (agy cites files as [a.md](file:///abs/a.md)) is moved into
-    // FILE_URL_ATTR and the href dropped. data.attrValue is the value DOMPurify already
+    // A file: href on an HTML anchor (agy cites files as [a.md](file:///abs/a.md)) is dropped and
+    // its URL stashed for afterSanitizeAttributes. data.attrValue is the value DOMPurify already
     // normalised (trimmed), so a leading space or upper-case scheme classifies like any other.
     // SVG <a> and every other attribute get no exception.
     if (name === "href" && node.nodeName.toLowerCase() === "a" && (node as Element).namespaceURI === XHTML_NS && /^file:/i.test(data.attrValue)) {
-      (node as Element).setAttribute(FILE_URL_ATTR, data.attrValue);
+      fileUrlStash.set(node as Element, data.attrValue);
       data.keepAttr = false;
       return;
     }
@@ -185,14 +190,22 @@ function instance() {
       // Only <img src> is rewritten to a repo file afterwards (wireImages); every other
       // fetching attribute keeps its URL as written and must be judged as such.
       if (current.repoRelative && name === "src" && node.nodeName.toLowerCase() === "img" && !isExternalUrl(u)) return false;
-      return isInternalMediaUrl(u);
+      // A file: candidate anywhere in the list (a later srcset entry included) names the reader's
+      // machine; click-to-load would hand it to the browser.
+      return isInternalMediaUrl(u) || /^file:/i.test(u);
     });
     if (bad) data.keepAttr = false;
   });
   // After the element's own attributes were judged above, so only an external URL that
   // survived them (never an /api/ one) can be deferred to click-to-load.
   p.addHook("afterSanitizeAttributes", (node) => {
-    if (node.nodeType === 1) deferExternalMedia(node as Element);
+    if (node.nodeType !== 1) return;
+    const fileUrl = fileUrlStash.get(node as Element);
+    if (fileUrl !== undefined) {
+      (node as Element).setAttribute(FILE_URL_ATTR, fileUrl);
+      fileUrlStash.delete(node as Element);
+    }
+    deferExternalMedia(node as Element);
   });
   purifier = p;
   return p;

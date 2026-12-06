@@ -105,9 +105,11 @@ export function pathRefCandidate(raw: string | null | undefined, workDir?: strin
  * Only an empty or `localhost` host counts — `file://other-host/x` names another machine's
  * file. Windows drive and UNC-style paths are not Workspace paths. The percent-encoding is
  * decoded (Japanese names arrive as %E6…); a line comes from `#L12` / `#L12C3` or an
- * UNESCAPED trailing `:12` — an escaped colon (`report%3A12`) is part of the file name.
+ * UNESCAPED trailing `:12` — an escaped colon (`report%3A12`) is part of the file name. An
+ * unescaped one may be a real name too (Node's pathToFileURL does not escape ":"), so `whole`
+ * carries the path with the suffix still on it: the caller asks for that exact name first.
  */
-export function fileUrlRef(href: string | null | undefined): PathRef | null {
+export function fileUrlRef(href: string | null | undefined): (PathRef & { whole?: string }) | null {
   const raw = (href ?? "").trim();
   if (!/^file:/i.test(raw) || raw.length > MAX_REF_LEN * 3) return null;
   let u: URL;
@@ -118,25 +120,35 @@ export function fileUrlRef(href: string | null | undefined): PathRef | null {
   }
   if (u.host !== "" && u.host.toLowerCase() !== "localhost") return null;
   const frag = u.hash.match(/^#L(\d+)(?:C(\d+))?$/i);
-  let encoded = u.pathname;
+  const encoded = u.pathname;
   const suffix = frag ? null : encoded.match(LINE_SUFFIX);
-  if (suffix) encoded = encoded.slice(0, -suffix[0].length);
-  let path: string;
-  try {
-    path = decodeURIComponent(encoded);
-  } catch {
-    return null; // a literal "%" that is not valid encoding
-  }
-  // The resolver trims whitespace, so a name ending in one would be looked up under another
-  // name. A drive letter or a "//" start is not a POSIX path either.
-  if (/\s$/.test(path) || /^\/[A-Za-z]:(\/|$)/.test(path) || path.startsWith("//")) return null;
-  path = path.replace(/\/+$/, "");
-  if (!path.startsWith("/") || path.length > MAX_REF_LEN || path.includes("\0")) return null;
+  const whole = decodePosixPath(encoded);
+  const path = suffix ? decodePosixPath(encoded.slice(0, -suffix[0].length)) : whole;
+  if (!path) return null;
   const line = Number((frag ?? suffix)?.[1] ?? 0);
   const column = Number((frag ?? suffix)?.[2] ?? 0);
   return {
     ref: path,
     ...(Number.isSafeInteger(line) && line > 0 ? { line } : {}),
     ...(Number.isSafeInteger(column) && column > 0 ? { column } : {}),
+    ...(suffix && whole ? { whole } : {}),
   };
+}
+
+// decodePosixPath turns a URL path into the absolute path it names, or null when it cannot be one
+// the resolver would look up under the same name. The checks run AFTER the trailing slashes are
+// dropped: the Agent trims Unicode White_Space (Go's TrimSpace, which includes U+0085 that a JS
+// \s lacks), so a name ending in one would be resolved as a different, shorter one. A drive
+// letter or a "//" start is not a POSIX path either.
+function decodePosixPath(encoded: string): string | null {
+  let path: string;
+  try {
+    path = decodeURIComponent(encoded);
+  } catch {
+    return null; // a literal "%" that is not valid encoding
+  }
+  path = path.replace(/\/+$/, "");
+  if (/[\s\u0085]$/.test(path) || /^\/[A-Za-z]:(\/|$)/.test(path) || path.startsWith("//")) return null;
+  if (!path.startsWith("/") || path.length > MAX_REF_LEN || path.includes("\0")) return null;
+  return path;
 }

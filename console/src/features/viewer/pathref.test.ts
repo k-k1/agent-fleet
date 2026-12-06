@@ -32,6 +32,13 @@ describe("pathRefCandidate", () => {
     expect(fileUrlRef("file:///a/report%3A12")).toEqual({ ref: "/a/report:12" });
     expect(fileUrlRef("file:///a/b.ts#L" + "9".repeat(400))).toEqual({ ref: "/a/b.ts" });
   });
+  it("hands over the whole name next to the line reading of an unescaped ':12'", () => {
+    expect(fileUrlRef("file:///a/report:12")).toEqual({ ref: "/a/report", line: 12, whole: "/a/report:12" });
+  });
+  it("checks trailing whitespace after the slash is dropped, Unicode White_Space included", () => {
+    expect(fileUrlRef("file:///a/dir%20/")).toBeNull();
+    expect(fileUrlRef("file:///a/report%C2%85")).toBeNull();
+  });
   it("drops a trailing slash so a directory resolves like any other path", () => {
     expect(pathRefCandidate("_act-parts/")).toEqual({ ref: "_act-parts" });
     expect(pathRefCandidate("docs/build/")).toEqual({ ref: "docs/build" });
@@ -114,7 +121,7 @@ describe("fileUrlRef", () => {
   it("takes a line from #L12 / #L12C3 or a :12 suffix", () => {
     expect(fileUrlRef("file:///a/b.ts#L12")).toEqual({ ref: "/a/b.ts", line: 12 });
     expect(fileUrlRef("file:///a/b.ts#L12C3")).toEqual({ ref: "/a/b.ts", line: 12, column: 3 });
-    expect(fileUrlRef("file:///a/b.ts:7:2")).toEqual({ ref: "/a/b.ts", line: 7, column: 2 });
+    expect(fileUrlRef("file:///a/b.ts:7:2")).toEqual({ ref: "/a/b.ts", line: 7, column: 2, whole: "/a/b.ts:7:2" });
   });
   it("keeps an escaped colon in the name and ignores absurd coordinates", () => {
     expect(fileUrlRef("file:///a/report%3A12")).toEqual({ ref: "/a/report:12" });

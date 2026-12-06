@@ -648,22 +648,31 @@ export async function linkifyFileUrls(
   onError: (message: string) => void,
   openMenu?: OpenPathLinkMenu,
 ) {
-  const anchors: { a: HTMLAnchorElement; ref: PathRef | null }[] = [];
+  const anchors: { a: HTMLAnchorElement; ref: PathRef | null; whole?: string }[] = [];
   const refs = new Set<string>();
   el.querySelectorAll<HTMLAnchorElement>(`a[${FILE_URL_ATTR}]`).forEach((a) => {
     if (fileUrlDone.has(a)) return;
-    let ref = fileUrlRef(a.getAttribute(FILE_URL_ATTR));
-    if (ref && !refs.has(ref.ref) && refs.size >= MAX_REFS_PER_DOC) ref = null;
-    if (ref) refs.add(ref.ref);
-    anchors.push({ a, ref });
+    const parsed = fileUrlRef(a.getAttribute(FILE_URL_ATTR));
+    const { whole, ...ref } = parsed ?? { ref: "" };
+    if (!parsed || (!refs.has(ref.ref) && refs.size >= MAX_REFS_PER_DOC)) {
+      anchors.push({ a, ref: null });
+      return;
+    }
+    refs.add(ref.ref);
+    if (whole) refs.add(whole);
+    anchors.push({ a, ref, whole });
   });
   if (!anchors.length) return;
   // Absolute paths: no cwd is needed to place them.
   const resolved = refs.size ? await resolvePathRefs("", [...refs]) : new Map<string, ResolvedPathRef>();
   if (!alive()) return;
-  for (const { a, ref } of anchors) {
+  for (const item of anchors) {
+    const { a } = item;
     if (!a.isConnected || fileUrlDone.has(a)) continue;
-    const hit = ref && resolved.get(ref.ref);
+    // A name that really ends in ":12" wins over the file-and-line reading.
+    const wholeHit = item.whole ? resolved.get(item.whole) : undefined;
+    const ref = wholeHit && item.whole ? { ref: item.whole } : item.ref;
+    const hit = wholeHit ?? (ref && resolved.get(ref.ref));
     // Same limit as inline-code paths: a directory outside home has nowhere to be revealed.
     if (!ref || !hit || (hit.type === "dir" && hit.path.startsWith("/"))) {
       a.replaceWith(...Array.from(a.childNodes));
