@@ -15,11 +15,6 @@ vi.mock("../../../core/api/client.ts", async (importActual) => ({
 }));
 const toast = vi.fn();
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => toast }));
-// The route choice is saved to the Agent before the card asks for the new answer.
-vi.mock("../../../lib/settings.ts", async (importActual) => ({
-  ...(await importActual<typeof import("../../../lib/settings.ts")>()),
-  waitPrefsSaved: () => Promise.resolve(true),
-}));
 
 const { OpencodeCard } = await import("./OpencodeCard.tsx");
 const { setSettings, settingsDefaults } = await import("../../../lib/settings.ts");
@@ -202,7 +197,7 @@ describe("OpencodeCard with no model to launch", () => {
     const reload = vi.fn();
     await mount({ connected: true, usage: "free", envs: [], launch_ready_pending: true }, reload);
     // A first read slower than 10 s is still waited for.
-    await advance(2000 + 4000 + 8000);
+    for (const wait of [2000, 4000, 8000]) await advance(wait);
     expect(connGets()).toBe(3);
     await rerender({ connected: true, usage: "free", envs: [], launch_ready: false }, reload);
     expect(serveButtons()).toHaveLength(1);
@@ -213,8 +208,32 @@ describe("OpencodeCard with no model to launch", () => {
   it("stops asking after the last wait", async () => {
     vi.useFakeTimers();
     await mount({ connected: true, usage: "free", envs: [], launch_ready_pending: true });
-    await advance(60000);
+    for (const wait of [2000, 4000, 8000, 16000, 30000, 30000]) await advance(wait);
     expect(connGets()).toBe(4);
+  });
+
+  it("asks at most twelve times in a row, even when the reason keeps changing", async () => {
+    vi.useFakeTimers();
+    const pending = { connected: true, usage: "free", envs: [], launch_ready_pending: true };
+    const otherRoute = { connected: true, usage: "own", envs: [] };
+    await mount(pending);
+    for (let i = 0; i < 20; i++) {
+      await advance(2000);
+      await rerender(i % 2 === 0 ? otherRoute : pending);
+    }
+    expect(connGets()).toBe(12);
+  });
+
+  it("goes on after a failed request, without telling the page", async () => {
+    vi.useFakeTimers();
+    api.mockImplementation((path: string) =>
+      Promise.resolve(path === "api/connections" ? { error: { code: "http_503", message: "down" } } : {}),
+    );
+    const reload = vi.fn();
+    await mount({ connected: true, usage: "free", envs: [], launch_ready_pending: true }, reload);
+    for (const wait of [2000, 4000]) await advance(wait);
+    expect(connGets()).toBe(2);
+    expect(reload).not.toHaveBeenCalled();
   });
 
   it("follows a restart until the new serve answers", async () => {
@@ -229,21 +248,49 @@ describe("OpencodeCard with no model to launch", () => {
     await advance(2000);
     expect(connGets()).toBe(1);
     await rerender({ connected: true, usage: "free", envs: [], launch_ready_pending: true }, reload);
-    await advance(4000);
+    await advance(2000);
     expect(connGets()).toBe(2);
     await rerender({ connected: true, usage: "free", envs: [], launch_ready: false }, reload);
     expect(serveButtons()).toHaveLength(1);
   });
 
-  it("asks for the new route's answer once the choice is saved", async () => {
+  it("still reads the listing when the serve goes live only at the restart's last ask", async () => {
+    vi.useFakeTimers();
+    const reload = vi.fn();
+    await mount({ connected: true, usage: "free", envs: [], launch_ready: false }, reload);
+    await click(serveButtons()[0]);
+    await rerender({ connected: true, usage: "free", envs: [] }, reload);
+    for (const wait of [2000, 4000, 8000]) {
+      await advance(wait);
+      await rerender({ connected: true, usage: "free", envs: [] }, reload);
+    }
+    await advance(16000);
+    expect(connGets()).toBe(4);
+    // The fourth answer: the serve is live now and its listing is being read.
+    await rerender({ connected: true, usage: "free", envs: [], launch_ready_pending: true }, reload);
+    await advance(2000);
+    expect(connGets()).toBe(5);
+    await rerender({ connected: true, usage: "free", envs: [], launch_ready: false }, reload);
+    expect(serveButtons()).toHaveLength(1);
+  });
+
+  it("asks for the new route's answer, however long its save takes", async () => {
+    vi.useFakeTimers();
     await mount({ connected: true, usage: "free", envs: [], launch_ready: true });
     const own = host!.querySelector<HTMLButtonElement>('[data-route="own"]');
     expect(own).toBeTruthy();
     await click(own!);
+    // The Agent still answers for "free" (the save has not landed): ask again.
+    await advance(2000);
     expect(connGets()).toBe(1);
+    await rerender({ connected: true, usage: "free", envs: [], launch_ready: true });
+    await advance(4000);
+    expect(connGets()).toBe(2);
     // The answer for "own": the serve may start, and has no model on it.
     await rerender({ connected: true, usage: "own", envs: [], launch_ready: false });
     expect(serveButtons()).toHaveLength(1);
+    for (const wait of [30000, 30000]) await advance(wait);
+    expect(connGets()).toBe(2);
   });
 
   it("can be pressed again after a request that got no answer", async () => {

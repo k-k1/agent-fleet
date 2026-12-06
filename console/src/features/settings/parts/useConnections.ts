@@ -69,9 +69,7 @@ export function useConnections() {
       useConnectionsCache.setState((s) => ({ conns: typeof v === "function" ? v(s.conns) : v, failed: false })),
     [],
   );
-  // load fetches the snapshot again. bump tells the global listeners too: for a connect or a
-  // disconnect, not for a card asking again about state that changed on the Agent's side alone.
-  const load = useCallback((bump: boolean) => {
+  const reload = useCallback(() => {
     const id = ++connSeq; // a newer reload wins over an older retry chain
     // Nothing loaded and every retry failed: consumers still get {} (they treat it as "no
     // data"), but `failed` tells the Agents tab this is not an answer, so it shows a retryable
@@ -97,11 +95,24 @@ export function useConnections() {
         });
     };
     attempt(2);
-    if (bump) bumpConn();
+    bumpConn();
   }, [bumpConn, setConns]);
-  const reload = useCallback(() => load(true), [load]);
-  // refresh is reload without the notice: GET /connections alone, nothing else asked again.
-  const refresh = useCallback(() => load(false), [load]);
+  // refresh is a quiet, single GET /connections for a card asking again about state that changed
+  // on the Agent's side alone: it tells no global listener, and a failure changes nothing on the
+  // page (lastOk / failures are what take every card down), it only resolves false. It does not
+  // take a new request generation, so a reload already out is not cancelled by it, and its
+  // answer is dropped when a reload started after it.
+  const refresh = useCallback((): Promise<boolean> => {
+    const id = connSeq;
+    return getConnections()
+      .then((d) => {
+        if (id !== connSeq || !isOk(d)) return false;
+        setConns(d);
+        useConnectionsCache.setState((s) => ({ answered: s.answered + 1, lastOk: true }));
+        return true;
+      })
+      .catch(() => false);
+  }, [setConns]);
   const answered = useConnectionsCache((s) => s.answered);
   const failures = useConnectionsCache((s) => s.failures);
   const lastOk = useConnectionsCache((s) => s.lastOk);

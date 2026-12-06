@@ -5,7 +5,7 @@ import { putOpencodeKey, restartOpencodeServe, putOpencodeWorkspace, startOpenco
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { DATETIME_LOCALE_DEFAULT, fmtDateTime } from "../../../lib/intl.ts";
-import { useSettings, setSettings, waitPrefsSaved } from "../../../lib/settings.ts";
+import { useSettings, setSettings } from "../../../lib/settings.ts";
 import { useOpencodeAppliedRoute } from "../../../lib/agentModels.ts";
 import { kindDisplayName } from "../../../lib/sessionkind.ts";
 import { Choice } from "../parts/controls.tsx";
@@ -92,17 +92,7 @@ const keyEnvRoutes = (env: string): string[] =>
 function OpencodeUsageRows({ allowed }: { allowed: Set<string> }) {
   const s = useSettings();
   const tr = useT();
-  const { refresh } = useConnections();
-  // The card's connection answer is for the route the Agent had when asked. Once the new choice
-  // has reached the Agent, ask again, so the answer for it replaces the old one; with several
-  // clicks in a row the last request wins (useConnections), and waitPrefsSaved settles only once
-  // every choice is saved.
-  const choose = (v: typeof selected) => {
-    setSettings({ opencodeCatalog: v });
-    void waitPrefsSaved().then((ok) => {
-      if (ok) refresh();
-    });
-  };
+
   const selected = s.opencodeCatalog;
   const off = selected === "off";
   // The route to return to when the switch goes back on. Kept in the component rather than
@@ -123,7 +113,7 @@ function OpencodeUsageRows({ allowed }: { allowed: Set<string> }) {
             ["off", tr("agents.oc_enabled_off")],
             ["on", tr("agents.oc_enabled_on")],
           ]}
-          onChange={(v) => choose(v === "off" ? "off" : onRoute)}
+          onChange={(v) => setSettings({ opencodeCatalog: v === "off" ? "off" : onRoute })}
         />
       </SettingRow>
       <p className="ps-note">{tr(off ? "agents.oc_enabled_note_off" : "agents.oc_enabled_note_on")}</p>
@@ -141,7 +131,7 @@ function OpencodeUsageRows({ allowed }: { allowed: Set<string> }) {
                 className={"p-opt" + (v === selected ? " is-on" : "")}
                 onClick={() => {
                   setLastRoute(v);
-                  choose(v);
+                  setSettings({ opencodeCatalog: v });
                 }}
               >
                 <span className="p-opt-t">{tr(`agents.oc_usage_${v}`)}</span>
@@ -273,12 +263,14 @@ function OpencodeNoModelRow({ st, restart }: { st: ProviderConn | undefined; res
   );
 }
 
-// LAUNCH_READY_RETRY_MS are the waits before each time the card asks again while the answer for
-// the serve's models is still to come: the Agent reads the listing in the background (up to 15 s
-// per request, and a serve still settling answers on a later read), and a serve being started
-// after a restart is not live yet. About half a minute in all; the page asks once on open
-// otherwise.
+// LAUNCH_READY_RETRY_MS are the waits before each time the card asks again while the answer it
+// needs is still to come, per reason (chasePhase): the Agent reads a live serve's listing in the
+// background (up to 15 s per request, and a serve still settling answers on a later read), a
+// serve started after a restart is not live at once (up to 20 s), and a route chosen here
+// reaches the Agent with the next settings save. About half a minute per reason, and a new
+// reason starts its own count; LAUNCH_READY_MAX_ASKS bounds them together.
 const LAUNCH_READY_RETRY_MS = [2000, 4000, 8000, 16000];
+const LAUNCH_READY_MAX_ASKS = 12;
 
 // The quota affordance (docs/log/54 §54.7). opencode.ai's quota page assumes a browser session
 // and there is no API to pull the numbers from (measured: the page 302s to /auth/authorize, and
@@ -504,30 +496,55 @@ export function OpencodeCard({
   const stNow = useRef(st);
   stNow.current = st;
   const [restartedOn, setRestartedOn] = useState<{ st: ProviderConn | undefined } | null>(null);
-  const afterRestart = restartedOn !== null;
   const restart = useServeRestart(reload, () => setRestartedOn({ st: stNow.current }));
-  // Asking again uses GET /connections alone (refresh): reload would also refetch the member
-  // catalogue, whose failure takes the other cards down with it.
-  const { refresh, answered, failures } = useConnections();
-  const readinessUnknown = running && !off && sameRoute && !!st?.connected && st.launch_ready === undefined;
-  const chasing = readinessUnknown && (st.launch_ready_pending === true || afterRestart);
-  const retries = useRef(0);
+  // Asking again uses refresh: GET /connections alone, quiet, and a failure of it changes nothing
+  // on the page. reload would also refetch the member catalogue and count a failure against the
+  // whole page, either of which takes the other cards down.
+  const { refresh } = useConnections();
+  // Why the card is waiting for another answer, if it is: the answer is for another route than the
+  // one shown (a choice made here, not yet saved or not yet asked), the live serve's listing is
+  // being read, or a restart's new serve is not live yet.
+  const chasePhase = !running || off
+    ? ""
+    : !sameRoute
+      ? "route"
+      : !st?.connected || st.launch_ready !== undefined
+        ? ""
+        : st.launch_ready_pending === true
+          ? "listing"
+          : restartedOn
+            ? "restart"
+            : "";
+  const [asked, setAsked] = useState(0);
+  const chase = useRef({ phase: "", n: 0, total: 0 });
   useEffect(() => {
-    if (!chasing) {
-      retries.current = 0;
+    const c = chase.current;
+    if (chasePhase !== c.phase) {
+      c.phase = chasePhase;
+      c.n = 0;
+    }
+    if (!chasePhase) {
+      c.total = 0;
       return;
     }
-    if (retries.current >= LAUNCH_READY_RETRY_MS.length) {
-      setRestartedOn(null);
+    if (c.n >= LAUNCH_READY_RETRY_MS.length || c.total >= LAUNCH_READY_MAX_ASKS) {
+      if (chasePhase === "restart") setRestartedOn(null);
       return;
     }
+    let current = true;
     const t = setTimeout(() => {
-      retries.current += 1;
-      refresh();
-    }, LAUNCH_READY_RETRY_MS[retries.current]);
-    return () => clearTimeout(t);
-    // answered / failures: every finished request schedules the next one, even an unchanged answer.
-  }, [chasing, answered, failures, refresh]);
+      c.n += 1;
+      c.total += 1;
+      // The next wait starts when this answer (or its failure) is in, even an unchanged one.
+      void refresh().then(() => {
+        if (current) setAsked((x) => x + 1);
+      });
+    }, LAUNCH_READY_RETRY_MS[c.n]);
+    return () => {
+      current = false;
+      clearTimeout(t);
+    };
+  }, [chasePhase, asked, refresh]);
   useEffect(() => {
     if (restartedOn && st !== restartedOn.st && st?.launch_ready !== undefined) setRestartedOn(null);
   }, [restartedOn, st]);
