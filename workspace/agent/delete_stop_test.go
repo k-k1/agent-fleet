@@ -16,6 +16,19 @@ import (
 // ?stop= take effect or not.
 func tmuxRunning(t *testing.T, names ...string) (running func(name string) bool) {
 	t.Helper()
+	return tmuxRunningWith(t, tmuxFake{}, names...)
+}
+
+// tmuxFake shapes tmuxRunningWith's tmux: onKill is shell run on a kill-session before the
+// session ends (what the process wrote on its way out), and failHas / failKill make has-session /
+// kill-session fail.
+type tmuxFake struct {
+	onKill            string
+	failHas, failKill bool
+}
+
+func tmuxRunningWith(t *testing.T, f tmuxFake, names ...string) (running func(name string) bool) {
+	t.Helper()
 	state := filepath.Join(t.TempDir(), "live")
 	var lines string
 	for _, n := range names {
@@ -27,8 +40,9 @@ func tmuxRunning(t *testing.T, names ...string) (running func(name string) bool)
 	tmuxSays(t, `state='`+state+`'
 case "$1" in
 list-sessions) cat "$state"; exit 0;;
-has-session) grep -qx "${3#=}" "$state"; exit $?;;
-kill-session) grep -vx "${3#=}" "$state" > "$state.n"; mv "$state.n" "$state"; exit 0;;
+has-session) `+map[bool]string{true: "exit 1", false: `grep -qx "${3#=}" "$state"; exit $?`}[f.failHas]+`;;
+kill-session) `+map[bool]string{true: "echo 'kill failed' >&2; exit 1", false: f.onKill + `
+  grep -vx "${3#=}" "$state" > "$state.n"; mv "$state.n" "$state"; exit 0`}[f.failKill]+`;;
 esac
 exit 0
 `)
@@ -127,4 +141,97 @@ func TestRefusedDeleteLeavesTheSessionsItWouldStop(t *testing.T) {
 		t.Fatalf("invalid name = %q", got)
 	}
 	untouched("invalid name")
+}
+
+// The worktree's status and snapshot are read after the named session is stopped: what it wrote
+// on its way out comes back with a restore (force), and makes a worktree that was clean refuse
+// without force, with the session left stopped and listed.
+func TestDeleteStopsTheSessionsBeforeReadingTheWorktree(t *testing.T) {
+	e := tombstoneSetup(t)
+	late := filepath.Join(e.wt, "late.txt")
+	tmuxRunningWith(t, tmuxFake{onKill: "echo late > '" + late + "'"}, "aiaaaa1")
+	do(t, e.srv, "DELETE", "/repos/app@wt-x?force=true&stop=aiaaaa1", nil, http.StatusOK, nil)
+	arcs := worktreeArchives(t, e.srv)
+	if len(arcs) != 1 {
+		t.Fatalf("archives = %+v", arcs)
+	}
+	do(t, e.srv, "POST", "/cleanup/archives/"+arcs[0].ID+"/restore", nil, http.StatusOK, nil)
+	if got, _ := os.ReadFile(late); string(got) != "late\n" {
+		t.Fatalf("what the session wrote while it stopped = %q, want it back with the worktree", got)
+	}
+
+	e = tombstoneSetup(t)
+	gitAt(t, e.wt, "checkout", "--", "f")
+	if err := os.Remove(filepath.Join(e.wt, "untracked.txt")); err != nil {
+		t.Fatal(err)
+	}
+	late = filepath.Join(e.wt, "late.txt")
+	running := tmuxRunningWith(t, tmuxFake{onKill: "echo late > '" + late + "'"}, "aiaaaa1")
+	if got := errCodeOf(t, e.srv, "DELETE", "/repos/app@wt-x?stop=aiaaaa1", http.StatusConflict); got != errCodeWorktreeDirty {
+		t.Fatalf("worktree dirtied by the stopping session = %q", got)
+	}
+	if running("aiaaaa1") {
+		t.Fatal("the session was not stopped")
+	}
+	if m, _ := session.ReadMeta("aiaaaa1"); m.Archived {
+		t.Fatal("a refused delete shelved the stopped session")
+	}
+	if got, _ := os.ReadFile(late); string(got) != "late\n" || len(worktreeArchives(t, e.srv)) != 0 {
+		t.Fatal("the refused delete changed the worktree or the trash")
+	}
+}
+
+// A stop that did not take (tmux not answering whether the pane is there, or refusing to kill it)
+// stops the delete with the copy left as it is: the session is not passed over as stopped.
+func TestDeleteRefusesWhenTheNamedSessionDoesNotStop(t *testing.T) {
+	for _, f := range []tmuxFake{{failHas: true}, {failKill: true}} {
+		e := tombstoneSetup(t)
+		running := tmuxRunningWith(t, f, "aiaaaa1")
+		if got := errCodeOf(t, e.srv, "DELETE", "/repos/app@wt-x?force=true&stop=aiaaaa1", http.StatusInternalServerError); got != errCodeSessionsStopFailed {
+			t.Fatalf("%+v: = %q", f, got)
+		}
+		if !running("aiaaaa1") || !gitx.IsGitRepo(e.wt) || len(worktreeArchives(t, e.srv)) != 0 {
+			t.Fatalf("%+v: the delete went on past a session that still runs", f)
+		}
+		if m, _ := session.ReadMeta("aiaaaa1"); m.Archived {
+			t.Fatalf("%+v: the running session was shelved", f)
+		}
+	}
+}
+
+// Deleting a link to a clone removes the link alone, so it stops no session using the clone by its
+// own path, named or not: that session refuses the delete as one the client did not list.
+func TestDeletingALinkStopsNoSessionOfItsTarget(t *testing.T) {
+	e := spaceDeleteSetup(t)
+	repos := filepath.Join(e.home, "repos")
+	real := filepath.Join(repos, "real")
+	gitInit(t, real)
+	if err := os.Symlink(real, filepath.Join(repos, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	session.WriteMeta(session.Meta{Name: "aireal1", Dir: real, Kind: session.KindClaude})
+	running := tmuxRunning(t, "aireal1")
+	if got := errCodeOf(t, e.srv, "DELETE", "/repos/alias?stop=aireal1", http.StatusConflict); got != errCodeSessionsRunningUnlisted {
+		t.Fatalf("deleting the link = %q", got)
+	}
+	if !running("aireal1") {
+		t.Fatal("deleting the link stopped a session of its target")
+	}
+	if _, err := os.Lstat(filepath.Join(repos, "alias")); err != nil {
+		t.Fatalf("the link was removed: %v", err)
+	}
+}
+
+// git's own worktree lock refuses the removal, so a delete asked to stop sessions answers it before
+// stopping any.
+func TestDeleteOfAGitLockedWorktreeStopsNothing(t *testing.T) {
+	e := tombstoneSetup(t)
+	gitAt(t, e.parent, "worktree", "lock", e.wt)
+	running := tmuxRunning(t, "aiaaaa1")
+	if got := errCodeOf(t, e.srv, "DELETE", "/repos/app@wt-x?force=true&stop=aiaaaa1", http.StatusConflict); got != errCodeWorktreeRemoveFailed {
+		t.Fatalf("git-locked worktree = %q", got)
+	}
+	if !running("aiaaaa1") || !gitx.IsGitRepo(e.wt) || len(worktreeArchives(t, e.srv)) != 0 {
+		t.Fatal("the refused delete stopped the session or changed the worktree")
+	}
 }

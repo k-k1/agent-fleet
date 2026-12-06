@@ -169,7 +169,9 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
    *  not know ?stop= answers sessions_running_delete with nothing changed (a current one answers
    *  sessions_running_unlisted for a session the list missed): the dialog then halts them itself
    *  and asks once more without the list, which settles them the same way and leaves them stopped,
-   *  not shelved, if refused. */
+   *  not shelved, if refused. The Agent stops them only after the refusals it can answer first;
+   *  one that comes after (a dirty worktree once they stopped, the trash entry, the removal) leaves
+   *  them stopped, never shelved. */
   const deleteCopy = async (p: CopyPlan): Promise<{ ok: boolean; err: string; sessErr?: string }> => {
     const send = async (stop: Session[]) => {
       const q = new URLSearchParams();
@@ -182,7 +184,7 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
     };
     const stop = sessionsToStop(p, withStop);
     let { res, j } = await send(stop);
-    if (!res?.ok && stop.length > 0 && j?.error?.code === "sessions_running_delete") {
+    if (!res?.ok && res?.status === 409 && stop.length > 0 && j?.error?.code === "sessions_running_delete") {
       const sessErr = await haltSessions(stop);
       if (sessErr) return { ok: false, err: "", sessErr };
       ({ res, j } = await send([]));

@@ -245,6 +245,19 @@ describe("作業コピー削除モーダル", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
+  it("sessions_running_delete でも 409 でなければ、halt には進まず DELETE の失敗として出す", async () => {
+    raw.mockImplementation(async (url: string) =>
+      url.startsWith("api/repos/")
+        ? { ok: false, status: 500, json: async () => ({ error: { code: "sessions_running_delete", message: "x" } }) }
+        : ok(),
+    );
+    await render(node(repo("app@a")), [sess("s1", "app@a", { alive: true })]);
+    await click(optBoxes()[0]);
+    await click(runButton());
+    expect(sent()).toEqual(["DELETE api/repos/app%40a?stop=s1"]);
+    expect(document.querySelector(".wcdel-result.is-failed")).not.toBeNull();
+  });
+
   it("?stop= を知らない Agent で halt に失敗したら、作業コピーは削除しに行かない", async () => {
     raw.mockImplementation(async (url: string) => {
       if (url.startsWith("api/repos/"))

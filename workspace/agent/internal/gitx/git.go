@@ -2690,25 +2690,47 @@ func deleteRepoMarked(w http.ResponseWriter, r *http.Request, dir, parent string
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"deleted": r.PathValue("name")})
 	}
-	readSettle := func() bool {
-		// The sessions named in stop are stopped here, right before the settle list is read: the
-		// refusals that need nothing stopped (locks, dirty without force, has worktrees, a commit
-		// that cannot be pinned) have been answered by then, and the mark keeps the stopped ones
-		// from being resumed. A failure after this point leaves them stopped, not shelved.
-		name, err := haltNamedRunning(dir, stop)
-		if err != nil && name != "" {
+	// halt stops the sessions named in stop. Each kind of copy calls it once the refusals that
+	// need nothing stopped are answered, and before anything reads what those sessions could still
+	// write (the worktree's status and its snapshot for the trash): a file written between the
+	// snapshot and the stop would not come back with a restore. The mark keeps the stopped ones
+	// from being resumed. A failure after it (a dirty status, the trash entry, the removal) leaves
+	// them stopped, not shelved.
+	halt := func() bool {
+		if len(stop) == 0 {
+			return true
+		}
+		var name string
+		var err error
+		tm.step("halt", func() { name, err = haltNamedRunning(dir, stop) })
+		switch {
+		case err != nil && name != "":
 			httpx.WriteErr(w, http.StatusInternalServerError, errCodeSessionsStopFailed,
 				fmt.Sprintf("could not stop session %s, so the working copy was left as it is: %v", name, err))
 			return false
+		case err != nil:
+			httpx.WriteErr(w, http.StatusServiceUnavailable, errCodeSessionsUnobservable,
+				"could not tell which sessions live in this working copy, so it was left as it is: "+err.Error())
+			return false
 		}
-		if err == nil {
-			settle, err = sessionsToSettleUnder(dir)
-		}
+		return true
+	}
+	readSettle := func() bool {
+		sessions, err := ReadDirSessions(dir)
 		if err != nil {
 			httpx.WriteErr(w, http.StatusServiceUnavailable, errCodeSessionsUnobservable,
 				"could not tell which sessions live in this working copy, so it was left as it is: "+err.Error())
 			return false
 		}
+		// A halt can answer without having stopped anything (tmux not answering whether the pane
+		// is there), and ToSettle passes over a running session: without this the folder would go
+		// with the session still running in it, and off the shelf and the tombstone.
+		if running := sessions.Running(); len(stop) > 0 && len(running) > 0 {
+			httpx.WriteErr(w, http.StatusInternalServerError, errCodeSessionsStopFailed,
+				fmt.Sprintf("session(s) %s still run after being stopped, so the working copy was left as it is", strings.Join(running, ", ")))
+			return false
+		}
+		settle = sessions.ToSettle()
 		return true
 	}
 
@@ -2716,7 +2738,7 @@ func deleteRepoMarked(w http.ResponseWriter, r *http.Request, dir, parent string
 	// sessions spelt through it are settled (SessionLivesIn takes only the link's own spelling for a
 	// folder that is a link), and what it points at is left as it is.
 	if linkOnly {
-		if !readSettle() {
+		if !halt() || !readSettle() {
 			return
 		}
 		if removeRepoWithSessions(w, dir, settle, tm, func() error { return os.Remove(dir) }, "") {
@@ -2729,7 +2751,7 @@ func deleteRepoMarked(w http.ResponseWriter, r *http.Request, dir, parent string
 	// Remove it directly (after the session guard above); the git worktree logic below
 	// applies only to git working copies.
 	if svn {
-		if !readSettle() {
+		if !halt() || !readSettle() {
 			return
 		}
 		if removeRepoWithSessions(w, dir, settle, tm, func() error { return rmtree.RemoveAll(dir) }, "") {
@@ -2745,7 +2767,18 @@ func deleteRepoMarked(w http.ResponseWriter, r *http.Request, dir, parent string
 	// check so uncommitted or unpushed work isn't silently destroyed — the client must
 	// re-request with force=true to override.
 	if linked {
-		if !force {
+		// git's own lock refuses the removal (`worktree remove --force` needs a second --force for
+		// it). Without sessions to stop that refusal comes from git at the end, as it always has;
+		// with them it is answered here, before they are stopped.
+		if len(stop) > 0 && worktreeLocked(parent, dir) {
+			httpx.WriteErr(w, http.StatusConflict, errCodeWorktreeRemoveFailed,
+				"git has this worktree locked (git worktree lock), or could not say whether it has; unlock it first. Nothing was stopped or deleted")
+			return
+		}
+		clean := func() bool {
+			if force {
+				return true
+			}
 			dirty := false
 			tm.step("status", func() {
 				st, err := GitStatus(dir)
@@ -2754,8 +2787,13 @@ func deleteRepoMarked(w http.ResponseWriter, r *http.Request, dir, parent string
 			if dirty {
 				httpx.WriteErr(w, http.StatusConflict, errCodeWorktreeDirty,
 					"worktree has uncommitted or unpushed changes; pass force=true to delete anyway")
-				return
 			}
+			return !dirty
+		}
+		// Checked before the sessions named in stop are stopped, so a dirty worktree refuses with
+		// them still running, and again after, for what they wrote until they stopped.
+		if !clean() || !halt() || (len(stop) > 0 && !clean()) {
+			return
 		}
 		// Record it in the trash before anything is removed, so the delete can be taken back:
 		// its commit pinned, its uncommitted work (untracked files included) snapshotted.
@@ -2792,7 +2830,7 @@ func deleteRepoMarked(w http.ResponseWriter, r *http.Request, dir, parent string
 			fmt.Sprintf("this working copy has %d worktree(s) branched off it; delete those first", n))
 		return
 	}
-	if !readSettle() {
+	if !halt() || !readSettle() {
 		return
 	}
 	if removeRepoWithSessions(w, dir, settle, tm, func() error { return rmtree.RemoveAll(dir) }, "") {
@@ -2804,7 +2842,7 @@ func deleteRepoMarked(w http.ResponseWriter, r *http.Request, dir, parent string
 // the function completing the entry. It answers 500 itself when the entry cannot be
 // written. A worktree with no commit yet has nothing to pin and is deleted unrecorded. The
 // sessions to settle are read (readSettle, into *settle) once the tombstone is prepared, right
-// before the shelf list is taken from them; a read that fails has answered 503 itself.
+// before the shelf list is taken from them; a read that fails has answered itself.
 func recordWorktreeTombstone(w http.ResponseWriter, dir, parent string, readSettle func() bool, settle *[]session.Meta) (finish func(bool), ok bool) {
 	t, has, err := PrepareTombstone(dir, parent)
 	if err == nil && !readSettle() {
