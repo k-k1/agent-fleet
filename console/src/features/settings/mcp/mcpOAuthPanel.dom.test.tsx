@@ -9,6 +9,8 @@ const calls: { path: string; method: string; body?: any }[] = [];
 let replies: Record<string, (body: any) => any> = {};
 const confirmAnswer = { value: true };
 const toasts: string[] = [];
+// The kind each toast was raised with (undefined = the provider's default, an error), parallel to `toasts`.
+const toastKinds: (string | undefined)[] = [];
 // Chronological log of window.open and API calls, to assert what happens inside the click.
 const order: string[] = [];
 
@@ -29,7 +31,7 @@ vi.mock("../../../core/api/client.ts", async () => {
   };
 });
 vi.mock("../../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => async () => confirmAnswer.value }));
-vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => (m: string) => void toasts.push(m) }));
+vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => (m: string, o?: { kind?: string }) => void (toasts.push(m), toastKinds.push(o?.kind)) }));
 
 import { OAuthPanel, useOAuthFlow } from "./mcpOAuthPanel.tsx";
 import { ServerRow, ProbeView } from "./mcpServerRow.tsx";
@@ -51,7 +53,7 @@ let openTab: ReturnType<typeof vi.fn>;
 beforeEach(() => {
   calls.length = 0;
   replies = {};
-  toasts.length = 0;
+  toasts.length = toastKinds.length = 0;
   confirmAnswer.value = true;
   assign.mockReset();
   tab = { closed: false, close: vi.fn(), location: { href: "" }, opener: {} };
@@ -370,6 +372,7 @@ describe("Sign in", () => {
     await click(button("Sign in"));
     expect(assign).not.toHaveBeenCalled();
     expect(toasts.join(" ")).toContain("Could not start the sign-in");
+    expect(toastKinds).toEqual([undefined]); // a real failure keeps the default (error) kind
   });
 
   it("says why a start was refused", async () => {
@@ -499,6 +502,7 @@ describe("Disconnect", () => {
     await click(button("Disconnect"));
     expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
     expect(toasts.join(" ")).toContain("Disconnected from hosted");
+    expect(toastKinds).toEqual(["success"]);
   });
 
   it("does nothing when the confirm is declined", async () => {
@@ -594,11 +598,96 @@ describe("return from the authorization server", () => {
     const replace = vi.spyOn(window.history, "replaceState");
     const open = vi.spyOn(useSettingsUI.getState(), "openSettings").mockImplementation(() => {});
     await mount(<McpOAuthReturn booted />);
-    expect(toasts).toEqual(["Signed in."]);
+    expect(toasts).toEqual(["Signed in."]); // the registry is unreadable here: the generic sentence
+    expect(toastKinds).toEqual(["success"]);
     expect(replace.mock.calls[0][2]).toBe("/?keep=1");
     expect(open).toHaveBeenCalledWith("mcp");
     replace.mockRestore();
     open.mockRestore();
+  });
+
+  describe("naming the server", () => {
+    const known = (servers: Partial<McpServer>[] = [server({ label: "My hosted" })], st: object = { state: "connected" }) => {
+      replies["GET api/mcp-servers"] = () => ({ servers });
+      replies["GET api/mcp-servers/mcp-1/oauth"] = () => ({ serverId: "mcp-1", ...st });
+    };
+
+    it("same tab: a success names the server from the Console's own list, as a success toast", async () => {
+      setLocation("?mcp_oauth=ok&server=mcp-1");
+      known();
+      const open = vi.spyOn(useSettingsUI.getState(), "openSettings").mockImplementation(() => {});
+      await mount(<McpOAuthReturn booted />);
+      expect(toasts).toEqual(["Signed in to My hosted."]);
+      expect(toastKinds).toEqual(["success"]);
+      open.mockRestore();
+    });
+
+    it("same tab: a shared sign-in is named by its group", async () => {
+      setLocation("?mcp_oauth=ok&server=mcp-1");
+      known(undefined, { state: "connected", sharedWith: ["Drive"], groupLabel: "Google Workspace" });
+      const open = vi.spyOn(useSettingsUI.getState(), "openSettings").mockImplementation(() => {});
+      await mount(<McpOAuthReturn booted />);
+      expect(toasts).toEqual(["Signed in to Google Workspace."]);
+      open.mockRestore();
+    });
+
+    it("same tab: a failure names the server and stays an error, and the received reason is not shown", async () => {
+      setLocation("?mcp_oauth=failed&server=mcp-1&reason=" + encodeURIComponent("EVIL"));
+      known();
+      const open = vi.spyOn(useSettingsUI.getState(), "openSettings").mockImplementation(() => {});
+      await mount(<McpOAuthReturn booted />);
+      expect(toasts).toHaveLength(1);
+      expect(toasts[0]).toMatch(/^Sign-in to My hosted did not finish: /);
+      expect(toasts[0]).not.toContain("EVIL");
+      expect(toastKinds).toEqual(["error"]);
+      open.mockRestore();
+    });
+
+    it("same tab: a status that cannot be read still names the server by its own label", async () => {
+      setLocation("?mcp_oauth=ok&server=mcp-1");
+      known();
+      replies["GET api/mcp-servers/mcp-1/oauth"] = () => ({ error: { code: "internal" } });
+      const open = vi.spyOn(useSettingsUI.getState(), "openSettings").mockImplementation(() => {});
+      await mount(<McpOAuthReturn booted />);
+      expect(toasts).toEqual(["Signed in to My hosted."]);
+      open.mockRestore();
+    });
+
+    it("same tab: nothing is asked of an unreachable workspace, and the failure toast is not held back", async () => {
+      setLocation("?mcp_oauth=failed&server=mcp-1&reason=workspace_unreachable");
+      const open = vi.spyOn(useSettingsUI.getState(), "openSettings").mockImplementation(() => {});
+      await mount(<McpOAuthReturn booted />);
+      expect(calls).toHaveLength(0);
+      expect(toasts).toHaveLength(1);
+      expect(toasts[0]).not.toContain("hosted");
+      open.mockRestore();
+    });
+
+    it("same tab: no toast is raised once the component is gone", async () => {
+      setLocation("?mcp_oauth=ok&server=mcp-1");
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      replies["GET api/mcp-servers"] = async () => {
+        await gate;
+        return { servers: [server({ label: "My hosted" })] };
+      };
+      replies["GET api/mcp-servers/mcp-1/oauth"] = () => ({ serverId: "mcp-1", state: "connected" });
+      const open = vi.spyOn(useSettingsUI.getState(), "openSettings").mockImplementation(() => {});
+      await mount(<McpOAuthReturn booted />);
+      act(() => root!.unmount());
+      await act(async () => release());
+      expect(toasts).toHaveLength(0);
+      open.mockRestore();
+    });
+
+    it("same tab: an id the registry does not hold keeps the generic sentence", async () => {
+      setLocation("?mcp_oauth=ok&server=mcp-1");
+      known([server({ id: "other", label: "Other" })]);
+      const open = vi.spyOn(useSettingsUI.getState(), "openSettings").mockImplementation(() => {});
+      await mount(<McpOAuthReturn booted />);
+      expect(toasts).toEqual(["Signed in."]);
+      open.mockRestore();
+    });
   });
 
   it("on failure: shows our own text for the reason, never the received one", async () => {
@@ -667,6 +756,7 @@ describe("new-tab sign-in", () => {
     await click(button("Sign in"));
     expect(openTab).toHaveBeenCalledTimes(1);
     expect(openTab.mock.calls[0][0]).toBe("about:blank"); // not the AS URL: that is not known yet
+    expect(toastKinds).toEqual(["info"]); // a notice, not a failure
     expect(tab.opener).toBeNull();
     expect(tab.location.href).toBe("https://as.example.com/authorize?state=s");
     expect(assign).not.toHaveBeenCalled();
@@ -700,6 +790,7 @@ describe("new-tab sign-in", () => {
     await mount(row());
     await click(button("Sign in"));
     expect(toasts.join(" ")).toContain("blocked the new tab");
+    expect(toastKinds).toEqual(["warn"]);
     expect(assign).toHaveBeenCalledWith("https://as.example.com/authorize?state=s");
     expect(sessionStorage.getItem("af.mcp_oauth.same_tab")).toBe("1");
   });
@@ -785,7 +876,7 @@ describe("cross-tab completion", () => {
     });
     await mount(row());
     await click(button("Sign in"));
-    toasts.length = 0;
+    toasts.length = toastKinds.length = 0;
   };
   const reads = () => calls.filter((c) => c.method === "GET").length;
 
@@ -795,7 +886,8 @@ describe("cross-tab completion", () => {
     await act(async () => announce({ server: "mcp-1", outcome: "ok" }));
     await act(async () => {});
     expect(host!.querySelector('[data-testid="mcp-oauth-panel"]')!.getAttribute("data-state")).toBe("connected");
-    expect(toasts).toEqual(["Signed in."]);
+    expect(toasts).toEqual(["Signed in to hosted."]);
+    expect(toastKinds).toEqual(["success"]);
   });
 
   it("ignores a notice when no sign-in was started from this tab", async () => {
@@ -827,7 +919,7 @@ describe("cross-tab completion", () => {
       });
       await mount(row());
       await click(button("Sign in again"));
-      toasts.length = 0;
+      toasts.length = toastKinds.length = 0;
       setStatus({ state: "connected", connectedAt: 100, pendingRegistration: "cimd" }); // the Agent holds the attempt
     };
 
@@ -838,7 +930,8 @@ describe("cross-tab completion", () => {
       setStatus({ state: "connected", connectedAt: 200 });
       await act(async () => announce({ server: "mcp-1", outcome: "ok" }));
       await act(async () => {});
-      expect(toasts).toEqual(["Signed in."]);
+      expect(toasts).toEqual(["Signed in to hosted."]);
+      expect(toastKinds).toEqual(["success"]);
     });
 
     it("a made-up ok while the old grant is still there claims nothing", async () => {
@@ -872,7 +965,7 @@ describe("cross-tab completion", () => {
       });
       await mount(row());
       await click(button("Sign in again"));
-      toasts.length = 0;
+      toasts.length = toastKinds.length = 0;
       setStatus({ state: "connected", registration: "cimd" }); // the attempt failed and was consumed; the old grant stays
       await act(async () => announce({ server: "mcp-1", outcome: "ok" }));
       await act(async () => {});
@@ -881,13 +974,14 @@ describe("cross-tab completion", () => {
       await act(async () => {});
       expect(toasts[0]).toContain("refused the code");
       expect(button("Retry with dynamic registration")).toBeTruthy();
-      toasts.length = 0;
+      toasts.length = toastKinds.length = 0;
       await click(button("Sign in again")); // the failure ended that wait; this is a new start from the same old grant
-      toasts.length = 0;
+      toasts.length = toastKinds.length = 0;
       setStatus({ state: "connected", connectedAt: 200 }); // and its real success
       await act(async () => announce({ server: "mcp-1", outcome: "ok" }));
       await act(async () => {});
-      expect(toasts).toEqual(["Signed in."]);
+      expect(toasts).toEqual(["Signed in to hosted."]);
+      expect(toastKinds).toEqual(["success"]);
     });
 
     it("a made-up failure while the attempt is still held says nothing", async () => {
@@ -903,7 +997,8 @@ describe("cross-tab completion", () => {
     setStatus({ state: "connected" });
     for (let i = 0; i < 3; i++) await act(async () => announce({ server: "mcp-1", outcome: "ok" }));
     await act(async () => {});
-    expect(toasts).toEqual(["Signed in."]);
+    expect(toasts).toEqual(["Signed in to hosted."]);
+    expect(toastKinds).toEqual(["success"]);
   });
 
   it("ignores another server's completion, and malformed payloads", async () => {
@@ -943,7 +1038,35 @@ describe("cross-tab completion", () => {
     setStatus({ state: "connected" });
     await act(async () => announce({ server: "mcp-1", outcome: "ok" }));
     await act(async () => {});
-    expect(toasts).toEqual(["Signed in."]);
+    expect(toasts).toEqual(["Signed in to hosted."]);
+    expect(toastKinds).toEqual(["success"]);
+  });
+
+  it("a confirmed failure names the server and stays an error toast", async () => {
+    await waiting("cimd");
+    setStatus({ state: "not_signed_in" });
+    await act(async () => announce({ server: "mcp-1", outcome: "iss_mismatch" }));
+    await act(async () => {});
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]).toMatch(/^Sign-in to hosted did not finish: /);
+    expect(toastKinds).toEqual(["error"]);
+  });
+
+  it("names the servers a shared sign-in covers", async () => {
+    await waiting();
+    setStatus({ state: "connected", sharedWith: ["Drive", "Gmail"] });
+    await act(async () => announce({ server: "mcp-1", outcome: "ok" }));
+    await act(async () => {});
+    expect(toasts).toEqual(["Signed in to hosted, Drive, Gmail."]);
+    expect(toastKinds).toEqual(["success"]);
+  });
+
+  it("names a shared sign-in by the tenant's name for it when there is one", async () => {
+    await waiting();
+    setStatus({ state: "connected", sharedWith: ["Drive", "Gmail"], groupLabel: "Google Workspace" });
+    await act(async () => announce({ server: "mcp-1", outcome: "ok" }));
+    await act(async () => {});
+    expect(toasts).toEqual(["Signed in to Google Workspace."]);
   });
 
   it("a failure notice is not confirmed while the status cannot be read", async () => {
@@ -1022,6 +1145,24 @@ describe("return tab", () => {
     expect(open).not.toHaveBeenCalled(); // no navigation, no Settings takeover
     expect(assign).not.toHaveBeenCalled();
     open.mockRestore();
+  });
+
+  it("names the server once the Console can resolve it", async () => {
+    replies["GET api/mcp-servers"] = () => ({ servers: [server({ label: "My hosted" })] });
+    replies["GET api/mcp-servers/mcp-1/oauth"] = () => ({ serverId: "mcp-1", state: "connected" });
+    at("?mcp_oauth=ok&server=mcp-1");
+    await mount(<McpOAuthReturn booted />);
+    expect(host!.querySelector('[data-testid="mcp-oauth-return"]')!.textContent).toContain("Signed in to My hosted.");
+    expect(toasts).toHaveLength(0); // the card says it; no toast on the return tab
+  });
+
+  it("a failure names the server too, and never shows the received reason", async () => {
+    replies["GET api/mcp-servers"] = () => ({ servers: [server({ label: "My hosted" })] });
+    replies["GET api/mcp-servers/mcp-1/oauth"] = () => ({ serverId: "mcp-1", state: "not_signed_in" });
+    at("?mcp_oauth=failed&server=mcp-1&reason=" + encodeURIComponent("https://evil.example.com"));
+    await mount(<McpOAuthReturn booted />);
+    expect(text()).toContain("Sign-in to My hosted did not finish");
+    expect(text()).not.toContain("evil");
   });
 
   it("a failure shows our own words, announces the code, and never the received reason", async () => {

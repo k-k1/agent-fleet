@@ -6,7 +6,7 @@
 import { tMaybe } from "../../../lib/i18n/index.ts";
 import type { t } from "../../../lib/i18n/index.ts";
 import { RETURN_REASONS } from "./mcpOAuth.ts";
-import type { ReturnReason } from "./mcpOAuth.ts";
+import type { OAuthStatus, ReturnReason } from "./mcpOAuth.ts";
 
 const CHANNEL = "af-mcp-oauth";
 const STORAGE_KEY = "af.mcp_oauth.done";
@@ -102,12 +102,40 @@ export const takeSameTab = (): boolean => {
   }
 };
 
+// signInSubject is what a sign-in is called in a toast or on the return tab: the tenant's name for the
+// shared sign-in, else the covered servers (this one first), else the server's own name. Every part
+// comes from the Console's own server list and the Agent's status, never from the return URL.
+// `own` is the server's label or name; the status lists the others by name, which `labelOf` turns into
+// the label the member sees on the row. More than three covered servers are cut to two and a count.
+export function signInSubject(tr: typeof t, own: string, st: OAuthStatus | null, labelOf: (name: string) => string = (n) => n): string {
+  const others = (st?.sharedWith ?? []).map(labelOf).filter((n) => n !== "" && n !== own);
+  // Before anyone has signed in the status lists no covered servers yet, but it already carries the
+  // group's name: a failed first sign-in of a shared group is the group's, not the representative's.
+  if (others.length === 0) return st?.state === "not_signed_in" && st.groupLabel ? st.groupLabel : own;
+  if (st?.groupLabel) return st.groupLabel;
+  const names = [own, ...others];
+  if (names.length <= 3) return names.join(", ");
+  return tr("mcp.oauth_names_more", { names: names.slice(0, 2).join(", "), n: names.length - 2 });
+}
+
+// labelByName maps a server name, as the Agent's status lists the covered servers, to the label its row shows.
+export const labelByName =
+  (servers: { name: string; label?: string }[]) =>
+  (name: string): string => {
+    const x = servers.find((y) => y.name === name);
+    return x ? x.label || x.name : name;
+  };
+
+// outcomeKind is the toast kind of an outcome: a finished sign-in is a success, anything else an error.
+export const outcomeKind = (outcome: SignInDone["outcome"]): "success" | "error" => (outcome === "ok" ? "success" : "error");
+
 // outcomeText is the member-facing sentence for an outcome: the reason picks one of our own
-// texts, nothing received is shown as it came.
-export function outcomeText(tr: typeof t, outcome: SignInDone["outcome"]): string {
-  if (outcome === "ok") return tr("mcp.oauth_return_ok_generic");
+// texts, nothing received is shown as it came. `name` (see signInSubject) says what was signed in
+// to; without it the sentence is the generic one.
+export function outcomeText(tr: typeof t, outcome: SignInDone["outcome"], name?: string): string {
+  if (outcome === "ok") return name ? tr("mcp.oauth_return_ok", { name }) : tr("mcp.oauth_return_ok_generic");
   // Per-reason texts live under their own prefix so a reason code can never name a wrapper key
   // (mcp.oauth_return_failed is the "{reason}" template itself); "failed" has no text of its own.
   const why = (outcome !== "failed" && tMaybe("mcp.oauth_return_reason_" + outcome)) || tr("mcp.oauth_return_failed_generic");
-  return tr("mcp.oauth_return_failed", { reason: why });
+  return name ? tr("mcp.oauth_return_failed_named", { name, reason: why }) : tr("mcp.oauth_return_failed", { reason: why });
 }
