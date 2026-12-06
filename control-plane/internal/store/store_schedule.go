@@ -68,7 +68,9 @@ type Schedule struct {
 	Rotation                     string
 	MissingTargetPolicy          string
 	// ManualFirePending is set by run-now and read+cleared by the scheduler on the next
-	// fire to tag that run as manual (docs/log/38). Transient — not part of the schedule DTO.
+	// fire to tag that run as manual (docs/log/38). A write that replaces the booking (pause,
+	// resume, an edit that moves or disarms it or holds it for approval) clears it too,
+	// so a regular slot never runs as manual, past a gate. Transient — not part of the schedule DTO.
 	ManualFirePending bool
 	// HeldByRemoval: the scheduler paused this row because its owner had been removed
 	// (issue #1087); a re-invite resumes it. Cleared by any change the owner makes. Not
@@ -347,13 +349,13 @@ func (s *SQL) UpdateSchedule(ctx context.Context, sc Schedule) error {
 		   session_mode=?, reuse_target=?, agent_kind=?, model=?, repo=?, worktree=?, new_branch=?, prompt=?,
 		   overlap_policy=?, enabled=?, next_run=?, updated_at=?, rotation=?, missing_target_policy=?, report=?,
 		   stop_after_run=?, deliver_to=?, silent=?, route=?, route_connection=?, gate_kind=?, gate_spec=?, held_by_removal=0, approval_pending=?, show_in_sessions=?, generation=generation+1,
-		   manual_fire_pending=CASE WHEN ?=1 THEN 0 ELSE manual_fire_pending END,
+		   manual_fire_pending=CASE WHEN ?=1 OR ?=0 OR next_run<>? THEN 0 ELSE manual_fire_pending END,
 		   rearmed_after_run=CASE WHEN ?=1 AND ?<>'' AND (enabled=0 OR next_run<>?) THEN 1 ELSE rearmed_after_run END
 		 WHERE id=? AND membership_id=? AND generation=?`,
 		sc.OwnerConv, sc.SpecKind, sc.Spec, sc.SpecLabel, sc.TZ, sc.WakePolicy,
 		sc.SessionMode, sc.ReuseTarget, sc.AgentKind, sc.Model, sc.Repo, sc.Worktree, b2i(sc.NewBranch), sc.Prompt,
 		sc.OverlapPolicy, b2i(sc.Enabled), sc.NextRun, sc.UpdatedAt, sc.Rotation, sc.MissingTargetPolicy, b2i(sc.Report),
-		b2i(sc.StopAfterRun), sc.DeliverTo, b2i(sc.Silent), sc.Route, sc.RouteConnection, sc.GateKind, sc.GateSpec, b2i(sc.ApprovalPending), b2i(sc.ShowInSessions), b2i(sc.ApprovalPending), b2i(sc.Enabled), sc.NextRun, sc.NextRun, sc.ID, sc.MembershipID, sc.Generation)
+		b2i(sc.StopAfterRun), sc.DeliverTo, b2i(sc.Silent), sc.Route, sc.RouteConnection, sc.GateKind, sc.GateSpec, b2i(sc.ApprovalPending), b2i(sc.ShowInSessions), b2i(sc.ApprovalPending), b2i(sc.Enabled), sc.NextRun, b2i(sc.Enabled), sc.NextRun, sc.NextRun, sc.ID, sc.MembershipID, sc.Generation)
 	if err != nil {
 		return err
 	}
@@ -375,9 +377,12 @@ func (s *SQL) SetScheduleReuse(ctx context.Context, id, reuseSession, reuseStart
 	return err
 }
 
+// SetScheduleEnabled is pause and resume. Either one replaces a pending run-now (a pause cancels
+// it, a resume books the regular slot), so the flag goes too: left set, the resumed slot would
+// run as a manual fire, past a gate.
 func (s *SQL) SetScheduleEnabled(ctx context.Context, id, membershipID string, enabled bool, nextRun, updatedAt string) error {
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE schedule SET enabled=?, next_run=?, updated_at=?, held_by_removal=0, generation=generation+1,
+		`UPDATE schedule SET enabled=?, next_run=?, updated_at=?, held_by_removal=0, generation=generation+1, manual_fire_pending=0,
 		   rearmed_after_run=CASE WHEN ?=1 AND (enabled=0 OR next_run<>?) THEN 1 ELSE rearmed_after_run END WHERE id=? AND membership_id=?`,
 		b2i(enabled), nextRun, updatedAt, b2i(enabled), nextRun, id, membershipID)
 	return err
@@ -464,18 +469,15 @@ func (s *SQL) RecordScheduleFire(ctx context.Context, id string, from ScheduleAr
 	if n, err := res.RowsAffected(); err != nil || n > 0 {
 		return n > 0, err
 	}
-	// Armed again (or deleted) while the fire was delivered. The run still happened, so it is
-	// stamped; the booking and rearmed_after_run belong to the newer write and stay, which also
-	// keeps that run reading as superseded until the scheduler records the next. A run-now flag
-	// this fire consumed is cleared unless the row is due now, which only a run-now made during
-	// the delivery leaves it (a resume or an edit books a later time, a pause none): left set, the
-	// resumed slot would be recorded as a manual run. "Now" is this write's wall clock, not the
-	// fire's: a delivery can take minutes, and a run-now pressed in them is later than the fire.
+	// Changed (or deleted) while the fire was delivered. The run still happened, so it is stamped;
+	// the booking, its run-now flag and rearmed_after_run belong to the newer write and stay, which
+	// also keeps that run reading as superseded until the scheduler records the next. The flag is
+	// still set only by a run-now pressed during the delivery: every write that replaces a booking
+	// (pause, resume, an edit that moves or disarms it) clears it; a move needs a booking that is
+	// not due yet, which a pending run-now never is.
 	_, err = s.db.ExecContext(ctx,
-		`UPDATE schedule SET last_run=?, last_status=?, updated_at=?,
-		   manual_fire_pending=CASE WHEN ?=1 AND (next_run='' OR next_run>?) THEN 0 ELSE manual_fire_pending END
-		 WHERE id=?`,
-		lastRun, lastStatus, updatedAt, b2i(from.ManualFirePending), NowTS(), id)
+		`UPDATE schedule SET last_run=?, last_status=?, updated_at=? WHERE id=?`,
+		lastRun, lastStatus, updatedAt, id)
 	return false, err
 }
 

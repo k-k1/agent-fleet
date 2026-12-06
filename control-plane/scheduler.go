@@ -342,7 +342,7 @@ func (sc *scheduler) fireOne(ctx context.Context, sch store.Schedule, now time.T
 		log.Printf("scheduler: WARNING record fire %s failed — ledger did not advance; "+
 			"next tick may re-fire this slot (possible duplicate prompt delivery): %v", sch.ID, err)
 	} else if !advanced {
-		log.Printf("scheduler: schedule %s was armed again during its fire (slot %s) — keeping that booking",
+		log.Printf("scheduler: schedule %s was changed during its fire (slot %s) — keeping the newer booking",
 			sch.ID, slot.UTC().Format(time.RFC3339))
 	}
 	// The claim is delivered once the fire is recorded: until then the verdict reads "claimed",
