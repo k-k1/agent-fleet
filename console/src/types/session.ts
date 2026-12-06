@@ -378,6 +378,10 @@ export interface ProviderConn {
   workspace_id_source?: "manual" | "learned";
   workspace_url?: string;
   last_limit?: { name?: string; reset_at?: string };
+  // opencode: connected says the serve may start; launch_ready says whether the serve that is up
+  // now offers a model on the selected route's launch menu. Absent = not known (no serve up, or
+  // its listing not read yet): go by connected alone.
+  launch_ready?: boolean;
   // opencode: settings changed since the running serve daemon started (opencode PendingRestart).
   // Absent = what is stored is what serve is using.
   restart_required?: { reasons?: string[]; since?: string };

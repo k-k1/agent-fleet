@@ -191,11 +191,28 @@ function OpencodeRouteFallback() {
 // one who can judge whether now is the moment, so it is offered rather than taken.
 function OpencodeRestartRow({ st, reload }: { st: ProviderConn | undefined; reload: () => void }) {
   const tr = useT();
-  const toast = useToast();
-  const [busy, setBusy] = useState(false);
+  const { busy, apply } = useServeRestart(reload);
   const pending = st?.restart_required;
   if (!pending) return null;
 
+  return (
+    <div className="p-body">
+      <Hint>{tr("agents.oc_restart_pending", { count: (pending.reasons || []).length })}</Hint>
+      <div className="flow">
+        <button type="button" disabled={busy} onClick={() => void apply()}>
+          {tr("agents.oc_restart_apply")}
+        </button>
+      </div>
+      <p className="ps-note">{tr("agents.oc_restart_note")}</p>
+    </div>
+  );
+}
+
+// useServeRestart asks the Agent to replace the serve daemon and reports the outcome.
+function useServeRestart(reload: () => void) {
+  const tr = useT();
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
   const apply = async () => {
     setBusy(true);
     const res = await restartOpencodeServe();
@@ -207,16 +224,26 @@ function OpencodeRestartRow({ st, reload }: { st: ProviderConn | undefined; relo
     toast(tr("agents.oc_restart_done"));
     reload();
   };
+  return { busy, apply };
+}
 
+// The running serve offers no model on this route (launch_ready === false). opencode reads its
+// configuration once at start and the Agent does not watch that file, so a model added there
+// reaches the serve only through a restart, which is offered here. Not while a pending restart
+// is shown: that row already offers the same button.
+function OpencodeNoModelRow({ st, reload }: { st: ProviderConn | undefined; reload: () => void }) {
+  const tr = useT();
+  const { busy, apply } = useServeRestart(reload);
   return (
     <div className="p-body">
-      <Hint>{tr("agents.oc_restart_pending", { count: (pending.reasons || []).length })}</Hint>
-      <div className="flow">
-        <button type="button" disabled={busy} onClick={() => void apply()}>
-          {tr("agents.oc_restart_apply")}
-        </button>
-      </div>
-      <p className="ps-note">{tr("agents.oc_restart_note")}</p>
+      <Hint>{tr("agents.oc_no_model")}</Hint>
+      {!st?.restart_required && (
+        <div className="flow">
+          <button type="button" disabled={busy} onClick={() => void apply()}>
+            {tr("agents.oc_no_model_restart")}
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -423,14 +450,18 @@ export function OpencodeCard({
     .filter(Boolean)
     .join(" / ");
   // Mirrors the Agent's usability rule (auth.go's connected): free needs nothing, "own" needs
-  // a key that is NOT the opencode.ai one, anything else takes a key or the account. The one
-  // input the Console cannot see is a self-hosted engine, which also makes "own" usable — so
-  // this pill can read disconnected on a deployment where a launch works. It summarises;
-  // registry.ts asks the Agent.
+  // a key that is NOT the opencode.ai one, anything else takes a key or the account. The rule
+  // answers at once after a local change; the Agent's connected adds what the Console cannot
+  // see (a self-hosted engine, the approved custom endpoint, the provider keys listed on their
+  // own cards). connected only says the serve may start: launch_ready === false is the running
+  // serve reporting that this route's launch menu has no model, so the pill does not read
+  // connected then. It summarises; registry.ts asks the Agent.
   const directKeys = envs.filter((e: string) => e !== "OPENCODE_API_KEY");
+  const noModel = !off && !!st?.connected && st.launch_ready === false;
   const live =
     !off &&
-    (usage === "free" ? true : usage === "own" ? directKeys.length > 0 : envs.length > 0 || account);
+    !noModel &&
+    (!!st?.connected || (usage === "free" ? true : usage === "own" ? directKeys.length > 0 : envs.length > 0 || account));
 
   return (
     <ProviderCard
@@ -443,6 +474,7 @@ export function OpencodeCard({
       ) : (
         <>
           <OpencodeRestartRow st={st} reload={reload} />
+          {noModel && <OpencodeNoModelRow st={st} reload={reload} />}
           <div className="p-body">
             <OpencodeUsageRows allowed={allowed} />
             <OpencodeRouteFallback />

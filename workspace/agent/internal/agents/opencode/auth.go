@@ -236,7 +236,8 @@ func Status(s *secrets.Data) map[string]any {
 	oa := oauthStatus()
 	usage := UsagePref()
 	m := map[string]any{
-		// connected is what decides whether this kind can be launched (registry.ts): the formula
+		// connected is "may the serve start", what decides whether this kind can be launched
+		// (registry.ts); launch_ready below says whether it then has a model. The formula
 		// Connected uses, plus the approved custom endpoint on "own" (servable), which only a
 		// Managed session on the shared serve can use, so not while the serve is disabled.
 		// headlessAgentAvailable asks Connected.
@@ -247,6 +248,13 @@ func Status(s *secrets.Data) map[string]any {
 		"oauth":          oa.connected,
 		"oauth_known":    oa.known, // false = daemon not started, so unverified (not necessarily disconnected)
 		"oauth_disabled": Serve().Disabled(),
+	}
+	// launch_ready splits "ready to launch" from connected's "may start the serve"
+	// (launch_ready.go). Absent while unknown: the Console then goes by connected alone.
+	if m["connected"] == true {
+		if ready, known := launchReadiness(usage); known {
+			m["launch_ready"] = ready
+		}
 	}
 	if oa.label != "" {
 		m["oauth_label"] = oa.label // the Console org name (label resolution, measured)

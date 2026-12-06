@@ -17,6 +17,7 @@ const toast = vi.fn();
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => toast }));
 
 const { OpencodeCard } = await import("./OpencodeCard.tsx");
+const { setSettings, settingsDefaults } = await import("../../../lib/settings.ts");
 
 // An unrestricted policy: every route opencode can run on is allowed.
 const ALL_ROUTES = new Set([
@@ -104,5 +105,58 @@ describe("OpencodeCard restart notice", () => {
     // A failed restart applied nothing, so the notice must not be cleared by a reload that
     // would make it look applied.
     expect(reload).not.toHaveBeenCalled();
+  });
+});
+
+// connected says only that the serve may start; launch_ready === false is the running serve
+// reporting no model on the route's launch menu, which the card must not show as connected.
+describe("OpencodeCard with no model to launch", () => {
+  const pill = () => host?.querySelector(".p-status");
+  const noModelButton = () =>
+    [...(host?.querySelectorAll("button") ?? [])].filter((b) => (b.textContent || "").includes("opencode serve"));
+
+  beforeEach(() => setSettings({ opencodeCatalog: "own" }));
+  afterEach(() => setSettings(settingsDefaults()));
+
+  it("reads connected while the serve has a model, or nobody knows yet", async () => {
+    await mount({ connected: true, envs: [], launch_ready: true });
+    expect(pill()?.classList.contains("p-status--on")).toBe(true);
+    expect(noModelButton()).toHaveLength(0);
+    act(() => root?.unmount());
+    host?.remove();
+
+    // The approved custom endpoint alone: the Agent's connected is the only sign of it.
+    await mount({ connected: true, envs: [] });
+    expect(pill()?.classList.contains("p-status--on")).toBe(true);
+    expect(noModelButton()).toHaveLength(0);
+  });
+
+  it("does not read connected when the serve has no model, and offers the restart", async () => {
+    const reload = vi.fn();
+    await mount({ connected: true, envs: [], launch_ready: false }, reload);
+    expect(pill()?.classList.contains("p-status--on")).toBe(false);
+    const buttons = noModelButton();
+    expect(buttons).toHaveLength(1);
+    await act(async () => {
+      buttons[0].dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(apiJSON).toHaveBeenCalledWith("api/connections/opencode/serve/restart", "POST", {});
+    expect(reload).toHaveBeenCalled();
+  });
+
+  it("offers one restart button when a change is pending too", async () => {
+    await mount({
+      connected: true,
+      envs: [],
+      launch_ready: false,
+      restart_required: { reasons: ["opencode usage changed: go → own"], since: "2026-09-17T22:00:00+09:00" },
+    });
+    expect(noModelButton()).toHaveLength(1);
+  });
+
+  it("says nothing about models while off, even before the Agent's answer catches up", async () => {
+    setSettings({ opencodeCatalog: "off" });
+    await mount({ connected: true, envs: [], launch_ready: false });
+    expect(noModelButton()).toHaveLength(0);
   });
 });
