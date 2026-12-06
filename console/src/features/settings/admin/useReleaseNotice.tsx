@@ -18,7 +18,7 @@ import { useT } from "../../../lib/i18n/index.ts";
 import { useTenantStore } from "../../../core/store/tenant.ts";
 import { isOk } from "../api.ts";
 import { getReleaseNotice } from "./adminApi.ts";
-import { ReleaseNoticeBody } from "./adminReleaseNotice.tsx";
+import { ReleaseNoticeBody, usable } from "./adminReleaseNotice.tsx";
 
 const FIRST_CHECK_DELAY_MS = 4000;
 const SECOND_CHECK_DELAY_MS = 30_000;
@@ -61,9 +61,10 @@ export function useReleaseNotice(): void {
       if (!alive) return;
       try {
         const d = await getReleaseNotice();
-        if (!alive || !isOk(d)) return;
-        // An answer that says there is nothing to announce withdraws what is still up. A failed
-        // read says nothing either way and leaves it.
+        // An error, a null and an empty or non-JSON 2xx (the API client folds it to {}) are
+        // failed reads: they say nothing either way and leave a toast that is up where it is.
+        if (!alive || !isOk(d) || !usable(d)) return;
+        // Only a whole answer that says there is nothing to announce withdraws it.
         if (!d.enabled || !d.latest || d.target === "") {
           dismissToast(TOAST_KEY);
           return;

@@ -136,8 +136,6 @@ func TestCacheReadsTheRedirectOnceAndDoesNotFollowIt(t *testing.T) {
 	}
 }
 
-// No route out must cost one attempt per TTL — not one per read — and show nothing; a
-// lookup that fails later keeps the answer it had.
 // The caller's switch check runs inside the refresh, right before the dial. A veto makes no
 // request, frees the slot and leaves the timestamp alone, so the next read may look.
 func TestStillOnVetoStopsTheDialAndKeepsTheCacheStale(t *testing.T) {
@@ -158,6 +156,8 @@ func TestStillOnVetoStopsTheDialAndKeepsTheCacheStale(t *testing.T) {
 	}
 }
 
+// No route out must cost one attempt per TTL — not one per read — and show nothing; a
+// lookup that fails later keeps the answer it had.
 func TestFailureIsQuietAndNotRetriedInALoop(t *testing.T) {
 	t.Parallel()
 	f := newFakeDist(t, "")

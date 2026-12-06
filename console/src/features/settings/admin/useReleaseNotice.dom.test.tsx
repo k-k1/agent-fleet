@@ -138,11 +138,31 @@ describe("useReleaseNotice", () => {
     expect(dismissToast).toHaveBeenCalledWith(TOAST_KEY);
   });
 
-  it("keeps the toast when a poll fails, which says nothing about the notice", async () => {
-    getReleaseNotice.mockResolvedValueOnce(status()).mockRejectedValue(new Error("offline"));
+  it.each([
+    ["the switch still on and nothing newer any more", { latest: "", url: "" }],
+    ["no upgrade path for this deployment", { target: "" }],
+  ])("withdraws the toast when a poll says %s", async (_name, over) => {
+    getReleaseNotice.mockResolvedValueOnce(status()).mockResolvedValue(status(over));
     await mount(true);
     await elapse(4_000);
+    expect(toast).toHaveBeenCalledTimes(1);
     await elapse(30_000);
+    expect(dismissToast).toHaveBeenCalledWith(TOAST_KEY);
+  });
+
+  it.each([
+    ["a rejected read", () => Promise.reject(new Error("offline"))],
+    ["an error answer", () => Promise.resolve({ error: { code: "http_502", message: "bad gateway" } })],
+    ["an empty 2xx, which the API client folds to {}", () => Promise.resolve({})],
+    ["a null answer", () => Promise.resolve(null)],
+    ["an answer without the whole status shape", () => Promise.resolve({ enabled: true })],
+  ])("keeps the toast when a poll fails with %s", async (_name, next) => {
+    getReleaseNotice.mockResolvedValueOnce(status()).mockImplementation(next);
+    await mount(true);
+    await elapse(4_000);
+    expect(toast).toHaveBeenCalledTimes(1);
+    await elapse(30_000);
+    expect(getReleaseNotice.mock.calls.length).toBeGreaterThan(1);
     expect(dismissToast).not.toHaveBeenCalled();
   });
 

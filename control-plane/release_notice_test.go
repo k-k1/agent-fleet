@@ -191,6 +191,32 @@ func TestReleaseNoticeRefreshRereadsTheSwitchBeforeDialling(t *testing.T) {
 	}
 }
 
+// The refresh runs after the request that started it has been answered, so its check must
+// use the refresh's own context: one captured from the request would be cancelled by then
+// and veto every lookup.
+func TestReleaseNoticeRefreshCheckOutlivesTheRequest(t *testing.T) {
+	f := newReleaseNoticeFixture(t, "0.54.0")
+	late := f.dist.cache()
+	var run func()
+	late.Spawn = func(fn func()) { run = fn }
+	a := releaseNoticeAPI{memberAuth{f.mgr}, late}
+	reqCtx, cancel := context.WithCancel(context.Background())
+	if _, err := a.noticeNow(reqCtx); err != nil {
+		t.Fatal(err)
+	}
+	cancel() // the handler has returned
+	if run == nil {
+		t.Fatal("no refresh was started")
+	}
+	run()
+	if f.dist.hits.Load() != 1 {
+		t.Fatalf("lookups = %d after the request ended, want 1", f.dist.hits.Load())
+	}
+	if w, err := a.noticeNow(context.Background()); err != nil || w.Latest != "0.55.0" {
+		t.Errorf("next read = %+v, %v; want 0.55.0", w, err)
+	}
+}
+
 // A factory that declares no cost profile is not Compose: the notice names an upgrade path,
 // and guessing one for a runtime nobody mapped sends the administrator to the wrong runbook.
 func TestReleaseNoticeIsQuietForAFactoryWithoutAProfile(t *testing.T) {
