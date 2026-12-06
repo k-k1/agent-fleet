@@ -87,12 +87,17 @@ stack_data_volume() {
   case "$o" in vol-*) if volume_exists "$o"; then printf '%s' "$o"; fi ;; esac
 }
 # volume_exists <id>: whether EC2 has it. "Not found" is an answer; any other failure stops.
+# The answer is read from stdout alone, so a warning on stderr cannot turn "there" into "gone"; a
+# success that does not name the volume is not an answer.
 volume_exists() {
-  local out
-  if out="$("${A[@]}" ec2 describe-volumes --volume-ids "$1" --query 'Volumes[0].VolumeId' --output text 2>&1)"; then
-    [ "$out" = "$1" ]
+  local out err rc=0 e
+  e="$(mktemp)"
+  out="$("${A[@]}" ec2 describe-volumes --volume-ids "$1" --query 'Volumes[0].VolumeId' --output text 2>"$e")" || rc=$?
+  err="$(cat "$e")"; rm -f "$e"
+  if [ "$rc" = 0 ]; then
+    [ "$out" = "$1" ] || die "unexpected answer when looking for volume $1: '$out'"
   else
-    case "$out" in *InvalidVolume.NotFound*) return 1 ;; *) die "cannot read volume $1: $out" ;; esac
+    case "$err" in *InvalidVolume.NotFound*) return 1 ;; *) die "cannot read volume $1: $err" ;; esac
   fi
 }
 # instance_state <id>: pending, running, stopping, stopped, shutting-down or terminated; gone

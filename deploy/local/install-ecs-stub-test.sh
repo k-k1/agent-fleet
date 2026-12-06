@@ -201,6 +201,8 @@ case "$args" in
   *"describe-volumes --volume-ids vol-0data"*"Volumes[0].State"*) echo "${STUB_VOL_STATE:-available}" ;;
   *"ec2 describe-volumes --volume-ids vol-0data"*)
     if [ -e "$STUB_STATE/vol-gone" ]; then echo "An error occurred (InvalidVolume.NotFound) when calling the DescribeVolumes operation: The volume 'vol-0data' does not exist." >&2; exit 254; fi
+    # STUB_VOL_WARN=1: the call succeeds and also writes a warning to stderr.
+    [ "${STUB_VOL_WARN:-0}" != 1 ] || echo "warning: something on stderr" >&2
     echo vol-0data ;;
   *"ec2 describe-instances --instance-ids i-0abc"*) cat "$STUB_STATE/inst-state" 2>/dev/null || echo running ;;
   *"ec2 stop-instances"*) echo stopped > "$STUB_STATE/inst-state" ;;
@@ -1716,6 +1718,14 @@ has "cloudformation delete-stack"; hasnt "ec2 delete-volume"; rm -f "$REC25"
 up4; rm -f "$REC25"; rm -f "$S4/snap-reads"
 e2rc t18 1 "snapshot snap-0final is missing" teardown --yes --purge-retained STUB_SNAP_LOST_AFTER=1
 has "cloudformation delete-stack"; hasnt "ec2 delete-volume"; rm -f "$REC25" "$S4/snap-reads"
+# A warning on stderr beside the right answer is not "gone": the checks still run before the volume goes.
+up4; rm -f "$REC25" "$S4/snap-reads"
+e2rc t18b 1 "snapshot snap-0final is missing" teardown --yes --purge-retained STUB_SNAP_LOST_AFTER=1 STUB_VOL_WARN=1
+hasnt "ec2 delete-volume"; rm -f "$REC25" "$S4/snap-reads"
+# A list cut off before its marker is never deleted from, and a prefix that is empty deletes nothing.
+up4; printf 'stack_id=%s\naccount=123456789012\nssm_prefix=/agent-fleet/afs\nssm_names=/agent-fleet/afs/master-key\n' "$ARN" > "$REC25"
+e2 t19b teardown --yes --purge-secrets STUB_SSM_PREFIX= || { cat "$W/out.t19b"; fail "the teardown with a half-written list failed"; }
+hasnt "ssm delete-parameters"; rm -f "$REC25"
 # A list of parameters belongs to the prefix it was made under: a stack that no longer says the same
 # prefix does not get the old list deleted.
 up4; printf 'stack_id=%s\naccount=123456789012\nssm_prefix=/agent-fleet/afs\nssm_listed=1\nssm_names=/agent-fleet/afs/master-key\n' "$ARN" > "$REC25"

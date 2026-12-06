@@ -175,7 +175,7 @@ if [ "$AF_YES" != 1 ]; then say "(plan only: add --yes to delete)"; exit 0; fi
 # A list belongs to the prefix it was made under. A stack that exists now decides the prefix: when
 # it no longer says what the record says (changed by hand since), the old list names parameters of
 # something else and is dropped.
-if [ -n "$st" ] && [ "$(rec_get ssm_listed)" = 1 ] && [ "$(rec_get ssm_prefix)" != "$ssm_prefix" ]; then
+if [ -n "$st" ] && [ "$(rec_get ssm_prefix)" != "$ssm_prefix" ]; then
   rec_put ssm_names ""; rec_put ssm_listed ""
 fi
 rec_put stack_id "$STACK_ID"; rec_put account "$account"; rec_put fqdn "$fqdn"
@@ -288,17 +288,21 @@ if [ "$persistence" = retain ] && [ "$PURGE_RETAINED" = 1 ] && [ -n "$vol" ]; th
     vol_detached ""
     [ "$("${A[@]}" ec2 describe-volumes --volume-ids "$vol" --query 'Volumes[0].State' --output text)" = available ] \
       || die "volume $vol is not available (not detached yet); nothing was deleted. Run this again"
-  fi
-  if out="$("${A[@]}" ec2 delete-volume --volume-id "$vol" 2>&1)"; then say "==> volume $vol deleted"
+    if out="$("${A[@]}" ec2 delete-volume --volume-id "$vol" 2>&1)"; then say "==> volume $vol deleted"
+    else
+      case "$out" in *InvalidVolume.NotFound*) say "==> volume $vol is already gone" ;; *) die "cannot delete volume $vol: $out. Run this again" ;; esac
+    fi
   else
-    case "$out" in *InvalidVolume.NotFound*) say "==> volume $vol is already gone" ;; *) die "cannot delete volume $vol: $out. Run this again" ;; esac
+    say "==> volume $vol is already gone"
   fi
 fi
 
 # 5. The secrets, only the ones listed when the teardown began.
 if [ "$PURGE_SECRETS" = 1 ]; then
   names="$(rec_get ssm_names)"
-  if [ -n "$ssm_prefix" ] && [ "$(rec_get ssm_listed)" != 1 ]; then
+  if [ -z "$ssm_prefix" ]; then
+    say "==> no SSM prefix is known for $STACK, so no parameter is deleted"
+  elif [ "$(rec_get ssm_listed)" != 1 ] || [ "$(rec_get ssm_prefix)" != "$ssm_prefix" ]; then
     say "==> no list of the parameters under $ssm_prefix was recorded while the stack existed, so none is deleted. Delete them by hand if they are not wanted (guide: Remove retained data and secrets)"
   elif [ -z "$names" ]; then say "==> no parameters under ${ssm_prefix:-(none)} to delete"
   else
