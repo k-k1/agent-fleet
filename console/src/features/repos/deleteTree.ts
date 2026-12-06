@@ -40,8 +40,8 @@ export interface CopyPlan {
   /** Stopped shell/ssm sessions to forget — no conversation worth shelving. */
   forget: Session[];
   /** Live sessions holding this copy open. They are what the "stop them first" tick acts
-   *  on: /archive and /stop both kill the pane themselves, so stopping is not a separate
-   *  call — it is the same clearing pass, over more sessions. */
+   *  on: the copy's DELETE is asked to stop them (sessionsToStop) and settles them with the
+   *  stopped ones. */
   alive: Session[];
   grade: CopyGrade;
   /** Live sessions are the ONLY thing blocking this row, so the "stop them first" tick makes
@@ -202,10 +202,9 @@ export function defaultSelection(plans: CopyPlan[]): Set<string> {
 export const effectiveGrade = (p: CopyPlan, withStop: boolean): CopyGrade =>
   withStop && p.aliveOnlyBlock ? p.stoppedGrade : p.grade;
 
-/** The sessions the run has to clear before this copy's folder goes. Without the tick that
- *  is the stopped ones only (a live session blocks the row anyway); with it, the live ones
- *  join them — /archive and /stop kill the pane themselves, so "stop first" needs no extra
- *  call, and a session left with a meta after its folder went is a row pointing at nothing. */
+/** The sessions the run settles with this copy, as the footer counts them. Without the tick
+ *  that is the stopped ones only (a live session blocks the row anyway); with it, the live
+ *  ones join them — the DELETE stops them and settles them the same way. */
 export function sessionsToClear(p: CopyPlan, withStop: boolean): { archive: Session[]; forget: Session[] } {
   if (!withStop || p.alive.length === 0) return { archive: p.archive, forget: p.forget };
   const ephemeral = (s: Session) => agentOf(s.kind).caps.ephemeral;
@@ -215,18 +214,15 @@ export function sessionsToClear(p: CopyPlan, withStop: boolean): { archive: Sess
   };
 }
 
-/** What the dialog itself clears BEFORE the copy's DELETE: the live sessions it stops, and only
- *  those. A stopped session is left to the DELETE, which settles it with the copy (archive for an
- *  AI session, trash for a shell) and records the AI ones on the worktree's tombstone, so
- *  restoring the copy brings them back. Archiving one here first would make a refused DELETE
- *  (a locked session the dialog never listed, say) leave the copy standing with its run already
- *  archived out of the Auto-run list, and keep it off the tombstone. A live session has to be
- *  stopped before the DELETE (the Agent refuses a copy with a running session), and /archive and
- *  /stop kill the pane themselves, so that step is the one that has to come first. */
-export function sessionsToPreClear(p: CopyPlan, withStop: boolean): { archive: Session[]; forget: Session[] } {
-  if (!withStop || p.alive.length === 0) return { archive: [], forget: [] };
-  const ephemeral = (s: Session) => agentOf(s.kind).caps.ephemeral;
-  return { archive: p.alive.filter((s) => !ephemeral(s)), forget: p.alive.filter(ephemeral) };
+/** The live sessions the copy's DELETE is asked to stop (?stop=): the row's live ones with the
+ *  tick, none without. The dialog clears no session itself. The Agent stops these only once
+ *  nothing else refuses the delete, then settles them with the stopped ones (archive for an AI
+ *  session, trash for a shell) and records the AI ones on the worktree's tombstone, so restoring
+ *  the copy brings them back. Archiving them here first would make a refused DELETE (a locked
+ *  session the dialog never listed, say) leave the copy standing with its sessions archived out
+ *  of the list, and off the tombstone (#5639). */
+export function sessionsToStop(p: CopyPlan, withStop: boolean): Session[] {
+  return withStop ? p.alive : [];
 }
 
 /** Live sessions the "stop them first" option could stop: every row held ONLY by a running

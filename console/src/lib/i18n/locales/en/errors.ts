@@ -43,6 +43,10 @@ export const errors: Record<keyof typeof jaErrors, string> = {
     "Another working copy already has this branch checked out. git allows one working copy per branch. Open that copy, or pick a different branch.",
   "err.sessions_running_delete":
     "This working copy has running sessions. Deleting would remove the working directory those sessions run in and leave them unable to continue, so stop those sessions first.",
+  "err.sessions_running_unlisted":
+    "A session this delete cannot stop (one that was not listed, or one using the same folder through another path) is running or starting in this working copy, so it was not deleted (the sessions it was going to stop were left as they are). Check that session, stop it yourself, then try again.",
+  "err.sessions_stop_failed":
+    "Couldn't stop a session in this working copy, so the working copy was not deleted.",
   "err.worktree_dirty":
     "This worktree has uncommitted/unpushed changes. Force-deleting it will lose them.",
   "err.has_worktrees":
