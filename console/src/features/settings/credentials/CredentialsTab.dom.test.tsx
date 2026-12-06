@@ -509,6 +509,61 @@ describe("provider-key cards", () => {
   });
 });
 
+// The pill on opencode's "own" route (#6010): its keys are on the provider cards, so the page hands
+// the card the ones the policy lets opencode use. The Agent's own `connected` counts a hidden key too.
+describe("opencode card on the own route", () => {
+  const pillOn = () =>
+    !!host!.querySelector('[data-settings-target="opencode"] .p-status')?.classList.contains("p-status--on");
+  beforeEach(async () => {
+    const { setSettings } = await import("../../../lib/settings.ts");
+    setSettings({ opencodeCatalog: "own" });
+  });
+  afterEach(async () => {
+    const { setSettings, settingsDefaults } = await import("../../../lib/settings.ts");
+    setSettings(settingsDefaults());
+  });
+
+  it("reads connected with a direct key the policy allows, listed on its own card", async () => {
+    answer(
+      { opencode: { connected: true, usage: "own", envs: [] }, provider_keys: { envs: ["ANTHROPIC_API_KEY"] } },
+      catalogOf([{ kind: "opencode", fixedRoutes: ["anthropic-api", "opencode-zen"] }]),
+    );
+    await mount();
+    expect(host!.querySelector('[data-settings-target="anthropic"]')!.textContent).toContain("ANTHROPIC_API_KEY");
+    expect(pillOn()).toBe(true);
+  });
+
+  it("does not read connected for a stored key the policy hides, though the Agent counts it", async () => {
+    answer(
+      { opencode: { connected: true, usage: "own", envs: [] }, provider_keys: { envs: ["ANTHROPIC_API_KEY"] } },
+      catalogOf([{ kind: "opencode", fixedRoutes: ["openai-api", "opencode-zen"] }]),
+    );
+    await mount();
+    expect(allCards()).not.toContain("anthropic");
+    expect(pillOn()).toBe(false);
+  });
+
+  it("reads connected on a fleet engine the policy lets opencode run on, and not otherwise", async () => {
+    const { useEnginesStore } = await import("../../engines/store.ts");
+    useEnginesStore.setState({ rows: [{ key: "llm", api: "chat", state: "running", warm: true }] });
+    answer(
+      { opencode: { connected: true, usage: "own", envs: [] }, provider_keys: { envs: [] } },
+      catalogOf([{ kind: "opencode", fixedRoutes: ["af-engine-llm", "opencode-zen"] }]),
+    );
+    await mount();
+    expect(pillOn()).toBe(true);
+    act(() => root?.unmount());
+    host?.remove();
+    answer(
+      { opencode: { connected: true, usage: "own", envs: [] }, provider_keys: { envs: [] } },
+      catalogOf([{ kind: "opencode", fixedRoutes: ["opencode-zen"] }]),
+    );
+    await mount();
+    expect(pillOn()).toBe(false);
+    useEnginesStore.setState({ rows: null });
+  });
+});
+
 describe("read-only cards", () => {
   const withExtra = (extra: Record<string, unknown>) => {
     const base = api.getMockImplementation()!;
