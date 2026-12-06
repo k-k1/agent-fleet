@@ -105,12 +105,17 @@ case "$st" in
       || die "stack $STACK does not exist in region $REGION, and no teardown of it is waiting to be finished here"
     { [ -z "$STACK_ID" ] || [ "$STACK_ID" = "$rec_stack" ]; } \
       || die "$REC belongs to another deployment named $STACK (stack $rec_stack). Remove that file if it is stale, and run this again"
+    # The caller was shown one stack; a record of another is not carried on for it.
+    [ -z "$EXPECT_ID" ] || [ "$EXPECT_ID" = "$rec_stack" ] \
+      || die "$STACK is not the stack that was shown (the record is of $rec_stack); nothing was changed"
     [ "$(rec_get deleting)" = "$rec_stack" ] \
-      || die "stack $STACK is gone, but the record shows that this teardown never had its deletion accepted: something else deleted it. Nothing is deleted from a record alone. Remove $REC, and delete what is left by hand (guide: Remove retained data and secrets)"
+      || die "stack $STACK is gone, but the record shows that this teardown never had its deletion accepted (its snapshot, if any: '$(rec_get snapshot)'): something else deleted it. Nothing is deleted from a record alone. Remove $REC, and delete what is left by hand (guide: Remove retained data and secrets)"
     STACK_ID="$rec_stack"
     say "==> $STACK is gone; carrying on with the teardown an earlier run began" ;;
   *_IN_PROGRESS) die "$STACK is $st (a deploy is still going on AWS); run this again once it settles" ;;
 esac
+# A stack that appeared after the ID was looked up is not the one that was pinned.
+{ [ -z "$st" ] || [ -n "$STACK_ID" ]; } || die "$STACK appeared while this run started; nothing was changed. Run this again to see the plan"
 
 rec_vol="$(rec_get volume)"
 if [ -n "$st" ]; then
@@ -185,6 +190,9 @@ esac
 # been written to since (a refused delete-stack, a resume). After it, the instance is going away
 # and the snapshot is final, whether or not the volume still exists.
 snap=""
+# What an earlier run recorded is not this run's snapshot: a run without one clears it, so a later
+# run never takes a snapshot of older data for the data that was deleted.
+[ "$NO_SNAP" = 0 ] || rec_put snapshot ""
 if [ "$NO_SNAP" = 0 ]; then
   snap="$(rec_get snapshot)"
   if [ -z "$snap" ] || [ "$(rec_get deleting)" != "$STACK_ID" ]; then
@@ -228,7 +236,10 @@ if [ -n "$st" ]; then
     case "$(instance_state "$id")" in stopped|terminated|gone|shutting-down) ;; *) die "$id was started again while the snapshot was taken; nothing was deleted. Run this again" ;; esac
   fi
   say "==> deleting stack $STACK"
-  "${A[@]}" cloudformation delete-stack --stack-name "$SREF" || die "cannot delete $STACK (the snapshot, if any, is kept)"
+  # A call that failed after AWS accepted it (a timeout) is told by the stack: deleting, or gone.
+  if ! "${A[@]}" cloudformation delete-stack --stack-name "$SREF"; then
+    case "$(stack_status)" in ""|DELETE_IN_PROGRESS) say "==> delete-stack returned an error, but $STACK is being deleted" ;; *) die "cannot delete $STACK (the snapshot, if any, is kept)" ;; esac
+  fi
   # Only now is the deletion accepted: the record says so, and a later run may use the snapshot.
   rec_put deleting "$STACK_ID"
   "${A[@]}" cloudformation wait stack-delete-complete --stack-name "$SREF" \

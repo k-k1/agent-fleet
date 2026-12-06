@@ -1623,6 +1623,17 @@ e2 t9f teardown --yes --purge-secrets STUB_SSM_PAGES=2 || { cat "$W/out.t9f"; fa
 for k in master-key cookie-secret oidc-client-secret; do
   [ ! -e "$S4/ssm_agent-fleet_afs_$k" ] || fail "--purge-secrets left $k (a second page was not read)"
 done
+# A run without a snapshot clears the one an earlier run recorded, so a later run never reuses it.
+up4; printf 'stack_id=%s\naccount=123456789012\nsnapshot=snap-0old\n' "$ARN" > "$REC25"
+e2rc t9g 1 "cannot delete afs" teardown --yes --no-snapshot STUB_DELETE_DENIED=1
+grep -q '^snapshot=$' "$REC25" || fail "--no-snapshot left the recorded snapshot: $(cat "$REC25")"
+# A record of another stack is not carried on for the stack the caller was shown.
+printf 'stack_id=%s\naccount=123456789012\nfqdn=afs.example.test\nvolume=vol-0data\nsnapshot=snap-0final\ndeleting=%s\n' "$ARN" "$ARN" > "$REC25"
+rm -f "$S4/ec2"; : > "$LOG"; rc=0
+env -i "${run_env[@]}" PATH="$W/bin:$PATH" STUB_STATE="$S4" AF_EC2_POLL_SEC=0 bash "$W/home/agent-fleet-ecs/agent-fleet-$VER/aws/ec2-single/teardown.sh" \
+  --profile p --region ap-northeast-3 --stack afs --stack-id arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/OTHER --yes --purge-retained > "$W/out.t9h" 2>&1 || rc=$?
+{ [ "$rc" = 1 ] && grep -q "is not the stack that was shown" "$W/out.t9h"; } || { cat "$W/out.t9h"; fail "a record of another stack was carried on ($rc)"; }
+hasnt "ec2 delete-volume"; rm -f "$REC25"
 # The snapshot decides: still pending, failed or of another volume, and nothing is deleted.
 for st in pending error; do
   up4; rm -f "$REC25"

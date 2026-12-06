@@ -179,9 +179,10 @@ run_compose() {
     res="$("${A[@]}" ssm get-command-invocation --command-id "$cid" --instance-id "$id" \
       --query '[Status,ResponseCode]' --output text 2>/dev/null)" || continue
     read -r st code <<< "$res"
-    case "$st" in Pending|InProgress|Delayed) ;; *) break ;; esac
+    case "$st" in Pending|InProgress|Delayed|Cancelling) ;; *) break ;; esac
   done
-  case "$st" in Pending|InProgress|Delayed|"") say "==> the $2 command $cid has not ended; follow it in the Systems Manager console"; return 1 ;; esac
+  # Only a command that ran to its end has a result worth reading (Cancelled and TimedOut do not).
+  case "$st" in Success|Failed) ;; *) say "==> the $2 command $cid ended $st (or has not ended); follow it in the Systems Manager console"; return 1 ;; esac
   RUN_RC="$code"; [ "$st" = Success ] || [ "$RUN_RC" != 0 ] || RUN_RC=1
   "${A[@]}" ssm get-command-invocation --command-id "$cid" --instance-id "$id" \
     --query StandardOutputContent --output text 2>/dev/null >&2 || true
