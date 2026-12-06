@@ -196,3 +196,27 @@ func clearPointForkMarker(sid string) error {
 	}
 	return nil
 }
+
+// DiscardForkLaunch removes what the first launch of a POINT fork wrote under m's slot: the
+// truncated transcript and the first-launch marker. The fork handler calls it when the fork
+// fails before its meta is saved; the retry runs under a new slug, so these would otherwise stay
+// behind for good (a transcript of the user's conversation with nothing that lists it).
+// A whole-conversation fork writes nothing of its own before its pane starts.
+func (agentImpl) DiscardForkLaunch(m session.Meta) error {
+	if m.ForkAt == "" || m.ForkFrom == "" {
+		return nil
+	}
+	sid := session.UUID(m.Dir, m.Name)
+	// Exactly <sid>.jsonl, the file MaterializeForkAt wrote: no ledger lookup that could lead
+	// to another conversation, and an unreadable projects tree is an error, not "nothing there".
+	logs, err := exactLogs(sid)
+	errs := []error{err}
+	for _, p := range logs {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	// Last, and reported on its own: with the transcript gone a surviving marker is the
+	// only trace left, and SidStore.Remove would swallow the error.
+	return errors.Join(append(errs, clearPointForkMarker(sid))...)
+}

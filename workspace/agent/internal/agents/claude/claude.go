@@ -357,6 +357,7 @@ func (agentImpl) SubagentTurns(paths []string) ([]transcript.Turn, error) {
 var (
 	_ agents.SubagentUsageReader = agentImpl{}
 	_ agents.UsageReader         = agentImpl{}
+	_ agents.ForkDiscarder       = agentImpl{}
 	_ agents.TextReader          = agentImpl{}
 	_ agents.LegacyCappedUsage   = agentImpl{}
 )
