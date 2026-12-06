@@ -459,6 +459,13 @@ export function OAuthPanel({ flow, group }: { flow: OAuthFlow; group?: OAuthGrou
   const signedIn = state === "connected" || state === "sign_in_again" || state === "needs_more_permission";
   const again = state === "sign_in_again";
   const stepUp = stepUpRequest(status);
+  // The last call of this server was refused: the grant is valid but the server is not working, so
+  // the card is drawn as a warning rather than green. A shared sign-in's panel stands for several
+  // servers and a refusal is one server's, so its rows carry theirs (RefusalNote).
+  const refusal = group ? undefined : status?.lastRefusal;
+  const refusedConnected = !!refusal && state === "connected";
+  // Only a missing permission is what a new sign-in fixes; the other kinds say that it does not.
+  const signInFixes = refusal?.kind === "insufficient_scope";
   // A grant on a server no target receives is kept but unused: promising session use would be wrong.
   const noTarget = group ? group.noTarget : !flow.targets?.assistant && !flow.targets?.session;
   // A set change may hold the server back from sessions (it joined the shared sign-in or moved),
@@ -472,9 +479,10 @@ export function OAuthPanel({ flow, group }: { flow: OAuthFlow; group?: OAuthGrou
         : RELAY_NOTE[state];
   return (
     <div
-      className={"mcp-oauth mcp-oauth-" + state + (group ? " mcp-oauth-group" : "")}
+      className={"mcp-oauth mcp-oauth-" + state + (group ? " mcp-oauth-group" : "") + (refusal ? " mcp-oauth-refused" : "")}
       data-testid={group ? "mcp-oauth-group-panel" : "mcp-oauth-panel"}
       data-state={state}
+      data-refused={refusal?.kind}
     >
       {group && status?.groupLabel && (
         <div data-testid="mcp-oauth-group-name">
@@ -487,9 +495,30 @@ export function OAuthPanel({ flow, group }: { flow: OAuthFlow; group?: OAuthGrou
         </div>
       )}
       <div className="mcp-oauth-head">
-        <span className="mcp-oauth-state">{tr(STATE_LABEL[state])}</span>
+        <span className="mcp-oauth-state">
+          {tr(STATE_LABEL[state])}
+          {refusedConnected && (
+            <span className="mcp-oauth-flag" data-testid="mcp-oauth-flag">
+              {" · "}
+              {tr("mcp.oauth_state_refused")}
+            </span>
+          )}
+        </span>
         <span className="mcp-actions">
-          {/* Connected needs no Sign in beside "Connected": Disconnect, then Sign in, switches account. */}
+          {/* "Sign in" beside "Connected" would read as not signed in, so a connected row offers the
+              re-consent only as "Sign in again" (it replaces the grant when it finishes; an abandoned
+              attempt keeps the old one). It is the primary action when the refusal says a permission is
+              missing, which is what it fixes. */}
+          {state === "connected" && !group?.block && (
+            <button
+              className={(signInFixes ? "primary" : "ghost") + " mcp-btn"}
+              disabled={busy}
+              title={tr("mcp.oauth_again_hint")}
+              onClick={() => void flow.signIn()}
+            >
+              {tr("mcp.oauth_btn_signin_again")}
+            </button>
+          )}
           {state === "needs_more_permission" && !group?.block && (
             // The relay recorded the scope the server challenged for; the new sign-in asks for it
             // on top of what is already granted, since the new grant replaces the old one. It is the
@@ -515,6 +544,8 @@ export function OAuthPanel({ flow, group }: { flow: OAuthFlow; group?: OAuthGrou
           )}
         </span>
       </div>
+      
+      {!group && <RefusalNote refusal={refusal} />}
       {statusErr && (
         <div className="ps-note ps-note-warn" data-testid="mcp-oauth-status-error">
           <div>{tr("mcp.oauth_status_failed", { msg: statusErr })}</div>

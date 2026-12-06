@@ -54,6 +54,8 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "mcp.oauth_state_needs_more_permission": "More permission needed",
   "mcp.oauth_btn_signin": "Sign in",
   "mcp.oauth_btn_signin_again": "Sign in again",
+  "mcp.oauth_state_refused": "Needs attention",
+  "mcp.oauth_again_hint": "Start a new sign-in without disconnecting first. It replaces the current one when it finishes.",
   "mcp.oauth_btn_disconnect": "Disconnect",
   "mcp.oauth_btn_dcr": "Retry with dynamic registration",
   "mcp.oauth_btn_client_save": "Save and sign in",

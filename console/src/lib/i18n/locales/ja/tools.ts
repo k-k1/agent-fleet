@@ -53,6 +53,8 @@ export const tools = {
   "mcp.oauth_state_needs_more_permission": "追加の権限が必要",
   "mcp.oauth_btn_signin": "サインイン",
   "mcp.oauth_btn_signin_again": "もう一度サインイン",
+  "mcp.oauth_state_refused": "要対応",
+  "mcp.oauth_again_hint": "切断せずに新しくサインインします。完了すると今のサインインを置き換えます。",
   "mcp.oauth_btn_disconnect": "切断",
   "mcp.oauth_btn_dcr": "動的登録でやり直す",
   "mcp.oauth_btn_client_save": "保存してサインイン",

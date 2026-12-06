@@ -126,6 +126,20 @@ describe("row states", () => {
     expect(button("Sign in")).toBeUndefined(); // "Connected" next to "Sign in" reads as not signed in
   });
 
+  it("connected: Sign in again starts a new consent without disconnecting, as the secondary action", async () => {
+    setStatus({ state: "connected" });
+    replies["POST api/mcp-servers/mcp-1/oauth/start"] = () => ({
+      authorize_url: "https://as.example.com/authorize?x=1", issuer: "https://as.example.com", registration: "dcr",
+    });
+    await mount(row());
+    expect(button("Sign in")).toBeUndefined();
+    expect(button("Sign in again")!.className).toContain("ghost");
+    await click(button("Sign in again"));
+    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+    expect(calls.find((c) => c.path.endsWith("/oauth/start"))!.body).toEqual({});
+    expect(tab.location.href).toContain("https://as.example.com/authorize");
+  });
+
   it("connected: a long scope list collapses to a closed disclosure with the count", async () => {
     const scopes = Array.from({ length: 40 }, (_, i) => `api-${i}.read`);
     setStatus({ state: "connected", scopes });

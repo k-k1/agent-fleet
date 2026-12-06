@@ -78,12 +78,12 @@ When you are signed in to the server, the test also performs one call using your
 | Refusal reason | Resolution |
 |---|---|
 | Google API not enabled in the Cloud project | Ask the project administrator to enable the named API. Signing in again does not resolve this. |
-| Sign-in lacks a required permission | Sign in again using "**Approve the extra permission**". |
+| Sign-in lacks a required permission | Sign in again using "**Approve the extra permission**", or "**Sign in again**" when no permission is named. |
 | Permission not distributed by administrator | Contact your tenant administrator. Signing in again does not resolve this. |
 | Account lacks permission for the call | Use an authorized account. Signing in again does not resolve this. |
 
 - Only these fixed reasons are displayed, never the server's raw error message; refusals outside these categories are not explained here.
-- The refusal reason stays on the server's entry until a subsequent call succeeds, preventing a refused server from looking healthy while "**Connected**".
+- The refusal reason stays on the server's entry until a subsequent call succeeds. While it does, the entry is drawn as a warning (amber, marked "**Needs attention**") instead of green, so a refused server does not look healthy while "**Connected**".
 - Remembered refusals are held in memory only and cleared when you disconnect the server (for a shared sign-in, across all servers in the group).
 
 ## Sign in to an OAuth server
@@ -98,7 +98,7 @@ Setup is complete when the entry reads "**Connected**", displaying access token 
 | Entry state | Meaning |
 |---|---|
 | Not signed in | You have not signed in yet; no session receives this server. |
-| Connected | Ready to use. |
+| Connected | Ready to use. "**Sign in again**" is offered next to "**Disconnect**" to start a new sign-in without disconnecting first; the new one replaces the current one only when it finishes. |
 | Sign in again | The stored sign-in can no longer be renewed. Select "**Sign in again**". |
 | More permission needed | A tool requested an ungranted permission, or an administrator added a server, address, or scope to a shared sign-in. Select "**Approve the extra permission**" to re-authenticate. |
 
