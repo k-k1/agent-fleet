@@ -173,7 +173,8 @@ func inheritLinks(child *session.Meta) {
 	}
 }
 
-// recordBranchPRsMu serializes recordBranchPRs; see there.
+// recordBranchPRsMu serializes recordBranchPRs, and its feeding of the PR engine with the PR
+// feedback tick's (observePRRead); see there.
 var recordBranchPRsMu sync.Mutex
 
 // recordBranchPRs links each session to the PR of the branch it is on, as working: whoever is
@@ -200,7 +201,8 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 	// While the watch state cannot be read the engine takes no notice input
 	// (watch.Engine.TakesBuiltins), and a merge or close recorded on the link now would be history
 	// to the poll after the read passes (tellClosesNow).
-	takes := prNoticesEngine().TakesBuiltins()
+	eng := prNoticesEngine()
+	takes := eng.TakesBuiltins()
 	var toldNow map[watch.SubjectID]bool
 	if !takes {
 		toldNow = tellClosesNow(sessions, dirOf, now)
@@ -226,6 +228,11 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 		if held && session.PRReadStale(cur.Facts, facts) {
 			continue
 		}
+		// An answer older than one the engine already took (observePRRead) is not fed, so it must
+		// not be recorded either: a merge recorded here but never observed by a PR notice made on
+		// this poll would be baselined as history on the next. The hold still goes to the notices,
+		// or its subscription would be retired.
+		behind := held && prReadBehind(eng, prSubject(provider, key), s.PR.ObservedAt)
 		if held && !takes && cur.State != state {
 			if kind, _ := prNotice(provider, s.PR, role, cur, now); (kind == prMergedNotice || kind == prClosedNotice) &&
 				!toldNow[prSubject(provider, key)] {
@@ -237,6 +244,9 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 		// Only the session working on it is told, not a child watching from a shared copy.
 		if held && role == session.LinkWorking {
 			notices = append(notices, prNoticeHold{name: s.Name, provider: provider, key: key, link: cur, pr: s.PR})
+		}
+		if behind {
+			continue
 		}
 		// Already linked at this role or above, with this state: nothing to write. A weaker link
 		// (watching from when the copy was shared, reviewing before the session took the branch
