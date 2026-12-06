@@ -157,7 +157,7 @@ case "$args" in
       *StackId*) echo "arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/e1" ;;
       *"'Fqdn'"*) echo afs.example.test ;;
       *"'Persistence'"*) echo "${STUB_PERSISTENCE:-retain}" ;;
-      *"'SsmPrefix'"*) echo "${STUB_SSM_PREFIX:-/agent-fleet/afs}" ;;
+      *"'SsmPrefix'"*) echo "${STUB_SSM_PREFIX-/agent-fleet/afs}" ;;
       *"'DataSnapshotId'"*) cat "$STUB_STATE/snap" 2>/dev/null || true ;;
       *"'ClientSecretName'"*) sed -n 's/.*"ParameterKey":"ClientSecretName","ParameterValue":"\([^"]*\)".*/\1/p' "$STUB_STATE/ec2-params.json" ;;
     esac ;;
@@ -196,6 +196,9 @@ case "$args" in
     if [ "${STUB_DELETE_DENIED:-0}" = 1 ] || [ "${STUB_DELETE_THROTTLE:-0}" = 1 ]; then echo "An error occurred (AccessDenied) when calling the DeleteStack operation: denied" >&2; exit 254; fi
     rm -f "$STUB_STATE/ec2" ;;
   *"cloudformation wait stack-delete-complete --stack-name arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/"*) ;;
+  # STUB_VOL_ATT: instance IDs the volume is attached to; STUB_VOL_STATE: its state (available).
+  *"describe-volumes --volume-ids vol-0data"*"Attachments[].InstanceId"*) [ ! -e "$STUB_STATE/vol-gone" ] || exit 254; printf '%s\n' "${STUB_VOL_ATT:-}" ;;
+  *"describe-volumes --volume-ids vol-0data"*"Volumes[0].State"*) echo "${STUB_VOL_STATE:-available}" ;;
   *"ec2 describe-volumes --volume-ids vol-0data"*)
     if [ -e "$STUB_STATE/vol-gone" ]; then echo "An error occurred (InvalidVolume.NotFound) when calling the DescribeVolumes operation: The volume 'vol-0data' does not exist." >&2; exit 254; fi
     echo vol-0data ;;
@@ -205,7 +208,13 @@ case "$args" in
   *"ec2 wait instance-stopped"*|*"ec2 wait instance-running"*|*"ec2 wait snapshot-completed"*) ;;
   *"ec2 create-snapshot"*) echo snap-0final ;;
   # STUB_SNAP_STATE: pending | error | completed (default); STUB_SNAP_VOL: the volume it says it is of.
-  *"ec2 describe-snapshots --snapshot-ids snap-0final"*) printf '%s\t%s\t123456789012\n' "${STUB_SNAP_STATE:-completed}" "${STUB_SNAP_VOL:-vol-0data}" ;;
+  # STUB_SNAP_LOST_AFTER=N: from the N+1th read on the snapshot is gone (a cleanup job deleted it).
+  *"ec2 describe-snapshots --snapshot-ids snap-0final"*)
+    if [ -n "${STUB_SNAP_LOST_AFTER:-}" ]; then
+      n="$(cat "$STUB_STATE/snap-reads" 2>/dev/null || echo 0)"; echo $((n+1)) > "$STUB_STATE/snap-reads"
+      if [ "$n" -ge "$STUB_SNAP_LOST_AFTER" ]; then echo "An error occurred (InvalidSnapshot.NotFound) when calling the DescribeSnapshots operation: gone" >&2; exit 254; fi
+    fi
+    printf '%s\t%s\t123456789012\n' "${STUB_SNAP_STATE:-completed}" "${STUB_SNAP_VOL:-vol-0data}" ;;
   *"ec2 delete-volume"*) ;;
   *"ssm send-command"*"agent-fleet compose-stop"*) echo cmd-stop ;;
   *"ssm send-command"*"agent-fleet compose-start"*) echo ok > "$STUB_STATE/public-health"; echo cmd-start ;;
@@ -1693,6 +1702,25 @@ env -i "${run_env[@]}" PATH="$W/bin:$PATH" STUB_STATE="$S4" AF_EC2_POLL_SEC=0 ba
   --profile p --region ap-northeast-3 --stack afs --stack-id arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/OTHER --yes > "$W/out.t15" 2>&1 || rc=$?
 { [ "$rc" = 1 ] && grep -q "is not the stack that was shown" "$W/out.t15"; } || { cat "$W/out.t15"; fail "a replaced stack was not refused ($rc)"; }
 hasnt "cloudformation delete-stack"; rm -f "$REC25"
+# A surviving volume that something else holds is not snapshotted or deleted: the stack is gone and
+# the volume is attached to another instance.
+up4; rm -f "$S4/ec2"
+printf 'stack_id=%s\naccount=123456789012\nfqdn=afs.example.test\npersistence=retain\nssm_prefix=/agent-fleet/afs\nvolume=vol-0data\ndeleting=%s\n' "$ARN" "$ARN" > "$REC25"
+e2rc t16 1 "is attached to i-other" teardown --yes --purge-retained STUB_VOL_ATT=i-other
+hasnt "create-snapshot"; hasnt "ec2 delete-volume"; rm -f "$REC25"
+# A volume that is still in use when the stack is gone is left alone.
+up4; rm -f "$REC25"
+e2rc t17 1 "is not available" teardown --yes --purge-retained STUB_VOL_STATE=in-use
+has "cloudformation delete-stack"; hasnt "ec2 delete-volume"; rm -f "$REC25"
+# A snapshot that is gone while the stack was being deleted is looked for again before the volume goes.
+up4; rm -f "$REC25"; rm -f "$S4/snap-reads"
+e2rc t18 1 "snapshot snap-0final is missing" teardown --yes --purge-retained STUB_SNAP_LOST_AFTER=1
+has "cloudformation delete-stack"; hasnt "ec2 delete-volume"; rm -f "$REC25" "$S4/snap-reads"
+# A list of parameters belongs to the prefix it was made under: a stack that no longer says the same
+# prefix does not get the old list deleted.
+up4; printf 'stack_id=%s\naccount=123456789012\nssm_prefix=/agent-fleet/afs\nssm_listed=1\nssm_names=/agent-fleet/afs/master-key\n' "$ARN" > "$REC25"
+e2 t19 teardown --yes --purge-secrets STUB_SSM_PREFIX= || { cat "$W/out.t19"; fail "the teardown with a changed prefix failed"; }
+hasnt "ssm delete-parameters"; rm -f "$REC25"
 # A pause cut off after Compose stopped leaves the instance running with no Console: resume starts Compose.
 up4; rm -f "$S4/public-health"
 e2 r3 resume || { cat "$W/out.r3"; fail "resume of a running instance without a Console failed"; }

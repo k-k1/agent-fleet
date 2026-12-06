@@ -172,6 +172,12 @@ if [ "$(rec_get deleting)" = "$STACK_ID" ] && [ -z "$vol" ]; then reusable=1; fi
 } >&2
 if [ "$AF_YES" != 1 ]; then say "(plan only: add --yes to delete)"; exit 0; fi
 
+# A list belongs to the prefix it was made under. A stack that exists now decides the prefix: when
+# it no longer says what the record says (changed by hand since), the old list names parameters of
+# something else and is dropped.
+if [ -n "$st" ] && [ "$(rec_get ssm_listed)" = 1 ] && [ "$(rec_get ssm_prefix)" != "$ssm_prefix" ]; then
+  rec_put ssm_names ""; rec_put ssm_listed ""
+fi
 rec_put stack_id "$STACK_ID"; rec_put account "$account"; rec_put fqdn "$fqdn"
 rec_put persistence "$persistence"; rec_put ssm_prefix "$ssm_prefix"
 [ -z "$vol" ] || rec_put volume "$vol"
@@ -196,6 +202,34 @@ esac
 # been written to since (a refused delete-stack, a resume). After it, the instance is going away
 # and the snapshot is final, whether or not the volume still exists.
 snap=""
+# vol_detached <allowed-instance-id>: a volume that is attached to anything but the instance this
+# stack knows (stopped by this run), or to anything at all once the stack is gone, may be written to
+# by something this script cannot see.
+vol_detached() {
+  local att x
+  att="$("${A[@]}" ec2 describe-volumes --volume-ids "$vol" --query 'Volumes[0].Attachments[].InstanceId' --output text)" \
+    || die "cannot read the attachments of $vol; nothing was deleted"
+  for x in $att; do
+    [ "$x" = "$1" ] || die "volume $vol is attached to $x, which is not part of $STACK; detach it first. Nothing was deleted"
+  done
+}
+# check_snapshot: the snapshot this run holds exists, is completed, and is of this volume and account.
+check_snapshot() {
+  local row sstate svol sowner
+  if row="$("${A[@]}" ec2 describe-snapshots --snapshot-ids "$snap" --query 'Snapshots[0].[State,VolumeId,OwnerId]' --output text 2>&1)"; then
+    read -r sstate svol sowner <<< "$row"
+  else
+    case "$row" in *InvalidSnapshot.NotFound*) sstate=missing svol="" sowner="" ;; *) die "cannot read snapshot $snap: $row" ;; esac
+  fi
+  case "$sstate" in
+    completed) ;;
+    pending) die "snapshot $snap is still $sstate; nothing was deleted. Run this again" ;;
+    *) rec_put snapshot ""; die "snapshot $snap is $sstate; nothing was deleted. Run this again to take a new one" ;;
+  esac
+  if [ "$svol" != "$want_vol" ] || [ "$sowner" != "$account" ]; then
+    rec_put snapshot ""; die "snapshot $snap is not of $want_vol in account $account; nothing was deleted. Run this again to take a new one"
+  fi
+}
 # What an earlier run recorded is not this run's snapshot: a run without one clears it, so a later
 # run never takes a snapshot of older data for the data that was deleted.
 [ "$NO_SNAP" = 0 ] || [ "$reusable" = 1 ] || rec_put snapshot ""
@@ -204,6 +238,7 @@ if [ "$NO_SNAP" = 0 ]; then
   if [ -z "$snap" ] || [ "$reusable" = 0 ]; then
     snap=""
     if [ -n "$vol" ]; then
+      vol_detached "$id"
       snap="$("${A[@]}" ec2 create-snapshot --volume-id "$vol" \
         --description "agent-fleet $STACK final snapshot before teardown" \
         --tag-specifications "ResourceType=snapshot,Tags=[{Key=Name,Value=agent-fleet-$STACK-final},{Key=agent-fleet:stack,Value=$STACK}]" \
@@ -218,19 +253,7 @@ if [ "$NO_SNAP" = 0 ]; then
     for _ in $(seq 1 12); do
       "${A[@]}" ec2 wait snapshot-completed --snapshot-ids "$snap" 2>/dev/null && break
     done
-    if row="$("${A[@]}" ec2 describe-snapshots --snapshot-ids "$snap" --query 'Snapshots[0].[State,VolumeId,OwnerId]' --output text 2>&1)"; then
-      read -r sstate svol sowner <<< "$row"
-    else
-      case "$row" in *InvalidSnapshot.NotFound*) sstate=missing svol="" sowner="" ;; *) die "cannot read snapshot $snap: $row" ;; esac
-    fi
-    case "$sstate" in
-      completed) ;;
-      pending) die "snapshot $snap is still $sstate; nothing was deleted. Run this again" ;;
-      *) rec_put snapshot ""; die "snapshot $snap is $sstate; nothing was deleted. Run this again to take a new one" ;;
-    esac
-    if [ "$svol" != "$want_vol" ] || [ "$sowner" != "$account" ]; then
-      rec_put snapshot ""; die "snapshot $snap is not of $want_vol in account $account; nothing was deleted. Run this again to take a new one"
-    fi
+    check_snapshot
     say "==> snapshot $snap is completed"
   fi
 fi
@@ -258,6 +281,14 @@ fi
 
 # 4. The retained volume.
 if [ "$persistence" = retain ] && [ "$PURGE_RETAINED" = 1 ] && [ -n "$vol" ]; then
+  # The wait for the stack can be long: the snapshot is looked at again, and the volume must be
+  # free, right before it is deleted. Nothing may attach or write to it from the snapshot on.
+  if volume_exists "$vol"; then
+    check_snapshot
+    vol_detached ""
+    [ "$("${A[@]}" ec2 describe-volumes --volume-ids "$vol" --query 'Volumes[0].State' --output text)" = available ] \
+      || die "volume $vol is not available (not detached yet); nothing was deleted. Run this again"
+  fi
   if out="$("${A[@]}" ec2 delete-volume --volume-id "$vol" 2>&1)"; then say "==> volume $vol deleted"
   else
     case "$out" in *InvalidVolume.NotFound*) say "==> volume $vol is already gone" ;; *) die "cannot delete volume $vol: $out. Run this again" ;; esac
