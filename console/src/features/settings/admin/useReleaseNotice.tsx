@@ -7,8 +7,13 @@
 // second early check, then a slow interval. A release is announced once per browser (the
 // version is remembered), because a sticky toast on every reload reads as nagging; the
 // Admin panel (adminReleaseNotice.tsx) always shows the current state.
+//
+// The toast is sticky, so it is withdrawn here once what it announced stops being true: the
+// poll says the notice is off (or has nothing newer), or this browser's user is no longer a
+// deployment administrator. Without that it would outlive the switch and stay until closed by hand.
 import { useEffect } from "react";
 import { useToast } from "../../../ui/ToastProvider.tsx";
+import { dismissToast } from "../../../ui/toast.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import { useTenantStore } from "../../../core/store/tenant.ts";
 import { isOk } from "../api.ts";
@@ -19,6 +24,7 @@ const FIRST_CHECK_DELAY_MS = 4000;
 const SECOND_CHECK_DELAY_MS = 30_000;
 const CHECK_INTERVAL_MS = 30 * 60 * 1000;
 export const SEEN_KEY = "af.releaseNotice.seen";
+export const TOAST_KEY = "release-notice";
 
 function seen(version: string): boolean {
   try {
@@ -41,6 +47,11 @@ export function useReleaseNotice(): void {
   const tr = useT();
   const superAdmin = useTenantStore((s) => s.superAdmin);
 
+  // Rights lost (or signed out) while the toast is up: it was meant for a deployment administrator.
+  useEffect(() => {
+    if (!superAdmin) dismissToast(TOAST_KEY);
+  }, [superAdmin]);
+
   useEffect(() => {
     if (!superAdmin) return;
     let alive = true;
@@ -50,10 +61,17 @@ export function useReleaseNotice(): void {
       if (!alive) return;
       try {
         const d = await getReleaseNotice();
-        if (!alive || !isOk(d) || !d.enabled || !d.latest || d.latest === announced || seen(d.latest)) return;
+        if (!alive || !isOk(d)) return;
+        // An answer that says there is nothing to announce withdraws what is still up. A failed
+        // read says nothing either way and leaves it.
+        if (!d.enabled || !d.latest || d.target === "") {
+          dismissToast(TOAST_KEY);
+          return;
+        }
+        if (d.latest === announced || seen(d.latest)) return;
         announced = d.latest;
         markSeen(d.latest);
-        toast(<ReleaseNoticeBody s={d} />, { kind: "info", duration: 0 });
+        toast(<ReleaseNoticeBody s={d} />, { kind: "info", duration: 0, key: TOAST_KEY });
       } catch {
         // A failed read shows nothing; the next tick asks again.
       }
