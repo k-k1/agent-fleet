@@ -171,18 +171,19 @@ export function CredentialsTab() {
   // The stored provider keys, by name only: their own entry, which a hidden opencode does not take
   // away (an Agent older than it: opencode's entry, without the opencode.ai key).
   const conn = conns as Record<string, { envs?: string[] } | undefined> | null;
-  const storedKeys = (conn?.provider_keys?.envs ?? (conn?.opencode?.envs ?? []).filter((e) => e !== "OPENCODE_API_KEY"));
+  const storedKeys = (conn?.provider_keys?.envs ?? conn?.opencode?.envs ?? []).filter((e) => e !== "OPENCODE_API_KEY");
   // What makes opencode's "own" route usable, judged by the routes the policy allows opencode itself
   // (a key another harness may use but opencode may not does not count).
   const opencodeAllowed = allowedFor("opencode");
+  const engineAllowed = opencodeAllowed.has("af-engine-llm");
   const engineRows = useEnginesStore((s) => s.rows);
   const refreshEngines = useEnginesStore((s) => s.refresh);
   useEffect(() => {
-    if (running && engineRows === null) void refreshEngines();
-  }, [running, engineRows, refreshEngines]);
+    if (running && engineAllowed && engineRows === null) void refreshEngines();
+  }, [running, engineAllowed, engineRows, refreshEngines]);
   const own: OwnRoute = {
     directKeys: storedKeys.filter((e) => opencodeAllowed.has(presetOf(e)?.route ?? "custom-api")),
-    engine: opencodeAllowed.has("af-engine-llm") && (engineRows ?? []).some((r) => r.api === "chat"),
+    engine: engineAllowed && (engineRows ?? []).some((r) => r.api === "chat"),
   };
   const bedrockShown = usableBy(CREDENTIAL_USE["amazon-bedrock"], kinds).length > 0;
   const profiles = useModelRouteProfiles(known && bedrockShown, identity);

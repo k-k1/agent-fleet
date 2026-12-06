@@ -512,8 +512,12 @@ describe("provider-key cards", () => {
 // The pill on opencode's "own" route (#6010): its keys are on the provider cards, so the page hands
 // the card the ones the policy lets opencode use. The Agent's own `connected` counts a hidden key too.
 describe("opencode card on the own route", () => {
-  const pillOn = () =>
-    !!host!.querySelector('[data-settings-target="opencode"] .p-status')?.classList.contains("p-status--on");
+  // The card must be drawn, or a "disconnected" answer could be "no card" in disguise.
+  const pillOn = () => {
+    const pill = host!.querySelector('[data-settings-target="opencode"] .p-status');
+    expect(pill).toBeTruthy();
+    return pill!.classList.contains("p-status--on");
+  };
   beforeEach(async () => {
     const { setSettings } = await import("../../../lib/settings.ts");
     setSettings({ opencodeCatalog: "own" });
@@ -521,6 +525,8 @@ describe("opencode card on the own route", () => {
   afterEach(async () => {
     const { setSettings, settingsDefaults } = await import("../../../lib/settings.ts");
     setSettings(settingsDefaults());
+    const { useEnginesStore } = await import("../../engines/store.ts");
+    useEnginesStore.setState({ rows: null });
   });
 
   it("reads connected with a direct key the policy allows, listed on its own card", async () => {
@@ -560,7 +566,57 @@ describe("opencode card on the own route", () => {
     );
     await mount();
     expect(pillOn()).toBe(false);
-    useEnginesStore.setState({ rows: null });
+  });
+
+  it("does not read connected on a key only another harness may use, though its card is drawn", async () => {
+    answer(
+      { claude: {}, opencode: { connected: true, usage: "own", envs: [] }, provider_keys: { envs: ["ANTHROPIC_API_KEY"] } },
+      catalogOf([
+        { kind: "claude", routes: ["anthropic-api", "anthropic-subscription"] },
+        { kind: "opencode", fixedRoutes: ["opencode-zen"] },
+      ]),
+    );
+    await mount();
+    expect(allCards()).toContain("anthropic");
+    expect(pillOn()).toBe(false);
+  });
+
+  it("counts a custom key only while opencode may run on custom-api", async () => {
+    const conns = { opencode: { connected: true, usage: "own", envs: [] }, provider_keys: { envs: ["MY_LLM_KEY"] } };
+    answer(conns, catalogOf([{ kind: "opencode", fixedRoutes: ["custom-api", "opencode-zen"] }]));
+    await mount();
+    expect(pillOn()).toBe(true);
+    act(() => root?.unmount());
+    host?.remove();
+    resetConnectionsCache();
+    answer(conns, catalogOf([{ kind: "opencode", fixedRoutes: ["opencode-zen"] }]));
+    await mount();
+    expect(pillOn()).toBe(false);
+  });
+
+  it("ignores an engine row that is not a chat engine", async () => {
+    const { useEnginesStore } = await import("../../engines/store.ts");
+    useEnginesStore.setState({ rows: [{ key: "img", api: "images", state: "running" }] });
+    answer(
+      { opencode: { connected: true, usage: "own", envs: [] }, provider_keys: { envs: [] } },
+      catalogOf([{ kind: "opencode", fixedRoutes: ["af-engine-llm", "opencode-zen"] }]),
+    );
+    await mount();
+    expect(pillOn()).toBe(false);
+  });
+
+  it("asks for the engines when none have been read, and reads connected from the answer", async () => {
+    const conns = { opencode: { connected: true, usage: "own", envs: [] }, provider_keys: { envs: [] } };
+    answer(conns, catalogOf([{ kind: "opencode", fixedRoutes: ["af-engine-llm", "opencode-zen"] }]));
+    const base = api.getMockImplementation()!;
+    api.mockImplementation((path: string, ...rest: unknown[]) =>
+      path === "api/engines/status"
+        ? Promise.resolve({ engines: [{ key: "llm", api: "chat", state: "running", warm: true }] })
+        : base(path, ...rest),
+    );
+    await mount();
+    expect(api).toHaveBeenCalledWith("api/engines/status");
+    expect(pillOn()).toBe(true);
   });
 });
 
