@@ -55,7 +55,7 @@ vi.mock("../../core/api/client.ts", async (orig) => ({
         : ({ ok: true, json: async () => ({ sessions: [...shelf].filter((n) => !restored.has(n)).map((name) => ({ name })) }) } as never);
     }
     const r = await rawCall(u, o);
-    if (r?.ok && u.endsWith("/archive")) shelf.add(u.split("/")[2]);
+    if (r?.ok && u.endsWith("/archive?unless_run_child=1")) shelf.add(u.split("/")[2]);
     return r;
   },
   sessionDelete: async () => ({ ok: true }),
@@ -65,6 +65,7 @@ const { AutoRunSection } = await import("./AutoRunSection.tsx");
 const { useSessionsStore } = await import("../sessions/store.ts");
 const { useReposStore } = await import("../repos/store.ts");
 const { ViewShownContext } = await import("../../lib/viewShown.ts");
+const { t } = await import("../../lib/i18n/index.ts");
 
 const g = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
 g.IS_REACT_ACT_ENVIRONMENT = true;
@@ -180,7 +181,7 @@ describe("Clear finished runs", () => {
     await flush();
     expect(confirm).toHaveBeenCalledTimes(1);
     // rev-old sits in the base clone: archived here; run-old's merged worktree goes through the delete dialog.
-    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/rev-old/archive"]);
+    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/rev-old/archive?unless_run_child=1"]);
     expect(document.body.querySelector("[data-delete-modal]")!.getAttribute("data-delete-modal")).toBe("base@wip-o");
   });
 
@@ -190,7 +191,7 @@ describe("Clear finished runs", () => {
     await act(async () => host.querySelector<HTMLButtonElement>(".autorun-clear")!.click());
     await flush();
     // rev-old's archive is still pending, yet the copy of the merged run is on offer.
-    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/rev-old/archive"]);
+    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/rev-old/archive?unless_run_child=1"]);
     expect(document.body.querySelector("[data-delete-modal]")!.getAttribute("data-delete-modal")).toBe("base@wip-o");
     expect(host.querySelector<HTMLButtonElement>(".autorun-clear")!.disabled).toBe(true);
     await act(async () => release({ ok: true }));
@@ -259,13 +260,13 @@ describe("Clear finished runs", () => {
     rawCall.mockImplementation(() => new Promise((r) => (release = r)));
     await act(async () => host.querySelector<HTMLButtonElement>(".autorun-clear")!.click());
     await flush();
-    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/rev-z/archive"]);
+    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/rev-z/archive?unless_run_child=1"]);
     useSessionsStore.setState({
       sessions: useSessionsStore.getState().sessions.map((s) => (s.name === "run-z" ? { ...s, alive: true } : s)),
     } as never);
     await act(async () => release({ ok: true }));
     await flush();
-    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/rev-z/archive"]);
+    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/rev-z/archive?unless_run_child=1"]);
   });
 
   // run-z -> rev-z (X) -> c-z (C), all in the base clone. While C's request is in flight, another
@@ -285,14 +286,14 @@ describe("Clear finished runs", () => {
     rawCall.mockImplementation(() => new Promise((r) => (release = r)));
     await act(async () => host.querySelector<HTMLButtonElement>(".autorun-clear")!.click());
     await flush();
-    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/c-z/archive"]);
+    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/c-z/archive?unless_run_child=1"]);
     useSessionsStore.setState({
       sessions: [...useSessionsStore.getState().sessions, old("y-z", { origin: "session", originSession: "rev-z", createdAt: "2026-11-04T00:00:00Z" })],
     } as never);
     // c-z lands but stays listed until the next refresh.
     await act(async () => release({ ok: true }));
     await flush();
-    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/c-z/archive"]);
+    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/c-z/archive?unless_run_child=1"]);
   });
 
   // R -> C and D in the base clone. C is archived and leaves the list; while D's request waits,
@@ -355,7 +356,35 @@ describe("Clear finished runs", () => {
     await flush();
     await act(async () => host.querySelector<HTMLButtonElement>(".autorun-clear")!.click());
     await flush();
-    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/c-r/archive", "api/sessions/run-r/archive"]);
+    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/c-r/archive?unless_run_child=1", "api/sessions/run-r/archive?unless_run_child=1"]);
+  });
+
+  // The window the Console's own checks cannot close: a child restored in another tab after the
+  // shelf read and before the parent's request. The Agent refuses the parent (409); the parent and
+  // everything above it stay for the next clear.
+  it("keeps the parent and its ancestors when the Agent refuses the parent for a run child back on the list", async () => {
+    const old = (n: string, extra: Partial<Session>) => sess(n, { alive: false, repo: "base", createdAt: "2026-11-01T00:00:00Z", ...extra });
+    useSessionsStore.setState({
+      sessions: [
+        old("run-z", { origin: "queue" }),
+        old("rev-z", { origin: "session", originSession: "run-z" }),
+        old("c-z", { origin: "session", originSession: "rev-z" }),
+      ],
+    } as never);
+    await flush();
+    rawCall.mockImplementation(async (u: string) =>
+      u.startsWith("api/sessions/rev-z/")
+        ? ({ ok: false, status: 409, json: async () => ({ error: { code: "run_child_listed", message: "a session this run started below it is still listed: c-z" } }) } as never)
+        : archiveLands(u),
+    );
+    await act(async () => host.querySelector<HTMLButtonElement>(".autorun-clear")!.click());
+    await flush();
+    expect(rawCall.mock.calls.map((c) => c[0])).toEqual([
+      "api/sessions/c-z/archive?unless_run_child=1",
+      "api/sessions/rev-z/archive?unless_run_child=1",
+    ]);
+    const toasts = [...document.querySelectorAll(".ui-toast-msg")].map((e) => e.textContent ?? "");
+    expect(toasts).toContain(t("autorun.clear_failed", { name: "rev-z", err: t("err.run_child_listed") }));
   });
 
   it("keeps the parent when the shelf cannot be read (unknown is not archived)", async () => {
@@ -367,7 +396,7 @@ describe("Clear finished runs", () => {
     shelfDown = true;
     await act(async () => host.querySelector<HTMLButtonElement>(".autorun-clear")!.click());
     await flush();
-    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/c-r/archive"]);
+    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/c-r/archive?unless_run_child=1"]);
   });
 
   it("does not wait for ever on an archive that never answers: Run is released with the copy held", async () => {
@@ -451,7 +480,7 @@ describe("Clear finished runs", () => {
     await flush();
     await act(async () => host.querySelector<HTMLButtonElement>(".autorun-clear")!.click());
     await flush();
-    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/rev-old/archive"]);
+    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/rev-old/archive?unless_run_child=1"]);
     expect(document.body.querySelector("[data-delete-modal]")!.getAttribute("data-delete-modal")).toBe("base@wip-o");
   });
 
@@ -475,7 +504,7 @@ describe("Clear finished runs", () => {
     rawCall.mockImplementation(async (u: string) => ({ ok: !u.includes("rev-old"), json: async () => ({}) }) as never);
     await act(async () => host.querySelector<HTMLButtonElement>(".autorun-clear")!.click());
     await flush();
-    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/rev-old/archive"]);
+    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/rev-old/archive?unless_run_child=1"]);
     rawCall.mockImplementation(async () => ({ ok: true }));
   });
 
