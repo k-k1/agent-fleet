@@ -1654,6 +1654,11 @@ rm -f "$S4/vol-gone"
 up4
 e2rc p9 1 "cannot read the SSM state" pause --yes STUB_PING_ERR=1
 hasnt "ec2 stop-instances"
+# A deletion that was accepted and then failed leaves the stack and the volume: the instance may
+# have been started and written to since, so the recorded snapshot is not reused.
+up4; printf 'stack_id=%s\naccount=123456789012\nfqdn=afs.example.test\nvolume=vol-0data\nsnapshot=snap-0old\ndeleting=%s\n' "$ARN" "$ARN" > "$REC25"
+e2 t9k teardown --yes || { cat "$W/out.t9k"; fail "the teardown after a failed deletion failed"; }
+has "ec2 create-snapshot"; hasnt "snap-0old"
 # The snapshot decides: still pending, failed or of another volume, and nothing is deleted.
 for st in pending error; do
   up4; rm -f "$REC25"

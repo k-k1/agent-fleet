@@ -190,12 +190,17 @@ esac
 # been written to since (a refused delete-stack, a resume). After it, the instance is going away
 # and the snapshot is final, whether or not the volume still exists.
 snap=""
+# A recorded snapshot is final only when a deletion was accepted and nothing can write to the volume
+# any more: the stack is gone, or the volume is. A deletion that failed (DELETE_FAILED) leaves the
+# stack and the volume, and an operator may have started the instance since.
+reusable=0
+if [ "$(rec_get deleting)" = "$STACK_ID" ] && { [ -z "$st" ] || [ -z "$vol" ]; }; then reusable=1; fi
 # What an earlier run recorded is not this run's snapshot: a run without one clears it, so a later
 # run never takes a snapshot of older data for the data that was deleted.
-[ "$NO_SNAP" = 0 ] || [ "$(rec_get deleting)" = "$STACK_ID" ] || rec_put snapshot ""
+[ "$NO_SNAP" = 0 ] || [ "$reusable" = 1 ] || rec_put snapshot ""
 if [ "$NO_SNAP" = 0 ]; then
   snap="$(rec_get snapshot)"
-  if [ -z "$snap" ] || [ "$(rec_get deleting)" != "$STACK_ID" ]; then
+  if [ -z "$snap" ] || [ "$reusable" = 0 ]; then
     snap=""
     if [ -n "$vol" ]; then
       snap="$("${A[@]}" ec2 create-snapshot --volume-id "$vol" \
@@ -277,7 +282,7 @@ if [ "$PURGE_SECRETS" = 1 ]; then
 fi
 
 # A snapshot recorded with an accepted deletion is that deletion's: named even when this run took none.
-[ "$NO_SNAP" = 0 ] || [ "$(rec_get deleting)" != "$STACK_ID" ] || snap="$(rec_get snapshot)"
+[ "$NO_SNAP" = 0 ] || [ "$reusable" = 0 ] || snap="$(rec_get snapshot)"
 rm -f "$REC" "$REC.lock"
 say "==> torn down."
 if [ -n "$snap" ]; then
