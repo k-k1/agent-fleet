@@ -1264,14 +1264,17 @@ func HandleForkSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if _, err := mcpx.StartManagedSession(d, meta); err != nil {
+			discardUnpublishedFork(ag, meta)
 			writeRuntimeErr(w, err)
 			return
 		}
 	} else if err := startSessionTmux(meta, false); err != nil {
+		discardUnpublishedFork(ag, meta)
 		writeTmuxLaunchErr(w, err)
 		return
 	}
 	if err := persistLaunchedMeta(meta, session.WriteMetaChecked); err != nil {
+		discardUnpublishedFork(ag, meta)
 		httpx.WriteErr(w, http.StatusInternalServerError, errCodeMetaWriteFailed, err.Error())
 		return
 	}

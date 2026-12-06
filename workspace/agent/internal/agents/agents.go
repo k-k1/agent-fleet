@@ -606,6 +606,16 @@ type Forker interface {
 	ForkSource(m session.Meta) (string, error)
 }
 
+// ForkDiscarder is implemented by a kind whose launch of a fork writes state of its own under
+// the fork's slot before the pane starts (claude's point fork writes a truncated transcript and
+// a first-launch marker). The fork handler calls it when the fork fails before its meta is
+// saved: a retry allocates a new slug, so nothing else would ever read or remove what the
+// first attempt left. m is the fork's would-be meta; the slot is brand new, so everything under
+// it belongs to the failed attempt. The caller guarantees no pane or runtime of m is alive.
+type ForkDiscarder interface {
+	DiscardForkLaunch(m session.Meta) error
+}
+
 // ForkAtResolver is the optional "fork at a point" capability behind Caps().CanForkAt
 // (docs/log/55). It is DELIBERATELY separate from Forker: adding a method there would break
 // the kinds that only do whole-conversation forks.
