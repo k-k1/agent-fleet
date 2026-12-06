@@ -707,18 +707,25 @@ func (c *createRun) resolveWorkingCopy() bool {
 			"subdir does not exist: "+filepath.Join(c.req.Dir, filepath.FromSlash(subdir)))
 		return false
 	}
+	c.subdir = subdir
+	// The working copy's physical root, and the space it is, are resolved once here and shared by
+	// the subdir check and the reservation: judged on one resolution and reserved on another, a
+	// ~/spaces re-pointed between the two would let the request pass on one space and hold
+	// another. The launch re-resolves the raw dir itself, so a change after this point is still
+	// not caught; closing that needs the driver to start in the verified directory.
+	root := launchRootKey(c.req.Dir, subdir)
+	folder := ""
+	if c.req.Space == nil {
+		folder = spacex.FolderOfReal(root)
+	}
 	// In a space the busy and being-deleted tests looked at the space itself, so a subdir that a
 	// symlink leads out of it (into another space, say) would put an agent where neither looked.
-	if subdir != "" {
-		root := launchRootKey(c.req.Dir, subdir)
-		if (c.req.Space != nil || spacex.FolderOfReal(root) != "") && !subdirInSpace(root, c.req.Dir, subdir) {
-			httpx.WriteErr(c.w, http.StatusBadRequest, "bad_subdir",
-				"subdir must stay inside the space; it leads out of it through a symlink: "+subdir)
-			return false
-		}
+	if subdir != "" && (c.req.Space != nil || folder != "") && !subdirInSpace(root, c.req.Dir, subdir) {
+		httpx.WriteErr(c.w, http.StatusBadRequest, "bad_subdir",
+			"subdir must stay inside the space; it leads out of it through a symlink: "+subdir)
+		return false
 	}
-	c.subdir = subdir
-	return c.reserveSpace()
+	return c.reserveSpace(root, folder)
 }
 
 // queueDirIsRepository refuses a queue's create whose dir is not a repository or a worktree

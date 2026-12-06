@@ -550,3 +550,47 @@ func TestCreateAfterTheSpacesRootMoved(t *testing.T) {
 	}
 	wantNoSpaceLaunches(t)
 }
+
+// The reservation goes by the root and folder the subdir check judged on, not by a fresh
+// resolution of ~/spaces: with the link re-pointed between the two, the create still holds the
+// space it was judged in. Resolving again would find no space at that root and hold nothing.
+func TestReserveSpaceUsesTheResolutionItWasGiven(t *testing.T) {
+	p := newCreateProbe(t)
+	realA, realB := filepath.Join(p.home, "real-a"), filepath.Join(p.home, "real-b")
+	for _, d := range []string{realA, realB} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(realA, spacex.Root()); err != nil {
+		t.Fatal(err)
+	}
+	sp, err := spacex.Create("judged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := launchRootKey(sp.Dir, "")
+	folder := spacex.FolderOfReal(root)
+	if folder != sp.Folder {
+		t.Fatalf("FolderOfReal(%s) = %q, want %q", root, folder, sp.Folder)
+	}
+	if err := os.Remove(spacex.Root()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realB, spacex.Root()); err != nil {
+		t.Fatal(err)
+	}
+
+	run := &createRun{w: httptest.NewRecorder(), r: httptest.NewRequest(http.MethodPost, "/sessions", nil),
+		req: &CreateReq{Kind: "claude", Dir: sp.Dir}}
+	if !run.reserveSpace(root, folder) || run.releaseSpace == nil {
+		t.Fatalf("no reservation after the root moved: releaseSpace nil = %v", run.releaseSpace == nil)
+	}
+	spaceLaunches.Lock()
+	held := len(spaceLaunches.inFlight[root])
+	spaceLaunches.Unlock()
+	if held != 1 {
+		t.Fatalf("reservations at %s = %d, want 1", root, held)
+	}
+	run.releaseSpace()
+}

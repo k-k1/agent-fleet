@@ -9,7 +9,6 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
 )
 
 // spaceLaunches holds the AI creates in flight per space, keyed by the space's physical root
@@ -148,18 +147,18 @@ func subdirInSpace(root, dir, subdir string) bool {
 // create into the space (reserveSpaceLaunch), checking what the way the space was named calls
 // for. It runs once the subdir has been judged, so a subdir that leads out of the space is refused
 // as such rather than as space_busy. A create that made its space holds an entry already, a shell
-// is no second agent, and a dir that is no space has nothing to reserve.
-func (c *createRun) reserveSpace() bool {
+// is no second agent, and a dir that is no space has nothing to reserve. root and folder are the
+// resolution the subdir check judged on (folder is empty for a create naming its space, which
+// carries its own sp.Folder); neither is resolved again here.
+func (c *createRun) reserveSpace(root, folder string) bool {
 	if c.releaseSpace != nil || NormalizeKind(c.req.Kind) == session.KindShell {
 		return true
 	}
-	root := launchRootKey(c.req.Dir, c.subdir)
 	spawned := c.spawnParent != ""
 	// A spawn without the shared-copy opt-in passed the spawn guard on the metas published then;
 	// one published since, by a create that has also left the map, is seen only by the busy test
 	// run here, after this create's entry is in.
 	spawnAlone := spawned && !c.req.AllowSharedWorkingCopy
-	var folder string
 	var checkLive, checkInFlight bool
 	if sp := c.req.Space; sp != nil {
 		// Named, and looked up already: the space is not judged again by its path, which a stale
@@ -168,7 +167,7 @@ func (c *createRun) reserveSpace() bool {
 		checkLive = (!spawned && !sp.AllowBusy) || spawnAlone
 		checkInFlight = checkLive
 	} else {
-		if folder = spacex.FolderOfReal(root); folder == "" {
+		if folder == "" {
 			return true
 		}
 		// A create that names the space by dir is not held to the busy test (spaceBusySession), as
