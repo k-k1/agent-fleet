@@ -47,9 +47,12 @@ func refuseIfRunChildListed(name string) error {
 }
 
 // runChildrenListed names the sessions the run started below name that are not on the shelf. A
-// run's edges are origin=session with origin_session naming the parent, the same edges the
-// Console's run view follows; a member's handoff is not part of the run. The walk goes on through
-// archived sessions, so a grandchild restored under an archived child still counts.
+// run's edges are origin=session with origin_session naming the parent, as the session list
+// projects them through committed queue moves (projectQueueMove): the raw meta of a moved session
+// keeps its launch provenance, so without the projection a child under a moved parent, or a moved
+// child, is missed, and a reopened move source is taken for a run child. A member's handoff is not
+// part of the run. The walk goes on through archived sessions, so a grandchild restored under an
+// archived child still counts.
 func runChildrenListed(name string) ([]string, error) {
 	metas, unreadable, err := session.ListMetasChecked()
 	if err != nil {
@@ -58,10 +61,16 @@ func runChildrenListed(name string) ([]string, error) {
 	if len(unreadable) > 0 {
 		return nil, fmt.Errorf("unreadable session meta: %s", strings.Join(unreadable, ", "))
 	}
+	byName := make(map[string]session.Meta, len(metas))
+	for _, m := range metas {
+		byName[m.Name] = m
+	}
+	graph := session.NewQueueGraph(byName)
 	kids := map[string][]session.Meta{}
 	for _, m := range metas {
-		if m.Origin == session.OriginSession && m.OriginSession != "" {
-			kids[m.OriginSession] = append(kids[m.OriginSession], m)
+		p := graph.Project(m)
+		if p.Origin == session.OriginSession && p.OriginSession != "" {
+			kids[p.OriginSession] = append(kids[p.OriginSession], p)
 		}
 	}
 	var out []string
