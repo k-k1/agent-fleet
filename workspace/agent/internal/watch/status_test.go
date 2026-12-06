@@ -376,7 +376,7 @@ func TestStatusCorrectedTimeAndFutureTimeDoNotSilenceTheWatch(t *testing.T) {
 	r2, _ := s.Resolve(context.Background(), "github:Actions", "")
 	var c statusCursor
 	_ = json.Unmarshal(r2.Seed, &c)
-	if c.FloorMs > s.Now().Add(statusMaxSkew).UnixMilli() {
+	if c.FloorMs > s.Now().UnixMilli() {
 		t.Fatalf("floor from a Date in the future: %d", c.FloorMs)
 	}
 }
@@ -675,5 +675,129 @@ func TestStatusTypesAndHosts(t *testing.T) {
 	}
 	if len(StatusHosts) != 4 {
 		t.Fatalf("hosts %v", StatusHosts)
+	}
+}
+
+// The initial floor is never ahead of the Agent's clock, so a resolution that happens while the
+// provider's Date is a few minutes ahead (inside the old five-minute tolerance) is still told.
+func TestStatusFloorNeverAheadOfTheAgentClock(t *testing.T) {
+	s, f := newStatusFake(t)
+	clk := &clock{t: time.Date(2026, 11, 26, 4, 0, 0, 0, time.UTC)}
+	s.Now = clk.now
+	f.date.Store("Thu, 26 Nov 2026 04:04:00 GMT") // 4 minutes ahead of the Agent
+	res, err := s.Resolve(context.Background(), "github:Actions", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c statusCursor
+	_ = json.Unmarshal(res.Seed, &c)
+	if want := clk.now().UnixMilli(); c.FloorMs != want {
+		t.Fatalf("floor %d, want the Agent's clock %d", c.FloorMs, want)
+	}
+	cur := s.SeedCursor(nil, res.Seed)
+	clk.add(time.Minute)
+	f.incidents = map[string]any{"incidents": []any{inc("real", "Real", "resolved", "2026-11-26T04:00:30Z", "aaa1")}}
+	s.pages = nil
+	evs, _ := poll(t, s, res.Subject, cur, EventStatusIncidentResolved)
+	if len(evs) != 1 || evs[0].Version != "real" {
+		t.Fatalf("a resolution after the subscription was dropped: %+v", evs)
+	}
+}
+
+// A resolved_at a few minutes ahead of the Agent's clock, returned once, is neither told nor moves
+// the mark: a normal resolution a minute later arrives, and the early one is told when its time has
+// come if the provider still lists it.
+func TestStatusFutureResolutionWithinSkewDoesNotRaiseTheMark(t *testing.T) {
+	s, f := newStatusFake(t)
+	clk := &clock{t: time.Date(2026, 11, 26, 4, 0, 0, 0, time.UTC)}
+	s.Now = clk.now
+	res, _ := s.Resolve(context.Background(), "github:Actions", "")
+	cur := s.SeedCursor(nil, res.Seed)
+	f.incidents = map[string]any{"incidents": []any{inc("early", "Early", "resolved", "2026-11-26T04:04:00Z", "aaa1")}}
+	s.pages = nil
+	evs, cur := poll(t, s, res.Subject, cur, EventStatusIncidentResolved)
+	if len(evs) != 0 {
+		t.Fatalf("a resolution from the future was told: %+v", evs)
+	}
+	var c statusCursor
+	_ = json.Unmarshal(cur, &c)
+	if c.FloorMs > clk.now().UnixMilli() || c.MarkID != "" {
+		t.Fatalf("a future resolution moved the mark: %+v", c)
+	}
+	clk.add(time.Minute)
+	f.incidents = map[string]any{"incidents": []any{inc("normal", "Normal", "resolved", "2026-11-26T04:00:45Z", "aaa1")}}
+	s.pages = nil
+	evs, cur = poll(t, s, res.Subject, cur, EventStatusIncidentResolved)
+	if len(evs) != 1 || evs[0].Version != "normal" {
+		t.Fatalf("the real resolution was dropped: %+v", evs)
+	}
+	// The provider lists the early one again once the Agent's clock has reached its time.
+	clk.add(4 * time.Minute)
+	f.incidents = map[string]any{"incidents": []any{
+		inc("early", "Early", "resolved", "2026-11-26T04:04:00Z", "aaa1"),
+		inc("normal", "Normal", "resolved", "2026-11-26T04:00:45Z", "aaa1"),
+	}}
+	s.pages = nil
+	evs, _ = poll(t, s, res.Subject, cur, EventStatusIncidentResolved)
+	if len(evs) != 1 || evs[0].Version != "early" {
+		t.Fatalf("a resolution judged later was lost: %+v", evs)
+	}
+}
+
+// Past statusToldMax reported incidents, the ones the provider still lists stay remembered: one
+// whose resolution time is corrected past a newer resolution is not told again, and the newer one
+// still arrives.
+func TestStatusToldKeepsIncidentsTheProviderStillLists(t *testing.T) {
+	s, f := newStatusFake(t)
+	res, _ := s.Resolve(context.Background(), "github", "")
+	cur := s.SeedCursor(nil, res.Seed)
+	const n = statusToldMax + 5
+	var l []any
+	for i := 0; i < n; i++ {
+		l = append(l, inc(fmt.Sprintf("t%02d", i), "T", "resolved", fmt.Sprintf("2026-11-26T03:%02d:00Z", 10+i), "aaa1"))
+		f.incidents = map[string]any{"incidents": l}
+		s.pages = nil
+		var evs []Event
+		if evs, cur = poll(t, s, res.Subject, cur, EventStatusIncidentResolved); len(evs) != 1 {
+			t.Fatalf("incident %d: %+v", i, evs)
+		}
+	}
+	// t00 is still listed; its time is corrected to after the genuinely new incident.
+	l[0] = inc("t00", "T", "resolved", "2026-11-26T03:58:00Z", "aaa1")
+	l = append(l, inc("fresh", "Fresh", "resolved", "2026-11-26T03:55:00Z", "aaa1"))
+	f.incidents = map[string]any{"incidents": l}
+	s.pages = nil
+	evs, _ := poll(t, s, res.Subject, cur, EventStatusIncidentResolved)
+	if len(evs) != 1 || evs[0].Version != "fresh" {
+		t.Fatalf("a listed incident fell out of the reported list: %+v", evs)
+	}
+}
+
+func TestTrimToldDropsWhatLeftTheWindow(t *testing.T) {
+	var told []string
+	var list []spIncident
+	for i := 0; i < statusToldMax+10; i++ {
+		id := fmt.Sprintf("i%03d", i)
+		told = append(told, id)
+		if i >= 25 { // the oldest 25 left the provider's window
+			list = append(list, spIncident{ID: id})
+		}
+	}
+	got := trimTold(told, list)
+	if len(got) != 15 || got[0] != "i025" || got[len(got)-1] != fmt.Sprintf("i%03d", statusToldMax+9) {
+		t.Fatalf("%v", got)
+	}
+	if got := trimTold(told[:statusToldMax], nil); len(got) != statusToldMax {
+		t.Fatalf("a short list was pruned: %d", len(got))
+	}
+	var big []string
+	var bigList []spIncident
+	for i := 0; i < statusToldHardMax+20; i++ {
+		id := fmt.Sprintf("b%03d", i)
+		big = append(big, id)
+		bigList = append(bigList, spIncident{ID: id})
+	}
+	if got := trimTold(big, bigList); len(got) != statusToldHardMax || got[len(got)-1] != big[len(big)-1] {
+		t.Fatalf("hard cap: %d", len(got))
 	}
 }
