@@ -164,14 +164,14 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
     return "";
   };
 
-  /** The copy's DELETE, naming the live sessions it is to stop (sessionsToStop). The Agent refuses
-   *  with everything as it was, or stops them and settles them with the copy. An Agent that does
-   *  not know ?stop= answers sessions_running_delete with nothing changed (a current one answers
-   *  sessions_running_unlisted for a session the list missed): the dialog then halts them itself
-   *  and asks once more without the list, which settles them the same way and leaves them stopped,
-   *  not shelved, if refused. The Agent stops them only after the refusals it can answer first;
-   *  one that comes after (a dirty worktree once they stopped, the trash entry, the removal) leaves
-   *  them stopped, never shelved. */
+  /** The copy's DELETE, naming the live sessions it is to stop (sessionsToStop). The Agent answers
+   *  the refusals it can before stopping them, with them still running; it then stops them and
+   *  settles them with the copy. A refusal that can only come after the stop (a worktree they
+   *  dirtied, a status it cannot read, the trash entry, the removal) leaves them stopped and
+   *  listed, never shelved. An Agent that does not know ?stop= answers sessions_running_delete with
+   *  nothing changed (a current one answers sessions_running_unlisted for a session the list
+   *  missed): the dialog then halts them itself and asks once more without the list, which settles
+   *  them the same way, or, refused, leaves them stopped and listed. */
   const deleteCopy = async (p: CopyPlan): Promise<{ ok: boolean; err: string; sessErr?: string }> => {
     const send = async (stop: Session[]) => {
       const q = new URLSearchParams();
