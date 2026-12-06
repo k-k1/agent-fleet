@@ -132,17 +132,36 @@ func TestDeleteOfAWorktreeWithAPipeForCommondirIsBounded(t *testing.T) {
 	if err := syscall.Mkfifo(commondir, 0o644); err != nil {
 		t.Skip("mkfifo:", err)
 	}
-	done := make(chan int, 1)
+	type result struct {
+		code int
+		err  error
+	}
+	done := make(chan result, 1)
 	start := time.Now()
-	go func() { done <- httpStatus(t, srv, "DELETE", "/repos/app@wt?force=true", nil) }()
+	go func() {
+		// No t.Fatal off the test goroutine: the outcome goes back on the channel.
+		req, err := http.NewRequest("DELETE", srv.URL+"/repos/app@wt?force=true", nil)
+		if err != nil {
+			done <- result{err: err}
+			return
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			done <- result{err: err}
+			return
+		}
+		_ = res.Body.Close()
+		done <- result{code: res.StatusCode}
+	}()
 	select {
-	case code := <-done:
-		if code != http.StatusServiceUnavailable {
-			t.Fatalf("delete = %d, want 503", code)
+	case r := <-done:
+		if r.err != nil || r.code != http.StatusServiceUnavailable {
+			t.Fatalf("delete = %d, %v; want 503", r.code, r.err)
 		}
 	case <-time.After(20 * time.Second):
-		// Unblock git's open of the pipe so the server can close.
-		if f, err := os.OpenFile(commondir, os.O_WRONLY, 0); err == nil {
+		// Unblock git's open of the pipe so the server can close. O_NONBLOCK: with no reader
+		// waiting a plain open for writing would block the test itself.
+		if f, err := os.OpenFile(commondir, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
 			_ = f.Close()
 		}
 		t.Fatalf("the delete still waits after %v; the git run is not bounded", time.Since(start))
@@ -153,4 +172,92 @@ func TestDeleteOfAWorktreeWithAPipeForCommondirIsBounded(t *testing.T) {
 	// The gate is free: a delete of another folder goes through.
 	gitInit(t, filepath.Join(home, "repos", "other"))
 	do(t, srv, "DELETE", "/repos/other", nil, http.StatusOK, nil)
+}
+
+// A registry entry that is a link to a copy's git directory registers nothing by itself: without a
+// gitdir file pointing back at the copy git does not list it, so the copy is deleted as the plain
+// copy it is; with one pointing at another existing .git, git lists that other copy, and the delete
+// is the has_worktrees refusal. The link only widens which entries are looked at, never the
+// back-reference check.
+func TestDeleteOfACopyBehindALinkedRegistryEntryNeedsItsBackReference(t *testing.T) {
+	for _, tc := range []struct {
+		backRef  string // "" = no gitdir file, else the folder whose .git it points at
+		wantCode int
+		wantErr  string
+	}{
+		{"", http.StatusOK, ""},
+		{"elsewhere", http.StatusConflict, "has_worktrees"},
+	} {
+		t.Run("gitdir="+tc.backRef, func(t *testing.T) {
+			home, srv := foreignGitDirEnv(t)
+			common := filepath.Join(home, "common.git")
+			commonWC := filepath.Join(home, "common-wc")
+			if err := os.MkdirAll(commonWC, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			gitAt(t, commonWC, "init", "-q", "-b", "main", "--separate-git-dir", common)
+			gitAt(t, commonWC, "commit", "-q", "--allow-empty", "-m", "init")
+			app := filepath.Join(home, "repos", "app")
+			entry := filepath.Join(common, "records", "manual")
+			if err := os.MkdirAll(app, 0o755); err != nil || os.MkdirAll(filepath.Join(common, "worktrees"), 0o755) != nil ||
+				os.MkdirAll(filepath.Dir(entry), 0o755) != nil {
+				t.Fatal("mkdir")
+			}
+			gitAt(t, app, "init", "-q", "-b", "main", "--separate-git-dir", entry)
+			if err := os.WriteFile(filepath.Join(entry, "commondir"), []byte("../..\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join("..", "records", "manual"), filepath.Join(common, "worktrees", "manual")); err != nil {
+				t.Fatal(err)
+			}
+			if tc.backRef != "" {
+				other := filepath.Join(home, tc.backRef, ".git")
+				gitAt(t, home, "init", "-q", "-b", "main", tc.backRef)
+				if err := os.WriteFile(filepath.Join(entry, "gitdir"), []byte(other+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			gitAt(t, app, "rev-parse", "--git-dir") // git reads the copy, and the next lists a repository
+			gitAt(t, app, "worktree", "list", "--porcelain")
+
+			var body struct {
+				Error struct{ Code, Message string }
+			}
+			do(t, srv, "DELETE", "/repos/app", nil, tc.wantCode, &body)
+			if body.Error.Code != tc.wantErr {
+				t.Fatalf("answered %+v, want code %q", body.Error, tc.wantErr)
+			}
+			_, err := os.Stat(app)
+			if (err == nil) != (tc.wantCode != http.StatusOK) {
+				t.Fatalf("copy present = %v after a %d", err == nil, tc.wantCode)
+			}
+		})
+	}
+}
+
+// A worktree behind a moved registry whose back-reference cannot be read is not taken for the
+// linked worktree git answered for: git reads the worktree without that file, but whether the
+// repository still registers it is unknown, so the delete asks to retry and removes nothing.
+func TestDeleteOfAWorktreeBehindAMovedRegistryWithAnUnreadableBackReferenceIsLeftWhole(t *testing.T) {
+	home, srv := foreignGitDirEnv(t)
+	app, wt := gitFailureWorktree(t, home)
+	moveRegistryBehindALink(t, filepath.Join(app, ".git"), "app@wt", true)
+	back := filepath.Join(app, ".git", "records", "app@wt", "gitdir")
+	if err := os.Chmod(back, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(back, 0o644) })
+	if f, err := os.Open(back); err == nil {
+		_ = f.Close()
+		t.Skip("file permissions are not enforced here (running as root)")
+	}
+	gitAt(t, wt, "rev-parse", "--absolute-git-dir") // git answers without the back-reference
+	for _, q := range []string{"", "?force=true"} {
+		if code := httpStatus(t, srv, "DELETE", "/repos/app@wt"+q, nil); code != http.StatusServiceUnavailable {
+			t.Fatalf("delete%s = %d, want 503", q, code)
+		}
+	}
+	if got, err := os.ReadFile(filepath.Join(wt, "wip.txt")); err != nil || string(got) != "wip" {
+		t.Fatalf("the uncommitted file is gone: %q, %v", got, err)
+	}
 }

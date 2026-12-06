@@ -2558,7 +2558,7 @@ func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 			tm.step("guards", func() {
 				svn = !IsGitRepo(dir) && isSvnRepo(dir)
 				gitAnswered := false
-				if !svn {
+				if !svn && !linkOnly { // a link alone goes as the link: no git run inside the gate
 					linked, gitAnswered = linkedWorktreeByGitDir(dir)
 				}
 				if ofWorktree && !linked {
