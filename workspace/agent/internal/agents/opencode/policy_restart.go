@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -199,22 +200,70 @@ func (s *Supervisor) pinnedLocked() bool {
 }
 
 // liftRestartLocked starts the restart of a daemon started under a restriction that has since been
-// lifted, at most one at a time. It is the ordinary Restart (drain, stop, reconcile): a lift
-// narrows nothing, so running turns may finish, while policyAdmitLocked admits no new one. s.mu is
-// held.
+// lifted, at most one at a time, and none while a security restart owns the daemon. It is the
+// ordinary restart (drain, stop, reconcile): a lift narrows nothing, so running turns may finish,
+// while policyAdmitLocked admits no new one. The process is taken here, under the lock, so the
+// restart acts on this daemon only. s.mu is held.
 func (s *Supervisor) liftRestartLocked() {
-	if s.lifting {
+	if s.lifting || s.securing {
 		return
 	}
+	cmd, exited, gen := s.cmd, s.exited, s.gen
 	s.lifting = true
+	s.stopping = true
+	s.askedStop = cmd
 	reconcileInflight.Add(1)
 	go func() {
 		defer reconcileInflight.Done()
-		s.Restart(liftRestartReason)
-		s.mu.Lock()
-		s.lifting = false
-		s.mu.Unlock()
+		s.liftRestart(cmd, exited, gen)
 	}()
+}
+
+// liftRestart is the restart liftRestartLocked starts, of cmd, published as generation gen. A
+// security restart (a restriction imposed again) or another daemon published meanwhile owns the
+// replacement: the drain ends without aborting anything, and this restart stops, tears down and
+// reconciles nothing. lifting is cleared in the same critical section that records the daemon
+// gone, so a new pinned daemon lifted later starts a restart of its own.
+func (s *Supervisor) liftRestart(cmd *exec.Cmd, exited <-chan struct{}, gen int) {
+	cleared := false
+	defer func() {
+		if !cleared {
+			s.mu.Lock()
+			s.lifting = false
+			s.mu.Unlock()
+		}
+	}()
+	superseded := func() bool { // s.mu held
+		return s.securing || s.gen != gen || (s.cmd != nil && s.cmd != cmd)
+	}
+	gone := func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return superseded() || s.cmd != cmd
+	}
+	addr := serveAddr()
+	log.Printf("opencode serve: restart requested (%s) — draining", liftRestartReason)
+	recordLifecycle("restart", gen, liftRestartReason)
+	s.drainUntil(addr, gone)
+	s.mu.Lock()
+	skip := superseded()
+	s.mu.Unlock()
+	if !skip {
+		stopProcess(cmd, exited, addr)
+	}
+	s.mu.Lock()
+	skip = superseded()
+	s.lifting = false
+	cleared = true
+	if !skip {
+		s.finishTeardownLocked(cmd)
+	}
+	s.mu.Unlock()
+	if skip {
+		return
+	}
+	startReconcile("restart: " + liftRestartReason)
+	ClearPendingRestart()
 }
 
 // onPolicyChange is the shared serve's policy listener.

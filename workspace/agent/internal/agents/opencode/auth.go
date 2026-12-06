@@ -198,7 +198,8 @@ func serveGate() (ok, viaCustom bool, oa oauthState) {
 	if connected(s, oa) {
 		return true, false, oa
 	}
-	return servable(s, oa), true, oa
+	ok = servable(s, oa)
+	return ok, ok, oa
 }
 
 // serveGateFrom is serveGate judged again on v, the reading the serve's pin is built from, so a key

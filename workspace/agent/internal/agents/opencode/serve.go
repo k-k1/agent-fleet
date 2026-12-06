@@ -793,13 +793,24 @@ func drainTimeout() time.Duration {
 
 // drain waits for the busy sessions to go idle, then aborts the stragglers: managed handles and,
 // on v2, the live Terminal slots, whose turns run on this same daemon.
-func (s *Supervisor) drain(addr string) {
+func (s *Supervisor) drain(addr string) { s.drainUntil(addr, nil) }
+
+// drainUntil is drain that also ends, aborting nothing, once over reports true: the daemon being
+// drained is gone, and the turns now at addr belong to whatever replaced it.
+func (s *Supervisor) drainUntil(addr string, over func() bool) {
+	ended := func() bool { return over != nil && over() }
 	deadline := time.Now().Add(drainTimeout())
 	for time.Now().Before(deadline) {
+		if ended() {
+			return
+		}
 		if len(busyManaged(addr)) == 0 && len(busyTerminals(addr)) == 0 {
 			return
 		}
 		time.Sleep(500 * time.Millisecond)
+	}
+	if ended() {
+		return
 	}
 	for _, h := range busyManaged(addr) {
 		log.Printf("opencode serve: drain timeout — aborting session %s", h.sessionID())

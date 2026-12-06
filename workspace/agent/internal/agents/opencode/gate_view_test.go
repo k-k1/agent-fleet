@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 )
@@ -85,11 +87,12 @@ func TestLiftedRestrictionRestartsAServeStartedUnderIt(t *testing.T) {
 		listener bool
 		restart  bool
 	}{
-		"pinned, Ensure":           {gen: "pinned", restart: true},
-		"pinned, policy listener":  {gen: "pinned", listener: true, restart: true},
-		"control: started open":    {gen: openGen},
-		"control: open, listener":  {gen: openGen, listener: true},
-		"control: adopted, Ensure": {gen: ""},
+		"pinned, Ensure":             {gen: "pinned", restart: true},
+		"pinned, policy listener":    {gen: "pinned", listener: true, restart: true},
+		"control: started open":      {gen: openGen},
+		"control: open, listener":    {gen: openGen, listener: true},
+		"control: adopted, Ensure":   {gen: ""},
+		"control: adopted, listener": {gen: "", listener: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			isolatedHome(t)
@@ -97,14 +100,10 @@ func TestLiftedRestrictionRestartsAServeStartedUnderIt(t *testing.T) {
 			t.Setenv("AF_OPENCODE_DRAIN_TIMEOUT_SEC", "1")
 			fakeIdleServe(t)
 			useIsolationPolicy(t, lifted)
-			cmd := exec.Command("sleep", "60")
-			if err := cmd.Start(); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-			s := &Supervisor{up: true, cmd: cmd, credGen: tc.gen}
+			cmd, exited := startOwnedDaemon(t)
+			s := &Supervisor{up: true, cmd: cmd, exited: exited, credGen: tc.gen}
 			if tc.gen == "" {
-				s.cmd = nil // adopted: no process handle
+				s.cmd, s.exited = nil, nil // adopted: no process handle
 			}
 			lifecycleMu.Lock()
 			lifecycle = nil // the ledger is a ring: a count across a full one would drift
@@ -150,5 +149,96 @@ func TestLiftedRestrictionRestartsAServeStartedUnderIt(t *testing.T) {
 				t.Errorf("the next Ensure was refused once the pinned daemon was gone: %v", err)
 			}
 		})
+	}
+}
+
+// startOwnedDaemon is a process standing in for a daemon this supervisor started, with the exit
+// channel Ensure gives it (waitDaemon closes it once the process is reaped).
+func startOwnedDaemon(t *testing.T) (*exec.Cmd, chan struct{}) {
+	t.Helper()
+	cmd := exec.Command("sleep", "60")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(exited) }()
+	t.Cleanup(func() { _ = cmd.Process.Kill(); <-exited })
+	return cmd, exited
+}
+
+// A lift restart drains the pinned daemon, so a running turn is not aborted at once; and when that
+// daemon is replaced meanwhile (a restriction imposed again replaces it with a security restart),
+// the drain ends without aborting the replacement's turns, and the replacement is neither stopped
+// nor torn down.
+func TestLiftRestartLeavesTheDaemonThatReplacedItAlone(t *testing.T) {
+	isolatedHome(t)
+	t.Setenv("AF_SECRET_KEY", "")
+	t.Setenv("AF_OPENCODE_DRAIN_TIMEOUT_SEC", "60")
+	aborted := fakeBusyServe(t)
+	useIsolationPolicy(t, routepolicy.Policy{Revision: 1, Allowed: []string{}})
+	cmd1, exited1 := startOwnedDaemon(t)
+	cmd2, exited2 := startOwnedDaemon(t)
+	s := &Supervisor{up: true, cmd: cmd1, exited: exited1, credGen: "pinned", gen: 1}
+	var reconciles atomic.Int32
+	prev := startReconcile
+	startReconcile = func(string) { reconciles.Add(1) }
+	t.Cleanup(func() { startReconcile = prev })
+
+	start := time.Now()
+	s.mu.Lock()
+	s.liftRestartLocked()
+	s.mu.Unlock()
+	time.Sleep(700 * time.Millisecond) // the drain is waiting on the busy turn
+	if a := aborted(); a != "" {
+		t.Fatalf("the lift restart aborted a running turn instead of draining: %s", a)
+	}
+	s.mu.Lock()
+	s.cmd, s.exited, s.gen, s.credGen = cmd2, exited2, 2, "other"
+	s.mu.Unlock()
+	reconcileInflight.Wait()
+
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("the drain went on for %v after its daemon was replaced", d)
+	}
+	if a := aborted(); a != "" {
+		t.Errorf("a turn on the replacement was aborted: %s", a)
+	}
+	s.mu.Lock()
+	up, cur, lifting := s.up, s.cmd, s.lifting
+	s.mu.Unlock()
+	if !up || cur != cmd2 || lifting {
+		t.Errorf("after the lift restart: up %v, replacement kept %v, lifting %v", up, cur == cmd2, lifting)
+	}
+	select {
+	case <-exited2:
+		t.Error("the replacement daemon was stopped")
+	default:
+	}
+	// The replacement's owner reconciles; a second reconcile from here would resume sessions twice.
+	if n := reconciles.Load(); n != 0 {
+		t.Errorf("the superseded lift restart started %d reconciles", n)
+	}
+}
+
+// Under a restriction the connection is judged on the view's store reading but on the account the
+// gate read: a workspace connected by its account alone is not refused because the view's cached
+// account is not current.
+func TestServeGateFromUsesTheGatesAccount(t *testing.T) {
+	v := policyView{p: anthropicOnly, restricted: true, pref: UsageZen}
+	if !serveGateFrom(v, false, oauthState{known: true, connected: true}) {
+		t.Error("an account-only workspace was refused on the gate's own account")
+	}
+	if serveGateFrom(v, false, oauthState{}) {
+		t.Error("control: with no account, no key and no free tier the gate passed")
+	}
+	v.keys = map[string]string{"ANTHROPIC_API_KEY": "a"}
+	if !serveGateFrom(v, false, oauthState{}) {
+		t.Error("a stored key in the view was not counted")
+	}
+	if serveGateFrom(policyView{}, true, oauthState{}) {
+		t.Error("unrestricted, a custom-only start passed: nothing pins the custom provider then")
+	}
+	if !serveGateFrom(policyView{}, false, oauthState{}) {
+		t.Error("unrestricted, the gate's own answer was not kept")
 	}
 }
