@@ -19,7 +19,7 @@ import { cloneHosts, cloneHostsInputs, originOf, JIRA_HINT_RE, WORK_ITEM_HINT_RE
 import { SOURCE_LINE_ATTR, insertedLineMap, tagSourceLines } from "./parts/mdSourceLines.ts";
 import { markRepairedTables, renderFrontMatter } from "./parts/mdFrontMatter.ts";
 import { renderEmoji } from "./parts/mdEmoji.ts";
-import { CONV_HINT_RE, linkifyPathRefs, linkifyRefs } from "./parts/mdRefLinks.ts";
+import { CONV_HINT_RE, linkifyFileUrls, linkifyPathRefs, linkifyRefs } from "./parts/mdRefLinks.ts";
 import { setupStickyHeadings } from "./parts/mdStickyHeadings.ts";
 import { addCopyButton, addQuoteCopyButton } from "./parts/mdCopyButtons.ts";
 import { resolveImageSrc, wireImages, wireLinks } from "./parts/mdLinks.ts";
@@ -147,7 +147,8 @@ export function MarkdownView({
   openPathMenuRef.current = openPathMenu;
   const workDir = useSessionWorkDir();
   // The shared view passes no onOpenFile: no menu and no suppressed native menu there.
-  const hasPathMenu = openPathMenu !== null && !!onOpenFile;
+  const canOpenFile = !!onOpenFile;
+  const hasPathMenu = openPathMenu !== null && canOpenFile;
   // Port links likewise (PortLinkMenuHost), independent of onOpenFile.
   const openPortMenu = usePortLinkMenu();
   const openPortMenuRef = useRef(openPortMenu);
@@ -333,6 +334,18 @@ export function MarkdownView({
         hasPathMenu ? (target, x, y) => openPathMenuRef.current?.(target, x, y) : undefined,
         workDir,
       );
+      // [name](file:///abs/path) links (agy): same surfaces, same resolver, same fallbacks.
+      void linkifyFileUrls(
+        el,
+        () => alive,
+        (p, line, column, openInNew) => onOpenFileRef.current?.(p, line, column, openInNew),
+        (p) =>
+          onOpenDirRef.current
+            ? onOpenDirRef.current(p)
+            : useFilesStore.getState().revealInFiles(p, { focus: true }),
+        (message) => toast(message),
+        hasPathMenu ? (target, x, y) => openPathMenuRef.current?.(target, x, y) : undefined,
+      );
     }
 
     // VS Code-style sticky headings: when this markdown is inside a scroll container
@@ -390,7 +403,7 @@ export function MarkdownView({
       stickyCleanup();
     };
     // wiInputs is read for the relink bookkeeping only: a change to it is the effect below.
-  }, [source, basePath, baseDir, repo, breaks, streaming, theme, codeWrapDefault, toast, hasSessionMenu, hasPathMenu, workDir, workItemRefs, previewLinks, hasPortMenu, sourceLines]);
+  }, [source, basePath, baseDir, repo, breaks, streaming, theme, codeWrapDefault, toast, hasSessionMenu, hasPathMenu, canOpenFile, workDir, workItemRefs, previewLinks, hasPortMenu, sourceLines]);
 
   // Idempotent: existing anchors are skipped, and the links already there re-classify on click.
   useEffect(() => {

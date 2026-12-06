@@ -6,20 +6,26 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 const toasts: unknown[] = [];
+// One function for every render: toast is an effect dependency, so a fresh one each time would
+// re-run the render effect on its own and hide a missing dependency elsewhere.
+const toast = (m: unknown) => toasts.push(m);
 vi.mock("../../ui/ToastProvider.tsx", () => ({
-  useToast: () => (m: unknown) => toasts.push(m),
+  useToast: () => toast,
 }));
 
 // The Workspace agent's resolver (POST fs/resolve): every request it is asked, and the
 // answers this case wants to give. Keyed by ref, exactly like the real endpoint.
 let resolved: Record<string, { path: string; type: string }> = {};
 const asked: { cwd: string; refs: string[] }[] = [];
+let hold: Promise<void> | null = null;
 vi.mock("../../core/api/client.ts", () => ({
   // Read when the preview stores load (MarkdownView links loopback URLs to the workspace preview).
   getTenant: () => "",
   api: vi.fn(async () => ({})),
   apiJSON: vi.fn(async (_path: string, _method: string, body: { cwd: string; refs: string[] }) => {
     asked.push(body);
+    if (hold) await hold; // a case that wants the answer to arrive late
+    if (body.refs.length > 64) body = { ...body, refs: body.refs.slice(0, 64) }; // the Agent's own cap
     const out: Record<string, { path: string; type: string }> = {};
     for (const ref of body.refs) if (resolved[ref]) out[ref] = resolved[ref];
     return { resolved: out };
@@ -81,6 +87,7 @@ beforeEach(() => {
   revealed.length = 0;
   asked.length = 0;
   resolved = {};
+  hold = null;
   clearPathRefCache();
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -257,5 +264,215 @@ describe("$AF_WORK_DIR in inline code", () => {
   it("stays plain when the session has no such file", async () => {
     await render("`$AF_WORK_DIR/nope.png`", {}, WD);
     expect(pathLinks()).toHaveLength(0);
+  });
+});
+
+describe("MarkdownView file:// links", () => {
+  // No element may carry a file: URL in an attribute a browser acts on.
+  const followable = () => host.querySelectorAll("[href^='file:' i], [src^='file:' i], [xlink\\:href^='file:' i], [srcset*='file:' i]");
+
+  it("opens the file the resolver placed, at its line; no href is left to follow", async () => {
+    resolved["/home/dev/repos/x/docs/a.md"] = { path: "repos/x/docs/a.md", type: "file" };
+    await render("[docs/a.md](file:///home/dev/repos/x/docs/a.md#L12) を見て");
+    expect(asked).toEqual([{ cwd: "", refs: ["/home/dev/repos/x/docs/a.md"] }]);
+    const a = pathLinks()[0];
+    expect(a.textContent).toBe("docs/a.md");
+    expect(a.hasAttribute("href")).toBe(false);
+    expect(followable()).toHaveLength(0);
+    await click(a);
+    expect(opened).toEqual([{ path: "repos/x/docs/a.md", line: 12, openInNew: false }]);
+    await click(a, { ctrlKey: true });
+    expect(opened[1]).toEqual({ path: "repos/x/docs/a.md", line: 12, openInNew: true });
+  });
+
+  it("decodes Japanese names and keeps an escaped colon in the name", async () => {
+    resolved["/home/dev/記事/下.md"] = { path: "記事/下.md", type: "file" };
+    resolved["/home/dev/report:12"] = { path: "report:12", type: "file" };
+    await render("[下](file:///home/dev/%E8%A8%98%E4%BA%8B/%E4%B8%8B.md) [r](file:///home/dev/report%3A12)");
+    const [a, b] = pathLinks();
+    await click(a);
+    await click(b);
+    expect(opened).toEqual([
+      { path: "記事/下.md", line: undefined, openInNew: false },
+      { path: "report:12", line: undefined, openInNew: false },
+    ]);
+  });
+
+  it("reveals a directory in the file rail", async () => {
+    resolved["/home/dev/repos/x"] = { path: "repos/x", type: "dir" };
+    await render("[x](file:///home/dev/repos/x/)");
+    await click(pathLinks()[0]);
+    expect(revealed).toEqual([{ path: "repos/x", focus: true }]);
+  });
+
+  it("turns a file the resolver cannot place into plain text", async () => {
+    await render("見て: [gone.md](file:///home/dev/repos/x/gone.md) です");
+    expect(host.querySelector("a")).toBeNull();
+    expect(host.textContent).toContain("見て: gone.md です");
+  });
+
+  it("classifies a padded / upper-case scheme like any other, and plants no href", async () => {
+    resolved["/home/dev/a.md"] = { path: "a.md", type: "file" };
+    await render('<a href="  FILE:///home/dev/a.md">pad</a> <a href="file:///home/dev/a.md" data-af-file-url="file:///etc/shadow">forged</a>');
+    expect(followable()).toHaveLength(0);
+    expect(asked.flatMap((x) => x.refs)).toEqual(["/home/dev/a.md"]);
+    expect(pathLinks()).toHaveLength(2);
+  });
+
+  it("leaves no followable file: URL in other tags or attributes", async () => {
+    await render(
+      '<img src="file:///etc/passwd"><picture><source srcset="file:///a.png"><a href="file:///b.md">p</a></picture>' +
+        '<svg><a href="file:///c.md"><text>s</text></a><a xlink:href="file:///d.md"><text>t</text></a></svg>' +
+        '<a href="javascript:alert(1)">j</a>',
+    );
+    expect(followable()).toHaveLength(0);
+    expect(host.querySelector("a[href^='javascript']")).toBeNull();
+  });
+
+  it("is inert without an opener and while streaming: no href, no request", async () => {
+    await render("[a](file:///home/dev/a.md)", { onOpenFile: undefined });
+    expect(host.querySelector("a")?.hasAttribute("href")).toBe(false);
+    expect(asked).toEqual([]);
+    await render("[a](file:///home/dev/a.md)", { streaming: true });
+    expect(followable()).toHaveLength(0);
+  });
+
+  it("unwraps what is past the per-document limit instead of leaving a dead link", async () => {
+    const src = Array.from({ length: 40 }, (_, n) => `[f${n}](file:///home/dev/f${n}.md)`).join(" ");
+    for (let n = 0; n < 40; n++) resolved[`/home/dev/f${n}.md`] = { path: `f${n}.md`, type: "file" };
+    await render(src);
+    expect(pathLinks()).toHaveLength(32);
+    expect(host.querySelector("a:not(.md-path-link)")).toBeNull();
+    expect(host.textContent).toContain("f39");
+  });
+
+  it("starts linking when an opener appears for the same body", async () => {
+    resolved["/home/dev/a.md"] = { path: "a.md", type: "file" };
+    await render("[a](file:///home/dev/a.md)", { onOpenFile: undefined });
+    expect(pathLinks()).toHaveLength(0);
+    await render("[a](file:///home/dev/a.md)");
+    expect(pathLinks()).toHaveLength(1);
+  });
+
+  it("opens nothing when the body was replaced while the click was being re-resolved", async () => {
+    resolved["/home/dev/a.md"] = { path: "a.md", type: "file" };
+    await render("[a](file:///home/dev/a.md)");
+    const a = pathLinks()[0];
+    await act(async () => {
+      a.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      a.remove(); // the pane switched to another body before the answer came back
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(opened).toEqual([]);
+  });
+
+  it("keeps a real link whatever the attribute order of a planted data-af-file-url", async () => {
+    resolved["/home/dev/a.md"] = { path: "a.md", type: "file" };
+    await render(
+      '<a data-af-file-url="file:///x" href="file:///home/dev/a.md">before</a> <a href="file:///home/dev/a.md" data-af-file-url="file:///x">after</a>',
+    );
+    expect(pathLinks().map((a) => a.textContent)).toEqual(["before", "after"]);
+    expect(asked.flatMap((x) => x.refs)).toEqual(["/home/dev/a.md"]);
+  });
+
+  it("refuses a file: candidate hidden behind an allowed first srcset entry", async () => {
+    await render('<img srcset="https://example.com/a.png 1x, file:///etc/passwd 2x">');
+    expect(host.innerHTML.toLowerCase()).not.toContain("file:");
+  });
+
+  it("asks for the exact name first when an unescaped ':12' may be part of it", async () => {
+    resolved["/home/dev/report:12"] = { path: "report:12", type: "file" };
+    resolved["/home/dev/report"] = { path: "report", type: "file" };
+    await render("[a](file:///home/dev/report:12)");
+    expect(asked[0].refs.sort()).toEqual(["/home/dev/report", "/home/dev/report:12"]);
+    await click(pathLinks()[0]);
+    expect(opened).toEqual([{ path: "report:12", line: undefined, openInNew: false }]);
+  });
+
+  it("falls back to the file and line when no file has the ':12' name", async () => {
+    resolved["/home/dev/report"] = { path: "report", type: "file" };
+    await render("[a](file:///home/dev/report:12)");
+    await click(pathLinks()[0]);
+    expect(opened).toEqual([{ path: "report", line: 12, openInNew: false }]);
+  });
+
+  it("adds and removes the opener for the same body without rendering anew", async () => {
+    resolved["/home/dev/a.md"] = { path: "a.md", type: "file" };
+    await render("[a](file:///home/dev/a.md)");
+    expect(pathLinks()).toHaveLength(1);
+    await render("[a](file:///home/dev/a.md)", { onOpenFile: undefined });
+    expect(pathLinks()).toHaveLength(0);
+    expect(host.querySelector("a")?.hasAttribute("href")).toBe(false);
+  });
+
+  it("does not wire a link when the body changed before the first answer arrived", async () => {
+    resolved["/home/dev/a.md"] = { path: "a.md", type: "file" };
+    let release!: () => void;
+    hold = new Promise<void>((r) => (release = r));
+    await render("[a](file:///home/dev/a.md)");
+    await render("plain text");
+    hold = null;
+    await act(async () => {
+      release();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(pathLinks()).toHaveLength(0);
+    expect(host.textContent?.trim()).toBe("plain text");
+  });
+
+  it("stays within the Agent's 64-path cap with 70 cited lines of one file", async () => {
+    resolved["/home/dev/report"] = { path: "report", type: "file" };
+    resolved["/home/dev/report:5"] = { path: "report:5", type: "file" };
+    const lines = Array.from({ length: 70 }, (_, n) => `[l${n + 1}](file:///home/dev/report:${n + 1})`).join(" ");
+    await render(lines);
+    expect(asked[0].refs.length).toBeLessThanOrEqual(64);
+    // 32 citations are adopted, the rest unwrapped; the exact name of an adopted one was asked
+    // about, so it wins over report at line 5.
+    expect(pathLinks()).toHaveLength(32);
+    await click(pathLinks().find((a) => a.textContent === "l5")!);
+    expect(opened).toEqual([{ path: "report:5", line: undefined, openInNew: false }]);
+  });
+
+  it("counts citations, not candidates, against the per-document limit", async () => {
+    const src = Array.from({ length: 40 }, (_, n) => `[f${n}](file:///home/dev/f${n}.md:3)`).join(" ");
+    for (let n = 0; n < 40; n++) resolved[`/home/dev/f${n}.md`] = { path: `f${n}.md`, type: "file" };
+    await render(src);
+    expect(pathLinks()).toHaveLength(32);
+    expect(asked[0].refs.length).toBeLessThanOrEqual(64);
+  });
+
+  it("bounds the request when citations share a whole name but not a short reading", async () => {
+    // `f:12:3` reads as f at 12:3, `f%3A12:3` as the file "f:12" at line 3; both are the file "f:12:3".
+    const src = Array.from({ length: 32 }, (_, n) =>
+      `[a${n}](file:///home/dev/f${n}:12:3) [b${n}](file:///home/dev/f${n}%3A12:3)`).join(" ");
+    for (let n = 0; n < 32; n++) resolved[`/home/dev/f${n}:12:3`] = { path: `f${n}:12:3`, type: "file" };
+    await render(src);
+    expect(asked[0].refs.length).toBeLessThanOrEqual(64);
+    expect(pathLinks()).toHaveLength(32);
+  });
+
+  it("reads srcset like the HTML parser: no nested parens, ASCII whitespace only", async () => {
+    const { srcsetHasFileUrl } = await import("./sanitize.ts");
+    // A broken descriptor ends at its first ")", so the next candidate is still seen.
+    expect(srcsetHasFileUrl("a.png 1x(( ), file:///etc/passwd 2x")).toBe(true);
+    expect(srcsetHasFileUrl("a.png (1x), file:///etc/passwd")).toBe(true);
+    // NBSP is not a separator: this is one relative URL, not a file: candidate.
+    expect(srcsetHasFileUrl("a.png,\u00a0file:///x")).toBe(false);
+    expect(srcsetHasFileUrl("\u00a0file:///x 1x")).toBe(false);
+    expect(srcsetHasFileUrl("https://h.test/r?v=a,file:b 2x")).toBe(false);
+  });
+
+  it("keeps a srcset URL that contains a comma, refuses a real file: candidate", async () => {
+    const { sanitizeMarkdownHtml } = await import("./sanitize.ts");
+    // One candidate whose URL holds ",file:blue": not a file: URL, so it stays (deferred to click-to-load).
+    expect(sanitizeMarkdownHtml('<img srcset="https://img.example.test/r?v=default,file:blue 2x">')).toContain("img.example.test");
+    // A later candidate, in a plain, upper-case and control-character-prefixed spelling.
+    for (const bad of ["file:///etc/passwd", "FILE:///etc/passwd", "\u0001file:///etc/passwd"]) {
+      const out = sanitizeMarkdownHtml(`<img srcset="https://img.example.test/a.png 1x,  ${bad} 2x">`);
+      expect(out).not.toContain("passwd");
+      expect(out).not.toContain("img.example.test");
+    }
   });
 });
