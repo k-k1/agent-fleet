@@ -364,3 +364,39 @@ describe("OpencodeCard with no model to launch", () => {
     await act(async () => finish({}));
   });
 });
+
+// On "own" the keys are on the provider cards, so the page hands them over as props (#6010).
+describe("OpencodeCard pill on the own route", () => {
+  const pillOn = () => !!host?.querySelector(".p-status")?.classList.contains("p-status--on");
+  const mountOwn = async (props: { directKeys?: string[]; engine?: boolean }) => {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <OpencodeCard
+          running
+          st={{ connected: true, usage: "own", envs: ["OPENCODE_API_KEY"], launch_ready: true }}
+          reload={() => {}}
+          allowed={ALL_ROUTES}
+          {...props}
+        />,
+      );
+    });
+  };
+  beforeEach(() => setSettings({ opencodeCatalog: "own" }));
+  afterEach(() => setSettings(settingsDefaults()));
+
+  it("reads connected with an allowed direct key", async () => {
+    await mountOwn({ directKeys: ["ANTHROPIC_API_KEY"] });
+    expect(pillOn()).toBe(true);
+  });
+  it("reads connected on an engine", async () => {
+    await mountOwn({ engine: true });
+    expect(pillOn()).toBe(true);
+  });
+  it("does not read connected on the opencode.ai key alone", async () => {
+    await mountOwn({});
+    expect(pillOn()).toBe(false);
+  });
+});

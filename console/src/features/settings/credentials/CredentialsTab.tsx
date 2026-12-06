@@ -21,6 +21,7 @@ import { OwnSettingsLine, UnusableLine } from "./MemberLines.tsx";
 import { ProviderKeyCard, type KeyPreset } from "./ProviderKeyCard.tsx";
 import { BedrockCard, EngineCard } from "./ReadOnlyCards.tsx";
 import { CREDENTIAL_USE, usableBy, usableByLine } from "./usableBy.ts";
+import { useEnginesStore } from "../../engines/store.ts";
 import { useModelRouteProfiles } from "../../repos/bedrockProfiles.ts";
 import type { ProviderConn } from "../../../types/session.ts";
 
@@ -73,14 +74,23 @@ const presetOf = (env: string): KeyPreset | undefined =>
   Object.values(KEY_CARDS).flatMap((c) => c.presets).find((p) => p.env === env);
 
 // One card per GET /connections entry. A map rather than a switch, so the kind names stay data.
-const CARDS: Record<string, (st: ProviderConn | undefined, reload: () => void, allowed: Set<string>) => ReactNode> = {
+/** What the page knows that opencode's own card cannot see: the direct provider keys and the engine
+ *  that make its "own" route usable. */
+interface OwnRoute {
+  directKeys: string[];
+  engine: boolean;
+}
+
+const CARDS: Record<string, (st: ProviderConn | undefined, reload: () => void, allowed: Set<string>, own: OwnRoute) => ReactNode> = {
   claude: (st, reload) => <ClaudeCard running st={st} reload={reload} />,
   codex: (st, reload, allowed) => <CodexCard running st={st} reload={reload} allowed={allowed} />,
   cursor: (st, reload) => <CursorCard running st={st} reload={reload} />,
   copilot: (st) => <CopilotCard running st={st} />,
   kiro: (st, reload) => <KiroCard running st={st} reload={reload} />,
   agy: (st, reload) => <AgyCard running st={st} reload={reload} />,
-  opencode: (st, reload, allowed) => <OpencodeCard running st={st} reload={reload} allowed={allowed} />,
+  opencode: (st, reload, allowed, own) => (
+    <OpencodeCard running st={st} reload={reload} allowed={allowed} directKeys={own.directKeys} engine={own.engine} />
+  ),
   lcpp: (st, reload, allowed) => <LcppCard running st={st} reload={reload} endpointAllowed={allowed.has("member-llamacpp")} />,
   muse: (st, reload, allowed) => <MuseCard running st={st} reload={reload} allowed={allowed} />,
 };
@@ -161,7 +171,20 @@ export function CredentialsTab() {
   // The stored provider keys, by name only: their own entry, which a hidden opencode does not take
   // away (an Agent older than it: opencode's entry, without the opencode.ai key).
   const conn = conns as Record<string, { envs?: string[] } | undefined> | null;
-  const storedKeys = (conn?.provider_keys?.envs ?? (conn?.opencode?.envs ?? []).filter((e) => e !== "OPENCODE_API_KEY"));
+  const storedKeys = (conn?.provider_keys?.envs ?? conn?.opencode?.envs ?? []).filter((e) => e !== "OPENCODE_API_KEY");
+  // What makes opencode's "own" route usable, judged by the routes the policy allows opencode itself
+  // (a key another harness may use but opencode may not does not count).
+  const opencodeAllowed = allowedFor("opencode");
+  const engineAllowed = opencodeAllowed.has("af-engine-llm");
+  const engineRows = useEnginesStore((s) => s.rows);
+  const refreshEngines = useEnginesStore((s) => s.refresh);
+  useEffect(() => {
+    if (running && engineAllowed && engineRows === null) void refreshEngines();
+  }, [running, engineAllowed, engineRows, refreshEngines]);
+  const own: OwnRoute = {
+    directKeys: storedKeys.filter((e) => opencodeAllowed.has(presetOf(e)?.route ?? "custom-api")),
+    engine: engineAllowed && (engineRows ?? []).some((r) => r.api === "chat"),
+  };
   const bedrockShown = usableBy(CREDENTIAL_USE["amazon-bedrock"], kinds).length > 0;
   const profiles = useModelRouteProfiles(known && bedrockShown, identity);
 
@@ -200,7 +223,7 @@ export function CredentialsTab() {
       if (!(CARD_ROUTES[id] ?? []).some((r) => (kinds!.has(id) && allowed.has(r)) || catalog.addable.has(r))) return null;
       const draw = CARDS[id];
       if (!draw) return null;
-      node = draw(conns[id as keyof typeof conns] as ProviderConn | undefined, reloadAll, allowed);
+      node = draw(conns[id as keyof typeof conns] as ProviderConn | undefined, reloadAll, allowed, own);
     }
     return (
       <CardNote.Provider key={id} value={usableByLine(tr, CREDENTIAL_USE[id], usableBy(CREDENTIAL_USE[id], kinds))}>

@@ -349,12 +349,19 @@ export function OpencodeCard({
   st,
   reload,
   allowed,
+  directKeys = [],
+  engine = false,
 }: {
   running: boolean;
   st: ProviderConn | undefined;
   reload: () => void;
   /** The routes the policy allows opencode (the live kind catalogue's routes and fixedRoutes). */
   allowed: Set<string>;
+  /** Stored direct provider keys (by name) whose route the policy allows opencode: they are listed
+   *  on the provider cards, not here, so the page hands them over. A policy-hidden key is never in it. */
+  directKeys?: string[];
+  /** A chat engine of the fleet is visible and the policy lets opencode run on it. */
+  engine?: boolean;
 }) {
   const tr = useT();
   const toast = useToast();
@@ -473,12 +480,12 @@ export function OpencodeCard({
   ]
     .filter(Boolean)
     .join(" / ");
-  // Mirrors the Agent's usability rule (auth.go's connected): free needs nothing, "own" needs
-  // a key that is NOT the opencode.ai one, anything else takes a key or the account. The one
-  // input the Console cannot see is a self-hosted engine, which also makes "own" usable — so
-  // this pill can read disconnected on a deployment where a launch works. It summarises;
-  // registry.ts asks the Agent.
-  const directKeys = envs.filter((e: string) => e !== "OPENCODE_API_KEY");
+  // Mirrors the Agent's usability rule (auth.go's connected): free needs nothing, "own" needs a key
+  // that is NOT the opencode.ai one (directKeys, from the provider cards) or a fleet engine, anything
+  // else takes a key or the account. The one input the Console cannot see is the approved custom
+  // endpoint, which also makes "own" usable — so this pill can read disconnected on a deployment
+  // where a launch works. It summarises; registry.ts asks the Agent. The Agent's own `connected`
+  // is not used for "own": it counts stored keys the policy hides from this page.
   // The Agent's connected only says the serve may start; launch_ready === false is the live
   // serve reporting that the launch menu has no model, so the pill does not read connected then.
   // Both answer for the route the Agent had when asked: a route picked here since then is not
@@ -488,7 +495,7 @@ export function OpencodeCard({
   const live =
     !off &&
     !noModel &&
-    (usage === "free" ? true : usage === "own" ? directKeys.length > 0 : envs.length > 0 || account);
+    (usage === "free" ? true : usage === "own" ? directKeys.length > 0 || engine : envs.length > 0 || account);
   // After a restart the new serve is not live at once, so for a while no answer is expected rather
   // than final: chase it like a listing being read. restartedOn is the answer on screen when the
   // restart came back; only a later answer can end the chase, since that one still describes the
