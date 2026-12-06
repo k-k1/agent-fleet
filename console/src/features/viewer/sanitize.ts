@@ -73,6 +73,39 @@ export function srcsetUrls(value: string): string[] {
     .filter(Boolean);
 }
 
+// isFileUrl: the URL parser drops leading C0 controls / spaces and every tab and newline before it
+// reads the scheme, so a string test on the raw value would miss "\u0001file:" and "fi\nle:".
+function isFileUrl(u: string): boolean {
+  return /^file:/i.test(u.replace(/^[\u0000-\u0020]+/, "").replace(/[\t\n\r]/g, ""));
+}
+
+// srcsetHasFileUrl walks a srcset the way the HTML parser does (parsing a srcset attribute): a
+// candidate's URL is the run up to whitespace, so a comma INSIDE a URL (…?v=a,file:b) is not a
+// candidate boundary; only trailing commas and a comma after the descriptors end one.
+export function srcsetHasFileUrl(value: string): boolean {
+  let i = 0;
+  const n = value.length;
+  while (i < n) {
+    while (i < n && /[\s,]/.test(value[i])) i++;
+    if (i >= n) break;
+    let j = i;
+    while (j < n && !/\s/.test(value[j])) j++;
+    const token = value.slice(i, j);
+    i = j;
+    const url = token.replace(/,+$/, "");
+    if (isFileUrl(url)) return true;
+    if (url.length !== token.length) continue; // trailing comma: no descriptors
+    let depth = 0;
+    while (i < n) {
+      const c = value[i++];
+      if (c === "(") depth++;
+      else if (c === ")") depth = Math.max(0, depth - 1);
+      else if (c === "," && depth === 0) break;
+    }
+  }
+  return false;
+}
+
 // Attributes that make an element fetch a resource on display.
 const FETCH_ATTRS = new Set(["src", "srcset", "poster", "background", "href", "xlink:href"]);
 const FETCH_ATTRS_ANCHOR_SAFE = new Set(["href", "xlink:href"]); // only fetches on <image> (SVG)
@@ -190,11 +223,12 @@ function instance() {
       // Only <img src> is rewritten to a repo file afterwards (wireImages); every other
       // fetching attribute keeps its URL as written and must be judged as such.
       if (current.repoRelative && name === "src" && node.nodeName.toLowerCase() === "img" && !isExternalUrl(u)) return false;
-      // A file: candidate anywhere in the list (a later srcset entry included) names the reader's
-      // machine; click-to-load would hand it to the browser.
-      return isInternalMediaUrl(u) || /^file:/i.test(u);
+      return isInternalMediaUrl(u);
     });
-    if (bad) data.keepAttr = false;
+    // A file: URL names the reader's machine; click-to-load would hand it to the browser. For a
+    // srcset that is any candidate, found by the parser's own tokenisation (a later entry too).
+    const file = name === "srcset" ? srcsetHasFileUrl(value) : isFileUrl(value);
+    if (bad || file) data.keepAttr = false;
   });
   // After the element's own attributes were judged above, so only an external URL that
   // survived them (never an /api/ one) can be deferred to click-to-load.

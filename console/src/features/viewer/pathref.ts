@@ -124,7 +124,9 @@ export function fileUrlRef(href: string | null | undefined): (PathRef & { whole?
   const suffix = frag ? null : encoded.match(LINE_SUFFIX);
   const whole = decodePosixPath(encoded);
   const path = suffix ? decodePosixPath(encoded.slice(0, -suffix[0].length)) : whole;
-  if (!path) return null;
+  // The file-and-line reading can be unusable ("report :12" leaves a name ending in a space)
+  // while the whole name is fine: then the whole name is the reference.
+  if (!path) return whole ? { ref: whole } : null;
   const line = Number((frag ?? suffix)?.[1] ?? 0);
   const column = Number((frag ?? suffix)?.[2] ?? 0);
   return {

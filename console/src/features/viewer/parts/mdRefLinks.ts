@@ -649,15 +649,21 @@ export async function linkifyFileUrls(
   openMenu?: OpenPathLinkMenu,
 ) {
   const anchors: { a: HTMLAnchorElement; ref: PathRef | null; whole?: string }[] = [];
+  // The limit counts citations (the exact name when there is one), and only an adopted citation
+  // adds its candidates — the whole name and the file-and-line one — to the request, so a
+  // request stays within 2 × MAX_REFS_PER_DOC paths, under the Agent's own cap of 64.
+  const quotes = new Set<string>();
   const refs = new Set<string>();
   el.querySelectorAll<HTMLAnchorElement>(`a[${FILE_URL_ATTR}]`).forEach((a) => {
     if (fileUrlDone.has(a)) return;
     const parsed = fileUrlRef(a.getAttribute(FILE_URL_ATTR));
     const { whole, ...ref } = parsed ?? { ref: "" };
-    if (!parsed || (!refs.has(ref.ref) && refs.size >= MAX_REFS_PER_DOC)) {
+    const key = whole ?? ref.ref;
+    if (!parsed || (!quotes.has(key) && quotes.size >= MAX_REFS_PER_DOC)) {
       anchors.push({ a, ref: null });
       return;
     }
+    quotes.add(key);
     refs.add(ref.ref);
     if (whole) refs.add(whole);
     anchors.push({ a, ref, whole });

@@ -39,6 +39,9 @@ describe("pathRefCandidate", () => {
     expect(fileUrlRef("file:///a/dir%20/")).toBeNull();
     expect(fileUrlRef("file:///a/report%C2%85")).toBeNull();
   });
+  it("falls back to the whole name when only the file-and-line reading is unusable", () => {
+    expect(fileUrlRef("file:///home/dev/report%20:12")).toEqual({ ref: "/home/dev/report :12" });
+  });
   it("drops a trailing slash so a directory resolves like any other path", () => {
     expect(pathRefCandidate("_act-parts/")).toEqual({ ref: "_act-parts" });
     expect(pathRefCandidate("docs/build/")).toEqual({ ref: "docs/build" });

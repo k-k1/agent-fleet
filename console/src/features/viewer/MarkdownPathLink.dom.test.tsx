@@ -25,6 +25,7 @@ vi.mock("../../core/api/client.ts", () => ({
   apiJSON: vi.fn(async (_path: string, _method: string, body: { cwd: string; refs: string[] }) => {
     asked.push(body);
     if (hold) await hold; // a case that wants the answer to arrive late
+    if (body.refs.length > 64) body = { ...body, refs: body.refs.slice(0, 64) }; // the Agent's own cap
     const out: Record<string, { path: string; type: string }> = {};
     for (const ref of body.refs) if (resolved[ref]) out[ref] = resolved[ref];
     return { resolved: out };
@@ -419,5 +420,38 @@ describe("MarkdownView file:// links", () => {
     });
     expect(pathLinks()).toHaveLength(0);
     expect(host.textContent?.trim()).toBe("plain text");
+  });
+
+  it("stays within the Agent's 64-path cap with 70 cited lines of one file", async () => {
+    resolved["/home/dev/report"] = { path: "report", type: "file" };
+    resolved["/home/dev/report:5"] = { path: "report:5", type: "file" };
+    const lines = Array.from({ length: 70 }, (_, n) => `[l${n + 1}](file:///home/dev/report:${n + 1})`).join(" ");
+    await render(lines);
+    expect(asked[0].refs.length).toBeLessThanOrEqual(64);
+    // 32 citations are adopted, the rest unwrapped; the exact name of an adopted one was asked
+    // about, so it wins over report at line 5.
+    expect(pathLinks()).toHaveLength(32);
+    await click(pathLinks().find((a) => a.textContent === "l5")!);
+    expect(opened).toEqual([{ path: "report:5", line: undefined, openInNew: false }]);
+  });
+
+  it("counts citations, not candidates, against the per-document limit", async () => {
+    const src = Array.from({ length: 40 }, (_, n) => `[f${n}](file:///home/dev/f${n}.md:3)`).join(" ");
+    for (let n = 0; n < 40; n++) resolved[`/home/dev/f${n}.md`] = { path: `f${n}.md`, type: "file" };
+    await render(src);
+    expect(pathLinks()).toHaveLength(32);
+    expect(asked[0].refs.length).toBeLessThanOrEqual(64);
+  });
+
+  it("keeps a srcset URL that contains a comma, refuses a real file: candidate", async () => {
+    const { sanitizeMarkdownHtml } = await import("./sanitize.ts");
+    // One candidate whose URL holds ",file:blue": not a file: URL, so it stays (deferred to click-to-load).
+    expect(sanitizeMarkdownHtml('<img srcset="https://img.example.test/r?v=default,file:blue 2x">')).toContain("img.example.test");
+    // A later candidate, in a plain, upper-case and control-character-prefixed spelling.
+    for (const bad of ["file:///etc/passwd", "FILE:///etc/passwd", "\u0001file:///etc/passwd"]) {
+      const out = sanitizeMarkdownHtml(`<img srcset="https://img.example.test/a.png 1x,  ${bad} 2x">`);
+      expect(out).not.toContain("passwd");
+      expect(out).not.toContain("img.example.test");
+    }
   });
 });
