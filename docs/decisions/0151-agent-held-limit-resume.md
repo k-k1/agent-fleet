@@ -58,77 +58,89 @@ nothing. An episode owed a resume is in one of these states, written to disk:
 
 An ended episode is kept for that stop, so detection that still sees the same failure does not open it again.
 
-### 2. The sweep sends it
+### 2. A paced sender, beside the sweep
 
-The sweep takes due episodes one at a time and starts a stopped session at the same pace the watch engine uses, so
-the two never start sessions at once. For this prompt only, `limited` and `idle` are both ready. Everything else
-blocks: the limit menu, expired login, spend limit, a question, plan or permission prompt, a running turn or queued
-input, `claude`'s own wait, a draft in the composer, a session that is moving, retired or archived. A busy session
-is waited for, not skipped.
+Detection and menu dismissal stay in the one-minute sweep. Due resumes are sent by a separate worker, so that a
+slow start or confirmation never delays another session's detection. It starts stopped sessions one at a time,
+sharing the start slot with the watch engine.
 
-While a resume is due or sending, automatic notices to that session (watch, PR feedback, stalled tree) wait.
-Otherwise one of them could start the turn that supersedes the resume.
+For this prompt only, `limited` and `idle` are both ready. Everything else blocks: the limit menu, expired login,
+spend limit, a question, plan or permission prompt, a running turn or queued input, `claude`'s own wait, a draft in
+the composer, a session that is moving, retired or archived. A busy session is waited for, not skipped.
+
+While a resume is ready to send or being sent, watch and PR feedback notices to that session are deferred without
+spending a delivery attempt, so one of them cannot start the turn that supersedes it. Other notices, and anything a
+person or a peer sends, are unaffected.
 
 The prompt is today's, including its first line `[agent-fleet:notice kind=limit-resume reply=none]`, worded at send
 time and recorded as a notice, not as a scheduled run.
 
-### 3. One eligibility check, at both ends
+### 3. One eligibility check, and one reservation for send and stop
 
 One function answers, from the episode and the kind's evidence: **same stop**, **a new stop** (a later turn refused
 by the limit: end this episode and open another), **moved on** (real progress), or **unknown** (stopped, or the
-evidence lost in a restart: keep). The per-kind evidence of `docs/log/47` §4-16 is what it reads.
+evidence lost in a restart: keep). The per-kind evidence of `docs/log/47` §4-16 is what it reads. It runs, with the
+deadline of decision 5, before a stopped session is started and again at the send boundary.
 
-It runs, with the deadline of decision 5, **before a stopped session is started** and again **at the send
-boundary**:
+Each session has one reservation, taken by the send and by everything that can end the session's runtime: halt,
+archive, retire, move and route switch. Under it the sender re-reads the episode, runs the check, confirms the
+target (Terminal: composer, prompt and menu, under the terminal send lock; Managed: an operation that accepts input
+only when no turn runs and nothing is queued, behind the same credential-policy gate as any send) and sends.
 
-- Terminal: inside the terminal send lock, next to the composer and prompt checks.
-- Managed: a driver operation that accepts the input only when no turn is running and nothing is queued, rather
-  than queuing behind another turn.
+The moment the input goes out is the commit point. A cancel or stop that takes the reservation first ends the
+episode and nothing is sent; one that comes after is told the resume has already gone. The idle reaper marks its
+halt as automatic, and the Agent applies it only if the session is still idle or limited and no resume was committed
+in the last two minutes.
 
-Cancel, retire, archive, move and route switch end the episode under the episode lock; the check at the boundary
-reads it there. The episode lock is never held across a send. A cancel that arrives after the boundary reports that
-the resume has already gone.
+### 4. An attempt is sent once
 
-The idle reaper marks its halt as automatic, and the Agent refuses such a halt while that session is sending.
+Before sending, the episode records **sending** with what identifies this attempt: the conversation, its position,
+and a client message id where the driver takes one. Delivery is confirmed only by the target's record of *this*
+prompt after that position (the transcript, the rollout, or the driver's ledger). A turn that merely started is not
+enough: a person may have typed. The `rate-limit-resumed` notification is written on confirmation.
 
-### 4. An attempt is never repeated on a guess
+Only an attempt that provably never left (refused at the boundary) is tried again. Anything else that cannot be
+confirmed, including after an Agent restart and for a kind with no such record, ends as **uncertain** and the member
+is notified. This drops today's second try 12 hours after a resume that did not land.
 
-**sending** is written before the send. Success needs the target's own evidence: the transcript or turn marker for
-a Terminal session, a started turn for a Managed one. The `rate-limit-resumed` notification is written then, once
-per attempt.
-
-An Agent that restarts and finds **sending** looks for that evidence. Found means sent. A kind whose record shows
-the prompt never arrived gets another attempt. A kind that cannot tell ends as **uncertain** and the member is
-notified; nothing is sent twice.
-
-A send that is accepted but starts no turn is offered once more no sooner than 12 hours later.
-
-### 5. Deadline
+### 5. Deadline and what others see
 
 A resume not sent within **24 hours** of its reset instant ends as **expired** and the member is notified. Without
 a bound, a Workspace started days later would continue work nobody expects to continue.
 
-The limit state shown to people, and used to hold new queue runs of that kind, keeps today's bound of 30 minutes
-past the reset instant. A queue run whose session still has a due resume stays open past that, through a separate
-field on the session row, until the resume is sent or ends.
+The session still shows what its driver reports. The session row carries the reset instant and whether a resume is
+still open, and the message queue reads them separately:
 
-### 6. The wake
+- new runs of that kind are no longer held once the instant is 30 minutes past, whatever the row's state says;
+- a run whose session has an episode not yet ended stays open, including on its `turn-failed` and stopped-session
+  close paths;
+- retiring that run ends the episode.
 
-The Agent books one wake for each waiting episode, at its reset instant, and records its id on the episode. It
-sends `purpose: "limit-resume"` and a key naming the session's episode and instant, so a repeated request after a
-lost reply returns the same row. An early reset books the replacement before it cancels the old one. Ending the
-episode cancels it.
+### 6. The wake is a hold the Agent releases
 
-For this purpose the Control Plane:
+The Agent books one wake for each waiting episode through a new route, `POST /internal/wakes/resume`, with the reset
+instant and a key naming the episode and instant. Repeating a request returns the same row. The row carries no
+prompt and no session name.
 
-- takes the keep-alive when the Workspace is already running too;
-- retries, within the 24 hours, a fire refused by a Workspace quota or by a competing stop;
-- notifies the member when it gives up, naming only the instant;
-- echoes `purpose` in its answer.
+The Control Plane does not delete this row when it fires. From the instant on it keeps the Workspace reachable:
+starts it if it is stopped and renews a keep-alive, until **the Agent cancels the row**, which it does when the
+resume is confirmed, the episode ends, or the session is waiting for a person. Two bounds apply:
 
-The row still carries no prompt and no session name. A Control Plane that does not echo `purpose` does not have
-these guarantees, so the Agent books the old way there. With the scheduler turned off, the resume is still sent
-while the Workspace runs and late at the next start otherwise; today it is not sent at all.
+- once the Workspace is up, it is held for at most **one hour** for one resume;
+- a start refused by a Workspace quota or a competing stop is retried with a growing interval (5 to 30 minutes)
+  until the 24-hour deadline, and holds of one Workspace are combined.
+
+When the Control Plane gives up, it notifies the member, naming only the instant. A resume that is still open is
+sent if the Workspace runs later.
+
+The Agent writes the wanted key and any superseded id to disk before it calls, settles an unanswered request with
+the same key, and keeps a cancel it could not confirm until it succeeds. An early reset is detected from the episode,
+whether or not a wake was booked. The 250-wake limit per member is shared with `watch`; when it is full, or the
+scheduler is off, the resume is sent only while the Workspace runs (with the scheduler off, today it is not sent at
+all).
+
+Which transport an episode uses is written on it before the first request. Only a Control Plane that answers that
+the new route does not exist (404 or 405) makes the Agent book the old way; a timeout or a refusal does not.
 
 The row's `rateLimitResumeAt` keeps its meaning: it is shown for a stopped session only when a wake is booked.
 
@@ -138,21 +150,23 @@ The Console shows a pending resume with its time on the session, with a control 
 in the scheduled-execution list. **While the Workspace is stopped, a pending resume cannot be cancelled** without
 starting it.
 
-### 8. Upgrade and rollback
+### 8. Upgrade, rollback and removal
 
-- **No conversion.** An episode that already holds a Control Plane schedule finishes under today's code, with its
-  paused, held and deleted rows respected. Only episodes opened afterwards use the new path.
-- **Rollback.** Ended states are also written in the field today's Agent reads as "do not book this stop again", so
-  it does not revive a cancelled or sent resume for 12 hours. A waiting episode is booked again by the old Agent
-  where it can recompute the instant (`claude`, `codex`); for a stopped `muse` or `agy` session **the automatic
-  resume is lost**. An orphaned wake starts the Workspace once.
+- **No conversion.** An episode that exists at the upgrade, with or without a recorded schedule id, finishes under
+  today's code, with paused, held and deleted rows respected.
+- **Two releases.** The first ships an Agent that reads the new episode states, ends or leaves them alone correctly,
+  and does not yet send by the new path. The second turns the new path on. Rolling back to the first is supported;
+  rolling back further while an episode is open may send a resume twice or lose it.
+- **Removal is gated on conditions, not on time**: no supported Agent, including a rollback target, can create a
+  booking the old way, and no such row is live, paused or held. Until then the Control Plane routes and the Agent's
+  `/input` refusal and cleanup stay.
 
 ### 9. Steps
 
-1. Control Plane: the wake purpose, the automatic-halt mark, the queue's pending-resume field.
-2. Agent: episode states, the due pass, the send boundary, the wake, the Console control and the guide pages.
-3. One release later: remove the booking and outcome routes, the held-row release, and the Agent's booking, outcome
-   and cancellation code.
+1. Control Plane: the resume wake route and hold, the automatic-halt mark, the queue's reading of the new fields.
+2. Agent: the episode states and their reader (first release).
+3. Agent: the sender, the reservation, the Console control and the guide pages (second release).
+4. Remove the old path when decision 8's conditions hold.
 
 ## Rejected
 
@@ -163,6 +177,8 @@ starting it.
 - **A session `time` watch.** The session has no quota left to make it, and its notice waits for `idle`.
 - **Only stop the limited session at once.** It frees memory sooner and leaves both records in place. It can be
   done independently.
+- **Leaving the resume where it is** is the other live option: the problems above are known and handled today, and
+  the cost of moving it is large. Accepting this ADR means judging one owner worth that cost.
 - **Converting bookings that already exist.** Both paths could send, and a person's pause or deletion could be
   undone.
 - **A prompt on the wake schedule.** The Control Plane would hold the resume again.
@@ -175,11 +191,13 @@ starting it.
 
 ## Consequences
 
-- The resume has one owner, and the Control Plane learns an instant and a purpose, not what to say to whom.
-- This is not a small change. It removes the reconciliation between the two records and adds attempt states, a
-  send boundary and a stronger wake. Until step 3 both paths exist.
+- The resume has one owner, and the Control Plane learns an instant, not what to say to whom.
+- **This is not a small change, and it is not clearly a simplification.** It removes the reconciliation between two
+  records and adds attempt states, a reservation shared by send and stop, and a wake with its own hold and retry.
+  Today the Control Plane sends and holds the Workspace in one place. Both paths exist for at least two releases.
+- A resume that cannot be confirmed is reported to the member instead of being tried again.
 - A resume that meets a busy session or a full Workspace quota is sent later instead of being lost.
 - `claude`'s hold of up to two hours on a still-pending booking disappears for new episodes.
-- The same weaknesses of a best-effort wake remain for `watch` timers with `wake`.
+- `watch` timers with `wake` keep today's best-effort wake.
 - Needs a live check on a real limit: that each of `claude`, `codex` Managed, `muse` and `agy` accepts input while
   it is at its limit, and that each leaves evidence decision 4 can read.
