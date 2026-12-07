@@ -31,18 +31,14 @@ func RunSubcommand(args []string) {
 		fmt.Fprintln(os.Stderr, "mcp-run: provider required (e.g. pagerduty)")
 		os.Exit(2)
 	}
-	provider, extra := args[0], args[1:]
-	provider, connID, hasID := strings.Cut(provider, ":")
-	if hasID && connID == "" {
-		fmt.Fprintf(os.Stderr, "mcp-run: empty connection id in %q\n", args[0])
+	provider, connID, err := parseMCPRunTarget(args[0])
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "mcp-run: %v\n", err)
 		os.Exit(2)
 	}
+	extra := args[1:]
 	switch provider {
 	case "pagerduty":
-		if hasID {
-			fmt.Fprintln(os.Stderr, "mcp-run: pagerduty has one connection and takes no id")
-			os.Exit(2)
-		}
 		runPagerDutyMCP(extra)
 	case "grafana":
 		runGrafanaMCP(connID, extra)
@@ -50,10 +46,26 @@ func RunSubcommand(args []string) {
 		runCloudWatchMCP(connID, extra)
 	case "aws":
 		runAWSMCP(connID, extra)
-	default:
-		fmt.Fprintf(os.Stderr, "mcp-run: unknown provider %q\n", provider)
-		os.Exit(2)
 	}
+}
+
+// parseMCPRunTarget splits `<provider>[:<connection id>]` and refuses what no provider can
+// serve: an unknown provider, an empty id, and an id for PagerDuty, which has one connection.
+func parseMCPRunTarget(arg string) (provider, connID string, err error) {
+	provider, connID, hasID := strings.Cut(arg, ":")
+	switch provider {
+	case "pagerduty":
+		if hasID {
+			return "", "", fmt.Errorf("pagerduty has one connection and takes no id")
+		}
+	case "grafana", "cloudwatch", "aws":
+		if hasID && connID == "" {
+			return "", "", fmt.Errorf("empty connection id in %q", arg)
+		}
+	default:
+		return "", "", fmt.Errorf("unknown provider %q", provider)
+	}
+	return provider, connID, nil
 }
 
 // runPagerDutyMCP execs `uvx pagerduty-mcp` with the stored API key injected as

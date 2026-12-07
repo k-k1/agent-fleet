@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -190,6 +191,63 @@ func TestNormalizeOpsLabel(t *testing.T) {
 	for _, in := range []string{"-a", "a-", "a_b", "a.b", "prod/stg", "abcdefghijklmnopqrstuvwxy"} {
 		if got, err := NormalizeOpsLabel(in); err == nil {
 			t.Errorf("%q accepted as %q", in, got)
+		}
+	}
+}
+
+// A replace that takes another connection's label is refused like an add, and removing a
+// connection from the middle or the front of three keeps the others in order.
+func TestOpsConnsReplaceLabelAndRemoveOfThree(t *testing.T) {
+	d := &Data{}
+	var ids []string
+	for _, l := range []string{"prod", "stg", "dev"} {
+		c, err := d.PutAWSConn(AWSConn{OpsConnMeta: OpsConnMeta{Label: l}, AWSProfileRef: AWSProfileRef{Profile: l}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, c.ID)
+	}
+	if _, err := d.PutAWSConn(AWSConn{OpsConnMeta: OpsConnMeta{ID: ids[1], Label: "PROD"}}); !errors.Is(err, ErrOpsLabelTaken) {
+		t.Fatalf("replace onto another connection's label: %v", err)
+	}
+	if got := d.AWSConns(); got[1].Label != "stg" || got[1].Profile != "stg" {
+		t.Fatalf("a refused replace changed the connection: %+v", got[1])
+	}
+
+	if !d.RemoveAWSConn(ids[1]) {
+		t.Fatal("did not remove the middle connection")
+	}
+	if got := d.AWSConns(); len(got) != 2 || got[0].ID != ids[0] || got[1].ID != ids[2] || d.AWS.ID != ids[0] || len(d.AWSMore) != 1 {
+		t.Fatalf("after removing the middle: %+v", got)
+	}
+
+	if _, err := d.PutAWSConn(AWSConn{OpsConnMeta: OpsConnMeta{Label: "qa"}, AWSProfileRef: AWSProfileRef{Profile: "qa"}}); err != nil {
+		t.Fatal(err)
+	}
+	if !d.RemoveAWSConn(ids[0]) {
+		t.Fatal("did not remove the first connection")
+	}
+	got := d.AWSConns()
+	if len(got) != 2 || d.AWS.ID != ids[2] || len(d.AWSMore) != 1 || d.AWSMore[0].Label != "qa" || got[1].Label != "qa" {
+		t.Fatalf("after removing the first of three: first=%+v more=%+v", d.AWS, d.AWSMore)
+	}
+
+	// The list is a copy: changing it changes nothing stored.
+	got[0].Profile, got[1].Profile = "changed", "changed"
+	if d.AWS.Profile != "dev" || d.AWSMore[0].Profile != "qa" {
+		t.Fatalf("the listed copy aliases the store: %+v / %+v", d.AWS, d.AWSMore)
+	}
+}
+
+func TestValidOpsConnID(t *testing.T) {
+	for _, id := range []string{"default", "0a1b2c3d", "a-b", "a", strings.Repeat("a", 32)} {
+		if !ValidOpsConnID(id) {
+			t.Errorf("%q refused", id)
+		}
+	}
+	for _, id := range []string{"", "-a", "A", "a/b", "../x", "a.b", strings.Repeat("a", 33)} {
+		if ValidOpsConnID(id) {
+			t.Errorf("%q accepted", id)
 		}
 	}
 }
