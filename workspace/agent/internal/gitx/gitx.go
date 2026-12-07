@@ -12,6 +12,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
+	"time"
 )
 
 // gitEnv is added to every git the agent runs. GIT_OPTIONAL_LOCKS=0 keeps the background
@@ -78,11 +80,30 @@ func Combined(dir string, args ...string) (string, error) {
 // Stream runs git bound to ctx with stdout+stderr going to w as they are produced,
 // instead of being accumulated. For the long network ops whose output IS the progress
 // (clone), where buffering it all would both hide the progress and hold a large
-// repository's per-file lines in memory.
-func Stream(ctx context.Context, w io.Writer, dir string, args ...string) error {
+// repository's per-file lines in memory. env is appended to git's environment.
+//
+// git runs in a process group of its own, so that a cancel also stops what it started:
+// killed alone, git leaves a git-lfs downloading into the folder and holding the output open.
+func Stream(ctx context.Context, w io.Writer, dir string, env []string, args ...string) error {
 	cmd := CmdContext(ctx, dir, args...)
+	cmd.Env = append(cmd.Env, env...)
 	cmd.Stdout, cmd.Stderr = w, w
-	return cmd.Run()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	cmd.WaitDelay = 5 * time.Second
+	err := cmd.Run()
+	// Reported only when git itself succeeded and something it left behind still holds the
+	// output. Calling that a failure would delete a good clone.
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return nil
+	}
+	return err
 }
 
 // OK reports whether git exits 0 — for existence/state probes where the

@@ -193,6 +193,11 @@ export const repos = {
   "pj.job_cancel_confirm_svn": "ここまで取得した作業コピーは残ります。「更新（svn）」で続きから取得できます。",
   "pj.job_cancel_confirm_git": "ここまで取得した内容は破棄されます。クローンは途中から再開できないため、やり直しになります。",
   "pj.job_dismiss": "この記録を閉じる",
+  "pj.job_incomplete": "{name}: Git LFS の一部を取得できませんでした",
+  "pj.job_pointers": "クローンはできましたが、次の Git LFS ファイルは取得できず、ポインタのままです（{n} 件）:",
+  "pj.job_pointers_unknown": "クローンはできましたが、Git LFS ファイルを確認できませんでした。ポインタのままのものがあるかもしれません。",
+  "pj.job_pointers_more": "ほか {n} 件",
+  "pj.job_pointers_fix": "サーバー側で取得できるようになったら、フォルダ内で \"git lfs pull\" を実行してください。",
   "pj.job_kept": "途中まで取得したフォルダは残してあります。作り直すには削除してからもう一度クローンしてください。",
   "pj.job_kept_svn": "途中まで取得した作業コピーは残してあります。「更新（svn）」で続きから取得できます。",
   "pj.no_match": "「{q}」に一致するリポ・セッションはありません",
@@ -282,6 +287,7 @@ export const repos = {
 
   // === P5 リポジトリ（RepoPicker/NewRepoModal/CloneForm/DirPicker/Branch* ほか） ===
   "rp.clone_failed": "クローンに失敗: {err}",
+  "rp.clone_incomplete": "{name} をクローンしましたが、Git LFS の一部がポインタのままです。対象はリポジトリ一覧で確認できます。",
   "rp.managed_unsupported": "この環境はマネージドに未対応のため、ターミナル（CLI）で起動します",
   "rp.worktree_launch_failed": "ワークツリー起動に失敗: {err}",
   "rp.launch_failed": "起動に失敗: {err}",

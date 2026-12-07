@@ -281,3 +281,35 @@ func TestRepoJobSinkTailUnfinishedLine(t *testing.T) {
 		}
 	}
 }
+
+// A clone that kept its copy with Git LFS pointers is not a success: the row must name the
+// files and stay until it is dismissed, where a done job expires by itself.
+func TestRepoJobIncompleteStaysAndNamesPointers(t *testing.T) {
+	resetRepoJobs(t)
+	t.Setenv("HOME", t.TempDir())
+	dir := filepath.Join(gitx.ReposRoot(), "lfs")
+	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	job := startRepoJob("git", "lfs", dir, "https://example.invalid/x.git",
+		func(ctx context.Context, sink *repoJobSink) error {
+			return &gitx.LFSIncompleteError{Files: []string{"b.bin"}, Count: 1, Detail: "Object does not exist"}
+		})
+	got := waitRepoJob(t, job.ID)
+	if got.State != repoJobIncomplete || got.PointerCount != 1 || len(got.Pointers) != 1 || got.Pointers[0] != "b.bin" {
+		t.Fatalf("job = %+v", got)
+	}
+	if got.Error != "Object does not exist" || got.Kept {
+		t.Errorf("error = %q kept = %v, want git's reason and kept=false (kept means partial)", got.Error, got.Kept)
+	}
+
+	repoJobs.mu.Lock()
+	repoJobs.m[job.ID].job.EndedAt = time.Now().Add(-2 * repoJobDoneTTL).Format(time.RFC3339)
+	repoJobs.mu.Unlock()
+	if len(listRepoJobs()) != 1 {
+		t.Fatal("an incomplete job expired by itself")
+	}
+	if !dismissRepoJob(job.ID) || len(listRepoJobs()) != 0 {
+		t.Error("an incomplete job could not be dismissed")
+	}
+}

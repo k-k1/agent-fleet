@@ -23,7 +23,9 @@ export function RepoJobRow({ job }: { job: RepoJob }) {
     ? tr(svn ? "pj.checking_out" : "pj.cloning", { name: job.name })
     : job.state === "done"
       ? tr(svn ? "pj.checked_out" : "pj.cloned", { name: job.name })
-      : job.state === "canceled"
+      : job.state === "incomplete"
+        ? tr("pj.job_incomplete", { name: job.name })
+        : job.state === "canceled"
         ? tr("pj.job_canceled", { name: job.name })
         : job.state === "interrupted"
           ? tr("pj.job_interrupted", { name: job.name })
@@ -33,6 +35,10 @@ export function RepoJobRow({ job }: { job: RepoJob }) {
   // on a refresh, while a git clone cannot be resumed (its debris is already gone). Telling
   // both the same thing would give the wrong instruction.
   const kept = !running && job.state !== "done" && job.kept;
+
+  // The clone is usable but not whole, so the row says which files before anyone starts on it.
+  const pointers = job.pointers ?? [];
+  const morePointers = (job.pointerCount ?? 0) - pointers.length;
 
   // Cancelling asks for confirmation. An import is measured in tens of minutes to hours
   // (an 11.4GB working copy), and one mis-click starts all of it over. What is lost differs
@@ -73,6 +79,24 @@ export function RepoJobRow({ job }: { job: RepoJob }) {
           {job.items && job.progress ? " · " : ""}
           <span className="repo-job-line">{job.progress}</span>
         </div>
+      )}
+      {job.state === "incomplete" && (
+        <>
+          <div className="repo-job-hint">
+            {job.pointerCount
+              ? tr("pj.job_pointers", { n: String(job.pointerCount) })
+              : tr("pj.job_pointers_unknown")}
+          </div>
+          {pointers.length > 0 && (
+            <ul className="repo-job-pointers">
+              {pointers.map((p) => (
+                <li key={p}>{p}</li>
+              ))}
+              {morePointers > 0 && <li>{tr("pj.job_pointers_more", { n: String(morePointers) })}</li>}
+            </ul>
+          )}
+          <div className="repo-job-hint">{tr("pj.job_pointers_fix")}</div>
+        </>
       )}
       {!running && job.error && <div className="repo-job-error">{job.error}</div>}
       {kept && <div className="repo-job-hint">{tr(svn ? "pj.job_kept_svn" : "pj.job_kept")}</div>}

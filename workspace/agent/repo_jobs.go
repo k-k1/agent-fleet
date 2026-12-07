@@ -32,6 +32,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/svnx"
 	"net/http"
@@ -54,11 +55,12 @@ const (
 	repoJobFailed      = "failed"
 	repoJobCanceled    = "canceled"
 	repoJobInterrupted = "interrupted" // the agent restarted, taking the job with it (marker survived)
+	repoJobIncomplete  = "incomplete"  // the working copy is usable, but Git LFS files are still pointers
 )
 
 // repoJobDoneTTL is how long a successful job stays in the list. Success is announced by a
-// Console toast as well, so it can be short. Failed and interrupted jobs have no TTL — they
-// stay until the user dismisses them.
+// Console toast as well, so it can be short. Failed, interrupted and incomplete jobs have no
+// TTL — they stay until the user dismisses them.
 const repoJobDoneTTL = 10 * time.Minute
 
 // repoJobTimeout caps the whole job. Killing at 30 minutes and deleting the working copy was
@@ -90,10 +92,14 @@ type RepoJob struct {
 	Progress string `json:"progress,omitempty"`
 	Items    int    `json:"items,omitempty"`
 
-	Error     string `json:"error,omitempty"`
-	Kept      bool   `json:"kept,omitempty"` // failed, but the working copy was kept (resumable)
-	StartedAt string `json:"startedAt"`
-	EndedAt   string `json:"endedAt,omitempty"`
+	Error string `json:"error,omitempty"`
+	Kept  bool   `json:"kept,omitempty"` // failed, but the working copy was kept (resumable)
+	// Pointers names the Git LFS files an incomplete clone left as pointers (capped);
+	// PointerCount is how many there are, 0 when they could not be listed.
+	Pointers     []string `json:"pointers,omitempty"`
+	PointerCount int      `json:"pointerCount,omitempty"`
+	StartedAt    string   `json:"startedAt"`
+	EndedAt      string   `json:"endedAt,omitempty"`
 }
 
 // repoJobEntry is one registry entry: the outward RepoJob plus cancel and mutable progress.
@@ -408,17 +414,22 @@ func finishRepoJob(id string, err error) {
 	}
 	name, dir := e.job.Name, e.job.Path
 	canceled := e.job.State == repoJobCanceled
+	var incomplete *gitx.LFSIncompleteError
 	switch {
 	case err == nil:
 		e.job.State = repoJobDone
 		e.job.Error = ""
 	case canceled:
 		e.job.Error = err.Error()
+	case errors.As(err, &incomplete):
+		e.job.State = repoJobIncomplete
+		e.job.Error = incomplete.Detail
+		e.job.Pointers, e.job.PointerCount = incomplete.Files, incomplete.Count
 	default:
 		e.job.State = repoJobFailed
 		e.job.Error = err.Error()
 	}
-	if e.job.State != repoJobDone {
+	if e.job.State != repoJobDone && e.job.State != repoJobIncomplete {
 		e.job.Kept = gitx.IsGitRepo(dir) || svnx.IsRepo(dir)
 	}
 	repoJobs.mu.Unlock()

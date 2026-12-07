@@ -278,6 +278,22 @@ describe("StartModal — uncloned team repositories", () => {
     expect(cloneRepo).toHaveBeenCalledWith({ remote_url: "https://github.com/acme/docs.git", branch: "", name: "" }, expect.any(Function));
   });
 
+  it.each([
+    ["a complete clone", false, 1],
+    ["a clone with Git LFS pointers left", true, 0],
+  ])("hands %s to the launch only when it is whole", async (_name, incomplete, picks) => {
+    apiGet.mockImplementation(async (path: string) => (path === "api/connections" ? { github: { connected: true } } : []));
+    await team(["acme/docs"]);
+    await remount();
+    cloneRepo.mockImplementation(async () => {
+      useReposStore.setState({ repos: [{ name: "docs", branch: "main" }] });
+      return { ok: true, name: "docs", incomplete };
+    });
+    await click(rowFor("acme/docs"));
+    expect(cloneRepo).toHaveBeenCalledTimes(1);
+    expect(onPickRepo).toHaveBeenCalledTimes(picks);
+  });
+
   it("offers no shortcut when both providers are connected (the host would be a guess)", async () => {
     apiGet.mockImplementation(async (path: string) => (path === "api/connections" ? { github: { connected: true }, bitbucket: { connected: true } } : []));
     await team(["acme/docs"]);

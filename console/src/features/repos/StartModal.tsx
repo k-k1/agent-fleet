@@ -190,7 +190,9 @@ export function StartModal({ kinds, access, claudeExpired, settling, draft, onLa
     setBusy(true);
     const res = await cloneRepo({ remote_url: url, branch, name: "" }, toast);
     setBusy(false);
-    if (!res.ok) return; // stay here; the toast said why
+    // Stay here: the toast said why. An incomplete clone is not opened for a launch either;
+    // the copy is now listed, so starting on it is the user's own pick.
+    if (!res.ok || res.incomplete) return;
     const repo = useReposStore.getState().repos.find((r) => r.name === res.name);
     if (repo) {
       setStage("place"); // the hub stays mounted below the launch stage — leave it reset
