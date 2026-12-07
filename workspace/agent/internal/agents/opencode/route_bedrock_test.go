@@ -16,6 +16,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -627,9 +628,10 @@ func TestBedrockRouteModelsNeverStallTheList(t *testing.T) {
 	}
 }
 
-// The kind catalog warms the menu: reading the usable routes (which the Console does when it
-// loads) starts the listing, so the launch dialog's one fetch finds it done.
-func TestUsableRoutesWarmTheBedrockMenu(t *testing.T) {
+// The kind catalog warms the menu for a bedrock route it lists, so the launch dialog's first
+// fetch finds it done. Reading the usable routes does not: the catalog reads them before the
+// policy filter, and the create path reads them too.
+func TestWarmRoutesFillsTheBedrockMenu(t *testing.T) {
 	isolatedHome(t)
 	calls := 0
 	prev := listBedrockModels
@@ -637,22 +639,62 @@ func TestUsableRoutesWarmTheBedrockMenu(t *testing.T) {
 	resetRouteModels(func() ([]string, error) { calls++; return []string{bedrockID}, nil })
 	g := &fakeGateway{holdsNone: true}
 	withGateway(t, g)
-	if u := (agentImpl{}).UsableRoutes(); slices.Contains(u, RouteBedrock) {
-		t.Fatalf("no marked profile, but usable: %v", u)
+	warm := func(listed []string) int {
+		(agentImpl{}).WarmRoutes(listed)
+		settleRouteModels()
+		return calls
 	}
-	settleRouteModels()
-	if calls != 0 {
-		t.Fatalf("listed %d times with no marked profile", calls)
+	if n := warm([]string{RouteBedrock}); n != 0 {
+		t.Fatalf("listed %d times with no marked profile", n)
 	}
 	g.holdsNone = false
 	if u := (agentImpl{}).UsableRoutes(); !slices.Contains(u, RouteBedrock) {
 		t.Fatalf("marked profile, but not usable: %v", u)
 	}
 	settleRouteModels()
-	if calls != 1 {
-		t.Fatalf("warmed %d times, want 1", calls)
+	if calls != 0 {
+		t.Fatalf("reading the usable routes listed %d times", calls)
+	}
+	if n := warm(nil); n != 0 {
+		t.Fatalf("listed %d times for a route the catalog does not list", n)
+	}
+	g.noLoopback = true
+	if n := warm([]string{RouteBedrock}); n != 0 {
+		t.Fatalf("listed %d times with no loopback listener", n)
+	}
+	g.noLoopback = false
+	if n := warm([]string{RouteBedrock}); n != 1 {
+		t.Fatalf("warmed %d times, want 1", n)
 	}
 	if got := BedrockRouteModels(); !slices.Equal(got, []string{bedrockID}) || calls != 1 {
 		t.Fatalf("menu = %v after %d listings", got, calls)
+	}
+}
+
+// Under a policy that forbids bedrock the model list runs no Bedrock listing and offers none of
+// its models, whatever an earlier policy left cached.
+func TestBedrockRouteModelsFollowThePolicy(t *testing.T) {
+	isolatedHome(t)
+	calls := 0
+	prev := listBedrockModels
+	t.Cleanup(func() { resetRouteModels(prev) })
+	resetRouteModels(func() ([]string, error) { calls++; return []string{bedrockID}, nil })
+	withGateway(t, &fakeGateway{})
+
+	useIsolationPolicy(t, anthropicOnly)
+	if got := BedrockRouteModels(); got != nil {
+		t.Fatalf("forbidden, but offered %v", got)
+	}
+	settleRouteModels()
+	if calls != 0 {
+		t.Fatalf("listed %d times for a forbidden route", calls)
+	}
+	useIsolationPolicy(t, routepolicy.Policy{Revision: 3, Restricted: true, Allowed: []string{RouteBedrock}})
+	if got := BedrockRouteModels(); !slices.Equal(got, []string{bedrockID}) || calls != 1 {
+		t.Fatalf("allowed: menu = %v after %d listings", got, calls)
+	}
+	useIsolationPolicy(t, anthropicOnly)
+	if got := BedrockRouteModels(); got != nil {
+		t.Fatalf("forbidden again, but offered the cached %v", got)
 	}
 }

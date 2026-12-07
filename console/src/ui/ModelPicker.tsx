@@ -7,7 +7,7 @@
 import { useEffect, useMemo } from "react";
 import { useT } from "../lib/i18n/index.ts";
 import { Icon } from "./Icon.tsx";
-import { useModelOptions, useHiddenModel, useModelCatalogSettled, modelCatalogReason, useModelInfos, modelIsRetiring, requiresConcreteModel } from "../lib/agentModels.ts";
+import { useRouteModelOptions, useHiddenModel, useModelCatalogSettled, modelCatalogReason, useModelInfos, modelIsRetiring, requiresConcreteModel } from "../lib/agentModels.ts";
 import { useEffortOptions } from "../lib/agentModels.ts";
 import type { ModelOption } from "../lib/agentModels.ts";
 import { ModelCombo } from "./ModelCombo.tsx";
@@ -26,7 +26,7 @@ interface ModelPickerProps {
 
 export function ModelPicker({ kind, model, onChange, filter }: ModelPickerProps) {
   const tr = useT();
-  const fetched = useModelOptions(kind);
+  const { options: fetched, awaiting } = useRouteModelOptions(kind, filter);
   const options = useMemo(() => (fetched && filter ? fetched.filter(([v]) => filter(v)) : fetched), [fetched, filter]);
   // claude's registered full ids: asked for whenever there is one, not only once one is chosen,
   // because the retiring mark on the <option> is there to warn BEFORE the pick.
@@ -65,7 +65,8 @@ export function ModelPicker({ kind, model, onChange, filter }: ModelPickerProps)
     // between a picker worth waiting for and one that looks broken; it is also what keeps the
     // note below from flashing on every open (useModelCatalogSettled).
     // A kind with no default model has no empty entry, so one real model is not "only the default".
-    const onlyDefault = settled && (requiresConcreteModel(kind) ? !(dynamicOptions ?? []).some(([v]) => v) : (dynamicOptions?.length ?? 0) <= 1);
+    const loading = !settled || awaiting;
+    const onlyDefault = !loading && (requiresConcreteModel(kind) ? !(dynamicOptions ?? []).some(([v]) => v) : (dynamicOptions?.length ?? 0) <= 1);
     // What emptied it. "hidden" / "route" are what the Agent reported (agent_models.go's
     // emptyReason) and are facts about this workspace's own settings; "unreachable" is this
     // side's own — the request never landed, which is the ordinary state for the first
@@ -88,7 +89,7 @@ export function ModelPicker({ kind, model, onChange, filter }: ModelPickerProps)
       <div className="model-picker-dynamic">
         <ModelCombo kind={kind} options={dynamicOptions ?? []} value={model} onChange={onChange} />
         <ModelInfoLine kind={kind} model={model} />
-        {!settled && (
+        {loading && (
           <span className="ui-field-hint model-picker-loading">
             <Icon name="loading" spin /> {tr("ui.model_loading")}
           </span>

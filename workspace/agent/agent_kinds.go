@@ -164,6 +164,10 @@ func buildKindCatalog(live bool) kindCatalogWire {
 			if hiding {
 				e.Routes, e.FixedRoutes = hide.Filter(e.Routes), hide.Filter(e.FixedRoutes)
 			}
+			// After the filtering: a hidden or switched-off route costs no preparation.
+			if rw, ok := sessionx.AgentOf(k).(agents.RouteWarmer); ok {
+				warmRoutes(k, rw, e.Routes)
+			}
 			if rs, ok := chatRoutes[k]; ok {
 				offered := !hiding || !hide.HidesKind(rs)
 				e.Chat = &offered
@@ -227,6 +231,10 @@ func kindRoutesOf(kind string) []string {
 	}
 	return append(out, agents.FixedRoutesOf(a)...)
 }
+
+// warmRoutes is the call to agents.RouteWarmer; a seam so tests can see which routes the catalog
+// asked a kind to prepare.
+var warmRoutes = func(_ string, w agents.RouteWarmer, listed []string) { w.WarmRoutes(listed) }
 
 // usableRoutesBudget bounds how long the catalog waits for the kinds' UsableRoutes. Some read a
 // cached CLI probe that is cold right after the Agent starts (cursor, kiro: seconds); the catalog

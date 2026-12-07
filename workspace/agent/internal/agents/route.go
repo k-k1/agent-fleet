@@ -173,6 +173,14 @@ type RouteOfferer interface {
 	OfferedRoutes() []string
 }
 
+// RouteWarmer is an optional capability of a RouteAdapter: a route whose model menu is slow to
+// build prepares it ahead of the launch dialog. The live kind catalog calls it with the offered
+// routes it lists for the member, after the credential policy and the member's switches, so
+// nothing is prepared for a route they cannot choose. It must not block.
+type RouteWarmer interface {
+	WarmRoutes(listed []string)
+}
+
 // RouteChecker is the live half of the validation (ADR 0128 decision 12), an optional
 // capability of a RouteAdapter. It runs after the wake, before anything starts, and again at a
 // fork: what the static list cannot know. The model has already been resolved against the
