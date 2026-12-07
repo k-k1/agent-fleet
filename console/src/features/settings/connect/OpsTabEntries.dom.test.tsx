@@ -1,0 +1,163 @@
+// Several connections per ops tool (#5778): the card lists every connection with its own
+// Disconnect, adds another through the entries API (labelling the existing one first when it has
+// no label), and keeps the one-connection card for an Agent that predates the list.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+
+let conns: Record<string, unknown> = {};
+const calls: { method: string; path: string; body?: unknown }[] = [];
+
+vi.mock("../../../core/api/client.ts", () => ({
+  api: vi.fn(async (path: string) => {
+    if (path === "api/connections") return conns;
+    if (path === "api/ssm/profiles") return [];
+    return {};
+  }),
+  apiJSON: vi.fn(async (path: string, method: string, body?: unknown) => {
+    calls.push({ method, path, body });
+    return { connected: true };
+  }),
+  errText: (e: { message?: string } | undefined) => e?.message ?? "",
+  raw: vi.fn(async (path: string, opts?: RequestInit) => {
+    calls.push({ method: opts?.method ?? "GET", path });
+    return { ok: true, status: 200 };
+  }),
+  getTenant: () => "",
+  setTenant: () => {},
+}));
+vi.mock("../../../core/store/workspace.ts", () => ({
+  useWorkspaceStore: (sel: (s: unknown) => unknown) => sel({ state: "running", start: async () => {} }),
+  wsStartBusy: () => false,
+}));
+vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
+vi.mock("../../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => async () => true }));
+
+const { OpsTab } = await import("./OpsTab.tsx");
+const { resetConnectionsCache } = await import("../parts/useConnections.ts");
+
+let root: Root | null = null;
+let host: HTMLDivElement;
+
+beforeEach(() => {
+  calls.length = 0;
+  resetConnectionsCache();
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  root = null;
+  host.remove();
+});
+
+async function render(): Promise<void> {
+  await act(async () => root!.render(<OpsTab />));
+  await act(async () => {});
+}
+
+async function type(el: HTMLInputElement, value: string): Promise<void> {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+const card = (id: string): HTMLElement => {
+  const el = host.querySelector<HTMLElement>(`[data-settings-target="${id}"]`);
+  if (!el) throw new Error(`no ${id} card`);
+  return el;
+};
+const button = (scope: HTMLElement, re: RegExp) =>
+  Array.from(scope.querySelectorAll<HTMLButtonElement>("button")).find((b) => re.test(b.textContent ?? ""));
+
+describe("OpsTab several connections", () => {
+  it("lists every connection and disconnects one by its id", async () => {
+    conns = {
+      grafana: {
+        connected: true,
+        url: "https://prod.example.test",
+        connections: [
+          { id: "default", label: "prod", url: "https://prod.example.test" },
+          { id: "0a1b2c3d", label: "stg", url: "https://stg.example.test" },
+        ],
+      },
+    };
+    await render();
+    const rows = card("grafana").querySelectorAll<HTMLElement>(".ops-conn");
+    expect(Array.from(rows).map((r) => r.querySelector(".ops-conn-label")?.textContent)).toEqual(["prod", "stg"]);
+    expect(rows[1].textContent).toContain("https://stg.example.test");
+    await act(async () => button(rows[1], /disconnect|切断/i)!.click());
+    await act(async () => {});
+    expect(calls).toContainEqual({ method: "DELETE", path: "api/connections/grafana/entries/0a1b2c3d" });
+    expect(calls.some((c) => c.path === "api/connections/grafana")).toBe(false);
+  });
+
+  it("labels an unlabelled connection before adding another", async () => {
+    conns = {
+      grafana: { connected: true, url: "https://prod.example.test", connections: [{ id: "default", label: "", url: "https://prod.example.test" }] },
+    };
+    await render();
+    const g = card("grafana");
+    expect(g.querySelector("input")).toBeNull(); // the form stays shut until asked for
+    await act(async () => button(g, /add another|別の接続を追加/i)!.click());
+    const inputs = () => Array.from(g.querySelectorAll<HTMLInputElement>("input"));
+    // existing label, new label, URL, token
+    expect(inputs()).toHaveLength(4);
+    await type(inputs()[2], "https://stg.example.test");
+    await type(inputs()[3], "tok");
+    const add = () => button(g, /^(add|追加)$/i)!;
+    await type(inputs()[1], "stg");
+    expect(add().disabled).toBe(true); // the existing one still has no label
+    await type(inputs()[0], "prod");
+    expect(add().disabled).toBe(false);
+    await act(async () => add().click());
+    expect(calls).toEqual([
+      { method: "PUT", path: "api/connections/grafana/entries/default", body: { label: "prod" } },
+      { method: "POST", path: "api/connections/grafana/entries", body: { url: "https://stg.example.test", token: "tok", label: "stg" } },
+    ]);
+  });
+
+  it("connects the first connection through the card's own PUT", async () => {
+    conns = { grafana: { connected: false, connections: [] } };
+    await render();
+    const g = card("grafana");
+    expect(button(g, /add another|別の接続を追加/i)).toBeUndefined();
+    const inputs = Array.from(g.querySelectorAll<HTMLInputElement>("input"));
+    expect(inputs).toHaveLength(2); // no label for the only connection
+    await type(inputs[0], "https://prod.example.test");
+    await type(inputs[1], "tok");
+    await act(async () => button(g, /^(connect|接続)$/i)!.click());
+    expect(calls).toEqual([{ method: "PUT", path: "api/connections/grafana", body: { url: "https://prod.example.test", token: "tok" } }]);
+  });
+
+  it("keeps the one-connection card for an Agent without the connections list", async () => {
+    conns = { cloudwatch: { connected: true, profile: "ops", region: "us-east-1", sso: true } };
+    await render();
+    const cw = card("cloudwatch");
+    expect(cw.querySelectorAll(".ops-conn")).toHaveLength(1);
+    expect(button(cw, /add another|別の接続を追加/i)).toBeUndefined();
+    await act(async () => button(cw, /disconnect|切断/i)!.click());
+    await act(async () => {});
+    expect(calls).toContainEqual({ method: "DELETE", path: "api/connections/cloudwatch" });
+  });
+
+  it("names each SSO connection's own login file", async () => {
+    conns = {
+      aws: {
+        connected: true,
+        profile: "prod",
+        connections: [
+          { id: "default", label: "prod", profile: "prod", sso: true, endpoint: "us-east-1", write: false },
+          { id: "0a1b2c3d", label: "stg", profile: "stg", sso: true, endpoint: "us-east-1", write: true },
+        ],
+      },
+    };
+    await render();
+    const titles = Array.from(card("aws").querySelectorAll<HTMLElement>(".ops-conn span[title]")).map((e) => e.title);
+    expect(titles[0]).toContain("~/.aws/af-ops/aws.config");
+    expect(titles[1]).toContain("~/.aws/af-ops/conn/aws-0a1b2c3d.config");
+  });
+});

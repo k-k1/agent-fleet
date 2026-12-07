@@ -784,7 +784,8 @@ const SCENES = [
     settle: 4000,
   },
   {
-    // Settings › Ops & monitoring: PagerDuty, Grafana and CloudWatch connected, AWS not yet.
+    // Settings › Ops & monitoring: PagerDuty, two Grafana connections and CloudWatch connected,
+    // AWS not yet.
     name: "ops-settings",
     guide: true,
     stubEnv: { SHOT_OPS: "1" },

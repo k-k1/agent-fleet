@@ -29,11 +29,24 @@ export type GitHostConn = ProviderConn & {
 /** PagerDuty: `host` is set only for the EU override. */
 export type PagerDutyConn = ProviderConn & { host?: string };
 
-/** CloudWatch (awsProfileStatus): the profile name, plus `region` / `sso` when set. */
-export type CloudWatchConn = ProviderConn & { profile?: string; region?: string; sso?: boolean };
+/** One of several connections of a tool (#5778): a stable non-secret id and the member's label
+ *  ("" for the only connection of a tool). The first one is the one the top-level fields describe. */
+export type OpsConnMeta = { id: string; label?: string };
 
+/** Grafana's own fields: the instance URL. */
+export type GrafanaFields = { url?: string };
+/** CloudWatch (awsProfileStatus): the profile name, plus `region` / `sso` when set. */
+export type AwsProfileFields = { profile?: string; region?: string; sso?: boolean };
 /** Agent Toolkit for AWS: the CloudWatch fields plus the endpoint region and the write opt-in. */
-export type AwsMcpConn = CloudWatchConn & { endpoint?: string; write?: boolean };
+export type AwsMcpFields = AwsProfileFields & { endpoint?: string; write?: boolean };
+
+/** A tool's GET /connections entry: the first connection's fields at the top, and every
+ *  connection in `connections`. An Agent from before #5778 sends no `connections`. */
+type OpsToolConn<F> = ProviderConn & F & { connections?: (OpsConnMeta & F)[] };
+
+export type GrafanaConn = OpsToolConn<GrafanaFields>;
+export type CloudWatchConn = OpsToolConn<AwsProfileFields>;
+export type AwsMcpConn = OpsToolConn<AwsMcpFields>;
 
 export const getConnections = (): Promise<Reply<ConnectionsStatus>> => api("api/connections");
 
@@ -194,6 +207,23 @@ export const putCloudWatch = (body: AwsProfileBody): Promise<Reply<OpsConnReply>
   apiJSON("api/connections/cloudwatch", "PUT", body);
 export const putAwsMcp = (body: AwsMcpPut): Promise<Reply<OpsConnReply>> =>
   apiJSON("api/connections/aws", "PUT", body);
+
+// One connection of a tool that can hold several (#5778). The card PUTs above edit the first
+// one and the DELETEs remove them all; these address one by id. A body without a label is
+// refused once the tool would hold two, and a relabel sends the label alone (the Agent keeps
+// the rest, SSO meta included).
+export type OpsTool = "grafana" | "cloudwatch" | "aws";
+export type OpsEntryReply = OpsConnReply & { id?: string };
+export type OpsEntryBody = GrafanaPut | AwsProfileBody | AwsMcpPut;
+
+export const addOpsEntry = (
+  tool: OpsTool,
+  body: OpsEntryBody & { label: string },
+): Promise<Reply<OpsEntryReply>> => apiJSON(`api/connections/${tool}/entries`, "POST", body);
+export const relabelOpsEntry = (tool: OpsTool, id: string, label: string): Promise<Reply<OpsEntryReply>> =>
+  apiJSON(`api/connections/${tool}/entries/${encodeURIComponent(id)}`, "PUT", { label });
+export const deleteOpsEntry = (tool: OpsTool, id: string): Promise<Response> =>
+  raw(`api/connections/${tool}/entries/${encodeURIComponent(id)}`, { method: "DELETE" });
 
 export const deletePagerDuty = (): Promise<Response> => raw("api/connections/pagerduty", { method: "DELETE" });
 export const deleteGrafana = (): Promise<Response> => raw("api/connections/grafana", { method: "DELETE" });
