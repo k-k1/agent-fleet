@@ -63,8 +63,8 @@ func TestHandleChatSendSource(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(c.Messages) == 0 || c.Messages[0].Role != "user" || c.Messages[0].Source != "" {
-				t.Fatalf("%s source=%q: messages = %+v, want a user turn with no source", name, source, c.Messages)
+			if len(c.Messages) != 2 || c.Messages[0].Role != "user" || c.Messages[0].Source != "" || c.Messages[1].Role != "assistant" {
+				t.Fatalf("%s source=%q: messages = %+v, want a user turn with no source and a reply", name, source, c.Messages)
 			}
 		}
 	}
