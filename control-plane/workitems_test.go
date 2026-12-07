@@ -1201,3 +1201,12 @@ func TestWorkItemsOlderFailureAfterNewerSuccess(t *testing.T) {
 		t.Errorf("q2 did not take its own failure: %+v", got2)
 	}
 }
+
+// The work-item board dates a card, and orders a row against a session link, by these four
+// stamps (ADR 0143 decisions 1 and 6). Four different values, so a swapped pair fails.
+func TestWorkItemDTOCarriesRowStamps(t *testing.T) {
+	d := workItemToDTO(store.WorkItem{FetchedAt: "f", ObservedAt: "o", ChecksAt: "c", MergeableAt: "m"})
+	if d.FetchedAt != "f" || d.ObservedAt != "o" || d.ChecksAt != "c" || d.MergeableAt != "m" {
+		t.Fatalf("stamps = %q %q %q %q", d.FetchedAt, d.ObservedAt, d.ChecksAt, d.MergeableAt)
+	}
+}

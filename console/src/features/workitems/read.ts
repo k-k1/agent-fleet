@@ -49,6 +49,13 @@ export interface WorkItem {
    * rows depend on it (the scope is recorded per connection, #2709); absent or false when the
    * scope is unknown or an older CP or Agent sent the row. */
   canComment?: boolean;
+  /** When the list refresh that wrote the row finished; absent on a tracker search result. */
+  fetchedAt?: string;
+  /** When the provider was asked for `state`, `checks` and `mergeable` (RFC3339); absent on a row
+   * cached before the stamps existed. A pull request panel's live read moves them apart. */
+  observedAt?: string;
+  checksAt?: string;
+  mergeableAt?: string;
 }
 
 export interface WorkItemQuery {
@@ -157,6 +164,10 @@ function normalizeItem(raw: unknown): WorkItem {
     mergeable: oneOf(r.mergeable, MERGEABLE),
     // Strictly `true`: anything else (absent, null, "true") reads as "not granted".
     canComment: r.canComment === true,
+    fetchedAt: str(r.fetchedAt),
+    observedAt: str(r.observedAt),
+    checksAt: str(r.checksAt),
+    mergeableAt: str(r.mergeableAt),
   };
 }
 
