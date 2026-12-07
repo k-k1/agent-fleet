@@ -290,6 +290,47 @@ describe("OpsTab several connections", () => {
     return inputs;
   }
 
+  // The label is stored, a GET from before it lands, and the add is then refused: nothing
+  // answers with a list after the label, so a GET from before it must not put it back.
+  it("keeps a stored label when a GET from before it lands and the add is refused", async () => {
+    conns = oneUnlabelled();
+    await render();
+    const stale = deferred<void>();
+    connsGate = stale.promise;
+    await act(async () => root!.unmount());
+    root = createRoot(host);
+    await render(); // reopening asks again; that GET reads the unlabelled connection
+    const labelled = { connected: true, url: "https://prod.example.test", connections: [{ id: "default", label: "prod", url: "https://prod.example.test" }] };
+    const put = deferred<unknown>();
+    const post = deferred<unknown>();
+    answer = (path, method) => (method === "PUT" ? put.promise : post.promise);
+    const g = card("grafana");
+    await openAdd(g, "prod", "stg");
+    await act(async () => button(g, /^(add|追加)$/i)!.click());
+    connsGate = new Promise(() => {}); // later GETs never answer
+    conns = { grafana: labelled };
+    await act(async () => put.resolve(labelled));
+    await act(async () => stale.resolve());
+    await act(async () => post.resolve({ error: { code: "conn_bad_url", message: "bad URL" } }));
+    await act(async () => {});
+    expect(Array.from(g.querySelectorAll(".ops-conn-label")).map((e) => e.textContent)).toEqual(["prod"]);
+    expect(g.querySelectorAll("input")).toHaveLength(3); // the existing label is not asked again
+  });
+
+  it("does not send the add when the workspace went away during the label", async () => {
+    conns = oneUnlabelled();
+    await render();
+    const put = deferred<unknown>();
+    answer = (path, method) => (method === "PUT" ? put.promise : Promise.resolve({ connected: true }));
+    const g = card("grafana");
+    await openAdd(g, "prod", "stg");
+    await act(async () => button(g, /^(add|追加)$/i)!.click());
+    await act(async () => resetConnectionsCache());
+    await act(async () => put.resolve({ connected: true }));
+    await act(async () => {});
+    expect(calls.map((c) => c.method)).toEqual(["PUT"]);
+  });
+
   it("sends both requests of an add to the tenant it started in", async () => {
     conns = oneUnlabelled();
     tenant = "a";

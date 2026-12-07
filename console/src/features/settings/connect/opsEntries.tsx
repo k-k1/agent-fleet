@@ -169,6 +169,9 @@ export function useOpsEntries<F>(
           const res = await relabelOpsEntry(tool, entries[0].id, firstLabel.trim(), tenant);
           if (fail(res)) return false;
           note(res, w);
+          // The workspace went away (stopped, recreated) while the label was out: the add was
+          // meant for that one, so it is not sent to whatever runs now.
+          if (connectionsResetSeq() !== w.since) return false;
         }
         const res = await addOpsEntry(tool, { ...body, label: label.trim() }, tenant);
         if (fail(res)) return false;

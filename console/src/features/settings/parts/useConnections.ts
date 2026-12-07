@@ -140,12 +140,14 @@ export function useConnections() {
       .catch(() => false);
   }, [setConns]);
   // patch puts what a write answered for one entry into the snapshot at once, unless the snapshot
-  // was reset since the write began (`since`, from connectionsResetSeq) or holds nothing. The
-  // caller reloads right after: that reload takes a new generation, so no GET that started before
-  // the write can put the older state back.
+  // was reset since the write began (`since`, from connectionsResetSeq) or holds nothing. A patch
+  // counts as the newest answer: every GET that started before it can no longer publish, or one
+  // still out would put the state from before the write back (and an add's second request may
+  // never answer with a list to correct it).
   const patch = useCallback(
     (key: string, value: ProviderConn, since: number) => {
-      if (since !== resetSeq) return;
+      if (since !== resetSeq || !useConnectionsCache.getState().conns) return;
+      publishedSeq = ++reqSeq;
       useConnectionsCache.setState((s) => (s.conns ? { conns: { ...s.conns, [key]: value }, failed: false } : s));
     },
     [],
