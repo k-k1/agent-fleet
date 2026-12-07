@@ -1,6 +1,7 @@
 package mcpx
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -113,9 +114,10 @@ func TestOpsSyncKeepsANeededFileItCannotWrite(t *testing.T) {
 		t.Fatal(w, c)
 	}
 	b := filepath.Join(opsAWSLoginDir(), "aws-bbbb2222.config")
-	if err := os.Chmod(b, 0o400); err != nil {
+	if err := os.Chmod(opsAWSLoginDir(), 0o500); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = os.Chmod(opsAWSLoginDir(), 0o700) })
 	conns[1].Ref = sso("333333333333")
 	w, _ := SyncOpsAWSConfigs("aws", conns)
 	if len(w) != 1 || w["bbbb2222"] == nil {
@@ -123,5 +125,103 @@ func TestOpsSyncKeepsANeededFileItCannotWrite(t *testing.T) {
 	}
 	if got := readCfg(b); got != "222222222222" {
 		t.Fatalf("the file B needs = %q", got)
+	}
+}
+
+// A write that stops half way leaves the published file whole: a reader never sees it emptied.
+func TestOpsLoginFileIsReplacedWhole(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	withFileSSMConfig(t)
+	conns := []OpsAWSConn{{ID: "aaaa1111", Ref: sso("111111111111")}}
+	if w, c := SyncOpsAWSConfigs("aws", conns); w != nil || c != nil {
+		t.Fatal(w, c)
+	}
+	prev := deps.WriteSSMConfig
+	deps.WriteSSMConfig = func(path string, m session.SSMMeta) error {
+		_ = os.WriteFile(path, []byte("2222"), 0o600)
+		return errors.New("disk full")
+	}
+	conns[0].Ref = sso("222222222222")
+	w, _ := SyncOpsAWSConfigs("aws", conns)
+	deps.WriteSSMConfig = prev
+	if w["aaaa1111"] == nil {
+		t.Fatalf("write errors = %v", w)
+	}
+	if got := readCfg(opsAWSConfigPath("aws")); got != "111111111111" {
+		t.Fatalf("login file after a failed write = %q", got)
+	}
+	ents, _ := os.ReadDir(filepath.Dir(opsAWSConfigPath("aws")))
+	for _, e := range ents {
+		if strings.Contains(e.Name(), ".tmp-") {
+			t.Fatalf("temporary file left: %s", e.Name())
+		}
+	}
+}
+
+// A launch file that was damaged is written again by the next launch with the same settings.
+func TestOpsRunConfigIsRepaired(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	withFileSSMConfig(t)
+	run, err := writeOpsRunAWSConfig("aws", "aaaa1111", sso("111111111111"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(run, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	again, err := writeOpsRunAWSConfig("aws", "aaaa1111", sso("111111111111"))
+	if err != nil || again != run || readCfg(run) != "111111111111" {
+		t.Fatalf("relaunch = %s %v, content %q", again, err, readCfg(run))
+	}
+}
+
+// When the next connection moves to the front and its file there cannot be written, the file it
+// had keeps its account; the sync tells the failure for it.
+func TestOpsSyncKeepsTheOwnFileOfAConnectionThatCannotMove(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	withFileSSMConfig(t)
+	conns := []OpsAWSConn{{ID: "aaaa1111", Ref: sso("111111111111")}, {ID: "bbbb2222", Ref: sso("222222222222")}}
+	if w, c := SyncOpsAWSConfigs("aws", conns); w != nil || c != nil {
+		t.Fatal(w, c)
+	}
+	top := filepath.Dir(opsAWSConfigPath("aws"))
+	if err := os.Chmod(top, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(top, 0o700) })
+	w, _ := SyncOpsAWSConfigs("aws", conns[1:])
+	if len(w) != 1 || w["bbbb2222"] == nil {
+		t.Fatalf("write errors = %v", w)
+	}
+	if got := readCfg(filepath.Join(opsAWSLoginDir(), "aws-bbbb2222.config")); got != "222222222222" {
+		t.Fatalf("B's own file = %q", got)
+	}
+}
+
+// When the write fails but the folder can be changed, the front file, which still names the
+// removed connection's account, is removed.
+func TestOpsSyncRemovesTheFrontFileOfAMoveThatFailed(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	withFileSSMConfig(t)
+	conns := []OpsAWSConn{{ID: "aaaa1111", Ref: sso("111111111111")}, {ID: "bbbb2222", Ref: sso("222222222222")}}
+	if w, c := SyncOpsAWSConfigs("aws", conns); w != nil || c != nil {
+		t.Fatal(w, c)
+	}
+	prev := deps.WriteSSMConfig
+	deps.WriteSSMConfig = func(string, session.SSMMeta) error { return errors.New("disk full") }
+	w, _ := SyncOpsAWSConfigs("aws", conns[1:])
+	deps.WriteSSMConfig = prev
+	if w["bbbb2222"] == nil {
+		t.Fatalf("write errors = %v", w)
+	}
+	if _, err := os.Stat(opsAWSConfigPath("aws")); !os.IsNotExist(err) {
+		t.Fatalf("the front file of the removed connection is still there: %v", err)
+	}
+	if got := readCfg(filepath.Join(opsAWSLoginDir(), "aws-bbbb2222.config")); got != "222222222222" {
+		t.Fatalf("B's own file = %q", got)
 	}
 }

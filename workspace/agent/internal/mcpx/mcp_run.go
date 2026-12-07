@@ -9,7 +9,6 @@ import (
 	"syscall"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
 // mcp-run is the credential-injecting launcher for external ops MCP servers
@@ -235,20 +234,6 @@ func runCloudWatchMCP(connID string, extra []string) {
 // reused here, and by the other integrations too.
 func opsAWSConfigPath(id string) string {
 	return filepath.Join(homeDir(), ".aws", "af-ops", id+".config")
-}
-
-// WriteOpsAWSConfig (re)generates the durable ops aws config from the stored SSO
-// meta. Idempotent; called at connect time and at Agent start (SyncOpsAWSConfigs), so it
-// self-heals after a clean-home.
-func WriteOpsAWSConfig(id string, p secrets.AWSProfileRef) error {
-	return writeSSMConfig(opsAWSConfigPath(id), session.SSMMeta{
-		Profile:   p.Profile,
-		StartURL:  p.StartURL,
-		SSORegion: p.SSORegion,
-		AccountID: p.AccountID,
-		RoleName:  p.RoleName,
-		Region:    p.Region,
-	})
 }
 
 // AWS MCP (Agent Toolkit for AWS) — the server is AWS-operated and remote, reached

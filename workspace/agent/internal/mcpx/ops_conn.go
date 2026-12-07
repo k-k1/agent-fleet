@@ -1,6 +1,7 @@
 package mcpx
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -8,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
@@ -77,11 +77,11 @@ func ssmMetaOf(p secrets.AWSProfileRef) session.SSMMeta {
 }
 
 // writeOpsRunAWSConfig writes the aws config one launch of a connection reads, and returns its
-// path. The name carries the connection's id and a digest of the content, and a file of that
-// name is never rewritten with anything else: the login files change when connections are
-// edited or removed, and a launch reading one could pair its connection's flags (the AWS write
-// tools) with another account. It is written to a temporary name and renamed, so a launch never
-// reads half of one.
+// path. The name carries the connection's id and a digest of the content, so a launch never
+// shares its file with one that chose other settings: the login files change when connections
+// are edited or removed, and a launch reading one could pair its connection's flags (the AWS
+// write tools) with another account. The file is published whole on every launch
+// (publishSSMConfig), which also repairs one that was damaged.
 func writeOpsRunAWSConfig(tool, connID string, p secrets.AWSProfileRef) (string, error) {
 	if !secrets.ValidOpsConnID(connID) {
 		return "", fmt.Errorf("connection id %q cannot name a config file", connID)
@@ -94,19 +94,36 @@ func writeOpsRunAWSConfig(tool, connID string, p secrets.AWSProfileRef) (string,
 	sum := sha256.Sum256(b)
 	dir := filepath.Join(filepath.Dir(opsAWSConfigPath(tool)), "run")
 	path := filepath.Join(dir, tool+"-"+connID+"-"+hex.EncodeToString(sum[:8])+".config")
-	if _, err := os.Stat(path); err == nil {
-		return path, nil
+	return path, publishSSMConfig(path, m)
+}
+
+// publishSSMConfig puts the aws config for m at path in one step: it is written under a
+// temporary name in the same folder and renamed over path, so a reader (aws sso login, a
+// launch) sees the old file or the new one, never an emptied or half-written one, and a failed
+// write leaves the old file whole. A file that already holds the content is left as it is.
+func publishSSMConfig(path string, m session.SSMMeta) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
 	}
-	tmp := path + ".tmp-" + strconv.Itoa(os.Getpid())
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	_ = f.Close()
+	defer os.Remove(tmp)
 	if err := writeSSMConfig(tmp, m); err != nil {
-		_ = os.Remove(tmp)
-		return "", err
+		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return "", err
+	want, err := os.ReadFile(tmp)
+	if err != nil {
+		return err
 	}
-	return path, nil
+	if have, err := os.ReadFile(path); err == nil && bytes.Equal(have, want) {
+		return nil
+	}
+	return os.Rename(tmp, path)
 }
 
 // OpsAWSConn is one AWS-profile connection as SyncOpsAWSConfigs needs it.
@@ -122,8 +139,10 @@ type OpsAWSConn struct {
 // A login file no connection rides any more (removed, moved to another position, no longer
 // SSO-linked) is removed: left behind it would name an account the member no longer connects to
 // under the same profile name. That is the tool's own file in ~/.aws/af-ops and any of the
-// tool's files in opsAWSLoginDir; nothing else in ~/.aws/af-ops is touched. A file a connection
-// needs is never removed, also when it could not be rewritten.
+// tool's files in opsAWSLoginDir; nothing else in ~/.aws/af-ops is touched. When a connection's
+// file cannot be written, the file holding its last settings stays: the one at its place, or,
+// for a connection that has just moved to the front, the one it had in opsAWSLoginDir, while the
+// front file (another connection's account) is removed if it can be.
 //
 // writeErrs holds, by connection id, a login file that could not be written; cleanupErr a stale
 // one that could not be removed, which the next sync (at the latest the next Agent start) tries
@@ -136,15 +155,26 @@ func SyncOpsAWSConfigs(tool string, conns []OpsAWSConn) (writeErrs map[string]er
 		}
 		path, err := opsAWSLoginPath(tool, c.ID, i == 0)
 		if err == nil {
+			err = publishSSMConfig(path, ssmMetaOf(c.Ref))
+		}
+		if err == nil {
 			keep[path] = true
-			err = writeSSMConfig(path, ssmMetaOf(c.Ref))
+			continue
 		}
-		if err != nil {
-			if writeErrs == nil {
-				writeErrs = map[string]error{}
+		if writeErrs == nil {
+			writeErrs = map[string]error{}
+		}
+		writeErrs[c.ID] = err
+		// A connection that has a file in opsAWSLoginDir and now fails to write the front
+		// file has just moved to the front: that file still has its account, the front one
+		// another's. Otherwise the file at its place has its last settings, whole.
+		if own, err := opsAWSLoginPath(tool, c.ID, false); err == nil && own != path {
+			if _, err := os.Stat(own); err == nil {
+				keep[own] = true
+				continue
 			}
-			writeErrs[c.ID] = err
 		}
+		keep[path] = true
 	}
 	stale := []string{opsAWSConfigPath(tool)}
 	ents, err := os.ReadDir(opsAWSLoginDir())

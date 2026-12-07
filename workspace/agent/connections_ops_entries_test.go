@@ -21,6 +21,7 @@ func opsEntriesMux() *http.ServeMux {
 	mux.HandleFunc("DELETE /connections/cloudwatch/entries/{id}", cloudwatchEntries.handleDelete)
 	mux.HandleFunc("POST /connections/aws/entries", awsEntries.handleAdd)
 	mux.HandleFunc("PUT /connections/aws/entries/{id}", awsEntries.handlePut)
+	mux.HandleFunc("DELETE /connections/aws/entries/{id}", awsEntries.handleDelete)
 	return mux
 }
 
@@ -374,14 +375,16 @@ func TestOpsEntriesSaveDespiteOtherFiles(t *testing.T) {
 	opsCall(t, mux, "POST", "/connections/aws/entries", ssoBody("prod", "111111111111"), 200)
 	b := opsCall(t, mux, "POST", "/connections/aws/entries", ssoBody("stg", "222222222222"), 200)["id"].(string)
 	dir := filepath.Join(home, ".aws", "af-ops")
-	if err := os.WriteFile(filepath.Join(dir, "conn", "aws-0badf00d.config"), []byte("x"), 0o600); err != nil {
+	// A stale entry that cannot be removed: a folder with something in it.
+	if err := os.MkdirAll(filepath.Join(dir, "conn", "aws-0badf00d.config", "x"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(filepath.Join(dir, "conn"), 0o500); err != nil {
+	// The first connection's file cannot be rewritten.
+	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "conn"), 0o700) })
-	if err := os.Chmod(filepath.Join(dir, "aws.config"), 0o400); err != nil {
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if err := os.WriteFile(filepath.Join(dir, "aws.config"), []byte("tampered"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	opsCall(t, mux, "PUT", "/connections/aws/entries/"+b, ssoBody("stg", "333333333333"), 200)
@@ -390,5 +393,27 @@ func TestOpsEntriesSaveDespiteOtherFiles(t *testing.T) {
 	}
 	if s, _ := secrets.Load(); s.AWSConns()[1].AccountID != "333333333333" {
 		t.Fatalf("B was not saved: %+v", s.AWSConns())
+	}
+}
+
+// Removing the first connection while the front login file cannot be replaced still disconnects
+// it, and the next connection keeps the login file it had.
+func TestOpsEntriesDeleteFirstWhenTheFrontFileIsStuck(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	mux := opsEntriesMux()
+	a := opsCall(t, mux, "POST", "/connections/aws/entries", ssoBody("prod", "111111111111"), 200)["id"].(string)
+	b := opsCall(t, mux, "POST", "/connections/aws/entries", ssoBody("stg", "222222222222"), 200)["id"].(string)
+	dir := filepath.Join(home, ".aws", "af-ops")
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	opsCall(t, mux, "DELETE", "/connections/aws/entries/"+a, ``, 200)
+	if got := readOpsConfig(t, home, "conn/aws-"+b); !strings.Contains(got, "222222222222") {
+		t.Fatalf("B's login file = %q", got)
+	}
+	if s, _ := secrets.Load(); len(s.AWSConns()) != 1 || s.AWSConns()[0].ID != b {
+		t.Fatalf("left: %+v", s.AWSConns())
 	}
 }

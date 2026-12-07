@@ -48,3 +48,24 @@ func TestOpsAWSLoginPath(t *testing.T) {
 		}
 	}
 }
+
+func TestParseMCPRunTarget(t *testing.T) {
+	for arg, want := range map[string][2]string{
+		"pagerduty":          {"pagerduty", ""},
+		"grafana":            {"grafana", ""},
+		"grafana:0a1b2c3d":   {"grafana", "0a1b2c3d"},
+		"cloudwatch:default": {"cloudwatch", "default"},
+		"aws:0a1b2c3d":       {"aws", "0a1b2c3d"},
+	} {
+		p, id, err := parseMCPRunTarget(arg)
+		if err != nil || p != want[0] || id != want[1] {
+			t.Errorf("%q = %q, %q, %v; want %q, %q", arg, p, id, err, want[0], want[1])
+		}
+	}
+	// An empty id must not read as "the first connection".
+	for _, arg := range []string{"grafana:", "aws:", ":", ":x", "", "pagerduty:default", "pagerduty:", "zabbix", "zabbix:x"} {
+		if p, id, err := parseMCPRunTarget(arg); err == nil {
+			t.Errorf("%q accepted as %q, %q", arg, p, id)
+		}
+	}
+}
