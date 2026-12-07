@@ -67,7 +67,7 @@ Grafana, CloudWatch, and AWS can each hold several connections, for example one 
 2. Enter a **label** for the new connection (for example `stg`). If the existing connection has no label yet, the form asks for one for it too (for example `prod`).
 3. Fill in the rest as for the first connection and select "**Add**".
 
-- Each connection becomes an MCP server of its own, normally named after the tool and the label: `grafana-prod`, `grafana-stg`. Mention the environment or the label in your question so the model picks the right server. An assistant of yours set to one connection that has since been removed gets no connection of that tool, rather than another one.
+- Each connection becomes an MCP server of its own, normally named after the tool and the label: `grafana-prod`, `grafana-stg`. Mention the environment or the label in your question so the model picks the right server. An assistant of yours that picked one connection's own row gets no connection of that tool once that connection is removed, rather than another one.
 - With a single connection, the server keeps its plain name (`grafana`, `cloudwatch`, `aws`), so an existing connection keeps working unchanged.
 - A label is up to 24 lowercase letters, digits, and hyphens. To change one, disconnect that connection and add it again; an assistant of yours that picked that connection alone has to pick it again.
 - Each connection has its own "**Disconnect**". Disconnecting one leaves the others running.
@@ -88,7 +88,7 @@ Start a chat from "**New chat**" under Assistants and select "SRE Assistant".
 - It performs no writes (no incident ack/resolve, schedule changes, or AWS resource edits), offering only recovery steps.
 - Because the SRE Assistant is a built-in assistant, it cannot be edited. It gets every connection of every tool.
 
-To give an assistant you created only some connections, open its edit form and pick them under "**MCP servers (optional)**". A tool with several connections lists each of them, plus "**Every connection**", which also takes in connections you add later.
+To give an assistant you created only some connections, open its edit form and pick them under "**MCP servers (optional)**". A tool with several connections lists each of them, plus "**Every connection**", which also takes in connections you add later. While a tool has a single connection, its one row means every connection too: an assistant that picks it also gets the connections you add later. To keep an assistant on one connection, add the second connection first and pick that connection's own row.
 
 ## When a change takes effect
 

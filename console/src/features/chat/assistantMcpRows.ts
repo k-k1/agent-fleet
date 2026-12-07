@@ -6,40 +6,65 @@ import type { McpServer } from "../settings/mcp/mcpWire.ts";
 // Assistant holds `grafana`, and so may a member's assistant. So for such a tool the picker adds
 // an "every connection" row with the bare id ahead of the tool's connections.
 //
-// A pick of one connection outlives changes to the list. With that connection left alone the
-// registry lists the tool under its own id again, and SelectIntegrations still attaches the pick
-// to it alone. Shown as the tool's single row, ticking that row again would save the bare id and
-// widen the pick to every connection added later, so an assistant that came with such a pick
-// keeps the two rows apart: "every connection" (the bare id) and the connection itself. Until
-// the connection list has answered, that tool's row cannot be drawn either way and is held.
-// A pick whose connection the list no longer holds attaches nothing and is listed apart, so it
-// can be cleared.
+// A pick of one connection (`<tool>:<conn id>`) outlives changes to the list, and the registry
+// and the connection list are two requests that may each see another state. So every such pick
+// the assistant held when the form opened keeps a row of its own whenever the registry lists no
+// server under that id, whatever either request answered: ticking it again gives back the same
+// pick, and no row of the tool's bare id stands for it (with the pick's connection left alone,
+// the registry lists the tool under its bare id again, and saving that id would widen the pick
+// to every connection added later). A bare row beside such a pick is shown as "every
+// connection". A pick is called gone only when the connection list answered for its tool and
+// lacks it.
 
 const OPS_TOOL_NAMES: Record<string, string> = { grafana: "Grafana", cloudwatch: "CloudWatch", aws: "AWS" };
 
 export type McpPickRow =
-  /** one: a tool's only connection, picked by itself (its id is `<tool>:<conn id>`).
-   *  pending: the connection list has not answered and the assistant holds a pick of this tool. */
-  | { kind: "server"; server: McpServer; tool?: string; one?: boolean; pending?: boolean }
+  | { kind: "server"; server: McpServer; tool?: string }
   | { kind: "all"; tool: string; name: string }
+  /** A pick of one connection the registry lists no server for. */
+  | { kind: "one"; id: string; tool: string; name: string }
   | { kind: "gone"; id: string; name: string };
 
-/** Each ops tool's connection ids, from GET /connections (a tool is absent when its list is
- *  unknown); null while the request is out. */
-export type OpsConnIds = Record<string, string[]> | null;
+/** One connection as GET /connections lists it. */
+export type OpsConnRef = { id: string; label?: string };
+/** Each ops tool's connections, from GET /connections (a tool is absent when its list is
+ *  unknown); null while the request is out or after it failed. */
+export type OpsConns = Record<string, OpsConnRef[]> | null;
 
-const opsPicks = (ids: string[], tool: string) => ids.filter((x) => x.startsWith(tool + ":"));
+const opsPick = (id: string): { tool: string; conn: string } | undefined => {
+  const [tool, conn] = id.split(":", 2);
+  return conn && OPS_TOOL_NAMES[tool] ? { tool, conn } : undefined;
+};
 
 /** The tool a builtin server of one connection belongs to, or undefined. */
 export function opsToolOf(s: McpServer): string | undefined {
   if (s.origin !== "builtin") return undefined;
-  const [tool, conn] = s.id.split(":", 2);
-  return conn && OPS_TOOL_NAMES[tool] ? tool : undefined;
+  const p = opsPick(s.id);
+  return p?.tool;
 }
 
-/** The rows for servers. initial is what the assistant held when the form opened: it decides
- *  which tools keep their single connection apart, so unticking that row does not remove it. */
-export function mcpPickRows(servers: McpServer[], picked: string[], conns: OpsConnIds, initial: string[]): McpPickRow[] {
+const isGone = (conns: OpsConns, tool: string, conn: string): boolean => {
+  const list = conns?.[tool];
+  return !!list && !list.some((c) => c.id === conn);
+};
+
+/** The rows for servers. initial is what the assistant held when the form opened: its picks of
+ *  one connection keep their rows, so unticking one does not take the row away. */
+export function mcpPickRows(servers: McpServer[], picked: string[], conns: OpsConns, initial: string[]): McpPickRow[] {
+  const listed = new Set(servers.map((s) => s.id));
+  // Picks of one connection the registry has no server for, by tool.
+  const loose = new Map<string, string[]>();
+  for (const id of initial) {
+    const p = opsPick(id);
+    if (!p || listed.has(id) || isGone(conns, p.tool, p.conn)) continue;
+    loose.set(p.tool, [...(loose.get(p.tool) ?? []), id]);
+  }
+  const oneRow = (tool: string, id: string): McpPickRow => {
+    const conn = id.slice(tool.length + 1);
+    const label = conns?.[tool]?.find((c) => c.id === conn)?.label;
+    return { kind: "one", id, tool, name: label ? `${tool}-${label}` : id };
+  };
+
   const rows: McpPickRow[] = [];
   const grouped = new Set<string>();
   for (const s of servers) {
@@ -49,26 +74,29 @@ export function mcpPickRows(servers: McpServer[], picked: string[], conns: OpsCo
       rows.push({ kind: "all", tool, name: OPS_TOOL_NAMES[tool] });
     }
     const bare = s.origin === "builtin" && OPS_TOOL_NAMES[s.id] ? s.id : undefined;
-    if (bare && opsPicks(initial, bare).length > 0) {
-      if (!conns) {
-        rows.push({ kind: "server", server: s, pending: true });
-        continue;
-      }
-      const only = conns[bare]?.length === 1 ? `${bare}:${conns[bare][0]}` : undefined;
-      if (only && initial.includes(only)) {
-        rows.push({ kind: "all", tool: bare, name: OPS_TOOL_NAMES[bare] });
-        rows.push({ kind: "server", server: { ...s, id: only }, tool: bare, one: true });
-        continue;
-      }
+    if (bare && loose.has(bare)) {
+      grouped.add(bare);
+      rows.push({ kind: "all", tool: bare, name: OPS_TOOL_NAMES[bare] });
+      continue;
     }
     rows.push({ kind: "server", server: s, tool });
   }
-  // Gone only when the tool's own list answered and lacks the connection: a registry that did
-  // not answer says nothing about it.
+  // Each tool's loose picks go after its other rows, or at the end when the registry lists none
+  // of it (it did not answer, or the tool is no longer connected there).
+  for (const [tool, ids] of loose) {
+    let at = rows.length;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const r = rows[i];
+      if ((r.kind === "all" && r.tool === tool) || (r.kind === "server" && r.tool === tool) || (r.kind === "one" && r.tool === tool)) {
+        at = i + 1;
+        break;
+      }
+    }
+    rows.splice(at, 0, ...ids.map((id) => oneRow(tool, id)));
+  }
   for (const id of picked) {
-    const [tool, conn] = id.split(":", 2);
-    const list = conn && OPS_TOOL_NAMES[tool] ? conns?.[tool] : undefined;
-    if (list && !list.includes(conn)) rows.push({ kind: "gone", id, name: OPS_TOOL_NAMES[tool] });
+    const p = opsPick(id);
+    if (p && !listed.has(id) && isGone(conns, p.tool, p.conn)) rows.push({ kind: "gone", id, name: OPS_TOOL_NAMES[p.tool] });
   }
   return rows;
 }

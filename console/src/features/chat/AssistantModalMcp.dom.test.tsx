@@ -89,12 +89,16 @@ describe("AssistantModal ops connections", () => {
     expect(saved?.integrations).toEqual(["grafana:0a1b2c3d"]);
   });
 
-  it("holds the tool's row while the connection list is out", async () => {
+  it("keeps and clears a single pick without the connection list", async () => {
     servers = [srv("grafana", "Grafana")];
-    connsGate = new Promise(() => {}); // never answers
+    connsGate = Promise.reject(new TypeError("Failed to fetch"));
+    connsGate.catch(() => {});
     await render(["grafana:0a1b2c3d"]);
-    expect(box("Grafana").disabled).toBe(true);
+    const one = row("grafana:0a1b2c3d")!.querySelector("input")!;
+    expect(one.checked && !one.disabled).toBe(true);
+    expect(box("Grafana:").checked).toBe(false);
+    await act(async () => one.click());
     await save();
-    expect(saved?.integrations).toEqual(["grafana:0a1b2c3d"]);
+    expect(saved?.integrations).toEqual([]);
   });
 });

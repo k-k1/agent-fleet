@@ -51,8 +51,16 @@ const publishable = (started: number): boolean => {
   return true;
 };
 
+// resetSeq counts the resets alone: a write's answer is put into the snapshot only while no
+// reset came after the write started (patch), so the answer of a workspace that is gone cannot
+// refill the cleared cache.
+let resetSeq = 0;
+/** The reset count now, for a writer to mark where its write began (useConnections().patch). */
+export const connectionsResetSeq = (): number => resetSeq;
+
 export function resetConnectionsCache() {
   connSeq++;
+  resetSeq++;
   useConnectionsCache.setState({ conns: null, failed: false });
   useConnectionsCache.setState((s) => ({ failures: s.failures + 1, lastOk: false }));
 }
@@ -131,12 +139,16 @@ export function useConnections() {
       })
       .catch(() => false);
   }, [setConns]);
-  // patch puts what a write answered for one entry into the snapshot at once. The caller reloads
-  // right after: that reload takes a new generation, so no GET that started before the write can
-  // put the older state back.
+  // patch puts what a write answered for one entry into the snapshot at once, unless the snapshot
+  // was reset since the write began (`since`, from connectionsResetSeq) or holds nothing. The
+  // caller reloads right after: that reload takes a new generation, so no GET that started before
+  // the write can put the older state back.
   const patch = useCallback(
-    (key: string, value: ProviderConn) => setConns((prev) => ({ ...(prev ?? {}), [key]: value })),
-    [setConns],
+    (key: string, value: ProviderConn, since: number) => {
+      if (since !== resetSeq) return;
+      useConnectionsCache.setState((s) => (s.conns ? { conns: { ...s.conns, [key]: value }, failed: false } : s));
+    },
+    [],
   );
   const answered = useConnectionsCache((s) => s.answered);
   const failures = useConnectionsCache((s) => s.failures);

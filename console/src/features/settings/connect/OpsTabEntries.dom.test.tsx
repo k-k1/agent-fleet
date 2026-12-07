@@ -18,6 +18,9 @@ const toasts: string[] = [];
 let tenant = "";
 // What an apiJSON call answers; a test replaces it to delay, fail or answer with a list.
 let answer: (path: string, method: string) => Promise<unknown> = async () => ({ connected: true });
+type RawReply = { ok: boolean; status: number; json?: () => Promise<unknown> };
+// What a raw call (an entry's DELETE) answers.
+let rawAnswer: (path: string) => Promise<RawReply> = async () => ({ ok: true, status: 200 });
 
 vi.mock("../../../core/api/client.ts", () => ({
   api: vi.fn(async (path: string) => {
@@ -39,7 +42,7 @@ vi.mock("../../../core/api/client.ts", () => ({
   errText: (e: { message?: string } | undefined) => e?.message ?? "",
   raw: vi.fn(async (path: string, opts?: RequestInit) => {
     calls.push({ method: opts?.method ?? "GET", path });
-    return { ok: true, status: 200 };
+    return rawAnswer(path);
   }),
   getTenant: () => tenant,
   setTenant: () => {},
@@ -52,7 +55,14 @@ vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => (m: string) =>
 vi.mock("../../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => async () => true }));
 
 const { OpsTab } = await import("./OpsTab.tsx");
-const { resetConnectionsCache } = await import("../parts/useConnections.ts");
+const { resetConnectionsCache, useConnections } = await import("../parts/useConnections.ts");
+
+// The connections snapshot every card draws from, as the last render saw it.
+let snapshot: Record<string, unknown> | null = null;
+function Probe() {
+  snapshot = useConnections().conns as Record<string, unknown> | null;
+  return null;
+}
 
 let root: Root | null = null;
 let host: HTMLDivElement;
@@ -63,6 +73,7 @@ beforeEach(() => {
   toasts.length = 0;
   tenant = "";
   answer = async () => ({ connected: true });
+  rawAnswer = async () => ({ ok: true, status: 200 });
   connsGate = null;
   profiles = [];
   profilesGate = null;
@@ -98,7 +109,87 @@ const card = (id: string): HTMLElement => {
 const button = (scope: HTMLElement, re: RegExp) =>
   Array.from(scope.querySelectorAll<HTMLButtonElement>("button")).find((b) => re.test(b.textContent ?? ""));
 
+const twoAWS = () => ({
+  connected: true,
+  profile: "p",
+  connections: [
+    { id: "default", label: "prod", profile: "p" },
+    { id: "0a1b2c3d", label: "stg", profile: "q" },
+  ],
+});
+const awsLabels = () => ((snapshot?.aws as { connections?: { label: string }[] } | undefined)?.connections ?? []).map((c) => c.label);
+const deferred = <T,>() => {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
+};
+
 describe("OpsTab several connections", () => {
+  it("lets one card send one write at a time", async () => {
+    conns = { aws: twoAWS() };
+    await render();
+    const first = deferred<RawReply>();
+    rawAnswer = () => first.promise;
+    const rows = () => card("aws").querySelectorAll<HTMLElement>(".ops-conn");
+    await act(async () => button(rows()[1], /disconnect|切断/i)!.click());
+    expect(button(rows()[0], /disconnect|切断/i)!.disabled).toBe(true);
+    await act(async () => first.resolve({ ok: true, status: 200 }));
+    await act(async () => {});
+    expect(button(rows()[0], /disconnect|切断/i)!.disabled).toBe(false);
+  });
+
+  // Two Settings pages open at once (two mounts): stg goes in one, prod in the other, and the
+  // Agent answers the later one first.
+  it("puts only the latest write's answer on screen", async () => {
+    conns = { aws: twoAWS() };
+    const host2 = document.createElement("div");
+    document.body.appendChild(host2);
+    const root2 = createRoot(host2);
+    await act(async () => root!.render(<><OpsTab /><Probe /></>));
+    await act(async () => root2.render(<OpsTab />));
+    await act(async () => {});
+    connsGate = new Promise(() => {}); // the reloads after the writes never answer
+    const stg = deferred<RawReply>();
+    rawAnswer = () => stg.promise;
+    const awsIn = (h: HTMLElement) => h.querySelector<HTMLElement>('[data-settings-target="aws"]')!;
+    await act(async () => button(awsIn(host).querySelectorAll<HTMLElement>(".ops-conn")[1], /disconnect|切断/i)!.click());
+    const prodOnly = { connected: true, connections: [{ id: "default", label: "prod", profile: "p" }] };
+    rawAnswer = async () => ({ ok: true, status: 200, json: async () => ({ connected: false, connections: [] }) });
+    await act(async () => button(awsIn(host2).querySelectorAll<HTMLElement>(".ops-conn")[0], /disconnect|切断/i)!.click());
+    await act(async () => {});
+    expect(awsLabels()).toEqual([]);
+    await act(async () => stg.resolve({ ok: true, status: 200, json: async () => prodOnly }));
+    await act(async () => {});
+    expect(awsLabels()).toEqual([]); // prod does not come back
+    await act(async () => root2.unmount());
+    host2.remove();
+  });
+
+  it("does not refill a snapshot reset while a write was out", async () => {
+    conns = { aws: twoAWS() };
+    await act(async () => root!.render(<><OpsTab /><Probe /></>));
+    await act(async () => {});
+    connsGate = new Promise(() => {});
+    const out = deferred<RawReply>();
+    rawAnswer = () => out.promise;
+    await act(async () => button(card("aws").querySelectorAll<HTMLElement>(".ops-conn")[1], /disconnect|切断/i)!.click());
+    await act(async () => resetConnectionsCache()); // the workspace was stopped meanwhile
+    expect(snapshot).toBeNull();
+    // The new workspace answers first, with no AWS connection.
+    connsGate = null;
+    conns = { aws: { connected: false, connections: [] } };
+    await act(async () => root!.unmount());
+    root = createRoot(host);
+    await act(async () => root!.render(<><OpsTab /><Probe /></>));
+    await act(async () => {});
+    expect(snapshot).not.toBeNull();
+    connsGate = new Promise(() => {}); // the reload after the old write never answers
+    const prodOnly = { connected: true, connections: [{ id: "default", label: "prod", profile: "p" }] };
+    await act(async () => out.resolve({ ok: true, status: 200, json: async () => prodOnly }));
+    await act(async () => {});
+    expect(awsLabels()).toEqual([]);
+  });
+
   it("lists every connection and disconnects one by its id", async () => {
     conns = {
       grafana: {
@@ -240,8 +331,6 @@ describe("OpsTab several connections", () => {
     root = createRoot(host);
     await render();
     connsGate = null;
-  profiles = [];
-  profilesGate = null;
     answer = async (path, method) => {
       if (method === "POST") {
         conns = { grafana: two };

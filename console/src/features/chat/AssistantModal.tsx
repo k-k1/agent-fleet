@@ -10,7 +10,7 @@ import type { SessionKind } from "../../types/session.ts";
 import type { Assistant, AssistantInput, ToolGrant } from "../../types/assistant.ts";
 import { api } from "../../core/api/client.ts";
 import type { McpServer } from "../settings/mcp/mcpWire.ts";
-import { mcpPickRows, togglePick, type OpsConnIds } from "./assistantMcpRows.ts";
+import { mcpPickRows, togglePick, type OpsConns } from "./assistantMcpRows.ts";
 import { readerVoiceChoices } from "./tts.ts";
 import { loadSpeakers } from "./ttsSpeakers.ts";
 import { useT, type MsgKey } from "../../lib/i18n/index.ts";
@@ -82,20 +82,21 @@ export function AssistantModal({ initial, onClose, onSave }: AssistantModalProps
       alive = false;
     };
   }, []);
-  // Each ops tool's connection ids, so a pick of one connection is shown on the row that now
-  // stands for it (assistantMcpRows.ts). null until known.
-  const [opsConns, setOpsConns] = useState<OpsConnIds>(null);
+  // Each ops tool's connections, for the labels of single-connection picks and to tell a pick
+  // whose connection is gone (assistantMcpRows.ts). null until known, and after a failure: the
+  // rows do not wait for it.
+  const [opsConns, setOpsConns] = useState<OpsConns>(null);
   useEffect(() => {
     let alive = true;
     void api("api/connections")
       .then((d) => {
         if (!alive || !d || d.error) return;
-        const ids: Record<string, string[]> = {};
+        const byTool: Record<string, { id: string; label?: string }[]> = {};
         for (const tool of ["grafana", "cloudwatch", "aws"]) {
           const list = d[tool]?.connections;
-          if (Array.isArray(list)) ids[tool] = list.map((c: { id: string }) => c.id);
+          if (Array.isArray(list)) byTool[tool] = list.map((c: { id: string; label?: string }) => ({ id: c.id, label: c.label }));
         }
-        setOpsConns(ids);
+        setOpsConns(byTool);
       })
       .catch(() => {});
     return () => {
@@ -305,9 +306,23 @@ export function AssistantModal({ initial, onClose, onSave }: AssistantModalProps
                   </label>
                 );
               }
-              const s = row.server;
               // A connection of a tool whose every-connection row is picked is covered by it.
               const covered = !!row.tool && integrations.includes(row.tool);
+              if (row.kind === "one") {
+                return (
+                  <label key={row.id} className="assistant-mcp-opt assistant-mcp-sub">
+                    <input
+                      type="checkbox"
+                      checked={covered || integrations.includes(row.id)}
+                      disabled={covered}
+                      onChange={() => toggleIntegration(row.id)}
+                    />
+                    <span className="assistant-mcp-name">{row.name}</span>
+                    <span className="ui-field-hint">{tr("asst.mcp_one_conn")}</span>
+                  </label>
+                );
+              }
+              const s = row.server;
               // A definition scoped away from this backend, or still missing a value it
               // needs, is shown but flagged: it stays selectable (the scope or the
               // credential can be fixed later) and simply won't attach until then.
@@ -317,12 +332,10 @@ export function AssistantModal({ initial, onClose, onSave }: AssistantModalProps
                   <input
                     type="checkbox"
                     checked={covered || integrations.includes(s.id)}
-                    disabled={covered || row.pending}
+                    disabled={covered}
                     onChange={() => toggleIntegration(s.id)}
                   />
                   <span className="assistant-mcp-name">{s.label || s.name}</span>
-                  {row.one && <span className="ui-field-hint">{tr("asst.mcp_one_conn")}</span>}
-                  {row.pending && <span className="ui-field-hint">{tr("common.loading")}</span>}
                   {!s.enabled && <span className="ui-field-hint">{tr("asst.mcp_disabled")}</span>}
                   {s.enabled && !s.ready && <span className="ui-field-hint">{tr("asst.mcp_not_ready")}</span>}
                   {s.enabled && s.ready && !scoped && (

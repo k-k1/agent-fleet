@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
 import { DisconnectButton } from "../parts/providerCard.tsx";
-import { useConnections } from "../parts/useConnections.ts";
+import { connectionsResetSeq, useConnections } from "../parts/useConnections.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import { isOk, type Reply } from "../api.ts";
 import { errText, getTenant } from "../../../core/api/client.ts";
@@ -71,6 +71,14 @@ function answeredStatus<F>(res: unknown): OpsToolStatus<F> {
   return r && Array.isArray(r.connections) ? r : undefined;
 }
 
+// The latest write started per tool, across every mounted card: only the latest write's answer
+// is put on screen, so answers that arrive out of order cannot bring an older list back.
+const opsLatestWrite: Record<string, number> = {};
+
+/** Where a write began: the tenant it went to, the connections snapshot's reset count and its
+ *  place among the tool's writes. */
+type OpsWrite = { tenant: string; since: number; seq: number };
+
 // resetForm clears the card's own fields (URL and token, profile, endpoint, write): it runs on
 // Cancel and after a save, so nothing typed into a form that was given up reaches the next add.
 export function useOpsEntries<F>(
@@ -115,9 +123,14 @@ export function useOpsEntries<F>(
   // went to: until the reload answered, the card would otherwise offer "Add another" from the
   // list before the write, and an add from there could relabel a connection it no longer
   // describes.
-  const note = (res: unknown, tenant: string) => {
+  const begin = (): OpsWrite => ({
+    tenant: getTenant(),
+    since: connectionsResetSeq(),
+    seq: (opsLatestWrite[tool] = (opsLatestWrite[tool] ?? 0) + 1),
+  });
+  const note = (res: unknown, w: OpsWrite) => {
     const a = answeredStatus<F>(res);
-    if (a && getTenant() === tenant) patch(tool, a as ProviderConn);
+    if (a && getTenant() === w.tenant && opsLatestWrite[tool] === w.seq) patch(tool, a as ProviderConn, w.since);
   };
 
   const clear = () => {
@@ -144,21 +157,22 @@ export function useOpsEntries<F>(
     setBusy(true);
     // Both requests of an add go to the workspace the member started it in, even if they
     // switch tenants while the first one is out.
-    const tenant = getTenant();
+    const w = begin();
+    const tenant = w.tenant;
     try {
       if (!isAdd) {
         const res = await firstPut(body);
         if (fail(res)) return false;
-        note(res, tenant);
+        note(res, w);
       } else {
         if (needsFirstLabel) {
           const res = await relabelOpsEntry(tool, entries[0].id, firstLabel.trim(), tenant);
           if (fail(res)) return false;
-          note(res, tenant);
+          note(res, w);
         }
         const res = await addOpsEntry(tool, { ...body, label: label.trim() }, tenant);
         if (fail(res)) return false;
-        note(res, tenant);
+        note(res, w);
       }
       cancel();
       return true;
@@ -173,16 +187,21 @@ export function useOpsEntries<F>(
     }
   };
 
+  // One write at a time per card: Disconnect is disabled while a save or another disconnect is
+  // out.
   const remove = async (e: OpsEntry<F>) => {
-    const tenant = getTenant();
+    if (busy) return;
+    setBusy(true);
+    const w = begin();
     try {
       const res = e.id === "" ? await legacyDelete() : await deleteOpsEntry(tool, e.id);
       // 404: it is gone already (removed in another tab); the reload shows that.
       if (!res.ok && res.status !== 404) toast(tr("ops.conn_disconnect_failed"));
-      if (res.ok && e.id !== "") note(await res.json().catch(() => null), tenant);
+      if (res.ok && e.id !== "") note(await res.json().catch(() => null), w);
     } catch {
       toast(tr("ops.conn_disconnect_failed"));
     } finally {
+      setBusy(false);
       reload();
     }
   };
@@ -222,7 +241,7 @@ export function OpsConnRows<F>({ ops, render }: { ops: OpsEntriesState<F>; rende
         <div className="p-who ops-conn" key={e.id || i} data-conn-id={e.id}>
           {e.label && <span className="ops-conn-label">{e.label}</span>}
           {render(e, i)}
-          <DisconnectButton onClick={() => void ops.remove(e)} />
+          <DisconnectButton disabled={ops.busy} onClick={() => void ops.remove(e)} />
         </div>
       ))}
       {ops.multi && ops.isAdd && !ops.adding && (
