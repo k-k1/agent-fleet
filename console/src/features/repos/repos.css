@@ -376,6 +376,17 @@
   margin-top: 2px;
   padding-left: 24px;
 }
+.repo-job-pointers {
+  max-height: 8em;
+  overflow-y: auto;
+  margin: 2px 0 0;
+  padding-left: 24px;
+  list-style: none;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: var(--fs-12);
+  word-break: break-all;
+}
 /* The last progress line is a path: keep it on one line rather than wrapping, because a
    row whose height changes makes the tree jump. */
 .repo-job-line {

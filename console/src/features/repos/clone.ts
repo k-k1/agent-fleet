@@ -15,6 +15,7 @@ import { deriveRepoName, sanitizeSeg } from "./reponame.ts";
 import { useReposStore } from "./store.ts";
 import { useRepoJobsStore, type RepoJob } from "./jobs.ts";
 import { useFilesStore } from "../files/store.ts";
+import type { ToastOptions } from "../../ui/ToastProvider.tsx";
 
 export interface CloneRequest {
   remote_url: string;
@@ -32,6 +33,16 @@ export interface SvnCheckoutRequest {
   save?: boolean;
   trustCert?: boolean;
 }
+
+export interface ImportResult {
+  ok: boolean;
+  name: string;
+  /** The copy landed with Git LFS files still pointers: callers must not offer or open a
+   *  launch on it by themselves. */
+  incomplete?: boolean;
+}
+
+type ImportToast = (msg: string, opts?: ToastOptions) => void;
 
 // revealNewRepo surfaces a freshly cloned/checked-out working copy in the Files
 // tree. A reveal alone only expands + selects a path; the tree renders its root
@@ -76,9 +87,9 @@ async function startImport(path: string, body: unknown): Promise<{ job?: RepoJob
 // not garbage, it is a checkout that `svn update` can carry on from.
 async function awaitImport(
   job: RepoJob,
-  toast: (msg: string) => void,
+  toast: ImportToast,
   failedKey: "rp.clone_failed" | "rp.svn_checkout_failed",
-): Promise<{ ok: boolean; name: string }> {
+): Promise<ImportResult> {
   // Draw the row immediately instead of waiting for the next poll tick.
   void useRepoJobsStore.getState().refresh();
   const done = await useRepoJobsStore.getState().wait(job.id);
@@ -93,6 +104,11 @@ async function awaitImport(
     revealNewRepo(done.name);
     return { ok: true, name: done.name };
   }
+  if (done.state === "incomplete") {
+    revealNewRepo(done.name);
+    toast(t("rp.clone_incomplete", { name: done.name }), { kind: "warn", persist: true });
+    return { ok: true, name: done.name, incomplete: true };
+  }
   if (done.state !== "canceled") {
     toast(t(failedKey, { err: done.error || done.state }));
   }
@@ -101,8 +117,8 @@ async function awaitImport(
 
 export async function cloneRepo(
   req: CloneRequest,
-  toast: (msg: string) => void,
-): Promise<{ ok: boolean; name: string }> {
+  toast: ImportToast,
+): Promise<ImportResult> {
   const { job, err } = await startImport("api/repos" + nameHint(cloneFolderName(req)), {
     remote_url: req.remote_url,
     branch: req.branch,

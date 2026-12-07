@@ -7,7 +7,7 @@
 // Properties this layer holds:
 //   - Closing the tab does not lose a job: the progress lives on the server, so the same row
 //     shows up after a reload and in another tab.
-//   - A settled job stays until it is acknowledged (failed, interrupted). Dropping it before
+//   - A settled job stays until it is acknowledged (failed, interrupted, incomplete). Dropping it before
 //     the outcome is seen puts us back at "it failed silently".
 //   - Polling speeds up only while something runs (2s); otherwise 60s, like the repo list.
 import { create } from "zustand";
@@ -15,7 +15,7 @@ import { api, getTenant, isTransientErr, raw } from "../../core/api/client.ts";
 import { useWorkspaceStore, wsRunning } from "../../core/store/workspace.ts";
 import { useReposStore } from "./store.ts";
 
-export type RepoJobState = "running" | "done" | "failed" | "canceled" | "interrupted";
+export type RepoJobState = "running" | "done" | "failed" | "canceled" | "interrupted" | "incomplete";
 
 export interface RepoJob {
   id: string;
@@ -32,6 +32,10 @@ export interface RepoJob {
   error?: string;
   /** Failed, but the working copy survives (for svn, refresh resumes from where it stopped). */
   kept?: boolean;
+  /** Git LFS files an "incomplete" clone left as pointers (capped by the Agent). */
+  pointers?: string[];
+  /** How many there are; absent when they could not be listed. */
+  pointerCount?: number;
   startedAt: string;
   endedAt?: string;
 }

@@ -825,9 +825,18 @@ func gitCloneCtx(ctx context.Context, sink RepoJobSink, dir, remoteURL, branch, 
 		_ = os.RemoveAll(dir)
 		out, err = run("")
 	}
+	// An import job can keep a copy whose LFS checkout failed, because its row says what is
+	// missing. Without a sink (clone-then-start) nothing would, so a session would start on
+	// pointer files unknowingly: that path still fails.
+	lfsFailed := false
 	if err != nil {
-		_ = os.RemoveAll(dir)
-		return fmt.Errorf("%v: %s", err, out)
+		if sink != nil && ctx.Err() == nil && lfsCheckoutFailed(dir, out) {
+			lfsFailed = checkoutWithoutLFS(ctx, sink, dir) == nil
+		}
+		if !lfsFailed {
+			_ = os.RemoveAll(dir)
+			return fmt.Errorf("%v: %s", err, out)
+		}
 	}
 	// Fork a fresh branch off the base and switch to it, before submodules (a new
 	// branch at the same commit shares the base's submodule pins).
@@ -837,9 +846,16 @@ func gitCloneCtx(ctx context.Context, sink RepoJobSink, dir, remoteURL, branch, 
 			return err
 		}
 	}
+	var incomplete error
+	if lfsFailed {
+		if incomplete = pullLFS(ctx, sink, dir); errors.Is(incomplete, context.Canceled) {
+			_ = os.RemoveAll(dir) // a cancelled clone is discarded, as the confirmation says
+			return incomplete
+		}
+	}
 	gitSubmodulesEnsure(dir) // clone-then-start lands a session here too
 	scratchAutoRelocate(dir) // artifact dirs onto the working disk while the tree is still empty
-	return nil
+	return incomplete
 }
 
 // remoteHasNoBranches reports whether the remote advertises zero branch refs —

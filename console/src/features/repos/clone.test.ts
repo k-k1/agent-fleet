@@ -165,3 +165,29 @@ describe("repo import (docs/log/78)", () => {
     expect(toast).toHaveBeenCalled();
   });
 });
+
+// A clone with Git LFS files left as pointers is neither a failure (the copy is there) nor a
+// success to start on without a word.
+describe("incomplete clone", () => {
+  beforeEach(() => {
+    fetchMock.mockReset();
+    useRepoJobsStore.setState({ jobs: [] });
+    useReposStore.setState({ repos: [] });
+  });
+
+  it("lands the copy, marks the result and warns", async () => {
+    route({
+      post: () => json({ job: job({ kind: "git", name: "assets" }) }, 202),
+      jobs: [() => json({ jobs: [job({ kind: "git", name: "assets", state: "incomplete", pointers: ["b.bin"], pointerCount: 1 })] })],
+      repos: () => json({ repos: [{ name: "assets" }] }),
+    });
+    const toast = vi.fn();
+    await expect(cloneRepo({ remote_url: "https://git.example/assets.git", branch: "", name: "" }, toast)).resolves.toEqual({
+      ok: true,
+      name: "assets",
+      incomplete: true,
+    });
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(toast.mock.calls[0][1]).toMatchObject({ kind: "warn" });
+  });
+});

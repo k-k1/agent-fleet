@@ -18,7 +18,7 @@ import { useTenantStore } from "../../core/store/tenant.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { useReposStore, useLaunchTarget, useRepoReveal } from "../repos/store.ts";
 import { NewRepoModal } from "../repos/NewRepoModal.tsx";
-import { cloneRepo, svnCheckout, initRepo } from "../repos/clone.ts";
+import { cloneRepo, svnCheckout, initRepo, type ImportResult } from "../repos/clone.ts";
 import type { CloneRequest, SvnCheckoutRequest } from "../repos/clone.ts";
 import { useRepoRailContext } from "../repos/useRepoRail.ts";
 import { useRepoJobsStore } from "../repos/jobs.ts";
@@ -119,7 +119,7 @@ export const ProjectTree = memo(function ProjectTree() {
   // The Agent-side job is the source of truth for import progress (docs/log/78). This only
   // starts it and awaits the outcome; the "importing" row is rendered from the job list by
   // RepoJobRow below, and the job continues even if the tab is closed.
-  const doImport = async (start: () => Promise<{ ok: boolean; name: string }>, doneKey: "pj.cloned" | "pj.checked_out" | "pj.folder_created") => {
+  const doImport = async (start: () => Promise<ImportResult>, doneKey: "pj.cloned" | "pj.checked_out" | "pj.folder_created") => {
     const res = await start();
     // An import made while a set is selected joins that set (docs/log/52 §1) — otherwise what
     // was just created disappears behind the filter.
@@ -127,7 +127,8 @@ export const ProjectTree = memo(function ProjectTree() {
     // clone-only path: bridge straight into "start working" (launch flow, phase 3) so that
     // cloning and then launching doesn't require hunting for the row's start button.
     const repo = res.ok && res.name ? useReposStore.getState().repos.find((r) => r.name === res.name) : undefined;
-    if (repo) {
+    // An incomplete clone already raised its own warning; no "Cloned, start now" over it.
+    if (repo && !res.incomplete) {
       toast(
         <span className="clone-done-toast">
           {tr(doneKey, { name: repo.name })}
