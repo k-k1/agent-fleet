@@ -680,6 +680,32 @@ describe("画像ギャラリーのペイン", () => {
     expect(body().scrollTop).toBe(420);
   });
 
+  it("同じペインでスクロール済みのフォルダから、先頭にいたキャッシュ済みフォルダへ移ると先頭に出る", async () => {
+    served = [img("a.png", 100)];
+    await render({ path: "other" });
+    await act(async () => root.unmount());
+
+    const paneId = await render();
+    const body = () => host.querySelector<HTMLDivElement>(".gal-body")!;
+    const left = body();
+    left.scrollTop = 420;
+    await act(async () => {
+      left.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    await act(async () => {
+      root.render(withProviders(<GalleryView paneId={paneId} path="other" />));
+    });
+    // The premise: the scroll container is reused, so nothing but the restore resets it.
+    expect(body()).toBe(left);
+    expect(body().scrollTop).toBe(0);
+
+    // And the folder left keeps its own place.
+    await act(async () => {
+      root.render(withProviders(<GalleryView paneId={paneId} path="gen" />));
+    });
+    expect(body().scrollTop).toBe(420);
+  });
+
   it("消えたフォルダでは、覚えている一覧ではなくエラーを出す（キャッシュが吐ける唯一の嘘）", async () => {
     served = [img("a.png", 100)];
     await render();

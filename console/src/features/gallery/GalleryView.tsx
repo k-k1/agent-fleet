@@ -391,12 +391,12 @@ export function GalleryView({ paneId, path, sort, tile, flat, focus, sessionName
   // Put the reader back where they were in a folder they have already scrolled through, before
   // the browser paints — a layout effect, or the grid is drawn at the top for one frame and the
   // restore reads as a jump. Once per change of folder: a background refresh must never move
-  // the scroll position under someone.
+  // the scroll position under someone. A remembered 0 is written too: walking between two folders
+  // that both have a grid reuses `.gal-body`, which still holds the offset of the folder left.
   useLayoutEffect(() => {
     if (entries === null || restoredFor.current === key) return;
     restoredFor.current = key;
-    const top = readGalleryPlace(key).scrollTop;
-    if (top && bodyRef.current) bodyRef.current.scrollTop = top;
+    if (bodyRef.current) bodyRef.current.scrollTop = readGalleryPlace(key).scrollTop;
   }, [entries, key]);
 
   const refresh = useCallback(
