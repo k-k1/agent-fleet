@@ -2,7 +2,9 @@ package main
 
 import (
 	"errors"
+	"log"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
@@ -48,8 +50,9 @@ type opsEntryKind[T any] struct {
 	// complete fills in what an edit may leave out from the stored connection (prev, nil when
 	// adding) and refuses what is still missing.
 	complete func(c, prev *T) error
-	// awsRef is the connection's AWS profile, nil for a tool that has none.
-	awsRef func(*T) *secrets.AWSProfileRef
+	// awsConns lists the tool's AWS-profile connections for SyncOpsAWSConfigs, nil for a tool
+	// that has none.
+	awsConns func(*secrets.Data) []mcpx.OpsAWSConn
 }
 
 func (k opsEntryKind[T]) handleAdd(w http.ResponseWriter, r *http.Request) {
@@ -103,20 +106,16 @@ func (k opsEntryKind[T]) write(w http.ResponseWriter, r *http.Request, id string
 				}
 			}
 		}
-		// The durable aws config is written under the store lock, so a refusal here leaves the
-		// connection unstored rather than stored without the config its login needs. The
-		// position decides the file name, and a write can only add at the end or replace in place.
-		if ref := k.awsRef(&stored); ref != nil && ref.StartURL != "" {
-			sid := k.meta(&stored).ID
-			first := k.meta(&all[0]).ID == sid
-			if err := mcpx.WriteOpsConnAWSConfig(k.tool, sid, first, *ref); err != nil {
-				return &opsReqError{http.StatusInternalServerError, "config_failed", err.Error()}
-			}
+		if err := syncOpsAWS(k.tool, k.awsConns, s); err != nil {
+			return err
 		}
 		status = k.status(s)
 		status["id"] = k.meta(&stored).ID
 		return nil
 	})
+	if err != nil {
+		resyncOpsAWS(k.tool, k.awsConns)
+	}
 	if writeOpsErr(w, err) {
 		return
 	}
@@ -130,9 +129,16 @@ func (k opsEntryKind[T]) handleDelete(w http.ResponseWriter, r *http.Request) {
 		if !k.remove(s, id) {
 			return secrets.ErrOpsConnNotFound
 		}
+		// Removing the first connection moves the next one into the file name the first rides.
+		if err := syncOpsAWS(k.tool, k.awsConns, s); err != nil {
+			return err
+		}
 		status = k.status(s)
 		return nil
 	})
+	if err != nil {
+		resyncOpsAWS(k.tool, k.awsConns)
+	}
 	if writeOpsErr(w, err) {
 		return
 	}
@@ -174,14 +180,20 @@ var grafanaEntries = opsEntryKind[secrets.GrafanaCreds]{
 		if !httpx.DecodeJSON(w, r, &req) {
 			return secrets.GrafanaCreds{}, false
 		}
-		url := strings.TrimRight(strings.TrimSpace(req.URL), "/")
-		if url != "" && !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
-			httpx.WriteErr(w, http.StatusBadRequest, errCodeConnURLScheme, "URL must start with http(s)://")
-			return secrets.GrafanaCreds{}, false
+		// An empty URL is left out (an edit keeps the stored one); anything else has to be an
+		// http(s) URL with a host.
+		raw := strings.TrimSpace(req.URL)
+		u := strings.TrimRight(raw, "/")
+		if raw != "" {
+			p, err := url.Parse(u)
+			if err != nil || (p.Scheme != "http" && p.Scheme != "https") || p.Host == "" {
+				httpx.WriteErr(w, http.StatusBadRequest, errCodeConnURLScheme, "URL must start with http(s):// and name a host")
+				return secrets.GrafanaCreds{}, false
+			}
 		}
 		return secrets.GrafanaCreds{
 			OpsConnMeta: secrets.OpsConnMeta{Label: req.Label},
-			URL:         url,
+			URL:         u,
 			Token:       strings.TrimSpace(req.Token),
 		}, true
 	},
@@ -201,7 +213,6 @@ var grafanaEntries = opsEntryKind[secrets.GrafanaCreds]{
 		}
 		return nil
 	},
-	awsRef: func(*secrets.GrafanaCreds) *secrets.AWSProfileRef { return nil },
 }
 
 var cloudwatchEntries = opsEntryKind[secrets.CloudWatchConn]{
@@ -223,7 +234,7 @@ var cloudwatchEntries = opsEntryKind[secrets.CloudWatchConn]{
 		return secrets.CloudWatchConn{OpsConnMeta: secrets.OpsConnMeta{Label: req.Label}, AWSProfileRef: ref}, ok
 	},
 	complete: func(c, prev *secrets.CloudWatchConn) error { return nil },
-	awsRef:   func(c *secrets.CloudWatchConn) *secrets.AWSProfileRef { return &c.AWSProfileRef },
+	awsConns: cloudwatchAWSConns,
 }
 
 var awsEntries = opsEntryKind[secrets.AWSConn]{
@@ -250,5 +261,52 @@ var awsEntries = opsEntryKind[secrets.AWSConn]{
 		}, ok
 	},
 	complete: func(c, prev *secrets.AWSConn) error { return nil },
-	awsRef:   func(c *secrets.AWSConn) *secrets.AWSProfileRef { return &c.AWSProfileRef },
+	awsConns: awsAWSConns,
 }
+
+func cloudwatchAWSConns(s *secrets.Data) []mcpx.OpsAWSConn {
+	var out []mcpx.OpsAWSConn
+	for _, c := range s.CloudWatchConns() {
+		out = append(out, mcpx.OpsAWSConn{ID: c.ID, Ref: c.AWSProfileRef})
+	}
+	return out
+}
+
+func awsAWSConns(s *secrets.Data) []mcpx.OpsAWSConn {
+	var out []mcpx.OpsAWSConn
+	for _, c := range s.AWSConns() {
+		out = append(out, mcpx.OpsAWSConn{ID: c.ID, Ref: c.AWSProfileRef})
+	}
+	return out
+}
+
+// syncOpsAWS brings a tool's durable aws configs in line with s inside the store update, so a
+// refusal leaves the connection unstored rather than stored without the config its login needs,
+// and two writers cannot leave the files of one and the store of the other.
+func syncOpsAWS(tool string, conns func(*secrets.Data) []mcpx.OpsAWSConn, s *secrets.Data) error {
+	if conns == nil {
+		return nil
+	}
+	if err := mcpx.SyncOpsAWSConfigs(tool, conns(s)); err != nil {
+		return &opsReqError{http.StatusInternalServerError, "config_failed", err.Error()}
+	}
+	return nil
+}
+
+// resyncOpsAWS puts the files back in line with the store after an update that failed: its
+// sync may have run before the store refused to save. Best effort; mcp-run writes the file it
+// launches with again at every spawn.
+func resyncOpsAWS(tool string, conns func(*secrets.Data) []mcpx.OpsAWSConn) {
+	if conns == nil {
+		return
+	}
+	_ = secrets.Update(func(s *secrets.Data) error {
+		if err := mcpx.SyncOpsAWSConfigs(tool, conns(s)); err != nil {
+			log.Printf("connections: %s aws configs: %v", tool, err)
+		}
+		return errSkipSave
+	})
+}
+
+// errSkipSave ends a secrets.Update that only needed the lock and the stored state.
+var errSkipSave = errors.New("nothing to save")

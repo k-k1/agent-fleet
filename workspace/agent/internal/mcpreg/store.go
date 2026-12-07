@@ -200,7 +200,14 @@ func compose(s *secrets.Data, tc tenantCache, opted map[string]bool) Registry {
 	}
 	taken := map[string]bool{}
 
-	for _, d := range builtinDefs(s) {
+	others := map[string]bool{}
+	for _, d := range tc.Servers {
+		others[strings.ToLower(d.Name)] = true
+	}
+	for _, d := range s.MCP {
+		others[strings.ToLower(d.Name)] = true
+	}
+	for _, d := range builtinDefs(s, others) {
 		taken[strings.ToLower(d.Name)] = true
 		reg.Servers = append(reg.Servers, d)
 	}

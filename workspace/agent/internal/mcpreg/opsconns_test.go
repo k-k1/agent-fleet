@@ -2,6 +2,7 @@ package mcpreg
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
@@ -171,10 +172,59 @@ func TestSelectIntegrations(t *testing.T) {
 	one := opsStore(t, "prod")
 	oneID := "grafana:" + one.GrafanaConns()[0].ID
 	avail = forAssistant(compose(one, tenantCache{}, nil), "")
-	if got := idsOf(SelectIntegrations(avail, []string{oneID}, one)); !reflect.DeepEqual(got, []string{"grafana"}) {
-		t.Fatalf("a pick of the only connection = %v", got)
+	// The pick keeps the server's name and launches by its id, so the launch fails rather than
+	// opens another connection should this one be replaced first. With the bare id beside it,
+	// it is one server.
+	picked := SelectIntegrations(avail, []string{oneID, "grafana"}, one)
+	if len(picked) != 1 || picked[0].Name != "grafana" || picked[0].ID != oneID || !reflect.DeepEqual(picked[0].Args, []string{"mcp-run", oneID}) {
+		t.Fatalf("a pick of the only connection = %+v", picked)
+	}
+	if args, ok := BuiltinRunArgs(picked[0].ID); !ok || !reflect.DeepEqual(args, picked[0].Args) {
+		t.Fatalf("BuiltinRunArgs of the pick = %v", args)
 	}
 	if got := SelectIntegrations(avail, []string{prod, "grafana:nope"}, one); len(got) != 0 {
 		t.Fatalf("a pick of a connection that is gone = %v", idsOf(got))
+	}
+}
+
+// A connection's server never takes the name of a tenant or member server: codex would get two
+// tables of one name and an unreadable config, and compose would hide the member's own.
+func TestOpsConnectionNamesAvoidOtherServers(t *testing.T) {
+	s := &secrets.Data{MCP: []ServerDef{{ID: "mcp-1", Name: "AWS-stg", Transport: TransportStdio, Command: "x", Enabled: true, Targets: Targets{Session: true}}}}
+	prod, err := s.PutAWSConn(secrets.AWSConn{OpsConnMeta: secrets.OpsConnMeta{Label: "prod"}, AWSProfileRef: secrets.AWSProfileRef{Profile: "p"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stg, err := s.PutAWSConn(secrets.AWSConn{OpsConnMeta: secrets.OpsConnMeta{Label: "stg"}, AWSProfileRef: secrets.AWSProfileRef{Profile: "s"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// This label is the name prod falls back to once the tenant holds aws-prod.
+	odd, err := s.PutAWSConn(secrets.AWSConn{OpsConnMeta: secrets.OpsConnMeta{Label: "prod-" + prod.ID}, AWSProfileRef: secrets.AWSProfileRef{Profile: "o"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tc := tenantCache{Servers: []ServerDef{{ID: "t1", Name: "aws-prod", Transport: TransportHTTP, URL: "https://t.example.test/mcp", Enabled: true, Targets: Targets{Session: true}}}}
+	reg := compose(s, tc, nil)
+	if len(reg.Shadowed) != 0 {
+		t.Fatalf("shadowed = %v", reg.Shadowed)
+	}
+	names := map[string]string{}
+	for _, d := range reg.Servers {
+		n := strings.ToLower(d.Name)
+		if prev, dup := names[n]; dup {
+			t.Fatalf("%s and %s are both named %s", prev, d.ID, n)
+		}
+		names[n] = d.ID
+	}
+	if names["aws-prod"] != "t1" || names["aws-stg"] != "mcp-1" {
+		t.Fatalf("tenant or member server lost its name: %v", names)
+	}
+	if names["aws-stg-"+stg.ID] != "aws:"+stg.ID {
+		t.Fatalf("stg = %v", names)
+	}
+	// prod falls back to aws-prod-<id>; odd wanted that same name and takes its next one.
+	if names["aws-prod-"+prod.ID] != "aws:"+prod.ID || names["aws-prod-"+prod.ID+"-"+odd.ID] != "aws:"+odd.ID {
+		t.Fatalf("names = %v", names)
 	}
 }

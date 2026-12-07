@@ -65,7 +65,12 @@ func opsConns(s *secrets.Data, tool string) []opsConn {
 // opsConnDefs is builtinDefs for a tool with two or more connections: one ready server per
 // connection. ok=false leaves a tool with one connection or none to the single-server path,
 // which keeps the id, name and launch it always had.
-func opsConnDefs(s *secrets.Data, tool string, spec builtinSpec) (defs []ServerDef, ok bool) {
+//
+// A name is never one of others (the tenant's and the member's servers, lowercased): two
+// servers under one name make codex's config.toml unreadable, and compose would hide the
+// member's own. Such a connection is named after its id as well, and left out in the
+// unlikely case that every candidate is taken.
+func opsConnDefs(s *secrets.Data, tool string, spec builtinSpec, others map[string]bool) (defs []ServerDef, ok bool) {
 	if !opsTools[tool] {
 		return nil, false
 	}
@@ -73,20 +78,32 @@ func opsConnDefs(s *secrets.Data, tool string, spec builtinSpec) (defs []ServerD
 	if len(conns) < 2 {
 		return nil, false
 	}
+	chosen := map[string]bool{}
 	for _, c := range conns {
 		if !c.ready {
 			continue
 		}
 		// A label is required once there are two (the Agent API refuses less); a hand-edited
 		// store without one still gets a unique name from the id.
+		var name string
+		for _, cand := range opsNameCandidates(tool, c.meta) {
+			if !others[cand] && !chosen[cand] {
+				name = cand
+				break
+			}
+		}
+		if name == "" {
+			continue
+		}
+		chosen[name] = true
+		id := tool + ":" + c.meta.ID
 		suffix := c.meta.Label
 		if suffix == "" {
 			suffix = c.meta.ID
 		}
-		id := tool + ":" + c.meta.ID
 		defs = append(defs, ServerDef{
 			ID:        id,
-			Name:      tool + "-" + suffix,
+			Name:      name,
 			Label:     spec.label + " (" + suffix + ")",
 			Origin:    OriginBuiltin,
 			Transport: TransportStdio,
@@ -99,18 +116,27 @@ func opsConnDefs(s *secrets.Data, tool string, spec builtinSpec) (defs []ServerD
 	return defs, true
 }
 
+// opsNameCandidates are the server names a connection may take, in order of preference.
+func opsNameCandidates(tool string, m secrets.OpsConnMeta) []string {
+	if m.Label == "" {
+		return []string{tool + "-" + m.ID}
+	}
+	return []string{tool + "-" + m.Label, tool + "-" + m.Label + "-" + m.ID, tool + "-" + m.ID}
+}
+
 // SelectIntegrations resolves an assistant's integration ids against the servers it may attach
 // (avail, keyed by registry id), in the order given and without duplicates. Beside an exact id,
 // a bare multi-connection tool id stands for every connection of that tool, and
 // `<tool>:<conn id>` finds that connection while it is the tool's only one and its server is
-// named after the tool. An id that resolves to nothing is left out, as an unconfigured builtin
+// named after the tool (launched by that id). An id that resolves to nothing is left out, as an unconfigured builtin
 // always was.
 func SelectIntegrations(avail map[string]ServerDef, ids []string, s *secrets.Data) []ServerDef {
 	var out []ServerDef
 	seen := map[string]bool{}
+	// By name: a pick of the only connection and the bare tool id are one server.
 	add := func(d ServerDef) {
-		if !seen[d.ID] {
-			seen[d.ID] = true
+		if !seen[d.Name] {
+			seen[d.Name] = true
 			out = append(out, d)
 		}
 	}
@@ -133,6 +159,10 @@ func SelectIntegrations(avail map[string]ServerDef, ids []string, s *secrets.Dat
 		}
 		if d, ok := avail[tool]; ok {
 			if cs := opsConns(s, tool); len(cs) == 1 && cs[0].meta.ID == conn {
+				// Same server and name, launched by the picked id: should that connection be
+				// replaced before the spawn, the launch fails rather than opens the new one.
+				d.ID = id
+				d.Args = []string{"mcp-run", id}
 				add(d)
 			}
 		}

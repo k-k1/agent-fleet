@@ -2,6 +2,8 @@ package mcpx
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
@@ -52,12 +54,51 @@ func opsAWSConfigID(tool, connID string, first bool) (string, error) {
 	return tool + "-" + connID, nil
 }
 
-// WriteOpsConnAWSConfig materializes the durable aws config of one AWS-profile connection under
-// the name mcp-run gives it, so a member can `aws sso login` against it before the first turn.
-func WriteOpsConnAWSConfig(tool, connID string, first bool, p secrets.AWSProfileRef) error {
-	cfg, err := opsAWSConfigID(tool, connID, first)
+// OpsAWSConn is one AWS-profile connection as SyncOpsAWSConfigs needs it.
+type OpsAWSConn struct {
+	ID  string
+	Ref secrets.AWSProfileRef
+}
+
+// SyncOpsAWSConfigs makes ~/.aws/af-ops hold exactly the configs of a tool's SSO-linked
+// connections (conns, the first one first), under the names mcp-run gives them, so a member can
+// `aws sso login` against one before the first turn. A file whose connection is gone, moved to
+// another position or no longer SSO-linked is removed: left behind it would name an account the
+// member no longer connects to under the same profile name. mcp-run writes its own file again
+// at every spawn, so these files never decide what a server reaches.
+func SyncOpsAWSConfigs(tool string, conns []OpsAWSConn) error {
+	keep := map[string]bool{}
+	for i, c := range conns {
+		if c.Ref.StartURL == "" {
+			continue
+		}
+		cfg, err := opsAWSConfigID(tool, c.ID, i == 0)
+		if err != nil {
+			return err
+		}
+		if err := WriteOpsAWSConfig(cfg, c.Ref); err != nil {
+			return err
+		}
+		keep[opsAWSConfigPath(cfg)] = true
+	}
+	dir := filepath.Dir(opsAWSConfigPath(tool))
+	ents, err := os.ReadDir(dir)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
 		return err
 	}
-	return WriteOpsAWSConfig(cfg, p)
+	for _, e := range ents {
+		n := e.Name()
+		if n != tool+".config" && !(strings.HasPrefix(n, tool+"-") && strings.HasSuffix(n, ".config")) {
+			continue
+		}
+		if p := filepath.Join(dir, n); !keep[p] {
+			if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+	}
+	return nil
 }

@@ -237,7 +237,7 @@ func opsAWSConfigPath(id string) string {
 }
 
 // WriteOpsAWSConfig (re)generates the durable ops aws config from the stored SSO
-// meta. Idempotent; called at connect time (connections.go) and at every mcp-run
+// meta. Idempotent; called at connect time (SyncOpsAWSConfigs) and at every mcp-run
 // spawn so it self-heals after a clean-home.
 func WriteOpsAWSConfig(id string, p secrets.AWSProfileRef) error {
 	return writeSSMConfig(opsAWSConfigPath(id), session.SSMMeta{

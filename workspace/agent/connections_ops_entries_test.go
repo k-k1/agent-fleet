@@ -173,3 +173,109 @@ func TestOpsEntriesWriteTheAWSConfigOfEachConnection(t *testing.T) {
 		t.Fatalf("aws after replace = %+v", got)
 	}
 }
+
+func readOpsConfig(t *testing.T, home, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(home, ".aws", "af-ops", name+".config"))
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func ssoBody(label, account string) string {
+	return `{"label":"` + label + `","profile":"ops","startUrl":"https://sso.example.test/start","ssoRegion":"us-east-1","accountId":"` + account + `","roleName":"ReadOnly"}`
+}
+
+// Removing the first SSO-linked connection moves the next one into the file the first rides
+// before any launch, and removes the files no connection rides any more.
+func TestOpsEntriesDeleteFirstRewritesItsAWSConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	mux := opsEntriesMux()
+	a := opsCall(t, mux, "POST", "/connections/cloudwatch/entries", ssoBody("prod", "111111111111"), 200)["id"].(string)
+	b := opsCall(t, mux, "POST", "/connections/cloudwatch/entries", ssoBody("stg", "222222222222"), 200)["id"].(string)
+	if !strings.Contains(readOpsConfig(t, home, "cloudwatch"), "111111111111") || !strings.Contains(readOpsConfig(t, home, "cloudwatch-"+b), "222222222222") {
+		t.Fatal("configs before the delete do not match the connections")
+	}
+	opsCall(t, mux, "DELETE", "/connections/cloudwatch/entries/"+a, ``, 200)
+	if got := readOpsConfig(t, home, "cloudwatch"); !strings.Contains(got, "222222222222") || strings.Contains(got, "111111111111") {
+		t.Fatalf("the first config after deleting the first = %q", got)
+	}
+	if readOpsConfig(t, home, "cloudwatch-"+b) != "" {
+		t.Fatal("the promoted connection's own config was left behind")
+	}
+	r := opsCall(t, mux, "DELETE", "/connections/cloudwatch/entries/"+b, ``, 200)
+	if readOpsConfig(t, home, "cloudwatch") != "" {
+		t.Fatal("the config of the last connection was left behind")
+	}
+	if conns, ok := r["connections"].([]any); !ok || len(conns) != 0 || r["connected"] != false {
+		t.Fatalf("status after the last delete = %v", r)
+	}
+}
+
+// A store that refuses to save leaves the aws config as the stored connection has it, not as
+// the failed edit would have.
+func TestOpsEntriesFailedSaveRestoresTheAWSConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("AF_SECRET_KEY", "")
+	mux := opsEntriesMux()
+	opsCall(t, mux, "POST", "/connections/aws/entries", ssoBody("prod", "111111111111"), 200)
+	b := opsCall(t, mux, "POST", "/connections/aws/entries", ssoBody("stg", "222222222222"), 200)["id"].(string)
+	dir := filepath.Dir(secrets.Path())
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	opsCall(t, mux, "PUT", "/connections/aws/entries/"+b, ssoBody("stg", "333333333333"), 500)
+	_ = os.Chmod(dir, 0o700)
+	if got := readOpsConfig(t, home, "aws-"+b); !strings.Contains(got, "222222222222") {
+		t.Fatalf("config after a failed save = %q", got)
+	}
+	s, _ := secrets.Load()
+	if got := s.AWSConns(); len(got) != 2 || got[1].AccountID != "222222222222" {
+		t.Fatalf("store after a failed save = %+v", got)
+	}
+}
+
+// The one-connection card gives a connection it creates an id of its own: a reference to a
+// removed one that answered to "default" must not reach it.
+func TestOpsCardCreateGetsItsOwnID(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AF_SECRET_KEY", "")
+	if err := secrets.Update(func(d *secrets.Data) error {
+		d.Grafana = &secrets.GrafanaCreds{URL: "https://a.example.test", Token: "a"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := secrets.Load()
+	if g := s.GrafanaConns(); g[0].ID != secrets.PrimaryOpsConnID {
+		t.Fatalf("a connection stored before ids = %+v", g)
+	}
+	serveConn(t, handlePutGrafanaConn, "PUT", "/connections/grafana", `{"url":"https://a2.example.test","token":"a"}`)
+	if s, _ = secrets.Load(); s.GrafanaConns()[0].ID != secrets.PrimaryOpsConnID {
+		t.Fatal("editing the old connection changed its id")
+	}
+	serveConn(t, handleDeleteGrafanaConn, "DELETE", "/connections/grafana", "")
+	serveConn(t, handlePutGrafanaConn, "PUT", "/connections/grafana", `{"url":"https://b.example.test","token":"b"}`)
+	serveConn(t, handlePutCloudWatchConn, "PUT", "/connections/cloudwatch", `{"profile":"p"}`)
+	serveConn(t, handlePutAWSMCPConn, "PUT", "/connections/aws", `{"profile":"p"}`)
+	s, _ = secrets.Load()
+	for tool, id := range map[string]string{"grafana": s.GrafanaConns()[0].ID, "cloudwatch": s.CloudWatchConns()[0].ID, "aws": s.AWSConns()[0].ID} {
+		if id == "" || id == secrets.PrimaryOpsConnID {
+			t.Errorf("%s created by the card has id %q", tool, id)
+		}
+	}
+}
+
+func TestOpsEntriesGrafanaURLNeedsAHost(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	mux := opsEntriesMux()
+	for _, u := range []string{"https:///dashboards", "/", "https://"} {
+		if r := opsCall(t, mux, "POST", "/connections/grafana/entries", `{"url":"`+u+`","token":"t"}`, 400); opsErrCode(r) != errCodeConnURLScheme {
+			t.Fatalf("%q = %v", u, r)
+		}
+	}
+}

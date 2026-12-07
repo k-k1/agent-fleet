@@ -227,11 +227,15 @@ func BuiltinReady(id string, s *secrets.Data) bool {
 // through a user registration — or through a spec that opts in explicitly (af, aws),
 // which is safe for those two because neither existed before the registry, so nobody
 // has a session whose behavior changes underneath them.
-func builtinDefs(s *secrets.Data) []ServerDef {
+//
+// others are the lowercased names of the tenant's and the member's servers: a server named
+// after a member's connection label steers clear of them (opsConnDefs), where the fixed builtin
+// names keep the precedence they always had.
+func builtinDefs(s *secrets.Data, others map[string]bool) []ServerDef {
 	var out []ServerDef
 	for _, id := range []string{BuiltinAF, BuiltinPagerDuty, BuiltinGrafana, BuiltinCloudWatch, BuiltinAWS} {
 		spec := builtinSpecs[id]
-		if d, ok := opsConnDefs(s, id, spec); ok {
+		if d, ok := opsConnDefs(s, id, spec, others); ok {
 			out = append(out, d...)
 			continue
 		}
