@@ -28,8 +28,9 @@ type AuditedSettingStore interface {
 	SetSettingAudited(ctx context.Context, key, value string, a AuditLog) error
 }
 
-// ErrAuditWrite marks a SetSettingAudited failure that came from the audit row. The
-// transaction has rolled back, so the setting did not change either.
+// ErrAuditWrite marks a failure of an audited write (SetSettingAudited and the other *Audited
+// store calls) that came from the audit row. The transaction has rolled back, so the change
+// it carried did not happen either.
 var ErrAuditWrite = errors.New("audit row could not be written")
 
 func (s *SQL) GetSetting(ctx context.Context, key string) (string, error) {

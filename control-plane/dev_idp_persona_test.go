@@ -374,7 +374,7 @@ func TestDevIdPConsentCannotChooseAnotherWorkspacesPersona(t *testing.T) {
 	d.addPersona(t, "admin", "")
 	otherWS := d.addViewer(t, "persona-other")
 	other := store.DevIdPPersona{ID: "foreign-persona", WorkspaceID: "ws-" + otherWS.userKey, Handle: "root", CreatedAt: time.Now().Unix()}
-	if err := d.mgr.store.CreateDevIdPPersona(context.Background(), other, 20); err != nil {
+	if err := d.mgr.store.CreateDevIdPPersonaAudited(context.Background(), other, 20, store.AuditLog{ID: store.NewID(), ActorKind: "user", Action: "workspace.dev_idp_persona", At: store.NowTS()}); err != nil {
 		t.Fatal(err)
 	}
 	redirect := d.ownHost(3000) + "/cb"
