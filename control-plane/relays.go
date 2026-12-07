@@ -206,6 +206,9 @@ var (
 	spaceFolderRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
 	// auditEnvNameRe is the Agent's own shape for a provider key's environment variable name.
 	auditEnvNameRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]{1,63}$`)
+	// auditOpsConnIDRe is the Agent's own shape for the id of one of several ops connections
+	// (secrets.ValidOpsConnID).
+	auditOpsConnIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 )
 
 // pathShaped is one path value, kept only when it matches re: anything else is recorded as an

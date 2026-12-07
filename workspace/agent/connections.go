@@ -578,11 +578,27 @@ func handleDeletePagerDutyConn(w http.ResponseWriter, r *http.Request) {
 // grafanaStatus reports whether a Grafana connection is stored, plus the
 // non-secret instance URL so the UI can show which Grafana it points at
 // (self-hosted / Cloud / AMG workspace endpoint). Never the token.
+//
+// The top-level fields describe the first connection, the one the card edits; connections lists
+// every one with its id and label (#5778), the first one first.
 func grafanaStatus(s *secrets.Data) map[string]any {
 	if s.Grafana == nil || s.Grafana.URL == "" || s.Grafana.Token == "" {
 		return map[string]any{"connected": false}
 	}
-	return map[string]any{"connected": true, "url": s.Grafana.URL}
+	conns := []map[string]any{}
+	for _, c := range s.GrafanaConns() {
+		conns = append(conns, opsConnEntry(c.OpsConnMeta, map[string]any{"url": c.URL}))
+	}
+	return map[string]any{"connected": true, "url": s.Grafana.URL, "connections": conns}
+}
+
+// opsConnEntry is one element of a status's connections list: the connection's own fields
+// plus its id and label. Never a secret.
+func opsConnEntry(m secrets.OpsConnMeta, fields map[string]any) map[string]any {
+	delete(fields, "connected")
+	fields["id"] = m.ID
+	fields["label"] = m.Label
+	return fields
 }
 
 type grafanaConnReq struct {
@@ -822,7 +838,13 @@ func cloudwatchStatus(s *secrets.Data) map[string]any {
 	if s.CloudWatch == nil || s.CloudWatch.Profile == "" {
 		return map[string]any{"connected": false}
 	}
-	return awsProfileStatus(s.CloudWatch.AWSProfileRef)
+	m := awsProfileStatus(s.CloudWatch.AWSProfileRef)
+	conns := []map[string]any{}
+	for _, c := range s.CloudWatchConns() {
+		conns = append(conns, opsConnEntry(c.OpsConnMeta, awsProfileStatus(c.AWSProfileRef)))
+	}
+	m["connections"] = conns
+	return m
 }
 
 // awsProfileConnReq is the wire shape shared by the AWS-profile-backed ops
@@ -945,9 +967,19 @@ func awsMCPStatus(s *secrets.Data) map[string]any {
 	if s.AWS == nil || s.AWS.Profile == "" {
 		return map[string]any{"connected": false}
 	}
-	m := awsProfileStatus(s.AWS.AWSProfileRef)
-	m["endpoint"] = awsMCPEndpoint(s.AWS.Endpoint)
-	m["write"] = s.AWS.Write
+	m := awsConnFields(*s.AWS)
+	conns := []map[string]any{}
+	for _, c := range s.AWSConns() {
+		conns = append(conns, opsConnEntry(c.OpsConnMeta, awsConnFields(c)))
+	}
+	m["connections"] = conns
+	return m
+}
+
+func awsConnFields(c secrets.AWSConn) map[string]any {
+	m := awsProfileStatus(c.AWSProfileRef)
+	m["endpoint"] = awsMCPEndpoint(c.Endpoint)
+	m["write"] = c.Write
 	return m
 }
 

@@ -1,0 +1,141 @@
+package mcpreg
+
+import (
+	"strings"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
+)
+
+// A member can hold several Grafana, CloudWatch and AWS connections (#5778), and each becomes
+// a server of its own, so the model picks an instance or an account by the server's name.
+//
+// With one connection the tool's server is exactly what it was before: id and name
+// `grafana`, launched as `mcp-run grafana`. With two or more each connection is a server with
+// id `grafana:<conn id>`, name `grafana-<label>` and `mcp-run grafana:<conn id>`, which fails
+// rather than falls back when the connection is gone.
+//
+// An assistant that holds the bare tool id (the SRE Assistant holds `grafana`) gets every
+// connection of that tool; one that holds `grafana:<conn id>` gets that connection alone, under
+// whichever name it has at the moment (SelectIntegrations).
+
+// opsTools are the builtins that can hold several connections.
+var opsTools = map[string]bool{BuiltinGrafana: true, BuiltinCloudWatch: true, BuiltinAWS: true}
+
+// SplitOpsConnID splits a registry id of a multi-connection tool into the tool and the
+// connection id: "grafana" gives ("grafana", "", true), "grafana:0a1b2c3d" gives ("grafana",
+// "0a1b2c3d", true), and anything else ok=false.
+func SplitOpsConnID(id string) (tool, conn string, ok bool) {
+	tool, conn, has := strings.Cut(id, ":")
+	if !opsTools[tool] {
+		return "", "", false
+	}
+	if has && !secrets.ValidOpsConnID(conn) {
+		return "", "", false
+	}
+	return tool, conn, true
+}
+
+// opsConn is what the registry needs to know about one connection.
+type opsConn struct {
+	meta  secrets.OpsConnMeta
+	ready bool
+}
+
+// opsConns lists a tool's connections, the first one first, each with its effective id.
+func opsConns(s *secrets.Data, tool string) []opsConn {
+	var out []opsConn
+	switch tool {
+	case BuiltinGrafana:
+		for _, c := range s.GrafanaConns() {
+			out = append(out, opsConn{c.OpsConnMeta, c.URL != "" && c.Token != ""})
+		}
+	case BuiltinCloudWatch:
+		for _, c := range s.CloudWatchConns() {
+			out = append(out, opsConn{c.OpsConnMeta, c.Profile != ""})
+		}
+	case BuiltinAWS:
+		for _, c := range s.AWSConns() {
+			out = append(out, opsConn{c.OpsConnMeta, c.Profile != ""})
+		}
+	}
+	return out
+}
+
+// opsConnDefs is builtinDefs for a tool with two or more connections: one ready server per
+// connection. ok=false leaves a tool with one connection or none to the single-server path,
+// which keeps the id, name and launch it always had.
+func opsConnDefs(s *secrets.Data, tool string, spec builtinSpec) (defs []ServerDef, ok bool) {
+	if !opsTools[tool] {
+		return nil, false
+	}
+	conns := opsConns(s, tool)
+	if len(conns) < 2 {
+		return nil, false
+	}
+	for _, c := range conns {
+		if !c.ready {
+			continue
+		}
+		// A label is required once there are two (the Agent API refuses less); a hand-edited
+		// store without one still gets a unique name from the id.
+		suffix := c.meta.Label
+		if suffix == "" {
+			suffix = c.meta.ID
+		}
+		id := tool + ":" + c.meta.ID
+		defs = append(defs, ServerDef{
+			ID:        id,
+			Name:      tool + "-" + suffix,
+			Label:     spec.label + " (" + suffix + ")",
+			Origin:    OriginBuiltin,
+			Transport: TransportStdio,
+			Command:   paths.ConfigExePath(),
+			Args:      []string{"mcp-run", id},
+			Enabled:   true,
+			Targets:   builtinTargets(spec),
+		})
+	}
+	return defs, true
+}
+
+// SelectIntegrations resolves an assistant's integration ids against the servers it may attach
+// (avail, keyed by registry id), in the order given and without duplicates. Beside an exact id,
+// a bare multi-connection tool id stands for every connection of that tool, and
+// `<tool>:<conn id>` finds that connection while it is the tool's only one and its server is
+// named after the tool. An id that resolves to nothing is left out, as an unconfigured builtin
+// always was.
+func SelectIntegrations(avail map[string]ServerDef, ids []string, s *secrets.Data) []ServerDef {
+	var out []ServerDef
+	seen := map[string]bool{}
+	add := func(d ServerDef) {
+		if !seen[d.ID] {
+			seen[d.ID] = true
+			out = append(out, d)
+		}
+	}
+	for _, id := range ids {
+		if d, ok := avail[id]; ok {
+			add(d)
+			continue
+		}
+		tool, conn, ok := SplitOpsConnID(id)
+		if !ok {
+			continue
+		}
+		if conn == "" {
+			for _, c := range opsConns(s, tool) {
+				if d, ok := avail[tool+":"+c.meta.ID]; ok {
+					add(d)
+				}
+			}
+			continue
+		}
+		if d, ok := avail[tool]; ok {
+			if cs := opsConns(s, tool); len(cs) == 1 && cs[0].meta.ID == conn {
+				add(d)
+			}
+		}
+	}
+	return out
+}

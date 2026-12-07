@@ -28,6 +28,7 @@ cli_version_prune.go
 codex_appserver.go
 connections.go
 connections_jira.go
+connections_ops_entries.go
 connections_slack.go
 cred_helper.go
 docs_sync.go

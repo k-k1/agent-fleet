@@ -51,3 +51,13 @@ func opsAWSConfigID(tool, connID string, first bool) (string, error) {
 	}
 	return tool + "-" + connID, nil
 }
+
+// WriteOpsConnAWSConfig materializes the durable aws config of one AWS-profile connection under
+// the name mcp-run gives it, so a member can `aws sso login` against it before the first turn.
+func WriteOpsConnAWSConfig(tool, connID string, first bool, p secrets.AWSProfileRef) error {
+	cfg, err := opsAWSConfigID(tool, connID, first)
+	if err != nil {
+		return err
+	}
+	return WriteOpsAWSConfig(cfg, p)
+}

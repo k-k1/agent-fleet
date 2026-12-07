@@ -79,10 +79,14 @@ var builtinSpecs = map[string]builtinSpec{
 	},
 }
 
-// IsBuiltin reports whether id names a builtin integration.
+// IsBuiltin reports whether id names a builtin integration, including one connection of a
+// tool that has several (`grafana:<conn id>`, see opsConnDefs).
 func IsBuiltin(id string) bool {
-	_, ok := builtinSpecs[id]
-	return ok
+	if _, ok := builtinSpecs[id]; ok {
+		return true
+	}
+	_, conn, ok := SplitOpsConnID(id)
+	return ok && conn != ""
 }
 
 // PeerMessagingEnabled reports whether the session-side af server should also advertise
@@ -184,6 +188,9 @@ func builtinRunArgsFor(id string, spec builtinSpec) []string {
 // Callers supply the executable themselves because it is not always this binary's
 // own path: agy's chat runs from an isolated HOME and needs its own resolved exe.
 func BuiltinRunArgs(id string) ([]string, bool) {
+	if tool, conn, ok := SplitOpsConnID(id); ok && conn != "" {
+		return []string{"mcp-run", tool + ":" + conn}, true
+	}
 	spec, ok := builtinSpecs[id]
 	if !ok {
 		return nil, false
@@ -195,8 +202,19 @@ func BuiltinRunArgs(id string) ([]string, bool) {
 // needs. An unconfigured builtin is simply absent from the effective registry, so an
 // assistant holding it just has no ops tools (the pre-registry behavior).
 func BuiltinReady(id string, s *secrets.Data) bool {
+	if s == nil {
+		return false
+	}
+	if tool, conn, ok := SplitOpsConnID(id); ok && conn != "" {
+		for _, c := range opsConns(s, tool) {
+			if c.meta.ID == conn {
+				return c.ready
+			}
+		}
+		return false
+	}
 	spec, ok := builtinSpecs[id]
-	if !ok || s == nil {
+	if !ok {
 		return false
 	}
 	return spec.ready(s)
@@ -213,13 +231,14 @@ func builtinDefs(s *secrets.Data) []ServerDef {
 	var out []ServerDef
 	for _, id := range []string{BuiltinAF, BuiltinPagerDuty, BuiltinGrafana, BuiltinCloudWatch, BuiltinAWS} {
 		spec := builtinSpecs[id]
+		if d, ok := opsConnDefs(s, id, spec); ok {
+			out = append(out, d...)
+			continue
+		}
 		if !spec.ready(s) {
 			continue
 		}
-		targets := spec.targets
-		if targets == (Targets{}) {
-			targets = Targets{Assistant: true}
-		}
+		targets := builtinTargets(spec)
 		name := id
 		if id == BuiltinAF {
 			// af's own server is the one a repository can shadow (docs/log/48 §8.4), so it
@@ -241,4 +260,12 @@ func builtinDefs(s *secrets.Data) []ServerDef {
 		})
 	}
 	return out
+}
+
+// builtinTargets is the spec's attachment, assistant-only when it names none (see builtinDefs).
+func builtinTargets(spec builtinSpec) Targets {
+	if spec.targets == (Targets{}) {
+		return Targets{Assistant: true}
+	}
+	return spec.targets
 }
