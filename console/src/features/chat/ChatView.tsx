@@ -174,7 +174,7 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
   const agentTagRef = useRef<HTMLButtonElement | null>(null);
   const agentMenuRef = useRef<HTMLDivElement | null>(null);
   // Connection state comes from the shared cache the always-present repository rail keeps
-  // warm, the same way HandoffModal does it. A cold cache is null, meaning "unknown", and the
+  // warm. A cold cache is null, meaning "unknown", and the
   // picker then blocks nothing.
   const chatConns = useSyncExternalStore(subscribeConns, getCachedConns, getCachedConns);
   // The backends the credential policy allows and the member has not switched off (ADR 0138 D10a).
@@ -285,7 +285,7 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
       clearAttachments();
       applyConv(null);
       setDraftAsst(null);
-      // One-shot seed (Phase C prefill, or a session handoff): prefilled for review, never
+      // One-shot seed (openChat's prefill): prefilled for review, never
       // sent without the member pressing Send. With no seed the persisted draft (which
       // useDraft reloads on the key change) is left standing.
       const seed = takeChatSeed(conversationId);

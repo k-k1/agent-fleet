@@ -282,8 +282,6 @@ export const sessions = {
   "sess.switch_busy": "実行中のターンがあります。完了を待つか停止してから切り替えてください",
   "sess.switch_retired": "このセッションは自動実行によって停止されています。先にセッションを開始してから、もう一度切り替えてください。",
   "sess.switch_failed": "実行方式の切り替えに失敗しました",
-  "sess.handoff_failed": "引き継ぎを開始できませんでした",
-  "sess.handoff_review": "引き継ぎの依頼文を確認して、送信を押すと始まります",
 
   // === P2 アーカイブモーダル（features/sessions/ArchivedModal.tsx）===
   "arch.other": "その他",
@@ -374,9 +372,7 @@ export const sessions = {
   "srow.copy_id": "ID（{name}）をコピー",
   "srow.rename": "タイトルを変更",
   "srow.rename_branch": "ブランチ名を変更",
-  "srow.handoff": "別のエージェントへ引き継ぐ…",
   "srow.handoff_member": "メンバーへ引き継ぐ…",
-  "srow.handoff_title": "{name} の引き継ぎ",
   "srow.share": "共有する…",
   "srow.section_run": "実行",
   "srow.section_view": "表示と名前",
@@ -391,13 +387,6 @@ export const sessions = {
   "srow.export_failed": "会話を書き出せませんでした",
   "srow.generated_images": "生成した画像 ({n})",
   "srow.shared_badge": "共有中（他のユーザーに公開しています）",
-  "handoff.title": "「{name}」を引き継ぐ",
-  "handoff.intro": "オペレーターアシスタントがこのセッションを読んで引き継ぎ案を提示します。新しいセッションは、承認したあとにだけ作成されます。",
-  "handoff.target_label": "引き継ぎ先エージェント",
-  "handoff.note_label": "補足（任意）",
-  "handoff.note_hint": "引き継ぎへの追加指示（重点や省く範囲など）。",
-  "handoff.note_ph": "例: API リファクタだけ引き継ぎ、テストの足場は省略。",
-  "handoff.start": "引き継ぎを開始",
   // Move to another agent kind (ADR 0115): the session menu, the row's move line and the dialog.
   "srow.move": "別のエージェントへ移す…",
   "srow.move_pending": "移動をやり直す／取り消す…",

@@ -1,41 +1,28 @@
 ---
 audience: "People who want to continue a conversation in a new session or another agent"
-source_of_truth: "The Console's session ⋯ menu (\"Hand off to another agent…\", \"Move to another agent…\") and their dialogs"
+source_of_truth: "The Console's session ⋯ menu (\"Move to another agent…\") and its dialog, and \"Branch here\" on a past message"
 ---
 
 # Hand off to another session or agent
 
 English | [日本語](handoff.ja.md)
 
-Continue a long conversation in a fresh session by summarizing it, move a session that reached its usage limit to a different agent kind, or restart it on the same agent with a lighter context. Three mechanisms cover different needs.
+Move a session that reached its usage limit to a different agent kind, restart a long conversation on the same agent with a lighter context, or branch from a past message. Two mechanisms cover these needs.
 
 ## Choose a way
 
-| Aspect | Hand off | Branch here | Move |
-|---|---|---|---|
-| Trigger | **"Hand off to another agent…"** in the ⋯ menu | **"Branch here"** on one of your past messages | **"Move to another agent…"** in the ⋯ menu |
-| Context preparation | The Fleet Operator summarizes the conversation for your review | None; the conversation is copied verbatim | The Workspace writes the conversation to a file (no AI summary) |
-| Target agent | Any connected agent | Same agent kind only | Any agent that can read the handover file, the same kind included |
-| Original session | Left intact | Left intact | Stopped and locked against further input |
-| What carries over | Key points, open tasks, modified files, next steps | Verbatim conversation before that message | Conversation, stop point, working copy state, unsent instructions |
+| Aspect | Branch here | Move |
+|---|---|---|
+| Trigger | **"Branch here"** on one of your past messages | **"Move to another agent…"** in the ⋯ menu |
+| Context preparation | None; the conversation is copied verbatim | The Workspace writes the conversation to a file (no AI summary) |
+| Target agent | Same agent kind only | Any agent that can read the handover file, the same kind included |
+| Original session | Left intact | Stopped and locked against further input |
+| What carries over | Verbatim conversation before that message | Conversation, stop point, working copy state, unsent instructions |
 
-- To restart from an exact earlier message rather than a summary, use [Branch from a past message](branch-message.md).
+- To restart from an exact earlier message, see [Branch from a past message](branch-message.md).
 - To pass work to another member the session is shared with, use **"Hand off to a member…"** in the ⋯ menu ([Hand a session to a member](../team/hand-over.md)).
-
-## Hand off
-
-Available for any session with a conversation except shell and ssm. The workspace must be running, though the session itself may be stopped.
-
-1. Choose **"Hand off to another agent…"** in the session's ⋯ menu.
-2. Select the **"Target agent"** and optionally fill in **"Note (optional)"** to specify what to emphasize or omit.
-
-   ![The handoff dialog: the list of target agents, the "Note (optional)" field and the "Start handoff" button](../../assets/sessions-handoff-en-light.webp)
-
-3. Press **"Start handoff"** to populate a request in a chat with the Fleet Operator, review it, and send.
-4. The Fleet Operator reads the original session and generates a handoff proposal.
-5. Verify the proposal, working folder, and target agent, then approve to start the new session.
-
-The new session is created only after your approval; the original session stays as it is.
+- If you want a written summary instead of the conversation, ask the Fleet Operator in chat to read the session, summarize it and start a new one.
+- A session's agent can also propose a handoff, on its own or when you ask it to in chat: a **"Handoff to a new session"** card appears in the conversation. Review or edit the first prompt, then press **"Start new session"**, which opens the launch dialog where you pick the agent and model, or **"Discard"**.
 
 ## Move to another agent
 

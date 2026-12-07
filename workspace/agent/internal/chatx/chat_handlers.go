@@ -463,7 +463,8 @@ func reusesFailedUserTurn(c *ChatConversation, req chatSendReq, content string) 
 	return last.Role == "user" && strings.TrimSpace(last.Content) == content
 }
 
-// SourceHandoff is the Console's auto-sent session-handoff request (useSessionActions).
+// SourceHandoff marks a session-handoff request sent on the member's behalf. Stored
+// conversations carry it.
 const SourceHandoff = "handoff"
 
 // sendSource maps the wire value onto what may be stored. The endpoint is reachable by any

@@ -274,8 +274,6 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "sess.switch_busy": "A turn is running. Wait for it to finish or stop it before switching.",
   "sess.switch_retired": "Auto-run stopped this session. Start the session first, then switch again.",
   "sess.switch_failed": "Failed to switch the execution method",
-  "sess.handoff_failed": "Couldn't start the handoff",
-  "sess.handoff_review": "Review the handoff request, then press Send to start it",
 
   // === P2 archived modal (features/sessions/ArchivedModal.tsx) ===
   "arch.other": "Other",
@@ -366,9 +364,7 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "srow.copy_id": "Copy the ID ({name})",
   "srow.rename": "Rename",
   "srow.rename_branch": "Rename the branch",
-  "srow.handoff": "Hand off to another agent…",
   "srow.handoff_member": "Hand off to a member…",
-  "srow.handoff_title": "Handoff from {name}",
   "srow.share": "Share…",
   "srow.section_run": "Run",
   "srow.section_view": "View & names",
@@ -383,13 +379,6 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "srow.export_failed": "Could not export the conversation",
   "srow.generated_images": "Generated images ({n})",
   "srow.shared_badge": "Shared (visible to another user)",
-  "handoff.title": "Hand off “{name}”",
-  "handoff.intro": "The operator assistant reads this session and proposes a handoff summary. It only creates the new session after you approve.",
-  "handoff.target_label": "Target agent",
-  "handoff.note_label": "Note (optional)",
-  "handoff.note_hint": "Extra instructions for the handoff: what to focus on, what to leave out.",
-  "handoff.note_ph": "e.g. Carry over only the API refactor; skip the test scaffolding.",
-  "handoff.start": "Start handoff",
   // Move to another agent kind (ADR 0115): the session menu, the row's move line and the dialog.
   "srow.move": "Move to another agent…",
   "srow.move_pending": "Retry or cancel the move…",

@@ -1,6 +1,5 @@
-// "Hand off to a member" in the session menu (#2651 / #2499): the same gate as the ordinary
-// handoff row (transcript kind, folder alive, Agent reachable), so it never opens a dialog the
-// CP would refuse; and it opens the offer dialog for THIS session with no proposal behind it.
+// "Hand off to a member" in the session menu (#2651 / #2499): gated on a transcript kind, a live
+// folder and a reachable Agent, so it never opens a dialog the CP would refuse; and it opens the offer dialog for THIS session with no proposal behind it.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";

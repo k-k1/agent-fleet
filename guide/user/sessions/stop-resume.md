@@ -13,7 +13,7 @@ Stopping a session preserves its conversation so you can reopen it later and con
 
 Actions live in the session row's **⋯ menu** (or right-click menu). Available items depend on the session's kind and current state.
 
-![The session row's ⋯ menu: "Stop (resumable later)" at the top, then handoff, move and share, then "Lock against deletion", "Keep awake (4h)", "Stop when this turn ends" and "Spend budget…", and last "Archive (remove from the list)" and "Recreate (current conversation goes to the archive)"](../../assets/sessions-menu-en-light.webp)
+![The session row's ⋯ menu: "Stop (resumable later)" at the top, then move, hand off to a member, share and the Markdown exports, then "Lock against deletion", "Keep awake (4h)", "Stop when this turn ends" and "Spend budget…", and last "Archive (remove from the list)" and "Recreate (current conversation goes to the archive)"](../../assets/sessions-menu-en-light.webp)
 
 | Goal | Menu item | Result | Reversible? |
 |---|---|---|---|

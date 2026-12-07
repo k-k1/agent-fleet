@@ -24,15 +24,15 @@ You can create a new session from one of your own past messages, carrying over t
 
 With **"Redo this message"**, you can either edit the draft before sending or send it as-is in one action.
 
-## Comparison with handoff
+## Comparison with a move
 
-| Aspect | Branch | Handoff |
+| Aspect | Branch | Move |
 |---|---|---|
-| Conversation | Copied verbatim | Summarized and passed on |
+| Conversation | Copied verbatim | Written to a file the new session reads |
 | Agent | Same kind only | Can target another agent kind |
-| Best for | Preserving exact wording and fine details | Delegating the rest of the work to another agent |
+| Best for | Preserving exact wording and fine details | Handing the rest of the work to another agent, for example after a usage limit |
 
-See [Hand off to another session or agent](handoff.md#hand-off) for handoff details.
+See [Move to another agent](handoff.md#move-to-another-agent) for the steps.
 
 ## Troubleshooting
 

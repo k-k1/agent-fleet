@@ -14,6 +14,9 @@ English | [日本語](0115-move-session-to-another-agent.ja.md)
 
 ## Context
 
+(Added 2026-12-07, #6038: the assistant-based "Hand over to another agent" menu item described below
+was removed in favour of the move.)
+
 A session that hits its agent's usage limit stops until the window resets — days, for a weekly
 cap. Two ways to continue elsewhere exist, and both fall short:
 

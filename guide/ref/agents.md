@@ -324,7 +324,7 @@ Choose an agent based on the accounts or authentication methods you already use 
 | muse | Meta account or Meta Model API key |
 | lcpp | Deployment engine or network llama-server, without a vendor sign-in or subscription limit |
 
-The coding agents support viewing conversations, replying from the mirror, and handing off to another agent. See the capability table for image paste and Managed execution support. The context gauge is available on claude, codex, opencode, kiro, lcpp, and muse. Codex and opencode normally run without a dedicated process for each Managed session, reducing overhead when multiple sessions run at once.
+The coding agents support viewing conversations, replying from the mirror, and handing off to another session. See the capability table for image paste and Managed execution support. The context gauge is available on claude, codex, opencode, kiro, lcpp, and muse. Codex and opencode normally run without a dedicated process for each Managed session, reducing overhead when multiple sessions run at once.
 
 ## lcpp hardware measurements
 

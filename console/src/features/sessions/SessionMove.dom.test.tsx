@@ -1,6 +1,6 @@
 // A moved or moving source on the rail (ADR 0115 decisions 11.4, 11.6 and 11.7, #2254). Its row
 // says where the conversation went and opens it; a pending move's row opens the move dialog,
-// which holds retry and cancel. The menu offers the move beside the handoff, and never the
+// which holds retry and cancel. The menu offers the move beside the member handoff, and never the
 // ordinary resume on a closed source: the Agent refuses it with session_moved, so the only way
 // back is the dialog's "resume here anyway".
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -96,10 +96,11 @@ describe("the row of a moved source", () => {
 });
 
 describe("the session menu", () => {
-  it("offers the move right after the handoff", async () => {
+  it("offers the move right before the handoff to a member", async () => {
     await renderMenu(src({ alive: true, state: "idle" }));
     const l = labels();
-    expect(l.indexOf(t("srow.move"))).toBe(l.indexOf(t("srow.handoff")) + 1);
+    expect(l).toContain(t("srow.move"));
+    expect(l.indexOf(t("srow.move"))).toBe(l.indexOf(t("srow.handoff_member")) - 1);
   });
 
   it("replaces the resume of a moved source with the target and resume-here-anyway", async () => {
