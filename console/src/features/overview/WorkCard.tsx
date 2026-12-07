@@ -161,9 +161,11 @@ const newPaneClick = (e: MouseEvent) => e.ctrlKey || e.metaKey || e.button === 1
 /** A driving session: the grid card's state chip, menu and click, on one line. */
 function BoardSession({ s, beside, running, actions }: Opening & { s: Session; actions: SessionActions }) {
   const tr = useT();
-  // "button" is read at every placement: the card may move to another lane under an open menu.
-  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | "button" | null>(null);
+  // An element anchor is read at every placement: the card may move to another lane under an
+  // open menu. A right-click keeps the pointer's spot.
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | "button" | "key" | null>(null);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
+  const openBtnRef = useRef<HTMLButtonElement>(null);
   const st = stateInfo(s);
   const inert = !s.alive && s.resumable === false && !agentOf(s.kind).caps.transcript;
   const openIt = (newPane: boolean) => {
@@ -182,6 +184,7 @@ function BoardSession({ s, beside, running, actions }: Opening & { s: Session; a
     >
       <button
         type="button"
+        ref={openBtnRef}
         className="ovw-wsess-open"
         aria-disabled={inert || undefined}
         title={`${name}\n${kindLabel(s.kind)} · ${st.text}\nID: ${s.name}`}
@@ -194,7 +197,7 @@ function BoardSession({ s, beside, running, actions }: Opening & { s: Session; a
         onKeyDown={(e) => {
           if (!isContextMenuKey(e)) return;
           e.preventDefault();
-          setMenuAt(menuAnchor(e.currentTarget));
+          setMenuAt("key");
         }}
       >
         <span className={"sess-kic " + kindClasses(s.kind, "sess-kic")}>
@@ -224,6 +227,10 @@ function BoardSession({ s, beside, running, actions }: Opening & { s: Session; a
           if (menuAt === "button") {
             const a = menuBtnRef.current?.getBoundingClientRect();
             if (a) placeFixed(el, a.right - el.offsetWidth, a.bottom + 2);
+          } else if (menuAt === "key") {
+            if (!openBtnRef.current) return;
+            const a = menuAnchor(openBtnRef.current);
+            placeFixed(el, a.x, a.y);
           } else if (menuAt) {
             placeFixed(el, menuAt.x, menuAt.y);
           }

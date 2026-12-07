@@ -201,15 +201,26 @@ describe("the overview grouped by lane", () => {
     expect(startWorkItemPolling).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps a card mounted, with its open menu following the button, when it changes lane", async () => {
+  it.each([
+    ["the ⋯ button", `[title="${t("srow.menu")}"]`, (el: Element) => click(el), 2],
+    [
+      "the Menu key",
+      ".ovw-wsess-open",
+      (el: Element) =>
+        act(async () => {
+          el.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true }));
+        }),
+      -4,
+    ],
+  ])("keeps a card mounted, its menu opened by %s following it, when it changes lane", async (_name, from, openMenu, offset) => {
     await render([sess("a", [link("o/r#1")])], [row("o/r#1"), row("o/r#2")]);
     const card = cards()[0];
-    const button = card.querySelector<HTMLElement>(`[title="${t("srow.menu")}"]`)!;
+    const anchor = card.querySelector<HTMLElement>(from)!;
     let bottom = 300;
-    button.getBoundingClientRect = () => ({ left: 100, right: 120, top: bottom - 20, bottom, width: 20, height: 20 }) as DOMRect;
-    await click(button);
+    anchor.getBoundingClientRect = () => ({ left: 100, right: 120, top: bottom - 20, bottom, width: 20, height: 20 }) as DOMRect;
+    await openMenu(anchor);
     const menu = () => document.querySelector<HTMLElement>(".ui-menu")!;
-    expect(menu().style.top).toBe("302px");
+    expect(menu().style.top).toBe(`${300 + offset}px`);
     bottom = 40;
     expect(lanes()).toEqual([t("ovw.board.lane.in_progress"), t("ovw.board.lane.todo")]);
     await act(async () => {
@@ -217,7 +228,7 @@ describe("the overview grouped by lane", () => {
     });
     expect(lanes()).toEqual([t("ovw.board.lane.ready"), t("ovw.board.lane.todo")]);
     expect(cards()[0]).toBe(card);
-    expect(menu().style.top).toBe("42px");
+    expect(menu().style.top).toBe(`${40 + offset}px`);
   });
 
   it("opens the session menu by right-click and by the Menu key, and leaves the menu's own events alone", async () => {
