@@ -879,11 +879,13 @@ while p.poll() is None:
 while select.select([master], [], [], 0.2)[0]:
     echoed += os.read(master, 4096)
 sys.stdout.write(echoed.decode(errors="replace"))
+if p.returncode:
+    sys.stderr.write(err.decode(errors="replace"))
 sys.exit(p.returncode)
 PY
 env PATH="$CBIN:$PATH" DOCKER_LOG="$DOCKER_LOG" AF_SKIP_PULL=1 AF_VERSION="$V" \
   AF_DIST_URL_BASE="file://$WORK/compose2" AF_DEST="$WORK/dest22p" \
-  python3 "$WORK/pty22.py" "$ICOMPOSE" "$DATA_BASE/data22p" > "$WORK/echo22.txt" 2> "$WORK/err22p.txt" \
+  python3 -I "$WORK/pty22.py" "$ICOMPOSE" "$DATA_BASE/data22p" > "$WORK/echo22.txt" 2> "$WORK/err22p.txt" \
   || { cat "$WORK/err22p.txt"; fail "the run on a pseudo-terminal failed"; }
 grep -q shown-client-id "$WORK/echo22.txt" || fail "the terminal echoed nothing: this check would prove nothing"
 if grep -q hidden-client-secret "$WORK/echo22.txt"; then fail "the terminal echoed the client secret"; fi
