@@ -20,6 +20,7 @@ var (
 	_ agents.CredentialResolver = agentImpl{}
 	_ agents.PerCallRouter      = agentImpl{}
 	_ agents.ModelRouteLister   = agentImpl{}
+	_ agents.RouteWarmer        = agentImpl{}
 )
 
 // RoutesPerCall implements agents.PerCallRouter: a call's route is its model's provider.
@@ -345,9 +346,6 @@ func (a agentImpl) UsableRoutes() []string {
 	for _, r := range a.OfferedRoutes() {
 		if agents.GatewayHolds(r) {
 			out = append(out, r)
-			if r == RouteBedrock {
-				warmRouteModels()
-			}
 		}
 	}
 	slices.Sort(out)

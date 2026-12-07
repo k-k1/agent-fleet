@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -546,13 +547,16 @@ func bedrockListEnv(base []string) []string {
 }
 
 // BedrockRouteModels is the menu of the bedrock route: opencode's amazon-bedrock models, offered
-// only while the route is usable (offered, and the gateway holds a marked profile for it, so a
-// workspace with none never runs the listing). This replaces the keepInMenu
-// stopgap for these ids with the route's availability (ADR 0128 decision 11): outside the route
-// they still cannot work and stay out of the default menu. A failed listing keeps the last good
-// one.
+// only while the route is usable (offered, allowed by the credential policy, and the gateway
+// holds a marked profile for it; a workspace without all three never runs the listing). This
+// replaces the keepInMenu stopgap for these ids with the route's availability (ADR 0128 decision
+// 11): outside the route they still cannot work and stay out of the default menu. A failed
+// listing keeps the last good one.
 func BedrockRouteModels() []string {
 	if routeUnavailable() != nil || agents.GatewayLacks(RouteBedrock) {
+		return nil
+	}
+	if p, restricted := policyRestriction(); restricted && !p.Allows(RouteBedrock) {
 		return nil
 	}
 	wait, cold, list := startRouteModelsRefresh()
@@ -587,12 +591,11 @@ func startRouteModelsRefresh() (wait chan struct{}, cold bool, list []string) {
 	return wait, cold, routeModels.list
 }
 
-// warmRouteModels starts the listing without waiting for it. The kind catalog calls it while the
-// route is usable, which the Console reads when it loads, so the menu is usually there before the
-// launch dialog asks for it: the dialog fetches the list once and does not repeat it, so a menu
-// that arrives after that fetch would not reach an open dialog.
-func warmRouteModels() {
-	if routeUnavailable() != nil || agents.GatewayLacks(RouteBedrock) {
+// WarmRoutes implements agents.RouteWarmer: it starts the bedrock listing without waiting for
+// it. The Console reads the kind catalog when it loads, so the menu is usually there before a
+// launch dialog asks; a dialog that is still ahead of it asks again while the route is chosen.
+func (agentImpl) WarmRoutes(listed []string) {
+	if !slices.Contains(listed, RouteBedrock) || routeUnavailable() != nil || !agents.GatewayHolds(RouteBedrock) {
 		return
 	}
 	startRouteModelsRefresh()
