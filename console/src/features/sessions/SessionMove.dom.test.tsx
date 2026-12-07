@@ -1,6 +1,6 @@
 // A moved or moving source on the rail (ADR 0115 decisions 11.4, 11.6 and 11.7, #2254). Its row
 // says where the conversation went and opens it; a pending move's row opens the move dialog,
-// which holds retry and cancel. The menu offers the move beside the handoff, and never the
+// which holds retry and cancel. The menu offers the move beside the member handoff, and never the
 // ordinary resume on a closed source: the Agent refuses it with session_moved, so the only way
 // back is the dialog's "resume here anyway".
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

@@ -1,7 +1,7 @@
-// MoveSessionModal — "Move to another agent" (ADR 0115). The deterministic sibling of the
-// handoff dialog: the Agent renders the source's conversation into a file, starts the target
-// kind (another one, or the source's own for a restart with a lighter context) in the same
-// working copy pointed at that file, and stops the source. No model runs before the target's
+// MoveSessionModal — "Move to another agent" (ADR 0115). Deterministic: the Agent
+// renders the source's conversation into a file, starts the target kind
+// (another one, or the source's own for a restart with a lighter context) in the same working
+// copy pointed at that file, and stops the source. No model runs before the target's
 // own first turn; the user's optional note rides on its first prompt.
 //
 // One dialog for the three phases a source can be in (move.ts movePhase), because the row and

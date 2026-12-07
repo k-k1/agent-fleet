@@ -1,5 +1,5 @@
 // English カタログ / ドメイン: sessions
-// キー接頭辞: session, sess, srow, launch, start, arch, agent, sx, mgr, wsbar, move, ovw
+// キー接頭辞: session, sess, srow, launch, start, arch, agent, sx, mgr, wsbar, handoff, move, ovw
 //
 // ⚠️ 追記は**自分のドメインのファイルだけ**に行う（ADR 0067 決定 4）。分割前は 4,700 行の
 // 1 ファイルで、フロントの並列セッションが全員ここへ追記＝毎回確実に衝突していた。

@@ -22,7 +22,7 @@ Move a session that reached its usage limit to a different agent kind, restart a
 - To restart from an exact earlier message, see [Branch from a past message](branch-message.md).
 - To pass work to another member the session is shared with, use **"Hand off to a member…"** in the ⋯ menu ([Hand a session to a member](../team/hand-over.md)).
 - If you want a written summary instead of the conversation, ask the Fleet Operator in chat to read the session, summarize it and start a new one.
-- An agent can also propose a handoff itself: a **"Handoff to a new session"** card appears in the conversation, where you review or edit the first prompt and press **"Start new session"** or **"Discard"**.
+- A session's agent can also propose a handoff, on its own or when you ask it to in chat: a **"Handoff to a new session"** card appears in the conversation. Review or edit the first prompt, then press **"Start new session"**, which opens the launch dialog where you pick the agent and model, or **"Discard"**.
 
 ## Move to another agent
 

@@ -93,8 +93,8 @@ type ChatMessage struct {
 	ReportReason string `json:"report_reason,omitempty"`
 	// Source attributes a role=="user" message that nobody typed in the Console composer:
 	// "discord" / "slack" (a reply in the bridge's operator thread), "schedule" (a
-	// scheduled assistant fire, docs/log/38) or "handoff" (the Console's auto-sent session
-	// handoff, SourceHandoff). "" = typed in the composer. The Console keeps these out of the
+	// scheduled assistant fire, docs/log/38) or "handoff" (a session-handoff request,
+	// SourceHandoff). "" = typed in the composer. The Console keeps these out of the
 	// composer's ↑ history.
 	Source string `json:"source,omitempty"`
 }

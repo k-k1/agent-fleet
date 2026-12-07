@@ -285,7 +285,7 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
       clearAttachments();
       applyConv(null);
       setDraftAsst(null);
-      // One-shot seed (Phase C prefill, or a session handoff): prefilled for review, never
+      // One-shot seed (openChat's prefill): prefilled for review, never
       // sent without the member pressing Send. With no seed the persisted draft (which
       // useDraft reloads on the key change) is left standing.
       const seed = takeChatSeed(conversationId);

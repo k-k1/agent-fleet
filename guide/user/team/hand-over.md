@@ -28,7 +28,7 @@ Hand off a session to another member of the same tenant so they can continue the
 
 1. Open the "**Hand off to a member**" dialog from either entry point:
    - "**Hand off to a member…**" in the session's **⋯** menu (pictured in [Stop and resume a session](../sessions/stop-resume.md)). The handoff text starts empty.
-   - "**Hand off to a member**" on a handoff proposal card in the conversation, which pre-fills the card's proposal. The card appears only when an agent proposes a handoff itself.
+   - "**Hand off to a member**" on a handoff proposal card in the conversation, which pre-fills the card's proposal. The card appears only when the session's agent proposes a handoff, on its own or when you ask it to in chat; no menu item creates one.
 2. Select the recipient under "**Hand off to**", and enter "**Name for the new session**" and "**Handoff text**".
 3. Click "**Send handoff**".
 
