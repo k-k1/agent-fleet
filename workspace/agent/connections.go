@@ -612,7 +612,13 @@ func handlePutGrafanaConn(w http.ResponseWriter, r *http.Request) {
 	}
 	var status map[string]any
 	if err := secrets.Update(func(s *secrets.Data) error {
-		s.Grafana = &secrets.GrafanaCreds{URL: url, Token: token}
+		c := secrets.GrafanaCreds{URL: url, Token: token}
+		// The card edits the first connection: keep its id and label, which a launcher
+		// reference may name (#5778).
+		if s.Grafana != nil {
+			c.OpsConnMeta = s.Grafana.OpsConnMeta
+		}
+		s.Grafana = &c
 		status = grafanaStatus(s)
 		return nil
 	}); err != nil {
@@ -622,9 +628,11 @@ func handlePutGrafanaConn(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, status)
 }
 
+// handleDeleteGrafanaConn disconnects Grafana as the card shows it: every stored connection,
+// not only the first one the card edits (#5778).
 func handleDeleteGrafanaConn(w http.ResponseWriter, r *http.Request) {
 	if err := secrets.Update(func(s *secrets.Data) error {
-		s.Grafana = nil
+		s.Grafana, s.GrafanaMore = nil, nil
 		return nil
 	}); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
@@ -892,12 +900,6 @@ func handlePutCloudWatchConn(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s, err := secrets.Load()
-	if err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
-		return
-	}
-	s.CloudWatch = &secrets.CloudWatchConn{AWSProfileRef: ref}
 	// Materialize the ops config now (mcp-run also regenerates it per spawn) so
 	// the user can `aws sso login` against it before the first chat turn.
 	if ref.StartURL != "" {
@@ -906,21 +908,30 @@ func handlePutCloudWatchConn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.Save(); err != nil {
+	// Update, not Load then Save: a snapshot taken before another writer added or removed a
+	// connection would put the old list back (#5778).
+	var status map[string]any
+	if err := secrets.Update(func(s *secrets.Data) error {
+		c := secrets.CloudWatchConn{AWSProfileRef: ref}
+		if s.CloudWatch != nil {
+			c.OpsConnMeta = s.CloudWatch.OpsConnMeta
+		}
+		s.CloudWatch = &c
+		status = cloudwatchStatus(s)
+		return nil
+	}); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, cloudwatchStatus(s))
+	httpx.WriteJSON(w, http.StatusOK, status)
 }
 
+// handleDeleteCloudWatchConn removes every CloudWatch connection, as handleDeleteGrafanaConn does.
 func handleDeleteCloudWatchConn(w http.ResponseWriter, r *http.Request) {
-	s, err := secrets.Load()
-	if err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
-		return
-	}
-	s.CloudWatch = nil
-	if err := s.Save(); err != nil {
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.CloudWatch, s.CloudWatchMore = nil, nil
+		return nil
+	}); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
 		return
 	}
@@ -976,37 +987,38 @@ func handlePutAWSMCPConn(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s, err := secrets.Load()
-	if err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
-		return
-	}
-	s.AWS = &secrets.AWSConn{
-		AWSProfileRef: ref,
-		Endpoint:      awsMCPEndpoint(req.Endpoint),
-		Write:         req.Write,
-	}
 	if ref.StartURL != "" {
 		if err := mcpx.WriteOpsAWSConfig("aws", ref); err != nil {
 			httpx.WriteErr(w, http.StatusInternalServerError, "config_failed", err.Error())
 			return
 		}
 	}
-	if err := s.Save(); err != nil {
+	var status map[string]any
+	if err := secrets.Update(func(s *secrets.Data) error {
+		c := secrets.AWSConn{
+			AWSProfileRef: ref,
+			Endpoint:      awsMCPEndpoint(req.Endpoint),
+			Write:         req.Write,
+		}
+		if s.AWS != nil {
+			c.OpsConnMeta = s.AWS.OpsConnMeta
+		}
+		s.AWS = &c
+		status = awsMCPStatus(s)
+		return nil
+	}); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, awsMCPStatus(s))
+	httpx.WriteJSON(w, http.StatusOK, status)
 }
 
+// handleDeleteAWSMCPConn removes every AWS connection, as handleDeleteGrafanaConn does.
 func handleDeleteAWSMCPConn(w http.ResponseWriter, r *http.Request) {
-	s, err := secrets.Load()
-	if err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
-		return
-	}
-	s.AWS = nil
-	if err := s.Save(); err != nil {
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.AWS, s.AWSMore = nil, nil
+		return nil
+	}); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
 		return
 	}
