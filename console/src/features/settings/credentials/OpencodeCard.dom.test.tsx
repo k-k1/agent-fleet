@@ -399,9 +399,13 @@ describe("OpencodeCard pill on the own route", () => {
     await mountOwn({ custom: true });
     expect(pillOn()).toBe(true);
   });
-  // connected is true here too: it also counts keys the policy hides from the page.
+  // connected is true in both: it also counts keys the policy hides from the page.
   it("does not read connected on the opencode.ai key alone", async () => {
     await mountOwn({ custom: false });
+    expect(pillOn()).toBe(false);
+  });
+  it("does not read connected when the Agent does not send custom_servable", async () => {
+    await mountOwn({});
     expect(pillOn()).toBe(false);
   });
 });
