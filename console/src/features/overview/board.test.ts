@@ -82,6 +82,10 @@ describe("laneOf: Done", () => {
     const s = sess("s1", [link(TICKET), prLink(PR, { state: "merged" })]);
     expect(laneIn([s], [])).toBe("in_progress");
   });
+  it("is not held open by a carried question whose folder is gone", () => {
+    const s = sess("s1", [link(TICKET), prLink(PR, { state: "merged" })], { alive: false, carried: "question", resumable: false });
+    expect(laneIn([s], [])).toBe("done");
+  });
   it("keeps it open for a folded session that carries a question", () => {
     const s = sess("s1", [link(TICKET), prLink(PR, { state: "merged" })], { alive: false, carried: "question" });
     expect(laneIn([s], [])).toBe("needs_you");
@@ -219,9 +223,50 @@ describe("boardCards: a PR that ended", () => {
     const watcher = sess("s1", [prLink(PR, { state: "closed", role: "watching" })]);
     expect(ids(boardCards([watcher], [prRow(PR, { state: "done" })]))).toEqual(["session:s1"]);
   });
-  it("keeps a done card when a link says the ended row merged", () => {
+  it("makes no card of an ended row for a merged link that only watches", () => {
     const watcher = sess("s1", [prLink(PR, { state: "merged", role: "watching" })]);
-    expect(laneIn([watcher], [prRow(PR, { state: "done" })], `github:${PR}`)).toBe("done");
+    expect(ids(boardCards([watcher], [prRow(PR, { state: "done" })]))).toEqual(["session:s1"]);
+  });
+  it("makes no card of an open row that a newer link says closed", () => {
+    const watcher = sess("s1", [prLink(PR, { state: "closed", role: "watching" })]);
+    expect(ids(boardCards([watcher], [prRow(PR)]))).toEqual(["session:s1"]);
+  });
+  it("drops the closed PR's card once its session drives a replacement", () => {
+    const s = sess("s1", [prLink(PR, { state: "closed" }), prLink(PR2)]);
+    expect(ids(boardCards([s], []))).toEqual([`github:${PR2}`]);
+  });
+  it("keeps the closed PR's card for a session that drives nothing else", () => {
+    const c = card(boardCards([sess("s1", [prLink(PR, { state: "closed" })])], []), `github:${PR}`);
+    expect([c.sessions.length, c.prs.length, laneOf(c).lane]).toEqual([1, 0, "in_progress"]);
+  });
+  it("takes no chip onto a ticket from a PR that left it", () => {
+    const driver = sess("s1", [link(TICKET), prLink(PR, { state: "closed" })]);
+    const reviewer = sess("s2", [prLink(PR, { state: "closed", role: "reviewing" })]);
+    expect(card(boardCards([driver, reviewer], []), `github:${TICKET}`).onlookers).toEqual([]);
+  });
+});
+
+describe("boardCards: several rows, chips and orphans", () => {
+  it("reads the newest of the rows two queries returned", () => {
+    const cards = boardCards([], [row(TICKET, {}, 8), row(TICKET, { state: "done", queryId: "q2" }, 11)]);
+    expect(cards).toHaveLength(1);
+    expect(laneOf(cards[0])).toEqual({ lane: "done", asOf: T(11) });
+  });
+  it("lists a session once, as reviewing over watching, and never a driver", () => {
+    // s1 drives the ticket and only watches the PR that s4 brings onto it.
+    const driver = sess("s1", [link(TICKET), prLink(PR, { role: "watching" })]);
+    const author = sess("s4", [link(TICKET), prLink(PR)]);
+    const other = sess("s2", [link(TICKET, "reviewing"), prLink(PR, { role: "watching" })]);
+    const third = sess("s3", [link(TICKET, "watching"), prLink(PR, { role: "reviewing" })]);
+    const c = card(boardCards([driver, other, third, author], []), `github:${TICKET}`);
+    expect(c.onlookers.map((o) => [o.session.name, o.role])).toEqual([
+      ["s2", "reviewing"],
+      ["s3", "reviewing"],
+    ]);
+  });
+  it("gives a session with no link its own card", () => {
+    const c = card(boardCards([sess("s1")], []), "session:s1");
+    expect([c.type, laneOf(c).lane]).toEqual(["session", "in_progress"]);
   });
 });
 
@@ -248,6 +293,32 @@ describe("boardCards: one PR, one entry", () => {
     const s = sess("s1", [prLink(PR, {}, { checks: "success" }, 10)]);
     const pr = only([s], [prRow(PR, { checks: ci("failure"), checksAt: at(8), observedAt: at(12) }, 12)]);
     expect(pr.checks).toBe("success");
+  });
+  it("orders mergeability by its own stamp", () => {
+    const s = sess("s1", [prLink(PR, {}, {}, 10)]);
+    const pr = only([s], [prRow(PR, { mergeable: "conflict", mergeableAt: at(8), observedAt: at(12) }, 12)]);
+    expect(pr.conflict).toBe(false);
+  });
+  it("lets any timed row observation beat a link with no facts", () => {
+    const old = sess("s1", [prLink(PR, { facts: undefined, state: "draft" })]);
+    expect(only([old], [prRow(PR)]).state).toBe("open");
+  });
+  it("orders the row's nanosecond stamp against the Agent's seconds", () => {
+    const s = sess("s1", [prLink(PR, {}, { checks: "success" }, 10)]);
+    const stamp = "2026-12-01T10:00:01.123456789Z";
+    expect(only([s], [prRow(PR, { checks: ci("failure"), checksAt: stamp })]).checks).toBe("failure");
+  });
+  it("reads an unknown CI value from a link as nothing", () => {
+    const s = sess("s1", [prLink(PR, {}, { checks: "green" as unknown as "success" })]);
+    expect(only([s], []).checks).toBe("");
+  });
+  it.each([
+    ["a draft", { state: "in_progress" }],
+    ["ended", { state: "done" }],
+  ])("is not ready once a newer row says %s", (_, over) => {
+    const s = sess("s1", [link(TICKET), prLink(PR, {}, { ready: true }, 10)]);
+    const c = card(boardCards([s], [prRow(PR, over, 11)]), `github:${TICKET}`);
+    expect(c.prs.some((p) => p.ready)).toBe(false);
   });
   it("lets merged win over a later-looking open", () => {
     const s = sess("s1", [prLink(PR, { state: "merged" }, {}, 8)]);
@@ -292,6 +363,16 @@ describe("laneOf: as of", () => {
     expect(asOf([s], [row(TICKET, {}, 3)])).toBe(T(7));
     const ready = sess("s1", [link(TICKET), prLink(PR, {}, { ready: true }, 10), prLink(PR2, {}, { ready: true }, 8)]);
     expect(asOf([ready], [])).toBe(T(8));
+  });
+  it("is the PR's observation for done, in review and a draft in progress", () => {
+    const merged = sess("s1", [link(TICKET), prLink(PR, { state: "merged" }, {}, 7)], { alive: false });
+    expect(asOf([merged], [])).toBe(T(7));
+    expect(asOf([sess("s1", [link(TICKET), prLink(PR, {}, {}, 6)])], [])).toBe(T(6));
+    expect(asOf([sess("s1", [link(TICKET), prLink(PR, { state: "draft" }, {}, 5)])], [])).toBe(T(5));
+  });
+  it("is the conflicting row's time for a review request with no session", () => {
+    const cards = boardCards([], [prRow(PR, { mergeable: "conflict" }, 6)]);
+    expect(laneOf(cards[0])).toEqual({ lane: "needs_you", asOf: T(6) });
   });
   it("is the inbox row's time for the tracker's done and for to do", () => {
     expect(asOf([], [row(TICKET, {}, 5)])).toBe(T(5));

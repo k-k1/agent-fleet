@@ -26,7 +26,8 @@ export interface BoardPR {
   conflict: boolean;
   conflictAt: number;
   changesRequested: boolean;
-  /** The Agent's verdict, dropped once an inbox row observed CI or mergeability after it. */
+  /** The Agent's verdict on an open, non-draft PR, dropped once an inbox row observed CI or
+   * mergeability after it. */
   ready: boolean;
   /** When the Agent's facts (changesRequested, ready) were read. */
   factsAt: number;
@@ -87,8 +88,9 @@ export function laneOf(card: BoardCard): LaneVerdict {
   if (!open.length) {
     if (card.type === "item" && card.item?.state === "done") return { lane: "done", asOf: oldest([rowAt(card.item)]) };
     // A ticket's merged PR does not close it while a session is alive or still holds a question:
-    // that is more work. A PR's own card is over when the PR is.
-    if (merged.length && (card.type === "pr" || !card.sessions.some((s) => s.alive || !!s.carried)))
+    // that is more work, unless its folder is gone and nobody can answer. A PR's own card is over
+    // when the PR is.
+    if (merged.length && (card.type === "pr" || !card.sessions.some((s) => s.alive || (!!s.carried && s.resumable !== false))))
       return { lane: "done", asOf: oldest(merged.map((p) => p.stateAt)) };
   }
 
@@ -99,7 +101,8 @@ export function laneOf(card: BoardCard): LaneVerdict {
   ]);
   if (troubles.length || card.sessions.some(needsAttention)) return { lane: "needs_you", asOf: oldest(troubles) };
 
-  if (open.length && open.every((p) => p.state !== "draft" && p.ready))
+  // `ready` is never set on a draft or unobserved PR (mergePR).
+  if (open.length && open.every((p) => p.ready))
     return { lane: "ready", asOf: oldest(open.map((p) => p.factsAt)) };
 
   const inReview = open.filter((p) => p.state !== "draft");
@@ -148,6 +151,9 @@ const identityOf = (e: Entry) => {
   };
 };
 
+const ciState = (v: string | undefined): BoardPR["checks"] =>
+  v === "success" || v === "failure" || v === "pending" ? v : "";
+
 /** One PR from all its rows and links: each fact from the newest observation that has it. */
 function mergePR(e: Entry): BoardPR {
   const { provider, key, title, url } = identityOf(e);
@@ -163,16 +169,18 @@ function mergePR(e: Entry): BoardPR {
     if (state) states.push({ at, state });
     if (!link.facts) continue;
     agent.push({ at, facts: link.facts });
-    checks.push({ at, value: link.facts.checks ?? "" });
+    // The live list relays facts as the Agent stored them, so the value is checked here.
+    checks.push({ at, value: ciState(link.facts.checks) });
     conflicts.push({ at, value: !!link.facts.conflict });
   }
+  // Links of every role count here: what they observed is a fact about the PR. Roles decide only
+  // which cards the PR is on.
   // A row's empty value is "not read", never an observation of "none" or "no conflict".
   for (const row of e.rows) {
     const state = rowState(row.state);
     if (state) states.push({ at: rowAt(row), state });
-    const ci = row.checks.state;
-    if (ci === "success" || ci === "failure" || ci === "pending")
-      checks.push({ at: ms(row.checksAt || row.fetchedAt), value: ci });
+    const value = ciState(row.checks.state);
+    if (value) checks.push({ at: ms(row.checksAt || row.fetchedAt), value });
     if (row.mergeable === "clean" || row.mergeable === "conflict")
       conflicts.push({ at: ms(row.mergeableAt || row.fetchedAt), value: row.mergeable === "conflict" });
   }
@@ -205,7 +213,7 @@ function mergePR(e: Entry): BoardPR {
     conflict: conflict?.value ?? false,
     conflictAt: conflict?.at ?? 0,
     changesRequested: !!verdict?.facts.changesRequested,
-    ready: !!verdict?.facts.ready && !retired,
+    ready: state?.state === "open" && !!verdict?.facts.ready && !retired,
     factsAt: verdict?.at ?? 0,
   };
 }
@@ -260,14 +268,20 @@ export function boardCards(sessions: Session[], items: WorkItem[]): BoardCard[] 
         claimed.add(p);
       }
     }
-    if (!tickets.length) for (const p of prs) draft(p.id, p).sessions.push(session);
+    if (!tickets.length) {
+      // A PR closed unmerged keeps a card only when it is all the session has: beside a
+      // replacement PR it would stay In progress for good.
+      const live = prs.filter((p) => onCard(mergePR(p)));
+      for (const p of live.length ? live : prs) draft(p.id, p).sessions.push(session);
+    }
     if (!driven.length) draft(`session:${session.name}`, null).sessions.push(session);
   }
   for (const e of entries.values()) {
     if (!e.rows.length) continue;
-    // An ended PR row makes no card unless a link says it merged.
+    // An ended PR row makes no card of its own (only a driving session does, above), and neither
+    // does a row that a newer link says closed.
     if (!isPullRequest(e)) draft(e.id, e);
-    else if (!claimed.has(e) && onCard(mergePR(e))) draft(e.id, e);
+    else if (!claimed.has(e) && identityOf(e).row?.state !== "done" && onCard(mergePR(e))) draft(e.id, e);
   }
 
   return [...drafts].map(([id, d]): BoardCard => {
@@ -276,7 +290,7 @@ export function boardCards(sessions: Session[], items: WorkItem[]): BoardCard[] 
       return { id, type: "session", provider: "", key: "", title: "", url: "", item: null, sessions: d.sessions, onlookers: [], prs: [] };
     }
     const pr = isPullRequest(e);
-    const prEntries = pr ? [e] : [...d.prs];
+    const prEntries = pr ? [e] : [...d.prs].filter((p) => onCard(mergePR(p)));
     const onlookers = new Map<string, BoardOnlooker>();
     for (const { session, role } of [e, ...prEntries].flatMap((x) => x.links)) {
       if ((role !== "watching" && role !== "reviewing") || d.sessions.includes(session)) continue;
