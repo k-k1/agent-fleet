@@ -12,10 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os/exec"
 	"strings"
-	"syscall"
-	"time"
 )
 
 // lfsPointerListMax caps the paths carried to the Console; Count still says how many there are.
@@ -46,7 +43,7 @@ func lfsCheckoutFailed(dir, out string) bool {
 // checkoutWithoutLFS finishes the checkout git gave up on, writing every LFS file as its
 // pointer. Only ever for a clone made moments ago: reset --hard discards local changes.
 func checkoutWithoutLFS(ctx context.Context, sink io.Writer, dir string) error {
-	return streamGroup(ctx, sink, dir, []string{"GIT_LFS_SKIP_SMUDGE=1"}, "reset", "--hard", "HEAD")
+	return Stream(ctx, sink, dir, []string{"GIT_LFS_SKIP_SMUDGE=1"}, "reset", "--hard", "HEAD")
 }
 
 // pullLFS fetches what the server can serve and reports what is left. nil means every LFS file
@@ -54,11 +51,16 @@ func checkoutWithoutLFS(ctx context.Context, sink io.Writer, dir string) error {
 // answers incomplete.
 func pullLFS(ctx context.Context, sink RepoJobSink, dir string) error {
 	// git-lfs is silent without a terminal; forced progress keeps the import row moving.
-	pullErr := streamGroup(ctx, sink, dir, []string{"GIT_LFS_FORCE_PROGRESS=1"}, "lfs", "pull")
+	pullErr := Stream(ctx, sink, dir, []string{"GIT_LFS_FORCE_PROGRESS=1"}, "lfs", "pull")
+	files, err := lfsPointerFiles(dir)
+	// Checked after the listing, so a cancel that arrives during it still discards the copy.
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return ctx.Err()
 	}
-	files, err := lfsPointerFiles(dir)
+	// A pull killed by the job's time limit says nothing itself, and the row has to.
+	if reason := ctx.Err(); reason != nil {
+		fmt.Fprintf(sink, "\ngit lfs pull: %v\n", reason)
+	}
 	if err != nil {
 		fmt.Fprintf(sink, "\ncould not list the Git LFS files: %v\n", err)
 		return &LFSIncompleteError{Detail: sink.Tail()}
@@ -95,21 +97,4 @@ func lfsPointerFiles(dir string) ([]string, error) {
 		}
 	}
 	return files, nil
-}
-
-// streamGroup is Stream with extra environment and a process group of its own, so that a cancel
-// also stops the git-lfs git started: killed alone, git leaves it downloading into the folder
-// and holding the output open.
-func streamGroup(ctx context.Context, w io.Writer, dir string, env []string, args ...string) error {
-	cmd := CmdContext(ctx, dir, args...)
-	cmd.Env = append(cmd.Env, env...)
-	cmd.Stdout, cmd.Stderr = w, w
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = 5 * time.Second
-	err := cmd.Run()
-	if errors.Is(err, exec.ErrWaitDelay) {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	}
-	return err
 }

@@ -18,7 +18,7 @@ import { useTenantStore } from "../../core/store/tenant.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { useReposStore, useLaunchTarget, useRepoReveal } from "../repos/store.ts";
 import { NewRepoModal } from "../repos/NewRepoModal.tsx";
-import { cloneRepo, svnCheckout, initRepo, type ImportResult } from "../repos/clone.ts";
+import { cloneRepo, svnCheckout, initRepo, launchOffer, type ImportResult } from "../repos/clone.ts";
 import type { CloneRequest, SvnCheckoutRequest } from "../repos/clone.ts";
 import { useRepoRailContext } from "../repos/useRepoRail.ts";
 import { useRepoJobsStore } from "../repos/jobs.ts";
@@ -126,9 +126,8 @@ export const ProjectTree = memo(function ProjectTree() {
     if (res.ok && res.name) autoAddToActiveWorkingSet("repos", res.name);
     // clone-only path: bridge straight into "start working" (launch flow, phase 3) so that
     // cloning and then launching doesn't require hunting for the row's start button.
-    const repo = res.ok && res.name ? useReposStore.getState().repos.find((r) => r.name === res.name) : undefined;
-    // An incomplete clone already raised its own warning; no "Cloned, start now" over it.
-    if (repo && !res.incomplete) {
+    const repo = launchOffer(res, useReposStore.getState().repos);
+    if (repo) {
       toast(
         <span className="clone-done-toast">
           {tr(doneKey, { name: repo.name })}

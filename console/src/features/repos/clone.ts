@@ -44,6 +44,12 @@ export interface ImportResult {
 
 type ImportToast = (msg: string, opts?: ToastOptions) => void;
 
+/** The copy an import's result may be offered a launch on: none after a failure, and none
+ *  for an incomplete clone. */
+export function launchOffer<T extends { name: string }>(res: ImportResult, repos: T[]): T | undefined {
+  return res.ok && !res.incomplete ? repos.find((r) => r.name === res.name) : undefined;
+}
+
 // revealNewRepo surfaces a freshly cloned/checked-out working copy in the Files
 // tree. A reveal alone only expands + selects a path; the tree renders its root
 // level from a separately-fetched `entries` snapshot that refreshes on the files

@@ -808,7 +808,7 @@ func gitCloneCtx(ctx context.Context, sink RepoJobSink, dir, remoteURL, branch, 
 		if sink == nil {
 			return Combined("", args...)
 		}
-		err := Stream(ctx, sink, "", args...)
+		err := Stream(ctx, sink, "", nil, args...)
 		return sink.Tail(), err
 	}
 	b := strings.TrimSpace(branch)

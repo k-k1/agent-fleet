@@ -16,11 +16,12 @@ vi.stubGlobal("fetch", fetchMock);
 
 let cloneRepo: typeof import("./clone.ts")["cloneRepo"];
 let svnCheckout: typeof import("./clone.ts")["svnCheckout"];
+let launchOffer: typeof import("./clone.ts")["launchOffer"];
 let useRepoJobsStore: typeof import("./jobs.ts")["useRepoJobsStore"];
 let useReposStore: typeof import("./store.ts")["useReposStore"];
 
 beforeAll(async () => {
-  ({ cloneRepo, svnCheckout } = await import("./clone.ts"));
+  ({ cloneRepo, svnCheckout, launchOffer } = await import("./clone.ts"));
   ({ useRepoJobsStore } = await import("./jobs.ts"));
   ({ useReposStore } = await import("./store.ts"));
 });
@@ -189,5 +190,15 @@ describe("incomplete clone", () => {
     });
     expect(toast).toHaveBeenCalledTimes(1);
     expect(toast.mock.calls[0][1]).toMatchObject({ kind: "warn" });
+  });
+});
+
+describe("launchOffer", () => {
+  const repos = [{ name: "assets" }];
+
+  it("offers a whole import only", () => {
+    expect(launchOffer({ ok: true, name: "assets" }, repos)).toBe(repos[0]);
+    expect(launchOffer({ ok: true, name: "assets", incomplete: true }, repos)).toBeUndefined();
+    expect(launchOffer({ ok: false, name: "" }, repos)).toBeUndefined();
   });
 });
