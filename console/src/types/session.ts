@@ -378,6 +378,9 @@ export interface ProviderConn {
   workspace_id_source?: "manual" | "learned";
   workspace_url?: string;
   last_limit?: { name?: string; reset_at?: string };
+  // opencode: true on "own" while the approved custom endpoint is one of what makes it usable
+  // (the approval is the Agent's judgement). Absent from an Agent that predates it.
+  custom_servable?: boolean;
   // opencode: connected says the serve may start; launch_ready says whether the serve that is live
   // now offers a model on the launch menu of `usage`'s route. Absent = not known (no serve live,
   // or its listing not read yet): go by connected alone. launch_ready_pending = a serve is live and
