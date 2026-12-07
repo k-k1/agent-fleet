@@ -256,10 +256,12 @@ function MoveForm({
   // Usage arrives after the first paint and reorders the picks: until the user chooses, the
   // default follows the head of the list instead of the head the list had before it.
   const chosen = useRef(false);
+  // The source's own kind is offered but never the default: a move to another kind is what the
+  // dialog is named for, and a same-kind restart is a choice the user makes.
   useEffect(() => {
     if (kind && picks.includes(kind) && (chosen.current || !fromLimit)) return;
-    setKind(picks[0] ?? "");
-  }, [picks, kind, fromLimit]);
+    setKind(picks.find((k) => k !== preview.kind) ?? picks[0] ?? "");
+  }, [picks, kind, fromLimit, preview.kind]);
   const [model, setModel] = useState("");
   const [promptNote, setPromptNote] = useState("");
   // null = untouched: follows the kind's default, including one that arrives with the kind catalog.
@@ -322,7 +324,8 @@ function MoveForm({
           {picks.map((k) => {
             const ag = agentOf(k);
             const u = usage[k];
-            const left = fromLimit && quotaState(u) === "left";
+            // The source's own kind shares the exhausted window, whatever its reading says.
+            const left = fromLimit && k !== preview.kind && quotaState(u) === "left";
             return (
               <button
                 key={k}

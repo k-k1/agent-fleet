@@ -302,7 +302,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.session_moved": "This session was moved to another agent, or is being moved. Continue in the session it moved to.",
   "err.move_busy": "A move of this session is already running. Wait for it to finish.",
   "err.move_same_kind": "Pick another kind of agent as the target. The same kind draws on the same account's quota.",
-  "err.move_note_too_long": "The note is too long. Keep it under 4,000 characters.",
+  "err.move_note_too_long": "The note is too long. Keep it to 4,000 characters or fewer.",
   "err.move_target_unsupported": "This agent cannot read the handover file, so it cannot be a move target.",
   "err.move_unsupported_source": "Only a session with a readable conversation can be moved.",
   "err.move_missing_dir": "The working folder does not exist, so the session cannot be moved.",

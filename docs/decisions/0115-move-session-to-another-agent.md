@@ -75,8 +75,9 @@ than write an empty file (decision 6).
 5. **Same-kind targets are offered** (amended 2026-12-07, #6037; first decided as "not
    offered"). A same-kind move cannot escape the kind's quota, but it is a deterministic restart
    with a lighter context: the target reads the file's head and pages into the rest only when
-   needed, with no LLM summary. For the kinds that cannot fork (cursor, kiro and agy today) it is
-   the only way to restart a long conversation on the same agent. Where the kind can fork
+   needed, with no LLM summary. For the target kinds that cannot fork (kiro and agy today; cursor
+   too once it is a target, #2492) it is the only way to restart a long conversation on the same
+   agent. A kind that is no target at all (cursor, lcpp) is not one for its own sessions either. Where the kind can fork
    (`CanFork`), the dialog keeps pointing at fork as a hint next to the option, not a refusal:
    fork carries more (native history, thinking, tool state). The usage-limit banner still drops
    the source's kind, and a dialog opened from it lists that kind last, because it shares the

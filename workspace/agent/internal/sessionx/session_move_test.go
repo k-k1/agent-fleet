@@ -502,7 +502,8 @@ func TestMoveNoteIsAppendedToTheFirstPrompt(t *testing.T) {
 		if len(r.creates) != 0 || mustMeta(t, "mvnote3").Moving != "" {
 			t.Fatalf("a refused move started: creates %+v", r.creates)
 		}
-		body, _ = json.Marshal(map[string]string{"kind": "claude", "note": strings.Repeat("ü", moveNoteMaxRunes)})
+		// The limit is on what is sent: surrounding blanks are trimmed first.
+		body, _ = json.Marshal(map[string]string{"kind": "claude", "note": " \n" + strings.Repeat("ü", moveNoteMaxRunes) + "\n "})
 		if rec := postMove(t, "mvnote3", "", string(body)); rec.Code != http.StatusCreated {
 			t.Fatalf("a note at the limit: %d %s", rec.Code, rec.Body.String())
 		}

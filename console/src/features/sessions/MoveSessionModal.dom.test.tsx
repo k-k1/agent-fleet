@@ -214,6 +214,10 @@ describe("MoveSessionModal: before the move", () => {
     await render();
     expect(kindButtons()).toEqual(["claude", "codex"]);
     expect(document.querySelector('.move-not-offered li[data-kind="claude"]')).toBeNull();
+    // Offered, but another kind is the default.
+    expect(document.querySelector(".seg-btn.seg-btn--active")?.getAttribute("data-kind")).toBe("codex");
+    expect(document.querySelector(".move-same-kind")).toBeNull();
+    await click(document.querySelector('.seg-btn[data-kind="claude"]'));
     const hint = () => document.querySelector(".move-same-kind")?.textContent ?? "";
     expect(hint()).toContain(t("move.same_kind_hint", { kind: "Claude Code" }));
     expect(hint()).toContain(t("move.same_kind_fork_hint"));
@@ -225,6 +229,7 @@ describe("MoveSessionModal: before the move", () => {
     root = createRoot(host);
     routes[PREVIEW] = sameKind({ canFork: false });
     await render();
+    await click(document.querySelector('.seg-btn[data-kind="claude"]'));
     expect(hint()).toContain(t("move.same_kind_hint", { kind: "Claude Code" }));
     expect(hint()).not.toContain(t("move.same_kind_fork_hint"));
   });
@@ -243,7 +248,12 @@ describe("MoveSessionModal: before the move", () => {
     await render(src, true);
     expect(kindButtons()).toEqual(["muse", "codex", "claude"]);
     expect(document.querySelector(".seg-btn.seg-btn--active")?.getAttribute("data-kind")).toBe("muse");
-    await click(document.querySelector('.seg-btn[data-kind="claude"]'));
+    // Its reading has room, but it is the exhausted account: never marked as having quota left.
+    const own = () => document.querySelector('.seg-btn[data-kind="claude"]')!;
+    expect(own().classList.contains("quota-left")).toBe(false);
+    expect(own().querySelector(".move-quota-left")).toBeNull();
+    await click(own());
+    expect(own().classList.contains("move-quota-picked")).toBe(false);
     expect(document.querySelector(".move-same-kind")?.textContent).toContain(t("move.same_kind_limit"));
   });
 

@@ -319,7 +319,7 @@ func checkMoveRequest(ctx context.Context, src session.Meta, req moveRequest) er
 		return &moveError{Status: http.StatusBadRequest, Code: "move_target_unsupported",
 			Message: req.Kind + " cannot be a move target: it cannot read the handover file"}
 	}
-	if utf8.RuneCountInString(req.Note) > moveNoteMaxRunes {
+	if utf8.RuneCountInString(strings.TrimSpace(req.Note)) > moveNoteMaxRunes {
 		return &moveError{Status: http.StatusBadRequest, Code: "move_note_too_long",
 			Message: fmt.Sprintf("the note is longer than %d characters", moveNoteMaxRunes)}
 	}
