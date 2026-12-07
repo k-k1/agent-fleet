@@ -179,7 +179,6 @@ describe("session menu sections", () => {
       t("srow.rename_branch"),
     ]);
     expect(inGroup("keep")).toEqual([
-      t("srow.handoff"),
       t("srow.move"),
       t("srow.handoff_member"),
       t("srow.share"),

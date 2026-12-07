@@ -40,3 +40,19 @@ describe("project.css sticky worktree headers", () => {
     expect(deep?.body).toMatch(/z-index:\s*0/);
   });
 });
+
+describe("sticky stacking under the section header", () => {
+  // The filter band grows with the import jobs and is pushed up into the header at the end of the
+  // section; at an equal z-index it would cover the header's buttons.
+  it("keeps the section header above the filter band, and the band above the repo headers", () => {
+    const ui = fs
+      .readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "../../ui/ui.css"), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "");
+    const z = (body: string | undefined) => Number(/z-index:\s*(\d+)/.exec(body ?? "")?.[1]);
+    const head = z(/(?:^|\})\s*\.ui-section-head\s*\{([^{}]*)\}/.exec(ui)?.[1]);
+    const band = z(rules.find((r) => r.selectors.includes(".proj-filter-bar"))?.body);
+    const repo = z(rules.find((r) => r.selectors.includes(".proj-tree > .proj-node > .proj-node-head"))?.body);
+    expect(head).toBeGreaterThan(band);
+    expect(band).toBeGreaterThan(repo);
+  });
+});

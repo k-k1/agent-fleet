@@ -1,9 +1,9 @@
 // A tiny out-of-React handoff for the composer prefill when a chat is opened with a seed
-// (e.g. a Files right-click "Open in an assistant", or a session handoff). openChat stashes
+// (e.g. a Files right-click "Open in an assistant", or a memo sent to a chat). openChat stashes
 // the seed keyed by conversation id; ChatView takes it once on load and puts it in the
 // composer for the member to review and send. A seed never sends a turn by itself: a turn can
-// make the model act (a session handoff's turn reads another session's output and may call
-// create_session), so it needs an explicit member action. Module-level so it doesn't need to
+// make the model act (it can read other sessions' output and call create_session), so it needs
+// an explicit member action. Module-level so it doesn't need to
 // thread through context, and one-shot so a re-open doesn't re-seed.
 const seeds = new Map<string, string>();
 

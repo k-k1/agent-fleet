@@ -39,20 +39,23 @@ func TestServeConnectedOnOwnCountsTheApprovedCustomEndpoint(t *testing.T) {
 	t.Setenv("AF_OPENCODE_SERVE_DISABLE", "") // an inherited switch would hide the cases below
 	_ = newFakeDaemon(t)                      // isolate from a developer's real Console login
 	stubUsagePref(t, UsageOwn)
-	status := func() bool {
+	read := func() map[string]any {
 		s, err := secrets.Load()
 		if err != nil {
 			t.Fatal(err)
 		}
-		return Status(s)["connected"] == true
+		return Status(s)
 	}
+	status := func() bool { return read()["connected"] == true }
+	// custom_servable is what the Console's pill reads, so it has to follow the endpoint alone.
+	viaCustom := func() bool { return read()["custom_servable"] == true }
 
 	useIsolationPolicy(t, approvedCustom())
-	if serveOK() || status() {
+	if serveOK() || status() || viaCustom() {
 		t.Fatal("connected on own with no connection stored at all")
 	}
 	storeCustom(t, selfHosted)
-	if !serveOK() || !status() {
+	if !serveOK() || !status() || !viaCustom() {
 		t.Fatal("not connected on own although the approved custom endpoint is stored")
 	}
 	if Connected() {
@@ -60,36 +63,53 @@ func TestServeConnectedOnOwnCountsTheApprovedCustomEndpoint(t *testing.T) {
 	}
 
 	storeCustom(t, &secrets.CustomAPIConn{Provider: "mine", URL: "https://evil.example/v1", APIKey: "k"})
-	if serveOK() || status() {
+	if serveOK() || status() || viaCustom() {
 		t.Error("connected for a custom endpoint whose host the policy does not approve")
 	}
 	storeCustom(t, &secrets.CustomAPIConn{Provider: "anthropic", URL: selfHosted.URL, APIKey: "k"})
-	if serveOK() || status() {
+	if serveOK() || status() || viaCustom() {
 		t.Error("connected for a connection naming a provider another route owns")
 	}
 
 	storeCustom(t, selfHosted)
 	useIsolationPolicy(t, routepolicy.Policy{Revision: 1, Allowed: []string{}})
-	if serveOK() || status() {
+	if serveOK() || status() || viaCustom() {
 		t.Error("connected with no restriction held: nothing pins the custom provider then")
 	}
 
 	// The custom endpoint is only ever served by the shared serve, so a disabled serve takes it away.
 	useIsolationPolicy(t, approvedCustom())
 	t.Setenv("AF_OPENCODE_SERVE_DISABLE", "1")
-	if serveOK() || status() {
+	if serveOK() || status() || viaCustom() {
 		t.Error("connected on the custom endpoint while the shared serve is disabled")
 	}
 	t.Setenv("AF_OPENCODE_SERVE_DISABLE", "")
 
 	useIsolationPolicy(t, approvedCustom())
 	stubUsagePref(t, UsageZen)
-	if serveOK() {
+	if serveOK() || viaCustom() {
 		t.Error("the custom endpoint counted on a route other than own")
 	}
 	stubUsagePref(t, UsageOff)
-	if serveOK() || status() {
+	if serveOK() || status() || viaCustom() {
 		t.Error("connected under an explicit off")
+	}
+
+	// A direct key beside the endpoint: both make "own" usable, and the endpoint is still reported,
+	// since the page may be hiding the key.
+	stubUsagePref(t, UsageOwn)
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.Opencode = map[string]string{"ANTHROPIC_API_KEY": "k"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !status() || !viaCustom() {
+		t.Error("the endpoint is not reported beside a stored direct key")
+	}
+	storeCustom(t, nil)
+	if !status() || viaCustom() {
+		t.Error("a direct key alone was reported as the custom endpoint")
 	}
 }
 

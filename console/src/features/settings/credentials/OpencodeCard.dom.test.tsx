@@ -368,7 +368,7 @@ describe("OpencodeCard with no model to launch", () => {
 // On "own" the keys are on the provider cards, so the page hands them over as props (#6010).
 describe("OpencodeCard pill on the own route", () => {
   const pillOn = () => !!host?.querySelector(".p-status")?.classList.contains("p-status--on");
-  const mountOwn = async (props: { directKeys?: string[]; engine?: boolean }) => {
+  const mountOwn = async ({ custom, ...props }: { directKeys?: string[]; engine?: boolean; custom?: boolean }) => {
     host = document.createElement("div");
     document.body.appendChild(host);
     root = createRoot(host);
@@ -376,7 +376,7 @@ describe("OpencodeCard pill on the own route", () => {
       root!.render(
         <OpencodeCard
           running
-          st={{ connected: true, usage: "own", envs: ["OPENCODE_API_KEY"], launch_ready: true }}
+          st={{ connected: true, usage: "own", envs: ["OPENCODE_API_KEY"], launch_ready: true, custom_servable: custom }}
           reload={() => {}}
           allowed={ALL_ROUTES}
           {...props}
@@ -395,7 +395,16 @@ describe("OpencodeCard pill on the own route", () => {
     await mountOwn({ engine: true });
     expect(pillOn()).toBe(true);
   });
+  it("reads connected on the approved custom endpoint alone", async () => {
+    await mountOwn({ custom: true });
+    expect(pillOn()).toBe(true);
+  });
+  // connected is true in both: it also counts keys the policy hides from the page.
   it("does not read connected on the opencode.ai key alone", async () => {
+    await mountOwn({ custom: false });
+    expect(pillOn()).toBe(false);
+  });
+  it("does not read connected when the Agent does not send custom_servable", async () => {
     await mountOwn({});
     expect(pillOn()).toBe(false);
   });

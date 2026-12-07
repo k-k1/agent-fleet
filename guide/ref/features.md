@@ -29,10 +29,10 @@ This catalog lists Agent Fleet features, the minimum [role](roles.md) required t
 | Resume a stopped session | member | left pane → the session | [Stop and resume a session](../user/sessions/stop-resume.md) |
 | Home (pending responses, recent work, summary, and first-run setup) | member | empty main area, activity bar → Home, or leader `g h` | [Find your way around the screen](../user/start/console-tour.md#home) |
 | Sessions overview — every running session as a card | member | activity bar → Sessions overview, or leader `g s` | [View sessions as cards](../user/fleet/overview.md) |
+| Work-item board — issues, tickets and pull requests grouped into lanes | member | sessions overview → By lane | [See work items by lane](../user/fleet/overview.md#see-work-items-by-lane) |
 | Active view — running sessions as cards in the left pane, by repository and space, child sessions folded | member | activity bar → Active | [Active view in the left pane](../user/fleet/overview.md#active-view-in-the-left-pane) |
 | Fleet graph — one lane per session, time left to right | member | sessions overview → Graph, or leader `g f` | [See how sessions relate over time](../user/fleet/graph.md) |
 | Stop every session under a working copy | member | repository / worktree right-click → Stop the sessions below | [Stop and resume a session](../user/sessions/stop-resume.md#stop-every-session-in-one-working-copy) |
-| Hand a conversation to a new session | member | session ⋯ menu | [Hand off to another session or agent](../user/sessions/handoff.md#choose-a-way) |
 | Move a session to another agent | member | session ⋯ menu → Move to another agent…, or the usage-limit band in the chat | [Hand off to another session or agent](../user/sessions/handoff.md#move-to-another-agent) |
 | Export a conversation as Markdown | member | session ⋯ menu → Export as Markdown | [Save a conversation as Markdown](../user/sessions/export.md) |
 | Fork from a past message | member | mirror, on a past message | [Branch from a past message](../user/sessions/branch-message.md); [agents.md](agents.md) for which agents |

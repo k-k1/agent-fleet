@@ -1636,28 +1636,6 @@ const SCENES = [
     settle: 2500,
   },
   {
-    // The handoff dialog: the target agent and the optional note.
-    name: "sessions-handoff",
-    guide: true,
-    clip: ".ui-modal",
-    pad: 0,
-    sections: FOCUS_TREE,
-    width: 1500,
-    height: 1000,
-    layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
-    action: `(async () => {
-      for (let i = 0; i < 50 && !document.querySelector(".sess-menu-wrap"); i++) await new Promise((r) => setTimeout(r, 200));
-      const row = [...document.querySelectorAll(".sess-menu-wrap")].find((el) =>
-        /チェックアウトの入力検証|Checkout input validation/.test(el.closest("li, .sess-row, [class*=row]")?.textContent || ""));
-      row?.querySelector(".sess-menu-btn")?.click();
-      await new Promise((r) => setTimeout(r, 500));
-      [...document.querySelectorAll(".ui-menu-item")].find((el) => /別のエージェントへ引き継ぐ|Hand off to another agent/.test(el.textContent || ""))?.click();
-      // The dialog mounts a beat after the menu closes: wait for it.
-      for (let i = 0; i < 50 && !document.querySelector(".ui-modal"); i++) await new Promise((r) => setTimeout(r, 200));
-    })()`,
-    settle: 2500,
-  },
-  {
     // Settings › Git hosting for the user guide's code pages: GitHub not connected yet (its two
     // ways in), Bitbucket connected with its commit identity, and the saved Subversion servers.
     name: "code-git-hosting",

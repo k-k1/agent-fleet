@@ -81,7 +81,7 @@ interface ChatViewProps {
 const chatDraftKey = (conversationId: string) => "af.chat-draft." + conversationId;
 
 // A turn that failed, kept exactly as sent so Retry can re-run it (see send).
-type FailedTurn = { convId: string; prompt: string; source?: string };
+type FailedTurn = { convId: string; prompt: string };
 
 export function ChatView(props: ChatViewProps) {
   // Session slugs in the conversation open the session context menu (SessionLinkMenu.tsx), file
@@ -174,7 +174,7 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
   const agentTagRef = useRef<HTMLButtonElement | null>(null);
   const agentMenuRef = useRef<HTMLDivElement | null>(null);
   // Connection state comes from the shared cache the always-present repository rail keeps
-  // warm, the same way HandoffModal does it. A cold cache is null, meaning "unknown", and the
+  // warm. A cold cache is null, meaning "unknown", and the
   // picker then blocks nothing.
   const chatConns = useSyncExternalStore(subscribeConns, getCachedConns, getCachedConns);
   // The backends the credential policy allows and the member has not switched off (ADR 0138 D10a).
@@ -285,7 +285,7 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
       clearAttachments();
       applyConv(null);
       setDraftAsst(null);
-      // One-shot seed (Phase C prefill, or a session handoff): prefilled for review, never
+      // One-shot seed (openChat's prefill): prefilled for review, never
       // sent without the member pressing Send. With no seed the persisted draft (which
       // useDraft reloads on the key change) is left standing.
       const seed = takeChatSeed(conversationId);
@@ -658,13 +658,10 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
     }
   };
 
-  // source marks a turn the Console sends on the member's behalf, so it stays out of the
-  // composer's ↑ history both locally and once stored.
-  //
   // `retry` re-runs a turn that already failed: it carries the exact prompt that was sent (images
-  // and source included) and touches neither the composer, its draft/attachments nor the
+  // included) and touches neither the composer, its draft/attachments nor the
   // transcript — the failed user message is already there, and the server stores no second one.
-  const send = async (override?: string, source?: string, retry?: FailedTurn) => {
+  const send = async (override?: string, retry?: FailedTurn) => {
     // Block a second turn on this conversation, whether it was started here or by another
     // pane whose turn is still running in the background (store busy).
     if (!paneKey || sending || compacting || (conversationId && storeBusy)) return;
@@ -710,10 +707,9 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
     // Read tool for claude, tool-neutral for codex). The bubble strips it back out
     // (splitPastedImages) and shows thumbnails instead.
     const prompt = retry ? retry.prompt : buildImagePrompt(text, paths, chatAgent);
-    if (retry) source = retry.source;
     // Optimistically show the user's turn (full prompt so pasted-image thumbnails render
     // immediately); the server echoes the full conversation on done.
-    const userMsg: ChatMessage = { role: "user", content: prompt, ts: Date.now(), ...(source ? { source } : {}) };
+    const userMsg: ChatMessage = { role: "user", content: prompt, ts: Date.now() };
     if (!retry) setConv((c) => (c ? { ...c, messages: [...c.messages, userMsg] } : c));
     if (!retry) setInput("");
     if (!retry) setHistIdx(null); // sending leaves history-recall mode
@@ -816,7 +812,7 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
           }
         },
         onError: (m) => {
-          failedTurnRef.current = { convId, prompt, source };
+          failedTurnRef.current = { convId, prompt };
           setErrorFor(convId, m);
         },
         onDone: (updated) => {
@@ -841,7 +837,6 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
         },
       },
       ac.signal,
-      source,
       !!retry,
     );
     // Abort/error paths emit no done event. Work playback must not outlive the turn.
@@ -1200,7 +1195,7 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
             onReauth={() => useSettingsUI.getState().openSettings("credentials", { target: "claude" })}
             onRetry={
               failedTurnRef.current && failedTurnRef.current.convId === paneKey
-                ? () => void send(undefined, undefined, failedTurnRef.current!)
+                ? () => void send(undefined, failedTurnRef.current!)
                 : undefined
             }
           />

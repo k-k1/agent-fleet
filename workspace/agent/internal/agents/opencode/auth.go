@@ -148,13 +148,16 @@ func connectedOf(keys map[string]string, pref string, oa oauthState, engine func
 // assistant's headless runs, a Terminal launch) carries no such pin and keeps asking connected, so
 // a policy lifted after an availability answer was cached cannot send them anywhere new.
 func servable(s *secrets.Data, oa oauthState) bool {
-	return servableAt(s, oa, UsagePref())
+	ok, _ := servableAt(s, oa, UsagePref())
+	return ok
 }
 
 // servableAt is servable on a billing choice the caller already read, so an answer that reports
-// the choice judges by that same reading (Status).
-func servableAt(s *secrets.Data, oa oauthState, pref string) bool {
-	return connectedOf(s.Opencode, pref, oa, HasEngineProviders) || (pref == UsageOwn && !Serve().Disabled() && hasApprovedCustom(s))
+// the choice judges by that same reading (Status). custom says the approved custom endpoint is
+// one of the things that make it servable, whether or not something else would do as well.
+func servableAt(s *secrets.Data, oa oauthState, pref string) (ok, custom bool) {
+	custom = pref == UsageOwn && !Serve().Disabled() && hasApprovedCustom(s)
+	return custom || connectedOf(s.Opencode, pref, oa, HasEngineProviders), custom
 }
 
 // hasApprovedCustom reports whether the stored custom connection is one the held policy approves:
@@ -241,6 +244,7 @@ func Status(s *secrets.Data) map[string]any {
 	sort.Strings(names)
 	oa := oauthStatus()
 	usage := UsagePref()
+	connected, customServable := servableAt(s, oa, usage)
 	m := map[string]any{
 		// connected is "may the serve start", what decides whether this kind can be launched
 		// (registry.ts); launch_ready below says whether it then has a model. The formula
@@ -248,13 +252,17 @@ func Status(s *secrets.Data) map[string]any {
 		// Managed session on the shared serve can use, so not while the serve is disabled.
 		// headlessAgentAvailable asks Connected. Judged on the usage reported beside it (read
 		// once), which is what the Console compares with the route it shows.
-		"connected":      servableAt(s, oa, usage),
-		"envs":           names,
-		"usage":          usage,
-		"supported":      Available(), // no binary (old image) means not even the free tier can launch
-		"oauth":          oa.connected,
-		"oauth_known":    oa.known, // false = daemon not started, so unverified (not necessarily disconnected)
-		"oauth_disabled": Serve().Disabled(),
+		"connected": connected,
+		// custom_servable: the approved custom endpoint is one of what makes "own" servable. The
+		// Console cannot judge the approval itself, and connected alone also counts keys the
+		// policy hides from its page.
+		"custom_servable": customServable,
+		"envs":            names,
+		"usage":           usage,
+		"supported":       Available(), // no binary (old image) means not even the free tier can launch
+		"oauth":           oa.connected,
+		"oauth_known":     oa.known, // false = daemon not started, so unverified (not necessarily disconnected)
+		"oauth_disabled":  Serve().Disabled(),
 	}
 	// launch_ready splits "ready to launch" from connected's "may start the serve"
 	// (launch_ready.go). Absent while unknown: the Console then goes by connected alone.

@@ -6,7 +6,6 @@ package sessionx
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"time"
 
@@ -30,7 +29,8 @@ type movePreviewWire struct {
 	// Refusal is why a move would be refused now; nil when it may start.
 	Refusal *moveErrBody     `json:"refusal,omitempty"`
 	Targets []moveTargetWire `json:"targets"`
-	// CanFork: the source's own kind can fork, which the dialog offers instead of a same-kind move.
+	// CanFork: the source's own kind can fork, which the dialog names as a hint next to a
+	// same-kind target.
 	CanFork   bool             `json:"canFork,omitempty"`
 	Git       *moveGitWire     `json:"git,omitempty"`
 	Queued    []moveQueuedWire `json:"queued,omitempty"`
@@ -143,10 +143,7 @@ func buildMovePreview(m session.Meta, now time.Time) movePreviewWire {
 		p.Warnings = append(p.Warnings, moveWarnCursorMirror)
 	}
 	if err := checkMoveRequest(context.Background(), m, moveRequest{Kind: anyEligibleTarget(m.Kind)}); err != nil {
-		var me *moveError
-		if errors.As(err, &me) && me.Code != "move_same_kind" {
-			refuse(err)
-		}
+		refuse(err)
 	}
 	if err := checkMoveSource(m); err != nil {
 		refuse(err)
@@ -195,12 +192,13 @@ func buildMovePreview(m session.Meta, now time.Time) movePreviewWire {
 }
 
 // anyEligibleTarget is some kind the source could move to, so the request check answers for the
-// source alone.
+// source alone. Another kind is tried first: a check against the source's own kind would also
+// answer for that kind's switch and policy, which says nothing about the source.
 func anyEligibleTarget(source string) string {
 	for _, k := range moveTargetKinds() {
 		if k != source {
 			return k
 		}
 	}
-	return ""
+	return source
 }

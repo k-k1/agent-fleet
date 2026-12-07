@@ -66,7 +66,7 @@ func init() {
 		AgentFleetShareDir: agentFleetShareDir,
 		InstallGrafanaMCP:  installGrafanaMCP,
 
-		WriteSSMConfig: ssm.WriteSSMConfig,
+		RenderSSMConfig: ssm.RenderSSMConfig,
 
 		WriteEnabled:              func() bool { return mcpWriteEnabled },
 		SetWriteEnabled:           func(v bool) { mcpWriteEnabled = v },

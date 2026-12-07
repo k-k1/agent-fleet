@@ -9,7 +9,6 @@ import (
 	"syscall"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
 // mcp-run is the credential-injecting launcher for external ops MCP servers
@@ -22,27 +21,50 @@ import (
 // as plaintext. If no credential is configured, it exits non-zero so claude simply
 // reports the server as unavailable (the assistant just has no PagerDuty tools).
 
-// RunSubcommand handles `workspace-agent mcp-run <provider> [extra args...]`.
+// RunSubcommand handles `workspace-agent mcp-run <provider>[:<connection id>] [extra args...]`.
+// Grafana, CloudWatch and AWS can hold several connections (#5778): the id picks one, and none
+// picks the first, which is the only one a reference written before #5778 can mean.
 func RunSubcommand(args []string) {
 	dropUnexpandedEnv()
 	if len(args) < 1 {
 		fmt.Fprintln(os.Stderr, "mcp-run: provider required (e.g. pagerduty)")
 		os.Exit(2)
 	}
-	provider, extra := args[0], args[1:]
+	provider, connID, err := parseMCPRunTarget(args[0])
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "mcp-run: %v\n", err)
+		os.Exit(2)
+	}
+	extra := args[1:]
 	switch provider {
 	case "pagerduty":
 		runPagerDutyMCP(extra)
 	case "grafana":
-		runGrafanaMCP(extra)
+		runGrafanaMCP(connID, extra)
 	case "cloudwatch":
-		runCloudWatchMCP(extra)
+		runCloudWatchMCP(connID, extra)
 	case "aws":
-		runAWSMCP(extra)
-	default:
-		fmt.Fprintf(os.Stderr, "mcp-run: unknown provider %q\n", provider)
-		os.Exit(2)
+		runAWSMCP(connID, extra)
 	}
+}
+
+// parseMCPRunTarget splits `<provider>[:<connection id>]` and refuses what no provider can
+// serve: an unknown provider, an empty id, and an id for PagerDuty, which has one connection.
+func parseMCPRunTarget(arg string) (provider, connID string, err error) {
+	provider, connID, hasID := strings.Cut(arg, ":")
+	switch provider {
+	case "pagerduty":
+		if hasID {
+			return "", "", fmt.Errorf("pagerduty has one connection and takes no id")
+		}
+	case "grafana", "cloudwatch", "aws":
+		if hasID && connID == "" {
+			return "", "", fmt.Errorf("empty connection id in %q", arg)
+		}
+	default:
+		return "", "", fmt.Errorf("unknown provider %q", provider)
+	}
+	return provider, connID, nil
 }
 
 // runPagerDutyMCP execs `uvx pagerduty-mcp` with the stored API key injected as
@@ -100,19 +122,23 @@ func withEnv(base []string, kv ...string) []string {
 // prepended, so the config's wrapper reference alone can never yield write
 // tools. Works unchanged for self-hosted / Grafana Cloud / Amazon Managed
 // Grafana — AMG auth is the same Bearer service-account token (docs/log/25 AMG study).
-func runGrafanaMCP(extra []string) {
+func runGrafanaMCP(connID string, extra []string) {
 	s, err := secrets.Load()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "mcp-run grafana: load secrets: %v\n", err)
 		os.Exit(1)
 	}
-	if s.Grafana == nil || s.Grafana.URL == "" || s.Grafana.Token == "" {
-		fmt.Fprintln(os.Stderr, "mcp-run grafana: no Grafana connection configured")
+	c, _, err := pickOpsConn("Grafana", connID, s.GrafanaConns(), grafanaMeta)
+	if err == nil && (c.URL == "" || c.Token == "") {
+		err = fmt.Errorf("the Grafana connection %q has no URL or token", c.ID)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "mcp-run grafana: %v\n", err)
 		os.Exit(1)
 	}
 	env := withEnv(os.Environ(),
-		"GRAFANA_URL="+s.Grafana.URL,
-		"GRAFANA_SERVICE_ACCOUNT_TOKEN="+s.Grafana.Token,
+		"GRAFANA_URL="+c.URL,
+		"GRAFANA_SERVICE_ACCOUNT_TOKEN="+c.Token,
 		// mcp-grafana 2.x reports anonymous usage statistics unless told not to;
 		// a workspace must not phone home on the user's behalf.
 		"GRAFANA_USAGE_STATS=disabled",
@@ -136,29 +162,38 @@ func runGrafanaMCP(extra []string) {
 // SSO session surfaces as per-tool errors and the fix is `aws sso login`. The
 // server is read-only by design (all tools are read/analyze; verified v0.1.8),
 // so no disable flags are needed.
-func runCloudWatchMCP(extra []string) {
+func runCloudWatchMCP(connID string, extra []string) {
 	s, err := secrets.Load()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "mcp-run cloudwatch: load secrets: %v\n", err)
 		os.Exit(1)
 	}
-	if s.CloudWatch == nil || s.CloudWatch.Profile == "" {
-		fmt.Fprintln(os.Stderr, "mcp-run cloudwatch: no CloudWatch connection configured")
+	c, _, err := pickOpsConn("CloudWatch", connID, s.CloudWatchConns(), cloudWatchMeta)
+	if err == nil && c.Profile == "" {
+		err = fmt.Errorf("the CloudWatch connection %q has no AWS profile", c.ID)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "mcp-run cloudwatch: %v\n", err)
 		os.Exit(1)
 	}
-	env := append(os.Environ(), "AWS_PROFILE="+s.CloudWatch.Profile)
-	if s.CloudWatch.Region != "" {
-		env = append(env, "AWS_REGION="+s.CloudWatch.Region, "AWS_DEFAULT_REGION="+s.CloudWatch.Region)
+	// withEnv, not append: an inherited AWS_PROFILE or AWS_CONFIG_FILE would stay beside ours,
+	// and a child that reads the first one would use it.
+	env := withEnv(os.Environ(), "AWS_PROFILE="+c.Profile)
+	if c.Region != "" {
+		env = withEnv(env, "AWS_REGION="+c.Region, "AWS_DEFAULT_REGION="+c.Region)
 	}
 	// SSM-linked profiles live in per-session isolated configs, not ~/.aws/config
 	// (internal/agents/ssm/config.go), so regenerate a durable ops config from the stored SSO
 	// meta and point boto3 at it. Idempotent per spawn — survives clean-home.
-	if s.CloudWatch.StartURL != "" {
-		if err := WriteOpsAWSConfig("cloudwatch", s.CloudWatch.AWSProfileRef); err != nil {
+	// The file is the launch's own (writeOpsRunAWSConfig), never the login file the Agent
+	// rewrites when the connections change.
+	if c.StartURL != "" {
+		cfg, err := writeOpsRunAWSConfig("cloudwatch", c.ID, c.AWSProfileRef)
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "mcp-run cloudwatch: write aws config: %v\n", err)
 			os.Exit(1)
 		}
-		env = append(env, "AWS_CONFIG_FILE="+opsAWSConfigPath("cloudwatch"))
+		env = withEnv(env, "AWS_CONFIG_FILE="+cfg)
 	}
 	if os.Getenv("FASTMCP_LOG_LEVEL") == "" {
 		env = append(env, "FASTMCP_LOG_LEVEL=ERROR")
@@ -199,20 +234,6 @@ func runCloudWatchMCP(extra []string) {
 // reused here, and by the other integrations too.
 func opsAWSConfigPath(id string) string {
 	return filepath.Join(homeDir(), ".aws", "af-ops", id+".config")
-}
-
-// WriteOpsAWSConfig (re)generates the durable ops aws config from the stored SSO
-// meta. Idempotent; called at connect time (connections.go) and at every mcp-run
-// spawn so it self-heals after a clean-home.
-func WriteOpsAWSConfig(id string, p secrets.AWSProfileRef) error {
-	return writeSSMConfig(opsAWSConfigPath(id), session.SSMMeta{
-		Profile:   p.Profile,
-		StartURL:  p.StartURL,
-		SSORegion: p.SSORegion,
-		AccountID: p.AccountID,
-		RoleName:  p.RoleName,
-		Region:    p.Region,
-	})
 }
 
 // AWS MCP (Agent Toolkit for AWS) — the server is AWS-operated and remote, reached
@@ -260,32 +281,37 @@ func AWSMCPArgs(c *secrets.AWSConn, extra []string) []string {
 // as CloudWatch: SigV4 comes off the credential chain, so an expired SSO login
 // surfaces as per-tool errors and the fix is `aws sso login`. The flags are in
 // AWSMCPArgs above.
-func runAWSMCP(extra []string) {
+func runAWSMCP(connID string, extra []string) {
 	s, err := secrets.Load()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "mcp-run aws: load secrets: %v\n", err)
 		os.Exit(1)
 	}
-	if s.AWS == nil || s.AWS.Profile == "" {
-		fmt.Fprintln(os.Stderr, "mcp-run aws: no AWS connection configured")
+	c, _, err := pickOpsConn("AWS", connID, s.AWSConns(), awsMeta)
+	if err == nil && c.Profile == "" {
+		err = fmt.Errorf("the AWS connection %q has no AWS profile", c.ID)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "mcp-run aws: %v\n", err)
 		os.Exit(1)
 	}
-	env := append(os.Environ(), "AWS_PROFILE="+s.AWS.Profile)
+	env := withEnv(os.Environ(), "AWS_PROFILE="+c.Profile)
 	// AWS_REGION here is the SIGNING region and must match the endpoint, not the
 	// member's resource region — that one rides along as request metadata below.
-	endpoint := s.AWS.Endpoint
+	endpoint := c.Endpoint
 	if endpoint == "" {
 		endpoint = AWSMCPDefaultEndpoint
 	}
-	env = append(env, "AWS_REGION="+endpoint, "AWS_DEFAULT_REGION="+endpoint)
-	if s.AWS.StartURL != "" {
-		if err := WriteOpsAWSConfig("aws", s.AWS.AWSProfileRef); err != nil {
+	env = withEnv(env, "AWS_REGION="+endpoint, "AWS_DEFAULT_REGION="+endpoint)
+	if c.StartURL != "" {
+		cfg, err := writeOpsRunAWSConfig("aws", c.ID, c.AWSProfileRef)
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "mcp-run aws: write aws config: %v\n", err)
 			os.Exit(1)
 		}
-		env = append(env, "AWS_CONFIG_FILE="+opsAWSConfigPath("aws"))
+		env = withEnv(env, "AWS_CONFIG_FILE="+cfg)
 	}
-	args := AWSMCPArgs(s.AWS, extra)
+	args := AWSMCPArgs(&c, extra)
 	// Baked entrypoint first (uv tool install in the image); uvx as the dev / lean
 	// rootfs fallback, pinned to the verified version (docs/log/35 §35.7.2-6).
 	if p, err := exec.LookPath(awsMCPPackage); err == nil {

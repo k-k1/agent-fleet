@@ -311,7 +311,7 @@ func (a releaseNoticeAPI) noticePut(w http.ResponseWriter, r *http.Request, iden
 		Action: "release_notice.set", Target: state, HTTPStatus: http.StatusOK, At: store.NowTS(),
 	}); err != nil {
 		if errors.Is(err, store.ErrAuditWrite) {
-			writeAPIErr(w, &apiError{http.StatusServiceUnavailable, errCodeAuditUnavailable, "nothing was changed: " + err.Error()})
+			auditUnavailable(w, err)
 			return
 		}
 		writeAPIErr(w, internalErr(err))

@@ -66,6 +66,39 @@ On a phone, open the left pane with **≡** to reach the activity bar.
 - The Show stopped switch is kept when you come back.
 - In tab layout, a tap opens a new tab and the overview stays as a tab.
 
+## See work items by lane
+
+Turn on **By lane** in the header to group your work into lanes instead of grouping sessions by repository. Each pane remembers the setting.
+
+A card is one issue, ticket or pull request, with the pull requests and sessions linked to it. A session with no work item keeps its ordinary card. Cards come from your saved queries in the **Issue tracker** view and from [the links of your sessions](../sessions/from-issues.md#how-sessions-and-tickets-are-linked).
+
+A card is in the first of these lanes that fits it. The screen lists **Done** last.
+
+| Lane | The card is here when |
+|---|---|
+| **Done** | No pull request is open, and the tracker says the ticket is done or a pull request is merged. When only a merged pull request says so, the ticket stays out of **Done** while a driving session is running, or is stopped waiting for an answer or approval that resuming it can still take. A pull request's own card is done once it is merged. |
+| **Needs you** | A session working on it waits for you, or an open pull request has failed CI, requested changes or a conflict. |
+| **Ready to merge** | It has an open pull request, and every open one is ready to merge. |
+| **In review** | An open pull request is not a draft. |
+| **In progress** | A session started from it, works on it or created it, or its pull request is a draft. |
+| **To do** | It is in your list, with no such session and no pull request. A session that only watches or reviews it does not count. |
+
+- Only the sessions that started from the item, work on it or created it drive a card. A session that watches or reviews it appears as a chip, although what it observed about a pull request still counts toward the lane.
+- You cannot drag a card, and nothing on the board writes to the tracker.
+- **as of …** is the oldest observation that put the card in its lane. A card with no such time shows none.
+- While the workspace is stopped, the board shows what was last recorded.
+- A **Ready to merge** card can move to **In review** after the issue list is refreshed, until the session reads its pull request again.
+
+| Goal | Action |
+|---|---|
+| Open the details | Select the card title or a pull request. The panel starts a session, lists the item's sessions, [removes a link](../sessions/from-issues.md#unlink) and opens the pull request on its host. |
+| Start work on a To do card | Select **Start…**, then start the session in the panel. |
+| Merge | Select **Merge…** on a **Ready to merge** card. The panel's [Merge button](../sessions/from-issues.md#merge) can be disabled or absent. |
+| Open the item in its tracker | Select the arrow icon on the card or next to the pull request. |
+| Open a session | Click its line or chip. It opens as from a session card. On the line of a driving session, right-click or **⋯** opens its menu. |
+
+The header switches also apply here. With **Show stopped** off, a stopped session that has no work item and nothing to answer is hidden. A working set hides a card whose driving sessions are all outside it. A card that no session drives stays, even when a session outside the set watches or reviews it.
+
 ## Active view in the left pane
 
 Select **Active** in the activity bar to see session cards in the left pane. This view leaves the main pane available for other content.

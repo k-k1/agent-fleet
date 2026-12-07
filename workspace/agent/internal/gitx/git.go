@@ -808,7 +808,7 @@ func gitCloneCtx(ctx context.Context, sink RepoJobSink, dir, remoteURL, branch, 
 		if sink == nil {
 			return Combined("", args...)
 		}
-		err := Stream(ctx, sink, "", args...)
+		err := Stream(ctx, sink, "", nil, args...)
 		return sink.Tail(), err
 	}
 	b := strings.TrimSpace(branch)
@@ -825,9 +825,18 @@ func gitCloneCtx(ctx context.Context, sink RepoJobSink, dir, remoteURL, branch, 
 		_ = os.RemoveAll(dir)
 		out, err = run("")
 	}
+	// An import job can keep a copy whose LFS checkout failed, because its row says what is
+	// missing. Without a sink (clone-then-start) nothing would, so a session would start on
+	// pointer files unknowingly: that path still fails.
+	lfsFailed := false
 	if err != nil {
-		_ = os.RemoveAll(dir)
-		return fmt.Errorf("%v: %s", err, out)
+		if sink != nil && ctx.Err() == nil && lfsCheckoutFailed(dir, out) {
+			lfsFailed = checkoutWithoutLFS(ctx, sink, dir) == nil
+		}
+		if !lfsFailed {
+			_ = os.RemoveAll(dir)
+			return fmt.Errorf("%v: %s", err, out)
+		}
 	}
 	// Fork a fresh branch off the base and switch to it, before submodules (a new
 	// branch at the same commit shares the base's submodule pins).
@@ -837,9 +846,16 @@ func gitCloneCtx(ctx context.Context, sink RepoJobSink, dir, remoteURL, branch, 
 			return err
 		}
 	}
+	var incomplete error
+	if lfsFailed {
+		if incomplete = pullLFS(ctx, sink, dir); errors.Is(incomplete, context.Canceled) {
+			_ = os.RemoveAll(dir) // a cancelled clone is discarded, as the confirmation says
+			return incomplete
+		}
+	}
 	gitSubmodulesEnsure(dir) // clone-then-start lands a session here too
 	scratchAutoRelocate(dir) // artifact dirs onto the working disk while the tree is still empty
-	return nil
+	return incomplete
 }
 
 // remoteHasNoBranches reports whether the remote advertises zero branch refs —
@@ -2613,7 +2629,9 @@ func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteErr(w, http.StatusConflict, "delete_failed",
 				"this entry is a link that does not resolve, so it was left as it is: "+err.Error())
 			return
-		case IsLinkedWorktree(real):
+		// The second rule is the one for a repository with no working copy of its own, whose git
+		// directory the first does not match.
+		case IsLinkedWorktree(real) || registeredLinkedWorktree(real):
 			if _, ok := reposEntryOf(real); !ok {
 				httpx.WriteErr(w, http.StatusConflict, "delete_failed",
 					"this entry is a link to a worktree that is not itself an entry of the repositories folder, so it could not be restored from the trash; it was left as it is")
@@ -2637,13 +2655,6 @@ func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 				gitAnswered := false
 				if !svn && !linkOnly { // a link alone goes as the link: no git run inside the gate
 					linked, gitAnswered = linkedWorktreeByGitDir(dir)
-				}
-				if ofWorktree && !linked {
-					// Classified as a worktree a moment ago and not now (git failing, say): taken
-					// for a plain folder it would be removed without its status or tombstone.
-					httpx.WriteErr(w, http.StatusServiceUnavailable, "delete_failed",
-						"could not tell again what this worktree is, so it was left as it is; try again in a moment")
-					return
 				}
 				if linked {
 					parent = WorktreeParent(dir)
@@ -2688,6 +2699,13 @@ func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 							linked, parent = true, filepath.Dir(common)
 						}
 					}
+				}
+				if ofWorktree && !linked {
+					// Classified as a worktree a moment ago and not now (git failing, say): taken
+					// for a plain folder it would be removed without its status or tombstone.
+					httpx.WriteErr(w, http.StatusServiceUnavailable, "delete_failed",
+						"could not tell again what this worktree is, so it was left as it is; try again in a moment")
+					return
 				}
 				end = decideDeleteRepo(w, r, dir, parent, linked, stop)
 			})

@@ -480,11 +480,10 @@ export function OpencodeCard({
   ]
     .filter(Boolean)
     .join(" / ");
-  // Mirrors the Agent's usability rule (auth.go's connected): free needs nothing, "own" needs a key
-  // that is NOT the opencode.ai one (directKeys, from the provider cards) or a fleet engine, anything
-  // else takes a key or the account. The one input the Console cannot see is the approved custom
-  // endpoint, which also makes "own" usable — so this pill can read disconnected on a deployment
-  // where a launch works. It summarises; registry.ts asks the Agent. The Agent's own `connected`
+  // Mirrors the Agent's usability rule (auth.go's servable): free needs nothing, "own" needs a key
+  // that is NOT the opencode.ai one (directKeys, from the provider cards), a fleet engine or the
+  // approved custom endpoint (custom_servable, which only the Agent can judge), anything else takes
+  // a key or the account. It summarises; registry.ts asks the Agent. The Agent's own `connected`
   // is not used for "own": it counts stored keys the policy hides from this page.
   // The Agent's connected only says the serve may start; launch_ready === false is the live
   // serve reporting that the launch menu has no model, so the pill does not read connected then.
@@ -495,7 +494,11 @@ export function OpencodeCard({
   const live =
     !off &&
     !noModel &&
-    (usage === "free" ? true : usage === "own" ? directKeys.length > 0 || engine : envs.length > 0 || account);
+    (usage === "free"
+      ? true
+      : usage === "own"
+        ? directKeys.length > 0 || engine || st?.custom_servable === true
+        : envs.length > 0 || account);
   // After a restart the new serve is not live at once, so for a while no answer is expected rather
   // than final: chase it like a listing being read. restartedOn is the answer on screen when the
   // restart came back; only a later answer can end the chase, since that one still describes the

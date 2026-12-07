@@ -209,8 +209,13 @@ has two sides, and a kind can be on one without the other.
   driver is not available.
 - **lcpp is not offered as a target** because its file tools refuse paths outside the working
   folder, and the handover file lives outside it.
-- A move always goes to another kind. To continue in the same kind, fork the session where the
-  kind can fork. shell and ssm have no conversation to hand over.
+- **The source's own kind is a target too**, where that kind is a target at all (not cursor or
+  lcpp), as a restart with a lighter context: the new session reads the handover file's head
+  and the rest only when needed. Where the kind can fork, forking carries more (native history,
+  thinking, tool state); kiro and agy cannot fork, so a move is their way to restart a long
+  conversation.
+- A same-kind target shares the source's quota, so the usage-limit banner does not offer it.
+  shell and ssm have no conversation to hand over.
 
 ## Agent-specific memory
 
@@ -319,7 +324,7 @@ Choose an agent based on the accounts or authentication methods you already use 
 | muse | Meta account or Meta Model API key |
 | lcpp | Deployment engine or network llama-server, without a vendor sign-in or subscription limit |
 
-The coding agents support viewing conversations, replying from the mirror, and handing off to another agent. See the capability table for image paste and Managed execution support. The context gauge is available on claude, codex, opencode, kiro, lcpp, and muse. Codex and opencode normally run without a dedicated process for each Managed session, reducing overhead when multiple sessions run at once.
+The coding agents support viewing conversations, replying from the mirror, and handing off to another session. See the capability table for image paste and Managed execution support. The context gauge is available on claude, codex, opencode, kiro, lcpp, and muse. Codex and opencode normally run without a dedicated process for each Managed session, reducing overhead when multiple sessions run at once.
 
 ## lcpp hardware measurements
 

@@ -92,10 +92,11 @@ type ChatMessage struct {
 	ReportKind   string `json:"report_kind,omitempty"`
 	ReportReason string `json:"report_reason,omitempty"`
 	// Source attributes a role=="user" message that nobody typed in the Console composer:
-	// "discord" / "slack" (a reply in the bridge's operator thread), "schedule" (a
-	// scheduled assistant fire, docs/log/38) or "handoff" (the Console's auto-sent session
-	// handoff, SourceHandoff). "" = typed in the composer. The Console keeps these out of the
-	// composer's ↑ history.
+	// "discord" / "slack" (a reply in the bridge's operator thread) or "schedule" (a
+	// scheduled assistant fire, docs/log/38). "handoff" is no longer written, but stored
+	// conversations carry it. "" = typed in the composer. The Console keeps every
+	// non-empty value out of the composer's ↑ history. The send endpoint takes no source
+	// from the client.
 	Source string `json:"source,omitempty"`
 }
 

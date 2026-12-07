@@ -2,6 +2,7 @@ package agents
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -93,5 +94,33 @@ func TestQueuedPeersToCountsAnUnreadableFile(t *testing.T) {
 	n, newest := QueuedPeersTo("kid")
 	if n != 1 || !newest.Equal(mtime) {
 		t.Fatalf("got %d, %v; want 1 at the file's time %v", n, newest, mtime)
+	}
+}
+
+// #5281: a spool whose modification time cannot be read either (the parent lost its search
+// permission) is not counted: there is no time to bound it by, and docs/build/04-agent.md says so.
+// Counting it would need a decision on how the Control Plane bounds such a read.
+func TestQueuedPeersToCannotSeeASpoolBehindAnUnsearchableParent(t *testing.T) {
+	dir := t.TempDir()
+	old := heldBase
+	heldBase = func() string { return dir }
+	t.Cleanup(func() { heldBase = old })
+
+	if err := PutPendingPeer("kid", PendingPeer{ID: "a", From: "parent", Message: "x", QueuedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := QueuedPeersTo("kid"); n != 1 {
+		t.Fatalf("readable spool: got %d, want 1", n)
+	}
+	parent := filepath.Join(dir, pendingSubdir)
+	if err := os.Chmod(parent, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(parent, 0o700) })
+	if _, err := os.Stat(spoolDir(pendingSubdir, "kid")); err == nil {
+		t.Skip("the spool is reachable without permission (root)")
+	}
+	if n, newest := QueuedPeersTo("kid"); n != 0 || !newest.IsZero() {
+		t.Fatalf("got %d, %v; want nothing seen", n, newest)
 	}
 }

@@ -102,7 +102,7 @@ func testDeps() Deps {
 		AgentFleetShareDir: func() string { return filepath.Join(os.Getenv("HOME"), ".local", "share", "agent-fleet") },
 		InstallGrafanaMCP:  func(string) (string, error) { return "", os.ErrNotExist },
 
-		WriteSSMConfig: func(string, session.SSMMeta) error { return nil },
+		RenderSSMConfig: func(session.SSMMeta) (string, error) { return "", nil },
 	}
 }
 

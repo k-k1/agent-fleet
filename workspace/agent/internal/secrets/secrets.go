@@ -111,11 +111,6 @@ type PagerDutyCreds struct {
 	Host   string `json:"host,omitempty"`
 }
 
-// GrafanaCreds is the user's Grafana connection (docs/log/25). URL is the instance
-// base (self-hosted, Grafana Cloud, or an Amazon Managed Grafana workspace
-// endpoint — AMG uses the same service-account token auth, just with a max
-// 30-day token life). Token is a service-account token (Viewer recommended),
-// injected into mcp-grafana at spawn by `mcp-run grafana`.
 // JiraCreds is the user's Jira (Atlassian Cloud) connection for the work item inbox
 // (docs/log/80 P1). Site is the instance base URL (https://<tenant>.atlassian.net), Email
 // the Atlassian account address and Token an API token — Jira's REST v3 authenticates
@@ -164,7 +159,13 @@ type JiraSite struct {
 	Scopes []string `json:"scopes,omitempty"`
 }
 
+// GrafanaCreds is the user's Grafana connection (docs/log/25). URL is the instance
+// base (self-hosted, Grafana Cloud, or an Amazon Managed Grafana workspace
+// endpoint — AMG uses the same service-account token auth, just with a max
+// 30-day token life). Token is a service-account token (Viewer recommended),
+// injected into mcp-grafana at spawn by `mcp-run grafana`.
 type GrafanaCreds struct {
+	OpsConnMeta
 	URL   string `json:"url"`
 	Token string `json:"token"`
 }
@@ -222,6 +223,7 @@ type AWSProfileRef struct {
 
 // CloudWatchConn is the user's CloudWatch connection settings (docs/log/25).
 type CloudWatchConn struct {
+	OpsConnMeta
 	AWSProfileRef
 }
 
@@ -241,6 +243,7 @@ type CloudWatchConn struct {
 // §4.1-4.3), so "an agent can call 15,000+ AWS API actions" is a deliberate,
 // per-member opt-in rather than a side effect of connecting.
 type AWSConn struct {
+	OpsConnMeta
 	AWSProfileRef
 	Endpoint string `json:"endpoint,omitempty"` // MCP service region; "" = awsMCPDefaultEndpoint
 	Write    bool   `json:"write,omitempty"`    // opt in to the mutating tools
@@ -554,6 +557,9 @@ type Data struct {
 	// left the GitHub connection alone" from "the caller changed it".
 	ghBase    ghSnap
 	ghBaseSet bool
+	// opsBase is each ops tool's connections (indexed by opsTool*) as loaded (JSON), nil for a Data
+	// that never came from load; Save compares against it.
+	opsBase [opsToolCount][]byte
 	// mcpOAuthBase is MCPOAuth and MCPOAuthClients as loaded (JSON), nil for a Data that never
 	// came from load; Save compares against it.
 	mcpOAuthBase []byte
@@ -595,6 +601,15 @@ type Data struct {
 	// AF_INTERNAL_GIT_EPOCH named at start, or the last CP push. A push for an older
 	// epoch, delivered late by another CP replica, is not written over it.
 	InternalGitEpoch int64 `json:"internalGitEpoch,omitempty"`
+
+	// GrafanaMore, CloudWatchMore and AWSMore hold a member's further connections to the same
+	// tool (#5778); the field above stays the first one. A separate field rather than turning
+	// "grafana" into a list: an Agent rolled back to a release without this reads the store
+	// with json.Unmarshal, an array where it expects an object fails the whole store, and
+	// every credential in it with it. Read them through the accessors in opsconns.go.
+	GrafanaMore    []GrafanaCreds   `json:"grafanaMore,omitempty"`
+	CloudWatchMore []CloudWatchConn `json:"cloudwatchMore,omitempty"`
+	AWSMore        []AWSConn        `json:"awsMore,omitempty"`
 }
 
 // agentSecretKey returns the 32-byte key the store is sealed with: AF_SECRET_KEY_NEXT when the
@@ -978,6 +993,10 @@ func (s *Data) Save() error {
 			// reads them as untouched.
 			s.mcpOAuthBase = cur.mcpOAuthBase
 		}
+		// The same for the Grafana, CloudWatch and AWS connections, one tool at a time: a caller
+		// that loaded, called an API and saved would otherwise put back a list another writer has
+		// since added to or removed from (#5778).
+		s.keepStoredOpsConns(cur)
 		if err := s.save(); err != nil {
 			return err
 		}
@@ -994,6 +1013,7 @@ func (s *Data) setOAuthBase() {
 	s.jiraBase, s.bbBase = cloneJira(s.Jira), cloneBB(s.Bitbucket)
 	s.customBase = cloneCustom(s.CustomAPI)
 	s.mcpOAuthBase = mcpOAuthJSON(s)
+	s.setOpsBase()
 }
 
 func mcpOAuthJSON(s *Data) []byte {

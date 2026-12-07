@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"net/http"
 	"net/http/httptest"
@@ -193,5 +194,122 @@ func TestRepoJobSinkCountsLines(t *testing.T) {
 	}
 	if !strings.Contains(s.tailString(), "a/b.txt") {
 		t.Errorf("tail lost the earlier output: %q", s.tailString())
+	}
+}
+
+// The bytes of a clone cut off mid-transfer: redraws ended by \r, then the error right after
+// the last one. Written in small pieces, as a pipe splits them anywhere.
+func TestRepoJobSinkTailFoldsProgressRedraws(t *testing.T) {
+	out := "Cloning into '/home/dev/repos/x'...\n" +
+		"remote: Enumerating objects: 602, done.        \n" +
+		"remote: Counting objects:  50% (301/602)        \r" +
+		"remote: Counting objects: 100% (602/602), done.        \n" +
+		"Receiving objects:   9% (55/602)\r" +
+		"Receiving objects:  49% (295/602), 920.00 KiB | 368.00 KiB/s\r" +
+		"Receiving objects:  59% (356/602), 1.14 MiB | 373.00 KiB/s  \r" +
+		"fetch-pack: unexpected disconnect while reading sideband packet\n" +
+		"error: RPC failed\r\n" +
+		"fatal: early EOF\n" +
+		"fatal: fetch-pack: invalid index-pack output\n"
+	want := "Cloning into '/home/dev/repos/x'...\n" +
+		"remote: Enumerating objects: 602, done.\n" +
+		"remote: Counting objects: 100% (602/602), done.\n" +
+		"Receiving objects:  59% (356/602), 1.14 MiB | 373.00 KiB/s\n" +
+		"fetch-pack: unexpected disconnect while reading sideband packet\n" +
+		"error: RPC failed\n" +
+		"fatal: early EOF\n" +
+		"fatal: fetch-pack: invalid index-pack output"
+	for _, size := range []int{1, 7, len(out)} {
+		s := &repoJobSink{}
+		for i := 0; i < len(out); i += size {
+			_, _ = s.Write([]byte(out[i:min(i+size, len(out))]))
+		}
+		if got := s.tailString(); got != want {
+			t.Errorf("chunk size %d: tail =\n%q\nwant\n%q", size, got, want)
+		}
+	}
+}
+
+// Redraws are folded before the buffer is trimmed, so a long transfer does not push the
+// messages that preceded it out of the error body.
+func TestRepoJobSinkTailTrimsAfterFolding(t *testing.T) {
+	s := &repoJobSink{}
+	_, _ = s.Write([]byte("warning: early message\n"))
+	for i := 0; i < 2000; i++ {
+		_, _ = fmt.Fprintf(s, "Receiving objects: %3d%% (%d/2000)\r", i/20, i)
+	}
+	_, _ = s.Write([]byte("fatal: early EOF"))
+	want := "warning: early message\nReceiving objects:  99% (1999/2000)\nfatal: early EOF"
+	if got := s.tailString(); got != want {
+		t.Errorf("tail = %q, want %q", got, want)
+	}
+}
+
+func TestRepoJobSinkTailIsBounded(t *testing.T) {
+	s := &repoJobSink{}
+	for i := 0; i < 2000; i++ {
+		_, _ = fmt.Fprintf(s, "A  path/to/file-%d.txt\n", i)
+	}
+	_, _ = s.Write([]byte(strings.Repeat("x", 3*repoJobTailMax)))
+	if n := len(s.tailString()); n > repoJobTailMax {
+		t.Errorf("tail is %d bytes, want at most %d", n, repoJobTailMax)
+	}
+	if len(s.tail) > repoJobTailMax || len(s.partial) > repoJobTailMax {
+		t.Errorf("buffers grew to %d + %d bytes", len(s.tail), len(s.partial))
+	}
+}
+
+// What Tail() answers when the output stops inside a line.
+func TestRepoJobSinkTailUnfinishedLine(t *testing.T) {
+	for name, c := range map[string]struct{ out, want string }{
+		"ends on a redraw":       {"Receiving objects: 10%\rReceiving objects: 90%\r", "Receiving objects: 90%"},
+		"padding after a redraw": {"Receiving objects: 90%\r   ", "Receiving objects: 90%"},
+		"unfinished redraw":      {"Receiving objects: 50%\rReceiving objects: 60%", "Receiving objects: 60%"},
+		"unfinished message":     {"Receiving objects: 50%\rfatal: 早期 EOF", "Receiving objects: 50%\nfatal: 早期 EOF"},
+		// Lines that are not progress must not swallow one another.
+		"no number in next":  {"remote: 403 Forbidden\rremote:        \n", "remote: 403 Forbidden\nremote:"},
+		"no title":           {"403 Forbidden\r500 Server Error\n", "403 Forbidden\n500 Server Error"},
+		"no number in both":  {"waiting\rfatal: gone\n", "waiting\nfatal: gone"},
+		"identical repeated": {"waiting\rwaiting\r", "waiting"},
+	} {
+		s := &repoJobSink{}
+		for i := range len(c.out) {
+			_, _ = s.Write([]byte{c.out[i]}) // splits multi-byte characters too
+		}
+		if got := s.tailString(); got != c.want {
+			t.Errorf("%s: tail = %q, want %q", name, got, c.want)
+		}
+	}
+}
+
+// A clone that kept its copy with Git LFS pointers is not a success: the row must name the
+// files and stay until it is dismissed, where a done job expires by itself.
+func TestRepoJobIncompleteStaysAndNamesPointers(t *testing.T) {
+	resetRepoJobs(t)
+	t.Setenv("HOME", t.TempDir())
+	dir := filepath.Join(gitx.ReposRoot(), "lfs")
+	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	job := startRepoJob("git", "lfs", dir, "https://example.invalid/x.git",
+		func(ctx context.Context, sink *repoJobSink) error {
+			return &gitx.LFSIncompleteError{Files: []string{"b.bin"}, Count: 1, Detail: "Object does not exist"}
+		})
+	got := waitRepoJob(t, job.ID)
+	if got.State != repoJobIncomplete || got.PointerCount != 1 || len(got.Pointers) != 1 || got.Pointers[0] != "b.bin" {
+		t.Fatalf("job = %+v", got)
+	}
+	if got.Error != "Object does not exist" || got.Kept {
+		t.Errorf("error = %q kept = %v, want git's reason and kept=false (kept means partial)", got.Error, got.Kept)
+	}
+
+	repoJobs.mu.Lock()
+	repoJobs.m[job.ID].job.EndedAt = time.Now().Add(-2 * repoJobDoneTTL).Format(time.RFC3339)
+	repoJobs.mu.Unlock()
+	if len(listRepoJobs()) != 1 {
+		t.Fatal("an incomplete job expired by itself")
+	}
+	if !dismissRepoJob(job.ID) || len(listRepoJobs()) != 0 {
+		t.Error("an incomplete job could not be dismissed")
 	}
 }

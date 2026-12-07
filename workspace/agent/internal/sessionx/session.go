@@ -119,10 +119,11 @@ func selectedModelOf(m session.Meta) string {
 // wireSession builds the API representation from a meta and liveness.
 func wireSession(m session.Meta, alive bool) session.Session {
 	started := startedLabel(m)
-	// Read before the live state: a message delivered while this row is built is then either
-	// still seen here, or its /input has returned, and /input records the turn it started before
-	// it returns, so the state below reads busy. Read after it, an idle from before the delivery
-	// and an empty spool from after it would make one row that shows neither (#5270).
+	// Read before the live state: a message delivered from the pending spool while this row is
+	// built is then either still seen here, or its /input has returned, and /input records the
+	// turn it started before it returns, so the state below reads busy. Read after it, an idle
+	// from before the delivery and an empty spool from after it would make one row that shows
+	// neither (#5270). Held input a Managed driver commits has no such order (QueuedPeersTo).
 	pendingPeers := pendingPeersOf(m.Name)
 	// The live-dependent fields (state / remote URL / context / resumable / bg-busy)
 	// diverge by kind — the agent computes them (see WireLive per implementation).

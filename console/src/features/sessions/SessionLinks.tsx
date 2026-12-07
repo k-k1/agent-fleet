@@ -10,9 +10,7 @@ import { useState } from "react";
 import { Icon } from "../../ui/Icon.tsx";
 import { useT } from "../../lib/i18n/index.ts";
 import { PortOpen } from "../preview/PortOpen.tsx";
-import { useWorkItemStore } from "../workitems/store.ts";
-import { useWorkItemModal } from "../workitems/modal.ts";
-import { resolveWorkItemRef } from "../workitems/refs.ts";
+import { openWorkItemRef } from "../workitems/openUrl.ts";
 import {
   CHECK_ICON,
   LINK_ROLE_ICON,
@@ -69,7 +67,7 @@ export function SessionLinks({ s, running, onTidy }: { s: Session; running: bool
           <button
             type="button"
             className={"sess-pr pr-" + key}
-            onClick={() => openWorkItem(prRef)}
+            onClick={() => openWorkItemRef(prRef)}
             title={tr("srow.pr_title", {
               n: pr.number,
               state: tr(`srow.pr_state.${key}`),
@@ -130,21 +128,11 @@ export function SessionLinks({ s, running, onTidy }: { s: Session; running: bool
   );
 }
 
-function openWorkItem(ref: { provider: string; key: string }): void {
-  const items = useWorkItemStore.getState().payload?.items || [];
-  // Repository names are case-insensitive on both hosts, but the cache lookup is exact: a PR URL
-  // spelled `Owner/Repo` must still find the row cached as `owner/repo#N`.
-  const lower = ref.key.toLowerCase();
-  const hit = items.find((i) => i.provider === ref.provider && i.key.toLowerCase() === lower);
-  const { item, reference } = resolveWorkItemRef(hit ? { provider: hit.provider, key: hit.key } : ref, items);
-  useWorkItemModal.getState().openDetail(item, { reference });
-}
-
 /** One linked item. The row of the inbox cache is looked up at click time, as the mirror's ticket
  * links do: an item that is not cached opens as a reference stand-in. */
 function WorkLinkChip({ link }: { link: SessionWorkLink }) {
   const tr = useT();
-  const open = () => openWorkItem({ provider: link.provider, key: link.key });
+  const open = () => openWorkItemRef({ provider: link.provider, key: link.key });
   const role = knownRole(link.role);
   // A finished pull request draws its state, not the role it was worked in: the role is over.
   const prState = linkPRState(link);

@@ -450,7 +450,9 @@
   padding: 6px 8px;
   position: sticky;
   top: 0;
-  z-index: 3;
+  /* Above a body's sticky band (z 3): at the end of a section that band is pushed up into the
+     header, and being later in the DOM it would paint over the header at an equal z-index. */
+  z-index: 4;
   background: var(--hover-bg);
   border-bottom: 1px solid var(--border2);
 }

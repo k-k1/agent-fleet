@@ -16,11 +16,12 @@ vi.stubGlobal("fetch", fetchMock);
 
 let cloneRepo: typeof import("./clone.ts")["cloneRepo"];
 let svnCheckout: typeof import("./clone.ts")["svnCheckout"];
+let launchOffer: typeof import("./clone.ts")["launchOffer"];
 let useRepoJobsStore: typeof import("./jobs.ts")["useRepoJobsStore"];
 let useReposStore: typeof import("./store.ts")["useReposStore"];
 
 beforeAll(async () => {
-  ({ cloneRepo, svnCheckout } = await import("./clone.ts"));
+  ({ cloneRepo, svnCheckout, launchOffer } = await import("./clone.ts"));
   ({ useRepoJobsStore } = await import("./jobs.ts"));
   ({ useReposStore } = await import("./store.ts"));
 });
@@ -163,5 +164,41 @@ describe("repo import (docs/log/78)", () => {
     const toast = vi.fn();
     await expect(svnCheckout({ url: "https://svn.example/repo" }, toast)).resolves.toEqual({ ok: false, name: "" });
     expect(toast).toHaveBeenCalled();
+  });
+});
+
+// A clone with Git LFS files left as pointers is neither a failure (the copy is there) nor a
+// success to start on without a word.
+describe("incomplete clone", () => {
+  beforeEach(() => {
+    fetchMock.mockReset();
+    useRepoJobsStore.setState({ jobs: [] });
+    useReposStore.setState({ repos: [] });
+  });
+
+  it("lands the copy, marks the result and warns", async () => {
+    route({
+      post: () => json({ job: job({ kind: "git", name: "assets" }) }, 202),
+      jobs: [() => json({ jobs: [job({ kind: "git", name: "assets", state: "incomplete", pointers: ["b.bin"], pointerCount: 1 })] })],
+      repos: () => json({ repos: [{ name: "assets" }] }),
+    });
+    const toast = vi.fn();
+    await expect(cloneRepo({ remote_url: "https://git.example/assets.git", branch: "", name: "" }, toast)).resolves.toEqual({
+      ok: true,
+      name: "assets",
+      incomplete: true,
+    });
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(toast.mock.calls[0][1]).toMatchObject({ kind: "warn" });
+  });
+});
+
+describe("launchOffer", () => {
+  const repos = [{ name: "assets" }];
+
+  it("offers a whole import only", () => {
+    expect(launchOffer({ ok: true, name: "assets" }, repos)).toBe(repos[0]);
+    expect(launchOffer({ ok: true, name: "assets", incomplete: true }, repos)).toBeUndefined();
+    expect(launchOffer({ ok: false, name: "" }, repos)).toBeUndefined();
   });
 });

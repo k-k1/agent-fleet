@@ -561,7 +561,7 @@ describe("SessionCard", () => {
     await render({});
     await act(async () => host.querySelector<HTMLElement>(".ovw-menu-btn")!.click());
     const handoff = [...document.querySelectorAll<HTMLElement>(".ui-menu .ui-menu-item")].find(
-      (el) => el.textContent?.trim() === t("srow.handoff"),
+      (el) => el.textContent?.trim() === t("srow.handoff_member"),
     );
     expect(handoff).toBeTruthy();
     await act(async () => handoff!.click());

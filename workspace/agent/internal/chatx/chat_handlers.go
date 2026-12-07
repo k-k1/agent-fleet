@@ -444,10 +444,6 @@ func HandleChatDelete(w http.ResponseWriter, r *http.Request) {
 
 type chatSendReq struct {
 	Content string `json:"content"`
-	// Source marks a message the Console sent on the member's behalf rather than one typed
-	// in the composer — today only the session-handoff first turn ("handoff"). It is stored
-	// on the user message (ChatMessage.Source) so the composer's ↑ history skips it.
-	Source string `json:"source,omitempty"`
 	// Retry re-runs a turn that failed after its user message was stored (an expired login the
 	// member has since renewed). When the conversation still ends in that same user message it is
 	// reused; appending it again would show one utterance twice, permanently.
@@ -461,18 +457,6 @@ func reusesFailedUserTurn(c *ChatConversation, req chatSendReq, content string) 
 	}
 	last := c.Messages[len(c.Messages)-1]
 	return last.Role == "user" && strings.TrimSpace(last.Content) == content
-}
-
-// SourceHandoff is the Console's auto-sent session-handoff request (useSessionActions).
-const SourceHandoff = "handoff"
-
-// sendSource maps the wire value onto what may be stored. The endpoint is reachable by any
-// client, so an unknown value is dropped instead of minting arbitrary source strings.
-func sendSource(s string) string {
-	if s == SourceHandoff {
-		return s
-	}
-	return ""
 }
 
 func HandleChatSend(w http.ResponseWriter, r *http.Request) {
@@ -498,7 +482,7 @@ func HandleChatSend(w http.ResponseWriter, r *http.Request) {
 	prov := ChatProviderFor(c) // pinned agent, or the available fallback (claude-less WS)
 	actualAgent := ChatProviderKind(c, prov)
 
-	c.Messages = append(c.Messages, ChatMessage{Role: "user", Content: content, TS: NowMs(), Source: sendSource(req.Source)})
+	c.Messages = append(c.Messages, ChatMessage{Role: "user", Content: content, TS: NowMs()})
 	// docs/log/33 stage 4: if we would enter a new turn still over the threshold, compact
 	// pre-emptively first; on success the injectHandoff right below carries that summary.
 	MaybeAutoCompact(r.Context(), c, prov)
@@ -599,7 +583,7 @@ func HandleChatStream(w http.ResponseWriter, r *http.Request) {
 	actualAgent := ChatProviderKind(c, prov)
 
 	if !reusesFailedUserTurn(c, req, content) {
-		c.Messages = append(c.Messages, ChatMessage{Role: "user", Content: content, TS: NowMs(), Source: sendSource(req.Source)})
+		c.Messages = append(c.Messages, ChatMessage{Role: "user", Content: content, TS: NowMs()})
 	}
 	c.AutoTurns, c.AutoPausedNotified = 0, false
 

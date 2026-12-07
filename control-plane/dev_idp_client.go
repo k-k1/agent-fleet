@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -251,8 +252,9 @@ type devIdPRotated struct {
 
 // rotateDevIdPSecret (POST /api/env/ws-settings/dev-idp/rotate) issues the workspace a new
 // client id and secret and invalidates the old ones at once. The container keeps the old values
-// until its next start, which is why the Console says a restart is needed. It is audited before
-// it is applied, and refused where the deployment does not offer the IdP.
+// until its next start, which is why the Console says a restart is needed. The new registration
+// and its audit row are written in one transaction, and the call is refused where the deployment
+// does not offer the IdP.
 func (a wsSettingsAPI) rotateDevIdPSecret(w http.ResponseWriter, r *http.Request, res *resolved) {
 	ctx := r.Context()
 	if !a.mgr.devIdPOfferedToMembers() {
@@ -261,13 +263,6 @@ func (a wsSettingsAPI) rotateDevIdPSecret(w http.ResponseWriter, r *http.Request
 	}
 	if a.mgr.devIdPIssuer(ctx) == "" {
 		writeAPIErr(w, &apiError{http.StatusConflict, "not_configured", "the development OIDC IdP is not enabled on this deployment"})
-		return
-	}
-	if err := a.mgr.store.InsertAudit(ctx, store.AuditLog{
-		ID: store.NewID(), TenantID: res.ws.TenantID, ActorKind: "user", ActorID: res.ident.ID,
-		Action: "workspace.dev_idp_rotate", Target: res.ws.ID, At: store.NowTS(),
-	}); err != nil {
-		writeAPIErr(w, &apiError{http.StatusServiceUnavailable, errCodeAuditUnavailable, "nothing was changed: " + err.Error()})
 		return
 	}
 	secret := "afdevsec-" + devIdPRandom(32)
@@ -280,7 +275,14 @@ func (a wsSettingsAPI) rotateDevIdPSecret(w http.ResponseWriter, r *http.Request
 		WorkspaceID: res.ws.ID, MembershipID: res.ws.MembershipID, ClientID: "afdev-" + strings.ToLower(devIdPRandom(12)),
 		SecretEnc: enc, KeyRef: ref, CreatedAt: time.Now().Unix(),
 	}
-	if err := a.mgr.store.ReplaceDevIdPClient(ctx, fresh); err != nil {
+	if err := a.mgr.store.ReplaceDevIdPClientAudited(ctx, fresh, store.AuditLog{
+		ID: store.NewID(), TenantID: res.ws.TenantID, ActorKind: "user", ActorID: res.ident.ID,
+		Action: "workspace.dev_idp_rotate", Target: res.ws.ID, At: store.NowTS(),
+	}); err != nil {
+		if errors.Is(err, store.ErrAuditWrite) {
+			auditUnavailable(w, err)
+			return
+		}
 		writeAPIErr(w, internalErr(err))
 		return
 	}

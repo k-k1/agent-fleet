@@ -128,11 +128,18 @@ func (a wsSettingsAPI) listPersonas(w http.ResponseWriter, r *http.Request, res 
 	}
 }
 
-func (a wsSettingsAPI) auditPersona(ctx context.Context, res *resolved, detail string) error {
-	return a.mgr.store.InsertAudit(ctx, store.AuditLog{
+// personaAudit is the row a persona change is written with, in the change's own transaction.
+func personaAudit(res *resolved, detail string) store.AuditLog {
+	return store.AuditLog{
 		ID: store.NewID(), TenantID: res.ws.TenantID, ActorKind: "user", ActorID: res.ident.ID,
 		Action: "workspace.dev_idp_persona", Target: res.ws.ID, Detail: detail, At: store.NowTS(),
-	})
+	}
+}
+
+// auditUnavailable answers an audited write whose audit row was refused: the transaction
+// rolled back, so nothing was changed.
+func auditUnavailable(w http.ResponseWriter, err error) {
+	writeAPIErr(w, &apiError{http.StatusServiceUnavailable, errCodeAuditUnavailable, "nothing was changed: " + err.Error()})
 }
 
 func (a wsSettingsAPI) createPersona(w http.ResponseWriter, r *http.Request, res *resolved) {
@@ -173,22 +180,22 @@ func (a wsSettingsAPI) createPersona(w http.ResponseWriter, r *http.Request, res
 		writeAPIErr(w, internalErr(err))
 		return
 	}
-	// Fast path only; CreateDevIdPPersona enforces the limit atomically.
+	// Fast path only; CreateDevIdPPersonaAudited enforces the limit atomically.
 	if len(existing) >= devIdPPersonaMax {
 		writeAPIErr(w, &apiError{http.StatusConflict, "persona_limit", "at most " + strconv.Itoa(devIdPPersonaMax) + " personas per workspace"})
 		return
 	}
 	for _, e := range existing {
-		if e.Handle == p.Handle { // answered before the audit row, which records changes only
+		if e.Handle == p.Handle {
 			writeAPIErr(w, &apiError{http.StatusConflict, "persona_exists", "a persona with that handle already exists"})
 			return
 		}
 	}
-	if err := a.auditPersona(ctx, res, "add handle="+strconv.Quote(p.Handle)); err != nil {
-		writeAPIErr(w, &apiError{http.StatusServiceUnavailable, errCodeAuditUnavailable, "nothing was changed: " + err.Error()})
-		return
-	}
-	if err := a.mgr.store.CreateDevIdPPersona(ctx, p, devIdPPersonaMax); err != nil {
+	if err := a.mgr.store.CreateDevIdPPersonaAudited(ctx, p, devIdPPersonaMax, personaAudit(res, "add handle="+strconv.Quote(p.Handle))); err != nil {
+		if errors.Is(err, store.ErrAuditWrite) {
+			auditUnavailable(w, err)
+			return
+		}
 		if errors.Is(err, store.ErrDevIdPWorkspaceGone) {
 			writeAPIErr(w, &apiError{http.StatusNotFound, "not_found", "no such workspace"})
 			return
@@ -222,12 +229,18 @@ func (a wsSettingsAPI) deletePersona(w http.ResponseWriter, r *http.Request, res
 		writeAPIErr(w, &apiError{http.StatusNotFound, "not_found", "no such persona"})
 		return
 	}
-	if err := a.auditPersona(ctx, res, "remove handle="+strconv.Quote(p.Handle)); err != nil {
-		writeAPIErr(w, &apiError{http.StatusServiceUnavailable, errCodeAuditUnavailable, "nothing was changed: " + err.Error()})
+	removed, err := a.mgr.store.DeleteDevIdPPersonaAudited(ctx, res.ws.ID, id, personaAudit(res, "remove handle="+strconv.Quote(p.Handle)))
+	if errors.Is(err, store.ErrAuditWrite) {
+		auditUnavailable(w, err)
 		return
 	}
-	if _, err := a.mgr.store.DeleteDevIdPPersona(ctx, res.ws.ID, id); err != nil {
+	if err != nil {
 		writeAPIErr(w, internalErr(err))
+		return
+	}
+	// Removed by a concurrent request between the read above and here: that one was audited.
+	if !removed {
+		writeAPIErr(w, &apiError{http.StatusNotFound, "not_found", "no such persona"})
 		return
 	}
 	a.writePersonas(w, r, res, http.StatusOK)

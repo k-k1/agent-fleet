@@ -110,10 +110,17 @@ and execution state.** `kind` is the agent; `driver` is how it is controlled.
     `/input`, and held peer input a Managed runtime has not taken. `newestAt` is the newest one's
     queue time. A message being handed to a Managed runtime that queues it can be counted twice
     until `/input` returns, so the count is an upper bound. A spool file or directory that is there
-    but cannot be read counts as one message at its modification time. The spool is read before
-    the live state, so a message delivered while the row is built is either on it or its turn is.
-    Omitted when there are none (`pendingPeersOf`,
-    `internal/sessionx/peer_pending.go`, #5270).
+    but cannot be read counts as one message at its modification time; one whose modification
+    time cannot be read either (its parent directory lost its search permission) is not seen. The
+    spool is read before the live state, so a message delivered from the pending spool while the
+    row is built is either on it or its turn is. Held input has no such guarantee for one moment:
+    a Managed driver takes it off the held spool when it commits it to the runtime
+    (`TurnQueue.Commit`), and on codex, opencode, muse and copilot the row's state shows the turn
+    only later (the recorded turn start, the serve's active session, the host's `turn/started`,
+    the CLI's event log), so a row built in between shows neither; lcpp, cursor and kiro record a
+    starting state their row reads first. A queue run closes only on two clear reads in a row, so
+    this matters only when that moment is the first read after the message was queued. Omitted when there are none (`pendingPeersOf`,
+    `internal/sessionx/peer_pending.go`, #5270, #5281).
   - `GET /sessions` carries `"queueReport": 1` beside `sessions`, so a Control Plane can tell an
     Agent that omits `wakers` because the session holds nothing from an older one that does not say.
     It carries `"queueRefs": 1` beside it when the Agent composes a delivery's prompt for items
