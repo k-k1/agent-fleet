@@ -317,6 +317,32 @@ describe("OpsTab several connections", () => {
     expect(g.querySelectorAll("input")).toHaveLength(3); // the existing label is not asked again
   });
 
+  // A GET that started before the label also carries another card's news (PagerDuty connected
+  // meanwhile): the label stays and the news is published, with the add still out.
+  it("keeps the label and publishes the rest of a GET from before it", async () => {
+    conns = oneUnlabelled();
+    await act(async () => root!.render(<><OpsTab /><Probe /></>));
+    await act(async () => {});
+    const labelled = { connected: true, url: "https://prod.example.test", connections: [{ id: "default", label: "prod", url: "https://prod.example.test" }] };
+    const put = deferred<unknown>();
+    answer = (path, method) => (method === "PUT" ? put.promise : new Promise(() => {}));
+    const g = card("grafana");
+    await openAdd(g, "prod", "stg");
+    await act(async () => button(g, /^(add|追加)$/i)!.click());
+    // A GET goes out before the label answers and reads PagerDuty connected.
+    const stale = deferred<void>();
+    connsGate = stale.promise;
+    conns = { ...oneUnlabelled(), pagerduty: { connected: true } };
+    await act(async () => root!.render(<><OpsTab key="again" /><Probe /></>)); // remounted: asks again
+    await act(async () => {});
+    connsGate = new Promise(() => {});
+    await act(async () => put.resolve(labelled));
+    await act(async () => stale.resolve());
+    await act(async () => {});
+    expect(Array.from(card("grafana").querySelectorAll(".ops-conn-label")).map((e) => e.textContent)).toEqual(["prod"]);
+    expect((snapshot?.pagerduty as { connected?: boolean } | undefined)?.connected).toBe(true);
+  });
+
   it("does not send the add when the workspace went away during the label", async () => {
     conns = oneUnlabelled();
     await render();
