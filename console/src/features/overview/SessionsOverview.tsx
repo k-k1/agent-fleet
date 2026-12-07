@@ -5,10 +5,12 @@
 //
 // The cards are grouped by REPOSITORY (one heading per project, every working copy of it
 // included) and, inside a group, laid out family by family — overview.ts, pure and tested.
-// The only state the view owns is the stopped-rows toggle, and that lives in the pane's
-// CONTENT, not in React state: a tab switch unmounts this component, and a toggle that
-// snapped back on every switch would read as broken.
-import { useMemo } from "react";
+// The other grouping is by LANE (ADR 0143 decision 8): work-item cards under the lane derived
+// for each, from the same session list plus the work item inbox (laneView.ts).
+// The view's own choices (grouping, stopped rows, folds) live in the pane's CONTENT, not in
+// React state: a tab switch unmounts this component, and a toggle that snapped back on every
+// switch would read as broken.
+import { useEffect, useMemo } from "react";
 import type { ReactNode } from "react";
 import { ViewHead } from "../../ui/ViewHead.tsx";
 import { EmptyState } from "../../ui/EmptyState.tsx";
@@ -18,6 +20,7 @@ import { useIsMobile } from "../../lib/device.ts";
 import { useRetryLoad } from "../../lib/retryLoad.ts";
 import { useActiveWorkingSet } from "../../lib/workingSetsStore.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
+import { useTenantStore } from "../../core/store/tenant.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import { sessionPanes } from "../../layout/badges.ts";
 import { useReposStore } from "../repos/store.ts";
@@ -26,7 +29,10 @@ import { useSessionActions } from "../sessions/useSessionActions.tsx";
 import { useNotificationStore } from "../notifications/store.ts";
 import { waitingAtFromNotifications } from "../sessions/order.ts";
 import { observedWaitingAt } from "../sessions/waiting.ts";
+import { startWorkItemPolling, useWorkItemStore } from "../workitems/store.ts";
 import { SessionCard } from "./SessionCard.tsx";
+import { WorkCard } from "./WorkCard.tsx";
+import { laneGroups } from "./laneView.ts";
 import { NO_REPO_GROUP, overviewGroups } from "./overview.ts";
 import "./overview.css";
 
@@ -36,10 +42,12 @@ interface SessionsOverviewProps {
   /** The family folds, by parent session name. On the pane's CONTENT for the same reason
    *  `showStopped` is: a tab switch unmounts this view. */
   collapsed: string[];
+  /** Grouped by lane instead of by repository. */
+  byLane?: boolean;
   headerActions?: ReactNode;
 }
 
-export function SessionsOverview({ paneId, showStopped, collapsed, headerActions }: SessionsOverviewProps) {
+export function SessionsOverview({ paneId, showStopped, collapsed, byLane = false, headerActions }: SessionsOverviewProps) {
   const tr = useT();
   const sessions = useSessionsStore((s) => s.sessions);
   const running = useWorkspaceStore((s) => s.state) === "running";
@@ -80,17 +88,27 @@ export function SessionsOverview({ paneId, showStopped, collapsed, headerActions
     () => new Set(collapsedKey ? collapsedKey.split("\u0000") : []),
     [collapsedKey],
   );
-  const groups = overviewGroups(sessions, repos, wset, showStopped, collapsedSet);
+  // The inbox is loaded here for the same reason the repositories are: the rail that normally
+  // keeps it fresh is not there in a popped-out tab.
+  const tenant = useTenantStore((s) => s.tenant);
+  const items = useWorkItemStore((s) => s.payload?.items);
+  const inboxFailed = useWorkItemStore((s) => !!s.loadErr);
+  useEffect(() => (byLane ? startWorkItemPolling() : undefined), [byLane, tenant]);
+
+  const lanes = byLane ? laneGroups(sessions, items ?? [], { set: wset, repos, showStopped }) : [];
+  const groups = byLane ? [] : overviewGroups(sessions, repos, wset, showStopped, collapsedSet);
   const alive = groups.reduce((n, g) => n + g.alive, 0);
-  const empty = groups.length === 0;
+  const cards = lanes.reduce((n, l) => n + l.entries.length, 0);
+  const empty = byLane ? cards === 0 : groups.length === 0;
   const sPanes = sessionPanes(layout);
 
-  const setContent = (next: { showStopped?: boolean; collapsed?: string[] }) =>
+  const setContent = (next: { showStopped?: boolean; collapsed?: string[]; byLane?: boolean }) =>
     setPaneTarget(paneId, {
       content: {
         kind: "sessions",
         showStopped: next.showStopped ?? showStopped,
         collapsed: next.collapsed ?? collapsed,
+        ...((next.byLane ?? byLane) ? { byLane: true } : {}),
       },
     });
   const toggleStopped = () => setContent({ showStopped: !showStopped });
@@ -110,6 +128,15 @@ export function SessionsOverview({ paneId, showStopped, collapsed, headerActions
       <ViewHead
         actions={
           <>
+            <button
+              type="button"
+              className={"ui-btn ui-btn-ghost ovw-toggle" + (byLane ? " ovw-toggle--on" : "")}
+              aria-pressed={byLane}
+              title={tr("ovw.by_lane_hint")}
+              onClick={() => setContent({ byLane: !byLane })}
+            >
+              <Icon name="project" /> <span className="ovw-lbl">{tr("ovw.by_lane")}</span>
+            </button>
             <button
               type="button"
               className={"ui-btn ui-btn-ghost ovw-toggle" + (showStopped ? " ovw-toggle--on" : "")}
@@ -138,18 +165,61 @@ export function SessionsOverview({ paneId, showStopped, collapsed, headerActions
         <span className="view-title">
           <Icon name="dashboard" /> {tr("pane.kind.sessions")}
         </span>
-        <span className="ovw-count" title={tr("ovw.count_hint")}>
-          {tr("ovw.count_alive", { n: alive })}
+        <span className="ovw-count" title={tr(byLane ? "ovw.board.count_hint" : "ovw.count_hint")}>
+          {byLane ? tr("ovw.board.count", { n: cards }) : tr("ovw.count_alive", { n: alive })}
         </span>
       </ViewHead>
+      {byLane && inboxFailed && (
+        <div className="ovw-note" role="status">
+          <Icon name="warning" /> {tr("wi.load_failed")}
+        </div>
+      )}
       {empty ? (
-        <EmptyState
-          icon="dashboard"
-          title={wset ? tr("ovw.empty_in_set", { set: wset.name }) : tr("ovw.empty")}
-          hint={showStopped ? undefined : tr("ovw.empty_hint")}
-        />
+        byLane ? (
+          <EmptyState icon="project" title={tr("ovw.board.empty")} hint={tr("ovw.board.empty_hint")} />
+        ) : (
+          <EmptyState
+            icon="dashboard"
+            title={wset ? tr("ovw.empty_in_set", { set: wset.name }) : tr("ovw.empty")}
+            hint={showStopped ? undefined : tr("ovw.empty_hint")}
+          />
+        )
       ) : (
         <div className="ovw-body">
+          {lanes.map((l) => (
+            <section className="ovw-group" key={l.lane}>
+              <h3 className="ovw-gtitle">
+                <span className="ovw-gname">{tr(`ovw.board.lane.${l.lane}`)}</span>
+                <span className="ovw-gcount">{l.entries.length}</span>
+              </h3>
+              <div className="ovw-grid" role="list">
+                {l.entries.map((entry) => {
+                  // A session with no work item is drawn as the session card it is.
+                  const [s] = entry.card.sessions;
+                  return entry.card.type === "session" ? (
+                    <SessionCard
+                      key={entry.card.id}
+                      s={s}
+                      opens={sPanes.get(s.name) || []}
+                      beside={beside}
+                      running={running}
+                      waitingAt={waitingAt(s.name)}
+                      actions={actions}
+                    />
+                  ) : (
+                    <WorkCard
+                      key={entry.card.id}
+                      entry={entry}
+                      items={items ?? []}
+                      beside={beside}
+                      running={running}
+                      actions={actions}
+                    />
+                  );
+                })}
+              </div>
+            </section>
+          ))}
           {groups.map((g) => (
             <section className="ovw-group" key={g.key || "~"}>
               {/* One heading per repository. It stays even when there is only one group: the

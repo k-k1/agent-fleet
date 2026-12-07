@@ -1,0 +1,237 @@
+// Render test for the overview's lane view (ADR 0143 decisions 6 to 8): the real SessionsOverview,
+// grouped by lane, and where each control of a work-item card leads.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+
+type Session = import("../../types/session.ts").Session;
+type SessionWorkLink = import("../../types/session.ts").SessionWorkLink;
+type WorkItem = import("../workitems/read.ts").WorkItem;
+
+const openSessionFromList = vi.fn((_s: Session, _split: boolean, _running: boolean) => true);
+vi.mock("../sessions/open.ts", () => ({
+  openSessionFromList: (s: Session, split: boolean, running: boolean) => openSessionFromList(s, split, running),
+  openSessionTerminal: () => {},
+  openSessionChat: () => {},
+}));
+const startWorkItemPolling = vi.fn(() => () => {});
+vi.mock("../workitems/store.ts", async (original) => ({
+  ...(await original<typeof import("../workitems/store.ts")>()),
+  startWorkItemPolling: () => startWorkItemPolling(),
+}));
+
+const { SessionsOverview } = await import("./SessionsOverview.tsx");
+const { useSessionsStore } = await import("../sessions/store.ts");
+const { useReposStore } = await import("../repos/store.ts");
+const { useWorkItemStore } = await import("../workitems/store.ts");
+const { useWorkItemModal } = await import("../workitems/modal.ts");
+const { useLayoutStore } = await import("../../layout/store.ts");
+const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
+const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
+const { PaneHoverProvider } = await import("../../lib/panehover.tsx");
+const { t } = await import("../../lib/i18n/index.ts");
+const { asOfText } = await import("./laneView.ts");
+
+const AT = "2026-12-01T10:00:00Z";
+
+const sess = (name: string, links: SessionWorkLink[] = [], over: Partial<Session> = {}): Session => ({
+  name,
+  kind: "claude",
+  alive: true,
+  state: "idle",
+  title: `session ${name}`,
+  links,
+  ...over,
+});
+const link = (key: string, over: Partial<SessionWorkLink> = {}): SessionWorkLink => ({
+  provider: "github",
+  key,
+  role: "working",
+  ...over,
+});
+const readyPR = (key: string): SessionWorkLink =>
+  link(key, {
+    role: "created",
+    state: "open",
+    url: `https://github.com/o/r/pull/${key.split("#")[1]}`,
+    facts: { observedAt: AT, checks: "success", ready: true },
+  });
+const row = (key: string, over: Partial<WorkItem> = {}): WorkItem => ({
+  id: key,
+  queryId: "q1",
+  provider: "github",
+  kind: "issue",
+  key,
+  title: `title of ${key}`,
+  state: "open",
+  url: `https://github.com/o/r/issues/${key.split("#")[1]}`,
+  assignee: "",
+  labels: [],
+  labelColors: {},
+  repo: "o/r",
+  updatedAt: AT,
+  checks: { state: "", total: 0, failed: 0, pending: 0 },
+  mergeable: "",
+  fetchedAt: AT,
+  observedAt: AT,
+  ...over,
+});
+
+let root: Root | null = null;
+let host: HTMLDivElement;
+
+const render = async (sessions: Session[], items: WorkItem[], byLane = true) => {
+  useSessionsStore.setState({ sessions, loaded: true });
+  useWorkItemStore.setState({ payload: { items, queries: [], sessions: [], fetchedAt: AT, running: true }, loaded: true });
+  await act(async () => {
+    root!.render(
+      <ToastProvider>
+        <ConfirmProvider>
+          <PaneHoverProvider>
+            <SessionsOverview paneId="p1" showStopped={false} collapsed={[]} byLane={byLane} />
+          </PaneHoverProvider>
+        </ConfirmProvider>
+      </ToastProvider>,
+    );
+  });
+};
+
+const lanes = () => [...host.querySelectorAll(".ovw-gname")].map((el) => el.textContent);
+const cards = () => [...host.querySelectorAll<HTMLElement>(".ovw-wcard")];
+const button = (text: string) => [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === text);
+const click = async (el: Element, init: MouseEventInit = {}) => {
+  await act(async () => {
+    el.dispatchEvent(new MouseEvent("click", { bubbles: true, ...init }));
+  });
+};
+
+beforeEach(() => {
+  localStorage.clear();
+  openSessionFromList.mockClear();
+  startWorkItemPolling.mockClear();
+  useReposStore.setState({ repos: [], refresh: async () => true });
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root?.unmount());
+  host.remove();
+  root = null;
+  useWorkItemModal.getState().close();
+  useWorkItemStore.getState().reset();
+  useSessionsStore.setState({ sessions: [], loaded: false });
+});
+
+describe("the overview grouped by lane", () => {
+  it("leaves the repository grid and the inbox alone until it is chosen", async () => {
+    await render([sess("a")], [row("o/r#1")], false);
+    expect(cards()).toHaveLength(0);
+    expect(startWorkItemPolling).not.toHaveBeenCalled();
+  });
+
+  it("puts the choice on the pane's content", async () => {
+    const setPaneTarget = vi.fn();
+    const real = useLayoutStore.getState().setPaneTarget;
+    useLayoutStore.setState({ setPaneTarget });
+    try {
+      await render([sess("a")], [], false);
+      await click(button(t("ovw.by_lane"))!);
+      expect(setPaneTarget).toHaveBeenCalledWith("p1", {
+        content: { kind: "sessions", showStopped: false, collapsed: [], byLane: true },
+      });
+      await render([sess("a")], []);
+      await click(button(t("ovw.by_lane"))!);
+      expect(setPaneTarget).toHaveBeenLastCalledWith("p1", { content: { kind: "sessions", showStopped: false, collapsed: [] } });
+    } finally {
+      useLayoutStore.setState({ setPaneTarget: real });
+    }
+  });
+
+  it("loads the inbox itself and draws cards under their lanes", async () => {
+    await render([sess("a", [link("o/r#2")], { state: "question" }), sess("free")], [row("o/r#1"), row("o/r#2")]);
+    expect(startWorkItemPolling).toHaveBeenCalled();
+    expect(lanes()).toEqual([
+      t("ovw.board.lane.needs_you"),
+      t("ovw.board.lane.in_progress"),
+      t("ovw.board.lane.todo"),
+    ]);
+    expect(host.querySelector(".ovw-count")?.textContent).toBe(t("ovw.board.count", { n: 3 }));
+    // A session with no work item is the grid's own session card.
+    expect(host.querySelector(".ovw-title")?.textContent).toBe("session free");
+  });
+
+  it("starts from a To do card through the work item panel, with its as-of time", async () => {
+    await render([], [row("o/r#1")]);
+    expect(host.querySelector(".ovw-wasof")?.textContent).toBe(t("ovw.board.as_of", { at: asOfText(Date.parse(AT)) }));
+    expect(host.querySelector<HTMLAnchorElement>(".ovw-wext")?.href).toBe("https://github.com/o/r/issues/1");
+    await click(button(t("ovw.board.start"))!);
+    expect(useWorkItemModal.getState().detail?.item.key).toBe("o/r#1");
+    expect(useWorkItemModal.getState().detail?.reference).toBe(false);
+  });
+
+  it("shows no time when no fact has one", async () => {
+    await render([sess("a", [link("o/r#1")])], []);
+    expect(cards()).toHaveLength(1);
+    expect(host.querySelector(".ovw-wasof")).toBeNull();
+    expect(button(t("ovw.board.start"))).toBeUndefined();
+  });
+
+  it("invents no time for a To do card whose row has none", async () => {
+    await render([], [row("o/r#1", { fetchedAt: undefined, observedAt: undefined })]);
+    expect(button(t("ovw.board.start"))).toBeDefined();
+    expect(host.querySelector(".ovw-wasof")).toBeNull();
+  });
+
+  it("offers the way to Merge on a Ready to merge card, to the pull request's own panel", async () => {
+    await render([sess("a", [link("o/r#1"), readyPR("o/r#5")])], [row("o/r#1")]);
+    expect(lanes()).toEqual([t("ovw.board.lane.ready")]);
+    await click(button(t("ovw.board.merge"))!);
+    const detail = useWorkItemModal.getState().detail!;
+    expect(detail.item.key).toBe("o/r#5");
+    expect(detail.item.url).toBe("https://github.com/o/r/pull/5");
+  });
+
+  it("does not offer Merge outside Ready to merge", async () => {
+    const failing = readyPR("o/r#6");
+    failing.facts = { observedAt: AT, checks: "failure" };
+    await render([sess("a", [link("o/r#1"), readyPR("o/r#5"), failing])], [row("o/r#1")]);
+    expect(lanes()).toEqual([t("ovw.board.lane.needs_you")]);
+    expect(button(t("ovw.board.merge"))).toBeUndefined();
+  });
+
+  it("does not repeat a pull request's title and link on its own card", async () => {
+    await render([sess("a", [{ ...readyPR("o/r#5"), title: "Fix it" }])], []);
+    expect(cards()[0].querySelectorAll("a")).toHaveLength(1);
+    expect(cards()[0].querySelector(".ovw-wpr-title")?.textContent).toBe("");
+  });
+
+  it("makes no link of a PR URL that is not that pull request's page", async () => {
+    const pr = readyPR("o/r#5");
+    pr.url = "https://evil.example/o/r/pull/5";
+    await render([sess("a", [pr])], []);
+    expect([...host.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual([]);
+    await click(host.querySelector(".sess-pr")!);
+    expect(useWorkItemModal.getState().detail?.item.url).not.toContain("evil.example");
+  });
+
+  it("opens a driving session and a watching one beside the board", async () => {
+    const driver = sess("a", [link("o/r#1")]);
+    const watcher = sess("w", [link("o/r#1", { role: "watching" })]);
+    await render([driver, watcher], [row("o/r#1")]);
+    const card = cards()[0];
+    await click(card.querySelector(".ovw-wsess-open")!);
+    expect(openSessionFromList).toHaveBeenLastCalledWith(driver, true, expect.any(Boolean));
+    const chip = card.querySelector(".ovw-wonlookers button")!;
+    expect(chip.getAttribute("aria-label")).toBe(t("ovw.board.onlooker", { session: "session w", role: t("srow.link_role.watching") }));
+    await click(chip);
+    expect(openSessionFromList).toHaveBeenLastCalledWith(watcher, true, expect.any(Boolean));
+  });
+
+  it("opens the session menu from a driving session's line", async () => {
+    await render([sess("a", [link("o/r#1")])], []);
+    await click(host.querySelector(`.ovw-wsess [title="${t("srow.menu")}"]`)!);
+    expect(document.querySelectorAll(".ui-menu .ui-menu-item").length).toBeGreaterThan(0);
+  });
+});
