@@ -23,6 +23,8 @@ Submodules and Git LFS content are fetched automatically on clone.
 3. Select a repository and branch from the **Bitbucket**, **GitHub**, or **Internal** tab.
 4. Click **Clone**.
 
+The clone's progress, and then its outcome, stays under the filter box at the top of **Repositories** while you scroll the list.
+
 !["Add a repository". Kind is Git and Source is "Pick from connections". On the Bitbucket tab acme/payments-api and main are picked; the GitHub and Internal tabs cannot be pressed. "New branch (optional)" and "Folder name" below](../../assets/code-clone-en-light.webp)
 
 - Private repositories display a 🔒 icon.

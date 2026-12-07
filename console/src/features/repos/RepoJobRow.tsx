@@ -1,4 +1,4 @@
-// RepoJobRow — one repository-import row (docs/log/78). Sits at the head of the repo list,
+// RepoJobRow — one repository-import row (docs/log/78). Pinned in the repo list's filter band,
 // the same width as a working-copy row.
 //
 // Why it is shown as a row: the Agent keeps an importing folder out of the list, so nobody
@@ -73,10 +73,12 @@ export function RepoJobRow({ job }: { job: RepoJob }) {
           onClick={() => void onClick()}
         />
       </div>
-      {running && (job.items || job.progress) && (
+      {/* Always one line while running, even before any output: the row is pinned, and a height
+          that follows the output would shift the sticky headers below it. */}
+      {running && (
         <div className="repo-job-progress" title={job.progress}>
-          {job.items ? tr("pj.job_items", { n: String(job.items) }) : ""}
-          {job.items && job.progress ? " · " : ""}
+          {!!job.items && <span className="repo-job-count">{tr("pj.job_items", { n: String(job.items) })}</span>}
+          {!!job.items && !!job.progress && <span aria-hidden="true">·</span>}
           <span className="repo-job-line">{job.progress}</span>
         </div>
       )}
