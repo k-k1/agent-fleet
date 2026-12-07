@@ -7,7 +7,7 @@ source_of_truth: "The Console's session ⋯ menu (\"Hand off to another agent…
 
 English | [日本語](handoff.ja.md)
 
-Continue a long conversation in a fresh session by summarizing it, or move a session that reached its usage limit to a different agent kind. Three mechanisms cover different needs.
+Continue a long conversation in a fresh session by summarizing it, move a session that reached its usage limit to a different agent kind, or restart it on the same agent with a lighter context. Three mechanisms cover different needs.
 
 ## Choose a way
 
@@ -15,7 +15,7 @@ Continue a long conversation in a fresh session by summarizing it, or move a ses
 |---|---|---|---|
 | Trigger | **"Hand off to another agent…"** in the ⋯ menu | **"Branch here"** on one of your past messages | **"Move to another agent…"** in the ⋯ menu |
 | Context preparation | The Fleet Operator summarizes the conversation for your review | None; the conversation is copied verbatim | The Workspace writes the conversation to a file (no AI summary) |
-| Target agent | Any connected agent | Same agent kind only | Another agent kind only |
+| Target agent | Any connected agent | Same agent kind only | Any agent that can read the handover file, the same kind included |
 | Original session | Left intact | Left intact | Stopped and locked against further input |
 | What carries over | Key points, open tasks, modified files, next steps | Verbatim conversation before that message | Conversation, stop point, working copy state, unsent instructions |
 
@@ -39,10 +39,11 @@ The new session is created only after your approval; the original session stays 
 
 ## Move to another agent
 
-Use this when a session hits its agent usage limit or when you want another agent kind to take over.
+Use this when a session hits its agent usage limit, when you want another agent kind to take over, or when a long conversation should go on in a new session of the same agent with a lighter context.
 
 1. Choose **"Move to another agent…"** in the session's ⋯ menu.
 2. Choose the **"Target agent"**, **"Model"**, and **"Execution method"** for the new session.
+   Optionally fill in **"Note (optional)"**: it is added to the new session's first prompt (what to focus on, what to skip). Left empty, the first prompt is unchanged.
 3. Check the working copy status and handover file size in the dialog, then press **"Move"**.
 
 ![The "Move to another agent" dialog: the target agents, the agents that cannot take it and why, Model and Execution method, the uncommitted changes, the queued instruction and the handover file's size](../../assets/sessions-move-en-light.webp)
@@ -55,13 +56,21 @@ The Workspace writes the conversation to a **handover file**, launches the chose
 - Must be idle, stopped, or paused at a usage or spend limit.
 - A stopped Managed cursor session cannot be moved because its conversation lives only in the running agent process and does not persist after stopping.
 - Cannot be moved while a turn is running or while a question, plan, or permission card awaits your response; wait for or stop the turn and answer first.
-- Supported source and target kinds are listed in the [Agents reference](../../ref/agents.md#session-moves-between-agents). The same agent kind is excluded as a target because it shares the same account quota.
+- Supported source and target kinds are listed in the [Agents reference](../../ref/agents.md#session-moves-between-agents).
+
+### Moving to the same agent
+
+The source's own agent kind is a target too, when that kind can be a target at all (cursor and lcpp cannot). The new session starts from the handover file: it reads the file's head and pulls in the rest of the conversation only when it needs it, with no AI summary in between. This is the way to restart a long conversation on kiro and agy, which cannot branch. Another agent stays the dialog's default; pick the same one yourself.
+
+- Where the agent can branch, the dialog says that **"Branch here"** on a message keeps the native history, thinking and tool state, which a move does not carry.
+- The same agent draws on the same account's quota, so it does not get past a usage limit. Opened from the limit banner, the dialog lists it last.
 
 ### Dialog checks
 
 | Field | Details |
 |---|---|
 | Target agents | Unavailable or disconnected agents are listed with reasons. Current usage is shown for claude, codex, muse, copilot, and agy (copilot shows a single monthly pool). |
+| Note (optional) | Added to the new session's first prompt after the instructions to read the handover file. |
 | Working copy state | Shows uncommitted changes. Moving never commits, stashes, or discards changes; the target inherits them directly, so clean up beforehand if needed. |
 | Unsent instructions and undelivered inter-session messages | Included in the handover file and delivered to the new session. |
 | Handover file size | Written in full even if it exceeds the guideline size. |

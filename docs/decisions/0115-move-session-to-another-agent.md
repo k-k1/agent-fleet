@@ -3,7 +3,8 @@
 English | [日本語](0115-move-session-to-another-agent.ja.md)
 
 - Status: **accepted** (2026-10-20; proposed 2026-10-15). P2a and P2b are built, first released in v0.32.0, and
-  were used once on a live fleet; kiro became a target on 2026-10-20 (#2252). Not built: cursor as a move
+  were used once on a live fleet; kiro became a target on 2026-10-20 (#2252). Decision 5 was
+  amended on 2026-12-07 (#6037): the source's own kind is a target, and the move takes a note. Not built: cursor as a move
   target, which stays `not_measured`. Follow-ups: #2492 (open: measure cursor as a target); #2233 and #2252 are
   closed.
 - Tracking: #2182. Builds on #2183 (the shared Markdown renderer, `transcript.Markdown`).
@@ -58,7 +59,8 @@ than write an empty file (decision 6).
 1. **The handover is a file the target reads, named in its first prompt.** The Agent renders the
    source, writes it, and starts the target with a short prompt that says where the file is, what
    it is, and to read the head before doing anything. The conversation never passes through an
-   LLM on the way.
+   LLM on the way. The user may add a note (what to focus on, what to skip); it follows that
+   prompt verbatim, and without one the prompt is the fixed text alone.
 2. **Rejected: synthesizing the target CLI's native store.** Every store is a private,
    version-drifting contract (the opencode v2 store replaced its schema outright), and claude's
    thinking blocks are signed, so a synthesized history is either rejected or silently replayed
@@ -70,10 +72,16 @@ than write an empty file (decision 6).
    the head and page into the rest only when needed.
 4. **Rejected: an LLM summary.** That is the existing handover. It stays, for when a summary is
    what the user wants; the move is the deterministic alternative next to it.
-5. **Same-kind targets are not offered.** The move exists to get away from a kind's quota, and a
-   session of the same kind draws on the same account. Where the kind can fork (`CanFork`), the
-   dialog points at fork, which carries more (native history, thinking, tool state); for the
-   kinds that cannot (cursor, kiro and agy today), it says only that another kind is needed.
+5. **Same-kind targets are offered** (amended 2026-12-07, #6037; first decided as "not
+   offered"). A same-kind move cannot escape the kind's quota, but it is a deterministic restart
+   with a lighter context: the target reads the file's head and pages into the rest only when
+   needed, with no LLM summary. For the target kinds that cannot fork (kiro and agy today; cursor
+   too once it is a target, #2492) it is the only way to restart a long conversation on the same
+   agent. A kind that is no target at all (cursor, lcpp) is not one for its own sessions either. Where the kind can fork
+   (`CanFork`), the dialog keeps pointing at fork as a hint next to the option, not a refusal:
+   fork carries more (native history, thinking, tool state). The usage-limit banner still drops
+   the source's kind, and a dialog opened from it lists that kind last, because it shares the
+   exhausted window.
 6. **File layout: the state first, the history after.** A target that reads only the first
    screen must already know what to do. In order:
    1. A header: source session, kind, model, working folder, branch, the time of the move, and
@@ -251,7 +259,7 @@ than write an empty file (decision 6).
 
 ## Phases
 
-- **P2a — the move.** `POST /api/sessions/{name}/move {kind, model?, driver?}` on the Agent: take
+- **P2a — the move.** `POST /api/sessions/{name}/move {kind, model?, driver?, route?, note?}` on the Agent: take
   the gate and check the state, then close input (decision 11.1–11.2), snapshot, build and render
   (decisions 6–8), write (9) and create the target with `initial_prompt` (1) while the source is
   still alive (11.3), then commit and stop the source, or roll back (11.4–11.5). The CP route
