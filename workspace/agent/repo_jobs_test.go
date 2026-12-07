@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"net/http"
 	"net/http/httptest"
@@ -193,5 +194,67 @@ func TestRepoJobSinkCountsLines(t *testing.T) {
 	}
 	if !strings.Contains(s.tailString(), "a/b.txt") {
 		t.Errorf("tail lost the earlier output: %q", s.tailString())
+	}
+}
+
+// The bytes of a clone cut off mid-transfer: redraws ended by \r, then the error right after
+// the last one. Written in small pieces, as a pipe splits them anywhere.
+func TestRepoJobSinkTailFoldsProgressRedraws(t *testing.T) {
+	out := "Cloning into '/home/dev/repos/x'...\n" +
+		"remote: Enumerating objects: 602, done.        \n" +
+		"remote: Counting objects:  50% (301/602)        \r" +
+		"remote: Counting objects: 100% (602/602), done.        \n" +
+		"Receiving objects:   9% (55/602)\r" +
+		"Receiving objects:  49% (295/602), 920.00 KiB | 368.00 KiB/s\r" +
+		"Receiving objects:  59% (356/602), 1.14 MiB | 373.00 KiB/s  \r" +
+		"fetch-pack: unexpected disconnect while reading sideband packet\n" +
+		"error: RPC failed\r\n" +
+		"fatal: early EOF\n" +
+		"fatal: fetch-pack: invalid index-pack output\n"
+	want := "Cloning into '/home/dev/repos/x'...\n" +
+		"remote: Enumerating objects: 602, done.\n" +
+		"remote: Counting objects: 100% (602/602), done.\n" +
+		"Receiving objects:  59% (356/602), 1.14 MiB | 373.00 KiB/s\n" +
+		"fetch-pack: unexpected disconnect while reading sideband packet\n" +
+		"error: RPC failed\n" +
+		"fatal: early EOF\n" +
+		"fatal: fetch-pack: invalid index-pack output"
+	for _, size := range []int{1, 7, len(out)} {
+		s := &repoJobSink{}
+		for i := 0; i < len(out); i += size {
+			_, _ = s.Write([]byte(out[i:min(i+size, len(out))]))
+		}
+		if got := s.tailString(); got != want {
+			t.Errorf("chunk size %d: tail =\n%q\nwant\n%q", size, got, want)
+		}
+	}
+}
+
+// Redraws are folded before the buffer is trimmed, so a long transfer does not push the
+// messages that preceded it out of the error body.
+func TestRepoJobSinkTailTrimsAfterFolding(t *testing.T) {
+	s := &repoJobSink{}
+	_, _ = s.Write([]byte("warning: early message\n"))
+	for i := 0; i < 2000; i++ {
+		_, _ = fmt.Fprintf(s, "Receiving objects: %3d%% (%d/2000)\r", i/20, i)
+	}
+	_, _ = s.Write([]byte("fatal: early EOF"))
+	want := "warning: early message\nReceiving objects:  99% (1999/2000)\nfatal: early EOF"
+	if got := s.tailString(); got != want {
+		t.Errorf("tail = %q, want %q", got, want)
+	}
+}
+
+func TestRepoJobSinkTailIsBounded(t *testing.T) {
+	s := &repoJobSink{}
+	for i := 0; i < 2000; i++ {
+		_, _ = fmt.Fprintf(s, "A  path/to/file-%d.txt\n", i)
+	}
+	_, _ = s.Write([]byte(strings.Repeat("x", 3*repoJobTailMax)))
+	if n := len(s.tailString()); n > repoJobTailMax {
+		t.Errorf("tail is %d bytes, want at most %d", n, repoJobTailMax)
+	}
+	if len(s.tail) > repoJobTailMax || len(s.partial) > repoJobTailMax {
+		t.Errorf("buffers grew to %d + %d bytes", len(s.tail), len(s.partial))
 	}
 }

@@ -72,7 +72,7 @@ const repoJobTimeout = 6 * time.Hour
 const repoJobProgressMax = 240
 
 // repoJobTailMax is the tail buffer used for the error body; the last few dozen lines of
-// svn/git are enough to see the cause.
+// svn/git are enough to see the cause. It also bounds an unterminated line.
 const repoJobTailMax = 8 << 10
 
 // RepoJob is one import. The JSON becomes a Console row as-is.
@@ -198,43 +198,76 @@ func sweepRepoJobMarkers() {
 // repoJobSink is an io.Writer that folds the import command's output into a line count, the
 // last line and a tail. Unlike CombinedOutput it keeps nothing else: a huge repository's
 // checkout runs to hundreds of thousands of lines.
+//
+// The tail holds lines, not raw bytes: git redraws its progress with \r, and keeping every
+// redraw buries the cause of a failure and pushes earlier messages out of the buffer.
 type repoJobSink struct {
 	mu       sync.Mutex
 	items    int
 	progress string
-	tail     []byte
-	partial  []byte
+	tail     []byte // finished lines, each ending in "\n"
+	held     string // text last ended by \r, which the next segment may redraw
+	partial  []byte // bytes after the last \n or \r
 }
 
 func (s *repoJobSink) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.tail = append(s.tail, p...)
-	if len(s.tail) > repoJobTailMax {
-		s.tail = append([]byte(nil), s.tail[len(s.tail)-repoJobTailMax:]...)
-	}
-	// git overwrites its progress with \r, so treat that as a separator like a newline.
 	s.partial = append(s.partial, p...)
 	for {
 		i := bytesIndexAny(s.partial, "\n\r")
 		if i < 0 {
 			break
 		}
-		line := strings.TrimSpace(string(s.partial[:i]))
+		seg, newline := string(s.partial[:i]), s.partial[i] == '\n'
 		s.partial = s.partial[i+1:]
-		if line == "" {
-			continue
-		}
+		s.addSegment(seg, newline)
+	}
+	if len(s.partial) > repoJobTailMax {
+		s.partial = append([]byte(nil), s.partial[len(s.partial)-repoJobTailMax:]...)
+	}
+	// Trimmed once per Write, not per line: a checkout prints a line per file.
+	if len(s.tail) > repoJobTailMax {
+		s.tail = append([]byte(nil), s.tail[len(s.tail)-repoJobTailMax:]...)
+	}
+	return len(p), nil
+}
+
+// addSegment takes one piece of output ended by \n (newline) or \r. s.mu is held.
+func (s *repoJobSink) addSegment(seg string, newline bool) {
+	if line := strings.TrimSpace(seg); line != "" {
+		// git overwrites its progress with \r, so each redraw counts as a line.
 		s.items++
 		if len(line) > repoJobProgressMax {
 			line = line[:repoJobProgressMax]
 		}
 		s.progress = line
+		// git pads a shorter redraw with spaces to blank the previous one.
+		text := strings.TrimRight(seg, " \t")
+		if s.held != "" && !isProgressRedraw(s.held, text) {
+			s.tail = append(append(s.tail, s.held...), '\n')
+		}
+		s.held = text
 	}
-	if len(s.partial) > repoJobProgressMax*4 {
-		s.partial = s.partial[len(s.partial)-repoJobProgressMax:]
+	// An empty segment leaves held alone, so \r\n ends the line instead of erasing it.
+	if newline && s.held != "" {
+		s.tail = append(append(s.tail, s.held...), '\n')
+		s.held = ""
 	}
-	return len(p), nil
+}
+
+// isProgressRedraw reports whether next updates the progress line prev, as opposed to being
+// another message. A terminal would overwrite prev either way, but git reports a broken
+// transfer right after a \r ("…59% (356/602)\rfetch-pack: unexpected disconnect…"), and
+// how far the clone got is worth a line of its own.
+func isProgressRedraw(prev, next string) bool {
+	title := func(l string) string {
+		if i := strings.IndexAny(l, "0123456789"); i >= 0 {
+			l = l[:i]
+		}
+		return strings.TrimSpace(l)
+	}
+	return title(prev) == title(next)
 }
 
 func (s *repoJobSink) snapshot() (items int, progress string) {
@@ -246,7 +279,20 @@ func (s *repoJobSink) snapshot() (items int, progress string) {
 func (s *repoJobSink) tailString() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return strings.TrimSpace(string(s.tail))
+	out := string(s.tail)
+	rest := strings.TrimRight(string(s.partial), " \t")
+	switch {
+	case rest == "":
+		out += s.held
+	case s.held == "" || isProgressRedraw(s.held, rest):
+		out += rest
+	default:
+		out += s.held + "\n" + rest
+	}
+	if len(out) > repoJobTailMax {
+		out = out[len(out)-repoJobTailMax:]
+	}
+	return strings.TrimSpace(out)
 }
 
 // bytesIndexAny is the first position of a newline character; the []byte version of
