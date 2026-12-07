@@ -71,6 +71,8 @@ describe("a route menu that arrives after the picker's first fetch", () => {
     await openList();
     expect(rowLabels()).toEqual([BEDROCK]);
     expect(hints()).not.toContain(t("ui.model_loading"));
+    // One id under the route filter is a model, not "only the default".
+    expect(hints()).not.toContain(t("ui.model_default_only"));
 
     const calls = api.mock.calls.length;
     await advance(total);

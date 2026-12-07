@@ -544,7 +544,8 @@ export function useModelOptions(kind: string): ModelOption[] | null {
 /** useModelOptions for a picker narrowed to a model route (`needed`, routeModelFilter). The Agent
  *  can answer before it has the route's menu, and an open dialog would otherwise never get it:
  *  while no id in the answer passes `needed`, the list is asked for again. `awaiting` is true
- *  meanwhile. `needed` must be memoized, since a new function starts the schedule over. */
+ *  meanwhile. `needed` must be memoized, since a new function starts the schedule over. Only a
+ *  VOLATILE_MODEL_KINDS kind can be refetched: any other answers from the cache here. */
 export function useRouteModelOptions(
   kind: string,
   needed?: (id: string) => boolean,
@@ -566,14 +567,14 @@ export function useRouteModelOptions(
     };
   }, [kind, ident]);
   const missing = !!needed && isDynamic(kind) && held?.ident === ident && !held.opts.some(([id]) => needed(id));
-  const [gaveUp, setGaveUp] = useState<{ needed: (id: string) => boolean } | null>(null);
+  const [gaveUp, setGaveUp] = useState<{ ident: string; needed: (id: string) => boolean } | null>(null);
   useEffect(() => {
     if (!missing || !needed) return;
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const ask = (i: number) => {
       if (i >= ROUTE_MODELS_RETRY_MS.length) {
-        setGaveUp({ needed });
+        setGaveUp({ ident, needed });
         return;
       }
       timer = setTimeout(() => {
@@ -593,7 +594,7 @@ export function useRouteModelOptions(
       clearTimeout(timer);
     };
   }, [missing, needed, kind, ident]);
-  const awaiting = missing && gaveUp?.needed !== needed;
+  const awaiting = missing && !(gaveUp?.ident === ident && gaveUp.needed === needed);
   const opts = (held?.ident === ident ? held.opts : undefined) || cachedOptions(kind) || defaultOnly(kind);
   // Drop the models the user hides (settings.hiddenModels). The Agent filters
   // /agents/{kind}/models with the same setting, but claude's fixed list lives in the Console
