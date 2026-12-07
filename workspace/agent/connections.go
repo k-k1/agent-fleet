@@ -931,9 +931,8 @@ func handlePutCloudWatchConn(w http.ResponseWriter, r *http.Request) {
 	// (mcp-run also regenerates it per spawn) so the user can `aws sso login` against it before
 	// the first chat turn.
 	var status map[string]any
-	var synced []string
+	synced := false
 	err := secrets.Update(func(s *secrets.Data) error {
-		before := opsAWSIDs(cloudwatchAWSConns, s)
 		c := secrets.CloudWatchConn{AWSProfileRef: ref}
 		if s.CloudWatch != nil {
 			c.OpsConnMeta = s.CloudWatch.OpsConnMeta
@@ -941,15 +940,15 @@ func handlePutCloudWatchConn(w http.ResponseWriter, r *http.Request) {
 		} else if _, err := s.PutCloudWatchConn(c); err != nil {
 			return err
 		}
-		synced = append(before, opsAWSIDs(cloudwatchAWSConns, s)...)
-		if err := syncOpsAWS("cloudwatch", cloudwatchAWSConns, s, before, ref.StartURL != ""); err != nil {
+		synced = true
+		if err := syncOpsAWS("cloudwatch", cloudwatchAWSConns, s, opsSSOFirstID(ref, cloudwatchAWSConns(s))); err != nil {
 			return err
 		}
 		status = cloudwatchStatus(s)
 		return nil
 	})
-	if err != nil && synced != nil {
-		resyncOpsAWS("cloudwatch", cloudwatchAWSConns, synced)
+	if err != nil && synced {
+		resyncOpsAWS("cloudwatch", cloudwatchAWSConns)
 	}
 	if writeOpsErr(w, err) {
 		return
@@ -959,19 +958,28 @@ func handlePutCloudWatchConn(w http.ResponseWriter, r *http.Request) {
 
 // handleDeleteCloudWatchConn removes every CloudWatch connection, as handleDeleteGrafanaConn does.
 func handleDeleteCloudWatchConn(w http.ResponseWriter, r *http.Request) {
-	var synced []string
+	synced := false
 	if err := secrets.Update(func(s *secrets.Data) error {
-		synced = opsAWSIDs(cloudwatchAWSConns, s)
+		synced = true
 		s.CloudWatch, s.CloudWatchMore = nil, nil
-		return syncOpsAWS("cloudwatch", cloudwatchAWSConns, s, synced, false)
+		return syncOpsAWS("cloudwatch", cloudwatchAWSConns, s, "")
 	}); err != nil {
-		if synced != nil {
-			resyncOpsAWS("cloudwatch", cloudwatchAWSConns, synced)
+		if synced {
+			resyncOpsAWS("cloudwatch", cloudwatchAWSConns)
 		}
 		writeOpsErr(w, err)
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"disconnected": "cloudwatch"})
+}
+
+// opsSSOFirstID is the id of the first connection, the one a card saves, when the card saved it
+// SSO-linked and so needs its login file; "" otherwise.
+func opsSSOFirstID(ref secrets.AWSProfileRef, conns []mcpx.OpsAWSConn) string {
+	if ref.StartURL == "" || len(conns) == 0 {
+		return ""
+	}
+	return conns[0].ID
 }
 
 // awsMCPStatus reports the stored Agent Toolkit for AWS settings. Same non-secret
@@ -1034,9 +1042,8 @@ func handlePutAWSMCPConn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var status map[string]any
-	var synced []string
+	synced := false
 	err := secrets.Update(func(s *secrets.Data) error {
-		before := opsAWSIDs(awsAWSConns, s)
 		c := secrets.AWSConn{
 			AWSProfileRef: ref,
 			Endpoint:      awsMCPEndpoint(req.Endpoint),
@@ -1048,15 +1055,15 @@ func handlePutAWSMCPConn(w http.ResponseWriter, r *http.Request) {
 		} else if _, err := s.PutAWSConn(c); err != nil {
 			return err
 		}
-		synced = append(before, opsAWSIDs(awsAWSConns, s)...)
-		if err := syncOpsAWS("aws", awsAWSConns, s, before, ref.StartURL != ""); err != nil {
+		synced = true
+		if err := syncOpsAWS("aws", awsAWSConns, s, opsSSOFirstID(ref, awsAWSConns(s))); err != nil {
 			return err
 		}
 		status = awsMCPStatus(s)
 		return nil
 	})
-	if err != nil && synced != nil {
-		resyncOpsAWS("aws", awsAWSConns, synced)
+	if err != nil && synced {
+		resyncOpsAWS("aws", awsAWSConns)
 	}
 	if writeOpsErr(w, err) {
 		return
@@ -1066,14 +1073,14 @@ func handlePutAWSMCPConn(w http.ResponseWriter, r *http.Request) {
 
 // handleDeleteAWSMCPConn removes every AWS connection, as handleDeleteGrafanaConn does.
 func handleDeleteAWSMCPConn(w http.ResponseWriter, r *http.Request) {
-	var synced []string
+	synced := false
 	if err := secrets.Update(func(s *secrets.Data) error {
-		synced = opsAWSIDs(awsAWSConns, s)
+		synced = true
 		s.AWS, s.AWSMore = nil, nil
-		return syncOpsAWS("aws", awsAWSConns, s, synced, false)
+		return syncOpsAWS("aws", awsAWSConns, s, "")
 	}); err != nil {
-		if synced != nil {
-			resyncOpsAWS("aws", awsAWSConns, synced)
+		if synced {
+			resyncOpsAWS("aws", awsAWSConns)
 		}
 		writeOpsErr(w, err)
 		return

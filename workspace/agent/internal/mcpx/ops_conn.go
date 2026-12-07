@@ -1,10 +1,14 @@
 package mcpx
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
@@ -42,37 +46,67 @@ func pickOpsConn[T any](tool, id string, all []T, meta func(*T) secrets.OpsConnM
 	return c, false, fmt.Errorf("no %s connection with id %q; connected: %s", tool, id, strings.Join(have, ", "))
 }
 
-// opsAWSConfigID names the login file of an AWS-profile connection (opsAWSConfigPath). The
-// first connection keeps the name it had before #5778, which a member may have logged in
-// against; every other connection gets its own file, since two of them name different profiles.
-func opsAWSConfigID(tool, connID string, first bool) (string, error) {
+// opsAWSLoginPath is the login file of an AWS-profile connection. The first connection keeps
+// the name it had before #5778 (opsAWSConfigPath(tool)), which a member may have logged in
+// against. Every other connection gets its own file in opsAWSLoginDir, a folder only the Agent
+// writes, so a sync can reclaim whatever no stored connection rides there without touching a
+// member's own files.
+func opsAWSLoginPath(tool, connID string, first bool) (string, error) {
 	if first {
-		return tool, nil
+		return opsAWSConfigPath(tool), nil
 	}
 	if !secrets.ValidOpsConnID(connID) {
 		return "", fmt.Errorf("connection id %q cannot name a config file", connID)
 	}
-	return tool + "-" + connID, nil
+	return filepath.Join(opsAWSLoginDir(), tool+"-"+connID+".config"), nil
 }
 
-// writeOpsRunAWSConfig writes the aws config one launch of a connection reads, and returns its
-// path. It is named after the connection's id, not its position, and only a launch of that
-// connection writes it: the login file of the first connection is rewritten when another one is
-// removed, and a launch reading it could pair this connection's flags (the AWS write tools) with
-// another connection's account.
-func writeOpsRunAWSConfig(tool, connID string, p secrets.AWSProfileRef) (string, error) {
-	if !secrets.ValidOpsConnID(connID) {
-		return "", fmt.Errorf("connection id %q cannot name a config file", connID)
-	}
-	path := filepath.Join(filepath.Dir(opsAWSConfigPath(tool)), "run", tool+"-"+connID+".config")
-	return path, writeSSMConfig(path, session.SSMMeta{
+func opsAWSLoginDir() string {
+	return filepath.Join(filepath.Dir(opsAWSConfigPath("x")), "conn")
+}
+
+func ssmMetaOf(p secrets.AWSProfileRef) session.SSMMeta {
+	return session.SSMMeta{
 		Profile:   p.Profile,
 		StartURL:  p.StartURL,
 		SSORegion: p.SSORegion,
 		AccountID: p.AccountID,
 		RoleName:  p.RoleName,
 		Region:    p.Region,
-	})
+	}
+}
+
+// writeOpsRunAWSConfig writes the aws config one launch of a connection reads, and returns its
+// path. The name carries the connection's id and a digest of the content, and a file of that
+// name is never rewritten with anything else: the login files change when connections are
+// edited or removed, and a launch reading one could pair its connection's flags (the AWS write
+// tools) with another account. It is written to a temporary name and renamed, so a launch never
+// reads half of one.
+func writeOpsRunAWSConfig(tool, connID string, p secrets.AWSProfileRef) (string, error) {
+	if !secrets.ValidOpsConnID(connID) {
+		return "", fmt.Errorf("connection id %q cannot name a config file", connID)
+	}
+	m := ssmMetaOf(p)
+	b, err := json.Marshal(m)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(b)
+	dir := filepath.Join(filepath.Dir(opsAWSConfigPath(tool)), "run")
+	path := filepath.Join(dir, tool+"-"+connID+"-"+hex.EncodeToString(sum[:8])+".config")
+	if _, err := os.Stat(path); err == nil {
+		return path, nil
+	}
+	tmp := path + ".tmp-" + strconv.Itoa(os.Getpid())
+	if err := writeSSMConfig(tmp, m); err != nil {
+		_ = os.Remove(tmp)
+		return "", err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return "", err
+	}
+	return path, nil
 }
 
 // OpsAWSConn is one AWS-profile connection as SyncOpsAWSConfigs needs it.
@@ -82,48 +116,53 @@ type OpsAWSConn struct {
 }
 
 // SyncOpsAWSConfigs makes the login files of a tool's SSO-linked connections (conns, the first
-// one first) match them, under the names opsAWSConfigID gives, so a member can
-// `aws sso login` against one before the first turn. Launches do not read these files
-// (writeOpsRunAWSConfig).
+// one first) match them (opsAWSLoginPath), so a member can `aws sso login` against one before
+// the first turn. Launches do not read these files (writeOpsRunAWSConfig).
 //
-// A login file whose connection is gone, moved to another position or no longer SSO-linked is
-// removed: left behind it would name an account the member no longer connects to under the same
-// profile name. Only names this function writes are removed: the tool's own and one per id in
-// conns or prevIDs (the connections before the change), never a file it cannot have written.
-// writeErr is a login file that could not be written; cleanupErr a stale one that could not be
-// removed, which the next sync tries again.
-func SyncOpsAWSConfigs(tool string, conns []OpsAWSConn, prevIDs []string) (writeErr, cleanupErr error) {
+// A login file no connection rides any more (removed, moved to another position, no longer
+// SSO-linked) is removed: left behind it would name an account the member no longer connects to
+// under the same profile name. That is the tool's own file in ~/.aws/af-ops and any of the
+// tool's files in opsAWSLoginDir; nothing else in ~/.aws/af-ops is touched. A file a connection
+// needs is never removed, also when it could not be rewritten.
+//
+// writeErrs holds, by connection id, a login file that could not be written; cleanupErr a stale
+// one that could not be removed, which the next sync (at the latest the next Agent start) tries
+// again.
+func SyncOpsAWSConfigs(tool string, conns []OpsAWSConn) (writeErrs map[string]error, cleanupErr error) {
 	keep := map[string]bool{}
 	for i, c := range conns {
 		if c.Ref.StartURL == "" {
 			continue
 		}
-		cfg, err := opsAWSConfigID(tool, c.ID, i == 0)
+		path, err := opsAWSLoginPath(tool, c.ID, i == 0)
 		if err == nil {
-			err = WriteOpsAWSConfig(cfg, c.Ref)
+			keep[path] = true
+			err = writeSSMConfig(path, ssmMetaOf(c.Ref))
 		}
 		if err != nil {
-			writeErr = errors.Join(writeErr, err)
+			if writeErrs == nil {
+				writeErrs = map[string]error{}
+			}
+			writeErrs[c.ID] = err
+		}
+	}
+	stale := []string{opsAWSConfigPath(tool)}
+	ents, err := os.ReadDir(opsAWSLoginDir())
+	if err != nil && !os.IsNotExist(err) {
+		cleanupErr = err
+	}
+	for _, e := range ents {
+		if n := e.Name(); strings.HasPrefix(n, tool+"-") && strings.HasSuffix(n, ".config") {
+			stale = append(stale, filepath.Join(opsAWSLoginDir(), n))
+		}
+	}
+	for _, p := range stale {
+		if keep[p] {
 			continue
 		}
-		keep[cfg] = true
-	}
-	known := []string{tool}
-	for _, c := range conns {
-		prevIDs = append(prevIDs, c.ID)
-	}
-	for _, id := range prevIDs {
-		if secrets.ValidOpsConnID(id) {
-			known = append(known, tool+"-"+id)
-		}
-	}
-	for _, cfg := range known {
-		if keep[cfg] {
-			continue
-		}
-		if err := os.Remove(opsAWSConfigPath(cfg)); err != nil && !os.IsNotExist(err) {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 			cleanupErr = errors.Join(cleanupErr, err)
 		}
 	}
-	return writeErr, cleanupErr
+	return writeErrs, cleanupErr
 }

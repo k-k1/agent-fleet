@@ -161,7 +161,7 @@ func TestOpsEntriesWriteTheAWSConfigOfEachConnection(t *testing.T) {
 	opsCall(t, mux, "POST", "/connections/cloudwatch/entries", `{"label":"prod","profile":"prod",`+sso+`}`, 200)
 	second := opsCall(t, mux, "POST", "/connections/cloudwatch/entries", `{"label":"stg","profile":"stg",`+sso+`}`, 200)
 	dir := filepath.Join(home, ".aws", "af-ops")
-	for _, f := range []string{"cloudwatch.config", "cloudwatch-" + second["id"].(string) + ".config"} {
+	for _, f := range []string{"cloudwatch.config", "conn/cloudwatch-" + second["id"].(string) + ".config"} {
 		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
 			t.Fatalf("config %s: %v", f, err)
 		}
@@ -195,14 +195,14 @@ func TestOpsEntriesDeleteFirstRewritesItsAWSConfig(t *testing.T) {
 	mux := opsEntriesMux()
 	a := opsCall(t, mux, "POST", "/connections/cloudwatch/entries", ssoBody("prod", "111111111111"), 200)["id"].(string)
 	b := opsCall(t, mux, "POST", "/connections/cloudwatch/entries", ssoBody("stg", "222222222222"), 200)["id"].(string)
-	if !strings.Contains(readOpsConfig(t, home, "cloudwatch"), "111111111111") || !strings.Contains(readOpsConfig(t, home, "cloudwatch-"+b), "222222222222") {
+	if !strings.Contains(readOpsConfig(t, home, "cloudwatch"), "111111111111") || !strings.Contains(readOpsConfig(t, home, "conn/cloudwatch-"+b), "222222222222") {
 		t.Fatal("configs before the delete do not match the connections")
 	}
 	opsCall(t, mux, "DELETE", "/connections/cloudwatch/entries/"+a, ``, 200)
 	if got := readOpsConfig(t, home, "cloudwatch"); !strings.Contains(got, "222222222222") || strings.Contains(got, "111111111111") {
 		t.Fatalf("the first config after deleting the first = %q", got)
 	}
-	if readOpsConfig(t, home, "cloudwatch-"+b) != "" {
+	if readOpsConfig(t, home, "conn/cloudwatch-"+b) != "" {
 		t.Fatal("the promoted connection's own config was left behind")
 	}
 	r := opsCall(t, mux, "DELETE", "/connections/cloudwatch/entries/"+b, ``, 200)
@@ -230,7 +230,7 @@ func TestOpsEntriesFailedSaveRestoresTheAWSConfig(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 	opsCall(t, mux, "PUT", "/connections/aws/entries/"+b, ssoBody("stg", "333333333333"), 500)
 	_ = os.Chmod(dir, 0o700)
-	if got := readOpsConfig(t, home, "aws-"+b); !strings.Contains(got, "222222222222") {
+	if got := readOpsConfig(t, home, "conn/aws-"+b); !strings.Contains(got, "222222222222") {
 		t.Fatalf("config after a failed save = %q", got)
 	}
 	s, _ := secrets.Load()
@@ -348,30 +348,47 @@ func TestOpsLoginFilesAreRewrittenAtStart(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".aws", "af-ops", "aws.config"), []byte("unsaved"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// A connection whose add stopped before its save left a file of its own.
+	orphan := filepath.Join(home, ".aws", "af-ops", "conn", "aws-0badf00d.config")
+	if err := os.MkdirAll(filepath.Dir(orphan), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(orphan, []byte("unsaved"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	syncOpsAWSAtStart()
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Fatalf("the file of a connection never stored is still there: %v", err)
+	}
 	if got := readOpsConfig(t, home, "aws"); !strings.Contains(got, "111111111111") {
 		t.Fatalf("login file after start = %q", got)
 	}
 }
 
 // A stale login file that cannot be removed does not refuse an SSO-linked save whose own file
-// was written; the next sync tries the removal again.
-func TestOpsEntriesSaveDespiteAStaleFileThatStays(t *testing.T) {
+// was written, and neither does another connection's file that cannot be written.
+func TestOpsEntriesSaveDespiteOtherFiles(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	mux := opsEntriesMux()
-	id := opsCall(t, mux, "POST", "/connections/aws/entries", ssoBody("", "111111111111"), 200)["id"].(string)
+	opsCall(t, mux, "POST", "/connections/aws/entries", ssoBody("prod", "111111111111"), 200)
+	b := opsCall(t, mux, "POST", "/connections/aws/entries", ssoBody("stg", "222222222222"), 200)["id"].(string)
 	dir := filepath.Join(home, ".aws", "af-ops")
-	stale := filepath.Join(dir, "aws-"+id+".config") // left from when it was not first
-	if err := os.WriteFile(stale, []byte("x"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "conn", "aws-0badf00d.config"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(dir, 0o500); err != nil {
+	if err := os.Chmod(filepath.Join(dir, "conn"), 0o500); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-	opsCall(t, mux, "PUT", "/connections/aws/entries/"+id, ssoBody("", "222222222222"), 200)
-	if got := readOpsConfig(t, home, "aws"); !strings.Contains(got, "222222222222") {
-		t.Fatalf("login file = %q", got)
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "conn"), 0o700) })
+	if err := os.Chmod(filepath.Join(dir, "aws.config"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	opsCall(t, mux, "PUT", "/connections/aws/entries/"+b, ssoBody("stg", "333333333333"), 200)
+	if got := readOpsConfig(t, home, "conn/aws-"+b); !strings.Contains(got, "333333333333") {
+		t.Fatalf("B's login file = %q", got)
+	}
+	if s, _ := secrets.Load(); s.AWSConns()[1].AccountID != "333333333333" {
+		t.Fatalf("B was not saved: %+v", s.AWSConns())
 	}
 }

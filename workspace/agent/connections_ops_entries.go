@@ -76,9 +76,8 @@ func (k opsEntryKind[T]) write(w http.ResponseWriter, r *http.Request, id string
 		return
 	}
 	var status map[string]any
-	var synced []string // set once the sync has run: the ids it may have written files for
+	synced := false // the sync ran, so the files may have changed
 	err := secrets.Update(func(s *secrets.Data) error {
-		before := opsAWSIDs(k.awsConns, s)
 		var prev *T
 		if id != "" {
 			all := k.list(s)
@@ -108,17 +107,16 @@ func (k opsEntryKind[T]) write(w http.ResponseWriter, r *http.Request, id string
 				}
 			}
 		}
-		synced = append(before, opsAWSIDs(k.awsConns, s)...)
-		needWrite := k.awsConns != nil && opsAWSNeedsFile(k.awsConns(s), k.meta(&stored).ID)
-		if err := syncOpsAWS(k.tool, k.awsConns, s, before, needWrite); err != nil {
+		synced = true
+		if err := syncOpsAWS(k.tool, k.awsConns, s, k.meta(&stored).ID); err != nil {
 			return err
 		}
 		status = k.status(s)
 		status["id"] = k.meta(&stored).ID
 		return nil
 	})
-	if err != nil && synced != nil {
-		resyncOpsAWS(k.tool, k.awsConns, synced)
+	if err != nil && synced {
+		resyncOpsAWS(k.tool, k.awsConns)
 	}
 	if writeOpsErr(w, err) {
 		return
@@ -129,20 +127,19 @@ func (k opsEntryKind[T]) write(w http.ResponseWriter, r *http.Request, id string
 func (k opsEntryKind[T]) handleDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var status map[string]any
-	var synced []string
+	synced := false
 	err := secrets.Update(func(s *secrets.Data) error {
-		before := opsAWSIDs(k.awsConns, s)
 		if !k.remove(s, id) {
 			return secrets.ErrOpsConnNotFound
 		}
 		// Removing the first connection moves the next one into the file name the first rides.
-		synced = before
-		_ = syncOpsAWS(k.tool, k.awsConns, s, before, false)
+		synced = true
+		_ = syncOpsAWS(k.tool, k.awsConns, s, "")
 		status = k.status(s)
 		return nil
 	})
-	if err != nil && synced != nil {
-		resyncOpsAWS(k.tool, k.awsConns, synced)
+	if err != nil && synced {
+		resyncOpsAWS(k.tool, k.awsConns)
 	}
 	if writeOpsErr(w, err) {
 		return
@@ -269,17 +266,6 @@ var awsEntries = opsEntryKind[secrets.AWSConn]{
 	awsConns: awsAWSConns,
 }
 
-// opsAWSNeedsFile reports whether the connection id among conns is SSO-linked, so saving it
-// needs its login file.
-func opsAWSNeedsFile(conns []mcpx.OpsAWSConn, id string) bool {
-	for _, c := range conns {
-		if c.ID == id {
-			return c.Ref.StartURL != ""
-		}
-	}
-	return false
-}
-
 func cloudwatchAWSConns(s *secrets.Data) []mcpx.OpsAWSConn {
 	var out []mcpx.OpsAWSConn
 	for _, c := range s.CloudWatchConns() {
@@ -296,50 +282,37 @@ func awsAWSConns(s *secrets.Data) []mcpx.OpsAWSConn {
 	return out
 }
 
-// opsAWSIDs are the ids of a tool's AWS-profile connections in s, nil for a tool without any.
-func opsAWSIDs(conns func(*secrets.Data) []mcpx.OpsAWSConn, s *secrets.Data) []string {
-	if conns == nil {
-		return nil
-	}
-	var ids []string
-	for _, c := range conns(s) {
-		ids = append(ids, c.ID)
-	}
-	return ids
-}
-
 // syncOpsAWS brings a tool's login files in line with s inside the store update, so two writers
-// cannot leave the files of one and the store of the other. before are the tool's connection
-// ids before the change, whose files may need removing. A login file that cannot be written
-// refuses the change only when needWrite says the connection being saved needs one (an
-// SSO-linked save): a disconnect or a save without SSO is never undone by a file, and a stale
-// file that cannot be removed is only logged; the next sync tries again.
-func syncOpsAWS(tool string, conns func(*secrets.Data) []mcpx.OpsAWSConn, s *secrets.Data, before []string, needWrite bool) error {
+// cannot leave the files of one and the store of the other. A login file that cannot be written
+// refuses the change only when it is the one of saveID, the SSO-linked connection being saved
+// ("" for none): a disconnect, a save without SSO and another connection's file are only
+// logged, as is a stale file that cannot be removed; the next sync tries again.
+func syncOpsAWS(tool string, conns func(*secrets.Data) []mcpx.OpsAWSConn, s *secrets.Data, saveID string) error {
 	if conns == nil {
 		return nil
 	}
-	werr, cerr := mcpx.SyncOpsAWSConfigs(tool, conns(s), before)
+	werrs, cerr := mcpx.SyncOpsAWSConfigs(tool, conns(s))
 	if cerr != nil {
 		log.Printf("connections: %s: remove stale aws config: %v", tool, cerr)
 	}
-	if werr != nil {
-		if needWrite {
-			return &opsReqError{http.StatusInternalServerError, "config_failed", werr.Error()}
+	for id, err := range werrs {
+		if id == saveID {
+			return &opsReqError{http.StatusInternalServerError, "config_failed", err.Error()}
 		}
-		log.Printf("connections: %s: write aws config: %v", tool, werr)
+		log.Printf("connections: %s: write aws config of %s: %v", tool, id, err)
 	}
 	return nil
 }
 
 // resyncOpsAWS puts the login files back in line with the store after an update that failed
-// once its sync had run: the store may have refused to save after the files changed. ids are
-// every connection id the failed sync could have written a file for. Best effort.
-func resyncOpsAWS(tool string, conns func(*secrets.Data) []mcpx.OpsAWSConn, ids []string) {
+// once its sync had run: the store may have refused to save after the files changed. Best
+// effort.
+func resyncOpsAWS(tool string, conns func(*secrets.Data) []mcpx.OpsAWSConn) {
 	if conns == nil {
 		return
 	}
 	_ = secrets.Update(func(s *secrets.Data) error {
-		_ = syncOpsAWS(tool, conns, s, ids, false)
+		_ = syncOpsAWS(tool, conns, s, "")
 		return errSkipSave
 	})
 }
@@ -348,8 +321,8 @@ func resyncOpsAWS(tool string, conns func(*secrets.Data) []mcpx.OpsAWSConn, ids 
 // between a sync and the save it belonged to leaves files the store does not hold, and a clean
 // home leaves none.
 func syncOpsAWSAtStart() {
-	resyncOpsAWS("cloudwatch", cloudwatchAWSConns, nil)
-	resyncOpsAWS("aws", awsAWSConns, nil)
+	resyncOpsAWS("cloudwatch", cloudwatchAWSConns)
+	resyncOpsAWS("aws", awsAWSConns)
 }
 
 // errSkipSave ends a secrets.Update that only needed the lock and the stored state.

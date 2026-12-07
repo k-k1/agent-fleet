@@ -34,37 +34,17 @@ func TestPickOpsConn(t *testing.T) {
 	}
 }
 
-func TestOpsAWSConfigID(t *testing.T) {
-	if got, err := opsAWSConfigID("cloudwatch", "0a1b2c3d", true); err != nil || got != "cloudwatch" {
+func TestOpsAWSLoginPath(t *testing.T) {
+	t.Setenv("HOME", "/h")
+	if got, err := opsAWSLoginPath("cloudwatch", "0a1b2c3d", true); err != nil || got != "/h/.aws/af-ops/cloudwatch.config" {
 		t.Fatalf("first = %q, %v; want the file it used before several connections", got, err)
 	}
-	if got, err := opsAWSConfigID("aws", "0a1b2c3d", false); err != nil || got != "aws-0a1b2c3d" {
+	if got, err := opsAWSLoginPath("aws", "0a1b2c3d", false); err != nil || got != "/h/.aws/af-ops/conn/aws-0a1b2c3d.config" {
 		t.Fatalf("other = %q, %v", got, err)
 	}
 	for _, id := range []string{"", "../x", "a/b", "A"} {
-		if got, err := opsAWSConfigID("aws", id, false); err == nil {
+		if got, err := opsAWSLoginPath("aws", id, false); err == nil {
 			t.Errorf("id %q made file name %q", id, got)
-		}
-	}
-}
-
-func TestParseMCPRunTarget(t *testing.T) {
-	for arg, want := range map[string][2]string{
-		"pagerduty":          {"pagerduty", ""},
-		"grafana":            {"grafana", ""},
-		"grafana:0a1b2c3d":   {"grafana", "0a1b2c3d"},
-		"cloudwatch:default": {"cloudwatch", "default"},
-		"aws:0a1b2c3d":       {"aws", "0a1b2c3d"},
-	} {
-		p, id, err := parseMCPRunTarget(arg)
-		if err != nil || p != want[0] || id != want[1] {
-			t.Errorf("%q = %q, %q, %v; want %q, %q", arg, p, id, err, want[0], want[1])
-		}
-	}
-	// An empty id must not read as "the first connection".
-	for _, arg := range []string{"grafana:", "aws:", ":", ":x", "", "pagerduty:default", "pagerduty:", "zabbix", "zabbix:x"} {
-		if p, id, err := parseMCPRunTarget(arg); err == nil {
-			t.Errorf("%q accepted as %q, %q", arg, p, id)
 		}
 	}
 }

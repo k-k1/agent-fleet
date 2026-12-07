@@ -109,8 +109,8 @@ func opsConnDefs(s *secrets.Data, tool string, spec builtinSpec, others map[stri
 
 // opsServerName picks the server name a connection takes: <tool>-<label>, else
 // <tool>-<label>-<id>, else <tool>-<id>, else <tool>-<id>-<n> for the first n that is free.
-// taken reports a name already held. Ids are at most 32 characters, so every candidate fits
-// the 48 a server name may have.
+// taken reports a name already held. A candidate longer than a server name may be (nameRe, 48)
+// is passed over; <tool>-<id>-<n> always fits, since an id has at most 32 characters.
 func opsServerName(tool string, m secrets.OpsConnMeta, taken func(string) bool) string {
 	var cands []string
 	if m.Label != "" {
@@ -118,7 +118,7 @@ func opsServerName(tool string, m secrets.OpsConnMeta, taken func(string) bool) 
 	}
 	cands = append(cands, tool+"-"+m.ID)
 	for _, c := range cands {
-		if !taken(c) {
+		if len(c) <= maxServerName && !taken(c) {
 			return c
 		}
 	}
@@ -128,6 +128,9 @@ func opsServerName(tool string, m secrets.OpsConnMeta, taken func(string) bool) 
 		}
 	}
 }
+
+// maxServerName is the longest name nameRe accepts.
+const maxServerName = 48
 
 // SelectIntegrations resolves an assistant's integration ids against the servers it may attach
 // (avail, keyed by registry id), in the order given and without duplicates. Beside an exact id,

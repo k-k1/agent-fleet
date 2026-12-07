@@ -177,9 +177,11 @@ func runCloudWatchMCP(connID string, extra []string) {
 		fmt.Fprintf(os.Stderr, "mcp-run cloudwatch: %v\n", err)
 		os.Exit(1)
 	}
-	env := append(os.Environ(), "AWS_PROFILE="+c.Profile)
+	// withEnv, not append: an inherited AWS_PROFILE or AWS_CONFIG_FILE would stay beside ours,
+	// and a child that reads the first one would use it.
+	env := withEnv(os.Environ(), "AWS_PROFILE="+c.Profile)
 	if c.Region != "" {
-		env = append(env, "AWS_REGION="+c.Region, "AWS_DEFAULT_REGION="+c.Region)
+		env = withEnv(env, "AWS_REGION="+c.Region, "AWS_DEFAULT_REGION="+c.Region)
 	}
 	// SSM-linked profiles live in per-session isolated configs, not ~/.aws/config
 	// (internal/agents/ssm/config.go), so regenerate a durable ops config from the stored SSO
@@ -192,7 +194,7 @@ func runCloudWatchMCP(connID string, extra []string) {
 			fmt.Fprintf(os.Stderr, "mcp-run cloudwatch: write aws config: %v\n", err)
 			os.Exit(1)
 		}
-		env = append(env, "AWS_CONFIG_FILE="+cfg)
+		env = withEnv(env, "AWS_CONFIG_FILE="+cfg)
 	}
 	if os.Getenv("FASTMCP_LOG_LEVEL") == "" {
 		env = append(env, "FASTMCP_LOG_LEVEL=ERROR")
@@ -308,21 +310,21 @@ func runAWSMCP(connID string, extra []string) {
 		fmt.Fprintf(os.Stderr, "mcp-run aws: %v\n", err)
 		os.Exit(1)
 	}
-	env := append(os.Environ(), "AWS_PROFILE="+c.Profile)
+	env := withEnv(os.Environ(), "AWS_PROFILE="+c.Profile)
 	// AWS_REGION here is the SIGNING region and must match the endpoint, not the
 	// member's resource region — that one rides along as request metadata below.
 	endpoint := c.Endpoint
 	if endpoint == "" {
 		endpoint = AWSMCPDefaultEndpoint
 	}
-	env = append(env, "AWS_REGION="+endpoint, "AWS_DEFAULT_REGION="+endpoint)
+	env = withEnv(env, "AWS_REGION="+endpoint, "AWS_DEFAULT_REGION="+endpoint)
 	if c.StartURL != "" {
 		cfg, err := writeOpsRunAWSConfig("aws", c.ID, c.AWSProfileRef)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "mcp-run aws: write aws config: %v\n", err)
 			os.Exit(1)
 		}
-		env = append(env, "AWS_CONFIG_FILE="+cfg)
+		env = withEnv(env, "AWS_CONFIG_FILE="+cfg)
 	}
 	args := AWSMCPArgs(&c, extra)
 	// Baked entrypoint first (uv tool install in the image); uvx as the dev / lean

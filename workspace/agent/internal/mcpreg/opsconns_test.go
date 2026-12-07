@@ -255,3 +255,14 @@ func TestOpsConnectionNameWhenEveryCandidateIsTaken(t *testing.T) {
 		t.Fatalf("prod = %v, shadowed %v", got, reg.Shadowed)
 	}
 }
+
+func TestOpsServerNameFitsTheLimit(t *testing.T) {
+	id := strings.Repeat("a", 32)
+	label := strings.Repeat("b", 24)
+	// The label's own name is taken, so the next candidate would be label plus id: 68 characters.
+	taken := func(n string) bool { return n == "cloudwatch-"+label }
+	n := opsServerName("cloudwatch", secrets.OpsConnMeta{ID: id, Label: label}, taken)
+	if n != "cloudwatch-"+id || !nameRe.MatchString(n) {
+		t.Errorf("got %q", n)
+	}
+}
