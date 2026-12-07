@@ -118,7 +118,7 @@ export const ProjectTree = memo(function ProjectTree() {
 
   // The Agent-side job is the source of truth for import progress (docs/log/78). This only
   // starts it and awaits the outcome; the "importing" row is rendered from the job list by
-  // RepoJobRow below, and the job continues even if the tab is closed.
+  // RepoJobRow above the tree, and the job continues even if the tab is closed.
   const doImport = async (start: () => Promise<ImportResult>, doneKey: "pj.cloned" | "pj.checked_out" | "pj.folder_created") => {
     const res = await start();
     // An import made while a set is selected joins that set (docs/log/52 §1) — otherwise what
@@ -196,6 +196,16 @@ export const ProjectTree = memo(function ProjectTree() {
             </button>
           )}
         </div>
+        {/* Import jobs ride in the sticky band: progress, the stop button and a failure stay in
+            reach however far the list is scrolled, and the headers below pin under them through
+            --proj-filter-h. They are not tree items, so they stay out of the role="tree" list. */}
+        {jobs.length > 0 && (
+          <ul className="sess-list repo-jobs">
+            {jobs.map((j) => (
+              <RepoJobRow key={j.id} job={j} />
+            ))}
+          </ul>
+        )}
       </div>
       {showClone && (
         <NewRepoModal
@@ -208,9 +218,6 @@ export const ProjectTree = memo(function ProjectTree() {
       )}
       {showShares && <ShareListModal onClose={() => setShowShares(false)} />}
       <ul className="sess-list proj-tree" ref={rail.ref} role="tree" onKeyDown={rail.onKeyDown}>
-        {jobs.map((j) => (
-          <RepoJobRow key={j.id} job={j} />
-        ))}
         {repos.length > 0 && (loadState === "unreachable" || loadState === "failed") && (
           <li className="proj-sub-empty" role="status">
             {tr("pj.repos_stale")}

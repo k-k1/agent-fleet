@@ -19,7 +19,7 @@
   background: var(--border);
 }
 
-/* Sticky band that carries the filter box: pins right under the section header
+/* Sticky band that carries the filter box (and, in the repo list, the import jobs): pins right under the section header
    (--sec-head-h, published by Section) so it stays put like the header while the
    rows scroll. Opaque (rail surface) full-width so scrolled rows don't show
    through the box's margins; below the header band (z:3), above the rows. */
@@ -36,6 +36,12 @@
   /* Own the box's vertical spacing here (padding, not the child's margin) so it
      can't margin-collapse through this sticky band and open a gap when pinned. */
   padding: 3px 0 2px;
+}
+
+/* A row reached by arrow keys or a reveal must stop below the pinned band, which grows with the
+   import jobs it carries. */
+.proj-tree [data-rail-row] {
+  scroll-margin-top: calc(var(--sec-head-h, 34px) + var(--proj-filter-h, 33px));
 }
 
 /* Icon-only file-search scope, inline at the input's right edge. */
