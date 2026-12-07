@@ -8,6 +8,7 @@
 import { create } from "zustand";
 import { errText } from "../../core/api/client.ts";
 import { pushHealthy } from "../../core/push/events.ts";
+import { useTenantStore } from "../../core/store/tenant.ts";
 import { t } from "../../lib/i18n/index.ts";
 import { workItemList, workItemRefresh } from "./api.ts";
 import { readWorkItems, type WorkItemPayload } from "./read.ts";
@@ -131,6 +132,16 @@ export const POLL_MS = 60000;
 
 let pending: Promise<void> | null = null;
 let lastTry = 0;
+
+// The inbox is one membership's. Dropped here, synchronously with the switch, and not by a view's
+// effect: a surface without the rail (a pop-out, the lane view) would keep the previous tenant's
+// rows, and an effect that ran after a view's own load would throw that load away.
+useTenantStore.subscribe((s, prev) => {
+  if (s.tenant === prev.tenant) return;
+  useWorkItemStore.getState().reset();
+  pending = null;
+  lastTry = 0;
+});
 
 /** Load the cache once for a surface that only reads it (the mirror's ticket links, #1659). The
  * rail normally has it loaded already; a pop-out or a phone layout without the rail does not.

@@ -5,10 +5,11 @@ import { itemsForTicketUrl, resolveWorkItemRef, workItemRefOfUrl } from "./refs.
 
 /** Opens the detail modal for an item named by provider and key (a session row's chip, a board
  *  card). `url` is the page the caller already vetted; it stands in on an item that is not cached.
+ *  The first cached row wins, unsorted: it carries the query the launch is seeded from.
  *  Repository names are case-insensitive on both hosts, but the cache lookup is exact: a PR URL
  *  spelled `Owner/Repo` must still find the row cached as `owner/repo#N`. */
 export function openWorkItemRef(ref: { provider: string; key: string }, url = ""): void {
-  const items = dedupeWorkItems(sortWorkItems(useWorkItemStore.getState().payload?.items || []));
+  const items = useWorkItemStore.getState().payload?.items || [];
   const lower = ref.key.toLowerCase();
   const hit = items.find((i) => i.provider === ref.provider && i.key.toLowerCase() === lower);
   const resolved = resolveWorkItemRef(hit ? { provider: hit.provider, key: hit.key } : ref, items);

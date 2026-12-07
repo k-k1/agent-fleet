@@ -80,6 +80,17 @@
   font-weight: 400;
   white-space: nowrap;
 }
+/* The lane view is one grid, its headings full-width rows of it. As tall as its content: the
+   body scrolls, not the grid. */
+.ovw-body .ovw-lanes {
+  flex: none;
+}
+.ovw-lane {
+  grid-column: 1 / -1;
+}
+.ovw-lane:not(:first-child) {
+  margin-top: 8px;
+}
 /* auto-fill + minmax is what makes the column count follow the width: a 300px card
    floor, one column in a narrow pane, as many as fit in a wide one, and every card in
    a row the same width. flex-wrap would let the last row's cards stretch to fill it,

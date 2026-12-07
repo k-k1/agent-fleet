@@ -80,9 +80,15 @@ const row = (key: string, over: Partial<WorkItem> = {}): WorkItem => ({
 let root: Root | null = null;
 let host: HTMLDivElement;
 
+const payload = (items: WorkItem[]) => ({ items, queries: [], sessions: [], fetchedAt: AT, running: true });
+
 const render = async (sessions: Session[], items: WorkItem[], byLane = true) => {
-  useSessionsStore.setState({ sessions, loaded: true });
-  useWorkItemStore.setState({ payload: { items, queries: [], sessions: [], fetchedAt: AT, running: true }, loaded: true });
+  useSessionsStore.setState({ sessions, loaded: true, owner: null });
+  useWorkItemStore.setState({ payload: payload(items), loaded: true, loadErr: "" });
+  await mount(byLane);
+};
+
+const mount = async (byLane = true) => {
   await act(async () => {
     root!.render(
       <ToastProvider>
@@ -121,7 +127,7 @@ afterEach(() => {
   root = null;
   useWorkItemModal.getState().close();
   useWorkItemStore.getState().reset();
-  useSessionsStore.setState({ sessions: [], loaded: false });
+  useSessionsStore.setState({ sessions: [], loaded: false, owner: null });
 });
 
 describe("the overview grouped by lane", () => {
@@ -160,6 +166,63 @@ describe("the overview grouped by lane", () => {
     expect(host.querySelector(".ovw-count")?.textContent).toBe(t("ovw.board.count", { n: 3 }));
     // A session with no work item is the grid's own session card.
     expect(host.querySelector(".ovw-title")?.textContent).toBe("session free");
+  });
+
+  it.each([
+    ["the sessions are still to come", { sessions: { loaded: false }, inbox: {} }],
+    ["the inbox is still to come", { sessions: {}, inbox: { payload: null, loaded: false } }],
+    ["the session list is another tenant's", { sessions: { owner: "someone else" }, inbox: {} }],
+  ])("draws no lane while %s", async (_name, late) => {
+    useSessionsStore.setState({ sessions: [sess("a")], loaded: true, owner: null, ...late.sessions });
+    useWorkItemStore.setState({ payload: payload([row("o/r#1")]), loaded: true, loadErr: "", ...late.inbox });
+    await mount();
+    expect(lanes()).toEqual([]);
+    expect(button(t("ovw.board.start"))).toBeUndefined();
+    expect(host.textContent).toContain(t("common.loading"));
+  });
+
+  it("draws the sessions and says so when the inbox cannot be read", async () => {
+    useSessionsStore.setState({ sessions: [sess("a")], loaded: true, owner: null });
+    useWorkItemStore.setState({ payload: null, loaded: false, loadErr: "x" });
+    await mount();
+    expect(lanes()).toEqual([t("ovw.board.lane.in_progress")]);
+    expect(host.querySelector(".ovw-note")?.textContent).toContain(t("wi.load_failed"));
+  });
+
+  it("keeps a card mounted, with its open menu, when it changes lane", async () => {
+    await render([sess("a", [link("o/r#1")])], [row("o/r#1"), row("o/r#2")]);
+    const card = cards()[0];
+    await click(card.querySelector(`[title="${t("srow.menu")}"]`)!);
+    expect(lanes()).toEqual([t("ovw.board.lane.in_progress"), t("ovw.board.lane.todo")]);
+    await act(async () => {
+      useSessionsStore.setState({ sessions: [sess("a", [link("o/r#1"), readyPR("o/r#5")])] });
+    });
+    expect(lanes()).toEqual([t("ovw.board.lane.ready"), t("ovw.board.lane.todo")]);
+    expect(cards()[0]).toBe(card);
+    expect(document.querySelector(".ui-menu")).not.toBeNull();
+  });
+
+  it("opens the session menu by right-click and by the Menu key, and leaves the menu's own events alone", async () => {
+    await render([sess("a", [link("o/r#1")])], []);
+    const line = host.querySelector(".ovw-wsess")!;
+    const rightClick = async (el: Element) => {
+      const e = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+      await act(async () => {
+        el.dispatchEvent(e);
+      });
+      return e.defaultPrevented;
+    };
+    expect(await rightClick(line)).toBe(true);
+    const item = document.querySelector(".ui-menu .ui-menu-item")!;
+    expect(line.contains(item)).toBe(false);
+    expect(await rightClick(item)).toBe(false);
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    await act(async () => {
+      line.querySelector(".ovw-wsess-open")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true }));
+    });
+    expect(document.querySelector(".ui-menu")).not.toBeNull();
   });
 
   it("starts from a To do card through the work item panel, with its as-of time", async () => {

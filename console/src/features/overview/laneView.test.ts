@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { asOfText, boardItemURL, boardPRURL, laneGroups, LANE_ORDER } from "./laneView.ts";
 import { boardCards } from "./board.ts";
 import { validateStoredContent } from "../../layout/migrate.ts";
+import { setFormatPrefs } from "../../lib/intl.ts";
 import type { Session, SessionWorkLink } from "../../types/session.ts";
 import type { WorkItem } from "../workitems/read.ts";
 import type { WorkingSet } from "../../lib/workingSets.ts";
@@ -141,6 +142,18 @@ describe("asOfText", () => {
     expect(today).not.toContain("12");
     expect(yesterday).toContain("12");
     expect(yesterday).toContain("07");
+  });
+
+  it("takes the day from the member's display time zone", () => {
+    setFormatPrefs("", "Asia/Tokyo");
+    try {
+      // 23:50 on the 7th and 00:10 on the 8th in Tokyo; one day in UTC.
+      const text = asOfText(Date.UTC(2026, 11, 7, 14, 50), Date.UTC(2026, 11, 7, 15, 10));
+      expect(text).toContain("23:50");
+      expect(text).toContain("07");
+    } finally {
+      setFormatPrefs("", "");
+    }
   });
 });
 

@@ -1,7 +1,7 @@
 // What the lane view (ADR 0143 decision 8) draws around the board's cards: lane order, the order
 // inside a lane, what the pane's two filters leave out, the links a card may show and the "as of"
 // wording. Pure, so the node vitest project pins it. The lanes themselves are board.ts's.
-import { compareText, fmtDateTime } from "../../lib/intl.ts";
+import { TIME_HM, compareText, fmtDateTime, zonedDayKey } from "../../lib/intl.ts";
 import { needsAttention } from "../../lib/sessionview.ts";
 import { placeByWorkingCopy } from "../../lib/project.ts";
 import { sessionInWorkingSet } from "../../lib/workingSets.ts";
@@ -99,7 +99,5 @@ export function boardItemURL(card: BoardCard, items: WorkItem[]): string | null 
 /** "hh:mm" for today, with the date for any other day: a stale fact must not read as this
  * morning's. */
 export function asOfText(at: number, now: number = Date.now()): string {
-  const d = new Date(at);
-  const hm = { hour: "2-digit", minute: "2-digit" } as const;
-  return fmtDateTime(d, d.toDateString() === new Date(now).toDateString() ? hm : { month: "2-digit", day: "2-digit", ...hm });
+  return fmtDateTime(at, zonedDayKey(at) === zonedDayKey(now) ? TIME_HM : { month: "2-digit", day: "2-digit", ...TIME_HM });
 }

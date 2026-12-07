@@ -230,7 +230,6 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
   const loaded = useWorkItemStore((s) => s.loaded);
   const loadErr = useWorkItemStore((s) => s.loadErr);
   const refreshing = useWorkItemStore((s) => s.refreshing);
-  const reset = useWorkItemStore((s) => s.reset);
   const sessions = useSessionsStore((s) => s.sessions);
   // The detail modal is rendered by WorkItemModalHost, so a ticket link elsewhere opens the same
   // single instance (#1659).
@@ -247,10 +246,6 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
   // for a needle the user has already typed over or cleared.
   const searchGen = useRef(0);
   const filterInput = useRef<HTMLInputElement>(null);
-  // Switching tenant must not leave the previous tenant's rows behind (as in the other stores).
-  useEffect(() => {
-    reset();
-  }, [tenant, reset]);
   useEffect(() => startWorkItemPolling(), [tenant]);
 
   // Sort first, then dedupe to one row per ticket (docs/log/80 §80.20). Deduping after the sort

@@ -24,7 +24,7 @@ import { useTenantStore } from "../../core/store/tenant.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import { sessionPanes } from "../../layout/badges.ts";
 import { useReposStore } from "../repos/store.ts";
-import { useSessionsStore } from "../sessions/store.ts";
+import { useSessionListIsCurrent, useSessionsStore } from "../sessions/store.ts";
 import { useSessionActions } from "../sessions/useSessionActions.tsx";
 import { useNotificationStore } from "../notifications/store.ts";
 import { waitingAtFromNotifications } from "../sessions/order.ts";
@@ -93,9 +93,16 @@ export function SessionsOverview({ paneId, showStopped, collapsed, byLane = fals
   const tenant = useTenantStore((s) => s.tenant);
   const items = useWorkItemStore((s) => s.payload?.items);
   const inboxFailed = useWorkItemStore((s) => !!s.loadErr);
+  const inboxLoaded = useWorkItemStore((s) => s.loaded);
+  const sessionsLoaded = useSessionsStore((s) => s.loaded);
+  // No lane until both sources answered: without the sessions a ticket someone works on reads To do,
+  // with a Start button. A list left over from before a tenant switch is not an answer.
+  const listCurrent = useSessionListIsCurrent();
+  const ready = sessionsLoaded && listCurrent && (inboxLoaded || inboxFailed);
   useEffect(() => (byLane ? startWorkItemPolling() : undefined), [byLane, tenant]);
 
-  const lanes = byLane ? laneGroups(sessions, items ?? [], { set: wset, repos, showStopped }) : [];
+  const loading = byLane && !ready;
+  const lanes = byLane && ready ? laneGroups(sessions, items ?? [], { set: wset, repos, showStopped }) : [];
   const groups = byLane ? [] : overviewGroups(sessions, repos, wset, showStopped, collapsedSet);
   const alive = groups.reduce((n, g) => n + g.alive, 0);
   const cards = lanes.reduce((n, l) => n + l.entries.length, 0);
@@ -166,7 +173,7 @@ export function SessionsOverview({ paneId, showStopped, collapsed, byLane = fals
           <Icon name="dashboard" /> {tr("pane.kind.sessions")}
         </span>
         <span className="ovw-count" title={tr(byLane ? "ovw.board.count_hint" : "ovw.count_hint")}>
-          {byLane ? tr("ovw.board.count", { n: cards }) : tr("ovw.count_alive", { n: alive })}
+          {loading ? "" : byLane ? tr("ovw.board.count", { n: cards }) : tr("ovw.count_alive", { n: alive })}
         </span>
       </ViewHead>
       {byLane && inboxFailed && (
@@ -174,7 +181,9 @@ export function SessionsOverview({ paneId, showStopped, collapsed, byLane = fals
           <Icon name="warning" /> {tr("wi.load_failed")}
         </div>
       )}
-      {empty ? (
+      {loading ? (
+        <EmptyState icon="project" title={tr("common.loading")} />
+      ) : empty ? (
         byLane ? (
           <EmptyState icon="project" title={tr("ovw.board.empty")} hint={tr("ovw.board.empty_hint")} />
         ) : (
@@ -186,14 +195,17 @@ export function SessionsOverview({ paneId, showStopped, collapsed, byLane = fals
         )
       ) : (
         <div className="ovw-body">
-          {lanes.map((l) => (
-            <section className="ovw-group" key={l.lane}>
-              <h3 className="ovw-gtitle">
-                <span className="ovw-gname">{tr(`ovw.board.lane.${l.lane}`)}</span>
-                <span className="ovw-gcount">{l.entries.length}</span>
-              </h3>
-              <div className="ovw-grid" role="list">
-                {l.entries.map((entry) => {
+          {byLane && (
+            // One grid for every lane, headings included: a card that changes lane only moves
+            // among its siblings. Under a section per lane it would remount, and take an open
+            // session dialog and what was typed in it along.
+            <div className="ovw-grid ovw-lanes">
+              {lanes.flatMap((l) => [
+                <h3 className="ovw-gtitle ovw-lane" key={`lane:${l.lane}`}>
+                  <span className="ovw-gname">{tr(`ovw.board.lane.${l.lane}`)}</span>
+                  <span className="ovw-gcount">{l.entries.length}</span>
+                </h3>,
+                ...l.entries.map((entry) => {
                   // A session with no work item is drawn as the session card it is.
                   const [s] = entry.card.sessions;
                   return entry.card.type === "session" ? (
@@ -216,10 +228,10 @@ export function SessionsOverview({ paneId, showStopped, collapsed, byLane = fals
                       actions={actions}
                     />
                   );
-                })}
-              </div>
-            </section>
-          ))}
+                }),
+              ])}
+            </div>
+          )}
           {groups.map((g) => (
             <section className="ovw-group" key={g.key || "~"}>
               {/* One heading per repository. It stays even when there is only one group: the

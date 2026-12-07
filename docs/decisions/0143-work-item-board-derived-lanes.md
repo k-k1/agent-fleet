@@ -220,7 +220,7 @@ The mirror gives links, link state and `carried`; the facts of decision 4 give P
 ### 7. Actions reuse what exists. The board adds no write.
 
 Start a session from a To do card (ADR 0061 decision 20's launch), open a session beside the board
-(ADR 0078 decision 3), open the PR (decision 24.1), link and unlink (#3134's Console paths), and the
+(ADR 0078 decision 3), open the PR (decision 24.1), unlink (#3134's Console path; see below for linking), and the
 detail modal's human-gated Merge button (the 2026-10-25 note) on a Ready to merge card. The lane
 and the button are not the same test: `ready` is the Agent's approximation that the notice and the
 lane use, while the modal also disables Merge for a PR that is behind its base, and checks the

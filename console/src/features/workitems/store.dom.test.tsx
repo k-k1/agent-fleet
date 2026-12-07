@@ -8,7 +8,8 @@ vi.mock("./api.ts", () => ({
 }));
 vi.mock("../../core/push/events.ts", () => ({ pushHealthy: () => false }));
 
-const { SETTLE_MS, useWorkItemStore } = await import("./store.ts");
+const { SETTLE_MS, ensureWorkItems, useWorkItemStore } = await import("./store.ts");
+const { useTenantStore } = await import("../../core/store/tenant.ts");
 
 const body = (fetchedAt: string) => ({ items: [], queries: [], sessions: [], fetchedAt, running: true });
 const shown = () => useWorkItemStore.getState().payload?.fetchedAt;
@@ -147,6 +148,44 @@ describe("work item store revision guard", () => {
     await get;
     expect(state().payload).toBeNull();
     expect(workItemList).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("work item store across a tenant switch", () => {
+  beforeEach(() => {
+    workItemList.mockReset();
+    useTenantStore.setState({ tenant: "a" });
+    state().reset();
+  });
+
+  it("drops the previous tenant's rows and an answer still on its way, with no view mounted", async () => {
+    workItemList.mockResolvedValue(body("a-cache"));
+    await state().refresh();
+    const late = deferred();
+    workItemList.mockImplementationOnce(() => late.promise);
+    const get = state().refresh();
+    useTenantStore.setState({ tenant: "b" });
+    expect(state().payload).toBeNull();
+    expect(state().loaded).toBe(false);
+    late.resolve(body("a-late"));
+    await get;
+    expect(state().payload).toBeNull();
+  });
+
+  it("lets the one-shot load ask again at once", async () => {
+    workItemList.mockResolvedValue(body("a-cache"));
+    await ensureWorkItems();
+    useTenantStore.setState({ tenant: "b" });
+    workItemList.mockResolvedValue(body("b-cache"));
+    await ensureWorkItems();
+    expect(shown()).toBe("b-cache");
+  });
+
+  it("keeps the rows when the tenant stays", async () => {
+    workItemList.mockResolvedValue(body("a-cache"));
+    await state().refresh();
+    useTenantStore.setState({ superAdmin: true });
+    expect(shown()).toBe("a-cache");
   });
 });
 

@@ -78,12 +78,12 @@ A card is in the first of these lanes that fits it. The screen lists **Done** la
 |---|---|
 | **Done** | No pull request is open, and the tracker says the ticket is done or a pull request is merged. A merged pull request does not close a ticket while one of its sessions is running or holds an unanswered question. |
 | **Needs you** | A session working on it waits for you, or an open pull request has failed CI, requested changes or a conflict. |
-| **Ready to merge** | Every open pull request is ready to merge. |
+| **Ready to merge** | It has an open pull request, and every open one is ready to merge. |
 | **In review** | An open pull request is not a draft. |
-| **In progress** | A session works on it, or its pull request is a draft. |
-| **To do** | It is in your list, with no session and no pull request. |
+| **In progress** | A session started from it, works on it or created it, or its pull request is a draft. |
+| **To do** | It is in your list, with no such session and no pull request. A session that only watches or reviews it does not count. |
 
-- Only the session that started from the item, works on it or created it moves a card. A session that watches or reviews it appears as a chip.
+- Only the sessions that started from the item, work on it or created it drive a card. A session that watches or reviews it appears as a chip, although what it observed about a pull request still counts toward the lane.
 - You cannot drag a card, and nothing on the board writes to the tracker.
 - **as of …** is the oldest observation that put the card in its lane. A card with no such time shows none.
 - While the workspace is stopped, the board shows what was last recorded.
@@ -95,9 +95,9 @@ A card is in the first of these lanes that fits it. The screen lists **Done** la
 | Start work on a To do card | Select **Start…**, then start the session in the panel. |
 | Merge | Select **Merge…** on a **Ready to merge** card. The panel's [Merge button](../sessions/from-issues.md#merge) can be disabled or absent. |
 | Open the item in its tracker | Select the arrow icon on the card or next to the pull request. |
-| Open a session | Click its line. It opens as from a session card, and right-click or **⋯** opens its menu. |
+| Open a session | Click its line or chip. It opens as from a session card. On the line of a driving session, right-click or **⋯** opens its menu. |
 
-The header switches also apply here. With **Show stopped** off, a stopped session that has no work item and nothing to answer is hidden. A working set hides the cards whose sessions are all outside it; cards with no session stay.
+The header switches also apply here. With **Show stopped** off, a stopped session that has no work item and nothing to answer is hidden. A working set hides a card whose driving sessions are all outside it. A card that no session drives stays, even when a session outside the set watches or reviews it.
 
 ## Active view in the left pane
 

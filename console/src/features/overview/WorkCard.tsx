@@ -10,6 +10,7 @@ import { Icon } from "../../ui/Icon.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { placeFixed } from "../../lib/placeFixed.ts";
 import { useT } from "../../lib/i18n/index.ts";
+import { useSharedNow } from "../../lib/useNow.ts";
 import { kindClasses, kindIcon, kindLabel } from "../../lib/sessionkind.ts";
 import { displayName, stateClass, stateInfo } from "../../lib/sessionview.ts";
 import { agentOf } from "../../agents/registry.ts";
@@ -43,6 +44,8 @@ interface WorkCardProps extends Opening {
 
 export function WorkCard({ entry, items, beside, running, actions }: WorkCardProps) {
   const tr = useT();
+  // Today's times carry no date, so the card must notice midnight with nothing else changing.
+  const now = useSharedNow();
   const { card, verdict } = entry;
   const url = boardItemURL(card, items);
   const open = () => openWorkItemRef({ provider: card.provider, key: card.key }, url ?? "");
@@ -92,7 +95,7 @@ export function WorkCard({ entry, items, beside, running, actions }: WorkCardPro
           {/* No time, no line: never an invented one (ADR 0143 decision 6). */}
           {verdict.asOf !== null && (
             <span className="ovw-wasof" title={tr("ovw.board.as_of_hint")}>
-              {tr("ovw.board.as_of", { at: asOfText(verdict.asOf) })}
+              {tr("ovw.board.as_of", { at: asOfText(verdict.asOf, now) })}
             </span>
           )}
         </footer>
