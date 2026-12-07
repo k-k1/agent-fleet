@@ -159,8 +159,15 @@ func QueuedPeerTouches(members map[string]bool) bool {
 //
 // A file or directory that is there but cannot be read counts as one message queued at its
 // modification time: read as none, a single failed read would let the Control Plane close a
-// run under a message that is still waiting, and its time still bounds how long it counts. A
-// file that reads but does not decode is no message (loadSpool removes it).
+// run under a message that is still waiting, and its time still bounds how long it counts. One
+// whose modification time cannot be read either (the parent lost its search permission) is not
+// counted: with no time there is nothing to bound it by, and counted at the time of the read it
+// would hold a run open for as long as the permission stays lost. A file that reads but does not
+// decode is no message (loadSpool removes it).
+//
+// A held entry leaves the spool when a Managed driver commits it to the runtime (TurnQueue.Commit).
+// codex, opencode and muse record the turn start only after that, so a read in between sees
+// neither the entry nor the turn; the drivers that record it first (agy, lcpp, acp) leave no gap.
 func QueuedPeersTo(name string) (n int, newest time.Time) {
 	if !heldName(name) {
 		return 0, time.Time{}
