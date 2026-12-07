@@ -424,6 +424,16 @@ var auditedAfterTheFreeze = map[string]bool{
 	"DELETE /api/spaces/{folder}": true,
 	// #5354: the bulk archive of confirmed sessions that are still stopped.
 	"POST /api/sessions/archive-stopped": true,
+	// #5778: one of several Grafana, CloudWatch and AWS connections, by id.
+	"POST /api/connections/grafana/entries":           true,
+	"PUT /api/connections/grafana/entries/{id}":       true,
+	"DELETE /api/connections/grafana/entries/{id}":    true,
+	"POST /api/connections/cloudwatch/entries":        true,
+	"PUT /api/connections/cloudwatch/entries/{id}":    true,
+	"DELETE /api/connections/cloudwatch/entries/{id}": true,
+	"POST /api/connections/aws/entries":               true,
+	"PUT /api/connections/aws/entries/{id}":           true,
+	"DELETE /api/connections/aws/entries/{id}":        true,
 }
 
 // auditAddedSinceTheFreeze are routes that existed at the freeze and that the frozen switch

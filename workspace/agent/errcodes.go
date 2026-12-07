@@ -102,6 +102,11 @@ const (
 	errCodeConnURLScheme          = "conn_url_scheme"
 	errCodeConnAWSProfileRequired = "conn_aws_profile_required"
 	errCodeConnSSORegionMissing   = "conn_sso_region_missing"
+	// One of several Grafana / CloudWatch / AWS connections (connections_ops_entries.go, #5778)
+	errCodeConnOpsNotFound      = "conn_ops_not_found"
+	errCodeConnOpsLabelInvalid  = "conn_ops_label_invalid"
+	errCodeConnOpsLabelTaken    = "conn_ops_label_taken"
+	errCodeConnOpsLabelRequired = "conn_ops_label_required"
 
 	// Jira connections (connections_jira.go, docs/log/80 P1)
 	errCodeConnJiraFields   = "conn_jira_fields_required"

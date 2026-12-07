@@ -557,6 +557,9 @@ type Data struct {
 	// left the GitHub connection alone" from "the caller changed it".
 	ghBase    ghSnap
 	ghBaseSet bool
+	// opsBase is each ops tool's connections (indexed by opsTool*) as loaded (JSON), nil for a Data
+	// that never came from load; Save compares against it.
+	opsBase [opsToolCount][]byte
 	// mcpOAuthBase is MCPOAuth and MCPOAuthClients as loaded (JSON), nil for a Data that never
 	// came from load; Save compares against it.
 	mcpOAuthBase []byte
@@ -990,6 +993,10 @@ func (s *Data) Save() error {
 			// reads them as untouched.
 			s.mcpOAuthBase = cur.mcpOAuthBase
 		}
+		// The same for the Grafana, CloudWatch and AWS connections, one tool at a time: a caller
+		// that loaded, called an API and saved would otherwise put back a list another writer has
+		// since added to or removed from (#5778).
+		s.keepStoredOpsConns(cur)
 		if err := s.save(); err != nil {
 			return err
 		}
@@ -1006,6 +1013,7 @@ func (s *Data) setOAuthBase() {
 	s.jiraBase, s.bbBase = cloneJira(s.Jira), cloneBB(s.Bitbucket)
 	s.customBase = cloneCustom(s.CustomAPI)
 	s.mcpOAuthBase = mcpOAuthJSON(s)
+	s.setOpsBase()
 }
 
 func mcpOAuthJSON(s *Data) []byte {

@@ -200,7 +200,14 @@ func compose(s *secrets.Data, tc tenantCache, opted map[string]bool) Registry {
 	}
 	taken := map[string]bool{}
 
-	for _, d := range builtinDefs(s) {
+	others := map[string]bool{}
+	for _, d := range tc.Servers {
+		others[strings.ToLower(d.Name)] = true
+	}
+	for _, d := range s.MCP {
+		others[strings.ToLower(d.Name)] = true
+	}
+	for _, d := range builtinDefs(s, others) {
 		taken[strings.ToLower(d.Name)] = true
 		reg.Servers = append(reg.Servers, d)
 	}
@@ -252,6 +259,24 @@ func ForAssistant(kind string) (map[string]ServerDef, error) {
 	if err != nil {
 		return nil, err
 	}
+	return forAssistant(reg, kind), nil
+}
+
+// AssistantServers resolves an assistant's integration ids (SelectIntegrations) to the
+// definitions it attaches on the given backend kind, from one read of the store.
+func AssistantServers(kind string, ids []string) ([]ServerDef, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	s, err := secrets.Load()
+	if err != nil {
+		return nil, err
+	}
+	reg := compose(s, loadTenantCache(), loadOptOut())
+	return SelectIntegrations(forAssistant(reg, kind), ids, s), nil
+}
+
+func forAssistant(reg Registry, kind string) map[string]ServerDef {
 	out := map[string]ServerDef{}
 	for _, d := range reg.Servers {
 		if !d.Targets.Assistant || !Ready(d) {
@@ -269,7 +294,7 @@ func ForAssistant(kind string) (map[string]ServerDef, error) {
 		}
 		out[d.ID] = d
 	}
-	return out, nil
+	return out
 }
 
 // Known reports whether id names something an assistant may hold. It deliberately

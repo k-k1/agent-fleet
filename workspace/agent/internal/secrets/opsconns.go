@@ -1,8 +1,10 @@
 package secrets
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strings"
@@ -203,5 +205,67 @@ func newOpsConnID[T any, P opsEntry[T]](taken []T) string {
 		if !clash {
 			return id
 		}
+	}
+}
+
+// The opsTool constants index Data.opsBase: one baseline per tool, so a caller that changed only its
+// Grafana connections still adopts a CloudWatch list another writer changed meanwhile.
+const (
+	opsToolGrafana = iota
+	opsToolCloudWatch
+	opsToolAWS
+	opsToolCount
+)
+
+// opsJSON is one tool's connections as Save compares them: the first field and the rest
+// together, since removing the first moves the next one into it.
+func opsJSON(s *Data, tool int) []byte {
+	var v [2]any
+	switch tool {
+	case opsToolGrafana:
+		v = [2]any{s.Grafana, s.GrafanaMore}
+	case opsToolCloudWatch:
+		v = [2]any{s.CloudWatch, s.CloudWatchMore}
+	case opsToolAWS:
+		v = [2]any{s.AWS, s.AWSMore}
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+// setOpsBase records every tool's connections as the baseline Save compares against.
+func (s *Data) setOpsBase() {
+	for t := range opsToolCount {
+		s.opsBase[t] = opsJSON(s, t)
+	}
+}
+
+// keepStoredOpsConns makes the stored connections win for every tool the caller left as it
+// loaded them. A Data that never came from load has no baseline and counts as untouched while
+// it holds none of that tool's connections, so it cannot clear a stored list by omission. The
+// baseline moves with the adopted value, so a retry after a failed write still reads it as
+// untouched.
+func (s *Data) keepStoredOpsConns(cur *Data) {
+	var empty Data
+	for t := range opsToolCount {
+		base := s.opsBase[t]
+		if base == nil {
+			base = opsJSON(&empty, t)
+		}
+		if base == nil || !bytes.Equal(opsJSON(s, t), base) {
+			continue
+		}
+		switch t {
+		case opsToolGrafana:
+			s.Grafana, s.GrafanaMore = cur.Grafana, cur.GrafanaMore
+		case opsToolCloudWatch:
+			s.CloudWatch, s.CloudWatchMore = cur.CloudWatch, cur.CloudWatchMore
+		case opsToolAWS:
+			s.AWS, s.AWSMore = cur.AWS, cur.AWSMore
+		}
+		s.opsBase[t] = cur.opsBase[t]
 	}
 }

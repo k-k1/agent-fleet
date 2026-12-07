@@ -578,11 +578,28 @@ func handleDeletePagerDutyConn(w http.ResponseWriter, r *http.Request) {
 // grafanaStatus reports whether a Grafana connection is stored, plus the
 // non-secret instance URL so the UI can show which Grafana it points at
 // (self-hosted / Cloud / AMG workspace endpoint). Never the token.
+//
+// The top-level fields describe the first connection, the one the card edits; connections lists
+// every stored one with its id and label (#5778), the first one first, also when the first is
+// not usable.
 func grafanaStatus(s *secrets.Data) map[string]any {
-	if s.Grafana == nil || s.Grafana.URL == "" || s.Grafana.Token == "" {
-		return map[string]any{"connected": false}
+	conns := []map[string]any{}
+	for _, c := range s.GrafanaConns() {
+		conns = append(conns, opsConnEntry(c.OpsConnMeta, map[string]any{"url": c.URL}))
 	}
-	return map[string]any{"connected": true, "url": s.Grafana.URL}
+	if s.Grafana == nil || s.Grafana.URL == "" || s.Grafana.Token == "" {
+		return map[string]any{"connected": false, "connections": conns}
+	}
+	return map[string]any{"connected": true, "url": s.Grafana.URL, "connections": conns}
+}
+
+// opsConnEntry is one element of a status's connections list: the connection's own fields
+// plus its id and label. Never a secret.
+func opsConnEntry(m secrets.OpsConnMeta, fields map[string]any) map[string]any {
+	delete(fields, "connected")
+	fields["id"] = m.ID
+	fields["label"] = m.Label
+	return fields
 }
 
 type grafanaConnReq struct {
@@ -614,11 +631,14 @@ func handlePutGrafanaConn(w http.ResponseWriter, r *http.Request) {
 	if err := secrets.Update(func(s *secrets.Data) error {
 		c := secrets.GrafanaCreds{URL: url, Token: token}
 		// The card edits the first connection: keep its id and label, which a launcher
-		// reference may name (#5778).
+		// reference may name (#5778). A new one gets an id of its own, so a reference to a
+		// removed connection that answered to PrimaryOpsConnID cannot reach it.
 		if s.Grafana != nil {
 			c.OpsConnMeta = s.Grafana.OpsConnMeta
+			s.Grafana = &c
+		} else if _, err := s.PutGrafanaConn(c); err != nil {
+			return err
 		}
-		s.Grafana = &c
 		status = grafanaStatus(s)
 		return nil
 	}); err != nil {
@@ -819,10 +839,16 @@ func handleCheckLcppConn(w http.ResponseWriter, r *http.Request) {
 // cloudwatchStatus reports the stored CloudWatch settings (all non-secret — see
 // awsProfileStatus).
 func cloudwatchStatus(s *secrets.Data) map[string]any {
-	if s.CloudWatch == nil || s.CloudWatch.Profile == "" {
-		return map[string]any{"connected": false}
+	conns := []map[string]any{}
+	for _, c := range s.CloudWatchConns() {
+		conns = append(conns, opsConnEntry(c.OpsConnMeta, awsProfileStatus(c.AWSProfileRef)))
 	}
-	return awsProfileStatus(s.CloudWatch.AWSProfileRef)
+	if s.CloudWatch == nil || s.CloudWatch.Profile == "" {
+		return map[string]any{"connected": false, "connections": conns}
+	}
+	m := awsProfileStatus(s.CloudWatch.AWSProfileRef)
+	m["connections"] = conns
+	return m
 }
 
 // awsProfileConnReq is the wire shape shared by the AWS-profile-backed ops
@@ -900,27 +926,31 @@ func handlePutCloudWatchConn(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// Materialize the ops config now (mcp-run also regenerates it per spawn) so
-	// the user can `aws sso login` against it before the first chat turn.
-	if ref.StartURL != "" {
-		if err := mcpx.WriteOpsAWSConfig("cloudwatch", ref); err != nil {
-			httpx.WriteErr(w, http.StatusInternalServerError, "config_failed", err.Error())
-			return
-		}
-	}
 	// Update, not Load then Save: a snapshot taken before another writer added or removed a
-	// connection would put the old list back (#5778).
+	// connection would put the old list back (#5778). The ops config is materialized inside it
+	// (mcp-run also regenerates it per spawn) so the user can `aws sso login` against it before
+	// the first chat turn.
 	var status map[string]any
-	if err := secrets.Update(func(s *secrets.Data) error {
+	synced := false
+	err := secrets.Update(func(s *secrets.Data) error {
 		c := secrets.CloudWatchConn{AWSProfileRef: ref}
 		if s.CloudWatch != nil {
 			c.OpsConnMeta = s.CloudWatch.OpsConnMeta
+			s.CloudWatch = &c
+		} else if _, err := s.PutCloudWatchConn(c); err != nil {
+			return err
 		}
-		s.CloudWatch = &c
+		synced = true
+		if err := syncOpsAWS("cloudwatch", cloudwatchAWSConns, s, opsSSOFirstID(ref, cloudwatchAWSConns(s))); err != nil {
+			return err
+		}
 		status = cloudwatchStatus(s)
 		return nil
-	}); err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
+	})
+	if err != nil && synced {
+		resyncOpsAWS("cloudwatch", cloudwatchAWSConns)
+	}
+	if writeOpsErr(w, err) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, status)
@@ -928,26 +958,50 @@ func handlePutCloudWatchConn(w http.ResponseWriter, r *http.Request) {
 
 // handleDeleteCloudWatchConn removes every CloudWatch connection, as handleDeleteGrafanaConn does.
 func handleDeleteCloudWatchConn(w http.ResponseWriter, r *http.Request) {
+	synced := false
 	if err := secrets.Update(func(s *secrets.Data) error {
+		synced = true
 		s.CloudWatch, s.CloudWatchMore = nil, nil
-		return nil
+		return syncOpsAWS("cloudwatch", cloudwatchAWSConns, s, "")
 	}); err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
+		if synced {
+			resyncOpsAWS("cloudwatch", cloudwatchAWSConns)
+		}
+		writeOpsErr(w, err)
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"disconnected": "cloudwatch"})
+}
+
+// opsSSOFirstID is the id of the first connection, the one a card saves, when the card saved it
+// SSO-linked and so needs its login file; "" otherwise.
+func opsSSOFirstID(ref secrets.AWSProfileRef, conns []mcpx.OpsAWSConn) string {
+	if ref.StartURL == "" || len(conns) == 0 {
+		return ""
+	}
+	return conns[0].ID
 }
 
 // awsMCPStatus reports the stored Agent Toolkit for AWS settings. Same non-secret
 // echo as CloudWatch plus the two knobs the card renders: the MCP service endpoint
 // region and whether the mutating tools were opted into.
 func awsMCPStatus(s *secrets.Data) map[string]any {
-	if s.AWS == nil || s.AWS.Profile == "" {
-		return map[string]any{"connected": false}
+	conns := []map[string]any{}
+	for _, c := range s.AWSConns() {
+		conns = append(conns, opsConnEntry(c.OpsConnMeta, awsConnFields(c)))
 	}
-	m := awsProfileStatus(s.AWS.AWSProfileRef)
-	m["endpoint"] = awsMCPEndpoint(s.AWS.Endpoint)
-	m["write"] = s.AWS.Write
+	if s.AWS == nil || s.AWS.Profile == "" {
+		return map[string]any{"connected": false, "connections": conns}
+	}
+	m := awsConnFields(*s.AWS)
+	m["connections"] = conns
+	return m
+}
+
+func awsConnFields(c secrets.AWSConn) map[string]any {
+	m := awsProfileStatus(c.AWSProfileRef)
+	m["endpoint"] = awsMCPEndpoint(c.Endpoint)
+	m["write"] = c.Write
 	return m
 }
 
@@ -987,14 +1041,9 @@ func handlePutAWSMCPConn(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if ref.StartURL != "" {
-		if err := mcpx.WriteOpsAWSConfig("aws", ref); err != nil {
-			httpx.WriteErr(w, http.StatusInternalServerError, "config_failed", err.Error())
-			return
-		}
-	}
 	var status map[string]any
-	if err := secrets.Update(func(s *secrets.Data) error {
+	synced := false
+	err := secrets.Update(func(s *secrets.Data) error {
 		c := secrets.AWSConn{
 			AWSProfileRef: ref,
 			Endpoint:      awsMCPEndpoint(req.Endpoint),
@@ -1002,12 +1051,21 @@ func handlePutAWSMCPConn(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.AWS != nil {
 			c.OpsConnMeta = s.AWS.OpsConnMeta
+			s.AWS = &c
+		} else if _, err := s.PutAWSConn(c); err != nil {
+			return err
 		}
-		s.AWS = &c
+		synced = true
+		if err := syncOpsAWS("aws", awsAWSConns, s, opsSSOFirstID(ref, awsAWSConns(s))); err != nil {
+			return err
+		}
 		status = awsMCPStatus(s)
 		return nil
-	}); err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
+	})
+	if err != nil && synced {
+		resyncOpsAWS("aws", awsAWSConns)
+	}
+	if writeOpsErr(w, err) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, status)
@@ -1015,11 +1073,16 @@ func handlePutAWSMCPConn(w http.ResponseWriter, r *http.Request) {
 
 // handleDeleteAWSMCPConn removes every AWS connection, as handleDeleteGrafanaConn does.
 func handleDeleteAWSMCPConn(w http.ResponseWriter, r *http.Request) {
+	synced := false
 	if err := secrets.Update(func(s *secrets.Data) error {
+		synced = true
 		s.AWS, s.AWSMore = nil, nil
-		return nil
+		return syncOpsAWS("aws", awsAWSConns, s, "")
 	}); err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
+		if synced {
+			resyncOpsAWS("aws", awsAWSConns)
+		}
+		writeOpsErr(w, err)
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"disconnected": "aws"})

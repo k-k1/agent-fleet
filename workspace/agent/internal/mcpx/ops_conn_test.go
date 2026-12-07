@@ -34,15 +34,16 @@ func TestPickOpsConn(t *testing.T) {
 	}
 }
 
-func TestOpsAWSConfigID(t *testing.T) {
-	if got, err := opsAWSConfigID("cloudwatch", "0a1b2c3d", true); err != nil || got != "cloudwatch" {
+func TestOpsAWSLoginPath(t *testing.T) {
+	t.Setenv("HOME", "/h")
+	if got, err := opsAWSLoginPath("cloudwatch", "0a1b2c3d", true); err != nil || got != "/h/.aws/af-ops/cloudwatch.config" {
 		t.Fatalf("first = %q, %v; want the file it used before several connections", got, err)
 	}
-	if got, err := opsAWSConfigID("aws", "0a1b2c3d", false); err != nil || got != "aws-0a1b2c3d" {
+	if got, err := opsAWSLoginPath("aws", "0a1b2c3d", false); err != nil || got != "/h/.aws/af-ops/conn/aws-0a1b2c3d.config" {
 		t.Fatalf("other = %q, %v", got, err)
 	}
 	for _, id := range []string{"", "../x", "a/b", "A"} {
-		if got, err := opsAWSConfigID("aws", id, false); err == nil {
+		if got, err := opsAWSLoginPath("aws", id, false); err == nil {
 			t.Errorf("id %q made file name %q", id, got)
 		}
 	}

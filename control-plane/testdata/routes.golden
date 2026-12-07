@@ -1,7 +1,7 @@
 # Every (method, path) buildMux() registers. Generated - do not edit by hand.
 # Update: cd control-plane && go test -run TestRouteTableGolden -update-routes-golden ./...
 # ANY = registered without a method. Taken with every routeSwitch on (routes_golden_test.go).
-# count: 860
+# count: 869
 ANY /
 ANY /.well-known/oauth-authorization-server/mcp-oauth
 ANY /.well-known/oauth-protected-resource/mcp
@@ -298,11 +298,17 @@ POST /api/connections/agy/start
 GET /api/connections/agy/usage
 DELETE /api/connections/aws
 PUT /api/connections/aws
+POST /api/connections/aws/entries
+DELETE /api/connections/aws/entries/{id}
+PUT /api/connections/aws/entries/{id}
 DELETE /api/connections/claude
 POST /api/connections/claude/complete
 POST /api/connections/claude/start
 DELETE /api/connections/cloudwatch
 PUT /api/connections/cloudwatch
+POST /api/connections/cloudwatch/entries
+DELETE /api/connections/cloudwatch/entries/{id}
+PUT /api/connections/cloudwatch/entries/{id}
 DELETE /api/connections/codex
 POST /api/connections/codex/api-key
 POST /api/connections/codex/device/poll
@@ -324,6 +330,9 @@ PUT /api/connections/git/{host}/identity
 GET /api/connections/git/{host}/repos
 DELETE /api/connections/grafana
 PUT /api/connections/grafana
+POST /api/connections/grafana/entries
+DELETE /api/connections/grafana/entries/{id}
+PUT /api/connections/grafana/entries/{id}
 DELETE /api/connections/jira
 PUT /api/connections/jira
 POST /api/connections/jira/oauth/start

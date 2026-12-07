@@ -76,8 +76,9 @@ type Deps struct {
 	AgentFleetShareDir func() string
 	InstallGrafanaMCP  func(ver string) (string, error)
 
-	// Writing an SSM session's config (internal/agents/ssm/config.go).
-	WriteSSMConfig func(path string, s session.SSMMeta) error
+	// Rendering an SSM session's aws config (internal/agents/ssm/config.go), which
+	// publishSSMConfig writes.
+	RenderSSMConfig func(s session.SSMMeta) (string, error)
 
 	// --- the three flags that decide the tool set ---
 	//
@@ -210,7 +211,7 @@ func agentFleetShareDir() string { return deps.AgentFleetShareDir() }
 
 func installGrafanaMCP(ver string) (string, error) { return deps.InstallGrafanaMCP(ver) }
 
-func writeSSMConfig(path string, s session.SSMMeta) error { return deps.WriteSSMConfig(path, s) }
+func renderSSMConfig(s session.SSMMeta) (string, error) { return deps.RenderSSMConfig(s) }
 
 // Tool-set flags (stored on the caller's side; see the note on Deps above).
 func writeEnabled() bool           { return deps.WriteEnabled() }
