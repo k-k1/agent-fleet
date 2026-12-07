@@ -166,8 +166,9 @@ func QueuedPeerTouches(members map[string]bool) bool {
 // decode is no message (loadSpool removes it).
 //
 // A held entry leaves the spool when a Managed driver commits it to the runtime (TurnQueue.Commit).
-// codex, opencode and muse record the turn start only after that, so a read in between sees
-// neither the entry nor the turn; the drivers that record it first (agy, lcpp, acp) leave no gap.
+// On codex, opencode, muse and copilot the session's live state shows the turn only later, so a
+// read in between sees neither the entry nor the turn; lcpp, cursor and kiro record a starting
+// state their live state reads before the commit, and leave no gap.
 func QueuedPeersTo(name string) (n int, newest time.Time) {
 	if !heldName(name) {
 		return 0, time.Time{}
