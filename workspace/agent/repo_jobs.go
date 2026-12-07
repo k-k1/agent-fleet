@@ -260,14 +260,19 @@ func (s *repoJobSink) addSegment(seg string, newline bool) {
 // another message. A terminal would overwrite prev either way, but git reports a broken
 // transfer right after a \r ("…59% (356/602)\rfetch-pack: unexpected disconnect…"), and
 // how far the clone got is worth a line of its own.
+//
+// A redraw is the same title followed by a count. A line without a title or a number only
+// replaces an identical one: when in doubt, keep both.
 func isProgressRedraw(prev, next string) bool {
 	title := func(l string) string {
-		if i := strings.IndexAny(l, "0123456789"); i >= 0 {
-			l = l[:i]
+		i := strings.IndexAny(l, "0123456789")
+		if i < 0 {
+			return ""
 		}
-		return strings.TrimSpace(l)
+		return strings.TrimSpace(l[:i])
 	}
-	return title(prev) == title(next)
+	t := title(prev)
+	return prev == next || t != "" && t == title(next)
 }
 
 func (s *repoJobSink) snapshot() (items int, progress string) {

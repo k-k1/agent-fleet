@@ -258,3 +258,26 @@ func TestRepoJobSinkTailIsBounded(t *testing.T) {
 		t.Errorf("buffers grew to %d + %d bytes", len(s.tail), len(s.partial))
 	}
 }
+
+// What Tail() answers when the output stops inside a line.
+func TestRepoJobSinkTailUnfinishedLine(t *testing.T) {
+	for name, c := range map[string]struct{ out, want string }{
+		"ends on a redraw":       {"Receiving objects: 10%\rReceiving objects: 90%\r", "Receiving objects: 90%"},
+		"padding after a redraw": {"Receiving objects: 90%\r   ", "Receiving objects: 90%"},
+		"unfinished redraw":      {"Receiving objects: 50%\rReceiving objects: 60%", "Receiving objects: 60%"},
+		"unfinished message":     {"Receiving objects: 50%\rfatal: 早期 EOF", "Receiving objects: 50%\nfatal: 早期 EOF"},
+		// Lines that are not progress must not swallow one another.
+		"no number in next":  {"remote: 403 Forbidden\rremote:        \n", "remote: 403 Forbidden\nremote:"},
+		"no title":           {"403 Forbidden\r500 Server Error\n", "403 Forbidden\n500 Server Error"},
+		"no number in both":  {"waiting\rfatal: gone\n", "waiting\nfatal: gone"},
+		"identical repeated": {"waiting\rwaiting\r", "waiting"},
+	} {
+		s := &repoJobSink{}
+		for i := range len(c.out) {
+			_, _ = s.Write([]byte{c.out[i]}) // splits multi-byte characters too
+		}
+		if got := s.tailString(); got != c.want {
+			t.Errorf("%s: tail = %q, want %q", name, got, c.want)
+		}
+	}
+}

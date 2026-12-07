@@ -388,7 +388,8 @@
   font-family: var(--mono);
 }
 /* git's message keeps its line breaks, and a long one scrolls instead of covering the rail.
-   column-reverse opens the box scrolled to the end, where the `fatal:` line is. */
+   column-reverse opens the box scrolled to the end, where the `fatal:` line is; the box
+   holds one text node, and more children would be stacked bottom-up. */
 .repo-job-error {
   display: flex;
   flex-direction: column-reverse;
