@@ -5,8 +5,12 @@
 import type { ApiError } from "../../core/api/client.ts";
 import type { Session, SessionKind } from "../../types/session.ts";
 
-/** Why a kind is not offered as a target (moveTargetReason on the Agent). */
+/** Why a kind is not offered as a target (moveTargetReason on the Agent). same_kind comes only
+ *  from an Agent that predates same-kind moves (ADR 0115 decision 5). */
 export type MoveTargetReason = "same_kind" | "cannot_read_file" | "not_measured" | "not_an_agent";
+
+/** The longest note the Agent takes (moveNoteMaxRunes); a UTF-16 length never undercounts runes. */
+export const MOVE_NOTE_MAX = 4000;
 
 export interface MoveTarget {
   kind: SessionKind;
@@ -106,6 +110,15 @@ export function moveTargetOf(s: Pick<Session, "moving" | "movedTo">): string {
  */
 export function offeredTargets(p: MovePreview, connected: ((k: SessionKind) => boolean) | null): SessionKind[] {
   return p.targets.filter((t) => t.eligible && (!connected || connected(t.kind))).map((t) => t.kind);
+}
+
+/**
+ * The picker's order when the dialog is opened from a usage-limit banner: the source's own kind
+ * shares the exhausted window, so it goes last whatever its reading says.
+ */
+export function limitPicks(kinds: SessionKind[], source: SessionKind, usage: Partial<Record<SessionKind, MoveUsage>>): SessionKind[] {
+  const ordered = orderByQuota(kinds, usage);
+  return [...ordered.filter((k) => k !== source), ...ordered.filter((k) => k === source)];
 }
 
 /** Bytes as the dialog states a file size: KiB below a MiB, one decimal. */

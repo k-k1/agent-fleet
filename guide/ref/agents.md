@@ -209,8 +209,12 @@ has two sides, and a kind can be on one without the other.
   driver is not available.
 - **lcpp is not offered as a target** because its file tools refuse paths outside the working
   folder, and the handover file lives outside it.
-- A move always goes to another kind. To continue in the same kind, fork the session where the
-  kind can fork. shell and ssm have no conversation to hand over.
+- **The source's own kind is a target too**, as a restart with a lighter context: the new
+  session reads the handover file's head and the rest only when needed. Where the kind can fork,
+  forking carries more (native history, thinking, tool state); cursor, kiro and agy cannot fork,
+  so a move is their way to restart a long conversation. A same-kind target shares the source's
+  quota, so the usage-limit banner does not offer it. shell and ssm have no conversation to hand
+  over.
 
 ## Agent-specific memory
 

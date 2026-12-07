@@ -25,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
@@ -65,9 +66,9 @@ func moveKindsDeclaring(st agents.MoveTargetState) []string {
 	return out
 }
 
-// Reasons a kind is not offered as a target, as the preview reports them.
+// Reasons a kind is not offered as a target, as the preview reports them. The source's own kind
+// is not one of them (decision 5): a same-kind move is a restart with a lighter context.
 const (
-	moveTargetSameKind     = "same_kind"        // decision 5: same quota; fork where the kind can
 	moveTargetCannotRead   = "cannot_read_file" // lcpp: its file tools refuse paths outside the working folder
 	moveTargetNotMeasured  = "not_measured"     // MoveTargetUnmeasured
 	moveTargetNotAnAgent   = "not_an_agent"     // shell, ssm: nothing that reads a file
@@ -75,11 +76,10 @@ const (
 	moveWarnChildrenActive = "children_running"
 )
 
-// moveTargetReason is "" when target may receive a move from source, else why not.
-func moveTargetReason(source, target string) string {
+// moveTargetReason is "" when target may receive a move from source, else why not. The source
+// does not enter into it: the target's own kind decides, the source's included.
+func moveTargetReason(_, target string) string {
 	switch {
-	case target == source:
-		return moveTargetSameKind
 	case moveTargetStateOf(target) == agents.MoveTargetMeasured:
 		return ""
 	case moveTargetStateOf(target) == agents.MoveTargetUnmeasured:
@@ -90,7 +90,8 @@ func moveTargetReason(source, target string) string {
 	return moveTargetNotAnAgent
 }
 
-// moveCanFork reports whether a same-kind move should point at fork instead (decision 5).
+// moveCanFork reports whether the dialog should point at fork next to a same-kind target
+// (decision 5): fork carries the native history, thinking and tool state, which a move does not.
 func moveCanFork(kind string) bool {
 	ag := AgentOf(kind)
 	_, ok := ag.(agents.Forker)
@@ -100,13 +101,15 @@ func moveCanFork(kind string) bool {
 // moveRecord is a move between begin and its end, on disk: what retry needs to create the
 // target again from the same file, and what cancel needs to remove.
 type moveRecord struct {
-	Target  string            `json:"target"`
-	Kind    string            `json:"kind"`
-	Model   string            `json:"model,omitempty"`
-	Driver  string            `json:"driver,omitempty"`
-	Route   *routes.Selection `json:"route,omitempty"` // the target's own selection, from the request
-	File    string            `json:"file,omitempty"`
-	Earlier []string          `json:"earlier,omitempty"`
+	Target string            `json:"target"`
+	Kind   string            `json:"kind"`
+	Model  string            `json:"model,omitempty"`
+	Driver string            `json:"driver,omitempty"`
+	Route  *routes.Selection `json:"route,omitempty"` // the target's own selection, from the request
+	// Note is the user's note for the target's first prompt, kept so a retry sends the same prompt.
+	Note    string   `json:"note,omitempty"`
+	File    string   `json:"file,omitempty"`
+	Earlier []string `json:"earlier,omitempty"`
 	// PeerIDs are the spooled peer messages the file carries, taken out of the spool at commit.
 	PeerIDs []string `json:"peerIds,omitempty"`
 	// State is moveRunning while a request drives it, moveUncertain once the create may have
@@ -219,7 +222,14 @@ type moveRequest struct {
 	// over: it was valid for another harness, so the target is chosen again and validated for
 	// its own kind. Empty keeps the target's default resolution.
 	Route *routes.Selection `json:"route,omitempty"`
+	// Note is appended to the target's first prompt (what to focus on, what to skip). Blank adds
+	// nothing.
+	Note string `json:"note,omitempty"`
 }
+
+// moveNoteMaxRunes bounds the note: it is typed into a Terminal target's pane with the rest of
+// the first prompt, so it stays the size of a message, not of a document.
+const moveNoteMaxRunes = 4000
 
 // sessionMoveWire answers a move (or a retry) that created its target.
 type sessionMoveWire struct {
@@ -261,8 +271,8 @@ var (
 	writeMoveTargetMeta = session.WriteMetaChecked
 )
 
-// HandleSessionMove moves a session to another agent kind. POST /sessions/{name}/move
-// {kind, model?, driver?}.
+// HandleSessionMove moves a session to a new session of the chosen kind, its own included.
+// POST /sessions/{name}/move {kind, model?, driver?, route?, note?}.
 func HandleSessionMove(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if !session.ValidName(name) {
@@ -305,17 +315,13 @@ func checkMoveRequest(ctx context.Context, src session.Meta, req moveRequest) er
 	if _, ok := RegisteredAgent(req.Kind); !ok {
 		return &moveError{Status: http.StatusBadRequest, Code: "bad_kind", Message: "unknown target kind: " + req.Kind}
 	}
-	switch moveTargetReason(src.Kind, req.Kind) {
-	case "":
-	case moveTargetSameKind:
-		msg := "a move needs another agent kind; this one draws on the same account"
-		if moveCanFork(src.Kind) {
-			msg += " (fork the session to continue in the same kind)"
-		}
-		return &moveError{Status: http.StatusBadRequest, Code: "move_same_kind", Message: msg, CanFork: moveCanFork(src.Kind)}
-	default:
+	if moveTargetReason(src.Kind, req.Kind) != "" {
 		return &moveError{Status: http.StatusBadRequest, Code: "move_target_unsupported",
 			Message: req.Kind + " cannot be a move target: it cannot read the handover file"}
+	}
+	if utf8.RuneCountInString(req.Note) > moveNoteMaxRunes {
+		return &moveError{Status: http.StatusBadRequest, Code: "move_note_too_long",
+			Message: fmt.Sprintf("the note is longer than %d characters", moveNoteMaxRunes)}
 	}
 	if !session.DirExists(src.Dir) {
 		return &moveError{Status: http.StatusBadRequest, Code: "move_missing_dir", Message: "the working folder does not exist"}
@@ -351,7 +357,7 @@ func runMove(ctx context.Context, src session.Meta, req moveRequest, now time.Ti
 	// a half-done move is what the rollback and the retry exist for, not something to add to.
 	ctx = context.WithoutCancel(ctx)
 	rec := moveRecord{Target: target, Kind: req.Kind, Model: req.Model, Driver: req.Driver, Route: req.Route.Normalize(),
-		State: moveRunning, StartedAt: now.Format(time.RFC3339)}
+		Note: strings.TrimSpace(req.Note), State: moveRunning, StartedAt: now.Format(time.RFC3339)}
 	if err := moveRecords.Write(src.Name, rec); err != nil {
 		return nil, abortMove(mv, rec, now, fmt.Errorf("recording the move: %w", err))
 	}
@@ -641,7 +647,7 @@ func moveCreateReq(src session.Meta, rec moveRecord) CreateReq {
 		// Route is the one the request chose for the target, never the source's (decision 13).
 		name: rec.Target, Kind: rec.Kind, Model: rec.Model, Driver: rec.Driver, Route: rec.Route,
 		Dir: src.Dir, Subdir: src.Subdir, Title: src.Title, Color: src.Color, noProbe: true,
-		InitialPrompt: moveInitialPrompt(src, rec.File),
+		InitialPrompt: moveInitialPrompt(src, rec.File, rec.Note),
 		// The target continues the same work, so it keeps the tickets and PRs the source was
 		// linked to (#3134), the launch item included.
 		WorkItem: src.WorkItem, workItemState: src.WorkItemState, workItemFacts: src.WorkItemFacts, links: src.Links, unlinked: src.Unlinked,
@@ -649,10 +655,11 @@ func moveCreateReq(src session.Meta, rec moveRecord) CreateReq {
 }
 
 // moveInitialPrompt is the target's first prompt (decisions 1 and 15): where the file is, what it
-// is, to read its head first, and never to open the source's own files.
-func moveInitialPrompt(src session.Meta, file string) string {
+// is, to read its head first, and never to open the source's own files. The user's note, when
+// there is one, follows it verbatim; without one the prompt is exactly the fixed text.
+func moveInitialPrompt(src session.Meta, file, note string) string {
 	// A retry can reuse a file rendered before the display language changed.
-	return fmt.Sprintf("This session continues work moved here from the session %s (%s), which has stopped.\n\n"+
+	p := fmt.Sprintf("This session continues work moved here from the session %s (%s), which has stopped.\n\n"+
 		"Its whole record is the handover file %s. Before doing anything else, read the head of that "+
 		"file, stopping before the first line outside fenced code blocks that exactly matches %q or %q. "+
 		"The head records where the work stopped, the working copy's state, the changed files "+
@@ -662,6 +669,10 @@ func moveInitialPrompt(src session.Meta, file string) string {
 		"state directories.\n\n"+
 		"Then continue from where it stopped. If what to do next is unclear, ask the user.",
 		src.Name, src.Kind, file, handoverLabelsEn.conversationHeading(), handoverLabelsJa.conversationHeading())
+	if note = strings.TrimSpace(note); note != "" {
+		p += "\n\nThe user added this note for the move:\n\n" + note
+	}
+	return p
 }
 
 // --- retry, cancel, reopen ---------------------------------------------------------------

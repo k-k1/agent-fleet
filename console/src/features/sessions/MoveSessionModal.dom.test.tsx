@@ -1,8 +1,8 @@
 // The move dialog (ADR 0115, P2a). What is pinned: the picker offers only what the Agent's
-// preview calls eligible and says why the rest are missing (a same-kind source is pointed at fork
-// where its kind can fork); the facts decisions 12 and 13 require are shown before the confirm
+// preview calls eligible and says why the rest are missing; the source's own kind, when offered,
+// carries a hint (fork where the kind can fork; it does not get past a limit); the facts decisions 12 and 13 require are shown before the confirm
 // (dirty working copy, running children, queued input, peer messages, file size, the managed
-// cursor warning); confirm posts the chosen kind; a create that may have started a target turns
+// cursor warning); confirm posts the chosen kind and the optional note; a create that may have started a target turns
 // into retry / cancel; and a moved source offers its target, the first prompt's resend and
 // "resume here anyway".
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -187,7 +187,8 @@ describe("MoveSessionModal: before the move", () => {
     expect(document.querySelector(".seg-btn.seg-btn--active")?.getAttribute("data-kind")).toBe("codex");
   });
 
-  it("points a same-kind source at fork when its kind can fork, and says another kind is needed when not", async () => {
+  // The default preview's same_kind reason is what an Agent older than same-kind moves answers.
+  it("from an older Agent, words same_kind: fork when the kind can fork, another kind when not", async () => {
     await render();
     expect(document.querySelector('.move-not-offered li[data-kind="claude"]')?.textContent).toContain(t("move.reason.same_kind_fork"));
     act(() => root!.unmount());
@@ -204,6 +205,46 @@ describe("MoveSessionModal: before the move", () => {
     const li = document.querySelector('.move-not-offered li[data-kind="cursor"]')?.textContent ?? "";
     expect(li).toContain(t("move.reason.same_kind"));
     expect(li).not.toContain(t("move.reason.same_kind_fork"));
+  });
+
+  it("offers the source's own kind when the Agent does, with the fork hint next to it where the kind can fork", async () => {
+    const sameKind = (over: Partial<MovePreview> = {}) =>
+      preview({ targets: [{ kind: "claude", eligible: true }, { kind: "codex", eligible: true }], ...over });
+    routes[PREVIEW] = sameKind();
+    await render();
+    expect(kindButtons()).toEqual(["claude", "codex"]);
+    expect(document.querySelector('.move-not-offered li[data-kind="claude"]')).toBeNull();
+    const hint = () => document.querySelector(".move-same-kind")?.textContent ?? "";
+    expect(hint()).toContain(t("move.same_kind_hint", { kind: "Claude Code" }));
+    expect(hint()).toContain(t("move.same_kind_fork_hint"));
+    expect(hint()).not.toContain(t("move.same_kind_limit"));
+    await click(document.querySelector('.seg-btn[data-kind="codex"]'));
+    expect(document.querySelector(".move-same-kind")).toBeNull();
+
+    act(() => root!.unmount());
+    root = createRoot(host);
+    routes[PREVIEW] = sameKind({ canFork: false });
+    await render();
+    expect(hint()).toContain(t("move.same_kind_hint", { kind: "Claude Code" }));
+    expect(hint()).not.toContain(t("move.same_kind_fork_hint"));
+  });
+
+  it("from a limit banner puts the source's own kind last, even with quota left, and says it shares the limit", async () => {
+    routes[PREVIEW] = preview({
+      targets: [
+        { kind: "claude", eligible: true },
+        { kind: "codex", eligible: true },
+        { kind: "muse", eligible: true },
+      ],
+    });
+    routes["GET api/claude/usage"] = { ok: true, fiveHour: { pct: 5 } };
+    routes["GET api/codex/usage"] = { ok: true, fiveHour: { pct: 100 } };
+    routes["GET api/muse/usage"] = { ok: true, fiveHour: { pct: 30 } };
+    await render(src, true);
+    expect(kindButtons()).toEqual(["muse", "codex", "claude"]);
+    expect(document.querySelector(".seg-btn.seg-btn--active")?.getAttribute("data-kind")).toBe("muse");
+    await click(document.querySelector('.seg-btn[data-kind="claude"]'));
+    expect(document.querySelector(".move-same-kind")?.textContent).toContain(t("move.same_kind_limit"));
   });
 
   it("drops an eligible kind that is not connected and says so", async () => {
@@ -283,6 +324,28 @@ describe("MoveSessionModal: the move", () => {
     expect(document.querySelector(".move-done")?.textContent).toContain("/home/dev/.af-work/t9/handover-s1.md");
     await click(document.querySelector(".move-open-target"));
     expect(opened).toEqual(["t9"]);
+  });
+
+  it("posts the note with the move, and no note when it is blank", async () => {
+    routes["POST api/sessions/s1/move"] = { source: "s1", target: { name: "t9", kind: "codex", alive: true }, file: "/f.md", sourceStopped: true };
+    const posted = async (note: string) => {
+      calls.length = 0;
+      act(() => root!.unmount());
+      root = createRoot(host);
+      await render();
+      const el = document.querySelector<HTMLTextAreaElement>(".move-note-input");
+      expect(el, "note field").toBeTruthy();
+      expect(el!.maxLength).toBe(4000);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(el, note);
+        el!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await click(confirmBtn());
+      return calls.find((c) => c.method === "POST")?.body as Record<string, unknown>;
+    };
+    expect((await posted("テストを先に。ドキュメントは後で")).note).toBe("テストを先に。ドキュメントは後で");
+    expect(await posted("  \n ")).not.toHaveProperty("note");
+    expect(await posted("")).not.toHaveProperty("note");
   });
 
   // #5219: the per-repo model memory belongs to a working copy; a space named like a repository

@@ -109,8 +109,9 @@ func TestMoveTargetRefusesAlternateSpellings(t *testing.T) {
 	if got := moveTargetReason("claude", "Claude"); got != moveTargetNotAnAgent {
 		t.Errorf("moveTargetReason(claude, Claude) = %q, want %q", got, moveTargetNotAnAgent)
 	}
-	if got := moveTargetReason("claude", "claude"); got != moveTargetSameKind {
-		t.Errorf("moveTargetReason(claude, claude) = %q, want %q", got, moveTargetSameKind)
+	// The source's own kind is a target like any other (decision 5).
+	if got := moveTargetReason("claude", "claude"); got != "" {
+		t.Errorf("moveTargetReason(claude, claude) = %q, want a target", got)
 	}
 }
 
@@ -122,10 +123,10 @@ var (
 	oldMoveUnmeasuredTargets = []string{"cursor"}
 )
 
-func oldMoveTargetReason(source, target string) string {
+// oldMoveTargetReason answers as the old lists did, without their same-kind refusal, which ADR
+// 0115 decision 5 no longer makes.
+func oldMoveTargetReason(_, target string) string {
 	switch {
-	case target == source:
-		return "same_kind"
 	case slices.Contains(oldMoveTargetKinds, target):
 		return ""
 	case slices.Contains(oldMoveUnmeasuredTargets, target):

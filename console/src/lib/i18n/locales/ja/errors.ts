@@ -299,6 +299,7 @@ export const errors = {
   "err.session_moved": "このセッションは別のエージェントへ移されたか、移動中です。続きは移動先のセッションで行ってください。",
   "err.move_busy": "このセッションの移動がすでに実行中です。終わるまでお待ちください。",
   "err.move_same_kind": "移動先には別の種類のエージェントを選んでください。同じ種類は同じアカウントの利用枠を使います。",
+  "err.move_note_too_long": "補足が長すぎます。4,000 文字以内にしてください。",
   "err.move_target_unsupported": "このエージェントは引き継ぎファイルを読めないため、移動先にできません。",
   "err.move_unsupported_source": "会話を読めるセッションだけを移せます。",
   "err.move_missing_dir": "作業フォルダが存在しないため移せません。",
