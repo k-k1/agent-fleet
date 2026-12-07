@@ -2,6 +2,7 @@ package mcpreg
 
 import (
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -226,5 +227,31 @@ func TestOpsConnectionNamesAvoidOtherServers(t *testing.T) {
 	// prod falls back to aws-prod-<id>; odd wanted that same name and takes its next one.
 	if names["aws-prod-"+prod.ID] != "aws:"+prod.ID || names["aws-prod-"+prod.ID+"-"+odd.ID] != "aws:"+odd.ID {
 		t.Fatalf("names = %v", names)
+	}
+}
+
+// Every name a connection prefers may be taken by servers the member registered on purpose; the
+// connection still gets a server, under a numbered name.
+func TestOpsConnectionNameWhenEveryCandidateIsTaken(t *testing.T) {
+	s := &secrets.Data{}
+	prod, err := s.PutAWSConn(secrets.AWSConn{OpsConnMeta: secrets.OpsConnMeta{Label: "prod"}, AWSProfileRef: secrets.AWSProfileRef{Profile: "p"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PutAWSConn(secrets.AWSConn{OpsConnMeta: secrets.OpsConnMeta{Label: "stg"}, AWSProfileRef: secrets.AWSProfileRef{Profile: "s"}}); err != nil {
+		t.Fatal(err)
+	}
+	for i, n := range []string{"aws-prod", "aws-prod-" + prod.ID, "aws-" + prod.ID, "aws-" + prod.ID + "-2"} {
+		s.MCP = append(s.MCP, ServerDef{ID: "mcp-" + strconv.Itoa(i), Name: n, Transport: TransportStdio, Command: "x", Enabled: true, Targets: Targets{Session: true}})
+	}
+	reg := compose(s, tenantCache{}, nil)
+	var got []string
+	for _, d := range reg.Servers {
+		if d.ID == "aws:"+prod.ID {
+			got = append(got, d.Name)
+		}
+	}
+	if len(got) != 1 || got[0] != "aws-"+prod.ID+"-3" || len(reg.Shadowed) != 0 {
+		t.Fatalf("prod = %v, shadowed %v", got, reg.Shadowed)
 	}
 }

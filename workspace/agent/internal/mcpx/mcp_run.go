@@ -169,7 +169,7 @@ func runCloudWatchMCP(connID string, extra []string) {
 		fmt.Fprintf(os.Stderr, "mcp-run cloudwatch: load secrets: %v\n", err)
 		os.Exit(1)
 	}
-	c, first, err := pickOpsConn("CloudWatch", connID, s.CloudWatchConns(), cloudWatchMeta)
+	c, _, err := pickOpsConn("CloudWatch", connID, s.CloudWatchConns(), cloudWatchMeta)
 	if err == nil && c.Profile == "" {
 		err = fmt.Errorf("the CloudWatch connection %q has no AWS profile", c.ID)
 	}
@@ -184,16 +184,15 @@ func runCloudWatchMCP(connID string, extra []string) {
 	// SSM-linked profiles live in per-session isolated configs, not ~/.aws/config
 	// (internal/agents/ssm/config.go), so regenerate a durable ops config from the stored SSO
 	// meta and point boto3 at it. Idempotent per spawn — survives clean-home.
+	// The file is the launch's own (writeOpsRunAWSConfig), never the login file the Agent
+	// rewrites when the connections change.
 	if c.StartURL != "" {
-		cfg, err := opsAWSConfigID("cloudwatch", c.ID, first)
-		if err == nil {
-			err = WriteOpsAWSConfig(cfg, c.AWSProfileRef)
-		}
+		cfg, err := writeOpsRunAWSConfig("cloudwatch", c.ID, c.AWSProfileRef)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "mcp-run cloudwatch: write aws config: %v\n", err)
 			os.Exit(1)
 		}
-		env = append(env, "AWS_CONFIG_FILE="+opsAWSConfigPath(cfg))
+		env = append(env, "AWS_CONFIG_FILE="+cfg)
 	}
 	if os.Getenv("FASTMCP_LOG_LEVEL") == "" {
 		env = append(env, "FASTMCP_LOG_LEVEL=ERROR")
@@ -237,8 +236,8 @@ func opsAWSConfigPath(id string) string {
 }
 
 // WriteOpsAWSConfig (re)generates the durable ops aws config from the stored SSO
-// meta. Idempotent; called at connect time (SyncOpsAWSConfigs) and at every mcp-run
-// spawn so it self-heals after a clean-home.
+// meta. Idempotent; called at connect time and at Agent start (SyncOpsAWSConfigs), so it
+// self-heals after a clean-home.
 func WriteOpsAWSConfig(id string, p secrets.AWSProfileRef) error {
 	return writeSSMConfig(opsAWSConfigPath(id), session.SSMMeta{
 		Profile:   p.Profile,
@@ -301,7 +300,7 @@ func runAWSMCP(connID string, extra []string) {
 		fmt.Fprintf(os.Stderr, "mcp-run aws: load secrets: %v\n", err)
 		os.Exit(1)
 	}
-	c, first, err := pickOpsConn("AWS", connID, s.AWSConns(), awsMeta)
+	c, _, err := pickOpsConn("AWS", connID, s.AWSConns(), awsMeta)
 	if err == nil && c.Profile == "" {
 		err = fmt.Errorf("the AWS connection %q has no AWS profile", c.ID)
 	}
@@ -318,15 +317,12 @@ func runAWSMCP(connID string, extra []string) {
 	}
 	env = append(env, "AWS_REGION="+endpoint, "AWS_DEFAULT_REGION="+endpoint)
 	if c.StartURL != "" {
-		cfg, err := opsAWSConfigID("aws", c.ID, first)
-		if err == nil {
-			err = WriteOpsAWSConfig(cfg, c.AWSProfileRef)
-		}
+		cfg, err := writeOpsRunAWSConfig("aws", c.ID, c.AWSProfileRef)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "mcp-run aws: write aws config: %v\n", err)
 			os.Exit(1)
 		}
-		env = append(env, "AWS_CONFIG_FILE="+opsAWSConfigPath(cfg))
+		env = append(env, "AWS_CONFIG_FILE="+cfg)
 	}
 	args := AWSMCPArgs(&c, extra)
 	// Baked entrypoint first (uv tool install in the image); uvx as the dev / lean

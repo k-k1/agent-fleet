@@ -1,6 +1,7 @@
 package mcpreg
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
@@ -68,8 +69,7 @@ func opsConns(s *secrets.Data, tool string) []opsConn {
 //
 // A name is never one of others (the tenant's and the member's servers, lowercased): two
 // servers under one name make codex's config.toml unreadable, and compose would hide the
-// member's own. Such a connection is named after its id as well, and left out in the
-// unlikely case that every candidate is taken.
+// member's own. Such a connection is named after its id as well (opsServerName).
 func opsConnDefs(s *secrets.Data, tool string, spec builtinSpec, others map[string]bool) (defs []ServerDef, ok bool) {
 	if !opsTools[tool] {
 		return nil, false
@@ -85,16 +85,7 @@ func opsConnDefs(s *secrets.Data, tool string, spec builtinSpec, others map[stri
 		}
 		// A label is required once there are two (the Agent API refuses less); a hand-edited
 		// store without one still gets a unique name from the id.
-		var name string
-		for _, cand := range opsNameCandidates(tool, c.meta) {
-			if !others[cand] && !chosen[cand] {
-				name = cand
-				break
-			}
-		}
-		if name == "" {
-			continue
-		}
+		name := opsServerName(tool, c.meta, func(n string) bool { return others[n] || chosen[n] })
 		chosen[name] = true
 		id := tool + ":" + c.meta.ID
 		suffix := c.meta.Label
@@ -116,12 +107,26 @@ func opsConnDefs(s *secrets.Data, tool string, spec builtinSpec, others map[stri
 	return defs, true
 }
 
-// opsNameCandidates are the server names a connection may take, in order of preference.
-func opsNameCandidates(tool string, m secrets.OpsConnMeta) []string {
-	if m.Label == "" {
-		return []string{tool + "-" + m.ID}
+// opsServerName picks the server name a connection takes: <tool>-<label>, else
+// <tool>-<label>-<id>, else <tool>-<id>, else <tool>-<id>-<n> for the first n that is free.
+// taken reports a name already held. Ids are at most 32 characters, so every candidate fits
+// the 48 a server name may have.
+func opsServerName(tool string, m secrets.OpsConnMeta, taken func(string) bool) string {
+	var cands []string
+	if m.Label != "" {
+		cands = append(cands, tool+"-"+m.Label, tool+"-"+m.Label+"-"+m.ID)
 	}
-	return []string{tool + "-" + m.Label, tool + "-" + m.Label + "-" + m.ID, tool + "-" + m.ID}
+	cands = append(cands, tool+"-"+m.ID)
+	for _, c := range cands {
+		if !taken(c) {
+			return c
+		}
+	}
+	for n := 2; ; n++ {
+		if c := tool + "-" + m.ID + "-" + strconv.Itoa(n); !taken(c) {
+			return c
+		}
+	}
 }
 
 // SelectIntegrations resolves an assistant's integration ids against the servers it may attach

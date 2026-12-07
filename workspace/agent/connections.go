@@ -931,7 +931,9 @@ func handlePutCloudWatchConn(w http.ResponseWriter, r *http.Request) {
 	// (mcp-run also regenerates it per spawn) so the user can `aws sso login` against it before
 	// the first chat turn.
 	var status map[string]any
+	var synced []string
 	err := secrets.Update(func(s *secrets.Data) error {
+		before := opsAWSIDs(cloudwatchAWSConns, s)
 		c := secrets.CloudWatchConn{AWSProfileRef: ref}
 		if s.CloudWatch != nil {
 			c.OpsConnMeta = s.CloudWatch.OpsConnMeta
@@ -939,14 +941,15 @@ func handlePutCloudWatchConn(w http.ResponseWriter, r *http.Request) {
 		} else if _, err := s.PutCloudWatchConn(c); err != nil {
 			return err
 		}
-		if err := syncOpsAWS("cloudwatch", cloudwatchAWSConns, s); err != nil {
+		synced = append(before, opsAWSIDs(cloudwatchAWSConns, s)...)
+		if err := syncOpsAWS("cloudwatch", cloudwatchAWSConns, s, before, ref.StartURL != ""); err != nil {
 			return err
 		}
 		status = cloudwatchStatus(s)
 		return nil
 	})
-	if err != nil {
-		resyncOpsAWS("cloudwatch", cloudwatchAWSConns)
+	if err != nil && synced != nil {
+		resyncOpsAWS("cloudwatch", cloudwatchAWSConns, synced)
 	}
 	if writeOpsErr(w, err) {
 		return
@@ -956,11 +959,15 @@ func handlePutCloudWatchConn(w http.ResponseWriter, r *http.Request) {
 
 // handleDeleteCloudWatchConn removes every CloudWatch connection, as handleDeleteGrafanaConn does.
 func handleDeleteCloudWatchConn(w http.ResponseWriter, r *http.Request) {
+	var synced []string
 	if err := secrets.Update(func(s *secrets.Data) error {
+		synced = opsAWSIDs(cloudwatchAWSConns, s)
 		s.CloudWatch, s.CloudWatchMore = nil, nil
-		return syncOpsAWS("cloudwatch", cloudwatchAWSConns, s)
+		return syncOpsAWS("cloudwatch", cloudwatchAWSConns, s, synced, false)
 	}); err != nil {
-		resyncOpsAWS("cloudwatch", cloudwatchAWSConns)
+		if synced != nil {
+			resyncOpsAWS("cloudwatch", cloudwatchAWSConns, synced)
+		}
 		writeOpsErr(w, err)
 		return
 	}
@@ -1027,7 +1034,9 @@ func handlePutAWSMCPConn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var status map[string]any
+	var synced []string
 	err := secrets.Update(func(s *secrets.Data) error {
+		before := opsAWSIDs(awsAWSConns, s)
 		c := secrets.AWSConn{
 			AWSProfileRef: ref,
 			Endpoint:      awsMCPEndpoint(req.Endpoint),
@@ -1039,14 +1048,15 @@ func handlePutAWSMCPConn(w http.ResponseWriter, r *http.Request) {
 		} else if _, err := s.PutAWSConn(c); err != nil {
 			return err
 		}
-		if err := syncOpsAWS("aws", awsAWSConns, s); err != nil {
+		synced = append(before, opsAWSIDs(awsAWSConns, s)...)
+		if err := syncOpsAWS("aws", awsAWSConns, s, before, ref.StartURL != ""); err != nil {
 			return err
 		}
 		status = awsMCPStatus(s)
 		return nil
 	})
-	if err != nil {
-		resyncOpsAWS("aws", awsAWSConns)
+	if err != nil && synced != nil {
+		resyncOpsAWS("aws", awsAWSConns, synced)
 	}
 	if writeOpsErr(w, err) {
 		return
@@ -1056,11 +1066,15 @@ func handlePutAWSMCPConn(w http.ResponseWriter, r *http.Request) {
 
 // handleDeleteAWSMCPConn removes every AWS connection, as handleDeleteGrafanaConn does.
 func handleDeleteAWSMCPConn(w http.ResponseWriter, r *http.Request) {
+	var synced []string
 	if err := secrets.Update(func(s *secrets.Data) error {
+		synced = opsAWSIDs(awsAWSConns, s)
 		s.AWS, s.AWSMore = nil, nil
-		return syncOpsAWS("aws", awsAWSConns, s)
+		return syncOpsAWS("aws", awsAWSConns, s, synced, false)
 	}); err != nil {
-		resyncOpsAWS("aws", awsAWSConns)
+		if synced != nil {
+			resyncOpsAWS("aws", awsAWSConns, synced)
+		}
 		writeOpsErr(w, err)
 		return
 	}

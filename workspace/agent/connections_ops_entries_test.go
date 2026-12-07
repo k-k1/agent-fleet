@@ -273,9 +273,105 @@ func TestOpsCardCreateGetsItsOwnID(t *testing.T) {
 func TestOpsEntriesGrafanaURLNeedsAHost(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	mux := opsEntriesMux()
-	for _, u := range []string{"https:///dashboards", "/", "https://"} {
+	for _, u := range []string{"https:///dashboards", "/", "https://", "https://:443"} {
 		if r := opsCall(t, mux, "POST", "/connections/grafana/entries", `{"url":"`+u+`","token":"t"}`, 400); opsErrCode(r) != errCodeConnURLScheme {
 			t.Fatalf("%q = %v", u, r)
 		}
+	}
+}
+
+// A folder the login files cannot be written to or removed from does not stop a disconnect or a
+// save that needs no login file: on main neither touched the folder.
+func TestOpsCardsDoNotDependOnTheLoginFolder(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("AF_SECRET_KEY", "")
+	mux := opsEntriesMux()
+	opsCall(t, mux, "POST", "/connections/cloudwatch/entries", ssoBody("", "111111111111"), 200)
+	opsCall(t, mux, "POST", "/connections/aws/entries", ssoBody("", "111111111111"), 200)
+	dir := filepath.Join(home, ".aws", "af-ops")
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	serveConn(t, handlePutAWSMCPConn, "PUT", "/connections/aws", `{"profile":"manual"}`)
+	serveConn(t, handleDeleteCloudWatchConn, "DELETE", "/connections/cloudwatch", "")
+	serveConn(t, handleDeleteAWSMCPConn, "DELETE", "/connections/aws", "")
+	s, _ := secrets.Load()
+	if len(s.CloudWatchConns())+len(s.AWSConns()) != 0 {
+		t.Fatalf("left: %+v %+v", s.CloudWatchConns(), s.AWSConns())
+	}
+	// An SSO-linked save does need its file, and is refused without it. The removal above
+	// failed, so the old file is still there: make it unwritable too.
+	if err := os.Chmod(filepath.Join(dir, "aws.config"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	handlePutAWSMCPConn(w, httptest.NewRequest("PUT", "/connections/aws", strings.NewReader(ssoBody("", "222222222222"))))
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("SSO save without its file: %d %s", w.Code, w.Body)
+	}
+	if s, _ = secrets.Load(); len(s.AWSConns()) != 0 {
+		t.Fatal("an SSO save whose file failed was stored")
+	}
+}
+
+// A refused request whose sync never ran leaves the folder alone, and so does a successful one
+// for a file no connection had.
+func TestOpsEntriesLeaveForeignFilesAlone(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".aws", "af-ops")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	foreign := filepath.Join(dir, "aws-mine.config")
+	if err := os.WriteFile(foreign, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mux := opsEntriesMux()
+	opsCall(t, mux, "POST", "/connections/aws/entries", ssoBody("", "111111111111"), 200)
+	opsCall(t, mux, "PUT", "/connections/aws/entries/mine", ssoBody("", "1"), 404)
+	opsCall(t, mux, "DELETE", "/connections/cloudwatch/entries/mine", ``, 404)
+	if _, err := os.Stat(foreign); err != nil {
+		t.Fatalf("a file the Agent did not write was removed: %v", err)
+	}
+}
+
+// A stop between a sync and its save leaves a login file the store does not hold; the next
+// Agent start writes it again from the store.
+func TestOpsLoginFilesAreRewrittenAtStart(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	mux := opsEntriesMux()
+	opsCall(t, mux, "POST", "/connections/aws/entries", ssoBody("", "111111111111"), 200)
+	if err := os.WriteFile(filepath.Join(home, ".aws", "af-ops", "aws.config"), []byte("unsaved"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	syncOpsAWSAtStart()
+	if got := readOpsConfig(t, home, "aws"); !strings.Contains(got, "111111111111") {
+		t.Fatalf("login file after start = %q", got)
+	}
+}
+
+// A stale login file that cannot be removed does not refuse an SSO-linked save whose own file
+// was written; the next sync tries the removal again.
+func TestOpsEntriesSaveDespiteAStaleFileThatStays(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	mux := opsEntriesMux()
+	id := opsCall(t, mux, "POST", "/connections/aws/entries", ssoBody("", "111111111111"), 200)["id"].(string)
+	dir := filepath.Join(home, ".aws", "af-ops")
+	stale := filepath.Join(dir, "aws-"+id+".config") // left from when it was not first
+	if err := os.WriteFile(stale, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	opsCall(t, mux, "PUT", "/connections/aws/entries/"+id, ssoBody("", "222222222222"), 200)
+	if got := readOpsConfig(t, home, "aws"); !strings.Contains(got, "222222222222") {
+		t.Fatalf("login file = %q", got)
 	}
 }
