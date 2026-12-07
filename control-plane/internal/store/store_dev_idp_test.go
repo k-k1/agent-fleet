@@ -157,23 +157,23 @@ func TestDevIdPPersonasAndConsentTickets(t *testing.T) {
 	for name, st := range homeOpStores(t) {
 		ws := homeOpWorkspace(t, st)
 		p := DevIdPPersona{ID: "p1", WorkspaceID: ws.ID, Handle: "admin", Name: "Admin", CreatedAt: 1}
-		if err := st.CreateDevIdPPersona(ctx, p, 20); err != nil {
+		if err := st.CreateDevIdPPersonaAudited(ctx, p, 20, devIdPTestAudit()); err != nil {
 			t.Fatalf("%s: create: %v", name, err)
 		}
 		dup := p
 		dup.ID = "p2"
-		if err := st.CreateDevIdPPersona(ctx, dup, 20); err != ErrDevIdPPersonaExists {
+		if err := st.CreateDevIdPPersonaAudited(ctx, dup, 20, devIdPTestAudit()); err != ErrDevIdPPersonaExists {
 			t.Fatalf("%s: duplicate handle: %v", name, err)
 		}
 		other := p
 		other.ID, other.WorkspaceID = "p3", homeOpWorkspace(t, st).ID
-		if err := st.CreateDevIdPPersona(ctx, other, 20); err != nil {
+		if err := st.CreateDevIdPPersonaAudited(ctx, other, 20, devIdPTestAudit()); err != nil {
 			t.Fatalf("%s: the same handle in another workspace: %v", name, err)
 		}
 		if _, ok, _ := st.GetDevIdPPersona(ctx, ws.ID, "p3"); ok {
 			t.Errorf("%s: another workspace's persona was readable", name)
 		}
-		if ok, _ := st.DeleteDevIdPPersona(ctx, ws.ID, "p3"); ok {
+		if ok, _ := st.DeleteDevIdPPersonaAudited(ctx, ws.ID, "p3", devIdPTestAudit()); ok {
 			t.Errorf("%s: another workspace's persona was deletable", name)
 		}
 		if list, _ := st.ListDevIdPPersonas(ctx, ws.ID); len(list) != 1 || list[0].ID != "p1" {
@@ -281,8 +281,8 @@ func TestDevIdPPersonaLimitHoldsUnderConcurrency(t *testing.T) {
 			wg.Add(1)
 			go func(i int) {
 				defer wg.Done()
-				err := st.CreateDevIdPPersona(ctx, DevIdPPersona{ID: fmt.Sprintf("p%d", i), WorkspaceID: ws.ID,
-					Handle: fmt.Sprintf("h%d", i), Name: "n", CreatedAt: 1}, max)
+				err := st.CreateDevIdPPersonaAudited(ctx, DevIdPPersona{ID: fmt.Sprintf("p%d", i), WorkspaceID: ws.ID,
+					Handle: fmt.Sprintf("h%d", i), Name: "n", CreatedAt: 1}, max, devIdPTestAudit())
 				switch {
 				case err == nil:
 					ok.Add(1)
@@ -307,27 +307,30 @@ func TestDevIdPPersonaLimitHoldsUnderConcurrency(t *testing.T) {
 func TestDevIdPPersonaRefusedForMissingWorkspace(t *testing.T) {
 	ctx := context.Background()
 	for name, st := range homeOpStores(t) {
-		err := st.CreateDevIdPPersona(ctx, DevIdPPersona{ID: "p1", WorkspaceID: "no-such-ws", Handle: "a", CreatedAt: 1}, 5)
+		err := st.CreateDevIdPPersonaAudited(ctx, DevIdPPersona{ID: "p1", WorkspaceID: "no-such-ws", Handle: "a", CreatedAt: 1}, 5, devIdPTestAudit())
 		if !errors.Is(err, ErrDevIdPWorkspaceGone) {
 			t.Errorf("%s: missing workspace: %v, want ErrDevIdPWorkspaceGone", name, err)
 		}
 		if list, _ := st.ListDevIdPPersonas(ctx, "no-such-ws"); len(list) != 0 {
 			t.Errorf("%s: %d orphan personas", name, len(list))
 		}
+		if n := devIdPAuditRows(t, st); n != 0 {
+			t.Errorf("%s: %d audit rows for a persona that was not stored", name, n)
+		}
 	}
 }
 
 // Both dialects: replacing swaps the registration in place, and inserts when there is none.
-func TestReplaceDevIdPClient(t *testing.T) {
+func TestReplaceDevIdPClientAudited(t *testing.T) {
 	ctx := context.Background()
 	for name, st := range homeOpStores(t) {
 		ws := homeOpWorkspace(t, st)
 		c := DevIdPClient{WorkspaceID: ws.ID, MembershipID: ws.MembershipID, ClientID: "afdev-a", SecretEnc: "s1", CreatedAt: 1}
-		if err := st.ReplaceDevIdPClient(ctx, c); err != nil {
+		if err := st.ReplaceDevIdPClientAudited(ctx, c, devIdPTestAudit()); err != nil {
 			t.Fatalf("%s: replace into empty: %v", name, err)
 		}
 		c.ClientID, c.SecretEnc = "afdev-b", "s2"
-		if err := st.ReplaceDevIdPClient(ctx, c); err != nil {
+		if err := st.ReplaceDevIdPClientAudited(ctx, c, devIdPTestAudit()); err != nil {
 			t.Fatalf("%s: replace: %v", name, err)
 		}
 		if _, ok, _ := st.GetDevIdPClientByID(ctx, "afdev-a"); ok {

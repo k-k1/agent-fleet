@@ -181,7 +181,7 @@ func (a devIdPAdminAPI) put(w http.ResponseWriter, r *http.Request, ident store.
 		Action: "dev_idp.set", Target: state, HTTPStatus: http.StatusOK, At: store.NowTS(),
 	}); err != nil {
 		if errors.Is(err, store.ErrAuditWrite) {
-			writeAPIErr(w, &apiError{http.StatusServiceUnavailable, errCodeAuditUnavailable, "nothing was changed: " + err.Error()})
+			auditUnavailable(w, err)
 			return
 		}
 		writeAPIErr(w, internalErr(err))
