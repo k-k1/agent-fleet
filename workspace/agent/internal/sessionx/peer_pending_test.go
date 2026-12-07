@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
@@ -32,11 +33,16 @@ import (
 // scratch HOME, never the workspace's tmux server or state. Without this floor, a delivery in
 // flight when fakeClaudeTmux restored PATH ran the real tmux against pane %7 (measured:
 // "delivery retry: can't find pane: %7" in a -count=50 run).
+//
+// The credential policy is the test's too (isolateRoutePolicy): a delivery's /input is judged by
+// it, and inherited from a workspace shell it refused the fake runtime's turns (measured: the
+// refused-delivery tests timed out with the workspace's AF_ROUTE_POLICY set, passed without).
 func pendingTestEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv("AF_SESSIONS_DIR", filepath.Join(t.TempDir(), "sessions"))
 	withTempHome(t)
 	isolateAgentConfigDirs(t)
+	isolateRoutePolicy(t)
 	deadEnd := t.TempDir()
 	if err := os.WriteFile(filepath.Join(deadEnd, "tmux"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -61,13 +67,50 @@ func freshPeerRate(t *testing.T) {
 	t.Cleanup(func() { peerRate = prev })
 }
 
-// drainPendingLoops empties every spool and waits for the delivery loops to end. A cleanup that
-// restores a stub the loops read calls it first: it runs before pendingTestEnv's (LIFO).
-func drainPendingLoops() {
-	for _, n := range agents.PendingPeerSessions() {
-		agents.DropPendingPeers(n, "test end")
+// isolateRoutePolicy clears the Control Plane and policy variables a workspace shell carries and
+// has the enforcement points judge by an empty store of the test's own, which restricts nothing.
+// The variables alone are not enough: routepolicy.Shared seeds itself from the environment once
+// per process, so an earlier test may already have taken the workspace's policy into it.
+// Restored after the delivery loops end (pendingTestEnv registers its drain later, and cleanups
+// run LIFO), since the loops read routePolicyStore.
+func isolateRoutePolicy(t *testing.T) {
+	t.Helper()
+	for _, v := range []string{"AF_CP_BASE_URL", "AF_CP_INTERNAL_URL", routepolicy.EnvPolicy, routepolicy.EnvToken} {
+		t.Setenv(v, "")
 	}
+	s := routepolicy.Open(filepath.Join(t.TempDir(), "route-policy.json"), "")
+	if err := s.Gate(); err != nil {
+		t.Fatalf("an empty route policy store refuses new work: %v", err)
+	}
+	prev := routePolicyStore
+	routePolicyStore = func() *routepolicy.Store { return s }
+	t.Cleanup(func() { routePolicyStore = prev })
+}
+
+// drainPendingLoops drops every target's spool and waits for the delivery loops to end. A cleanup
+// that restores a stub the loops read calls it first: it runs before pendingTestEnv's (LIFO).
+func drainPendingLoops() {
+	dropAllPending()
 	pendingLoops.Wait()
+}
+
+// dropAllPending drops every spool and every target a delivery has touched, the way an archive
+// does (dropPendingPeers): the drop also invalidates a delivery in flight. Removing the spool
+// files alone does not, so a delivery refused while the drop ran wrote its message back and its
+// loop never ended, and the drain's Wait hung.
+func dropAllPending() {
+	names := map[string]bool{}
+	for _, n := range agents.PendingPeerSessions() {
+		names[n] = true
+	}
+	pendingTargetsMu.Lock()
+	for n := range pendingTargets {
+		names[n] = true
+	}
+	pendingTargetsMu.Unlock()
+	for n := range names {
+		dropPendingPeers(n, "test end")
+	}
 }
 
 // fakeClaudeTmux is fakeTmux whose pane shows claude's idle footer until a line is submitted
@@ -855,6 +898,46 @@ func TestPendingPeerArchiveDuringDeliveryIsFinal(t *testing.T) {
 	}
 	if n := len(agents.PendingPeers(name)); n != 0 {
 		t.Fatalf("the archive completed but the delivery wrote %d message(s) back", n)
+	}
+}
+
+// #5281: the tests' drain invalidates a delivery in flight the way an archive does. A drain that
+// only removed the spool files let a refused delivery write its message back, and the loop, refused
+// on every retry, never ended: the cleanup's Wait hung.
+func TestPendingDrainEndsALoopWhoseDeliveryIsInFlight(t *testing.T) {
+	pendingTestEnv(t)
+	h := &blockingFakeHandle{inter: &agents.Interaction{ID: "q", Kind: agents.InteractionQuestion}}
+	installManagedFake(t, h)
+	prev := peerDeliveryReady
+	peerDeliveryReady = func(session.Meta) (bool, bool) { return true, true } // misses the question
+	t.Cleanup(func() {
+		drainPendingLoops()
+		peerDeliveryReady = prev
+	})
+	const name, from = "pp_drain", "pp_sender"
+	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindCodex, Driver: session.DriverManaged})
+	session.WriteMeta(session.Meta{Name: from, Dir: t.TempDir(), Kind: session.KindClaude})
+	if err := agents.PutPendingPeer(name, agents.PendingPeer{ID: "af_x", From: from, Intent: "notice",
+		Message: "still here", QueuedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	var dropped atomic.Bool
+	managedDrivers[session.KindCodex] = &resumeHookDriver{blockingFakeDriver: &blockingFakeDriver{h: h}, hook: func() {
+		if dropped.CompareAndSwap(false, true) {
+			dropAllPending() // the drain's first half, while the delivery sits between claim and send
+		}
+	}}
+	kickPendingPeers(name)
+	waitFor(t, "the delivery loop to end", func() bool {
+		pendingRunMu.Lock()
+		defer pendingRunMu.Unlock()
+		return dropped.Load() && !pendingRun[name]
+	})
+	if n := len(agents.PendingPeers(name)); n != 0 {
+		t.Fatalf("the drop ran during the delivery but %d message(s) were written back", n)
+	}
+	if len(h.sent()) != 0 {
+		t.Fatalf("sent %+v while the question is up", h.sent())
 	}
 }
 
