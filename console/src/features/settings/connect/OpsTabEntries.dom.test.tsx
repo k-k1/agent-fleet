@@ -6,6 +6,11 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 let conns: Record<string, unknown> = {};
+// When set, GET /connections answers (with the state at the time it was asked) only once it
+// resolves: a request that started before a write and lands after it.
+let connsGate: Promise<void> | null = null;
+let profiles: unknown[] = [];
+let profilesGate: Promise<void> | null = null;
 const calls: { method: string; path: string; body?: unknown }[] = [];
 // The X-AF-Tenant each apiJSON call pinned, in call order ("" for none).
 const pinned: string[] = [];
@@ -16,8 +21,14 @@ let answer: (path: string, method: string) => Promise<unknown> = async () => ({ 
 
 vi.mock("../../../core/api/client.ts", () => ({
   api: vi.fn(async (path: string) => {
-    if (path === "api/connections") return conns;
-    if (path === "api/ssm/profiles") return [];
+    if (path === "api/connections") {
+      const now = structuredClone(conns);
+      return connsGate ? connsGate.then(() => now) : now;
+    }
+    if (path === "api/ssm/profiles") {
+      const now = structuredClone(profiles);
+      return profilesGate ? profilesGate.then(() => now) : now;
+    }
     return {};
   }),
   apiJSON: vi.fn(async (path: string, method: string, body?: unknown, headers?: Record<string, string>) => {
@@ -52,6 +63,9 @@ beforeEach(() => {
   toasts.length = 0;
   tenant = "";
   answer = async () => ({ connected: true });
+  connsGate = null;
+  profiles = [];
+  profilesGate = null;
   resetConnectionsCache();
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -208,7 +222,7 @@ describe("OpsTab several connections", () => {
     expect(pinned).toEqual(["a", "a"]);
   });
 
-  it("shows the answered list at once, before the reload catches up", async () => {
+  it("shows the answered list at once, and a GET from before the write cannot put the old one back", async () => {
     conns = oneUnlabelled();
     const two = {
       connected: true,
@@ -218,16 +232,78 @@ describe("OpsTab several connections", () => {
         { id: "0a1b2c3d", label: "stg", url: "https://stg.example.test" },
       ],
     };
-    answer = async (path, method) => (method === "POST" ? two : { ...two, connections: two.connections.slice(0, 1) });
+    let releaseStale = () => {};
     await render();
+    // Reopening the tab draws from the cache and asks again; that GET is slow.
+    connsGate = new Promise((r) => (releaseStale = r));
+    await act(async () => root!.unmount());
+    root = createRoot(host);
+    await render();
+    connsGate = null;
+  profiles = [];
+  profilesGate = null;
+    answer = async (path, method) => {
+      if (method === "POST") {
+        conns = { grafana: two };
+        connsGate = new Promise(() => {}); // the reload after the write never answers here
+        return two;
+      }
+      return { connected: true, url: "https://prod.example.test", connections: [{ ...two.connections[0] }] };
+    };
     const g = card("grafana");
     await openAdd(g, "prod", "stg");
     await act(async () => button(g, /^(add|追加)$/i)!.click());
+    await act(async () => releaseStale());
     await act(async () => {});
-    // The reload still answers the old single unlabelled connection.
     expect(Array.from(g.querySelectorAll(".ops-conn-label")).map((e) => e.textContent)).toEqual(["prod", "stg"]);
     await act(async () => button(g, /add another|別の接続を追加/i)!.click());
     expect(g.querySelectorAll("input")).toHaveLength(3); // no label asked for the existing one
+  });
+
+  it("starts an add from empty fields even when the form closed without Cancel", async () => {
+    conns = { aws: { connected: false, connections: [] } };
+    // The first connection is stored but its answer is lost.
+    answer = async () => {
+      conns = { aws: { connected: true, profile: "p", connections: [{ id: "default", label: "", profile: "p", endpoint: "us-east-1", write: true }] } };
+      throw new TypeError("Failed to fetch");
+    };
+    await render();
+    const a = card("aws");
+    await type(a.querySelector<HTMLInputElement>("input")!, "p");
+    await act(async () => button(a, /^on$|^オン$/i)!.click());
+    await act(async () => button(a, /^(connect|接続)$/i)!.click());
+    await act(async () => {});
+    expect(a.querySelectorAll(".ops-conn")).toHaveLength(1); // the reload shows it stored
+    answer = async () => ({ connected: true });
+    await act(async () => button(a, /add another|別の接続を追加/i)!.click());
+    await act(async () => {});
+    const inputs = Array.from(a.querySelectorAll<HTMLInputElement>("input"));
+    await type(inputs[0], "prod");
+    await type(inputs[1], "stg");
+    await type(inputs[2], "q");
+    await act(async () => button(a, /^(add|追加)$/i)!.click());
+    expect(calls.at(-1)).toMatchObject({ method: "POST", path: "api/connections/aws/entries", body: { profile: "q", write: false } });
+  });
+
+  it("offers the SSM profiles as they are when the form opens again", async () => {
+    conns = { cloudwatch: { connected: true, profile: "p", connections: [{ id: "default", label: "prod", profile: "p" }] } };
+    profiles = [{ id: "p1", label: "old", region: "", startUrl: "", ssoRegion: "", accountId: "111111111111", roleName: "" }];
+    await render();
+    const c = card("cloudwatch");
+    const options = () => Array.from(c.querySelectorAll("option")).map((o) => o.textContent ?? "");
+    await act(async () => button(c, /add another|別の接続を追加/i)!.click());
+    await act(async () => {});
+    expect(options().some((o) => o.includes("111111111111"))).toBe(true);
+    await act(async () => button(c, /cancel|キャンセル/i)!.click());
+    profiles = [{ id: "p1", label: "old", region: "", startUrl: "", ssoRegion: "", accountId: "222222222222", roleName: "" }];
+    let release = () => {};
+    profilesGate = new Promise((r) => (release = r));
+    await act(async () => button(c, /add another|別の接続を追加/i)!.click());
+    expect(c.querySelector("select")).toBeNull(); // nothing to pick while it is asked again
+    await act(async () => release());
+    await act(async () => {});
+    expect(options().some((o) => o.includes("111111111111"))).toBe(false);
+    expect(options().some((o) => o.includes("222222222222"))).toBe(true);
   });
 
   it("keeps the form and reloads when an add gets no answer", async () => {

@@ -67,7 +67,7 @@ Grafana, CloudWatch, and AWS can each hold several connections, for example one 
 2. Enter a **label** for the new connection (for example `stg`). If the existing connection has no label yet, the form asks for one for it too (for example `prod`).
 3. Fill in the rest as for the first connection and select "**Add**".
 
-- Each connection becomes an MCP server of its own, normally named after the tool and the label: `grafana-prod`, `grafana-stg`. Mention the environment in your question and the model picks the server by that name; it never switches to another connection on its own.
+- Each connection becomes an MCP server of its own, normally named after the tool and the label: `grafana-prod`, `grafana-stg`. Mention the environment or the label in your question so the model picks the right server. An assistant of yours set to one connection that has since been removed gets no connection of that tool, rather than another one.
 - With a single connection, the server keeps its plain name (`grafana`, `cloudwatch`, `aws`), so an existing connection keeps working unchanged.
 - A label is up to 24 lowercase letters, digits, and hyphens. To change one, disconnect that connection and add it again; an assistant of yours that picked that connection alone has to pick it again.
 - Each connection has its own "**Disconnect**". Disconnecting one leaves the others running.
@@ -136,7 +136,7 @@ The token's lifetime (at most 30 days) has expired. Issue a new token, disconnec
 
 - Confirm that the tool card reads "**Connected**".
 - For a custom assistant, confirm that the server is selected under "**MCP servers (optional)**" in its edit form.
-- With several connections, name the environment or the label in your question (for example "in the stg Grafana"). The model picks the server by its name and never falls back to another connection on its own.
+- With several connections, name the environment or the label in your question (for example "in the stg Grafana"). The model picks the server by its name, so a question that names neither may be answered from another connection.
 
 ## Related
 

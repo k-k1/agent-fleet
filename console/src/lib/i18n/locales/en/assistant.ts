@@ -100,6 +100,7 @@ export const assistant: Record<keyof typeof jaAssistant, string> = {
   "asst.mcp_all_conns": "Every connection",
   "asst.mcp_all_conns_sub": "Includes the ones added later",
   "asst.mcp_conn_gone": "A connection that was removed (will not attach; untick to drop it)",
+  "asst.mcp_one_conn": "This connection only",
   "asst.mcp_disabled": "Disabled (will not attach)",
   "asst.mcp_not_ready": "Incomplete configuration (will not attach)",
   "asst.mcp_out_of_scope": "Out of scope for {agent} (will not attach)",

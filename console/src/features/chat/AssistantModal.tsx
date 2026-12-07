@@ -10,7 +10,7 @@ import type { SessionKind } from "../../types/session.ts";
 import type { Assistant, AssistantInput, ToolGrant } from "../../types/assistant.ts";
 import { api } from "../../core/api/client.ts";
 import type { McpServer } from "../settings/mcp/mcpWire.ts";
-import { mcpPickRows, rowPicked, togglePick, type OpsConnIds } from "./assistantMcpRows.ts";
+import { mcpPickRows, togglePick, type OpsConnIds } from "./assistantMcpRows.ts";
 import { readerVoiceChoices } from "./tts.ts";
 import { loadSpeakers } from "./ttsSpeakers.ts";
 import { useT, type MsgKey } from "../../lib/i18n/index.ts";
@@ -102,7 +102,7 @@ export function AssistantModal({ initial, onClose, onSave }: AssistantModalProps
       alive = false;
     };
   }, []);
-  const toggleIntegration = (id: string, aliases: string[] = []) => setIntegrations((ids) => togglePick(ids, id, aliases));
+  const toggleIntegration = (id: string) => setIntegrations((ids) => togglePick(ids, id));
   // Voice choices come from the character settings crossed with the engine's live catalog
   // (tts.ts); re-render once it arrives.
   const [, setCatalogLoaded] = useState(false);
@@ -280,7 +280,7 @@ export function AssistantModal({ initial, onClose, onSave }: AssistantModalProps
           </FieldLabel>
           {mcp !== null && mcp.length === 0 && <div className="ui-field-hint">{tr("asst.mcp_empty")}</div>}
           {mcp &&
-            mcpPickRows(mcp, integrations, opsConns).map((row) => {
+            mcpPickRows(mcp, integrations, opsConns, initial?.integrations ?? []).map((row) => {
               if (row.kind === "gone") {
                 return (
                   <label key={"gone:" + row.id} className="assistant-mcp-opt assistant-mcp-sub">
@@ -316,11 +316,13 @@ export function AssistantModal({ initial, onClose, onSave }: AssistantModalProps
                 <label key={s.id} className={"assistant-mcp-opt" + (row.tool ? " assistant-mcp-sub" : "")}>
                   <input
                     type="checkbox"
-                    checked={covered || rowPicked(row, integrations)}
-                    disabled={covered}
-                    onChange={() => toggleIntegration(s.id, row.aliases)}
+                    checked={covered || integrations.includes(s.id)}
+                    disabled={covered || row.pending}
+                    onChange={() => toggleIntegration(s.id)}
                   />
                   <span className="assistant-mcp-name">{s.label || s.name}</span>
+                  {row.one && <span className="ui-field-hint">{tr("asst.mcp_one_conn")}</span>}
+                  {row.pending && <span className="ui-field-hint">{tr("common.loading")}</span>}
                   {!s.enabled && <span className="ui-field-hint">{tr("asst.mcp_disabled")}</span>}
                   {s.enabled && !s.ready && <span className="ui-field-hint">{tr("asst.mcp_not_ready")}</span>}
                   {s.enabled && s.ready && !scoped && (

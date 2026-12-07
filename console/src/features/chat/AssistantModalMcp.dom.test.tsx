@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 
 let servers: unknown[] = [];
 let conns: Record<string, unknown> = {};
+let connsGate: Promise<void> = Promise.resolve();
 const srv = (id: string, label: string) => ({
   id, name: id.replace(":", "-"), label, origin: "builtin", transport: "stdio", enabled: true, ready: true, editable: false,
   targets: { assistant: true, session: false },
@@ -17,7 +18,7 @@ vi.mock("../../core/api/client.ts", async (orig) => ({
   api: async (path: string) => {
     if (path.includes("agents/kinds")) return { kinds: [{ kind: "claude", chat: true }], access: { policyConfirmed: true } };
     if (path === "api/mcp-servers") return { servers };
-    if (path === "api/connections") return conns;
+    if (path === "api/connections") return connsGate.then(() => conns);
     return { error: { code: "unrouted" } };
   },
 }));
@@ -46,6 +47,7 @@ const save = async () => {
 
 beforeEach(() => {
   saved = null;
+  connsGate = Promise.resolve();
   useWorkspaceStore.setState({ state: "running" } as never);
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -70,16 +72,29 @@ describe("AssistantModal ops connections", () => {
     expect(saved?.integrations).toEqual(["grafana"]);
   });
 
-  it("shows a pick of the connection left alone on the tool's row and lets it be cleared", async () => {
+  it("keeps a pick of the connection left alone apart from every connection", async () => {
     servers = [srv("grafana", "Grafana")];
     conns = { grafana: { connections: [{ id: "0a1b2c3d" }] } };
     await render(["grafana:0a1b2c3d", "grafana:dead0001"]);
-    expect(box("Grafana").checked).toBe(true);
-    const gone = [...document.querySelectorAll<HTMLLabelElement>(".assistant-mcp-opt")].filter((l) => l.querySelector(".ui-field-hint"));
+    const one = () => [...document.querySelectorAll<HTMLLabelElement>(".assistant-mcp-opt")].find((l) => /this connection only|この接続だけ/i.test(l.textContent ?? ""))!.querySelector("input")!;
+    expect(one().checked).toBe(true);
+    expect(box("Grafana:").checked).toBe(false);
+    const gone = [...document.querySelectorAll<HTMLLabelElement>(".assistant-mcp-opt")].filter((l) => /removed|削除された/.test(l.textContent ?? ""));
     expect(gone).toHaveLength(1);
     await act(async () => gone[0].querySelector("input")!.click());
-    await act(async () => box("Grafana").click());
+    // Unticked and ticked again: the same single pick, not every connection.
+    await act(async () => one().click());
+    await act(async () => one().click());
     await save();
-    expect(saved?.integrations).toEqual([]);
+    expect(saved?.integrations).toEqual(["grafana:0a1b2c3d"]);
+  });
+
+  it("holds the tool's row while the connection list is out", async () => {
+    servers = [srv("grafana", "Grafana")];
+    connsGate = new Promise(() => {}); // never answers
+    await render(["grafana:0a1b2c3d"]);
+    expect(box("Grafana").disabled).toBe(true);
+    await save();
+    expect(saved?.integrations).toEqual(["grafana:0a1b2c3d"]);
   });
 });

@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
 import { DisconnectButton } from "../parts/providerCard.tsx";
+import { useConnections } from "../parts/useConnections.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import { isOk, type Reply } from "../api.ts";
 import { errText, getTenant } from "../../../core/api/client.ts";
@@ -81,12 +82,8 @@ export function useOpsEntries<F>(
 ) {
   const tr = useT();
   const toast = useToast();
-  // The status a write answered with stands in for the loaded one until the reload brings a
-  // newer one: without it, the card would offer "Add another" from the list before the write,
-  // and an add from there could relabel a connection it no longer describes.
-  const [answered, setAnswered] = useState<{ base: OpsToolStatus<F>; st: OpsToolStatus<F> } | null>(null);
-  const shown = answered && answered.base === st ? answered.st : st;
-  const { entries, multi } = opsEntriesOf(shown);
+  const { patch } = useConnections();
+  const { entries, multi } = opsEntriesOf(st);
   const [adding, setAdding] = useState(false);
   const [label, setLabel] = useState("");
   const [firstLabel, setFirstLabel] = useState("");
@@ -114,16 +111,29 @@ export function useOpsEntries<F>(
     }
     return false;
   };
-  const note = (res: unknown) => {
+  // note puts the status a write answered with on the card at once, in the workspace the write
+  // went to: until the reload answered, the card would otherwise offer "Add another" from the
+  // list before the write, and an add from there could relabel a connection it no longer
+  // describes.
+  const note = (res: unknown, tenant: string) => {
     const a = answeredStatus<F>(res);
-    if (a) setAnswered({ base: st, st: a });
+    if (a && getTenant() === tenant) patch(tool, a as ProviderConn);
   };
 
-  const cancel = () => {
-    setAdding(false);
+  const clear = () => {
     setLabel("");
     setFirstLabel("");
     resetForm();
+  };
+  const cancel = () => {
+    setAdding(false);
+    clear();
+  };
+  // A form can also close without Cancel or a save (a reload shows the first connection stored
+  // although its answer was lost), so an add starts from empty fields.
+  const openAdd = () => {
+    clear();
+    setAdding(true);
   };
 
   // save connects the first connection through the card's own PUT, or adds another with its
@@ -139,16 +149,16 @@ export function useOpsEntries<F>(
       if (!isAdd) {
         const res = await firstPut(body);
         if (fail(res)) return false;
-        note(res);
+        note(res, tenant);
       } else {
         if (needsFirstLabel) {
           const res = await relabelOpsEntry(tool, entries[0].id, firstLabel.trim(), tenant);
           if (fail(res)) return false;
-          note(res);
+          note(res, tenant);
         }
         const res = await addOpsEntry(tool, { ...body, label: label.trim() }, tenant);
         if (fail(res)) return false;
-        note(res);
+        note(res, tenant);
       }
       cancel();
       return true;
@@ -164,11 +174,12 @@ export function useOpsEntries<F>(
   };
 
   const remove = async (e: OpsEntry<F>) => {
+    const tenant = getTenant();
     try {
       const res = e.id === "" ? await legacyDelete() : await deleteOpsEntry(tool, e.id);
       // 404: it is gone already (removed in another tab); the reload shows that.
       if (!res.ok && res.status !== 404) toast(tr("ops.conn_disconnect_failed"));
-      if (res.ok && e.id !== "") note(await res.json().catch(() => null));
+      if (res.ok && e.id !== "") note(await res.json().catch(() => null), tenant);
     } catch {
       toast(tr("ops.conn_disconnect_failed"));
     } finally {
@@ -180,11 +191,11 @@ export function useOpsEntries<F>(
     tool,
     entries,
     multi,
-    connected: !!shown?.connected || entries.length > 0,
+    connected: !!st?.connected || entries.length > 0,
     isAdd,
     formOpen,
     adding,
-    setAdding,
+    openAdd,
     label,
     setLabel,
     firstLabel,
@@ -216,7 +227,7 @@ export function OpsConnRows<F>({ ops, render }: { ops: OpsEntriesState<F>; rende
       ))}
       {ops.multi && ops.isAdd && !ops.adding && (
         <div className="ops-conn-add">
-          <button type="button" className="ghost" onClick={() => ops.setAdding(true)}>
+          <button type="button" className="ghost" onClick={ops.openAdd}>
             <Icon name="add" /> {tr("ops.conn_add_another")}
           </button>
         </div>

@@ -5,7 +5,7 @@ import { isOk } from "../api.ts";
 import { useTenantStore } from "../../../core/store/tenant.ts";
 import { useWorkspaceStore } from "../../../core/store/workspace.ts";
 import { useSettingsUI } from "../store.ts";
-import type { ConnectionsStatus } from "../../../types/session.ts";
+import type { ConnectionsStatus, ProviderConn } from "../../../types/session.ts";
 
 // useConnections: the shared api/connections loader for the settings tabs. Keeps a
 // local copy (null = loading) and, on reload, notifies global listeners (onboarding
@@ -131,10 +131,17 @@ export function useConnections() {
       })
       .catch(() => false);
   }, [setConns]);
+  // patch puts what a write answered for one entry into the snapshot at once. The caller reloads
+  // right after: that reload takes a new generation, so no GET that started before the write can
+  // put the older state back.
+  const patch = useCallback(
+    (key: string, value: ProviderConn) => setConns((prev) => ({ ...(prev ?? {}), [key]: value })),
+    [setConns],
+  );
   const answered = useConnectionsCache((s) => s.answered);
   const failures = useConnectionsCache((s) => s.failures);
   const lastOk = useConnectionsCache((s) => s.lastOk);
-  return { conns, reload, refresh, failed, answered, failures, lastOk };
+  return { conns, reload, refresh, patch, failed, answered, failures, lastOk };
 }
 
 /** The answered / failures counters now, for a consumer to mark where its mount began. */

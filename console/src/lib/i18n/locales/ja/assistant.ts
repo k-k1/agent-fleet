@@ -98,6 +98,7 @@ export const assistant = {
   "asst.mcp_all_conns": "すべての接続",
   "asst.mcp_all_conns_sub": "あとで追加する接続も含みます",
   "asst.mcp_conn_gone": "削除された接続（接続されません。チェックを外すと選択から消えます）",
+  "asst.mcp_one_conn": "この接続だけ",
   "asst.mcp_disabled": "無効化中（接続されません）",
   "asst.mcp_not_ready": "設定が未完了（接続されません）",
   "asst.mcp_out_of_scope": "{agent} は対象外（接続されません）",
