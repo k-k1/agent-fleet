@@ -164,17 +164,16 @@ function PagerDutyCard({ st, reload }: { st: PagerDutyConn | undefined; reload: 
 // Several instances or orgs are several connections (opsEntries.tsx).
 function GrafanaCard({ st, reload }: { st: GrafanaConn | undefined; reload: () => void }) {
   const tr = useT();
-  const ops = useOpsEntries("grafana", st, reload, deleteGrafana);
   const [url, setUrl] = useState("");
   const [token, setToken] = useState("");
+  const ops = useOpsEntries("grafana", st, reload, deleteGrafana, () => {
+    setUrl("");
+    setToken("");
+  });
   const ok = url.trim() !== "" && token.trim() !== "";
 
   const save = async () => {
-    if (!ok) return;
-    if (await ops.save({ url: url.trim(), token: token.trim() }, putGrafana)) {
-      setUrl("");
-      setToken("");
-    }
+    if (ok) await ops.save({ url: url.trim(), token: token.trim() }, putGrafana);
   };
 
   return (
@@ -226,11 +225,19 @@ function useAWSProfile(formOpen: boolean) {
   const [manualProfile, setManualProfile] = useState("");
   const [region, setRegion] = useState("");
 
+  // Fetched afresh each time the form opens, with nothing to pick until it answers: a profile
+  // edited under AWS profiles/SSM since the last open must not be saved with its old meta. The
+  // answer to a form that closed meanwhile is dropped.
   useEffect(() => {
     if (!formOpen) return;
+    let alive = true;
+    setProfiles(null);
     listSsmProfilePicks()
-      .then((d) => setProfiles(Array.isArray(d) ? d : []))
-      .catch(() => setProfiles([]));
+      .then((d) => alive && setProfiles(Array.isArray(d) ? d : []))
+      .catch(() => alive && setProfiles([]));
+    return () => {
+      alive = false;
+    };
   }, [formOpen]);
 
   const picked = sel && sel !== "manual" ? profiles?.find((p) => p.id === sel) : null;
@@ -329,12 +336,12 @@ function AWSProfileChips({ tool, e, index }: { tool: "cloudwatch" | "aws"; e: { 
 // accounts are several connections (opsEntries.tsx).
 function CloudWatchCard({ st, reload }: { st: CloudWatchConn | undefined; reload: () => void }) {
   const tr = useT();
-  const ops = useOpsEntries("cloudwatch", st, reload, deleteCloudWatch);
+  // The reset runs on Cancel or after a save, by when `p` exists.
+  const ops = useOpsEntries("cloudwatch", st, reload, deleteCloudWatch, () => p.reset());
   const p = useAWSProfile(ops.formOpen);
 
   const save = async () => {
-    if (!p.ok) return;
-    if (await ops.save(p.body(), putCloudWatch)) p.reset();
+    if (p.ok) await ops.save(p.body(), putCloudWatch);
   };
 
   return (
@@ -379,17 +386,17 @@ const AWS_MCP_ENDPOINTS = ["us-east-1", "eu-central-1"];
 // name, as the assistant does.
 function AWSCard({ st, reload }: { st: AwsMcpConn | undefined; reload: () => void }) {
   const tr = useT();
-  const ops = useOpsEntries("aws", st, reload, deleteAwsMcp);
   const [endpoint, setEndpoint] = useState(AWS_MCP_ENDPOINTS[0]);
   const [write, setWrite] = useState(false);
+  const ops = useOpsEntries("aws", st, reload, deleteAwsMcp, () => {
+    p.reset();
+    setEndpoint(AWS_MCP_ENDPOINTS[0]);
+    setWrite(false);
+  });
   const p = useAWSProfile(ops.formOpen);
 
   const save = async () => {
-    if (!p.ok) return;
-    if (await ops.save({ ...p.body(), endpoint, write }, putAwsMcp)) {
-      p.reset();
-      setWrite(false);
-    }
+    if (p.ok) await ops.save({ ...p.body(), endpoint, write }, putAwsMcp);
   };
 
   return (

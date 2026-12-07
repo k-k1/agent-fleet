@@ -104,3 +104,7 @@
 .ops-conn-add {
   padding: 0 13px 12px;
 }
+
+.ops-conn-err {
+  color: var(--err);
+}

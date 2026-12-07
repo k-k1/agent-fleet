@@ -213,15 +213,21 @@ export const putAwsMcp = (body: AwsMcpPut): Promise<Reply<OpsConnReply>> =>
 // refused once the tool would hold two, and a relabel sends the label alone (the Agent keeps
 // the rest, SSO meta included).
 export type OpsTool = "grafana" | "cloudwatch" | "aws";
-export type OpsEntryReply = OpsConnReply & { id?: string };
+/** A write's answer: the tool's status, with the id of the connection written. */
+export type OpsEntryReply = OpsConnReply & { id?: string; connections?: (OpsConnMeta & Record<string, unknown>)[] };
 export type OpsEntryBody = GrafanaPut | AwsProfileBody | AwsMcpPut;
+
+// `tenant` pins the workspace (X-AF-Tenant) when a caller sends several requests that belong
+// together; the fetch wrapper fills in the current one only when it is absent.
+const tenantHeader = (tenant?: string) => (tenant ? { "X-AF-Tenant": tenant } : undefined);
 
 export const addOpsEntry = (
   tool: OpsTool,
   body: OpsEntryBody & { label: string },
-): Promise<Reply<OpsEntryReply>> => apiJSON(`api/connections/${tool}/entries`, "POST", body);
-export const relabelOpsEntry = (tool: OpsTool, id: string, label: string): Promise<Reply<OpsEntryReply>> =>
-  apiJSON(`api/connections/${tool}/entries/${encodeURIComponent(id)}`, "PUT", { label });
+  tenant?: string,
+): Promise<Reply<OpsEntryReply>> => apiJSON(`api/connections/${tool}/entries`, "POST", body, tenantHeader(tenant));
+export const relabelOpsEntry = (tool: OpsTool, id: string, label: string, tenant?: string): Promise<Reply<OpsEntryReply>> =>
+  apiJSON(`api/connections/${tool}/entries/${encodeURIComponent(id)}`, "PUT", { label }, tenantHeader(tenant));
 export const deleteOpsEntry = (tool: OpsTool, id: string): Promise<Response> =>
   raw(`api/connections/${tool}/entries/${encodeURIComponent(id)}`, { method: "DELETE" });
 

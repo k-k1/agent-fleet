@@ -10,7 +10,7 @@ import type { SessionKind } from "../../types/session.ts";
 import type { Assistant, AssistantInput, ToolGrant } from "../../types/assistant.ts";
 import { api } from "../../core/api/client.ts";
 import type { McpServer } from "../settings/mcp/mcpWire.ts";
-import { mcpPickRows, togglePick } from "./assistantMcpRows.ts";
+import { mcpPickRows, rowPicked, togglePick, type OpsConnIds } from "./assistantMcpRows.ts";
 import { readerVoiceChoices } from "./tts.ts";
 import { loadSpeakers } from "./ttsSpeakers.ts";
 import { useT, type MsgKey } from "../../lib/i18n/index.ts";
@@ -82,7 +82,27 @@ export function AssistantModal({ initial, onClose, onSave }: AssistantModalProps
       alive = false;
     };
   }, []);
-  const toggleIntegration = (id: string) => setIntegrations((ids) => togglePick(ids, id));
+  // Each ops tool's connection ids, so a pick of one connection is shown on the row that now
+  // stands for it (assistantMcpRows.ts). null until known.
+  const [opsConns, setOpsConns] = useState<OpsConnIds>(null);
+  useEffect(() => {
+    let alive = true;
+    void api("api/connections")
+      .then((d) => {
+        if (!alive || !d || d.error) return;
+        const ids: Record<string, string[]> = {};
+        for (const tool of ["grafana", "cloudwatch", "aws"]) {
+          const list = d[tool]?.connections;
+          if (Array.isArray(list)) ids[tool] = list.map((c: { id: string }) => c.id);
+        }
+        setOpsConns(ids);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const toggleIntegration = (id: string, aliases: string[] = []) => setIntegrations((ids) => togglePick(ids, id, aliases));
   // Voice choices come from the character settings crossed with the engine's live catalog
   // (tts.ts); re-render once it arrives.
   const [, setCatalogLoaded] = useState(false);
@@ -260,7 +280,16 @@ export function AssistantModal({ initial, onClose, onSave }: AssistantModalProps
           </FieldLabel>
           {mcp !== null && mcp.length === 0 && <div className="ui-field-hint">{tr("asst.mcp_empty")}</div>}
           {mcp &&
-            mcpPickRows(mcp).map((row) => {
+            mcpPickRows(mcp, integrations, opsConns).map((row) => {
+              if (row.kind === "gone") {
+                return (
+                  <label key={"gone:" + row.id} className="assistant-mcp-opt assistant-mcp-sub">
+                    <input type="checkbox" checked onChange={() => toggleIntegration(row.id)} />
+                    <span className="assistant-mcp-name">{row.name}</span>
+                    <span className="ui-field-hint">{tr("asst.mcp_conn_gone")}</span>
+                  </label>
+                );
+              }
               if (row.kind === "all") {
                 return (
                   <label key={"all:" + row.tool} className="assistant-mcp-opt">
@@ -287,9 +316,9 @@ export function AssistantModal({ initial, onClose, onSave }: AssistantModalProps
                 <label key={s.id} className={"assistant-mcp-opt" + (row.tool ? " assistant-mcp-sub" : "")}>
                   <input
                     type="checkbox"
-                    checked={covered || integrations.includes(s.id)}
+                    checked={covered || rowPicked(row, integrations)}
                     disabled={covered}
-                    onChange={() => toggleIntegration(s.id)}
+                    onChange={() => toggleIntegration(s.id, row.aliases)}
                   />
                   <span className="assistant-mcp-name">{s.label || s.name}</span>
                   {!s.enabled && <span className="ui-field-hint">{tr("asst.mcp_disabled")}</span>}

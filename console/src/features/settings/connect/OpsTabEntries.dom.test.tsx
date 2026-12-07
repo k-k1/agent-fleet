@@ -7,6 +7,12 @@ import { createRoot, type Root } from "react-dom/client";
 
 let conns: Record<string, unknown> = {};
 const calls: { method: string; path: string; body?: unknown }[] = [];
+// The X-AF-Tenant each apiJSON call pinned, in call order ("" for none).
+const pinned: string[] = [];
+const toasts: string[] = [];
+let tenant = "";
+// What an apiJSON call answers; a test replaces it to delay, fail or answer with a list.
+let answer: (path: string, method: string) => Promise<unknown> = async () => ({ connected: true });
 
 vi.mock("../../../core/api/client.ts", () => ({
   api: vi.fn(async (path: string) => {
@@ -14,23 +20,24 @@ vi.mock("../../../core/api/client.ts", () => ({
     if (path === "api/ssm/profiles") return [];
     return {};
   }),
-  apiJSON: vi.fn(async (path: string, method: string, body?: unknown) => {
+  apiJSON: vi.fn(async (path: string, method: string, body?: unknown, headers?: Record<string, string>) => {
     calls.push({ method, path, body });
-    return { connected: true };
+    pinned.push(headers?.["X-AF-Tenant"] ?? "");
+    return answer(path, method);
   }),
   errText: (e: { message?: string } | undefined) => e?.message ?? "",
   raw: vi.fn(async (path: string, opts?: RequestInit) => {
     calls.push({ method: opts?.method ?? "GET", path });
     return { ok: true, status: 200 };
   }),
-  getTenant: () => "",
+  getTenant: () => tenant,
   setTenant: () => {},
 }));
 vi.mock("../../../core/store/workspace.ts", () => ({
   useWorkspaceStore: (sel: (s: unknown) => unknown) => sel({ state: "running", start: async () => {} }),
   wsStartBusy: () => false,
 }));
-vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
+vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => (m: string) => toasts.push(m) }));
 vi.mock("../../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => async () => true }));
 
 const { OpsTab } = await import("./OpsTab.tsx");
@@ -41,6 +48,10 @@ let host: HTMLDivElement;
 
 beforeEach(() => {
   calls.length = 0;
+  pinned.length = 0;
+  toasts.length = 0;
+  tenant = "";
+  answer = async () => ({ connected: true });
   resetConnectionsCache();
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -159,5 +170,123 @@ describe("OpsTab several connections", () => {
     const titles = Array.from(card("aws").querySelectorAll<HTMLElement>(".ops-conn span[title]")).map((e) => e.title);
     expect(titles[0]).toContain("~/.aws/af-ops/aws.config");
     expect(titles[1]).toContain("~/.aws/af-ops/conn/aws-0a1b2c3d.config");
+  });
+
+  const oneUnlabelled = () => ({
+    grafana: { connected: true, url: "https://prod.example.test", connections: [{ id: "default", label: "", url: "https://prod.example.test" }] },
+  });
+  async function openAdd(g: HTMLElement, existing: string, label: string): Promise<HTMLInputElement[]> {
+    await act(async () => button(g, /add another|別の接続を追加/i)!.click());
+    const inputs = Array.from(g.querySelectorAll<HTMLInputElement>("input"));
+    await type(inputs[0], existing);
+    await type(inputs[1], label);
+    await type(inputs[2], "https://stg.example.test");
+    await type(inputs[3], "tok");
+    return inputs;
+  }
+
+  it("sends both requests of an add to the tenant it started in", async () => {
+    conns = oneUnlabelled();
+    tenant = "a";
+    let release = () => {};
+    answer = (path, method) =>
+      method === "PUT" ? new Promise((r) => (release = () => r({ connected: true }))) : Promise.resolve({ connected: true });
+    await render();
+    const g = card("grafana");
+    await openAdd(g, "prod", "stg");
+    let done: Promise<void> = Promise.resolve();
+    await act(async () => {
+      done = (async () => button(g, /^(add|追加)$/i)!.click())();
+    });
+    tenant = "b"; // switched while the relabel is out
+    await act(async () => {
+      release();
+      await done;
+    });
+    await act(async () => {});
+    expect(calls.map((c) => c.method)).toEqual(["PUT", "POST"]);
+    expect(pinned).toEqual(["a", "a"]);
+  });
+
+  it("shows the answered list at once, before the reload catches up", async () => {
+    conns = oneUnlabelled();
+    const two = {
+      connected: true,
+      url: "https://prod.example.test",
+      connections: [
+        { id: "default", label: "prod", url: "https://prod.example.test" },
+        { id: "0a1b2c3d", label: "stg", url: "https://stg.example.test" },
+      ],
+    };
+    answer = async (path, method) => (method === "POST" ? two : { ...two, connections: two.connections.slice(0, 1) });
+    await render();
+    const g = card("grafana");
+    await openAdd(g, "prod", "stg");
+    await act(async () => button(g, /^(add|追加)$/i)!.click());
+    await act(async () => {});
+    // The reload still answers the old single unlabelled connection.
+    expect(Array.from(g.querySelectorAll(".ops-conn-label")).map((e) => e.textContent)).toEqual(["prod", "stg"]);
+    await act(async () => button(g, /add another|別の接続を追加/i)!.click());
+    expect(g.querySelectorAll("input")).toHaveLength(3); // no label asked for the existing one
+  });
+
+  it("keeps the form and reloads when an add gets no answer", async () => {
+    conns = oneUnlabelled();
+    answer = async (path, method) => {
+      if (method === "POST") throw new TypeError("Failed to fetch");
+      return { connected: true };
+    };
+    await render();
+    const g = card("grafana");
+    await openAdd(g, "prod", "stg");
+    const before = calls.length;
+    await act(async () => button(g, /^(add|追加)$/i)!.click());
+    await act(async () => {});
+    expect(calls.slice(before).map((c) => c.method)).toEqual(["PUT", "POST"]);
+    expect(toasts.join(" ")).toContain("Failed to fetch");
+    const inputs = Array.from(g.querySelectorAll<HTMLInputElement>("input"));
+    expect(inputs.map((i) => i.value)).toContain("https://stg.example.test");
+  });
+
+  it("refuses a label the Agent would refuse before anything is written", async () => {
+    conns = {
+      grafana: { connected: true, url: "https://prod.example.test", connections: [{ id: "default", label: "prod", url: "https://prod.example.test" }] },
+    };
+    await render();
+    const g = card("grafana");
+    await act(async () => button(g, /add another|別の接続を追加/i)!.click());
+    const inputs = Array.from(g.querySelectorAll<HTMLInputElement>("input"));
+    await type(inputs[1], "https://stg.example.test");
+    await type(inputs[2], "tok");
+    const add = () => button(g, /^(add|追加)$/i)!;
+    for (const bad of ["PROD", "-stg", "a".repeat(25), "s g"]) {
+      await type(inputs[0], bad);
+      expect(add().disabled).toBe(true);
+      expect(g.querySelector(".ops-conn-err")).not.toBeNull();
+    }
+    await type(inputs[0], "Stg");
+    expect(add().disabled).toBe(false);
+    expect(g.querySelector(".ops-conn-err")).toBeNull();
+  });
+
+  it("drops what a cancelled AWS form held, write tools included", async () => {
+    conns = {
+      aws: { connected: true, profile: "prod", connections: [{ id: "default", label: "prod", profile: "prod", endpoint: "us-east-1", write: false }] },
+    };
+    await render();
+    const a = card("aws");
+    const openForm = async () => {
+      await act(async () => button(a, /add another|別の接続を追加/i)!.click());
+      await act(async () => {});
+    };
+    await openForm();
+    await act(async () => button(a, /^on$|^オン$/i)!.click());
+    await act(async () => button(a, /cancel|キャンセル/i)!.click());
+    await openForm();
+    const inputs = Array.from(a.querySelectorAll<HTMLInputElement>("input"));
+    await type(inputs[0], "stg"); // label
+    await type(inputs[1], "stg-profile"); // manual profile (no SSM profiles)
+    await act(async () => button(a, /^(add|追加)$/i)!.click());
+    expect(calls.at(-1)).toMatchObject({ method: "POST", path: "api/connections/aws/entries", body: { profile: "stg-profile", write: false, label: "stg" } });
   });
 });

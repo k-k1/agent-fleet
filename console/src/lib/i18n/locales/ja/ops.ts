@@ -32,7 +32,7 @@ export const ops = {
   "ops.cw_manual_placeholder": "~/.aws のプロファイル名",
   "ops.cw_region_placeholder": "リージョン（任意）",
   "ops.cw_hint":
-    "秘密は保存しません。SSM 接続のプロファイルを選ぶと、その SSO 設定（非秘密）から専用の設定ファイルを生成して使います。ログの検索・アラーム履歴・メトリクス分析など読み取り専用ツールだけです。SSO ログインがまだ（または期限切れ）の場合は、該当の SSM セッションを一度開くか、ターミナルで `AWS_CONFIG_FILE=~/.aws/af-ops/cloudwatch.config aws sso login --profile プロファイル名` を実行してください。",
+    "秘密は保存しません。SSM 接続のプロファイルを選ぶと、その SSO 設定（非秘密）から専用の設定ファイルを生成して使います。ログの検索・アラーム履歴・メトリクス分析など読み取り専用ツールだけです。SSO ログインがまだ（または期限切れ）の場合は、該当の SSM セッションを一度開くか、ターミナルで `AWS_CONFIG_FILE=~/.aws/af-ops/cloudwatch.config aws sso login --profile プロファイル名` を実行してください（このファイルは一覧の先頭の接続のものです。ほかの接続は、保存後にその行の「SSO」表示にポインタを合わせると出るファイルを使います）。",
   "ops.aws_endpoint_option": "MCP エンドポイント: {region}",
   "ops.aws_write": "書き込みツール",
   "ops.aws_write_sub":
@@ -40,13 +40,15 @@ export const ops = {
   "ops.aws_mode_read": "読み取り専用",
   "ops.aws_mode_write": "書き込み可",
   "ops.aws_hint":
-    "AWS が提供する MCP サーバー（Agent Toolkit for AWS）に、公式プロキシ経由で接続します。秘密は保存せず、選んだプロファイルの AWS 認証情報でリクエストに署名します。AWS ドキュメント検索・スキル取得・AWS API 参照などが使えます。CloudWatch と違い、アシスタントだけでなく対話セッションにも接続されます。エンドポイントは MCP サーバー自体が動くリージョンで、上のリージョン欄は自分のリソースがあるリージョンです。SSO ログインがまだ（または期限切れ）の場合は、該当の SSM セッションを一度開くか、ターミナルで `AWS_CONFIG_FILE=~/.aws/af-ops/aws.config aws sso login --profile プロファイル名` を実行してください。",
+    "AWS が提供する MCP サーバー（Agent Toolkit for AWS）に、公式プロキシ経由で接続します。秘密は保存せず、選んだプロファイルの AWS 認証情報でリクエストに署名します。AWS ドキュメント検索・スキル取得・AWS API 参照などが使えます。CloudWatch と違い、アシスタントだけでなく対話セッションにも接続されます。エンドポイントは MCP サーバー自体が動くリージョンで、上のリージョン欄は自分のリソースがあるリージョンです。SSO ログインがまだ（または期限切れ）の場合は、該当の SSM セッションを一度開くか、ターミナルで `AWS_CONFIG_FILE=~/.aws/af-ops/aws.config aws sso login --profile プロファイル名` を実行してください（このファイルは一覧の先頭の接続のものです。ほかの接続は、保存後にその行の「SSO」表示にポインタを合わせると出るファイルを使います）。",
   "ops.conn_add_another": "別の接続を追加",
   "ops.conn_add": "追加",
   "ops.conn_label_new": "この接続のラベル（例: stg）",
   "ops.conn_label_existing": "既存の接続（{conn}）のラベル（例: prod）",
   "ops.conn_label_hint":
-    "接続が 2 つ以上になると、どの接続にもラベルが要ります（英小文字・数字・ハイフンで 24 文字以内）。アシスタントやセッションからは {tool}-ラベル という名前の MCP サーバーとして見え、モデルはこの名前で接続先を選びます。接続 1 つごとに MCP サーバーが 1 つ増え、メモリを使います。",
+    "接続が 2 つ以上になると、どの接続にもラベルが要ります（英小文字・数字・ハイフンで 24 文字以内）。アシスタントからは接続ごとの MCP サーバー（通常は {tool}-ラベル という名前）として見え、モデルはこの名前で接続先を選びます。接続 1 つごとに MCP サーバーが 1 つ増え、メモリを使います。",
+  "ops.conn_label_hint_aws":
+    "接続が 2 つ以上になると、どの接続にもラベルが要ります（英小文字・数字・ハイフンで 24 文字以内）。アシスタントとセッションからは接続ごとの MCP サーバー（通常は {tool}-ラベル という名前）として見え、モデルはこの名前で接続先を選びます。接続 1 つごとに MCP サーバーが 1 つ増え、メモリを使います。",
   "ops.conn_login_file": "SSO ログインに使う設定ファイル: {file}",
   "ops.conn_disconnect_failed": "切断できませんでした",
   "ops.cat_chat": "チャット通知（ブリッジ）",

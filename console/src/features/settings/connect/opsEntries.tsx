@@ -6,7 +6,7 @@ import { Icon } from "../../../ui/Icon.tsx";
 import { DisconnectButton } from "../parts/providerCard.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { isOk, type Reply } from "../api.ts";
-import { errText } from "../../../core/api/client.ts";
+import { errText, getTenant } from "../../../core/api/client.ts";
 import type { ProviderConn } from "../../../types/session.ts";
 import {
   addOpsEntry,
@@ -47,10 +47,46 @@ export function opsEntriesOf<F>(st: OpsToolStatus<F>): { entries: OpsEntry<F>[];
 export const opsLoginFile = (tool: OpsTool, id: string, index: number): string =>
   index === 0 ? `~/.aws/af-ops/${tool}.config` : `~/.aws/af-ops/conn/${tool}-${id}.config`;
 
-export function useOpsEntries<F>(tool: OpsTool, st: OpsToolStatus<F>, reload: () => void, legacyDelete: () => Promise<Response>) {
+// A label as the Agent stores it (secrets.NormalizeOpsLabel): trimmed, lowercase, 1-24 of
+// [a-z0-9-], a letter or digit at both ends. Checked here only to refuse before anything is
+// written: a label given to the existing connection is stored before the add is tried.
+const OPS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,22}[a-z0-9])?$/;
+const normLabel = (l: string | undefined) => (l ?? "").trim().toLowerCase();
+
+export type OpsLabelError = "err.conn_ops_label_invalid" | "err.conn_ops_label_taken" | null;
+
+/** Why the labels typed for an add would be refused, or null. Empty fields are left to the
+ *  disabled button. */
+export function opsLabelError(existing: string[], label: string, firstLabel: string | null): OpsLabelError {
+  const typed = [label, ...(firstLabel === null ? [] : [firstLabel])].map(normLabel).filter(Boolean);
+  if (typed.some((l) => !OPS_LABEL_RE.test(l))) return "err.conn_ops_label_invalid";
+  const all = [...existing.map(normLabel).filter(Boolean), ...typed];
+  return new Set(all).size < all.length ? "err.conn_ops_label_taken" : null;
+}
+
+/** A status the Agent answered a write with, when it carries the connections list. */
+function answeredStatus<F>(res: unknown): OpsToolStatus<F> {
+  const r = res as OpsToolStatus<F>;
+  return r && Array.isArray(r.connections) ? r : undefined;
+}
+
+// resetForm clears the card's own fields (URL and token, profile, endpoint, write): it runs on
+// Cancel and after a save, so nothing typed into a form that was given up reaches the next add.
+export function useOpsEntries<F>(
+  tool: OpsTool,
+  st: OpsToolStatus<F>,
+  reload: () => void,
+  legacyDelete: () => Promise<Response>,
+  resetForm: () => void,
+) {
   const tr = useT();
   const toast = useToast();
-  const { entries, multi } = opsEntriesOf(st);
+  // The status a write answered with stands in for the loaded one until the reload brings a
+  // newer one: without it, the card would offer "Add another" from the list before the write,
+  // and an add from there could relabel a connection it no longer describes.
+  const [answered, setAnswered] = useState<{ base: OpsToolStatus<F>; st: OpsToolStatus<F> } | null>(null);
+  const shown = answered && answered.base === st ? answered.st : st;
+  const { entries, multi } = opsEntriesOf(shown);
   const [adding, setAdding] = useState(false);
   const [label, setLabel] = useState("");
   const [firstLabel, setFirstLabel] = useState("");
@@ -61,7 +97,15 @@ export function useOpsEntries<F>(tool: OpsTool, st: OpsToolStatus<F>, reload: ()
   const formOpen = !isAdd || (adding && multi);
   // Every connection needs a label once there are two: the only one may still have none.
   const needsFirstLabel = isAdd && entries.length === 1 && !entries[0].label;
-  const labelsOk = !isAdd || (label.trim() !== "" && (!needsFirstLabel || firstLabel.trim() !== ""));
+  const labelError = isAdd
+    ? opsLabelError(
+        entries.map((e) => e.label ?? ""),
+        label,
+        needsFirstLabel ? firstLabel : null,
+      )
+    : null;
+  const labelsOk =
+    !isAdd || (label.trim() !== "" && (!needsFirstLabel || firstLabel.trim() !== "") && labelError === null);
 
   const fail = (res: Reply<unknown> | null | undefined): boolean => {
     if (res && !isOk(res)) {
@@ -70,53 +114,73 @@ export function useOpsEntries<F>(tool: OpsTool, st: OpsToolStatus<F>, reload: ()
     }
     return false;
   };
+  const note = (res: unknown) => {
+    const a = answeredStatus<F>(res);
+    if (a) setAnswered({ base: st, st: a });
+  };
 
   const cancel = () => {
     setAdding(false);
     setLabel("");
     setFirstLabel("");
+    resetForm();
   };
 
   // save connects the first connection through the card's own PUT, or adds another with its
   // label (labelling the existing one first when it has none). It reports whether it stored the
-  // new connection, so the card clears its fields only then.
+  // new connection.
   const save = async <B extends OpsEntryBody>(body: B, firstPut: (b: B) => Promise<Reply<OpsConnReply>>): Promise<boolean> => {
-    if (!labelsOk) return false;
+    if (!labelsOk || busy) return false;
     setBusy(true);
+    // Both requests of an add go to the workspace the member started it in, even if they
+    // switch tenants while the first one is out.
+    const tenant = getTenant();
     try {
       if (!isAdd) {
-        if (fail(await firstPut(body))) return false;
+        const res = await firstPut(body);
+        if (fail(res)) return false;
+        note(res);
       } else {
         if (needsFirstLabel) {
-          if (fail(await relabelOpsEntry(tool, entries[0].id, firstLabel.trim()))) return false;
+          const res = await relabelOpsEntry(tool, entries[0].id, firstLabel.trim(), tenant);
+          if (fail(res)) return false;
+          note(res);
         }
-        const res = await addOpsEntry(tool, { ...body, label: label.trim() });
-        if (fail(res)) {
-          // A label given to the existing connection above is stored: show it.
-          if (needsFirstLabel) reload();
-          return false;
-        }
+        const res = await addOpsEntry(tool, { ...body, label: label.trim() }, tenant);
+        if (fail(res)) return false;
+        note(res);
       }
       cancel();
-      reload();
       return true;
+    } catch (e) {
+      // No answer (the network failed): what was stored is unknown, so the reload below shows
+      // it, and the form keeps what was typed.
+      toast(tr("conn.connect_failed", { msg: e instanceof Error ? e.message : String(e) }));
+      return false;
     } finally {
       setBusy(false);
+      reload();
     }
   };
 
   const remove = async (e: OpsEntry<F>) => {
-    const res = e.id === "" ? await legacyDelete() : await deleteOpsEntry(tool, e.id);
-    // 404: it is gone already (removed in another tab); the reload shows that.
-    if (!res.ok && res.status !== 404) toast(tr("ops.conn_disconnect_failed"));
-    reload();
+    try {
+      const res = e.id === "" ? await legacyDelete() : await deleteOpsEntry(tool, e.id);
+      // 404: it is gone already (removed in another tab); the reload shows that.
+      if (!res.ok && res.status !== 404) toast(tr("ops.conn_disconnect_failed"));
+      if (res.ok && e.id !== "") note(await res.json().catch(() => null));
+    } catch {
+      toast(tr("ops.conn_disconnect_failed"));
+    } finally {
+      reload();
+    }
   };
 
   return {
     tool,
     entries,
     multi,
-    connected: !!st?.connected || entries.length > 0,
+    connected: !!shown?.connected || entries.length > 0,
     isAdd,
     formOpen,
     adding,
@@ -127,6 +191,7 @@ export function useOpsEntries<F>(tool: OpsTool, st: OpsToolStatus<F>, reload: ()
     setFirstLabel,
     needsFirstLabel,
     labelsOk,
+    labelError,
     busy,
     save,
     remove,
@@ -189,7 +254,8 @@ export function OpsLabelFields<F>({ ops, existing }: { ops: OpsEntriesState<F>; 
           onChange={(e) => ops.setLabel(e.target.value)}
         />
       </div>
-      <p className="ps-note">{tr("ops.conn_label_hint", { tool: ops.tool })}</p>
+      {ops.labelError && <p className="ps-note ops-conn-err">{tr(ops.labelError)}</p>}
+      <p className="ps-note">{tr(ops.tool === "aws" ? "ops.conn_label_hint_aws" : "ops.conn_label_hint", { tool: ops.tool })}</p>
     </>
   );
 }

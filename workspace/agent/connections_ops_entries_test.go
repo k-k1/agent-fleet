@@ -449,13 +449,13 @@ func TestOpsEntriesRelabelKeepsTheAWSProfile(t *testing.T) {
 	mux.HandleFunc("PUT /connections/cloudwatch/entries/{id}", cloudwatchEntries.handlePut)
 	cw := opsCall(t, mux, "POST", "/connections/cloudwatch/entries", ssoBody("", "000000000000"), 200)
 	opsCall(t, mux, "PUT", "/connections/cloudwatch/entries/"+cw["id"].(string), `{"label":"prod"}`, 200)
-	a := opsCall(t, mux, "POST", "/connections/aws/entries", `{"profile":"p","region":"eu-west-1","endpoint":"eu-central-1","write":true}`, 200)
+	a := opsCall(t, mux, "POST", "/connections/aws/entries", `{"profile":"p","region":"eu-west-1","endpoint":"eu-central-1","write":true,"startUrl":"https://sso.example.test/start","ssoRegion":"us-east-1","accountId":"111111111111","roleName":"Admin"}`, 200)
 	opsCall(t, mux, "PUT", "/connections/aws/entries/"+a["id"].(string), `{"label":"ops"}`, 200)
 	s, _ := secrets.Load()
 	if got := s.CloudWatchConns(); len(got) != 1 || got[0].Label != "prod" || got[0].Profile != "ops" || got[0].StartURL == "" || got[0].AccountID != "000000000000" {
 		t.Fatalf("cloudwatch after relabel = %+v", got)
 	}
-	if got := s.AWSConns(); len(got) != 1 || got[0].Label != "ops" || got[0].Profile != "p" || got[0].Region != "eu-west-1" || got[0].Endpoint != "eu-central-1" || !got[0].Write {
+	if got := s.AWSConns(); len(got) != 1 || got[0].Label != "ops" || got[0].Profile != "p" || got[0].Region != "eu-west-1" || got[0].Endpoint != "eu-central-1" || !got[0].Write || got[0].StartURL == "" || got[0].AccountID != "111111111111" {
 		t.Fatalf("aws after relabel = %+v", got)
 	}
 	for _, tool := range []string{"cloudwatch", "aws"} {

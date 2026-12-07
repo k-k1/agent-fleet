@@ -67,9 +67,9 @@ Grafana, CloudWatch, and AWS can each hold several connections, for example one 
 2. Enter a **label** for the new connection (for example `stg`). If the existing connection has no label yet, the form asks for one for it too (for example `prod`).
 3. Fill in the rest as for the first connection and select "**Add**".
 
-- Each connection becomes an MCP server of its own, named after the tool and the label: `grafana-prod`, `grafana-stg`. Mention the environment in your question and the model picks the server by that name; it never switches to another connection on its own.
+- Each connection becomes an MCP server of its own, normally named after the tool and the label: `grafana-prod`, `grafana-stg`. Mention the environment in your question and the model picks the server by that name; it never switches to another connection on its own.
 - With a single connection, the server keeps its plain name (`grafana`, `cloudwatch`, `aws`), so an existing connection keeps working unchanged.
-- A label is up to 24 lowercase letters, digits, and hyphens. To change one, disconnect that connection and add it again.
+- A label is up to 24 lowercase letters, digits, and hyphens. To change one, disconnect that connection and add it again; an assistant of yours that picked that connection alone has to pick it again.
 - Each connection has its own "**Disconnect**". Disconnecting one leaves the others running.
 - A read-only and a write-enabled AWS connection to the same account can coexist; give them different labels (for example `prod` and `prod-write`).
 - Every connection starts one more MCP server, and each adds its full set of tools to the assistant. A CloudWatch server uses about 230 MB of memory and a Grafana server about 50 MB, so connect only the ones you use.
@@ -126,7 +126,7 @@ The selected profile's SSO login has not completed or has expired. Saving the co
 
 - Select "**Log in**" on that profile in **⚙ Settings → "AWS profiles/SSM"** ([Use AWS SSO](aws-sso.md#log-in)).
 - Alternatively, open an SSM session for that profile once to log in.
-- Or run `aws sso login` in a terminal against the connection's own config file, for example `AWS_CONFIG_FILE=~/.aws/af-ops/cloudwatch.config aws sso login --profile <profile>`. The first connection of a tool uses `~/.aws/af-ops/cloudwatch.config` (`aws.config` for AWS); a connection added with "**Add another**" uses a file of its own under `~/.aws/af-ops/conn/`. Point at a connection's "SSO" mark on its card to see its file.
+- Or run `aws sso login` in a terminal against the connection's own config file, for example `AWS_CONFIG_FILE=~/.aws/af-ops/cloudwatch.config aws sso login --profile <profile>`. The connection listed first on the card uses `~/.aws/af-ops/cloudwatch.config` (`aws.config` for AWS); every other connection uses a file of its own under `~/.aws/af-ops/conn/`. Disconnecting the first one moves the next one up, into that file. Point at a connection's "SSO" mark on its card to see its current file.
 
 ### Amazon Managed Grafana suddenly stops working
 
@@ -136,7 +136,7 @@ The token's lifetime (at most 30 days) has expired. Issue a new token, disconnec
 
 - Confirm that the tool card reads "**Connected**".
 - For a custom assistant, confirm that the server is selected under "**MCP servers (optional)**" in its edit form.
-- With several connections, name the environment or the label in your question (for example "in the stg Grafana"). If the model names a connection that does not exist, the call fails and the error lists the connections there are.
+- With several connections, name the environment or the label in your question (for example "in the stg Grafana"). The model picks the server by its name and never falls back to another connection on its own.
 
 ## Related
 
