@@ -86,7 +86,7 @@ func TestMCPWiringIsLive(t *testing.T) {
 		"ReadBuildPins":              func(t *testing.T) { sameFunc(t, w.ReadBuildPins, readBuildPins) },
 		"AgentFleetShareDir":         func(t *testing.T) { sameFunc(t, w.AgentFleetShareDir, agentFleetShareDir) },
 		"InstallGrafanaMCP":          func(t *testing.T) { sameFunc(t, w.InstallGrafanaMCP, installGrafanaMCP) },
-		"WriteSSMConfig":             func(t *testing.T) { sameFunc(t, w.WriteSSMConfig, ssm.WriteSSMConfig) },
+		"RenderSSMConfig":            func(t *testing.T) { sameFunc(t, w.RenderSSMConfig, ssm.RenderSSMConfig) },
 
 		// --- the four pairs that cannot be copied (checked round-trip) ---
 		"WriteEnabled":      func(t *testing.T) { roundTripBool(t, &mcpWriteEnabled, w.WriteEnabled, w.SetWriteEnabled) },

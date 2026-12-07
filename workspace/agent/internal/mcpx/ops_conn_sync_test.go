@@ -11,18 +11,13 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
-// withFileSSMConfig makes writeSSMConfig write the account id into the file, so a test can
-// tell which connection a config names.
+// withFileSSMConfig makes renderSSMConfig render the account id alone, so a test can tell which
+// connection a config names.
 func withFileSSMConfig(t *testing.T) {
 	t.Helper()
-	prev := deps.WriteSSMConfig
-	deps.WriteSSMConfig = func(path string, m session.SSMMeta) error {
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			return err
-		}
-		return os.WriteFile(path, []byte(m.AccountID), 0o600)
-	}
-	t.Cleanup(func() { deps.WriteSSMConfig = prev })
+	prev := deps.RenderSSMConfig
+	deps.RenderSSMConfig = func(m session.SSMMeta) (string, error) { return m.AccountID, nil }
+	t.Cleanup(func() { deps.RenderSSMConfig = prev })
 }
 
 func sso(account string) secrets.AWSProfileRef {
@@ -137,14 +132,12 @@ func TestOpsLoginFileIsReplacedWhole(t *testing.T) {
 	if w, c := SyncOpsAWSConfigs("aws", conns); w != nil || c != nil {
 		t.Fatal(w, c)
 	}
-	prev := deps.WriteSSMConfig
-	deps.WriteSSMConfig = func(path string, m session.SSMMeta) error {
-		_ = os.WriteFile(path, []byte("2222"), 0o600)
-		return errors.New("disk full")
-	}
+	// The temporary file is written, the rename does not go through.
+	prevRename := renameFile
+	renameFile = func(string, string) error { return errors.New("disk full") }
 	conns[0].Ref = sso("222222222222")
 	w, _ := SyncOpsAWSConfigs("aws", conns)
-	deps.WriteSSMConfig = prev
+	renameFile = prevRename
 	if w["aaaa1111"] == nil {
 		t.Fatalf("write errors = %v", w)
 	}
@@ -211,10 +204,10 @@ func TestOpsSyncRemovesTheFrontFileOfAMoveThatFailed(t *testing.T) {
 	if w, c := SyncOpsAWSConfigs("aws", conns); w != nil || c != nil {
 		t.Fatal(w, c)
 	}
-	prev := deps.WriteSSMConfig
-	deps.WriteSSMConfig = func(string, session.SSMMeta) error { return errors.New("disk full") }
+	prev := deps.RenderSSMConfig
+	deps.RenderSSMConfig = func(session.SSMMeta) (string, error) { return "", errors.New("render failed") }
 	w, _ := SyncOpsAWSConfigs("aws", conns[1:])
-	deps.WriteSSMConfig = prev
+	deps.RenderSSMConfig = prev
 	if w["bbbb2222"] == nil {
 		t.Fatalf("write errors = %v", w)
 	}

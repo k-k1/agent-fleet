@@ -417,3 +417,25 @@ func TestOpsEntriesDeleteFirstWhenTheFrontFileIsStuck(t *testing.T) {
 		t.Fatalf("left: %+v", s.AWSConns())
 	}
 }
+
+// Turning the AWS write tools off changes nothing in the login file, so the card saves it while
+// the folder cannot be written, as it did before several connections.
+func TestOpsCardTurnsWriteOffWithAReadOnlyFolder(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	on := strings.TrimSuffix(ssoBody("", "111111111111"), "}") + `,"write":true}`
+	serveConn(t, handlePutAWSMCPConn, "PUT", "/connections/aws", on)
+	dir := filepath.Join(home, ".aws", "af-ops")
+	before := readOpsConfig(t, home, "aws")
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	serveConn(t, handlePutAWSMCPConn, "PUT", "/connections/aws", ssoBody("", "111111111111"))
+	if s, _ := secrets.Load(); s.AWS == nil || s.AWS.Write {
+		t.Fatalf("stored: %+v", s.AWS)
+	}
+	if got := readOpsConfig(t, home, "aws"); got != before || !strings.Contains(got, "111111111111") {
+		t.Fatalf("login file = %q, was %q", got, before)
+	}
+}

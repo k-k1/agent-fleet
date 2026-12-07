@@ -100,8 +100,18 @@ func writeOpsRunAWSConfig(tool, connID string, p secrets.AWSProfileRef) (string,
 // publishSSMConfig puts the aws config for m at path in one step: it is written under a
 // temporary name in the same folder and renamed over path, so a reader (aws sso login, a
 // launch) sees the old file or the new one, never an emptied or half-written one, and a failed
-// write leaves the old file whole. A file that already holds the content is left as it is.
+// write leaves the old file whole. A file that already holds the content is left as it is,
+// before anything is created: a save that changes nothing in the file (the AWS write tools
+// turned off) must not depend on the folder being writable, as it did not before.
 func publishSSMConfig(path string, m session.SSMMeta) error {
+	ini, err := renderSSMConfig(m)
+	if err != nil {
+		return err
+	}
+	want := []byte(ini)
+	if have, err := os.ReadFile(path); err == nil && bytes.Equal(have, want) {
+		return nil
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -111,20 +121,19 @@ func publishSSMConfig(path string, m session.SSMMeta) error {
 		return err
 	}
 	tmp := f.Name()
-	_ = f.Close()
 	defer os.Remove(tmp)
-	if err := writeSSMConfig(tmp, m); err != nil {
-		return err
+	_, err = f.Write(want)
+	if cerr := f.Close(); err == nil {
+		err = cerr
 	}
-	want, err := os.ReadFile(tmp)
 	if err != nil {
 		return err
 	}
-	if have, err := os.ReadFile(path); err == nil && bytes.Equal(have, want) {
-		return nil
-	}
-	return os.Rename(tmp, path)
+	return renameFile(tmp, path)
 }
+
+// renameFile is os.Rename; a test makes it fail.
+var renameFile = os.Rename
 
 // OpsAWSConn is one AWS-profile connection as SyncOpsAWSConfigs needs it.
 type OpsAWSConn struct {
