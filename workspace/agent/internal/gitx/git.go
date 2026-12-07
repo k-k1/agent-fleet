@@ -2629,7 +2629,9 @@ func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteErr(w, http.StatusConflict, "delete_failed",
 				"this entry is a link that does not resolve, so it was left as it is: "+err.Error())
 			return
-		case IsLinkedWorktree(real):
+		// The second rule is the one for a repository with no working copy of its own, whose git
+		// directory the first does not match.
+		case IsLinkedWorktree(real) || registeredLinkedWorktree(real):
 			if _, ok := reposEntryOf(real); !ok {
 				httpx.WriteErr(w, http.StatusConflict, "delete_failed",
 					"this entry is a link to a worktree that is not itself an entry of the repositories folder, so it could not be restored from the trash; it was left as it is")
@@ -2653,13 +2655,6 @@ func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 				gitAnswered := false
 				if !svn && !linkOnly { // a link alone goes as the link: no git run inside the gate
 					linked, gitAnswered = linkedWorktreeByGitDir(dir)
-				}
-				if ofWorktree && !linked {
-					// Classified as a worktree a moment ago and not now (git failing, say): taken
-					// for a plain folder it would be removed without its status or tombstone.
-					httpx.WriteErr(w, http.StatusServiceUnavailable, "delete_failed",
-						"could not tell again what this worktree is, so it was left as it is; try again in a moment")
-					return
 				}
 				if linked {
 					parent = WorktreeParent(dir)
@@ -2704,6 +2699,13 @@ func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 							linked, parent = true, filepath.Dir(common)
 						}
 					}
+				}
+				if ofWorktree && !linked {
+					// Classified as a worktree a moment ago and not now (git failing, say): taken
+					// for a plain folder it would be removed without its status or tombstone.
+					httpx.WriteErr(w, http.StatusServiceUnavailable, "delete_failed",
+						"could not tell again what this worktree is, so it was left as it is; try again in a moment")
+					return
 				}
 				end = decideDeleteRepo(w, r, dir, parent, linked, stop)
 			})
