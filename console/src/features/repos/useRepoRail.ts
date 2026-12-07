@@ -120,7 +120,7 @@ export function useRepoRailContext(): RepoRailContext {
       if (!alive) return;
       setConns(d);
       setConnsDone(true);
-      setCachedConns(d); // warm the shared cache so leaves (HandoffModal) render instantly
+      setCachedConns(d); // warm the shared cache so leaves render instantly
     };
     // tenant: a switch between two running workspaces changes neither connTick nor running, and
     // the other tenant's agents are connected differently.

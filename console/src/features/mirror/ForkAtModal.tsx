@@ -1,11 +1,10 @@
 // ForkAtModal — the confirmation dialog for "fork from here" (docs/log/55). It starts a new
 // session from a past user message in the mirror, carrying the context up to that point.
 //
-// This is not a handoff (HandoffModal), and the body says so outright because that is the
-// distinction users get wrong: a handoff has an LLM summarize the conversation for another
-// agent, a fork duplicates the conversation as-is on the same agent. The body also states
-// that the original survives — if a fork looks destructive, nobody presses it in the
-// situation it exists for (right after a wrong turn).
+// This is not a summary, and the body says so outright because that is the distinction users
+// get wrong: a fork duplicates the conversation as-is on the same agent, with no LLM rewriting
+// it. The body also states that the original survives — if a fork looks destructive, nobody
+// presses it in the situation it exists for (right after a wrong turn).
 import { useState } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Icon } from "../../ui/Icon.tsx";

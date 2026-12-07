@@ -214,7 +214,7 @@ The session's **⋯**, right-click, the session tab, and cards in the sessions o
 |---|---|
 | Run | Resume · Re-login and resume (SSM) · Stop (resumable later) · Switch to terminal execution / Switch to managed execution · Open the remote session |
 | Display and names | Generated images (N) · Menu of repository {name} · Copy the ID ({name}) · Rename · Rename the branch (worktree sessions) |
-| Handoff and export | Hand off to another agent… · Move to another agent… · Hand off to a member… · Share… · Export as Markdown (three ways) |
+| Handoff and export | Move to another agent… · Hand off to a member… · Share… · Export as Markdown (three ways) |
 | Working sets | Assign to working sets (sessions that belong to no repository) |
 | Behavior | Lock against deletion / Unlock (allow deletion) · Keep awake (4h) / Stop keeping awake · Stop when this turn ends / Don't stop after this turn · Spend budget… ("Raise budget & resume…" once the budget stopped it) |
 | Cleanup | Archive (remove from the list) · Delete (shell and SSM) · Recreate working copy (worktree)… · Recreate (current conversation goes to the archive) |

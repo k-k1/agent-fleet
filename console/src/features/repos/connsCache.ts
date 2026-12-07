@@ -1,6 +1,6 @@
 // A tiny shared cache of the last successfully-resolved api/connections snapshot. The
 // fetch shells out to each agent's auth check (`claude auth status`, agy's token file, …)
-// and takes ~1.5-2s, so a leaf that fetches on open (e.g. HandoffModal) shows its
+// and takes ~1.5-2s, so a leaf that fetches on open (a target picker) shows its
 // connection-gated agent list "a beat late". The always-mounted repo rail already
 // resolves this via useRepoRailContext; it writes the snapshot here so leaves can render
 // the same list INSTANTLY. Readers subscribe with useSyncExternalStore. Only successful

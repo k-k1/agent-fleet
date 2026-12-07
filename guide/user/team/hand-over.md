@@ -15,7 +15,7 @@ Hand off a session to another member of the same tenant so they can continue the
 > | Option | Behavior |
 > |---|---|
 > | "**Share…**" | Grants read-only access to the conversation without starting a new session ([Share a conversation](share.md)). |
-> | "**Hand off to another agent…**" | Starts a new session with context in **your own** workspace ([Hand off to another session or agent](../sessions/handoff.md)). |
+> | "**Move to another agent…**" | Continues the work in a new session in **your own** workspace and stops the original ([Hand off to another session or agent](../sessions/handoff.md#move-to-another-agent)). |
 > | "**Hand off to a member…**" | This workflow: starts a new session in **the recipient's** workspace. |
 
 ## Prerequisites
@@ -28,7 +28,7 @@ Hand off a session to another member of the same tenant so they can continue the
 
 1. Open the "**Hand off to a member**" dialog from either entry point:
    - "**Hand off to a member…**" in the session's **⋯** menu (pictured in [Stop and resume a session](../sessions/stop-resume.md)). The handoff text starts empty.
-   - "**Hand off to a member**" on a handoff proposal card in the conversation, which pre-fills the card's proposal (generated via "**Hand off to another agent…**" or proposed by the agent).
+   - "**Hand off to a member**" on a handoff proposal card in the conversation, which pre-fills the card's proposal. The card appears only when an agent proposes a handoff itself.
 2. Select the recipient under "**Hand off to**", and enter "**Name for the new session**" and "**Handoff text**".
 3. Click "**Send handoff**".
 

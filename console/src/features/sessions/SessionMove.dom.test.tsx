@@ -96,10 +96,11 @@ describe("the row of a moved source", () => {
 });
 
 describe("the session menu", () => {
-  it("offers the move right after the handoff", async () => {
+  it("offers the move right before the handoff to a member", async () => {
     await renderMenu(src({ alive: true, state: "idle" }));
     const l = labels();
-    expect(l.indexOf(t("srow.move"))).toBe(l.indexOf(t("srow.handoff")) + 1);
+    expect(l).toContain(t("srow.move"));
+    expect(l.indexOf(t("srow.move"))).toBe(l.indexOf(t("srow.handoff_member")) - 1);
   });
 
   it("replaces the resume of a moved source with the target and resume-here-anyway", async () => {

@@ -174,7 +174,7 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
   const agentTagRef = useRef<HTMLButtonElement | null>(null);
   const agentMenuRef = useRef<HTMLDivElement | null>(null);
   // Connection state comes from the shared cache the always-present repository rail keeps
-  // warm, the same way HandoffModal does it. A cold cache is null, meaning "unknown", and the
+  // warm. A cold cache is null, meaning "unknown", and the
   // picker then blocks nothing.
   const chatConns = useSyncExternalStore(subscribeConns, getCachedConns, getCachedConns);
   // The backends the credential policy allows and the member has not switched off (ADR 0138 D10a).

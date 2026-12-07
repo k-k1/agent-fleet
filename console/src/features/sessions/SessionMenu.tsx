@@ -33,7 +33,6 @@ import { useIsMobile } from "../../lib/device.ts";
 import { usePopoutMode } from "../../lib/popoutMode.ts";
 import { useSessionUI } from "./ui.ts";
 import { useSessionListIsCurrent, useSessionsStore } from "./store.ts";
-import { HandoffModal } from "./HandoffModal.tsx";
 import { exportSessionMarkdown } from "./exportMarkdown.ts";
 import { RecreateWorktreeModal } from "./RecreateWorktreeModal.tsx";
 import { recreatableGroup } from "./ArchivedModal.tsx";
@@ -86,7 +85,6 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
   const toast = useToast();
   const tr = useT();
   const menuElRef = useRef<HTMLDivElement>(null);
-  const [handoffOpen, setHandoffOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [memberHandoffOpen, setMemberHandoffOpen] = useState(false);
   const [recreateWtOpen, setRecreateWtOpen] = useState(false);
@@ -385,18 +383,8 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
       id: "keep",
       label: tr("srow.section_keep"),
       items: [
-        // Handoff to another agent — one unified item for every session that has a conversation
-        // (caps.transcript); the target is chosen in the modal, which then calls the operator
-        // assistant directly.
-        caps.transcript &&
-          !dead &&
-          running &&
-          item("handoff", () => {
-            onClose();
-            setHandoffOpen(true);
-          }, <Icon name="git-branch" />, tr("srow.handoff")),
-        // Move to another agent (ADR 0115): beside the handoff, its deterministic sibling. The
-        // same dialog finishes or cancels a pending move and takes a moved source back.
+        // Move to another agent (ADR 0115). The same dialog finishes or cancels a pending move
+        // and takes a moved source back.
         moveShown &&
           !!s.movedTo &&
           item("move-open-target", () => {
@@ -585,7 +573,6 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
           }}
         />
       )}
-      {handoffOpen && <HandoffModal session={s} actions={actions} onClose={() => setHandoffOpen(false)} />}
       {memberHandoffOpen && (
         <HandoffOfferModal
           session={s.name}
