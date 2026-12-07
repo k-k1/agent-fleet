@@ -288,6 +288,14 @@ export const stateInfo = (s: SessionState): StateInfo => {
   }
 };
 
+// needsAttention is "this session waits for a person": stateInfo gives it the question colour and
+// not `limited`, which needs nobody. Read off stateInfo so the work-item board and the session
+// list cannot name one session differently (ADR 0143 decision 2).
+export const needsAttention = (s: SessionState): boolean => {
+  const cls = stateInfo(s).cls.split(" ");
+  return cls.includes("question") && !cls.includes("limited");
+};
+
 // Folds the remaining time until a future instant into "1h20m" / "12m". Past, empty and
 // unparsable values all give "".
 //
