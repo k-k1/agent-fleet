@@ -314,6 +314,9 @@ func TestDevIdPPersonaRefusedForMissingWorkspace(t *testing.T) {
 		if list, _ := st.ListDevIdPPersonas(ctx, "no-such-ws"); len(list) != 0 {
 			t.Errorf("%s: %d orphan personas", name, len(list))
 		}
+		if n := devIdPAuditRows(t, st); n != 0 {
+			t.Errorf("%s: %d audit rows for a persona that was not stored", name, n)
+		}
 	}
 }
 

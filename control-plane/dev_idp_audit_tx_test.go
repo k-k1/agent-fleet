@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -130,5 +131,42 @@ func TestDevIdPRotateIsRefusedWithItsAuditRow(t *testing.T) {
 	}
 	if n := devIdPAuditCount(t, d, "workspace.dev_idp_rotate", ""); n != 0 {
 		t.Errorf("rotate rows = %d, want 0", n)
+	}
+}
+
+// devIdPWriteFailer fails the three audited dev-IdP writes with a fault that is not the audit's.
+type devIdPWriteFailer struct{ store.Store }
+
+var errDevIdPWriteDown = errors.New("dev-idp tables down")
+
+func (devIdPWriteFailer) CreateDevIdPPersonaAudited(context.Context, store.DevIdPPersona, int, store.AuditLog) error {
+	return errDevIdPWriteDown
+}
+
+func (devIdPWriteFailer) DeleteDevIdPPersonaAudited(context.Context, string, string, store.AuditLog) (bool, error) {
+	return false, errDevIdPWriteDown
+}
+
+func (devIdPWriteFailer) ReplaceDevIdPClientAudited(context.Context, store.DevIdPClient, store.AuditLog) error {
+	return errDevIdPWriteDown
+}
+
+// A fault of the change itself is a 500, not "audit unavailable".
+func TestDevIdPChangesAnswer500WhenTheWriteFails(t *testing.T) {
+	t.Parallel()
+	d := newDevIdPTestEnv(t)
+	d.addPersona(t, "admin", "")
+	id := d.personaID(t, "admin")
+	d.mgr.store = devIdPWriteFailer{Store: d.mgr.store}
+	rotate := httptest.NewRecorder()
+	d.mux.ServeHTTP(rotate, httptest.NewRequest(http.MethodPost, "https://af.example.com/api/env/ws-settings/dev-idp/rotate", nil))
+	for what, rec := range map[string]*httptest.ResponseRecorder{
+		"add":    d.personaReq(t, http.MethodPost, personaAPI, `{"handle":"viewer"}`),
+		"remove": d.personaReq(t, http.MethodDelete, personaAPI+"/"+id, ""),
+		"rotate": rotate,
+	} {
+		if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), errCodeAuditUnavailable) {
+			t.Errorf("%s with the write down = %d %s, want 500 and not %s", what, rec.Code, rec.Body, errCodeAuditUnavailable)
+		}
 	}
 }

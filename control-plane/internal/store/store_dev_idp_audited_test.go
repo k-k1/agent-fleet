@@ -111,8 +111,18 @@ func TestReplaceDevIdPClientAuditedIsAtomic(t *testing.T) {
 		if !ok || got.ClientID != "afdev-a" || got.SecretEnc != "s1" {
 			t.Errorf("%s: the registration moved to %+v although its audit row was refused", name, got)
 		}
+		// A fault in the registration itself (another workspace already holds the client id)
+		// rolls the audit row back and is not reported as an audit fault.
+		other := homeOpWorkspace(t, st)
+		taken := DevIdPClient{WorkspaceID: other.ID, MembershipID: other.MembershipID, ClientID: "afdev-a", SecretEnc: "s3", CreatedAt: 1}
+		if err := st.ReplaceDevIdPClientAudited(ctx, taken, devIdPTestAudit()); err == nil || errors.Is(err, ErrAuditWrite) {
+			t.Fatalf("%s: a refused registration = %v, want a non-audit failure", name, err)
+		}
+		if _, ok, _ := st.GetDevIdPClient(ctx, other.ID); ok {
+			t.Errorf("%s: the refused registration was stored", name)
+		}
 		if n := devIdPAuditRows(t, st); n != 1 {
-			t.Errorf("%s: audit rows = %d, want 1", name, n)
+			t.Errorf("%s: audit rows = %d, want 1 (refused writes record nothing)", name, n)
 		}
 	}
 }
