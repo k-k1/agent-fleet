@@ -161,7 +161,12 @@ function contentFromFlat(p: any): PaneContent {
     }
     case "sessions": {
       const collapsed = collapsedNames(p.collapsed);
-      return { kind: "sessions", showStopped: p.showStopped === true, ...(collapsed.length ? { collapsed } : {}) };
+      return {
+        kind: "sessions",
+        showStopped: p.showStopped === true,
+        ...(collapsed.length ? { collapsed } : {}),
+        ...(p.byLane === true ? { byLane: true } : {}),
+      };
     }
     case "home":
       return { kind: "home" };

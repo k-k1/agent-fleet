@@ -48,8 +48,9 @@ export type PaneContent =
    *  is the pane's own toggle — part of the content so it survives a reload and a tab
    *  switch, which unmount the view. `collapsed` is the same thing for the family folds:
    *  the NAMES of the parents whose descendants are folded away. Optional so a layout
-   *  written before the fold existed stays valid. */
-  | { kind: "sessions"; showStopped: boolean; collapsed?: string[] }
+   *  written before the fold existed stays valid. `byLane` groups the work-item board's lanes
+   *  (ADR 0143 decision 8) instead of repositories; absent means by repository. */
+  | { kind: "sessions"; showStopped: boolean; collapsed?: string[]; byLane?: boolean }
   /** Taking a model in for an inference engine (ADR 0072 follow-up). A PANE and not a dialog:
    *  the download it starts runs for minutes, and the question this screen exists to answer is
    *  "can somebody use the model now" — which is one enable press AFTER that download. A modal

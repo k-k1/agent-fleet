@@ -173,7 +173,20 @@ afterEach(() => {
   host.remove();
 });
 
+const { useTenantStore } = await import("../../core/store/tenant.ts");
+
 describe("WorkItemsSection", () => {
+  it("reads the inbox again on a sign-in as another member", async () => {
+    workItemList.mockResolvedValue({ items: [item()], queries: [query], sessions: [], fetchedAt: "", running: true });
+    await render();
+    workItemList.mockClear();
+    await act(async () => {
+      useTenantStore.setState((s) => ({ identityRev: s.identityRev + 1 }));
+    });
+    expect(workItemList).toHaveBeenCalledTimes(1);
+    expect(useWorkItemStore.getState().loaded).toBe(true);
+  });
+
   // #2779: the first load seeds the baseline (nothing marked); a later move past it marks the row,
   // says "comments" only when the count grew, and opening the detail clears it.
   it("marks a row that moved since it was last seen, and clears it on open", async () => {

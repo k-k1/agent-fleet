@@ -855,6 +855,7 @@ function PopulatedPane({
           paneId={pane.id}
           showStopped={pane.content.showStopped}
           collapsed={pane.content.collapsed ?? EMPTY_COLLAPSED}
+          byLane={pane.content.byLane}
           headerActions={tabHeaderActions}
         />
       )}
