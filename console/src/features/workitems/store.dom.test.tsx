@@ -181,6 +181,28 @@ describe("work item store across a tenant switch", () => {
     expect(shown()).toBe("b-cache");
   });
 
+  it("drops the rows on a sign-in as another member in the same tenant", async () => {
+    workItemList.mockResolvedValue(body("a-cache"));
+    await state().refresh();
+    useTenantStore.setState((s) => ({ identityRev: s.identityRev + 1 }));
+    expect(state().payload).toBeNull();
+  });
+
+  it("does not let a one-shot load from before the switch clear the one after it", async () => {
+    const old = deferred();
+    const next = deferred();
+    workItemList.mockImplementationOnce(() => old.promise).mockImplementationOnce(() => next.promise);
+    const first = ensureWorkItems();
+    useTenantStore.setState({ tenant: "b" });
+    const second = ensureWorkItems();
+    old.resolve(body("a-late"));
+    await first;
+    expect(ensureWorkItems()).toBe(second);
+    next.resolve(body("b-cache"));
+    await second;
+    expect(shown()).toBe("b-cache");
+  });
+
   it("keeps the rows when the tenant stays", async () => {
     workItemList.mockResolvedValue(body("a-cache"));
     await state().refresh();

@@ -76,7 +76,7 @@ A card is in the first of these lanes that fits it. The screen lists **Done** la
 
 | Lane | The card is here when |
 |---|---|
-| **Done** | No pull request is open, and the tracker says the ticket is done or a pull request is merged. A merged pull request does not close a ticket while one of its sessions is running or holds an unanswered question. |
+| **Done** | No pull request is open, and the tracker says the ticket is done or a pull request is merged. A merged pull request does not close a ticket while a driving session is running, or is stopped with a question that resuming it can still answer; the tracker's done does, and a pull request's own card is done once it is merged. |
 | **Needs you** | A session working on it waits for you, or an open pull request has failed CI, requested changes or a conflict. |
 | **Ready to merge** | It has an open pull request, and every open one is ready to merge. |
 | **In review** | An open pull request is not a draft. |

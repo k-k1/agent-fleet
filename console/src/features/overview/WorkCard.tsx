@@ -161,7 +161,8 @@ const newPaneClick = (e: MouseEvent) => e.ctrlKey || e.metaKey || e.button === 1
 /** A driving session: the grid card's state chip, menu and click, on one line. */
 function BoardSession({ s, beside, running, actions }: Opening & { s: Session; actions: SessionActions }) {
   const tr = useT();
-  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
+  // "button" is read at every placement: the card may move to another lane under an open menu.
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | "button" | null>(null);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
   const st = stateInfo(s);
   const inert = !s.alive && s.resumable === false && !agentOf(s.kind).caps.transcript;
@@ -210,10 +211,7 @@ function BoardSession({ s, beside, running, actions }: Opening & { s: Session; a
         title={tr("srow.menu")}
         aria-label={tr("srow.menu")}
         ref={menuBtnRef}
-        onClick={() => {
-          const a = menuBtnRef.current?.getBoundingClientRect();
-          setMenuAt((m) => (m || !a ? null : { x: a.left, y: a.bottom + 2 }));
-        }}
+        onClick={() => setMenuAt((m) => (m ? null : "button"))}
       >
         <Icon name="ellipsis" />
       </button>
@@ -223,7 +221,12 @@ function BoardSession({ s, beside, running, actions }: Opening & { s: Session; a
         running={running}
         open={menuAt !== null}
         place={(el) => {
-          if (menuAt) placeFixed(el, menuAt.x, menuAt.y);
+          if (menuAt === "button") {
+            const a = menuBtnRef.current?.getBoundingClientRect();
+            if (a) placeFixed(el, a.right - el.offsetWidth, a.bottom + 2);
+          } else if (menuAt) {
+            placeFixed(el, menuAt.x, menuAt.y);
+          }
         }}
         keepOpenRefs={[menuBtnRef]}
         onClose={() => setMenuAt(null)}

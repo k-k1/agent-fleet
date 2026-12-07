@@ -90,7 +90,9 @@ export function SessionsOverview({ paneId, showStopped, collapsed, byLane = fals
   );
   // The inbox is loaded here for the same reason the repositories are: the rail that normally
   // keeps it fresh is not there in a popped-out tab.
+  // identityRev: a sign-in as another member drops the inbox too, so it is read again.
   const tenant = useTenantStore((s) => s.tenant);
+  const identityRev = useTenantStore((s) => s.identityRev);
   const items = useWorkItemStore((s) => s.payload?.items);
   const inboxFailed = useWorkItemStore((s) => !!s.loadErr);
   const inboxLoaded = useWorkItemStore((s) => s.loaded);
@@ -99,7 +101,7 @@ export function SessionsOverview({ paneId, showStopped, collapsed, byLane = fals
   // with a Start button. A list left over from before a tenant switch is not an answer.
   const listCurrent = useSessionListIsCurrent();
   const ready = sessionsLoaded && listCurrent && (inboxLoaded || inboxFailed);
-  useEffect(() => (byLane ? startWorkItemPolling() : undefined), [byLane, tenant]);
+  useEffect(() => (byLane ? startWorkItemPolling() : undefined), [byLane, tenant, identityRev]);
 
   const loading = byLane && !ready;
   const lanes = byLane && ready ? laneGroups(sessions, items ?? [], { set: wset, repos, showStopped }) : [];

@@ -226,6 +226,7 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
   const tr = useT();
   const toast = useToast();
   const tenant = useTenantStore((s) => s.tenant);
+  const identityRev = useTenantStore((s) => s.identityRev);
   const payload = useWorkItemStore((s) => s.payload);
   const loaded = useWorkItemStore((s) => s.loaded);
   const loadErr = useWorkItemStore((s) => s.loadErr);
@@ -246,7 +247,7 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
   // for a needle the user has already typed over or cleared.
   const searchGen = useRef(0);
   const filterInput = useRef<HTMLInputElement>(null);
-  useEffect(() => startWorkItemPolling(), [tenant]);
+  useEffect(() => startWorkItemPolling(), [tenant, identityRev]);
 
   // Sort first, then dedupe to one row per ticket (docs/log/80 §80.20). Deduping after the sort
   // is what makes the surviving row the one that heads the shelf: still open and most recent.

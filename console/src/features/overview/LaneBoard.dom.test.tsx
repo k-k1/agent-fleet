@@ -26,6 +26,7 @@ const { useReposStore } = await import("../repos/store.ts");
 const { useWorkItemStore } = await import("../workitems/store.ts");
 const { useWorkItemModal } = await import("../workitems/modal.ts");
 const { useLayoutStore } = await import("../../layout/store.ts");
+const { useTenantStore } = await import("../../core/store/tenant.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
 const { PaneHoverProvider } = await import("../../lib/panehover.tsx");
@@ -189,17 +190,34 @@ describe("the overview grouped by lane", () => {
     expect(host.querySelector(".ovw-note")?.textContent).toContain(t("wi.load_failed"));
   });
 
-  it("keeps a card mounted, with its open menu, when it changes lane", async () => {
+  it("drops the lanes and reads the inbox again on a sign-in as another member", async () => {
+    await render([sess("a")], [row("o/r#1")]);
+    startWorkItemPolling.mockClear();
+    await act(async () => {
+      useTenantStore.setState((s) => ({ identityRev: s.identityRev + 1 }));
+    });
+    expect(lanes()).toEqual([]);
+    expect(host.textContent).toContain(t("common.loading"));
+    expect(startWorkItemPolling).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a card mounted, with its open menu following the button, when it changes lane", async () => {
     await render([sess("a", [link("o/r#1")])], [row("o/r#1"), row("o/r#2")]);
     const card = cards()[0];
-    await click(card.querySelector(`[title="${t("srow.menu")}"]`)!);
+    const button = card.querySelector<HTMLElement>(`[title="${t("srow.menu")}"]`)!;
+    let bottom = 300;
+    button.getBoundingClientRect = () => ({ left: 100, right: 120, top: bottom - 20, bottom, width: 20, height: 20 }) as DOMRect;
+    await click(button);
+    const menu = () => document.querySelector<HTMLElement>(".ui-menu")!;
+    expect(menu().style.top).toBe("302px");
+    bottom = 40;
     expect(lanes()).toEqual([t("ovw.board.lane.in_progress"), t("ovw.board.lane.todo")]);
     await act(async () => {
       useSessionsStore.setState({ sessions: [sess("a", [link("o/r#1"), readyPR("o/r#5")])] });
     });
     expect(lanes()).toEqual([t("ovw.board.lane.ready"), t("ovw.board.lane.todo")]);
     expect(cards()[0]).toBe(card);
-    expect(document.querySelector(".ui-menu")).not.toBeNull();
+    expect(menu().style.top).toBe("42px");
   });
 
   it("opens the session menu by right-click and by the Menu key, and leaves the menu's own events alone", async () => {
