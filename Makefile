@@ -46,6 +46,11 @@ PYTHON ?= python3
 # path .github/actions/install-gitleaks writes.
 GITLEAKS ?= gitleaks
 
+# Recipes `cd` into modules, so a GO= given as a relative path is made absolute.
+ifneq ($(findstring /,$(GO)),)
+override GO := $(abspath $(GO))
+endif
+
 # The repository's own scripts (vet-build-tags.sh, scan-forbidden.sh, memoryx-shard-smoke.sh)
 # call `go` by name, so a GO= that names a path has to reach them through PATH too.
 GO_BIN := $(shell command -v $(GO) 2>/dev/null)
@@ -62,7 +67,10 @@ endif
 # ---------------------------------------------------------------------------
 GO_MODULES := control-plane workspace/agent memengine deploy/release/scan scripts/model-id-lint e2e
 MODULES ?= $(GO_MODULES)
-# A mistyped module would leave the filtered loops below empty, and so green.
+# A mistyped or empty list would leave the loops below with nothing to do, and so green.
+ifeq ($(strip $(MODULES)),)
+$(error MODULES is empty)
+endif
 ifneq ($(filter-out $(GO_MODULES),$(MODULES)),)
 $(error unknown MODULES: $(filter-out $(GO_MODULES),$(MODULES)))
 endif
@@ -123,12 +131,17 @@ endef
 require_listed = $(if $(filter-out $(1) $(3),$(wildcard $(2))),$(error $@: not listed in the Makefile: $(filter-out $(1) $(3),$(wildcard $(2))))) \
 	for f in $(1); do [ -f "$$f" ] || { echo "$@: listed but missing: $$f" >&2; exit 1; }; done
 
-# $(1) a node_modules directory. True when what npm recorded as installed there matches this
-# checkout's lockfile; platform-specific optional packages may be absent.
-tree_matches = node -e 'const [l, h] = process.argv.slice(1).map((f) => require(require("path").resolve(f)).packages); \
-	const bad = Object.keys(h).some((k) => !l[k] || l[k].version !== h[k].version) || \
+# $(1) a node_modules directory. True when npm's record of that tree agrees with this
+# checkout's lockfile (version and integrity) and the recorded packages are on disk;
+# platform-specific optional packages may be absent.
+tree_matches = node -e 'const fs = require("fs"), path = require("path"); \
+	const [lock, tree] = process.argv.slice(1); \
+	const read = (f) => JSON.parse(fs.readFileSync(f, "utf8")).packages; \
+	const l = read(lock), h = read(path.join(tree, ".package-lock.json")); \
+	const bad = Object.keys(h).some((k) => !l[k] || l[k].version !== h[k].version || l[k].integrity !== h[k].integrity || \
+	    !fs.existsSync(path.join(tree, "..", k, "package.json"))) || \
 	  Object.keys(l).some((k) => k && !l[k].optional && !h[k]); \
-	process.exit(bad ? 1 : 0)' $(CONSOLE)/package-lock.json $(1)/.package-lock.json 2>/dev/null
+	process.exit(bad ? 1 : 0)' $(CONSOLE)/package-lock.json $(1) 2>/dev/null
 
 # One console npm script. The working directory is not optional: from the repository root
 # npx fetches a different vitest and vite.config.js stays inert, so the DOM tests fail
@@ -292,10 +305,16 @@ console-deps: ## Make console/node_modules match the lockfile (share the parent 
 	@$(call require,$(NPM),install Node 22 or point NPM= at it)
 	nm=$(CONSOLE)/node_modules
 	shared=$(PARENT_CONSOLE)/node_modules
-	if $(call tree_matches,$$nm); then echo "$$nm: matches the lockfile"; exit 0; fi
+	# Sharing also needs identical lockfiles (AGENTS.md).
+	shareable() { cmp -s $(CONSOLE)/package-lock.json $(PARENT_CONSOLE)/package-lock.json && $(call tree_matches,"$$shared"); }
+	if [ -L $$nm ] && [ "$$(readlink $$nm)" = "$$shared" ]; then
+	  if shareable; then echo "$$nm: shared from $(PARENT_CONSOLE)"; exit 0; fi
+	elif $(call tree_matches,$$nm); then
+	  echo "$$nm: matches the lockfile"; exit 0
+	fi
 	# A link here is stale or dangling. -f without a trailing slash removes only the link.
 	if [ -L $$nm ]; then rm -f $$nm; fi
-	if [ ! -e $$nm ] && $(call tree_matches,$$shared); then
+	if [ ! -e $$nm ] && shareable; then
 	  ln -s "$$shared" $$nm
 	  echo "$$nm: shared from $(PARENT_CONSOLE)"
 	else
