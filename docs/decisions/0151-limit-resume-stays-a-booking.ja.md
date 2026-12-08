@@ -4,9 +4,9 @@
 
 - Status: **accepted**（2026-12-08）: 現行の仕組みを維持する。再開を watch エンジンや Agent へ移す案は **不採用**。
   コードについての事実は 2026-12-08 に `09f55ea0e` を読んだもので、稼働中の配備では再現していない。
-- Related: [0133](0133-external-watch-engine.md)（watch エンジンと起床専用の予約） /
-  [0021](0021-scheduled-execution.md)（スケジューラと、利用上限の予約についての 2026-11-26・2026-12-03 の追記） /
-  [0030](0030-turn-abort-auto-resume.md)（中断されたターンの再開）
+- Related: [0133](0133-external-watch-engine.ja.md)（watch エンジンと起床専用の予約） /
+  [0021](0021-scheduled-execution.ja.md)（スケジューラと、利用上限の予約についての 2026-11-26・2026-12-03 の追記） /
+  [0030](0030-turn-abort-auto-resume.ja.md)（中断されたターンの再開）
 
 ## 背景
 
