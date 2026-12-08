@@ -9,6 +9,7 @@ import type { ApiError } from "../../core/api/client.ts";
 import { t } from "../../lib/i18n/index.ts";
 import { fmtDateTime } from "../../lib/intl.ts";
 import { normalizeHex } from "./labelColor.ts";
+import { workItemPageURL } from "./pageUrl.ts";
 
 /** How each provider is written for a person. */
 export const PROVIDER_NAMES: Record<string, string> = { github: "GitHub", bitbucket: "Bitbucket", jira: "Jira" };
@@ -144,15 +145,18 @@ function readLabelColors(v: unknown): Record<string, string> {
  * that makes the rail survive the next one (including an older CP still sending null). */
 function normalizeItem(raw: unknown): WorkItem {
   const r = (raw || {}) as Partial<WorkItem> & Record<string, unknown>;
+  const provider = str(r.provider);
+  const key = str(r.key);
   return {
     id: str(r.id),
     queryId: str(r.queryId),
-    provider: str(r.provider),
+    provider,
     kind: str(r.kind),
-    key: str(r.key),
+    key,
     title: str(r.title),
     state: str(r.state),
-    url: str(r.url),
+    // "" = no link anywhere: the URL is not this item's page (pageUrl.ts).
+    url: workItemPageURL(provider, key, str(r.url)),
     assignee: str(r.assignee),
     type: str(r.type),
     labels: Array.isArray(r.labels) ? r.labels.filter((l): l is string => typeof l === "string") : [],
@@ -300,7 +304,7 @@ export function readWorkItemDetail(res: unknown): { detail: WorkItemDetail | nul
       kind: str(d.kind) || "pr",
       title: str(d.title),
       state: str(d.state),
-      url: str(d.url),
+      url: workItemPageURL(str(d.provider), str(d.key), str(d.url)),
       author: str(d.author),
       assignee: str(d.assignee),
       type: str(d.type),
@@ -891,7 +895,7 @@ export function promptForItem(item: WorkItem, body?: string, reviewBranch?: stri
   const lines = [
     // A ticket opened from a link in the mirror may have no cached title (#1659).
     item.title ? t("wi.prompt_target", { key: item.key, title: item.title }) : t("wi.prompt_target_key", { key: item.key }),
-    t("wi.prompt_url", { url: item.url }),
+    ...(item.url ? [t("wi.prompt_url", { url: item.url })] : []),
     "",
     readLine(item),
   ];

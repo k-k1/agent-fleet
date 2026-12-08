@@ -21,6 +21,8 @@ vi.mock("../sessions/useSessionActions.tsx", () => ({
 }));
 
 const { ScheduleDetailModal } = await import("./ScheduleDetailModal.tsx");
+const { SessionModals } = await import("../sessions/SessionModals.tsx");
+const { useSessionUI } = await import("../sessions/ui.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { useSessionsStore } = await import("../sessions/store.ts");
@@ -43,6 +45,9 @@ beforeEach(async () => {
   await act(async () => {
     root.render(
       <ToastProvider>
+        {/* The app-level host of the menu's dialogs, put ahead of the detail in the tree: the Share
+            dialog must still be the one Back closes first. */}
+        <SessionModals />
         <ScheduleDetailModal
           s={{ id: "sch_1", spec_kind: "cron", spec: "0 9 * * *", prompt: "hi", enabled: true, agent_kind: "codex", spec_label: "Original", session_mode: "reuse", reuse_target: pinned } as never}
           onClose={onClose}
@@ -55,6 +60,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  useSessionUI.getState().dismiss("share");
   act(() => root.unmount());
   host.remove();
 });

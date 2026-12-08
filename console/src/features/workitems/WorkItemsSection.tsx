@@ -207,17 +207,19 @@ const WorkItemRow = memo(function WorkItemRow({ item, started, startedName, unif
         </button>
       )}
       {/* Going straight to the tracker stays on the row: it is the lightest action there is
-          and does not go through af at all. */}
-      <a
-        className="wi-link"
-        href={item.url}
-        target="_blank"
-        rel="noreferrer noopener"
-        title={tr("wi.open_external")}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <Icon name="link-external" />
-      </a>
+          and does not go through af at all. No URL: it was not this item's page. */}
+      {item.url && (
+        <a
+          className="wi-link"
+          href={item.url}
+          target="_blank"
+          rel="noreferrer noopener"
+          title={tr("wi.open_external")}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <Icon name="link-external" />
+        </a>
+      )}
     </div>
   );
 });

@@ -105,6 +105,7 @@ import {
   type HandLinkRole,
   type LinkChoice,
 } from "./read.ts";
+import { workItemPageURL } from "./pageUrl.ts";
 import { JiraWorkTypeIcon } from "./JiraWorkTypeIcon.tsx";
 import { WorkItemStateIcon } from "./WorkItemStateIcon.tsx";
 
@@ -387,6 +388,10 @@ export function WorkItemDetailModal({
   // A pull request's panel is a place to decide whether to pick the review up, so the live read
   // leads and the cached row is the fallback — never the other way round.
   const view = live.detail || item;
+  // The tracker page to link. The live read answers with the key it was asked for and the page
+  // GitHub now serves, so a transferred or renamed repository's answer is not that key's page; the
+  // cached row's own page still is, and GitHub redirects it.
+  const pageUrl = view.url || workItemPageURL(item.provider, item.key, item.url);
   // A GitHub number names an issue or a pull request alike, and a stand-in cannot tell which —
   // until the live read has answered, after which the answer decides the kind (and with it the
   // review launch flow), exactly as for a cached row.
@@ -887,8 +892,8 @@ export function WorkItemDetailModal({
         {/* The body is not shown here, so where to go and read it always is (same reason as
             §80.9). A pull request carries the same link as the footer's main button, so it is
             not repeated here. */}
-        {!neutral && !isPR && view.url && (
-          <a className="wi-dlink" href={view.url} target="_blank" rel="noreferrer noopener">
+        {!neutral && !isPR && pageUrl && (
+          <a className="wi-dlink" href={pageUrl} target="_blank" rel="noreferrer noopener">
             <Icon name="link-external" />
             {tr("wi.open_external")}
           </a>
@@ -1090,11 +1095,15 @@ export function WorkItemDetailModal({
         ) : isPR ? (
           // The main act for a pull request is going and reading it where it lives. af holds no
           // diff, no review thread and no comment text, so anything more here would be a worse
-          // copy of the provider's own page (§80.1).
-          <a className="ui-btn ui-btn-primary wi-dopen" href={view.url} target="_blank" rel="noreferrer noopener">
-            <Icon name="link-external" />
-            {tr("wi.open_provider", { name: providerName })}
-          </a>
+          // copy of the provider's own page (§80.1). No URL: what arrived was not its page.
+          pageUrl ? (
+            <a className="ui-btn ui-btn-primary wi-dopen" href={pageUrl} target="_blank" rel="noreferrer noopener">
+              <Icon name="link-external" />
+              {tr("wi.open_provider", { name: providerName })}
+            </a>
+          ) : (
+            <Button disabled>{tr("wi.open_provider", { name: providerName })}</Button>
+          )
         ) : (
           <Button onClick={go} disabled={bases.length > 0 && !baseRepo}>
             {tr("wi.start")}
@@ -1103,7 +1112,7 @@ export function WorkItemDetailModal({
       </footer>
       {addRun && (
         <AddToAutoRunDialog
-          reference={{ provider: item.provider, key: item.key, url: view.url || item.url }}
+          reference={{ provider: item.provider, key: item.key, url: pageUrl }}
           repos={repos}
           defaultRepo={defaultRepo}
           onClose={() => setAddRun(false)}

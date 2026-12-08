@@ -21,6 +21,10 @@ vi.mock("../sharing/HandoffOfferModal.tsx", () => ({
 }));
 
 const { SessionMenu } = await import("./SessionMenu.tsx");
+const { SessionModals } = await import("./SessionModals.tsx");
+const { useSessionUI } = await import("./ui.ts");
+const { setTenant, setUser } = await import("../../core/api/client.ts");
+const { useTenantStore } = await import("../../core/store/tenant.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 type Session = import("../../types/session.ts").Session;
 type SessionActions = import("./useSessionActions.tsx").SessionActions;
@@ -35,6 +39,7 @@ const render = async (s: Session, running = true) => {
   await act(async () => {
     root.render(
       <ToastProvider>
+        <SessionModals />
         <SessionMenu s={s} actions={actions} running={running} open place={() => {}} onClose={() => {}} />
       </ToastProvider>,
     );
@@ -43,12 +48,16 @@ const render = async (s: Session, running = true) => {
 const row = () => [...document.querySelectorAll<HTMLButtonElement>(".sess-menu .ui-menu-item")].find((b) => /Hand off to a member/.test(b.textContent!));
 
 beforeEach(() => {
+  useSessionUI.getState().dismiss("memberHandoff");
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
 });
 afterEach(() => {
+  setTenant(null);
+  setUser(null);
+  useTenantStore.setState({ tenant: "" });
   act(() => root.unmount());
   host.remove();
   document.body.innerHTML = "";
@@ -61,6 +70,25 @@ describe("SessionMenu — hand off to a member", () => {
     expect(b).toBeTruthy();
     await act(async () => b!.click());
     expect(document.querySelector("[data-testid=offer-modal]")!.textContent).toBe("sk7f3q9||");
+  });
+
+  // The dialog is the app's, not the row's, so a row that goes with the previous tenant's list no
+  // longer takes it along: it must not stay open over another workspace's sessions.
+  // Each change moves only what the app moves: a tenant switch sets the tenant, a sign-in as
+  // another member bumps identityRev.
+  it.each([
+    ["a tenant switch", () => (setTenant("other"), useTenantStore.setState({ tenant: "other" }))],
+    ["a sign-in as another member", () => (setUser("someone-else"), useTenantStore.setState((st) => ({ identityRev: st.identityRev + 1 })))],
+  ])("closes on %s", async (_name, change) => {
+    setTenant("t1");
+    setUser("u1");
+    useTenantStore.setState({ tenant: "t1" });
+    await render(base());
+    await act(async () => row()!.click());
+    expect(document.querySelector("[data-testid=offer-modal]")).not.toBeNull();
+    await act(async () => void change());
+    expect(document.querySelector("[data-testid=offer-modal]")).toBeNull();
+    expect(useSessionUI.getState().memberHandoff).toBeNull();
   });
 
   it("is absent for a kind with no transcript (shell)", async () => {
