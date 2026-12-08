@@ -393,6 +393,17 @@ describe("WorkItemsSection", () => {
     expect(host.querySelector(".wi-row")?.getAttribute("role")).toBe("button");
   });
 
+  it("links neither the row nor the panel to a URL that is not the item's page", async () => {
+    useReposStore.setState({ repos: [{ name: "web", path: "/home/dev/repos/web" }] });
+    workItemList.mockResolvedValue({ items: [item({ url: "https://evil.example/acme/web/issues/45" })], queries: [query], sessions: [], fetchedAt: "", running: true });
+    await render();
+    expect(host.querySelectorAll(".wi-link").length).toBe(0);
+    await openRow();
+    expect(document.querySelector(".wi-dmodal")).not.toBeNull();
+    expect(document.querySelector(".wi-dmodal a[href*='evil']")).toBeNull();
+    expect(document.querySelector(".wi-dlink")).toBeNull();
+  });
+
   it("opens the detail modal on a row press, listing exactly what the CP holds and fetching no body", async () => {
     useReposStore.setState({ repos: [{ name: "web", path: "/home/dev/repos/web" }] });
     workItemList.mockResolvedValue({ items: [item()], queries: [query], sessions: [], fetchedAt: "", running: true });
@@ -644,6 +655,7 @@ describe("WorkItemsSection", () => {
         queryId: "q1",
         provider: "jira",
         key: `G3M-${100 + i}`,
+        url: `https://x.atlassian.net/browse/G3M-${100 + i}`,
         title: `課題 ${i}`,
         assignee: "Rin Aoyagi",
         repo: "",

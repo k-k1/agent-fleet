@@ -1090,11 +1090,15 @@ export function WorkItemDetailModal({
         ) : isPR ? (
           // The main act for a pull request is going and reading it where it lives. af holds no
           // diff, no review thread and no comment text, so anything more here would be a worse
-          // copy of the provider's own page (§80.1).
-          <a className="ui-btn ui-btn-primary wi-dopen" href={view.url} target="_blank" rel="noreferrer noopener">
-            <Icon name="link-external" />
-            {tr("wi.open_provider", { name: providerName })}
-          </a>
+          // copy of the provider's own page (§80.1). No URL: what arrived was not its page.
+          view.url ? (
+            <a className="ui-btn ui-btn-primary wi-dopen" href={view.url} target="_blank" rel="noreferrer noopener">
+              <Icon name="link-external" />
+              {tr("wi.open_provider", { name: providerName })}
+            </a>
+          ) : (
+            <Button disabled>{tr("wi.open_provider", { name: providerName })}</Button>
+          )
         ) : (
           <Button onClick={go} disabled={bases.length > 0 && !baseRepo}>
             {tr("wi.start")}

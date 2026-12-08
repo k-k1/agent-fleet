@@ -4,8 +4,9 @@
 // store (per-row rename / branch-rename / SSM resume / archive browser). Session
 // CREATION lives in the start hub (repos/StartHost) since Ph3 retired the
 // NewSessionModal.
+import { useEffect } from "react";
 import { useSessionsStore } from "./store.ts";
-import { useSessionUI } from "./ui.ts";
+import { MENU_DIALOGS, useSessionUI, type Owned } from "./ui.ts";
 import { useReposStore } from "../repos/store.ts";
 import { useFilesStore } from "../files/store.ts";
 import { displayName } from "../../lib/sessionview.ts";
@@ -19,6 +20,11 @@ import { BranchRenameModal } from "./BranchRenameModal.tsx";
 import { SpendBudgetModal } from "./SpendBudgetModal.tsx";
 import { MoveSessionModal } from "./MoveSessionModal.tsx";
 import { ArchiveStoppedHost } from "../active/ArchiveStoppedDialog.tsx";
+import { RecreateWorktreeModal } from "./RecreateWorktreeModal.tsx";
+import { ShareCreateModal } from "../sharing/ShareCreateModal.tsx";
+import { HandoffOfferModal } from "../sharing/HandoffOfferModal.tsx";
+import { spacesOwner } from "../spaces/store.ts";
+import { useTenantStore } from "../../core/store/tenant.ts";
 
 export function SessionModals() {
   const refreshSessions = useSessionsStore((s) => s.refresh);
@@ -34,6 +40,25 @@ export function SessionModals() {
   const move = useSessionUI((s) => s.move);
   const moveFromLimit = useSessionUI((s) => s.moveFromLimit);
   const close = useSessionUI((s) => s.close);
+  const dismiss = useSessionUI((s) => s.dismiss);
+  // The menu's dialogs act on a session of the workspace they were opened in: another tenant or
+  // member has no such session, so they are not drawn there and go when the owner changes. The
+  // subscription is what re-renders this host on that change.
+  const identity = useTenantStore((s) => s.tenant + "\n" + s.identityRev);
+  const owner = spacesOwner();
+  const here = <T,>(d: Owned<T> | null): Owned<T> | null => (d && d.owner === owner ? d : null);
+  const shareAny = useSessionUI((s) => s.share);
+  const handoffAny = useSessionUI((s) => s.memberHandoff);
+  const recreateAny = useSessionUI((s) => s.recreateWorktree);
+  const loginAny = useSessionUI((s) => s.ssmLogin);
+  const share = here(shareAny);
+  const memberHandoff = here(handoffAny);
+  const recreateWorktree = here(recreateAny);
+  const ssmLogin = here(loginAny);
+  useEffect(() => {
+    const ui = useSessionUI.getState();
+    for (const which of MENU_DIALOGS) if (ui[which] && ui[which].owner !== owner) dismiss(which);
+  }, [identity, owner, dismiss, shareAny, handoffAny, recreateAny, loginAny]);
 
   return (
     <>
@@ -59,6 +84,39 @@ export function SessionModals() {
           }}
         />
       )}
+      {ssmLogin && (
+        <SsmLoginModal
+          name={ssmLogin.name}
+          onReady={(name) => {
+            dismiss("ssmLogin");
+            void refreshSessions();
+            openSessionTerminal(name);
+          }}
+          onCancel={() => {
+            dismiss("ssmLogin");
+            void refreshSessions();
+          }}
+        />
+      )}
+      {memberHandoff && (
+        <HandoffOfferModal
+          session={memberHandoff.name}
+          initialTitle={memberHandoff.title}
+          initialPrompt=""
+          onClose={() => dismiss("memberHandoff")}
+        />
+      )}
+      {recreateWorktree && (
+        // The session is still on the active list, so there is nothing to restore: the modal
+        // closes once the folder exists, and the next list refresh makes the row resumable.
+        <RecreateWorktreeModal
+          dir={recreateWorktree.dir}
+          sessions={[]}
+          onClose={() => dismiss("recreateWorktree")}
+          onChanged={() => void refreshSessions()}
+        />
+      )}
+      {share && <ShareCreateModal initialTarget={`session:${share.name}`} onClose={() => dismiss("share")} />}
       {archivedOpen && (
         <ArchivedModal
           dir={archivedDir}

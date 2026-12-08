@@ -107,9 +107,13 @@ export function WorkItemReportModal({ item, sessions, sessionRef, onClose }: Pro
             pressing post. */}
         <div className="wi-rtarget">
           <span className="wi-rlabel">{tr("wi.report_to")}</span>
-          <a href={item.url} target="_blank" rel="noreferrer noopener">
-            {reportTarget(item)}
-          </a>
+          {item.url ? (
+            <a href={item.url} target="_blank" rel="noreferrer noopener">
+              {reportTarget(item)}
+            </a>
+          ) : (
+            <span>{reportTarget(item)}</span>
+          )}
         </div>
         {sessions.length > 1 && (
           <label className="wi-rsession">

@@ -20,7 +20,21 @@ vi.mock("../workitems/store.ts", async (original) => ({
   startWorkItemPolling: () => startWorkItemPolling(),
 }));
 
+// A stand-in that counts its mounts: a dialog that is remounted has lost what was typed in it.
+const shareMounts = vi.fn();
+vi.mock("../sharing/ShareCreateModal.tsx", async () => {
+  const { useEffect } = await import("react");
+  return {
+    ShareCreateModal: ({ initialTarget }: { initialTarget: string }) => {
+      useEffect(() => shareMounts(), []);
+      return <input className="share-stub" defaultValue={initialTarget} />;
+    },
+  };
+});
+
 const { SessionsOverview } = await import("./SessionsOverview.tsx");
+const { SessionModals } = await import("../sessions/SessionModals.tsx");
+const { useSessionUI } = await import("../sessions/ui.ts");
 const { useSessionsStore } = await import("../sessions/store.ts");
 const { useReposStore } = await import("../repos/store.ts");
 const { useWorkItemStore } = await import("../workitems/store.ts");
@@ -94,6 +108,7 @@ const mount = async (byLane = true) => {
     root!.render(
       <ToastProvider>
         <ConfirmProvider>
+          <SessionModals />
           <PaneHoverProvider>
             <SessionsOverview paneId="p1" showStopped={false} collapsed={[]} byLane={byLane} />
           </PaneHoverProvider>
@@ -127,6 +142,8 @@ afterEach(() => {
   host.remove();
   root = null;
   useWorkItemModal.getState().close();
+  useSessionUI.getState().dismiss("share");
+  shareMounts.mockClear();
   useWorkItemStore.getState().reset();
   useSessionsStore.setState({ sessions: [], loaded: false, owner: null });
 });
@@ -306,6 +323,30 @@ describe("the overview grouped by lane", () => {
     expect([...host.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual([]);
     await click(host.querySelector(".sess-pr")!);
     expect(useWorkItemModal.getState().detail?.item.url).not.toContain("evil.example");
+  });
+
+  it("makes no link of an inbox row whose URL is not its item's page", async () => {
+    await render([], [row("o/r#1", { url: "https://evil.example/o/r/issues/1" })]);
+    expect(cards()).toHaveLength(1);
+    expect(cards()[0].querySelector("a")).toBeNull();
+  });
+
+  it("keeps a dialog opened from a session's menu while the session gains and loses a work item", async () => {
+    await render([sess("a")], [row("o/r#1")]);
+    expect(host.querySelector(".ovw-wcard .ovw-wsess")).toBeNull();
+    await click(host.querySelector(".ovw-menu-btn")!);
+    const share = [...document.querySelectorAll<HTMLElement>(".ui-menu .ui-menu-item")].find((el) => el.textContent?.trim() === t("srow.share"));
+    await click(share!);
+    const field = document.querySelector<HTMLInputElement>(".share-stub")!;
+    field.value = "typed";
+    // The session card becomes the work item's card, then the session card again.
+    await act(async () => useSessionsStore.setState({ sessions: [sess("a", [link("o/r#1")])] }));
+    expect(host.querySelector(".ovw-wcard .ovw-wsess")).not.toBeNull();
+    await act(async () => useSessionsStore.setState({ sessions: [sess("a")] }));
+    expect(host.querySelector(".ovw-wcard .ovw-wsess")).toBeNull();
+    expect(document.querySelector(".share-stub")).toBe(field);
+    expect(field.value).toBe("typed");
+    expect(shareMounts).toHaveBeenCalledTimes(1);
   });
 
   it("opens a driving session and a watching one beside the board", async () => {

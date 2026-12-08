@@ -7,6 +7,7 @@ import { placeByWorkingCopy } from "../../lib/project.ts";
 import { sessionInWorkingSet } from "../../lib/workingSets.ts";
 import { prItemOf, safePRURL, sameWorkItem } from "../sessions/sessionLinks.ts";
 import { resolveWorkItemRef } from "../workitems/refs.ts";
+import { workItemPageURL } from "../workitems/pageUrl.ts";
 import { boardCards, laneOf } from "./board.ts";
 import type { BoardCard, Lane, LaneVerdict } from "./board.ts";
 import type { Repo } from "../repos/store.ts";
@@ -77,23 +78,14 @@ export function boardPRURL(pr: { provider: string; key: string; url: string }): 
   return named && sameWorkItem(named, pr.provider, pr.key) ? safe : null;
 }
 
-function httpsURL(url: string): string | null {
-  try {
-    const u = new URL(url);
-    return u.protocol === "https:" && !u.username && !u.password ? u.href : null;
-  } catch {
-    return null;
-  }
-}
-
-/** The tracker page a card's head may link to. An inbox row's URL is the tracker's own; without a
- * row the address is built from the provider and key, because a session link's URL can be written
- * by an agent. */
+/** The tracker page a card's head may link to: the inbox row's URL, or without a row an address
+ * built from the provider and key, because a session link's URL can be written by an agent. Either
+ * way it must be the page of this very item (pageUrl.ts). */
 export function boardItemURL(card: BoardCard, items: WorkItem[]): string | null {
   if (card.type === "session") return null;
   if (card.type === "pr") return boardPRURL(card);
-  if (card.item) return httpsURL(card.item.url);
-  return httpsURL(resolveWorkItemRef({ provider: card.provider, key: card.key }, items).item.url);
+  const url = card.item ? card.item.url : resolveWorkItemRef({ provider: card.provider, key: card.key }, items).item.url;
+  return workItemPageURL(card.provider, card.key, url) || null;
 }
 
 /** "hh:mm" for today, with the date for any other day: a stale fact must not read as this
