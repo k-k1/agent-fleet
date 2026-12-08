@@ -104,6 +104,9 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
   },
 
   setLinks(name: string, links: SessionWorkLink[]) {
+    // A refresh still in flight may have read the list before the link was written; applying it
+    // would take the new row away again until the next poll.
+    appliedSeq = ++refreshSeq;
     const list = get().sessions.map((s) => (s.name === name ? { ...s, links } : s));
     ser = JSON.stringify(list);
     set({ sessions: list });

@@ -183,20 +183,26 @@ export function WorkItemModalHost() {
         // Only while the Workspace runs: the Agent holds the links, and a stopped one would turn
         // every Link or Remove into an error after the confirmation.
         onLink={running ? async (name, role, resolved) => {
+          // "" means success to the panel, so every failure needs a text.
           try {
             const r = await sessionLinkItem(name, {
               provider: item.provider,
               key: item.key,
               role,
               title: resolved.title,
-              url: resolved.url,
+              // A pasted pull request address may end in a slash, which the board does not
+              // take for a pull request.
+              url: resolved.url.replace(/\/+$/, ""),
             });
-            if (r?.error) return errText(r.error);
-            if (!r?.links) return "";
+            // Session names are per workspace: a late answer must not land on another
+            // tenant's list.
+            if (useTenantStore.getState().tenant !== tenant) return "";
+            if (r?.error) return errText(r.error) || t("err.unknown");
+            if (!Array.isArray(r?.links)) return t("err.unknown");
             useSessionsStore.getState().setLinks(name, r.links);
             return r.links.some((l) => sameWorkItem(l, item.provider, item.key)) ? "" : t("wi.link_full");
           } catch (e) {
-            return e instanceof Error ? e.message : String(e);
+            return (e instanceof Error ? e.message : String(e)) || t("err.unknown");
           }
         } : undefined}
         onUnlink={running ? async (name) => {

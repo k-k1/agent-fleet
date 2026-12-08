@@ -559,7 +559,8 @@ export function WorkItemDetailModal({
     setLinkBusy(true);
     setLinkErr("");
     const { name, role } = linkDlg;
-    const err = await onLink(name, role, launchItem);
+    // The live read's title and address where it has answered, a cached row's included.
+    const err = await onLink(name, role, { ...launchItem, title: view.title || item.title, url: view.url || item.url });
     setLinkBusy(false);
     if (err) {
       setLinkErr(err);

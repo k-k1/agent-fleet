@@ -25,6 +25,7 @@ const { useSessionsStore } = await import("../sessions/store.ts");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
+const { useTenantStore } = await import("../../core/store/tenant.ts");
 const { t } = await import("../../lib/i18n/index.ts");
 type WorkItem = import("./read.ts").WorkItem;
 type Session = import("../../types/session.ts").Session;
@@ -161,6 +162,83 @@ describe("linking a session from the work item panel", () => {
     await pick(0, "sone");
     await act(async () => confirmButton().click());
     expect(alertText()).toBe(t("wi.link_full"));
+  });
+
+  it.each([
+    ["an answer with no links (a proxy's non-JSON 200)", () => sessionLinkItem.mockResolvedValue({})],
+    ["links that are not a list", () => sessionLinkItem.mockResolvedValue({ links: "x" })],
+    ["an error with an empty message", () => sessionLinkItem.mockResolvedValue({ error: { code: "no_such_code", message: "" } })],
+    ["a rejected request", () => sessionLinkItem.mockRejectedValue(new Error(""))],
+  ])("does not take %s for success", async (_what, arrange) => {
+    arrange();
+    await open();
+    await openDialog();
+    await pick(0, "sone");
+    await act(async () => confirmButton().click());
+    expect(alertText()).toBe(t("err.unknown"));
+    expect(confirmButton().disabled).toBe(false);
+    expect(useSessionsStore.getState().sessions[0].links).toBeUndefined();
+  });
+
+  it("sends what the live read resolved for a referenced pull request", async () => {
+    workItemDetail.mockResolvedValue({
+      provider: "github",
+      key: "acme/web#7",
+      kind: "pr",
+      title: "Resolved title",
+      state: "open",
+      url: "https://github.com/acme/web/pull/7",
+    });
+    await open({ ...item, key: "acme/web#7", title: "", url: "https://github.com/acme/web/issues/7" }, true);
+    await openDialog();
+    expect(hint()).toBe(t("wi.link_pr_feedback"));
+    await pick(0, "sone");
+    await act(async () => confirmButton().click());
+    expect(sessionLinkItem).toHaveBeenCalledWith("sone", expect.objectContaining({
+      title: "Resolved title",
+      url: "https://github.com/acme/web/pull/7",
+    }));
+  });
+
+  it("sends a cached pull request's live title, and no trailing slash", async () => {
+    workItemDetail.mockResolvedValue({
+      provider: "bitbucket",
+      key: "acme/web#7",
+      kind: "pr",
+      title: "New title",
+      state: "open",
+      url: "https://bitbucket.org/acme/web/pull-requests/7/",
+    });
+    await open({ ...item, provider: "bitbucket", kind: "pr", key: "acme/web#7", title: "Old title" });
+    await openDialog();
+    await pick(0, "sone");
+    await act(async () => confirmButton().click());
+    expect(sessionLinkItem).toHaveBeenCalledWith("sone", expect.objectContaining({
+      title: "New title",
+      url: "https://bitbucket.org/acme/web/pull-requests/7",
+    }));
+  });
+
+  it("disarms the confirmation when the chosen session leaves the list", async () => {
+    await open();
+    await openDialog();
+    await pick(0, "sone");
+    expect(confirmButton().disabled).toBe(false);
+    await act(async () => useSessionsStore.setState({ sessions: [session("stwo")] }));
+    expect(confirmButton().disabled).toBe(true);
+  });
+
+  it("drops a late answer after a tenant switch", async () => {
+    let answer!: (r: unknown) => void;
+    sessionLinkItem.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    await open();
+    await openDialog();
+    await pick(0, "sone");
+    await act(async () => confirmButton().click());
+    await act(async () => useTenantStore.setState({ tenant: "other" }));
+    await act(async () => answer({ links: [linkOf()] }));
+    expect(useSessionsStore.getState().sessions[0].links).toBeUndefined();
+    useTenantStore.setState({ tenant: "" });
   });
 
   it("offers a session again right after its link was removed here, and shows it once linked", async () => {
