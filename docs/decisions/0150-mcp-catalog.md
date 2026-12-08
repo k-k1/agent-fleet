@@ -316,7 +316,8 @@ The first tier whose condition holds is the badge:
   confirmed. It shows the `statusMessage`.
 - Before the Agent has probed, R comes from mcporigin's observation of that version (decision 3),
   and the badge says so with its date. V is then unknown, so an entry in `verified.json` shows the
-  tier it has without V, noted "verified by af; confirmed on adding". Without an observation, the list shows "token issuer checked on adding" for
+  tier it has without V. Only when the Registry's URL equals the pin exactly is it noted "af has
+  verified this URL; the issuer is checked on adding"; otherwise no note is shown. Without an observation, the list shows "token issuer checked on adding" for
   entries that pass N and H, or O as far as it can be told without an issuer. A server that needs no OAuth has no issuer, and R does not apply.
   Only the URL decides where its requests go.
 - No badge appears without the domain or organisation it is relative to.
@@ -367,8 +368,8 @@ The tier is computed from its inputs every time it is shown. Only the inputs are
 A tenant may add a registry URL that speaks the same API, such as an internal subregistry.
 
 - Its entries are judged by the same rules, except that the namespace proof is not assumed: N is
-  "not checked", and so are O and V. They stay Operator not confirmed unless the registry is
-  curated.
+  "not checked", and so are O and V. Unless Warning or Third party comes first, they are
+  Operator not confirmed, or Tenant approved when the registry is curated.
 - Its names are not the official Registry's: a name there that equals one in the official Registry
   proves nothing, and gets no N, O, V or mcporigin observation by matching it (decision 1).
 - The admin may mark the registry "tenant-curated". Its entries then show a **Tenant approved**
@@ -384,8 +385,11 @@ mcporigin re-reads organisations' remotes daily as far as its limits allow, but 
 late or absent (decision 3), and its issuer is redacted. af's snapshot script therefore checks the
 pins in `verified.json` two ways and opens an issue when either fails. From the feed it compares
 only the issuer's host, and reports a missing reading, or one more than three days old, as such,
-never as a match. It also reads each pinned remote's PRM and its issuer's metadata itself,
-unauthenticated and under the same guard, and compares the full issuer and the URL. It is not a
+never as a match. It also reads the Registry's latest version of each pinned name and compares its
+remote's URL with the URL pin, so a move to another URL is reported. Separately it reads the pinned
+URL itself, unauthenticated and under the same guard: for a pin with `issuer: null` it confirms a
+2xx answer without a PRM, otherwise it reads the PRM and the issuer's metadata and compares the
+full issuer. A failed or inconclusive read is reported as unknown, never as a match. It is not a
 release gate: a vendor moving its issuer must not block af's release, and the sign-in check of decision 5 already guards
 members in between.
 
