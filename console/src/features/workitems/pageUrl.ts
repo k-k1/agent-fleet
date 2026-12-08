@@ -12,7 +12,8 @@ const HOSTED: Record<string, { provider: string; re: RegExp }> = {
   // The inbox knows Bitbucket's pull requests only.
   "bitbucket.org": { provider: "bitbucket", re: new RegExp(String.raw`^/(${SEG}/${SEG})/(pull-requests)/([1-9]\d{0,9})/?$`) },
 };
-const JIRA_KEY = /^[A-Z][A-Z0-9_]+-[1-9]\d{0,9}$/;
+// The Agent's own key shape (jiraKeyRe, workitems_detail.go): a one-letter project is a key too.
+const JIRA_KEY = /^[A-Z][A-Z0-9_]*-[1-9]\d{0,9}$/;
 
 /** The URL a cached work item may link to, rebuilt from its parts so a query or a fragment never
  * rides along; "" when the URL does not name this item. GitHub and Bitbucket: the item's own page

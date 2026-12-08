@@ -85,7 +85,10 @@ export function SessionModals() {
         />
       )}
       {ssmLogin && (
+        // Keyed like the dialogs below: another session's login must not start from this one's
+        // device code or error.
         <SsmLoginModal
+          key={ssmLogin.name}
           name={ssmLogin.name}
           onReady={(name) => {
             dismiss("ssmLogin");
@@ -100,6 +103,7 @@ export function SessionModals() {
       )}
       {memberHandoff && (
         <HandoffOfferModal
+          key={memberHandoff.name}
           session={memberHandoff.name}
           initialTitle={memberHandoff.title}
           initialPrompt=""
@@ -110,13 +114,14 @@ export function SessionModals() {
         // The session is still on the active list, so there is nothing to restore: the modal
         // closes once the folder exists, and the next list refresh makes the row resumable.
         <RecreateWorktreeModal
+          key={recreateWorktree.dir}
           dir={recreateWorktree.dir}
           sessions={[]}
           onClose={() => dismiss("recreateWorktree")}
           onChanged={() => void refreshSessions()}
         />
       )}
-      {share && <ShareCreateModal initialTarget={`session:${share.name}`} onClose={() => dismiss("share")} />}
+      {share && <ShareCreateModal key={share.name} initialTarget={`session:${share.name}`} onClose={() => dismiss("share")} />}
       {archivedOpen && (
         <ArchivedModal
           dir={archivedDir}

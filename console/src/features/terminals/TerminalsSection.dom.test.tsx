@@ -42,6 +42,8 @@ vi.mock("../../core/api/client.ts", () => ({
 }));
 
 const { TerminalsSection } = await import("./TerminalsSection.tsx");
+const { SessionModals } = await import("../sessions/SessionModals.tsx");
+const { useSessionUI } = await import("../sessions/ui.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
 const { useSessionsStore } = await import("../sessions/store.ts");
@@ -68,6 +70,7 @@ async function render(shown = true, settle = true): Promise<void> {
       <ToastProvider>
         <ConfirmProvider>
           <ViewShownContext.Provider value={shown}>
+            <SessionModals />
             <TerminalsSection />
           </ViewShownContext.Provider>
         </ConfirmProvider>
@@ -88,6 +91,7 @@ beforeEach(() => {
   api.mockClear();
   create.mockClear();
   useSessionsStore.setState({ sessions: [] });
+  useSessionUI.getState().dismiss("ssmLogin");
   useWorkspaceStore.setState({ state: "running" });
   sessionDelete.mockClear();
   tenant = "";

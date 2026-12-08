@@ -1156,6 +1156,24 @@ describe("WorkItemDetailModal — a pull request", () => {
     expect(fold.textContent).toContain(t("wi.detail_start_head_pr"));
   });
 
+  it("draws the main button disabled when neither copy carries the pull request's page", async () => {
+    workItemDetail.mockResolvedValue({ ...detail, url: "https://evil.example/acme/web/pull/518" });
+    workItemList.mockResolvedValue({ items: [{ ...pr(), url: "https://evil.example/x" }], queries: [query], sessions: [], fetchedAt: "", running: true });
+    await render();
+    await openRow();
+    const modal = document.querySelector(".wi-dmodal")!;
+    expect(modal.querySelector("a.wi-dopen")).toBeNull();
+    expect(modal.querySelector("a[href*='evil']")).toBeNull();
+    const main = [...modal.querySelectorAll<HTMLButtonElement>(".ui-modal-foot button")].find((b) => b.textContent?.includes("GitHub"));
+    expect(main?.disabled).toBe(true);
+  });
+
+  it("keeps the row's page when the live read answers with another repository's (a transfer or rename)", async () => {
+    workItemDetail.mockResolvedValue({ ...detail, url: "https://github.com/new-org/web/pull/518" });
+    const modal = await openPR();
+    expect(modal.querySelector<HTMLAnchorElement>(".ui-modal-foot a.wi-dopen")?.href).toBe("https://github.com/acme/web/pull/518");
+  });
+
   it("reserves the live-only rows while the read is running, then fills them in place (#2631)", async () => {
     let release: (v: unknown) => void = () => {};
     workItemDetail.mockImplementationOnce(() => new Promise((r) => (release = r)));

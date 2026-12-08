@@ -17,6 +17,7 @@ vi.mock("../sessions/open.ts", () => ({
 
 const { SessionCard } = await import("./SessionCard.tsx");
 const { SessionModals } = await import("../sessions/SessionModals.tsx");
+const { useSessionUI } = await import("../sessions/ui.ts");
 const { useReposStore } = await import("../repos/store.ts");
 const { useLayoutStore } = await import("../../layout/store.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
@@ -58,6 +59,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  useSessionUI.getState().dismiss("memberHandoff");
   act(() => root?.unmount());
   host.remove();
   root = null;

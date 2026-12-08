@@ -11,6 +11,12 @@ describe("workItemPageURL", () => {
     expect(workItemPageURL("jira", "PROJ-123", "https://x.atlassian.net/browse/PROJ-123")).toBe("https://x.atlassian.net/browse/PROJ-123");
   });
 
+  it("keeps the shapes real trackers use: a dotted repository, a Jira site with a port, a one-letter project", () => {
+    expect(workItemPageURL("github", "acme.org/web_app.js#1", "https://github.com/acme.org/web_app.js/issues/1")).toBe("https://github.com/acme.org/web_app.js/issues/1");
+    expect(workItemPageURL("jira", "PROJ-1", "https://jira.example:8443/browse/PROJ-1")).toBe("https://jira.example:8443/browse/PROJ-1");
+    expect(workItemPageURL("jira", "K-3", "https://x.atlassian.net/browse/K-3")).toBe("https://x.atlassian.net/browse/K-3");
+  });
+
   it("compares the repository case-blind, as both hosts do, and keeps the page's spelling", () => {
     expect(workItemPageURL("github", "acme/web#45", "https://github.com/Acme/Web/issues/45")).toBe("https://github.com/Acme/Web/issues/45");
   });
