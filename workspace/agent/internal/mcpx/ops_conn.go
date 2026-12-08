@@ -153,9 +153,9 @@ type OpsAWSConn struct {
 // that cannot be rewritten stays only while it holds those same settings; otherwise it names
 // another account, or settings that were replaced, and is removed if it can be.
 //
-// writeErrs holds, by connection id, an own file that could not be written; cleanupErr a front
-// file that could not be written or a stale file that could not be removed, which the next sync
-// (at the latest the next Agent start) tries again.
+// writeErrs holds, by connection id, an own file that could not be written (but see the first
+// connection's unchanged front file below); cleanupErr everything else that failed, which the
+// next sync (at the latest the next Agent start) tries again.
 func SyncOpsAWSConfigs(tool string, conns []OpsAWSConn) (writeErrs map[string]error, cleanupErr error) {
 	keep := map[string]bool{}
 	for i, c := range conns {
@@ -179,8 +179,16 @@ func SyncOpsAWSConfigs(tool string, conns []OpsAWSConn) (writeErrs map[string]er
 			continue
 		}
 		front := opsAWSConfigPath(tool)
+		before, _ := os.ReadFile(front)
 		if ferr := publishSSMConfig(front, ssmMetaOf(c.Ref)); ferr == nil {
 			keep[front] = true
+			// A save that changes no login settings does not depend on a writable folder: the
+			// front file already held them and there is no own file that could name another
+			// account. The own file is left to a later sync.
+			if now, _ := os.ReadFile(front); err != nil && had == nil && bytes.Equal(before, now) {
+				delete(writeErrs, c.ID)
+				cleanupErr = fmt.Errorf("write %s: %w", path, err)
+			}
 		} else {
 			cleanupErr = fmt.Errorf("write %s: %w", front, ferr)
 			// The connection's change did not go through and the front file holds what it

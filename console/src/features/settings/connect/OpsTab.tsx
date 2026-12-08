@@ -407,7 +407,7 @@ function AWSCard({ st, reload }: { st: AwsMcpConn | undefined; reload: () => voi
     >
       <OpsConnRows
         ops={ops}
-        render={(e, i) => (
+        render={(e) => (
           <>
             <AWSProfileChips tool="aws" e={e} />
             <span className="p-pl">{e.endpoint}</span>

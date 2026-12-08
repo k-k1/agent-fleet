@@ -284,3 +284,30 @@ func TestOpsSyncKeepsTheOnlyLoginFile(t *testing.T) {
 		t.Fatalf("write errors = %v, front = %q", w, readCfg(front))
 	}
 }
+
+// A workspace whose login folder was read-only before connections had files of their own can
+// still save what changes no login settings; the missing own file is only reported.
+func TestOpsSyncDoesNotRefuseAnUnchangedLogin(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	withFileSSMConfig(t)
+	front := opsAWSConfigPath("aws")
+	top := filepath.Dir(front)
+	if err := os.MkdirAll(top, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(front, []byte("111111111111"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(top, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(top, 0o700) })
+	w, c := SyncOpsAWSConfigs("aws", []OpsAWSConn{{ID: "aaaa1111", Ref: sso("111111111111")}})
+	if len(w) != 0 || c == nil || readCfg(front) != "111111111111" {
+		t.Fatalf("write errors = %v, cleanup = %v, front = %q", w, c, readCfg(front))
+	}
+	// A change of account still needs the file.
+	if w, _ := SyncOpsAWSConfigs("aws", []OpsAWSConn{{ID: "aaaa1111", Ref: sso("222222222222")}}); w["aaaa1111"] == nil {
+		t.Fatalf("write errors = %v", w)
+	}
+}
