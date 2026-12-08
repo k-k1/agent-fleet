@@ -273,8 +273,15 @@ describe("OpsTab several connections", () => {
     };
     await render();
     const titles = Array.from(card("aws").querySelectorAll<HTMLElement>(".ops-conn span[title]")).map((e) => e.title);
-    expect(titles[0]).toContain("~/.aws/af-ops/aws.config");
+    expect(titles[0]).toContain("~/.aws/af-ops/conn/aws-default.config");
     expect(titles[1]).toContain("~/.aws/af-ops/conn/aws-0a1b2c3d.config");
+  });
+
+  it("names the tool's file for an older Agent, which writes no other", async () => {
+    conns = { aws: { connected: true, profile: "prod", sso: true, endpoint: "us-east-1", write: false } };
+    await render();
+    const mark = card("aws").querySelector<HTMLElement>(".ops-conn span[title]");
+    expect(mark?.title).toContain("~/.aws/af-ops/aws.config");
   });
 
   const oneUnlabelled = () => ({

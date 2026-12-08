@@ -126,6 +126,11 @@ export function ServerRow({
           {needsMemberSecrets(s) ? tr("mcp.needs_member_secrets") : tr("mcp.not_ready")}
         </p>
       )}
+      {s.clashes && s.clashes.length > 0 && (
+        <p className="ps-note ps-note-warn">
+          {tr("mcp.name_clash", { name: s.name, kinds: s.clashes.map((k) => agentOf(k).label).join(" / ") })}
+        </p>
+      )}
       <EgressNote
         url={s.url}
         check={egress}

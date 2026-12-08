@@ -136,7 +136,8 @@ func steerIsolatedConfig(env []string) ([]string, bool) {
 		switch {
 		case v == os.DevNull || dir == realPath(ChildConfigDir()):
 			kv, steered, fromChild = "AWS_CONFIG_FILE="+ConfigPath(), true, true
-		case dir == realPath(filepath.Join(aws, "af-sessions")) || dir == realPath(filepath.Join(aws, "af-ops")):
+		case dir == realPath(filepath.Join(aws, "af-sessions")) || dir == realPath(filepath.Join(aws, "af-ops")) ||
+			dir == realPath(filepath.Join(aws, "af-ops", "conn")) || dir == realPath(filepath.Join(aws, "af-ops", "run")):
 			kv, steered = "AWS_CONFIG_FILE="+ConfigPath(), true
 		}
 		out = append(out, kv)

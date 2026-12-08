@@ -46,15 +46,15 @@ func pickOpsConn[T any](tool, id string, all []T, meta func(*T) secrets.OpsConnM
 	return c, false, fmt.Errorf("no %s connection with id %q; connected: %s", tool, id, strings.Join(have, ", "))
 }
 
-// opsAWSLoginPath is the login file of an AWS-profile connection. The first connection keeps
-// the name it had before #5778 (opsAWSConfigPath(tool)), which a member may have logged in
-// against. Every other connection gets its own file in opsAWSLoginDir, a folder only the Agent
-// writes, so a sync can reclaim whatever no stored connection rides there without touching a
-// member's own files.
-func opsAWSLoginPath(tool, connID string, first bool) (string, error) {
-	if first {
-		return opsAWSConfigPath(tool), nil
-	}
+// opsAWSLoginPath is a connection's own login file, the one the Console tells the member to
+// `aws sso login` against. It is named by the connection's id in opsAWSLoginDir, a folder only
+// the Agent writes, so it never holds another connection's account and a sync can reclaim
+// whatever no stored connection rides there without touching a member's own files.
+//
+// The first connection also has the tool's front file (opsAWSConfigPath(tool)), the name from
+// before a tool could hold several, which a member may have logged in against. It cannot be
+// relied on: when ~/.aws/af-ops is read-only it keeps naming a removed connection's account.
+func opsAWSLoginPath(tool, connID string) (string, error) {
 	if !secrets.ValidOpsConnID(connID) {
 		return "", fmt.Errorf("connection id %q cannot name a config file", connID)
 	}
@@ -142,53 +142,58 @@ type OpsAWSConn struct {
 }
 
 // SyncOpsAWSConfigs makes the login files of a tool's SSO-linked connections (conns, the first
-// one first) match them (opsAWSLoginPath), so a member can `aws sso login` against one before
-// the first turn. Launches do not read these files (writeOpsRunAWSConfig).
+// one first) match them: each one's own file (opsAWSLoginPath) and, for the first, the front
+// file. Launches do not read these files (writeOpsRunAWSConfig).
 //
-// A login file no connection rides any more (removed, moved to another position, no longer
-// SSO-linked) is removed: left behind it would name an account the member no longer connects to
-// under the same profile name. That is the tool's own file in ~/.aws/af-ops and any of the
-// tool's files in opsAWSLoginDir; nothing else in ~/.aws/af-ops is touched. When a connection's
-// file cannot be written, the file holding its last settings stays: the one at its place, or,
-// for a connection that has just moved to the front, the one it had in opsAWSLoginDir, while the
-// front file (another connection's account) is removed if it can be.
+// A login file no connection rides any more (removed, no longer SSO-linked, or a front file
+// after the first connection stopped using SSO) is removed: left behind it would name an account
+// the member no longer connects to under the same profile name. That is the tool's own file in
+// ~/.aws/af-ops and any of the tool's files in opsAWSLoginDir; nothing else in ~/.aws/af-ops is
+// touched. An own file that cannot be rewritten stays, with the settings it had. A front file
+// that cannot be rewritten stays only while it holds those same settings; otherwise it names
+// another account, or settings that were replaced, and is removed if it can be.
 //
-// writeErrs holds, by connection id, a login file that could not be written; cleanupErr a stale
-// one that could not be removed, which the next sync (at the latest the next Agent start) tries
-// again.
+// writeErrs holds, by connection id, an own file that could not be written; cleanupErr a front
+// file that could not be written or a stale file that could not be removed, which the next sync
+// (at the latest the next Agent start) tries again.
 func SyncOpsAWSConfigs(tool string, conns []OpsAWSConn) (writeErrs map[string]error, cleanupErr error) {
 	keep := map[string]bool{}
 	for i, c := range conns {
 		if c.Ref.StartURL == "" {
 			continue
 		}
-		path, err := opsAWSLoginPath(tool, c.ID, i == 0)
-		if err == nil {
-			err = publishSSMConfig(path, ssmMetaOf(c.Ref))
-		}
+		var had []byte // the connection's own file as it was before this sync
+		path, err := opsAWSLoginPath(tool, c.ID)
 		if err == nil {
 			keep[path] = true
+			had, _ = os.ReadFile(path)
+			err = publishSSMConfig(path, ssmMetaOf(c.Ref))
+		}
+		if err != nil {
+			if writeErrs == nil {
+				writeErrs = map[string]error{}
+			}
+			writeErrs[c.ID] = err
+		}
+		if i > 0 {
 			continue
 		}
-		if writeErrs == nil {
-			writeErrs = map[string]error{}
-		}
-		writeErrs[c.ID] = err
-		// A connection that has a file in opsAWSLoginDir and now fails to write the front
-		// file has just moved to the front: that file still has its account, the front one
-		// another's. Otherwise the file at its place has its last settings, whole.
-		if own, err := opsAWSLoginPath(tool, c.ID, false); err == nil && own != path {
-			if _, err := os.Stat(own); err == nil {
-				keep[own] = true
-				continue
+		front := opsAWSConfigPath(tool)
+		if ferr := publishSSMConfig(front, ssmMetaOf(c.Ref)); ferr == nil {
+			keep[front] = true
+		} else {
+			cleanupErr = fmt.Errorf("write %s: %w", front, ferr)
+			// The connection's change did not go through and the front file holds what it
+			// had (or there is no own file to compare with): the file stays.
+			if now, rerr := os.ReadFile(front); err != nil && rerr == nil && (had == nil || bytes.Equal(now, had)) {
+				keep[front] = true
 			}
 		}
-		keep[path] = true
 	}
 	stale := []string{opsAWSConfigPath(tool)}
 	ents, err := os.ReadDir(opsAWSLoginDir())
 	if err != nil && !os.IsNotExist(err) {
-		cleanupErr = err
+		cleanupErr = errors.Join(cleanupErr, err)
 	}
 	for _, e := range ents {
 		if n := e.Name(); strings.HasPrefix(n, tool+"-") && strings.HasSuffix(n, ".config") {

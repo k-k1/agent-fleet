@@ -34,7 +34,7 @@ export const ops: Record<keyof typeof jaOps, string> = {
   "ops.cw_manual_placeholder": "Profile name in ~/.aws",
   "ops.cw_region_placeholder": "Region (optional)",
   "ops.cw_hint":
-    "No secret is stored. Pick an SSM connection profile and it generates a dedicated config file from that SSO setup (non-secret) and uses it. Read-only tools only — log search, alarm history, metric analysis, etc. If you haven't logged in to SSO (or it's expired), open the matching SSM session once, or run `AWS_CONFIG_FILE=~/.aws/af-ops/cloudwatch.config aws sso login --profile <profile>` in a terminal (that file is the one of the connection listed first; for any other, point at the SSO mark on its row once it is saved to see its file).",
+    "No secret is stored. Pick an SSM connection profile and it generates a dedicated config file from that SSO setup (non-secret) and uses it. Read-only tools only — log search, alarm history, metric analysis, etc. If you haven't logged in to SSO (or it's expired), open the matching SSM session once, or run `AWS_CONFIG_FILE=<file> aws sso login --profile <profile>` in a terminal, where <file> is the connection's own file under `~/.aws/af-ops/conn/` (point at the SSO mark on its row once it is saved to see which).",
   "ops.aws_endpoint_option": "MCP endpoint: {region}",
   "ops.aws_write": "Write tools",
   "ops.aws_write_sub":
@@ -42,7 +42,7 @@ export const ops: Record<keyof typeof jaOps, string> = {
   "ops.aws_mode_read": "Read-only",
   "ops.aws_mode_write": "Writes enabled",
   "ops.aws_hint":
-    "Connects to the AWS-operated MCP Server (Agent Toolkit for AWS) through the official proxy. No secret is stored, and requests are signed with the credentials of the profile you pick. Gives you AWS documentation search, skill retrieval, AWS API lookups and more. Unlike CloudWatch it attaches to interactive sessions as well as the assistant. The endpoint is the region the MCP server itself runs in; the region field above is where your own resources live. If you haven't logged in to SSO (or it's expired), open the matching SSM session once, or run `AWS_CONFIG_FILE=~/.aws/af-ops/aws.config aws sso login --profile <profile>` in a terminal (that file is the one of the connection listed first; for any other, point at the SSO mark on its row once it is saved to see its file).",
+    "Connects to the AWS-operated MCP Server (Agent Toolkit for AWS) through the official proxy. No secret is stored, and requests are signed with the credentials of the profile you pick. Gives you AWS documentation search, skill retrieval, AWS API lookups and more. Unlike CloudWatch it attaches to interactive sessions as well as the assistant. The endpoint is the region the MCP server itself runs in; the region field above is where your own resources live. If you haven't logged in to SSO (or it's expired), open the matching SSM session once, or run `AWS_CONFIG_FILE=<file> aws sso login --profile <profile>` in a terminal, where <file> is the connection's own file under `~/.aws/af-ops/conn/` (point at the SSO mark on its row once it is saved to see which).",
   "ops.conn_add_another": "Add another",
   "ops.conn_add": "Add",
   "ops.conn_label_new": "Label for this connection (e.g. stg)",

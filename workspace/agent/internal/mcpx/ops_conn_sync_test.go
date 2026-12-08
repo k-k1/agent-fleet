@@ -170,9 +170,9 @@ func TestOpsRunConfigIsRepaired(t *testing.T) {
 	}
 }
 
-// When the next connection moves to the front and its file there cannot be written, the file it
-// had keeps its account; the sync tells the failure for it.
-func TestOpsSyncKeepsTheOwnFileOfAConnectionThatCannotMove(t *testing.T) {
+// When ~/.aws/af-ops is read-only the front file keeps naming the removed connection. The file
+// the member is sent to is the connection's own, which is right, so nothing is refused.
+func TestOpsSyncOwnFileIsRightBesideAStuckFrontFile(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	withFileSSMConfig(t)
@@ -185,9 +185,9 @@ func TestOpsSyncKeepsTheOwnFileOfAConnectionThatCannotMove(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(top, 0o700) })
-	w, _ := SyncOpsAWSConfigs("aws", conns[1:])
-	if len(w) != 1 || w["bbbb2222"] == nil {
-		t.Fatalf("write errors = %v", w)
+	w, c := SyncOpsAWSConfigs("aws", conns[1:])
+	if w != nil || c == nil {
+		t.Fatalf("write errors = %v, cleanup = %v", w, c)
 	}
 	if got := readCfg(filepath.Join(opsAWSLoginDir(), "aws-bbbb2222.config")); got != "222222222222" {
 		t.Fatalf("B's own file = %q", got)
@@ -216,5 +216,71 @@ func TestOpsSyncRemovesTheFrontFileOfAMoveThatFailed(t *testing.T) {
 	}
 	if got := readCfg(filepath.Join(opsAWSLoginDir(), "aws-bbbb2222.config")); got != "222222222222" {
 		t.Fatalf("B's own file = %q", got)
+	}
+}
+
+// The first connection has a file of its own too, beside the front file.
+func TestOpsSyncFirstConnectionHasItsOwnFile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	withFileSSMConfig(t)
+	if w, c := SyncOpsAWSConfigs("aws", []OpsAWSConn{{ID: "aaaa1111", Ref: sso("111111111111")}}); w != nil || c != nil {
+		t.Fatal(w, c)
+	}
+	own := filepath.Join(opsAWSLoginDir(), "aws-aaaa1111.config")
+	if got, front := readCfg(own), readCfg(opsAWSConfigPath("aws")); got != "111111111111" || front != "111111111111" {
+		t.Fatalf("own = %q, front = %q", got, front)
+	}
+}
+
+// failRenameTo makes publishing the given file fail, and no other.
+func failRenameTo(t *testing.T, target string) {
+	t.Helper()
+	prev := renameFile
+	renameFile = func(from, to string) error {
+		if to == target {
+			return errors.New("disk full")
+		}
+		return prev(from, to)
+	}
+	t.Cleanup(func() { renameFile = prev })
+}
+
+// An edit that reached the connection's own file but not the front one removes the front file:
+// it names the account the connection no longer uses.
+func TestOpsSyncDropsAFrontFileLeftBehindByAnEdit(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	withFileSSMConfig(t)
+	conns := []OpsAWSConn{{ID: "aaaa1111", Ref: sso("111111111111")}}
+	if w, c := SyncOpsAWSConfigs("aws", conns); w != nil || c != nil {
+		t.Fatal(w, c)
+	}
+	failRenameTo(t, opsAWSConfigPath("aws"))
+	conns[0].Ref = sso("222222222222")
+	if w, c := SyncOpsAWSConfigs("aws", conns); w != nil || c == nil {
+		t.Fatalf("write errors = %v, cleanup = %v", w, c)
+	}
+	if _, err := os.Stat(opsAWSConfigPath("aws")); !os.IsNotExist(err) {
+		t.Fatalf("the front file with the old account is still there: %v", err)
+	}
+}
+
+// A front file written before connections had files of their own stays while the new file
+// cannot be written: it is the only copy of the connection's settings.
+func TestOpsSyncKeepsTheOnlyLoginFile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	withFileSSMConfig(t)
+	front := opsAWSConfigPath("aws")
+	if err := os.MkdirAll(filepath.Dir(front), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(front, []byte("111111111111"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := renameFile
+	renameFile = func(string, string) error { return errors.New("disk full") }
+	t.Cleanup(func() { renameFile = prev })
+	w, _ := SyncOpsAWSConfigs("aws", []OpsAWSConn{{ID: "aaaa1111", Ref: sso("222222222222")}})
+	if w["aaaa1111"] == nil || readCfg(front) != "111111111111" {
+		t.Fatalf("write errors = %v, front = %q", w, readCfg(front))
 	}
 }

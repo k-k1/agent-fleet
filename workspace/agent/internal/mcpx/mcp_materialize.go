@@ -49,6 +49,10 @@ func MaterializeAll() {
 
 func logMaterializeMCP(res []mcpreg.MaterializeResult) {
 	for _, r := range res {
+		if len(r.Clashed) > 0 {
+			log.Printf("mcp materialize %s: left out %v: the CLI's own config already has a server of that name",
+				r.Kind, r.Clashed)
+		}
 		switch {
 		case r.Err != "":
 			log.Printf("mcp materialize %s: %s", r.Kind, r.Err)

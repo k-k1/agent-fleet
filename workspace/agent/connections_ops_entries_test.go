@@ -188,8 +188,8 @@ func ssoBody(label, account string) string {
 	return `{"label":"` + label + `","profile":"ops","startUrl":"https://sso.example.test/start","ssoRegion":"us-east-1","accountId":"` + account + `","roleName":"ReadOnly"}`
 }
 
-// Removing the first SSO-linked connection moves the next one into the file the first rides
-// before any launch, and removes the files no connection rides any more.
+// Removing the first SSO-linked connection moves the next one into the front file as well as
+// its own, and removes the files no connection rides any more.
 func TestOpsEntriesDeleteFirstRewritesItsAWSConfig(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -203,8 +203,11 @@ func TestOpsEntriesDeleteFirstRewritesItsAWSConfig(t *testing.T) {
 	if got := readOpsConfig(t, home, "cloudwatch"); !strings.Contains(got, "222222222222") || strings.Contains(got, "111111111111") {
 		t.Fatalf("the first config after deleting the first = %q", got)
 	}
-	if readOpsConfig(t, home, "conn/cloudwatch-"+b) != "" {
-		t.Fatal("the promoted connection's own config was left behind")
+	if got := readOpsConfig(t, home, "conn/cloudwatch-"+b); !strings.Contains(got, "222222222222") {
+		t.Fatalf("the promoted connection's own config = %q", got)
+	}
+	if readOpsConfig(t, home, "conn/cloudwatch-"+a) != "" {
+		t.Fatal("the removed connection's own config was left behind")
 	}
 	r := opsCall(t, mux, "DELETE", "/connections/cloudwatch/entries/"+b, ``, 200)
 	if readOpsConfig(t, home, "cloudwatch") != "" {
@@ -302,11 +305,12 @@ func TestOpsCardsDoNotDependOnTheLoginFolder(t *testing.T) {
 	if len(s.CloudWatchConns())+len(s.AWSConns()) != 0 {
 		t.Fatalf("left: %+v %+v", s.CloudWatchConns(), s.AWSConns())
 	}
-	// An SSO-linked save does need its file, and is refused without it. The removal above
-	// failed, so the old file is still there: make it unwritable too.
-	if err := os.Chmod(filepath.Join(dir, "aws.config"), 0o400); err != nil {
+	// An SSO-linked save does need its own file, and is refused without it.
+	own := filepath.Join(dir, "conn")
+	if err := os.Chmod(own, 0o500); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = os.Chmod(own, 0o700) })
 	w := httptest.NewRecorder()
 	handlePutAWSMCPConn(w, httptest.NewRequest("PUT", "/connections/aws", strings.NewReader(ssoBody("", "222222222222"))))
 	if w.Code != http.StatusInternalServerError {
