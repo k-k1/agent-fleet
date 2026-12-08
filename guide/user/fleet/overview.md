@@ -87,7 +87,7 @@ A card is in the first of these lanes that fits it. The screen lists **Done** la
 - You cannot drag a card, and nothing on the board writes to the tracker.
 - **as of …** is the oldest observation that put the card in its lane. A card with no such time shows none.
 - While the workspace is stopped, the board shows what was last recorded.
-- A **Ready to merge** card leaves the lane while the issue list shows CI waiting, running or failing, or a conflict, on its pull request. It comes back when the session reads the pull request again and finds it ready, or when the list shows the pull request green again. A review that asks for changes shows once the session reads the pull request.
+- A **Ready to merge** card leaves the lane when, after the session last found its pull request ready, the issue list shows CI waiting, running or failing, or a conflict, on it. It can come back when the session reads the pull request again and finds it ready, or when the issue list no longer holds such a result. A review that asks for changes shows once the session reads the pull request.
 
 | Goal | Action |
 |---|---|
