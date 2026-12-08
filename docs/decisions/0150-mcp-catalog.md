@@ -117,23 +117,43 @@ needs two things: the services they already mean, offered first, and a search fo
 
 - **Featured.** The entries offered before any search are those of a pinned snapshot of
   mcporigin's shortlist (`/v0/shortlist.json`, decision 3), shipped with the release. The
-  snapshot decides only which entries are offered first and in what order. Each entry's Registry
-  data is read from the Registry, and its badge is computed by af.
+  snapshot decides only which entries are offered first and in what order. For each entry the
+  Control Plane reads the exact pinned name and version from the Registry and checks that the
+  remote at the pinned index still has the pinned URL. An entry whose version is gone, `deleted`
+  or no longer has that URL is left out, and the Control Plane never falls forward to another
+  version or index. Its badge is computed by af.
 - **Search.** A Console search is passed to the Registry's `GET /v0/servers?search=…&version=latest`
-  by the Control Plane, and the results are cached for a short time. Only remotes of
+  by the Control Plane, and the results are cached for five minutes. Only remotes of
   `type: streamable-http` are shown; old HTTP+SSE remotes are dropped.
 - **Source.** The official Registry by default. A deployment may replace it, and a tenant may add
-  its own subregistry speaking the same API (decision 7). A deployment with no egress turns the
+  its own subregistry speaking the same API (decision 7). Only the official Registry is
+  authoritative for a name: N, O, V and the join with mcporigin's observations are computed for its
+  entries alone, because the namespace proof and mcporigin's readings are of that Registry. An entry
+  from any other source is judged as decision 7 says, whatever name it carries, and is never
+  Official, Verified official or Publisher's own domain. A deployment with no egress turns the
   catalog off. Featured entries are then not offered either: they still need the Registry.
-- **Guard.** Every fetch takes the CIMD fetch's guard: it dials public addresses only and follows
-  no redirect.
+- **Guard.** Every fetch takes the CIMD fetch's guard: `https` only, the address checked at dial
+  time to be public, and no redirect followed. Paths and query parameters are built with URL
+  encoding, never by pasting a name, cursor or search string into the URL. Each request has a
+  deadline and a response-size cap, and paging and concurrency are bounded. The catalog client
+  fetches only the Registry's and mcporigin's own endpoints: it never fetches a URL found in their
+  data. A remote's URL is read only by the Agent's probe.
 - **Observations.** For the entries on screen, mcporigin's lookup (`/v0/lookup?name=`, or the
   static `/v0/by-name/<shard>.json`) is fetched under the same guard and joined by name and
-  version. Only its observations are used (decision 3). When it cannot be reached, the catalog
-  still works, and R stays unknown until the Agent probes.
+  version. Only its observations are used (decision 3). When it cannot be reached, or holds no
+  observation for that version, the catalog still works and R stays unknown until the Agent
+  probes.
+- **Adding re-checks everything.** Before a definition is stored, the Control Plane reads the
+  exact version from the Registry again and the Agent probes the remote. The tier is recomputed
+  from those two, never from what the list showed, and the tenant policy (decision 6) is applied
+  to the recomputed tier. If the result no longer satisfies the policy, the add is refused. If the
+  probe's issuer differs from mcporigin's observation, the tier is Warning (decision 4).
 - **Definitions made from the catalog** are the only Registry data the Control Plane keeps. Once a
   day it reads `GET /v0/servers/{name}/versions/{version}` for each `catalog_ref` (decision 5), and
-  `versions/latest` to notice a newer version.
+  `versions/latest` to notice a newer version. A failed read is retried with backoff a bounded
+  number of times. The last successful status is kept with the time it was checked. After 48 hours
+  without a successful check the Console shows the status as not checked since then, instead of
+  as current. The definitions themselves are never touched by a failed or stale check.
 - **The catalog adds; it never maintains.** A definition made from the catalog records where it came
   from (`catalog_ref`: registry, name, version, and the URL and issuer judged when it was added). A
   newer Registry version never changes it. The Console shows that a newer version exists, and says
@@ -150,22 +170,28 @@ af calls an entry official only when it can check, by itself, that one party con
 A word in a description, a publisher-provided `_meta` flag or the entry's mere presence in the
 Registry never counts.
 
-Facts computed per remote (after variable substitution when a variable is in the host):
+Facts computed per remote (after variable substitution when a variable is in the host). The
+registrable domain is eTLD+1 by the public suffix list, private section included, with the
+overlay's shared platforms counted as private-section suffixes. A platform account is a host whose
+registrable domain is directly under such a suffix. An IP literal is an IP address, or a name under
+a shared platform of kind `ipWildcard` (`1-2-3-4.sslip.io`). These follow mcporigin's `SPEC.md`
+(Definitions) exactly, and so do the facts below; where af diverges, this ADR says so.
 
 | Fact | Holds when | Computed |
 |---|---|---|
 | **N** namespace | The name's namespace is reverse-DNS. Its domain D is the namespace reversed: `com.figma.mcp` gives `mcp.figma.com`. An `io.github.*` namespace proves a GitHub account and gives no D. | CP, when shown |
-| **H** host binding | The URL is `https`, its host is not an IP literal, and the host is D or a subdomain of D. A host that is a platform account (a name below a private-section public suffix such as `workers.dev` or `vercel.app`, or below a shared platform the overlay lists) does not bind, because the namespace for it proves only which account serves it. | CP, when shown |
-| **R** registrable match | The host's registrable domain (eTLD+1 from the public suffix list, private section included) equals that of the authorization server's issuer. Being on a delegated identity provider listed in the overlay (decision 3) counts too, and is shown as such. R is n/a only when the remote answered 2xx without a token: an unreachable remote, or one that answers an error, is not "no OAuth". | Agent probe, when adding and at each sign-in; for the list, from mcporigin's observed issuer |
-| **O** organisation | The namespace, the host and the issuer all belong to one organisation in af's pinned overlay snapshot (decision 3). | CP (namespace, host); Agent probe (issuer) |
-| **C** brand claim | The title, name, description or `websiteUrl` names an overlay organisation's brand term or domain, while the host is outside that organisation. | CP, when shown |
+| **H** host binding | The URL is `https`, its host is not an IP literal, and the host is D or a subdomain of D. Containment does not cross the line between an organisation and its customers: when the host or D is a customer's name on an organisation's domain (a shared platform the overlay lists on that domain) and the two have different registrable domains, H fails. | CP, when shown |
+| **R** registrable match | The host's registrable domain equals that of the authorization server's issuer; or both registrable domains belong to one overlay organisation; or the issuer is within a delegated identity provider listed in the overlay (decision 3), which is shown as such. R is n/a only when the remote answered 2xx without a token and publishes no PRM: an unreachable remote, one that answers an error, or one from which no valid issuer can be selected leaves R unknown, never "no OAuth". | Agent probe, when adding and at each sign-in; for the list, from mcporigin's observation (decision 3) |
+| **O** organisation | The namespace, the host's registrable domain and the issuer's registrable domain all belong to one organisation in af's pinned overlay snapshot (decision 3); a remote with R n/a passes when its namespace and host belong to one. Unknown when the namespace and host belong to one and R is unknown. | CP (namespace, host); Agent probe (issuer) |
+| **C** brand claim | The server part of the name (after `/`) or the title names an overlay organisation's brand term as a whole word, or the `websiteUrl` is on one of its domains and is not a user's page there (the overlay's `userContent` rules: `github.com/<account>/…`), while the host's registrable domain is not the organisation's. A term the overlay marks as a common word is matched in the server part of the name only. The namespace and the description are not searched: a namespace is judged by H and L, and a vendor's description names the services it works with. | CP, when shown |
 | **L** lookalike | D or the host's registrable domain is not an organisation's but its skeleton (confusables folded, IDN decoded) is confusable with an organisation's brand term: the same skeleton; an edit distance of 1 from a term of six characters or more; or the term as a whole part, or as a prefix or suffix for a term of five or more, of another registrable domain's label (`notion-mcp.com`). A term the overlay marks as a common word counts only as a whole part or a disguise. Calibrated against the full Registry in mcporigin (`SPEC.md`, Calibration). | CP, when shown |
 | **S** status | The Registry status of that version. | CP, when shown |
 | **V** verified | af's `verified.json` (decision 3) has an entry for the name, and the URL and issuer equal its pins. | CP, when shown (URL); Agent probe (issuer) |
 
 The registrable domain matters because of the public suffix list's private section. The entry
 `app.vercel.stripecheckup` at `stripecheckup.vercel.app` is on its own registrable domain, never on
-Vercel's. It does not bind either: the namespace was proven by serving a file on the account's
+Vercel's. Its namespace does not bind it either (the Publisher's own domain tier excludes platform accounts,
+decision 4): the namespace was proven by serving a file on the account's
 name, which any Vercel account can do, so it proves which account serves the remote, as an
 `io.github.*` namespace does, not who holds it. An organisation that runs servers on such an account
 lists the account in the overlay and binds through O. mcporigin measured 719 remotes on platform
@@ -196,13 +222,16 @@ Functions only map lookups onto those files:
 
   Changes come by pull request with evidence and are reviewed. Issue forms linked from every
   server page let a vendor report a wrong verdict or ask for an organisation.
-- **Observations per remote.** For every readable remote in the Registry, at most 20 readings of
-  one host per run and one at a time, under a User-Agent that names the project; an organisation's
-  remotes are re-read daily, other first-party candidates weekly, the rest monthly:
+- **Observations per remote.** A remote is read when its server is `active`, its type is
+  `streamable-http` and its URL is `https` with no variable. A run reads at most 12,000 remotes and
+  20 of one host, one at a time, under a User-Agent that names the project. Remotes are due again by
+  class: an organisation's daily, other first-party candidates weekly, the rest monthly. Due is not
+  a guarantee: when more is due than the limits allow, the last in mcporigin's order wait, so a
+  reading can be late or absent. Each reading holds:
   - the PRM's `resource` and authorization servers;
   - the selected issuer;
   - whether that issuer offers S256, DCR and CIMD;
-  - the time of each reading.
+  - the time of each reading, and what it got (`auth.kind`, `readAt`, `reading`).
 - **The facts and a verdict.** N, H, R, O, C, L and S, a tier, and for an unconfirmed remote one
   reason (`unconfirmedBy`: `not-read`, `github-namespace`, `platform-account`, `issuer-unknown`,
   `host-not-in-namespace`, `status-not-active`), all under `_meta["dev.mcporigin/origin"]`. The
@@ -228,15 +257,20 @@ Functions only map lookups onto those files:
   every organisation added, removed or changed. Whoever can change these domains chooses where
   members' tokens may go, so the change gets a code change's review.
 - **A pinned snapshot of the shortlist** (`control-plane/internal/mcpcatalog/featured.json`), made
-  by the same script from the same release: the names, versions and remote indexes only, in
+  by the same script from the same release: the names, versions, remote indexes and URLs only, in
   mcporigin's order. It is the featured list of decision 1. It decides what is offered first and
   nothing else: each featured remote still gets af's own badge, so a wrong shortlist entry shows
   as what it is.
 - **Observations, never the verdict.** af computes every fact and the tier itself, with its own
-  snapshot. It takes only mcporigin's observed issuer from the feed, as the input to R for the
-  list, shown with its date. mcporigin's own verdict is never read. So a compromised feed can at
-  most lend a stale or false issuer to a list entry. Adding and signing in always use the Agent's
-  own probe (decision 5), and when that disagrees with the observation the entry shows Warning.
+  snapshot. From the feed it takes only the reading: `auth.kind`, `readAt`, whether the reading
+  failed (`reading.error`), and the issuer's host. That is the input to R for the list, shown with
+  its date. R is n/a only for `auth.kind` `none`; `other`, `unknown`, a failed reading or no
+  reading leave R unknown. The published issuer is redacted (mcporigin's `SPEC.md`, Redaction:
+  an opaque path segment or a query value is replaced), so it is shown, and its host compared, but
+  it is never compared as the full issuer. mcporigin's own verdict is never read. So a compromised
+  feed can at most lend a stale or false issuer host to a list entry. Adding and signing in always
+  use the Agent's own probe, which reads the exact issuer (decisions 1 and 5), and when that
+  disagrees with the observation the entry shows Warning.
 - **af's own entries** stay in `control-plane/internal/mcpcatalog/verified.json`. They depend on af
   and mean nothing to other clients. Per Registry name, each holds:
   - the URL and issuer pinned;
@@ -254,11 +288,11 @@ The first tier whose condition holds is the badge:
 
 | Tier | Condition | Badge names |
 |---|---|---|
-| **Warning** | L; or S is `deleted`; or R fails against an issuer that is not a delegated provider; or the URL is not `https`, or its host is an IP literal | the reason |
+| **Warning** | L; or S is `deleted`; or R fails; or the URL is not `https`, or its host is an IP literal; or the Agent's probe selected an issuer other than the one mcporigin observed (decision 3) | the reason |
 | **Third party** | C | the brand and the actual operator: "for Notion, run by insightfulmcp.com" |
 | **Verified official** | V, S `active` | the organisation, and the date of the live run |
 | **Official** | S `active`, and O | the organisation: "official: Notion" |
-| **Publisher's own domain** | S `active`, N and H and R, and the host is not a platform account | D: "runs on notion-helper.example, the publisher's own domain" |
+| **Publisher's own domain** | S `active`, N and H, R passes or is n/a, and the host is not a platform account | D: "runs on notion-helper.example, the publisher's own domain" |
 | **Operator not confirmed** | anything else | the publisher's namespace, why (mcporigin's `unconfirmedBy` values, computed by af), and the fact that the Registry does not check URLs |
 
 - **Official needs an organisation.** On 2026-12-08, 29,434 remotes were first-party relative to
@@ -268,8 +302,8 @@ The first tier whose condition holds is the badge:
   word is kept for an organisation the overlay lists with evidence, or af's own verification.
 - `deprecated` downgrades Official, Verified official and Publisher's own domain to Operator not
   confirmed. It shows the `statusMessage`.
-- Before the Agent has probed, R comes from mcporigin's latest observation, and the badge says so
-  with its date. Without an observation, the list shows "token issuer checked on adding" for
+- Before the Agent has probed, R comes from mcporigin's observation of that version (decision 3),
+  and the badge says so with its date. Without an observation, the list shows "token issuer checked on adding" for
   entries that pass N and H, or O as far as it can be told without an issuer. A server that needs no OAuth has no issuer, and R does not apply.
   Only the URL decides where its requests go.
 - No badge appears without the domain or organisation it is relative to.
@@ -302,8 +336,8 @@ The tier is computed from its inputs every time it is shown. Only the inputs are
 ### 6. What the badge gates, and what it cannot
 
 - **Tenant policy for members.** "Members may add from the catalog: verified only / official and
-  verified / also the publisher's own domain / any not marked Warning". The default is official and
-  verified (open question 1). A Warning entry cannot be added from the catalog by a member at all.
+  verified / also the publisher's own domain / any not marked Warning". The default is open
+  question 1, and is chosen before the member catalog (phase 3) ships. A Warning entry cannot be added from the catalog by a member at all.
 - **Tenant distribution.** An admin may distribute any entry that is not `deleted`. A Third party or
   Warning entry needs a confirmation that repeats the reason. The audit row records the tier at the
   time of the confirmation.
@@ -319,15 +353,22 @@ A tenant may add a registry URL that speaks the same API, such as an internal su
 
 - Its entries are judged by the same rules, except that the namespace proof is not assumed: N is
   "not checked". So without the overlay or a tenant pin they stay Operator not confirmed.
+- Its names are not the official Registry's: a name there that equals one in the official Registry
+  proves nothing, and gets no N, O, V or mcporigin observation by matching it (decision 1).
 - The admin may mark the registry "tenant-curated". Its entries then show a **Tenant approved**
-  badge naming the registry. That badge ranks with Official and is never called "official".
+  badge naming the registry, in place of Operator not confirmed only. That badge is never called
+  "official". Warning and Third party still come first: a curated registry cannot hide a
+  look-alike, a brand claim or an issuer on another domain.
 - A tenant registry is fetched by the Control Plane with the same guard as the Registry. It is
   admin-only, and only remote entries are read (ADR 0031 decision 2).
 
 ### 8. The pins are watched, not trusted to stay right
 
-mcporigin's daily readings cover every remote. af's snapshot script compares them with the pins in
-`verified.json` and opens an issue when one no longer matches. It is not a release gate: a vendor
+mcporigin re-reads organisations' remotes daily as far as its limits allow, but a reading can be
+late or absent (decision 3). af's snapshot script compares the readings with the pins in
+`verified.json` and opens an issue when one no longer matches, and also when a pinned remote's
+reading is missing or more than three days old: an absent reading is reported as such, never taken
+as a match. It is not a release gate: a vendor
 moving its issuer must not block af's release, and the sign-in check of decision 5 already guards
 members in between.
 
@@ -358,8 +399,8 @@ members in between.
   store, as this ADR first decided). It would keep about 61,000 servers in every deployment's
   database, to offer a hundred first and search the rest, which the Registry's own `search` does.
   Only definitions made from the catalog need watching, and those are few.
-- **Call every first-party remote "official".** N and H and R hold for 29,434 remotes on
-  2026-12-08; the word would no longer pick out the services a member means (decision 4).
+- **Call every first-party remote "official".** 29,434 remotes were first-party relative to their
+  own domain on 2026-12-08; the word would no longer pick out the services a member means (decision 4).
 - **Use a popularity rank as evidence.** A rank can be bought or gamed, and a domain broker ranks
   in the top 1,000. Prominence only selects the featured entries (decisions 1 and 3).
 - **Bind `io.github.*` namespaces through `<user>.github.io`, or by the user name in the host.**
