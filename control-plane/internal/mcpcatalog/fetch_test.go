@@ -135,7 +135,6 @@ func TestEndpointEscaping(t *testing.T) {
 		want     string
 	}{
 		{[]string{"v0", "servers", "com.notion/mcp", "versions", "1.2.0"}, "/v0/servers/com.notion%2Fmcp/versions/1.2.0"},
-		{[]string{"v0", "servers", "../../admin", "versions", "latest"}, "/v0/servers/..%2F..%2Fadmin/versions/latest"},
 		{[]string{"v0", "servers", "a?b#c", "versions", "1 0"}, "/v0/servers/a%3Fb%23c/versions/1%200"},
 		{[]string{"v0", "servers", "@evil.example", "versions", "x"}, "/v0/servers/@evil.example/versions/x"},
 	}
@@ -161,12 +160,16 @@ func TestDotSegmentsRefused(t *testing.T) {
 	ctx := context.Background()
 	for _, c := range []struct{ name, version string }{
 		{"..", "1.0.0"}, {".", "1.0.0"}, {"com.notion/mcp", ".."}, {"com.notion/mcp", "."},
+		// Embedded: a proxy that decodes %2F before resolving dot segments.
+		{"../../admin", "1.0.0"}, {"com.notion/../../admin", "1.0.0"}, {"com.notion/.", "1.0.0"},
+		{"a\\..\\admin", "1.0.0"}, {"com.notion/mcp", "../../admin"}, {"com.notion/mcp", "1.0/.."},
+		{"com.notion/mcp", "..\\x"},
 	} {
 		if _, err := rc.Version(ctx, c.name, c.version); err == nil {
 			t.Errorf("Version(%q, %q) accepted", c.name, c.version)
 		}
 	}
-	for _, n := range []string{"..", "."} {
+	for _, n := range []string{"..", ".", "../../admin", "x/./y", "x\\..\\y"} {
 		if _, err := rc.Latest(ctx, n); err == nil {
 			t.Errorf("Latest(%q) accepted", n)
 		}

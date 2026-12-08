@@ -94,14 +94,15 @@ func parseBase(s string) (*url.URL, error) {
 
 // endpoint is base plus the given path segments, each escaped with url.PathEscape, so a
 // name holding "/" stays one segment ("com.notion%2Fmcp") and nothing in a segment can
-// change the host or add a query. PathEscape leaves "." and ".." as they are, and a proxy
-// or server that resolves dot segments would then move the request off the endpoint, so
-// those and the empty segment are refused.
+// change the host or add a query. A proxy or server may decode the path and then resolve
+// dot segments ("..%2F..%2Fadmin" becomes "../../admin"), which moves the request off the
+// endpoint, so an empty segment and any segment with a "." or ".." component between "/"
+// or a backslash are refused.
 func (f *fetcher) endpoint(query url.Values, segments ...string) (*url.URL, error) {
 	raw := f.base.EscapedPath()
 	plain := f.base.Path
 	for _, s := range segments {
-		if s == "" || s == "." || s == ".." {
+		if !safeSegment(s) {
 			return nil, fmt.Errorf("mcpcatalog: %q is not a path segment", s)
 		}
 		raw += "/" + url.PathEscape(s)
@@ -114,6 +115,18 @@ func (f *fetcher) endpoint(query url.Values, segments ...string) (*url.URL, erro
 		RawPath:  raw,
 		RawQuery: query.Encode(),
 	}, nil
+}
+
+func safeSegment(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range strings.FieldsFunc(s, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if c == "." || c == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 // get builds the endpoint and fetches it.
