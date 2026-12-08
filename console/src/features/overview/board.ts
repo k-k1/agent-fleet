@@ -26,8 +26,8 @@ export interface BoardPR {
   conflict: boolean;
   conflictAt: number;
   changesRequested: boolean;
-  /** The Agent's verdict on an open, non-draft PR, dropped once an inbox row observed CI or
-   * mergeability after it. */
+  /** The Agent's verdict on an open, non-draft PR, dropped once an inbox row observed failing or
+   * pending CI, or a conflict, after it. */
   ready: boolean;
   /** When the Agent's facts (changesRequested, ready) were read. */
   factsAt: number;
@@ -198,14 +198,16 @@ function mergePR(e: Entry): BoardPR {
   const ci = freshest(checks);
   const conflict = freshest(conflicts);
   const verdict = freshest(agent);
-  // Retired by any later row observation of CI or mergeability, green or "unknown" included: the
-  // row has no review decision, and the Console must not recompute ready (decision 1).
+  // Retired only by a later row observation that disagrees with it: CI that is not success, or a
+  // conflict. A green or "unknown" row keeps it, because the inbox is re-read more often than the
+  // Agent rewrites unchanged facts and retiring on agreement moves a ready card back and forth
+  // (decision 1). The row has no review decision, so it can only take ready away, never give it.
   const retired =
     !!verdict &&
     e.rows.some(
       (r) =>
-        (!!r.checks.state && ms(r.checksAt || r.fetchedAt) > verdict.at) ||
-        (!!r.mergeable && ms(r.mergeableAt || r.fetchedAt) > verdict.at),
+        (["failure", "pending"].includes(ciState(r.checks.state)) && ms(r.checksAt || r.fetchedAt) > verdict.at) ||
+        (r.mergeable === "conflict" && ms(r.mergeableAt || r.fetchedAt) > verdict.at),
     );
 
   return {

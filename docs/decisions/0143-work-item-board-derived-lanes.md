@@ -5,8 +5,10 @@ English | [日本語](0143-work-item-board-derived-lanes.ja.md)
 - Status: **accepted** (proposed 2026-11-24; the owner answered the open questions on 2026-11-30,
   #5051). Built by #5052, #5053 and #5054. The decisions come from the study for #3135: nothing was
   measured for it, every `file:line` was read at `e13c56ec5` before the build, no tracker or live
-  fleet was queried, and the cost figures in decision 5 are bounds read from code.
-- Follow-ups: #5062 (link kind), #6058 (Ready to merge against a newer inbox read).
+  fleet was queried, and the cost figures in decision 5 are bounds read from code. Decision 1 was
+  changed on 2026-12-08 (#6058, the owner's option (b)): a newer inbox row retires a link's `ready`
+  only when it disagrees.
+- Follow-ups: #5062 (link kind).
 - Related: [0061](0061-work-item-inbox.md) (decisions 1, 2, 6, 8, 9, 15, and the 2026-10-25 note on
   the human-gated merge) / [0078](0078-sessions-overview-pane.md) (decisions 1, 5, 11) /
   [0096](0096-fleet-session-graph.md) / [0073](0073-session-spawned-sessions.md) /
@@ -91,12 +93,16 @@ has to be added so that the sources say enough.
   freshest observation (`observedAt`, or the row's fetch time), `merged` is final and wins over any
   older `open`, and a fact only one source has (checks from the cache, the review decision from the
   Agent) is taken from that source, never defaulted. The same PR is never counted as two open PRs.
-  A derived verdict does not outlive the facts it was built from: a link's `ready` is used only while
-  it is the newest observation of that PR. A newer inbox observation (checks or mergeable) retires it,
-  and it stays retired even if that observation is green, until a newer Agent observation supplies a
+  A derived verdict does not outlive the facts it was built from: a link's `ready` is retired by a
+  newer inbox observation that disagrees with it, that is CI `failure` or `pending`, or a `conflict`.
+  It stays retired, even if a still newer row is green, until a newer Agent observation supplies a
   fresh verdict, because the inbox row has no review decision and the Console must not recompute
-  `ready`. Without a valid verdict the PR does not meet the Ready to merge condition, and the card is judged
-  from the top of the table on its other facts.
+  `ready`. A newer row that agrees (CI `success`, mergeable `clean`) or says nothing (no checks,
+  mergeable `unknown`) keeps it: the inbox is re-read every 5 minutes (`workItemsRefreshEvery`) and
+  the Agent rewrites unchanged facts only every 10 (`PRFactsRefresh`), so retiring on agreement would
+  move a ready card out of Ready to merge and back with nothing changed. A row can only take `ready`
+  away, never give it. Without a valid verdict the PR does not meet the Ready to merge condition, and
+  the card is judged from the top of the table on its other facts.
 
 ### 2. A lane is a pure function of a card's facts. First match wins.
 
@@ -314,9 +320,10 @@ All six were the owner's and are answered (#5051, 2026-11-30), each as recommend
   key of the same shape (`links.go:49-59`, `pr_feedback.go:146-176`). The board treats such a link as
   the item it names, not as a PR, and it is not observed by number. This is no worse than the tree
   today; #5062 records the kind.
-- **Ready to merge can drop out with nothing changed.** An inbox row read after the Agent's verdict
-  retires `ready` (decision 1), and the inbox is re-read more often than the Agent rewrites
-  unchanged facts (#6058).
+- **Ready to merge can outlast a change the inbox row cannot see.** A row has no review decision and
+  no head commit, so a review that asks for changes, or a new head whose CI is already green when the
+  row is read, keeps the old verdict until the Agent next reads the PR (decision 1). Retiring on every
+  newer row instead dropped a ready card out of the lane with nothing changed (#6058).
 - **Not measured.** Every claim about cost and staleness above is read from code.
 
 ## Alternatives set aside
