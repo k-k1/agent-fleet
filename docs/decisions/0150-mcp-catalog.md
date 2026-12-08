@@ -119,12 +119,14 @@ needs two things: the services they already mean, offered first, and a search fo
   mcporigin's shortlist (`/v0/shortlist.json`, decision 3), shipped with the release. The
   snapshot decides only which entries are offered first and in what order. For each entry the
   Control Plane reads the exact pinned name and version from the Registry and checks that the
-  remote at the pinned index still has the pinned URL. An entry whose version is gone, `deleted`
-  or no longer has that URL is left out, and the Control Plane never falls forward to another
-  version or index. Its badge is computed by af.
+  remote at the pinned index still has a URL with the pinned digest (decision 3). An entry whose
+  version is gone, `deleted` or no longer has that URL is left out, and so is one whose read
+  fails, shown as unavailable. The Control Plane never falls forward to another version or index.
+  Its badge is computed by af.
 - **Search.** A Console search is passed to the Registry's `GET /v0/servers?search=…&version=latest`
   by the Control Plane, and the results are cached for five minutes. Only remotes of
-  `type: streamable-http` are shown; old HTTP+SSE remotes are dropped.
+  `type: streamable-http` are shown; old HTTP+SSE remotes are dropped. A cached result is for
+  display only and never authorizes an add.
 - **Source.** The official Registry by default. A deployment may replace it, and a tenant may add
   its own subregistry speaking the same API (decision 7). Only the official Registry is
   authoritative for a name: N, O, V and the join with mcporigin's observations are computed for its
@@ -146,8 +148,10 @@ needs two things: the services they already mean, offered first, and a search fo
 - **Adding re-checks everything.** Before a definition is stored, the Control Plane reads the
   exact version from the Registry again and the Agent probes the remote. The tier is recomputed
   from those two, never from what the list showed, and the tenant policy (decision 6) is applied
-  to the recomputed tier. If the result no longer satisfies the policy, the add is refused. If the
-  probe's issuer differs from mcporigin's observation, the tier is Warning (decision 4).
+  to the recomputed tier. If the result no longer satisfies the policy, the add is refused. When the
+  Registry cannot be read for that exact version, the add is refused and the Console says the
+  Registry is unavailable. If the host of the probe's issuer differs from the issuer host mcporigin
+  observed, the tier is Warning (decision 4).
 - **Definitions made from the catalog** are the only Registry data the Control Plane keeps. Once a
   day it reads `GET /v0/servers/{name}/versions/{version}` for each `catalog_ref` (decision 5), and
   `versions/latest` to notice a newer version. A failed read is retried with backoff a bounded
@@ -186,7 +190,7 @@ a shared platform of kind `ipWildcard` (`1-2-3-4.sslip.io`). These follow mcpori
 | **C** brand claim | The server part of the name (after `/`) or the title names an overlay organisation's brand term as a whole word, or the `websiteUrl` is on one of its domains and is not a user's page there (the overlay's `userContent` rules: `github.com/<account>/…`), while the host's registrable domain is not the organisation's. A term the overlay marks as a common word is matched in the server part of the name only. The namespace and the description are not searched: a namespace is judged by H and L, and a vendor's description names the services it works with. | CP, when shown |
 | **L** lookalike | D or the host's registrable domain is not an organisation's but its skeleton (confusables folded, IDN decoded) is confusable with an organisation's brand term: the same skeleton; an edit distance of 1 from a term of six characters or more; or the term as a whole part, or as a prefix or suffix for a term of five or more, of another registrable domain's label (`notion-mcp.com`). A term the overlay marks as a common word counts only as a whole part or a disguise. Calibrated against the full Registry in mcporigin (`SPEC.md`, Calibration). | CP, when shown |
 | **S** status | The Registry status of that version. | CP, when shown |
-| **V** verified | af's `verified.json` (decision 3) has an entry for the name, and the URL and issuer equal its pins. | CP, when shown (URL); Agent probe (issuer) |
+| **V** verified | af's `verified.json` (decision 3) has an entry for the name, the URL equals its pin, and the Agent's probe selected exactly the pinned issuer (for an entry pinned with no issuer, `issuer: null`, the probe found R n/a). Unknown until the Agent has probed: an observed issuer is redacted and never stands in for the pin. | Agent probe |
 
 The registrable domain matters because of the public suffix list's private section. The entry
 `app.vercel.stripecheckup` at `stripecheckup.vercel.app` is on its own registrable domain, never on
@@ -218,7 +222,7 @@ Functions only map lookups onto those files:
     vendor's behalf. An entry is added only with a measured vendor that uses it.
   - **Shared platforms.** Domains that hand out subdomains to unrelated people without being in
     the public suffix list (`chatgpt.site`, `sslip.io`). A name below one is a platform account
-    (decision 2, H).
+    (decision 2's definitions; decision 4).
 
   Changes come by pull request with evidence and are reviewed. Issue forms linked from every
   server page let a vendor report a wrong verdict or ask for an organisation.
@@ -227,11 +231,12 @@ Functions only map lookups onto those files:
   20 of one host, one at a time, under a User-Agent that names the project. Remotes are due again by
   class: an organisation's daily, other first-party candidates weekly, the rest monthly. Due is not
   a guarantee: when more is due than the limits allow, the last in mcporigin's order wait, so a
-  reading can be late or absent. Each reading holds:
-  - the PRM's `resource` and authorization servers;
-  - the selected issuer;
-  - whether that issuer offers S256, DCR and CIMD;
-  - the time of each reading, and what it got (`auth.kind`, `readAt`, `reading`).
+  reading can be late or absent. What the feed publishes per remote:
+  - `auth.kind` (`oauth`, `none`, `other` or `unknown`);
+  - for `oauth`, where known: the selected issuer (redacted), whether its metadata is valid, and
+    whether it offers S256, DCR and CIMD;
+  - only when the remote was read: `readAt`, and `reading` with the HTTP status or the stage and
+    kind of the error.
 - **The facts and a verdict.** N, H, R, O, C, L and S, a tier, and for an unconfirmed remote one
   reason (`unconfirmedBy`: `not-read`, `github-namespace`, `platform-account`, `issuer-unknown`,
   `host-not-in-namespace`, `status-not-active`), all under `_meta["dev.mcporigin/origin"]`. The
@@ -257,8 +262,12 @@ Functions only map lookups onto those files:
   every organisation added, removed or changed. Whoever can change these domains chooses where
   members' tokens may go, so the change gets a code change's review.
 - **A pinned snapshot of the shortlist** (`control-plane/internal/mcpcatalog/featured.json`), made
-  by the same script from the same release: the names, versions, remote indexes and URLs only, in
-  mcporigin's order. It is the featured list of decision 1. It decides what is offered first and
+  by the same script from the same release: the names, versions and remote indexes only, in
+  mcporigin's order, each with a SHA-256 digest of the remote's URL. The script reads that URL
+  from the Registry's `versions/{version}` itself, under the same guard, because mcporigin
+  publishes it redacted. The URL is not stored, since some publishers put a token in it. An
+  entry the script cannot read, or whose remote at that index is not `streamable-http`, is
+  left out of the snapshot. It is the featured list of decision 1. It decides what is offered first and
   nothing else: each featured remote still gets af's own badge, so a wrong shortlist entry shows
   as what it is.
 - **Observations, never the verdict.** af computes every fact and the tier itself, with its own
@@ -269,11 +278,14 @@ Functions only map lookups onto those files:
   an opaque path segment or a query value is replaced), so it is shown, and its host compared, but
   it is never compared as the full issuer. mcporigin's own verdict is never read. So a compromised
   feed can at most lend a stale or false issuer host to a list entry. Adding and signing in always
-  use the Agent's own probe, which reads the exact issuer (decisions 1 and 5), and when that
-  disagrees with the observation the entry shows Warning.
+  use the Agent's own probe, which reads the exact issuer (decisions 1 and 5). When both have an
+  issuer, their hosts are compared, lower case and in ASCII form: a different host is Warning. A
+  missing observation, or one without an issuer, is no mismatch. An observation of `none` followed
+  by an OAuth probe is judged by R like any other issuer. The full issuer is compared only with
+  the pins that af holds unredacted: `catalog_ref` at sign-in and `verified.json` (V).
 - **af's own entries** stay in `control-plane/internal/mcpcatalog/verified.json`. They depend on af
   and mean nothing to other clients. Per Registry name, each holds:
-  - the URL and issuer pinned;
+  - the URL and issuer pinned (the issuer `null` for a server without OAuth);
   - scope bundles;
   - the shared-sign-in group label (ADR 0146);
   - the date and agent kinds of af's live run.
@@ -288,7 +300,7 @@ The first tier whose condition holds is the badge:
 
 | Tier | Condition | Badge names |
 |---|---|---|
-| **Warning** | L; or S is `deleted`; or R fails; or the URL is not `https`, or its host is an IP literal; or the Agent's probe selected an issuer other than the one mcporigin observed (decision 3) | the reason |
+| **Warning** | L; or S is `deleted`; or R fails; or the URL is not `https`, or its host is an IP literal; or the Agent's probe selected an issuer on a host other than the one mcporigin observed (decision 3) | the reason |
 | **Third party** | C | the brand and the actual operator: "for Notion, run by insightfulmcp.com" |
 | **Verified official** | V, S `active` | the organisation, and the date of the live run |
 | **Official** | S `active`, and O | the organisation: "official: Notion" |
@@ -303,7 +315,8 @@ The first tier whose condition holds is the badge:
 - `deprecated` downgrades Official, Verified official and Publisher's own domain to Operator not
   confirmed. It shows the `statusMessage`.
 - Before the Agent has probed, R comes from mcporigin's observation of that version (decision 3),
-  and the badge says so with its date. Without an observation, the list shows "token issuer checked on adding" for
+  and the badge says so with its date. V is then unknown, so an entry in `verified.json` shows the
+  tier it has without V, noted "verified by af; confirmed on adding". Without an observation, the list shows "token issuer checked on adding" for
   entries that pass N and H, or O as far as it can be told without an issuer. A server that needs no OAuth has no issuer, and R does not apply.
   Only the URL decides where its requests go.
 - No badge appears without the domain or organisation it is relative to.
@@ -337,7 +350,9 @@ The tier is computed from its inputs every time it is shown. Only the inputs are
 
 - **Tenant policy for members.** "Members may add from the catalog: verified only / official and
   verified / also the publisher's own domain / any not marked Warning". The default is open
-  question 1, and is chosen before the member catalog (phase 3) ships. A Warning entry cannot be added from the catalog by a member at all.
+  question 1, and is chosen before the member catalog (phase 3) ships. Tenant approved
+  (decision 7) is admitted wherever Official is: from "official and verified" on. A Warning entry
+  cannot be added from the catalog by a member at all.
 - **Tenant distribution.** An admin may distribute any entry that is not `deleted`. A Third party or
   Warning entry needs a confirmation that repeats the reason. The audit row records the tier at the
   time of the confirmation.
@@ -352,7 +367,8 @@ The tier is computed from its inputs every time it is shown. Only the inputs are
 A tenant may add a registry URL that speaks the same API, such as an internal subregistry.
 
 - Its entries are judged by the same rules, except that the namespace proof is not assumed: N is
-  "not checked". So without the overlay or a tenant pin they stay Operator not confirmed.
+  "not checked", and so are O and V. They stay Operator not confirmed unless the registry is
+  curated.
 - Its names are not the official Registry's: a name there that equals one in the official Registry
   proves nothing, and gets no N, O, V or mcporigin observation by matching it (decision 1).
 - The admin may mark the registry "tenant-curated". Its entries then show a **Tenant approved**
@@ -365,11 +381,12 @@ A tenant may add a registry URL that speaks the same API, such as an internal su
 ### 8. The pins are watched, not trusted to stay right
 
 mcporigin re-reads organisations' remotes daily as far as its limits allow, but a reading can be
-late or absent (decision 3). af's snapshot script compares the readings with the pins in
-`verified.json` and opens an issue when one no longer matches, and also when a pinned remote's
-reading is missing or more than three days old: an absent reading is reported as such, never taken
-as a match. It is not a release gate: a vendor
-moving its issuer must not block af's release, and the sign-in check of decision 5 already guards
+late or absent (decision 3), and its issuer is redacted. af's snapshot script therefore checks the
+pins in `verified.json` two ways and opens an issue when either fails. From the feed it compares
+only the issuer's host, and reports a missing reading, or one more than three days old, as such,
+never as a match. It also reads each pinned remote's PRM and its issuer's metadata itself,
+unauthenticated and under the same guard, and compares the full issuer and the URL. It is not a
+release gate: a vendor moving its issuer must not block af's release, and the sign-in check of decision 5 already guards
 members in between.
 
 ## Rejected
