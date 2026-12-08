@@ -5,6 +5,7 @@ English | [日本語](0151-limit-resume-stays-a-booking.ja.md)
 - Status: **accepted** (2026-12-08): keep the current mechanism. Moving the resume to the watch engine or into the
   Agent is **rejected**. The facts about the code were read on 2026-12-08 at `09f55ea0e`; none was reproduced on a
   running deployment.
+- Follow-ups: #6079
 - Related: [0133](0133-external-watch-engine.md) (the watch engine and its wake-only schedule) /
   [0021](0021-scheduled-execution.md) (the scheduler, and its notes of 2026-11-26 and 2026-12-03 on the
   usage-limit booking) / [0030](0030-turn-abort-auto-resume.md) (resuming a cut-off turn)
