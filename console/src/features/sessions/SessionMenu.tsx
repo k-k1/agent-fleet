@@ -33,12 +33,8 @@ import { useIsMobile } from "../../lib/device.ts";
 import { usePopoutMode } from "../../lib/popoutMode.ts";
 import { useSessionUI } from "./ui.ts";
 import { useSessionListIsCurrent, useSessionsStore } from "./store.ts";
-import { HandoffModal } from "./HandoffModal.tsx";
 import { exportSessionMarkdown } from "./exportMarkdown.ts";
-import { RecreateWorktreeModal } from "./RecreateWorktreeModal.tsx";
 import { recreatableGroup } from "./ArchivedModal.tsx";
-import { ShareCreateModal } from "../sharing/ShareCreateModal.tsx";
-import { HandoffOfferModal } from "../sharing/HandoffOfferModal.tsx";
 import type { SessionActions } from "./useSessionActions.tsx";
 import type { Session } from "../../types/session.ts";
 import { api, apiJSON, errDetail } from "../../core/api/client.ts";
@@ -46,7 +42,6 @@ import { hostColorBase } from "../../lib/termcolor.ts";
 import { duplicateSsmHost } from "../terminals/ssmLabel.ts";
 import { shellDuplicatePlace } from "../terminals/terminalPlace.ts";
 import { spacesFor, spacesOwner, useSpacesStore } from "../spaces/store.ts";
-import { SsmLoginModal } from "./SsmLoginModal.tsx";
 
 interface SessionMenuProps {
   s: Session;
@@ -82,14 +77,14 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
   const openSsmResume = useSessionUI((u) => u.openSsmResume);
   const openBudget = useSessionUI((u) => u.openBudget);
   const openMove = useSessionUI((u) => u.openMove);
+  const openShare = useSessionUI((u) => u.openShare);
+  const openMemberHandoff = useSessionUI((u) => u.openMemberHandoff);
+  const openRecreateWorktree = useSessionUI((u) => u.openRecreateWorktree);
+  const openSsmLogin = useSessionUI((u) => u.openSsmLogin);
   const startSession = useSessionsStore((st) => st.start);
   const toast = useToast();
   const tr = useT();
   const menuElRef = useRef<HTMLDivElement>(null);
-  const [handoffOpen, setHandoffOpen] = useState(false);
-  const [shareOpen, setShareOpen] = useState(false);
-  const [memberHandoffOpen, setMemberHandoffOpen] = useState(false);
-  const [recreateWtOpen, setRecreateWtOpen] = useState(false);
   useDismiss([menuElRef, ...(keepOpenRefs ?? [])], open, onClose);
   useMenuRoving(menuElRef, open);
   // The dropdown is position:fixed and re-placed every render — a row near the
@@ -211,9 +206,7 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
   const profile = s.ssm?.profile;
   const runAsDocument = s.ssm?.document;
   const [ssmHost, setSsmHost] = useState<{ id: string } | { failed: boolean }>();
-  const [ssmLogin, setSsmLogin] = useState<{ name: string; owner: string } | null>(null);
   const duplicating = useRef(false);
-  useEffect(() => setSsmLogin(null), [owner]);
   useEffect(() => {
     if (!open || !running || s.kind !== "ssm" || !target) return;
     let current = true;
@@ -272,7 +265,7 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
       if (shell?.place.kind !== "repo") autoAddToActiveWorkingSet("sessions", res.name);
       void useSessionsStore.getState().refresh();
       if (shell) openSessionTerminal(res.name);
-      else setSsmLogin({ name: res.name, owner });
+      else openSsmLogin(res.name, owner);
     } catch {
       if (owner === spacesOwner()) toast(tr("start.create_failed", { msg: tr("err.network") }));
     } finally {
@@ -385,18 +378,8 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
       id: "keep",
       label: tr("srow.section_keep"),
       items: [
-        // Handoff to another agent — one unified item for every session that has a conversation
-        // (caps.transcript); the target is chosen in the modal, which then calls the operator
-        // assistant directly.
-        caps.transcript &&
-          !dead &&
-          running &&
-          item("handoff", () => {
-            onClose();
-            setHandoffOpen(true);
-          }, <Icon name="git-branch" />, tr("srow.handoff")),
-        // Move to another agent (ADR 0115): beside the handoff, its deterministic sibling. The
-        // same dialog finishes or cancels a pending move and takes a moved source back.
+        // Move to another agent (ADR 0115). The same dialog finishes or cancels a pending move
+        // and takes a moved source back.
         moveShown &&
           !!s.movedTo &&
           item("move-open-target", () => {
@@ -418,14 +401,14 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
           running &&
           item("handoff-member", () => {
             onClose();
-            setMemberHandoffOpen(true);
+            openMemberHandoff(s.name, displayName(s));
           }, <Icon name="broadcast" />, tr("srow.handoff_member")),
         // Session sharing: share the conversation with another user in the same tenant.
         // shell/SSM have no transcript, so they are out of scope (docs/log/59).
         caps.transcript &&
           item("share", () => {
             onClose();
-            setShareOpen(true);
+            openShare(s.name);
           }, <Icon name="broadcast" />, tr("srow.share")),
         // The three export variants stay captioned rows: a few choices do not earn a submenu, which
         // would add a click and a second roving level to a menu that is one flat list.
@@ -532,7 +515,7 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
             "recreate-worktree",
             () => {
               onClose();
-              setRecreateWtOpen(true);
+              openRecreateWorktree(s.dir || "");
             },
             <Icon name="repo" />,
             tr("srow.recreate_worktree"),
@@ -555,58 +538,20 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
     .map((sec) => ({ ...sec, items: sec.items.filter((x): x is ReactElement => !!x) }))
     .filter((sec) => sec.items.length > 0);
 
-  return (
-    <>
-      {open &&
-        createPortal(
-          <div className="ui-menu sess-menu" ref={menuElRef} onMouseDown={(e) => e.stopPropagation()}>
-            {visible.map((sec, i) => (
-              <Fragment key={sec.id}>
-                {i > 0 && <div className="ui-menu-sep" aria-hidden="true" />}
-                <div role="group" aria-label={sec.label} data-menu-section={sec.id}>
-                  {sec.items}
-                </div>
-              </Fragment>
-            ))}
-          </div>,
-          document.body,
-        )}
-      {ssmLogin?.owner === owner && (
-        <SsmLoginModal
-          name={ssmLogin.name}
-          onReady={(name) => {
-            setSsmLogin(null);
-            void useSessionsStore.getState().refresh();
-            openSessionTerminal(name);
-          }}
-          onCancel={() => {
-            setSsmLogin(null);
-            void useSessionsStore.getState().refresh();
-          }}
-        />
-      )}
-      {handoffOpen && <HandoffModal session={s} actions={actions} onClose={() => setHandoffOpen(false)} />}
-      {memberHandoffOpen && (
-        <HandoffOfferModal
-          session={s.name}
-          initialTitle={displayName(s)}
-          initialPrompt=""
-          onClose={() => setMemberHandoffOpen(false)}
-        />
-      )}
-      {recreateWtOpen && (
-        // This session is still on the active list, so there is nothing to restore: the modal
-        // closes once the folder exists, and the next list refresh makes the row resumable.
-        <RecreateWorktreeModal
-          dir={s.dir || ""}
-          sessions={[]}
-          onClose={() => setRecreateWtOpen(false)}
-          onChanged={() => void useSessionsStore.getState().refresh()}
-        />
-      )}
-      {shareOpen && (
-        <ShareCreateModal initialTarget={`session:${s.name}`} onClose={() => setShareOpen(false)} />
-      )}
-    </>
-  );
+  // The dialogs the items open are SessionModals', not this menu's: see useSessionUI.
+  return open
+    ? createPortal(
+        <div className="ui-menu sess-menu" ref={menuElRef} onMouseDown={(e) => e.stopPropagation()}>
+          {visible.map((sec, i) => (
+            <Fragment key={sec.id}>
+              {i > 0 && <div className="ui-menu-sep" aria-hidden="true" />}
+              <div role="group" aria-label={sec.label} data-menu-section={sec.id}>
+                {sec.items}
+              </div>
+            </Fragment>
+          ))}
+        </div>,
+        document.body,
+      )
+    : null;
 }

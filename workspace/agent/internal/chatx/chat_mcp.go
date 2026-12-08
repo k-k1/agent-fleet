@@ -32,15 +32,9 @@ func (c *ChatConversation) mcpServersFor(kind string) []mcpreg.ServerDef {
 	if len(c.Integrations) == 0 {
 		return nil
 	}
-	avail, err := mcpreg.ForAssistant(kind)
+	out, err := mcpreg.AssistantServers(kind, c.Integrations)
 	if err != nil {
 		return nil
-	}
-	var out []mcpreg.ServerDef
-	for _, id := range c.Integrations {
-		if d, ok := avail[id]; ok {
-			out = append(out, d)
-		}
 	}
 	// Name order, not selection order: several providers write these into a config
 	// file every turn, and a stable file avoids pointless rewrites (and pointless

@@ -202,6 +202,16 @@
   border-left-color: var(--warn, #d29922);
 }
 
+/* The grant is valid but the upstream refused the last call: a warning, not the green of a working server. */
+.mcp-oauth-connected.mcp-oauth-refused {
+  border-left-color: var(--warn, #d29922);
+}
+
+.mcp-oauth-flag {
+  font-weight: 400;
+  color: var(--warn, #d29922);
+}
+
 /* A shared sign-in (ADR 0146 decision 4): one panel above its member rows, which are indented under it
    and carry only a one-line difference. */
 .mcp-group > .mcp-oauth {

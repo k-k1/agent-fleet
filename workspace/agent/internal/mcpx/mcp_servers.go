@@ -54,8 +54,13 @@ func HandleServersGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := make([]mcpServerWire, 0, len(reg.Servers))
+	clashes := mcpreg.Clashes(reg)
 	for _, d := range reg.Servers {
-		out = append(out, wireMCPServer(d))
+		w := wireMCPServer(d)
+		if d.Origin == mcpreg.OriginBuiltin {
+			w.Clashes = clashes[d.Name]
+		}
+		out = append(out, w)
 	}
 	httpx.WriteJSON(w, http.StatusOK, mcpRegistryWire{
 		Servers:         out,
@@ -71,6 +76,9 @@ type mcpServerWire struct {
 	mcpreg.ServerDef
 	Editable bool `json:"editable"`
 	Ready    bool `json:"ready"`
+	// Clashes are the kinds whose own config holds a server of this builtin's name, so it is
+	// not written there.
+	Clashes []string `json:"clashes,omitempty"`
 }
 
 func wireMCPServer(d mcpreg.ServerDef) mcpServerWire {

@@ -35,6 +35,18 @@ func (m *manager) cloudCostProfile() runtime.CostProfile {
 	return runtime.CostProfile{Runtime: "local"}
 }
 
+// declaredRuntime is the profile name the factory itself declares, "" for one that declares
+// none. cloudCostProfile answers "local" for that case, which is the right default for a
+// cost screen and the wrong one for anything that acts on the name: a notice that
+// treated an undeclared factory as Compose would tell its administrator to run a Compose
+// upgrade. Callers that act on the name allow-list the values they know (releasenotice.Target).
+func (m *manager) declaredRuntime() string {
+	if f, ok := m.rtFactory.(costProfiler); ok {
+		return f.CostProfile().Runtime
+	}
+	return ""
+}
+
 // costProfileHandler (GET /api/cost/profile) — any signed-in identity may read it. It
 // says nothing about money, only what KIND of deployment this is, and the Console needs
 // it before it can decide whether to draw the tab at all.

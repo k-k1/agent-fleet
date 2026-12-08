@@ -136,7 +136,7 @@ describe("MoveLimitBanner", () => {
     expect(banner()).toBeNull();
   });
 
-  it("never offers the source's own kind, even if a preview listed it as eligible", async () => {
+  it("never offers the source's own kind, which the Agent lists as eligible: it shares the exhausted window", async () => {
     routes[PREVIEW] = preview({ targets: [{ kind: "claude", eligible: true }] });
     await render(src());
     expect(banner()).toBeNull();

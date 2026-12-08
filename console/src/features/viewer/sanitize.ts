@@ -73,6 +73,43 @@ export function srcsetUrls(value: string): string[] {
     .filter(Boolean);
 }
 
+// isFileUrl: the URL parser drops leading C0 controls / spaces and every tab and newline before it
+// reads the scheme, so a string test on the raw value would miss "\u0001file:" and "fi\nle:".
+function isFileUrl(u: string): boolean {
+  return /^file:/i.test(u.replace(/^[\u0000-\u0020]+/, "").replace(/[\t\n\r]/g, ""));
+}
+
+// srcsetHasFileUrl walks a srcset the way the HTML parser does (parsing a srcset attribute): ASCII
+// whitespace only separates tokens, a comma INSIDE a URL (…?v=a,file:b) is not a candidate
+// boundary, and the descriptor reader treats "(" … first ")" as a unit without nesting — so a
+// malformed descriptor ends where the browser's does and the next candidate is still seen.
+const isAsciiWs = (c: string) => c === " " || c === "\t" || c === "\n" || c === "\f" || c === "\r";
+
+export function srcsetHasFileUrl(value: string): boolean {
+  let i = 0;
+  const n = value.length;
+  while (i < n) {
+    while (i < n && (isAsciiWs(value[i]) || value[i] === ",")) i++;
+    if (i >= n) break;
+    let j = i;
+    while (j < n && !isAsciiWs(value[j])) j++;
+    const token = value.slice(i, j);
+    i = j;
+    const url = token.replace(/,+$/, "");
+    if (isFileUrl(url)) return true;
+    if (url.length !== token.length) continue; // trailing comma: no descriptors
+    let inParens = false;
+    while (i < n) {
+      const c = value[i++];
+      if (inParens) {
+        if (c === ")") inParens = false;
+      } else if (c === "(") inParens = true;
+      else if (c === ",") break;
+    }
+  }
+  return false;
+}
+
 // Attributes that make an element fetch a resource on display.
 const FETCH_ATTRS = new Set(["src", "srcset", "poster", "background", "href", "xlink:href"]);
 const FETCH_ATTRS_ANCHOR_SAFE = new Set(["href", "xlink:href"]); // only fetches on <image> (SVG)
@@ -80,6 +117,12 @@ const FETCH_ATTRS_ANCHOR_SAFE = new Set(["href", "xlink:href"]); // only fetches
 // Where an external image's URL waits until the reader clicks it (see parts/mdExternalImages.ts).
 // The prefix is reserved: the sanitizer drops it from author HTML, so only this module sets it.
 export const EXT_ATTR_PREFIX = "data-md-ext-";
+
+// Where a file:// link's URL is kept once the href is gone. An <a> cannot carry a file: href
+// at all (the reader's browser would follow it, from any menu or middle click, whatever a
+// click handler does); the URL travels as data and wireLinks / linkifyFileUrls act on it.
+export const FILE_URL_ATTR = "data-af-file-url";
+const XHTML_NS = "http://www.w3.org/1999/xhtml";
 const DEFERRABLE = ["src", "srcset"] as const;
 
 // SVG presentation attributes whose value is CSS and may hold url(): the browser fetches
@@ -145,6 +188,9 @@ export interface SanitizeOptions {
   repoRelative?: boolean;
 }
 
+// The URL of a file: anchor between the two hooks above.
+const fileUrlStash = new WeakMap<Element, string>();
+
 let purifier: ReturnType<typeof DOMPurify> | null = null;
 let current: SanitizeOptions = {};
 
@@ -154,6 +200,22 @@ function instance() {
   p.addHook("uponSanitizeAttribute", (node, data) => {
     const name = data.attrName;
     if (name.startsWith(EXT_ATTR_PREFIX)) {
+      data.keepAttr = false;
+      return;
+    }
+    // The data attribute below is set only by the rewrite of an href, in afterSanitizeAttributes:
+    // DOMPurify visits attributes in reverse, so an author's own copy may come before OR after
+    // the href and is dropped either way, without touching the value we stash.
+    if (name === FILE_URL_ATTR) {
+      data.keepAttr = false;
+      return;
+    }
+    // A file: href on an HTML anchor (agy cites files as [a.md](file:///abs/a.md)) is dropped and
+    // its URL stashed for afterSanitizeAttributes. data.attrValue is the value DOMPurify already
+    // normalised (trimmed), so a leading space or upper-case scheme classifies like any other.
+    // SVG <a> and every other attribute get no exception.
+    if (name === "href" && node.nodeName.toLowerCase() === "a" && (node as Element).namespaceURI === XHTML_NS && /^file:/i.test(data.attrValue)) {
+      fileUrlStash.set(node as Element, data.attrValue);
       data.keepAttr = false;
       return;
     }
@@ -167,12 +229,21 @@ function instance() {
       if (current.repoRelative && name === "src" && node.nodeName.toLowerCase() === "img" && !isExternalUrl(u)) return false;
       return isInternalMediaUrl(u);
     });
-    if (bad) data.keepAttr = false;
+    // A file: URL names the reader's machine; click-to-load would hand it to the browser. For a
+    // srcset that is any candidate, found by the parser's own tokenisation (a later entry too).
+    const file = name === "srcset" ? srcsetHasFileUrl(value) : isFileUrl(value);
+    if (bad || file) data.keepAttr = false;
   });
   // After the element's own attributes were judged above, so only an external URL that
   // survived them (never an /api/ one) can be deferred to click-to-load.
   p.addHook("afterSanitizeAttributes", (node) => {
-    if (node.nodeType === 1) deferExternalMedia(node as Element);
+    if (node.nodeType !== 1) return;
+    const fileUrl = fileUrlStash.get(node as Element);
+    if (fileUrl !== undefined) {
+      (node as Element).setAttribute(FILE_URL_ATTR, fileUrl);
+      fileUrlStash.delete(node as Element);
+    }
+    deferExternalMedia(node as Element);
   });
   purifier = p;
   return p;

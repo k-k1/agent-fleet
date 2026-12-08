@@ -41,7 +41,7 @@ function UpgradeGuideLink({ target }: { target: ReleaseNoticeStatus["target"] })
 // A reply is usable only when it has the whole status shape. The API client folds an empty
 // 2xx body to {}, and a partial body would show a switch with no version beside it; either
 // would otherwise read as a confirmed state.
-const usable = (d: ReleaseNoticeStatus): boolean =>
+export const usable = (d: ReleaseNoticeStatus): boolean =>
   typeof d.enabled === "boolean" &&
   (d.target === "" || d.target === "compose" || d.target === "ecs" || d.target === "kubernetes") &&
   typeof d.current === "string" &&

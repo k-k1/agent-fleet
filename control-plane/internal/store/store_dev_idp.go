@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -88,9 +89,11 @@ type DevIdPStore interface {
 	// CreateDevIdPClient inserts the registration and reports false when the workspace
 	// already has one (the existing row stands).
 	CreateDevIdPClient(ctx context.Context, c DevIdPClient) (bool, error)
-	// ReplaceDevIdPClient swaps the workspace's registration for c in one statement (inserting
-	// when there is none), so a start racing a rotation never sees the row missing.
-	ReplaceDevIdPClient(ctx context.Context, c DevIdPClient) error
+	// ReplaceDevIdPClientAudited swaps the workspace's registration for c in one statement
+	// (inserting when there is none), so a start racing a rotation never sees the row missing.
+	// The audit row lands in the same transaction: a failure of the row wraps ErrAuditWrite and
+	// leaves the old registration in place.
+	ReplaceDevIdPClientAudited(ctx context.Context, c DevIdPClient, a AuditLog) error
 	DeleteDevIdPClient(ctx context.Context, workspaceID string) error
 
 	// InsertDevIdPGrant stores a grant and drops every grant that has expired by `now`.
@@ -106,11 +109,16 @@ type DevIdPStore interface {
 	ListDevIdPPersonas(ctx context.Context, workspaceID string) ([]DevIdPPersona, error)
 	// GetDevIdPPersona is scoped to the workspace: another workspace's id is "not found".
 	GetDevIdPPersona(ctx context.Context, workspaceID, id string) (DevIdPPersona, bool, error)
-	// CreateDevIdPPersona returns ErrDevIdPPersonaLimit when the workspace already holds max
-	// personas (counted in the same transaction as the insert, so concurrent creates cannot
-	// overshoot) and ErrDevIdPPersonaExists on a duplicate handle.
-	CreateDevIdPPersona(ctx context.Context, p DevIdPPersona, max int) error
-	DeleteDevIdPPersona(ctx context.Context, workspaceID, id string) (bool, error)
+	// CreateDevIdPPersonaAudited returns ErrDevIdPPersonaLimit when the workspace already holds
+	// max personas (counted in the same transaction as the insert, so concurrent creates cannot
+	// overshoot) and ErrDevIdPPersonaExists on a duplicate handle. The audit row is written in
+	// that transaction too, only when the persona is: a failure of the row wraps ErrAuditWrite
+	// and nothing is stored.
+	CreateDevIdPPersonaAudited(ctx context.Context, p DevIdPPersona, max int, a AuditLog) error
+	// DeleteDevIdPPersonaAudited removes the persona and writes the audit row in one
+	// transaction. It reports false, with no audit row, when there was nothing to remove; a
+	// failure of the row wraps ErrAuditWrite and the persona stays.
+	DeleteDevIdPPersonaAudited(ctx context.Context, workspaceID, id string, a AuditLog) (bool, error)
 	// DevIdPEmailTaken reports whether an address belongs to a real person (an identity or a
 	// linked sign-in), compared case-insensitively.
 	DevIdPEmailTaken(ctx context.Context, email string) (bool, error)
@@ -196,15 +204,25 @@ func (s *SQL) CreateDevIdPClient(ctx context.Context, c DevIdPClient) (bool, err
 	return n == 1, err
 }
 
-func (s *SQL) ReplaceDevIdPClient(ctx context.Context, c DevIdPClient) error {
-	_, err := s.db.ExecContext(ctx,
+func (s *SQL) ReplaceDevIdPClientAudited(ctx context.Context, c DevIdPClient, a AuditLog) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO dev_idp_client(workspace_id, membership_id, client_id, secret_enc, key_ref, created_at)
 		 VALUES(?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(workspace_id) DO UPDATE SET membership_id=excluded.membership_id,
 		   client_id=excluded.client_id, secret_enc=excluded.secret_enc, key_ref=excluded.key_ref,
 		   created_at=excluded.created_at`,
-		c.WorkspaceID, c.MembershipID, c.ClientID, c.SecretEnc, c.KeyRef, c.CreatedAt)
-	return err
+		c.WorkspaceID, c.MembershipID, c.ClientID, c.SecretEnc, c.KeyRef, c.CreatedAt); err != nil {
+		return err
+	}
+	if err := insertAuditRow(ctx, tx, a); err != nil {
+		return fmt.Errorf("%w: %w", ErrAuditWrite, err)
+	}
+	return tx.Commit()
 }
 
 func (s *SQL) DeleteDevIdPClient(ctx context.Context, workspaceID string) error {
@@ -334,7 +352,7 @@ func (s *SQL) GetDevIdPPersona(ctx context.Context, workspaceID, id string) (Dev
 	return p, err == nil, err
 }
 
-func (s *SQL) CreateDevIdPPersona(ctx context.Context, p DevIdPPersona, max int) error {
+func (s *SQL) CreateDevIdPPersonaAudited(ctx context.Context, p DevIdPPersona, max int, a AuditLog) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -373,16 +391,32 @@ func (s *SQL) CreateDevIdPPersona(ctx context.Context, p DevIdPPersona, max int)
 		}
 		return ErrDevIdPPersonaExists
 	}
+	if err := insertAuditRow(ctx, tx, a); err != nil {
+		return fmt.Errorf("%w: %w", ErrAuditWrite, err)
+	}
 	return tx.Commit()
 }
 
-func (s *SQL) DeleteDevIdPPersona(ctx context.Context, workspaceID, id string) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM dev_idp_persona WHERE workspace_id=? AND id=?`, workspaceID, id)
+func (s *SQL) DeleteDevIdPPersonaAudited(ctx context.Context, workspaceID, id string, a AuditLog) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
-	n, err := res.RowsAffected()
-	return n > 0, err
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `DELETE FROM dev_idp_persona WHERE workspace_id=? AND id=?`, workspaceID, id)
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	if err := insertAuditRow(ctx, tx, a); err != nil {
+		return false, fmt.Errorf("%w: %w", ErrAuditWrite, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *SQL) DevIdPEmailTaken(ctx context.Context, email string) (bool, error) {

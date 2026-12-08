@@ -198,7 +198,7 @@ func TestScheduleOutcomeSameSecondRearmAndPause(t *testing.T) {
 	if err := st.CreateSchedule(ctx, sch); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.RecordScheduleFire(ctx, sch.ID, ts, "skipped_overlap", "", false, ts); err != nil {
+	if _, err := st.RecordScheduleFire(ctx, sch.ID, sch.Arm(), ts, "skipped_overlap", "", false, ts); err != nil {
 		t.Fatal(err)
 	}
 	got, _, _ := st.GetSchedule(ctx, sch.ID)
@@ -263,7 +263,8 @@ func testScheduleRearmedAfterRunWrites(t *testing.T, st *store.SQL) {
 	check("resume", sc.ID, true)
 	_ = st.SetScheduleEnabled(ctx, sc.ID, mid, false, "", now)
 	check("pause after the resume", sc.ID, true)
-	_ = st.RecordScheduleFire(ctx, sc.ID, now, "fired", "", false, now)
+	cur, _, _ := st.GetSchedule(ctx, sc.ID)
+	_, _ = st.RecordScheduleFire(ctx, sc.ID, cur.Arm(), now, "fired", "", false, now)
 	check("a recorded run", sc.ID, false)
 
 	sc = fresh(nil)
@@ -275,13 +276,14 @@ func testScheduleRearmedAfterRunWrites(t *testing.T, st *store.SQL) {
 	check("a resume that keeps an armed row's next run", sc.ID, false)
 	armed, _, _ := st.GetSchedule(ctx, sc.ID)
 	armed.UpdatedAt = now
-	if err := st.UpdateSchedule(ctx, armed); err != nil {
+	if err := st.UpdateSchedule(ctx, armed, armed.Arm()); err != nil {
 		t.Fatal(err)
 	}
 	check("an edit that keeps an armed row's next run", sc.ID, false)
 	armed, _, _ = st.GetSchedule(ctx, sc.ID)
+	from := armed.Arm()
 	armed.NextRun = time.Now().Add(3 * time.Hour).UTC().Format(time.RFC3339)
-	if err := st.UpdateSchedule(ctx, armed); err != nil {
+	if err := st.UpdateSchedule(ctx, armed, from); err != nil {
 		t.Fatal(err)
 	}
 	check("an edit that moves an armed row's next run", sc.ID, true)
@@ -308,13 +310,14 @@ func testScheduleRearmedAfterRunWrites(t *testing.T, st *store.SQL) {
 	sc = fresh(nil)
 	edit := sc
 	edit.SpecLabel, edit.UpdatedAt = "renamed", now
-	if err := st.UpdateSchedule(ctx, edit); err != nil {
+	if err := st.UpdateSchedule(ctx, edit, edit.Arm()); err != nil {
 		t.Fatal(err)
 	}
 	check("an edit that arms nothing", sc.ID, false)
 	edit, _, _ = st.GetSchedule(ctx, sc.ID)
+	from = edit.Arm()
 	edit.Enabled, edit.NextRun, edit.UpdatedAt = true, future, now
-	if err := st.UpdateSchedule(ctx, edit); err != nil {
+	if err := st.UpdateSchedule(ctx, edit, from); err != nil {
 		t.Fatal(err)
 	}
 	check("an edit that arms it", sc.ID, true)

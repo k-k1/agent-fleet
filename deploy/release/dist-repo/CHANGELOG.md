@@ -3,6 +3,10 @@
 Release notes index for [Agent Fleet](https://github.com/k-k1/agent-fleet-dist). Each entry links
 to the release, where the full notes are. 日本語は [CHANGELOG.ja.md](CHANGELOG.ja.md)。
 
+## [0.55.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.55.0) — 2026-12-06
+
+Sessions can now watch a GitHub issue or a Jira ticket, and the AWS CloudShell installer also pauses, resumes and tears down an ECS deployment, keeping its NAT Elastic IP for the next build. Codex sessions get Agent Fleet's own tools back, the account menu shows the running release on Docker Compose, and Compose backups and upgrades no longer trip over shell characters in `.env` secrets.
+
 ## [0.54.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.54.0) — 2026-12-04
 
 A single command in AWS CloudShell now builds or upgrades an ECS or ec2-single deployment, and on Linux the Docker Compose installer now writes `.env`; Compose also gets a one-command `update.sh`. Deployment administrators are told when a newer release is out, MCP tool calls are counted with an optional daily limit per member, and the Terminals view shows cards you can duplicate.

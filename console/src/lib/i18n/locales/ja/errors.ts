@@ -41,6 +41,10 @@ export const errors = {
     "このブランチは別のワークツリーがすでにチェックアウトしています。Git は同じブランチを 2 つのワークツリーに置けません。そのワークツリーを開くか、別のブランチを選んでください。",
   "err.sessions_running_delete":
     "この作業ディレクトリでは稼働中のセッションがあります。削除すると、稼働中のセッションの作業ディレクトリが消えて動けなくなるため、先にそれらのセッションを停止してください。",
+  "err.sessions_running_unlisted":
+    "この作業ディレクトリで、ここから停止できないセッション（一覧に無かったもの、または別のパスから同じフォルダを使っているもの）が稼働中か起動中のため、削除しませんでした（止めるはずだったセッションもそのままです）。そのセッションを確認して手動で停止してから、もう一度試してください。",
+  "err.sessions_stop_failed":
+    "この作業ディレクトリのセッションを停止できなかったため、作業ディレクトリは削除していません。",
   "err.worktree_dirty":
     "このワークツリーには未コミット/未pushの変更があります。強制削除すると失われます。",
   "err.has_worktrees":
@@ -207,6 +211,10 @@ export const errors = {
   "err.conn_custom_api_fields": "組み込みの経路が使っていない、有効なプロバイダー ID を入力してください",
   "err.conn_aws_profile_required": "AWS プロファイルを指定してください",
   "err.conn_sso_region_missing": "SSO リージョンがありません（SSM プロファイルの設定を確認してください）",
+  "err.conn_ops_not_found": "その接続は見つかりません（別の画面で削除された可能性があります）",
+  "err.conn_ops_label_invalid": "ラベルは英小文字・数字・ハイフンで 24 文字以内にし、先頭と末尾は英小文字か数字にしてください",
+  "err.conn_ops_label_taken": "同じラベルの接続がすでにあります",
+  "err.conn_ops_label_required": "接続が 2 つ以上あるときは、どの接続にもラベルが必要です",
   "err.conn_discord_token_required": "Discord Bot トークンを入力してください",
   "err.conn_discord_destination_required": "宛先（チャンネル ID か ユーザー ID）をどちらか一方だけ入力してください",
   "err.conn_discord_destination_invalid": "宛先は数字の Discord ID を入力してください（開発者モードで「IDをコピー」）",
@@ -295,6 +303,7 @@ export const errors = {
   "err.session_moved": "このセッションは別のエージェントへ移されたか、移動中です。続きは移動先のセッションで行ってください。",
   "err.move_busy": "このセッションの移動がすでに実行中です。終わるまでお待ちください。",
   "err.move_same_kind": "移動先には別の種類のエージェントを選んでください。同じ種類は同じアカウントの利用枠を使います。",
+  "err.move_note_too_long": "補足が長すぎます。4,000 文字以内にしてください。",
   "err.move_target_unsupported": "このエージェントは引き継ぎファイルを読めないため、移動先にできません。",
   "err.move_unsupported_source": "会話を読めるセッションだけを移せます。",
   "err.move_missing_dir": "作業フォルダが存在しないため移せません。",
@@ -533,6 +542,8 @@ export const errors = {
   "err.session_retired": "このセッションは自動実行によって停止されています。先にセッションを開始してから、もう一度送ってください。",
   "err.session_archived": "このセッションはアーカイブされています。開始する前に元に戻してください。",
   "err.restore_busy": "このセッションはアーカイブ・移動・開始の途中のため、元に戻せませんでした。もう一度試してください。",
+  "err.run_child_listed": "この実行が下で始めたセッションが一覧に戻っているため、アーカイブしませんでした。次の片付けでもう一度試します。",
+  "err.session_list_unreadable": "セッションの一覧を読み切れなかったため、アーカイブしませんでした。もう一度試してください。",
   // ADR 0138 M2 P8: the credential policy's refusals on the Model access pages.
   "err.invalid_route_policy": "制限に Control Plane が受け付けない値があります。",
   "err.route_policy_exceeds_ceiling": "運用者の設定が禁じているものを許す内容になっています。その下の制限は狭めることしかできません。",

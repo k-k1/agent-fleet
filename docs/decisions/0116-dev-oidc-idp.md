@@ -242,7 +242,7 @@ unchanged and these specifics. Decisions 1 to 9 and 11 stand as written.
   address belongs to a real identity or linked sign-in is refused when defined **and again when used**
   (a test tenant may genuinely own `x@example.test`). Managed at
   `/api/env/ws-settings/dev-idp/personas` (GET / POST / `DELETE …/{id}`), each change audited as
-  `workspace.dev_idp_persona`, and edited in the Console's Preview tab.
+  `workspace.dev_idp_persona` in the change's own transaction, and edited in the Console's Preview tab.
 - **Consent page.** `authorize` validates everything exactly as before; then, if the workspace has at
   least one persona and the request is not `prompt=none`, it answers with a page instead of a code. The
   request is parked as a `consent` row in `dev_idp_grant` (5 minutes, single use) whose random id is the
@@ -289,7 +289,7 @@ Two limits of the personas note are closed; nothing about the security propertie
   (`devIdPConsentText`) and follow `Accept-Language` through `auth.PreferredUILang`, as the login and
   OAuth-link pages do. The page is a top-level navigation from the app being developed, so it has no
   Console session to read a stored language from. Japanese is the default.
-- **Limit.** `CreateDevIdPPersona` counts and inserts in one transaction that first takes a row lock on
+- **Limit.** `CreateDevIdPPersonaAudited` counts and inserts in one transaction that first takes a row lock on
   the workspace (`UPDATE workspace SET id=id`), so concurrent creates cannot leave more than 20 rows on
   sqlite or Postgres. Measured: without the lock, 16 racing creates against a limit of 5 left 7 to 9 rows
   on Postgres. The handler keeps its early check and the same `persona_limit` error.
@@ -347,7 +347,7 @@ the dev issuer whenever `AF_DEV_IDP_ISSUER` is set would fail while it was off).
   longer reported; a stored `devIdp` value is inert. `devIdpAvailable` is true only when the deployment
   offers the IdP.
 - `POST /api/env/ws-settings/dev-idp/rotate` issues a new client id and secret in one upsert
-  (`ReplaceDevIdPClient`), audited as `workspace.dev_idp_rotate`; the old pair stops working at once and the
+  (`ReplaceDevIdPClientAudited`), audited as `workspace.dev_idp_rotate` in the same transaction; the old pair stops working at once and the
   container gets the new one at its next start, which the Console says.
 - The admin status field `opted_in` is now `clients`: it counts registrations, which exist for every
   started workspace.

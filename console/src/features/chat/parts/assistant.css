@@ -79,3 +79,7 @@
   font-weight: 500;
 }
 
+/* One connection of an integration with several (#5778), under its "every connection" row. */
+.assistant-mcp-opt.assistant-mcp-sub {
+  padding-left: 20px;
+}

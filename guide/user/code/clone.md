@@ -23,6 +23,8 @@ Submodules and Git LFS content are fetched automatically on clone.
 3. Select a repository and branch from the **Bitbucket**, **GitHub**, or **Internal** tab.
 4. Click **Clone**.
 
+The clone's progress, and then its outcome, stays under the filter box at the top of **Repositories** while you scroll the list.
+
 !["Add a repository". Kind is Git and Source is "Pick from connections". On the Bitbucket tab acme/payments-api and main are picked; the GitHub and Internal tabs cannot be pressed. "New branch (optional)" and "Folder name" below](../../assets/code-clone-en-light.webp)
 
 - Private repositories display a 🔒 icon.
@@ -64,6 +66,7 @@ You can also create one from **Start → Start in a new folder…**, which proce
 | Git LFS | Fetched during clone and checkout. |
 
 - Even if fetching a submodule fails, the parent repository clone still succeeds.
+- If a Git LFS file cannot be downloaded during a clone (for example, the server has lost it), the clone is kept. The other LFS files are downloaded, and the ones that could not be remain as LFS pointers. A row under **Repositories** names them (up to the first 50) and stays until you dismiss it. The Console does not open the launch screen for such a clone by itself. A new worktree cannot be created from it while the files stay unavailable; start sessions in the folder itself.
 - Because each worktree clones its submodules separately, large submodules may not finish before the session starts. You can begin working immediately while fetching continues in the background.
 
 ## Troubleshooting

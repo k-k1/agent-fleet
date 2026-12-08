@@ -80,6 +80,65 @@
   font-weight: 400;
   white-space: nowrap;
 }
+/* The lane view is one grid, its headings full-width rows of it. As tall as its content: the
+   body scrolls, not the grid. */
+.ovw-body .ovw-lanes {
+  flex: none;
+}
+.ovw-lane {
+  grid-column: 1 / -1;
+}
+.ovw-lane:not(:first-child) {
+  margin-top: 8px;
+}
+/* The whole heading is the lane's fold control. */
+.ovw-lanebtn {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ovw-lanebtn:hover {
+  color: var(--fg);
+}
+/* The card's place in the lane grid: stretches the card to the row, and takes it off screen
+   (display overrides the hidden attribute's own rule, so the second rule is needed). */
+.ovw-slot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.ovw-slot[hidden] {
+  display: none;
+}
+.ovw-more {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: center;
+}
+.ovw-project-pick {
+  min-width: 0;
+  max-width: 22ch;
+  padding: 2px 4px;
+  border: 1px solid var(--btn-border);
+  border-radius: 4px;
+  background: var(--btn);
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--fs-11);
+}
+@container paneview (max-width: 460px) {
+  .ovw-project-pick {
+    max-width: 12ch;
+  }
+}
 /* auto-fill + minmax is what makes the column count follow the width: a 300px card
    floor, one column in a narrow pane, as many as fit in a wide one, and every card in
    a row the same width. flex-wrap would let the last row's cards stretch to fill it,
@@ -530,4 +589,112 @@
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+/* The lane view's work-item cards (ADR 0143). Unlike a session card, the card is not one click
+   target: each line is its own. */
+.ovw-card.ovw-wcard > * {
+  cursor: default;
+}
+.ovw-card.ovw-wcard:hover {
+  border-color: var(--border);
+}
+.ovw-card.ovw-wcard--needs,
+.ovw-card.ovw-wcard--needs:hover {
+  border-color: color-mix(in srgb, var(--warn) 60%, transparent);
+  background: color-mix(in srgb, var(--warn) 6%, var(--panel));
+}
+.ovw-wtitle,
+.ovw-wsess-open {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ovw-wtitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  font-size: var(--fs-13);
+}
+.ovw-wtitle:hover {
+  text-decoration: underline;
+}
+.ovw-wext {
+  flex: none;
+  display: inline-flex;
+  color: var(--muted);
+  text-decoration: none;
+}
+.ovw-wext:hover {
+  color: var(--accent);
+}
+.ovw-wkey,
+.ovw-wpr,
+.ovw-wasof,
+.ovw-note {
+  color: var(--muted);
+  font-size: var(--fs-11);
+}
+.ovw-wkey,
+.ovw-wpr-title,
+.ovw-wsess-name,
+.ovw-wonlooker-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ovw-wpr,
+.ovw-wsess,
+.ovw-wsess-open,
+.ovw-wfoot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ovw-wpr-title,
+.ovw-wsess-name {
+  flex: 1;
+}
+.ovw-wsess-open[aria-disabled="true"] {
+  cursor: default;
+}
+.ovw-wsess-open .session-state {
+  flex: none;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ovw-wonlookers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+.ovw-wonlooker-name {
+  max-width: 18ch;
+}
+/* The time sits at the bottom of every card of a grid row, whatever the cards above hold. */
+.ovw-wfoot {
+  margin-top: auto;
+}
+.ovw-wasof {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.ovw-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 0;
+  color: var(--warn);
 }

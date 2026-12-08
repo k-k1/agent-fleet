@@ -3,6 +3,7 @@ package sessionx
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -48,9 +49,14 @@ func (watchDiskStore) Load() (watch.State, bool) { return watchStateStore.Read(w
 func (watchDiskStore) Save(s watch.State) error  { return watchStateStore.Write(watchStateKey, s) }
 
 // LoadState reads the state once: found, absent (never written), or an error for one that is
-// there and cannot be read (watch.StateLoader).
+// there and cannot be read (watch.StateLoader). An empty or undecodable file is
+// watch.ErrStateDamaged, which lets the engine save over it; a failed read is not.
 func (watchDiskStore) LoadState() (watch.State, bool, error) {
-	return watchStateStore.Load(watchStateKey)
+	st, found, err := watchStateStore.Load(watchStateKey)
+	if errors.Is(err, fstore.ErrDamaged) {
+		err = fmt.Errorf("%w: %w", watch.ErrStateDamaged, err)
+	}
+	return st, found, err
 }
 
 // Unreadable is true for a state that is there and cannot be read: an empty or cut-off file, one
@@ -197,6 +203,15 @@ func newWatchSink() *watchSink {
 func (s *watchSink) OwnerExists(owner string) bool {
 	m, ok := session.ReadMeta(owner)
 	return ok && !m.Archived
+}
+
+// Unreachable reports, without starting anything, an owner Ready would answer Unreachable for:
+// its built-ins fall back to the member even while its watches wait. An owner whose meta is gone
+// or cannot be read is not one: Ready answers Gone for it, and a built-in of a gone owner goes to
+// nobody until its feature retires it.
+func (s *watchSink) Unreachable(name string) bool {
+	m, ok := session.ReadMeta(name)
+	return ok && (m.Archived || !peerTargetAllowed(NormalizeKind(m.Kind)) || isRetired(m))
 }
 
 func (s *watchSink) Ready(name string, now time.Time) watch.Readiness {
@@ -475,6 +490,10 @@ func HandleWatchCreate(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteErr(w, http.StatusBadRequest, "refused", ref.Reason)
 			return
 		}
+		if errors.Is(err, watch.ErrStateUnreadable) {
+			httpx.WriteErr(w, http.StatusServiceUnavailable, "state_unreadable", err.Error())
+			return
+		}
 		httpx.WriteErr(w, http.StatusBadGateway, "source_failed", err.Error())
 		return
 	}
@@ -497,7 +516,13 @@ func HandleWatchDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if !watchEngine().Unsubscribe(name, id) {
+	ended, err := watchEngine().Unsubscribe(name, id)
+	if errors.Is(err, watch.ErrStateUnreadable) {
+		// Retryable: the watch may exist in the state that cannot be read yet.
+		httpx.WriteErr(w, http.StatusServiceUnavailable, "state_unreadable", err.Error())
+		return
+	}
+	if !ended {
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "this session has no watch "+id)
 		return
 	}

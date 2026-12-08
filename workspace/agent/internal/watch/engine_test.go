@@ -19,10 +19,18 @@ type fakeSource struct {
 	// pokedSince is what the last Poll's context said about a poke (the zero time for none).
 	pokedSince time.Time
 	onPoll     func()
+	// types, when set, replaces the types the source offers; eventsFor and errFor, when they hold
+	// the subject, replace events and err for it.
+	types     []string
+	eventsFor map[SubjectID][]Event
+	errFor    map[SubjectID]error
 }
 
 func (f *fakeSource) Kind() string { return "fake" }
 func (f *fakeSource) Types() []string {
+	if f.types != nil {
+		return f.types
+	}
 	return []string{"pr.checks.completed", "pr.checks.failing", "pr.checks.failed", "pr.merged"}
 }
 func (f *fakeSource) Resolve(_ context.Context, ref, _ string) (Resolved, error) {
@@ -38,7 +46,14 @@ func (f *fakeSource) Poll(ctx context.Context, id SubjectID, cur json.RawMessage
 	if f.onPoll != nil {
 		f.onPoll()
 	}
-	return f.events, cur, f.hint, f.err
+	evs, err := f.events, f.err
+	if v, ok := f.eventsFor[id]; ok {
+		evs = v
+	}
+	if v, ok := f.errFor[id]; ok {
+		err = v
+	}
+	return evs, cur, f.hint, err
 }
 
 type memStore struct {
@@ -80,9 +95,12 @@ type fakeSink struct {
 	// answers overrides answer per owner.
 	answers map[string]Readiness
 	onReady func()
+	// unreachable is what Unreachable answers, per owner.
+	unreachable map[string]bool
 }
 
 func (f *fakeSink) OwnerExists(o string) bool { return !f.gone[o] }
+func (f *fakeSink) Unreachable(o string) bool { return f.unreachable[o] }
 func (f *fakeSink) Ready(owner string, _ time.Time) Readiness {
 	if f.asked == nil {
 		f.asked = map[string]int{}
@@ -445,10 +463,10 @@ func TestUnsubscribeDropsPendingEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.Tick(ctx)
-	if e.Unsubscribe("b", sub.ID) {
+	if ended, _ := e.Unsubscribe("b", sub.ID); ended {
 		t.Fatal("another owner ended the watch")
 	}
-	if !e.Unsubscribe("a", sub.ID) {
+	if ended, _ := e.Unsubscribe("a", sub.ID); !ended {
 		t.Fatal("unsubscribe failed")
 	}
 	sink.answer = Ready

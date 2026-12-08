@@ -16,6 +16,8 @@ vi.mock("../sessions/open.ts", () => ({
 }));
 
 const { SessionCard } = await import("./SessionCard.tsx");
+const { SessionModals } = await import("../sessions/SessionModals.tsx");
+const { useSessionUI } = await import("../sessions/ui.ts");
 const { useReposStore } = await import("../repos/store.ts");
 const { useLayoutStore } = await import("../../layout/store.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
@@ -34,6 +36,7 @@ const render = async (over: Partial<Session>, beside = true, waitingAt = 0, open
   await act(async () => {
     root!.render(
       <ToastProvider>
+        <SessionModals />
         <PaneHoverProvider>
           <SessionCard s={s} opens={opens} rail={rail} selected={selected} beside={beside} running waitingAt={waitingAt} actions={actions} />
         </PaneHoverProvider>
@@ -56,6 +59,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  useSessionUI.getState().dismiss("memberHandoff");
   act(() => root?.unmount());
   host.remove();
   root = null;
@@ -561,7 +565,7 @@ describe("SessionCard", () => {
     await render({});
     await act(async () => host.querySelector<HTMLElement>(".ovw-menu-btn")!.click());
     const handoff = [...document.querySelectorAll<HTMLElement>(".ui-menu .ui-menu-item")].find(
-      (el) => el.textContent?.trim() === t("srow.handoff"),
+      (el) => el.textContent?.trim() === t("srow.handoff_member"),
     );
     expect(handoff).toBeTruthy();
     await act(async () => handoff!.click());

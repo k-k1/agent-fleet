@@ -13,6 +13,30 @@ From 0.24.0, a line that came from a GitHub issue ends with its number, linked t
 <https://github.com/k-k1/agent-fleet/issues>, where bugs and requests are tracked.
 
 ---
+## [0.55.0](0.55.0.md) — 2026-12-06
+
+**CLI pins** — Claude Code 2.1.337 / OpenCode 2.4.5 / Codex 0.174.0 / Copilot 1.0.121 / Antigravity 1.5.25 / Cursor 2026.12.04-3564be9 / Kiro 3.8.2
+
+**New / Improved**
+
+- **[watch]** Watch a GitHub issue (`issue.closed`, `issue.reopened`, `issue.labeled`) or a Jira ticket (`jira.status.changed`, `jira.resolved`, `PROJ-12:done`) ([#5801](https://github.com/k-k1/agent-fleet/issues/5801), [#5840](https://github.com/k-k1/agent-fleet/issues/5840))
+- **[ECS]** `install-ecs.sh pause`, `resume` and `teardown` from AWS CloudShell; `pause` / `teardown` plan without `--yes`; on a terminal, the domain name is typed before a teardown ([#5931](https://github.com/k-k1/agent-fleet/issues/5931))
+- **[ECS]** Teardown keeps the NAT Elastic IP unless released (`--release-nat-eip` or no at the prompt); an `install-ecs.sh` rebuild reuses it while it is free ([#5878](https://github.com/k-k1/agent-fleet/issues/5878), [#5982](https://github.com/k-k1/agent-fleet/issues/5982))
+- **[console]** The account menu shows the running release on Docker Compose; release builds name the commit ([#5812](https://github.com/k-k1/agent-fleet/issues/5812))
+- **[deploy]** `standup.sh`, `release-ecr.sh`, engine image steps and the CloudShell installer log in to ECR outside `~/.docker/config.json` ([#5879](https://github.com/k-k1/agent-fleet/issues/5879), [#5940](https://github.com/k-k1/agent-fleet/issues/5940))
+- **[console]** Japanese labels follow one glossary; the user guide rewritten in a consistent style ([#5839](https://github.com/k-k1/agent-fleet/issues/5839), [#5842](https://github.com/k-k1/agent-fleet/issues/5842))
+- **[workspace]** AWS CLI 2.43.3
+
+**Fixed**
+
+- **[codex]** Codex 0.173 sessions started without Agent Fleet's tools; a Managed session and its parent are told, while running, if Agent Fleet's MCP server fails to start ([#5803](https://github.com/k-k1/agent-fleet/issues/5803), [#5835](https://github.com/k-k1/agent-fleet/issues/5835))
+- **[watch]** A passing state read error no longer wipes watches and timers; a new tags watch no longer hides a tag; a built-in PR notice (failed checks, ready) is not dropped for a watch that never told it ([#5819](https://github.com/k-k1/agent-fleet/issues/5819), [#5924](https://github.com/k-k1/agent-fleet/issues/5924), [#5958](https://github.com/k-k1/agent-fleet/issues/5958), [#5980](https://github.com/k-k1/agent-fleet/issues/5980), [#5983](https://github.com/k-k1/agent-fleet/issues/5983))
+- **[start flow]** A launch no longer goes out before the saved default model route is applied ([#5953](https://github.com/k-k1/agent-fleet/issues/5953))
+- **[MCP]** A passing read error no longer empties a day's MCP call counts ([#5788](https://github.com/k-k1/agent-fleet/issues/5788))
+- **[compose]** `backup.sh` / `restore.sh` read `.env` as data; `update.sh` lets the operator's `COMPOSE_FILE` win over the recorded file list; `restore.sh` no exit 141 on large archives ([#5815](https://github.com/k-k1/agent-fleet/issues/5815), [#5817](https://github.com/k-k1/agent-fleet/issues/5817), [#5923](https://github.com/k-k1/agent-fleet/issues/5923), [#5935](https://github.com/k-k1/agent-fleet/issues/5935), [#5828](https://github.com/k-k1/agent-fleet/issues/5828))
+- **[ECS]** Teardown waits for the Control Plane task to stop (or asks for a re-run); `--purge-retained` under retain deletes file systems from earlier teardowns; no "No such file" on an `install-ecs.sh` upgrade ([#5875](https://github.com/k-k1/agent-fleet/issues/5875), [#5877](https://github.com/k-k1/agent-fleet/issues/5877), [#5874](https://github.com/k-k1/agent-fleet/issues/5874))
+- **[ecs-ec2]** Home commands sent to a slot have a time limit and do nothing when they arrive late ([#5648](https://github.com/k-k1/agent-fleet/issues/5648))
+
 ## [0.54.0](0.54.0.md) — 2026-12-04
 
 **CLI pins** — Claude Code 2.1.336 / OpenCode 2.4.4 / Codex 0.173.0 / Copilot 1.0.120 / Antigravity 1.5.23

@@ -44,6 +44,34 @@ func TestBeginDeleteRules(t *testing.T) {
 	}
 }
 
+// A worktree of a repository with no working copy of its own is marked against its common git
+// directory, which a folder may hold: that folder deleted as a plain copy takes the registry with
+// it, so neither delete starts while the other runs, and a restore meets the mark the same way.
+func TestBeginDeleteMeetsACommonGitDirInsideAFolder(t *testing.T) {
+	endWt, ok, _ := BeginDelete("/r/app@wt", "/r/store/app.git")
+	if !ok {
+		t.Fatal("the worktree delete was refused")
+	}
+	if _, ok, _ := BeginDelete("/r/store", ""); ok {
+		t.Fatal("the folder holding the common git directory was marked while a worktree of it was being deleted")
+	}
+	if _, ok, _ := BeginDelete("/r/store/app.git", ""); ok {
+		t.Fatal("the common git directory itself was marked while a worktree of it was being deleted")
+	}
+	if !DeleteTouches("/r/app@other", "/r/store/app.git") {
+		t.Fatal("a restore of a sibling worktree does not meet the delete")
+	}
+	endWt()
+	endStore, ok, _ := BeginDelete("/r/store", "")
+	if !ok {
+		t.Fatal("the folder is still refused after the worktree delete ended")
+	}
+	if _, ok, _ := BeginDelete("/r/app@wt2", "/r/store/app.git"); ok {
+		t.Fatal("a worktree was marked while the folder holding its common git directory was being deleted")
+	}
+	endStore()
+}
+
 func gitT(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)

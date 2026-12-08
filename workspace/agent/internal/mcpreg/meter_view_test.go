@@ -880,3 +880,40 @@ func TestMeterLogDropsAFailedTakeBackWithItsDate(t *testing.T) {
 		t.Fatalf("the record outlived its date's log: %d", pending)
 	}
 }
+
+// While a record cannot be read it is listed as unreadable, not as a complete empty date, and
+// its counts are back once it can be read.
+func TestMeterViewShowsAnUnreadStartAsUnreadable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file whatever its mode")
+	}
+	clock := withMeterHome(t, at("2027-01-09", "08:00"))
+	startMeter().stop()
+	clock.set(at("2027-01-10", "08:00"))
+	m := startMeter()
+	m.settle(reserve(t, m, "u1", OriginUser), true, false)
+	m.stop()
+	m.seal()
+	p := filepath.Join(meterDir(), "2027-01-10.json")
+	if err := os.Chmod(p, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(p, 0o600) })
+	m2 := startMeter()
+	v, err := m2.view(context.Background())
+	if err != nil || len(v.Days) == 0 || v.Days[0].Date != "2027-01-10" || !v.Days[0].Unreadable || len(v.Days[0].Defs) != 0 {
+		t.Fatalf("an unread date is shown as unreadable: %+v %v", v.Days, err)
+	}
+	vd, err := m2.viewDate(context.Background(), "2027-01-10", 10, -1)
+	if err != nil || vd.Day == nil || !vd.Day.Unreadable {
+		t.Fatalf("%+v %v", vd.Day, err)
+	}
+	if err := os.Chmod(p, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m2.settle(reserve(t, m2, "u1", OriginUser), true, false)
+	v, err = m2.view(context.Background())
+	if err != nil || v.Days[0].Unreadable || len(v.Days[0].Defs) != 1 || v.Days[0].Defs[0].Sent != 2 {
+		t.Fatalf("the original counts are back: %+v %v", v.Days[0], err)
+	}
+}

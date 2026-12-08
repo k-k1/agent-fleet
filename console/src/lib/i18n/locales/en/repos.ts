@@ -195,6 +195,11 @@ export const repos: Record<keyof typeof jaRepos, string> = {
   "pj.job_cancel_confirm_svn": "The working copy fetched so far is kept, and \"Update (svn)\" carries on from where it stopped.",
   "pj.job_cancel_confirm_git": "What was fetched so far is discarded. A clone cannot resume, so this starts over.",
   "pj.job_dismiss": "Dismiss this record",
+  "pj.job_incomplete": "{name}: some Git LFS files are missing",
+  "pj.job_pointers": "Cloned, but these Git LFS files could not be downloaded and are still pointers ({n}):",
+  "pj.job_pointers_unknown": "Cloned, but the Git LFS files could not be checked. Some may still be pointers.",
+  "pj.job_pointers_more": "{n} more not shown",
+  "pj.job_pointers_fix": "Once the server can serve them, run \"git lfs pull\" in the folder.",
   "pj.job_kept": "The partially fetched folder was kept. Delete it and clone again to start over.",
   "pj.job_kept_svn": "The partial working copy was kept. \"Update (svn)\" carries on from where it stopped.",
   "pj.no_match": "No repos or sessions match \"{q}\"",
@@ -284,6 +289,7 @@ export const repos: Record<keyof typeof jaRepos, string> = {
 
   // === P5 リポジトリ（RepoPicker/NewRepoModal/CloneForm/DirPicker/Branch* ほか） ===
   "rp.clone_failed": "Clone failed: {err}",
+  "rp.clone_incomplete": "Cloned {name}, but some Git LFS files are still pointers. Repositories lists which.",
   "rp.managed_unsupported": "This environment doesn't support managed execution; launching in terminal mode",
   "rp.worktree_launch_failed": "Worktree launch failed: {err}",
   "rp.launch_failed": "Launch failed: {err}",

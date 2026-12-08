@@ -1,7 +1,7 @@
 # Every (method, path) buildMux() registers. Generated - do not edit by hand.
 # Update: cd workspace/agent && go test -run TestRouteTableGolden -update-routes-golden .
 # ANY = registered without a method.
-# count: 489
+# count: 498
 GET /agents/kinds
 GET /agents/memory-consolidation
 GET /agents/memory-consolidation/proposal
@@ -164,11 +164,17 @@ POST /connections/agy/start
 GET /connections/agy/usage
 DELETE /connections/aws
 PUT /connections/aws
+POST /connections/aws/entries
+DELETE /connections/aws/entries/{id}
+PUT /connections/aws/entries/{id}
 DELETE /connections/claude
 POST /connections/claude/complete
 POST /connections/claude/start
 DELETE /connections/cloudwatch
 PUT /connections/cloudwatch
+POST /connections/cloudwatch/entries
+DELETE /connections/cloudwatch/entries/{id}
+PUT /connections/cloudwatch/entries/{id}
 DELETE /connections/codex
 POST /connections/codex/api-key
 POST /connections/codex/device/poll
@@ -190,6 +196,9 @@ PUT /connections/git/{host}/identity
 GET /connections/git/{host}/repos
 DELETE /connections/grafana
 PUT /connections/grafana
+POST /connections/grafana/entries
+DELETE /connections/grafana/entries/{id}
+PUT /connections/grafana/entries/{id}
 DELETE /connections/jira
 PUT /connections/jira
 PUT /connections/jira/oauth

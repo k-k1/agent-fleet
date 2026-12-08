@@ -54,6 +54,8 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "mcp.oauth_state_needs_more_permission": "More permission needed",
   "mcp.oauth_btn_signin": "Sign in",
   "mcp.oauth_btn_signin_again": "Sign in again",
+  "mcp.oauth_state_refused": "Needs attention",
+  "mcp.oauth_again_hint": "Start a new sign-in without disconnecting first. It replaces the current one when it finishes.",
   "mcp.oauth_btn_disconnect": "Disconnect",
   "mcp.oauth_btn_dcr": "Retry with dynamic registration",
   "mcp.oauth_btn_client_save": "Save and sign in",
@@ -111,6 +113,9 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "mcp.oauth_probe_signin": "Sign in",
   "mcp.oauth_return_ok_generic": "Signed in.",
   "mcp.oauth_return_failed": "Sign-in did not finish: {reason}",
+  "mcp.oauth_return_ok": "Signed in to {name}.",
+  "mcp.oauth_return_failed_named": "Sign-in to {name} did not finish: {reason}",
+  "mcp.oauth_names_more": "{names} and {n} more",
   "mcp.oauth_return_reason_state_unknown": "this sign-in is unknown, expired or already used. Start again.",
   "mcp.oauth_return_reason_state_expired": "the sign-in took longer than 10 minutes. Start again.",
   "mcp.oauth_return_reason_state_mismatch": "the sign-in belonged to another server. Start again.",
@@ -168,6 +173,7 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "mcp.not_ready":
     "Missing required values, so it is not handed out even while enabled (a header has no value).",
   "mcp.builtin_note": "A built-in integration. Its credentials are configured under Connections › Ops & monitoring.",
+  "mcp.name_clash": "Not added to {kinds}: that CLI's own settings already have a server named \"{name}\", which is left as it is. Rename or remove that entry to get this one from the next session.",
   "mcp.builtin_af_note": "Agent Fleet's own server, handed to every session. It lets a session report that the instruction it was given is done, so the completion report reaches the operator sooner. No setup needed.",
   "mcp.tenant_note":
     "Distributed by a tenant admin. You cannot edit it, but you can disable it in your own workspace.",

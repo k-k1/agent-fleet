@@ -43,6 +43,14 @@ function collapsedNames(v: unknown): string[] {
   return out;
 }
 
+/** The lane names a pane may hold folded: their shape only, so a lane added later is not dropped
+ *  by this file. */
+function laneNames(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  const names = v.filter((x): x is string => typeof x === "string" && /^[a-z_]{1,24}$/.test(x));
+  return [...new Set(names)].slice(0, 12);
+}
+
 /** Upper bound on a stored gallery path. Deep enough for anything under the browse root
  *  (`.cache/agent-fleet/generated/<uuid>` is 45 characters), short enough that a corrupted
  *  entry cannot become a multi-kilobyte query string. */
@@ -161,7 +169,18 @@ function contentFromFlat(p: any): PaneContent {
     }
     case "sessions": {
       const collapsed = collapsedNames(p.collapsed);
-      return { kind: "sessions", showStopped: p.showStopped === true, ...(collapsed.length ? { collapsed } : {}) };
+      const foldedLanes = laneNames(p.foldedLanes);
+      const laneProject = str(p.laneProject);
+      return {
+        kind: "sessions",
+        showStopped: p.showStopped === true,
+        ...(collapsed.length ? { collapsed } : {}),
+        ...(p.byLane === true ? { byLane: true } : {}),
+        ...(foldedLanes.length ? { foldedLanes } : {}),
+        ...(p.allTodo === true ? { allTodo: true } : {}),
+        // Wide enough for any host name and repository path; it only bounds a corrupted entry.
+        ...(laneProject && laneProject.length <= 4096 ? { laneProject } : {}),
+      };
     }
     case "home":
       return { kind: "home" };

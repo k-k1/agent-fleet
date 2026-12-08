@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/releasenotice"
+	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -36,6 +38,17 @@ func newFakeDist(t *testing.T, location string) *fakeDist {
 	return f
 }
 
+// profiledFactory declares a cost profile, as every shipped factory does; the zero
+// stubFactory declares none.
+type profiledFactory struct {
+	stubFactory
+	runtimeName string
+}
+
+func (f profiledFactory) CostProfile() runtime.CostProfile {
+	return runtime.CostProfile{Runtime: f.runtimeName}
+}
+
 func (f *fakeDist) cache() *releasenotice.Cache {
 	c := releasenotice.New(f.srv.URL, releasenotice.DefaultRepo)
 	c.Spawn = func(fn func()) { fn() }
@@ -48,6 +61,7 @@ type releaseNoticeFixture struct {
 	mux  *http.ServeMux
 	dist *fakeDist
 	st   *store.SQL
+	mgr  *manager
 }
 
 // newReleaseNoticeFixture serves the route table against a fake distribution repository
@@ -59,6 +73,7 @@ func newReleaseNoticeFixture(t *testing.T, current string) *releaseNoticeFixture
 	t.Cleanup(func() { buildVersion = old })
 
 	st, mgr, _, _, _ := networkFixture(t)
+	mgr.rtFactory = profiledFactory{runtimeName: "local"}
 	ctx := context.Background()
 	if _, err := st.UpsertIdentity(ctx, "root@acme.co.jp", "root-acme-co-jp", "super_admin"); err != nil {
 		t.Fatal(err)
@@ -68,7 +83,7 @@ func newReleaseNoticeFixture(t *testing.T, current string) *releaseNoticeFixture
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/admin/release-notice", a.withSuperAdmin(a.noticeGet))
 	mux.HandleFunc("PUT /api/admin/release-notice", a.withSuperAdmin(a.noticePut))
-	return &releaseNoticeFixture{mux: mux, dist: dist, st: st}
+	return &releaseNoticeFixture{mux: mux, dist: dist, st: st, mgr: mgr}
 }
 
 func (f *releaseNoticeFixture) call(method, email, body string) (int, releaseNoticeWire) {
@@ -140,6 +155,89 @@ func TestReleaseNoticeSwitchOffStopsTheLookup(t *testing.T) {
 	}
 }
 
+// A GET that read the switch as on and then lost the race to a PUT turning it off must not
+// dial: the refresh re-reads the switch itself. The hook stands in for that PUT, landing
+// between the GET's read and the refresh.
+func TestReleaseNoticeRefreshRereadsTheSwitchBeforeDialling(t *testing.T) {
+	f := newReleaseNoticeFixture(t, "0.54.0")
+	racing := f.dist.cache()
+	racing.Spawn = func(run func()) {
+		if err := f.st.SetSetting(context.Background(), releaseNoticeSettingKey, "off"); err != nil {
+			t.Error(err)
+		}
+		run()
+	}
+	a := releaseNoticeAPI{memberAuth{f.mgr}, racing}
+	w, err := a.noticeNow(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.dist.hits.Load() != 0 {
+		t.Fatalf("the refresh dialled %d times after the switch went off", f.dist.hits.Load())
+	}
+	if w.Latest != "" {
+		t.Errorf("answer = %+v, want no notice", w)
+	}
+	// The vetoed refresh never looked, so turning the switch back on is enough for the
+	// next read to start one.
+	if err := f.st.SetSetting(context.Background(), releaseNoticeSettingKey, "on"); err != nil {
+		t.Fatal(err)
+	}
+	racing.Spawn = func(run func()) { run() }
+	if _, err := a.noticeNow(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if f.dist.hits.Load() != 1 {
+		t.Errorf("lookups after switching back on = %d, want 1", f.dist.hits.Load())
+	}
+}
+
+// The refresh runs after the request that started it has been answered, so its check must
+// use the refresh's own context: one captured from the request would be cancelled by then
+// and veto every lookup.
+func TestReleaseNoticeRefreshCheckOutlivesTheRequest(t *testing.T) {
+	f := newReleaseNoticeFixture(t, "0.54.0")
+	late := f.dist.cache()
+	var run func()
+	late.Spawn = func(fn func()) { run = fn }
+	a := releaseNoticeAPI{memberAuth{f.mgr}, late}
+	reqCtx, cancel := context.WithCancel(context.Background())
+	if _, err := a.noticeNow(reqCtx); err != nil {
+		t.Fatal(err)
+	}
+	cancel() // the handler has returned
+	if run == nil {
+		t.Fatal("no refresh was started")
+	}
+	run()
+	if f.dist.hits.Load() != 1 {
+		t.Fatalf("lookups = %d after the request ended, want 1", f.dist.hits.Load())
+	}
+	if w, err := a.noticeNow(context.Background()); err != nil || w.Latest != "0.55.0" {
+		t.Errorf("next read = %+v, %v; want 0.55.0", w, err)
+	}
+}
+
+// A factory that declares no cost profile is not Compose: the notice names an upgrade path,
+// and guessing one for a runtime nobody mapped sends the administrator to the wrong runbook.
+func TestReleaseNoticeIsQuietForAFactoryWithoutAProfile(t *testing.T) {
+	for name, factory := range map[string]runtime.RuntimeFactory{
+		"no declaration":    stubFactory{},
+		"a name not mapped": profiledFactory{runtimeName: "something-new"},
+		"nil factory":       nil,
+	} {
+		f := newReleaseNoticeFixture(t, "0.54.0")
+		f.mgr.rtFactory = factory
+		code, w := f.call("GET", rnAdmin, "")
+		if code != http.StatusOK || w.Target != "" || w.Latest != "" {
+			t.Errorf("%s: %d %+v, want no target and no notice", name, code, w)
+		}
+		if f.dist.hits.Load() != 0 {
+			t.Errorf("%s: %d lookups", name, f.dist.hits.Load())
+		}
+	}
+}
+
 func TestReleaseNoticePutRejectsABodyWithoutTheSwitch(t *testing.T) {
 	f := newReleaseNoticeFixture(t, "0.54.0")
 	for _, body := range []string{``, `{}`, `{"enabled":"yes"}`} {
@@ -180,6 +278,68 @@ func TestReleaseNoticePutIsAudited(t *testing.T) {
 		}
 	}
 	t.Errorf("no release_notice.set audit row among %+v", rows)
+}
+
+// The audit row and the switch are one transaction: a row that cannot be written leaves the
+// switch where it was and answers 503 audit_unavailable. (That a switch which cannot be written
+// leaves no row is proved at the store: TestSetSettingAuditedRollsTheAuditBackWhenTheSettingFails.)
+func TestReleaseNoticePutWritesTheSwitchAndTheAuditRowTogether(t *testing.T) {
+	f := newReleaseNoticeFixture(t, "0.54.0")
+	ctx := context.Background()
+	if err := f.st.InsertAudit(ctx, store.AuditLog{ID: "taken", ActorKind: "admin", Action: "seed", At: store.NowTS()}); err != nil {
+		t.Fatal(err)
+	}
+	f.mgr.store = &auditCollidingStore{Store: f.mgr.store, id: "taken"}
+	r := httptest.NewRequest("PUT", "/api/admin/release-notice", strings.NewReader(`{"enabled":false}`))
+	r.Header.Set("X-Forwarded-Email", rnAdmin)
+	rec := httptest.NewRecorder()
+	f.mux.ServeHTTP(rec, r)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), errCodeAuditUnavailable) {
+		t.Fatalf("PUT with the audit row refused = %d %s, want 503 %s", rec.Code, rec.Body, errCodeAuditUnavailable)
+	}
+	if v, _ := f.st.GetSetting(ctx, releaseNoticeSettingKey); v != "" {
+		t.Errorf("the switch moved to %q without its audit row", v)
+	}
+	rows, err := f.st.ListAuditByTenant(ctx, "", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if r.Action == "release_notice.set" {
+			t.Errorf("an audit row for a change that did not happen: %+v", r)
+		}
+	}
+}
+
+// A fault of the setting itself is a 500, not "audit unavailable".
+func TestReleaseNoticePutAnswers500WhenTheSettingCannotBeWritten(t *testing.T) {
+	f := newReleaseNoticeFixture(t, "0.54.0")
+	f.mgr.store = &failingAuditedStore{Store: f.mgr.store}
+	r := httptest.NewRequest("PUT", "/api/admin/release-notice", strings.NewReader(`{"enabled":false}`))
+	r.Header.Set("X-Forwarded-Email", rnAdmin)
+	rec := httptest.NewRecorder()
+	f.mux.ServeHTTP(rec, r)
+	if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), errCodeAuditUnavailable) {
+		t.Errorf("PUT with the setting down = %d %s, want 500 and not %s", rec.Code, rec.Body, errCodeAuditUnavailable)
+	}
+}
+
+type failingAuditedStore struct{ store.Store }
+
+func (failingAuditedStore) SetSettingAudited(context.Context, string, string, store.AuditLog) error {
+	return errors.New("settings down")
+}
+
+// auditCollidingStore gives the audit row an id that is already taken, so the real store's
+// insert fails inside its real transaction.
+type auditCollidingStore struct {
+	store.Store
+	id string
+}
+
+func (c *auditCollidingStore) SetSettingAudited(ctx context.Context, key, value string, a store.AuditLog) error {
+	a.ID = c.id
+	return c.Store.SetSettingAudited(ctx, key, value, a)
 }
 
 // The routes as buildMux registers them, not as the fixture above re-registers them: a

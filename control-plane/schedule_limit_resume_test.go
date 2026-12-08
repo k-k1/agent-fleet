@@ -190,7 +190,7 @@ func TestHeldDeleteIsConditionalOnTheVersionRead(t *testing.T) {
 	seen, _, _ := api.store.GetSchedule(ctx, "r")
 	edited := seen
 	edited.Prompt = "edited by the member"
-	if err := api.store.UpdateSchedule(ctx, edited); err != nil {
+	if err := api.store.UpdateSchedule(ctx, edited, edited.Arm()); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := api.store.DeleteHeldSchedule(ctx, "r", mv.MembershipID, seen.Generation); err != nil || ok {
@@ -277,7 +277,7 @@ func TestLimitResumeRowsAreFixedOnTheTokenFace(t *testing.T) {
 			}
 			got.ApprovalPending = false // un-hold for the next edit
 			got.Prompt, got.ReuseTarget = schedlimit.Prompts[1], "s"
-			_ = api.store.UpdateSchedule(ctx, got)
+			_ = api.store.UpdateSchedule(ctx, got, got.Arm())
 		}
 	}
 	// The Console face (the member) can still run it.
@@ -425,7 +425,7 @@ func TestLimitResumeMoveRacingAFireIsRefused(t *testing.T) {
 	read, _, _ := api.store.GetSchedule(ctx, a.ID)
 
 	// The fire completes after the read: the once-row is spent (disabled, no next run).
-	if err := api.store.RecordScheduleFire(ctx, a.ID, store.NowTS(), "ok", "", false, store.NowTS()); err != nil {
+	if _, err := api.store.RecordScheduleFire(ctx, a.ID, read.Arm(), store.NowTS(), "ok", "", false, store.NowTS()); err != nil {
 		t.Fatal(err)
 	}
 	moved, err := api.store.MoveScheduleTime(ctx, a.ID, mv.MembershipID, read.Generation, read.Spec, read.NextRun,

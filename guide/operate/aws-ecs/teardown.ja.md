@@ -16,7 +16,7 @@ AWS CloudShell からは、`curl -fsSL https://raw.githubusercontent.com/k-k1/ag
 
 再構築に備える場合は、`capture-env.sh` でデプロイメントのパラメータを保存します。`teardown.sh` で対象リソースと実行計画を確認できます。`--yes` を指定すると、手順 1〜11 を順に実行します。
 
-保持されたデータリソースを削除するには `--purge-retained`、Control Plane のシークレット（デフォルトでは `/af-cp/*`）を削除するには `--purge-secrets` を指定します。撤去を完了するには、スクリプトの終了後に保持された Elastic IP を解放し、S3 Bucket を手動で削除します。
+保持されたデータリソースを削除するには `--purge-retained`、Control Plane のシークレット（デフォルトでは `/af-cp/*`）を削除するには `--purge-secrets` を指定します。NAT ゲートウェイの Elastic IP は、解放しない限り残ります。端末があれば `--yes` を付けたときに残すかどうかを尋ねられ（`n` で解放）、`--keep-nat-eip` と `--release-nat-eip` を付けると尋ねずに決まります。端末がないときの `--yes` は残します。撤去を完了するには、スクリプトの終了後にほかの保持された Elastic IP を解放し、S3 Bucket を手動で削除します。
 
 ## 削除順序と依存関係
 
@@ -183,12 +183,12 @@ aws backup delete-backup-vault --backup-vault-name <vault>                      
 |---|---|
 | ホストゾーン | デプロイメントのものではない |
 | `/af-cp/*` のシークレット（残したとき） | 同じアカウントに再構築するため。`--purge-secrets` で消える |
-| **NAT ゲートウェイの Elastic IP** | 再構築しても同じアドレスから外へ出られるようにするため（[外向きの IP アドレスを固定する](egress-ip.ja.md)） |
+| **NAT ゲートウェイの Elastic IP** | 再構築しても同じアドレスから外へ出られるようにするため。ただし、撤去で残し、取得結果が残っているときだけ（[外向きの IP アドレスを固定する](egress-ip.ja.md)）。`--release-nat-eip`（または質問への `n`）はネットワークスタックの削除後に解放するので、使われないまま課金されるアドレスは残らないが、再構築では新しいアドレスになる。解放するのは `00-network` 自身が割り当てたアドレスだけ |
 | **egress ゲートウェイの Elastic IP**（`GatewayEip`、`EgressRoute=gateway` でスタックが割り当てたとき） | 同上（[外向きの通信をゲートウェイで制御する](egress-gateway.ja.md#elastic-ip-の保持)） |
 | **通信の記録の S3 Bucket**（`EgressArchiveBucket`、`EgressArchive=create` のとき） | 中身をスタックより長く残すため |
 | `60-engines` のモデルの S3 Bucket | 同上。大きなモデルを Hugging Face から取り直すと時間が読めない |
 
-- 保持対象のスタックリソースには `Retain` が設定されています。スクリプトはこれらのリソースとホストゾーンを削除しません。Control Plane のシークレットは `--purge-secrets` を指定した場合のみ削除します。
+- 保持対象のスタックリソースには `Retain` が設定されています。スクリプトはこれらのリソースとホストゾーンを削除しません。例外は NAT ゲートウェイの Elastic IP で、求められたときだけ、`00-network` が割り当てたものに限って解放します。Control Plane のシークレットは `--purge-secrets` を指定した場合のみ削除します。
 - 付いていない EIP は、解放するまで 1 つあたり月 $3.6 ほどかかります。S3 Bucket は中身の分がかかります。
 - デプロイメントを完全にやめるときは、アドレスと S3 Bucket ごとに 1 手順ずつ足します。
 

@@ -16,6 +16,8 @@ package mcpreg
 //     (~/.config/agent-fleet/mcp-managed.json). A name that leaves the registry is
 //     removed only if it is on that list — anything the user added by hand, or with
 //     `claude mcp add` / `codex mcp add`, is never touched.
+//   - a builtin never takes a name the user already holds outside that list: the server is
+//     left out of that CLI and reported (materialize_clash.go).
 //   - every write is read → merge → temp file → rename, at 0600.
 //   - nothing is written when nothing changed. Both files are ALSO written by their
 //     CLI (claude rewrites .claude.json constantly), so a no-op launch must not
@@ -66,6 +68,8 @@ type MaterializeResult struct {
 	Written []string `json:"written,omitempty"`
 	// Removed are names af previously wrote and has now taken back out.
 	Removed []string `json:"removed,omitempty"`
+	// Clashed are builtin servers left out because the user's own config holds that name.
+	Clashed []string `json:"clashed,omitempty"`
 	// Changed reports whether the file was actually rewritten.
 	Changed bool `json:"changed,omitempty"`
 	// Skipped marks a kind with no materializer yet.
@@ -86,6 +90,8 @@ func HasWriter(kind string) bool { return writerFor(kind) != nil }
 type writerEntry struct {
 	kind string
 	w    writer
+	// entries reads the server names the kind's own config holds now (materialize_clash.go).
+	entries func() ownEntries
 }
 
 // writerTable is the one declaration of which kinds af writes a native MCP config for, and how.
@@ -96,13 +102,13 @@ type writerEntry struct {
 // entry (shell, ssm: no agent CLI; muse, lcpp: served without a file, see ServedKinds) has no
 // config to write; an alias or unknown kind finds none either.
 var writerTable = []writerEntry{
-	{session.KindClaude, materializeClaude},
-	{session.KindOpencode, materializeOpencode},
-	{session.KindCodex, materializeCodex},
-	{session.KindCursor, materializeCursor},
-	{session.KindKiro, materializeKiro},
-	{session.KindAgy, materializeAgy},
-	{session.KindCopilot, materializeCopilot},
+	{session.KindClaude, materializeClaude, claudeConfig.names},
+	{session.KindOpencode, materializeOpencode, opencodeEntries},
+	{session.KindCodex, materializeCodex, codexEntries},
+	{session.KindCursor, materializeCursor, cursorConfig.names},
+	{session.KindKiro, materializeKiro, kiroConfig.names},
+	{session.KindAgy, materializeAgy, agyConfig.names},
+	{session.KindCopilot, materializeCopilot, copilotConfig.names},
 }
 
 // MaterializedKinds are the agent kinds whose native MCP config af writes — every kind that
@@ -163,6 +169,7 @@ func materializeLocked(kind string) MaterializeResult {
 		res.Err = err.Error()
 		return res
 	}
+	defs, res.Clashed = splitClashes(defs, managed.Kinds[kind], entriesFor(kind))
 	written, removed, changed, err := w(defs, managed.Kinds[kind])
 	if err != nil {
 		res.Err = err.Error()

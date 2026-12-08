@@ -528,10 +528,28 @@ export function useEffortOptions(kind: string, model: string, emptyLabel?: strin
   return [["", emptyLabel ?? defaultLabel], ...efforts.map((e): EffortOption => [e, e])];
 }
 
+/** Delays (ms) between the refetches made while the list lacks the chosen route's models: the
+ *  Agent may still be listing them, or be waiting out its one-minute retry after a failed
+ *  listing. Bounded (about two minutes), so a menu that really has none (every id hidden) is not
+ *  asked for ever. */
+export const ROUTE_MODELS_RETRY_MS = [0, 2000, 4000, 8000, 16000, 30000, 30000, 30000];
+
 // useModelOptions returns the launch model choices for `kind` — null when the kind
 // has no picker (caps.model false). Dynamic kinds resolve asynchronously: Default-only
 // first, the full list once fetched.
 export function useModelOptions(kind: string): ModelOption[] | null {
+  return useRouteModelOptions(kind).options;
+}
+
+/** useModelOptions for a picker narrowed to a model route (`needed`, routeModelFilter). The Agent
+ *  can answer before it has the route's menu, and an open dialog would otherwise never get it:
+ *  while no id in the answer passes `needed`, the list is asked for again. `awaiting` is true
+ *  meanwhile. `needed` must be memoized, since a new function starts the schedule over. Only a
+ *  VOLATILE_MODEL_KINDS kind can be refetched: any other answers from the cache here. */
+export function useRouteModelOptions(
+  kind: string,
+  needed?: (id: string) => boolean,
+): { options: ModelOption[] | null; awaiting: boolean } {
   // Held with the identity it was fetched under, so the render right after a tenant / hidden /
   // route change shows no list from before it (#972 review, round 4).
   const [held, setHeld] = useState<{ ident: string; opts: ModelOption[] } | null>(null);
@@ -548,6 +566,35 @@ export function useModelOptions(kind: string): ModelOption[] | null {
       alive = false;
     };
   }, [kind, ident]);
+  const missing = !!needed && isDynamic(kind) && held?.ident === ident && !held.opts.some(([id]) => needed(id));
+  const [gaveUp, setGaveUp] = useState<{ ident: string; needed: (id: string) => boolean } | null>(null);
+  useEffect(() => {
+    if (!missing || !needed) return;
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ask = (i: number) => {
+      if (i >= ROUTE_MODELS_RETRY_MS.length) {
+        setGaveUp({ ident, needed });
+        return;
+      }
+      timer = setTimeout(() => {
+        void fetchModels(kind).then((l) => {
+          if (!alive) return;
+          // Only an answer that has them replaces the list: a refetch that failed resolves to
+          // Default alone, which must not empty what the picker already holds.
+          if (l.some(([id]) => needed(id))) setHeld({ ident, opts: l });
+          else ask(i + 1);
+        });
+      }, ROUTE_MODELS_RETRY_MS[i]);
+    };
+    setGaveUp(null);
+    ask(0);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [missing, needed, kind, ident]);
+  const awaiting = missing && !(gaveUp?.ident === ident && gaveUp.needed === needed);
   const opts = (held?.ident === ident ? held.opts : undefined) || cachedOptions(kind) || defaultOnly(kind);
   // Drop the models the user hides (settings.hiddenModels). The Agent filters
   // /agents/{kind}/models with the same setting, but claude's fixed list lives in the Console
@@ -555,10 +602,9 @@ export function useModelOptions(kind: string): ModelOption[] | null {
   // filtered as well, because a fetched cache can be older than the setting change.
   if (kind === "claude") {
     const custom = s.claudeCustomModels.map((id): ModelOption => [id, id]);
-    return visibleModelOptions(s.hiddenModels, kind, [...CLAUDE_MODELS, ...custom]);
+    return { options: visibleModelOptions(s.hiddenModels, kind, [...CLAUDE_MODELS, ...custom]), awaiting };
   }
-  if (isDynamic(kind)) return visibleModelOptions(s.hiddenModels, kind, opts);
-  return null;
+  return { options: isDynamic(kind) ? visibleModelOptions(s.hiddenModels, kind, opts) : null, awaiting };
 }
 
 // useAutoConcreteModel is the launch dialogs' auto-pick guard for a kind with no CLI-picked

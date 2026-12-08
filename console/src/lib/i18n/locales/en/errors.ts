@@ -43,6 +43,10 @@ export const errors: Record<keyof typeof jaErrors, string> = {
     "Another working copy already has this branch checked out. git allows one working copy per branch. Open that copy, or pick a different branch.",
   "err.sessions_running_delete":
     "This working copy has running sessions. Deleting would remove the working directory those sessions run in and leave them unable to continue, so stop those sessions first.",
+  "err.sessions_running_unlisted":
+    "A session this delete cannot stop (one that was not listed, or one using the same folder through another path) is running or starting in this working copy, so it was not deleted (the sessions it was going to stop were left as they are). Check that session, stop it yourself, then try again.",
+  "err.sessions_stop_failed":
+    "Couldn't stop a session in this working copy, so the working copy was not deleted.",
   "err.worktree_dirty":
     "This worktree has uncommitted/unpushed changes. Force-deleting it will lose them.",
   "err.has_worktrees":
@@ -209,6 +213,10 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.conn_custom_api_fields": "Enter a valid provider id that no built-in route uses.",
   "err.conn_aws_profile_required": "Specify an AWS profile.",
   "err.conn_sso_region_missing": "No SSO region found (check the SSM profile configuration).",
+  "err.conn_ops_not_found": "That connection no longer exists (it may have been removed elsewhere).",
+  "err.conn_ops_label_invalid": "A label is up to 24 lowercase letters, digits or hyphens, and starts and ends with a letter or digit.",
+  "err.conn_ops_label_taken": "Another connection already has that label.",
+  "err.conn_ops_label_required": "Every connection needs a label once there are two or more.",
   "err.conn_discord_token_required": "Enter a Discord bot token.",
   "err.conn_discord_destination_required": "Enter exactly one destination (channel ID or user ID).",
   "err.conn_discord_destination_invalid": "The destination must be a numeric Discord ID (use Developer Mode → Copy ID).",
@@ -298,6 +306,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.session_moved": "This session was moved to another agent, or is being moved. Continue in the session it moved to.",
   "err.move_busy": "A move of this session is already running. Wait for it to finish.",
   "err.move_same_kind": "Pick another kind of agent as the target. The same kind draws on the same account's quota.",
+  "err.move_note_too_long": "The note is too long. Keep it to 4,000 characters or fewer.",
   "err.move_target_unsupported": "This agent cannot read the handover file, so it cannot be a move target.",
   "err.move_unsupported_source": "Only a session with a readable conversation can be moved.",
   "err.move_missing_dir": "The working folder does not exist, so the session cannot be moved.",
@@ -537,6 +546,8 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.session_retired": "Auto-run stopped this session. Start the session first, then send again.",
   "err.session_archived": "This session is archived. Restore it before starting it.",
   "err.restore_busy": "This session is being archived, moved or started, so it was not restored. Try again.",
+  "err.run_child_listed": "A session this run started below it is back on the list, so it was not archived. The next clear tries again.",
+  "err.session_list_unreadable": "The session list could not be read whole, so it was not archived. Try again.",
   // ADR 0138 M2 P8: the credential policy's refusals on the Model access pages.
   "err.invalid_route_policy": "The restriction has a value the Control Plane does not accept.",
   "err.route_policy_exceeds_ceiling": "The restriction would allow something the operator setting forbids. A restriction below it can only narrow it.",

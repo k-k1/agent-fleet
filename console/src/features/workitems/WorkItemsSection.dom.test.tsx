@@ -173,7 +173,20 @@ afterEach(() => {
   host.remove();
 });
 
+const { useTenantStore } = await import("../../core/store/tenant.ts");
+
 describe("WorkItemsSection", () => {
+  it("reads the inbox again on a sign-in as another member", async () => {
+    workItemList.mockResolvedValue({ items: [item()], queries: [query], sessions: [], fetchedAt: "", running: true });
+    await render();
+    workItemList.mockClear();
+    await act(async () => {
+      useTenantStore.setState((s) => ({ identityRev: s.identityRev + 1 }));
+    });
+    expect(workItemList).toHaveBeenCalledTimes(1);
+    expect(useWorkItemStore.getState().loaded).toBe(true);
+  });
+
   // #2779: the first load seeds the baseline (nothing marked); a later move past it marks the row,
   // says "comments" only when the count grew, and opening the detail clears it.
   it("marks a row that moved since it was last seen, and clears it on open", async () => {
@@ -378,6 +391,17 @@ describe("WorkItemsSection", () => {
     // pressable.
     expect(host.querySelectorAll(".wi-link").length).toBe(5);
     expect(host.querySelector(".wi-row")?.getAttribute("role")).toBe("button");
+  });
+
+  it("links neither the row nor the panel to a URL that is not the item's page", async () => {
+    useReposStore.setState({ repos: [{ name: "web", path: "/home/dev/repos/web" }] });
+    workItemList.mockResolvedValue({ items: [item({ url: "https://evil.example/acme/web/issues/45" })], queries: [query], sessions: [], fetchedAt: "", running: true });
+    await render();
+    expect(host.querySelectorAll(".wi-link").length).toBe(0);
+    await openRow();
+    expect(document.querySelector(".wi-dmodal")).not.toBeNull();
+    expect(document.querySelector(".wi-dmodal a[href*='evil']")).toBeNull();
+    expect(document.querySelector(".wi-dlink")).toBeNull();
   });
 
   it("opens the detail modal on a row press, listing exactly what the CP holds and fetching no body", async () => {
@@ -631,6 +655,7 @@ describe("WorkItemsSection", () => {
         queryId: "q1",
         provider: "jira",
         key: `G3M-${100 + i}`,
+        url: `https://x.atlassian.net/browse/G3M-${100 + i}`,
         title: `課題 ${i}`,
         assignee: "Rin Aoyagi",
         repo: "",
@@ -1129,6 +1154,24 @@ describe("WorkItemDetailModal — a pull request", () => {
     const fold = modal.querySelector<HTMLDetailsElement>("details.wi-dfold")!;
     expect(fold.open).toBe(false);
     expect(fold.textContent).toContain(t("wi.detail_start_head_pr"));
+  });
+
+  it("draws the main button disabled when neither copy carries the pull request's page", async () => {
+    workItemDetail.mockResolvedValue({ ...detail, url: "https://evil.example/acme/web/pull/518" });
+    workItemList.mockResolvedValue({ items: [{ ...pr(), url: "https://evil.example/x" }], queries: [query], sessions: [], fetchedAt: "", running: true });
+    await render();
+    await openRow();
+    const modal = document.querySelector(".wi-dmodal")!;
+    expect(modal.querySelector("a.wi-dopen")).toBeNull();
+    expect(modal.querySelector("a[href*='evil']")).toBeNull();
+    const main = [...modal.querySelectorAll<HTMLButtonElement>(".ui-modal-foot button")].find((b) => b.textContent?.includes("GitHub"));
+    expect(main?.disabled).toBe(true);
+  });
+
+  it("keeps the row's page when the live read answers with another repository's (a transfer or rename)", async () => {
+    workItemDetail.mockResolvedValue({ ...detail, url: "https://github.com/new-org/web/pull/518" });
+    const modal = await openPR();
+    expect(modal.querySelector<HTMLAnchorElement>(".ui-modal-foot a.wi-dopen")?.href).toBe("https://github.com/acme/web/pull/518");
   });
 
   it("reserves the live-only rows while the read is running, then fills them in place (#2631)", async () => {

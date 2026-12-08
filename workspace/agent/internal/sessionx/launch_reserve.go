@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
@@ -117,4 +118,34 @@ var stopUnpublishedLaunch = func(m session.Meta) error {
 	}
 	forgetSessionCaches(m.Name)
 	return nil
+}
+
+// discardUnpublishedFork removes what a fork's launch wrote under its slot when the fork failed
+// before its meta was saved. A retry allocates a new slug, so nothing would ever read or remove
+// those files again (claude's point fork leaves a transcript of the user's conversation and a
+// first-launch marker). It does nothing while a pane or runtime of the slot may still be alive
+// (a pane that could not be stopped): files under a live process are not ours to delete, and
+// the unpublished-pane tracking owns that case. A failure is logged only; the request already
+// reports the launch error.
+func discardUnpublishedFork(ag agents.Agent, m session.Meta) {
+	d, ok := ag.(agents.ForkDiscarder)
+	if !ok {
+		return
+	}
+	// Same probe as stopUnpublishedLaunch: a tmux that cannot answer counts as alive, because
+	// the files must not be deleted from under a pane that may still be running.
+	var alive bool
+	if m.DriverKind() == session.DriverManaged {
+		alive = ManagedAlive(m)
+	} else {
+		live, err := tmuxx.LiveSessionNamesChecked()
+		alive = err != nil || live[m.Name]
+	}
+	if alive {
+		log.Printf("fork %s: not discarding its launch state, the process may still be running", m.Name)
+		return
+	}
+	if err := d.DiscardForkLaunch(m); err != nil {
+		log.Printf("fork %s: could not discard the launch state of a fork that was never published: %v", m.Name, err)
+	}
 }

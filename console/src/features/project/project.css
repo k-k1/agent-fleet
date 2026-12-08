@@ -19,7 +19,7 @@
   background: var(--border);
 }
 
-/* Sticky band that carries the filter box: pins right under the section header
+/* Sticky band that carries the filter box (and, in the repo list, the import jobs): pins right under the section header
    (--sec-head-h, published by Section) so it stays put like the header while the
    rows scroll. Opaque (rail surface) full-width so scrolled rows don't show
    through the box's margins; below the header band (z:3), above the rows. */
@@ -28,14 +28,24 @@
   top: var(--sec-head-h, 34px);
   /* Nested sticky headers need a descending z-index by depth (outer wins) so an
      inner header pushed up into an outer one's band slides UNDER it, not over.
-     filter(3) > base repo header(2) > worktree header(1) > row(0). The Section
-     header stays at 3, but its band is top:0, so it never overlaps this one
-     (top:34-) and the two do not compete. */
+     section header(4) > filter(3) > base repo header(2) > worktree header(1) >
+     row(0). */
   z-index: 3;
   background: var(--leftpane-bg);
   /* Own the box's vertical spacing here (padding, not the child's margin) so it
      can't margin-collapse through this sticky band and open a gap when pinned. */
   padding: 3px 0 2px;
+}
+
+/* A row reached by arrow keys or a reveal must stop below the pinned band, which grows with the
+   import jobs it carries. */
+.proj-tree [data-rail-row] {
+  scroll-margin-top: calc(var(--sec-head-h, 34px) + var(--proj-filter-h, 33px));
+}
+/* Rows inside a base clone's node also have its pinned header above them. */
+.proj-tree > .proj-node > .proj-node-body [data-rail-row],
+.proj-tree > .proj-node > .proj-children [data-rail-row] {
+  scroll-margin-top: calc(var(--sec-head-h, 34px) + var(--proj-filter-h, 33px) + var(--proj-base-head-h, 36px));
 }
 
 /* Icon-only file-search scope, inline at the input's right edge. */

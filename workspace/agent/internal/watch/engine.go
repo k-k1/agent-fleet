@@ -125,9 +125,13 @@ type Engine struct {
 	Barred func(owner string) bool
 	// loadFailed: the stored state exists and could not be read, so the empty state in use is
 	// a fallback and not a fact (Wakers). retryLoadLocked reads again while it is set
-	// (loadTriedAt: when the last read was).
-	loadFailed  bool
-	loadTriedAt time.Time
+	// (loadTriedAt: when the last read was). loadDamaged: the last read found the state damaged
+	// rather than failing, so save may replace it; otherwise save refuses while loadFailed is set
+	// (saveRefusedLogged: that refusal has been logged since the read failed).
+	loadFailed        bool
+	loadDamaged       bool
+	saveRefusedLogged bool
+	loadTriedAt       time.Time
 	// inflight counts, per subscription ID, the claimed notices being delivered: a capped
 	// built-in has nothing pending then and a deadline watch may cross its deadline, yet the
 	// notice is still going into the owner (Wakers, EndOwner).
@@ -174,16 +178,21 @@ type stateRead int
 const (
 	stateFound stateRead = iota
 	stateAbsent
+	// stateFailed: the read failed. It may pass, and the stored state behind it be good.
 	stateFailed
+	// stateDamaged: the state was read and is no state (ErrStateDamaged).
+	stateDamaged
 )
 
-// readState reads the store once. A StateLoader answers found, absent or failed from that one
-// read; otherwise a failed Load is told apart by a second look (Unreadable), which can see a file
-// the first one could not and call it absent.
+// readState reads the store once. A StateLoader answers found, absent, failed or damaged from that
+// one read; otherwise a failed Load is told apart by a second look (Unreadable), which can see a
+// file the first one could not and call it absent, and cannot say damaged, so it answers failed.
 func (e *Engine) readState() (State, stateRead) {
 	if l, ok := e.store.(StateLoader); ok {
 		st, found, err := l.LoadState()
 		switch {
+		case errors.Is(err, ErrStateDamaged):
+			return State{}, stateDamaged
 		case err != nil:
 			return State{}, stateFailed
 		case !found:
@@ -209,9 +218,9 @@ func (e *Engine) load() {
 	switch got {
 	case stateFound:
 		e.state = st
-	case stateFailed:
+	case stateFailed, stateDamaged:
 		log.Printf("watch: the stored state could not be read; reading it again every %s", loadRetryEvery)
-		e.loadFailed = true
+		e.loadFailed, e.loadDamaged = true, got == stateDamaged
 	}
 	e.normalizeLocked()
 }
@@ -230,16 +239,17 @@ func (e *Engine) retryLoadLocked() {
 	e.loadTriedAt = e.now()
 	st, got := e.readState()
 	switch got {
-	case stateFailed:
+	case stateFailed, stateDamaged:
+		e.loadDamaged = got == stateDamaged
 		return // still the fallback already in use
 	case stateAbsent:
 		// Gone since: nothing is stored, so the state in use is all there is.
 		log.Printf("watch: the stored state is gone; keeping the state in use")
-		e.loadFailed = false
+		e.loadFailed, e.saveRefusedLogged = false, false
 		return
 	}
 	log.Printf("watch: the stored state can be read again")
-	e.state, e.loadFailed = st, false
+	e.state, e.loadFailed, e.saveRefusedLogged = st, false, false
 	e.normalizeLocked()
 }
 
@@ -269,7 +279,29 @@ func (e *Engine) normalizeLocked() {
 	}
 }
 
+// ErrStateUnreadable is Subscribe's and Unsubscribe's answer while the stored state could not be
+// read and saves are refused: nothing was booked, recorded or ended, and the same call can
+// succeed once a read passes.
+var ErrStateUnreadable = errors.New("the watch state cannot be read right now, so nothing was changed; try again in a minute")
+
+// savesRefusedLocked reports whether save refuses now: the last read failed, and not because the
+// state is damaged.
+func (e *Engine) savesRefusedLocked() bool { return e.loadFailed && !e.loadDamaged }
+
+// save writes the state, and reports whether it is on disk. While the stored state could not be
+// read it refuses, unless that read found the state damaged: the state in use is then the
+// fallback plus what changed since, and writing it would replace every watch and timer the
+// stored state holds when the read failed only for a passing I/O error. A refusal is a failed
+// save to every caller, as a full disk is: what changed stays in memory, and the next read that
+// succeeds replaces it with the stored state.
 func (e *Engine) save() bool {
+	if e.savesRefusedLocked() {
+		if !e.saveRefusedLogged {
+			log.Printf("watch: not saving over a stored state that could not be read")
+			e.saveRefusedLogged = true
+		}
+		return false
+	}
 	if err := e.store.Save(e.state); err != nil {
 		log.Printf("watch: could not save state: %v", err)
 		return false
@@ -344,7 +376,10 @@ func (e *Engine) Subscribe(ctx context.Context, r Request) (Subscription, error)
 	e.mu.Lock()
 	e.load()
 	var err error
-	if !e.mayRepeatLocked(r, until) {
+	if e.savesRefusedLocked() {
+		// Before Resolve and a wake booking: neither could be recorded.
+		err = ErrStateUnreadable
+	} else if !e.mayRepeatLocked(r, until) {
 		if err = e.limitsLocked(r.Owner); err == nil {
 			if err = e.requesterLimitLocked(r.maker()); err == nil {
 				err = e.sourceLimitLocked(src)
@@ -425,18 +460,25 @@ func (e *Engine) Subscribe(ctx context.Context, r Request) (Subscription, error)
 	if err := e.requesterLimitLocked(r.maker()); err != nil {
 		return Subscription{}, err
 	}
-	e.state.Subs = append(e.state.Subs, sub)
 	// Read the subject on the next tick, so even a subject another watch already reads
 	// answers this one without waiting for its schedule.
 	ss := e.state.Subjects[sub.Subject]
 	ss.NextPoll = time.Time{}
-	if cs, ok := src.(CursorSeeder); ok && len(res.Seed) > 0 {
-		ss.Cursor = cs.SeedCursor(ss.Cursor, res.Seed)
+	if len(res.Seed) > 0 {
+		if bs, ok := src.(BaselineSeeder); ok {
+			ss.Cursor, sub.Own = bs.SplitSeed(ss.Cursor, res.Seed)
+		} else if cs, ok := src.(CursorSeeder); ok {
+			ss.Cursor = cs.SeedCursor(ss.Cursor, res.Seed)
+		}
 	}
+	e.state.Subs = append(e.state.Subs, sub)
 	e.state.Subjects[sub.Subject] = ss
 	if !e.save() {
 		e.state.Subs = e.state.Subs[:len(e.state.Subs)-1]
 		e.dropUnwatchedLocked()
+		if e.savesRefusedLocked() {
+			return Subscription{}, ErrStateUnreadable
+		}
 		return Subscription{}, errors.New("the watch could not be saved")
 	}
 	e.readingMu.Lock()
@@ -444,13 +486,16 @@ func (e *Engine) Subscribe(ctx context.Context, r Request) (Subscription, error)
 		late[sub.ID] = res.Seed
 	}
 	e.readingMu.Unlock()
-	return sub, nil
+	return answerOf(sub), nil
 }
 
 // startReading records that a read of the subjects is about to be sent, for a source that judges
-// late watches (StaleJudge).
+// late watches (StaleJudge) or keeps a watch's own history until a read made for it
+// (BaselineSeeder).
 func (e *Engine) startReading(src Source, ids ...SubjectID) {
-	if _, ok := src.(StaleJudge); !ok {
+	_, judge := src.(StaleJudge)
+	_, base := src.(BaselineSeeder)
+	if !judge && !base {
 		return
 	}
 	e.readingMu.Lock()
@@ -520,9 +565,18 @@ func (e *Engine) extendExistingLocked(i int, expires time.Time) (Subscription, e
 			return Subscription{}, errors.New("the watch could not be saved")
 		}
 	}
-	out := cloneSub(*s)
+	out := answerOf(cloneSub(*s))
 	out.Existing = true
 	return out, nil
+}
+
+// answerOf is s as a watch answer carries it: without the baseline bookkeeping (Own), which
+// lists tag names the session never asked about, nor the run whose result the agent saw
+// (RunSeen), which is bookkeeping for built-ins.
+func answerOf(s Subscription) Subscription {
+	s.Own = nil
+	s.RunSeen = ""
+	return s
 }
 
 // SourceLimiter is a source that bounds its own live subscriptions per workspace, because its
@@ -584,12 +638,18 @@ func (e *Engine) limitsLocked(owner string) error {
 }
 
 // Unsubscribe ends one of owner's subscriptions, pending events included. It reports whether
-// there was one. When it was the owner's last, the sink forgets the owner, as on expiry, so a
-// later watch is not held back by an earlier start.
-func (e *Engine) Unsubscribe(owner, id string) bool {
+// there was one. While the stored state could not be read and saves are refused it answers
+// ErrStateUnreadable instead of false: the empty fallback holds none of the stored watches, and
+// they come back, timers included, once a read passes. When it was the owner's last, the sink
+// forgets the owner, as on expiry, so a later watch is not held back by an earlier start.
+func (e *Engine) Unsubscribe(owner, id string) (bool, error) {
 	e.mu.Lock()
 	found, last := false, true
 	e.load()
+	if e.savesRefusedLocked() {
+		e.mu.Unlock()
+		return false, ErrStateUnreadable
+	}
 	for i, s := range e.state.Subs {
 		if s.ID == id && s.Owner == owner && !s.Done && s.Builtin == "" {
 			e.state.Subs = append(e.state.Subs[:i], e.state.Subs[i+1:]...)
@@ -608,7 +668,7 @@ func (e *Engine) Unsubscribe(owner, id string) bool {
 	if found && last {
 		e.sink.Forget(owner)
 	}
-	return found
+	return found, nil
 }
 
 // Listed is one subscription with its subject's health, for list_watches.
@@ -642,6 +702,7 @@ func (e *Engine) List(owner string) []Listed {
 			// An ended watch reports nothing of the subject, which another watcher may still read.
 			l.LastPoll, l.NextPoll, l.LastErr, l.View = time.Time{}, time.Time{}, "", nil
 		}
+		l.Subscription = answerOf(s)
 		l.Told, l.Pending = nil, nil
 		out = append(out, l)
 	}
@@ -826,23 +887,28 @@ func (e *Engine) Tick(ctx context.Context) {
 		}
 		ss.NextPoll = now.Add(after)
 		e.state.Subjects[p.id] = ss
+		late := reading[p.id]
 		var stale func(Subscription, Event) bool
-		if late := reading[p.id]; len(late) > 0 {
-			if src, ok := e.Source(p.source); ok {
-				if j, ok := src.(StaleJudge); ok {
-					stale = func(s Subscription, ev Event) bool {
-						seed, made := late[s.ID]
-						return made && len(seed) > 0 && j.Stale(ev, p.cursor, seed)
-					}
+		var rebase func(Event, json.RawMessage) (Event, bool)
+		var settle func(json.RawMessage) json.RawMessage
+		if src, ok := e.Source(p.source); ok {
+			if j, ok := src.(StaleJudge); ok && len(late) > 0 {
+				stale = func(s Subscription, ev Event) bool {
+					seed, made := late[s.ID]
+					return made && len(seed) > 0 && j.Stale(ev, p.cursor, seed)
 				}
 			}
+			if bs, ok := src.(BaselineSeeder); ok {
+				rebase = func(ev Event, own json.RawMessage) (Event, bool) { return bs.Rebase(ev, p.cursor, own) }
+				settle = func(own json.RawMessage) json.RawMessage { return bs.Settle(own, p.cursor) }
+			}
 		}
-		e.matchLocked(p.id, p.events, stale)
+		e.matchLocked(p.id, p.events, stale, rebase, settle, late)
 	}
 	if dirty {
 		e.save()
 	}
-	cands := e.candidatesLocked()
+	cands := e.candidatesLocked(now)
 	onRead := e.OnRead
 	e.mu.Unlock()
 
@@ -940,15 +1006,21 @@ func eventsKey(evs []Event) string {
 // candidatesLocked picks, per owner, the offer of its oldest subscription to that session that
 // has one: one notice per owner per tick, the next waits for the turn the first one starts.
 // What goes to the member waits for no turn, so every such subscription offers.
-func (e *Engine) candidatesLocked() []candidate {
+func (e *Engine) candidatesLocked(now time.Time) []candidate {
 	seen := map[string]bool{}
 	var out []candidate
 	for _, s := range e.state.Subs {
-		if s.Done || len(s.Pending) == 0 {
-			continue
+		if s.Done || len(s.Pending) == 0 || spent(s) {
+			continue // a spent built-in tells nothing more, and takes no turn
 		}
 		if s.Notify == NotifyMember {
 			out = append(out, candidate{s.ID, s.Owner, eventsKey(s.offer()), true})
+			continue
+		}
+		if s.Builtin != "" && !e.offersOwnerLocked(s, now) &&
+			(s.Fallback != NotifyMember || !e.unreachableLocked(s.Owner)) {
+			// What it holds is the owner's watches' to tell. An owner that can take no notice at
+			// all goes to the member instead: its watches will tell nothing.
 			continue
 		}
 		if seen[s.Owner] {
@@ -1024,17 +1096,24 @@ func (e *Engine) deliver(cands []candidate, now time.Time) {
 		if len(s.Pending) == 0 || eventsKey(s.offer()) != c.key {
 			continue // replaced by a newer state; the next tick offers that one
 		}
+		if spent(*s) {
+			// A spent built-in tells nothing more, whichever route it takes: its spec may also
+			// have changed its route or Max since the candidates were picked.
+			continue
+		}
 		evs := append([]Event(nil), s.offer()...)
 		if s.Builtin != "" && !member {
-			// The session's own watch tells it these; recorded as told so they do not come again
-			// once that watch ends.
+			// What the session's own watch told is recorded as told, so it does not come again
+			// once that watch ends; what that watch may still tell stays pending for it.
 			var left []Event
 			for _, ev := range evs {
-				if e.coveredLocked(s.Owner, s.Subject, ev.Type, now) {
+				switch e.coverLocked(s.Owner, ev, now) {
+				case coverTold, coverType:
 					s.setTold(ev)
 					s.dropPending(ev.Type)
 					changed = true
-				} else {
+				case coverWait:
+				default:
 					left = append(left, ev)
 				}
 			}
@@ -1103,7 +1182,13 @@ func (e *Engine) deliver(cands []candidate, now time.Time) {
 			e.releaseLocked(c)
 		} else {
 			if c.sub.Builtin == "" {
+				for _, d := range append([]claimed{c}, c.twins...) {
+					e.noteFailureToldLocked(d.sub.ID, append(slices.Clone(d.evs), d.extra...))
+				}
 				e.noteUserDeliveryLocked(c.sub.Owner, c.evs, now)
+			} else if i := e.subIndexLocked(c.sub.ID); i >= 0 && spent(e.state.Subs[i]) {
+				// Its last delivery: a part that waited for a watch is no longer owed.
+				e.state.Subs[i].Pending = nil
 			}
 			for _, d := range append([]claimed{c}, c.twins...) {
 				if d.wasEnd {
@@ -1135,6 +1220,21 @@ func sameResult(a, b Event) bool {
 	return a.Type == b.Type || ciPair[a.Type] == b.Type
 }
 
+// toldBy reports whether a twin watch's pending p is told by the notice of ev, so the twin is
+// consumed without a notice of its own. Two watches with different baselines (BaselineSeeder)
+// can hold events of one read that tell different sets of tags, under the same newest tag or
+// not: the twin is told only when ev's set holds all of p's. Every other pair is sameResult, and
+// of one type it must also read the same.
+func toldBy(p, ev Event) bool {
+	if p.Type == EventTagCreated && ev.Type == EventTagCreated {
+		return p.Subject == ev.Subject && tagsCover(ev, p)
+	}
+	if !sameResult(p, ev) {
+		return false
+	}
+	return p.Type != ev.Type || p.Summary == ev.Summary && slices.Equal(p.Data, ev.Data)
+}
+
 var ciPair = map[string]string{
 	"pr.checks.completed": "pr.checks.failed", "pr.checks.failed": "pr.checks.completed",
 	EventRunCompleted: EventRunFailed, EventRunFailed: EventRunCompleted,
@@ -1158,7 +1258,7 @@ func (e *Engine) collapseTwinsLocked(i int, evs []Event) []claimed {
 		var same []Event
 		for _, ev := range evs {
 			for _, p := range t.Pending {
-				if sameResult(p, ev) && !slices.ContainsFunc(same, func(x Event) bool { return x.Type == p.Type }) {
+				if toldBy(p, ev) && !slices.ContainsFunc(same, func(x Event) bool { return x.Type == p.Type }) {
 					same = append(same, p)
 				}
 			}
@@ -1225,6 +1325,9 @@ func (e *Engine) releaseLocked(c claimed) {
 			s.Told[ev.Type] = prev
 		} else {
 			delete(s.Told, ev.Type)
+		}
+		if ev.Type == typeChecksCompleted {
+			s.RunSeen = c.sub.RunSeen
 		}
 		// First in line again, unless a newer state of the type is pending by now. A built-in's
 		// next observation replaces it if it no longer holds.
@@ -1329,8 +1432,13 @@ func (e *Engine) dueLocked(now time.Time) []dueSubject {
 // that version. A newer state of a type replaces an older one still pending, so a session that
 // could not be told for a while hears the latest state per type, not the whole history. stale,
 // when set, keeps from a watch made during the read an event its source shows had ended for it
-// (StaleJudge).
-func (e *Engine) matchLocked(id SubjectID, events []Event, stale func(Subscription, Event) bool) {
+// (StaleJudge). rebase, when set, narrows an event to what is news to a watch that holds its
+// own history (BaselineSeeder), and settle then narrows that history after a read made for the
+// watch. late holds the watches made while the read was in flight: the read was not made for
+// them, so their Own stays as it is.
+func (e *Engine) matchLocked(id SubjectID, events []Event, stale func(Subscription, Event) bool,
+	rebase func(Event, json.RawMessage) (Event, bool), settle func(json.RawMessage) json.RawMessage,
+	late map[string]json.RawMessage) {
 	for i := range e.state.Subs {
 		s := &e.state.Subs[i]
 		if s.Subject != id || s.Done || s.Builtin != "" || endedPending(*s) {
@@ -1343,8 +1451,15 @@ func (e *Engine) matchLocked(id SubjectID, events []Event, stale func(Subscripti
 			if !ev.Occurred.IsZero() && !ev.Occurred.After(s.Created) {
 				continue // it happened before this subscription was made: history for it
 			}
+			recallRun(s, ev)
 			if stale != nil && stale(*s, ev) {
 				continue
+			}
+			if rebase != nil && len(s.Own) > 0 {
+				var news bool
+				if ev, news = rebase(ev, s.Own); !news {
+					continue
+				}
 			}
 			if v, ok := s.Told[ev.Type]; ok && v == ev.Version {
 				continue
@@ -1359,6 +1474,9 @@ func (e *Engine) matchLocked(id SubjectID, events []Event, stale func(Subscripti
 			if !replaced {
 				s.Pending = append(s.Pending, ev)
 			}
+		}
+		if _, made := late[s.ID]; !made && settle != nil && len(s.Own) > 0 {
+			s.Own = settle(s.Own)
 		}
 	}
 }

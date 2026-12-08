@@ -423,11 +423,97 @@ func TestMoveAcceptsKiroAndRefusesCursor(t *testing.T) {
 	}
 }
 
-// Only another kind that can read the file is a target (decisions 5 and 9).
+// A move to the source's own kind is a restart with a lighter context (decision 5): a new
+// session of the same kind on the same working copy, and the source stops as with any move.
+func TestMoveToTheSameKindCreatesANewSessionAndStopsTheSource(t *testing.T) {
+	r := moveRunEnv(t, "mvsame")
+	a := mustMove(t, "mvsame", session.KindCodex)
+	target := a.Target.Name
+	if target == "" || target == "mvsame" {
+		t.Fatalf("target = %q, want a new session", target)
+	}
+	if len(r.creates) != 1 || r.creates[0].Kind != session.KindCodex || r.creates[0].Dir != r.src.Dir {
+		t.Fatalf("creates = %+v, want one codex create in the source's working copy", r.creates)
+	}
+	if cur := mustMeta(t, "mvsame"); cur.MovedTo != target {
+		t.Fatalf("source movedTo = %q, want %q", cur.MovedTo, target)
+	}
+	if len(r.stops) != 1 || r.stops[0] != "mvsame" || !a.SourceStopped {
+		t.Errorf("stops = %v (sourceStopped %v), want the source stopped once", r.stops, a.SourceStopped)
+	}
+	p := buildMovePreview(mustMeta(t, "mvsame"), time.Now())
+	if p.MovedTo != target {
+		t.Errorf("preview movedTo = %q", p.MovedTo)
+	}
+}
+
+// The note reaches the target's first prompt after the fixed text, and a retry sends it again;
+// a blank note leaves the prompt exactly as it is without one.
+func TestMoveNoteIsAppendedToTheFirstPrompt(t *testing.T) {
+	t.Run("blank leaves the prompt unchanged", func(t *testing.T) {
+		r := moveRunEnv(t, "mvnote0")
+		a := decodeMove(t, postMove(t, "mvnote0", "", `{"kind":"claude","note":"  \n "}`))
+		if a.Error.Code != "" {
+			t.Fatalf("move: %+v", a.Error)
+		}
+		want := moveInitialPrompt(r.src, a.File, "")
+		if got := r.creates[0].InitialPrompt; got != want {
+			t.Fatalf("prompt with a blank note:\n%s\nwant:\n%s", got, want)
+		}
+		if strings.Contains(want, "added this note") {
+			t.Errorf("the plain prompt mentions a note:\n%s", want)
+		}
+	})
+	t.Run("given, it follows the fixed text", func(t *testing.T) {
+		r := moveRunEnv(t, "mvnote1")
+		a := decodeMove(t, postMove(t, "mvnote1", "", `{"kind":"claude","note":"  Focus on the login test; skip the docs.\n"}`))
+		if a.Error.Code != "" {
+			t.Fatalf("move: %+v", a.Error)
+		}
+		got := r.creates[0].InitialPrompt
+		want := moveInitialPrompt(r.src, a.File, "") + "\n\nThe user added this note for the move:\n\nFocus on the login test; skip the docs."
+		if got != want {
+			t.Fatalf("prompt:\n%s\nwant:\n%s", got, want)
+		}
+	})
+	t.Run("a retry sends the same note", func(t *testing.T) {
+		r := moveRunEnv(t, "mvnote2")
+		r.create = func(CreateReq) (int, []byte) { return 0, nil }
+		a := decodeMove(t, postMove(t, "mvnote2", "", `{"kind":"claude","note":"only the API part"}`))
+		if a.Error.Code != "move_create_uncertain" {
+			t.Fatalf("move = %+v, want a pending move", a.Error)
+		}
+		r.create = nil
+		if rec := postMove(t, "mvnote2", "/retry", ""); rec.Code != http.StatusCreated {
+			t.Fatalf("retry: %d %s", rec.Code, rec.Body.String())
+		}
+		if n := len(r.creates); n != 2 || r.creates[0].InitialPrompt != r.creates[1].InitialPrompt ||
+			!strings.HasSuffix(r.creates[1].InitialPrompt, "\n\nonly the API part") {
+			t.Fatalf("creates = %+v, want the retry to send the first prompt with the note again", r.creates)
+		}
+	})
+	t.Run("too long is refused before the source closes", func(t *testing.T) {
+		r := moveRunEnv(t, "mvnote3")
+		body, _ := json.Marshal(map[string]string{"kind": "claude", "note": strings.Repeat("ü", moveNoteMaxRunes+1)})
+		rec := postMove(t, "mvnote3", "", string(body))
+		if a := decodeMove(t, rec); rec.Code != http.StatusBadRequest || a.Error.Code != "move_note_too_long" {
+			t.Fatalf("got %d %s, want 400 move_note_too_long", rec.Code, rec.Body.String())
+		}
+		if len(r.creates) != 0 || mustMeta(t, "mvnote3").Moving != "" {
+			t.Fatalf("a refused move started: creates %+v", r.creates)
+		}
+		// The limit is on what is sent: surrounding blanks are trimmed first.
+		body, _ = json.Marshal(map[string]string{"kind": "claude", "note": " \n" + strings.Repeat("ü", moveNoteMaxRunes) + "\n "})
+		if rec := postMove(t, "mvnote3", "", string(body)); rec.Code != http.StatusCreated {
+			t.Fatalf("a note at the limit: %d %s", rec.Code, rec.Body.String())
+		}
+	})
+}
+
+// Only a kind that can read the file is a target (decision 9).
 func TestMoveRefusesTargetsThatCannotTakeIt(t *testing.T) {
 	r := moveRunEnv(t, "mvkind")
 	cases := []struct{ kind, code string }{
-		{session.KindCodex, "move_same_kind"},
 		{session.KindLcpp, "move_target_unsupported"},
 		{session.KindCursor, "move_target_unsupported"},
 		{session.KindShell, "move_target_unsupported"},
@@ -438,9 +524,6 @@ func TestMoveRefusesTargetsThatCannotTakeIt(t *testing.T) {
 		a := decodeMove(t, rec)
 		if rec.Code != http.StatusBadRequest || a.Error.Code != c.code {
 			t.Errorf("%s: got %d %s, want 400 %s", c.kind, rec.Code, rec.Body.String(), c.code)
-		}
-		if c.kind == session.KindCodex && a.Error.CanFork != moveCanFork(session.KindCodex) {
-			t.Errorf("same kind: canFork = %v, want %v", a.Error.CanFork, moveCanFork(session.KindCodex))
 		}
 	}
 	if len(r.creates) != 0 {
@@ -625,7 +708,7 @@ func TestMovePreviewTellsTheDialogWhatMoves(t *testing.T) {
 	for _, tg := range p.Targets {
 		reasons[tg.Kind] = tg.Reason
 	}
-	want := map[string]string{session.KindClaude: "", session.KindCodex: moveTargetSameKind,
+	want := map[string]string{session.KindClaude: "", session.KindCodex: "",
 		session.KindLcpp: moveTargetCannotRead, session.KindCursor: moveTargetNotMeasured, session.KindKiro: ""}
 	for k, v := range want {
 		if got, ok := reasons[k]; !ok || got != v {

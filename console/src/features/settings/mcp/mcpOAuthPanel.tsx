@@ -8,10 +8,10 @@ import { fmtDateTime, DATETIME_FULL } from "../../../lib/intl.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import type { McpServer } from "./mcpWire.ts";
 import { disconnectOAuth, fetchOAuthStatus, saveClientId, startSignIn } from "./mcpOAuthApi.ts";
-import { stepUpRequest } from "./mcpOAuth.ts";
+import { signInFinished, stepUpRequest } from "./mcpOAuth.ts";
 import type { SignInDone } from "./mcpOAuthSignal.ts";
 import type { OAuthRegistration, OAuthReturn, OAuthState, OAuthStatus, Refusal } from "./mcpOAuth.ts";
-import { clearSameTab, markSameTab, onSignInDone, outcomeText } from "./mcpOAuthSignal.ts";
+import { clearSameTab, markSameTab, onSignInDone, outcomeKind, outcomeText, signInSubject } from "./mcpOAuthSignal.ts";
 import { ScopeList } from "./mcpScopeList.tsx";
 
 // openSignInTab opens the tab the authorization server will be shown in. It has to run in the
@@ -94,12 +94,15 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
   // The server a sign-in was started for. The panel may move to another member of the group (or
   // vanish) before the sign-in returns; the return still names this one.
   const startedFor = useRef("");
+  // The connectedAt of the grant the sign-in was started from (0 when it has none; undefined when not connected): a
+  // re-sign-in begun from a connected server reads "connected" until the new grant is stored.
+  const startedWas = useRef<number | undefined>(undefined);
   const shownGroup = status?.grantGroup;
   const reload = useCallback(async (): Promise<OAuthStatus | null> => {
     if (!active) return null;
     if (boardLoad) {
       const r = await boardLoad(s.id);
-      if (r?.state === "connected") awaiting.current = false;
+      if (signInFinished(r, startedWas.current)) awaiting.current = false;
       return r;
     }
     const mine = ++seq.current;
@@ -111,7 +114,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
     }
     setStatusErr("");
     setStatus(r);
-    if (r.state === "connected") awaiting.current = false;
+    if (signInFinished(r, startedWas.current)) awaiting.current = false;
     return r;
   }, [active, s.id, boardLoad]);
   // After a change of the grant (sign-in finished, disconnect): this server and every server that
@@ -120,7 +123,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
     if (boardLoadAll) {
       const all = await boardLoadAll();
       const st = all[s.id] ?? null;
-      if (st?.state === "connected") awaiting.current = false;
+      if (signInFinished(st, startedWas.current)) awaiting.current = false;
       return st;
     }
     return reload();
@@ -146,22 +149,26 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
     // representative).
     const mine = (server: string) => server === s.id || server === startedFor.current;
     const confirm = (d: SignInDone, st: OAuthStatus | null, quiet = false) => {
-      if (st?.state === "connected") {
+      const finished = signInFinished(st, startedWas.current);
+      // Named only when the notice is about this hook's own server; the board path names it on the tab.
+      const subject = d.server === s.id ? signInSubject(tr, s.label || s.name, st) : undefined;
+      if (finished) {
         awaiting.current = false;
         board?.clearPending(startedFor.current || s.id);
       }
       if (d.outcome === "ok") {
-        if (st?.state === "connected" && !quiet) toast(outcomeText(tr, "ok"));
-        return; // not connected yet: keep waiting, the focus re-read tries again
+        if (finished && !quiet) toast(outcomeText(tr, "ok", subject), { kind: "success" });
+        return; // not finished yet: keep waiting, the focus re-read tries again
       }
       // A failure is confirmed the same way: the callback consumes the Agent's pending record
       // when it fails, so a record still there (or an unreadable status, or a connection)
       // means the notice is made up or belongs to an earlier attempt.
-      if (!st || st.state === "connected" || st.pendingRegistration) return;
+      // (An old grant still reading connected is a failed re-sign-in: the started sign-in is gone.)
+      if (!st || finished || st.pendingRegistration) return;
       awaiting.current = false;
       board?.clearPending(startedFor.current || s.id);
       if (startedReg.current === "cimd") setFailedCimd(true);
-      if (!quiet) toast(outcomeText(tr, d.outcome));
+      if (!quiet) toast(outcomeText(tr, d.outcome, subject), { kind: outcomeKind(d.outcome) });
     };
     if (board) {
       // The board does the re-reading (once per notice, on focus too) and says the outcome itself,
@@ -198,7 +205,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
       window.removeEventListener("focus", wake);
       document.removeEventListener("visibilitychange", wake);
     };
-  }, [active, s.id, board, reload, toast, tr]);
+  }, [active, s.id, s.label, s.name, board, reload, toast, tr]);
 
   // Opens the authorization server in a new tab, so the Console stays where it is. `pre` is a
   // tab the caller already opened inside its own click; without one this opens it, which only
@@ -230,7 +237,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
           const cur = await boardLoad(s.id);
           if (!alive.current || cur?.grantGroup !== shownGroup) {
             tab?.close();
-            if (alive.current) toast(tr("mcp.oauth_group_changed"));
+            if (alive.current) toast(tr("mcp.oauth_group_changed"), { kind: "info" });
             return;
           }
         }
@@ -250,7 +257,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
         if ("error" in r) {
           tab?.close();
           if (r.error.code === "grant_group_changed") {
-            toast(tr("mcp.oauth_group_changed"));
+            toast(tr("mcp.oauth_group_changed"), { kind: "info" });
             await refresh();
             return;
           }
@@ -276,7 +283,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
             if (guardGroup && opts.alone && shownGroup) {
               setAloneRetry({ grantGroup: shownGroup, scope: opts.scope });
               setClientFor(r.error.issuer);
-            } else if (guardGroup) toast(tr("mcp.oauth_group_client_needed"));
+            } else if (guardGroup) toast(tr("mcp.oauth_group_client_needed"), { kind: "warn" });
             else setClientFor(r.error.issuer);
             return;
           }
@@ -287,15 +294,16 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
         }
         startedReg.current = r.registration;
         startedFor.current = s.id;
+        startedWas.current = status?.state === "connected" ? (status.connectedAt ?? 0) : undefined;
         markPending?.(s.id);
         if (tab) {
           if (tab.closed) return; // the member closed it: they changed their mind
           tab.location.href = r.authorizeUrl;
           awaiting.current = true;
-          toast(tr("mcp.oauth_newtab_note"));
+          toast(tr("mcp.oauth_newtab_note"), { kind: "info" });
           return;
         }
-        toast(tr("mcp.oauth_popup_blocked"));
+        toast(tr("mcp.oauth_popup_blocked"), { kind: "warn" });
         markSameTab();
         window.location.assign(r.authorizeUrl);
       } catch (e) {
@@ -316,7 +324,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
         // The group on screen is not the one the member confirmed this for.
         setClientFor(null);
         setAloneRetry(null);
-        toast(tr("mcp.oauth_group_changed"));
+        toast(tr("mcp.oauth_group_changed"), { kind: "info" });
         return;
       }
       inFlight.current = true;
@@ -344,7 +352,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
         const cur = boardLoad ? await boardLoad(s.id) : null;
         if (!alive.current || cur?.grantGroup !== aloneRetry.grantGroup) {
           tab?.close();
-          if (alive.current) toast(tr("mcp.oauth_group_changed"));
+          if (alive.current) toast(tr("mcp.oauth_group_changed"), { kind: "info" });
           return;
         }
         await signIn({ scope: aloneRetry.scope, alone: true }, tab);
@@ -368,13 +376,13 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
       if (guardGroup && boardLoad) {
         const cur = await boardLoad(s.id);
         if (!alive.current || cur?.grantGroup !== shownGroup) {
-          if (alive.current) toast(tr("mcp.oauth_group_changed"));
+          if (alive.current) toast(tr("mcp.oauth_group_changed"), { kind: "info" });
           return;
         }
       }
       const r = await disconnectOAuth(s.id, guardGroup ? shownGroup : undefined);
       if (isGroupChanged(r.error)) {
-        toast(tr("mcp.oauth_group_changed"));
+        toast(tr("mcp.oauth_group_changed"), { kind: "info" });
         await refresh();
         return;
       }
@@ -382,7 +390,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
         toast(tr("mcp.save_failed", { msg: errText(r.error) }));
         return;
       }
-      toast(tr("mcp.oauth_disconnected", { name: s.label || s.name }));
+      toast(tr("mcp.oauth_disconnected", { name: s.label || s.name }), { kind: "success" });
       await refresh();
     } finally {
       setBusy(false);
@@ -390,15 +398,19 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
   }, [askConfirm, refresh, guardGroup, boardLoad, shownGroup, s.id, s.label, s.name, toast, tr]);
 
   // The DCR retry is offered after a CIMD sign-in that did not finish: either the redirect said
-  // so, or the Agent still holds the unfinished attempt. Not when connected.
+  // so, or the Agent still holds the unfinished attempt. Not once the sign-in has ended in a grant: a
+  // connected server that is still being signed in again (or whose re-sign-in failed) still offers it.
   const cimdUnfinished =
     !guardGroup &&
-    status?.state !== "connected" &&
-    (status?.pendingRegistration === "cimd" || failedCimd || (failedReturn?.server === s.id && failedReturn.registration === "cimd"));
+    ((!signInFinished(status, startedWas.current) && (status?.pendingRegistration === "cimd" || failedCimd)) ||
+      // A same-tab sign-in (pop-up blocked) that failed comes back to a freshly mounted Console that no
+      // longer knows which grant it started from: the failed return itself is the evidence, for as long
+      // as no sign-in was started from this mount (that one is judged against its own start).
+      (failedReturn?.server === s.id && failedReturn.registration === "cimd" && (status?.state !== "connected" || !startedFor.current)));
 
   // A sign-in the Agent still holds and nothing came back for (the authorization server may have
   // refused the client on its own error page, where it cannot redirect to us).
-  const unfinished = status?.state !== "connected" && !!status?.pendingRegistration;
+  const unfinished = !!status?.pendingRegistration;
 
   return { active, targets: s.targets, status, unfinished, statusErr, busy, serverName: s.label || s.name, clientFor, setClientFor, aloneRetry, setAloneRetry, signIn, submitClient, disconnect, reload, cimdUnfinished, loading: !!board && !status && !statusErr };
 }
@@ -459,6 +471,13 @@ export function OAuthPanel({ flow, group }: { flow: OAuthFlow; group?: OAuthGrou
   const signedIn = state === "connected" || state === "sign_in_again" || state === "needs_more_permission";
   const again = state === "sign_in_again";
   const stepUp = stepUpRequest(status);
+  // The last call of this server was refused: the grant is valid but the server is not working, so
+  // the card is drawn as a warning rather than green. A shared sign-in's panel stands for several
+  // servers and a refusal is one server's, so its rows carry theirs (RefusalNote).
+  const refusal = group ? undefined : status?.lastRefusal;
+  const refusedConnected = !!refusal && state === "connected";
+  // Only a missing permission is what a new sign-in fixes; the other kinds say that it does not.
+  const signInFixes = refusal?.kind === "insufficient_scope";
   // A grant on a server no target receives is kept but unused: promising session use would be wrong.
   const noTarget = group ? group.noTarget : !flow.targets?.assistant && !flow.targets?.session;
   // A set change may hold the server back from sessions (it joined the shared sign-in or moved),
@@ -472,9 +491,10 @@ export function OAuthPanel({ flow, group }: { flow: OAuthFlow; group?: OAuthGrou
         : RELAY_NOTE[state];
   return (
     <div
-      className={"mcp-oauth mcp-oauth-" + state + (group ? " mcp-oauth-group" : "")}
+      className={"mcp-oauth mcp-oauth-" + state + (group ? " mcp-oauth-group" : "") + (refusal ? " mcp-oauth-refused" : "")}
       data-testid={group ? "mcp-oauth-group-panel" : "mcp-oauth-panel"}
       data-state={state}
+      data-refused={refusal?.kind}
     >
       {group && status?.groupLabel && (
         <div data-testid="mcp-oauth-group-name">
@@ -487,9 +507,32 @@ export function OAuthPanel({ flow, group }: { flow: OAuthFlow; group?: OAuthGrou
         </div>
       )}
       <div className="mcp-oauth-head">
-        <span className="mcp-oauth-state">{tr(STATE_LABEL[state])}</span>
+        <span className="mcp-oauth-state">
+          {tr(STATE_LABEL[state])}
+          {refusedConnected && (
+            <span className="mcp-oauth-flag" data-testid="mcp-oauth-flag">
+              {" · "}
+              {tr("mcp.oauth_state_refused")}
+            </span>
+          )}
+        </span>
         <span className="mcp-actions">
-          {/* Connected needs no Sign in beside "Connected": Disconnect, then Sign in, switches account. */}
+          {/* "Sign in" beside "Connected" would read as not signed in, so a connected row offers the
+              re-consent only as "Sign in again" (it replaces the grant when it finishes; an abandoned
+              attempt keeps the old one). It is the primary action when the refusal says a permission is
+              missing, which is what it fixes. */}
+          {/* Only a server the Agent reports connected: a shared panel drawn as connected over a
+              representative that has its own step-up pending would send that scope with this start. */}
+          {state === "connected" && rawState === "connected" && !group?.block && (
+            <button
+              className={(signInFixes ? "primary" : "ghost") + " mcp-btn"}
+              disabled={busy}
+              title={tr("mcp.oauth_again_hint")}
+              onClick={() => void flow.signIn()}
+            >
+              {tr("mcp.oauth_btn_signin_again")}
+            </button>
+          )}
           {state === "needs_more_permission" && !group?.block && (
             // The relay recorded the scope the server challenged for; the new sign-in asks for it
             // on top of what is already granted, since the new grant replaces the old one. It is the
@@ -515,6 +558,8 @@ export function OAuthPanel({ flow, group }: { flow: OAuthFlow; group?: OAuthGrou
           )}
         </span>
       </div>
+      
+      {!group && <RefusalNote refusal={refusal} />}
       {statusErr && (
         <div className="ps-note ps-note-warn" data-testid="mcp-oauth-status-error">
           <div>{tr("mcp.oauth_status_failed", { msg: statusErr })}</div>

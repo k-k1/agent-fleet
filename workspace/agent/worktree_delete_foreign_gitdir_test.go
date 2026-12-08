@@ -24,43 +24,88 @@ func foreignGitDirEnv(t *testing.T) (home string, srv *httptest.Server) {
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, "claude"))
 	mux := trashMux()
 	mux.HandleFunc("GET /cleanup/archives", handleListCleanupArchives)
+	mux.HandleFunc("DELETE /cleanup/archives/{id}", handlePurgeCleanupArchive)
+	mux.HandleFunc("GET /repos/{name}/recreate", handleRecreatePlan)
+	mux.HandleFunc("POST /repos/{name}/recreate", handleRecreateWorktree)
 	srv = httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return home, srv
 }
 
+// withoutWorkingCopyLayouts are the repositories with no working copy of their own, each with a
+// worktree at ~/repos/app@wt on branch temp/wt. gitRun is the common git directory, where git runs
+// for the repository.
+var withoutWorkingCopyLayouts = []struct {
+	name   string
+	layout func(t *testing.T, home string) (gitRun, wt string)
+}{
+	{"bare repository", func(t *testing.T, home string) (string, string) {
+		seed := filepath.Join(home, "seed")
+		gitInit(t, seed)
+		bare := filepath.Join(home, "store", "app.git")
+		gitAt(t, home, "clone", "-q", "--bare", seed, bare)
+		wt := filepath.Join(home, "repos", "app@wt")
+		gitAt(t, bare, "worktree", "add", "-q", "-b", "temp/wt", wt, "main")
+		return bare, wt
+	}},
+	{"separate git dir", func(t *testing.T, home string) (string, string) {
+		main := filepath.Join(home, "repos", "app")
+		gitDir := filepath.Join(home, "gitdirs", "app.git")
+		if err := os.MkdirAll(main, 0o755); err != nil || os.MkdirAll(filepath.Dir(gitDir), 0o755) != nil {
+			t.Fatal("mkdir")
+		}
+		gitAt(t, main, "init", "-q", "-b", "main", "--separate-git-dir", gitDir)
+		gitAt(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+		wt := filepath.Join(home, "repos", "app@wt")
+		gitAt(t, main, "worktree", "add", "-q", "-b", "temp/wt", wt, "main")
+		return gitDir, wt
+	}},
+}
+
+// deleteForeignWorktree force-deletes the dirty worktree wt (after checking a plain delete is
+// refused for its uncommitted file) and returns its trash entry, which records the common git
+// directory gitRun as the place git runs for the repository and pins the work there.
+func deleteForeignWorktree(t *testing.T, srv *httptest.Server, gitRun, wt string) cleanupManifest {
+	t.Helper()
+	var body struct {
+		Error struct{ Code, Message string }
+	}
+	do(t, srv, "DELETE", "/repos/"+filepath.Base(wt), nil, http.StatusConflict, &body)
+	if body.Error.Code != "worktree_dirty" {
+		t.Fatalf("delete of a dirty worktree answered %+v, want worktree_dirty", body.Error)
+	}
+	if _, err := os.Stat(filepath.Join(wt, "wip.txt")); err != nil {
+		t.Fatalf("the dirty worktree was touched: %v", err)
+	}
+	do(t, srv, "DELETE", "/repos/"+filepath.Base(wt)+"?force=true", nil, http.StatusOK, nil)
+	if _, err := os.Stat(wt); err == nil {
+		t.Fatal("the worktree folder is still there")
+	}
+	if list := gitAt(t, gitRun, "worktree", "list", "--porcelain"); strings.Contains(list, filepath.Base(wt)) {
+		t.Fatalf("the worktree is still registered:\n%s", list)
+	}
+	arcs := worktreeArchives(t, srv)
+	if len(arcs) != 1 || arcs[0].Worktree == nil {
+		t.Fatalf("archives = %+v", arcs)
+	}
+	real, err := filepath.EvalSymlinks(gitRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tomb := arcs[0].Worktree; tomb.Parent != real || tomb.Snapshot == "" {
+		t.Fatalf("tombstone = %+v, want parent %s and a snapshot", tomb, real)
+	}
+	gitAt(t, gitRun, "rev-parse", "--verify", "--quiet", arcs[0].Worktree.Ref)
+	return arcs[0]
+}
+
 // A linked worktree whose repository has no working copy of its own (a bare repository, a
-// --separate-git-dir copy not called .git) is recognised as the repo list does, by its gitfile
-// and commondir, and refused with a clear message: nothing here knows where its trash entry or its delete marks would live. Judged by the
-// "/.git/worktrees/" substring it took the plain-copy branch instead, and the Agent answered
-// has_worktrees or removed the folder behind git's back.
-func TestDeleteRefusesAWorktreeOfARepositoryWithoutAWorkingCopy(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		layout func(t *testing.T, home string) (gitRun, wt string)
-	}{
-		{"bare repository", func(t *testing.T, home string) (string, string) {
-			seed := filepath.Join(home, "seed")
-			gitInit(t, seed)
-			bare := filepath.Join(home, "store", "app.git")
-			gitAt(t, home, "clone", "-q", "--bare", seed, bare)
-			wt := filepath.Join(home, "repos", "app@wt")
-			gitAt(t, bare, "worktree", "add", "-q", "-b", "temp/wt", wt, "main")
-			return bare, wt
-		}},
-		{"separate git dir", func(t *testing.T, home string) (string, string) {
-			main := filepath.Join(home, "repos", "app")
-			gitDir := filepath.Join(home, "gitdirs", "app.git")
-			if err := os.MkdirAll(main, 0o755); err != nil || os.MkdirAll(filepath.Dir(gitDir), 0o755) != nil {
-				t.Fatal("mkdir")
-			}
-			gitAt(t, main, "init", "-q", "-b", "main", "--separate-git-dir", gitDir)
-			gitAt(t, main, "commit", "-q", "--allow-empty", "-m", "init")
-			wt := filepath.Join(home, "repos", "app@wt")
-			gitAt(t, main, "worktree", "add", "-q", "-b", "temp/wt", wt, "main")
-			return gitDir, wt
-		}},
-	} {
+// --separate-git-dir copy not called .git) is deleted from the Console like any other worktree:
+// git runs in the common git directory, which holds the trash entry's pin, and the trash puts the
+// worktree back there with its uncommitted work and its sessions. It used to be refused with a 409,
+// because nothing knew where git could run, where the entry would live or what to mark.
+func TestDeleteAndRestoreAWorktreeOfARepositoryWithoutAWorkingCopy(t *testing.T) {
+	for _, tc := range withoutWorkingCopyLayouts {
 		t.Run(tc.name, func(t *testing.T) {
 			home, srv := foreignGitDirEnv(t)
 			gitRun, wt := tc.layout(t, home)
@@ -68,25 +113,101 @@ func TestDeleteRefusesAWorktreeOfARepositoryWithoutAWorkingCopy(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(wt, "wip.txt"), []byte("wip"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			for _, q := range []string{"", "?force=true"} {
-				var body struct {
-					Error struct{ Code, Message string }
-				}
-				do(t, srv, "DELETE", "/repos/"+filepath.Base(wt)+q, nil, http.StatusConflict, &body)
-				if body.Error.Code != "delete_failed" || !strings.Contains(body.Error.Message, "without a working copy") {
-					t.Fatalf("delete%s answered %+v, want the worktree refused as one without a working copy", q, body.Error)
-				}
+			arc := deleteForeignWorktree(t, srv, gitRun, wt)
+			if m, ok := session.ReadMeta("aibare01"); !ok || !m.Archived {
+				t.Fatalf("the stopped session was not shelved: meta=%+v ok=%v", m, ok)
 			}
+
+			do(t, srv, "POST", "/cleanup/archives/"+arc.ID+"/restore", nil, http.StatusOK, nil)
 			if got, err := os.ReadFile(filepath.Join(wt, "wip.txt")); err != nil || string(got) != "wip" {
-				t.Fatalf("the uncommitted file is gone: %q, %v", got, err)
+				t.Fatalf("the uncommitted file did not come back: %q, %v", got, err)
+			}
+			if b := strings.TrimSpace(gitAt(t, wt, "rev-parse", "--abbrev-ref", "HEAD")); b != "temp/wt" {
+				t.Fatalf("the worktree came back on %q, want temp/wt", b)
 			}
 			if list := gitAt(t, gitRun, "worktree", "list", "--porcelain"); !strings.Contains(list, "app@wt") {
-				t.Fatalf("the worktree was deregistered:\n%s", list)
+				t.Fatalf("the worktree is not registered again:\n%s", list)
 			}
 			if m, ok := session.ReadMeta("aibare01"); !ok || m.Archived {
-				t.Fatalf("the session was settled by a refused delete: %+v %v", m, ok)
+				t.Fatalf("the worktree's AI session did not come back from the shelf: meta=%+v ok=%v", m, ok)
 			}
 		})
+	}
+}
+
+// The archive's "Recreate working copy" offers the delete's own candidate for such a worktree and
+// brings its uncommitted work back. A bare repository is named after no folder in ~/repos, so its
+// common git directory comes from the trash entry; a --separate-git-dir repository is found at its
+// working copy, which the entry's common git directory is matched against.
+func TestRecreateAWorktreeOfARepositoryWithoutAWorkingCopyFromItsTrashEntry(t *testing.T) {
+	for _, tc := range withoutWorkingCopyLayouts {
+		t.Run(tc.name, func(t *testing.T) {
+			home, srv := foreignGitDirEnv(t)
+			gitRun, wt := tc.layout(t, home)
+			if err := os.WriteFile(filepath.Join(wt, "wip.txt"), []byte("wip"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			deleteForeignWorktree(t, srv, gitRun, wt)
+			var plan recreatePlan
+			do(t, srv, "GET", "/repos/app@wt/recreate", nil, http.StatusOK, &plan)
+			if len(plan.Candidates) == 0 || plan.Candidates[0].Source != gitx.RecreateDeleted || plan.Candidates[0].Branch != "temp/wt" {
+				t.Fatalf("plan = %+v, want the delete's own candidate first", plan)
+			}
+			do(t, srv, "POST", "/repos/app@wt/recreate", recreateReq{Source: gitx.RecreateDeleted, Branch: "temp/wt"}, http.StatusCreated, nil)
+			if got, err := os.ReadFile(filepath.Join(wt, "wip.txt")); err != nil || string(got) != "wip" {
+				t.Fatalf("the uncommitted file did not come back: %q, %v", got, err)
+			}
+		})
+	}
+}
+
+// Purging the trash entry drops its pin from the common git directory, so gc may collect the
+// snapshot. The pin used to be dropped only where a folder with .git held it.
+func TestPurgingTheTrashEntryOfAWorktreeWithoutAWorkingCopyDropsItsPin(t *testing.T) {
+	for _, tc := range withoutWorkingCopyLayouts {
+		t.Run(tc.name, func(t *testing.T) {
+			home, srv := foreignGitDirEnv(t)
+			gitRun, wt := tc.layout(t, home)
+			if err := os.WriteFile(filepath.Join(wt, "wip.txt"), []byte("wip"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			arc := deleteForeignWorktree(t, srv, gitRun, wt)
+			do(t, srv, "DELETE", "/cleanup/archives/"+arc.ID, nil, http.StatusOK, nil)
+			if err := exec.Command("git", "-C", gitRun, "rev-parse", "--verify", "--quiet", arc.Worktree.Ref).Run(); err == nil {
+				t.Fatalf("the pin %s is still there after the purge", arc.Worktree.Ref)
+			}
+		})
+	}
+}
+
+// A bare repository's HEAD names a branch no worktree has checked out, and git lets a worktree
+// take it: a worktree on that branch is put back on it, not refused as if the bare repository
+// held it.
+func TestRestoreAWorktreeOnTheBranchABareRepositorysHEADNames(t *testing.T) {
+	home, srv := foreignGitDirEnv(t)
+	seed := filepath.Join(home, "seed")
+	gitInit(t, seed)
+	bare := filepath.Join(home, "store", "app.git")
+	gitAt(t, home, "clone", "-q", "--bare", seed, bare)
+	if b := strings.TrimSpace(gitAt(t, bare, "rev-parse", "--abbrev-ref", "HEAD")); b != "main" {
+		t.Fatalf("the bare repository's HEAD is %q, want main", b)
+	}
+	wt := filepath.Join(home, "repos", "app@wt")
+	gitAt(t, bare, "worktree", "add", "-q", wt, "main")
+	if err := os.WriteFile(filepath.Join(wt, "wip.txt"), []byte("wip"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	do(t, srv, "DELETE", "/repos/app@wt?force=true", nil, http.StatusOK, nil)
+	arcs := worktreeArchives(t, srv)
+	if len(arcs) != 1 {
+		t.Fatalf("archives = %+v", arcs)
+	}
+	do(t, srv, "POST", "/cleanup/archives/"+arcs[0].ID+"/restore", nil, http.StatusOK, nil)
+	if b := strings.TrimSpace(gitAt(t, wt, "rev-parse", "--abbrev-ref", "HEAD")); b != "main" {
+		t.Fatalf("the worktree came back on %q, want main", b)
+	}
+	if got, err := os.ReadFile(filepath.Join(wt, "wip.txt")); err != nil || string(got) != "wip" {
+		t.Fatalf("the uncommitted file did not come back: %q, %v", got, err)
 	}
 }
 
@@ -140,41 +261,191 @@ func TestDeleteAndRestoreAWorktreeOfABareRepositoryCalledDotGit(t *testing.T) {
 	}
 }
 
-// A link to a worktree of such a repository is removed as the link alone, as before; the worktree
-// it points at, its uncommitted file, its registration and its session stay. The direct delete of
-// the same worktree is the refusal.
-func TestDeleteOfALinkToAWorktreeWithoutAWorkingCopyRemovesOnlyTheLink(t *testing.T) {
+// A link in the repositories folder to a worktree of such a repository deletes the worktree it
+// points at, as a link to any linked worktree does: the dirty refusal first, then with force a
+// trash entry under the worktree's own path that brings it back.
+func TestDeletingALinkToAWorktreeWithoutAWorkingCopyDeletesTheWorktree(t *testing.T) {
+	for _, tc := range withoutWorkingCopyLayouts {
+		t.Run(tc.name, func(t *testing.T) {
+			home, srv := foreignGitDirEnv(t)
+			gitRun, wt := tc.layout(t, home)
+			if err := os.WriteFile(filepath.Join(wt, "wip.txt"), []byte("wip"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			session.WriteMeta(session.Meta{Name: "aibare01", Dir: wt, Kind: session.KindClaude})
+			tmuxSays(t, tmuxNoServer)
+			alias := filepath.Join(home, "repos", "wtalias")
+			if err := os.Symlink(wt, alias); err != nil {
+				t.Fatal(err)
+			}
+
+			if got := errCodeOf(t, srv, "DELETE", "/repos/wtalias", http.StatusConflict); got != errCodeWorktreeDirty {
+				t.Fatalf("delete of a link to a dirty worktree = %q, want %q", got, errCodeWorktreeDirty)
+			}
+			if _, err := os.Lstat(alias); err != nil {
+				t.Fatalf("the refused delete removed the link: %v", err)
+			}
+			do(t, srv, "DELETE", "/repos/wtalias?force=true", nil, http.StatusOK, nil)
+			if _, err := os.Stat(wt); err == nil {
+				t.Fatal("the worktree folder is still there")
+			}
+			if list := gitAt(t, gitRun, "worktree", "list", "--porcelain"); strings.Contains(list, "app@wt") {
+				t.Fatalf("the worktree is still registered:\n%s", list)
+			}
+			if m, ok := session.ReadMeta("aibare01"); !ok || !m.Archived {
+				t.Fatalf("the worktree's session was not shelved: meta=%+v ok=%v", m, ok)
+			}
+			arcs := worktreeArchives(t, srv)
+			if len(arcs) != 1 || arcs[0].Worktree == nil || !gitx.IsReposEntryPath(arcs[0].Worktree.Path, "app@wt") {
+				t.Fatalf("archives = %+v, want one under the worktree's own entry", arcs)
+			}
+
+			do(t, srv, "POST", "/cleanup/archives/"+arcs[0].ID+"/restore", nil, http.StatusOK, nil)
+			if got, err := os.ReadFile(filepath.Join(wt, "wip.txt")); err != nil || string(got) != "wip" {
+				t.Fatalf("the uncommitted file did not come back: %q, %v", got, err)
+			}
+			if m, ok := session.ReadMeta("aibare01"); !ok || m.Archived {
+				t.Fatalf("the worktree's session did not come back from the shelf: meta=%+v ok=%v", m, ok)
+			}
+		})
+	}
+}
+
+// A worktree of such a repository outside the repositories folder could not be restored from the
+// trash, so a link to it is refused and both are left as they are.
+func TestDeletingALinkToAForeignWorktreeOutsideTheReposFolderIsRefused(t *testing.T) {
 	home, srv := foreignGitDirEnv(t)
 	seed := filepath.Join(home, "seed")
 	gitInit(t, seed)
 	bare := filepath.Join(home, "store", "app.git")
 	gitAt(t, home, "clone", "-q", "--bare", seed, bare)
-	wt := filepath.Join(home, "repos", "app@wt")
+	wt := filepath.Join(home, "elsewhere", "app@wt")
 	gitAt(t, bare, "worktree", "add", "-q", "-b", "temp/wt", wt, "main")
-	if err := os.WriteFile(filepath.Join(wt, "wip.txt"), []byte("wip"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	session.WriteMeta(session.Meta{Name: "aibare01", Dir: wt, Kind: session.KindClaude})
 	alias := filepath.Join(home, "repos", "wtalias")
-	if err := os.Symlink(wt, alias); err != nil {
-		t.Fatal(err)
+	if err := os.MkdirAll(filepath.Dir(alias), 0o755); err != nil || os.Symlink(wt, alias) != nil {
+		t.Fatal("link")
 	}
-
-	if code := httpStatus(t, srv, "DELETE", "/repos/app@wt", nil); code != http.StatusConflict {
-		t.Fatalf("direct delete = %d, want 409", code)
+	if got := errCodeOf(t, srv, "DELETE", "/repos/wtalias?force=true", http.StatusConflict); got != "delete_failed" {
+		t.Fatalf("= %q, want delete_failed", got)
 	}
-	do(t, srv, "DELETE", "/repos/wtalias", nil, http.StatusOK, nil)
-	if _, err := os.Lstat(alias); err == nil {
-		t.Fatal("the link is still there")
-	}
-	if got, err := os.ReadFile(filepath.Join(wt, "wip.txt")); err != nil || string(got) != "wip" {
-		t.Fatalf("the worktree's uncommitted file is gone: %q, %v", got, err)
+	if _, err := os.Lstat(alias); err != nil {
+		t.Fatalf("the link is gone: %v", err)
 	}
 	if list := gitAt(t, bare, "worktree", "list", "--porcelain"); !strings.Contains(list, "app@wt") {
 		t.Fatalf("the worktree was deregistered:\n%s", list)
 	}
-	if m, ok := session.ReadMeta("aibare01"); !ok || m.Archived {
-		t.Fatalf("the worktree's session was settled: %+v %v", m, ok)
+}
+
+// A link to such a worktree whose git stops answering is not removed as a link alone, and the
+// worktree is not taken for a plain folder: the delete asks to retry.
+func TestDeletingALinkToAForeignWorktreeWhenGitStopsAnsweringAsksToRetry(t *testing.T) {
+	for _, tc := range withoutWorkingCopyLayouts {
+		t.Run(tc.name, func(t *testing.T) {
+			home, srv := foreignGitDirEnv(t)
+			_, wt := tc.layout(t, home)
+			alias := filepath.Join(home, "repos", "wtalias")
+			if err := os.Symlink(wt, alias); err != nil {
+				t.Fatal(err)
+			}
+			path := os.Getenv("PATH")
+			empty := t.TempDir()
+			restore := gitx.SetDeleteStepHook(func(step, dir string) {
+				if step == "pre-gate" {
+					_ = os.Setenv("PATH", empty)
+				}
+			})
+			defer restore()
+			code := httpStatus(t, srv, "DELETE", "/repos/wtalias?force=true", nil)
+			_ = os.Setenv("PATH", path)
+			if code != http.StatusServiceUnavailable {
+				t.Fatalf("delete with git gone = %d, want 503", code)
+			}
+			if _, err := os.Lstat(alias); err != nil {
+				t.Fatalf("the link is gone: %v", err)
+			}
+			if !gitx.IsGitRepo(wt) {
+				t.Fatal("the worktree is gone")
+			}
+		})
+	}
+}
+
+// A link classified as one to a worktree whose repository no longer registers it by the time the
+// delete is decided is left whole: taken for a plain folder, the worktree would be removed with its
+// uncommitted file and no trash entry.
+func TestDeletingALinkToAForeignWorktreeDeregisteredMidwayRemovesNothing(t *testing.T) {
+	for _, tc := range withoutWorkingCopyLayouts {
+		t.Run(tc.name, func(t *testing.T) {
+			home, srv := foreignGitDirEnv(t)
+			gitRun, wt := tc.layout(t, home)
+			if err := os.WriteFile(filepath.Join(wt, "wip.txt"), []byte("wip"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			alias := filepath.Join(home, "repos", "wtalias")
+			if err := os.Symlink(wt, alias); err != nil {
+				t.Fatal(err)
+			}
+			back := filepath.Join(gitRun, "worktrees", "app@wt", "gitdir")
+			var removed error
+			restore := gitx.SetDeleteStepHook(func(step, dir string) {
+				if step == "pre-gate" {
+					removed = os.Remove(back)
+				}
+			})
+			defer restore()
+			code := httpStatus(t, srv, "DELETE", "/repos/wtalias?force=true", nil)
+			if removed != nil {
+				t.Fatalf("the back-reference was not removed: %v", removed)
+			}
+			if code != http.StatusServiceUnavailable {
+				t.Fatalf("delete of a link to a deregistered worktree = %d, want 503", code)
+			}
+			if got, err := os.ReadFile(filepath.Join(wt, "wip.txt")); err != nil || string(got) != "wip" {
+				t.Fatalf("the uncommitted file is gone: %q, %v", got, err)
+			}
+			if _, err := os.Lstat(alias); err != nil {
+				t.Fatalf("the link is gone: %v", err)
+			}
+		})
+	}
+}
+
+// A `git worktree lock`ed worktree of such a repository refuses a delete that asks to stop its
+// session before anything is stopped: the lock is read from the common git directory. Unlocked,
+// the same request stops the session and deletes the worktree, so the refusal is the lock's and
+// not a lock state that could not be read.
+func TestDeleteOfALockedWorktreeWithoutAWorkingCopyStopsNothing(t *testing.T) {
+	for _, tc := range withoutWorkingCopyLayouts {
+		t.Run(tc.name, func(t *testing.T) {
+			home, srv := foreignGitDirEnv(t)
+			gitRun, wt := tc.layout(t, home)
+			session.WriteMeta(session.Meta{Name: "aibare01", Dir: wt, Kind: session.KindClaude})
+			running := tmuxRunning(t, "aibare01")
+			gitAt(t, gitRun, "worktree", "lock", "--reason", "keep", wt)
+
+			url := "/repos/app@wt?force=true&stop=aibare01"
+			if got := errCodeOf(t, srv, "DELETE", url, http.StatusConflict); got != "worktree_remove_failed" {
+				t.Fatalf("delete of a locked worktree = %q, want worktree_remove_failed", got)
+			}
+			if !running("aibare01") {
+				t.Fatal("the refused delete stopped the session")
+			}
+			if m, ok := session.ReadMeta("aibare01"); !ok || m.Archived {
+				t.Fatalf("the refused delete shelved the session: meta=%+v ok=%v", m, ok)
+			}
+			if !gitx.IsGitRepo(wt) || len(worktreeArchives(t, srv)) != 0 {
+				t.Fatal("the refused delete changed the worktree or the trash")
+			}
+
+			gitAt(t, gitRun, "worktree", "unlock", wt)
+			do(t, srv, "DELETE", url, nil, http.StatusOK, nil)
+			if running("aibare01") {
+				t.Fatal("the session named in stop still runs")
+			}
+			if _, err := os.Stat(wt); err == nil {
+				t.Fatal("the unlocked worktree folder is still there")
+			}
+		})
 	}
 }
 
@@ -315,9 +586,10 @@ func TestDeleteOfAWorktreeWithAnUnreadableBackReferenceIsLeftWhole(t *testing.T)
 	}
 }
 
-// The registry may be a link (worktrees -> records): the worktree is still registered, and still
-// refused as one of a repository without a working copy.
-func TestDeleteRefusesAWorktreeWhoseRegistryIsALink(t *testing.T) {
+// The registry may be a link (worktrees -> records): the worktree is still registered, and deleted
+// as one of a repository without a working copy, its trash entry pinned in the common git
+// directory.
+func TestDeleteAWorktreeWhoseRegistryIsALink(t *testing.T) {
 	home, srv := foreignGitDirEnv(t)
 	seed := filepath.Join(home, "seed")
 	gitInit(t, seed)
@@ -334,14 +606,35 @@ func TestDeleteRefusesAWorktreeWhoseRegistryIsALink(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wt, "wip.txt"), []byte("wip"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	deleteForeignWorktree(t, srv, bare, wt)
+}
+
+// The archive's recreate takes the bare repository from the trash entry only while it is still that
+// repository: one put at the same path since, or none, gives no parent, rather than offering a new
+// worktree of an unrelated repository.
+func TestRecreateFromATrashEntryRefusesAnotherRepositoryAtItsPath(t *testing.T) {
+	home, srv := foreignGitDirEnv(t)
+	gitRun, wt := withoutWorkingCopyLayouts[0].layout(t, home)
+	if err := os.WriteFile(filepath.Join(wt, "wip.txt"), []byte("wip"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deleteForeignWorktree(t, srv, gitRun, wt)
+	if err := os.RemoveAll(gitRun); err != nil {
+		t.Fatal(err)
+	}
 	var body struct {
-		Error struct{ Code, Message string }
+		Error struct{ Code string }
 	}
-	do(t, srv, "DELETE", "/repos/app@wt?force=true", nil, http.StatusConflict, &body)
-	if !strings.Contains(body.Error.Message, "without a working copy") {
-		t.Fatalf("answered %+v, want the refusal for a worktree without a working copy", body.Error)
+	do(t, srv, "GET", "/repos/app@wt/recreate", nil, http.StatusNotFound, &body)
+	if body.Error.Code != errCodeRecreateParentMissing {
+		t.Fatalf("with the repository gone: %+v", body.Error)
 	}
-	if got, err := os.ReadFile(filepath.Join(wt, "wip.txt")); err != nil || string(got) != "wip" {
-		t.Fatalf("the uncommitted file is gone: %q, %v", got, err)
+	other := filepath.Join(home, "other")
+	gitAt(t, home, "init", "-q", "-b", "temp/wt", other)
+	gitAt(t, other, "commit", "-q", "--allow-empty", "-m", "another history")
+	gitAt(t, home, "clone", "-q", "--bare", other, gitRun)
+	do(t, srv, "GET", "/repos/app@wt/recreate", nil, http.StatusNotFound, &body)
+	if body.Error.Code != errCodeRecreateParentMissing {
+		t.Fatalf("with another repository at its path: %+v", body.Error)
 	}
 }

@@ -31,7 +31,7 @@ vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 
 import { MemberView } from "./tenantMemberDetail.tsx";
 import { useTenantStore } from "../../../core/store/tenant.ts";
-import { setLocale } from "../../../lib/i18n/index.ts";
+import { setLocale, t } from "../../../lib/i18n/index.ts";
 
 const MEMBER = {
   user_key: "a-x-com",
@@ -751,5 +751,52 @@ describe("home resize outcome", () => {
   it("says nothing at all on a runtime with no home to grow", async () => {
     await saveWith(undefined);
     expect(document.querySelector(".ws-size .admin-hint")).toBeFalsy();
+  });
+});
+
+// The session-limit explanation sits behind the ⓘ of its own field (docs/CONVENTIONS.md §13);
+// the "0 = tenant's limit" unit stays beside the input.
+
+// Elements outside `panel` whose text still carries the explanation: a copy left behind as a
+// caption or hint next to the field. Ancestors of the panel contain it by construction.
+function looseCopies(root: ParentNode, panel: HTMLElement, text: string): Element[] {
+  return Array.from(root.querySelectorAll("*")).filter(
+    (el) => !el.contains(panel) && !panel.contains(el) && (el.textContent || "").includes(text),
+  );
+}
+describe("member session limit field explanation", () => {
+  beforeEach(() => setLocale("ja"));
+
+  it("pairs the max-sessions input with its own ⓘ and opens and closes it", async () => {
+    await mount();
+    await openEditor();
+    const input = host!.querySelector<HTMLInputElement>("#md-max-sessions")!;
+    expect(input).toBeTruthy();
+    expect(input.labels?.length).toBe(1);
+    expect(input.labels![0].textContent).toBe(t("admin.max_sessions_label"));
+    const row = input.closest(".admin-fld")!;
+    const btn = row.querySelector<HTMLButtonElement>("button.ui-field-info")!;
+    const panel = document.getElementById(btn.getAttribute("aria-controls")!)!;
+    expect(row.contains(panel)).toBe(true);
+    expect(panel.textContent).toBe(t("admin.max_sessions_hint"));
+    expect(panel.hidden).toBe(true);
+    // The label targets the input, so clicking it leaves the explanation closed.
+    await act(async () => input.labels![0].click());
+    expect(panel.hidden).toBe(true);
+    await act(async () => btn.click());
+    expect(panel.hidden).toBe(false);
+    await act(async () => btn.click());
+    expect(panel.hidden).toBe(true);
+  });
+
+  it("keeps the 0 = tenant limit unit next to the input and no loose copy of the explanation", async () => {
+    await mount();
+    await openEditor();
+    const row = host!.querySelector("#md-max-sessions")!.closest(".admin-fld")!;
+    expect(row.querySelector(".af-unit")!.textContent).toBe(t("admin.max_sessions_zero"));
+    const panel = document.getElementById(
+      row.querySelector("button.ui-field-info")!.getAttribute("aria-controls")!,
+    )!;
+    expect(looseCopies(host!.querySelector(".limit-edit")!, panel, t("admin.max_sessions_hint"))).toEqual([]);
   });
 });

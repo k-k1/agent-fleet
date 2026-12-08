@@ -52,6 +52,12 @@ describe("McpTab tenant refresh", () => {
     expect(btn.disabled).toBe(false);
     expect(host.textContent).toContain("tenant-one");
   });
+  it("warns, not errors, when the pull dropped some servers", async () => {
+    apiJSON.mockResolvedValueOnce({ servers: [], fetch: { unreadable: 2, dropped: 1 } });
+    await mountAndRefresh();
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining("3 of the distributed servers"), { kind: "warn" });
+  });
   it("toasts a refusal body", async () => {
     apiJSON.mockResolvedValueOnce({ error: { message: "nope" } });
     await mountAndRefresh();

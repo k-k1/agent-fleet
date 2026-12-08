@@ -2,7 +2,7 @@
 // offers, and how a usage answer reads. The Agent decides eligibility; these only must not widen
 // it (a kind it refused never becomes a button) or invent a quota it did not observe.
 import { describe, expect, it } from "vitest";
-import { MOVE_USAGE_ENDPOINTS, fmtSize, movePhase, moveTargetOf, offeredTargets, orderByQuota, quotaState, readMoveUsage, type MovePreview } from "./move.ts";
+import { MOVE_USAGE_ENDPOINTS, fmtSize, limitPicks, movePhase, moveTargetOf, offeredTargets, orderByQuota, quotaState, readMoveUsage, type MovePreview } from "./move.ts";
 
 const preview = (over: Partial<MovePreview> = {}): MovePreview => ({
   source: "s1",
@@ -100,6 +100,14 @@ describe("fmtSize", () => {
     expect(fmtSize(900)).toBe("900 B");
     expect(fmtSize(300 * 1024)).toBe("300.0 KiB");
     expect(fmtSize(3 * 1024 * 1024)).toBe("3.0 MiB");
+  });
+});
+
+describe("limitPicks", () => {
+  it("orders by quota and puts the source's own kind last, whatever its reading", () => {
+    const usage = { claude: { fiveHour: 10 }, codex: { fiveHour: 100 }, muse: { sevenDay: 20 } };
+    expect(limitPicks(["claude", "codex", "opencode", "muse"], "claude", usage)).toEqual(["muse", "opencode", "codex", "claude"]);
+    expect(limitPicks(["codex", "muse"], "claude", usage)).toEqual(["muse", "codex"]);
   });
 });
 

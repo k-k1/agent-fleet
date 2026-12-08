@@ -101,7 +101,11 @@ import {
   type WorkItem,
   type WorkItemDetail,
   type WorkItemSessionRef,
+  HAND_LINK_ROLES,
+  type HandLinkRole,
+  type LinkChoice,
 } from "./read.ts";
+import { workItemPageURL } from "./pageUrl.ts";
 import { JiraWorkTypeIcon } from "./JiraWorkTypeIcon.tsx";
 import { WorkItemStateIcon } from "./WorkItemStateIcon.tsx";
 
@@ -353,6 +357,11 @@ interface Props {
   /** Drops a session's link to this item (#3166); resolves to an error text, "" on success.
    * Absent: no Remove buttons. */
   onUnlink?(sessionName: string): Promise<string>;
+  /** The listed sessions a link can be added from (#6060). */
+  linkChoices?: LinkChoice[];
+  /** Links a session to this item; resolves to an error text, "" on success. `resolved` is the
+   * item as the launch would get it. Absent: no link button. */
+  onLink?(sessionName: string, role: HandLinkRole, resolved: WorkItem): Promise<string>;
 }
 
 export function WorkItemDetailModal({
@@ -371,12 +380,18 @@ export function WorkItemDetailModal({
   onOpenSession,
   onReport,
   onUnlink,
+  linkChoices = [],
+  onLink,
 }: Props) {
   const tr = useT();
   const live = useLiveDetail(item, reference);
   // A pull request's panel is a place to decide whether to pick the review up, so the live read
   // leads and the cached row is the fallback — never the other way round.
   const view = live.detail || item;
+  // The tracker page to link. The live read answers with the key it was asked for and the page
+  // GitHub now serves, so a transferred or renamed repository's answer is not that key's page; the
+  // cached row's own page still is, and GitHub redirects it.
+  const pageUrl = view.url || workItemPageURL(item.provider, item.key, item.url);
   // A GitHub number names an issue or a pull request alike, and a stand-in cannot tell which —
   // until the live read has answered, after which the answer decides the kind (and with it the
   // review launch flow), exactly as for a cached row.
@@ -463,6 +478,16 @@ export function WorkItemDetailModal({
     setRemoved((prev) => new Set(prev).add(name));
     setUnlinkDlg(null);
   };
+  // Adding a link by hand (#6060). A session whose link was just removed here is offered again,
+  // although the list still says it holds the item.
+  const [linkDlg, setLinkDlg] = useState<{ name: string; role: HandLinkRole } | null>(null);
+  const [linkBusy, setLinkBusy] = useState(false);
+  const [linkErr, setLinkErr] = useState("");
+  const linkable = linkChoices.filter((c) => !c.linked || removed.has(c.name));
+  const linkTarget = linkDlg ? linkable.find((c) => c.name === linkDlg.name) : undefined;
+  // A reference of unknown kind has only a guessed address, and a pull request linked under an
+  // issue's address is never read as one.
+  const canLink = !!onLink && kindKnown && linkable.length > 0;
   const [mergeBusy, setMergeBusy] = useState(false);
   const [mergeErr, setMergeErr] = useState("");
   // The outcome of the last attempt, kept in the footer next to the button: the dialog is gone
@@ -534,6 +559,21 @@ export function WorkItemDetailModal({
       ? { ...item, kind: d.kind, title: d.title || item.title, state: d.state, url: d.url || item.url, assignee: d.assignee,
           type: d.type || item.type || "", labels: d.labels, labelColors: d.labelColors, repo: d.repo || item.repo, updatedAt: d.updatedAt }
       : item;
+  const confirmLink = async () => {
+    if (!linkDlg || !linkTarget || !onLink || linkBusy) return;
+    setLinkBusy(true);
+    setLinkErr("");
+    const { name, role } = linkDlg;
+    // The live read's title and address where it has answered, a cached row's included.
+    const err = await onLink(name, role, { ...launchItem, title: view.title || item.title, url: view.url || item.url });
+    setLinkBusy(false);
+    if (err) {
+      setLinkErr(err);
+      return;
+    }
+    setRemoved((prev) => new Set([...prev].filter((n) => n !== name)));
+    setLinkDlg(null);
+  };
   // A stand-in's own state is unread, so the dot and the State row come from the live answer.
   const stateText = d ? detailStateLabel(d) : view.state ? stateLabel(view.state) : "";
   const titleTone = d || view.state ? stateTone(view) : "muted";
@@ -852,8 +892,8 @@ export function WorkItemDetailModal({
         {/* The body is not shown here, so where to go and read it always is (same reason as
             §80.9). A pull request carries the same link as the footer's main button, so it is
             not repeated here. */}
-        {!neutral && !isPR && view.url && (
-          <a className="wi-dlink" href={view.url} target="_blank" rel="noreferrer noopener">
+        {!neutral && !isPR && pageUrl && (
+          <a className="wi-dlink" href={pageUrl} target="_blank" rel="noreferrer noopener">
             <Icon name="link-external" />
             {tr("wi.open_external")}
           </a>
@@ -861,9 +901,10 @@ export function WorkItemDetailModal({
 
         {/* Already started. This is the ledger's main payoff: it stops a second person picking
             up the same ticket before they launch (docs/log/80 §80.8). */}
-        {shownStarted.length > 0 && (
+        {(shownStarted.length > 0 || canLink) && (
           <section className="wi-dstarted">
-            <h4>{tr("wi.detail_started")}</h4>
+            {shownStarted.length > 0 && <h4>{tr("wi.detail_started")}</h4>}
+            {shownStarted.length > 0 && (
             <ul>
               {/* The display name leads and the slug follows, since the slug is what other
                   surfaces (the ledger, peer messages) name it by. An archived one says so here,
@@ -908,9 +949,23 @@ export function WorkItemDetailModal({
                 );
               })}
             </ul>
+            )}
+            {canLink && (
+              <Button
+                variant="ghost"
+                className="wi-dlinkadd"
+                onClick={() => {
+                  setLinkErr("");
+                  setLinkDlg({ name: "", role: "working" });
+                }}
+              >
+                <Icon name="link" />
+                {tr("wi.link_add")}
+              </Button>
+            )}
             {/* Reporting back. Pressing this posts nothing: it opens a modal for reading the
                 draft, and posting is a separate step inside it (ADR 0061 decision 6). */}
-            {canComment(item) && (
+            {shownStarted.length > 0 && canComment(item) && (
               <Button variant="ghost" onClick={onReport}>
                 <Icon name="comment" />
                 {tr("wi.report_title")}
@@ -1040,11 +1095,15 @@ export function WorkItemDetailModal({
         ) : isPR ? (
           // The main act for a pull request is going and reading it where it lives. af holds no
           // diff, no review thread and no comment text, so anything more here would be a worse
-          // copy of the provider's own page (§80.1).
-          <a className="ui-btn ui-btn-primary wi-dopen" href={view.url} target="_blank" rel="noreferrer noopener">
-            <Icon name="link-external" />
-            {tr("wi.open_provider", { name: providerName })}
-          </a>
+          // copy of the provider's own page (§80.1). No URL: what arrived was not its page.
+          pageUrl ? (
+            <a className="ui-btn ui-btn-primary wi-dopen" href={pageUrl} target="_blank" rel="noreferrer noopener">
+              <Icon name="link-external" />
+              {tr("wi.open_provider", { name: providerName })}
+            </a>
+          ) : (
+            <Button disabled>{tr("wi.open_provider", { name: providerName })}</Button>
+          )
         ) : (
           <Button onClick={go} disabled={bases.length > 0 && !baseRepo}>
             {tr("wi.start")}
@@ -1053,7 +1112,7 @@ export function WorkItemDetailModal({
       </footer>
       {addRun && (
         <AddToAutoRunDialog
-          reference={{ provider: item.provider, key: item.key, url: view.url || item.url }}
+          reference={{ provider: item.provider, key: item.key, url: pageUrl }}
           repos={repos}
           defaultRepo={defaultRepo}
           onClose={() => setAddRun(false)}
@@ -1114,6 +1173,68 @@ export function WorkItemDetailModal({
           {mergeErr && (
             <p className="wi-merr" role="alert">
               {mergeErr}
+            </p>
+          )}
+        </ConfirmDialog>
+      )}
+      {linkDlg && (
+        <ConfirmDialog
+          title={tr("wi.link_title")}
+          confirmLabel={tr("wi.link_confirm")}
+          danger={false}
+          busy={linkBusy}
+          confirmDisabled={!linkTarget || !onLink}
+          onConfirm={() => void confirmLink()}
+          onCancel={() => setLinkDlg(null)}
+        >
+          <p>{tr("wi.link_body", { key: item.key })}</p>
+          <div className="wi-linkfields">
+            <label className="wi-sfield">
+              <span>{tr("wi.link_session")}</span>
+              <select
+                data-autofocus
+                value={linkTarget ? linkDlg.name : ""}
+                disabled={linkBusy}
+                onChange={(e) => setLinkDlg({ ...linkDlg, name: e.target.value })}
+              >
+                <option value="" disabled>
+                  {tr("wi.link_session_choose")}
+                </option>
+                {[true, false].map((alive) => {
+                  const group = linkable.filter((c) => c.alive === alive);
+                  return group.length === 0 ? null : (
+                    <optgroup key={String(alive)} label={tr(alive ? "wi.link_group_running" : "wi.link_group_stopped")}>
+                      {group.map((c) => (
+                        <option key={c.name} value={c.name}>
+                          {c.label === c.name ? c.name : `${c.label} (${c.name})`}
+                        </option>
+                      ))}
+                    </optgroup>
+                  );
+                })}
+              </select>
+            </label>
+            <label className="wi-sfield">
+              <span>{tr("wi.link_as")}</span>
+              <select
+                value={linkDlg.role}
+                disabled={linkBusy}
+                onChange={(e) => setLinkDlg({ ...linkDlg, role: e.target.value as HandLinkRole })}
+              >
+                {HAND_LINK_ROLES.map((r) => (
+                  <option key={r} value={r}>
+                    {tr(`wi.link_role.${r}`)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {/* Working on a pull request is not only a label: the Agent sends such a session the
+              PR's feedback when that setting is on. */}
+          {isPR && linkDlg.role === "working" && <p className="wi-shint">{tr("wi.link_pr_feedback")}</p>}
+          {linkErr && (
+            <p className="wi-merr" role="alert">
+              {linkErr}
             </p>
           )}
         </ConfirmDialog>

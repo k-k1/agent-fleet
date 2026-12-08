@@ -1,7 +1,8 @@
 // Turns bare commit hashes, session slugs, assistant-conversation slugs, ticket references and
 // file paths written as inline code into links that open the corresponding surface.
-import { pathRefCandidate, type PathRef } from "../pathref.ts";
+import { fileUrlRef, pathRefCandidate, type PathRef } from "../pathref.ts";
 import { resolvePathRefs, type ResolvedPathRef } from "../pathResolve.ts";
+import { FILE_URL_ATTR } from "../sanitize.ts";
 import { api } from "../../../core/api/client.ts";
 import { t } from "../../../lib/i18n/index.ts";
 import { useSessionsStore } from "../../sessions/store.ts";
@@ -550,7 +551,23 @@ function makePathLink(
   openMenu?: OpenPathLinkMenu,
 ): HTMLAnchorElement {
   const a = document.createElement("a");
-  a.className = "md-ref-link md-path-link";
+  wirePathAnchor(a, cwd, ref, hit, onOpenFile, onOpenDir, onError, openMenu);
+  return a;
+}
+
+// wirePathAnchor gives an anchor the path-link look and behaviour. Shared by the anchor built
+// for an inline-code path and the one a file:// Markdown link already is.
+function wirePathAnchor(
+  a: HTMLAnchorElement,
+  cwd: string,
+  ref: PathRef,
+  hit: ResolvedPathRef,
+  onOpenFile: (path: string, line?: number, column?: number, openInNew?: boolean) => void,
+  onOpenDir: (path: string) => void,
+  onError: (message: string) => void,
+  openMenu?: OpenPathLinkMenu,
+) {
+  a.classList.add("md-ref-link", "md-path-link");
   a.setAttribute("role", "link");
   a.tabIndex = 0;
   a.title =
@@ -561,6 +578,9 @@ function makePathLink(
         : t("view.open_in_pane", { path: hit.path });
   const open = async (openInNew: boolean) => {
     const fresh = (await resolvePathRefs(cwd, [ref.ref], { fresh: true })).get(ref.ref);
+    // The pane may have switched to another body while the answer was in flight; a link that is
+    // gone must not open a file for the old text.
+    if (!a.isConnected) return;
     if (!fresh) {
       onError(t("view.file_not_found", { path: hit.path }));
       return;
@@ -608,5 +628,65 @@ function makePathLink(
       void open(e.ctrlKey || e.metaKey);
     }
   });
-  return a;
+}
+
+// Anchors linkifyFileUrls has already wired. A WeakSet, not an attribute: Markdown can write any
+// attribute it likes, and none of them may mark a link as done.
+const fileUrlDone = new WeakSet<Element>();
+
+// linkifyFileUrls turns `[name](file:///abs/path)` links (how agy cites a file) into links. The
+// sanitizer kept no href on them — the URL sits in FILE_URL_ATTR, so the reader's browser has
+// nothing to follow — and the path is asked of the resolver like an inline-code path. A file
+// that exists becomes a path link (File view / Files rail / context menu); one that does not
+// (another machine's, denylisted, outside the browse root, past MAX_REFS_PER_DOC) is unwrapped
+// to its text rather than left as a link that answers a click with nothing.
+export async function linkifyFileUrls(
+  el: HTMLElement,
+  alive: () => boolean,
+  onOpenFile: (path: string, line?: number, column?: number, openInNew?: boolean) => void,
+  onOpenDir: (path: string) => void,
+  onError: (message: string) => void,
+  openMenu?: OpenPathLinkMenu,
+) {
+  const anchors: { a: HTMLAnchorElement; ref: PathRef | null; whole?: string }[] = [];
+  // The limit counts citations (whole name + short reading), and only an adopted citation adds
+  // its candidates — those two paths — to the request, so a request stays within
+  // 2 × MAX_REFS_PER_DOC paths, under the Agent's own cap of 64.
+  const quotes = new Set<string>();
+  const refs = new Set<string>();
+  el.querySelectorAll<HTMLAnchorElement>(`a[${FILE_URL_ATTR}]`).forEach((a) => {
+    if (fileUrlDone.has(a)) return;
+    const parsed = fileUrlRef(a.getAttribute(FILE_URL_ATTR));
+    const { whole, ...ref } = parsed ?? { ref: "" };
+    // The pair, not the whole name alone: `report:12:3` and `report%3A12:3` share a whole name but
+    // carry different short readings, and each reading is a path of its own in the request.
+    const key = `${whole ?? ""}\u0000${ref.ref}`;
+    if (!parsed || (!quotes.has(key) && quotes.size >= MAX_REFS_PER_DOC)) {
+      anchors.push({ a, ref: null });
+      return;
+    }
+    quotes.add(key);
+    refs.add(ref.ref);
+    if (whole) refs.add(whole);
+    anchors.push({ a, ref, whole });
+  });
+  if (!anchors.length) return;
+  // Absolute paths: no cwd is needed to place them.
+  const resolved = refs.size ? await resolvePathRefs("", [...refs]) : new Map<string, ResolvedPathRef>();
+  if (!alive()) return;
+  for (const item of anchors) {
+    const { a } = item;
+    if (!a.isConnected || fileUrlDone.has(a)) continue;
+    // A name that really ends in ":12" wins over the file-and-line reading.
+    const wholeHit = item.whole ? resolved.get(item.whole) : undefined;
+    const ref = wholeHit && item.whole ? { ref: item.whole } : item.ref;
+    const hit = wholeHit ?? (ref && resolved.get(ref.ref));
+    // Same limit as inline-code paths: a directory outside home has nowhere to be revealed.
+    if (!ref || !hit || (hit.type === "dir" && hit.path.startsWith("/"))) {
+      a.replaceWith(...Array.from(a.childNodes));
+      continue;
+    }
+    fileUrlDone.add(a);
+    wirePathAnchor(a, "", ref, hit, onOpenFile, onOpenDir, onError, openMenu);
+  }
 }

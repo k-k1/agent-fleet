@@ -2,12 +2,13 @@
 
 English | [日本語](0143-work-item-board-derived-lanes.ja.md)
 
-- Status: **proposed** (2026-11-24). A study for #3135; nothing is built. The decisions below are
-  recommendations, and the owner confirms them through the open questions (#5051). Nothing was
-  measured: every `file:line` was read at `e13c56ec5`, no tracker or live fleet was queried, and the
-  cost figures in decision 5 are bounds read from code, not observations.
-- Follow-ups: #5051 (open questions), #5052 (PR facts on links), #5053 (observe without notifying),
-  #5054 (the board itself), #5062 (link kind).
+- Status: **accepted** (proposed 2026-11-24; the owner answered the open questions on 2026-11-30,
+  #5051). Built by #5052, #5053 and #5054. The decisions come from the study for #3135: nothing was
+  measured for it, every `file:line` was read at `e13c56ec5` before the build, no tracker or live
+  fleet was queried, and the cost figures in decision 5 are bounds read from code. Decision 1 was
+  changed on 2026-12-08 (#6058, the owner's option (b)): a newer inbox row retires a link's `ready`
+  only when it disagrees.
+- Follow-ups: #5062 (link kind), #6078 (a change the inbox row does not show).
 - Related: [0061](0061-work-item-inbox.md) (decisions 1, 2, 6, 8, 9, 15, and the 2026-10-25 note on
   the human-gated merge) / [0078](0078-sessions-overview-pane.md) (decisions 1, 5, 11) /
   [0096](0096-fleet-session-graph.md) / [0073](0073-session-spawned-sessions.md) /
@@ -92,12 +93,17 @@ has to be added so that the sources say enough.
   freshest observation (`observedAt`, or the row's fetch time), `merged` is final and wins over any
   older `open`, and a fact only one source has (checks from the cache, the review decision from the
   Agent) is taken from that source, never defaulted. The same PR is never counted as two open PRs.
-  A derived verdict does not outlive the facts it was built from: a link's `ready` is used only while
-  it is the newest observation of that PR. A newer inbox observation (checks or mergeable) retires it,
-  and it stays retired even if that observation is green, until a newer Agent observation supplies a
-  fresh verdict, because the inbox row has no review decision and the Console must not recompute
-  `ready`. Without a valid verdict the PR does not meet the Ready to merge condition, and the card is judged
-  from the top of the table on its other facts.
+  A derived verdict does not outlive the facts it was built from: a link's `ready` is retired by a
+  newer inbox observation that disagrees with it, that is CI `failure` or `pending`, or a `conflict`.
+  It stays retired while the inbox holds that row, even if another, newer row is green, until a newer
+  Agent observation supplies a fresh verdict, because the inbox row has no review decision and the
+  Console must not recompute `ready`. The board stores nothing (decision 3), so once the next read of
+  the same query replaces the disagreeing row with an agreeing one, the old verdict counts again. A newer row that agrees (CI `success`, mergeable `clean`) or says nothing (no checks,
+  mergeable `unknown`) keeps it: the inbox is re-read every 5 minutes (`workItemsRefreshEvery`) and
+  the Agent rewrites unchanged facts only every 10 (`PRFactsRefresh`), so retiring on agreement would
+  move a ready card out of Ready to merge and back with nothing changed. A row can only take `ready`
+  away, never give it. Without a valid verdict the PR does not meet the Ready to merge condition, and
+  the card is judged from the top of the table on its other facts.
 
 ### 2. A lane is a pure function of a card's facts. First match wins.
 
@@ -215,7 +221,8 @@ The mirror gives links, link state and `carried`; the facts of decision 4 give P
   when no higher row of the table matches. Attention that comes from a *PR* stays, as the PR facts last recorded with their `observedAt`:
   a card with a failing CI the cache or the link recorded before the stop is still in Needs you, and
   says as of when.
-- **Age never orders cards or moves a lane.** It is shown, not used.
+- **The age of an observation never orders cards or moves a lane.** It is shown, not used. (Cards are
+  ordered by when the work item itself last changed: decision 8.)
 
 ### 7. Actions reuse what exists. The board adds no write.
 
@@ -234,12 +241,42 @@ already decides.
   change writes nothing. ADR 0061 decision 6 stands: any write is explicit, per action, and never
   reachable by an agent. A transition button, if wanted, is its own ADR.
 
+As built, the board holds no link or unlink control of its own: a card opens the work item panel,
+which lists the item's sessions, and links or unlinks one. The board shipped with unlink only; linking
+by hand was added to the panel afterwards (#6060), as `working`, `reviewing` or `watching`, through
+the Agent's existing route. `started` and `created` stay the launch's and the pull request flow's
+records.
+
 ### 8. Where it lives: a second view of the sessions overview, not a new pane kind.
 
 The overview pane (ADR 0078) already owns cards, `stateInfo`, the session menu and the two on-screen
 buttons that open it. The board is a *group by* choice in its head: repository (today) or lane. A work-item card is
 a different card, but it reuses the chip, the menu and the open-beside behaviour. ADR 0049 decision 4
 says not to mint a pane kind lightly, and ADR 0078 had to argue its exception; this has none. The alternative is open question 2.
+
+The pane's two filters apply to the lane view without changing any card's lane. The active working
+set hides a card whose driving sessions are all outside it, and keeps a card nobody drives. With
+stopped sessions hidden (the overview's default), a stopped session with no work item and nothing
+to answer is not drawn; a work item or pull request card keeps its stopped sessions.
+
+**A large board (amended 2026-12-08, #6070).** With a large inbox, drawing every card of every lane
+made the view many screens long and buried the lanes under To do.
+
+- **Order.** Inside a lane, the card updated last comes first: the tracker's update time of its item or
+  pull requests, or, for a card no inbox row describes, the start of its newest session. Identity
+  breaks a tie. Session activity is not used, so a working agent does not move its card.
+- **To do cap.** The first 12 To do cards are drawn, with a control that shows the rest and hides them
+  again. No other lane is capped.
+- **Folding.** A lane's heading collapses it and keeps the count. A collapsed or capped card is hidden,
+  not unmounted, so an open session menu survives its card moving out of sight.
+- **Project filter.** The header narrows the board to one project: the repository of a GitHub or
+  Bitbucket item, or a Jira ticket's project key. A session with no work item belongs to its working
+  copy's repository (on github.com or bitbucket.org it matches that repository's items; the same path
+  on another server is another project). While the Workspace is stopped and the Console has not read
+  the working copies, such a session is known only by its folder. Like the other two filters it runs on the assembled cards, so no card changes
+  lane; counts and the cap apply to what is left.
+
+The choices are kept on the pane, with the grouping.
 
 ### 9. Personal first; the tenant view keeps its own rules.
 
@@ -260,25 +297,22 @@ Each part leaves `main` releasable alone.
 
 ## Open questions
 
-These are the owner's, and are collected on #5051. Each has a recommendation above.
+All six were the owner's and are answered (#5051, 2026-11-30), each as recommended.
 
-1. **Fold #1086.** Session lanes with a manual override that clears on a state change would need a
-   stored pin and the lane it replaced: the opposite of decision 2. Recommended: close #1086 into this
-   study, and add a session-only override later if sessions with no ticket need one.
-2. **A second view or its own pane** (decision 8).
-3. **Do `watching` and `reviewing` move a card** (decision 1)? Recommended: no. The alternative is
-   that `reviewing` counts on the card of the PR it reviews only.
-4. **Always observe, or only once the board has been opened** (decision 5). Answered: always, bounded
-   as decision 5 says (#5051).
-5. **Paused sessions.** A stopped, unarchived session keeps its card In progress until ADR 0097's
-   retention archives it. A months-old paused session therefore holds a card. The opposite error is
-   in the table too: a stopped session with no carried interaction cannot be told from a finished
-   one, so a ticket whose only PR is merged reads Done even if that session was only paused before
-   opening the next PR. The tracker's own done is the exact signal, and a Done card keeps the session's
-   stopped chip, so the member sees it. This ADR does not add a
-   threshold, because a number chosen without data would decide what the member sees. Look at real
-   boards after P3 and decide then.
-6. **No tracker write-back** (decision 7). Confirm that no lane change writes to a tracker.
+1. **Fold #1086.** Folded: one derived-lane model and no stored lane override. A session-only
+   override can be added later if sessions with no ticket need one.
+2. **A second view or its own pane** (decision 8). A second view of the sessions overview.
+3. **Do `watching` and `reviewing` move a card** (decision 1)? No: only `started`, `working` and
+   `created` drive a lane.
+4. **Always observe, or only once the board has been opened** (decision 5). Always, bounded as
+   decision 5 says.
+5. **Paused sessions.** No threshold until real boards have been seen. A stopped, unarchived session
+   keeps its card In progress until ADR 0097's retention archives it, so a months-old paused session
+   holds a card. The opposite error is in the table too: a stopped session with no carried
+   interaction cannot be told from a finished one, so a ticket whose only PR is merged reads Done
+   even if that session was only paused before opening the next PR. The tracker's own done is the
+   exact signal, and a Done card keeps the session's stopped chip, so the member sees it.
+6. **No tracker write-back** (decision 7). Confirmed: no lane change writes to a tracker.
 
 ## Known limits
 
@@ -287,6 +321,12 @@ These are the owner's, and are collected on #5051. Each has a recommendation abo
   key of the same shape (`links.go:49-59`, `pr_feedback.go:146-176`). The board treats such a link as
   the item it names, not as a PR, and it is not observed by number. This is no worse than the tree
   today; #5062 records the kind.
+- **Ready to merge can outlast a change the inbox row cannot see.** A row has no review decision and
+  no head commit, so a review that asks for changes, or a new head whose CI is already green when the
+  row is read, keeps the old verdict until the Agent next reads the PR (decision 1). So does a failing
+  or pending row that the next read of the same query replaces with a green one before the Agent reads
+  the PR. Retiring on every newer row instead dropped a ready card out of the lane with nothing
+  changed (#6058).
 - **Not measured.** Every claim about cost and staleness above is read from code.
 
 ## Alternatives set aside

@@ -207,17 +207,19 @@ const WorkItemRow = memo(function WorkItemRow({ item, started, startedName, unif
         </button>
       )}
       {/* Going straight to the tracker stays on the row: it is the lightest action there is
-          and does not go through af at all. */}
-      <a
-        className="wi-link"
-        href={item.url}
-        target="_blank"
-        rel="noreferrer noopener"
-        title={tr("wi.open_external")}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <Icon name="link-external" />
-      </a>
+          and does not go through af at all. No URL: it was not this item's page. */}
+      {item.url && (
+        <a
+          className="wi-link"
+          href={item.url}
+          target="_blank"
+          rel="noreferrer noopener"
+          title={tr("wi.open_external")}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <Icon name="link-external" />
+        </a>
+      )}
     </div>
   );
 });
@@ -226,11 +228,11 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
   const tr = useT();
   const toast = useToast();
   const tenant = useTenantStore((s) => s.tenant);
+  const identityRev = useTenantStore((s) => s.identityRev);
   const payload = useWorkItemStore((s) => s.payload);
   const loaded = useWorkItemStore((s) => s.loaded);
   const loadErr = useWorkItemStore((s) => s.loadErr);
   const refreshing = useWorkItemStore((s) => s.refreshing);
-  const reset = useWorkItemStore((s) => s.reset);
   const sessions = useSessionsStore((s) => s.sessions);
   // The detail modal is rendered by WorkItemModalHost, so a ticket link elsewhere opens the same
   // single instance (#1659).
@@ -247,11 +249,7 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
   // for a needle the user has already typed over or cleared.
   const searchGen = useRef(0);
   const filterInput = useRef<HTMLInputElement>(null);
-  // Switching tenant must not leave the previous tenant's rows behind (as in the other stores).
-  useEffect(() => {
-    reset();
-  }, [tenant, reset]);
-  useEffect(() => startWorkItemPolling(), [tenant]);
+  useEffect(() => startWorkItemPolling(), [tenant, identityRev]);
 
   // Sort first, then dedupe to one row per ticket (docs/log/80 §80.20). Deduping after the sort
   // is what makes the surviving row the one that heads the shelf: still open and most recent.

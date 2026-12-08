@@ -20,7 +20,7 @@ const CONV: Conversation = {
 } as Conversation;
 
 const calls: unknown[][] = [];
-const stream = vi.fn(async (_id: string, content: string, h: { onError?: (m: string) => void; onDone?: (c: Conversation) => void }, _s?: AbortSignal, _src?: string, retry?: boolean) => {
+const stream = vi.fn(async (_id: string, content: string, h: { onError?: (m: string) => void; onDone?: (c: Conversation) => void }, _s?: AbortSignal, retry?: boolean) => {
   calls.push([content, retry]);
   if (calls.length === 1) return h.onError?.(RAW);
   // The server keeps ONE user message for the retried turn.

@@ -35,12 +35,14 @@ vi.mock("../memo/MemoQueueSettingsModal.tsx", () => ({
   ),
 }));
 
-// SessionMenu hosts the share dialog itself; a marker stands in for the form.
+// SessionModals hosts the menu's share dialog; a marker stands in for the form.
 vi.mock("../sharing/ShareCreateModal.tsx", () => ({
   ShareCreateModal: (p: { initialTarget?: string }) => <div data-testid="share-modal" data-target={p.initialTarget} />,
 }));
 
 const { AutoRunSection } = await import("./AutoRunSection.tsx");
+const { SessionModals } = await import("../sessions/SessionModals.tsx");
+const { useSessionUI } = await import("../sessions/ui.ts");
 const { useSessionsStore } = await import("../sessions/store.ts");
 const { ViewShownContext } = await import("../../lib/viewShown.ts");
 const { useTenantStore } = await import("../../core/store/tenant.ts");
@@ -62,6 +64,7 @@ const mount = async (shown = true, bar?: React.ReactNode) => {
         <ConfirmProvider>
           <ToastProvider>
             {bar}
+            <SessionModals />
             <AutoRunSection />
           </ToastProvider>
         </ConfirmProvider>
@@ -106,6 +109,7 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
+  useSessionUI.getState().dismiss("share");
   act(() => root.unmount());
   host.remove();
 });

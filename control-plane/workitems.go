@@ -91,6 +91,14 @@ type workItemDTO struct {
 	LabelColors map[string]string `json:"labelColors"`
 	Repo        string            `json:"repo"`
 	UpdatedAt   string            `json:"updatedAt"`
+	// FetchedAt is when the list refresh that wrote the row finished. ObservedAt, ChecksAt and
+	// MergeableAt are when the provider was asked for State, Checks and Mergeable; a row from before
+	// those stamps, or a tracker search result, has none. The work-item board dates a card by them
+	// and orders them against a session link's own observation (ADR 0143 decisions 1 and 6).
+	FetchedAt   string `json:"fetchedAt,omitempty"`
+	ObservedAt  string `json:"observedAt,omitempty"`
+	ChecksAt    string `json:"checksAt,omitempty"`
+	MergeableAt string `json:"mergeableAt,omitempty"`
 	// Comments is the comment count from the provider's list response (GitHub, Bitbucket); null when
 	// the provider does not say (Jira) or the Agent predates the field. Never 0 for "unknown".
 	CommentCount *int `json:"commentCount"`
@@ -163,7 +171,8 @@ func workItemToDTO(w store.WorkItem) workItemDTO {
 		Key: w.Key, Title: w.Title, State: w.State, URL: w.URL, Assignee: w.Assignee,
 		Labels: splitLabels(w.Labels), LabelColors: decodeLabelColors(w.LabelColors),
 		Repo: w.Repo, UpdatedAt: w.UpdatedAt, CommentCount: commentCountOut(w.Comments),
-		Checks: decodeWorkItemChecks(w.Checks), Mergeable: w.Mergeable, Type: w.ItemType, CanComment: w.CanComment}
+		Checks: decodeWorkItemChecks(w.Checks), Mergeable: w.Mergeable, Type: w.ItemType, CanComment: w.CanComment,
+		FetchedAt: w.FetchedAt, ObservedAt: w.ObservedAt, ChecksAt: w.ChecksAt, MergeableAt: w.MergeableAt}
 }
 
 func workItemQueryToDTO(q store.WorkItemQuery) workItemQueryDTO {

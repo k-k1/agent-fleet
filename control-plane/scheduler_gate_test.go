@@ -520,7 +520,7 @@ func TestGateUnadvanceableRowIsDisabled(t *testing.T) {
 	e := newGateEnv(t, shortGap)
 	sch := e.row(t)
 	sch.Spec = "not-a-number"
-	if err := e.st.UpdateSchedule(e.ctx, sch); err != nil {
+	if err := e.st.UpdateSchedule(e.ctx, sch, sch.Arm()); err != nil {
 		t.Fatal(err)
 	}
 	e.gate.set(redItems, nil)

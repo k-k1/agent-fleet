@@ -344,7 +344,7 @@ RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
 # volume; the Control Plane only resolves non-secret host bookmarks. arch auto-detected.
 # Versions are pinned by ARG through versioned URLs (docs/log/35 §35.9-7(c)); bump the ARGs
 # below and rebuild.
-ARG AWSCLI_VERSION=2.43.3
+ARG AWSCLI_VERSION=2.43.4
 ARG SESSION_MANAGER_PLUGIN_VERSION=1.2.835.0
 RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
     arch="$(dpkg --print-architecture)"; \
@@ -501,7 +501,7 @@ RUN if [ "${BAKE_RTK}" = "1" ] && [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux;
 ARG CLAUDE_CODE_VERSION=2.1.337
 ARG OPENCODE_VERSION=2.4.5
 ARG CODEX_VERSION=0.174.0
-ARG COPILOT_VERSION=1.0.121
+ARG COPILOT_VERSION=1.0.122
 # opencode is the npm package @opencode/cli (it also installs an `opencode2` bin). Only opencode 2
 # is supported (ADR 0127): a rollback is an earlier 2.x pin, never a 1.x one (the opencode 1
 # package, opencode-ai, is another package that entrypoint.sh removes from ~/.local).
@@ -530,10 +530,10 @@ ENV COPILOT_AUTO_UPDATE=false
 # OPENSSL_ia32cap mask the Agent applies to every spawn (0008, decision of 2026-09-07), so
 # only a non-x86 build host skips the --version check (an arm64 cross-build cannot always
 # run the binary).
-ARG AGY_VERSION=1.5.24
-ARG AGY_RELEASE_BUILD=5270640559783936
-ARG AGY_SHA256_X64=65bbc9ed7e880eece4a7ff8a81c16fd7f469010384080708a531cf3f1fe1520e
-ARG AGY_SHA256_ARM64=f52384af98841b81c8ed47748301688a3df011e47da67c5f0592c525a64f2a36
+ARG AGY_VERSION=1.5.26
+ARG AGY_RELEASE_BUILD=5842117080252416
+ARG AGY_SHA256_X64=d89c1b6bdb55695f108265deb7c524cf1a2d93a3d325d23376b0c53c385f90b0
+ARG AGY_SHA256_ARM64=75ce6c8443e8041a165dd69df590178463ed04c459d435a03f8b638e1a8561e6
 RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
       arch="$(dpkg --print-architecture)"; \
       case "$arch" in \
@@ -579,9 +579,9 @@ ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
 # `disableAutoUpdate || channel==="static"`). The baked CLI is held twice: AF's launch flag
 # `--disable-auto-update` (every path) plus the entrypoint re-pinning `channel:"static"` in
 # cli-config.json (details: docs/log/40 Track B).
-ARG CURSOR_VERSION=2026.12.01-2cce722
-ARG CURSOR_SHA256_X64=c4eb58806b21affc0e84f52501f3429c5acc3c7d9307282e7924f16975396cb6
-ARG CURSOR_SHA256_ARM64=b0e67e5c4d0c3f21b2d3971be5eec0bb48b8ef8bb1dfd40b88160988c30c4be1
+ARG CURSOR_VERSION=2026.12.04-3564be9
+ARG CURSOR_SHA256_X64=49a6a2d2c1aa87ad1156d1e639bdefc679c698e90191f7ef591803824063bc68
+ARG CURSOR_SHA256_ARM64=53792978c23e6fdd50f7153908a3e0a4afa41d861026c16fd745959eaaf5ee44
 RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
       arch="$(dpkg --print-architecture)"; \
       case "$arch" in \
@@ -620,9 +620,9 @@ RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
 # `app.disableAutoupdates` in ~/.kiro/settings/cli.json, so it is held at runtime (the
 # entrypoint re-pins it on every start, plus the per-kind ensureSettings). Unlike copilot's
 # COPILOT_AUTO_UPDATE, a build ENV cannot stop it.
-ARG KIRO_VERSION=3.8.1
-ARG KIRO_SHA256_X64=a51a3d823b9afa3a97a53c8949f0a22d20444f6ae651c1357b694951b951f2c1
-ARG KIRO_SHA256_ARM64=9fde187a4a1390f62acb9bd64dc50e0a4db269014abd48a79e75338f62ba3072
+ARG KIRO_VERSION=3.8.2
+ARG KIRO_SHA256_X64=dc3777edc1b4f6a8dfcaf3ad14bfc8ac5dea92d899a8561b8cf410954e7cc0ad
+ARG KIRO_SHA256_ARM64=29649dc29eaed38248d974d180682a1b41b96b64fc2b09ba365bdd23a9cdaa67
 # Muse Code (kind="muse", ADR 0095 decision 8). Proprietary, so it is not in the distributed
 # image (BAKE_AGENT_CLIS=0 by default; the reasons are under "Distribution knobs" above and in
 # NOTICE). The default path is the per-user on-demand install (workspace-agent install-muse),

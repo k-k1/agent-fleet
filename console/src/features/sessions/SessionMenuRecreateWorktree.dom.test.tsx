@@ -17,6 +17,8 @@ vi.mock("./RecreateWorktreeModal.tsx", () => ({
 }));
 
 const { SessionMenu } = await import("./SessionMenu.tsx");
+const { SessionModals } = await import("./SessionModals.tsx");
+const { useSessionUI } = await import("./ui.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 type Session = import("../../types/session.ts").Session;
 type SessionActions = import("./useSessionActions.tsx").SessionActions;
@@ -32,6 +34,7 @@ const render = async (over: Partial<Session>, running = true): Promise<void> => 
   await act(async () => {
     root!.render(
       <ToastProvider>
+        <SessionModals />
         <SessionMenu s={s} actions={actions} running={running} open place={() => {}} onClose={() => {}} />
       </ToastProvider>,
     );
@@ -42,6 +45,7 @@ const item = () => document.querySelector<HTMLElement>(".sess-menu .codicon-repo
 
 beforeEach(() => {
   modals.length = 0;
+  useSessionUI.getState().dismiss("recreateWorktree");
   localStorage.clear();
   host = document.createElement("div");
   document.body.appendChild(host);

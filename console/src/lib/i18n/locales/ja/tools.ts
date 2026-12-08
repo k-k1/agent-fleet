@@ -53,6 +53,8 @@ export const tools = {
   "mcp.oauth_state_needs_more_permission": "追加の権限が必要",
   "mcp.oauth_btn_signin": "サインイン",
   "mcp.oauth_btn_signin_again": "もう一度サインイン",
+  "mcp.oauth_state_refused": "要対応",
+  "mcp.oauth_again_hint": "切断せずに新しくサインインします。完了すると今のサインインを置き換えます。",
   "mcp.oauth_btn_disconnect": "切断",
   "mcp.oauth_btn_dcr": "動的登録でやり直す",
   "mcp.oauth_btn_client_save": "保存してサインイン",
@@ -110,6 +112,9 @@ export const tools = {
   "mcp.oauth_probe_signin": "サインイン",
   "mcp.oauth_return_ok_generic": "サインインしました。",
   "mcp.oauth_return_failed": "サインインが完了しませんでした: {reason}",
+  "mcp.oauth_return_ok": "{name} にサインインしました。",
+  "mcp.oauth_return_failed_named": "{name} のサインインが完了しませんでした: {reason}",
+  "mcp.oauth_names_more": "{names} ほか {n} 件",
   "mcp.oauth_return_reason_state_unknown": "このサインインは不明か、期限切れか、すでに使われています。もう一度始めてください。",
   "mcp.oauth_return_reason_state_expired": "サインインに 10 分以上かかりました。もう一度始めてください。",
   "mcp.oauth_return_reason_state_mismatch": "このサインインは別のサーバー向けでした。もう一度始めてください。",
@@ -167,6 +172,7 @@ export const tools = {
   "mcp.not_ready":
     "必要な値が揃っていないため、有効でも実際には渡されません（未入力のヘッダがあります）。",
   "mcp.builtin_note": "組み込み連携です。接続情報は 接続 › 運用・監視 で設定します。",
+  "mcp.name_clash": "{kinds} には追加していません。その CLI 自身の設定に「{name}」という名前のサーバーが既にあり、そちらはそのまま残しています。次のセッションからこのサーバーを使うには、CLI 側の項目の名前を変えるか削除してください。",
   "mcp.builtin_af_note": "Agent Fleet 自身のサーバーで、すべてのセッションに配られます。セッションが「受けた指示を完了した」と申告でき、完了報告がより早くオペレーターへ届きます。設定は不要です。",
   "mcp.tenant_note":
     "テナント管理者が配布した定義です。編集はできませんが、自分のワークスペースでは無効化できます。",

@@ -54,7 +54,7 @@ While stopped, the Console shows the last fetched list with a note under the hea
 
 Click a row to open its detail view, showing state, type, source, assignee, source repository, labels, last updated time, and **"Open the original page"**.
 
-![The detail of GitHub issue demo/webshop#312. Below its state, assignee and labels are "Sessions already on this" and "Comment the work back", and under "Start this ticket" the Repository and "Where to work" choices with a Start button](../../assets/sessions-issue-en-light.webp)
+![The detail of GitHub issue demo/webshop#312. Below its state, assignee and labels are "Sessions already on this", "Link a session…" and "Comment the work back", and under "Start this ticket" the Repository and "Where to work" choices with a Start button](../../assets/sessions-issue-en-light.webp)
 
 1. Under **"Start this ticket"**, pick the **"Repository"** to work in. The query's default repository or the issue's source repository is preselected (Jira issues carry no repository metadata, so verify the selection here).
 2. Choose an option under **"Where to work"**.
@@ -116,12 +116,26 @@ In addition to the originating ticket, sessions are linked to tickets and pull r
 | A branch name or pull request title contains a Jira key (`PROJ-123`) | Links that issue (uppercase keys belonging to projects in the connected Jira only). |
 | A GitHub pull request closes an issue | Links that issue. |
 | The agent called the `link_work_item` af tool | Links the specified ticket or pull request. |
+| You linked a session [by hand](#link-a-session-by-hand) | Links that item in the role you chose. |
 
 - Linked items appear on the session row (click to open detail) and persist even if the session switches branches.
 - An item's detail lists linked sessions with their link role (`started for`, `created`, `working on`, `reviewing`, `watching`).
 - Archived sessions can be inspected and restored from **"Sessions already on this"**: clicking one opens a restore confirmation dialog, and approving it restores the session and opens it once it appears in the refreshed list (if only the confirmation toast appears, open the session from the list once it has refreshed; if its working folder is missing, the conversation is read-only and cannot resume). Deleted sessions are marked "Deleted".
 - Pull requests merged or closed as of the last read appear dimmed at the end of the row.
 - While the workspace is stopped, links are shown as of the last time it ran.
+
+### Link a session by hand
+
+To put a session you already have on a ticket, open the item's detail and press **"Link a session…"**. Choose the session and **"Link as"**, then press **"Link"**. The session is listed in the detail and on the item's card in the [lane view](../fleet/overview.md#see-work-items-by-lane).
+
+| Role | Effect |
+|---|---|
+| `working on` | The session drives the item's card. |
+| `reviewing`, `watching` | The session appears on the card as a chip and does not move it. |
+
+- The button appears while the workspace is running and a session is left to link. Running and stopped sessions are offered; archived ones are not.
+- With **Tell sessions about their PR's feedback** on, a session `working on` a pull request can be sent its failed checks and change requests, which starts a stopped session ([Session routing](../fleet/pr-feedback.md#session-routing)).
+- A reference whose kind could not be read offers no button; press **"Try again"** first.
 
 ### Unlink
 
@@ -134,7 +148,7 @@ In an item's detail view, press **"Remove"** beside a session to unlink it witho
 
 Opening a GitHub or Bitbucket pull request's detail fetches fresh status on demand, displaying draft state, conflicts, reviews, CI, `base ← head`, and diff size.
 
-![The detail of GitHub pull request demo/webshop#315. Under "This is the pull request as it is right now" are the author, the branches (develop ← fix/order-history-sort), no conflicts, the diff, reviews and passing CI, then the folded "Review this pull request" and the Merge and Open in GitHub buttons](../../assets/sessions-pr-en-light.webp)
+![The detail of GitHub pull request demo/webshop#315. Under "This is the pull request as it is right now" are the author, the branches (develop ← fix/order-history-sort), no conflicts, the diff, reviews and passing CI, then "Link a session…", the folded "Review this pull request" and the Merge and Open in GitHub buttons](../../assets/sessions-pr-en-light.webp)
 
 - The top line states whether you are viewing a fresh fetch or cached data; when the workspace is stopped, cached data is shown without fetching.
 - If a fetch fails, press **"Try again"**.

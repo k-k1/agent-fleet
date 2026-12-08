@@ -20,7 +20,9 @@
 //     number (a dev build) never compares.
 //
 // Whether to look at all (the administrator's switch, native, an unknown runtime) is the
-// caller's decision, taken before Snapshot is called: off means no outbound request.
+// caller's decision, taken before Snapshot is called: off means no outbound request. The
+// switch can still go off between that decision and the dial, so Snapshot takes a check the
+// refresh repeats right before it dials.
 //
 // This compares the running CP with what the project has published, which is exactly "am I
 // behind". It is not the comparison version_info.go forbids, between the CP and the Agent,
@@ -140,7 +142,14 @@ func (c *Cache) Busy() bool {
 
 // Snapshot returns the last version read — "" until one has been — and starts a refresh
 // when the answer is older than TTL. It never touches the network itself.
-func (c *Cache) Snapshot() string {
+//
+// stillOn, when non-nil, is asked by the refresh goroutine right before it dials, with that
+// refresh's own context (never the caller's request, which is gone by then). A caller that
+// read its switch as on and lost a race against the switch going off thus makes no request.
+// A refresh it vetoes leaves the timestamp alone: it never looked, so the next read after
+// the switch is turned on again may start one at once. An answer of false is also the answer
+// when the switch cannot be read, so a store that is down costs a lookup, not a leak.
+func (c *Cache) Snapshot(stillOn func(context.Context) bool) string {
 	c.mu.Lock()
 	start := !c.busy && time.Since(c.at) >= TTL
 	if start {
@@ -148,16 +157,22 @@ func (c *Cache) Snapshot() string {
 	}
 	c.mu.Unlock()
 	if start {
-		c.Spawn(c.refresh)
+		c.Spawn(func() { c.refresh(stillOn) })
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.latest
 }
 
-func (c *Cache) refresh() {
+func (c *Cache) refresh(stillOn func(context.Context) bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	if stillOn != nil && !stillOn(ctx) {
+		c.mu.Lock()
+		c.busy = false
+		c.mu.Unlock()
+		return
+	}
 	v, err := c.fetch(ctx)
 	c.mu.Lock()
 	c.busy = false

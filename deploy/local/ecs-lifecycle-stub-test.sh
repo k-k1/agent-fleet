@@ -104,6 +104,14 @@ cat > "$STUB/aws" <<'FAKE'
 #!/usr/bin/env bash
 [ -n "${STUB_INNER:-}" ] || echo "aws $*" >> "$STUB_LOG"
 args="$*"
+# The network stack is gone once its deletion was waited for (STUB_NETWORK_GONE=1: from the start,
+# a re-run). STUB_NET_RECHECK_FAIL=1: reading it then is throttled, which is not "gone".
+if [[ "$args" == *"cloudformation describe-stacks --stack-name t-network"* ]]; then
+  if [ "${STUB_NETWORK_GONE:-0}" = 1 ] || grep -q "cloudformation wait stack-delete-complete --stack-name t-network" "$STUB_LOG"; then
+    [ "${STUB_NET_RECHECK_FAIL:-0}" != 1 ] || [ "${STUB_NETWORK_GONE:-0}" = 1 ] || { echo "An error occurred (Throttling) when calling the DescribeStacks operation: Rate exceeded" >&2; exit 254; }
+    echo "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id t-network does not exist" >&2; exit 254
+  fi
+fi
 # A stack's status (af_stack_status) follows the stack's existence as the plain describe-stacks
 # below answers it, and a stack that is not there fails the way the real CLI does: absence is
 # only ever read from that message. STUB_STACK_STATUS=<stack>=<status> sets one stack's status.
@@ -112,6 +120,11 @@ if [ -z "${STUB_INNER:-}" ] && [[ "$args" == *"cloudformation describe-stacks --
   # shellcheck disable=SC2086 # the arguments are words without spaces
   if STUB_INNER=1 "$0" $base > /dev/null 2>&1; then
     name="${base##* }"
+    # STUB_NET_RACE=<file>: t-network is complete when first read and being updated from then on.
+    if [ -n "${STUB_NET_RACE:-}" ] && [ "$name" = t-network ]; then
+      if [ ! -e "$STUB_NET_RACE" ]; then : > "$STUB_NET_RACE"; echo CREATE_COMPLETE; else echo UPDATE_IN_PROGRESS; fi
+      exit 0
+    fi
     case "${STUB_STACK_STATUS:-}" in "$name="*) echo "${STUB_STACK_STATUS#*=}" ;; *) echo CREATE_COMPLETE ;; esac
     exit 0
   fi
@@ -235,6 +248,10 @@ case "$args" in
   # plan selects another file system, fail = every one of these reads errors.
   *"Outputs[?OutputKey=='EfsBackupVaultName']"*)
     case "${STUB_VAULT:-}" in fail) exit 1 ;; ok|noplan) echo "t-data-efs-1" ;; *) echo "None" ;; esac ;;
+  # The network stack's identity: STUB_NET_ID, as a stack built later has another one.
+  *"describe-stacks --stack-name t-network"*"Stacks[0].StackId"*)
+    [ "${STUB_NET_ID_FAIL:-0}" != 1 ] || { echo "An error occurred (Throttling) when calling the DescribeStacks operation: Rate exceeded" >&2; exit 254; }
+    echo "${STUB_NET_ID:-arn:aws:cloudformation:ap-northeast-1:111122223333:stack/t-network/net-1}" ;;
   *"Stacks[0].StackId"*) echo "arn:aws:cloudformation:ap-northeast-1:111122223333:stack/t-data/u" ;;
   *"logical-resource-id EfsBackupPlan"*) echo "plan-1" ;;
   *"backup list-backup-selections"*) echo "sel-1" ;;
@@ -338,6 +355,12 @@ case "$args" in
   # happens".
   # The egress gateway's address (#2728) has the same shape: created by the stack, so empty as
   # parameters and real in the outputs.
+  # teardown.sh: the NAT gateway's Elastic IP (the network stack's output). Opt-in: STUB_NAT_EIP
+  # = owned | foreign | gone | denied makes 00-network name eipalloc-REAL; STUB_NAT_OUT=none hides
+  # the output (the stack is gone and only the capture names it).
+  *"t-network"*"Outputs[?OutputKey=='NatEipAllocationId']"*)
+    if [ "${STUB_NAT_OUT:-}" = error ]; then echo "An error occurred (Throttling) when calling the DescribeStacks operation" >&2; exit 254; fi
+    if [ -n "${STUB_NAT_EIP:-}" ] && [ "${STUB_NAT_OUT:-}" != none ]; then echo eipalloc-REAL; else echo ""; fi ;;
   *"t-network"*"Parameters[].join"*) printf 'VpcCidr=10.20.0.0/16\nNatEipAllocationId=\nGatewayEipAllocationId=\nGatewayEipAddress=\n' ;;
   *"t-network"*"Outputs[].join"*)    printf 'NatEipAllocationId=eipalloc-REAL\nVpcId=vpc-1\nGatewayEipAllocationId=eipalloc-GW\nGatewayEipAddress=203.0.113.7\n' ;;
   *"Parameters[].join"*)             printf 'Fqdn=af.example.test\n' ;;
@@ -592,6 +615,24 @@ case "$args" in
     printf '%s\t%s\n' "${STUB_TASK_FAILED:-0}" "$rows" ;;
   # The workspace egress address handed back to standup.sh (#2728): its address and the
   # interface holding it. STUB_GW_EIP: free (default), elsewhere (another interface), gone.
+  # teardown.sh asks for the tags too: the address, its association, and the logical ID and stack
+  # CloudFormation stamped on it ("None" where a tag is missing, as --output text prints it).
+  *"ec2 describe-addresses"*"aws:cloudformation:logical-id"*)
+    case "${STUB_NAT_EIP:-owned}" in
+      gone) echo "An error occurred (InvalidAllocationID.NotFound) when calling the DescribeAddresses operation: The allocation ID 'eipalloc-REAL' does not exist" >&2; exit 254 ;;
+      denied) echo "An error occurred (UnauthorizedOperation) when calling the DescribeAddresses operation: not authorized" >&2; exit 254 ;;
+      foreign) printf '203.0.113.5\tNone\tNone\tNone\n' ;;
+      *) assoc=None
+         # STUB_NAT_ATTACHED_AFTER=1: someone attached it elsewhere once the network stack was gone.
+         if [ "${STUB_NAT_ATTACHED_AFTER:-0}" = 1 ] && grep -q "cloudformation wait stack-delete-complete --stack-name t-network" "$STUB_LOG"; then assoc=eipassoc-9; fi
+         printf '203.0.113.5\t%s\tNatEip\tt-network\n' "$assoc" ;;
+    esac ;;
+  *"ec2 release-address"*)
+    [ "${STUB_NAT_RELEASE:-ok}" != fail ] || { echo "An error occurred (AuthFailure) when calling the ReleaseAddress operation: not allowed" >&2; exit 254; }
+    # fail-once: refused the first time (STUB_NAT_ONCE names the file that remembers it).
+    if [ "${STUB_NAT_RELEASE:-ok}" = fail-once ] && [ ! -e "$STUB_NAT_ONCE" ]; then
+      : > "$STUB_NAT_ONCE"; echo "An error occurred (AuthFailure) when calling the ReleaseAddress operation: not allowed" >&2; exit 254
+    fi ;;
   *"ec2 describe-addresses --allocation-ids"*)
     case "${STUB_GW_EIP:-free}" in
       gone) echo "An error occurred (InvalidAllocationID.NotFound)" >&2; exit 254 ;;
@@ -841,6 +882,275 @@ hasnt "ssm delete-parameter --name /af-cp"
 # 7. ACM's validation CNAME is sent back with the TTL and value matching exactly
 has '"TTL":300'
 has "val.acm-validations.aws."
+
+echo "== case 2-nat: the NAT gateway's Elastic IP is kept or released as chosen, and the capture says which =="
+# NatEip is Retain, so the stack delete never frees the address. Teardown names it, keeps it by
+# default (a rebuild reuses it), releases it after the network stack on request, and records the
+# outcome in the capture, because the capture is what a rebuild reads.
+cp -a "$STATE/params/00-network" "$WORK/00-network.keep"; cp -a "$STATE/env" "$WORK/env.keep"
+nat_reset() { cp -a "$WORK/00-network.keep" "$STATE/params/00-network"; cp -a "$WORK/env.keep" "$STATE/env"; : > "$LOG"; }
+td_nat() { # td_nat <out> [VAR=value ...] -- <extra teardown args>
+  local out="$1"; shift; local envs=()
+  while [ "$1" != -- ]; do envs+=("$1"); shift; done; shift
+  env "${envs[@]}" "$ECS/teardown.sh" --profile p --region ap-northeast-1 --stack t-ingress "$@" > "$WORK/$out" 2>&1 </dev/null
+}
+cap_param() { sed -n 's/^NatEipAllocationId=//p' "$STATE/params/00-network" | tail -1; }
+cap_fate() { sed -n 's/^AF_NAT_EIP_FATE=//p' "$STATE/env" | tail -1; }
+# A plan names the address and what will happen, and writes nothing.
+nat_reset; td_nat out2n0 STUB_NAT_EIP=owned -- || fail "the plan failed"
+grep -q "nat eip *: 203.0.113.5 (eipalloc-REAL) is kept" "$WORK/out2n0" || fail "the plan did not name the kept address"
+hasnt "release-address"; [ -z "$(cap_param)" ] || fail "a plan wrote the capture"
+# No terminal, --yes: kept (the answer that loses nothing a rebuild wants back).
+nat_reset; td_nat out2n1 STUB_NAT_EIP=owned -- --yes || { cat "$WORK/out2n1"; fail "teardown failed"; }
+hasnt "release-address"
+[ "$(cap_param)" = eipalloc-REAL ] || fail "the capture does not name the kept address: '$(cap_param)'"
+[ "$(cap_fate)" = kept ] || fail "the capture does not say the address was kept: '$(cap_fate)'"
+grep -q "AF_NAT_EIP_ADDRESS=203.0.113.5" "$STATE/env" || fail "the capture does not name the address itself"
+grep -q "nat eip: 203.0.113.5 (eipalloc-REAL) is KEPT" "$WORK/out2n1" || fail "the summary did not name the kept address"
+# --release-nat-eip: after the network stack, and the capture stops naming it.
+nat_reset; td_nat out2n2 STUB_NAT_EIP=owned -- --yes --release-nat-eip || { cat "$WORK/out2n2"; fail "teardown --release-nat-eip failed"; }
+order "cloudformation wait stack-delete-complete --stack-name t-network" "ec2 release-address --allocation-id eipalloc-REAL"
+[ -z "$(cap_param)" ] || fail "a released address is still named by the capture: '$(cap_param)'"
+[ "$(cap_fate)" = released ] || fail "the capture does not say the address was released"
+grep -q "nat eip: 203.0.113.5 (eipalloc-REAL) was RELEASED" "$WORK/out2n2" || fail "the summary did not say it was released"
+# An address 00-network did not allocate (handed in as NatEipAllocationId) is never released.
+nat_reset; td_nat out2n3 STUB_NAT_EIP=foreign -- --yes --release-nat-eip || fail "teardown with a foreign address failed"
+hasnt "release-address"
+grep -q "was not allocated by t-network, so it is left alone" "$WORK/out2n3" || fail "a foreign address was not said to be left alone"
+[ "$(cap_param)" = eipalloc-REAL ] || fail "the capture lost the foreign address"
+# A release that fails leaves the address, and the capture keeps naming it: a rebuild reuses it.
+# The run ends in failure (so a wrapper keeps its resume marker), and the same command without the
+# flag finishes it: the choice was written down before anything was deleted.
+rm -f "$WORK/nat-once"; nat_reset; rc=0
+td_nat out2n4 STUB_NAT_EIP=owned STUB_NAT_RELEASE=fail-once STUB_NAT_ONCE="$WORK/nat-once" -- --yes --release-nat-eip || rc=$?
+[ "$rc" = 1 ] || fail "a release that failed ended in success ($rc)"
+has "ec2 release-address --allocation-id eipalloc-REAL"
+grep -q "not released:" "$WORK/out2n4" || fail "a failed release was not reported"
+{ [ "$(cap_param)" = eipalloc-REAL ] && [ "$(cap_fate)" = pending-release ]; } || fail "a failed release was recorded as kept or released: '$(cap_fate)'"
+: > "$LOG"; rc=0
+td_nat out2n4b STUB_NAT_EIP=owned STUB_NAT_RELEASE=fail-once STUB_NAT_ONCE="$WORK/nat-once" STUB_NETWORK_GONE=1 -- --yes || rc=$?
+[ "$rc" = 0 ] || { cat "$WORK/out2n4b"; fail "the same command did not finish the release ($rc)"; }
+grep -q "the release chosen on the earlier run is carried on" "$WORK/out2n4b" || fail "the earlier choice was not picked up"
+has "ec2 release-address --allocation-id eipalloc-REAL"; hasnt "delete-stack --stack-name t-network"
+{ [ -z "$(cap_param)" ] && [ "$(cap_fate)" = released ]; } || fail "the finished release was not recorded"
+# Not safe to release: the network stack cannot be read (a throttled read is not "gone"), or the
+# address was attached elsewhere after the stack went. Nothing is released, and the run fails.
+nat_reset; rc=0; td_nat out2n4c STUB_NAT_EIP=owned STUB_NET_RECHECK_FAIL=1 -- --yes --release-nat-eip || rc=$?
+[ "$rc" = 1 ] || fail "a throttled network stack read ended in success ($rc)"
+hasnt "release-address"; [ "$(cap_fate)" = pending-release ] || fail "a throttled read was recorded as done"
+nat_reset; rc=0; td_nat out2n4d STUB_NAT_EIP=owned STUB_NAT_ATTACHED_AFTER=1 -- --yes --release-nat-eip || rc=$?
+[ "$rc" = 1 ] || fail "an address attached elsewhere ended in success ($rc)"
+hasnt "release-address"; grep -q "is attached to something now (eipassoc-9)" "$WORK/out2n4d" || fail "the attachment was not said"
+# The capture cannot be written: the choice cannot be remembered, so nothing is deleted.
+nat_reset; chmod a-w "$STATE"; rc=0
+td_nat out2n4e STUB_NAT_EIP=owned -- --yes --release-nat-eip || rc=$?
+chmod u+w "$STATE"
+[ "$rc" = 1 ] || fail "an unwritable capture did not stop the teardown ($rc)"
+hasnt "delete-stack"; grep -q "could not record the choice to release" "$WORK/out2n4e" || fail "the unwritable capture was not reported"
+# Already released by hand: said so, and the capture stops naming an address that is gone.
+nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"
+td_nat out2n5 STUB_NAT_EIP=gone -- --yes || fail "teardown with a released address failed"
+hasnt "release-address"
+grep -q "eipalloc-REAL is already released" "$WORK/out2n5" || fail "a released address was not said"
+[ -z "$(cap_param)" ] || fail "the capture still names a released address"
+# A lookup that fails is not 'released': the address is left alone and the run goes on.
+nat_reset; td_nat out2n6 STUB_NAT_EIP=denied -- --yes || fail "an unreadable address stopped the teardown"
+hasnt "release-address"
+grep -q "could not read the NAT Elastic IP eipalloc-REAL" "$WORK/out2n6" || fail "an unreadable address was not reported"
+# ... unless a release was asked for: that is not done, and the run says so by failing.
+nat_reset; rc=0; td_nat out2n6b STUB_NAT_EIP=denied -- --yes --release-nat-eip || rc=$?
+[ "$rc" = 1 ] || fail "a release that could not even look ended in success ($rc)"
+hasnt "release-address"
+# The stack's own output cannot be read: not "no address", and not a reason to look elsewhere.
+nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"
+td_nat out2n6c STUB_NAT_EIP=owned STUB_NAT_OUT=error -- --yes --release-nat-eip > /dev/null || true
+hasnt "release-address"
+grep -q "could not read the NatEipAllocationId output" "$WORK/out2n6c" || fail "an unreadable output was not reported"
+# A network stack that exists and names no address (a change of it is under way) is not "gone": the
+# capture's older address is not acted on, and a release that was asked for stops before anything is deleted.
+nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"; rc=0
+td_nat out2n6d STUB_NAT_EIP=owned STUB_NAT_OUT=none -- --yes --release-nat-eip || rc=$?
+[ "$rc" = 1 ] || fail "a release against an unsettled network stack went on ($rc)"
+hasnt "delete-stack"; hasnt "release-address"
+nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"
+td_nat out2n6e STUB_NAT_EIP=owned STUB_NAT_OUT=none -- --yes || fail "keeping with an unsettled network stack failed"
+hasnt "release-address"
+# A pending release belongs to the address it was chosen for. With the capture's parameter empty,
+# a re-run after the network stack is gone finishes it from the env's own record ...
+nat_reset; printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipalloc-REAL\nAF_NAT_EIP_ADDRESS=203.0.113.5\n' >> "$STATE/env"
+td_nat out2n11 STUB_NAT_EIP=owned STUB_NETWORK_GONE=1 -- --yes || { cat "$WORK/out2n11"; fail "a pending release was not finished from the env"; }
+has "ec2 release-address --allocation-id eipalloc-REAL"
+[ "$(cap_fate)" = released ] || fail "the finished release was not recorded: '$(cap_fate)'"
+# ... but not for another address: what the stack names now is not what was agreed to be released.
+NETNOW="arn:aws:cloudformation:ap-northeast-1:111122223333:stack/t-network/net-1"
+nat_reset; printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipalloc-OLD\nAF_NAT_EIP_NETWORK_ID=%s\n' "$NETNOW" >> "$STATE/env"
+td_nat out2n12 STUB_NAT_EIP=owned -- --yes || fail "a stale pending release stopped the teardown"
+hasnt "release-address"
+grep -q "chose to release eipalloc-OLD, which is not the address this deployment has now" "$WORK/out2n12" || fail "a stale choice was not said to be dropped"
+# ... nor for the same address under another network stack: a deployment built over a kept address
+# is not torn down by what an earlier teardown of it chose, and the question is asked as usual.
+nat_reset; printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipalloc-REAL\nAF_NAT_EIP_NETWORK_ID=arn:aws:cloudformation:ap-northeast-1:111122223333:stack/t-network/old\n' >> "$STATE/env"
+td_nat out2n12b STUB_NAT_EIP=owned -- --yes || fail "a pending release of an earlier deployment stopped the teardown"
+hasnt "release-address"
+grep -q "for another network stack" "$WORK/out2n12b" || fail "a choice for another stack was not said to be dropped"
+grep -q "nat eip *: 203.0.113.5 (eipalloc-REAL) is kept" "$WORK/out2n12b" || fail "the plan did not keep an address chosen for another stack"
+[ "$(cap_fate)" = kept ] || fail "the address of another generation was not kept: '$(cap_fate)'"
+# The plan of the real one, for the same deployment, says that it carries the release on.
+nat_reset; printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipalloc-REAL\nAF_NAT_EIP_NETWORK_ID=%s\n' "$NETNOW" >> "$STATE/env"
+td_nat out2n12c STUB_NAT_EIP=owned -- || fail "the plan of a pending release failed"
+grep -q "the release chosen on the earlier run is carried on" "$WORK/out2n12c" || fail "the plan did not say the release is carried on"
+# The network stack is going away and its output cannot be read yet: that is not "another" and not
+# "keep" either. Nothing is deleted and the run says to come back.
+td_nat out2n12d STUB_NAT_EIP=owned STUB_STACK_STATUS=t-network=DELETE_IN_PROGRESS -- --yes && fail "a pending release against a stack being deleted went on"
+hasnt "delete-stack"; hasnt "release-address"
+grep -q "what t-network holds is not settled" "$WORK/out2n12d" || fail "the wait was not said"
+# Keeping: the id is in the capture before anything is deleted, so a write that fails stops the run
+# early instead of leaving a record a re-run cannot repair.
+nat_reset; chmod a-r "$STATE/params/00-network"; rc=0
+td_nat out2n12e STUB_NAT_EIP=owned -- --yes || rc=$?
+chmod u+r "$STATE/params/00-network"
+{ [ "$rc" = 1 ] && grep -q "could not record the kept NAT Elastic IP" "$WORK/out2n12e"; } || fail "a failed write of the kept address went on ($rc)"
+hasnt "delete-stack"
+# The choice made for the address the network stack named wins over an older one the parameter
+# still holds, when the run is taken up again after that stack is gone.
+nat_reset; echo "NatEipAllocationId=eipalloc-OLD" >> "$STATE/params/00-network"
+printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipalloc-REAL\nAF_NAT_EIP_NETWORK_ID=%s\n' "$NETNOW" >> "$STATE/env"
+td_nat out2n12f STUB_NAT_EIP=owned STUB_NETWORK_GONE=1 -- --yes || { cat "$WORK/out2n12f"; fail "the resume with an older parameter failed"; }
+has "ec2 release-address --allocation-id eipalloc-REAL"; hasnt "release-address --allocation-id eipalloc-OLD"
+# A capture without params/00-network cannot name what is kept: stop before deleting.
+nat_reset; rm -f "$STATE/params/00-network"; rc=0
+td_nat out2n12g STUB_NAT_EIP=owned -- --yes || rc=$?
+[ "$rc" = 1 ] || fail "a capture without params/00-network went on ($rc)"
+hasnt "delete-stack"
+# The address could not be looked at, but the stack named it: it is the one that is kept, and it
+# is in the capture before anything goes. Likewise for an address that is not 00-network's own
+# with --release-nat-eip, which is kept all the same.
+nat_reset; td_nat out2n12h STUB_NAT_EIP=denied -- --yes || fail "keeping an address that could not be looked at failed"
+[ "$(cap_param)" = eipalloc-REAL ] || fail "the kept address was not recorded: '$(cap_param)'"
+nat_reset; td_nat out2n12i STUB_NAT_EIP=foreign -- --yes --release-nat-eip || fail "a foreign address with --release-nat-eip failed"
+[ "$(cap_param)" = eipalloc-REAL ] || fail "a foreign address released by flag was not recorded as kept"
+# An explicit keep is what the plan says, even with a release pending.
+nat_reset; printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipalloc-REAL\nAF_NAT_EIP_NETWORK_ID=%s\n' "$NETNOW" >> "$STATE/env"
+td_nat out2n12j STUB_NAT_EIP=owned -- --keep-nat-eip || fail "the plan with an explicit keep failed"
+! grep -q "carried on" "$WORK/out2n12j" || fail "the plan said it carries a release on although keep was asked"
+grep -q "nat eip *: 203.0.113.5 (eipalloc-REAL) is kept" "$WORK/out2n12j" || fail "the plan did not say it keeps"
+# Only the network stack's identity cannot be read: the address it names is still the one kept, and
+# is recorded before anything is deleted. With a release pending, the identity is what is needed.
+nat_reset; td_nat out2n13a STUB_NAT_EIP=owned STUB_NET_ID_FAIL=1 -- --yes || { cat "$WORK/out2n13a"; fail "a failed identity read stopped a plain keep"; }
+[ "$(cap_param)" = eipalloc-REAL ] || fail "the kept address was not recorded: '$(cap_param)'"
+nat_reset; printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipalloc-REAL\nAF_NAT_EIP_NETWORK_ID=%s\n' "$NETNOW" >> "$STATE/env"; rc=0
+td_nat out2n13b STUB_NAT_EIP=owned STUB_NET_ID_FAIL=1 -- --yes || rc=$?
+[ "$rc" = 1 ] || fail "a pending release went on without its stack's identity ($rc)"
+hasnt "delete-stack"; hasnt "release-address"
+# The output cannot be read and the capture names nothing: stop, the kept address could not be recorded.
+nat_reset; rc=0; td_nat out2n13c STUB_NAT_EIP=owned STUB_NAT_OUT=error -- --yes || rc=$?
+[ "$rc" = 1 ] || fail "a keep that could not record its address went on ($rc)"
+hasnt "delete-stack"
+# The network stack names no address and the capture names none either. Complete: an older template,
+# nothing to record, the teardown goes on. Being updated, whether seen at once or only on a second read
+# (an update that began between the two), it waits: the address would be left allocated and unrecorded.
+nat_reset; td_nat out2n14a STUB_NAT_EIP=owned STUB_NAT_OUT=none -- --yes || { cat "$WORK/out2n14a"; fail "an older template without the output stopped the teardown"; }
+has "delete-stack --stack-name t-network"; hasnt "release-address"
+nat_reset; rc=0; td_nat out2n14b STUB_NAT_EIP=owned STUB_NAT_OUT=none STUB_STACK_STATUS=t-network=UPDATE_IN_PROGRESS -- --yes || rc=$?
+{ [ "$rc" = 1 ] && grep -q "names no NAT Elastic IP yet" "$WORK/out2n14b"; } || { cat "$WORK/out2n14b"; fail "an updating network stack with no address went on ($rc)"; }
+hasnt "delete-stack"
+rm -f "$WORK/net-race"; nat_reset; rc=0; td_nat out2n14c STUB_NAT_EIP=owned STUB_NAT_OUT=none STUB_NET_RACE="$WORK/net-race" -- --yes || rc=$?
+{ [ "$rc" = 1 ] && grep -q "names no NAT Elastic IP yet" "$WORK/out2n14c"; } || { cat "$WORK/out2n14c"; fail "an update that began between the reads went on ($rc)"; }
+hasnt "delete-stack"
+# A stack being deleted will name nothing, and a re-run of a cut-off deletion is not held up by that.
+nat_reset; td_nat out2n14d STUB_NAT_EIP=owned STUB_NAT_OUT=none STUB_STACK_STATUS=t-network=DELETE_IN_PROGRESS -- --yes || { cat "$WORK/out2n14d"; fail "a network stack being deleted stopped the teardown"; }
+# A stack whose first change set never ran holds nothing and never settles: it must stay deletable.
+nat_reset; td_nat out2n14e STUB_NAT_EIP=owned STUB_NAT_OUT=none STUB_STACK_STATUS=t-network=REVIEW_IN_PROGRESS -- --yes || { cat "$WORK/out2n14e"; fail "a network stack in REVIEW_IN_PROGRESS stopped the teardown"; }
+has "delete-stack --stack-name t-network"
+# A capture that names the address is enough to go on, however the stack is changing (seen at once or on the second read).
+nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"
+td_nat out2n14f STUB_NAT_EIP=owned STUB_NAT_OUT=none STUB_STACK_STATUS=t-network=UPDATE_IN_PROGRESS -- --yes || { cat "$WORK/out2n14f"; fail "an updating network stack whose capture names the address stopped the teardown"; }
+has "delete-stack --stack-name t-network"
+rm -f "$WORK/net-race"; nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"
+td_nat out2n14g STUB_NAT_EIP=owned STUB_NAT_OUT=none STUB_NET_RACE="$WORK/net-race" -- --yes || { cat "$WORK/out2n14g"; fail "an update that began between the reads stopped a teardown whose capture names the address"; }
+has "delete-stack --stack-name t-network"
+# A parameter file whose last line has no newline: the key is added on a line of its own.
+nat_reset; printf 'VpcCidr=10.20.0.0/16' > "$STATE/params/00-network"
+td_nat out2n13d STUB_NAT_EIP=owned -- --yes || fail "the keep with an unterminated parameter file failed"
+grep -qx 'VpcCidr=10.20.0.0/16' "$STATE/params/00-network" || fail "the last parameter was damaged: $(tr '\n' '|' < "$STATE/params/00-network")"
+[ "$(cap_param)" = eipalloc-REAL ] || fail "the kept address was not on a line of its own"
+# A write that fails while the new lines are added is a failure of the rewrite (the ones before it
+# were not the only thing that could go wrong).
+: > "$WORK/empty.env"
+gen_src="$(sed -n '/^gen_env() {/,/^}/p' "$ECS/teardown.sh")"; rc=0
+( eval "$gen_src"; gen_env K v "$WORK/empty.env" > /dev/full ) 2>/dev/null || rc=$?
+[ "$rc" != 0 ] || fail "gen_env reported success for a line it could not write"
+# A capture that cannot be read is not rewritten from what could be read of it.
+nat_reset; chmod a-r "$STATE/env"; rc=0
+td_nat out2n13 STUB_NAT_EIP=owned -- --yes --release-nat-eip || rc=$?
+chmod u+r "$STATE/env"
+[ "$rc" != 0 ] || fail "an unreadable capture did not stop the teardown"
+hasnt "delete-stack"
+cmp -s "$STATE/env" "$WORK/env.keep" || fail "an unreadable capture was rewritten"
+# A parameter file that cannot be read is not replaced by the one line written to it: the release
+# is done, the run says the record is not, and what was there stays.
+nat_reset; chmod a-r "$STATE/params/00-network"; rc=0
+td_nat out2n14 STUB_NAT_EIP=owned -- --yes --release-nat-eip || rc=$?
+chmod u+r "$STATE/params/00-network"
+{ [ "$rc" = 1 ] && grep -q "could not write NatEipAllocationId" "$WORK/out2n14"; } || { cat "$WORK/out2n14"; fail "a failed rewrite of the parameters ended in success ($rc)"; }
+cmp -s "$STATE/params/00-network" "$WORK/00-network.keep" || fail "an unreadable parameter file was replaced"
+# A re-run after the network stack is gone reads the address from the capture.
+nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"
+td_nat out2n7 STUB_NAT_EIP=owned STUB_NETWORK_GONE=1 -- --yes --release-nat-eip || { cat "$WORK/out2n7"; fail "the re-run failed"; }
+has "ec2 release-address --allocation-id eipalloc-REAL"; hasnt "delete-stack --stack-name t-network"
+# --dry-run prints the release and writes nothing.
+nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"
+td_nat out2n8 STUB_NAT_EIP=owned -- --yes --release-nat-eip --dry-run || fail "--dry-run failed"
+grep -q "DRY: ec2 release-address --allocation-id eipalloc-REAL" "$WORK/out2n8" || fail "--dry-run did not show the release"
+hasnt "ec2 release-address --allocation-id eipalloc-REAL"
+[ -z "$(cap_fate)" ] || fail "--dry-run wrote the capture"
+# Both flags at once are refused before anything is read.
+nat_reset; rc=0; td_nat out2n9 STUB_NAT_EIP=owned -- --yes --keep-nat-eip --release-nat-eip || rc=$?
+[ "$rc" = 2 ] || fail "both flags were accepted ($rc)"
+hasnt "delete-stack"
+# With a terminal and --yes the run asks after the FQDN: "n" releases, an empty answer keeps.
+cat > "$WORK/pty-td.py" <<'PYEOF'
+import os, pty, select, sys, time
+answers = dict(a.split("=", 1) for a in sys.argv[1].split(",")); cmd = sys.argv[2:]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(cmd[0], cmd)
+out = b""; seen = set(); deadline = time.time() + 60
+while time.time() < deadline:
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if not r:
+        continue
+    try:
+        chunk = os.read(fd, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    out += chunk
+    for key, ans in answers.items():
+        if key not in seen and out.rstrip().endswith(key.encode() + b":"):
+            seen.add(key); time.sleep(0.2); os.write(fd, ans.encode() + b"\n")
+if time.time() >= deadline:
+    os.kill(pid, 9); os.waitpid(pid, 0)
+    sys.stdout.buffer.write(out + b"\n[pty-td: timed out waiting for the child]\n")
+    sys.exit(124)
+_, status = os.waitpid(pid, 0)
+sys.stdout.buffer.write(out)
+sys.exit(os.waitstatus_to_exitcode(status))
+PYEOF
+for ans in n ""; do
+  nat_reset
+  STUB_NAT_EIP=owned python3 -I "$WORK/pty-td.py" "(af.example.test)=af.example.test,[Y/n]=$ans" \
+    "$ECS/teardown.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out2n10" 2>&1 \
+    || { cat "$WORK/out2n10"; fail "the run on a terminal failed (answer '$ans')"; }
+  grep -q "keep the NAT Elastic IP 203.0.113.5" "$WORK/out2n10" || fail "the terminal was not asked about the address"
+  if [ "$ans" = n ]; then
+    has "ec2 release-address --allocation-id eipalloc-REAL"; [ "$(cap_fate)" = released ] || fail "n did not release"
+  else
+    hasnt "release-address"; [ "$(cap_fate)" = kept ] || fail "an empty answer did not keep"
+  fi
+done
+nat_reset
 
 echo "== case 2-cpwait: teardown counts the residue only once the CP's task is STOPPED =="
 # runningCount reads 0 as soon as the task starts stopping, and the stopping CP still raised a

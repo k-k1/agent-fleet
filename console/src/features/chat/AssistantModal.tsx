@@ -10,6 +10,7 @@ import type { SessionKind } from "../../types/session.ts";
 import type { Assistant, AssistantInput, ToolGrant } from "../../types/assistant.ts";
 import { api } from "../../core/api/client.ts";
 import type { McpServer } from "../settings/mcp/mcpWire.ts";
+import { mcpPickRows, togglePick, type OpsConns } from "./assistantMcpRows.ts";
 import { readerVoiceChoices } from "./tts.ts";
 import { loadSpeakers } from "./ttsSpeakers.ts";
 import { useT, type MsgKey } from "../../lib/i18n/index.ts";
@@ -81,8 +82,28 @@ export function AssistantModal({ initial, onClose, onSave }: AssistantModalProps
       alive = false;
     };
   }, []);
-  const toggleIntegration = (id: string) =>
-    setIntegrations((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]));
+  // Each ops tool's connections, for the labels of single-connection picks and to tell a pick
+  // whose connection is gone (assistantMcpRows.ts). null until known, and after a failure: the
+  // rows do not wait for it.
+  const [opsConns, setOpsConns] = useState<OpsConns>(null);
+  useEffect(() => {
+    let alive = true;
+    void api("api/connections")
+      .then((d) => {
+        if (!alive || !d || d.error) return;
+        const byTool: Record<string, { id: string; label?: string }[]> = {};
+        for (const tool of ["grafana", "cloudwatch", "aws"]) {
+          const list = d[tool]?.connections;
+          if (Array.isArray(list)) byTool[tool] = list.map((c: { id: string; label?: string }) => ({ id: c.id, label: c.label }));
+        }
+        setOpsConns(byTool);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const toggleIntegration = (id: string) => setIntegrations((ids) => togglePick(ids, id));
   // Voice choices come from the character settings crossed with the engine's live catalog
   // (tts.ts); re-render once it arrives.
   const [, setCatalogLoaded] = useState(false);
@@ -259,27 +280,70 @@ export function AssistantModal({ initial, onClose, onSave }: AssistantModalProps
             {tr("asst.mcp_label")}
           </FieldLabel>
           {mcp !== null && mcp.length === 0 && <div className="ui-field-hint">{tr("asst.mcp_empty")}</div>}
-          {mcp?.map((s) => {
-            // A definition scoped away from this backend, or still missing a value it
-            // needs, is shown but flagged: it stays selectable (the scope or the
-            // credential can be fixed later) and simply won't attach until then.
-            const scoped = !s.kinds?.length || s.kinds.includes(agent);
-            return (
-              <label key={s.id} className="assistant-mcp-opt">
-                <input
-                  type="checkbox"
-                  checked={integrations.includes(s.id)}
-                  onChange={() => toggleIntegration(s.id)}
-                />
-                <span className="assistant-mcp-name">{s.label || s.name}</span>
-                {!s.enabled && <span className="ui-field-hint">{tr("asst.mcp_disabled")}</span>}
-                {s.enabled && !s.ready && <span className="ui-field-hint">{tr("asst.mcp_not_ready")}</span>}
-                {s.enabled && s.ready && !scoped && (
-                  <span className="ui-field-hint">{tr("asst.mcp_out_of_scope", { agent: AGENTS[agent].assistantName })}</span>
-                )}
-              </label>
-            );
-          })}
+          {mcp &&
+            mcpPickRows(mcp, integrations, opsConns, initial?.integrations ?? []).map((row) => {
+              if (row.kind === "gone") {
+                return (
+                  <label key={"gone:" + row.id} className="assistant-mcp-opt assistant-mcp-sub">
+                    <input type="checkbox" checked onChange={() => toggleIntegration(row.id)} />
+                    <span className="assistant-mcp-name">{row.name}</span>
+                    <span className="ui-field-hint">{tr("asst.mcp_conn_gone")}</span>
+                  </label>
+                );
+              }
+              if (row.kind === "all") {
+                return (
+                  <label key={"all:" + row.tool} className="assistant-mcp-opt">
+                    <input
+                      type="checkbox"
+                      checked={integrations.includes(row.tool)}
+                      onChange={() => toggleIntegration(row.tool)}
+                    />
+                    <span className="assistant-mcp-name">
+                      {row.name}: {tr("asst.mcp_all_conns")}
+                    </span>
+                    <span className="ui-field-hint">{tr("asst.mcp_all_conns_sub")}</span>
+                  </label>
+                );
+              }
+              // A connection of a tool whose every-connection row is picked is covered by it.
+              const covered = !!row.tool && integrations.includes(row.tool);
+              if (row.kind === "one") {
+                return (
+                  <label key={row.id} className="assistant-mcp-opt assistant-mcp-sub">
+                    <input
+                      type="checkbox"
+                      checked={covered || integrations.includes(row.id)}
+                      disabled={covered}
+                      onChange={() => toggleIntegration(row.id)}
+                    />
+                    <span className="assistant-mcp-name">{row.name}</span>
+                    <span className="ui-field-hint">{tr("asst.mcp_one_conn")}</span>
+                  </label>
+                );
+              }
+              const s = row.server;
+              // A definition scoped away from this backend, or still missing a value it
+              // needs, is shown but flagged: it stays selectable (the scope or the
+              // credential can be fixed later) and simply won't attach until then.
+              const scoped = !s.kinds?.length || s.kinds.includes(agent);
+              return (
+                <label key={s.id} className={"assistant-mcp-opt" + (row.tool ? " assistant-mcp-sub" : "")}>
+                  <input
+                    type="checkbox"
+                    checked={covered || integrations.includes(s.id)}
+                    disabled={covered}
+                    onChange={() => toggleIntegration(s.id)}
+                  />
+                  <span className="assistant-mcp-name">{s.label || s.name}</span>
+                  {!s.enabled && <span className="ui-field-hint">{tr("asst.mcp_disabled")}</span>}
+                  {s.enabled && !s.ready && <span className="ui-field-hint">{tr("asst.mcp_not_ready")}</span>}
+                  {s.enabled && s.ready && !scoped && (
+                    <span className="ui-field-hint">{tr("asst.mcp_out_of_scope", { agent: AGENTS[agent].assistantName })}</span>
+                  )}
+                </label>
+              );
+            })}
         </div>
 
         <div className="ui-field">

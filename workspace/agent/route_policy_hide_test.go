@@ -952,3 +952,37 @@ func TestPolicyKeepsBedrockModelsOnlyWhenTheRouteIsAllowed(t *testing.T) {
 		t.Errorf("bedrock not allowed: the Bedrock model was kept: %v", got)
 	}
 }
+
+// The catalog asks a harness to prepare only the routes it lists for the member: a bedrock route
+// the policy hides, or one of a switched-off harness, is never handed to the warm-up.
+func TestKindCatalogWarmsOnlyListedRoutes(t *testing.T) {
+	memberHome(t)
+	prevGW := agents.CurrentRouteGateway()
+	t.Cleanup(func() { agents.SetRouteGateway(prevGW) })
+	agents.SetRouteGateway(kindsGateway{})
+	var asked map[string][]string
+	prevWarm := warmRoutes
+	t.Cleanup(func() { warmRoutes = prevWarm })
+	warmRoutes = func(kind string, _ agents.RouteWarmer, listed []string) { asked[kind] = listed }
+	read := func() []string {
+		asked = map[string][]string{}
+		liveKinds(t)
+		return asked[session.KindOpencode]
+	}
+
+	if got := read(); !slices.Equal(got, []string{"bedrock"}) {
+		t.Fatalf("unrestricted: asked to warm %v, want [bedrock]", got)
+	}
+	useHidingPolicy(t, apiKeysOnly)
+	if got := read(); len(got) != 0 {
+		t.Fatalf("bedrock forbidden: asked to warm %v", got)
+	}
+	useHidingPolicy(t, routepolicy.Policy{Revision: 3, Restricted: true, Allowed: []string{"bedrock"}})
+	if got := read(); !slices.Equal(got, []string{"bedrock"}) {
+		t.Fatalf("bedrock allowed: asked to warm %v, want [bedrock]", got)
+	}
+	writeMemberPrefs(t, map[string]any{"agentEnabled": map[string]any{session.KindOpencode: false}})
+	if got := read(); len(got) != 0 {
+		t.Fatalf("opencode switched off: asked to warm %v", got)
+	}
+}

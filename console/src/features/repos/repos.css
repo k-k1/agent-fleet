@@ -342,7 +342,16 @@
 /* Repository import job rows (docs/log/78): the running job, and its outcome, which stays
    until it is acknowledged. A spinner that only lives while the request is in flight would
    disappear the moment the connection drops, taking the result with it. */
+/* The job block is pinned with the filter box, so it is capped: several jobs, or one with a long
+   error, must not cover the rail. flex-shrink 0 on the rows makes the block scroll instead of
+   squeezing them. */
+.sess-list.repo-jobs {
+  max-height: 30vh;
+  overflow-y: auto;
+  padding: 2px 6px 0;
+}
 .repo-job {
+  flex: none;
   padding: 6px 8px;
   font-size: var(--fs-13);
   border-radius: 6px;
@@ -376,19 +385,46 @@
   margin-top: 2px;
   padding-left: 24px;
 }
-/* The last progress line is a path: keep it on one line rather than wrapping, because a
-   row whose height changes makes the tree jump. */
+.repo-job-pointers {
+  max-height: 6em;
+  overflow-y: auto;
+  margin: 2px 0 0;
+  padding-left: 24px;
+  list-style: none;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: var(--fs-12);
+  word-break: break-all;
+}
+/* Count and last progress line share one line, whatever the output: a row whose height changes
+   makes the pinned headers jump. min-height holds the line before the first output. */
+.repo-job-progress {
+  display: flex;
+  gap: 4px;
+  min-height: 1lh;
+  white-space: nowrap;
+}
+.repo-job-count {
+  flex: none;
+}
+/* The last progress line is a path: ellipsis rather than wrapping. */
 .repo-job-line {
-  display: inline-block;
-  max-width: 100%;
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
-  vertical-align: bottom;
   font-family: var(--mono);
 }
+/* git's message keeps its line breaks, and a long one scrolls instead of covering the rail.
+   column-reverse opens the box scrolled to the end, where the `fatal:` line is; the box
+   holds one text node, and more children would be stacked bottom-up. */
 .repo-job-error {
+  display: flex;
+  flex-direction: column-reverse;
+  max-height: 6em;
+  overflow-y: auto;
   color: var(--err);
+  white-space: pre-wrap;
   word-break: break-word;
 }
 .repo-row {

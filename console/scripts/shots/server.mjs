@@ -183,9 +183,22 @@ const exact = {
     ...(process.env.SHOT_OPS
       ? {
           pagerduty: { connected: true },
-          grafana: { connected: true, url: "https://grafana.example.com" },
-          cloudwatch: { connected: true, profile: "Staging", region: "ap-northeast-1", sso: true },
-          aws: { connected: false },
+          grafana: {
+            connected: true,
+            url: "https://grafana.example.com",
+            connections: [
+              { id: "default", label: "prod", url: "https://grafana.example.com" },
+              { id: "5f0c2a91", label: "stg", url: "https://grafana-stg.example.com" },
+            ],
+          },
+          cloudwatch: {
+            connected: true,
+            profile: "Staging",
+            region: "ap-northeast-1",
+            sso: true,
+            connections: [{ id: "default", label: "", profile: "Staging", region: "ap-northeast-1", sso: true }],
+          },
+          aws: { connected: false, connections: [] },
         }
       : {}),
     // The user guide's code pages (SHOT_CODE_GUIDE): GitHub not connected yet, so its card shows

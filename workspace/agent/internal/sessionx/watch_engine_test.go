@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -553,5 +555,87 @@ func TestWatchRoutesAReleasesReferenceToItsSource(t *testing.T) {
 	}
 	if code, w := do(`{"ref":"o/r#1","types":["pr.merged"]}`); code != 200 || w.Source != "github" {
 		t.Fatalf("pr ref: %d %+v", code, w)
+	}
+}
+
+// Unreachable agrees with Ready on who can take no notice, and starts nobody. A gone owner (no
+// meta) is Gone, not Unreachable: its built-ins do not go to the member.
+func TestWatchSinkUnreachableStartsNobody(t *testing.T) {
+	f := newWatchFixture(t)
+	session.WriteMeta(session.Meta{Name: "a", Kind: session.KindClaude, Dir: t.TempDir()})
+	session.WriteMeta(session.Meta{Name: "old", Kind: session.KindClaude, Dir: t.TempDir(), Archived: true})
+	s := newWatchSink()
+	if s.Unreachable("a") || !s.Unreachable("old") || s.Unreachable("missing") {
+		t.Fatalf("a %v, old %v, missing %v", s.Unreachable("a"), s.Unreachable("old"), s.Unreachable("missing"))
+	}
+	if r := s.Ready("missing", time.Now()); r != watch.Gone {
+		t.Fatalf("Ready(missing) = %v", r)
+	}
+	if len(f.started) != 0 {
+		t.Fatalf("started %v", f.started)
+	}
+}
+
+// The disk store tells the engine a damaged state, which it may save over, from one it could not
+// read, which it must not.
+func TestWatchDiskStoreTellsDamageFromAFailedRead(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	path := watchStateStore.Path(watchStateKey)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string][]byte{"empty": {}, "cut": []byte(`{"subs":[`)} {
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, err := (watchDiskStore{}).LoadState(); found || !errors.Is(err, watch.ErrStateDamaged) {
+			t.Fatalf("%s: found=%v err=%v, want ErrStateDamaged", name, found, err)
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil { // a read that fails
+		t.Fatal(err)
+	}
+	if _, found, err := (watchDiskStore{}).LoadState(); found || err == nil || errors.Is(err, watch.ErrStateDamaged) {
+		t.Fatalf("a failed read: found=%v err=%v, want an error that is not ErrStateDamaged", found, err)
+	}
+}
+
+// An unwatch asked for while the state cannot be read is not "no such watch": the watch is in the
+// state that cannot be read yet, so the caller is told to try again.
+func TestWatchDeleteWhileTheStateCannotBeReadIsUnavailable(t *testing.T) {
+	newWatchFixture(t)
+	session.WriteMeta(session.Meta{Name: "a", Kind: session.KindClaude, Dir: t.TempDir()})
+	if err := os.MkdirAll(watchStateStore.Path(watchStateKey), 0o700); err != nil { // a read that fails
+		t.Fatal(err)
+	}
+	useWatchEngine(t, watch.New(watchDiskStore{}, newWatchSink(), stubSource{}))
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("DELETE", "/sessions/a/watches/w1", nil)
+	req.SetPathValue("name", "a")
+	req.SetPathValue("id", "w1")
+	HandleWatchDelete(rec, req)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "state_unreadable") {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A watch asked for while the state cannot be read is answered as a passing failure of this
+// Workspace, not of the provider, so the caller knows to try again.
+func TestWatchCreateWhileTheStateCannotBeReadIsUnavailable(t *testing.T) {
+	newWatchFixture(t)
+	session.WriteMeta(session.Meta{Name: "a", Kind: session.KindClaude, Dir: t.TempDir()})
+	if err := os.MkdirAll(watchStateStore.Path(watchStateKey), 0o700); err != nil { // a read that fails
+		t.Fatal(err)
+	}
+	useWatchEngine(t, watch.New(watchDiskStore{}, newWatchSink(), stubSource{}))
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/sessions/a/watches", strings.NewReader(`{"ref":"o/r#1","types":["pr.merged"]}`))
+	req.SetPathValue("name", "a")
+	HandleWatchCreate(rec, req)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "state_unreadable") {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
 	}
 }

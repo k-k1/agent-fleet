@@ -61,7 +61,7 @@ func agentNotice(origin agents.Origin) bool {
 // pending interaction — typed text mis-answers an AUQ, and in the plan / permission
 // dialogs it is swallowed while the Enter confirms approve / allow (same guard as
 // submitPromptTUI); P2b will map such answers to buttons instead. A Terminal send takes the same
-// composer guards as /input (lockSend, composerBlocks).
+// composer guards as /input (lockSend, composerCheck).
 //
 // An Agent notice (agentNotice) differs in two ways, so that no notice caller has to repeat them:
 // it is refused while a stop-after-turn arm is live and never releases one (it only re-arms a
@@ -134,14 +134,26 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) erro
 	// The last step before the text goes out, after every wait on the way (the terminal lock, the
 	// turn mark's source, the paste buffer): the box first, since its capture can itself wait, and
 	// then the state, so that a dialog a held send started or an arm set during any of those waits
-	// is still seen.
+	// is still seen. The marks an empty box lifts come off only once the text may have gone out: a
+	// send refused or failed with nothing typed leaves them, so a stopped prompt restored after
+	// this look still stops the next send. The lock is held until then, so no stop runs between.
+	lift := noLift
 	guard := func() error {
-		if composerBlocks(name, pane, false) {
+		blocks, l := composerCheck(name, pane)
+		if blocks {
 			return errInjectPromptInBox
 		}
-		return injectRefusal(name, origin)
+		if err := injectRefusal(name, origin); err != nil {
+			return err
+		}
+		lift = l
+		return nil
 	}
-	if err := typeLineAndSubmitGuarded(name, pane, prompt, guard); err != nil {
+	err = typeLineAndSubmitGuarded(name, pane, prompt, guard)
+	if err == nil || !errors.Is(err, errPromptNotTyped) {
+		lift()
+	}
+	if err != nil {
 		if errors.Is(err, errPromptNotTyped) {
 			return unwrapRefusal(err)
 		}

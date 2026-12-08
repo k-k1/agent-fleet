@@ -1,7 +1,8 @@
-// MoveSessionModal — "Move to another agent" (ADR 0115). The deterministic sibling of the
-// handoff dialog: the Agent renders the source's conversation into a file, starts the target
-// kind in the same working copy pointed at that file, and stops the source. No model runs
-// before the target's own first turn.
+// MoveSessionModal — "Move to another agent" (ADR 0115). Deterministic: the Agent
+// renders the source's conversation into a file, starts the target kind
+// (another one, or the source's own for a restart with a lighter context) in the same working
+// copy pointed at that file, and stops the source. No model runs before the target's
+// own first turn; the user's optional note rides on its first prompt.
 //
 // One dialog for the three phases a source can be in (move.ts movePhase), because the row and
 // the menu open it the same way whatever the phase:
@@ -21,6 +22,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { ModelPicker } from "../../ui/ModelPicker.tsx";
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { errText } from "../../core/api/client.ts";
 import { agentOf } from "../../agents/registry.ts";
 import { useKindCatalogVersion } from "../../agents/kindCatalog.ts";
@@ -33,10 +35,11 @@ import { displayName } from "../../lib/sessionview.ts";
 import { useSessionsStore } from "./store.ts";
 import { openSessionByName } from "./open.ts";
 import {
+  MOVE_NOTE_MAX,
   fmtSize,
+  limitPicks,
   movePhase,
   offeredTargets,
-  orderByQuota,
   quotaState,
   type MovePreview,
   type MoveRefusal,
@@ -174,8 +177,8 @@ export function MoveSessionModal({ session, fromLimit = false, onClose }: MoveSe
             preview={preview}
             fromLimit={fromLimit}
             busy={busy === "move"}
-            onMove={(kind, model, driver) =>
-              run("move", () => moveSession(session.name, kind, model, driver), (d) => setResult(d))
+            onMove={(kind, model, driver, promptNote) =>
+              run("move", () => moveSession(session.name, kind, model, driver, promptNote), (d) => setResult(d))
             }
           />
         )}
@@ -232,7 +235,7 @@ function MoveForm({
   preview: MovePreview;
   fromLimit: boolean;
   busy: boolean;
-  onMove: (kind: SessionKind, model: string, driver: string) => void;
+  onMove: (kind: SessionKind, model: string, driver: string, note: string) => void;
 }) {
   const tr = useT();
   const { connected, pending: catalogPending, loggedIn } = useMoveGate();
@@ -243,18 +246,24 @@ function MoveForm({
     [preview, connected, catalogPending],
   );
   const usage = useMoveUsage(offered);
-  // From a limit banner the kinds with quota left lead; a kind with no usage source stays
-  // selectable and unmarked (only a kind with a source can be judged).
-  const picks = useMemo(() => (fromLimit ? orderByQuota(offered, usage) : offered), [fromLimit, offered, usage]);
+  // From a limit banner the kinds with quota left lead and the source's own kind trails; a kind
+  // with no usage source stays selectable and unmarked (only a kind with a source can be judged).
+  const picks = useMemo(
+    () => (fromLimit ? limitPicks(offered, preview.kind, usage) : offered),
+    [fromLimit, offered, preview.kind, usage],
+  );
   const [kind, setKind] = useState<SessionKind | "">("");
   // Usage arrives after the first paint and reorders the picks: until the user chooses, the
   // default follows the head of the list instead of the head the list had before it.
   const chosen = useRef(false);
+  // The source's own kind is offered but never the default: a move to another kind is what the
+  // dialog is named for, and a same-kind restart is a choice the user makes.
   useEffect(() => {
     if (kind && picks.includes(kind) && (chosen.current || !fromLimit)) return;
-    setKind(picks[0] ?? "");
-  }, [picks, kind, fromLimit]);
+    setKind(picks.find((k) => k !== preview.kind) ?? picks[0] ?? "");
+  }, [picks, kind, fromLimit, preview.kind]);
   const [model, setModel] = useState("");
+  const [promptNote, setPromptNote] = useState("");
   // null = untouched: follows the kind's default, including one that arrives with the kind catalog.
   useKindCatalogVersion();
   const [driverPick, setDriverPick] = useState<string | null>(null);
@@ -278,6 +287,7 @@ function MoveForm({
         (t) => !offered.includes(t.kind) && !(t.eligible && connected && !connected(t.kind) && loggedIn(t.kind)),
       );
   const reasonText = (k: SessionKind, reason?: string): string => {
+    // Only an Agent older than same-kind moves still answers same_kind.
     if (reason === "same_kind") return tr(preview.canFork ? "move.reason.same_kind_fork" : "move.reason.same_kind");
     if (reason === "cannot_read_file" || reason === "not_measured" || reason === "not_an_agent") return tr(`move.reason.${reason}` as const);
     if (!reason && connected && !connected(k)) return tr("move.reason.not_connected");
@@ -295,7 +305,7 @@ function MoveForm({
       className="move-form"
       onSubmit={(e) => {
         e.preventDefault();
-        if (kind && !busy && !preview.refusal) onMove(kind, a?.caps.model ? model : "", driver);
+        if (kind && !busy && !preview.refusal) onMove(kind, a?.caps.model ? model : "", driver, promptNote);
       }}
     >
       <div className="ui-field-hint">{tr("move.intro", { kind: kindDisplayName(preview.kind) })}</div>
@@ -314,7 +324,8 @@ function MoveForm({
           {picks.map((k) => {
             const ag = agentOf(k);
             const u = usage[k];
-            const left = fromLimit && quotaState(u) === "left";
+            // The source's own kind shares the exhausted window, whatever its reading says.
+            const left = fromLimit && k !== preview.kind && quotaState(u) === "left";
             return (
               <button
                 key={k}
@@ -335,6 +346,13 @@ function MoveForm({
             );
           })}
         </div>
+        {kind && kind === preview.kind && (
+          <div className="ui-field-hint move-same-kind">
+            {tr("move.same_kind_hint", { kind: kindDisplayName(kind) })}
+            {preview.canFork && <> {tr("move.same_kind_fork_hint")}</>}
+            {fromLimit && <> {tr("move.same_kind_limit")}</>}
+          </div>
+        )}
         {notOffered.length > 0 && (
           <ul className="move-not-offered">
             {notOffered.map((t) => (
@@ -365,6 +383,20 @@ function MoveForm({
           </div>
         </div>
       )}
+
+      <div className="ui-field move-note-field">
+        <span className="ui-field-label">{tr("move.note_label")}</span>
+        <div className="ui-field-hint">{tr("move.note_hint")}</div>
+        <textarea
+          {...NO_AUTOFILL}
+          className="move-note-input"
+          value={promptNote}
+          onChange={(e) => setPromptNote(e.target.value)}
+          maxLength={MOVE_NOTE_MAX}
+          rows={3}
+          placeholder={tr("move.note_ph")}
+        />
+      </div>
 
       {warnings.includes("managed_cursor_mirror_empty") && (
         <div className="ui-field-hint ui-field-hint--warn move-warn-cursor">

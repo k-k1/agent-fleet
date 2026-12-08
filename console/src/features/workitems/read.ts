@@ -9,6 +9,7 @@ import type { ApiError } from "../../core/api/client.ts";
 import { t } from "../../lib/i18n/index.ts";
 import { fmtDateTime } from "../../lib/intl.ts";
 import { normalizeHex } from "./labelColor.ts";
+import { workItemPageURL } from "./pageUrl.ts";
 
 /** How each provider is written for a person. */
 export const PROVIDER_NAMES: Record<string, string> = { github: "GitHub", bitbucket: "Bitbucket", jira: "Jira" };
@@ -49,6 +50,13 @@ export interface WorkItem {
    * rows depend on it (the scope is recorded per connection, #2709); absent or false when the
    * scope is unknown or an older CP or Agent sent the row. */
   canComment?: boolean;
+  /** When the list refresh that wrote the row finished; absent on a tracker search result. */
+  fetchedAt?: string;
+  /** When the provider was asked for `state`, `checks` and `mergeable` (RFC3339); absent on a row
+   * cached before the stamps existed. A pull request panel's live read moves them apart. */
+  observedAt?: string;
+  checksAt?: string;
+  mergeableAt?: string;
 }
 
 export interface WorkItemQuery {
@@ -137,15 +145,18 @@ function readLabelColors(v: unknown): Record<string, string> {
  * that makes the rail survive the next one (including an older CP still sending null). */
 function normalizeItem(raw: unknown): WorkItem {
   const r = (raw || {}) as Partial<WorkItem> & Record<string, unknown>;
+  const provider = str(r.provider);
+  const key = str(r.key);
   return {
     id: str(r.id),
     queryId: str(r.queryId),
-    provider: str(r.provider),
+    provider,
     kind: str(r.kind),
-    key: str(r.key),
+    key,
     title: str(r.title),
     state: str(r.state),
-    url: str(r.url),
+    // "" = no link anywhere: the URL is not this item's page (pageUrl.ts).
+    url: workItemPageURL(provider, key, str(r.url)),
     assignee: str(r.assignee),
     type: str(r.type),
     labels: Array.isArray(r.labels) ? r.labels.filter((l): l is string => typeof l === "string") : [],
@@ -157,6 +168,10 @@ function normalizeItem(raw: unknown): WorkItem {
     mergeable: oneOf(r.mergeable, MERGEABLE),
     // Strictly `true`: anything else (absent, null, "true") reads as "not granted".
     canComment: r.canComment === true,
+    fetchedAt: str(r.fetchedAt),
+    observedAt: str(r.observedAt),
+    checksAt: str(r.checksAt),
+    mergeableAt: str(r.mergeableAt),
   };
 }
 
@@ -289,7 +304,7 @@ export function readWorkItemDetail(res: unknown): { detail: WorkItemDetail | nul
       kind: str(d.kind) || "pr",
       title: str(d.title),
       state: str(d.state),
-      url: str(d.url),
+      url: workItemPageURL(str(d.provider), str(d.key), str(d.url)),
       author: str(d.author),
       assignee: str(d.assignee),
       type: str(d.type),
@@ -880,7 +895,7 @@ export function promptForItem(item: WorkItem, body?: string, reviewBranch?: stri
   const lines = [
     // A ticket opened from a link in the mirror may have no cached title (#1659).
     item.title ? t("wi.prompt_target", { key: item.key, title: item.title }) : t("wi.prompt_target_key", { key: item.key }),
-    t("wi.prompt_url", { url: item.url }),
+    ...(item.url ? [t("wi.prompt_url", { url: item.url })] : []),
     "",
     readLine(item),
   ];
@@ -1024,4 +1039,35 @@ export function sessionsOnItem(
     });
   }
   return out;
+}
+
+/** The roles a person can give a link (#6060). `started` is a launch's record and `created` the
+ * pull request flow's, so neither is offered by hand. */
+export const HAND_LINK_ROLES = ["working", "reviewing", "watching"] as const;
+export type HandLinkRole = (typeof HAND_LINK_ROLES)[number];
+
+/** A listed session as a target for a link made by hand. */
+export interface LinkChoice {
+  name: string;
+  label: string;
+  alive: boolean;
+  /** Already holds this item: a second link would change nothing. */
+  linked: boolean;
+}
+
+/** Every listed session as a link target, running ones first, then the newest. */
+export function linkChoices<S extends Pick<Session, "name" | "links" | "alive" | "createdAt">>(
+  sessions: S[],
+  provider: string,
+  key: string,
+  label: (s: S) => string,
+): LinkChoice[] {
+  return [...sessions]
+    .sort((a, b) => Number(!!b.alive) - Number(!!a.alive) || (b.createdAt || "").localeCompare(a.createdAt || ""))
+    .map((s) => ({
+      name: s.name,
+      label: label(s),
+      alive: !!s.alive,
+      linked: (s.links || []).some((l) => sameWorkItem(l, provider, key)),
+    }));
 }

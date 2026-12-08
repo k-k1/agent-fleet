@@ -4,8 +4,8 @@
 // kinds that still have quota left in front.
 //
 // Nothing here decides eligibility: the Agent's preview does, and the band draws only when that
-// leaves a target. The source's own kind is dropped again here (decision 5) so a preview that
-// ever listed it could not put the exhausted account first.
+// leaves a target. The source's own kind is dropped here although the Agent offers it (decision
+// 5): it shares the exhausted window, so it is no way past the limit the band is about.
 import { useEffect, useMemo, useState } from "react";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useT } from "../../../lib/i18n/index.ts";

@@ -16,7 +16,8 @@ package mcpreg
 //   - only names on af's ledger are removed (materialize.go), so a hand-written or
 //     `<cli> mcp add`-ed server is never touched.
 //   - a name af is about to write replaces whatever sits there, so the two cannot
-//     disagree about one key.
+//     disagree about one key. A builtin whose name the user holds is not handed to the
+//     writer at all (materialize_clash.go).
 //   - nothing is written when the DECODED structure is unchanged. Several of these
 //     files are also written by their own CLI, and a no-op session launch must neither
 //     churn them nor widen the window where af's rename drops a concurrent CLI write.
@@ -33,13 +34,22 @@ import (
 	"reflect"
 )
 
-// staleLegacyAFJSON applies StaleLegacyAFEntry to a decoded JSON entry. Two spellings carry
-// the launch line: `command` string plus `args` array (every kind but opencode), or opencode's
-// `command` array holding both.
+// staleLegacyAFJSON applies StaleLegacyAFEntry to a decoded JSON entry.
 func staleLegacyAFJSON(name string, entry any, keep map[string]bool) bool {
-	e, _ := entry.(map[string]any)
-	if name != BuiltinAF || e == nil {
+	if name != BuiltinAF {
 		return false
+	}
+	line := jsonLaunchLine(entry)
+	return len(line) > 0 && StaleLegacyAFEntry(name, keep, line[0], line[1:])
+}
+
+// jsonLaunchLine is a decoded entry's command followed by its arguments, or nil for an entry
+// that launches nothing readable. Two spellings carry it: `command` string plus `args` array
+// (every kind but opencode), or opencode's `command` array holding both.
+func jsonLaunchLine(entry any) []string {
+	e, _ := entry.(map[string]any)
+	if e == nil {
+		return nil
 	}
 	var line []string
 	switch c := e["command"].(type) {
@@ -49,7 +59,7 @@ func staleLegacyAFJSON(name string, entry any, keep map[string]bool) bool {
 			for _, v := range a {
 				s, ok := v.(string)
 				if !ok {
-					return false
+					return nil
 				}
 				line = append(line, s)
 			}
@@ -58,14 +68,12 @@ func staleLegacyAFJSON(name string, entry any, keep map[string]bool) bool {
 		for _, v := range c {
 			s, ok := v.(string)
 			if !ok {
-				return false
+				return nil
 			}
 			line = append(line, s)
 		}
-	default:
-		return false
 	}
-	return len(line) > 0 && StaleLegacyAFEntry(name, keep, line[0], line[1:])
+	return line
 }
 
 // jsonConfig is one CLI's native MCP config, described declaratively.

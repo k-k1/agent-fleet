@@ -35,6 +35,10 @@ const (
 
 	errCodeSessionsRunning       = "sessions_running"
 	errCodeSessionsRunningDelete = "sessions_running_delete"
+	// A working-copy delete that named the running sessions to stop (?stop=, #5639) was refused for
+	// another one running or starting there. Not the code above: the Console reads that one, from
+	// an Agent that does not know ?stop=, as the sign to stop the sessions itself (DeleteCopyModal).
+	errCodeSessionsRunningUnlisted = "sessions_running_unlisted"
 	// A branch git can only hold in one working copy at a time was requested for a
 	// second one (checkout or worktree launch). The payload carries `worktree` — the
 	// occupying copy's folder — so the Console can offer to open it; the localized
@@ -50,6 +54,9 @@ const (
 	// Deleting a working copy moves its shell / ssm sessions to the trash first (ADR 0101); if
 	// one cannot be (a full disk), the working copy is left as it is and this is the answer.
 	errCodeSessionsTrashFailed = "sessions_trash_failed"
+	// A working-copy delete asked to stop the running sessions it names (?stop=) could not stop
+	// one, and removed nothing (#5639).
+	errCodeSessionsStopFailed = "sessions_stop_failed"
 	// A working-copy delete that cannot tell which sessions live in the folder (a meta it cannot
 	// read, tmux not answering) removes nothing (#5122).
 	errCodeSessionsUnobservable = "sessions_unobservable"
@@ -95,6 +102,11 @@ const (
 	errCodeConnURLScheme          = "conn_url_scheme"
 	errCodeConnAWSProfileRequired = "conn_aws_profile_required"
 	errCodeConnSSORegionMissing   = "conn_sso_region_missing"
+	// One of several Grafana / CloudWatch / AWS connections (connections_ops_entries.go, #5778)
+	errCodeConnOpsNotFound      = "conn_ops_not_found"
+	errCodeConnOpsLabelInvalid  = "conn_ops_label_invalid"
+	errCodeConnOpsLabelTaken    = "conn_ops_label_taken"
+	errCodeConnOpsLabelRequired = "conn_ops_label_required"
 
 	// Jira connections (connections_jira.go, docs/log/80 P1)
 	errCodeConnJiraFields   = "conn_jira_fields_required"

@@ -16,7 +16,7 @@ These capabilities are available by default. They require no setup.
 | Information | Purpose |
 |---|---|
 | Other sessions' states | Check whether a session is working, idle, or stopped. |
-| Current session's context usage | Decide whether to [hand off to a new session](../sessions/handoff.md#hand-off) before reaching the context limit. |
+| Current session's context usage | Decide whether to [move to a new session](../sessions/handoff.md#moving-to-the-same-agent) before reaching the context limit. |
 | Memo queue | Check which memos are queued. |
 
 ## Record findings as memos

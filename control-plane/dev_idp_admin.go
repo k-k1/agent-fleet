@@ -173,16 +173,17 @@ func (a devIdPAdminAPI) put(w http.ResponseWriter, r *http.Request, ident store.
 	if *body.Enabled {
 		state = "on"
 	}
-	// Audit first and refuse when it cannot be written: switching an identity provider that
-	// signs in as any member on must not go unrecorded.
-	if err := a.mgr.store.InsertAudit(ctx, store.AuditLog{
+	// One transaction with the audit row, refused when the row cannot be written: switching an
+	// identity provider that signs in as any member on must not go unrecorded, and the log must
+	// not record a change that did not happen.
+	if err := a.mgr.store.SetSettingAudited(ctx, devIdPSettingKey, state, store.AuditLog{
 		ID: store.NewID(), TenantID: "", ActorKind: "admin", ActorID: ident.ID,
 		Action: "dev_idp.set", Target: state, HTTPStatus: http.StatusOK, At: store.NowTS(),
 	}); err != nil {
-		writeAPIErr(w, &apiError{http.StatusServiceUnavailable, errCodeAuditUnavailable, "nothing was changed: " + err.Error()})
-		return
-	}
-	if err := a.mgr.store.SetSetting(ctx, devIdPSettingKey, state); err != nil {
+		if errors.Is(err, store.ErrAuditWrite) {
+			auditUnavailable(w, err)
+			return
+		}
 		writeAPIErr(w, internalErr(err))
 		return
 	}

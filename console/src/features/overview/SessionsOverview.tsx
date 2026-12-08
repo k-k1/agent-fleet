@@ -5,28 +5,37 @@
 //
 // The cards are grouped by REPOSITORY (one heading per project, every working copy of it
 // included) and, inside a group, laid out family by family — overview.ts, pure and tested.
-// The only state the view owns is the stopped-rows toggle, and that lives in the pane's
-// CONTENT, not in React state: a tab switch unmounts this component, and a toggle that
-// snapped back on every switch would read as broken.
-import { useMemo } from "react";
+// The other grouping is by LANE (ADR 0143 decision 8): work-item cards under the lane derived
+// for each, from the same session list plus the work item inbox (laneView.ts).
+// The view's own choices (grouping, stopped rows, folds, the lane view's project) live in the pane's CONTENT, not in
+// React state: a tab switch unmounts this component, and a toggle that snapped back on every
+// switch would read as broken.
+import { useEffect, useMemo } from "react";
 import type { ReactNode } from "react";
 import { ViewHead } from "../../ui/ViewHead.tsx";
 import { EmptyState } from "../../ui/EmptyState.tsx";
 import { Icon } from "../../ui/Icon.tsx";
+import { Button } from "../../ui/Button.tsx";
 import { useT } from "../../lib/i18n/index.ts";
 import { useIsMobile } from "../../lib/device.ts";
 import { useRetryLoad } from "../../lib/retryLoad.ts";
 import { useActiveWorkingSet } from "../../lib/workingSetsStore.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
+import { useTenantStore } from "../../core/store/tenant.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import { sessionPanes } from "../../layout/badges.ts";
 import { useReposStore } from "../repos/store.ts";
-import { useSessionsStore } from "../sessions/store.ts";
+import { useSessionListIsCurrent, useSessionsStore } from "../sessions/store.ts";
 import { useSessionActions } from "../sessions/useSessionActions.tsx";
 import { useNotificationStore } from "../notifications/store.ts";
 import { waitingAtFromNotifications } from "../sessions/order.ts";
 import { observedWaitingAt } from "../sessions/waiting.ts";
+import { startWorkItemPolling, useWorkItemStore } from "../workitems/store.ts";
 import { SessionCard } from "./SessionCard.tsx";
+import { WorkCard } from "./WorkCard.tsx";
+import { TODO_CAP, laneBoard, sameProject } from "./laneView.ts";
+import type { LaneEntry } from "./laneView.ts";
+import type { Lane } from "./board.ts";
 import { NO_REPO_GROUP, overviewGroups } from "./overview.ts";
 import "./overview.css";
 
@@ -36,10 +45,27 @@ interface SessionsOverviewProps {
   /** The family folds, by parent session name. On the pane's CONTENT for the same reason
    *  `showStopped` is: a tab switch unmounts this view. */
   collapsed: string[];
+  /** Grouped by lane instead of by repository. */
+  byLane?: boolean;
+  /** Lane view: the collapsed lanes, To do past its cap, and the one project drawn. */
+  foldedLanes?: string[];
+  allTodo?: boolean;
+  laneProject?: string;
   headerActions?: ReactNode;
 }
 
-export function SessionsOverview({ paneId, showStopped, collapsed, headerActions }: SessionsOverviewProps) {
+const NO_LANES: string[] = [];
+
+export function SessionsOverview({
+  paneId,
+  showStopped,
+  collapsed,
+  byLane = false,
+  foldedLanes = NO_LANES,
+  allTodo = false,
+  laneProject = "",
+  headerActions,
+}: SessionsOverviewProps) {
   const tr = useT();
   const sessions = useSessionsStore((s) => s.sessions);
   const running = useWorkspaceStore((s) => s.state) === "running";
@@ -80,19 +106,54 @@ export function SessionsOverview({ paneId, showStopped, collapsed, headerActions
     () => new Set(collapsedKey ? collapsedKey.split("\u0000") : []),
     [collapsedKey],
   );
-  const groups = overviewGroups(sessions, repos, wset, showStopped, collapsedSet);
+  // The inbox is loaded here for the same reason the repositories are: the rail that normally
+  // keeps it fresh is not there in a popped-out tab.
+  // identityRev: a sign-in as another member drops the inbox too, so it is read again.
+  const tenant = useTenantStore((s) => s.tenant);
+  const identityRev = useTenantStore((s) => s.identityRev);
+  const items = useWorkItemStore((s) => s.payload?.items);
+  const inboxFailed = useWorkItemStore((s) => !!s.loadErr);
+  const inboxLoaded = useWorkItemStore((s) => s.loaded);
+  const sessionsLoaded = useSessionsStore((s) => s.loaded);
+  // No lane until both sources answered: without the sessions a ticket someone works on reads To do,
+  // with a Start button. A list left over from before a tenant switch is not an answer.
+  const listCurrent = useSessionListIsCurrent();
+  const ready = sessionsLoaded && listCurrent && (inboxLoaded || inboxFailed);
+  useEffect(() => (byLane ? startWorkItemPolling() : undefined), [byLane, tenant, identityRev]);
+
+  const loading = byLane && !ready;
+  const board = byLane && ready ? laneBoard(sessions, items ?? [], { set: wset, repos, showStopped, project: laneProject }) : null;
+  const lanes = board?.lanes ?? [];
+  const chosen = board?.projects.find((p) => sameProject(p.id, laneProject));
+  const groups = byLane ? [] : overviewGroups(sessions, repos, wset, showStopped, collapsedSet);
   const alive = groups.reduce((n, g) => n + g.alive, 0);
-  const empty = groups.length === 0;
+  const cards = lanes.reduce((n, l) => n + l.entries.length, 0);
+  const empty = byLane ? cards === 0 : groups.length === 0;
   const sPanes = sessionPanes(layout);
 
-  const setContent = (next: { showStopped?: boolean; collapsed?: string[] }) =>
+  const setContent = (next: {
+    showStopped?: boolean;
+    collapsed?: string[];
+    byLane?: boolean;
+    foldedLanes?: string[];
+    allTodo?: boolean;
+    laneProject?: string;
+  }) => {
+    const c = { showStopped, collapsed, byLane, foldedLanes, allTodo, laneProject, ...next };
     setPaneTarget(paneId, {
       content: {
         kind: "sessions",
-        showStopped: next.showStopped ?? showStopped,
-        collapsed: next.collapsed ?? collapsed,
+        showStopped: c.showStopped,
+        collapsed: c.collapsed,
+        ...(c.byLane ? { byLane: true } : {}),
+        ...(c.foldedLanes.length ? { foldedLanes: c.foldedLanes } : {}),
+        ...(c.allTodo ? { allTodo: true } : {}),
+        ...(c.laneProject ? { laneProject: c.laneProject } : {}),
       },
     });
+  };
+  const toggleLane = (lane: Lane) =>
+    setContent({ foldedLanes: foldedLanes.includes(lane) ? foldedLanes.filter((x) => x !== lane) : [...foldedLanes, lane] });
   const toggleStopped = () => setContent({ showStopped: !showStopped });
   const toggleFold = (name: string) =>
     setContent({ collapsed: collapsed.includes(name) ? collapsed.filter((x) => x !== name) : [...collapsed, name] });
@@ -105,11 +166,46 @@ export function SessionsOverview({ paneId, showStopped, collapsed, headerActions
     else setPaneTarget(paneId, target);
   };
 
+  const laneCard = (entry: LaneEntry) => {
+    // A session with no work item is drawn as the session card it is.
+    const [s] = entry.card.sessions;
+    return entry.card.type === "session" ? (
+      <SessionCard s={s} opens={sPanes.get(s.name) || []} beside={beside} running={running} waitingAt={waitingAt(s.name)} actions={actions} />
+    ) : (
+      <WorkCard entry={entry} items={items ?? []} beside={beside} running={running} actions={actions} />
+    );
+  };
+
   return (
     <div className="ovw">
       <ViewHead
         actions={
           <>
+            <button
+              type="button"
+              className={"ui-btn ui-btn-ghost ovw-toggle" + (byLane ? " ovw-toggle--on" : "")}
+              aria-pressed={byLane}
+              title={tr("ovw.by_lane_hint")}
+              onClick={() => setContent({ byLane: !byLane })}
+            >
+              <Icon name="project" /> <span className="ovw-lbl">{tr("ovw.by_lane")}</span>
+            </button>
+            {board && (
+              <select
+                className="ovw-project-pick"
+                aria-label={tr("ovw.board.project")}
+                title={tr("ovw.board.project_hint")}
+                value={chosen?.id ?? laneProject}
+                onChange={(e) => setContent({ laneProject: e.target.value })}
+              >
+                <option value="">{tr("ovw.board.project_all")}</option>
+                {board.projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            )}
             <button
               type="button"
               className={"ui-btn ui-btn-ghost ovw-toggle" + (showStopped ? " ovw-toggle--on" : "")}
@@ -138,18 +234,74 @@ export function SessionsOverview({ paneId, showStopped, collapsed, headerActions
         <span className="view-title">
           <Icon name="dashboard" /> {tr("pane.kind.sessions")}
         </span>
-        <span className="ovw-count" title={tr("ovw.count_hint")}>
-          {tr("ovw.count_alive", { n: alive })}
+        <span className="ovw-count" title={tr(byLane ? "ovw.board.count_hint" : "ovw.count_hint")}>
+          {loading ? "" : byLane ? tr("ovw.board.count", { n: cards }) : tr("ovw.count_alive", { n: alive })}
         </span>
       </ViewHead>
-      {empty ? (
-        <EmptyState
-          icon="dashboard"
-          title={wset ? tr("ovw.empty_in_set", { set: wset.name }) : tr("ovw.empty")}
-          hint={showStopped ? undefined : tr("ovw.empty_hint")}
-        />
+      {byLane && inboxFailed && (
+        <div className="ovw-note" role="status">
+          <Icon name="warning" /> {tr("wi.load_failed")}
+        </div>
+      )}
+      {loading ? (
+        <EmptyState icon="project" title={tr("common.loading")} />
+      ) : empty ? (
+        byLane ? (
+          laneProject ? (
+            <EmptyState
+              icon="project"
+              title={tr("ovw.board.empty_in_project", { project: chosen?.label ?? "" })}
+              hint={tr("ovw.board.empty_in_project_hint")}
+            />
+          ) : (
+            <EmptyState icon="project" title={tr("ovw.board.empty")} hint={tr("ovw.board.empty_hint")} />
+          )
+        ) : (
+          <EmptyState
+            icon="dashboard"
+            title={wset ? tr("ovw.empty_in_set", { set: wset.name }) : tr("ovw.empty")}
+            hint={showStopped ? undefined : tr("ovw.empty_hint")}
+          />
+        )
       ) : (
         <div className="ovw-body">
+          {byLane && (
+            // One grid for every lane, headings included: a card that changes lane only moves
+            // among its siblings. Under a section per lane it would remount, and take an open
+            // session menu along. For the same reason a collapsed or capped card is hidden, not
+            // unmounted.
+            <div className="ovw-grid ovw-lanes">
+              {lanes.flatMap((l) => {
+                const folded = foldedLanes.includes(l.lane);
+                const capped = l.lane === "todo" && l.entries.length > TODO_CAP;
+                return [
+                  <h3 className="ovw-gtitle ovw-lane" key={`lane:${l.lane}`}>
+                    <button type="button" className="ovw-lanebtn" aria-expanded={!folded} onClick={() => toggleLane(l.lane)}>
+                      <Icon name={folded ? "chevron-right" : "chevron-down"} />
+                      <span className="ovw-gname">{tr(`ovw.board.lane.${l.lane}`)}</span>
+                      <span className="ovw-gcount">{l.entries.length}</span>
+                    </button>
+                  </h3>,
+                  ...l.entries.map((entry, i) => (
+                    <div className="ovw-slot" key={entry.card.id} hidden={folded || (capped && !allTodo && i >= TODO_CAP)}>
+                      {laneCard(entry)}
+                    </div>
+                  )),
+                  ...(capped && !folded
+                    ? [
+                        <div className="ovw-more" key={`more:${l.lane}`}>
+                          <Button small aria-expanded={allTodo} onClick={() => setContent({ allTodo: !allTodo })}>
+                            {allTodo
+                              ? tr("ovw.board.show_less", { n: l.entries.length - TODO_CAP })
+                              : tr("ovw.board.show_more", { n: l.entries.length - TODO_CAP })}
+                          </Button>
+                        </div>,
+                      ]
+                    : []),
+                ];
+              })}
+            </div>
+          )}
           {groups.map((g) => (
             <section className="ovw-group" key={g.key || "~"}>
               {/* One heading per repository. It stays even when there is only one group: the

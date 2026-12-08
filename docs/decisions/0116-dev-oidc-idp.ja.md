@@ -214,7 +214,7 @@ openid-client（Auth.js）も Spring Security も既定が RS256 なので、提
   アドレスは `<handle>@example.test`、`sub` は `persona:<handle>`。そのアドレスが実在の identity やリンク済み
   サインインのものなら、定義時と**使用時にも**拒否する（テスト用テナントが `x@example.test` を本当に持つことが
   ありうる）。管理は `/api/env/ws-settings/dev-idp/personas`（GET / POST / `DELETE …/{id}`）、変更は
-  `workspace.dev_idp_persona` として監査し、Console のプレビュータブで編集する。
+  `workspace.dev_idp_persona` として変更と同じトランザクションで監査し、Console のプレビュータブで編集する。
 - **同意画面。** `authorize` はこれまでどおり全てを検証した後、ワークスペースにペルソナが 1 つ以上あり、かつ
   `prompt=none` でなければ、コードの代わりにページを返す。リクエストは `dev_idp_grant` の `consent` 行
   （5 分・1 回限り）として預かり、そのランダムな id がフォームの ticket になる。フォームは `authGate` の内側の
@@ -256,7 +256,7 @@ Agent Fleet のデプロイは開発環境であり、環境変数と再起動�
 - **言語。** 同意ページと拒否時の文言は ja / en の表（`devIdPConsentText`）から出し、ログインや OAuth 連携ページと
   同じく `Accept-Language`（`auth.PreferredUILang`）に従う。開発中のアプリからの画面遷移なので Console セッションが
   なく、保存済みの言語は読めない。既定は日本語。
-- **上限。** `CreateDevIdPPersona` は件数の確認と挿入を 1 つのトランザクションで行い、先にワークスペース行を
+- **上限。** `CreateDevIdPPersonaAudited` は件数の確認と挿入を 1 つのトランザクションで行い、先にワークスペース行を
   ロックする（`UPDATE workspace SET id=id`）。sqlite でも Postgres でも並行作成で 20 件を超えない。実測：ロックを
   外すと、上限 5 に対し 16 並行の作成で Postgres に 7〜9 行残った。ハンドラの事前チェックと `persona_limit` の
   エラーは変えていない。
@@ -306,8 +306,8 @@ secret が発行されたためである。そのうえでスイッチ自体を�
   「提供している」に含める：プレビュー用ドメインが無いと `devIdPIssuer` は空になる。
 - `PUT /api/env/ws-settings` の `devIdp` は受け付けて無視する（古いクライアントに 400 を返さない）。応答には含めない。
   保存済みの値は効かない。`devIdpAvailable` は配備が IdP を提供しているときだけ true。
-- `POST /api/env/ws-settings/dev-idp/rotate` は新しい client id と secret を 1 回の upsert（`ReplaceDevIdPClient`）で発行し、
-  `workspace.dev_idp_rotate` として監査する。古い組はすぐ使えなくなり、コンテナには次の起動で新しい組が届く。Console はそう案内する。
+- `POST /api/env/ws-settings/dev-idp/rotate` は新しい client id と secret を 1 回の upsert（`ReplaceDevIdPClientAudited`）で発行し、
+  同じトランザクションで `workspace.dev_idp_rotate` として監査する。古い組はすぐ使えなくなり、コンテナには次の起動で新しい組が届く。Console はそう案内する。
 - 管理者向けの状態のフィールド `opted_in` は `clients` になった。数えるのは登録で、起動済みのワークスペースすべてに存在する。
 - 変えないもの：ペルソナ、テナント共有のプレビュー、リダイレクトの許可リスト、PKCE、使い切りの code、`af_dev`。
 - 未確認：実機のデプロイでの通し操作。

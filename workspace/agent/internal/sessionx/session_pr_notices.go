@@ -53,6 +53,21 @@ type prNoticeHold struct {
 	pr            *branchpr.PR
 }
 
+// prHoldBefore orders holds by PR, then the strongest and newest holder first: the one a PR's
+// notice names.
+func prHoldBefore(a, b prNoticeHold) bool {
+	if sa, sb := prSubject(a.provider, a.key), prSubject(b.provider, b.key); sa != sb {
+		return sa < sb
+	}
+	if ra, rb := session.LinkRoleRank(a.link.Role), session.LinkRoleRank(b.link.Role); ra != rb {
+		return ra > rb
+	}
+	if a.link.At != b.link.At {
+		return a.link.At > b.link.At
+	}
+	return a.name < b.name
+}
+
 // prSubject is the watch subject of a PR link, as a session's own watch names it.
 func prSubject(provider, key string) watch.SubjectID {
 	return watch.SubjectID(provider + ":" + strings.ToLower(key))
@@ -68,19 +83,7 @@ func prSubject(provider, key string) watch.SubjectID {
 // states were. A link recorded open or draft is therefore not baselined, so a merge that
 // happened while the Agent was down is still told.
 func syncPRNotices(holds []prNoticeHold, now time.Time) {
-	sort.SliceStable(holds, func(i, j int) bool {
-		a, b := holds[i], holds[j]
-		if sa, sb := prSubject(a.provider, a.key), prSubject(b.provider, b.key); sa != sb {
-			return sa < sb
-		}
-		if ra, rb := session.LinkRoleRank(a.link.Role), session.LinkRoleRank(b.link.Role); ra != rb {
-			return ra > rb
-		}
-		if a.link.At != b.link.At {
-			return a.link.At > b.link.At
-		}
-		return a.name < b.name
-	})
+	sort.SliceStable(holds, func(i, j int) bool { return prHoldBefore(holds[i], holds[j]) })
 	var specs []watch.BuiltinSpec
 	var fed []prNoticeHold
 	for _, h := range holds {
@@ -108,11 +111,83 @@ func syncPRNotices(holds []prNoticeHold, now time.Time) {
 	e := prNoticesEngine()
 	e.SyncBuiltins(prNoticesPurpose, specs)
 	for _, h := range fed {
-		subject, pr := prSubject(h.provider, h.key), h.pr
-		e.ObserveBuiltin(subject, func(cur json.RawMessage) ([]watch.Event, json.RawMessage, bool) {
-			return watch.PRConditions(subject, pr, cur, now)
-		})
+		observePRRead(e, prSubject(h.provider, h.key), h.pr, now)
 	}
+}
+
+// prReads is, per watch subject, the newest PR answer fed to the engine's built-ins in this
+// process: see observePRRead.
+var prReads struct {
+	mu     sync.Mutex
+	e      *watch.Engine
+	at     map[watch.SubjectID]prRead
+	pruned time.Time
+}
+
+// prRead is the read time (branchpr.PR.ObservedAt) of the newest answer fed about a subject, and
+// when it was fed.
+type prRead struct{ at, fed time.Time }
+
+// prReadsKeep is how long a subject's newest read is remembered after it was last fed. Two answers
+// for one PR reorder within one poll or one cache refresh (minutes); a day only bounds the map.
+// Counted from the feed, not the read: an answer the cache holds through a long provider outage is
+// old, and must still order the reads that follow it.
+const prReadsKeep = 24 * time.Hour
+
+// prReadsLocked is e's map, begun afresh for another engine (a test's own). prReads.mu is held.
+func prReadsLocked(e *watch.Engine) map[watch.SubjectID]prRead {
+	if prReads.e != e || prReads.at == nil {
+		prReads.e, prReads.at, prReads.pruned = e, map[watch.SubjectID]prRead{}, time.Now()
+	}
+	return prReads.at
+}
+
+// prReadBehind reports whether an answer read at at is older than the newest one e took about
+// subject. An answer with no read time is never behind.
+func prReadBehind(e *watch.Engine, subject watch.SubjectID, at time.Time) bool {
+	prReads.mu.Lock()
+	defer prReads.mu.Unlock()
+	return !at.IsZero() && at.Before(prReadsLocked(e)[subject].at)
+}
+
+// observePRRead feeds pr, the cache's answer about subject, to e's built-ins, unless an answer
+// from a later read was fed already. Two list polls each look a PR up and then feed it, so the one
+// that looked up first can feed last, and the engine would take the older condition after the
+// newer one (a ready PR told for a head a push already replaced, an episode ended and restarted).
+// The link's own record cannot stop it: a poll judges staleness against the links it listed, which
+// a poll after it may have overtaken (session.PRReadStale). Both feeders of a subject's cursor,
+// the list poll and the PR feedback tick, go through here, under recordBranchPRsMu.
+//
+// Kept in memory, not in the subject's cursor: the read times carry the monotonic clock, so a
+// wall-clock step can neither hold every later read off as older nor let an older one through,
+// and a restart begins with a cache that holds no older answer. An answer with no read time (a PR
+// built outside the cache) is fed unordered and moves nothing.
+func observePRRead(e *watch.Engine, subject watch.SubjectID, pr *branchpr.PR, now time.Time) {
+	e.ObserveBuiltin(subject, func(cur json.RawMessage) ([]watch.Event, json.RawMessage, bool) {
+		var at time.Time
+		if pr != nil {
+			at = pr.ObservedAt
+		}
+		prReads.mu.Lock()
+		defer prReads.mu.Unlock()
+		reads := prReadsLocked(e)
+		if !at.IsZero() && at.Before(reads[subject].at) {
+			return nil, cur, false
+		}
+		events, next, ok := watch.PRConditions(subject, pr, cur, now)
+		if ok && !at.IsZero() {
+			reads[subject] = prRead{at: at, fed: time.Now()}
+			if time.Since(prReads.pruned) >= prReadsKeep {
+				for s, r := range reads {
+					if time.Since(r.fed) >= prReadsKeep {
+						delete(reads, s)
+					}
+				}
+				prReads.pruned = time.Now()
+			}
+		}
+		return events, next, ok
+	})
 }
 
 // notifyPRNotices puts the notifications of one PR notices subscription. It is safe to repeat:

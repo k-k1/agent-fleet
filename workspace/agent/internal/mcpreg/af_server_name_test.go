@@ -90,7 +90,7 @@ func TestBuiltinDefsCarryTheRotatedNameButKeepTheID(t *testing.T) {
 	rotated := RotateAFServerName()
 
 	var af ServerDef
-	for _, d := range builtinDefs(&secrets.Data{}) {
+	for _, d := range builtinDefs(&secrets.Data{}, nil) {
 		if d.ID == BuiltinAF {
 			af = d
 		}

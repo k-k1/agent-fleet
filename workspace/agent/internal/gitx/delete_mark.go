@@ -55,28 +55,38 @@ func markKey(p string) string {
 	}
 }
 
-// BeginDelete marks dir as being deleted. parent is its base clone when dir is a linked
-// worktree. It refuses (ok=false, with a message for the 409) when the same copy is already
-// being deleted, when dir's base clone is, or when dir is a base clone one of whose worktrees
-// is: those deletes must not overlap, because the base clone's worktree registry has to stay
-// consistent under LinkedWorktreeCount. Call it inside the deletion gate. end clears the mark
-// and is safe to call more than once.
+// BeginDelete marks dir as being deleted. parent is where git runs for its repository when dir
+// is a linked worktree: its base clone, or the common git directory of a repository with no
+// working copy of its own, so two worktrees of one repository meet on that directory's
+// identity. It refuses (ok=false, with a message for the 409) when the same copy is already
+// being deleted, when dir's base clone is (or a folder holding it), or when dir is, or holds, a
+// base clone one of whose worktrees is: those deletes must not overlap, because the base clone's
+// worktree registry has to stay consistent under LinkedWorktreeCount, and a folder deleted as a
+// plain copy can hold a common git directory. Call it inside the deletion gate. end clears the
+// mark and is safe to call more than once.
 func BeginDelete(dir, parent string, sessions ...string) (end func(), ok bool, why string) {
 	rawDir := filepath.Clean(dir)
+	// A worktree's own folder holds no registry; a base clone's may be a separate git directory.
+	parentKeys, dirKeys := registryKeys(parent), []string{markKey(dir)}
+	if parent == "" {
+		dirKeys = registryKeys(dir)
+	}
 	dir, parent = markKey(dir), markKeyOrEmpty(parent)
 	deleteMarks.mu.Lock()
 	defer deleteMarks.mu.Unlock()
 	if _, busy := deleteMarks.m[dir]; busy {
 		return nil, false, "this working copy is already being deleted"
 	}
-	if parent != "" {
-		if _, busy := deleteMarks.m[parent]; busy {
+	for _, k := range parentKeys {
+		if underMarkLocked(k) {
 			return nil, false, "the base clone of this worktree is being deleted"
 		}
 	}
 	for _, p := range deleteMarks.m {
-		if p == dir {
-			return nil, false, "a worktree of this working copy is being deleted; try again once it is gone"
+		for _, k := range dirKeys {
+			if p != "" && underPath(p, k) {
+				return nil, false, "a worktree of this working copy is being deleted; try again once it is gone"
+			}
 		}
 	}
 	deleteMarks.m[dir] = parent
@@ -92,6 +102,25 @@ func BeginDelete(dir, parent string, sessions ...string) (end func(), ok bool, w
 			deleteMarks.mu.Unlock()
 		})
 	}, true, ""
+}
+
+// registryKeys are the identities of the worktree registry p stands for, as marks are compared by
+// them: p itself, and, when p is a --separate-git-dir working copy (its .git a gitfile naming a git
+// directory that is no linked worktree's), that git directory too. A delete of one of that
+// repository's worktrees keys its mark by the git directory (HandleDeleteRepo), while a recreate
+// finds the repository by folder name, at the working copy. Read from the files alone: no git runs
+// under the gates.
+func registryKeys(p string) []string {
+	if p == "" {
+		return nil
+	}
+	keys := []string{markKey(p)}
+	if _, _, linked := linkedGitDirs(p); !linked {
+		if gd, ok := gitfileDir(p); ok {
+			keys = append(keys, markKey(gd))
+		}
+	}
+	return keys
 }
 
 func markKeyOrEmpty(p string) string {
@@ -160,23 +189,23 @@ func ErrCodeDeleteInProgress() string { return errCodeDeleteInProgress }
 // base clone is being deleted, or another worktree of that base clone is, in which case the two
 // would run `git worktree prune` / `add` against one registry at once.
 func DeleteTouches(dir, parent string) bool {
-	dir, parent = markKey(dir), markKeyOrEmpty(parent)
+	keys := registryKeys(parent)
+	dir = markKey(dir)
 	deleteMarks.mu.Lock()
 	defer deleteMarks.mu.Unlock()
 	// Inside a copy being deleted: a base clone reached through a symlink into the delete's target
 	// would lose its registry under a worktree created now.
-	if underMarkLocked(dir) || (parent != "" && underMarkLocked(parent)) {
+	if underMarkLocked(dir) {
 		return true
 	}
-	if parent == "" {
-		return false
-	}
-	if _, busy := deleteMarks.m[parent]; busy {
-		return true
-	}
-	for _, p := range deleteMarks.m {
-		if p == parent {
+	for _, k := range keys {
+		if underMarkLocked(k) {
 			return true
+		}
+		for _, p := range deleteMarks.m {
+			if p == k {
+				return true
+			}
 		}
 	}
 	return false

@@ -41,6 +41,20 @@ if [ "$(basename "$0")" = teardown.sh ] && [ "${STUB_REPLACE_ON_PLAN:-0}" = 1 ] 
 if [ "$(basename "$0")" = teardown.sh ] && [ "${STUB_UPDATE_ON_PLAN:-0}" = 1 ] && [[ " $* " != *" --yes "* ]]; then date +%s%N > "$STUB_STATE/stackupd"; fi
 # STUB_LC_FAIL=1: pause.sh and teardown.sh stop part way (a lost session, a failed wait).
 case "$(basename "$0")" in pause.sh|teardown.sh) [ "${STUB_LC_FAIL:-0}" != 1 ] || exit 7 ;; esac
+# STUB_LC_FAIL_YES=1: the same, only for the run that deletes (the plan before it is fine).
+case "$(basename "$0")" in pause.sh|teardown.sh) [[ " $* " != *" --yes "* ]] || [ "${STUB_LC_FAIL_YES:-0}" != 1 ] || exit 7 ;; esac
+# STUB_PLAN_PENDING=1: the plan says what the real one says when the record holds a release that
+# was chosen for this very deployment and did not finish.
+if [ "$(basename "$0")" = teardown.sh ] && [ "${STUB_PLAN_PENDING:-0}" = 1 ] && [[ " $* " != *" --yes "* ]]; then
+  echo "    nat eip        : 203.0.113.9 (eipalloc-KEPT) is released after the network stack: the release chosen on the earlier run is carried on"
+fi
+# standup.sh: what it is actually given for 00-network (the parameter directory it reads).
+if [ "$(basename "$0")" = standup.sh ]; then
+  a="$*"; d="${a#*--params-dir }"; d="${d%% *}"
+  echo "standup-nat=$(sed -n 's/^NatEipAllocationId=//p' "$d/params/00-network" 2>/dev/null | tail -1)" >> "$STUB_LOG"
+fi
+# The flags this teardown.sh understands are named here, as the real one's usage does: the installer
+# looks for them before passing one. (--keep-nat-eip --release-nat-eip)
 # STUB_UPDATE_FAIL=1: update.sh moves the ingress stack's ImageTag, then fails on a later stack.
 if [ "$(basename "$0")" = update.sh ]; then
   echo "$VERSION" > "$STUB_STATE/stack"
@@ -77,7 +91,8 @@ EOF
   done
   # The real template: the installer reads the fixed ECR repository names from it.
   mkdir -p "$b/cfn"; cp "$ROOT/deploy/aws/ecs/cfn/20-platform.yaml" "$b/cfn/"
-  mkdir -p "$b/../ec2-single"; cp "$ROOT/deploy/aws/ec2-single/cfn.yaml" "$ROOT/deploy/aws/ec2-single/stack-policy.json" "$b/../ec2-single/"
+  mkdir -p "$b/../ec2-single"; cp "$ROOT/deploy/aws/ec2-single/cfn.yaml" "$ROOT/deploy/aws/ec2-single/stack-policy.json" \
+        "$ROOT/deploy/aws/ec2-single/lib.sh" "$ROOT/deploy/aws/ec2-single/pause.sh" "$ROOT/deploy/aws/ec2-single/teardown.sh" "$b/../ec2-single/"
   # The compose update.sh the ec2-single upgrade runs on the instance: it records its run and
   # moves VERSION in .env and the running Control Plane. STUB_UPD_DRY_RC=3: the release changes
   # a compose file (a diff between the releases) and this host's Caddyfile differs (a diff that
@@ -125,18 +140,24 @@ case "$args" in
   *"configure get cli_history"*) [ "${STUB_CLI_HISTORY:-0}" = 1 ] && echo enabled; exit 0 ;;
   *"configure get region"*) [ -z "${STUB_PROFILE_REGION:-}" ] || echo "$STUB_PROFILE_REGION"; exit 0 ;;
   *"configure set"*) exit 0 ;;
+  *"get-caller-identity --query Account"*) echo 123456789012 ;;
   *"sts get-caller-identity"*) echo "cfg=${AWS_CONFIG_FILE:-} creds=${AWS_SHARED_CREDENTIALS_FILE:-}" >> "$STUB_LOG"
     printf '123456789012\tarn:aws:sts::123456789012:assumed-role/x/y\n' ;;
   # ec2-single, stack afs: it exists when $STUB_STATE/ec2 holds its status. The instance's data
   # volume is $STUB_STATE/srv, its Control Plane's image tag $STUB_STATE/cp-tag, its /healthz on
   # the host $STUB_STATE/cp-health and the public one (AF_HEALTH_URL) $STUB_STATE/public-health:
   # STUB_PUBLIC_DOWN=1 keeps the public one down (the proxy does not start).
-  *"cloudformation describe-stacks --stack-name afs "*)
+  *"cloudformation describe-stacks --stack-name afs "*|*"cloudformation describe-stacks --stack-name arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/"*)
     [ -s "$STUB_STATE/ec2" ] || { echo "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id afs does not exist" >&2; exit 254; }
     case "$args" in
-      *StackStatus*) cat "$STUB_STATE/ec2" ;;
+      # STUB_NOT_EC2=1: the stack has none of this template's parameters (an ECS stack).
+      *"Parameters[].ParameterKey"*) if [ "${STUB_NOT_EC2:-0}" = 1 ]; then printf 'ImageTag\tFqdn\n'; else printf 'Persistence\tDataVolumeSizeGb\tLatestUbuntuAmi\tSsmPrefix\tFqdn\n'; fi ;;
+      *StackStatus*) [ ! -e "$STUB_STATE/throttle" ] || { echo "An error occurred (Throttling) when calling the DescribeStacks operation: Rate exceeded" >&2; exit 254; }
+        case "$args" in *StackId*) printf '%s\tarn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/e1\tNone\n' "$(cat "$STUB_STATE/ec2")" ;; *) cat "$STUB_STATE/ec2" ;; esac ;;
       *StackId*) echo "arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/e1" ;;
       *"'Fqdn'"*) echo afs.example.test ;;
+      *"'Persistence'"*) echo "${STUB_PERSISTENCE:-retain}" ;;
+      *"'SsmPrefix'"*) echo "${STUB_SSM_PREFIX-/agent-fleet/afs}" ;;
       *"'DataSnapshotId'"*) cat "$STUB_STATE/snap" 2>/dev/null || true ;;
       *"'ClientSecretName'"*) sed -n 's/.*"ParameterKey":"ClientSecretName","ParameterValue":"\([^"]*\)".*/\1/p' "$STUB_STATE/ec2-params.json" ;;
     esac ;;
@@ -166,12 +187,65 @@ case "$args" in
     [ "${STUB_CREATE_LOST:-0}" != 1 ] || { echo "Read timeout on endpoint URL" >&2; exit 255; }
     echo "arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/e1" ;;
   *"cloudformation wait stack-create-complete --stack-name afs"*) ;;
-  *"cloudformation describe-stack-resource --stack-name afs "*) echo i-0abc ;;
+  # The ec2-single lifecycle: the instance's state is $STUB_STATE/inst-state (running by default),
+  # the stack goes when it is deleted, and every call that changes something is in the log.
+  *"cloudformation delete-stack --stack-name arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/"*)
+    # STUB_DELETE_DENIED=1: the call is refused (a permission, a termination protection).
+    # STUB_DELETE_THROTTLE=1: and the reads that follow it fail too.
+    [ "${STUB_DELETE_THROTTLE:-0}" != 1 ] || : > "$STUB_STATE/throttle"
+    if [ "${STUB_DELETE_DENIED:-0}" = 1 ] || [ "${STUB_DELETE_THROTTLE:-0}" = 1 ]; then echo "An error occurred (AccessDenied) when calling the DeleteStack operation: denied" >&2; exit 254; fi
+    rm -f "$STUB_STATE/ec2" ;;
+  *"cloudformation wait stack-delete-complete --stack-name arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/"*) ;;
+  # STUB_VOL_ATT: instance IDs the volume is attached to; STUB_VOL_STATE: its state (available).
+  *"describe-volumes --volume-ids vol-0data"*"Attachments[].InstanceId"*) [ ! -e "$STUB_STATE/vol-gone" ] || exit 254; printf '%s\n' "${STUB_VOL_ATT:-}" ;;
+  *"describe-volumes --volume-ids vol-0data"*"Volumes[0].State"*) echo "${STUB_VOL_STATE:-available}" ;;
+  *"ec2 describe-volumes --volume-ids vol-0data"*)
+    if [ -e "$STUB_STATE/vol-gone" ]; then echo "An error occurred (InvalidVolume.NotFound) when calling the DescribeVolumes operation: The volume 'vol-0data' does not exist." >&2; exit 254; fi
+    # STUB_VOL_WARN=1: the call succeeds and also writes a warning to stderr.
+    [ "${STUB_VOL_WARN:-0}" != 1 ] || echo "warning: something on stderr" >&2
+    echo vol-0data ;;
+  *"ec2 describe-instances --instance-ids i-0abc"*) cat "$STUB_STATE/inst-state" 2>/dev/null || echo running ;;
+  *"ec2 stop-instances"*) echo stopped > "$STUB_STATE/inst-state" ;;
+  *"ec2 start-instances"*) echo running > "$STUB_STATE/inst-state"; [ "${STUB_NO_START_HEALTH:-0}" = 1 ] || echo ok > "$STUB_STATE/public-health" ;;
+  *"ec2 wait instance-stopped"*|*"ec2 wait instance-running"*|*"ec2 wait snapshot-completed"*) ;;
+  *"ec2 create-snapshot"*) echo snap-0final ;;
+  # STUB_SNAP_STATE: pending | error | completed (default); STUB_SNAP_VOL: the volume it says it is of.
+  # STUB_SNAP_LOST_AFTER=N: from the N+1th read on the snapshot is gone (a cleanup job deleted it).
+  *"ec2 describe-snapshots --snapshot-ids snap-0final"*)
+    if [ -n "${STUB_SNAP_LOST_AFTER:-}" ]; then
+      n="$(cat "$STUB_STATE/snap-reads" 2>/dev/null || echo 0)"; echo $((n+1)) > "$STUB_STATE/snap-reads"
+      if [ "$n" -ge "$STUB_SNAP_LOST_AFTER" ]; then echo "An error occurred (InvalidSnapshot.NotFound) when calling the DescribeSnapshots operation: gone" >&2; exit 254; fi
+    fi
+    printf '%s\t%s\t123456789012\n' "${STUB_SNAP_STATE:-completed}" "${STUB_SNAP_VOL:-vol-0data}" ;;
+  *"ec2 delete-volume"*) ;;
+  *"ssm send-command"*"agent-fleet compose-stop"*) echo cmd-stop ;;
+  *"ssm send-command"*"agent-fleet compose-start"*) echo ok > "$STUB_STATE/public-health"; echo cmd-start ;;
+  *"ssm get-command-invocation --command-id cmd-stop"*|*"ssm get-command-invocation --command-id cmd-start"*) printf 'Success\t0\n' ;;
+  *"ssm get-parameters-by-path"*)
+    # STUB_SSM_PAGES=2: the CLI prints one line per page, as it does.
+    i=0; for f in "$STUB_STATE"/ssm_agent-fleet_afs_*; do [ -e "$f" ] || continue; n="${f##*/ssm_agent-fleet_afs_}"
+      if [ "${STUB_SSM_PAGES:-1}" = 2 ] && [ "$i" = 1 ]; then echo; fi
+      printf '/agent-fleet/afs/%s\t' "$n"; i=$((i+1)); done; echo ;;
+  *"ssm delete-parameters --names"*)
+    n="${args#*--names }"; for x in $n; do rm -f "$STUB_STATE/ssm${x//\//_}"; done ;;
+  *"cloudformation describe-stack-resource --stack-name afs "*|*"cloudformation describe-stack-resource --stack-name arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/"*)
+    case "$args" in *"--logical-resource-id DataVolume"*) echo vol-0data ;; *) echo i-0abc ;; esac ;;
   *"route53 get-hosted-zone"*) if [ "${STUB_ZONE_PRIVATE:-0}" = 1 ]; then printf 'example.test.\tTrue\n'; else printf 'example.test.\tFalse\n'; fi ;;
   # STUB_RECORD: the first record at or after the FQDN, as name<TAB>type.
   *"route53 list-resource-record-sets"*) printf '%s\n' "${STUB_RECORD:-zz.example.test.	A}" ;;
   *"ec2 describe-snapshots"*) echo "${STUB_SNAP_SIZE:-8}" ;;
-  *"ssm describe-instance-information"*) echo "${STUB_PING:-Online}" ;;
+  # STUB_EIP: the address a rebuild record names: free (default), used (associated), gone (released),
+  # denied (the lookup is refused).
+  *"ec2 describe-addresses --allocation-ids"*)
+    case "${STUB_EIP:-free}" in
+      gone) echo "An error occurred (InvalidAllocationID.NotFound) when calling the DescribeAddresses operation: The allocation ID 'x' does not exist" >&2; exit 254 ;;
+      denied) echo "An error occurred (UnauthorizedOperation) when calling the DescribeAddresses operation: You are not authorized to perform this operation." >&2; exit 254 ;;
+      used) printf '203.0.113.9\teipassoc-1\n' ;;
+      *) printf '203.0.113.9\tNone\n' ;;
+    esac ;;
+  *"ssm describe-instance-information"*)
+    [ "${STUB_PING_ERR:-0}" != 1 ] || { echo "An error occurred (AccessDeniedException) when calling the DescribeInstanceInformation operation: denied" >&2; exit 254; }
+    echo "${STUB_PING:-Online}" ;;
   # Run Command runs the helper here, its host paths moved under $STUB_STATE.
   *"ssm send-command"*)
     p="${args#*file://}"; p="${p%% *}"; cp "$p" "$STUB_STATE/last-cmd.json"
@@ -192,9 +266,17 @@ case "$args" in
     esac ;;
   *"cloudformation describe-stacks"*)
     [ -z "${STUB_CFN_ERROR:-}" ] || { echo "$STUB_CFN_ERROR" >&2; exit 254; }
+    # STUB_NETWORK_ERR: reading afb-network, and only that stack, fails with this text.
+    [[ "$args" != *"--stack-name afb-network "* ]] || [ -z "${STUB_NETWORK_ERR:-}" ] || { echo "$STUB_NETWORK_ERR" >&2; exit 254; }
     [[ "$args" != *"--stack-name afb-platform "* ]] || [ -z "${STUB_PLATFORM_ERROR:-}" ] || { echo "$STUB_PLATFORM_ERROR" >&2; exit 254; }
     # STUB_PLATFORM_BUILT=1: afb-platform is built (and STUB_PLATFORM_IMPORTERS import it).
     [[ "$args" != *"--stack-name afb-platform "* ]] || [ "${STUB_PLATFORM_BUILT:-0}" != 1 ] || { echo CREATE_COMPLETE; exit 0; }
+    # STUB_NETWORK_BUILT=1: afb-network exists (a build that was cut off after its first stack).
+    # Its NatEipAllocationId parameter is STUB_NETWORK_EIP (None: the stack allocated its own).
+    if [[ "$args" == *"--stack-name afb-network "* ]] && [ "${STUB_NETWORK_BUILT:-0}" = 1 ]; then
+      case "$args" in *"NatEipAllocationId"*) echo "${STUB_NETWORK_EIP:-None}" ;; *) echo CREATE_COMPLETE ;; esac
+      exit 0
+    fi
     case "$args" in *"--stack-name afb-ingress "*|*"--stack-name af-ecs-ingress "*|*"--stack-name afi-ingress "*) ;;
       *) echo "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id x does not exist" >&2; exit 254 ;; esac
     if [ ! -s "$STUB_STATE/stack" ]; then
@@ -447,6 +529,117 @@ rm -rf "$PDIR"
 rc=0; run ssmdenied "${ANSWERS[@]}" STUB_SSM_ERROR="An error occurred (AccessDeniedException) when calling the GetParameter operation" || rc=$?
 { [ "$rc" = 1 ] && grep -q "cannot read SSM /af-cp/cookie-secret" "$W/out.ssmdenied"; } || fail "a refused SSM read was taken for an absent parameter"
 hasnt "ssm put-parameter"
+
+echo "== 3g: a rebuild takes the NAT Elastic IP the teardown kept =="
+# The answers directory is what a rebuild continues from, and it names no address: 00-network would
+# allocate one more. The rebuild record (capture-env.sh's, completed by teardown.sh) names the kept one.
+# 3b left another client secret in SSM; this block is about the address, so the given one replaces it.
+NATANS=("${ANSWERS[@]}" AF_INSTALL_REPLACE_SECRET=1)
+NATREC="$REC/params/00-network"; mkdir -p "$REC/params"
+cp "$NATREC" "$W/00-network.saved" 2>/dev/null || : > "$W/00-network.saved"
+nat_in_answers() { sed -n 's/^NatEipAllocationId=//p' "$PDIR/params/00-network" | tail -1; }
+rm -rf "$PDIR"; echo "NatEipAllocationId=eipalloc-KEPT" > "$NATREC"
+run nat1 "${NATANS[@]}" || { cat "$W/out.nat1"; fail "a rebuild with a kept address failed"; }
+[ "$(nat_in_answers)" = eipalloc-KEPT ] || fail "the kept address was not handed to 00-network: '$(nat_in_answers)'"
+has "ec2 describe-addresses --allocation-ids eipalloc-KEPT"
+grep -q "reusing the NAT Elastic IP 203.0.113.9 (eipalloc-KEPT)" "$W/out.nat1" || fail "the reuse was not said"
+hasx "standup-nat=eipalloc-KEPT"   # what standup.sh reads, not only what the installer wrote
+has "standup.sh VERSION= stdin=redirected --profile agent-fleet-cloudshell --region ap-northeast-3 --stack afb-ingress --params-dir $PDIR"
+# The building call (--yes) is given the same value as the plan.
+# A build's record is of a new deployment: a release chosen for an earlier teardown is not carried into it.
+printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipalloc-KEPT\n' >> "$REC/env"
+run nat1y "${NATANS[@]}" AF_INSTALL_YES=1 || { cat "$W/out.nat1y"; fail "the build with a kept address failed"; }
+has "--image-tag $VER --yes"
+[ "$(grep -c '^standup-nat=eipalloc-KEPT$' "$LOG")" = 2 ] || fail "the plan and the building call did not both get the kept address"
+! grep -q '^AF_NAT_EIP_' "$REC/env" || fail "a build's record inherited a pending release"
+rm -f "$STATE/stack"; echo "NatEipAllocationId=eipalloc-KEPT" > "$NATREC"   # the build recorded itself over it
+# Run again: the same, and nothing else is rewritten.
+run nat2 "${NATANS[@]}" || fail "the re-run failed"
+[ "$(nat_in_answers)" = eipalloc-KEPT ] || fail "the re-run lost the kept address"
+# Released since (by hand, or by another teardown): a new address, said so, and no stale id left
+# behind for CloudFormation to refuse.
+run nat3 "${NATANS[@]}" STUB_EIP=gone || { cat "$W/out.nat3"; fail "a rebuild whose kept address was released failed"; }
+[ -z "$(nat_in_answers)" ] || fail "a released address stayed in the answers: '$(nat_in_answers)'"
+hasx "standup-nat="
+grep -q "has been released: 00-network allocates a new address" "$W/out.nat3" || fail "the released address was not said"
+has "standup.sh"
+# Attached elsewhere: not ours to take.
+run nat4 "${NATANS[@]}" || fail "the re-apply failed"
+[ "$(nat_in_answers)" = eipalloc-KEPT ] || fail "the address came back from the record was not applied"
+run nat5 "${NATANS[@]}" STUB_EIP=used || { cat "$W/out.nat5"; fail "a rebuild whose kept address is in use failed"; }
+[ -z "$(nat_in_answers)" ] || fail "an address in use was handed to 00-network"
+grep -q "is in use (eipassoc-1): 00-network allocates a new address" "$W/out.nat5" || fail "the address in use was not said"
+# A lookup that is refused is not 'released': the run stops before anything is written to SSM.
+run nat4 "${NATANS[@]}" || fail "the re-apply failed"
+rm -f "$STATE"/ssm_af-cp_master-key
+rc=0; run nat6 "${NATANS[@]}" STUB_EIP=denied || rc=$?
+{ [ "$rc" = 1 ] && grep -q "cannot read the NAT Elastic IP eipalloc-KEPT" "$W/out.nat6"; } || { cat "$W/out.nat6"; fail "a refused lookup was taken for a released address ($rc)"; }
+hasnt "standup.sh"; hasnt "ssm put-parameter"
+[ "$(nat_in_answers)" = eipalloc-KEPT ] || fail "a refused lookup changed the answers"
+# A record that names none (released at the teardown, or never kept): a new address, said so.
+echo "NatEipAllocationId=" > "$NATREC"
+run nat7 "${NATANS[@]}" || fail "a record without an address failed"
+[ -z "$(nat_in_answers)" ] || fail "an empty record left an address in the answers"
+grep -q "no rebuild record names a NAT Elastic IP" "$W/out.nat7" || fail "the absence was not said"
+hasnt "describe-addresses"
+rm -f "$NATREC"
+run nat8 "${NATANS[@]}" || fail "a rebuild without a record failed"
+grep -q "no rebuild record names a NAT Elastic IP" "$W/out.nat8" || fail "the missing record was not said"
+# An address the operator wrote into the answers is theirs: not looked up, not replaced.
+echo "NatEipAllocationId=eipalloc-MINE" > "$NATREC"
+sed -i 's/^NatEipAllocationId=.*/NatEipAllocationId=eipalloc-MINE/' "$PDIR/params/00-network"
+grep -q '^NatEipAllocationId=eipalloc-MINE' "$PDIR/params/00-network" || printf 'NatEipAllocationId=eipalloc-MINE\n' >> "$PDIR/params/00-network"
+run nat9 "${NATANS[@]}" || fail "answers with an address of their own failed"
+[ "$(nat_in_answers)" = eipalloc-MINE ] || fail "the operator's address was replaced"
+hasnt "describe-addresses"
+# A network stack that exists: changing the address on it would replace the NAT gateway.
+echo "NatEipAllocationId=eipalloc-KEPT" > "$NATREC"; sed -i '/^NatEipAllocationId=/d' "$PDIR/params/00-network"
+run nat10 "${NATANS[@]}" STUB_NETWORK_BUILT=1 || { cat "$W/out.nat10"; fail "a build with a live network stack failed"; }
+[ -z "$(nat_in_answers)" ] || fail "an address was handed to a network stack that exists"
+hasnt "describe-addresses"
+# What the live stack was built with is what standup.sh is given again (an empty value on a stack
+# built with an address replaces its NAT gateway), whatever the record says.
+run nat10b "${NATANS[@]}" STUB_NETWORK_BUILT=1 STUB_NETWORK_EIP=eipalloc-LIVE || { cat "$W/out.nat10b"; fail "a build with a live network stack with an address failed"; }
+[ "$(nat_in_answers)" = eipalloc-LIVE ] || fail "the live stack's address was not kept: '$(nat_in_answers)'"
+hasx "standup-nat=eipalloc-LIVE"
+# A stack that cannot be read is not "no stack": nothing is changed and nothing reaches SSM.
+rm -f "$STATE"/ssm_af-cp_master-key
+rc=0; run nat10c "${NATANS[@]}" STUB_NETWORK_ERR="An error occurred (Throttling) when calling the DescribeStacks operation: Rate exceeded" || rc=$?
+{ [ "$rc" = 1 ] && grep -q "cannot read stack afb-network" "$W/out.nat10c"; } || { cat "$W/out.nat10c"; fail "a failed read of the network stack went on ($rc)"; }
+hasnt "standup.sh"; hasnt "ssm put-parameter"
+[ "$(nat_in_answers)" = eipalloc-LIVE ] || fail "a failed stack read changed the answers"
+# The stack is gone again (the answers hold only ids this script wrote): the record decides again.
+echo "NatEipAllocationId=eipalloc-NEWER" > "$NATREC"
+run nat10d "${NATANS[@]}" || fail "the rebuild after a gone network stack failed"
+[ "$(nat_in_answers)" = eipalloc-NEWER ] || fail "an id this script wrote earlier was not replaced from the record: '$(nat_in_answers)'"
+sed -i '/^NatEipAllocationId=/d' "$PDIR/params/00-network"
+# An id this script wrote once and the operator put back by hand later is the operator's.
+echo "NatEipAllocationId=eipalloc-KEPT" > "$NATREC"; sed -i '/^NatEipAllocationId=/d' "$PDIR/params/00-network"
+run nat12a "${NATANS[@]}" || fail "the first apply failed"
+echo "NatEipAllocationId=eipalloc-OTHER" > "$NATREC"
+run nat12b "${NATANS[@]}" || fail "the second apply failed"
+[ "$(nat_in_answers)" = eipalloc-OTHER ] || fail "the record's newer address was not applied"
+sed -i 's/^NatEipAllocationId=.*/NatEipAllocationId=eipalloc-KEPT/' "$PDIR/params/00-network"
+echo "NatEipAllocationId=" > "$NATREC"
+run nat12c "${NATANS[@]}" || fail "answers with an address restored by hand failed"
+[ "$(nat_in_answers)" = eipalloc-KEPT ] || fail "an address the operator put back by hand was overwritten"
+sed -i '/^NatEipAllocationId=/d' "$PDIR/params/00-network"; rm -f "$PDIR/.nat-eip-from-record"
+# A marker that cannot be written stops the run before SSM and leaves the answers as they were.
+echo "NatEipAllocationId=eipalloc-KEPT" > "$NATREC"; sed -i '/^NatEipAllocationId=/d' "$PDIR/params/00-network"
+run nat12d "${NATANS[@]}" || fail "the apply before the marker test failed"
+echo "NatEipAllocationId=eipalloc-OTHER" > "$NATREC"
+mkdir "$PDIR/.nat-eip-from-record.new"; rc=0
+run nat12e "${NATANS[@]}" || rc=$?
+rmdir "$PDIR/.nat-eip-from-record.new"
+{ [ "$rc" != 0 ] && grep -q "cannot write" "$W/out.nat12e"; } || fail "a marker that could not be written went on ($rc)"
+hasnt "standup.sh"
+[ "$(nat_in_answers)" = eipalloc-KEPT ] || fail "the answers changed although the marker could not be written"
+sed -i '/^NatEipAllocationId=/d' "$PDIR/params/00-network"; rm -f "$PDIR/.nat-eip-from-record"
+# A parameter directory the operator brought is not touched.
+run nat11 "${NATANS[@]}" AF_INSTALL_PARAMS_DIR="$PDIR" || { cat "$W/out.nat11"; fail "a run with a parameter directory failed"; }
+[ -z "$(nat_in_answers)" ] || fail "the operator's parameter directory was edited"
+hasnt "describe-addresses"
+cp "$W/00-network.saved" "$NATREC"
 
 echo "== 4: a pool, and an OIDC provider =="
 run pool AF_INSTALL_STACK_PREFIX=afp AF_INSTALL_FQDN=af2.other.test AF_INSTALL_ADMIN=a@example.test \
@@ -726,6 +919,10 @@ while time.time() < deadline:
             # The prompt is printed before `read -s` switches the echo off: typing at once would be echoed.
             time.sleep(0.2)
             os.write(fd, answers.pop(0).encode() + b"\n"); pending = b""
+if time.time() >= deadline:
+    os.kill(pid, 9); os.waitpid(pid, 0)
+    sys.stdout.buffer.write(out + b"\n[pty.py: timed out waiting for the child]\n")
+    sys.exit(124)
 _, status = os.waitpid(pid, 0)
 sys.stdout.buffer.write(out)
 sys.exit(os.waitstatus_to_exitcode(status))
@@ -1017,9 +1214,16 @@ for bad in "bogus" "pause --purge-secrets" "resume --yes" "teardown --fast" "pau
   [ "$rc" = 2 ] || fail "'$bad' was not refused with exit 2 ($rc)"
   [ ! -s "$LOG" ] || fail "'$bad' reached AWS"
 done
-rc=0; runc lcec2 AF_INSTALL_TARGET=ec2-single AF_INSTALL_STACK_PREFIX=afs -- pause --yes || rc=$?
-[ "$rc" = 2 ] || fail "pause on ec2-single was not refused ($rc)"
-grep -q "ecs deployment only" "$W/out.lcec2" || fail "ec2-single refusal does not say why"
+# The flags of the other kind of deployment are refused before AWS is reached.
+for bad in "pause --fast" "teardown --keep-nat-eip"; do
+  : > "$LOG"; rc=0
+  # shellcheck disable=SC2086 # the words are the arguments
+  runc lcec2 AF_INSTALL_TARGET=ec2-single AF_INSTALL_STACK_PREFIX=afs -- $bad || rc=$?
+  [ "$rc" = 2 ] || fail "'$bad' on ec2-single was not refused ($rc)"
+  grep -q "are for an ecs deployment" "$W/out.lcec2" || fail "ec2-single refusal does not say why"
+done
+rc=0; runc lcecs2 AF_INSTALL_STACK_PREFIX=afb -- teardown --no-snapshot || rc=$?
+{ [ "$rc" = 2 ] && grep -q "is for an ec2-single deployment" "$W/out.lcecs2"; } || fail "--no-snapshot on an ecs deployment was not refused ($rc)"
 # --help is answered before anything else.
 runc lchelp -- teardown --help || fail "--help failed"
 grep -q "usage: install-ecs.sh" "$W/out.lchelp" || fail "--help printed no usage"
@@ -1075,14 +1279,42 @@ has "teardown.sh VERSION= stdin=devnull $LC_ARGS"   # the plan is shown before t
 grep -q "Type the FQDN" "$W/out.lctty1" || fail "the FQDN was not asked for"
 [ ! -e "$MARK" ] || fail "a refused teardown left its mark"
 runc lctty2 "${LC_ENV[@]}" AF_TTY="$W/tty-right" -- teardown --yes || { cat "$W/out.lctty2"; fail "the right FQDN did not go on"; }
-has "teardown.sh VERSION= stdin=devnull $LC_ARGS --yes"
+# The NAT Elastic IP question follows the FQDN. AF_TTY is a plain file here, which every read opens
+# from its start: the answer is the FQDN again, which is not an "n", so it keeps (the default).
+grep -q "Keep the NAT gateway's Elastic IP" "$W/out.lctty2" || fail "the NAT Elastic IP was not asked about"
+has "teardown.sh VERSION= stdin=devnull $LC_ARGS --keep-nat-eip --yes"
 # A pause is not irreversible: no question.
 runc lctty3 "${LC_ENV[@]}" AF_TTY="$W/tty-wrong" -- pause --yes || fail "pause asked for the FQDN"
 has "pause.sh VERSION= stdin=devnull $LC_ARGS --yes"
 # The terminal alone (no answers) asks the usual region and prefix questions first.
-printf '\nafb\naf.example.test\n' > "$W/tty-asked"
+printf '\nafb\naf.example.test\n\n' > "$W/tty-asked"
 runc lctty4 AF_TTY="$W/tty-asked" -- teardown --yes || { cat "$W/out.lctty4"; fail "teardown on a terminal without answers failed"; }
+has "teardown.sh VERSION= stdin=devnull $LC_ARGS --keep-nat-eip --yes"
+# The NAT Elastic IP: "n" releases it, the flags decide without asking, and both at once are refused.
+runc lcnat2 "${LC_ENV[@]}" AF_TTY="$W/tty-right" -- teardown --yes --release-nat-eip || { cat "$W/out.lcnat2"; fail "teardown --release-nat-eip failed"; }
+has "teardown.sh VERSION= stdin=devnull $LC_ARGS --release-nat-eip --yes"
+! grep -q "Keep the NAT gateway's Elastic IP" "$W/out.lcnat2" || fail "a flag was asked about again"
+runc lcnat3 "${LC_ENV[@]}" -- teardown --yes --keep-nat-eip || fail "teardown --keep-nat-eip failed"
+has "teardown.sh VERSION= stdin=devnull $LC_ARGS --keep-nat-eip --yes"
+rc=0; runc lcnat4 "${LC_ENV[@]}" -- teardown --yes --keep-nat-eip --release-nat-eip || rc=$?
+[ "$rc" = 2 ] || fail "both NAT Elastic IP flags were accepted ($rc)"
+hasnt "teardown.sh"
+# A bundle from before the choice has a teardown.sh that stops on a flag it does not know: the
+# flags are not passed (keeping is what it always did), and a release is refused before anything changes.
+BUNDLE_TD="$W/home/agent-fleet-ecs/agent-fleet-$VER/aws/ecs/teardown.sh"
+cp "$BUNDLE_TD" "$W/teardown.stub.saved"
+sed -i -e '/--release-nat-eip/d' -e '2i case " $* " in *" --keep-nat"*|*" --release-"*) exit 64 ;; esac' "$BUNDLE_TD"
+runc lcold1 "${LC_ENV[@]}" AF_TTY="$W/tty-right" -- teardown --yes || { cat "$W/out.lcold1"; fail "an old bundle's teardown failed"; }
 has "teardown.sh VERSION= stdin=devnull $LC_ARGS --yes"
+! grep -q "Keep the NAT gateway's Elastic IP" "$W/out.lcold1" || fail "an old bundle was asked about the address"
+runc lcold2 "${LC_ENV[@]}" -- teardown --yes --keep-nat-eip || { cat "$W/out.lcold2"; fail "--keep-nat-eip failed on an old bundle"; }
+hasnt "--keep-nat-eip"
+rc=0; runc lcold3 "${LC_ENV[@]}" -- teardown --yes --release-nat-eip || rc=$?
+{ [ "$rc" = 2 ] && grep -q "cannot release the NAT Elastic IP" "$W/out.lcold3"; } || fail "a release on an old bundle was not refused ($rc)"
+hasnt "teardown.sh"; hasnt "capture-env.sh"
+cp "$W/teardown.stub.saved" "$BUNDLE_TD"
+rc=0; runc lcnat5 "${LC_ENV[@]}" -- pause --release-nat-eip || rc=$?
+[ "$rc" = 2 ] || fail "pause took a teardown flag ($rc)"
 # A build's AF_INSTALL_YES left in the environment is not an answer: the questions are asked, and
 # a pause is not aimed at the default stack unasked. On a real terminal, through curl | bash.
 cat > "$W/pty-lc.sh" <<'SH'
@@ -1104,15 +1336,49 @@ python3 -I "$W/pty.py" "wrong.example.test" \
 [ "$rc" = 1 ] || { cat "$W/out.lcpty2"; fail "a wrong FQDN on a terminal did not stop the teardown ($rc)"; }
 hasnt "--yes"
 : > "$LOG"
-python3 -I "$W/pty.py" "af.example.test" \
+python3 -I "$W/pty.py" "af.example.test|" \
   env -i "${run_env[@]}" STUB_STATE="$STATE" AF_TTY=/dev/tty "${LC_ENV[@]}" bash "$W/pty-lc.sh" "$INSTALL" teardown --yes > "$W/out.lcpty3" 2>&1 \
   || { cat "$W/out.lcpty3"; fail "the right FQDN on a terminal did not go on"; }
 hasx "teardown.sh VERSION= stdin=devnull $LC_ARGS"          # the plan, with its own stdin
-hasx "teardown.sh VERSION= stdin=devnull $LC_ARGS --yes"    # the deletion, with its own
+hasx "teardown.sh VERSION= stdin=devnull $LC_ARGS --keep-nat-eip --yes"    # the deletion, with its own
+# An "n" at the NAT Elastic IP question releases it (a real terminal gives each read its own line).
+: > "$LOG"
+python3 -I "$W/pty.py" "af.example.test|n" \
+  env -i "${run_env[@]}" STUB_STATE="$STATE" AF_TTY=/dev/tty "${LC_ENV[@]}" bash "$W/pty-lc.sh" "$INSTALL" teardown --yes > "$W/out.lcnat1" 2>&1 \
+  || { cat "$W/out.lcnat1"; fail "teardown with an answer of n failed"; }
+hasx "teardown.sh VERSION= stdin=devnull $LC_ARGS --release-nat-eip --yes"
+# A release that did not finish (the child failed after "n") is carried on by the same command:
+# the question is not asked again, so "keep" cannot overwrite the pending release.
+rec_td="$W/deploy-state/agent-fleet-cloudshell.ap-northeast-3.afb-ingress"
+: > "$LOG"; rc=0
+python3 -I "$W/pty.py" "af.example.test|n" \
+  env -i "${run_env[@]}" STUB_STATE="$STATE" AF_TTY=/dev/tty STUB_LC_FAIL_YES=1 "${LC_ENV[@]}" bash "$W/pty-lc.sh" "$INSTALL" teardown --yes > "$W/out.lcnat6" 2>&1 || rc=$?
+[ "$rc" = 7 ] || { cat "$W/out.lcnat6"; fail "the failed teardown did not end in its own exit status ($rc)"; }
+[ -r "$MARK" ] || fail "the failed teardown left no mark to carry on from"
+printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipalloc-KEPT\n' >> "$rec_td/env"
+: > "$LOG"
+python3 -I "$W/pty.py" "af.example.test" \
+  env -i "${run_env[@]}" STUB_STATE="$STATE" AF_TTY=/dev/tty STUB_PLAN_PENDING=1 "${LC_ENV[@]}" bash "$W/pty-lc.sh" "$INSTALL" teardown --yes > "$W/out.lcnat7" 2>&1 \
+  || { cat "$W/out.lcnat7"; fail "the same command did not finish the teardown"; }
+! grep -q "Keep the NAT gateway's Elastic IP" "$W/out.lcnat7" || fail "a pending release was asked about again"
+grep -q "release of the NAT Elastic IP chosen on the earlier run is carried on" "$W/out.lcnat7" || fail "the pending release was not said"
+hasx "teardown.sh VERSION= stdin=devnull $LC_ARGS --yes"
+hasnt "--keep-nat-eip"
+[ ! -e "$MARK" ] || fail "a finished teardown left its mark"
+# The capture that came before it did not drop the choice (capture-env.sh writes env afresh).
+grep -qx 'AF_NAT_EIP_FATE=pending-release' "$rec_td/env" || fail "the record lost the pending release"
+# A record that says pending while the plan does not (it is for another deployment) is asked as usual.
+: > "$LOG"
+python3 -I "$W/pty.py" "af.example.test|" \
+  env -i "${run_env[@]}" STUB_STATE="$STATE" AF_TTY=/dev/tty "${LC_ENV[@]}" bash "$W/pty-lc.sh" "$INSTALL" teardown --yes > "$W/out.lcnat8" 2>&1 \
+  || { cat "$W/out.lcnat8"; fail "the teardown with a stale pending release failed"; }
+grep -q "Keep the NAT gateway's Elastic IP" "$W/out.lcnat8" || fail "a stale pending release suppressed the question"
+hasx "teardown.sh VERSION= stdin=devnull $LC_ARGS --keep-nat-eip --yes"
+sed -i '/^AF_NAT_EIP_/d' "$rec_td/env"
 # The stack is replaced (or updated) while the plan is on the screen: what was confirmed is not
 # what would be deleted.
 rm -f "$STATE/stackid"; : > "$LOG"; rc=0
-python3 -I "$W/pty.py" "af.example.test" \
+python3 -I "$W/pty.py" "af.example.test|" \
   env -i "${run_env[@]}" STUB_STATE="$STATE" AF_TTY=/dev/tty STUB_REPLACE_ON_PLAN=1 "${LC_ENV[@]}" bash "$W/pty-lc.sh" "$INSTALL" teardown --yes > "$W/out.lcpty4" 2>&1 || rc=$?
 { [ "$rc" = 1 ] && grep -q "changed while you were asked" "$W/out.lcpty4"; } || { cat "$W/out.lcpty4"; fail "a stack that changed after the plan was deleted anyway ($rc)"; }
 hasnt "--yes"
@@ -1120,7 +1386,7 @@ hasnt "--yes"
 rm -f "$STATE/stackid"
 # The same stack, updated while the plan is shown (the ID is the same: the update time is not).
 : > "$LOG"; rc=0
-python3 -I "$W/pty.py" "af.example.test" \
+python3 -I "$W/pty.py" "af.example.test|" \
   env -i "${run_env[@]}" STUB_STATE="$STATE" AF_TTY=/dev/tty STUB_UPDATE_ON_PLAN=1 "${LC_ENV[@]}" bash "$W/pty-lc.sh" "$INSTALL" teardown --yes > "$W/out.lcpty4b" 2>&1 || rc=$?
 { [ "$rc" = 1 ] && grep -q "changed while you were asked" "$W/out.lcpty4b"; } || { cat "$W/out.lcpty4b"; fail "a stack updated after the plan was deleted anyway ($rc)"; }
 hasnt "--yes"
@@ -1128,7 +1394,7 @@ rm -f "$STATE/stackupd"
 # A teardown carried on after the ingress stack is gone: it comes back (built again under the
 # same name) while the plan is shown. The stack was absent when the plan was made; it is not now.
 printf 'GONE\nCREATE_COMPLETE\n' > "$STATE/status-seq"; printf 'af.example.test\n' > "$MARK"; : > "$LOG"; rc=0
-python3 -I "$W/pty.py" "af.example.test" \
+python3 -I "$W/pty.py" "af.example.test|" \
   env -i "${run_env[@]}" STUB_STATE="$STATE" AF_TTY=/dev/tty "${LC_ENV[@]}" bash "$W/pty-lc.sh" "$INSTALL" teardown --yes > "$W/out.lcpty4c" 2>&1 || rc=$?
 { [ "$rc" = 1 ] && grep -q "exists again" "$W/out.lcpty4c"; } || { cat "$W/out.lcpty4c"; fail "a stack built again during the plan was deleted ($rc)"; }
 hasnt "--yes"
@@ -1259,5 +1525,215 @@ rm -rf "$W/deploy-state"; echo "$VER" > "$STATE/stack"
 runc lcslash AF_PROFILE=team/prod AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_YES=1 -- || { cat "$W/out.lcslash"; fail "the run with a slash in the profile failed"; }
 [ -s "$W/deploy-state/team/prod.ap-northeast-3.afb-ingress/env" ] || fail "the record of a profile with a slash was not published"
 ! grep -q "WARNING" "$W/out.lcslash" || fail "the record of a profile with a slash was judged incomplete"
+
+echo "== 25: ec2-single pause / resume / teardown run the bundle's scripts =="
+fresh4
+E=(AF_INSTALL_TARGET=ec2-single AF_INSTALL_STACK_PREFIX=afs AF_EC2_POLL_SEC=0 AF_EC2_HEALTH_TRIES=2 AF_HEALTH_URL="file://$S4/public-health"
+   STUB_STATE="$S4")
+e2() { # e2 <name> [VAR=value | installer argument ...]: the VAR=value words are the environment
+  local n="$1" a; shift; local ev=() ar=()
+  for a in "$@"; do case "$a" in [A-Z]*=*) ev+=("$a") ;; *) ar+=("$a") ;; esac; done
+  : > "$LOG"; env -i "${run_env[@]}" "${E[@]}" "${ev[@]}" bash "$INSTALL" "${ar[@]}" > "$W/out.$n" 2>&1; }
+e2rc() { local n="$1" want="$2" text="$3" rc=0; shift 3; e2 "$n" "$@" || rc=$?; { [ "$rc" = "$want" ] && grep -qF -- "$text" "$W/out.$n"; } || { cat "$W/out.$n"; fail "$n: expected exit $want and '$text', got $rc"; }; }
+up4() { echo CREATE_COMPLETE > "$S4/ec2"; echo running > "$S4/inst-state"; echo ok > "$S4/public-health"
+        printf '{"Name":"/agent-fleet/afs/master-key"}' > "$S4/ssm_agent-fleet_afs_master-key"
+        printf '{"Name":"/agent-fleet/afs/cookie-secret"}' > "$S4/ssm_agent-fleet_afs_cookie-secret"; rm -f "$W/deploy-state"/ec2-single.*; }
+up4
+# A stack that is not there is said so, and a plan changes nothing.
+rm -f "$S4/ec2"
+e2rc p0 1 "does not exist" pause
+up4
+e2 p1 pause || { cat "$W/out.p1"; fail "the ec2-single pause plan failed"; }
+grep -q "plan only: add --yes to pause" "$W/out.p1" || fail "the pause plan did not say it changed nothing"
+hasnt "ec2 stop-instances"; hasnt "agent-fleet compose-stop"
+# pause --yes: Compose first, then the instance; the stack is not touched.
+e2 p2 pause --yes || { cat "$W/out.p2"; fail "the ec2-single pause failed"; }
+c="$(grep -n 'agent-fleet compose-stop' "$LOG" | head -1 | cut -d: -f1)"; d="$(grep -n 'ec2 stop-instances' "$LOG" | head -1 | cut -d: -f1)"
+{ [ -n "$c" ] && [ -n "$d" ] && [ "$c" -lt "$d" ]; } || fail "the instance was stopped before Compose (compose line '$c', stop line '$d')"
+hasnt "cloudformation update-stack"; hasnt "cloudformation delete-stack"
+[ "$(cat "$S4/inst-state")" = stopped ] || fail "the instance is not stopped"
+# Again: already paused, nothing more is sent.
+e2 p3 pause --yes || { cat "$W/out.p3"; fail "pausing a paused deployment failed"; }
+grep -q "already paused" "$W/out.p3" || fail "a paused deployment was not recognised"
+hasnt "ec2 stop-instances"
+# resume: the instance starts, the Console answers.
+rm -f "$S4/public-health"
+e2 r1 resume || { cat "$W/out.r1"; fail "the ec2-single resume failed"; }
+has "ec2 start-instances"
+grep -q "resumed: https://afs.example.test" "$W/out.r1" || fail "resume did not report the Console"
+# A Console that stays down is an error that says where to look.
+echo stopped > "$S4/inst-state"; rm -f "$S4/public-health"
+e2rc r2 1 "journalctl -u agent-fleet-boot" resume AF_EC2_HEALTH_TRIES=1 STUB_NO_START_HEALTH=1
+echo stopped > "$S4/inst-state"
+
+# teardown: a plan writes nothing.
+up4
+e2 t1 teardown || { cat "$W/out.t1"; fail "the ec2-single teardown plan failed"; }
+grep -q "snapshot the data volume vol-0data" "$W/out.t1" || fail "the plan does not name the snapshot"
+hasnt "create-snapshot"; hasnt "delete-stack"
+# --yes (no terminal): stop, snapshot, then the stack; secrets stay, the volume stays.
+e2 t2 teardown --yes || { cat "$W/out.t2"; fail "the ec2-single teardown failed"; }
+for step in 'ec2 stop-instances' 'ec2 create-snapshot' 'cloudformation delete-stack'; do
+  n="$(grep -n "$step" "$LOG" | head -1 | cut -d: -f1)"; [ -n "$n" ] || fail "no '$step' in the teardown"
+  [ "${n:-0}" -gt "${prev:-0}" ] || fail "'$step' is out of order"; prev="$n"
+done
+unset prev
+hasnt "ec2 delete-volume"; hasnt "ssm delete-parameters"
+grep -q "AF_INSTALL_DATA_SNAPSHOT=snap-0final" "$W/out.t2" || fail "the rebuild command was not printed"
+[ ! -s "$S4/ec2" ] || fail "the stack is still there"
+[ ! -e "$W/deploy-state/ec2-single.ap-northeast-3.afs.teardown" ] || fail "the teardown left its record"
+# --purge-*: the volume and the parameters go, the snapshot is the rebuild source and stays.
+up4
+e2 t3 teardown --yes --purge-retained --purge-secrets || { cat "$W/out.t3"; fail "the purging teardown failed"; }
+has "ec2 delete-volume --volume-id vol-0data"; has "ssm delete-parameters"; hasnt "ec2 delete-snapshot"
+[ ! -e "$S4/ssm_agent-fleet_afs_master-key" ] || fail "--purge-secrets left a parameter"
+# --no-snapshot, and Persistence=delete: said out loud.
+up4
+e2 t4 teardown --no-snapshot STUB_PERSISTENCE=delete || { cat "$W/out.t4"; fail "the no-snapshot plan failed"; }
+grep -q "the data is lost for good" "$W/out.t4" || fail "losing the data was not said"
+e2 t5 teardown --yes --no-snapshot STUB_PERSISTENCE=delete || { cat "$W/out.t5"; fail "the no-snapshot teardown failed"; }
+hasnt "create-snapshot"; has "cloudformation delete-stack"
+# A teardown cut off after delete-stack (the record names the stack and says it was deleting) is
+# carried on, and its snapshot is reused; with no record there is nothing to do.
+ARN=arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/e1
+REC25="$W/deploy-state/ec2-single.ap-northeast-3.afs.teardown"
+up4; rm -f "$S4/ec2"
+e2rc t6 1 "nothing to tear down" teardown --yes
+printf 'stack_id=%s\naccount=123456789012\nfqdn=afs.example.test\npersistence=retain\nssm_prefix=/agent-fleet/afs\nvolume=vol-0data\nsnapshot=snap-0final\ndeleting=%s\nssm_listed=1\nssm_names=/agent-fleet/afs/master-key\n' "$ARN" "$ARN" > "$REC25"
+mkdir -p "$W/home/agent-fleet-ecs/state"; printf 'afs.example.test\n' > "$W/home/agent-fleet-ecs/state/$ACCT-ap-northeast-3-afs.teardown"
+e2 t7 teardown --yes --purge-retained --purge-secrets || { cat "$W/out.t7"; fail "the cut-off teardown was not carried on"; }
+grep -q "carrying on with the teardown an earlier run began" "$W/out.t7" || fail "carrying on was not said"
+# The stack is gone but the retained volume is not: it may have been attached elsewhere and written
+# to, so it is snapshotted afresh before it is deleted.
+c="$(grep -n 'ec2 create-snapshot' "$LOG" | head -1 | cut -d: -f1)"; d="$(grep -n 'ec2 delete-volume --volume-id vol-0data' "$LOG" | head -1 | cut -d: -f1)"
+{ [ -n "$c" ] && [ -n "$d" ] && [ "$c" -lt "$d" ]; } || fail "the retained volume was deleted without a new snapshot first (snapshot line '$c', delete line '$d')"
+hasnt "cloudformation delete-stack"
+has "ssm delete-parameters --names /agent-fleet/afs/master-key"; hasnt "cookie-secret"
+# A record of another deployment of the same name (another stack ID) is never carried on.
+up4; printf 'stack_id=arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/OLD\naccount=123456789012\nsnapshot=snap-0old\ndeleting=x\n' > "$REC25"
+e2rc t8 1 "belongs to an earlier deployment" teardown --yes
+hasnt "cloudformation delete-stack"; hasnt "create-snapshot"; rm -f "$REC25"
+# A live stack is snapshotted afresh even when a record holds an older snapshot (the volume may have
+# been written to since); the old one is never read.
+up4; printf 'stack_id=%s\naccount=123456789012\nsnapshot=snap-0old\n' "$ARN" > "$REC25"
+e2 t9 teardown --yes || { cat "$W/out.t9"; fail "the teardown with an old snapshot in the record failed"; }
+has "ec2 create-snapshot"; hasnt "snap-0old"
+# A delete-stack the AWS refuses leaves no proof of a deletion: the next run snapshots again (the
+# volume may have been written to after a resume) and the record is never taken as a deletion.
+up4; rm -f "$REC25"
+e2rc t9b 1 "cannot delete afs" teardown --yes STUB_DELETE_DENIED=1
+! grep -q '^deleting=' "$REC25" || fail "a refused delete-stack was recorded as a deletion"
+e2 t9c teardown --yes || { cat "$W/out.t9c"; fail "the run after a refused delete-stack failed"; }
+has "ec2 create-snapshot"
+# A stack that is gone and a record that never had its deletion accepted: nothing is deleted.
+up4; printf 'stack_id=%s\naccount=123456789012\nvolume=vol-0data\nsnapshot=snap-0final\nssm_listed=1\nssm_names=/agent-fleet/afs/master-key\n' "$ARN" > "$REC25"
+rm -f "$S4/ec2"; printf 'afs.example.test\n' > "$W/home/agent-fleet-ecs/state/$ACCT-ap-northeast-3-afs.teardown"
+e2rc t9d 1 "never had its deletion accepted" teardown --yes --purge-secrets --purge-retained
+hasnt "ssm delete-parameters"; hasnt "ec2 delete-volume"; rm -f "$REC25" "$W/home/agent-fleet-ecs/state/$ACCT-ap-northeast-3-afs.teardown"
+# The volume is already gone (Persistence=delete) when a cut-off teardown is run again: the
+# recorded snapshot is still named for the rebuild.
+up4; printf 'stack_id=%s\naccount=123456789012\nfqdn=afs.example.test\npersistence=delete\nssm_prefix=/agent-fleet/afs\nvolume=vol-0data\nsnapshot=snap-0final\ndeleting=%s\n' "$ARN" "$ARN" > "$REC25"
+rm -f "$S4/ec2"; : > "$S4/vol-gone"; printf 'afs.example.test\n' > "$W/home/agent-fleet-ecs/state/$ACCT-ap-northeast-3-afs.teardown"
+e2 t9e teardown --yes || { cat "$W/out.t9e"; fail "the teardown of a stack whose volume is gone failed"; }
+grep -q "AF_INSTALL_DATA_SNAPSHOT=snap-0final" "$W/out.t9e" || fail "the recorded snapshot was not named when the volume was gone"
+rm -f "$S4/vol-gone"
+# Parameters listed on two pages are all deleted.
+up4; printf '{"Name":"/agent-fleet/afs/oidc-client-secret"}' > "$S4/ssm_agent-fleet_afs_oidc-client-secret"; rm -f "$REC25"
+e2 t9f teardown --yes --purge-secrets STUB_SSM_PAGES=2 || { cat "$W/out.t9f"; fail "the purge of two pages failed"; }
+for k in master-key cookie-secret oidc-client-secret; do
+  [ ! -e "$S4/ssm_agent-fleet_afs_$k" ] || fail "--purge-secrets left $k (a second page was not read)"
+done
+# A run without a snapshot clears the one an earlier run recorded, so a later run never reuses it.
+up4; printf 'stack_id=%s\naccount=123456789012\nsnapshot=snap-0old\n' "$ARN" > "$REC25"
+e2rc t9g 1 "cannot delete afs" teardown --yes --no-snapshot STUB_DELETE_DENIED=1
+grep -q '^snapshot=$' "$REC25" || fail "--no-snapshot left the recorded snapshot: $(cat "$REC25")"
+# A record of another stack is not carried on for the stack the caller was shown.
+printf 'stack_id=%s\naccount=123456789012\nfqdn=afs.example.test\nvolume=vol-0data\nsnapshot=snap-0final\ndeleting=%s\n' "$ARN" "$ARN" > "$REC25"
+rm -f "$S4/ec2"; : > "$LOG"; rc=0
+env -i "${run_env[@]}" PATH="$W/bin:$PATH" STUB_STATE="$S4" AF_EC2_POLL_SEC=0 bash "$W/home/agent-fleet-ecs/agent-fleet-$VER/aws/ec2-single/teardown.sh" \
+  --profile p --region ap-northeast-3 --stack afs --stack-id arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/OTHER --yes --purge-retained > "$W/out.t9h" 2>&1 || rc=$?
+{ [ "$rc" = 1 ] && grep -q "is not the stack that was shown" "$W/out.t9h"; } || { cat "$W/out.t9h"; fail "a record of another stack was carried on ($rc)"; }
+hasnt "ec2 delete-volume"; rm -f "$REC25"
+# A refused delete-stack with a failing state read is not a deletion: nothing is recorded as one.
+up4; rm -f "$REC25" "$S4/throttle"
+e2rc t9i 1 "state could not be read" teardown --yes STUB_DELETE_THROTTLE=1
+! grep -q '^deleting=' "$REC25" || fail "a refused delete-stack with a failed read was recorded as a deletion"
+rm -f "$S4/throttle" "$REC25"
+# A teardown without a snapshot keeps naming the one recorded with the accepted deletion.
+up4; printf 'stack_id=%s\naccount=123456789012\nfqdn=afs.example.test\npersistence=delete\nvolume=vol-0data\nsnapshot=snap-0final\ndeleting=%s\n' "$ARN" "$ARN" > "$REC25"
+rm -f "$S4/ec2"; : > "$S4/vol-gone"; printf 'afs.example.test\n' > "$W/home/agent-fleet-ecs/state/$ACCT-ap-northeast-3-afs.teardown"
+e2 t9j teardown --yes --no-snapshot || { cat "$W/out.t9j"; fail "the no-snapshot run of an accepted deletion failed"; }
+grep -q "AF_INSTALL_DATA_SNAPSHOT=snap-0final" "$W/out.t9j" || fail "the snapshot of the accepted deletion was dropped"
+rm -f "$S4/vol-gone"
+# An SSM state that cannot be read stops the pause before anything is stopped.
+up4
+e2rc p9 1 "cannot read the SSM state" pause --yes STUB_PING_ERR=1
+hasnt "ec2 stop-instances"
+# A deletion that was accepted and then failed leaves the stack and the volume: the instance may
+# have been started and written to since, so the recorded snapshot is not reused.
+up4; printf 'stack_id=%s\naccount=123456789012\nfqdn=afs.example.test\nvolume=vol-0data\nsnapshot=snap-0old\ndeleting=%s\n' "$ARN" "$ARN" > "$REC25"
+e2 t9k0 teardown || { cat "$W/out.t9k0"; fail "the plan after a failed deletion failed"; }
+grep -q "snapshot the data volume vol-0data" "$W/out.t9k0" || fail "the plan does not announce a new snapshot"
+! grep -q "was snapshotted as snap-0old" "$W/out.t9k0" || fail "the plan promised the old snapshot"
+e2 t9k teardown --yes || { cat "$W/out.t9k"; fail "the teardown after a failed deletion failed"; }
+has "ec2 create-snapshot"; hasnt "snap-0old"
+# The snapshot decides: still pending, failed or of another volume, and nothing is deleted.
+for st in pending error; do
+  up4; rm -f "$REC25"
+  e2rc "t10$st" 1 "snapshot snap-0final is " teardown --yes STUB_SNAP_STATE=$st
+  grep -q "snap-0final is .*$st" "$W/out.t10$st" || fail "the $st snapshot was not named"
+  hasnt "cloudformation delete-stack"; hasnt "ec2 delete-volume"
+done
+up4; rm -f "$REC25"
+e2rc t11 1 "is not of vol-0data" teardown --yes STUB_SNAP_VOL=vol-0other
+hasnt "cloudformation delete-stack"
+# Not an ec2-single stack (an ECS ingress stack named by mistake): refused before anything changes.
+up4; rm -f "$REC25"
+e2rc t12 1 "is not an ec2-single stack" teardown --yes STUB_NOT_EC2=1
+hasnt "cloudformation delete-stack"; hasnt "create-snapshot"; hasnt "ec2 stop-instances"
+# --no-snapshot with --purge-retained would delete the only copy; --purge-secrets refuses a prefix
+# that is not the stack's own.
+up4
+e2rc t13 2 "only copy of the data" teardown --yes --no-snapshot --purge-retained
+e2rc t14 1 "not /agent-fleet/afs" teardown --yes --purge-secrets STUB_SSM_PREFIX=/agent-fleet/other
+hasnt "cloudformation delete-stack"; hasnt "ssm delete-parameters"; rm -f "$REC25"
+# The stack it was shown is the stack it deletes: the script addressed directly, with another ID.
+up4
+: > "$LOG"; rc=0
+env -i "${run_env[@]}" PATH="$W/bin:$PATH" STUB_STATE="$S4" AF_EC2_POLL_SEC=0 bash "$W/home/agent-fleet-ecs/agent-fleet-$VER/aws/ec2-single/teardown.sh" \
+  --profile p --region ap-northeast-3 --stack afs --stack-id arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/OTHER --yes > "$W/out.t15" 2>&1 || rc=$?
+{ [ "$rc" = 1 ] && grep -q "is not the stack that was shown" "$W/out.t15"; } || { cat "$W/out.t15"; fail "a replaced stack was not refused ($rc)"; }
+hasnt "cloudformation delete-stack"; rm -f "$REC25"
+# A surviving volume that something else holds is not snapshotted or deleted: the stack is gone and
+# the volume is attached to another instance.
+up4; rm -f "$S4/ec2"
+printf 'stack_id=%s\naccount=123456789012\nfqdn=afs.example.test\npersistence=retain\nssm_prefix=/agent-fleet/afs\nvolume=vol-0data\ndeleting=%s\n' "$ARN" "$ARN" > "$REC25"
+e2rc t16 1 "is attached to i-other" teardown --yes --purge-retained STUB_VOL_ATT=i-other
+hasnt "create-snapshot"; hasnt "ec2 delete-volume"; rm -f "$REC25"
+# A volume that is still in use when the stack is gone is left alone.
+up4; rm -f "$REC25"
+e2rc t17 1 "is not available" teardown --yes --purge-retained STUB_VOL_STATE=in-use
+has "cloudformation delete-stack"; hasnt "ec2 delete-volume"; rm -f "$REC25"
+# A snapshot that is gone while the stack was being deleted is looked for again before the volume goes.
+up4; rm -f "$REC25"; rm -f "$S4/snap-reads"
+e2rc t18 1 "snapshot snap-0final is missing" teardown --yes --purge-retained STUB_SNAP_LOST_AFTER=1
+has "cloudformation delete-stack"; hasnt "ec2 delete-volume"; rm -f "$REC25" "$S4/snap-reads"
+# A warning on stderr beside the right answer is not "gone": the checks still run before the volume goes.
+up4; rm -f "$REC25" "$S4/snap-reads"
+e2rc t18b 1 "snapshot snap-0final is missing" teardown --yes --purge-retained STUB_SNAP_LOST_AFTER=1 STUB_VOL_WARN=1
+hasnt "ec2 delete-volume"; rm -f "$REC25" "$S4/snap-reads"
+# A list cut off before its marker is never deleted from, and a prefix that is empty deletes nothing.
+up4; printf 'stack_id=%s\naccount=123456789012\nssm_prefix=/agent-fleet/afs\nssm_names=/agent-fleet/afs/master-key\n' "$ARN" > "$REC25"
+e2 t19b teardown --yes --purge-secrets STUB_SSM_PREFIX= || { cat "$W/out.t19b"; fail "the teardown with a half-written list failed"; }
+hasnt "ssm delete-parameters"; rm -f "$REC25"
+# A list of parameters belongs to the prefix it was made under: a stack that no longer says the same
+# prefix does not get the old list deleted.
+up4; printf 'stack_id=%s\naccount=123456789012\nssm_prefix=/agent-fleet/afs\nssm_listed=1\nssm_names=/agent-fleet/afs/master-key\n' "$ARN" > "$REC25"
+e2 t19 teardown --yes --purge-secrets STUB_SSM_PREFIX= || { cat "$W/out.t19"; fail "the teardown with a changed prefix failed"; }
+hasnt "ssm delete-parameters"; rm -f "$REC25"
+# A pause cut off after Compose stopped leaves the instance running with no Console: resume starts Compose.
+up4; rm -f "$S4/public-health"
+e2 r3 resume || { cat "$W/out.r3"; fail "resume of a running instance without a Console failed"; }
+has "agent-fleet compose-start"; hasnt "ec2 start-instances"
 
 echo "OK: install-ecs stub test passed"

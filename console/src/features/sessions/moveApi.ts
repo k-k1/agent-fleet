@@ -10,8 +10,8 @@ export const MOVE_POLL_MS = 3000;
 const base = (name: string) => `api/sessions/${encodeURIComponent(name)}/move`;
 
 export const movePreview = (name: string): Promise<Answer<MovePreview>> => api(base(name) + "/preview");
-export const moveSession = (name: string, kind: string, model: string, driver: string): Promise<Answer<MoveResult>> =>
-  apiJSON(base(name), "POST", { kind, ...(model ? { model } : {}), ...(driver ? { driver } : {}) });
+export const moveSession = (name: string, kind: string, model: string, driver: string, note = ""): Promise<Answer<MoveResult>> =>
+  apiJSON(base(name), "POST", { kind, ...(model ? { model } : {}), ...(driver ? { driver } : {}), ...(note.trim() ? { note } : {}) });
 export const moveRetry = (name: string): Promise<Answer<MoveResult>> => apiJSON(base(name) + "/retry", "POST", {});
 export const moveCancel = (name: string): Promise<Answer<{ cancelled: string; target: string }>> =>
   apiJSON(base(name) + "/cancel", "POST", {});

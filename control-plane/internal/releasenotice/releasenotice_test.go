@@ -1,6 +1,7 @@
 package releasenotice
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -115,11 +116,11 @@ func TestCacheReadsTheRedirectOnceAndDoesNotFollowIt(t *testing.T) {
 	t.Parallel()
 	f := newFakeDist(t, "/k-k1/agent-fleet-dist/releases/tag/v0.55.0")
 	c := f.cache()
-	if got := c.Snapshot(); got != "0.55.0" {
+	if got := c.Snapshot(nil); got != "0.55.0" {
 		t.Fatalf("snapshot = %q, want 0.55.0", got)
 	}
 	for i := 0; i < 5; i++ {
-		_ = c.Snapshot()
+		_ = c.Snapshot(nil)
 	}
 	if f.hits.Load() != 1 {
 		t.Errorf("lookups = %d within the TTL, want 1", f.hits.Load())
@@ -129,9 +130,29 @@ func TestCacheReadsTheRedirectOnceAndDoesNotFollowIt(t *testing.T) {
 	}
 	// After the TTL it looks again, so a release published later is noticed.
 	c.Expire()
-	_ = c.Snapshot()
+	_ = c.Snapshot(nil)
 	if f.hits.Load() != 2 {
 		t.Errorf("lookups after the TTL = %d, want 2", f.hits.Load())
+	}
+}
+
+// The caller's switch check runs inside the refresh, right before the dial. A veto makes no
+// request, frees the slot and leaves the timestamp alone, so the next read may look.
+func TestStillOnVetoStopsTheDialAndKeepsTheCacheStale(t *testing.T) {
+	t.Parallel()
+	f := newFakeDist(t, "/k-k1/agent-fleet-dist/releases/tag/v0.55.0")
+	c := f.cache()
+	if got := c.Snapshot(func(context.Context) bool { return false }); got != "" {
+		t.Fatalf("vetoed snapshot = %q, want empty", got)
+	}
+	if f.hits.Load() != 0 {
+		t.Fatalf("a vetoed refresh dialled %d times", f.hits.Load())
+	}
+	if c.Busy() {
+		t.Error("a vetoed refresh left the cache busy")
+	}
+	if got := c.Snapshot(func(context.Context) bool { return true }); got != "0.55.0" || f.hits.Load() != 1 {
+		t.Errorf("after the veto lifted: %q, %d lookups; want 0.55.0 and 1", got, f.hits.Load())
 	}
 }
 
@@ -143,7 +164,7 @@ func TestFailureIsQuietAndNotRetriedInALoop(t *testing.T) {
 	f.status = http.StatusServiceUnavailable
 	c := f.cache()
 	for i := 0; i < 20; i++ {
-		if got := c.Snapshot(); got != "" {
+		if got := c.Snapshot(nil); got != "" {
 			t.Fatalf("snapshot = %q after a failed lookup, want nothing", got)
 		}
 	}
@@ -154,10 +175,10 @@ func TestFailureIsQuietAndNotRetriedInALoop(t *testing.T) {
 	// A previous answer survives a failed refresh.
 	g := newFakeDist(t, "/k-k1/agent-fleet-dist/releases/tag/v0.55.0")
 	c2 := g.cache()
-	_ = c2.Snapshot()
+	_ = c2.Snapshot(nil)
 	g.status = http.StatusBadGateway
 	c2.Expire()
-	if got := c2.Snapshot(); got != "0.55.0" {
+	if got := c2.Snapshot(nil); got != "0.55.0" {
 		t.Errorf("after a failed refresh the answer is %q, want the previous 0.55.0", got)
 	}
 }
@@ -166,7 +187,7 @@ func TestRefusedConnectionIsQuiet(t *testing.T) {
 	t.Parallel()
 	c := New("http://127.0.0.1:1", DefaultRepo)
 	c.Spawn = func(fn func()) { fn() }
-	if got := c.Snapshot(); got != "" {
+	if got := c.Snapshot(nil); got != "" {
 		t.Fatalf("snapshot = %q with no route out", got)
 	}
 	if c.Busy() {
@@ -200,7 +221,7 @@ func TestRelativeLocationIsResolved(t *testing.T) {
 	t.Parallel()
 	f := newFakeDist(t, "tag/v0.55.0")
 	// Relative to /k-k1/agent-fleet-dist/releases/latest this is .../releases/tag/v0.55.0.
-	if got := f.cache().Snapshot(); got != "0.55.0" {
+	if got := f.cache().Snapshot(nil); got != "0.55.0" {
 		t.Fatalf("snapshot = %q, want 0.55.0", got)
 	}
 }
@@ -230,7 +251,7 @@ func TestSnapshotNeverWaitsOnGitHubAndSharesOneLookup(t *testing.T) {
 	for i := 0; i < readers; i++ {
 		go func() {
 			<-start
-			results <- c.Snapshot()
+			results <- c.Snapshot(nil)
 		}()
 	}
 	close(start)
@@ -246,7 +267,7 @@ func TestSnapshotNeverWaitsOnGitHubAndSharesOneLookup(t *testing.T) {
 	}
 	unblock()
 	deadline := time.Now().Add(5 * time.Second)
-	for c.Snapshot() == "" {
+	for c.Snapshot(nil) == "" {
 		if time.Now().After(deadline) {
 			t.Fatal("the background lookup never landed")
 		}

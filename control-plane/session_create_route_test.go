@@ -153,7 +153,7 @@ func TestScheduleRouteStoreRoundTrip(t *testing.T) {
 		t.Fatalf("default row: %+v %v %v", sch, ok, err)
 	}
 	sch.Route, sch.RouteConnection = "anthropic-api", "c1"
-	if err := st.UpdateSchedule(t.Context(), sch); err != nil {
+	if err := st.UpdateSchedule(t.Context(), sch, sch.Arm()); err != nil {
 		t.Fatal(err)
 	}
 	got, _, _ := st.GetSchedule(t.Context(), dto.ID)

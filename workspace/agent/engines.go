@@ -1223,7 +1223,7 @@ func lcppMemberFetchModelsCached(ctx context.Context, conn secrets.LcppConn) []l
 // lcppMemberFetchModelsCached's real fetch (the launch-menu path, called on every tools/list)
 // and by handleCheckLcppConn's explicit "check connection" button (connections.go).
 // connections.go's lcppStatus READS this but never dials on its own — GET /connections is a hot
-// path several Console screens poll on every open (RepoPicker, HandoffModal, the key launch
+// path several Console screens poll on every open (RepoPicker, the key launch
 // menu), and paying a LAN round trip there would slow all of them.
 //
 // model/modelCount exist because a member can swap the LAN box under the same saved URL — a

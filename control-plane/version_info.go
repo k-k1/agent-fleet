@@ -33,6 +33,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -264,11 +265,17 @@ func (a releaseNoticeAPI) noticeNow(ctx context.Context) (releaseNoticeWire, err
 	if updateEnabled() {
 		return out, nil // native: the launcher's own timer covers it
 	}
-	out.Target = releasenotice.Target(a.mgr.cloudCostProfile().Runtime)
+	out.Target = releasenotice.Target(a.mgr.declaredRuntime())
 	if !on || out.Target == "" {
 		return out, nil
 	}
-	if latest := a.cache.Snapshot(); releasenotice.IsNewer(latest, buildVersion) {
+	// The refresh re-reads the switch before it dials: a PUT that turned it off after the
+	// read above must not be followed by one more request to GitHub.
+	stillOn := func(ctx context.Context) bool {
+		on, err := a.enabled(ctx)
+		return err == nil && on
+	}
+	if latest := a.cache.Snapshot(stillOn); releasenotice.IsNewer(latest, buildVersion) {
 		out.Latest = latest
 		out.URL = a.cache.ReleaseURL(latest)
 	}
@@ -297,15 +304,16 @@ func (a releaseNoticeAPI) noticePut(w http.ResponseWriter, r *http.Request, iden
 	if *body.Enabled {
 		state = "on"
 	}
-	// Audit first and refuse when it cannot be written, like every deployment-wide switch.
-	if err := a.mgr.store.InsertAudit(ctx, store.AuditLog{
+	// One transaction with the audit row, refused when the row cannot be written: the log never
+	// records an "off" that did not happen, and the switch never moves unrecorded.
+	if err := a.mgr.store.SetSettingAudited(ctx, releaseNoticeSettingKey, state, store.AuditLog{
 		ID: store.NewID(), TenantID: "", ActorKind: "admin", ActorID: ident.ID,
 		Action: "release_notice.set", Target: state, HTTPStatus: http.StatusOK, At: store.NowTS(),
 	}); err != nil {
-		writeAPIErr(w, &apiError{http.StatusServiceUnavailable, errCodeAuditUnavailable, "nothing was changed: " + err.Error()})
-		return
-	}
-	if err := a.mgr.store.SetSetting(ctx, releaseNoticeSettingKey, state); err != nil {
+		if errors.Is(err, store.ErrAuditWrite) {
+			auditUnavailable(w, err)
+			return
+		}
 		writeAPIErr(w, internalErr(err))
 		return
 	}

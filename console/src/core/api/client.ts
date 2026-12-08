@@ -5,6 +5,7 @@
 // contract is unchanged; only the packaging moved to modules.
 
 import { isScopedFold, setFoldScope } from "../../lib/foldStore.ts";
+import { isKeptOnLogout } from "../../lib/keptStorageKeys.ts";
 import { signalAuthExpired } from "../auth/authExpired.ts";
 import { signalProviderRequired } from "../auth/providerRequired.ts";
 import { t, tMaybe } from "../../lib/i18n/index.ts";
@@ -72,16 +73,17 @@ export function setUser(id: string | null | undefined): void {
 // clearLocalState wipes every Console-owned localStorage entry — all keys carry an
 // `af` prefix (tenant selection, per-(user,tenant) layouts, composer drafts, display
 // settings, caches, …). Called on logout so the next account on this browser starts clean
-// and nothing of the prior user survives. The one exception is the (user,tenant)-scoped fold
+// and nothing of the prior user survives. The first exception is the (user,tenant)-scoped fold
 // flags (FOLD_PREFIXES + NUL): the same account gets its folds back, any other account reads
-// a different scope. In-memory tenant/user are reset too, though logout navigates away
-// immediately after.
+// a different scope. The second is keptStorageKeys.ts (deployment facts, e.g. which releases
+// were announced): they stay too, or the next sign-in would announce them again. In-memory
+// tenant/user are reset too, though logout navigates away immediately after.
 export function clearLocalState(): void {
   try {
     const keys: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (k && k.startsWith("af") && !isScopedFold(k)) keys.push(k);
+      if (k && k.startsWith("af") && !isScopedFold(k) && !isKeptOnLogout(k)) keys.push(k);
     }
     for (const k of keys) localStorage.removeItem(k);
   } catch {
@@ -1117,7 +1119,7 @@ export const fsSearch = (root: string, query: string): Promise<{ results: string
 // Headless-CLI LLM chat/translation. Thin wrappers over the /api/chat/* endpoints;
 // callers own the response shape (Conversation / ConversationMeta in types/chat).
 import type { Conversation, ConversationMeta, ChatStep } from "../../types/chat.ts";
-import type { SessionKind } from "../../types/session.ts";
+import type { SessionKind, SessionWorkLink, SessionWorkLinkRole } from "../../types/session.ts";
 import type { Assistant, AssistantInput } from "../../types/assistant.ts";
 
 export const chatList = (): Promise<{ conversations: ConversationMeta[] }> =>
@@ -1203,9 +1205,6 @@ export async function chatStream(
   content: string,
   h: ChatStreamHandlers,
   signal?: AbortSignal,
-  // source: set when the Console sends on the member's behalf ("handoff"); stored on the user
-  // message so the composer's ↑ history skips it. Omitted for composer input.
-  source?: string,
   // retry: re-run of a turn whose user message the server already stored (it keeps the message
   // instead of appending the same one again).
   retry?: boolean,
@@ -1215,7 +1214,7 @@ export async function chatStream(
     res = await fetch(rel(`api/chat/conversations/${encodeURIComponent(id)}/stream`), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content, ...(source ? { source } : {}), ...(retry ? { retry: true } : {}) }),
+      body: JSON.stringify({ content, ...(retry ? { retry: true } : {}) }),
       signal,
     });
   } catch {
@@ -1325,6 +1324,15 @@ export const sessionKeepAwake = (
   hours: number,
 ): Promise<{ keepAwakeUntil?: string; error?: ApiError }> =>
   apiJSON(`api/sessions/${encodeURIComponent(name)}/keep-awake`, "POST", { hours });
+
+// Work item link added by hand (#6060). The Agent records it on the session; a link to a pull
+// request URL is read by its PR watch like any other. `links` is the session's links after the
+// call, which lacks the item when the session already holds the maximum.
+export const sessionLinkItem = (
+  name: string,
+  link: { provider: string; key: string; role: SessionWorkLinkRole; title: string; url: string },
+): Promise<{ changed?: boolean; links?: SessionWorkLink[]; error?: ApiError }> =>
+  apiJSON(`api/sessions/${encodeURIComponent(name)}/links`, "POST", link);
 
 // Work item link removal (#3166): drops the session's link to one item. The Agent refuses to
 // drop the item a session was launched for, and remembers a removed PR so the branch-PR

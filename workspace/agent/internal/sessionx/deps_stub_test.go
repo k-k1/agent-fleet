@@ -53,7 +53,7 @@ func mcpxStubDeps() mcpx.Deps {
 	d.ShellSendTarget = ShellSendTarget
 	d.SessionIsShell = SessionIsShell
 	d.EnsureClaudeSettingsWiring = EnsureClaudeSettingsWiring
-	d.WriteSSMConfig = ssm.WriteSSMConfig
+	d.RenderSSMConfig = ssm.RenderSSMConfig
 
 	// The real one, as in main (uiprefs is a pure lower-level package).
 	d.ReadUIPrefs = uiprefs.Read

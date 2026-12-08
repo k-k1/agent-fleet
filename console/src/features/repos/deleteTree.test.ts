@@ -14,6 +14,7 @@ import {
   heldByDependents,
   holdLevels,
   sessionsToClear,
+  sessionsToStop,
   stopUnblocks,
   stoppableSessions,
   summarize,
@@ -288,6 +289,17 @@ describe("稼働中セッションを先に停止する", () => {
     const cleared = sessionsToClear(p, true);
     expect(cleared.archive.map((s) => s.name).sort()).toEqual(["live", "old"]);
     expect(cleared.forget.map((s) => s.name)).toEqual(["sh"]);
+  });
+
+  // #5639: the DELETE stops them itself, once nothing else refuses it; the dialog archives none first.
+  it("DELETE に止めさせるのはチェックを入れた時の稼働中のセッションだけ（ロック中・停止中は含めない）", () => {
+    const [p] = planTree(node(repo("app@a")), [
+      sess("live", "app@a", { alive: true }),
+      sess("sh", "app@a", { kind: "shell", alive: true }),
+      sess("old", "app@a"),
+    ]);
+    expect(sessionsToStop(p, false)).toEqual([]);
+    expect(sessionsToStop(p, true).map((s) => s.name).sort()).toEqual(["live", "sh"]);
   });
 
   it("チェックを入れて初めて実行対象に入り、内訳に停止件数が出る", () => {

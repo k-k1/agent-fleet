@@ -1,7 +1,8 @@
 // What the gallery remembers between two visits to the same folder (ADR 0080 P2). The rules
 // worth pinning here are the ones whose failure is silent: a bound that never evicts, a place
-// remembered for a folder that was never read, and a prefetch that asks again for something it
-// already has (hovering along a row of folder cards is a stream of pointer events).
+// that is lost with its listing (or that needs a listing to exist), and a prefetch that asks
+// again for something it already has (hovering along a row of folder cards is a stream of
+// pointer events).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The api client reads the tenant out of storage, resolves URLs against document.baseURI and
@@ -33,6 +34,7 @@ const {
   galleryTreeURL,
   prefetchGallery,
   readGallery,
+  readGalleryPlace,
   rememberGalleryView,
   writeGallery,
 } = await import("./galleryCache.ts");
@@ -53,19 +55,46 @@ describe("ギャラリーのフォルダキャッシュ", () => {
   it("一覧と、そのフォルダでの居場所を覚える", () => {
     writeGallery("gen", [entry("a.png")]);
     expect(readGallery("gen")?.entries).toEqual([entry("a.png")]);
-    expect(readGallery("gen")?.limit).toBe(PAGE_SIZE);
+    expect(readGalleryPlace("gen")).toEqual({ scrollTop: 0, limit: PAGE_SIZE });
 
     rememberGalleryView("gen", { scrollTop: 420, limit: 600 });
-    expect(readGallery("gen")).toMatchObject({ scrollTop: 420, limit: 600 });
+    expect(readGalleryPlace("gen")).toEqual({ scrollTop: 420, limit: 600 });
 
     // A refresh that lands one new picture must not send the reader back to the top.
     writeGallery("gen", [entry("a.png"), entry("b.png")]);
-    expect(readGallery("gen")).toMatchObject({ scrollTop: 420, limit: 600 });
+    expect(readGalleryPlace("gen")).toEqual({ scrollTop: 420, limit: 600 });
   });
 
-  it("読んでいないフォルダの居場所は覚えない（一覧の無い場所へは戻れない）", () => {
+  it("居場所は一覧と別に持つ（一覧が無くても覚え、一覧を作らない）", () => {
     rememberGalleryView("never-read", { scrollTop: 99 });
     expect(readGallery("never-read")).toBeUndefined();
+    expect(readGalleryPlace("never-read")).toEqual({ scrollTop: 99, limit: PAGE_SIZE });
+    rememberGalleryView("never-read", { limit: 600 }); // a partial update keeps the other half
+    expect(readGalleryPlace("never-read")).toEqual({ scrollTop: 99, limit: 600 });
+  });
+
+  it("一覧が LRU で追い出されても居場所は残り、一覧は戻らない", () => {
+    writeGallery("gen", [entry("a.png")]);
+    rememberGalleryView("gen", { scrollTop: 300, limit: 600 });
+    for (let i = 0; i < 30; i++) writeGallery(`f${i}`, [entry(`${i}.png`)]);
+    expect(readGallery("gen")).toBeUndefined();
+    expect(readGalleryPlace("gen")).toEqual({ scrollTop: 300, limit: 600 });
+  });
+
+  it("居場所の数にも上限がある（古い使われ方のものから忘れる）", () => {
+    for (let i = 0; i < 200; i++) rememberGalleryView(`p${i}`, { scrollTop: 2 });
+    expect(readGalleryPlace("p0").scrollTop).toBe(2); // reading it makes p0 the most recently used
+    rememberGalleryView("p200", { scrollTop: 2 });
+    expect(readGalleryPlace("p0").scrollTop).toBe(2);
+    expect(readGalleryPlace("p1")).toEqual({ scrollTop: 0, limit: PAGE_SIZE }); // the oldest USE, not the oldest write
+    expect(readGalleryPlace("p200").scrollTop).toBe(2);
+  });
+
+  it("フォルダを忘れると居場所も忘れる", () => {
+    writeGallery("gone", [entry("a.png")]);
+    rememberGalleryView("gone", { scrollTop: 50, limit: 600 });
+    forgetGallery("gone");
+    expect(readGalleryPlace("gone")).toEqual({ scrollTop: 0, limit: PAGE_SIZE });
   });
 
   it("30 フォルダで打ち切り、捨てるのは一番長く見ていないもの", () => {
@@ -242,16 +271,17 @@ describe("読み始めた順に一覧を書く（遅い答えが新しい一覧�
     expect(readGallery("gen")).toBeUndefined();
   });
 
-  it("画面が受け入れた遅い読みは、一覧が無ければ書く（居場所の置き場が要る）が、あれば上書きしない", async () => {
+  it("画面が受け入れた遅い読みでも、古ければ書かない（一覧が無いときも、あるときも）", async () => {
     // Forgotten by another pane's "gone" while this pane's first read was out.
     const releaseA = held(["a.png"]);
     const a = fetchGalleryListing("gen", 512, () => true);
     forgetGallery("gen");
     releaseA();
-    expect(await a).toEqual({ ok: true, entries: [entry("a.png")] });
-    expect(readGallery("gen")?.entries).toEqual([entry("a.png")]);
-    rememberGalleryView("gen", { scrollTop: 300, limit: 600 }); // the reader scrolls
-    expect(readGallery("gen")).toMatchObject({ scrollTop: 300, limit: 600 });
+    expect(await a).toEqual({ ok: true, entries: [entry("a.png")] }); // still this view's to draw
+    expect(readGallery("gen")).toBeUndefined(); // but no stale listing is left to paint first next time
+    rememberGalleryView("gen", { scrollTop: 300, limit: 600 }); // the reader scrolls: the place has its own home
+    expect(readGallery("gen")).toBeUndefined();
+    expect(readGalleryPlace("gen")).toEqual({ scrollTop: 300, limit: 600 });
 
     // A newer listing is cached: the slow accepted read leaves it alone.
     const releaseOld = held(["old.png"]);
@@ -263,7 +293,7 @@ describe("読み始めた順に一覧を書く（遅い答えが新しい一覧�
     releaseOld();
     await old;
     expect(readGallery("gen")?.entries).toEqual([entry("new.png")]);
-    expect(readGallery("gen")).toMatchObject({ scrollTop: 300, limit: 600 });
+    expect(readGalleryPlace("gen")).toEqual({ scrollTop: 300, limit: 600 });
   });
 
   it("読みが全部終わって一覧も無いフォルダは、次の読みが普通に書ける", async () => {

@@ -284,7 +284,7 @@ func recreateFromTombstone(dir string, t gitx.WorktreeTombstone) error {
 		}
 		return &restoreConflict{errCodeRecreatePathExists, "something that is not a working copy sits at " + t.Name}
 	}
-	if !gitx.IsGitRepo(t.Parent) {
+	if !gitx.IsRepositoryHome(t.Parent) {
 		return &restoreConflict{errCodeRecreateParentMissing, "the working copy " + filepath.Base(t.Parent) + " this worktree came from is gone"}
 	}
 	cands := gitx.ResolveRecreate(t.Parent, t.Name, nil, nil, &t)
