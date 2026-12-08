@@ -7,7 +7,7 @@ English | [日本語](0150-mcp-catalog.ja.md)
   Nothing is built in af. The registry facts were read on 2026-12-05 from the MCP Registry documentation and its
   repository; the server facts were measured the same day with unauthenticated requests from a
   workspace. The figures from mcporigin are from its publication of 2026-12-08 (see Notes).
-- Follow-ups: #6081 (phases 2-5), #6082 (open questions)
+- Follow-ups: #6081 (phases 2-5)
 - Related: [0031](0031-mcp-registry.md) (af's own server registry and tenant distribution, which this
   catalog writes into) / [0119](0119-mcp-client-oauth.md) (OAuth for registered servers; its probe
   reports the authorization server whose host af checks) / [0146](0146-google-workspace-mcp.md) (the
@@ -122,8 +122,10 @@ needs two things: the services they already mean, offered first, and a search fo
   marked as such with its dates; a newer verdict from the lookup may be shown beside it.
 - **Search.** A Console search is passed to the Registry's `GET /v0/servers?search=…&version=latest`
   by the Control Plane, and the results are cached for five minutes. Only remotes of
-  `type: streamable-http` are shown; old HTTP+SSE remotes are dropped. A cached result is for
-  display only and never authorizes an add.
+  `type: streamable-http` are shown; old HTTP+SSE remotes are dropped. Results that are Operator
+  not confirmed or Not judged are behind a "show all" toggle, with their count shown; most results
+  of a search such as `search=github` are of that kind. A cached result is for display only and
+  never authorizes an add.
 - **Verdicts.** For search results, mcporigin's lookup (`/v0/lookup?name=`, or the static
   `/v0/by-name/<shard>.json`) is fetched. The lookup returns `{info, servers: [entry]}` and the
   shard `{info, servers: {<name>: entry}}`; in both an entry is `{server, _meta}` for the latest
@@ -223,7 +225,9 @@ those files. It publishes:
   subdomains without being in the public suffix list. It is the only way GitHub's own server, and
   Google's Workspace servers signing in at `accounts.google.com`, can be first-party relative to
   an organisation. Changes come by pull request with evidence; issue forms linked from every
-  server page let a vendor report a wrong verdict or ask for an organisation.
+  server page let a vendor report a wrong verdict or ask for an organisation. Anyone may propose a
+  change, and for now only mcporigin's maintainers approve one: since af shows mcporigin's verdict,
+  that approval also decides which of af's entries are Official.
 - **Readings.** A remote is read when its server is `active`, its type is `streamable-http` and its
   URL is `https` with no variable. A run reads at most 12,000 remotes and 20 of one host, one at a
   time, unauthenticated, under a User-Agent that names the project. Remotes are due again by class:
@@ -317,8 +321,9 @@ signs in.
 ### 6. What the badge gates, and what it cannot
 
 - **Tenant policy for members.** "Members may add from the catalog: official only / also the
-  publisher's own domain / any not marked Warning". The default is open question 1, and is chosen
-  before the member catalog (phase 3) ships. Tenant approved (decision 7) is admitted wherever
+  publisher's own domain / any not marked Warning". The default, for a tenant that has not chosen,
+  is "official only": the narrowest level, which an admin can widen, while a member who needs
+  another server can still type its URL. Tenant approved (decision 7) is admitted wherever
   Official is. A Warning entry cannot be added from the catalog by a member at all.
 - **Tenant distribution.** An admin may distribute any entry that is not `deleted`. A Third party,
   Warning or Not judged entry needs a confirmation that repeats the reason. The audit row records
@@ -326,7 +331,8 @@ signs in.
 - **Egress.** Adding an entry proposes its URL host and the authorization server's hosts as
   `proposed` allowlist rows (ADR 0031 Results, ADR 0122). It never approves them.
 - **Not a boundary.** A member can still type a URL into the plain form, and can run a CLI's own
-  `mcp add` in a terminal. The badge informs and steers the Console. The egress allowlist is what
+  `mcp add` in a terminal. The policy does not restrict the plain form: it would not stop
+  `mcp add`, and would only make the Console look like a boundary it is not. The badge informs and steers the Console. The egress allowlist is what
   stops a request. Stated in the member guide so that nobody reads "official only" as enforcement.
 
 ### 7. Other registries
@@ -376,15 +382,12 @@ A tenant may add a registry URL that speaks the same API, such as an internal su
 
 ## Open questions
 
-1. The members' default: official only, or also the publisher's own domain, for a tenant that has
-   not chosen.
-2. Whether the tenant policy should also restrict the plain URL form, which today accepts any URL.
-3. Whether search results that are Operator not confirmed are listed by default or behind a
-   "show all" toggle. The `search=github` sample suggests most results would be such entries.
-4. Who besides af's maintainers may approve an overlay change in mcporigin. Since af shows
-   mcporigin's verdict, that approval now decides af's badges too.
+None. Settled on 2026-12-09 (#6082): the members' default is official only (decision 6); the
+policy does not restrict the plain URL form (decision 6); unconfirmed and unjudged search results
+are behind a "show all" toggle (decision 1); for now only mcporigin's maintainers approve an
+overlay change (decision 3).
 
-Settled since 2026-12-05: the L thresholds were calibrated in mcporigin against the full Registry
+Settled before: the L thresholds were calibrated in mcporigin against the full Registry
 (31 failures, 21 of them false, became 14, 3 of them false and accepted; the ground truth is in its
 repository). Its licence is Apache-2.0 for the code and CC0-1.0 for the data, the same as the
 Registry's data, and it is hosted on Cloudflare Pages. Whether entries outside the featured list
