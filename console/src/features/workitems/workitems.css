@@ -622,6 +622,13 @@
   color: var(--fg);
   font-size: 13px;
 }
+/* The link dialog's two choices (#6060); a confirm dialog gives its children no gap. */
+.wi-linkfields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 8px;
+}
 .wi-shint {
   margin: 0;
   font-size: 11px;

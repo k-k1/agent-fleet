@@ -1036,3 +1036,34 @@ export function sessionsOnItem(
   }
   return out;
 }
+
+/** The roles a person can give a link (#6060). `started` is a launch's record and `created` the
+ * pull request flow's, so neither is offered by hand. */
+export const HAND_LINK_ROLES = ["working", "reviewing", "watching"] as const;
+export type HandLinkRole = (typeof HAND_LINK_ROLES)[number];
+
+/** A listed session as a target for a link made by hand. */
+export interface LinkChoice {
+  name: string;
+  label: string;
+  alive: boolean;
+  /** Already holds this item: a second link would change nothing. */
+  linked: boolean;
+}
+
+/** Every listed session as a link target, running ones first, then the newest. */
+export function linkChoices<S extends Pick<Session, "name" | "links" | "alive" | "createdAt">>(
+  sessions: S[],
+  provider: string,
+  key: string,
+  label: (s: S) => string,
+): LinkChoice[] {
+  return [...sessions]
+    .sort((a, b) => Number(!!b.alive) - Number(!!a.alive) || (b.createdAt || "").localeCompare(a.createdAt || ""))
+    .map((s) => ({
+      name: s.name,
+      label: label(s),
+      alive: !!s.alive,
+      linked: (s.links || []).some((l) => sameWorkItem(l, provider, key)),
+    }));
+}

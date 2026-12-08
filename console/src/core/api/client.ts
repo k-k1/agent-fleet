@@ -1119,7 +1119,7 @@ export const fsSearch = (root: string, query: string): Promise<{ results: string
 // Headless-CLI LLM chat/translation. Thin wrappers over the /api/chat/* endpoints;
 // callers own the response shape (Conversation / ConversationMeta in types/chat).
 import type { Conversation, ConversationMeta, ChatStep } from "../../types/chat.ts";
-import type { SessionKind } from "../../types/session.ts";
+import type { SessionKind, SessionWorkLink, SessionWorkLinkRole } from "../../types/session.ts";
 import type { Assistant, AssistantInput } from "../../types/assistant.ts";
 
 export const chatList = (): Promise<{ conversations: ConversationMeta[] }> =>
@@ -1324,6 +1324,15 @@ export const sessionKeepAwake = (
   hours: number,
 ): Promise<{ keepAwakeUntil?: string; error?: ApiError }> =>
   apiJSON(`api/sessions/${encodeURIComponent(name)}/keep-awake`, "POST", { hours });
+
+// Work item link added by hand (#6060). The Agent records it on the session; a link to a pull
+// request URL is read by its PR watch like any other. `links` is the session's links after the
+// call, which lacks the item when the session already holds the maximum.
+export const sessionLinkItem = (
+  name: string,
+  link: { provider: string; key: string; role: SessionWorkLinkRole; title: string; url: string },
+): Promise<{ changed?: boolean; links?: SessionWorkLink[]; error?: ApiError }> =>
+  apiJSON(`api/sessions/${encodeURIComponent(name)}/links`, "POST", link);
 
 // Work item link removal (#3166): drops the session's link to one item. The Agent refuses to
 // drop the item a session was launched for, and remembers a removed PR so the branch-PR

@@ -46,6 +46,18 @@ describe("sessions store", () => {
     useSessionsStore.setState({ sessions: [] });
   });
 
+  it("does not let a refresh already in flight undo an applied work item link", async () => {
+    useSessionsStore.setState({ sessions: [row("slinkrace", true)] as never });
+    let answer!: (r: Response) => void;
+    fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => (answer = resolve)));
+    const inFlight = useSessionsStore.getState().refresh();
+    const links = [{ provider: "jira", key: "PROJ-1", role: "working" as const }];
+    useSessionsStore.getState().setLinks("slinkrace", links);
+    answer(jsonResponse({ sessions: [row("slinkrace", true)] }));
+    await inFlight;
+    expect(useSessionsStore.getState().sessions[0].links).toEqual(links);
+  });
+
   it("keeps the last known list when a refresh fails", async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ sessions: [row("ssko6g5", false)] }));
     await useSessionsStore.getState().refresh();

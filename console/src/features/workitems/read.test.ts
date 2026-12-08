@@ -27,6 +27,7 @@ import {
   resolveLaunchRepo,
   sessionsForItem,
   sessionsOnItem,
+  linkChoices,
   shortKey,
   sortWorkItems,
   stateTone,
@@ -949,5 +950,28 @@ describe("checksPending", () => {
     expect(checksPending(pr({ kind: "issue" }))).toBe(false);
     expect(checksPending(pr({ merged: true }))).toBe(false);
     expect(checksPending(pr({ state: "done" }))).toBe(false);
+  });
+});
+
+describe("linkChoices", () => {
+  it("puts running sessions first, then the newest, and marks the ones holding the item", () => {
+    const got = linkChoices(
+      [
+        { name: "sold", alive: true, createdAt: "2026-11-01T00:00:00Z" },
+        { name: "sstopped", alive: false, createdAt: "2026-11-09T00:00:00Z" },
+        { name: "snew", alive: true, createdAt: "2026-11-02T00:00:00Z", links: [{ provider: "jira", key: "proj-1", role: "watching" as const }] },
+        { name: "sother", alive: true, createdAt: "2026-10-01T00:00:00Z", links: [{ provider: "github", key: "PROJ-1", role: "working" as const }] },
+      ],
+      "jira",
+      "PROJ-1",
+      (s) => `label ${s.name}`,
+    );
+    expect(got.map((c) => [c.name, c.alive, c.linked])).toEqual([
+      ["snew", true, true],
+      ["sold", true, false],
+      ["sother", true, false],
+      ["sstopped", false, false],
+    ]);
+    expect(got[0].label).toBe("label snew");
   });
 });

@@ -91,7 +91,7 @@ A card is in the first of these lanes that fits it. The screen lists **Done** la
 
 | Goal | Action |
 |---|---|
-| Open the details | Select the card title or a pull request. The panel starts a session, lists the item's sessions, [removes a link](../sessions/from-issues.md#unlink) and opens the pull request on its host. |
+| Open the details | Select the card title or a pull request. The panel starts a session, lists the item's sessions, [links](../sessions/from-issues.md#link-a-session-by-hand) or [removes](../sessions/from-issues.md#unlink) one and opens the pull request on its host. |
 | Start work on a To do card | Select **Start…**, then start the session in the panel. |
 | Merge | Select **Merge…** on a **Ready to merge** card. The panel's [Merge button](../sessions/from-issues.md#merge) can be disabled or absent. |
 | Open the item in its tracker | Select the arrow icon on the card or next to the pull request. |
