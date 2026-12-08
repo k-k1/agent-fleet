@@ -124,8 +124,9 @@ needs two things: the services they already mean, offered first, and a search fo
   `type: streamable-http` are shown; old HTTP+SSE remotes are dropped. A cached result is for
   display only and never authorizes an add.
 - **Verdicts.** For search results, mcporigin's lookup (`/v0/lookup?name=`, or the static
-  `/v0/by-name/<shard>.json`; `{info, servers: [{server, _meta}]}`, the latest version only) is
-  fetched and joined by name, version and remote index. Its verdict is the badge (decision 2).
+  `/v0/by-name/<shard>.json`) is fetched. The lookup returns `{info, servers: [entry]}` and the
+  shard `{info, servers: {<name>: entry}}`; in both an entry is `{server, _meta}` for the latest
+  version only. Its remotes are joined by name, version and remote index. Its verdict is the badge (decision 2).
   When it cannot be reached, or holds nothing for that version (an older version included), the
   entry is **Not judged** and the catalog still works.
 - **Source.** The official Registry by default. A deployment may replace it, and a tenant may add
@@ -256,8 +257,11 @@ it follows mcporigin without waiting for a release, and an admin sees what chang
   shortlist that is absent (mcporigin publishes none when it has no usable prominence list), is
   "unavailable", never an empty list.
 - **The change set is per remote.** Remotes are identified by name and remote index. The change set
-  shows remotes added and removed, and for the others any change of version, host, tier,
-  `relativeTo` or position in the order.
+  shows remotes added and removed, and for the others any change of version, URL, tier,
+  `relativeTo` or position in the order. A URL change shows the old and the new redacted URL,
+  path and query keys included. When redaction hides whether two URLs are equal (a replaced
+  segment or query value on both sides), the change is shown as "URL may have changed", never as
+  none.
 - **Applied after review, by default.** Tenant admins see the change set and apply it. Approval is
   bound to that publication and to the list it was computed against; applying it replaces the list
   in one step. If the tenant's list changed in between, the change set is computed again. A tenant
@@ -266,8 +270,9 @@ it follows mcporigin without waiting for a release, and an admin sees what chang
   and search still works. A failure leaves both the applied list and a pending change set as they
   were.
 - **Kept per tenant.** Per remote: the name, version and remote index, and mcporigin's evidence for
-  the badge (`tier`, `relativeTo` with its name or domain, `unconfirmedBy`, the issuer's host and
-  `readAt`, which may be absent). Per list: `info.generatedAt`, `prominence.list`, and when the
+  the badge and the change set (the redacted URL as mcporigin publishes it, `tier`, `relativeTo`
+  with its name or domain, `unconfirmedBy`, the issuer's host and `readAt`, which may be absent).
+  No unredacted URL is stored. Per list: `info.generatedAt`, `prominence.list`, and when the
   tenant applied it. The Console keeps the three times apart: when the remote was read, when the
   verdict was published, and when the tenant took it in. Facts beyond these are on mcporigin's
   page; when it cannot be reached, the Console says so. The URL is read from the Registry, not
