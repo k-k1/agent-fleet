@@ -117,6 +117,19 @@ define gofmt_gate
 	exit 1
 endef
 
+# $(1) a list of test files, $(2) the patterns they must match, $(3) files run elsewhere.
+# The lists are written out so that deleting or renaming a gate turns it red; this adds the
+# other half, red for a test file that nobody listed.
+require_listed = $(if $(filter-out $(1) $(3),$(wildcard $(2))),$(error $@: not listed in the Makefile: $(filter-out $(1) $(3),$(wildcard $(2))))) \
+	for f in $(1); do [ -f "$$f" ] || { echo "$@: listed but missing: $$f" >&2; exit 1; }; done
+
+# $(1) a node_modules directory. True when what npm recorded as installed there matches this
+# checkout's lockfile; platform-specific optional packages may be absent.
+tree_matches = node -e 'const [l, h] = process.argv.slice(1).map((f) => require(require("path").resolve(f)).packages); \
+	const bad = Object.keys(h).some((k) => !l[k] || l[k].version !== h[k].version) || \
+	  Object.keys(l).some((k) => k && !l[k].optional && !h[k]); \
+	process.exit(bad ? 1 : 0)' $(CONSOLE)/package-lock.json $(1)/.package-lock.json 2>/dev/null
+
 # One console npm script. The working directory is not optional: from the repository root
 # npx fetches a different vitest and vite.config.js stays inert, so the DOM tests fail
 # with "document is not defined" (AGENTS.md "Running the Console tests").
@@ -279,15 +292,10 @@ console-deps: ## Make console/node_modules match the lockfile (share the parent 
 	@$(call require,$(NPM),install Node 22 or point NPM= at it)
 	nm=$(CONSOLE)/node_modules
 	shared=$(PARENT_CONSOLE)/node_modules
-	parent_matches() { cmp -s $(CONSOLE)/package-lock.json $(PARENT_CONSOLE)/package-lock.json && [ -e "$$shared/.package-lock.json" ]; }
-	if [ -L $$nm ] && [ "$$(readlink $$nm)" = "$$shared" ]; then
-	  if parent_matches; then echo "$$nm: shared from $(PARENT_CONSOLE)"; exit 0; fi
-	elif [ -e $$nm/.package-lock.json ] && ! [ $(CONSOLE)/package-lock.json -nt $$nm/.package-lock.json ]; then
-	  echo "$$nm: up to date"; exit 0
-	fi
+	if $(call tree_matches,$$nm); then echo "$$nm: matches the lockfile"; exit 0; fi
 	# A link here is stale or dangling. -f without a trailing slash removes only the link.
 	if [ -L $$nm ]; then rm -f $$nm; fi
-	if [ ! -e $$nm ] && parent_matches; then
+	if [ ! -e $$nm ] && $(call tree_matches,$$shared); then
 	  ln -s "$$shared" $$nm
 	  echo "$$nm: shared from $(PARENT_CONSOLE)"
 	else
@@ -340,9 +348,17 @@ console: console-lint console-test console-build ## Lint, test and build the Con
 
 ##@ Docs
 
+DOCS_TESTS := \
+	scripts/test_catalog_diff_check.py \
+	scripts/test_docs_check.py \
+	scripts/test_ja_notation_normalize.py \
+	scripts/test_ja_term_tools.py \
+	scripts/test_workspace_image.py
+
 docs-tests: ## The regression tests of the documentation and image tooling
 	@$(call require,$(PYTHON),install python3)
-	$(PYTHON) -m unittest discover -s scripts -p 'test_*.py'
+	$(call require_listed,$(DOCS_TESTS),scripts/test_*.py)
+	for f in $(DOCS_TESTS); do $(PYTHON) -m unittest discover -s scripts -p "$${f##*/}"; done
 
 docs-check: ## The structural conventions of docs/ (docs/CONVENTIONS.md)
 	@$(call require,$(PYTHON),install python3)
@@ -390,7 +406,10 @@ ci-changes: ## Self-test of scripts/ci-changes.sh, the PR path classifier
 
 shell-syntax: ## bash -n over every tracked shell script
 	@n=0; fail=0
-	for f in $$(git ls-files '*.sh'); do
+	# Assigned first: a failing `git` inside `for … in $(…)` would check nothing and pass.
+	files="$$(git ls-files '*.sh')"
+	[ -n "$$files" ] || { echo "shell-syntax: no shell scripts found" >&2; exit 1; }
+	for f in $$files; do
 	  n=$$((n+1))
 	  if ! err=$$(bash -n "$$f" 2>&1); then echo "syntax: $$f"; echo "$$err" | sed 's/^/    /'; fail=1; fi
 	done
@@ -399,26 +418,72 @@ shell-syntax: ## bash -n over every tracked shell script
 
 # The deployment scripts run in full only against real AWS / GCP, so these cover the
 # branches reachable with the cloud CLIs stubbed, plus offline template checks; why each one
-# exists is in its header. They are discovered, so a new *-test.sh or *-test.py is gated
-# without editing anything. Every one runs even after a failure, and the failures are named
-# at the end. stage-docs-test.sh belongs to `docs`.
-DEPLOY_TESTS = $(filter-out deploy/local/stage-docs-test.sh,$(sort $(wildcard deploy/local/*-test.sh deploy/aws/ecs/*-test.sh deploy/local/*-test.py)))
+# exists is in its header. Every one runs even after a failure, and the failures are named
+# at the end. Run as `./x`, so a lost execute bit fails too.
+DEPLOY_TESTS := \
+	deploy/aws/ecs/capture-restore-test.sh \
+	deploy/local/apt-pin-bump-test.sh \
+	deploy/local/apt-pin-check-test.sh \
+	deploy/local/cfn-alb-attributes-test.py \
+	deploy/local/cfn-ascii-test.sh \
+	deploy/local/cfn-cp-data-efs-test.py \
+	deploy/local/cfn-cp-ec2-scope-test.py \
+	deploy/local/cfn-cp-kms-scope-test.py \
+	deploy/local/cfn-cp-settings-env-test.py \
+	deploy/local/cfn-cp-tag-fence-test.py \
+	deploy/local/cfn-efs-policy-test.py \
+	deploy/local/cfn-egress-archive-test.py \
+	deploy/local/cfn-egress-gateway-test.py \
+	deploy/local/cfn-exec-role-split-test.py \
+	deploy/local/cfn-iam-policy-size-test.py \
+	deploy/local/cfn-mcp-env-test.py \
+	deploy/local/cfn-network-upgrade-test.py \
+	deploy/local/cfn-pause-save-test.py \
+	deploy/local/cfn-provided-routes-test.py \
+	deploy/local/cfn-s3-endpoint-test.py \
+	deploy/local/cfn-template-size-test.py \
+	deploy/local/cfn-workspace-dek-test.py \
+	deploy/local/claude-route-overrides-stub-test.sh \
+	deploy/local/cli-drift-stub-test.sh \
+	deploy/local/cli-drift-warn-stub-test.sh \
+	deploy/local/cli-fragment-check-stub-test.sh \
+	deploy/local/cli-manifest-stub-test.sh \
+	deploy/local/cli-pin-bump-stub-test.sh \
+	deploy/local/comfyui-lan-stub-test.sh \
+	deploy/local/compose-backup-stub-test.sh \
+	deploy/local/compose-update-stub-test.sh \
+	deploy/local/dev-deploy-stub-test.sh \
+	deploy/local/dist-stub-test.sh \
+	deploy/local/dockerfile-comment-lang-test.sh \
+	deploy/local/ecs-lifecycle-stub-test.sh \
+	deploy/local/efs-backup-check-stub-test.sh \
+	deploy/local/engine-sidecar-test.sh \
+	deploy/local/gke-pause-stub-test.sh \
+	deploy/local/harness-teardown-stub-test.sh \
+	deploy/local/ingest-fetch-test.sh \
+	deploy/local/install-ecs-stub-test.sh \
+	deploy/local/macos-acceptance-stub-test.sh \
+	deploy/local/opencode-drop-v1-test.sh \
+	deploy/local/release-build-sha-stub-test.sh \
+	deploy/local/release-ecr-stub-test.sh \
+	deploy/local/release-gate-check-stub-test.sh \
+	deploy/local/republish-stub-test.sh \
+	deploy/local/set-kiro-ci-auth-stub-test.sh \
+	deploy/local/vuln-scan-report-test.sh
 
 deploy-tests: ## Every deployment script test
-	@failed=; n=0
-	run() { echo "== $$*"; "$$@" || failed="$$failed $$2"; }
+	@$(call require_listed,$(DEPLOY_TESTS),deploy/local/*-test.sh deploy/aws/ecs/*-test.sh deploy/local/*-test.py,deploy/local/stage-docs-test.sh deploy/local/keep-relocate-test.sh)
+	failed=
+	run() { name=$$1; shift; echo "== $$name"; "$$@" || failed="$$failed $$name"; }
 	for f in $(DEPLOY_TESTS); do
-	  n=$$((n+1))
-	  case "$$f" in *.py) run $(PYTHON) "$$f" ;; *) run bash "$$f" ;; esac
+	  case "$$f" in *.py) run $$f $(PYTHON) "$$f" ;; *) run $$f "./$$f" ;; esac
 	done
 	# The workspace egress policy is generated: a hand edit that lets one block cover a
 	# node address reopens every node to workspaces (ADR 0106).
-	run $(PYTHON) deploy/kubernetes/egress-blocks.py
+	run egress-blocks $(PYTHON) deploy/kubernetes/egress-blocks.py
 	# Fails when a CLI name that only a workflow, the Dockerfile or Go source can hold stops
 	# matching cli-manifest.psv (no network).
-	run bash deploy/local/cli-drift-check.sh --tables
-	echo "deploy-tests: $$n script tests and 2 consistency checks"
-	[ "$$n" -gt 0 ] || { echo "deploy-tests: no tests found" >&2; exit 1; }
+	run cli-drift-tables ./deploy/local/cli-drift-check.sh --tables
 	if [ -n "$$failed" ]; then
 	  echo; echo "deploy-tests: FAILED:"
 	  for f in $$failed; do echo "  $$f"; done
@@ -428,10 +493,18 @@ deploy-tests: ## Every deployment script test
 # Not Go, but what dies when these break is the Workspace: the boot path, and the auth
 # wrappers where a token meets an exec. The golden test needs the real CLI, so it is
 # confluence-golden's.
-WORKSPACE_TESTS = $(filter-out workspace/confluence-convert-golden-test.sh,$(sort $(wildcard workspace/*-test.sh)))
+WORKSPACE_TESTS := \
+	workspace/af-arch-repair-test.sh \
+	workspace/bkt-auth-wrapper-test.sh \
+	workspace/confluence-auth-wrapper-test.sh \
+	workspace/dockerfile-fontconfig-cache-test.sh \
+	workspace/entrypoint-boot-install-test.sh \
+	workspace/entrypoint-boot-status-test.sh \
+	workspace/jira-auth-wrapper-test.sh
 
 workspace-tests: ## The workspace shell script gates
-	@for f in workspace/entrypoint.sh workspace/*-wrapper.sh workspace/af-arch-repair.sh $(WORKSPACE_TESTS); do bash -n "$$f"; done
+	@$(call require_listed,$(WORKSPACE_TESTS),workspace/*-test.sh,workspace/confluence-convert-golden-test.sh)
+	for f in workspace/entrypoint.sh workspace/*-wrapper.sh workspace/af-arch-repair.sh $(WORKSPACE_TESTS); do bash -n "$$f"; done
 	./deploy/local/keep-relocate-test.sh
 	for f in $(WORKSPACE_TESTS); do echo "== $$f"; "./$$f"; done
 
