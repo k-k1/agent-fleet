@@ -530,10 +530,10 @@ ENV COPILOT_AUTO_UPDATE=false
 # OPENSSL_ia32cap mask the Agent applies to every spawn (0008, decision of 2026-09-07), so
 # only a non-x86 build host skips the --version check (an arm64 cross-build cannot always
 # run the binary).
-ARG AGY_VERSION=1.5.25
-ARG AGY_RELEASE_BUILD=4542227695927296
-ARG AGY_SHA256_X64=1b46028b579c9e14ddff352caa5d921a4e9c6bd81cdfa936ab4c48ec5c217210
-ARG AGY_SHA256_ARM64=b0b2245872d8d1663d62567ecb8c58138c92597aca8ebaabcdfa30b03bfb9115
+ARG AGY_VERSION=1.5.26
+ARG AGY_RELEASE_BUILD=5842117080252416
+ARG AGY_SHA256_X64=d89c1b6bdb55695f108265deb7c524cf1a2d93a3d325d23376b0c53c385f90b0
+ARG AGY_SHA256_ARM64=75ce6c8443e8041a165dd69df590178463ed04c459d435a03f8b638e1a8561e6
 RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
       arch="$(dpkg --print-architecture)"; \
       case "$arch" in \
