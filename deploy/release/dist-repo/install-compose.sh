@@ -12,9 +12,10 @@
 #
 # Answers come from the terminal (/dev/tty, so `curl | bash` can ask), or from the
 # AF_INSTALL_* variables below, or from a file of AF_INSTALL_*=value lines
-# (AF_INSTALL_ANSWERS). As soon as one answer is given by variable or file the run
-# never prompts: a missing or invalid answer is an error (exit 2) raised before any
-# network access. With no answer and no terminal only the bundle is fetched, as before.
+# (AF_INSTALL_ANSWERS). As soon as one answer is given by variable or file, even an empty
+# one, the run never prompts: a missing, empty required or invalid answer is an error
+# (exit 2) raised before any network access. With no answer and no terminal only the
+# bundle is fetched, as before.
 #
 # env, fetch:
 #   AF_VERSION        version to install (default: latest release)
@@ -122,10 +123,13 @@ load_answers_file() {
   done < "$f"
 }
 
+# Set counts, not non-empty: a caller whose variable expanded to nothing must get an error,
+# not a prompt or a run that only fetches.
 any_answer_given() {
-  local k
+  local k v
   for k in $INSTALL_KEYS; do # the wait time is a tuning knob, not an answer
-    [ "$k" = HEALTH_TIMEOUT ] || [ -z "$(ans "$k")" ] || return 0
+    v="AF_INSTALL_$k"
+    [ "$k" = HEALTH_TIMEOUT ] || [ -z "${!v+x}" ] || return 0
   done
   return 1
 }
@@ -171,19 +175,24 @@ valid_allowed() { # addresses and/or domains (example.com, @example.com)
 }
 # admin_allowed <admins> <allowed>: every administrator is let in by an address or domain
 # of the allow list. Without it the first administrator cannot sign in on a new install.
-lc() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+# The whole address compares case-insensitively because the Control Plane lower-cases
+# sign-in addresses; if that rule changes, change this with it. nocasematch also folds
+# non-ASCII letters (under a UTF-8 locale), which tr does not.
 admin_allowed() {
   local a rest allowed dom
-  rest="$(lc "$1")"; allowed=",$(lc "$2"),"
+  rest="$1"; allowed=",$2,"
+  shopt -s nocasematch
   while [ -n "$rest" ]; do
     a="${rest%%,*}"
     case "$rest" in *,*) rest="${rest#*,}" ;; *) rest="" ;; esac
     dom="${a#*@}"
     case "$allowed" in
       *",$a,"*|*",@$dom,"*|*",$dom,"*) ;;
-      *) VMSG="the administrator $a is not covered by the sign-in list (add the address or @${dom})"; return 1 ;;
+      *) VMSG="the administrator $a is not covered by the sign-in list (add the address or @${dom})"
+        shopt -u nocasematch; return 1 ;;
     esac
   done
+  shopt -u nocasematch
 }
 valid_secs() { # 1..3600, read as decimal (a leading 0 is not octal)
   case "$1" in ""|*[!0-9]*) VMSG="must be a number of seconds (1-3600)"; return 1 ;; esac
@@ -191,15 +200,46 @@ valid_secs() { # 1..3600, read as decimal (a leading 0 is not octal)
     VMSG="must be a number of seconds (1-3600)"; return 1
   fi
 }
-# Approximates the Control Plane's refusal of a weak AF_MASTER_KEY (AUTH=oauth): under 32
-# bytes (43 base64 characters, 64 hex digits) or fewer than 8 distinct characters.
+# key_stats <value>: "<bytes> <minimum> <distinct bytes>" of the key material, read as the
+# Control Plane reads it (control-plane/internal/keycheck, change them together): hex first,
+# else base64 (standard or URL alphabet, padded or not), else the text itself. The value
+# goes through the environment so that it never shows in a process list.
+key_stats() {
+  V="$1" LC_ALL=C awk '
+    BEGIN {
+      s = ENVIRON["V"]; n = length(s)
+      body = s; sub(/=+$/, "", body); m = length(body); pad = n - m
+      digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+      need = 32
+      if (n % 2 == 0 && s !~ /[^0-9A-Fa-f]/) {
+        for (i = 1; i < n; i += 2) b[++len] = tolower(substr(s, i, 2))
+      } else if ((body !~ /[^A-Za-z0-9+\/]/ || body !~ /[^A-Za-z0-9_-]/) &&
+                 (pad ? n % 4 == 0 && pad <= 2 : m % 4 != 1)) {
+        for (i = 1; i <= m; i++) {
+          c = substr(body, i, 1)
+          x = index(digits, c) - 1
+          if (x < 0) x = (c == "+" || c == "-") ? 62 : 63
+          acc = acc * 64 + x; bits += 6
+          if (bits >= 8) { bits -= 8; d = 2 ^ bits; b[++len] = int(acc / d); acc = acc % d }
+        }
+      } else {
+        for (i = 1; i <= n; i++) b[++len] = substr(s, i, 1)
+        need = 43
+      }
+      for (i = 1; i <= len; i++) if (!(b[i] in seen)) { seen[b[i]] = 1; distinct++ }
+      print len + 0, need, distinct + 0
+    }'
+}
+# The Control Plane refuses to start (AUTH other than dev) on a key under 32 bytes (43
+# characters when it is neither hex nor base64) or with fewer than 8 distinct bytes.
 valid_secret_key() {
-  local need=43
+  local stats len need distinct
   safe_value "$1" || return 1
-  # An even-length hex string is decoded as hex by the CP: 32 bytes need 64 characters.
-  case "$1" in *[!0-9A-Fa-f]*) ;; *) [ $(( ${#1} % 2 )) -ne 0 ] || need=64 ;; esac
-  [ "${#1}" -ge "$need" ] || { VMSG="must be at least 32 bytes (43+ base64 characters or 64+ hex digits: head -c 32 /dev/urandom | base64)"; return 1; }
-  [ "$(printf '%s' "$1" | fold -w1 | sort -u | wc -l)" -ge 8 ] || { VMSG="is a repeated pattern"; return 1; }
+  stats="$(key_stats "$1")" || stats=""
+  read -r len need distinct <<< "$stats" || true
+  [ -n "$distinct" ] || { VMSG="could not be checked (awk failed)"; return 1; }
+  [ "$len" -ge "$need" ] || { VMSG="must be at least 32 bytes (43+ base64 characters or 64+ hex digits: head -c 32 /dev/urandom | base64)"; return 1; }
+  [ "$distinct" -ge 8 ] || { VMSG="is a repeated pattern"; return 1; }
 }
 valid_idp() { case "$1" in google|oidc|none) ;; *) VMSG="choose google, oidc or none"; return 1 ;; esac; }
 valid_oidc_id() {
@@ -368,9 +408,9 @@ make_data_dir() {
   $sudo_cmd mkdir -p "$d" && $sudo_cmd chown 1000:1000 "$d"
 }
 
-probe() { # probe <url>: print the body, quietly; a failed or timed-out request fails
-  if command -v curl >/dev/null 2>&1; then curl -fsS -m 3 "$1" 2>/dev/null
-  else wget -qO- -T 3 -t 1 "$1" 2>/dev/null; fi
+probe() { # probe <url> <seconds>: print the body, quietly; a failed or timed-out request fails
+  if command -v curl >/dev/null 2>&1; then curl -fsS -m "$2" "$1" 2>/dev/null
+  else wget -qO- -T "$2" -t 1 "$1" 2>/dev/null; fi
 }
 
 # Write $TARGET/.env from the answers. Never overwrites: the final write is O_EXCL.
@@ -431,7 +471,9 @@ write_env() {
   [ -z "$allowed_mail" ] || set_kv "$f" AF_OAUTH_ALLOWED_EMAILS "$allowed_mail"
   provision="$(ans PROVISION)"; [ -n "$provision" ] || provision=invite
   set_kv "$f" AF_PROVISION "$provision"
-  ln "$f" "$TARGET/.env" 2>/dev/null \
+  # -T (this path runs on Linux only): without it a directory, or a link to one, that took
+  # the name would receive the file inside it and ln would report success.
+  ln -T -- "$f" "$TARGET/.env" 2>/dev/null \
     || die "could not create $TARGET/.env (it appeared while the installer ran, or the directory is read-only) — nothing was overwritten"
   rm -rf "$ENV_DIR"
   DATA_DIR_VALUE="$data"
@@ -454,7 +496,7 @@ EOF
 }
 
 start_stack() {
-  local addr url timeout end body
+  local addr url timeout end left body
   say "==> docker compose up -d"
   ( cd "$TARGET" && docker compose up -d < /dev/null ) || { say "ERROR: docker compose up failed"; return 1; }
   addr="$(sed -n 's/^CP_ADDR=//p' "$TARGET/.env" | head -1)"
@@ -462,9 +504,13 @@ start_stack() {
   timeout="$(ans HEALTH_TIMEOUT)"; timeout=$((10#${timeout:-120}))
   say "==> waiting for $url (up to ${timeout}s)"
   end=$((SECONDS + timeout))
-  while [ "$SECONDS" -lt "$end" ]; do
-    if body="$(probe "$url")" && [ "$body" = ok ]; then return 0; fi
-    sleep 2
+  left=$timeout
+  while [ "$left" -gt 0 ]; do # probe and sleep are cut to the time left, so the limit holds
+    if body="$(probe "$url" $((left < 3 ? left : 3)))" && [ "$body" = ok ]; then return 0; fi
+    left=$((end - SECONDS))
+    [ "$left" -gt 0 ] || break
+    sleep $((left < 2 ? left : 2))
+    left=$((end - SECONDS))
   done
   say "ERROR: the Control Plane did not answer ok at $url — see: cd $TARGET && docker compose logs cp"
   return 1
@@ -630,11 +676,16 @@ elif [ "$CONFIG" = ask ] || [ "$CONFIG" = env ] || [ "$CONFIG" = keep ]; then
 Then sign in at https://<PUBLIC_DOMAIN> with an address in SUPER_ADMIN_EMAILS.
 EOF
 else
+  # a fetch-only rerun may find a configured .env: copying the template over it would lose it
+  ENV_EXISTS=0
+  if [ -e "$TARGET/.env" ] || [ -L "$TARGET/.env" ]; then ENV_EXISTS=1; fi
+  COPY_STEP="cp .env.example .env"
+  [ "$ENV_EXISTS" = 0 ] || COPY_STEP="# .env already exists: keep it, check the values below"
   cat <<EOF
 
 Next steps (.env was not written):
   cd agent-fleet-$VER
-  cp .env.example .env
+  $COPY_STEP
   # macOS: use the values in guide/operate/compose/macos.md and start with
   #   docker compose -f docker-compose.yml -f docker-compose.macos.yml up -d
   # fill in .env: AF_MASTER_KEY / AF_COOKIE_SECRET / DOCKER_GID /
@@ -649,6 +700,8 @@ Next steps (.env was not written):
   #   Integrations -> Git provider OAuth). Token paste works without it.
   docker compose up -d
   docker compose logs -f cp
+EOF
+  [ "$ENV_EXISTS" = 1 ] || cat <<EOF
 
 To have this script write .env for you, run it on a terminal, or give the answers
 as AF_INSTALL_* variables (see the header of install-compose.sh).

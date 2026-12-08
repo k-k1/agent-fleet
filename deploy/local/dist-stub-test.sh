@@ -598,6 +598,31 @@ echo ok > "$WORK/healthz"
 [ "$rc" = 1 ] || fail "expected exit 1 when healthz never says ok, got $rc"
 echo "ok"
 
+echo "== case 19b: each /healthz probe and sleep is cut to the time left =="
+SLOWBIN="$WORK/slowbin"; mkdir -p "$SLOWBIN"; WAIT_LOG="$WORK/wait.log"
+# downloads go to the real curl; a probe (-m) hangs for as long as it was allowed to
+cat > "$SLOWBIN/curl" <<FAKE
+#!/bin/sh
+if [ "\$1 \$2" = "-fsS -m" ]; then echo "probe \$3" >> "$WAIT_LOG"; "$(command -v sleep)" "\$3"; exit 28; fi
+exec "$(command -v curl)" "\$@"
+FAKE
+cat > "$SLOWBIN/sleep" <<FAKE
+#!/bin/sh
+echo "sleep \$1" >> "$WAIT_LOG"
+exec "$(command -v sleep)" "\$1"
+FAKE
+chmod +x "$SLOWBIN/curl" "$SLOWBIN/sleep"
+for limit in 2 4; do # 2: shorter than one probe; 4: one probe leaves less than one sleep
+  : > "$WAIT_LOG"; rc=0
+  run_compose "$WORK/dest19c$limit" PATH="$SLOWBIN:$CBIN:$PATH" AF_INSTALL_ANSWERS="$WORK/answers19" \
+    AF_INSTALL_DATA_DIR="$DATA_BASE/data19" AF_INSTALL_HEALTH_TIMEOUT="$limit" || rc=$?
+  [ "$rc" = 1 ] || { cat "$WORK/c.err"; fail "expected exit 1 from a hanging healthz, got $rc"; }
+  grep -q '^probe ' "$WAIT_LOG" || fail "healthz was never probed"
+  waited="$(awk '{ s += $2 } END { print s + 0 }' "$WAIT_LOG")"
+  [ "$waited" -le "$limit" ] || { cat "$WAIT_LOG"; fail "probes and sleeps add up to ${waited}s for a ${limit}s limit"; }
+done
+echo "ok"
+
 echo "== case 20: answers are validated before anything is downloaded =="
 rc=0
 run_compose "$WORK/dest20" AF_INSTALL_DOMAIN=af.example.org || rc=$?
@@ -641,6 +666,19 @@ mkdir -p "$DATA_BASE/links"; ln -sfn /tmp "$DATA_BASE/links/t"
 refused "not a place for data" AF_INSTALL_DATA_DIR="$DATA_BASE/links/t/af-data"
 refused "not a place for data" AF_INSTALL_DATA_DIR="$DATA_BASE/links/t/not/yet/there"
 [ ! -s "$WORK/net.log" ] || { cat "$WORK/net.log"; fail "the network was touched before the answers were validated"; }
+# keys the Control Plane would refuse after decoding them (built at run time)
+refused "repeated pattern" AF_INSTALL_MASTER_KEY="$(printf 'ABCD%.0s' 1 2 3 4 5 6 7 8 | base64 | tr -d '\n')"
+refused "repeated pattern" AF_INSTALL_MASTER_KEY="$(printf '01234567%.0s' 1 2 3 4 5 6 7 8)"
+refused "at least 32 bytes" AF_INSTALL_COOKIE_SECRET="$(head -c 31 /dev/urandom | base64 | tr -d '\n')"
+[ ! -s "$WORK/net.log" ] || fail "the network was touched before the keys were checked"
+# and every form it accepts passes: hex, URL-safe unpadded base64, a long passphrase
+for key in "$(head -c 32 /dev/urandom | od -An -v -tx1 | tr -d ' \n')" \
+  "$(head -c 32 /dev/urandom | base64 | tr -d '=\n' | tr '+/' '-_')" \
+  "$(printf '%s.' correct horse battery staple and a few more words)"; do
+  rm -rf "$WORK/dest20key"
+  run_compose "$WORK/dest20key" "${BASE20[@]}" AF_INSTALL_MASTER_KEY="$key" AF_INSTALL_DATA_DIR="$DATA_BASE/data20key" \
+    || { cat "$WORK/c.err"; fail "a ${#key}-character key the Control Plane accepts was refused"; }
+done
 # no version given and an answer missing: still no network
 rc=0
 NET_LOG="$WORK/net.log" run_compose "$WORK/dest20b" PATH="$NETBIN:$CBIN:$PATH" AF_VERSION= AF_DIST_URL_BASE= AF_INSTALL_DOMAIN=af.example.org || rc=$?
@@ -653,6 +691,10 @@ run_compose "$WORK/dest20g" AF_TTY="$WORK/tty20" AF_INSTALL_HEALTH_TIMEOUT=soon 
 run_compose "$WORK/dest20f" AF_INSTALL_DOMAIN=af.example.org AF_INSTALL_IDP=none AF_INSTALL_ADMIN=A@EXAMPLE.ORG \
   AF_INSTALL_ALLOWED=@example.org AF_INSTALL_DATA_DIR="$DATA_BASE/data20f" AF_INSTALL_HEALTH_TIMEOUT=08 \
   || { cat "$WORK/c.err"; fail "a mixed-case administrator was refused"; }
+# ... non-ASCII letters included
+run_compose "$WORK/dest20u" LC_ALL=C.UTF-8 AF_INSTALL_DOMAIN=af.example.org AF_INSTALL_IDP=none \
+  AF_INSTALL_ADMIN=Éric@example.org AF_INSTALL_ALLOWED=éric@example.org AF_INSTALL_DATA_DIR="$DATA_BASE/data20u" \
+  || { cat "$WORK/c.err"; fail "a non-ASCII administrator differing only in case was refused"; }
 # a stray wait time does not stop a fetch-only run; on a configuring run 08 is eight seconds
 run_compose "$WORK/dest20i" AF_INSTALL_HEALTH_TIMEOUT=soon || { cat "$WORK/c.err"; fail "a stray AF_INSTALL_HEALTH_TIMEOUT stopped a fetch-only run"; }
 run_compose "$WORK/dest20j" AF_INSTALL_DOMAIN=af.example.org AF_INSTALL_IDP=google AF_INSTALL_GOOGLE_CLIENT_ID=g \
@@ -661,6 +703,48 @@ run_compose "$WORK/dest20j" AF_INSTALL_DOMAIN=af.example.org AF_INSTALL_IDP=goog
 grep -q "up to 8s" "$WORK/c.err" || fail "08 was not read as eight seconds"
 # an unreadable answers file does not stop a fetch-only run
 run_compose "$WORK/dest20c" AF_SKIP_CONFIG=1 AF_INSTALL_ANSWERS=/nonexistent || { cat "$WORK/c.err"; fail "AF_SKIP_CONFIG=1 still read the answers file"; }
+echo "ok"
+
+echo "== case 20f: an empty answer is an answer: exit 2, no prompt, no fetch-only fallback =="
+printf 'x\n' > "$WORK/tty20f"
+printf '%s\n' AF_INSTALL_DOMAIN=af.example.org AF_INSTALL_IDP=none AF_INSTALL_ADMIN=a@example.org > "$WORK/answers20f"
+for tty in /nonexistent "$WORK/tty20f"; do
+  for given in "" "$WORK/answers20f"; do # alone, and overriding a value of the answers file
+    rc=0
+    run_compose "$WORK/dest20f2" AF_TTY="$tty" AF_INSTALL_ANSWERS="$given" AF_INSTALL_DOMAIN= || rc=$?
+    { [ "$rc" = 2 ] && grep -q "AF_INSTALL_DOMAIN is required" "$WORK/c.err"; } \
+      || { cat "$WORK/c.err"; fail "an empty AF_INSTALL_DOMAIN gave rc=$rc (tty=$tty answers=$given)"; }
+    [ ! -e "$WORK/dest20f2" ] || fail "downloaded before rejecting an empty answer"
+  done
+done
+echo "ok"
+
+echo "== case 20g: .env turning into a directory just before the publish fails the run =="
+LNBIN="$WORK/lnbin"; mkdir -p "$LNBIN"
+cat > "$LNBIN/ln" <<FAKE
+#!/bin/sh
+for last in "\$@"; do :; done
+case "\$last" in
+  */.env)
+    if [ "\$RACE" = dir ]; then mkdir "\$last"; else "$(command -v ln)" -s "$WORK/elsewhere" "\$last"; fi
+    echo raced >> "$WORK/race.log" ;;
+esac
+exec "$(command -v ln)" "\$@"
+FAKE
+chmod +x "$LNBIN/ln"
+for race in dir link; do
+  rm -rf "$WORK/elsewhere"; mkdir "$WORK/elsewhere"; : > "$WORK/race.log"; rc=0
+  run_compose "$WORK/dest20r$race" PATH="$LNBIN:$CBIN:$PATH" RACE="$race" "${BASE20[@]}" \
+    AF_INSTALL_DATA_DIR="$DATA_BASE/data20r" || rc=$?
+  grep -q raced "$WORK/race.log" || fail "the destination was not created before the publish"
+  { [ "$rc" = 1 ] && grep -q "could not create" "$WORK/c.err"; } \
+    || { cat "$WORK/c.err"; fail ".env as a $race at publish time gave rc=$rc"; }
+  T20R="$WORK/dest20r$race/agent-fleet-$V"
+  [ -z "$(find "$T20R/.env/" "$WORK/elsewhere" -type f)" ] || fail "the secrets were linked inside the $race"
+  for f in "$T20R"/.env.*; do
+    case "$f" in */.env.example) ;; *) [ ! -e "$f" ] || fail "work files were left behind: $f" ;; esac
+  done
+done
 echo "ok"
 
 # a template default that leads into /tmp is refused too, with nothing published
@@ -748,6 +832,67 @@ grep -q "must be a DNS name" "$WORK/c.err" || fail "an invalid domain was not re
 if grep -q "compose up" "$DOCKER_LOG"; then fail "started with no sign-in provider"; fi
 echo "ok"
 
+echo "== case 22b: on a real pseudo-terminal the client secret is not echoed =="
+# AF_TTY above is a plain file, where echo cannot show. Here each answer is typed after its
+# prompt, as a person would, and everything the terminal echoes back is collected.
+cat > "$WORK/pty22.py" <<'PY'
+import os, select, subprocess, sys, termios, time
+
+installer, data_dir = sys.argv[1], sys.argv[2]
+master, slave = os.openpty()
+p = subprocess.Popen(["bash", installer], env=dict(os.environ, AF_TTY=os.ttyname(slave)),
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+err, echoed = b"", b""
+deadline = time.monotonic() + 60
+
+def pump():
+    global err, echoed
+    if time.monotonic() > deadline:
+        p.kill()
+        sys.exit("timed out; stderr so far:\n" + err.decode(errors="replace"))
+    for f in select.select([master, p.stderr], [], [], 0.05)[0]:
+        if f == master:
+            echoed += os.read(master, 4096)
+        else:
+            err += os.read(p.stderr.fileno(), 4096)
+
+seen = 0
+for prompt, answer in [("DNS name", "af.example.org"), ("Sign-in provider", "google"),
+                       ("OAuth client ID", "shown-client-id"), ("OAuth client secret", "hidden-client-secret"),
+                       ("First administrator", "admin@example.org"), ("Who may sign in", ""),
+                       ("Anyone else", ""), ("Data directory", data_dir),
+                       ("Press Enter", ""), ("Start it now", "n")]:
+    while prompt.encode() not in err[seen:]:
+        if p.poll() is not None:
+            sys.exit("the installer ended before asking %r:\n%s" % (prompt, err.decode(errors="replace")))
+        pump()
+    seen = err.index(prompt.encode(), seen) + len(prompt)
+    if "secret" in prompt:
+        # read -s turns echo off after the prompt is printed: type once it has, or give up
+        # after a while so that an installer that never does shows up in the echo
+        until = time.monotonic() + 3
+        while termios.tcgetattr(slave)[3] & termios.ECHO and time.monotonic() < until:
+            time.sleep(0.02)
+    os.write(master, (answer + "\n").encode())
+while p.poll() is None:
+    pump()
+while select.select([master], [], [], 0.2)[0]:
+    echoed += os.read(master, 4096)
+sys.stdout.write(echoed.decode(errors="replace"))
+if p.returncode:
+    sys.stderr.write(err.decode(errors="replace"))
+sys.exit(p.returncode)
+PY
+env PATH="$CBIN:$PATH" DOCKER_LOG="$DOCKER_LOG" AF_SKIP_PULL=1 AF_VERSION="$V" \
+  AF_DIST_URL_BASE="file://$WORK/compose2" AF_DEST="$WORK/dest22p" \
+  python3 -I "$WORK/pty22.py" "$ICOMPOSE" "$DATA_BASE/data22p" > "$WORK/echo22.txt" 2> "$WORK/err22p.txt" \
+  || { cat "$WORK/err22p.txt"; fail "the run on a pseudo-terminal failed"; }
+grep -q shown-client-id "$WORK/echo22.txt" || fail "the terminal echoed nothing: this check would prove nothing"
+if grep -q hidden-client-secret "$WORK/echo22.txt"; then fail "the terminal echoed the client secret"; fi
+[ "$(envval "$WORK/dest22p/agent-fleet-$V/.env" GOOGLE_OAUTH_CLIENT_SECRET)" = hidden-client-secret ] \
+  || fail "the typed secret did not reach .env"
+echo "ok"
+
 echo "== case 23: an existing .env is kept whatever the answers say =="
 mkdir -p "$WORK/dest23/agent-fleet-$V"; cp -R "$CB2/." "$WORK/dest23/agent-fleet-$V/"
 echo "KEEP=me" > "$WORK/dest23/agent-fleet-$V/.env"
@@ -756,6 +901,10 @@ run_compose "$WORK/dest23" AF_INSTALL_DOMAIN=af.example.org AF_INSTALL_IDP=none 
 # with the version pinned, an existing .env is found before any answer is looked at
 run_compose "$WORK/dest23" AF_INSTALL_UP=1 || { cat "$WORK/c.err"; fail "an incomplete answer set stopped a run that keeps .env"; }
 [ "$(cat "$WORK/dest23/agent-fleet-$V/.env")" = "KEEP=me" ] || fail ".env changed on the incomplete re-run"
+# a fetch-only run must not tell the reader to copy the template over a configured .env
+run_compose "$WORK/dest23" AF_SKIP_CONFIG=1 || { cat "$WORK/c.err"; fail "fetch-only re-run failed"; }
+grep -q "Next steps" "$WORK/c.out" || fail "no next steps on a fetch-only re-run"
+if grep -q "cp .env.example" "$WORK/c.out"; then fail "told to overwrite an existing .env"; fi
 # on a Mac the start command carries the overlay even when .env is kept
 run_compose "$WORK/dest23" AF_OS=Darwin || { cat "$WORK/c.err"; fail "kept .env on Darwin failed"; }
 grep -q "docker compose -f docker-compose.yml -f docker-compose.macos.yml up -d" "$WORK/c.out" || fail "no overlay in the Mac start command"

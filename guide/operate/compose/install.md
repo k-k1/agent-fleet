@@ -88,7 +88,7 @@ The installer uses the following inputs to populate `.env`.
 
 To run the helper from another script, such as the EC2 installer, set `AF_INSTALL_*` variables or use `AF_INSTALL_ANSWERS` to point to a file with one `AF_INSTALL_*=value` entry per line. The file is parsed line by line as data, without sourcing it, and can use CRLF endings. An environment variable takes precedence even when it is empty.
 
-- Supplying any answer disables prompts. Missing or invalid values cause exit status 2 before any network access or download.
+- Supplying any answer disables prompts, even an empty one (`AF_INSTALL_HEALTH_TIMEOUT` alone does not count). A missing or invalid value, or an empty required one, causes exit status 2 before any network access or download.
 - Supply values containing spaces, quotes, `$`, or backslashes directly in `.env`. The answer parser rejects these characters.
 - Validation requires the sign-in allowlist to cover every administrator. Supplied `AF_MASTER_KEY` and `AF_COOKIE_SECRET` values must be at least 32 bytes (43 Base64 characters or 64 hexadecimal digits).
 - If the destination for a pinned `AF_VERSION` already contains `.env`, the helper skips the answers. On macOS or with `AF_SKIP_CONFIG=1`, it does not read the answer file.
