@@ -31,6 +31,8 @@ export interface BoardPR {
   ready: boolean;
   /** When the Agent's facts (changesRequested, ready) were read. */
   factsAt: number;
+  /** The tracker's last-update time off the inbox row; orders the cards, moves no lane. */
+  updatedAt: number;
 }
 
 export interface BoardOnlooker {
@@ -156,7 +158,7 @@ const ciState = (v: string | undefined): BoardPR["checks"] =>
 
 /** One PR from all its rows and links: each fact from the newest observation that has it. */
 function mergePR(e: Entry): BoardPR {
-  const { provider, key, title, url } = identityOf(e);
+  const { row, provider, key, title, url } = identityOf(e);
 
   const states: { at: number; state: BoardPRState }[] = [];
   const checks: { at: number; value: BoardPR["checks"] }[] = [];
@@ -215,6 +217,7 @@ function mergePR(e: Entry): BoardPR {
     changesRequested: !!verdict?.facts.changesRequested,
     ready: state?.state === "open" && !!verdict?.facts.ready && !retired,
     factsAt: verdict?.at ?? 0,
+    updatedAt: ms(row?.updatedAt),
   };
 }
 

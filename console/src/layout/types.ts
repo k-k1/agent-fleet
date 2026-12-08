@@ -49,8 +49,18 @@ export type PaneContent =
    *  switch, which unmount the view. `collapsed` is the same thing for the family folds:
    *  the NAMES of the parents whose descendants are folded away. Optional so a layout
    *  written before the fold existed stays valid. `byLane` groups the work-item board's lanes
-   *  (ADR 0143 decision 8) instead of repositories; absent means by repository. */
-  | { kind: "sessions"; showStopped: boolean; collapsed?: string[]; byLane?: boolean }
+   *  (ADR 0143 decision 8) instead of repositories; absent means by repository. The lane view's
+   *  own choices: `foldedLanes` are the lanes collapsed to their heading, `allTodo` shows To do
+   *  past its cap, and `laneProject` is the one project drawn (absent = all). */
+  | {
+      kind: "sessions";
+      showStopped: boolean;
+      collapsed?: string[];
+      byLane?: boolean;
+      foldedLanes?: string[];
+      allTodo?: boolean;
+      laneProject?: string;
+    }
   /** Taking a model in for an inference engine (ADR 0072 follow-up). A PANE and not a dialog:
    *  the download it starts runs for minutes, and the question this screen exists to answer is
    *  "can somebody use the model now" — which is one enable press AFTER that download. A modal

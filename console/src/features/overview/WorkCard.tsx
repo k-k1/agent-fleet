@@ -224,6 +224,8 @@ function BoardSession({ s, beside, running, actions }: Opening & { s: Session; a
         running={running}
         open={menuAt !== null}
         place={(el) => {
+          // A card folded away has no box: the open menu stays where it was.
+          if (typeof menuAt === "string" && menuBtnRef.current?.closest("[hidden]")) return;
           if (menuAt === "button") {
             const a = menuBtnRef.current?.getBoundingClientRect();
             if (a) placeFixed(el, a.right - el.offsetWidth, a.bottom + 2);

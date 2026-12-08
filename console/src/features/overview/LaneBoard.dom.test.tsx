@@ -103,6 +103,9 @@ const render = async (sessions: Session[], items: WorkItem[], byLane = true) => 
   await mount(byLane);
 };
 
+type Choices = Partial<Pick<Parameters<typeof SessionsOverview>[0], "foldedLanes" | "allTodo" | "laneProject">>;
+let choices: Choices = {};
+
 const mount = async (byLane = true) => {
   await act(async () => {
     root!.render(
@@ -110,7 +113,7 @@ const mount = async (byLane = true) => {
         <ConfirmProvider>
           <SessionModals />
           <PaneHoverProvider>
-            <SessionsOverview paneId="p1" showStopped={false} collapsed={[]} byLane={byLane} />
+            <SessionsOverview paneId="p1" showStopped={false} collapsed={[]} byLane={byLane} {...choices} />
           </PaneHoverProvider>
         </ConfirmProvider>
       </ToastProvider>,
@@ -129,6 +132,7 @@ const click = async (el: Element, init: MouseEventInit = {}) => {
 
 beforeEach(() => {
   localStorage.clear();
+  choices = {};
   openSessionFromList.mockClear();
   startWorkItemPolling.mockClear();
   useReposStore.setState({ repos: [], refresh: async () => true });
@@ -366,5 +370,132 @@ describe("the overview grouped by lane", () => {
     await render([sess("a", [link("o/r#1")])], []);
     await click(host.querySelector(`.ovw-wsess [title="${t("srow.menu")}"]`)!);
     expect(document.querySelectorAll(".ui-menu .ui-menu-item").length).toBeGreaterThan(0);
+  });
+});
+
+const slots = () => [...host.querySelectorAll<HTMLElement>(".ovw-slot")];
+const drawn = () => slots().filter((el) => !el.hidden);
+const heading = (lane: string) =>
+  [...host.querySelectorAll<HTMLButtonElement>(".ovw-lanebtn")].find((b) => b.querySelector(".ovw-gname")?.textContent === t(`ovw.board.lane.${lane}` as never))!;
+const pick = () => host.querySelector<HTMLSelectElement>(".ovw-project-pick")!;
+const choose = async (value: string) => {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(pick(), value);
+    pick().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+};
+const todoRows = (n: number) => Array.from({ length: n }, (_, i) => row(`o/r#${i + 1}`));
+
+describe("a large lane view", () => {
+  // The pane's content as the view writes it, fed back the way Pane.tsx does.
+  const real = useLayoutStore.getState().setPaneTarget;
+  let written: Record<string, unknown>[] = [];
+  beforeEach(() => {
+    written = [];
+    useLayoutStore.setState({
+      setPaneTarget: ((_id: string, target: { content: Record<string, unknown> }) => {
+        written.push(target.content);
+        const { foldedLanes, allTodo, laneProject } = target.content as Choices;
+        choices = { foldedLanes, allTodo, laneProject };
+        void mount();
+      }) as typeof real,
+    });
+  });
+  afterEach(() => useLayoutStore.setState({ setPaneTarget: real }));
+
+  it("draws 12 To do cards until asked for the rest, and hides them again", async () => {
+    await render([], todoRows(15));
+    expect(drawn()).toHaveLength(12);
+    expect(heading("todo").querySelector(".ovw-gcount")?.textContent).toBe("15");
+    expect(host.querySelector(".ovw-count")?.textContent).toBe(t("ovw.board.count", { n: 15 }));
+    await click(button(t("ovw.board.show_more", { n: 3 }))!);
+    expect(written.at(-1)).toMatchObject({ allTodo: true });
+    expect(drawn()).toHaveLength(15);
+    await click(button(t("ovw.board.show_less", { n: 3 }))!);
+    expect(written.at(-1)).not.toHaveProperty("allTodo");
+    expect(drawn()).toHaveLength(12);
+  });
+
+  it("offers no button at 12 cards, and caps no other lane", async () => {
+    await render([], todoRows(12));
+    expect(host.querySelector(".ovw-more")).toBeNull();
+    await render([], todoRows(14).map((r) => ({ ...r, state: "done" })));
+    expect(drawn()).toHaveLength(14);
+    expect(host.querySelector(".ovw-more")).toBeNull();
+  });
+
+  it("collapses a lane from its heading, which keeps the count, and opens it again", async () => {
+    await render([sess("a", [link("o/r#1")])], todoRows(15));
+    await click(heading("todo"));
+    expect(written.at(-1)).toEqual({ kind: "sessions", showStopped: false, collapsed: [], byLane: true, foldedLanes: ["todo"] });
+    expect(heading("todo").getAttribute("aria-expanded")).toBe("false");
+    expect(heading("todo").querySelector(".ovw-gcount")?.textContent).toBe("14");
+    expect(drawn()).toHaveLength(1);
+    expect(host.querySelector(".ovw-more")).toBeNull();
+    await click(heading("todo"));
+    expect(written.at(-1)).not.toHaveProperty("foldedLanes");
+    expect(drawn()).toHaveLength(13);
+  });
+
+  it("keeps an open menu, where it was, when its card moves into a collapsed lane", async () => {
+    choices = { foldedLanes: ["ready"] };
+    await render([sess("a", [link("o/r#1")])], [row("o/r#1")]);
+    const card = cards()[0];
+    const anchor = card.querySelector<HTMLElement>(`[title="${t("srow.menu")}"]`)!;
+    let bottom = 300;
+    anchor.getBoundingClientRect = () => ({ left: 100, right: 120, top: bottom - 20, bottom, width: 20, height: 20 }) as DOMRect;
+    await click(anchor);
+    const menu = () => document.querySelector<HTMLElement>(".ui-menu")!;
+    expect(menu().style.top).toBe("302px");
+    bottom = 0;
+    await act(async () => {
+      useSessionsStore.setState({ sessions: [sess("a", [link("o/r#1"), readyPR("o/r#5")])] });
+    });
+    expect(cards()[0]).toBe(card);
+    expect(card.closest("[hidden]")).not.toBeNull();
+    expect(menu().style.top).toBe("302px");
+  });
+
+  it("keeps a session card's open menu when it moves into a collapsed lane", async () => {
+    choices = { foldedLanes: ["needs_you"] };
+    await render([sess("a")], []);
+    const anchor = host.querySelector<HTMLElement>(".ovw-menu-btn")!;
+    let bottom = 300;
+    anchor.getBoundingClientRect = () => ({ left: 100, right: 120, top: bottom - 20, bottom, width: 20, height: 20 }) as DOMRect;
+    await click(anchor);
+    const menu = () => document.querySelector<HTMLElement>(".ui-menu")!;
+    expect(menu().style.top).toBe("302px");
+    bottom = 0;
+    await act(async () => {
+      useSessionsStore.setState({ sessions: [sess("a", [], { state: "question" })] });
+    });
+    expect(anchor.closest("[hidden]")).not.toBeNull();
+    expect(menu().style.top).toBe("302px");
+  });
+
+  it("narrows to one project, with counts and the cap on what is left", async () => {
+    const other = Array.from({ length: 3 }, (_, i) => row(`o/other#${i + 1}`));
+    await render([], [...todoRows(13), ...other]);
+    expect([...pick().options].map((o) => o.text)).toEqual([t("ovw.board.project_all"), "o/other", "o/r"]);
+    await choose("github:o/other");
+    expect(written.at(-1)).toMatchObject({ laneProject: "github:o/other" });
+    expect(drawn()).toHaveLength(3);
+    expect(heading("todo").querySelector(".ovw-gcount")?.textContent).toBe("3");
+    expect(host.querySelector(".ovw-count")?.textContent).toBe(t("ovw.board.count", { n: 3 }));
+    expect(host.querySelector(".ovw-more")).toBeNull();
+    await choose("github:o/r");
+    expect(button(t("ovw.board.show_more", { n: 1 }))).toBeDefined();
+    await choose("");
+    expect(written.at(-1)).not.toHaveProperty("laneProject");
+    expect(host.querySelector(".ovw-count")?.textContent).toBe(t("ovw.board.count", { n: 16 }));
+  });
+
+  it("still shows and clears a project that has no card left", async () => {
+    choices = { laneProject: "github:o/gone" };
+    await render([], [row("o/r#1")]);
+    expect(pick().value).toBe("github:o/gone");
+    expect(host.textContent).toContain(t("ovw.board.empty_in_project", { project: "o/gone" }));
+    await choose("");
+    expect(drawn()).toHaveLength(1);
   });
 });

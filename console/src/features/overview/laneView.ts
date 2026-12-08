@@ -1,5 +1,5 @@
 // What the lane view (ADR 0143 decision 8) draws around the board's cards: lane order, the order
-// inside a lane, what the pane's two filters leave out, the links a card may show and the "as of"
+// inside a lane, what the pane's filters leave out, the links a card may show and the "as of"
 // wording. Pure, so the node vitest project pins it. The lanes themselves are board.ts's.
 import { TIME_HM, compareText, fmtDateTime, zonedDayKey } from "../../lib/intl.ts";
 import { needsAttention } from "../../lib/sessionview.ts";
@@ -7,8 +7,10 @@ import { placeByWorkingCopy } from "../../lib/project.ts";
 import { sessionInWorkingSet } from "../../lib/workingSets.ts";
 import { prItemOf, safePRURL, sameWorkItem } from "../sessions/sessionLinks.ts";
 import { resolveWorkItemRef } from "../workitems/refs.ts";
+import { PROVIDER_NAMES } from "../workitems/read.ts";
 import { workItemPageURL } from "../workitems/pageUrl.ts";
 import { boardCards, laneOf } from "./board.ts";
+import { sessionGroupFolder } from "./overview.ts";
 import type { BoardCard, Lane, LaneVerdict } from "./board.ts";
 import type { Repo } from "../repos/store.ts";
 import type { WorkingSet } from "../../lib/workingSets.ts";
@@ -29,45 +31,130 @@ export interface LaneGroup {
   entries: LaneEntry[];
 }
 
+/** How many To do cards are drawn until the member asks for the rest. */
+export const TODO_CAP = 12;
+
 export interface LaneFilter {
   /** The active working set; null = no filter. */
   set: WorkingSet | null;
   repos: Repo[];
   showStopped: boolean;
+  /** The one project to draw (a LaneProject id); absent = every project. */
+  project?: string;
 }
 
-/** The non-empty lanes with their cards.
+/** A repository, or a Jira project: what the lane view's picker narrows the board to. */
+export interface LaneProject {
+  /** "provider:owner/name", "jira:KEY", or "local:folder" for a copy with no origin. Compared
+   * case-folded. */
+  id: string;
+  label: string;
+}
+
+/** The label of a stored choice that no card answers to any more. */
+export const projectLabel = (id: string): string => id.slice(id.indexOf(":") + 1);
+
+export const sameProject = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+
+/** A work item's or pull request's project, off its key ("owner/name#45", "PROJ-12"). */
+function itemProject(provider: string, key: string): LaneProject | null {
+  const cut = key.lastIndexOf(provider === "jira" ? "-" : "#");
+  if (cut <= 0) return null;
+  const name = key.slice(0, cut);
+  return { id: `${provider}:${name}`, label: name };
+}
+
+/** The project of a session with no work item: its working copy's repository, spelt as that
+ * repository's items are. */
+function sessionProject(s: Session, byFolder: Map<string, Repo>): LaneProject | null {
+  const folder = sessionGroupFolder(s, byFolder);
+  if (!folder) return null;
+  const repo = byFolder.get(folder);
+  const parent = repo?.worktree && repo.parent ? byFolder.get(repo.parent) : undefined;
+  const origin = repo?.remotePath ? repo : parent?.remotePath ? parent : null;
+  if (origin?.remotePath) return { id: `${origin.provider || origin.remote}:${origin.remotePath}`, label: origin.remotePath };
+  const base = (repo?.worktree && repo.parent) || folder;
+  return { id: `local:${base}`, label: base };
+}
+
+/** When a card last changed, for the order inside a lane: the tracker's update of its item or
+ * pull requests. Without an inbox row, the start of its newest session. Never session activity:
+ * a working agent would keep its card moving. */
+function updatedAt({ card }: LaneEntry): number {
+  const tracker = Math.max(0, Date.parse(card.item?.updatedAt ?? "") || 0, ...card.prs.map((p) => p.updatedAt));
+  return tracker || Math.max(0, ...card.sessions.map((s) => Date.parse(s.createdAt ?? "") || 0));
+}
+
+/** The projects of the cards, by label; two providers' equal names are told apart. */
+function projectList(found: Iterable<LaneProject>): LaneProject[] {
+  const byId = new Map<string, LaneProject>();
+  for (const p of found) if (!byId.has(p.id.toLowerCase())) byId.set(p.id.toLowerCase(), p);
+  const labels = [...byId.values()].map((p) => p.label.toLowerCase());
+  return [...byId.values()]
+    .map((p) => {
+      if (labels.indexOf(p.label.toLowerCase()) === labels.lastIndexOf(p.label.toLowerCase())) return p;
+      const provider = p.id.slice(0, p.id.indexOf(":"));
+      return { id: p.id, label: `${p.label} (${PROVIDER_NAMES[provider] ?? provider})` };
+    })
+    .sort((a, b) => compareText(a.label, b.label) || compareText(a.id, b.id));
+}
+
+export interface LaneBoard {
+  /** The non-empty lanes with their cards. */
+  lanes: LaneGroup[];
+  /** The projects to choose from: those of the cards the other two filters leave. */
+  projects: LaneProject[];
+}
+
+/** The board as the pane draws it.
  *
- * Both filters run on the assembled cards, never on the session list: a card that lost a session
+ * Every filter runs on the assembled cards, never on the session list: a card that lost a session
  * before assembly would change lane (a ticket someone works on would read To do). */
-export function laneGroups(sessions: Session[], items: WorkItem[], { set, repos, showStopped }: LaneFilter): LaneGroup[] {
-  let inSet: Set<string> | null = null;
-  if (set) {
-    const byFolder = new Map(repos.map((r) => [r.name, r]));
-    inSet = new Set(
-      placeByWorkingCopy(sessions, repos, set)
-        .filter((s) => sessionInWorkingSet(set, s, byFolder))
-        .map((s) => s.name),
-    );
-  }
-  const lanes = new Map<Lane, LaneEntry[]>();
+export function laneBoard(sessions: Session[], items: WorkItem[], { set, repos, showStopped, project }: LaneFilter): LaneBoard {
+  const byFolder = new Map(repos.map((r) => [r.name, r]));
+  // A session started through a link is placed by its working-copy id, as the grid places it.
+  const placed = new Map(placeByWorkingCopy(sessions, repos, set).map((s) => [s.name, s]));
+  const inSet = set
+    ? new Set([...placed.values()].filter((s) => sessionInWorkingSet(set, s, byFolder)).map((s) => s.name))
+    : null;
+  const found: { card: BoardCard; project: LaneProject | null }[] = [];
   for (const card of boardCards(sessions, items)) {
     // A card nobody drives belongs to no working copy, so a working set does not narrow it.
     if (inSet && card.sessions.length && !card.sessions.some((s) => inSet.has(s.name))) continue;
     // A stopped session with no work item is only a session, so it follows the grid's toggle;
     // one that still holds a question stays.
     if (!showStopped && card.type === "session" && card.sessions.every((s) => !s.alive && !needsAttention(s))) continue;
+    const [first] = card.sessions;
+    found.push({
+      card,
+      project:
+        card.type === "session" ? sessionProject(placed.get(first.name) ?? first, byFolder) : itemProject(card.provider, card.key),
+    });
+  }
+  const lanes = new Map<Lane, LaneEntry[]>();
+  for (const { card, project: own } of found) {
+    if (project && !(own && sameProject(own.id, project))) continue;
     const verdict = laneOf(card);
     const list = lanes.get(verdict.lane);
     if (list) list.push({ card, verdict });
     else lanes.set(verdict.lane, [{ card, verdict }]);
   }
-  // By identity: age never orders cards (ADR 0143 decision 6), and the session list's order must
-  // not move them either.
-  return LANE_ORDER.flatMap((lane) => {
-    const entries = lanes.get(lane);
-    return entries ? [{ lane, entries: entries.sort((a, b) => compareText(a.card.id, b.card.id)) }] : [];
-  });
+  return {
+    // Newest first, so what the To do cap keeps is the newest; identity breaks a tie, and the
+    // session list's order moves nothing.
+    lanes: LANE_ORDER.flatMap((lane) => {
+      const entries = lanes.get(lane);
+      return entries
+        ? [{ lane, entries: entries.sort((a, b) => updatedAt(b) - updatedAt(a) || compareText(a.card.id, b.card.id)) }]
+        : [];
+    }),
+    // Items first: a name takes the tracker's spelling, not whichever card was assembled first.
+    projects: projectList(
+      [...found.filter((f) => f.card.type !== "session"), ...found.filter((f) => f.card.type === "session")].flatMap((f) =>
+        f.project ? [f.project] : [],
+      ),
+    ),
+  };
 }
 
 /** The URL a pull request of the board may link to: a PR page of that very pull request. The value

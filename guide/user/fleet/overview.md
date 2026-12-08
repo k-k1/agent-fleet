@@ -97,6 +97,18 @@ A card is in the first of these lanes that fits it. The screen lists **Done** la
 | Open the item in its tracker | Select the arrow icon on the card or next to the pull request. |
 | Open a session | Click its line or chip. It opens as from a session card. On the line of a driving session, right-click or **⋯** opens its menu. |
 
+### Keep a large board short
+
+Inside a lane, the most recently updated card comes first. The time is the tracker's last update of the item or its pull requests. A card that your issue list does not hold is placed by when its newest session started.
+
+| Goal | Action |
+|---|---|
+| See the rest of **To do** | **To do** shows its first 12 cards. Select **Show N more** below them, and **Hide N again** to go back. |
+| Collapse a lane | Select its heading, and again to expand it. The heading keeps the count. |
+| Show one project | Choose it in the header. A project is the repository of a GitHub or Bitbucket item, or the project of a Jira ticket. A session with no work item belongs to the repository of its working copy. **All projects** removes the filter. |
+
+Each pane remembers these. Counts, and the 12 cards of **To do**, are those of the chosen project.
+
 The header switches also apply here. With **Show stopped** off, a stopped session that has no work item and nothing to answer is hidden. A working set hides a card whose driving sessions are all outside it. A card that no session drives stays, even when a session outside the set watches or reviews it.
 
 ## Active view in the left pane

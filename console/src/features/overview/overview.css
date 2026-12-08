@@ -91,6 +91,54 @@
 .ovw-lane:not(:first-child) {
   margin-top: 8px;
 }
+/* The whole heading is the lane's fold control. */
+.ovw-lanebtn {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ovw-lanebtn:hover {
+  color: var(--fg);
+}
+/* The card's place in the lane grid: stretches the card to the row, and takes it off screen
+   (display overrides the hidden attribute's own rule, so the second rule is needed). */
+.ovw-slot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.ovw-slot[hidden] {
+  display: none;
+}
+.ovw-more {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: center;
+}
+.ovw-project-pick {
+  min-width: 0;
+  max-width: 22ch;
+  padding: 2px 4px;
+  border: 1px solid var(--btn-border);
+  border-radius: 4px;
+  background: var(--btn);
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--fs-11);
+}
+@container paneview (max-width: 460px) {
+  .ovw-project-pick {
+    max-width: 12ch;
+  }
+}
 /* auto-fill + minmax is what makes the column count follow the width: a 300px card
    floor, one column in a narrow pane, as many as fit in a wide one, and every card in
    a row the same width. flex-wrap would let the last row's cards stretch to fill it,
