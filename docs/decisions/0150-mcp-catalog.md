@@ -7,6 +7,7 @@ English | [日本語](0150-mcp-catalog.ja.md)
   Nothing is built in af. The registry facts were read on 2026-12-05 from the MCP Registry documentation and its
   repository; the server facts were measured the same day with unauthenticated requests from a
   workspace. The figures from mcporigin are from its publication of 2026-12-08 (see Notes).
+- Follow-ups: #6081 (phases 2-5), #6082 (open questions)
 - Related: [0031](0031-mcp-registry.md) (af's own server registry and tenant distribution, which this
   catalog writes into) / [0119](0119-mcp-client-oauth.md) (OAuth for registered servers; its probe
   reports the authorization server whose host af checks) / [0146](0146-google-workspace-mcp.md) (the
