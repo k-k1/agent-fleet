@@ -404,6 +404,8 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
         open={menuAt !== null}
         place={(el) => {
           if (menuAt === "button") {
+            // A card folded away has no box: the open menu stays where it was.
+            if (menuBtnRef.current?.closest("[hidden]")) return;
             const a = menuBtnRef.current?.getBoundingClientRect();
             if (a) placeFixed(el, a.right - el.offsetWidth, a.bottom + 2);
           } else if (menuAt) {

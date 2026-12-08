@@ -31,6 +31,8 @@ export interface BoardPR {
   ready: boolean;
   /** When the Agent's facts (changesRequested, ready) were read. */
   factsAt: number;
+  /** The latest tracker update any inbox row of the pull request reports. */
+  updatedAt: number;
 }
 
 export interface BoardOnlooker {
@@ -49,6 +51,9 @@ export interface BoardCard {
   url: string;
   /** The newest inbox row of the card's own item; null when the inbox does not list it. */
   item: WorkItem | null;
+  /** The latest tracker update any inbox row of the item or of `prs` reports, 0 when none does.
+   * Orders the cards and moves no lane. */
+  updatedAt: number;
   /** The sessions that drive the card. */
   sessions: Session[];
   /** Sessions that only watch or review the card's item or one of its PRs. They move nothing. */
@@ -69,6 +74,8 @@ export const isOpenPR = (pr: BoardPR): boolean => pr.state === "open" || pr.stat
 
 const ms = (at: string | undefined): number => (at ? Date.parse(at) || 0 : 0);
 const rowAt = (row: WorkItem): number => ms(row.observedAt || row.fetchedAt);
+// Over every row, not the newest observed one: a later query can return an older snapshot.
+const lastUpdate = (rows: WorkItem[]): number => Math.max(0, ...rows.map((r) => ms(r.updatedAt)));
 
 const oldest = (times: number[]): number | null => {
   const known = times.filter((t) => t > 0);
@@ -215,6 +222,7 @@ function mergePR(e: Entry): BoardPR {
     changesRequested: !!verdict?.facts.changesRequested,
     ready: state?.state === "open" && !!verdict?.facts.ready && !retired,
     factsAt: verdict?.at ?? 0,
+    updatedAt: lastUpdate(e.rows),
   };
 }
 
@@ -287,7 +295,7 @@ export function boardCards(sessions: Session[], items: WorkItem[]): BoardCard[] 
   return [...drafts].map(([id, d]): BoardCard => {
     const e = d.entry;
     if (!e) {
-      return { id, type: "session", provider: "", key: "", title: "", url: "", item: null, sessions: d.sessions, onlookers: [], prs: [] };
+      return { id, type: "session", provider: "", key: "", title: "", url: "", item: null, updatedAt: 0, sessions: d.sessions, onlookers: [], prs: [] };
     }
     const pr = isPullRequest(e);
     const prEntries = pr ? [e] : [...d.prs].filter((p) => onCard(mergePR(p)));
@@ -298,6 +306,7 @@ export function boardCards(sessions: Session[], items: WorkItem[]): BoardCard[] 
       if (onlookers.get(session.name)?.role !== "reviewing") onlookers.set(session.name, { session, role });
     }
     const { row, provider, key, title, url } = identityOf(e);
+    const prs = prEntries.map(mergePR).filter(onCard);
     return {
       id,
       type: pr ? "pr" : "item",
@@ -306,9 +315,10 @@ export function boardCards(sessions: Session[], items: WorkItem[]): BoardCard[] 
       title,
       url,
       item: row,
+      updatedAt: Math.max(lastUpdate(e.rows), ...prs.map((p) => p.updatedAt)),
       sessions: d.sessions,
       onlookers: [...onlookers.values()],
-      prs: prEntries.map(mergePR).filter(onCard),
+      prs,
     };
   });
 }

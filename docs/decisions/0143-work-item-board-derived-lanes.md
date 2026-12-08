@@ -214,7 +214,8 @@ The mirror gives links, link state and `carried`; the facts of decision 4 give P
   when no higher row of the table matches. Attention that comes from a *PR* stays, as the PR facts last recorded with their `observedAt`:
   a card with a failing CI the cache or the link recorded before the stop is still in Needs you, and
   says as of when.
-- **Age never orders cards or moves a lane.** It is shown, not used.
+- **The age of an observation never orders cards or moves a lane.** It is shown, not used. (Cards are
+  ordered by when the work item itself last changed: decision 8.)
 
 ### 7. Actions reuse what exists. The board adds no write.
 
@@ -250,6 +251,25 @@ The pane's two filters apply to the lane view without changing any card's lane. 
 set hides a card whose driving sessions are all outside it, and keeps a card nobody drives. With
 stopped sessions hidden (the overview's default), a stopped session with no work item and nothing
 to answer is not drawn; a work item or pull request card keeps its stopped sessions.
+
+**A large board (amended 2026-12-08, #6070).** With a large inbox, drawing every card of every lane
+made the view many screens long and buried the lanes under To do.
+
+- **Order.** Inside a lane, the card updated last comes first: the tracker's update time of its item or
+  pull requests, or, for a card no inbox row describes, the start of its newest session. Identity
+  breaks a tie. Session activity is not used, so a working agent does not move its card.
+- **To do cap.** The first 12 To do cards are drawn, with a control that shows the rest and hides them
+  again. No other lane is capped.
+- **Folding.** A lane's heading collapses it and keeps the count. A collapsed or capped card is hidden,
+  not unmounted, so an open session menu survives its card moving out of sight.
+- **Project filter.** The header narrows the board to one project: the repository of a GitHub or
+  Bitbucket item, or a Jira ticket's project key. A session with no work item belongs to its working
+  copy's repository (on github.com or bitbucket.org it matches that repository's items; the same path
+  on another server is another project). While the Workspace is stopped and the Console has not read
+  the working copies, such a session is known only by its folder. Like the other two filters it runs on the assembled cards, so no card changes
+  lane; counts and the cap apply to what is left.
+
+The choices are kept on the pane, with the grouping.
 
 ### 9. Personal first; the tenant view keeps its own rules.
 

@@ -64,6 +64,14 @@ export interface GroupId {
   hint: string;
 }
 
+/** The working copy a session is grouped under, "" for none. A worktree the list has not caught
+ *  up with groups under the parent its stored place names. */
+export function sessionGroupFolder(s: Session, byFolder: Map<string, Repo>): string {
+  const own = sessionFolder(s);
+  const parent = s.place?.kind === "worktree" ? s.place.parent || "" : "";
+  return own && !byFolder.has(own) && parent ? parent : own;
+}
+
 /** The repository a working copy belongs to. The remote is preferred over any folder name:
  *  two clones of one repository are two folders, a linked worktree is a third, and the user
  *  renames all of them. Falls back to the BASE folder (a worktree's parent) so a local-only
@@ -178,10 +186,7 @@ export function overviewGroups(
   const scoped = sessions.filter((s) => (showStopped || !!s.alive) && (!set || sessionInWorkingSet(set, s, byFolder)));
   const groups = new Map<string, OverviewGroup>();
   for (const s of scoped) {
-    const own = sessionFolder(s);
-    // A worktree the list has not caught up with groups under the parent its stored place names.
-    const parent = s.place?.kind === "worktree" ? s.place.parent || "" : "";
-    const folder = own && !byFolder.has(own) && parent ? parent : own;
+    const folder = sessionGroupFolder(s, byFolder);
     const id: GroupId = folder ? repoGroupId(folder, byFolder) : { key: NO_REPO_GROUP, label: "", hint: "" };
     const g = groups.get(id.key) || { ...id, sessions: [], alive: 0, total: 0, fold: new Map<string, FoldInfo>() };
     g.sessions.push(s);
