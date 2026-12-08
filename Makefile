@@ -1,24 +1,25 @@
-# Makefile — the repository's quality gates behind one command.
+# Makefile — the repository's quality gates.
 #
-# Nothing here invents a check: every target is a step ci.yml, docs.yml or
-# .githooks/pre-commit already runs. The reason the file exists is AGENTS.md "Before a
-# push" — that list used to mean reproducing the workflows by hand, and a hand copy
-# drifts the moment one of them changes. When you add a gate to a workflow, add it here
-# in the same change.
+# What a gate runs is written here and nowhere else: ci.yml and docs.yml set up the
+# toolchains and services and then call these targets. Add or change a gate here, not as a
+# command in one of those workflows.
 #
-#   make help        list the targets and what each one costs
-#   make ci-quick    the scoped set AGENTS.md asks for before a push (minutes)
-#   make ci          the whole local mirror of CI (the Go suites dominate the wall time)
+#   make help        list the targets
+#   make ci-quick    the scoped set AGENTS.md asks for before a push
+#   make ci          the main gates in one run (the Go suites dominate the wall time)
 #
-# Out of scope on purpose: the workflows that spend an external LLM quota (e2e.yml and
-# the *-contract.yml ones), the image builds, and the nightly whole-module -race runs.
-# CONTRIBUTING "Commits & PRs" is the authority on that split.
+# A green `make ci` does not guarantee a green CI: it ends by naming what it did not run.
+# The workflows that spend an external LLM quota (e2e.yml and the *-contract.yml ones),
+# the image builds and the nightly whole-module -race runs are not here at all.
 #
-# A gate that could not run has not passed, so no target reports a missing tool as a
-# skip: each one fails, naming the tool. The targets that need something a laptop or a
-# Workspace may not have (gitleaks, chromium, the npm registry, a real Postgres,
-# kube-apiserver, a published CLI) are grouped under "opt-in" and are left out of `ci`,
-# which lists at the end exactly which of them it did not run.
+# A target that lacks a toolchain fails and names it. The one exception is the git hook
+# behind `pre-commit`, which warns and passes without gitleaks.
+
+# Make 3.81 (the one macOS ships) ignores .SHELLFLAGS and .ONESHELL, so a failure inside a
+# recipe's loop would be swallowed.
+ifeq ($(filter oneshell,$(.FEATURES)),)
+$(error GNU make 3.82 or newer is required (on macOS: brew install make, then use gmake))
+endif
 
 # bash, resolved from PATH with a fallback. .SHELLFLAGS below needs pipefail, and the
 # .ONESHELL below needs a shell that is really bash: GNU make 4.4 will not exec
@@ -41,14 +42,12 @@ SHELL := $(shell command -v bash 2>/dev/null || echo /bin/bash)
 GO     ?= go
 NPM    ?= npm
 PYTHON ?= python3
-# scripts/secret-scan.sh takes the binary's location rather than its name; its own
-# default (/tmp/gitleaks) is where .github/actions/install-gitleaks puts it.
+# The secret scans take the binary's location rather than its name; CI points this at the
+# path .github/actions/install-gitleaks writes.
 GITLEAKS ?= gitleaks
 
-# The repository's own scripts (vet-build-tags.sh, scan-forbidden.sh, memoryx-shard-smoke.sh,
-# the model-id lint) call `go` by name, so a GO= that names a path — CONTRIBUTING says the
-# dev host keeps Go at $HOME/.local/go/bin — has to reach them through PATH and not only
-# through the recipes below.
+# The repository's own scripts (vet-build-tags.sh, scan-forbidden.sh, memoryx-shard-smoke.sh)
+# call `go` by name, so a GO= that names a path has to reach them through PATH too.
 GO_BIN := $(shell command -v $(GO) 2>/dev/null)
 ifeq ($(GO_BIN),)
 GO_BIN := $(wildcard $(GO))
@@ -58,25 +57,23 @@ export PATH := $(patsubst %/,%,$(dir $(GO_BIN))):$(PATH)
 endif
 
 # ---------------------------------------------------------------------------
-# What "the tree" is. The Go modules are separate (docs/build/10 §10.4), so these lists
-# are the one place the per-module gates below agree on.
+# The Go modules are separate (docs/build/10 §10.4). MODULES scopes the Go targets, which
+# is how each CI job runs only its own module: `make vet MODULES=memengine`.
 # ---------------------------------------------------------------------------
-GO_MODULES         := control-plane workspace/agent memengine e2e deploy/release/scan scripts/model-id-lint
-# The modules with a buildable package. e2e/ is not one: every file in it is a build-tagged
-# test, so `go build ./...` there matches no packages and `go vet ./...` exits 1 with "no
-# packages to vet". gofmt is file-based and still covers it, and `vet` below gives e2e the
-# `-tags e2e` its own workflow uses.
-GO_CODE_MODULES    := control-plane workspace/agent memengine deploy/release/scan scripts/model-id-lint
-# The two product modules ci.yml gates on gofmt / vet / build / test. e2e/ is not tested
-# here either: its tests need a running Control Plane, which is e2e.yml's job and spends
-# image build time.
-GO_PRODUCT_MODULES := control-plane workspace/agent
-# Dependency-free modules with no go.sum, so `go test` there is seconds (ci.yml sets
-# `cache: false` for the same reason).
-GO_TOOL_MODULES    := memengine deploy/release/scan scripts/model-id-lint
+GO_MODULES := control-plane workspace/agent memengine deploy/release/scan scripts/model-id-lint e2e
+MODULES ?= $(GO_MODULES)
+# A mistyped module would leave the filtered loops below empty, and so green.
+ifneq ($(filter-out $(GO_MODULES),$(MODULES)),)
+$(error unknown MODULES: $(filter-out $(GO_MODULES),$(MODULES)))
+endif
+# e2e/ holds nothing but build-tagged tests: `go build ./...` there matches no packages,
+# and its tests need a running Control Plane (e2e.yml).
+CODE_MODULES = $(filter-out e2e,$(MODULES))
+# The modules that ship binaries.
+PRODUCT_MODULES = $(filter control-plane workspace/agent,$(MODULES))
 
 # The product root packages take 400-557 s in CI and internal/memoryx issues ~16,500 real
-# git processes, so the timeout CI passes stays (AGENTS.md "Running the Go tests").
+# git processes, hence the timeout (AGENTS.md "Running the Go tests").
 GO_TEST_TIMEOUT ?= 20m
 # Empty by default. The suites build packages in parallel and exhaust memory on a shared
 # host: `make ci GO_TEST_ARGS="-p 2"` when it is busy.
@@ -85,10 +82,11 @@ GO_TEST_ARGS ?=
 # The build tags workspace/agent's tagged files carry (ci.yml's workspace-agent job).
 AGENT_BUILD_TAGS := contract contract_live contract_manual
 
-# ci.yml's go-race matrix, scoped on purpose: whole modules under -race are the nightly's
-# job (go-race-nightly.yml), not a PR's.
-RACE_AGENT_PKGS := ./internal/memoryx/ ./internal/sessionx/ ./internal/memreview/ ./internal/agents/opencode/
-RACE_CP_PKGS    := ./internal/runtime/ ./internal/mcpsrv/
+# The packages with background goroutines, scoped to what fits a pull request: whole
+# modules under -race are the nightly's job (go-race-nightly.yml). Measured -race -p 2 on a
+# loaded 8-core host: memoryx 271 s, sessionx 183 s, mcpsrv 302 s.
+RACE_PKGS_workspace/agent := ./internal/memoryx/ ./internal/sessionx/ ./internal/memreview/ ./internal/agents/opencode/
+RACE_PKGS_control-plane   := ./internal/runtime/ ./internal/mcpsrv/
 
 CONSOLE := console
 # AGENTS.md: console/node_modules is ~350 MB per worktree and sessions usually get one
@@ -104,18 +102,18 @@ PARENT_CONSOLE ?= $(HOME)/repos/agent-fleet/console
 require = command -v $(1) >/dev/null 2>&1 || { echo "$@: needs $(1), which is not on PATH ($(2))" >&2; exit 127; }
 
 # $(1) the directories. gofmt -l lists the unformatted files and still exits 0, so the
-# OUTPUT is the verdict; every module is checked before failing, so one run names the
-# whole tree instead of one module per run.
+# OUTPUT is the verdict; every module is checked before failing. gofmt is taken from
+# GOROOT because it need not be on PATH beside `go`.
 define gofmt_gate
 	failed=
 	for d in $(1); do
-	  o=$$(cd $$d && gofmt -l .)
+	  root=$$(cd $$d && $(GO) env GOROOT)
+	  o=$$(cd $$d && "$$root/bin/gofmt" -l .)
 	  if [ -n "$$o" ]; then echo "gofmt needed in $$d:"; echo "$$o"; failed=1; fi
 	done
 	[ -z "$$failed" ] && exit 0
 	echo
-	echo "gofmt is a hard gate (CONTRIBUTING, \"Ground rules\"): go build, go vet and"
-	echo "go test passing is not enough. Fix it with 'make fmt'."
+	echo "gofmt is a hard gate (CONTRIBUTING, \"Ground rules\"). Fix it with 'make fmt'."
 	exit 1
 endef
 
@@ -124,186 +122,267 @@ endef
 # with "document is not defined" (AGENTS.md "Running the Console tests").
 npm_console = (cd $(CONSOLE) && $(NPM) $(1))
 
+# Recipes share one memory-constrained machine, and the console targets share node_modules.
+.NOTPARALLEL:
+
 .PHONY: help tools hooks pre-commit \
 	fmt fmt-check \
-	vet build test test-cp test-agent test-tools test-structural race race-full \
-	console console-deps console-lint console-test console-build console-audit console-browser \
-	docs model-id-lint forbidden migration-versions ci-changes shell-syntax deploy-tests workspace-tests \
-	ci-quick ci \
-	secrets postgres-test k8s-tests confluence-golden
+	vet vet-tags build build-arm64 test test-cp test-agent memoryx-smoke test-structural race race-full k8s-tests postgres-test \
+	console console-install console-deps console-lint console-typecheck console-oxlint console-i18n console-models console-css-dup console-test console-build console-audit console-browser console-pdf-check console-doc-check \
+	docs docs-tests docs-check docs-check-strict docs-stage docs-stage-test \
+	model-id-lint forbidden migration-versions ci-changes shell-syntax deploy-tests workspace-tests confluence-golden \
+	secrets secret-controls secret-hook-controls secret-history \
+	ci-quick ci
 
 ##@ Meta
 
 help: ## Show this help
 	@awk 'BEGIN { FS = ":.*##" ; printf "\nUsage: make \033[36m<target>\033[0m\n" } \
 	  /^##@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5); next } \
-	  /^[a-zA-Z0-9_.-]+:[^=]*##/ { printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2 } \
+	  /^[a-zA-Z0-9_.-]+:[^=]*##/ { printf "  \033[36m%-22s\033[0m %s\n", $$1, $$2 } \
 	  END { print "" }' $(MAKEFILE_LIST)
 
 tools: ## Report which toolchains the gates can run with
-	@# The label stays the tool's short name: GO= may be a path, and the column is a list.
-	@for t in go npm python3 git gitleaks chromium; do \
-	  case $$t in go) c="$(GO)" ;; npm) c="$(NPM)" ;; python3) c="$(PYTHON)" ;; *) c="$$t" ;; esac; \
-	  if p="$$(command -v "$$c" 2>/dev/null)"; then printf '  %-12s %s\n' "$$t" "$$p"; \
-	  else printf '  %-12s MISSING\n' "$$t"; fi; \
+	@for t in go npm python3 git gitleaks chromium; do
+	  case $$t in go) c="$(GO)" ;; npm) c="$(NPM)" ;; python3) c="$(PYTHON)" ;; gitleaks) c="$(GITLEAKS)" ;; *) c="$$t" ;; esac
+	  if p="$$(command -v "$$c" 2>/dev/null)"; then printf '  %-12s %s\n' "$$t" "$$p"
+	  else printf '  %-12s MISSING\n' "$$t"; fi
 	done
-	@# gofmt ships inside the Go toolchain, so it is not on PATH on its own.
-	@gofmt_bin="$$(command -v gofmt 2>/dev/null || true)"
-	@if [ -z "$${gofmt_bin}" ] && command -v $(GO) >/dev/null 2>&1; then \
-	  gofmt_bin="$$(($(GO) env GOROOT)/bin/gofmt)"; \
+	if command -v $(GO) >/dev/null 2>&1 && g="$$($(GO) env GOROOT)/bin/gofmt" && [ -x "$$g" ]; then
+	  printf '  %-12s %s\n' gofmt "$$g"
+	else
+	  printf '  %-12s MISSING (ships with the Go toolchain)\n' gofmt
 	fi
-	@if [ -n "$${gofmt_bin}" ] && [ -x "$${gofmt_bin}" ]; then printf '  %-12s %s\n' gofmt "$${gofmt_bin}"; \
-	else printf '  %-12s MISSING (ships with the Go toolchain)\n' gofmt; fi
 
 hooks: ## Install the git hooks (once per clone; worktrees share it)
 	@git config core.hooksPath .githooks
-	@echo "installed core.hooksPath=.githooks (pre-commit, pre-push)"
+	echo "installed core.hooksPath=.githooks (pre-commit, pre-push)"
 
-pre-commit: ## Run .githooks/pre-commit over the staged content (forbidden tokens + gitleaks)
+pre-commit: ## Run .githooks/pre-commit over the staged content
 	@exec .githooks/pre-commit
 
-##@ Format
+##@ Go (MODULES= scopes these)
 
-fmt: ## Rewrite every Go file with gofmt
-	@$(call require,$(GO),install Go, or point GO= at it)
-	@for d in $(GO_MODULES); do (cd $$d && gofmt -w .); done
-	@$(MAKE) --no-print-directory fmt-check
-
-fmt-check: ## The gofmt gate ci.yml runs per module (red on a single unformatted file)
-	@$(call require,$(GO),install Go, or point GO= at it)
-	$(call gofmt_gate,$(GO_MODULES))
-
-##@ Go
-
-vet: ## go vet ./... per module, plus the build-tagged files
-	@$(call require,$(GO),install Go, or point GO= at it)
-	@for d in $(GO_CODE_MODULES); do echo "== $$d"; (cd $$d && $(GO) vet ./...); done
-	# e2e/ is all build-tagged tests, so it needs the tag e2e.yml vets it with.
-	(cd e2e && $(GO) vet -tags e2e ./...)
-	# Build-tagged files are outside the default build, so no loop above reaches them:
-	# ci.yml measured an unused import in tagged code leaving every gate and six jobs
-	# green while only `go vet -tags contract` went red. control-plane has no tagged
-	# files, and passing no tag declares "there should be none" — the check goes red the
-	# moment one appears, which is the whole reason it exists.
-	(cd control-plane && ../scripts/vet-build-tags.sh)
-	(cd workspace/agent && ../../scripts/vet-build-tags.sh $(AGENT_BUILD_TAGS))
-
-build: ## go build ./... per module, and the linux/arm64 cross-compile CI does
-	@$(call require,$(GO),install Go, or point GO= at it)
-	@for d in $(GO_CODE_MODULES); do echo "== $$d"; (cd $$d && $(GO) build ./...); done
-	# A host build only proves the host's architecture: unix.Stat_t is a different struct
-	# per architecture, so syscall code compiles here and fails on Graviton (ci.yml,
-	# docs/log/70 §70.9). Both product binaries ship to arm64 slots, so both are built.
-	@for d in $(GO_PRODUCT_MODULES); do \
-	  echo "== $$d (linux/arm64)"; \
-	  (cd $$d && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build ./...); \
+fmt: ## Rewrite the Go files with gofmt
+	@$(call require,$(GO),install Go or point GO= at it)
+	for d in $(MODULES); do
+	  root=$$(cd $$d && $(GO) env GOROOT)
+	  (cd $$d && "$$root/bin/gofmt" -w .)
 	done
 
-test: test-cp test-agent test-tools ## go test in every module (see the three below)
+fmt-check: ## The gofmt gate: red on a single unformatted file
+	@$(call require,$(GO),install Go or point GO= at it)
+	$(call gofmt_gate,$(MODULES))
 
-test-cp: ## The Control Plane suite (the slow one: 400-557 s in CI)
-	@$(call require,$(GO),install Go, or point GO= at it)
-	(cd control-plane && $(GO) test $(GO_TEST_ARGS) -timeout $(GO_TEST_TIMEOUT) ./...)
+vet: ## go vet ./...
+	@$(call require,$(GO),install Go or point GO= at it)
+	for d in $(MODULES); do
+	  echo "== $$d"
+	  # e2e/ is all build-tagged tests, so it needs the tag e2e.yml vets it with.
+	  if [ $$d = e2e ]; then (cd $$d && $(GO) vet -tags e2e ./...)
+	  else (cd $$d && $(GO) vet ./...); fi
+	done
 
-test-agent: ## The Workspace agent suite, then the memoryx shard runner's own smoke test
-	@$(call require,$(GO),install Go, or point GO= at it)
-	(cd workspace/agent && $(GO) test $(GO_TEST_ARGS) -timeout $(GO_TEST_TIMEOUT) ./...)
-	# The sharded runner's own tests cannot catch a runner that swallows a failing child,
-	# so this checks it from outside (ci.yml's workspace-agent job).
+# Build-tagged files are outside the default build, so no gate above reaches them: an
+# unused import in tagged code leaves every one green. control-plane has no tagged files,
+# and passing no tag declares "there should be none", so this goes red as soon as one
+# appears. Do not turn that into "add the tag when one shows up".
+vet-tags: ## go vet over the build-tagged files of the product modules
+	@$(call require,$(GO),install Go or point GO= at it)
+	for d in $(PRODUCT_MODULES); do
+	  case $$d in
+	    control-plane) (cd control-plane && ../scripts/vet-build-tags.sh) ;;
+	    workspace/agent) (cd workspace/agent && ../../scripts/vet-build-tags.sh $(AGENT_BUILD_TAGS)) ;;
+	  esac
+	done
+
+build: ## go build ./...
+	@$(call require,$(GO),install Go or point GO= at it)
+	for d in $(CODE_MODULES); do echo "== $$d"; (cd $$d && $(GO) build ./...); done
+
+# A host build only proves the host's architecture. unix.Stat_t is a different struct per
+# architecture (Blksize is int64 on amd64 and int32 on arm64), so code touching syscall
+# structs can compile here and fail on Graviton (docs/log/70 §70.9). Both product binaries
+# ship to arm64 slots. CGO_ENABLED=0 matches how the images build them.
+build-arm64: ## Cross-compile the product modules for linux/arm64
+	@$(call require,$(GO),install Go or point GO= at it)
+	for d in $(PRODUCT_MODULES); do
+	  echo "== $$d (linux/arm64)"
+	  (cd $$d && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build ./...)
+	done
+
+# -timeout: the control-plane root package alone takes 400-557 s on main, close to go
+# test's default 10 minutes, and memoryx stretches to minutes on a loaded host.
+test: ## go test ./... (the control-plane suite is the slow one)
+	@$(call require,$(GO),install Go or point GO= at it)
+	for d in $(CODE_MODULES); do
+	  echo "== $$d"
+	  (cd $$d && $(GO) test $(GO_TEST_ARGS) -timeout $(GO_TEST_TIMEOUT) ./...)
+	done
+
+test-cp: ## The Control Plane suite only
+	@$(MAKE) --no-print-directory test MODULES=control-plane
+
+test-agent: ## The Workspace agent suite and the memoryx shard smoke
+	@$(MAKE) --no-print-directory test memoryx-smoke MODULES=workspace/agent
+
+# The sharded runner's own tests cannot catch a runner that swallows a failing child, so
+# this checks it from outside.
+memoryx-smoke: ## The memoryx shard runner's smoke test
+	@$(call require,$(GO),install Go or point GO= at it)
 	./scripts/memoryx-shard-smoke.sh
 
-test-tools: ## The dependency-free modules: memengine, the release scanner, the model-id lint
-	@$(call require,$(GO),install Go, or point GO= at it)
-	@for d in $(GO_TOOL_MODULES); do echo "== $$d"; (cd $$d && $(GO) test ./...); done
-
 test-structural: ## The golden / contract / catalog tests AGENTS.md lists before a push
-	@$(call require,$(GO),install Go, or point GO= at it)
-	# A change far from a golden can still break it, so these run with the rest.
+	@$(call require,$(GO),install Go or point GO= at it)
 	(cd workspace/agent && $(GO) test -count=1 -run TestEveryStateStoreIsInEntries ./internal/statemig/)
-	(cd control-plane && $(GO) test -count=1 -run 'TestWireMapGolden|TestMainFilesAllowlist' .)
-	# The route catalog and the test-binary guard live in the agent's root package. The
-	# route table goes red when routes change, so a `-run` on the root package would
-	# otherwise skip it.
+	(cd control-plane && $(GO) test -count=1 -run 'TestWireMapGolden|TestMainFilesAllowlist|TestRouteTableGolden' .)
 	(cd workspace/agent && $(GO) test -count=1 -run 'TestWireMapGolden|TestMainFilesAllowlist|TestRouteCatalogSnapshot|TestEveryTestBinaryIsGuarded|TestRouteTableGolden' .)
 
-race: ## ci.yml's go-race matrix, on the goroutine-heavy packages of both modules
-	@$(call require,$(GO),install Go, or point GO= at it)
-	(cd workspace/agent && $(GO) test -race -p 2 -count=1 -timeout $(GO_TEST_TIMEOUT) $(RACE_AGENT_PKGS))
-	(cd control-plane && $(GO) test -race -p 2 -count=1 -timeout $(GO_TEST_TIMEOUT) $(RACE_CP_PKGS))
+race: ## go test -race on the goroutine-heavy packages of the product modules
+	@$(call require,$(GO),install Go or point GO= at it)
+	$(if $(strip $(PRODUCT_MODULES)),,$(error race needs a product module in MODULES))
+	$(foreach m,$(PRODUCT_MODULES),(cd $(m) && $(GO) test -race -p 2 -count=1 -timeout $(GO_TEST_TIMEOUT) $(RACE_PKGS_$(m)))
+	)
 
-race-full: ## go-race-nightly.yml's scope: whole modules (an hour or more; for chasing a flake)
-	@$(call require,$(GO),install Go, or point GO= at it)
-	(cd workspace/agent && $(GO) test -race -p 2 -count=1 -timeout 120m ./...)
-	(cd control-plane && $(GO) test -race -p 2 -count=1 -timeout 120m ./...)
+race-full: ## Whole product modules under -race (an hour or more; for chasing a flake)
+	@$(call require,$(GO),install Go or point GO= at it)
+	for d in $(PRODUCT_MODULES); do (cd $$d && $(GO) test -race -p 2 -count=1 -timeout 120m ./...); done
+
+# The envtest cases skip without kube-apiserver, etcd and kube-controller-manager, so
+# `test` does not run them. This installs the pinned binaries and makes their absence a
+# failure: otherwise the controller timing, the `restricted` admission and the CP's RBAC
+# are never checked.
+k8s-tests: ## The kubernetes adapter against a real control plane (installs the envtest binaries)
+	@$(call require,$(GO),install Go or point GO= at it)
+	./deploy/local/k8s-test-binaries.sh
+	(cd control-plane && AF_K8S_TEST_REQUIRED=1 $(GO) test -count=1 -v -run 'TestKubernetesEnv' ./internal/runtime/)
+
+# A quick subset for local use. CI instead runs the whole control-plane suite with a
+# database, which `AF_TEST_DATABASE_URL=… make test-cp` reproduces.
+postgres-test: ## The Postgres migration and dialect tests (AF_TEST_DATABASE_URL)
+	@$(call require,$(GO),install Go or point GO= at it)
+	if [ -z "$${AF_TEST_DATABASE_URL:-}" ]; then
+	  echo "postgres-test: set AF_TEST_DATABASE_URL (in a Workspace: af-db url)" >&2; exit 127
+	fi
+	# -count=1 defeats the test cache: a cached `ok` proves nothing (docs/build/10 §10.4).
+	(cd control-plane && $(GO) test -count=1 -run 'TestPostgres|TestSchemaDialectParity' ./...)
 
 ##@ Console
 
-console-deps: ## Share the parent clone's console/node_modules, or install it
-	@$(call require,$(NPM),install Node 22 (nvm), or point NPM= at it)
-	# The marker file npm writes, not the directory: node_modules may be a dangling
-	# symlink left by a stop (AGENTS.md), which satisfies neither of those tests.
-	@if [ -e $(CONSOLE)/node_modules/.package-lock.json ]; then echo "console/node_modules: present"; exit 0; fi
-	@if [ -L $(CONSOLE)/node_modules ]; then rm -f $(CONSOLE)/node_modules; fi
-	@if [ -f $(PARENT_CONSOLE)/package-lock.json ] \
-	  && cmp -s $(CONSOLE)/package-lock.json $(PARENT_CONSOLE)/package-lock.json \
-	  && [ -e $(PARENT_CONSOLE)/node_modules/.package-lock.json ]; then
-	  # `ln -sfT` is not optional: node_modules may already be a symlink, and a plain
-	  # `ln -s` would create the link inside that directory and still exit 0.
-	  ln -sfT $(PARENT_CONSOLE)/node_modules $(CONSOLE)/node_modules
-	  echo "console/node_modules: shared from $(PARENT_CONSOLE)"
+console-install: ## npm ci in console/
+	@$(call require,$(NPM),install Node 22 or point NPM= at it)
+	# Never `npm ci` through a shared link: it empties the other clone's tree.
+	if [ -L $(CONSOLE)/node_modules ]; then rm -f $(CONSOLE)/node_modules; fi
+	(cd $(CONSOLE) && $(NPM) ci --prefer-offline)
+
+console-deps: ## Make console/node_modules match the lockfile (share the parent clone's, or install)
+	@$(call require,$(NPM),install Node 22 or point NPM= at it)
+	nm=$(CONSOLE)/node_modules
+	shared=$(PARENT_CONSOLE)/node_modules
+	parent_matches() { cmp -s $(CONSOLE)/package-lock.json $(PARENT_CONSOLE)/package-lock.json && [ -e "$$shared/.package-lock.json" ]; }
+	if [ -L $$nm ] && [ "$$(readlink $$nm)" = "$$shared" ]; then
+	  if parent_matches; then echo "$$nm: shared from $(PARENT_CONSOLE)"; exit 0; fi
+	elif [ -e $$nm/.package-lock.json ] && ! [ $(CONSOLE)/package-lock.json -nt $$nm/.package-lock.json ]; then
+	  echo "$$nm: up to date"; exit 0
+	fi
+	# A link here is stale or dangling. -f without a trailing slash removes only the link.
+	if [ -L $$nm ]; then rm -f $$nm; fi
+	if [ ! -e $$nm ] && parent_matches; then
+	  ln -s "$$shared" $$nm
+	  echo "$$nm: shared from $(PARENT_CONSOLE)"
 	else
-	  echo "console/node_modules: npm ci (the parent clone's tree does not match)"
 	  (cd $(CONSOLE) && $(NPM) ci --prefer-offline)
 	fi
 
-console-lint: console-deps ## typecheck, oxlint, the i18n lint, the model-id lint, the css-dup ceiling
+console-typecheck: console-deps ## tsc
 	$(call npm_console,run typecheck)
+
+# rules-of-hooks only (oxlint, since typescript-eslint cannot load TypeScript 7): a hook
+# below an early return blacks out the whole Console.
+console-oxlint: console-deps ## oxlint
 	$(call npm_console,run lint)
+
+console-i18n: console-deps ## The i18n lint
 	$(call npm_console,run i18n:lint)
+
+# The Go half is model-id-lint; both read scripts/model-id-lint/patterns.txt.
+console-models: console-deps ## No model id outside src/lib/modelFallbacks.ts
 	$(call npm_console,run models:lint)
+
+# A ceiling, not zero (ADR 0124 Phase 0): a new class name defined in a second stylesheet
+# fails; a fall never does.
+console-css-dup: console-deps ## The css duplicate ceiling
 	$(call npm_console,run css:dup:ci)
 
-console-test: console-deps ## vitest, both projects (node by default, dom through *.dom.test.tsx)
+console-lint: console-typecheck console-oxlint console-i18n console-models console-css-dup ## All of the above
+
+console-test: console-deps ## vitest, both projects
 	$(call npm_console,test)
 
-console-build: console-deps ## The production build — one half of "the bar for submitting"
+console-build: console-deps ## The production build
 	$(call npm_console,run build)
 
 console-audit: console-deps ## npm audit, shipped dependencies only, high and above
 	$(call npm_console,audit --omit=dev --audit-level=high)
 
-console: console-lint console-test console-build ## ci.yml's console job, minus the audit and the browser checks
+# What jsdom cannot measure: pdf:check looks at canvas pixels and the serving of the
+# bundled assets, doc:check at the WASM initialising and converting OOXML (docs/log/82).
+# Where Chromium cannot use its sandbox (CI runners), set SHOTS_NO_SANDBOX=1.
+console-pdf-check: console-deps ## The PDF viewer in a real browser (needs chromium)
+	$(call npm_console,run pdf:check)
+
+console-doc-check: console-deps ## The document viewer in a real browser (needs chromium)
+	$(call npm_console,run doc:check)
+
+console-browser: console-pdf-check console-doc-check ## Both real-browser checks
+
+console: console-lint console-test console-build ## Lint, test and build the Console
+
+##@ Docs
+
+docs-tests: ## The regression tests of the documentation and image tooling
+	@$(call require,$(PYTHON),install python3)
+	$(PYTHON) -m unittest discover -s scripts -p 'test_*.py'
+
+docs-check: ## The structural conventions of docs/ (docs/CONVENTIONS.md)
+	@$(call require,$(PYTHON),install python3)
+	$(PYTHON) scripts/docs-check.py
+
+docs-check-strict: ## The warn-level checks too (informational)
+	@$(call require,$(PYTHON),install python3)
+	$(PYTHON) scripts/docs-check.py --strict
+
+# Builds the shipped tree the way the image builds do: stage-docs.sh fails on a release
+# note whose link would be dead in the staged copy and on a ledger version without notes,
+# which would otherwise first surface when a Control Plane image is built.
+docs-stage: ## Stage the shipped docs into a temporary directory
+	@stage="$$(mktemp -d)"; trap 'rm -rf "$$stage"' EXIT
+	deploy/release/stage-docs.sh "$$stage"
+
+# The staging rewrites prose links only; a link inside code must ship as written.
+docs-stage-test: ## The stage-docs / pin-md-links regression
+	@deploy/local/stage-docs-test.sh
+
+docs: docs-tests docs-check docs-stage docs-stage-test ## What docs.yml gates on
 
 ##@ Repository checks
 
-docs: ## docs.yml: the docs-check regressions, docs-check.py, and staging the shipped docs
-	@$(call require,$(PYTHON),install python3)
-	# CI runs two of these five files; all five guard the documentation tooling, so the
-	# local run is the superset.
-	$(PYTHON) -m unittest discover -s scripts -p 'test_*.py'
-	$(PYTHON) scripts/docs-check.py
-	# stage-docs.sh fails on a release note whose link would be dead in the staged copy,
-	# and on a ledger version without notes; without this step that first surfaces when a
-	# Control Plane image is built (docs.yml).
-	@stage="$$(mktemp -d)"; trap 'rm -rf "$$stage"' EXIT; deploy/release/stage-docs.sh "$$stage"
-	./deploy/local/stage-docs-test.sh
+# Its own module, so it scans both product modules at once; its tests carry the positive
+# and negative controls.
+model-id-lint: ## No model-id literal in the product Go code outside modelfallback
+	@$(call require,$(GO),install Go or point GO= at it)
+	(cd scripts/model-id-lint && $(GO) run .)
 
-model-id-lint: ## No model-id-shaped literal in either product module outside modelfallback
-	@$(call require,$(GO),install Go, or point GO= at it)
-	# Its own module, like the release scanner, so it scans both product modules at once,
-	# and its tests carry the positive and the negative control (ci.yml).
-	(cd scripts/model-id-lint && $(GO) vet ./... && $(GO) test ./... && $(GO) run .)
+# A git archive, not the working directory: reading the tree directly picks up unreachable
+# pre-rewrite objects and reports them as false positives. So HEAD is what gets scanned;
+# what you are about to commit is the pre-commit hook's job.
+forbidden: ## The forbidden-token scanner over the tracked tree at HEAD
+	@$(call require,$(GO),install Go or point GO= at it)
+	tmp="$$(mktemp -d)"; trap 'rm -rf "$$tmp"' EXIT
+	git archive --format=tar HEAD > "$$tmp/src.tar"
+	deploy/release/scan-forbidden.sh "$$tmp/src.tar"
 
-forbidden: ## The forbidden-token scanner over the tracked tree (ci.yml's release-scan job)
-	@$(call require,$(GO),install Go, or point GO= at it)
-	# A git archive, not the working directory: reading the tree directly picks up
-	# unreachable pre-rewrite objects and reports them as false positives (ci.yml). It is
-	# therefore HEAD that gets scanned — what you are about to *stage* is the pre-commit
-	# hook's job, and `make pre-commit` runs it.
-	@tmp="$$(mktemp -d)/src.tar"; git archive --format=tar HEAD > "$$tmp"
-	@deploy/release/scan-forbidden.sh "$$tmp"
-
-migration-versions: ## Self-test of scripts/migration-versions.sh (reads a pinned commit of main)
+migration-versions: ## Self-test of scripts/migration-versions.sh (needs the full history)
 	@./scripts/migration-versions-test.sh
 
 ci-changes: ## Self-test of scripts/ci-changes.sh, the PR path classifier
@@ -311,135 +390,104 @@ ci-changes: ## Self-test of scripts/ci-changes.sh, the PR path classifier
 
 shell-syntax: ## bash -n over every tracked shell script
 	@n=0; fail=0
-	@for f in $$(git ls-files '*.sh'); do \
-	  n=$$((n+1)); \
-	  if ! err=$$(bash -n "$$f" 2>&1); then echo "syntax: $$f"; echo "$$err" | sed 's/^/    /'; fail=1; fi; \
+	for f in $$(git ls-files '*.sh'); do
+	  n=$$((n+1))
+	  if ! err=$$(bash -n "$$f" 2>&1); then echo "syntax: $$f"; echo "$$err" | sed 's/^/    /'; fail=1; fi
 	done
-	@echo "shell-syntax: $$n files checked"
-	@[ "$$fail" = 0 ] || exit 1
+	echo "shell-syntax: $$n files checked"
+	[ "$$fail" = 0 ] || exit 1
 
-deploy-tests: ## Every deployment script test (ci.yml's deploy-scripts job names a subset)
-	@# Discovered rather than listed: ci.yml names ~40 of these, and a hand copy of that
-	@# list is exactly what drifts. Two of them belong to release-gate / publish-dist
-	@# rather than to ci.yml. All of them run against stubs, with no network.
-	@#
-	@# Every script runs even after one fails, and the target names the failures at the
-	@# end. A step in ci.yml stops the job at the first red one; fifty scripts behind one
-	@# target that hides forty-nine results behind the first are not a gate.
-	@n=0; failed=
-	@for f in deploy/local/*-test.sh deploy/aws/ecs/*-test.sh deploy/local/*-test.py; do \
-	  [ -f "$$f" ] || continue; n=$$((n+1)); echo "== $$f"; \
-	  case "$$f" in *.py) "$(PYTHON)" "$$f" ;; *) bash "$$f" ;; esac || failed="$$failed $$f"; \
+# The deployment scripts run in full only against real AWS / GCP, so these cover the
+# branches reachable with the cloud CLIs stubbed, plus offline template checks; why each one
+# exists is in its header. They are discovered, so a new *-test.sh or *-test.py is gated
+# without editing anything. Every one runs even after a failure, and the failures are named
+# at the end. stage-docs-test.sh belongs to `docs`.
+DEPLOY_TESTS = $(filter-out deploy/local/stage-docs-test.sh,$(sort $(wildcard deploy/local/*-test.sh deploy/aws/ecs/*-test.sh deploy/local/*-test.py)))
+
+deploy-tests: ## Every deployment script test
+	@failed=; n=0
+	run() { echo "== $$*"; "$$@" || failed="$$failed $$2"; }
+	for f in $(DEPLOY_TESTS); do
+	  n=$$((n+1))
+	  case "$$f" in *.py) run $(PYTHON) "$$f" ;; *) run bash "$$f" ;; esac
 	done
-	@# The workspace egress policy is generated: a hand edit that lets one block cover a
-	@# node address reopens every node to workspaces (ADR 0106 addendum, #1578).
-	@echo "== deploy/kubernetes/egress-blocks.py"
-	@$(PYTHON) ./deploy/kubernetes/egress-blocks.py || failed="$$failed deploy/kubernetes/egress-blocks.py"
-	@# Every CLI is listed once, in workspace/agent/internal/climanifest/cli-manifest.psv;
-	@# this is what fails when a name that only a workflow or a Dockerfile can hold stops
-	@# matching it (--tables reads no network).
-	@echo "== deploy/local/cli-drift-check.sh --tables"
-	@./deploy/local/cli-drift-check.sh --tables || failed="$$failed deploy/local/cli-drift-check.sh"
-	@echo "deploy-tests: $$n script tests"
-	@if [ -n "$$failed" ]; then \
-	  echo; echo "deploy-tests: FAILED:"; \
-	  for f in $$failed; do echo "  $$f"; done; \
-	  exit 1; \
+	# The workspace egress policy is generated: a hand edit that lets one block cover a
+	# node address reopens every node to workspaces (ADR 0106).
+	run $(PYTHON) deploy/kubernetes/egress-blocks.py
+	# Fails when a CLI name that only a workflow, the Dockerfile or Go source can hold stops
+	# matching cli-manifest.psv (no network).
+	run bash deploy/local/cli-drift-check.sh --tables
+	echo "deploy-tests: $$n script tests and 2 consistency checks"
+	[ "$$n" -gt 0 ] || { echo "deploy-tests: no tests found" >&2; exit 1; }
+	if [ -n "$$failed" ]; then
+	  echo; echo "deploy-tests: FAILED:"
+	  for f in $$failed; do echo "  $$f"; done
+	  exit 1
 	fi
 
-workspace-tests: ## The workspace script gates (ci.yml's workspace-agent job)
-	@# entrypoint.sh is not Go, but what dies when it breaks is the Workspace this job
-	@# guards. Each check below is a regression against a shape that really failed once;
-	@# the reason is in the script's own header.
-	@bash -n workspace/entrypoint.sh
-	@./deploy/local/keep-relocate-test.sh
-	@bash -n workspace/entrypoint-boot-install-test.sh
-	@./workspace/entrypoint-boot-install-test.sh
-	@bash -n workspace/entrypoint-boot-status-test.sh
-	@./workspace/entrypoint-boot-status-test.sh
-	@bash -n workspace/dockerfile-fontconfig-cache-test.sh
-	@./workspace/dockerfile-fontconfig-cache-test.sh
-	@bash -n workspace/af-arch-repair.sh
-	@./workspace/af-arch-repair-test.sh
-	@# The auth wrappers are where a token meets an exec: what the real binary is given,
-	@# that nothing reaches argv or output, and that a helper failure leaves the CLI
-	@# running without injected auth.
-	@bash -n workspace/bkt-auth-wrapper.sh
-	@./workspace/bkt-auth-wrapper-test.sh
-	@bash -n workspace/jira-auth-wrapper.sh
-	@./workspace/jira-auth-wrapper-test.sh
-	@bash -n workspace/confluence-auth-wrapper.sh
-	@./workspace/confluence-auth-wrapper-test.sh
+# Not Go, but what dies when these break is the Workspace: the boot path, and the auth
+# wrappers where a token meets an exec. The golden test needs the real CLI, so it is
+# confluence-golden's.
+WORKSPACE_TESTS = $(filter-out workspace/confluence-convert-golden-test.sh,$(sort $(wildcard workspace/*-test.sh)))
+
+workspace-tests: ## The workspace shell script gates
+	@for f in workspace/entrypoint.sh workspace/*-wrapper.sh workspace/af-arch-repair.sh $(WORKSPACE_TESTS); do bash -n "$$f"; done
+	./deploy/local/keep-relocate-test.sh
+	for f in $(WORKSPACE_TESTS); do echo "== $$f"; "./$$f"; done
+
+# The pinned CLI converts Markdown for every page an agent writes, with nothing of ours in
+# between: a bump that leaves `**` literal next to Japanese or Korean fails only here.
+confluence-golden: ## The pinned confluence-cli's Markdown goldens (installs that CLI)
+	@$(call require,$(NPM),install Node 22 or point NPM= at it)
+	v="$$(sed -n 's/^ARG CONFLUENCE_CLI_VERSION=//p' workspace/Dockerfile)"
+	[ -n "$$v" ] || { echo "confluence-golden: no CONFLUENCE_CLI_VERSION in workspace/Dockerfile" >&2; exit 1; }
+	prefix="$$(mktemp -d)"; trap 'rm -rf "$$prefix"' EXIT
+	$(NPM) install -g --prefix "$$prefix" "confluence-cli@$$v"
+	AF_CONFLUENCE_REAL="$$prefix/bin/confluence" ./workspace/confluence-convert-golden-test.sh
+
+##@ Secrets (need gitleaks)
+
+# Which refs the history scan covers: `pr` (what HEAD reaches) or `all` (scripts/secret-scan.sh).
+SECRET_SCOPE ?= all
+
+# Resolves GITLEAKS to a path and puts its directory on PATH, where the hooks look it up.
+use_gitleaks = gbin="$$(command -v "$(GITLEAKS)" 2>/dev/null || true)"; \
+	[ -n "$$gbin" ] || { echo "$@: needs gitleaks (GITLEAKS='$(GITLEAKS)')" >&2; exit 127; }; \
+	export GITLEAKS="$$gbin" PATH="$$(dirname "$$gbin"):$$PATH"
+
+secret-controls: ## The controls of the secret scan and sweep scripts
+	@$(use_gitleaks)
+	./scripts/secret-scan-test.sh
+	./scripts/secret-sweep-issue-test.sh
+	./scripts/secret-sweep-test.sh
+
+# The script prints SKIP and exits 0 without gitleaks, so the last line has to be "ok".
+secret-hook-controls: ## The controls of the git hooks' gitleaks half
+	@$(use_gitleaks)
+	out="$$(./scripts/gitleaks-hooks-test.sh)"; echo "$$out"
+	[ "$$(printf '%s\n' "$$out" | tail -n 1)" = ok ] || { echo "$@: the output did not end in ok" >&2; exit 1; }
+
+secret-history: ## gitleaks over the git history (SECRET_SCOPE=pr|all)
+	@$(use_gitleaks)
+	./scripts/secret-scan.sh "$(SECRET_SCOPE)"
+
+secrets: secret-controls secret-hook-controls secret-history ## All three
 
 ##@ Composites
 
-ci-quick: fmt-check vet test-structural pre-commit ## What AGENTS.md asks for before a push
+ci-quick: fmt-check vet vet-tags test-structural pre-commit ## What AGENTS.md asks for before a push
 	@echo
-	@echo "ci-quick: passed. Scope a suite with GO_TEST_ARGS, for example"
-	@echo "  make test-cp GO_TEST_ARGS='-count=1 -run TestMemo'"
-	@echo "and the rest of the gates with 'make ci'."
+	echo "ci-quick: passed. Scope a suite with, for example,"
+	echo "  make test-cp GO_TEST_ARGS='-count=1 -run TestMemo'"
 
-ci: fmt-check vet ci-changes migration-versions shell-syntax docs model-id-lint forbidden build test console deploy-tests workspace-tests ## The whole local mirror of CI
+ci: fmt-check vet vet-tags ci-changes migration-versions shell-syntax docs model-id-lint forbidden build build-arm64 test memoryx-smoke console deploy-tests workspace-tests ## The main gates in one run
 	@echo
-	@echo "ci: the gates above passed. 'ci' does NOT run these — each needs something"
-	@echo "this machine may not have, and none of them is green by default:"
-	@echo "  make secrets          gitleaks over the history (needs gitleaks)"
-	@echo "  make console-audit    npm audit against the registry (needs network)"
-	@echo "  make console-browser  the two real-browser checks (needs chromium)"
-	@echo "  make race             ci.yml's go-race matrix (minutes)"
-	@echo "  make postgres-test    the Postgres-gated migration tests (AF_TEST_DATABASE_URL)"
-	@echo "  make k8s-tests        the kubernetes adapter against envtest"
-	@echo
-	@echo "Hosted CI is still the authority; 'make ci' is the per-commit check."
-
-##@ Opt-in
-
-secrets: ## ci.yml's secret-scan job: the scan controls, the hook controls, then the history
-	@# gitleaks-hooks-test.sh looks the binary up on PATH and prints SKIP when it is
-	@# absent, which is why ci.yml asserts the last output line is "ok" rather than
-	@# trusting the exit status. Both need it reachable, so its directory joins PATH.
-	@gbin="$$(command -v "$(GITLEAKS)" 2>/dev/null || true)"
-	@if [ -z "$$gbin" ]; then \
-	  echo "secrets: needs gitleaks (GITLEAKS='$(GITLEAKS)'); install it, or set GITLEAKS=/path/to/gitleaks" >&2; exit 127; \
-	fi
-	@export GITLEAKS="$$gbin" PATH="$$(dirname "$$gbin"):$$PATH"
-	@./scripts/secret-scan-test.sh
-	@./scripts/secret-sweep-issue-test.sh
-	@./scripts/secret-sweep-test.sh
-	@out="$$(./scripts/gitleaks-hooks-test.sh)"; echo "$$out"
-	@[ "$$(printf '%s\n' "$$out" | tail -n 1)" = ok ] || { echo "secrets: the hook controls did not end in ok"; exit 1; }
-	@# `all`, as a push to main gets: every ref. On a pull request ci.yml scans `pr`.
-	@./scripts/secret-scan.sh all
-
-console-browser: console-deps ## pdf:check and doc:check in a real browser (needs chromium)
-	@# The only place that covers what jsdom cannot measure in principle: pdf:check looks
-	@# at canvas pixels and at the serving of the bundled assets, doc:check at the WASM
-	@# actually initialising and converting OOXML (docs/log/82).
-	@SHOTS_NO_SANDBOX=1 $(call npm_console,run pdf:check)
-	@SHOTS_NO_SANDBOX=1 $(call npm_console,run doc:check)
-
-postgres-test: ## The Postgres-gated migration and dialect tests (the criterion is 4 PASS, 0 SKIP)
-	@$(call require,$(GO),install Go, or point GO= at it)
-	@if [ -z "$${AF_TEST_DATABASE_URL:-}" ]; then \
-	  echo "postgres-test: set AF_TEST_DATABASE_URL (in a Workspace: af-db url)" >&2; exit 127; \
-	fi
-	# -count=1 defeats the test cache: a cached `ok` proves nothing (docs/build/10 §10.4).
-	(cd control-plane && $(GO) test -count=1 -run 'TestPostgres|TestSchemaDialectParity' ./...)
-
-k8s-tests: ## The kubernetes adapter against a real control plane (installs the envtest binaries)
-	@$(call require,$(GO),install Go, or point GO= at it)
-	@# Without these the envtest cases skip, and the controller timing, the `restricted`
-	@# admission and the CP's RBAC would never be checked anywhere (ci.yml). The script is
-	@# idempotent and installs into ~/.local; the tests find it there by default.
-	@./deploy/local/k8s-test-binaries.sh
-	(cd control-plane && AF_K8S_TEST_REQUIRED=1 $(GO) test -count=1 -v -run 'TestKubernetesEnv' ./internal/runtime/)
-
-confluence-golden: ## The pinned confluence-cli's Markdown goldens (installs that CLI)
-	@# The pinned CLI converts Markdown for every page an agent writes, with nothing of
-	@# ours in between, so a bump that leaves `**` literal next to Japanese or Korean
-	@# fails only here (ci.yml's workspace-agent job).
-	@v="$$(sed -n 's/^ARG CONFLUENCE_CLI_VERSION=//p' workspace/Dockerfile)"
-	@[ -n "$$v" ] || { echo "confluence-golden: no CONFLUENCE_CLI_VERSION in workspace/Dockerfile" >&2; exit 1; }
-	@prefix="$$(mktemp -d)/confluence-cli"
-	@$(NPM) install -g --prefix "$$prefix" "confluence-cli@$$v"
-	@AF_CONFLUENCE_REAL="$$prefix/bin/confluence" ./workspace/confluence-convert-golden-test.sh
+	echo "ci: the gates above passed. CI also runs these, which 'ci' does NOT:"
+	echo "  make secrets            gitleaks controls and history (needs gitleaks)"
+	echo "  make console-audit      npm audit (needs the npm registry)"
+	echo "  make console-browser    the real-browser checks (needs chromium)"
+	echo "  make confluence-golden  the pinned confluence-cli (needs the npm registry)"
+	echo "  make race               go test -race on the goroutine-heavy packages"
+	echo "  make k8s-tests          the kubernetes adapter against envtest"
+	echo "and the control-plane suite with a database: set AF_TEST_DATABASE_URL, or its"
+	echo "Postgres tests skip."

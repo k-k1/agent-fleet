@@ -1,6 +1,5 @@
-# CI (docs/log/23 P0): automates the manual checks from CONTRIBUTING.md (gofmt / vet /
-# test / build). Verifies the 3 components in independent jobs. Extra linters
-# (golangci-lint etc.) may follow as opt-in.
+# CI (docs/log/23 P0): automates the checks from CONTRIBUTING.md. This file sets up the
+# toolchains and services; what each gate runs is in the Makefile. Add a gate there.
 #
 # Runs on pull requests to main and on every push to main. This file is free to run: the
 # repository is public, so GitHub-hosted standard runners cost nothing, and none of the
@@ -52,7 +51,7 @@ jobs:
           # base tip: HEAD^1..HEAD is exactly what the PR changes.
           fetch-depth: 2
       - name: classifier self-test
-        run: ./scripts/ci-changes-test.sh
+        run: make ci-changes
       - id: classify
         name: classify the changed paths
         env:
@@ -90,29 +89,22 @@ jobs:
   # Allowlist and false-positive handling live in .gitleaks.toml.
   secret-scan:
     runs-on: ubuntu-latest
+    env:
+      GITLEAKS: /tmp/gitleaks # where the install action puts it
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # the full history is required
       - uses: ./.github/actions/install-gitleaks
       - name: scan controls
-        run: |
-          ./scripts/secret-scan-test.sh
-          ./scripts/secret-sweep-issue-test.sh
-          ./scripts/secret-sweep-test.sh
-      # The hooks' gitleaks half (.githooks/pre-commit, pre-push). The script exits 0 with
-      # "SKIP" when gitleaks is not on PATH, and the install action puts it in /tmp, so a
-      # missing PATH entry would leave this step green while testing nothing: the last
-      # output line has to be "ok". No path filter: this job runs on every event.
+        run: make secret-controls
+      # No path filter: this job runs on every event.
       - name: hook controls
-        run: |
-          out="$(PATH="/tmp:$PATH" ./scripts/gitleaks-hooks-test.sh)"
-          echo "$out"
-          [ "$(printf '%s\n' "$out" | tail -n 1)" = ok ]
+        run: make secret-hook-controls
       - name: scan history
         env:
-          SCOPE: ${{ github.event_name == 'pull_request' && 'pr' || 'all' }}
-        run: ./scripts/secret-scan.sh "$SCOPE"
+          SECRET_SCOPE: ${{ github.event_name == 'pull_request' && 'pr' || 'all' }}
+        run: make secret-history
 
   # Self-test of scripts/migration-versions.sh (#2046), on every event so a broken script
   # fails on its own PR. The `migration-version` status itself is posted by
@@ -125,7 +117,7 @@ jobs:
         with:
           fetch-depth: 0 # the self-test reads a pinned commit of main
       - name: self-test
-        run: ./scripts/migration-versions-test.sh
+        run: make migration-versions
 
   # Core verification of the forbidden-token gate for shipped artifacts (docs/log/35
   # §35.7.5). The artifacts themselves are scanned by release-gate and publish-dist (both
@@ -135,34 +127,21 @@ jobs:
   # the ledger.
   release-scan:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: deploy/release/scan
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version-file: deploy/release/scan/go.mod
-          # The scanner has no dependencies and so no go.sum: a cache would hold nothing,
-          # and asking for one annotates every run with "Restore cache failed".
+          # No dependencies, so no go.sum and nothing to cache.
           cache: false
       - name: gofmt
-        run: |
-          out=$(gofmt -l .)
-          if [ -n "$out" ]; then echo "gofmt needed:"; echo "$out"; exit 1; fi
+        run: make fmt-check MODULES=deploy/release/scan
       - name: go vet
-        run: go vet ./...
+        run: make vet MODULES=deploy/release/scan
       - name: go test
-        run: go test ./...
+        run: make test MODULES=deploy/release/scan
       - name: scan the source tree
-        working-directory: .
-        run: |
-          set -euo pipefail
-          # Scan a git archive (tracked files only). Looking at the working directory
-          # directly picks up unreachable pre-rewrite objects left in .git's packs and
-          # reports them as false positives.
-          git archive --format=tar HEAD > /tmp/src.tar
-          deploy/release/scan-forbidden.sh /tmp/src.tar
+        run: make forbidden
 
   # Model-id-shaped literals in the product Go code outside the fallback registry
   # (workspace/agent/internal/modelfallback, issue #1084). Its own module, like the release
@@ -170,50 +149,40 @@ jobs:
   # negative controls.
   model-id-lint:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: scripts/model-id-lint
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version-file: scripts/model-id-lint/go.mod
-          # No dependencies, so no go.sum and nothing to cache (see release-scan).
+          # No dependencies, so no go.sum and nothing to cache.
           cache: false
       - name: gofmt
-        run: |
-          out=$(gofmt -l .)
-          if [ -n "$out" ]; then echo "gofmt needed:"; echo "$out"; exit 1; fi
+        run: make fmt-check MODULES=scripts/model-id-lint
       - name: go vet
-        run: go vet ./...
+        run: make vet MODULES=scripts/model-id-lint
       - name: go test
-        run: go test ./...
+        run: make test MODULES=scripts/model-id-lint
       - name: lint the product modules
-        run: go run .
+        run: make model-id-lint
 
   # The cultivated-memory engine (ADR 0130 decision 8): a separate module with no
   # dependency on this repository. Its tests include the one that fails on any
   # import of an agent-fleet package.
   memengine:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: memengine
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version-file: memengine/go.mod
-          # No dependencies, so no go.sum and nothing to cache (see release-scan).
+          # No dependencies, so no go.sum and nothing to cache.
           cache: false
       - name: gofmt
-        run: |
-          out=$(gofmt -l .)
-          if [ -n "$out" ]; then echo "gofmt needed:"; echo "$out"; exit 1; fi
+        run: make fmt-check MODULES=memengine
       - name: go vet
-        run: go vet ./...
+        run: make vet MODULES=memengine
       - name: go test
-        run: go test ./...
+        run: make test MODULES=memengine
 
   control-plane:
     needs: changes
@@ -241,9 +210,6 @@ jobs:
           --health-retries 10
     env:
       AF_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/aftest?sslmode=disable
-    defaults:
-      run:
-        working-directory: control-plane
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -251,53 +217,27 @@ jobs:
           go-version-file: control-plane/go.mod
           cache-dependency-path: control-plane/go.sum
       - name: gofmt
-        run: |
-          out=$(gofmt -l .)
-          if [ -n "$out" ]; then echo "gofmt needed:"; echo "$out"; exit 1; fi
+        run: make fmt-check MODULES=control-plane
       - name: go vet
-        run: go vet ./...
+        run: make vet MODULES=control-plane
       - name: go build
-        run: go build ./...
+        run: make build MODULES=control-plane
       - name: cross-compile for arm64
-        # ⚠️ `go build` on the runner only proves amd64. unix.Stat_t is a DIFFERENT
-        # struct per architecture (Blksize is int64 on amd64 and int32 on arm64), so
-        # code that touches syscall structs can compile here and fail on Graviton —
-        # which is exactly what happened the first time the workspace image was built
-        # for arm64 (docs/log/70 §70.9). An ecs-ec2 slot can be arm64, so both binaries
-        # have to build for it. CGO_ENABLED=0 matches how the images build them.
-        env: { CGO_ENABLED: "0", GOOS: linux, GOARCH: arm64 }
-        run: go build ./...
+        run: make build-arm64 MODULES=control-plane
       - name: go test
-        # -timeout: the root package alone takes 400-557 s on main, close to go test's
-        # default 10 minutes, and a package that runs out of time fails unrelated work.
-        # The job's timeout-minutes stays the backstop for a hang.
-        run: go test -timeout 20m ./...
-      # The kubernetes adapter's envtest cases skip without kube-apiserver, etcd and
-      # kube-controller-manager, so the step above does not run them. This one installs the
-      # pinned binaries and makes their absence a failure: without it the controller timing,
-      # the `restricted` admission and the CP's RBAC would never be checked in CI.
+        run: make test MODULES=control-plane
       - name: go test (kubernetes adapter against a real control plane)
         env:
-          AF_K8S_TEST_REQUIRED: "1"
           AF_K8S_TEST_BIN_DIR: ${{ runner.temp }}/af-k8s-test
-        run: |
-          ../deploy/local/k8s-test-binaries.sh
-          go test -count=1 -v -run 'TestKubernetesEnv' ./internal/runtime/
-      # control-plane currently has no build-tagged files. Passing no argument declares
-      # "there should be none", so this goes red as soon as a single tag appears — which is
-      # how anyone notices. Do not turn it into "add the tag when one shows up": who
-      # notices the addition is the whole reason this step exists. With zero tags the vet
-      # loop runs zero times and costs nothing.
+        run: make k8s-tests
       - name: go vet (build tags)
-        working-directory: .
-        run: cd control-plane && ../scripts/vet-build-tags.sh
+        run: make vet-tags MODULES=control-plane
 
   # Race detector on the packages with background goroutines, kept to a scope that fits a PR
-  # (#3124). A separate job, so the gated test jobs keep their wall time; do not list it as a
-  # required check. Measured -race -p 2 on a loaded 8-core host: memoryx 271 s, sessionx
-  # 183 s, opencode 74 s, memreview 68 s; control-plane runtime 52 s, mcpsrv 302 s. The whole
-  # modules are far costlier (control-plane's internal/store alone 900 s, its root package
-  # over 45 min), so they run in go-race-nightly.yml instead.
+  # (#3124; the package list is the Makefile's). A separate job, so the gated test jobs keep
+  # their wall time; do not list it as a
+  # required check. The whole modules are far costlier (control-plane's internal/store alone
+  # 900 s, its root package over 45 min), so they run in go-race-nightly.yml instead.
   go-race:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
@@ -306,11 +246,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - module: workspace/agent
-            packages: ./internal/memoryx/ ./internal/sessionx/ ./internal/memreview/ ./internal/agents/opencode/
-          - module: control-plane
-            packages: ./internal/runtime/ ./internal/mcpsrv/
+        module: [workspace/agent, control-plane]
     name: go-race (${{ matrix.module }})
     steps:
       - uses: actions/checkout@v7
@@ -319,10 +255,7 @@ jobs:
           go-version-file: ${{ matrix.module }}/go.mod
           cache-dependency-path: ${{ matrix.module }}/go.sum
       - name: go test -race
-        working-directory: ${{ matrix.module }}
-        # -timeout: memoryx shards its tests over child processes, yet a loaded host still
-        # stretches it several-fold (docs/build/10-development.md).
-        run: go test -race -p 2 -count=1 -timeout 20m ${{ matrix.packages }}
+        run: make race MODULES=${{ matrix.module }}
 
   workspace-agent:
     # Backstop for the 20m go test timeout below: a hang still ends the job.
@@ -330,9 +263,6 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: workspace/agent
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -340,87 +270,26 @@ jobs:
           go-version-file: workspace/agent/go.mod
           cache-dependency-path: workspace/agent/go.sum
       - name: gofmt
-        run: |
-          out=$(gofmt -l .)
-          if [ -n "$out" ]; then echo "gofmt needed:"; echo "$out"; exit 1; fi
+        run: make fmt-check MODULES=workspace/agent
       - name: go vet
-        run: go vet ./...
+        run: make vet MODULES=workspace/agent
       - name: go build
-        run: go build ./...
+        run: make build MODULES=workspace/agent
       - name: cross-compile for arm64
-        # ⚠️ `go build` on the runner only proves amd64. unix.Stat_t is a DIFFERENT
-        # struct per architecture (Blksize is int64 on amd64 and int32 on arm64), so
-        # code that touches syscall structs can compile here and fail on Graviton —
-        # which is exactly what happened the first time the workspace image was built
-        # for arm64 (docs/log/70 §70.9). An ecs-ec2 slot can be arm64, so both binaries
-        # have to build for it. CGO_ENABLED=0 matches how the images build them.
-        env: { CGO_ENABLED: "0", GOOS: linux, GOARCH: arm64 }
-        run: go build ./...
+        run: make build-arm64 MODULES=workspace/agent
       - name: go test
-        # internal/memoryx is bound by real git processes; sharded over child processes it is
-        # minutes, not seconds, on a loaded host, close enough to the 10 min default to keep 20m.
-        run: go test -timeout 20m ./...
+        run: make test MODULES=workspace/agent
       - name: memoryx shard runner smoke
-        # The sharded runner's own tests cannot catch a runner that swallows failures; the
-        # script checks it from outside.
-        run: ../../scripts/memoryx-shard-smoke.sh
-      # Build-tagged files are not part of the default build, and none of the gofmt / vet /
-      # build / test steps above touch them (measured: an unused import in tagged code left
-      # every gate green and only `go vet -tags contract` red). The reason and what the
-      # check does are written in the script.
+        run: make memoryx-smoke
       - name: go vet (build tags)
-        working-directory: .
-        run: cd workspace/agent && ../../scripts/vet-build-tags.sh contract contract_live contract_manual
-      # entrypoint.sh is not Go, but what dies when it breaks is the Workspace this job
-      # guards. The identity-relocation block once left a home built from a golden snapshot
-      # unable to boot, so that shape is pinned by a regression check.
-      - name: entrypoint.sh syntax + keep-relocation regression
-        working-directory: .
-        run: |
-          bash -n workspace/entrypoint.sh
-          ./deploy/local/keep-relocate-test.sh
-          bash -n workspace/entrypoint-boot-install-test.sh
-          ./workspace/entrypoint-boot-install-test.sh
-          bash -n workspace/entrypoint-boot-status-test.sh
-          ./workspace/entrypoint-boot-status-test.sh
-          bash -n workspace/dockerfile-fontconfig-cache-test.sh
-          ./workspace/dockerfile-fontconfig-cache-test.sh
-          bash -n workspace/af-arch-repair.sh
-          ./workspace/af-arch-repair-test.sh
-      # The bkt wrapper is the one place a Bitbucket token meets an exec: what the real binary is
-      # given, that nothing reaches argv or output, and that every helper failure leaves bkt
-      # running without injected auth are pinned against stub git / workspace-agent / bkt.
-      - name: bkt auth wrapper (real script, stub git / workspace-agent / bkt)
-        working-directory: .
-        run: |
-          bash -n workspace/bkt-auth-wrapper.sh
-          ./workspace/bkt-auth-wrapper-test.sh
-      # Same for the jira wrapper, which also decides whose config file it is looking at: a config
-      # for another Jira must never receive this connection's token.
-      - name: jira auth wrapper (real script, stub workspace-agent / jira)
-        working-directory: .
-        run: |
-          bash -n workspace/jira-auth-wrapper.sh
-          ./workspace/jira-auth-wrapper-test.sh
-      # The confluence wrapper shares the Atlassian connection with jira: a user's own config or
-      # explicit token must never be overridden, and the token must never reach argv, a file or output.
-      - name: confluence auth wrapper (real script, stub workspace-agent / confluence)
-        working-directory: .
-        run: |
-          bash -n workspace/confluence-auth-wrapper.sh
-          ./workspace/confluence-auth-wrapper-test.sh
-      # The pinned confluence-cli converts Markdown for every page an agent writes, with nothing of
-      # ours in between: a bump that leaves `**` literal next to Japanese or Korean fails here.
+        run: make vet-tags MODULES=workspace/agent
+      - name: workspace script gates
+        run: make workspace-tests
       - uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: confluence-cli Markdown goldens (pinned CLI from the Dockerfile)
-        working-directory: .
-        run: |
-          v="$(sed -n 's/^ARG CONFLUENCE_CLI_VERSION=//p' workspace/Dockerfile)"
-          [ -n "$v" ] || { echo "no CONFLUENCE_CLI_VERSION in workspace/Dockerfile"; exit 1; }
-          npm install -g --prefix "$RUNNER_TEMP/confluence-cli" "confluence-cli@$v"
-          AF_CONFLUENCE_REAL="$RUNNER_TEMP/confluence-cli/bin/confluence" ./workspace/confluence-convert-golden-test.sh
+        run: make confluence-golden
 
   # The deployment scripts (deploy/aws/ecs) only run in full against real AWS, but if that
   # is taken as a reason to check nothing, a break is discovered on the day the stack
@@ -434,200 +303,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: capture / teardown restore point
-        run: ./deploy/aws/ecs/capture-restore-test.sh
-      # This check also runs in release-gate.yml, and running it only there means a PR that
-      # breaks the teardown order looks green until release day. It takes 5 s on the same
-      # fake `aws`, so it runs per PR as well.
-      - name: teardown / bring-up order (the same check as release-gate)
-        run: ./deploy/local/ecs-lifecycle-stub-test.sh
-      - name: CloudShell ECS installer (real script, stub aws, file:// release)
-        run: ./deploy/local/install-ecs-stub-test.sh
-      - name: harness teardown only sweeps its own Cloud Map namespace (stub aws)
-        run: ./deploy/local/harness-teardown-stub-test.sh
-      - name: EFS backup preflight (real script, stub aws)
-        run: ./deploy/local/efs-backup-check-stub-test.sh
-      - name: compose backup.sh quiesces cp, with or without caddy (real script, stub docker)
-        run: ./deploy/local/compose-backup-stub-test.sh
-      - name: release builds pass the commit to the Console build (real scripts, stub docker)
-        run: ./deploy/local/release-build-sha-stub-test.sh
-      # The engine fetch sidecar lives inside a CloudFormation Mappings entry, where nothing
-      # type-checks it and the only feedback is a GPU box that comes up idle ten minutes
-      # later. This pulls it out of the template and runs it (ADR 0072 P0).
-      # deploy/gcp/gke/pause.sh has no cluster to run against here; the order it takes things
-      # down in (the untainted workspace pool restarts a node otherwise) is pinned on stubs.
-      - name: GKE pause / resume order (real script, stub gcloud / kubectl)
-        run: ./deploy/local/gke-pause-stub-test.sh
-      - name: engine fetch sidecar (real script, stub aws)
-        run: ./deploy/local/engine-sidecar-test.sh
-      - name: engine ingest fetch token routing (real script, stub curl)
-        run: ./deploy/local/ingest-fetch-test.sh
-      # CloudFormation replaces every non-ASCII codepoint in a template with `?`, server-side
-      # and silently -- so a warning sign in a parameter Description reaches operators as `?`,
-      # and one inside a Mappings shell block reaches the engine log the same way. Nothing
-      # else in CI reads a template as text, and the mangling is invisible until somebody
-      # diffs a deployed stack against the repo (which is how it was found).
-      - name: CloudFormation templates are ASCII-only
-        run: ./deploy/local/cfn-ascii-test.sh
-      # AGENTS.md wants English comments everywhere, and nothing else reads a Dockerfile's
-      # comments, so review alone let them drift back to Japanese.
-      - name: Dockerfile comments are English
-        run: ./deploy/local/dockerfile-comment-lang-test.sh
-      # The workspace egress policy is 47 generated blocks; a hand edit that lets one cover a
-      # node address reopens every node to workspaces on GKE (ADR 0106, 2026-10-03 addendum).
-      - name: workspace egress blocks match their generator
-        run: python3 ./deploy/kubernetes/egress-blocks.py
-      # The CP task role may write EC2 tags only where the SendCommand fence stays intact,
-      # and a call site the policy refuses fails with AccessDenied on a real deployment
-      # only: the live E2E runs as the deployer. This holds every call site against the
-      # template, offline.
-      - name: CP role tag-write fence (inventory vs template)
-        run: python3 ./deploy/local/cfn-cp-tag-fence-test.py
-      # The same role's EC2 writes (af-pool fence), slot-role PassRole and ECS / EFS tag
-      # writes: every call site and the resources it names, held against the templates.
-      - name: CP role EC2 / PassRole / TagResource scope (inventory vs template)
-        run: python3 ./deploy/local/cfn-cp-ec2-scope-test.py
-      # The kms key custodian's grant and key policy name the encryption context the Go
-      # sends; a rename on either side is AccessDenied on every seal, on a real deployment
-      # only, and a widened grant decrypts with keys the CP has no business with.
-      - name: CP role KMS custodian grant (template vs Go)
-        run: python3 ./deploy/local/cfn-cp-kms-scope-test.py
-      # The S3 gateway endpoint bypasses the NAT, and its policy turns refusals into AccessDenied
-      # rather than NAT traffic (#2657), so it sits on the private route table only, with a pinned
-      # policy; workspace task ENIs have their own route table without it (#2716).
-      - name: S3 endpoint on the private route table only, pinned policy (ECS templates)
-        run: python3 ./deploy/local/cfn-s3-endpoint-test.py
-      # A running v0.34.x stack reaches this tree's 00-network through a change set the README
-      # describes (Add 6 + Remove S3Endpoint at S3EndpointEnabled=false; the defaults switch the
-      # restricting policy on at once). The two templates are diffed here so the text stays true
-      # (#2763); v0.34.1's is a frozen copy because this checkout has no tags.
-      - name: 00-network upgrade from v0.34.x (change-set shapes vs README)
-        run: python3 ./deploy/local/cfn-network-upgrade-test.py
-      # The egress event archive (AF_EGRESS_ARCHIVE_URL, #2732) needs three stacks to agree: the
-      # optional bucket, the CP role's grant on egress/* and the URL. A mismatch is AccessDenied
-      # on the first archive write, on a real deployment only, and the purger then keeps events.
-      - name: Egress archive bucket, CP grant and URL (ECS templates, Go call sites)
-        run: python3 ./deploy/local/cfn-egress-archive-test.py
-      # The egress gateway (EgressRoute=gateway, #2717) only runs on a real account: its route,
-      # security groups, instance role, token wiring and the Squid lines the agent parses are
-      # held against the templates here.
-      - name: Egress gateway routes, SGs, IAM, token and Squid configuration (ECS templates)
-        run: python3 ./deploy/local/cfn-egress-gateway-test.py
-      # An attribute left out of LoadBalancerAttributes keeps its current value, so the ALB
-      # access-log switch must state "false" when AlbAccessLogBucket is emptied (#3507).
-      - name: ALB attributes for AlbAccessLogBucket empty / set (30-ingress)
-        run: python3 ./deploy/local/cfn-alb-attributes-test.py
-      # pause.sh deletes the NAT gateway through 00-network's NatEnabled and re-stops a long-paused
-      # database through 10-data's Lambda; a gateway outside its condition, or a Lambda that stops
-      # an instance pause.sh did not tag, only shows on a real deployment.
-      - name: pause.sh NAT toggle and RDS re-stop (templates + Lambda, offline)
-        run: python3 ./deploy/local/cfn-pause-save-test.py
-      # AF_WORKSPACE_DEK=random is refused by the CP without the kms custodian; the template
-      # must fail the same combination when the stack operation runs (execute-time guard), and
-      # the env var must stay unset without a key, so the CP never crash-loops on it.
-      - name: CP AF_WORKSPACE_DEK parameter / Rule (offline template evaluation)
-        run: python3 ./deploy/local/cfn-workspace-dek-test.py
-      # /mcp and MCP OAuth stay off unless the operator turns them on, and arrive as the
-      # exact values the CP accepts ("true" / "1").
-      - name: CP AF_MCP_* parameters / Rule (offline template evaluation)
-        run: python3 ./deploy/local/cfn-mcp-env-test.py
-      # Provided routes (ADR 0129) stay off unless turned on, and on brings the internal CP path
-      # whose timeouts outlast the route deadline, the route role and nothing wider.
-      - name: CP ProvidedRoutes parameter / route role (offline template evaluation)
-        run: python3 ./deploy/local/cfn-provided-routes-test.py
-      # The EFS file-system policy refuses a mount without an access point or TLS; only the home
-      # task's IAM-authorized role may mount the root (Destroy / Clean home / Recreate).
-      - name: EFS file-system policy and home task mount (offline template evaluation)
-        run: python3 ./deploy/local/cfn-efs-policy-test.py
-      # The CP's data root (internal git) is a file system only the CP task can mount (#4089).
-      - name: CP data root file system and mount (offline template evaluation)
-        run: python3 ./deploy/local/cfn-cp-data-efs-test.py
-      # Timers, GitHub sign-in extras and LAN / borrowed engines (#2596): empty adds no env
-      # entry, each secret has its own switch, and 30-ingress keeps its 64 KiB budget (S3 hand-over past 51,200).
-      - name: CP settings parameters (offline template evaluation)
-        run: python3 ./deploy/local/cfn-cp-settings-env-test.py
-      # Execution-role split and the slot role's /af-cp, /af-ws parameter Deny (#3446).
-      - name: Execution roles and slot parameter Deny (offline template evaluation)
-        run: python3 ./deploy/local/cfn-exec-role-split-test.py
-      # 00-network, 10-data and 20-platform are deployed before the S3 hand-off bucket exists, and
-      # the harness sends 40-ec2-pool by direct upload, so none can go through --template-url:
-      # each keeps 4 KiB under the 51,200-byte wall (#2756).
-      - name: Pre-bucket CFN templates keep their byte budget
-        run: python3 ./deploy/local/cfn-template-size-test.py
-      # IAM caps a role's inline policies at 10,240 characters in total and each managed one
-      # at 6,144, and four stacks attach to the CP task role, so no one template shows the
-      # total. Passing it is a ServiceLimitExceeded and a rolled-back stack on a real
-      # deployment only (#1576). Every role's sizes, with every optional policy present.
-      - name: IAM policy size per role (inline total / managed / count)
-        run: python3 ./deploy/local/cfn-iam-policy-size-test.py
-      # The release watcher's own branches. They run once a day against live registries,
-      # so the only feedback on a bad one is a dispatch that silently did not happen —
-      # which is exactly how one unreadable source came to drop all seven contracts for
-      # a night. No `act` here, so the decision lives in scripts and is tested as such.
-      - name: CLI release watcher decisions (real scripts, stub npm/curl/gh)
-        run: ./deploy/local/cli-drift-stub-test.sh
-      # Release time only lists the open cli-drift issues, never blocks on them; the stub
-      # pins that a failing `gh` still exits 0 and says the check did not run.
-      - name: release-time cli-drift warning (real script, stub gh)
-        run: ./deploy/local/cli-drift-warn-stub-test.sh
-      # publish-dist refuses a commit without a green release-gate run; a lookup that fails
-      # must refuse too, which only the stub can prove before a real release hits it.
-      - name: publish-dist release-gate check (real script, stub gh)
-        run: ./deploy/local/release-gate-check-stub-test.sh
-      # Every CLI is listed once, in workspace/agent/internal/climanifest/cli-manifest.psv. The
-      # tools read it; this is what fails when a name that only a workflow, the Dockerfile or
-      # Go source can hold stops matching it (no network), and the stub proves it does.
-      - name: CLI manifest vs the hand-kept tables
-        run: |
-          ./deploy/local/cli-drift-check.sh --tables
-          ./deploy/local/cli-manifest-stub-test.sh
-      # The bump PR is opened unattended; which kinds move and which checksums are
-      # accepted is decided here, so it is tested here.
-      - name: CLI pin bump decisions (real script, stub drift/gh/curl)
-        run: ./deploy/local/cli-pin-bump-stub-test.sh
-      # A claude bump PR moves routeOverridesFrom on its own only when the CLI's provider,
-      # endpoint and credential names are unchanged; that decision is pinned here.
-      - name: claude routeOverrides re-derivation (real script, fake binaries)
-        run: ./deploy/local/claude-route-overrides-stub-test.sh
-      # The upstream message fragments the bump checks for: a missing one must be reported
-      # and a present one must pass, or an empty result could mean a check that never ran.
-      - name: CLI message fragment check (real script, fake npm packages)
-        run: ./deploy/local/cli-fragment-check-stub-test.sh
-      - name: entrypoint removes opencode 1 from ~/.local and settles an old package swap
-        run: ./deploy/local/opencode-drop-v1-test.sh
-      # The daily apt-pins job in cli-drift.yml reads live Debian indexes; its verdicts
-      # (missing for one architecture, unreadable index) are pinned here on fixtures.
-      - name: Debian package pin check (real script, fixture indexes)
-        run: ./deploy/local/apt-pin-check-test.sh
-      # image-vuln-scan.yml's verdict and its one tracking issue (unreadable scanner output is an
-      # error, never clean; a re-scan with the same findings changes nothing) — docs/build/94.
-      - name: image vulnerability scan report + issue sync (real scripts, fixtures, fake gh)
-        run: ./deploy/local/vuln-scan-report-test.sh
-      # The pin-bump PR is opened unattended; what it proposes (never a downgrade, nothing on
-      # an unreadable index) is decided here, so it is tested here.
-      - name: Debian package pin bump (real scripts, fixture indexes)
-        run: ./deploy/local/apt-pin-bump-test.sh
-      # The LAN ComfyUI helper runs on an operator's GPU host, where no CI reaches; its
-      # docker calls, refusals and re-run behaviour are pinned against a stateful fake docker.
-      - name: LAN ComfyUI helper (real script, stub docker / nvidia-smi)
-        run: ./deploy/local/comfyui-lan-stub-test.sh
-      # The macOS acceptance script only ever runs on a Mac, where no CI reaches; its checks,
-      # FAIL counting, report scrubbing and cleanup are pinned against stub docker / curl /
-      # limactl.
-      - name: macOS acceptance script (real script, stub docker / curl / limactl)
-        run: ./deploy/local/macos-acceptance-stub-test.sh
-      # The Kiro CI credential is uploaded by hand from an operator's machine; a bad upload
-      # only shows as a red kiro contract, so what lands in the secrets is pinned here.
-      - name: Kiro CI credential upload (real script, stub gh, fixture DB)
-        run: ./deploy/local/set-kiro-ci-auth-stub-test.sh
+      - name: deployment script tests
+        run: make deploy-tests
 
   console:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: console
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -636,50 +318,30 @@ jobs:
           cache: npm
           cache-dependency-path: console/package-lock.json
       - name: npm ci
-        run: npm ci
-      # Shipped (non-dev) dependencies only; a new high-severity advisory fails here rather
-      # than at review time.
+        run: make console-install
       - name: npm audit (production, high)
-        run: npm audit --omit=dev --audit-level=high
+        run: make console-audit
       - name: typecheck
-        run: npm run typecheck
-      # rules-of-hooks only (oxlint, since typescript-eslint cannot load TypeScript 7). A hook
-      # below an early return took the whole Console black in #631; this is the gate for it.
+        run: make console-typecheck
       - name: lint
-        run: npm run lint
+        run: make console-oxlint
       - name: i18n-lint
-        run: npm run i18n:lint
-      # Model ids outside src/lib/modelFallbacks.ts (issue #1084). The Go half runs in the
-      # model-id-lint job; both read scripts/model-id-lint/patterns.txt.
+        run: make console-i18n
       - name: model-id-lint
-        run: npm run models:lint
-      # A ceiling, not zero (ADR 0124 Phase 0): a new class name defined in a second stylesheet
-      # fails, the existing duplicates wait for Phase 5. A fall never fails.
+        run: make console-models
       - name: css-dup ceiling
-        run: npm run css:dup:ci
+        run: make console-css-dup
       - name: vitest
-        run: npm test
-      # Real-browser checks (docs/log/82). This is the only place that covers what jsdom
-      # cannot measure in principle: pdf:check looks at canvas pixels and at the serving of
-      # the bundled assets, doc:check at the WASM actually initialising and converting
-      # OOXML.
-      #
-      # The browser is the runner image's /usr/bin/chromium, used as it comes. Measured
-      # with a throwaway probe:
-      #   /usr/bin/chromium = Chromium 151.0.7922.0 / /usr/bin/google-chrome = 151.0.7922.173
-      #   CHROME_BIN=/usr/bin/google-chrome, doc:check 13 s / pdf:check 4 s
-      # so neither an install step nor CHROMIUM= is needed (headless.mjs resolves it from
-      # the candidates and, if none exists, fails naming where it looked). The runner image
-      # carries no Japanese fonts at all (`fc-list :lang=ja`): Japanese in the samples is
-      # drawn as tofu, but these two look at whether something was drawn and whether the
-      # assets could be served, not at glyph shapes, so the verdict does not change.
+        run: make console-test
+      # The runner image's own chromium is used as it comes. It carries no Japanese fonts, which
+      # does not matter: these look at whether something was drawn, not at glyph shapes.
       - name: pdf:check (real browser)
-        run: npm run pdf:check
         env:
           SHOTS_NO_SANDBOX: "1"
+        run: make console-pdf-check
       - name: doc:check (real browser)
-        run: npm run doc:check
         env:
           SHOTS_NO_SANDBOX: "1"
+        run: make console-doc-check
       - name: build
-        run: npm run build
+        run: make console-build

@@ -62,21 +62,19 @@ make ci GO="$HOME/.local/go/bin/go"
 
 ### Quality gates
 
-The gates above are also one command each, in the `Makefile` at the repository root:
+The gates live in the `Makefile` at the repository root (GNU make 3.82 or newer; on macOS
+`brew install make` and use `gmake`). `ci.yml` and `docs.yml` call the same targets, so add
+or change a gate there rather than as a command in a workflow.
 
 ```bash
-make help        # every target, and what it costs
+make help        # every target
 make ci-quick    # gofmt, go vet, the golden/contract tests, the pre-commit hook
-make ci          # the whole local mirror of ci.yml and docs.yml
+make ci          # the main gates in one run
 ```
 
-Every target is a step a workflow already runs, so a green local run and CI agree, and
-a gate added to `ci.yml` or `docs.yml` belongs in the `Makefile` in the same change.
-`make` is not a replacement for hosted CI: the workflows that spend an external LLM
-quota (`e2e.yml` and the `*-contract.yml` ones), the image builds and the nightly
-`-race` runs stay there. `make ci` ends by naming the opt-in gates it did not run —
-the ones that need gitleaks, a browser, the npm registry, a real Postgres or
-kube-apiserver — so nothing is silently assumed green.
+A green `make ci` does not guarantee a green CI: it ends by naming what it did not run,
+and the workflows that spend an external LLM quota, the image builds and the nightly
+`-race` runs are not in the `Makefile`.
 
 ## Commits & PRs
 
