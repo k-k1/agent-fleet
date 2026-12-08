@@ -338,8 +338,9 @@ describe("boardCards: one PR, one entry", () => {
     expect(laneOf(c).lane).toBe("ready");
   });
   it.each([
-    ["green CI", { checks: ci("success") }],
-    ["unknown mergeability", { mergeable: "unknown" }],
+    ["failing CI", { checks: ci("failure") }],
+    ["pending CI", { checks: ci("pending") }],
+    ["a conflict", { mergeable: "conflict" }],
   ])("retires ready after a later row observation of %s", (_, over) => {
     const s = sess("s1", [prLink(PR, {}, { ready: true }, 10)]);
     expect(only([s], [prRow(PR, over, 11)]).ready).toBe(false);
@@ -347,6 +348,48 @@ describe("boardCards: one PR, one entry", () => {
     // A newer Agent verdict brings it back.
     const again = sess("s2", [prLink(PR, {}, { ready: true }, 12)]);
     expect(only([s, again], [prRow(PR, over, 11)]).ready).toBe(true);
+  });
+  it.each([
+    ["green CI", { checks: ci("success") }],
+    ["a clean merge", { mergeable: "clean" }],
+    ["unknown mergeability", { mergeable: "unknown" }],
+    ["green CI and a clean merge", { checks: ci("success"), mergeable: "clean" }],
+  ])("keeps ready after a later row observation of %s", (_, over) => {
+    const s = sess("s1", [link(TICKET), prLink(PR, {}, { ready: true }, 10)]);
+    const c = card(boardCards([s], [prRow(PR, over, 11)]), `github:${TICKET}`);
+    expect(c.prs[0].ready).toBe(true);
+    expect(laneOf(c)).toEqual({ lane: "ready", asOf: T(10) });
+  });
+  it("retires ready when any later row disagrees, even if a still later one agrees", () => {
+    const s = sess("s1", [prLink(PR, {}, { ready: true }, 10)]);
+    const rows = [prRow(PR, { checks: ci("failure") }, 11), prRow(PR, { checks: ci("success") }, 12)];
+    expect(only([s], rows).ready).toBe(false);
+  });
+  it("brings ready back once the inbox replaces the disagreeing row with an agreeing one", () => {
+    // The cache replaces a query's rows on every read, and the board stores nothing (decision 3).
+    const s = sess("s1", [prLink(PR, {}, { ready: true }, 10)]);
+    expect(only([s], [prRow(PR, { checks: ci("failure") }, 11)]).ready).toBe(false);
+    expect(only([s], [prRow(PR, { checks: ci("success") }, 12)]).ready).toBe(true);
+  });
+  it.each([
+    ["failing CI", { checks: ci("failure") }, "checksAt"],
+    ["a conflict", { mergeable: "conflict" }, "mergeableAt"],
+  ] as const)("times %s by its own observation, not the row's", (_, over, field) => {
+    const s = sess("s1", [prLink(PR, {}, { ready: true }, 10)]);
+    // The row was fetched after the verdict, but the fact itself is older or the same instant.
+    expect(only([s], [prRow(PR, { ...over, [field]: at(9) }, 11)]).ready).toBe(true);
+    expect(only([s], [prRow(PR, { ...over, [field]: at(10) }, 11)]).ready).toBe(true);
+    // A fact observed after the verdict on a row fetched before it still counts.
+    expect(only([s], [prRow(PR, { ...over, [field]: at(11), observedAt: at(9), fetchedAt: at(9) }, 9)]).ready).toBe(false);
+    // With no time of its own, the fact takes the row's fetch time.
+    expect(only([s], [prRow(PR, { ...over, [field]: undefined, fetchedAt: at(11) }, 9)]).ready).toBe(false);
+    expect(only([s], [prRow(PR, { ...over, [field]: undefined, fetchedAt: at(9) }, 11)]).ready).toBe(true);
+  });
+  it("keeps the PR's own CI and conflict facts from the newest observation either way", () => {
+    const s = sess("s1", [prLink(PR, {}, { ready: true, checks: "success" }, 10)]);
+    const pr = only([s], [prRow(PR, { checks: ci("failure"), mergeable: "conflict" }, 11)]);
+    expect(pr).toMatchObject({ checks: "failure", conflict: true, ready: false });
+    expect(laneOf(card(boardCards([s], [prRow(PR, { checks: ci("failure") }, 11)]), `github:${PR}`)).lane).toBe("needs_you");
   });
   it("does not retire ready for a later row that observed neither", () => {
     const s = sess("s1", [prLink(PR, {}, { ready: true }, 10)]);
