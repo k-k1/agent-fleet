@@ -1,0 +1,92 @@
+{
+ "info": {
+  "schemaVersion": 3,
+  "specVersion": "0.15-draft",
+  "generatedAt": "2026-12-08T20:56:12Z",
+  "overlay": {
+   "sha256": "1670b06ef5d1cadd88e309255e33f191a318101e646ef5a3a5882147dade37a4",
+   "commit": "53a55fadc04bf755a127f698d2ef968c26f4fd53"
+  },
+  "license": "CC0-1.0",
+  "source": "https://registry.modelcontextprotocol.io",
+  "servers": 61230,
+  "remotes": 62750,
+  "pageSize": 100,
+  "pages": 613
+ },
+ "servers": [
+  {
+   "server": {
+    "name": "app.linear/linear",
+    "version": "1.0.2",
+    "title": "Linear",
+    "description": "Find and manage issues, projects, and documents in your Linear workspace.",
+    "websiteUrl": "https://linear.app",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://mcp.linear.app/mcp"
+     },
+     {
+      "type": "streamable-http",
+      "url": "https://mcp.linear.app/mcp/readonly"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "updatedAt": "2026-10-22T16:47:17.1938Z",
+     "isLatest": true
+    },
+    "dev.mcporigin/origin": {
+     "schemaVersion": 3,
+     "name": "app.linear/linear",
+     "version": "1.0.2",
+     "remotes": [
+      {
+       "index": 0,
+       "url": "https://mcp.linear.app/mcp",
+       "tier": "first-party",
+       "relativeTo": {
+        "organisation": "linear",
+        "name": "Linear"
+       },
+       "auth": {
+        "kind": "oauth",
+        "issuer": "https://mcp.linear.app",
+        "metadataValid": true,
+        "s256": true,
+        "registration": [
+         "cimd",
+         "dcr"
+        ]
+       },
+       "readAt": "2026-12-08T14:35:58Z"
+      },
+      {
+       "index": 1,
+       "url": "https://mcp.linear.app/mcp/readonly",
+       "tier": "first-party",
+       "relativeTo": {
+        "organisation": "linear",
+        "name": "Linear"
+       },
+       "auth": {
+        "kind": "oauth",
+        "issuer": "https://mcp.linear.app",
+        "metadataValid": true,
+        "s256": true,
+        "registration": [
+         "cimd",
+         "dcr"
+        ]
+       },
+       "readAt": "2026-12-08T14:35:59Z"
+      }
+     ]
+    }
+   }
+  }
+ ]
+}

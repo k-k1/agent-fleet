@@ -1,0 +1,321 @@
+{
+ "info": {
+  "schemaVersion": 3,
+  "specVersion": "0.15-draft",
+  "generatedAt": "2026-12-08T20:56:12Z",
+  "overlay": {
+   "sha256": "1670b06ef5d1cadd88e309255e33f191a318101e646ef5a3a5882147dade37a4",
+   "commit": "53a55fadc04bf755a127f698d2ef968c26f4fd53"
+  },
+  "license": "CC0-1.0",
+  "source": "https://registry.modelcontextprotocol.io",
+  "servers": 61230,
+  "remotes": 62750,
+  "pageSize": 100,
+  "pages": 613
+ },
+ "prominence": {
+  "source": "tranco",
+  "list": "648YX",
+  "listDate": "2026-12-07",
+  "url": "https://tranco-list.eu/list/648YX/1000000",
+  "top": 10000
+ },
+ "servers": [
+  {
+   "name": "com.atlassian/atlassian-mcp-server",
+   "version": "2.0.0",
+   "title": "Atlassian Rovo MCP Server",
+   "websiteUrl": "https://support.atlassian.com/atlassian-rovo-mcp-server/docs/getting-started-with-the-atlassian-remote-mcp-server/",
+   "remotes": [
+    {
+     "index": 0,
+     "url": "https://mcp.atlassian.com/v2/mcp",
+     "tier": "first-party",
+     "relativeTo": {
+      "organisation": "atlassian",
+      "name": "Atlassian"
+     },
+     "auth": {
+      "kind": "oauth",
+      "issuer": "https://auth.atlassian.com/…",
+      "metadataValid": true,
+      "s256": true,
+      "registration": [
+       "cimd",
+       "dcr"
+      ]
+     },
+     "facts": {
+      "N": "pass",
+      "H": "pass",
+      "R": "pass",
+      "O": "pass",
+      "C": "pass",
+      "L": "pass",
+      "S": "pass"
+     },
+     "readAt": "2026-12-08T14:35:59Z",
+     "listedBy": {
+      "organisation": "atlassian"
+     }
+    },
+    {
+     "index": 1,
+     "url": "https://mcp.atlassian.com/v1/mcp/authv2",
+     "tier": "first-party",
+     "relativeTo": {
+      "organisation": "atlassian",
+      "name": "Atlassian"
+     },
+     "auth": {
+      "kind": "oauth",
+      "issuer": "https://auth.atlassian.com/…",
+      "metadataValid": true,
+      "s256": true,
+      "registration": [
+       "cimd",
+       "dcr"
+      ]
+     },
+     "facts": {
+      "N": "pass",
+      "H": "pass",
+      "R": "pass",
+      "O": "pass",
+      "C": "pass",
+      "L": "pass",
+      "S": "pass"
+     },
+     "readAt": "2026-12-08T14:35:58Z",
+     "listedBy": {
+      "organisation": "atlassian"
+     }
+    }
+   ]
+  },
+  {
+   "name": "io.github.github/github-mcp-server",
+   "version": "2.3.0",
+   "title": "GitHub",
+   "remotes": [
+    {
+     "index": 0,
+     "url": "https://api.githubcopilot.com/mcp/",
+     "tier": "first-party",
+     "relativeTo": {
+      "organisation": "github",
+      "name": "GitHub"
+     },
+     "auth": {
+      "kind": "oauth",
+      "issuer": "https://github.com/login/oauth",
+      "metadataValid": true,
+      "s256": true
+     },
+     "facts": {
+      "N": "fail",
+      "H": "n/a",
+      "R": "pass",
+      "O": "pass",
+      "C": "pass",
+      "L": "pass",
+      "S": "pass"
+     },
+     "readAt": "2026-12-08T14:35:58Z",
+     "listedBy": {
+      "organisation": "github"
+     }
+    }
+   ]
+  },
+  {
+   "name": "app.linear/linear",
+   "version": "1.0.2",
+   "title": "Linear",
+   "websiteUrl": "https://linear.app",
+   "remotes": [
+    {
+     "index": 0,
+     "url": "https://mcp.linear.app/mcp",
+     "tier": "first-party",
+     "relativeTo": {
+      "organisation": "linear",
+      "name": "Linear"
+     },
+     "auth": {
+      "kind": "oauth",
+      "issuer": "https://mcp.linear.app",
+      "metadataValid": true,
+      "s256": true,
+      "registration": [
+       "cimd",
+       "dcr"
+      ]
+     },
+     "facts": {
+      "N": "pass",
+      "H": "pass",
+      "R": "pass",
+      "O": "pass",
+      "C": "pass",
+      "L": "pass",
+      "S": "pass"
+     },
+     "readAt": "2026-12-08T14:35:58Z",
+     "listedBy": {
+      "organisation": "linear"
+     }
+    },
+    {
+     "index": 1,
+     "url": "https://mcp.linear.app/mcp/readonly",
+     "tier": "first-party",
+     "relativeTo": {
+      "organisation": "linear",
+      "name": "Linear"
+     },
+     "auth": {
+      "kind": "oauth",
+      "issuer": "https://mcp.linear.app",
+      "metadataValid": true,
+      "s256": true,
+      "registration": [
+       "cimd",
+       "dcr"
+      ]
+     },
+     "facts": {
+      "N": "pass",
+      "H": "pass",
+      "R": "pass",
+      "O": "pass",
+      "C": "pass",
+      "L": "pass",
+      "S": "pass"
+     },
+     "readAt": "2026-12-08T14:35:59Z",
+     "listedBy": {
+      "organisation": "linear"
+     }
+    }
+   ]
+  },
+  {
+   "name": "com.notion/mcp",
+   "version": "1.2.0",
+   "remotes": [
+    {
+     "index": 0,
+     "url": "https://mcp.notion.com/mcp",
+     "tier": "first-party",
+     "relativeTo": {
+      "organisation": "notion",
+      "name": "Notion"
+     },
+     "auth": {
+      "kind": "oauth",
+      "issuer": "https://mcp.notion.com",
+      "metadataValid": true,
+      "s256": true,
+      "registration": [
+       "cimd",
+       "dcr"
+      ]
+     },
+     "facts": {
+      "N": "pass",
+      "H": "pass",
+      "R": "pass",
+      "O": "pass",
+      "C": "pass",
+      "L": "pass",
+      "S": "pass"
+     },
+     "readAt": "2026-12-08T14:35:58Z",
+     "listedBy": {
+      "organisation": "notion"
+     }
+    }
+   ]
+  },
+  {
+   "name": "com.microsoft/microsoft-learn-mcp",
+   "version": "1.0.0",
+   "title": "Microsoft Learn MCP",
+   "websiteUrl": "https://github.com/MicrosoftDocs/mcp",
+   "remotes": [
+    {
+     "index": 0,
+     "url": "https://learn.microsoft.com/api/mcp",
+     "tier": "first-party",
+     "relativeTo": {
+      "domain": "microsoft.com",
+      "registrableDomain": "microsoft.com"
+     },
+     "auth": {
+      "kind": "none"
+     },
+     "facts": {
+      "N": "pass",
+      "H": "pass",
+      "R": "n/a",
+      "O": "n/a",
+      "C": "pass",
+      "L": "pass",
+      "S": "pass"
+     },
+     "readAt": "2026-12-07T13:39:32Z",
+     "listedBy": {
+      "prominence": {
+       "source": "tranco",
+       "domain": "microsoft.com",
+       "top": 10000
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "com.wix/mcp",
+   "version": "1.0.2",
+   "remotes": [
+    {
+     "index": 1,
+     "url": "https://mcp.wix.com/mcp",
+     "tier": "first-party",
+     "relativeTo": {
+      "domain": "wix.com",
+      "registrableDomain": "wix.com"
+     },
+     "auth": {
+      "kind": "oauth",
+      "issuer": "https://mcp.wix.com",
+      "metadataValid": true,
+      "s256": true,
+      "registration": [
+       "dcr"
+      ]
+     },
+     "facts": {
+      "N": "pass",
+      "H": "pass",
+      "R": "pass",
+      "O": "n/a",
+      "C": "pass",
+      "L": "pass",
+      "S": "pass"
+     },
+     "readAt": "2026-12-07T13:42:39Z",
+     "listedBy": {
+      "prominence": {
+       "source": "tranco",
+       "domain": "wix.com",
+       "top": 10000
+      }
+     }
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,168 @@
+package mcpcatalog
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+)
+
+func TestShardKey(t *testing.T) {
+	// SPEC, Feed, By name: com.notion/mcp hashes to 5604fe60…
+	if got := ShardKey("com.notion/mcp"); got != "56" {
+		t.Fatalf("ShardKey = %q", got)
+	}
+}
+
+func TestByNameRecorded(t *testing.T) {
+	fs := newFakeServer(t)
+	fs.json("/v0/by-name/56.json", readTestdata(t, "mcporigin/by-name_56.json"))
+	oc := testOrigin(t, fs)
+	info, e, err := oc.ByName(context.Background(), "com.notion/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.GeneratedAt.IsZero() || e.Name != "com.notion/mcp" || e.Version != "1.2.0" || e.Status != StatusActive {
+		t.Fatalf("info %+v entry %+v", info, e)
+	}
+	v := e.Verdict(0)
+	if v == nil || v.Tier != TierFirstParty || v.RelativeTo == nil || v.RelativeTo.Organisation != "notion" {
+		t.Fatalf("verdict = %+v", v)
+	}
+	// A name hashing to the same shard but absent from it, and one in another shard, whose
+	// file the fake server does not have.
+	inShard, elsewhere := nameInShard(t, "56", true), nameInShard(t, "56", false)
+	if _, _, err := oc.ByName(context.Background(), inShard); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("absent name: %v", err)
+	}
+	if _, _, err := oc.ByName(context.Background(), elsewhere); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("absent shard: %v", err)
+	}
+	if got := fs.requests(); got[len(got)-1] != "/v0/by-name/"+ShardKey(elsewhere)+".json" {
+		t.Fatalf("requests %q", got)
+	}
+}
+
+func nameInShard(t *testing.T, shard string, in bool) string {
+	t.Helper()
+	for i := 0; i < 100000; i++ {
+		n := fmt.Sprintf("com.example/s%d", i)
+		if (ShardKey(n) == shard) == in {
+			return n
+		}
+	}
+	t.Fatal("no name found")
+	return ""
+}
+
+func TestLookupNotFound(t *testing.T) {
+	fs := newFakeServer(t)
+	if _, _, err := testOrigin(t, fs).Lookup(context.Background(), "com.example/none"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v", err)
+	}
+	if got := fs.requests(); len(got) != 1 || got[0] != "/v0/lookup?name=com.example%2Fnone" {
+		t.Fatalf("requests %q", got)
+	}
+}
+
+func TestLookupValidation(t *testing.T) {
+	good := readTestdata(t, "mcporigin/lookup_com.atlassian_atlassian-mcp-server.json")
+	entry := func(m map[string]any) map[string]any {
+		return m["servers"].([]any)[0].(map[string]any)
+	}
+	origin := func(m map[string]any) map[string]any {
+		return entry(m)["_meta"].(map[string]any)["dev.mcporigin/origin"].(map[string]any)
+	}
+	remote := func(m map[string]any, i int) map[string]any {
+		return origin(m)["remotes"].([]any)[i].(map[string]any)
+	}
+	cases := map[string]func(m map[string]any){
+		"schemaVersion 4":                func(m map[string]any) { m["info"].(map[string]any)["schemaVersion"] = 4 },
+		"source another registry":        func(m map[string]any) { m["info"].(map[string]any)["source"] = "https://registry.example.com" },
+		"source missing":                 func(m map[string]any) { delete(m["info"].(map[string]any), "source") },
+		"generatedAt missing":            func(m map[string]any) { delete(m["info"].(map[string]any), "generatedAt") },
+		"generatedAt not a time":         func(m map[string]any) { m["info"].(map[string]any)["generatedAt"] = "yesterday" },
+		"two servers":                    func(m map[string]any) { m["servers"] = append(m["servers"].([]any), entry(m)) },
+		"no servers":                     func(m map[string]any) { m["servers"] = []any{} },
+		"another name":                   func(m map[string]any) { entry(m)["server"].(map[string]any)["name"] = "com.atlassian/other" },
+		"verdict for another version":    func(m map[string]any) { origin(m)["version"] = "1.0.0" },
+		"no origin meta":                 func(m map[string]any) { delete(entry(m)["_meta"].(map[string]any), "dev.mcporigin/origin") },
+		"unknown tier":                   func(m map[string]any) { remote(m, 0)["tier"] = "trusted" },
+		"first-party without relativeTo": func(m map[string]any) { delete(remote(m, 0), "relativeTo") },
+		"relativeTo on third-party":      func(m map[string]any) { remote(m, 0)["tier"] = "third-party" },
+		"relativeTo both shapes": func(m map[string]any) {
+			remote(m, 0)["relativeTo"] = map[string]any{"organisation": "atlassian", "name": "Atlassian", "domain": "atlassian.com"}
+		},
+		"relativeTo organisation without name": func(m map[string]any) {
+			remote(m, 0)["relativeTo"] = map[string]any{"organisation": "atlassian"}
+		},
+		"unconfirmed without unconfirmedBy": func(m map[string]any) {
+			remote(m, 0)["tier"] = "unconfirmed"
+			delete(remote(m, 0), "relativeTo")
+		},
+		"unconfirmedBy on first-party": func(m map[string]any) { remote(m, 0)["unconfirmedBy"] = "not-read" },
+		"repeated index":               func(m map[string]any) { remote(m, 1)["index"] = 0 },
+		"negative index":               func(m map[string]any) { remote(m, 1)["index"] = -1 },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			fs := newFakeServer(t)
+			fs.json("/v0/lookup?name=com.atlassian%2Fatlassian-mcp-server", mutateJSON(t, good, mutate))
+			_, _, err := testOrigin(t, fs).Lookup(context.Background(), "com.atlassian/atlassian-mcp-server")
+			if !errors.Is(err, ErrMalformed) {
+				t.Fatalf("err = %v, want ErrMalformed", err)
+			}
+		})
+	}
+	t.Run("recorded", func(t *testing.T) {
+		fs := newFakeServer(t)
+		fs.json("/v0/lookup?name=com.atlassian%2Fatlassian-mcp-server", good)
+		info, e, err := testOrigin(t, fs).Lookup(context.Background(), "com.atlassian/atlassian-mcp-server")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.SchemaVersion != 3 || len(e.Verdicts) != 2 || e.Verdicts[1].ReadAt == nil {
+			t.Fatalf("info %+v entry %+v", info, e)
+		}
+		// The published issuer stays redacted.
+		if e.Verdicts[0].Auth.Issuer != "https://auth.atlassian.com/…" {
+			t.Fatalf("issuer %q", e.Verdicts[0].Auth.Issuer)
+		}
+	})
+}
+
+func TestJoin(t *testing.T) {
+	e := &OriginEntry{Name: "x.example/s", Version: "2.0.0", Verdicts: []Verdict{
+		{Index: 1, Tier: TierThirdParty},
+		{Index: 3, Tier: TierWarning},
+	}}
+	s := RegistryServer{Name: "x.example/s", Version: "2.0.0", Official: true,
+		Remotes: []RegistryRemote{{Index: 1}, {Index: 3}}}
+	if v := Join(s, s.Remotes[0], e); v == nil || v.Tier != TierThirdParty {
+		t.Errorf("index 1: %+v", v)
+	}
+	if v := Join(s, s.Remotes[1], e); v == nil || v.Tier != TierWarning {
+		t.Errorf("index 3: %+v", v)
+	}
+	if v := Join(s, RegistryRemote{Index: 0}, e); v != nil {
+		t.Errorf("index 0 has no verdict: %+v", v)
+	}
+	older := s
+	older.Version = "1.9.0"
+	if v := Join(older, s.Remotes[0], e); v != nil {
+		t.Errorf("another version joined: %+v", v)
+	}
+	other := s
+	other.Name = "x.example/t"
+	if v := Join(other, s.Remotes[0], e); v != nil {
+		t.Errorf("another name joined: %+v", v)
+	}
+	tenant := s
+	tenant.Official = false
+	if v := Join(tenant, s.Remotes[0], e); v != nil {
+		t.Errorf("a server from another registry joined: %+v", v)
+	}
+	if v := Join(s, s.Remotes[0], nil); v != nil {
+		t.Errorf("nil entry joined: %+v", v)
+	}
+}

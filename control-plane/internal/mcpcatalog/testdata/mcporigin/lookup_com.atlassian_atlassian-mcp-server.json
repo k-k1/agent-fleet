@@ -1,0 +1,92 @@
+{
+ "info": {
+  "schemaVersion": 3,
+  "specVersion": "0.15-draft",
+  "generatedAt": "2026-12-08T20:56:12Z",
+  "overlay": {
+   "sha256": "1670b06ef5d1cadd88e309255e33f191a318101e646ef5a3a5882147dade37a4",
+   "commit": "53a55fadc04bf755a127f698d2ef968c26f4fd53"
+  },
+  "license": "CC0-1.0",
+  "source": "https://registry.modelcontextprotocol.io",
+  "servers": 61230,
+  "remotes": 62750,
+  "pageSize": 100,
+  "pages": 613
+ },
+ "servers": [
+  {
+   "server": {
+    "name": "com.atlassian/atlassian-mcp-server",
+    "version": "2.0.0",
+    "title": "Atlassian Rovo MCP Server",
+    "description": "Connect to Atlassian Jira, Confluence, Loom, and more to search, create, and manage your work.",
+    "websiteUrl": "https://support.atlassian.com/atlassian-rovo-mcp-server/docs/getting-started-with-the-atlassian-remote-mcp-server/",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://mcp.atlassian.com/v2/mcp"
+     },
+     {
+      "type": "streamable-http",
+      "url": "https://mcp.atlassian.com/v1/mcp/authv2"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "updatedAt": "2026-09-09T17:53:32.01107Z",
+     "isLatest": true
+    },
+    "dev.mcporigin/origin": {
+     "schemaVersion": 3,
+     "name": "com.atlassian/atlassian-mcp-server",
+     "version": "2.0.0",
+     "remotes": [
+      {
+       "index": 0,
+       "url": "https://mcp.atlassian.com/v2/mcp",
+       "tier": "first-party",
+       "relativeTo": {
+        "organisation": "atlassian",
+        "name": "Atlassian"
+       },
+       "auth": {
+        "kind": "oauth",
+        "issuer": "https://auth.atlassian.com/…",
+        "metadataValid": true,
+        "s256": true,
+        "registration": [
+         "cimd",
+         "dcr"
+        ]
+       },
+       "readAt": "2026-12-08T14:35:59Z"
+      },
+      {
+       "index": 1,
+       "url": "https://mcp.atlassian.com/v1/mcp/authv2",
+       "tier": "first-party",
+       "relativeTo": {
+        "organisation": "atlassian",
+        "name": "Atlassian"
+       },
+       "auth": {
+        "kind": "oauth",
+        "issuer": "https://auth.atlassian.com/…",
+        "metadataValid": true,
+        "s256": true,
+        "registration": [
+         "cimd",
+         "dcr"
+        ]
+       },
+       "readAt": "2026-12-08T14:35:58Z"
+      }
+     ]
+    }
+   }
+  }
+ ]
+}
