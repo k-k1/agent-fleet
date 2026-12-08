@@ -43,10 +43,11 @@ export function opsEntriesOf<F>(st: OpsToolStatus<F>): { entries: OpsEntry<F>[];
   return { entries: [], multi: false };
 }
 
-/** The file an SSO-linked connection logs in against: the tool's own file for the first one,
- *  a file of its own for any other (workspace/agent/internal/mcpx/ops_conn.go opsAWSLoginPath). */
-export const opsLoginFile = (tool: OpsTool, id: string, index: number): string =>
-  index === 0 ? `~/.aws/af-ops/${tool}.config` : `~/.aws/af-ops/conn/${tool}-${id}.config`;
+/** The file an SSO-linked connection logs in against: its own, never the tool's front file, which
+ *  can be left naming a removed connection (workspace/agent/internal/mcpx/ops_conn.go
+ *  opsAWSLoginPath). An older Agent reports one connection without an id and writes only that. */
+export const opsLoginFile = (tool: OpsTool, id: string): string =>
+  id ? `~/.aws/af-ops/conn/${tool}-${id}.config` : `~/.aws/af-ops/${tool}.config`;
 
 // A label as the Agent stores it (secrets.NormalizeOpsLabel): trimmed, lowercase, 1-24 of
 // [a-z0-9-], a letter or digit at both ends. Checked here only to refuse before anything is

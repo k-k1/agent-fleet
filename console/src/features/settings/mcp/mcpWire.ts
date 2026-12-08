@@ -81,6 +81,9 @@ export interface McpServer {
   // the row, and does it have everything it needs to actually start.
   editable: boolean;
   ready: boolean;
+  // Built-in rows only: the agent kinds whose own config already holds a server of this name,
+  // so the Agent leaves this one out there. Absent from an older Agent.
+  clashes?: string[];
 }
 
 export interface Registry {

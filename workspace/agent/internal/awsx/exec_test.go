@@ -278,12 +278,14 @@ func TestPlanExecLooksPastAnSSMSessionsIsolatedConfig(t *testing.T) {
 		filepath.Join(home, ".aws", "af-sessions", "x.config"):                 filepath.Join(home, ".aws", "config"),
 		filepath.Join(home, ".aws", ".", "af-ops", "..", "af-ops", "a.config"): filepath.Join(home, ".aws", "config"),
 		filepath.Join(home, "aws-link", "af-sessions", "x.config"):             filepath.Join(home, ".aws", "config"),
+		filepath.Join(home, ".aws", "af-ops", "conn", "a.config"):              filepath.Join(home, ".aws", "config"),
+		filepath.Join(home, ".aws", "af-ops", "run", "a.config"):               filepath.Join(home, ".aws", "config"),
 		mine: mine,
 	} {
 		if err := os.MkdirAll(filepath.Join(home, ".aws", "af-sessions"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.MkdirAll(filepath.Join(home, ".aws", "af-ops"), 0o700); err != nil {
+		if err := os.MkdirAll(filepath.Join(home, ".aws", "af-ops", "conn"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		_, _, env, err := PlanExec(bin, append(workloadEnv, "AWS_CONFIG_FILE="+isolated),

@@ -322,7 +322,7 @@ func syncOpsAWS(tool string, conns func(*secrets.Data) []mcpx.OpsAWSConn, s *sec
 	}
 	werrs, cerr := mcpx.SyncOpsAWSConfigs(tool, conns(s))
 	if cerr != nil {
-		log.Printf("connections: %s: remove stale aws config: %v", tool, cerr)
+		log.Printf("connections: %s: aws config files: %v", tool, cerr)
 	}
 	for id, err := range werrs {
 		if id == saveID {

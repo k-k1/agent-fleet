@@ -126,7 +126,7 @@ The selected profile's SSO login has not completed or has expired. Saving the co
 
 - Select "**Log in**" on that profile in **⚙ Settings → "AWS profiles/SSM"** ([Use AWS SSO](aws-sso.md#log-in)).
 - Alternatively, open an SSM session for that profile once to log in.
-- Or run `aws sso login` in a terminal against the connection's own config file, for example `AWS_CONFIG_FILE=~/.aws/af-ops/cloudwatch.config aws sso login --profile <profile>`. The connection listed first on the card uses `~/.aws/af-ops/cloudwatch.config` (`aws.config` for AWS); every other connection uses a file of its own under `~/.aws/af-ops/conn/`. Disconnecting the first one moves the next one up, into that file. Point at a connection's "SSO" mark on its card to see its current file.
+- Or run `aws sso login` in a terminal against the connection's own config file, `AWS_CONFIG_FILE=~/.aws/af-ops/conn/<tool>-<id>.config aws sso login --profile <profile>`. Point at a connection's "SSO" mark on its card to see the file; it stays the same for as long as the connection exists. Do not use `~/.aws/af-ops/cloudwatch.config` or `aws.config` directly under `af-ops`: they follow whichever connection is listed first, and can be left naming a removed one if the folder cannot be written.
 
 ### Amazon Managed Grafana suddenly stops working
 

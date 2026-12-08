@@ -59,3 +59,17 @@ describe("enable/disable control by origin", () => {
     expect(labels()).toContain("Enable");
   });
 });
+
+describe("a built-in whose name the CLI's own config holds", () => {
+  it("says which agents do not get it", async () => {
+    await mount(server({ id: "aws", name: "aws", origin: "builtin", clashes: ["claude", "codex"] }));
+    const note = host!.querySelector(".ps-note-warn")?.textContent || "";
+    expect(note).toContain('"aws"');
+    expect(note).toContain("Claude / Codex");
+  });
+
+  it("says nothing without a clash", async () => {
+    await mount(server({ id: "aws", name: "aws", origin: "builtin" }));
+    expect(host!.querySelector(".ps-note-warn")).toBeNull();
+  });
+});

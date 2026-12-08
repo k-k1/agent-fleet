@@ -317,14 +317,14 @@ function AWSProfileFields({ p }: { p: ReturnType<typeof useAWSProfile> }) {
 
 // AWSProfileChips is what a connected AWS-profile card shows of one connection. The SSO mark
 // names the file to `aws sso login` against, which differs per connection.
-function AWSProfileChips({ tool, e, index }: { tool: "cloudwatch" | "aws"; e: { id: string; profile?: string; region?: string; sso?: boolean }; index: number }) {
+function AWSProfileChips({ tool, e }: { tool: "cloudwatch" | "aws"; e: { id: string; profile?: string; region?: string; sso?: boolean } }) {
   const tr = useT();
   return (
     <>
       <span className="p-em">{e.profile}</span>
       {e.region && <span className="p-pl">{e.region}</span>}
       {e.sso && (
-        <span className="p-pl" title={tr("ops.conn_login_file", { file: opsLoginFile(tool, e.id, index) })}>
+        <span className="p-pl" title={tr("ops.conn_login_file", { file: opsLoginFile(tool, e.id) })}>
           SSO
         </span>
       )}
@@ -350,7 +350,7 @@ function CloudWatchCard({ st, reload }: { st: CloudWatchConn | undefined; reload
       name="Amazon CloudWatch"
       status={<StatusPill on={ops.connected}>{ops.connected ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
     >
-      <OpsConnRows ops={ops} render={(e, i) => <AWSProfileChips tool="cloudwatch" e={e} index={i} />} />
+      <OpsConnRows ops={ops} render={(e) => <AWSProfileChips tool="cloudwatch" e={e} />} />
       {ops.formOpen &&
         (p.profiles === null ? (
           <p className="muted pad">{tr("common.loading")}</p>
@@ -407,9 +407,9 @@ function AWSCard({ st, reload }: { st: AwsMcpConn | undefined; reload: () => voi
     >
       <OpsConnRows
         ops={ops}
-        render={(e, i) => (
+        render={(e) => (
           <>
-            <AWSProfileChips tool="aws" e={e} index={i} />
+            <AWSProfileChips tool="aws" e={e} />
             <span className="p-pl">{e.endpoint}</span>
             <span className="p-pl">{e.write ? tr("ops.aws_mode_write") : tr("ops.aws_mode_read")}</span>
           </>

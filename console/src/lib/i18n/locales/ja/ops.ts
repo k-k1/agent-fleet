@@ -32,7 +32,7 @@ export const ops = {
   "ops.cw_manual_placeholder": "~/.aws のプロファイル名",
   "ops.cw_region_placeholder": "リージョン（任意）",
   "ops.cw_hint":
-    "秘密は保存しません。SSM 接続のプロファイルを選ぶと、その SSO 設定（非秘密）から専用の設定ファイルを生成して使います。ログの検索・アラーム履歴・メトリクス分析など読み取り専用ツールだけです。SSO ログインがまだ（または期限切れ）の場合は、該当の SSM セッションを一度開くか、ターミナルで `AWS_CONFIG_FILE=~/.aws/af-ops/cloudwatch.config aws sso login --profile プロファイル名` を実行してください（このファイルは一覧の先頭の接続のものです。ほかの接続は、保存後にその行の「SSO」表示にポインタを合わせると出るファイルを使います）。",
+    "秘密は保存しません。SSM 接続のプロファイルを選ぶと、その SSO 設定（非秘密）から専用の設定ファイルを生成して使います。ログの検索・アラーム履歴・メトリクス分析など読み取り専用ツールだけです。SSO ログインがまだ（または期限切れ）の場合は、該当の SSM セッションを一度開くか、ターミナルで `AWS_CONFIG_FILE=設定ファイル aws sso login --profile プロファイル名` を実行してください。「設定ファイル」は `~/.aws/af-ops/conn/` の下にある、その接続専用のファイルです（保存後にその行の「SSO」表示にポインタを合わせると、どれかが表示されます）。",
   "ops.aws_endpoint_option": "MCP エンドポイント: {region}",
   "ops.aws_write": "書き込みツール",
   "ops.aws_write_sub":
@@ -40,7 +40,7 @@ export const ops = {
   "ops.aws_mode_read": "読み取り専用",
   "ops.aws_mode_write": "書き込み可",
   "ops.aws_hint":
-    "AWS が提供する MCP サーバー（Agent Toolkit for AWS）に、公式プロキシ経由で接続します。秘密は保存せず、選んだプロファイルの AWS 認証情報でリクエストに署名します。AWS ドキュメント検索・スキル取得・AWS API 参照などが使えます。CloudWatch と違い、アシスタントだけでなく対話セッションにも接続されます。エンドポイントは MCP サーバー自体が動くリージョンで、上のリージョン欄は自分のリソースがあるリージョンです。SSO ログインがまだ（または期限切れ）の場合は、該当の SSM セッションを一度開くか、ターミナルで `AWS_CONFIG_FILE=~/.aws/af-ops/aws.config aws sso login --profile プロファイル名` を実行してください（このファイルは一覧の先頭の接続のものです。ほかの接続は、保存後にその行の「SSO」表示にポインタを合わせると出るファイルを使います）。",
+    "AWS が提供する MCP サーバー（Agent Toolkit for AWS）に、公式プロキシ経由で接続します。秘密は保存せず、選んだプロファイルの AWS 認証情報でリクエストに署名します。AWS ドキュメント検索・スキル取得・AWS API 参照などが使えます。CloudWatch と違い、アシスタントだけでなく対話セッションにも接続されます。エンドポイントは MCP サーバー自体が動くリージョンで、上のリージョン欄は自分のリソースがあるリージョンです。SSO ログインがまだ（または期限切れ）の場合は、該当の SSM セッションを一度開くか、ターミナルで `AWS_CONFIG_FILE=設定ファイル aws sso login --profile プロファイル名` を実行してください。「設定ファイル」は `~/.aws/af-ops/conn/` の下にある、その接続専用のファイルです（保存後にその行の「SSO」表示にポインタを合わせると、どれかが表示されます）。",
   "ops.conn_add_another": "別の接続を追加",
   "ops.conn_add": "追加",
   "ops.conn_label_new": "この接続のラベル（例: stg）",

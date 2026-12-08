@@ -126,7 +126,7 @@ Grafana、CloudWatch、AWS は、それぞれ複数の接続を持てます。�
 
 - **⚙設定** →「**AWS プロファイル/SSM**」で対象プロファイルの「**ログイン**」を押します（[AWS SSO を使う](aws-sso.ja.md#ログインする)）。
 - または、そのプロファイルの SSM セッションを一度開いてログインします。
-- ターミナルで、その接続の設定ファイルを指定して `aws sso login` を実行することもできます（例: `AWS_CONFIG_FILE=~/.aws/af-ops/cloudwatch.config aws sso login --profile プロファイル名`）。カードの一覧で先頭の接続は `~/.aws/af-ops/cloudwatch.config`（AWS は `aws.config`）を、ほかの接続は `~/.aws/af-ops/conn/` の下の専用ファイルを使います。先頭の接続を切断すると、次の接続が先頭になり、そのファイルを使います。カードで接続の「SSO」表示にポインタを合わせると、現在のファイルが表示されます。
+- ターミナルで、その接続専用の設定ファイルを指定して `aws sso login` を実行することもできます（`AWS_CONFIG_FILE=~/.aws/af-ops/conn/ツール名-ID.config aws sso login --profile プロファイル名`）。ファイル名は、カードで接続の「SSO」表示にポインタを合わせると表示され、その接続がある間は変わりません。`af-ops` 直下の `cloudwatch.config` や `aws.config` は使わないでください。一覧の先頭の接続に追従するファイルで、フォルダーに書き込めない場合は切断した接続を指したまま残ることがあります。
 
 ### Amazon Managed Grafana が突然使えなくなった
 
