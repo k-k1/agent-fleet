@@ -105,7 +105,7 @@ Inside a lane, the most recently updated card comes first. The time is the track
 |---|---|
 | See the rest of **To do** | **To do** shows its first 12 cards. Select **Show N more** below them, and **Hide N again** to go back. |
 | Collapse a lane | Select its heading, and again to expand it. The heading keeps the count. |
-| Show one project | Choose it in the header. A project is the repository of a GitHub or Bitbucket item, or the project of a Jira ticket. A session with no work item belongs to the repository of its working copy. **All projects** removes the filter. |
+| Show one project | Choose it in the header. A project is the repository of a GitHub or Bitbucket item, or the project of a Jira ticket. A session with no work item belongs to the repository of its working copy. If you reload while the workspace is stopped, such a session is listed under its folder name. **All projects** removes the filter. |
 
 Each pane remembers these. Counts, and the 12 cards of **To do**, are those of the chosen project.
 

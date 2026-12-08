@@ -264,7 +264,9 @@ made the view many screens long and buried the lanes under To do.
   not unmounted, so an open session menu survives its card moving out of sight.
 - **Project filter.** The header narrows the board to one project: the repository of a GitHub or
   Bitbucket item, or a Jira ticket's project key. A session with no work item belongs to its working
-  copy's repository. Like the other two filters it runs on the assembled cards, so no card changes
+  copy's repository (on github.com or bitbucket.org it matches that repository's items; the same path
+  on another server is another project). While the Workspace is stopped and the Console has not read
+  the working copies, such a session is known only by its folder. Like the other two filters it runs on the assembled cards, so no card changes
   lane; counts and the cap apply to what is left.
 
 The choices are kept on the pane, with the grouping.

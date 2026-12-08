@@ -33,7 +33,7 @@ import { observedWaitingAt } from "../sessions/waiting.ts";
 import { startWorkItemPolling, useWorkItemStore } from "../workitems/store.ts";
 import { SessionCard } from "./SessionCard.tsx";
 import { WorkCard } from "./WorkCard.tsx";
-import { TODO_CAP, laneBoard, projectLabel, sameProject } from "./laneView.ts";
+import { TODO_CAP, laneBoard, sameProject } from "./laneView.ts";
 import type { LaneEntry } from "./laneView.ts";
 import type { Lane } from "./board.ts";
 import { NO_REPO_GROUP, overviewGroups } from "./overview.ts";
@@ -124,10 +124,7 @@ export function SessionsOverview({
   const loading = byLane && !ready;
   const board = byLane && ready ? laneBoard(sessions, items ?? [], { set: wset, repos, showStopped, project: laneProject }) : null;
   const lanes = board?.lanes ?? [];
-  // The chosen project stays a choice after its last card is gone, so it can be seen and cleared.
   const chosen = board?.projects.find((p) => sameProject(p.id, laneProject));
-  const projects =
-    laneProject && !chosen ? [...(board?.projects ?? []), { id: laneProject, label: projectLabel(laneProject) }] : (board?.projects ?? []);
   const groups = byLane ? [] : overviewGroups(sessions, repos, wset, showStopped, collapsedSet);
   const alive = groups.reduce((n, g) => n + g.alive, 0);
   const cards = lanes.reduce((n, l) => n + l.entries.length, 0);
@@ -202,7 +199,7 @@ export function SessionsOverview({
                 onChange={(e) => setContent({ laneProject: e.target.value })}
               >
                 <option value="">{tr("ovw.board.project_all")}</option>
-                {projects.map((p) => (
+                {board.projects.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.label}
                   </option>
@@ -253,7 +250,7 @@ export function SessionsOverview({
           laneProject ? (
             <EmptyState
               icon="project"
-              title={tr("ovw.board.empty_in_project", { project: chosen?.label ?? projectLabel(laneProject) })}
+              title={tr("ovw.board.empty_in_project", { project: chosen?.label ?? "" })}
               hint={tr("ovw.board.empty_in_project_hint")}
             />
           ) : (

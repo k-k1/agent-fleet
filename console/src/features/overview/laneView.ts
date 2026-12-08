@@ -6,7 +6,7 @@ import { needsAttention } from "../../lib/sessionview.ts";
 import { placeByWorkingCopy } from "../../lib/project.ts";
 import { sessionInWorkingSet } from "../../lib/workingSets.ts";
 import { prItemOf, safePRURL, sameWorkItem } from "../sessions/sessionLinks.ts";
-import { resolveWorkItemRef } from "../workitems/refs.ts";
+import { originOf, resolveWorkItemRef } from "../workitems/refs.ts";
 import { PROVIDER_NAMES } from "../workitems/read.ts";
 import { workItemPageURL } from "../workitems/pageUrl.ts";
 import { boardCards, laneOf } from "./board.ts";
@@ -45,8 +45,9 @@ export interface LaneFilter {
 
 /** A repository, or a Jira project: what the lane view's picker narrows the board to. */
 export interface LaneProject {
-  /** "provider:owner/name", "jira:KEY", or "local:folder" for a copy with no origin. Compared
-   * case-folded. */
+  /** "github:owner/name" (github.com), "bitbucket:workspace/name" (bitbucket.org), "jira:KEY",
+   * "host:host/path" for a repository elsewhere, or "local:folder" for a copy with no origin.
+   * Compare with sameProject. */
   id: string;
   label: string;
 }
@@ -54,7 +55,10 @@ export interface LaneProject {
 /** The label of a stored choice that no card answers to any more. */
 export const projectLabel = (id: string): string => id.slice(id.indexOf(":") + 1);
 
-export const sameProject = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+// Repository and Jira names ignore case; folders do not.
+const projectKey = (id: string): string => (id.startsWith("local:") ? id : id.toLowerCase());
+
+export const sameProject = (a: string, b: string): boolean => projectKey(a) === projectKey(b);
 
 /** A work item's or pull request's project, off its key ("owner/name#45", "PROJ-12"). */
 function itemProject(provider: string, key: string): LaneProject | null {
@@ -71,30 +75,36 @@ function sessionProject(s: Session, byFolder: Map<string, Repo>): LaneProject | 
   if (!folder) return null;
   const repo = byFolder.get(folder);
   const parent = repo?.worktree && repo.parent ? byFolder.get(repo.parent) : undefined;
-  const origin = repo?.remotePath ? repo : parent?.remotePath ? parent : null;
-  if (origin?.remotePath) return { id: `${origin.provider || origin.remote}:${origin.remotePath}`, label: origin.remotePath };
+  const remote = repo?.remotePath ? repo : parent?.remotePath ? parent : undefined;
+  // Only github.com and bitbucket.org hold work items: the same path on a self-hosted server is
+  // another repository, though the Agent calls its provider "github" too.
+  const saas = originOf(remote);
+  if (saas) return { id: `${saas.provider}:${saas.path}`, label: saas.path };
+  if (remote?.remotePath) {
+    const path = `${remote.remote || remote.provider}/${remote.remotePath}`;
+    return { id: `host:${path}`, label: path };
+  }
   const base = (repo?.worktree && repo.parent) || folder;
   return { id: `local:${base}`, label: base };
 }
 
-/** When a card last changed, for the order inside a lane: the tracker's update of its item or
- * pull requests. Without an inbox row, the start of its newest session. Never session activity:
- * a working agent would keep its card moving. */
+/** When a card last changed, for the order inside a lane: the tracker's update, and without one
+ * the start of its newest session. Never session activity: a working agent would keep its card
+ * moving. */
 function updatedAt({ card }: LaneEntry): number {
-  const tracker = Math.max(0, Date.parse(card.item?.updatedAt ?? "") || 0, ...card.prs.map((p) => p.updatedAt));
-  return tracker || Math.max(0, ...card.sessions.map((s) => Date.parse(s.createdAt ?? "") || 0));
+  return card.updatedAt || Math.max(0, ...card.sessions.map((s) => Date.parse(s.createdAt ?? "") || 0));
 }
 
 /** The projects of the cards, by label; two providers' equal names are told apart. */
 function projectList(found: Iterable<LaneProject>): LaneProject[] {
   const byId = new Map<string, LaneProject>();
-  for (const p of found) if (!byId.has(p.id.toLowerCase())) byId.set(p.id.toLowerCase(), p);
-  const labels = [...byId.values()].map((p) => p.label.toLowerCase());
-  return [...byId.values()]
+  for (const p of found) if (!byId.has(projectKey(p.id))) byId.set(projectKey(p.id), p);
+  const all = [...byId.values()];
+  const kind = (p: LaneProject): string => p.id.slice(0, p.id.indexOf(":")).toLowerCase();
+  return all
     .map((p) => {
-      if (labels.indexOf(p.label.toLowerCase()) === labels.lastIndexOf(p.label.toLowerCase())) return p;
-      const provider = p.id.slice(0, p.id.indexOf(":"));
-      return { id: p.id, label: `${p.label} (${PROVIDER_NAMES[provider] ?? provider})` };
+      const shared = all.some((o) => kind(o) !== kind(p) && o.label.toLowerCase() === p.label.toLowerCase());
+      return shared ? { id: p.id, label: `${p.label} (${PROVIDER_NAMES[kind(p)] ?? kind(p)})` } : p;
     })
     .sort((a, b) => compareText(a.label, b.label) || compareText(a.id, b.id));
 }
@@ -102,7 +112,8 @@ function projectList(found: Iterable<LaneProject>): LaneProject[] {
 export interface LaneBoard {
   /** The non-empty lanes with their cards. */
   lanes: LaneGroup[];
-  /** The projects to choose from: those of the cards the other two filters leave. */
+  /** The projects to choose from: those of the cards the other two filters leave, and the chosen
+   * one even when it has no card, so it can be seen and cleared. */
   projects: LaneProject[];
 }
 
@@ -112,11 +123,16 @@ export interface LaneBoard {
  * before assembly would change lane (a ticket someone works on would read To do). */
 export function laneBoard(sessions: Session[], items: WorkItem[], { set, repos, showStopped, project }: LaneFilter): LaneBoard {
   const byFolder = new Map(repos.map((r) => [r.name, r]));
-  // A session started through a link is placed by its working-copy id, as the grid places it.
-  const placed = new Map(placeByWorkingCopy(sessions, repos, set).map((s) => [s.name, s]));
   const inSet = set
-    ? new Set([...placed.values()].filter((s) => sessionInWorkingSet(set, s, byFolder)).map((s) => s.name))
+    ? new Set(
+        placeByWorkingCopy(sessions, repos, set)
+          .filter((s) => sessionInWorkingSet(set, s, byFolder))
+          .map((s) => s.name),
+      )
     : null;
+  // A session started through a link is placed by its working-copy id. Without the set: one the
+  // set holds by name stays unplaced there, and would lose its repository.
+  const placed = new Map(placeByWorkingCopy(sessions, repos).map((s) => [s.name, s]));
   const found: { card: BoardCard; project: LaneProject | null }[] = [];
   for (const card of boardCards(sessions, items)) {
     // A card nobody drives belongs to no working copy, so a working set does not narrow it.
@@ -149,11 +165,13 @@ export function laneBoard(sessions: Session[], items: WorkItem[], { set, repos, 
         : [];
     }),
     // Items first: a name takes the tracker's spelling, not whichever card was assembled first.
-    projects: projectList(
-      [...found.filter((f) => f.card.type !== "session"), ...found.filter((f) => f.card.type === "session")].flatMap((f) =>
+    projects: projectList([
+      ...[...found.filter((f) => f.card.type !== "session"), ...found.filter((f) => f.card.type === "session")].flatMap((f) =>
         f.project ? [f.project] : [],
       ),
-    ),
+      // Last, so a card's own spelling wins.
+      ...(project ? [{ id: project, label: projectLabel(project) }] : []),
+    ]),
   };
 }
 

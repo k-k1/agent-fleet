@@ -80,6 +80,20 @@ describe("laneBoard", () => {
     expect(shape([a, b], items)).toEqual([["in_progress", ["github:o/r#1", "github:o/r#2"]]]);
   });
 
+  it("orders by the latest update any query's row reports, not the row observed last", () => {
+    const items = [
+      row("o/r#1", { updatedAt: "2026-12-05T00:00:00Z", observedAt: "2026-12-06T00:00:00Z" }),
+      row("o/r#1", { id: "again", queryId: "q2", updatedAt: "2026-12-01T00:00:00Z", observedAt: "2026-12-07T00:00:00Z" }),
+      row("o/r#2", { updatedAt: "2026-12-03T00:00:00Z" }),
+    ];
+    expect(shape([], items)).toEqual([["todo", ["github:o/r#1", "github:o/r#2"]]]);
+    const pr = (id: string, updatedAt: string, observedAt: string) =>
+      row("o/r#5", { id, kind: "pr", state: "in_progress", updatedAt, observedAt, url: "https://github.com/o/r/pull/5" });
+    const prs = [pr("a", "2026-12-05T00:00:00Z", "2026-12-06T00:00:00Z"), pr("b", "2026-12-01T00:00:00Z", "2026-12-07T00:00:00Z")];
+    const driver = sess("a", [link("o/r#2"), link("o/r#5", { role: "created" })]);
+    expect(boardCards([driver], prs)[0].updatedAt).toBe(Date.parse("2026-12-05T00:00:00Z"));
+  });
+
   it("orders cards with no inbox row by their newest session's start, never by its activity", () => {
     const old = sess("old", [], { createdAt: "2026-11-01T00:00:00Z", lastUsedAt: "2026-12-05T00:00:00Z" });
     const fresh = sess("new", [link("o/r#7")], { createdAt: "2026-11-20T00:00:00Z" });
@@ -157,6 +171,43 @@ describe("the project filter", () => {
     expect(ids("local:scratch")).toEqual(["session:local"]);
     expect(ids("github:gone/repo")).toEqual([]);
     expect(ids()).toHaveLength(6);
+  });
+
+  it("keeps the same path on a self-hosted server apart from github.com", () => {
+    const own = [...repos, { name: "ghe", provider: "github", remote: "github.example.com", remotePath: "acme/web" }];
+    const both = [sess("saas", [], { repo: "web" }), sess("own", [], { repo: "ghe" })];
+    const of = (project?: string) => laneBoard(both, [row("acme/web#1")], { ...all, repos: own, project });
+    expect(of().projects).toEqual([
+      { id: "github:acme/web", label: "acme/web" },
+      { id: "host:github.example.com/acme/web", label: "github.example.com/acme/web" },
+    ]);
+    expect(of("github:acme/web").lanes.flatMap((l) => l.entries.map((e) => e.card.id)).sort()).toEqual(["github:acme/web#1", "session:saas"]);
+    expect(of("host:github.example.com/acme/web").lanes.flatMap((l) => l.entries.map((e) => e.card.id))).toEqual(["session:own"]);
+  });
+
+  it("tells apart two local folders that differ only in case", () => {
+    const folders = [{ name: "App" }, { name: "app" }];
+    const two = [sess("upper", [], { repo: "App" }), sess("lower", [], { repo: "app" })];
+    const of = (project?: string) => laneBoard(two, [], { ...all, repos: folders, project });
+    expect(of().projects.map((p) => p.label).sort()).toEqual(["App", "app"]);
+    expect(of("local:App").lanes[0].entries.map((e) => e.card.id)).toEqual(["session:upper"]);
+    expect(of("local:app").lanes[0].entries.map((e) => e.card.id)).toEqual(["session:lower"]);
+  });
+
+  it("places a linked session the working set holds by name in its repository", () => {
+    const copies = [{ name: "web", workingCopyId: "wc1", provider: "github", remote: "github.com", remotePath: "acme/web" }];
+    const linked = sess("l", [], { workingCopyId: "wc1", place: { kind: "other" } });
+    const set: WorkingSet = { id: "w", name: "w", repos: [], convs: [], sessions: ["l"], schedules: [] };
+    const board = laneBoard([linked], [], { ...all, repos: copies, set, project: "github:acme/web" });
+    expect(board.lanes.flatMap((l) => l.entries.map((e) => e.card.id))).toEqual(["session:l"]);
+  });
+
+  it("keeps the chosen project with no card among the choices, told apart from a namesake", () => {
+    const items = [row("acme/web#2", { provider: "bitbucket", kind: "pr", url: "https://bitbucket.org/acme/web/pull-requests/2" })];
+    expect(laneBoard([], items, { ...all, project: "github:acme/web" }).projects).toEqual([
+      { id: "bitbucket:acme/web", label: "acme/web (Bitbucket)" },
+      { id: "github:acme/web", label: "acme/web (GitHub)" },
+    ]);
   });
 
   it("moves no card to another lane", () => {
