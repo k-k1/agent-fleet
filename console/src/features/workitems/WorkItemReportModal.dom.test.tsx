@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 vi.mock("../../core/api/client.ts", async (original) => ({
   ...(await original<typeof import("../../core/api/client.ts")>()),
   api: async () => ({ files: [] }),
+  apiJSON: async () => ({}),
 }));
 vi.mock("./api.ts", () => ({ workItemComment: async () => ({}) }));
 
