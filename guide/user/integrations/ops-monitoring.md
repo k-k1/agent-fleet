@@ -22,7 +22,7 @@ The assistant operates read-only: it never acknowledges or resolves incidents or
 
 Open **⚙ Settings → "Ops & monitoring"**, complete the card for each tool you use, and select "**Connect**". The workspace must be running during setup.
 
-![The "Ops & monitoring" tab of Settings. PagerDuty, Grafana and CloudWatch are connected; the Agent Toolkit for AWS card, not yet connected, has pickers for the profile, the region and the MCP endpoint, and a "Write tools" switch](../../assets/ops-settings-en-light.webp)
+![The "Ops & monitoring" tab of Settings. PagerDuty is connected, Grafana holds two connections labelled prod and stg and CloudWatch one, both cards with "Add another"; the Agent Toolkit for AWS card, not yet connected, has pickers for the profile, the region and the MCP endpoint, and a "Write tools" switch](../../assets/ops-settings-en-light.webp)
 
 ### PagerDuty
 
@@ -56,8 +56,23 @@ Connects to AWS's official MCP server (Agent Toolkit for AWS) for AWS documentat
 | MCP endpoint | Selects the region where the MCP server itself runs (`us-east-1` or `eu-central-1`). Enter the region containing your resources in the "Region" field. |
 | "**Write tools**" | Off (read-only) by default. Enabling it allows AWS API calls (`call_aws`) and script execution (`run_script`), which **can create, modify, and delete real AWS resources**. |
 
-- Only AWS connects to agent sessions in addition to the assistant (excluding shell and SSM sessions).
+- Only AWS connects to agent sessions in addition to the assistant (excluding shell and SSM sessions). With several AWS connections, every session gets all of them.
 - To change settings after connecting, "**Disconnect**" and reconnect. "**Write tools**" resets to off.
+
+### Connect several instances or accounts
+
+Grafana, CloudWatch, and AWS can each hold several connections, for example one Grafana per environment or org, or one AWS account for production and one for staging.
+
+1. On a connected card, select "**Add another**".
+2. Enter a **label** for the new connection (for example `stg`). If the existing connection has no label yet, the form asks for one for it too (for example `prod`).
+3. Fill in the rest as for the first connection and select "**Add**".
+
+- Each connection becomes an MCP server of its own, normally named after the tool and the label: `grafana-prod`, `grafana-stg`. Mention the environment or the label in your question so the model picks the right server. An assistant of yours that picked one connection's own row gets no connection of that tool once that connection is removed, rather than another one.
+- With a single connection, the server keeps its plain name (`grafana`, `cloudwatch`, `aws`), so an existing connection keeps working unchanged.
+- A label is up to 24 lowercase letters, digits, and hyphens. To change one, disconnect that connection and add it again; an assistant of yours that picked that connection alone has to pick it again.
+- Each connection has its own "**Disconnect**". Disconnecting one leaves the others running.
+- A read-only and a write-enabled AWS connection to the same account can coexist; give them different labels (for example `prod` and `prod-write`).
+- Every connection starts one more MCP server, and each adds its full set of tools to the assistant. A CloudWatch server uses about 230 MB of memory and a Grafana server about 50 MB, so connect only the ones you use.
 
 ## Ask the SRE Assistant
 
@@ -71,7 +86,9 @@ Start a chat from "**New chat**" under Assistants and select "SRE Assistant".
 
 - The assistant separates facts from hypotheses and responds in the order of impact → likely causes → next actions. It can also draft external updates and postmortems.
 - It performs no writes (no incident ack/resolve, schedule changes, or AWS resource edits), offering only recovery steps.
-- Because the SRE Assistant is a built-in assistant, it cannot be edited.
+- Because the SRE Assistant is a built-in assistant, it cannot be edited. It gets every connection of every tool.
+
+To give an assistant you created only some connections, open its edit form and pick them under "**MCP servers (optional)**". A tool with several connections lists each of them, plus "**Every connection**", which also takes in connections you add later. While a tool has a single connection, its one row means every connection too: an assistant that picks it also gets the connections you add later. To keep an assistant on one connection, add the second connection first and pick that connection's own row.
 
 ## When a change takes effect
 
@@ -109,6 +126,7 @@ The selected profile's SSO login has not completed or has expired. Saving the co
 
 - Select "**Log in**" on that profile in **⚙ Settings → "AWS profiles/SSM"** ([Use AWS SSO](aws-sso.md#log-in)).
 - Alternatively, open an SSM session for that profile once to log in.
+- Or run `aws sso login` in a terminal against the connection's own config file, for example `AWS_CONFIG_FILE=~/.aws/af-ops/cloudwatch.config aws sso login --profile <profile>`. The connection listed first on the card uses `~/.aws/af-ops/cloudwatch.config` (`aws.config` for AWS); every other connection uses a file of its own under `~/.aws/af-ops/conn/`. Disconnecting the first one moves the next one up, into that file. Point at a connection's "SSO" mark on its card to see its current file.
 
 ### Amazon Managed Grafana suddenly stops working
 
@@ -118,6 +136,7 @@ The token's lifetime (at most 30 days) has expired. Issue a new token, disconnec
 
 - Confirm that the tool card reads "**Connected**".
 - For a custom assistant, confirm that the server is selected under "**MCP servers (optional)**" in its edit form.
+- With several connections, name the environment or the label in your question (for example "in the stg Grafana"). The model picks the server by its name, so a question that names neither may be answered from another connection.
 
 ## Related
 

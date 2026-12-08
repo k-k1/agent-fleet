@@ -85,3 +85,26 @@
 .calls-bad {
   background: var(--active-bg);
 }
+
+/* Ops & monitoring: one row per connection of a tool that can hold several (#5778). */
+.ops-conn + .ops-conn {
+  padding-top: 0;
+}
+
+.ops-conn .ops-conn-label {
+  flex: none;
+  font-size: 11px;
+  font-family: var(--mono);
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  color: var(--fg);
+}
+
+.ops-conn-add {
+  padding: 0 13px 12px;
+}
+
+.ops-conn-err {
+  color: var(--err);
+}

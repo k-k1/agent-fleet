@@ -232,10 +232,26 @@ var cloudwatchEntries = opsEntryKind[secrets.CloudWatchConn]{
 		if !httpx.DecodeJSON(w, r, &req) {
 			return secrets.CloudWatchConn{}, false
 		}
+		c := secrets.CloudWatchConn{OpsConnMeta: secrets.OpsConnMeta{Label: req.Label}}
+		if strings.TrimSpace(req.Profile) == "" {
+			return c, true // a relabel, or a refusal in complete
+		}
 		ref, ok := req.awsProfileRef(w)
-		return secrets.CloudWatchConn{OpsConnMeta: secrets.OpsConnMeta{Label: req.Label}, AWSProfileRef: ref}, ok
+		c.AWSProfileRef = ref
+		return c, ok
 	},
-	complete: func(c, prev *secrets.CloudWatchConn) error { return nil },
+	// An edit that names no profile is a relabel and keeps the stored profile: the Console never
+	// sees a connection's SSO meta, so it could not send it back.
+	complete: func(c, prev *secrets.CloudWatchConn) error {
+		if c.Profile != "" {
+			return nil
+		}
+		if prev == nil {
+			return opsBadRequest(errCodeConnAWSProfileRequired, "specify an AWS profile")
+		}
+		c.AWSProfileRef = prev.AWSProfileRef
+		return nil
+	},
 	awsConns: cloudwatchAWSConns,
 }
 
@@ -254,15 +270,28 @@ var awsEntries = opsEntryKind[secrets.AWSConn]{
 		if !httpx.DecodeJSON(w, r, &req) {
 			return secrets.AWSConn{}, false
 		}
+		c := secrets.AWSConn{OpsConnMeta: secrets.OpsConnMeta{Label: req.Label}}
+		if strings.TrimSpace(req.Profile) == "" {
+			return c, true // a relabel, or a refusal in complete
+		}
 		ref, ok := req.awsProfileRef(w)
-		return secrets.AWSConn{
-			OpsConnMeta:   secrets.OpsConnMeta{Label: req.Label},
-			AWSProfileRef: ref,
-			Endpoint:      awsMCPEndpoint(req.Endpoint),
-			Write:         req.Write,
-		}, ok
+		c.AWSProfileRef = ref
+		c.Endpoint = awsMCPEndpoint(req.Endpoint)
+		c.Write = req.Write
+		return c, ok
 	},
-	complete: func(c, prev *secrets.AWSConn) error { return nil },
+	// An edit that names no profile is a relabel, as for CloudWatch: it keeps the stored profile,
+	// endpoint and write setting, so renaming a connection never turns its write tools off.
+	complete: func(c, prev *secrets.AWSConn) error {
+		if c.Profile != "" {
+			return nil
+		}
+		if prev == nil {
+			return opsBadRequest(errCodeConnAWSProfileRequired, "specify an AWS profile")
+		}
+		c.AWSProfileRef, c.Endpoint, c.Write = prev.AWSProfileRef, prev.Endpoint, prev.Write
+		return nil
+	},
 	awsConns: awsAWSConns,
 }
 

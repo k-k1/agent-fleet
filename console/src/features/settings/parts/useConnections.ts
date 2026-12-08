@@ -5,7 +5,7 @@ import { isOk } from "../api.ts";
 import { useTenantStore } from "../../../core/store/tenant.ts";
 import { useWorkspaceStore } from "../../../core/store/workspace.ts";
 import { useSettingsUI } from "../store.ts";
-import type { ConnectionsStatus } from "../../../types/session.ts";
+import type { ConnectionsStatus, ProviderConn } from "../../../types/session.ts";
 
 // useConnections: the shared api/connections loader for the settings tabs. Keeps a
 // local copy (null = loading) and, on reload, notifies global listeners (onboarding
@@ -51,8 +51,31 @@ const publishable = (started: number): boolean => {
   return true;
 };
 
+// resetSeq counts the resets alone: a write's answer is put into the snapshot only while no
+// reset came after the write started (patch), so the answer of a workspace that is gone cannot
+// refill the cleared cache.
+let resetSeq = 0;
+/** The reset count now, for a writer to mark where its write began (useConnections().patch). */
+export const connectionsResetSeq = (): number => resetSeq;
+
+// What writes answered for one entry (patch), each with the request order it took. A GET that
+// started before a write and publishes after it carries the state from before the write for that
+// entry and current state for the rest: the write's answer is laid over that entry alone. A GET
+// that started after a write has seen it, so publishing one drops the write.
+const patches = new Map<string, { seq: number; value: ProviderConn }>();
+const withPatches = (d: ConnectionsStatus, started: number): ConnectionsStatus => {
+  let out = d;
+  for (const [key, p] of patches) {
+    if (p.seq > started) out = { ...out, [key]: p.value };
+    else patches.delete(key);
+  }
+  return out;
+};
+
 export function resetConnectionsCache() {
   connSeq++;
+  resetSeq++;
+  patches.clear();
   useConnectionsCache.setState({ conns: null, failed: false });
   useConnectionsCache.setState((s) => ({ failures: s.failures + 1, lastOk: false }));
 }
@@ -97,7 +120,7 @@ export function useConnections() {
           if (id !== connSeq) return;
           if (isOk(d)) {
             if (!publishable(started)) return;
-            setConns(d);
+            setConns(withPatches(d, started));
             useConnectionsCache.setState((s) => ({ answered: s.answered + 1, lastOk: true }));
             return;
           }
@@ -125,16 +148,29 @@ export function useConnections() {
       .then((d) => {
         if (id !== connSeq || !isOk(d)) return false;
         if (!publishable(started)) return true; // a newer answer is already on the page
-        setConns(d);
+        setConns(withPatches(d, started));
         useConnectionsCache.setState((s) => ({ answered: s.answered + 1, lastOk: true }));
         return true;
       })
       .catch(() => false);
   }, [setConns]);
+  // patch puts what a write answered for one entry into the snapshot at once, unless the snapshot
+  // was reset since the write began (`since`, from connectionsResetSeq) or holds nothing. A GET
+  // still out from before the write keeps it (withPatches): without that, the state from before
+  // the write would come back, and an add's second request may never answer with a list to
+  // correct it. Other entries in that GET are published as usual.
+  const patch = useCallback(
+    (key: string, value: ProviderConn, since: number) => {
+      if (since !== resetSeq || !useConnectionsCache.getState().conns) return;
+      patches.set(key, { seq: ++reqSeq, value });
+      useConnectionsCache.setState((s) => (s.conns ? { conns: { ...s.conns, [key]: value }, failed: false } : s));
+    },
+    [],
+  );
   const answered = useConnectionsCache((s) => s.answered);
   const failures = useConnectionsCache((s) => s.failures);
   const lastOk = useConnectionsCache((s) => s.lastOk);
-  return { conns, reload, refresh, failed, answered, failures, lastOk };
+  return { conns, reload, refresh, patch, failed, answered, failures, lastOk };
 }
 
 /** The answered / failures counters now, for a consumer to mark where its mount began. */

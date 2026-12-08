@@ -12,6 +12,7 @@ import { ProviderCard, StatusPill, Hint, DisconnectButton } from "../parts/provi
 import { useT } from "../../../lib/i18n/index.ts";
 import { isOk } from "../api.ts";
 import { errText } from "../../../core/api/client.ts";
+import { OpsConnRows, OpsLabelFields, OpsSaveButtons, opsLoginFile, useOpsEntries } from "./opsEntries.tsx";
 import {
   deleteAwsMcp,
   deleteCloudWatch,
@@ -25,10 +26,10 @@ import {
   type AwsMcpConn,
   type AwsProfileBody,
   type CloudWatchConn,
+  type GrafanaConn,
   type PagerDutyConn,
   type SsmProfilePick,
 } from "./connectApi.ts";
-import type { ProviderConn } from "../../../types/session.ts";
 
 // OpsTab is the home for service-operations connections (docs/log/25 Phase 1): external
 // monitoring / incident tools the SRE assistant talks to over MCP, plus the AWS MCP
@@ -160,51 +161,31 @@ function PagerDutyCard({ st, reload }: { st: PagerDutyConn | undefined; reload: 
 // recommended). Works for self-hosted / Grafana Cloud / Amazon Managed Grafana —
 // for AMG the URL is the workspace endpoint (https://g-xxxx.grafana-workspace.
 // <region>.amazonaws.com) and tokens expire after at most 30 days (re-paste here).
-function GrafanaCard({ st, reload }: { st: ProviderConn | undefined; reload: () => void }) {
+// Several instances or orgs are several connections (opsEntries.tsx).
+function GrafanaCard({ st, reload }: { st: GrafanaConn | undefined; reload: () => void }) {
   const tr = useT();
-  const toast = useToast();
   const [url, setUrl] = useState("");
   const [token, setToken] = useState("");
-  const [busy, setBusy] = useState(false);
+  const ops = useOpsEntries("grafana", st, reload, deleteGrafana, () => {
+    setUrl("");
+    setToken("");
+  });
   const ok = url.trim() !== "" && token.trim() !== "";
 
   const save = async () => {
-    if (!ok) return;
-    setBusy(true);
-    try {
-      const res = await putGrafana({
-        url: url.trim(),
-        token: token.trim(),
-      });
-      if (res && !isOk(res)) {
-        toast(tr("conn.connect_failed", { msg: errText(res.error) }));
-        return;
-      }
-      setUrl("");
-      setToken("");
-      reload();
-    } finally {
-      setBusy(false);
-    }
-  };
-  const disconnect = async () => {
-    await deleteGrafana();
-    reload();
+    if (ok) await ops.save({ url: url.trim(), token: token.trim() }, putGrafana);
   };
 
   return (
     <ProviderCard
       id="grafana"
       name="Grafana"
-      status={<StatusPill on={st?.connected}>{st?.connected ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
+      status={<StatusPill on={ops.connected}>{ops.connected ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
     >
-      {st?.connected ? (
-        <div className="p-who">
-          <span className="p-em">{st.url || tr("ops.grafana_connected_fallback")}</span>
-          <DisconnectButton onClick={disconnect} />
-        </div>
-      ) : (
+      <OpsConnRows ops={ops} render={(e) => <span className="p-em">{e.url || tr("ops.grafana_connected_fallback")}</span>} />
+      {ops.formOpen && (
         <div className="p-body">
+          <OpsLabelFields ops={ops} existing={ops.entries[0]?.url ?? ""} />
           <div className="flow">
             <input {...NO_AUTOFILL}
               className="cinput"
@@ -222,9 +203,7 @@ function GrafanaCard({ st, reload }: { st: ProviderConn | undefined; reload: () 
               value={token}
               onChange={(e) => setToken(e.target.value)}
             />
-            <button disabled={busy || !ok} onClick={save}>
-              {tr("conn.connect")}
-            </button>
+            <OpsSaveButtons ops={ops} ok={ok} onSave={() => void save()} />
           </div>
           <Hint>{tr("ops.grafana_hint")}</Hint>
         </div>
@@ -240,18 +219,26 @@ function GrafanaCard({ st, reload }: { st: ProviderConn | undefined; reload: () 
 // so the agent generates a durable ops config from the meta (~/.aws/af-ops/<id>.config)
 // instead of relying on ~/.aws/config. A manual entry remains for members who
 // maintain their own ~/.aws. An expired SSO session just makes the tools error.
-function useAWSProfile(connected: boolean) {
+function useAWSProfile(formOpen: boolean) {
   const [profiles, setProfiles] = useState<SsmProfilePick[] | null>(null);
   const [sel, setSel] = useState(""); // profile id, or "manual"
   const [manualProfile, setManualProfile] = useState("");
   const [region, setRegion] = useState("");
 
+  // Fetched afresh each time the form opens, with nothing to pick until it answers: a profile
+  // edited under AWS profiles/SSM since the last open must not be saved with its old meta. The
+  // answer to a form that closed meanwhile is dropped.
   useEffect(() => {
-    if (connected) return;
+    if (!formOpen) return;
+    let alive = true;
+    setProfiles(null);
     listSsmProfilePicks()
-      .then((d) => setProfiles(Array.isArray(d) ? d : []))
-      .catch(() => setProfiles([]));
-  }, [connected]);
+      .then((d) => alive && setProfiles(Array.isArray(d) ? d : []))
+      .catch(() => alive && setProfiles([]));
+    return () => {
+      alive = false;
+    };
+  }, [formOpen]);
 
   const picked = sel && sel !== "manual" ? profiles?.find((p) => p.id === sel) : null;
   const manual = sel === "manual" || (profiles !== null && profiles.length === 0);
@@ -328,59 +315,55 @@ function AWSProfileFields({ p }: { p: ReturnType<typeof useAWSProfile> }) {
   );
 }
 
-// CloudWatchCard: point the CloudWatch MCP at an AWS profile (see useAWSProfile).
+// AWSProfileChips is what a connected AWS-profile card shows of one connection. The SSO mark
+// names the file to `aws sso login` against, which differs per connection.
+function AWSProfileChips({ tool, e, index }: { tool: "cloudwatch" | "aws"; e: { id: string; profile?: string; region?: string; sso?: boolean }; index: number }) {
+  const tr = useT();
+  return (
+    <>
+      <span className="p-em">{e.profile}</span>
+      {e.region && <span className="p-pl">{e.region}</span>}
+      {e.sso && (
+        <span className="p-pl" title={tr("ops.conn_login_file", { file: opsLoginFile(tool, e.id, index) })}>
+          SSO
+        </span>
+      )}
+    </>
+  );
+}
+
+// CloudWatchCard: point the CloudWatch MCP at an AWS profile (see useAWSProfile). Several
+// accounts are several connections (opsEntries.tsx).
 function CloudWatchCard({ st, reload }: { st: CloudWatchConn | undefined; reload: () => void }) {
   const tr = useT();
-  const toast = useToast();
-  const [busy, setBusy] = useState(false);
-  const p = useAWSProfile(!!st?.connected);
+  // The reset runs on Cancel or after a save, by when `p` exists.
+  const ops = useOpsEntries("cloudwatch", st, reload, deleteCloudWatch, () => p.reset());
+  const p = useAWSProfile(ops.formOpen);
 
   const save = async () => {
-    if (!p.ok) return;
-    setBusy(true);
-    try {
-      const res = await putCloudWatch(p.body());
-      if (res && !isOk(res)) {
-        toast(tr("conn.connect_failed", { msg: errText(res.error) }));
-        return;
-      }
-      p.reset();
-      reload();
-    } finally {
-      setBusy(false);
-    }
-  };
-  const disconnect = async () => {
-    await deleteCloudWatch();
-    reload();
+    if (p.ok) await ops.save(p.body(), putCloudWatch);
   };
 
   return (
     <ProviderCard
       id="cloudwatch"
       name="Amazon CloudWatch"
-      status={<StatusPill on={st?.connected}>{st?.connected ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
+      status={<StatusPill on={ops.connected}>{ops.connected ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
     >
-      {st?.connected ? (
-        <div className="p-who">
-          <span className="p-em">{st.profile}</span>
-          {st.region && <span className="p-pl">{st.region}</span>}
-          {st.sso && <span className="p-pl">SSO</span>}
-          <DisconnectButton onClick={disconnect} />
-        </div>
-      ) : p.profiles === null ? (
-        <p className="muted pad">{tr("common.loading")}</p>
-      ) : (
-        <div className="p-body">
-          <div className="flow">
-            <AWSProfileFields p={p} />
-            <button disabled={busy || !p.ok} onClick={save}>
-              {tr("conn.connect")}
-            </button>
+      <OpsConnRows ops={ops} render={(e, i) => <AWSProfileChips tool="cloudwatch" e={e} index={i} />} />
+      {ops.formOpen &&
+        (p.profiles === null ? (
+          <p className="muted pad">{tr("common.loading")}</p>
+        ) : (
+          <div className="p-body">
+            <OpsLabelFields ops={ops} existing={ops.entries[0]?.profile ?? ""} />
+            <div className="flow">
+              <AWSProfileFields p={p} />
+              <OpsSaveButtons ops={ops} ok={p.ok} onSave={() => void save()} />
+            </div>
+            <Hint>{tr("ops.cw_hint")}</Hint>
           </div>
-          <Hint>{tr("ops.cw_hint")}</Hint>
-        </div>
-      )}
+        ))}
     </ProviderCard>
   );
 }
@@ -398,83 +381,72 @@ const AWS_MCP_ENDPOINTS = ["us-east-1", "eu-central-1"];
 //     and run scripts, so it is an explicit choice made here rather than a default
 //     that arrives with the connection.
 // Unlike the other ops integrations this one also attaches to interactive sessions,
-// not just the assistant chat — its tools are for building on AWS.
+// not just the assistant chat — its tools are for building on AWS. Every connection attaches,
+// each as its own server (`aws-<label>` once there are two), so a session picks the account by
+// name, as the assistant does.
 function AWSCard({ st, reload }: { st: AwsMcpConn | undefined; reload: () => void }) {
   const tr = useT();
-  const toast = useToast();
-  const [busy, setBusy] = useState(false);
   const [endpoint, setEndpoint] = useState(AWS_MCP_ENDPOINTS[0]);
   const [write, setWrite] = useState(false);
-  const p = useAWSProfile(!!st?.connected);
+  const ops = useOpsEntries("aws", st, reload, deleteAwsMcp, () => {
+    p.reset();
+    setEndpoint(AWS_MCP_ENDPOINTS[0]);
+    setWrite(false);
+  });
+  const p = useAWSProfile(ops.formOpen);
 
   const save = async () => {
-    if (!p.ok) return;
-    setBusy(true);
-    try {
-      const res = await putAwsMcp({ ...p.body(), endpoint, write });
-      if (res && !isOk(res)) {
-        toast(tr("conn.connect_failed", { msg: errText(res.error) }));
-        return;
-      }
-      p.reset();
-      setWrite(false);
-      reload();
-    } finally {
-      setBusy(false);
-    }
-  };
-  const disconnect = async () => {
-    await deleteAwsMcp();
-    reload();
+    if (p.ok) await ops.save({ ...p.body(), endpoint, write }, putAwsMcp);
   };
 
   return (
     <ProviderCard
       id="aws"
       name="Agent Toolkit for AWS"
-      status={<StatusPill on={st?.connected}>{st?.connected ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
+      status={<StatusPill on={ops.connected}>{ops.connected ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
     >
-      {st?.connected ? (
-        <div className="p-who">
-          <span className="p-em">{st.profile}</span>
-          {st.region && <span className="p-pl">{st.region}</span>}
-          {st.sso && <span className="p-pl">SSO</span>}
-          <span className="p-pl">{st.endpoint}</span>
-          <span className="p-pl">{st.write ? tr("ops.aws_mode_write") : tr("ops.aws_mode_read")}</span>
-          <DisconnectButton onClick={disconnect} />
-        </div>
-      ) : p.profiles === null ? (
-        <p className="muted pad">{tr("common.loading")}</p>
-      ) : (
-        <div className="p-body">
-          <div className="flow">
-            <AWSProfileFields p={p} />
-            <select
-              className="cinput"
-              value={endpoint}
-              onChange={(e) => setEndpoint(e.target.value)}
-              style={{ maxWidth: "12em" }}
-            >
-              {AWS_MCP_ENDPOINTS.map((r) => (
-                <option key={r} value={r}>
-                  {tr("ops.aws_endpoint_option", { region: r })}
-                </option>
-              ))}
-            </select>
-            <button disabled={busy || !p.ok} onClick={save}>
-              {tr("conn.connect")}
-            </button>
+      <OpsConnRows
+        ops={ops}
+        render={(e, i) => (
+          <>
+            <AWSProfileChips tool="aws" e={e} index={i} />
+            <span className="p-pl">{e.endpoint}</span>
+            <span className="p-pl">{e.write ? tr("ops.aws_mode_write") : tr("ops.aws_mode_read")}</span>
+          </>
+        )}
+      />
+      {ops.formOpen &&
+        (p.profiles === null ? (
+          <p className="muted pad">{tr("common.loading")}</p>
+        ) : (
+          <div className="p-body">
+            <OpsLabelFields ops={ops} existing={ops.entries[0]?.profile ?? ""} />
+            <div className="flow">
+              <AWSProfileFields p={p} />
+              <select
+                className="cinput"
+                value={endpoint}
+                onChange={(e) => setEndpoint(e.target.value)}
+                style={{ maxWidth: "12em" }}
+              >
+                {AWS_MCP_ENDPOINTS.map((r) => (
+                  <option key={r} value={r}>
+                    {tr("ops.aws_endpoint_option", { region: r })}
+                  </option>
+                ))}
+              </select>
+              <OpsSaveButtons ops={ops} ok={p.ok} onSave={() => void save()} />
+            </div>
+            <div className="ps-row">
+              <span className="ps-label">
+                {tr("ops.aws_write")}
+                <span className="sub">{tr("ops.aws_write_sub")}</span>
+              </span>
+              <OnOff value={write} onChange={setWrite} />
+            </div>
+            <Hint>{tr("ops.aws_hint")}</Hint>
           </div>
-          <div className="ps-row">
-            <span className="ps-label">
-              {tr("ops.aws_write")}
-              <span className="sub">{tr("ops.aws_write_sub")}</span>
-            </span>
-            <OnOff value={write} onChange={setWrite} />
-          </div>
-          <Hint>{tr("ops.aws_hint")}</Hint>
-        </div>
-      )}
+        ))}
     </ProviderCard>
   );
 }
