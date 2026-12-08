@@ -13,7 +13,7 @@ import { dismissToast, toast } from "../../ui/toast.ts";
 import { t as tr, tMaybe } from "../../lib/i18n/index.ts";
 import { noteInitialPromptFailures } from "./initialPromptFailure.ts";
 import { noteSessions } from "./waiting.ts";
-import type { Session } from "../../types/session.ts";
+import type { Session, SessionWorkLink } from "../../types/session.ts";
 
 interface SessionsStore {
   sessions: Session[];
@@ -42,6 +42,8 @@ interface SessionsStore {
   /** Reflect a successful deletion-lock toggle before the next list refresh. */
   setLocked(name: string, locked: boolean): void;
   setKeepAwake(name: string, keepAwakeUntil: string): void;
+  /** Reflect a successful work item link before the next list refresh. */
+  setLinks(name: string, links: SessionWorkLink[]): void;
   /** Reflect a successful stop-after-turn toggle before the next list refresh. */
   setStopAfterTurn(name: string, stopAfterTurnAt: string): void;
   /** Resume/launch a stopped session (POST start). Resolves true when the backend
@@ -97,6 +99,12 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
   // (same as the lock toggle).
   setKeepAwake(name: string, keepAwakeUntil: string) {
     const list = get().sessions.map((s) => (s.name === name ? { ...s, keepAwakeUntil } : s));
+    ser = JSON.stringify(list);
+    set({ sessions: list });
+  },
+
+  setLinks(name: string, links: SessionWorkLink[]) {
+    const list = get().sessions.map((s) => (s.name === name ? { ...s, links } : s));
     ser = JSON.stringify(list);
     set({ sessions: list });
   },

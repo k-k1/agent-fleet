@@ -6,8 +6,7 @@ English | [日本語](0143-work-item-board-derived-lanes.ja.md)
   #5051). Built by #5052, #5053 and #5054. The decisions come from the study for #3135: nothing was
   measured for it, every `file:line` was read at `e13c56ec5` before the build, no tracker or live
   fleet was queried, and the cost figures in decision 5 are bounds read from code.
-- Follow-ups: #5062 (link kind), #6058 (Ready to merge against a newer inbox read), #6060 (linking a
-  session to an item from the Console).
+- Follow-ups: #5062 (link kind), #6058 (Ready to merge against a newer inbox read).
 - Related: [0061](0061-work-item-inbox.md) (decisions 1, 2, 6, 8, 9, 15, and the 2026-10-25 note on
   the human-gated merge) / [0078](0078-sessions-overview-pane.md) (decisions 1, 5, 11) /
   [0096](0096-fleet-session-graph.md) / [0073](0073-session-spawned-sessions.md) /
@@ -220,7 +219,7 @@ The mirror gives links, link state and `carried`; the facts of decision 4 give P
 ### 7. Actions reuse what exists. The board adds no write.
 
 Start a session from a To do card (ADR 0061 decision 20's launch), open a session beside the board
-(ADR 0078 decision 3), open the PR (decision 24.1), unlink (#3134's Console path; see below for linking), and the
+(ADR 0078 decision 3), open the PR (decision 24.1), link and unlink (#3134's Console paths), and the
 detail modal's human-gated Merge button (the 2026-10-25 note) on a Ready to merge card. The lane
 and the button are not the same test: `ready` is the Agent's approximation that the notice and the
 lane use, while the modal also disables Merge for a PR that is behind its base, and checks the
@@ -235,8 +234,10 @@ already decides.
   reachable by an agent. A transition button, if wanted, is its own ADR.
 
 As built, the board holds no link or unlink control of its own: a card opens the work item panel,
-which lists the item's sessions and removes a link. The Console has no way to add a link by hand,
-so there is none to reuse (#6060).
+which lists the item's sessions, and links or unlinks one. The board shipped with unlink only; linking
+by hand was added to the panel afterwards (#6060), as `working`, `reviewing` or `watching`, through
+the Agent's existing route. `started` and `created` stay the launch's and the pull request flow's
+records.
 
 ### 8. Where it lives: a second view of the sessions overview, not a new pane kind.
 

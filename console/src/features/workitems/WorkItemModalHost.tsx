@@ -7,7 +7,7 @@
 import { useEffect, useMemo } from "react";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
-import { api, errText, raw, sessionUnlinkItem } from "../../core/api/client.ts";
+import { api, errText, raw, sessionLinkItem, sessionUnlinkItem } from "../../core/api/client.ts";
 import { restoreFailText } from "../sessions/restoreError.ts";
 import { t, useT } from "../../lib/i18n/index.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
@@ -23,7 +23,9 @@ import { useWorkItemModal } from "./modal.ts";
 import { WorkItemReportModal } from "./WorkItemReportModal.tsx";
 import { WorkItemDetailModal } from "./WorkItemDetailModal.tsx";
 import { readShelf, resolveSessionRef, useArchivedFor, type ResolvedSessionRef } from "./sessionRefs.ts";
-import { branchForItem, dedupeWorkItems, promptForItem, resolveLaunchRepo, sessionsOnItem, titleForItem, type WorkItem } from "./read.ts";
+import { branchForItem, dedupeWorkItems, linkChoices, promptForItem, resolveLaunchRepo, sessionsOnItem, titleForItem, type WorkItem } from "./read.ts";
+import { displayName } from "../../lib/sessionview.ts";
+import { sameWorkItem } from "../sessions/sessionLinks.ts";
 import "./workitems.css";
 
 /** Opens a session a ticket was started in. A slug that is not on the live list used to open
@@ -177,8 +179,26 @@ export function WorkItemModalHost() {
         }}
         // openReport closes the detail modal in the same update: never stack two modals.
         onReport={() => openReport(item)}
+        linkChoices={linkChoices(sessions, item.provider, item.key, displayName)}
         // Only while the Workspace runs: the Agent holds the links, and a stopped one would turn
-        // every Remove into an error after the confirmation.
+        // every Link or Remove into an error after the confirmation.
+        onLink={running ? async (name, role, resolved) => {
+          try {
+            const r = await sessionLinkItem(name, {
+              provider: item.provider,
+              key: item.key,
+              role,
+              title: resolved.title,
+              url: resolved.url,
+            });
+            if (r?.error) return errText(r.error);
+            if (!r?.links) return "";
+            useSessionsStore.getState().setLinks(name, r.links);
+            return r.links.some((l) => sameWorkItem(l, item.provider, item.key)) ? "" : t("wi.link_full");
+          } catch (e) {
+            return e instanceof Error ? e.message : String(e);
+          }
+        } : undefined}
         onUnlink={running ? async (name) => {
           try {
             const r = await sessionUnlinkItem(name, item.provider, item.key);
