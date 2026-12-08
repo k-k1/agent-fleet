@@ -2,9 +2,10 @@
 
 English | [日本語](0150-mcp-catalog.ja.md)
 
-- Status: **proposed** (2026-12-05). Documentation only: nothing is built. The registry facts were
-  read on 2026-12-05 from the MCP Registry documentation and its repository; the server facts were
-  measured the same day with unauthenticated requests from a workspace (see Notes).
+- Status: **proposed** (2026-12-05; revised 2026-12-08 once mcporigin was live). Nothing is built in
+  af. The registry facts were read on 2026-12-05 from the MCP Registry documentation and its
+  repository; the server facts were measured the same day with unauthenticated requests from a
+  workspace. The figures from mcporigin are from its publication of 2026-12-08 (see Notes).
 - Related: [0031](0031-mcp-registry.md) (af's own server registry and tenant distribution, which this
   catalog writes into) / [0119](0119-mcp-client-oauth.md) (OAuth for registered servers; its probe
   reports the authorization server this ADR judges) / [0146](0146-google-workspace-mcp.md) (the
@@ -14,7 +15,9 @@ English | [日本語](0150-mcp-catalog.ja.md)
 
 "af's registry" below is the per-member and per-tenant list of ADR 0031. "The Registry" is the
 official MCP Registry at `registry.modelcontextprotocol.io`. "mcporigin" is the separate open
-project of decision 3, to be published at `mcporigin.dev`.
+project of decision 3: https://github.com/k-k1/mcporigin, published at https://mcporigin.dev (code
+Apache-2.0, data CC0-1.0). Its `SPEC.md` is the normative text for the facts; this ADR names the
+parts af depends on.
 
 ## Context
 
@@ -104,20 +107,33 @@ and nothing in their data says they are not Notion's.
 
 ### 1. The catalog reads the Registry; af's registry stays the only thing sessions use
 
-The Control Plane syncs a Registry and serves it to the Console as a catalog. Choosing an entry
+The Control Plane reads a Registry and serves it to the Console as a catalog. Choosing an entry
 fills in an ordinary user or tenant definition (ADR 0031), as the Workspace preset already does.
 Nothing downstream of af's registry knows the catalog exists.
 
+The Control Plane does **not** copy the Registry. The Registry holds about 61,000 servers, and
+nearly half of the first-party ones are small services nobody searches for (decision 4). A member
+needs two things: the services they already mean, offered first, and a search for the rest.
+
+- **Featured.** The entries offered before any search are those of a pinned snapshot of
+  mcporigin's shortlist (`/v0/shortlist.json`, decision 3), shipped with the release. The
+  snapshot decides only which entries are offered first and in what order. Each entry's Registry
+  data is read from the Registry, and its badge is computed by af.
+- **Search.** A Console search is passed to the Registry's `GET /v0/servers?search=…&version=latest`
+  by the Control Plane, and the results are cached for a short time. Only remotes of
+  `type: streamable-http` are shown; old HTTP+SSE remotes are dropped.
 - **Source.** The official Registry by default. A deployment may replace it, and a tenant may add
   its own subregistry speaking the same API (decision 7). A deployment with no egress turns the
-  catalog off.
-- **Sync.** Hourly with `updated_since`, as the Registry's aggregator guide asks, after one full
-  listing. Only entries with a remote of `type: streamable-http` are kept, and old HTTP+SSE remotes
-  are dropped. Versions are not discarded, because decision 5 compares them. The fetch takes the
-  CIMD fetch's guard: it dials public addresses only and follows no redirect.
-- **Observations.** mcporigin's feed is fetched beside the Registry, under the same guard, and
-  joined by name and version. Only its observations are used (decision 3). When it cannot be
-  reached, the catalog still works, and R stays unknown until the Agent probes.
+  catalog off. Featured entries are then not offered either: they still need the Registry.
+- **Guard.** Every fetch takes the CIMD fetch's guard: it dials public addresses only and follows
+  no redirect.
+- **Observations.** For the entries on screen, mcporigin's lookup (`/v0/lookup?name=`, or the
+  static `/v0/by-name/<shard>.json`) is fetched under the same guard and joined by name and
+  version. Only its observations are used (decision 3). When it cannot be reached, the catalog
+  still works, and R stays unknown until the Agent probes.
+- **Definitions made from the catalog** are the only Registry data the Control Plane keeps. Once a
+  day it reads `GET /v0/servers/{name}/versions/{version}` for each `catalog_ref` (decision 5), and
+  `versions/latest` to notice a newer version.
 - **The catalog adds; it never maintains.** A definition made from the catalog records where it came
   from (`catalog_ref`: registry, name, version, and the URL and issuer judged when it was added). A
   newer Registry version never changes it. The Console shows that a newer version exists, and says
@@ -138,19 +154,22 @@ Facts computed per remote (after variable substitution when a variable is in the
 
 | Fact | Holds when | Computed |
 |---|---|---|
-| **N** namespace | The name's namespace is reverse-DNS. Its domain D is the namespace reversed: `com.figma.mcp` gives `mcp.figma.com`. An `io.github.*` namespace proves a GitHub account and gives no D. | CP, at sync |
-| **H** host binding | The URL is `https`, its host is not an IP literal, and the host is D or a subdomain of D. | CP, at sync |
-| **R** registrable match | The host's registrable domain (eTLD+1 from the public suffix list, private section included) equals that of the authorization server's issuer. Being on a delegated identity provider listed in the overlay (decision 3) counts too, and is shown as such. | Agent probe, when adding and at each sign-in; for the list, from mcporigin's observed issuer |
+| **N** namespace | The name's namespace is reverse-DNS. Its domain D is the namespace reversed: `com.figma.mcp` gives `mcp.figma.com`. An `io.github.*` namespace proves a GitHub account and gives no D. | CP, when shown |
+| **H** host binding | The URL is `https`, its host is not an IP literal, and the host is D or a subdomain of D. A host that is a platform account (a name below a private-section public suffix such as `workers.dev` or `vercel.app`, or below a shared platform the overlay lists) does not bind, because the namespace for it proves only which account serves it. | CP, when shown |
+| **R** registrable match | The host's registrable domain (eTLD+1 from the public suffix list, private section included) equals that of the authorization server's issuer. Being on a delegated identity provider listed in the overlay (decision 3) counts too, and is shown as such. R is n/a only when the remote answered 2xx without a token: an unreachable remote, or one that answers an error, is not "no OAuth". | Agent probe, when adding and at each sign-in; for the list, from mcporigin's observed issuer |
 | **O** organisation | The namespace, the host and the issuer all belong to one organisation in af's pinned overlay snapshot (decision 3). | CP (namespace, host); Agent probe (issuer) |
-| **C** brand claim | The title, name, description or `websiteUrl` names an overlay organisation's brand term or domain, while the host is outside that organisation. | CP, at sync |
-| **L** lookalike | D or the host's registrable domain is not an organisation's but is confusable with one. That means: an IDN (`xn--`) label the organisation does not list; an edit distance of 1 from an organisation's label of five characters or more; or an organisation's brand term inside another registrable domain's label (`notion-mcp.com`). | CP, at sync |
-| **S** status | The Registry status of that version. | CP, at sync |
-| **V** verified | af's `verified.json` (decision 3) has an entry for the name, and the URL and issuer equal its pins. | CP, at sync (URL); Agent probe (issuer) |
+| **C** brand claim | The title, name, description or `websiteUrl` names an overlay organisation's brand term or domain, while the host is outside that organisation. | CP, when shown |
+| **L** lookalike | D or the host's registrable domain is not an organisation's but its skeleton (confusables folded, IDN decoded) is confusable with an organisation's brand term: the same skeleton; an edit distance of 1 from a term of six characters or more; or the term as a whole part, or as a prefix or suffix for a term of five or more, of another registrable domain's label (`notion-mcp.com`). A term the overlay marks as a common word counts only as a whole part or a disguise. Calibrated against the full Registry in mcporigin (`SPEC.md`, Calibration). | CP, when shown |
+| **S** status | The Registry status of that version. | CP, when shown |
+| **V** verified | af's `verified.json` (decision 3) has an entry for the name, and the URL and issuer equal its pins. | CP, when shown (URL); Agent probe (issuer) |
 
 The registrable domain matters because of the public suffix list's private section. The entry
-`app.vercel.stripecheckup` at `stripecheckup.vercel.app` binds to `stripecheckup.vercel.app`, which
-is its own registrable domain, never to Vercel's. `golang.org/x/net/publicsuffix` is already a
-Control Plane dependency.
+`app.vercel.stripecheckup` at `stripecheckup.vercel.app` is on its own registrable domain, never on
+Vercel's. It does not bind either: the namespace was proven by serving a file on the account's
+name, which any Vercel account can do, so it proves which account serves the remote, as an
+`io.github.*` namespace does, not who holds it. An organisation that runs servers on such an account
+lists the account in the overlay and binds through O. mcporigin measured 719 remotes on platform
+accounts on 2026-12-08. `golang.org/x/net/publicsuffix` is already a Control Plane dependency.
 
 ### 3. A separate open project, mcporigin, publishes the evidence; af re-derives every badge
 
@@ -160,7 +179,8 @@ separate open project, mcporigin, which any client can use. af keeps only what i
 Registry's documentation invites this: downstream aggregators add their own metadata, under a
 `_meta` key that names the aggregator.
 
-**What mcporigin publishes.** A scheduled job builds static files, with no server to run:
+**What mcporigin publishes.** A daily job builds static files on Cloudflare Pages; a few Pages
+Functions only map lookups onto those files:
 
 - **The overlay.**
   - **Organisations.** For each, a display name, its registrable domains, its GitHub namespaces,
@@ -169,20 +189,34 @@ Registry's documentation invites this: downstream aggregators add their own meta
     is the only way GitHub's own server, and Google's Workspace servers signing in at
     `accounts.google.com`, can be called official.
   - **Delegated identity providers.** The hosts of identity providers that issue tokens on a
-    vendor's behalf. The list starts empty. An entry is added only with a measured vendor that
-    uses it.
+    vendor's behalf. An entry is added only with a measured vendor that uses it.
+  - **Shared platforms.** Domains that hand out subdomains to unrelated people without being in
+    the public suffix list (`chatgpt.site`, `sslip.io`). A name below one is a platform account
+    (decision 2, H).
 
-  Changes come by pull request with evidence and are reviewed. There is also a path for a vendor
-  to report a wrong verdict.
-- **Observations per remote.** For every remote in the Registry, at most a few requests per host
-  per day, under a User-Agent that names the project:
+  Changes come by pull request with evidence and are reviewed. Issue forms linked from every
+  server page let a vendor report a wrong verdict or ask for an organisation.
+- **Observations per remote.** For every readable remote in the Registry, at most 20 readings of
+  one host per run and one at a time, under a User-Agent that names the project; an organisation's
+  remotes are re-read daily, other first-party candidates weekly, the rest monthly:
   - the PRM's `resource` and authorization servers;
   - the selected issuer;
   - whether that issuer offers S256, DCR and CIMD;
   - the time of each reading.
-- **The facts and a verdict.** N, H, R, O, C, L and S, and a tier, all under
-  `_meta["dev.mcporigin/origin"]`. The feed takes two shapes: the Registry's generic API, which
-  decision 7 can read as a tenant registry, and one whole-file dump.
+- **The facts and a verdict.** N, H, R, O, C, L and S, a tier, and for an unconfirmed remote one
+  reason (`unconfirmedBy`: `not-read`, `github-namespace`, `platform-account`, `issuer-unknown`,
+  `host-not-in-namespace`, `status-not-active`), all under `_meta["dev.mcporigin/origin"]`. The
+  feed takes the shape of the Registry's generic API (paged, and `versions/latest` per name),
+  which decision 7 can read as a tenant registry; lookups by name and by remote URL
+  (`/v0/lookup?name=|url=`, and 256 static shards each); and a flat catalog in parts.
+- **The shortlist.** `/v0/shortlist.json` lists the remotes worth offering first: those that are
+  first-party relative to an overlay organisation, and those that are first-party relative to a
+  domain that the [Tranco](https://tranco-list.eu) list ranks within its top 10,000. Both must be
+  active, read within 30 days with a usable answer, and offer S256 when they use OAuth. Shared
+  platforms are never ranked. On 2026-12-08 it held 102 servers and 131 remotes in 68 KB. Prominence
+  only selects and orders; it changes no fact and no tier, because popular is not trustworthy (a
+  domain broker ranks in Tranco's top 1,000). Ranks are not republished; the file names the pinned
+  list.
 - **The wording.** Toward the world, the verdict is called **first-party**, never "official": a
   third party saying "official" reads as an endorsement by the vendor or by the MCP project.
 
@@ -193,6 +227,11 @@ Registry's documentation invites this: downstream aggregators add their own meta
   mcporigin release, and nobody edits it by hand. The update arrives as a pull request that shows
   every organisation added, removed or changed. Whoever can change these domains chooses where
   members' tokens may go, so the change gets a code change's review.
+- **A pinned snapshot of the shortlist** (`control-plane/internal/mcpcatalog/featured.json`), made
+  by the same script from the same release: the names, versions and remote indexes only, in
+  mcporigin's order. It is the featured list of decision 1. It decides what is offered first and
+  nothing else: each featured remote still gets af's own badge, so a wrong shortlist entry shows
+  as what it is.
 - **Observations, never the verdict.** af computes every fact and the tier itself, with its own
   snapshot. It takes only mcporigin's observed issuer from the feed, as the input to R for the
   list, shown with its date. mcporigin's own verdict is never read. So a compromised feed can at
@@ -217,24 +256,31 @@ The first tier whose condition holds is the badge:
 |---|---|---|
 | **Warning** | L; or S is `deleted`; or R fails against an issuer that is not a delegated provider; or the URL is not `https`, or its host is an IP literal | the reason |
 | **Third party** | C | the brand and the actual operator: "for Notion, run by insightfulmcp.com" |
-| **Verified official** | V, S `active` | the organisation or D, and the date of the live run |
-| **Official** | S `active`; and (N and H and R) or O | D or the organisation: "official: notion.com" |
-| **Operator not confirmed** | anything else | the publisher's namespace, and the fact that the Registry does not check URLs |
+| **Verified official** | V, S `active` | the organisation, and the date of the live run |
+| **Official** | S `active`, and O | the organisation: "official: Notion" |
+| **Publisher's own domain** | S `active`, N and H and R, and the host is not a platform account | D: "runs on notion-helper.example, the publisher's own domain" |
+| **Operator not confirmed** | anything else | the publisher's namespace, why (mcporigin's `unconfirmedBy` values, computed by af), and the fact that the Registry does not check URLs |
 
-- `deprecated` downgrades Official and Verified official to Operator not confirmed. It shows the
-  `statusMessage`.
+- **Official needs an organisation.** On 2026-12-08, 29,434 remotes were first-party relative to
+  their own domain in mcporigin's feed and 64 relative to an overlay organisation. N and H and R
+  prove that whoever published the name runs the host and issues the token, which is worth
+  showing, but calling 29,000 small services "official" would hide the 64 a member means. So the
+  word is kept for an organisation the overlay lists with evidence, or af's own verification.
+- `deprecated` downgrades Official, Verified official and Publisher's own domain to Operator not
+  confirmed. It shows the `statusMessage`.
 - Before the Agent has probed, R comes from mcporigin's latest observation, and the badge says so
-  with its date. Without an observation, the list shows "official, token issuer checked on adding"
-  for entries that pass N and H. A server that needs no OAuth has no issuer, and R does not apply.
+  with its date. Without an observation, the list shows "token issuer checked on adding" for
+  entries that pass N and H, or O as far as it can be told without an issuer. A server that needs no OAuth has no issuer, and R does not apply.
   Only the URL decides where its requests go.
-- The word "official" never appears without the domain or organisation it is relative to. "Official:
-  compare.ac" is true and modest, and nothing claims compare.ac is a brand.
+- No badge appears without the domain or organisation it is relative to.
 - Every badge opens the facts behind it, each marked passed, failed or not checked yet. For example:
   "the publisher proved notion.com (Registry)", "mcp.notion.com is inside notion.com", "tokens come
   from mcp.notion.com, inside notion.com".
 - Applied to the measured rows:
-  - Notion, Linear, Atlassian, Figma, Stripe and Vercel are **Official**.
-  - GitHub is **Official** only through O, once the overlay lists GitHub.
+  - Notion, Linear, Atlassian, Figma, Stripe and Vercel are **Official**: the overlay lists each of
+    them. Without the overlay they would be **Publisher's own domain**.
+  - GitHub is **Official** only through O: its namespace is a GitHub account and its host is
+    `githubcopilot.com`.
   - `com.insightfulpipe/notion` is **Third party** once the overlay lists Notion's brand.
   - `io.github.pipeworx-io/notion_connect` is **Third party** too.
   - Without the overlay, both of those would be Operator not confirmed. They would never be Official.
@@ -256,8 +302,8 @@ The tier is computed from its inputs every time it is shown. Only the inputs are
 ### 6. What the badge gates, and what it cannot
 
 - **Tenant policy for members.** "Members may add from the catalog: verified only / official and
-  verified / any not marked Warning". The default is official and verified (open question 1). A
-  Warning entry cannot be added from the catalog by a member at all.
+  verified / also the publisher's own domain / any not marked Warning". The default is official and
+  verified (open question 1). A Warning entry cannot be added from the catalog by a member at all.
 - **Tenant distribution.** An admin may distribute any entry that is not `deleted`. A Third party or
   Warning entry needs a confirmation that repeats the reason. The audit row records the tier at the
   time of the confirmation.
@@ -308,18 +354,33 @@ members in between.
   pinned and reviewed instead (decision 3).
 - **Follow a newer version's URL automatically.** That is the rug pull the Registry's immutability
   does not prevent.
+- **Copy the whole Registry into the Control Plane** (an hourly sync with `updated_since` and a
+  store, as this ADR first decided). It would keep about 61,000 servers in every deployment's
+  database, to offer a hundred first and search the rest, which the Registry's own `search` does.
+  Only definitions made from the catalog need watching, and those are few.
+- **Call every first-party remote "official".** N and H and R hold for 29,434 remotes on
+  2026-12-08; the word would no longer pick out the services a member means (decision 4).
+- **Use a popularity rank as evidence.** A rank can be bought or gamed, and a domain broker ranks
+  in the top 1,000. Prominence only selects the featured entries (decisions 1 and 3).
+- **Bind `io.github.*` namespaces through `<user>.github.io`, or by the user name in the host.**
+  Measured by mcporigin on 2026-12-06: of 21,786 such remotes, `github.io` hosts are too few to
+  matter, and the 1,704 hosts that contain the user name are on shared platforms where anyone picks
+  the subdomain. The overlay's GitHub accounts are the one way such a remote binds (O).
 
 ## Open questions
 
 1. The members' default: official and verified, or verified only, for a tenant that has not
    chosen.
 2. Whether the tenant policy should also restrict the plain URL form, which today accepts any URL.
-3. Whether Operator not confirmed entries are listed by default or behind a "show all" toggle. The
-   `search=github` sample suggests most results would be such entries.
-4. The L thresholds: they must be calibrated against the full Registry before they ship. The false
-   positives counted on the full listing go in the first phase's PR.
-5. mcporigin's licence (code and data), where it is hosted, and who besides af's maintainers may
-   approve an overlay change.
+3. Whether search results that are Operator not confirmed are listed by default or behind a
+   "show all" toggle. The `search=github` sample suggests most results would be such entries.
+4. Who besides af's maintainers may approve an overlay change in mcporigin.
+
+Settled since 2026-12-05: the L thresholds were calibrated in mcporigin against the full Registry
+(31 failures, 21 of them false, became 14, 3 of them false and accepted; the ground truth is in its
+repository). Its licence is Apache-2.0 for the code and CC0-1.0 for the data, the same as the
+Registry's data, and it is hosted on Cloudflare Pages. Whether entries outside the featured list
+are shown before a search is answered by decision 1: they are not.
 
 ## Consequences
 
@@ -327,14 +388,16 @@ members in between.
   - the feed's schema and the specification of the facts;
   - the overlay and its review rules;
   - the scheduled readings;
-  - the publication at `mcporigin.dev`.
+  - the publication at `mcporigin.dev`, including the shortlist.
 
-  It specifies the facts in prose and tests. af implements them again in Go and does not import
+  Built and live since 2026-12-06 (phase 1). It specifies the facts in prose and tests. af implements them again in Go and does not import
   mcporigin's code, so that af's verdict never depends on what that repository ships.
 - **Control Plane:**
-  - a `mcpcatalog` package: sync, store, the pure judgement function, the pinned overlay snapshot
-    and `verified.json` with their loader;
-  - the observation fetch;
+  - a `mcpcatalog` package: the pure judgement function, the pinned overlay and featured
+    snapshots and `verified.json` with their loader;
+  - the Registry client (search, `versions/latest`, one version) and the observation fetch, both
+    with short caches;
+  - the daily status check of definitions with a `catalog_ref`;
   - the catalog API;
   - `catalog_ref` on tenant definitions;
   - the tenant policy and registries;
@@ -351,7 +414,7 @@ members in between.
   - the "issuer changed" confirmation;
   - the newer-version and deleted notices;
   - the policy and registry settings.
-- **CI:** the snapshot script and the pin comparison (decisions 3 and 8).
+- **CI:** the snapshot script (overlay and featured) and the pin comparison (decisions 3 and 8).
 - **Guide:**
   - member: what the badge means and what it does not;
   - admin: policy, tenant registries, distribution confirmations;
@@ -359,8 +422,10 @@ members in between.
 - **Later:** the Workspace preset (ADR 0146 decision 3) becomes `verified.json` entries plus
   organisation Google. Its form stays, because it also takes the tenant's client.
 - **Phases:**
-  1. mcporigin's schema, the overlay's first organisations, and the daily readings;
-  2. af's sync, store and judgement, with the measured rows above as table tests;
+  1. mcporigin's schema, the overlay's first organisations, and the daily readings (done:
+     https://mcporigin.dev);
+  2. af's judgement and snapshots, with the measured rows above and mcporigin's calibration set as
+     table tests, and the Registry client;
   3. the member catalog and add flow;
   4. tenant distribution and policy;
   5. tenant registries;
@@ -374,6 +439,11 @@ members in between.
   - github.com/modelcontextprotocol/registry: README, `docs/reference/api/openapi.yaml`,
     `generic-registry-api.md`, `official-registry-api.md`, `official-registry-requirements.md`,
     `internal/auth/blocks.go`.
+- **mcporigin's publication of 2026-12-08T10:37:36Z** (schema 3, spec 0.13-draft): 60,873 servers
+  and 62,348 remotes. Its `notable.json` held 29,434 remotes first-party relative to a domain and 64
+  relative to an organisation. Its shortlist held 102 servers and 131 remotes (62 of them listed by
+  25 organisations, 69 by prominence), with Tranco list `648YX`. The other figures quoted from
+  mcporigin are in its `SPEC.md`, with the run they were measured on.
 - **Not confirmed in those sources:**
   - whether proving `example.com` over HTTP covers `com.example.sub/*`;
   - the API's `limit` maximum;
@@ -386,6 +456,5 @@ members in between.
   named, and that issuer's RFC 8414 document. "Registration" is the presence of
   `registration_endpoint` (DCR) and `client_id_metadata_document_supported` (CIMD) in that document.
   No server was signed in to.
-- **The name.** `mcporigin.dev` answered 404 at the `.dev` registry's RDAP service on 2026-12-05,
-  meaning it was not registered then. It has not been registered since, as far as this record
-  knows. Neither the domain nor the repository exists yet.
+- **The name.** `mcporigin.dev` was free on 2026-12-05 and was registered for the project the same
+  week. The repository and the site have been public since 2026-12-07.
