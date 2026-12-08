@@ -307,7 +307,8 @@ console-deps: ## Make console/node_modules match the lockfile (share the parent 
 	shared=$(PARENT_CONSOLE)/node_modules
 	# Sharing also needs identical lockfiles (AGENTS.md).
 	shareable() { cmp -s $(CONSOLE)/package-lock.json $(PARENT_CONSOLE)/package-lock.json && $(call tree_matches,"$$shared"); }
-	if [ -L $$nm ] && [ "$$(readlink $$nm)" = "$$shared" ]; then
+	# -ef, not the link's text: a relative link to the parent is the same shared tree.
+	if [ -L $$nm ] && [ $$nm -ef "$$shared" ]; then
 	  if shareable; then echo "$$nm: shared from $(PARENT_CONSOLE)"; exit 0; fi
 	elif $(call tree_matches,$$nm); then
 	  echo "$$nm: matches the lockfile"; exit 0
