@@ -230,7 +230,7 @@ test-agent: ## The Workspace agent suite and the memoryx shard smoke
 # this checks it from outside.
 memoryx-smoke: ## The memoryx shard runner's smoke test
 	@$(call require,$(GO),install Go or point GO= at it)
-	./scripts/memoryx-shard-smoke.sh
+	(cd workspace/agent && ../../scripts/memoryx-shard-smoke.sh)
 
 test-structural: ## The golden / contract / catalog tests AGENTS.md lists before a push
 	@$(call require,$(GO),install Go or point GO= at it)
