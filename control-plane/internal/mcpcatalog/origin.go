@@ -69,6 +69,28 @@ type Verdict struct {
 	ReadAt *time.Time `json:"readAt,omitempty"`
 }
 
+// UnmarshalJSON requires index and url. A missing index would decode as 0 and join the
+// verdict to the Registry's first remote, which may be another one.
+func (v *Verdict) UnmarshalJSON(b []byte) error {
+	type plain Verdict
+	var w struct {
+		plain
+		Index *int `json:"index"`
+	}
+	if err := json.Unmarshal(b, &w); err != nil {
+		return err
+	}
+	if w.Index == nil {
+		return fmt.Errorf("%w: remote without index", ErrMalformed)
+	}
+	if w.URL == "" {
+		return fmt.Errorf("%w: remote %d without url", ErrMalformed, *w.Index)
+	}
+	*v = Verdict(w.plain)
+	v.Index = *w.Index
+	return nil
+}
+
 // OriginEntry is mcporigin's entry for one server: the latest version it judged.
 type OriginEntry struct {
 	Name    string
@@ -237,7 +259,7 @@ func (c *OriginClient) Lookup(ctx context.Context, name string) (OriginInfo, Ori
 	}
 	q := url.Values{}
 	q.Set("name", name)
-	if err := c.f.getJSON(ctx, c.f.endpoint(q, "v0", "lookup"), &w); err != nil {
+	if err := c.f.get(ctx, q, &w, "v0", "lookup"); err != nil {
 		return OriginInfo{}, OriginEntry{}, err
 	}
 	info, err := validInfo(w.Info)
@@ -275,7 +297,7 @@ func (c *OriginClient) ByName(ctx context.Context, name string) (OriginInfo, Ori
 		Info    wireInfo             `json:"info"`
 		Servers map[string]wireEntry `json:"servers"`
 	}
-	if err := c.f.getJSON(ctx, c.f.endpoint(nil, "v0", "by-name", ShardKey(name)+".json"), &w); err != nil {
+	if err := c.f.get(ctx, nil, &w, "v0", "by-name", ShardKey(name)+".json"); err != nil {
 		return OriginInfo{}, OriginEntry{}, err
 	}
 	info, err := validInfo(w.Info)

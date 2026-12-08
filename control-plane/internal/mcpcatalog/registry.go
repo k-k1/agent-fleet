@@ -206,7 +206,7 @@ func (c *RegistryClient) Latest(ctx context.Context, name string) (RegistryServe
 
 func (c *RegistryClient) one(ctx context.Context, name, version string) (RegistryServer, error) {
 	var e registryEntry
-	if err := c.f.getJSON(ctx, c.f.endpoint(nil, "v0", "servers", name, "versions", version), &e); err != nil {
+	if err := c.f.get(ctx, nil, &e, "v0", "servers", name, "versions", version); err != nil {
 		return RegistryServer{}, err
 	}
 	s, err := c.convert(e)
@@ -255,7 +255,7 @@ func (c *RegistryClient) Search(ctx context.Context, query string) (SearchResult
 			q.Set("cursor", cursor)
 		}
 		var p registryPage
-		if err := c.f.getJSON(ctx, c.f.endpoint(q, "v0", "servers"), &p); err != nil {
+		if err := c.f.get(ctx, q, &p, "v0", "servers"); err != nil {
 			return SearchResult{}, err
 		}
 		for _, e := range p.Servers {

@@ -55,6 +55,19 @@ func nameInShard(t *testing.T, shard string, in bool) string {
 	return ""
 }
 
+func TestByNameIndexMissing(t *testing.T) {
+	b := mutateJSON(t, readTestdata(t, "mcporigin/by-name_56.json"), func(m map[string]any) {
+		e := m["servers"].(map[string]any)["com.notion/mcp"].(map[string]any)
+		r := e["_meta"].(map[string]any)["dev.mcporigin/origin"].(map[string]any)["remotes"].([]any)[0].(map[string]any)
+		delete(r, "index")
+	})
+	fs := newFakeServer(t)
+	fs.json("/v0/by-name/56.json", b)
+	if _, _, err := testOrigin(t, fs).ByName(context.Background(), "com.notion/mcp"); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("err = %v, want ErrMalformed", err)
+	}
+}
+
 func TestLookupNotFound(t *testing.T) {
 	fs := newFakeServer(t)
 	if _, _, err := testOrigin(t, fs).Lookup(context.Background(), "com.example/none"); !errors.Is(err, ErrNotFound) {
@@ -102,7 +115,15 @@ func TestLookupValidation(t *testing.T) {
 		},
 		"unconfirmedBy on first-party": func(m map[string]any) { remote(m, 0)["unconfirmedBy"] = "not-read" },
 		"repeated index":               func(m map[string]any) { remote(m, 1)["index"] = 0 },
-		"negative index":               func(m map[string]any) { remote(m, 1)["index"] = -1 },
+		// Index 1 without its index would decode as 0 and take remote 0's place.
+		"index missing": func(m map[string]any) {
+			origin(m)["remotes"] = []any{remote(m, 1)}
+			delete(remote(m, 0), "index")
+		},
+		"index null":     func(m map[string]any) { remote(m, 0)["index"] = nil },
+		"url missing":    func(m map[string]any) { delete(remote(m, 0), "url") },
+		"url empty":      func(m map[string]any) { remote(m, 0)["url"] = "" },
+		"negative index": func(m map[string]any) { remote(m, 1)["index"] = -1 },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {

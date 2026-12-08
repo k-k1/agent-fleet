@@ -2,6 +2,7 @@ package mcpcatalog
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -47,6 +48,22 @@ type ShortlistRemote struct {
 	ListedBy ListedBy `json:"listedBy"`
 }
 
+// UnmarshalJSON decodes the verdict with its own checks, then listedBy. Without it the
+// embedded Verdict's UnmarshalJSON would be promoted and listedBy never read.
+func (r *ShortlistRemote) UnmarshalJSON(b []byte) error {
+	if err := json.Unmarshal(b, &r.Verdict); err != nil {
+		return err
+	}
+	var l struct {
+		ListedBy ListedBy `json:"listedBy"`
+	}
+	if err := json.Unmarshal(b, &l); err != nil {
+		return err
+	}
+	r.ListedBy = l.ListedBy
+	return nil
+}
+
 // ListedBy is an overlay organisation's id, or the prominence the remote's domain met.
 type ListedBy struct {
 	Organisation string             `json:"organisation,omitempty"`
@@ -68,7 +85,7 @@ func (c *OriginClient) Shortlist(ctx context.Context) (Shortlist, error) {
 		Prominence *Prominence       `json:"prominence"`
 		Servers    []ShortlistServer `json:"servers"`
 	}
-	if err := c.f.getJSON(ctx, c.f.endpoint(nil, "v0", "shortlist.json"), &w); err != nil {
+	if err := c.f.get(ctx, nil, &w, "v0", "shortlist.json"); err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return Shortlist{}, fmt.Errorf("%w: %v", ErrShortlistUnavailable, err)
 		}
@@ -84,8 +101,10 @@ func (c *OriginClient) Shortlist(ctx context.Context) (Shortlist, error) {
 	if err := validProminence(*w.Prominence); err != nil {
 		return Shortlist{}, err
 	}
-	if w.Servers == nil {
-		return Shortlist{}, fmt.Errorf("%w: servers missing", ErrMalformed)
+	// An empty list would read as "remove every featured entry". mcporigin publishes no
+	// shortlist when it has nothing usable, so an empty one is malformed, not a list.
+	if len(w.Servers) == 0 {
+		return Shortlist{}, fmt.Errorf("%w: no servers", ErrMalformed)
 	}
 	if err := validShortlistServers(w.Servers); err != nil {
 		return Shortlist{}, err

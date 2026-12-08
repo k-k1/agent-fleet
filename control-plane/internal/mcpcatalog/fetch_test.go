@@ -140,13 +140,39 @@ func TestEndpointEscaping(t *testing.T) {
 		{[]string{"v0", "servers", "@evil.example", "versions", "x"}, "/v0/servers/@evil.example/versions/x"},
 	}
 	for _, c := range cases {
-		u := f.endpoint(nil, c.segments...)
+		u, err := f.endpoint(nil, c.segments...)
+		if err != nil {
+			t.Fatalf("endpoint(%q): %v", c.segments, err)
+		}
 		if got := u.RequestURI(); got != c.want {
 			t.Errorf("endpoint(%q) = %q, want %q", c.segments, got, c.want)
 		}
 		if u.Host != f.base.Host {
 			t.Errorf("endpoint(%q) host %q", c.segments, u.Host)
 		}
+	}
+}
+
+// PathEscape leaves "." and ".." alone; a server or proxy that resolves dot segments would
+// move such a request off the endpoint, so they are refused before anything is sent.
+func TestDotSegmentsRefused(t *testing.T) {
+	fs := newFakeServer(t)
+	rc := testRegistry(t, fs)
+	ctx := context.Background()
+	for _, c := range []struct{ name, version string }{
+		{"..", "1.0.0"}, {".", "1.0.0"}, {"com.notion/mcp", ".."}, {"com.notion/mcp", "."},
+	} {
+		if _, err := rc.Version(ctx, c.name, c.version); err == nil {
+			t.Errorf("Version(%q, %q) accepted", c.name, c.version)
+		}
+	}
+	for _, n := range []string{"..", "."} {
+		if _, err := rc.Latest(ctx, n); err == nil {
+			t.Errorf("Latest(%q) accepted", n)
+		}
+	}
+	if got := fs.requests(); len(got) != 0 {
+		t.Fatalf("requests sent: %q", got)
 	}
 }
 

@@ -72,6 +72,9 @@ func TestShortlistValidation(t *testing.T) {
 		"prominence not tranco": func(m map[string]any) { m["prominence"].(map[string]any)["source"] = "alexa" },
 		"prominence top 0":      func(m map[string]any) { m["prominence"].(map[string]any)["top"] = 0 },
 		"servers missing":       func(m map[string]any) { delete(m, "servers") },
+		"servers empty":         func(m map[string]any) { m["servers"] = []any{} },
+		"index missing":         func(m map[string]any) { delete(remote(m, 0, 1), "index") },
+		"url missing":           func(m map[string]any) { delete(remote(m, 0, 0), "url") },
 		"name listed twice":     func(m map[string]any) { m["servers"] = append(m["servers"].([]any), server(m, 0)) },
 		"name missing":          func(m map[string]any) { delete(server(m, 0), "name") },
 		"version missing":       func(m map[string]any) { delete(server(m, 0), "version") },
@@ -108,6 +111,30 @@ func TestShortlistValidation(t *testing.T) {
 				t.Fatal("a rejected shortlist returned servers")
 			}
 		})
+	}
+}
+
+// A rejected publication leaves the list a caller holds as it was: nothing of it is returned.
+func TestShortlistEmptyKeepsHeldList(t *testing.T) {
+	fs := newFakeServer(t)
+	fs.json("/v0/shortlist.json", readTestdata(t, "mcporigin/shortlist.json"))
+	oc := testOrigin(t, fs)
+	held, err := oc.Shortlist(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs.json("/v0/shortlist.json", mutateJSON(t, readTestdata(t, "mcporigin/shortlist.json"), func(m map[string]any) {
+		m["servers"] = []any{}
+	}))
+	next, err := oc.Shortlist(context.Background())
+	if !errors.Is(err, ErrMalformed) {
+		t.Fatalf("empty shortlist: %v", err)
+	}
+	if err == nil {
+		held = next
+	}
+	if len(held.Servers) != 6 {
+		t.Fatalf("held list has %d servers", len(held.Servers))
 	}
 }
 
