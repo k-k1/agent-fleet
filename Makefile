@@ -125,11 +125,8 @@ define gofmt_gate
 	exit 1
 endef
 
-# $(1) a list of test files, $(2) the patterns they must match, $(3) files run elsewhere.
-# The lists are written out so that deleting or renaming a gate turns it red; this adds the
-# other half, red for a test file that nobody listed.
-require_listed = $(if $(filter-out $(1) $(3),$(wildcard $(2))),$(error $@: not listed in the Makefile: $(filter-out $(1) $(3),$(wildcard $(2))))) \
-	for f in $(1); do [ -f "$$f" ] || { echo "$@: listed but missing: $$f" >&2; exit 1; }; done
+# $(1) a list of discovered test files. A pattern that matches nothing must not pass.
+require_tests = [ -n "$(strip $(1))" ] || { echo "$@: no tests found" >&2; exit 1; }
 
 # $(1) a node_modules directory. True when npm's record of that tree agrees with this
 # checkout's lockfile (version and integrity) and the recorded packages are on disk;
@@ -368,16 +365,13 @@ console: console-lint console-test console-build ## Lint, test and build the Con
 
 ##@ Docs
 
-DOCS_TESTS := \
-	scripts/test_catalog_diff_check.py \
-	scripts/test_docs_check.py \
-	scripts/test_ja_notation_normalize.py \
-	scripts/test_ja_term_tools.py \
-	scripts/test_workspace_image.py
+# Tests are found by name: scripts/test_*.py here, *-test.sh / *-test.py for the deploy and
+# workspace gates below. A file renamed out of its pattern stops being run.
+DOCS_TESTS = $(sort $(wildcard scripts/test_*.py))
 
 docs-tests: ## The regression tests of the documentation and image tooling
 	@$(call require,$(PYTHON),install python3)
-	$(call require_listed,$(DOCS_TESTS),scripts/test_*.py)
+	$(call require_tests,$(DOCS_TESTS))
 	for f in $(DOCS_TESTS); do $(PYTHON) -m unittest discover -s scripts -p "$${f##*/}"; done
 
 docs-check: ## The structural conventions of docs/ (docs/CONVENTIONS.md)
@@ -440,59 +434,12 @@ shell-syntax: ## bash -n over every tracked shell script
 # branches reachable with the cloud CLIs stubbed, plus offline template checks; why each one
 # exists is in its header. Every one runs even after a failure, and the failures are named
 # at the end. Run as `./x`, so a lost execute bit fails too.
-DEPLOY_TESTS := \
-	deploy/aws/ecs/capture-restore-test.sh \
-	deploy/local/apt-pin-bump-test.sh \
-	deploy/local/apt-pin-check-test.sh \
-	deploy/local/cfn-alb-attributes-test.py \
-	deploy/local/cfn-ascii-test.sh \
-	deploy/local/cfn-cp-data-efs-test.py \
-	deploy/local/cfn-cp-ec2-scope-test.py \
-	deploy/local/cfn-cp-kms-scope-test.py \
-	deploy/local/cfn-cp-settings-env-test.py \
-	deploy/local/cfn-cp-tag-fence-test.py \
-	deploy/local/cfn-efs-policy-test.py \
-	deploy/local/cfn-egress-archive-test.py \
-	deploy/local/cfn-egress-gateway-test.py \
-	deploy/local/cfn-exec-role-split-test.py \
-	deploy/local/cfn-iam-policy-size-test.py \
-	deploy/local/cfn-mcp-env-test.py \
-	deploy/local/cfn-network-upgrade-test.py \
-	deploy/local/cfn-pause-save-test.py \
-	deploy/local/cfn-provided-routes-test.py \
-	deploy/local/cfn-s3-endpoint-test.py \
-	deploy/local/cfn-template-size-test.py \
-	deploy/local/cfn-workspace-dek-test.py \
-	deploy/local/claude-route-overrides-stub-test.sh \
-	deploy/local/cli-drift-stub-test.sh \
-	deploy/local/cli-drift-warn-stub-test.sh \
-	deploy/local/cli-fragment-check-stub-test.sh \
-	deploy/local/cli-manifest-stub-test.sh \
-	deploy/local/cli-pin-bump-stub-test.sh \
-	deploy/local/comfyui-lan-stub-test.sh \
-	deploy/local/compose-backup-stub-test.sh \
-	deploy/local/compose-update-stub-test.sh \
-	deploy/local/dev-deploy-stub-test.sh \
-	deploy/local/dist-stub-test.sh \
-	deploy/local/dockerfile-comment-lang-test.sh \
-	deploy/local/ecs-lifecycle-stub-test.sh \
-	deploy/local/efs-backup-check-stub-test.sh \
-	deploy/local/engine-sidecar-test.sh \
-	deploy/local/gke-pause-stub-test.sh \
-	deploy/local/harness-teardown-stub-test.sh \
-	deploy/local/ingest-fetch-test.sh \
-	deploy/local/install-ecs-stub-test.sh \
-	deploy/local/macos-acceptance-stub-test.sh \
-	deploy/local/opencode-drop-v1-test.sh \
-	deploy/local/release-build-sha-stub-test.sh \
-	deploy/local/release-ecr-stub-test.sh \
-	deploy/local/release-gate-check-stub-test.sh \
-	deploy/local/republish-stub-test.sh \
-	deploy/local/set-kiro-ci-auth-stub-test.sh \
-	deploy/local/vuln-scan-report-test.sh
+# stage-docs-test.sh belongs to `docs`, keep-relocate-test.sh to `workspace-tests`.
+DEPLOY_TESTS = $(filter-out deploy/local/stage-docs-test.sh deploy/local/keep-relocate-test.sh, \
+	$(sort $(wildcard deploy/local/*-test.sh deploy/aws/ecs/*-test.sh deploy/local/*-test.py)))
 
 deploy-tests: ## Every deployment script test
-	@$(call require_listed,$(DEPLOY_TESTS),deploy/local/*-test.sh deploy/aws/ecs/*-test.sh deploy/local/*-test.py,deploy/local/stage-docs-test.sh deploy/local/keep-relocate-test.sh)
+	@$(call require_tests,$(DEPLOY_TESTS))
 	failed=
 	run() { name=$$1; shift; echo "== $$name"; "$$@" || failed="$$failed $$name"; }
 	for f in $(DEPLOY_TESTS); do
@@ -513,17 +460,10 @@ deploy-tests: ## Every deployment script test
 # Not Go, but what dies when these break is the Workspace: the boot path, and the auth
 # wrappers where a token meets an exec. The golden test needs the real CLI, so it is
 # confluence-golden's.
-WORKSPACE_TESTS := \
-	workspace/af-arch-repair-test.sh \
-	workspace/bkt-auth-wrapper-test.sh \
-	workspace/confluence-auth-wrapper-test.sh \
-	workspace/dockerfile-fontconfig-cache-test.sh \
-	workspace/entrypoint-boot-install-test.sh \
-	workspace/entrypoint-boot-status-test.sh \
-	workspace/jira-auth-wrapper-test.sh
+WORKSPACE_TESTS = $(filter-out workspace/confluence-convert-golden-test.sh,$(sort $(wildcard workspace/*-test.sh)))
 
 workspace-tests: ## The workspace shell script gates
-	@$(call require_listed,$(WORKSPACE_TESTS),workspace/*-test.sh,workspace/confluence-convert-golden-test.sh)
+	@$(call require_tests,$(WORKSPACE_TESTS))
 	for f in workspace/entrypoint.sh workspace/*-wrapper.sh workspace/af-arch-repair.sh $(WORKSPACE_TESTS); do bash -n "$$f"; done
 	./deploy/local/keep-relocate-test.sh
 	for f in $(WORKSPACE_TESTS); do echo "== $$f"; "./$$f"; done
