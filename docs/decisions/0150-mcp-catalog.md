@@ -113,19 +113,21 @@ fills in an ordinary user or tenant definition (ADR 0031), as the Workspace pres
 Nothing downstream of af's registry knows the catalog exists.
 
 The Control Plane does **not** copy the Registry. The Registry holds about 61,000 servers, and
-nearly half of the first-party ones are small services nobody searches for (decision 2). A member
+most first-party entries are outside the hundred or so on the shortlist (decisions 2 and 3). A member
 needs two things: the services they already mean, offered first, and a search for the rest.
 
 - **Featured.** The entries offered before any search are the tenant's featured list, taken in
-  from mcporigin's shortlist (decision 4).
+  from mcporigin's shortlist (decision 4). They show the verdict the tenant accepted with the list,
+  marked as such with its dates; a newer verdict from the lookup may be shown beside it.
 - **Search.** A Console search is passed to the Registry's `GET /v0/servers?search=…&version=latest`
   by the Control Plane, and the results are cached for five minutes. Only remotes of
   `type: streamable-http` are shown; old HTTP+SSE remotes are dropped. A cached result is for
   display only and never authorizes an add.
-- **Verdicts.** For the entries on screen, mcporigin's lookup (`/v0/lookup?name=`, or the static
-  `/v0/by-name/<shard>.json`) is fetched and joined by name, version and remote index. Its verdict
-  is the badge (decision 2). When it cannot be reached, or holds nothing for that version, the
-  entry shows "not judged" and the catalog still works.
+- **Verdicts.** For search results, mcporigin's lookup (`/v0/lookup?name=`, or the static
+  `/v0/by-name/<shard>.json`; `{info, servers: [{server, _meta}]}`, the latest version only) is
+  fetched and joined by name, version and remote index. Its verdict is the badge (decision 2).
+  When it cannot be reached, or holds nothing for that version (an older version included), the
+  entry is **Not judged** and the catalog still works.
 - **Source.** The official Registry by default. A deployment may replace it, and a tenant may add
   its own subregistry speaking the same API (decision 7). mcporigin judges the official
   Registry's entries, so its verdicts are joined to those alone: an entry from any other source
@@ -139,9 +141,16 @@ needs two things: the services they already mean, offered first, and a search fo
 - **Adding re-checks.** Before a definition is stored, the Control Plane reads the exact version
   from the Registry again, fetches mcporigin's verdict for it again, and the Agent probes the
   remote. The tenant policy (decision 6) is applied to that verdict and to the probe's result
-  (decision 5), never to what the list showed. If the result no longer satisfies the policy, the
-  add is refused. When the Registry cannot be read for that exact version, the add is refused and
-  the Console says the Registry is unavailable.
+  (decision 5), never to what the list showed, featured entries included: the admin's review of the
+  featured list decides what is offered, not what may be added.
+  - The Registry's fresh status is checked on its own. A version that is `deleted` or missing is
+    refused for everyone, whatever the verdict says. One that is `deprecated`, or has a status the
+    Registry did not use before or none, is never accepted as Official or Publisher's own domain.
+  - A verdict that is unavailable, or that contradicts the fresh status (a `first-party` verdict for
+    a version the Registry no longer lists as `active`), counts as Not judged. The verdict's
+    publication time (`info.generatedAt`) is recorded with the definition.
+  - When the Registry cannot be read for that exact version, the add is refused and the Console
+    says the Registry is unavailable.
 - **Definitions made from the catalog** are the only Registry data the Control Plane keeps. Once a
   day it reads `GET /v0/servers/{name}/versions/{version}` for each `catalog_ref` (decision 5), and
   `versions/latest` to notice a newer version. A failed read is retried with backoff a bounded
@@ -186,10 +195,12 @@ The badge maps mcporigin's tier:
   small services "official" would hide the 64 a member means. So the word is kept for an
   organisation the overlay lists with evidence. mcporigin itself never says "official" towards the
   world (decision 3); af does, as its own claim to its members, on mcporigin's evidence.
-- A `deprecated` or `deleted` version is never `first-party` in mcporigin: it lands in
-  `unconfirmed` (`status-not-active`) or `warning`.
-- Every badge says that mcporigin judged it, and when (`readAt`, or the feed's `generatedAt` for a
-  remote never read), and links to the remote's page on mcporigin, which shows each fact.
+- A version that is not `active` is never `first-party` in mcporigin. A `deleted` one is `warning`;
+  a `deprecated` one is `warning`, `third-party` or `unconfirmed` by the usual order.
+- A badge from mcporigin shows two times, never one for the other: when the verdict was published
+  (`info.generatedAt`) and when the remote was read (`readAt`, or "not read" when absent). It links
+  to the server's page on mcporigin (`https://mcporigin.dev/server/?name=<name>`), which shows each
+  fact. Not judged and Tenant approved are af's own labels, with no verdict and no such page.
 - Applied to the measured rows (mcporigin, 2026-12-08): Notion, Linear, Atlassian, Figma, Stripe,
   Vercel and GitHub are **Official**; GitHub only through its organisation, since its namespace is
   a GitHub account and its host is `githubcopilot.com`. `com.insightfulpipe/notion` and
@@ -237,22 +248,37 @@ those files. It publishes:
 The featured list is not shipped with af's release. Each tenant takes in mcporigin's shortlist, so
 it follows mcporigin without waiting for a release, and an admin sees what changes.
 
-- **Fetched daily.** The Control Plane fetches `/v0/shortlist.json` once a day under the guard of
-  decision 1. It computes what changed against the tenant's current list: servers added and
-  removed, and remotes whose verdict changed.
-- **Applied after review, by default.** Tenant admins are shown the changes and apply them. A
-  tenant may set it to apply automatically instead. The first list is taken in when an admin asks
-  for it; until then a tenant has no featured entries, and search still works.
-- **Kept per tenant.** The tenant's list holds, per entry, the name, version and remote index,
-  mcporigin's verdict, the shortlist's `generatedAt` and the Tranco list it names. The Console
-  shows when the list was taken in. The URL is read from the Registry, not taken from the
-  shortlist, which publishes it redacted.
+- **Fetched daily and validated.** The Control Plane fetches `/v0/shortlist.json` once a day under
+  the guard of decision 1. Before anything is staged it checks `info.schemaVersion`, that
+  `info.source` is the official Registry, that `info.generatedAt` is newer than the list the tenant
+  holds, that each name, version and remote index is unique, and that every tier and `relativeTo`
+  is one SPEC defines. A malformed or older publication is rejected. A failed fetch, or a
+  shortlist that is absent (mcporigin publishes none when it has no usable prominence list), is
+  "unavailable", never an empty list.
+- **The change set is per remote.** Remotes are identified by name and remote index. The change set
+  shows remotes added and removed, and for the others any change of version, host, tier,
+  `relativeTo` or position in the order.
+- **Applied after review, by default.** Tenant admins see the change set and apply it. Approval is
+  bound to that publication and to the list it was computed against; applying it replaces the list
+  in one step. If the tenant's list changed in between, the change set is computed again. A tenant
+  may set it to apply automatically instead, which applies the same validated publication. The
+  first list is taken in when an admin asks for it; until then a tenant has no featured entries,
+  and search still works. A failure leaves both the applied list and a pending change set as they
+  were.
+- **Kept per tenant.** Per remote: the name, version and remote index, and mcporigin's evidence for
+  the badge (`tier`, `relativeTo` with its name or domain, `unconfirmedBy`, the issuer's host and
+  `readAt`, which may be absent). Per list: `info.generatedAt`, `prominence.list`, and when the
+  tenant applied it. The Console keeps the three times apart: when the remote was read, when the
+  verdict was published, and when the tenant took it in. Facts beyond these are on mcporigin's
+  page; when it cannot be reached, the Console says so. The URL is read from the Registry, not
+  taken from the shortlist, which publishes it redacted.
 - **Shown from the exact version.** For each entry the Control Plane reads the exact version from
   the Registry and the remote at that index. An entry whose version is gone, `deleted` or whose
   remote at that index is not `streamable-http` is left out, and one whose read fails is shown as
   unavailable. It never falls forward to another version or index; a newer version arrives with a
   later shortlist.
-- **When mcporigin cannot be reached**, the last list taken in stays, with its date.
+- **When mcporigin cannot be reached**, the last list taken in stays, with its dates, and the
+  Console shows when the last fetch failed and why.
 
 ### 5. The token's destination is checked by af, at adding and at each sign-in
 
@@ -264,8 +290,14 @@ signs in.
   When mcporigin observed an issuer and the probe's issuer is on another host (compared in lower
   case and ASCII form; the published issuer is redacted, so only hosts are compared), the entry is
   **Warning** ("the token issuer differs from the one mcporigin observed on <date>"), whatever the
-  verdict. A missing observation, or one without an issuer, is no mismatch. The full issuer the
-  probe found is recorded in `catalog_ref`.
+  verdict. The full issuer the probe found is recorded in `catalog_ref`.
+- **When there is nothing to compare with** (no observation, an observation without an issuer, or
+  an entry from another registry), the Console says "issuer not compared with mcporigin" next to
+  the badge, and never implies that the host was checked.
+- **A failed or inconclusive probe** records no issuer, and the add waits until a probe succeeds.
+  `catalog_ref` records "no OAuth" only when the remote answered 2xx without a token and published
+  no PRM. If such a remote later asks for a token, that sign-in is an issuer change like any
+  other and stops for confirmation.
 - **At each sign-in** to a definition with a `catalog_ref`, the probe reports the selected issuer.
   If it differs from the recorded one, the sign-in stops before the browser is sent anywhere. The
   Console shows the new issuer with mcporigin's current verdict and asks the member to confirm
@@ -300,7 +332,8 @@ A tenant may add a registry URL that speaks the same API, such as an internal su
   entries are **Not judged**.
 - The admin may mark the registry "tenant-curated". Its entries then show a **Tenant approved**
   badge naming the registry. That badge is never called "official".
-- The token check of decision 5 applies to them as to any other entry.
+- The token check of decision 5 applies at each sign-in as to any other entry. At adding there is
+  no observation to compare with, and the Console says so (decision 5).
 - A tenant registry is fetched by the Control Plane with the same guard as the Registry. It is
   admin-only, and only remote entries are read (ADR 0031 decision 2).
 
@@ -389,8 +422,8 @@ are shown before a search is answered by decision 1: they are not.
   1. mcporigin's schema, overlay and daily readings (done: https://mcporigin.dev);
   2. the Registry and mcporigin clients and the badge mapping, with the measured rows above as
      table tests on recorded responses;
-  3. the member catalog, the add flow and the sign-in check;
-  4. the tenant's featured list, distribution and policy;
+  3. the member catalog, the add flow, the tenant policy that gates it, and the sign-in check;
+  4. the tenant's featured list and distribution;
   5. tenant registries.
 
 ## Notes
