@@ -202,6 +202,7 @@ function mergePR(e: Entry): BoardPR {
   // conflict. A green or "unknown" row keeps it, because the inbox is re-read more often than the
   // Agent rewrites unchanged facts and retiring on agreement moves a ready card back and forth
   // (decision 1). The row has no review decision, so it can only take ready away, never give it.
+  // Nothing is stored: once the inbox replaces the disagreeing row, it no longer retires ready.
   const retired =
     !!verdict &&
     e.rows.some(

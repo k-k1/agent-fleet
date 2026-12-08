@@ -365,6 +365,26 @@ describe("boardCards: one PR, one entry", () => {
     const rows = [prRow(PR, { checks: ci("failure") }, 11), prRow(PR, { checks: ci("success") }, 12)];
     expect(only([s], rows).ready).toBe(false);
   });
+  it("brings ready back once the inbox replaces the disagreeing row with an agreeing one", () => {
+    // The cache replaces a query's rows on every read, and the board stores nothing (decision 3).
+    const s = sess("s1", [prLink(PR, {}, { ready: true }, 10)]);
+    expect(only([s], [prRow(PR, { checks: ci("failure") }, 11)]).ready).toBe(false);
+    expect(only([s], [prRow(PR, { checks: ci("success") }, 12)]).ready).toBe(true);
+  });
+  it.each([
+    ["failing CI", { checks: ci("failure") }, "checksAt"],
+    ["a conflict", { mergeable: "conflict" }, "mergeableAt"],
+  ] as const)("times %s by its own observation, not the row's", (_, over, field) => {
+    const s = sess("s1", [prLink(PR, {}, { ready: true }, 10)]);
+    // The row was fetched after the verdict, but the fact itself is older or the same instant.
+    expect(only([s], [prRow(PR, { ...over, [field]: at(9) }, 11)]).ready).toBe(true);
+    expect(only([s], [prRow(PR, { ...over, [field]: at(10) }, 11)]).ready).toBe(true);
+    // A fact observed after the verdict on a row fetched before it still counts.
+    expect(only([s], [prRow(PR, { ...over, [field]: at(11), observedAt: at(9), fetchedAt: at(9) }, 9)]).ready).toBe(false);
+    // With no time of its own, the fact takes the row's fetch time.
+    expect(only([s], [prRow(PR, { ...over, [field]: undefined, fetchedAt: at(11) }, 9)]).ready).toBe(false);
+    expect(only([s], [prRow(PR, { ...over, [field]: undefined, fetchedAt: at(9) }, 11)]).ready).toBe(true);
+  });
   it("keeps the PR's own CI and conflict facts from the newest observation either way", () => {
     const s = sess("s1", [prLink(PR, {}, { ready: true, checks: "success" }, 10)]);
     const pr = only([s], [prRow(PR, { checks: ci("failure"), mergeable: "conflict" }, 11)]);

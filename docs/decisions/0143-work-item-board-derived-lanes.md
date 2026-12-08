@@ -8,7 +8,7 @@ English | [日本語](0143-work-item-board-derived-lanes.ja.md)
   fleet was queried, and the cost figures in decision 5 are bounds read from code. Decision 1 was
   changed on 2026-12-08 (#6058, the owner's option (b)): a newer inbox row retires a link's `ready`
   only when it disagrees.
-- Follow-ups: #5062 (link kind).
+- Follow-ups: #5062 (link kind), #6078 (a change the inbox row does not show).
 - Related: [0061](0061-work-item-inbox.md) (decisions 1, 2, 6, 8, 9, 15, and the 2026-10-25 note on
   the human-gated merge) / [0078](0078-sessions-overview-pane.md) (decisions 1, 5, 11) /
   [0096](0096-fleet-session-graph.md) / [0073](0073-session-spawned-sessions.md) /
@@ -95,9 +95,10 @@ has to be added so that the sources say enough.
   Agent) is taken from that source, never defaulted. The same PR is never counted as two open PRs.
   A derived verdict does not outlive the facts it was built from: a link's `ready` is retired by a
   newer inbox observation that disagrees with it, that is CI `failure` or `pending`, or a `conflict`.
-  It stays retired, even if a still newer row is green, until a newer Agent observation supplies a
-  fresh verdict, because the inbox row has no review decision and the Console must not recompute
-  `ready`. A newer row that agrees (CI `success`, mergeable `clean`) or says nothing (no checks,
+  It stays retired while the inbox holds that row, even if another, newer row is green, until a newer
+  Agent observation supplies a fresh verdict, because the inbox row has no review decision and the
+  Console must not recompute `ready`. The board stores nothing (decision 3), so once the next read of
+  the same query replaces the disagreeing row with an agreeing one, the old verdict counts again. A newer row that agrees (CI `success`, mergeable `clean`) or says nothing (no checks,
   mergeable `unknown`) keeps it: the inbox is re-read every 5 minutes (`workItemsRefreshEvery`) and
   the Agent rewrites unchanged facts only every 10 (`PRFactsRefresh`), so retiring on agreement would
   move a ready card out of Ready to merge and back with nothing changed. A row can only take `ready`
@@ -322,8 +323,10 @@ All six were the owner's and are answered (#5051, 2026-11-30), each as recommend
   today; #5062 records the kind.
 - **Ready to merge can outlast a change the inbox row cannot see.** A row has no review decision and
   no head commit, so a review that asks for changes, or a new head whose CI is already green when the
-  row is read, keeps the old verdict until the Agent next reads the PR (decision 1). Retiring on every
-  newer row instead dropped a ready card out of the lane with nothing changed (#6058).
+  row is read, keeps the old verdict until the Agent next reads the PR (decision 1). So does a failing
+  or pending row that the next read of the same query replaces with a green one before the Agent reads
+  the PR. Retiring on every newer row instead dropped a ready card out of the lane with nothing
+  changed (#6058).
 - **Not measured.** Every claim about cost and staleness above is read from code.
 
 ## Alternatives set aside
