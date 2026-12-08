@@ -185,6 +185,28 @@ describe("the project filter", () => {
     expect(of("host:github.example.com/acme/web").lanes.flatMap((l) => l.entries.map((e) => e.card.id))).toEqual(["session:own"]);
   });
 
+  it("tells apart two paths on another server that differ only in case", () => {
+    const copy = (name: string, remotePath: string) => ({ name, provider: "git.example.com", remote: "git.example.com", remotePath });
+    const own = [copy("a", "Team/App"), copy("b", "Team/app")];
+    const two = [sess("upper", [], { repo: "a" }), sess("lower", [], { repo: "b" })];
+    const of = (project?: string) => laneBoard(two, [], { ...all, repos: own, project });
+    expect(of().projects).toHaveLength(2);
+    expect(of("host:git.example.com/Team/App").lanes[0].entries.map((e) => e.card.id)).toEqual(["session:upper"]);
+    expect(of("host:git.example.com/Team/app").lanes[0].entries.map((e) => e.card.id)).toEqual(["session:lower"]);
+  });
+
+  it("restores a long repository id as the same project", () => {
+    const host = `git.${"h".repeat(40)}.example.com`;
+    const remotePath = Array.from({ length: 20 }, (_, i) => `group-${i}-${"p".repeat(10)}`).join("/");
+    const deep = [{ name: "deep", provider: host, remote: host, remotePath }];
+    const s = [sess("d", [], { repo: "deep" })];
+    const [{ id }] = laneBoard(s, [], { ...all, repos: deep }).projects;
+    expect(id.length).toBeGreaterThan(300);
+    const stored = validateStoredContent({ kind: "sessions", showStopped: false, byLane: true, laneProject: id });
+    expect(stored).toMatchObject({ laneProject: id });
+    expect(laneBoard(s, [], { ...all, repos: deep, project: id }).lanes).toHaveLength(1);
+  });
+
   it("tells apart two local folders that differ only in case", () => {
     const folders = [{ name: "App" }, { name: "app" }];
     const two = [sess("upper", [], { repo: "App" }), sess("lower", [], { repo: "app" })];
@@ -306,7 +328,7 @@ describe("the stored pane", () => {
     expect(
       validateStoredContent({ kind: "sessions", showStopped: false, foldedLanes: [1, "Bad Name", "done", "done"], allTodo: "yes", laneProject: 7 }),
     ).toEqual({ kind: "sessions", showStopped: false, foldedLanes: ["done"] });
-    expect(validateStoredContent({ kind: "sessions", showStopped: false, laneProject: "x".repeat(301) })).toEqual({
+    expect(validateStoredContent({ kind: "sessions", showStopped: false, laneProject: "x".repeat(4097) })).toEqual({
       kind: "sessions",
       showStopped: false,
     });

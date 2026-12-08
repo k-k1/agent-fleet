@@ -178,7 +178,8 @@ function contentFromFlat(p: any): PaneContent {
         ...(p.byLane === true ? { byLane: true } : {}),
         ...(foldedLanes.length ? { foldedLanes } : {}),
         ...(p.allTodo === true ? { allTodo: true } : {}),
-        ...(laneProject && laneProject.length <= 300 ? { laneProject } : {}),
+        // Wide enough for any host name and repository path; it only bounds a corrupted entry.
+        ...(laneProject && laneProject.length <= 4096 ? { laneProject } : {}),
       };
     }
     case "home":

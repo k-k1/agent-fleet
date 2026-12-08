@@ -55,8 +55,9 @@ export interface LaneProject {
 /** The label of a stored choice that no card answers to any more. */
 export const projectLabel = (id: string): string => id.slice(id.indexOf(":") + 1);
 
-// Repository and Jira names ignore case; folders do not.
-const projectKey = (id: string): string => (id.startsWith("local:") ? id : id.toLowerCase());
+// GitHub, Bitbucket Cloud and Jira names ignore case. A folder does not, and neither may a path on
+// another server (the grid keeps two such repositories apart too).
+const projectKey = (id: string): string => (/^(github|bitbucket|jira):/i.test(id) ? id.toLowerCase() : id);
 
 export const sameProject = (a: string, b: string): boolean => projectKey(a) === projectKey(b);
 
