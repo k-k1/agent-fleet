@@ -383,7 +383,7 @@ RUN set -eux; \
 # The real binary goes to /usr/local/libexec/bkt and /usr/local/bin/bkt is the transparent-auth
 # wrapper (bkt-auth-wrapper.sh, COPY'd with the other wrappers below). The tarball must match the
 # release's own checksums.txt, or the build fails. Bump BKT_VERSION to upgrade (docs/build/08 §8.3).
-ARG BKT_VERSION=0.42.1
+ARG BKT_VERSION=0.42.2
 RUN set -eux; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in amd64) bktarch=x86_64 ;; arm64) bktarch=arm64 ;; *) echo "unsupported arch: $arch" >&2; exit 1 ;; esac; \
@@ -620,9 +620,9 @@ RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
 # `app.disableAutoupdates` in ~/.kiro/settings/cli.json, so it is held at runtime (the
 # entrypoint re-pins it on every start, plus the per-kind ensureSettings). Unlike copilot's
 # COPILOT_AUTO_UPDATE, a build ENV cannot stop it.
-ARG KIRO_VERSION=3.8.2
-ARG KIRO_SHA256_X64=dc3777edc1b4f6a8dfcaf3ad14bfc8ac5dea92d899a8561b8cf410954e7cc0ad
-ARG KIRO_SHA256_ARM64=29649dc29eaed38248d974d180682a1b41b96b64fc2b09ba365bdd23a9cdaa67
+ARG KIRO_VERSION=3.10.0
+ARG KIRO_SHA256_X64=7b61b4467ae578a2211cdedc3a780bb710867dcec6c456ce7fd46fe703c9d0fe
+ARG KIRO_SHA256_ARM64=f2f677c57253b20528d3d55b836fa7cc21a7434b352afb9eb2e5368f399b2fdb
 # Muse Code (kind="muse", ADR 0095 decision 8). Proprietary, so it is not in the distributed
 # image (BAKE_AGENT_CLIS=0 by default; the reasons are under "Distribution knobs" above and in
 # NOTICE). The default path is the per-user on-demand install (workspace-agent install-muse),

@@ -38,7 +38,7 @@ source_of_truth: "workspace/Dockerfile と scripts/workspace-image/ の TSV フ�
 | ツール | 用途 | バージョン | ライセンス |
 |---|---|---|---|
 | [GitHub CLI (`gh`)](https://github.com/cli/cli) | Git ホスティング接続による GitHub のコマンドライン操作 | `2.106.1` | [MIT](https://github.com/cli/cli/blob/v2.106.1/LICENSE) |
-| [Bitbucket CLI (`bkt`)](https://github.com/avivsinai/bitbucket-cli) | Git ホスティング接続による Bitbucket のプルリクエストとパイプラインの操作 | `0.42.1` | [MIT](https://github.com/avivsinai/bitbucket-cli/blob/v0.42.1/LICENSE) |
+| [Bitbucket CLI (`bkt`)](https://github.com/avivsinai/bitbucket-cli) | Git ホスティング接続による Bitbucket のプルリクエストとパイプラインの操作 | `0.42.2` | [MIT](https://github.com/avivsinai/bitbucket-cli/blob/v0.42.2/LICENSE) |
 | [Jira CLI (`jira`)](https://github.com/ankitpokhrel/jira-cli) | 課題管理の接続による Jira の課題操作 | `1.7.0` | [MIT](https://github.com/ankitpokhrel/jira-cli/blob/v1.7.0/LICENSE) |
 | [Confluence CLI (`confluence`)](https://github.com/pchuri/confluence-cli) | Jira と同じ Atlassian 接続による Confluence ページの操作 | `2.31.4` | [MIT](https://github.com/pchuri/confluence-cli/blob/v2.31.4/LICENSE) |
 | [Apache Subversion (`svn`)](https://subversion.apache.org/) | 接続の認証情報による Subversion リポジトリへのアクセス | Debian 13 (trixie) のパッケージ | [Apache-2.0](https://github.com/apache/subversion/blob/trunk/LICENSE) |
@@ -56,7 +56,7 @@ source_of_truth: "workspace/Dockerfile と scripts/workspace-image/ の TSV フ�
 | [GitHub Copilot CLI (`copilot`)](https://github.com/github/copilot-cli) | GitHub のコーディングエージェント | `1.0.123` | [提供元の規約](https://github.com/github/copilot-cli/blob/v1.0.123/LICENSE.md) |
 | [Antigravity CLI (`agy`)](https://antigravity.google/) | Google のコーディングエージェント | `1.5.27` | [提供元の規約](https://antigravity.google/terms) |
 | [Cursor CLI (`cursor-agent`)](https://cursor.com/) | Cursor のコーディングエージェント | `2026.12.04-3564be9` | [提供元の規約](https://cursor.com/terms-of-service) |
-| [Kiro CLI (`kiro-cli`)](https://kiro.dev/cli/) | AWS の Kiro のコーディングエージェント | `3.8.2` | [提供元の規約](https://kiro.dev/license/) |
+| [Kiro CLI (`kiro-cli`)](https://kiro.dev/cli/) | AWS の Kiro のコーディングエージェント | `3.10.0` | [提供元の規約](https://kiro.dev/license/) |
 | [Muse Code (`muse`)](https://dev.meta.ai/) | Meta のコーディングエージェント | `1.4.28-R10562.1` | [提供元の規約](https://dev.meta.ai/legal) |
 
 ## ユーティリティ
