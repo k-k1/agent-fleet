@@ -3283,4 +3283,4 @@ generated types". Ten additions (new optional properties and the types `ReleaseC
 branches on those two enums and never reads the roster field (`git grep` outside `types_gen.go`
 finds nothing), so regenerating is the whole fix. Measured with `AF_MUSE_BIN` on the new binary.
 The manifest's `fingerprint` comes from the release manifest, since the export omits it.
-The pin bump is cli-pin-bump's.
+The Dockerfile pin moves in the same change: the PR-time drift job tests the pinned binary against the bundle, so a bundle ahead of the pin goes red.

@@ -2981,4 +2981,4 @@ break と報告されたのが 3 件: `PluginSource` に `"package"`、`SandboxU
 `SessionResumeResult.prunedSubagents` の参照先が `ResumedPrunedSubagent` に変わった。クライアントはこの 2 つの enum で
 分岐せず、roster のフィールドも読まない（`types_gen.go` 以外の `git grep` が 0 件）ので、再生成で足りる。
 新しいバイナリを `AF_MUSE_BIN` に指定して実測した。manifest の `fingerprint` は export に含まれないため、リリース manifest の値を使った。
-Pin の更新は cli-pin-bump の仕事。
+Dockerfile の pin も同じ変更で上げる: PR 時の drift ジョブは pin のバイナリをバンドルと突き合わせるので、バンドルが pin より先に進むと赤くなる。
