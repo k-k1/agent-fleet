@@ -14,6 +14,11 @@
 #
 # A target that lacks a toolchain fails and names it. The one exception is the git hook
 # behind `pre-commit`, which warns and passes without gitleaks.
+#
+# Keep recipes short. Once a recipe needs loops, state or non-trivial quoting, move that
+# logic into a script under scripts/ and have the target call it: make's `$$` escaping and
+# .ONESHELL are easy to get wrong, and a script can be shellchecked and tested on its own.
+# deploy-tests, workspace-tests, shell-syntax and console-deps are the first candidates.
 
 # Make 3.81 (the one macOS ships) ignores .SHELLFLAGS and .ONESHELL, so a failure inside a
 # recipe's loop would be swallowed.
