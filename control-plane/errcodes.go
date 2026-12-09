@@ -272,4 +272,12 @@ const (
 	errCodeRoutePolicyExceedsCeiling        = "route_policy_exceeds_ceiling"
 	errCodeRoutePolicyEndpointNotApprovable = "route_policy_endpoint_not_approvable"
 	errCodeRoutePolicyStale                 = "route_policy_stale"
+
+	// The MCP catalog (ADR 0150). internal/mcpcatalogsrv emits the same literals; declared
+	// here for the same reason as the route policy codes above.
+	errCodeMCPCatalogOff                 = "mcp_catalog_off"
+	errCodeMCPCatalogQueryInvalid        = "mcp_catalog_query_invalid"
+	errCodeMCPCatalogBusy                = "mcp_catalog_busy"
+	errCodeMCPCatalogRegistryUnavailable = "mcp_catalog_registry_unavailable"
+	errCodeMCPCatalogPolicyInvalid       = "mcp_catalog_policy_invalid"
 )

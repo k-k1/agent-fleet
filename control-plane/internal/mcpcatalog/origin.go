@@ -67,7 +67,55 @@ type Verdict struct {
 	Auth          Auth        `json:"auth"`
 	// ReadAt is when the remote was read; nil when it has not been.
 	ReadAt *time.Time `json:"readAt,omitempty"`
+	// Facts are the values the tier was computed from (mcporigin SPEC, A remote). The Console
+	// names a Warning's and a Third party's reason from them (ADR 0150 decision 2).
+	Facts Facts `json:"facts"`
+	// Reasons is mcporigin's text for people on why the tier is not first-party. Not a stable
+	// interface: shown as written, never parsed.
+	Reasons []string `json:"reasons,omitempty"`
 }
+
+// Facts are the facts of a verdict that name a reason a member is shown: N, H, R, O and S
+// only as far as a Warning or Third party needs them. Others are not read.
+type Facts struct {
+	Host       Fact `json:"host"`
+	Issuer     Fact `json:"issuer"`
+	BrandClaim Fact `json:"brandClaim"`
+	Lookalike  Fact `json:"lookalike"`
+	Status     Fact `json:"status"`
+}
+
+// FactResult is a fact's outcome.
+type FactResult string
+
+const (
+	FactPass    FactResult = "pass"
+	FactFail    FactResult = "fail"
+	FactUnknown FactResult = "unknown"
+	FactNA      FactResult = "n/a"
+)
+
+// Fact is one fact's result and the values it was computed from. Which values are present
+// depends on the fact and its result (mcporigin SPEC, the fact table).
+type Fact struct {
+	Result FactResult `json:"result"`
+	// Match is how a fact failed or passed: for C term, websiteUrl or integrator; for L idn,
+	// confusable, editDistance or brandTerm; for R sameDomain, organisation or identityProvider.
+	Match        string `json:"match,omitempty"`
+	Organisation string `json:"organisation,omitempty"`
+	Term         string `json:"term,omitempty"`
+	Integrator   string `json:"integrator,omitempty"`
+	// Domain is L's imitating domain.
+	Domain        string `json:"domain,omitempty"`
+	Host          string `json:"host,omitempty"`
+	HostDomain    string `json:"hostDomain,omitempty"`
+	IssuerDomain  string `json:"issuerDomain,omitempty"`
+	WebsiteDomain string `json:"websiteDomain,omitempty"`
+	Status        string `json:"status,omitempty"`
+}
+
+// Failed reports a fact that failed.
+func (f Fact) Failed() bool { return f.Result == FactFail }
 
 // UnmarshalJSON requires index and url. A missing index would decode as 0 and join the
 // verdict to the Registry's first remote, which may be another one.

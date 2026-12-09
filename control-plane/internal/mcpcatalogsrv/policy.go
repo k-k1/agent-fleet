@@ -55,19 +55,19 @@ func (a api) putPolicy(w http.ResponseWriter, r *http.Request) {
 		writeAPIErr(w, &APIError{http.StatusBadRequest, codePolicyInvalid, "policy must be one of " + strings.Join(levels, ", ")})
 		return
 	}
-	before, _, err := a.policy(r.Context(), t.ID)
+	// The store writes the audit row in the transaction that changes the policy, from the value
+	// that transaction replaced: no change stands without its row.
+	_, err := a.cp.Store().PutTenantMCPCatalogPolicy(r.Context(), t.ID, body.Policy, func(before string) store.AuditLog {
+		from, _ := mcpcatalog.PolicyOf(before)
+		return store.AuditLog{
+			ID: store.NewID(), TenantID: t.ID, ActorKind: "user", ActorID: ident.ID,
+			Action: "tenant.mcp_catalog_policy", Target: t.Slug,
+			Detail: "from=" + string(from) + " to=" + body.Policy, At: store.NowTS(),
+		}
+	})
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
-	if err := a.cp.Store().SetTenantMCPCatalogPolicy(r.Context(), t.ID, body.Policy); err != nil {
-		writeAPIErr(w, internalErr(err))
-		return
-	}
-	_ = a.cp.Store().InsertAudit(r.Context(), store.AuditLog{
-		ID: store.NewID(), TenantID: t.ID, ActorKind: "user", ActorID: ident.ID,
-		Action: "tenant.mcp_catalog_policy", Target: t.Slug,
-		Detail: "from=" + string(before) + " to=" + body.Policy, At: store.NowTS(),
-	})
 	writeJSON(w, http.StatusOK, policyWire{Tenant: t.Slug, Policy: body.Policy, Served: a.cat != nil})
 }

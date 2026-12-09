@@ -11,6 +11,7 @@ package mcpcatalogsrv
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -69,16 +70,25 @@ type errorDetail struct {
 	Message string `json:"message"`
 }
 
-// decodeBody reads one JSON object with no unknown fields and nothing after it.
+// maxBodyBytes caps a request body. The only body here is {"policy": …}.
+const maxBodyBytes = 1 << 16
+
+// decodeBody reads one JSON object with no unknown fields and nothing after it. The second
+// Decode must reach io.EOF: dec.More() alone reports false before a stray "]" or "}", which
+// would let a body with trailing garbage through. MaxBytesReader makes an oversized body an
+// error instead of a silent cut that could end on a valid object.
 func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
-	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<16))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil || dec.More() {
-		msg := "invalid body: more than one JSON value"
-		if err != nil {
-			msg = "invalid body: " + err.Error()
+	err := dec.Decode(v)
+	if err == nil {
+		var extra json.RawMessage
+		if e := dec.Decode(&extra); !errors.Is(e, io.EOF) {
+			err = errors.New("more than one JSON value")
 		}
-		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", msg})
+	}
+	if err != nil {
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "invalid body: " + err.Error()})
 		return false
 	}
 	return true

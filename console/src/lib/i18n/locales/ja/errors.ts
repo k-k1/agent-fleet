@@ -561,4 +561,9 @@ export const errors = {
   "err.memo_queue_repo_stale": "差分を表示した後に、リポジトリの設定ファイルかいまの設定が変わりました。もう一度確認してから承認してください。",
   "err.memo_queue_repo_export_name": "カテゴリ名が認証情報に見えるため、ファイルに書き出しません。カテゴリ名を変えてから、もう一度書き出してください。",
   "err.memo_queue_repo_export_size": "この設定はリポジトリの設定ファイルの上限（64 KiB）を超えます。指示を短くしてから、もう一度書き出してください。",
+  "err.mcp_catalog_off": "この環境では MCP カタログが有効になっていません。URL を入力して追加してください。",
+  "err.mcp_catalog_query_invalid": "検索語は 2〜100 文字で入力してください（制御文字は使えません）。",
+  "err.mcp_catalog_busy": "カタログの検索が混み合っています。少し待ってから、もう一度検索してください。",
+  "err.mcp_catalog_registry_unavailable": "MCP Registry を読めませんでした。しばらくしてから、もう一度検索してください。",
+  "err.mcp_catalog_policy_invalid": "カタログのポリシーは official・own-domain・not-warning のいずれかを指定してください。",
 };

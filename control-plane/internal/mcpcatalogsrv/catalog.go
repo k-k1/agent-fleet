@@ -12,7 +12,8 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalog"
 )
 
-// Wire codes. When the Console starts showing them, each needs "err.<code>" in
+// Wire codes. Each is declared in control-plane/errcodes.go too, which is what puts it under
+// TestCPEmittedErrCodesHaveConsoleCatalogEntry, and has "err.<code>" in
 // console/src/lib/i18n/locales/{ja,en}/errors.ts.
 const (
 	codeOff                 = "mcp_catalog_off"
@@ -81,12 +82,13 @@ type api struct {
 	cat Catalog
 }
 
-// infoWire is GET /api/mcp-catalog: whether the catalog is on, and the policy the member's
-// tenant applies to it.
+// infoWire is GET /api/mcp-catalog: the policy the member's tenant applies to the catalog.
+// With the catalog off the route answers 404 mcp_catalog_off like the search, so a client
+// tells "off" from "on" by the code alone.
 type infoWire struct {
 	Enabled         bool   `json:"enabled"`
-	Policy          string `json:"policy,omitempty"`
-	PolicyIsDefault bool   `json:"policyIsDefault,omitempty"`
+	Policy          string `json:"policy"`
+	PolicyIsDefault bool   `json:"policyIsDefault"`
 }
 
 func (a api) info(w http.ResponseWriter, r *http.Request) {
@@ -95,7 +97,7 @@ func (a api) info(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.cat == nil {
-		writeJSON(w, http.StatusOK, infoWire{})
+		writeOff(w)
 		return
 	}
 	p, isDefault, err := a.policy(r.Context(), mv.TenantID)
@@ -104,6 +106,10 @@ func (a api) info(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, infoWire{Enabled: true, Policy: string(p), PolicyIsDefault: isDefault})
+}
+
+func writeOff(w http.ResponseWriter) {
+	writeAPIErr(w, &APIError{http.StatusNotFound, codeOff, "the MCP catalog is not enabled on this deployment"})
 }
 
 func (a api) policy(ctx context.Context, tenantID string) (mcpcatalog.Policy, bool, error) {
@@ -153,7 +159,9 @@ type remoteWire struct {
 	Badge        badgeWire                `json:"badge"`
 	// VerdictAt (the publication's info.generatedAt) and ReadAt (when mcporigin read the
 	// remote; absent when it has not) are shown apart, never one for the other. Both are
-	// absent without a verdict.
+	// absent when the badge is Not judged, as are AuthKind, IssuerHost and OriginURL: a
+	// verdict the badge does not show (a first-party one for a version that is not active)
+	// must not lend it a date or a link.
 	VerdictAt *time.Time `json:"verdictAt,omitempty"`
 	ReadAt    *time.Time `json:"readAt,omitempty"`
 	// AuthKind and IssuerHost are what mcporigin's reading saw; IssuerHost is the host only,
@@ -167,12 +175,49 @@ type remoteWire struct {
 	NotAddable string `json:"notAddable,omitempty"`
 }
 
+// badgeWire is the badge and what it names (ADR 0150 decision 2's table).
 type badgeWire struct {
 	Kind             string `json:"kind"`
 	Organisation     string `json:"organisation,omitempty"`
 	OrganisationName string `json:"organisationName,omitempty"`
 	Domain           string `json:"domain,omitempty"`
 	UnconfirmedBy    string `json:"unconfirmedBy,omitempty"`
+	// Brand and OperatorDomain are a Third party's "for <brand>, run by <operator>": the
+	// failed brand claim, and the registrable domain the remote actually runs on.
+	Brand          *brandWire `json:"brand,omitempty"`
+	OperatorDomain string     `json:"operatorDomain,omitempty"`
+	// WarningFacts are a Warning's failed facts, in mcporigin's order (look-alike, status,
+	// issuer). Empty for a Warning by the URL rule (not https, or an IP literal), which is no
+	// fact: Reasons then carries it.
+	WarningFacts []warningFactWire `json:"warningFacts,omitempty"`
+	// Reasons is mcporigin's text for people, shown as written and never parsed. Present for
+	// a Warning and a Third party.
+	Reasons []string `json:"reasons,omitempty"`
+}
+
+// brandWire is a failed brand claim (mcporigin's C): which organisation the entry claims to
+// be, and how (match term: a brand term in the name or title; websiteUrl: a website on the
+// organisation's domain; integrator: a publisher that wraps others' services).
+type brandWire struct {
+	Match         string `json:"match"`
+	Organisation  string `json:"organisation,omitempty"`
+	Term          string `json:"term,omitempty"`
+	WebsiteDomain string `json:"websiteDomain,omitempty"`
+	Integrator    string `json:"integrator,omitempty"`
+}
+
+// warningFactWire is one fact behind a Warning: lookalike (Domain imitates Organisation's
+// Term, by Match), status (the Registry's Status, deleted), or issuer (the token comes from
+// IssuerDomain, which nothing ties to HostDomain).
+type warningFactWire struct {
+	Fact         string `json:"fact"`
+	Match        string `json:"match,omitempty"`
+	Organisation string `json:"organisation,omitempty"`
+	Term         string `json:"term,omitempty"`
+	Domain       string `json:"domain,omitempty"`
+	Status       string `json:"status,omitempty"`
+	IssuerDomain string `json:"issuerDomain,omitempty"`
+	HostDomain   string `json:"hostDomain,omitempty"`
 }
 
 func (a api) search(w http.ResponseWriter, r *http.Request) {
@@ -181,7 +226,7 @@ func (a api) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.cat == nil {
-		writeAPIErr(w, &APIError{http.StatusNotFound, codeOff, "the MCP catalog is not enabled on this deployment"})
+		writeOff(w)
 		return
 	}
 	q, ok := mcpcatalog.NormalizeQuery(r.URL.Query().Get("q"))
@@ -232,6 +277,34 @@ func searchAnswer(q string, p mcpcatalog.Policy, view mcpcatalog.SearchView) sea
 	return out
 }
 
+// reasonsFor fills in what a Warning or a Third party badge names, from v's facts.
+func reasonsFor(bw *badgeWire, b mcpcatalog.Badge, v *mcpcatalog.Verdict) {
+	f := v.Facts
+	switch b {
+	case mcpcatalog.BadgeThirdParty:
+		if c := f.BrandClaim; c.Failed() {
+			bw.Brand = &brandWire{Match: c.Match, Organisation: c.Organisation, Term: c.Term,
+				WebsiteDomain: c.WebsiteDomain, Integrator: c.Integrator}
+			bw.OperatorDomain = c.HostDomain
+		}
+	case mcpcatalog.BadgeWarning:
+		if l := f.Lookalike; l.Failed() {
+			bw.WarningFacts = append(bw.WarningFacts, warningFactWire{Fact: "lookalike", Match: l.Match,
+				Organisation: l.Organisation, Term: l.Term, Domain: l.Domain})
+		}
+		if st := f.Status; st.Failed() {
+			bw.WarningFacts = append(bw.WarningFacts, warningFactWire{Fact: "status", Status: st.Status})
+		}
+		if r := f.Issuer; r.Failed() {
+			bw.WarningFacts = append(bw.WarningFacts, warningFactWire{Fact: "issuer",
+				IssuerDomain: r.IssuerDomain, HostDomain: r.HostDomain})
+		}
+	default:
+		return
+	}
+	bw.Reasons = v.Reasons
+}
+
 func remoteAnswer(p mcpcatalog.Policy, sv mcpcatalog.ServerView, rem mcpcatalog.RegistryRemote) remoteWire {
 	v := sv.Verdict(rem)
 	b := mcpcatalog.BadgeShown(sv.Server.Status, v)
@@ -241,7 +314,7 @@ func remoteAnswer(p mcpcatalog.Policy, sv mcpcatalog.ServerView, rem mcpcatalog.
 			Domain: b.Domain, UnconfirmedBy: b.UnconfirmedBy},
 		Hidden: b.Badge == mcpcatalog.BadgeOperatorNotConfirmed || b.Badge == mcpcatalog.BadgeNotJudged,
 	}
-	if v != nil {
+	if v != nil && b.Badge != mcpcatalog.BadgeNotJudged {
 		at := sv.Origin.Info.GeneratedAt
 		rw.VerdictAt, rw.ReadAt = &at, v.ReadAt
 		rw.AuthKind = v.Auth.Kind
@@ -249,6 +322,7 @@ func remoteAnswer(p mcpcatalog.Policy, sv mcpcatalog.ServerView, rem mcpcatalog.
 			rw.IssuerHost = h
 		}
 		rw.OriginURL = mcpcatalog.ServerPageURL(sv.Server.Name)
+		reasonsFor(&rw.Badge, b.Badge, v)
 	}
 	switch {
 	case sv.Server.Status == mcpcatalog.StatusDeleted:

@@ -27,6 +27,11 @@ const (
 	// searchSlotWait is how long one waits for a slot before ErrBusy.
 	searchesInFlight = 4
 	searchSlotWait   = 10 * time.Second
+	// maxFlights bounds the distinct queries running or waiting for a slot. A new query past
+	// it is ErrBusy at once; a caller asking a query already in flight still joins it. Without
+	// it every distinct query while the slots are full adds a goroutine and a timer that live
+	// up to searchSlotWait, however soon its caller leaves.
+	maxFlights = 2 * searchesInFlight
 	// lookupsInFlight bounds the verdict lookups of one search.
 	lookupsInFlight = 8
 	// searchBudget bounds one upstream search, the wait for a slot, the Registry's pages and
@@ -109,7 +114,9 @@ type Searcher struct {
 
 	ttl, slotWait, budget time.Duration
 	slots                 chan struct{}
-	lookups               int
+	lookups, maxFlights   int
+	// resultBytes and verdictBytes are the caches' byte budgets.
+	resultBytes, verdictBytes int
 
 	mu       sync.Mutex
 	results  map[string]cachedSearch
@@ -119,13 +126,18 @@ type Searcher struct {
 
 type cachedSearch struct {
 	at   time.Time
+	size int
 	view SearchView
 }
 
 type cachedVerdict struct {
 	at     time.Time
+	size   int
 	lookup *OriginLookup // nil: mcporigin has no entry for the name
 }
+
+func (c cachedSearch) stamp() (time.Time, int)  { return c.at, c.size }
+func (c cachedVerdict) stamp() (time.Time, int) { return c.at, c.size }
 
 // searchFlight is one upstream search that every caller asking the same query waits on.
 type searchFlight struct {
@@ -145,8 +157,9 @@ func newSearcher(reg registrySearch, origin originLookup) *Searcher {
 	return &Searcher{
 		reg: reg, origin: origin, now: time.Now,
 		ttl: SearchTTL, slotWait: searchSlotWait, budget: searchBudget,
-		slots:    make(chan struct{}, searchesInFlight),
-		lookups:  lookupsInFlight,
+		slots:   make(chan struct{}, searchesInFlight),
+		lookups: lookupsInFlight, maxFlights: maxFlights,
+		resultBytes: searchCacheBytes, verdictBytes: verdictCacheBytes,
 		results:  map[string]cachedSearch{},
 		verdicts: map[string]cachedVerdict{},
 		flights:  map[string]*searchFlight{},
@@ -164,6 +177,10 @@ func (s *Searcher) Search(ctx context.Context, query string) (SearchView, error)
 	}
 	f, ok := s.flights[query]
 	if !ok {
+		if len(s.flights) >= s.maxFlights {
+			s.mu.Unlock()
+			return SearchView{}, ErrBusy
+		}
 		f = &searchFlight{done: make(chan struct{})}
 		s.flights[query] = f
 		go s.fly(query, f)
@@ -183,11 +200,15 @@ func (s *Searcher) fly(query string, f *searchFlight) {
 	view, err := s.fetch(ctx, query)
 	s.mu.Lock()
 	delete(s.flights, query)
-	if err == nil {
+	if err == nil && view.complete() {
 		// Stored under the same lock that removes the flight, so a caller arriving now finds
-		// the answer instead of starting a second search.
-		s.results[query] = cachedSearch{at: s.now(), view: view}
-		pruneCache(s.results, s.now(), s.ttl, searchCacheEntries, func(c cachedSearch) time.Time { return c.at })
+		// the answer instead of starting a second search. A view with a name mcporigin could
+		// not be read for is not stored: it would show Not judged for five minutes after
+		// mcporigin is back. The verdicts it did get are in the verdict cache.
+		if size := sizeOf(view); size <= s.resultBytes {
+			s.results[query] = cachedSearch{at: s.now(), size: size, view: view}
+			pruneCache(s.results, s.now(), s.ttl, searchCacheEntries, s.resultBytes)
+		}
 	}
 	s.mu.Unlock()
 	f.view, f.err = view, err
@@ -209,10 +230,11 @@ func (s *Searcher) fetch(ctx context.Context, query string) (SearchView, error) 
 	if err != nil {
 		return SearchView{}, err
 	}
-	view := SearchView{Servers: make([]ServerView, len(res.Servers)), Truncated: res.Truncated, At: s.now()}
+	servers, cut := boundServers(res.Servers)
+	view := SearchView{Servers: make([]ServerView, len(servers)), Truncated: res.Truncated || cut, At: s.now()}
 	byName := map[string][]int{}
 	var names []string
-	for i, srv := range res.Servers {
+	for i, srv := range servers {
 		view.Servers[i].Server = srv
 		// mcporigin judges the official Registry's entries alone (decision 7): another
 		// source's name is not looked up at all.
@@ -239,10 +261,20 @@ type lookupResult struct {
 	unavailable bool
 }
 
+// complete reports a view with every verdict it should have looked up: none unavailable.
+func (v SearchView) complete() bool {
+	for _, s := range v.Servers {
+		if s.OriginUnavailable {
+			return false
+		}
+	}
+	return true
+}
+
 // lookupAll fetches the verdicts for names, at most s.lookups at a time. After the first
-// failure that is not "no entry" the remaining names are not requested and count as
-// unavailable: an unreachable mcporigin would otherwise hold the search for a timeout per
-// name.
+// failure that is not "no entry" the remaining names are not requested from mcporigin: an
+// unreachable mcporigin would otherwise hold the search for a timeout per name. They are
+// still answered from the verdict cache, and count as unavailable only when it has none.
 func (s *Searcher) lookupAll(ctx context.Context, names []string) map[string]lookupResult {
 	out := make(map[string]lookupResult, len(names))
 	var (
@@ -258,8 +290,9 @@ func (s *Searcher) lookupAll(ctx context.Context, names []string) map[string]loo
 		mu.Unlock()
 		if skip {
 			<-sem
+			lk, hit := s.cachedVerdict(name)
 			mu.Lock()
-			out[name] = lookupResult{unavailable: true}
+			out[name] = lookupResult{lookup: lk, unavailable: !hit}
 			mu.Unlock()
 			continue
 		}
@@ -280,48 +313,71 @@ func (s *Searcher) lookupAll(ctx context.Context, names []string) map[string]loo
 // verdict returns mcporigin's entry for name from the verdict cache or a fresh lookup. A
 // failed lookup is not cached.
 func (s *Searcher) verdict(ctx context.Context, name string) (*OriginLookup, bool) {
-	s.mu.Lock()
-	if c, ok := s.verdicts[name]; ok && s.now().Sub(c.at) < s.ttl {
-		s.mu.Unlock()
-		return c.lookup, false
+	if lk, hit := s.cachedVerdict(name); hit {
+		return lk, false
 	}
-	s.mu.Unlock()
 	info, entry, err := s.origin.Lookup(ctx, name)
 	var lk *OriginLookup
 	switch {
 	case err == nil:
-		lk = &OriginLookup{Info: info, Entry: entry}
+		lk = &OriginLookup{Info: info, Entry: boundEntry(entry)}
 	case errors.Is(err, ErrNotFound):
 	default:
 		return nil, true
 	}
+	c := cachedVerdict{at: s.now(), size: sizeOf(lk), lookup: lk}
 	s.mu.Lock()
-	s.verdicts[name] = cachedVerdict{at: s.now(), lookup: lk}
-	pruneCache(s.verdicts, s.now(), s.ttl, verdictCacheEntries, func(c cachedVerdict) time.Time { return c.at })
+	if c.size <= s.verdictBytes {
+		s.verdicts[name] = c
+		pruneCache(s.verdicts, s.now(), s.ttl, verdictCacheEntries, s.verdictBytes)
+	}
 	s.mu.Unlock()
 	return lk, false
 }
 
-// pruneCache drops expired entries once m holds more than max, then the oldest until it holds
-// max. The caller holds the lock.
-func pruneCache[V any](m map[string]V, now time.Time, ttl time.Duration, max int, at func(V) time.Time) {
-	if len(m) <= max {
+// cachedVerdict is the fresh cached entry for name, if any; hit with a nil lookup is a
+// cached "no entry".
+func (s *Searcher) cachedVerdict(name string) (lk *OriginLookup, hit bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c, ok := s.verdicts[name]; ok && s.now().Sub(c.at) < s.ttl {
+		return c.lookup, true
+	}
+	return nil, false
+}
+
+// pruneCache drops expired entries once m holds more than maxEntries or maxBytes, then the
+// oldest until it holds neither. The caller holds the lock.
+func pruneCache[V interface{ stamp() (time.Time, int) }](m map[string]V, now time.Time, ttl time.Duration, maxEntries, maxBytes int) {
+	total := func() int {
+		n := 0
+		for _, v := range m {
+			_, size := v.stamp()
+			n += size
+		}
+		return n
+	}
+	bytes := total()
+	if len(m) <= maxEntries && bytes <= maxBytes {
 		return
 	}
 	for k, v := range m {
-		if now.Sub(at(v)) >= ttl {
+		if at, size := v.stamp(); now.Sub(at) >= ttl {
 			delete(m, k)
+			bytes -= size
 		}
 	}
-	for len(m) > max {
+	for len(m) > 0 && (len(m) > maxEntries || bytes > maxBytes) {
 		var oldest string
 		var oldestAt time.Time
 		first := true
 		for k, v := range m {
-			if first || at(v).Before(oldestAt) {
-				oldest, oldestAt, first = k, at(v), false
+			if at, _ := v.stamp(); first || at.Before(oldestAt) {
+				oldest, oldestAt, first = k, at, false
 			}
 		}
+		_, size := m[oldest].stamp()
 		delete(m, oldest)
+		bytes -= size
 	}
 }

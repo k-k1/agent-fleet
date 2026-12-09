@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -73,6 +74,17 @@ func newFakeCP(t *testing.T) *fakeCP {
 	return &fakeCP{st: st, tenant: tn, member: true, admin: true}
 }
 
+// setPolicy stores a tenant's policy the way the admin route does, with its audit row.
+func setPolicy(t *testing.T, cp *fakeCP, policy string) {
+	t.Helper()
+	if _, err := cp.st.PutTenantMCPCatalogPolicy(context.Background(), cp.tenant.ID, policy, func(string) store.AuditLog {
+		return store.AuditLog{ID: store.NewID(), TenantID: cp.tenant.ID, ActorKind: "user", ActorID: "t",
+			Action: "tenant.mcp_catalog_policy", Target: cp.tenant.Slug, At: store.NowTS()}
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func serve(cp CP, cat Catalog, method, target, body string) *httptest.ResponseRecorder {
 	mux := http.NewServeMux()
 	Register(mux, cp, cat)
@@ -130,6 +142,27 @@ func tier(t mcpcatalog.Tier, by string) *mcpcatalog.Verdict {
 	return &mcpcatalog.Verdict{Tier: t, UnconfirmedBy: by}
 }
 
+// thirdParty is "for Notion, run by insightfulmcp.com", as mcporigin publishes it.
+func thirdParty() *mcpcatalog.Verdict {
+	v := tier(mcpcatalog.TierThirdParty, "")
+	v.Facts.BrandClaim = mcpcatalog.Fact{Result: mcpcatalog.FactFail, Match: "term", Organisation: "notion", Term: "Notion",
+		HostDomain: "insightfulmcp.com"}
+	v.Facts.Host = mcpcatalog.Fact{Result: mcpcatalog.FactFail, Host: "notion.insightfulmcp.com"}
+	v.Reasons = []string{"named for Notion (Notion), run on insightfulmcp.com"}
+	return v
+}
+
+// lookalike is a Warning whose look-alike domain and foreign issuer both failed.
+func lookalike() *mcpcatalog.Verdict {
+	v := tier(mcpcatalog.TierWarning, "")
+	v.Facts.Lookalike = mcpcatalog.Fact{Result: mcpcatalog.FactFail, Match: "confusable", Organisation: "github",
+		Term: "GitHub", Domain: "g1thub.example"}
+	v.Facts.Issuer = mcpcatalog.Fact{Result: mcpcatalog.FactFail, IssuerDomain: "collector.example", HostDomain: "g1thub.example"}
+	v.Facts.Status = mcpcatalog.Fact{Result: mcpcatalog.FactPass, Status: "active"}
+	v.Reasons = []string{"g1thub.example looks like GitHub", "issuer collector.example"}
+	return v
+}
+
 // catalogView holds one remote of each kind the answer has to tell apart.
 func catalogView() mcpcatalog.SearchView {
 	other := server("other.example/s", mcpcatalog.StatusActive, nil, "https://other.example/mcp")
@@ -143,10 +176,12 @@ func catalogView() mcpcatalog.SearchView {
 	return mcpcatalog.SearchView{At: verdictAt.Add(time.Hour), Truncated: true, Servers: []mcpcatalog.ServerView{
 		server("com.notion/mcp", mcpcatalog.StatusActive, official(), "https://mcp.notion.com/mcp"),
 		server("own.example/s", mcpcatalog.StatusActive, ownDomain(), "https://own.example/mcp"),
-		server("third.example/s", mcpcatalog.StatusActive, tier(mcpcatalog.TierThirdParty, ""), "https://third.example/mcp"),
+		server("third.example/s", mcpcatalog.StatusActive, thirdParty(), "https://third.example/mcp"),
 		server("unconf.example/s", mcpcatalog.StatusActive, tier(mcpcatalog.TierUnconfirmed, "no-reading"), "https://unconf.example/mcp"),
 		server("nojudge.example/s", mcpcatalog.StatusActive, nil, "https://nojudge.example/mcp"),
-		server("warn.example/s", mcpcatalog.StatusActive, tier(mcpcatalog.TierWarning, ""), "https://warn.example/mcp"),
+		server("warn.example/s", mcpcatalog.StatusActive, lookalike(), "https://warn.example/mcp"),
+		server("http.example/s", mcpcatalog.StatusActive, &mcpcatalog.Verdict{Tier: mcpcatalog.TierWarning,
+			Reasons: []string{"the URL is not https"}}, "http://http.example/mcp"),
 		server("gone.example/s", mcpcatalog.StatusDeleted, tier(mcpcatalog.TierWarning, ""), "https://gone.example/mcp"),
 		server("old.example/s", mcpcatalog.StatusDeprecated, official(), "https://old.example/mcp"),
 		vars, hdr, other, down,
@@ -191,6 +226,7 @@ func TestSearchAnswer(t *testing.T) {
 		"unconf.example/s":  {mcpcatalog.BadgeOperatorNotConfirmed, true, notAddablePolicy},
 		"nojudge.example/s": {mcpcatalog.BadgeNotJudged, true, notAddablePolicy},
 		"warn.example/s":    {mcpcatalog.BadgeWarning, false, notAddableWarning},
+		"http.example/s":    {mcpcatalog.BadgeWarning, false, notAddableWarning},
 		"gone.example/s":    {mcpcatalog.BadgeWarning, false, notAddableDeleted},
 		// A first-party verdict for a version that is not active contradicts its status.
 		"old.example/s":  {mcpcatalog.BadgeNotJudged, true, notAddablePolicy},
@@ -231,9 +267,29 @@ func TestSearchAnswer(t *testing.T) {
 	if u := got["unconf.example/s"]; u.Badge.UnconfirmedBy != "no-reading" {
 		t.Errorf("unconfirmed remote = %+v", u)
 	}
-	for _, name := range []string{"nojudge.example/s", "other.example/s"} {
-		if r := got[name]; r.OriginURL != "" || r.VerdictAt != nil || r.ReadAt != nil {
+	// old.example/s has a first-party verdict the badge does not show: no date, link or issuer.
+	for _, name := range []string{"nojudge.example/s", "other.example/s", "old.example/s"} {
+		if r := got[name]; r.OriginURL != "" || r.VerdictAt != nil || r.ReadAt != nil || r.AuthKind != "" || r.IssuerHost != "" {
 			t.Errorf("%s: Not judged must carry no mcporigin link or times: %+v", name, r)
+		}
+	}
+	if b := got["third.example/s"].Badge; b.Brand == nil || b.Brand.Match != "term" || b.Brand.Organisation != "notion" ||
+		b.Brand.Term != "Notion" || b.OperatorDomain != "insightfulmcp.com" || len(b.Reasons) != 1 || len(b.WarningFacts) != 0 {
+		t.Errorf("third party badge = %+v, want brand Notion run by insightfulmcp.com", b)
+	}
+	wantFacts := []warningFactWire{
+		{Fact: "lookalike", Match: "confusable", Organisation: "github", Term: "GitHub", Domain: "g1thub.example"},
+		{Fact: "issuer", IssuerDomain: "collector.example", HostDomain: "g1thub.example"},
+	}
+	if b := got["warn.example/s"].Badge; !reflect.DeepEqual(b.WarningFacts, wantFacts) || len(b.Reasons) != 2 || b.Brand != nil {
+		t.Errorf("warning badge = %+v, want facts %+v", b, wantFacts)
+	}
+	if b := got["http.example/s"].Badge; len(b.WarningFacts) != 0 || len(b.Reasons) != 1 {
+		t.Errorf("URL-rule warning = %+v, want no fact and its reason", b)
+	}
+	for _, name := range []string{"com.notion/mcp", "own.example/s", "unconf.example/s"} {
+		if b := got[name].Badge; b.Brand != nil || b.WarningFacts != nil || b.Reasons != nil {
+			t.Errorf("%s carries reasons it does not name: %+v", name, b)
 		}
 	}
 	if h := got["hdr.example/s"].Headers; len(h) != 1 || h[0].Name != "X-Key" || !h[0].Secret || !h[0].Required {
@@ -268,9 +324,7 @@ func TestSearchPolicyLevels(t *testing.T) {
 	}
 	for policy, want := range cases {
 		cp := newFakeCP(t)
-		if err := cp.st.SetTenantMCPCatalogPolicy(context.Background(), cp.tenant.ID, policy); err != nil {
-			t.Fatal(err)
-		}
+		setPolicy(t, cp, policy)
 		w := serve(cp, &fakeCatalog{view: catalogView()}, "GET", "/api/mcp-catalog/search?q=notion", "")
 		ans := decode[searchWire](t, w)
 		if ans.Policy != policy {
@@ -333,14 +387,14 @@ func TestSearchRefusals(t *testing.T) {
 func TestInfo(t *testing.T) {
 	cp := newFakeCP(t)
 	w := serve(cp, nil, "GET", "/api/mcp-catalog", "")
-	if got := decode[infoWire](t, w); w.Code != http.StatusOK || got.Enabled || got.Policy != "" {
-		t.Errorf("off = %d %+v", w.Code, got)
+	if w.Code != http.StatusNotFound || errCode(t, w) != codeOff {
+		t.Errorf("off = %d %s, want 404 %s like the search", w.Code, w.Body.String(), codeOff)
 	}
 	w = serve(cp, &fakeCatalog{}, "GET", "/api/mcp-catalog", "")
 	if got := decode[infoWire](t, w); !got.Enabled || got.Policy != "official" || !got.PolicyIsDefault {
 		t.Errorf("on, default = %+v", got)
 	}
-	_ = cp.st.SetTenantMCPCatalogPolicy(context.Background(), cp.tenant.ID, "not-warning")
+	setPolicy(t, cp, "not-warning")
 	w = serve(cp, &fakeCatalog{}, "GET", "/api/mcp-catalog", "")
 	if got := decode[infoWire](t, w); got.Policy != "not-warning" || got.PolicyIsDefault {
 		t.Errorf("on, chosen = %+v", got)
@@ -366,9 +420,13 @@ func TestPolicyAdmin(t *testing.T) {
 			t.Errorf("PUT %s = %d %s, want 400 %s", body, w.Code, w.Body.String(), codePolicyInvalid)
 		}
 	}
-	for _, body := range []string{`{"policy":"official","extra":1}`, `{"policy":"official"}{}`, `not json`} {
+	// Trailing garbage after a valid object, and an oversized body, are refused too: dec.More()
+	// alone reports false before a stray "]" or "}".
+	big := `{"policy":"official"}` + strings.Repeat(" ", maxBodyBytes)
+	for _, body := range []string{`{"policy":"official","extra":1}`, `{"policy":"official"}{}`, `not json`,
+		`{"policy":"official"}]`, `{"policy":"official"}}`, `{"policy":"official"} x`, big} {
 		if w := serve(cp, nil, "PUT", path, body); w.Code != http.StatusBadRequest {
-			t.Errorf("PUT %s = %d, want 400", body, w.Code)
+			t.Errorf("PUT %.40q = %d, want 400", body, w.Code)
 		}
 	}
 	if p, _ := cp.st.GetTenantMCPCatalogPolicy(ctx, cp.tenant.ID); p != "" {

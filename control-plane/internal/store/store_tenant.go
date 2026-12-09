@@ -76,11 +76,12 @@ type TenantStore interface {
 	// a memo category a queue (ADR 0137). Off by default. Unknown tenant = error.
 	GetTenantMemoQueues(ctx context.Context, tenantID string) (bool, error)
 	SetTenantMemoQueues(ctx context.Context, tenantID string, enabled bool) error
-	// GetTenantMCPCatalogPolicy / SetTenantMCPCatalogPolicy: which MCP catalog entries a member
+	// GetTenantMCPCatalogPolicy / PutTenantMCPCatalogPolicy: which MCP catalog entries a member
 	// may add (ADR 0150 decision 6). "" is the default, official only. The value is stored as
-	// given; mcpcatalog.ParsePolicy is what interprets it. Unknown tenant = error.
+	// given; mcpcatalog.PolicyOf is what interprets it. Put writes the audit row in the same
+	// transaction. Unknown tenant = error.
 	GetTenantMCPCatalogPolicy(ctx context.Context, tenantID string) (string, error)
-	SetTenantMCPCatalogPolicy(ctx context.Context, tenantID, policy string) error
+	PutTenantMCPCatalogPolicy(ctx context.Context, tenantID, policy string, audit func(before string) AuditLog) (string, error)
 }
 
 func (s *SQL) EnsureDefaultTenant(ctx context.Context) (Tenant, error) {
@@ -212,17 +213,37 @@ func (s *SQL) GetTenantWatchSources(ctx context.Context, tenantID string) (bool,
 	return v != 0, err
 }
 
-// SetTenantMCPCatalogPolicy writes the tenant's MCP catalog policy. An unknown tenant is an
-// error: the admin who set it must not be told it was stored.
-func (s *SQL) SetTenantMCPCatalogPolicy(ctx context.Context, tenantID, policy string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE tenant SET mcp_catalog_policy=? WHERE id=?`, policy, tenantID)
+// PutTenantMCPCatalogPolicy stores the tenant's MCP catalog policy and its audit row in one
+// transaction that holds the tenant row, and returns the stored value it replaced. audit builds
+// the row from that value, so when two admins change the policy at once each row's "from" is
+// what that write actually replaced, and a failed audit insert leaves the policy unchanged. An
+// unknown tenant is an error: the admin who set it must not be told it was stored.
+func (s *SQL) PutTenantMCPCatalogPolicy(ctx context.Context, tenantID, policy string, audit func(before string) AuditLog) (string, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if n, err := res.RowsAffected(); err == nil && n == 0 {
-		return fmt.Errorf("set mcp catalog policy: tenant %q: %w", tenantID, sql.ErrNoRows)
+	defer tx.Rollback()
+	// Postgres: the row lock serialises the writers. SQLite: one connection and one writer,
+	// so the transaction alone does.
+	lock := ""
+	if s.dialect == "postgres" {
+		lock = " FOR UPDATE"
 	}
-	return nil
+	var before string
+	if err := tx.QueryRowContext(ctx, `SELECT mcp_catalog_policy FROM tenant WHERE id=?`+lock, tenantID).Scan(&before); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", fmt.Errorf("put mcp catalog policy: tenant %q: %w", tenantID, err)
+		}
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE tenant SET mcp_catalog_policy=? WHERE id=?`, policy, tenantID); err != nil {
+		return "", err
+	}
+	if err := insertAuditRow(ctx, tx, audit(before)); err != nil {
+		return "", err
+	}
+	return before, tx.Commit()
 }
 
 // GetTenantMCPCatalogPolicy reads it. An unknown tenant is an error, never the default: the

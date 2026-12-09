@@ -49,6 +49,31 @@ func TestSearchRecorded(t *testing.T) {
 	}
 }
 
+// The facts and reasons a Warning or Third party names decode from mcporigin's lookup as
+// published (recorded 2026-12-09).
+func TestOriginFactsRecorded(t *testing.T) {
+	org := newFakeServer(t)
+	org.json("/v0/lookup?name=com.insightfulpipe%2Fnotion", readTestdata(t, "mcporigin/lookup_com.insightfulpipe_notion_facts.json"))
+	_, e, err := testOrigin(t, org).Lookup(context.Background(), "com.insightfulpipe/notion")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := e.Verdict(0)
+	if v == nil || v.Tier != TierThirdParty {
+		t.Fatalf("verdict = %+v", v)
+	}
+	c := v.Facts.BrandClaim
+	if !c.Failed() || c.Match != "term" || c.Organisation != "notion" || c.Term != "Notion" || c.HostDomain != "insightfulmcp.com" {
+		t.Errorf("brand claim = %+v", c)
+	}
+	if v.Facts.Lookalike.Result != FactPass || v.Facts.Issuer.Result != FactPass || v.Facts.Host.Host != "notion.insightfulmcp.com" {
+		t.Errorf("facts = %+v", v.Facts)
+	}
+	if len(v.Reasons) != 1 || !strings.Contains(v.Reasons[0], "insightfulmcp.com") {
+		t.Errorf("reasons = %q", v.Reasons)
+	}
+}
+
 // fakeRegistry answers every query with the servers names() returns, counting calls and the
 // calls in flight; release, when set, holds each call until it is closed.
 type fakeRegistry struct {
@@ -425,26 +450,280 @@ func TestNormalizeQuery(t *testing.T) {
 	}
 }
 
+type stamped struct {
+	at   time.Time
+	size int
+}
+
+func (v stamped) stamp() (time.Time, int) { return v.at, v.size }
+
 func TestPruneCache(t *testing.T) {
 	now := time.Unix(10_000, 0)
-	m := map[string]time.Time{}
+	m := map[string]stamped{}
 	for i := 0; i < 5; i++ {
-		m[fmt.Sprintf("k%d", i)] = now.Add(-time.Duration(i) * time.Minute)
+		m[fmt.Sprintf("k%d", i)] = stamped{now.Add(-time.Duration(i) * time.Minute), 10}
 	}
-	at := func(v time.Time) time.Time { return v }
-	pruneCache(m, now, time.Hour, 5, at)
+	pruneCache(m, now, time.Hour, 5, 100)
 	if len(m) != 5 {
 		t.Fatalf("at the cap nothing is dropped: %d", len(m))
 	}
-	m["k5"] = now.Add(-2 * time.Hour) // expired
-	pruneCache(m, now, time.Hour, 5, at)
+	m["k5"] = stamped{now.Add(-2 * time.Hour), 10} // expired
+	pruneCache(m, now, time.Hour, 5, 100)
 	if _, ok := m["k5"]; ok || len(m) != 5 {
 		t.Fatalf("the expired entry must go first: %v", m)
 	}
-	m["k6"] = now
-	pruneCache(m, now, time.Hour, 5, at)
+	m["k6"] = stamped{now, 10}
+	pruneCache(m, now, time.Hour, 5, 100)
 	if _, ok := m["k4"]; ok || len(m) != 5 {
 		t.Errorf("over the cap the oldest must go: %v", m)
+	}
+	// Under the entry cap but over the byte budget: the oldest go until it fits.
+	m["big"] = stamped{now, 40}
+	pruneCache(m, now, time.Hour, 10, 60)
+	if _, ok := m["big"]; !ok || len(m) != 3 {
+		t.Errorf("over the byte budget = %v, want big and the two newest", m)
+	}
+}
+
+// A view with a name mcporigin could not be read for is not cached: once mcporigin is back the
+// same query gets the verdict. The verdict the failed search did get is reused, not fetched again.
+func TestSearchUnavailableNotCached(t *testing.T) {
+	reg := &fakeRegistry{names: func(string) []string { return []string{"x.example/ok", "x.example/down"} }, official: true}
+	org := &fakeOrigin{known: map[string]bool{"x.example/ok": true, "x.example/down": true},
+		failing: map[string]bool{"x.example/down": true}}
+	s := newSearcher(reg, org)
+	s.lookups = 1
+	ctx := context.Background()
+	v, err := s.Search(ctx, "q")
+	if err != nil || !v.Servers[1].OriginUnavailable || v.Servers[0].Origin == nil {
+		t.Fatalf("first = %+v %v", v.Servers, err)
+	}
+	org.failing = nil
+	v, err = s.Search(ctx, "q")
+	if err != nil || v.Servers[1].OriginUnavailable || v.Servers[1].Origin == nil {
+		t.Fatalf("after recovery = %+v %v, want the verdict", v.Servers, err)
+	}
+	if reg.calls.Load() != 2 || org.count("x.example/ok") != 1 {
+		t.Errorf("registry calls %d, lookups of the good name %d; want 2 and 1 (from the verdict cache)",
+			reg.calls.Load(), org.count("x.example/ok"))
+	}
+	if _, err := s.Search(ctx, "q"); err != nil || reg.calls.Load() != 2 {
+		t.Errorf("a complete view must be cached: registry calls %d", reg.calls.Load())
+	}
+}
+
+// After a failed lookup the names not yet requested still get their verdict from the cache;
+// only mcporigin is not asked.
+func TestSearchSkippedNamesUseVerdictCache(t *testing.T) {
+	reg := &fakeRegistry{names: func(q string) []string {
+		if q == "warm" {
+			return []string{"x.example/b"}
+		}
+		return []string{"x.example/down", "x.example/b", "x.example/c"}
+	}, official: true}
+	org := &fakeOrigin{known: map[string]bool{"x.example/b": true, "x.example/c": true},
+		failing: map[string]bool{"x.example/down": true}}
+	s := newSearcher(reg, org)
+	s.lookups = 1
+	ctx := context.Background()
+	if _, err := s.Search(ctx, "warm"); err != nil {
+		t.Fatal(err)
+	}
+	v, err := s.Search(ctx, "q")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]ServerView{}
+	for _, sv := range v.Servers {
+		got[sv.Server.Name] = sv
+	}
+	if b := got["x.example/b"]; b.OriginUnavailable || b.Origin == nil {
+		t.Errorf("cached name after the failure = %+v, want its cached verdict", b)
+	}
+	if c := got["x.example/c"]; !c.OriginUnavailable || org.count("x.example/c") != 0 {
+		t.Errorf("uncached name after the failure = %+v, lookups %d; want unavailable and none", c, org.count("x.example/c"))
+	}
+	if org.count("x.example/b") != 1 {
+		t.Errorf("cached name looked up %d times, want 1", org.count("x.example/b"))
+	}
+}
+
+// While the slots are full, distinct queries may wait up to maxFlights in all; one more is
+// ErrBusy at once, and a caller asking a query already in flight still joins it.
+func TestSearchFlightsBound(t *testing.T) {
+	reg := &fakeRegistry{names: oneName, official: true, release: make(chan struct{})}
+	s := newSearcher(reg, &fakeOrigin{})
+	var wg sync.WaitGroup
+	t.Cleanup(func() { reg.open(); wg.Wait() })
+	for i := 0; i < maxFlights; i++ {
+		wg.Add(1)
+		go func(i int) { defer wg.Done(); _, _ = s.Search(context.Background(), fmt.Sprintf("q%d", i)) }(i)
+	}
+	waitFor(t, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return len(s.flights) == maxFlights
+	})
+	start := time.Now()
+	if _, err := s.Search(context.Background(), "one-more"); !errors.Is(err, ErrBusy) || time.Since(start) > time.Second {
+		t.Errorf("a new query past the bound = %v after %v, want ErrBusy at once", err, time.Since(start))
+	}
+	joined := make(chan error, 1)
+	go func() { _, err := s.Search(context.Background(), "q0"); joined <- err }()
+	select {
+	case err := <-joined:
+		t.Fatalf("joining a query in flight returned early: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	reg.open()
+	if err := <-joined; err != nil {
+		t.Errorf("joined search = %v", err)
+	}
+	wg.Wait()
+	s.mu.Lock()
+	left := len(s.flights)
+	s.mu.Unlock()
+	if left != 0 {
+		t.Errorf("%d flights left", left)
+	}
+}
+
+// A registry that ignores the limit, or answers with long text, is held to the search's bounds.
+func TestSearchBounds(t *testing.T) {
+	long := strings.Repeat("é", 5000)
+	var hdrs []string
+	for i := 0; i < 20; i++ {
+		hdrs = append(hdrs, fmt.Sprintf(`{"name":"H%d%s","description":%q,"isSecret":true}`, i, long, long))
+	}
+	reg := &boundsRegistry{server: func(i int) RegistryServer {
+		var rems []RegistryRemote
+		for r := 0; r < 20; r++ {
+			rems = append(rems, RegistryRemote{Index: r, URL: fmt.Sprintf("https://s%d.example/%d", i, r),
+				Headers: []byte("[" + strings.Join(hdrs, ",") + "]"), Variables: []byte(`{"v":"` + long + `"}`)})
+		}
+		rems = append(rems, RegistryRemote{Index: 20, URL: "https://x.example/" + strings.Repeat("a", maxURLBytes)})
+		return RegistryServer{Name: fmt.Sprintf("x.example/s%d", i), Version: "1.0.0", Status: StatusActive,
+			Title: long, Description: long, StatusMessage: long, WebsiteURL: "https://x.example/" + strings.Repeat("a", maxURLBytes),
+			Remotes: rems}
+	}, n: 150}
+	s := newSearcher(reg, &fakeOrigin{})
+	v, err := s.Search(context.Background(), "q")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Servers) != maxSearchServers || !v.Truncated {
+		t.Fatalf("servers = %d truncated %v, want %d and true", len(v.Servers), v.Truncated, maxSearchServers)
+	}
+	srv := v.Servers[0].Server
+	if n := len([]rune(srv.Title)); n != maxTitleRunes {
+		t.Errorf("title = %d runes", n)
+	}
+	if n := len([]rune(srv.Description)); n != maxDescRunes {
+		t.Errorf("description = %d runes", n)
+	}
+	if n := len([]rune(srv.StatusMessage)); n != maxStatusMsgRunes || srv.WebsiteURL != "" {
+		t.Errorf("status message = %d runes, website %q", n, srv.WebsiteURL[:min(20, len(srv.WebsiteURL))])
+	}
+	if len(srv.Remotes) != maxServerRemotes {
+		t.Fatalf("remotes = %d", len(srv.Remotes))
+	}
+	r := srv.Remotes[0]
+	if h := r.HeaderInputs(); len(h) != maxRemoteHeaders || len([]rune(h[0].Name)) != maxShortRunes ||
+		len([]rune(h[0].Description)) != maxHeaderRunes || !h[0].Secret {
+		t.Errorf("headers = %d", len(h))
+	}
+	if !r.HasVariables() || len(r.Variables) > maxVariablesBytes {
+		t.Errorf("oversized variables must stay a template: %d bytes, %v", len(r.Variables), r.HasVariables())
+	}
+	if size := sizeOf(v); size > 64<<20 {
+		t.Errorf("one bounded view = %d bytes", size)
+	}
+	s.mu.Lock()
+	cached := 0
+	for _, c := range s.results {
+		cached += c.size
+	}
+	s.mu.Unlock()
+	if cached > searchCacheBytes {
+		t.Errorf("cache holds %d bytes, over the %d budget", cached, searchCacheBytes)
+	}
+}
+
+// The caches hold no more bytes than their budgets: the oldest searches and verdicts go first,
+// and one larger than the whole budget is not kept at all.
+func TestSearchCacheBudget(t *testing.T) {
+	reg := &fakeRegistry{names: oneName, official: true}
+	org := &fakeOrigin{known: map[string]bool{"x.example/a": true, "x.example/b": true}}
+	s := newSearcher(reg, org)
+	ctx := context.Background()
+	if _, err := s.Search(ctx, "a"); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	one, oneVerdict := s.results["a"].size, s.verdicts["x.example/a"].size
+	s.mu.Unlock()
+	if one == 0 || oneVerdict == 0 {
+		t.Fatalf("sizes = %d, %d; want measured", one, oneVerdict)
+	}
+	s.resultBytes, s.verdictBytes = one+one/2, oneVerdict+oneVerdict/2
+	if _, err := s.Search(ctx, "b"); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	_, keptA := s.results["a"]
+	_, keptB := s.results["b"]
+	_, keptVA := s.verdicts["x.example/a"]
+	s.mu.Unlock()
+	if keptA || !keptB || keptVA {
+		t.Errorf("over the budget: search a kept %v, b kept %v, verdict a kept %v; want only the newest", keptA, keptB, keptVA)
+	}
+	s.resultBytes, s.verdictBytes = 1, 1
+	s.mu.Lock()
+	s.results, s.verdicts = map[string]cachedSearch{}, map[string]cachedVerdict{}
+	s.mu.Unlock()
+	if _, err := s.Search(ctx, "a"); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	n, nv := len(s.results), len(s.verdicts)
+	s.mu.Unlock()
+	if n != 0 || nv != 0 {
+		t.Errorf("an entry larger than the budget was cached: %d searches, %d verdicts", n, nv)
+	}
+}
+
+// boundsRegistry answers every search with n servers built by server, ignoring any limit.
+type boundsRegistry struct {
+	server func(int) RegistryServer
+	n      int
+}
+
+func (b *boundsRegistry) Search(context.Context, string) (SearchResult, error) {
+	var res SearchResult
+	for i := 0; i < b.n; i++ {
+		res.Servers = append(res.Servers, b.server(i))
+	}
+	return res, nil
+}
+
+// mcporigin's entry is clipped before it is cached.
+func TestBoundEntry(t *testing.T) {
+	long := strings.Repeat("x", 5000)
+	var vs []Verdict
+	for i := 0; i < 50; i++ {
+		vs = append(vs, Verdict{Index: i, URL: "https://x.example/mcp", Tier: TierWarning,
+			Facts:   Facts{Lookalike: Fact{Result: FactFail, Domain: long, Term: long}},
+			Reasons: []string{long, long, long, long, long, long}})
+	}
+	vs = append(vs, Verdict{Index: 99, URL: "https://x.example/" + long})
+	e := boundEntry(OriginEntry{Name: "x.example/s", Verdicts: vs})
+	if len(e.Verdicts) != maxEntryVerdicts {
+		t.Fatalf("verdicts = %d", len(e.Verdicts))
+	}
+	v := e.Verdicts[0]
+	if len(v.Reasons) != maxReasons || len([]rune(v.Reasons[0])) != maxStatusMsgRunes ||
+		len([]rune(v.Facts.Lookalike.Domain)) != maxShortRunes || v.Facts.Lookalike.Result != FactFail {
+		t.Errorf("verdict = %d reasons, domain %d runes", len(v.Reasons), len([]rune(v.Facts.Lookalike.Domain)))
 	}
 }
 
