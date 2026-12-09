@@ -500,7 +500,7 @@ RUN if [ "${BAKE_RTK}" = "1" ] && [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux;
 # version; changing the ARG is what reliably busts the cache.
 ARG CLAUDE_CODE_VERSION=2.1.337
 ARG OPENCODE_VERSION=2.4.6
-ARG CODEX_VERSION=0.174.0
+ARG CODEX_VERSION=0.175.0
 ARG COPILOT_VERSION=1.0.123
 # opencode is the npm package @opencode/cli (it also installs an `opencode2` bin). Only opencode 2
 # is supported (ADR 0127): a rollback is an earlier 2.x pin, never a 1.x one (the opencode 1
@@ -530,10 +530,10 @@ ENV COPILOT_AUTO_UPDATE=false
 # OPENSSL_ia32cap mask the Agent applies to every spawn (0008, decision of 2026-09-07), so
 # only a non-x86 build host skips the --version check (an arm64 cross-build cannot always
 # run the binary).
-ARG AGY_VERSION=1.5.26
-ARG AGY_RELEASE_BUILD=5842117080252416
-ARG AGY_SHA256_X64=d89c1b6bdb55695f108265deb7c524cf1a2d93a3d325d23376b0c53c385f90b0
-ARG AGY_SHA256_ARM64=75ce6c8443e8041a165dd69df590178463ed04c459d435a03f8b638e1a8561e6
+ARG AGY_VERSION=1.5.27
+ARG AGY_RELEASE_BUILD=6126849739325440
+ARG AGY_SHA256_X64=7265b9b1ce68fce4e5b29e12bcfbb2c67a04c675d5b1f7698ed6d693e93422d2
+ARG AGY_SHA256_ARM64=bd48b7c4d813475221540ed0dc6e1b7bdc5403f7a7542dab0a7f420bd44ae54d
 RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
       arch="$(dpkg --print-architecture)"; \
       case "$arch" in \
