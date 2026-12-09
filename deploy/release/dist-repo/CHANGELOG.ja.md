@@ -3,6 +3,10 @@
 [Agent Fleet](https://github.com/k-k1/agent-fleet-dist) のリリースノート索引です。各項目はリリース
 ページへのリンクで、完全なノートはそちらにあります。English: [CHANGELOG.md](CHANGELOG.md).
 
+## [0.56.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.56.0) — 2026-12-09
+
+Console で Issue・チケット・プルリクエストを進み具合ごとに表示し、今あるセッションを紐づけられます。Grafana・CloudWatch・AWS は複数の接続を登録でき、CloudShell のインストーラは単体 EC2 の一時停止・再開・削除に対応します。ワークスペースの既定は Node.js 24 LTS になりました。
+
 ## [0.55.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.55.0) — 2026-12-06
 
 セッションが GitHub の Issue や Jira のチケットをウォッチできるようになりました。AWS CloudShell のインストーラは ECS の配備の一時停止・再開・削除もこなし、次の構築に向けて NAT の Elastic IP を残します。Codex のセッションに Agent Fleet 自身のツールが戻り、Docker Compose ではアカウントメニューに動いているリリースが出て、Compose のバックアップとアップグレードは `.env` のシークレットに含まれるシェルの記号でつまずかなくなりました。

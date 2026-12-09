@@ -3,6 +3,10 @@
 Release notes index for [Agent Fleet](https://github.com/k-k1/agent-fleet-dist). Each entry links
 to the release, where the full notes are. 日本語は [CHANGELOG.ja.md](CHANGELOG.ja.md)。
 
+## [0.56.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.56.0) — 2026-12-09
+
+The Console can group issues, tickets and pull requests by stage and link existing sessions to them. You can connect several Grafana, CloudWatch or AWS accounts, and the CloudShell installer can pause, resume and tear down single-EC2 deployments. The Workspace now defaults to Node.js 24 LTS.
+
 ## [0.55.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.55.0) — 2026-12-06
 
 Sessions can now watch a GitHub issue or a Jira ticket, and the AWS CloudShell installer also pauses, resumes and tears down an ECS deployment, keeping its NAT Elastic IP for the next build. Codex sessions get Agent Fleet's own tools back, the account menu shows the running release on Docker Compose, and Compose backups and upgrades no longer trip over shell characters in `.env` secrets.
