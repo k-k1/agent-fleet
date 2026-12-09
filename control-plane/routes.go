@@ -15,6 +15,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
 	"github.com/k-k1/agent-fleet/control-plane/internal/localredirect"
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalogsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/pushsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -822,6 +823,9 @@ func registerMCPServerRoutes(mux *http.ServeMux, cfg config) {
 	// secret added here (ADR 0119 decision 9).
 	mux.HandleFunc("POST /internal/mcp-servers/{id}/oauth/token", m.WithMCPToken(m.OAuthToken))
 	mux.HandleFunc("POST /internal/mcp-servers/{id}/oauth/revoke", m.WithMCPToken(m.OAuthRevoke))
+	// The MCP catalog (ADR 0150): the member's search and the tenant's catalog policy. The
+	// member routes answer mcp_catalog_off unless AF_MCP_CATALOG is on.
+	mcpcatalogsrv.Register(mux, cpMCPCatalog{memberAuth{cfg.mgr}}, mcpcatalogsrv.FromEnv())
 	// Role-scoped docs pull (docs/build/04 §4.9). Same shape as the MCP poll — a
 	// per-membership token, session-exempt via /internal/ — and the only way an ECS
 	// workspace gets its docs at all, since there is no host path to bind-mount there.

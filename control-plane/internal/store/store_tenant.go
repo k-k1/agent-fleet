@@ -76,6 +76,11 @@ type TenantStore interface {
 	// a memo category a queue (ADR 0137). Off by default. Unknown tenant = error.
 	GetTenantMemoQueues(ctx context.Context, tenantID string) (bool, error)
 	SetTenantMemoQueues(ctx context.Context, tenantID string, enabled bool) error
+	// GetTenantMCPCatalogPolicy / SetTenantMCPCatalogPolicy: which MCP catalog entries a member
+	// may add (ADR 0150 decision 6). "" is the default, official only. The value is stored as
+	// given; mcpcatalog.ParsePolicy is what interprets it. Unknown tenant = error.
+	GetTenantMCPCatalogPolicy(ctx context.Context, tenantID string) (string, error)
+	SetTenantMCPCatalogPolicy(ctx context.Context, tenantID, policy string) error
 }
 
 func (s *SQL) EnsureDefaultTenant(ctx context.Context) (Tenant, error) {
@@ -205,6 +210,27 @@ func (s *SQL) GetTenantWatchSources(ctx context.Context, tenantID string) (bool,
 	var v int
 	err := s.db.QueryRowContext(ctx, `SELECT watch_sources FROM tenant WHERE id=?`, tenantID).Scan(&v)
 	return v != 0, err
+}
+
+// SetTenantMCPCatalogPolicy writes the tenant's MCP catalog policy. An unknown tenant is an
+// error: the admin who set it must not be told it was stored.
+func (s *SQL) SetTenantMCPCatalogPolicy(ctx context.Context, tenantID, policy string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE tenant SET mcp_catalog_policy=? WHERE id=?`, policy, tenantID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return fmt.Errorf("set mcp catalog policy: tenant %q: %w", tenantID, sql.ErrNoRows)
+	}
+	return nil
+}
+
+// GetTenantMCPCatalogPolicy reads it. An unknown tenant is an error, never the default: the
+// catalog answers with an error rather than with a policy it did not read.
+func (s *SQL) GetTenantMCPCatalogPolicy(ctx context.Context, tenantID string) (string, error) {
+	var v string
+	err := s.db.QueryRowContext(ctx, `SELECT mcp_catalog_policy FROM tenant WHERE id=?`, tenantID).Scan(&v)
+	return v, err
 }
 
 // SetTenantMemoQueues writes the tenant-wide switch for memo queues.

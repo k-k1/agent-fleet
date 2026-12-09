@@ -1,0 +1,327 @@
+package mcpcatalog
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+// The catalog search of ADR 0150 decision 1: a Registry search, mcporigin's verdict for each
+// server found, and a five-minute cache in front of both. What it returns is for display only:
+// the add flow reads the Registry and mcporigin again and never consults this cache.
+
+const (
+	// SearchTTL is how long a search, and a verdict fetched for one, is served from memory.
+	SearchTTL = 5 * time.Minute
+
+	// searchPageLimit x searchMaxPages bounds one search at 100 servers, and so at 100
+	// verdict lookups.
+	searchPageLimit = 50
+	searchMaxPages  = 2
+
+	// searchesInFlight bounds the searches running upstream at once, across all members;
+	// searchSlotWait is how long one waits for a slot before ErrBusy.
+	searchesInFlight = 4
+	searchSlotWait   = 10 * time.Second
+	// lookupsInFlight bounds the verdict lookups of one search.
+	lookupsInFlight = 8
+	// searchBudget bounds one upstream search, the wait for a slot, the Registry's pages and
+	// the lookups included. It is detached from the request that started it, so a member who
+	// leaves does not cancel the answer the others waiting on the same query will get.
+	searchBudget = 30 * time.Second
+
+	searchCacheEntries  = 256
+	verdictCacheEntries = 4096
+
+	// minQueryRunes and maxQueryRunes bound a query after NormalizeQuery.
+	minQueryRunes = 2
+	maxQueryRunes = 100
+)
+
+// ErrBusy is a search that found no free upstream slot within searchSlotWait.
+var ErrBusy = errors.New("mcpcatalog: too many catalog searches in flight")
+
+// NormalizeQuery trims the query and collapses inner white space. ok is false for a query
+// shorter than 2 or longer than 100 characters, or one with a control character.
+func NormalizeQuery(q string) (string, bool) {
+	for _, r := range q {
+		if unicode.IsControl(r) && !unicode.IsSpace(r) {
+			return "", false
+		}
+	}
+	n := strings.Join(strings.Fields(q), " ")
+	if c := utf8.RuneCountInString(n); c < minQueryRunes || c > maxQueryRunes {
+		return "", false
+	}
+	return n, true
+}
+
+// SearchView is one search's answer.
+type SearchView struct {
+	Servers   []ServerView
+	Truncated bool
+	// At is when the Registry was read. A view served from the cache keeps its time.
+	At time.Time
+}
+
+// ServerView is one server found, with mcporigin's entry for its name.
+type ServerView struct {
+	Server RegistryServer
+	// Origin is mcporigin's entry and the publication it came from; nil when mcporigin has
+	// none for the name, could not be read, or the server is not from the official Registry.
+	Origin *OriginLookup
+	// OriginUnavailable is true when the lookup failed rather than finding nothing. The
+	// badge is Not judged either way; the Console may say why.
+	OriginUnavailable bool
+}
+
+// OriginLookup is what mcporigin's lookup answered for one name.
+type OriginLookup struct {
+	Info  OriginInfo
+	Entry OriginEntry
+}
+
+// Verdict is mcporigin's verdict for remote r of this server, or nil (see Join).
+func (v ServerView) Verdict(r RegistryRemote) *Verdict {
+	if v.Origin == nil {
+		return nil
+	}
+	return Join(v.Server, r, &v.Origin.Entry)
+}
+
+type registrySearch interface {
+	Search(ctx context.Context, query string) (SearchResult, error)
+}
+
+type originLookup interface {
+	Lookup(ctx context.Context, name string) (OriginInfo, OriginEntry, error)
+}
+
+// Searcher answers catalog searches through its caches. It is safe for concurrent use.
+type Searcher struct {
+	reg    registrySearch
+	origin originLookup
+	now    func() time.Time
+
+	ttl, slotWait, budget time.Duration
+	slots                 chan struct{}
+	lookups               int
+
+	mu       sync.Mutex
+	results  map[string]cachedSearch
+	verdicts map[string]cachedVerdict
+	flights  map[string]*searchFlight
+}
+
+type cachedSearch struct {
+	at   time.Time
+	view SearchView
+}
+
+type cachedVerdict struct {
+	at     time.Time
+	lookup *OriginLookup // nil: mcporigin has no entry for the name
+}
+
+// searchFlight is one upstream search that every caller asking the same query waits on.
+type searchFlight struct {
+	done chan struct{}
+	view SearchView
+	err  error
+}
+
+// NewSearcher returns a Searcher over reg and origin. It sets reg's paging to the search
+// bounds.
+func NewSearcher(reg *RegistryClient, origin *OriginClient) *Searcher {
+	reg.PageLimit, reg.MaxPages = searchPageLimit, searchMaxPages
+	return newSearcher(reg, origin)
+}
+
+func newSearcher(reg registrySearch, origin originLookup) *Searcher {
+	return &Searcher{
+		reg: reg, origin: origin, now: time.Now,
+		ttl: SearchTTL, slotWait: searchSlotWait, budget: searchBudget,
+		slots:    make(chan struct{}, searchesInFlight),
+		lookups:  lookupsInFlight,
+		results:  map[string]cachedSearch{},
+		verdicts: map[string]cachedVerdict{},
+		flights:  map[string]*searchFlight{},
+	}
+}
+
+// Search answers query, which the caller has passed through NormalizeQuery. A fresh cached
+// answer is returned as is; otherwise one upstream search runs for every caller asking the
+// same query. ctx only bounds this caller's wait.
+func (s *Searcher) Search(ctx context.Context, query string) (SearchView, error) {
+	s.mu.Lock()
+	if c, ok := s.results[query]; ok && s.now().Sub(c.at) < s.ttl {
+		s.mu.Unlock()
+		return c.view, nil
+	}
+	f, ok := s.flights[query]
+	if !ok {
+		f = &searchFlight{done: make(chan struct{})}
+		s.flights[query] = f
+		go s.fly(query, f)
+	}
+	s.mu.Unlock()
+	select {
+	case <-f.done:
+		return f.view, f.err
+	case <-ctx.Done():
+		return SearchView{}, ctx.Err()
+	}
+}
+
+func (s *Searcher) fly(query string, f *searchFlight) {
+	ctx, cancel := context.WithTimeout(context.Background(), s.budget)
+	defer cancel()
+	view, err := s.fetch(ctx, query)
+	s.mu.Lock()
+	delete(s.flights, query)
+	if err == nil {
+		// Stored under the same lock that removes the flight, so a caller arriving now finds
+		// the answer instead of starting a second search.
+		s.results[query] = cachedSearch{at: s.now(), view: view}
+		pruneCache(s.results, s.now(), s.ttl, searchCacheEntries, func(c cachedSearch) time.Time { return c.at })
+	}
+	s.mu.Unlock()
+	f.view, f.err = view, err
+	close(f.done)
+}
+
+func (s *Searcher) fetch(ctx context.Context, query string) (SearchView, error) {
+	wait, stop := context.WithTimeout(ctx, s.slotWait)
+	select {
+	case s.slots <- struct{}{}:
+		stop()
+	case <-wait.Done():
+		stop()
+		return SearchView{}, ErrBusy
+	}
+	defer func() { <-s.slots }()
+
+	res, err := s.reg.Search(ctx, query)
+	if err != nil {
+		return SearchView{}, err
+	}
+	view := SearchView{Servers: make([]ServerView, len(res.Servers)), Truncated: res.Truncated, At: s.now()}
+	byName := map[string][]int{}
+	var names []string
+	for i, srv := range res.Servers {
+		view.Servers[i].Server = srv
+		// mcporigin judges the official Registry's entries alone (decision 7): another
+		// source's name is not looked up at all.
+		if !srv.Official {
+			continue
+		}
+		if _, seen := byName[srv.Name]; !seen {
+			names = append(names, srv.Name)
+		}
+		byName[srv.Name] = append(byName[srv.Name], i)
+	}
+	found := s.lookupAll(ctx, names)
+	for name, idx := range byName {
+		r := found[name]
+		for _, i := range idx {
+			view.Servers[i].Origin, view.Servers[i].OriginUnavailable = r.lookup, r.unavailable
+		}
+	}
+	return view, nil
+}
+
+type lookupResult struct {
+	lookup      *OriginLookup
+	unavailable bool
+}
+
+// lookupAll fetches the verdicts for names, at most s.lookups at a time. After the first
+// failure that is not "no entry" the remaining names are not requested and count as
+// unavailable: an unreachable mcporigin would otherwise hold the search for a timeout per
+// name.
+func (s *Searcher) lookupAll(ctx context.Context, names []string) map[string]lookupResult {
+	out := make(map[string]lookupResult, len(names))
+	var (
+		mu     sync.Mutex
+		failed bool
+		wg     sync.WaitGroup
+	)
+	sem := make(chan struct{}, s.lookups)
+	for _, name := range names {
+		sem <- struct{}{}
+		mu.Lock()
+		skip := failed
+		mu.Unlock()
+		if skip {
+			<-sem
+			mu.Lock()
+			out[name] = lookupResult{unavailable: true}
+			mu.Unlock()
+			continue
+		}
+		wg.Add(1)
+		go func(name string) {
+			defer func() { <-sem; wg.Done() }()
+			lk, unavailable := s.verdict(ctx, name)
+			mu.Lock()
+			out[name] = lookupResult{lookup: lk, unavailable: unavailable}
+			failed = failed || unavailable
+			mu.Unlock()
+		}(name)
+	}
+	wg.Wait()
+	return out
+}
+
+// verdict returns mcporigin's entry for name from the verdict cache or a fresh lookup. A
+// failed lookup is not cached.
+func (s *Searcher) verdict(ctx context.Context, name string) (*OriginLookup, bool) {
+	s.mu.Lock()
+	if c, ok := s.verdicts[name]; ok && s.now().Sub(c.at) < s.ttl {
+		s.mu.Unlock()
+		return c.lookup, false
+	}
+	s.mu.Unlock()
+	info, entry, err := s.origin.Lookup(ctx, name)
+	var lk *OriginLookup
+	switch {
+	case err == nil:
+		lk = &OriginLookup{Info: info, Entry: entry}
+	case errors.Is(err, ErrNotFound):
+	default:
+		return nil, true
+	}
+	s.mu.Lock()
+	s.verdicts[name] = cachedVerdict{at: s.now(), lookup: lk}
+	pruneCache(s.verdicts, s.now(), s.ttl, verdictCacheEntries, func(c cachedVerdict) time.Time { return c.at })
+	s.mu.Unlock()
+	return lk, false
+}
+
+// pruneCache drops expired entries once m holds more than max, then the oldest until it holds
+// max. The caller holds the lock.
+func pruneCache[V any](m map[string]V, now time.Time, ttl time.Duration, max int, at func(V) time.Time) {
+	if len(m) <= max {
+		return
+	}
+	for k, v := range m {
+		if now.Sub(at(v)) >= ttl {
+			delete(m, k)
+		}
+	}
+	for len(m) > max {
+		var oldest string
+		var oldestAt time.Time
+		first := true
+		for k, v := range m {
+			if first || at(v).Before(oldestAt) {
+				oldest, oldestAt, first = k, at(v), false
+			}
+		}
+		delete(m, oldest)
+	}
+}
