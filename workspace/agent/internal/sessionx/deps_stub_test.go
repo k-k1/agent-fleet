@@ -23,6 +23,7 @@ import (
 
 	"strings"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/ssm"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
@@ -112,10 +113,7 @@ func fillStubDeps(pkg string, ptr any) {
 	}
 }
 
-// gitxStubDeps exists because the worktree checks (TestEnsureWorktree and friends) go through
-// gitx. Measured: ScratchAutoRelocate is the only one stepped on, and like main's scratch.go it
-// does nothing when AF_WS_SCRATCH is unset (a plain no-op would diverge from the real thing
-// exactly in environments where that variable is set).
+// gitxStubDeps lets the session tests use gitx's worktree and session guards.
 func gitxStubDeps() gitx.Deps {
 	var d gitx.Deps
 	fillStubDeps("gitx", &d)
@@ -130,6 +128,7 @@ func gitxStubDeps() gitx.Deps {
 	d.ShelveSession = ArchiveSession
 	d.WithDeletionGate = WithDeletionGate
 	d.ManagedAlive = ManagedAlive
+	d.ManagedChildRunning = agents.ManagedChildRunning
 
 	// Like main's scratch.go, do nothing when AF_WS_SCRATCH is unset (a plain no-op would
 	// diverge from the real thing exactly in environments where that variable is set).

@@ -301,10 +301,16 @@ func dialProbe() (*msp.Client, func(), error) {
 	if err := cmd.Start(); err != nil {
 		return nil, nil, fmt.Errorf("muse serve の起動に失敗しました: %w", err)
 	}
-	stop := func() { stopChild(cmd, stdin) }
 	// No handler: a host with no session emits nothing this caller reacts to, and the client
 	// drops what it cannot route.
 	cl := msp.NewClient(stdin, stdout, msp.Handler{})
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		<-cl.Closed()
+		_ = cmd.Wait()
+	}()
+	stop := func() { stopChild(cmd, stdin, exited) }
 	res, err := msp.Handshake(cl, clientVersion, nil)
 	if err != nil {
 		stop()

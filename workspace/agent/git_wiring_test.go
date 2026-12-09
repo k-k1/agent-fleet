@@ -35,6 +35,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 )
 
@@ -46,13 +47,14 @@ func TestGitWiringIsLive(t *testing.T) {
 		"RepoLocked":     func(t *testing.T) { sameGitFunc(t, w.RepoLocked, sessionx.RepoLocked) },
 		"LockedRepoDirs": func(t *testing.T) { sameGitFunc(t, w.LockedRepoDirs, sessionx.LockedRepoDirs) },
 
-		"LiveSessionsInDir": func(t *testing.T) { sameGitFunc(t, w.LiveSessionsInDir, sessionx.LiveSessionsInDir) },
-		"ManagedAlive":      func(t *testing.T) { sameGitFunc(t, w.ManagedAlive, sessionx.ManagedAlive) },
+		"LiveSessionsInDir":   func(t *testing.T) { sameGitFunc(t, w.LiveSessionsInDir, sessionx.LiveSessionsInDir) },
+		"ManagedAlive":        func(t *testing.T) { sameGitFunc(t, w.ManagedAlive, sessionx.ManagedAlive) },
+		"ManagedChildRunning": func(t *testing.T) { sameGitFunc(t, w.ManagedChildRunning, agents.ManagedChildRunning) },
 
-		"ShelveSession":        func(t *testing.T) { sameGitFunc(t, w.ShelveSession, sessionx.ArchiveSession) },
-		"TrashSession":         func(t *testing.T) { sameGitFunc(t, w.TrashSession, trashStoppedSession) },
-		"RemoveWithShellTrash": func(t *testing.T) { sameGitFunc(t, w.RemoveWithShellTrash, removeWithShellTrash) },
-		"HaltSession":          func(t *testing.T) { sameGitFunc(t, w.HaltSession, sessionx.HaltSessionKeepingRow) },
+		"ShelveSession":            func(t *testing.T) { sameGitFunc(t, w.ShelveSession, sessionx.ArchiveSession) },
+		"TrashSession":             func(t *testing.T) { sameGitFunc(t, w.TrashSession, trashStoppedSession) },
+		"RemoveWithShellTrash":     func(t *testing.T) { sameGitFunc(t, w.RemoveWithShellTrash, removeWithShellTrash) },
+		"HaltSessionForRepoDelete": func(t *testing.T) { sameGitFunc(t, w.HaltSessionForRepoDelete, sessionx.HaltSessionForRepoDelete) },
 
 		"WithDeletionGate":      func(t *testing.T) { sameGitFunc(t, w.WithDeletionGate, sessionx.WithDeletionGate) },
 		"RecordDeletedWorktree": func(t *testing.T) { sameGitFunc(t, w.RecordDeletedWorktree, recordDeletedWorktree) },

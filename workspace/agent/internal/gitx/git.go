@@ -2945,7 +2945,7 @@ func deleteRepoMarked(w http.ResponseWriter, r *http.Request, dir, parent string
 						len(running), strings.Join(running, ", ")))
 				return
 			}
-			if name, err := sessions.haltNamed(stop); err != nil {
+			if name, err := sessions.haltNamed(r.Context(), stop); err != nil {
 				httpx.WriteErr(w, http.StatusInternalServerError, errCodeSessionsStopFailed,
 					fmt.Sprintf("could not stop session %s, so the working copy was left as it is: %v", name, err))
 				return
@@ -3042,7 +3042,23 @@ func deleteRepoMarked(w http.ResponseWriter, r *http.Request, dir, parent string
 		}
 		// Checked before the sessions named in stop are stopped, so a dirty worktree refuses with
 		// them still running, and again after, for what they wrote until they stopped.
-		if !clean() || !halt() || (len(stop) > 0 && !clean()) {
+		if !clean() {
+			return
+		}
+		if len(stop) > 0 {
+			err := tm.stepErr("nested-repos", func() error {
+				head, err := worktreeHead(dir)
+				if err != nil {
+					return err
+				}
+				return checkUntrackedNestedRepos(dir, head)
+			})
+			if err != nil {
+				writeWorktreeSnapshotError(w, err)
+				return
+			}
+		}
+		if !halt() || (len(stop) > 0 && !clean()) {
 			return
 		}
 		// Record it in the trash before anything is removed, so the delete can be taken back:
@@ -3109,17 +3125,21 @@ func recordWorktreeTombstone(w http.ResponseWriter, dir, parent string, readSett
 		}
 		finish, err = recordDeletedWorktree(t)
 	}
-	if IsNestedRepos(err) {
-		httpx.WriteErr(w, http.StatusConflict, errCodeWorktreeNestedRepo,
-			err.Error()+"; move or delete them first, and the worktree was left as it is")
-		return nil, false
-	}
 	if err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, errCodeWorktreeArchiveFailed,
-			fmt.Sprintf("could not record the worktree in the trash, so it was left as it is: %v", err))
+		writeWorktreeSnapshotError(w, err)
 		return nil, false
 	}
 	return finish, true
+}
+
+func writeWorktreeSnapshotError(w http.ResponseWriter, err error) {
+	if IsNestedRepos(err) {
+		httpx.WriteErr(w, http.StatusConflict, errCodeWorktreeNestedRepo,
+			err.Error()+"; move or delete them first, and the worktree was left as it is")
+		return
+	}
+	httpx.WriteErr(w, http.StatusInternalServerError, errCodeWorktreeArchiveFailed,
+		fmt.Sprintf("could not record the worktree in the trash, so it was left as it is: %v", err))
 }
 
 func removeRepoWithSessions(w http.ResponseWriter, dir string, settle []session.Meta, tm *deleteTimer, remove func() error, removeCode string) bool {

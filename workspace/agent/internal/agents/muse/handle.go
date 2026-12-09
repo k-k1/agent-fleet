@@ -61,13 +61,14 @@ type threadHandle struct {
 	// refreshed from meta on every Resume and passed to each host spawned for it.
 	contributor bool
 
-	mu    sync.Mutex
-	cmd   *exec.Cmd
-	stdin io.WriteCloser
-	cl    *msp.Client
-	sid   string // the muse session id (the UUIDv7 AF minted)
-	path  string // the session.jsonl session/start reported
-	model string // the model the host last reported as selected
+	mu     sync.Mutex
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	exited <-chan struct{}
+	cl     *msp.Client
+	sid    string // the muse session id (the UUIDv7 AF minted)
+	path   string // the session.jsonl session/start reported
+	model  string // the model the host last reported as selected
 	// turnModel is model as it stood when the running turn started, stamped on that turn's
 	// items: session/setModel is acknowledged at once but applied at the next model call, so
 	// the latest model would mislabel the call already in flight.
@@ -197,8 +198,12 @@ func (h *threadHandle) spawn(st agents.ThreadSettings) error {
 	}
 	// The host's own diagnostics go to stderr: keep them out of the Agent's log, but hold the
 	// tail so a failed start can say why.
+	exited := make(chan struct{})
+	releaseChild := agents.TrackManagedChild(h.name, exited)
 	tail, err := agents.StartWithStderrTail(cmd)
 	if err != nil {
+		close(exited)
+		releaseChild()
 		return fmt.Errorf("muse serve の起動に失敗しました: %w", err)
 	}
 	defer tail.Settle() // after any failure snapshot; see StderrTail.Release
@@ -207,12 +212,16 @@ func (h *threadHandle) spawn(st agents.ThreadSettings) error {
 		OnNotification: h.onNotify,
 		OnRequest:      h.onRequest,
 	})
+	go func() {
+		defer releaseChild()
+		defer close(exited)
+		h.watch(cmd, tail, cl)
+	}()
 
 	res, err := msp.Handshake(cl, clientVersion, []msp.CapabilityName{msp.CapabilityNameSessionMCP})
 	if err != nil {
 		err = tail.Wrap(fmt.Errorf("Muse Code との接続に失敗しました: %w", err))
-		stopChild(cmd, stdin)
-		tail.Release() // no watch owns this child yet
+		stopChild(cmd, stdin, exited)
 		return err
 	}
 	// A drifted fingerprint is a warning, not a refusal: the schema says so, and refusing to
@@ -224,26 +233,28 @@ func (h *threadHandle) spawn(st agents.ThreadSettings) error {
 	}
 
 	h.mu.Lock()
-	h.cmd, h.stdin, h.cl = cmd, stdin, cl
+	h.cmd, h.stdin, h.exited, h.cl = cmd, stdin, exited, cl
 	h.settings = st
 	h.sessionMCP = msp.Granted(res, msp.CapabilityNameSessionMCP)
 	h.mu.Unlock()
 
 	if err := h.openSession(cl, st); err != nil {
 		err = tail.Wrap(err)
-		stopChild(cmd, stdin)
-		tail.Release() // no watch owns this child yet
+		stopChild(cmd, stdin, exited)
 		h.mu.Lock()
-		h.cmd, h.stdin, h.cl = nil, nil, nil
+		h.cmd, h.stdin, h.exited, h.cl = nil, nil, nil, nil
 		h.mu.Unlock()
 		return err
 	}
 
 	h.mu.Lock()
+	if h.cl != cl {
+		h.mu.Unlock()
+		return errors.New("muse serve exited while opening the session")
+	}
 	h.alive = true
 	h.state = agents.TurnCompleted
 	h.mu.Unlock()
-	go h.watch(cmd, tail, cl)
 	go h.pump() // what a lost host left queued, in order, ahead of whatever Resume is for
 	return nil
 }
