@@ -35,3 +35,5 @@ CVE-2026-140252	tar	usr/local/lib/node_modules/npm/node_modules/tar/package.json
 CVE-2026-140230	tar	usr/local/lib/node_modules/npm/node_modules/tar/package.json	npm's bundled tar (7.5.24 override); the fix is tar 8, which no npm release bundles or can load	#5689	2027-01-15
 CVE-2026-140231	tar	usr/local/lib/node_modules/npm/node_modules/tar/package.json	npm's bundled tar (7.5.24 override); the fix is tar 8, which no npm release bundles or can load	#5689	2027-01-15
 CVE-2026-140229	tar	usr/local/lib/node_modules/npm/node_modules/tar/package.json	npm's bundled tar (7.5.24 override); the fix is tar 8, which no npm release bundles or can load	#5689	2027-01-15
+CVE-2026-140118	tar	usr/local/lib/node_modules/npm/node_modules/tar/package.json	Fix starts in tar 8.0.0, whose Web Streams API breaks the Node.js stream calls in the pinned npm bundle. npm/cli#10404 tracks the migration.	#5689	2026-12-23
+CVE-2026-140119	tar	usr/local/lib/node_modules/npm/node_modules/tar/package.json	Fix starts in tar 8.0.0, whose Web Streams API breaks the Node.js stream calls in the pinned npm bundle. npm/cli#10404 tracks the migration.	#5689	2026-12-23
