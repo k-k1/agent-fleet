@@ -171,6 +171,8 @@ func catalogView() mcpcatalog.SearchView {
 	vars.Server.Remotes[0].Variables = json.RawMessage(`{"env":{}}`)
 	hdr := server("hdr.example/s", mcpcatalog.StatusActive, official(), "https://hdr.example/mcp")
 	hdr.Server.Remotes[0].Headers = json.RawMessage(`[{"name":"X-Key","isSecret":true,"isRequired":true}]`)
+	many := server("many.example/s", mcpcatalog.StatusActive, official(), "https://many.example/mcp")
+	many.HeadersOmitted, many.RemotesOmitted = map[int]bool{0: true}, 2
 	down := server("down.example/s", mcpcatalog.StatusActive, nil, "https://down.example/mcp")
 	down.OriginUnavailable = true
 	return mcpcatalog.SearchView{At: verdictAt.Add(time.Hour), Truncated: true, Servers: []mcpcatalog.ServerView{
@@ -184,7 +186,7 @@ func catalogView() mcpcatalog.SearchView {
 			Reasons: []string{"the URL is not https"}}, "http://http.example/mcp"),
 		server("gone.example/s", mcpcatalog.StatusDeleted, tier(mcpcatalog.TierWarning, ""), "https://gone.example/mcp"),
 		server("old.example/s", mcpcatalog.StatusDeprecated, official(), "https://old.example/mcp"),
-		vars, hdr, other, down,
+		vars, hdr, many, other, down,
 	}}
 }
 
@@ -232,6 +234,7 @@ func TestSearchAnswer(t *testing.T) {
 		"old.example/s":  {mcpcatalog.BadgeNotJudged, true, notAddablePolicy},
 		"vars.example/s": {mcpcatalog.BadgeOfficial, false, notAddableVariables},
 		"hdr.example/s":  {mcpcatalog.BadgeOfficial, false, ""},
+		"many.example/s": {mcpcatalog.BadgeOfficial, false, notAddableHeaders},
 		// Another registry's entry is never judged, whatever its name.
 		"other.example/s": {mcpcatalog.BadgeNotJudged, true, notAddablePolicy},
 		"down.example/s":  {mcpcatalog.BadgeNotJudged, true, notAddablePolicy},
@@ -300,6 +303,10 @@ func TestSearchAnswer(t *testing.T) {
 		case "other.example/s":
 			if e.Official {
 				t.Error("another registry's entry must say so")
+			}
+		case "many.example/s":
+			if e.RemotesOmitted != 2 || !e.Remotes[0].HeadersOmitted {
+				t.Errorf("omissions = %d remotes, headers %v; want them said", e.RemotesOmitted, e.Remotes[0].HeadersOmitted)
 			}
 		case "down.example/s":
 			if !e.OriginUnavailable {

@@ -82,6 +82,12 @@ type ServerView struct {
 	// OriginUnavailable is true when the lookup failed rather than finding nothing. The
 	// badge is Not judged either way; the Console may say why.
 	OriginUnavailable bool
+	// RemotesOmitted counts the server's remotes the search left out (past maxServerRemotes,
+	// or with a URL over maxURLBytes); the Console says so on the entry.
+	RemotesOmitted int
+	// HeadersOmitted holds the remote indexes whose declared headers were left out (too many,
+	// or a name too long): such a remote cannot be added from the catalog.
+	HeadersOmitted map[int]bool
 }
 
 // OriginLookup is what mcporigin's lookup answered for one name.
@@ -198,17 +204,22 @@ func (s *Searcher) fly(query string, f *searchFlight) {
 	ctx, cancel := context.WithTimeout(context.Background(), s.budget)
 	defer cancel()
 	view, err := s.fetch(ctx, query)
+	// A view with a name mcporigin could not be read for is not stored: it would show Not
+	// judged for five minutes after mcporigin is back. The verdicts it did get are in the
+	// verdict cache. The size is measured before taking the lock, which every other search's
+	// cache read waits on.
+	store, size := err == nil && view.complete(), 0
+	if store {
+		size = sizeOf(view)
+		store = size <= s.resultBytes
+	}
 	s.mu.Lock()
 	delete(s.flights, query)
-	if err == nil && view.complete() {
+	if store {
 		// Stored under the same lock that removes the flight, so a caller arriving now finds
-		// the answer instead of starting a second search. A view with a name mcporigin could
-		// not be read for is not stored: it would show Not judged for five minutes after
-		// mcporigin is back. The verdicts it did get are in the verdict cache.
-		if size := sizeOf(view); size <= s.resultBytes {
-			s.results[query] = cachedSearch{at: s.now(), size: size, view: view}
-			pruneCache(s.results, s.now(), s.ttl, searchCacheEntries, s.resultBytes)
-		}
+		// the answer instead of starting a second search.
+		s.results[query] = cachedSearch{at: s.now(), size: size, view: view}
+		pruneCache(s.results, s.now(), s.ttl, searchCacheEntries, s.resultBytes)
 	}
 	s.mu.Unlock()
 	f.view, f.err = view, err
@@ -234,8 +245,9 @@ func (s *Searcher) fetch(ctx context.Context, query string) (SearchView, error) 
 	view := SearchView{Servers: make([]ServerView, len(servers)), Truncated: res.Truncated || cut, At: s.now()}
 	byName := map[string][]int{}
 	var names []string
-	for i, srv := range servers {
-		view.Servers[i].Server = srv
+	for i, b := range servers {
+		srv := b.server
+		view.Servers[i] = ServerView{Server: srv, RemotesOmitted: b.remotesOmitted, HeadersOmitted: b.headersOmitted}
 		// mcporigin judges the official Registry's entries alone (decision 7): another
 		// source's name is not looked up at all.
 		if !srv.Official {
@@ -320,7 +332,9 @@ func (s *Searcher) verdict(ctx context.Context, name string) (*OriginLookup, boo
 	var lk *OriginLookup
 	switch {
 	case err == nil:
-		lk = &OriginLookup{Info: info, Entry: boundEntry(entry)}
+		// An entry whose name or version is over the bound cannot match a server the search
+		// kept (those are left out), so it counts as no entry.
+		lk, _ = boundLookup(info, entry)
 	case errors.Is(err, ErrNotFound):
 	default:
 		return nil, true

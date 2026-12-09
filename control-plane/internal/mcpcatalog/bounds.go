@@ -6,25 +6,35 @@ import (
 )
 
 // What a search keeps of the Registry's and mcporigin's answers. Both are the publishers' text
-// read under a 4 MiB body limit, and the search cache holds up to 256 of them: without these
-// bounds a registry answering with long descriptions or header lists could hold gigabytes of
-// the Control Plane's heap for five minutes. The view is for display only, and the add flow
-// reads both sources again, so a clipped field loses nothing that is acted on.
+// read under a 4 MiB body limit per request, and the search cache holds up to 256 searches:
+// without these bounds a registry answering with long text could hold gigabytes of the Control
+// Plane's heap for five minutes.
+//
+// Display text is clipped. An identifier never is: a name, a version, a URL or a header name
+// is a lookup key, a join key or something a member types, and a clipped one would name
+// another entry or none. A row whose identifier is over its bound is left out instead, and
+// what was left out is said (Truncated, RemotesOmitted, HeadersOmitted).
 const (
 	// maxSearchServers holds a registry that ignores the limit parameter to the pages asked for.
-	maxSearchServers  = searchPageLimit * searchMaxPages
-	maxServerRemotes  = 8
-	maxRemoteHeaders  = 8
-	maxEntryVerdicts  = 32
-	maxReasons        = 4
-	maxTitleRunes     = 200
-	maxDescRunes      = 1000
-	maxStatusMsgRunes = 500
-	maxHeaderRunes    = 300
-	// maxShortRunes bounds names, domains, terms and other values of a fact.
+	maxSearchServers = searchPageLimit * searchMaxPages
+	// maxIDBytes bounds a server's name and version. The Registry's own limits are lower.
+	maxIDBytes = 255
+	// maxServerRemotes and maxRemoteHeaders sit well above what the Registry's entries
+	// declare (com.cloudflare.mcp/mcp lists about 15 remotes).
+	maxServerRemotes = 64
+	maxRemoteHeaders = 32
+	// maxHeaderNameBytes: a remote with a longer header name has its headers left out.
+	maxHeaderNameBytes = 256
+	maxEntryVerdicts   = 64
+	maxReasons         = 4
+	maxTitleRunes      = 200
+	maxDescRunes       = 1000
+	maxStatusMsgRunes  = 500
+	maxHeaderDescRunes = 300
+	// maxShortRunes bounds the display values of a verdict: domains, terms, organisations.
 	maxShortRunes = 256
-	// maxURLBytes: a remote whose URL is longer is left out of the view (it could not be
-	// shown or added as written); a longer website URL is dropped.
+	// maxURLBytes: a remote or a verdict whose URL is longer is left out; a longer website
+	// URL or issuer is dropped.
 	maxURLBytes = 2048
 	// maxVariablesBytes: declared variables longer than this are kept as a stand-in that is
 	// still a non-empty map, so HasVariables stays true and the remote stays not addable.
@@ -38,7 +48,7 @@ const (
 // oversizedVariables stands in for declared variables over maxVariablesBytes.
 var oversizedVariables = json.RawMessage(`{"…":{}}`)
 
-// clip returns s cut to at most n runes, with "…" in place of what was cut.
+// clip returns s cut to at most n runes, with "…" in place of what was cut. Display text only.
 func clip(s string, n int) string {
 	if utf8.RuneCountInString(s) <= n {
 		return s
@@ -47,27 +57,37 @@ func clip(s string, n int) string {
 	return string(r[:n-1]) + "…"
 }
 
-// boundServers returns servers as the search keeps them, and whether anything was left out.
-func boundServers(servers []RegistryServer) ([]RegistryServer, bool) {
+// boundedServer is a server as a search keeps it, with what was left out of it.
+type boundedServer struct {
+	server         RegistryServer
+	remotesOmitted int
+	headersOmitted map[int]bool
+}
+
+// boundServers returns servers as the search keeps them, and whether a server was left out.
+func boundServers(servers []RegistryServer) ([]boundedServer, bool) {
 	cut := false
 	if len(servers) > maxSearchServers {
 		servers, cut = servers[:maxSearchServers], true
 	}
-	out := make([]RegistryServer, 0, len(servers))
+	out := make([]boundedServer, 0, len(servers))
 	for _, s := range servers {
-		b, c := boundServer(s)
-		cut = cut || c
-		if len(b.Remotes) > 0 {
-			out = append(out, b)
+		b, ok := boundServer(s)
+		if !ok {
+			cut = true
+			continue
 		}
+		out = append(out, b)
 	}
 	return out, cut
 }
 
-func boundServer(s RegistryServer) (RegistryServer, bool) {
-	cut := false
-	s.Name = clip(s.Name, maxShortRunes)
-	s.Version = clip(s.Version, maxShortRunes)
+// boundServer returns s as kept; ok is false when the server is left out: its name or version
+// is over maxIDBytes, or none of its remotes is kept.
+func boundServer(s RegistryServer) (boundedServer, bool) {
+	if len(s.Name) > maxIDBytes || len(s.Version) > maxIDBytes {
+		return boundedServer{}, false
+	}
 	s.RawStatus = clip(s.RawStatus, maxShortRunes)
 	s.Title = clip(s.Title, maxTitleRunes)
 	s.Description = clip(s.Description, maxDescRunes)
@@ -75,50 +95,65 @@ func boundServer(s RegistryServer) (RegistryServer, bool) {
 	if len(s.WebsiteURL) > maxURLBytes {
 		s.WebsiteURL = ""
 	}
+	b := boundedServer{}
 	rems := s.Remotes
 	if len(rems) > maxServerRemotes {
-		rems, cut = rems[:maxServerRemotes], true
+		b.remotesOmitted = len(rems) - maxServerRemotes
+		rems = rems[:maxServerRemotes]
 	}
 	s.Remotes = make([]RegistryRemote, 0, len(rems))
 	for _, r := range rems {
 		if len(r.URL) > maxURLBytes {
-			cut = true
+			b.remotesOmitted++
 			continue
 		}
 		if len(r.Variables) > maxVariablesBytes {
 			r.Variables = oversizedVariables
 		}
-		r.Headers = boundHeaders(r)
+		var ok bool
+		if r.Headers, ok = boundHeaders(r); !ok {
+			if b.headersOmitted == nil {
+				b.headersOmitted = map[int]bool{}
+			}
+			b.headersOmitted[r.Index] = true
+		}
 		s.Remotes = append(s.Remotes, r)
 	}
-	return s, cut
+	b.server = s
+	return b, len(s.Remotes) > 0
 }
 
-// boundHeaders re-encodes the remote's declared headers as HeaderInputs reads them, at most
-// maxRemoteHeaders with their text clipped.
-func boundHeaders(r RegistryRemote) json.RawMessage {
+// boundHeaders re-encodes the remote's declared headers as HeaderInputs reads them, with their
+// descriptions clipped. ok is false when they are left out: more than maxRemoteHeaders, or a
+// name over maxHeaderNameBytes. The add form could not then ask for every one of them.
+func boundHeaders(r RegistryRemote) (json.RawMessage, bool) {
 	hs := r.HeaderInputs()
 	if len(hs) == 0 {
-		return nil
+		return nil, true
 	}
 	if len(hs) > maxRemoteHeaders {
-		hs = hs[:maxRemoteHeaders]
+		return nil, false
 	}
 	for i := range hs {
-		hs[i].Name = clip(hs[i].Name, maxShortRunes)
-		hs[i].Description = clip(hs[i].Description, maxHeaderRunes)
+		if len(hs[i].Name) > maxHeaderNameBytes {
+			return nil, false
+		}
+		hs[i].Description = clip(hs[i].Description, maxHeaderDescRunes)
 	}
 	b, err := json.Marshal(hs)
 	if err != nil {
-		return nil
+		return nil, false
 	}
-	return b
+	return b, true
 }
 
-// boundEntry returns mcporigin's entry as the verdict cache keeps it.
-func boundEntry(e OriginEntry) OriginEntry {
-	e.Name = clip(e.Name, maxShortRunes)
-	e.Version = clip(e.Version, maxShortRunes)
+// boundLookup returns mcporigin's answer as the verdict cache keeps it: the publication's time
+// alone of its info (nothing else of it is shown), and the entry bounded. ok is false when the
+// entry's name or version is over maxIDBytes: it cannot be joined to a server the search kept.
+func boundLookup(info OriginInfo, e OriginEntry) (*OriginLookup, bool) {
+	if len(e.Name) > maxIDBytes || len(e.Version) > maxIDBytes {
+		return nil, false
+	}
 	vs := e.Verdicts
 	if len(vs) > maxEntryVerdicts {
 		vs = vs[:maxEntryVerdicts]
@@ -154,7 +189,7 @@ func boundEntry(e OriginEntry) OriginEntry {
 		}
 		e.Verdicts = append(e.Verdicts, v)
 	}
-	return e
+	return &OriginLookup{Info: OriginInfo{GeneratedAt: info.GeneratedAt}, Entry: e}, true
 }
 
 func boundFact(f Fact) Fact {
@@ -166,7 +201,8 @@ func boundFact(f Fact) Fact {
 	return f
 }
 
-// sizeOf is the JSON size of v, the measure of the caches' byte budgets.
+// sizeOf is the JSON size of v, the measure of the caches' byte budgets. Called without the
+// Searcher's lock: it allocates as much as v holds.
 func sizeOf(v any) int {
 	b, err := json.Marshal(v)
 	if err != nil {

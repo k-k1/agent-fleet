@@ -28,6 +28,7 @@ const (
 	notAddableDeleted   = "deleted"   // the Registry marks the version deleted
 	notAddableWarning   = "warning"   // never addable by a member (decision 6)
 	notAddableVariables = "variables" // a URL template: the URL form is the way to add it
+	notAddableHeaders   = "headers"   // its declared headers were left out of the listing
 	notAddablePolicy    = "policy"    // the tenant's policy does not admit the badge
 )
 
@@ -147,8 +148,11 @@ type entryWire struct {
 	// an entry is never judged by mcporigin.
 	Official bool `json:"official"`
 	// OriginUnavailable: mcporigin could not be read for this name; the badge is Not judged.
-	OriginUnavailable bool         `json:"originUnavailable,omitempty"`
-	Remotes           []remoteWire `json:"remotes"`
+	OriginUnavailable bool `json:"originUnavailable,omitempty"`
+	// RemotesOmitted counts the remotes the listing left out (too many, or a URL too long to
+	// show); the Console says so rather than showing fewer as if they were all.
+	RemotesOmitted int          `json:"remotesOmitted,omitempty"`
+	Remotes        []remoteWire `json:"remotes"`
 }
 
 type remoteWire struct {
@@ -156,7 +160,10 @@ type remoteWire struct {
 	URL          string                   `json:"url"`
 	HasVariables bool                     `json:"hasVariables"`
 	Headers      []mcpcatalog.HeaderInput `json:"headers,omitempty"`
-	Badge        badgeWire                `json:"badge"`
+	// HeadersOmitted: the remote declares more headers than the listing keeps, or one with a
+	// name too long. Headers is then empty, and the remote is not addable from the catalog.
+	HeadersOmitted bool      `json:"headersOmitted,omitempty"`
+	Badge          badgeWire `json:"badge"`
 	// VerdictAt (the publication's info.generatedAt) and ReadAt (when mcporigin read the
 	// remote; absent when it has not) are shown apart, never one for the other. Both are
 	// absent when the badge is Not judged, as are AuthKind, IssuerHost and OriginURL: a
@@ -263,7 +270,7 @@ func searchAnswer(q string, p mcpcatalog.Policy, view mcpcatalog.SearchView) sea
 		e := entryWire{
 			Name: s.Name, Version: s.Version, Title: s.Title, Description: s.Description, WebsiteURL: s.WebsiteURL,
 			Status: string(s.Status), StatusMessage: s.StatusMessage, Official: s.Official,
-			OriginUnavailable: sv.OriginUnavailable, Remotes: []remoteWire{},
+			OriginUnavailable: sv.OriginUnavailable, RemotesOmitted: sv.RemotesOmitted, Remotes: []remoteWire{},
 		}
 		for _, rem := range s.Remotes {
 			rw := remoteAnswer(p, sv, rem)
@@ -310,6 +317,7 @@ func remoteAnswer(p mcpcatalog.Policy, sv mcpcatalog.ServerView, rem mcpcatalog.
 	b := mcpcatalog.BadgeShown(sv.Server.Status, v)
 	rw := remoteWire{
 		Index: rem.Index, URL: rem.URL, HasVariables: rem.HasVariables(), Headers: rem.HeaderInputs(),
+		HeadersOmitted: sv.HeadersOmitted[rem.Index],
 		Badge: badgeWire{Kind: string(b.Badge), Organisation: b.Organisation, OrganisationName: b.OrganisationName,
 			Domain: b.Domain, UnconfirmedBy: b.UnconfirmedBy},
 		Hidden: b.Badge == mcpcatalog.BadgeOperatorNotConfirmed || b.Badge == mcpcatalog.BadgeNotJudged,
@@ -331,6 +339,8 @@ func remoteAnswer(p mcpcatalog.Policy, sv mcpcatalog.ServerView, rem mcpcatalog.
 		rw.NotAddable = notAddableWarning
 	case rw.HasVariables:
 		rw.NotAddable = notAddableVariables
+	case rw.HeadersOmitted:
+		rw.NotAddable = notAddableHeaders
 	case !p.Admits(b.Badge):
 		rw.NotAddable = notAddablePolicy
 	}

@@ -2,6 +2,7 @@ package mcpcatalog
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -588,33 +589,42 @@ func TestSearchFlightsBound(t *testing.T) {
 	}
 }
 
-// A registry that ignores the limit, or answers with long text, is held to the search's bounds.
-func TestSearchBounds(t *testing.T) {
-	long := strings.Repeat("é", 5000)
-	var hdrs []string
-	for i := 0; i < 20; i++ {
-		hdrs = append(hdrs, fmt.Sprintf(`{"name":"H%d%s","description":%q,"isSecret":true}`, i, long, long))
-	}
-	reg := &boundsRegistry{server: func(i int) RegistryServer {
-		var rems []RegistryRemote
-		for r := 0; r < 20; r++ {
-			rems = append(rems, RegistryRemote{Index: r, URL: fmt.Sprintf("https://s%d.example/%d", i, r),
-				Headers: []byte("[" + strings.Join(hdrs, ",") + "]"), Variables: []byte(`{"v":"` + long + `"}`)})
-		}
-		rems = append(rems, RegistryRemote{Index: 20, URL: "https://x.example/" + strings.Repeat("a", maxURLBytes)})
-		return RegistryServer{Name: fmt.Sprintf("x.example/s%d", i), Version: "1.0.0", Status: StatusActive,
-			Title: long, Description: long, StatusMessage: long, WebsiteURL: "https://x.example/" + strings.Repeat("a", maxURLBytes),
-			Remotes: rems}
-	}, n: 150}
-	s := newSearcher(reg, &fakeOrigin{})
-	v, err := s.Search(context.Background(), "q")
+// A registry that ignores the limit is held to the servers one search reads. The entries are
+// small: the bound is on their number.
+func TestSearchServerCount(t *testing.T) {
+	reg := &boundsRegistry{n: 150, server: func(i int) RegistryServer {
+		return RegistryServer{Name: fmt.Sprintf("x.example/s%d", i), Version: "1", Status: StatusActive,
+			Remotes: []RegistryRemote{{URL: "https://x.example/mcp"}}}
+	}}
+	v, err := newSearcher(reg, &fakeOrigin{}).Search(context.Background(), "q")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(v.Servers) != maxSearchServers || !v.Truncated {
-		t.Fatalf("servers = %d truncated %v, want %d and true", len(v.Servers), v.Truncated, maxSearchServers)
+		t.Errorf("servers = %d truncated %v, want %d and true", len(v.Servers), v.Truncated, maxSearchServers)
 	}
-	srv := v.Servers[0].Server
+}
+
+// Display text is clipped; one server with one remote whose every field is oversized. The
+// long values are built once and shared.
+func TestSearchClipsText(t *testing.T) {
+	long := strings.Repeat("é", 5000)
+	longURL := "https://x.example/" + strings.Repeat("a", maxURLBytes)
+	hdr := json.RawMessage(fmt.Sprintf(`[{"name":"X-Key","description":%q,"isSecret":true,"isRequired":true}]`, long))
+	vars := json.RawMessage(`{"v":"` + long + `"}`)
+	reg := &boundsRegistry{n: 1, server: func(int) RegistryServer {
+		return RegistryServer{Name: "x.example/s", Version: "1", Status: StatusActive, Title: long, Description: long,
+			StatusMessage: long, WebsiteURL: longURL, Remotes: []RegistryRemote{
+				{Index: 0, URL: "https://x.example/mcp", Headers: hdr, Variables: vars},
+				{Index: 1, URL: longURL},
+			}}
+	}}
+	v, err := newSearcher(reg, &fakeOrigin{}).Search(context.Background(), "q")
+	if err != nil || len(v.Servers) != 1 {
+		t.Fatalf("view = %+v %v", v, err)
+	}
+	sv := v.Servers[0]
+	srv := sv.Server
 	if n := len([]rune(srv.Title)); n != maxTitleRunes {
 		t.Errorf("title = %d runes", n)
 	}
@@ -622,31 +632,175 @@ func TestSearchBounds(t *testing.T) {
 		t.Errorf("description = %d runes", n)
 	}
 	if n := len([]rune(srv.StatusMessage)); n != maxStatusMsgRunes || srv.WebsiteURL != "" {
-		t.Errorf("status message = %d runes, website %q", n, srv.WebsiteURL[:min(20, len(srv.WebsiteURL))])
+		t.Errorf("status message = %d runes, website kept %v", n, srv.WebsiteURL != "")
 	}
-	if len(srv.Remotes) != maxServerRemotes {
-		t.Fatalf("remotes = %d", len(srv.Remotes))
+	// The remote with a URL too long to show is left out and counted, never clipped.
+	if len(srv.Remotes) != 1 || sv.RemotesOmitted != 1 {
+		t.Fatalf("remotes = %d, omitted %d; want 1 and 1", len(srv.Remotes), sv.RemotesOmitted)
 	}
 	r := srv.Remotes[0]
-	if h := r.HeaderInputs(); len(h) != maxRemoteHeaders || len([]rune(h[0].Name)) != maxShortRunes ||
-		len([]rune(h[0].Description)) != maxHeaderRunes || !h[0].Secret {
-		t.Errorf("headers = %d", len(h))
+	if h := r.HeaderInputs(); len(h) != 1 || h[0].Name != "X-Key" || len([]rune(h[0].Description)) != maxHeaderDescRunes || !h[0].Required {
+		t.Errorf("headers = %+v", h)
 	}
 	if !r.HasVariables() || len(r.Variables) > maxVariablesBytes {
 		t.Errorf("oversized variables must stay a template: %d bytes, %v", len(r.Variables), r.HasVariables())
 	}
-	if size := sizeOf(v); size > 64<<20 {
-		t.Errorf("one bounded view = %d bytes", size)
+}
+
+// Name and version are identifiers: one over the bound leaves the server out rather than being
+// clipped, so two long versions that share a prefix never take each other's verdict.
+func TestSearchLongIdentifiersLeftOut(t *testing.T) {
+	prefix := strings.Repeat("1", maxIDBytes)
+	reg := &boundsRegistry{n: 3, server: func(i int) RegistryServer {
+		s := RegistryServer{Name: "x.example/s", Version: prefix + "-a", Status: StatusActive, Official: true,
+			Remotes: []RegistryRemote{{URL: "https://x.example/mcp"}}}
+		switch i {
+		case 1:
+			s.Name, s.Version = "x.example/"+strings.Repeat("n", maxIDBytes), "1"
+		case 2:
+			s.Name, s.Version = "x.example/ok", "1"
+		}
+		return s
+	}}
+	org := &entryOrigin{entries: map[string]OriginEntry{
+		"x.example/s": {Name: "x.example/s", Version: prefix + "-b", Verdicts: []Verdict{{URL: "https://x.example/mcp", Tier: TierWarning}}},
+	}}
+	v, err := newSearcher(reg, org).Search(context.Background(), "q")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Servers) != 1 || v.Servers[0].Server.Name != "x.example/ok" || !v.Truncated {
+		t.Errorf("servers = %+v, want only x.example/ok and truncated", v.Servers)
+	}
+	if org.count("x.example/s") != 0 {
+		t.Error("a server left out was looked up")
+	}
+	// The same holds for mcporigin's side: an over-long version is no entry, never a clipped one.
+	if lk, ok := boundLookup(OriginInfo{}, org.entries["x.example/s"]); ok || lk != nil {
+		t.Errorf("an entry with an over-long version was kept: %+v", lk)
+	}
+}
+
+// The remotes and declared headers of real entries are kept whole: Cloudflare's server lists
+// about 15 remotes, and a ninth required header is still asked for. Past the bounds the loss is
+// said, never silent.
+func TestSearchKeepsRemotesAndHeaders(t *testing.T) {
+	var hs []string
+	for i := 0; i < 9; i++ {
+		hs = append(hs, fmt.Sprintf(`{"name":"X-H%d","isRequired":true}`, i))
+	}
+	nine := json.RawMessage("[" + strings.Join(hs, ",") + "]")
+	for i := 9; i <= maxRemoteHeaders; i++ {
+		hs = append(hs, fmt.Sprintf(`{"name":"X-H%d"}`, i))
+	}
+	tooMany := json.RawMessage("[" + strings.Join(hs, ",") + "]")
+	longName := json.RawMessage(`[{"name":"X-` + strings.Repeat("h", maxHeaderNameBytes) + `","isRequired":true}]`)
+	reg := &boundsRegistry{n: 2, server: func(i int) RegistryServer {
+		n := 15
+		if i == 1 {
+			n = maxServerRemotes + 3
+		}
+		s := RegistryServer{Name: fmt.Sprintf("x.example/s%d", i), Version: "1", Status: StatusActive}
+		for r := 0; r < n; r++ {
+			s.Remotes = append(s.Remotes, RegistryRemote{Index: r, URL: fmt.Sprintf("https://r%d.x.example/mcp", r)})
+		}
+		s.Remotes[0].Headers, s.Remotes[1].Headers, s.Remotes[2].Headers = nine, tooMany, longName
+		return s
+	}}
+	v, err := newSearcher(reg, &fakeOrigin{}).Search(context.Background(), "q")
+	if err != nil || len(v.Servers) != 2 {
+		t.Fatalf("view = %d servers, %v", len(v.Servers), err)
+	}
+	cf := v.Servers[0]
+	if len(cf.Server.Remotes) != 15 || cf.RemotesOmitted != 0 {
+		t.Errorf("15 remotes kept %d, omitted %d", len(cf.Server.Remotes), cf.RemotesOmitted)
+	}
+	if h := cf.Server.Remotes[0].HeaderInputs(); len(h) != 9 || !h[8].Required || cf.HeadersOmitted[0] {
+		t.Errorf("nine required headers = %d kept, omitted %v", len(h), cf.HeadersOmitted[0])
+	}
+	for _, idx := range []int{1, 2} {
+		if !cf.HeadersOmitted[idx] || cf.Server.Remotes[idx].Headers != nil {
+			t.Errorf("remote %d: headers over the bound must be left out and said", idx)
+		}
+	}
+	if big := v.Servers[1]; len(big.Server.Remotes) != maxServerRemotes || big.RemotesOmitted != 3 {
+		t.Errorf("remotes = %d, omitted %d; want %d and 3", len(big.Server.Remotes), big.RemotesOmitted, maxServerRemotes)
+	}
+}
+
+// Only the publication's time of a lookup's info is kept, and the entry's verdicts are clipped.
+func TestBoundLookup(t *testing.T) {
+	long := strings.Repeat("x", 5000)
+	var vs []Verdict
+	for i := 0; i < maxEntryVerdicts+10; i++ {
+		vs = append(vs, Verdict{Index: i, URL: "https://x.example/mcp", Tier: TierWarning,
+			Facts:   Facts{Lookalike: Fact{Result: FactFail, Domain: long, Term: long}},
+			Reasons: []string{long, long, long, long, long, long}})
+	}
+	at := time.Unix(1, 0)
+	lk, ok := boundLookup(OriginInfo{SchemaVersion: 3, SpecVersion: long, Source: DefaultRegistryURL, GeneratedAt: at},
+		OriginEntry{Name: "x.example/s", Version: "1", Verdicts: vs})
+	if !ok || lk.Info != (OriginInfo{GeneratedAt: at}) {
+		t.Fatalf("info = %+v, want the time alone", lk.Info)
+	}
+	if len(lk.Entry.Verdicts) != maxEntryVerdicts {
+		t.Fatalf("verdicts = %d", len(lk.Entry.Verdicts))
+	}
+	v := lk.Entry.Verdicts[0]
+	if len(v.Reasons) != maxReasons || len([]rune(v.Reasons[0])) != maxStatusMsgRunes ||
+		len([]rune(v.Facts.Lookalike.Domain)) != maxShortRunes || v.Facts.Lookalike.Result != FactFail {
+		t.Errorf("verdict = %d reasons, domain %d runes", len(v.Reasons), len([]rune(v.Facts.Lookalike.Domain)))
+	}
+}
+
+// The verdict cache keeps no more of a lookup than boundLookup does.
+func TestSearchCachesBoundedLookup(t *testing.T) {
+	reg := &fakeRegistry{names: oneName, official: true}
+	org := &entryOrigin{spec: strings.Repeat("v", 1<<20), entries: map[string]OriginEntry{
+		"x.example/q": {Name: "x.example/q", Version: "1.0.0", Verdicts: []Verdict{{URL: "https://x/mcp", Tier: TierThirdParty}}},
+	}}
+	s := newSearcher(reg, org)
+	v, err := s.Search(context.Background(), "q")
+	if err != nil || v.Servers[0].Origin == nil {
+		t.Fatalf("view = %+v %v", v.Servers, err)
+	}
+	if spec := v.Servers[0].Origin.Info.SpecVersion; spec != "" {
+		t.Errorf("the view holds a %d-byte spec version", len(spec))
 	}
 	s.mu.Lock()
-	cached := 0
-	for _, c := range s.results {
-		cached += c.size
-	}
+	size := s.verdicts["x.example/q"].size
 	s.mu.Unlock()
-	if cached > searchCacheBytes {
-		t.Errorf("cache holds %d bytes, over the %d budget", cached, searchCacheBytes)
+	if size > 4096 {
+		t.Errorf("cached lookup = %d bytes", size)
 	}
+}
+
+// entryOrigin answers lookups from entries, with info carrying spec as its spec version.
+type entryOrigin struct {
+	mu      sync.Mutex
+	calls   map[string]int
+	spec    string
+	entries map[string]OriginEntry
+}
+
+func (o *entryOrigin) Lookup(_ context.Context, name string) (OriginInfo, OriginEntry, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.calls == nil {
+		o.calls = map[string]int{}
+	}
+	o.calls[name]++
+	e, ok := o.entries[name]
+	if !ok {
+		return OriginInfo{}, OriginEntry{}, ErrNotFound
+	}
+	return OriginInfo{SchemaVersion: 3, SpecVersion: o.spec, GeneratedAt: time.Unix(1, 0)}, e, nil
+}
+
+func (o *entryOrigin) count(name string) int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.calls[name]
 }
 
 // The caches hold no more bytes than their budgets: the oldest searches and verdicts go first,
@@ -704,27 +858,6 @@ func (b *boundsRegistry) Search(context.Context, string) (SearchResult, error) {
 		res.Servers = append(res.Servers, b.server(i))
 	}
 	return res, nil
-}
-
-// mcporigin's entry is clipped before it is cached.
-func TestBoundEntry(t *testing.T) {
-	long := strings.Repeat("x", 5000)
-	var vs []Verdict
-	for i := 0; i < 50; i++ {
-		vs = append(vs, Verdict{Index: i, URL: "https://x.example/mcp", Tier: TierWarning,
-			Facts:   Facts{Lookalike: Fact{Result: FactFail, Domain: long, Term: long}},
-			Reasons: []string{long, long, long, long, long, long}})
-	}
-	vs = append(vs, Verdict{Index: 99, URL: "https://x.example/" + long})
-	e := boundEntry(OriginEntry{Name: "x.example/s", Verdicts: vs})
-	if len(e.Verdicts) != maxEntryVerdicts {
-		t.Fatalf("verdicts = %d", len(e.Verdicts))
-	}
-	v := e.Verdicts[0]
-	if len(v.Reasons) != maxReasons || len([]rune(v.Reasons[0])) != maxStatusMsgRunes ||
-		len([]rune(v.Facts.Lookalike.Domain)) != maxShortRunes || v.Facts.Lookalike.Result != FactFail {
-		t.Errorf("verdict = %d reasons, domain %d runes", len(v.Reasons), len([]rune(v.Facts.Lookalike.Domain)))
-	}
 }
 
 func TestRemoteInputs(t *testing.T) {
