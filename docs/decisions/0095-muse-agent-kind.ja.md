@@ -2972,3 +2972,13 @@ commentary をまだワイヤに載せていなかったホストで記録され
 新しいプロパティがバイナリ側にだけある状態の表れで、バンドルを再 export すれば消える（新バイナリを
 `AF_MUSE_BIN` に指定して実測）。manifest の `fingerprint` は export に含まれないので今回もリリース manifest から取る。
 追加分は生成されるが未使用。ピンの更新は cli-pin-bump の仕事。
+
+### 注記 2026-12-09 — バンドルを 1.4.28-R10562.1 に更新（#6087）
+
+`muse-contract.yml` が 1.4.28-R10562.1 で「バイナリのスキーマが生成型と互換であること」のステップで赤くなった。
+追加が 10 件（optional プロパティと、型 `ReleaseCause` / `ResumedPrunedSubagent` / `TokenUsageRefusal`）、
+break と報告されたのが 3 件: `PluginSource` に `"package"`、`SandboxUnavailableReason` に `"setupRequired"` が増え、
+`SessionResumeResult.prunedSubagents` の参照先が `ResumedPrunedSubagent` に変わった。クライアントはこの 2 つの enum で
+分岐せず、roster のフィールドも読まない（`types_gen.go` 以外の `git grep` が 0 件）ので、再生成で足りる。
+新しいバイナリを `AF_MUSE_BIN` に指定して実測した。manifest の `fingerprint` は export に含まれないため、リリース manifest の値を使った。
+Pin の更新は cli-pin-bump の仕事。

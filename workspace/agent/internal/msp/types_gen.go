@@ -8,7 +8,7 @@ import "encoding/json"
 // rendered from. A different fingerprint only says the bundle is behind the host;
 // whether these types can still speak to it is schemagen.Compare's question, asked of
 // the installed binary by fingerprint_test.go.
-const SchemaFingerprint = "sha256:b7fb9137267aa35c92424df37a5ac56287006a0e546b197bf0930d593fecbdb1"
+const SchemaFingerprint = "sha256:ae5eb5f0dea7d3019da71f157f9e703120d4d43648fdd367bef9d15218e21ed5"
 
 // SchemaVersion is MSP's own version, carried in `initialize`.
 const SchemaVersion = 1
@@ -2020,8 +2020,8 @@ type ForkProvenance struct {
 // strings and >100 percents pass through; display clamping is the renderer's job.
 type Goal struct {
 	// Goal creation time, epoch milliseconds, verbatim from the durable row. Absent on blocks
-	// whose producer never carried it (tool-result adoptions, older logs); absence must never
-	// render as a fabricated zero.
+	// whose producer never carried it (older logs, a goal tool result without the row's
+	// times); absence must never render as a fabricated zero.
 	CreatedAtMs *int64 `json:"createdAtMs,omitempty"`
 	// Current work description, when present.
 	CurrentWork *string `json:"currentWork,omitempty"`
@@ -2575,6 +2575,13 @@ type Item struct {
 	// RFC3339 timestamp of the item's driving durable record. Absent on ephemeral-opened items
 	// until first durable re-emission (tdd SS4.4.1).
 	RecordedAt *string `json:"recordedAt,omitempty"`
+	// `toolCall`: why the call's foreground wait ended while the call kept running (#70013).
+	// `automaticYield` when the runtime released a held MCP call on its own, folded from the
+	// durable pending foreground result with no `TaskBackgrounded` behind it. Set on the
+	// release `item/updated` and every later emission of the item, its `item/completed` and
+	// history snapshots included. Absent on every other call; a user's release keeps
+	// `background`/`backgroundInitiator` only. Old clients ignore it.
+	ReleaseCause *ReleaseCause `json:"releaseCause,omitempty"`
 	// `reminderChild`: the reminder agent's id.
 	ReminderAgentID *string `json:"reminderAgentId,omitempty"`
 	// Monitor `toolCall`: the D26 hint verdict plus anchor (`ReplayHint`); absent means no
@@ -2701,7 +2708,9 @@ type Item struct {
 	// 71910 D3), `systemNotice` when produced outside a turn (tdd SS4.5.23).
 	TurnID *string `json:"turnId,omitempty"`
 	// `subagent`: **transitive** observed usage — the child and its own descendants; updated
-	// in place, absent until first observation; never folded into
+	// in place, absent until first observation. `reminderChild`: the parent run's usage record
+	// for that observer run, first served on `item/completed` when the record precedes the
+	// item's terminal (ADR 98348 D1, tdd SS4.5.9). Never folded into
 	// `session/tokenUsage.cumulative` (tdd SS4.6.5).
 	Usage *TokenUsage `json:"usage,omitempty"`
 	// `toolCall`/`userShell`: bounded transcript-visible result text (budget per tdd SS4.5.4);
@@ -2712,9 +2721,10 @@ type Item struct {
 	// Absent (or empty) means untagged: the row renders the ordinary untagged shape. The
 	// client scrubs per part before joining.
 	WakeSourceDescriptions []string `json:"wakeSourceDescriptions,omitempty"`
-	// `toolCall`: the task's registered Work ID, verbatim (`work.v2.managed_bash.sha256.…`);
-	// present only when the task registered a ManagedBash id, absent otherwise (tdd SS4.5.5,
-	// ADR 50041 D20). Stable from day one: no `x-msp-stability` marker. The host serves it at
+	// `toolCall`: the task's Work ID, verbatim: the registered ManagedBash id
+	// (`work.v2.managed_bash.sha256.…`), or, on a `cancelled` monitor stopped by hand, the
+	// id its stop carries (`work.v2.monitor.sha256.…`); absent otherwise (tdd SS4.5.5, ADR
+	// 50041 D20, D30). Stable from day one: no `x-msp-stability` marker. The host serves it at
 	// the later of the task terminal and the inbox admission (D21); absence keeps the client's
 	// v1 derivation.
 	WorkID *string `json:"workId,omitempty"`
@@ -3300,6 +3310,8 @@ type ModelVisibleContent struct {
 	Height *int64 `json:"height,omitempty"`
 	// The content media type.
 	MediaType string `json:"mediaType"`
+	// Image entries only: the `tool_image` ref whose bytes `item/readOutput` serves.
+	OutputRef *OutputRef `json:"outputRef,omitempty"`
 	// The recorded content path.
 	Path string `json:"path"`
 	// The tool that produced the content.
@@ -3736,9 +3748,9 @@ var PluginInstallScopeValues = []PluginInstallScope{
 	PluginInstallScopeProject,
 }
 
-// PluginInstallTarget The one structured install target (tdd SS3.29.1): a flat object with two optional arms,
+// PluginInstallTarget The one structured install target (tdd SS3.29.1): a flat object with optional arms,
 // exactly one present — the `TurnInputPart` convention, since the v1 schema model names
-// no object-variant union. Both arms or neither is `-32602 invalidParams`.
+// no object-variant union. Two or more arms, or none, is `-32602 invalidParams`.
 type PluginInstallTarget struct {
 	// The local-path arm: install from a host folder.
 	LocalPath *PluginInstallLocalPathTarget `json:"localPath,omitempty"`
@@ -3882,6 +3894,7 @@ const (
 	PluginSourceMarketplaceUserAdded PluginSource = "marketplaceUserAdded"
 	PluginSourceForeignImport        PluginSource = "foreignImport"
 	PluginSourceNativeLocal          PluginSource = "nativeLocal"
+	PluginSourcePackage              PluginSource = "package"
 )
 
 // PluginSourceValues are every PluginSource the bundle declares, in schema order.
@@ -3890,6 +3903,7 @@ var PluginSourceValues = []PluginSource{
 	PluginSourceMarketplaceUserAdded,
 	PluginSourceForeignImport,
 	PluginSourceNativeLocal,
+	PluginSourcePackage,
 }
 
 // ProbeDegradedReason Why a workspace status probe produced no fresh reading (#35065 item 2). **Open**: a new
@@ -3910,17 +3924,26 @@ var ProbeDegradedReasonValues = []ProbeDegradedReason{
 	ProbeDegradedReasonProbeFailed,
 }
 
-// PrunedSubagent One child session pruned below a checkpoint boundary (tdd SS2.5.5, ADR 71910 D8): the
-// restored row's key, text, and stoppability — never pruned transcript.
+// PrunedSubagent One child session pruned below a checkpoint boundary (tdd SS2.5.5, ADR 71910 D8, ADR
+// 90129 D1): the restored row's key, text, stoppability and place in the agent tree —
+// never pruned transcript.
 type PrunedSubagent struct {
 	// The served display label (the spawn's role, agent path as fallback); absent when the
 	// spawn records carry neither.
 	Label *string `json:"label,omitempty"`
+	// For a nested run, the subagent id of the child that spawned it, whose thread the row
+	// seats in; absent for the session's own children, on an entry stored before it, for a
+	// grandchild whose spawn the session's own log does not hold, and for a grandchild whose
+	// parent survives only as an entry stored before it.
+	ParentSubagentID *string `json:"parentSubagentId,omitempty"`
 	// The child session id — the trace key for `session/read` on the child, exactly as for a
 	// live child row.
 	SessionID string `json:"sessionId"`
 	// `running`, `completed`, or `failed`; absent reads as `running`.
 	Status *string `json:"status,omitempty"`
+	// The child's own subagent id, the row's key as for a live child; absent on an entry
+	// stored before it, which a newer boundary checkpoint carries unchanged.
+	SubagentID *string `json:"subagentId,omitempty"`
 }
 
 // QueuedInput One input still queued for delivery to a session (tdd SS2.5.5, ADR
@@ -4185,6 +4208,20 @@ var RecoveryQualificationValues = []RecoveryQualification{
 	RecoveryQualificationUnknown,
 }
 
+// ReleaseCause Why a `toolCall` item's foreground wait ended while its call kept running (#70013, the
+// kernel's `ReleaseCause`). Open — runtime vocabulary; new causes are additive. A user's
+// release stays `background`/`backgroundInitiator`, which this never replaces.
+type ReleaseCause string
+
+const (
+	ReleaseCauseAutomaticYield ReleaseCause = "automaticYield"
+)
+
+// ReleaseCauseValues are every ReleaseCause the bundle declares, in schema order.
+var ReleaseCauseValues = []ReleaseCause{
+	ReleaseCauseAutomaticYield,
+}
+
 // ReplayHint The D26 first-tree-transition hint verdict plus anchor (tdd SS4.5.21, ADR 56496 D3):
 // `rowKinds` is the open lowercase row-kind vocabulary the client formats through its
 // shared kind-noun constructor; `afterItemId` is the item id after whose rows the hint
@@ -4221,6 +4258,33 @@ type RequestID = json.RawMessage
 // re-issued on the next subscribe (SS5.6). There is no dismiss-without-deciding on the
 // wire.
 type RequestReceipt struct{}
+
+// ResumedPrunedSubagent One `session/resume` roster entry: the `session/read` entry plus the ended Workflow run
+// (#108718). The owner's format ack (card 0a755a9b) covers `session/resume` only, so
+// `session/read` entries never carry it.
+type ResumedPrunedSubagent struct {
+	// The Workflow run the child belonged to, set only when that run ended before the
+	// checkpoint and the checkpoint's ended-children summary names the child: the child can no
+	// longer be followed up, by the user or its parent. Absent on every other row, ordinary
+	// children included.
+	EndedWorkflowRunID *string `json:"endedWorkflowRunId,omitempty"`
+	// The served display label (the spawn's role, agent path as fallback); absent when the
+	// spawn records carry neither.
+	Label *string `json:"label,omitempty"`
+	// For a nested run, the subagent id of the child that spawned it, whose thread the row
+	// seats in; absent for the session's own children, on an entry stored before it, for a
+	// grandchild whose spawn the session's own log does not hold, and for a grandchild whose
+	// parent survives only as an entry stored before it.
+	ParentSubagentID *string `json:"parentSubagentId,omitempty"`
+	// The child session id — the trace key for `session/read` on the child, exactly as for a
+	// live child row.
+	SessionID string `json:"sessionId"`
+	// `running`, `completed`, or `failed`; absent reads as `running`.
+	Status *string `json:"status,omitempty"`
+	// The child's own subagent id, the row's key as for a live child; absent on an entry
+	// stored before it, which a newer boundary checkpoint carries unchanged.
+	SubagentID *string `json:"subagentId,omitempty"`
+}
 
 // RetractOutcome A `turn/retracted` settlement outcome (tdd SS4.5.1, ADR 50074 D1). Open enum (D-033):
 // decode is tolerant — a value outside the list reads as `Accepted` (the event's
@@ -4359,12 +4423,14 @@ type SandboxUnavailableReason string
 const (
 	SandboxUnavailableReasonUserNamespacesDenied  SandboxUnavailableReason = "userNamespacesDenied"
 	SandboxUnavailableReasonBubblewrapUnavailable SandboxUnavailableReason = "bubblewrapUnavailable"
+	SandboxUnavailableReasonSetupRequired         SandboxUnavailableReason = "setupRequired"
 )
 
 // SandboxUnavailableReasonValues are every SandboxUnavailableReason the bundle declares, in schema order.
 var SandboxUnavailableReasonValues = []SandboxUnavailableReason{
 	SandboxUnavailableReasonUserNamespacesDenied,
 	SandboxUnavailableReasonBubblewrapUnavailable,
+	SandboxUnavailableReasonSetupRequired,
 }
 
 // SchemaInfo The `schema` pair in [`InitializeResult`] (SS1.4.1, SS1.5.3). `version` is the wire
@@ -4699,7 +4765,7 @@ type SessionConfig struct {
 
 // SessionContextUsageParams `session/contextUsage` params (tdd SS4.6.6, #14405): context-window pressure — the
 // counted-once occupancy at the latest provider-reported durable fact, joined with the
-// host's pressure basis. Replace wholesale; emitted only when the `(windowTokens,
+// session's pressure basis. Replace wholesale; emitted only when the `(windowTokens,
 // usedTokens, pressure)` triple changes value (identical adoptions emit nothing).
 type SessionContextUsageParams struct {
 	// Server-computed pressure level over the basis thresholds.
@@ -4713,8 +4779,8 @@ type SessionContextUsageParams struct {
 	UsedTokens int64 `json:"usedTokens"`
 	// Opaque, strictly monotonic view cursor (tdd SS4.1).
 	ViewCursor string `json:"viewCursor"`
-	// The effective context-window size from the host's pressure basis; absent when the basis
-	// has no limit — the limit part is omitted, never invented (tdd SS4.6.6).
+	// The effective context-window size from the session's pressure basis; absent when the
+	// basis has no limit — the limit part is omitted, never invented (tdd SS4.6.6).
 	WindowTokens *int64 `json:"windowTokens,omitempty"`
 }
 
@@ -5322,7 +5388,7 @@ type SessionResumeResult struct {
 	// One short record per child session the checkpoint boundary pruned (tdd SS2.5.2, ADR
 	// 71910 D8). **Additive-optional**, like `queuedInputs` on the read: absent-when-empty,
 	// never stripped.
-	PrunedSubagents []PrunedSubagent `json:"prunedSubagents,omitempty"`
+	PrunedSubagents []ResumedPrunedSubagent `json:"prunedSubagents,omitempty"`
 	// The loaded session.
 	Session Session `json:"session"`
 	// The session view head; the connection is subscribed after it. A still-loaded session a
@@ -5609,6 +5675,11 @@ type SessionTokenUsageParams struct {
 	// Prompt tokens counted exactly once under the provider's cache convention (#8803).
 	// Server-derived; deterministic — the provider is in the log.
 	PromptTokens int64 `json:"promptTokens"`
+	// The provider safety filter's refusal details (tdd SS4.6.5): present exactly when
+	// `finishReason` is `content_filter` on a completion recorded by a host build that records
+	// this member (since #117500). An older completion serves none: absent means unknown,
+	// never "no output". Additive-optional: absent on every other completion.
+	Refusal *TokenUsageRefusal `json:"refusal,omitempty"`
 	// The owning session.
 	SessionID string `json:"sessionId"`
 	// The durable records this event folded from.
@@ -5740,6 +5811,11 @@ var SkillActivationStateValues = []SkillActivationState{
 // SkillCatalogEntry One typed-invocable shortcut spelling (tdd SS3.22.1). A plugin skill may contribute two
 // rows: its bare-name winner and its qualified `<pluginId>:<skillId>` form.
 type SkillCatalogEntry struct {
+	// Other names for this row's skill, without the leading slash, in declared order: the
+	// aliases the skill declares that no built-in command, skill or plugin command already
+	// uses (ADR 92341 D1). Only the row that owns the skill's bare name carries them; a client
+	// reads a typed alias as this row and sends its `selector`. Omitted when none.
+	Aliases []string `json:"aliases,omitempty"`
 	// Present when the skill declares an argument hint.
 	ArgumentHint *string `json:"argumentHint,omitempty"`
 	// The skill's palette summary.
@@ -6569,6 +6645,18 @@ type TokenUsage struct {
 	OutputTokens int64 `json:"outputTokens"`
 	// Output tokens spent on reasoning, when the provider reports it.
 	ReasoningTokens int64 `json:"reasoningTokens"`
+}
+
+// TokenUsageRefusal `session/tokenUsage.refusal`: what the provider's safety filter said when it stopped
+// this completion, so a client can word the refusal the way the user saw it.
+type TokenUsageRefusal struct {
+	// The filter's policy category, verbatim (open vocabulary, for example `bio`); absent when
+	// the provider named none.
+	Category *string `json:"category,omitempty"`
+	// Whether this same reply had already produced output before the filter stopped it:
+	// non-empty assistant text (answer or commentary) or a tool call, so the refusal cut that
+	// output short.
+	ReplyHadOutput bool `json:"replyHadOutput"`
 }
 
 // ToolDisplayLabel `toolCall.displayLabel`: the call's words in three forms, each one line of plain text,
@@ -7724,6 +7812,10 @@ type WorkflowChild struct {
 	FailureReason *string `json:"failureReason,omitempty"`
 	// The child's display label, when recorded.
 	Label *string `json:"label,omitempty"`
+	// The model this attempt ran with, copied verbatim from the attempt's `Started` lifecycle
+	// fact and kept by its later facts; absent before `Started` or when none was recorded
+	// (#115256).
+	ModelID *string `json:"modelId,omitempty"`
 	// The child's phase, when recorded.
 	Phase *string `json:"phase,omitempty"`
 	// The child's recorded result reference, verbatim, when present — an opaque string,
