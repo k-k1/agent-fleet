@@ -12,7 +12,7 @@
 <https://github.com/k-k1/agent-fleet/issues>（不具合と要望の管理先）へリンクしています。
 
 ---
-## [0.56.0](0.56.0.ja.md) — 2026-12-10
+## [0.56.0](0.56.0.ja.md) — 2026-12-09
 
 **CLI ピン** — OpenCode 2.5.0 / Codex 0.175.0 / Copilot 1.0.123 / Antigravity 1.5.27 / Kiro 3.10.0 / Muse 1.4.28-R10562.1
 
