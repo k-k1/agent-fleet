@@ -1,0 +1,134 @@
+package mcpcatalog
+
+import (
+	"errors"
+	"net/url"
+	"strings"
+
+	"golang.org/x/net/idna"
+)
+
+// Badge is what the catalog shows for one remote (ADR 0150 decision 2).
+type Badge string
+
+const (
+	BadgeWarning              Badge = "warning"
+	BadgeThirdParty           Badge = "third-party"
+	BadgeOfficial             Badge = "official"
+	BadgePublisherOwnDomain   Badge = "publisher-own-domain"
+	BadgeOperatorNotConfirmed Badge = "operator-not-confirmed"
+	BadgeNotJudged            Badge = "not-judged"
+)
+
+// BadgeInfo is a badge with what it names.
+type BadgeInfo struct {
+	Badge Badge
+	// Organisation and OrganisationName are set for Official ("official: Notion").
+	Organisation     string
+	OrganisationName string
+	// Domain is set for Publisher's own domain.
+	Domain string
+	// UnconfirmedBy is set for Operator not confirmed.
+	UnconfirmedBy string
+}
+
+// BadgeFor maps a verdict to its badge. nil is Not judged. "Official" is kept for a remote
+// first-party relative to an overlay organisation; first-party relative to its own domain
+// is Publisher's own domain, because that holds for tens of thousands of small services
+// and the word would no longer pick out the services a member means.
+func BadgeFor(v *Verdict) BadgeInfo {
+	if v == nil {
+		return BadgeInfo{Badge: BadgeNotJudged}
+	}
+	switch v.Tier {
+	case TierWarning:
+		return BadgeInfo{Badge: BadgeWarning}
+	case TierThirdParty:
+		return BadgeInfo{Badge: BadgeThirdParty}
+	case TierFirstParty:
+		switch r := v.RelativeTo; {
+		case r != nil && r.Organisation != "":
+			return BadgeInfo{Badge: BadgeOfficial, Organisation: r.Organisation, OrganisationName: r.Name}
+		case r != nil && r.Domain != "":
+			return BadgeInfo{Badge: BadgePublisherOwnDomain, Domain: r.Domain}
+		}
+	case TierUnconfirmed:
+		return BadgeInfo{Badge: BadgeOperatorNotConfirmed, UnconfirmedBy: v.UnconfirmedBy}
+	}
+	// A shape validVerdict rejects; when in doubt, no verdict.
+	return BadgeInfo{Badge: BadgeNotJudged}
+}
+
+// ErrAddRefused is a version the Registry no longer offers: deleted, or missing. It is
+// refused for everyone, whatever the verdict says.
+var ErrAddRefused = errors.New("mcpcatalog: the Registry no longer offers this version")
+
+// BadgeAtAdd applies ADR 0150 decision 1's re-check to the Registry's fresh status of the
+// exact version (found false when the Registry answered 404) and mcporigin's fresh verdict
+// for it (nil when unavailable or for another version).
+//
+// A deleted or missing version is refused. A version that is not active (deprecated, or a
+// status the Registry did not use before, or none) is never Official or Publisher's own
+// domain: mcporigin never calls such a version first-party, so a first-party verdict for it
+// contradicts the fresh status and counts as Not judged. Other badges stand.
+func BadgeAtAdd(status RegistryStatus, found bool, v *Verdict) (BadgeInfo, error) {
+	if !found || status == StatusDeleted {
+		return BadgeInfo{}, ErrAddRefused
+	}
+	b := BadgeFor(v)
+	if status != StatusActive && (b.Badge == BadgeOfficial || b.Badge == BadgePublisherOwnDomain) {
+		return BadgeInfo{Badge: BadgeNotJudged}, nil
+	}
+	return b, nil
+}
+
+// IssuerComparison is the outcome of comparing the issuer mcporigin observed with the one
+// the Agent's probe selected (ADR 0150 decision 5).
+type IssuerComparison string
+
+const (
+	// IssuerNotCompared: nothing to compare with (no observation, an observation without an
+	// issuer, no probed issuer, or a host that cannot be read). The Console says "issuer not
+	// compared with mcporigin"; it is not a match and not a mismatch.
+	IssuerNotCompared IssuerComparison = "not-compared"
+	IssuerSameHost    IssuerComparison = "same-host"
+	// IssuerDifferentHost makes the entry a Warning, whatever the verdict.
+	IssuerDifferentHost IssuerComparison = "different-host"
+)
+
+// CompareIssuerHost compares hosts only: the published issuer is redacted (a path segment
+// may be "…"), so paths cannot be compared. Hosts are compared in lower case and IDNA ASCII
+// form, without a port or a trailing dot.
+func CompareIssuerHost(observed, probed string) IssuerComparison {
+	a, ok := issuerHost(observed)
+	if !ok {
+		return IssuerNotCompared
+	}
+	b, ok := issuerHost(probed)
+	if !ok {
+		return IssuerNotCompared
+	}
+	if a == b {
+		return IssuerSameHost
+	}
+	return IssuerDifferentHost
+}
+
+func issuerHost(issuer string) (string, bool) {
+	if strings.TrimSpace(issuer) == "" {
+		return "", false
+	}
+	u, err := url.Parse(issuer)
+	if err != nil || u.Host == "" {
+		return "", false
+	}
+	h := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if h == "" {
+		return "", false
+	}
+	a, err := idna.Lookup.ToASCII(h)
+	if err != nil || a == "" {
+		return "", false
+	}
+	return a, true
+}

@@ -1,0 +1,65 @@
+{
+ "info": {
+  "schemaVersion": 3,
+  "specVersion": "0.15-draft",
+  "generatedAt": "2026-12-08T20:56:12Z",
+  "overlay": {
+   "sha256": "1670b06ef5d1cadd88e309255e33f191a318101e646ef5a3a5882147dade37a4",
+   "commit": "53a55fadc04bf755a127f698d2ef968c26f4fd53"
+  },
+  "license": "CC0-1.0",
+  "source": "https://registry.modelcontextprotocol.io",
+  "servers": 61230,
+  "remotes": 62750,
+  "pageSize": 100,
+  "pages": 613
+ },
+ "servers": [
+  {
+   "server": {
+    "name": "com.stripe/mcp",
+    "version": "0.2.4",
+    "description": "MCP server integrating with Stripe - tools for customers, products, payments, and more.",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://mcp.stripe.com"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "updatedAt": "2025-10-28T22:06:18.495159Z",
+     "isLatest": true
+    },
+    "dev.mcporigin/origin": {
+     "schemaVersion": 3,
+     "name": "com.stripe/mcp",
+     "version": "0.2.4",
+     "remotes": [
+      {
+       "index": 0,
+       "url": "https://mcp.stripe.com",
+       "tier": "first-party",
+       "relativeTo": {
+        "organisation": "stripe",
+        "name": "Stripe"
+       },
+       "auth": {
+        "kind": "oauth",
+        "issuer": "https://access.stripe.com/mcp",
+        "metadataValid": true,
+        "s256": true,
+        "registration": [
+         "dcr"
+        ]
+       },
+       "readAt": "2026-12-08T14:35:58Z"
+      }
+     ]
+    }
+   }
+  }
+ ]
+}

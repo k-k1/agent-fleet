@@ -1,0 +1,344 @@
+{
+ "servers": [
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
+    "name": "ai.smithery/smithery-notion",
+    "description": "A Notion workspace is a collaborative environment where teams can organize work, manage projects,…",
+    "repository": {
+     "url": "https://github.com/smithery-ai/mcp-servers",
+     "source": "github",
+     "subfolder": "notion"
+    },
+    "version": "1.0.0",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://server.smithery.ai/@smithery/notion/mcp",
+      "headers": [
+       {
+        "description": "Bearer token for Smithery authentication",
+        "isRequired": true,
+        "value": "Bearer {smithery_api_key}",
+        "isSecret": true,
+        "name": "Authorization"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2025-09-10T18:26:59.341637Z",
+     "publishedAt": "2025-09-10T18:26:59.341637Z",
+     "updatedAt": "2025-09-10T18:26:59.341637Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "com.foreverworks/notion",
+    "description": "Search, read and write your Notion workspaces, with pages as Markdown and typed database queries.",
+    "title": "Notion",
+    "repository": {
+     "url": "https://github.com/foreverworks/mcps",
+     "source": "github",
+     "subfolder": "servers/notion"
+    },
+    "version": "0.1.4",
+    "websiteUrl": "https://foreverworks.github.io/mcps/servers/notion/",
+    "icons": [
+     {
+      "src": "https://raw.githubusercontent.com/foreverworks/mcps/main/servers/notion/icons/icon.svg",
+      "mimeType": "image/svg+xml",
+      "sizes": [
+       "any"
+      ]
+     },
+     {
+      "src": "https://raw.githubusercontent.com/foreverworks/mcps/main/servers/notion/icons/icon-512.png",
+      "mimeType": "image/png",
+      "sizes": [
+       "512x512"
+      ]
+     }
+    ],
+    "packages": [
+     {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@foreverworks/mcp-notion",
+      "version": "0.1.4",
+      "runtimeHint": "npx",
+      "transport": {
+       "type": "stdio"
+      },
+      "environmentVariables": [
+       {
+        "description": "A folder holding one file per workspace, notion-<label>, each with that workspace's integration token or personal access token.",
+        "isRequired": true,
+        "format": "filepath",
+        "name": "NOTION_TOKENS_DIR"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-12-05T10:59:31.033718Z",
+     "publishedAt": "2026-12-05T10:59:31.033718Z",
+     "updatedAt": "2026-12-05T10:59:31.033718Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "com.insightfulpipe/notion",
+    "description": "Hosted Notion MCP server for Claude, ChatGPT and Cursor, with each action switched per account.",
+    "title": "Notion MCP by InsightfulPipe",
+    "repository": {
+     "url": "https://github.com/Insightful-Pipe/notion-mcp-server",
+     "source": "github"
+    },
+    "version": "1.0.0",
+    "websiteUrl": "https://insightfulpipe.com/mcp-servers/notion",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://notion.insightfulmcp.com/"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-10-21T01:17:43.993497Z",
+     "publishedAt": "2026-10-21T01:17:43.993497Z",
+     "updatedAt": "2026-10-21T01:17:43.993497Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "com.mcparmory/notion",
+    "description": "Create, update, and manage pages, databases, and workspace users",
+    "repository": {
+     "url": "https://github.com/mcparmory/registry",
+     "source": "github"
+    },
+    "version": "1.0.2",
+    "packages": [
+     {
+      "registryType": "pypi",
+      "identifier": "mcparmory-notion",
+      "version": "1.0.2",
+      "runtimeHint": "uvx",
+      "transport": {
+       "type": "stdio"
+      }
+     },
+     {
+      "registryType": "oci",
+      "identifier": "ghcr.io/mcparmory/notion:1.0.2",
+      "runtimeHint": "docker",
+      "transport": {
+       "type": "stdio"
+      }
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-05-11T20:01:04.251555Z",
+     "publishedAt": "2026-05-11T20:01:04.251555Z",
+     "updatedAt": "2026-05-11T20:01:04.251555Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
+    "name": "com.notion/mcp",
+    "description": "Notion's official MCP server: search, read, and update your Notion workspace from AI tools.",
+    "version": "1.2.0",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://mcp.notion.com/mcp"
+     },
+     {
+      "type": "sse",
+      "url": "https://mcp.notion.com/sse"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-11-30T19:36:23.160943Z",
+     "publishedAt": "2026-11-30T19:36:23.160943Z",
+     "updatedAt": "2026-11-30T19:36:23.160943Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
+    "name": "io.github.freshmurry/notion-bridge",
+    "description": "Shred solicitations into Notion requirement rows for the RFP Shred + Compliance Matrix OS.",
+    "version": "1.0.0",
+    "websiteUrl": "https://notion.murryconsultancy.com/",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://notion.murryconsultancy.com/mcp"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-12-06T08:12:47.94381Z",
+     "publishedAt": "2026-12-06T08:12:47.94381Z",
+     "updatedAt": "2026-12-06T08:12:47.94381Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "io.github.pipeworx-io/notion_connect",
+    "description": "Notion MCP Pack",
+    "title": "Notion_connect",
+    "repository": {
+     "url": "https://github.com/pipeworx-io/mcp-notion_connect",
+     "source": "github"
+    },
+    "version": "0.2.1",
+    "websiteUrl": "https://pipeworx.io/packs/notion_connect",
+    "packages": [
+     {
+      "registryType": "npm",
+      "identifier": "@pipeworx/mcp-notion_connect",
+      "version": "0.2.1",
+      "transport": {
+       "type": "stdio"
+      },
+      "environmentVariables": [
+       {
+        "description": "Optional Pipeworx API key. Without it calls are anonymous and capped daily; a free key raises the cap.",
+        "isSecret": true,
+        "name": "PIPEWORX_API_KEY"
+       }
+      ]
+     }
+    ],
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://gateway.pipeworx.io/notion_connect/mcp"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-11-03T21:06:14.912749Z",
+     "publishedAt": "2026-11-03T21:06:14.912749Z",
+     "updatedAt": "2026-11-03T21:06:14.912749Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "io.github.quietnotion/barevalue",
+    "description": "AI podcast editing. Sign up in one call, send audio by link or from disk, get an edited episode.",
+    "title": "Barevalue",
+    "repository": {
+     "url": "https://github.com/barevalue-ai/barevalue-mcp",
+     "source": "github"
+    },
+    "version": "1.5.0",
+    "packages": [
+     {
+      "registryType": "npm",
+      "identifier": "barevalue-mcp",
+      "version": "1.5.0",
+      "transport": {
+       "type": "stdio"
+      },
+      "environmentVariables": [
+       {
+        "description": "Optional Barevalue API key. Without one, barevalue_register gives a new email address a key.",
+        "format": "string",
+        "isSecret": true,
+        "name": "BAREVALUE_API_KEY"
+       }
+      ]
+     }
+    ],
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://barevalue.com/mcp"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-10-14T08:59:43.846787Z",
+     "publishedAt": "2026-10-14T08:59:43.846787Z",
+     "updatedAt": "2026-10-14T08:59:43.846787Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "io.github.sadri-dridi/notion-url-shape",
+    "description": "Check a Notion URL shape. Path discarded.",
+    "title": "Notion URL Shape",
+    "repository": {
+     "url": "https://github.com/sadri-dridi/named-mcp-utilities",
+     "source": "github"
+    },
+    "version": "1.0.0",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://agent-observatory-sensor.nolimit-observatory.workers.dev/s/notion-url-shape/mcp"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-09-08T22:53:53.016903Z",
+     "publishedAt": "2026-09-08T22:53:53.016903Z",
+     "updatedAt": "2026-09-08T22:53:53.016903Z",
+     "isLatest": true
+    }
+   }
+  }
+ ],
+ "metadata": {
+  "count": 9
+ }
+}

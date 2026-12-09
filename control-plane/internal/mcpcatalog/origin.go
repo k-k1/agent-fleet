@@ -1,0 +1,329 @@
+package mcpcatalog
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// DefaultOriginURL is mcporigin's publication (ADR 0150 decision 3).
+const DefaultOriginURL = "https://mcporigin.dev"
+
+const (
+	metaOrigin = "dev.mcporigin/origin"
+	// schemaVersion is the feed schema this client reads. A new value removed a field or
+	// changed its meaning (mcporigin SPEC, Versions), so anything else is rejected.
+	schemaVersion = 3
+)
+
+// Tier is mcporigin's tier for one remote.
+type Tier string
+
+const (
+	TierWarning     Tier = "warning"
+	TierThirdParty  Tier = "third-party"
+	TierFirstParty  Tier = "first-party"
+	TierUnconfirmed Tier = "unconfirmed"
+)
+
+// OriginInfo is a publication's info.
+type OriginInfo struct {
+	SchemaVersion int
+	SpecVersion   string
+	GeneratedAt   time.Time
+	Source        string
+}
+
+// RelativeTo is what a first-party tier is relative to: an overlay organisation
+// (Organisation and Name) or the namespace domain (Domain, with RegistrableDomain when D
+// has one). Exactly one of the two shapes is set.
+type RelativeTo struct {
+	Organisation      string `json:"organisation,omitempty"`
+	Name              string `json:"name,omitempty"`
+	Domain            string `json:"domain,omitempty"`
+	RegistrableDomain string `json:"registrableDomain,omitempty"`
+}
+
+// Auth is how a client authenticates to the remote, as mcporigin's reading saw it.
+type Auth struct {
+	Kind string `json:"kind"`
+	// Issuer is the selected issuer, redacted: an opaque path segment may be "…", the host
+	// never is. Only its host may be compared (CompareIssuerHost).
+	Issuer string `json:"issuer,omitempty"`
+}
+
+// Verdict is mcporigin's judgement of one remote.
+type Verdict struct {
+	Index         int         `json:"index"`
+	URL           string      `json:"url"` // redacted
+	Tier          Tier        `json:"tier"`
+	RelativeTo    *RelativeTo `json:"relativeTo,omitempty"`
+	UnconfirmedBy string      `json:"unconfirmedBy,omitempty"`
+	Auth          Auth        `json:"auth"`
+	// ReadAt is when the remote was read; nil when it has not been.
+	ReadAt *time.Time `json:"readAt,omitempty"`
+}
+
+// UnmarshalJSON requires index and url. A missing index would decode as 0 and join the
+// verdict to the Registry's first remote, which may be another one.
+func (v *Verdict) UnmarshalJSON(b []byte) error {
+	type plain Verdict
+	var w struct {
+		plain
+		Index *int `json:"index"`
+	}
+	if err := json.Unmarshal(b, &w); err != nil {
+		return err
+	}
+	if w.Index == nil {
+		return fmt.Errorf("%w: remote without index", ErrMalformed)
+	}
+	if w.URL == "" {
+		return fmt.Errorf("%w: remote %d without url", ErrMalformed, *w.Index)
+	}
+	*v = Verdict(w.plain)
+	v.Index = *w.Index
+	return nil
+}
+
+// OriginEntry is mcporigin's entry for one server: the latest version it judged.
+type OriginEntry struct {
+	Name    string
+	Version string
+	// Status is the Registry status as mcporigin listed it. The add flow checks the
+	// Registry's fresh status instead (StatusAtAdd).
+	Status   RegistryStatus
+	Verdicts []Verdict
+}
+
+// Verdict returns the verdict for the remote at index, or nil.
+func (e *OriginEntry) Verdict(index int) *Verdict {
+	if e == nil {
+		return nil
+	}
+	for i := range e.Verdicts {
+		if e.Verdicts[i].Index == index {
+			return &e.Verdicts[i]
+		}
+	}
+	return nil
+}
+
+// OriginClient reads mcporigin's feed.
+type OriginClient struct{ f *fetcher }
+
+// NewOriginClient returns a client for base (DefaultOriginURL when empty) on the public-only
+// HTTP client.
+func NewOriginClient(base string) (*OriginClient, error) {
+	if base == "" {
+		base = DefaultOriginURL
+	}
+	f, err := newFetcher(base)
+	if err != nil {
+		return nil, err
+	}
+	return &OriginClient{f: f}, nil
+}
+
+// wire shapes
+
+type wireInfo struct {
+	SchemaVersion int    `json:"schemaVersion"`
+	SpecVersion   string `json:"specVersion"`
+	GeneratedAt   string `json:"generatedAt"`
+	Source        string `json:"source"`
+}
+
+type wireEntry struct {
+	Server struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	} `json:"server"`
+	Meta map[string]json.RawMessage `json:"_meta"`
+}
+
+type wireOrigin struct {
+	SchemaVersion int       `json:"schemaVersion"`
+	Name          string    `json:"name"`
+	Version       string    `json:"version"`
+	Remotes       []Verdict `json:"remotes"`
+}
+
+// validInfo checks what every file's info must say before any verdict in it is used:
+// the schema this client reads, a publication time, and the official Registry as the
+// source, since mcporigin's verdicts are about that Registry's entries alone.
+func validInfo(w wireInfo) (OriginInfo, error) {
+	if w.SchemaVersion != schemaVersion {
+		return OriginInfo{}, fmt.Errorf("%w: schemaVersion %d", ErrMalformed, w.SchemaVersion)
+	}
+	if w.GeneratedAt == "" {
+		return OriginInfo{}, fmt.Errorf("%w: generatedAt missing", ErrMalformed)
+	}
+	t, err := time.Parse(time.RFC3339, w.GeneratedAt)
+	if err != nil {
+		return OriginInfo{}, fmt.Errorf("%w: generatedAt: %v", ErrMalformed, err)
+	}
+	if strings.TrimRight(w.Source, "/") != DefaultRegistryURL {
+		return OriginInfo{}, fmt.Errorf("%w: source %q is not the official Registry", ErrMalformed, w.Source)
+	}
+	return OriginInfo{SchemaVersion: w.SchemaVersion, SpecVersion: w.SpecVersion, GeneratedAt: t, Source: w.Source}, nil
+}
+
+// validVerdict checks the shapes SPEC defines for a tier: relativeTo exactly when
+// first-party, in one of its two shapes, and unconfirmedBy exactly when unconfirmed.
+// unconfirmedBy is not checked against a closed list: SPEC added a value within
+// schemaVersion 3, and the badge shows it as text.
+func validVerdict(v Verdict) error {
+	if v.Index < 0 {
+		return fmt.Errorf("%w: negative remote index", ErrMalformed)
+	}
+	switch v.Tier {
+	case TierWarning, TierThirdParty, TierFirstParty, TierUnconfirmed:
+	default:
+		return fmt.Errorf("%w: unknown tier %q", ErrMalformed, v.Tier)
+	}
+	if (v.Tier == TierFirstParty) != (v.RelativeTo != nil) {
+		return fmt.Errorf("%w: relativeTo on a %s remote", ErrMalformed, v.Tier)
+	}
+	if v.RelativeTo != nil {
+		r := v.RelativeTo
+		org := r.Organisation != "" && r.Name != "" && r.Domain == "" && r.RegistrableDomain == ""
+		dom := r.Domain != "" && r.Organisation == "" && r.Name == ""
+		if !org && !dom {
+			return fmt.Errorf("%w: relativeTo is neither {organisation, name} nor {domain}", ErrMalformed)
+		}
+	}
+	if (v.Tier == TierUnconfirmed) != (v.UnconfirmedBy != "") {
+		return fmt.Errorf("%w: unconfirmedBy on a %s remote", ErrMalformed, v.Tier)
+	}
+	return nil
+}
+
+func uniqueIndexes(vs []Verdict) error {
+	seen := map[int]bool{}
+	for _, v := range vs {
+		if seen[v.Index] {
+			return fmt.Errorf("%w: remote index %d repeated", ErrMalformed, v.Index)
+		}
+		seen[v.Index] = true
+	}
+	return nil
+}
+
+func convertEntry(e wireEntry) (OriginEntry, error) {
+	raw, ok := e.Meta[metaOrigin]
+	if !ok {
+		return OriginEntry{}, fmt.Errorf("%w: entry without %s", ErrMalformed, metaOrigin)
+	}
+	var o wireOrigin
+	if err := json.Unmarshal(raw, &o); err != nil {
+		return OriginEntry{}, fmt.Errorf("%w: %v", ErrMalformed, err)
+	}
+	if o.SchemaVersion != schemaVersion {
+		return OriginEntry{}, fmt.Errorf("%w: entry schemaVersion %d", ErrMalformed, o.SchemaVersion)
+	}
+	// The verdict identifies itself; one about another server or version is not this one's.
+	if o.Name == "" || o.Version == "" || o.Name != e.Server.Name || o.Version != e.Server.Version {
+		return OriginEntry{}, fmt.Errorf("%w: verdict for %s@%s inside %s@%s", ErrMalformed, o.Name, o.Version, e.Server.Name, e.Server.Version)
+	}
+	for _, v := range o.Remotes {
+		if err := validVerdict(v); err != nil {
+			return OriginEntry{}, err
+		}
+	}
+	if err := uniqueIndexes(o.Remotes); err != nil {
+		return OriginEntry{}, err
+	}
+	return OriginEntry{
+		Name:     o.Name,
+		Version:  o.Version,
+		Status:   parseStatus(readOfficial(e.Meta).Status),
+		Verdicts: o.Remotes,
+	}, nil
+}
+
+// Lookup reads /v0/lookup?name=. ErrNotFound means mcporigin has no entry for the name,
+// which the badge shows as Not judged.
+func (c *OriginClient) Lookup(ctx context.Context, name string) (OriginInfo, OriginEntry, error) {
+	if name == "" {
+		return OriginInfo{}, OriginEntry{}, fmt.Errorf("mcpcatalog: name is required")
+	}
+	var w struct {
+		Info    wireInfo    `json:"info"`
+		Servers []wireEntry `json:"servers"`
+	}
+	q := url.Values{}
+	q.Set("name", name)
+	if err := c.f.get(ctx, q, &w, "v0", "lookup"); err != nil {
+		return OriginInfo{}, OriginEntry{}, err
+	}
+	info, err := validInfo(w.Info)
+	if err != nil {
+		return OriginInfo{}, OriginEntry{}, err
+	}
+	if len(w.Servers) != 1 {
+		return OriginInfo{}, OriginEntry{}, fmt.Errorf("%w: lookup by name answered %d servers", ErrMalformed, len(w.Servers))
+	}
+	if w.Servers[0].Server.Name != name {
+		return OriginInfo{}, OriginEntry{}, fmt.Errorf("%w: asked for %q, got %q", ErrMalformed, name, w.Servers[0].Server.Name)
+	}
+	e, err := convertEntry(w.Servers[0])
+	if err != nil {
+		return OriginInfo{}, OriginEntry{}, err
+	}
+	return info, e, nil
+}
+
+// ShardKey is the by-name shard of a server: the first two lower-case hex digits of the
+// SHA-256 of the name's UTF-8 bytes (mcporigin SPEC, Feed, By name).
+func ShardKey(name string) string {
+	sum := sha256.Sum256([]byte(name))
+	return hex.EncodeToString(sum[:1])
+}
+
+// ByName reads the static shard /v0/by-name/<xx>.json and returns the entry for name. A
+// shard without the name is ErrNotFound. The shard's path comes from the digest alone,
+// never from the name.
+func (c *OriginClient) ByName(ctx context.Context, name string) (OriginInfo, OriginEntry, error) {
+	if name == "" {
+		return OriginInfo{}, OriginEntry{}, fmt.Errorf("mcpcatalog: name is required")
+	}
+	var w struct {
+		Info    wireInfo             `json:"info"`
+		Servers map[string]wireEntry `json:"servers"`
+	}
+	if err := c.f.get(ctx, nil, &w, "v0", "by-name", ShardKey(name)+".json"); err != nil {
+		return OriginInfo{}, OriginEntry{}, err
+	}
+	info, err := validInfo(w.Info)
+	if err != nil {
+		return OriginInfo{}, OriginEntry{}, err
+	}
+	we, ok := w.Servers[name]
+	if !ok {
+		return OriginInfo{}, OriginEntry{}, ErrNotFound
+	}
+	if we.Server.Name != name {
+		return OriginInfo{}, OriginEntry{}, fmt.Errorf("%w: key %q holds %q", ErrMalformed, name, we.Server.Name)
+	}
+	e, err := convertEntry(we)
+	if err != nil {
+		return OriginInfo{}, OriginEntry{}, err
+	}
+	return info, e, nil
+}
+
+// Join returns mcporigin's verdict for one Registry remote, or nil when there is none: the
+// server was not read from the official Registry, mcporigin holds another version (an
+// older one included), or no verdict has that remote index. A nil verdict is Not judged.
+func Join(s RegistryServer, r RegistryRemote, e *OriginEntry) *Verdict {
+	if !s.Official || e == nil || e.Name != s.Name || e.Version != s.Version {
+		return nil
+	}
+	return e.Verdict(r.Index)
+}

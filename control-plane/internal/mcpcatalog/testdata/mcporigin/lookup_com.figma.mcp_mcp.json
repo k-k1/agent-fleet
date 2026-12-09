@@ -1,0 +1,66 @@
+{
+ "info": {
+  "schemaVersion": 3,
+  "specVersion": "0.15-draft",
+  "generatedAt": "2026-12-08T20:56:12Z",
+  "overlay": {
+   "sha256": "1670b06ef5d1cadd88e309255e33f191a318101e646ef5a3a5882147dade37a4",
+   "commit": "53a55fadc04bf755a127f698d2ef968c26f4fd53"
+  },
+  "license": "CC0-1.0",
+  "source": "https://registry.modelcontextprotocol.io",
+  "servers": 61230,
+  "remotes": 62750,
+  "pageSize": 100,
+  "pages": 613
+ },
+ "servers": [
+  {
+   "server": {
+    "name": "com.figma.mcp/mcp",
+    "version": "1.0.3",
+    "title": "Figma MCP Server",
+    "description": "The Figma MCP server brings Figma design context directly into your AI workflow.",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://mcp.figma.com/mcp"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "updatedAt": "2025-10-16T17:40:56.949472Z",
+     "isLatest": true
+    },
+    "dev.mcporigin/origin": {
+     "schemaVersion": 3,
+     "name": "com.figma.mcp/mcp",
+     "version": "1.0.3",
+     "remotes": [
+      {
+       "index": 0,
+       "url": "https://mcp.figma.com/mcp",
+       "tier": "first-party",
+       "relativeTo": {
+        "organisation": "figma",
+        "name": "Figma"
+       },
+       "auth": {
+        "kind": "oauth",
+        "issuer": "https://api.figma.com",
+        "metadataValid": true,
+        "s256": true,
+        "registration": [
+         "dcr"
+        ]
+       },
+       "readAt": "2026-12-08T14:35:58Z"
+      }
+     ]
+    }
+   }
+  }
+ ]
+}

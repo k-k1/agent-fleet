@@ -1,0 +1,70 @@
+{
+ "server": {
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.github/github-mcp-server",
+  "description": "Connect AI assistants to GitHub - manage repos, issues, PRs, and workflows through natural language.",
+  "title": "GitHub",
+  "repository": {
+   "url": "https://github.com/github/github-mcp-server",
+   "source": "github"
+  },
+  "version": "2.3.0",
+  "packages": [
+   {
+    "registryType": "oci",
+    "identifier": "ghcr.io/github/github-mcp-server:2.3.0",
+    "transport": {
+     "type": "stdio"
+    },
+    "runtimeArguments": [
+     {
+      "description": "Publish the OAuth callback port to loopback so the in-container login callback is reachable",
+      "type": "named",
+      "name": "-p",
+      "value": "127.0.0.1:8085:8085"
+     },
+     {
+      "description": "Fixed OAuth callback port, matching the published port above",
+      "type": "named",
+      "name": "-e",
+      "value": "GITHUB_OAUTH_CALLBACK_PORT=8085"
+     },
+     {
+      "description": "Optional GitHub Personal Access Token. Omit to log in with OAuth on first use.",
+      "variables": {
+       "token": {
+        "format": "string",
+        "isSecret": true
+       }
+      },
+      "type": "named",
+      "name": "-e",
+      "value": "GITHUB_PERSONAL_ACCESS_TOKEN={token}"
+     }
+    ]
+   }
+  ],
+  "remotes": [
+   {
+    "type": "streamable-http",
+    "url": "https://api.githubcopilot.com/mcp/",
+    "headers": [
+     {
+      "description": "Authorization header with authentication token (PAT or App token)",
+      "isSecret": true,
+      "name": "Authorization"
+     }
+    ]
+   }
+  ]
+ },
+ "_meta": {
+  "io.modelcontextprotocol.registry/official": {
+   "status": "active",
+   "statusChangedAt": "2026-11-24T15:20:41.943748Z",
+   "publishedAt": "2026-11-24T15:20:41.943748Z",
+   "updatedAt": "2026-11-24T15:20:41.943748Z",
+   "isLatest": true
+  }
+ }
+}

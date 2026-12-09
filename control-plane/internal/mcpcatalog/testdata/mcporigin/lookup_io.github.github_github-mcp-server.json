@@ -1,0 +1,63 @@
+{
+ "info": {
+  "schemaVersion": 3,
+  "specVersion": "0.15-draft",
+  "generatedAt": "2026-12-08T20:56:12Z",
+  "overlay": {
+   "sha256": "1670b06ef5d1cadd88e309255e33f191a318101e646ef5a3a5882147dade37a4",
+   "commit": "53a55fadc04bf755a127f698d2ef968c26f4fd53"
+  },
+  "license": "CC0-1.0",
+  "source": "https://registry.modelcontextprotocol.io",
+  "servers": 61230,
+  "remotes": 62750,
+  "pageSize": 100,
+  "pages": 613
+ },
+ "servers": [
+  {
+   "server": {
+    "name": "io.github.github/github-mcp-server",
+    "version": "2.3.0",
+    "title": "GitHub",
+    "description": "Connect AI assistants to GitHub - manage repos, issues, PRs, and workflows through natural language.",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://api.githubcopilot.com/mcp/"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "updatedAt": "2026-11-24T15:20:41.943748Z",
+     "isLatest": true
+    },
+    "dev.mcporigin/origin": {
+     "schemaVersion": 3,
+     "name": "io.github.github/github-mcp-server",
+     "version": "2.3.0",
+     "remotes": [
+      {
+       "index": 0,
+       "url": "https://api.githubcopilot.com/mcp/",
+       "tier": "first-party",
+       "relativeTo": {
+        "organisation": "github",
+        "name": "GitHub"
+       },
+       "auth": {
+        "kind": "oauth",
+        "issuer": "https://github.com/login/oauth",
+        "metadataValid": true,
+        "s256": true
+       },
+       "readAt": "2026-12-08T14:35:58Z"
+      }
+     ]
+    }
+   }
+  }
+ ]
+}

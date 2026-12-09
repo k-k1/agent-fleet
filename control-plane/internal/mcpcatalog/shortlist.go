@@ -1,0 +1,179 @@
+package mcpcatalog
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+)
+
+var (
+	// ErrShortlistUnavailable is a shortlist that could not be had: mcporigin publishes
+	// none (404, when it has no usable prominence list). It is never an empty list: a
+	// tenant keeps the list it holds (ADR 0150 decision 4).
+	ErrShortlistUnavailable = errors.New("mcpcatalog: shortlist unavailable")
+	// ErrShortlistNotNewer is a publication no newer than the list the tenant holds.
+	ErrShortlistNotNewer = errors.New("mcpcatalog: shortlist is not newer than the one held")
+)
+
+// Shortlist is /v0/shortlist.json, validated.
+type Shortlist struct {
+	Info       OriginInfo
+	Prominence Prominence
+	Servers    []ShortlistServer
+}
+
+// Prominence names the ranking the shortlist was selected with. It orders and selects; it
+// changes no tier.
+type Prominence struct {
+	Source   string `json:"source"`
+	List     string `json:"list"`
+	ListDate string `json:"listDate"`
+	URL      string `json:"url"`
+	Top      int    `json:"top"`
+}
+
+// ShortlistServer is one listed server and its listed remotes, in mcporigin's order.
+type ShortlistServer struct {
+	Name    string            `json:"name"`
+	Version string            `json:"version"`
+	Title   string            `json:"title,omitempty"`
+	Remotes []ShortlistRemote `json:"remotes"`
+}
+
+// ShortlistRemote is a verdict with why it is listed.
+type ShortlistRemote struct {
+	Verdict
+	ListedBy ListedBy `json:"listedBy"`
+}
+
+// UnmarshalJSON decodes the verdict with its own checks, then listedBy. Without it the
+// embedded Verdict's UnmarshalJSON would be promoted and listedBy never read.
+func (r *ShortlistRemote) UnmarshalJSON(b []byte) error {
+	if err := json.Unmarshal(b, &r.Verdict); err != nil {
+		return err
+	}
+	var l struct {
+		ListedBy ListedBy `json:"listedBy"`
+	}
+	if err := json.Unmarshal(b, &l); err != nil {
+		return err
+	}
+	r.ListedBy = l.ListedBy
+	return nil
+}
+
+// ListedBy is an overlay organisation's id, or the prominence the remote's domain met.
+type ListedBy struct {
+	Organisation string             `json:"organisation,omitempty"`
+	Prominence   *ProminenceListing `json:"prominence,omitempty"`
+}
+
+// ProminenceListing is the ranked domain and the depth it was within.
+type ProminenceListing struct {
+	Source string `json:"source"`
+	Domain string `json:"domain"`
+	Top    int    `json:"top"`
+}
+
+// Shortlist fetches and validates /v0/shortlist.json. A 404 is ErrShortlistUnavailable; a
+// publication that fails validation is ErrMalformed, and nothing of it is returned.
+func (c *OriginClient) Shortlist(ctx context.Context) (Shortlist, error) {
+	var w struct {
+		Info       wireInfo          `json:"info"`
+		Prominence *Prominence       `json:"prominence"`
+		Servers    []ShortlistServer `json:"servers"`
+	}
+	if err := c.f.get(ctx, nil, &w, "v0", "shortlist.json"); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return Shortlist{}, fmt.Errorf("%w: %v", ErrShortlistUnavailable, err)
+		}
+		return Shortlist{}, err
+	}
+	info, err := validInfo(w.Info)
+	if err != nil {
+		return Shortlist{}, err
+	}
+	if w.Prominence == nil {
+		return Shortlist{}, fmt.Errorf("%w: prominence missing", ErrMalformed)
+	}
+	if err := validProminence(*w.Prominence); err != nil {
+		return Shortlist{}, err
+	}
+	// An empty list would read as "remove every featured entry". mcporigin publishes no
+	// shortlist when it has nothing usable, so an empty one is malformed, not a list.
+	if len(w.Servers) == 0 {
+		return Shortlist{}, fmt.Errorf("%w: no servers", ErrMalformed)
+	}
+	if err := validShortlistServers(w.Servers); err != nil {
+		return Shortlist{}, err
+	}
+	return Shortlist{Info: info, Prominence: *w.Prominence, Servers: w.Servers}, nil
+}
+
+// CheckNewer rejects a publication that is not newer than held, the generatedAt of the
+// list the tenant holds (zero when it holds none).
+func (s Shortlist) CheckNewer(held time.Time) error {
+	if !held.IsZero() && !s.Info.GeneratedAt.After(held) {
+		return fmt.Errorf("%w: %s, held %s", ErrShortlistNotNewer, s.Info.GeneratedAt.Format(time.RFC3339), held.Format(time.RFC3339))
+	}
+	return nil
+}
+
+func validProminence(p Prominence) error {
+	if p.Source != "tranco" || p.List == "" || p.Top < 1 {
+		return fmt.Errorf("%w: prominence %+v", ErrMalformed, p)
+	}
+	return nil
+}
+
+// validShortlistServers checks each name once (a name is listed with one version), each
+// remote index once per server, and every remote's shape. Listed remotes are first-party by
+// definition (SPEC, Shortlist), so any other tier is a malformed publication.
+func validShortlistServers(ss []ShortlistServer) error {
+	names := map[string]bool{}
+	for _, s := range ss {
+		if s.Name == "" || s.Version == "" {
+			return fmt.Errorf("%w: listed server without name or version", ErrMalformed)
+		}
+		if names[s.Name] {
+			return fmt.Errorf("%w: %s listed twice", ErrMalformed, s.Name)
+		}
+		names[s.Name] = true
+		if len(s.Remotes) == 0 {
+			return fmt.Errorf("%w: %s lists no remote", ErrMalformed, s.Name)
+		}
+		vs := make([]Verdict, 0, len(s.Remotes))
+		for _, r := range s.Remotes {
+			if r.Tier != TierFirstParty {
+				return fmt.Errorf("%w: %s remote %d is %q, not first-party", ErrMalformed, s.Name, r.Index, r.Tier)
+			}
+			if err := validVerdict(r.Verdict); err != nil {
+				return fmt.Errorf("%s remote %d: %w", s.Name, r.Index, err)
+			}
+			if err := validListedBy(r.ListedBy); err != nil {
+				return fmt.Errorf("%s remote %d: %w", s.Name, r.Index, err)
+			}
+			vs = append(vs, r.Verdict)
+		}
+		if err := uniqueIndexes(vs); err != nil {
+			return fmt.Errorf("%s: %w", s.Name, err)
+		}
+	}
+	return nil
+}
+
+func validListedBy(l ListedBy) error {
+	switch {
+	case l.Organisation != "" && l.Prominence == nil:
+		return nil
+	case l.Organisation == "" && l.Prominence != nil:
+		p := l.Prominence
+		if p.Source != "tranco" || p.Domain == "" || p.Top < 1 {
+			return fmt.Errorf("%w: listedBy.prominence %+v", ErrMalformed, *p)
+		}
+		return nil
+	}
+	return fmt.Errorf("%w: listedBy must be exactly one of organisation and prominence", ErrMalformed)
+}

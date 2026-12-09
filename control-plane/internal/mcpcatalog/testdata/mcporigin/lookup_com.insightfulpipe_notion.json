@@ -1,0 +1,64 @@
+{
+ "info": {
+  "schemaVersion": 3,
+  "specVersion": "0.15-draft",
+  "generatedAt": "2026-12-08T20:56:12Z",
+  "overlay": {
+   "sha256": "1670b06ef5d1cadd88e309255e33f191a318101e646ef5a3a5882147dade37a4",
+   "commit": "53a55fadc04bf755a127f698d2ef968c26f4fd53"
+  },
+  "license": "CC0-1.0",
+  "source": "https://registry.modelcontextprotocol.io",
+  "servers": 61230,
+  "remotes": 62750,
+  "pageSize": 100,
+  "pages": 613
+ },
+ "servers": [
+  {
+   "server": {
+    "name": "com.insightfulpipe/notion",
+    "version": "1.0.0",
+    "title": "Notion MCP by InsightfulPipe",
+    "description": "Hosted Notion MCP server for Claude, ChatGPT and Cursor, with each action switched per account.",
+    "websiteUrl": "https://insightfulpipe.com/mcp-servers/notion",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://notion.insightfulmcp.com/"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "updatedAt": "2026-10-21T01:17:43.993497Z",
+     "isLatest": true
+    },
+    "dev.mcporigin/origin": {
+     "schemaVersion": 3,
+     "name": "com.insightfulpipe/notion",
+     "version": "1.0.0",
+     "remotes": [
+      {
+       "index": 0,
+       "url": "https://notion.insightfulmcp.com/",
+       "tier": "third-party",
+       "auth": {
+        "kind": "oauth",
+        "issuer": "https://notion.insightfulmcp.com/",
+        "metadataValid": true,
+        "s256": true,
+        "registration": [
+         "cimd",
+         "dcr"
+        ]
+       },
+       "readAt": "2026-12-08T01:48:24Z"
+      }
+     ]
+    }
+   }
+  }
+ ]
+}
