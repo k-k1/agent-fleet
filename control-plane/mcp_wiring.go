@@ -2,7 +2,8 @@ package main
 
 // mcp_wiring.go carries only the wiring for the MCP family (`internal/mcpsrv`): the 26
 // `mcpsrv.CP` implementations and the one error repack that form the mcpsrv -> main seam.
-// mcpsrv cannot import main, so this is the only way across.
+// mcpsrv cannot import main, so this is the only way across. The MCP catalog's seam
+// (`internal/mcpcatalogsrv`) is here too.
 
 import (
 	"context"
@@ -10,6 +11,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"net/http"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalogsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -238,4 +240,28 @@ func derefStr(p *string) string {
 		return ""
 	}
 	return *p
+}
+
+// cpMCPCatalog is internal/mcpcatalogsrv's view of the CP: the store and the member and
+// tenant-admin gates.
+type cpMCPCatalog struct{ memberAuth }
+
+var _ mcpcatalogsrv.CP = cpMCPCatalog{}
+
+func (c cpMCPCatalog) Store() store.Store { return c.mgr.store }
+
+func (c cpMCPCatalog) MemberFor(w http.ResponseWriter, r *http.Request) (store.Identity, store.MembershipView, bool) {
+	var (
+		ident store.Identity
+		mv    store.MembershipView
+		ok    bool
+	)
+	c.withMembership(func(_ http.ResponseWriter, _ *http.Request, i store.Identity, m store.MembershipView) {
+		ident, mv, ok = i, m, true
+	})(w, r)
+	return ident, mv, ok
+}
+
+func (c cpMCPCatalog) TenantAdminFor(w http.ResponseWriter, r *http.Request, slug string) (store.Identity, store.Tenant, bool) {
+	return c.tenantAdminFor(w, r, slug)
 }

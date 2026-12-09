@@ -1,0 +1,110 @@
+{
+    "info": {
+        "schemaVersion": 3,
+        "specVersion": "0.22-draft",
+        "generatedAt": "2026-12-09T08:11:36Z",
+        "overlay": {
+            "sha256": "19e074d0c8aee1ba4f72bc740cf7cb1e27b2d5addd44b73aa04b7185c4cbb55a",
+            "commit": "7107bddbb8b41fd037ada74ef4c72eadacd11f94"
+        },
+        "license": "CC0-1.0",
+        "source": "https://registry.modelcontextprotocol.io",
+        "servers": 61531,
+        "remotes": 63077,
+        "pageSize": 100,
+        "pages": 616
+    },
+    "servers": [
+        {
+            "server": {
+                "name": "com.insightfulpipe/notion",
+                "version": "1.0.0",
+                "title": "Notion MCP by InsightfulPipe",
+                "description": "Hosted Notion MCP server for Claude, ChatGPT and Cursor, with each action switched per account.",
+                "websiteUrl": "https://insightfulpipe.com/mcp-servers/notion",
+                "remotes": [
+                    {
+                        "type": "streamable-http",
+                        "url": "https://notion.insightfulmcp.com/"
+                    }
+                ]
+            },
+            "_meta": {
+                "io.modelcontextprotocol.registry/official": {
+                    "status": "active",
+                    "updatedAt": "2026-10-21T01:17:43.993497Z",
+                    "isLatest": true
+                },
+                "dev.mcporigin/origin": {
+                    "schemaVersion": 3,
+                    "name": "com.insightfulpipe/notion",
+                    "version": "1.0.0",
+                    "remotes": [
+                        {
+                            "index": 0,
+                            "url": "https://notion.insightfulmcp.com/",
+                            "tier": "third-party",
+                            "auth": {
+                                "kind": "oauth",
+                                "issuer": "https://notion.insightfulmcp.com/",
+                                "metadataValid": true,
+                                "s256": true,
+                                "registration": [
+                                    "cimd",
+                                    "dcr"
+                                ]
+                            },
+                            "facts": {
+                                "namespace": {
+                                    "result": "pass",
+                                    "detail": "insightfulpipe.com",
+                                    "namespaceDomain": "insightfulpipe.com"
+                                },
+                                "host": {
+                                    "result": "fail",
+                                    "detail": "notion.insightfulmcp.com is not within insightfulpipe.com",
+                                    "namespaceDomain": "insightfulpipe.com",
+                                    "host": "notion.insightfulmcp.com"
+                                },
+                                "issuer": {
+                                    "result": "pass",
+                                    "detail": "https://notion.insightfulmcp.com/ shares insightfulmcp.com",
+                                    "hostDomain": "insightfulmcp.com",
+                                    "issuer": "https://notion.insightfulmcp.com/",
+                                    "issuerDomain": "insightfulmcp.com",
+                                    "match": "sameDomain"
+                                },
+                                "organisation": {
+                                    "result": "n/a",
+                                    "hostDomain": "insightfulmcp.com"
+                                },
+                                "brandClaim": {
+                                    "result": "fail",
+                                    "detail": "named for Notion (Notion), run on insightfulmcp.com",
+                                    "hostDomain": "insightfulmcp.com",
+                                    "organisation": "notion",
+                                    "match": "term",
+                                    "term": "Notion"
+                                },
+                                "lookalike": {
+                                    "result": "pass"
+                                },
+                                "status": {
+                                    "result": "pass",
+                                    "status": "active"
+                                }
+                            },
+                            "reasons": [
+                                "named for Notion (Notion), run on insightfulmcp.com"
+                            ],
+                            "readAt": "2026-12-08T01:48:24Z",
+                            "reading": {
+                                "status": 401
+                            }
+                        }
+                    ]
+                }
+            }
+        }
+    ]
+}

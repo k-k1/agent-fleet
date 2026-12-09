@@ -138,6 +138,50 @@ func TestBadgeAtAdd(t *testing.T) {
 	}
 }
 
+// BadgeShown lists a deleted version with the badge its verdict gives, where the add refuses
+// it, and applies the same contradiction rule to a version that is not active.
+func TestBadgeShown(t *testing.T) {
+	official := &Verdict{Tier: TierFirstParty, RelativeTo: &RelativeTo{Organisation: "notion", Name: "Notion"}}
+	cases := []struct {
+		status RegistryStatus
+		v      *Verdict
+		want   Badge
+	}{
+		{StatusActive, official, BadgeOfficial},
+		{StatusDeleted, &Verdict{Tier: TierWarning}, BadgeWarning},
+		{StatusDeleted, official, BadgeNotJudged},
+		{StatusDeprecated, official, BadgeNotJudged},
+		{StatusUnknown, &Verdict{Tier: TierFirstParty, RelativeTo: &RelativeTo{Domain: "h.example"}}, BadgeNotJudged},
+		{StatusActive, nil, BadgeNotJudged},
+	}
+	for _, c := range cases {
+		if got := BadgeShown(c.status, c.v).Badge; got != c.want {
+			t.Errorf("BadgeShown(%s, %+v) = %s, want %s", c.status, c.v, got, c.want)
+		}
+	}
+	if got := BadgeShown(StatusActive, official); got.OrganisationName != "Notion" {
+		t.Errorf("Official must name the organisation: %+v", got)
+	}
+}
+
+func TestServerPageURL(t *testing.T) {
+	if got := ServerPageURL("com.notion/mcp"); got != "https://mcporigin.dev/server/?name=com.notion%2Fmcp" {
+		t.Errorf("ServerPageURL = %q", got)
+	}
+	if got := ServerPageURL("a&b=c#d"); got != "https://mcporigin.dev/server/?name=a%26b%3Dc%23d" {
+		t.Errorf("a name must stay one query value: %q", got)
+	}
+}
+
+func TestIssuerHost(t *testing.T) {
+	if h, ok := IssuerHost("https://Auth.Example.COM.:8443/tenant/…"); !ok || h != "auth.example.com" {
+		t.Errorf("IssuerHost = %q %v", h, ok)
+	}
+	if _, ok := IssuerHost(""); ok {
+		t.Error("an empty issuer has no host")
+	}
+}
+
 func TestCompareIssuerHost(t *testing.T) {
 	cases := []struct {
 		observed, probed string

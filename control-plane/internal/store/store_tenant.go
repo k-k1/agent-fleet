@@ -76,6 +76,12 @@ type TenantStore interface {
 	// a memo category a queue (ADR 0137). Off by default. Unknown tenant = error.
 	GetTenantMemoQueues(ctx context.Context, tenantID string) (bool, error)
 	SetTenantMemoQueues(ctx context.Context, tenantID string, enabled bool) error
+	// GetTenantMCPCatalogPolicy / PutTenantMCPCatalogPolicy: which MCP catalog entries a member
+	// may add (ADR 0150 decision 6). "" is the default, official only. The value is stored as
+	// given; mcpcatalog.PolicyOf is what interprets it. Put writes the audit row in the same
+	// transaction. Unknown tenant = error.
+	GetTenantMCPCatalogPolicy(ctx context.Context, tenantID string) (string, error)
+	PutTenantMCPCatalogPolicy(ctx context.Context, tenantID, policy string, audit func(before string) AuditLog) (string, error)
 }
 
 func (s *SQL) EnsureDefaultTenant(ctx context.Context) (Tenant, error) {
@@ -205,6 +211,47 @@ func (s *SQL) GetTenantWatchSources(ctx context.Context, tenantID string) (bool,
 	var v int
 	err := s.db.QueryRowContext(ctx, `SELECT watch_sources FROM tenant WHERE id=?`, tenantID).Scan(&v)
 	return v != 0, err
+}
+
+// PutTenantMCPCatalogPolicy stores the tenant's MCP catalog policy and its audit row in one
+// transaction that holds the tenant row, and returns the stored value it replaced. audit builds
+// the row from that value, so when two admins change the policy at once each row's "from" is
+// what that write actually replaced, and a failed audit insert leaves the policy unchanged. An
+// unknown tenant is an error: the admin who set it must not be told it was stored.
+func (s *SQL) PutTenantMCPCatalogPolicy(ctx context.Context, tenantID, policy string, audit func(before string) AuditLog) (string, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	// Postgres: the row lock serialises the writers. SQLite: one connection and one writer,
+	// so the transaction alone does.
+	lock := ""
+	if s.dialect == "postgres" {
+		lock = " FOR UPDATE"
+	}
+	var before string
+	if err := tx.QueryRowContext(ctx, `SELECT mcp_catalog_policy FROM tenant WHERE id=?`+lock, tenantID).Scan(&before); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", fmt.Errorf("put mcp catalog policy: tenant %q: %w", tenantID, err)
+		}
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE tenant SET mcp_catalog_policy=? WHERE id=?`, policy, tenantID); err != nil {
+		return "", err
+	}
+	if err := insertAuditRow(ctx, tx, audit(before)); err != nil {
+		return "", err
+	}
+	return before, tx.Commit()
+}
+
+// GetTenantMCPCatalogPolicy reads it. An unknown tenant is an error, never the default: the
+// catalog answers with an error rather than with a policy it did not read.
+func (s *SQL) GetTenantMCPCatalogPolicy(ctx context.Context, tenantID string) (string, error) {
+	var v string
+	err := s.db.QueryRowContext(ctx, `SELECT mcp_catalog_policy FROM tenant WHERE id=?`, tenantID).Scan(&v)
+	return v, err
 }
 
 // SetTenantMemoQueues writes the tenant-wide switch for memo queues.

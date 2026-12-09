@@ -75,12 +75,30 @@ func BadgeAtAdd(status RegistryStatus, found bool, v *Verdict) (BadgeInfo, error
 	if !found || status == StatusDeleted {
 		return BadgeInfo{}, ErrAddRefused
 	}
+	return BadgeShown(status, v), nil
+}
+
+// BadgeShown is the badge for a version with the given Registry status, without the add's
+// refusal: the catalog lists a deleted version with its badge and says it cannot be added. A
+// first-party verdict for a version that is not active contradicts the status and counts as
+// Not judged, as at adding.
+func BadgeShown(status RegistryStatus, v *Verdict) BadgeInfo {
 	b := BadgeFor(v)
 	if status != StatusActive && (b.Badge == BadgeOfficial || b.Badge == BadgePublisherOwnDomain) {
-		return BadgeInfo{Badge: BadgeNotJudged}, nil
+		return BadgeInfo{Badge: BadgeNotJudged}
 	}
-	return b, nil
+	return b
 }
+
+// ServerPageURL is the server's page on mcporigin, which shows each fact behind a verdict.
+// Only a badge taken from mcporigin links to it; Not judged has no such page.
+func ServerPageURL(name string) string {
+	return DefaultOriginURL + "/server/?" + url.Values{"name": {name}}.Encode()
+}
+
+// IssuerHost is the host CompareIssuerHost compares: lower case, IDNA ASCII, without a port
+// or a trailing dot. ok is false when the issuer has no readable host.
+func IssuerHost(issuer string) (host string, ok bool) { return issuerHost(issuer) }
 
 // IssuerComparison is the outcome of comparing the issuer mcporigin observed with the one
 // the Agent's probe selected (ADR 0150 decision 5).
