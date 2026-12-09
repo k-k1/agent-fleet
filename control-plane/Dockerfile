@@ -33,7 +33,7 @@
 # Native on the builder: the artifact is architecture-independent (see above).
 # Same Go as every go.mod `go` directive and the Workspace image's GO_VERSION: bump them together.
 # Declared before the first FROM so the `build` stage's FROM line can read it.
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 FROM --platform=$BUILDPLATFORM node:22-trixie AS console
 WORKDIR /src/console
 COPY console/package.json console/package-lock.json ./

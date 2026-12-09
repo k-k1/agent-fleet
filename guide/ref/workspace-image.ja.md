@@ -38,13 +38,13 @@ source_of_truth: "workspace/Dockerfile と scripts/workspace-image/ の TSV フ�
 | ツール | 用途 | バージョン | ライセンス |
 |---|---|---|---|
 | [GitHub CLI (`gh`)](https://github.com/cli/cli) | Git ホスティング接続による GitHub のコマンドライン操作 | `2.106.1` | [MIT](https://github.com/cli/cli/blob/v2.106.1/LICENSE) |
-| [Bitbucket CLI (`bkt`)](https://github.com/avivsinai/bitbucket-cli) | Git ホスティング接続による Bitbucket のプルリクエストとパイプラインの操作 | `0.41.1` | [MIT](https://github.com/avivsinai/bitbucket-cli/blob/v0.41.1/LICENSE) |
+| [Bitbucket CLI (`bkt`)](https://github.com/avivsinai/bitbucket-cli) | Git ホスティング接続による Bitbucket のプルリクエストとパイプラインの操作 | `0.42.1` | [MIT](https://github.com/avivsinai/bitbucket-cli/blob/v0.42.1/LICENSE) |
 | [Jira CLI (`jira`)](https://github.com/ankitpokhrel/jira-cli) | 課題管理の接続による Jira の課題操作 | `1.7.0` | [MIT](https://github.com/ankitpokhrel/jira-cli/blob/v1.7.0/LICENSE) |
 | [Confluence CLI (`confluence`)](https://github.com/pchuri/confluence-cli) | Jira と同じ Atlassian 接続による Confluence ページの操作 | `2.31.4` | [MIT](https://github.com/pchuri/confluence-cli/blob/v2.31.4/LICENSE) |
 | [Apache Subversion (`svn`)](https://subversion.apache.org/) | 接続の認証情報による Subversion リポジトリへのアクセス | Debian 13 (trixie) のパッケージ | [Apache-2.0](https://github.com/apache/subversion/blob/trunk/LICENSE) |
 | [AWS CLI (`aws`)](https://github.com/aws/aws-cli) | `af-aws-exec` 経由での AWS のコマンドライン操作 | `2.43.5` | [Apache-2.0](https://github.com/aws/aws-cli/blob/2.43.5/LICENSE.txt) |
 | [Session Manager plugin](https://github.com/aws/session-manager-plugin) | AWS CLI からの SSM セッションの開始 | `1.2.835.0` | [Apache-2.0](https://github.com/aws/session-manager-plugin/blob/1.2.835.0/LICENSE) |
-| [Google Cloud CLI (`gcloud`)](https://cloud.google.com/sdk) | `af-gcloud-exec` 経由での Google Cloud のコマンドライン操作 | `594.0.1` | [Apache-2.0](https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-594.0.1-linux-x86_64.tar.gz) |
+| [Google Cloud CLI (`gcloud`)](https://cloud.google.com/sdk) | `af-gcloud-exec` 経由での Google Cloud のコマンドライン操作 | `595.0.0` | [Apache-2.0](https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-595.0.0-linux-x86_64.tar.gz) |
 
 ## エージェントの CLI
 
@@ -82,7 +82,7 @@ source_of_truth: "workspace/Dockerfile と scripts/workspace-image/ の TSV フ�
 | ツール | 用途 | バージョン | ライセンス |
 |---|---|---|---|
 | [Node.js](https://nodejs.org/) | JavaScript のランタイム | [選択式](../user/workspace/toolchains.ja.md)（イメージのデフォルトは `22`） | [MIT](https://github.com/nodejs/node/blob/main/LICENSE) |
-| [Go](https://go.dev/) | Go のツールチェーン | [選択式](../user/workspace/toolchains.ja.md)（イメージのデフォルトは `1.27.4`） | [BSD-3-Clause](https://github.com/golang/go/blob/go1.27.4/LICENSE) |
+| [Go](https://go.dev/) | Go のツールチェーン | [選択式](../user/workspace/toolchains.ja.md)（イメージのデフォルトは `1.27.5`） | [BSD-3-Clause](https://github.com/golang/go/blob/go1.27.5/LICENSE) |
 | [Java (Eclipse Temurin)](https://adoptium.net/) | Eclipse Adoptium の Java 開発キット | [選択式](../user/workspace/toolchains.ja.md) | [GPL-2.0-only WITH Classpath-exception-2.0](https://adoptium.net/docs/faq/) |
 | [Java (Amazon Corretto)](https://aws.amazon.com/corretto/) | Amazon の Java 開発キット | [選択式](../user/workspace/toolchains.ja.md) | [GPL-2.0-only WITH Classpath-exception-2.0](https://github.com/corretto/corretto-21/blob/develop/LICENSE) |
 | [Python](https://www.python.org/) | Python（pip と venv を含む） | Debian 13 (trixie) のパッケージ | [PSF-2.0](https://github.com/python/cpython/blob/main/LICENSE) |
@@ -100,7 +100,7 @@ source_of_truth: "workspace/Dockerfile と scripts/workspace-image/ の TSV フ�
 |---|---|---|---|
 | [mcp-grafana](https://github.com/grafana/mcp-grafana) | Grafana 連携用の MCP サーバー | `2.6.0` | [Apache-2.0](https://github.com/grafana/mcp-grafana/blob/v2.6.0/LICENSE) |
 | [awslabs.cloudwatch-mcp-server](https://github.com/awslabs/mcp) | Amazon CloudWatch 連携用の MCP サーバー | `0.3.2` | [Apache-2.0](https://pypi.org/project/awslabs.cloudwatch-mcp-server/0.3.2/) |
-| [mcp-proxy-for-aws](https://github.com/aws/mcp-proxy-for-aws) | SigV4 署名による AWS のリモート MCP サーバーへの接続 | `2.0.0` | [Apache-2.0](https://github.com/aws/mcp-proxy-for-aws/blob/v2.0.0/LICENSE) |
+| [mcp-proxy-for-aws](https://github.com/aws/mcp-proxy-for-aws) | SigV4 署名による AWS のリモート MCP サーバーへの接続 | `2.0.1` | [Apache-2.0](https://github.com/aws/mcp-proxy-for-aws/blob/v2.0.1/LICENSE) |
 
 ## ブラウザ
 

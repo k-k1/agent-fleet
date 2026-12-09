@@ -5,7 +5,7 @@
 #   docker build -f deploy/release/native/Dockerfile.afcp \
 #     --build-arg VERSION=<v> --output type=local,dest=<dir> .
 # Same Go as every go.mod `go` directive and the Workspace image's GO_VERSION: bump them together.
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 FROM golang:${GO_VERSION}-trixie AS build
 WORKDIR /src/control-plane
 COPY control-plane/go.mod control-plane/go.sum ./

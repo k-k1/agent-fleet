@@ -5,7 +5,7 @@
 # the home volume. See docs/11-phase1-plan.md / docs/09-portability.md.
 
 # Pins shared by the build stages below; the runtime stage redeclares them (no value) to inherit.
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 ARG JIRA_CLI_VERSION=1.7.0
 ARG JIRA_CLI_COMMIT=79067e2422df10e59f310bd6fd4979f43a1df0e7
 # GITLEAKS_VERSION must equal the version CI pins in .github/actions/install-gitleaks/action.yml
@@ -251,7 +251,7 @@ RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
 # python3.13, so the day the interpreter's version moves the link does not break: it
 # silently starts the new python, which cannot see the site-packages, and `test -x` still
 # passes (docs/decisions/0068 decision 4). The import name was checked on a real install.
-ARG AWS_MCP_PROXY_VERSION=2.0.0
+ARG AWS_MCP_PROXY_VERSION=2.0.1
 RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
     UV_TOOL_DIR=/usr/local/share/uv/tools UV_TOOL_BIN_DIR=/usr/local/bin \
     UV_PYTHON_DOWNLOADS=never UV_NO_CACHE=1 \
@@ -383,7 +383,7 @@ RUN set -eux; \
 # The real binary goes to /usr/local/libexec/bkt and /usr/local/bin/bkt is the transparent-auth
 # wrapper (bkt-auth-wrapper.sh, COPY'd with the other wrappers below). The tarball must match the
 # release's own checksums.txt, or the build fails. Bump BKT_VERSION to upgrade (docs/build/08 §8.3).
-ARG BKT_VERSION=0.41.1
+ARG BKT_VERSION=0.42.1
 RUN set -eux; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in amd64) bktarch=x86_64 ;; arm64) bktarch=arm64 ;; *) echo "unsupported arch: $arch" >&2; exit 1 ;; esac; \
@@ -741,9 +741,9 @@ RUN mkdir -p /scratch && chown 1000:1000 /scratch
 # the current release, so a bump downloads both archives
 # (dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-<ver>-linux-{x86_64,arm}.tar.gz)
 # and records `sha256sum` of each here.
-ARG GCLOUD_VERSION=594.0.1
-ARG GCLOUD_SHA256_X64=8fc798fd0638428551f80277a568112d08afcf9cafd967d1cf39ae0918df2a1d
-ARG GCLOUD_SHA256_ARM64=ab9d36381e5e1de6efb4969ffa71d5c9b4765b7d4a534542dcb0360c062fbbe6
+ARG GCLOUD_VERSION=595.0.0
+ARG GCLOUD_SHA256_X64=74261a128caf8741c2b6aefff463cc452d2d39c0ece612b8d105a50526853134
+ARG GCLOUD_SHA256_ARM64=3b18e6179c79ec5b29b8adc4b8b4084f80c2d59cdd2d438bcc3cd0f960808895
 RUN set -eux; mkdir -p /usr/local/share/agent-fleet; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in \

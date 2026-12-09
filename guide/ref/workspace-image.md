@@ -38,13 +38,13 @@ The tables list the tools provided by the workspace image, their versions, and t
 | Tool | Purpose | Version | Licence |
 |---|---|---|---|
 | [GitHub CLI (`gh`)](https://github.com/cli/cli) | GitHub command-line access with the Git hosting connection | `2.106.1` | [MIT](https://github.com/cli/cli/blob/v2.106.1/LICENSE) |
-| [Bitbucket CLI (`bkt`)](https://github.com/avivsinai/bitbucket-cli) | Bitbucket pull requests and pipelines with the Git hosting connection | `0.41.1` | [MIT](https://github.com/avivsinai/bitbucket-cli/blob/v0.41.1/LICENSE) |
+| [Bitbucket CLI (`bkt`)](https://github.com/avivsinai/bitbucket-cli) | Bitbucket pull requests and pipelines with the Git hosting connection | `0.42.1` | [MIT](https://github.com/avivsinai/bitbucket-cli/blob/v0.42.1/LICENSE) |
 | [Jira CLI (`jira`)](https://github.com/ankitpokhrel/jira-cli) | Jira issues with the issue tracker connection | `1.7.0` | [MIT](https://github.com/ankitpokhrel/jira-cli/blob/v1.7.0/LICENSE) |
 | [Confluence CLI (`confluence`)](https://github.com/pchuri/confluence-cli) | Confluence pages with the same Atlassian connection as Jira | `2.31.4` | [MIT](https://github.com/pchuri/confluence-cli/blob/v2.31.4/LICENSE) |
 | [Apache Subversion (`svn`)](https://subversion.apache.org/) | Subversion repository access with the connection credentials | Debian 13 (trixie) package | [Apache-2.0](https://github.com/apache/subversion/blob/trunk/LICENSE) |
 | [AWS CLI (`aws`)](https://github.com/aws/aws-cli) | AWS command-line access through `af-aws-exec` | `2.43.5` | [Apache-2.0](https://github.com/aws/aws-cli/blob/2.43.5/LICENSE.txt) |
 | [Session Manager plugin](https://github.com/aws/session-manager-plugin) | SSM sessions from the AWS CLI | `1.2.835.0` | [Apache-2.0](https://github.com/aws/session-manager-plugin/blob/1.2.835.0/LICENSE) |
-| [Google Cloud CLI (`gcloud`)](https://cloud.google.com/sdk) | Google Cloud command-line access through `af-gcloud-exec` | `594.0.1` | [Apache-2.0](https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-594.0.1-linux-x86_64.tar.gz) |
+| [Google Cloud CLI (`gcloud`)](https://cloud.google.com/sdk) | Google Cloud command-line access through `af-gcloud-exec` | `595.0.0` | [Apache-2.0](https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-595.0.0-linux-x86_64.tar.gz) |
 
 ## Agent CLIs
 
@@ -82,7 +82,7 @@ The tables list the tools provided by the workspace image, their versions, and t
 | Tool | Purpose | Version | Licence |
 |---|---|---|---|
 | [Node.js](https://nodejs.org/) | JavaScript runtime | [Selectable](../user/workspace/toolchains.md) (image default `22`) | [MIT](https://github.com/nodejs/node/blob/main/LICENSE) |
-| [Go](https://go.dev/) | Go toolchain | [Selectable](../user/workspace/toolchains.md) (image default `1.27.4`) | [BSD-3-Clause](https://github.com/golang/go/blob/go1.27.4/LICENSE) |
+| [Go](https://go.dev/) | Go toolchain | [Selectable](../user/workspace/toolchains.md) (image default `1.27.5`) | [BSD-3-Clause](https://github.com/golang/go/blob/go1.27.5/LICENSE) |
 | [Java (Eclipse Temurin)](https://adoptium.net/) | Java Development Kit from Eclipse Adoptium | [Selectable](../user/workspace/toolchains.md) | [GPL-2.0-only WITH Classpath-exception-2.0](https://adoptium.net/docs/faq/) |
 | [Java (Amazon Corretto)](https://aws.amazon.com/corretto/) | Java Development Kit from Amazon | [Selectable](../user/workspace/toolchains.md) | [GPL-2.0-only WITH Classpath-exception-2.0](https://github.com/corretto/corretto-21/blob/develop/LICENSE) |
 | [Python](https://www.python.org/) | Python with pip and venv | Debian 13 (trixie) package | [PSF-2.0](https://github.com/python/cpython/blob/main/LICENSE) |
@@ -100,7 +100,7 @@ The tables list the tools provided by the workspace image, their versions, and t
 |---|---|---|---|
 | [mcp-grafana](https://github.com/grafana/mcp-grafana) | MCP server for the Grafana integration | `2.6.0` | [Apache-2.0](https://github.com/grafana/mcp-grafana/blob/v2.6.0/LICENSE) |
 | [awslabs.cloudwatch-mcp-server](https://github.com/awslabs/mcp) | MCP server for the Amazon CloudWatch integration | `0.3.2` | [Apache-2.0](https://pypi.org/project/awslabs.cloudwatch-mcp-server/0.3.2/) |
-| [mcp-proxy-for-aws](https://github.com/aws/mcp-proxy-for-aws) | Remote AWS MCP server access with SigV4 signing | `2.0.0` | [Apache-2.0](https://github.com/aws/mcp-proxy-for-aws/blob/v2.0.0/LICENSE) |
+| [mcp-proxy-for-aws](https://github.com/aws/mcp-proxy-for-aws) | Remote AWS MCP server access with SigV4 signing | `2.0.1` | [Apache-2.0](https://github.com/aws/mcp-proxy-for-aws/blob/v2.0.1/LICENSE) |
 
 ## Browser
 
