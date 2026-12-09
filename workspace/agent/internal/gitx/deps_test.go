@@ -80,22 +80,23 @@ func testDeps() Deps {
 		},
 
 		// --- the 15 not reached in the measurement ---
-		AbsPath:           func(s string) string { unreached("AbsPath"); return s },
-		RepoLocked:        func(string) bool { unreached("RepoLocked"); return false },
-		LockedRepoDirs:    func() map[string]bool { unreached("LockedRepoDirs"); return nil },
-		LiveSessionsInDir: func(string) []string { unreached("LiveSessionsInDir"); return nil },
-		ManagedAlive:      func(session.Meta) bool { unreached("ManagedAlive"); return false },
-		ShelveSession:     func(session.Meta) error { unreached("ShelveSession"); return nil },
-		TrashSession:      func(session.Meta, func(session.Meta) bool) error { unreached("TrashSession"); return nil },
+		AbsPath:             func(s string) string { unreached("AbsPath"); return s },
+		RepoLocked:          func(string) bool { unreached("RepoLocked"); return false },
+		LockedRepoDirs:      func() map[string]bool { unreached("LockedRepoDirs"); return nil },
+		LiveSessionsInDir:   func(string) []string { unreached("LiveSessionsInDir"); return nil },
+		ManagedAlive:        func(session.Meta) bool { unreached("ManagedAlive"); return false },
+		ManagedChildRunning: func(string) bool { return false },
+		ShelveSession:       func(session.Meta) error { unreached("ShelveSession"); return nil },
+		TrashSession:        func(session.Meta, func(session.Meta) bool) error { unreached("TrashSession"); return nil },
 		RemoveWithShellTrash: func(shells []session.Meta, _ func(session.Meta) bool, remove func() error) (string, error) {
 			if len(shells) > 0 {
 				unreached("RemoveWithShellTrash")
 			}
 			return "", remove()
 		},
-		HaltSession: func(m session.Meta) (session.Meta, error) {
-			unreached("HaltSession")
-			return m, nil
+		HaltSessionForRepoDelete: func(context.Context, session.Meta) error {
+			unreached("HaltSessionForRepoDelete")
+			return nil
 		},
 		WithDeletionGate: func(fn func()) { fn() },
 		RecordDeletedWorktree: func(WorktreeTombstone) (func(bool), error) {

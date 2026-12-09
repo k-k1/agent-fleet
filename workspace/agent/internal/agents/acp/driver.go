@@ -265,13 +265,16 @@ func (h *Handle) Spawn(st agents.ThreadSettings) error {
 	if err != nil {
 		return err
 	}
+	// Track the child before the handshake publishes a runtime handle.
+	exited := make(chan struct{})
+	releaseChild := agents.TrackManagedChild(h.name, exited)
 	tail, err := agents.StartWithStderrTail(cmd)
 	if err != nil {
+		close(exited)
+		releaseChild()
 		return fmt.Errorf("%s runtime を起動できません: %w", k.Name, err)
 	}
 	defer tail.Settle() // after any failure snapshot; see StderrTail.Release
-	// Closed by watch once the exit is recorded; a failed start waits on it (awaitExitRecord).
-	exited := make(chan struct{})
 	// Snapshot the tail before StopChild: the stop sequence can make the CLI print noise
 	// that pushes the real cause out of the budget.
 	fail := func(err error) error {
@@ -282,7 +285,10 @@ func (h *Handle) Spawn(st agents.ThreadSettings) error {
 	}
 	cl := k.NewClient(stdin, stdout)
 	cl.Start(h.callbacks())
-	go h.watch(cmd, tail, cl, exited)
+	go func() {
+		defer releaseChild()
+		h.watch(cmd, tail, cl, exited)
+	}()
 
 	if _, err := cl.Call("initialize", map[string]any{
 		"protocolVersion": 1, "clientCapabilities": map[string]any{},

@@ -234,9 +234,9 @@ func (h *threadHandle) Abort() {
 func (h *threadHandle) Down() (stop func()) {
 	h.mu.Lock()
 	h.alive = false
-	cmd, stdin := h.cmd, h.stdin
+	cmd, stdin, exited := h.cmd, h.stdin, h.exited
 	h.mu.Unlock()
-	return func() { stopChild(cmd, stdin) }
+	return func() { stopChild(cmd, stdin, exited) }
 }
 
 func handleFor(name string) *threadHandle {
@@ -273,12 +273,12 @@ func DropHandle(name string) {
 	h.mu.Lock()
 	h.alive = false
 	h.tq().DropAll() // teardown discards the queue (ADR 0105 decision 8)
-	cmd, stdin, running := h.cmd, h.stdin, h.running || h.starting != ""
+	cmd, stdin, exited, running := h.cmd, h.stdin, h.exited, h.running || h.starting != ""
 	h.mu.Unlock()
 	if running {
 		_ = h.interruptAll()
 	}
-	stopChild(cmd, stdin)
+	stopChild(cmd, stdin, exited)
 }
 
 // RemoveLedger drops the ClientMessageID ledger (/stop only — halt and archive keep it
@@ -316,20 +316,15 @@ func ReconcileManaged(reason string) { managedKind.Reconcile(reason) }
 // stopChild closes stdin and waits briefly for the host to exit on its own before killing it.
 // The graceful path matters: muse holds a flock on its settings file while it writes, and a
 // SIGKILL mid-write is how a lock outlives the process that took it.
-func stopChild(cmd *exec.Cmd, stdin io.Closer) {
+func stopChild(cmd *exec.Cmd, stdin io.Closer, exited <-chan struct{}) {
 	if stdin != nil {
 		_ = stdin.Close()
 	}
 	if cmd == nil || cmd.Process == nil {
 		return
 	}
-	done := make(chan struct{})
-	go func() {
-		_, _ = cmd.Process.Wait()
-		close(done)
-	}()
 	select {
-	case <-done:
+	case <-exited:
 	case <-time.After(3 * time.Second):
 		_ = cmd.Process.Kill()
 	}
