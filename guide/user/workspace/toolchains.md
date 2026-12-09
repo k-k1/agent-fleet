@@ -34,6 +34,10 @@ running.
 - The Node.js and Java rows show the exact version in use (`v22.23.4`, `21.0.11+10` and so on).
 - Dates in the Console and the times in agents' notifications follow the time zone under **⚙ Settings → Display**, not this one.
 
+### Keep Node.js 22 after upgrading
+
+When your workspace starts on an upgraded image or native rootfs, **Default (image's node)** uses Node.js 24 LTS. To keep using Node.js 22, choose **v22** here and click **Install** if it is missing. Wait for the install to finish, then open a new session and run `node --version` to check that it reports `v22.x`. The installed version and your selection are stored in your home volume and survive workspace restarts.
+
 ## Install a version
 
 Node.js and Java also list versions that are not installed yet, as "Temurin 17 (not installed)" and so on.

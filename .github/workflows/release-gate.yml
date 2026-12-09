@@ -28,6 +28,11 @@ on:
     branches: [feat/packaging]
     paths: ['.github/workflows/release-gate.yml']
   workflow_dispatch:
+    inputs:
+      workspace_arm64:
+        description: Build and smoke-test the arm64 Workspace image without publishing it
+        type: boolean
+        default: false
 
 concurrency:
   group: release-gate-${{ github.ref }}
@@ -275,6 +280,19 @@ jobs:
             ${{ runner.temp }}/vuln/accept-rows.tsv
           if-no-files-found: ignore
           retention-days: 14
+
+  workspace-arm64-gate:
+    if: ${{ inputs.workspace_arm64 }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7
+      - name: build arm64 Workspace image
+        run: |
+          docker build --platform linux/arm64 --build-arg "VERSION=$VERSION" \
+            --build-arg BAKE_AGENT_CLIS=0 -t "agent-fleet/workspace:$VERSION" workspace
+      - name: e2e-smoke (lean mode)
+        run: EXPECT_AGENT_CLIS=0 deploy/local/e2e-smoke.sh "agent-fleet/workspace:$VERSION"
 
   # Gates (d)+(e) (P2 — docs/log/35 §35.7.2): build and content-check C (native tar) +
   # R (lean rootfs), then live-run on the runner = af start --rootfs → workspace

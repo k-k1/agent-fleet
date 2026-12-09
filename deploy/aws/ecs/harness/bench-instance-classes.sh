@@ -48,7 +48,7 @@ TYPES="m7i.large,m6i.large,m8g.large,m7g.large,m6g.large"
 REF="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
 REPO="https://github.com/k-k1/agent-fleet"
 GO_VERSION=1.27.5
-NODE_MAJOR=22
+NODE_MAJOR=24
 BUDGET_SEC=2700
 # One tag identifies everything this run made, so the sweep at the end never has to
 # guess and never touches anything else in the account.

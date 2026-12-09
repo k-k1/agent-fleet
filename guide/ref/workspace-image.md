@@ -81,7 +81,7 @@ The tables list the tools provided by the workspace image, their versions, and t
 
 | Tool | Purpose | Version | Licence |
 |---|---|---|---|
-| [Node.js](https://nodejs.org/) | JavaScript runtime | [Selectable](../user/workspace/toolchains.md) (image default `22`) | [MIT](https://github.com/nodejs/node/blob/main/LICENSE) |
+| [Node.js](https://nodejs.org/) | JavaScript runtime | [Selectable](../user/workspace/toolchains.md) (image default `24`) | [MIT](https://github.com/nodejs/node/blob/main/LICENSE) |
 | [Go](https://go.dev/) | Go toolchain | [Selectable](../user/workspace/toolchains.md) (image default `1.27.5`) | [BSD-3-Clause](https://github.com/golang/go/blob/go1.27.5/LICENSE) |
 | [Java (Eclipse Temurin)](https://adoptium.net/) | Java Development Kit from Eclipse Adoptium | [Selectable](../user/workspace/toolchains.md) | [GPL-2.0-only WITH Classpath-exception-2.0](https://adoptium.net/docs/faq/) |
 | [Java (Amazon Corretto)](https://aws.amazon.com/corretto/) | Java Development Kit from Amazon | [Selectable](../user/workspace/toolchains.md) | [GPL-2.0-only WITH Classpath-exception-2.0](https://github.com/corretto/corretto-21/blob/develop/LICENSE) |

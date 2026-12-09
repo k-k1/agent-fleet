@@ -15,7 +15,7 @@
 # run rather than being skipped.
 #
 # A version is "served" for an architecture when any suite the image's apt sources name
-# (trixie, trixie-updates, trixie-security; node:22-trixie-slim ships those three) lists
+# (trixie, trixie-updates, trixie-security; node:24-trixie-slim ships those three) lists
 # it for that architecture (or `all`). An index that cannot be read is never taken as
 # "served" or as "missing", and it makes the whole run incomplete: the newest version the
 # output names may be stale.

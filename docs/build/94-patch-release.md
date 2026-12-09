@@ -7,7 +7,7 @@ source_of_truth: ".github/workflows/image-vuln-scan.yml, .github/workflows/relea
 
 English | [日本語](94-patch-release.ja.md)
 
-The shipped images build from floating base tags (`debian:trixie-slim`, `node:22-trixie-slim`)
+The shipped images build from floating base tags (`debian:trixie-slim`, `node:24-trixie-slim`)
 and a Go build stage pinned to an exact patch (`golang:${GO_VERSION}-trixie`), and a Go binary only gets a newer standard library when it is rebuilt with a newer pin. A release therefore carries what was current on its build day, and
 nothing moves until the next release. Hosts are covered elsewhere (Fargate, SSM-resolved AMIs).
 This chapter covers the images: how a missing fix is **detected**, and the cheap path from the
