@@ -13,6 +13,31 @@ From 0.24.0, a line that came from a GitHub issue ends with its number, linked t
 <https://github.com/k-k1/agent-fleet/issues>, where bugs and requests are tracked.
 
 ---
+## [0.56.0](0.56.0.md) — 2026-12-10
+
+**CLI pins** — OpenCode 2.5.0 / Codex 0.175.0 / Copilot 1.0.123 / Antigravity 1.5.27 / Kiro 3.10.0 / Muse 1.4.28-R10562.1
+
+**New / Improved**
+
+- **[fleet]** Work items by lane, with a project filter, collapsible lanes and manual session links ([#5054](https://github.com/k-k1/agent-fleet/issues/5054), [#6070](https://github.com/k-k1/agent-fleet/issues/6070), [#6060](https://github.com/k-k1/agent-fleet/issues/6060))
+- **[ops & monitoring]** Several labeled Grafana, CloudWatch and AWS connections with per-assistant selection ([#5778](https://github.com/k-k1/agent-fleet/issues/5778))
+- **[ec2-single]** Pause, resume and tear down single-EC2 deployments from CloudShell ([#5993](https://github.com/k-k1/agent-fleet/issues/5993))
+- **[MCP]** Sign in again to a connected OAuth server, with a warning when a call is refused ([#6006](https://github.com/k-k1/agent-fleet/issues/6006))
+- **[MCP]** Opt-in MCP catalog search API with origin badges and tenant policy ([#6081](https://github.com/k-k1/agent-fleet/issues/6081))
+- **[sessions]** Move to a fresh session of the same kind with an optional note. The separate assistant handoff menu item is gone ([#6037](https://github.com/k-k1/agent-fleet/issues/6037), [#6038](https://github.com/k-k1/agent-fleet/issues/6038))
+- **[repositories]** Pinned import progress, clearer clone errors and a kept clone when Git LFS files are unavailable ([#6034](https://github.com/k-k1/agent-fleet/issues/6034), [#6035](https://github.com/k-k1/agent-fleet/issues/6035), [#6036](https://github.com/k-k1/agent-fleet/issues/6036))
+- **[workspace]** Node.js 24 LTS by default, plus refreshed Go, cloud, Bitbucket and ops MCP tools ([#6097](https://github.com/k-k1/agent-fleet/issues/6097))
+
+**Fixed**
+
+- **[opencode]** Show launch readiness accurately, fetch late Bedrock model lists and recognize own-route credentials ([#4977](https://github.com/k-k1/agent-fleet/issues/4977), [#5265](https://github.com/k-k1/agent-fleet/issues/5265), [#6010](https://github.com/k-k1/agent-fleet/issues/6010), [#6023](https://github.com/k-k1/agent-fleet/issues/6023))
+- **[worktree]** Working-copy deletion handles linked Git directories and settles Managed sessions for restore ([#5639](https://github.com/k-k1/agent-fleet/issues/5639), [#6002](https://github.com/k-k1/agent-fleet/issues/6002), [#5601](https://github.com/k-k1/agent-fleet/issues/5601), [#6017](https://github.com/k-k1/agent-fleet/issues/6017))
+- **[watch]** Status watches keep resolutions and older PR reads cannot hide newer updates ([#5216](https://github.com/k-k1/agent-fleet/issues/5216), [#5317](https://github.com/k-k1/agent-fleet/issues/5317))
+- **[schedules]** Keep a concurrent booking and prevent edits from reusing a fired slot ([#5777](https://github.com/k-k1/agent-fleet/issues/5777), [#5998](https://github.com/k-k1/agent-fleet/issues/5998))
+- **[console]** File links open in the file view, memo drafts survive list reloads and gallery position is restored ([#6019](https://github.com/k-k1/agent-fleet/issues/6019), [#4990](https://github.com/k-k1/agent-fleet/issues/4990), [#5003](https://github.com/k-k1/agent-fleet/issues/5003), [#6031](https://github.com/k-k1/agent-fleet/issues/6031))
+- **[deploy]** Release notices respect the deployment switch and remember seen versions across sign-outs ([#5808](https://github.com/k-k1/agent-fleet/issues/5808))
+- **[compose]** Installer preserves an existing `.env` and rejects invalid installation answers ([#5797](https://github.com/k-k1/agent-fleet/issues/5797))
+
 ## [0.55.0](0.55.0.md) — 2026-12-06
 
 **CLI pins** — Claude Code 2.1.337 / OpenCode 2.4.5 / Codex 0.174.0 / Copilot 1.0.121 / Antigravity 1.5.25 / Cursor 2026.12.04-3564be9 / Kiro 3.8.2

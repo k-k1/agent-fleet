@@ -12,6 +12,31 @@
 <https://github.com/k-k1/agent-fleet/issues>（不具合と要望の管理先）へリンクしています。
 
 ---
+## [0.56.0](0.56.0.ja.md) — 2026-12-10
+
+**CLI ピン** — OpenCode 2.5.0 / Codex 0.175.0 / Copilot 1.0.123 / Antigravity 1.5.27 / Kiro 3.10.0 / Muse 1.4.28-R10562.1
+
+**New / Improved**
+
+- **[稼働中]** 作業項目をレーン別に表示し、プロジェクトで絞り込み、レーンの折りたたみ、セッションの手動紐づけ ([#5054](https://github.com/k-k1/agent-fleet/issues/5054), [#6070](https://github.com/k-k1/agent-fleet/issues/6070), [#6060](https://github.com/k-k1/agent-fleet/issues/6060))
+- **[運用・監視]** Grafana・CloudWatch・AWS の接続をラベル付きで複数登録し、アシスタントごとに選択 ([#5778](https://github.com/k-k1/agent-fleet/issues/5778))
+- **[ec2-single]** CloudShell から単体 EC2 の一時停止・再開・削除 ([#5993](https://github.com/k-k1/agent-fleet/issues/5993))
+- **[MCP]** OAuth で接続済みのサーバーに再サインインし、呼び出しの拒否は要対応と表示 ([#6006](https://github.com/k-k1/agent-fleet/issues/6006))
+- **[MCP]** 出どころのバッジとテナントのポリシーを返す MCP カタログ検索 API を任意で有効化 ([#6081](https://github.com/k-k1/agent-fleet/issues/6081))
+- **[セッション]** 同じ種類のエージェントの新しいセッションにメモ付きで移動。従来の引き継ぎメニュー項目は終了 ([#6037](https://github.com/k-k1/agent-fleet/issues/6037), [#6038](https://github.com/k-k1/agent-fleet/issues/6038))
+- **[リポジトリ]** 取り込み進捗を上部に固定し、クローン失敗の理由を明確に。Git LFS ファイルを取得できなくてもクローンを保持 ([#6034](https://github.com/k-k1/agent-fleet/issues/6034), [#6035](https://github.com/k-k1/agent-fleet/issues/6035), [#6036](https://github.com/k-k1/agent-fleet/issues/6036))
+- **[ワークスペース]** 既定の Node.js が 24 LTS に。Go・クラウド・Bitbucket・運用 MCP のツールも更新 ([#6097](https://github.com/k-k1/agent-fleet/issues/6097))
+
+**Fixed**
+
+- **[opencode]** 起動できるか正しく表示し、遅れて届く Bedrock のモデル一覧と自前の接続状態を反映 ([#4977](https://github.com/k-k1/agent-fleet/issues/4977), [#5265](https://github.com/k-k1/agent-fleet/issues/5265), [#6010](https://github.com/k-k1/agent-fleet/issues/6010), [#6023](https://github.com/k-k1/agent-fleet/issues/6023))
+- **[ワークツリー]** 作業コピーの削除がリンク経由の Git ディレクトリに対応し、マネージドのセッションを止めて復元に備える ([#5639](https://github.com/k-k1/agent-fleet/issues/5639), [#6002](https://github.com/k-k1/agent-fleet/issues/6002), [#5601](https://github.com/k-k1/agent-fleet/issues/5601), [#6017](https://github.com/k-k1/agent-fleet/issues/6017))
+- **[ウォッチ]** ステータスのウォッチで復旧を取りこぼさず、古い PR の読み取りで新しい更新が隠れない ([#5216](https://github.com/k-k1/agent-fleet/issues/5216), [#5317](https://github.com/k-k1/agent-fleet/issues/5317))
+- **[予約]** 実行開始と重なった予約を保持し、編集で実行済みの枠を再利用しない ([#5777](https://github.com/k-k1/agent-fleet/issues/5777), [#5998](https://github.com/k-k1/agent-fleet/issues/5998))
+- **[Console]** ファイルリンクをファイルビューで開き、一覧の再読み込みでもメモの下書きが残り、ギャラリーの位置が戻る ([#6019](https://github.com/k-k1/agent-fleet/issues/6019), [#4990](https://github.com/k-k1/agent-fleet/issues/4990), [#5003](https://github.com/k-k1/agent-fleet/issues/5003), [#6031](https://github.com/k-k1/agent-fleet/issues/6031))
+- **[配備]** 配備全体でリリース通知をオフにすると閉じ、サインアウトを挟んでも既読の版を保持 ([#5808](https://github.com/k-k1/agent-fleet/issues/5808))
+- **[compose]** インストーラのダウンロードだけの再実行で既存の `.env` を保持し、不正な設定値を拒否 ([#5797](https://github.com/k-k1/agent-fleet/issues/5797))
+
 ## [0.55.0](0.55.0.ja.md) — 2026-12-06
 
 **CLI ピン** — Claude Code 2.1.337 / OpenCode 2.4.5 / Codex 0.174.0 / Copilot 1.0.121 / Antigravity 1.5.25 / Cursor 2026.12.04-3564be9 / Kiro 3.8.2
