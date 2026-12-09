@@ -14,7 +14,7 @@
 # this to "PRs that only touch docs", and those two go stale exactly when the docs side is
 # edited.
 #
-# The check itself is scripts/docs-check.py, run locally with the same command.
+# The check itself is scripts/docs-check.py; locally, `make docs`.
 name: docs
 
 permissions:
@@ -39,28 +39,20 @@ jobs:
 
       # No dependencies (standard library only), so the runner's python3 is used as is.
       - name: docs-check regression tests
-        run: |
-          python3 -m unittest discover -s scripts -p test_docs_check.py
-          python3 -m unittest discover -s scripts -p test_workspace_image.py
+        run: make docs-tests
 
       - name: docs-check
-        run: python3 scripts/docs-check.py
+        run: make docs-check
 
-      # Build the tree that ships (guide + runbooks + release history) the way the image
-      # builds do. stage-docs.sh fails on a release note whose link would be dead in the
-      # staged copy and on a ledger version without notes; without this step that would
-      # first surface when a CP image is built.
       - name: stage the shipped docs
-        run: deploy/release/stage-docs.sh "$RUNNER_TEMP/staged-docs"
+        run: make docs-stage
 
-      # The link rewrites of the staged runbooks and the release archives' READMEs touch
-      # prose links only; a link inside code is an example and must ship as written.
       - name: stage-docs / pin-md-links regression
-        run: deploy/local/stage-docs-test.sh
+        run: make docs-stage-test
 
       # Surfaces the checks kept at warn level during the migration (the vocabulary of the
       # user-facing shelves). Once the shelves are written, fold this into the run above as
       # --strict.
       - name: docs-check (strict, informational)
         continue-on-error: true
-        run: python3 scripts/docs-check.py --strict
+        run: make docs-check-strict

@@ -53,7 +53,28 @@ On-prem container deploy: `deploy/compose/` (see its `README.md`).
 
 Build paths on the dev host are non-standard: Go is at `$HOME/.local/go/bin`,
 Node via nvm. The compose image build is self-contained (multi-stage) and needs
-neither on the host — only Docker.
+neither on the host — only Docker. The gates below take that location through `GO=`,
+which also puts it on the `PATH` the repository's check scripts call `go` from:
+
+```bash
+make ci GO="$HOME/.local/go/bin/go"
+```
+
+### Quality gates
+
+The gates live in the `Makefile` at the repository root (GNU make 3.82 or newer; on macOS
+`brew install make` and use `gmake`). `ci.yml` and `docs.yml` call the same targets, so add
+or change a gate there rather than as a command in a workflow.
+
+```bash
+make help        # every target
+make ci-quick    # gofmt, go vet, the golden/contract tests, the pre-commit hook
+make ci          # the main gates in one run
+```
+
+A green `make ci` does not guarantee a green CI: it ends by naming what it did not run,
+and the workflows that spend an external LLM quota, the image builds and the nightly
+`-race` runs are not in the `Makefile`.
 
 ## Commits & PRs
 
