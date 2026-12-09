@@ -21,7 +21,7 @@ _spec.loader.exec_module(img)
 DOCKERFILE = """\
 ARG GO_VERSION=1.2.3
 FROM golang:${GO_VERSION} AS build
-FROM node:22-trixie-slim
+FROM node:24-trixie-slim
 # ARG COMMENTED_VERSION=9.9.9 is a comment and pins nothing
 RUN apt-get update && apt-get install -y --no-install-recommends \\
       git \\
@@ -82,11 +82,11 @@ class WorkspaceImageTests(unittest.TestCase):
         self.assertIn("| Debian 13 (trixie) package |", en)
         self.assertIn("Latest at image build", en)
         self.assertIn("image default `1.2.3`", en)
-        self.assertIn("image default `22`", en)
+        self.assertIn("image default `24`", en)
         self.assertIn("| `150.0.1` | [BSD-3-Clause](https://example.org/c/150_0/L) |", en)
         self.assertIn("[Vendor terms](https://example.org/java/terms)", en)
         ja = (self.root / img.PAGES["ja"]).read_text()
-        self.assertIn("イメージのデフォルトは `22`", ja)
+        self.assertIn("イメージのデフォルトは `24`", ja)
         self.assertIn("[提供元の規約](https://example.org/java/terms)", ja)
 
     def test_stale_page(self):

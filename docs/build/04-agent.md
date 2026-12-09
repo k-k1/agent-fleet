@@ -980,7 +980,7 @@ temporary file and a rename under a lock).
 ## 4.9 The workspace image and its entrypoint
 
 `workspace/Dockerfile` is multi-stage: a `golang:*-trixie` builder, then
-`node:22-trixie-slim` (Debian 13, [decisions/0068](../decisions/0068-debian-13-base.md)).
+`node:24-trixie-slim` (Debian 13, [decisions/0068](../decisions/0068-debian-13-base.md)).
 **The image and the agent are common to every deployment target** — that is the point of
 the split ([09](09-deploy.md)).
 

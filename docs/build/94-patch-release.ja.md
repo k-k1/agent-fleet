@@ -7,7 +7,7 @@ source_of_truth: ".github/workflows/image-vuln-scan.yml、.github/workflows/rele
 
 [English](94-patch-release.md) | 日本語
 
-配布イメージは浮動ベースタグ（`debian:trixie-slim`・`node:22-trixie-slim`）と、パッチ版まで固定した Go のビルド段
+配布イメージは浮動ベースタグ（`debian:trixie-slim`・`node:24-trixie-slim`）と、パッチ版まで固定した Go のビルド段
 （`golang:${GO_VERSION}-trixie`）からビルドされ、Go のバイナリは新しいピンで再ビルドされるまで新しい標準ライブラリを取り込まない。
 そのためリリースにはビルド当日の状態が入り、次のリリースまで何も動かない。ホスト側は別の仕組み
 （Fargate・SSM 解決の AMI）で足りている。本書はイメージ側、つまり未適用の修正を**検知**する方法と、

@@ -105,13 +105,13 @@ RUN set -eux; \
       -o /out/gitleaks .
 
 # --- runtime ---
-FROM node:22-trixie-slim
+FROM node:24-trixie-slim
 # Links the GHCR package to this repository — see control-plane/Dockerfile for why.
 LABEL org.opencontainers.image.source="https://github.com/k-k1/agent-fleet" \
       org.opencontainers.image.description="Agent Fleet per-user workspace — isolated container running the agent CLIs" \
       org.opencontainers.image.licenses="Apache-2.0"
 # The upgrade takes Debian security fixes for packages the base already ships, as in
-# control-plane/Dockerfile: node:22-trixie-slim lags trixie-security, so without it the
+# control-plane/Dockerfile: the base can lag trixie-security, so without the upgrade the
 # vulnerable package stays until the base tag is refreshed (0.51.0 shipped libzstd1
 # 1.5.7+dfsg-1, CVE-2026-124851, that way). The native rootfs is built from this Dockerfile
 # too, so it gets the same fixes. --error-on=any fails the build when an index (e.g.
@@ -851,7 +851,7 @@ ENV LANG=C.UTF-8 LC_ALL=C.UTF-8
 # first runs tmux and starts the server.
 COPY tmux.conf /etc/tmux.conf
 
-# Rename node:22's default user node (uid/gid=1000) to dev, since "node" is easily confused
+# Rename the base image's default user node (uid/gid=1000) to dev, since "node" is easily confused
 # with Node.js. uid/gid stay 1000 (matching the host's uid 1000, so bind mounts pass through).
 # -m moves home from /home/node to /home/dev (at run time a bind mount covers home anyway).
 RUN usermod -l dev -d /home/dev -m node && groupmod -n dev node
@@ -954,6 +954,22 @@ RUN rm -rf /var/cache/fontconfig/*
 
 USER dev
 WORKDIR /home/dev
+# Exercise the final runtime as dev in both the Workspace image and the native rootfs build.
+RUN set -eux; \
+    test "$(node -p 'process.versions.node.split(".")[0]')" = 24; \
+    node --version; npm --version; corepack --version; \
+    tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT; \
+    mkdir "$tmp/pkg" "$tmp/install" "$tmp/shims"; \
+    corepack enable --install-directory "$tmp/shims"; \
+    test -x "$tmp/shims/pnpm"; \
+    export npm_config_cache="$tmp/cache"; \
+    cd "$tmp"; \
+    printf '%s\n' '{"name":"workspace-node-probe","version":"1.0.0"}' > pkg/package.json; \
+    printf '%s\n' 'module.exports = "ok";' > pkg/index.js; \
+    npm pack ./pkg --offline; \
+    cd install; \
+    npm install ../workspace-node-probe-1.0.0.tgz --offline --no-audit; \
+    node -e 'require("node:assert/strict").equal(require("workspace-node-probe"), "ok")'
 EXPOSE 7700
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 # Name it by absolute path. A bare `workspace-agent` goes through PATH, and a build someone

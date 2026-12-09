@@ -66,7 +66,7 @@ home (`workspace-agent install-muse`). The Kiro CLI (Amazon), though not
 proprietary in the same sense, is fetched the same on-demand way for the same
 size reason.
 
-Base system and utilities (Debian GNU/Linux, via the node:22-trixie images):
+Base system and utilities (Debian GNU/Linux, via the node:24-trixie-slim Workspace base):
   Debian packages under their respective licenses, including:
   git (GPL-2.0), git-lfs (MIT), git-delta (MIT), subversion (Apache-2.0), tmux (ISC),
   vim (Vim license), curl (curl license), wget (GPL-3.0), OpenSSH client

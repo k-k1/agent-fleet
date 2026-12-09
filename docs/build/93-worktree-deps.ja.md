@@ -131,7 +131,7 @@ worktree に導入済みのツリーを死んだリンクで置き換えてし�
 `AF_WS_SCRATCH_AUTO=0`）は実体をホームに持ったまま。
 
 lockfile が食い違うときは共有せず、温まった `~/.npm` から `npm ci --prefer-offline` で入れる。
-pnpm は入っていないが Node 22 は `corepack` を同梱しているので、pnpm を使うプロジェクトなら
+pnpm は入っていないが イメージの Node.js は `corepack` を同梱しているので、pnpm を使うプロジェクトなら
 content-addressable store があり、この問題自体を持たない。
 
 ## 93.4 Go — 何もしなくてよい / 効くのはメモリ

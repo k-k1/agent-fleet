@@ -149,7 +149,7 @@ links in `~/repos` remain but point at nothing, and `ln -sfT` onto such a link s
 (before it existed, or with `AF_WS_SCRATCH_AUTO=0`) keeps its tree in the home.
 
 When the lockfiles differ, do not share — `npm ci --prefer-offline` installs from the
-warm `~/.npm`. pnpm is not installed; Node 22 ships `corepack`, so a project that uses
+warm `~/.npm`. pnpm is not installed; the image's Node.js ships `corepack`, so a project that uses
 pnpm can have its content-addressable store, which does not have this problem at all.
 
 ## 93.4 Go — do nothing; the pressure is memory

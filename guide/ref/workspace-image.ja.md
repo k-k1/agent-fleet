@@ -81,7 +81,7 @@ source_of_truth: "workspace/Dockerfile と scripts/workspace-image/ の TSV フ�
 
 | ツール | 用途 | バージョン | ライセンス |
 |---|---|---|---|
-| [Node.js](https://nodejs.org/) | JavaScript のランタイム | [選択式](../user/workspace/toolchains.ja.md)（イメージのデフォルトは `22`） | [MIT](https://github.com/nodejs/node/blob/main/LICENSE) |
+| [Node.js](https://nodejs.org/) | JavaScript のランタイム | [選択式](../user/workspace/toolchains.ja.md)（イメージのデフォルトは `24`） | [MIT](https://github.com/nodejs/node/blob/main/LICENSE) |
 | [Go](https://go.dev/) | Go のツールチェーン | [選択式](../user/workspace/toolchains.ja.md)（イメージのデフォルトは `1.27.5`） | [BSD-3-Clause](https://github.com/golang/go/blob/go1.27.5/LICENSE) |
 | [Java (Eclipse Temurin)](https://adoptium.net/) | Eclipse Adoptium の Java 開発キット | [選択式](../user/workspace/toolchains.ja.md) | [GPL-2.0-only WITH Classpath-exception-2.0](https://adoptium.net/docs/faq/) |
 | [Java (Amazon Corretto)](https://aws.amazon.com/corretto/) | Amazon の Java 開発キット | [選択式](../user/workspace/toolchains.ja.md) | [GPL-2.0-only WITH Classpath-exception-2.0](https://github.com/corretto/corretto-21/blob/develop/LICENSE) |

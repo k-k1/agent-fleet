@@ -806,7 +806,7 @@ Agent は暗号化ストア `secrets.enc`（AES-256-GCM、0600。ロックの下
 
 ## 4.9 Workspace イメージと entrypoint
 
-`workspace/Dockerfile` はマルチステージで、`golang:*-trixie` でビルドし、`node:22-trixie-slim` に載せる
+`workspace/Dockerfile` はマルチステージで、`golang:*-trixie` でビルドし、`node:24-trixie-slim` に載せる
 （Debian 13、[decisions/0068](../decisions/0068-debian-13-base.ja.md)）。**イメージと Agent は全デプロイ
 ターゲット共通**で、それが分割の要点（[09](09-deploy.ja.md)）。
 
