@@ -3272,3 +3272,15 @@ type the client decodes: `ApprovalCuaBrowser` (new type), `ApprovalCuaCardFacts.
 side only; it clears once the bundle is re-exported (measured with `AF_MUSE_BIN` on the new
 binary). The manifest's `fingerprint` again comes from the release manifest, since the export
 omits it. The additions are generated but unused; the pin bump is cli-pin-bump's.
+
+### Note 2026-12-09 — the bundle moves to 1.4.28-R10562.1 (#6087)
+
+`muse-contract.yml` went red on 1.4.28-R10562.1 at "the binary's schema is compatible with the
+generated types". Ten additions (new optional properties and the types `ReleaseCause`,
+`ResumedPrunedSubagent`, `TokenUsageRefusal`) and three reported breaks: `PluginSource` gained
+`"package"`, `SandboxUnavailableReason` gained `"setupRequired"`, and
+`SessionResumeResult.prunedSubagents` now points at `ResumedPrunedSubagent`. The client never
+branches on those two enums and never reads the roster field (`git grep` outside `types_gen.go`
+finds nothing), so regenerating is the whole fix. Measured with `AF_MUSE_BIN` on the new binary.
+The manifest's `fingerprint` comes from the release manifest, since the export omits it.
+The Dockerfile pin moves in the same change: the PR-time drift job tests the pinned binary against the bundle, so a bundle ahead of the pin goes red.
