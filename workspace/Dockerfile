@@ -150,6 +150,10 @@ RUN printf '[global]\nbreak-system-packages = true\n' > /etc/pip.conf
 RUN pip install --no-cache-dir uv \
     && uv --version && uvx --version
 
+# npm and Corepack enable Node's compile cache. Build-time cache files under /tmp
+# would ship in the image and native rootfs. ARG leaves runtime caching available.
+ARG NODE_DISABLE_COMPILE_CACHE=1
+
 # npm is pinned past the copy the node base image bundles: that one carries brace-expansion,
 # ip-address, pacote, picomatch and sigstore releases with fixable HIGH advisories (#3339),
 # and the base tag floats, so only an explicit pin keeps the scan result stable. The self-
@@ -969,7 +973,8 @@ RUN set -eux; \
     npm pack ./pkg --offline; \
     cd install; \
     npm install ../workspace-node-probe-1.0.0.tgz --offline --no-audit; \
-    node -e 'require("node:assert/strict").equal(require("workspace-node-probe"), "ok")'
+    node -e 'require("node:assert/strict").equal(require("workspace-node-probe"), "ok")'; \
+    test ! -e "${TMPDIR:-/tmp}/node-compile-cache"
 EXPOSE 7700
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 # Name it by absolute path. A bare `workspace-agent` goes through PATH, and a build someone
