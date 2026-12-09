@@ -13,6 +13,7 @@ package main
 
 import (
 	"context"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/svnx"
 
@@ -30,13 +31,14 @@ func gitDeps() gitx.Deps {
 		RepoLocked:     sessionx.RepoLocked,
 		LockedRepoDirs: sessionx.LockedRepoDirs,
 
-		LiveSessionsInDir: sessionx.LiveSessionsInDir,
-		ManagedAlive:      sessionx.ManagedAlive,
+		LiveSessionsInDir:   sessionx.LiveSessionsInDir,
+		ManagedAlive:        sessionx.ManagedAlive,
+		ManagedChildRunning: agents.ManagedChildRunning,
 
-		ShelveSession:        sessionx.ArchiveSession,
-		TrashSession:         trashStoppedSession,
-		RemoveWithShellTrash: removeWithShellTrash,
-		HaltSession:          sessionx.HaltSessionKeepingRow,
+		ShelveSession:            sessionx.ArchiveSession,
+		TrashSession:             trashStoppedSession,
+		RemoveWithShellTrash:     removeWithShellTrash,
+		HaltSessionForRepoDelete: sessionx.HaltSessionForRepoDelete,
 
 		WithDeletionGate: sessionx.WithDeletionGate,
 

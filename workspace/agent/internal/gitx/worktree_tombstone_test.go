@@ -2,14 +2,52 @@ package gitx
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 )
+
+func TestCheckUntrackedNestedReposUsesHeadIndex(t *testing.T) {
+	parent := recreateFixture(t)
+	dir, _ := dirtyWorktree(t, parent, "app@wip", "wip")
+	gitAt(t, dir, "clone", "-q", parent, "tracked")
+	gitAt(t, dir, "clone", "-q", parent, "ignored")
+	writeFile(t, filepath.Join(dir, ".gitignore"), "ignored/\n")
+	gitAt(t, dir, "-c", "advice.addEmbeddedRepo=false", "add", ".gitignore", "tracked")
+	gitAt(t, dir, "commit", "-qm", "track a gitlink")
+	head, err := worktreeHead(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkUntrackedNestedRepos(dir, head); err != nil {
+		t.Fatalf("tracked or ignored repository refused: %v", err)
+	}
+
+	staged := "new/nested with\na newline"
+	gitAt(t, dir, "clone", "-q", parent, staged)
+	gitAt(t, dir, "-c", "advice.addEmbeddedRepo=false", "add", staged)
+	var nested *NestedReposError
+	if err := checkUntrackedNestedRepos(dir, head); !errors.As(err, &nested) || len(nested.Paths) != 1 || nested.Paths[0] != staged {
+		t.Fatalf("staged untracked repository = %v", err)
+	}
+
+	if err := os.Remove(filepath.Join(dir, "f")); err != nil {
+		t.Fatal(err)
+	}
+	gitAt(t, dir, "clone", "-q", parent, "f")
+	if err := checkUntrackedNestedRepos(dir, head); !errors.As(err, &nested) || !slices.Contains(nested.Paths, "f") {
+		t.Fatalf("preflight missed repository replacing a tracked file: %v", err)
+	}
+	if _, _, err := PrepareTombstone(dir, parent); !errors.As(err, &nested) || !slices.Contains(nested.Paths, "f") {
+		t.Fatalf("snapshot missed repository replacing a tracked file: %v", err)
+	}
+}
 
 // dirtyWorktree adds a worktree of parent on branch with one commit of its own, then leaves
 // it modified, with a file deleted, an untracked file and an ignored one.

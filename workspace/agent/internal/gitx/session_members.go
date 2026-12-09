@@ -1,6 +1,7 @@
 package gitx
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -175,11 +176,12 @@ func ReadDirSessions(dir string) (DirSessions, error) {
 }
 
 func (s DirSessions) alive(m session.Meta) bool {
-	return s.live[m.Name] || (m.DriverKind() == session.DriverManaged && managedAlive(m))
+	return s.live[m.Name] || (m.DriverKind() == session.DriverManaged && managedAlive(m)) ||
+		deps.ManagedChildRunning(m.Name)
 }
 
-// Running is the display names of the sessions that may run in the folder and are running,
-// archived ones aside.
+// Running lists live sessions that may run in the folder and any archived
+// sessions whose Managed children are still exiting.
 func (s DirSessions) Running() []string { return s.RunningExcept(nil) }
 
 // RunningExcept is Running less the sessions named in stop that live in the folder: the ones a
@@ -192,7 +194,13 @@ func (s DirSessions) RunningExcept(stop map[string]bool) []string {
 	}
 	var out []string
 	for _, m := range s.guarded {
-		if !m.Archived && !(stop[m.Name] && member[m.Name]) && s.alive(m) {
+		if m.Archived {
+			// Archive can detach a child before it exits, and an archived row
+			// cannot be halted by a working-copy delete.
+			if deps.ManagedChildRunning(m.Name) {
+				out = append(out, session.Display(m))
+			}
+		} else if !(stop[m.Name] && member[m.Name]) && s.alive(m) {
 			out = append(out, session.Display(m))
 		}
 	}
@@ -239,12 +247,12 @@ func (s DirSessions) ToSettle() []session.Meta {
 // haltNamed stops the sessions named in stop that live in the folder and are running, and leaves
 // every other session alone: a name the client sent for a session elsewhere stops nothing. It
 // fails with the display name of a session that could not be stopped.
-func (s DirSessions) haltNamed(stop map[string]bool) (name string, err error) {
+func (s DirSessions) haltNamed(ctx context.Context, stop map[string]bool) (name string, err error) {
 	for _, m := range s.members {
 		if !stop[m.Name] || m.Archived || !s.alive(m) {
 			continue
 		}
-		if _, err := deps.HaltSession(m); err != nil {
+		if err := deps.HaltSessionForRepoDelete(ctx, m); err != nil {
 			return session.Display(m), err
 		}
 	}

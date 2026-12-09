@@ -274,6 +274,8 @@ func startPinned(rs *routeServe) (*agents.StderrTail, error) {
 	started := make(chan result, 1)
 	go func() {
 		runtime.LockOSThread()
+		releaseChild := agents.TrackManagedChild(rs.name, rs.done)
+		defer releaseChild()
 		rs.cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
 		tail, err := agents.StartWithStderrTail(rs.cmd)
 		started <- result{tail, err}
@@ -382,7 +384,8 @@ func stopRouteServeGen(name string, gen int, reason string) {
 // routeServeStopGrace is how long a server gets after SIGTERM before SIGKILL; a var for tests.
 var routeServeStopGrace = 6 * time.Second
 
-// stopRouteServeLocked ends rs and waits until it is reaped. The caller holds the session's lock.
+// stopRouteServeLocked ends rs and waits a bounded time for it to be reaped. The caller holds
+// the session's lock. The child stays tracked until reaped even after this wait times out.
 // No drain: a server of one session is stopped only when that session's handle is going away.
 func stopRouteServeLocked(rs *routeServe, reason string) {
 	routeServes.mu.Lock()
@@ -394,14 +397,13 @@ func stopRouteServeLocked(rs *routeServe, reason string) {
 	if rs.cmd == nil || rs.cmd.Process == nil {
 		return
 	}
-	_ = rs.cmd.Process.Signal(syscall.SIGTERM)
-	select {
-	case <-rs.done:
-	case <-time.After(routeServeStopGrace):
-		_ = rs.cmd.Process.Kill()
-		<-rs.done
-	}
+	ok, _ := awaitStop(func() { _ = rs.cmd.Process.Signal(syscall.SIGTERM) },
+		func() { _ = rs.cmd.Process.Kill() }, rs.done, routeServeStopGrace, stopKillWait)
 	agents.RevokeRouteToken(rs.token)
+	if !ok {
+		log.Printf("opencode: session %s: route server did not exit after SIGTERM and SIGKILL (%s)", rs.name, reason)
+		return
+	}
 	log.Printf("opencode: session %s: route server stopped (%s)", rs.name, reason)
 }
 

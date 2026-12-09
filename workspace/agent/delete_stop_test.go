@@ -1,16 +1,129 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/kiro"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
+
+func TestDeleteWaitsForManagedChildAndCanRetry(t *testing.T) {
+	e := tombstoneSetup(t)
+	tmuxRunning(t)
+	bin := filepath.Join(e.home, "kiro-cli")
+	if err := os.WriteFile(bin, []byte(`#!/bin/sh
+case "$1" in acp) ;; *) exit 0;; esac
+read -r request
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{}}'
+read -r request
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"test-delete"}}'
+while read -r request; do :; done
+while [ ! -f "$HOME/release-kiro" ]; do sleep .02; done
+printf 'saved at exit\n' > managed-late.txt
+`), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_KIRO_BIN", bin)
+	m := session.Meta{Name: "aiaaaa1", Dir: e.wt, Kind: session.KindKiro, Driver: session.DriverManaged, Branch: "wt-x"}
+	session.WriteMeta(m)
+	if _, err := kiro.NewDriver().Resume(m); err != nil {
+		t.Fatal(err)
+	}
+	releaseChild := func() error {
+		return os.WriteFile(filepath.Join(e.home, "release-kiro"), nil, 0o644)
+	}
+	t.Cleanup(func() {
+		kiro.DropHandle(m.Name)
+		_ = releaseChild()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := agents.WaitManagedChildren(ctx, m.Name); err != nil {
+			t.Errorf("cleaning up the test child: %v", err)
+		}
+	})
+	const path = "/repos/app@wt-x?force=true&stop=aiaaaa1"
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // Make the first request's exit wait expire while the child can still write.
+	rec := httptest.NewRecorder()
+	restoreHook := gitx.SetDeleteStepHook(func(step, dir string) {
+		if dir == e.wt && step == "tombstone" {
+			t.Error("started the snapshot before confirming the child exited")
+		}
+	})
+	defer restoreHook()
+	trashMux().ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodDelete, path, nil))
+	restoreHook()
+	var res struct{ Error struct{ Code string } }
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil || rec.Code != http.StatusInternalServerError || res.Error.Code != errCodeSessionsStopFailed {
+		t.Fatalf("delete before child exit = %d %s", rec.Code, rec.Body)
+	}
+	if kiro.ManagedAlive(m.Name) || !agents.ManagedChildRunning(m.Name) {
+		t.Fatal("the handle should be detached while its child is still running")
+	}
+	if stopped, _ := session.ReadMeta(m.Name); stopped.StoppedAt == "" || stopped.Archived {
+		t.Fatalf("refused delete should keep the stopped session row: %+v", stopped)
+	}
+	if !gitx.IsLinkedWorktree(e.wt) || len(worktreeArchives(t, e.srv)) != 0 {
+		t.Fatal("the refused delete changed the worktree or trash")
+	}
+	if got := errCodeOf(t, e.srv, http.MethodDelete, "/repos/app@wt-x?force=true", http.StatusConflict); got != errCodeSessionsRunningDelete {
+		t.Fatalf("delete retry without stop = %q", got)
+	}
+
+	// The retry sees only the detached child. The file must already exist
+	// when it reaches the tombstone, and must come back after restore.
+	restoreHook = gitx.SetDeleteStepHook(func(step, dir string) {
+		if dir != e.wt {
+			return
+		}
+		switch step {
+		case "halt":
+			if err := releaseChild(); err != nil {
+				t.Error(err)
+			}
+		case "tombstone":
+			if agents.ManagedChildRunning(m.Name) {
+				t.Error("started the snapshot before the Managed child exited")
+			}
+		}
+	})
+	defer restoreHook()
+	do(t, e.srv, http.MethodDelete, path, nil, http.StatusOK, nil)
+	arcs := worktreeArchives(t, e.srv)
+	if len(arcs) != 1 {
+		t.Fatalf("archives = %+v", arcs)
+	}
+	do(t, e.srv, http.MethodPost, "/cleanup/archives/"+arcs[0].ID+"/restore", nil, http.StatusOK, nil)
+	if got, err := os.ReadFile(filepath.Join(e.wt, "managed-late.txt")); err != nil || string(got) != "saved at exit\n" {
+		t.Fatalf("restored child output = %q, %v", got, err)
+	}
+}
+
+func TestDeleteRefusesNestedRepoCreatedWhileStopping(t *testing.T) {
+	e := tombstoneSetup(t)
+	nested := filepath.Join(e.wt, "new-repo")
+	running := tmuxRunningWith(t, tmuxFake{onKill: "git clone -q '" + e.parent + "' '" + nested + "'"}, "aiaaaa1")
+	if got := errCodeOf(t, e.srv, http.MethodDelete, "/repos/app@wt-x?force=true&stop=aiaaaa1", http.StatusConflict); got != errCodeWorktreeNestedRepo {
+		t.Fatalf("delete after nested repo appeared = %q", got)
+	}
+	if m, _ := session.ReadMeta("aiaaaa1"); running(m.Name) || m.Archived {
+		t.Fatal("the refused delete should leave the session stopped and listed")
+	}
+	if !gitx.IsGitRepo(nested) || !gitx.IsLinkedWorktree(e.wt) || len(worktreeArchives(t, e.srv)) != 0 {
+		t.Fatal("the refused delete changed the worktree or trash")
+	}
+}
 
 // tmuxRunning puts a "tmux" first on PATH that reports the named sessions as running until a
 // kill-session ends one, and returns whether a session still runs, so a test can watch a delete's

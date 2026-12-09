@@ -1360,10 +1360,21 @@ func WriteTrashErr(w http.ResponseWriter, code string, err error) {
 // notice would point at a session that is gone.
 func HaltSession(m session.Meta) (session.Meta, error) { return haltSession(m, false) }
 
-// HaltSessionKeepingRow is haltSessionMeta for another package: the halt button's stop, carry-over
-// promoted, for a session that stays listed if what stopped it goes no further (a working-copy
-// delete's ?stop=, which then shelves it with the copy or, refused, leaves it stopped).
-func HaltSessionKeepingRow(m session.Meta) (session.Meta, error) { return haltSessionMeta(m) }
+// HaltSessionForRepoDelete keeps the halt button's resumable row and waits for
+// any per-session Managed child to exit before the working copy is snapshotted.
+func HaltSessionForRepoDelete(ctx context.Context, m session.Meta) error {
+	// Give the child's graceful stop and forced termination a chance to run,
+	// while keeping a delete bounded if the OS cannot reap it.
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	if _, err := haltSessionMeta(m); err != nil {
+		return err
+	}
+	if err := agents.WaitManagedChildren(ctx, m.Name); err != nil {
+		return fmt.Errorf("could not confirm the Managed child exited: %w", err)
+	}
+	return nil
+}
 
 // ForgetRuntime drops what the Agent holds in memory and in status files for a session it is
 // about to forget: the managed handle, the live-state and exit records, the carried-over

@@ -771,6 +771,7 @@ func TestDeleteRefusesAWorktreeWithANestedRepository(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			e := tombstoneSetup(t)
+			running := tmuxRunning(t, "aiaaaa1")
 			nested := filepath.Join(e.wt, "vendor", "lib")
 			if withCommit {
 				gitInit(t, nested)
@@ -783,12 +784,15 @@ func TestDeleteRefusesAWorktreeWithANestedRepository(t *testing.T) {
 			var res struct {
 				Error struct{ Code, Message string }
 			}
-			do(t, e.srv, "DELETE", "/repos/app@wt-x?force=true", nil, http.StatusConflict, &res)
+			do(t, e.srv, "DELETE", "/repos/app@wt-x?force=true&stop=aiaaaa1", nil, http.StatusConflict, &res)
 			if res.Error.Code != errCodeWorktreeNestedRepo || !strings.Contains(res.Error.Message, "vendor/lib") {
 				t.Fatalf("refusal = %+v", res.Error)
 			}
 			if !gitx.IsGitRepo(nested) || !gitx.IsLinkedWorktree(e.wt) {
 				t.Fatal("the worktree or its nested repository was touched")
+			}
+			if m, _ := session.ReadMeta("aiaaaa1"); !running(m.Name) || m.Archived {
+				t.Fatal("the nested repo refusal should leave the named session running")
 			}
 			if refs := pinnedRefs(t, e.parent); refs != "" {
 				t.Errorf("a pin was left behind: %q", refs)

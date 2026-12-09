@@ -77,12 +77,12 @@ var snapshotIdentity = []string{
 // The snapshot is built in a temporary index, so the worktree's own index — and the shared
 // stash stack, which belongs to every session using this repository — are never touched.
 func PrepareTombstone(dir, parent string) (t WorktreeTombstone, ok bool, err error) {
-	head, herr := Run(dir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
-	if herr != nil || head == "" {
-		if err := confirmUnborn(dir); err != nil {
-			return t, false, fmt.Errorf("HEAD does not name a commit (%v), and the branch is not confirmed unborn: %w", herr, err)
-		}
-		return t, false, nil
+	head, err := worktreeHead(dir)
+	if err != nil {
+		return t, false, err
+	}
+	if head == "" {
+		return t, false, checkUntrackedNestedRepos(dir, head)
 	}
 	t = WorktreeTombstone{Path: dir, Name: filepath.Base(dir), Parent: parent, Head: head, Creator: worktreeCreatorRaw(dir)}
 	if b := GitCurrentBranch(dir); b != "" && b != "(detached)" {
@@ -99,11 +99,66 @@ func PrepareTombstone(dir, parent string) (t WorktreeTombstone, ok bool, err err
 	if err != nil {
 		return t, false, err
 	}
-	if nested := addedGitlinks(dir, head, snap); len(nested) > 0 {
+	diff, err := Run(dir, "diff-tree", "-r", "--raw", "-z", "--no-renames", "--diff-filter=AT", head, snap)
+	if err != nil {
+		return t, false, fmt.Errorf("diff-tree: %w", err)
+	}
+	if nested := newGitlinks(diff); len(nested) > 0 {
 		return t, false, &NestedReposError{Paths: nested}
 	}
 	t.Snapshot = snap
 	return t, true, nil
+}
+
+func worktreeHead(dir string) (string, error) {
+	head, herr := Run(dir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	if herr == nil && head != "" {
+		return head, nil
+	}
+	if err := confirmUnborn(dir); err != nil {
+		return "", fmt.Errorf("HEAD does not name a commit (%v), and the branch is not confirmed unborn: %w", herr, err)
+	}
+	return "", nil
+}
+
+// checkUntrackedNestedRepos uses the same HEAD index as the snapshot. A nested
+// repository still counts when it has been staged in the worktree's real index,
+// and a submodule tracked in HEAD must pass. Without --directory, git ends only
+// untracked repository entries with a slash, including ones with an unborn HEAD.
+func checkUntrackedNestedRepos(dir, head string) error {
+	indexEnv, cleanup, err := tempSnapshotIndex()
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	if head != "" {
+		if _, err := runEnv(dir, indexEnv, "read-tree", head); err != nil {
+			return fmt.Errorf("read-tree: %w", err)
+		}
+	}
+	out, err := runEnv(dir, indexEnv, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return fmt.Errorf("ls-files: %w", err)
+	}
+	var paths []string
+	for entry := range strings.SplitSeq(out, "\x00") {
+		if path, nested := strings.CutSuffix(entry, "/"); nested {
+			paths = append(paths, path)
+		}
+	}
+	if head != "" {
+		// ls-files omits a repository that replaces a tracked file at the same
+		// path. Git reports it as a type change to a gitlink.
+		diff, err := runEnv(dir, indexEnv, "diff-files", "--raw", "-z", "--no-renames", "--diff-filter=T")
+		if err != nil {
+			return fmt.Errorf("diff-files: %w", err)
+		}
+		paths = append(paths, newGitlinks(diff)...)
+	}
+	if len(paths) > 0 {
+		return &NestedReposError{Paths: paths}
+	}
+	return nil
 }
 
 // confirmUnborn returns nil only when dir's HEAD is a symbolic ref to a branch that does not exist
@@ -149,32 +204,36 @@ func IsNestedRepos(err error) bool {
 	return errors.As(err, &n)
 }
 
-// addedGitlinks lists the gitlinks snap has and head does not: nested repositories picked up
-// as untracked. A submodule HEAD already tracks is a gitlink on both sides and is left out.
-func addedGitlinks(dir, head, snap string) []string {
-	out, err := Run(dir, "diff-tree", "-r", "--no-renames", "--diff-filter=A", head, snap)
-	if err != nil {
-		return nil
-	}
+// newGitlinks lists entries that gained gitlink mode in a raw, NUL-delimited
+// diff without renames. A submodule tracked in HEAD is a gitlink on both sides.
+func newGitlinks(diff string) []string {
 	var paths []string
-	for _, ln := range strings.Split(out, "\n") {
-		meta, path, ok := strings.Cut(ln, "\t")
-		if f := strings.Fields(meta); ok && len(f) >= 2 && f[1] == "160000" {
-			paths = append(paths, path)
+	fields := strings.Split(diff, "\x00")
+	for i := 0; i+1 < len(fields); i += 2 {
+		if modes := strings.Fields(fields[i]); len(modes) >= 2 && modes[0] != ":160000" && modes[1] == "160000" {
+			paths = append(paths, fields[i+1])
 		}
 	}
 	return paths
 }
 
-func snapshotWorkingTree(dir, head, name string) (string, error) {
+func tempSnapshotIndex() (env []string, cleanup func(), err error) {
 	tmp, err := os.MkdirTemp("", "af-snapshot-")
+	if err != nil {
+		return nil, nil, err
+	}
+	return []string{"GIT_INDEX_FILE=" + filepath.Join(tmp, "index")}, func() { _ = os.RemoveAll(tmp) }, nil
+}
+
+func snapshotWorkingTree(dir, head, name string) (string, error) {
+	env, cleanup, err := tempSnapshotIndex()
 	if err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(tmp)
+	defer cleanup()
 	// LC_ALL=C: uncommittedNestedRe reads git's English stderr, which a localized git would
 	// translate.
-	env := append([]string{"GIT_INDEX_FILE=" + filepath.Join(tmp, "index"), "LC_ALL=C"}, snapshotIdentity...)
+	env = append(append(env, "LC_ALL=C"), snapshotIdentity...)
 	run := func(args ...string) (string, error) {
 		cmd := Cmd(dir, args...)
 		cmd.Env = append(cmd.Env, env...)

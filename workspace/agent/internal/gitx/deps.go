@@ -63,8 +63,9 @@ type Deps struct {
 	//
 	// "Is anyone still using this worktree?" Here too an unwired field turns into "nobody
 	// is using it", which deletes the worktree of a running session.
-	LiveSessionsInDir func(dir string) []string
-	ManagedAlive      func(m session.Meta) bool
+	LiveSessionsInDir   func(dir string) []string
+	ManagedAlive        func(m session.Meta) bool
+	ManagedChildRunning func(name string) bool
 
 	// --- What happens to the sessions of a deleted working copy (ADR 0101 decision 4) ---
 	//
@@ -76,10 +77,9 @@ type Deps struct {
 	ShelveSession        func(m session.Meta) error
 	TrashSession         func(m session.Meta, belongs func(session.Meta) bool) error
 	RemoveWithShellTrash func(shells []session.Meta, belongs func(session.Meta) bool, remove func() error) (failed string, err error)
-	// HaltSession stops a running session the way the halt button does, its row kept and its
-	// pending question carried over (a delete's ?stop=, #5639). A no-op would let the delete
-	// remove the folder under a session that still runs.
-	HaltSession func(m session.Meta) (session.Meta, error)
+	// HaltSessionForRepoDelete keeps the row and confirms any per-session Managed child has
+	// exited before the delete can read the working copy.
+	HaltSessionForRepoDelete func(ctx context.Context, m session.Meta) error
 
 	// WithDeletionGate runs fn inside the gate the lock endpoints also take, so a working-copy
 	// delete and a lock on it (or on a session in it) never interleave (ADR 0101). A plain
