@@ -271,7 +271,7 @@ func (a api) added(ctx context.Context, w http.ResponseWriter, ident store.Ident
 		}
 		out.Egress = append(out.Egress, ep)
 	}
-	detail := "version=" + s.Version + " index=" + strconv.Itoa(rem.Index) + " badge=" + string(b.Badge) + " " + storedIssuer(got.Server)
+	detail := addAuditDetail(s.Version, rem.Index) + " badge=" + string(b.Badge) + " " + storedIssuer(got.Server)
 	if judged {
 		detail += " verdictAt=" + ref.VerdictAt
 		if v.ReadAt != nil {
@@ -284,7 +284,7 @@ func (a api) added(ctx context.Context, w http.ResponseWriter, ident store.Ident
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditBudget)
 	defer cancel()
 	if err := a.cp.Store().InsertAudit(actx, store.AuditLog{ID: store.NewID(), TenantID: mv.TenantID,
-		ActorKind: "user", ActorID: ident.ID, Action: "mcp.catalog.add", Target: s.Name, Detail: detail,
+		ActorKind: "user", ActorID: ident.ID, Action: auditActionAdd, Target: s.Name, Detail: detail,
 		HTTPStatus: http.StatusOK, At: store.NowTS()}); err != nil {
 		log.Printf("mcp catalog: audit of the add of %s: %v", s.Name, err)
 	}
@@ -504,4 +504,24 @@ func (a api) verdict(w http.ResponseWriter, r *http.Request) {
 		out.Badge = badgeWire{Kind: string(mcpcatalog.BadgeWarning)}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// auditActionAdd is the audit action of an add the Agent stored. Its rows are also the evidence
+// of what a member added (addedVersion): the status claims a version only on one.
+const auditActionAdd = "mcp.catalog.add"
+
+// addAuditDetail opens the detail of an add's audit row: the version and the remote index. The
+// rest follows after a space. addedVersion reads it back, so the two change together.
+func addAuditDetail(version string, index int) string {
+	return "version=" + version + " index=" + strconv.Itoa(index)
+}
+
+// addedVersion is the version an add's audit row records, ok false for a row it cannot read.
+func addedVersion(detail string) (version string, ok bool) {
+	rest, ok := strings.CutPrefix(detail, "version=")
+	if !ok {
+		return "", false
+	}
+	version, _, ok = strings.Cut(rest, " index=")
+	return version, ok && version != ""
 }

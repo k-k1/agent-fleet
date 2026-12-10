@@ -64,10 +64,10 @@ type MCPCatalogCheck struct {
 // shared by every membership that holds a definition of its version; a claim is one
 // membership's, and dates what that member may see of the row.
 type MCPCatalogStatusStore interface {
-	// ClaimMCPCatalogStatus records that membership (of tenant) added definitions of keys
-	// through the catalog, at now, and returns each key's claimed_at; a key missing from the map
-	// is not claimed (over a budget). Only the Control Plane's own add calls it: a claim is the
-	// evidence of that add. A key already claimed has its seen_at refreshed. A new claim is made
+	// ClaimMCPCatalogStatus claims keys for membership (of tenant) at now and returns each
+	// key's claimed_at; a key missing from the map is not claimed (over a budget). The caller
+	// claims only what the Control Plane recorded the member adding (the add itself, or its audit
+	// row). A key already claimed has its seen_at refreshed. A new claim is made
 	// while the membership and the tenant hold fewer claims than their budgets and the table
 	// holds fewer rows than its own, whether or not the key has a row, so that a refusal says
 	// nothing about other members' versions. A new claim on a row with no failures makes it due
@@ -78,18 +78,20 @@ type MCPCatalogStatusStore interface {
 	ClaimMCPCatalogStatus(ctx context.Context, membershipID, tenantID string, keys []MCPCatalogStatusKey, now int64,
 		b MCPCatalogClaimBudget) (claimedAt map[MCPCatalogStatusKey]int64, made int, err error)
 	// TouchMCPCatalogClaims reconciles membership's claims with the keys its Agent lists, a list
-	// read no earlier than listedAt: a listed claim is renewed (seen_at = now) and its row made
-	// again if it went; a claim not listed and not seen since listedAt is released. It never
-	// claims a key: a listed key without a claim is absent from the result. Its work is bounded
-	// by the membership's claims, not by the list: one read of them with their rows, then one
-	// statement per claim renewed or released, and per row made again. restored counts those
-	// rows.
+	// read no earlier than listedAt: a listed claim is renewed (seen_at = now, never moved back)
+	// and its row made again if it went; a claim not listed and not seen since listedAt is
+	// released. Both conditions are in the statements themselves, so a list of the same member
+	// renewing a claim meanwhile wins over an older one. It never claims a key: a listed key
+	// without a claim is absent from the result. Its work is bounded by the membership's claims,
+	// not by the list: one read of them with their rows, then one statement per claim renewed or
+	// released, and per row made again. restored counts those rows.
 	TouchMCPCatalogClaims(ctx context.Context, membershipID string, listed []MCPCatalogStatusKey, now, listedAt int64) (
 		claimed map[MCPCatalogStatusKey]MCPCatalogClaimed, restored int, err error)
 	// DueMCPCatalogStatus lists up to limit rows due at now (next_at <= now), the longest
 	// overdue first.
 	DueMCPCatalogStatus(ctx context.Context, now int64, limit int) ([]MCPCatalogStatus, error)
-	// RecordMCPCatalogCheck stores one check of key in one statement. A version read replaces
+	// RecordMCPCatalogCheck stores one check of key in one statement, under the claims' lock
+	// (shared), so a claim not yet committed is either seen by it or sees its outcome. A version read replaces
 	// the status. A snapshot is a whole check: it replaces the last one and clears failures;
 	// without one failures goes up by one and the last whole check is kept. The next read is
 	// due at NextAt, except after a whole check started before a claim on the key was made:
@@ -98,6 +100,9 @@ type MCPCatalogStatusStore interface {
 	// PruneMCPCatalogStatus deletes the claims last seen before seenBefore, then the rows no
 	// claim names, and returns how many rows went.
 	PruneMCPCatalogStatus(ctx context.Context, seenBefore int64) (int64, error)
+	// ListAuditByActor lists up to limit of actor's audit rows of action in tenant, the newest
+	// first: the evidence of what a member added through the catalog.
+	ListAuditByActor(ctx context.Context, tenantID, actorID, action string, limit int) ([]AuditLog, error)
 }
 
 const mcpCatalogStatusCols = `registry, name, version, status, status_message, status_at, snapshot, checked_at, attempt_at, failures, next_at`
@@ -109,12 +114,13 @@ func scanMCPCatalogStatus(sc interface{ Scan(...any) error }) (MCPCatalogStatus,
 	return r, err
 }
 
-// mcpCatalogClaimLock is the lock the claims, their renewal and the prune share on Postgres.
-// Claims take it exclusive: the budgets count rows across memberships, tenants and keys, which no
-// row lock covers, and under read committed the counts read after it see every claim committed
-// before it. The prune takes it exclusive, so it never deletes a row while a claim on it is not
-// yet committed. A renewal takes it shared: renewals of different memberships go side by side,
-// and none runs inside a prune. SQLite runs one writer at a time already.
+// mcpCatalogClaimLock is the lock the claims, their renewal, the checks' records and the prune
+// share on Postgres. Claims take it exclusive: the budgets count rows across memberships, tenants
+// and keys, which no row lock covers, and under read committed the counts read after it see
+// every claim committed before it. The prune takes it exclusive, so it never deletes a row while
+// a claim on it is not yet committed. Renewals and records take it shared: they go side by side,
+// and none runs inside a claim or a prune, so a record never misses a claim made during its
+// check. SQLite runs one writer at a time already.
 func (s *SQL) mcpCatalogClaimLock(ctx context.Context, shared bool) (*sqlTx, error) {
 	var opts *sql.TxOptions
 	if s.dialect == "postgres" {
@@ -263,6 +269,9 @@ func (s *SQL) TouchMCPCatalogClaims(ctx context.Context, membershipID string, li
 	if err := q.Close(); err != nil {
 		return nil, 0, err
 	}
+	if s.afterMCPCatalogTouchRead != nil {
+		s.afterMCPCatalogTouchRead()
+	}
 	list := make(map[MCPCatalogStatusKey]bool, len(listed))
 	for _, k := range listed {
 		list[k] = true
@@ -275,15 +284,17 @@ func (s *SQL) TouchMCPCatalogClaims(ctx context.Context, membershipID string, li
 			// A claim renewed or made after the list was read (an add that finished meanwhile, or
 			// a later list) is not this list's to release.
 			if h.seenAt < listedAt {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM mcp_catalog_claim WHERE membership_id=? AND registry=? AND name=? AND version=?`,
-					membershipID, k.Registry, k.Name, k.Version); err != nil {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM mcp_catalog_claim
+					WHERE membership_id=? AND registry=? AND name=? AND version=? AND seen_at < ?`,
+					membershipID, k.Registry, k.Name, k.Version, listedAt); err != nil {
 					return nil, 0, err
 				}
 			}
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE mcp_catalog_claim SET seen_at=? WHERE membership_id=? AND registry=? AND name=? AND version=?`,
-			now, membershipID, k.Registry, k.Name, k.Version); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE mcp_catalog_claim SET seen_at=?
+			WHERE membership_id=? AND registry=? AND name=? AND version=? AND seen_at < ?`,
+			now, membershipID, k.Registry, k.Name, k.Version, now); err != nil {
 			return nil, 0, err
 		}
 		if !h.hasRow {
@@ -337,9 +348,16 @@ func (s *SQL) RecordMCPCatalogCheck(ctx context.Context, key MCPCatalogStatusKey
 		args = append(args, c.At, c.NextAt)
 	}
 	args = append(args, key.Registry, key.Name, key.Version)
-	_, err := s.db.ExecContext(ctx, `UPDATE mcp_catalog_status SET `+strings.Join(set, ", ")+
-		` WHERE registry=? AND name=? AND version=?`, args...)
-	return err
+	tx, err := s.mcpCatalogClaimLock(ctx, true)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE mcp_catalog_status SET `+strings.Join(set, ", ")+
+		` WHERE registry=? AND name=? AND version=?`, args...); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *SQL) PruneMCPCatalogStatus(ctx context.Context, seenBefore int64) (int64, error) {
@@ -361,4 +379,23 @@ func (s *SQL) PruneMCPCatalogStatus(ctx context.Context, seenBefore int64) (int6
 		return 0, err
 	}
 	return n, tx.Commit()
+}
+
+func (s *SQL) ListAuditByActor(ctx context.Context, tenantID, actorID, action string, limit int) ([]AuditLog, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, tenant_id, actor_kind, actor_id, action, target, detail, at, http_status FROM audit_log
+		 WHERE tenant_id=? AND actor_id=? AND action=? ORDER BY at DESC LIMIT ?`, tenantID, actorID, action, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AuditLog
+	for rows.Next() {
+		var a AuditLog
+		if err := rows.Scan(&a.ID, &a.TenantID, &a.ActorKind, &a.ActorID, &a.Action, &a.Target, &a.Detail, &a.At, &a.HTTPStatus); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }

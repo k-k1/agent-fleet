@@ -134,13 +134,18 @@ func checkMCPCatalogStatus(t *testing.T, st *SQL) {
 		t.Fatal(err)
 	}
 
-	// A check is one statement: the version read, the snapshot and the schedule together.
+	// A check is one write: the version read, the snapshot and the schedule together (after
+	// the claims' lock on Postgres).
 	n0 := st.db.stmts.Load()
 	if err := st.RecordMCPCatalogCheck(ctx, a, whole(3000, 3100, 90000)); err != nil {
 		t.Fatal(err)
 	}
-	if n := st.db.stmts.Load() - n0; n != 1 {
-		t.Errorf("a whole check took %d statements", n)
+	want := int64(1)
+	if st.dialect == "postgres" {
+		want++
+	}
+	if n := st.db.stmts.Load() - n0; n != want {
+		t.Errorf("a whole check took %d statements; want %d", n, want)
 	}
 	r, _ := catalogRow(t, st, a)
 	if r.Status != "active" || r.StatusAt != 3000 || r.CheckedAt != 3000 || r.AttemptAt != 3100 || r.NextAt != 90000 || r.Snapshot == "" {
@@ -347,5 +352,97 @@ func checkMCPCatalogClaimConcurrency(t *testing.T, st *SQL) {
 	wg.Wait()
 	if _, ok := catalogRow(t, st, catalogKey("seed/s")); !ok {
 		t.Error("a prune deleted the row of a claim made while it ran")
+	}
+
+	// A whole check of a due row, started before m8's claim, is recorded while that claim is not
+	// yet committed: the row stays due for m8's own check.
+	rec := catalogKey("rec/s")
+	if _, _, err := st.ClaimMCPCatalogStatus(ctx, "m0", "t0", []MCPCatalogStatusKey{rec}, 300, roomy); err != nil {
+		t.Fatal(err)
+	}
+	st.afterMCPCatalogClaim = func() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := st.RecordMCPCatalogCheck(ctx, rec, whole(350, 500, 90000)); err != nil {
+				t.Error(err)
+			}
+		}()
+		time.Sleep(300 * time.Millisecond)
+	}
+	if _, made, err := st.ClaimMCPCatalogStatus(ctx, "m8", "t8", []MCPCatalogStatusKey{rec}, 400, roomy); err != nil || made != 1 {
+		t.Fatalf("m8's claim: %d %v", made, err)
+	}
+	st.afterMCPCatalogClaim = nil
+	wg.Wait()
+	if r, _ := catalogRow(t, st, rec); r.NextAt != 500 {
+		t.Errorf("a check recorded during m8's claim scheduled the next read a day on: %+v", r)
+	}
+
+	// Two lists of one member at once: list A (older) read the claims, then list B (newer)
+	// renewed both and committed. A neither releases what B renewed nor moves seen_at back.
+	gone, kept := catalogKey("touch-gone/s"), catalogKey("touch-kept/s")
+	if _, _, err := st.ClaimMCPCatalogStatus(ctx, "mt", "tt", []MCPCatalogStatusKey{gone, kept}, 50, roomy); err != nil {
+		t.Fatal(err)
+	}
+	bDone := false
+	st.afterMCPCatalogTouchRead = func() {
+		st.afterMCPCatalogTouchRead = nil
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if _, _, err := st.TouchMCPCatalogClaims(ctx, "mt", []MCPCatalogStatusKey{gone, kept}, 200, 200); err != nil {
+				t.Error(err)
+			}
+		}()
+		// SQLite has one connection: B waits for A, and the two run in order.
+		select {
+		case <-done:
+			bDone = true
+		case <-time.After(time.Second):
+		}
+		wg.Add(1)
+		go func() { defer wg.Done(); <-done }()
+	}
+	if _, _, err := st.TouchMCPCatalogClaims(ctx, "mt", []MCPCatalogStatusKey{kept}, 100, 100); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	if st.dialect == "postgres" && !bDone {
+		t.Fatal("the second list did not run inside the first on Postgres")
+	}
+	if bDone {
+		for _, k := range []MCPCatalogStatusKey{gone, kept} {
+			var seen int64
+			err := st.db.QueryRowContext(ctx, `SELECT seen_at FROM mcp_catalog_claim WHERE membership_id=? AND name=?`, "mt", k.Name).Scan(&seen)
+			if err != nil || seen != 200 {
+				t.Errorf("%s after the older list: seen_at %d %v", k.Name, seen, err)
+			}
+		}
+	}
+}
+
+// ListAuditByActor: one actor's rows of one action in one tenant, the newest first.
+func TestListAuditByActor(t *testing.T) {
+	st := openCatalogStatusSQLite(t)
+	ctx := context.Background()
+	for i, a := range []AuditLog{
+		{TenantID: "t1", ActorID: "u1", Action: "mcp.catalog.add", Target: "a", At: "2026-12-01T00:00:00Z"},
+		{TenantID: "t1", ActorID: "u1", Action: "mcp.catalog.add", Target: "b", At: "2026-12-02T00:00:00Z"},
+		{TenantID: "t1", ActorID: "u1", Action: "other", Target: "c", At: "2026-12-03T00:00:00Z"},
+		{TenantID: "t1", ActorID: "u2", Action: "mcp.catalog.add", Target: "d", At: "2026-12-03T00:00:00Z"},
+		{TenantID: "t2", ActorID: "u1", Action: "mcp.catalog.add", Target: "e", At: "2026-12-03T00:00:00Z"},
+	} {
+		a.ID, a.ActorKind = fmt.Sprintf("id%d", i), "user"
+		if err := st.InsertAudit(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := st.ListAuditByActor(ctx, "t1", "u1", "mcp.catalog.add", 10)
+	if err != nil || len(got) != 2 || got[0].Target != "b" || got[1].Target != "a" {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if got, _ = st.ListAuditByActor(ctx, "t1", "u1", "mcp.catalog.add", 1); len(got) != 1 || got[0].Target != "b" {
+		t.Errorf("limit 1: %+v", got)
 	}
 }

@@ -70,18 +70,37 @@ func (rg *statusRig) check() {
 	rg.chk.checkDue(context.Background())
 }
 
-// add claims each listed definition's version for the caller, as the Control Plane's add does
-// once the Agent stored it.
+// add does for each listed definition what the Control Plane's add does once the Agent stored
+// it: the claim (seen) and the audit row.
 func (rg *statusRig) add() {
 	rg.t.Helper()
-	m := rg.cp.membership
-	if m == "" {
-		m = "m1"
-	}
-	mv := store.MembershipView{MembershipID: m, TenantID: rg.cp.tenant.ID}
+	ident, mv, _ := rg.cp.MemberFor(httptest.NewRecorder(), nil)
 	for _, ref := range rg.cp.refs {
 		rg.api().seen(context.Background(), mv, mcpcatalog.RegistryServer{Name: ref.Name, Version: ref.Version})
+		rg.audit(ident, mv, ref.Name, ref.Version)
 	}
+}
+
+// audit writes the audit row of ident's add of name@version, as the add does.
+func (rg *statusRig) audit(ident store.Identity, mv store.MembershipView, name, version string) {
+	rg.t.Helper()
+	if err := rg.cp.st.InsertAudit(context.Background(), store.AuditLog{ID: store.NewID(), TenantID: mv.TenantID, ActorKind: "user",
+		ActorID: ident.ID, Action: auditActionAdd, Target: name, Detail: addAuditDetail(version, 0) + " badge=official issuer=none",
+		HTTPStatus: http.StatusOK, At: rg.clock.Format(time.RFC3339)}); err != nil {
+		rg.t.Fatal(err)
+	}
+}
+
+// claimedAt is the caller's claim on name@version, 0 when there is none, read without renewing it.
+func (rg *statusRig) claimedAt(name, version string) int64 {
+	rg.t.Helper()
+	_, mv, _ := rg.cp.MemberFor(httptest.NewRecorder(), nil)
+	key := store.MCPCatalogStatusKey{Registry: mcpcatalog.DefaultRegistryURL, Name: name, Version: version}
+	got, _, err := rg.cp.st.TouchMCPCatalogClaims(context.Background(), mv.MembershipID, []store.MCPCatalogStatusKey{key}, 0, 0)
+	if err != nil {
+		rg.t.Fatal(err)
+	}
+	return got[key].ClaimedAt
 }
 
 func (rg *statusRig) row(name, version string) (store.MCPCatalogStatus, bool) {
@@ -526,16 +545,12 @@ func TestStatusAnswersOnlyTheMembersOwnDefinitions(t *testing.T) {
 		}
 	}
 
-	// A definition the Agent no longer lists loses its claim and frees its place, for the next
-	// add.
+	// A definition the Agent no longer lists loses its claim and frees its place; the 101st,
+	// added while the budget was out, takes it from its add's audit row, without an add again.
 	rg.cp.refs = rg.cp.refs[1:]
 	rg.clock = rg.clock.Add(time.Second)
-	if got := rg.ask(); got[len(got)-1].State != refUntracked {
-		t.Errorf("listed again without an add: %+v", got[len(got)-1])
-	}
-	rg.add()
-	if got := rg.ask(); got[len(got)-1].State != refPending {
-		t.Errorf("added after one definition went: %+v", got[len(got)-1])
+	if got := rg.ask(); got[len(got)-1].State != refPending || !woken(rg.chk) {
+		t.Errorf("the 101st after one definition went: %+v", got[len(got)-1])
 	}
 }
 
@@ -800,6 +815,16 @@ func TestAddClaimsTheVersion(t *testing.T) {
 		if ok != c.row || woken(rg.chk) != c.row {
 			t.Errorf("%s: row %v", name, ok)
 		}
+		// The add's audit row is evidence whatever the claim: once the Agent's list frees the
+		// budget (none of the fillers is listed), the stored definition is claimed from it.
+		rg.cp.refs = []CatalogRef{notionRef()}
+		want := refPending
+		if c.status != http.StatusOK {
+			want = refUntracked
+		}
+		if r := rg.ask()[0]; r.State != want {
+			t.Errorf("%s: answered %+v", name, r)
+		}
 	}
 }
 
@@ -908,25 +933,24 @@ func TestStatusKeepsClaimsMadeAfterTheList(t *testing.T) {
 		rg.cp.refs = []CatalogRef{notionRef()}
 		rg.add()
 		rg.clock = rg.clock.Add(time.Hour)
+		var addedAt int64
 		rg.cp.onRefs = func() {
 			rg.cp.onRefs = nil
 			rg.clock = rg.clock.Add(time.Second)
 			rg.cp.refs = []CatalogRef{newer}
 			rg.add()
+			addedAt = rg.claimedAt("notion.com/mcp", "2.0.0")
 			rg.cp.refs = []CatalogRef{notionRef()}
 			rg.clock = rg.clock.Add(time.Second)
 		}
 		rg.ask()
-		rg.cp.refs = []CatalogRef{notionRef(), newer}
-		if r := rg.ask()[1]; r.State != refPending && r.State != refChecked {
-			t.Errorf("%s: released by a list read before it: %+v", name, r)
+		if got := rg.claimedAt(notionName, "2.0.0"); got == 0 || got != addedAt {
+			t.Errorf("%s: released by a list read before it (claimed at %d, now %d)", name, addedAt, got)
 		}
 		rg.clock = rg.clock.Add(time.Hour)
-		rg.cp.refs = []CatalogRef{notionRef()}
 		rg.ask()
-		rg.cp.refs = []CatalogRef{notionRef(), newer}
-		if r := rg.ask()[1]; r.State != refUntracked {
-			t.Errorf("%s: not released by a list read after it: %+v", name, r)
+		if got := rg.claimedAt(notionName, "2.0.0"); got != 0 {
+			t.Errorf("%s: not released by a list read after it (claimed at %d)", name, got)
 		}
 	}
 }
@@ -954,5 +978,58 @@ func TestStatusRestoresAClaimsRow(t *testing.T) {
 	rg.ask()
 	if woken(rg.chk) {
 		t.Error("asking again woke the checker")
+	}
+}
+
+// The add's audit row, not the claim, is the evidence: a definition whose claim lapsed after 30
+// days unlisted is claimed again when its Agent lists it, without an add again, and checked.
+// Another member's add of the version, or the member's add of another version, is no evidence.
+func TestStatusTracksAnAddAgainAfterItsClaimLapsed(t *testing.T) {
+	cat := fresh(latestOnly("1.0.0", mcpcatalog.StatusActive, official(), notionURL))
+	rg := newStatusRig(t, cat)
+	rg.add()
+	rg.check()
+	first := rg.claimedAt(notionName, "1.0.0")
+	rg.clock = rg.clock.Add(statusClaimWindow + 24*time.Hour)
+	rg.check()
+	if _, ok := rg.row(notionName, "1.0.0"); ok || rg.claimedAt(notionName, "1.0.0") != 0 {
+		t.Fatal("the claim and its row outlived 31 days unlisted")
+	}
+	woken(rg.chk)
+	if r := rg.ask()[0]; r.State != refPending || !woken(rg.chk) {
+		t.Errorf("listed again after 31 days: %+v", r)
+	}
+	if got := rg.claimedAt(notionName, "1.0.0"); got <= first {
+		t.Errorf("claimed at %d, first at %d", got, first)
+	}
+	rg.check()
+	if r := rg.ask()[0]; r.State != refChecked || r.Badge.Kind != string(mcpcatalog.BadgeOfficial) {
+		t.Errorf("checked again: %+v", r)
+	}
+
+	// No evidence: another member added it, or the member added another version.
+	other := newStatusRig(t, fresh(latestOnly("1.0.0", mcpcatalog.StatusActive, nil, notionURL)))
+	other.cp.membership = "m2"
+	other.add()
+	other.cp.membership = ""
+	ident, mv, _ := other.cp.MemberFor(httptest.NewRecorder(), nil)
+	other.audit(ident, mv, notionName, "0.9.0")
+	other.audit(ident, mv, notionName, "1.0.0x")
+	if r := other.ask()[0]; r.State != refUntracked {
+		t.Errorf("without the member's own add of the version: %+v", r)
+	}
+}
+
+// The audit detail the add writes is the one the status reads back.
+func TestAddedVersionReadsTheAddsAuditDetail(t *testing.T) {
+	for _, v := range []string{"1.0.0", "2025-01-01", "1.0.0-rc.1+build"} {
+		if got, ok := addedVersion(addAuditDetail(v, 3) + " badge=official issuer=none"); !ok || got != v {
+			t.Errorf("%q: %q %v", v, got, ok)
+		}
+	}
+	for _, d := range []string{"", "version= index=0", "index=0 version=1", "version=1.0.0"} {
+		if got, ok := addedVersion(d); ok {
+			t.Errorf("%q read as %q", d, got)
+		}
 	}
 }

@@ -102,7 +102,12 @@ func (f *fakeCP) MemberFor(w http.ResponseWriter, _ *http.Request) (store.Identi
 	if m == "" {
 		m = "m1"
 	}
-	return store.Identity{ID: "u1"}, store.MembershipView{MembershipID: m, TenantID: f.tenant.ID}, true
+	// Each membership is its own person, so one member's adds are never another's evidence.
+	id := "u1"
+	if m != "m1" {
+		id = "u-" + m
+	}
+	return store.Identity{ID: id}, store.MembershipView{MembershipID: m, TenantID: f.tenant.ID}, true
 }
 
 func (f *fakeCP) TenantAdminFor(w http.ResponseWriter, _ *http.Request, slug string) (store.Identity, store.Tenant, bool) {

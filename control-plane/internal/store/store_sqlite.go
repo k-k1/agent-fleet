@@ -35,6 +35,9 @@ type SQL struct {
 	// afterMCPCatalogClaim runs in ClaimMCPCatalogStatus right before its commit, so a test can
 	// land a prune while the claim is not yet committed. Nil in production.
 	afterMCPCatalogClaim func()
+	// afterMCPCatalogTouchRead runs in TouchMCPCatalogClaims right after it read the claims, so
+	// a test can land another list of the same member before it writes. Nil in production.
+	afterMCPCatalogTouchRead func()
 	// limitNow, when set by a test, is the clock SetLimitBoardEnabled reads resumed_at from.
 	limitNow func() time.Time
 	// afterLimitTenantLock runs in RecordLimitObservations right after the tenant row lock, and

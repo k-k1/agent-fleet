@@ -19,10 +19,14 @@ import (
 // The daily status check of definitions made from the catalog (ADR 0150 decision 1). A member's
 // definitions live only in their Agent's store, so the Control Plane keeps a row per Registry
 // version a definition was made from, and a claim per membership that holds one
-// (store.MCPCatalogStatusStore). Claims come only from the Control Plane's own successful add,
-// the one record of what a member added that the member does not control: their Agent runs as
-// the workspace's user, so what it lists can only renew or release claims, never make one. A
-// member cannot make the Control Plane read a version they did not add. The checker reads each row's version, the
+// (store.MCPCatalogStatusStore). A claim is the slot a version takes in the budgets; the
+// evidence that the member added it is the Control Plane's own record of the add, its audit row,
+// which the member does not control and which outlives any slot. Their Agent runs as the
+// workspace's user, so what it lists is never evidence: it renews or releases claims, and a
+// listed version without a claim is claimed again only on that evidence, within the budgets. A
+// member cannot make the Control Plane read a version they did not add, and a definition they
+// did add is tracked again after its claim lapsed or a budget freed, without adding it again.
+// The checker reads each row's version, the
 // Registry's latest version and mcporigin's verdicts once a day. The answer is what the
 // Console shows beside a definition: the version's status (a deleted one is a Warning), its
 // badge now, a newer version with how its remote differs, and whether the issuer mcporigin
@@ -362,7 +366,7 @@ const (
 	refChecked       = "checked"        // a whole check made since the member's claim
 	refPending       = "pending"        // none yet; the first is on its way
 	refOtherRegistry = "other-registry" // made from another registry than the catalog reads
-	refUntracked     = "untracked"      // no claim: not added through the catalog here, over a budget, or not listed for 30 days
+	refUntracked     = "untracked"      // no claim: no add of it on record for the member, or a budget is used up
 )
 
 // The ways a newer version's remote differs from the definition's URL.
@@ -422,10 +426,10 @@ type newerWire struct {
 
 // status is POST /api/mcp-catalog/status: the status of the member's definitions made from the
 // catalog, as their own Agent lists them (CP.CatalogRefs). The list renews the member's claims
-// on the definitions it holds and releases the others; it claims nothing, since only the add
-// makes a claim, so a listed definition with no claim is untracked. It answers from the last
-// checks; it never reads the Registry or mcporigin itself. A claim's row made again wakes the
-// checker.
+// on the definitions it holds and releases the others. A listed definition without a claim is
+// claimed, within the budgets, when the audit log records the member adding its version
+// (claimAdded); otherwise it is untracked. It answers from the last checks; it never reads the
+// Registry or mcporigin itself. A new claim, or a claim's row made again, wakes the checker.
 func (a api) status(w http.ResponseWriter, r *http.Request) {
 	ident, mv, ok := a.cp.MemberFor(w, r)
 	if !ok {
@@ -455,6 +459,14 @@ func (a api) status(w http.ResponseWriter, r *http.Request) {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
+	if missing := unclaimed(keys, claimed); len(missing) > 0 {
+		made, err := a.claimAdded(r.Context(), ident, mv, missing, now, claimed)
+		if err != nil {
+			writeAPIErr(w, internalErr(err))
+			return
+		}
+		restored += made
+	}
 	if restored > 0 {
 		a.chk.Wake()
 	}
@@ -474,6 +486,59 @@ func (a api) status(w http.ResponseWriter, r *http.Request) {
 		out.Refs = append(out.Refs, rs)
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// unclaimed is keys without a claim, each once.
+func unclaimed(keys []store.MCPCatalogStatusKey, claimed map[store.MCPCatalogStatusKey]store.MCPCatalogClaimed) []store.MCPCatalogStatusKey {
+	var out []store.MCPCatalogStatusKey
+	seen := map[store.MCPCatalogStatusKey]bool{}
+	for _, k := range keys {
+		if _, ok := claimed[k]; !ok && !seen[k] {
+			seen[k] = true
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// statusEvidenceScan bounds the member's add audit rows one answer reads.
+const statusEvidenceScan = 1000
+
+// claimAdded claims the keys of missing the audit log records the member adding, within the
+// budgets, and adds them to claimed as claims with nothing read yet. The audit row is the add's
+// own record, written whether or not the add's claim was made. It names the version, not the
+// registry: a row is read as the catalog's registry, which the add read.
+func (a api) claimAdded(ctx context.Context, ident store.Identity, mv store.MembershipView, missing []store.MCPCatalogStatusKey,
+	now time.Time, claimed map[store.MCPCatalogStatusKey]store.MCPCatalogClaimed) (int, error) {
+	st := a.cp.Store()
+	rows, err := st.ListAuditByActor(ctx, mv.TenantID, ident.ID, auditActionAdd, statusEvidenceScan)
+	if err != nil {
+		return 0, err
+	}
+	added := map[store.MCPCatalogStatusKey]bool{}
+	reg := a.cat.Registry()
+	for _, row := range rows {
+		if v, ok := addedVersion(row.Detail); ok {
+			added[store.MCPCatalogStatusKey{Registry: reg, Name: row.Target, Version: v}] = true
+		}
+	}
+	var keys []store.MCPCatalogStatusKey
+	for _, k := range missing {
+		if added[k] && len(keys) < statusPerMembership {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return 0, nil
+	}
+	got, made, err := st.ClaimMCPCatalogStatus(ctx, mv.MembershipID, mv.TenantID, keys, now.UnixMilli(), statusBudget)
+	if err != nil {
+		return 0, err
+	}
+	for k, at := range got {
+		claimed[k] = store.MCPCatalogClaimed{ClaimedAt: at, Row: store.MCPCatalogStatus{MCPCatalogStatusKey: k}}
+	}
+	return made, nil
 }
 
 // statusBudget is what claims may make the Control Plane read.
@@ -581,10 +646,9 @@ func issuerAgainst(ref CatalogRef, rem *checkedRemote) string {
 }
 
 // seen claims s's version for the membership whose add made a definition of it, so it is
-// checked from now on, within the claim budgets. It is the only claim there is: the evidence
-// that the member added the version through the catalog. It runs whether or not the client or
-// the membership is still there, as the add's audit does. A failure is logged, and leaves the
-// definition untracked.
+// checked from now on, within the claim budgets. It runs whether or not the client or the
+// membership is still there, as the add's audit does. A failure, or a budget used up, is logged:
+// the status claims the version from the add's audit row when the member's Agent next lists it.
 func (a api) seen(ctx context.Context, mv store.MembershipView, s mcpcatalog.RegistryServer) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditBudget)
 	defer cancel()
