@@ -163,6 +163,8 @@ type pendingAuth struct {
 	// guardedShared: the member asked for this group's sign-in by its digest. The callback must not
 	// fall back to a sign-in of this server alone (it ends in a conflict instead).
 	guardedShared bool
+	// catalog: the definition was added from the MCP catalog when the sign-in started.
+	catalog bool
 }
 
 var (
@@ -333,10 +335,9 @@ func pkcePair() (verifier, challenge string, err error) {
 // stateless server/discover call, with the definition's static headers) and runs the P1
 // discovery on the answer.
 //
-// A server may leave server/discover public and challenge only a later request, as the test
-// finds (probeHTTP's oauthFrom): the stateless tools/list and the legacy initialize are asked
-// too, in the test's order, until one answers 401. A definition added from the catalog is
-// discovered under the catalog's network rules (catalog_net.go).
+// A server may leave server/discover public and challenge only a later request: the challenge is
+// looked for by the connection test's own sequence (signInChallenge). A definition added from the
+// catalog is discovered under the catalog's network rules (catalog_net.go).
 func discoverForSignIn(ctx context.Context, d ServerDef) (OAuthReport, bool) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -346,69 +347,15 @@ func discoverForSignIn(ctx context.Context, d ServerDef) (OAuthReport, bool) {
 	return probeOAuth(ctx, d.URL, signInChallenge(ctx, d))
 }
 
-// signInChallenge is the first 401's header among server/discover, tools/list and the legacy
-// initialize, or an empty header when none answers 401.
+// signInChallenge is the header of the first 401 the connection test's own sequence meets
+// (probeHTTP under a challenge sink), or an empty header when none answers 401.
 func signInChallenge(ctx context.Context, d ServerDef) http.Header {
-	client := sameOriginClient(d.URL)
-	if catalogNet(ctx) {
-		client.Transport = catalogTransport()
+	var h http.Header
+	probeHTTP(withChallengeSink(ctx, &h), d)
+	if h == nil {
+		return http.Header{}
 	}
-	ask := func(m rpcMsg, stateless bool) (http.Header, bool) {
-		b, err := json.Marshal(m)
-		if err != nil {
-			return nil, false
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.URL, bytes.NewReader(b))
-		if err != nil {
-			return nil, false
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "application/json, text/event-stream")
-		if stateless {
-			req.Header.Set("MCP-Protocol-Version", ProtocolVersion)
-			req.Header.Set("Mcp-Method", m.Method)
-		} else {
-			req.Header.Set("MCP-Protocol-Version", ProtocolVersionLegacy)
-		}
-		for k, v := range d.Headers {
-			req.Header.Set(k, v)
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return nil, false
-		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxProbeBody))
-		resp.Body.Close()
-		return resp.Header, resp.StatusCode == http.StatusUnauthorized
-	}
-	for _, step := range []struct {
-		m         rpcMsg
-		stateless bool
-	}{
-		{statelessReq(1, "server/discover"), true},
-		{statelessReq(2, "tools/list"), true},
-		{rpcMsg{JSONRPC: "2.0", ID: 3, Method: "initialize", Params: legacyInitParams()}, false},
-	} {
-		if h, ok := ask(step.m, step.stateless); ok {
-			return h
-		}
-		if ctx.Err() != nil {
-			break
-		}
-	}
-	return http.Header{}
-}
-
-// sameOriginClient follows redirects only within the origin of raw: the definition's static
-// headers go with the request and must not follow a redirect to another host.
-func sameOriginClient(raw string) *http.Client {
-	start, _ := url.Parse(raw)
-	return &http.Client{CheckRedirect: func(r *http.Request, via []*http.Request) error {
-		if start == nil || r.URL.Scheme != start.Scheme || r.URL.Host != start.Host || len(via) > maxMetadataHops {
-			return http.ErrUseLastResponse
-		}
-		return nil
-	}}
+	return h
 }
 
 func endpointUsable(raw string) bool {
@@ -539,7 +486,7 @@ func registerDCR(ctx context.Context, srv OAuthServer, req StartRequest) (client
 	}
 	hreq.Header.Set("Content-Type", "application/json")
 	hreq.Header.Set("Accept", "application/json")
-	resp, err := oauthHTTP().Do(hreq)
+	resp, err := oauthClient(ctx).Do(hreq)
 	if err != nil {
 		return clientIdentity{}, regFailed(srv, "the registration endpoint is unreachable")
 	}
@@ -605,8 +552,13 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 		}
 		return StartResult{}, oerr(http.StatusInternalServerError, OAuthErrInternal, "the secret store could not be read")
 	}
-	if d.Transport != TransportHTTP || d.URL == "" || d.Origin == OriginBuiltin || d.Auth != AuthOAuth {
+	// A catalog definition the add found no OAuth for is discovered too: a server that has taken up
+	// OAuth since stops below with the issuer it found, for the member to confirm.
+	if d.Transport != TransportHTTP || d.URL == "" || d.Origin == OriginBuiltin || (d.Auth != AuthOAuth && !catalogOpen(d)) {
 		return StartResult{}, oerr(http.StatusBadRequest, OAuthErrNotOAuthServer, "only a remote server whose authentication is OAuth can be signed in to")
+	}
+	if d.CatalogRef != nil {
+		ctx = withCatalogNet(ctx)
 	}
 	rep, ok := discoverForSignIn(ctx, d)
 	if !ok {
@@ -626,6 +578,9 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 		}
 		return StartResult{}, oerr(http.StatusUnprocessableEntity, OAuthErrDiscovery,
 			"the server's OAuth metadata could not be used: "+strings.Join(codes, ", "))
+	}
+	if catalogOpen(d) {
+		return StartResult{}, catalogIssuerCheck(d, srv.Issuer)
 	}
 	if !endpointUsable(srv.ep.authorization) || !endpointUsable(srv.ep.token) {
 		e := oerr(http.StatusUnprocessableEntity, OAuthErrEndpoints, "the authorization server's authorization or token endpoint is missing or not https")
@@ -748,7 +703,20 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 		return StartResult{}, oerr(http.StatusBadRequest, OAuthErrBadRequest,
 			"the scope the server advertises is not valid (too long or outside the RFC 6749 scope charset)")
 	}
-	cl, oe := chooseClient(ctx, d, srv, req)
+	var cl clientIdentity
+	var oe *OAuthError
+	if d.CatalogRef != nil {
+		// The registration is the first request to the authorization server: checked against the
+		// definition as it is now and sent under the gate, so no confirmation or edit lands between.
+		gate := catalogGate(d.ID)
+		gate.RLock()
+		if oe = catalogStillAt(d, srv.Issuer); oe == nil {
+			cl, oe = chooseClient(ctx, d, srv, req)
+		}
+		gate.RUnlock()
+	} else {
+		cl, oe = chooseClient(ctx, d, srv, req)
+	}
 	if oe != nil {
 		return StartResult{}, oe
 	}
@@ -780,7 +748,7 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 		registration: cl.path, clientID: cl.id, secret: cl.secret, tokenAuth: cl.tokenAuth,
 		tokenEndpoint: srv.ep.token, revocationEndpoint: revocation, resource: rep.Resource,
 		group: group, members: members, scope: scope, redirectURI: req.RedirectURI, verifier: verifier,
-		expires: oauthNow().Add(oauthStateTTL), tenantClient: copyTenantClient(d.OAuthClient),
+		expires: oauthNow().Add(oauthStateTTL), tenantClient: copyTenantClient(d.OAuthClient), catalog: d.CatalogRef != nil,
 		ends: endCounts(d.ID, group), guardedShared: req.GrantGroup != "" && group != "",
 	}); e != nil {
 		return StartResult{}, e
@@ -799,11 +767,14 @@ func putPendingCurrent(state string, p *pendingAuth) *OAuthError {
 	mu.Lock()
 	defer mu.Unlock()
 	d, err := Get(p.serverID)
-	if err != nil {
+	if err != nil || (d.CatalogRef != nil) != p.catalog {
 		return oerr(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while the sign-in was being prepared; try again")
 	}
 	if e := catalogIssuerCheck(d, p.issuer); e != nil {
 		return e
+	}
+	if !pendingStillCovers(p) {
+		return oerr(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while the sign-in was being prepared; try again")
 	}
 	return putPending(state, p)
 }
@@ -835,6 +806,7 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	if !ok {
 		return CompleteResult{}, oerr(http.StatusBadRequest, OAuthErrStateUnknown, "this sign-in is unknown, expired or already used")
 	}
+	releaseGate := func() {}
 	fail := func(status int, code, msg string) (CompleteResult, error) {
 		e := oerr(status, code, msg)
 		e.Issuer, e.Registration = p.issuer, p.registration
@@ -865,8 +837,26 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	}
 	// Checked before the code is spent, and again under the lock before the grant is stored: a
 	// definition re-pointed, deleted or confirmed at another issuer while the browser was away
-	// gets no token at all.
-	if !pendingStillCovers(p) {
+	// gets no token at all. For a catalog definition the check and the exchange run under its gate,
+	// released before the sign-in lock is taken below.
+	if p.catalog {
+		ctx = withCatalogNet(ctx)
+		gate := catalogGate(p.serverID)
+		gate.RLock()
+		gateHeld := true
+		defer func() {
+			if gateHeld {
+				gate.RUnlock()
+			}
+		}()
+		releaseGate = func() {
+			if gateHeld {
+				gateHeld = false
+				gate.RUnlock()
+			}
+		}
+	}
+	if !pendingStillCovers(p) || (p.catalog && !pendingIsCatalog(p)) {
 		return fail(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while this sign-in was open; sign in again")
 	}
 	// The peers are asked for only while they are still what the sign-in was for: one the tenant
@@ -916,6 +906,7 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 		group, members, resources = "", members[:1], []string{p.resource}
 		tok, terr = exchange(resources)
 	}
+	releaseGate()
 	if terr != nil {
 		if terr.code == "invalid_target" && len(resources) > 1 {
 			markNoShare(p.group)
@@ -1128,7 +1119,7 @@ func postToken(ctx context.Context, serverID, issuer, endpoint string, form url.
 		// survives an AS that decodes them.
 		req.SetBasicAuth(url.QueryEscape(clientID), url.QueryEscape(secret))
 	}
-	resp, err := oauthHTTP().Do(req)
+	resp, err := oauthClient(ctx).Do(req)
 	if err != nil {
 		return tokenResponse{}, &tokenError{code: "unreachable"}
 	}

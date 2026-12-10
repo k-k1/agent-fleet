@@ -761,8 +761,7 @@ func relayForward(ctx context.Context, client *http.Client, in *http.Request, ta
 // relayCatalogHTTP is relayHTTP under the catalog's network rules (catalog_net.go), for the
 // definitions added from the MCP catalog.
 var relayCatalogHTTP = func() *http.Client {
-	t := catalogTransport()
-	t.DisableCompression = true
+	t := catalogTransport(func(t *http.Transport) { t.DisableCompression = true })
 	return &http.Client{Transport: t, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }()
 

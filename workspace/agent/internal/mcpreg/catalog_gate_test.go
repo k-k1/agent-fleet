@@ -1,0 +1,442 @@
+package mcpreg
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
+)
+
+// confirmWhileBlocked starts a confirmation of issuer while a request to the authorization server
+// is held, and fails the test if it lands before release is closed. It returns the
+// confirmation's result once it has.
+func confirmWhileBlocked(t *testing.T, id, issuer string, release chan struct{}) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		_, err := ConfirmCatalogIssuer(context.Background(), id, issuer)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		close(release)
+		t.Fatalf("the confirmation landed while the request was out: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(release)
+	return <-done
+}
+
+// hold makes the first call block until release is closed, after closing entered.
+func hold(entered, release chan struct{}) func() {
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			close(entered)
+			<-release
+		})
+	}
+}
+
+// A registration checked against the recorded issuer is sent before any confirmation lands; the
+// sign-in it served is then refused when it would be stored.
+func TestConfirmWaitsForARegistrationInFlight(t *testing.T) {
+	withTempHome(t)
+	resetOAuthState(t)
+	f, g := newASFake(t, nil), newASFake(t, nil)
+	id := catalogServer(t, f, f.url(""), false)
+	entered, release := make(chan struct{}), make(chan struct{})
+	f.regHook = hold(entered, release)
+	started := make(chan error, 1)
+	go func() {
+		_, err := StartOAuth(context.Background(), id, startReq(nil))
+		started <- err
+	}()
+	<-entered
+	f.mu.Lock()
+	f.authServers = []string{g.url("")}
+	f.mu.Unlock()
+	if err := confirmWhileBlocked(t, id, g.url(""), release); err != nil {
+		t.Fatal(err)
+	}
+	wantCode(t, <-started, OAuthErrCatalogIssuerChanged)
+	if n := pendingAuthCount(); n != 0 {
+		t.Errorf("%d sign-ins kept after the confirmation", n)
+	}
+}
+
+// A code exchange checked against the recorded issuer runs before any confirmation lands; its
+// tokens are then revoked rather than stored.
+func TestConfirmWaitsForACodeExchangeInFlight(t *testing.T) {
+	withTempHome(t)
+	resetOAuthState(t)
+	f, g := newASFake(t, nil), newASFake(t, nil)
+	id := catalogServer(t, f, f.url(""), false)
+	req := startReq(nil)
+	mustStart(t, id, req)
+	entered, release := make(chan struct{}), make(chan struct{})
+	block := hold(entered, release)
+	f.tokenReply = func(n int, _ url.Values) (int, string) {
+		block()
+		return 200, fmt.Sprintf(`{"access_token":"at-%d","token_type":"Bearer","expires_in":3600,"refresh_token":"rt-%d"}`, n, n)
+	}
+	completed := make(chan error, 1)
+	go func() {
+		_, err := CompleteOAuth(context.Background(), id, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")})
+		completed <- err
+	}()
+	<-entered
+	f.mu.Lock()
+	f.authServers = []string{g.url("")}
+	f.mu.Unlock()
+	if err := confirmWhileBlocked(t, id, g.url(""), release); err != nil {
+		t.Fatal(err)
+	}
+	wantCode(t, <-completed, OAuthErrStateMismatch)
+	if st, _ := secrets.Load(); len(st.MCPOAuth) != 0 {
+		t.Errorf("a grant at the old issuer was stored: %+v", st.MCPOAuth)
+	}
+	f.mu.Lock()
+	revoked := len(f.revokes)
+	f.mu.Unlock()
+	if revoked != 1 {
+		t.Errorf("%d revocations of the unstored tokens, want 1", revoked)
+	}
+}
+
+// A renewal reads the grant again and spends its refresh token before any confirmation lands;
+// the confirmation then removes the renewed grant.
+func TestConfirmWaitsForARenewalInFlight(t *testing.T) {
+	withTempHome(t)
+	resetOAuthState(t)
+	f, g := newASFake(t, nil), newASFake(t, nil)
+	id := catalogServer(t, f, f.url(""), false)
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.MCPOAuth = []secrets.MCPOAuthGrant{{ServerID: id, Issuer: f.url(""), Registration: OAuthRegDCR, ClientID: "c",
+			TokenAuth: "none", TokenEndpoint: f.url("/token"), Resource: f.url("/mcp"), AccessToken: "at-old",
+			RefreshToken: "rt-old", ExpiresAt: 1, ConnectedAt: 1}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	block := hold(entered, release)
+	f.tokenReply = func(n int, _ url.Values) (int, string) {
+		block()
+		return 200, fmt.Sprintf(`{"access_token":"at-%d","token_type":"Bearer","expires_in":3600,"refresh_token":"rt-%d"}`, n, n)
+	}
+	renewed := make(chan error, 1)
+	go func() {
+		_, _, _, err := refreshGrantGen(context.Background(), id, "")
+		renewed <- err
+	}()
+	<-entered
+	f.mu.Lock()
+	f.authServers = []string{g.url("")}
+	f.mu.Unlock()
+	if err := confirmWhileBlocked(t, id, g.url(""), release); err != nil {
+		t.Fatal(err)
+	}
+	<-renewed
+	if st, _ := secrets.Load(); len(st.MCPOAuth) != 0 {
+		t.Errorf("the old issuer's renewed grant survived the confirmation: %+v", st.MCPOAuth)
+	}
+}
+
+// switchable is a remote server that is public until protected is set, then challenges every
+// request with metadata naming as's issuer.
+type switchable struct {
+	srv       *httptest.Server
+	protected atomic.Bool
+}
+
+func newSwitchable(t *testing.T, as *asFake) *switchable {
+	t.Helper()
+	s := &switchable{}
+	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/prm" && s.protected.Load():
+			writeTestJSON(w, map[string]any{"resource": s.srv.URL + "/mcp", "authorization_servers": []string{as.url("")}})
+		case r.URL.Path != "/mcp" || r.Method != http.MethodPost:
+			http.NotFound(w, r)
+		case s.protected.Load():
+			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+s.srv.URL+`/prm"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		default:
+			var m struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&m)
+			result := `{"tools":[]}`
+			if m.Method == "server/discover" {
+				result = `{"resultType":"complete","supportedVersions":["` + ProtocolVersion + `"]}`
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":`+string(m.ID)+`,"result":`+result+`}`)
+		}
+	}))
+	t.Cleanup(s.srv.Close)
+	return s
+}
+
+// The way from a public catalog server to one that signs in: added with no OAuth, it later
+// challenges; the sign-in stops naming the issuer, the member confirms it, and the definition
+// becomes an OAuth one that signs in there. Its static headers go with the move.
+func TestCatalogNoOAuthServerTakesUpOAuth(t *testing.T) {
+	withTempHome(t)
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	s := newSwitchable(t, f)
+	res, err := CreateFromCatalog(context.Background(), CatalogRequest{
+		Def: ServerDef{Name: "public", Transport: TransportHTTP, URL: s.srv.URL + "/mcp", Enabled: true,
+			Headers: map[string]string{"X-Key": "k"}},
+		Ref: catalogRef(s.srv.URL + "/mcp"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := res.Server.ID
+	if res.Server.Auth != "" || !res.Server.CatalogRef.NoOAuth {
+		t.Fatalf("added as %q %+v", res.Server.Auth, res.Server.CatalogRef)
+	}
+	s.protected.Store(true)
+	_, err = StartOAuth(context.Background(), id, startReq(nil))
+	var oe *OAuthError
+	if !errors.As(err, &oe) || oe.Code != OAuthErrCatalogIssuerChanged || oe.Issuer != f.url("") {
+		t.Fatalf("start on the now protected server = %v", err)
+	}
+	if len(f.regs) != 0 {
+		t.Errorf("%d registrations before the confirmation", len(f.regs))
+	}
+	out, err := ConfirmCatalogIssuer(context.Background(), id, f.url(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Auth != AuthOAuth || out.CatalogRef.NoOAuth || out.CatalogRef.Issuer != f.url("") || len(out.Headers) != 0 {
+		t.Errorf("after the confirmation: auth %q ref %+v headers %v", out.Auth, out.CatalogRef, out.Headers)
+	}
+	req := startReq(nil)
+	mustStart(t, id, req)
+	if _, err := CompleteOAuth(context.Background(), id, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")}); err != nil {
+		t.Fatal(err)
+	}
+	if currentGrant(id) == nil {
+		t.Error("no grant after signing in at the confirmed issuer")
+	}
+}
+
+// A legacy server whose initialize is public and whose session-bound requests challenge: the
+// sign-in finds that challenge as the connection test does.
+func TestSignInFindsALegacySessionChallenge(t *testing.T) {
+	withTempHome(t)
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/meta/prm" {
+			writeTestJSON(w, map[string]any{"resource": srv.URL + "/mcp", "authorization_servers": []string{f.url("")}})
+			return
+		}
+		if r.URL.Path != "/mcp" {
+			http.NotFound(w, r)
+			return
+		}
+		var m struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&m)
+		w.Header().Set("Content-Type", "application/json")
+		switch m.Method {
+		case "server/discover":
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":`+string(m.ID)+`,"error":{"code":-32601,"message":"Method not found"}}`)
+		case "initialize":
+			w.Header().Set("Mcp-Session-Id", "sess-1")
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":`+string(m.ID)+`,"result":{"protocolVersion":"`+ProtocolVersionLegacy+`","serverInfo":{"name":"legacy","version":"1"}}}`)
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		default:
+			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+srv.URL+`/meta/prm"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	if res := Probe(context.Background(), ServerDef{Transport: TransportHTTP, URL: srv.URL + "/mcp", Enabled: true}); res.OAuthCheck != OAuthCheckIssuer {
+		t.Fatalf("fixture: the test finds %q", res.OAuthCheck)
+	}
+	ref := secrets.MCPCatalogRef{Registry: "r", Name: "n", Version: "1", URL: srv.URL + "/mcp", Issuer: f.url("")}
+	d, err := create(ServerDef{Name: "legacy", Transport: TransportHTTP, URL: ref.URL, Auth: AuthOAuth, Enabled: true, CatalogRef: &ref})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := StartOAuth(context.Background(), d.ID, startReq(nil)); err != nil || res.Issuer != f.url("") {
+		t.Errorf("start = %+v %v", res, err)
+	}
+	if _, err := ConfirmCatalogIssuer(context.Background(), d.ID, f.url("")); err != nil {
+		t.Errorf("confirm = %v", err)
+	}
+}
+
+// A catalog definition's registration, code exchange and renewal go out under the catalog's
+// address rule: an endpoint inside the workspace's network is refused when it is dialled.
+func TestCatalogOAuthRequestsKeepTheAddressRule(t *testing.T) {
+	withTempHome(t)
+	resetOAuthState(t)
+	const inside = "https://10.255.255.1"
+	refusedBy := func(name string, run func()) {
+		t.Helper()
+		before := catalogRefused.Load()
+		run()
+		if catalogRefused.Load() == before {
+			t.Errorf("%s: nothing was refused", name)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	reg := newASFake(t, map[string]any{"registration_endpoint": inside + "/register"})
+	refusedBy("registration", func() {
+		if _, err := StartOAuth(ctx, catalogServer(t, reg, reg.url(""), false), startReq(nil)); err == nil {
+			t.Error("a sign-in registered at an address inside")
+		}
+	})
+
+	tok := newASFake(t, map[string]any{"token_endpoint": inside + "/token"})
+	id := catalogServer(t, tok, tok.url(""), false)
+	req := startReq(nil)
+	mustStart(t, id, req)
+	refusedBy("code exchange", func() {
+		if _, err := CompleteOAuth(ctx, id, CompleteRequest{State: req.State, Code: "c", Iss: tok.url("")}); err == nil {
+			t.Error("a code was exchanged at an address inside")
+		}
+	})
+
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.MCPOAuth = []secrets.MCPOAuthGrant{{ServerID: id, Issuer: tok.url(""), Registration: OAuthRegDCR, ClientID: "c",
+			TokenAuth: "none", TokenEndpoint: inside + "/token", Resource: tok.url("/mcp"), AccessToken: "at-old",
+			RefreshToken: "rt-old", ExpiresAt: 1, ConnectedAt: 1}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	refusedBy("renewal", func() {
+		if _, _, _, err := refreshGrantGen(ctx, id, ""); err == nil {
+			t.Error("a renewal went to an address inside")
+		}
+	})
+}
+
+// Only a request the proxy was chosen for skips the address rule: a direct request to the
+// proxy's own address is refused like any other.
+func TestCatalogProxyExceptionOnlyForProxiedRequests(t *testing.T) {
+	var proxied atomic.Int32
+	px := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxied.Add(1)
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	t.Cleanup(px.Close)
+	pxURL, _ := url.Parse(px.URL)
+	old := catalogProxy
+	catalogProxy = func() func(*url.URL) (*url.URL, error) {
+		return func(u *url.URL) (*url.URL, error) {
+			if u.Hostname() == "public.example" {
+				return pxURL, nil
+			}
+			return nil, nil
+		}
+	}
+	t.Cleanup(func() { catalogProxy = old })
+	SetCatalogAllowLocal(false)
+	t.Cleanup(func() { SetCatalogAllowLocal(true) })
+
+	c := &http.Client{Transport: catalogTransport(nil)}
+	resp, err := c.Get("http://public.example/mcp")
+	if err != nil {
+		t.Fatalf("through the proxy: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusTeapot || proxied.Load() != 1 {
+		t.Fatalf("through the proxy: %d, %d proxied", resp.StatusCode, proxied.Load())
+	}
+	if _, err := c.Get(px.URL + "/direct"); !errors.Is(err, errCatalogAddress) {
+		t.Errorf("a direct request to the proxy's address = %v", err)
+	}
+	if proxied.Load() != 1 {
+		t.Errorf("the direct request reached the proxy's address")
+	}
+}
+
+// The record of catalog definitions only ever loses an id after the store has been written:
+// a failed removal or re-pointing leaves it, so the definition still fails closed after an older
+// Agent's rewrite. A lost definition re-pointed on purpose becomes plain; an unreadable record is
+// not written over.
+func TestCatalogRecordFailsClosed(t *testing.T) {
+	withTempHome(t)
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	id := catalogServer(t, f, f.url(""), false)
+	real := updateSecrets
+	updateSecrets = func(func(*secrets.Data) error) error { return errors.New("disk full") }
+	if err := Delete(id); err == nil {
+		t.Fatal("delete succeeded on a failing store")
+	}
+	d, _ := Get(id)
+	d.URL = f.url("/elsewhere")
+	if _, err := Update(id, d); err == nil {
+		t.Fatal("edit succeeded on a failing store")
+	}
+	updateSecrets = real
+	if !loadCatalogIDs()[id] {
+		t.Fatal("a failed write removed the record")
+	}
+
+	// Lost, then re-pointed on purpose.
+	if err := secrets.Update(func(s *secrets.Data) error {
+		for i := range s.MCP {
+			s.MCP[i].CatalogRef = nil
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	d, _ = Get(id)
+	if !catalogRefLost(d) {
+		t.Fatalf("fixture: %+v", d.CatalogRef)
+	}
+	d.CatalogRef = nil
+	d.URL = f.url("/elsewhere")
+	if _, err := Update(id, d); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := Get(id); got.CatalogRef != nil || loadCatalogIDs()[id] {
+		t.Errorf("a lost definition re-pointed on purpose still reads as %+v", got.CatalogRef)
+	}
+
+	// An unreadable record refuses a catalog add and is left as it is.
+	if err := os.WriteFile(catalogIDsPath(), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g := newGoogleFake(t)
+	g.prm = ""
+	if _, err := CreateFromCatalog(context.Background(), CatalogRequest{
+		Def: ServerDef{Name: "added", Transport: TransportHTTP, URL: g.url("/mcp"), Enabled: true},
+		Ref: catalogRef(g.url("/mcp")),
+	}); err == nil {
+		t.Error("a catalog add went through with an unreadable record")
+	}
+	if b, _ := os.ReadFile(catalogIDsPath()); string(b) != "{not json" {
+		t.Errorf("the unreadable record was written over: %q", b)
+	}
+}

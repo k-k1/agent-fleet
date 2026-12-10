@@ -10,6 +10,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,6 +19,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/net/idna"
@@ -249,15 +252,33 @@ func catalogIssuerCheck(d ServerDef, srvIssuer string) *OAuthError {
 	return e
 }
 
+// catalogStillAt reports, as an OAuthError, whether the catalog definition d is still what a
+// sign-in prepared from it assumed: same URL, OAuth, the same reference, and the recorded issuer
+// is issuer. Called under the definition's gate, right before the request it allows.
+func catalogStillAt(d ServerDef, issuer string) *OAuthError {
+	cur, err := Get(d.ID)
+	if err != nil || cur.URL != d.URL || cur.Auth != AuthOAuth || !reflect.DeepEqual(cur.CatalogRef, d.CatalogRef) {
+		return oerr(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while the sign-in was being prepared; try again")
+	}
+	return catalogIssuerCheck(cur, issuer)
+}
+
+// pendingIsCatalog reports whether the sign-in p's server is still a catalog definition.
+func pendingIsCatalog(p *pendingAuth) bool {
+	d, err := Get(p.serverID)
+	return err == nil && d.CatalogRef != nil
+}
+
 // ConfirmCatalogIssuer records issuer as the authorization server of the catalog definition
 // serverID, after the member saw it. Discovery runs again and must select that very issuer, so
 // a confirmation cannot record one the server no longer uses.
 //
 // The record is made under the server's sign-in lock, the one CompleteOAuth stores a grant under,
-// and only on the definition discovery ran on (same URL, same reference, same version): a
-// confirmation never undoes an edit or another confirmation made meanwhile. Sign-ins in flight
-// end, and grants made at any other issuer go: they were made where the member no longer
-// confirms.
+// and its catalog gate (no registration, exchange or renewal is between its check and its request
+// meanwhile), and only on the definition discovery ran on (same URL, same reference, same
+// version): a confirmation never undoes an edit or another confirmation made meanwhile. Sign-ins
+// in flight end, and grants made at any other issuer go: they were made where the member no
+// longer confirms. A definition the add found no OAuth for becomes an OAuth definition.
 func ConfirmCatalogIssuer(ctx context.Context, serverID, issuer string) (ServerDef, error) {
 	d, err := Get(serverID)
 	if err != nil {
@@ -289,6 +310,9 @@ func ConfirmCatalogIssuer(ctx context.Context, serverID, issuer string) (ServerD
 	mu := lockFor(serverLockKey(serverID))
 	mu.Lock()
 	defer mu.Unlock()
+	gate := catalogGate(serverID)
+	gate.Lock()
+	defer gate.Unlock()
 	var out ServerDef
 	err = editDefs("", func(s *secrets.Data) error {
 		for i := range s.MCP {
@@ -302,6 +326,9 @@ func ConfirmCatalogIssuer(ctx context.Context, serverID, issuer string) (ServerD
 			ref := *m.CatalogRef
 			ref.Issuer, ref.NoOAuth = issuer, false
 			m.CatalogRef = &ref
+			// A definition the add found no OAuth for signs in from now on. Its static headers go:
+			// an OAuth definition takes none (Validate), and the sign-in is its credential.
+			m.Auth, m.Headers = AuthOAuth, nil
 			m.UpdatedAt = nextUpdatedAt(m.UpdatedAt)
 			out = *m
 			kept := s.MCPOAuth[:0]
@@ -324,6 +351,31 @@ func ConfirmCatalogIssuer(ctx context.Context, serverID, issuer string) (ServerD
 	}
 	dropPendingFor(serverID, "")
 	return out, nil
+}
+
+// catalogGates hold, per catalog definition, the requests whose target an issuer confirmation or
+// a definition change would make wrong: a sign-in's registration and code exchange, a renewal.
+// Each takes the read side from its last check of the definition until its request has returned;
+// a confirmation, an edit and a removal take the write side, so none of them can land between a
+// check and the request it allowed.
+//
+// Lock order: the server's sign-in lock, then the grant locks, then a gate; a gate is held with
+// nothing taken under it but the store. A reader releases it before taking the sign-in lock
+// (StartOAuth before putPendingCurrent, CompleteOAuth before storing the grant).
+var (
+	catalogGatesMu sync.Mutex
+	catalogGates   = map[string]*sync.RWMutex{}
+)
+
+func catalogGate(serverID string) *sync.RWMutex {
+	catalogGatesMu.Lock()
+	defer catalogGatesMu.Unlock()
+	g, ok := catalogGates[serverID]
+	if !ok {
+		g = &sync.RWMutex{}
+		catalogGates[serverID] = g
+	}
+	return g
 }
 
 // discoveryAnswered reports whether a sign-in discovery got the server's answer: a
@@ -360,10 +412,14 @@ func catalogRefLost(d ServerDef) bool { return d.CatalogRef != nil && d.CatalogR
 // therefore also kept in a file of their own that no older Agent writes. A user definition listed
 // there without a reference has lost it: compose marks it Lost, and it fails closed.
 //
-// The file is written inside the store transaction that adds, re-points or deletes the
-// definition (editDefs), so it changes under the store's lock. Written before the store: a crash
-// in between leaves an id with no definition (harmless, ids are never reused) or a re-pointed
-// definition still listed (it reads as lost; the member adds it again).
+// Every failure leaves the record wider, never narrower: an id is added inside the store
+// transaction that creates the definition, before the store is written, and removed only after
+// the transaction that deletes or re-points it has been written. A crash or a failed write in
+// between leaves an id with no definition (harmless, ids are never reused) or a re-pointed
+// definition still listed (it reads as lost; the member adds it again). A record that cannot be
+// read is never written over.
+
+var catalogIDsMu sync.Mutex
 
 func catalogIDsPath() string { return filepath.Join(paths.AgentConfigDir(), "mcp-catalog-ids.json") }
 
@@ -371,20 +427,38 @@ type catalogIDs struct {
 	IDs []string `json:"ids"`
 }
 
-func loadCatalogIDs() map[string]bool {
+// readCatalogIDs reads the record; a missing file is an empty one, anything else unreadable is an
+// error.
+func readCatalogIDs() (map[string]bool, error) {
 	out := map[string]bool{}
 	b, err := os.ReadFile(catalogIDsPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return out, nil
+	}
 	if err != nil {
-		return out
+		return nil, err
 	}
 	var c catalogIDs
-	if json.Unmarshal(b, &c) != nil {
-		return out
+	if err := json.Unmarshal(b, &c); err != nil {
+		return nil, fmt.Errorf("the MCP catalog record is unreadable: %w", err)
 	}
 	for _, id := range c.IDs {
 		out[id] = true
 	}
-	return out
+	return out, nil
+}
+
+// loadCatalogIDs is readCatalogIDs for the registry, which cannot fail: an unreadable record marks
+// nothing (and is logged), and no write goes through until it is readable again.
+func loadCatalogIDs() map[string]bool {
+	catalogIDsMu.Lock()
+	defer catalogIDsMu.Unlock()
+	ids, err := readCatalogIDs()
+	if err != nil {
+		log.Printf("mcp catalog: %v", err)
+		return map[string]bool{}
+	}
+	return ids
 }
 
 func saveCatalogIDs(ids map[string]bool) error {
@@ -403,9 +477,15 @@ func saveCatalogIDs(ids map[string]bool) error {
 	return writeFileAtomic(catalogIDsPath(), b, 0o600)
 }
 
-// markCatalogID records id as a catalog definition. Inside editDefs only.
+// markCatalogID records id as a catalog definition, inside the store transaction that creates
+// it, so a definition is never stored unrecorded.
 func markCatalogID(id string) error {
-	ids := loadCatalogIDs()
+	catalogIDsMu.Lock()
+	defer catalogIDsMu.Unlock()
+	ids, err := readCatalogIDs()
+	if err != nil {
+		return err
+	}
 	if ids[id] {
 		return nil
 	}
@@ -413,12 +493,17 @@ func markCatalogID(id string) error {
 	return saveCatalogIDs(ids)
 }
 
-// unmarkCatalogID forgets id: deleted, or deliberately a plain definition now. Inside editDefs only.
-func unmarkCatalogID(id string) error {
-	ids := loadCatalogIDs()
-	if !ids[id] {
-		return nil
+// unmarkCatalogID forgets id, after the store write that deleted it or made it a plain definition
+// has succeeded. A failure leaves the id recorded (logged): the definition reads as lost, closed.
+func unmarkCatalogID(id string) {
+	catalogIDsMu.Lock()
+	defer catalogIDsMu.Unlock()
+	ids, err := readCatalogIDs()
+	if err == nil && ids[id] {
+		delete(ids, id)
+		err = saveCatalogIDs(ids)
 	}
-	delete(ids, id)
-	return saveCatalogIDs(ids)
+	if err != nil {
+		log.Printf("mcp catalog: %s stays recorded: %v", id, err)
+	}
 }

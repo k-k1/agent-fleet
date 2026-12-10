@@ -635,9 +635,13 @@ func probeHTTP(ctx context.Context, d ServerDef) ProbeResult {
 	fresh := &http.Client{Transport: freshTransport}
 	if catalogNet(ctx) {
 		client = catalogClient(nil)
-		ft := catalogTransport()
-		ft.DisableKeepAlives = true
-		fresh = &http.Client{Transport: ft, CheckRedirect: sameOriginRedirects}
+		fresh = catalogClient(func(t *http.Transport) { t.DisableKeepAlives = true })
+	}
+	sink := challengeSinkOf(ctx)
+	if sink != nil {
+		// Sign-in discovery: the definition's static headers go with every request, so no
+		// redirect may take them to another origin.
+		client.CheckRedirect, fresh.CheckRedirect = sameOriginRedirects, sameOriginRedirects
 	}
 	session := "" // legacy era only: 2026-07-28 removed Mcp-Session-Id entirely
 
@@ -646,6 +650,10 @@ func probeHTTP(ctx context.Context, d ServerDef) ProbeResult {
 	oauthFrom := func(ex httpExchange) (ProbeResult, bool) {
 		if ex.status != http.StatusUnauthorized {
 			return ProbeResult{}, false
+		}
+		if sink != nil {
+			*sink = ex.header.Clone()
+			return ProbeResult{Error: "challenged"}, true
 		}
 		rep, ok := probeOAuth(ctx, d.URL, ex.header)
 		if !ok {
@@ -668,6 +676,9 @@ func probeHTTP(ctx context.Context, d ServerDef) ProbeResult {
 	// well-known URL answered without a document for this resource. A lookup cut by its budget
 	// or a failing host is inconclusive.
 	withPublicOAuth := func(res ProbeResult, listed bool) ProbeResult {
+		if sink != nil {
+			return res // sign-in discovery looks the metadata up itself
+		}
 		none := OAuthCheckNone
 		if !listed {
 			none = OAuthCheckInconclusive
@@ -853,6 +864,21 @@ func probeHTTP(ctx context.Context, d ServerDef) ProbeResult {
 	res := okResult(ir.ServerInfo, ex.msg.Result)
 	res.Revision = ProtocolVersionLegacy
 	return withPublicOAuth(res, toolsListed(ex, 4))
+}
+
+type challengeSinkKey struct{}
+
+// withChallengeSink makes probeHTTP stop at the first 401 of its sequence and leave that answer's
+// header in *sink, without looking any metadata up: the sign-in finds the challenge exactly where
+// the connection test does (server/discover, tools/list, the legacy initialize, its notification
+// and the session-bound tools/list).
+func withChallengeSink(ctx context.Context, sink *http.Header) context.Context {
+	return context.WithValue(ctx, challengeSinkKey{}, sink)
+}
+
+func challengeSinkOf(ctx context.Context) *http.Header {
+	s, _ := ctx.Value(challengeSinkKey{}).(*http.Header)
+	return s
 }
 
 // toolsListed reports whether ex is a real tools/list answer: a JSON-RPC response to request id

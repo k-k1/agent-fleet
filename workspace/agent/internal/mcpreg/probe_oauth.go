@@ -443,7 +443,7 @@ func (metadataGetter) get(ctx context.Context, raw string, out any) error {
 		return nil
 	}}
 	if catalogNet(ctx) {
-		client.Transport = catalogTransport()
+		client.Transport = catalogTransport(nil)
 	}
 	resp, err := client.Do(req)
 	if err != nil {

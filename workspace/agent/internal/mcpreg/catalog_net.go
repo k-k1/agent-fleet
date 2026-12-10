@@ -12,6 +12,10 @@ package mcpreg
 //     loopback, private, link-local, CGNAT, multicast or unspecified address. Through the proxy,
 //     the egress allowlist decides (ADR 0122); NO_PROXY destinations and a workspace without a
 //     proxy have nothing else in the way.
+//
+// Covered: the connection test, its metadata lookups, the sign-in's rediscovery, the
+// registration, token and revocation requests of a catalog definition, and the relay's calls to
+// it.
 
 import (
 	"context"
@@ -21,6 +25,8 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/http/httpproxy"
@@ -42,9 +48,12 @@ func catalogNet(ctx context.Context) bool {
 // errCatalogAddress refuses a connection to an address a catalog definition must not reach.
 var errCatalogAddress = errors.New("the address is local or private, which a server added from the MCP catalog may not use")
 
-// catalogAllowLocal lets the tests, whose servers listen on 127.0.0.1, through the address rule.
-// Never set outside tests.
+// catalogAllowLocal lets loopback addresses through the address rule, for the tests, whose
+// servers listen on 127.0.0.1; every other blocked range stays blocked. Never set outside tests.
 var catalogAllowLocal = false
+
+// catalogRefused counts connections the address rule refused; tests read it.
+var catalogRefused atomic.Int64
 
 // SetCatalogAllowLocal sets catalogAllowLocal and returns the old value. Tests only: another
 // package's fake servers listen on 127.0.0.1 too.
@@ -76,42 +85,18 @@ func catalogAddrBlocked(a netip.Addr) bool {
 	return false
 }
 
-// proxyAddrs are the host:port of the proxies the environment names. A dial to one of them is a
-// proxied request, which the proxy's allowlist governs, and may be to a private address.
-func proxyAddrs() map[string]bool {
-	cfg := httpproxy.FromEnvironment()
-	out := map[string]bool{}
-	for _, raw := range []string{cfg.HTTPProxy, cfg.HTTPSProxy} {
-		if raw == "" {
-			continue
-		}
-		u, err := url.Parse(raw)
-		if err != nil || u.Host == "" {
-			if u, err = url.Parse("http://" + raw); err != nil || u.Host == "" {
-				continue
-			}
-		}
-		port := u.Port()
-		if port == "" {
-			port = "80"
-			if u.Scheme == "https" {
-				port = "443"
-			}
-		}
-		out[net.JoinHostPort(u.Hostname(), port)] = true
-	}
-	return out
-}
+// catalogProxy is the proxy the environment names for a request (nil: none). Read once, as
+// net/http's ProxyFromEnvironment is. A test replaces it.
+var catalogProxy = sync.OnceValue(func() func(*url.URL) (*url.URL, error) {
+	return httpproxy.FromEnvironment().ProxyFunc()
+})
 
-// catalogDial resolves addr and connects to the first allowed address it names, refusing the
+// guardedDial resolves addr and connects to the first allowed address it names, refusing the
 // whole name when any address it resolves to is blocked (a name that also points inside is not
 // a public server's). The resolved address is the one dialled, so the answer checked is the
 // answer used.
-func catalogDial(ctx context.Context, network, addr string) (net.Conn, error) {
+func guardedDial(ctx context.Context, network, addr string) (net.Conn, error) {
 	d := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
-	if catalogAllowLocal || proxyAddrs()[addr] {
-		return d.DialContext(ctx, network, addr)
-	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
@@ -119,16 +104,15 @@ func catalogDial(ctx context.Context, network, addr string) (net.Conn, error) {
 	var ips []netip.Addr
 	if ip, perr := netip.ParseAddr(host); perr == nil {
 		ips = []netip.Addr{ip}
-	} else {
-		if ips, err = net.DefaultResolver.LookupNetIP(ctx, "ip", host); err != nil {
-			return nil, err
-		}
+	} else if ips, err = net.DefaultResolver.LookupNetIP(ctx, "ip", host); err != nil {
+		return nil, err
 	}
 	if len(ips) == 0 {
 		return nil, fmt.Errorf("%s: no address", host)
 	}
 	for _, ip := range ips {
-		if catalogAddrBlocked(ip) {
+		if catalogAddrBlocked(ip) && !(catalogAllowLocal && ip.Unmap().IsLoopback()) {
+			catalogRefused.Add(1)
 			return nil, fmt.Errorf("%w: %s", errCatalogAddress, host)
 		}
 	}
@@ -143,11 +127,66 @@ func catalogDial(ctx context.Context, network, addr string) (net.Conn, error) {
 	return nil, last
 }
 
-// catalogTransport is the default transport with catalogDial.
-func catalogTransport() *http.Transport {
+// catalogRT sends each request either through the proxy the environment chooses for it, or
+// directly under guardedDial. Only a request for which a proxy was actually chosen skips the
+// address rule, and its transport dials nothing but that proxy: the allowlist there decides.
+type catalogRT struct {
+	direct *http.Transport
+	mu     sync.Mutex
+	viaPx  map[string]*http.Transport // proxy URL -> transport that dials only it
+	tune   func(*http.Transport)
+}
+
+func (c *catalogRT) RoundTrip(req *http.Request) (*http.Response, error) {
+	px, err := catalogProxy()(req.URL)
+	if err != nil {
+		return nil, err
+	}
+	if px == nil {
+		return c.direct.RoundTrip(req)
+	}
+	return c.proxied(px).RoundTrip(req)
+}
+
+func (c *catalogRT) proxied(px *url.URL) *http.Transport {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if t, ok := c.viaPx[px.String()]; ok {
+		return t
+	}
+	port := px.Port()
+	if port == "" {
+		port = "80"
+		if px.Scheme == "https" {
+			port = "443"
+		}
+	}
+	only := net.JoinHostPort(px.Hostname(), port)
 	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.DialContext = catalogDial
+	t.Proxy = func(*http.Request) (*url.URL, error) { return px, nil }
+	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr != only {
+			return guardedDial(ctx, network, addr)
+		}
+		return (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, network, addr)
+	}
+	if c.tune != nil {
+		c.tune(t)
+	}
+	c.viaPx[px.String()] = t
 	return t
+}
+
+// catalogTransport is the round tripper with the catalog rules; tune, when set, adjusts each
+// underlying transport (keep-alives, compression).
+func catalogTransport(tune func(*http.Transport)) http.RoundTripper {
+	d := http.DefaultTransport.(*http.Transport).Clone()
+	d.Proxy = nil
+	d.DialContext = guardedDial
+	if tune != nil {
+		tune(d)
+	}
+	return &catalogRT{direct: d, viaPx: map[string]*http.Transport{}, tune: tune}
 }
 
 // sameOriginRedirects follows a redirect only within the origin of the request that started the
@@ -160,13 +199,19 @@ func sameOriginRedirects(r *http.Request, via []*http.Request) error {
 	return nil
 }
 
-// catalogClient is an http.Client with the catalog rules; base, when not nil, is the transport
-// to start from (its dialer is replaced).
-func catalogClient(base *http.Transport) *http.Client {
-	t := catalogTransport()
-	if base != nil {
-		t = base.Clone()
-		t.DialContext = catalogDial
+// catalogClient is an http.Client with the catalog rules that follows redirects within the
+// origin only.
+func catalogClient(tune func(*http.Transport)) *http.Client {
+	return &http.Client{Transport: catalogTransport(tune), CheckRedirect: sameOriginRedirects}
+}
+
+// oauthClient is oauthHTTP, under the catalog's network rules for a catalog definition's
+// requests to its authorization server (registration, token, revocation). Redirects stay
+// refused, as for every request to an authorization server.
+func oauthClient(ctx context.Context) *http.Client {
+	c := oauthHTTP()
+	if catalogNet(ctx) {
+		c.Transport = catalogTransport(nil)
 	}
-	return &http.Client{Transport: t, CheckRedirect: sameOriginRedirects}
+	return c
 }
