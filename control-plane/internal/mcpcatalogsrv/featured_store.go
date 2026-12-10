@@ -3,6 +3,7 @@ package mcpcatalogsrv
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalog"
@@ -28,10 +29,29 @@ func featuredForStore(l mcpcatalog.FeaturedList, appliedBy string, now time.Time
 	if err != nil {
 		return store.MCPFeaturedHead{}, nil, err
 	}
+	if err := textColumnsFit(head, rows); err != nil {
+		return store.MCPFeaturedHead{}, nil, err
+	}
 	if _, err := featuredFromStore(head, rows); err != nil {
 		return store.MCPFeaturedHead{}, nil, fmt.Errorf("featured list is not in the form storage keeps: %w", err)
 	}
 	return head, rows, nil
+}
+
+// textColumnsFit refuses a NUL in any string written to a column as it is. PostgreSQL's TEXT
+// cannot hold one, so the apply would fail on Postgres only, after the copy took the list in;
+// JSON columns escape it and are not concerned.
+func textColumnsFit(h store.MCPFeaturedHead, rows []store.MCPFeaturedRemoteRow) error {
+	vals := []string{h.Digest, h.SpecVersion, h.ProminenceList, h.AppliedBy}
+	for _, r := range rows {
+		vals = append(vals, r.Name, r.Version, r.Title, r.URL, r.Tier, r.UnconfirmedBy, r.WarningBy, r.IssuerHost)
+	}
+	for _, v := range vals {
+		if strings.ContainsRune(v, 0) {
+			return fmt.Errorf("featured list: a text value holds a NUL")
+		}
+	}
+	return nil
 }
 
 // featuredHead is the head of applying l, by appliedBy at now.

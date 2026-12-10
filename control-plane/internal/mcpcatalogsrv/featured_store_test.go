@@ -46,6 +46,14 @@ func TestFeaturedStoreRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The copy is the publication applied, as after a fetch.
+	body, err := featuredBody(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cp.st.RecordMCPShortlistFetch(ctx, body, head.Digest, head.GeneratedAt, head.GeneratedAt); err != nil {
+		t.Fatal(err)
+	}
 	audit := store.AuditLog{ID: store.NewID(), TenantID: cp.tenant.ID, ActorKind: "user", ActorID: "admin1",
 		Action: "mcp.featured.apply", Target: cp.tenant.Slug, At: store.NowTS()}
 	if err := cp.st.ApplyTenantMCPFeatured(ctx, cp.tenant.ID, "", false, head, rows, audit); err != nil {
@@ -79,7 +87,7 @@ func TestFeaturedStoreRoundTrip(t *testing.T) {
 		t.Fatalf("not held: %+v %v", e, err)
 	}
 
-	body, err := featuredBody(l)
+	body, err = featuredBody(l)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -33,8 +33,9 @@ const (
 	MCPShortlistStored MCPShortlistOutcome = iota
 	// MCPShortlistSame: the copy's own publication again (same time, same digest).
 	MCPShortlistSame
-	// MCPShortlistOlder: older than the copy, which stays. Not a failure: a cache may serve an
-	// earlier publication for a while.
+	// MCPShortlistOlder: older than the copy, which stays. The attempt is recorded as failed
+	// with MCPShortlistNotNewerCode: it did not confirm the copy (ADR 0150 decision 4 refuses an
+	// older publication), so the copy is not counted as fresh and the retry comes sooner.
 	MCPShortlistOlder
 	// MCPShortlistConflict: the copy's publication time with other content. The copy stays and
 	// the attempt is recorded as failed with MCPShortlistConflictCode.
@@ -44,6 +45,10 @@ const (
 // MCPShortlistConflictCode is the failure an MCPShortlistConflict records: a publication with
 // the copy's generatedAt and other content.
 const MCPShortlistConflictCode = "conflict"
+
+// MCPShortlistNotNewerCode is the failure an MCPShortlistOlder records; mcpcatalog.FailureKind
+// gives the same code for an older publication refused before the store.
+const MCPShortlistNotNewerCode = "not-newer"
 
 // MCPFeaturedHead is one tenant's featured-list state. Digest is "" while the tenant holds
 // no list. AppliedBy is the identity that applied it, or MCPFeaturedAuto.
@@ -112,8 +117,9 @@ type MCPFeaturedStore interface {
 	// with no row has the zero head and no remotes.
 	GetTenantMCPFeatured(ctx context.Context, tenantID string) (MCPFeaturedHead, []MCPFeaturedRemoteRow, error)
 	// ApplyTenantMCPFeatured replaces the tenant's list in one step with head's publication
-	// and rows, only while the list it holds has digest base ("" = none held), and only with
-	// a publication newer than the held one. An automatic apply (auto) also needs the tenant to
+	// and rows, only while the deployment's copy is still that publication (head.Digest, read
+	// and held locked until the commit), the list the tenant holds has digest base ("" = none
+	// held), and the publication is newer than the held one. An automatic apply (auto) also needs the tenant to
 	// hold a list and still have the automatic apply on, read under the same lock; its AppliedBy
 	// is MCPFeaturedAuto, and a manual one names an identity. Otherwise nothing changes and the
 	// error says why. AutoApply and the automatic apply's failure in head are not written; a
@@ -137,6 +143,9 @@ var (
 	// ErrMCPFeaturedBaseChanged: the tenant's list is not the one the change set was computed
 	// against. The change set is computed again (ADR 0150 decision 4).
 	ErrMCPFeaturedBaseChanged = errors.New("the tenant's featured list changed meanwhile")
+	// ErrMCPFeaturedPublicationMoved: the deployment's copy is no longer the publication being
+	// applied. The change set is computed again.
+	ErrMCPFeaturedPublicationMoved = errors.New("the shortlist copy changed meanwhile")
 	// ErrMCPFeaturedNotNewer: the publication is no newer than the list the tenant holds.
 	ErrMCPFeaturedNotNewer = errors.New("the publication is not newer than the tenant's featured list")
 	// ErrMCPFeaturedAutoOff: an automatic apply for a tenant that holds no list, or whose
@@ -206,6 +215,7 @@ func (s *SQL) RecordMCPShortlistFetch(ctx context.Context, body, digest string, 
 		f.Body, f.Digest, f.GeneratedAt, f.FetchedAt = body, digest, generatedAt, attemptAt
 	case generatedAt < f.GeneratedAt:
 		out = MCPShortlistOlder
+		result = MCPShortlistNotNewerCode
 	case digest == f.Digest:
 		out = MCPShortlistSame
 	default:
@@ -326,6 +336,22 @@ func (s *SQL) ApplyTenantMCPFeatured(ctx context.Context, tenantID, base string,
 	// gone off since. The first list is always an admin's.
 	if auto && !(held.Held() && held.AutoApply) {
 		return ErrMCPFeaturedAutoOff
+	}
+	// The copy is read under its own row lock, taken after the tenant's: a fetch storing a newer
+	// publication waits for this commit, or this apply sees it and is refused. A fetch never
+	// takes a tenant lock, so the two orders cannot deadlock.
+	lock := ""
+	if s.dialect == "postgres" {
+		lock = " FOR UPDATE"
+	}
+	var copyDigest string
+	switch err := tx.QueryRowContext(ctx, `SELECT digest FROM mcp_shortlist_fetch WHERE id=?`+lock, MCPShortlistSource).Scan(&copyDigest); {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return err
+	}
+	if copyDigest != head.Digest {
+		return ErrMCPFeaturedPublicationMoved
 	}
 	if held.Digest != base {
 		return ErrMCPFeaturedBaseChanged

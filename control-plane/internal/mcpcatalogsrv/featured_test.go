@@ -2,7 +2,9 @@ package mcpcatalogsrv
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/time/rate"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalog"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -654,4 +658,221 @@ func auditDetail(t *testing.T, cp *fakeCP, action string) string {
 func featuredAuditCount(t *testing.T, cp *fakeCP, action string) int {
 	t.Helper()
 	return len(auditRows(t, cp, action))
+}
+
+// movingCopy stores a newer publication in the copy just before the apply's transaction, as
+// another Control Plane's fetch would between the route's check and the apply.
+type movingCopy struct {
+	*store.SQL
+	t *testing.T
+}
+
+func (m movingCopy) ApplyTenantMCPFeatured(ctx context.Context, tenantID, base string, auto bool, head store.MCPFeaturedHead,
+	rows []store.MCPFeaturedRemoteRow, audit store.AuditLog) error {
+	l, err := mcpcatalog.FeaturedFrom(shortlistAt(pub2))
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	body, err := featuredBody(l)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	d, _ := l.Digest()
+	if _, err := m.SQL.RecordMCPShortlistFetch(ctx, body, d, pub2.UnixMilli(), pub2.UnixMilli()); err != nil {
+		m.t.Fatal(err)
+	}
+	return m.SQL.ApplyTenantMCPFeatured(ctx, tenantID, base, auto, head, rows, audit)
+}
+
+// TestFeaturedApplyRefusedWhenTheCopyMovesMeanwhile: the publication the admin reviewed is
+// checked in the apply's transaction, not only before it.
+func TestFeaturedApplyRefusedWhenTheCopyMovesMeanwhile(t *testing.T) {
+	rg := newFeaturedRig(t)
+	rg.fetch()
+	reviewed := rg.copy().Digest
+	rg.cp.store = movingCopy{SQL: rg.cp.st, t: t}
+	w := rg.admin(http.MethodPost, "/apply", `{"publication":"`+reviewed+`","base":""}`)
+	if w.Code != http.StatusConflict || errCode(t, w) != codeFeaturedMoved {
+		t.Fatalf("apply = %d %s", w.Code, w.Body.String())
+	}
+	if rg.head().Held() || featuredAuditCount(t, rg.cp, "tenant.mcp_catalog_featured.apply") != 0 {
+		t.Fatal("the reviewed publication was applied over a newer copy")
+	}
+	if rg.copy().GeneratedAt != pub2.UnixMilli() {
+		t.Fatal("the newer copy was not stored")
+	}
+}
+
+// TestFeaturedOlderPublicationIsNotAConfirmation: an older publication keeps the copy, records
+// not-newer, and does not make the copy fresh for a take-in or the schedule.
+func TestFeaturedOlderPublicationIsNotAConfirmation(t *testing.T) {
+	rg := newFeaturedRig(t)
+	rg.setClock(pub2.Add(time.Hour))
+	rg.src.set(shortlistAt(pub2), nil)
+	rg.fetch()
+	stored := rg.copy()
+	rg.setClock(rg.now().Add(2 * time.Hour))
+	rg.src.set(shortlistAt(pub1), nil)
+	rg.fetch()
+	c := rg.copy()
+	if c.Digest != stored.Digest || c.LastError != store.MCPShortlistNotNewerCode || c.AttemptAt != rg.now().UnixMilli() {
+		t.Fatalf("after an older publication: %+v", c)
+	}
+	if lastGood(c) != stored.FetchedAt || !fetchDue(c, true, rg.now().Add(featuredRetryAfter)) {
+		t.Fatalf("older counted as confirming: lastGood %d", lastGood(c))
+	}
+	if fetched, _ := rg.f.TakeIn(context.Background()); !fetched {
+		t.Fatal("a take-in trusted a copy the last attempt did not confirm")
+	}
+}
+
+// TestFeaturedFetchRecordsATimeout: the upstream read's deadline is its own, so its timeout is
+// still recorded.
+func TestFeaturedFetchRecordsATimeout(t *testing.T) {
+	rg := newFeaturedRig(t)
+	rg.fetch()
+	rg.f.fetchBudget = 50 * time.Millisecond
+	rg.src.hold = make(chan struct{}) // never closed: the read ends at its deadline
+	rg.setClock(rg.now().Add(time.Minute))
+	rg.fetch()
+	if c := rg.copy(); c.LastError != "timeout" || c.AttemptAt != rg.now().UnixMilli() || c.GeneratedAt != pub1.UnixMilli() {
+		t.Fatalf("after a timeout: %+v", c)
+	}
+}
+
+// TestFeaturedRefusesANulBeforeTheCopy: a NUL that PostgreSQL's TEXT cannot hold is refused
+// before the copy moves, so the held list and the pending changes stay as they were.
+func TestFeaturedRefusesANulBeforeTheCopy(t *testing.T) {
+	rg := newFeaturedRig(t)
+	rg.fetch()
+	if w := rg.applyCopy(""); w.Code != http.StatusOK {
+		t.Fatal(w.Body.String())
+	}
+	before := rg.copy()
+	bad := shortlistAt(pub1.Add(30 * time.Minute))
+	bad.Servers[0].Title = "Notion\x00"
+	rg.setClock(rg.now().Add(time.Minute))
+	rg.src.set(bad, nil)
+	rg.fetch()
+	c := rg.copy()
+	if c.Digest != before.Digest || c.LastError != "malformed" {
+		t.Fatalf("after a NUL: %+v", c)
+	}
+	if v := rg.view(); v.Pending || v.Held == nil || v.Held.Digest != before.Digest {
+		t.Fatalf("view after a NUL: %+v", v)
+	}
+}
+
+// TestFeaturedMemberViewIsBounded: what the view shows is bounded as the search bounds it.
+func TestFeaturedMemberViewIsBounded(t *testing.T) {
+	rg := newFeaturedRig(t)
+	servers := featuredServers()
+	own := servers["example.own/mcp@2.0.0"]
+	own.Description = strings.Repeat("d", 5000)
+	headers := `[` + strings.TrimSuffix(strings.Repeat(`{"name":"X-H","isRequired":true},`, 40), ",") + `]`
+	own.Remotes = []mcpcatalog.RegistryRemote{
+		{Index: 0, URL: "https://own.example/mcp?key=k-123", Headers: json.RawMessage(headers)},
+		{Index: 2, URL: "https://own.example/" + strings.Repeat("a", 3000)},
+	}
+	servers["example.own/mcp@2.0.0"] = own
+	rg.cat.servers = servers
+	rg.fetch()
+	if w := rg.applyCopy(""); w.Code != http.StatusOK {
+		t.Fatal(w.Body.String())
+	}
+	m := rg.member()
+	if len(m.Items) != 2 || m.LeftOut != 1 {
+		t.Fatalf("%d items, %d left out", len(m.Items), m.LeftOut)
+	}
+	it := m.Items[1]
+	if n := len([]rune(it.Description)); n > 1000 {
+		t.Fatalf("description of %d runes", n)
+	}
+	if !it.Remote.HeadersOmitted || len(it.Remote.Headers) != 0 || it.Remote.Addable {
+		t.Fatalf("headers left out but shown: %+v", it.Remote)
+	}
+}
+
+// TestFeaturedVersionReadsAreBounded: views and the read-ahead together never run or queue more
+// reads than the flight bound; a version that cannot be asked for now is unavailable at once,
+// and after a failure no read starts until the cooldown ends.
+func TestFeaturedVersionReadsAreBounded(t *testing.T) {
+	var running, most, calls atomic.Int32
+	release := make(chan struct{})
+	now := pub1
+	var mu sync.Mutex
+	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	c := newVersionCache(func(ctx context.Context, name, version string) (mcpcatalog.RegistryServer, error) {
+		calls.Add(1)
+		n := running.Add(1)
+		defer running.Add(-1)
+		for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return mcpcatalog.RegistryServer{Name: name, Version: version}, nil
+	}, clock)
+	c.maxFlights = 5
+	c.limit.SetLimit(rate.Inf)
+	l := mcpcatalog.FeaturedList{}
+	for i := 0; i < 40; i++ {
+		l.Remotes = append(l.Remotes, mcpcatalog.FeaturedRemote{Name: fmt.Sprintf("n%d", i), Version: "1"})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	var wg sync.WaitGroup
+	results := make([]map[string]versionRead, 4)
+	for i := range results {
+		wg.Add(1)
+		go func(i int) { defer wg.Done(); results[i] = c.getAll(ctx, l) }(i)
+	}
+	go c.warm(l)
+	wg.Wait()
+	cancel()
+	c.mu.Lock()
+	flights := len(c.flights)
+	c.mu.Unlock()
+	if flights > 5 || calls.Load() > 5 || most.Load() > featuredVersionReads {
+		t.Fatalf("%d flights, %d reads, %d at once", flights, calls.Load(), most.Load())
+	}
+	for i, r := range results {
+		if len(r) != 40 {
+			t.Fatalf("view %d answered %d versions", i, len(r))
+		}
+		for k, rd := range r {
+			if !rd.failed {
+				t.Fatalf("view %d: %s read while every read was held", i, k)
+			}
+		}
+	}
+	close(release)
+	for {
+		c.mu.Lock()
+		n := len(c.flights)
+		c.mu.Unlock()
+		if n == 0 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// A failure cools every new read down.
+	c2calls := atomic.Int32{}
+	c2 := newVersionCache(func(context.Context, string, string) (mcpcatalog.RegistryServer, error) {
+		c2calls.Add(1)
+		return mcpcatalog.RegistryServer{}, &mcpcatalog.StatusError{Code: 502}
+	}, clock)
+	bg := context.Background()
+	if rd := c2.get(bg, "a", "1"); !rd.failed || c2calls.Load() != 1 {
+		t.Fatalf("first read: %+v %d", rd, c2calls.Load())
+	}
+	if rd := c2.get(bg, "b", "1"); !rd.failed || c2calls.Load() != 1 {
+		t.Fatalf("read during the cooldown: %d calls", c2calls.Load())
+	}
+	mu.Lock()
+	now = now.Add(featuredVersionCooldown)
+	mu.Unlock()
+	if c2.get(bg, "b", "1"); c2calls.Load() != 2 {
+		t.Fatalf("after the cooldown: %d calls", c2calls.Load())
+	}
 }

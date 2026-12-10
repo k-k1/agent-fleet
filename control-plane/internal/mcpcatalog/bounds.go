@@ -210,3 +210,15 @@ func sizeOf(v any) int {
 	}
 	return len(b)
 }
+
+// BoundServer returns s as a search keeps it, for the other views of Registry entries (the
+// featured list's): display text clipped, remotes past the bounds left out with their
+// indexes kept on the others, and the remote indexes whose declared headers were left out. ok is
+// false when the name or the version is over its bound: such an entry is no lookup key.
+func BoundServer(s RegistryServer) (bounded RegistryServer, headersOmitted map[int]bool, ok bool) {
+	if len(s.Name) > maxIDBytes || len(s.Version) > maxIDBytes {
+		return RegistryServer{}, nil, false
+	}
+	b, _ := boundServer(s)
+	return b.server, b.headersOmitted, true
+}

@@ -32,6 +32,17 @@ func TestMCPFeaturedConcurrentApplyPostgres(t *testing.T) {
 	checkMCPFeaturedConcurrentApply(t, openCatalogStatusPostgres(t))
 }
 
+// setCopy makes the deployment's copy the publication digest, as a fetch would, without the
+// fetch's ordering: the store tests apply publications in any order.
+func setCopy(t *testing.T, st *SQL, digest string) {
+	t.Helper()
+	if _, err := st.db.ExecContext(context.Background(),
+		`INSERT INTO mcp_shortlist_fetch (id, digest) VALUES(?, ?) ON CONFLICT(id) DO UPDATE SET digest=excluded.digest`,
+		MCPShortlistSource, digest); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func featuredAudit(tenantID, action string) AuditLog {
 	return AuditLog{ID: NewID(), TenantID: tenantID, ActorKind: "user", ActorID: "a", Action: action, Target: "t", At: NowTS()}
 }
@@ -124,11 +135,11 @@ func checkMCPShortlistFetch(t *testing.T, st *SQL) {
 	if f := get(); f.Body != `{"v":1}` || f.Digest != "d1" || f.AttemptAt != 40 || f.LastError != MCPShortlistConflictCode {
 		t.Fatalf("after conflict: %+v", f)
 	}
-	// An older publication: the copy stays; not a failure.
+	// An older publication: the copy stays, and the attempt did not confirm it.
 	if out, err := st.RecordMCPShortlistFetch(ctx, `{"v":0}`, "d0", 50, 50); err != nil || out != MCPShortlistOlder {
 		t.Fatalf("older: %v %v", out, err)
 	}
-	if f := get(); f.Digest != "d1" || f.AttemptAt != 50 || f.LastError != "" {
+	if f := get(); f.Digest != "d1" || f.AttemptAt != 50 || f.LastError != MCPShortlistNotNewerCode || f.FetchedAt != 20 {
 		t.Fatalf("after older: %+v", f)
 	}
 	// Attempts finishing out of order. A failure of the attempt started at 70 lands first; the
@@ -198,6 +209,15 @@ func checkMCPFeatured(t *testing.T, st *SQL) {
 	rows1 := featuredRemoteRows(4, "a")
 	head1 := manual(MCPFeaturedHead{Digest: "h1", GeneratedAt: 100, SpecVersion: "0.24-draft", ProminenceList: "648YX", AppliedAt: 5,
 		AutoApply: true, AutoError: "ignored"})
+	// The copy must still be the publication applied, read in the apply's transaction.
+	if err := st.ApplyTenantMCPFeatured(ctx, a.ID, "", false, head1, rows1, featuredAudit(a.ID, "x")); !errors.Is(err, ErrMCPFeaturedPublicationMoved) {
+		t.Fatalf("apply with no copy: %v", err)
+	}
+	setCopy(t, st, "h9")
+	if err := st.ApplyTenantMCPFeatured(ctx, a.ID, "", false, head1, rows1, featuredAudit(a.ID, "x")); !errors.Is(err, ErrMCPFeaturedPublicationMoved) {
+		t.Fatalf("apply of another publication than the copy: %v", err)
+	}
+	setCopy(t, st, "h1")
 	// The base must be what is held: "" for none.
 	if err := st.ApplyTenantMCPFeatured(ctx, a.ID, "h0", false, head1, rows1, featuredAudit(a.ID, "x")); !errors.Is(err, ErrMCPFeaturedBaseChanged) {
 		t.Fatalf("apply against a list not held: %v", err)
@@ -235,12 +255,14 @@ func checkMCPFeatured(t *testing.T, st *SQL) {
 	// Same or older publication: refused, list kept.
 	older := head1
 	older.Digest = "h0"
+	setCopy(t, st, "h0")
 	if err := st.ApplyTenantMCPFeatured(ctx, a.ID, "h1", false, older, rows1, featuredAudit(a.ID, "x")); !errors.Is(err, ErrMCPFeaturedNotNewer) {
 		t.Fatalf("same generatedAt: %v", err)
 	}
 	// An approval computed against another list: refused, list kept.
 	head2 := manual(MCPFeaturedHead{Digest: "h2", GeneratedAt: 200, SpecVersion: "0.25-draft", ProminenceList: "ZZZ", AppliedAt: 6})
 	rows2 := featuredRemoteRows(2, "b")
+	setCopy(t, st, "h2")
 	if err := st.ApplyTenantMCPFeatured(ctx, a.ID, "", false, head2, rows2, featuredAudit(a.ID, "x")); !errors.Is(err, ErrMCPFeaturedBaseChanged) {
 		t.Fatalf("stale base: %v", err)
 	}
@@ -260,6 +282,7 @@ func checkMCPFeatured(t *testing.T, st *SQL) {
 	}
 	bad := featuredAudit(a.ID, "mcp.featured.apply")
 	bad.ID = logs[0].ID
+	setCopy(t, st, "h3")
 	if err := st.ApplyTenantMCPFeatured(ctx, a.ID, "h2", false, manual(MCPFeaturedHead{Digest: "h3", GeneratedAt: 300}), rows1, bad); err == nil {
 		t.Fatal("apply with a duplicate audit id succeeded")
 	}
@@ -329,6 +352,7 @@ func checkMCPFeaturedAuto(t *testing.T, st *SQL) {
 		t.Fatalf("auto list without a list held: %v", ids)
 	}
 	head1 := automatic(MCPFeaturedHead{Digest: "h1", GeneratedAt: 100})
+	setCopy(t, st, "h1")
 	if err := st.ApplyTenantMCPFeatured(ctx, a.ID, "", true, head1, featuredRemoteRows(3, "a"), featuredAudit(a.ID, "x")); !errors.Is(err, ErrMCPFeaturedAutoOff) {
 		t.Fatalf("automatic first list: %v", err)
 	}
@@ -345,6 +369,7 @@ func checkMCPFeaturedAuto(t *testing.T, st *SQL) {
 		t.Fatal("was off")
 	}
 	head2 := automatic(MCPFeaturedHead{Digest: "h2", GeneratedAt: 200})
+	setCopy(t, st, "h2")
 	if err := st.ApplyTenantMCPFeatured(ctx, a.ID, "h1", true, head2, featuredRemoteRows(2, "b"), featuredAudit(a.ID, "x")); !errors.Is(err, ErrMCPFeaturedAutoOff) {
 		t.Fatalf("automatic apply after the switch went off: %v", err)
 	}
@@ -417,13 +442,14 @@ func checkMCPFeaturedConcurrentApply(t *testing.T, st *SQL) {
 		t.Fatal(err)
 	}
 	const n = 6
+	setCopy(t, st, "h1")
 	var wg sync.WaitGroup
 	errs := make([]error, n)
 	for i := 0; i < n; i++ {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			head := manual(MCPFeaturedHead{Digest: fmt.Sprintf("h%d", i), GeneratedAt: 100})
+			head := manual(MCPFeaturedHead{Digest: "h1", GeneratedAt: 100})
 			errs[i] = st.ApplyTenantMCPFeatured(ctx, a.ID, "", false, head, featuredRemoteRows(3+i, fmt.Sprint(i)), featuredAudit(a.ID, "mcp.featured.apply"))
 		}(i)
 	}
@@ -444,7 +470,7 @@ func checkMCPFeaturedConcurrentApply(t *testing.T, st *SQL) {
 		t.Fatal("no apply won")
 	}
 	h, rows, err := st.GetTenantMCPFeatured(ctx, a.ID)
-	if err != nil || h.Digest != fmt.Sprintf("h%d", won) || !reflect.DeepEqual(rows, featuredRemoteRows(3+won, fmt.Sprint(won))) {
+	if err != nil || h.Digest != "h1" || !reflect.DeepEqual(rows, featuredRemoteRows(3+won, fmt.Sprint(won))) {
 		t.Fatalf("list after the race: %+v %d rows (%v), winner %d", h, len(rows), err, won)
 	}
 }

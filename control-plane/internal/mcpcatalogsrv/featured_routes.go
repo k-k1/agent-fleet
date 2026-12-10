@@ -181,8 +181,9 @@ func (a featuredAPI) takeIn(w http.ResponseWriter, r *http.Request) {
 // apply (POST …/mcp-catalog-featured/apply, body {"publication": digest, "base": digest}) replaces
 // the tenant's list with the publication in one step, bound to what the admin reviewed: the
 // publication's digest, and the digest of the list the change set was computed against ("" for
-// none). Either moved, or a publication no newer than the list held, is 409
-// mcp_catalog_featured_moved and nothing changes. It works with the catalog off: it applies
+// none). Both are checked again in the apply's transaction, with the copy's row locked until
+// the commit, so a fetch storing a newer publication meanwhile is not overrun. Either moved, or a
+// publication no newer than the list held, is 409 mcp_catalog_featured_moved and nothing changes. It works with the catalog off: it applies
 // what was fetched before.
 func (a featuredAPI) apply(w http.ResponseWriter, r *http.Request) {
 	ident, t, ok := a.cp.TenantAdminFor(w, r, r.PathValue("slug"))
@@ -229,7 +230,8 @@ func (a featuredAPI) apply(w http.ResponseWriter, r *http.Request) {
 		featuredApplyAudit(t.ID, t.Slug, "user", ident.ID, store.MCPFeaturedHead{Digest: body.Base}, head, len(rows)))
 	switch {
 	case err == nil:
-	case errors.Is(err, store.ErrMCPFeaturedBaseChanged), errors.Is(err, store.ErrMCPFeaturedNotNewer):
+	case errors.Is(err, store.ErrMCPFeaturedPublicationMoved), errors.Is(err, store.ErrMCPFeaturedBaseChanged),
+		errors.Is(err, store.ErrMCPFeaturedNotNewer):
 		writeMoved(w)
 		return
 	default:
@@ -407,7 +409,7 @@ func featuredItem(p mcpcatalog.Policy, l mcpcatalog.FeaturedList, fr mcpcatalog.
 			Info:  mcpcatalog.OriginInfo{GeneratedAt: l.GeneratedAt},
 			Entry: mcpcatalog.OriginEntry{Name: fr.Name, Version: fr.Version, Verdicts: []mcpcatalog.Verdict{heldVerdict(fr)}},
 		},
-		HeadersOmitted: map[int]bool{rem.Index: !rem.HeadersFit()},
+		HeadersOmitted: rd.headersOmitted,
 	}
 	rw := remoteAnswer(p, sv, *rem)
 	item.Remote = &rw
