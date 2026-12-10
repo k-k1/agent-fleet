@@ -26,7 +26,7 @@ cleanup_ops.go handlePurgeCleanupArchive x1 {purged}
 cleanup_ops.go handlePurgeOldCleanupArchives x1 {bytes,kept,purged}
 cleanup_ops.go handleRestoreCleanupArchive x1 {restored}
 connections.go handleCheckLcppConn x1 {build_info,models,n_ctx,ok}
-connections.go handleConnectionsGet x1 {aws,bitbucket,cloudwatch,discord,github,grafana,internal,jira,pagerduty,provider_keys,slack,svn} dyn
+connections.go handleConnectionsGet x1 {aws,bitbucket,cloudwatch,discord,forges,github,grafana,internal,jira,pagerduty,provider_keys,slack,svn} dyn
 connections.go handleDeleteAWSMCPConn x1 {disconnected}
 connections.go handleDeleteCloudWatchConn x1 {disconnected}
 connections.go handleDeleteDiscordConn x1 {disconnected}
@@ -131,8 +131,8 @@ internal/gitx/git_identity.go HandleGlobalIdentityGet x1 {email,name}
 internal/gitx/git_identity.go HandleRepoIdentityGet x1 {effective,override,provider,source}
 internal/gitx/git_identity.go HandleRepoIdentityPut x2 {effective,override,provider,source}
 internal/gitx/git_oauth.go HandleBitbucketStore x1 {connected}
-internal/gitx/git_remote.go HandleListRemoteBranches x2 {branches,default}
-internal/gitx/git_remote.go HandleListRemoteRepos x2 {host,repos}
+internal/gitx/git_remote.go HandleListRemoteBranches x3 {branches,default}
+internal/gitx/git_remote.go HandleListRemoteRepos x3 {host,repos}
 internal/gitx/git_view.go HandleRepoChanges x1 {changes}
 internal/gitx/git_view.go HandleRepoDiff x1 {diff,truncated}
 internal/gitx/git_view.go HandleRepoGraph x1 {commits,current}

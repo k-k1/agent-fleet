@@ -50,6 +50,9 @@ var connectionRelays = []agentRelay{
 	{route: "GET /api/connections/git/{host}/repos"},
 	{route: "GET /api/connections/git/{host}/branches"},
 	{route: "PUT /api/connections/git/{host}/identity"},
+	// The certificate a GitLab or Gitea / Forgejo server presents, shown before the member pins
+	// it (#5793); read-only, the pin is saved with PUT /api/connections/git/{host}.
+	{route: "POST /api/connections/git-forge/probe"},
 	{route: "DELETE /api/connections/claude", audit: auditConnection("claude", "delete", nil)},
 	{route: "DELETE /api/connections/agy", audit: auditConnection("agy", "delete", nil)},
 	{route: "GET /api/connections/agy/usage"},
