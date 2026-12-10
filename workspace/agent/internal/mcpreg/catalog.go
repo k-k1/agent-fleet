@@ -510,16 +510,6 @@ func loadCatalogIDs() (ids map[string]bool, known bool) {
 	return ids, true
 }
 
-// CatalogNetFor is ctx under the catalog's network rules when d was added from the catalog. A
-// caller that goes on to act on what d left behind (revoking its grant after the definition was
-// re-pointed) passes the definition as it was, not as it is now.
-func CatalogNetFor(ctx context.Context, d ServerDef) context.Context {
-	if d.CatalogRef != nil {
-		return withCatalogNet(ctx)
-	}
-	return ctx
-}
-
 func saveCatalogIDs(ids map[string]bool) error {
 	list := make([]string, 0, len(ids))
 	for id := range ids {

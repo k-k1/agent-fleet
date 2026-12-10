@@ -511,7 +511,33 @@ func update(id string, in ServerDef) (ServerDef, []secrets.MCPOAuthGrant, error)
 	if unmark {
 		unmarkCatalogID(id)
 	}
+	endEditedGrants(id, ended)
 	return out, ended, nil
+}
+
+// endEditedGrants finishes, for the grants an edit took out of the store, what a disconnect does
+// besides the write: a renewal whose own write failed left the live tokens in memory, so those
+// replace the stored ones in ended (they are what must be revoked) and the entry goes; the
+// refusals made with exactly these sign-ins are forgotten. Nothing else is touched: a sign-in
+// completed after the edit is the definition's new one. Called under the definition's gate, so no
+// renewal of these grants is in flight.
+func endEditedGrants(id string, ended []secrets.MCPOAuthGrant) {
+	if len(ended) == 0 {
+		return
+	}
+	gens := map[string]bool{}
+	for i := range ended {
+		g := &ended[i]
+		gens[grantGeneration(g)] = true
+		rk := rotationKey(g)
+		rotatedMu.Lock()
+		if r, ok := rotated[rk]; ok && r.oldRefresh == g.RefreshToken {
+			applyRotation(g, r)
+			delete(rotated, rk)
+		}
+		rotatedMu.Unlock()
+	}
+	clearRefusalsOf(map[string]bool{id: true}, gens)
 }
 
 // Delete removes a user-scope definition. Tenant rows can only be opted out of.

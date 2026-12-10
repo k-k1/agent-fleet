@@ -681,3 +681,57 @@ func TestCatalogRefusesAnIssuerWithoutEndpoints(t *testing.T) {
 		t.Errorf("recorded = %+v", d.CatalogRef)
 	}
 }
+
+// A renewal the AS answered but whose write failed leaves the live refresh token in memory only.
+// An edit that ends the catalog grant revokes that one, not the spent token in the store, and
+// leaves no rotation behind.
+func TestCatalogEditRevokesTheRotatedToken(t *testing.T) {
+	withTempHome(t)
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	id := catalogServer(t, f, f.url(""), false)
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.MCPOAuth = []secrets.MCPOAuthGrant{{ServerID: id, Issuer: f.url(""), Registration: OAuthRegDCR, ClientID: "c",
+			TokenAuth: "none", TokenEndpoint: f.url("/token"), RevocationEndpoint: f.url("/revoke"), Resource: f.url("/mcp"),
+			AccessToken: "at-old", RefreshToken: "rt-old", ExpiresAt: 1, ConnectedAt: 1}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.tokenReply = func(int, url.Values) (int, string) {
+		return 200, `{"access_token":"at-live","token_type":"Bearer","expires_in":3600,"refresh_token":"rt-live"}`
+	}
+	real := updateSecrets
+	updateSecrets = func(func(*secrets.Data) error) error { return errors.New("disk full") }
+	_, _, _, err := refreshGrantGen(context.Background(), id, "")
+	updateSecrets = real
+	if err == nil {
+		t.Fatal("fixture: the renewal's write did not fail")
+	}
+	rotatedMu.Lock()
+	held := len(rotated)
+	rotatedMu.Unlock()
+	if held != 1 {
+		t.Fatalf("fixture: %d rotations held", held)
+	}
+	d, _ := Get(id)
+	d.URL = f.url("/moved")
+	if _, err := Update(id, d); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	var tokens []string
+	for _, v := range f.revokes {
+		tokens = append(tokens, v.Get("token"))
+	}
+	f.mu.Unlock()
+	if len(tokens) != 1 || tokens[0] != "rt-live" {
+		t.Errorf("revoked %v, want the live refresh token only", tokens)
+	}
+	rotatedMu.Lock()
+	held = len(rotated)
+	rotatedMu.Unlock()
+	if held != 0 {
+		t.Errorf("%d rotations left after the grant ended", held)
+	}
+}

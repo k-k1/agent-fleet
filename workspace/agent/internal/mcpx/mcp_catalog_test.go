@@ -191,3 +191,70 @@ func TestCatalogURLEditRevokesUnderTheCatalogRules(t *testing.T) {
 		t.Errorf("the grant outlived the edit: %+v", s.MCPOAuth)
 	}
 }
+
+// A sign-in completed under the edited definition while the edit was still revoking the old
+// grant survives the edit: the handler ends only what the edit ended.
+func TestCatalogEditKeepsASignInCompletedMeanwhile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	old := mcpreg.SetCatalogAllowLocal(true)
+	t.Cleanup(func() { mcpreg.SetCatalogAllowLocal(old) })
+	signer := memberorigintest.Install(t)
+	srv := publicMCP(t)
+	w := signed(signer, HandleServerCatalogCreate, CatalogAddMaxRequest, "/mcp-servers/catalog", "", catalogBody(srv.URL+"/mcp"))
+	var added struct {
+		Server struct {
+			ID string `json:"id"`
+		} `json:"server"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &added); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("add = %d %s", w.Code, w.Body.String())
+	}
+	id, moved := added.Server.ID, srv.URL+"/moved"
+	var newRevokes atomic.Int32
+	newAS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { newRevokes.Add(1) }))
+	t.Cleanup(newAS.Close)
+	entered, release := make(chan struct{}), make(chan struct{})
+	oldAS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(entered)
+		<-release
+	}))
+	t.Cleanup(oldAS.Close)
+	grant := func(resource, rt, revocation string) secrets.MCPOAuthGrant {
+		return secrets.MCPOAuthGrant{ServerID: id, Issuer: "https://as.example.com", Resource: resource, AccessToken: "at-" + rt,
+			RefreshToken: rt, ClientID: "c", TokenAuth: "none", RevocationEndpoint: revocation}
+	}
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.MCPOAuth = append(s.MCPOAuth, grant(srv.URL+"/mcp", "rt-old", oldAS.URL+"/revoke"))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan int, 1)
+	go func() {
+		r := httptest.NewRequest(http.MethodPut, "/mcp-servers/"+id,
+			strings.NewReader(`{"name":"from-catalog","transport":"http","url":"`+moved+`","enabled":true}`))
+		r.SetPathValue("id", id)
+		uw := httptest.NewRecorder()
+		HandleServerUpdate(uw, r)
+		done <- uw.Code
+	}()
+	<-entered
+	// The member signs in to the edited definition while the old grant's revocation is out.
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.MCPOAuth = append(s.MCPOAuth, grant(moved, "rt-new", newAS.URL+"/revoke"))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if code := <-done; code != http.StatusOK {
+		t.Fatalf("edit = %d", code)
+	}
+	s, _ := secrets.Load()
+	if len(s.MCPOAuth) != 1 || s.MCPOAuth[0].RefreshToken != "rt-new" {
+		t.Errorf("after the edit: %+v", s.MCPOAuth)
+	}
+	if n := newRevokes.Load(); n != 0 {
+		t.Errorf("the new sign-in was revoked %d times", n)
+	}
+}
