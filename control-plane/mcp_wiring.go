@@ -11,6 +11,7 @@ import (
 	"errors"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -309,8 +310,17 @@ func (c cpMCPCatalog) AddToWorkspace(w http.ResponseWriter, r *http.Request, ide
 func (c cpMCPCatalog) agentCatalogAdd(w http.ResponseWriter, ctx, kept context.Context, res *resolved,
 	judge func(context.Context) ([]byte, bool), answered func(context.Context, mcpcatalogsrv.AgentAnswer)) bool {
 	// Read after the filing above, so a removal committed before it is seen here and one
-	// committed after it cancels kept.
-	if aerr := c.stillMember(ctx, res.ident, res.mv); aerr != nil {
+	// committed after it cancels kept. The tenant's sign-in method and network rules are applied
+	// again too, as the request's own resolution applies them: an admin may have changed them
+	// while the add read the Registry.
+	mv, aerr := c.stillMember(ctx, res.ident, res.mv)
+	if aerr == nil {
+		aerr = c.mgr.checkTenantProvider(ctx, mv)
+	}
+	if aerr == nil {
+		aerr = c.mgr.checkTenantIP(ctx, res.ident, mv)
+	}
+	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return false
 	}
@@ -349,7 +359,9 @@ func (c cpMCPCatalog) agentCatalogAdd(w http.ResponseWriter, ctx, kept context.C
 	}
 	hr, err := agentHTTPClient.Do(req)
 	if err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadGateway, "agent_unreachable", err.Error()})
+		// The error names the workspace's internal address: it goes to the log, not the member.
+		log.Printf("mcp catalog: add in workspace %s: %v", res.ws.ID, err)
+		writeAPIErr(w, &apiError{http.StatusBadGateway, "agent_unreachable", "the workspace could not be reached"})
 		return false
 	}
 	defer hr.Body.Close()
@@ -362,18 +374,19 @@ func (c cpMCPCatalog) agentCatalogAdd(w http.ResponseWriter, ctx, kept context.C
 	return true
 }
 
-// stillMember checks that mv is still one of ident's memberships, in the same tenant.
-func (c cpMCPCatalog) stillMember(ctx context.Context, ident store.Identity, mv store.MembershipView) *apiError {
+// stillMember checks that mv is still one of ident's memberships, in the same tenant, and returns
+// it as it stands now.
+func (c cpMCPCatalog) stillMember(ctx context.Context, ident store.Identity, mv store.MembershipView) (store.MembershipView, *apiError) {
 	ms, err := c.mgr.store.ListMemberships(ctx, ident.ID)
 	if err != nil {
-		return internalErr(err)
+		return store.MembershipView{}, internalErr(err)
 	}
 	for _, m := range ms {
 		if m.MembershipID == mv.MembershipID && m.TenantID == mv.TenantID {
-			return nil
+			return m, nil
 		}
 	}
-	return &apiError{http.StatusForbidden, "membership_removed", "membership was removed"}
+	return store.MembershipView{}, &apiError{http.StatusForbidden, "membership_removed", "membership was removed"}
 }
 
 // catalogEgressHost is host as an allowlist entry for exactly that host. The catalog's hosts are

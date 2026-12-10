@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalog"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 )
 
@@ -237,7 +238,8 @@ var (
 )
 
 // catalogIssuerConfirmed reads the Agent's answer to an issuer confirmation: the definition's id
-// as the target, the issuer it recorded as the detail. A field out of shape is left out.
+// as the target, the issuer it recorded as the detail, by host and hash only
+// (mcpcatalog.AuditIssuer). A field out of shape is left out.
 func catalogIssuerConfirmed(body []byte) (target, detail string) {
 	var out struct {
 		ID         string `json:"id"`
@@ -253,7 +255,7 @@ func catalogIssuerConfirmed(body []byte) (target, detail string) {
 	}
 	detail = "issuer=unknown"
 	if r := out.CatalogRef; r != nil && catalogIssuerRe.MatchString(r.Issuer) {
-		detail = "issuer=" + r.Issuer
+		detail = mcpcatalog.AuditIssuer(r.Issuer)
 	}
 	return target, detail
 }

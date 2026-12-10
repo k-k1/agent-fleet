@@ -255,7 +255,7 @@ func (a api) added(ctx context.Context, w http.ResponseWriter, ident store.Ident
 		return
 	}
 	var got agentAddAnswer
-	complete := ans.Complete && json.Unmarshal(ans.Body, &got) == nil
+	complete := ans.Complete && json.Unmarshal(ans.Body, &got) == nil && storedAs(got.Server, s)
 	if !complete {
 		log.Printf("mcp catalog: the add of %s was stored, but its answer could not be read (%d bytes)", s.Name, len(ans.Body))
 		got = agentAddAnswer{}
@@ -269,7 +269,7 @@ func (a api) added(ctx context.Context, w http.ResponseWriter, ident store.Ident
 		}
 		out.Egress = append(out.Egress, ep)
 	}
-	detail := "version=" + s.Version + " index=" + strconv.Itoa(rem.Index) + " badge=" + string(b.Badge) + " issuer=" + storedIssuer(got.Server)
+	detail := "version=" + s.Version + " index=" + strconv.Itoa(rem.Index) + " badge=" + string(b.Badge) + " " + storedIssuer(got.Server)
 	if judged {
 		detail += " verdictAt=" + ref.VerdictAt
 		if v.ReadAt != nil {
@@ -287,6 +287,23 @@ func (a api) added(ctx context.Context, w http.ResponseWriter, ident store.Ident
 		log.Printf("mcp catalog: audit of the add of %s: %v", s.Name, err)
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// storedAs reports whether the Agent's answer names the definition it stored for s: an id, and
+// the catalog reference to this name and version. A body that parses but lacks them ({}, null,
+// a server without its reference) is not a whole answer.
+func storedAs(server json.RawMessage, s mcpcatalog.RegistryServer) bool {
+	var d struct {
+		ID         string `json:"id"`
+		CatalogRef *struct {
+			Name    string `json:"name"`
+			Version string `json:"version"`
+		} `json:"catalogRef"`
+	}
+	if json.Unmarshal(server, &d) != nil || strings.TrimSpace(d.ID) == "" || d.CatalogRef == nil {
+		return false
+	}
+	return d.CatalogRef.Name == s.Name && d.CatalogRef.Version == s.Version
 }
 
 // readVersion reads the exact version from the Registry: missing is refused, an unreadable
@@ -401,8 +418,9 @@ func dedupHosts(hosts []string) []string {
 	return out
 }
 
-// storedIssuer is what the stored definition's reference recorded: its issuer, "none" for a
-// server without OAuth, or "?" when the answer does not say.
+// storedIssuer is what the stored definition's reference recorded, as the audit row holds it: the
+// issuer's host and hash (mcpcatalog.AuditIssuer), "issuer=none" for a server without OAuth, or
+// "issuer=?" when the answer does not say.
 func storedIssuer(server json.RawMessage) string {
 	var s struct {
 		CatalogRef *struct {
@@ -411,12 +429,12 @@ func storedIssuer(server json.RawMessage) string {
 		} `json:"catalogRef"`
 	}
 	if json.Unmarshal(server, &s) != nil || s.CatalogRef == nil {
-		return "?"
+		return "issuer=?"
 	}
 	if s.CatalogRef.NoOAuth {
-		return "none"
+		return "issuer=none"
 	}
-	return s.CatalogRef.Issuer
+	return mcpcatalog.AuditIssuer(s.CatalogRef.Issuer)
 }
 
 // verdictWire is the verdict re-read's answer: the remote as the search shows it, with the

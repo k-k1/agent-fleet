@@ -2,6 +2,8 @@ package mcpcatalogsrv
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -30,7 +32,7 @@ func addBody(name string, index int, headers map[string]string) string {
 	return string(b)
 }
 
-const agentAdded = `{"server":{"id":"mcp-1","name":"added","catalogRef":{"issuer":"https://mcp.notion.com"}},` +
+const agentAdded = `{"server":{"id":"mcp-1","name":"added","catalogRef":{"name":"notion.com/mcp","version":"1.0.0","issuer":"https://mcp.notion.com/t/0123"}},` +
 	`"probe":{"ok":true,"oauthCheck":"issuer"},"egressHosts":["MCP.notion.com","mcp.notion.com","auth.notion.com"]}`
 
 func agentAnswers(status int, body string) func([]byte) (int, string) {
@@ -90,7 +92,11 @@ func TestAddSendsTheRegistrysRemote(t *testing.T) {
 			detail = l.Detail
 		}
 	}
-	for _, piece := range []string{"version=1.0.0", "index=0", "badge=official", "issuer=https://mcp.notion.com",
+	sum := sha256.Sum256([]byte("https://mcp.notion.com/t/0123"))
+	if strings.Contains(detail, "/t/0123") {
+		t.Errorf("audit detail %q holds the issuer's path", detail)
+	}
+	for _, piece := range []string{"version=1.0.0", "index=0", "badge=official", "issuer=mcp.notion.com issuerSHA256=" + hex.EncodeToString(sum[:]),
 		"verdictAt=2026-12-08T10:37:36Z", "readAt=2026-12-07T03:00:00Z"} {
 		if !strings.Contains(detail, piece) {
 			t.Errorf("audit detail %q lacks %q", detail, piece)
@@ -331,6 +337,14 @@ func TestAddAuditsAStoredDefinitionWhateverTheAnswer(t *testing.T) {
 		"client gone":     func(cp *fakeCP) { cp.answerCtx = gone },
 		"answer cut":      func(cp *fakeCP) { cp.cut = true },
 		"answer not JSON": func(cp *fakeCP) { cp.agent = agentAnswers(http.StatusOK, `{"server":`) },
+		"empty object":    func(cp *fakeCP) { cp.agent = agentAnswers(http.StatusOK, `{}`) },
+		"null":            func(cp *fakeCP) { cp.agent = agentAnswers(http.StatusOK, `null`) },
+		"server without its reference": func(cp *fakeCP) {
+			cp.agent = agentAnswers(http.StatusOK, `{"server":{"id":"mcp-1"},"egressHosts":["mcp.notion.com"]}`)
+		},
+		"another server's reference": func(cp *fakeCP) {
+			cp.agent = agentAnswers(http.StatusOK, `{"server":{"id":"mcp-1","catalogRef":{"name":"other/x","version":"1.0.0"}}}`)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cp := newFakeCP(t)

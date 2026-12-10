@@ -301,8 +301,10 @@ func TestMCPCatalogProposeEgress(t *testing.T) {
 // The issuer confirmation is audited from the Agent's answer: the definition and the issuer it
 // recorded, and nothing out of shape.
 func TestCatalogIssuerConfirmedAudit(t *testing.T) {
+	sum := sha256.Sum256([]byte("https://AS.example.com/tenant/0f3a9c2e"))
 	cases := []struct{ body, target, detail string }{
-		{`{"id":"mcp-0123456789abcdef","catalogRef":{"issuer":"https://as.example.com/t"}}`, "mcp-0123456789abcdef", "issuer=https://as.example.com/t"},
+		{`{"id":"mcp-0123456789abcdef","catalogRef":{"issuer":"https://AS.example.com/tenant/0f3a9c2e"}}`, "mcp-0123456789abcdef",
+			"issuer=as.example.com issuerSHA256=" + hex.EncodeToString(sum[:])},
 		{`{"id":"../etc","catalogRef":{"issuer":"https://as.example.com x"}}`, "", "issuer=unknown"},
 		{`{"id":"mcp-0123456789abcdef","catalogRef":{"issuer":"http://as.example.com"}}`, "mcp-0123456789abcdef", "issuer=unknown"},
 		{`not json`, "", "unknown"},
@@ -311,5 +313,46 @@ func TestCatalogIssuerConfirmedAudit(t *testing.T) {
 		if target, detail := catalogIssuerConfirmed([]byte(c.body)); target != c.target || detail != c.detail {
 			t.Errorf("%s = %q %q, want %q %q", c.body, target, detail, c.target, c.detail)
 		}
+	}
+}
+
+// The add applies the tenant's sign-in method and network rules again before it signs: the add
+// resolved the member before its Registry read, and an admin may have tightened them since.
+func TestMCPCatalogAddAppliesTheTenantRules(t *testing.T) {
+	f := newAccessFixture(t)
+	c := cpMCPCatalog{memberAuth{f.mgr}}
+	reached := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reached++
+		w.WriteHeader(http.StatusConflict)
+	}))
+	defer srv.Close()
+	ms, err := f.st.ListMemberships(context.Background(), f.member.ID)
+	if err != nil || len(ms) != 1 {
+		t.Fatalf("memberships %v %v", ms, err)
+	}
+	res := &resolved{rt: stubRuntime{endpoint: srv.URL, token: "tok", state: "running"},
+		ws: store.Workspace{ID: "ws1", MembershipID: ms[0].MembershipID}, ident: f.member, mv: ms[0]}
+	judge := func(context.Context) ([]byte, bool) { return []byte(`{}`), true }
+	add := func(provider, ip string) (string, string) {
+		r := f.req(http.MethodPost, "/api/mcp-catalog/add", "", "member@example.com", "", provider, ip)
+		w := httptest.NewRecorder()
+		c.agentCatalogAdd(w, r.Context(), context.Background(), res, judge, func(context.Context, mcpcatalogsrv.AgentAnswer) {})
+		return accessErrCode(w), w.Body.String()
+	}
+	if code, body := add("entra", inOffice); code != "" || reached != 1 {
+		t.Fatalf("allowed member: %q %s, reached %d", code, body, reached)
+	}
+	if code, _ := add("entra", elsewhere); code != "ip_not_allowed" || reached != 1 {
+		t.Errorf("outside the network: %q, reached %d", code, reached)
+	}
+	if code, _ := add("google", inOffice); code != "provider_required" || reached != 1 {
+		t.Errorf("another sign-in method: %q, reached %d", code, reached)
+	}
+
+	// A workspace that cannot be reached is answered without its internal address.
+	srv.Close()
+	if code, body := add("entra", inOffice); code != "agent_unreachable" || strings.Contains(body, "127.0.0.1") {
+		t.Errorf("unreachable = %q %s", code, body)
 	}
 }
