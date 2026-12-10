@@ -4,10 +4,11 @@ English | [日本語](0150-mcp-catalog.ja.md)
 
 - Status: **accepted** (proposed 2026-12-05; revised 2026-12-08 once mcporigin was live, and
   2026-12-09 to show mcporigin's verdict instead of re-deriving it and to let each tenant take in the
-  shortlist). Phases 1-3 are built (2026-12-10; see Notes); phases 4 and 5 remain in #6081. The registry facts were read on 2026-12-05 from the MCP Registry documentation and its
+  shortlist). Phase 1 is mcporigin's; phases 2 and 3 are built in af (#6090, #6092, #6104, #6105,
+  #6106, #6115; see Notes); phases 4 and 5 remain in #6081. The registry facts were read on 2026-12-05 from the MCP Registry documentation and its
   repository; the server facts were measured the same day with unauthenticated requests from a
   workspace. The figures from mcporigin are from its publication of 2026-12-08 (see Notes).
-- Follow-ups: #6081 (phases 4-5)
+- Follow-ups: #6081 (phases 4-5), #6117
 - Related: [0031](0031-mcp-registry.md) (af's own server registry and tenant distribution, which this
   catalog writes into) / [0119](0119-mcp-client-oauth.md) (OAuth for registered servers; its probe
   reports the authorization server whose host af checks) / [0146](0146-google-workspace-mcp.md) (the

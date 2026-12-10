@@ -20,6 +20,7 @@ A targeted `30-ingress` deployment replaces the Control Plane service and change
 | `CustodianKmsKey` / `CustodianKmsKeyArn` | `10-data` / `30-ingress` | Protect the secrets the Control Plane stores with a KMS key |
 | `WorkspaceDekRandom` | `30-ingress` | Give each home a key of its own (KMS only) |
 | `McpEnabled` / `McpOAuth` | `30-ingress` | Serve `/mcp` and let outside clients sign in with OAuth |
+| `McpCatalog` | `30-ingress` | Turn the MCP catalog off (`off`; on by default), set on the update itself with `update.sh --mcp-catalog off` ([The MCP catalog](../secure/mcp.md#the-mcp-catalog)) |
 | `ProvidedRoutes` | `30-ingress` | Let members use Bedrock the deployment pays for, within budgets (acceptance only) |
 | Timers, GitHub sign-in, outside engines | `30-ingress` | The Control Plane's timers, extra settings for GitHub sign-in, engines on your LAN or in another deployment |
 | `WafRateLimitPer5Min` / `WafIpReputation` | `30-ingress` | Put AWS WAF in front of the ALB |

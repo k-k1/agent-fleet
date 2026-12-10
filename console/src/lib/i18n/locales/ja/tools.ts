@@ -1646,6 +1646,7 @@ export const tools = {
   "mcp.catalog_note_pending": "Registry と mcporigin で確認中です。",
   "mcp.catalog_note_untracked": "確認していません。追加した記録がないか、確認の枠が上限に達しています。",
   "mcp.catalog_note_other_registry": "いまカタログが読んでいるのとは別のレジストリから追加したため、確認していません。",
+  "mcp.catalog_no_oauth_note": "サインインなしで追加しました。サーバーがサインインを求めるようになったら、ここからサインインしてください。先に新しいサインイン先が表示され、確認してから進みます。",
   "mcp.catalog_issuer_title": "新しいサインイン先を確認",
   "mcp.catalog_issuer_body": "{name} のサインイン先が {issuer} に変わりました。カタログから追加したときとは違う認可サーバーです。信頼できる場合だけサインインしてください。",
   "mcp.catalog_issuer_was_none": "追加したときは、サインインが不要なサーバーでした。",

@@ -38,7 +38,7 @@ usage: VERSION=<v> update.sh --profile <p> --region <r>
                              [--stack <af-ecs-ingress>] [--template <cfn/30-ingress.yaml>]
                              [--push] [--images-tar <B.tar.gz>] [--registry <prefix>]
                              [--comfy-digest <sha256:…>] [--pool-stack <name>]
-                             [--force] [--dry-run]
+                             [--mcp-catalog on|off] [--force] [--dry-run]
   --profile     aws cli profile (required)
   --region      region of the deployment (required)
   --stack       ingress stack name (default af-ecs-ingress) — the one with ImageTag
@@ -52,6 +52,8 @@ usage: VERSION=<v> update.sh --profile <p> --region <r>
                 ComfyUI image is copied
   --pool-stack  the 40-ec2-pool stack (ecs-ec2 only), when it cannot be found from the launch
                 template's export; it is checked to own that launch template
+  --mcp-catalog set 30-ingress McpCatalog in this deploy; later updates keep it. off stops the
+                CP's MCP catalog and its reads of the Registry and mcporigin (ADR 0150)
   --force       force a new CP deployment even when CloudFormation reports a change
   --dry-run     print what would happen; touch nothing
 EOF
@@ -59,7 +61,7 @@ EOF
 
 VERSION="${VERSION:?set VERSION=<tag> (the ImageTag both images are pushed under)}"
 PROFILE=""; REGION=""; STACK="af-ecs-ingress"; TEMPLATE=""
-PUSH=0; IMAGES_TAR=""; LOCAL_REGISTRY=""; FORCE=0; DRY=0; COMFY_DIGEST=""; POOL_STACK_ARG=""
+PUSH=0; IMAGES_TAR=""; LOCAL_REGISTRY=""; FORCE=0; DRY=0; COMFY_DIGEST=""; POOL_STACK_ARG=""; MCP_CATALOG=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --profile)    PROFILE="${2:?--profile needs a value}"; shift ;;
@@ -71,6 +73,7 @@ while [ $# -gt 0 ]; do
     --registry)   LOCAL_REGISTRY="${2:?--registry needs a value}"; shift ;;
     --comfy-digest) COMFY_DIGEST="${2:?--comfy-digest needs a sha256:<64 hex> value}"; shift ;;
     --pool-stack) POOL_STACK_ARG="${2:?--pool-stack needs a value}"; shift ;;
+    --mcp-catalog) MCP_CATALOG="${2:?--mcp-catalog needs on or off}"; shift ;;
     --force)      FORCE=1 ;;
     --dry-run)    DRY=1 ;;
     -h|--help)    usage; exit 0 ;;
@@ -79,6 +82,13 @@ while [ $# -gt 0 ]; do
   shift
 done
 if [ -z "$PROFILE" ] || [ -z "$REGION" ]; then usage; exit 2; fi
+case "$MCP_CATALOG" in
+  ""|on|off) ;;
+  *) echo "--mcp-catalog wants on or off (got '$MCP_CATALOG')" >&2; exit 2 ;;
+esac
+# Set in the same deploy as the new image, so an opt-out never sees a CP with the catalog on.
+CATALOG_OVR=()
+[ -z "$MCP_CATALOG" ] || CATALOG_OVR=("McpCatalog=$MCP_CATALOG")
 if [ -n "$COMFY_DIGEST" ] && ! [[ "$COMFY_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
   echo "--comfy-digest wants sha256:<64 lowercase hex characters> (got '$COMFY_DIGEST')" >&2
   exit 2
@@ -785,7 +795,7 @@ fi
 echo "==> cloudformation deploy $STACK (ImageTag=$VERSION)"
 deploy_out=""
 if [ "$DRY" = 1 ]; then
-  echo "DRY: aws cloudformation deploy --stack-name $STACK --template-file $TEMPLATE --capabilities CAPABILITY_NAMED_IAM --parameter-overrides ImageTag=$VERSION${EFS_BACKUP_MARKER:+ EfsBackup=$EFS_BACKUP_MARKER}${WS_OVR[*]:+ ${WS_OVR[*]}}${EGRESS_OVR[*]:+ ${EGRESS_OVR[*]}}${ARCHIVE_OVR[*]:+ ${ARCHIVE_OVR[*]}}"
+  echo "DRY: aws cloudformation deploy --stack-name $STACK --template-file $TEMPLATE --capabilities CAPABILITY_NAMED_IAM --parameter-overrides ImageTag=$VERSION${EFS_BACKUP_MARKER:+ EfsBackup=$EFS_BACKUP_MARKER}${WS_OVR[*]:+ ${WS_OVR[*]}}${EGRESS_OVR[*]:+ ${EGRESS_OVR[*]}}${ARCHIVE_OVR[*]:+ ${ARCHIVE_OVR[*]}}${CATALOG_OVR[*]:+ ${CATALOG_OVR[*]}}"
 else
   set +e
   # Always go through af_cfn_deploy (env.sh): it switches to S3 once a template passes 51,200
@@ -796,7 +806,7 @@ else
     --capabilities CAPABILITY_NAMED_IAM \
     --parameter-overrides "ImageTag=$VERSION" ${EFS_BACKUP_MARKER:+"EfsBackup=$EFS_BACKUP_MARKER"} \
       ${WS_OVR[@]+"${WS_OVR[@]}"} ${EGRESS_OVR[@]+"${EGRESS_OVR[@]}"} \
-      ${ARCHIVE_OVR[@]+"${ARCHIVE_OVR[@]}"} \
+      ${ARCHIVE_OVR[@]+"${ARCHIVE_OVR[@]}"} ${CATALOG_OVR[@]+"${CATALOG_OVR[@]}"} \
     --no-fail-on-empty-changeset 2>&1)"
   rc=$?
   set -e

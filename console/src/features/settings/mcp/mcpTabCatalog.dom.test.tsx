@@ -78,7 +78,6 @@ async function mount() {
   await act(async () => root.render(<McpTab />));
   await settle();
 }
-const button = (label: string) => Array.from(host.querySelectorAll("button")).find((b) => (b.textContent || "").trim() === label);
 const toggle = () => Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.includes("Add from the MCP catalog"));
 const statusCalls = () => calls.filter((c) => c === "POST api/mcp-catalog/status").length;
 const reloadList = async () => {
@@ -133,7 +132,24 @@ describe("the catalog on the MCP tab", () => {
     expect(statusCalls()).toBe(3);
   });
 
-  it("lets a definition added without OAuth that now asks for it reach the issuer confirmation, then reads the list again", async () => {
+  it("sends the release again on the next read when it failed, and stops once it went through", async () => {
+    info = { enabled: true, policy: "official", policyIsDefault: true };
+    servers = [fromCatalog];
+    await mount();
+    expect(statusCalls()).toBe(1);
+    let answers = [{ error: { code: "http_502", status: 502 } }, { refs: [] }];
+    routes["POST api/mcp-catalog/status"] = () => answers.shift();
+    servers = [plain];
+    await reloadList();
+    expect(statusCalls()).toBe(2);
+    await reloadList();
+    expect(statusCalls()).toBe(3);
+    answers = [];
+    await reloadList();
+    expect(statusCalls()).toBe(3);
+  });
+
+  it("lets a definition added without OAuth sign in from its row: the issuer is confirmed first, then the list is read again", async () => {
     info = { enabled: true, policy: "official", policyIsDefault: true };
     const noOAuth = { ...fromCatalog, catalogRef: { ...ref, noOAuth: true } };
     servers = [noOAuth];
@@ -155,11 +171,10 @@ describe("the catalog on the MCP tab", () => {
       return servers[0];
     };
     await mount();
-    expect(button("Sign in")).toBeUndefined();
-    await act(async () => button("Test connection")!.click());
+    // Straight from the row, without running the stored test.
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="mcp-catalog-signin"] button')!.click());
     await settle();
-    await act(async () => button("Sign in")!.click());
-    await settle();
+    expect(calls).not.toContain("POST api/mcp-servers/test");
     expect(confirms).toHaveLength(1);
     expect(calls).toContain("POST api/mcp-servers/catalog-issuer");
     expect(starts).toBe(2);
@@ -167,5 +182,13 @@ describe("the catalog on the MCP tab", () => {
     expect(calls.filter((c) => c === "GET api/mcp-servers")).toHaveLength(2);
     // The list now has the definition as OAuth: its row shows it.
     expect(host.querySelector(".ssm-meta")!.textContent).toContain("OAuth");
+    expect(host.querySelector('[data-testid="mcp-catalog-signin"]')).toBeNull();
+  });
+
+  it("offers the row's sign-in only on a catalog definition added without OAuth", async () => {
+    info = { enabled: true, policy: "official", policyIsDefault: true };
+    servers = [plain, { ...fromCatalog, auth: "oauth" }];
+    await mount();
+    expect(host.querySelector('[data-testid="mcp-catalog-signin"]')).toBeNull();
   });
 });

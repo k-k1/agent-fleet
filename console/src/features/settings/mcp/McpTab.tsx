@@ -186,17 +186,22 @@ export function McpTab() {
   // what releases the claims of the last one deleted. A member who never had one is never asked.
   const [catalogStatus, setCatalogStatus] = useState<Record<string, CatalogRefStatus>>({});
   const catalogOn = catalogInfo !== null && catalogInfo !== "off";
+  // hadChecked: claims may still stand. It is cleared only by a request that found none and was
+  // answered, and is the newest one, so a failed release is sent again on the next read.
   const hadChecked = useRef(false);
+  const statusSeq = useRef(0);
   useEffect(() => {
     if (!catalogOn || !reg) return;
     const some = checkedCatalogServers(reg.servers).length > 0;
     if (!some && !hadChecked.current) return;
-    hadChecked.current = some;
+    if (some) hadChecked.current = true;
+    const seq = ++statusSeq.current;
     let live = true;
     void getCatalogStatus()
       .then((r) => {
-        if (!live || !isOk(r) || !Array.isArray(r.refs)) return;
-        setCatalogStatus(Object.fromEntries(r.refs.map((x) => [x.id, x])));
+        if (!isOk(r) || !Array.isArray(r.refs)) return;
+        if (!some && seq === statusSeq.current) hadChecked.current = false;
+        if (live) setCatalogStatus(Object.fromEntries(r.refs.map((x) => [x.id, x])));
       })
       .catch(() => {});
     return () => {

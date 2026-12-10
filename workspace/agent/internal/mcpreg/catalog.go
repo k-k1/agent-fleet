@@ -95,6 +95,10 @@ func (e *CatalogError) Error() string { return e.Code + ": " + e.Message }
 // catalogProbe is Probe under the catalog's network rules (catalog_net.go), replaceable by tests.
 var catalogProbe = func(ctx context.Context, d ServerDef) ProbeResult { return Probe(withCatalogNet(ctx), d) }
 
+// ProbeCatalog tests d under the catalog's network rules, as the add does: the test of a stored
+// definition added from the catalog must not reach what its add could not.
+func ProbeCatalog(ctx context.Context, d ServerDef) ProbeResult { return catalogProbe(ctx, d) }
+
 // CreateFromCatalog runs the connection test on req.Def and stores it with its catalog
 // reference when the test settles the server's OAuth and its issuer is on the host mcporigin
 // observed. Any other outcome stores nothing.

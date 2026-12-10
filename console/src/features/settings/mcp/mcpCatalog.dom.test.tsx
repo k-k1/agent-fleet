@@ -208,6 +208,21 @@ describe("the catalog search", () => {
     expect(entryEl("com.insightfulpipe/notion")!.textContent).not.toContain("Official only");
   });
 
+  it("links mcporigin over https at its own origin only", async () => {
+    for (const bad of ["https://mcporigin.dev:8443/server/", "blob:https://mcporigin.dev/0f0e", "http://mcporigin.dev/server/", "https://mcporigin.dev.evil.example/server/"]) {
+      search.entries[0].remotes[0].originUrl = bad;
+      try {
+        await searchFor();
+        expect(entryEl("com.notion/mcp")!.querySelector("a"), bad).toBeNull();
+      } finally {
+        search.entries[0].remotes[0].originUrl = judged.originUrl;
+        act(() => root?.unmount());
+        host?.remove();
+        root = host = null;
+      }
+    }
+  });
+
   it("shows the publisher's website as text, and links mcporigin's own origin only", async () => {
     search.entries[0].websiteUrl = "https://notion.example/home";
     search.entries[0].remotes[0].originUrl = "https://mcporigin.dev:8443/server/?name=x";

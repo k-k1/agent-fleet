@@ -101,7 +101,8 @@ The entry says "**From the catalog**" with the name and version, and its badge n
 If a server added from the catalog now signs in at another authorization server than when it was added, "**Sign in**" stops before your browser is sent anywhere. A dialog shows the new server and mcporigin's current verdict. Select "**Trust it and sign in**" only if you trust it; otherwise cancel, and nothing is recorded.
 
 - The verdict is shown only while the catalog still lists the remote the server was added from. The dialog also says whether mcporigin saw the server sign in at the new host or at another one.
-- A server that needed no sign-in when it was added has no "**Sign in**" button. When it starts asking for one, select "**Test connection**", then "**Sign in**" in the result, and the same dialog appears. Once you confirm, the entry becomes an OAuth server.
+- A server that needed no sign-in when it was added shows a note with a "**Sign in**" button. When the server starts asking for a sign-in, select it, and the same dialog appears. Once you confirm, the entry becomes an OAuth server.
+- "**Test connection**" on a server added from the catalog tests it the way the add did. When it sends header values, the server's own messages are not shown, only what kind of failure it was.
 
 ## Check it with a connection test
 

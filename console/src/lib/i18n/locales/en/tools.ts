@@ -1646,6 +1646,7 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "mcp.catalog_note_pending": "Being checked with the Registry and mcporigin.",
   "mcp.catalog_note_untracked": "Not checked: no add of it is on record for you, or the check's budget is used up.",
   "mcp.catalog_note_other_registry": "Added from another registry than the catalog reads now, so it is not checked.",
+  "mcp.catalog_no_oauth_note": "Added without a sign-in. If the server now asks for one, sign in here: its new sign-in server is shown for you to confirm first.",
   "mcp.catalog_issuer_title": "Confirm the new sign-in server",
   "mcp.catalog_issuer_body": "{name} now signs in at {issuer}, another authorization server than when it was added from the catalog. Sign in only if you trust it.",
   "mcp.catalog_issuer_was_none": "When it was added, it needed no sign-in.",

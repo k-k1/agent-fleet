@@ -131,7 +131,8 @@ export function BadgeView({
 export const safeOrigin = (u: string): boolean => {
   try {
     const url = new URL(u);
-    return url.origin === "https://mcporigin.dev";
+    // Both: a blob: URL reports the https origin it embeds.
+    return url.protocol === "https:" && url.origin === "https://mcporigin.dev";
   } catch {
     return false;
   }

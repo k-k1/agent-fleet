@@ -1020,6 +1020,24 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 
 Parameters not named in `--parameter-overrides` keep the stack's previous value, so nothing
 else moves. Unknown or new parameters on `update.sh`'s own run get the template default (off).
+
+### `McpCatalog`
+
+| Parameter | Values | CP variable it sets |
+|---|---|---|
+| `McpCatalog` | `on` (default), `off` | `off`: `AF_MCP_CATALOG=off`. `on` emits nothing, and the CP's catalog is on by default |
+
+The CP's MCP catalog (ADR 0150) reads `registry.modelcontextprotocol.io` and `mcporigin.dev` over
+HTTPS. A deployment whose CP may not reach them turns it off in the update that brings the
+version, so no CP with the catalog on ever runs:
+
+```
+VERSION=<v> ./update.sh --profile <p> --region <r> --mcp-catalog off
+```
+
+`--mcp-catalog` adds `McpCatalog=<value>` to the same `30-ingress` deploy as `ImageTag`; later
+`update.sh` runs leave it out, so the stack keeps it. Operator view:
+`guide/operate/secure/mcp.md#the-mcp-catalog`.
 Template-size note: the template may exceed the 51,200-byte inline limit (it then goes
 through S3, see the README); `deploy/local/cfn-cp-settings-env-test.py` fails above 64 KiB.
 Keep prose here rather than in the template all the same. Write new

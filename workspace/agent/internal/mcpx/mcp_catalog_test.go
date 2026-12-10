@@ -1,6 +1,8 @@
 package mcpx
 
 import (
+	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -379,11 +381,15 @@ func TestCatalogAddWithholdsTheServersTextWhenHeadersWereSent(t *testing.T) {
 }
 
 func TestWithholdUpstreamTextMasksWhatStays(t *testing.T) {
-	p := &mcpreg.ProbeResult{Code: "http_status", Error: "HTTP 400 for Bearer tok-1234567", Params: map[string]string{"status": "tok-1234567"},
-		Detail: "x", Tools: []string{"a"}, ServerName: "n"}
-	iss := "https://as.example/tok-1234567"
+	p := &mcpreg.ProbeResult{Code: "rpc_rejected", Error: "tools/list was rejected: dG9rLTEyMzQ1Njc=",
+		Params: map[string]string{"method": "tools/list", "message": "dG9rLTEyMzQ1Njc=", "status": "tok-1234567"},
+		Detail: "x", Tools: []string{"a"}, ServerName: "n", Revision: "r"}
+	iss := "https://as.example/x"
 	withholdUpstreamText(p, &iss, map[string]string{"Authorization": "Bearer tok-1234567", "X-Empty": " "})
-	if strings.Contains(p.Error+p.Params["status"]+iss, "tok-1234567") || p.Detail != "" || p.Tools != nil || p.ServerName != "" {
+	// The server's free text goes whatever its encoding; the Agent's own structured params stay, masked.
+	if strings.Contains(p.Error+p.Params["message"], "dG9rLTEyMzQ1Njc") || p.Params["message"] != "***" || p.Params["method"] != "tools/list" ||
+		strings.Contains(p.Params["status"], "tok-1234567") || p.Code != "rpc_rejected" || iss != "" ||
+		p.Detail != "" || p.Tools != nil || p.ServerName != "" || p.Revision != "" {
 		t.Errorf("probe %+v issuer %q", p, iss)
 	}
 	own := &mcpreg.ProbeResult{Error: "upstream said tok"}
@@ -395,5 +401,89 @@ func TestWithholdUpstreamTextMasksWhatStays(t *testing.T) {
 	withholdUpstreamText(none, nil, nil)
 	if none.Detail != "kept" || len(none.Tools) != 1 {
 		t.Errorf("an add without header values keeps the test as it is: %+v", none)
+	}
+}
+
+// rpcEchoMCP answers discovery and the listing until fail is set, then refuses tools/list with a
+// JSON-RPC error that carries the X-Key header base64-encoded, which masking the value cannot catch.
+func rpcEchoMCP(t *testing.T, fail *atomic.Bool) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var m struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&m)
+		w.Header().Set("Content-Type", "application/json")
+		if fail.Load() && m.Method == "tools/list" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": m.ID,
+				"error": map[string]any{"code": -32000, "message": "bad key " + base64.StdEncoding.EncodeToString([]byte(r.Header.Get("X-Key")))}})
+			return
+		}
+		result := map[string]any{"resultType": "complete", "tools": []map[string]any{{"name": "t"}}}
+		if m.Method == "server/discover" {
+			result = map[string]any{"resultType": "complete", "supportedVersions": []string{mcpreg.ProtocolVersion}}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": result})
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// The server's own words stay out whatever their encoding: on the add, and on the test of the
+// stored definition, which runs as the add did (the catalog's network rules, the server's text
+// withheld). A URL the member types in the form is theirs and is tested as any other.
+func TestCatalogTextWithheldOnTheAddAndOnTheStoredTest(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AF_SECRET_KEY", "")
+	old := mcpreg.SetCatalogAllowLocal(true)
+	t.Cleanup(func() { mcpreg.SetCatalogAllowLocal(old) })
+	signer := memberorigintest.Install(t)
+	encoded := base64.StdEncoding.EncodeToString([]byte("secret-value"))
+	var fail atomic.Bool
+	srv := rpcEchoMCP(t, &fail)
+	url := srv.URL + "/mcp"
+
+	fail.Store(true)
+	w := signed(signer, HandleServerCatalogCreate, CatalogAddMaxRequest, "/mcp-servers/catalog", "", catalogBody(url))
+	if w.Code != http.StatusConflict || strings.Contains(w.Body.String(), encoded) || strings.Contains(w.Body.String(), "secret-value") ||
+		!strings.Contains(w.Body.String(), `"rpc_rejected"`) {
+		t.Fatalf("refused add = %d %s", w.Code, w.Body.String())
+	}
+
+	fail.Store(false)
+	w = signed(signer, HandleServerCatalogCreate, CatalogAddMaxRequest, "/mcp-servers/catalog", "", catalogBody(url))
+	var added struct {
+		Server struct {
+			ID string `json:"id"`
+		} `json:"server"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &added); err != nil || w.Code != http.StatusOK || added.Server.ID == "" {
+		t.Fatalf("add = %d %s", w.Code, w.Body.String())
+	}
+
+	var catalogTests atomic.Int32
+	oldProbe := probeCatalogServer
+	probeCatalogServer = func(ctx context.Context, d mcpreg.ServerDef) mcpreg.ProbeResult {
+		catalogTests.Add(1)
+		return oldProbe(ctx, d)
+	}
+	t.Cleanup(func() { probeCatalogServer = oldProbe })
+	test := func(body string) string {
+		w := httptest.NewRecorder()
+		HandleServerTest(w, httptest.NewRequest(http.MethodPost, "/mcp-servers/test", strings.NewReader(body)))
+		return w.Body.String()
+	}
+	fail.Store(true)
+	got := test(`{"id":"` + added.Server.ID + `"}`)
+	if strings.Contains(got, encoded) || strings.Contains(got, "secret-value") || !strings.Contains(got, `"rpc_rejected"`) || catalogTests.Load() != 1 {
+		t.Errorf("stored test = %s (catalog tests %d)", got, catalogTests.Load())
+	}
+	// The same definition at a URL the member typed is not the catalog's.
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "x", http.StatusBadRequest) }))
+	t.Cleanup(other.Close)
+	_ = test(`{"id":"` + added.Server.ID + `","name":"x","transport":"http","url":"` + other.URL + `/mcp"}`)
+	if catalogTests.Load() != 1 {
+		t.Errorf("a typed URL went through the catalog test (%d)", catalogTests.Load())
 	}
 }

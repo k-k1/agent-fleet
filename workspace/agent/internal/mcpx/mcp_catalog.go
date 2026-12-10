@@ -56,12 +56,18 @@ func fitCatalogAnswer(v any, probe *mcpreg.ProbeResult) ([]byte, error) {
 // when the request carried header values (withholdUpstreamText).
 const ProbeWithheld = "upstream_withheld"
 
-// withholdUpstreamText keeps the server's own words out of the answer to an add that sent header
-// values: an upstream that repeats a request in its error body, a tool name or its OAuth metadata
-// would otherwise hand the member's key to the Control Plane's answer and to the Console. What the
-// add is decided and shown by is structured and stays (ok, code, toolCount, oauthCheck, the
-// revision); the strings that may still carry an upstream value (the params, the English fallback,
-// the selected issuer) have every sent value masked. issuer is the refusal's selected issuer.
+// structuredParams are the probe params whose values the Agent itself produces (a transport name,
+// a time budget, a JSON-RPC method it sent, an HTTP status), as opposed to the server's words
+// ("message", "error").
+var structuredParams = map[string]bool{"transport": true, "timeoutMs": true, "method": true, "status": true}
+
+// withholdUpstreamText keeps the server's own words out of an answer about a test that sent header
+// values: an upstream that repeats a request in its error body, a tool name, its protocol answer or
+// its OAuth metadata would otherwise hand the member's key to the Control Plane and the Console,
+// and masking cannot catch a value it re-encodes. So only what the Agent produced stays: ok, the
+// code, the structured params, toolCount, oauthCheck and the elapsed time. A free-text param is
+// replaced by "***", the English fallback by the Agent's own sentence, and the refusal's issuer
+// (from the server's metadata) is dropped; whatever stays still has every sent value masked.
 func withholdUpstreamText(p *mcpreg.ProbeResult, issuer *string, headers map[string]string) {
 	values := make([]string, 0, len(headers))
 	for _, v := range headers {
@@ -85,24 +91,26 @@ func withholdUpstreamText(p *mcpreg.ProbeResult, issuer *string, headers map[str
 		return s
 	}
 	if issuer != nil {
-		*issuer = mask(*issuer)
+		*issuer = ""
 	}
 	if p == nil {
 		return
 	}
-	p.ServerName, p.ServerVersion, p.Tools, p.SupportedVersions, p.Detail = "", "", nil, nil, ""
+	p.ServerName, p.ServerVersion, p.Tools, p.SupportedVersions, p.Detail, p.Revision = "", "", nil, nil, "", ""
 	p.OAuth, p.Refusal = nil, nil
-	p.Revision = mask(p.Revision)
-	if p.Code == "" {
+	switch {
+	case p.Code == "" && p.Error != "":
 		// Error was the server's or the OS's own text.
-		if p.Error != "" {
-			p.Code, p.Params = ProbeWithheld, nil
-			p.Error = "the server's own message is not shown, because the request carried header values"
-		}
-	} else {
-		p.Error = mask(p.Error)
+		p.Code, p.Params = ProbeWithheld, nil
+		p.Error = "the server's own message is not shown, because the request carried header values"
+	case p.Code != "":
+		p.Error = "the connection test failed (" + p.Code + "); the server's own message is not shown, because the request carried header values"
 		for k, v := range p.Params {
-			p.Params[k] = mask(v)
+			if structuredParams[k] {
+				p.Params[k] = mask(v)
+			} else {
+				p.Params[k] = "***"
+			}
 		}
 	}
 }

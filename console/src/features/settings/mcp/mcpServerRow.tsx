@@ -160,6 +160,16 @@ export function ServerRow({
         <p className="ps-note">{s.userSecret ? tr("mcp.tenant_user_secret_note") : tr("mcp.tenant_note")}</p>
       )}
       {grouped ? <OAuthRowDiff flow={oauth} enabled={s.enabled} /> : <OAuthPanel flow={oauth} />}
+      {/* Straight to the start the Agent guards: it stops with catalog_issuer_changed, and the member
+          confirms the new sign-in server before anything is recorded or opened. */}
+      {catalogNoOAuth && (
+        <div className="ps-note mcp-catalog-signin" data-testid="mcp-catalog-signin">
+          {tr("mcp.catalog_no_oauth_note")}{" "}
+          <button className="ghost mcp-btn" disabled={oauth.busy} onClick={() => void oauth.signIn()}>
+            {tr("mcp.oauth_probe_signin")}
+          </button>
+        </div>
+      )}
       {/* A row on its own shows its refusal inside its sign-in card (OAuthPanel); a member of a shared
           sign-in has no card of its own, so its refusal stays here. */}
       {oauth.active && grouped && <RefusalNote refusal={oauth.status?.lastRefusal} />}
