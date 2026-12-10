@@ -7,13 +7,13 @@ source_of_truth: "the Console's Settings > \"Git hosting\""
 
 English | [日本語](connect-git.ja.md)
 
-Connect GitHub or Bitbucket to clone private repositories and run `git push` without token prompts. Agents use the same connection when pushing changes.
+Connect GitHub, Bitbucket, GitLab, Gitea or Forgejo to clone private repositories and run `git push` without token prompts. Agents use the same connection when pushing changes.
 
 ## Overview
 
 | User action | Agent action |
 |---|---|
-| Connect GitHub or Bitbucket. | Runs `git clone`, `git fetch`, and `git push` without prompting for a token. |
+| Connect GitHub, Bitbucket, GitLab, Gitea or Forgejo. | Runs `git clone`, `git fetch`, and `git push` without prompting for a token. |
 | Set the commit name and email. | Creates commits using the configured name and email. |
 
 - The same connection authenticates `gh` (and `bkt` for Bitbucket Cloud) inside sessions. See [Use the GitHub CLI](../integrations/github-cli.md) and [Use the Bitbucket CLI](../integrations/bitbucket-cli.md).
@@ -67,6 +67,38 @@ To authenticate without OAuth, select **Connect with an app token** and enter yo
 - For `af-watch-hook` (webhook watches), also grant `read:webhook:bitbucket` and `write:webhook:bitbucket` to register hooks, and `delete:webhook:bitbucket` to delete them. Without the delete scope, `rm` leaves the webhook registered on Bitbucket.
 - OAuth completion succeeds only in the Console session of the member who started it. If the browser is signed in as another user or the Console session has expired, credentials are not saved.
 
+## Connect GitLab, Gitea or Forgejo
+
+gitlab.com, a self-managed GitLab, and Gitea or Forgejo servers connect with a personal access token. Each server you connect gets its own card, and the repository picker gets a tab for it.
+
+1. On the **GitLab / Gitea / Forgejo** card, choose **GitLab** or **Gitea / Forgejo**.
+2. Enter the server URL. GitLab comes with `https://gitlab.com` filled in. A URL can include a path when the server is served under one, such as `https://example.com/git`.
+3. Paste a personal access token and click **Connect**. **Open the token page** opens the server's token page; on GitLab the scopes are already selected.
+
+| Server | Required token permissions |
+|---|---|
+| GitLab | `read_api`, `read_repository`, `write_repository` |
+| Gitea / Forgejo | `read:user`, `write:repository` |
+
+- The token is checked against the server before it is saved. The account name and email come from the server and are used as the default commit identity.
+- Only `https://` URLs are accepted. Git over SSH is not set up by this connection.
+- One connection per host and port. Two servers on the same host need different ports.
+
+### A server with its own certificate
+
+When the workspace does not trust the server's certificate (self-signed, or issued by a private CA), clicking **Connect** shows the certificate chain instead of connecting.
+
+1. Compare the SHA-256 fingerprint of the certificate in bold with the one your server's administrator gives you.
+2. If they match, click **Trust this certificate and connect**.
+
+- The certificate is trusted for that server only. Its fingerprint stays on the server's card.
+- Verification stays on. A certificate issued for another host name, or one that has expired, is refused even when trusted, with the reason shown.
+- To trust a new certificate after the server renews it, click **Disconnect** and connect again.
+
+### A server the workspace cannot reach
+
+gitlab.com is allowed by default. When your administrator restricts outbound traffic, a self-managed GitLab, Gitea or Forgejo server has to be added to the allowlist first ([Control outbound traffic](../../operate/secure/egress.md)). Until then, **Connect** fails with `Couldn't reach the server: …`.
+
 ## Choose the commit author
 
 Each connected service card includes a **Commit identity (this provider's default)** field. When left blank, commits use the connected account's name and email.
@@ -74,7 +106,7 @@ Each connected service card includes a **Commit identity (this provider's defaul
 | Setting location | Scope |
 |---|---|
 | **Change committer (override for this repo)** in the Changes pane | Applies only to that repository. |
-| **Commit identity (this provider's default)** on the service card | Applies to all repositories on that GitHub or Bitbucket provider. |
+| **Commit identity (this provider's default)** on the service card | Applies to all repositories on that service or server. |
 | **Default commit identity (all Git)** | Applies to repositories not tied to any provider (such as repositories with no remote). |
 
 - Entries higher in the table take precedence.
