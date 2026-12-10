@@ -280,4 +280,10 @@ const (
 	errCodeMCPCatalogBusy                = "mcp_catalog_busy"
 	errCodeMCPCatalogRegistryUnavailable = "mcp_catalog_registry_unavailable"
 	errCodeMCPCatalogPolicyInvalid       = "mcp_catalog_policy_invalid"
+	errCodeMCPCatalogRefused             = "mcp_catalog_refused"
+	errCodeMCPCatalogRemoteUnusable      = "mcp_catalog_remote_unusable"
+	errCodeMCPCatalogWarning             = "mcp_catalog_warning"
+	errCodeMCPCatalogPolicy              = "mcp_catalog_policy"
+	errCodeMCPCatalogHeadersInvalid      = "mcp_catalog_headers_invalid"
+	errCodeMCPCatalogOriginUnavailable   = "mcp_catalog_origin_unavailable"
 )

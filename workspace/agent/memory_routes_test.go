@@ -218,7 +218,7 @@ func TestMemberOriginRoutesAgreeWithTheControlPlane(t *testing.T) {
 		method, path, ok := strings.Cut(strings.TrimSpace(line), " ")
 		// The held-call list is the one signed read (a GET, no body).
 		isRead := method == http.MethodGet && path == "/mcp-elicitations"
-		if !ok || !isRead && (method != http.MethodPost || !(strings.HasPrefix(path, "/agents/memory/") || strings.HasPrefix(path, "/agents/memory-review/") || strings.HasPrefix(path, "/agents/memory-consolidation/") || path == "/connections/unusable/remove" || path == "/mcp-elicitations/answer")) {
+		if !ok || !isRead && (method != http.MethodPost || !(strings.HasPrefix(path, "/agents/memory/") || strings.HasPrefix(path, "/agents/memory-review/") || strings.HasPrefix(path, "/agents/memory-consolidation/") || path == "/connections/unusable/remove" || path == "/mcp-elicitations/answer" || path == "/mcp-servers/catalog-issuer")) {
 			continue
 		}
 		var reqBody io.Reader = strings.NewReader("not json")

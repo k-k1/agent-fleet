@@ -122,9 +122,15 @@ func TestCatalogCreateRoute(t *testing.T) {
 		t.Errorf("no reference = %d %s", w.Code, w.Body.String())
 	}
 
-	w = signed(signer, HandleCatalogIssuer, CatalogIssuerMaxRequest, "/mcp-servers/mcp-nope/catalog-issuer", "mcp-nope", `{"issuer":"https://as.example.com"}`)
+	w = signed(signer, HandleCatalogIssuer, CatalogIssuerMaxRequest, "/mcp-servers/catalog-issuer", "", `{"id":"mcp-nope","issuer":"https://as.example.com"}`)
 	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "mcp_not_found") {
 		t.Errorf("confirm on an unknown server = %d %s", w.Code, w.Body.String())
+	}
+	// The definition is named in the body, so a confirmation on the added one reaches its checks.
+	w = signed(signer, HandleCatalogIssuer, CatalogIssuerMaxRequest, "/mcp-servers/catalog-issuer", "",
+		`{"id":"`+ok.Server.ID+`","issuer":"not an issuer"}`)
+	if w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), "mcp_not_found") {
+		t.Errorf("confirm on the added server = %d %s", w.Code, w.Body.String())
 	}
 }
 

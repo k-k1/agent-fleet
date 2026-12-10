@@ -6,10 +6,13 @@ package main
 // (`internal/mcpcatalogsrv`) is here too.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
+	"io"
 	"net/http"
+	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalogsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
@@ -264,4 +267,83 @@ func (c cpMCPCatalog) MemberFor(w http.ResponseWriter, r *http.Request) (store.I
 
 func (c cpMCPCatalog) TenantAdminFor(w http.ResponseWriter, r *http.Request, slug string) (store.Identity, store.Tenant, bool) {
 	return c.tenantAdminFor(w, r, slug)
+}
+
+// AddToWorkspace is the MCP catalog add's call to the Agent (POST /mcp-servers/catalog), signed as
+// the member's own request: the route refuses anything else, so a session holding the Agent token
+// cannot add a catalog definition with a reference it wrote. Only the caller's own workspace, and
+// only while it runs: the connection test runs there, and is not worth starting a workspace for.
+func (c cpMCPCatalog) AddToWorkspace(w http.ResponseWriter, r *http.Request, body []byte) (int, []byte, bool) {
+	var (
+		status int
+		resp   []byte
+		ok     bool
+	)
+	c.withResolved(func(w http.ResponseWriter, r *http.Request, res *resolved) {
+		status, resp, ok = c.agentCatalogAdd(w, r, res, body)
+	})(w, r)
+	return status, resp, ok
+}
+
+// agentCatalogAdd is AddToWorkspace for the resolved workspace res.
+func (c cpMCPCatalog) agentCatalogAdd(w http.ResponseWriter, r *http.Request, res *resolved, body []byte) (status int, resp []byte, ok bool) {
+	if res.ws.MembershipID == "" || res.ws.MembershipID != res.mv.MembershipID {
+		writeAPIErr(w, &apiError{http.StatusForbidden, "forbidden", "only the workspace's own member can add a server to it"})
+		return 0, nil, false
+	}
+	ctx := r.Context()
+	if res.rt.State(ctx) != "running" {
+		writeAPIErr(w, &apiError{http.StatusConflict, "workspace_not_running",
+			"start the workspace to add the server: its connection test runs there"})
+		return 0, nil, false
+	}
+	const agentPath = "/mcp-servers/catalog"
+	mark, aerr := c.mgr.memberOriginSign(res, http.MethodPost, agentPath, "", body, time.Now())
+	if aerr != nil {
+		writeAPIErr(w, aerr)
+		return 0, nil, false
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, res.rt.Endpoint()+agentPath, bytes.NewReader(body))
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return 0, nil, false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if mark != "" {
+		req.Header.Set(memberOriginHeader, mark)
+	}
+	if tok := res.rt.Token(); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	hr, err := agentHTTPClient.Do(req)
+	if err != nil {
+		writeAPIErr(w, &apiError{http.StatusBadGateway, "agent_unreachable", err.Error()})
+		return 0, nil, false
+	}
+	defer hr.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(hr.Body, 1<<20))
+	if err != nil {
+		writeAPIErr(w, &apiError{http.StatusBadGateway, "agent_unreachable", err.Error()})
+		return 0, nil, false
+	}
+	return hr.StatusCode, b, true
+}
+
+// ProposeEgress is proposeEgressEntry for one host the catalog add's server dials. A host that is
+// not an allowlist entry, or a full queue of requests, is reported, not an error: the add itself
+// stands, and the member can still ask for it from the egress note.
+func (c cpMCPCatalog) ProposeEgress(ctx context.Context, ident store.Identity, mv store.MembershipView, host, reason string) (mcpcatalogsrv.EgressProposal, error) {
+	entry, aerr := normalizeEgressEntry(host)
+	if aerr != nil {
+		return mcpcatalogsrv.EgressProposal{Host: host, State: "invalid"}, nil
+	}
+	p, aerr := proposeEgressEntry(ctx, c.mgr.store, ident, mv, entry, reason)
+	switch {
+	case aerr == nil:
+		return mcpcatalogsrv.EgressProposal{Host: entry, State: p.state, ID: p.id}, nil
+	case aerr.code == codeEgressTooMany:
+		return mcpcatalogsrv.EgressProposal{Host: entry, State: "capped"}, nil
+	default:
+		return mcpcatalogsrv.EgressProposal{}, errors.New(aerr.code + ": " + aerr.message)
+	}
 }

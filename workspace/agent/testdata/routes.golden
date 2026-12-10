@@ -311,11 +311,11 @@ POST /mcp-elicitations/answer
 GET /mcp-servers
 POST /mcp-servers
 POST /mcp-servers/catalog
+POST /mcp-servers/catalog-issuer
 POST /mcp-servers/tenant-refresh
 POST /mcp-servers/test
 DELETE /mcp-servers/{id}
 PUT /mcp-servers/{id}
-POST /mcp-servers/{id}/catalog-issuer
 POST /mcp-servers/{id}/enabled
 DELETE /mcp-servers/{id}/oauth
 GET /mcp-servers/{id}/oauth

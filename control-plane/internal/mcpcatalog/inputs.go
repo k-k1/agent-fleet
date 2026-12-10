@@ -35,6 +35,14 @@ func (r RegistryRemote) HeaderInputs() []HeaderInput {
 	return out
 }
 
+// HeadersFit reports whether the catalog can ask for every header the remote declares: at most
+// maxRemoteHeaders, each name at most maxHeaderNameBytes. A remote whose headers do not fit is
+// not added from the catalog.
+func (r RegistryRemote) HeadersFit() bool {
+	_, ok := boundHeaders(r)
+	return ok
+}
+
 // HasVariables reports a URL template: a "{name}" in the host or path, or declared
 // variables. Such a remote has no single URL to probe, and mcporigin does not read it either.
 func (r RegistryRemote) HasVariables() bool {

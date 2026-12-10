@@ -10,6 +10,7 @@
 package mcpcatalogsrv
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -30,6 +31,14 @@ type CP interface {
 	// TenantAdminFor resolves the caller and the tenant by slug and requires an administrator
 	// of it, answering the refusal itself.
 	TenantAdminFor(w http.ResponseWriter, r *http.Request, slug string) (store.Identity, store.Tenant, bool)
+	// AddToWorkspace sends body to the Agent's POST /mcp-servers/catalog in the caller's own
+	// workspace, signed with the member-origin mark (ADR 0113), and returns the Agent's status and
+	// body. It answers a refusal itself and reports ok=false: no workspace of the caller's own, one
+	// that is not running (the connection test runs there), or an Agent that cannot be reached.
+	AddToWorkspace(w http.ResponseWriter, r *http.Request, body []byte) (status int, resp []byte, ok bool)
+	// ProposeEgress requests host on the egress allowlist as POST /api/egress/propose does: a
+	// proposed row at most, never an active one, within the same cap on open requests.
+	ProposeEgress(ctx context.Context, ident store.Identity, mv store.MembershipView, host, reason string) (EgressProposal, error)
 }
 
 // APIError carries an HTTP status and machine code, mirroring the CP's apiError as
@@ -70,7 +79,7 @@ type errorDetail struct {
 	Message string `json:"message"`
 }
 
-// maxBodyBytes caps a request body. The only body here is {"policy": …}.
+// maxBodyBytes caps a request body: {"policy": …}, or an add with its header values.
 const maxBodyBytes = 1 << 16
 
 // decodeBody reads one JSON object with no unknown fields and nothing after it. The second

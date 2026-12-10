@@ -22,6 +22,33 @@ type fakeCP struct {
 	tenant store.Tenant
 	member bool
 	admin  bool
+	// agent answers AddToWorkspace (nil: the workspace is not running); agentBodies are the
+	// bodies it was sent.
+	agent       func(body []byte) (int, string)
+	agentBodies [][]byte
+	// proposed are the hosts ProposeEgress was asked for; egressState answers them ("proposed"
+	// when empty).
+	proposed    []string
+	egressState map[string]string
+}
+
+func (f *fakeCP) AddToWorkspace(w http.ResponseWriter, _ *http.Request, body []byte) (int, []byte, bool) {
+	if f.agent == nil {
+		writeAPIErr(w, &APIError{http.StatusConflict, "workspace_not_running", "stopped"})
+		return 0, nil, false
+	}
+	f.agentBodies = append(f.agentBodies, body)
+	status, resp := f.agent(body)
+	return status, []byte(resp), true
+}
+
+func (f *fakeCP) ProposeEgress(_ context.Context, _ store.Identity, _ store.MembershipView, host, _ string) (EgressProposal, error) {
+	f.proposed = append(f.proposed, host)
+	state := f.egressState[host]
+	if state == "" {
+		state = "proposed"
+	}
+	return EgressProposal{Host: host, State: state}, nil
 }
 
 func (f *fakeCP) Store() store.Store { return f.st }
@@ -42,13 +69,48 @@ func (f *fakeCP) TenantAdminFor(w http.ResponseWriter, _ *http.Request, slug str
 	return store.Identity{ID: "admin1"}, f.tenant, true
 }
 
-// fakeCatalog answers every search with view, or err, counting the calls.
+// fakeCatalog answers every search with view, or err, counting the calls. The fresh reads answer
+// from servers (by name@version, ErrNotFound when absent; versionErr overrides) and origin (by
+// name; originErr overrides), counted apart.
 type fakeCatalog struct {
 	calls atomic.Int32
 	query string
 	view  mcpcatalog.SearchView
 	err   error
+
+	versionCalls atomic.Int32
+	lookupCalls  atomic.Int32
+	servers      map[string]mcpcatalog.RegistryServer
+	versionErr   error
+	origin       map[string]mcpcatalog.OriginLookup
+	originErr    error
 }
+
+func (c *fakeCatalog) Version(_ context.Context, name, version string) (mcpcatalog.RegistryServer, error) {
+	c.versionCalls.Add(1)
+	if c.versionErr != nil {
+		return mcpcatalog.RegistryServer{}, c.versionErr
+	}
+	s, ok := c.servers[name+"@"+version]
+	if !ok {
+		return mcpcatalog.RegistryServer{}, mcpcatalog.ErrNotFound
+	}
+	return s, nil
+}
+
+func (c *fakeCatalog) Lookup(_ context.Context, name string) (mcpcatalog.OriginInfo, mcpcatalog.OriginEntry, error) {
+	c.lookupCalls.Add(1)
+	if c.originErr != nil {
+		return mcpcatalog.OriginInfo{}, mcpcatalog.OriginEntry{}, c.originErr
+	}
+	o, ok := c.origin[name]
+	if !ok {
+		return mcpcatalog.OriginInfo{}, mcpcatalog.OriginEntry{}, mcpcatalog.ErrNotFound
+	}
+	return o.Info, o.Entry, nil
+}
+
+func (c *fakeCatalog) Registry() string { return mcpcatalog.DefaultRegistryURL }
 
 func (c *fakeCatalog) Search(_ context.Context, q string) (mcpcatalog.SearchView, error) {
 	c.calls.Add(1)

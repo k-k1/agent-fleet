@@ -22,6 +22,7 @@ package main
 // agent tool takes (mcp.go propose_allowlist_change).
 
 import (
+	"context"
 	"encoding/json"
 	"github.com/k-k1/agent-fleet/control-plane/internal/egressallow"
 	"net"
@@ -199,10 +200,45 @@ func (a egressAPI) propose(w http.ResponseWriter, r *http.Request, ident store.I
 		writeAPIErr(w, aerr)
 		return
 	}
-	rows, err := a.store.ListAllowlist(r.Context(), "", 1000)
-	if err != nil {
-		writeAPIErr(w, internalErr(err))
+	p, aerr := proposeEgressEntry(r.Context(), a.store, ident, mv, entry, b.Reason)
+	if aerr != nil {
+		writeAPIErr(w, aerr)
 		return
+	}
+	// Answering an existing row with its state (rather than filing a duplicate) lets the Console
+	// just re-check and drop its warning.
+	out := map[string]any{"entry": entry, "state": p.state}
+	if p.id != "" {
+		out["id"] = p.id
+	}
+	if p.already {
+		out["already"] = true
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// egressProposed is what proposeEgressEntry did: state active (already allowed; nothing filed)
+// or proposed (filed now, or already, with already set).
+type egressProposed struct {
+	state, id string
+	already   bool
+}
+
+// egressProposeStore is what proposeEgressEntry needs of the store.
+type egressProposeStore interface {
+	ListAllowlist(ctx context.Context, tenantID string, limit int) ([]store.AllowlistEntry, error)
+	AddAllowlist(ctx context.Context, e store.AllowlistEntry) error
+	InsertAudit(ctx context.Context, a store.AuditLog) error
+}
+
+// proposeEgressEntry files a request to allow the normalised entry, for POST /api/egress/propose
+// and the MCP catalog's add alike: a proposed row at most, never an active one, deduplicated
+// against what is already active or asked for, within maxOpenEgressProposals (429
+// egress_too_many_proposals past it). The audit row is egress.propose either way.
+func proposeEgressEntry(ctx context.Context, st egressProposeStore, ident store.Identity, mv store.MembershipView, entry, reason string) (egressProposed, *apiError) {
+	rows, err := st.ListAllowlist(ctx, "", 1000)
+	if err != nil {
+		return egressProposed{}, internalErr(err)
 	}
 	open := 0
 	for _, e := range rows {
@@ -214,23 +250,18 @@ func (a egressAPI) propose(w http.ResponseWriter, r *http.Request, ident store.I
 		}
 		switch e.State {
 		case "active":
-			// Nothing to ask for. Answering with the state (rather than filing a duplicate)
-			// lets the Console just re-check and drop its warning.
-			writeJSON(w, http.StatusOK, map[string]any{"entry": entry, "state": "active", "already": true})
-			return
+			return egressProposed{state: "active", already: true}, nil
 		case "proposed":
-			writeJSON(w, http.StatusOK, map[string]any{"id": e.ID, "entry": entry, "state": "proposed", "already": true})
-			return
+			return egressProposed{state: "proposed", id: e.ID, already: true}, nil
 		}
 		// retired: a previously rejected entry may legitimately be asked for again — a new
 		// request with a new reason is the point of asking twice.
 	}
 	if open >= maxOpenEgressProposals {
-		writeAPIErr(w, &apiError{http.StatusTooManyRequests, codeEgressTooMany,
-			"too many pending allowlist requests — ask an administrator to work through the queue"})
-		return
+		return egressProposed{}, &apiError{http.StatusTooManyRequests, codeEgressTooMany,
+			"too many pending allowlist requests — ask an administrator to work through the queue"}
 	}
-	reason := strings.TrimSpace(b.Reason)
+	reason = strings.TrimSpace(reason)
 	if len(reason) > maxEgressReasonLen {
 		reason = reason[:maxEgressReasonLen]
 	}
@@ -238,15 +269,14 @@ func (a egressAPI) propose(w http.ResponseWriter, r *http.Request, ident store.I
 		ID: store.NewID(), TenantID: "", Entry: entry, State: "proposed",
 		Reason: reason, AddedBy: ident.Email, AddedAt: store.NowTS(),
 	}
-	if err := a.store.AddAllowlist(r.Context(), e); err != nil {
-		writeAPIErr(w, internalErr(err))
-		return
+	if err := st.AddAllowlist(ctx, e); err != nil {
+		return egressProposed{}, internalErr(err)
 	}
 	// actor_kind=user (not admin): this is a member asking, and the audit view should not
 	// read as if an administrator had changed egress policy.
-	_ = a.store.InsertAudit(r.Context(), store.AuditLog{
+	_ = st.InsertAudit(ctx, store.AuditLog{
 		ID: store.NewID(), TenantID: mv.TenantID, ActorKind: "user", ActorID: ident.ID,
 		Action: "egress.propose", Target: entry, Detail: "reason=" + reason, At: store.NowTS(),
 	})
-	writeJSON(w, http.StatusOK, map[string]any{"id": e.ID, "entry": entry, "state": "proposed"})
+	return egressProposed{state: "proposed", id: e.ID}, nil
 }

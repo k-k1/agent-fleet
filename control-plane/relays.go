@@ -240,6 +240,32 @@ var (
 // "<server id> <tool>", the detail the member's choice ("accept" or "decline") and the session
 // the call came from. Never the call's arguments or the choices themselves: the Agent does not
 // return them. A field out of shape is left out, never recorded as given.
+// catalogIssuerConfirmed reads the Agent's answer to an issuer confirmation: the definition's id
+// as the target, the issuer it recorded as the detail. A field out of shape is left out.
+func catalogIssuerConfirmed(body []byte) (target, detail string) {
+	var out struct {
+		ID         string `json:"id"`
+		CatalogRef *struct {
+			Issuer string `json:"issuer"`
+		} `json:"catalogRef"`
+	}
+	if json.Unmarshal(body, &out) != nil {
+		return "", "unknown"
+	}
+	if mcpServerIDRe.MatchString(out.ID) {
+		target = out.ID
+	}
+	detail = "issuer=unknown"
+	if r := out.CatalogRef; r != nil && catalogIssuerRe.MatchString(r.Issuer) {
+		detail = "issuer=" + r.Issuer
+	}
+	return target, detail
+}
+
+// catalogIssuerRe is an issuer fit for an audit row: an https URL of bounded length, no spaces or
+// control characters.
+var catalogIssuerRe = regexp.MustCompile(`^https://[!-~]{1,400}$`)
+
 func elicitationAnswered(body []byte) (target, detail string) {
 	var out struct {
 		ServerID string `json:"serverId"`

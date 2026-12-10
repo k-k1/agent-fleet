@@ -107,6 +107,9 @@ func NewRegistryClient(base string) (*RegistryClient, error) {
 	}, nil
 }
 
+// Base is the registry's base URL, as the add records it in a definition's reference.
+func (c *RegistryClient) Base() string { return c.f.base.String() }
+
 // wire shapes
 
 type registryEntry struct {

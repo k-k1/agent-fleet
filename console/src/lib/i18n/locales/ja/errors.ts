@@ -566,4 +566,10 @@ export const errors = {
   "err.mcp_catalog_busy": "カタログの検索が混み合っています。少し待ってから、もう一度検索してください。",
   "err.mcp_catalog_registry_unavailable": "MCP Registry を読めませんでした。しばらくしてから、もう一度検索してください。",
   "err.mcp_catalog_policy_invalid": "カタログのポリシーは official・own-domain・not-warning のいずれかを指定してください。",
+  "err.mcp_catalog_refused": "このバージョンは MCP Registry で提供されなくなったため、追加できません。",
+  "err.mcp_catalog_remote_unusable": "このリモートはカタログからは追加できません。URL を入力して追加してください。",
+  "err.mcp_catalog_warning": "このサーバーは警告の対象のため、カタログからは追加できません。",
+  "err.mcp_catalog_policy": "組織のカタログポリシーで、このサーバーの追加は許可されていません。",
+  "err.mcp_catalog_headers_invalid": "ヘッダーの値を確認してください。必須の値が足りないか、このサーバーが宣言していないヘッダーがあります。",
+  "err.mcp_catalog_origin_unavailable": "mcporigin を読めませんでした。しばらくしてから、もう一度試してください。",
 };

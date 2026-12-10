@@ -17,8 +17,8 @@ import (
 )
 
 var mcpCatalogRoutes = map[string]string{
-	"/mcp-servers/catalog":                             `{"def":{"name":"x","transport":"http","url":"https://mcp.example.com/mcp"}}`,
-	"/mcp-servers/mcp-0123456789abcdef/catalog-issuer": `{"issuer":"https://as.example.com"}`,
+	"/mcp-servers/catalog":        `{"def":{"name":"x","transport":"http","url":"https://mcp.example.com/mcp"}}`,
+	"/mcp-servers/catalog-issuer": `{"id":"mcp-0123456789abcdef","issuer":"https://as.example.com"}`,
 }
 
 func catalogRouteReq(p, body string) *http.Request {

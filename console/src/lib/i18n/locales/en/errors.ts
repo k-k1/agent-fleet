@@ -570,4 +570,10 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.mcp_catalog_busy": "Too many catalog searches are running. Wait a moment, then search again.",
   "err.mcp_catalog_registry_unavailable": "The MCP Registry could not be read. Search again in a while.",
   "err.mcp_catalog_policy_invalid": "The catalog policy must be official, own-domain or not-warning.",
+  "err.mcp_catalog_refused": "The MCP Registry no longer offers this version, so it cannot be added.",
+  "err.mcp_catalog_remote_unusable": "This remote cannot be added from the catalog. Add it by its URL instead.",
+  "err.mcp_catalog_warning": "This server is marked as a warning and cannot be added from the catalog.",
+  "err.mcp_catalog_policy": "Your organisation's catalog policy does not allow adding this server.",
+  "err.mcp_catalog_headers_invalid": "Check the header values: a required one is missing, or one is not declared by this server.",
+  "err.mcp_catalog_origin_unavailable": "mcporigin could not be read. Try again in a while.",
 };

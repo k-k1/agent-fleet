@@ -235,6 +235,8 @@ var frozenMemberOriginRoutes = map[string]bool{
 	"POST /api/mcp-elicitations/answer": true,
 	// The list of held calls carries their raw arguments, so the read is the member's too (#5315).
 	"GET /api/mcp-elicitations": true,
+	// ADR 0150 decision 5: the member's confirmation of a catalog definition's new issuer.
+	"POST /api/mcp-servers/catalog-issuer": true,
 }
 
 var frozenMemberOriginHashedRoutes = map[string]bool{
@@ -416,6 +418,8 @@ var auditedAfterTheFreeze = map[string]bool{
 	"POST /api/connections/unusable/remove": true,
 	// ADR 0146 decision 6: the member's answer to a held MCP call's confirmation.
 	"POST /api/mcp-elicitations/answer": true,
+	// ADR 0150 decision 5: the member's confirmation of a catalog definition's new issuer.
+	"POST /api/mcp-servers/catalog-issuer": true,
 	// ADR 0142 decision 1: a new, empty space under ~/spaces.
 	"POST /api/spaces": true,
 	// ADR 0142 decision 3: renaming a space's display name.

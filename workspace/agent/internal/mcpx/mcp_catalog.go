@@ -69,10 +69,11 @@ func HandleServerCatalogCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 type catalogIssuerReq struct {
+	ID     string `json:"id"`
 	Issuer string `json:"issuer"`
 }
 
-// HandleCatalogIssuer (POST /mcp-servers/{id}/catalog-issuer) records the issuer the member
+// HandleCatalogIssuer (POST /mcp-servers/catalog-issuer, {id, issuer}) records the issuer the member
 // confirmed after a sign-in stopped with catalog_issuer_changed.
 func HandleCatalogIssuer(w http.ResponseWriter, r *http.Request) {
 	if !memberorigin.RefuseUnverified(w, r) {
@@ -82,7 +83,7 @@ func HandleCatalogIssuer(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeJSON(w, r, &in) {
 		return
 	}
-	out, err := mcpreg.ConfirmCatalogIssuer(r.Context(), r.PathValue("id"), in.Issuer)
+	out, err := mcpreg.ConfirmCatalogIssuer(r.Context(), in.ID, in.Issuer)
 	if err != nil {
 		writeOAuthErr(w, err)
 		return

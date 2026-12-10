@@ -785,7 +785,8 @@ func buildMux() *http.ServeMux {
 	// Adding from the MCP catalog (ADR 0150 decision 5). Signed by the CP for the member: AGENT_TOKEN
 	// alone would let any session store a catalog reference or move a definition's issuer.
 	mux.Handle("POST /mcp-servers/catalog", memberorigin.Require(mcpx.CatalogAddMaxRequest, http.HandlerFunc(mcpx.HandleServerCatalogCreate)))
-	mux.Handle("POST /mcp-servers/{id}/catalog-issuer", memberorigin.Require(mcpx.CatalogIssuerMaxRequest, http.HandlerFunc(mcpx.HandleCatalogIssuer)))
+	// The definition's id travels in the body: the CP signs a relayed route by its literal path.
+	mux.Handle("POST /mcp-servers/catalog-issuer", memberorigin.Require(mcpx.CatalogIssuerMaxRequest, http.HandlerFunc(mcpx.HandleCatalogIssuer)))
 	// Calls the relay holds for a person's confirmation (ADR 0146 decision 6). The answer takes
 	// the member-origin mark (an agent must not confirm its own call), so its path is literal and
 	// the call's id is in the body.
