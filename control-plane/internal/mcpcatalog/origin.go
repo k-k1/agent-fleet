@@ -413,11 +413,15 @@ const redactionMarker = "…"
 
 // sameRemote reports whether mcporigin's published URL v names the Registry's URL r: the same
 // scheme, host (lower case, IDNA ASCII form, no trailing dot) and port (a default port and its
-// omission are the same), the same path segment by segment, and the same query keys in order. A
-// segment, key or value mcporigin replaced by the redaction marker matches anything in its place,
-// and nothing else is left out: a hosting whose path names the account (mcporigin's
-// accountPaths) is told apart by that path. A URL mcporigin published as the marker alone, or one
-// that cannot be read, matches only itself verbatim.
+// omission are the same), the same path segment by segment, and the same query items. The path
+// and the query are compared as mcporigin publishes them (its RedactURL works on the string): the
+// path as written, escapes kept, since a server may route "a%2Fb" and "a/b" apart, and the query
+// items with the empty ones dropped. Only what the published form replaced by the redaction
+// marker matches anything: a whole segment "…", a query value "…", or an item "…" (a key that may
+// be a credential, or an item without "="). An escaped "%E2%80%A6" is a real segment, not the
+// marker. Nothing else is left out: a hosting whose path names the account (mcporigin's
+// accountPaths) is told apart by that path. A URL published as the marker alone, or one that
+// cannot be read, matches only itself verbatim.
 func sameRemote(v, r string) bool {
 	if v == r {
 		return true
@@ -432,7 +436,22 @@ func sameRemote(v, r string) bool {
 	if !okV || !okR || hv != hr || effectivePort(uv) != effectivePort(ur) {
 		return false
 	}
-	return sameParts(splitPath(uv), splitPath(ur)) && sameParts(queryKeys(uv), queryKeys(ur))
+	pv, qv := urlParts(v)
+	pr, qr := urlParts(r)
+	if len(pv) != len(pr) || len(qv) != len(qr) {
+		return false
+	}
+	for i := range pv {
+		if pv[i] != pr[i] && pv[i] != redactionMarker {
+			return false
+		}
+	}
+	for i := range qv {
+		if !sameQueryItem(qv[i], qr[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // effectivePort is u's port, or the scheme's default when it has none.
@@ -449,49 +468,38 @@ func effectivePort(u *url.URL) string {
 	return ""
 }
 
-// splitPath is u's path divided at the slashes as written, each segment then percent-decoded; an
-// empty path is "/".
-func splitPath(u *url.URL) []string {
-	p := u.EscapedPath()
-	if p == "" {
-		p = "/"
+// urlParts divides raw as mcporigin's RedactURL does, on the string: the fragment dropped, the
+// path as written from the first "/" after the authority (none is "/") divided at the slashes,
+// and the query divided at "&" with the empty items dropped.
+func urlParts(raw string) (path, query []string) {
+	s, _, _ := strings.Cut(raw, "#")
+	s, q, hasQuery := strings.Cut(s, "?")
+	start := 0
+	if i := strings.Index(s, "://"); i >= 0 {
+		start = i + 3
+	} else if strings.HasPrefix(s, "//") {
+		start = 2
 	}
-	parts := strings.Split(p, "/")
-	for i, seg := range parts {
-		if d, err := url.PathUnescape(seg); err == nil {
-			parts[i] = d
-		}
+	p := "/"
+	if i := strings.IndexByte(s[start:], '/'); i >= 0 {
+		p = s[start+i:]
 	}
-	return parts
+	if hasQuery {
+		query = strings.FieldsFunc(q, func(c rune) bool { return c == '&' })
+	}
+	return strings.Split(p, "/"), query
 }
 
-// queryKeys is u's query keys in order, percent-decoded; the values are never compared, as
-// mcporigin publishes every one of them as the marker.
-func queryKeys(u *url.URL) []string {
-	if u.RawQuery == "" {
-		return nil
+// sameQueryItem compares a published query item with the Registry's: "…" matches any item,
+// "key=…" any item with that key (as written) and a value, anything else only itself.
+func sameQueryItem(v, r string) bool {
+	if v == r || v == redactionMarker {
+		return true
 	}
-	var keys []string
-	for _, item := range strings.Split(u.RawQuery, "&") {
-		k, _, _ := strings.Cut(item, "=")
-		if d, err := url.QueryUnescape(k); err == nil {
-			k = d
-		}
-		keys = append(keys, k)
-	}
-	return keys
-}
-
-// sameParts compares the published parts v with the Registry's r one by one; a published marker
-// matches anything (a query item without "=" is published as the marker whole).
-func sameParts(v, r []string) bool {
-	if len(v) != len(r) {
+	vk, vval, ok := strings.Cut(v, "=")
+	if !ok || vval != redactionMarker {
 		return false
 	}
-	for i := range v {
-		if v[i] != r[i] && v[i] != redactionMarker {
-			return false
-		}
-	}
-	return true
+	rk, _, ok := strings.Cut(r, "=")
+	return ok && rk == vk
 }
