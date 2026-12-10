@@ -50,6 +50,7 @@ const PROVIDER_LABEL: Record<string, string> = {
   github: "GitHub",
   bitbucket: "Bitbucket",
   gitlab: "GitLab",
+  gitea: "Gitea / Forgejo",
 };
 const providerLabel = (p: string) => PROVIDER_LABEL[p] || p;
 

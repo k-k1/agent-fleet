@@ -323,3 +323,15 @@
 /* Internal repositories: not a brand, so a neutral grey that still carries the near-black
    monogram; without a fill the badge was an empty square. */
 .p-badge.pb-internal { background: #9aa3ad; }
+
+/* GitLab and Gitea / Forgejo: monograms on each project's own colour, both light enough for
+   the near-black label. The add card covers either, so it takes the neutral fill. */
+.p-badge.pb-gitlab { background: #fc6d26; }
+.p-badge.pb-gitea { background: #609926; }
+.p-badge.pb-forge { background: #9aa3ad; }
+
+/* The certificate chain a forge presented, shown before the member pins one of them. */
+.forge-chain { margin: 8px 0; padding-left: 20px; font-size: 12px; }
+.forge-chain li { margin: 6px 0; overflow-wrap: anywhere; }
+.forge-chain li.forge-anchor { font-weight: 600; }
+.forge-fp { font-size: 11px; overflow-wrap: anywhere; }
