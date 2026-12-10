@@ -3,7 +3,8 @@
 -- mcp_shortlist_fetch is the deployment's one copy of mcporigin's shortlist: a single row
 -- (id = 'mcporigin') holding the newest publication that passed validation, as the featured
 -- list it offers (body, JSON of mcpcatalog.FeaturedList, with its digest and generated_at), and
--- the outcome of the latest attempt by its start (attempt_at, last_error). The copy is ordered by
+-- the outcome of the latest attempt by its start (attempt_at, and last_error, a failure code,
+-- never an error's text, '' for a success). The copy is ordered by
 -- generated_at and the outcome by attempt_at, each on its own. A failed or unavailable fetch
 -- records last_error and keeps the body: it is never an empty list. Every tenant reviews and
 -- applies from this copy.

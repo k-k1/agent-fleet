@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
 	"reflect"
 	"strings"
 	"testing"
@@ -18,7 +20,29 @@ func recordedFeatured(t *testing.T) FeaturedList {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return FeaturedFrom(s)
+	l, err := FeaturedFrom(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+// digestOf is l's digest, which must exist.
+func digestOf(t *testing.T, l FeaturedList) string {
+	t.Helper()
+	d, err := l.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// republished is l as a later publication with the same content.
+func republished(t *testing.T, l FeaturedList) FeaturedList {
+	t.Helper()
+	l = cloneFeatured(t, l)
+	l.GeneratedAt = l.GeneratedAt.Add(24 * time.Hour)
+	return l
 }
 
 // cloneFeatured deep-copies l through JSON, the form it is kept in.
@@ -76,12 +100,15 @@ func TestFeaturedFromTimes(t *testing.T) {
 	zone := time.FixedZone("JST", 9*3600)
 	gen := time.Date(2026, 12, 9, 5, 56, 12, 123456789, zone)
 	read := time.Date(2026, 12, 8, 23, 35, 59, 987654321, zone)
-	l := FeaturedFrom(Shortlist{
+	l, err := FeaturedFrom(Shortlist{
 		Info:       OriginInfo{GeneratedAt: gen},
 		Prominence: Prominence{List: "L"},
 		Servers: []ShortlistServer{{Name: "n", Version: "1", Remotes: []ShortlistRemote{
 			{Verdict: Verdict{URL: "https://n.example/mcp", URLUnchanged: true, Tier: TierFirstParty, ReadAt: &read}}}}},
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if l.GeneratedAt != gen.UTC().Truncate(time.Millisecond) || l.GeneratedAt.Location() != time.UTC {
 		t.Fatalf("generatedAt %v", l.GeneratedAt)
 	}
@@ -98,22 +125,22 @@ func TestFeaturedFromTimes(t *testing.T) {
 
 func TestFeaturedDigest(t *testing.T) {
 	l := recordedFeatured(t)
-	d := l.Digest()
+	d := digestOf(t, l)
 	if len(d) != 64 {
 		t.Fatalf("digest %q", d)
 	}
 	// What storage gives back digests the same.
-	if got := cloneFeatured(t, l).Digest(); got != d {
+	if got := digestOf(t, cloneFeatured(t, l)); got != d {
 		t.Fatalf("round trip digest %s, want %s", got, d)
 	}
 	m := cloneFeatured(t, l)
 	m.Remotes[3].URL += "x"
-	if m.Digest() == d {
+	if digestOf(t, m) == d {
 		t.Fatal("a changed URL kept the digest")
 	}
 	m = cloneFeatured(t, l)
 	m.Remotes[0], m.Remotes[1] = m.Remotes[1], m.Remotes[0]
-	if m.Digest() == d {
+	if digestOf(t, m) == d {
 		t.Fatal("a changed order kept the digest")
 	}
 }
@@ -128,10 +155,15 @@ func TestFeaturedChangeSetNone(t *testing.T) {
 	if len(c.Added) != len(l.Remotes) || len(c.Removed) != 0 || len(c.Changed) != 0 || c.Added[0].Key() != l.Remotes[0].Key() {
 		t.Fatalf("first list: %+v", c)
 	}
-	// Without the evidence (a feed older than urlUnchanged), an equal published URL is not
-	// proven equal: every remote may have changed, and nothing else is reported.
+	// The same publication read again has no changes, evidence or not.
 	old := recordedFeatured(t)
-	c = FeaturedChangeSet(old, cloneFeatured(t, old))
+	if c := FeaturedChangeSet(old, cloneFeatured(t, old)); !c.Empty() {
+		t.Fatalf("same publication without evidence: %+v", c)
+	}
+	// Two publications without the evidence (feeds older than urlUnchanged): an equal
+	// published URL is not proven equal, so every remote may have changed, and nothing else
+	// is reported.
+	c = FeaturedChangeSet(old, republished(t, old))
 	if len(c.Changed) != len(old.Remotes) || len(c.Added)+len(c.Removed) != 0 {
 		t.Fatalf("no evidence: %+v", c)
 	}
@@ -139,6 +171,10 @@ func TestFeaturedChangeSetNone(t *testing.T) {
 		if !ch.URLMayHaveChanged || ch.URL || ch.Version || ch.Tier || ch.RelativeTo || ch.IssuerHost || ch.Position {
 			t.Fatalf("no evidence: %+v", ch)
 		}
+	}
+	// With it, a later publication of the same content has no changes.
+	if c := FeaturedChangeSet(l, republished(t, l)); !c.Empty() {
+		t.Fatalf("republished with evidence: %+v", c)
 	}
 }
 
@@ -184,7 +220,7 @@ func TestFeaturedChangeSet(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			pub := cloneFeatured(t, base)
+			pub := republished(t, base)
 			tc.mutate(&pub)
 			got := FeaturedChangeSet(base, pub)
 			keys := func(rs []FeaturedRemote) []FeaturedKey {
@@ -218,8 +254,13 @@ func TestFeaturedChangeSet(t *testing.T) {
 // vouches for both (urlUnchanged). Otherwise they are "may have changed", never no change (ADR
 // 0150 decision 4), within one version too.
 func TestFeaturedChangeSetURLEvidence(t *testing.T) {
+	// Each pair is two publications: held from one day, pub from the next.
+	day := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	n := 0
 	one := func(url, version string, unchanged bool) FeaturedList {
-		return FeaturedList{Remotes: []FeaturedRemote{{Name: "n", Version: version, URL: url, URLUnchanged: unchanged, Tier: TierFirstParty}}}
+		n++
+		return FeaturedList{GeneratedAt: day.Add(time.Duration(n) * 24 * time.Hour),
+			Remotes: []FeaturedRemote{{Name: "n", Version: version, URL: url, URLUnchanged: unchanged, Tier: TierFirstParty}}}
 	}
 	for _, tc := range []struct {
 		name      string
@@ -368,4 +409,79 @@ func jsonString(t *testing.T, s string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// TestFeaturedUnrepresentableTimes: a time storage cannot keep is refused before the list is
+// kept (it would read back as another time, and fail its digest), and never panics.
+func TestFeaturedUnrepresentableTimes(t *testing.T) {
+	good := readTestdata(t, "mcporigin/shortlist.json")
+	for name, mutate := range map[string]func(m map[string]any){
+		"readAt at the epoch": func(m map[string]any) {
+			remote(m)["readAt"] = "1970-01-01T00:00:00Z"
+		},
+		"readAt before the epoch": func(m map[string]any) {
+			remote(m)["readAt"] = "1969-12-31T23:59:59Z"
+		},
+		"readAt past year 9999 in UTC": func(m map[string]any) {
+			remote(m)["readAt"] = "9999-12-31T23:59:59-01:00"
+		},
+		"generatedAt past year 9999 in UTC": func(m map[string]any) {
+			m["info"].(map[string]any)["generatedAt"] = "9999-12-31T23:30:00-01:00"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fs := newFakeServer(t)
+			fs.json("/v0/shortlist.json", mutateJSON(t, good, mutate))
+			if s, err := testOrigin(t, fs).Shortlist(context.Background()); !errors.Is(err, ErrMalformed) || s.Servers != nil {
+				t.Fatalf("%d servers, %v", len(s.Servers), err)
+			}
+		})
+	}
+	// A Shortlist built without the client is refused by FeaturedFrom too.
+	epoch, far := time.Unix(0, 0), time.Date(9999, 12, 31, 23, 59, 59, 0, time.FixedZone("W", -3600))
+	for _, tc := range []struct{ gen, read time.Time }{{epoch.Add(time.Hour), epoch}, {far, epoch.Add(time.Hour)}, {epoch.Add(time.Hour), far}} {
+		read := tc.read
+		_, err := FeaturedFrom(Shortlist{Info: OriginInfo{GeneratedAt: tc.gen}, Servers: []ShortlistServer{{Name: "n", Version: "1",
+			Remotes: []ShortlistRemote{{Verdict: Verdict{URL: "https://n.example/mcp", Tier: TierFirstParty, ReadAt: &read}}}}}})
+		if !errors.Is(err, ErrMalformed) {
+			t.Errorf("gen %v read %v: %v", tc.gen, tc.read, err)
+		}
+	}
+	// Digest reports a list JSON cannot encode instead of panicking.
+	if _, err := (FeaturedList{GeneratedAt: far.UTC()}).Digest(); err == nil {
+		t.Fatal("digest of an unencodable list")
+	}
+}
+
+// remote is the first listed remote of a decoded shortlist.
+func remote(m map[string]any) map[string]any {
+	return m["servers"].([]any)[0].(map[string]any)["remotes"].([]any)[0].(map[string]any)
+}
+
+func TestFailureKind(t *testing.T) {
+	timeout := &net.DNSError{Err: "timeout", Name: "mcporigin.example", IsTimeout: true}
+	for err, want := range map[error]string{
+		nil: "",
+		fmt.Errorf("x: %w", ErrShortlistUnavailable): "unavailable",
+		fmt.Errorf("x: %w", ErrShortlistNotNewer):    "not-newer",
+		fmt.Errorf("x: %w", ErrShortlistFuture):      "future",
+		ErrNotFound:                                  "not-found",
+		ErrRedirect:                                  "redirect",
+		ErrTooLarge:                                  "too-large",
+		fmt.Errorf("%w: source %q", ErrMalformed, "https://x/?token=sk"): "malformed",
+		&StatusError{Code: 503}:                         "http-503",
+		fmt.Errorf("get: %w", context.DeadlineExceeded): "timeout",
+		context.Canceled:                                "canceled",
+		timeout:                                         "timeout",
+		&net.OpError{Op: "dial", Err: errors.New("refused 203.0.113.5")}: "network",
+		errors.New("https://user:secret@x.example/"):                     "error",
+	} {
+		got := FailureKind(err)
+		if got != want {
+			t.Errorf("%v: %q, want %q", err, got, want)
+		}
+		if strings.ContainsAny(got, ":/?@ ") {
+			t.Errorf("%v: %q is not a code", err, got)
+		}
+	}
 }

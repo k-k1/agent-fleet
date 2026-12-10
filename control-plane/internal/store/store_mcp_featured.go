@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"regexp"
 )
 
 // MCPShortlistSource is the id of the one shortlist the deployment takes in: mcporigin's.
@@ -14,7 +15,8 @@ const MCPShortlistSource = "mcporigin"
 // JSON of the featured list it offers (mcpcatalog.FeaturedList), Digest its digest, GeneratedAt
 // its publication time and FetchedAt the attempt that stored it; all four are empty or zero
 // before the first success. AttemptAt and LastError are the latest attempt by its start time,
-// LastError "" when it succeeded. Times are Unix milliseconds.
+// LastError "" when it succeeded, else a failure code (MCPFailureCode). Times are Unix
+// milliseconds.
 type MCPShortlistFetch struct {
 	Body, Digest string
 	GeneratedAt  int64
@@ -35,12 +37,13 @@ const (
 	// earlier publication for a while.
 	MCPShortlistOlder
 	// MCPShortlistConflict: the copy's publication time with other content. The copy stays and
-	// the attempt is recorded as failed with MCPShortlistConflictError.
+	// the attempt is recorded as failed with MCPShortlistConflictCode.
 	MCPShortlistConflict
 )
 
-// MCPShortlistConflictError is the failure an MCPShortlistConflict records.
-const MCPShortlistConflictError = "conflict: a publication with the same generatedAt and other content"
+// MCPShortlistConflictCode is the failure an MCPShortlistConflict records: a publication with
+// the copy's generatedAt and other content.
+const MCPShortlistConflictCode = "conflict"
 
 // MCPFeaturedHead is one tenant's featured-list state. Digest is "" while the tenant holds
 // no list. AppliedBy is the identity that applied it, or MCPFeaturedAuto.
@@ -89,6 +92,10 @@ type MCPFeaturedRemoteRow struct {
 // (digests, publication times, counts, on or off): never a URL, a request body or the text of
 // a fetch error, which can carry a URL. An audit row for another tenant than the one written is
 // refused (ErrMCPFeaturedAuditTenant) and nothing is written.
+//
+// The failures kept (the copy's last_error, a tenant's auto_error) are codes, never an error's
+// text, for the same reason: the caller passes mcpcatalog.FailureKind(err), and anything that is
+// not of a code's shape (MCPFailureCode) is refused (ErrMCPFailureCode) and nothing is written.
 type MCPFeaturedStore interface {
 	// GetMCPShortlistFetch reads the deployment's copy; found is false before any attempt.
 	GetMCPShortlistFetch(ctx context.Context) (f MCPShortlistFetch, found bool, err error)
@@ -97,9 +104,9 @@ type MCPFeaturedStore interface {
 	// finish in. The attempt's result (success, or the conflict) replaces the recorded one only
 	// when no later-started attempt is recorded.
 	RecordMCPShortlistFetch(ctx context.Context, body, digest string, generatedAt, attemptAt int64) (MCPShortlistOutcome, error)
-	// RecordMCPShortlistFetchFailure records a failed or unavailable attempt started at
+	// RecordMCPShortlistFetchFailure records the failure code of an attempt started at
 	// attemptAt, unless a later-started attempt is recorded. The copy stays.
-	RecordMCPShortlistFetchFailure(ctx context.Context, attemptAt int64, msg string) error
+	RecordMCPShortlistFetchFailure(ctx context.Context, attemptAt int64, code string) error
 
 	// GetTenantMCPFeatured reads a tenant's head and its applied remotes in order. A tenant
 	// with no row has the zero head and no remotes.
@@ -116,11 +123,12 @@ type MCPFeaturedStore interface {
 	// audit row audit builds from the value it replaced, in one transaction, and returns that
 	// value.
 	SetTenantMCPFeaturedAuto(ctx context.Context, tenantID string, on bool, audit func(before bool) AuditLog) (before bool, err error)
-	// RecordTenantMCPFeaturedAutoError records why an automatic apply against the held list
-	// with digest saw failed, only while the tenant still holds that list and applies
-	// automatically: an old attempt's failure never lands on a list applied since, or after the
-	// switch went off. recorded says whether it was.
-	RecordTenantMCPFeaturedAutoError(ctx context.Context, tenantID, saw string, at int64, msg string) (recorded bool, err error)
+	// RecordTenantMCPFeaturedAutoError records the failure code of an automatic apply, started
+	// at at, against the held list with digest saw, only while the tenant still holds that list,
+	// applies automatically, and has no failure recorded from a later-started attempt: an old
+	// attempt's failure never lands on a list applied since, after the switch went off, or over
+	// a newer failure. recorded says whether it was.
+	RecordTenantMCPFeaturedAutoError(ctx context.Context, tenantID, saw string, at int64, code string) (recorded bool, err error)
 	// ListTenantsMCPFeaturedAuto lists the tenants that hold a list and apply automatically.
 	ListTenantsMCPFeaturedAuto(ctx context.Context) ([]string, error)
 }
@@ -136,22 +144,16 @@ var (
 	ErrMCPFeaturedAutoOff = errors.New("the tenant's featured list is not applied automatically")
 	// ErrMCPFeaturedAuditTenant: the audit row names another tenant than the one written.
 	ErrMCPFeaturedAuditTenant = errors.New("the audit row is for another tenant")
+	// ErrMCPFailureCode: a failure to record that is not a code (MCPFailureCode).
+	ErrMCPFailureCode = errors.New("a recorded failure must be a code, never an error's text")
 )
 
-// maxMCPErrorBytes bounds a stored failure message.
-const maxMCPErrorBytes = 1024
+// mcpFailureCodeRe is the shape of a failure code: lower-case words and digits joined by "-"
+// ("timeout", "http-503"). No URL, address or quoted value fits it.
+var mcpFailureCodeRe = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
-func clipMCPError(s string) string {
-	if len(s) <= maxMCPErrorBytes {
-		return s
-	}
-	// Cut on a rune boundary so the column holds valid UTF-8.
-	cut := maxMCPErrorBytes
-	for cut > 0 && s[cut]&0xC0 == 0x80 {
-		cut--
-	}
-	return s[:cut]
-}
+// MCPFailureCode reports whether code may be recorded as a failure.
+func MCPFailureCode(code string) bool { return len(code) <= 64 && mcpFailureCodeRe.MatchString(code) }
 
 func (s *SQL) GetMCPShortlistFetch(ctx context.Context) (MCPShortlistFetch, bool, error) {
 	var f MCPShortlistFetch
@@ -208,7 +210,7 @@ func (s *SQL) RecordMCPShortlistFetch(ctx context.Context, body, digest string, 
 		out = MCPShortlistSame
 	default:
 		out = MCPShortlistConflict
-		result = MCPShortlistConflictError
+		result = MCPShortlistConflictCode
 	}
 	if attemptAt >= f.AttemptAt {
 		f.AttemptAt, f.LastError = attemptAt, result
@@ -221,7 +223,10 @@ func (s *SQL) RecordMCPShortlistFetch(ctx context.Context, body, digest string, 
 	return out, tx.Commit()
 }
 
-func (s *SQL) RecordMCPShortlistFetchFailure(ctx context.Context, attemptAt int64, msg string) error {
+func (s *SQL) RecordMCPShortlistFetchFailure(ctx context.Context, attemptAt int64, code string) error {
+	if !MCPFailureCode(code) {
+		return ErrMCPFailureCode
+	}
 	tx, f, err := s.lockMCPShortlistFetch(ctx)
 	if err != nil {
 		return err
@@ -231,7 +236,7 @@ func (s *SQL) RecordMCPShortlistFetchFailure(ctx context.Context, attemptAt int6
 		return tx.Commit()
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE mcp_shortlist_fetch SET attempt_at=?, last_error=? WHERE id=?`,
-		attemptAt, clipMCPError(msg), MCPShortlistSource); err != nil {
+		attemptAt, code, MCPShortlistSource); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -393,13 +398,18 @@ func (s *SQL) SetTenantMCPFeaturedAuto(ctx context.Context, tenantID string, on 
 	return before != 0, tx.Commit()
 }
 
-func (s *SQL) RecordTenantMCPFeaturedAutoError(ctx context.Context, tenantID, saw string, at int64, msg string) (bool, error) {
+func (s *SQL) RecordTenantMCPFeaturedAutoError(ctx context.Context, tenantID, saw string, at int64, code string) (bool, error) {
+	if !MCPFailureCode(code) {
+		return false, ErrMCPFailureCode
+	}
 	if saw == "" {
 		return false, nil
 	}
+	// One statement, so the conditions and the write are one step on both dialects.
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE tenant_mcp_featured SET auto_error_at=?, auto_error=? WHERE tenant_id=? AND digest=? AND auto_apply<>0`,
-		at, clipMCPError(msg), tenantID, saw)
+		`UPDATE tenant_mcp_featured SET auto_error_at=?, auto_error=?
+		 WHERE tenant_id=? AND digest=? AND auto_apply<>0 AND auto_error_at<=?`,
+		at, code, tenantID, saw, at)
 	if err != nil {
 		return false, err
 	}

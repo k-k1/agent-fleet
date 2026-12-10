@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"unicode/utf8"
 )
 
 func TestMCPFeaturedSQLite(t *testing.T) { checkMCPFeatured(t, openCatalogStatusSQLite(t)) }
@@ -122,7 +121,7 @@ func checkMCPShortlistFetch(t *testing.T, st *SQL) {
 	if out, err := st.RecordMCPShortlistFetch(ctx, `{"v":"x"}`, "dx", 100, 40); err != nil || out != MCPShortlistConflict {
 		t.Fatalf("conflict: %v %v", out, err)
 	}
-	if f := get(); f.Body != `{"v":1}` || f.Digest != "d1" || f.AttemptAt != 40 || f.LastError != MCPShortlistConflictError {
+	if f := get(); f.Body != `{"v":1}` || f.Digest != "d1" || f.AttemptAt != 40 || f.LastError != MCPShortlistConflictCode {
 		t.Fatalf("after conflict: %+v", f)
 	}
 	// An older publication: the copy stays; not a failure.
@@ -154,12 +153,30 @@ func checkMCPShortlistFetch(t *testing.T, st *SQL) {
 	if f := get(); f.AttemptAt != 90 || f.LastError != "" || f.Digest != "d2" {
 		t.Fatalf("after late failure: %+v", f)
 	}
-	// A long message is cut on a rune boundary.
-	if err := st.RecordMCPShortlistFetchFailure(ctx, 100, "x"+strings.Repeat("é", 2000)); err != nil {
+	// Only a code is kept: an error's text (it can carry a URL) is refused and nothing is
+	// written.
+	for _, bad := range notCodes() {
+		if err := st.RecordMCPShortlistFetchFailure(ctx, 100, bad); !errors.Is(err, ErrMCPFailureCode) {
+			t.Fatalf("%q: %v", bad, err)
+		}
+	}
+	if f := get(); f.AttemptAt != 90 || f.LastError != "" {
+		t.Fatalf("after refused failures: %+v", f)
+	}
+	if err := st.RecordMCPShortlistFetchFailure(ctx, 100, "http-503"); err != nil {
 		t.Fatal(err)
 	}
-	if f := get(); f.Digest != "d2" || len(f.LastError) > maxMCPErrorBytes || !strings.HasPrefix(f.LastError, "xé") || !utf8.ValidString(f.LastError) {
-		t.Fatalf("after long failure: %+v", f)
+	if f := get(); f.AttemptAt != 100 || f.LastError != "http-503" || f.Digest != "d2" {
+		t.Fatalf("after code: %+v", f)
+	}
+}
+
+// notCodes are failures that must never be recorded: an error's text, a URL, markup, too long.
+func notCodes() []string {
+	return []string{
+		"", "timeout ", "Timeout", "a b", "-x", "x-", "x--y", strings.Repeat("a", 65),
+		"malformed: source \"https://evil.example/?token=sk-live\"",
+		"https://user:secret@mcp.example/mcp", "dial tcp 203.0.113.5:443: refused", "<b>x</b>", "é",
 	}
 }
 
@@ -345,6 +362,26 @@ func checkMCPFeaturedAuto(t *testing.T, st *SQL) {
 	}
 	if h, _, _ := st.GetTenantMCPFeatured(ctx, a.ID); h.AutoError != "boom" || h.AutoErrorAt != 7 || h.Digest != "h1" {
 		t.Fatalf("auto error: %+v", h)
+	}
+	// Same list, still on: a later attempt's failure replaces it, and an earlier attempt's,
+	// written late, does not hide it.
+	if ok, err := st.RecordTenantMCPFeaturedAutoError(ctx, a.ID, "h1", 30, "timeout"); err != nil || !ok {
+		t.Fatalf("later error: %v %v", ok, err)
+	}
+	if ok, err := st.RecordTenantMCPFeaturedAutoError(ctx, a.ID, "h1", 20, "late"); err != nil || ok {
+		t.Fatalf("earlier error written late: %v %v", ok, err)
+	}
+	if h, _, _ := st.GetTenantMCPFeatured(ctx, a.ID); h.AutoError != "timeout" || h.AutoErrorAt != 30 {
+		t.Fatalf("after out-of-order errors: %+v", h)
+	}
+	// Only a code is kept.
+	for _, bad := range notCodes() {
+		if ok, err := st.RecordTenantMCPFeaturedAutoError(ctx, a.ID, "h1", 40, bad); !errors.Is(err, ErrMCPFailureCode) || ok {
+			t.Fatalf("%q: %v %v", bad, ok, err)
+		}
+	}
+	if h, _, _ := st.GetTenantMCPFeatured(ctx, a.ID); h.AutoError != "timeout" || h.AutoErrorAt != 30 {
+		t.Fatalf("after refused codes: %+v", h)
 	}
 	if err := st.ApplyTenantMCPFeatured(ctx, a.ID, "h1", true, head2, featuredRemoteRows(2, "b"), featuredAudit(a.ID, "mcp.featured.apply")); err != nil {
 		t.Fatal(err)

@@ -46,7 +46,10 @@ func TestFeaturedStoreRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.UnixMilli(1_800_000_000_000)
-	head := featuredHead(l, "admin1", now)
+	head, err := featuredHead(l, "admin1", now)
+	if err != nil {
+		t.Fatal(err)
+	}
 	audit := store.AuditLog{ID: store.NewID(), TenantID: cp.tenant.ID, ActorKind: "user", ActorID: "admin1",
 		Action: "mcp.featured.apply", Target: cp.tenant.Slug, At: store.NowTS()}
 	if err := cp.st.ApplyTenantMCPFeatured(ctx, cp.tenant.ID, "", false, head, rows, audit); err != nil {
@@ -60,7 +63,7 @@ func TestFeaturedStoreRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(back, l) || back.Digest() != l.Digest() || h.AppliedAt != now.UnixMilli() || h.AppliedBy != "admin1" {
+	if !reflect.DeepEqual(back, l) || mustDigest(t, back) != mustDigest(t, l) || h.AppliedAt != now.UnixMilli() || h.AppliedBy != "admin1" {
 		t.Fatalf("read back:\n%+v\nwant\n%+v", back, l)
 	}
 
@@ -84,10 +87,41 @@ func TestFeaturedStoreRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b, err := featuredFromBody(body, l.Digest()); err != nil || !reflect.DeepEqual(b, l) {
+	if b, err := featuredFromBody(body, mustDigest(t, l)); err != nil || !reflect.DeepEqual(b, l) {
 		t.Fatalf("body: %+v %v", b, err)
 	}
 	if _, err := featuredFromBody(body, strings.Repeat("0", 64)); err == nil {
 		t.Fatal("body with another digest read back")
+	}
+}
+
+func mustDigest(t *testing.T, l mcpcatalog.FeaturedList) string {
+	t.Helper()
+	d, err := l.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// TestFeaturedRowsRefuseTimesTheyCannotKeep: a list whose times would not read back as written
+// is refused before an apply, so a tenant never holds a list it cannot read.
+func TestFeaturedRowsRefuseTimesTheyCannotKeep(t *testing.T) {
+	epoch := time.Unix(0, 0).UTC()
+	far := time.Date(9999, 12, 31, 23, 59, 59, 0, time.FixedZone("W", -3600)).UTC()
+	for name, mutate := range map[string]func(l *mcpcatalog.FeaturedList){
+		"readAt at the epoch":   func(l *mcpcatalog.FeaturedList) { l.Remotes[0].ReadAt = &epoch },
+		"readAt past 9999":      func(l *mcpcatalog.FeaturedList) { l.Remotes[0].ReadAt = &far },
+		"generatedAt at epoch":  func(l *mcpcatalog.FeaturedList) { l.GeneratedAt = epoch },
+		"generatedAt past 9999": func(l *mcpcatalog.FeaturedList) { l.GeneratedAt = far },
+	} {
+		l := featuredSample()
+		mutate(&l)
+		if _, err := featuredRows(l); err == nil {
+			t.Errorf("%s: rows made", name)
+		}
+	}
+	if _, err := featuredHead(mcpcatalog.FeaturedList{GeneratedAt: far}, "admin1", time.Now()); err == nil {
+		t.Error("head of an unencodable list")
 	}
 }

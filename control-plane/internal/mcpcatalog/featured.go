@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"time"
 )
 
@@ -45,9 +46,15 @@ type FeaturedRemote struct {
 
 // FeaturedFrom flattens a validated shortlist into the featured list it offers. Times are UTC
 // and whole milliseconds, the form storage keeps, so that a list read back has the same Digest.
-func FeaturedFrom(s Shortlist) FeaturedList {
+// A time storage cannot keep (RepresentableTime) is an error: the list would be stored and then
+// fail to read back.
+func FeaturedFrom(s Shortlist) (FeaturedList, error) {
+	gen, ok := keptTime(s.Info.GeneratedAt)
+	if !ok {
+		return FeaturedList{}, fmt.Errorf("%w: generatedAt cannot be kept", ErrMalformed)
+	}
 	out := FeaturedList{
-		GeneratedAt:    s.Info.GeneratedAt.UTC().Truncate(time.Millisecond),
+		GeneratedAt:    gen,
 		SpecVersion:    s.Info.SpecVersion,
 		ProminenceList: s.Prominence.List,
 		Remotes:        []FeaturedRemote{},
@@ -65,7 +72,10 @@ func FeaturedFrom(s Shortlist) FeaturedList {
 				fr.RelativeTo = &rt
 			}
 			if r.ReadAt != nil {
-				t := r.ReadAt.UTC().Truncate(time.Millisecond)
+				t, ok := keptTime(*r.ReadAt)
+				if !ok {
+					return FeaturedList{}, fmt.Errorf("%w: %s remote %d: readAt cannot be kept", ErrMalformed, srv.Name, r.Index)
+				}
 				fr.ReadAt = &t
 			}
 			if p := r.ListedBy.Prominence; p != nil {
@@ -75,20 +85,36 @@ func FeaturedFrom(s Shortlist) FeaturedList {
 			out.Remotes = append(out.Remotes, fr)
 		}
 	}
-	return out
+	return out, nil
+}
+
+// RepresentableTime reports whether t can be kept with a featured list: storage keeps whole
+// Unix milliseconds with 0 for "absent", and JSON keeps years 0 to 9999 only. A time at or
+// before the epoch would read back as absent, and one past year 9999 cannot be encoded.
+func RepresentableTime(t time.Time) bool {
+	_, ok := keptTime(t)
+	return ok
+}
+
+func keptTime(t time.Time) (time.Time, bool) {
+	k := t.UTC().Truncate(time.Millisecond)
+	if k.UnixMilli() <= 0 || k.Year() > 9999 {
+		return time.Time{}, false
+	}
+	return k, true
 }
 
 // Digest is the SHA-256 of the list's JSON, lower-case hex. An admin's approval names the
 // digest of the publication and of the list it was computed against, so an approval never
-// applies to another list than the one reviewed, whatever generatedAt says.
-func (l FeaturedList) Digest() string {
+// applies to another list than the one reviewed, whatever generatedAt says. It fails only for
+// a list holding a time JSON cannot encode, which FeaturedFrom never makes.
+func (l FeaturedList) Digest() (string, error) {
 	b, err := json.Marshal(l)
 	if err != nil {
-		// Only plain fields: Marshal cannot fail on them.
-		panic(err)
+		return "", err
 	}
 	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // FeaturedKey identifies a listed remote across publications (ADR 0150 decision 4).
@@ -136,8 +162,14 @@ type FeaturedChange struct {
 
 // FeaturedChangeSet compares held with pub. Added follows pub's order, Removed held's, and
 // Changed pub's. Only remotes with a difference are in Changed.
+//
+// The same publication read again has no changes: its URLs are the same strings for the same
+// Registry data, whatever evidence it lacks.
 func FeaturedChangeSet(held, pub FeaturedList) FeaturedChanges {
 	out := FeaturedChanges{Added: []FeaturedRemote{}, Removed: []FeaturedRemote{}, Changed: []FeaturedChange{}}
+	if samePublication(held, pub) {
+		return out
+	}
 	inHeld := make(map[FeaturedKey]FeaturedRemote, len(held.Remotes))
 	for _, r := range held.Remotes {
 		inHeld[r.Key()] = r
@@ -183,6 +215,20 @@ func FeaturedChangeSet(held, pub FeaturedList) FeaturedChanges {
 		}
 	}
 	return out
+}
+
+// samePublication reports whether a and b are one publication: the same time and the same
+// digest.
+func samePublication(a, b FeaturedList) bool {
+	if !a.GeneratedAt.Equal(b.GeneratedAt) {
+		return false
+	}
+	da, err := a.Digest()
+	if err != nil {
+		return false
+	}
+	db, err := b.Digest()
+	return err == nil && da == db
 }
 
 // commonRanks numbers, in order, the remotes of rs whose key the other list holds too.

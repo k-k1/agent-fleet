@@ -15,19 +15,29 @@ import (
 
 // featuredHead is the head of applying l, by appliedBy (store.MCPFeaturedAuto or an identity)
 // at now.
-func featuredHead(l mcpcatalog.FeaturedList, appliedBy string, now time.Time) store.MCPFeaturedHead {
+func featuredHead(l mcpcatalog.FeaturedList, appliedBy string, now time.Time) (store.MCPFeaturedHead, error) {
+	d, err := l.Digest()
+	if err != nil {
+		return store.MCPFeaturedHead{}, err
+	}
 	return store.MCPFeaturedHead{
-		Digest:         l.Digest(),
+		Digest:         d,
 		GeneratedAt:    l.GeneratedAt.UnixMilli(),
 		SpecVersion:    l.SpecVersion,
 		ProminenceList: l.ProminenceList,
 		AppliedAt:      now.UnixMilli(),
 		AppliedBy:      appliedBy,
-	}
+	}, nil
 }
 
 // featuredRows are l's remotes as rows, numbered in order.
+//
+// A time the rows cannot keep (mcpcatalog.RepresentableTime) is an error: the list would be
+// applied and then fail to read back with its digest, leaving the tenant a list it cannot read.
 func featuredRows(l mcpcatalog.FeaturedList) ([]store.MCPFeaturedRemoteRow, error) {
+	if !mcpcatalog.RepresentableTime(l.GeneratedAt) {
+		return nil, fmt.Errorf("featured list: generatedAt cannot be kept")
+	}
 	out := make([]store.MCPFeaturedRemoteRow, 0, len(l.Remotes))
 	for i, r := range l.Remotes {
 		row := store.MCPFeaturedRemoteRow{
@@ -48,6 +58,9 @@ func featuredRows(l mcpcatalog.FeaturedList) ([]store.MCPFeaturedRemoteRow, erro
 		}
 		row.ListedBy = string(b)
 		if r.ReadAt != nil {
+			if !mcpcatalog.RepresentableTime(*r.ReadAt) {
+				return nil, fmt.Errorf("featured %s remote %d: readAt cannot be kept", r.Name, r.RemoteIndex)
+			}
 			row.ReadAt = r.ReadAt.UnixMilli()
 		}
 		out = append(out, row)
@@ -92,8 +105,8 @@ func featuredFromStore(h store.MCPFeaturedHead, rows []store.MCPFeaturedRemoteRo
 		}
 		l.Remotes = append(l.Remotes, r)
 	}
-	if d := l.Digest(); d != h.Digest {
-		return mcpcatalog.FeaturedList{}, fmt.Errorf("featured list reads back with digest %s, stored %s", d, h.Digest)
+	if d, err := l.Digest(); err != nil || d != h.Digest {
+		return mcpcatalog.FeaturedList{}, fmt.Errorf("featured list does not read back with its stored digest %s (%v)", h.Digest, err)
 	}
 	return l, nil
 }
@@ -110,8 +123,8 @@ func featuredFromBody(body, digest string) (mcpcatalog.FeaturedList, error) {
 	if err := json.Unmarshal([]byte(body), &l); err != nil {
 		return mcpcatalog.FeaturedList{}, fmt.Errorf("shortlist copy: %w", err)
 	}
-	if d := l.Digest(); d != digest {
-		return mcpcatalog.FeaturedList{}, fmt.Errorf("shortlist copy reads back with digest %s, stored %s", d, digest)
+	if d, err := l.Digest(); err != nil || d != digest {
+		return mcpcatalog.FeaturedList{}, fmt.Errorf("shortlist copy does not read back with its stored digest %s (%v)", digest, err)
 	}
 	return l, nil
 }

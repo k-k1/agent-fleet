@@ -111,6 +111,17 @@ func (c *OriginClient) Shortlist(ctx context.Context) (Shortlist, error) {
 	if err := validShortlistServers(w.Servers); err != nil {
 		return Shortlist{}, err
 	}
+	// A shortlist is kept, so its times must be ones storage can keep (RepresentableTime).
+	if !RepresentableTime(info.GeneratedAt) {
+		return Shortlist{}, fmt.Errorf("%w: generatedAt out of range", ErrMalformed)
+	}
+	for _, srv := range w.Servers {
+		for _, r := range srv.Remotes {
+			if r.ReadAt != nil && !RepresentableTime(*r.ReadAt) {
+				return Shortlist{}, fmt.Errorf("%w: %s remote %d: readAt out of range", ErrMalformed, srv.Name, r.Index)
+			}
+		}
+	}
 	return Shortlist{Info: info, Prominence: *w.Prominence, Servers: w.Servers}, nil
 }
 
