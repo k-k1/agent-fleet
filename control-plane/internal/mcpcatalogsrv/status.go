@@ -19,9 +19,10 @@ import (
 // The daily status check of definitions made from the catalog (ADR 0150 decision 1). A member's
 // definitions live only in their Agent's store, so the Control Plane keeps a row per Registry
 // version a definition was made from, and a claim per membership that holds one
-// (store.MCPCatalogStatusStore). Claims come only from the member's own add, or from the
-// member's own Agent listing its definitions: a member cannot make the Control Plane read, or
-// keep, a version they hold no definition of. The checker reads each row's version, the
+// (store.MCPCatalogStatusStore). Claims come only from the Control Plane's own successful add,
+// the one record of what a member added that the member does not control: their Agent runs as
+// the workspace's user, so what it lists can only renew or release claims, never make one. A
+// member cannot make the Control Plane read a version they did not add. The checker reads each row's version, the
 // Registry's latest version and mcporigin's verdicts once a day. The answer is what the
 // Console shows beside a definition: the version's status (a deleted one is a Warning), its
 // badge now, a newer version with how its remote differs, and whether the issuer mcporigin
@@ -33,8 +34,8 @@ const (
 	// statusStaleAfter: a status not checked whole for this long is shown as "not checked
 	// since", not as current.
 	statusStaleAfter = 48 * time.Hour
-	// statusClaimWindow: a claim the member's Console has not renewed for this long is
-	// deleted, and a row no claim names with it.
+	// statusClaimWindow: a claim the member's Agent has not listed for this long is deleted,
+	// and a row no claim names with it.
 	statusClaimWindow = 30 * 24 * time.Hour
 	// The claim budgets. The rows bound the daily reads; the membership's and the tenant's
 	// shares keep one member, or one tenant, from taking the rows from everyone else.
@@ -228,24 +229,22 @@ func (c *Checker) checkDue(ctx context.Context) {
 	}
 }
 
-// versionRead is a successful read of the exact version.
-type versionRead struct{ status, message string }
-
-// checkRow reads one row's version and records the outcome. The exact version's read is
-// recorded on its own as soon as it succeeds, so a deletion shows even when the other reads
-// fail. A failed check keeps the last whole one and is retried after statusRetry; a row of
-// another registry than the catalog's (the deployment replaced it since) cannot be read and
-// waits like a failure.
+// checkRow reads one row's version and records the outcome in one write. The exact version's
+// read is recorded whenever it succeeded, so a deletion shows even when the other reads fail. A
+// failed check keeps the last whole one and is retried after statusRetry; a row of another
+// registry than the catalog's (the deployment replaced it since) cannot be read and waits like
+// a failure. What was read is dated when the exact read was sent, not when the check ended: a
+// claim made in between must not be shown it.
 func (c *Checker) checkRow(ctx context.Context, row store.MCPCatalogStatus) {
 	rctx, cancel := context.WithTimeout(ctx, statusReadDeadline)
 	defer cancel()
+	var rec store.MCPCatalogCheck
 	var snap []byte
-	var ver *versionRead
 	var err error
 	if row.Registry != c.cat.Registry() {
 		err = fmt.Errorf("the catalog reads %s now", c.cat.Registry())
 	} else {
-		snap, ver, err = c.read(rctx, row.Name, row.Version)
+		snap, rec.Version, rec.StartedAt, err = c.read(rctx, row.Name, row.Version)
 	}
 	at := c.now()
 	next := at.Add(statusCheckEvery)
@@ -254,18 +253,15 @@ func (c *Checker) checkRow(ctx context.Context, row store.MCPCatalogStatus) {
 		if n := row.Failures; n < len(statusRetry) {
 			next = at.Add(statusRetry[n])
 		}
-		snap = nil
+	} else {
+		rec.Snapshot = string(snap)
 	}
+	rec.At, rec.NextAt = at.UnixMilli(), next.UnixMilli()
 	// The outcome is recorded even when ctx ended meanwhile, or the row would be read again at
 	// once on the next tick.
 	wctx, wcancel := context.WithTimeout(context.WithoutCancel(ctx), auditBudget)
 	defer wcancel()
-	if ver != nil {
-		if err := c.st.RecordMCPCatalogVersion(wctx, row.MCPCatalogStatusKey, ver.status, ver.message, at.UnixMilli()); err != nil {
-			log.Printf("mcp catalog status: record %s@%s: %v", row.Name, row.Version, err)
-		}
-	}
-	if err := c.st.RecordMCPCatalogCheck(wctx, row.MCPCatalogStatusKey, string(snap), at.UnixMilli(), next.UnixMilli()); err != nil {
+	if err := c.st.RecordMCPCatalogCheck(wctx, row.MCPCatalogStatusKey, rec); err != nil {
 		log.Printf("mcp catalog status: record %s@%s: %v", row.Name, row.Version, err)
 	}
 }
@@ -276,21 +272,28 @@ func (c *Checker) upstream(ctx context.Context) error {
 }
 
 // read makes one check: the exact version, the latest version unless this one is it (a missing
-// version included, whose name may have others), and mcporigin's entry. ver is the exact
-// version's read once it succeeded, whatever happens after. Any later read that fails,
-// mcporigin included, fails the check: a verdict missing for a day would show every definition
-// of the name as Not judged, and the last whole check stands until the Console calls it stale.
-func (c *Checker) read(ctx context.Context, name, version string) (snap []byte, ver *versionRead, err error) {
+// version included, whose name may have others), and mcporigin's entry. started is when the
+// exact version's read was sent; ver is that read once it succeeded, whatever happens after.
+// Any later read that fails, mcporigin included, fails the check: a verdict missing for a day
+// would show every definition of the name as Not judged, and the last whole check stands until
+// the Console calls it stale.
+func (c *Checker) read(ctx context.Context, name, version string) (snap []byte, ver *store.MCPCatalogVersionRead, started int64, err error) {
 	if err := c.upstream(ctx); err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
+	started = c.now().UnixMilli()
+	snap, ver, err = c.readFrom(ctx, name, version)
+	return snap, ver, started, err
+}
+
+func (c *Checker) readFrom(ctx context.Context, name, version string) (snap []byte, ver *store.MCPCatalogVersionRead, err error) {
 	var found *mcpcatalog.RegistryServer
 	s, err := c.cat.Version(ctx, name, version)
 	switch {
 	case err == nil:
-		found, ver = &s, &versionRead{status: string(s.Status), message: s.StatusMessage}
+		found, ver = &s, &store.MCPCatalogVersionRead{Status: string(s.Status), Message: s.StatusMessage}
 	case errors.Is(err, mcpcatalog.ErrNotFound):
-		ver = &versionRead{status: statusMissing}
+		ver = &store.MCPCatalogVersionRead{Status: statusMissing}
 	default:
 		return nil, nil, fmt.Errorf("registry: %w", err)
 	}
@@ -359,7 +362,7 @@ const (
 	refChecked       = "checked"        // a whole check made since the member's claim
 	refPending       = "pending"        // none yet; the first is on its way
 	refOtherRegistry = "other-registry" // made from another registry than the catalog reads
-	refUntracked     = "untracked"      // not claimed: a budget is used up
+	refUntracked     = "untracked"      // no claim: not added through the catalog here, over a budget, or not listed for 30 days
 )
 
 // The ways a newer version's remote differs from the definition's URL.
@@ -418,9 +421,11 @@ type newerWire struct {
 }
 
 // status is POST /api/mcp-catalog/status: the status of the member's definitions made from the
-// catalog, as their own Agent lists them (CP.CatalogRefs). It releases the claims of definitions
-// the Agent no longer holds, claims each listed one, and answers from the last checks; it never
-// reads the Registry or mcporigin itself. A new claim wakes the checker.
+// catalog, as their own Agent lists them (CP.CatalogRefs). The list renews the member's claims
+// on the definitions it holds and releases the others; it claims nothing, since only the add
+// makes a claim, so a listed definition with no claim is untracked. It answers from the last
+// checks; it never reads the Registry or mcporigin itself. A claim's row made again wakes the
+// checker.
 func (a api) status(w http.ResponseWriter, r *http.Request) {
 	ident, mv, ok := a.cp.MemberFor(w, r)
 	if !ok {
@@ -430,6 +435,9 @@ func (a api) status(w http.ResponseWriter, r *http.Request) {
 		writeOff(w)
 		return
 	}
+	// Taken before the list is asked for: a claim renewed after it, by an add that finished
+	// meanwhile or by a later list, is not this list's to release.
+	listedAt := a.clock()
 	refs, ok := a.cp.CatalogRefs(w, r, ident, mv)
 	if !ok {
 		return
@@ -442,38 +450,26 @@ func (a api) status(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	now := a.clock()
-	st := a.cp.Store()
-	// Released first, so a definition the member removed frees its place for one they added.
-	if err := st.ReleaseMCPCatalogClaims(r.Context(), mv.MembershipID, keys); err != nil {
-		writeAPIErr(w, internalErr(err))
-		return
-	}
-	claimed, made, err := st.ClaimMCPCatalogStatus(r.Context(), mv.MembershipID, mv.TenantID, keys, now.UnixMilli(), statusBudget)
+	claimed, restored, err := a.cp.Store().TouchMCPCatalogClaims(r.Context(), mv.MembershipID, keys, now.UnixMilli(), listedAt.UnixMilli())
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
-	if made > 0 {
+	if restored > 0 {
 		a.chk.Wake()
-	}
-	rows, err := st.ReadMCPCatalogStatus(r.Context(), keys)
-	if err != nil {
-		writeAPIErr(w, internalErr(err))
-		return
 	}
 	out := statusWire{Refs: make([]refStatusWire, 0, len(refs))}
 	for _, ref := range refs {
 		rs := refStatusWire{ID: ref.ID, Name: ref.Name, Version: ref.Version, RemoteIndex: ref.RemoteIndex}
 		key := store.MCPCatalogStatusKey{Registry: reg, Name: ref.Name, Version: ref.Version}
-		at, isClaimed := claimed[key]
+		c, isClaimed := claimed[key]
 		switch {
 		case ref.Registry != reg:
 			rs.State = refOtherRegistry
 		case !isClaimed:
 			rs.State = refUntracked
 		default:
-			row := rows[key]
-			refAnswer(&rs, ref, row, at, now)
+			refAnswer(&rs, ref, c.Row, c.ClaimedAt, now)
 		}
 		out.Refs = append(out.Refs, rs)
 	}
@@ -510,6 +506,13 @@ func refAnswer(rs *refStatusWire, ref CatalogRef, row store.MCPCatalogStatus, cl
 	at := time.UnixMilli(row.CheckedAt).UTC()
 	rs.State, rs.CheckedAt, rs.Stale = refChecked, &at, now.Sub(at) > statusStaleAfter
 	if rem := remoteAtIndex(snap.Remotes, ref.RemoteIndex); rem != nil {
+		// The version's status may have been read after the snapshot: a status other than
+		// active takes back an Official or Publisher's own domain badge, as
+		// mcpcatalog.BadgeShown does for the search.
+		if rs.Status != "" && rs.Status != string(mcpcatalog.StatusActive) &&
+			(rem.Badge.Kind == string(mcpcatalog.BadgeOfficial) || rem.Badge.Kind == string(mcpcatalog.BadgePublisherOwnDomain)) {
+			notJudged(rem)
+		}
 		rs.Issuer = issuerAgainst(ref, rem)
 		if gone || rs.Issuer == string(mcpcatalog.IssuerDifferentHost) {
 			rem.Badge = warningBadge()
@@ -538,6 +541,13 @@ func refAnswer(rs *refStatusWire, ref CatalogRef, row store.MCPCatalogStatus, cl
 		}
 		rs.Newer = nw
 	}
+}
+
+// notJudged makes rem what remoteAnswer makes of a remote shown as Not judged: no badge
+// details, no verdict, no issuer to compare.
+func notJudged(rem *checkedRemote) {
+	rem.Badge = badgeWire{Kind: string(mcpcatalog.BadgeNotJudged)}
+	rem.VerdictAt, rem.ReadAt, rem.AuthKind, rem.IssuerHost, rem.OriginURL = nil, nil, "", "", ""
 }
 
 // remoteAtIndex returns a copy of the remote at index, nil when there is none.
@@ -571,9 +581,10 @@ func issuerAgainst(ref CatalogRef, rem *checkedRemote) string {
 }
 
 // seen claims s's version for the membership whose add made a definition of it, so it is
-// checked from now on, within the same budgets as the status's claims. It runs whether or not
-// the client or the membership is still there, as the add's audit does. A failure is logged:
-// the member's Console claims the version when it next asks.
+// checked from now on, within the claim budgets. It is the only claim there is: the evidence
+// that the member added the version through the catalog. It runs whether or not the client or
+// the membership is still there, as the add's audit does. A failure is logged, and leaves the
+// definition untracked.
 func (a api) seen(ctx context.Context, mv store.MembershipView, s mcpcatalog.RegistryServer) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditBudget)
 	defer cancel()

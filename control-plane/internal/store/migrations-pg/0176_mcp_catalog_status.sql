@@ -6,11 +6,14 @@
 -- '' before the first) and checked_at are the last check whose reads all succeeded. next_at is
 -- when the version is read again, failures the reads that failed since the last whole check.
 --
--- mcp_catalog_claim says which membership holds a definition of which version, as its own
--- Agent reported it or its own add made it. A claim bounds what each membership and tenant may
--- make the Control Plane read, keeps a version's row (a row no claim names is deleted), and
--- dates what the member may see of the row: nothing read before claimed_at. A claim unseen for
--- 30 days is deleted. The audit log's mcp.catalog.add rows already tie members to versions.
+-- mcp_catalog_claim says which membership holds a definition of which version. Only the
+-- Control Plane's own successful add makes a claim, so a claim is the evidence that the member
+-- added that version through the catalog. The member's Agent listing the definition renews it
+-- (seen_at), and its no longer listing it releases it. A claim bounds what each membership and
+-- tenant may make the Control Plane read, keeps a version's row (a row no claim names is
+-- deleted), and dates what the member may see of the row: nothing read before claimed_at. A
+-- claim unseen for 30 days is deleted. The audit log's mcp.catalog.add rows already tie members
+-- to versions.
 --
 -- Times are Unix milliseconds. Forward compatible: new tables nothing else reads.
 CREATE TABLE mcp_catalog_status (

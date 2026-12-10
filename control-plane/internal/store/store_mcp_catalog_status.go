@@ -39,36 +39,62 @@ type MCPCatalogClaimBudget struct {
 	PerMembership, PerTenant, Rows int
 }
 
+// MCPCatalogClaimed is one of a membership's claims, with its row as it stands.
+type MCPCatalogClaimed struct {
+	ClaimedAt int64
+	Row       MCPCatalogStatus
+}
+
+// MCPCatalogVersionRead is a successful read of a key's exact version.
+type MCPCatalogVersionRead struct{ Status, Message string }
+
+// MCPCatalogCheck is the outcome of one check of a key.
+type MCPCatalogCheck struct {
+	// Version is the exact version's read, nil when it failed.
+	Version *MCPCatalogVersionRead
+	// Snapshot is the whole check, "" when any read failed.
+	Snapshot string
+	// StartedAt is when the exact version's read was sent: status_at and checked_at, so that
+	// nothing read before a member's claim is dated after it. At is when the check ended
+	// (attempt_at). NextAt is the next read.
+	StartedAt, At, NextAt int64
+}
+
 // MCPCatalogStatusStore keeps the daily status check's rows and the claims on them. A row is
 // shared by every membership that holds a definition of its version; a claim is one
 // membership's, and dates what that member may see of the row.
 type MCPCatalogStatusStore interface {
-	// ClaimMCPCatalogStatus records that membership (of tenant) holds definitions of keys, at
-	// now, and returns each key's claimed_at; a key missing from the map is not claimed (over
-	// a budget). A key already claimed has its seen_at refreshed. A new claim is made while
-	// the membership and the tenant hold fewer claims than their budgets and the table holds
-	// fewer rows than its own, whether or not the key has a row, so that a refusal says
-	// nothing about other members' versions. A new claim makes the key's row due at now with
-	// no failures counted, as a new row is: the claimer's first answer is a check made after
-	// the claim, never an older one. The claims are made in one transaction under a lock
-	// every claim takes, so concurrent claims never pass a budget. made counts the new claims.
+	// ClaimMCPCatalogStatus records that membership (of tenant) added definitions of keys
+	// through the catalog, at now, and returns each key's claimed_at; a key missing from the map
+	// is not claimed (over a budget). Only the Control Plane's own add calls it: a claim is the
+	// evidence of that add. A key already claimed has its seen_at refreshed. A new claim is made
+	// while the membership and the tenant hold fewer claims than their budgets and the table
+	// holds fewer rows than its own, whether or not the key has a row, so that a refusal says
+	// nothing about other members' versions. A new claim on a row with no failures makes it due
+	// at now, so the claimer's first answer is a check made after the claim; a row waiting out
+	// failures keeps its wait. Either way the key's row exists afterwards. The claims are made in
+	// one transaction under the lock prune takes too, so concurrent claims never pass a budget
+	// and a prune never deletes a row a claim is being made on. made counts the new claims.
 	ClaimMCPCatalogStatus(ctx context.Context, membershipID, tenantID string, keys []MCPCatalogStatusKey, now int64,
 		b MCPCatalogClaimBudget) (claimedAt map[MCPCatalogStatusKey]int64, made int, err error)
-	// ReleaseMCPCatalogClaims deletes membership's claims on keys other than keep: the
-	// definitions its Agent no longer holds.
-	ReleaseMCPCatalogClaims(ctx context.Context, membershipID string, keep []MCPCatalogStatusKey) error
-	// ReadMCPCatalogStatus reads the rows of keys; a key without a row is absent from the map.
-	ReadMCPCatalogStatus(ctx context.Context, keys []MCPCatalogStatusKey) (map[MCPCatalogStatusKey]MCPCatalogStatus, error)
+	// TouchMCPCatalogClaims reconciles membership's claims with the keys its Agent lists, a list
+	// read no earlier than listedAt: a listed claim is renewed (seen_at = now) and its row made
+	// again if it went; a claim not listed and not seen since listedAt is released. It never
+	// claims a key: a listed key without a claim is absent from the result. Its work is bounded
+	// by the membership's claims, not by the list: one read of them with their rows, then one
+	// statement per claim renewed or released, and per row made again. restored counts those
+	// rows.
+	TouchMCPCatalogClaims(ctx context.Context, membershipID string, listed []MCPCatalogStatusKey, now, listedAt int64) (
+		claimed map[MCPCatalogStatusKey]MCPCatalogClaimed, restored int, err error)
 	// DueMCPCatalogStatus lists up to limit rows due at now (next_at <= now), the longest
 	// overdue first.
 	DueMCPCatalogStatus(ctx context.Context, now int64, limit int) ([]MCPCatalogStatus, error)
-	// RecordMCPCatalogVersion stores a successful read of key's exact version made at at.
-	RecordMCPCatalogVersion(ctx context.Context, key MCPCatalogStatusKey, status, message string, at int64) error
-	// RecordMCPCatalogCheck stores one check of key made at at. A non-empty snapshot is a
-	// whole check: it replaces the last one, checked_at becomes at and failures 0. An empty
-	// one is a failure: failures goes up by one and the last whole check is kept. Either way
-	// the next read is due at nextAt.
-	RecordMCPCatalogCheck(ctx context.Context, key MCPCatalogStatusKey, snapshot string, at, nextAt int64) error
+	// RecordMCPCatalogCheck stores one check of key in one statement. A version read replaces
+	// the status. A snapshot is a whole check: it replaces the last one and clears failures;
+	// without one failures goes up by one and the last whole check is kept. The next read is
+	// due at NextAt, except after a whole check started before a claim on the key was made:
+	// that claimer cannot be shown it, so the row stays due at At.
+	RecordMCPCatalogCheck(ctx context.Context, key MCPCatalogStatusKey, c MCPCatalogCheck) error
 	// PruneMCPCatalogStatus deletes the claims last seen before seenBefore, then the rows no
 	// claim names, and returns how many rows went.
 	PruneMCPCatalogStatus(ctx context.Context, seenBefore int64) (int64, error)
@@ -83,29 +109,57 @@ func scanMCPCatalogStatus(sc interface{ Scan(...any) error }) (MCPCatalogStatus,
 	return r, err
 }
 
-func (s *SQL) ClaimMCPCatalogStatus(ctx context.Context, membershipID, tenantID string, keys []MCPCatalogStatusKey, now int64,
-	b MCPCatalogClaimBudget) (map[MCPCatalogStatusKey]int64, int, error) {
-	out := make(map[MCPCatalogStatusKey]int64, len(keys))
-	if len(keys) == 0 {
-		return out, 0, nil
-	}
+// mcpCatalogClaimLock is the lock the claims, their renewal and the prune share on Postgres.
+// Claims take it exclusive: the budgets count rows across memberships, tenants and keys, which no
+// row lock covers, and under read committed the counts read after it see every claim committed
+// before it. The prune takes it exclusive, so it never deletes a row while a claim on it is not
+// yet committed. A renewal takes it shared: renewals of different memberships go side by side,
+// and none runs inside a prune. SQLite runs one writer at a time already.
+func (s *SQL) mcpCatalogClaimLock(ctx context.Context, shared bool) (*sqlTx, error) {
 	var opts *sql.TxOptions
 	if s.dialect == "postgres" {
 		opts = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
 	}
 	tx, err := s.db.BeginTx(ctx, opts)
 	if err != nil {
+		return nil, err
+	}
+	if s.dialect == "postgres" {
+		fn := "pg_advisory_xact_lock"
+		if shared {
+			fn = "pg_advisory_xact_lock_shared"
+		}
+		if _, err := tx.ExecContext(ctx, `SELECT `+fn+`(hashtextextended(?, 0))`, "af:mcp-catalog-claim"); err != nil {
+			tx.Rollback()
+			return nil, err
+		}
+	}
+	return tx, nil
+}
+
+// ensureMCPCatalogRow makes key's row, due at now, unless it exists; made says whether it did.
+func ensureMCPCatalogRow(ctx context.Context, tx *sqlTx, k MCPCatalogStatusKey, now int64) (made bool, err error) {
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO mcp_catalog_status (registry, name, version, next_at) VALUES(?, ?, ?, ?)
+		 ON CONFLICT(registry, name, version) DO NOTHING`, k.Registry, k.Name, k.Version, now)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+func (s *SQL) ClaimMCPCatalogStatus(ctx context.Context, membershipID, tenantID string, keys []MCPCatalogStatusKey, now int64,
+	b MCPCatalogClaimBudget) (map[MCPCatalogStatusKey]int64, int, error) {
+	out := make(map[MCPCatalogStatusKey]int64, len(keys))
+	if len(keys) == 0 {
+		return out, 0, nil
+	}
+	tx, err := s.mcpCatalogClaimLock(ctx, false)
+	if err != nil {
 		return nil, 0, err
 	}
 	defer tx.Rollback()
-	// One lock for every claim: the budgets count rows across memberships, tenants and keys,
-	// which no row lock covers. Under read committed, the counts below are read after the lock
-	// and so see every claim committed before it. SQLite runs one writer at a time already.
-	if s.dialect == "postgres" {
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(?, 0))`, "af:mcp-catalog-claim"); err != nil {
-			return nil, 0, err
-		}
-	}
 	var mine, tenant, rows int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mcp_catalog_claim WHERE membership_id=?`, membershipID).Scan(&mine); err != nil {
 		return nil, 0, err
@@ -125,11 +179,17 @@ func (s *SQL) ClaimMCPCatalogStatus(ctx context.Context, membershipID, tenantID 
 		err := tx.QueryRowContext(ctx,
 			`UPDATE mcp_catalog_claim SET seen_at=? WHERE membership_id=? AND registry=? AND name=? AND version=? RETURNING claimed_at`,
 			now, membershipID, k.Registry, k.Name, k.Version).Scan(&at)
-		if err == nil {
+		switch {
+		case err == nil:
+			// A claim always has its row; one a failure left without makes it again.
+			if n, err := ensureMCPCatalogRow(ctx, tx, k, now); err != nil {
+				return nil, 0, err
+			} else if n {
+				rows++
+			}
 			out[k] = at
 			continue
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
+		case !errors.Is(err, sql.ErrNoRows):
 			return nil, 0, err
 		}
 		if mine >= b.PerMembership || tenant >= b.PerTenant || rows >= b.Rows {
@@ -140,20 +200,16 @@ func (s *SQL) ClaimMCPCatalogStatus(ctx context.Context, membershipID, tenantID 
 			 VALUES(?, ?, ?, ?, ?, ?, ?)`, membershipID, tenantID, k.Registry, k.Name, k.Version, now, now); err != nil {
 			return nil, 0, err
 		}
-		res, err := tx.ExecContext(ctx,
-			`INSERT INTO mcp_catalog_status (registry, name, version, next_at) VALUES(?, ?, ?, ?)
-			 ON CONFLICT(registry, name, version) DO NOTHING`, k.Registry, k.Name, k.Version, now)
+		n, err := ensureMCPCatalogRow(ctx, tx, k, now)
 		if err != nil {
 			return nil, 0, err
 		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return nil, 0, err
-		}
-		if n == 1 {
+		if n {
 			rows++
 		} else if _, err := tx.ExecContext(ctx,
-			`UPDATE mcp_catalog_status SET failures=0, next_at=? WHERE registry=? AND name=? AND version=? AND next_at > ?`,
+			// Only a row with no failures is brought forward: claims must not undo the retry
+			// waits every member shares.
+			`UPDATE mcp_catalog_status SET next_at=? WHERE registry=? AND name=? AND version=? AND next_at > ? AND failures = 0`,
 			now, k.Registry, k.Name, k.Version, now); err != nil {
 			return nil, 0, err
 		}
@@ -162,58 +218,87 @@ func (s *SQL) ClaimMCPCatalogStatus(ctx context.Context, membershipID, tenantID 
 		made++
 		out[k] = now
 	}
+	if s.afterMCPCatalogClaim != nil {
+		s.afterMCPCatalogClaim()
+	}
 	return out, made, tx.Commit()
 }
 
-func (s *SQL) ReleaseMCPCatalogClaims(ctx context.Context, membershipID string, keep []MCPCatalogStatusKey) error {
-	held, err := s.db.QueryContext(ctx, `SELECT registry, name, version FROM mcp_catalog_claim WHERE membership_id=?`, membershipID)
+func (s *SQL) TouchMCPCatalogClaims(ctx context.Context, membershipID string, listed []MCPCatalogStatusKey, now, listedAt int64) (
+	map[MCPCatalogStatusKey]MCPCatalogClaimed, int, error) {
+	tx, err := s.mcpCatalogClaimLock(ctx, true)
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
-	keepSet := make(map[MCPCatalogStatusKey]bool, len(keep))
-	for _, k := range keep {
-		keepSet[k] = true
+	defer tx.Rollback()
+	type held struct {
+		k      MCPCatalogStatusKey
+		seenAt int64
+		hasRow bool
+		c      MCPCatalogClaimed
 	}
-	var drop []MCPCatalogStatusKey
-	for held.Next() {
-		var k MCPCatalogStatusKey
-		if err := held.Scan(&k.Registry, &k.Name, &k.Version); err != nil {
-			held.Close()
-			return err
+	q, err := tx.QueryContext(ctx, `SELECT c.registry, c.name, c.version, c.claimed_at, c.seen_at,
+		CASE WHEN s.registry IS NULL THEN 0 ELSE 1 END, COALESCE(s.status, ''), COALESCE(s.status_message, ''),
+		COALESCE(s.status_at, 0), COALESCE(s.snapshot, ''), COALESCE(s.checked_at, 0), COALESCE(s.attempt_at, 0),
+		COALESCE(s.failures, 0), COALESCE(s.next_at, 0)
+		FROM mcp_catalog_claim c LEFT JOIN mcp_catalog_status s
+		  ON s.registry=c.registry AND s.name=c.name AND s.version=c.version
+		WHERE c.membership_id=?`, membershipID)
+	if err != nil {
+		return nil, 0, err
+	}
+	var all []held
+	for q.Next() {
+		var h held
+		var hasRow int
+		r := &h.c.Row
+		if err := q.Scan(&h.k.Registry, &h.k.Name, &h.k.Version, &h.c.ClaimedAt, &h.seenAt, &hasRow, &r.Status, &r.StatusMessage,
+			&r.StatusAt, &r.Snapshot, &r.CheckedAt, &r.AttemptAt, &r.Failures, &r.NextAt); err != nil {
+			q.Close()
+			return nil, 0, err
 		}
-		if !keepSet[k] {
-			drop = append(drop, k)
-		}
+		h.hasRow, r.MCPCatalogStatusKey = hasRow == 1, h.k
+		all = append(all, h)
 	}
-	if err := held.Close(); err != nil {
-		return err
+	if err := q.Close(); err != nil {
+		return nil, 0, err
 	}
-	for _, k := range drop {
-		if _, err := s.db.ExecContext(ctx, `DELETE FROM mcp_catalog_claim WHERE membership_id=? AND registry=? AND name=? AND version=?`,
-			membershipID, k.Registry, k.Name, k.Version); err != nil {
-			return err
-		}
+	list := make(map[MCPCatalogStatusKey]bool, len(listed))
+	for _, k := range listed {
+		list[k] = true
 	}
-	return nil
-}
-
-func (s *SQL) ReadMCPCatalogStatus(ctx context.Context, keys []MCPCatalogStatusKey) (map[MCPCatalogStatusKey]MCPCatalogStatus, error) {
-	out := make(map[MCPCatalogStatusKey]MCPCatalogStatus, len(keys))
-	for _, k := range keys {
-		if _, done := out[k]; done {
+	out := make(map[MCPCatalogStatusKey]MCPCatalogClaimed)
+	restored := 0
+	for _, h := range all {
+		k := h.k
+		if !list[k] {
+			// A claim renewed or made after the list was read (an add that finished meanwhile, or
+			// a later list) is not this list's to release.
+			if h.seenAt < listedAt {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM mcp_catalog_claim WHERE membership_id=? AND registry=? AND name=? AND version=?`,
+					membershipID, k.Registry, k.Name, k.Version); err != nil {
+					return nil, 0, err
+				}
+			}
 			continue
 		}
-		r, err := scanMCPCatalogStatus(s.db.QueryRowContext(ctx,
-			`SELECT `+mcpCatalogStatusCols+` FROM mcp_catalog_status WHERE registry=? AND name=? AND version=?`,
-			k.Registry, k.Name, k.Version))
-		switch {
-		case err == nil:
-			out[k] = r
-		case !errors.Is(err, sql.ErrNoRows):
-			return nil, err
+		if _, err := tx.ExecContext(ctx, `UPDATE mcp_catalog_claim SET seen_at=? WHERE membership_id=? AND registry=? AND name=? AND version=?`,
+			now, membershipID, k.Registry, k.Name, k.Version); err != nil {
+			return nil, 0, err
 		}
+		if !h.hasRow {
+			made, err := ensureMCPCatalogRow(ctx, tx, k, now)
+			if err != nil {
+				return nil, 0, err
+			}
+			if made {
+				restored++
+			}
+			h.c.Row = MCPCatalogStatus{MCPCatalogStatusKey: k, NextAt: now}
+		}
+		out[k] = h.c
 	}
-	return out, nil
+	return out, restored, tx.Commit()
 }
 
 func (s *SQL) DueMCPCatalogStatus(ctx context.Context, now int64, limit int) ([]MCPCatalogStatus, error) {
@@ -235,33 +320,45 @@ func (s *SQL) DueMCPCatalogStatus(ctx context.Context, now int64, limit int) ([]
 	return out, rows.Err()
 }
 
-func (s *SQL) RecordMCPCatalogVersion(ctx context.Context, key MCPCatalogStatusKey, status, message string, at int64) error {
-	_, err := s.db.ExecContext(ctx,
-		`UPDATE mcp_catalog_status SET status=?, status_message=?, status_at=? WHERE registry=? AND name=? AND version=?`,
-		status, message, at, key.Registry, key.Name, key.Version)
-	return err
-}
-
-func (s *SQL) RecordMCPCatalogCheck(ctx context.Context, key MCPCatalogStatusKey, snapshot string, at, nextAt int64) error {
-	q := `UPDATE mcp_catalog_status SET failures=failures+1, attempt_at=?, next_at=? WHERE registry=? AND name=? AND version=?`
-	args := []any{at, nextAt, key.Registry, key.Name, key.Version}
-	if strings.TrimSpace(snapshot) != "" {
-		q = `UPDATE mcp_catalog_status SET snapshot=?, checked_at=?, failures=0, attempt_at=?, next_at=?
-			 WHERE registry=? AND name=? AND version=?`
-		args = append([]any{snapshot, at}, args...)
+func (s *SQL) RecordMCPCatalogCheck(ctx context.Context, key MCPCatalogStatusKey, c MCPCatalogCheck) error {
+	var set []string
+	var args []any
+	if v := c.Version; v != nil {
+		set = append(set, `status=?, status_message=?, status_at=?`)
+		args = append(args, v.Status, v.Message, c.StartedAt)
 	}
-	_, err := s.db.ExecContext(ctx, q, args...)
+	if strings.TrimSpace(c.Snapshot) != "" {
+		set = append(set, `snapshot=?, checked_at=?, failures=0, attempt_at=?,
+			next_at=CASE WHEN EXISTS (SELECT 1 FROM mcp_catalog_claim k WHERE k.registry=mcp_catalog_status.registry
+			  AND k.name=mcp_catalog_status.name AND k.version=mcp_catalog_status.version AND k.claimed_at > ?) THEN CAST(? AS BIGINT) ELSE CAST(? AS BIGINT) END`)
+		args = append(args, c.Snapshot, c.StartedAt, c.At, c.StartedAt, c.At, c.NextAt)
+	} else {
+		set = append(set, `failures=failures+1, attempt_at=?, next_at=?`)
+		args = append(args, c.At, c.NextAt)
+	}
+	args = append(args, key.Registry, key.Name, key.Version)
+	_, err := s.db.ExecContext(ctx, `UPDATE mcp_catalog_status SET `+strings.Join(set, ", ")+
+		` WHERE registry=? AND name=? AND version=?`, args...)
 	return err
 }
 
 func (s *SQL) PruneMCPCatalogStatus(ctx context.Context, seenBefore int64) (int64, error) {
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM mcp_catalog_claim WHERE seen_at < ?`, seenBefore); err != nil {
+	tx, err := s.mcpCatalogClaimLock(ctx, false)
+	if err != nil {
 		return 0, err
 	}
-	res, err := s.db.ExecContext(ctx, `DELETE FROM mcp_catalog_status WHERE NOT EXISTS (SELECT 1 FROM mcp_catalog_claim c
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM mcp_catalog_claim WHERE seen_at < ?`, seenBefore); err != nil {
+		return 0, err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM mcp_catalog_status WHERE NOT EXISTS (SELECT 1 FROM mcp_catalog_claim c
 		WHERE c.registry=mcp_catalog_status.registry AND c.name=mcp_catalog_status.name AND c.version=mcp_catalog_status.version)`)
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
 }

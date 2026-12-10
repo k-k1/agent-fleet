@@ -41,14 +41,21 @@ type fakeCP struct {
 	// refs is what the member's Agent lists (CatalogRefs); refsDown answers 409 instead.
 	refs     []CatalogRef
 	refsDown bool
+	// onRefs runs while the Agent's list is read, after it was taken: what it changes is newer
+	// than the list.
+	onRefs func()
 }
 
 func (f *fakeCP) CatalogRefs(w http.ResponseWriter, _ *http.Request, _ store.Identity, _ store.MembershipView) ([]CatalogRef, bool) {
+	refs := f.refs
+	if f.onRefs != nil {
+		f.onRefs()
+	}
 	if f.refsDown {
 		writeAPIErr(w, &APIError{http.StatusConflict, "workspace_not_running", "stopped"})
 		return nil, false
 	}
-	return f.refs, true
+	return refs, true
 }
 
 func (f *fakeCP) AddToWorkspace(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView,

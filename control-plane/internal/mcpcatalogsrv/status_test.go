@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -69,15 +70,38 @@ func (rg *statusRig) check() {
 	rg.chk.checkDue(context.Background())
 }
 
+// add claims each listed definition's version for the caller, as the Control Plane's add does
+// once the Agent stored it.
+func (rg *statusRig) add() {
+	rg.t.Helper()
+	m := rg.cp.membership
+	if m == "" {
+		m = "m1"
+	}
+	mv := store.MembershipView{MembershipID: m, TenantID: rg.cp.tenant.ID}
+	for _, ref := range rg.cp.refs {
+		rg.api().seen(context.Background(), mv, mcpcatalog.RegistryServer{Name: ref.Name, Version: ref.Version})
+	}
+}
+
 func (rg *statusRig) row(name, version string) (store.MCPCatalogStatus, bool) {
 	rg.t.Helper()
-	key := store.MCPCatalogStatusKey{Registry: mcpcatalog.DefaultRegistryURL, Name: name, Version: version}
-	rows, err := rg.cp.st.ReadMCPCatalogStatus(context.Background(), []store.MCPCatalogStatusKey{key})
+	return rowOf(rg.t, rg.cp.st, store.MCPCatalogStatusKey{Registry: mcpcatalog.DefaultRegistryURL, Name: name, Version: version})
+}
+
+// rowOf finds key's row among every row there is.
+func rowOf(t *testing.T, st store.MCPCatalogStatusStore, key store.MCPCatalogStatusKey) (store.MCPCatalogStatus, bool) {
+	t.Helper()
+	rows, err := st.DueMCPCatalogStatus(context.Background(), math.MaxInt64, 1<<20)
 	if err != nil {
-		rg.t.Fatal(err)
+		t.Fatal(err)
 	}
-	r, ok := rows[key]
-	return r, ok
+	for _, r := range rows {
+		if r.MCPCatalogStatusKey == key {
+			return r, true
+		}
+	}
+	return store.MCPCatalogStatus{}, false
 }
 
 func woken(c *Checker) bool {
@@ -112,15 +136,26 @@ func latestOnly(v string, status mcpcatalog.RegistryStatus, verdict *mcpcatalog.
 	return sv
 }
 
-// The first question claims the definition and wakes the checker; the answer waits for the
-// check, which the route never makes itself. After the check the answer carries the version's
-// status, its badge now, and the newer version with its own verdict and how its remote moved.
+// Only the add claims a definition and wakes the checker; the Agent listing it claims nothing.
+// The answer waits for the check, which the route never makes itself. After the check the answer
+// carries the version's status, its badge now, and the newer version with its own verdict and
+// how its remote moved.
 func TestStatusChecksTheVersionAndANewerOne(t *testing.T) {
 	cat := fresh(version("1.0.0", mcpcatalog.StatusActive, nil, notionURL),
 		version("2.0.0", mcpcatalog.StatusActive, official(), "https://mcp.notion-next.example/mcp"))
 	cat.latest = map[string]string{notionName: "2.0.0"}
 	rg := newStatusRig(t, cat)
 
+	if r := rg.ask()[0]; r.State != refUntracked || r.ID != "mcp-1" {
+		t.Fatalf("listed, never added: %+v", r)
+	}
+	if _, ok := rg.row(notionName, "1.0.0"); ok || woken(rg.chk) {
+		t.Fatal("the Agent's list claimed a definition")
+	}
+	rg.add()
+	if !woken(rg.chk) {
+		t.Error("the add's claim did not wake the checker")
+	}
 	got := rg.ask()
 	if got[0].State != refPending || got[0].ID != "mcp-1" || got[0].Remote != nil || got[0].Badge != nil {
 		t.Fatalf("before any check: %+v", got[0])
@@ -128,10 +163,7 @@ func TestStatusChecksTheVersionAndANewerOne(t *testing.T) {
 	if cat.versionCalls.Load()+cat.latestCalls.Load()+cat.lookupCalls.Load() != 0 {
 		t.Fatal("the status route read the Registry or mcporigin itself")
 	}
-	if !woken(rg.chk) {
-		t.Error("a new claim did not wake the checker")
-	}
-	rg.ask()
+	rg.add()
 	if woken(rg.chk) {
 		t.Error("a claim that was there woke the checker again")
 	}
@@ -193,7 +225,7 @@ func TestStatusNewerVersionChange(t *testing.T) {
 		cat.latest = map[string]string{notionName: "2.0.0"}
 		rg := newStatusRig(t, cat)
 		rg.cp.refs[0].URL = c.url
-		rg.ask()
+		rg.add()
 		rg.check()
 		n := rg.ask()[0].Newer
 		if n == nil || n.Change != c.want || (c.want == changeGone) != (n.Remote == nil) {
@@ -206,7 +238,7 @@ func TestStatusNewerVersionChange(t *testing.T) {
 		cat := fresh(version("1.0.0", mcpcatalog.StatusActive, nil, notionURL))
 		cat.latest = map[string]string{notionName: latest}
 		rg := newStatusRig(t, cat)
-		rg.ask()
+		rg.add()
 		rg.check()
 		if r := rg.ask()[0]; r.State != refChecked || r.Newer != nil {
 			t.Errorf("%s: %+v", name, r)
@@ -215,7 +247,7 @@ func TestStatusNewerVersionChange(t *testing.T) {
 	// The latest version is this one: no newer, and versions/latest is not read.
 	cat := fresh(latestOnly("1.0.0", mcpcatalog.StatusActive, nil, notionURL))
 	rg := newStatusRig(t, cat)
-	rg.ask()
+	rg.add()
 	rg.check()
 	if r := rg.ask()[0]; r.Newer != nil || cat.latestCalls.Load() != 0 {
 		t.Errorf("latest version: newer %+v, latest read %d times", r.Newer, cat.latestCalls.Load())
@@ -229,7 +261,7 @@ func TestStatusDeletedAndMissingVersions(t *testing.T) {
 	sv := latestOnly("1.0.0", mcpcatalog.StatusDeleted, official(), notionURL)
 	sv.Server.StatusMessage = "removed for impersonation"
 	rg := newStatusRig(t, fresh(sv))
-	rg.ask()
+	rg.add()
 	rg.check()
 	r := rg.ask()[0]
 	if r.Status != "deleted" || r.StatusMessage != "removed for impersonation" || r.Badge == nil ||
@@ -240,7 +272,7 @@ func TestStatusDeletedAndMissingVersions(t *testing.T) {
 	cat := fresh(version("2.0.0", mcpcatalog.StatusActive, official(), "https://mcp.notion.com/mcp"))
 	cat.latest = map[string]string{notionName: "2.0.0"}
 	rg = newStatusRig(t, cat)
-	rg.ask()
+	rg.add()
 	rg.check()
 	r = rg.ask()[0]
 	if r.State != refChecked || r.Status != statusMissing || r.Remote != nil || r.Badge == nil || r.Badge.Kind != string(mcpcatalog.BadgeWarning) {
@@ -252,7 +284,7 @@ func TestStatusDeletedAndMissingVersions(t *testing.T) {
 	}
 
 	rg = newStatusRig(t, fresh())
-	rg.ask()
+	rg.add()
 	rg.check()
 	r = rg.ask()[0]
 	if r.State != refChecked || r.Status != statusMissing || r.Newer != nil || r.Badge.Kind != string(mcpcatalog.BadgeWarning) {
@@ -271,7 +303,7 @@ func TestStatusRecordsADeletionWhateverElseFails(t *testing.T) {
 		cat := fresh(version("1.0.0", mcpcatalog.StatusActive, official(), notionURL))
 		cat.latest = map[string]string{notionName: "1.0.0"}
 		rg := newStatusRig(t, cat)
-		rg.ask()
+		rg.add()
 		rg.check()
 		first := rg.clock
 		if r := rg.ask()[0]; r.Badge == nil || r.Badge.Kind != string(mcpcatalog.BadgeOfficial) {
@@ -299,7 +331,7 @@ func TestStatusRecordsADeletionWhateverElseFails(t *testing.T) {
 // now; a different host makes the definition's badge a Warning, as it would refuse the add.
 func TestStatusComparesTheRecordedIssuer(t *testing.T) {
 	rg := newStatusRig(t, fresh(latestOnly("1.0.0", mcpcatalog.StatusActive, official(), notionURL)))
-	rg.ask()
+	rg.add()
 	rg.check()
 	for _, c := range []struct {
 		name    string
@@ -339,7 +371,7 @@ func TestStatusComparesTheRecordedIssuer(t *testing.T) {
 		"https://[2001:db8::2]/oauth":   mcpcatalog.IssuerDifferentHost,
 	} {
 		rg.cp.refs[0].Issuer = issuer
-		rg.ask()
+		rg.add()
 		rg.check()
 		if r := rg.ask()[0]; r.Issuer != string(want) {
 			t.Errorf("IPv6 issuer %s: %q", issuer, r.Issuer)
@@ -348,7 +380,7 @@ func TestStatusComparesTheRecordedIssuer(t *testing.T) {
 
 	// mcporigin observed no issuer: nothing to compare with.
 	rg = newStatusRig(t, fresh(latestOnly("1.0.0", mcpcatalog.StatusActive, ownDomain(), notionURL)))
-	rg.ask()
+	rg.add()
 	rg.check()
 	if r := rg.ask()[0]; r.Issuer != string(mcpcatalog.IssuerNotCompared) {
 		t.Errorf("no observation: %q", r.Issuer)
@@ -361,7 +393,7 @@ func TestStatusComparesTheRecordedIssuer(t *testing.T) {
 func TestStatusRetriesAFailedRead(t *testing.T) {
 	cat := fresh(latestOnly("1.0.0", mcpcatalog.StatusActive, official(), notionURL))
 	rg := newStatusRig(t, cat)
-	rg.ask()
+	rg.add()
 	rg.check()
 	first := rg.clock
 
@@ -412,7 +444,7 @@ func TestStatusRetriesAFailedRead(t *testing.T) {
 	ref := notionRef()
 	ref.Version = "0.9.0"
 	rg.cp.refs = []CatalogRef{ref}
-	rg.ask()
+	rg.add()
 	claimed := rg.clock
 	rg.check()
 	if r := rg.ask()[0]; r.State != refPending || r.Stale {
@@ -424,15 +456,23 @@ func TestStatusRetriesAFailedRead(t *testing.T) {
 	}
 }
 
-// The references are the member's Agent's: a body naming another version names nothing, a
-// version no Agent of the member lists is never read, and asking does not keep another
-// member's claim alive. Within the member's budget, every definition is claimed.
+// Only what the member added through the catalog is read: a body naming another version names
+// nothing, and a well-formed reference the member's Agent lists but the Control Plane never
+// added is untracked, unread and rowless. Asking does not keep another member's claim alive.
+// Within the member's budget, every add is claimed.
 func TestStatusAnswersOnlyTheMembersOwnDefinitions(t *testing.T) {
 	cat := fresh(latestOnly("1.0.0", mcpcatalog.StatusActive, nil, notionURL),
 		server("forged.example/s", mcpcatalog.StatusActive, nil, "https://forged.example/mcp"))
 	rg := newStatusRig(t, cat)
+	rg.add()
+	unissued := notionRef()
+	unissued.ID, unissued.Name, unissued.URL = "mcp-x", "forged.example/s", "https://forged.example/mcp"
+	rg.cp.refs = append(rg.cp.refs, unissued)
+	if r := rg.ask()[1]; r.State != refUntracked || r.ID != "mcp-x" {
+		t.Errorf("a reference the Agent lists but nobody added: %+v", r)
+	}
 	w := rg.post(`{"refs":[{"registry":"` + mcpcatalog.DefaultRegistryURL + `","name":"forged.example/s","version":"1.0.0"}]}`)
-	if w.Code != http.StatusOK || len(decode[statusWire](t, w).Refs) != 1 {
+	if w.Code != http.StatusOK || len(decode[statusWire](t, w).Refs) != 2 {
 		t.Fatalf("status = %d %s", w.Code, w.Body.String())
 	}
 	rg.check()
@@ -459,7 +499,7 @@ func TestStatusAnswersOnlyTheMembersOwnDefinitions(t *testing.T) {
 		t.Error("the member's own claim went")
 	}
 
-	// A full list: 100 definitions, each with long URLs, all claimed; the 101st is over the
+	// A full list: 101 definitions, each with long URLs, all added; the 101st is over the
 	// membership's budget.
 	rg = newStatusRig(t, fresh())
 	rg.cp.refs = nil
@@ -470,6 +510,7 @@ func TestStatusAnswersOnlyTheMembersOwnDefinitions(t *testing.T) {
 		ref.Issuer = "https://auth.notion.com/" + strings.Repeat("i", 2000)
 		rg.cp.refs = append(rg.cp.refs, ref)
 	}
+	rg.add()
 	got := rg.ask()
 	if len(got) != statusPerMembership+1 {
 		t.Fatalf("%d answers", len(got))
@@ -485,10 +526,16 @@ func TestStatusAnswersOnlyTheMembersOwnDefinitions(t *testing.T) {
 		}
 	}
 
-	// A definition the Agent no longer lists loses its claim, and frees its place.
+	// A definition the Agent no longer lists loses its claim and frees its place, for the next
+	// add.
 	rg.cp.refs = rg.cp.refs[1:]
+	rg.clock = rg.clock.Add(time.Second)
+	if got := rg.ask(); got[len(got)-1].State != refUntracked {
+		t.Errorf("listed again without an add: %+v", got[len(got)-1])
+	}
+	rg.add()
 	if got := rg.ask(); got[len(got)-1].State != refPending {
-		t.Errorf("after one definition went: %+v", got[len(got)-1])
+		t.Errorf("added after one definition went: %+v", got[len(got)-1])
 	}
 }
 
@@ -498,6 +545,7 @@ func TestStatusAnswersOnlyTheMembersOwnDefinitions(t *testing.T) {
 func TestStatusShowsNothingFromBeforeTheClaim(t *testing.T) {
 	answer := func(rg *statusRig) string {
 		rg.cp.membership = "m-new"
+		rg.add()
 		w := rg.post("")
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d %s", w.Code, w.Body.String())
@@ -507,7 +555,7 @@ func TestStatusShowsNothingFromBeforeTheClaim(t *testing.T) {
 	cat := fresh(latestOnly("1.0.0", mcpcatalog.StatusDeleted, official(), notionURL))
 	held := newStatusRig(t, cat)
 	held.cp.membership = "m-old"
-	held.ask()
+	held.add()
 	held.check()
 	if r := held.ask()[0]; r.State != refChecked {
 		t.Fatalf("the earlier member's answer: %+v", r)
@@ -531,13 +579,13 @@ func TestStatusLeasePruneAndOtherRegistry(t *testing.T) {
 	cat := fresh(latestOnly("1.0.0", mcpcatalog.StatusActive, nil, notionURL))
 	rg := newStatusRig(t, cat)
 	ctx := context.Background()
-	rg.ask()
+	rg.add()
 	rg.chk.tick(ctx)
 	if cat.versionCalls.Load() != 1 {
 		t.Fatalf("the lease holder did not read: %d", cat.versionCalls.Load())
 	}
 	key := store.MCPCatalogStatusKey{Registry: mcpcatalog.DefaultRegistryURL, Name: notionName, Version: "1.0.0"}
-	if err := rg.cp.st.RecordMCPCatalogCheck(ctx, key, "", rg.clock.UnixMilli(), 0); err != nil {
+	if err := rg.cp.st.RecordMCPCatalogCheck(ctx, key, store.MCPCatalogCheck{At: rg.clock.UnixMilli()}); err != nil {
 		t.Fatal(err)
 	}
 	other := newChecker(rg.cp.st, cat, func() time.Time { return rg.clock })
@@ -557,14 +605,10 @@ func TestStatusLeasePruneAndOtherRegistry(t *testing.T) {
 	}
 	n := cat.versionCalls.Load()
 	rg.check()
-	rows, err := rg.cp.st.ReadMCPCatalogStatus(ctx, []store.MCPCatalogStatusKey{old, moved})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := rows[old]; ok {
+	if _, ok := rowOf(t, rg.cp.st, old); ok {
 		t.Error("a row whose claim went unrenewed for 30 days was kept")
 	}
-	if m := rows[moved]; m.Failures != 1 || m.NextAt != rg.clock.Add(15*time.Minute).UnixMilli() {
+	if m, _ := rowOf(t, rg.cp.st, moved); m.Failures != 1 || m.NextAt != rg.clock.Add(15*time.Minute).UnixMilli() {
 		t.Errorf("another registry's row: %+v", m)
 	}
 	if got := cat.versionCalls.Load() - n; got != 1 {
@@ -578,10 +622,10 @@ func TestStatusLeasePruneAndOtherRegistry(t *testing.T) {
 	if r := rg.ask()[0]; r.State != refOtherRegistry {
 		t.Errorf("other registry: %+v", r)
 	}
-	rows, err = rg.cp.st.ReadMCPCatalogStatus(ctx, []store.MCPCatalogStatusKey{{Registry: ref.Registry, Name: ref.Name, Version: "1.0.0"},
-		{Registry: mcpcatalog.DefaultRegistryURL, Name: ref.Name, Version: "1.0.0"}})
-	if err != nil || len(rows) != 0 {
-		t.Errorf("a row was made for another registry's definition: %v %v", rows, err)
+	for _, reg := range []string{ref.Registry, mcpcatalog.DefaultRegistryURL} {
+		if _, ok := rowOf(t, rg.cp.st, store.MCPCatalogStatusKey{Registry: reg, Name: ref.Name, Version: "1.0.0"}); ok {
+			t.Errorf("a row was made for another registry's definition under %s", reg)
+		}
 	}
 }
 
@@ -708,9 +752,10 @@ func TestStatusRefusals(t *testing.T) {
 // A snapshot that cannot be read is answered as pending until the next check replaces it.
 func TestStatusUnreadableSnapshot(t *testing.T) {
 	rg := newStatusRig(t, fresh())
-	rg.ask()
+	rg.add()
 	key := store.MCPCatalogStatusKey{Registry: mcpcatalog.DefaultRegistryURL, Name: notionName, Version: "1.0.0"}
-	if err := rg.cp.st.RecordMCPCatalogCheck(context.Background(), key, "{", rg.clock.UnixMilli(), rg.clock.UnixMilli()); err != nil {
+	if err := rg.cp.st.RecordMCPCatalogCheck(context.Background(), key,
+		store.MCPCatalogCheck{Snapshot: "{", StartedAt: rg.clock.UnixMilli(), At: rg.clock.UnixMilli(), NextAt: rg.clock.UnixMilli()}); err != nil {
 		t.Fatal(err)
 	}
 	if r := rg.ask()[0]; r.State != refPending {
@@ -767,5 +812,147 @@ func TestStatusCapacityCoversTheTableDaily(t *testing.T) {
 	}
 	if perDay := statusWorkers * int(24*time.Hour/(10*time.Second)); perDay < need {
 		t.Errorf("at 10 s a request, %d workers make %d requests a day; a full table needs %d", statusWorkers, perDay, need)
+	}
+}
+
+// A status read after the last whole check that is no longer active takes back the snapshot's
+// Official or Publisher's own domain badge, as the search would not show it: the answer never
+// pairs the version's current status with a verdict the status contradicts.
+func TestStatusTakesBackAVerdictTheStatusContradicts(t *testing.T) {
+	for name, c := range map[string]struct {
+		verdict *mcpcatalog.Verdict
+		status  mcpcatalog.RegistryStatus
+		fail    func(*fakeCatalog)
+	}{
+		"official, deprecated, mcporigin fails":      {official(), mcpcatalog.StatusDeprecated, func(c *fakeCatalog) { c.originErr = errors.New("down") }},
+		"official, unknown, versions/latest fails":   {official(), "unknown", func(c *fakeCatalog) { c.latestErr = errors.New("down") }},
+		"own domain, deprecated, mcporigin fails":    {ownDomain(), mcpcatalog.StatusDeprecated, func(c *fakeCatalog) { c.originErr = errors.New("down") }},
+		"own domain, unknown, versions/latest fails": {ownDomain(), "unknown", func(c *fakeCatalog) { c.latestErr = errors.New("down") }},
+	} {
+		cat := fresh(version("1.0.0", mcpcatalog.StatusActive, c.verdict, notionURL))
+		cat.latest = map[string]string{notionName: "1.0.0"}
+		rg := newStatusRig(t, cat)
+		rg.add()
+		rg.check()
+		before := rg.ask()[0]
+		if before.Badge == nil || (before.Badge.Kind != string(mcpcatalog.BadgeOfficial) && before.Badge.Kind != string(mcpcatalog.BadgePublisherOwnDomain)) {
+			t.Fatalf("%s: before: %+v", name, before)
+		}
+		changed := version("1.0.0", c.status, c.verdict, notionURL)
+		cat.servers[notionName+"@1.0.0"] = changed.Server
+		c.fail(cat)
+		rg.clock = rg.clock.Add(statusCheckEvery)
+		rg.check()
+		r := rg.ask()[0]
+		if r.Status != string(c.status) || r.CheckedAt == nil || !r.CheckedAt.Equal(*before.CheckedAt) {
+			t.Fatalf("%s: the status was not read alone: %+v", name, r)
+		}
+		if r.Badge == nil || r.Badge.Kind != string(mcpcatalog.BadgeNotJudged) || r.Remote == nil ||
+			r.Remote.Badge.Kind != string(mcpcatalog.BadgeNotJudged) || r.Remote.VerdictAt != nil || r.Remote.OriginURL != "" ||
+			r.Issuer != string(mcpcatalog.IssuerNotCompared) {
+			t.Errorf("%s: %+v remote %+v", name, r, r.Remote)
+		}
+	}
+}
+
+// What a check read is dated when its exact read was sent. A member who claims the version while
+// the check is under way is shown none of it, and the row stays due for a check of their own.
+func TestStatusDatesReadsWhenTheyStarted(t *testing.T) {
+	cat := fresh(version("1.0.0", mcpcatalog.StatusDeleted, official(), notionURL))
+	cat.latest = map[string]string{notionName: "1.0.0"}
+	rg := newStatusRig(t, cat)
+	rg.cp.membership = "m-a"
+	rg.add()
+	cat.onVersion = func() {
+		cat.onVersion = nil
+		rg.clock = rg.clock.Add(time.Minute)
+		rg.cp.membership = "m-b"
+		rg.add()
+		rg.clock = rg.clock.Add(time.Minute)
+	}
+	start := rg.clock
+	rg.check()
+	ended := rg.clock
+	if r := rg.ask()[0]; r.State != refPending || r.Status != "" || r.StatusAt != nil || r.Badge != nil {
+		t.Errorf("m-b, claimed while the check ran: %+v", r)
+	}
+	rg.cp.membership = "m-a"
+	if r := rg.ask()[0]; r.State != refChecked || !r.CheckedAt.Equal(start) || !r.StatusAt.Equal(start) {
+		t.Errorf("m-a: %+v", r)
+	}
+	if row, _ := rg.row(notionName, "1.0.0"); row.NextAt != ended.UnixMilli() || row.AttemptAt != ended.UnixMilli() {
+		t.Errorf("the row is not due for m-b's check: %+v", row)
+	}
+	rg.check()
+	rg.cp.membership = "m-b"
+	if r := rg.ask()[0]; r.State != refChecked || r.Status != "deleted" {
+		t.Errorf("m-b after a check of their own: %+v", r)
+	}
+	if row, _ := rg.row(notionName, "1.0.0"); row.NextAt != rg.clock.Add(statusCheckEvery).UnixMilli() {
+		t.Errorf("after the check every claim can see: %+v", row)
+	}
+}
+
+// A list read before a claim was made or renewed does not release it, whichever order the
+// answers come back in: an add that finished while the list was read keeps its claim.
+func TestStatusKeepsClaimsMadeAfterTheList(t *testing.T) {
+	cat := fresh(latestOnly("1.0.0", mcpcatalog.StatusActive, nil, notionURL))
+	rg := newStatusRig(t, cat)
+	newer := notionRef()
+	newer.ID, newer.Version = "mcp-2", "2.0.0"
+	for name, before := range map[string]bool{"a new add": false, "an add again of a held version": true} {
+		rg.cp.refs = []CatalogRef{notionRef(), newer}
+		if before {
+			rg.add()
+		}
+		rg.cp.refs = []CatalogRef{notionRef()}
+		rg.add()
+		rg.clock = rg.clock.Add(time.Hour)
+		rg.cp.onRefs = func() {
+			rg.cp.onRefs = nil
+			rg.clock = rg.clock.Add(time.Second)
+			rg.cp.refs = []CatalogRef{newer}
+			rg.add()
+			rg.cp.refs = []CatalogRef{notionRef()}
+			rg.clock = rg.clock.Add(time.Second)
+		}
+		rg.ask()
+		rg.cp.refs = []CatalogRef{notionRef(), newer}
+		if r := rg.ask()[1]; r.State != refPending && r.State != refChecked {
+			t.Errorf("%s: released by a list read before it: %+v", name, r)
+		}
+		rg.clock = rg.clock.Add(time.Hour)
+		rg.cp.refs = []CatalogRef{notionRef()}
+		rg.ask()
+		rg.cp.refs = []CatalogRef{notionRef(), newer}
+		if r := rg.ask()[1]; r.State != refUntracked {
+			t.Errorf("%s: not released by a list read after it: %+v", name, r)
+		}
+	}
+}
+
+// A claim whose row went is answered pending, its row made again due at once, and the checker
+// woken for it.
+func TestStatusRestoresAClaimsRow(t *testing.T) {
+	rg := newStatusRig(t, fresh(latestOnly("1.0.0", mcpcatalog.StatusActive, nil, notionURL)))
+	rg.add()
+	rg.check()
+	woken(rg.chk)
+	if _, err := rg.cp.st.DB().ExecContext(context.Background(), `DELETE FROM mcp_catalog_status`); err != nil {
+		t.Fatal(err)
+	}
+	rg.clock = rg.clock.Add(time.Minute)
+	if r := rg.ask()[0]; r.State != refPending || r.CheckedAt != nil {
+		t.Errorf("a claim without its row: %+v", r)
+	}
+	if row, ok := rg.row(notionName, "1.0.0"); !ok || row.NextAt != rg.clock.UnixMilli() {
+		t.Errorf("the row was not made again: %+v %v", row, ok)
+	}
+	if !woken(rg.chk) {
+		t.Error("the checker was not woken for the row made again")
+	}
+	rg.ask()
+	if woken(rg.chk) {
+		t.Error("asking again woke the checker")
 	}
 }
