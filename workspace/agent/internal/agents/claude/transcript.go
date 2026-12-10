@@ -61,14 +61,13 @@ func jsonlMtime(p string) time.Time {
 // when none has real turns yet.
 func TranscriptRead(sid string) (lines [][]byte, path string, matched []string) {
 	matched = jsonlByMtime(sid)
-	lines, path, _ = readConversation(matched)
+	lines, path, _ = readConversation(matched, false)
 	return lines, path, matched
 }
 
-// readConversation is TranscriptRead's choice over an mtime-ordered list. readOK is false when a
-// file it had to read failed to read: what comes back may then be another sibling's content, so a
-// caller that records "seen" must not.
-func readConversation(matched []string) (lines [][]byte, path string, readOK bool) {
+// readConversation is TranscriptRead's choice over an mtime-ordered list. A failed read can
+// fall back to another sibling. Callers that require complete evidence must check readOK.
+func readConversation(matched []string, requireComplete bool) (lines [][]byte, path string, readOK bool) {
 	if len(matched) == 0 {
 		return nil, "", true
 	}
@@ -76,7 +75,7 @@ func readConversation(matched []string) (lines [][]byte, path string, readOK boo
 	var fallback [][]byte
 	fallbackPath := matched[0]
 	for i, p := range matched {
-		ls, err := readJSONLLinesErr(p)
+		ls, err := readJSONLLinesErr(p, requireComplete)
 		if err != nil {
 			readOK = false
 		}
@@ -109,7 +108,7 @@ func SubagentTurns(paths []string) ([]transcript.Turn, error) {
 	var copies [][][]byte
 	var readErr error
 	for _, p := range paths {
-		ls, err := readJSONLLinesErr(p)
+		ls, err := readJSONLLinesErr(p, false)
 		if err != nil {
 			// One unreadable copy must not hide the others, the running one among them.
 			readErr = errors.Join(readErr, err)
@@ -281,24 +280,31 @@ func windowLines(f *os.File, size, w int64) ([][]byte, bool) {
 // in "\n", so cut anything past the last one and let the next poll read the line once it is
 // whole.
 func readJSONLLines(p string) [][]byte {
-	lines, _ := readJSONLLinesErr(p)
+	lines, _ := readJSONLLinesErr(p, false)
 	return lines
 }
 
 // readJSONLLinesErr is readJSONLLines for a caller that must tell a read error from an empty file.
-func readJSONLLinesErr(p string) ([][]byte, error) {
+func readJSONLLinesErr(p string, requireComplete bool) ([][]byte, error) {
 	b, err := os.ReadFile(p)
 	if err != nil {
 		return nil, err
 	}
 	i := bytes.LastIndexByte(b, '\n')
+	if requireComplete && i != len(b)-1 {
+		return nil, io.ErrUnexpectedEOF
+	}
 	if i < 0 {
 		return nil, nil // nothing but a partially-written first line
 	}
 	var out [][]byte
 	for _, ln := range strings.Split(string(b[:i+1]), "\n") {
 		if strings.TrimSpace(ln) != "" {
-			out = append(out, []byte(ln))
+			line := []byte(ln)
+			if requireComplete && !json.Valid(line) {
+				return nil, errors.New("invalid transcript record")
+			}
+			out = append(out, line)
 		}
 	}
 	return out, nil
@@ -320,6 +326,17 @@ func HasConversation(lines [][]byte) bool {
 func TranscriptLines(sid string) [][]byte {
 	lines, _, _ := TranscriptRead(sid)
 	return lines
+}
+
+// TranscriptLinesChecked requires complete JSON records in the live conversation. If a
+// candidate is unreadable or has an unfinished line, a missing result cannot prove that a
+// tool is still pending.
+func TranscriptLinesChecked(sid string) ([][]byte, bool) {
+	lines, _, ok := readConversation(jsonlByMtime(sid), true)
+	if !ok {
+		return nil, false
+	}
+	return lines, true
 }
 
 // AssistantText extracts the concatenated text blocks from an assistant event
@@ -1213,13 +1230,12 @@ func SettledAt(lines [][]byte) (question, plan time.Time) {
 	return question, plan
 }
 
-// ToolResultAt reports when the transcript recorded the tool_result for the call toolUseID.
-// A call's result is written however it ended (run, rejected, denied by Claude Code itself),
-// so a result proves the prompt that call raised is closed. ok is false when there is no result
-// or its line carries no usable clock. Whole-transcript, like SettledAt.
-func ToolResultAt(lines [][]byte, toolUseID string) (at time.Time, ok bool) {
+// ToolResultWindow reports whether the transcript holds a result and the time interval
+// [at, before) described by its timestamp. A result closes the call even if the timestamp is
+// missing or invalid. Both times are zero in that case.
+func ToolResultWindow(lines [][]byte, toolUseID string) (at, before time.Time, found bool) {
 	if toolUseID == "" {
-		return time.Time{}, false
+		return time.Time{}, time.Time{}, false
 	}
 	want := []byte(toolUseID)
 	for _, ln := range lines {
@@ -1228,12 +1244,13 @@ func ToolResultAt(lines [][]byte, toolUseID string) (at time.Time, ok bool) {
 			continue
 		}
 		var ev struct {
-			Timestamp string `json:"timestamp"`
+			Type      string          `json:"type"`
+			Timestamp json.RawMessage `json:"timestamp"`
 			Message   struct {
 				Content json.RawMessage `json:"content"`
 			} `json:"message"`
 		}
-		if json.Unmarshal(ln, &ev) != nil || len(ev.Message.Content) == 0 || ev.Message.Content[0] != '[' {
+		if json.Unmarshal(ln, &ev) != nil || ev.Type != "user" || len(ev.Message.Content) == 0 || ev.Message.Content[0] != '[' {
 			continue
 		}
 		var blocks []struct {
@@ -1247,14 +1264,29 @@ func ToolResultAt(lines [][]byte, toolUseID string) (at time.Time, ok bool) {
 			if b.Type != "tool_result" || b.ToolUseID != toolUseID {
 				continue
 			}
-			ts, err := time.Parse(time.RFC3339, ev.Timestamp)
-			if err != nil {
-				return time.Time{}, false
+			var stamp string
+			if json.Unmarshal(ev.Timestamp, &stamp) != nil {
+				return time.Time{}, time.Time{}, true
 			}
-			return ts, true
+			ts, err := time.Parse(time.RFC3339, stamp)
+			if err != nil {
+				return time.Time{}, time.Time{}, true
+			}
+			// Claude normally records milliseconds. A timestamp cannot order events
+			// within its final printed unit, including when it has no fraction.
+			precision := time.Second
+			if fraction := strings.IndexAny(stamp, ".,"); fraction >= 0 {
+				for i := fraction + 1; i < len(stamp) && precision > time.Nanosecond; i++ {
+					if stamp[i] < '0' || stamp[i] > '9' {
+						break
+					}
+					precision /= 10
+				}
+			}
+			return ts, ts.Add(precision), true
 		}
 	}
-	return time.Time{}, false
+	return time.Time{}, time.Time{}, false
 }
 
 // CollectFileEdits extracts every edit-family tool call from lines[from:] — the raw

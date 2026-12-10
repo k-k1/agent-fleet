@@ -8,6 +8,7 @@
 package status
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -645,11 +646,6 @@ func RemoveLastTool(sid string) { lastTools.Remove(sid) }
 // either part (it cannot be passed in a command line or a hook JSON string used here).
 const recordSep = "\x00"
 
-func splitRecord(v string) (detail, command string) {
-	detail, command, _ = splitCall(v)
-	return detail, command
-}
-
 // A third part, after a second separator, is the call's tool_use id (#3725). Records without
 // it (written before the id was kept, or by a hook that had none) read as id "".
 func splitCall(v string) (detail, command, toolUseID string) {
@@ -697,8 +693,8 @@ func ReadLastToolCall(sid string) (detail, command, toolUseID string, ok bool) {
 }
 
 // The calls log (pending-perm/<sid>.calls) lists the tracked tool calls that started and ended
-// in the current turn, one line each: "+<tool_use_id>" from the permtool PreToolUse hook and
-// "-<tool_use_id>" from PostToolUse. It exists because the single last-tool slot cannot say which
+// in the current turn, one line each: "+<tool_use_id>\t<unix nanos>" from the permtool PreToolUse
+// hook and "-<tool_use_id>" from PostToolUse. The single last-tool slot cannot say which
 // call a dialog belongs to: a sibling's PreToolUse can overwrite the slot before the dialog's own
 // Notification publishes it, and the payload then names the sibling. Lines are appended with one
 // O_APPEND write each, so concurrent hooks never lose each other's lines.
@@ -715,8 +711,12 @@ func NoteCallEnd(sid, toolUseID string) {
 }
 
 func appendCall(sid, sign, id string) {
-	if id == "" || strings.ContainsAny(id, "\n\r") {
+	if id == "" || strings.ContainsAny(id, "\n\r\t") {
 		id = "?"
+	}
+	record := sign + id
+	if sign == "+" {
+		record += "\t" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	}
 	path := callLogs.Path(sid)
 	if err := os.MkdirAll(callLogs.Dir(), 0o700); err != nil {
@@ -726,23 +726,36 @@ func appendCall(sid, sign, id string) {
 	if err != nil {
 		return
 	}
-	_, _ = f.Write([]byte(sign + id + "\n"))
+	_, _ = f.WriteString(record + "\n")
 	_ = f.Close()
 }
 
-// ResetCalls forgets the turn's calls, at the turn's end. A call denied in the dialog fires no
-// PostToolUse and would otherwise count as running for the rest of the session.
+// ResetCalls forgets the turn's calls at the turn's end. A denial fires no PostToolUse, and a
+// result in the transcript of a completed turn need not be reconciled with current calls.
 func ResetCalls(sid string) { callLogs.Remove(sid) }
 
-// InFlightCalls is the tool_use ids of the tracked calls that started and have not ended, in start
-// order ("?" for an unknown id). A missing log is no calls; any other read failure is an error.
-func InFlightCalls(sid string) ([]string, error) {
+// ToolCallStart is a logged PreToolUse. StartedAt is zero for a legacy entry without a timestamp.
+type ToolCallStart struct {
+	ID        string
+	StartedAt time.Time
+}
+
+// ToolCallLog holds the in-flight starts and the revision of the entire log, including calls
+// that both started and ended between two reads.
+type ToolCallLog struct {
+	InFlight []ToolCallStart
+	Revision [sha256.Size]byte
+}
+
+// ReadToolCallLog reports starts with no matching end hook, in log order ("?" for an unknown
+// id). A missing log is no calls; any other read failure is an error.
+func ReadToolCallLog(sid string) (ToolCallLog, error) {
 	b, err := os.ReadFile(callLogs.Path(sid))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return ToolCallLog{}, nil
 	}
 	if err != nil {
-		return nil, err
+		return ToolCallLog{}, err
 	}
 	ended := map[string]bool{}
 	lines := strings.Split(string(b), "\n")
@@ -751,13 +764,26 @@ func InFlightCalls(sid string) ([]string, error) {
 			ended[id] = true
 		}
 	}
-	var out []string
+	var out []ToolCallStart
 	for _, ln := range lines {
-		if id, ok := strings.CutPrefix(ln, "+"); ok && (id == "?" || !ended[id]) {
-			out = append(out, id)
+		start, ok := strings.CutPrefix(ln, "+")
+		if !ok {
+			continue
 		}
+		id, stamp, _ := strings.Cut(start, "\t")
+		if id == "" {
+			id = "?"
+		}
+		if id != "?" && ended[id] {
+			continue
+		}
+		call := ToolCallStart{ID: id}
+		if ns, err := strconv.ParseInt(stamp, 10, 64); err == nil && ns > 0 {
+			call.StartedAt = time.Unix(0, ns)
+		}
+		out = append(out, call)
 	}
-	return out, nil
+	return ToolCallLog{InFlight: out, Revision: sha256.Sum256(b)}, nil
 }
 
 // PublishPermissionPrompt turns the call the last permtool hook recorded into the pending
@@ -804,22 +830,24 @@ func WritePendingPermissionCall(sid, message, command, toolUseID string) {
 // from the last PreToolUse before the prompt, so with parallel calls it can name a sibling of
 // the call that is really asking: never treat it as proof on its own.
 func ReadPendingPermissionToolUseID(sid string) (string, bool) {
-	v, ok := pendingPerms.Read(sid)
-	if !ok {
-		return "", false
-	}
-	_, _, id := splitCall(v)
+	_, _, id, _ := ReadPendingPermissionCall(sid)
 	return id, id != ""
 }
 
 // ReadPendingPermissionCommand is ReadPendingPermission plus the command stored with it.
 func ReadPendingPermissionCommand(sid string) (detail, command string, ok bool) {
+	detail, command, _, ok = ReadPendingPermissionCall(sid)
+	return detail, command, ok
+}
+
+// ReadPendingPermissionCall reads the displayed target and tool ID from the same record.
+func ReadPendingPermissionCall(sid string) (detail, command, id string, ok bool) {
 	v, ok := pendingPerms.Read(sid)
 	if !ok {
-		return "", "", false
+		return "", "", "", false
 	}
-	detail, command = splitRecord(v)
-	return detail, command, true
+	detail, command, id = splitCall(v)
+	return detail, command, id, true
 }
 
 // A pending AskUserQuestion (the tool_input.questions array), kept only while the

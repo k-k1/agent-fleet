@@ -2,7 +2,6 @@ package status
 
 import (
 	"os"
-	"reflect"
 	"strconv"
 	"sync"
 	"testing"
@@ -73,7 +72,7 @@ func TestPublishPermissionPromptFailedWrite(t *testing.T) {
 func TestInFlightCalls(t *testing.T) {
 	isolate(t)
 	sid := "s-calls"
-	if got, err := InFlightCalls(sid); got != nil || err != nil {
+	if got, err := ReadToolCallLog(sid); got.InFlight != nil || err != nil {
 		t.Fatalf("no log: %v %v", got, err)
 	}
 	NoteCallStart(sid, "toolu_x")
@@ -82,18 +81,26 @@ func TestInFlightCalls(t *testing.T) {
 	NoteCallEnd(sid, "toolu_read") // an untracked call's end
 	NoteCallStart(sid, "")
 	NoteCallEnd(sid, "?")
-	if got, err := InFlightCalls(sid); err != nil || !reflect.DeepEqual(got, []string{"toolu_p", "?"}) {
+	if got, err := ReadToolCallLog(sid); err != nil || len(got.InFlight) != 2 ||
+		got.InFlight[0].ID != "toolu_p" || got.InFlight[0].StartedAt.IsZero() || got.InFlight[1].ID != "?" {
 		t.Fatalf("in flight: %v %v", got, err)
 	}
 	ResetCalls(sid)
-	if got, err := InFlightCalls(sid); got != nil || err != nil {
+	if got, err := ReadToolCallLog(sid); got.InFlight != nil || err != nil {
 		t.Fatalf("after reset: %v %v", got, err)
 	}
 	if err := os.MkdirAll(callLogs.Path("s-dir"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := InFlightCalls("s-dir"); err == nil {
+	if _, err := ReadToolCallLog("s-dir"); err == nil {
 		t.Error("EISDIR read as no calls")
+	}
+	if err := os.WriteFile(callLogs.Path(sid), []byte("+toolu_old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadToolCallLog(sid); err != nil || len(got.InFlight) != 1 ||
+		got.InFlight[0].ID != "toolu_old" || !got.InFlight[0].StartedAt.IsZero() {
+		t.Fatalf("legacy start: %v %v", got, err)
 	}
 }
 
@@ -110,7 +117,7 @@ func TestNoteCallStartConcurrent(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
-	if got, err := InFlightCalls(sid); err != nil || len(got) != 50 {
-		t.Fatalf("%d of 50 starts kept, err %v", len(got), err)
+	if got, err := ReadToolCallLog(sid); err != nil || len(got.InFlight) != 50 {
+		t.Fatalf("%d of 50 starts kept, err %v", len(got.InFlight), err)
 	}
 }
