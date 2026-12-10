@@ -254,6 +254,8 @@ func (a api) added(ctx context.Context, w http.ResponseWriter, ident store.Ident
 		_, _ = w.Write(ans.Body)
 		return
 	}
+	// The definition is stored: its version is checked daily from now on, whatever the answer.
+	a.recordAdd(ctx, ident, mv, s)
 	var got agentAddAnswer
 	complete := ans.Complete && json.Unmarshal(ans.Body, &got) == nil && storedAs(got.Server, s)
 	if !complete {

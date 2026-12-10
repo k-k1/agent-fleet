@@ -38,10 +38,14 @@ const (
 // running for the others waiting on it when this one gives up.
 const searchDeadline = 35 * time.Second
 
-// Catalog answers searches (*mcpcatalog.Searcher in production) and the add's fresh reads.
+// Catalog answers searches (*mcpcatalog.Searcher in production), the add's fresh reads and the
+// status check's.
 type Catalog interface {
 	Search(ctx context.Context, query string) (mcpcatalog.SearchView, error)
 	Fresh
+	// Latest reads the Registry's latest version of name, to notice a newer version than a
+	// definition's.
+	Latest(ctx context.Context, name string) (mcpcatalog.RegistryServer, error)
 }
 
 // sources is the production Catalog: the cached searcher, and the clients themselves for the
@@ -54,6 +58,10 @@ type sources struct {
 
 func (s sources) Version(ctx context.Context, name, version string) (mcpcatalog.RegistryServer, error) {
 	return s.reg.Version(ctx, name, version)
+}
+
+func (s sources) Latest(ctx context.Context, name string) (mcpcatalog.RegistryServer, error) {
+	return s.reg.Latest(ctx, name)
 }
 
 func (s sources) Lookup(ctx context.Context, name string) (mcpcatalog.OriginInfo, mcpcatalog.OriginEntry, error) {
@@ -90,13 +98,15 @@ func FromEnv() Catalog {
 	return sources{Searcher: mcpcatalog.NewSearcher(reg, org), reg: reg, origin: org}
 }
 
-// Register adds the catalog's routes. cat nil is the catalog off.
-func Register(mux *http.ServeMux, cp CP, cat Catalog) {
-	a := api{cp: cp, cat: cat}
+// Register adds the catalog's routes. cat nil is the catalog off; chk is the status checker of
+// cat (NewChecker), woken when a version gets its row, and run by the caller.
+func Register(mux *http.ServeMux, cp CP, cat Catalog, chk *Checker) {
+	a := api{cp: cp, cat: cat, chk: chk}
 	mux.HandleFunc("GET /api/mcp-catalog", a.info)
 	mux.HandleFunc("GET /api/mcp-catalog/search", a.search)
 	mux.HandleFunc("GET /api/mcp-catalog/verdict", a.verdict)
 	mux.HandleFunc("POST /api/mcp-catalog/add", a.add)
+	mux.HandleFunc("POST /api/mcp-catalog/status", a.status)
 	mux.HandleFunc("GET /api/admin/tenants/{slug}/mcp-catalog-policy", a.getPolicy)
 	mux.HandleFunc("PUT /api/admin/tenants/{slug}/mcp-catalog-policy", a.putPolicy)
 }
@@ -104,6 +114,16 @@ func Register(mux *http.ServeMux, cp CP, cat Catalog) {
 type api struct {
 	cp  CP
 	cat Catalog
+	chk *Checker
+	// now is the clock, time.Now when nil.
+	now func() time.Time
+}
+
+func (a api) clock() time.Time {
+	if a.now != nil {
+		return a.now()
+	}
+	return time.Now()
 }
 
 // infoWire is GET /api/mcp-catalog: the policy the member's tenant applies to the catalog.

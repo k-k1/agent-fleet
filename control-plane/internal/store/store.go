@@ -72,6 +72,7 @@ type Store interface {
 	ProvidedRouteStore
 	RoutePolicyStore
 	WatchIngressStore
+	MCPCatalogStatusStore
 
 	// Ping backs GET /readyz. Not in a sub-interface: "is the database reachable"
 	// belongs to the store as a whole, not to a feature.

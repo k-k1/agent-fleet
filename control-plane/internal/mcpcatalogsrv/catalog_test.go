@@ -36,6 +36,28 @@ type fakeCP struct {
 	// when empty).
 	proposed    []string
 	egressState map[string]string
+	// store, when set, is the store the routes use in place of st.
+	store store.Store
+	// membership is the caller's membership id, "m1" when empty.
+	membership string
+	// refs is what the member's Agent lists (CatalogRefs); refsDown answers 409 instead.
+	refs     []CatalogRef
+	refsDown bool
+	// onRefs runs while the Agent's list is read, after its generation was issued: what it
+	// changes is newer than the list.
+	onRefs func()
+}
+
+func (f *fakeCP) CatalogRefs(w http.ResponseWriter, _ *http.Request, _ store.Identity, _ store.MembershipView) ([]CatalogRef, bool) {
+	refs := f.refs
+	if f.onRefs != nil {
+		f.onRefs()
+	}
+	if f.refsDown {
+		writeAPIErr(w, &APIError{http.StatusConflict, "workspace_not_running", "stopped"})
+		return nil, false
+	}
+	return refs, true
 }
 
 func (f *fakeCP) AddToWorkspace(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView,
@@ -71,14 +93,28 @@ func (f *fakeCP) ProposeEgress(_ context.Context, _ store.Identity, _ store.Memb
 	return EgressProposal{Host: host, State: state}, nil
 }
 
-func (f *fakeCP) Store() store.Store { return f.st }
+func (f *fakeCP) Store() store.Store {
+	if f.store != nil {
+		return f.store
+	}
+	return f.st
+}
 
 func (f *fakeCP) MemberFor(w http.ResponseWriter, _ *http.Request) (store.Identity, store.MembershipView, bool) {
 	if !f.member {
 		writeAPIErr(w, &APIError{http.StatusUnauthorized, "unauthenticated", "no identity"})
 		return store.Identity{}, store.MembershipView{}, false
 	}
-	return store.Identity{ID: "u1"}, store.MembershipView{MembershipID: "m1", TenantID: f.tenant.ID}, true
+	m := f.membership
+	if m == "" {
+		m = "m1"
+	}
+	// Each membership is its own person, so one member's adds are never another's evidence.
+	id := "u1"
+	if m != "m1" {
+		id = "u-" + m
+	}
+	return store.Identity{ID: id}, store.MembershipView{MembershipID: m, TenantID: f.tenant.ID}, true
 }
 
 func (f *fakeCP) TenantAdminFor(w http.ResponseWriter, _ *http.Request, slug string) (store.Identity, store.Tenant, bool) {
@@ -93,10 +129,12 @@ func (f *fakeCP) TenantAdminFor(w http.ResponseWriter, _ *http.Request, slug str
 // from servers (by name@version, ErrNotFound when absent; versionErr overrides) and origin (by
 // name; originErr overrides), counted apart.
 type fakeCatalog struct {
-	calls atomic.Int32
-	query string
-	view  mcpcatalog.SearchView
-	err   error
+	// registry is the registry the catalog reads, the default when empty.
+	registry string
+	calls    atomic.Int32
+	query    string
+	view     mcpcatalog.SearchView
+	err      error
 
 	versionCalls atomic.Int32
 	lookupCalls  atomic.Int32
@@ -106,6 +144,22 @@ type fakeCatalog struct {
 	originErr    error
 	// onVersion runs inside each Version read, while the add waits on the Registry.
 	onVersion func()
+	// latest names the latest version of a name, read from servers; latestErr overrides.
+	latestCalls atomic.Int32
+	latest      map[string]string
+	latestErr   error
+}
+
+func (c *fakeCatalog) Latest(_ context.Context, name string) (mcpcatalog.RegistryServer, error) {
+	c.latestCalls.Add(1)
+	if c.latestErr != nil {
+		return mcpcatalog.RegistryServer{}, c.latestErr
+	}
+	s, ok := c.servers[name+"@"+c.latest[name]]
+	if !ok {
+		return mcpcatalog.RegistryServer{}, mcpcatalog.ErrNotFound
+	}
+	return s, nil
 }
 
 func (c *fakeCatalog) Version(_ context.Context, name, version string) (mcpcatalog.RegistryServer, error) {
@@ -135,7 +189,12 @@ func (c *fakeCatalog) Lookup(_ context.Context, name string) (mcpcatalog.OriginI
 	return o.Info, o.Entry, nil
 }
 
-func (c *fakeCatalog) Registry() string { return mcpcatalog.DefaultRegistryURL }
+func (c *fakeCatalog) Registry() string {
+	if c.registry != "" {
+		return c.registry
+	}
+	return mcpcatalog.DefaultRegistryURL
+}
 
 func (c *fakeCatalog) Search(_ context.Context, q string) (mcpcatalog.SearchView, error) {
 	c.calls.Add(1)
@@ -174,7 +233,7 @@ func setPolicy(t *testing.T, cp *fakeCP, policy string) {
 
 func serve(cp CP, cat Catalog, method, target, body string) *httptest.ResponseRecorder {
 	mux := http.NewServeMux()
-	Register(mux, cp, cat)
+	Register(mux, cp, cat, nil)
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, httptest.NewRequest(method, target, strings.NewReader(body)))
 	return w

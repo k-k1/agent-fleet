@@ -2,6 +2,7 @@ package mcpcatalog
 
 import (
 	"errors"
+	"net/netip"
 	"net/url"
 	"strings"
 
@@ -143,6 +144,11 @@ func issuerHost(issuer string) (string, bool) {
 	h := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
 	if h == "" {
 		return "", false
+	}
+	// An IP literal is no DNS name: IDNA refuses an IPv6 address, and two spellings of one
+	// address ("2001:DB8::1", "2001:db8:0::1", "::ffff:192.0.2.1") must compare equal.
+	if ip, err := netip.ParseAddr(h); err == nil {
+		return ip.Unmap().WithZone("").String(), true
 	}
 	a, err := idna.Lookup.ToASCII(h)
 	if err != nil || a == "" {

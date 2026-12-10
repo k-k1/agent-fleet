@@ -290,3 +290,31 @@ func TestSameRemoteMatchesMcporiginsRedaction(t *testing.T) {
 		}
 	}
 }
+
+// An IP literal is compared as an address, a DNS name in its IDNA ASCII form.
+func TestSameOriginAndIssuerHostOfIPLiterals(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		same bool
+	}{
+		{"https://[2001:db8::1]:8443/mcp", "https://[2001:DB8:0::1]:8443/v2/mcp", true},
+		{"https://[2001:db8::1]/mcp", "https://[2001:db8::1]:443/mcp", true},
+		{"https://[2001:db8::1]:8443/mcp", "https://[2001:db8::2]:8443/mcp", false},
+		{"https://[2001:db8::1]:8443/mcp", "https://[2001:db8::1]:9443/mcp", false},
+		{"https://[::ffff:192.0.2.1]/mcp", "https://192.0.2.1/mcp", true},
+		{"https://192.0.2.1/mcp", "https://192.0.2.2/mcp", false},
+	} {
+		if got := SameOrigin(c.a, c.b); got != c.same {
+			t.Errorf("SameOrigin(%q, %q) = %v", c.a, c.b, got)
+		}
+	}
+	if got := CompareIssuerHost("https://[2001:db8::1]/…", "https://[2001:DB8::1]/oauth"); got != IssuerSameHost {
+		t.Errorf("same IPv6 issuer: %s", got)
+	}
+	if got := CompareIssuerHost("https://[2001:db8::1]/…", "https://[2001:db8::2]/oauth"); got != IssuerDifferentHost {
+		t.Errorf("another IPv6 issuer: %s", got)
+	}
+	if h, ok := IssuerHost("https://[2001:DB8::1]:8443/x"); !ok || h != "2001:db8::1" {
+		t.Errorf("IssuerHost = %q %v", h, ok)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -33,12 +34,16 @@ func (emptyCatalog) Lookup(context.Context, string) (mcpcatalog.OriginInfo, mcpc
 	return mcpcatalog.OriginInfo{}, mcpcatalog.OriginEntry{}, mcpcatalog.ErrNotFound
 }
 
+func (emptyCatalog) Latest(context.Context, string) (mcpcatalog.RegistryServer, error) {
+	return mcpcatalog.RegistryServer{}, mcpcatalog.ErrNotFound
+}
+
 func (emptyCatalog) Registry() string { return mcpcatalog.DefaultRegistryURL }
 
 // mcpCatalogMux serves the catalog's routes through the real memberAuth, as routes.go does.
 func mcpCatalogMux(mgr *manager) *http.ServeMux {
 	mux := http.NewServeMux()
-	mcpcatalogsrv.Register(mux, cpMCPCatalog{memberAuth{mgr}}, emptyCatalog{})
+	mcpcatalogsrv.Register(mux, cpMCPCatalog{memberAuth{mgr}}, emptyCatalog{}, nil)
 	return mux
 }
 
@@ -354,5 +359,79 @@ func TestMCPCatalogAddAppliesTheTenantRules(t *testing.T) {
 	srv.Close()
 	if code, body := add("entra", inOffice); code != "agent_unreachable" || strings.Contains(body, "127.0.0.1") {
 		t.Errorf("unreachable = %q %s", code, body)
+	}
+}
+
+// The status reads the member's definitions from their own Agent's list, in the shape the Agent
+// answers (every definition, masked, with fields the status does not read), keeping the user
+// definitions with a catalog reference whole. Only in the member's own running workspace; an
+// answer that cannot be read whole is refused, never read in part.
+func TestMCPCatalogRefsComeFromTheMembersAgent(t *testing.T) {
+	env := newWorkItemEnv(t, "running")
+	c := cpMCPCatalog{memberAuth{env.api.mgr}}
+	long := strings.Repeat("p", 2000)
+	list := `{"servers":[
+		{"id":"mcp-a","name":"a","origin":"user","transport":"http","url":"https://mcp.a.example/mcp","editable":true,"ready":true,
+		 "catalogRef":{"registry":"https://registry.modelcontextprotocol.io","name":"a.example/s","version":"1.0.0","remoteIndex":2,
+		  "url":"https://mcp.a.example/` + long + `","issuer":"https://auth.a.example/t/1","verdictAt":"2026-12-08T10:37:36Z","addedAt":1765000000}},
+		{"id":"mcp-b","name":"b","origin":"user","catalogRef":{"registry":"r","name":"b.example/s","version":"2","remoteIndex":0,"url":"u","noOAuth":true,"addedAt":1}},
+		{"id":"mcp-lost","origin":"user","catalogRef":{"registry":"r","name":"l.example/s","version":"1","url":"u","lost":true}},
+		{"id":"mcp-t","origin":"tenant","catalogRef":{"registry":"r","name":"t.example/s","version":"1","url":"u"}},
+		{"id":"mcp-plain","origin":"user","url":"https://plain.example/mcp"},
+		{"id":"af","origin":"builtin","clashes":["claude"]}],
+		"tenantFetchedAt":"2026-12-10T00:00:00Z","shadowed":[],"watchSources":[]}`
+	answer, status := list, http.StatusOK
+	var path, auth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, auth = r.Method+" "+r.URL.Path, r.Header.Get("Authorization")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, answer)
+	}))
+	defer srv.Close()
+	read := func(res *resolved) ([]mcpcatalogsrv.CatalogRef, int, string) {
+		w := httptest.NewRecorder()
+		refs, ok := c.agentCatalogRefs(w, context.Background(), res)
+		if ok != (w.Code == http.StatusOK) {
+			t.Fatalf("ok %v with %d", ok, w.Code)
+		}
+		return refs, w.Code, accessErrCode(w)
+	}
+	refs, code, _ := read(catalogRes(t, env, srv.URL, "running"))
+	want := []mcpcatalogsrv.CatalogRef{
+		{ID: "mcp-a", Registry: "https://registry.modelcontextprotocol.io", Name: "a.example/s", Version: "1.0.0", RemoteIndex: 2,
+			URL: "https://mcp.a.example/" + long, Issuer: "https://auth.a.example/t/1"},
+		{ID: "mcp-b", Registry: "r", Name: "b.example/s", Version: "2", URL: "u", NoOAuth: true},
+	}
+	if code != http.StatusOK || !reflect.DeepEqual(refs, want) || path != "GET /mcp-servers" || auth != "Bearer tok" {
+		t.Fatalf("refs %+v (%d) via %s %q", refs, code, path, auth)
+	}
+
+	res := catalogRes(t, env, srv.URL, "running")
+	res.ws.MembershipID = "someone-else"
+	if _, code, kind := read(res); code != http.StatusForbidden || kind != "forbidden" {
+		t.Errorf("another's workspace: %d %s", code, kind)
+	}
+	if _, code, kind := read(catalogRes(t, env, srv.URL, "stopped")); code != http.StatusConflict || kind != "workspace_not_running" {
+		t.Errorf("stopped: %d %s", code, kind)
+	}
+	for name, a := range map[string]struct {
+		status int
+		body   string
+	}{
+		"an error answer": {http.StatusInternalServerError, `{"error":{"code":"store_failed"}}`},
+		"not JSON":        {http.StatusOK, `{"servers":[`},
+		// Whole JSON within the bound, the rest blank: cut at the bound it still parses.
+		"over the bound": {http.StatusOK, `{"servers":[]}` + strings.Repeat(" ", catalogRefsAnswerMax)},
+	} {
+		status, answer = a.status, a.body
+		if _, code, kind := read(catalogRes(t, env, srv.URL, "running")); code != http.StatusBadGateway || kind != "agent_unreachable" {
+			t.Errorf("%s: %d %s", name, code, kind)
+		}
+	}
+	srv.Close()
+	w := httptest.NewRecorder()
+	if _, ok := c.agentCatalogRefs(w, context.Background(), catalogRes(t, env, srv.URL, "running")); ok ||
+		w.Code != http.StatusBadGateway || strings.Contains(w.Body.String(), "127.0.0.1") {
+		t.Errorf("unreachable: %d %s", w.Code, w.Body.String())
 	}
 }
