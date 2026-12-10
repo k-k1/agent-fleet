@@ -1,7 +1,7 @@
 # Every (method, path) buildMux() registers. Generated - do not edit by hand.
 # Update: cd workspace/agent && go test -run TestRouteTableGolden -update-routes-golden .
 # ANY = registered without a method.
-# count: 498
+# count: 500
 GET /agents/kinds
 GET /agents/memory-consolidation
 GET /agents/memory-consolidation/proposal
@@ -310,10 +310,12 @@ GET /mcp-elicitations
 POST /mcp-elicitations/answer
 GET /mcp-servers
 POST /mcp-servers
+POST /mcp-servers/catalog
 POST /mcp-servers/tenant-refresh
 POST /mcp-servers/test
 DELETE /mcp-servers/{id}
 PUT /mcp-servers/{id}
+POST /mcp-servers/{id}/catalog-issuer
 POST /mcp-servers/{id}/enabled
 DELETE /mcp-servers/{id}/oauth
 GET /mcp-servers/{id}/oauth

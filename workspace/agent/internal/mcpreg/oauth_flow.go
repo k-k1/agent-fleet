@@ -628,6 +628,12 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 		return StartResult{}, oerr(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while the sign-in was being prepared; try again")
 	}
 	d = now
+	// A definition added from the catalog signs in at the issuer its add recorded, or not at all
+	// until the member confirms the new one. Checked before chooseClient, the first request to
+	// the authorization server, and before a pending state is stored.
+	if e := catalogIssuerCheck(d, srv.Issuer); e != nil {
+		return StartResult{}, e
+	}
 	stepUp := req.Scope
 	if g := currentGrant(serverID); g != nil {
 		if su := stepUpFor(g, d); su != "" {

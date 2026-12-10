@@ -195,8 +195,29 @@ type ProbeResult struct {
 	OAuth *OAuthReport `json:"oauth,omitempty"`
 	// Refusal is why the upstream refused an authenticated tools/list sent with the member's grant
 	// (probe_grant.go), next to OK because the unauthenticated listing worked.
-	Refusal   *Refusal `json:"refusal,omitempty"`
-	ElapsedMS int64    `json:"elapsedMs"`
+	Refusal *Refusal `json:"refusal,omitempty"`
+	// OAuthCheck is what the test settled about OAuth, for a remote server: OAuthCheckIssuer
+	// (OAuth.Selected names the authorization server), OAuthCheckNone (the server listed its
+	// tools and has no OAuth), or OAuthCheckInconclusive. Empty for stdio. Adding from the MCP
+	// catalog records the first two and refuses the third (ADR 0150 decision 5).
+	OAuthCheck string `json:"oauthCheck,omitempty"`
+	ElapsedMS  int64  `json:"elapsedMs"`
+}
+
+// ProbeResult.OAuthCheck values.
+const (
+	OAuthCheckIssuer       = "issuer"
+	OAuthCheckNone         = "none"
+	OAuthCheckInconclusive = "inconclusive"
+)
+
+// oauthCheckOf is the OAuthCheck of a report that recognised OAuth: an issuer only when one
+// validated.
+func oauthCheckOf(rep OAuthReport) string {
+	if rep.Selected != "" {
+		return OAuthCheckIssuer
+	}
+	return OAuthCheckInconclusive
 }
 
 type rpcMsg struct {
@@ -331,7 +352,7 @@ func Probe(ctx context.Context, d ServerDef) ProbeResult {
 			res.Refusal = gp.refusal
 			if gp.listing != nil && !res.OK {
 				listed := *gp.listing
-				listed.OAuth = res.OAuth
+				listed.OAuth, listed.OAuthCheck = res.OAuth, res.OAuthCheck
 				res = listed
 			}
 		}
@@ -345,6 +366,11 @@ func Probe(ctx context.Context, d ServerDef) ProbeResult {
 	}
 	if res.Code == codeTimeout {
 		res.Params = map[string]string{"timeoutMs": strconv.FormatInt(timeout.Milliseconds(), 10)}
+	}
+	// A remote test that settled nothing about OAuth (it failed before, or a 401 without an
+	// OAuth challenge) is inconclusive, never "none".
+	if d.Transport == TransportHTTP && res.OAuthCheck == "" {
+		res.OAuthCheck = OAuthCheckInconclusive
 	}
 	return res
 }
@@ -620,7 +646,7 @@ func probeHTTP(ctx context.Context, d ServerDef) ProbeResult {
 			return ProbeResult{}, false
 		}
 		res := coded(codeOAuthRequired, errOAuthRequired)
-		res.OAuth = &rep
+		res.OAuth, res.OAuthCheck = &rep, oauthCheckOf(rep)
 		return res, true
 	}
 
@@ -631,22 +657,33 @@ func probeHTTP(ctx context.Context, d ServerDef) ProbeResult {
 	// headers is left alone, since its success says nothing about what is public. The lookup
 	// has its own short budget: the test has already passed, and a proxy that never answers
 	// unknown well-known paths must not hold that answer back.
+	//
+	// OAuthCheck is none only when that is settled: the headers are the credential, or every
+	// well-known URL answered without a document for this resource. A lookup cut by its budget
+	// or a failing host is inconclusive.
 	withPublicOAuth := func(res ProbeResult) ProbeResult {
 		if len(d.Headers) > 0 {
+			res.OAuthCheck = OAuthCheckNone
 			return res
 		}
 		octx, cancel := context.WithTimeout(ctx, publicOAuthBudget)
 		defer cancel()
-		rep, ok := probeOAuth(octx, d.URL, nil)
+		rep, ok, settled := probeOAuthSettled(octx, d.URL, nil)
+		none := OAuthCheckNone
+		if !settled {
+			none = OAuthCheckInconclusive
+		}
 		if !ok {
+			res.OAuthCheck = none
 			return res
 		}
 		for _, p := range rep.Problems {
 			if p.Code == OAuthProblemPRMResource {
+				res.OAuthCheck = none
 				return res
 			}
 		}
-		res.OAuth = &rep
+		res.OAuth, res.OAuthCheck = &rep, oauthCheckOf(rep)
 		return res
 	}
 

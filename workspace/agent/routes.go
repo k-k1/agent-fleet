@@ -782,6 +782,10 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("GET /mcp-servers/{id}/oauth", mcpx.HandleOAuthStatus)
 	mux.HandleFunc("DELETE /mcp-servers/{id}/oauth", mcpx.HandleOAuthDisconnect)
 	mux.HandleFunc("PUT /mcp-servers/{id}/oauth/client", mcpx.HandleOAuthClient)
+	// Adding from the MCP catalog (ADR 0150 decision 5). For the CP alone: control-plane/routes.go
+	// must NOT relay these, or a member could store a catalog reference of their own making.
+	mux.HandleFunc("POST /mcp-servers/catalog", mcpx.HandleServerCatalogCreate)
+	mux.HandleFunc("POST /mcp-servers/{id}/catalog-issuer", mcpx.HandleCatalogIssuer)
 	// Calls the relay holds for a person's confirmation (ADR 0146 decision 6). The answer takes
 	// the member-origin mark (an agent must not confirm its own call), so its path is literal and
 	// the call's id is in the body.

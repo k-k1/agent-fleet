@@ -353,8 +353,14 @@ func ForSession(kind string) ([]ServerDef, error) {
 
 // --- user-scope CRUD -------------------------------------------------------
 
-// Create stores a new user-scope definition and returns it (secrets intact).
+// Create stores a new user-scope definition and returns it (secrets intact). A catalogRef in
+// the request is dropped: only the catalog add records one (createFromCatalog).
 func Create(in ServerDef) (ServerDef, error) {
+	in.CatalogRef = nil
+	return create(in)
+}
+
+func create(in ServerDef) (ServerDef, error) {
 	in.Origin = OriginUser
 	in.ID = newID()
 	in.CreatedAt = time.Now().Unix()
@@ -417,6 +423,14 @@ func Update(id string, in ServerDef) (ServerDef, error) {
 	in.Origin = OriginUser
 	in.CreatedAt = stored.CreatedAt
 	in.UpdatedAt = nextUpdatedAt(stored.UpdatedAt)
+	// The catalog reference is the stored one, never the request's: it cannot be forged through
+	// the URL form. A changed URL is another server, so the reference goes and the row becomes a
+	// plain definition.
+	in.CatalogRef = nil
+	if stored.CatalogRef != nil && in.URL == stored.URL {
+		ref := *stored.CatalogRef
+		in.CatalogRef = &ref
+	}
 	if err := Validate(in); err != nil {
 		return ServerDef{}, err
 	}
