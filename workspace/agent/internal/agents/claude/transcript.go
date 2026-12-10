@@ -61,14 +61,13 @@ func jsonlMtime(p string) time.Time {
 // when none has real turns yet.
 func TranscriptRead(sid string) (lines [][]byte, path string, matched []string) {
 	matched = jsonlByMtime(sid)
-	lines, path, _ = readConversation(matched)
+	lines, path, _ = readConversation(matched, false)
 	return lines, path, matched
 }
 
-// readConversation is TranscriptRead's choice over an mtime-ordered list. readOK is false when a
-// file it had to read failed to read: what comes back may then be another sibling's content, so a
-// caller that records "seen" must not.
-func readConversation(matched []string) (lines [][]byte, path string, readOK bool) {
+// readConversation is TranscriptRead's choice over an mtime-ordered list. A failed read can
+// fall back to another sibling. Callers that require complete evidence must check readOK.
+func readConversation(matched []string, requireComplete bool) (lines [][]byte, path string, readOK bool) {
 	if len(matched) == 0 {
 		return nil, "", true
 	}
@@ -76,7 +75,7 @@ func readConversation(matched []string) (lines [][]byte, path string, readOK boo
 	var fallback [][]byte
 	fallbackPath := matched[0]
 	for i, p := range matched {
-		ls, err := readJSONLLinesErr(p)
+		ls, err := readJSONLLinesErr(p, requireComplete)
 		if err != nil {
 			readOK = false
 		}
@@ -109,7 +108,7 @@ func SubagentTurns(paths []string) ([]transcript.Turn, error) {
 	var copies [][][]byte
 	var readErr error
 	for _, p := range paths {
-		ls, err := readJSONLLinesErr(p)
+		ls, err := readJSONLLinesErr(p, false)
 		if err != nil {
 			// One unreadable copy must not hide the others, the running one among them.
 			readErr = errors.Join(readErr, err)
@@ -281,24 +280,31 @@ func windowLines(f *os.File, size, w int64) ([][]byte, bool) {
 // in "\n", so cut anything past the last one and let the next poll read the line once it is
 // whole.
 func readJSONLLines(p string) [][]byte {
-	lines, _ := readJSONLLinesErr(p)
+	lines, _ := readJSONLLinesErr(p, false)
 	return lines
 }
 
 // readJSONLLinesErr is readJSONLLines for a caller that must tell a read error from an empty file.
-func readJSONLLinesErr(p string) ([][]byte, error) {
+func readJSONLLinesErr(p string, requireComplete bool) ([][]byte, error) {
 	b, err := os.ReadFile(p)
 	if err != nil {
 		return nil, err
 	}
 	i := bytes.LastIndexByte(b, '\n')
+	if requireComplete && i != len(b)-1 {
+		return nil, io.ErrUnexpectedEOF
+	}
 	if i < 0 {
 		return nil, nil // nothing but a partially-written first line
 	}
 	var out [][]byte
 	for _, ln := range strings.Split(string(b[:i+1]), "\n") {
 		if strings.TrimSpace(ln) != "" {
-			out = append(out, []byte(ln))
+			line := []byte(ln)
+			if requireComplete && !json.Valid(line) {
+				return nil, errors.New("invalid transcript record")
+			}
+			out = append(out, line)
 		}
 	}
 	return out, nil
@@ -322,11 +328,15 @@ func TranscriptLines(sid string) [][]byte {
 	return lines
 }
 
-// TranscriptLinesChecked refuses a fallback when a newer candidate could not be read.
-// A decision based on a result's absence needs the live conversation.
+// TranscriptLinesChecked requires complete JSON records in the live conversation. If a
+// candidate is unreadable or has an unfinished line, a missing result cannot prove that a
+// tool is still pending.
 func TranscriptLinesChecked(sid string) ([][]byte, bool) {
-	lines, _, ok := readConversation(jsonlByMtime(sid))
-	return lines, ok
+	lines, _, ok := readConversation(jsonlByMtime(sid), true)
+	if !ok {
+		return nil, false
+	}
+	return lines, true
 }
 
 // AssistantText extracts the concatenated text blocks from an assistant event

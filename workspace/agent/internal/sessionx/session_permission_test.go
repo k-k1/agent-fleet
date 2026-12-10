@@ -863,6 +863,7 @@ func TestPermissionAnswerAfterDeniedCall(t *testing.T) {
 		endCallOnCapture bool
 		transientCall    bool
 		unreadableNewest bool
+		transcriptTail   string
 		bridge           bool
 		want             int
 	}{
@@ -880,6 +881,8 @@ func TestPermissionAnswerAfterDeniedCall(t *testing.T) {
 		{name: "transient call during capture", result: "2026-11-09T06:30:01Z", transientCall: true, want: http.StatusConflict},
 		{name: "transient call during bridge capture", result: "2026-11-09T06:30:01Z", transientCall: true, bridge: true, want: http.StatusConflict},
 		{name: "unreadable latest transcript", result: "2026-11-09T06:30:01Z", unreadableNewest: true, want: http.StatusConflict},
+		{name: "incomplete pending result", result: "2026-11-09T06:30:01Z", transcriptTail: `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_p"`, want: http.StatusConflict},
+		{name: "malformed transcript record", result: "2026-11-09T06:30:01Z", transcriptTail: "{invalid}\n", want: http.StatusConflict},
 		{name: "bridge answers the captured pane", result: "2026-11-09T06:30:01Z", bridge: true, want: http.StatusOK},
 		{name: "legacy start", olderStart: "+toolu_earlier", result: "2026-11-09T06:30:01Z", want: http.StatusConflict},
 	} {
@@ -911,7 +914,7 @@ func TestPermissionAnswerAfterDeniedCall(t *testing.T) {
 			}
 			if tc.result != "" {
 				result := fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":[{"type":"tool_result","tool_use_id":"toolu_earlier","is_error":true,"content":"Permission denied"}]}}`, tc.result) + "\n"
-				writeFile(t, transcriptPath, result)
+				writeFile(t, transcriptPath, result+tc.transcriptTail)
 				if tc.pendingResult {
 					appendPendingResult()
 				}
