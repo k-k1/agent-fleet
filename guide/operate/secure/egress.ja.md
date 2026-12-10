@@ -49,6 +49,7 @@ source_of_truth: "Console の 管理 >「通信」、Control Plane の egress �
 |---|---|
 | 製品のデフォルト | ワークスペース自身のインストーラ（JDK、Node.js、Go、gcloud、MySQL、Postgres、Chromium）と、起動時に入れて更新するエージェントの CLI（Claude、Cursor、Kiro、muse、Antigravity）の取得元。追加分がなくても有効なので、enforce でも 設定 › ツールチェーン と起動時の導入は動きます。 |
 | エージェント CLI の実行時の宛先 | ログイン・推論・モデル一覧のための正確なホスト（と接尾辞 `.claude.com`）: Claude Code、codex（`chatgpt.com`・`auth.openai.com`・`api.openai.com`）、Antigravity（`daily-cloudcode-pa.googleapis.com`・`cloudcode-pa.googleapis.com`・`accounts.google.com`・`oauth2.googleapis.com`）、opencode（`models.dev`・`opencode.ai`・`models.opencode.ai`・`console.opencode.ai`）、Gradle と Maven（`plugins.gradle.org`・`services.gradle.org`・`repo.maven.apache.org`）、および Copilot・Cursor・Kiro・muse のドキュメント由来のホスト。各ホストのエージェントの種類・宛先・実測かどうかは `control-plane/testdata/runtime-egress-hosts.txt` にあります。 |
+| Git ホスティング | `github.com`、`bitbucket.org`、`gitlab.com` と、git やダウンロードを配信するそれぞれのホスト。セルフマネージドの GitLab や Gitea・Forgejo のサーバーはデフォルトに入っていません。メンバーが 設定 › Git ホスティング で接続する前に、そのホストを追加してください。 |
 | このデプロイメントの Control Plane | 公開 URL と、設定していれば内部 URL のホスト。「**組み込み**」として出て、取り消せません。ワークスペースは egress の経路を通って Control Plane に届くためです。 |
 
 - `www.googleapis.com` もデフォルトに入っていません。Cloud Storage のアップロード API も提供しており、`storage.googleapis.com` と同じ危険があるためです。Antigravity のログインを使うワークスペースがあるときに足してください。
