@@ -41,12 +41,8 @@ func TestFeaturedStoreRoundTrip(t *testing.T) {
 	cp := newFakeCP(t)
 	ctx := context.Background()
 	l := featuredSample()
-	rows, err := featuredRows(l)
-	if err != nil {
-		t.Fatal(err)
-	}
 	now := time.UnixMilli(1_800_000_000_000)
-	head, err := featuredHead(l, "admin1", now)
+	head, rows, err := featuredForStore(l, "admin1", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,21 +100,42 @@ func mustDigest(t *testing.T, l mcpcatalog.FeaturedList) string {
 	return d
 }
 
-// TestFeaturedRowsRefuseTimesTheyCannotKeep: a list whose times would not read back as written
-// is refused before an apply, so a tenant never holds a list it cannot read.
-func TestFeaturedRowsRefuseTimesTheyCannotKeep(t *testing.T) {
+// TestFeaturedForStoreRefusesWhatWouldNotReadBack: a list whose times would not read back as
+// written (out of range, not UTC, not whole milliseconds) or whose remote list is nil is
+// refused before an apply and before it becomes the copy, so a tenant never holds a list it
+// cannot read. Each of these lists passes a JSON round trip with its digest: only storage's form
+// shows the difference.
+func TestFeaturedForStoreRefusesWhatWouldNotReadBack(t *testing.T) {
 	epoch := time.Unix(0, 0).UTC()
 	far := time.Date(9999, 12, 31, 23, 59, 59, 0, time.FixedZone("W", -3600)).UTC()
+	micro := time.Date(2026, 12, 11, 0, 0, 0, 123456000, time.UTC)
+	tokyo := time.Date(2026, 12, 11, 9, 0, 0, 0, time.FixedZone("JST", 9*3600))
 	for name, mutate := range map[string]func(l *mcpcatalog.FeaturedList){
-		"readAt at the epoch":   func(l *mcpcatalog.FeaturedList) { l.Remotes[0].ReadAt = &epoch },
-		"readAt past 9999":      func(l *mcpcatalog.FeaturedList) { l.Remotes[0].ReadAt = &far },
-		"generatedAt at epoch":  func(l *mcpcatalog.FeaturedList) { l.GeneratedAt = epoch },
-		"generatedAt past 9999": func(l *mcpcatalog.FeaturedList) { l.GeneratedAt = far },
+		"readAt at the epoch":         func(l *mcpcatalog.FeaturedList) { l.Remotes[0].ReadAt = &epoch },
+		"readAt past 9999":            func(l *mcpcatalog.FeaturedList) { l.Remotes[0].ReadAt = &far },
+		"readAt in microseconds":      func(l *mcpcatalog.FeaturedList) { l.Remotes[0].ReadAt = &micro },
+		"readAt not in UTC":           func(l *mcpcatalog.FeaturedList) { l.Remotes[0].ReadAt = &tokyo },
+		"generatedAt at the epoch":    func(l *mcpcatalog.FeaturedList) { l.GeneratedAt = epoch },
+		"generatedAt past 9999":       func(l *mcpcatalog.FeaturedList) { l.GeneratedAt = far },
+		"generatedAt in microseconds": func(l *mcpcatalog.FeaturedList) { l.GeneratedAt = micro },
+		"generatedAt not in UTC":      func(l *mcpcatalog.FeaturedList) { l.GeneratedAt = tokyo },
+		"nil remotes":                 func(l *mcpcatalog.FeaturedList) { l.Remotes = nil },
 	} {
-		l := featuredSample()
-		mutate(&l)
-		if _, err := featuredRows(l); err == nil {
-			t.Errorf("%s: rows made", name)
+		t.Run(name, func(t *testing.T) {
+			l := featuredSample()
+			mutate(&l)
+			if _, _, err := featuredForStore(l, "admin1", time.Now()); err == nil {
+				t.Error("kept for an apply")
+			}
+			if _, err := featuredBody(l); err == nil {
+				t.Error("kept as the copy")
+			}
+		})
+	}
+	// The sample itself, and an empty list, are kept.
+	for _, l := range []mcpcatalog.FeaturedList{featuredSample(), {GeneratedAt: featuredSample().GeneratedAt, Remotes: []mcpcatalog.FeaturedRemote{}}} {
+		if _, _, err := featuredForStore(l, "admin1", time.Now()); err != nil {
+			t.Errorf("%d remotes: %v", len(l.Remotes), err)
 		}
 	}
 	if _, err := featuredHead(mcpcatalog.FeaturedList{GeneratedAt: far}, "admin1", time.Now()); err == nil {

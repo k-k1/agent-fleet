@@ -13,8 +13,28 @@ import (
 // list read back is the list written: same remotes, same order, same Digest, which the
 // approval of a change set names.
 
-// featuredHead is the head of applying l, by appliedBy (store.MCPFeaturedAuto or an identity)
-// at now.
+// featuredForStore is what applying l writes: its head, by appliedBy (store.MCPFeaturedAuto or
+// an identity) at now, and its rows. They are read back here with featuredFromStore before
+// anything is written, so a list that would not come back with the digest an admin approved (a
+// time not in UTC or not whole milliseconds, a nil remote list, a time storage cannot keep) is
+// refused instead of leaving the tenant a list it cannot read. Use it, not featuredHead and
+// featuredRows on their own.
+func featuredForStore(l mcpcatalog.FeaturedList, appliedBy string, now time.Time) (store.MCPFeaturedHead, []store.MCPFeaturedRemoteRow, error) {
+	head, err := featuredHead(l, appliedBy, now)
+	if err != nil {
+		return store.MCPFeaturedHead{}, nil, err
+	}
+	rows, err := featuredRows(l)
+	if err != nil {
+		return store.MCPFeaturedHead{}, nil, err
+	}
+	if _, err := featuredFromStore(head, rows); err != nil {
+		return store.MCPFeaturedHead{}, nil, fmt.Errorf("featured list is not in the form storage keeps: %w", err)
+	}
+	return head, rows, nil
+}
+
+// featuredHead is the head of applying l, by appliedBy at now.
 func featuredHead(l mcpcatalog.FeaturedList, appliedBy string, now time.Time) (store.MCPFeaturedHead, error) {
 	d, err := l.Digest()
 	if err != nil {
@@ -111,8 +131,12 @@ func featuredFromStore(h store.MCPFeaturedHead, rows []store.MCPFeaturedRemoteRo
 	return l, nil
 }
 
-// featuredBody is the shortlist copy's body: the list as JSON.
+// featuredBody is the shortlist copy's body: the list as JSON. A list a tenant could not apply
+// (featuredForStore) is refused here already, so the copy never holds one.
 func featuredBody(l mcpcatalog.FeaturedList) (string, error) {
+	if _, _, err := featuredForStore(l, store.MCPFeaturedAuto, time.Time{}); err != nil {
+		return "", err
+	}
 	b, err := json.Marshal(l)
 	return string(b), err
 }
