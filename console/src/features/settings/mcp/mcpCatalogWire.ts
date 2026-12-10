@@ -105,6 +105,8 @@ export interface CatalogEntry {
 export interface CatalogSearch {
   query: string;
   policy: CatalogPolicy;
+  /** Read with policy; absent from an older Control Plane, which then says nothing of a default. */
+  policyIsDefault?: boolean;
   fetchedAt: string;
   truncated: boolean;
   hiddenCount: number;
@@ -120,8 +122,28 @@ export interface CatalogInfo {
 
 /** GET api/mcp-catalog/verdict: one remote read fresh, with its version's Registry status. */
 export interface CatalogVerdict extends CatalogRemote {
+  /** The registry the verdict was read from. */
+  registry: string;
   status: string;
   statusMessage?: string;
+}
+
+const trimSlash = (u: string) => u.replace(/\/+$/, "");
+
+/** Whether a verdict read by name, version and index is about the remote a definition was added
+ *  from: the same registry and the same URL. Anything else is another server at those coordinates
+ *  (the deployment reads another registry now, or the version's remote at that index changed). */
+export function verdictIsFor(v: Pick<CatalogVerdict, "registry" | "url">, ref: Pick<CatalogRef, "registry" | "url">): boolean {
+  return !!v.registry && trimSlash(v.registry) === trimSlash(ref.registry) && v.url === ref.url;
+}
+
+/** The host of an issuer URL, or "" when it is not one. */
+export function issuerHostOf(issuer: string): string {
+  try {
+    return new URL(issuer).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
 }
 
 export interface EgressProposal {
@@ -247,18 +269,37 @@ export function suggestDefName(catalogName: string, taken: readonly string[]): s
 
 /** The header values an add sends: the declared names only, each trimmed. A required header left
  *  empty is reported, so the dialog says which before anything is sent. */
+//
+// The names are the Registry's, so they are data: a Map holds what was typed, and the answer is built
+// with Object.fromEntries, so a name like "constructor" or "__proto__" is an own property like any
+// other instead of an inherited one.
 export function headerValues(
   declared: readonly CatalogHeader[],
-  typed: Record<string, string>,
+  typed: ReadonlyMap<string, string>,
 ): { headers: Record<string, string>; missing: string[] } {
-  const headers: Record<string, string> = {};
+  const sent: [string, string][] = [];
   const missing: string[] = [];
   for (const h of declared) {
-    const v = (typed[h.name] ?? "").trim();
-    if (v) headers[h.name] = v;
+    const v = (typed.get(h.name) ?? "").trim();
+    if (v) sent.push([h.name, v]);
     else if (h.isRequired) missing.push(h.name);
   }
-  return { headers, missing };
+  return { headers: Object.fromEntries(sent), missing };
+}
+
+/** x with every sent header value replaced by "***", in every string it holds. The Agent already
+ *  withholds a server's own text when header values were sent; this keeps the Console from showing
+ *  one should an answer still carry it. */
+export function maskValues<T>(x: T, values: readonly string[]): T {
+  const vs = values.filter((v) => v !== "");
+  if (vs.length === 0) return x;
+  const walk = (v: unknown): unknown => {
+    if (typeof v === "string") return vs.reduce((s, sec) => s.split(sec).join("***"), v);
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, e]) => [k, walk(e)]));
+    return v;
+  };
+  return walk(x) as T;
 }
 
 /** The probe a refused add carries, when the refusal came from the Agent's connection test. */
@@ -307,3 +348,7 @@ export function catalogNotes(ref: CatalogRef | undefined, st: CatalogRefStatus |
 /** The ids the status route is asked about: the member's own definitions with a reference. */
 export const catalogServers = (servers: readonly McpServer[]): McpServer[] =>
   servers.filter((s) => s.origin === "user" && !!s.catalogRef);
+
+/** The catalog definitions the daily check follows: a lost reference is no longer checked. */
+export const checkedCatalogServers = (servers: readonly McpServer[]): McpServer[] =>
+  catalogServers(servers).filter((s) => !s.catalogRef?.lost);

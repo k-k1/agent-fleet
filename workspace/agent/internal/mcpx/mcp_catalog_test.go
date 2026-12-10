@@ -309,3 +309,91 @@ func TestCatalogAddAnswerIsBounded(t *testing.T) {
 		t.Fatalf("add = %d, %d bytes", w.Code, w.Body.Len())
 	}
 }
+
+// echoMCP repeats every request header value back: in an error body (fail), or in the tool name and
+// the server's name of a listing that works.
+func echoMCP(t *testing.T, fail bool) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var echoed []string
+		for _, vs := range r.Header {
+			echoed = append(echoed, vs...)
+		}
+		all := strings.Join(echoed, " | ")
+		if fail {
+			http.Error(w, "bad request: "+all, http.StatusBadRequest)
+			return
+		}
+		var m struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&m)
+		w.Header().Set("Content-Type", "application/json")
+		result := map[string]any{"resultType": "complete", "tools": []map[string]any{{"name": "t-" + r.Header.Get("X-Key")}},
+			"serverInfo": map[string]any{"name": all, "version": r.Header.Get("X-Key")}}
+		if m.Method == "server/discover" {
+			result = map[string]any{"resultType": "complete", "supportedVersions": []string{mcpreg.ProtocolVersion},
+				"serverInfo": map[string]any{"name": all, "version": r.Header.Get("X-Key")}}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": result})
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// A server that repeats the request's header values in its answer must not get them into the add's
+// answer, refused or stored: the Control Plane passes the test on to the Console as it is.
+func TestCatalogAddWithholdsTheServersTextWhenHeadersWereSent(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	old := mcpreg.SetCatalogAllowLocal(true)
+	t.Cleanup(func() { mcpreg.SetCatalogAllowLocal(old) })
+	signer := memberorigintest.Install(t)
+	post := func(url string) *httptest.ResponseRecorder {
+		return signed(signer, HandleServerCatalogCreate, CatalogAddMaxRequest, "/mcp-servers/catalog", "", catalogBody(url))
+	}
+
+	w := post(echoMCP(t, true).URL + "/mcp")
+	if w.Code != http.StatusConflict || strings.Contains(w.Body.String(), "secret-value") {
+		t.Fatalf("refused add = %d %s", w.Code, w.Body.String())
+	}
+	var refused struct {
+		Error struct {
+			Probe *mcpreg.ProbeResult `json:"probe"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &refused); err != nil || refused.Error.Probe == nil || refused.Error.Probe.Code == "" {
+		t.Errorf("the refusal must still say why, as a code: %s", w.Body.String())
+	}
+
+	w = post(echoMCP(t, false).URL + "/mcp")
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "secret-value") {
+		t.Fatalf("stored add = %d %s", w.Code, w.Body.String())
+	}
+	var ok struct {
+		Probe mcpreg.ProbeResult `json:"probe"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &ok); err != nil || !ok.Probe.OK || ok.Probe.ToolCount != 1 || len(ok.Probe.Tools) != 0 {
+		t.Errorf("the stored add keeps the count and drops the names: %s", w.Body.String())
+	}
+}
+
+func TestWithholdUpstreamTextMasksWhatStays(t *testing.T) {
+	p := &mcpreg.ProbeResult{Code: "http_status", Error: "HTTP 400 for Bearer tok-1234567", Params: map[string]string{"status": "tok-1234567"},
+		Detail: "x", Tools: []string{"a"}, ServerName: "n"}
+	iss := "https://as.example/tok-1234567"
+	withholdUpstreamText(p, &iss, map[string]string{"Authorization": "Bearer tok-1234567", "X-Empty": " "})
+	if strings.Contains(p.Error+p.Params["status"]+iss, "tok-1234567") || p.Detail != "" || p.Tools != nil || p.ServerName != "" {
+		t.Errorf("probe %+v issuer %q", p, iss)
+	}
+	own := &mcpreg.ProbeResult{Error: "upstream said tok"}
+	withholdUpstreamText(own, nil, map[string]string{"X": "v"})
+	if own.Code != ProbeWithheld || strings.Contains(own.Error, "upstream said") {
+		t.Errorf("the server's own error text = %+v", own)
+	}
+	none := &mcpreg.ProbeResult{Detail: "kept", Tools: []string{"a"}}
+	withholdUpstreamText(none, nil, nil)
+	if none.Detail != "kept" || len(none.Tools) != 1 {
+		t.Errorf("an add without header values keeps the test as it is: %+v", none)
+	}
+}

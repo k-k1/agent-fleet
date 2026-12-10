@@ -33,6 +33,7 @@ export function ServerRow({
   failedReturn,
   grouped,
   catalog,
+  onChanged,
 }: {
   s: McpServer;
   probe?: ProbeResult;
@@ -50,10 +51,15 @@ export function ServerRow({
   grouped?: boolean;
   // The catalog's daily check of this definition, when it was added from the catalog.
   catalog?: CatalogRefStatus;
+  // The definition changed from this row (a confirmed catalog issuer): the list is read again.
+  onChanged?: () => void;
 }) {
   const tr = useT();
   const askConfirm = useConfirm();
-  const oauth = useOAuthFlow(s, failedReturn, !!grouped);
+  const oauth = useOAuthFlow(s, failedReturn, !!grouped, onChanged);
+  // Added from the catalog without OAuth: a test that now finds OAuth starts a sign-in, which the
+  // Agent stops with catalog_issuer_changed so the member confirms the new issuer first.
+  const catalogNoOAuth = s.transport === "http" && s.auth !== "oauth" && !!s.catalogRef?.noOAuth && !grouped;
   const del = async () => {
     const ok = await askConfirm({
       title: tr("mcp.del_title"),
@@ -164,7 +170,7 @@ export function ServerRow({
           latest refusal says what is missing is a permission the tenant does not distribute. */}
       <ProbeView
         probe={probe}
-        onSignIn={oauth.active && !grouped && !stepUpHidden(oauth.status) ? () => void oauth.signIn() : undefined}
+        onSignIn={(oauth.active && !grouped && !stepUpHidden(oauth.status)) || catalogNoOAuth ? () => void oauth.signIn() : undefined}
         hideSignInHint={grouped || stepUpHidden(oauth.status)}
       />
     </li>

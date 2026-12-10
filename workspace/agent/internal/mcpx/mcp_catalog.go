@@ -52,6 +52,61 @@ func fitCatalogAnswer(v any, probe *mcpreg.ProbeResult) ([]byte, error) {
 	}
 }
 
+// ProbeWithheld is the probe code a catalog add answers with in place of the server's own text
+// when the request carried header values (withholdUpstreamText).
+const ProbeWithheld = "upstream_withheld"
+
+// withholdUpstreamText keeps the server's own words out of the answer to an add that sent header
+// values: an upstream that repeats a request in its error body, a tool name or its OAuth metadata
+// would otherwise hand the member's key to the Control Plane's answer and to the Console. What the
+// add is decided and shown by is structured and stays (ok, code, toolCount, oauthCheck, the
+// revision); the strings that may still carry an upstream value (the params, the English fallback,
+// the selected issuer) have every sent value masked. issuer is the refusal's selected issuer.
+func withholdUpstreamText(p *mcpreg.ProbeResult, issuer *string, headers map[string]string) {
+	values := make([]string, 0, len(headers))
+	for _, v := range headers {
+		if v = strings.TrimSpace(v); v != "" {
+			values = append(values, v)
+		}
+		// "Bearer <token>": a server that repeats only the token is masked too.
+		for _, f := range strings.Fields(v) {
+			if len(f) >= 8 && f != v {
+				values = append(values, f)
+			}
+		}
+	}
+	if len(values) == 0 {
+		return
+	}
+	mask := func(s string) string {
+		for _, v := range values {
+			s = strings.ReplaceAll(s, v, "***")
+		}
+		return s
+	}
+	if issuer != nil {
+		*issuer = mask(*issuer)
+	}
+	if p == nil {
+		return
+	}
+	p.ServerName, p.ServerVersion, p.Tools, p.SupportedVersions, p.Detail = "", "", nil, nil, ""
+	p.OAuth, p.Refusal = nil, nil
+	p.Revision = mask(p.Revision)
+	if p.Code == "" {
+		// Error was the server's or the OS's own text.
+		if p.Error != "" {
+			p.Code, p.Params = ProbeWithheld, nil
+			p.Error = "the server's own message is not shown, because the request carried header values"
+		}
+	} else {
+		p.Error = mask(p.Error)
+		for k, v := range p.Params {
+			p.Params[k] = mask(v)
+		}
+	}
+}
+
 func clip(s string, n int) string {
 	if len(s) <= n {
 		return s
@@ -105,6 +160,7 @@ func HandleServerCatalogCreate(w http.ResponseWriter, r *http.Request) {
 		if errors.As(err, &ce) {
 			var body catalogErrWire
 			body.Error.Code, body.Error.Message, body.Error.Issuer, body.Error.Probe = ce.Code, ce.Message, ce.Issuer, ce.Probe
+			withholdUpstreamText(body.Error.Probe, &body.Error.Issuer, in.Def.Headers)
 			writeCatalogAnswer(w, ce.Status, &body, body.Error.Probe)
 			return
 		}
@@ -113,6 +169,7 @@ func HandleServerCatalogCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	MaterializeAll()
 	out := catalogAddWire{Server: wireMCPServer(res.Server), Probe: res.Probe, EgressHosts: res.EgressHosts}
+	withholdUpstreamText(&out.Probe, nil, in.Def.Headers)
 	writeCatalogAnswer(w, http.StatusOK, &out, &out.Probe)
 }
 

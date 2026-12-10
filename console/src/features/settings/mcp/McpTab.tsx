@@ -31,7 +31,7 @@ import { useInterval } from "../../../lib/useInterval.ts";
 import { useTenantStore } from "../../../core/store/tenant.ts";
 import { McpCatalog, useCatalogInfo } from "./McpCatalog.tsx";
 import { getCatalogStatus } from "./mcpCatalogApi.ts";
-import { catalogServers } from "./mcpCatalogWire.ts";
+import { checkedCatalogServers } from "./mcpCatalogWire.ts";
 import type { CatalogRefStatus } from "./mcpCatalogWire.ts";
 
 // McpTab — the member's own MCP server registry (docs/log/48 P1 + ADR0031). Lists the
@@ -179,14 +179,19 @@ export function McpTab() {
   // The MCP catalog (ADR 0150): offered only where the deployment has it on.
   const catalogInfo = useCatalogInfo(running);
   const [catalogOpen, setCatalogOpen] = useState(false);
-  // The daily check of the definitions added from the catalog, keyed by definition id. Asked once per
-  // registry read that holds any: the answer renews the member's claims on them, so a definition the
-  // Agent no longer lists stops being checked.
+  // The daily check of the definitions added from the catalog, keyed by definition id. Asked on every
+  // registry read that holds any, so a reload shows a sign-in's issuer and a pending check as they
+  // are now. The Control Plane reads the member's definitions from the Agent and renews the claims
+  // on those alone, so the read that finds none left after some were shown asks once more: that is
+  // what releases the claims of the last one deleted. A member who never had one is never asked.
   const [catalogStatus, setCatalogStatus] = useState<Record<string, CatalogRefStatus>>({});
-  const catalogIds = reg ? catalogServers(reg.servers).map((s) => s.id).join("\u0001") : "";
   const catalogOn = catalogInfo !== null && catalogInfo !== "off";
+  const hadChecked = useRef(false);
   useEffect(() => {
-    if (!catalogOn || !catalogIds) return;
+    if (!catalogOn || !reg) return;
+    const some = checkedCatalogServers(reg.servers).length > 0;
+    if (!some && !hadChecked.current) return;
+    hadChecked.current = some;
     let live = true;
     void getCatalogStatus()
       .then((r) => {
@@ -197,7 +202,7 @@ export function McpTab() {
     return () => {
       live = false;
     };
-  }, [catalogOn, catalogIds]);
+  }, [catalogOn, reg]);
 
   const save = async (f: Form) => {
     const res = await saveMcpServer(f.id, bodyOf(f, watchBlocked));
@@ -352,6 +357,7 @@ export function McpTab() {
         failedReturn={failedReturn}
         grouped={grouped}
         catalog={catalogStatus[s.id]}
+        onChanged={reload}
       />
     );
   const shadowed = reg.shadowed || [];

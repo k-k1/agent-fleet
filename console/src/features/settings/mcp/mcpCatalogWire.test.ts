@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { NAME_RE } from "./mcpWire.ts";
 import type { McpServer } from "./mcpWire.ts";
-import { catalogNotes, catalogServers, headerValues, refusalProbe, shownEntries, shownRemotes, suggestDefName } from "./mcpCatalogWire.ts";
+import { catalogNotes, catalogServers, headerValues, maskValues, refusalProbe, shownEntries, shownRemotes, suggestDefName } from "./mcpCatalogWire.ts";
 import type { CatalogEntry, CatalogRef, CatalogRefStatus, CatalogRemote, CatalogSearch } from "./mcpCatalogWire.ts";
 
 const remote = (index: number, hidden: boolean): CatalogRemote => ({
@@ -52,8 +52,29 @@ describe("headerValues", () => {
     { name: "X-Region", isRequired: false, isSecret: false },
   ];
   it("sends the declared headers only, trimmed, and names a required one left empty", () => {
-    expect(headerValues(declared, { "X-Api-Key": " k ", Other: "v" })).toEqual({ headers: { "X-Api-Key": "k" }, missing: [] });
-    expect(headerValues(declared, { "X-Region": "eu", "X-Api-Key": "  " })).toEqual({ headers: { "X-Region": "eu" }, missing: ["X-Api-Key"] });
+    const m = (o: Record<string, string>) => new Map(Object.entries(o));
+    expect(headerValues(declared, m({ "X-Api-Key": " k ", Other: "v" }))).toEqual({ headers: { "X-Api-Key": "k" }, missing: [] });
+    expect(headerValues(declared, m({ "X-Region": "eu", "X-Api-Key": "  " }))).toEqual({ headers: { "X-Region": "eu" }, missing: ["X-Api-Key"] });
+  });
+  it("treats a declared name as data, even one an object inherits", () => {
+    const odd = [
+      { name: "constructor", isRequired: true, isSecret: false },
+      { name: "toString", isRequired: false, isSecret: false },
+      { name: "__proto__", isRequired: false, isSecret: false },
+    ];
+    expect(headerValues(odd, new Map())).toEqual({ headers: {}, missing: ["constructor"] });
+    const got = headerValues(odd, new Map([["constructor", "c"], ["__proto__", "p"]]));
+    expect(got.missing).toEqual([]);
+    expect(Object.hasOwn(got.headers, "__proto__") && Object.hasOwn(got.headers, "constructor")).toBe(true);
+    expect(JSON.parse(JSON.stringify(got.headers))).toEqual(JSON.parse('{"constructor":"c","__proto__":"p"}'));
+  });
+});
+
+describe("maskValues", () => {
+  it("masks every sent value in every string, keys and other values kept", () => {
+    const r = { error: { code: "c", message: "got Bearer k-123", probe: { ok: false, toolCount: 2, tools: ["t-k-123"], detail: "k-123 k-123" } } };
+    expect(maskValues(r, ["k-123", ""])).toEqual({ error: { code: "c", message: "got Bearer ***", probe: { ok: false, toolCount: 2, tools: ["t-***"], detail: "*** ***" } } });
+    expect(maskValues(r, [])).toBe(r);
   });
 });
 

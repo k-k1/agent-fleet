@@ -77,7 +77,19 @@ export function BadgeChip({ badge }: { badge: CatalogBadge }) {
 /** The badge with what it names, its times, the issuer it observed and the link to mcporigin.
  *  `compareIssuer`: the place compares the sign-in host with mcporigin's (the add, a definition's
  *  row), so a remote without an observed issuer says it was not compared rather than nothing. */
-export function BadgeView({ remote, badge, compareIssuer }: { remote?: CheckedRemote; badge?: CatalogBadge; compareIssuer?: boolean }) {
+// issuerLine false leaves out where mcporigin saw the sign-in, for a caller that states it against
+// another issuer itself (the confirmation of a changed issuer).
+export function BadgeView({
+  remote,
+  badge,
+  compareIssuer,
+  issuerLine = true,
+}: {
+  remote?: CheckedRemote;
+  badge?: CatalogBadge;
+  compareIssuer?: boolean;
+  issuerLine?: boolean;
+}) {
   const tr = useT();
   const b = badge ?? remote?.badge;
   if (!b) return null;
@@ -98,7 +110,7 @@ export function BadgeView({ remote, badge, compareIssuer }: { remote?: CheckedRe
           {tr("mcp.badge_verdict_at", { when: fmtDateTime(remote.verdictAt!, DATETIME_FULL) })}
           {" · "}
           {remote.readAt ? tr("mcp.badge_read_at", { when: fmtDateTime(remote.readAt, DATETIME_FULL) }) : tr("mcp.badge_not_read")}
-          {remote.issuerHost && <> · {tr("mcp.badge_issuer_host", { host: remote.issuerHost })}</>}
+          {issuerLine && remote.issuerHost && <> · {tr("mcp.badge_issuer_host", { host: remote.issuerHost })}</>}
           {remote.originUrl && safeOrigin(remote.originUrl) && (
             <>
               {" · "}
@@ -109,7 +121,7 @@ export function BadgeView({ remote, badge, compareIssuer }: { remote?: CheckedRe
           )}
         </p>
       )}
-      {compareIssuer && !remote?.issuerHost && <p className="muted mcp-badge-times">{tr("mcp.badge_issuer_not_compared")}</p>}
+      {issuerLine && compareIssuer && !remote?.issuerHost && <p className="muted mcp-badge-times">{tr("mcp.badge_issuer_not_compared")}</p>}
     </div>
   );
 }
@@ -119,7 +131,7 @@ export function BadgeView({ remote, badge, compareIssuer }: { remote?: CheckedRe
 export const safeOrigin = (u: string): boolean => {
   try {
     const url = new URL(u);
-    return url.protocol === "https:" && url.hostname === "mcporigin.dev";
+    return url.origin === "https://mcporigin.dev";
   } catch {
     return false;
   }

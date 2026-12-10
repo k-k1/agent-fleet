@@ -18,7 +18,7 @@ import type { McpServer } from "./mcpWire.ts";
 import { ProbeView } from "./mcpServerRow.tsx";
 import { addFromCatalog, getCatalogInfo, searchCatalog } from "./mcpCatalogApi.ts";
 import { BadgeView, POLICY_LABEL } from "./mcpCatalogBadge.tsx";
-import { headerValues, refusalProbe, shownEntries, shownRemotes, suggestDefName } from "./mcpCatalogWire.ts";
+import { headerValues, maskValues, refusalProbe, shownEntries, shownRemotes, suggestDefName } from "./mcpCatalogWire.ts";
 import type { CatalogAddRefusal, CatalogEntry, CatalogInfo, CatalogPolicy, CatalogRemote, CatalogSearch } from "./mcpCatalogWire.ts";
 
 type T = ReturnType<typeof useT>;
@@ -59,7 +59,9 @@ export function useCatalogInfo(enabled: boolean): CatalogInfo | "off" | null {
   return info;
 }
 
-const safeWebsite = (u?: string): string | undefined => {
+// The publisher's website is the Registry's word, not a judged address: it is shown as text, never as
+// a link that would read as checked next to an Official badge.
+const websiteText = (u?: string): string | undefined => {
   if (!u) return undefined;
   try {
     const url = new URL(u);
@@ -125,6 +127,10 @@ export function McpCatalog({
   );
 
   const entries = result ? shownEntries(result, showAll) : [];
+  // The policy the results were judged by, said with the default note of the same read: an admin
+  // may have changed it since the tab opened.
+  const policy = result ? result.policy : info.policy;
+  const isDefault = result ? result.policyIsDefault === true : info.policyIsDefault;
   return (
     <section className="mcp-catalog" aria-label={tr("mcp.catalog_title")}>
       <div className="mcp-catalog-head">
@@ -135,8 +141,8 @@ export function McpCatalog({
       </div>
       <p className="muted ds-note">{tr("mcp.catalog_intro")}</p>
       <p className="ds-note mcp-catalog-policy" data-testid="mcp-catalog-policy">
-        {tr("mcp.catalog_policy_line", { level: tr(POLICY_LABEL[info.policy] ?? POLICY_LABEL.official) })}
-        {info.policyIsDefault && <>{tr("mcp.catalog_sentence_sep")}{tr("mcp.catalog_policy_default_note")}</>}
+        {tr("mcp.catalog_policy_line", { level: tr(POLICY_LABEL[policy] ?? POLICY_LABEL.official) })}
+        {isDefault && <>{tr("mcp.catalog_sentence_sep")}{tr("mcp.catalog_policy_default_note")}</>}
       </p>
       <form className="mcp-catalog-search" onSubmit={(e) => void search(e)} role="search">
         <input
@@ -178,7 +184,7 @@ export function McpCatalog({
                   key={e.name + "@" + e.version}
                   e={e}
                   remotes={shownRemotes(e, showAll)}
-                  policy={result.policy ?? info.policy}
+                  policy={policy}
                   onAdd={(remote) => setAdding({ entry: e, remote })}
                 />
               ))}
@@ -214,20 +220,20 @@ function EntryItem({
   onAdd: (r: CatalogRemote) => void;
 }) {
   const tr = useT();
-  const site = safeWebsite(e.websiteUrl);
+  const site = websiteText(e.websiteUrl);
   return (
     <li className="ssm-item mcp-catalog-entry" data-entry={e.name}>
       <div className="ssm-item-head mcp-catalog-entry-head">
         <span className="ssm-alias mcp-title">{e.title || e.name}</span>
         {e.title && <span className="mcp-id">{e.name}</span>}
         <span className="mcp-id">{e.version}</span>
-        {site && (
-          <a className="mcp-btn" href={site} target="_blank" rel="noopener noreferrer">
-            {tr("mcp.catalog_website")}
-          </a>
-        )}
       </div>
       {e.description && <p className="muted mcp-catalog-desc">{e.description}</p>}
+      {site && (
+        <p className="muted mcp-catalog-desc" data-website>
+          {tr("mcp.catalog_website", { url: site })}
+        </p>
+      )}
       {e.status === "deprecated" && <p className="ps-note ps-note-warn">{tr("mcp.catalog_status_deprecated")}</p>}
       {e.status === "deleted" && <p className="ps-note ps-note-warn">{tr("mcp.catalog_status_deleted")}</p>}
       {e.statusMessage && <p className="muted">{e.statusMessage}</p>}
@@ -273,7 +279,9 @@ function AddDialog({
   const toast = useToast();
   const [defName, setDefName] = useState(() => suggestDefName(entry.name, taken));
   const [label, setLabel] = useState(entry.title ?? "");
-  const [typed, setTyped] = useState<Record<string, string>>({});
+  const [typed, setTyped] = useState<ReadonlyMap<string, string>>(() => new Map());
+  // The header values the last add sent: masked out of whatever its answer shows.
+  const [sent, setSent] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<CatalogAddRefusal | null>(null);
   const [problem, setProblem] = useState("");
@@ -294,6 +302,7 @@ function AddDialog({
     }
     setProblem("");
     setRefusal(null);
+    setSent(Object.values(headers));
     setBusy(true);
     try {
       const r = await addFromCatalog({
@@ -322,7 +331,8 @@ function AddDialog({
     }
   };
 
-  const probe = refusal ? refusalProbe(refusal) : undefined;
+  const shownRefusal = refusal ? maskValues(refusal, sent) : null;
+  const probe = shownRefusal ? refusalProbe(shownRefusal) : undefined;
   return (
     <Modal
       title={tr("mcp.catalog_add_title", { name: entry.title || entry.name })}
@@ -366,11 +376,14 @@ function AddDialog({
               >
                 <input
                   type={h.isSecret ? "password" : "text"}
-                  value={typed[h.name] ?? ""}
+                  value={typed.get(h.name) ?? ""}
                   aria-label={h.name}
                   spellCheck={false}
                   {...NO_AUTOFILL}
-                  onChange={(e) => setTyped((t) => ({ ...t, [h.name]: e.target.value }))}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setTyped((t) => new Map(t).set(h.name, v));
+                  }}
                 />
               </ModalField>
             ))}
@@ -383,7 +396,7 @@ function AddDialog({
         )}
         {refusal && (
           <div className="mcp-catalog-refusal" role="alert">
-            <p className="ps-note ps-note-warn">{tr("mcp.catalog_add_failed", { msg: errText(refusal.error) })}</p>
+            <p className="ps-note ps-note-warn">{tr("mcp.catalog_add_failed", { msg: errText(shownRefusal?.error) })}</p>
             {probe && <ProbeView probe={probe} hideSignInHint />}
           </div>
         )}

@@ -32,11 +32,12 @@ Members can search the official MCP Registry and add a server from it, with [mcp
 
 | What to know | Detail |
 |---|---|
-| It is on by default | `AF_MCP_CATALOG=off` (or `0`, `false`, `no`) turns it off. Off, the tab offers no catalog, the daily check stops, and definitions already added from it keep working. Any value that is neither on nor off also leaves it off, with a startup warning. |
-| The Control Plane reaches two hosts | `registry.modelcontextprotocol.io` (or `AF_MCP_CATALOG_REGISTRY_URL`) and `mcporigin.dev`, over HTTPS, for searches, for each add, and for a daily check of the definitions added from the catalog. Where the Control Plane's own outbound traffic is restricted, allow both or turn the catalog off; unreachable, searches and adds fail with a message and nothing is stored. |
+| It is on by default, upgrades included | A deployment that never set `AF_MCP_CATALOG` has the catalog on once it runs this version. Unset or empty, `1`, `true`, `on` and `yes` turn it on; `0`, `false`, `off` and `no` turn it off; spaces around the value and letter case do not matter. Any other value leaves it off, with a startup warning. Off, the tab offers no catalog, the daily check stops, and definitions already added from it keep working. |
+| When the Control Plane reaches out | Not at start-up. It reads `registry.modelcontextprotocol.io` (or `AF_MCP_CATALOG_REGISTRY_URL`) and `mcporigin.dev` over HTTPS when a member searches or adds, and for the daily check once a definition added from the catalog exists. A deployment that restricts the Control Plane's own outbound traffic either allows HTTPS to both hosts, or sets `AF_MCP_CATALOG=off` before upgrading. |
+| When a host cannot be reached | The Registry unreachable: searches and adds fail with a message, and nothing is stored. mcporigin unreachable: its servers show as **Not judged**, so a tenant at "Anything not marked Warning" can still add them, and every other level refuses them. The daily check keeps the last result it read, and after 48 hours the definition says the check is out of date. |
 | It adds no destination by itself | Each add requests the hosts the server needs on the workspace allowlist as **Proposed (needs approval)** ([Control outbound traffic](egress.md#approve-members-requests)). |
 | It is guidance, not a boundary | Members can still register any URL by hand. The tenant's level and the badges decide only what the catalog offers. |
-| Another registry | `AF_MCP_CATALOG_REGISTRY_URL` takes an `https` URL. mcporigin judges only the official Registry, so every server from another one is **Not judged**, and only a tenant at "Anything not marked Warning" can add it. |
+| Another registry | `AF_MCP_CATALOG_REGISTRY_URL` takes an `https` URL. mcporigin judges only the official Registry and is not read for another one, so every server from it is **Not judged**, and only a tenant at "Anything not marked Warning" can add it. |
 
 ## Enable inbound MCP connections
 

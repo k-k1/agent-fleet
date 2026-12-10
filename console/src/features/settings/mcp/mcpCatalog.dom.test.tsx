@@ -96,7 +96,7 @@ const rem = (index: number, over: Partial<CatalogRemote>): CatalogRemote => ({
   index, url: `https://r${index}.example/mcp`, hasVariables: false, badge: { kind: "official" }, hidden: false, addable: true, ...over,
 });
 const search: CatalogSearch = {
-  query: "notion", policy: "official", fetchedAt: "2026-12-10T00:00:00Z", truncated: false, hiddenCount: 2,
+  query: "notion", policy: "official", policyIsDefault: true, fetchedAt: "2026-12-10T00:00:00Z", truncated: false, hiddenCount: 2,
   entries: [
     {
       name: "com.notion/mcp", version: "1.0.0", title: "Notion", status: "active", official: true,
@@ -195,6 +195,33 @@ describe("the catalog search", () => {
     }
   });
 
+  it("names the policy the results were judged by, not the one the tab opened with", async () => {
+    replies["GET api/mcp-catalog/search"] = () => ({ ...search, policy: "not-warning", policyIsDefault: undefined });
+    await mount(<McpCatalog info={info} servers={[]} onAdded={() => {}} onClose={() => {}} />);
+    expect(document.querySelector('[data-testid="mcp-catalog-policy"]')!.textContent).toContain("the default");
+    await type(document.querySelector<HTMLInputElement>('input[type="search"]')!, "notion");
+    await submit(document.querySelector<HTMLFormElement>("form.mcp-catalog-search")!);
+    const line = document.querySelector('[data-testid="mcp-catalog-policy"]')!.textContent!;
+    expect(line).toContain("Anything not marked Warning");
+    // The answer did not say the level is the default, so the earlier read's note is not carried on.
+    expect(line).not.toContain("the default");
+    expect(entryEl("com.insightfulpipe/notion")!.textContent).not.toContain("Official only");
+  });
+
+  it("shows the publisher's website as text, and links mcporigin's own origin only", async () => {
+    search.entries[0].websiteUrl = "https://notion.example/home";
+    search.entries[0].remotes[0].originUrl = "https://mcporigin.dev:8443/server/?name=x";
+    try {
+      await searchFor();
+      const e = entryEl("com.notion/mcp")!;
+      expect(e.querySelector("a")).toBeNull();
+      expect(e.querySelector("[data-website]")!.textContent).toBe("Website, as the Registry lists it: https://notion.example/home");
+    } finally {
+      delete search.entries[0].websiteUrl;
+      search.entries[0].remotes[0].originUrl = judged.originUrl;
+    }
+  });
+
   it("says the catalog is off or busy in the error's words", async () => {
     replies["GET api/mcp-catalog/search"] = () => ({ error: { code: "mcp_catalog_busy", status: 503 } });
     await mount(<McpCatalog info={info} servers={[]} onAdded={() => {}} onClose={() => {}} />);
@@ -246,6 +273,46 @@ describe("the add", () => {
     expect(alert.textContent).toContain("signs in at a different host");
     expect(alert.querySelector(".mcp-probe, [class*='probe']")).not.toBeNull();
     expect(onAdded).not.toHaveBeenCalled();
+  });
+
+  it("never shows a header value the member typed, even when the answer repeats it", async () => {
+    search.entries[0].remotes[0].headers = [{ name: "X-Api-Key", isRequired: true, isSecret: true }];
+    replies["POST api/mcp-catalog/add"] = () => ({
+      error: {
+        code: "catalog_probe_inconclusive", message: "refused sekret-123", status: 409,
+        probe: { ok: false, toolCount: 0, elapsedMs: 1, error: "bad key sekret-123", detail: "echo: sekret-123", tools: ["t-sekret-123"] },
+      },
+    });
+    try {
+      await openAdd();
+      await type(document.querySelector<HTMLInputElement>('input[aria-label="X-Api-Key"]')!, "sekret-123");
+      await submit(document.querySelector<HTMLFormElement>("form.mcp-catalog-add")!);
+      const alert = document.querySelector(".mcp-catalog-refusal")!;
+      expect(alert.textContent).toContain("***");
+      // The typed value stays in its own (password) field only.
+      expect(text()).not.toContain("sekret-123");
+    } finally {
+      delete search.entries[0].remotes[0].headers;
+    }
+  });
+
+  it("takes header names an object would inherit as names like any other", async () => {
+    search.entries[0].remotes[0].headers = [
+      { name: "constructor", isRequired: true, isSecret: false },
+      { name: "toString", isRequired: false, isSecret: false },
+    ];
+    try {
+      await openAdd();
+      await submit(document.querySelector<HTMLFormElement>("form.mcp-catalog-add")!);
+      expect(text()).toContain("Enter constructor.");
+      expect(calls.some((c) => c.path === "api/mcp-catalog/add")).toBe(false);
+      await type(document.querySelector<HTMLInputElement>('input[aria-label="constructor"]')!, "c1");
+      replies["POST api/mcp-catalog/add"] = () => ({ server: { id: "mcp-1" }, badge: { kind: "official" }, egress: [] });
+      await submit(document.querySelector<HTMLFormElement>("form.mcp-catalog-add")!);
+      expect(calls.find((c) => c.path === "api/mcp-catalog/add")!.body.headers).toEqual({ constructor: "c1" });
+    } finally {
+      delete search.entries[0].remotes[0].headers;
+    }
   });
 
   it("asks for a required header before sending anything", async () => {
@@ -314,6 +381,16 @@ describe("a sign-in whose issuer changed", () => {
     replies["GET api/mcp-servers/mcp-1/oauth"] = () => ({ serverId: "mcp-1", state: "not_signed_in" });
   });
   let starts = 0;
+  // The verdict for the remote the definition was added from: same registry, same URL.
+  const verdictFor = (over: Partial<CatalogRemote>) => ({ ...rem(0, { url: ref.url, ...judged, ...over }), registry: ref.registry, status: "active" });
+  const renderBody = async () => {
+    const body = document.createElement("div");
+    const r2 = createRoot(body);
+    await act(async () => r2.render(confirms[0].body as React.ReactElement));
+    const out = { text: body.textContent || "", note: body.querySelector("[data-issuer-note]")?.getAttribute("data-issuer-note"), badge: !!body.querySelector("[data-badge]") };
+    act(() => r2.unmount());
+    return out;
+  };
   const stopThenStart = () => {
     starts = 0;
     replies["POST api/mcp-servers/mcp-1/oauth/start"] = () =>
@@ -324,7 +401,7 @@ describe("a sign-in whose issuer changed", () => {
 
   it("shows the new issuer with mcporigin's verdict now, records it once confirmed, and signs in", async () => {
     stopThenStart();
-    replies["GET api/mcp-catalog/verdict"] = () => ({ ...rem(0, { badge: { kind: "warning", reasons: ["the issuer moved"] }, issuerHost: "login.other.example", ...judged }), status: "active" });
+    replies["GET api/mcp-catalog/verdict"] = () => verdictFor({ badge: { kind: "warning", reasons: ["the issuer moved"] }, issuerHost: "login.other.example" });
     replies["POST api/mcp-servers/catalog-issuer"] = () => ({ ...server(), catalogRef: { ...ref, issuer: "https://login.other.example" } });
     await mount(row(server()));
     await click(button("Sign in"));
@@ -332,12 +409,11 @@ describe("a sign-in whose issuer changed", () => {
     expect(confirms).toHaveLength(1);
     // A Warning is shown, not refused: confirming an issuer is not an add.
     expect(confirms[0].danger).toBe(true);
-    const body = document.createElement("div");
-    const r2 = createRoot(body);
-    await act(async () => r2.render(confirms[0].body as React.ReactElement));
-    expect(body.textContent).toContain("now signs in at https://login.other.example");
-    expect(body.textContent).toContain("the issuer moved");
-    act(() => r2.unmount());
+    const body = await renderBody();
+    expect(body.text).toContain("now signs in at https://login.other.example");
+    expect(body.text).toContain("the issuer moved");
+    expect(body.note).toBe("same");
+    expect(body.text).toContain("mcporigin also observed it signing in at login.other.example.");
     expect(calls.find((c) => c.path === "api/mcp-servers/catalog-issuer")!.body).toEqual({ id: "mcp-1", issuer: "https://login.other.example" });
     expect(starts).toBe(2);
     const order = calls.map((c) => c.method + " " + c.path.split("?")[0]).filter((p) => !p.endsWith("/oauth"));
@@ -347,12 +423,54 @@ describe("a sign-in whose issuer changed", () => {
       "POST api/mcp-servers/catalog-issuer",
       "POST api/mcp-servers/mcp-1/oauth/start",
     ]);
+    // The retry is the sign-in itself: the tab opened by the click goes to the new issuer.
+    expect(tab.location.href).toBe("https://login.other.example/authorize?x=1");
+  });
+
+  it("is not alarming for an Official verdict that observed the same host", async () => {
+    stopThenStart();
+    confirmAnswer.value = false;
+    replies["GET api/mcp-catalog/verdict"] = () => verdictFor({ badge: { kind: "official", organisationName: "Notion" }, issuerHost: "login.other.example" });
+    await mount(row(server()));
+    await click(button("Sign in"));
+    expect(confirms[0].danger).toBe(false);
+  });
+
+  it("states it when mcporigin observed another sign-in host, without its own issuer line", async () => {
+    stopThenStart();
+    confirmAnswer.value = false;
+    replies["GET api/mcp-catalog/verdict"] = () => verdictFor({ badge: { kind: "official", organisationName: "Notion" }, issuerHost: "mcp.notion.com" });
+    await mount(row(server()));
+    await click(button("Sign in"));
+    expect(confirms[0].danger).toBe(true);
+    const body = await renderBody();
+    expect(body.note).toBe("other");
+    expect(body.text).toContain("mcporigin observed it signing in at mcp.notion.com, not at login.other.example.");
+    expect(body.text).not.toContain("Signs in at");
+  });
+
+  it("shows no verdict read for another registry or another remote at the same place", async () => {
+    for (const other of [{ registry: "https://registry.other.example" }, { url: "https://elsewhere.example/mcp" }]) {
+      stopThenStart();
+      confirms.length = 0;
+      confirmAnswer.value = false;
+      replies["GET api/mcp-catalog/verdict"] = () => ({ ...verdictFor({ badge: { kind: "official", organisationName: "Notion" }, issuerHost: "login.other.example" }), ...other });
+      await mount(row(server()));
+      await click(button("Sign in"));
+      expect(confirms[0].danger).toBe(true);
+      const body = await renderBody();
+      expect(body.note).toBe("other-target");
+      expect(body.badge).toBe(false);
+      expect(body.text).not.toContain("Official");
+      act(() => root?.unmount());
+      host?.remove();
+    }
   });
 
   it("records nothing and signs in nowhere when the member declines", async () => {
     stopThenStart();
     confirmAnswer.value = false;
-    replies["GET api/mcp-catalog/verdict"] = () => ({ ...rem(0, {}), status: "active" });
+    replies["GET api/mcp-catalog/verdict"] = () => verdictFor({});
     await mount(row(server()));
     await click(button("Sign in"));
     expect(calls.some((c) => c.path === "api/mcp-servers/catalog-issuer")).toBe(false);
@@ -367,11 +485,10 @@ describe("a sign-in whose issuer changed", () => {
     await mount(row(server()));
     await click(button("Sign in"));
     expect(confirms).toHaveLength(1);
-    const body = document.createElement("div");
-    const r2 = createRoot(body);
-    await act(async () => r2.render(confirms[0].body as React.ReactElement));
-    expect(body.textContent).toContain("mcporigin's verdict could not be read");
-    act(() => r2.unmount());
+    expect(confirms[0].danger).toBe(true);
+    const body = await renderBody();
+    expect(body.note).toBe("unread");
+    expect(body.text).toContain("mcporigin's verdict could not be read");
   });
 });
 

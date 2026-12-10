@@ -15,6 +15,7 @@ import { clearSameTab, markSameTab, onSignInDone, outcomeKind, outcomeText, sign
 import { ScopeList } from "./mcpScopeList.tsx";
 import { confirmCatalogIssuer, getCatalogVerdict } from "./mcpCatalogApi.ts";
 import { BadgeView } from "./mcpCatalogBadge.tsx";
+import { issuerHostOf, verdictIsFor } from "./mcpCatalogWire.ts";
 import { isOk } from "../api.ts";
 import type { ErrorReply } from "../api.ts";
 
@@ -51,7 +52,9 @@ const isGroupChanged = (e: ApiError | string | undefined) => typeof e === "objec
 // server still reports the grant group the member saw, because a tenant fetch or a switch can move
 // the server to another group between the click and the call, and a Disconnect or a Sign in aimed
 // at the group on screen must not land on the one the Agent now selects.
-export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, guardGroup = false) {
+// onDefChanged: the definition itself changed here (a confirmed catalog issuer), so the list it came
+// from has to be read again.
+export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, guardGroup = false, onDefChanged?: () => void) {
   const tr = useT();
   const toast = useToast();
   const askConfirm = useConfirm();
@@ -290,6 +293,12 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
               (e: unknown): ErrorReply => ({ error: { message: e instanceof Error ? e.message : String(e) } }),
             );
             if (!alive.current) return;
+            // A verdict is shown only for the remote the definition was added from; what mcporigin
+            // observed is stated against the new issuer, never in place of it.
+            const read = isOk(v);
+            const same = read && verdictIsFor(v, ref);
+            const host = issuerHostOf(issuer);
+            const observed = same ? (v.issuerHost ?? "").toLowerCase() : "";
             const again = await askConfirm({
               title: tr("mcp.catalog_issuer_title"),
               body: (
@@ -297,15 +306,30 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
                   <p>{tr("mcp.catalog_issuer_body", { name: s.label || s.name, issuer })}</p>
                   {ref.noOAuth && <p className="muted">{tr("mcp.catalog_issuer_was_none")}</p>}
                   <p className="muted">{tr("mcp.catalog_issuer_verdict")}</p>
-                  {isOk(v) ? (
-                    <BadgeView remote={v} compareIssuer />
+                  {!read ? (
+                    <p className="ps-note ps-note-warn" data-issuer-note="unread">
+                      {tr("mcp.catalog_issuer_verdict_failed", { msg: errText(v?.error) })}
+                    </p>
+                  ) : !same ? (
+                    <p className="ps-note ps-note-warn" data-issuer-note="other-target">
+                      {tr("mcp.catalog_issuer_other_target")}
+                    </p>
                   ) : (
-                    <p className="ps-note ps-note-warn">{tr("mcp.catalog_issuer_verdict_failed", { msg: errText(v?.error) })}</p>
+                    <>
+                      <BadgeView remote={v} issuerLine={false} />
+                      <p className={observed === host ? "muted" : "ps-note ps-note-warn"} data-issuer-note={observed === host ? "same" : observed ? "other" : "none"}>
+                        {observed === host
+                          ? tr("mcp.catalog_issuer_observed_same", { host })
+                          : observed
+                            ? tr("mcp.catalog_issuer_observed_other", { observed, host })
+                            : tr("mcp.catalog_issuer_observed_none")}
+                      </p>
+                    </>
                   )}
                 </div>
               ),
               confirmLabel: tr("mcp.catalog_issuer_confirm"),
-              danger: !isOk(v) || v.badge.kind === "warning",
+              danger: !same || v.badge.kind === "warning" || observed !== host,
             });
             if (!again || !alive.current) return;
             const rec = await confirmCatalogIssuer(s.id, issuer);
@@ -316,6 +340,8 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
             }
             // The retry opens its tab after the confirmation, outside the first click: where the
             // browser no longer allows a new tab there, signIn continues in this tab.
+            // The definition is OAuth now (a "no OAuth" one included): the list reads it again.
+            onDefChanged?.();
             inFlight.current = false;
             await signIn(opts, undefined);
             return;
@@ -358,7 +384,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
         setBusy(false);
       }
     },
-    [s.id, s.label, s.name, status, toast, tr, askConfirm, guardGroup, boardLoad, shownGroup, markPending, refresh],
+    [s.id, s.label, s.name, s.catalogRef, status, toast, tr, askConfirm, guardGroup, boardLoad, shownGroup, markPending, refresh, onDefChanged],
   );
 
   const submitClient = useCallback(

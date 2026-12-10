@@ -173,9 +173,12 @@ func (a api) policy(ctx context.Context, tenantID string) (mcpcatalog.Policy, bo
 // searchWire is GET /api/mcp-catalog/search?q=. Everything in it is for display: the add
 // reads the Registry and mcporigin again and applies the policy to what it reads then.
 type searchWire struct {
-	Query     string    `json:"query"`
-	Policy    string    `json:"policy"`
-	FetchedAt time.Time `json:"fetchedAt"`
+	Query  string `json:"query"`
+	Policy string `json:"policy"`
+	// PolicyIsDefault: no administrator has chosen, read with Policy, so the Console never shows
+	// one with the other from an earlier read.
+	PolicyIsDefault bool      `json:"policyIsDefault"`
+	FetchedAt       time.Time `json:"fetchedAt"`
 	// Truncated: the Registry had more results than one search reads.
 	Truncated bool `json:"truncated"`
 	// HiddenCount is the number of remotes with hidden set, which the Console puts behind
@@ -289,7 +292,7 @@ func (a api) search(w http.ResponseWriter, r *http.Request) {
 		writeAPIErr(w, &APIError{http.StatusBadRequest, codeQueryInvalid, "q must be 2 to 100 characters, with no control characters"})
 		return
 	}
-	p, _, err := a.policy(r.Context(), mv.TenantID)
+	p, isDefault, err := a.policy(r.Context(), mv.TenantID)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
@@ -307,7 +310,9 @@ func (a api) search(w http.ResponseWriter, r *http.Request) {
 		writeAPIErr(w, &APIError{http.StatusServiceUnavailable, codeRegistryUnavailable, "the MCP Registry could not be read"})
 		return
 	}
-	writeJSON(w, http.StatusOK, searchAnswer(q, p, view))
+	out := searchAnswer(q, p, view)
+	out.PolicyIsDefault = isDefault
+	writeJSON(w, http.StatusOK, out)
 }
 
 // searchAnswer builds the wire for one view under policy p.

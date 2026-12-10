@@ -344,15 +344,10 @@
   min-width: 0;
 }
 
-/* The shared row head spreads its children apart; here the name and version sit next to the title
-   and only the website link goes to the far end. */
+/* The shared row head spreads its children apart; here the name and version sit next to the title. */
 .mcp-catalog-entry .mcp-catalog-entry-head {
   justify-content: flex-start;
   flex-wrap: wrap;
-}
-
-.mcp-catalog-entry-head > a {
-  margin-left: auto;
 }
 
 .mcp-catalog-policy {
