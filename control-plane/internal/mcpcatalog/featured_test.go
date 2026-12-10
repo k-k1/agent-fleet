@@ -35,6 +35,17 @@ func cloneFeatured(t *testing.T, l FeaturedList) FeaturedList {
 	return out
 }
 
+// vouched is l with mcporigin's urlUnchanged evidence on every remote, as a current feed
+// publishes it for URLs redaction left alone. The recording predates the field.
+func vouched(t *testing.T, l FeaturedList) FeaturedList {
+	t.Helper()
+	l = cloneFeatured(t, l)
+	for i := range l.Remotes {
+		l.Remotes[i].URLUnchanged = true
+	}
+	return l
+}
+
 func TestFeaturedFromRecorded(t *testing.T) {
 	l := recordedFeatured(t)
 	if len(l.Remotes) != 8 || l.ProminenceList != "648YX" || l.GeneratedAt.Location() != time.UTC {
@@ -60,7 +71,7 @@ func TestFeaturedFromRecorded(t *testing.T) {
 }
 
 // TestFeaturedFromTimes: times are kept as UTC whole milliseconds, the form storage keeps, so
-// a list read back digests the same.
+// a list read back digests the same; and the URL evidence is carried over.
 func TestFeaturedFromTimes(t *testing.T) {
 	zone := time.FixedZone("JST", 9*3600)
 	gen := time.Date(2026, 12, 9, 5, 56, 12, 123456789, zone)
@@ -69,13 +80,16 @@ func TestFeaturedFromTimes(t *testing.T) {
 		Info:       OriginInfo{GeneratedAt: gen},
 		Prominence: Prominence{List: "L"},
 		Servers: []ShortlistServer{{Name: "n", Version: "1", Remotes: []ShortlistRemote{
-			{Verdict: Verdict{URL: "https://n.example/mcp", Tier: TierFirstParty, ReadAt: &read}}}}},
+			{Verdict: Verdict{URL: "https://n.example/mcp", URLUnchanged: true, Tier: TierFirstParty, ReadAt: &read}}}}},
 	})
 	if l.GeneratedAt != gen.UTC().Truncate(time.Millisecond) || l.GeneratedAt.Location() != time.UTC {
 		t.Fatalf("generatedAt %v", l.GeneratedAt)
 	}
 	if r := l.Remotes[0].ReadAt; *r != read.UTC().Truncate(time.Millisecond) || r.Location() != time.UTC {
 		t.Fatalf("readAt %v", r)
+	}
+	if !l.Remotes[0].URLUnchanged {
+		t.Fatal("FeaturedFrom dropped urlUnchanged")
 	}
 	if read.Nanosecond() != 987654321 {
 		t.Fatal("FeaturedFrom changed the shortlist's own time")
@@ -105,7 +119,7 @@ func TestFeaturedDigest(t *testing.T) {
 }
 
 func TestFeaturedChangeSetNone(t *testing.T) {
-	l := recordedFeatured(t)
+	l := vouched(t, recordedFeatured(t))
 	if c := FeaturedChangeSet(l, cloneFeatured(t, l)); !c.Empty() {
 		t.Fatalf("same list: %+v", c)
 	}
@@ -114,10 +128,22 @@ func TestFeaturedChangeSetNone(t *testing.T) {
 	if len(c.Added) != len(l.Remotes) || len(c.Removed) != 0 || len(c.Changed) != 0 || c.Added[0].Key() != l.Remotes[0].Key() {
 		t.Fatalf("first list: %+v", c)
 	}
+	// Without the evidence (a feed older than urlUnchanged), an equal published URL is not
+	// proven equal: every remote may have changed, and nothing else is reported.
+	old := recordedFeatured(t)
+	c = FeaturedChangeSet(old, cloneFeatured(t, old))
+	if len(c.Changed) != len(old.Remotes) || len(c.Added)+len(c.Removed) != 0 {
+		t.Fatalf("no evidence: %+v", c)
+	}
+	for _, ch := range c.Changed {
+		if !ch.URLMayHaveChanged || ch.URL || ch.Version || ch.Tier || ch.RelativeTo || ch.IssuerHost || ch.Position {
+			t.Fatalf("no evidence: %+v", ch)
+		}
+	}
 }
 
 func TestFeaturedChangeSet(t *testing.T) {
-	base := recordedFeatured(t)
+	base := vouched(t, recordedFeatured(t))
 	type want struct {
 		added, removed []FeaturedKey
 		changed        map[FeaturedKey]FeaturedChange // flags only; Before and After are not compared
@@ -147,7 +173,7 @@ func TestFeaturedChangeSet(t *testing.T) {
 			p.Remotes[0].ReadAt = &t
 		}, want{}},
 		{"added at the top moves nothing below", func(p *FeaturedList) {
-			p.Remotes = append([]FeaturedRemote{{Name: "new/one", Version: "1", URL: "https://new.example/mcp", Tier: TierFirstParty}}, p.Remotes...)
+			p.Remotes = append([]FeaturedRemote{{Name: "new/one", Version: "1", URL: "https://new.example/mcp", URLUnchanged: true, Tier: TierFirstParty}}, p.Remotes...)
 		}, want{added: []FeaturedKey{{"new/one", 0}}}},
 		{"removed at the top moves nothing below", func(p *FeaturedList) { p.Remotes = p.Remotes[1:] },
 			want{removed: []FeaturedKey{k(0)}}},
@@ -188,76 +214,158 @@ func TestFeaturedChangeSet(t *testing.T) {
 	}
 }
 
-// TestFeaturedChangeSetRedactedURL: across two versions, an equal published URL with a redacted
-// part may stand for two different URLs, so it is "may have changed", never no change (ADR 0150
-// decision 4).
-func TestFeaturedChangeSetRedactedURL(t *testing.T) {
-	for _, tc := range []struct {
-		url string
-		may bool
-	}{
-		{"https://mcp.example/mcp", false},
-		{"https://mcp.example/mcp?x=1&y=2", false},
-		{"…", true},
-		{"https://mcp.example/…/mcp", true},
-		{"https://mcp.example/t/…", true},
-		{"https://mcp.example/mcp?key=…", true},
-		{"https://mcp.example/mcp?…", true},
-		{"https://mcp.example/mcp?a=1&…=x", true},
-		// An escaped marker is a real segment (mcporigin SPEC, Redaction).
-		{"https://mcp.example/%E2%80%A6/mcp", false},
-		// A marker inside a segment is part of a name, not a replaced segment.
-		{"https://mcp.example/a…b/mcp", false},
-	} {
-		held := FeaturedList{Remotes: []FeaturedRemote{{Name: "n", Version: "1", URL: tc.url, Tier: TierFirstParty}}}
-		pub := FeaturedList{Remotes: []FeaturedRemote{{Name: "n", Version: "2", URL: tc.url, Tier: TierFirstParty}}}
-		c := FeaturedChangeSet(held, pub)
-		if len(c.Changed) != 1 || c.Changed[0].URL || c.Changed[0].URLMayHaveChanged != tc.may {
-			t.Errorf("%s: %+v, may have changed %v", tc.url, c, tc.may)
-		}
-		// The same version is the same URL: a Registry version is immutable.
-		if c := FeaturedChangeSet(held, held); !c.Empty() {
-			t.Errorf("%s, same version: %+v", tc.url, c)
-		}
+// TestFeaturedChangeSetURLEvidence: equal published URLs are the same URL only when mcporigin
+// vouches for both (urlUnchanged). Otherwise they are "may have changed", never no change (ADR
+// 0150 decision 4), within one version too.
+func TestFeaturedChangeSetURLEvidence(t *testing.T) {
+	one := func(url, version string, unchanged bool) FeaturedList {
+		return FeaturedList{Remotes: []FeaturedRemote{{Name: "n", Version: version, URL: url, URLUnchanged: unchanged, Tier: TierFirstParty}}}
 	}
-	// Two different published forms are a URL change, redacted or not, with both shown.
-	held := FeaturedList{Remotes: []FeaturedRemote{{Name: "n", URL: "https://mcp.example/…/a"}}}
-	pub := FeaturedList{Remotes: []FeaturedRemote{{Name: "n", URL: "https://mcp.example/…/b"}}}
-	c := FeaturedChangeSet(held, pub)
-	if len(c.Changed) != 1 || !c.Changed[0].URL || c.Changed[0].Before.URL != held.Remotes[0].URL || c.Changed[0].After.URL != pub.Remotes[0].URL {
-		t.Fatalf("%+v", c)
+	for _, tc := range []struct {
+		name      string
+		held, pub FeaturedList
+		url, may  bool
+	}{
+		{"vouched on both sides", one("https://mcp.example/mcp", "1", true), one("https://mcp.example/mcp", "2", true), false, false},
+		// The Registry's administrators can edit a version in place: ?tenant=a becomes ?tenant=b
+		// and both publish as ?tenant=…, same version, same index.
+		{"edited in place, query value redacted", one("https://mcp.example/mcp?tenant=…", "1", false), one("https://mcp.example/mcp?tenant=…", "1", false), false, true},
+		// Userinfo and a fragment are dropped without a marker: the published form looks
+		// verbatim but is not vouched for.
+		{"redaction without a marker", one("https://mcp.example/mcp", "1", false), one("https://mcp.example/mcp", "2", false), false, true},
+		{"vouched on one side only", one("https://mcp.example/mcp", "1", true), one("https://mcp.example/mcp", "1", false), false, true},
+		{"marker in the path", one("https://mcp.example/…/mcp", "1", false), one("https://mcp.example/…/mcp", "1", false), false, true},
+		{"different published forms", one("https://mcp.example/…/a", "1", false), one("https://mcp.example/…/b", "1", false), true, false},
+		{"different and vouched", one("https://mcp.example/a", "1", true), one("https://mcp.example/b", "1", true), true, false},
+	} {
+		c := FeaturedChangeSet(tc.held, tc.pub)
+		if !tc.url && !tc.may {
+			if len(c.Changed) == 1 && (c.Changed[0].URL || c.Changed[0].URLMayHaveChanged) {
+				t.Errorf("%s: %+v", tc.name, c)
+			}
+			continue
+		}
+		if len(c.Changed) != 1 || c.Changed[0].URL != tc.url || c.Changed[0].URLMayHaveChanged != tc.may {
+			t.Errorf("%s: %+v, want url %v may %v", tc.name, c, tc.url, tc.may)
+			continue
+		}
+		if tc.url && (c.Changed[0].Before.URL != tc.held.Remotes[0].URL || c.Changed[0].After.URL != tc.pub.Remotes[0].URL) {
+			t.Errorf("%s: old and new URL not both shown: %+v", tc.name, c.Changed[0])
+		}
 	}
 }
 
-func TestVerdictWarningBy(t *testing.T) {
-	parse := func(js string) (Verdict, error) {
-		var v Verdict
-		if err := json.Unmarshal([]byte(js), &v); err != nil {
-			return v, err
-		}
-		return v, validVerdict(v)
+func parseVerdict(js string) (Verdict, error) {
+	var v Verdict
+	if err := json.Unmarshal([]byte(js), &v); err != nil {
+		return v, err
 	}
-	v, err := parse(`{"index":0,"url":"https://x.example/mcp","tier":"warning","warningBy":"lookalike","auth":{"kind":"none"}}`)
+	return v, validVerdict(v)
+}
+
+func TestVerdictWarningBy(t *testing.T) {
+	v, err := parseVerdict(`{"index":0,"url":"https://x.example/mcp","tier":"warning","warningBy":"lookalike","auth":{"kind":"none"}}`)
 	if err != nil || v.WarningBy != "lookalike" {
 		t.Fatalf("warning: %+v %v", v, err)
 	}
 	// A code SPEC does not list yet is kept: no closed list.
-	if v, err := parse(`{"index":0,"url":"u","tier":"warning","warningBy":"some-new-reason-2","auth":{"kind":"none"}}`); err != nil || v.WarningBy != "some-new-reason-2" {
+	if v, err := parseVerdict(`{"index":0,"url":"u","tier":"warning","warningBy":"some-new-reason-2","auth":{"kind":"none"}}`); err != nil || v.WarningBy != "some-new-reason-2" {
 		t.Fatalf("new code: %+v %v", v, err)
 	}
 	// Absent on a warning published before spec 0.23-draft: still valid.
-	if _, err := parse(`{"index":0,"url":"u","tier":"warning","auth":{"kind":"none"}}`); err != nil {
+	if _, err := parseVerdict(`{"index":0,"url":"u","tier":"warning","auth":{"kind":"none"}}`); err != nil {
 		t.Fatal(err)
 	}
-	// Not of a code's shape: dropped, not shown, and not malformed.
-	for _, bad := range []string{`"<b>x</b>"`, `"Lookalike"`, `"a b"`, `"` + strings.Repeat("a", 65) + `"`} {
-		v, err := parse(`{"index":0,"url":"u","tier":"warning","warningBy":` + bad + `,"auth":{"kind":"none"}}`)
+	// On a warning, a value not of a code's shape is dropped, not shown, and not malformed.
+	for _, bad := range []string{`""`, `null`, `5`, `"<b>x</b>"`, `"Lookalike"`, `"a b"`, `"` + strings.Repeat("a", 65) + `"`} {
+		v, err := parseVerdict(`{"index":0,"url":"u","tier":"warning","warningBy":` + bad + `,"auth":{"kind":"none"}}`)
 		if err != nil || v.WarningBy != "" {
-			t.Errorf("%s: %+v %v", bad, v, err)
+			t.Errorf("warning with %s: %+v %v", bad, v, err)
 		}
 	}
-	// On another tier SPEC's schema refuses it.
-	if _, err := parse(`{"index":0,"url":"u","tier":"third-party","warningBy":"issuer","auth":{"kind":"none"}}`); !errors.Is(err, ErrMalformed) {
-		t.Fatalf("warningBy on third-party: %v", err)
+	// On another tier SPEC's schema refuses the property, whatever it holds.
+	for _, tier := range []string{`"third-party"`, `"first-party","relativeTo":{"domain":"x.example"}`, `"unconfirmed","unconfirmedBy":"not-read"`} {
+		for _, val := range []string{`"issuer"`, `""`, `null`, `"<b>x</b>"`} {
+			_, err := parseVerdict(`{"index":0,"url":"u","tier":` + tier + `,"warningBy":` + val + `,"auth":{"kind":"none"}}`)
+			if !errors.Is(err, ErrMalformed) {
+				t.Errorf("warningBy %s on %s: %v", val, tier, err)
+			}
+		}
 	}
+}
+
+func TestVerdictURLUnchanged(t *testing.T) {
+	v, err := parseVerdict(`{"index":0,"url":"https://x.example/mcp","urlUnchanged":true,"tier":"third-party","auth":{"kind":"none"}}`)
+	if err != nil || !v.URLUnchanged {
+		t.Fatalf("true: %+v %v", v, err)
+	}
+	if v, err := parseVerdict(`{"index":0,"url":"https://x.example/mcp","tier":"third-party","auth":{"kind":"none"}}`); err != nil || v.URLUnchanged {
+		t.Fatalf("absent: %+v %v", v, err)
+	}
+	// The schema's urlUnchanged is the constant true: anything else is malformed.
+	for _, val := range []string{`false`, `null`, `"true"`, `1`} {
+		if _, err := parseVerdict(`{"index":0,"url":"https://x.example/mcp","urlUnchanged":` + val + `,"tier":"third-party","auth":{"kind":"none"}}`); !errors.Is(err, ErrMalformed) {
+			t.Errorf("urlUnchanged %s: %v", val, err)
+		}
+	}
+}
+
+// TestVerdictRedactedURL: a URL not in mcporigin's published form ($defs/redactedUrl) makes the
+// remote malformed, and the error never repeats it.
+func TestVerdictRedactedURL(t *testing.T) {
+	for _, ok := range []string{
+		"https://mcp.example/mcp",
+		"https://mcp.example/mcp?token=…",
+		"https://mcp.example/mcp?token=…&x=…",
+		"https://mcp.example/mcp?…",
+		"https://mcp.example/api/apps/…/functions/mcp",
+		"https://mcp.example:8443/v2/mcp/",
+		"…",
+	} {
+		if _, err := parseVerdict(`{"index":0,"url":` + jsonString(t, ok) + `,"tier":"third-party","auth":{"kind":"none"}}`); err != nil {
+			t.Errorf("%s: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{
+		"https://mcp.example/mcp?token=plaintext-secret",
+		"https://mcp.example/mcp?token=…&x=plaintext-secret",
+		"https://user:plaintext-secret@mcp.example/mcp",
+		"https://mcp.example/mcp#plaintext-secret",
+		`https://mcp.example\plaintext-secret`,
+		"https://mcp.example/mcp?plaintext-secret",
+	} {
+		_, err := parseVerdict(`{"index":0,"url":` + jsonString(t, bad) + `,"tier":"third-party","auth":{"kind":"none"}}`)
+		if !errors.Is(err, ErrMalformed) {
+			t.Errorf("%s: %v", bad, err)
+		} else if strings.Contains(err.Error(), "plaintext-secret") {
+			t.Errorf("%s: the error repeats the URL: %v", bad, err)
+		}
+	}
+}
+
+// TestShortlistUnredactedURLNeverReachesTheList: one remote with a URL not in published form
+// makes the whole shortlist malformed, so nothing of it can be stored.
+func TestShortlistUnredactedURLNeverReachesTheList(t *testing.T) {
+	body := mutateJSON(t, readTestdata(t, "mcporigin/shortlist.json"), func(m map[string]any) {
+		srv := m["servers"].([]any)[1].(map[string]any)
+		srv["remotes"].([]any)[0].(map[string]any)["url"] = "https://mcp.example/mcp?token=plaintext-secret"
+	})
+	fs := newFakeServer(t)
+	fs.json("/v0/shortlist.json", body)
+	s, err := testOrigin(t, fs).Shortlist(context.Background())
+	if !errors.Is(err, ErrMalformed) || s.Servers != nil {
+		t.Fatalf("shortlist with an unredacted URL: %d servers, %v", len(s.Servers), err)
+	}
+	if strings.Contains(err.Error(), "plaintext-secret") {
+		t.Fatalf("the error repeats the URL: %v", err)
+	}
+}
+
+func jsonString(t *testing.T, s string) string {
+	t.Helper()
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }

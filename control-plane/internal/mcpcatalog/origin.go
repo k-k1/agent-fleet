@@ -69,7 +69,11 @@ type Verdict struct {
 	// code shown as text, never checked against a closed list, since SPEC may add values within
 	// schemaVersion 3. Absent on other tiers, and on a warning published before spec 0.23-draft.
 	WarningBy string `json:"warningBy,omitempty"`
-	Auth      Auth   `json:"auth"`
+	// URLUnchanged is mcporigin's evidence that URL, as published, equals the Registry's URL
+	// before redaction. Absent in feeds older than the field, and whenever redaction changed the
+	// URL, which it may do without leaving a marker (userinfo, a fragment).
+	URLUnchanged bool `json:"urlUnchanged,omitempty"`
+	Auth         Auth `json:"auth"`
 	// ReadAt is when the remote was read; nil when it has not been.
 	ReadAt *time.Time `json:"readAt,omitempty"`
 	// Facts are the values the tier was computed from (mcporigin SPEC, A remote). The Console
@@ -124,11 +128,17 @@ func (f Fact) Failed() bool { return f.Result == FactFail }
 
 // UnmarshalJSON requires index and url. A missing index would decode as 0 and join the
 // verdict to the Registry's first remote, which may be another one.
+//
+// warningBy and urlUnchanged are judged by their presence, as SPEC's schema judges them, not by
+// their decoded value: warningBy is refused on any other tier than warning, whatever it holds
+// (an empty string or null included), and urlUnchanged is true or absent.
 func (v *Verdict) UnmarshalJSON(b []byte) error {
 	type plain Verdict
 	var w struct {
 		plain
-		Index *int `json:"index"`
+		Index        *int            `json:"index"`
+		WarningBy    json.RawMessage `json:"warningBy"`
+		URLUnchanged json.RawMessage `json:"urlUnchanged"`
 	}
 	if err := json.Unmarshal(b, &w); err != nil {
 		return err
@@ -141,13 +151,32 @@ func (v *Verdict) UnmarshalJSON(b []byte) error {
 	}
 	*v = Verdict(w.plain)
 	v.Index = *w.Index
-	// A code is shown as text: one that is not of the shape SPEC's codes have is dropped rather
-	// than shown, and does not make the publication malformed.
-	if !warningCodeRe.MatchString(v.WarningBy) {
-		v.WarningBy = ""
+	v.WarningBy, v.URLUnchanged = "", false
+	if w.WarningBy != nil {
+		if v.Tier != TierWarning {
+			return fmt.Errorf("%w: remote %d: warningBy on a %s remote", ErrMalformed, v.Index, v.Tier)
+		}
+		// A code is shown as text: one that is not a string of the shape SPEC's codes have is
+		// dropped rather than shown, and does not make the publication malformed.
+		var code string
+		if json.Unmarshal(w.WarningBy, &code) == nil && warningCodeRe.MatchString(code) {
+			v.WarningBy = code
+		}
+	}
+	if w.URLUnchanged != nil {
+		if string(w.URLUnchanged) != "true" {
+			return fmt.Errorf("%w: remote %d: urlUnchanged is not true", ErrMalformed, v.Index)
+		}
+		v.URLUnchanged = true
 	}
 	return nil
 }
+
+// redactedURLRe is $defs/redactedUrl of mcporigin's feed schema: no userinfo, no fragment, no
+// backslash, and every query value "…" (an item without "=" is "…" whole). The marker alone
+// matches too. mcporigin's judgement of opaque path segments is not repeated here: a segment
+// that may be a credential cannot be told from a name by its shape alone.
+var redactedURLRe = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9+.-]*://[^/?#@\\]*(/[^?#\\]*)?|//[^/?#@\\]*(/[^?#\\]*)?|[^:/?#@\\]*(/([^/?#\\][^?#\\]*)?)?)(\?([^=&#\\]*=)?…(&([^=&#\\]*=)?…)*)?$`)
 
 // warningCodeRe is the shape of a warningBy code: SPEC's are lower-case words joined by "-".
 var warningCodeRe = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
@@ -242,6 +271,11 @@ func validInfo(w wireInfo) (OriginInfo, error) {
 func validVerdict(v Verdict) error {
 	if v.Index < 0 {
 		return fmt.Errorf("%w: negative remote index", ErrMalformed)
+	}
+	// The URL is shown and stored as mcporigin publishes it, so it must be in the published
+	// form. The reason never repeats the URL: one that fails may hold a credential.
+	if !redactedURLRe.MatchString(v.URL) {
+		return fmt.Errorf("%w: remote %d: url is not in mcporigin's redacted form", ErrMalformed, v.Index)
 	}
 	switch v.Tier {
 	case TierWarning, TierThirdParty, TierFirstParty, TierUnconfirmed:

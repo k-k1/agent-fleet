@@ -15,6 +15,8 @@ var (
 	ErrShortlistUnavailable = errors.New("mcpcatalog: shortlist unavailable")
 	// ErrShortlistNotNewer is a publication no newer than the list the tenant holds.
 	ErrShortlistNotNewer = errors.New("mcpcatalog: shortlist is not newer than the one held")
+	// ErrShortlistFuture is a publication dated too far ahead of this clock (MaxShortlistSkew).
+	ErrShortlistFuture = errors.New("mcpcatalog: shortlist is dated in the future")
 )
 
 // Shortlist is /v0/shortlist.json, validated.
@@ -112,9 +114,18 @@ func (c *OriginClient) Shortlist(ctx context.Context) (Shortlist, error) {
 	return Shortlist{Info: info, Prominence: *w.Prominence, Servers: w.Servers}, nil
 }
 
+// MaxShortlistSkew is how far past the Control Plane's clock a publication's generatedAt may be.
+// A copy only ever moves to a newer publication, so one dated far ahead would refuse every real
+// publication after it until that date.
+const MaxShortlistSkew = time.Hour
+
 // CheckNewer rejects a publication that is not newer than held, the generatedAt of the
-// list the tenant holds (zero when it holds none).
-func (s Shortlist) CheckNewer(held time.Time) error {
+// list the tenant holds (zero when it holds none), or that is dated more than
+// MaxShortlistSkew after now. It runs before a publication is stored anywhere.
+func (s Shortlist) CheckNewer(held, now time.Time) error {
+	if s.Info.GeneratedAt.After(now.Add(MaxShortlistSkew)) {
+		return fmt.Errorf("%w: %s is ahead of this clock (%s)", ErrShortlistFuture, s.Info.GeneratedAt.Format(time.RFC3339), now.Format(time.RFC3339))
+	}
 	if !held.IsZero() && !s.Info.GeneratedAt.After(held) {
 		return fmt.Errorf("%w: %s, held %s", ErrShortlistNotNewer, s.Info.GeneratedAt.Format(time.RFC3339), held.Format(time.RFC3339))
 	}

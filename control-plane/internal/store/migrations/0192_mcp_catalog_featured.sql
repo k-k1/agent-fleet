@@ -1,17 +1,20 @@
 -- The tenant's featured list of the MCP catalog (ADR 0150 decision 4, #6081).
 --
 -- mcp_shortlist_fetch is the deployment's one copy of mcporigin's shortlist: a single row
--- (id = 'mcporigin') holding the last publication that passed validation, as the featured list
--- it offers (body, JSON of mcpcatalog.FeaturedList, with its digest and generated_at), and the
--- outcome of the last attempt. A failed or unavailable fetch records last_error and keeps the
--- body: it is never an empty list. Every tenant reviews and applies from this copy.
+-- (id = 'mcporigin') holding the newest publication that passed validation, as the featured
+-- list it offers (body, JSON of mcpcatalog.FeaturedList, with its digest and generated_at), and
+-- the outcome of the latest attempt by its start (attempt_at, last_error). The copy is ordered by
+-- generated_at and the outcome by attempt_at, each on its own. A failed or unavailable fetch
+-- records last_error and keeps the body: it is never an empty list. Every tenant reviews and
+-- applies from this copy.
 --
 -- tenant_mcp_featured is one tenant's applied list: the digest and generated_at of what it
 -- applied ('' and 0 while it holds none), when and by whom ('auto' for the automatic apply),
 -- whether later publications apply automatically (off by default, the first list being always an
 -- admin's), and the last automatic apply's failure. tenant_mcp_featured_remote holds the
 -- applied list's remotes in order, with mcporigin's evidence for the badge and the change set.
--- url is mcporigin's redacted form: no unredacted URL is stored. relative_to and listed_by
+-- url is mcporigin's redacted form: no unredacted URL is stored. url_unchanged is mcporigin's
+-- evidence (urlUnchanged) that the form is the Registry's URL as listed. relative_to and listed_by
 -- are JSON ('' when absent), and read_at is 0 when mcporigin had not read the remote.
 --
 -- Times are Unix milliseconds. Forward compatible: new tables nothing else reads.
@@ -44,6 +47,7 @@ CREATE TABLE tenant_mcp_featured_remote (
 	title          TEXT    NOT NULL DEFAULT '',
 	remote_index   INTEGER NOT NULL,
 	url            TEXT    NOT NULL,
+	url_unchanged  INTEGER NOT NULL DEFAULT 0,
 	tier           TEXT    NOT NULL,
 	relative_to    TEXT    NOT NULL DEFAULT '',
 	unconfirmed_by TEXT    NOT NULL DEFAULT '',

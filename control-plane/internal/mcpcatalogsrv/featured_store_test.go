@@ -19,13 +19,18 @@ func featuredSample() mcpcatalog.FeaturedList {
 		ProminenceList: "648YX",
 		Remotes: []mcpcatalog.FeaturedRemote{
 			{Name: "com.atlassian/atlassian-mcp-server", Version: "2.0.0", Title: "Atlassian", RemoteIndex: 0,
-				URL: "https://mcp.atlassian.com/v2/mcp", Tier: mcpcatalog.TierFirstParty,
+				URL: "https://mcp.atlassian.com/v2/mcp", URLUnchanged: true, Tier: mcpcatalog.TierFirstParty,
 				RelativeTo: &mcpcatalog.RelativeTo{Organisation: "atlassian", Name: "Atlassian"},
 				IssuerHost: "auth.atlassian.com", ReadAt: &read, ListedBy: mcpcatalog.ListedBy{Organisation: "atlassian"}},
 			{Name: "com.example/mcp", Version: "1.0.0", RemoteIndex: 2,
 				URL: "https://mcp.example.com/t/…?key=…", Tier: mcpcatalog.TierFirstParty,
 				RelativeTo: &mcpcatalog.RelativeTo{Domain: "example.com", RegistrableDomain: "example.com"},
 				ListedBy:   mcpcatalog.ListedBy{Prominence: &mcpcatalog.ProminenceListing{Source: "tranco", Domain: "example.com", Top: 10000}}},
+			// Not tiers a shortlist lists, but every column must read back as written.
+			{Name: "com.example/warn", Version: "3", RemoteIndex: 0, URL: "https://warn.example/mcp",
+				Tier: mcpcatalog.TierWarning, WarningBy: "lookalike", ListedBy: mcpcatalog.ListedBy{Organisation: "x"}},
+			{Name: "com.example/unconfirmed", Version: "4", RemoteIndex: 1, URL: "https://u.example/mcp",
+				Tier: mcpcatalog.TierUnconfirmed, UnconfirmedBy: "not-read", ListedBy: mcpcatalog.ListedBy{Organisation: "y"}},
 		},
 	}
 }
@@ -44,7 +49,7 @@ func TestFeaturedStoreRoundTrip(t *testing.T) {
 	head := featuredHead(l, "admin1", now)
 	audit := store.AuditLog{ID: store.NewID(), TenantID: cp.tenant.ID, ActorKind: "user", ActorID: "admin1",
 		Action: "mcp.featured.apply", Target: cp.tenant.Slug, At: store.NowTS()}
-	if err := cp.st.ApplyTenantMCPFeatured(ctx, cp.tenant.ID, "", head, rows, audit); err != nil {
+	if err := cp.st.ApplyTenantMCPFeatured(ctx, cp.tenant.ID, "", false, head, rows, audit); err != nil {
 		t.Fatal(err)
 	}
 	h, got, err := cp.st.GetTenantMCPFeatured(ctx, cp.tenant.ID)
@@ -57,9 +62,6 @@ func TestFeaturedStoreRoundTrip(t *testing.T) {
 	}
 	if !reflect.DeepEqual(back, l) || back.Digest() != l.Digest() || h.AppliedAt != now.UnixMilli() || h.AppliedBy != "admin1" {
 		t.Fatalf("read back:\n%+v\nwant\n%+v", back, l)
-	}
-	if c := mcpcatalog.FeaturedChangeSet(back, l); !c.Empty() {
-		t.Fatalf("round trip shows changes: %+v", c)
 	}
 
 	// Rows that do not read back as applied are an error, never a list to approve against.

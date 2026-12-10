@@ -140,16 +140,27 @@ func TestShortlistEmptyKeepsHeldList(t *testing.T) {
 
 func TestShortlistCheckNewer(t *testing.T) {
 	at := time.Date(2026, 12, 8, 20, 56, 12, 0, time.UTC)
+	now := at.Add(10 * time.Minute)
 	s := Shortlist{Info: OriginInfo{GeneratedAt: at}}
-	if err := s.CheckNewer(time.Time{}); err != nil {
+	if err := s.CheckNewer(time.Time{}, now); err != nil {
 		t.Errorf("first list: %v", err)
 	}
-	if err := s.CheckNewer(at.Add(-time.Hour)); err != nil {
+	if err := s.CheckNewer(at.Add(-time.Hour), now); err != nil {
 		t.Errorf("newer: %v", err)
 	}
 	for _, held := range []time.Time{at, at.Add(time.Second)} {
-		if err := s.CheckNewer(held); !errors.Is(err, ErrShortlistNotNewer) {
+		if err := s.CheckNewer(held, now); !errors.Is(err, ErrShortlistNotNewer) {
 			t.Errorf("held %v: %v", held, err)
+		}
+	}
+	// A clock a little behind mcporigin's is tolerated; a publication dated far ahead is
+	// refused, first list included, since the copy would then refuse every real one after it.
+	if err := s.CheckNewer(time.Time{}, at.Add(-MaxShortlistSkew)); err != nil {
+		t.Errorf("within the skew: %v", err)
+	}
+	for _, held := range []time.Time{{}, at.Add(-time.Hour)} {
+		if err := s.CheckNewer(held, at.Add(-MaxShortlistSkew-time.Second)); !errors.Is(err, ErrShortlistFuture) {
+			t.Errorf("future, held %v: %v", held, err)
 		}
 	}
 }

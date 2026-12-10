@@ -13,7 +13,8 @@ import (
 // list read back is the list written: same remotes, same order, same Digest, which the
 // approval of a change set names.
 
-// featuredHead is the head of applying l, by appliedBy ("auto" or an identity) at now.
+// featuredHead is the head of applying l, by appliedBy (store.MCPFeaturedAuto or an identity)
+// at now.
 func featuredHead(l mcpcatalog.FeaturedList, appliedBy string, now time.Time) store.MCPFeaturedHead {
 	return store.MCPFeaturedHead{
 		Digest:         l.Digest(),
@@ -31,7 +32,7 @@ func featuredRows(l mcpcatalog.FeaturedList) ([]store.MCPFeaturedRemoteRow, erro
 	for i, r := range l.Remotes {
 		row := store.MCPFeaturedRemoteRow{
 			Position: i, Name: r.Name, Version: r.Version, Title: r.Title, RemoteIndex: r.RemoteIndex,
-			URL: r.URL, Tier: string(r.Tier), UnconfirmedBy: r.UnconfirmedBy, WarningBy: r.WarningBy,
+			URL: r.URL, URLUnchanged: r.URLUnchanged, Tier: string(r.Tier), UnconfirmedBy: r.UnconfirmedBy, WarningBy: r.WarningBy,
 			IssuerHost: r.IssuerHost,
 		}
 		if r.RelativeTo != nil {
@@ -70,7 +71,7 @@ func featuredFromStore(h store.MCPFeaturedHead, rows []store.MCPFeaturedRemoteRo
 	for _, row := range rows {
 		r := mcpcatalog.FeaturedRemote{
 			Name: row.Name, Version: row.Version, Title: row.Title, RemoteIndex: row.RemoteIndex,
-			URL: row.URL, Tier: mcpcatalog.Tier(row.Tier), UnconfirmedBy: row.UnconfirmedBy, WarningBy: row.WarningBy,
+			URL: row.URL, URLUnchanged: row.URLUnchanged, Tier: mcpcatalog.Tier(row.Tier), UnconfirmedBy: row.UnconfirmedBy, WarningBy: row.WarningBy,
 			IssuerHost: row.IssuerHost,
 		}
 		if row.RelativeTo != "" {

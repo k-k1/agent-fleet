@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"strings"
 	"time"
 )
 
@@ -21,12 +20,17 @@ type FeaturedList struct {
 
 // FeaturedRemote is one listed remote. Name and RemoteIndex identify it across publications.
 type FeaturedRemote struct {
-	Name        string `json:"name"`
+	Name string `json:"name"`
+	// Version is the Registry version listed. It names the entry to read; it does not fix the
+	// entry's content, which the Registry's administrators can edit in place, so whatever is
+	// shown from it is read again, never assumed from an earlier read of the same version.
 	Version     string `json:"version"`
 	Title       string `json:"title,omitempty"`
 	RemoteIndex int    `json:"remoteIndex"`
-	// URL is as mcporigin publishes it: redacted.
+	// URL is as mcporigin publishes it: redacted. URLUnchanged is mcporigin's evidence that it
+	// is also the Registry's URL as listed; without it, URL may stand for another URL.
 	URL           string      `json:"url"`
+	URLUnchanged  bool        `json:"urlUnchanged,omitempty"`
 	Tier          Tier        `json:"tier"`
 	RelativeTo    *RelativeTo `json:"relativeTo,omitempty"`
 	UnconfirmedBy string      `json:"unconfirmedBy,omitempty"`
@@ -53,7 +57,7 @@ func FeaturedFrom(s Shortlist) FeaturedList {
 			host, _ := issuerHost(r.Auth.Issuer)
 			fr := FeaturedRemote{
 				Name: srv.Name, Version: srv.Version, Title: srv.Title, RemoteIndex: r.Index,
-				URL: r.URL, Tier: r.Tier, UnconfirmedBy: r.UnconfirmedBy, WarningBy: r.WarningBy,
+				URL: r.URL, URLUnchanged: r.URLUnchanged, Tier: r.Tier, UnconfirmedBy: r.UnconfirmedBy, WarningBy: r.WarningBy,
 				IssuerHost: host, ListedBy: r.ListedBy,
 			}
 			if r.RelativeTo != nil {
@@ -109,8 +113,9 @@ func (c FeaturedChanges) Empty() bool {
 }
 
 // FeaturedChange is a remote in both lists, with what differs. URL means the published forms
-// differ; URLMayHaveChanged means they are equal across two versions but redaction hides part
-// of them, so equality is not proven (decision 4: never shown as no change).
+// differ; URLMayHaveChanged means they are equal but at least one side lacks mcporigin's
+// evidence that it is the unredacted URL, so equality is not proven (decision 4: never shown as
+// no change).
 type FeaturedChange struct {
 	Before FeaturedRemote `json:"before"`
 	After  FeaturedRemote `json:"after"`
@@ -163,12 +168,14 @@ func FeaturedChangeSet(held, pub FeaturedList) FeaturedChanges {
 			IssuerHost: a.IssuerHost != b.IssuerHost,
 			Position:   heldRank[a.Key()] != pubRank[a.Key()],
 		}
-		// A published Registry version is immutable, so the same version has the same URL
-		// whatever the redaction hides. Only across versions can an equal published form hide
-		// a change.
+		// Equal published forms are the same URL only when mcporigin vouches, on both sides,
+		// that the published form is the Registry's URL as listed. A version number does not
+		// fix a remote's URL: the Registry's administrators can edit a published version in
+		// place. Redaction can change a URL without leaving a marker (userinfo, a fragment),
+		// and a feed older than the evidence has none.
 		if a.URL != b.URL {
 			c.URL = true
-		} else if c.Version && redactionHides(a.URL) {
+		} else if !(a.URLUnchanged && b.URLUnchanged) {
 			c.URLMayHaveChanged = true
 		}
 		if c.Version || c.URL || c.URLMayHaveChanged || c.Tier || c.RelativeTo || c.IssuerHost || c.Position {
@@ -194,26 +201,4 @@ func sameRelativeTo(a, b *RelativeTo) bool {
 		return a == b
 	}
 	return *a == *b
-}
-
-// redactionHides reports whether mcporigin's published URL has a part replaced by the
-// redaction marker: the whole URL, a path segment, a query item, or a query value. Two equal
-// published URLs with such a part may stand for two different URLs.
-func redactionHides(published string) bool {
-	if published == redactionMarker {
-		return true
-	}
-	path, query := urlParts(published)
-	for _, seg := range path {
-		if seg == redactionMarker {
-			return true
-		}
-	}
-	for _, item := range query {
-		k, v, _ := strings.Cut(item, "=")
-		if k == redactionMarker || v == redactionMarker {
-			return true
-		}
-	}
-	return false
 }
