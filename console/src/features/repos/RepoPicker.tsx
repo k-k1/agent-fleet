@@ -1,5 +1,5 @@
 // RepoPicker — choose a repository (filterable list) and branch from a connected
-// provider (Bitbucket / GitHub / tenant-internal git). Branch list lazy-loads on
+// provider (Bitbucket / GitHub / tenant-internal git / each connected GitLab or Gitea). Branch list lazy-loads on
 // repo pick. Emits onChange({host, cloneUrl, fullName, branch}) or null. Port of
 // the old components/RepoPicker.
 import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
@@ -9,6 +9,7 @@ import { BranchList, relTime } from "./BranchList.tsx";
 import type { Branch } from "./BranchList.tsx";
 import type { ConnectionsStatus } from "../../types/session.ts";
 import { useT } from "../../lib/i18n/index.ts";
+import { forgeConns, forgeName } from "../settings/connect/ForgeCards.tsx";
 
 // Provider tabs, Bitbucket first (the default). "internal" is the tenant's
 // self-hosted git — its lists come from the CP (api/internal-git/*).
@@ -61,12 +62,22 @@ export function RepoPicker({ onChange }: RepoPickerProps) {
     api("api/connections").then(setConns).catch(() => setConns({}));
   }, []);
 
-  const connected = (h: string): boolean => !!conns?.[CONN_KEY[h] ?? h]?.connected;
+  // A connected GitLab or Gitea / Forgejo gets a tab of its own, keyed by its host[:port] — the
+  // same key the Agent's repos and branches endpoints take.
+  const forges = useMemo(() => forgeConns(conns), [conns]);
+  const tabs: [string, string][] = useMemo(
+    () => [...PROVIDERS, ...forges.map((f): [string, string] => [f.host, forgeName(f)])],
+    [forges],
+  );
+  const connected = (h: string): boolean =>
+    !!conns?.[CONN_KEY[h] ?? h]?.connected || forges.some((f) => f.host === h && f.connected);
+  const tabLabel = (h: string): string =>
+    h === "internal" ? tr("rp.internal") : (tabs.find(([k]) => k === h)?.[1] ?? h);
 
   // If Bitbucket isn't connected, fall back to the first connected provider.
   useEffect(() => {
     if (!conns || connected(host)) return;
-    const fallback = PROVIDERS.map(([h]) => h).find(connected);
+    const fallback = tabs.map(([h]) => h).find(connected);
     if (fallback) setHost(fallback);
   }, [conns]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -83,7 +94,7 @@ export function RepoPicker({ onChange }: RepoPickerProps) {
     setBranch("");
     onChange?.(null);
     const isInternal = host === "internal";
-    api(isInternal ? "api/internal-git/repos" : `api/connections/git/${host}/repos`)
+    api(isInternal ? "api/internal-git/repos" : `api/connections/git/${encodeURIComponent(host)}/repos`)
       .then((d) => {
         if (!alive) return;
         if (d && d.error) {
@@ -126,7 +137,7 @@ export function RepoPicker({ onChange }: RepoPickerProps) {
       const d = await api(
         isInternal
           ? `api/internal-git/repos/${encodeURIComponent(fn)}/branches`
-          : `api/connections/git/${host}/branches?repo=${encodeURIComponent(fn)}`,
+          : `api/connections/git/${encodeURIComponent(host)}/branches?repo=${encodeURIComponent(fn)}`,
       );
       if (d && d.error) {
         setBranchErr(d.error.message || d.error.code || tr("rp.branch_fetch_failed"));
@@ -176,7 +187,7 @@ export function RepoPicker({ onChange }: RepoPickerProps) {
   return (
     <div className="repopicker">
       <div className="provider-tabs">
-        {PROVIDERS.map(([h, label]) => (
+        {tabs.map(([h]) => (
           <button
             key={h}
             type="button"
@@ -185,7 +196,7 @@ export function RepoPicker({ onChange }: RepoPickerProps) {
             title={connected(h) ? "" : tr("rp.not_connected_git")}
             onClick={() => setHost(h)}
           >
-            {h === "internal" ? tr("rp.internal") : label}
+            {tabLabel(h)}
             {!connected(h) && <span className="prov-off"> ○</span>}
           </button>
         ))}
@@ -195,7 +206,7 @@ export function RepoPicker({ onChange }: RepoPickerProps) {
         <p className="pick-muted">
           {host === "internal"
             ? tr("rp.internal_unavailable")
-            : tr("rp.provider_not_connected", { provider: host === "github.com" ? "GitHub" : "Bitbucket" })}
+            : tr("rp.provider_not_connected", { provider: tabLabel(host) })}
         </p>
       ) : (
         <>

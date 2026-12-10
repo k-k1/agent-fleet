@@ -119,6 +119,53 @@ export const disconnectGithub = (): Promise<Response> => raw("api/connections/gi
 export const disconnectBitbucket = (): Promise<Response> =>
   raw("api/connections/git/bitbucket.org", { method: "DELETE" });
 
+// --- GitLab and Gitea / Forgejo (workspace/agent/internal/gitx/forge_conn.go) --------------
+
+export type ForgeKind = "gitlab" | "gitea";
+
+/** One entry of GET /connections `forges` (gitx.ForgeStatus). `host` is git's credential key,
+ *  host[:port]; `ca_sha256` is present only when a certificate is pinned. */
+export type ForgeConn = {
+  host: string;
+  kind: ForgeKind;
+  base_url: string;
+  connected: boolean;
+  username?: string;
+  email?: string;
+  commitName?: string;
+  commitEmail?: string;
+  ca_sha256?: string;
+};
+
+/** One certificate of the chain a forge presented. */
+export type ForgeCert = { subject: string; issuer: string; sha256: string; not_after: string; self_signed: boolean };
+
+/** The probe's answer: whether the system roots trust the server and, when they do not, the
+ *  certificate that can be pinned once the member has compared its fingerprint. */
+export type ForgeCertProbe = {
+  base_url: string;
+  host: string;
+  trusted: boolean;
+  chain: ForgeCert[];
+  anchor_pem?: string;
+  anchor_sha256?: string;
+};
+
+/** A refused probe still carries the chain it saw (`cert_unpinnable`), so the card can show it. */
+export type ForgeProbeFailure = { error: ApiError; probe?: ForgeCertProbe };
+
+export type ForgePut = { kind: ForgeKind; base_url: string; token: string; ca_pem?: string };
+export type ForgeConnectReply = { connected: boolean; host: string; kind: ForgeKind; base_url: string; username: string };
+
+export const probeForge = (kind: ForgeKind, baseURL: string): Promise<ForgeCertProbe | ForgeProbeFailure> =>
+  apiJSON("api/connections/git-forge/probe", "POST", { kind, base_url: baseURL });
+// {host} is the probe's `host`, not something the card derives: the Agent refuses a path host
+// that is not the base URL's.
+export const connectForge = (host: string, body: ForgePut): Promise<Reply<ForgeConnectReply>> =>
+  apiJSON(`api/connections/git/${encodeURIComponent(host)}`, "PUT", body);
+export const disconnectForge = (host: string): Promise<Response> =>
+  raw(`api/connections/git/${encodeURIComponent(host)}`, { method: "DELETE" });
+
 // --- Commit identity ----------------------------------------------------------------------
 
 /** The answer of the global identity endpoints (workspace/agent/internal/gitx/git_identity.go). */

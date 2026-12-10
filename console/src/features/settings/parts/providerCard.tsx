@@ -27,6 +27,9 @@ export const BADGE_SHORT: Record<string, string> = {
   aws: "aw",
   svn: "sv",
   internal: "ig",
+  gitlab: "gl",
+  gitea: "gt",
+  forge: "+",
   // Model credentials cards with no brand of their own (ADR 0138 D16).
   "provider-keys": "ky",
   "af-engine": "en",
