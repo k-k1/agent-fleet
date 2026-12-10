@@ -30,6 +30,8 @@ const (
 	notAddableVariables = "variables" // a URL template: the URL form is the way to add it
 	notAddableHeaders   = "headers"   // its declared headers were left out of the listing
 	notAddablePolicy    = "policy"    // the tenant's policy does not admit the badge
+	// mcporigin's verdict for the index is for another scheme or host (mcpcatalog.VerdictURLDiffers)
+	notAddableVerdictURL = "verdict-url"
 )
 
 // searchDeadline bounds one search request. The upstream search has its own budget and keeps
@@ -356,6 +358,8 @@ func remoteAnswer(p mcpcatalog.Policy, sv mcpcatalog.ServerView, rem mcpcatalog.
 	switch {
 	case sv.Server.Status == mcpcatalog.StatusDeleted:
 		rw.NotAddable = notAddableDeleted
+	case sv.VerdictURLDiffers(rem):
+		rw.NotAddable = notAddableVerdictURL
 	case b.Badge == mcpcatalog.BadgeWarning:
 		rw.NotAddable = notAddableWarning
 	case rw.HasVariables:

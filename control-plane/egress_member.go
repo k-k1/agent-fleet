@@ -24,6 +24,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/k-k1/agent-fleet/control-plane/internal/egressallow"
 	"net"
 	"net/http"
@@ -226,41 +227,16 @@ type egressProposed struct {
 
 // egressProposeStore is what proposeEgressEntry needs of the store.
 type egressProposeStore interface {
-	ListAllowlist(ctx context.Context, tenantID string, limit int) ([]store.AllowlistEntry, error)
-	AddAllowlist(ctx context.Context, e store.AllowlistEntry) error
-	InsertAudit(ctx context.Context, a store.AuditLog) error
+	ProposeAllowlist(ctx context.Context, e store.AllowlistEntry, maxOpen int, audit store.AuditLog) (store.AllowlistEntry, bool, error)
 }
 
 // proposeEgressEntry files a request to allow the normalised entry, for POST /api/egress/propose
 // and the MCP catalog's add alike: a proposed row at most, never an active one, deduplicated
-// against what is already active or asked for, within maxOpenEgressProposals (429
-// egress_too_many_proposals past it). The audit row is egress.propose either way.
+// against what is already active or asked for anywhere in the table, within
+// maxOpenEgressProposals (429 egress_too_many_proposals past it). The store does the check, the
+// count and the insert serialised, so concurrent requests file one row per entry and never pass
+// the cap. A filed row is audited as egress.propose in the same transaction.
 func proposeEgressEntry(ctx context.Context, st egressProposeStore, ident store.Identity, mv store.MembershipView, entry, reason string) (egressProposed, *apiError) {
-	rows, err := st.ListAllowlist(ctx, "", 1000)
-	if err != nil {
-		return egressProposed{}, internalErr(err)
-	}
-	open := 0
-	for _, e := range rows {
-		if e.State == "proposed" {
-			open++
-		}
-		if e.Entry != entry {
-			continue
-		}
-		switch e.State {
-		case "active":
-			return egressProposed{state: "active", already: true}, nil
-		case "proposed":
-			return egressProposed{state: "proposed", id: e.ID, already: true}, nil
-		}
-		// retired: a previously rejected entry may legitimately be asked for again — a new
-		// request with a new reason is the point of asking twice.
-	}
-	if open >= maxOpenEgressProposals {
-		return egressProposed{}, &apiError{http.StatusTooManyRequests, codeEgressTooMany,
-			"too many pending allowlist requests — ask an administrator to work through the queue"}
-	}
 	reason = strings.TrimSpace(reason)
 	if len(reason) > maxEgressReasonLen {
 		reason = reason[:maxEgressReasonLen]
@@ -269,14 +245,25 @@ func proposeEgressEntry(ctx context.Context, st egressProposeStore, ident store.
 		ID: store.NewID(), TenantID: "", Entry: entry, State: "proposed",
 		Reason: reason, AddedBy: ident.Email, AddedAt: store.NowTS(),
 	}
-	if err := st.AddAllowlist(ctx, e); err != nil {
-		return egressProposed{}, internalErr(err)
-	}
 	// actor_kind=user (not admin): this is a member asking, and the audit view should not
 	// read as if an administrator had changed egress policy.
-	_ = st.InsertAudit(ctx, store.AuditLog{
+	audit := store.AuditLog{
 		ID: store.NewID(), TenantID: mv.TenantID, ActorKind: "user", ActorID: ident.ID,
 		Action: "egress.propose", Target: entry, Detail: "reason=" + reason, At: store.NowTS(),
-	})
+	}
+	got, found, err := st.ProposeAllowlist(ctx, e, maxOpenEgressProposals, audit)
+	switch {
+	case errors.Is(err, store.ErrAllowlistProposalsFull):
+		return egressProposed{}, &apiError{http.StatusTooManyRequests, codeEgressTooMany,
+			"too many pending allowlist requests — ask an administrator to work through the queue"}
+	case err != nil:
+		return egressProposed{}, internalErr(err)
+	case found && got.State == "active":
+		return egressProposed{state: "active", already: true}, nil
+	case found:
+		// A retired row is not found: a previously rejected entry may legitimately be asked for
+		// again, with a new reason.
+		return egressProposed{state: "proposed", id: got.ID, already: true}, nil
+	}
 	return egressProposed{state: "proposed", id: e.ID}, nil
 }

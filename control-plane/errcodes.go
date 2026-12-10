@@ -286,4 +286,5 @@ const (
 	errCodeMCPCatalogPolicy              = "mcp_catalog_policy"
 	errCodeMCPCatalogHeadersInvalid      = "mcp_catalog_headers_invalid"
 	errCodeMCPCatalogOriginUnavailable   = "mcp_catalog_origin_unavailable"
+	errCodeMCPCatalogVerdictURL          = "mcp_catalog_verdict_url"
 )

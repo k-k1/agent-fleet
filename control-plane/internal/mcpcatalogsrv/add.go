@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
 	"net/http"
 	"sort"
@@ -32,7 +31,14 @@ const (
 	codeHeadersInvalid = "mcp_catalog_headers_invalid"
 	// codeOriginUnavailable: mcporigin could not be read for the verdict re-read.
 	codeOriginUnavailable = "mcp_catalog_origin_unavailable"
+	// codeVerdictURL: mcporigin's verdict for the remote's index is for another scheme or host
+	// than the Registry's URL (mcpcatalog.VerdictURLDiffers). Refused for every policy.
+	codeVerdictURL = "mcp_catalog_verdict_url"
 )
+
+// auditBudget bounds the audit write of an add the Agent stored, which runs after the client and
+// the membership may both be gone.
+const auditBudget = 10 * time.Second
 
 // addDeadline bounds the Registry and mcporigin reads of one add. The Agent's connection test
 // that follows has its own time.
@@ -116,23 +122,30 @@ type addWire struct {
 	Probe  json.RawMessage  `json:"probe"`
 	Badge  badgeWire        `json:"badge"`
 	Egress []EgressProposal `json:"egress"`
+	// Incomplete: the Agent stored the definition, but its answer could not be read; server,
+	// probe and egress are missing. The Console reads the definitions again.
+	Incomplete bool `json:"incomplete,omitempty"`
 }
 
 // add is POST /api/mcp-catalog/add (ADR 0150 decisions 1, 5, 6). In order, each step refusing
 // before the next runs:
 //
-//  1. the tenant's policy;
-//  2. the exact version, read fresh from the Registry: an unreadable Registry is 503, a deleted
+//  1. the exact version, read fresh from the Registry: an unreadable Registry is 503, a deleted
 //     or missing version is refused for everyone;
-//  3. the remote at that index: streamable-http, no URL template, declared headers all kept,
+//  2. the remote at that index: streamable-http, no URL template, declared headers all kept,
 //     and the member's header values matching them;
-//  4. mcporigin's entry, read fresh (unreadable: no verdict, Not judged), joined and badged as at
-//     adding (mcpcatalog.BadgeAtAdd);
-//  5. Warning refused, then the policy;
-//  6. the Agent's own add, signed, in the member's running workspace: its connection test and
-//     the comparison with the issuer mcporigin observed (a different host is refused there);
+//  3. mcporigin's entry, read fresh (unreadable: no verdict, Not judged). A verdict for that
+//     index on another scheme or host is refused for everyone; otherwise it is joined and badged
+//     as at adding (mcpcatalog.BadgeAtAdd), and Warning is refused;
+//  4. the workspace of the membership resolved at step 0, still the caller's and running
+//     (CP.AddToWorkspace);
+//  5. the tenant's policy, read now: this is the point the add is decided at. A change an admin
+//     commits during the reads above applies; one committed after this read applies to the next
+//     add, and a definition stored meanwhile stays (the policy governs adding, not what was added);
+//  6. the Agent's own add, signed: its connection test and the comparison with the issuer
+//     mcporigin observed (a different host is refused there);
 //  7. a proposed allowlist row for each host the server dials, never an approved one, and the
-//     audit row.
+//     audit row, both after a client that went away too.
 //
 // Nothing read by the search is used: the search cache is for display only.
 func (a api) add(w http.ResponseWriter, r *http.Request) {
@@ -152,26 +165,32 @@ func (a api) add(w http.ResponseWriter, r *http.Request) {
 		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "name, version, remoteIndex and defName are required"})
 		return
 	}
-	p, _, err := a.policy(r.Context(), mv.TenantID)
-	if err != nil {
-		writeAPIErr(w, internalErr(err))
-		return
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), addDeadline)
-	s, rem, aerr := a.freshRemote(ctx, in.Name, in.Version, *in.RemoteIndex)
+	s, aerr := a.readVersion(ctx, in.Name, in.Version)
+	if aerr == nil && s.Status == mcpcatalog.StatusDeleted {
+		aerr = &APIError{http.StatusConflict, codeRefused, "the MCP Registry no longer offers this version"}
+	}
+	var rem mcpcatalog.RegistryRemote
+	if aerr == nil {
+		rem, aerr = remoteAt(s, *in.RemoteIndex)
+	}
+	var headers map[string]string
+	if aerr == nil {
+		headers, aerr = headerValues(rem, in.Headers)
+	}
 	if aerr != nil {
 		cancel()
 		writeAPIErr(w, aerr)
 		return
 	}
-	headers, aerr := headerValues(rem, in.Headers)
-	if aerr != nil {
-		cancel()
-		writeAPIErr(w, aerr)
-		return
-	}
-	info, v := a.freshVerdict(ctx, s, rem)
+	info, entry := a.freshOrigin(ctx, s)
 	cancel()
+	if mcpcatalog.VerdictURLDiffers(s, rem, entry) {
+		writeAPIErr(w, &APIError{http.StatusConflict, codeVerdictURL,
+			"mcporigin judged this remote at another address than the MCP Registry gives now; try again later"})
+		return
+	}
+	v := mcpcatalog.Join(s, rem, entry)
 	b, err := mcpcatalog.BadgeAtAdd(s.Status, true, v)
 	if err != nil {
 		writeAPIErr(w, &APIError{http.StatusConflict, codeRefused, "the MCP Registry no longer offers this version"})
@@ -179,10 +198,6 @@ func (a api) add(w http.ResponseWriter, r *http.Request) {
 	}
 	if b.Badge == mcpcatalog.BadgeWarning {
 		writeAPIErr(w, &APIError{http.StatusForbidden, codeWarning, "this server is marked as a warning and cannot be added from the catalog"})
-		return
-	}
-	if !p.Admits(b.Badge) {
-		writeAPIErr(w, &APIError{http.StatusForbidden, codePolicy, "your organisation's catalog policy does not allow this server"})
 		return
 	}
 	judged := v != nil && b.Badge != mcpcatalog.BadgeNotJudged
@@ -199,31 +214,55 @@ func (a api) add(w http.ResponseWriter, r *http.Request) {
 		// different host is a Warning there (decision 5).
 		req.ObservedIssuer = v.Auth.Issuer
 	}
-	body, err := json.Marshal(req)
-	if err != nil {
-		writeAPIErr(w, internalErr(err))
-		return
+	judge := func(ctx context.Context) ([]byte, bool) {
+		p, _, err := a.policy(ctx, mv.TenantID)
+		if err != nil {
+			writeAPIErr(w, internalErr(err))
+			return nil, false
+		}
+		if !p.Admits(b.Badge) {
+			writeAPIErr(w, &APIError{http.StatusForbidden, codePolicy, "your organisation's catalog policy does not allow this server"})
+			return nil, false
+		}
+		body, err := json.Marshal(req)
+		if err != nil {
+			writeAPIErr(w, internalErr(err))
+			return nil, false
+		}
+		return body, true
 	}
-	status, resp, ok := a.cp.AddToWorkspace(w, r, body)
-	if !ok {
-		return
-	}
-	if status != http.StatusOK {
-		// The Agent's refusal is the member's answer: its code (catalog_probe_inconclusive,
-		// catalog_issuer_mismatch, …) and the connection test it carries.
+	a.cp.AddToWorkspace(w, r, ident, mv, judge, func(ctx context.Context, ans AgentAnswer) {
+		a.added(ctx, w, ident, mv, s, rem, b, v, req.Ref, judged, ans)
+	})
+}
+
+// added answers the Agent's answer to an add. A refusal is the member's answer as it came: its
+// code (catalog_probe_inconclusive, catalog_issuer_mismatch, …) and the connection test it carries.
+// A success files the egress requests and the audit row; when its body could not be read, the
+// definition is stored all the same, so the row is still written and the answer says what is
+// missing. ctx outlives the client; the audit row outlives the membership's removal too.
+func (a api) added(ctx context.Context, w http.ResponseWriter, ident store.Identity, mv store.MembershipView,
+	s mcpcatalog.RegistryServer, rem mcpcatalog.RegistryRemote, b mcpcatalog.BadgeInfo, v *mcpcatalog.Verdict,
+	ref agentRef, judged bool, ans AgentAnswer) {
+	if ans.Status < 200 || ans.Status > 299 {
+		if !ans.Complete || !json.Valid(ans.Body) {
+			writeAPIErr(w, &APIError{http.StatusBadGateway, "agent_unreachable", "the workspace's answer could not be read"})
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_, _ = w.Write(resp)
+		w.WriteHeader(ans.Status)
+		_, _ = w.Write(ans.Body)
 		return
 	}
 	var got agentAddAnswer
-	if err := json.Unmarshal(resp, &got); err != nil {
-		writeAPIErr(w, internalErr(fmt.Errorf("mcp catalog: the Agent's add answer: %w", err)))
-		return
+	complete := ans.Complete && json.Unmarshal(ans.Body, &got) == nil
+	if !complete {
+		log.Printf("mcp catalog: the add of %s was stored, but its answer could not be read (%d bytes)", s.Name, len(ans.Body))
+		got = agentAddAnswer{}
 	}
-	out := addWire{Server: got.Server, Probe: got.Probe, Badge: badgeOf(b, v), Egress: []EgressProposal{}}
+	out := addWire{Server: got.Server, Probe: got.Probe, Badge: badgeOf(b, v), Egress: []EgressProposal{}, Incomplete: !complete}
 	for _, h := range dedupHosts(got.EgressHosts) {
-		ep, err := a.cp.ProposeEgress(r.Context(), ident, mv, h, "MCP catalog: "+s.Name)
+		ep, err := a.cp.ProposeEgress(ctx, ident, mv, h, "MCP catalog: "+s.Name)
 		if err != nil {
 			log.Printf("mcp catalog: egress request for %s: %v", h, err)
 			ep = EgressProposal{Host: h, State: "error"}
@@ -232,12 +271,17 @@ func (a api) add(w http.ResponseWriter, r *http.Request) {
 	}
 	detail := "version=" + s.Version + " index=" + strconv.Itoa(rem.Index) + " badge=" + string(b.Badge) + " issuer=" + storedIssuer(got.Server)
 	if judged {
-		detail += " verdictAt=" + req.Ref.VerdictAt
+		detail += " verdictAt=" + ref.VerdictAt
 		if v.ReadAt != nil {
 			detail += " readAt=" + v.ReadAt.UTC().Format(time.RFC3339)
 		}
 	}
-	if err := a.cp.Store().InsertAudit(r.Context(), store.AuditLog{ID: store.NewID(), TenantID: mv.TenantID,
+	if !complete {
+		detail += " answer=unreadable"
+	}
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditBudget)
+	defer cancel()
+	if err := a.cp.Store().InsertAudit(actx, store.AuditLog{ID: store.NewID(), TenantID: mv.TenantID,
 		ActorKind: "user", ActorID: ident.ID, Action: "mcp.catalog.add", Target: s.Name, Detail: detail,
 		HTTPStatus: http.StatusOK, At: store.NowTS()}); err != nil {
 		log.Printf("mcp catalog: audit of the add of %s: %v", s.Name, err)
@@ -245,38 +289,42 @@ func (a api) add(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// freshRemote reads the exact version from the Registry and finds the remote at index.
-func (a api) freshRemote(ctx context.Context, name, version string, index int) (mcpcatalog.RegistryServer, mcpcatalog.RegistryRemote, *APIError) {
+// readVersion reads the exact version from the Registry: missing is refused, an unreadable
+// Registry is 503.
+func (a api) readVersion(ctx context.Context, name, version string) (mcpcatalog.RegistryServer, *APIError) {
 	s, err := a.cat.Version(ctx, name, version)
 	switch {
 	case err == nil:
+		return s, nil
 	case errors.Is(err, mcpcatalog.ErrNotFound):
-		return s, mcpcatalog.RegistryRemote{}, &APIError{http.StatusConflict, codeRefused, "the MCP Registry no longer offers this version"}
+		return s, &APIError{http.StatusConflict, codeRefused, "the MCP Registry no longer offers this version"}
 	default:
 		log.Printf("mcp catalog: registry version %s@%s: %v", name, version, err)
-		return s, mcpcatalog.RegistryRemote{}, &APIError{http.StatusServiceUnavailable, codeRegistryUnavailable, "the MCP Registry could not be read"}
+		return s, &APIError{http.StatusServiceUnavailable, codeRegistryUnavailable, "the MCP Registry could not be read"}
 	}
-	if s.Status == mcpcatalog.StatusDeleted {
-		return s, mcpcatalog.RegistryRemote{}, &APIError{http.StatusConflict, codeRefused, "the MCP Registry no longer offers this version"}
-	}
+}
+
+// remoteAt finds the remote at index. One that is there but cannot be added from the catalog is
+// returned with the refusal.
+func remoteAt(s mcpcatalog.RegistryServer, index int) (mcpcatalog.RegistryRemote, *APIError) {
 	for _, rem := range s.Remotes {
 		if rem.Index != index {
 			continue
 		}
 		switch {
 		case rem.HasVariables():
-			return s, rem, &APIError{http.StatusConflict, codeRemoteUnusable, "this remote's URL is a template; add it by its URL instead"}
+			return rem, &APIError{http.StatusConflict, codeRemoteUnusable, "this remote's URL is a template; add it by its URL instead"}
 		case !rem.HeadersFit():
-			return s, rem, &APIError{http.StatusConflict, codeRemoteUnusable, "this remote declares headers the catalog cannot ask for; add it by its URL instead"}
+			return rem, &APIError{http.StatusConflict, codeRemoteUnusable, "this remote declares headers the catalog cannot ask for; add it by its URL instead"}
 		}
-		return s, rem, nil
+		return rem, nil
 	}
-	return s, mcpcatalog.RegistryRemote{}, &APIError{http.StatusConflict, codeRemoteUnusable, "this version has no streamable-http remote at that index"}
+	return mcpcatalog.RegistryRemote{}, &APIError{http.StatusConflict, codeRemoteUnusable, "this version has no streamable-http remote at that index"}
 }
 
-// freshVerdict reads mcporigin's entry for s and joins it to rem. Unreadable or absent is no
-// verdict (Not judged); the error is logged.
-func (a api) freshVerdict(ctx context.Context, s mcpcatalog.RegistryServer, rem mcpcatalog.RegistryRemote) (mcpcatalog.OriginInfo, *mcpcatalog.Verdict) {
+// freshOrigin reads mcporigin's entry for s. Unreadable or absent is no entry (Not judged); the
+// error is logged.
+func (a api) freshOrigin(ctx context.Context, s mcpcatalog.RegistryServer) (mcpcatalog.OriginInfo, *mcpcatalog.OriginEntry) {
 	if !s.Official {
 		return mcpcatalog.OriginInfo{}, nil
 	}
@@ -287,7 +335,7 @@ func (a api) freshVerdict(ctx context.Context, s mcpcatalog.RegistryServer, rem 
 		}
 		return mcpcatalog.OriginInfo{}, nil
 	}
-	return info, mcpcatalog.Join(s, rem, &e)
+	return info, &e
 }
 
 // headerValues checks the member's header values against the remote's declared headers: only
@@ -371,8 +419,19 @@ func storedIssuer(server json.RawMessage) string {
 	return s.CatalogRef.Issuer
 }
 
+// verdictWire is the verdict re-read's answer: the remote as the search shows it, with the
+// version's Registry status and its message.
+type verdictWire struct {
+	Status        string `json:"status"`
+	StatusMessage string `json:"statusMessage,omitempty"`
+	remoteWire
+}
+
 // verdict is GET /api/mcp-catalog/verdict?name=&version=&index=: one remote's badge, read fresh,
-// for the Console's "the issuer changed" dialog. The policy is applied as the search applies it.
+// for the Console's dialogs (the issuer changed, the version was deleted). The policy is applied as
+// the search applies it. A deleted version is answered, not refused: its definitions get a Warning
+// with the Registry's statusMessage (decision 5). A version or remote that is not there, and a
+// Registry or mcporigin that cannot be read, are told apart.
 func (a api) verdict(w http.ResponseWriter, r *http.Request) {
 	_, mv, ok := a.cp.MemberFor(w, r)
 	if !ok {
@@ -395,10 +454,15 @@ func (a api) verdict(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), addDeadline)
 	defer cancel()
-	s, rem, aerr := a.freshRemote(ctx, q.Get("name"), q.Get("version"), index)
+	s, aerr := a.readVersion(ctx, q.Get("name"), q.Get("version"))
+	if aerr != nil {
+		writeAPIErr(w, aerr)
+		return
+	}
 	// A remote that cannot be added is still shown, with why (remoteAnswer); one that is not there
 	// is not.
-	if aerr != nil && (aerr.Code != codeRemoteUnusable || rem.URL == "") {
+	rem, aerr := remoteAt(s, index)
+	if aerr != nil && rem.URL == "" {
 		writeAPIErr(w, aerr)
 		return
 	}
@@ -415,5 +479,9 @@ func (a api) verdict(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, remoteAnswer(p, sv, rem))
+	out := verdictWire{Status: string(s.Status), StatusMessage: s.StatusMessage, remoteWire: remoteAnswer(p, sv, rem)}
+	if s.Status == mcpcatalog.StatusDeleted {
+		out.Badge = badgeWire{Kind: string(mcpcatalog.BadgeWarning)}
+	}
+	writeJSON(w, http.StatusOK, out)
 }

@@ -368,10 +368,45 @@ func (c *OriginClient) ByName(ctx context.Context, name string) (OriginInfo, Ori
 
 // Join returns mcporigin's verdict for one Registry remote, or nil when there is none: the
 // server was not read from the official Registry, mcporigin holds another version (an
-// older one included), or no verdict has that remote index. A nil verdict is Not judged.
+// older one included), no verdict has that remote index, or the verdict's URL is on another
+// scheme or host than the Registry's (VerdictURLDiffers). A nil verdict is Not judged.
 func Join(s RegistryServer, r RegistryRemote, e *OriginEntry) *Verdict {
+	v := indexVerdict(s, r, e)
+	if v == nil || !sameOrigin(v.URL, r.URL) {
+		return nil
+	}
+	return v
+}
+
+// VerdictURLDiffers reports that mcporigin has a verdict for this version's remote at r's index,
+// but for a URL on another scheme or host than the one the Registry now answers. The two
+// sources disagree about what the remote is, so the verdict judges nothing about this URL; the
+// add refuses rather than letting the policy decide as for a remote mcporigin never read.
+func VerdictURLDiffers(s RegistryServer, r RegistryRemote, e *OriginEntry) bool {
+	v := indexVerdict(s, r, e)
+	return v != nil && !sameOrigin(v.URL, r.URL)
+}
+
+func indexVerdict(s RegistryServer, r RegistryRemote, e *OriginEntry) *Verdict {
 	if !s.Official || e == nil || e.Name != s.Name || e.Version != s.Version {
 		return nil
 	}
 	return e.Verdict(r.Index)
+}
+
+// sameOrigin compares two remote URLs by scheme and host (lower case, IDNA ASCII form, no port or
+// trailing dot). mcporigin publishes the URL redacted (a path segment may be "…"), so the path
+// and the query never decide. A URL whose host cannot be read only matches itself verbatim.
+func sameOrigin(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ua, errA := url.Parse(a)
+	ub, errB := url.Parse(b)
+	if errA != nil || errB != nil || !strings.EqualFold(ua.Scheme, ub.Scheme) {
+		return false
+	}
+	ha, okA := issuerHost(a)
+	hb, okB := issuerHost(b)
+	return okA && okB && ha == hb
 }

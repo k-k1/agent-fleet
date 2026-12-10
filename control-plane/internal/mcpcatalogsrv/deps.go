@@ -31,14 +31,28 @@ type CP interface {
 	// TenantAdminFor resolves the caller and the tenant by slug and requires an administrator
 	// of it, answering the refusal itself.
 	TenantAdminFor(w http.ResponseWriter, r *http.Request, slug string) (store.Identity, store.Tenant, bool)
-	// AddToWorkspace sends body to the Agent's POST /mcp-servers/catalog in the caller's own
-	// workspace, signed with the member-origin mark (ADR 0113), and returns the Agent's status and
-	// body. It answers a refusal itself and reports ok=false: no workspace of the caller's own, one
-	// that is not running (the connection test runs there), or an Agent that cannot be reached.
-	AddToWorkspace(w http.ResponseWriter, r *http.Request, body []byte) (status int, resp []byte, ok bool)
+	// AddToWorkspace runs one catalog add in the workspace of membership mv of ident, the
+	// resolution the add began with: that membership's workspace and no other, and only while
+	// the membership is still the caller's and the workspace runs (the connection test runs
+	// there). judge runs after those checks and returns the body to sign, or answers its own
+	// refusal and reports false. The body goes to the Agent's POST /mcp-servers/catalog signed
+	// with the member-origin mark (ADR 0113), and answered gets the Agent's answer with a context
+	// that a client going away does not cancel but the membership's removal does. AddToWorkspace
+	// answers every other refusal itself (judge or answered then never run) and reports false.
+	AddToWorkspace(w http.ResponseWriter, r *http.Request, ident store.Identity, mv store.MembershipView,
+		judge func(ctx context.Context) ([]byte, bool), answered func(ctx context.Context, a AgentAnswer)) bool
 	// ProposeEgress requests host on the egress allowlist as POST /api/egress/propose does: a
 	// proposed row at most, never an active one, within the same cap on open requests.
 	ProposeEgress(ctx context.Context, ident store.Identity, mv store.MembershipView, host, reason string) (EgressProposal, error)
+}
+
+// AgentAnswer is the Agent's answer to a catalog add.
+type AgentAnswer struct {
+	Status int
+	Body   []byte
+	// Complete is false when the body could not be read whole (cut at the bound, or the read
+	// failed). After a 2xx the definition is stored all the same.
+	Complete bool
 }
 
 // APIError carries an HTTP status and machine code, mirroring the CP's apiError as

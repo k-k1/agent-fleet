@@ -236,10 +236,6 @@ var (
 	auditSessionNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,40}$`)
 )
 
-// elicitationAnswered reads the Agent's answer to a held MCP call's confirmation: the target is
-// "<server id> <tool>", the detail the member's choice ("accept" or "decline") and the session
-// the call came from. Never the call's arguments or the choices themselves: the Agent does not
-// return them. A field out of shape is left out, never recorded as given.
 // catalogIssuerConfirmed reads the Agent's answer to an issuer confirmation: the definition's id
 // as the target, the issuer it recorded as the detail. A field out of shape is left out.
 func catalogIssuerConfirmed(body []byte) (target, detail string) {
@@ -266,6 +262,10 @@ func catalogIssuerConfirmed(body []byte) (target, detail string) {
 // control characters.
 var catalogIssuerRe = regexp.MustCompile(`^https://[!-~]{1,400}$`)
 
+// elicitationAnswered reads the Agent's answer to a held MCP call's confirmation: the target is
+// "<server id> <tool>", the detail the member's choice ("accept" or "decline") and the session
+// the call came from. Never the call's arguments or the choices themselves: the Agent does not
+// return them. A field out of shape is left out, never recorded as given.
 func elicitationAnswered(body []byte) (target, detail string) {
 	var out struct {
 		ServerID string `json:"serverId"`

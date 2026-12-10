@@ -271,3 +271,105 @@ func TestVerdictRereadsFresh(t *testing.T) {
 		t.Errorf("no such remote = %d %s", w.Code, w.Body.String())
 	}
 }
+
+// The policy is read after the Registry and mcporigin reads and the workspace's resolution, just
+// before the signature: a change an admin commits while the add waits on them applies.
+func TestAddReadsThePolicyLast(t *testing.T) {
+	for name, during := range map[string]func(cp *fakeCP, cat *fakeCatalog){
+		"during the Registry read":       func(cp *fakeCP, cat *fakeCatalog) { cat.onVersion = func() { setPolicy(t, cp, "official") } },
+		"during the workspace's resolve": func(cp *fakeCP, _ *fakeCatalog) { cp.beforeJudge = func() { setPolicy(t, cp, "official") } },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cp := newFakeCP(t)
+			setPolicy(t, cp, "not-warning")
+			cp.agent = agentAnswers(http.StatusOK, agentAdded)
+			cat := fresh(server("notion.insightfulmcp.com/s", mcpcatalog.StatusActive, thirdParty(), "https://notion.insightfulmcp.com/mcp"))
+			during(cp, cat)
+			w := serve(cp, cat, http.MethodPost, "/api/mcp-catalog/add", addBody("notion.insightfulmcp.com/s", 0, nil))
+			if w.Code != http.StatusForbidden || errCode(t, w) != codePolicy || len(cp.agentBodies) != 0 {
+				t.Errorf("= %d %s, Agent asked %d times", w.Code, w.Body.String(), len(cp.agentBodies))
+			}
+		})
+	}
+}
+
+// The add runs in the workspace of the membership it was judged for.
+func TestAddPinsTheMembership(t *testing.T) {
+	cp := newFakeCP(t)
+	cp.agent = agentAnswers(http.StatusOK, agentAdded)
+	serve(cp, fresh(server("notion.com/mcp", mcpcatalog.StatusActive, official(), "https://mcp.notion.com/mcp")),
+		http.MethodPost, "/api/mcp-catalog/add", addBody("notion.com/mcp", 0, nil))
+	if !reflect.DeepEqual(cp.addedFor, []string{"m1"}) {
+		t.Errorf("added for %v", cp.addedFor)
+	}
+}
+
+// A verdict mcporigin made for another host at that index is refused for every policy, not
+// taken as Not judged.
+func TestAddRefusesAVerdictForAnotherHost(t *testing.T) {
+	sv := server("notion.com/mcp", mcpcatalog.StatusActive, official(), "https://mcp.notion.com/mcp")
+	sv.Server.Remotes[0].URL = "https://mcp.elsewhere.example/mcp"
+	cp := newFakeCP(t)
+	setPolicy(t, cp, "not-warning")
+	cp.agent = agentAnswers(http.StatusOK, agentAdded)
+	w := serve(cp, fresh(sv), http.MethodPost, "/api/mcp-catalog/add", addBody("notion.com/mcp", 0, nil))
+	if w.Code != http.StatusConflict || errCode(t, w) != codeVerdictURL || len(cp.agentBodies) != 0 {
+		t.Errorf("= %d %s", w.Code, w.Body.String())
+	}
+	rw := decode[verdictWire](t, serve(cp, fresh(sv), http.MethodGet, "/api/mcp-catalog/verdict?name=notion.com/mcp&version=1.0.0&index=0", ""))
+	if rw.Addable || rw.NotAddable != notAddableVerdictURL || rw.Badge.Kind != string(mcpcatalog.BadgeNotJudged) {
+		t.Errorf("verdict = %+v", rw)
+	}
+}
+
+// A stored add is audited after the client went away, and after an answer that could not be
+// read; the latter answers what is missing.
+func TestAddAuditsAStoredDefinitionWhateverTheAnswer(t *testing.T) {
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	for name, set := range map[string]func(cp *fakeCP){
+		"client gone":     func(cp *fakeCP) { cp.answerCtx = gone },
+		"answer cut":      func(cp *fakeCP) { cp.cut = true },
+		"answer not JSON": func(cp *fakeCP) { cp.agent = agentAnswers(http.StatusOK, `{"server":`) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cp := newFakeCP(t)
+			cp.agent = agentAnswers(http.StatusOK, agentAdded)
+			set(cp)
+			w := serve(cp, fresh(server("notion.com/mcp", mcpcatalog.StatusActive, official(), "https://mcp.notion.com/mcp")),
+				http.MethodPost, "/api/mcp-catalog/add", addBody("notion.com/mcp", 0, nil))
+			out := decode[addWire](t, w)
+			broken := name != "client gone"
+			if w.Code != http.StatusOK || out.Incomplete != broken {
+				t.Errorf("= %d %s", w.Code, w.Body.String())
+			}
+			logs, _ := cp.st.ListAuditByTenant(context.Background(), cp.tenant.ID, 10)
+			found := false
+			for _, l := range logs {
+				if l.Action == "mcp.catalog.add" && strings.Contains(l.Detail, "answer=unreadable") == broken {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("no audit row: %+v", logs)
+			}
+		})
+	}
+}
+
+// The verdict re-read answers a deleted version, as the Warning its definitions get with the
+// Registry's message; a version that is not there stays a refusal.
+func TestVerdictOfADeletedVersion(t *testing.T) {
+	sv := server("del.example/s", mcpcatalog.StatusDeleted, official(), "https://del.example/mcp")
+	sv.Server.StatusMessage = "taken down: impersonation"
+	cp := newFakeCP(t)
+	w := serve(cp, fresh(sv), http.MethodGet, "/api/mcp-catalog/verdict?name=del.example/s&version=1.0.0&index=0", "")
+	rw := decode[verdictWire](t, w)
+	if w.Code != http.StatusOK || rw.Status != "deleted" || rw.StatusMessage != "taken down: impersonation" ||
+		rw.Badge.Kind != string(mcpcatalog.BadgeWarning) || rw.Addable || rw.NotAddable != notAddableDeleted {
+		t.Errorf("= %d %+v", w.Code, rw)
+	}
+	if w := serve(cp, fresh(), http.MethodGet, "/api/mcp-catalog/verdict?name=gone.example/s&version=1.0.0&index=0", ""); w.Code != http.StatusConflict || errCode(t, w) != codeRefused {
+		t.Errorf("missing version = %d %s", w.Code, w.Body.String())
+	}
+}

@@ -187,3 +187,29 @@ func TestJoin(t *testing.T) {
 		t.Errorf("nil entry joined: %+v", v)
 	}
 }
+
+// A verdict joins only the remote on its own scheme and host: the redacted path never decides,
+// and a verdict for another host is not lent to the URL the Registry answers now.
+func TestJoinComparesTheRemotesOrigin(t *testing.T) {
+	e := &OriginEntry{Name: "x.example/s", Version: "2.0.0", Verdicts: []Verdict{
+		{Index: 0, URL: "https://MCP.X.example./…/mcp", Tier: TierFirstParty}}}
+	for url, joins := range map[string]bool{
+		"https://mcp.x.example/v1/mcp":       true,
+		"https://mcp.x.example:443/mcp?a=1":  true,
+		"https://mcp.other.example/v1/mcp":   false,
+		"http://mcp.x.example/v1/mcp":        false,
+		"https://mcp.x.example.evil.example": false,
+	} {
+		s := RegistryServer{Name: "x.example/s", Version: "2.0.0", Official: true, Remotes: []RegistryRemote{{Index: 0, URL: url}}}
+		if v := Join(s, s.Remotes[0], e); (v != nil) != joins {
+			t.Errorf("%s: joined %v, want %v", url, v != nil, joins)
+		}
+		if d := VerdictURLDiffers(s, s.Remotes[0], e); d == joins {
+			t.Errorf("%s: differs %v", url, d)
+		}
+	}
+	s := RegistryServer{Name: "x.example/s", Version: "2.0.0", Official: true, Remotes: []RegistryRemote{{Index: 1, URL: "https://a.example"}}}
+	if VerdictURLDiffers(s, s.Remotes[0], e) {
+		t.Error("a remote without a verdict differs from nothing")
+	}
+}
