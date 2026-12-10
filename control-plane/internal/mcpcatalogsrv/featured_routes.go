@@ -394,10 +394,8 @@ func featuredItem(p mcpcatalog.Policy, l mcpcatalog.FeaturedList, fr mcpcatalog.
 		return item, false
 	}
 	var rem *mcpcatalog.RegistryRemote
-	for i := range s.Remotes {
-		if s.Remotes[i].Index == fr.RemoteIndex {
-			rem = &s.Remotes[i]
-		}
+	if i, ok := rd.remoteAt[fr.RemoteIndex]; ok {
+		rem = &s.Remotes[i]
 	}
 	if rem == nil {
 		if rd.overBound[fr.RemoteIndex] {

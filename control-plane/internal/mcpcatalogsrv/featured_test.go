@@ -1023,3 +1023,31 @@ func TestFeaturedVersionReadIsPerVersion(t *testing.T) {
 		t.Fatalf("the same versions were read again for other remotes: %d reads, then %d", calls, n)
 	}
 }
+
+// TestFeaturedVersionReadIndexesItsRemotes: a read maps each remote's index to its place once,
+// and the cache counts the maps in an entry's size.
+func TestFeaturedVersionReadIndexesItsRemotes(t *testing.T) {
+	var rems []mcpcatalog.RegistryRemote
+	for i := 0; i < 500; i++ {
+		rems = append(rems, mcpcatalog.RegistryRemote{Index: 2 * i, URL: fmt.Sprintf("https://x.example/%d", i)})
+	}
+	c := newVersionCache(func(context.Context, string, string) (mcpcatalog.RegistryServer, error) {
+		return mcpcatalog.RegistryServer{Name: "n", Version: "1", Remotes: rems}, nil
+	}, func() time.Time { return pub1 })
+	rd := c.get(context.Background(), "n", "1")
+	if len(rd.remoteAt) != 500 {
+		t.Fatalf("%d indexes", len(rd.remoteAt))
+	}
+	for i := 0; i < 500; i++ {
+		if p, ok := rd.remoteAt[2*i]; !ok || rd.server.Remotes[p].Index != 2*i {
+			t.Fatalf("index %d at %d (%v)", 2*i, p, ok)
+		}
+	}
+	b, _ := json.Marshal(rd.server)
+	c.mu.Lock()
+	e := c.entries[versionKey("n", "1")]
+	c.mu.Unlock()
+	if e.size != len(b)+500*featuredVersionIndexBytes {
+		t.Fatalf("entry counted as %d bytes, server %d", e.size, len(b))
+	}
+}

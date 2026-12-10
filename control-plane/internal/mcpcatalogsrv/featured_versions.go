@@ -52,18 +52,24 @@ const (
 	// featuredVersionBudget bounds one read, its waits included, detached from the caller who
 	// started it.
 	featuredVersionBudget = 30 * time.Second
-	// The cache's bounds: entries, and bytes measured as the JSON size of what it holds. Entries
-	// are bounded first (mcpcatalog.BoundServer), so a list's hundred versions fit many times.
+	// The cache's bounds: entries, and bytes measured as the JSON size of the server it holds
+	// plus featuredVersionIndexBytes for each entry of its indexes. Entries are bounded first
+	// (mcpcatalog.BoundServerRemotes), so a list's hundred versions fit many times.
 	featuredVersionEntries = 1024
 	featuredVersionBytes   = 16 << 20
+	// featuredVersionIndexBytes is what one entry of a read's index maps is counted as.
+	featuredVersionIndexBytes = 16
 )
 
 // versionRead is one exact version's read, bounded as the search bounds what it shows: found
 // false for a version the Registry answers 404 for (or one whose name or version is no lookup
 // key), failed true when it could not be read now. overBound holds the indexes whose remote
-// exists but is over the display bounds.
+// exists but is over the display bounds. remoteAt maps a remote's index to its place in
+// server.Remotes, built once per read so a view finds each listed remote without scanning the
+// version's remotes once per item.
 type versionRead struct {
 	server         mcpcatalog.RegistryServer
+	remoteAt       map[int]int
 	headersOmitted map[int]bool
 	overBound      map[int]bool
 	found          bool
@@ -148,7 +154,7 @@ func (c *versionCache) fly(key, name, version string, f *versionFlight) {
 	}
 	size := 0
 	if b, err := json.Marshal(rd.server); err == nil {
-		size = len(b)
+		size = len(b) + featuredVersionIndexBytes*(len(rd.remoteAt)+len(rd.overBound)+len(rd.headersOmitted))
 	}
 	c.mu.Lock()
 	delete(c.flights, key)
@@ -191,6 +197,11 @@ func (c *versionCache) readOnce(ctx context.Context, name, version string) (vers
 	case err == nil:
 		var rd versionRead
 		rd.server, rd.headersOmitted, rd.overBound, rd.found = mcpcatalog.BoundServerRemotes(s)
+		rd.remoteAt = make(map[int]int, len(rd.server.Remotes))
+		for i, r := range rd.server.Remotes {
+			// The last of a repeated index wins.
+			rd.remoteAt[r.Index] = i
+		}
 		return rd, true
 	case errors.Is(err, mcpcatalog.ErrNotFound):
 		return versionRead{}, true
