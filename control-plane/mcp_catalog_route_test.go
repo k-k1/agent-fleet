@@ -33,12 +33,16 @@ func (emptyCatalog) Lookup(context.Context, string) (mcpcatalog.OriginInfo, mcpc
 	return mcpcatalog.OriginInfo{}, mcpcatalog.OriginEntry{}, mcpcatalog.ErrNotFound
 }
 
+func (emptyCatalog) Latest(context.Context, string) (mcpcatalog.RegistryServer, error) {
+	return mcpcatalog.RegistryServer{}, mcpcatalog.ErrNotFound
+}
+
 func (emptyCatalog) Registry() string { return mcpcatalog.DefaultRegistryURL }
 
 // mcpCatalogMux serves the catalog's routes through the real memberAuth, as routes.go does.
 func mcpCatalogMux(mgr *manager) *http.ServeMux {
 	mux := http.NewServeMux()
-	mcpcatalogsrv.Register(mux, cpMCPCatalog{memberAuth{mgr}}, emptyCatalog{})
+	mcpcatalogsrv.Register(mux, cpMCPCatalog{memberAuth{mgr}}, emptyCatalog{}, nil)
 	return mux
 }
 

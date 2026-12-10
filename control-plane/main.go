@@ -29,6 +29,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
 	"github.com/k-k1/agent-fleet/control-plane/internal/gitfsck"
 	"github.com/k-k1/agent-fleet/control-plane/internal/identitycheck"
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalogsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/pushsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/schedlimit"
@@ -101,6 +102,10 @@ type config struct {
 	// this field is read from BEFORE that assignment — there are none; buildMux orders the two
 	// calls for exactly this reason.
 	engineReg *engineRegistry
+	// mcpCatalog is the MCP catalog (ADR 0150), nil while AF_MCP_CATALOG is off, and
+	// mcpCatalogChecker its daily status check, run by main and woken by the routes.
+	mcpCatalog        mcpcatalogsrv.Catalog
+	mcpCatalogChecker *mcpcatalogsrv.Checker
 }
 
 func main() {
@@ -424,6 +429,9 @@ func main() {
 	}
 
 	mgr.brand = cfg.brand
+	cfg.mcpCatalog = mcpcatalogsrv.FromEnv()
+	cfg.mcpCatalogChecker = mcpcatalogsrv.NewChecker(mgr.store, cfg.mcpCatalog)
+	go cfg.mcpCatalogChecker.Run(context.Background())
 
 	// P3-9 idle-stop (docs/log/19): a background reaper halts idle claude sessions
 	// (tier 1) and stops cold workspaces (tier 2).

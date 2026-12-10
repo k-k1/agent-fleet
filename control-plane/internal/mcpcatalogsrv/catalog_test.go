@@ -106,6 +106,22 @@ type fakeCatalog struct {
 	originErr    error
 	// onVersion runs inside each Version read, while the add waits on the Registry.
 	onVersion func()
+	// latest names the latest version of a name, read from servers; latestErr overrides.
+	latestCalls atomic.Int32
+	latest      map[string]string
+	latestErr   error
+}
+
+func (c *fakeCatalog) Latest(_ context.Context, name string) (mcpcatalog.RegistryServer, error) {
+	c.latestCalls.Add(1)
+	if c.latestErr != nil {
+		return mcpcatalog.RegistryServer{}, c.latestErr
+	}
+	s, ok := c.servers[name+"@"+c.latest[name]]
+	if !ok {
+		return mcpcatalog.RegistryServer{}, mcpcatalog.ErrNotFound
+	}
+	return s, nil
 }
 
 func (c *fakeCatalog) Version(_ context.Context, name, version string) (mcpcatalog.RegistryServer, error) {
@@ -174,7 +190,7 @@ func setPolicy(t *testing.T, cp *fakeCP, policy string) {
 
 func serve(cp CP, cat Catalog, method, target, body string) *httptest.ResponseRecorder {
 	mux := http.NewServeMux()
-	Register(mux, cp, cat)
+	Register(mux, cp, cat, nil)
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, httptest.NewRequest(method, target, strings.NewReader(body)))
 	return w

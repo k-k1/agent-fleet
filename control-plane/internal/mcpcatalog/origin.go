@@ -426,14 +426,7 @@ func sameRemote(v, r string) bool {
 	if v == r {
 		return true
 	}
-	uv, errV := url.Parse(v)
-	ur, errR := url.Parse(r)
-	if errV != nil || errR != nil || !strings.EqualFold(uv.Scheme, ur.Scheme) {
-		return false
-	}
-	hv, okV := issuerHost(v)
-	hr, okR := issuerHost(r)
-	if !okV || !okR || hv != hr || effectivePort(uv) != effectivePort(ur) {
+	if !SameOrigin(v, r) {
 		return false
 	}
 	pv, qv := urlParts(v)
@@ -452,6 +445,20 @@ func sameRemote(v, r string) bool {
 		}
 	}
 	return true
+}
+
+// SameOrigin reports whether a and b are on the same origin: the same scheme, host (lower case,
+// IDNA ASCII form, no trailing dot) and port, a default port and its omission being the same.
+// A URL that cannot be read is on no origin.
+func SameOrigin(a, b string) bool {
+	ua, errA := url.Parse(a)
+	ub, errB := url.Parse(b)
+	if errA != nil || errB != nil || !strings.EqualFold(ua.Scheme, ub.Scheme) {
+		return false
+	}
+	ha, okA := issuerHost(a)
+	hb, okB := issuerHost(b)
+	return okA && okB && ha == hb && effectivePort(ua) == effectivePort(ub)
 }
 
 // effectivePort is u's port, or the scheme's default when it has none.
