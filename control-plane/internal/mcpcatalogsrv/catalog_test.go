@@ -36,6 +36,19 @@ type fakeCP struct {
 	// when empty).
 	proposed    []string
 	egressState map[string]string
+	// membership is the caller's membership id, "m1" when empty.
+	membership string
+	// refs is what the member's Agent lists (CatalogRefs); refsDown answers 409 instead.
+	refs     []CatalogRef
+	refsDown bool
+}
+
+func (f *fakeCP) CatalogRefs(w http.ResponseWriter, _ *http.Request, _ store.Identity, _ store.MembershipView) ([]CatalogRef, bool) {
+	if f.refsDown {
+		writeAPIErr(w, &APIError{http.StatusConflict, "workspace_not_running", "stopped"})
+		return nil, false
+	}
+	return f.refs, true
 }
 
 func (f *fakeCP) AddToWorkspace(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView,
@@ -78,7 +91,11 @@ func (f *fakeCP) MemberFor(w http.ResponseWriter, _ *http.Request) (store.Identi
 		writeAPIErr(w, &APIError{http.StatusUnauthorized, "unauthenticated", "no identity"})
 		return store.Identity{}, store.MembershipView{}, false
 	}
-	return store.Identity{ID: "u1"}, store.MembershipView{MembershipID: "m1", TenantID: f.tenant.ID}, true
+	m := f.membership
+	if m == "" {
+		m = "m1"
+	}
+	return store.Identity{ID: "u1"}, store.MembershipView{MembershipID: m, TenantID: f.tenant.ID}, true
 }
 
 func (f *fakeCP) TenantAdminFor(w http.ResponseWriter, _ *http.Request, slug string) (store.Identity, store.Tenant, bool) {

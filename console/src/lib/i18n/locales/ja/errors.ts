@@ -573,7 +573,6 @@ export const errors = {
   "err.mcp_catalog_headers_invalid": "ヘッダーの値を確認してください。必須の値が足りない、このサーバーが宣言していないヘッダーがある、または値が長すぎるか改行・制御文字を含んでいます。",
   "err.mcp_catalog_origin_unavailable": "mcporigin を読めませんでした。しばらくしてから、もう一度試してください。",
   "err.mcp_catalog_verdict_url": "mcporigin がこのリモートを判定したアドレスが、いまの MCP Registry のアドレスと違うため追加できません。しばらくしてから、もう一度試してください。",
-  "err.mcp_catalog_status_invalid": "カタログの状態の問い合わせを読み取れませんでした。ページを読み込み直してから、もう一度試してください。",
   "err.catalog_probe_inconclusive": "接続テストで、サインインが必要か、どこでサインインするかを確かめられなかったため、追加しませんでした。テスト結果を確認してから、もう一度試してください。",
   "err.catalog_issuer_mismatch": "このサーバーのサインイン先が、mcporigin が確認したホストと違うため、追加しませんでした。",
   "err.catalog_headers_with_oauth": "このサーバーはヘッダーと OAuth サインインの両方を必要とするため、カタログからは追加できません。URL を入力して追加してください。",

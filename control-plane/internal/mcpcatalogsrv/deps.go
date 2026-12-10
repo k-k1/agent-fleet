@@ -41,9 +41,28 @@ type CP interface {
 	// answers every other refusal itself (judge or answered then never run) and reports false.
 	AddToWorkspace(w http.ResponseWriter, r *http.Request, ident store.Identity, mv store.MembershipView,
 		judge func(ctx context.Context) ([]byte, bool), answered func(ctx context.Context, a AgentAnswer)) bool
+	// CatalogRefs reads the catalog references of the definitions in the workspace of
+	// membership mv of ident, from its own Agent's list (GET /mcp-servers): the member's
+	// definitions made from the catalog, each with the reference its add stored. They are the
+	// only references the status answers for, so a member names no version they hold no
+	// definition of. Only that membership's workspace, while it runs. CatalogRefs answers its
+	// own refusal and reports false.
+	CatalogRefs(w http.ResponseWriter, r *http.Request, ident store.Identity, mv store.MembershipView) ([]CatalogRef, bool)
 	// ProposeEgress requests host on the egress allowlist as POST /api/egress/propose does: a
 	// proposed row at most, never an active one, within the same cap on open requests.
 	ProposeEgress(ctx context.Context, ident store.Identity, mv store.MembershipView, host, reason string) (EgressProposal, error)
+}
+
+// CatalogRef is one definition's catalog reference, as the member's Agent stored it.
+type CatalogRef struct {
+	ID          string
+	Registry    string
+	Name        string
+	Version     string
+	RemoteIndex int
+	URL         string
+	Issuer      string
+	NoOAuth     bool
 }
 
 // AgentAnswer is the Agent's answer to a catalog add.

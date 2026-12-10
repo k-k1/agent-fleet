@@ -8,6 +8,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"io"
@@ -372,6 +373,93 @@ func (c cpMCPCatalog) agentCatalogAdd(w http.ResponseWriter, ctx, kept context.C
 	}
 	answered(kept, mcpcatalogsrv.AgentAnswer{Status: hr.StatusCode, Body: b, Complete: complete})
 	return true
+}
+
+// catalogRefsBudget bounds the Agent's list read for the catalog status, catalogRefsAnswerMax its
+// size: the whole list, every definition with its masked fields, read to find the references.
+const (
+	catalogRefsBudget    = 15 * time.Second
+	catalogRefsAnswerMax = 4 << 20
+)
+
+// CatalogRefs reads the member's own definitions made from the catalog from their Agent's
+// list, so that the status answers for no version the member holds no definition of. The
+// resolution is the request's own, as the list relay's is.
+func (c cpMCPCatalog) CatalogRefs(w http.ResponseWriter, r *http.Request, ident store.Identity, mv store.MembershipView) ([]mcpcatalogsrv.CatalogRef, bool) {
+	res, aerr := c.mgr.buildResolved(r.Context(), ident, mv)
+	if aerr != nil {
+		writeAPIErr(w, aerr)
+		return nil, false
+	}
+	return c.agentCatalogRefs(w, r.Context(), res)
+}
+
+// agentCatalogList is the part of the Agent's GET /mcp-servers answer the status reads.
+type agentCatalogList struct {
+	Servers []struct {
+		ID         string `json:"id"`
+		Origin     string `json:"origin"`
+		CatalogRef *struct {
+			Registry    string `json:"registry"`
+			Name        string `json:"name"`
+			Version     string `json:"version"`
+			RemoteIndex int    `json:"remoteIndex"`
+			URL         string `json:"url"`
+			Issuer      string `json:"issuer"`
+			NoOAuth     bool   `json:"noOAuth"`
+			Lost        bool   `json:"lost"`
+		} `json:"catalogRef"`
+	} `json:"servers"`
+}
+
+// agentCatalogRefs is CatalogRefs for the resolved workspace res: the member's own user
+// definitions with a catalog reference the Agent still holds whole (a lost one is neither
+// signed in to nor checked).
+func (c cpMCPCatalog) agentCatalogRefs(w http.ResponseWriter, ctx context.Context, res *resolved) ([]mcpcatalogsrv.CatalogRef, bool) {
+	if res.ws.MembershipID == "" || res.ws.MembershipID != res.mv.MembershipID {
+		writeAPIErr(w, &apiError{http.StatusForbidden, "forbidden", "only the workspace's own member can read its definitions"})
+		return nil, false
+	}
+	if res.rt.State(ctx) != "running" {
+		writeAPIErr(w, &apiError{http.StatusConflict, "workspace_not_running",
+			"start the workspace to see its definitions' catalog status: they are kept there"})
+		return nil, false
+	}
+	actx, cancel := context.WithTimeout(ctx, catalogRefsBudget)
+	defer cancel()
+	req, err := http.NewRequestWithContext(actx, http.MethodGet, res.rt.Endpoint()+"/mcp-servers", nil)
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return nil, false
+	}
+	if tok := res.rt.Token(); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	hr, err := agentHTTPClient.Do(req)
+	if err != nil {
+		// The error names the workspace's internal address: it goes to the log, not the member.
+		log.Printf("mcp catalog: list in workspace %s: %v", res.ws.ID, err)
+		writeAPIErr(w, &apiError{http.StatusBadGateway, "agent_unreachable", "the workspace could not be reached"})
+		return nil, false
+	}
+	defer hr.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(hr.Body, catalogRefsAnswerMax+1))
+	var list agentCatalogList
+	if err != nil || hr.StatusCode != http.StatusOK || len(b) > catalogRefsAnswerMax || json.Unmarshal(b, &list) != nil {
+		log.Printf("mcp catalog: list in workspace %s: status %d, %d bytes", res.ws.ID, hr.StatusCode, len(b))
+		writeAPIErr(w, &apiError{http.StatusBadGateway, "agent_unreachable", "the workspace's answer could not be read"})
+		return nil, false
+	}
+	out := []mcpcatalogsrv.CatalogRef{}
+	for _, s := range list.Servers {
+		ref := s.CatalogRef
+		if s.Origin != "user" || ref == nil || ref.Lost || ref.Name == "" || ref.Version == "" {
+			continue
+		}
+		out = append(out, mcpcatalogsrv.CatalogRef{ID: s.ID, Registry: ref.Registry, Name: ref.Name, Version: ref.Version,
+			RemoteIndex: ref.RemoteIndex, URL: ref.URL, Issuer: ref.Issuer, NoOAuth: ref.NoOAuth})
+	}
+	return out, true
 }
 
 // stillMember checks that mv is still one of ident's memberships, in the same tenant, and returns
