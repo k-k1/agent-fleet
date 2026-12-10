@@ -43,8 +43,8 @@ type fakeCP struct {
 	// refs is what the member's Agent lists (CatalogRefs); refsDown answers 409 instead.
 	refs     []CatalogRef
 	refsDown bool
-	// onRefs runs while the Agent's list is read, after it was taken: what it changes is newer
-	// than the list.
+	// onRefs runs while the Agent's list is read, after its generation was issued: what it
+	// changes is newer than the list.
 	onRefs func()
 }
 

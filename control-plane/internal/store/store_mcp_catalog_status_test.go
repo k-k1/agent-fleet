@@ -80,6 +80,16 @@ func catalogRow(t *testing.T, st *SQL, k MCPCatalogStatusKey) (MCPCatalogStatus,
 	return r, true
 }
 
+// begin issues membership's next list generation.
+func begin(t *testing.T, st *SQL, membershipID string) int64 {
+	t.Helper()
+	gen, err := st.BeginMCPCatalogList(context.Background(), membershipID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return gen
+}
+
 func whole(started, at, next int64) MCPCatalogCheck {
 	return MCPCatalogCheck{Version: &MCPCatalogVersionRead{Status: "active"}, Snapshot: `{"remotes":[]}`, StartedAt: started, At: at, NextAt: next}
 }
@@ -128,7 +138,7 @@ func checkMCPCatalogStatus(t *testing.T, st *SQL) {
 		MCPCatalogClaimBudget{PerMembership: 100, PerTenant: 100, Rows: 3}); made != 1 || len(got) != 1 {
 		t.Errorf("two new keys with one row left: %v", got)
 	}
-	if _, _, err := st.TouchMCPCatalogClaims(ctx, "m6", nil, 2500, 2500); err != nil {
+	if _, _, err := st.TouchMCPCatalogClaims(ctx, "m6", nil, 2500, begin(t, st, "m6")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.PruneMCPCatalogStatus(ctx, 0); err != nil {
@@ -180,7 +190,7 @@ func checkMCPCatalogStatus(t *testing.T, st *SQL) {
 		if r, _ := catalogRow(t, st, a); r.NextAt != 9500 || r.Failures != 1 {
 			t.Errorf("a after a new claim on a failed row (%d): %+v", i, r)
 		}
-		if _, _, err := st.TouchMCPCatalogClaims(ctx, "m2", nil, now+1, now+1); err != nil {
+		if _, _, err := st.TouchMCPCatalogClaims(ctx, "m2", nil, now+1, begin(t, st, "m2")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -228,40 +238,42 @@ func checkMCPCatalogStatus(t *testing.T, st *SQL) {
 	}
 
 	// The list: m4 holds a and b. Its Agent lists b, d (never claimed) and many more; the list
-	// was read at 12500, after a's claim was last seen, so a is released.
+	// was asked for after a's claim, so a is released.
 	listed := []MCPCatalogStatusKey{b, d}
 	for i := 0; i < 10000; i++ {
 		listed = append(listed, catalogKey(fmt.Sprintf("listed%d/s", i)))
 	}
+	g := begin(t, st, "m4")
 	n0 = st.db.stmts.Load()
-	held, restored, err := st.TouchMCPCatalogClaims(ctx, "m4", listed, 13000, 12500)
+	held, restored, err := st.TouchMCPCatalogClaims(ctx, "m4", listed, 13000, g)
 	if err != nil || restored != 0 || len(held) != 1 || held[b].ClaimedAt != 12000 || held[b].Row.Failures != 2 || held[b].Row.NextAt != 6000 {
 		t.Fatalf("touch: %+v %d %v", held, restored, err)
 	}
-	// One read of the claims, one statement per claim held, the list's generation, and the lock
-	// on Postgres; the length of the list costs nothing.
-	if n := st.db.stmts.Load() - n0; n > 5 {
+	// The list's generation read and written, one read of the claims, one statement per claim
+	// held, and the lock on Postgres; the length of the list costs nothing.
+	if n := st.db.stmts.Load() - n0; n > 6 {
 		t.Errorf("touch with 10,002 listed keys and 2 claims took %d statements", n)
 	}
 	if _, ok := catalogRow(t, st, d); ok {
 		t.Error("a listed key with no claim got a row")
 	}
+	// A list asked for before an add finished does not release the add's claim.
+	late := begin(t, st, "m4")
 	if got, made, _ = st.ClaimMCPCatalogStatus(ctx, "m4", "t3", []MCPCatalogStatusKey{a}, 13100, 0, roomy); made != 1 || got[a] != 13100 {
 		t.Errorf("a was not released from m4: %v %d", got, made)
 	}
-	// A claim made or renewed after the list was read is not released by it.
-	if _, _, err := st.TouchMCPCatalogClaims(ctx, "m4", []MCPCatalogStatusKey{b}, 13200, 13000); err != nil {
+	if _, _, err := st.TouchMCPCatalogClaims(ctx, "m4", []MCPCatalogStatusKey{b}, 13200, late); err != nil {
 		t.Fatal(err)
 	}
-	if held, _, _ = st.TouchMCPCatalogClaims(ctx, "m4", []MCPCatalogStatusKey{a, b}, 13300, 13300); len(held) != 2 {
-		t.Errorf("a claim made after the list was read went: %+v", held)
+	if held, _, _ = st.TouchMCPCatalogClaims(ctx, "m4", []MCPCatalogStatusKey{a, b}, 13300, begin(t, st, "m4")); len(held) != 2 {
+		t.Errorf("a claim made after the list was asked for went: %+v", held)
 	}
 
 	// A claim whose row went has it made again, due at once, by the list and by the add.
 	if _, err := st.db.ExecContext(ctx, `DELETE FROM mcp_catalog_status WHERE name=?`, "b/s"); err != nil {
 		t.Fatal(err)
 	}
-	if held, restored, _ = st.TouchMCPCatalogClaims(ctx, "m4", []MCPCatalogStatusKey{a, b}, 14000, 14000); restored != 1 ||
+	if held, restored, _ = st.TouchMCPCatalogClaims(ctx, "m4", []MCPCatalogStatusKey{a, b}, 14000, begin(t, st, "m4")); restored != 1 ||
 		held[b].Row.NextAt != 14000 || held[b].ClaimedAt != 12000 {
 		t.Errorf("touch with b's row gone: %+v %d", held[b], restored)
 	}
@@ -282,9 +294,19 @@ func checkMCPCatalogStatus(t *testing.T, st *SQL) {
 	if _, _, err := st.ClaimMCPCatalogStatus(ctx, "m5", "t4", []MCPCatalogStatusKey{d}, 1200, 0, roomy); err != nil {
 		t.Fatal(err)
 	}
+	// List rows long untouched: m4's stays while it holds claims, one with none goes.
+	begin(t, st, "m4")
+	begin(t, st, "m-none")
 	n, err := st.PruneMCPCatalogStatus(ctx, 13900)
 	if err != nil || n != 1 {
 		t.Fatalf("prune: %d %v", n, err)
+	}
+	for m, want := range map[string]bool{"m4": true, "m-none": false} {
+		var issued int64
+		err := st.db.QueryRowContext(ctx, `SELECT issued FROM mcp_catalog_list WHERE membership_id=?`, m).Scan(&issued)
+		if (err == nil) != want {
+			t.Errorf("%s's list row after the prune: kept %v, want %v (%v)", m, err == nil, want, err)
+		}
 	}
 	if _, ok := catalogRow(t, st, d); ok {
 		t.Error("d's row outlived its claims")
@@ -380,46 +402,62 @@ func checkMCPCatalogClaimConcurrency(t *testing.T, st *SQL) {
 		t.Errorf("a check recorded during m8's claim scheduled the next read a day on: %+v", r)
 	}
 
-	// Two lists of one member at once: list A (older) read the claims, then list B (newer)
-	// renewed both and committed. A neither releases what B renewed nor moves seen_at back.
+	// Two lists of one member: A asked for first, B second. Landing together, B waits for A;
+	// A releases gone (it does not list it) and B renews kept. Landing in reverse, B acts first
+	// and A, older than what was applied, changes nothing.
 	gone, kept := catalogKey("touch-gone/s"), catalogKey("touch-kept/s")
-	if _, _, err := st.ClaimMCPCatalogStatus(ctx, "mt", "tt", []MCPCatalogStatusKey{gone, kept}, 50, 0, roomy); err != nil {
-		t.Fatal(err)
+	claim := func() {
+		if _, _, err := st.ClaimMCPCatalogStatus(ctx, "mt", "tt", []MCPCatalogStatusKey{gone, kept}, 50, 0, roomy); err != nil {
+			t.Fatal(err)
+		}
 	}
-	bDone := false
+	seenGen := func(k MCPCatalogStatusKey) int64 {
+		var g int64
+		if err := st.db.QueryRowContext(ctx, `SELECT seen_gen FROM mcp_catalog_claim WHERE membership_id=? AND name=?`, "mt", k.Name).Scan(&g); err != nil {
+			return -1
+		}
+		return g
+	}
+	claim()
+	gA, gB := begin(t, st, "mt"), begin(t, st, "mt")
+	bInside := false
 	st.afterMCPCatalogTouchRead = func() {
 		st.afterMCPCatalogTouchRead = nil
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			if _, _, err := st.TouchMCPCatalogClaims(ctx, "mt", []MCPCatalogStatusKey{gone, kept}, 200, 200); err != nil {
+			if _, _, err := st.TouchMCPCatalogClaims(ctx, "mt", []MCPCatalogStatusKey{gone, kept}, 200, gB); err != nil {
 				t.Error(err)
 			}
 		}()
-		// SQLite has one connection: B waits for A, and the two run in order.
 		select {
 		case <-done:
-			bDone = true
-		case <-time.After(time.Second):
+			bInside = true
+		case <-time.After(300 * time.Millisecond):
 		}
 		wg.Add(1)
 		go func() { defer wg.Done(); <-done }()
 	}
-	if _, _, err := st.TouchMCPCatalogClaims(ctx, "mt", []MCPCatalogStatusKey{kept}, 100, 100); err != nil {
+	if _, _, err := st.TouchMCPCatalogClaims(ctx, "mt", []MCPCatalogStatusKey{kept}, 100, gA); err != nil {
 		t.Fatal(err)
 	}
 	wg.Wait()
-	if st.dialect == "postgres" && !bDone {
-		t.Fatal("the second list did not run inside the first on Postgres")
+	if bInside || seenGen(gone) != -1 || seenGen(kept) != gB {
+		t.Errorf("together: B inside A %v, gone seen by %d, kept by %d (B is %d)", bInside, seenGen(gone), seenGen(kept), gB)
 	}
-	if bDone {
-		for _, k := range []MCPCatalogStatusKey{gone, kept} {
-			var seen int64
-			err := st.db.QueryRowContext(ctx, `SELECT seen_at FROM mcp_catalog_claim WHERE membership_id=? AND name=?`, "mt", k.Name).Scan(&seen)
-			if err != nil || seen != 200 {
-				t.Errorf("%s after the older list: seen_at %d %v", k.Name, seen, err)
-			}
-		}
+	claim()
+	gA, gB = begin(t, st, "mt"), begin(t, st, "mt")
+	if _, _, err := st.TouchMCPCatalogClaims(ctx, "mt", []MCPCatalogStatusKey{gone, kept}, 300, gB); err != nil {
+		t.Fatal(err)
+	}
+	if held, _, err := st.TouchMCPCatalogClaims(ctx, "mt", []MCPCatalogStatusKey{kept}, 400, gA); err != nil || len(held) != 1 {
+		t.Fatalf("the late list: %+v %v", held, err)
+	}
+	if seenGen(gone) != gB || seenGen(kept) != gB {
+		t.Errorf("in reverse: gone seen by %d, kept by %d (B is %d)", seenGen(gone), seenGen(kept), gB)
+	}
+	if got, made, _ := st.ClaimMCPCatalogStatus(ctx, "mt", "tt", []MCPCatalogStatusKey{catalogKey("touch-new/s")}, 500, gA, roomy); made != 0 || len(got) != 0 {
+		t.Errorf("the late list claimed: %v", got)
 	}
 }
 
@@ -454,50 +492,68 @@ func TestMCPCatalogAddedAndListGeneration(t *testing.T) {
 		}
 		keys = append(keys, a)
 		n0 := st.db.stmts.Load()
-		got, err := st.MCPCatalogAdded(ctx, "t1", "u1", keys)
+		got, err := st.MCPCatalogAdded(ctx, "t1", "u1", keys, len(keys))
 		if err != nil || len(got) != mcpCatalogAddedChunk+25+1 || !got[a] || got[other] || got[catalogKey("k1/s")] || !got[catalogKey("k248/s")] {
 			t.Fatalf("%s: %d found, a %v, other registry %v: %v", name, len(got), got[a], got[other], err)
 		}
 		if n := st.db.stmts.Load() - n0; n != 3 {
 			t.Errorf("%s: %d keys took %d statements", name, len(keys), n)
 		}
+		// Wanting fewer stops at the chunk that finds them.
+		n0 = st.db.stmts.Load()
+		if got, _ := st.MCPCatalogAdded(ctx, "t1", "u1", keys, 10); len(got) < 10 || st.db.stmts.Load()-n0 != 1 {
+			t.Errorf("%s: wanting 10: %d found in %d statements", name, len(got), st.db.stmts.Load()-n0)
+		}
 		for _, who := range [][2]string{{"t1", "u2"}, {"t2", "u1"}} {
-			if got, _ := st.MCPCatalogAdded(ctx, who[0], who[1], []MCPCatalogStatusKey{a}); got[a] {
+			if got, _ := st.MCPCatalogAdded(ctx, who[0], who[1], []MCPCatalogStatusKey{a}, 1); got[a] {
 				t.Errorf("%s: %v's lookup found u1's add in t1", name, who)
 			}
 		}
 
-		// A list asked for at 100 was acted on: a claim from a list asked for at 90 makes
-		// nothing, one at 100 or later does, and the add (listedAt 0) always does.
-		if _, _, err := st.TouchMCPCatalogClaims(ctx, "m1", nil, 150, 100); err != nil {
+		// Generations come from the database, not a clock: two lists begun at the same instant
+		// are still ordered.
+		g1, g2 := begin(t, st, "m1"), begin(t, st, "m1")
+		if g2 <= g1 {
+			t.Fatalf("%s: generations %d then %d", name, g1, g2)
+		}
+		// The newer list acted on first: the older one, acted on late, claims nothing.
+		if _, _, err := st.TouchMCPCatalogClaims(ctx, "m1", nil, 150, g2); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := st.TouchMCPCatalogClaims(ctx, "m1", nil, 160, 80); err != nil {
+		if _, _, err := st.TouchMCPCatalogClaims(ctx, "m1", nil, 160, g1); err != nil {
 			t.Fatal(err)
 		}
-		if got, made, _ := st.ClaimMCPCatalogStatus(ctx, "m1", "t1", []MCPCatalogStatusKey{a}, 170, 90, roomy); made != 0 || len(got) != 0 {
+		if got, made, _ := st.ClaimMCPCatalogStatus(ctx, "m1", "t1", []MCPCatalogStatusKey{a}, 170, g1, roomy); made != 0 || len(got) != 0 {
 			t.Errorf("%s: a list older than the newest acted on claimed %v", name, got)
 		}
-		if got, made, _ := st.ClaimMCPCatalogStatus(ctx, "m1", "t1", []MCPCatalogStatusKey{a}, 170, 100, roomy); made != 1 || got[a] != 170 {
+		if got, made, _ := st.ClaimMCPCatalogStatus(ctx, "m1", "t1", []MCPCatalogStatusKey{a}, 170, g2, roomy); made != 1 || got[a] != 170 {
 			t.Errorf("%s: the newest list did not claim: %v", name, got)
 		}
-		var seen int64
-		if err := st.db.QueryRowContext(ctx, `SELECT seen_at FROM mcp_catalog_claim WHERE membership_id=?`, "m1").Scan(&seen); err != nil || seen != 100 {
-			t.Errorf("%s: a list's claim seen at %d, want the list's time 100 (%v)", name, seen, err)
+		var gen int64
+		if err := st.db.QueryRowContext(ctx, `SELECT seen_gen FROM mcp_catalog_claim WHERE membership_id=?`, "m1").Scan(&gen); err != nil || gen != g2 {
+			t.Errorf("%s: a list's claim seen by %d, want its generation %d (%v)", name, gen, g2, err)
 		}
+		// The add claims past any list, seen by the newest generation issued.
+		g3 := begin(t, st, "m1")
 		b := catalogKey("b/s")
 		if _, made, _ := st.ClaimMCPCatalogStatus(ctx, "m1", "t1", []MCPCatalogStatusKey{b}, 180, 0, roomy); made != 1 {
 			t.Errorf("%s: the add did not claim past a list", name)
 		}
-		// A list asked for at 190 that renews a late (at 300) stamps the claim 190, so the list
-		// asked for at 200 that no longer names a releases it.
-		if _, _, err := st.TouchMCPCatalogClaims(ctx, "m1", []MCPCatalogStatusKey{a, b}, 300, 190); err != nil {
-			t.Fatal(err)
-		}
-		if held, _, _ := st.TouchMCPCatalogClaims(ctx, "m1", []MCPCatalogStatusKey{b}, 310, 200); len(held) != 1 {
+		// List g3, asked for before the add, does not release b; it renews a. List g4 no longer
+		// names a and releases it.
+		if held, _, _ := st.TouchMCPCatalogClaims(ctx, "m1", []MCPCatalogStatusKey{a}, 300, g3); len(held) != 1 {
 			t.Errorf("%s: %+v", name, held)
 		}
-		if held, _, _ := st.TouchMCPCatalogClaims(ctx, "m1", []MCPCatalogStatusKey{a, b}, 320, 210); len(held) != 1 {
+		if held, _, _ := st.TouchMCPCatalogClaims(ctx, "m1", []MCPCatalogStatusKey{a, b}, 310, begin(t, st, "m1")); len(held) != 2 {
+			t.Errorf("%s: the add's claim went with a list asked for before it: %+v", name, held)
+		}
+		if held, _, _ := st.TouchMCPCatalogClaims(ctx, "m1", []MCPCatalogStatusKey{a, b}, 320, begin(t, st, "m1")); len(held) != 2 {
+			t.Errorf("%s: %+v", name, held)
+		}
+		if held, _, _ := st.TouchMCPCatalogClaims(ctx, "m1", []MCPCatalogStatusKey{b}, 330, begin(t, st, "m1")); len(held) != 1 {
+			t.Errorf("%s: %+v", name, held)
+		}
+		if held, _, _ := st.TouchMCPCatalogClaims(ctx, "m1", []MCPCatalogStatusKey{a, b}, 340, begin(t, st, "m1")); len(held) != 1 {
 			t.Errorf("%s: a survived the list that no longer named it: %+v", name, held)
 		}
 	}

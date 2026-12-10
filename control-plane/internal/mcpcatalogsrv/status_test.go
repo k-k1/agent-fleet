@@ -544,7 +544,7 @@ func TestStatusAnswersOnlyTheMembersOwnDefinitions(t *testing.T) {
 	}
 
 	// A definition the Agent no longer lists loses its claim and frees its place; the 101st,
-	// added while the budget was out, takes it from its add's audit row, without an add again.
+	// added while the budget was out, takes it on its add's evidence, without an add again.
 	rg.cp.refs = rg.cp.refs[1:]
 	rg.clock = rg.clock.Add(time.Second)
 	if got := rg.ask(); got[len(got)-1].State != refPending || !woken(rg.chk) {
@@ -813,8 +813,8 @@ func TestAddClaimsTheVersion(t *testing.T) {
 		if ok != c.row || woken(rg.chk) != c.row {
 			t.Errorf("%s: row %v", name, ok)
 		}
-		// The add's audit row is evidence whatever the claim: once the Agent's list frees the
-		// budget (none of the fillers is listed), the stored definition is claimed from it.
+		// The add's evidence is recorded whatever the claim: once the Agent's list frees the
+		// budget (none of the fillers is listed), the stored definition is claimed on it.
 		rg.cp.refs = []CatalogRef{notionRef()}
 		want := refPending
 		if c.status != http.StatusOK {
@@ -932,14 +932,13 @@ func TestStatusKeepsClaimsMadeAfterTheList(t *testing.T) {
 		rg.add()
 		rg.clock = rg.clock.Add(time.Hour)
 		var addedAt int64
+		// The clock stands still: lists are ordered by their generation, not by time.
 		rg.cp.onRefs = func() {
 			rg.cp.onRefs = nil
-			rg.clock = rg.clock.Add(time.Second)
 			rg.cp.refs = []CatalogRef{newer}
 			rg.add()
 			addedAt = rg.claimedAt("notion.com/mcp", "2.0.0")
 			rg.cp.refs = []CatalogRef{notionRef()}
-			rg.clock = rg.clock.Add(time.Second)
 		}
 		rg.ask()
 		if got := rg.claimedAt(notionName, "2.0.0"); got == 0 || got != addedAt {
@@ -1068,6 +1067,57 @@ func TestStatusFindsAnOldAddBehindManyNewerOnes(t *testing.T) {
 	}
 }
 
+// However many references with no add on record come first (definitions from before the
+// evidence was kept, hand-written ones), an added definition after them is claimed while the
+// membership has a free place.
+func TestStatusFindsAnAddBehindManyUnaddedReferences(t *testing.T) {
+	rg := newStatusRig(t, fresh(latestOnly("1.0.0", mcpcatalog.StatusActive, nil, notionURL)))
+	rg.add()
+	rg.clock = rg.clock.Add(statusClaimWindow + 24*time.Hour)
+	rg.check()
+	if rg.claimedAt(notionName, "1.0.0") != 0 {
+		t.Fatal("the claim outlived 31 days unlisted")
+	}
+	var refs []CatalogRef
+	for i := 0; i < 2500; i++ {
+		r := notionRef()
+		r.ID, r.Name = fmt.Sprintf("mcp-u%d", i), fmt.Sprintf("u%d.example/s", i)
+		refs = append(refs, r)
+	}
+	rg.cp.refs = append(refs, notionRef())
+	got := rg.ask()
+	if last := got[len(got)-1]; last.State != refPending {
+		t.Errorf("the added definition after 2,500 unadded references: %+v", last)
+	}
+	for _, r := range got[:len(got)-1] {
+		if r.State != refUntracked {
+			t.Fatalf("an unadded reference: %+v", r)
+		}
+	}
+}
+
+// A membership whose every place is taken by listed claims looks up no evidence at all.
+func TestStatusLooksUpNoEvidenceWithNoFreePlace(t *testing.T) {
+	rg := newStatusRig(t, fresh(latestOnly("1.0.0", mcpcatalog.StatusActive, nil, notionURL)))
+	var refs []CatalogRef
+	for i := 0; i < statusPerMembership; i++ {
+		r := notionRef()
+		r.ID, r.Name = fmt.Sprintf("mcp-f%d", i), fmt.Sprintf("f%d.example/s", i)
+		refs = append(refs, r)
+	}
+	rg.cp.refs = refs
+	rg.add()
+	rg.cp.refs = append(refs, notionRef())
+	rg.evidence(store.MCPCatalogStatusKey{Registry: mcpcatalog.DefaultRegistryURL, Name: notionName, Version: "1.0.0"})
+	ps := &pausingStore{Store: rg.cp.st}
+	rg.cp.store = ps
+	looked := false
+	ps.onAdded = func() { looked = true }
+	if r := rg.ask(); r[len(r)-1].State != refUntracked || looked {
+		t.Errorf("with every place taken: answered %+v, looked up evidence %v", r[len(r)-1], looked)
+	}
+}
+
 // pausingStore runs onAdded once, when the status looks up the add evidence: after the list
 // was read and its claims renewed, before anything is claimed.
 type pausingStore struct {
@@ -1075,17 +1125,18 @@ type pausingStore struct {
 	onAdded func()
 }
 
-func (p *pausingStore) MCPCatalogAdded(ctx context.Context, tenantID, actorID string, keys []store.MCPCatalogStatusKey) (map[store.MCPCatalogStatusKey]bool, error) {
+func (p *pausingStore) MCPCatalogAdded(ctx context.Context, tenantID, actorID string, keys []store.MCPCatalogStatusKey, want int) (map[store.MCPCatalogStatusKey]bool, error) {
 	if f := p.onAdded; f != nil {
 		p.onAdded = nil
 		f()
 	}
-	return p.Store.MCPCatalogAdded(ctx, tenantID, actorID, keys)
+	return p.Store.MCPCatalogAdded(ctx, tenantID, actorID, keys, want)
 }
 
 // A list that finishes after a newer one never claims what the newer one found gone: list A
 // saw the definition with no claim; list B, asked for later, saw it deleted and finished; A's
-// claim from the evidence then makes nothing.
+// claim from the evidence then makes nothing. The clock stands still throughout, as it can for
+// two lists begun in the same millisecond or on Control Planes whose clocks differ.
 func TestStatusALateListClaimsNothingANewerOneFoundGone(t *testing.T) {
 	rg := newStatusRig(t, fresh(latestOnly("1.0.0", mcpcatalog.StatusActive, nil, notionURL)))
 	rg.add()
@@ -1097,7 +1148,6 @@ func TestStatusALateListClaimsNothingANewerOneFoundGone(t *testing.T) {
 	ps.onAdded = func() {
 		refs := rg.cp.refs
 		rg.cp.refs = nil
-		rg.clock = rg.clock.Add(time.Second)
 		b = rg.ask()
 		rg.cp.refs = refs
 	}
@@ -1109,7 +1159,6 @@ func TestStatusALateListClaimsNothingANewerOneFoundGone(t *testing.T) {
 		t.Errorf("the late list claimed the definition at %d", got)
 	}
 	// The next list that names it claims it.
-	rg.clock = rg.clock.Add(time.Second)
 	if r := rg.ask()[0]; r.State != refPending {
 		t.Errorf("a newer list naming it: %+v", r)
 	}

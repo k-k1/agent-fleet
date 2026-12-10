@@ -440,9 +440,15 @@ func (a api) status(w http.ResponseWriter, r *http.Request) {
 		writeOff(w)
 		return
 	}
-	// Taken before the list is asked for: a claim renewed after it, by an add that finished
-	// meanwhile or by a later list, is not this list's to release.
-	listedAt := a.clock()
+	// The list's generation, issued by the database before the list is asked for: lists of the
+	// member are ordered by it, whatever the clocks of the Control Planes say. A claim seen by it
+	// or a newer one (an add that finished meanwhile, a later list) is not this list's to
+	// release, and a newer list acted on first leaves this one nothing to do.
+	gen, err := a.cp.Store().BeginMCPCatalogList(r.Context(), mv.MembershipID, a.clock().UnixMilli())
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
 	refs, ok := a.cp.CatalogRefs(w, r, ident, mv)
 	if !ok {
 		return
@@ -455,13 +461,13 @@ func (a api) status(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	now := a.clock()
-	claimed, restored, err := a.cp.Store().TouchMCPCatalogClaims(r.Context(), mv.MembershipID, keys, now.UnixMilli(), listedAt.UnixMilli())
+	claimed, restored, err := a.cp.Store().TouchMCPCatalogClaims(r.Context(), mv.MembershipID, keys, now.UnixMilli(), gen)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
 	if missing := unclaimed(keys, claimed); len(missing) > 0 {
-		made, err := a.claimAdded(r.Context(), ident, mv, missing, now, listedAt, claimed)
+		made, err := a.claimAdded(r.Context(), ident, mv, missing, now, gen, claimed)
 		if err != nil {
 			writeAPIErr(w, internalErr(err))
 			return
@@ -502,36 +508,35 @@ func unclaimed(keys []store.MCPCatalogStatusKey, claimed map[store.MCPCatalogSta
 	return out
 }
 
-// statusEvidenceKeys bounds the unclaimed keys one answer looks up evidence for, in the order
-// the Agent lists them: each is a lookup by its own key, so the member's other adds never
-// crowd one out.
-const statusEvidenceKeys = 1000
-
 // claimAdded claims the keys of missing the Control Plane recorded the member adding, within
 // the budgets, and adds them to claimed as claims with nothing read yet. The evidence names the
 // registry: an add from another registry than the catalog reads now is no evidence for this one.
-// The claims are seen at listedAt, and made only while no newer list of the member was acted
-// on, so a list that finishes late never claims what a newer one found gone.
+// It is looked up key by key in the order the Agent lists them, the whole list if need be (the
+// answer bound bounds it), and stops once the membership's free places are found: references
+// with no evidence, however many come first, never keep a real one out. The claims are seen by
+// gen, and made only while no newer list of the member was acted on, so a list that finishes
+// late never claims what a newer one found gone.
 func (a api) claimAdded(ctx context.Context, ident store.Identity, mv store.MembershipView, missing []store.MCPCatalogStatusKey,
-	now, listedAt time.Time, claimed map[store.MCPCatalogStatusKey]store.MCPCatalogClaimed) (int, error) {
-	if len(missing) > statusEvidenceKeys {
-		missing = missing[:statusEvidenceKeys]
+	now time.Time, gen int64, claimed map[store.MCPCatalogStatusKey]store.MCPCatalogClaimed) (int, error) {
+	free := statusPerMembership - len(claimed)
+	if free <= 0 {
+		return 0, nil
 	}
 	st := a.cp.Store()
-	added, err := st.MCPCatalogAdded(ctx, mv.TenantID, ident.ID, missing)
+	added, err := st.MCPCatalogAdded(ctx, mv.TenantID, ident.ID, missing, free)
 	if err != nil {
 		return 0, err
 	}
 	var keys []store.MCPCatalogStatusKey
 	for _, k := range missing {
-		if added[k] && len(keys) < statusPerMembership {
+		if added[k] && len(keys) < free {
 			keys = append(keys, k)
 		}
 	}
 	if len(keys) == 0 {
 		return 0, nil
 	}
-	got, made, err := st.ClaimMCPCatalogStatus(ctx, mv.MembershipID, mv.TenantID, keys, now.UnixMilli(), listedAt.UnixMilli(), statusBudget)
+	got, made, err := st.ClaimMCPCatalogStatus(ctx, mv.MembershipID, mv.TenantID, keys, now.UnixMilli(), gen, statusBudget)
 	if err != nil {
 		return 0, err
 	}
