@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -64,7 +65,11 @@ type Verdict struct {
 	Tier          Tier        `json:"tier"`
 	RelativeTo    *RelativeTo `json:"relativeTo,omitempty"`
 	UnconfirmedBy string      `json:"unconfirmedBy,omitempty"`
-	Auth          Auth        `json:"auth"`
+	// WarningBy is why a warning remote is one (mcporigin SPEC, Why a remote is a warning): a
+	// code shown as text, never checked against a closed list, since SPEC may add values within
+	// schemaVersion 3. Absent on other tiers, and on a warning published before spec 0.23-draft.
+	WarningBy string `json:"warningBy,omitempty"`
+	Auth      Auth   `json:"auth"`
 	// ReadAt is when the remote was read; nil when it has not been.
 	ReadAt *time.Time `json:"readAt,omitempty"`
 	// Facts are the values the tier was computed from (mcporigin SPEC, A remote). The Console
@@ -136,8 +141,16 @@ func (v *Verdict) UnmarshalJSON(b []byte) error {
 	}
 	*v = Verdict(w.plain)
 	v.Index = *w.Index
+	// A code is shown as text: one that is not of the shape SPEC's codes have is dropped rather
+	// than shown, and does not make the publication malformed.
+	if !warningCodeRe.MatchString(v.WarningBy) {
+		v.WarningBy = ""
+	}
 	return nil
 }
+
+// warningCodeRe is the shape of a warningBy code: SPEC's are lower-case words joined by "-".
+var warningCodeRe = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 
 // OriginEntry is mcporigin's entry for one server: the latest version it judged.
 type OriginEntry struct {
@@ -248,6 +261,11 @@ func validVerdict(v Verdict) error {
 	}
 	if (v.Tier == TierUnconfirmed) != (v.UnconfirmedBy != "") {
 		return fmt.Errorf("%w: unconfirmedBy on a %s remote", ErrMalformed, v.Tier)
+	}
+	// SPEC's schema refuses warningBy on another tier, and does not require it on a warning so
+	// that a publication from before spec 0.23-draft still validates.
+	if v.WarningBy != "" && v.Tier != TierWarning {
+		return fmt.Errorf("%w: warningBy on a %s remote", ErrMalformed, v.Tier)
 	}
 	return nil
 }

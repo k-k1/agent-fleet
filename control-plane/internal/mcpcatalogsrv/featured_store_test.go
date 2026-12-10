@@ -1,0 +1,91 @@
+package mcpcatalogsrv
+
+import (
+	"context"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalog"
+	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+)
+
+func featuredSample() mcpcatalog.FeaturedList {
+	read := time.Date(2026, 12, 8, 14, 35, 59, 123e6, time.UTC)
+	return mcpcatalog.FeaturedList{
+		GeneratedAt:    time.Date(2026, 12, 8, 20, 56, 12, 0, time.UTC),
+		SpecVersion:    "0.24-draft",
+		ProminenceList: "648YX",
+		Remotes: []mcpcatalog.FeaturedRemote{
+			{Name: "com.atlassian/atlassian-mcp-server", Version: "2.0.0", Title: "Atlassian", RemoteIndex: 0,
+				URL: "https://mcp.atlassian.com/v2/mcp", Tier: mcpcatalog.TierFirstParty,
+				RelativeTo: &mcpcatalog.RelativeTo{Organisation: "atlassian", Name: "Atlassian"},
+				IssuerHost: "auth.atlassian.com", ReadAt: &read, ListedBy: mcpcatalog.ListedBy{Organisation: "atlassian"}},
+			{Name: "com.example/mcp", Version: "1.0.0", RemoteIndex: 2,
+				URL: "https://mcp.example.com/t/…?key=…", Tier: mcpcatalog.TierFirstParty,
+				RelativeTo: &mcpcatalog.RelativeTo{Domain: "example.com", RegistrableDomain: "example.com"},
+				ListedBy:   mcpcatalog.ListedBy{Prominence: &mcpcatalog.ProminenceListing{Source: "tranco", Domain: "example.com", Top: 10000}}},
+		},
+	}
+}
+
+// TestFeaturedStoreRoundTrip: a list applied and read back is the same list with the same
+// digest, which an approval names; the shortlist copy's body likewise.
+func TestFeaturedStoreRoundTrip(t *testing.T) {
+	cp := newFakeCP(t)
+	ctx := context.Background()
+	l := featuredSample()
+	rows, err := featuredRows(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.UnixMilli(1_800_000_000_000)
+	head := featuredHead(l, "admin1", now)
+	audit := store.AuditLog{ID: store.NewID(), TenantID: cp.tenant.ID, ActorKind: "user", ActorID: "admin1",
+		Action: "mcp.featured.apply", Target: cp.tenant.Slug, At: store.NowTS()}
+	if err := cp.st.ApplyTenantMCPFeatured(ctx, cp.tenant.ID, "", head, rows, audit); err != nil {
+		t.Fatal(err)
+	}
+	h, got, err := cp.st.GetTenantMCPFeatured(ctx, cp.tenant.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := featuredFromStore(h, got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(back, l) || back.Digest() != l.Digest() || h.AppliedAt != now.UnixMilli() || h.AppliedBy != "admin1" {
+		t.Fatalf("read back:\n%+v\nwant\n%+v", back, l)
+	}
+	if c := mcpcatalog.FeaturedChangeSet(back, l); !c.Empty() {
+		t.Fatalf("round trip shows changes: %+v", c)
+	}
+
+	// Rows that do not read back as applied are an error, never a list to approve against.
+	tampered := append([]store.MCPFeaturedRemoteRow(nil), got...)
+	tampered[1].URL = "https://mcp.example.com/t/x"
+	if _, err := featuredFromStore(h, tampered); err == nil || !strings.Contains(err.Error(), "digest") {
+		t.Fatalf("tampered rows: %v", err)
+	}
+	tampered = append([]store.MCPFeaturedRemoteRow(nil), got...)
+	tampered[0].RelativeTo = "{"
+	if _, err := featuredFromStore(h, tampered); err == nil {
+		t.Fatal("unreadable relativeTo read back")
+	}
+	// Nothing held: the empty list, whatever rows there are.
+	if e, err := featuredFromStore(store.MCPFeaturedHead{}, got); err != nil || len(e.Remotes) != 0 {
+		t.Fatalf("not held: %+v %v", e, err)
+	}
+
+	body, err := featuredBody(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := featuredFromBody(body, l.Digest()); err != nil || !reflect.DeepEqual(b, l) {
+		t.Fatalf("body: %+v %v", b, err)
+	}
+	if _, err := featuredFromBody(body, strings.Repeat("0", 64)); err == nil {
+		t.Fatal("body with another digest read back")
+	}
+}
