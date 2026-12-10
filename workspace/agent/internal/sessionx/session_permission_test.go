@@ -240,12 +240,15 @@ func TestPermissionAnswerRechecksTokenAfterCallLookup(t *testing.T) {
 			const name = "latepermission"
 			sid, p, _ := wrappedPermission(t, name)
 			expect := permissionToken(sid)
-			read := readPermissionCalls
-			readPermissionCalls = func(sid string) ([]status.ToolCallStart, error) {
+			read, count := readPermissionCalls, 0
+			readPermissionCalls = func(sid string) (status.ToolCallLog, error) {
 				calls, err := read(sid)
-				status.NoteCallEnd(sid, "toolu_p")
-				startCall(sid, "Bash · "+p[:65], p, "toolu_next")
-				status.PublishPermissionPrompt(sid, "")
+				count++
+				if count == 2 {
+					status.NoteCallEnd(sid, "toolu_p")
+					startCall(sid, "Bash · "+p, p, "toolu_next")
+					status.PublishPermissionPrompt(sid, "")
+				}
 				return calls, err
 			}
 			t.Cleanup(func() { readPermissionCalls = read })
@@ -857,6 +860,9 @@ func TestPermissionAnswerAfterDeniedCall(t *testing.T) {
 		resultOnCapture  bool
 		resultOnLastRead bool
 		newCallOnCapture bool
+		endCallOnCapture bool
+		transientCall    bool
+		unreadableNewest bool
 		bridge           bool
 		want             int
 	}{
@@ -870,6 +876,10 @@ func TestPermissionAnswerAfterDeniedCall(t *testing.T) {
 		{name: "pending result during final log read", result: "2026-11-09T06:30:01Z", resultOnLastRead: true, want: http.StatusConflict},
 		{name: "newer call during capture", result: "2026-11-09T06:30:01Z", newCallOnCapture: true, want: http.StatusConflict},
 		{name: "newer call during bridge capture", result: "2026-11-09T06:30:01Z", newCallOnCapture: true, bridge: true, want: http.StatusConflict},
+		{name: "competing call ends during capture", result: "2026-11-09T06:30:01Z", endCallOnCapture: true, want: http.StatusConflict},
+		{name: "transient call during capture", result: "2026-11-09T06:30:01Z", transientCall: true, want: http.StatusConflict},
+		{name: "transient call during bridge capture", result: "2026-11-09T06:30:01Z", transientCall: true, bridge: true, want: http.StatusConflict},
+		{name: "unreadable latest transcript", result: "2026-11-09T06:30:01Z", unreadableNewest: true, want: http.StatusConflict},
 		{name: "bridge answers the captured pane", result: "2026-11-09T06:30:01Z", bridge: true, want: http.StatusOK},
 		{name: "legacy start", olderStart: "+toolu_earlier", result: "2026-11-09T06:30:01Z", want: http.StatusConflict},
 	} {
@@ -886,6 +896,9 @@ func TestPermissionAnswerAfterDeniedCall(t *testing.T) {
 			pendingStart := start.Add(2*time.Second + 123400*time.Microsecond)
 			log := fmt.Sprintf("%s\n+toolu_p\t%d\n", olderStart, pendingStart.UnixNano())
 			writeFile(t, filepath.Join(paths.AgentStateDir(), "pending-perm", sid+".calls"), log)
+			if tc.endCallOnCapture {
+				startCall(sid, "Bash · echo next", "echo next", "toolu_next")
+			}
 			transcriptPath := filepath.Join(paths.ClaudeConfigDir(), "projects", "p", sid+".jsonl")
 			const pendingResult = `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_p","content":"Done"}]}}` + "\n"
 			appendPendingResult := func() {
@@ -903,12 +916,25 @@ func TestPermissionAnswerAfterDeniedCall(t *testing.T) {
 					appendPendingResult()
 				}
 			}
+			if tc.unreadableNewest {
+				// A directory can be statted and selected as the newest candidate, but
+				// reading it as a transcript fails on every test runner.
+				newest := filepath.Join(paths.ClaudeConfigDir(), "projects", "newer", sid+".jsonl")
+				if err := os.MkdirAll(newest, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				for path, when := range map[string]time.Time{transcriptPath: start, newest: start.Add(time.Hour)} {
+					if err := os.Chtimes(path, when, when); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
 			if tc.resultOnLastRead {
 				read, count := readPermissionCalls, 0
-				readPermissionCalls = func(sid string) ([]status.ToolCallStart, error) {
+				readPermissionCalls = func(sid string) (status.ToolCallLog, error) {
 					calls, err := read(sid)
 					count++
-					if count == 2 {
+					if count == 3 {
 						appendPendingResult()
 					}
 					return calls, err
@@ -924,6 +950,12 @@ func TestPermissionAnswerAfterDeniedCall(t *testing.T) {
 					startCall(sid, "Bash · echo next", "echo next", "toolu_next")
 				}
 				text := capture(pane)
+				if tc.transientCall {
+					startCall(sid, "Bash · echo next", "echo next", "toolu_next")
+				}
+				if tc.endCallOnCapture || tc.transientCall {
+					status.NoteCallEnd(sid, "toolu_next")
+				}
 				if tc.resultOnCapture {
 					appendPendingResult()
 				}
@@ -1030,16 +1062,16 @@ func TestStatusHookKeepsTheCallsLog(t *testing.T) {
 	post("toolu_a", "")
 	post("toolu_b", "sub1")
 	feedStatusHook(t, "working", `{"session_id":"`+sid+`","prompt_id":"p1"}`) // UserPromptSubmit ends nothing
-	if got, err := status.InFlightCalls(sid); err != nil || len(got) != 1 ||
-		got[0].ID != "toolu_c" || got[0].StartedAt.IsZero() {
+	if got, err := status.ReadToolCallLog(sid); err != nil || len(got.InFlight) != 1 ||
+		got.InFlight[0].ID != "toolu_c" || got.InFlight[0].StartedAt.IsZero() {
 		t.Fatalf("in flight: %v %v", got, err)
 	}
 	feedStatusHook(t, "idle", `{"session_id":"`+sid+`","agent_id":"sub1"}`) // a subagent's stop
-	if got, _ := status.InFlightCalls(sid); len(got) != 1 {
+	if got, _ := status.ReadToolCallLog(sid); len(got.InFlight) != 1 {
 		t.Fatalf("a subagent's stop reset the turn's calls: %v", got)
 	}
 	feedStatusHook(t, "idle", `{"session_id":"`+sid+`"}`)
-	if got, err := status.InFlightCalls(sid); got != nil || err != nil {
+	if got, err := status.ReadToolCallLog(sid); got.InFlight != nil || err != nil {
 		t.Fatalf("after Stop: %v %v", got, err)
 	}
 }

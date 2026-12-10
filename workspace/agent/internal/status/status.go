@@ -8,6 +8,7 @@
 package status
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -739,15 +740,22 @@ type ToolCallStart struct {
 	StartedAt time.Time
 }
 
-// InFlightCalls returns tracked calls with no matching end hook, in log order ("?" for an
-// unknown id). A missing log is no calls; any other read failure is an error.
-func InFlightCalls(sid string) ([]ToolCallStart, error) {
+// ToolCallLog holds the in-flight starts and the revision of the entire log, including calls
+// that both started and ended between two reads.
+type ToolCallLog struct {
+	InFlight []ToolCallStart
+	Revision [sha256.Size]byte
+}
+
+// ReadToolCallLog reports starts with no matching end hook, in log order ("?" for an unknown
+// id). A missing log is no calls; any other read failure is an error.
+func ReadToolCallLog(sid string) (ToolCallLog, error) {
 	b, err := os.ReadFile(callLogs.Path(sid))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return ToolCallLog{}, nil
 	}
 	if err != nil {
-		return nil, err
+		return ToolCallLog{}, err
 	}
 	ended := map[string]bool{}
 	lines := strings.Split(string(b), "\n")
@@ -775,7 +783,7 @@ func InFlightCalls(sid string) ([]ToolCallStart, error) {
 		}
 		out = append(out, call)
 	}
-	return out, nil
+	return ToolCallLog{InFlight: out, Revision: sha256.Sum256(b)}, nil
 }
 
 // PublishPermissionPrompt turns the call the last permtool hook recorded into the pending

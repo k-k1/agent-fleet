@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,7 +30,7 @@ var readPermissionMenu = func(pane string) (claude.PermissionMenu, bool) {
 }
 
 var capturePermissionPane = tmuxx.CapturePaneID
-var readPermissionCalls = status.InFlightCalls
+var readPermissionCalls = status.ReadToolCallLog
 
 // permDecided remembers, per session, the prompt (permissionToken) that has been given its one
 // answer. Until the hook retires the payload the state still reads "permission", and a second
@@ -65,6 +64,11 @@ func permissionToken(sid string) string {
 // not show, or a dialog whose body cannot be read, is refused as "target_mismatch". So is a
 // wrap-ambiguous dialog whose call cannot be isolated from other calls in the log.
 func permissionKeys(sid, pane, choice, detail, command, cwd, pending string) (keys []string, code string) {
+	var before status.ToolCallLog
+	var haveCall bool
+	if command != "" {
+		before, haveCall = pendingPermissionCallSet(sid, pending)
+	}
 	m, ok := readPermissionMenu(pane)
 	if !ok {
 		return nil, "menu_unreadable"
@@ -73,7 +77,7 @@ func permissionKeys(sid, pane, choice, detail, command, cwd, pending string) (ke
 	// hook rewrites the payload (#3359). Only a dialog that shows the payload's target is the one
 	// the card or button was drawn for.
 	check, ambiguous := m.CheckTargetCommandWrap(detail, cwd, command)
-	if check == claude.TargetDiffers || (ambiguous && !onlyPendingPermissionCall(sid, pending)) {
+	if check == claude.TargetDiffers || (ambiguous && (!haveCall || !onlyPendingPermissionCall(sid, pending, before))) {
 		return nil, "target_mismatch"
 	}
 	if k, found := m.Key(choice); found {
@@ -111,7 +115,10 @@ func transcriptConfirmsPermissionCall(sid string, pending status.ToolCallStart, 
 	if pending.StartedAt.IsZero() {
 		return false
 	}
-	lines := claude.TranscriptLines(sid)
+	lines, ok := claude.TranscriptLinesChecked(sid)
+	if !ok {
+		return false
+	}
 	if _, _, settled := claude.ToolResultWindow(lines, pending.ID); settled {
 		return false
 	}
@@ -134,11 +141,12 @@ func transcriptConfirmsPermissionCall(sid string, pending status.ToolCallStart, 
 // onlyPendingPermissionCall disambiguates a wrap from a real newline. The latest PreToolUse
 // supplies the payload even if a sibling raised the dialog, so each other start must have
 // settled. A missed PreToolUse or a reset at turn end can still leave a call untracked.
-func onlyPendingPermissionCall(sid, pending string) bool {
-	running, ok := pendingPermissionCallSet(sid, pending)
-	if !ok {
+func onlyPendingPermissionCall(sid, pending string, before status.ToolCallLog) bool {
+	after, ok := pendingPermissionCallSet(sid, pending)
+	if !ok || before.Revision != after.Revision {
 		return false
 	}
+	running := after.InFlight
 	last := len(running) - 1
 	if last == 0 {
 		return true
@@ -147,17 +155,18 @@ func onlyPendingPermissionCall(sid, pending string) bool {
 	if !transcriptConfirmsPermissionCall(sid, running[last], running[:last]) {
 		return false
 	}
-	// An intervening start cannot inherit evidence read for an earlier log snapshot.
+	// A dialog can appear and close as the screen is captured. Compare the whole log
+	// so a start followed by an end cannot disappear from the evidence.
 	current, ok := pendingPermissionCallSet(sid, pending)
-	return ok && slices.Equal(running, current) && maps.Equal(transcript, claude.TranscriptSnapshot(sid))
+	return ok && after.Revision == current.Revision && maps.Equal(transcript, claude.TranscriptSnapshot(sid))
 }
 
-func pendingPermissionCallSet(sid, pending string) ([]status.ToolCallStart, bool) {
+func pendingPermissionCallSet(sid, pending string) (status.ToolCallLog, bool) {
 	if pending == "" || pending == "?" {
-		return nil, false
+		return status.ToolCallLog{}, false
 	}
-	running, err := readPermissionCalls(sid)
-	return running, err == nil && len(running) != 0 && running[len(running)-1].ID == pending
+	log, err := readPermissionCalls(sid)
+	return log, err == nil && len(log.InFlight) != 0 && log.InFlight[len(log.InFlight)-1].ID == pending
 }
 
 // permissionChoices is what the poll reports beside pendingPermission, so the card offers only

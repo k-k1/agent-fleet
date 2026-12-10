@@ -322,6 +322,13 @@ func TranscriptLines(sid string) [][]byte {
 	return lines
 }
 
+// TranscriptLinesChecked refuses a fallback when a newer candidate could not be read.
+// A decision based on a result's absence needs the live conversation.
+func TranscriptLinesChecked(sid string) ([][]byte, bool) {
+	lines, _, ok := readConversation(jsonlByMtime(sid))
+	return lines, ok
+}
+
 // AssistantText extracts the concatenated text blocks from an assistant event
 // line (skips user/tool/bookkeeping lines).
 func AssistantText(line []byte) string {
