@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,10 +22,16 @@ import (
 // not for good.
 //
 // What one Control Plane asks of the Registry is bounded whatever the views ask of it: at most
-// featuredVersionFlights reads running or waiting, started at most featuredVersionRate a
-// second, none for featuredVersionCooldown after a read failed; a version that cannot be asked
-// for now is answered unavailable, not queued. Each view waits on at most featuredViewWorkers
-// versions at a time.
+// featuredVersionFlights reads running or waiting; a read starts only once it holds one of
+// featuredVersionReads slots and then a token of featuredVersionRate, and not while a failure
+// is cooling down (featuredVersionCooldown), checked right before it starts. A version that
+// cannot be asked for now is answered unavailable, not queued, and a read that never reached the
+// Registry leaves no trace: no failure kept, no cooldown. Each view waits on at most
+// featuredViewWorkers versions at a time.
+//
+// An entry is keyed by the version and the remote indexes asked for, and keeps only those
+// remotes (mcpcatalog.BoundServerAt): the search's cap on how many remotes an entry shows does
+// not decide which listed remotes exist.
 const (
 	featuredVersionTTL = 6 * time.Hour
 	// featuredVersionFailTTL: a failed read is kept this long, so one version that cannot be
@@ -38,7 +47,7 @@ const (
 	// featuredVersionRate and featuredVersionBurst bound how often reads start: a cache that
 	// keeps losing entries cannot turn into a steady stream of reads.
 	featuredVersionRate  = rate.Limit(4)
-	featuredVersionBurst = 16
+	featuredVersionBurst = featuredVersionReads
 	// featuredViewWorkers bounds the versions one call waits on at once.
 	featuredViewWorkers = 8
 	// featuredVersionBudget bounds one read, its waits included, detached from the caller who
@@ -52,10 +61,12 @@ const (
 
 // versionRead is one exact version's read, bounded as the search bounds what it shows: found
 // false for a version the Registry answers 404 for (or one whose name or version is no lookup
-// key), failed true when it could not be read now.
+// key), failed true when it could not be read now. overBound holds the indexes asked for whose
+// remote exists but is over the display bounds.
 type versionRead struct {
 	server         mcpcatalog.RegistryServer
 	headersOmitted map[int]bool
+	overBound      map[int]bool
 	found          bool
 	failed         bool
 }
@@ -95,14 +106,32 @@ func newVersionCache(read func(ctx context.Context, name, version string) (mcpca
 		entries: map[string]cachedVersion{}, flights: map[string]*versionFlight{}}
 }
 
+// versionAt is one version and the remote indexes asked of it, in ascending order.
+type versionAt struct {
+	name, version string
+	indexes       []int
+}
+
+func (v versionAt) key() string {
+	var b strings.Builder
+	b.WriteString(v.name + "@" + v.version + "#")
+	for i, x := range v.indexes {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(strconv.Itoa(x))
+	}
+	return b.String()
+}
+
 func versionKey(name, version string) string { return name + "@" + version }
 
-// get answers name@version from the cache, or from the one upstream read every caller asking
-// the same version waits on. A version not cached and not being read is answered unavailable at
+// get answers v from the cache, or from the one upstream read every caller asking the same
+// version and indexes waits on. One not cached and not being read is answered unavailable at
 // once, and not kept, while the flights are full or a failure is cooling down. ctx bounds only
 // this caller's wait: one who leaves gets unavailable and the read goes on for the others.
-func (c *versionCache) get(ctx context.Context, name, version string) versionRead {
-	key := versionKey(name, version)
+func (c *versionCache) get(ctx context.Context, v versionAt) versionRead {
+	key := v.key()
 	c.mu.Lock()
 	if e, ok := c.entries[key]; ok && c.now().Sub(e.at) < e.ttl {
 		c.mu.Unlock()
@@ -117,7 +146,7 @@ func (c *versionCache) get(ctx context.Context, name, version string) versionRea
 		}
 		f = &versionFlight{done: make(chan struct{})}
 		c.flights[key] = f
-		go c.fly(key, name, version, f)
+		go c.fly(key, v, f)
 	}
 	c.mu.Unlock()
 	select {
@@ -128,25 +157,10 @@ func (c *versionCache) get(ctx context.Context, name, version string) versionRea
 	}
 }
 
-func (c *versionCache) fly(key, name, version string, f *versionFlight) {
+func (c *versionCache) fly(key string, v versionAt, f *versionFlight) {
 	ctx, cancel := context.WithTimeout(context.Background(), featuredVersionBudget)
 	defer cancel()
-	rd := versionRead{failed: true}
-	if c.limit.Wait(ctx) == nil {
-		select {
-		case c.sem <- struct{}{}:
-			s, err := c.read(ctx, name, version)
-			<-c.sem
-			switch {
-			case err == nil:
-				rd = versionRead{}
-				rd.server, rd.headersOmitted, rd.found = mcpcatalog.BoundServer(s)
-			case errors.Is(err, mcpcatalog.ErrNotFound):
-				rd = versionRead{}
-			}
-		case <-ctx.Done():
-		}
-	}
+	rd, reached := c.readOnce(ctx, v)
 	ttl := featuredVersionTTL
 	if rd.failed {
 		ttl = featuredVersionFailTTL
@@ -157,18 +171,57 @@ func (c *versionCache) fly(key, name, version string, f *versionFlight) {
 	}
 	c.mu.Lock()
 	delete(c.flights, key)
-	if rd.failed {
-		c.coolUntil = c.now().Add(c.cooldown)
-	}
-	if size <= featuredVersionBytes {
-		// Stored under the lock that removes the flight, so a caller arriving now finds the
-		// read instead of starting a second one.
-		c.entries[key] = cachedVersion{at: c.now(), ttl: ttl, size: size, read: rd}
-		c.prune()
+	if reached {
+		if rd.failed {
+			c.coolUntil = c.now().Add(c.cooldown)
+		}
+		if size <= featuredVersionBytes {
+			// Stored under the lock that removes the flight, so a caller arriving now finds
+			// the read instead of starting a second one.
+			c.entries[key] = cachedVersion{at: c.now(), ttl: ttl, size: size, read: rd}
+			c.prune()
+		}
 	}
 	c.mu.Unlock()
 	f.read = rd
 	close(f.done)
+}
+
+// readOnce reads v once it holds a slot and a rate token, unless a failure is cooling down by
+// then. reached is false when no request was sent: the read is then unavailable for its waiters
+// only.
+func (c *versionCache) readOnce(ctx context.Context, v versionAt) (versionRead, bool) {
+	unavailable := versionRead{failed: true}
+	select {
+	case c.sem <- struct{}{}:
+	case <-ctx.Done():
+		return unavailable, false
+	}
+	defer func() { <-c.sem }()
+	// The rate is taken after the slot, so it times the reads' actual starts.
+	if c.limit.Wait(ctx) != nil {
+		return unavailable, false
+	}
+	c.mu.Lock()
+	cooling := c.now().Before(c.coolUntil)
+	c.mu.Unlock()
+	if cooling {
+		return unavailable, false
+	}
+	s, err := c.read(ctx, v.name, v.version)
+	switch {
+	case err == nil:
+		idx := make(map[int]bool, len(v.indexes))
+		for _, i := range v.indexes {
+			idx[i] = true
+		}
+		var rd versionRead
+		rd.server, rd.headersOmitted, rd.overBound, rd.found = mcpcatalog.BoundServerAt(s, idx)
+		return rd, true
+	case errors.Is(err, mcpcatalog.ErrNotFound):
+		return versionRead{}, true
+	}
+	return unavailable, true
 }
 
 // prune drops the expired entries once the cache is over a bound, then the oldest until it is
@@ -202,27 +255,35 @@ func (c *versionCache) prune() {
 	}
 }
 
-// getAll reads every version l names, each once, c.workers at a time.
+// getAll reads every version l names with the remote indexes l lists of it, each once,
+// c.workers at a time. The answer is keyed by versionKey.
 func (c *versionCache) getAll(ctx context.Context, l mcpcatalog.FeaturedList) map[string]versionRead {
-	type nv struct{ name, version string }
-	var todo []nv
-	out := map[string]versionRead{}
+	at := map[string]*versionAt{}
+	var todo []*versionAt
 	for _, r := range l.Remotes {
 		key := versionKey(r.Name, r.Version)
-		if _, seen := out[key]; !seen {
-			out[key] = versionRead{failed: true}
-			todo = append(todo, nv{r.Name, r.Version})
+		v, ok := at[key]
+		if !ok {
+			v = &versionAt{name: r.Name, version: r.Version}
+			at[key] = v
+			todo = append(todo, v)
 		}
+		v.indexes = append(v.indexes, r.RemoteIndex)
+	}
+	out := make(map[string]versionRead, len(todo))
+	for _, v := range todo {
+		sort.Ints(v.indexes)
+		out[versionKey(v.name, v.version)] = versionRead{failed: true}
 	}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	next := make(chan nv)
+	next := make(chan *versionAt)
 	for i := 0; i < c.workers && i < len(todo); i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for v := range next {
-				rd := c.get(ctx, v.name, v.version)
+				rd := c.get(ctx, *v)
 				mu.Lock()
 				out[versionKey(v.name, v.version)] = rd
 				mu.Unlock()

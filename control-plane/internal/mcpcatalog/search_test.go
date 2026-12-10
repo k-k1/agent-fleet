@@ -900,3 +900,28 @@ func waitFor(t *testing.T, cond func() bool) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+// TestBoundServerAt: only the remotes asked for are kept, however many come before them; text
+// and headers are bounded as the search bounds them; a URL over the bound is reported apart.
+func TestBoundServerAt(t *testing.T) {
+	var rems []RegistryRemote
+	for i := 0; i < 100; i++ {
+		rems = append(rems, RegistryRemote{Index: i, URL: fmt.Sprintf("https://x.example/%d", i)})
+	}
+	rems[90].URL = "https://x.example/" + strings.Repeat("a", maxURLBytes)
+	rems[95].Headers = json.RawMessage(`[` + strings.TrimSuffix(strings.Repeat(`{"name":"X"},`, maxRemoteHeaders+1), ",") + `]`)
+	s := RegistryServer{Name: "n", Version: "1", Description: strings.Repeat("d", 5000), Remotes: rems}
+	b, headers, over, ok := BoundServerAt(s, map[int]bool{80: true, 90: true, 95: true, 200: true})
+	if !ok || len(b.Remotes) != 2 || b.Remotes[0].Index != 80 || b.Remotes[1].Index != 95 {
+		t.Fatalf("kept %+v (%v)", b.Remotes, ok)
+	}
+	if !over[90] || len(over) != 1 || !headers[95] || b.Remotes[1].Headers != nil {
+		t.Fatalf("over %v, headers %v", over, headers)
+	}
+	if n := len([]rune(b.Description)); n > maxDescRunes {
+		t.Fatalf("description of %d runes", n)
+	}
+	if _, _, _, ok := BoundServerAt(RegistryServer{Name: strings.Repeat("n", maxIDBytes+1), Version: "1"}, nil); ok {
+		t.Fatal("an over-long name is a lookup key")
+	}
+}

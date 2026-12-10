@@ -315,15 +315,19 @@ type featuredMemberWire struct {
 // featuredItemWire is one listed remote. Unavailable: its version could not be read now; Remote
 // is then nil and the entry shows the listed name and title only.
 type featuredItemWire struct {
-	Name          string      `json:"name"`
-	Version       string      `json:"version"`
-	Title         string      `json:"title,omitempty"`
-	Description   string      `json:"description,omitempty"`
-	WebsiteURL    string      `json:"websiteUrl,omitempty"`
-	Status        string      `json:"status,omitempty"`
-	StatusMessage string      `json:"statusMessage,omitempty"`
-	Unavailable   bool        `json:"unavailable,omitempty"`
-	Remote        *remoteWire `json:"remote,omitempty"`
+	Name          string `json:"name"`
+	Version       string `json:"version"`
+	Title         string `json:"title,omitempty"`
+	Description   string `json:"description,omitempty"`
+	WebsiteURL    string `json:"websiteUrl,omitempty"`
+	Status        string `json:"status,omitempty"`
+	StatusMessage string `json:"statusMessage,omitempty"`
+	Unavailable   bool   `json:"unavailable,omitempty"`
+	// OverBound: the remote exists in its version but is over the display bounds (a URL
+	// longer than the search shows); Remote is nil. Not counted in LeftOut, which is for
+	// remotes that are gone.
+	OverBound bool        `json:"overBound,omitempty"`
+	Remote    *remoteWire `json:"remote,omitempty"`
 }
 
 // member (GET /api/mcp-catalog/featured) is the tenant's held list, each remote read from its
@@ -396,6 +400,11 @@ func featuredItem(p mcpcatalog.Policy, l mcpcatalog.FeaturedList, fr mcpcatalog.
 		}
 	}
 	if rem == nil {
+		if rd.overBound[fr.RemoteIndex] {
+			item.Title, item.Status = s.Title, string(s.Status)
+			item.OverBound = true
+			return item, true
+		}
 		return item, false
 	}
 	item.Title, item.Description, item.WebsiteURL = s.Title, s.Description, s.WebsiteURL

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestMCPFeaturedSQLite(t *testing.T) { checkMCPFeatured(t, openCatalogStatusSQLite(t)) }
@@ -472,5 +473,82 @@ func checkMCPFeaturedConcurrentApply(t *testing.T, st *SQL) {
 	h, rows, err := st.GetTenantMCPFeatured(ctx, a.ID)
 	if err != nil || h.Digest != "h1" || !reflect.DeepEqual(rows, featuredRemoteRows(3+won, fmt.Sprint(won))) {
 		t.Fatalf("list after the race: %+v %d rows (%v), winner %d", h, len(rows), err, won)
+	}
+}
+
+// TestMCPFeaturedApplySharesTheCopyPostgres: an apply holds the copy's row with a shared lock.
+// While one is held (here by a transaction standing in for a long apply), another tenant's apply
+// goes ahead, and a fetch storing a newer publication waits for it.
+func TestMCPFeaturedApplySharesTheCopyPostgres(t *testing.T) {
+	st := openCatalogStatusPostgres(t)
+	ctx := context.Background()
+	b, err := st.CreateTenant(ctx, "ops", "Ops")
+	if err != nil {
+		t.Fatal(err)
+	}
+	setCopy(t, st, "h1")
+	if _, err := st.db.ExecContext(ctx, `UPDATE mcp_shortlist_fetch SET generated_at=100 WHERE id=?`, MCPShortlistSource); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := st.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback()
+	var d string
+	if err := holder.QueryRowContext(ctx, `SELECT digest FROM mcp_shortlist_fetch WHERE id=? FOR SHARE`, MCPShortlistSource).Scan(&d); err != nil {
+		t.Fatal(err)
+	}
+	actx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := st.ApplyTenantMCPFeatured(actx, b.ID, "", false, manual(MCPFeaturedHead{Digest: "h1", GeneratedAt: 100}),
+		featuredRemoteRows(2, "a"), featuredAudit(b.ID, "mcp.featured.apply")); err != nil {
+		t.Fatalf("apply beside a held shared lock: %v", err)
+	}
+	if err := holder.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+
+	// An apply holds the lock itself until its commit. It is held mid-transaction here by an
+	// uncommitted audit row with the id the apply inserts, which it waits on after reading the
+	// copy; a fetch meanwhile waits for the apply.
+	c, err := st.CreateTenant(ctx, "dev", "Dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit := featuredAudit(c.ID, "mcp.featured.apply")
+	blocker, err := st.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Rollback()
+	if _, err := blocker.ExecContext(ctx, `INSERT INTO audit_log(id, tenant_id, actor_kind, actor_id, action, target, detail, at, http_status)
+		VALUES(?, ?, 'user', 'x', 'x', '', '', ?, 0)`, audit.ID, c.ID, audit.At); err != nil {
+		t.Fatal(err)
+	}
+	applied := make(chan error, 1)
+	go func() {
+		applied <- st.ApplyTenantMCPFeatured(ctx, c.ID, "", false, manual(MCPFeaturedHead{Digest: "h1", GeneratedAt: 100}),
+			featuredRemoteRows(2, "c"), audit)
+	}()
+	time.Sleep(300 * time.Millisecond) // the apply reaches its audit insert
+	stored := make(chan error, 1)
+	go func() {
+		_, err := st.RecordMCPShortlistFetch(ctx, `{"v":2}`, "h2", 200, 300)
+		stored <- err
+	}()
+	select {
+	case err := <-stored:
+		t.Fatalf("a fetch stored while an apply held the copy: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := blocker.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-applied; err != nil {
+		t.Fatalf("the apply: %v", err)
+	}
+	if err := <-stored; err != nil {
+		t.Fatal(err)
 	}
 }

@@ -337,12 +337,19 @@ func (s *SQL) ApplyTenantMCPFeatured(ctx context.Context, tenantID, base string,
 	if auto && !(held.Held() && held.AutoApply) {
 		return ErrMCPFeaturedAutoOff
 	}
-	// The copy is read under its own row lock, taken after the tenant's: a fetch storing a newer
-	// publication waits for this commit, or this apply sees it and is refused. A fetch never
-	// takes a tenant lock, so the two orders cannot deadlock.
+	if held.Digest != base {
+		return ErrMCPFeaturedBaseChanged
+	}
+	if held.Held() && head.GeneratedAt <= held.GeneratedAt {
+		return ErrMCPFeaturedNotNewer
+	}
+	// The copy is read last, under a shared lock held until the commit: a fetch storing a newer
+	// publication (an exclusive lock) waits for this commit, or this apply sees it and is
+	// refused, while applies to other tenants read the copy side by side. A fetch never takes a
+	// tenant lock, so the two orders cannot deadlock.
 	lock := ""
 	if s.dialect == "postgres" {
-		lock = " FOR UPDATE"
+		lock = " FOR SHARE"
 	}
 	var copyDigest string
 	switch err := tx.QueryRowContext(ctx, `SELECT digest FROM mcp_shortlist_fetch WHERE id=?`+lock, MCPShortlistSource).Scan(&copyDigest); {
@@ -352,12 +359,6 @@ func (s *SQL) ApplyTenantMCPFeatured(ctx context.Context, tenantID, base string,
 	}
 	if copyDigest != head.Digest {
 		return ErrMCPFeaturedPublicationMoved
-	}
-	if held.Digest != base {
-		return ErrMCPFeaturedBaseChanged
-	}
-	if held.Held() && head.GeneratedAt <= held.GeneratedAt {
-		return ErrMCPFeaturedNotNewer
 	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO tenant_mcp_featured (tenant_id, digest, generated_at, spec_version, prominence_list, applied_at, applied_by)

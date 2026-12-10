@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -606,14 +607,14 @@ func TestFeaturedVersionCacheExpires(t *testing.T) {
 		return mcpcatalog.RegistryServer{Name: "n"}, nil
 	}, func() time.Time { return now })
 	ctx := context.Background()
-	c.get(ctx, "n", "1")
+	c.get(ctx, at("n"))
 	now = now.Add(featuredVersionTTL - time.Second)
-	c.get(ctx, "n", "1")
+	c.get(ctx, at("n"))
 	if calls.Load() != 1 {
 		t.Fatal("read again within the TTL")
 	}
 	now = now.Add(time.Second)
-	if rd := c.get(ctx, "n", "1"); !rd.found || calls.Load() != 2 {
+	if rd := c.get(ctx, at("n")); !rd.found || calls.Load() != 2 {
 		t.Fatalf("not read again after the TTL: %d", calls.Load())
 	}
 }
@@ -781,8 +782,9 @@ func TestFeaturedMemberViewIsBounded(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 	m := rg.member()
-	if len(m.Items) != 2 || m.LeftOut != 1 {
-		t.Fatalf("%d items, %d left out", len(m.Items), m.LeftOut)
+	// The remote with a URL over the bound exists: shown as such, not counted as gone.
+	if len(m.Items) != 3 || m.LeftOut != 0 || !m.Items[2].OverBound || m.Items[2].Remote != nil {
+		t.Fatalf("%d items, %d left out: %+v", len(m.Items), m.LeftOut, m.Items)
 	}
 	it := m.Items[1]
 	if n := len([]rune(it.Description)); n > 1000 {
@@ -863,16 +865,130 @@ func TestFeaturedVersionReadsAreBounded(t *testing.T) {
 		return mcpcatalog.RegistryServer{}, &mcpcatalog.StatusError{Code: 502}
 	}, clock)
 	bg := context.Background()
-	if rd := c2.get(bg, "a", "1"); !rd.failed || c2calls.Load() != 1 {
+	if rd := c2.get(bg, at("a")); !rd.failed || c2calls.Load() != 1 {
 		t.Fatalf("first read: %+v %d", rd, c2calls.Load())
 	}
-	if rd := c2.get(bg, "b", "1"); !rd.failed || c2calls.Load() != 1 {
+	if rd := c2.get(bg, at("b")); !rd.failed || c2calls.Load() != 1 {
 		t.Fatalf("read during the cooldown: %d calls", c2calls.Load())
 	}
 	mu.Lock()
 	now = now.Add(featuredVersionCooldown)
 	mu.Unlock()
-	if c2.get(bg, "b", "1"); c2calls.Load() != 2 {
+	if c2.get(bg, at("b")); c2calls.Load() != 2 {
 		t.Fatalf("after the cooldown: %d calls", c2calls.Load())
+	}
+}
+
+// at is version 1 of name, remote 0.
+func at(name string) versionAt { return versionAt{name: name, version: "1", indexes: []int{0}} }
+
+// TestFeaturedVersionReadStartsAreBounded: the rate and the cooldown apply where a read actually
+// starts. A read waiting for a slot when another fails does not start; it is not kept as a
+// failure and does not extend the cooldown. Reads that start are spaced by the rate.
+func TestFeaturedVersionReadStartsAreBounded(t *testing.T) {
+	var calls atomic.Int32
+	release := make(chan struct{})
+	now := pub1
+	var mu sync.Mutex
+	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	c := newVersionCache(func(ctx context.Context, name, _ string) (mcpcatalog.RegistryServer, error) {
+		calls.Add(1)
+		if name == "a" {
+			<-release
+			return mcpcatalog.RegistryServer{}, &mcpcatalog.StatusError{Code: 502}
+		}
+		return mcpcatalog.RegistryServer{Name: name, Version: "1", Remotes: []mcpcatalog.RegistryRemote{{Index: 0, URL: "https://x.example/"}}}, nil
+	}, clock)
+	c.sem = make(chan struct{}, 1)
+	c.limit.SetLimit(rate.Inf)
+	bg := context.Background()
+	done := make(chan versionRead, 2)
+	go func() { done <- c.get(bg, at("a")) }()
+	for calls.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	// b waits for the one slot a holds.
+	go func() { done <- c.get(bg, at("b")) }()
+	for {
+		c.mu.Lock()
+		n := len(c.flights)
+		c.mu.Unlock()
+		if n == 2 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	close(release)
+	<-done
+	if rd := <-done; !rd.failed {
+		t.Fatalf("b: %+v", rd)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("b was read during the cooldown: %d reads", n)
+	}
+	c.mu.Lock()
+	_, kept := c.entries[at("b").key()]
+	cool := c.coolUntil
+	c.mu.Unlock()
+	if kept || !cool.Equal(pub1.Add(featuredVersionCooldown)) {
+		t.Fatalf("an unsent read left a trace: kept %v, cooldown until %v", kept, cool)
+	}
+	mu.Lock()
+	now = now.Add(featuredVersionCooldown)
+	mu.Unlock()
+	if rd := c.get(bg, at("b")); !rd.found || calls.Load() != 2 {
+		t.Fatalf("after the cooldown: %+v, %d reads", rd, calls.Load())
+	}
+
+	// The rate times the starts, whatever waited for a slot: 10 a second, burst 1.
+	var starts []time.Time
+	var smu sync.Mutex
+	r := newVersionCache(func(context.Context, string, string) (mcpcatalog.RegistryServer, error) {
+		smu.Lock()
+		starts = append(starts, time.Now())
+		smu.Unlock()
+		return mcpcatalog.RegistryServer{}, mcpcatalog.ErrNotFound
+	}, clock)
+	r.limit = rate.NewLimiter(10, 1)
+	var wg sync.WaitGroup
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func(i int) { defer wg.Done(); r.get(bg, at(fmt.Sprintf("r%d", i))) }(i)
+	}
+	wg.Wait()
+	sort.Slice(starts, func(i, j int) bool { return starts[i].Before(starts[j]) })
+	if len(starts) != 5 {
+		t.Fatalf("%d starts", len(starts))
+	}
+	for i := 1; i < len(starts); i++ {
+		if gap := starts[i].Sub(starts[i-1]); gap < 80*time.Millisecond {
+			t.Fatalf("starts %d and %d only %v apart", i-1, i, gap)
+		}
+	}
+}
+
+// TestFeaturedRemotePastTheSearchCap: a listed remote is shown however many remotes come before
+// it in its version; the search's cap on remotes shown does not apply.
+func TestFeaturedRemotePastTheSearchCap(t *testing.T) {
+	rg := newFeaturedRig(t)
+	servers := featuredServers()
+	notion := servers["com.notion/mcp@1.0.0"]
+	var rems []mcpcatalog.RegistryRemote
+	for i := 1; i <= 80; i++ {
+		rems = append(rems, mcpcatalog.RegistryRemote{Index: i, URL: fmt.Sprintf("https://mcp.notion.com/r%d", i)})
+	}
+	notion.Remotes = append(rems, mcpcatalog.RegistryRemote{Index: 81, URL: "https://mcp.notion.com/mcp"})
+	servers["com.notion/mcp@1.0.0"] = notion
+	rg.cat.servers = servers
+	l := shortlistAt(pub1)
+	l.Servers[0].Remotes[0].Index = 81
+	rg.src.set(l, nil)
+	rg.fetch()
+	if w := rg.applyCopy(""); w.Code != http.StatusOK {
+		t.Fatal(w.Body.String())
+	}
+	m := rg.member()
+	if m.LeftOut != 0 || m.Items[0].Remote == nil || m.Items[0].Remote.Index != 81 || !m.Items[0].Remote.Addable {
+		t.Fatalf("remote 81: %+v, left out %d", m.Items[0], m.LeftOut)
 	}
 }
