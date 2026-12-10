@@ -30,16 +30,37 @@ const (
 	notAddableVariables = "variables" // a URL template: the URL form is the way to add it
 	notAddableHeaders   = "headers"   // its declared headers were left out of the listing
 	notAddablePolicy    = "policy"    // the tenant's policy does not admit the badge
+	// mcporigin's verdict for the index is for another scheme or host (mcpcatalog.VerdictURLDiffers)
+	notAddableVerdictURL = "verdict-url"
 )
 
 // searchDeadline bounds one search request. The upstream search has its own budget and keeps
 // running for the others waiting on it when this one gives up.
 const searchDeadline = 35 * time.Second
 
-// Catalog answers searches; *mcpcatalog.Searcher in production.
+// Catalog answers searches (*mcpcatalog.Searcher in production) and the add's fresh reads.
 type Catalog interface {
 	Search(ctx context.Context, query string) (mcpcatalog.SearchView, error)
+	Fresh
 }
+
+// sources is the production Catalog: the cached searcher, and the clients themselves for the
+// fresh reads.
+type sources struct {
+	*mcpcatalog.Searcher
+	reg    *mcpcatalog.RegistryClient
+	origin *mcpcatalog.OriginClient
+}
+
+func (s sources) Version(ctx context.Context, name, version string) (mcpcatalog.RegistryServer, error) {
+	return s.reg.Version(ctx, name, version)
+}
+
+func (s sources) Lookup(ctx context.Context, name string) (mcpcatalog.OriginInfo, mcpcatalog.OriginEntry, error) {
+	return s.origin.Lookup(ctx, name)
+}
+
+func (s sources) Registry() string { return s.reg.Base() }
 
 // Environment of FromEnv.
 const (
@@ -66,7 +87,7 @@ func FromEnv() Catalog {
 		log.Printf("WARN: MCP catalog off: %v", err)
 		return nil
 	}
-	return mcpcatalog.NewSearcher(reg, org)
+	return sources{Searcher: mcpcatalog.NewSearcher(reg, org), reg: reg, origin: org}
 }
 
 // Register adds the catalog's routes. cat nil is the catalog off.
@@ -74,6 +95,8 @@ func Register(mux *http.ServeMux, cp CP, cat Catalog) {
 	a := api{cp: cp, cat: cat}
 	mux.HandleFunc("GET /api/mcp-catalog", a.info)
 	mux.HandleFunc("GET /api/mcp-catalog/search", a.search)
+	mux.HandleFunc("GET /api/mcp-catalog/verdict", a.verdict)
+	mux.HandleFunc("POST /api/mcp-catalog/add", a.add)
 	mux.HandleFunc("GET /api/admin/tenants/{slug}/mcp-catalog-policy", a.getPolicy)
 	mux.HandleFunc("PUT /api/admin/tenants/{slug}/mcp-catalog-policy", a.putPolicy)
 }
@@ -335,6 +358,8 @@ func remoteAnswer(p mcpcatalog.Policy, sv mcpcatalog.ServerView, rem mcpcatalog.
 	switch {
 	case sv.Server.Status == mcpcatalog.StatusDeleted:
 		rw.NotAddable = notAddableDeleted
+	case sv.VerdictURLDiffers(rem):
+		rw.NotAddable = notAddableVerdictURL
 	case b.Badge == mcpcatalog.BadgeWarning:
 		rw.NotAddable = notAddableWarning
 	case rw.HasVariables:

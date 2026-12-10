@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 )
 
 // EgressStat is one destination host with its would-allow / would-block hit counts
@@ -37,6 +38,62 @@ type EgressStore interface {
 	AddAllowlist(ctx context.Context, e AllowlistEntry) error
 	SetAllowlistState(ctx context.Context, id, state string) error
 	EffectiveAllowlist(ctx context.Context) ([]string, error)
+	ProposeAllowlist(ctx context.Context, e AllowlistEntry, maxOpen int, audit AuditLog) (existing AllowlistEntry, found bool, err error)
+}
+
+// ErrAllowlistProposalsFull is ProposeAllowlist's answer when maxOpen requests are open.
+var ErrAllowlistProposalsFull = errors.New("store: too many open allowlist requests")
+
+// ProposeAllowlist files e as a proposed row with its audit row, unless the table already holds
+// an active or proposed row for e.Entry (returned, found true, nothing written) or maxOpen
+// proposed rows (ErrAllowlistProposalsFull). The check, the count and the insert see the whole
+// table and run serialised, so two requests for one entry file one row and concurrent requests
+// never pass the cap: Postgres takes a transaction advisory lock, and SQLite's single connection
+// runs one transaction at a time.
+func (s *SQL) ProposeAllowlist(ctx context.Context, e AllowlistEntry, maxOpen int, audit AuditLog) (AllowlistEntry, bool, error) {
+	var opts *sql.TxOptions
+	if s.dialect == "postgres" {
+		opts = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	}
+	tx, err := s.db.BeginTx(ctx, opts)
+	if err != nil {
+		return AllowlistEntry{}, false, err
+	}
+	defer tx.Rollback()
+	if s.dialect == "postgres" {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(?, 0))`, "af:egress-propose"); err != nil {
+			return AllowlistEntry{}, false, err
+		}
+	}
+	var got AllowlistEntry
+	err = tx.QueryRowContext(ctx,
+		`SELECT id, tenant_id, entry, state, reason, added_by, added_at FROM egress_allowlist
+		 WHERE entry=? AND state IN ('active', 'proposed')
+		 ORDER BY CASE state WHEN 'active' THEN 0 ELSE 1 END, added_at DESC, id DESC LIMIT 1`, e.Entry).
+		Scan(&got.ID, &got.TenantID, &got.Entry, &got.State, &got.Reason, &got.AddedBy, &got.AddedAt)
+	switch {
+	case err == nil:
+		return got, true, nil
+	case !errors.Is(err, sql.ErrNoRows):
+		return AllowlistEntry{}, false, err
+	}
+	var open int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM egress_allowlist WHERE state='proposed'`).Scan(&open); err != nil {
+		return AllowlistEntry{}, false, err
+	}
+	if open >= maxOpen {
+		return AllowlistEntry{}, false, ErrAllowlistProposalsFull
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO egress_allowlist(id, tenant_id, entry, state, reason, added_by, added_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?)`,
+		e.ID, e.TenantID, e.Entry, e.State, e.Reason, e.AddedBy, e.AddedAt); err != nil {
+		return AllowlistEntry{}, false, err
+	}
+	if err := insertAuditRow(ctx, tx, audit); err != nil {
+		return AllowlistEntry{}, false, fmt.Errorf("%w: %w", ErrAuditWrite, err)
+	}
+	return AllowlistEntry{}, false, tx.Commit()
 }
 
 // RecordEgress accumulates egress hits into the (day, host, allowed) bucket

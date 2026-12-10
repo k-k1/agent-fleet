@@ -187,3 +187,106 @@ func TestJoin(t *testing.T) {
 		t.Errorf("nil entry joined: %+v", v)
 	}
 }
+
+// A verdict joins only the remote on its own scheme and host: the redacted path never decides,
+// and a verdict for another host is not lent to the URL the Registry answers now.
+func TestJoinComparesTheRemotesOrigin(t *testing.T) {
+	e := &OriginEntry{Name: "x.example/s", Version: "2.0.0", Verdicts: []Verdict{
+		{Index: 0, URL: "https://MCP.X.example./…/mcp", Tier: TierFirstParty}}}
+	for url, joins := range map[string]bool{
+		"https://mcp.x.example/v1/mcp":       true,
+		"https://mcp.x.example:443/any/mcp":  true,
+		"https://mcp.other.example/v1/mcp":   false,
+		"http://mcp.x.example/v1/mcp":        false,
+		"https://mcp.x.example.evil.example": false,
+		"https://mcp.x.example:8443/v1/mcp":  false,
+		"https://mcp.x.example/v1/other":     false,
+		"https://mcp.x.example/v1/mcp/":      false,
+		"https://mcp.x.example/v1/mcp?a=1":   false,
+	} {
+		s := RegistryServer{Name: "x.example/s", Version: "2.0.0", Official: true, Remotes: []RegistryRemote{{Index: 0, URL: url}}}
+		if v := Join(s, s.Remotes[0], e); (v != nil) != joins {
+			t.Errorf("%s: joined %v, want %v", url, v != nil, joins)
+		}
+		if d := VerdictURLDiffers(s, s.Remotes[0], e); d == joins {
+			t.Errorf("%s: differs %v", url, d)
+		}
+	}
+	s := RegistryServer{Name: "x.example/s", Version: "2.0.0", Official: true, Remotes: []RegistryRemote{{Index: 1, URL: "https://a.example"}}}
+	if VerdictURLDiffers(s, s.Remotes[0], e) {
+		t.Error("a remote without a verdict differs from nothing")
+	}
+}
+
+// The published URL's redacted parts match anything in their place and nothing else is left out:
+// an account in the path tells two remotes on one host apart, a port is part of the origin, and
+// the query is compared by its keys.
+func TestSameRemote(t *testing.T) {
+	for _, c := range []struct {
+		published, registry string
+		same                bool
+	}{
+		{"https://h.example/u/alice/mcp", "https://h.example/u/alice/mcp", true},
+		{"https://h.example/u/alice/mcp", "https://h.example/u/bob/mcp", false},
+		{"https://h.example/@alice/mcp", "https://h.example/@Alice/mcp", false},
+		{"https://h.example/api/apps/…/functions/mcp", "https://h.example/api/apps/0f3a9c2e7b1d4e6f8a0b/functions/mcp", true},
+		{"https://h.example/api/apps/…/functions/mcp", "https://h.example/api/apps/x/y/functions/mcp", false},
+		{"https://h.example/mcp%2Fv1", "https://h.example/mcp%2fv1", false},
+		{"https://h.example:443/mcp", "https://H.Example./mcp", true},
+		{"http://h.example:80/mcp", "http://h.example/mcp", true},
+		{"https://h.example:8443/mcp", "https://h.example/mcp", false},
+		{"https://h.example/mcp?token=…&x=…", "https://h.example/mcp?token=s3cr3t&x=1", true},
+		{"https://h.example/mcp?token=…", "https://h.example/mcp?key=s3cr3t", false},
+		{"https://h.example/mcp?…", "https://h.example/mcp?sk_" + "live_0123456789abcdefgh", true}, // built: no credential-shaped literal
+		{"https://h.example/mcp?token=…", "https://h.example/mcp", false},
+		{"…", "https://h.example/mcp", false},
+		{"https://h.example", "https://h.example/", true},
+	} {
+		if got := sameRemote(c.published, c.registry); got != c.same {
+			t.Errorf("sameRemote(%q, %q) = %v", c.published, c.registry, got)
+		}
+	}
+}
+
+// redactPairs are Registry URLs and what mcporigin publishes for them, produced by its
+// internal/feed RedactURL (mcporigin 7107bdd). Each published URL names its own raw URL.
+var redactPairs = []struct{ raw, published string }{
+	{"https://h.example/mcp", "https://h.example/mcp"},
+	{"https://h.example/a%2Fb/mcp", "https://h.example/a%2Fb/mcp"},
+	{"https://h.example/a/b/mcp", "https://h.example/a/b/mcp"},
+	{"https://h.example/%E2%80%A6/mcp", "https://h.example/%E2%80%A6/mcp"},
+	{"https://h.example/api/apps/0f3a9c2e7b1d4e6f8a0b/functions/mcp", "https://h.example/api/apps/…/functions/mcp"},
+	{"https://h.example/u/alice/mcp", "https://h.example/u/alice/mcp"},
+	{"https://h.example/mcp?a=1&&b=2", "https://h.example/mcp?a=…&b=…"},
+	{"https://h.example/mcp?a=1&", "https://h.example/mcp?a=…"},
+	{"https://h.example/mcp?&a=1", "https://h.example/mcp?a=…"},
+	{"https://h.example/mcp?", "https://h.example/mcp"},
+	{"https://h.example/mcp?token=s3cr3t&x=1", "https://h.example/mcp?token=…&x=…"},
+	{"https://u:p@h.example:8443/mcp#frag", "https://h.example:8443/mcp"},
+	{"https://h.example/mcp?flag", "https://h.example/mcp?…"},
+	{"https://H.Example/MCP", "https://H.Example/MCP"},
+}
+
+// Each published URL names the raw URL it was made from, and no other raw URL of the set that
+// differs in a part mcporigin keeps: an escape kept as written ("a%2Fb" is not "a/b", "%E2%80%A6"
+// is not the marker), the account path, the port.
+func TestSameRemoteMatchesMcporiginsRedaction(t *testing.T) {
+	for _, p := range redactPairs {
+		if !sameRemote(p.published, p.raw) {
+			t.Errorf("%q does not name %q, the URL it was published from", p.published, p.raw)
+		}
+	}
+	for _, c := range []struct{ published, raw string }{
+		{"https://h.example/a%2Fb/mcp", "https://h.example/a/b/mcp"},
+		{"https://h.example/a/b/mcp", "https://h.example/a%2Fb/mcp"},
+		{"https://h.example/%E2%80%A6/mcp", "https://h.example/x/mcp"},
+		{"https://h.example/u/alice/mcp", "https://h.example/u/bob/mcp"},
+		{"https://h.example:8443/mcp", "https://h.example/mcp"},
+		{"https://h.example/mcp?a=…&b=…", "https://h.example/mcp?a=1"},
+		{"https://h.example/mcp?token=…&x=…", "https://h.example/mcp?token=s&y=1"},
+	} {
+		if sameRemote(c.published, c.raw) {
+			t.Errorf("%q names %q", c.published, c.raw)
+		}
+	}
+}

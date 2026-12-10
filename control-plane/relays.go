@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalog"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 )
 
@@ -235,6 +236,33 @@ var (
 	// auditSessionNameRe is the Agent's session slug (session.ValidName).
 	auditSessionNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,40}$`)
 )
+
+// catalogIssuerConfirmed reads the Agent's answer to an issuer confirmation: the definition's id
+// as the target, the issuer it recorded as the detail, by host and hash only
+// (mcpcatalog.AuditIssuer). A field out of shape is left out.
+func catalogIssuerConfirmed(body []byte) (target, detail string) {
+	var out struct {
+		ID         string `json:"id"`
+		CatalogRef *struct {
+			Issuer string `json:"issuer"`
+		} `json:"catalogRef"`
+	}
+	if json.Unmarshal(body, &out) != nil {
+		return "", "unknown"
+	}
+	if mcpServerIDRe.MatchString(out.ID) {
+		target = out.ID
+	}
+	detail = "issuer=unknown"
+	if r := out.CatalogRef; r != nil && catalogIssuerRe.MatchString(r.Issuer) {
+		detail = mcpcatalog.AuditIssuer(r.Issuer)
+	}
+	return target, detail
+}
+
+// catalogIssuerRe is an issuer fit for an audit row: an https URL of bounded length, no spaces or
+// control characters.
+var catalogIssuerRe = regexp.MustCompile(`^https://[!-~]{1,400}$`)
 
 // elicitationAnswered reads the Agent's answer to a held MCP call's confirmation: the target is
 // "<server id> <tool>", the detail the member's choice ("accept" or "decline") and the session

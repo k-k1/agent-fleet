@@ -2,9 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -19,6 +24,16 @@ type emptyCatalog struct{}
 func (emptyCatalog) Search(context.Context, string) (mcpcatalog.SearchView, error) {
 	return mcpcatalog.SearchView{}, nil
 }
+
+func (emptyCatalog) Version(context.Context, string, string) (mcpcatalog.RegistryServer, error) {
+	return mcpcatalog.RegistryServer{}, mcpcatalog.ErrNotFound
+}
+
+func (emptyCatalog) Lookup(context.Context, string) (mcpcatalog.OriginInfo, mcpcatalog.OriginEntry, error) {
+	return mcpcatalog.OriginInfo{}, mcpcatalog.OriginEntry{}, mcpcatalog.ErrNotFound
+}
+
+func (emptyCatalog) Registry() string { return mcpcatalog.DefaultRegistryURL }
 
 // mcpCatalogMux serves the catalog's routes through the real memberAuth, as routes.go does.
 func mcpCatalogMux(mgr *manager) *http.ServeMux {
@@ -130,5 +145,214 @@ func TestMCPCatalogSearchUsesTheSelectedMembership(t *testing.T) {
 	}
 	if w := callMCPCatalog(mux, "GET", "/api/mcp-catalog/search?q=notion", "nobody@example.com", "sales", ""); w.Code < 400 {
 		t.Errorf("a caller with no membership = %d, want a refusal", w.Code)
+	}
+}
+
+// catalogRes is the env's member resolved to a workspace at endpoint in state.
+func catalogRes(t *testing.T, env *workItemEnv, endpoint, state string) *resolved {
+	t.Helper()
+	ctx := context.Background()
+	id, err := env.st.UpsertIdentity(ctx, "wi@example.com", "wi", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms, err := env.st.ListMemberships(ctx, id.ID)
+	if err != nil || len(ms) != 1 {
+		t.Fatalf("memberships %v %v", ms, err)
+	}
+	return &resolved{rt: stubRuntime{endpoint: endpoint, token: "tok", state: state},
+		ws: store.Workspace{ID: "ws1", MembershipID: ms[0].MembershipID}, ident: id, mv: ms[0]}
+}
+
+// The catalog add reaches the Agent only signed as the member's own request, covering the exact
+// body sent, and only in the member's own running workspace while the membership stands. The
+// body is judged after those checks, and the answer is handed on with a context the client's
+// going away does not cancel.
+func TestMCPCatalogAddCallsTheAgentSigned(t *testing.T) {
+	env := newWorkItemEnv(t, "running")
+	c := cpMCPCatalog{memberAuth{env.api.mgr}}
+	var raw []byte
+	var path, auth, mark string
+	var onAgent func()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, auth, mark = r.URL.Path, r.Header.Get("Authorization"), r.Header.Get(memberOriginHeader)
+		raw, _ = io.ReadAll(r.Body)
+		if onAgent != nil {
+			onAgent()
+		}
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"error":{"code":"catalog_probe_inconclusive"}}`))
+	}))
+	defer srv.Close()
+	body := []byte(`{"def":{"name":"x"},"ref":{"name":"n"}}`)
+	judged := 0
+	judge := func(context.Context) ([]byte, bool) { judged++; return body, true }
+	var got mcpcatalogsrv.AgentAnswer
+	var answerCtx context.Context
+	answered := func(ctx context.Context, a mcpcatalogsrv.AgentAnswer) { got, answerCtx = a, ctx }
+
+	// The client goes away while the Agent works: its answer is still read and handed on.
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	kept := context.WithoutCancel(reqCtx)
+	onAgent = cancelReq
+	res := catalogRes(t, env, srv.URL, "running")
+	if ok := c.agentCatalogAdd(httptest.NewRecorder(), reqCtx, kept, res, judge, answered); !ok {
+		t.Fatal("refused")
+	}
+	onAgent = nil
+	if got.Status != http.StatusConflict || !got.Complete || !strings.Contains(string(got.Body), "catalog_probe_inconclusive") || answerCtx.Err() != nil {
+		t.Fatalf("answer %+v, context %v", got, answerCtx.Err())
+	}
+	if path != "/mcp-servers/catalog" || auth != "Bearer tok" || string(raw) != string(body) || judged != 1 {
+		t.Errorf("agent saw %s with %q and %s (judged %d)", path, auth, raw, judged)
+	}
+	pub := memberOriginKey(env.api.mgr.tokenSignMaster(), memberOriginKeyVersion()).Public().(ed25519.PublicKey)
+	cl := decodeMark(t, pub, mark)
+	sum := sha256.Sum256(body)
+	if cl.Method != "POST" || cl.Path != "/mcp-servers/catalog" || cl.BodySHA256 != hex.EncodeToString(sum[:]) ||
+		cl.Membership != res.mv.MembershipID || cl.Workspace != "ws1" || cl.Subject != res.ident.ID {
+		t.Errorf("claims = %+v", cl)
+	}
+
+	gone := catalogRes(t, env, srv.URL, "running")
+	gone.mv.TenantID = "another-tenant"
+	path, judged = "", 0
+	for name, res := range map[string]*resolved{
+		"stopped":                 catalogRes(t, env, srv.URL, "stopped"),
+		"another's workspace":     func() *resolved { r := catalogRes(t, env, srv.URL, "running"); r.ws.MembershipID = "else"; return r }(),
+		"membership not the same": gone,
+	} {
+		w := httptest.NewRecorder()
+		if ok := c.agentCatalogAdd(w, context.Background(), context.Background(), res, judge, answered); ok || path != "" || judged != 0 {
+			t.Errorf("%s: ok %v, agent reached %q, judged %d", name, ok, path, judged)
+		}
+		want := map[string]string{"stopped": "workspace_not_running", "another's workspace": "forbidden",
+			"membership not the same": "membership_removed"}[name]
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("%s = %d %s", name, w.Code, w.Body.String())
+		}
+	}
+
+	// An answer above the bound is handed on cut and marked incomplete.
+	big := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(strings.Repeat("x", catalogAddAnswerMax+10)))
+	}))
+	defer big.Close()
+	c.agentCatalogAdd(httptest.NewRecorder(), context.Background(), context.Background(), catalogRes(t, env, big.URL, "running"), judge, answered)
+	if got.Status != http.StatusOK || got.Complete || len(got.Body) != catalogAddAnswerMax {
+		t.Errorf("oversized answer: %d complete %v len %d", got.Status, got.Complete, len(got.Body))
+	}
+}
+
+// The catalog asks only for the exact hosts its server dials: never a domain suffix, a wildcard
+// or a TCP passthrough.
+func TestMCPCatalogEgressHostsOnly(t *testing.T) {
+	for host, want := range map[string]string{
+		"MCP.Example.com":           "mcp.example.com",
+		"mcp.example.com.":          "mcp.example.com",
+		"127.0.0.1":                 "127.0.0.1",
+		".example.com":              "",
+		"*.example.com":             "",
+		"tcp:db.example.com:5432":   "",
+		"mcp.example.com:443":       "",
+		"https://mcp.example.com/x": "",
+		"":                          "",
+	} {
+		got, ok := catalogEgressHost(host)
+		if ok != (want != "") || got != want {
+			t.Errorf("%q = %q %v, want %q", host, got, ok, want)
+		}
+	}
+}
+
+// The catalog add files the same proposed rows as the egress note does: never an active one,
+// once per entry, and a full queue is reported rather than failing the add.
+func TestMCPCatalogProposeEgress(t *testing.T) {
+	ctx := context.Background()
+	env := newWorkItemEnv(t, "running")
+	c := cpMCPCatalog{memberAuth{env.api.mgr}}
+	ident, mv := store.Identity{ID: "u", Email: "m@example.com"}, store.MembershipView{TenantID: "t"}
+	p, err := c.ProposeEgress(ctx, ident, mv, "MCP.Example.com", "MCP catalog: x")
+	if err != nil || p.State != "proposed" || p.Host != "mcp.example.com" || p.ID == "" {
+		t.Fatalf("first = %+v %v", p, err)
+	}
+	again, _ := c.ProposeEgress(ctx, ident, mv, "mcp.example.com", "MCP catalog: x")
+	if again.State != "proposed" || again.ID != p.ID {
+		t.Errorf("again = %+v, want the same request", again)
+	}
+	rows, _ := env.st.ListAllowlist(ctx, "", 100)
+	if len(rows) != 1 || rows[0].State != "proposed" || rows[0].AddedBy != "m@example.com" {
+		t.Errorf("rows = %+v", rows)
+	}
+	if bad, _ := c.ProposeEgress(ctx, ident, mv, "not a host", "x"); bad.State != "invalid" {
+		t.Errorf("invalid host = %+v", bad)
+	}
+	for i := len(rows); i < maxOpenEgressProposals; i++ {
+		if err := env.st.AddAllowlist(ctx, store.AllowlistEntry{ID: store.NewID(), Entry: "h" + strconv.Itoa(i) + ".example.com",
+			State: "proposed", AddedAt: store.NowTS()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if full, err := c.ProposeEgress(ctx, ident, mv, "new.example.com", "x"); err != nil || full.State != "capped" {
+		t.Errorf("full queue = %+v %v", full, err)
+	}
+}
+
+// The issuer confirmation is audited from the Agent's answer: the definition and the issuer it
+// recorded, and nothing out of shape.
+func TestCatalogIssuerConfirmedAudit(t *testing.T) {
+	sum := sha256.Sum256([]byte("https://AS.example.com/tenant/0f3a9c2e"))
+	cases := []struct{ body, target, detail string }{
+		{`{"id":"mcp-0123456789abcdef","catalogRef":{"issuer":"https://AS.example.com/tenant/0f3a9c2e"}}`, "mcp-0123456789abcdef",
+			"issuer=as.example.com issuerSHA256=" + hex.EncodeToString(sum[:])},
+		{`{"id":"../etc","catalogRef":{"issuer":"https://as.example.com x"}}`, "", "issuer=unknown"},
+		{`{"id":"mcp-0123456789abcdef","catalogRef":{"issuer":"http://as.example.com"}}`, "mcp-0123456789abcdef", "issuer=unknown"},
+		{`not json`, "", "unknown"},
+	}
+	for _, c := range cases {
+		if target, detail := catalogIssuerConfirmed([]byte(c.body)); target != c.target || detail != c.detail {
+			t.Errorf("%s = %q %q, want %q %q", c.body, target, detail, c.target, c.detail)
+		}
+	}
+}
+
+// The add applies the tenant's sign-in method and network rules again before it signs: the add
+// resolved the member before its Registry read, and an admin may have tightened them since.
+func TestMCPCatalogAddAppliesTheTenantRules(t *testing.T) {
+	f := newAccessFixture(t)
+	c := cpMCPCatalog{memberAuth{f.mgr}}
+	reached := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reached++
+		w.WriteHeader(http.StatusConflict)
+	}))
+	defer srv.Close()
+	ms, err := f.st.ListMemberships(context.Background(), f.member.ID)
+	if err != nil || len(ms) != 1 {
+		t.Fatalf("memberships %v %v", ms, err)
+	}
+	res := &resolved{rt: stubRuntime{endpoint: srv.URL, token: "tok", state: "running"},
+		ws: store.Workspace{ID: "ws1", MembershipID: ms[0].MembershipID}, ident: f.member, mv: ms[0]}
+	judge := func(context.Context) ([]byte, bool) { return []byte(`{}`), true }
+	add := func(provider, ip string) (string, string) {
+		r := f.req(http.MethodPost, "/api/mcp-catalog/add", "", "member@example.com", "", provider, ip)
+		w := httptest.NewRecorder()
+		c.agentCatalogAdd(w, r.Context(), context.Background(), res, judge, func(context.Context, mcpcatalogsrv.AgentAnswer) {})
+		return accessErrCode(w), w.Body.String()
+	}
+	if code, body := add("entra", inOffice); code != "" || reached != 1 {
+		t.Fatalf("allowed member: %q %s, reached %d", code, body, reached)
+	}
+	if code, _ := add("entra", elsewhere); code != "ip_not_allowed" || reached != 1 {
+		t.Errorf("outside the network: %q, reached %d", code, reached)
+	}
+	if code, _ := add("google", inOffice); code != "provider_required" || reached != 1 {
+		t.Errorf("another sign-in method: %q, reached %d", code, reached)
+	}
+
+	// A workspace that cannot be reached is answered without its internal address.
+	srv.Close()
+	if code, body := add("entra", inOffice); code != "agent_unreachable" || strings.Contains(body, "127.0.0.1") {
+		t.Errorf("unreachable = %q %s", code, body)
 	}
 }

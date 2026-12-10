@@ -368,10 +368,138 @@ func (c *OriginClient) ByName(ctx context.Context, name string) (OriginInfo, Ori
 
 // Join returns mcporigin's verdict for one Registry remote, or nil when there is none: the
 // server was not read from the official Registry, mcporigin holds another version (an
-// older one included), or no verdict has that remote index. A nil verdict is Not judged.
+// older one included), no verdict has that remote index, or the verdict's URL names another
+// remote than the Registry's (VerdictURLDiffers, sameRemote). A nil verdict is Not judged.
 func Join(s RegistryServer, r RegistryRemote, e *OriginEntry) *Verdict {
+	v := indexVerdict(s, r, e)
+	if v == nil || !sameRemote(v.URL, r.URL) {
+		return nil
+	}
+	return v
+}
+
+// VerdictURLDiffers reports that mcporigin has a verdict for this version's remote at r's index,
+// but for another URL than the one the Registry now answers (sameRemote). The two
+// sources disagree about what the remote is, so the verdict judges nothing about this URL; the
+// add refuses rather than letting the policy decide as for a remote mcporigin never read.
+func VerdictURLDiffers(s RegistryServer, r RegistryRemote, e *OriginEntry) bool {
+	v := indexVerdict(s, r, e)
+	return v != nil && !sameRemote(v.URL, r.URL)
+}
+
+func indexVerdict(s RegistryServer, r RegistryRemote, e *OriginEntry) *Verdict {
 	if !s.Official || e == nil || e.Name != s.Name || e.Version != s.Version {
 		return nil
 	}
 	return e.Verdict(r.Index)
+}
+
+// AuditIssuer is an issuer as an audit row may hold it: "issuer=<host> issuerSHA256=<hex>", the
+// host and the SHA-256 of the whole issuer, to match against a recorded one. Never the path: an
+// issuer's path may hold a tenant id or a credential, the reason mcporigin redacts it (mcporigin
+// SPEC, Redaction). "issuer=unknown" when no host can be read.
+func AuditIssuer(issuer string) string {
+	h, ok := issuerHost(issuer)
+	if !ok {
+		return "issuer=unknown"
+	}
+	sum := sha256.Sum256([]byte(issuer))
+	return "issuer=" + h + " issuerSHA256=" + hex.EncodeToString(sum[:])
+}
+
+// redactionMarker is what mcporigin publishes in place of a URL, a path segment, a query key or a
+// query value that may hold a credential (mcporigin SPEC, Redaction).
+const redactionMarker = "…"
+
+// sameRemote reports whether mcporigin's published URL v names the Registry's URL r: the same
+// scheme, host (lower case, IDNA ASCII form, no trailing dot) and port (a default port and its
+// omission are the same), the same path segment by segment, and the same query items. The path
+// and the query are compared as mcporigin publishes them (its RedactURL works on the string): the
+// path as written, escapes kept, since a server may route "a%2Fb" and "a/b" apart, and the query
+// items with the empty ones dropped. Only what the published form replaced by the redaction
+// marker matches anything: a whole segment "…", a query value "…", or an item "…" (a key that may
+// be a credential, or an item without "="). An escaped "%E2%80%A6" is a real segment, not the
+// marker. Nothing else is left out: a hosting whose path names the account (mcporigin's
+// accountPaths) is told apart by that path. A URL published as the marker alone, or one that
+// cannot be read, matches only itself verbatim.
+func sameRemote(v, r string) bool {
+	if v == r {
+		return true
+	}
+	uv, errV := url.Parse(v)
+	ur, errR := url.Parse(r)
+	if errV != nil || errR != nil || !strings.EqualFold(uv.Scheme, ur.Scheme) {
+		return false
+	}
+	hv, okV := issuerHost(v)
+	hr, okR := issuerHost(r)
+	if !okV || !okR || hv != hr || effectivePort(uv) != effectivePort(ur) {
+		return false
+	}
+	pv, qv := urlParts(v)
+	pr, qr := urlParts(r)
+	if len(pv) != len(pr) || len(qv) != len(qr) {
+		return false
+	}
+	for i := range pv {
+		if pv[i] != pr[i] && pv[i] != redactionMarker {
+			return false
+		}
+	}
+	for i := range qv {
+		if !sameQueryItem(qv[i], qr[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// effectivePort is u's port, or the scheme's default when it has none.
+func effectivePort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	}
+	return ""
+}
+
+// urlParts divides raw as mcporigin's RedactURL does, on the string: the fragment dropped, the
+// path as written from the first "/" after the authority (none is "/") divided at the slashes,
+// and the query divided at "&" with the empty items dropped.
+func urlParts(raw string) (path, query []string) {
+	s, _, _ := strings.Cut(raw, "#")
+	s, q, hasQuery := strings.Cut(s, "?")
+	start := 0
+	if i := strings.Index(s, "://"); i >= 0 {
+		start = i + 3
+	} else if strings.HasPrefix(s, "//") {
+		start = 2
+	}
+	p := "/"
+	if i := strings.IndexByte(s[start:], '/'); i >= 0 {
+		p = s[start+i:]
+	}
+	if hasQuery {
+		query = strings.FieldsFunc(q, func(c rune) bool { return c == '&' })
+	}
+	return strings.Split(p, "/"), query
+}
+
+// sameQueryItem compares a published query item with the Registry's: "…" matches any item,
+// "key=…" any item with that key (as written) and a value, anything else only itself.
+func sameQueryItem(v, r string) bool {
+	if v == r || v == redactionMarker {
+		return true
+	}
+	vk, vval, ok := strings.Cut(v, "=")
+	if !ok || vval != redactionMarker {
+		return false
+	}
+	rk, _, ok := strings.Cut(r, "=")
+	return ok && rk == vk
 }

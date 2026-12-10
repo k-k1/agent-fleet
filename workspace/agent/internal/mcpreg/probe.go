@@ -675,6 +675,10 @@ func probeHTTP(ctx context.Context, d ServerDef) ProbeResult {
 	// OAuthCheck is none only when that is settled: the headers are the credential, or every
 	// well-known URL answered without a document for this resource. A lookup cut by its budget
 	// or a failing host is inconclusive.
+	//
+	// A catalog add looks the metadata up even with static headers: it records "no OAuth" only
+	// once the server is seen to publish none (ADR 0150 decision 5), and a remote that takes a
+	// header and publishes OAuth metadata as well is refused there (CreateFromCatalog).
 	withPublicOAuth := func(res ProbeResult, listed bool) ProbeResult {
 		if sink != nil {
 			return res // sign-in discovery looks the metadata up itself
@@ -683,7 +687,7 @@ func probeHTTP(ctx context.Context, d ServerDef) ProbeResult {
 		if !listed {
 			none = OAuthCheckInconclusive
 		}
-		if len(d.Headers) > 0 {
+		if len(d.Headers) > 0 && !catalogNet(ctx) {
 			res.OAuthCheck = none
 			return res
 		}

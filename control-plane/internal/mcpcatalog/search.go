@@ -104,6 +104,11 @@ func (v ServerView) Verdict(r RegistryRemote) *Verdict {
 	return Join(v.Server, r, &v.Origin.Entry)
 }
 
+// VerdictURLDiffers is VerdictURLDiffers for one of the view's remotes.
+func (v ServerView) VerdictURLDiffers(r RegistryRemote) bool {
+	return v.Origin != nil && VerdictURLDiffers(v.Server, r, &v.Origin.Entry)
+}
+
 type registrySearch interface {
 	Search(ctx context.Context, query string) (SearchResult, error)
 }

@@ -7,18 +7,22 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin/memberorigintest"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
 
 var mcpCatalogRoutes = map[string]string{
-	"/mcp-servers/catalog":                             `{"def":{"name":"x","transport":"http","url":"https://mcp.example.com/mcp"}}`,
-	"/mcp-servers/mcp-0123456789abcdef/catalog-issuer": `{"issuer":"https://as.example.com"}`,
+	"/mcp-servers/catalog":        `{"def":{"name":"x","transport":"http","url":"https://mcp.example.com/mcp"}}`,
+	"/mcp-servers/catalog-issuer": `{"id":"mcp-0123456789abcdef","issuer":"https://as.example.com"}`,
 }
 
 func catalogRouteReq(p, body string) *http.Request {
@@ -54,5 +58,43 @@ func TestMCPCatalogRoutesRequireTheMark(t *testing.T) {
 	}
 	if st, _ := secrets.Load(); len(st.MCP) != 0 {
 		t.Errorf("stored %+v", st.MCP)
+	}
+}
+
+// The Control Plane reads the catalog add's answer up to the bound the Agent keeps it within: a
+// smaller read would cut a stored definition's answer short.
+func TestCatalogAnswerBoundMatchesTheCP(t *testing.T) {
+	src, err := os.ReadFile("../../control-plane/mcp_wiring.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^const catalogAddAnswerMax = (\d+) << (\d+)$`).FindSubmatch(src)
+	if m == nil {
+		t.Fatal("catalogAddAnswerMax not found in control-plane/mcp_wiring.go")
+	}
+	n, _ := strconv.Atoi(string(m[1]))
+	shift, _ := strconv.Atoi(string(m[2]))
+	if n<<shift != mcpx.CatalogAddMaxAnswer {
+		t.Errorf("the CP reads %d bytes, the Agent answers up to %d", n<<shift, mcpx.CatalogAddMaxAnswer)
+	}
+}
+
+// The catalog's refusal codes reach the Console verbatim through the Control Plane, so each has a
+// catalogue entry: without one a Japanese Console shows the English fallback. Read from the
+// constants, so a new code is covered the day it lands.
+func TestCatalogErrCodesHaveConsoleCatalogEntry(t *testing.T) {
+	src, err := os.ReadFile("internal/mcpreg/catalog.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^\s+(?:CatalogErr\w+|OAuthErr(?:Catalog|NotCatalog)\w*)\s*=\s*"([a-z_]+)"`).FindAllSubmatch(src, -1)
+	if len(m) < 8 {
+		t.Fatalf("read %d catalog codes from internal/mcpreg/catalog.go: the scan is broken", len(m))
+	}
+	catalog := consoleCatalog(t, "ja")
+	for _, c := range m {
+		if code := string(c[1]); !consoleCatalogHasKey(catalog, "err."+code) {
+			t.Errorf("the catalog emits %q but the Console catalogue has no \"err.%s\"", code, code)
+		}
 	}
 }

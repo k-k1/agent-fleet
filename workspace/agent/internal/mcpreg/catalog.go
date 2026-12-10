@@ -40,6 +40,10 @@ const (
 	// CatalogErrInvalid: the request is not a catalog add (no reference, a reference that does
 	// not describe the definition, not a remote server).
 	CatalogErrInvalid = "catalog_invalid"
+	// CatalogErrHeadersWithOAuth: the remote takes static headers and publishes OAuth metadata
+	// as well. A catalog definition signs in by OAuth alone or by its headers alone, so neither
+	// would be the server as published; nothing is stored.
+	CatalogErrHeadersWithOAuth = "catalog_headers_with_oauth"
 	// OAuthErrCatalogIssuerChanged: a sign-in to a definition added from the catalog found
 	// another issuer than the add recorded, or an issuer where the add found no OAuth. Nothing
 	// was registered or redirected; the member confirms the new issuer first.
@@ -131,6 +135,11 @@ func CreateFromCatalog(ctx context.Context, req CatalogRequest) (CatalogResult, 
 		}
 	default:
 		return CatalogResult{}, probeRefusal(res)
+	}
+	if res.OAuthCheck == OAuthCheckIssuer && len(d.Headers) > 0 {
+		p := res
+		return CatalogResult{}, &CatalogError{Status: http.StatusConflict, Code: CatalogErrHeadersWithOAuth, Probe: &p, Issuer: res.OAuth.Selected,
+			Message: "the server takes a header and OAuth sign-in both; add it by its URL instead"}
 	}
 	selected := ""
 	if res.OAuth != nil {

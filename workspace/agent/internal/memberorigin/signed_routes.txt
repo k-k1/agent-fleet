@@ -42,8 +42,8 @@ POST /agents/memory/import/apply relay
 POST /agents/memory/snapshots relay
 POST /connections/unusable/remove relay
 POST /mcp-elicitations/answer relay
-POST /mcp-servers/catalog planned #6081
-POST /mcp-servers/{id}/catalog-issuer planned #6081
+POST /mcp-servers/catalog direct cpMCPCatalog.agentCatalogAdd
+POST /mcp-servers/catalog-issuer relay
 POST /sessions/{name}/handoff-push direct sessionHandoffAPI.pushThenRecheck
 POST /work-items/comment direct workItemsAPI.comment
 POST /work-items/merge direct workItemsAPI.merge

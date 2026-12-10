@@ -15,7 +15,10 @@ import (
 )
 
 // publicMCP answers server/discover and tools/list to anyone and publishes no OAuth metadata.
-func publicMCP(t *testing.T) *httptest.Server {
+func publicMCP(t *testing.T) *httptest.Server { return publicMCPTool(t, "t") }
+
+// publicMCPTool is publicMCP listing one tool named tool.
+func publicMCPTool(t *testing.T, tool string) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/mcp" || r.Method != http.MethodPost {
@@ -28,7 +31,7 @@ func publicMCP(t *testing.T) *httptest.Server {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&m)
 		w.Header().Set("Content-Type", "application/json")
-		result := map[string]any{"resultType": "complete", "tools": []map[string]any{{"name": "t"}}}
+		result := map[string]any{"resultType": "complete", "tools": []map[string]any{{"name": tool}}}
 		if m.Method == "server/discover" {
 			result = map[string]any{"resultType": "complete", "supportedVersions": []string{mcpreg.ProtocolVersion}}
 		}
@@ -122,9 +125,15 @@ func TestCatalogCreateRoute(t *testing.T) {
 		t.Errorf("no reference = %d %s", w.Code, w.Body.String())
 	}
 
-	w = signed(signer, HandleCatalogIssuer, CatalogIssuerMaxRequest, "/mcp-servers/mcp-nope/catalog-issuer", "mcp-nope", `{"issuer":"https://as.example.com"}`)
+	w = signed(signer, HandleCatalogIssuer, CatalogIssuerMaxRequest, "/mcp-servers/catalog-issuer", "", `{"id":"mcp-nope","issuer":"https://as.example.com"}`)
 	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "mcp_not_found") {
 		t.Errorf("confirm on an unknown server = %d %s", w.Code, w.Body.String())
+	}
+	// The definition is named in the body, so a confirmation on the added one reaches its checks.
+	w = signed(signer, HandleCatalogIssuer, CatalogIssuerMaxRequest, "/mcp-servers/catalog-issuer", "",
+		`{"id":"`+ok.Server.ID+`","issuer":"not an issuer"}`)
+	if w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), "mcp_not_found") {
+		t.Errorf("confirm on the added server = %d %s", w.Code, w.Body.String())
 	}
 }
 
@@ -256,5 +265,47 @@ func TestCatalogEditKeepsASignInCompletedMeanwhile(t *testing.T) {
 	}
 	if n := newRevokes.Load(); n != 0 {
 		t.Errorf("the new sign-in was revoked %d times", n)
+	}
+}
+
+// An answer whose connection test would not fit is trimmed to the bound the Control Plane reads,
+// keeping what the add is decided and shown by.
+func TestCatalogAnswerFitsTheBound(t *testing.T) {
+	big := strings.Repeat("x", CatalogAddMaxAnswer)
+	for _, oauth := range []bool{false, true} {
+		p := mcpreg.ProbeResult{OK: true, OAuthCheck: mcpreg.OAuthCheckIssuer, Code: "c", ToolCount: 3,
+			Detail: big, Tools: []string{big, big}, ServerName: big}
+		if oauth {
+			p.Detail, p.Tools, p.ServerName = "", nil, ""
+			p.OAuth = &mcpreg.OAuthReport{Selected: big}
+		}
+		out := catalogAddWire{Probe: p, EgressHosts: []string{"a.example"}}
+		b, err := fitCatalogAnswer(&out, &out.Probe)
+		if err != nil || len(b) > CatalogAddMaxAnswer {
+			t.Fatalf("oauth %v: %d bytes, %v", oauth, len(b), err)
+		}
+		var got catalogAddWire
+		if err := json.Unmarshal(b, &got); err != nil || !got.Probe.OK || got.Probe.OAuthCheck != mcpreg.OAuthCheckIssuer ||
+			got.Probe.Code != "c" || got.Probe.ToolCount != 3 || len(got.EgressHosts) != 1 {
+			t.Errorf("oauth %v: %+v %v", oauth, got.Probe, err)
+		}
+	}
+	small := catalogAddWire{Probe: mcpreg.ProbeResult{OK: true, Tools: []string{"a"}, Detail: "d"}}
+	if b, _ := fitCatalogAnswer(&small, &small.Probe); !strings.Contains(string(b), `"tools":["a"]`) {
+		t.Errorf("an answer that fits was trimmed: %s", b)
+	}
+}
+
+// The handler keeps a success within the bound, however long the names the server lists.
+func TestCatalogAddAnswerIsBounded(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	old := mcpreg.SetCatalogAllowLocal(true)
+	t.Cleanup(func() { mcpreg.SetCatalogAllowLocal(old) })
+	signer := memberorigintest.Install(t)
+	srv := publicMCPTool(t, strings.Repeat("n", CatalogAddMaxAnswer))
+	w := signed(signer, HandleServerCatalogCreate, CatalogAddMaxRequest, "/mcp-servers/catalog", "", catalogBody(srv.URL+"/mcp"))
+	var out catalogAddWire
+	if w.Code != http.StatusOK || w.Body.Len() > CatalogAddMaxAnswer || json.Unmarshal(w.Body.Bytes(), &out) != nil || !out.Probe.OK {
+		t.Fatalf("add = %d, %d bytes", w.Code, w.Body.Len())
 	}
 }

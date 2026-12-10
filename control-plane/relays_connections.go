@@ -31,6 +31,11 @@ var connectionRelays = []agentRelay{
 	{route: "PUT /api/mcp-servers/{id}/secrets", audit: auditMCPServer("secrets")},
 	{route: "GET /api/mcp-servers/{id}/oauth"},
 	{route: "PUT /api/mcp-servers/{id}/oauth/client", audit: auditMCPServer("oauth_client")},
+	// The member's confirmation of a catalog definition's new authorization server (ADR 0150
+	// decision 5). Signed, so its path is literal and the definition's id travels in the body: a
+	// session must not confirm an issuer for its member. Audited from the Agent's answer, which
+	// names the definition and the issuer it recorded.
+	{route: "POST /api/mcp-servers/catalog-issuer", audit: auditAs("mcp.server.catalog_issuer", nil), auditAnswer: catalogIssuerConfirmed, sign: signBody},
 	// Calls the MCP relay holds for the member's confirmation (ADR 0146 decision 6). The answer is
 	// signed (an agent must not confirm its own call), so its path is literal and the held call's
 	// id travels in the body; it is audited from the Agent's answer, which names the call.

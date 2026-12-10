@@ -8,8 +8,10 @@ package mcpx
 // a catalog reference of its own making or move a definition's issuer without the member.
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
@@ -22,6 +24,51 @@ const (
 	CatalogAddMaxRequest    = 256 << 10
 	CatalogIssuerMaxRequest = 4 << 10
 )
+
+// CatalogAddMaxAnswer bounds the catalog add's answer, a success or a refusal: the Control Plane
+// reads that much and no more (catalogAddAnswerMax in control-plane/mcp_wiring.go, held equal by
+// TestCatalogAnswerBoundMatchesTheCP), so a success cut short would read as a broken answer for
+// a definition already stored. Above the request's bound, so the stored definition always fits;
+// the connection test is what gets trimmed (fitCatalogAnswer).
+const CatalogAddMaxAnswer = 512 << 10
+
+// fitCatalogAnswer marshals v, trimming *probe step by step until it fits CatalogAddMaxAnswer:
+// first the tool names, the server's own text and the protocol details, then the OAuth report and
+// the refusal. What the add is decided and shown by stays: ok, oauthCheck, code, toolCount.
+func fitCatalogAnswer(v any, probe *mcpreg.ProbeResult) ([]byte, error) {
+	for step := 0; ; step++ {
+		b, err := json.Marshal(v)
+		if err != nil || len(b) <= CatalogAddMaxAnswer || probe == nil || step == 2 {
+			return b, err
+		}
+		switch step {
+		case 0:
+			probe.Tools, probe.Detail, probe.SupportedVersions = nil, "", nil
+			probe.ServerName, probe.ServerVersion = clip(probe.ServerName, 256), clip(probe.ServerVersion, 256)
+			probe.Error = clip(probe.Error, 1024)
+		case 1:
+			probe.OAuth, probe.Refusal, probe.Params, probe.Error = nil, nil, nil, ""
+		}
+	}
+}
+
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return strings.ToValidUTF8(s[:n], "")
+}
+
+func writeCatalogAnswer(w http.ResponseWriter, status int, v any, probe *mcpreg.ProbeResult) {
+	b, err := fitCatalogAnswer(v, probe)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, "internal", "the answer could not be written")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(b)
+}
 
 // catalogAddWire is the answer to a catalog add: the stored definition (masked), the
 // connection test, and the hosts the workspace dials for it.
@@ -58,21 +105,23 @@ func HandleServerCatalogCreate(w http.ResponseWriter, r *http.Request) {
 		if errors.As(err, &ce) {
 			var body catalogErrWire
 			body.Error.Code, body.Error.Message, body.Error.Issuer, body.Error.Probe = ce.Code, ce.Message, ce.Issuer, ce.Probe
-			httpx.WriteJSON(w, ce.Status, body)
+			writeCatalogAnswer(w, ce.Status, &body, body.Error.Probe)
 			return
 		}
 		writeMCPErr(w, err)
 		return
 	}
 	MaterializeAll()
-	httpx.WriteJSON(w, http.StatusOK, catalogAddWire{Server: wireMCPServer(res.Server), Probe: res.Probe, EgressHosts: res.EgressHosts})
+	out := catalogAddWire{Server: wireMCPServer(res.Server), Probe: res.Probe, EgressHosts: res.EgressHosts}
+	writeCatalogAnswer(w, http.StatusOK, &out, &out.Probe)
 }
 
 type catalogIssuerReq struct {
+	ID     string `json:"id"`
 	Issuer string `json:"issuer"`
 }
 
-// HandleCatalogIssuer (POST /mcp-servers/{id}/catalog-issuer) records the issuer the member
+// HandleCatalogIssuer (POST /mcp-servers/catalog-issuer, {id, issuer}) records the issuer the member
 // confirmed after a sign-in stopped with catalog_issuer_changed.
 func HandleCatalogIssuer(w http.ResponseWriter, r *http.Request) {
 	if !memberorigin.RefuseUnverified(w, r) {
@@ -82,7 +131,7 @@ func HandleCatalogIssuer(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeJSON(w, r, &in) {
 		return
 	}
-	out, err := mcpreg.ConfirmCatalogIssuer(r.Context(), r.PathValue("id"), in.Issuer)
+	out, err := mcpreg.ConfirmCatalogIssuer(r.Context(), in.ID, in.Issuer)
 	if err != nil {
 		writeOAuthErr(w, err)
 		return

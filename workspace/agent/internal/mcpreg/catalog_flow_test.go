@@ -520,3 +520,39 @@ func TestCatalogRefLostUnderAnOlderAgent(t *testing.T) {
 		t.Errorf("a re-pointed definition reads as %+v", got.CatalogRef)
 	}
 }
+
+// A catalog add with static headers still looks for the server's OAuth metadata: one that
+// publishes it as well is refused rather than stored as "no OAuth", and one that publishes none
+// is stored as the header credential alone.
+func TestCatalogCreateWithHeadersLooksForOAuthMetadata(t *testing.T) {
+	withTempHome(t)
+	g := newGoogleFake(t) // public tools/list, metadata naming an issuer
+	_, err := CreateFromCatalog(context.Background(), CatalogRequest{
+		Def: ServerDef{Name: "hdr-oauth", Transport: TransportHTTP, URL: g.url("/mcp"), Enabled: true,
+			Headers: map[string]string{"X-Key": "k"}, Targets: Targets{Session: true}},
+		Ref: catalogRef(g.url("/mcp")),
+	})
+	var ce *CatalogError
+	if !errors.As(err, &ce) || ce.Code != CatalogErrHeadersWithOAuth || ce.Probe == nil || ce.Probe.OAuthCheck != OAuthCheckIssuer {
+		t.Fatalf("headers and OAuth metadata = %v", err)
+	}
+	reg, _ := Load()
+	for _, d := range reg.Servers {
+		if d.Origin == OriginUser {
+			t.Errorf("stored %+v", d)
+		}
+	}
+
+	url := statelessServer(t, func(w http.ResponseWriter, id json.RawMessage) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":`+string(id)+`,"result":{"tools":[]}}`)
+	})
+	res, err := CreateFromCatalog(context.Background(), CatalogRequest{
+		Def: ServerDef{Name: "hdr-only", Transport: TransportHTTP, URL: url, Enabled: true,
+			Headers: map[string]string{"X-Key": "k"}, Targets: Targets{Session: true}},
+		Ref: catalogRef(url),
+	})
+	if err != nil || res.Probe.OAuthCheck != OAuthCheckNone || !res.Server.CatalogRef.NoOAuth {
+		t.Fatalf("headers without metadata = %+v %v", res.Probe, err)
+	}
+}

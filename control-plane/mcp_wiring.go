@@ -6,11 +6,17 @@ package main
 // (`internal/mcpcatalogsrv`) is here too.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
+	"io"
+	"log"
 	"net/http"
+	"strings"
+	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/egressallow"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalogsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
@@ -264,4 +270,155 @@ func (c cpMCPCatalog) MemberFor(w http.ResponseWriter, r *http.Request) (store.I
 
 func (c cpMCPCatalog) TenantAdminFor(w http.ResponseWriter, r *http.Request, slug string) (store.Identity, store.Tenant, bool) {
 	return c.tenantAdminFor(w, r, slug)
+}
+
+// catalogAddAnswerMax is the most of the Agent's catalog add answer the CP reads: the Agent
+// keeps its answer within the same bound (mcpx.CatalogAddMaxAnswer; TestCatalogAnswerBoundMatchesTheCP
+// in workspace/agent holds the two equal).
+const catalogAddAnswerMax = 512 << 10
+
+// catalogAddAgentBudget bounds the Agent's catalog add: its connection test, the OAuth metadata
+// lookup and the store. Within agentHTTPClient's own timeout.
+const catalogAddAgentBudget = 90 * time.Second
+
+// AddToWorkspace is the MCP catalog add's call to the Agent (POST /mcp-servers/catalog), signed as
+// the member's own request: the route refuses anything else, so a session holding the Agent token
+// cannot add a catalog definition with a reference it wrote. Only the workspace of the membership
+// the add began with, while it runs: the connection test runs there, and is not worth starting a
+// workspace for.
+//
+// The resolution is pinned rather than taken from the request again: the Registry and mcporigin
+// reads before this call take seconds, and a caller without a tenant selection whose only
+// membership changed meanwhile would otherwise be judged under one tenant's policy and added to
+// another tenant's workspace.
+func (c cpMCPCatalog) AddToWorkspace(w http.ResponseWriter, r *http.Request, ident store.Identity, mv store.MembershipView,
+	judge func(context.Context) ([]byte, bool), answered func(context.Context, mcpcatalogsrv.AgentAnswer)) bool {
+	res, aerr := c.mgr.buildResolved(r.Context(), ident, mv)
+	if aerr != nil {
+		writeAPIErr(w, aerr)
+		return false
+	}
+	// Filed under the membership: removing it ends the add. The second context outlives a client
+	// that goes away, so a definition the Agent stores is still audited.
+	ctx, kept, untrack := c.mgr.memberConns.trackBoth(r.Context(), true, mv.MembershipID)
+	defer untrack()
+	return c.agentCatalogAdd(w, ctx, kept, res, judge, answered)
+}
+
+// agentCatalogAdd is AddToWorkspace for the resolved workspace res. ctx ends with the request,
+// kept only with the membership's removal (or the add's return).
+func (c cpMCPCatalog) agentCatalogAdd(w http.ResponseWriter, ctx, kept context.Context, res *resolved,
+	judge func(context.Context) ([]byte, bool), answered func(context.Context, mcpcatalogsrv.AgentAnswer)) bool {
+	// Read after the filing above, so a removal committed before it is seen here and one
+	// committed after it cancels kept. The tenant's sign-in method and network rules are applied
+	// again too, as the request's own resolution applies them: an admin may have changed them
+	// while the add read the Registry.
+	mv, aerr := c.stillMember(ctx, res.ident, res.mv)
+	if aerr == nil {
+		aerr = c.mgr.checkTenantProvider(ctx, mv)
+	}
+	if aerr == nil {
+		aerr = c.mgr.checkTenantIP(ctx, res.ident, mv)
+	}
+	if aerr != nil {
+		writeAPIErr(w, aerr)
+		return false
+	}
+	if res.ws.MembershipID == "" || res.ws.MembershipID != res.mv.MembershipID {
+		writeAPIErr(w, &apiError{http.StatusForbidden, "forbidden", "only the workspace's own member can add a server to it"})
+		return false
+	}
+	if res.rt.State(ctx) != "running" {
+		writeAPIErr(w, &apiError{http.StatusConflict, "workspace_not_running",
+			"start the workspace to add the server: its connection test runs there"})
+		return false
+	}
+	body, ok := judge(ctx)
+	if !ok {
+		return false
+	}
+	const agentPath = "/mcp-servers/catalog"
+	mark, aerr := c.mgr.memberOriginSign(res, http.MethodPost, agentPath, "", body, time.Now())
+	if aerr != nil {
+		writeAPIErr(w, aerr)
+		return false
+	}
+	actx, cancel := context.WithTimeout(kept, catalogAddAgentBudget)
+	defer cancel()
+	req, err := http.NewRequestWithContext(actx, http.MethodPost, res.rt.Endpoint()+agentPath, bytes.NewReader(body))
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if mark != "" {
+		req.Header.Set(memberOriginHeader, mark)
+	}
+	if tok := res.rt.Token(); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	hr, err := agentHTTPClient.Do(req)
+	if err != nil {
+		// The error names the workspace's internal address: it goes to the log, not the member.
+		log.Printf("mcp catalog: add in workspace %s: %v", res.ws.ID, err)
+		writeAPIErr(w, &apiError{http.StatusBadGateway, "agent_unreachable", "the workspace could not be reached"})
+		return false
+	}
+	defer hr.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(hr.Body, catalogAddAnswerMax+1))
+	complete := err == nil && len(b) <= catalogAddAnswerMax
+	if len(b) > catalogAddAnswerMax {
+		b = b[:catalogAddAnswerMax]
+	}
+	answered(kept, mcpcatalogsrv.AgentAnswer{Status: hr.StatusCode, Body: b, Complete: complete})
+	return true
+}
+
+// stillMember checks that mv is still one of ident's memberships, in the same tenant, and returns
+// it as it stands now.
+func (c cpMCPCatalog) stillMember(ctx context.Context, ident store.Identity, mv store.MembershipView) (store.MembershipView, *apiError) {
+	ms, err := c.mgr.store.ListMemberships(ctx, ident.ID)
+	if err != nil {
+		return store.MembershipView{}, internalErr(err)
+	}
+	for _, m := range ms {
+		if m.MembershipID == mv.MembershipID && m.TenantID == mv.TenantID {
+			return m, nil
+		}
+	}
+	return store.MembershipView{}, &apiError{http.StatusForbidden, "membership_removed", "membership was removed"}
+}
+
+// catalogEgressHost is host as an allowlist entry for exactly that host. The catalog's hosts are
+// the ones the server dials, never a request for a whole domain or a TCP passthrough, so the
+// .suffix, *.wildcard and tcp: forms the egress note accepts are refused here.
+func catalogEgressHost(host string) (string, bool) {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" || strings.HasPrefix(h, ".") || strings.HasPrefix(h, "*") || egressallow.IsTCPEntry(h) {
+		return "", false
+	}
+	entry, aerr := normalizeEgressEntry(h)
+	if aerr != nil {
+		return "", false
+	}
+	return entry, true
+}
+
+// ProposeEgress is proposeEgressEntry for one host the catalog add's server dials. A host that is
+// not an allowlist entry, or a full queue of requests, is reported, not an error: the add itself
+// stands, and the member can still ask for it from the egress note.
+func (c cpMCPCatalog) ProposeEgress(ctx context.Context, ident store.Identity, mv store.MembershipView, host, reason string) (mcpcatalogsrv.EgressProposal, error) {
+	entry, ok := catalogEgressHost(host)
+	if !ok {
+		return mcpcatalogsrv.EgressProposal{Host: host, State: "invalid"}, nil
+	}
+	p, aerr := proposeEgressEntry(ctx, c.mgr.store, ident, mv, entry, reason)
+	switch {
+	case aerr == nil:
+		return mcpcatalogsrv.EgressProposal{Host: entry, State: p.state, ID: p.id}, nil
+	case aerr.code == codeEgressTooMany:
+		return mcpcatalogsrv.EgressProposal{Host: entry, State: "capped"}, nil
+	default:
+		return mcpcatalogsrv.EgressProposal{}, errors.New(aerr.code + ": " + aerr.message)
+	}
 }
