@@ -6,27 +6,27 @@ import (
 	"time"
 )
 
-func TestToolResultAt(t *testing.T) {
+func TestToolResultWindow(t *testing.T) {
 	use := []byte(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_A","name":"Bash","input":{}}]}}`)
 	res := []byte(`{"type":"user","timestamp":"2026-11-09T06:30:00.123Z","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_A","content":"denied"}]}}`)
 	other := []byte(`{"type":"user","timestamp":"2026-11-09T06:30:00Z","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_AB","content":"ok"}]}}`)
 	quoted := []byte(`{"type":"user","timestamp":"2026-11-09T06:30:00Z","message":{"content":"tool_result toolu_A"}}`)
 	nonUser := bytes.Replace(res, []byte(`"type":"user"`), []byte(`"type":"assistant"`), 1)
 	noClock := []byte(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_A","content":"denied"}]}}`)
-	if _, ok := ToolResultAt([][]byte{use}, "toolu_A"); ok {
+	if _, _, found := ToolResultWindow([][]byte{use}, "toolu_A"); found {
 		t.Error("the tool_use alone counted as a result")
 	}
-	if _, ok := ToolResultAt([][]byte{use, other, quoted, nonUser, []byte(`{"broken`)}, "toolu_A"); ok {
+	if _, _, found := ToolResultWindow([][]byte{use, other, quoted, nonUser, []byte(`{"broken`)}, "toolu_A"); found {
 		t.Error("an unrelated or invalid record counted as a result")
 	}
-	if _, ok := ToolResultAt([][]byte{use, noClock}, "toolu_A"); ok {
-		t.Error("a result without a clock counted")
+	if at, before, found := ToolResultWindow([][]byte{use, noClock}, "toolu_A"); !found || !at.IsZero() || !before.IsZero() {
+		t.Errorf("result without a clock: %v %v %v", at, before, found)
 	}
-	at, ok := ToolResultAt([][]byte{use, res}, "toolu_A")
-	if want := time.Date(2026, 11, 9, 6, 30, 0, 123e6, time.UTC); !ok || !at.Equal(want) {
-		t.Errorf("at=%v ok=%v, want %v", at, ok, want)
+	at, before, found := ToolResultWindow([][]byte{use, res}, "toolu_A")
+	if want := time.Date(2026, 11, 9, 6, 30, 0, 123e6, time.UTC); !found || !at.Equal(want) || !before.Equal(want.Add(time.Millisecond)) {
+		t.Errorf("window = [%v, %v), found=%v, want start=%v and one millisecond", at, before, found, want)
 	}
-	if _, ok := ToolResultAt([][]byte{use, res}, ""); ok {
+	if _, _, found := ToolResultWindow([][]byte{use, res}, ""); found {
 		t.Error("an empty id matched")
 	}
 }

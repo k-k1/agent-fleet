@@ -1213,13 +1213,12 @@ func SettledAt(lines [][]byte) (question, plan time.Time) {
 	return question, plan
 }
 
-// ToolResultAt reports when the transcript recorded the tool_result for the call toolUseID.
-// A call's result is written however it ended (run, rejected, denied by Claude Code itself),
-// so a result proves the prompt that call raised is closed. ok is false when there is no result
-// or its line carries no usable clock. Whole-transcript, like SettledAt.
-func ToolResultAt(lines [][]byte, toolUseID string) (at time.Time, ok bool) {
+// ToolResultWindow reports whether the transcript holds a result and the time interval
+// [at, before) described by its timestamp. A result closes the call even if the timestamp is
+// missing or invalid. Both times are zero in that case.
+func ToolResultWindow(lines [][]byte, toolUseID string) (at, before time.Time, found bool) {
 	if toolUseID == "" {
-		return time.Time{}, false
+		return time.Time{}, time.Time{}, false
 	}
 	want := []byte(toolUseID)
 	for _, ln := range lines {
@@ -1250,12 +1249,24 @@ func ToolResultAt(lines [][]byte, toolUseID string) (at time.Time, ok bool) {
 			}
 			ts, err := time.Parse(time.RFC3339, ev.Timestamp)
 			if err != nil {
-				return time.Time{}, false
+				return time.Time{}, time.Time{}, true
 			}
-			return ts, true
+			// Claude normally records milliseconds. A timestamp cannot order events
+			// within its final printed unit, including when it has no fraction.
+			precision := time.Second
+			suffix := ev.Timestamp[len("2006-01-02T15:04:05"):]
+			if suffix[0] == '.' || suffix[0] == ',' {
+				for i := 1; i < len(suffix) && precision > time.Nanosecond; i++ {
+					if suffix[i] < '0' || suffix[i] > '9' {
+						break
+					}
+					precision /= 10
+				}
+			}
+			return ts, ts.Add(precision), true
 		}
 	}
-	return time.Time{}, false
+	return time.Time{}, time.Time{}, false
 }
 
 // CollectFileEdits extracts every edit-family tool call from lines[from:] — the raw

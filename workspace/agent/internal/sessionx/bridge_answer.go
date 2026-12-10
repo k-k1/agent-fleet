@@ -288,11 +288,12 @@ func answerClaudePermission(meta session.Meta, choice, expect string, en bool) (
 		choice = claude.PermAllow
 	}
 	sid := session.UUID(meta.Dir, meta.Name)
-	if st, _ := status.Read(sid); st.State != "permission" {
-		return Fb(en, "この確認はもう完了しています", "This prompt is no longer active"), nil
-	}
 	unlock := permRespondLock(meta.Name)
 	defer unlock()
+	st, _ := status.Read(sid)
+	if st.State != "permission" {
+		return Fb(en, "この確認はもう完了しています", "This prompt is no longer active"), nil
+	}
 	token := permissionToken(sid)
 	detail, command, _ := status.ReadPendingPermissionCommand(sid)
 	// The button names the prompt it was posted for (#3358). One without a token was posted
@@ -303,8 +304,12 @@ func answerClaudePermission(meta session.Meta, choice, expect string, en bool) (
 	if done, ok := permDecided.Load(meta.Name); ok && done == token {
 		return Fb(en, "この確認はもう完了しています", "This prompt is no longer active"), nil
 	}
-	keys, code := permissionKeys(sid, meta.Name, choice, detail, command, meta.Dir)
-	if code == "" && permissionToken(sid) != token {
+	pane, err := claudePane(meta.Name)
+	if err != nil {
+		return "", err
+	}
+	code, err := sendClaudePermission(sid, pane, choice, detail, command, meta.Dir, token)
+	if code == "permission_changed" {
 		return Fb(en, "別の確認に変わりました。Console で確かめてください", "The prompt changed — check it in the Console"), nil
 	}
 	if code == "target_mismatch" {
@@ -313,16 +318,16 @@ func answerClaudePermission(meta session.Meta, choice, expect string, en bool) (
 	if code != "" {
 		return Fb(en, "選択肢を読み取れませんでした。Console で回答してください", "Could not read the prompt's options — answer it from the Console"), nil
 	}
-	out, rev, sent, err := sendClaudeDecision(meta, "permission", keys, decisionFeedback(choice, en), en)
-	if sent {
-		permDecided.Store(meta.Name, token)
-		if choice == claude.PermDeny {
-			settleDeniedPermission(sid, rev, token)
-		} else {
-			markSessionWorking(meta.Name)
-		}
+	if err != nil {
+		return "", err
 	}
-	return out, err
+	permDecided.Store(meta.Name, token)
+	if choice == claude.PermDeny {
+		settleDeniedPermission(sid, st.Rev, token)
+	} else {
+		markSessionWorking(meta.Name)
+	}
+	return decisionFeedback(choice, en), nil
 }
 
 // planKeys mirrors the sequence the plan card drives: Approve = Enter, Reject = Down Down Down

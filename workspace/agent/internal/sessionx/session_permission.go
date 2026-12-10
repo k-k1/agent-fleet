@@ -25,14 +25,11 @@ func permRespondLock(name string) (unlock func()) {
 
 // readPermissionMenu captures the session's pane and parses the permission dialog on it.
 // A variable so tests can stand in a pane without tmux.
-var readPermissionMenu = func(name string) (claude.PermissionMenu, bool) {
-	return claude.ParsePermissionMenu(capturePermissionPane(name))
+var readPermissionMenu = func(pane string) (claude.PermissionMenu, bool) {
+	return claude.ParsePermissionMenu(capturePermissionPane(pane))
 }
 
-// capturePermissionPane is the session's pane text, "" when it could not be captured.
-var capturePermissionPane = func(name string) string {
-	return tmuxx.CapturePane(session.TmuxName(name))
-}
+var capturePermissionPane = tmuxx.CapturePaneID
 
 // permDecided remembers, per session, the prompt (permissionToken) that has been given its one
 // answer. Until the hook retires the payload the state still reads "permission", and a second
@@ -65,12 +62,12 @@ func permissionToken(sid string) string {
 // names none) is let through, since the token still binds the answer; a target the dialog does
 // not show, or a dialog whose body cannot be read, is refused as "target_mismatch". So is a
 // wrap-ambiguous dialog whose call cannot be isolated from other calls in the log.
-func permissionKeys(sid, name, choice, detail, command, cwd string) (keys []string, code string) {
+func permissionKeys(sid, pane, choice, detail, command, cwd, expect string) (keys []string, code string) {
 	var finished []status.ToolCallStart
 	if command != "" {
 		finished = resolvedPermissionCallSet(sid)
 	}
-	m, ok := readPermissionMenu(name)
+	m, ok := readPermissionMenu(pane)
 	if !ok {
 		return nil, "menu_unreadable"
 	}
@@ -78,6 +75,12 @@ func permissionKeys(sid, name, choice, detail, command, cwd string) (keys []stri
 	// hook rewrites the payload (#3359). Only a dialog that shows the payload's target is the one
 	// the card or button was drawn for.
 	check, ambiguous := m.CheckTargetCommandWrap(detail, cwd, command)
+	if expect != "" {
+		st, _ := status.Read(sid)
+		if effectiveModal(sid, st.State) != "permission" || permissionToken(sid) != expect {
+			return nil, "permission_changed"
+		}
+	}
 	if check == claude.TargetDiffers || (ambiguous && !onlyPendingPermissionCall(sid, finished)) {
 		return nil, "target_mismatch"
 	}
@@ -88,6 +91,16 @@ func permissionKeys(sid, name, choice, detail, command, cwd string) (keys []stri
 		return []string{"Escape"}, ""
 	}
 	return nil, "choice_unavailable"
+}
+
+// sendClaudePermission uses the same pane for capture and input. Resolve the pane before this
+// call so a second tmux lookup cannot retarget the key after the prompt checks.
+func sendClaudePermission(sid, pane, choice, detail, command, cwd, expect string) (code string, err error) {
+	keys, code := permissionKeys(sid, pane, choice, detail, command, cwd, expect)
+	if code != "" {
+		return code, nil
+	}
+	return "", sendNamedKeys(pane, keys)
 }
 
 // resolvedPermissionCallSet returns a log snapshot whose older starts have transcript results
@@ -103,7 +116,7 @@ func resolvedPermissionCallSet(sid string) []status.ToolCallStart {
 		return nil
 	}
 	lines := claude.TranscriptLines(sid)
-	if _, settled := claude.ToolResultAt(lines, pending.ID); settled {
+	if _, _, settled := claude.ToolResultWindow(lines, pending.ID); settled {
 		return nil
 	}
 	seen := map[string]bool{pending.ID: true}
@@ -114,8 +127,8 @@ func resolvedPermissionCallSet(sid string) []status.ToolCallStart {
 		seen[call.ID] = true
 		// The result must belong to this start and predate the pending call. A result
 		// recorded while the two calls overlapped cannot establish who raised the dialog.
-		res, ok := claude.ToolResultAt(lines, call.ID)
-		if !ok || !res.After(call.StartedAt) || !res.Before(pending.StartedAt) {
+		at, before, found := claude.ToolResultWindow(lines, call.ID)
+		if !found || !at.After(call.StartedAt) || before.After(pending.StartedAt) {
 			return nil
 		}
 	}
@@ -142,7 +155,7 @@ func pendingPermissionCallSet(sid string) ([]status.ToolCallStart, bool) {
 // permissionChoices is what the poll reports beside pendingPermission, so the card offers only
 // the buttons the dialog can honour. nil when the dialog is not (yet) drawn.
 func permissionChoices(name string) []string {
-	m, ok := readPermissionMenu(name)
+	m, ok := readPermissionMenu(tmuxx.SessionPaneID(session.TmuxName(name)))
 	if !ok {
 		return nil
 	}
@@ -228,10 +241,10 @@ func sweepAnsweredPermission(sid, name string, lines [][]byte) {
 	if !ok {
 		return
 	}
-	if res, ok := claude.ToolResultAt(lines, id); !ok || !res.After(at) {
+	if res, _, found := claude.ToolResultWindow(lines, id); !found || !res.After(at) {
 		return
 	}
-	pane := capturePermissionPane(name)
+	pane := capturePermissionPane(tmuxx.SessionPaneID(session.TmuxName(name)))
 	if strings.TrimSpace(pane) == "" {
 		return
 	}
@@ -319,15 +332,11 @@ func HandleSessionPermissionRespond(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusConflict, "not_running", err.Error())
 		return
 	}
-	keys, code := permissionKeys(sid, name, req.Choice, detail, command, meta.Dir)
-	// The hook and the terminal do not take permRespondLock, so the prompt can change while the
-	// pane is captured; the menu just read may then be the next prompt's. Re-check after the
-	// capture and send nothing on a change.
-	if code == "" && permissionToken(sid) != token {
-		httpx.WriteErr(w, http.StatusConflict, "permission_changed", "別の確認に変わりました。カードを確かめてからもう一度答えてください")
-		return
-	}
+	code, err := sendClaudePermission(sid, pane, req.Choice, detail, command, meta.Dir, token)
 	switch code {
+	case "permission_changed":
+		httpx.WriteErr(w, http.StatusConflict, code, "別の確認に変わりました。カードを確かめてからもう一度答えてください")
+		return
 	case "menu_unreadable":
 		httpx.WriteErr(w, http.StatusConflict, code, "許可の選択肢を画面から読み取れませんでした。ターミナルで答えてください")
 		return
@@ -338,7 +347,7 @@ func HandleSessionPermissionRespond(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusConflict, code, "この確認には「常に許可」の選択肢がありません")
 		return
 	}
-	if err := sendNamedKeys(pane, keys); err != nil {
+	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
 		return
 	}

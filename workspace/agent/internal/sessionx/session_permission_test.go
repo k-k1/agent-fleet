@@ -67,7 +67,7 @@ func TestPermissionKeysByLabel(t *testing.T) {
 	for _, c := range cases {
 		stubPane(t, permFixture(t, c.file))
 		for choice, w := range c.want {
-			keys, code := permissionKeys("", "s", choice, "", "", "")
+			keys, code := permissionKeys("", "s", choice, "", "", "", "")
 			if !reflect.DeepEqual(keys, w.keys) || code != w.code {
 				t.Errorf("%s %s: keys=%v code=%q, want %v %q", c.file, choice, keys, code, w.keys, w.code)
 			}
@@ -80,7 +80,7 @@ func TestPermissionKeysByLabel(t *testing.T) {
 func TestPermissionKeysUnreadableMenu(t *testing.T) {
 	stubPane(t, "❯ \n  ⏸ manual mode on\n")
 	for _, c := range []string{claude.PermAllow, claude.PermAlways, claude.PermDeny} {
-		if keys, code := permissionKeys("", "s", c, "", "", ""); keys != nil || code != "menu_unreadable" {
+		if keys, code := permissionKeys("", "s", c, "", "", "", ""); keys != nil || code != "menu_unreadable" {
 			t.Errorf("%s: %v %q", c, keys, code)
 		}
 	}
@@ -503,7 +503,7 @@ func TestPermissionKeysHoldsTheDialogToTheWholeCommand(t *testing.T) {
 	stubPane(t, permFixture(t, "bash_multiline_command.txt"))
 	detail := "Bash · cat > note.txt <<'EOF'"
 	full := "cat > note.txt <<'EOF'\nhello\nEOF\nls -l note.txt"
-	if keys, code := permissionKeys("", "s", claude.PermAllow, detail, full, ""); code != "" || len(keys) != 1 {
+	if keys, code := permissionKeys("", "s", claude.PermAllow, detail, full, "", ""); code != "" || len(keys) != 1 {
 		t.Errorf("same command: keys=%v code=%q", keys, code)
 	}
 	for name, cmd := range map[string]string{
@@ -511,7 +511,7 @@ func TestPermissionKeysHoldsTheDialogToTheWholeCommand(t *testing.T) {
 		"newlines as spaces":  "cat > note.txt <<'EOF' hello EOF ls -l note.txt",
 		"no command recorded": "",
 	} {
-		if keys, code := permissionKeys("", "s", claude.PermAllow, detail, cmd, ""); code != "target_mismatch" || keys != nil {
+		if keys, code := permissionKeys("", "s", claude.PermAllow, detail, cmd, "", ""); code != "target_mismatch" || keys != nil {
 			t.Errorf("%s: keys=%v code=%q", name, keys, code)
 		}
 	}
@@ -578,7 +578,7 @@ func TestPermissionAnswerIsBoundToTheWholeRecord(t *testing.T) {
 func TestPermissionKeysRefusesBareBash(t *testing.T) {
 	stubPane(t, permFixture(t, "bash_ask_rule_af_label.txt"))
 	for _, d := range []string{"Bash", "Bash · "} {
-		if keys, code := permissionKeys("", "s", claude.PermAllow, d, "", ""); code != "target_mismatch" || keys != nil {
+		if keys, code := permissionKeys("", "s", claude.PermAllow, d, "", "", ""); code != "target_mismatch" || keys != nil {
 			t.Errorf("%q: keys=%v code=%q", d, keys, code)
 		}
 	}
@@ -817,14 +817,20 @@ func TestPermissionAnswerAfterDeniedCall(t *testing.T) {
 		name             string
 		olderStart       string
 		result           string
+		pendingResult    bool
 		newCallOnCapture bool
+		bridge           bool
 		want             int
 	}{
 		{name: "finished before pending", result: "2026-11-09T06:30:01Z", want: http.StatusOK},
 		{name: "still in flight", want: http.StatusConflict},
 		{name: "overlapped pending", result: "2026-11-09T06:30:03Z", want: http.StatusConflict},
+		{name: "result in same millisecond as pending start", result: "2026-11-09T06:30:02.123Z", want: http.StatusConflict},
 		{name: "from an earlier invocation", result: "2026-11-09T06:29:59Z", want: http.StatusConflict},
+		{name: "pending result without a clock", result: "2026-11-09T06:30:01Z", pendingResult: true, want: http.StatusConflict},
 		{name: "newer call during capture", result: "2026-11-09T06:30:01Z", newCallOnCapture: true, want: http.StatusConflict},
+		{name: "newer call during bridge capture", result: "2026-11-09T06:30:01Z", newCallOnCapture: true, bridge: true, want: http.StatusConflict},
+		{name: "bridge answers the captured pane", result: "2026-11-09T06:30:01Z", bridge: true, want: http.StatusOK},
 		{name: "legacy start", olderStart: "+toolu_earlier", result: "2026-11-09T06:30:01Z", want: http.StatusConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -837,32 +843,54 @@ func TestPermissionAnswerAfterDeniedCall(t *testing.T) {
 			if olderStart == "" {
 				olderStart = fmt.Sprintf("+toolu_earlier\t%d", start.UnixNano())
 			}
-			log := fmt.Sprintf("%s\n+toolu_p\t%d\n", olderStart, start.Add(2*time.Second).UnixNano())
+			pendingStart := start.Add(2*time.Second + 123400*time.Microsecond)
+			log := fmt.Sprintf("%s\n+toolu_p\t%d\n", olderStart, pendingStart.UnixNano())
 			writeFile(t, filepath.Join(paths.AgentStateDir(), "pending-perm", sid+".calls"), log)
 			if tc.result != "" {
-				result := fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":[{"type":"tool_result","tool_use_id":"toolu_earlier","is_error":true,"content":"Permission denied"}]}}`, tc.result)
-				writeFile(t, filepath.Join(paths.ClaudeConfigDir(), "projects", "p", sid+".jsonl"), result+"\n")
-			}
-			if tc.newCallOnCapture {
-				capture := capturePermissionPane
-				capturePermissionPane = func(n string) string {
-					startCall(sid, "Bash · echo next", "echo next", "toolu_next")
-					return capture(n)
+				result := fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":[{"type":"tool_result","tool_use_id":"toolu_earlier","is_error":true,"content":"Permission denied"}]}}`, tc.result) + "\n"
+				if tc.pendingResult {
+					result += `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_p","content":"Done"}]}}` + "\n"
 				}
+				writeFile(t, filepath.Join(paths.ClaudeConfigDir(), "projects", "p", sid+".jsonl"), result)
 			}
-			rec := postPermission(name, `{"choice":"allow","expect":"`+permissionToken(sid)+`"}`)
-			if rec.Code != tc.want {
-				t.Fatalf("card status = %d, want %d: %s", rec.Code, tc.want, rec.Body.String())
+			capture := capturePermissionPane
+			capturePermissionPane = func(pane string) string {
+				if pane != "%7" {
+					t.Errorf("captured pane %q, want %%7", pane)
+				}
+				if tc.newCallOnCapture {
+					startCall(sid, "Bash · echo next", "echo next", "toolu_next")
+				}
+				return capture(pane)
+			}
+			if tc.bridge {
+				meta, _ := session.ReadMeta(name)
+				out, err := answerClaudePermission(meta, claude.PermAllow, permissionToken(sid), true)
+				if err != nil || strings.Contains(out, "answer in the Console terminal") != (tc.want == http.StatusConflict) {
+					t.Fatalf("bridge feedback %q, err %v", out, err)
+				}
+			} else {
+				rec := postPermission(name, `{"choice":"allow","expect":"`+permissionToken(sid)+`"}`)
+				if rec.Code != tc.want {
+					t.Fatalf("card status = %d, want %d: %s", rec.Code, tc.want, rec.Body.String())
+				}
+				if tc.want == http.StatusConflict && !strings.Contains(rec.Body.String(), "ターミナルで内容を確認して回答") {
+					t.Errorf("missing terminal guidance: %s", rec.Body.String())
+				}
 			}
 			data, err := os.ReadFile(trace)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if sent := strings.Contains(string(data), "send-keys"); sent != (tc.want == http.StatusOK) {
-				t.Errorf("keys sent = %v: %s", sent, data)
+			if tc.want == http.StatusOK {
+				if !strings.Contains(string(data), "send-keys -t %7 1") {
+					t.Errorf("allow was not sent to the captured pane: %s", data)
+				}
+			} else if strings.Contains(string(data), "send-keys") {
+				t.Errorf("refusal sent a key: %s", data)
 			}
-			if tc.want == http.StatusConflict && !strings.Contains(rec.Body.String(), "ターミナルで内容を確認して回答") {
-				t.Errorf("missing terminal guidance: %s", rec.Body.String())
+			if strings.Count(string(data), "list-panes ") != 1 {
+				t.Errorf("pane was resolved more than once: %s", data)
 			}
 		})
 	}
