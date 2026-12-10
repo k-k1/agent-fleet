@@ -50,7 +50,8 @@ var paramsMaxBody int64 = 4 << 20
 // went to. It never renews a token and never reacts to a refusal (a 401 or 403 here is "no
 // parameters", not a reason to mark the sign-in), so a server that refuses only the list cannot
 // end a sign-in its call is allowed on.
-func fetchToolParams(ctx context.Context, up *http.Request, id string, target *url.URL, call elicitCall, gen *string) []ToolParam {
+func fetchToolParams(ctx context.Context, up *http.Request, def ServerDef, target *url.URL, call elicitCall, gen *string) []ToolParam {
+	id := def.ID
 	ctx, cancel := context.WithTimeout(ctx, paramsTimeout)
 	defer cancel()
 	cursor := ""
@@ -74,7 +75,7 @@ func fetchToolParams(ctx context.Context, up *http.Request, id string, target *u
 		// Streamable HTTP mirrors the method into a header (and the tool's name for a call).
 		lreq.Header.Set("Mcp-Method", "tools/list")
 		lreq.Header.Del("Mcp-Name")
-		resp, err := relayForward(ctx, lreq, target, body, token)
+		resp, err := relayForward(ctx, relayClientFor(def), lreq, target, body, token, nil)
 		if err != nil {
 			return nil
 		}

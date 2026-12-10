@@ -448,6 +448,10 @@ type MCPCatalogRef struct {
 	// judged it). AddedAt is when it was added, unix seconds.
 	VerdictAt string `json:"verdictAt,omitempty"`
 	AddedAt   int64  `json:"addedAt"`
+	// Lost is never stored: the registry sets it on a definition the catalog add created whose
+	// reference an older Agent dropped when it rewrote the store (mcpreg's catalog-ids record).
+	// Such a definition is neither signed in to nor handed to a session.
+	Lost bool `json:"lost,omitempty"`
 }
 
 // MCPTenantClient is a tenant's pre-registered OAuth client for one authorization server.

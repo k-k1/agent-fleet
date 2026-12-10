@@ -132,6 +132,11 @@ func grantMember(g *secrets.MCPOAuthGrant, serverID string) (secrets.MCPOAuthGra
 // has a member entry for. A tenant client's
 // grant made before groups existed still needs d to carry that client, as it did then.
 func grantApplies(g *secrets.MCPOAuthGrant, d ServerDef) bool {
+	// A catalog definition's grants are those made at the issuer it records now: one made before a
+	// confirmation moved it, or under an older Agent that did not check, is not sent anywhere.
+	if r := d.CatalogRef; r != nil && (r.Lost || r.NoOAuth || !issuerEquivalent(r.Issuer, g.Issuer)) {
+		return false
+	}
 	if g.Group != "" {
 		refusedMu.Lock()
 		left := refused[grantKey(g)][d.ID]

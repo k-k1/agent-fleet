@@ -8,13 +8,20 @@ package mcpreg
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"time"
 
 	"golang.org/x/net/idna"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
 
@@ -37,8 +44,13 @@ const (
 	// OAuthErrCatalogIssuerStale: the issuer a confirmation names is not the one discovery
 	// selects now. Nothing was recorded.
 	OAuthErrCatalogIssuerStale = "catalog_issuer_stale"
-	// OAuthErrNotCatalog: the definition was not added from the catalog.
+	// OAuthErrNotCatalog: the definition was not added from the catalog (409: the request is
+	// well formed, the definition is not one it applies to).
 	OAuthErrNotCatalog = "not_catalog_server"
+	// OAuthErrCatalogRefLost: the definition was added from the catalog and has lost its
+	// reference (an older Agent rewrote the store). It is neither signed in to nor handed to a
+	// session until the member removes it and adds it again.
+	OAuthErrCatalogRefLost = "catalog_ref_lost"
 )
 
 // CatalogRequest is the Control Plane's catalog add: the definition it built from the entry,
@@ -73,8 +85,8 @@ type CatalogError struct {
 
 func (e *CatalogError) Error() string { return e.Code + ": " + e.Message }
 
-// catalogProbe is Probe, replaceable by tests.
-var catalogProbe = Probe
+// catalogProbe is Probe under the catalog's network rules (catalog_net.go), replaceable by tests.
+var catalogProbe = func(ctx context.Context, d ServerDef) ProbeResult { return Probe(withCatalogNet(ctx), d) }
 
 // CreateFromCatalog runs the connection test on req.Def and stores it with its catalog
 // reference when the test settles the server's OAuth and its issuer is on the host mcporigin
@@ -120,14 +132,13 @@ func CreateFromCatalog(ctx context.Context, req CatalogRequest) (CatalogResult, 
 		return CatalogResult{}, &CatalogError{Status: http.StatusConflict, Code: CatalogErrIssuerMismatch, Probe: &p, Issuer: selected,
 			Message: "the server's authorization server is on another host than the one mcporigin observed"}
 	}
-	ref.Issuer, ref.NoOAuth = "", false
+	ref.Issuer, ref.NoOAuth, ref.Lost = "", false, false
 	if res.OAuthCheck == OAuthCheckIssuer {
 		ref.Issuer = selected
-		// A server that lists nothing without a token is signed in to; one that lists its
-		// tools to anyone keeps the authentication the Control Plane chose.
-		if !res.OK {
-			d.Auth = AuthOAuth
-		}
+		// Signed in to through the Agent, even when the server lists some tools to anyone: the
+		// relay is what keeps a CLI from meeting the challenge and signing in on its own,
+		// at an issuer nobody confirmed.
+		d.Auth = AuthOAuth
 	} else {
 		ref.NoOAuth = true
 	}
@@ -225,6 +236,10 @@ func catalogIssuerCheck(d ServerDef, srvIssuer string) *OAuthError {
 	if ref == nil {
 		return nil
 	}
+	if ref.Lost {
+		return oerr(http.StatusConflict, OAuthErrCatalogRefLost,
+			"this server was added from the MCP catalog and has lost what the add recorded; remove it and add it again")
+	}
 	if !ref.NoOAuth && ref.Issuer != "" && issuerEquivalent(ref.Issuer, srvIssuer) {
 		return nil
 	}
@@ -237,6 +252,12 @@ func catalogIssuerCheck(d ServerDef, srvIssuer string) *OAuthError {
 // ConfirmCatalogIssuer records issuer as the authorization server of the catalog definition
 // serverID, after the member saw it. Discovery runs again and must select that very issuer, so
 // a confirmation cannot record one the server no longer uses.
+//
+// The record is made under the server's sign-in lock, the one CompleteOAuth stores a grant under,
+// and only on the definition discovery ran on (same URL, same reference, same version): a
+// confirmation never undoes an edit or another confirmation made meanwhile. Sign-ins in flight
+// end, and grants made at any other issuer go: they were made where the member no longer
+// confirms.
 func ConfirmCatalogIssuer(ctx context.Context, serverID, issuer string) (ServerDef, error) {
 	d, err := Get(serverID)
 	if err != nil {
@@ -246,42 +267,158 @@ func ConfirmCatalogIssuer(ctx context.Context, serverID, issuer string) (ServerD
 		return ServerDef{}, oerr(http.StatusInternalServerError, OAuthErrInternal, "the secret store could not be read")
 	}
 	if d.Origin != OriginUser || d.CatalogRef == nil {
-		return ServerDef{}, oerr(http.StatusBadRequest, OAuthErrNotCatalog, "the server was not added from the MCP catalog")
+		return ServerDef{}, oerr(http.StatusConflict, OAuthErrNotCatalog, "the server was not added from the MCP catalog")
+	}
+	if d.CatalogRef.Lost {
+		return ServerDef{}, catalogIssuerCheck(d, "")
 	}
 	if _, ok := issuerUsable(issuer); !ok {
 		return ServerDef{}, oerr(http.StatusBadRequest, OAuthErrBadRequest, "invalid issuer")
 	}
 	rep, ok := discoverForSignIn(ctx, d)
-	if !ok || rep.Selected == "" {
-		return ServerDef{}, oerr(http.StatusUnprocessableEntity, OAuthErrDiscovery, "the server's OAuth metadata could not be used")
+	if !discoveryAnswered(rep, ok) {
+		return ServerDef{}, oerr(http.StatusUnprocessableEntity, OAuthErrDiscovery,
+			"the server's OAuth metadata could not be read; try again")
 	}
 	if rep.Selected != issuer {
+		// Discovery answered and selects another issuer, or none: what the member saw is stale.
 		e := oerr(http.StatusConflict, OAuthErrCatalogIssuerStale, "the server's authorization server is not the one confirmed; look again")
 		e.Issuer = rep.Selected
 		return ServerDef{}, e
 	}
+	mu := lockFor(serverLockKey(serverID))
+	mu.Lock()
+	defer mu.Unlock()
 	var out ServerDef
-	found := false
-	if err := updateGrantSecrets(func(s *secrets.Data) error {
+	err = editDefs("", func(s *secrets.Data) error {
 		for i := range s.MCP {
 			m := &s.MCP[i]
-			// The definition discovery ran on: an edit meanwhile (another URL drops the
-			// reference) leaves nothing to confirm.
-			if m.ID != serverID || m.CatalogRef == nil || m.URL != d.URL {
+			if m.ID != serverID {
 				continue
+			}
+			if m.CatalogRef == nil || m.URL != d.URL || m.UpdatedAt != d.UpdatedAt || !reflect.DeepEqual(*m.CatalogRef, *d.CatalogRef) {
+				return errNotStored
 			}
 			ref := *m.CatalogRef
 			ref.Issuer, ref.NoOAuth = issuer, false
 			m.CatalogRef = &ref
 			m.UpdatedAt = nextUpdatedAt(m.UpdatedAt)
-			out, found = *m, true
+			out = *m
+			kept := s.MCPOAuth[:0]
+			for _, g := range s.MCPOAuth {
+				if _, member := grantMember(&g, serverID); member && g.Group == "" && !issuerEquivalent(g.Issuer, issuer) {
+					continue
+				}
+				kept = append(kept, g)
+			}
+			s.MCPOAuth = kept
+			return nil
 		}
-		return nil
-	}); err != nil {
-		return ServerDef{}, oerr(http.StatusInternalServerError, OAuthErrInternal, "the secret store could not be written")
-	}
-	if !found {
+		return errNotStored
+	})
+	if errors.Is(err, errNotStored) {
 		return ServerDef{}, oerr(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed meanwhile; try again")
 	}
+	if err != nil {
+		return ServerDef{}, oerr(http.StatusInternalServerError, OAuthErrInternal, "the secret store could not be written")
+	}
+	dropPendingFor(serverID, "")
 	return out, nil
+}
+
+// discoveryAnswered reports whether a sign-in discovery got the server's answer: a
+// protected-resource metadata document was read (whatever it then said). Anything short of that
+// (no document found, one that could not be fetched or decoded) is a failed discovery, which says
+// nothing about whether an issuer is still current.
+func discoveryAnswered(rep OAuthReport, ok bool) bool {
+	if !ok {
+		return false
+	}
+	for _, p := range rep.Problems {
+		if p.Code == OAuthProblemPRMUnreachable || p.Code == OAuthProblemPRMInvalid {
+			return false
+		}
+	}
+	return true
+}
+
+// catalogOpen reports whether d is a catalog definition the add found no OAuth for, reached
+// without a credential: the relay forwards it with its static headers and keeps any later
+// challenge from the CLI (relayOpenExchange).
+func catalogOpen(d ServerDef) bool {
+	r := d.CatalogRef
+	return d.Transport == TransportHTTP && r != nil && !r.Lost && r.NoOAuth && d.Auth != AuthOAuth
+}
+
+func catalogRefLost(d ServerDef) bool { return d.CatalogRef != nil && d.CatalogRef.Lost }
+
+// --- the record of catalog definitions ---------------------------------------
+//
+// The reference lives in the encrypted store, which an older Agent rewrites without the fields
+// it does not know: after a rollback and a new upgrade the definition would be there with no
+// reference, a plain definition whose sign-in nobody checks. The ids the catalog add created are
+// therefore also kept in a file of their own that no older Agent writes. A user definition listed
+// there without a reference has lost it: compose marks it Lost, and it fails closed.
+//
+// The file is written inside the store transaction that adds, re-points or deletes the
+// definition (editDefs), so it changes under the store's lock. Written before the store: a crash
+// in between leaves an id with no definition (harmless, ids are never reused) or a re-pointed
+// definition still listed (it reads as lost; the member adds it again).
+
+func catalogIDsPath() string { return filepath.Join(paths.AgentConfigDir(), "mcp-catalog-ids.json") }
+
+type catalogIDs struct {
+	IDs []string `json:"ids"`
+}
+
+func loadCatalogIDs() map[string]bool {
+	out := map[string]bool{}
+	b, err := os.ReadFile(catalogIDsPath())
+	if err != nil {
+		return out
+	}
+	var c catalogIDs
+	if json.Unmarshal(b, &c) != nil {
+		return out
+	}
+	for _, id := range c.IDs {
+		out[id] = true
+	}
+	return out
+}
+
+func saveCatalogIDs(ids map[string]bool) error {
+	list := make([]string, 0, len(ids))
+	for id := range ids {
+		list = append(list, id)
+	}
+	sort.Strings(list)
+	b, err := json.Marshal(catalogIDs{IDs: list})
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(catalogIDsPath()), 0o700); err != nil {
+		return err
+	}
+	return writeFileAtomic(catalogIDsPath(), b, 0o600)
+}
+
+// markCatalogID records id as a catalog definition. Inside editDefs only.
+func markCatalogID(id string) error {
+	ids := loadCatalogIDs()
+	if ids[id] {
+		return nil
+	}
+	ids[id] = true
+	return saveCatalogIDs(ids)
+}
+
+// unmarkCatalogID forgets id: deleted, or deliberately a plain definition now. Inside editDefs only.
+func unmarkCatalogID(id string) error {
+	ids := loadCatalogIDs()
+	if !ids[id] {
+		return nil
+	}
+	delete(ids, id)
+	return saveCatalogIDs(ids)
 }

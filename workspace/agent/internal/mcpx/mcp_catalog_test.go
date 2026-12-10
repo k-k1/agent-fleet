@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin/memberorigintest"
 )
 
 // publicMCP answers server/discover and tools/list to anyone and publishes no OAuth metadata.
@@ -34,9 +36,16 @@ func publicMCP(t *testing.T) *httptest.Server {
 	return srv
 }
 
-func catalogPost(body string) *httptest.ResponseRecorder {
+// signed sends body to h behind memberorigin.Require, marked as the CP marks a member's request.
+func signed(s *memberorigintest.Signer, h http.HandlerFunc, max int64, path, id, body string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	if id != "" {
+		r.SetPathValue("id", id)
+	}
+	s.Sign(r, []byte(body))
 	w := httptest.NewRecorder()
-	HandleServerCatalogCreate(w, httptest.NewRequest(http.MethodPost, "/mcp-servers/catalog", strings.NewReader(body)))
+	memberorigin.Require(max, h).ServeHTTP(w, r)
 	return w
 }
 
@@ -54,6 +63,12 @@ func catalogBody(url string) string {
 // carries its code and the test the Control Plane shows the member.
 func TestCatalogCreateRoute(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	old := mcpreg.SetCatalogAllowLocal(true)
+	t.Cleanup(func() { mcpreg.SetCatalogAllowLocal(old) })
+	signer := memberorigintest.Install(t)
+	catalogPost := func(body string) *httptest.ResponseRecorder {
+		return signed(signer, HandleServerCatalogCreate, CatalogAddMaxRequest, "/mcp-servers/catalog", "", body)
+	}
 	srv := publicMCP(t)
 
 	w := catalogPost(catalogBody(srv.URL + "/mcp"))
@@ -105,11 +120,22 @@ func TestCatalogCreateRoute(t *testing.T) {
 		t.Errorf("no reference = %d %s", w.Code, w.Body.String())
 	}
 
-	r := httptest.NewRequest(http.MethodPost, "/mcp-servers/mcp-nope/catalog-issuer", strings.NewReader(`{"issuer":"https://as.example.com"}`))
-	r.SetPathValue("id", "mcp-nope")
-	w = httptest.NewRecorder()
-	HandleCatalogIssuer(w, r)
+	w = signed(signer, HandleCatalogIssuer, CatalogIssuerMaxRequest, "/mcp-servers/mcp-nope/catalog-issuer", "mcp-nope", `{"issuer":"https://as.example.com"}`)
 	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "mcp_not_found") {
 		t.Errorf("confirm on an unknown server = %d %s", w.Code, w.Body.String())
+	}
+}
+
+// Registered without the wrapper, the handlers still refuse an unmarked request.
+func TestCatalogHandlersRefuseWithoutAMark(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for name, h := range map[string]http.HandlerFunc{"add": HandleServerCatalogCreate, "confirm": HandleCatalogIssuer} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(`{}`))
+		r.Header.Set("Content-Type", "application/json")
+		h(w, r)
+		if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), memberorigin.CodeRequired) {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body.String())
+		}
 	}
 }

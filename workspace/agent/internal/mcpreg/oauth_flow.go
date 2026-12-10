@@ -332,29 +332,71 @@ func pkcePair() (verifier, challenge string, err error) {
 // discoverForSignIn asks the server for its challenge the way the connection test does (the
 // stateless server/discover call, with the definition's static headers) and runs the P1
 // discovery on the answer.
+//
+// A server may leave server/discover public and challenge only a later request, as the test
+// finds (probeHTTP's oauthFrom): the stateless tools/list and the legacy initialize are asked
+// too, in the test's order, until one answers 401. A definition added from the catalog is
+// discovered under the catalog's network rules (catalog_net.go).
 func discoverForSignIn(ctx context.Context, d ServerDef) (OAuthReport, bool) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	hdr := http.Header{}
-	if b, err := json.Marshal(statelessReq(1, "server/discover")); err == nil {
-		if req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.URL, bytes.NewReader(b)); err == nil {
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Accept", "application/json, text/event-stream")
+	if d.CatalogRef != nil {
+		ctx = withCatalogNet(ctx)
+	}
+	return probeOAuth(ctx, d.URL, signInChallenge(ctx, d))
+}
+
+// signInChallenge is the first 401's header among server/discover, tools/list and the legacy
+// initialize, or an empty header when none answers 401.
+func signInChallenge(ctx context.Context, d ServerDef) http.Header {
+	client := sameOriginClient(d.URL)
+	if catalogNet(ctx) {
+		client.Transport = catalogTransport()
+	}
+	ask := func(m rpcMsg, stateless bool) (http.Header, bool) {
+		b, err := json.Marshal(m)
+		if err != nil {
+			return nil, false
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.URL, bytes.NewReader(b))
+		if err != nil {
+			return nil, false
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		if stateless {
 			req.Header.Set("MCP-Protocol-Version", ProtocolVersion)
-			req.Header.Set("Mcp-Method", "server/discover")
-			for k, v := range d.Headers {
-				req.Header.Set(k, v)
-			}
-			if resp, err := sameOriginClient(d.URL).Do(req); err == nil {
-				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxProbeBody))
-				resp.Body.Close()
-				if resp.StatusCode == http.StatusUnauthorized {
-					hdr = resp.Header
-				}
-			}
+			req.Header.Set("Mcp-Method", m.Method)
+		} else {
+			req.Header.Set("MCP-Protocol-Version", ProtocolVersionLegacy)
+		}
+		for k, v := range d.Headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, false
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxProbeBody))
+		resp.Body.Close()
+		return resp.Header, resp.StatusCode == http.StatusUnauthorized
+	}
+	for _, step := range []struct {
+		m         rpcMsg
+		stateless bool
+	}{
+		{statelessReq(1, "server/discover"), true},
+		{statelessReq(2, "tools/list"), true},
+		{rpcMsg{JSONRPC: "2.0", ID: 3, Method: "initialize", Params: legacyInitParams()}, false},
+	} {
+		if h, ok := ask(step.m, step.stateless); ok {
+			return h
+		}
+		if ctx.Err() != nil {
+			break
 		}
 	}
-	return probeOAuth(ctx, d.URL, hdr)
+	return http.Header{}
 }
 
 // sameOriginClient follows redirects only within the origin of raw: the definition's static
@@ -733,7 +775,7 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 		q[k] = append([]string(nil), v...)
 	}
 	au.RawQuery = q.Encode()
-	if e := putPending(req.State, &pendingAuth{
+	if e := putPendingCurrent(req.State, &pendingAuth{
 		serverID: d.ID, serverName: d.Name, issuer: srv.Issuer, issParam: srv.IssParam,
 		registration: cl.path, clientID: cl.id, secret: cl.secret, tokenAuth: cl.tokenAuth,
 		tokenEndpoint: srv.ep.token, revocationEndpoint: revocation, resource: rep.Resource,
@@ -747,6 +789,23 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 		AuthorizeURL: au.String(), ServerName: d.Name, Issuer: srv.Issuer,
 		Registration: cl.path, Scope: scope,
 	}, nil
+}
+
+// putPendingCurrent stores the sign-in once its catalog definition, if it is one, still records
+// the issuer it is for. Under the server's sign-in lock, the one ConfirmCatalogIssuer records
+// under, so a confirmation is either seen here or ends the stored sign-in (dropPendingFor).
+func putPendingCurrent(state string, p *pendingAuth) *OAuthError {
+	mu := lockFor(serverLockKey(p.serverID))
+	mu.Lock()
+	defer mu.Unlock()
+	d, err := Get(p.serverID)
+	if err != nil {
+		return oerr(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while the sign-in was being prepared; try again")
+	}
+	if e := catalogIssuerCheck(d, p.issuer); e != nil {
+		return e
+	}
+	return putPending(state, p)
 }
 
 // CompleteRequest is what the Control Plane forwards from the callback: only what the browser
@@ -803,6 +862,12 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	}
 	if req.Code == "" {
 		return fail(http.StatusBadRequest, OAuthErrNoCode, "the authorization response carried no code")
+	}
+	// Checked before the code is spent, and again under the lock before the grant is stored: a
+	// definition re-pointed, deleted or confirmed at another issuer while the browser was away
+	// gets no token at all.
+	if !pendingStillCovers(p) {
+		return fail(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while this sign-in was open; sign in again")
 	}
 	// The peers are asked for only while they are still what the sign-in was for: one the tenant
 	// moved or took out of the group while the browser was away is left out, so it neither gets

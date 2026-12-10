@@ -633,6 +633,12 @@ func probeHTTP(ctx context.Context, d ServerDef) ProbeResult {
 	freshTransport := http.DefaultTransport.(*http.Transport).Clone()
 	freshTransport.DisableKeepAlives = true
 	fresh := &http.Client{Transport: freshTransport}
+	if catalogNet(ctx) {
+		client = catalogClient(nil)
+		ft := catalogTransport()
+		ft.DisableKeepAlives = true
+		fresh = &http.Client{Transport: ft, CheckRedirect: sameOriginRedirects}
+	}
 	session := "" // legacy era only: 2026-07-28 removed Mcp-Session-Id entirely
 
 	// oauthFrom turns a 401 from any step of the test into the OAuth report when the server
@@ -661,15 +667,18 @@ func probeHTTP(ctx context.Context, d ServerDef) ProbeResult {
 	// OAuthCheck is none only when that is settled: the headers are the credential, or every
 	// well-known URL answered without a document for this resource. A lookup cut by its budget
 	// or a failing host is inconclusive.
-	withPublicOAuth := func(res ProbeResult) ProbeResult {
+	withPublicOAuth := func(res ProbeResult, listed bool) ProbeResult {
+		none := OAuthCheckNone
+		if !listed {
+			none = OAuthCheckInconclusive
+		}
 		if len(d.Headers) > 0 {
-			res.OAuthCheck = OAuthCheckNone
+			res.OAuthCheck = none
 			return res
 		}
 		octx, cancel := context.WithTimeout(ctx, publicOAuthBudget)
 		defer cancel()
 		rep, ok, settled := probeOAuthSettled(octx, d.URL, nil)
-		none := OAuthCheckNone
 		if !settled {
 			none = OAuthCheckInconclusive
 		}
@@ -772,7 +781,7 @@ func probeHTTP(ctx context.Context, d ServerDef) ProbeResult {
 		}
 		res := okResult(dr.info(), ex.msg.Result)
 		res.Revision, res.SupportedVersions = ProtocolVersion, dr.SupportedVersions
-		return withPublicOAuth(res)
+		return withPublicOAuth(res, toolsListed(ex, 2))
 	}
 
 	// Legacy era.
@@ -843,7 +852,25 @@ func probeHTTP(ctx context.Context, d ServerDef) ProbeResult {
 	ex = first
 	res := okResult(ir.ServerInfo, ex.msg.Result)
 	res.Revision = ProtocolVersionLegacy
-	return withPublicOAuth(res)
+	return withPublicOAuth(res, toolsListed(ex, 4))
+}
+
+// toolsListed reports whether ex is a real tools/list answer: a JSON-RPC response to request id
+// whose result carries a tools array (an empty one counts). The test passes on less (an empty 200
+// or a 202, a result without tools), but only a real answer can tell the catalog add that the
+// server has nothing to sign in to.
+func toolsListed(ex httpExchange, id int) bool {
+	if ex.status != http.StatusOK || ex.msg.ID == nil || !idEquals(ex.msg.ID, id) || ex.msg.Error != nil {
+		return false
+	}
+	var r struct {
+		Tools json.RawMessage `json:"tools"`
+	}
+	if json.Unmarshal(ex.msg.Result, &r) != nil {
+		return false
+	}
+	var tools []json.RawMessage
+	return len(r.Tools) > 0 && r.Tools[0] == '[' && json.Unmarshal(r.Tools, &tools) == nil
 }
 
 // sessionRejected reports whether ex is a server refusing a session id it issued: 404, or

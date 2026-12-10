@@ -13,6 +13,10 @@
 #   CP-SIDE      relay   a relay row with `sign` in control-plane/relays*.go (CP path = /api + PATH)
 #                direct  a CP handler that signs itself; a fourth column names the Go function
 #                        (Type.method) whose body calls memberOriginSign for this route
+#                planned a route whose CP caller is not built yet: the Agent already requires the
+#                        mark (so every call is refused until the CP signs it), and a fourth column
+#                        names the issue that builds the caller, which turns the line into relay or
+#                        direct
 #   conditional  the Agent asks for the mark only for part of what the request does
 #                (memberorigin.RequireBody), so no memberorigin.Require wraps the route
 GET /mcp-elicitations relay
@@ -38,6 +42,8 @@ POST /agents/memory/import/apply relay
 POST /agents/memory/snapshots relay
 POST /connections/unusable/remove relay
 POST /mcp-elicitations/answer relay
+POST /mcp-servers/catalog planned #6081
+POST /mcp-servers/{id}/catalog-issuer planned #6081
 POST /sessions/{name}/handoff-push direct sessionHandoffAPI.pushThenRecheck
 POST /work-items/comment direct workItemsAPI.comment
 POST /work-items/merge direct workItemsAPI.merge

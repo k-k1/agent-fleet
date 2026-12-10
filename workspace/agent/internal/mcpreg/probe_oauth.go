@@ -442,6 +442,9 @@ func (metadataGetter) get(ctx context.Context, raw string, out any) error {
 		}
 		return nil
 	}}
+	if catalogNet(ctx) {
+		client.Transport = catalogTransport()
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -525,20 +528,34 @@ func probeOAuthSettled(ctx context.Context, serverURL string, header http.Header
 			return rep, true, settled
 		}
 	default:
+		// A document for another resource (the origin's root one describing a sibling path) says
+		// nothing about this one: the lookup goes on to the next candidate, and only when none is
+		// for this resource is the first such document reported.
 		found := false
+		var other protectedResourceMeta
+		otherURL := ""
 		for _, cand := range prmCandidates(canon) {
-			prm = protectedResourceMeta{}
-			err := g.get(ctx, cand, &prm)
-			if err == nil && prm.Resource != "" {
-				rep.MetadataURL, found = cand, true
-				break
+			var doc protectedResourceMeta
+			err := g.get(ctx, cand, &doc)
+			if err == nil && doc.Resource != "" {
+				if resourceMatches(doc.Resource, canon) {
+					prm, rep.MetadataURL, found = doc, cand, true
+					break
+				}
+				if otherURL == "" {
+					other, otherURL = doc, cand
+				}
+				continue
 			}
 			if err != nil && !lookupAnswered(err) {
 				settled = false
 			}
 		}
-		if !found {
+		if !found && otherURL == "" {
 			return OAuthReport{}, false, settled
+		}
+		if !found {
+			prm, rep.MetadataURL = other, otherURL
 		}
 		rep.Required = true
 	}

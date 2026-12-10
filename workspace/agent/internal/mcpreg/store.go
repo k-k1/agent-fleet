@@ -222,8 +222,12 @@ func compose(s *secrets.Data, tc tenantCache, opted map[string]bool) Registry {
 		taken[strings.ToLower(d.Name)] = true
 		reg.Servers = append(reg.Servers, d)
 	}
+	catalog := loadCatalogIDs()
 	for _, d := range s.MCP {
 		d.Origin = OriginUser
+		if d.CatalogRef == nil && catalog[d.ID] {
+			d.CatalogRef = &secrets.MCPCatalogRef{Lost: true}
+		}
 		if taken[strings.ToLower(d.Name)] {
 			reg.Shadowed = append(reg.Shadowed, d.Name)
 			continue
@@ -282,7 +286,7 @@ func forAssistant(reg Registry, kind string) map[string]ServerDef {
 		if !d.Targets.Assistant || !Ready(d) {
 			continue
 		}
-		if d.Auth == AuthOAuth {
+		if viaRelay(d) {
 			// Through the relay, and only while a grant is live (see ForSession).
 			var ok bool
 			if d, ok = relayDefFor(d, callerAssistant); !ok {
@@ -340,7 +344,7 @@ func ForSession(kind string) ([]ServerDef, error) {
 		// live grant. A plain URL with no credential would make the CLI meet the 401 and start
 		// its own OAuth flow, whose loopback callback the member's browser cannot reach. Every
 		// kind's config, and muse's wire list, come through here.
-		if d.Auth == AuthOAuth {
+		if viaRelay(d) {
 			var ok bool
 			if d, ok = relayDef(d); !ok {
 				continue
@@ -371,21 +375,24 @@ func create(in ServerDef) (ServerDef, error) {
 	if err := refuseOwnCP(in); err != nil {
 		return ServerDef{}, err
 	}
-	s, err := secrets.Load()
-	if err != nil {
-		return ServerDef{}, err
-	}
-	reg := compose(s, loadTenantCache(), loadOptOut())
-	for _, d := range reg.Servers {
-		if strings.EqualFold(d.Name, in.Name) {
-			return ServerDef{}, fmt.Errorf("%w: %s", ErrNameTaken, in.Name)
-		}
-	}
 	// A brand-new definition has no stored counterpart, so a masked value here is a
 	// client bug rather than "keep the old one" — drop it the same way.
 	in = MergeSecrets(in, ServerDef{})
-	s.MCP = append(s.MCP, in)
-	if err := saveDefs(s, ""); err != nil {
+	if err := editDefs("", func(s *secrets.Data) error {
+		reg := compose(s, loadTenantCache(), loadOptOut())
+		for _, d := range reg.Servers {
+			if strings.EqualFold(d.Name, in.Name) {
+				return fmt.Errorf("%w: %s", ErrNameTaken, in.Name)
+			}
+		}
+		if in.CatalogRef != nil {
+			if err := markCatalogID(in.ID); err != nil {
+				return err
+			}
+		}
+		s.MCP = append(s.MCP, in)
+		return nil
+	}); err != nil {
 		return ServerDef{}, err
 	}
 	return in, nil
@@ -401,77 +408,88 @@ func nextUpdatedAt(old int64) int64 {
 // Update replaces a user-scope definition. Masked secret values keep their stored
 // counterparts. Tenant rows are read-only locally (use SetEnabled); builtin rows are read-only, period.
 func Update(id string, in ServerDef) (ServerDef, error) {
-	s, err := secrets.Load()
-	if err != nil {
-		return ServerDef{}, err
-	}
-	idx := -1
-	for i := range s.MCP {
-		if s.MCP[i].ID == id {
-			idx = i
-			break
+	var out ServerDef
+	err := editDefs("", func(s *secrets.Data) error {
+		idx := -1
+		for i := range s.MCP {
+			if s.MCP[i].ID == id {
+				idx = i
+				break
+			}
 		}
-	}
-	if idx < 0 {
+		if idx < 0 {
+			return errNotStored
+		}
+		stored := s.MCP[idx]
+		in.ID = stored.ID
+		in.Origin = OriginUser
+		in.CreatedAt = stored.CreatedAt
+		in.UpdatedAt = nextUpdatedAt(stored.UpdatedAt)
+		// The catalog reference is the stored one, never the request's: it cannot be forged through
+		// the URL form. A changed URL is another server, so the reference goes and the row becomes a
+		// plain definition.
+		in.CatalogRef = nil
+		if stored.CatalogRef != nil && in.URL == stored.URL {
+			ref := *stored.CatalogRef
+			in.CatalogRef = &ref
+		}
+		if err := Validate(in); err != nil {
+			return err
+		}
+		// A stored row that already holds the URL stays editable (disable, rename); only a
+		// changed URL is checked.
+		if in.URL != stored.URL {
+			if err := refuseOwnCP(in); err != nil {
+				return err
+			}
+		}
+		reg := compose(s, loadTenantCache(), loadOptOut())
+		for _, d := range reg.Servers {
+			if d.ID != id && strings.EqualFold(d.Name, in.Name) {
+				return fmt.Errorf("%w: %s", ErrNameTaken, in.Name)
+			}
+		}
+		// While the tenant blocks watch sources the Console cannot send targets.watch (the CP would
+		// refuse it), so an edit of another field must not drop the mark: the definition stays
+		// paused and comes back when the administrator turns the switch on (ADR 0133 §8).
+		if stored.Targets.Watch && !WatchSourcesAllowed() {
+			in.Targets.Watch = true
+		}
+		if stored.CatalogRef != nil && in.CatalogRef == nil {
+			// Deliberately plain from now on: no longer a definition that lost its reference.
+			if err := unmarkCatalogID(id); err != nil {
+				return err
+			}
+		}
+		out = MergeSecrets(in, stored)
+		s.MCP[idx] = out
+		return nil
+	})
+	if errors.Is(err, errNotStored) {
 		if _, gerr := Get(id); gerr == nil {
 			return ServerDef{}, ErrReadOnly
 		}
 		return ServerDef{}, ErrNotFound
 	}
-	stored := s.MCP[idx]
-	in.ID = stored.ID
-	in.Origin = OriginUser
-	in.CreatedAt = stored.CreatedAt
-	in.UpdatedAt = nextUpdatedAt(stored.UpdatedAt)
-	// The catalog reference is the stored one, never the request's: it cannot be forged through
-	// the URL form. A changed URL is another server, so the reference goes and the row becomes a
-	// plain definition.
-	in.CatalogRef = nil
-	if stored.CatalogRef != nil && in.URL == stored.URL {
-		ref := *stored.CatalogRef
-		in.CatalogRef = &ref
-	}
-	if err := Validate(in); err != nil {
+	if err != nil {
 		return ServerDef{}, err
 	}
-	// A stored row that already holds the URL stays editable (disable, rename); only a
-	// changed URL is checked.
-	if in.URL != stored.URL {
-		if err := refuseOwnCP(in); err != nil {
-			return ServerDef{}, err
-		}
-	}
-	reg := compose(s, loadTenantCache(), loadOptOut())
-	for _, d := range reg.Servers {
-		if d.ID != id && strings.EqualFold(d.Name, in.Name) {
-			return ServerDef{}, fmt.Errorf("%w: %s", ErrNameTaken, in.Name)
-		}
-	}
-	// While the tenant blocks watch sources the Console cannot send targets.watch (the CP would
-	// refuse it), so an edit of another field must not drop the mark: the definition stays
-	// paused and comes back when the administrator turns the switch on (ADR 0133 §8).
-	if stored.Targets.Watch && !WatchSourcesAllowed() {
-		in.Targets.Watch = true
-	}
-	in = MergeSecrets(in, stored)
-	s.MCP[idx] = in
-	if err := saveDefs(s, ""); err != nil {
-		return ServerDef{}, err
-	}
-	return in, nil
+	return out, nil
 }
 
 // Delete removes a user-scope definition. Tenant rows can only be opted out of.
 func Delete(id string) error {
-	s, err := secrets.Load()
-	if err != nil {
-		return err
-	}
-	for i := range s.MCP {
-		if s.MCP[i].ID == id {
-			s.MCP = append(s.MCP[:i], s.MCP[i+1:]...)
-			return saveDefs(s, id)
+	err := editDefs(id, func(s *secrets.Data) error {
+		for i := range s.MCP {
+			if s.MCP[i].ID == id {
+				s.MCP = append(s.MCP[:i], s.MCP[i+1:]...)
+				return unmarkCatalogID(id)
+			}
 		}
+		return errNotStored
+	})
+	if !errors.Is(err, errNotStored) {
+		return err
 	}
 	if _, gerr := Get(id); gerr == nil {
 		return ErrReadOnly
@@ -520,10 +538,12 @@ func SetTenantSecrets(id string, incoming map[string]string) error {
 	if !def.UserSecret {
 		return ErrReadOnly
 	}
-	s, err := secrets.Load()
-	if err != nil {
-		return err
-	}
+	return editDefs("", func(s *secrets.Data) error {
+		return setTenantSecretsLocked(s, id, def, incoming)
+	})
+}
+
+func setTenantSecretsLocked(s *secrets.Data, id string, def ServerDef, incoming map[string]string) error {
 	stored := s.MCPSecrets[id]
 	next := map[string]string{}
 	for k, v := range incoming {
@@ -552,7 +572,7 @@ func SetTenantSecrets(id string, incoming map[string]string) error {
 	} else {
 		s.MCPSecrets[id] = next
 	}
-	return saveDefs(s, "")
+	return nil
 }
 
 // SetEnabled toggles a definition. For a user row it flips the stored flag; for a
@@ -560,16 +580,18 @@ func SetTenantSecrets(id string, incoming map[string]string) error {
 // over distributed servers — the escape hatch for a broken one (docs/log/48 §4).
 // A builtin's availability is its connection status, so it has no toggle.
 func SetEnabled(id string, on bool) error {
-	s, err := secrets.Load()
-	if err != nil {
-		return err
-	}
-	for i := range s.MCP {
-		if s.MCP[i].ID == id {
-			s.MCP[i].Enabled = on
-			s.MCP[i].UpdatedAt = nextUpdatedAt(s.MCP[i].UpdatedAt)
-			return saveDefs(s, "")
+	err := editDefs("", func(s *secrets.Data) error {
+		for i := range s.MCP {
+			if s.MCP[i].ID == id {
+				s.MCP[i].Enabled = on
+				s.MCP[i].UpdatedAt = nextUpdatedAt(s.MCP[i].UpdatedAt)
+				return nil
+			}
 		}
+		return errNotStored
+	})
+	if !errors.Is(err, errNotStored) {
+		return err
 	}
 	for _, d := range loadTenantCache().Servers {
 		if d.ID == id {

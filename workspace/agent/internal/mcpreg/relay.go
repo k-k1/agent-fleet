@@ -220,12 +220,17 @@ func relayDef(d ServerDef) (ServerDef, bool) { return relayDefFor(d, "") }
 // relayDefFor is relayDef for one of the Agent's own consumers (callerAssistant, callerWatch),
 // named in the URL so the detail log can attribute its calls; "" names none (a session).
 func relayDefFor(d ServerDef, via string) (ServerDef, bool) {
-	if d.Auth != AuthOAuth || !relayIDRe.MatchString(d.ID) {
+	if !relayIDRe.MatchString(d.ID) || !(d.Auth == AuthOAuth || catalogOpen(d)) || catalogRefLost(d) {
 		return ServerDef{}, false
 	}
 	base, key, ok := relayEndpoint()
 	if !ok {
 		return ServerDef{}, false
+	}
+	if catalogOpen(d) {
+		// No grant to hold: the relay passes the server's answers on, minus any challenge that
+		// would send the CLI into a sign-in of its own (relayOpenExchange).
+		return relayed(d, base, key, via), true
 	}
 	data, err := secrets.Load()
 	if err != nil {
@@ -241,13 +246,25 @@ func relayDefFor(d ServerDef, via string) (ServerDef, bool) {
 	if res, ok := grantResource(g, d); !ok || !grantRenewableFor(g, res) {
 		return ServerDef{}, false
 	}
+	return relayed(d, base, key, via), true
+}
+
+// relayed is d as a CLI sees it through the relay.
+func relayed(d ServerDef, base, key, via string) ServerDef {
 	d.URL = base + d.ID
 	if via != "" {
 		d.URL += "?" + RelayViaParam + "=" + via
 	}
 	d.Headers = map[string]string{RelayKeyHeader: key}
 	d.Auth = ""
-	return d, true
+	return d
+}
+
+// viaRelay reports whether d reaches a CLI only through the relay: an OAuth definition, and any
+// definition added from the MCP catalog. A catalog definition is never written as its own URL:
+// a CLI that met a 401 there would start a sign-in of its own, at an issuer nobody confirmed.
+func viaRelay(d ServerDef) bool {
+	return d.Auth == AuthOAuth || d.CatalogRef != nil
 }
 
 func relayHandler(key string, meter *meterStore) http.Handler {
@@ -378,7 +395,7 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string, meter *meter
 		up.Header.Set("Accept-Encoding", "identity")
 	}
 	var gen string
-	resp, p := relayExchange(r.Context(), up, id, target, body, &gen, mc)
+	resp, p := relayExchange(r.Context(), up, def, target, body, &gen, mc)
 	if p != nil {
 		mc.end(problemOutcome(mc, p))
 		p.write(w)
@@ -432,7 +449,11 @@ func (p *relayProblem) write(w http.ResponseWriter) {
 //
 // mc, when not nil, is what the counter sees of this exchange: a tool call's reservation is taken
 // once a usable token is held, before the first attempt, and every later attempt shares it.
-func relayExchange(ctx context.Context, r *http.Request, id string, target *url.URL, body []byte, gen *string, mc *meterCall) (*http.Response, *relayProblem) {
+func relayExchange(ctx context.Context, r *http.Request, def ServerDef, target *url.URL, body []byte, gen *string, mc *meterCall) (*http.Response, *relayProblem) {
+	id := def.ID
+	if catalogOpen(def) {
+		return relayOpenExchange(ctx, r, def, target, body, mc)
+	}
 	bound := func(res, g string) *relayProblem {
 		if !relayBound(res, target) {
 			return relayChanged(id)
@@ -458,7 +479,7 @@ func relayExchange(ctx context.Context, r *http.Request, id string, target *url.
 		return nil, p
 	}
 	mc.attribute()
-	resp, err := relayForward(fctx, r, target, body, token)
+	resp, err := relayForward(fctx, relayClientFor(def), r, target, body, token, nil)
 	if metered != nil {
 		metered(resp, err)
 	}
@@ -483,7 +504,7 @@ func relayExchange(ctx context.Context, r *http.Request, id string, target *url.
 			return nil, p
 		}
 		// The retry shares the call's reservation: it is already counted.
-		if resp, err = relayForward(ctx, r, target, body, next); err != nil {
+		if resp, err = relayForward(ctx, relayClientFor(def), r, target, body, next, nil); err != nil {
 			return nil, relayUpstreamDown(id, err)
 		}
 		if resp.StatusCode == http.StatusUnauthorized {
@@ -652,7 +673,7 @@ func relayTarget(id string) (ServerDef, *url.URL, error) {
 		return ServerDef{}, nil, errors.New("the credential store could not be read")
 	}
 	for _, d := range reg.Servers {
-		if d.ID != id || d.Auth != AuthOAuth || d.Transport != TransportHTTP {
+		if d.ID != id || !(d.Auth == AuthOAuth || catalogOpen(d)) || d.Transport != TransportHTTP || catalogRefLost(d) {
 			continue
 		}
 		if !d.Enabled {
@@ -704,7 +725,9 @@ var relayHTTP = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
-func relayForward(ctx context.Context, in *http.Request, target *url.URL, body []byte, token string) (*http.Response, error) {
+// relayForward sends the CLI's request on with the bearer token, or, for a definition without
+// one, with its static headers.
+func relayForward(ctx context.Context, client *http.Client, in *http.Request, target *url.URL, body []byte, token string, static map[string]string) (*http.Response, error) {
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
@@ -726,9 +749,59 @@ func relayForward(ctx context.Context, in *http.Request, target *url.URL, body [
 		}
 		req.Header[k] = append([]string(nil), vs...)
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	return relayHTTP.Do(req)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	for k, v := range static {
+		req.Header.Set(k, v)
+	}
+	return client.Do(req)
 }
+
+// relayCatalogHTTP is relayHTTP under the catalog's network rules (catalog_net.go), for the
+// definitions added from the MCP catalog.
+var relayCatalogHTTP = func() *http.Client {
+	t := catalogTransport()
+	t.DisableCompression = true
+	return &http.Client{Transport: t, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}()
+
+func relayClientFor(d ServerDef) *http.Client {
+	if d.CatalogRef != nil {
+		return relayCatalogHTTP
+	}
+	return relayHTTP
+}
+
+// relayOpenExchange forwards a call of a catalog definition the add found no OAuth for. A 401 is
+// not passed on: the server now asks for a sign-in the add did not see, and its authorization
+// server has to be confirmed by the member (ConfirmCatalogIssuer) before anyone signs in there.
+// Passed on, its challenge would start the CLI's own sign-in.
+func relayOpenExchange(ctx context.Context, r *http.Request, def ServerDef, target *url.URL, body []byte, mc *meterCall) (*http.Response, *relayProblem) {
+	fctx, metered, p := mc.firstAttempt(ctx)
+	if p != nil {
+		return nil, p
+	}
+	mc.attribute()
+	resp, err := relayForward(fctx, relayClientFor(def), r, target, body, "", def.Headers)
+	if metered != nil {
+		metered(resp, err)
+	}
+	if err != nil {
+		if mc.deadlineHit() && ctx.Err() == nil {
+			return nil, relayTooSlow
+		}
+		return nil, relayUpstreamDown(def.ID, err)
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		_ = resp.Body.Close()
+		return nil, &relayProblem{status: http.StatusBadGateway, msg: catalogSignInMsg}
+	}
+	return resp, nil
+}
+
+const catalogSignInMsg = "this MCP server now asks for a sign-in it did not ask for when it was added from the MCP catalog; " +
+	"open it in the Console and confirm its authorization server first"
 
 func relayUpstreamDown(id string, err error) *relayProblem {
 	if errors.Is(err, context.Canceled) {

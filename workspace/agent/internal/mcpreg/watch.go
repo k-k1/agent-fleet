@@ -52,7 +52,7 @@ func WatchDefs() ([]ServerDef, error) {
 		if d.Origin != OriginUser || !d.Targets.Watch || !Ready(d) {
 			continue
 		}
-		if d.Auth == AuthOAuth {
+		if viaRelay(d) {
 			var ok bool
 			if d, ok = relayDefFor(d, callerWatch); !ok {
 				continue

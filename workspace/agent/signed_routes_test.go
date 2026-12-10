@@ -84,7 +84,7 @@ func readSignedRoutes(t *testing.T) []signedEntry {
 			continue
 		}
 		f := strings.Fields(line)
-		if len(f) < 3 || (f[2] != "relay" && f[2] != "direct") {
+		if len(f) < 3 || (f[2] != "relay" && f[2] != "direct" && f[2] != "planned") {
 			t.Fatalf("%s: malformed line %q", signedRoutesPath, line)
 		}
 		out = append(out, signedEntry{f[0] + " " + f[1], f[2], len(f) > 3 && f[3] == "conditional"})
