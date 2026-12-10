@@ -94,7 +94,7 @@ docker compose up -d
 
 ## ECS をアップグレードする
 
-`deploy/aws/ecs/update.sh` が 1 回で行います。イメージを ECR に push し、ingress スタックの `ImageTag` だけを変えてデプロイし、Control Plane のサービスが入れ替わるのを待ちます。
+`deploy/aws/ecs/update.sh` が 1 回で行います。イメージを ECR に push し、ingress スタックの `ImageTag` だけ（`--mcp-catalog` を指定したときは `McpCatalog` も）を変えてデプロイし、Control Plane のサービスが入れ替わるのを待ちます。AWS CloudShell のコマンドは、`AF_INSTALL_MCP_CATALOG=off` を設定すると `--mcp-catalog off` を渡します（[AWS CloudShell から構築する](../aws-ecs/install.ja.md#aws-cloudshell-から構築する)）。
 
 | 対象 | 更新時の動作 |
 |---|---|

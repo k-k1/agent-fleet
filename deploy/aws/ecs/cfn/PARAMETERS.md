@@ -1036,7 +1036,10 @@ VERSION=<v> ./update.sh --profile <p> --region <r> --mcp-catalog off
 ```
 
 `--mcp-catalog` adds `McpCatalog=<value>` to the same `30-ingress` deploy as `ImageTag`; later
-`update.sh` runs leave it out, so the stack keeps it. Operator view:
+`update.sh` runs leave it out, so the stack keeps it. The AWS CloudShell command
+(`install-ecs.sh`) passes it for `AF_INSTALL_MCP_CATALOG=on|off`, and writes it to
+`params/30-ingress` on a first build from answers. A parameter directory sets `McpCatalog=off`
+in its `params/30-ingress`. Operator view:
 `guide/operate/secure/mcp.md#the-mcp-catalog`.
 Template-size note: the template may exceed the 51,200-byte inline limit (it then goes
 through S3, see the README); `deploy/local/cfn-cp-settings-env-test.py` fails above 64 KiB.

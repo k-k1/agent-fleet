@@ -97,6 +97,11 @@
 #   AF_INSTALL_BUNDLE_REVIEWED  ec2-single: 1 lets an upgrade go on when the release changes the
 #                            compose files (update.sh --bundle-reviewed); otherwise it stops
 #                            before anything is changed and lists the differences
+#   AF_INSTALL_MCP_CATALOG   ecs: on | off, the Control Plane's MCP catalog (ADR 0150; on when
+#                            unset). An upgrade passes it to update.sh --mcp-catalog, so off takes
+#                            effect with the new version, and a first build from answers writes
+#                            McpCatalog to params/30-ingress; later updates keep the stack's value.
+#                            ec2-single: set AF_MCP_CATALOG in the instance's .env instead
 #   AF_INSTALL_YES           1: build or upgrade without the last confirmation
 #   AF_INSTALL_REPLACE_SECRET  1: with fresh answers, replace an IdP client secret SSM already
 #                            holds (by default it is kept, and a different given value stops)
@@ -141,7 +146,7 @@ crane_sha256() {
   esac
 }
 
-INSTALL_KEYS="TARGET INSTANCE_TYPE BUNDLE_REVIEWED DATA_SNAPSHOT REGION STACK_PREFIX PARAMS_DIR FQDN ZONE ADMIN ALLOWED IDP GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET OIDC_ID OIDC_ISSUER OIDC_CLIENT_ID OIDC_CLIENT_SECRET OIDC_TRUST PERSISTENCE POOL YES REPLACE_SECRET"
+INSTALL_KEYS="TARGET INSTANCE_TYPE BUNDLE_REVIEWED DATA_SNAPSHOT REGION STACK_PREFIX PARAMS_DIR FQDN ZONE ADMIN ALLOWED IDP GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET OIDC_ID OIDC_ISSUER OIDC_CLIENT_ID OIDC_CLIENT_SECRET OIDC_TRUST PERSISTENCE POOL MCP_CATALOG YES REPLACE_SECRET"
 VMSG=""
 INTERACTIVE=0
 
@@ -258,6 +263,7 @@ valid_compose_oidc_id() { [[ "$1" =~ ^[a-z][a-z0-9]*$ ]] || { VMSG="lower case l
 valid_trust() { case "$1" in issuer|email_verified) ;; *) VMSG="choose issuer or email_verified"; return 1 ;; esac; }
 valid_persistence() { case "$1" in retain|delete) ;; *) VMSG="choose retain or delete"; return 1 ;; esac; }
 valid_flag() { case "$1" in 0|1) ;; *) VMSG="must be 0 or 1"; return 1 ;; esac; }
+valid_on_off() { case "$1" in on|off) ;; *) VMSG="choose on or off"; return 1 ;; esac; }
 valid_target() { case "$1" in ecs|ec2-single) ;; *) VMSG="choose ecs or ec2-single"; return 1 ;; esac; }
 valid_instance_type() { case "$1" in t3.medium|t3.large|t3.xlarge|t3.2xlarge) ;; *) VMSG="choose t3.medium, t3.large, t3.xlarge or t3.2xlarge"; return 1 ;; esac; }
 valid_dir() { [ -d "$1" ] && [ -r "$1/params/30-ingress" ] || { VMSG="'$1' is not a directory laid out like deploy/aws/ecs/example/ (no params/30-ingress)"; return 1; }; }
@@ -434,6 +440,10 @@ fi
 REGION="$(ans REGION)"; PREFIX="$(ans STACK_PREFIX)"; STACK="$PREFIX-ingress"
 [ "$TARGET" != ec2-single ] || STACK="$PREFIX"
 [ -n "$SUBCMD" ] || [ -z "$(ans PARAMS_DIR)" ] || check_one PARAMS_DIR valid_dir
+if [ -n "$(ans MCP_CATALOG)" ]; then
+  check_one MCP_CATALOG valid_on_off
+  [ "$TARGET" = ecs ] || die_usage "AF_INSTALL_MCP_CATALOG is for an ecs deployment; on ec2-single set AF_MCP_CATALOG in the instance's .env"
+fi
 
 # ---- release files ----------------------------------------------------------
 mkdir -p "$HOME_DIR/bin"
@@ -1507,7 +1517,10 @@ case "$status" in
       fi
     done
     printf '%s %s\n' "$VER" "$stack_id" > "$UPGRADING"
-    VERSION="$VER" "$ECS/update.sh" --profile "$PROFILE" --region "$REGION" --stack "$STACK" </dev/null
+    # Only when asked: without it update.sh leaves McpCatalog at the stack's value.
+    catalog_args=()
+    [ -z "$(ans MCP_CATALOG)" ] || catalog_args=(--mcp-catalog "$(ans MCP_CATALOG)")
+    VERSION="$VER" "$ECS/update.sh" --profile "$PROFILE" --region "$REGION" --stack "$STACK" ${catalog_args[@]+"${catalog_args[@]}"} </dev/null
     # The rebuild record has to name the new tag: a teardown empties ECR, and a rebuild from the
     # old capture would ask for an image that is gone. The pending mark is set before the upgrade
     # marker goes, so a failed capture is retried by the next run of the same version.
@@ -1588,6 +1601,7 @@ else
       set_kv "$p30" OidcClientId "$(ans OIDC_CLIENT_ID)"
       set_kv "$p30" OidcTrust "$(ans OIDC_TRUST)"
     fi
+    [ -z "$(ans MCP_CATALOG)" ] || set_kv "$p30" McpCatalog "$(ans MCP_CATALOG)"
     set_kv "$PDIR.tmp/params/10-data" Persistence "$(ans PERSISTENCE)"
     if [ "$(ans POOL)" = 1 ]; then
       cp "$PDIR.tmp/optional/40-ec2-pool" "$PDIR.tmp/params/40-ec2-pool"

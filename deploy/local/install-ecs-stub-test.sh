@@ -455,6 +455,7 @@ grep -qx 'AllowedEmails=a@example.test,b@example.test' "$PDIR/params/30-ingress"
 grep -qx 'AllowedDomains=corp.example.test' "$PDIR/params/30-ingress" || fail "AllowedDomains"
 grep -qx 'Persistence=retain' "$PDIR/params/10-data" || fail "Persistence did not default to retain"
 [ ! -e "$PDIR/params/40-ec2-pool" ] || fail "a pool without AF_INSTALL_POOL=1"
+! grep -q '^McpCatalog=' "$PDIR/params/30-ingress" || fail "McpCatalog written without AF_INSTALL_MCP_CATALOG"
 [ ! -e "$PDIR/README.md" ] || fail "README.md copied into the parameter directory"
 cp "$PDIR/params/30-ingress" "$W/30-ingress.saved"
 mk_before="$(cat "$STATE/ssm_af-cp_master-key")"
@@ -645,6 +646,7 @@ echo "== 4: a pool, and an OIDC provider =="
 run pool AF_INSTALL_STACK_PREFIX=afp AF_INSTALL_FQDN=af2.other.test AF_INSTALL_ADMIN=a@example.test \
   AF_INSTALL_IDP=oidc AF_INSTALL_OIDC_ID=ENTRA AF_INSTALL_OIDC_ISSUER=https://login.example.test/t/v2.0 \
   AF_INSTALL_OIDC_CLIENT_ID=cid AF_INSTALL_OIDC_CLIENT_SECRET=osecret AF_INSTALL_POOL=1 AF_INSTALL_PERSISTENCE=delete \
+  AF_INSTALL_MCP_CATALOG=off \
   || { cat "$W/out.pool"; fail "the pool run failed"; }
 P2="$W/home/agent-fleet-ecs/$ACCT-ap-northeast-3-afp-ingress"
 [ -r "$P2/params/40-ec2-pool" ] || fail "no params/40-ec2-pool with AF_INSTALL_POOL=1"
@@ -655,6 +657,7 @@ grep -qx 'OidcProviderId=ENTRA' "$P2/params/30-ingress" || fail "OidcProviderId"
 ! grep -q '^GoogleClientId=' "$P2/params/30-ingress" || fail "GoogleClientId left in an OIDC build"
 grep -qx 'AllowedEmails=a@example.test' "$P2/params/30-ingress" || fail "ALLOWED did not default to ADMIN"
 grep -qx 'Persistence=delete' "$P2/params/10-data" || fail "Persistence=delete"
+grep -qx 'McpCatalog=off' "$P2/params/30-ingress" || fail "AF_INSTALL_MCP_CATALOG=off did not reach params/30-ingress"
 [ -e "$STATE/ssm_af-cp_oidc-client-secret" ] || fail "the OIDC secret was not stored"
 ! grep -rn '^[^#]*<fill-in' "$P2" || fail "an OIDC directory still has a <fill-in>"
 
@@ -711,6 +714,7 @@ run upg AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_YES=1 || { cat "$W/out.upg"; fail
 has "crane copy ghcr.io/k-k1/agent-fleet/control-plane@$GHCR_DIGEST $ACCT.dkr.ecr.ap-northeast-3.amazonaws.com/af-control-plane:$VER"
 has "crane copy ghcr.io/k-k1/agent-fleet/workspace@$GHCR_DIGEST $ACCT.dkr.ecr.ap-northeast-3.amazonaws.com/af-workspace:$VER"
 has "update.sh VERSION=$VER stdin=redirected --profile agent-fleet-cloudshell --region ap-northeast-3 --stack afb-ingress"
+hasnt "--mcp-catalog"
 grep -qx "AF_IMAGE_TAG=$VER" "$REC/env" || fail "the record does not name the new tag after the upgrade"
 # The ECR token must not outlive the run: not in ~/.docker, and the private directory is gone.
 has "login-config-dir="
@@ -720,6 +724,16 @@ ldir="$(sed -n 's/^login-config-dir=//p' "$LOG" | head -1)"
 hasnt "standup.sh"
 [ "$(grep -n "crane copy" "$LOG" | head -1 | cut -d: -f1)" -lt "$(grep -n "update.sh" "$LOG" | cut -d: -f1)" ] \
   || fail "update.sh ran before the images were in ECR"
+
+echo "== 6a: AF_INSTALL_MCP_CATALOG reaches update.sh on an upgrade, and a bad value stops first =="
+echo 9.9.8 > "$STATE/stack"; rm -f "$STATE"/ecr_*
+rc=0; run upg-badcat AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_YES=1 AF_INSTALL_MCP_CATALOG=maybe || rc=$?
+[ "$rc" = 2 ] || fail "AF_INSTALL_MCP_CATALOG=maybe did not exit 2 ($rc)"
+hasnt "update.sh"; hasnt "crane copy"
+# Through an answers file, as CloudShell users keep them: the key has to be a known answer.
+printf 'AF_INSTALL_MCP_CATALOG=off\n' > "$W/answers-cat"
+run upg-cat AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_YES=1 AF_INSTALL_ANSWERS="$W/answers-cat" || { cat "$W/out.upg-cat"; fail "the upgrade with the catalog off failed"; }
+has "update.sh VERSION=$VER stdin=redirected --profile agent-fleet-cloudshell --region ap-northeast-3 --stack afb-ingress --mcp-catalog off"
 
 echo "== 6b: an upgrade that stopped part way is finished by the next run, though ImageTag moved =="
 echo 9.9.8 > "$STATE/stack"; rm -f "$STATE"/ecr_*
