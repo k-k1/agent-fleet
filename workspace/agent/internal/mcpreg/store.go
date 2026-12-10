@@ -9,6 +9,7 @@ package mcpreg
 // collides is kept on disk (nothing is silently deleted) but marked and skipped.
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -222,8 +223,12 @@ func compose(s *secrets.Data, tc tenantCache, opted map[string]bool) Registry {
 		taken[strings.ToLower(d.Name)] = true
 		reg.Servers = append(reg.Servers, d)
 	}
+	catalog, known := loadCatalogIDs()
 	for _, d := range s.MCP {
 		d.Origin = OriginUser
+		if d.CatalogRef == nil && (catalog[d.ID] || (!known && d.Transport == TransportHTTP)) {
+			d.CatalogRef = &secrets.MCPCatalogRef{Lost: true}
+		}
 		if taken[strings.ToLower(d.Name)] {
 			reg.Shadowed = append(reg.Shadowed, d.Name)
 			continue
@@ -282,7 +287,7 @@ func forAssistant(reg Registry, kind string) map[string]ServerDef {
 		if !d.Targets.Assistant || !Ready(d) {
 			continue
 		}
-		if d.Auth == AuthOAuth {
+		if viaRelay(d) {
 			// Through the relay, and only while a grant is live (see ForSession).
 			var ok bool
 			if d, ok = relayDefFor(d, callerAssistant); !ok {
@@ -340,7 +345,7 @@ func ForSession(kind string) ([]ServerDef, error) {
 		// live grant. A plain URL with no credential would make the CLI meet the 401 and start
 		// its own OAuth flow, whose loopback callback the member's browser cannot reach. Every
 		// kind's config, and muse's wire list, come through here.
-		if d.Auth == AuthOAuth {
+		if viaRelay(d) {
 			var ok bool
 			if d, ok = relayDef(d); !ok {
 				continue
@@ -353,8 +358,14 @@ func ForSession(kind string) ([]ServerDef, error) {
 
 // --- user-scope CRUD -------------------------------------------------------
 
-// Create stores a new user-scope definition and returns it (secrets intact).
+// Create stores a new user-scope definition and returns it (secrets intact). A catalogRef in
+// the request is dropped: only the catalog add records one (createFromCatalog).
 func Create(in ServerDef) (ServerDef, error) {
+	in.CatalogRef = nil
+	return create(in)
+}
+
+func create(in ServerDef) (ServerDef, error) {
 	in.Origin = OriginUser
 	in.ID = newID()
 	in.CreatedAt = time.Now().Unix()
@@ -365,21 +376,24 @@ func Create(in ServerDef) (ServerDef, error) {
 	if err := refuseOwnCP(in); err != nil {
 		return ServerDef{}, err
 	}
-	s, err := secrets.Load()
-	if err != nil {
-		return ServerDef{}, err
-	}
-	reg := compose(s, loadTenantCache(), loadOptOut())
-	for _, d := range reg.Servers {
-		if strings.EqualFold(d.Name, in.Name) {
-			return ServerDef{}, fmt.Errorf("%w: %s", ErrNameTaken, in.Name)
-		}
-	}
 	// A brand-new definition has no stored counterpart, so a masked value here is a
 	// client bug rather than "keep the old one" — drop it the same way.
 	in = MergeSecrets(in, ServerDef{})
-	s.MCP = append(s.MCP, in)
-	if err := saveDefs(s, ""); err != nil {
+	if err := editDefs("", func(s *secrets.Data) error {
+		reg := compose(s, loadTenantCache(), loadOptOut())
+		for _, d := range reg.Servers {
+			if strings.EqualFold(d.Name, in.Name) {
+				return fmt.Errorf("%w: %s", ErrNameTaken, in.Name)
+			}
+		}
+		if in.CatalogRef != nil {
+			if err := markCatalogID(in.ID); err != nil {
+				return err
+			}
+		}
+		s.MCP = append(s.MCP, in)
+		return nil
+	}); err != nil {
 		return ServerDef{}, err
 	}
 	return in, nil
@@ -395,69 +409,155 @@ func nextUpdatedAt(old int64) int64 {
 // Update replaces a user-scope definition. Masked secret values keep their stored
 // counterparts. Tenant rows are read-only locally (use SetEnabled); builtin rows are read-only, period.
 func Update(id string, in ServerDef) (ServerDef, error) {
-	s, err := secrets.Load()
-	if err != nil {
-		return ServerDef{}, err
-	}
-	idx := -1
-	for i := range s.MCP {
-		if s.MCP[i].ID == id {
-			idx = i
-			break
+	out, ended, err := update(id, in)
+	if len(ended) > 0 {
+		// Revoked after the gate is released, under the catalog's network rules the grants were
+		// made under; they are already out of the store whatever the answer.
+		ctx, cancel := context.WithTimeout(withCatalogNet(context.Background()), 2*oauthHTTPTimeout)
+		defer cancel()
+		for _, g := range ended {
+			revokeUnstored(ctx, g)
 		}
 	}
-	if idx < 0 {
+	return out, err
+}
+
+// update is Update's store transaction. ended are the grants it took out of the store: those of a
+// catalog definition whose URL changed or that left OAuth.
+func update(id string, in ServerDef) (ServerDef, []secrets.MCPOAuthGrant, error) {
+	defer catalogGate(id).write()()
+	var out ServerDef
+	var ended []secrets.MCPOAuthGrant
+	unmark := false
+	err := editDefs("", func(s *secrets.Data) error {
+		unmark, ended = false, nil
+		idx := -1
+		for i := range s.MCP {
+			if s.MCP[i].ID == id {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return errNotStored
+		}
+		stored := s.MCP[idx]
+		in.ID = stored.ID
+		in.Origin = OriginUser
+		in.CreatedAt = stored.CreatedAt
+		in.UpdatedAt = nextUpdatedAt(stored.UpdatedAt)
+		// The catalog reference is the stored one, never the request's: it cannot be forged through
+		// the URL form. A changed URL is another server, so the reference goes and the row becomes a
+		// plain definition.
+		in.CatalogRef = nil
+		if stored.CatalogRef != nil && in.URL == stored.URL {
+			ref := *stored.CatalogRef
+			in.CatalogRef = &ref
+		}
+		if err := Validate(in); err != nil {
+			return err
+		}
+		// A stored row that already holds the URL stays editable (disable, rename); only a
+		// changed URL is checked.
+		if in.URL != stored.URL {
+			if err := refuseOwnCP(in); err != nil {
+				return err
+			}
+		}
+		reg := compose(s, loadTenantCache(), loadOptOut())
+		for _, d := range reg.Servers {
+			if d.ID != id && strings.EqualFold(d.Name, in.Name) {
+				return fmt.Errorf("%w: %s", ErrNameTaken, in.Name)
+			}
+		}
+		// While the tenant blocks watch sources the Console cannot send targets.watch (the CP would
+		// refuse it), so an edit of another field must not drop the mark: the definition stays
+		// paused and comes back when the administrator turns the switch on (ADR 0133 §8).
+		if stored.Targets.Watch && !WatchSourcesAllowed() {
+			in.Targets.Watch = true
+		}
+		// Re-pointed through the URL form: a plain definition from now on, whether it still had its
+		// reference or had lost it. The record goes once the store is written (unmarkCatalogID).
+		listed, known := loadCatalogIDs()
+		wasCatalog := stored.CatalogRef != nil || listed[id] || (!known && stored.Transport == TransportHTTP)
+		unmark = in.URL != stored.URL && (stored.CatalogRef != nil || listed[id])
+		// A catalog definition's sign-in ends in this very write when it is re-pointed or leaves
+		// OAuth: no later disconnect or renewal can find its grant under the plain definition it
+		// becomes and send its tokens out without the catalog's network rules.
+		if wasCatalog && (in.URL != stored.URL || (stored.Auth == AuthOAuth && in.Auth != AuthOAuth)) {
+			kept := s.MCPOAuth[:0]
+			for _, g := range s.MCPOAuth {
+				if g.ServerID == id {
+					ended = append(ended, g)
+					continue
+				}
+				kept = append(kept, g)
+			}
+			s.MCPOAuth = kept
+		}
+		out = MergeSecrets(in, stored)
+		s.MCP[idx] = out
+		return nil
+	})
+	if errors.Is(err, errNotStored) {
 		if _, gerr := Get(id); gerr == nil {
-			return ServerDef{}, ErrReadOnly
+			return ServerDef{}, nil, ErrReadOnly
 		}
-		return ServerDef{}, ErrNotFound
+		return ServerDef{}, nil, ErrNotFound
 	}
-	stored := s.MCP[idx]
-	in.ID = stored.ID
-	in.Origin = OriginUser
-	in.CreatedAt = stored.CreatedAt
-	in.UpdatedAt = nextUpdatedAt(stored.UpdatedAt)
-	if err := Validate(in); err != nil {
-		return ServerDef{}, err
+	if err != nil {
+		return ServerDef{}, nil, err
 	}
-	// A stored row that already holds the URL stays editable (disable, rename); only a
-	// changed URL is checked.
-	if in.URL != stored.URL {
-		if err := refuseOwnCP(in); err != nil {
-			return ServerDef{}, err
+	if unmark {
+		unmarkCatalogID(id)
+	}
+	endEditedGrants(id, ended)
+	return out, ended, nil
+}
+
+// endEditedGrants finishes, for the grants an edit took out of the store, what a disconnect does
+// besides the write: a renewal whose own write failed left the live tokens in memory, so those
+// replace the stored ones in ended (they are what must be revoked) and the entry goes; the
+// refusals made with exactly these sign-ins are forgotten. Nothing else is touched: a sign-in
+// completed after the edit is the definition's new one. Called under the definition's gate, so no
+// renewal of these grants is in flight.
+func endEditedGrants(id string, ended []secrets.MCPOAuthGrant) {
+	if len(ended) == 0 {
+		return
+	}
+	gens := map[string]bool{}
+	for i := range ended {
+		g := &ended[i]
+		gens[grantGeneration(g)] = true
+		rk := rotationKey(g)
+		rotatedMu.Lock()
+		if r, ok := rotated[rk]; ok && r.oldRefresh == g.RefreshToken {
+			applyRotation(g, r)
+			delete(rotated, rk)
 		}
+		rotatedMu.Unlock()
 	}
-	reg := compose(s, loadTenantCache(), loadOptOut())
-	for _, d := range reg.Servers {
-		if d.ID != id && strings.EqualFold(d.Name, in.Name) {
-			return ServerDef{}, fmt.Errorf("%w: %s", ErrNameTaken, in.Name)
-		}
-	}
-	// While the tenant blocks watch sources the Console cannot send targets.watch (the CP would
-	// refuse it), so an edit of another field must not drop the mark: the definition stays
-	// paused and comes back when the administrator turns the switch on (ADR 0133 §8).
-	if stored.Targets.Watch && !WatchSourcesAllowed() {
-		in.Targets.Watch = true
-	}
-	in = MergeSecrets(in, stored)
-	s.MCP[idx] = in
-	if err := saveDefs(s, ""); err != nil {
-		return ServerDef{}, err
-	}
-	return in, nil
+	clearRefusalsOf(map[string]bool{id: true}, gens)
 }
 
 // Delete removes a user-scope definition. Tenant rows can only be opted out of.
 func Delete(id string) error {
-	s, err := secrets.Load()
-	if err != nil {
-		return err
-	}
-	for i := range s.MCP {
-		if s.MCP[i].ID == id {
-			s.MCP = append(s.MCP[:i], s.MCP[i+1:]...)
-			return saveDefs(s, id)
+	defer catalogGate(id).write()()
+	err := editDefs(id, func(s *secrets.Data) error {
+		for i := range s.MCP {
+			if s.MCP[i].ID == id {
+				s.MCP = append(s.MCP[:i], s.MCP[i+1:]...)
+				return nil
+			}
 		}
+		return errNotStored
+	})
+	if err == nil {
+		unmarkCatalogID(id)
+		return nil
+	}
+	if !errors.Is(err, errNotStored) {
+		return err
 	}
 	if _, gerr := Get(id); gerr == nil {
 		return ErrReadOnly
@@ -506,10 +606,12 @@ func SetTenantSecrets(id string, incoming map[string]string) error {
 	if !def.UserSecret {
 		return ErrReadOnly
 	}
-	s, err := secrets.Load()
-	if err != nil {
-		return err
-	}
+	return editDefs("", func(s *secrets.Data) error {
+		return setTenantSecretsLocked(s, id, def, incoming)
+	})
+}
+
+func setTenantSecretsLocked(s *secrets.Data, id string, def ServerDef, incoming map[string]string) error {
 	stored := s.MCPSecrets[id]
 	next := map[string]string{}
 	for k, v := range incoming {
@@ -538,7 +640,7 @@ func SetTenantSecrets(id string, incoming map[string]string) error {
 	} else {
 		s.MCPSecrets[id] = next
 	}
-	return saveDefs(s, "")
+	return nil
 }
 
 // SetEnabled toggles a definition. For a user row it flips the stored flag; for a
@@ -546,16 +648,18 @@ func SetTenantSecrets(id string, incoming map[string]string) error {
 // over distributed servers — the escape hatch for a broken one (docs/log/48 §4).
 // A builtin's availability is its connection status, so it has no toggle.
 func SetEnabled(id string, on bool) error {
-	s, err := secrets.Load()
-	if err != nil {
-		return err
-	}
-	for i := range s.MCP {
-		if s.MCP[i].ID == id {
-			s.MCP[i].Enabled = on
-			s.MCP[i].UpdatedAt = nextUpdatedAt(s.MCP[i].UpdatedAt)
-			return saveDefs(s, "")
+	err := editDefs("", func(s *secrets.Data) error {
+		for i := range s.MCP {
+			if s.MCP[i].ID == id {
+				s.MCP[i].Enabled = on
+				s.MCP[i].UpdatedAt = nextUpdatedAt(s.MCP[i].UpdatedAt)
+				return nil
+			}
 		}
+		return errNotStored
+	})
+	if !errors.Is(err, errNotStored) {
+		return err
 	}
 	for _, d := range loadTenantCache().Servers {
 		if d.ID == id {

@@ -10,6 +10,7 @@ package mcpreg
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -259,22 +260,36 @@ func TestCompleteRefusesWhenTheDefinitionChangedMeanwhile(t *testing.T) {
 		},
 		"client removed": func(*asFake) *secrets.MCPTenantClient { return nil },
 	} {
-		t.Run(name, func(t *testing.T) {
-			resetOAuthState(t)
-			f := newASFake(t, nil)
-			id := distributeOAuth(t, f, &secrets.MCPTenantClient{Issuer: f.url(""), ClientID: "corp-public"})
-			req := startReq(nil)
-			mustStart(t, id, req)
-			distributeOAuth(t, f, change(f))
-			_, err := CompleteOAuth(context.Background(), id, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")})
-			wantCode(t, err, OAuthErrStateMismatch)
-			if g := currentGrant(id); g != nil {
-				t.Fatalf("a grant was stored: %+v", g)
-			}
-			if len(f.revokes) != 1 || f.revokes[0].Get("token") != "rt-0" {
-				t.Errorf("the unstored tokens were not revoked: %v", f.revokes)
-			}
-		})
+		// Changed before the callback: the code is never spent. Changed while it is being
+		// exchanged: the tokens it got are revoked, not stored.
+		for _, during := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/during exchange %v", name, during), func(t *testing.T) {
+				resetOAuthState(t)
+				f := newASFake(t, nil)
+				id := distributeOAuth(t, f, &secrets.MCPTenantClient{Issuer: f.url(""), ClientID: "corp-public"})
+				req := startReq(nil)
+				mustStart(t, id, req)
+				if during {
+					f.tokenReply = func(n int, _ url.Values) (int, string) {
+						distributeOAuth(t, f, change(f))
+						return 200, fmt.Sprintf(`{"access_token":"at-%d","token_type":"Bearer","expires_in":3600,"refresh_token":"rt-%d"}`, n, n)
+					}
+				} else {
+					distributeOAuth(t, f, change(f))
+				}
+				_, err := CompleteOAuth(context.Background(), id, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")})
+				wantCode(t, err, OAuthErrStateMismatch)
+				if g := currentGrant(id); g != nil {
+					t.Fatalf("a grant was stored: %+v", g)
+				}
+				switch {
+				case !during && (f.tokenCount() != 0 || len(f.revokes) != 0):
+					t.Errorf("the code was spent: %d token requests, revokes %v", f.tokenCount(), f.revokes)
+				case during && (len(f.revokes) != 1 || f.revokes[0].Get("token") != "rt-0"):
+					t.Errorf("the unstored tokens were not revoked: %v", f.revokes)
+				}
+			})
+		}
 	}
 }
 

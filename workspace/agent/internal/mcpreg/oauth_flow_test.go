@@ -36,7 +36,9 @@ type asFake struct {
 	revokeCode int
 	// revokeHook, when set, runs before a revocation is answered (outside the lock).
 	revokeHook func()
-	regBody    string
+	// regHook, when set, runs before a registration is answered (outside the lock).
+	regHook func()
+	regBody string
 	// prmScopes replaces the PRM's scopes_supported; dropChallengeScope removes scope=
 	// from the 401 challenge so the PRM list is what selectScope uses.
 	prmScopes          []string
@@ -121,8 +123,11 @@ func (f *asFake) serve(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.regs = append(f.regs, m)
 		n := len(f.regs)
-		body := f.regBody
+		body, hook := f.regBody, f.regHook
 		f.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
 		if body != "" {
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(body))

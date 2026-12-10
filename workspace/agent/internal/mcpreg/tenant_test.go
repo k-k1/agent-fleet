@@ -11,8 +11,10 @@ package mcpreg
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"reflect"
 	"testing"
@@ -334,10 +336,28 @@ func TestCompleteRefusesWhenTheURLMovedMeanwhile(t *testing.T) {
 	}
 	put(f.url("/mcp"))
 	t.Cleanup(func() { _ = os.Remove(tenantCachePath()) })
+	// Moved before the callback: the code is never spent.
 	req := startReq(nil)
 	mustStart(t, "t-hosted", req)
 	put(f.url("/v2/mcp"))
 	_, err := CompleteOAuth(context.Background(), "t-hosted", CompleteRequest{State: req.State, Code: "c", Iss: f.url("")})
+	wantCode(t, err, OAuthErrStateMismatch)
+	if g := currentGrant("t-hosted"); g != nil {
+		t.Fatalf("a grant for the old URL was stored: %+v", g)
+	}
+	if f.tokenCount() != 0 || len(f.revokes) != 0 {
+		t.Errorf("the code was spent: %d token requests, revokes %v", f.tokenCount(), f.revokes)
+	}
+
+	// Moved while the code is being exchanged: the tokens it got are revoked.
+	put(f.url("/mcp"))
+	req = startReq(nil)
+	mustStart(t, "t-hosted", req)
+	f.tokenReply = func(n int, _ url.Values) (int, string) {
+		put(f.url("/v2/mcp"))
+		return 200, fmt.Sprintf(`{"access_token":"at-%d","token_type":"Bearer","expires_in":3600,"refresh_token":"rt-%d"}`, n, n)
+	}
+	_, err = CompleteOAuth(context.Background(), "t-hosted", CompleteRequest{State: req.State, Code: "c", Iss: f.url("")})
 	wantCode(t, err, OAuthErrStateMismatch)
 	if g := currentGrant("t-hosted"); g != nil {
 		t.Fatalf("a grant for the old URL was stored: %+v", g)

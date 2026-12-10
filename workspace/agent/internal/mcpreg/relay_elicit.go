@@ -418,7 +418,7 @@ func serveElicitingCall(w http.ResponseWriter, r *http.Request, def ServerDef, t
 				return
 			}
 		}
-		resp, p := relayExchange(ctx, up, def.ID, target, body, &gen, mc)
+		resp, p := relayExchange(ctx, up, def, target, body, &gen, mc)
 		if p != nil {
 			mc.end(problemOutcome(mc, p))
 			out.fail(p)
@@ -446,7 +446,7 @@ func serveElicitingCall(w http.ResponseWriter, r *http.Request, def ServerDef, t
 		if len(ir.inputs) > 0 {
 			// Read once per call, at its first hold, and used for that hold only.
 			if !paramsRead {
-				call.toolParams, paramsRead = fetchToolParams(ctx, up, def.ID, target, call, &gen), true
+				call.toolParams, paramsRead = fetchToolParams(ctx, up, def, target, call, &gen), true
 			}
 			if responses, ok = holdForAnswer(ctx, out, def, target, call, ir); !ok {
 				return

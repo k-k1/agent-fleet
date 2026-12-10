@@ -195,8 +195,29 @@ type ProbeResult struct {
 	OAuth *OAuthReport `json:"oauth,omitempty"`
 	// Refusal is why the upstream refused an authenticated tools/list sent with the member's grant
 	// (probe_grant.go), next to OK because the unauthenticated listing worked.
-	Refusal   *Refusal `json:"refusal,omitempty"`
-	ElapsedMS int64    `json:"elapsedMs"`
+	Refusal *Refusal `json:"refusal,omitempty"`
+	// OAuthCheck is what the test settled about OAuth, for a remote server: OAuthCheckIssuer
+	// (OAuth.Selected names the authorization server), OAuthCheckNone (the server listed its
+	// tools and has no OAuth), or OAuthCheckInconclusive. Empty for stdio. Adding from the MCP
+	// catalog records the first two and refuses the third (ADR 0150 decision 5).
+	OAuthCheck string `json:"oauthCheck,omitempty"`
+	ElapsedMS  int64  `json:"elapsedMs"`
+}
+
+// ProbeResult.OAuthCheck values.
+const (
+	OAuthCheckIssuer       = "issuer"
+	OAuthCheckNone         = "none"
+	OAuthCheckInconclusive = "inconclusive"
+)
+
+// oauthCheckOf is the OAuthCheck of a report that recognised OAuth: an issuer only when one
+// validated.
+func oauthCheckOf(rep OAuthReport) string {
+	if rep.Selected != "" {
+		return OAuthCheckIssuer
+	}
+	return OAuthCheckInconclusive
 }
 
 type rpcMsg struct {
@@ -331,7 +352,7 @@ func Probe(ctx context.Context, d ServerDef) ProbeResult {
 			res.Refusal = gp.refusal
 			if gp.listing != nil && !res.OK {
 				listed := *gp.listing
-				listed.OAuth = res.OAuth
+				listed.OAuth, listed.OAuthCheck = res.OAuth, res.OAuthCheck
 				res = listed
 			}
 		}
@@ -345,6 +366,11 @@ func Probe(ctx context.Context, d ServerDef) ProbeResult {
 	}
 	if res.Code == codeTimeout {
 		res.Params = map[string]string{"timeoutMs": strconv.FormatInt(timeout.Milliseconds(), 10)}
+	}
+	// A remote test that settled nothing about OAuth (it failed before, or a 401 without an
+	// OAuth challenge) is inconclusive, never "none".
+	if d.Transport == TransportHTTP && res.OAuthCheck == "" {
+		res.OAuthCheck = OAuthCheckInconclusive
 	}
 	return res
 }
@@ -607,6 +633,16 @@ func probeHTTP(ctx context.Context, d ServerDef) ProbeResult {
 	freshTransport := http.DefaultTransport.(*http.Transport).Clone()
 	freshTransport.DisableKeepAlives = true
 	fresh := &http.Client{Transport: freshTransport}
+	if catalogNet(ctx) {
+		client = catalogClient(nil)
+		fresh = catalogClient(func(t *http.Transport) { t.DisableKeepAlives = true })
+	}
+	sink := challengeSinkOf(ctx)
+	if sink != nil {
+		// Sign-in discovery: the definition's static headers go with every request, so no
+		// redirect may take them to another origin.
+		client.CheckRedirect, fresh.CheckRedirect = sameOriginRedirects, sameOriginRedirects
+	}
 	session := "" // legacy era only: 2026-07-28 removed Mcp-Session-Id entirely
 
 	// oauthFrom turns a 401 from any step of the test into the OAuth report when the server
@@ -615,12 +651,16 @@ func probeHTTP(ctx context.Context, d ServerDef) ProbeResult {
 		if ex.status != http.StatusUnauthorized {
 			return ProbeResult{}, false
 		}
+		if sink != nil {
+			*sink = ex.header.Clone()
+			return ProbeResult{Error: "challenged"}, true
+		}
 		rep, ok := probeOAuth(ctx, d.URL, ex.header)
 		if !ok {
 			return ProbeResult{}, false
 		}
 		res := coded(codeOAuthRequired, errOAuthRequired)
-		res.OAuth = &rep
+		res.OAuth, res.OAuthCheck = &rep, oauthCheckOf(rep)
 		return res, true
 	}
 
@@ -631,22 +671,39 @@ func probeHTTP(ctx context.Context, d ServerDef) ProbeResult {
 	// headers is left alone, since its success says nothing about what is public. The lookup
 	// has its own short budget: the test has already passed, and a proxy that never answers
 	// unknown well-known paths must not hold that answer back.
-	withPublicOAuth := func(res ProbeResult) ProbeResult {
+	//
+	// OAuthCheck is none only when that is settled: the headers are the credential, or every
+	// well-known URL answered without a document for this resource. A lookup cut by its budget
+	// or a failing host is inconclusive.
+	withPublicOAuth := func(res ProbeResult, listed bool) ProbeResult {
+		if sink != nil {
+			return res // sign-in discovery looks the metadata up itself
+		}
+		none := OAuthCheckNone
+		if !listed {
+			none = OAuthCheckInconclusive
+		}
 		if len(d.Headers) > 0 {
+			res.OAuthCheck = none
 			return res
 		}
 		octx, cancel := context.WithTimeout(ctx, publicOAuthBudget)
 		defer cancel()
-		rep, ok := probeOAuth(octx, d.URL, nil)
+		rep, ok, settled := probeOAuthSettled(octx, d.URL, nil)
+		if !settled {
+			none = OAuthCheckInconclusive
+		}
 		if !ok {
+			res.OAuthCheck = none
 			return res
 		}
 		for _, p := range rep.Problems {
 			if p.Code == OAuthProblemPRMResource {
+				res.OAuthCheck = none
 				return res
 			}
 		}
-		res.OAuth = &rep
+		res.OAuth, res.OAuthCheck = &rep, oauthCheckOf(rep)
 		return res
 	}
 
@@ -735,7 +792,7 @@ func probeHTTP(ctx context.Context, d ServerDef) ProbeResult {
 		}
 		res := okResult(dr.info(), ex.msg.Result)
 		res.Revision, res.SupportedVersions = ProtocolVersion, dr.SupportedVersions
-		return withPublicOAuth(res)
+		return withPublicOAuth(res, toolsListed(ex, 2))
 	}
 
 	// Legacy era.
@@ -786,6 +843,7 @@ func probeHTTP(ctx context.Context, d ServerDef) ProbeResult {
 		return withDetail(rejected("tools/list", ex.msg.Error.Message), tail(ex.raw))
 	}
 	first := ex
+	challenged := false
 	if stateful {
 		// Affinity diagnosis on its own, smaller budget. Only a session rejection fails the
 		// test; a timeout, a 429 or any other trouble here is inconclusive, so a healthy
@@ -799,6 +857,15 @@ func probeHTTP(ctx context.Context, d ServerDef) ProbeResult {
 				if err == nil && sessionRejected(ex) {
 					return failStatus(ex)
 				}
+				// A later request of the session challenged: the server is protected after all.
+				// Its challenge counts like any other; one that cannot be read leaves OAuth
+				// unsettled, never "none".
+				if err == nil && ex.status == http.StatusUnauthorized {
+					if res, ok := oauthFrom(ex); ok {
+						return res
+					}
+					challenged = true
+				}
 				break
 			}
 		}
@@ -806,7 +873,44 @@ func probeHTTP(ctx context.Context, d ServerDef) ProbeResult {
 	ex = first
 	res := okResult(ir.ServerInfo, ex.msg.Result)
 	res.Revision = ProtocolVersionLegacy
-	return withPublicOAuth(res)
+	res = withPublicOAuth(res, toolsListed(ex, 4))
+	if challenged && res.OAuthCheck == OAuthCheckNone {
+		res.OAuthCheck = OAuthCheckInconclusive
+	}
+	return res
+}
+
+type challengeSinkKey struct{}
+
+// withChallengeSink makes probeHTTP stop at the first 401 of its sequence and leave that answer's
+// header in *sink, without looking any metadata up: the sign-in finds the challenge exactly where
+// the connection test does (server/discover, tools/list, the legacy initialize, its notification
+// and the session-bound tools/list).
+func withChallengeSink(ctx context.Context, sink *http.Header) context.Context {
+	return context.WithValue(ctx, challengeSinkKey{}, sink)
+}
+
+func challengeSinkOf(ctx context.Context) *http.Header {
+	s, _ := ctx.Value(challengeSinkKey{}).(*http.Header)
+	return s
+}
+
+// toolsListed reports whether ex is a real tools/list answer: a JSON-RPC response to request id
+// whose result carries a tools array (an empty one counts). The test passes on less (an empty 200
+// or a 202, a result without tools), but only a real answer can tell the catalog add that the
+// server has nothing to sign in to.
+func toolsListed(ex httpExchange, id int) bool {
+	if ex.status != http.StatusOK || ex.msg.ID == nil || !idEquals(ex.msg.ID, id) || ex.msg.Error != nil {
+		return false
+	}
+	var r struct {
+		Tools json.RawMessage `json:"tools"`
+	}
+	if json.Unmarshal(ex.msg.Result, &r) != nil {
+		return false
+	}
+	var tools []json.RawMessage
+	return len(r.Tools) > 0 && r.Tools[0] == '[' && json.Unmarshal(r.Tools, &tools) == nil
 }
 
 // sessionRejected reports whether ex is a server refusing a session id it issued: 404, or

@@ -118,7 +118,8 @@ func sameIssuer(a, b string) bool {
 }
 
 // pendingStillCovers reports whether the sign-in p was started for what the server is now: still
-// an OAuth definition at the URL p's resource names, with the same tenant client (or none).
+// an OAuth definition at the URL p's resource names, with the same tenant client (or none), and,
+// for a catalog definition, still at the issuer it records.
 func pendingStillCovers(p *pendingAuth) bool {
 	d, err := Get(p.serverID)
 	if err != nil || d.Auth != AuthOAuth {
@@ -126,6 +127,11 @@ func pendingStillCovers(p *pendingAuth) bool {
 	}
 	u, err := url.Parse(d.URL)
 	if err != nil || !relayBound(p.resource, u) {
+		return false
+	}
+	// A catalog definition is signed in to at its recorded issuer only: a confirmation that moved
+	// it while the browser was away ends this sign-in.
+	if catalogIssuerCheck(d, p.issuer) != nil {
 		return false
 	}
 	return reflect.DeepEqual(d.OAuthClient, p.tenantClient)

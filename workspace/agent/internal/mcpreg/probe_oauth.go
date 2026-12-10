@@ -401,7 +401,20 @@ func asCandidates(issuer *url.URL) []string {
 	}
 }
 
-var errMetadataStatus = errors.New("unexpected status")
+var (
+	errMetadataStatus      = errors.New("unexpected status")
+	errRedirectRefused     = errors.New("redirect refused")
+	errMetadataURLUnusable = errors.New("metadata URL must be https (http only for a loopback host) without credentials")
+	errMetadataTooLarge    = errors.New("metadata document too large")
+)
+
+// metadataStatusError is a metadata GET answered with a status other than 200.
+type metadataStatusError struct{ code int }
+
+func (e *metadataStatusError) Error() string {
+	return fmt.Sprintf("%v: HTTP %d", errMetadataStatus, e.code)
+}
+func (e *metadataStatusError) Unwrap() error { return errMetadataStatus }
 
 // metadataGetter fetches metadata documents with a bare GET: no static headers, no cookies,
 // the process's default transport (the same egress as the probe itself), and redirects only
@@ -411,7 +424,7 @@ type metadataGetter struct{}
 func (metadataGetter) get(ctx context.Context, raw string, out any) error {
 	start, err := url.Parse(raw)
 	if !metadataURLUsable(start, err) {
-		return fmt.Errorf("metadata URL must be https (http only for a loopback host) without credentials")
+		return errMetadataURLUnusable
 	}
 	ctx, cancel := context.WithTimeout(ctx, metadataTimeout)
 	defer cancel()
@@ -422,27 +435,30 @@ func (metadataGetter) get(ctx context.Context, raw string, out any) error {
 	req.Header.Set("Accept", "application/json")
 	client := &http.Client{CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		if len(via) > maxMetadataHops {
-			return errors.New("too many redirects")
+			return fmt.Errorf("%w: too many redirects", errRedirectRefused)
 		}
 		if r.URL.Scheme != start.Scheme || r.URL.Host != start.Host {
-			return fmt.Errorf("redirect leaves %s://%s", start.Scheme, start.Host)
+			return fmt.Errorf("%w: redirect leaves %s://%s", errRedirectRefused, start.Scheme, start.Host)
 		}
 		return nil
 	}}
+	if catalogNet(ctx) {
+		client.Transport = catalogTransport(nil)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%w: HTTP %d", errMetadataStatus, resp.StatusCode)
+		return &metadataStatusError{code: resp.StatusCode}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxMetadataBody+1))
 	if err != nil {
 		return err
 	}
 	if len(body) > maxMetadataBody {
-		return fmt.Errorf("document larger than %d bytes", maxMetadataBody)
+		return fmt.Errorf("%w: larger than %d bytes", errMetadataTooLarge, maxMetadataBody)
 	}
 	return json.Unmarshal(body, out)
 }
@@ -479,12 +495,22 @@ func capList(l []string) []string {
 // protected-resource metadata at the well-known URLs), in which case the caller reports the
 // plain 401, or the plain success, as before.
 func probeOAuth(ctx context.Context, serverURL string, header http.Header) (OAuthReport, bool) {
+	rep, ok, _ := probeOAuthSettled(ctx, serverURL, header)
+	return rep, ok
+}
+
+// probeOAuthSettled is probeOAuth, and also says whether the well-known lookup was settled:
+// every candidate URL tried before the one used (all of them when none was) answered, so a
+// missing document is the host's answer and not a timeout, a network failure, a 5xx or a 429.
+// Only a settled lookup can tell that a server has no OAuth (ADR 0150 decision 5).
+func probeOAuthSettled(ctx context.Context, serverURL string, header http.Header) (rep OAuthReport, ok, settled bool) {
 	canon, ok := canonicalResource(serverURL)
 	if !ok {
-		return OAuthReport{}, false
+		return OAuthReport{}, false, true
 	}
 	var g metadataGetter
-	rep := OAuthReport{Resource: canon}
+	rep = OAuthReport{Resource: canon}
+	settled = true
 	ch, haveChallenge := pickChallenge(parseBearerChallenges(header.Values("WWW-Authenticate")))
 	rep.ChallengedScope = ch.scope
 
@@ -499,19 +525,37 @@ func probeOAuth(ctx context.Context, serverURL string, header http.Header) (OAut
 				code = OAuthProblemPRMInvalid
 			}
 			rep.Problems = append(rep.Problems, OAuthProblem{Code: code, Detail: err.Error()})
-			return rep, true
+			return rep, true, settled
 		}
 	default:
+		// A document for another resource (the origin's root one describing a sibling path) says
+		// nothing about this one: the lookup goes on to the next candidate, and only when none is
+		// for this resource is the first such document reported.
 		found := false
+		var other protectedResourceMeta
+		otherURL := ""
 		for _, cand := range prmCandidates(canon) {
-			prm = protectedResourceMeta{}
-			if g.get(ctx, cand, &prm) == nil && prm.Resource != "" {
-				rep.MetadataURL, found = cand, true
-				break
+			var doc protectedResourceMeta
+			err := g.get(ctx, cand, &doc)
+			if err == nil && doc.Resource != "" {
+				if resourceMatches(doc.Resource, canon) {
+					prm, rep.MetadataURL, found = doc, cand, true
+					break
+				}
+				if otherURL == "" {
+					other, otherURL = doc, cand
+				}
+				continue
+			}
+			if err != nil && !lookupAnswered(err) {
+				settled = false
 			}
 		}
+		if !found && otherURL == "" {
+			return OAuthReport{}, false, settled
+		}
 		if !found {
-			return OAuthReport{}, false
+			prm, rep.MetadataURL = other, otherURL
 		}
 		rep.Required = true
 	}
@@ -521,13 +565,13 @@ func probeOAuth(ctx context.Context, serverURL string, header http.Header) (OAut
 			Code:   OAuthProblemPRMResource,
 			Detail: fmt.Sprintf("resource %q is not %q", prm.Resource, canon),
 		})
-		return rep, true
+		return rep, true, settled
 	}
 	rep.ScopesSupported = capList(prm.ScopesSupported)
 	rep.prmScopes = prm.ScopesSupported
 	if len(prm.AuthorizationServers) == 0 {
 		rep.Problems = append(rep.Problems, OAuthProblem{Code: OAuthProblemNoAuthServers})
-		return rep, true
+		return rep, true, settled
 	}
 	for i, issuer := range prm.AuthorizationServers {
 		if i >= maxAuthServers {
@@ -538,7 +582,7 @@ func probeOAuth(ctx context.Context, serverURL string, header http.Header) (OAut
 		rep.Servers = addAuthServer(rep.Servers, srv)
 	}
 	rep.Selected = selectAuthServer(rep.Servers)
-	return rep, true
+	return rep, true, settled
 }
 
 // addAuthServer appends srv unless a server with the same issuer is already listed, which
@@ -582,6 +626,35 @@ func selectAuthServer(servers []OAuthServer) string {
 		}
 	}
 	return ""
+}
+
+// lookupAnswered reports whether a failed metadata GET was the host's answer: a status that is
+// not 5xx or 429, a body that is not the document, a redirect the lookup does not follow. A
+// timeout, a refused or reset connection, a 5xx or a 429 says nothing about the document.
+func lookupAnswered(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var se *metadataStatusError
+	if errors.As(err, &se) {
+		return se.code < 500 && se.code != http.StatusTooManyRequests
+	}
+	if isDecodeErr(err) {
+		return true
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		// A redirect refused by CheckRedirect still had an answer; anything else of the
+		// transport (dial, TLS, reset, timeout) did not.
+		return ue.Err != nil && errors.Is(ue.Err, errRedirectRefused)
+	}
+	var ne net.Error
+	if errors.As(err, &ne) {
+		return false
+	}
+	// The URL was refused before any request (not https, credentials in it): that is what the
+	// document's location is, not a failure to read it.
+	return errors.Is(err, errMetadataURLUnusable) || errors.Is(err, errMetadataTooLarge)
 }
 
 func isDecodeErr(err error) bool {

@@ -21,5 +21,8 @@ func TestMain(m *testing.M) {
 		// A kubernetes workspace sets it, and the af run-args would then carry
 		// BrowserUnavailableFlag in every test that pins them.
 		os.Unsetenv(browserx.UnavailableEnv)
+		// Every fake server listens on 127.0.0.1, which the catalog's address rule refuses;
+		// TestCatalogNetRefusesLocalAddresses turns the rule back on.
+		catalogAllowLocal = true
 	}))
 }

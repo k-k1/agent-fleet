@@ -116,8 +116,10 @@ func HandleServerUpdate(w http.ResponseWriter, r *http.Request) {
 		writeMCPErr(w, err)
 		return
 	}
-	// Whatever the authentication is now: a grant belongs to the URL it was made for.
-	if oldErr == nil && (out.URL != old.URL || (old.Auth == mcpreg.AuthOAuth && out.Auth != mcpreg.AuthOAuth)) {
+	// Whatever the authentication is now: a grant belongs to the URL it was made for. A catalog
+	// definition's grants were already ended by the edit's own write (mcpreg.Update), and a
+	// disconnect by id now could only end a sign-in completed since, under the new definition.
+	if oldErr == nil && old.CatalogRef == nil && (out.URL != old.URL || (old.Auth == mcpreg.AuthOAuth && out.Auth != mcpreg.AuthOAuth)) {
 		_, _ = mcpreg.DisconnectOAuth(r.Context(), out.ID)
 	}
 	MaterializeAll()

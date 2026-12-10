@@ -26,6 +26,7 @@ func TestSignedRoutesMatchRelayRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	listedRelay := map[string]bool{}
+	planned := map[string]bool{}
 	type directRoute struct{ route, fn string }
 	var direct []directRoute
 	for _, line := range strings.Split(string(raw), "\n") {
@@ -40,6 +41,13 @@ func TestSignedRoutesMatchRelayRows(t *testing.T) {
 		switch f[2] {
 		case "relay":
 			listedRelay[f[0]+" /api"+f[1]] = true
+		case "planned":
+			// The Agent requires the mark already; no CP code signs it yet, so every call is
+			// refused. The issue named builds the caller and turns the line into relay or direct.
+			if len(f) < 4 || !strings.HasPrefix(f[3], "#") {
+				t.Fatalf("planned line %q must name the issue that builds its CP caller in a fourth column", line)
+			}
+			planned[f[0]+" /api"+f[1]] = true
 		case "direct":
 			if len(f) < 4 {
 				t.Fatalf("direct line %q must name the signing function in a fourth column", line)
@@ -58,6 +66,11 @@ func TestSignedRoutesMatchRelayRows(t *testing.T) {
 	for r := range signed {
 		if !listedRelay[r] {
 			problems = append(problems, "relay row "+r+" has sign but the list does not carry it as relay")
+		}
+	}
+	for r := range signed {
+		if planned[r] {
+			problems = append(problems, "relay row "+r+" signs a route the list carries as planned: make it relay")
 		}
 	}
 	for r := range listedRelay {

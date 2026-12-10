@@ -1,0 +1,260 @@
+package mcpx
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin/memberorigintest"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
+)
+
+// publicMCP answers server/discover and tools/list to anyone and publishes no OAuth metadata.
+func publicMCP(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/mcp" || r.Method != http.MethodPost {
+			http.NotFound(w, r)
+			return
+		}
+		var m struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&m)
+		w.Header().Set("Content-Type", "application/json")
+		result := map[string]any{"resultType": "complete", "tools": []map[string]any{{"name": "t"}}}
+		if m.Method == "server/discover" {
+			result = map[string]any{"resultType": "complete", "supportedVersions": []string{mcpreg.ProtocolVersion}}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": result})
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// signed sends body to h behind memberorigin.Require, marked as the CP marks a member's request.
+func signed(s *memberorigintest.Signer, h http.HandlerFunc, max int64, path, id, body string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	if id != "" {
+		r.SetPathValue("id", id)
+	}
+	s.Sign(r, []byte(body))
+	w := httptest.NewRecorder()
+	memberorigin.Require(max, h).ServeHTTP(w, r)
+	return w
+}
+
+func catalogBody(url string) string {
+	b, _ := json.Marshal(map[string]any{
+		"def": map[string]any{"name": "from-catalog", "transport": "http", "url": url, "enabled": true,
+			"headers": map[string]string{"X-Key": "secret-value"}},
+		"ref": map[string]any{"registry": "https://registry.modelcontextprotocol.io", "name": "com.example/mcp",
+			"version": "1.0.0", "remoteIndex": 0, "url": url},
+	})
+	return string(b)
+}
+
+// The add answers with the stored definition masked, the test and the hosts to allow; a refusal
+// carries its code and the test the Control Plane shows the member.
+func TestCatalogCreateRoute(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	old := mcpreg.SetCatalogAllowLocal(true)
+	t.Cleanup(func() { mcpreg.SetCatalogAllowLocal(old) })
+	signer := memberorigintest.Install(t)
+	catalogPost := func(body string) *httptest.ResponseRecorder {
+		return signed(signer, HandleServerCatalogCreate, CatalogAddMaxRequest, "/mcp-servers/catalog", "", body)
+	}
+	srv := publicMCP(t)
+
+	w := catalogPost(catalogBody(srv.URL + "/mcp"))
+	var ok struct {
+		Server struct {
+			ID         string            `json:"id"`
+			Headers    map[string]string `json:"headers"`
+			CatalogRef *struct {
+				Name    string `json:"name"`
+				NoOAuth bool   `json:"noOAuth"`
+				AddedAt int64  `json:"addedAt"`
+			} `json:"catalogRef"`
+		} `json:"server"`
+		Probe       mcpreg.ProbeResult `json:"probe"`
+		EgressHosts []string           `json:"egressHosts"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &ok); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("add = %d %s", w.Code, w.Body.String())
+	}
+	if ref := ok.Server.CatalogRef; ref == nil || ref.Name != "com.example/mcp" || !ref.NoOAuth || ref.AddedAt == 0 {
+		t.Errorf("ref = %+v", ref)
+	}
+	if strings.Contains(w.Body.String(), "secret-value") || ok.Server.Headers["X-Key"] == "" {
+		t.Errorf("the answer must carry the header masked: %v", ok.Server.Headers)
+	}
+	if !ok.Probe.OK || ok.Probe.OAuthCheck != mcpreg.OAuthCheckNone || len(ok.EgressHosts) != 1 || ok.EgressHosts[0] != "127.0.0.1" {
+		t.Errorf("probe %+v egress %v", ok.Probe, ok.EgressHosts)
+	}
+
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "nope", http.StatusUnauthorized)
+	}))
+	t.Cleanup(down.Close)
+	w = catalogPost(catalogBody(down.URL + "/mcp"))
+	var refused struct {
+		Error struct {
+			Code  string              `json:"code"`
+			Probe *mcpreg.ProbeResult `json:"probe"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &refused)
+	if w.Code != http.StatusConflict || refused.Error.Code != mcpreg.CatalogErrProbe || refused.Error.Probe == nil ||
+		refused.Error.Probe.OAuthCheck != mcpreg.OAuthCheckInconclusive {
+		t.Errorf("inconclusive add = %d %s", w.Code, w.Body.String())
+	}
+
+	if w := catalogPost(`{"def":{"name":"x","transport":"http","url":"https://x.example/mcp"}}`); w.Code != http.StatusBadRequest ||
+		!strings.Contains(w.Body.String(), mcpreg.CatalogErrInvalid) {
+		t.Errorf("no reference = %d %s", w.Code, w.Body.String())
+	}
+
+	w = signed(signer, HandleCatalogIssuer, CatalogIssuerMaxRequest, "/mcp-servers/mcp-nope/catalog-issuer", "mcp-nope", `{"issuer":"https://as.example.com"}`)
+	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "mcp_not_found") {
+		t.Errorf("confirm on an unknown server = %d %s", w.Code, w.Body.String())
+	}
+}
+
+// Registered without the wrapper, the handlers still refuse an unmarked request.
+func TestCatalogHandlersRefuseWithoutAMark(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for name, h := range map[string]http.HandlerFunc{"add": HandleServerCatalogCreate, "confirm": HandleCatalogIssuer} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(`{}`))
+		r.Header.Set("Content-Type", "application/json")
+		h(w, r)
+		if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), memberorigin.CodeRequired) {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body.String())
+		}
+	}
+}
+
+// Re-pointing a catalog definition through the edit form makes it plain, but the revocation of
+// the grant it had still goes out under the catalog's network rules: the endpoint was found by
+// way of a catalog entry.
+func TestCatalogURLEditRevokesUnderTheCatalogRules(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	old := mcpreg.SetCatalogAllowLocal(true)
+	t.Cleanup(func() { mcpreg.SetCatalogAllowLocal(old) })
+	signer := memberorigintest.Install(t)
+	srv := publicMCP(t)
+	w := signed(signer, HandleServerCatalogCreate, CatalogAddMaxRequest, "/mcp-servers/catalog", "", catalogBody(srv.URL+"/mcp"))
+	var added struct {
+		Server struct {
+			ID string `json:"id"`
+		} `json:"server"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &added); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("add = %d %s", w.Code, w.Body.String())
+	}
+	var revokes atomic.Int32
+	rev := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { revokes.Add(1) }))
+	t.Cleanup(rev.Close)
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.MCPOAuth = append(s.MCPOAuth, secrets.MCPOAuthGrant{ServerID: added.Server.ID, Issuer: "https://as.example.com",
+			Resource: srv.URL + "/mcp", AccessToken: "at", RefreshToken: "rt", ClientID: "c", TokenAuth: "none",
+			RevocationEndpoint: rev.URL + "/revoke"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// From here the address rule holds for loopback too: the revocation endpoint is "inside".
+	mcpreg.SetCatalogAllowLocal(false)
+	r := httptest.NewRequest(http.MethodPut, "/mcp-servers/"+added.Server.ID,
+		strings.NewReader(`{"name":"from-catalog","transport":"http","url":"`+srv.URL+`/moved","enabled":true}`))
+	r.SetPathValue("id", added.Server.ID)
+	uw := httptest.NewRecorder()
+	HandleServerUpdate(uw, r)
+	if uw.Code != http.StatusOK {
+		t.Fatalf("edit = %d %s", uw.Code, uw.Body.String())
+	}
+	if d, _ := mcpreg.Get(added.Server.ID); d.CatalogRef != nil {
+		t.Fatalf("fixture: the edit kept the reference %+v", d.CatalogRef)
+	}
+	if n := revokes.Load(); n != 0 {
+		t.Errorf("the old grant's revocation reached an address inside %d times", n)
+	}
+	if s, _ := secrets.Load(); len(s.MCPOAuth) != 0 {
+		t.Errorf("the grant outlived the edit: %+v", s.MCPOAuth)
+	}
+}
+
+// A sign-in completed under the edited definition while the edit was still revoking the old
+// grant survives the edit: the handler ends only what the edit ended.
+func TestCatalogEditKeepsASignInCompletedMeanwhile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	old := mcpreg.SetCatalogAllowLocal(true)
+	t.Cleanup(func() { mcpreg.SetCatalogAllowLocal(old) })
+	signer := memberorigintest.Install(t)
+	srv := publicMCP(t)
+	w := signed(signer, HandleServerCatalogCreate, CatalogAddMaxRequest, "/mcp-servers/catalog", "", catalogBody(srv.URL+"/mcp"))
+	var added struct {
+		Server struct {
+			ID string `json:"id"`
+		} `json:"server"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &added); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("add = %d %s", w.Code, w.Body.String())
+	}
+	id, moved := added.Server.ID, srv.URL+"/moved"
+	var newRevokes atomic.Int32
+	newAS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { newRevokes.Add(1) }))
+	t.Cleanup(newAS.Close)
+	entered, release := make(chan struct{}), make(chan struct{})
+	oldAS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(entered)
+		<-release
+	}))
+	t.Cleanup(oldAS.Close)
+	grant := func(resource, rt, revocation string) secrets.MCPOAuthGrant {
+		return secrets.MCPOAuthGrant{ServerID: id, Issuer: "https://as.example.com", Resource: resource, AccessToken: "at-" + rt,
+			RefreshToken: rt, ClientID: "c", TokenAuth: "none", RevocationEndpoint: revocation}
+	}
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.MCPOAuth = append(s.MCPOAuth, grant(srv.URL+"/mcp", "rt-old", oldAS.URL+"/revoke"))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan int, 1)
+	go func() {
+		r := httptest.NewRequest(http.MethodPut, "/mcp-servers/"+id,
+			strings.NewReader(`{"name":"from-catalog","transport":"http","url":"`+moved+`","enabled":true}`))
+		r.SetPathValue("id", id)
+		uw := httptest.NewRecorder()
+		HandleServerUpdate(uw, r)
+		done <- uw.Code
+	}()
+	<-entered
+	// The member signs in to the edited definition while the old grant's revocation is out.
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.MCPOAuth = append(s.MCPOAuth, grant(moved, "rt-new", newAS.URL+"/revoke"))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if code := <-done; code != http.StatusOK {
+		t.Fatalf("edit = %d", code)
+	}
+	s, _ := secrets.Load()
+	if len(s.MCPOAuth) != 1 || s.MCPOAuth[0].RefreshToken != "rt-new" {
+		t.Errorf("after the edit: %+v", s.MCPOAuth)
+	}
+	if n := newRevokes.Load(); n != 0 {
+		t.Errorf("the new sign-in was revoked %d times", n)
+	}
+}

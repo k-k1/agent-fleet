@@ -91,6 +91,8 @@ func oerr(status int, code, msg string) *OAuthError {
 var (
 	oauthNow      = time.Now
 	updateSecrets = secrets.Update
+	// completeAfterExchange runs between a code exchange and the store phase; tests only.
+	completeAfterExchange = func() {}
 	// oauthHTTP is the client for every request to an authorization server: the process's
 	// default transport (the workspace's own egress, as the probe), no redirects.
 	oauthHTTP = func() *http.Client {
@@ -163,6 +165,10 @@ type pendingAuth struct {
 	// guardedShared: the member asked for this group's sign-in by its digest. The callback must not
 	// fall back to a sign-in of this server alone (it ends in a conflict instead).
 	guardedShared bool
+	// catalog: the definition was added from the MCP catalog when the sign-in started, and
+	// catalogGen the generation of its gate it was checked at (catalogGateT).
+	catalog    bool
+	catalogGen uint64
 }
 
 var (
@@ -332,41 +338,28 @@ func pkcePair() (verifier, challenge string, err error) {
 // discoverForSignIn asks the server for its challenge the way the connection test does (the
 // stateless server/discover call, with the definition's static headers) and runs the P1
 // discovery on the answer.
+//
+// A server may leave server/discover public and challenge only a later request: the challenge is
+// looked for by the connection test's own sequence (signInChallenge). A definition added from the
+// catalog is discovered under the catalog's network rules (catalog_net.go).
 func discoverForSignIn(ctx context.Context, d ServerDef) (OAuthReport, bool) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	hdr := http.Header{}
-	if b, err := json.Marshal(statelessReq(1, "server/discover")); err == nil {
-		if req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.URL, bytes.NewReader(b)); err == nil {
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Accept", "application/json, text/event-stream")
-			req.Header.Set("MCP-Protocol-Version", ProtocolVersion)
-			req.Header.Set("Mcp-Method", "server/discover")
-			for k, v := range d.Headers {
-				req.Header.Set(k, v)
-			}
-			if resp, err := sameOriginClient(d.URL).Do(req); err == nil {
-				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxProbeBody))
-				resp.Body.Close()
-				if resp.StatusCode == http.StatusUnauthorized {
-					hdr = resp.Header
-				}
-			}
-		}
+	if d.CatalogRef != nil {
+		ctx = withCatalogNet(ctx)
 	}
-	return probeOAuth(ctx, d.URL, hdr)
+	return probeOAuth(ctx, d.URL, signInChallenge(ctx, d))
 }
 
-// sameOriginClient follows redirects only within the origin of raw: the definition's static
-// headers go with the request and must not follow a redirect to another host.
-func sameOriginClient(raw string) *http.Client {
-	start, _ := url.Parse(raw)
-	return &http.Client{CheckRedirect: func(r *http.Request, via []*http.Request) error {
-		if start == nil || r.URL.Scheme != start.Scheme || r.URL.Host != start.Host || len(via) > maxMetadataHops {
-			return http.ErrUseLastResponse
-		}
-		return nil
-	}}
+// signInChallenge is the header of the first 401 the connection test's own sequence meets
+// (probeHTTP under a challenge sink), or an empty header when none answers 401.
+func signInChallenge(ctx context.Context, d ServerDef) http.Header {
+	var h http.Header
+	probeHTTP(withChallengeSink(ctx, &h), d)
+	if h == nil {
+		return http.Header{}
+	}
+	return h
 }
 
 func endpointUsable(raw string) bool {
@@ -497,7 +490,7 @@ func registerDCR(ctx context.Context, srv OAuthServer, req StartRequest) (client
 	}
 	hreq.Header.Set("Content-Type", "application/json")
 	hreq.Header.Set("Accept", "application/json")
-	resp, err := oauthHTTP().Do(hreq)
+	resp, err := oauthClient(ctx).Do(hreq)
 	if err != nil {
 		return clientIdentity{}, regFailed(srv, "the registration endpoint is unreachable")
 	}
@@ -563,8 +556,13 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 		}
 		return StartResult{}, oerr(http.StatusInternalServerError, OAuthErrInternal, "the secret store could not be read")
 	}
-	if d.Transport != TransportHTTP || d.URL == "" || d.Origin == OriginBuiltin || d.Auth != AuthOAuth {
+	// A catalog definition the add found no OAuth for is discovered too: a server that has taken up
+	// OAuth since stops below with the issuer it found, for the member to confirm.
+	if d.Transport != TransportHTTP || d.URL == "" || d.Origin == OriginBuiltin || (d.Auth != AuthOAuth && !catalogOpen(d)) {
 		return StartResult{}, oerr(http.StatusBadRequest, OAuthErrNotOAuthServer, "only a remote server whose authentication is OAuth can be signed in to")
+	}
+	if d.CatalogRef != nil {
+		ctx = withCatalogNet(ctx)
 	}
 	rep, ok := discoverForSignIn(ctx, d)
 	if !ok {
@@ -584,6 +582,9 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 		}
 		return StartResult{}, oerr(http.StatusUnprocessableEntity, OAuthErrDiscovery,
 			"the server's OAuth metadata could not be used: "+strings.Join(codes, ", "))
+	}
+	if catalogOpen(d) {
+		return StartResult{}, catalogIssuerCheck(d, srv.Issuer)
 	}
 	if !endpointUsable(srv.ep.authorization) || !endpointUsable(srv.ep.token) {
 		e := oerr(http.StatusUnprocessableEntity, OAuthErrEndpoints, "the authorization server's authorization or token endpoint is missing or not https")
@@ -628,6 +629,12 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 		return StartResult{}, oerr(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while the sign-in was being prepared; try again")
 	}
 	d = now
+	// A definition added from the catalog signs in at the issuer its add recorded, or not at all
+	// until the member confirms the new one. Checked before chooseClient, the first request to
+	// the authorization server, and before a pending state is stored.
+	if e := catalogIssuerCheck(d, srv.Issuer); e != nil {
+		return StartResult{}, e
+	}
 	stepUp := req.Scope
 	if g := currentGrant(serverID); g != nil {
 		if su := stepUpFor(g, d); su != "" {
@@ -700,7 +707,22 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 		return StartResult{}, oerr(http.StatusBadRequest, OAuthErrBadRequest,
 			"the scope the server advertises is not valid (too long or outside the RFC 6749 scope charset)")
 	}
-	cl, oe := chooseClient(ctx, d, srv, req)
+	var cl clientIdentity
+	var oe *OAuthError
+	var gen uint64
+	if d.CatalogRef != nil {
+		// The registration is the first request to the authorization server: checked against the
+		// definition as it is now and sent under the gate, so no confirmation or edit lands between.
+		gate := catalogGate(d.ID)
+		gate.RLock()
+		if oe = catalogStillAt(d, srv.Issuer); oe == nil {
+			gen = gate.gen
+			cl, oe = chooseClient(ctx, d, srv, req)
+		}
+		gate.RUnlock()
+	} else {
+		cl, oe = chooseClient(ctx, d, srv, req)
+	}
 	if oe != nil {
 		return StartResult{}, oe
 	}
@@ -727,13 +749,14 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 		q[k] = append([]string(nil), v...)
 	}
 	au.RawQuery = q.Encode()
-	if e := putPending(req.State, &pendingAuth{
+	if e := putPendingCurrent(req.State, &pendingAuth{
 		serverID: d.ID, serverName: d.Name, issuer: srv.Issuer, issParam: srv.IssParam,
 		registration: cl.path, clientID: cl.id, secret: cl.secret, tokenAuth: cl.tokenAuth,
 		tokenEndpoint: srv.ep.token, revocationEndpoint: revocation, resource: rep.Resource,
 		group: group, members: members, scope: scope, redirectURI: req.RedirectURI, verifier: verifier,
-		expires: oauthNow().Add(oauthStateTTL), tenantClient: copyTenantClient(d.OAuthClient),
-		ends: endCounts(d.ID, group), guardedShared: req.GrantGroup != "" && group != "",
+		expires: oauthNow().Add(oauthStateTTL), tenantClient: copyTenantClient(d.OAuthClient), catalog: d.CatalogRef != nil,
+		catalogGen: gen,
+		ends:       endCounts(d.ID, group), guardedShared: req.GrantGroup != "" && group != "",
 	}); e != nil {
 		return StartResult{}, e
 	}
@@ -741,6 +764,34 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 		AuthorizeURL: au.String(), ServerName: d.Name, Issuer: srv.Issuer,
 		Registration: cl.path, Scope: scope,
 	}, nil
+}
+
+// putPendingCurrent stores the sign-in once its catalog definition, if it is one, still records
+// the issuer it is for. Under the server's sign-in lock, the one ConfirmCatalogIssuer records
+// under, so a confirmation is either seen here or ends the stored sign-in (dropPendingFor).
+func putPendingCurrent(state string, p *pendingAuth) *OAuthError {
+	mu := lockFor(serverLockKey(p.serverID))
+	mu.Lock()
+	defer mu.Unlock()
+	d, err := Get(p.serverID)
+	if err != nil || (d.CatalogRef != nil) != p.catalog {
+		return oerr(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while the sign-in was being prepared; try again")
+	}
+	if e := catalogIssuerCheck(d, p.issuer); e != nil {
+		return e
+	}
+	if !pendingStillCovers(p) {
+		return oerr(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while the sign-in was being prepared; try again")
+	}
+	if p.catalog {
+		gate := catalogGate(p.serverID)
+		gate.RLock()
+		defer gate.RUnlock()
+		if !pendingGateCurrent(gate, p) {
+			return oerr(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while the sign-in was being prepared; try again")
+		}
+	}
+	return putPending(state, p)
 }
 
 // CompleteRequest is what the Control Plane forwards from the callback: only what the browser
@@ -770,6 +821,7 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	if !ok {
 		return CompleteResult{}, oerr(http.StatusBadRequest, OAuthErrStateUnknown, "this sign-in is unknown, expired or already used")
 	}
+	releaseGate := func() {}
 	fail := func(status int, code, msg string) (CompleteResult, error) {
 		e := oerr(status, code, msg)
 		e.Issuer, e.Registration = p.issuer, p.registration
@@ -797,6 +849,30 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	}
 	if req.Code == "" {
 		return fail(http.StatusBadRequest, OAuthErrNoCode, "the authorization response carried no code")
+	}
+	// Checked before the code is spent, and again under the lock before the grant is stored: a
+	// definition re-pointed, deleted or confirmed at another issuer while the browser was away
+	// gets no token at all. For a catalog definition the check and the exchange run under its gate,
+	// released before the sign-in lock is taken below.
+	if p.catalog {
+		ctx = withCatalogNet(ctx)
+		gate := catalogGate(p.serverID)
+		gate.RLock()
+		gateHeld := true
+		defer func() {
+			if gateHeld {
+				gate.RUnlock()
+			}
+		}()
+		releaseGate = func() {
+			if gateHeld {
+				gateHeld = false
+				gate.RUnlock()
+			}
+		}
+	}
+	if !pendingStillCovers(p) || (p.catalog && !pendingGateCurrent(catalogGate(p.serverID), p)) {
+		return fail(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while this sign-in was open; sign in again")
 	}
 	// The peers are asked for only while they are still what the sign-in was for: one the tenant
 	// moved or took out of the group while the browser was away is left out, so it neither gets
@@ -845,6 +921,8 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 		group, members, resources = "", members[:1], []string{p.resource}
 		tok, terr = exchange(resources)
 	}
+	releaseGate()
+	completeAfterExchange()
 	if terr != nil {
 		if terr.code == "invalid_target" && len(resources) > 1 {
 			markNoShare(p.group)
@@ -918,6 +996,20 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	}
 	unlock := lockAll(keys)
 	defer unlock()
+	// A catalog grant is stored under its gate, at the generation the sign-in was checked at: no
+	// confirmation or edit since, and none until it is written.
+	releaseStoreGate := func() {}
+	if p.catalog {
+		gate := catalogGate(p.serverID)
+		gate.RLock()
+		if !pendingGateCurrent(gate, p) || !pendingStillCovers(p) {
+			gate.RUnlock()
+			mu.Unlock()
+			revokeUnstored(ctx, g)
+			return fail(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while this sign-in was open; sign in again")
+		}
+		releaseStoreGate = gate.RUnlock
+	}
 	if next := successorOf(&g); next != "" {
 		// The AS answered with a refresh token a renewal had already rotated while this exchange
 		// was out: that one is spent, the newest successor is the live one.
@@ -933,6 +1025,7 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 		s.MCPOAuth = append(kept, g)
 		return nil
 	})
+	releaseStoreGate()
 	if err == nil {
 		// An abandoned attempt on another registration path (a CIMD sign-in that never came back,
 		// then a DCR retry) would otherwise outlive the grant and show as a stale pending marker
@@ -1057,7 +1150,7 @@ func postToken(ctx context.Context, serverID, issuer, endpoint string, form url.
 		// survives an AS that decodes them.
 		req.SetBasicAuth(url.QueryEscape(clientID), url.QueryEscape(secret))
 	}
-	resp, err := oauthHTTP().Do(req)
+	resp, err := oauthClient(ctx).Do(req)
 	if err != nil {
 		return tokenResponse{}, &tokenError{code: "unreachable"}
 	}

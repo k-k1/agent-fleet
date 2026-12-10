@@ -421,6 +421,37 @@ type MCPServer struct {
 	// per-user container isolation cannot prevent. Never set on a user-scope row —
 	// there is nobody else to supply the value.
 	UserSecret bool `json:"userSecret,omitempty"`
+
+	// CatalogRef is where a member's definition came from when it was added from the MCP
+	// catalog (ADR 0150), and what the add recorded about its sign-in. Only the catalog add
+	// sets it; a definition created or edited through the URL form never carries one, and a
+	// URL change drops it. User rows only.
+	CatalogRef *MCPCatalogRef `json:"catalogRef,omitempty"`
+}
+
+// MCPCatalogRef ties a definition to the catalog entry it was added from: the registry, the
+// server's name and version, and the remote at RemoteIndex of server.remotes[], whose URL was
+// URL when it was added.
+type MCPCatalogRef struct {
+	Registry    string `json:"registry"`
+	Name        string `json:"name"`
+	Version     string `json:"version"`
+	RemoteIndex int    `json:"remoteIndex"`
+	URL         string `json:"url"`
+	// Issuer is the authorization server the add's connection test selected, in full; NoOAuth
+	// is set instead when the test settled that the server has no OAuth. A sign-in whose
+	// discovery selects another issuer, or any issuer after NoOAuth, stops until the member
+	// confirms the new one (ADR 0150 decision 5).
+	Issuer  string `json:"issuer,omitempty"`
+	NoOAuth bool   `json:"noOAuth,omitempty"`
+	// VerdictAt is the mcporigin publication the add judged by (RFC 3339; empty when none
+	// judged it). AddedAt is when it was added, unix seconds.
+	VerdictAt string `json:"verdictAt,omitempty"`
+	AddedAt   int64  `json:"addedAt"`
+	// Lost is never stored: the registry sets it on a definition the catalog add created whose
+	// reference an older Agent dropped when it rewrote the store (mcpreg's catalog-ids record).
+	// Such a definition is neither signed in to nor handed to a session.
+	Lost bool `json:"lost,omitempty"`
 }
 
 // MCPTenantClient is a tenant's pre-registered OAuth client for one authorization server.

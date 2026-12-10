@@ -288,6 +288,14 @@ func refreshGrantOnce(ctx context.Context, serverID, rejected string) (token, re
 	mu := lockFor(key)
 	mu.Lock()
 	defer mu.Unlock()
+	if d.CatalogRef != nil {
+		// The grant is read again and renewed under the definition's gate: a confirmation that
+		// moves its issuer cannot land between that read and the renewal's request.
+		ctx = withCatalogNet(ctx)
+		gate := catalogGate(serverID)
+		gate.RLock()
+		defer gate.RUnlock()
+	}
 
 	epoch = refusalEpochNow()
 	if data, reg, d, lerr = grantLoad(serverID); lerr != nil {
@@ -909,6 +917,9 @@ func DisconnectOAuth(ctx context.Context, serverID string) (DisconnectResult, er
 // grant_group_changed and removes nothing. Empty wantGroup: no check.
 func DisconnectOAuthIn(ctx context.Context, serverID, wantGroup string) (res DisconnectResult, err error) {
 	data, reg, d, lerr := grantLoad(serverID)
+	if d.CatalogRef != nil {
+		ctx = withCatalogNet(ctx) // the revocation goes to an endpoint a catalog entry led to
+	}
 	if lerr != nil {
 		return DisconnectResult{ServerID: serverID}, lerr
 	}
@@ -1226,7 +1237,7 @@ func revokeTokenVia(ctx context.Context, g secrets.MCPOAuthGrant, via, token, hi
 	if g.TokenAuth == "basic" {
 		req.SetBasicAuth(url.QueryEscape(g.ClientID), url.QueryEscape(g.ClientSecret)) // form-encoded, RFC 6749 §2.3.1
 	}
-	resp, err := oauthHTTP().Do(req)
+	resp, err := oauthClient(ctx).Do(req)
 	if err != nil {
 		return false
 	}
@@ -1234,18 +1245,26 @@ func revokeTokenVia(ctx context.Context, g secrets.MCPOAuthGrant, via, token, hi
 	return resp.StatusCode == http.StatusOK
 }
 
-// saveDefs writes the definitions of a snapshot loaded earlier through updateGrantSecrets, so that
-// the purge of a deleted server's sign-ins, the refusal records still waiting to be written and
-// their reclaim all happen in the same transaction as the definition change.
-func saveDefs(snap *secrets.Data, purge string) error {
+// editDefs changes the definitions inside one store transaction: fn reads and edits the store as
+// it is now, under its lock, so an edit can never write back a list read before another edit and
+// undo it (an issuer confirmation, a URL change). The purge of a deleted server's sign-ins, the
+// refusal records still waiting to be written and their reclaim happen in the same transaction.
+// fn must not call anything that takes the store's lock itself (Get, Load, secrets.Load).
+func editDefs(purge string, fn func(s *secrets.Data) error) error {
 	return updateGrantSecrets(func(cur *secrets.Data) error {
-		cur.MCP, cur.MCPSecrets = snap.MCP, snap.MCPSecrets
+		if err := fn(cur); err != nil {
+			return err
+		}
 		if purge != "" {
 			purgeOAuthLocked(cur, purge) // a deleted server must not leave its tokens behind
 		}
 		return nil
 	})
 }
+
+// errNotStored: the id names no user row of the store (the caller then tells read-only from
+// unknown, outside the transaction).
+var errNotStored = errors.New("not a stored user definition")
 
 // purgeOAuthLocked deletes every grant and pre-registered client of a server that is being deleted,
 // locally only. The caller revokes first when it wants to.
