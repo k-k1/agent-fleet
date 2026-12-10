@@ -25,6 +25,7 @@ var mutatingRelayAuditExempt = routeReasons(
 		"POST /api/chat/conversations/{id}/title/suggest",
 		"POST /api/connections/discord/guilds",
 		"POST /api/connections/discord/inspect",
+		"POST /api/connections/git-forge/probe",
 		"POST /api/connections/slack/channels",
 		"POST /api/connections/slack/inspect",
 		"POST /api/connections/lcpp/check",

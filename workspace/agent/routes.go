@@ -808,6 +808,9 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("PUT /internal-git/token", handlePutInternalGitToken)
 	mux.HandleFunc("PUT /connections/git/{host}/identity", gitx.HandleGitProviderIdentityPut)
 	mux.HandleFunc("DELETE /connections/git/{host}", handleDeleteGitConn)
+	// The certificate a GitLab or Gitea / Forgejo server presents, for the member to pin
+	// before connecting (#5793). Reads only; nothing is stored until the PUT above.
+	mux.HandleFunc("POST /connections/git-forge/probe", gitx.HandleForgeProbe)
 	// There is no /connections/git/github/oauth/{start,poll}: both providers' OAuth flows
 	// run in the Control Plane (docs/log/71), where the app can be read per tenant.
 	// GitHub's token comes back through PUT /connections/git/github.com above.

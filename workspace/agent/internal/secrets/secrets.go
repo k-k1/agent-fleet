@@ -55,6 +55,16 @@ type GitEntry struct {
 	// ReconnectNeeded is set once GitHub has refused the refresh token for good (expired,
 	// revoked, app uninstalled). Only a new connect clears it.
 	ReconnectNeeded bool `json:"reconnect_needed,omitempty"`
+
+	// A GitLab or Gitea / Forgejo connection (gitx.ForgeGitLab, gitx.ForgeGitea). Empty Kind is
+	// github.com or bitbucket.org, whose host alone says what they are. The map key stays git's
+	// `host=` (host[:port]); BaseURL adds the scheme and any sub-path the API lives under.
+	Kind    string `json:"kind,omitempty"`
+	BaseURL string `json:"base_url,omitempty"`
+	// CAPEM is the certificate the member chose to trust for this server (an uploaded private
+	// CA, or the anchor of the chain the server presented, confirmed by fingerprint). Not a
+	// secret; kept here so the file git reads can be rewritten from it.
+	CAPEM string `json:"ca_pem,omitempty"`
 }
 
 // GitIdentity is a provider's explicit commit identity (user.name / user.email),

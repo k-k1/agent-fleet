@@ -468,13 +468,22 @@ func gitProviderHost(remote string) (string, string) {
 	if i := strings.IndexAny(u, "/@"); i >= 0 && strings.ContainsRune(u[:i+1], '@') {
 		u = u[strings.IndexByte(u, '@')+1:] // strip any leftover userinfo
 	}
-	host := u
-	if i := strings.IndexAny(host, "/:"); i >= 0 {
+	hostport := u
+	if i := strings.IndexByte(hostport, '/'); i >= 0 {
+		hostport = hostport[:i]
+	}
+	hostport = strings.ToLower(strings.TrimSpace(hostport))
+	host := hostport
+	if i := strings.IndexByte(host, ':'); i >= 0 {
 		host = host[:i]
 	}
-	host = strings.ToLower(strings.TrimSpace(host))
 	if host == "" {
 		return "", ""
+	}
+	// A connected GitLab or Gitea / Forgejo recorded its kind: that, not the host name, says
+	// what it is. The lookup carries the port, which is part of the connection's key.
+	if k := forgeKindOf(strings.TrimSuffix(hostport, ":443")); k != "" {
+		return k, host
 	}
 	// The tenant's self-hosted git (docs/reference/internal-git-provider) has a
 	// deployment-specific host, so match it dynamically from the CP-injected env
