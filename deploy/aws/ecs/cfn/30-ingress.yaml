@@ -307,6 +307,11 @@ Parameters:
     Type: String
     Default: ""
     Description: AF_MCP_OAUTH_TRUSTED_HOSTS (comma list). Empty = the CP default. PARAMETERS.md.
+  McpCatalog:
+    Type: String
+    Default: "on"
+    AllowedValues: ["on", "off"]
+    Description: off = AF_MCP_CATALOG=off, no MCP catalog and no Registry/mcporigin reads. PARAMETERS.md.
   ProvidedRoutes:
     Type: String
     Default: "off"
@@ -488,6 +493,7 @@ Conditions:
   McpOn: !Equals [!Ref McpEnabled, "on"]
   McpOAuthOn: !Equals [!Ref McpOAuth, "on"]
   HasMcpTrustedHosts: !Not [!Equals [!Ref McpOAuthTrustedHosts, ""]]
+  McpCatalogOff: !Equals [!Ref McpCatalog, "off"]
   ProvidedRoutesOn: !Equals [!Ref ProvidedRoutes, "on"]
   HasModelRouteCeiling: !Not [!Equals [!Ref ModelRouteCeiling, ""]]
   HasSessionIdleTimeout: !Not [!Equals [!Ref SessionIdleTimeout, ""]]
@@ -953,6 +959,8 @@ Resources:
             - !If [McpOn, {Name: AF_MCP_ENABLED, Value: "true"}, !Ref "AWS::NoValue"]
             - !If [McpOAuthOn, {Name: AF_MCP_OAUTH, Value: "1"}, !Ref "AWS::NoValue"]
             - !If [HasMcpTrustedHosts, {Name: AF_MCP_OAUTH_TRUSTED_HOSTS, Value: !Ref McpOAuthTrustedHosts}, !Ref "AWS::NoValue"]
+            # The CP's catalog is on unless told off (ADR 0150); the parameter keeps "off" across updates.
+            - !If [McpCatalogOff, {Name: AF_MCP_CATALOG, Value: "off"}, !Ref "AWS::NoValue"]
             # ADR 0129 D2: Workspaces reach the CP over Service Connect, never the 60 s ALB; PARAMETERS.md.
             - !If [ProvidedRoutesOn, {Name: AF_PROVIDED_ROUTES, Value: "1"}, !Ref "AWS::NoValue"]
             - !If [ProvidedRoutesOn, {Name: AF_PROVIDED_ROUTE_DEADLINE, Value: 15m}, !Ref "AWS::NoValue"]

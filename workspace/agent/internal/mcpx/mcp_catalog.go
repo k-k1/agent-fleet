@@ -52,6 +52,69 @@ func fitCatalogAnswer(v any, probe *mcpreg.ProbeResult) ([]byte, error) {
 	}
 }
 
+// ProbeWithheld is the probe code a catalog add answers with in place of the server's own text
+// when the request carried header values (withholdUpstreamText).
+const ProbeWithheld = "upstream_withheld"
+
+// structuredParams are the probe params whose values the Agent itself produces (a transport name,
+// a time budget, a JSON-RPC method it sent, an HTTP status), as opposed to the server's words
+// ("message", "error").
+var structuredParams = map[string]bool{"transport": true, "timeoutMs": true, "method": true, "status": true}
+
+// withholdUpstreamText keeps the server's own words out of an answer about a test that sent header
+// values: an upstream that repeats a request in its error body, a tool name, its protocol answer or
+// its OAuth metadata would otherwise hand the member's key to the Control Plane and the Console,
+// and masking cannot catch a value it re-encodes. So only what the Agent produced stays: ok, the
+// code, the structured params, toolCount, oauthCheck and the elapsed time. A free-text param is
+// replaced by "***", the English fallback by the Agent's own sentence, and the refusal's issuer
+// (from the server's metadata) is dropped; whatever stays still has every sent value masked.
+func withholdUpstreamText(p *mcpreg.ProbeResult, issuer *string, headers map[string]string) {
+	values := make([]string, 0, len(headers))
+	for _, v := range headers {
+		if v = strings.TrimSpace(v); v != "" {
+			values = append(values, v)
+		}
+		// "Bearer <token>": a server that repeats only the token is masked too.
+		for _, f := range strings.Fields(v) {
+			if len(f) >= 8 && f != v {
+				values = append(values, f)
+			}
+		}
+	}
+	if len(values) == 0 {
+		return
+	}
+	mask := func(s string) string {
+		for _, v := range values {
+			s = strings.ReplaceAll(s, v, "***")
+		}
+		return s
+	}
+	if issuer != nil {
+		*issuer = ""
+	}
+	if p == nil {
+		return
+	}
+	p.ServerName, p.ServerVersion, p.Tools, p.SupportedVersions, p.Detail, p.Revision = "", "", nil, nil, "", ""
+	p.OAuth, p.Refusal = nil, nil
+	switch {
+	case p.Code == "" && p.Error != "":
+		// Error was the server's or the OS's own text.
+		p.Code, p.Params = ProbeWithheld, nil
+		p.Error = "the server's own message is not shown, because the request carried header values"
+	case p.Code != "":
+		p.Error = "the connection test failed (" + p.Code + "); the server's own message is not shown, because the request carried header values"
+		for k, v := range p.Params {
+			if structuredParams[k] {
+				p.Params[k] = mask(v)
+			} else {
+				p.Params[k] = "***"
+			}
+		}
+	}
+}
+
 func clip(s string, n int) string {
 	if len(s) <= n {
 		return s
@@ -105,6 +168,7 @@ func HandleServerCatalogCreate(w http.ResponseWriter, r *http.Request) {
 		if errors.As(err, &ce) {
 			var body catalogErrWire
 			body.Error.Code, body.Error.Message, body.Error.Issuer, body.Error.Probe = ce.Code, ce.Message, ce.Issuer, ce.Probe
+			withholdUpstreamText(body.Error.Probe, &body.Error.Issuer, in.Def.Headers)
 			writeCatalogAnswer(w, ce.Status, &body, body.Error.Probe)
 			return
 		}
@@ -113,6 +177,7 @@ func HandleServerCatalogCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	MaterializeAll()
 	out := catalogAddWire{Server: wireMCPServer(res.Server), Probe: res.Probe, EgressHosts: res.EgressHosts}
+	withholdUpstreamText(&out.Probe, nil, in.Def.Headers)
 	writeCatalogAnswer(w, http.StatusOK, &out, &out.Probe)
 }
 

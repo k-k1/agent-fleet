@@ -20,6 +20,7 @@ ECS デプロイメントの任意機能をスタックパラメータで有効�
 | `CustodianKmsKey` / `CustodianKmsKeyArn` | `10-data` / `30-ingress` | Control Plane が保存するシークレットを KMS キーで守る |
 | `WorkspaceDekRandom` | `30-ingress` | ホームごとに別のキーを持たせる（KMS のときだけ） |
 | `McpEnabled` / `McpOAuth` | `30-ingress` | `/mcp` を公開し、外のクライアントを OAuth でサインインさせる |
+| `McpCatalog` | `30-ingress` | MCP カタログを無効にする（`off`。デフォルトは有効）。更新のときに `update.sh --mcp-catalog off` で設定する（[MCP カタログ](../secure/mcp.ja.md#mcp-カタログ)） |
 | `ProvidedRoutes` | `30-ingress` | デプロイメントが費用を持つ Bedrock を、予算の中でメンバーに使わせる（受け入れの確認用） |
 | タイマー、GitHub サインイン、外部のエンジン | `30-ingress` | Control Plane の時間の設定、GitHub でのサインインの追加の設定、LAN や別のデプロイメントのエンジン |
 | `WafRateLimitPer5Min` / `WafIpReputation` | `30-ingress` | ALB の前に AWS WAF を置く |

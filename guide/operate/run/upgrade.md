@@ -94,7 +94,7 @@ docker compose up -d
 
 ## Upgrade ECS
 
-`deploy/aws/ecs/update.sh` does it in one run: it pushes the images to ECR, deploys the ingress stack with only `ImageTag` changed, and waits for the Control Plane service to roll over.
+`deploy/aws/ecs/update.sh` does it in one run: it pushes the images to ECR, deploys the ingress stack with only `ImageTag` changed (and `McpCatalog` when `--mcp-catalog` is given), and waits for the Control Plane service to roll over. The AWS CloudShell command passes `--mcp-catalog off` when `AF_INSTALL_MCP_CATALOG=off` is set ([Build from AWS CloudShell](../aws-ecs/install.md#build-from-aws-cloudshell)).
 
 | Component or requirement | Upgrade behavior |
 |---|---|

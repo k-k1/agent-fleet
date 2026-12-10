@@ -359,8 +359,12 @@ func TestSearchAnswer(t *testing.T) {
 		t.Errorf("query passed on = %q, want the normalized one", cat.query)
 	}
 	ans := decode[searchWire](t, w)
-	if ans.Policy != "official" || !ans.Truncated || !ans.FetchedAt.Equal(verdictAt.Add(time.Hour)) {
+	if ans.Policy != "official" || !ans.PolicyIsDefault || !ans.Truncated || !ans.FetchedAt.Equal(verdictAt.Add(time.Hour)) {
 		t.Errorf("header = %+v", ans)
+	}
+	setPolicy(t, cp, "official")
+	if ans := decode[searchWire](t, serve(cp, cat, "GET", "/api/mcp-catalog/search?q=notion", "")); ans.Policy != "official" || ans.PolicyIsDefault {
+		t.Errorf("a chosen official is not the default: %+v", ans.Policy)
 	}
 	type want struct {
 		kind       mcpcatalog.Badge
@@ -617,9 +621,13 @@ func TestFromEnv(t *testing.T) {
 		on, url string
 		want    bool
 	}{
-		{"", "", false},
+		{"", "", true},
 		{"off", "", false},
-		{"yes", "", false},
+		{" False ", "", false},
+		{"0", "", false},
+		{"no", "", false},
+		{"disabled", "", false},
+		{"yes", "", true},
 		{"1", "", true},
 		{"true", "", true},
 		{" ON ", "", true},

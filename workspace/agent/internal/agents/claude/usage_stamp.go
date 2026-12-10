@@ -55,7 +55,7 @@ func (agentImpl) UsageSource(m session.Meta) (agents.UsageSource, bool) {
 	return agents.UsageSource{
 		Stamp: sb.String(),
 		Turns: func() ([]transcript.Turn, bool) {
-			lines, _, ok := readConversation(ordered)
+			lines, _, ok := readConversation(ordered, false)
 			turns, routed := stampRouteChecked(m, CollectUsageTurns(lines))
 			return turns, ok && routed
 		},

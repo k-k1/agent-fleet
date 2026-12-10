@@ -10,6 +10,8 @@ import { ScopeList } from "./mcpScopeList.tsx";
 import { OAuthPanel, OAuthRowDiff, RefusalNote, refusalText, stepUpHidden, useOAuthFlow } from "./mcpOAuthPanel.tsx";
 import type { OAuthReturn, Refusal } from "./mcpOAuth.ts";
 import type { EgressCheck } from "./egressCheck.ts";
+import { CatalogRowNotes } from "./mcpCatalogRow.tsx";
+import type { CatalogRefStatus } from "./mcpCatalogWire.ts";
 
 export function OriginBadge({ origin }: { origin: string }) {
   const tr = useT();
@@ -30,6 +32,8 @@ export function ServerRow({
   onEnterSecrets,
   failedReturn,
   grouped,
+  catalog,
+  onChanged,
 }: {
   s: McpServer;
   probe?: ProbeResult;
@@ -45,10 +49,17 @@ export function ServerRow({
   // The server's sign-in is one shared with other rows and shown once, in the group panel above
   // them: the row keeps only how it differs.
   grouped?: boolean;
+  // The catalog's daily check of this definition, when it was added from the catalog.
+  catalog?: CatalogRefStatus;
+  // The definition changed from this row (a confirmed catalog issuer): the list is read again.
+  onChanged?: () => void;
 }) {
   const tr = useT();
   const askConfirm = useConfirm();
-  const oauth = useOAuthFlow(s, failedReturn, !!grouped);
+  const oauth = useOAuthFlow(s, failedReturn, !!grouped, onChanged);
+  // Added from the catalog without OAuth: a test that now finds OAuth starts a sign-in, which the
+  // Agent stops with catalog_issuer_changed so the member confirms the new issuer first.
+  const catalogNoOAuth = s.transport === "http" && s.auth !== "oauth" && !!s.catalogRef?.noOAuth && !grouped;
   const del = async () => {
     const ok = await askConfirm({
       title: tr("mcp.del_title"),
@@ -119,6 +130,7 @@ export function ServerRow({
           <Meta k={tr("mcp.f_headers")} v={Object.keys(s.headers || {}).join(", ")} />
         )}
       </div>
+      <CatalogRowNotes s={s} status={catalog} />
       {/* A row that is on but not "ready" would start and fail — say why rather than
           leaving the user to discover it from a broken session. */}
       {s.enabled && !s.ready && (
@@ -148,6 +160,16 @@ export function ServerRow({
         <p className="ps-note">{s.userSecret ? tr("mcp.tenant_user_secret_note") : tr("mcp.tenant_note")}</p>
       )}
       {grouped ? <OAuthRowDiff flow={oauth} enabled={s.enabled} /> : <OAuthPanel flow={oauth} />}
+      {/* Straight to the start the Agent guards: it stops with catalog_issuer_changed, and the member
+          confirms the new sign-in server before anything is recorded or opened. */}
+      {catalogNoOAuth && (
+        <div className="ps-note mcp-catalog-signin" data-testid="mcp-catalog-signin">
+          {tr("mcp.catalog_no_oauth_note")}{" "}
+          <button className="ghost mcp-btn" disabled={oauth.busy} onClick={() => void oauth.signIn()}>
+            {tr("mcp.oauth_probe_signin")}
+          </button>
+        </div>
+      )}
       {/* A row on its own shows its refusal inside its sign-in card (OAuthPanel); a member of a shared
           sign-in has no card of its own, so its refusal stays here. */}
       {oauth.active && grouped && <RefusalNote refusal={oauth.status?.lastRefusal} />}
@@ -158,7 +180,7 @@ export function ServerRow({
           latest refusal says what is missing is a permission the tenant does not distribute. */}
       <ProbeView
         probe={probe}
-        onSignIn={oauth.active && !grouped && !stepUpHidden(oauth.status) ? () => void oauth.signIn() : undefined}
+        onSignIn={(oauth.active && !grouped && !stepUpHidden(oauth.status)) || catalogNoOAuth ? () => void oauth.signIn() : undefined}
         hideSignInHint={grouped || stepUpHidden(oauth.status)}
       />
     </li>

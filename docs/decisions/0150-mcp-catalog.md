@@ -2,12 +2,13 @@
 
 English | [日本語](0150-mcp-catalog.ja.md)
 
-- Status: **proposed** (2026-12-05; revised 2026-12-08 once mcporigin was live, and 2026-12-09 to
-  show mcporigin's verdict instead of re-deriving it and to let each tenant take in the shortlist).
-  Nothing is built in af. The registry facts were read on 2026-12-05 from the MCP Registry documentation and its
+- Status: **accepted** (proposed 2026-12-05; revised 2026-12-08 once mcporigin was live, and
+  2026-12-09 to show mcporigin's verdict instead of re-deriving it and to let each tenant take in the
+  shortlist). Phase 1 is mcporigin's; phases 2 and 3 are built in af (#6090, #6092, #6104, #6105,
+  #6106, #6115; see Notes); phases 4 and 5 remain in #6081. The registry facts were read on 2026-12-05 from the MCP Registry documentation and its
   repository; the server facts were measured the same day with unauthenticated requests from a
   workspace. The figures from mcporigin are from its publication of 2026-12-08 (see Notes).
-- Follow-ups: #6081 (phases 2-5)
+- Follow-ups: #6081 (phases 4-5), #6117
 - Related: [0031](0031-mcp-registry.md) (af's own server registry and tenant distribution, which this
   catalog writes into) / [0119](0119-mcp-client-oauth.md) (OAuth for registered servers; its probe
   reports the authorization server whose host af checks) / [0146](0146-google-workspace-mcp.md) (the
@@ -462,3 +463,33 @@ are shown before a search is answered by decision 1: they are not.
   No server was signed in to.
 - **The name.** `mcporigin.dev` was free on 2026-12-05 and was registered for the project the same
   week. The repository and the site have been public since 2026-12-07.
+- **Phase 3 settled on 2026-12-10** (#6081, parts 1-5). Where the decisions above left a choice
+  open, phase 3 took these:
+  - A. The daily check (decision 1) cannot list members' definitions, which live in their workspaces
+    and are unreachable while a workspace is stopped. The Control Plane keeps a member-free status
+    table keyed by registry, name and version instead. An add records its evidence there, and the
+    Console's status request renews the member's claims on the versions of their definitions that
+    have add evidence; the check reads only claimed versions.
+  - B. Tenant definitions get no `catalog_ref` column yet: nothing in phase 3 adds a tenant definition
+    from the catalog. The column, the admin's confirmation of a changed issuer and the deleted-version
+    notice to admins come with distribution from the catalog (phase 4).
+  - C. "No OAuth" (decision 5) is a definitive probe outcome: the server answered without asking for a
+    sign-in. A protected-resource lookup that timed out is inconclusive, and the add stops.
+  - D. The hosts an add requests on the egress allowlist (decision 6) are the ones the workspace dials:
+    the remote, its protected-resource metadata, the issuer, and the token and registration
+    endpoints. The authorization endpoint is not among them; only the member's browser opens it.
+  - E. The add compares hosts with mcporigin's redacted observation (decision 5); a sign-in compares
+    the full issuer recorded at the add, exactly (a trailing `/` on the root aside).
+  - F. The Control Plane applies the policy (decision 6) once, to the badge it reads fresh at the
+    add, before the Agent tests anything. The Agent refuses an issuer on another host than the one
+    mcporigin observed on its own: there is no second policy read and no badge in its answer.
+  - G. The add and the check read mcporigin's lookup for one server name, which answers the verdicts
+    of all its remotes; the shards (about 300 KiB each) are not read.
+  - H. Confirming a changed issuer is not an add, so the tenant's policy is not applied to it: the
+    member could equally type the URL. The confirmation shows mcporigin's current verdict, Warning
+    included.
+  - The switch: `AF_MCP_CATALOG` unset or empty, `1`, `true`, `on` or `yes` is on; `0`, `false`,
+    `off` or `no` is off; any other value is off with a warning (spaces around the value and letter
+    case are ignored). A deployment upgraded without the variable has the catalog on. Remotes whose URL has variables are shown but not addable
+    from the catalog; mcporigin does not read them either. Searches have no per-member limit beyond
+    the shared concurrency bound and the five-minute cache.

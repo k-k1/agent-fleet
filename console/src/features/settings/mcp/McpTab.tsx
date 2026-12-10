@@ -29,6 +29,10 @@ import { takeReturn } from "./mcpOAuth.ts";
 import { labelByName, outcomeKind, outcomeText, signInSubject } from "./mcpOAuthSignal.ts";
 import { useInterval } from "../../../lib/useInterval.ts";
 import { useTenantStore } from "../../../core/store/tenant.ts";
+import { McpCatalog, useCatalogInfo } from "./McpCatalog.tsx";
+import { getCatalogStatus } from "./mcpCatalogApi.ts";
+import { checkedCatalogServers } from "./mcpCatalogWire.ts";
+import type { CatalogRefStatus } from "./mcpCatalogWire.ts";
 
 // McpTab — the member's own MCP server registry (docs/log/48 P1 + ADR0031). Lists the
 // EFFECTIVE registry (builtin ∪ tenant ∪ user) as one table, because that is what the
@@ -171,6 +175,39 @@ export function McpTab() {
 
   // Definite false only; see Registry.watchSources.
   const watchBlocked = reg?.watchSources === false;
+
+  // The MCP catalog (ADR 0150): offered only where the deployment has it on.
+  const catalogInfo = useCatalogInfo(running);
+  const [catalogOpen, setCatalogOpen] = useState(false);
+  // The daily check of the definitions added from the catalog, keyed by definition id. Asked on every
+  // registry read that holds any, so a reload shows a sign-in's issuer and a pending check as they
+  // are now. The Control Plane reads the member's definitions from the Agent and renews the claims
+  // on those alone, so the read that finds none left after some were shown asks once more: that is
+  // what releases the claims of the last one deleted. A member who never had one is never asked.
+  const [catalogStatus, setCatalogStatus] = useState<Record<string, CatalogRefStatus>>({});
+  const catalogOn = catalogInfo !== null && catalogInfo !== "off";
+  // hadChecked: claims may still stand. It is cleared only by a request that found none and was
+  // answered, and is the newest one, so a failed release is sent again on the next read.
+  const hadChecked = useRef(false);
+  const statusSeq = useRef(0);
+  useEffect(() => {
+    if (!catalogOn || !reg) return;
+    const some = checkedCatalogServers(reg.servers).length > 0;
+    if (!some && !hadChecked.current) return;
+    if (some) hadChecked.current = true;
+    const seq = ++statusSeq.current;
+    let live = true;
+    void getCatalogStatus()
+      .then((r) => {
+        if (!isOk(r) || !Array.isArray(r.refs)) return;
+        if (!some && seq === statusSeq.current) hadChecked.current = false;
+        if (live) setCatalogStatus(Object.fromEntries(r.refs.map((x) => [x.id, x])));
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [catalogOn, reg]);
 
   const save = async (f: Form) => {
     const res = await saveMcpServer(f.id, bodyOf(f, watchBlocked));
@@ -324,6 +361,8 @@ export function McpTab() {
         onEnterSecrets={() => setSecretFor(s)}
         failedReturn={failedReturn}
         grouped={grouped}
+        catalog={catalogStatus[s.id]}
+        onChanged={reload}
       />
     );
   const shadowed = reg.shadowed || [];
@@ -369,6 +408,19 @@ export function McpTab() {
             ),
           )}
         </ul>
+      )}
+      {catalogOn && catalogOpen && (
+        <McpCatalog
+          info={catalogInfo}
+          servers={reg.servers}
+          onAdded={reload}
+          onClose={() => setCatalogOpen(false)}
+        />
+      )}
+      {catalogOn && !catalogOpen && !form && (
+        <button className="ghost ssm-add-toggle mcp-catalog-toggle" onClick={() => setCatalogOpen(true)}>
+          <Icon name="search" /> {tr("mcp.catalog_open")}
+        </button>
       )}
       {form && form.id === "" ? (
         <div className="mcp-newform">

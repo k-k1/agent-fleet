@@ -23,6 +23,10 @@ GoogleClientId=<fill-in: the Google OAuth client ID>
 # OidcLabelJa=Microsoft でサインイン
 # OidcLabelEn=Sign in with Microsoft
 
+# The MCP catalog reads registry.modelcontextprotocol.io and mcporigin.dev over HTTPS. Where the
+# Control Plane may not reach them, turn it off (cfn/PARAMETERS.md, McpCatalog):
+# McpCatalog=off
+
 # The slot pool (optional/40-ec2-pool) also needs: WsRuntime=ecs-ec2
 # Where the three secrets live in SSM. Put them there before the build.
 SsmPrefix=/af-cp

@@ -45,6 +45,7 @@ import { EgressNote, useEgressCheck } from "./EgressNote.tsx";
 import { hostsOf } from "./egressCheck.ts";
 import type { EgressCheck } from "./egressCheck.ts";
 import type { Tenant } from "../parts/adminShared.ts";
+import { CatalogPolicyCard } from "./mcpCatalogPolicy.tsx";
 
 // --- Tenant-distributed MCP servers (docs/log/48 P4 + ADR0031) -------------------------
 //
@@ -162,6 +163,8 @@ export function McpAdminView({ tenants }: { tenants: Tenant[] }) {
         <p className="muted">{tr("admin.mcp_intro")}</p>
         {err && <p className="form-err">{err}</p>}
       </section>
+
+      {slug && <CatalogPolicyCard key={slug} slug={slug} />}
 
       <section className="admin-panel">
         <h4>{tr("admin.mcp_distributed")}</h4>

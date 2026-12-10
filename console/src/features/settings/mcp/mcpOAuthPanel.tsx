@@ -13,6 +13,11 @@ import type { SignInDone } from "./mcpOAuthSignal.ts";
 import type { OAuthRegistration, OAuthReturn, OAuthState, OAuthStatus, Refusal } from "./mcpOAuth.ts";
 import { clearSameTab, markSameTab, onSignInDone, outcomeKind, outcomeText, signInSubject } from "./mcpOAuthSignal.ts";
 import { ScopeList } from "./mcpScopeList.tsx";
+import { confirmCatalogIssuer, getCatalogVerdict } from "./mcpCatalogApi.ts";
+import { BadgeView } from "./mcpCatalogBadge.tsx";
+import { issuerHostOf, verdictIsFor } from "./mcpCatalogWire.ts";
+import { isOk } from "../api.ts";
+import type { ErrorReply } from "../api.ts";
 
 // openSignInTab opens the tab the authorization server will be shown in. It has to run in the
 // click's own task: the authorization URL only exists after an async start call, and a window
@@ -47,7 +52,9 @@ const isGroupChanged = (e: ApiError | string | undefined) => typeof e === "objec
 // server still reports the grant group the member saw, because a tenant fetch or a switch can move
 // the server to another group between the click and the call, and a Disconnect or a Sign in aimed
 // at the group on screen must not land on the one the Agent now selects.
-export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, guardGroup = false) {
+// onDefChanged: the definition itself changed here (a confirmed catalog issuer), so the list it came
+// from has to be read again.
+export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, guardGroup = false, onDefChanged?: () => void) {
   const tr = useT();
   const toast = useToast();
   const askConfirm = useConfirm();
@@ -276,6 +283,69 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
             }
             return;
           }
+          if (r.error.code === "catalog_issuer_changed" && r.error.issuer && s.catalogRef) {
+            // Nothing was registered or redirected (ADR 0150 decision 5): the member sees the new
+            // issuer with mcporigin's verdict read now, and only a confirmation records it. The policy
+            // is not applied here (confirming is not an add), so a Warning is shown, not refused.
+            const issuer = r.error.issuer;
+            const ref = s.catalogRef;
+            const v = await getCatalogVerdict(ref.name, ref.version, ref.remoteIndex).catch(
+              (e: unknown): ErrorReply => ({ error: { message: e instanceof Error ? e.message : String(e) } }),
+            );
+            if (!alive.current) return;
+            // A verdict is shown only for the remote the definition was added from; what mcporigin
+            // observed is stated against the new issuer, never in place of it.
+            const read = isOk(v);
+            const same = read && verdictIsFor(v, ref);
+            const host = issuerHostOf(issuer);
+            const observed = same ? (v.issuerHost ?? "").toLowerCase() : "";
+            const again = await askConfirm({
+              title: tr("mcp.catalog_issuer_title"),
+              body: (
+                <div className="mcp-catalog-issuer">
+                  <p>{tr("mcp.catalog_issuer_body", { name: s.label || s.name, issuer })}</p>
+                  {ref.noOAuth && <p className="muted">{tr("mcp.catalog_issuer_was_none")}</p>}
+                  <p className="muted">{tr("mcp.catalog_issuer_verdict")}</p>
+                  {!read ? (
+                    <p className="ps-note ps-note-warn" data-issuer-note="unread">
+                      {tr("mcp.catalog_issuer_verdict_failed", { msg: errText(v?.error) })}
+                    </p>
+                  ) : !same ? (
+                    <p className="ps-note ps-note-warn" data-issuer-note="other-target">
+                      {tr("mcp.catalog_issuer_other_target")}
+                    </p>
+                  ) : (
+                    <>
+                      <BadgeView remote={v} issuerLine={false} />
+                      <p className={observed === host ? "muted" : "ps-note ps-note-warn"} data-issuer-note={observed === host ? "same" : observed ? "other" : "none"}>
+                        {observed === host
+                          ? tr("mcp.catalog_issuer_observed_same", { host })
+                          : observed
+                            ? tr("mcp.catalog_issuer_observed_other", { observed, host })
+                            : tr("mcp.catalog_issuer_observed_none")}
+                      </p>
+                    </>
+                  )}
+                </div>
+              ),
+              confirmLabel: tr("mcp.catalog_issuer_confirm"),
+              danger: !same || v.badge.kind === "warning" || observed !== host,
+            });
+            if (!again || !alive.current) return;
+            const rec = await confirmCatalogIssuer(s.id, issuer);
+            if (!alive.current) return;
+            if (!isOk(rec)) {
+              toast(tr("mcp.catalog_issuer_failed", { msg: errText(rec?.error) }), { kind: "warn" });
+              return;
+            }
+            // The retry opens its tab after the confirmation, outside the first click: where the
+            // browser no longer allows a new tab there, signIn continues in this tab.
+            // The definition is OAuth now (a "no OAuth" one included): the list reads it again.
+            onDefChanged?.();
+            inFlight.current = false;
+            await signIn(opts, undefined);
+            return;
+          }
           if (r.error.code === "client_id_needed" && r.error.issuer) {
             // A shared sign-in uses the tenant's client; the member's own client id belongs to one
             // server's own sign-in and is asked for on that server's panel only.
@@ -314,7 +384,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
         setBusy(false);
       }
     },
-    [s.id, s.label, s.name, status, toast, tr, askConfirm, guardGroup, boardLoad, shownGroup, markPending, refresh],
+    [s.id, s.label, s.name, s.catalogRef, status, toast, tr, askConfirm, guardGroup, boardLoad, shownGroup, markPending, refresh, onDefChanged],
   );
 
   const submitClient = useCallback(

@@ -12,7 +12,9 @@ Environment and fails when
   - the values differ from the ones the CP accepts: exactly "true" for AF_MCP_ENABLED and
     exactly "1" for AF_MCP_OAUTH (control-plane/routes.go, mcp_oauth.go);
   - McpOAuth=on without McpEnabled=on is accepted by the Rules;
-  - the trusted-hosts list does not arrive verbatim.
+  - the trusted-hosts list does not arrive verbatim;
+  - McpCatalog (ADR 0150) is not on by default emitting nothing, or off does not reach the CP as
+    AF_MCP_CATALOG=off, a value its switch reads as off; or update.sh cannot set it.
 
 Positive controls at the end run the same checks against broken copies of the template.
 
@@ -61,6 +63,17 @@ def check(tpl):
                     if got != got_want:
                         fails.append("%s=%r for McpEnabled=%s McpOAuth=%s hosts=%r, want %r"
                                      % (var, got, en, oa, hosts, got_want))
+    p = P.get("McpCatalog") or {}
+    if p.get("Default") != "on" or p.get("AllowedValues") != ["on", "off"]:
+        fails.append("McpCatalog must default to 'on' with AllowedValues ['on', 'off']: %r" % p)
+    if "AF_MCP_CATALOG" in base:
+        fails.append("AF_MCP_CATALOG is in the CP environment with McpCatalog at its default")
+    for v, want in (("on", None), ("off", "off")):
+        ev = dek.Ev(tpl, {"McpCatalog": v})
+        env = ev.cp_env_names()
+        got = ev.val(env["AF_MCP_CATALOG"]) if "AF_MCP_CATALOG" in env else None
+        if got != want:
+            fails.append("AF_MCP_CATALOG=%r for McpCatalog=%s, want %r" % (got, v, want))
     # Pass-throughs from the settings audit: empty by default (the CP reads empty as unset).
     for name, var in (("SessionTtl", "AF_SESSION_TTL"), ("CookiePurposeKeys", "AF_COOKIE_PURPOSE_KEYS"), ("GithubAllowedEmails", "AF_GITHUB_ALLOWED_EMAILS"),
                       ("KmsDataKeyCacheTtl", "AF_KMS_DATA_KEY_CACHE_TTL")):
@@ -75,9 +88,14 @@ def check(tpl):
 def check_go():
     fails = []
     for f, needle in (("routes.go", 'envx.Or("AF_MCP_ENABLED", "") == "true"'),
-                      ("mcp_oauth.go", 'envx.Or("AF_MCP_OAUTH", "") == "1"')):
+                      ("mcp_oauth.go", 'envx.Or("AF_MCP_OAUTH", "") == "1"'),
+                      ("internal/mcpcatalogsrv/catalog.go", 'case "0", "false", "off", "no":')):
         if needle not in open(os.path.join(ROOT, "control-plane", f)).read():
             fails.append("control-plane/%s no longer contains %s" % (f, needle))
+    upd = open(os.path.join(ROOT, "deploy", "aws", "ecs", "update.sh")).read()
+    for needle in ('--mcp-catalog)', 'CATALOG_OVR=("McpCatalog=$MCP_CATALOG")', '${CATALOG_OVR[@]+"${CATALOG_OVR[@]}"}'):
+        if needle not in upd:
+            fails.append("deploy/aws/ecs/update.sh no longer contains %s" % needle)
     return fails
 
 
@@ -115,6 +133,11 @@ def main():
             if isinstance(e, dict) and e.get("Name") == "AF_SESSION_TTL"],
         "rule removed": lambda t: t.pop("Rules"),
         "default on": lambda t: t["Parameters"]["McpEnabled"].__setitem__("Default", "on"),
+        "catalog default off": lambda t: t["Parameters"]["McpCatalog"].__setitem__("Default", "off"),
+        "catalog off unwired": lambda t: [
+            e.__setitem__("!If", [e["!If"][0], {"Name": "AF_MCP_CATALOG", "Value": "0ff"}, e["!If"][2]]) for e in cp_env(t)
+            if isinstance(e, dict) and "!If" in e and e["!If"][0] == "McpCatalogOff"],
+        "catalog always off": lambda t: t["Conditions"].__setitem__("McpCatalogOff", {"!Equals": ["a", "a"]}),
     }
     for name, m in controls.items():
         t = copy.deepcopy(tpl)

@@ -265,8 +265,9 @@ func TestVerdictRereadsFresh(t *testing.T) {
 	cp := newFakeCP(t)
 	cat := fresh(server("notion.com/mcp", mcpcatalog.StatusActive, official(), "https://mcp.notion.com/mcp"))
 	w := serve(cp, cat, http.MethodGet, "/api/mcp-catalog/verdict?name=notion.com/mcp&version=1.0.0&index=0", "")
-	rw := decode[remoteWire](t, w)
-	if w.Code != http.StatusOK || rw.Badge.Kind != "official" || rw.IssuerHost != "mcp.notion.com" || !rw.Addable || cat.calls.Load() != 0 {
+	rw := decode[verdictWire](t, w)
+	if w.Code != http.StatusOK || rw.Badge.Kind != "official" || rw.IssuerHost != "mcp.notion.com" || !rw.Addable || cat.calls.Load() != 0 ||
+		rw.Registry != mcpcatalog.DefaultRegistryURL || rw.URL != "https://mcp.notion.com/mcp" {
 		t.Errorf("= %d %+v (search calls %d)", w.Code, rw, cat.calls.Load())
 	}
 	cat.originErr = errors.New("down")

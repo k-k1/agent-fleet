@@ -61,6 +61,7 @@ VERSION=<v> ./update.sh --profile <p> --region <r> --dry-run
 | `--dry-run` | Print the plan and change nothing |
 | `--force` | Redeploy the Control Plane's service even when nothing changed |
 | `--pool-stack <stack>` | On `ecs-ec2`, name the slot pool stack |
+| `--mcp-catalog on\|off` | Set the `30-ingress` parameter `McpCatalog` in the same deploy as the new tag, so `off` takes effect with the new version; later updates keep it. Without it the stack keeps its value, and the catalog is on ([The MCP catalog](../secure/mcp.md#the-mcp-catalog)) |
 
 ### What `update.sh` does
 
@@ -115,7 +116,7 @@ Use the following steps to deploy the tag manually.
    VERSION=<v> ./release-ecr.sh --profile <p> --region <r>
    ```
 
-3. Redeploy `30-ingress` with only the tag overridden. Every other parameter keeps its previous value.
+3. Redeploy `30-ingress` with only the tag overridden (add `McpCatalog=off` to keep the MCP catalog off). Every other parameter keeps its previous value.
 
    ```bash
    CFN_BUCKET=$(aws cloudformation describe-stacks --stack-name <platform stack> --query "Stacks[0].Outputs[?OutputKey=='CfnTemplatesBucket'].OutputValue" --output text --profile <p> --region <r>)

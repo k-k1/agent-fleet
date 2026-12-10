@@ -468,7 +468,11 @@ func SessionPaneID(tn string) string {
 // send-keys/list-panes take ("can't find pane: =name") — that silently returned empty and
 // broke all pane scraping — so we resolve the pane id via SessionPaneID first.
 func CapturePane(tn string) string {
-	pane := SessionPaneID(tn)
+	return CapturePaneID(SessionPaneID(tn))
+}
+
+// CapturePaneID captures a resolved pane so callers that send keys can use the same target.
+func CapturePaneID(pane string) string {
 	if pane == "" {
 		return ""
 	}

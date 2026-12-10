@@ -442,6 +442,10 @@ func storedIssuer(server json.RawMessage) string {
 // verdictWire is the verdict re-read's answer: the remote as the search shows it, with the
 // version's Registry status and its message.
 type verdictWire struct {
+	// Registry is the registry the verdict was read from: the Console shows the verdict for a
+	// definition only when it is the registry, and the remote's URL the one, the definition was
+	// added from, since the same name, version and index elsewhere is another server.
+	Registry      string `json:"registry"`
 	Status        string `json:"status"`
 	StatusMessage string `json:"statusMessage,omitempty"`
 	remoteWire
@@ -499,7 +503,7 @@ func (a api) verdict(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	out := verdictWire{Status: string(s.Status), StatusMessage: s.StatusMessage, remoteWire: remoteAnswer(p, sv, rem)}
+	out := verdictWire{Registry: a.cat.Registry(), Status: string(s.Status), StatusMessage: s.StatusMessage, remoteWire: remoteAnswer(p, sv, rem)}
 	if s.Status == mcpcatalog.StatusDeleted {
 		out.Badge = badgeWire{Kind: string(mcpcatalog.BadgeWarning)}
 	}

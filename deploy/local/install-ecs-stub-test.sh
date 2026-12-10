@@ -302,6 +302,7 @@ case "$args" in
       *"'ImageTag'"*) [ -z "${STUB_PARAM_ERROR:-}" ] || { echo "$STUB_PARAM_ERROR" >&2; exit 254; }; cat "$STUB_STATE/stack" ;;
       *"'Fqdn'"*) echo "${STUB_FQDN:-af.example.test}" ;;
       *"'Ec2SlotLaunchTemplate'"*) echo "${STUB_LT:-}" ;;
+      *"'McpCatalog'"*) echo "${STUB_MCP_CATALOG:-on}" ;;
     esac ;;
   # STUB_EXPORTS: the export names that match the query (a stack of this account made the value).
   *"cloudformation list-exports"*) echo "${STUB_EXPORTS:-}" ;;
@@ -455,12 +456,24 @@ grep -qx 'AllowedEmails=a@example.test,b@example.test' "$PDIR/params/30-ingress"
 grep -qx 'AllowedDomains=corp.example.test' "$PDIR/params/30-ingress" || fail "AllowedDomains"
 grep -qx 'Persistence=retain' "$PDIR/params/10-data" || fail "Persistence did not default to retain"
 [ ! -e "$PDIR/params/40-ec2-pool" ] || fail "a pool without AF_INSTALL_POOL=1"
+! grep -q '^McpCatalog=' "$PDIR/params/30-ingress" || fail "McpCatalog written without AF_INSTALL_MCP_CATALOG"
 [ ! -e "$PDIR/README.md" ] || fail "README.md copied into the parameter directory"
 cp "$PDIR/params/30-ingress" "$W/30-ingress.saved"
 mk_before="$(cat "$STATE/ssm_af-cp_master-key")"
 
 echo "== 3: AF_INSTALL_YES=1 builds; the directory and the SSM values are kept =="
-run build AF_INSTALL_YES=1 AF_INSTALL_STACK_PREFIX=afb || { cat "$W/out.build"; fail "the build run failed"; }
+# A catalog answer that differs from the saved directory, or from a parameter directory, stops
+# before the build and names the file; the same value goes on.
+for how in saved params; do
+  extra=(); [ "$how" = saved ] || extra=(AF_INSTALL_PARAMS_DIR="$PDIR")
+  rc=0; run catdiff-$how AF_INSTALL_YES=1 AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_MCP_CATALOG=off "${extra[@]}" || rc=$?
+  [ "$rc" = 1 ] || fail "a catalog answer unlike the $how directory did not stop the build ($rc)"
+  hasnt "standup.sh"
+  grep -qF "$PDIR/params/30-ingress has McpCatalog=on (no line means on). Set McpCatalog=off" "$W/out.catdiff-$how" \
+    || fail "the $how directory's file was not named"
+done
+cmp -s "$PDIR/params/30-ingress" "$W/30-ingress.saved" || fail "the refused run changed the answers"
+run build AF_INSTALL_YES=1 AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_MCP_CATALOG=on || { cat "$W/out.build"; fail "the build run failed"; }
 has "standup.sh VERSION= stdin=redirected --profile agent-fleet-cloudshell --region ap-northeast-3 --stack afb-ingress --params-dir $PDIR --image-tag $VER --yes"
 has "capture-env.sh VERSION= stdin=redirected --profile agent-fleet-cloudshell --region ap-northeast-3 --stack afb-ingress"
 hasnt "ssm put-parameter"
@@ -645,6 +658,7 @@ echo "== 4: a pool, and an OIDC provider =="
 run pool AF_INSTALL_STACK_PREFIX=afp AF_INSTALL_FQDN=af2.other.test AF_INSTALL_ADMIN=a@example.test \
   AF_INSTALL_IDP=oidc AF_INSTALL_OIDC_ID=ENTRA AF_INSTALL_OIDC_ISSUER=https://login.example.test/t/v2.0 \
   AF_INSTALL_OIDC_CLIENT_ID=cid AF_INSTALL_OIDC_CLIENT_SECRET=osecret AF_INSTALL_POOL=1 AF_INSTALL_PERSISTENCE=delete \
+  AF_INSTALL_MCP_CATALOG=off \
   || { cat "$W/out.pool"; fail "the pool run failed"; }
 P2="$W/home/agent-fleet-ecs/$ACCT-ap-northeast-3-afp-ingress"
 [ -r "$P2/params/40-ec2-pool" ] || fail "no params/40-ec2-pool with AF_INSTALL_POOL=1"
@@ -655,6 +669,7 @@ grep -qx 'OidcProviderId=ENTRA' "$P2/params/30-ingress" || fail "OidcProviderId"
 ! grep -q '^GoogleClientId=' "$P2/params/30-ingress" || fail "GoogleClientId left in an OIDC build"
 grep -qx 'AllowedEmails=a@example.test' "$P2/params/30-ingress" || fail "ALLOWED did not default to ADMIN"
 grep -qx 'Persistence=delete' "$P2/params/10-data" || fail "Persistence=delete"
+grep -qx 'McpCatalog=off' "$P2/params/30-ingress" || fail "AF_INSTALL_MCP_CATALOG=off did not reach params/30-ingress"
 [ -e "$STATE/ssm_af-cp_oidc-client-secret" ] || fail "the OIDC secret was not stored"
 ! grep -rn '^[^#]*<fill-in' "$P2" || fail "an OIDC directory still has a <fill-in>"
 
@@ -687,6 +702,15 @@ run same AF_INSTALL_STACK_PREFIX=afb || { cat "$W/out.same"; fail "the same-vers
 hasnt "standup.sh"; hasnt "update.sh"
 hasnt "capture-env.sh"   # recorded by the build already
 grep -q "already runs $VER" "$W/out.same" || fail "the same version was not reported"
+# The catalog answer reaches update.sh only with an upgrade: on a running version with another
+# value the run fails and prints the update.sh command; with the same value it is quiet.
+rc=0; run same-cat AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_MCP_CATALOG=off || rc=$?
+[ "$rc" = 1 ] || fail "a catalog answer the running version does not have was taken silently ($rc)"
+hasnt "update.sh VERSION"
+grep -qF "update.sh --profile agent-fleet-cloudshell --region ap-northeast-3 --stack afb-ingress --mcp-catalog off" "$W/out.same-cat" \
+  || fail "the command that switches a running version was not printed"
+grep -qF "VERSION=$VER AWS_CONFIG_FILE=" "$W/out.same-cat" || fail "the printed command lacks the version or this run's config"
+run same-cat-ok AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_MCP_CATALOG=off STUB_MCP_CATALOG=off || fail "the same catalog value failed the same-version run"
 # A build cut off after the ingress stack was created has no record yet: the re-run makes one.
 rm -rf "$REC"
 run same2 AF_INSTALL_STACK_PREFIX=afb || { cat "$W/out.same2"; fail "the same-version run without a record failed"; }
@@ -711,6 +735,7 @@ run upg AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_YES=1 || { cat "$W/out.upg"; fail
 has "crane copy ghcr.io/k-k1/agent-fleet/control-plane@$GHCR_DIGEST $ACCT.dkr.ecr.ap-northeast-3.amazonaws.com/af-control-plane:$VER"
 has "crane copy ghcr.io/k-k1/agent-fleet/workspace@$GHCR_DIGEST $ACCT.dkr.ecr.ap-northeast-3.amazonaws.com/af-workspace:$VER"
 has "update.sh VERSION=$VER stdin=redirected --profile agent-fleet-cloudshell --region ap-northeast-3 --stack afb-ingress"
+hasnt "--mcp-catalog"
 grep -qx "AF_IMAGE_TAG=$VER" "$REC/env" || fail "the record does not name the new tag after the upgrade"
 # The ECR token must not outlive the run: not in ~/.docker, and the private directory is gone.
 has "login-config-dir="
@@ -720,6 +745,23 @@ ldir="$(sed -n 's/^login-config-dir=//p' "$LOG" | head -1)"
 hasnt "standup.sh"
 [ "$(grep -n "crane copy" "$LOG" | head -1 | cut -d: -f1)" -lt "$(grep -n "update.sh" "$LOG" | cut -d: -f1)" ] \
   || fail "update.sh ran before the images were in ECR"
+
+echo "== 6a: AF_INSTALL_MCP_CATALOG reaches update.sh on an upgrade, and a bad value stops first =="
+echo 9.9.8 > "$STATE/stack"; rm -f "$STATE"/ecr_*
+rc=0; run upg-badcat AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_YES=1 AF_INSTALL_MCP_CATALOG=maybe || rc=$?
+[ "$rc" = 2 ] || fail "AF_INSTALL_MCP_CATALOG=maybe did not exit 2 ($rc)"
+hasnt "update.sh"; hasnt "crane copy"
+# Through an answers file, as CloudShell users keep them: the key has to be a known answer.
+printf 'AF_INSTALL_MCP_CATALOG=off\n' > "$W/answers-cat"
+run upg-cat AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_YES=1 AF_INSTALL_ANSWERS="$W/answers-cat" || { cat "$W/out.upg-cat"; fail "the upgrade with the catalog off failed"; }
+has "update.sh VERSION=$VER stdin=redirected --profile agent-fleet-cloudshell --region ap-northeast-3 --stack afb-ingress --mcp-catalog off"
+# At a terminal the setting alone keeps the run interactive: it still asks before upgrading.
+echo 9.9.8 > "$STATE/stack"; rm -f "$STATE"/ecr_*
+# target, region, prefix, upgrade?
+printf '%s\n' "" "" afb y > "$W/tty-upg"
+run upg-tty AF_TTY="$W/tty-upg" AF_INSTALL_MCP_CATALOG=off || { cat "$W/out.upg-tty"; fail "the interactive upgrade with the catalog off failed"; }
+grep -q "now?" "$W/tty-upg" || grep -q "now?" "$W/out.upg-tty" || fail "the upgrade was not confirmed on the terminal"
+has "update.sh VERSION=$VER stdin=redirected --profile agent-fleet-cloudshell --region ap-northeast-3 --stack afb-ingress --mcp-catalog off"
 
 echo "== 6b: an upgrade that stopped part way is finished by the next run, though ImageTag moved =="
 echo 9.9.8 > "$STATE/stack"; rm -f "$STATE"/ecr_*
