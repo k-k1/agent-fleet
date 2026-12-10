@@ -193,7 +193,9 @@ load_answers_file() {
 }
 any_answer_given() {
   local k
-  for k in $INSTALL_KEYS; do [ -z "$(ans "$k")" ] || return 0; done
+  # MCP_CATALOG is a setting that rides along with any run, not an answer to the questions: alone,
+  # it must not turn a run at a terminal into an unattended one (which then needs AF_INSTALL_YES).
+  for k in $INSTALL_KEYS; do [ "$k" = MCP_CATALOG ] || [ -z "$(ans "$k")" ] || return 0; done
   return 1
 }
 
@@ -1475,6 +1477,14 @@ case "$status" in
     ! ver_gt "$cur" "$VER" || die "$STACK runs $cur, which is newer than $VER; going back means restoring a backup (guide/operate/run/upgrade.md)"
     if [ "$cur" = "$VER" ] && [ "$pending" != "$VER" ]; then
       say "==> $STACK already runs $VER"
+      # The answer reaches update.sh only with an upgrade. A running version that has another value
+      # is switched by update.sh itself; never report success with the asked value not applied.
+      if [ -n "$(ans MCP_CATALOG)" ]; then
+        have_cat="$("${AWS[@]}" cloudformation describe-stacks --stack-name "$STACK" --query "Stacks[0].Parameters[?ParameterKey=='McpCatalog'].ParameterValue" --output text 2>&1)" \
+          || die "cannot read McpCatalog of stack $STACK: $have_cat"
+        case "$have_cat" in ""|None) have_cat=on ;; esac
+        [ "$have_cat" = "$(ans MCP_CATALOG)" ] || die "$STACK runs $VER with McpCatalog=$have_cat; AF_INSTALL_MCP_CATALOG is applied only by an upgrade. To switch it now, run: $(printf 'VERSION=%q ' "$VER")${AWS_SHOWN%%aws --profile*}$(printf '%q --profile %q --region %q --stack %q --mcp-catalog %q' "$ECS/update.sh" "$PROFILE" "$REGION" "$STACK" "$(ans MCP_CATALOG)")"
+      fi
       # A first build cut off after the ingress stack was created, or an upgrade whose capture
       # failed, has no current record yet.
       capture missing
@@ -1636,6 +1646,13 @@ if [ "$FRESH" = 0 ]; then
     fi
     [ "$v" = "$saved" ] || die "AF_INSTALL_$k is $v, but $PDIR has ${saved:-none}. Delete $PDIR to answer again, or give the saved value"
   done
+  # The build takes McpCatalog from the directory (unset there is the template's on), so an answer
+  # that differs would be dropped without a word: stop, and say which file to change.
+  if [ -n "$(ans MCP_CATALOG)" ]; then
+    saved="$(pval 30-ingress McpCatalog)"; : "${saved:=on}"
+    [ "$(ans MCP_CATALOG)" = "$saved" ] \
+      || die "AF_INSTALL_MCP_CATALOG is $(ans MCP_CATALOG), but $PDIR/params/30-ingress has McpCatalog=$saved (no line means on). Set McpCatalog=$(ans MCP_CATALOG) in that file and run again"
+  fi
 fi
 pst="$(stack_status "$platform")"
 if [ -z "$pst" ] || [ "$pst" = REVIEW_IN_PROGRESS ]; then

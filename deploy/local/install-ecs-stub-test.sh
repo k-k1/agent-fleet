@@ -302,6 +302,7 @@ case "$args" in
       *"'ImageTag'"*) [ -z "${STUB_PARAM_ERROR:-}" ] || { echo "$STUB_PARAM_ERROR" >&2; exit 254; }; cat "$STUB_STATE/stack" ;;
       *"'Fqdn'"*) echo "${STUB_FQDN:-af.example.test}" ;;
       *"'Ec2SlotLaunchTemplate'"*) echo "${STUB_LT:-}" ;;
+      *"'McpCatalog'"*) echo "${STUB_MCP_CATALOG:-on}" ;;
     esac ;;
   # STUB_EXPORTS: the export names that match the query (a stack of this account made the value).
   *"cloudformation list-exports"*) echo "${STUB_EXPORTS:-}" ;;
@@ -461,7 +462,18 @@ cp "$PDIR/params/30-ingress" "$W/30-ingress.saved"
 mk_before="$(cat "$STATE/ssm_af-cp_master-key")"
 
 echo "== 3: AF_INSTALL_YES=1 builds; the directory and the SSM values are kept =="
-run build AF_INSTALL_YES=1 AF_INSTALL_STACK_PREFIX=afb || { cat "$W/out.build"; fail "the build run failed"; }
+# A catalog answer that differs from the saved directory, or from a parameter directory, stops
+# before the build and names the file; the same value goes on.
+for how in saved params; do
+  extra=(); [ "$how" = saved ] || extra=(AF_INSTALL_PARAMS_DIR="$PDIR")
+  rc=0; run catdiff-$how AF_INSTALL_YES=1 AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_MCP_CATALOG=off "${extra[@]}" || rc=$?
+  [ "$rc" = 1 ] || fail "a catalog answer unlike the $how directory did not stop the build ($rc)"
+  hasnt "standup.sh"
+  grep -qF "$PDIR/params/30-ingress has McpCatalog=on (no line means on). Set McpCatalog=off" "$W/out.catdiff-$how" \
+    || fail "the $how directory's file was not named"
+done
+cmp -s "$PDIR/params/30-ingress" "$W/30-ingress.saved" || fail "the refused run changed the answers"
+run build AF_INSTALL_YES=1 AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_MCP_CATALOG=on || { cat "$W/out.build"; fail "the build run failed"; }
 has "standup.sh VERSION= stdin=redirected --profile agent-fleet-cloudshell --region ap-northeast-3 --stack afb-ingress --params-dir $PDIR --image-tag $VER --yes"
 has "capture-env.sh VERSION= stdin=redirected --profile agent-fleet-cloudshell --region ap-northeast-3 --stack afb-ingress"
 hasnt "ssm put-parameter"
@@ -690,6 +702,15 @@ run same AF_INSTALL_STACK_PREFIX=afb || { cat "$W/out.same"; fail "the same-vers
 hasnt "standup.sh"; hasnt "update.sh"
 hasnt "capture-env.sh"   # recorded by the build already
 grep -q "already runs $VER" "$W/out.same" || fail "the same version was not reported"
+# The catalog answer reaches update.sh only with an upgrade: on a running version with another
+# value the run fails and prints the update.sh command; with the same value it is quiet.
+rc=0; run same-cat AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_MCP_CATALOG=off || rc=$?
+[ "$rc" = 1 ] || fail "a catalog answer the running version does not have was taken silently ($rc)"
+hasnt "update.sh VERSION"
+grep -qF "update.sh --profile agent-fleet-cloudshell --region ap-northeast-3 --stack afb-ingress --mcp-catalog off" "$W/out.same-cat" \
+  || fail "the command that switches a running version was not printed"
+grep -qF "VERSION=$VER AWS_CONFIG_FILE=" "$W/out.same-cat" || fail "the printed command lacks the version or this run's config"
+run same-cat-ok AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_MCP_CATALOG=off STUB_MCP_CATALOG=off || fail "the same catalog value failed the same-version run"
 # A build cut off after the ingress stack was created has no record yet: the re-run makes one.
 rm -rf "$REC"
 run same2 AF_INSTALL_STACK_PREFIX=afb || { cat "$W/out.same2"; fail "the same-version run without a record failed"; }
@@ -733,6 +754,13 @@ hasnt "update.sh"; hasnt "crane copy"
 # Through an answers file, as CloudShell users keep them: the key has to be a known answer.
 printf 'AF_INSTALL_MCP_CATALOG=off\n' > "$W/answers-cat"
 run upg-cat AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_YES=1 AF_INSTALL_ANSWERS="$W/answers-cat" || { cat "$W/out.upg-cat"; fail "the upgrade with the catalog off failed"; }
+has "update.sh VERSION=$VER stdin=redirected --profile agent-fleet-cloudshell --region ap-northeast-3 --stack afb-ingress --mcp-catalog off"
+# At a terminal the setting alone keeps the run interactive: it still asks before upgrading.
+echo 9.9.8 > "$STATE/stack"; rm -f "$STATE"/ecr_*
+# target, region, prefix, upgrade?
+printf '%s\n' "" "" afb y > "$W/tty-upg"
+run upg-tty AF_TTY="$W/tty-upg" AF_INSTALL_MCP_CATALOG=off || { cat "$W/out.upg-tty"; fail "the interactive upgrade with the catalog off failed"; }
+grep -q "now?" "$W/tty-upg" || grep -q "now?" "$W/out.upg-tty" || fail "the upgrade was not confirmed on the terminal"
 has "update.sh VERSION=$VER stdin=redirected --profile agent-fleet-cloudshell --region ap-northeast-3 --stack afb-ingress --mcp-catalog off"
 
 echo "== 6b: an upgrade that stopped part way is finished by the next run, though ImageTag moved =="
