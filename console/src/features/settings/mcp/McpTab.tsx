@@ -29,6 +29,10 @@ import { takeReturn } from "./mcpOAuth.ts";
 import { labelByName, outcomeKind, outcomeText, signInSubject } from "./mcpOAuthSignal.ts";
 import { useInterval } from "../../../lib/useInterval.ts";
 import { useTenantStore } from "../../../core/store/tenant.ts";
+import { McpCatalog, useCatalogInfo } from "./McpCatalog.tsx";
+import { getCatalogStatus } from "./mcpCatalogApi.ts";
+import { catalogServers } from "./mcpCatalogWire.ts";
+import type { CatalogRefStatus } from "./mcpCatalogWire.ts";
 
 // McpTab — the member's own MCP server registry (docs/log/48 P1 + ADR0031). Lists the
 // EFFECTIVE registry (builtin ∪ tenant ∪ user) as one table, because that is what the
@@ -171,6 +175,29 @@ export function McpTab() {
 
   // Definite false only; see Registry.watchSources.
   const watchBlocked = reg?.watchSources === false;
+
+  // The MCP catalog (ADR 0150): offered only where the deployment has it on.
+  const catalogInfo = useCatalogInfo(running);
+  const [catalogOpen, setCatalogOpen] = useState(false);
+  // The daily check of the definitions added from the catalog, keyed by definition id. Asked once per
+  // registry read that holds any: the answer renews the member's claims on them, so a definition the
+  // Agent no longer lists stops being checked.
+  const [catalogStatus, setCatalogStatus] = useState<Record<string, CatalogRefStatus>>({});
+  const catalogIds = reg ? catalogServers(reg.servers).map((s) => s.id).join("\u0001") : "";
+  const catalogOn = catalogInfo !== null && catalogInfo !== "off";
+  useEffect(() => {
+    if (!catalogOn || !catalogIds) return;
+    let live = true;
+    void getCatalogStatus()
+      .then((r) => {
+        if (!live || !isOk(r) || !Array.isArray(r.refs)) return;
+        setCatalogStatus(Object.fromEntries(r.refs.map((x) => [x.id, x])));
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [catalogOn, catalogIds]);
 
   const save = async (f: Form) => {
     const res = await saveMcpServer(f.id, bodyOf(f, watchBlocked));
@@ -324,6 +351,7 @@ export function McpTab() {
         onEnterSecrets={() => setSecretFor(s)}
         failedReturn={failedReturn}
         grouped={grouped}
+        catalog={catalogStatus[s.id]}
       />
     );
   const shadowed = reg.shadowed || [];
@@ -369,6 +397,19 @@ export function McpTab() {
             ),
           )}
         </ul>
+      )}
+      {catalogOn && catalogOpen && (
+        <McpCatalog
+          info={catalogInfo}
+          servers={reg.servers}
+          onAdded={reload}
+          onClose={() => setCatalogOpen(false)}
+        />
+      )}
+      {catalogOn && !catalogOpen && !form && (
+        <button className="ghost ssm-add-toggle mcp-catalog-toggle" onClick={() => setCatalogOpen(true)}>
+          <Icon name="search" /> {tr("mcp.catalog_open")}
+        </button>
       )}
       {form && form.id === "" ? (
         <div className="mcp-newform">

@@ -26,6 +26,18 @@ Members can register their own MCP servers, and tenant administrators can distri
 | Only remote (HTTP) servers can be distributed | Distributing stdio would equal letting an administrator run any command in everyone's container. Personal registrations can use stdio. |
 | It is tied to outbound traffic | A server whose endpoint is not on the allowlist does not work, even when registered. Members' requests arrive under "Proposed (needs approval)" in Admin > Egress ([Control outbound traffic](egress.md#approve-members-requests)). |
 
+## The MCP catalog
+
+Members can search the official MCP Registry and add a server from it, with [mcporigin](https://mcporigin.dev)'s verdict on each remote shown as a badge ([Add a server from the MCP catalog](../../user/integrations/mcp-servers.md#add-a-server-from-the-mcp-catalog)). Tenant administrators choose which badges their members may add ([Choose what members may add from the MCP catalog](../../admin/mcp-distribute.md#choose-what-members-may-add-from-the-mcp-catalog)).
+
+| What to know | Detail |
+|---|---|
+| It is on by default | `AF_MCP_CATALOG=off` (or `0`, `false`, `no`) turns it off. Off, the tab offers no catalog, the daily check stops, and definitions already added from it keep working. Any value that is neither on nor off also leaves it off, with a startup warning. |
+| The Control Plane reaches two hosts | `registry.modelcontextprotocol.io` (or `AF_MCP_CATALOG_REGISTRY_URL`) and `mcporigin.dev`, over HTTPS, for searches, for each add, and for a daily check of the definitions added from the catalog. Where the Control Plane's own outbound traffic is restricted, allow both or turn the catalog off; unreachable, searches and adds fail with a message and nothing is stored. |
+| It adds no destination by itself | Each add requests the hosts the server needs on the workspace allowlist as **Proposed (needs approval)** ([Control outbound traffic](egress.md#approve-members-requests)). |
+| It is guidance, not a boundary | Members can still register any URL by hand. The tenant's level and the badges decide only what the catalog offers. |
+| Another registry | `AF_MCP_CATALOG_REGISTRY_URL` takes an `https` URL. mcporigin judges only the official Registry, so every server from another one is **Not judged**, and only a tenant at "Anything not marked Warning" can add it. |
+
 ## Enable inbound MCP connections
 
 Members issue a token under Settings > Outside access > MCP tokens & apps and drive the workspace from Claude Code or Claude Desktop on their own machine.

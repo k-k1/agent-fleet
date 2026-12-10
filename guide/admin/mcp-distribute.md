@@ -149,6 +149,23 @@ If outbound traffic is restricted, allow the exact service hostnames shown in th
 
 For Google's terms of use and app publishing instructions, see [Check Google's terms before you distribute Google Workspace](google-workspace-mcp.md).
 
+## Choose what members may add from the MCP catalog
+
+Where the deployment has the MCP catalog on, members can search the official MCP Registry and add a server from it, with [mcporigin](https://mcporigin.dev)'s verdict shown as a badge on each remote ([Add a server from the MCP catalog](../user/integrations/mcp-servers.md#add-a-server-from-the-mcp-catalog)). The "**MCP catalog**" card under "**Operations → MCP distribution**" sets which badges members may add:
+
+| Level | Members may add |
+|---|---|
+| **Official only** (the default) | Servers confirmed as an organisation's own. |
+| **Official and the publisher's own domain** | Also servers running on their publisher's own domain. |
+| **Anything not marked Warning** | Also Third party, Operator not confirmed and Not judged. |
+
+- Until you choose, "**Official only**" applies, and the card says so.
+- A server marked **Warning** cannot be added from the catalog at any level.
+- **The level is guidance, not a boundary.** Members can still add any server by its URL, and run a CLI's own `mcp add` in a terminal. The outbound allowlist is what stops a request.
+- The level applies to each add when it happens: the Control Plane reads the Registry and mcporigin again and applies the level then. A server already added stays when you narrow it.
+- The card can be set while the deployment has the catalog off ("**The catalog is turned off on this deployment**"); it applies once it is on.
+- Each add requests the hosts the server needs on the outbound allowlist as "**Proposed (needs approval)**". Nothing is approved by the add.
+
 ## When changes arrive
 
 | Action | Effect on members |

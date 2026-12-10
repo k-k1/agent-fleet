@@ -617,9 +617,13 @@ func TestFromEnv(t *testing.T) {
 		on, url string
 		want    bool
 	}{
-		{"", "", false},
+		{"", "", true},
 		{"off", "", false},
-		{"yes", "", false},
+		{" False ", "", false},
+		{"0", "", false},
+		{"no", "", false},
+		{"disabled", "", false},
+		{"yes", "", true},
 		{"1", "", true},
 		{"true", "", true},
 		{" ON ", "", true},

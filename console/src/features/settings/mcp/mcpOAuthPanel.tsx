@@ -13,6 +13,10 @@ import type { SignInDone } from "./mcpOAuthSignal.ts";
 import type { OAuthRegistration, OAuthReturn, OAuthState, OAuthStatus, Refusal } from "./mcpOAuth.ts";
 import { clearSameTab, markSameTab, onSignInDone, outcomeKind, outcomeText, signInSubject } from "./mcpOAuthSignal.ts";
 import { ScopeList } from "./mcpScopeList.tsx";
+import { confirmCatalogIssuer, getCatalogVerdict } from "./mcpCatalogApi.ts";
+import { BadgeView } from "./mcpCatalogBadge.tsx";
+import { isOk } from "../api.ts";
+import type { ErrorReply } from "../api.ts";
 
 // openSignInTab opens the tab the authorization server will be shown in. It has to run in the
 // click's own task: the authorization URL only exists after an async start call, and a window
@@ -274,6 +278,46 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
               inFlight.current = false;
               await signIn({ ...opts, alone: true }, undefined);
             }
+            return;
+          }
+          if (r.error.code === "catalog_issuer_changed" && r.error.issuer && s.catalogRef) {
+            // Nothing was registered or redirected (ADR 0150 decision 5): the member sees the new
+            // issuer with mcporigin's verdict read now, and only a confirmation records it. The policy
+            // is not applied here (confirming is not an add), so a Warning is shown, not refused.
+            const issuer = r.error.issuer;
+            const ref = s.catalogRef;
+            const v = await getCatalogVerdict(ref.name, ref.version, ref.remoteIndex).catch(
+              (e: unknown): ErrorReply => ({ error: { message: e instanceof Error ? e.message : String(e) } }),
+            );
+            if (!alive.current) return;
+            const again = await askConfirm({
+              title: tr("mcp.catalog_issuer_title"),
+              body: (
+                <div className="mcp-catalog-issuer">
+                  <p>{tr("mcp.catalog_issuer_body", { name: s.label || s.name, issuer })}</p>
+                  {ref.noOAuth && <p className="muted">{tr("mcp.catalog_issuer_was_none")}</p>}
+                  <p className="muted">{tr("mcp.catalog_issuer_verdict")}</p>
+                  {isOk(v) ? (
+                    <BadgeView remote={v} compareIssuer />
+                  ) : (
+                    <p className="ps-note ps-note-warn">{tr("mcp.catalog_issuer_verdict_failed", { msg: errText(v?.error) })}</p>
+                  )}
+                </div>
+              ),
+              confirmLabel: tr("mcp.catalog_issuer_confirm"),
+              danger: !isOk(v) || v.badge.kind === "warning",
+            });
+            if (!again || !alive.current) return;
+            const rec = await confirmCatalogIssuer(s.id, issuer);
+            if (!alive.current) return;
+            if (!isOk(rec)) {
+              toast(tr("mcp.catalog_issuer_failed", { msg: errText(rec?.error) }), { kind: "warn" });
+              return;
+            }
+            // The retry opens its tab after the confirmation, outside the first click: where the
+            // browser no longer allows a new tab there, signIn continues in this tab.
+            inFlight.current = false;
+            await signIn(opts, undefined);
             return;
           }
           if (r.error.code === "client_id_needed" && r.error.issuer) {

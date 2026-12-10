@@ -10,6 +10,8 @@ import { ScopeList } from "./mcpScopeList.tsx";
 import { OAuthPanel, OAuthRowDiff, RefusalNote, refusalText, stepUpHidden, useOAuthFlow } from "./mcpOAuthPanel.tsx";
 import type { OAuthReturn, Refusal } from "./mcpOAuth.ts";
 import type { EgressCheck } from "./egressCheck.ts";
+import { CatalogRowNotes } from "./mcpCatalogRow.tsx";
+import type { CatalogRefStatus } from "./mcpCatalogWire.ts";
 
 export function OriginBadge({ origin }: { origin: string }) {
   const tr = useT();
@@ -30,6 +32,7 @@ export function ServerRow({
   onEnterSecrets,
   failedReturn,
   grouped,
+  catalog,
 }: {
   s: McpServer;
   probe?: ProbeResult;
@@ -45,6 +48,8 @@ export function ServerRow({
   // The server's sign-in is one shared with other rows and shown once, in the group panel above
   // them: the row keeps only how it differs.
   grouped?: boolean;
+  // The catalog's daily check of this definition, when it was added from the catalog.
+  catalog?: CatalogRefStatus;
 }) {
   const tr = useT();
   const askConfirm = useConfirm();
@@ -119,6 +124,7 @@ export function ServerRow({
           <Meta k={tr("mcp.f_headers")} v={Object.keys(s.headers || {}).join(", ")} />
         )}
       </div>
+      <CatalogRowNotes s={s} status={catalog} />
       {/* A row that is on but not "ready" would start and fail — say why rather than
           leaving the user to discover it from a broken session. */}
       {s.enabled && !s.ready && (

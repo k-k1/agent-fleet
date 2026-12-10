@@ -312,3 +312,114 @@
 .mcp-scopes-list > li + li {
   margin-top: 2px;
 }
+
+/* The MCP catalog (ADR 0150): the search, its results with mcporigin's badge on every remote, the
+   add dialog, and the notices on a definition added from the catalog. */
+.mcp-catalog {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border2);
+  border-radius: 8px;
+}
+
+.mcp-catalog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mcp-catalog-head h4 {
+  margin: 0;
+}
+
+.mcp-catalog-search {
+  display: flex;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.mcp-catalog-search input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* The shared row head spreads its children apart; here the name and version sit next to the title
+   and only the website link goes to the far end. */
+.mcp-catalog-entry .mcp-catalog-entry-head {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+
+.mcp-catalog-entry-head > a {
+  margin-left: auto;
+}
+
+.mcp-catalog-policy {
+  font-size: 13px;
+}
+
+.mcp-catalog-desc {
+  margin: 2px 0 4px;
+  font-size: 12px;
+}
+
+.mcp-catalog-remotes {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.mcp-catalog-remote {
+  display: grid;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border2);
+}
+
+.mcp-catalog-url {
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.mcp-catalog-na {
+  margin: 0;
+  font-size: 12px;
+}
+
+.mcp-badge-view {
+  display: grid;
+  gap: 2px;
+  justify-items: start;
+}
+
+.mcp-badge-details {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+}
+
+.mcp-badge-times {
+  margin: 0;
+  font-size: 11px;
+}
+
+.mcp-catalog-headers {
+  border: 1px solid var(--border2);
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+
+.mcp-catalog-row {
+  display: grid;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.mcp-catalog-from {
+  margin: 0;
+  font-size: 12px;
+}

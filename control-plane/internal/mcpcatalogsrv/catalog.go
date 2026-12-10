@@ -76,13 +76,18 @@ const (
 	envRegistryURL = "AF_MCP_CATALOG_REGISTRY_URL"
 )
 
-// FromEnv builds the catalog when AF_MCP_CATALOG is on (1, true or on), reading
+// FromEnv builds the catalog unless AF_MCP_CATALOG turns it off (0, false, off or no), reading
 // AF_MCP_CATALOG_REGISTRY_URL in place of the official Registry when set. It returns nil, the
-// catalog off, otherwise or when the URL is unusable.
+// catalog off, when it is turned off or the URL is unusable. Any other value of the switch is
+// off as well, with a warning: a deployment that meant to cut the catalog's egress must not get
+// it from a typo.
 func FromEnv() Catalog {
-	switch strings.ToLower(strings.TrimSpace(envx.Or(envSwitch, ""))) {
-	case "1", "true", "on":
+	switch v := strings.ToLower(strings.TrimSpace(envx.Or(envSwitch, ""))); v {
+	case "", "1", "true", "on", "yes":
+	case "0", "false", "off", "no":
+		return nil
 	default:
+		log.Printf("WARN: MCP catalog off: %s=%q is neither on nor off", envSwitch, v)
 		return nil
 	}
 	reg, err := mcpcatalog.NewRegistryClient(strings.TrimSpace(envx.Or(envRegistryURL, "")))

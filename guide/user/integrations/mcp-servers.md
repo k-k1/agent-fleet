@@ -62,6 +62,44 @@ Open **⚙ Settings → "MCP servers (used by sessions)"** and select "**Add MCP
 | Timeout (ms) | Value between 1000 and 120000. Leave blank for each agent's default. |
 | Enabled | Clearing this keeps the definition without delivering it anywhere. |
 
+## Add a server from the MCP catalog
+
+Where the deployment has the catalog on, the tab offers "**Add from the MCP catalog**" next to "**Add MCP server**". It searches the official [MCP Registry](https://registry.modelcontextprotocol.io) by name and shows each server's remotes with a badge.
+
+| Badge | What it means |
+|---|---|
+| **Official: _organisation_** | mcporigin confirmed that the organisation it names runs the name, the host and the sign-in. |
+| **Publisher's own domain: _domain_** | The remote runs on the domain of whoever published the name, but no known organisation is behind it. |
+| **Third party** | Someone else runs a server for a brand, for example "for Notion, run by insightfulmcp.com". |
+| **Operator not confirmed** | mcporigin could not confirm who runs it. The reason is shown. The Registry does not check who owns a URL. |
+| **Not judged** | No verdict was found, or the server comes from another registry than the official one. |
+| **Warning** | mcporigin found something wrong, such as a look-alike name or a sign-in on an unrelated host. The facts are shown. |
+
+- The badges are [mcporigin](https://mcporigin.dev)'s verdicts, shown as published, not Agent Fleet's own judgement. Each one shows two times: when the verdict was published, and when mcporigin last read the remote ("Remote not read" when it has not). "**See the evidence on mcporigin**" opens the facts behind it.
+- Remotes marked "Operator not confirmed" or "Not judged" are hidden at first. "**Show all (+_N_)**" shows them.
+- Your organisation decides which badges members may add, shown at the top of the catalog: "**Official only**" (the default), "**Official and the publisher's own domain**" or "**Anything not marked Warning**". A Warning cannot be added from the catalog by anyone.
+- **The setting is guidance, not a boundary.** "**Add MCP server**" still takes any URL, whatever the setting. What stops a request is the outbound allowlist.
+
+To add one, select "**Add…**" on a remote, check the **ID** and **Display name**, fill in any headers the server asks for, and select "**Test and add**". Before anything is stored, the Control Plane reads the Registry and mcporigin again and your workspace tests the connection. The add stops, with the test's result shown, when:
+
+- the test cannot tell whether, or where, the server signs in;
+- the server signs in on another host than the one mcporigin observed.
+
+Once added, the hosts the workspace has to reach are requested on the outbound allowlist for you; an administrator approves them.
+
+### What a server added from the catalog shows
+
+The entry says "**From the catalog**" with the name and version, and its badge now. The Control Plane checks it once a day, and the entry tells you when:
+
+- the Registry deleted the version, or no longer has it (nothing is removed by itself);
+- mcporigin now observes another sign-in host than the one the server signed in with;
+- a newer version exists, and whether its address moves to another host. Moving to it is an edit you make; nothing changes by itself;
+- the check has not run for over 48 hours, so what is shown may be out of date.
+
+### When the sign-in server changed
+
+If a server added from the catalog now signs in at another authorization server than when it was added, "**Sign in**" stops before your browser is sent anywhere. A dialog shows the new server and mcporigin's current verdict. Select "**Trust it and sign in**" only if you trust it; otherwise cancel, and nothing is recorded.
+
 ## Check it with a connection test
 
 Select "**Test connection**" in the form or on an entry to verify connectivity even before saving.

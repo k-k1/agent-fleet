@@ -102,7 +102,7 @@ type config struct {
 	// this field is read from BEFORE that assignment — there are none; buildMux orders the two
 	// calls for exactly this reason.
 	engineReg *engineRegistry
-	// mcpCatalog is the MCP catalog (ADR 0150), nil while AF_MCP_CATALOG is off, and
+	// mcpCatalog is the MCP catalog (ADR 0150), nil when AF_MCP_CATALOG turns it off, and
 	// mcpCatalogChecker its daily status check, run by main and woken by the routes.
 	mcpCatalog        mcpcatalogsrv.Catalog
 	mcpCatalogChecker *mcpcatalogsrv.Checker

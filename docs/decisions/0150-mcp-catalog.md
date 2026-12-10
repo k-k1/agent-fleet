@@ -462,3 +462,30 @@ are shown before a search is answered by decision 1: they are not.
   No server was signed in to.
 - **The name.** `mcporigin.dev` was free on 2026-12-05 and was registered for the project the same
   week. The repository and the site have been public since 2026-12-07.
+- **Phase 3 settled on 2026-12-10** (#6081, parts 1-5). Where the decisions above left a choice
+  open, phase 3 took these:
+  - A. The daily check (decision 1) cannot list members' definitions, which live in their workspaces
+    and are unreachable while a workspace is stopped. The Control Plane keeps a member-free status
+    table keyed by name and version instead, fed at each add and by the Console, which asks for the
+    status of the definitions it shows.
+  - B. Tenant definitions get no `catalog_ref` column yet: nothing in phase 3 adds a tenant definition
+    from the catalog. The column, the admin's confirmation of a changed issuer and the deleted-version
+    notice to admins come with distribution from the catalog (phase 4).
+  - C. "No OAuth" (decision 5) is a definitive probe outcome: the server answered without asking for a
+    sign-in. A protected-resource lookup that timed out is inconclusive, and the add stops.
+  - D. The hosts an add requests on the egress allowlist (decision 6) are the ones the workspace dials:
+    the remote, its protected-resource metadata, the issuer, and the token and registration
+    endpoints. The authorization endpoint is not among them; only the member's browser opens it.
+  - E. The add compares hosts with mcporigin's redacted observation (decision 5); a sign-in compares
+    the full issuer recorded at the add, exactly (a trailing `/` on the root aside).
+  - F. The policy (decision 6) is applied first to the fresh badge, before any probe, and again after
+    the issuer comparison, which can only narrow the badge to Warning.
+  - G. The add and the check read mcporigin's per-remote lookup only; the per-name shards (about
+    300 KiB each) are not read.
+  - H. Confirming a changed issuer is not an add, so the tenant's policy is not applied to it: the
+    member could equally type the URL. The confirmation shows mcporigin's current verdict, Warning
+    included.
+  - The catalog is on unless `AF_MCP_CATALOG` turns it off (`0`, `false`, `off`, `no`); any other
+    value leaves it off with a warning. Remotes whose URL has variables are shown but not addable
+    from the catalog; mcporigin does not read them either. Searches have no per-member limit beyond
+    the shared concurrency bound and the five-minute cache.
