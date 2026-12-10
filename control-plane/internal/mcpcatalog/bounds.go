@@ -225,23 +225,20 @@ func sizeOf(v any) int {
 	return len(b)
 }
 
-// BoundServerAt returns s bounded as a search bounds what it shows, keeping only the remotes at
-// indexes, however many remotes come before them: the featured list names its remotes by index,
-// and the search's cap on how many remotes an entry shows must not decide which of them exist.
-// Display text is clipped and declared headers are bounded as the search bounds them
-// (headersOmitted). A remote at one of indexes whose URL is over the display bound is not kept
-// and is in overBound, so a caller can tell it from a remote that is gone. ok is false when the
-// name or the version is over its bound: such an entry is no lookup key.
-func BoundServerAt(s RegistryServer, indexes map[int]bool) (bounded RegistryServer, headersOmitted, overBound map[int]bool, ok bool) {
+// BoundServerRemotes returns s bounded as a search bounds what it shows, keeping every remote
+// however many there are: the featured list names its remotes by index, and the search's cap on
+// how many remotes an entry shows must not decide which of them exist. Display text is clipped
+// and each remote's declared variables and headers are bounded as the search bounds them
+// (headersOmitted). A remote whose URL is over the display bound is not kept and is in
+// overBound, so a caller can tell it from a remote that is gone. ok is false when the name or
+// the version is over its bound: such an entry is no lookup key.
+func BoundServerRemotes(s RegistryServer) (bounded RegistryServer, headersOmitted, overBound map[int]bool, ok bool) {
 	if len(s.Name) > maxIDBytes || len(s.Version) > maxIDBytes {
 		return RegistryServer{}, nil, nil, false
 	}
 	s = boundServerText(s)
-	kept := make([]RegistryRemote, 0, len(indexes))
+	kept := make([]RegistryRemote, 0, len(s.Remotes))
 	for _, r := range s.Remotes {
-		if !indexes[r.Index] {
-			continue
-		}
 		if len(r.URL) > maxURLBytes {
 			if overBound == nil {
 				overBound = map[int]bool{}

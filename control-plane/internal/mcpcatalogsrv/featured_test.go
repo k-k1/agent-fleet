@@ -607,14 +607,14 @@ func TestFeaturedVersionCacheExpires(t *testing.T) {
 		return mcpcatalog.RegistryServer{Name: "n"}, nil
 	}, func() time.Time { return now })
 	ctx := context.Background()
-	c.get(ctx, at("n"))
+	c.get(ctx, "n", "1")
 	now = now.Add(featuredVersionTTL - time.Second)
-	c.get(ctx, at("n"))
+	c.get(ctx, "n", "1")
 	if calls.Load() != 1 {
 		t.Fatal("read again within the TTL")
 	}
 	now = now.Add(time.Second)
-	if rd := c.get(ctx, at("n")); !rd.found || calls.Load() != 2 {
+	if rd := c.get(ctx, "n", "1"); !rd.found || calls.Load() != 2 {
 		t.Fatalf("not read again after the TTL: %d", calls.Load())
 	}
 }
@@ -865,22 +865,19 @@ func TestFeaturedVersionReadsAreBounded(t *testing.T) {
 		return mcpcatalog.RegistryServer{}, &mcpcatalog.StatusError{Code: 502}
 	}, clock)
 	bg := context.Background()
-	if rd := c2.get(bg, at("a")); !rd.failed || c2calls.Load() != 1 {
+	if rd := c2.get(bg, "a", "1"); !rd.failed || c2calls.Load() != 1 {
 		t.Fatalf("first read: %+v %d", rd, c2calls.Load())
 	}
-	if rd := c2.get(bg, at("b")); !rd.failed || c2calls.Load() != 1 {
+	if rd := c2.get(bg, "b", "1"); !rd.failed || c2calls.Load() != 1 {
 		t.Fatalf("read during the cooldown: %d calls", c2calls.Load())
 	}
 	mu.Lock()
 	now = now.Add(featuredVersionCooldown)
 	mu.Unlock()
-	if c2.get(bg, at("b")); c2calls.Load() != 2 {
+	if c2.get(bg, "b", "1"); c2calls.Load() != 2 {
 		t.Fatalf("after the cooldown: %d calls", c2calls.Load())
 	}
 }
-
-// at is version 1 of name, remote 0.
-func at(name string) versionAt { return versionAt{name: name, version: "1", indexes: []int{0}} }
 
 // TestFeaturedVersionReadStartsAreBounded: the rate and the cooldown apply where a read actually
 // starts. A read waiting for a slot when another fails does not start; it is not kept as a
@@ -903,12 +900,12 @@ func TestFeaturedVersionReadStartsAreBounded(t *testing.T) {
 	c.limit.SetLimit(rate.Inf)
 	bg := context.Background()
 	done := make(chan versionRead, 2)
-	go func() { done <- c.get(bg, at("a")) }()
+	go func() { done <- c.get(bg, "a", "1") }()
 	for calls.Load() == 0 {
 		time.Sleep(time.Millisecond)
 	}
 	// b waits for the one slot a holds.
-	go func() { done <- c.get(bg, at("b")) }()
+	go func() { done <- c.get(bg, "b", "1") }()
 	for {
 		c.mu.Lock()
 		n := len(c.flights)
@@ -927,7 +924,7 @@ func TestFeaturedVersionReadStartsAreBounded(t *testing.T) {
 		t.Fatalf("b was read during the cooldown: %d reads", n)
 	}
 	c.mu.Lock()
-	_, kept := c.entries[at("b").key()]
+	_, kept := c.entries[versionKey("b", "1")]
 	cool := c.coolUntil
 	c.mu.Unlock()
 	if kept || !cool.Equal(pub1.Add(featuredVersionCooldown)) {
@@ -936,7 +933,7 @@ func TestFeaturedVersionReadStartsAreBounded(t *testing.T) {
 	mu.Lock()
 	now = now.Add(featuredVersionCooldown)
 	mu.Unlock()
-	if rd := c.get(bg, at("b")); !rd.found || calls.Load() != 2 {
+	if rd := c.get(bg, "b", "1"); !rd.found || calls.Load() != 2 {
 		t.Fatalf("after the cooldown: %+v, %d reads", rd, calls.Load())
 	}
 
@@ -953,7 +950,7 @@ func TestFeaturedVersionReadStartsAreBounded(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := 0; i < 5; i++ {
 		wg.Add(1)
-		go func(i int) { defer wg.Done(); r.get(bg, at(fmt.Sprintf("r%d", i))) }(i)
+		go func(i int) { defer wg.Done(); r.get(bg, fmt.Sprintf("r%d", i), "1") }(i)
 	}
 	wg.Wait()
 	sort.Slice(starts, func(i, j int) bool { return starts[i].Before(starts[j]) })
@@ -990,5 +987,39 @@ func TestFeaturedRemotePastTheSearchCap(t *testing.T) {
 	m := rg.member()
 	if m.LeftOut != 0 || m.Items[0].Remote == nil || m.Items[0].Remote.Index != 81 || !m.Items[0].Remote.Addable {
 		t.Fatalf("remote 81: %+v, left out %d", m.Items[0], m.LeftOut)
+	}
+}
+
+// TestFeaturedVersionReadIsPerVersion: lists naming different remotes of one version share its
+// read, its outcome and its entry; each view still shows the remotes its own list names.
+func TestFeaturedVersionReadIsPerVersion(t *testing.T) {
+	rg := newFeaturedRig(t)
+	rg.fetch()
+	if w := rg.applyCopy(""); w.Code != http.StatusOK {
+		t.Fatal(w.Body.String())
+	}
+	first := rg.member()
+	if len(first.Items) != 3 || first.Items[1].Remote.Index != 0 || first.Items[2].Remote.Index != 2 {
+		t.Fatalf("first view: %+v", first.Items)
+	}
+	calls := rg.cat.versionCalls.Load()
+	// The next publication names only remote 2 of the same version.
+	// Published and read within the entries' TTL.
+	next := shortlistAt(pub1.Add(30 * time.Minute))
+	next.Servers[1].Remotes = next.Servers[1].Remotes[1:]
+	rg.setClock(rg.now().Add(time.Minute))
+	rg.src.set(next, nil)
+	rg.fetch()
+	base := rg.head().Digest
+	if w := rg.applyCopy(base); w.Code != http.StatusOK {
+		t.Fatal(w.Body.String())
+	}
+	second := rg.member()
+	if len(second.Items) != 2 || second.Items[1].Remote == nil || second.Items[1].Remote.Index != 2 ||
+		second.Items[1].Remote.URL != "https://own.example/alt" {
+		t.Fatalf("second view: %+v", second.Items)
+	}
+	if n := rg.cat.versionCalls.Load(); n != calls {
+		t.Fatalf("the same versions were read again for other remotes: %d reads, then %d", calls, n)
 	}
 }
