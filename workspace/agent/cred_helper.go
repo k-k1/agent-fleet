@@ -59,7 +59,7 @@ func runCredHelper(args []string) {
 // The store key is git's `host=` value verbatim, which carries the port whenever the
 // remote URL does.
 func credHelperGet(r io.Reader, w io.Writer) {
-	host := credHelperHost(r)
+	host, protocol := credHelperHost(r)
 	// git waits on this process: a store held by a wedged writer must not hold git with it.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -89,6 +89,12 @@ func credHelperGet(r io.Reader, w io.Writer) {
 		return
 	}
 	if e, ok := s.Git[host]; ok {
+		// A forge's token was verified over https only. A remote spelled http:// for the same
+		// host (a server whose proxy reports the wrong scheme hands out such clone URLs) would
+		// otherwise send it in the clear.
+		if e.Kind != "" && protocol != "https" {
+			return
+		}
 		user := e.User
 		// A Bitbucket API token can't authenticate git-over-HTTPS with the Atlassian
 		// email as the username — that email:token form is only accepted by the REST
@@ -108,18 +114,20 @@ func credHelperGet(r io.Reader, w io.Writer) {
 // blank line) and returns the requested host. Line-oriented (not one fixed-size
 // Read): git may deliver the input in several chunks, and a partial read could
 // miss the host= line and intermittently break fetch/push.
-func credHelperHost(r io.Reader) string {
+func credHelperHost(r io.Reader) (host, protocol string) {
 	sc := bufio.NewScanner(r)
 	for sc.Scan() {
 		line := sc.Text()
 		if line == "" {
 			break // blank line terminates the request
 		}
-		if strings.HasPrefix(line, "host=") {
-			return strings.TrimSpace(strings.TrimPrefix(line, "host="))
+		if v, ok := strings.CutPrefix(line, "host="); ok {
+			host = strings.TrimSpace(v)
+		} else if v, ok := strings.CutPrefix(line, "protocol="); ok {
+			protocol = strings.TrimSpace(v)
 		}
 	}
-	return ""
+	return host, protocol
 }
 
 // internalGitHost is the CP-injected host of the tenant's self-hosted git

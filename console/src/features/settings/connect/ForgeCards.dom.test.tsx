@@ -1,0 +1,185 @@
+// The GitLab and Gitea / Forgejo cards (#5793): a connect always probes the server first, a
+// server the system trusts is saved straight away, an untrusted one is saved only after the
+// member trusts the certificate shown (and then with that PEM), and a certificate pinning
+// cannot fix is refused with its chain on screen.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { t } from "../../../lib/i18n/index.ts";
+
+const apiMock = vi.fn();
+const apiJSONMock = vi.fn();
+vi.mock("../../../core/api/client.ts", () => ({
+  api: (...a: unknown[]) => apiMock(...a),
+  apiJSON: (...a: unknown[]) => apiJSONMock(...a),
+  raw: vi.fn(async () => ({ ok: true })),
+  errText: (e: unknown) => String(e),
+  getTenant: () => "",
+  setTenant: () => {},
+}));
+
+const { GitTab } = await import("./GitTab.tsx");
+const { useWorkspaceStore } = await import("../../../core/store/workspace.ts");
+const { ToastProvider } = await import("../../../ui/ToastProvider.tsx");
+const { ConfirmProvider } = await import("../../../ui/ConfirmProvider.tsx");
+
+let root: Root | null = null;
+let host: HTMLDivElement;
+let forges: unknown[] = [];
+
+const settle = async () =>
+  act(async () => {
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  });
+
+async function render(): Promise<void> {
+  await act(async () => {
+    root!.render(
+      <ToastProvider>
+        <ConfirmProvider>
+          <GitTab />
+        </ConfirmProvider>
+      </ToastProvider>,
+    );
+  });
+  await settle();
+}
+
+// Scoped to the forge cards: the GitHub card's "connect with a token" also contains the
+// connect label.
+const button = (label: string) =>
+  [...host.querySelectorAll<HTMLButtonElement>('[data-settings-target="forge"] button, [data-settings-target="gitlab"] button, [data-settings-target="gitea"] button')].find(
+    (b) => (b.textContent || "").trim() === label || (b.querySelector(".p-opt-t")?.textContent || "") === label,
+  );
+
+async function type(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  await act(async () => {
+    setter.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+async function fill(kind: "GitLab" | "Gitea / Forgejo", url: string | null, token: string) {
+  await act(async () => button(kind)!.click());
+  const [urlInput, tokenInput] = [...host.querySelectorAll<HTMLInputElement>('[data-settings-target] .p-body .flow input')].slice(-2);
+  if (url !== null) await type(urlInput, url);
+  await type(tokenInput, token);
+  await act(async () => button(t("conn.connect"))!.click());
+  await settle();
+}
+
+const chain = [
+  { subject: "CN=git.example.test", issuer: "CN=Example CA", sha256: "AA11", not_after: "2030-01-01T00:00:00Z", self_signed: false },
+  { subject: "CN=Example CA", issuer: "CN=Example CA", sha256: "BB22", not_after: "2035-01-01T00:00:00Z", self_signed: true },
+];
+
+beforeEach(() => {
+  forges = [];
+  apiMock.mockReset();
+  apiJSONMock.mockReset();
+  apiMock.mockImplementation((p: string) =>
+    p === "api/git-oauth"
+      ? Promise.resolve({ github: { configured: false }, bitbucket: { configured: false } })
+      : Promise.resolve({ github: { connected: false }, bitbucket: { connected: false }, forges }),
+  );
+  useWorkspaceStore.setState({ state: "running" });
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root?.unmount());
+  root = null;
+  host.remove();
+});
+
+describe("GitLab / Gitea cards", () => {
+  it("connects gitlab.com, prefilled, without asking about a certificate the system trusts", async () => {
+    apiJSONMock.mockImplementation(async (path: string, _m: string, body: Record<string, unknown>) => {
+      if (path === "api/connections/git-forge/probe")
+        return { base_url: "https://gitlab.com", host: "gitlab.com", trusted: true, chain: [chain[0]] };
+      forges = [{ host: "gitlab.com", kind: "gitlab", base_url: "https://gitlab.com", connected: true, username: "tanuki" }];
+      return { connected: true, host: "gitlab.com", kind: body.kind, base_url: body.base_url, username: "tanuki" };
+    });
+    await render();
+    await fill("GitLab", null, "glpat-x");
+
+    expect(apiJSONMock).toHaveBeenCalledWith("api/connections/git-forge/probe", "POST", {
+      kind: "gitlab",
+      base_url: "https://gitlab.com",
+    });
+    expect(apiJSONMock).toHaveBeenCalledWith("api/connections/git/gitlab.com", "PUT", {
+      kind: "gitlab",
+      base_url: "https://gitlab.com",
+      token: "glpat-x",
+    });
+    expect(host.textContent).toContain("tanuki");
+    expect(host.textContent).not.toContain(t("git.forge_trust_intro", { host: "gitlab.com" }));
+  });
+
+  it("pins the certificate the member trusted, and only after they say so", async () => {
+    apiJSONMock.mockImplementation(async (path: string) => {
+      if (path === "api/connections/git-forge/probe")
+        return {
+          base_url: "https://git.example.test:8443/forge",
+          host: "git.example.test:8443",
+          trusted: false,
+          chain,
+          anchor_pem: "-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----\n",
+          anchor_sha256: "BB22",
+        };
+      return { connected: true, host: "git.example.test:8443", kind: "gitea", base_url: "https://git.example.test:8443/forge", username: "me" };
+    });
+    await render();
+    await fill("Gitea / Forgejo", "https://git.example.test:8443/forge", "tok");
+
+    // Nothing is saved yet: the chain is on screen, the anchor in bold.
+    expect(apiJSONMock).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain("BB22");
+    expect(host.querySelector(".forge-anchor")?.textContent).toContain("BB22");
+
+    await act(async () => button(t("git.forge_trust_connect"))!.click());
+    await settle();
+    expect(apiJSONMock).toHaveBeenLastCalledWith("api/connections/git/git.example.test%3A8443", "PUT", {
+      kind: "gitea",
+      base_url: "https://git.example.test:8443/forge",
+      token: "tok",
+      ca_pem: "-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----\n",
+    });
+  });
+
+  it("refuses a certificate pinning cannot fix, and offers no way to trust it", async () => {
+    apiJSONMock.mockImplementation(async () => ({
+      error: { code: "cert_unpinnable", message: "x509: certificate is valid for other.test" },
+      probe: { base_url: "https://git.example.test", host: "git.example.test", trusted: false, chain },
+    }));
+    await render();
+    await fill("Gitea / Forgejo", "https://git.example.test", "tok");
+
+    expect(host.textContent).toContain("certificate is valid for other.test");
+    expect(host.textContent).toContain("AA11");
+    expect(button(t("git.forge_trust_connect"))).toBeUndefined();
+    expect(apiJSONMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a connected server with its pinned fingerprint and commit identity", async () => {
+    forges = [
+      {
+        host: "git.example.test",
+        kind: "gitea",
+        base_url: "https://git.example.test",
+        connected: true,
+        username: "me",
+        commitName: "Me",
+        ca_sha256: "BB22",
+      },
+    ];
+    await render();
+    expect(host.textContent).toContain("Gitea / Forgejo (git.example.test)");
+    expect(host.textContent).toContain(t("git.forge_pinned"));
+    expect(host.textContent).toContain("BB22");
+    expect(host.querySelector<HTMLInputElement>('.git-identity input[autocomplete="name"]')?.value).toBe("Me");
+  });
+});

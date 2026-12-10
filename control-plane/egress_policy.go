@@ -24,6 +24,9 @@ var defaultEgressAllowlist = []string{
 	// git hosts.
 	"github.com", ".github.com", ".githubusercontent.com",
 	"bitbucket.org", ".bitbucket.org", ".atlassian.com",
+	// gitlab.com serves the API and git over HTTPS on the apex alone; a self-managed GitLab or
+	// a Gitea / Forgejo is the deployment's own host, so the admin adds it.
+	"gitlab.com",
 	// package registries (decision: included).
 	"registry.npmjs.org", ".npmjs.org",
 	"pypi.org", "files.pythonhosted.org", ".pythonhosted.org",

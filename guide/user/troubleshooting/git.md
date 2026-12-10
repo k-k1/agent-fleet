@@ -11,7 +11,7 @@ Diagnose and resolve failures when cloning a repository, authenticating to a pri
 
 ## Cloning fails
 
-- **Verify the Git connection.** Accessing a private repository requires connecting GitHub or Bitbucket first. Under **⚙ Settings → Git hosting**, check whether the service says **"Not connected"** ([Connect a Git service](../code/connect-git.md)).
+- **Verify the Git connection.** Accessing a private repository requires connecting its service (GitHub, Bitbucket, GitLab, Gitea or Forgejo) first. Under **⚙ Settings → Git hosting**, check whether the service says **"Not connected"** ([Connect a Git service](../code/connect-git.md)).
 - **Check the repository URL and branch name for typos.**
 - Even if submodule fetching fails, the parent clone still succeeds. See the submodule section below for recovery.
 

@@ -125,7 +125,30 @@ func HandleListRemoteRepos(w http.ResponseWriter, r *http.Request) {
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"host": host, "repos": repos})
 	default:
-		httpx.WriteErr(w, http.StatusBadRequest, "bad_host", "unsupported host: "+host)
+		e, ok := forgeEntry(s, host)
+		if !ok {
+			httpx.WriteErr(w, http.StatusBadRequest, "bad_host", "unsupported host: "+host)
+			return
+		}
+		repos, err := forgeListRepos(e)
+		if err != nil {
+			writeForgeErr(w, err)
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"host": host, "repos": repos})
+	}
+}
+
+// writeForgeErr answers a failed forge call: a refused token asks for a reconnect, a
+// certificate the Agent does not trust says so, anything else is the provider's own error.
+func writeForgeErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrForgeUnauthorized):
+		httpx.WriteErr(w, http.StatusBadGateway, "forge_unauthorized", err.Error())
+	case IsCertUntrusted(err):
+		httpx.WriteErr(w, http.StatusBadGateway, "forge_cert_untrusted", err.Error())
+	default:
+		httpx.WriteErr(w, http.StatusBadGateway, "provider_error", err.Error())
 	}
 }
 
@@ -135,13 +158,26 @@ func HandleListRemoteRepos(w http.ResponseWriter, r *http.Request) {
 func HandleListRemoteBranches(w http.ResponseWriter, r *http.Request) {
 	host := r.PathValue("host")
 	repo := strings.TrimSpace(r.URL.Query().Get("repo"))
-	if !ValidRemoteRepo(repo) {
-		httpx.WriteErr(w, http.StatusBadRequest, "bad_repo", "repo=owner/name is required")
-		return
-	}
 	s, err := secrets.Load()
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
+		return
+	}
+	if e, ok := forgeEntry(s, host); ok {
+		if !ValidForgeRepo(e.Kind, repo) {
+			httpx.WriteErr(w, http.StatusBadRequest, "bad_repo", "repo=<namespace>/<name> is required")
+			return
+		}
+		branches, def, err := forgeListBranches(e, repo)
+		if err != nil {
+			writeForgeErr(w, err)
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"branches": branches, "default": def})
+		return
+	}
+	if !ValidRemoteRepo(repo) {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_repo", "repo=owner/name is required")
 		return
 	}
 	switch host {

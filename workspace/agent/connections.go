@@ -67,7 +67,8 @@ func handleConnectionsGet(w http.ResponseWriter, r *http.Request) {
 		"github":     github,
 		"bitbucket":  bitbucketStatus(s),
 		"internal":   internalGitStatus(s),
-		"jira":       jiraStatus(s), // where work items are fetched from (docs/log/80 P1)
+		"forges":     gitx.ForgeStatuses(s), // GitLab and Gitea / Forgejo, one entry per connected host
+		"jira":       jiraStatus(s),         // where work items are fetched from (docs/log/80 P1)
 		"pagerduty":  pagerdutyStatus(s),
 		"grafana":    grafanaStatus(s),
 		"cloudwatch": cloudwatchStatus(s),
@@ -1209,6 +1210,12 @@ type gitConnReq struct {
 	ExpiresIn        int64  `json:"expires_in"`
 	RefreshExpiresIn int64  `json:"refresh_token_expires_in"`
 	ClientID         string `json:"client_id"`
+
+	// A GitLab or Gitea / Forgejo connection: Kind names it, BaseURL is where it lives, CAPEM is
+	// the certificate the member chose to trust (none: the system roots only).
+	Kind    string `json:"kind"`
+	BaseURL string `json:"base_url"`
+	CAPEM   string `json:"ca_pem"`
 }
 
 // handlePutGitConn stores an HTTPS credential for a provider in the encrypted store,
@@ -1217,13 +1224,17 @@ type gitConnReq struct {
 // email).
 func handlePutGitConn(w http.ResponseWriter, r *http.Request) {
 	host := r.PathValue("host")
+	var req gitConnReq
+	if !httpx.DecodeJSON(w, r, &req) {
+		return
+	}
+	if req.Kind != "" {
+		gitx.PutForgeConn(w, host, gitx.ForgeConnReq{Kind: req.Kind, BaseURL: req.BaseURL, Token: req.Token, CAPEM: req.CAPEM})
+		return
+	}
 	defUser, ok := gitHosts[host]
 	if !ok {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_host", "unsupported host: "+host)
-		return
-	}
-	var req gitConnReq
-	if !httpx.DecodeJSON(w, r, &req) {
 		return
 	}
 	token := strings.TrimSpace(req.Token)
@@ -1293,6 +1304,10 @@ func handlePutGitConn(w http.ResponseWriter, r *http.Request) {
 
 func handleDeleteGitConn(w http.ResponseWriter, r *http.Request) {
 	host := r.PathValue("host")
+	if gitx.ForgeConnected(host) {
+		gitx.DeleteForgeConn(w, host)
+		return
+	}
 	if _, ok := gitHosts[host]; !ok {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_host", "unsupported host: "+host)
 		return
@@ -1709,3 +1724,8 @@ func handleDeleteCustomAPIConn(w http.ResponseWriter, r *http.Request) {
 		Disconnected string `json:"disconnected"`
 	}{"custom-api"})
 }
+
+// syncForgeCAAtStart rewrites the certificates pinned for GitLab and Gitea / Forgejo servers
+// from the store (gitx.SyncForgeCAFiles): a state directory emptied by a moved volume would
+// otherwise break every fetch from a forge behind a private CA.
+func syncForgeCAAtStart() { gitx.SyncForgeCAFiles() }

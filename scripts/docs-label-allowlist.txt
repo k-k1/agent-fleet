@@ -7,3 +7,7 @@ guide/user/outside/oauth-client.ja.md: 許可する
 # Exact strings in locales/{en,ja}/imggen.ts start with "+ "/"＋ ", which LABEL_ICON_RE strips before lookup.
 guide/user/images/studio.md: + New studio
 guide/user/images/studio.ja.md: ＋ 新しいスタジオ
+
+# Product names the GitLab / Gitea card renders as literals, not catalogue strings
+# (console/src/features/settings/connect/ForgeCards.tsx).
+guide/user/code/connect-git.ja.md: Gitea / Forgejo

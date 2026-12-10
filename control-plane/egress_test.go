@@ -24,6 +24,7 @@ func TestEgressPolicy(t *testing.T) {
 		"github.com",                // exact + suffix
 		"raw.githubusercontent.com", // suffix
 		"codeload.github.com",       // suffix .github.com
+		"gitlab.com",                // exact
 		"registry.npmjs.org",        // exact
 		"files.pythonhosted.org",    // exact
 		"API.ANTHROPIC.COM",         // case-insensitive
@@ -34,7 +35,7 @@ func TestEgressPolicy(t *testing.T) {
 			t.Errorf("expected allow: %s", h)
 		}
 	}
-	deny := []string{"paste.ee", "evil.com", "anthropic.com.attacker.net", "notgithub.com", ""}
+	deny := []string{"paste.ee", "evil.com", "anthropic.com.attacker.net", "notgithub.com", "notgitlab.com", "pages.gitlab.com", ""}
 	for _, h := range deny {
 		if p.Allows(h) {
 			t.Errorf("expected deny: %s", h)

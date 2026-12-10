@@ -208,6 +208,10 @@ var Entries = []string{
 	// own floor (route-policy.json, route-policy.json.floor) stay in the config directory and must
 	// never be listed here: the mirror is worth something only on the other volume.
 	"route-policy.floor",
+	// The certificates members pinned for GitLab and Gitea / Forgejo servers, one PEM per host,
+	// which git reads through http.<url>.sslCAInfo (internal/gitx forge.go, #5793). Introduced
+	// directly under AgentStateDir and rewritten from the credential store at every Agent start.
+	"forge-ca",
 	// The route gateway's Unix socket (internal/routegw). Recreated by every Agent start and
 	// never under .config, so run() no-ops on it.
 	"route-gateway.sock",
