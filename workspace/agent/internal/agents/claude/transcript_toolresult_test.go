@@ -22,6 +22,16 @@ func TestToolResultWindow(t *testing.T) {
 	if at, before, found := ToolResultWindow([][]byte{use, noClock}, "toolu_A"); !found || !at.IsZero() || !before.IsZero() {
 		t.Errorf("result without a clock: %v %v %v", at, before, found)
 	}
+	for _, stamp := range []string{`42`, `{}`, `"invalid"`} {
+		invalid := bytes.Replace(res, []byte(`"2026-11-09T06:30:00.123Z"`), []byte(stamp), 1)
+		if at, before, found := ToolResultWindow([][]byte{invalid}, "toolu_A"); !found || !at.IsZero() || !before.IsZero() {
+			t.Errorf("result with timestamp %s: %v %v %v", stamp, at, before, found)
+		}
+	}
+	singleDigitHour := bytes.Replace(res, []byte(`"2026-11-09T06:30:00.123Z"`), []byte(`"2026-11-09T6:30:00Z"`), 1)
+	if at, before, found := ToolResultWindow([][]byte{singleDigitHour}, "toolu_A"); !found || at.Hour() != 6 || before.Sub(at) != time.Second {
+		t.Errorf("result with a one-digit hour: %v %v %v", at, before, found)
+	}
 	at, before, found := ToolResultWindow([][]byte{use, res}, "toolu_A")
 	if want := time.Date(2026, 11, 9, 6, 30, 0, 123e6, time.UTC); !found || !at.Equal(want) || !before.Equal(want.Add(time.Millisecond)) {
 		t.Errorf("window = [%v, %v), found=%v, want start=%v and one millisecond", at, before, found, want)

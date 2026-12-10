@@ -645,11 +645,6 @@ func RemoveLastTool(sid string) { lastTools.Remove(sid) }
 // either part (it cannot be passed in a command line or a hook JSON string used here).
 const recordSep = "\x00"
 
-func splitRecord(v string) (detail, command string) {
-	detail, command, _ = splitCall(v)
-	return detail, command
-}
-
 // A third part, after a second separator, is the call's tool_use id (#3725). Records without
 // it (written before the id was kept, or by a hook that had none) read as id "".
 func splitCall(v string) (detail, command, toolUseID string) {
@@ -827,22 +822,24 @@ func WritePendingPermissionCall(sid, message, command, toolUseID string) {
 // from the last PreToolUse before the prompt, so with parallel calls it can name a sibling of
 // the call that is really asking: never treat it as proof on its own.
 func ReadPendingPermissionToolUseID(sid string) (string, bool) {
-	v, ok := pendingPerms.Read(sid)
-	if !ok {
-		return "", false
-	}
-	_, _, id := splitCall(v)
+	_, _, id, _ := ReadPendingPermissionCall(sid)
 	return id, id != ""
 }
 
 // ReadPendingPermissionCommand is ReadPendingPermission plus the command stored with it.
 func ReadPendingPermissionCommand(sid string) (detail, command string, ok bool) {
+	detail, command, _, ok = ReadPendingPermissionCall(sid)
+	return detail, command, ok
+}
+
+// ReadPendingPermissionCall reads the displayed target and tool ID from the same record.
+func ReadPendingPermissionCall(sid string) (detail, command, id string, ok bool) {
 	v, ok := pendingPerms.Read(sid)
 	if !ok {
-		return "", "", false
+		return "", "", "", false
 	}
-	detail, command = splitRecord(v)
-	return detail, command, true
+	detail, command, id = splitCall(v)
+	return detail, command, id, true
 }
 
 // A pending AskUserQuestion (the tool_input.questions array), kept only while the

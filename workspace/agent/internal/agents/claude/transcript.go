@@ -1227,8 +1227,8 @@ func ToolResultWindow(lines [][]byte, toolUseID string) (at, before time.Time, f
 			continue
 		}
 		var ev struct {
-			Type      string `json:"type"`
-			Timestamp string `json:"timestamp"`
+			Type      string          `json:"type"`
+			Timestamp json.RawMessage `json:"timestamp"`
 			Message   struct {
 				Content json.RawMessage `json:"content"`
 			} `json:"message"`
@@ -1247,17 +1247,20 @@ func ToolResultWindow(lines [][]byte, toolUseID string) (at, before time.Time, f
 			if b.Type != "tool_result" || b.ToolUseID != toolUseID {
 				continue
 			}
-			ts, err := time.Parse(time.RFC3339, ev.Timestamp)
+			var stamp string
+			if json.Unmarshal(ev.Timestamp, &stamp) != nil {
+				return time.Time{}, time.Time{}, true
+			}
+			ts, err := time.Parse(time.RFC3339, stamp)
 			if err != nil {
 				return time.Time{}, time.Time{}, true
 			}
 			// Claude normally records milliseconds. A timestamp cannot order events
 			// within its final printed unit, including when it has no fraction.
 			precision := time.Second
-			suffix := ev.Timestamp[len("2006-01-02T15:04:05"):]
-			if suffix[0] == '.' || suffix[0] == ',' {
-				for i := 1; i < len(suffix) && precision > time.Nanosecond; i++ {
-					if suffix[i] < '0' || suffix[i] > '9' {
+			if fraction := strings.IndexAny(stamp, ".,"); fraction >= 0 {
+				for i := fraction + 1; i < len(stamp) && precision > time.Nanosecond; i++ {
+					if stamp[i] < '0' || stamp[i] > '9' {
 						break
 					}
 					precision /= 10

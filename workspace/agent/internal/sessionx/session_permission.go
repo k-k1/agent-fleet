@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -30,6 +31,7 @@ var readPermissionMenu = func(pane string) (claude.PermissionMenu, bool) {
 }
 
 var capturePermissionPane = tmuxx.CapturePaneID
+var readPermissionCalls = status.InFlightCalls
 
 // permDecided remembers, per session, the prompt (permissionToken) that has been given its one
 // answer. Until the hook retires the payload the state still reads "permission", and a second
@@ -62,11 +64,7 @@ func permissionToken(sid string) string {
 // names none) is let through, since the token still binds the answer; a target the dialog does
 // not show, or a dialog whose body cannot be read, is refused as "target_mismatch". So is a
 // wrap-ambiguous dialog whose call cannot be isolated from other calls in the log.
-func permissionKeys(sid, pane, choice, detail, command, cwd, expect string) (keys []string, code string) {
-	var finished []status.ToolCallStart
-	if command != "" {
-		finished = resolvedPermissionCallSet(sid)
-	}
+func permissionKeys(sid, pane, choice, detail, command, cwd, pending string) (keys []string, code string) {
 	m, ok := readPermissionMenu(pane)
 	if !ok {
 		return nil, "menu_unreadable"
@@ -75,13 +73,7 @@ func permissionKeys(sid, pane, choice, detail, command, cwd, expect string) (key
 	// hook rewrites the payload (#3359). Only a dialog that shows the payload's target is the one
 	// the card or button was drawn for.
 	check, ambiguous := m.CheckTargetCommandWrap(detail, cwd, command)
-	if expect != "" {
-		st, _ := status.Read(sid)
-		if effectiveModal(sid, st.State) != "permission" || permissionToken(sid) != expect {
-			return nil, "permission_changed"
-		}
-	}
-	if check == claude.TargetDiffers || (ambiguous && !onlyPendingPermissionCall(sid, finished)) {
+	if check == claude.TargetDiffers || (ambiguous && !onlyPendingPermissionCall(sid, pending)) {
 		return nil, "target_mismatch"
 	}
 	if k, found := m.Key(choice); found {
@@ -95,60 +87,76 @@ func permissionKeys(sid, pane, choice, detail, command, cwd, expect string) (key
 
 // sendClaudePermission uses the same pane for capture and input. Resolve the pane before this
 // call so a second tmux lookup cannot retarget the key after the prompt checks.
-func sendClaudePermission(sid, pane, choice, detail, command, cwd, expect string) (code string, err error) {
-	keys, code := permissionKeys(sid, pane, choice, detail, command, cwd, expect)
+func sendClaudePermission(sid, pane, choice, cwd, expect string) (code string, err error) {
+	detail, command, pending, ok := status.ReadPendingPermissionCall(sid)
+	if !ok {
+		return "permission_changed", nil
+	}
+	keys, code := permissionKeys(sid, pane, choice, detail, command, cwd, pending)
+	st, _ := status.Read(sid)
+	// The token must still name the payload used for both the target and the call ID
+	// after all screen and call checks, including any transcript reads.
+	if expect == "" || effectiveModal(sid, st.State) != "permission" || permissionToken(sid) != expect {
+		return "permission_changed", nil
+	}
 	if code != "" {
 		return code, nil
 	}
 	return "", sendNamedKeys(pane, keys)
 }
 
-// resolvedPermissionCallSet returns a log snapshot whose older starts have transcript results
-// in place of end hooks. Read the transcript before capturing the live dialog, then verify the
-// call set again after capture so a newly announced call cannot inherit this evidence.
-func resolvedPermissionCallSet(sid string) []status.ToolCallStart {
-	running, ok := pendingPermissionCallSet(sid)
-	if !ok || len(running) < 2 {
-		return nil
-	}
-	pending := running[len(running)-1]
+// transcriptConfirmsPermissionCall checks that each other call settled before the pending
+// one began. Read after capture so a denial of the pending call cannot count as an open dialog.
+func transcriptConfirmsPermissionCall(sid string, pending status.ToolCallStart, earlier []status.ToolCallStart) bool {
 	if pending.StartedAt.IsZero() {
-		return nil
+		return false
 	}
 	lines := claude.TranscriptLines(sid)
 	if _, _, settled := claude.ToolResultWindow(lines, pending.ID); settled {
-		return nil
+		return false
 	}
 	seen := map[string]bool{pending.ID: true}
-	for _, call := range running[:len(running)-1] {
+	for _, call := range earlier {
 		if call.ID == "?" || seen[call.ID] || call.StartedAt.IsZero() {
-			return nil
+			return false
 		}
 		seen[call.ID] = true
 		// The result must belong to this start and predate the pending call. A result
 		// recorded while the two calls overlapped cannot establish who raised the dialog.
 		at, before, found := claude.ToolResultWindow(lines, call.ID)
 		if !found || !at.After(call.StartedAt) || before.After(pending.StartedAt) {
-			return nil
+			return false
 		}
 	}
-	return running
+	return true
 }
 
 // onlyPendingPermissionCall disambiguates a wrap from a real newline. The latest PreToolUse
 // supplies the payload even if a sibling raised the dialog, so each other start must have
 // settled. A missed PreToolUse or a reset at turn end can still leave a call untracked.
-func onlyPendingPermissionCall(sid string, finished []status.ToolCallStart) bool {
-	running, ok := pendingPermissionCallSet(sid)
-	return ok && (len(running) == 1 || slices.Equal(running, finished))
+func onlyPendingPermissionCall(sid, pending string) bool {
+	running, ok := pendingPermissionCallSet(sid, pending)
+	if !ok {
+		return false
+	}
+	last := len(running) - 1
+	if last == 0 {
+		return true
+	}
+	transcript := claude.TranscriptSnapshot(sid)
+	if !transcriptConfirmsPermissionCall(sid, running[last], running[:last]) {
+		return false
+	}
+	// An intervening start cannot inherit evidence read for an earlier log snapshot.
+	current, ok := pendingPermissionCallSet(sid, pending)
+	return ok && slices.Equal(running, current) && maps.Equal(transcript, claude.TranscriptSnapshot(sid))
 }
 
-func pendingPermissionCallSet(sid string) ([]status.ToolCallStart, bool) {
-	pending, ok := status.ReadPendingPermissionToolUseID(sid)
-	if !ok || pending == "?" {
+func pendingPermissionCallSet(sid, pending string) ([]status.ToolCallStart, bool) {
+	if pending == "" || pending == "?" {
 		return nil, false
 	}
-	running, err := status.InFlightCalls(sid)
+	running, err := readPermissionCalls(sid)
 	return running, err == nil && len(running) != 0 && running[len(running)-1].ID == pending
 }
 
@@ -313,12 +321,11 @@ func HandleSessionPermissionRespond(w http.ResponseWriter, r *http.Request) {
 	st, _ := status.Read(sid)
 	// The pending-permission payload is what the card shows, and only claude's status hook
 	// writes it, so it also keeps every other kind's pane out of reach of these digits.
-	detail, command, hasPerm := status.ReadPendingPermissionCommand(sid)
-	if effectiveModal(sid, st.State) != "permission" || !hasPerm {
+	token := permissionToken(sid)
+	if effectiveModal(sid, st.State) != "permission" || token == "" {
 		httpx.WriteErr(w, http.StatusConflict, "no_permission", "no pending permission prompt (already handled?)")
 		return
 	}
-	token := permissionToken(sid)
 	if token != req.Expect {
 		httpx.WriteErr(w, http.StatusConflict, "permission_changed", "別の確認に変わりました。カードを確かめてからもう一度答えてください")
 		return
@@ -332,7 +339,7 @@ func HandleSessionPermissionRespond(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusConflict, "not_running", err.Error())
 		return
 	}
-	code, err := sendClaudePermission(sid, pane, req.Choice, detail, command, meta.Dir, token)
+	code, err := sendClaudePermission(sid, pane, req.Choice, meta.Dir, token)
 	switch code {
 	case "permission_changed":
 		httpx.WriteErr(w, http.StatusConflict, code, "別の確認に変わりました。カードを確かめてからもう一度答えてください")

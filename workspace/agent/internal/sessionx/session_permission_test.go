@@ -232,6 +232,42 @@ func TestPermissionRespondRechecksAfterCapture(t *testing.T) {
 	}
 }
 
+func TestPermissionAnswerRechecksTokenAfterCallLookup(t *testing.T) {
+	for _, route := range []string{"card", "bridge"} {
+		t.Run(route, func(t *testing.T) {
+			trace := fakeTmux(t)
+			withTempHome(t)
+			const name = "latepermission"
+			sid, p, _ := wrappedPermission(t, name)
+			expect := permissionToken(sid)
+			read := readPermissionCalls
+			readPermissionCalls = func(sid string) ([]status.ToolCallStart, error) {
+				calls, err := read(sid)
+				status.NoteCallEnd(sid, "toolu_p")
+				startCall(sid, "Bash · "+p[:65], p, "toolu_next")
+				status.PublishPermissionPrompt(sid, "")
+				return calls, err
+			}
+			t.Cleanup(func() { readPermissionCalls = read })
+			if route == "card" {
+				rec := postPermission(name, `{"choice":"allow","expect":"`+expect+`"}`)
+				if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "permission_changed") {
+					t.Fatalf("replaced prompt: %d %s", rec.Code, rec.Body.String())
+				}
+			} else {
+				meta, _ := session.ReadMeta(name)
+				if out, err := answerClaudePermission(meta, claude.PermAllow, expect, true); err != nil || !strings.Contains(out, "prompt changed") {
+					t.Fatalf("replaced prompt: %q %v", out, err)
+				}
+			}
+			data, err := os.ReadFile(trace)
+			if err != nil || strings.Contains(string(data), "send-keys") {
+				t.Fatalf("trace = %q, err = %v", data, err)
+			}
+		})
+	}
+}
+
 // The poll never pairs one prompt's text with another's id.
 func TestSurfacePermissionPromptIsOneSnapshot(t *testing.T) {
 	withTempHome(t)
@@ -818,6 +854,8 @@ func TestPermissionAnswerAfterDeniedCall(t *testing.T) {
 		olderStart       string
 		result           string
 		pendingResult    bool
+		resultOnCapture  bool
+		resultOnLastRead bool
 		newCallOnCapture bool
 		bridge           bool
 		want             int
@@ -828,6 +866,8 @@ func TestPermissionAnswerAfterDeniedCall(t *testing.T) {
 		{name: "result in same millisecond as pending start", result: "2026-11-09T06:30:02.123Z", want: http.StatusConflict},
 		{name: "from an earlier invocation", result: "2026-11-09T06:29:59Z", want: http.StatusConflict},
 		{name: "pending result without a clock", result: "2026-11-09T06:30:01Z", pendingResult: true, want: http.StatusConflict},
+		{name: "pending result during capture", result: "2026-11-09T06:30:01Z", resultOnCapture: true, want: http.StatusConflict},
+		{name: "pending result during final log read", result: "2026-11-09T06:30:01Z", resultOnLastRead: true, want: http.StatusConflict},
 		{name: "newer call during capture", result: "2026-11-09T06:30:01Z", newCallOnCapture: true, want: http.StatusConflict},
 		{name: "newer call during bridge capture", result: "2026-11-09T06:30:01Z", newCallOnCapture: true, bridge: true, want: http.StatusConflict},
 		{name: "bridge answers the captured pane", result: "2026-11-09T06:30:01Z", bridge: true, want: http.StatusOK},
@@ -846,12 +886,34 @@ func TestPermissionAnswerAfterDeniedCall(t *testing.T) {
 			pendingStart := start.Add(2*time.Second + 123400*time.Microsecond)
 			log := fmt.Sprintf("%s\n+toolu_p\t%d\n", olderStart, pendingStart.UnixNano())
 			writeFile(t, filepath.Join(paths.AgentStateDir(), "pending-perm", sid+".calls"), log)
+			transcriptPath := filepath.Join(paths.ClaudeConfigDir(), "projects", "p", sid+".jsonl")
+			const pendingResult = `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_p","content":"Done"}]}}` + "\n"
+			appendPendingResult := func() {
+				t.Helper()
+				current, err := os.ReadFile(transcriptPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, transcriptPath, string(current)+pendingResult)
+			}
 			if tc.result != "" {
 				result := fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":[{"type":"tool_result","tool_use_id":"toolu_earlier","is_error":true,"content":"Permission denied"}]}}`, tc.result) + "\n"
+				writeFile(t, transcriptPath, result)
 				if tc.pendingResult {
-					result += `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_p","content":"Done"}]}}` + "\n"
+					appendPendingResult()
 				}
-				writeFile(t, filepath.Join(paths.ClaudeConfigDir(), "projects", "p", sid+".jsonl"), result)
+			}
+			if tc.resultOnLastRead {
+				read, count := readPermissionCalls, 0
+				readPermissionCalls = func(sid string) ([]status.ToolCallStart, error) {
+					calls, err := read(sid)
+					count++
+					if count == 2 {
+						appendPendingResult()
+					}
+					return calls, err
+				}
+				t.Cleanup(func() { readPermissionCalls = read })
 			}
 			capture := capturePermissionPane
 			capturePermissionPane = func(pane string) string {
@@ -861,7 +923,11 @@ func TestPermissionAnswerAfterDeniedCall(t *testing.T) {
 				if tc.newCallOnCapture {
 					startCall(sid, "Bash · echo next", "echo next", "toolu_next")
 				}
-				return capture(pane)
+				text := capture(pane)
+				if tc.resultOnCapture {
+					appendPendingResult()
+				}
+				return text
 			}
 			if tc.bridge {
 				meta, _ := session.ReadMeta(name)
