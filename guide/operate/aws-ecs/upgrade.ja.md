@@ -61,6 +61,7 @@ VERSION=<v> ./update.sh --profile <p> --region <r> --dry-run
 | `--dry-run` | 計画を表示するだけで、何も変えない |
 | `--force` | 変更がなくても、Control Plane のサービスを新しくデプロイし直す |
 | `--pool-stack <stack>` | `ecs-ec2` で、スロットプールのスタックの名前を指定する |
+| `--mcp-catalog on\|off` | `30-ingress` のパラメータ `McpCatalog` を、新しいタグと同じデプロイで設定する。`off` は新しいバージョンと同時に効き、以後の更新でも保たれる。指定しなければスタックの値のままで、カタログは有効になる（[MCP カタログ](../secure/mcp.ja.md#mcp-カタログ)） |
 
 ### `update.sh` がすること
 
@@ -119,7 +120,7 @@ ECR リポジトリを所有する `20-platform` を先にデプロイします�
    VERSION=<v> ./release-ecr.sh --profile <p> --region <r>
    ```
 
-3. `30-ingress` を、タグだけを変えてデプロイし直します。ほかのパラメータは前の値のままです。
+3. `30-ingress` を、タグだけを変えてデプロイし直します（MCP カタログを無効のままにするには `McpCatalog=off` も指定します）。ほかのパラメータは前の値のままです。
 
    ```bash
    CFN_BUCKET=$(aws cloudformation describe-stacks --stack-name <platform stack> --query "Stacks[0].Outputs[?OutputKey=='CfnTemplatesBucket'].OutputValue" --output text --profile <p> --region <r>)

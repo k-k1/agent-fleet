@@ -3,8 +3,8 @@
 // search cache are internal/mcpcatalog; this package reads the tenant's policy, says which
 // entries a member may add, and writes the wire.
 //
-// The catalog is off unless AF_MCP_CATALOG is on (FromEnv). Off, the member routes answer
-// mcp_catalog_off and nothing is fetched; a deployment with no egress keeps it off
+// The catalog is on unless AF_MCP_CATALOG turns it off (FromEnv). Off, the member routes answer
+// mcp_catalog_off and nothing is fetched; a deployment with no egress turns it off
 // (decision 1). The policy routes work either way, so an admin can choose before the catalog
 // is switched on.
 package mcpcatalogsrv

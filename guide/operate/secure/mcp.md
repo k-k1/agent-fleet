@@ -26,6 +26,19 @@ Members can register their own MCP servers, and tenant administrators can distri
 | Only remote (HTTP) servers can be distributed | Distributing stdio would equal letting an administrator run any command in everyone's container. Personal registrations can use stdio. |
 | It is tied to outbound traffic | A server whose endpoint is not on the allowlist does not work, even when registered. Members' requests arrive under "Proposed (needs approval)" in Admin > Egress ([Control outbound traffic](egress.md#approve-members-requests)). |
 
+## The MCP catalog
+
+Members can search the official MCP Registry and add a server from it, with [mcporigin](https://mcporigin.dev)'s verdict on each remote shown as a badge ([Add a server from the MCP catalog](../../user/integrations/mcp-servers.md#add-a-server-from-the-mcp-catalog)). Tenant administrators choose which badges their members may add ([Choose what members may add from the MCP catalog](../../admin/mcp-distribute.md#choose-what-members-may-add-from-the-mcp-catalog)).
+
+| What to know | Detail |
+|---|---|
+| It is on by default, upgrades included | A deployment that never set `AF_MCP_CATALOG` has the catalog on once it runs this version. Unset or empty, `1`, `true`, `on` and `yes` turn it on; `0`, `false`, `off` and `no` turn it off; spaces around the value and letter case do not matter. Any other value leaves it off, with a startup warning. Off, the tab offers no catalog, the daily check stops, and definitions already added from it keep working. |
+| When the Control Plane reaches out | It reads `registry.modelcontextprotocol.io` (or `AF_MCP_CATALOG_REGISTRY_URL`) and `mcporigin.dev` over HTTPS when a member searches, adds, or confirms a server's new sign-in server (the verdict is read again then). The check also reads them for definitions added from the catalog whose check is due: once a day, and also right after a start, so a restarted deployment that already has such definitions reaches out at start-up. A deployment with none does not. A deployment that restricts the Control Plane's own outbound traffic either allows HTTPS to both hosts, or turns the catalog off in the same update that brings this version: on ECS, `update.sh --mcp-catalog off`, or `AF_INSTALL_MCP_CATALOG=off` on the AWS CloudShell command (both set the `30-ingress` parameter `McpCatalog=off`, which later updates keep); elsewhere, `AF_MCP_CATALOG=off` in the Control Plane's environment. |
+| When a host cannot be reached | The Registry unreachable: searches and adds fail with a message, and nothing is stored. mcporigin unreachable: its servers show as **Not judged**, so a tenant at "Anything not marked Warning" can still add them, and every other level refuses them. The daily check keeps the last result it read, and after 48 hours the definition says the check is out of date. |
+| It adds no destination by itself | Each add requests the hosts the server needs on the workspace allowlist as **Proposed (needs approval)** ([Control outbound traffic](egress.md#approve-members-requests)). |
+| It is guidance, not a boundary | Members can still register any URL by hand. The tenant's level and the badges decide only what the catalog offers. |
+| Another registry | `AF_MCP_CATALOG_REGISTRY_URL` takes an `https` URL. mcporigin judges only the official Registry and is not read for another one, so every server from it is **Not judged**, and only a tenant at "Anything not marked Warning" can add it. |
+
 ## Enable inbound MCP connections
 
 Members issue a token under Settings > Outside access > MCP tokens & apps and drive the workspace from Claude Code or Claude Desktop on their own machine.

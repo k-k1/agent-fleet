@@ -49,6 +49,7 @@ export const NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/;
 
 import { asRefusal } from "./mcpOAuth.ts";
 import type { Refusal } from "./mcpOAuth.ts";
+import type { CatalogRef } from "./mcpCatalogWire.ts";
 
 export interface McpServer {
   id: string;
@@ -84,6 +85,9 @@ export interface McpServer {
   // Built-in rows only: the agent kinds whose own config already holds a server of this name,
   // so the Agent leaves this one out there. Absent from an older Agent.
   clashes?: string[];
+  // Set on a definition added from the MCP catalog (ADR 0150): where it came from, and the issuer
+  // the add's connection test found. Only the Agent writes it.
+  catalogRef?: CatalogRef;
 }
 
 export interface Registry {

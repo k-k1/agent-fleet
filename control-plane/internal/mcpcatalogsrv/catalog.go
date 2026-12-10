@@ -76,13 +76,18 @@ const (
 	envRegistryURL = "AF_MCP_CATALOG_REGISTRY_URL"
 )
 
-// FromEnv builds the catalog when AF_MCP_CATALOG is on (1, true or on), reading
+// FromEnv builds the catalog unless AF_MCP_CATALOG turns it off (0, false, off or no), reading
 // AF_MCP_CATALOG_REGISTRY_URL in place of the official Registry when set. It returns nil, the
-// catalog off, otherwise or when the URL is unusable.
+// catalog off, when it is turned off or the URL is unusable. Any other value of the switch is
+// off as well, with a warning: a deployment that meant to cut the catalog's egress must not get
+// it from a typo.
 func FromEnv() Catalog {
-	switch strings.ToLower(strings.TrimSpace(envx.Or(envSwitch, ""))) {
-	case "1", "true", "on":
+	switch v := strings.ToLower(strings.TrimSpace(envx.Or(envSwitch, ""))); v {
+	case "", "1", "true", "on", "yes":
+	case "0", "false", "off", "no":
+		return nil
 	default:
+		log.Printf("WARN: MCP catalog off: %s=%q is neither on nor off", envSwitch, v)
 		return nil
 	}
 	reg, err := mcpcatalog.NewRegistryClient(strings.TrimSpace(envx.Or(envRegistryURL, "")))
@@ -168,9 +173,12 @@ func (a api) policy(ctx context.Context, tenantID string) (mcpcatalog.Policy, bo
 // searchWire is GET /api/mcp-catalog/search?q=. Everything in it is for display: the add
 // reads the Registry and mcporigin again and applies the policy to what it reads then.
 type searchWire struct {
-	Query     string    `json:"query"`
-	Policy    string    `json:"policy"`
-	FetchedAt time.Time `json:"fetchedAt"`
+	Query  string `json:"query"`
+	Policy string `json:"policy"`
+	// PolicyIsDefault: no administrator has chosen, read with Policy, so the Console never shows
+	// one with the other from an earlier read.
+	PolicyIsDefault bool      `json:"policyIsDefault"`
+	FetchedAt       time.Time `json:"fetchedAt"`
 	// Truncated: the Registry had more results than one search reads.
 	Truncated bool `json:"truncated"`
 	// HiddenCount is the number of remotes with hidden set, which the Console puts behind
@@ -284,7 +292,7 @@ func (a api) search(w http.ResponseWriter, r *http.Request) {
 		writeAPIErr(w, &APIError{http.StatusBadRequest, codeQueryInvalid, "q must be 2 to 100 characters, with no control characters"})
 		return
 	}
-	p, _, err := a.policy(r.Context(), mv.TenantID)
+	p, isDefault, err := a.policy(r.Context(), mv.TenantID)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
@@ -302,7 +310,9 @@ func (a api) search(w http.ResponseWriter, r *http.Request) {
 		writeAPIErr(w, &APIError{http.StatusServiceUnavailable, codeRegistryUnavailable, "the MCP Registry could not be read"})
 		return
 	}
-	writeJSON(w, http.StatusOK, searchAnswer(q, p, view))
+	out := searchAnswer(q, p, view)
+	out.PolicyIsDefault = isDefault
+	writeJSON(w, http.StatusOK, out)
 }
 
 // searchAnswer builds the wire for one view under policy p.

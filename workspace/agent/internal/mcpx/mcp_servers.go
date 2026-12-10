@@ -163,6 +163,9 @@ func HandleServerEnabled(w http.ResponseWriter, r *http.Request) {
 // probeServer is mcpreg.Probe, replaceable by tests.
 var probeServer = mcpreg.Probe
 
+// probeCatalogServer tests a stored catalog definition (mcpreg.ProbeCatalog); replaceable by tests.
+var probeCatalogServer = mcpreg.ProbeCatalog
+
 // HandleServerTest runs the handshake (docs/log/48 §10). The body is a definition:
 // with an id it is resolved against the stored one first, so masked secrets are
 // filled in — which lets the Console test a saved server AND an unsaved edit through
@@ -213,6 +216,15 @@ func HandleServerTest(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+	// A stored definition added from the catalog, tested at the catalog's address, is tested as its
+	// add was: under the catalog's network rules, and without the server's own text when it sends
+	// header values. A URL the member typed instead is theirs, tested as any other.
+	if found && stored.CatalogRef != nil && probe.Transport == mcpreg.TransportHTTP && probe.URL == stored.CatalogRef.URL {
+		res := probeCatalogServer(ctx, probe)
+		withholdUpstreamText(&res, nil, probe.Headers)
+		httpx.WriteJSON(w, http.StatusOK, res)
+		return
+	}
 	httpx.WriteJSON(w, http.StatusOK, probeServer(ctx, probe))
 }
 
