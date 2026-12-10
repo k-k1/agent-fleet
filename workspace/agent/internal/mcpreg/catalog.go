@@ -119,6 +119,12 @@ func CreateFromCatalog(ctx context.Context, req CatalogRequest) (CatalogResult, 
 		if res.OAuth == nil || res.OAuth.Selected == "" {
 			return CatalogResult{}, probeRefusal(res)
 		}
+		// Stored as OAuth-only, so it must be signable: the endpoints StartOAuth needs are there.
+		if !selectedEndpointsUsable(*res.OAuth) {
+			p := res
+			return CatalogResult{}, &CatalogError{Status: http.StatusConflict, Code: OAuthErrEndpoints, Probe: &p, Issuer: res.OAuth.Selected,
+				Message: "the authorization server's authorization or token endpoint is missing or not https"}
+		}
 	case OAuthCheckNone:
 		if !res.OK {
 			return CatalogResult{}, probeRefusal(res)
@@ -252,6 +258,17 @@ func catalogIssuerCheck(d ServerDef, srvIssuer string) *OAuthError {
 	return e
 }
 
+// selectedEndpointsUsable reports whether the authorization server rep selected has the
+// authorization and token endpoints a sign-in needs (StartOAuth's own check).
+func selectedEndpointsUsable(rep OAuthReport) bool {
+	for _, s := range rep.Servers {
+		if s.Valid && s.Issuer == rep.Selected {
+			return endpointUsable(s.ep.authorization) && endpointUsable(s.ep.token)
+		}
+	}
+	return false
+}
+
 // catalogStillAt reports, as an OAuthError, whether the catalog definition d is still what a
 // sign-in prepared from it assumed: same URL, OAuth, the same reference, and the recorded issuer
 // is issuer. Called under the definition's gate, right before the request it allows.
@@ -305,6 +322,11 @@ func ConfirmCatalogIssuer(ctx context.Context, serverID, issuer string) (ServerD
 		// Discovery answered and selects another issuer, or none: what the member saw is stale.
 		e := oerr(http.StatusConflict, OAuthErrCatalogIssuerStale, "the server's authorization server is not the one confirmed; look again")
 		e.Issuer = rep.Selected
+		return ServerDef{}, e
+	}
+	if !selectedEndpointsUsable(rep) {
+		e := oerr(http.StatusUnprocessableEntity, OAuthErrEndpoints, "the authorization server's authorization or token endpoint is missing or not https")
+		e.Issuer = issuer
 		return ServerDef{}, e
 	}
 	mu := lockFor(serverLockKey(serverID))
@@ -462,6 +484,10 @@ func readCatalogIDs() (map[string]bool, error) {
 	var c catalogIDs
 	if err := json.Unmarshal(b, &c); err != nil {
 		return nil, fmt.Errorf("the MCP catalog record is unreadable: %w", err)
+	}
+	// Every writer writes an array, an empty one too: null, {} or {"ids":null} is not a record.
+	if c.IDs == nil {
+		return nil, errors.New("the MCP catalog record has no list of ids")
 	}
 	for _, id := range c.IDs {
 		out[id] = true

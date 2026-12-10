@@ -508,29 +508,36 @@ func TestUnreadableRecordHoldsUnreferencedRemotes(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(catalogIDsPath(), []byte("{not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	got, err := Get(d.ID)
-	if err != nil || !catalogRefLost(got) {
-		t.Fatalf("get = %+v %v, want it held as lost", got.CatalogRef, err)
-	}
-	if gr := currentGrant(d.ID); gr != nil {
-		t.Errorf("a grant applies: %+v", gr)
-	}
-	_, err = StartOAuth(context.Background(), d.ID, startReq(nil))
-	wantCode(t, err, OAuthErrCatalogRefLost)
-	defs, err := ForSession(session.KindClaude)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, s := range defs {
-		if s.ID == d.ID {
-			t.Errorf("handed to a session: %+v", s)
+	// A record that does not parse, and JSON that parses but holds no list of ids, alike.
+	for _, payload := range []string{"{not json", "null", "{}", `{"ids":null}`} {
+		if err := os.WriteFile(catalogIDsPath(), []byte(payload), 0o600); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if b, _ := os.ReadFile(catalogIDsPath()); string(b) != "{not json" {
-		t.Errorf("the record was written over: %q", b)
+		got, err := Get(d.ID)
+		if err != nil || !catalogRefLost(got) {
+			t.Errorf("%s: get = %+v %v, want it held as lost", payload, got.CatalogRef, err)
+			continue
+		}
+		if gr := currentGrant(d.ID); gr != nil {
+			t.Errorf("%s: a grant applies: %+v", payload, gr)
+		}
+		_, err = StartOAuth(context.Background(), d.ID, startReq(nil))
+		wantCode(t, err, OAuthErrCatalogRefLost)
+		defs, err := ForSession(session.KindClaude)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range defs {
+			if s.ID == d.ID {
+				t.Errorf("%s: handed to a session: %+v", payload, s)
+			}
+		}
+		if err := markCatalogID("mcp-other"); err == nil {
+			t.Errorf("%s: a record without ids took a new id", payload)
+		}
+		if b, _ := os.ReadFile(catalogIDsPath()); string(b) != payload {
+			t.Errorf("%s: the record was written over: %q", payload, b)
+		}
 	}
 }
 
@@ -599,5 +606,78 @@ func TestLegacySessionChallengeAfterAFirstListing(t *testing.T) {
 	res = Probe(context.Background(), ServerDef{Transport: TransportHTTP, URL: bare.URL + "/mcp", Enabled: true})
 	if res.OAuthCheck == OAuthCheckNone {
 		t.Errorf("an unreadable session challenge settled OAuth as none: %+v", res)
+	}
+}
+
+// A catalog definition re-pointed or taken off OAuth through the edit form loses its grant in the
+// edit's own store write. Whether or not the edit's revocation got through, a disconnect or a
+// renewal that follows finds no grant to send out under the plain definition.
+func TestCatalogEditEndsTheSignInInTheSameWrite(t *testing.T) {
+	for name, change := range map[string]func(d *ServerDef, f *asFake){
+		"url":  func(d *ServerDef, f *asFake) { d.URL = f.url("/moved") },
+		"auth": func(d *ServerDef, _ *asFake) { d.Auth = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			withTempHome(t)
+			resetOAuthState(t)
+			f := newASFake(t, nil)
+			var outbound atomic.Int32
+			inside := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { outbound.Add(1) }))
+			t.Cleanup(inside.Close)
+			id := catalogServer(t, f, f.url(""), false)
+			if err := secrets.Update(func(s *secrets.Data) error {
+				s.MCPOAuth = append(s.MCPOAuth, secrets.MCPOAuthGrant{ServerID: id, Issuer: f.url(""), Registration: OAuthRegDCR,
+					ClientID: "c", TokenAuth: "none", TokenEndpoint: inside.URL + "/token", RevocationEndpoint: inside.URL + "/revoke",
+					Resource: f.url("/mcp"), AccessToken: "at", RefreshToken: "rt", ExpiresAt: 1, ConnectedAt: 1})
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			// The grant's endpoints are "inside" from here on: the edit's own revocation is refused.
+			SetCatalogAllowLocal(false)
+			t.Cleanup(func() { SetCatalogAllowLocal(true) })
+			d, _ := Get(id)
+			change(&d, f)
+			refused := catalogRefused.Load()
+			if _, err := Update(id, d); err != nil {
+				t.Fatal(err)
+			}
+			if catalogRefused.Load() == refused {
+				t.Error("the edit's revocation was not sent under the catalog's rules")
+			}
+			if s, _ := secrets.Load(); len(s.MCPOAuth) != 0 {
+				t.Errorf("the grant outlived the edit's write: %+v", s.MCPOAuth)
+			}
+			_, _ = DisconnectOAuth(context.Background(), id)
+			_, _, _, _ = refreshGrantGen(context.Background(), id, "")
+			if n := outbound.Load(); n != 0 {
+				t.Errorf("%d requests reached the old grant's endpoints without the catalog's rules", n)
+			}
+		})
+	}
+}
+
+// An authorization server without a usable token endpoint cannot be signed in to: the catalog add
+// does not store a definition it would have to sign in to, and a confirmation does not record it.
+func TestCatalogRefusesAnIssuerWithoutEndpoints(t *testing.T) {
+	withTempHome(t)
+	resetOAuthState(t)
+	f := newASFake(t, map[string]any{"token_endpoint": nil})
+	_, err := CreateFromCatalog(context.Background(), CatalogRequest{
+		Def: ServerDef{Name: "no-token", Transport: TransportHTTP, URL: f.url("/mcp"), Enabled: true},
+		Ref: catalogRef(f.url("/mcp")),
+	})
+	var ce *CatalogError
+	if !errors.As(err, &ce) || ce.Code != OAuthErrEndpoints || ce.Issuer != f.url("") {
+		t.Errorf("add = %v", err)
+	}
+	if got := storedMCP(t); len(got) != 0 {
+		t.Errorf("stored = %+v", got)
+	}
+	id := catalogServer(t, f, "", true)
+	_, err = ConfirmCatalogIssuer(context.Background(), id, f.url(""))
+	wantCode(t, err, OAuthErrEndpoints)
+	if d, _ := Get(id); !d.CatalogRef.NoOAuth || d.CatalogRef.Issuer != "" {
+		t.Errorf("recorded = %+v", d.CatalogRef)
 	}
 }

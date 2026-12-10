@@ -9,6 +9,7 @@ package mcpreg
 // collides is kept on disk (nothing is silently deleted) but marked and skipped.
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -408,11 +409,28 @@ func nextUpdatedAt(old int64) int64 {
 // Update replaces a user-scope definition. Masked secret values keep their stored
 // counterparts. Tenant rows are read-only locally (use SetEnabled); builtin rows are read-only, period.
 func Update(id string, in ServerDef) (ServerDef, error) {
+	out, ended, err := update(id, in)
+	if len(ended) > 0 {
+		// Revoked after the gate is released, under the catalog's network rules the grants were
+		// made under; they are already out of the store whatever the answer.
+		ctx, cancel := context.WithTimeout(withCatalogNet(context.Background()), 2*oauthHTTPTimeout)
+		defer cancel()
+		for _, g := range ended {
+			revokeUnstored(ctx, g)
+		}
+	}
+	return out, err
+}
+
+// update is Update's store transaction. ended are the grants it took out of the store: those of a
+// catalog definition whose URL changed or that left OAuth.
+func update(id string, in ServerDef) (ServerDef, []secrets.MCPOAuthGrant, error) {
 	defer catalogGate(id).write()()
 	var out ServerDef
+	var ended []secrets.MCPOAuthGrant
 	unmark := false
 	err := editDefs("", func(s *secrets.Data) error {
-		unmark = false
+		unmark, ended = false, nil
 		idx := -1
 		for i := range s.MCP {
 			if s.MCP[i].ID == id {
@@ -460,25 +478,40 @@ func Update(id string, in ServerDef) (ServerDef, error) {
 		}
 		// Re-pointed through the URL form: a plain definition from now on, whether it still had its
 		// reference or had lost it. The record goes once the store is written (unmarkCatalogID).
-		listed, _ := loadCatalogIDs()
+		listed, known := loadCatalogIDs()
+		wasCatalog := stored.CatalogRef != nil || listed[id] || (!known && stored.Transport == TransportHTTP)
 		unmark = in.URL != stored.URL && (stored.CatalogRef != nil || listed[id])
+		// A catalog definition's sign-in ends in this very write when it is re-pointed or leaves
+		// OAuth: no later disconnect or renewal can find its grant under the plain definition it
+		// becomes and send its tokens out without the catalog's network rules.
+		if wasCatalog && (in.URL != stored.URL || (stored.Auth == AuthOAuth && in.Auth != AuthOAuth)) {
+			kept := s.MCPOAuth[:0]
+			for _, g := range s.MCPOAuth {
+				if g.ServerID == id {
+					ended = append(ended, g)
+					continue
+				}
+				kept = append(kept, g)
+			}
+			s.MCPOAuth = kept
+		}
 		out = MergeSecrets(in, stored)
 		s.MCP[idx] = out
 		return nil
 	})
 	if errors.Is(err, errNotStored) {
 		if _, gerr := Get(id); gerr == nil {
-			return ServerDef{}, ErrReadOnly
+			return ServerDef{}, nil, ErrReadOnly
 		}
-		return ServerDef{}, ErrNotFound
+		return ServerDef{}, nil, ErrNotFound
 	}
 	if err != nil {
-		return ServerDef{}, err
+		return ServerDef{}, nil, err
 	}
 	if unmark {
 		unmarkCatalogID(id)
 	}
-	return out, nil
+	return out, ended, nil
 }
 
 // Delete removes a user-scope definition. Tenant rows can only be opted out of.
