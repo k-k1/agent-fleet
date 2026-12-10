@@ -70,6 +70,11 @@ func (s sources) Lookup(ctx context.Context, name string) (mcpcatalog.OriginInfo
 
 func (s sources) Registry() string { return s.reg.Base() }
 
+// Shortlist reads mcporigin's shortlist, for the featured list (NewFeatured).
+func (s sources) Shortlist(ctx context.Context) (mcpcatalog.Shortlist, error) {
+	return s.origin.Shortlist(ctx)
+}
+
 // Environment of FromEnv.
 const (
 	envSwitch      = "AF_MCP_CATALOG"

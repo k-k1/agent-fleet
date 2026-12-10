@@ -1,0 +1,426 @@
+package mcpcatalogsrv
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalog"
+	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+)
+
+// Wire codes of the featured list; declared in control-plane/errcodes.go and the Console's
+// catalogue like the others.
+const (
+	// codeFeaturedMoved: the publication or the tenant's list is not the one the admin reviewed
+	// (or no newer than the list held). Nothing changed; the admin reads the change set again.
+	codeFeaturedMoved = "mcp_catalog_featured_moved"
+	// codeFeaturedNone: there is no publication to apply, or no list held to apply
+	// automatically over (the first list is always applied by an admin).
+	codeFeaturedNone = "mcp_catalog_featured_none"
+)
+
+// featuredViewDeadline bounds the member's view, the Registry reads included.
+const featuredViewDeadline = 30 * time.Second
+
+// RegisterFeatured adds the featured list's routes. f nil is the catalog off: the member's
+// route answers mcp_catalog_off, an admin still reads and applies what is held, and a take-in
+// fetches nothing.
+func RegisterFeatured(mux *http.ServeMux, cp CP, f *Featured) {
+	a := featuredAPI{cp: cp, f: f}
+	mux.HandleFunc("GET /api/mcp-catalog/featured", a.member)
+	mux.HandleFunc("GET /api/admin/tenants/{slug}/mcp-catalog-featured", a.get)
+	mux.HandleFunc("POST /api/admin/tenants/{slug}/mcp-catalog-featured/fetch", a.takeIn)
+	mux.HandleFunc("POST /api/admin/tenants/{slug}/mcp-catalog-featured/apply", a.apply)
+	mux.HandleFunc("PUT /api/admin/tenants/{slug}/mcp-catalog-featured/auto", a.auto)
+}
+
+type featuredAPI struct {
+	cp CP
+	f  *Featured
+}
+
+func (a featuredAPI) clock() time.Time {
+	if a.f != nil {
+		return a.f.now()
+	}
+	return time.Now()
+}
+
+// featuredAdminWire is the admin's view of the tenant's featured list.
+type featuredAdminWire struct {
+	Tenant string `json:"tenant"`
+	// Served is whether this deployment has the catalog on: off, nothing is fetched.
+	Served bool `json:"served"`
+	// Held is the list the tenant holds, nil while none was applied.
+	Held *featuredHeldWire `json:"held"`
+	// AutoApply, and the last automatic apply's failure code with its time.
+	AutoApply   bool       `json:"autoApply"`
+	AutoError   string     `json:"autoError,omitempty"`
+	AutoErrorAt *time.Time `json:"autoErrorAt,omitempty"`
+	// Publication is the deployment's copy of mcporigin's shortlist, nil before the first one.
+	Publication *featuredPublicationWire `json:"publication"`
+	// Fetch is the latest attempt: when it started and its failure code ("" for a success).
+	Fetch *featuredFetchWire `json:"fetch"`
+	// Pending is set when the publication is newer than the list held (or nothing is held):
+	// Changes is then the change set an apply makes, computed now.
+	Pending bool                        `json:"pending"`
+	Changes *mcpcatalog.FeaturedChanges `json:"changes,omitempty"`
+}
+
+// featuredHeldWire is the list held. GeneratedAt is when mcporigin made the publication,
+// AppliedAt when it was applied here, and each remote's readAt when mcporigin read it: three
+// times shown apart, never one for another.
+type featuredHeldWire struct {
+	Digest         string                      `json:"digest"`
+	GeneratedAt    time.Time                   `json:"generatedAt"`
+	SpecVersion    string                      `json:"specVersion"`
+	ProminenceList string                      `json:"prominenceList"`
+	AppliedAt      time.Time                   `json:"appliedAt"`
+	AppliedBy      string                      `json:"appliedBy"`
+	Remotes        []mcpcatalog.FeaturedRemote `json:"remotes"`
+}
+
+type featuredPublicationWire struct {
+	Digest      string    `json:"digest"`
+	GeneratedAt time.Time `json:"generatedAt"`
+	// FetchedAt is when this publication became the copy.
+	FetchedAt time.Time `json:"fetchedAt"`
+}
+
+type featuredFetchWire struct {
+	AttemptAt time.Time `json:"attemptAt"`
+	Error     string    `json:"error,omitempty"`
+}
+
+func ms(v int64) time.Time { return time.UnixMilli(v).UTC() }
+
+// adminView builds the admin's view of tenant t.
+func (a featuredAPI) adminView(ctx context.Context, t store.Tenant) (featuredAdminWire, error) {
+	st := a.cp.Store()
+	out := featuredAdminWire{Tenant: t.Slug, Served: a.f != nil}
+	h, rows, err := st.GetTenantMCPFeatured(ctx, t.ID)
+	if err != nil {
+		return out, err
+	}
+	held, err := featuredFromStore(h, rows)
+	if err != nil {
+		return out, err
+	}
+	out.AutoApply, out.AutoError = h.AutoApply, h.AutoError
+	if h.AutoErrorAt > 0 && h.AutoError != "" {
+		at := ms(h.AutoErrorAt)
+		out.AutoErrorAt = &at
+	}
+	if h.Held() {
+		out.Held = &featuredHeldWire{Digest: h.Digest, GeneratedAt: held.GeneratedAt, SpecVersion: h.SpecVersion,
+			ProminenceList: h.ProminenceList, AppliedAt: ms(h.AppliedAt), AppliedBy: h.AppliedBy, Remotes: held.Remotes}
+	}
+	c, found, err := st.GetMCPShortlistFetch(ctx)
+	if err != nil {
+		return out, err
+	}
+	if found && c.AttemptAt > 0 {
+		out.Fetch = &featuredFetchWire{AttemptAt: ms(c.AttemptAt), Error: c.LastError}
+	}
+	if !found || c.Digest == "" {
+		return out, nil
+	}
+	pub, err := featuredFromBody(c.Body, c.Digest)
+	if err != nil {
+		return out, err
+	}
+	out.Publication = &featuredPublicationWire{Digest: c.Digest, GeneratedAt: pub.GeneratedAt, FetchedAt: ms(c.FetchedAt)}
+	if !h.Held() || c.GeneratedAt > h.GeneratedAt {
+		changes := mcpcatalog.FeaturedChangeSet(held, pub)
+		out.Pending, out.Changes = true, &changes
+	}
+	return out, nil
+}
+
+// get (GET /api/admin/tenants/{slug}/mcp-catalog-featured) is the admin's view.
+func (a featuredAPI) get(w http.ResponseWriter, r *http.Request) {
+	_, t, ok := a.cp.TenantAdminFor(w, r, r.PathValue("slug"))
+	if !ok {
+		return
+	}
+	out, err := a.adminView(r.Context(), t)
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// takeIn (POST …/mcp-catalog-featured/fetch) is the admin's take-in: it fetches only when the
+// copy is over an hour old and no fetch started deployment-wide in the last ten minutes
+// (Featured.TakeIn), then answers the view. It applies nothing.
+func (a featuredAPI) takeIn(w http.ResponseWriter, r *http.Request) {
+	_, t, ok := a.cp.TenantAdminFor(w, r, r.PathValue("slug"))
+	if !ok {
+		return
+	}
+	if a.f == nil {
+		writeOff(w)
+		return
+	}
+	if _, err := a.f.TakeIn(r.Context()); err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	out, err := a.adminView(r.Context(), t)
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// apply (POST …/mcp-catalog-featured/apply, body {"publication": digest, "base": digest}) replaces
+// the tenant's list with the publication in one step, bound to what the admin reviewed: the
+// publication's digest, and the digest of the list the change set was computed against ("" for
+// none). Either moved, or a publication no newer than the list held, is 409
+// mcp_catalog_featured_moved and nothing changes. It works with the catalog off: it applies
+// what was fetched before.
+func (a featuredAPI) apply(w http.ResponseWriter, r *http.Request) {
+	ident, t, ok := a.cp.TenantAdminFor(w, r, r.PathValue("slug"))
+	if !ok {
+		return
+	}
+	var body struct {
+		Publication string `json:"publication"`
+		Base        string `json:"base"`
+	}
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	if body.Publication == "" {
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "publication is required"})
+		return
+	}
+	st := a.cp.Store()
+	c, found, err := st.GetMCPShortlistFetch(r.Context())
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	if !found || c.Digest == "" {
+		writeAPIErr(w, &APIError{http.StatusConflict, codeFeaturedNone, "no featured list has been fetched yet"})
+		return
+	}
+	if c.Digest != body.Publication {
+		writeMoved(w)
+		return
+	}
+	pub, err := featuredFromBody(c.Body, c.Digest)
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	head, rows, err := featuredForStore(pub, ident.ID, a.clock())
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	// The store applies only over body.Base, so the audit row's "from" is that list.
+	err = st.ApplyTenantMCPFeatured(r.Context(), t.ID, body.Base, false, head, rows,
+		featuredApplyAudit(t.ID, t.Slug, "user", ident.ID, store.MCPFeaturedHead{Digest: body.Base}, head, len(rows)))
+	switch {
+	case err == nil:
+	case errors.Is(err, store.ErrMCPFeaturedBaseChanged), errors.Is(err, store.ErrMCPFeaturedNotNewer):
+		writeMoved(w)
+		return
+	default:
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	out, err := a.adminView(r.Context(), t)
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func writeMoved(w http.ResponseWriter) {
+	writeAPIErr(w, &APIError{http.StatusConflict, codeFeaturedMoved,
+		"the featured list or the publication changed since it was reviewed; review the changes again"})
+}
+
+// auto (PUT …/mcp-catalog-featured/auto, body {"auto": bool}) turns the automatic apply on or
+// off, audited from the value it replaced. On needs a list held: the first list is always an
+// admin's apply.
+func (a featuredAPI) auto(w http.ResponseWriter, r *http.Request) {
+	ident, t, ok := a.cp.TenantAdminFor(w, r, r.PathValue("slug"))
+	if !ok {
+		return
+	}
+	var body struct {
+		Auto *bool `json:"auto"`
+	}
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	if body.Auto == nil {
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "auto is required"})
+		return
+	}
+	st := a.cp.Store()
+	if *body.Auto {
+		h, _, err := st.GetTenantMCPFeatured(r.Context(), t.ID)
+		if err != nil {
+			writeAPIErr(w, internalErr(err))
+			return
+		}
+		// A list removed after this read is not possible: nothing removes a held list.
+		if !h.Held() {
+			writeAPIErr(w, &APIError{http.StatusConflict, codeFeaturedNone, "apply a featured list before turning on the automatic apply"})
+			return
+		}
+	}
+	if _, err := st.SetTenantMCPFeaturedAuto(r.Context(), t.ID, *body.Auto, func(before bool) store.AuditLog {
+		return store.AuditLog{ID: store.NewID(), TenantID: t.ID, ActorKind: "user", ActorID: ident.ID,
+			Action: "tenant.mcp_catalog_featured.auto", Target: t.Slug,
+			Detail: fmt.Sprintf("from=%t to=%t", before, *body.Auto), At: store.NowTS()}
+	}); err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	out, err := a.adminView(r.Context(), t)
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// featuredMemberWire is GET /api/mcp-catalog/featured: the tenant's held list as a member sees
+// it. Everything in it is for display: the add reads the Registry and mcporigin again.
+type featuredMemberWire struct {
+	Policy          string `json:"policy"`
+	PolicyIsDefault bool   `json:"policyIsDefault"`
+	// Held is false while the tenant's admins have applied no list; Items is then empty.
+	Held        bool               `json:"held"`
+	GeneratedAt *time.Time         `json:"generatedAt,omitempty"`
+	Items       []featuredItemWire `json:"items"`
+	// LeftOut counts the listed remotes not shown: the version is deleted or gone, or has no
+	// streamable-http remote at the listed index any more.
+	LeftOut int `json:"leftOut"`
+}
+
+// featuredItemWire is one listed remote. Unavailable: its version could not be read now; Remote
+// is then nil and the entry shows the listed name and title only.
+type featuredItemWire struct {
+	Name          string      `json:"name"`
+	Version       string      `json:"version"`
+	Title         string      `json:"title,omitempty"`
+	Description   string      `json:"description,omitempty"`
+	WebsiteURL    string      `json:"websiteUrl,omitempty"`
+	Status        string      `json:"status,omitempty"`
+	StatusMessage string      `json:"statusMessage,omitempty"`
+	Unavailable   bool        `json:"unavailable,omitempty"`
+	Remote        *remoteWire `json:"remote,omitempty"`
+}
+
+// member (GET /api/mcp-catalog/featured) is the tenant's held list, each remote read from its
+// exact Registry version and index: never a later version. A deleted or missing version, or an
+// index with no streamable-http remote, is left out. The badge is the held verdict's, with the
+// publication's time, and whether the remote is addable is decided as the search decides it
+// under the tenant's policy.
+func (a featuredAPI) member(w http.ResponseWriter, r *http.Request) {
+	_, mv, ok := a.cp.MemberFor(w, r)
+	if !ok {
+		return
+	}
+	if a.f == nil {
+		writeOff(w)
+		return
+	}
+	st := a.cp.Store()
+	stored, err := st.GetTenantMCPCatalogPolicy(r.Context(), mv.TenantID)
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	p, isDefault := mcpcatalog.PolicyOf(stored)
+	h, rows, err := st.GetTenantMCPFeatured(r.Context(), mv.TenantID)
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	l, err := featuredFromStore(h, rows)
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	out := featuredMemberWire{Policy: string(p), PolicyIsDefault: isDefault, Held: h.Held(), Items: []featuredItemWire{}}
+	if !h.Held() {
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+	out.GeneratedAt = &l.GeneratedAt
+	ctx, cancel := context.WithTimeout(r.Context(), featuredViewDeadline)
+	defer cancel()
+	reads := a.f.versions.getAll(ctx, l)
+	for _, fr := range l.Remotes {
+		item, shown := featuredItem(p, l, fr, reads[versionKey(fr.Name, fr.Version)])
+		if !shown {
+			out.LeftOut++
+			continue
+		}
+		out.Items = append(out.Items, item)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// featuredItem is fr as the member sees it, from rd, the read of its exact version; shown is
+// false for a remote left out.
+func featuredItem(p mcpcatalog.Policy, l mcpcatalog.FeaturedList, fr mcpcatalog.FeaturedRemote, rd versionRead) (featuredItemWire, bool) {
+	item := featuredItemWire{Name: fr.Name, Version: fr.Version, Title: fr.Title}
+	if rd.failed {
+		item.Unavailable = true
+		return item, true
+	}
+	s := rd.server
+	if !rd.found || s.Status == mcpcatalog.StatusDeleted {
+		return item, false
+	}
+	var rem *mcpcatalog.RegistryRemote
+	for i := range s.Remotes {
+		if s.Remotes[i].Index == fr.RemoteIndex {
+			rem = &s.Remotes[i]
+		}
+	}
+	if rem == nil {
+		return item, false
+	}
+	item.Title, item.Description, item.WebsiteURL = s.Title, s.Description, s.WebsiteURL
+	item.Status, item.StatusMessage = string(s.Status), s.StatusMessage
+	// The held verdict stands in for mcporigin's entry, dated by the publication it came from;
+	// it is joined to the Registry's remote as a fresh one is (mcpcatalog.Join), so a URL the
+	// verdict does not name gets no badge and is not addable.
+	sv := mcpcatalog.ServerView{
+		Server: s,
+		Origin: &mcpcatalog.OriginLookup{
+			Info:  mcpcatalog.OriginInfo{GeneratedAt: l.GeneratedAt},
+			Entry: mcpcatalog.OriginEntry{Name: fr.Name, Version: fr.Version, Verdicts: []mcpcatalog.Verdict{heldVerdict(fr)}},
+		},
+		HeadersOmitted: map[int]bool{rem.Index: !rem.HeadersFit()},
+	}
+	rw := remoteAnswer(p, sv, *rem)
+	item.Remote = &rw
+	return item, true
+}
+
+// heldVerdict is the verdict a held remote keeps. The list keeps the issuer's host only (the
+// published issuer is redacted), which is all the answer shows of it, and not the auth kind.
+func heldVerdict(fr mcpcatalog.FeaturedRemote) mcpcatalog.Verdict {
+	v := mcpcatalog.Verdict{Index: fr.RemoteIndex, URL: fr.URL, URLUnchanged: fr.URLUnchanged, Tier: fr.Tier,
+		RelativeTo: fr.RelativeTo, UnconfirmedBy: fr.UnconfirmedBy, WarningBy: fr.WarningBy, ReadAt: fr.ReadAt}
+	if fr.IssuerHost != "" {
+		v.Auth.Issuer = "https://" + fr.IssuerHost + "/"
+	}
+	return v
+}

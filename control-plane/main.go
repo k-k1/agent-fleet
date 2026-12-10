@@ -106,6 +106,9 @@ type config struct {
 	// mcpCatalogChecker its daily status check, run by main and woken by the routes.
 	mcpCatalog        mcpcatalogsrv.Catalog
 	mcpCatalogChecker *mcpcatalogsrv.Checker
+	// mcpCatalogFeatured is the featured list (ADR 0150 decision 4). Its Run is not started
+	// yet: the daily fetch is switched on with the Console that shows the list.
+	mcpCatalogFeatured *mcpcatalogsrv.Featured
 }
 
 func main() {
@@ -432,6 +435,7 @@ func main() {
 	cfg.mcpCatalog = mcpcatalogsrv.FromEnv()
 	cfg.mcpCatalogChecker = mcpcatalogsrv.NewChecker(mgr.store, cfg.mcpCatalog)
 	go cfg.mcpCatalogChecker.Run(context.Background())
+	cfg.mcpCatalogFeatured = mcpcatalogsrv.NewFeatured(mgr.store, cfg.mcpCatalog)
 
 	// P3-9 idle-stop (docs/log/19): a background reaper halts idle claude sessions
 	// (tier 1) and stops cold workspaces (tier 2).
