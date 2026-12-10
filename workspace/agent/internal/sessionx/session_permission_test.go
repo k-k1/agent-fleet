@@ -1,7 +1,7 @@
 package sessionx
 
 import (
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/notice"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/notice"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
@@ -404,7 +405,7 @@ func TestPermissionAnswerIsBoundToTheDialogOnScreen(t *testing.T) {
 	}
 	for _, c := range []string{claude.PermAllow, claude.PermDeny} {
 		out, err := answerClaudePermission(meta, c, tok, true)
-		if err != nil || !strings.Contains(out, "not the one this button") {
+		if err != nil || !strings.Contains(out, "answer in the Console terminal") {
 			t.Fatalf("button %s: out=%q err=%v", c, out, err)
 		}
 	}
@@ -445,7 +446,7 @@ func TestPermissionAnswerRefusesJoinedHardNewline(t *testing.T) {
 	if rec := postPermission("slot87", `{"choice":"allow","expect":"`+tok+`"}`); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "target_mismatch") {
 		t.Fatalf("card: %d %s", rec.Code, rec.Body.String())
 	}
-	if out, err := answerClaudePermission(meta, claude.PermAllow, tok, true); err != nil || !strings.Contains(out, "not the one this button") {
+	if out, err := answerClaudePermission(meta, claude.PermAllow, tok, true); err != nil || !strings.Contains(out, "answer in the Console terminal") {
 		t.Fatalf("button: %q %v", out, err)
 	}
 	if b, _ := os.ReadFile(logPath); strings.Contains(string(b), "send-keys") {
@@ -467,7 +468,7 @@ func TestPermissionAnswerRefusesWrappedSuffix(t *testing.T) {
 	if rec := postPermission("slot88", `{"choice":"allow","expect":"`+tok+`"}`); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "target_mismatch") {
 		t.Fatalf("card: %d %s", rec.Code, rec.Body.String())
 	}
-	if out, err := answerClaudePermission(meta, claude.PermAllow, tok, true); err != nil || !strings.Contains(out, "not the one this button") {
+	if out, err := answerClaudePermission(meta, claude.PermAllow, tok, true); err != nil || !strings.Contains(out, "answer in the Console terminal") {
 		t.Fatalf("button: %q %v", out, err)
 	}
 	if b, _ := os.ReadFile(logPath); strings.Contains(string(b), "send-keys") {
@@ -489,7 +490,7 @@ func TestPermissionAnswerRefusesUnknownWidthContinuation(t *testing.T) {
 	if rec := postPermission("slot89", `{"choice":"allow","expect":"`+tok+`"}`); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "target_mismatch") {
 		t.Fatalf("card: %d %s", rec.Code, rec.Body.String())
 	}
-	if out, err := answerClaudePermission(meta, claude.PermAllow, tok, true); err != nil || !strings.Contains(out, "not the one this button") {
+	if out, err := answerClaudePermission(meta, claude.PermAllow, tok, true); err != nil || !strings.Contains(out, "answer in the Console terminal") {
 		t.Fatalf("button: %q %v", out, err)
 	}
 	if b, _ := os.ReadFile(logPath); strings.Contains(string(b), "send-keys") {
@@ -554,7 +555,7 @@ func TestPermissionAnswerIsBoundToTheWholeRecord(t *testing.T) {
 	if rec := postPermission("slot90", `{"choice":"allow","expect":"`+tokP+`"}`); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "target_mismatch") {
 		t.Fatalf("card: %d %s", rec.Code, rec.Body.String())
 	}
-	if out, err := answerClaudePermission(meta, claude.PermAllow, tokP, true); err != nil || !strings.Contains(out, "not the one this button") {
+	if out, err := answerClaudePermission(meta, claude.PermAllow, tokP, true); err != nil || !strings.Contains(out, "answer in the Console terminal") {
 		t.Fatalf("button: %q %v", out, err)
 	}
 	// Q's record replaces P's (command and payload together, new token): P's token is stale.
@@ -685,7 +686,7 @@ func refusedEverywhere(t *testing.T, label, name, tok string) {
 	t.Helper()
 	meta, _ := session.ReadMeta(name)
 	for _, c := range []string{claude.PermAllow, claude.PermDeny} {
-		if out, err := answerClaudePermission(meta, c, tok, true); err != nil || !strings.Contains(out, "not the one this button") {
+		if out, err := answerClaudePermission(meta, c, tok, true); err != nil || !strings.Contains(out, "answer in the Console terminal") {
 			t.Errorf("%s button %s: %q %v", label, c, out, err)
 		}
 	}
@@ -811,6 +812,62 @@ func TestPermissionAnswerRefusesWhenNewerCallEvidenceIsLost(t *testing.T) {
 	}
 }
 
+func TestPermissionAnswerAfterDeniedCall(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		olderStart       string
+		result           string
+		newCallOnCapture bool
+		want             int
+	}{
+		{name: "finished before pending", result: "2026-11-09T06:30:01Z", want: http.StatusOK},
+		{name: "still in flight", want: http.StatusConflict},
+		{name: "overlapped pending", result: "2026-11-09T06:30:03Z", want: http.StatusConflict},
+		{name: "from an earlier invocation", result: "2026-11-09T06:29:59Z", want: http.StatusConflict},
+		{name: "newer call during capture", result: "2026-11-09T06:30:01Z", newCallOnCapture: true, want: http.StatusConflict},
+		{name: "legacy start", olderStart: "+toolu_earlier", result: "2026-11-09T06:30:01Z", want: http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			trace := fakeTmux(t)
+			withTempHome(t)
+			const name = "afterdenial"
+			sid, _, _ := wrappedPermission(t, name)
+			start := time.Date(2026, 11, 9, 6, 30, 0, 0, time.UTC)
+			olderStart := tc.olderStart
+			if olderStart == "" {
+				olderStart = fmt.Sprintf("+toolu_earlier\t%d", start.UnixNano())
+			}
+			log := fmt.Sprintf("%s\n+toolu_p\t%d\n", olderStart, start.Add(2*time.Second).UnixNano())
+			writeFile(t, filepath.Join(paths.AgentStateDir(), "pending-perm", sid+".calls"), log)
+			if tc.result != "" {
+				result := fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":[{"type":"tool_result","tool_use_id":"toolu_earlier","is_error":true,"content":"Permission denied"}]}}`, tc.result)
+				writeFile(t, filepath.Join(paths.ClaudeConfigDir(), "projects", "p", sid+".jsonl"), result+"\n")
+			}
+			if tc.newCallOnCapture {
+				capture := capturePermissionPane
+				capturePermissionPane = func(n string) string {
+					startCall(sid, "Bash · echo next", "echo next", "toolu_next")
+					return capture(n)
+				}
+			}
+			rec := postPermission(name, `{"choice":"allow","expect":"`+permissionToken(sid)+`"}`)
+			if rec.Code != tc.want {
+				t.Fatalf("card status = %d, want %d: %s", rec.Code, tc.want, rec.Body.String())
+			}
+			data, err := os.ReadFile(trace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sent := strings.Contains(string(data), "send-keys"); sent != (tc.want == http.StatusOK) {
+				t.Errorf("keys sent = %v: %s", sent, data)
+			}
+			if tc.want == http.StatusConflict && !strings.Contains(rec.Body.String(), "ターミナルで内容を確認して回答") {
+				t.Errorf("missing terminal guidance: %s", rec.Body.String())
+			}
+		})
+	}
+}
+
 // Q's Notification fails to write Q's payload: P stays pending while Q is drawn, and Q's start,
 // already recorded by its PreToolUse, still refuses the answer for P.
 func TestPermissionAnswerAfterAFailedPublish(t *testing.T) {
@@ -879,7 +936,8 @@ func TestStatusHookKeepsTheCallsLog(t *testing.T) {
 	post("toolu_a", "")
 	post("toolu_b", "sub1")
 	feedStatusHook(t, "working", `{"session_id":"`+sid+`","prompt_id":"p1"}`) // UserPromptSubmit ends nothing
-	if got, err := status.InFlightCalls(sid); err != nil || !reflect.DeepEqual(got, []string{"toolu_c"}) {
+	if got, err := status.InFlightCalls(sid); err != nil || len(got) != 1 ||
+		got[0].ID != "toolu_c" || got[0].StartedAt.IsZero() {
 		t.Fatalf("in flight: %v %v", got, err)
 	}
 	feedStatusHook(t, "idle", `{"session_id":"`+sid+`","agent_id":"sub1"}`) // a subagent's stop

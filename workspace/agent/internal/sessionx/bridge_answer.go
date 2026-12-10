@@ -308,7 +308,7 @@ func answerClaudePermission(meta session.Meta, choice, expect string, en bool) (
 		return Fb(en, "別の確認に変わりました。Console で確かめてください", "The prompt changed — check it in the Console"), nil
 	}
 	if code == "target_mismatch" {
-		return Fb(en, "画面の確認がこのボタンのものと別でした。Console で確かめてください", "The dialog on screen is not the one this button was posted for — check it in the Console"), nil
+		return Fb(en, "このボタンとターミナルが同じ確認を指しているか確かめられませんでした。Console のターミナルで内容を確認して回答してください", "Could not confirm that this button matches the terminal dialog. Check the request and answer in the Console terminal."), nil
 	}
 	if code != "" {
 		return Fb(en, "選択肢を読み取れませんでした。Console で回答してください", "Could not read the prompt's options — answer it from the Console"), nil

@@ -1228,12 +1228,13 @@ func ToolResultAt(lines [][]byte, toolUseID string) (at time.Time, ok bool) {
 			continue
 		}
 		var ev struct {
+			Type      string `json:"type"`
 			Timestamp string `json:"timestamp"`
 			Message   struct {
 				Content json.RawMessage `json:"content"`
 			} `json:"message"`
 		}
-		if json.Unmarshal(ln, &ev) != nil || len(ev.Message.Content) == 0 || ev.Message.Content[0] != '[' {
+		if json.Unmarshal(ln, &ev) != nil || ev.Type != "user" || len(ev.Message.Content) == 0 || ev.Message.Content[0] != '[' {
 			continue
 		}
 		var blocks []struct {

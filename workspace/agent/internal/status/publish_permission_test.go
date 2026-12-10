@@ -2,7 +2,6 @@ package status
 
 import (
 	"os"
-	"reflect"
 	"strconv"
 	"sync"
 	"testing"
@@ -82,7 +81,8 @@ func TestInFlightCalls(t *testing.T) {
 	NoteCallEnd(sid, "toolu_read") // an untracked call's end
 	NoteCallStart(sid, "")
 	NoteCallEnd(sid, "?")
-	if got, err := InFlightCalls(sid); err != nil || !reflect.DeepEqual(got, []string{"toolu_p", "?"}) {
+	if got, err := InFlightCalls(sid); err != nil || len(got) != 2 ||
+		got[0].ID != "toolu_p" || got[0].StartedAt.IsZero() || got[1].ID != "?" {
 		t.Fatalf("in flight: %v %v", got, err)
 	}
 	ResetCalls(sid)
@@ -94,6 +94,13 @@ func TestInFlightCalls(t *testing.T) {
 	}
 	if _, err := InFlightCalls("s-dir"); err == nil {
 		t.Error("EISDIR read as no calls")
+	}
+	if err := os.WriteFile(callLogs.Path(sid), []byte("+toolu_old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := InFlightCalls(sid); err != nil || len(got) != 1 ||
+		got[0].ID != "toolu_old" || !got[0].StartedAt.IsZero() {
+		t.Fatalf("legacy start: %v %v", got, err)
 	}
 }
 

@@ -3,6 +3,7 @@ package sessionx
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -63,9 +64,12 @@ func permissionToken(sid string) string {
 // ("" for another tool; a Bash payload without one is refused, #3521). A target that cannot be compared (the payload
 // names none) is let through, since the token still binds the answer; a target the dialog does
 // not show, or a dialog whose body cannot be read, is refused as "target_mismatch". So is a
-// wrap-ambiguous dialog while a newer call has been announced by its PreToolUse hook
-// (newerCallMayBeShown).
+// wrap-ambiguous dialog whose call cannot be isolated from other calls in the log.
 func permissionKeys(sid, name, choice, detail, command, cwd string) (keys []string, code string) {
+	var finished []status.ToolCallStart
+	if command != "" {
+		finished = resolvedPermissionCallSet(sid)
+	}
 	m, ok := readPermissionMenu(name)
 	if !ok {
 		return nil, "menu_unreadable"
@@ -74,7 +78,7 @@ func permissionKeys(sid, name, choice, detail, command, cwd string) (keys []stri
 	// hook rewrites the payload (#3359). Only a dialog that shows the payload's target is the one
 	// the card or button was drawn for.
 	check, ambiguous := m.CheckTargetCommandWrap(detail, cwd, command)
-	if check == claude.TargetDiffers || newerCallMayBeShown(sid, ambiguous) {
+	if check == claude.TargetDiffers || (ambiguous && !onlyPendingPermissionCall(sid, finished)) {
 		return nil, "target_mismatch"
 	}
 	if k, found := m.Key(choice); found {
@@ -86,33 +90,53 @@ func permissionKeys(sid, name, choice, detail, command, cwd string) (keys []stri
 	return nil, "choice_unavailable"
 }
 
-// newerCallMayBeShown reports whether the dialog on screen may belong to another call than the
-// pending one. It matters only when the match is wrap-ambiguous: P wrapped by the terminal and a
-// Q with a real newline at that wrap draw the same screen, so the screen alone matches Q for P
-// (CheckTargetCommandWrap). An unambiguous match pins the dialog to P's exact text.
-//
-// Neither the payload nor the last-tool record can say which call a dialog belongs to: both come
-// from one slot, which a sibling's PreToolUse can overwrite before the dialog's own Notification
-// publishes it (the payload then names the sibling). The calls log can: Claude Code runs
-// PreToolUse before its permission check (the hook's decision can allow, deny or ask), so every
-// tracked call whose dialog can be on screen has started and not ended. The answer goes through
-// only when that set is exactly the pending call, by tool_use id. Anything else (another call
-// running, a background subagent's included; an unknown id; an unreadable log; nothing running)
-// refuses, and the user answers in the terminal.
-//
-// Left open: a call whose PreToolUse hook never recorded it (the hook failed or timed out, and
-// claude goes on to the dialog), and a call that started before the last turn end, which resets
-// the log.
-func newerCallMayBeShown(sid string, ambiguous bool) bool {
-	if !ambiguous {
-		return false
+// resolvedPermissionCallSet returns a log snapshot whose older starts have transcript results
+// in place of end hooks. Read the transcript before capturing the live dialog, then verify the
+// call set again after capture so a newly announced call cannot inherit this evidence.
+func resolvedPermissionCallSet(sid string) []status.ToolCallStart {
+	running, ok := pendingPermissionCallSet(sid)
+	if !ok || len(running) < 2 {
+		return nil
+	}
+	pending := running[len(running)-1]
+	if pending.StartedAt.IsZero() {
+		return nil
+	}
+	lines := claude.TranscriptLines(sid)
+	if _, settled := claude.ToolResultAt(lines, pending.ID); settled {
+		return nil
+	}
+	seen := map[string]bool{pending.ID: true}
+	for _, call := range running[:len(running)-1] {
+		if call.ID == "?" || seen[call.ID] || call.StartedAt.IsZero() {
+			return nil
+		}
+		seen[call.ID] = true
+		// The result must belong to this start and predate the pending call. A result
+		// recorded while the two calls overlapped cannot establish who raised the dialog.
+		res, ok := claude.ToolResultAt(lines, call.ID)
+		if !ok || !res.After(call.StartedAt) || !res.Before(pending.StartedAt) {
+			return nil
+		}
+	}
+	return running
+}
+
+// onlyPendingPermissionCall disambiguates a wrap from a real newline. The latest PreToolUse
+// supplies the payload even if a sibling raised the dialog, so each other start must have
+// settled. A missed PreToolUse or a reset at turn end can still leave a call untracked.
+func onlyPendingPermissionCall(sid string, finished []status.ToolCallStart) bool {
+	running, ok := pendingPermissionCallSet(sid)
+	return ok && (len(running) == 1 || slices.Equal(running, finished))
+}
+
+func pendingPermissionCallSet(sid string) ([]status.ToolCallStart, bool) {
+	pending, ok := status.ReadPendingPermissionToolUseID(sid)
+	if !ok || pending == "?" {
+		return nil, false
 	}
 	running, err := status.InFlightCalls(sid)
-	if err != nil || len(running) != 1 {
-		return true
-	}
-	pending, ok := status.ReadPendingPermissionToolUseID(sid)
-	return !ok || running[0] != pending
+	return running, err == nil && len(running) != 0 && running[len(running)-1].ID == pending
 }
 
 // permissionChoices is what the poll reports beside pendingPermission, so the card offers only
@@ -308,7 +332,7 @@ func HandleSessionPermissionRespond(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusConflict, code, "許可の選択肢を画面から読み取れませんでした。ターミナルで答えてください")
 		return
 	case "target_mismatch":
-		httpx.WriteErr(w, http.StatusConflict, code, "画面の確認がカードと別のものに変わっています。カードを確かめてからもう一度答えてください")
+		httpx.WriteErr(w, http.StatusConflict, code, "カードとターミナルが同じ確認を表示しているか確かめられませんでした。ターミナルで内容を確認して回答してください")
 		return
 	case "choice_unavailable":
 		httpx.WriteErr(w, http.StatusConflict, code, "この確認には「常に許可」の選択肢がありません")
