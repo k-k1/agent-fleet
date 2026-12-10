@@ -65,9 +65,12 @@ type MCPCatalogCheck struct {
 // membership's, and dates what that member may see of the row.
 type MCPCatalogStatusStore interface {
 	// ClaimMCPCatalogStatus claims keys for membership (of tenant) at now and returns each
-	// key's claimed_at; a key missing from the map is not claimed (over a budget). The caller
-	// claims only what the Control Plane recorded the member adding (the add itself, or its audit
-	// row). A key already claimed has its seen_at refreshed. A new claim is made
+	// key's claimed_at; a key missing from the map is not claimed (over a budget, or a newer list
+	// was acted on). The caller claims only what the Control Plane recorded the member adding:
+	// the add itself (listedAt 0, seen at now), or a list asked for at listedAt that named keys
+	// with that evidence (seen at listedAt). The latter claims nothing once a list of the
+	// membership asked for after listedAt was acted on (TouchMCPCatalogClaims): that list
+	// decides. A key already claimed has its seen_at moved forward, never back. A new claim is made
 	// while the membership and the tenant hold fewer claims than their budgets and the table
 	// holds fewer rows than its own, whether or not the key has a row, so that a refusal says
 	// nothing about other members' versions. A new claim on a row with no failures makes it due
@@ -75,13 +78,14 @@ type MCPCatalogStatusStore interface {
 	// failures keeps its wait. Either way the key's row exists afterwards. The claims are made in
 	// one transaction under the lock prune takes too, so concurrent claims never pass a budget
 	// and a prune never deletes a row a claim is being made on. made counts the new claims.
-	ClaimMCPCatalogStatus(ctx context.Context, membershipID, tenantID string, keys []MCPCatalogStatusKey, now int64,
+	ClaimMCPCatalogStatus(ctx context.Context, membershipID, tenantID string, keys []MCPCatalogStatusKey, now, listedAt int64,
 		b MCPCatalogClaimBudget) (claimedAt map[MCPCatalogStatusKey]int64, made int, err error)
 	// TouchMCPCatalogClaims reconciles membership's claims with the keys its Agent lists, a list
-	// read no earlier than listedAt: a listed claim is renewed (seen_at = now, never moved back)
-	// and its row made again if it went; a claim not listed and not seen since listedAt is
-	// released. Both conditions are in the statements themselves, so a list of the same member
-	// renewing a claim meanwhile wins over an older one. It never claims a key: a listed key
+	// asked for at listedAt: a listed claim is renewed (seen_at = listedAt, never moved back) and
+	// its row made again (due at now) if it went; a claim not listed and not seen since listedAt
+	// is released. Both conditions are in the statements themselves, so whichever order two lists
+	// of one member land in, the newer one decides. It records listedAt as the membership's
+	// newest list acted on, if it is. It never claims a key: a listed key
 	// without a claim is absent from the result. Its work is bounded by the membership's claims,
 	// not by the list: one read of them with their rows, then one statement per claim renewed or
 	// released, and per row made again. restored counts those rows.
@@ -100,9 +104,12 @@ type MCPCatalogStatusStore interface {
 	// PruneMCPCatalogStatus deletes the claims last seen before seenBefore, then the rows no
 	// claim names, and returns how many rows went.
 	PruneMCPCatalogStatus(ctx context.Context, seenBefore int64) (int64, error)
-	// ListAuditByActor lists up to limit of actor's audit rows of action in tenant, the newest
-	// first: the evidence of what a member added through the catalog.
-	ListAuditByActor(ctx context.Context, tenantID, actorID, action string, limit int) ([]AuditLog, error)
+	// RecordMCPCatalogAdd records that actor (in tenant) added key through the Control Plane, at
+	// at: the evidence a claim is made on.
+	RecordMCPCatalogAdd(ctx context.Context, tenantID, actorID string, key MCPCatalogStatusKey, at int64) error
+	// MCPCatalogAdded returns which of keys actor (in tenant) added, each looked up by its own
+	// registry, name and version.
+	MCPCatalogAdded(ctx context.Context, tenantID, actorID string, keys []MCPCatalogStatusKey) (map[MCPCatalogStatusKey]bool, error)
 }
 
 const mcpCatalogStatusCols = `registry, name, version, status, status_message, status_at, snapshot, checked_at, attempt_at, failures, next_at`
@@ -155,7 +162,7 @@ func ensureMCPCatalogRow(ctx context.Context, tx *sqlTx, k MCPCatalogStatusKey, 
 	return n == 1, err
 }
 
-func (s *SQL) ClaimMCPCatalogStatus(ctx context.Context, membershipID, tenantID string, keys []MCPCatalogStatusKey, now int64,
+func (s *SQL) ClaimMCPCatalogStatus(ctx context.Context, membershipID, tenantID string, keys []MCPCatalogStatusKey, now, listedAt int64,
 	b MCPCatalogClaimBudget) (map[MCPCatalogStatusKey]int64, int, error) {
 	out := make(map[MCPCatalogStatusKey]int64, len(keys))
 	if len(keys) == 0 {
@@ -166,6 +173,18 @@ func (s *SQL) ClaimMCPCatalogStatus(ctx context.Context, membershipID, tenantID 
 		return nil, 0, err
 	}
 	defer tx.Rollback()
+	seenAt := now
+	if listedAt > 0 {
+		seenAt = listedAt
+		var newest int64
+		err := tx.QueryRowContext(ctx, `SELECT listed_at FROM mcp_catalog_list WHERE membership_id=?`, membershipID).Scan(&newest)
+		switch {
+		case err == nil && newest > listedAt:
+			return out, 0, nil
+		case err != nil && !errors.Is(err, sql.ErrNoRows):
+			return nil, 0, err
+		}
+	}
 	var mine, tenant, rows int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mcp_catalog_claim WHERE membership_id=?`, membershipID).Scan(&mine); err != nil {
 		return nil, 0, err
@@ -183,8 +202,9 @@ func (s *SQL) ClaimMCPCatalogStatus(ctx context.Context, membershipID, tenantID 
 		}
 		var at int64
 		err := tx.QueryRowContext(ctx,
-			`UPDATE mcp_catalog_claim SET seen_at=? WHERE membership_id=? AND registry=? AND name=? AND version=? RETURNING claimed_at`,
-			now, membershipID, k.Registry, k.Name, k.Version).Scan(&at)
+			`UPDATE mcp_catalog_claim SET seen_at=CASE WHEN seen_at < ? THEN CAST(? AS BIGINT) ELSE seen_at END
+			 WHERE membership_id=? AND registry=? AND name=? AND version=? RETURNING claimed_at`,
+			seenAt, seenAt, membershipID, k.Registry, k.Name, k.Version).Scan(&at)
 		switch {
 		case err == nil:
 			// A claim always has its row; one a failure left without makes it again.
@@ -203,7 +223,7 @@ func (s *SQL) ClaimMCPCatalogStatus(ctx context.Context, membershipID, tenantID 
 		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO mcp_catalog_claim (membership_id, tenant_id, registry, name, version, claimed_at, seen_at)
-			 VALUES(?, ?, ?, ?, ?, ?, ?)`, membershipID, tenantID, k.Registry, k.Name, k.Version, now, now); err != nil {
+			 VALUES(?, ?, ?, ?, ?, ?, ?)`, membershipID, tenantID, k.Registry, k.Name, k.Version, now, seenAt); err != nil {
 			return nil, 0, err
 		}
 		n, err := ensureMCPCatalogRow(ctx, tx, k, now)
@@ -294,7 +314,7 @@ func (s *SQL) TouchMCPCatalogClaims(ctx context.Context, membershipID string, li
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE mcp_catalog_claim SET seen_at=?
 			WHERE membership_id=? AND registry=? AND name=? AND version=? AND seen_at < ?`,
-			now, membershipID, k.Registry, k.Name, k.Version, now); err != nil {
+			listedAt, membershipID, k.Registry, k.Name, k.Version, listedAt); err != nil {
 			return nil, 0, err
 		}
 		if !h.hasRow {
@@ -308,6 +328,11 @@ func (s *SQL) TouchMCPCatalogClaims(ctx context.Context, membershipID string, li
 			h.c.Row = MCPCatalogStatus{MCPCatalogStatusKey: k, NextAt: now}
 		}
 		out[k] = h.c
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO mcp_catalog_list (membership_id, listed_at) VALUES(?, ?)
+		ON CONFLICT(membership_id) DO UPDATE SET listed_at=excluded.listed_at WHERE mcp_catalog_list.listed_at < excluded.listed_at`,
+		membershipID, listedAt); err != nil {
+		return nil, 0, err
 	}
 	return out, restored, tx.Commit()
 }
@@ -369,6 +394,9 @@ func (s *SQL) PruneMCPCatalogStatus(ctx context.Context, seenBefore int64) (int6
 	if _, err := tx.ExecContext(ctx, `DELETE FROM mcp_catalog_claim WHERE seen_at < ?`, seenBefore); err != nil {
 		return 0, err
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM mcp_catalog_list WHERE listed_at < ?`, seenBefore); err != nil {
+		return 0, err
+	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM mcp_catalog_status WHERE NOT EXISTS (SELECT 1 FROM mcp_catalog_claim c
 		WHERE c.registry=mcp_catalog_status.registry AND c.name=mcp_catalog_status.name AND c.version=mcp_catalog_status.version)`)
 	if err != nil {
@@ -381,21 +409,50 @@ func (s *SQL) PruneMCPCatalogStatus(ctx context.Context, seenBefore int64) (int6
 	return n, tx.Commit()
 }
 
-func (s *SQL) ListAuditByActor(ctx context.Context, tenantID, actorID, action string, limit int) ([]AuditLog, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, tenant_id, actor_kind, actor_id, action, target, detail, at, http_status FROM audit_log
-		 WHERE tenant_id=? AND actor_id=? AND action=? ORDER BY at DESC LIMIT ?`, tenantID, actorID, action, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []AuditLog
-	for rows.Next() {
-		var a AuditLog
-		if err := rows.Scan(&a.ID, &a.TenantID, &a.ActorKind, &a.ActorID, &a.Action, &a.Target, &a.Detail, &a.At, &a.HTTPStatus); err != nil {
+func (s *SQL) RecordMCPCatalogAdd(ctx context.Context, tenantID, actorID string, key MCPCatalogStatusKey, at int64) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO mcp_catalog_added (tenant_id, actor_id, registry, name, version, added_at)
+		VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(tenant_id, actor_id, registry, name, version) DO UPDATE SET added_at=excluded.added_at`,
+		tenantID, actorID, key.Registry, key.Name, key.Version, at)
+	return err
+}
+
+// mcpCatalogAddedChunk is how many keys one lookup names: three parameters each.
+const mcpCatalogAddedChunk = 100
+
+func (s *SQL) MCPCatalogAdded(ctx context.Context, tenantID, actorID string, keys []MCPCatalogStatusKey) (map[MCPCatalogStatusKey]bool, error) {
+	out := map[MCPCatalogStatusKey]bool{}
+	for len(keys) > 0 {
+		n := min(len(keys), mcpCatalogAddedChunk)
+		chunk := keys[:n]
+		keys = keys[n:]
+		args := []any{tenantID, actorID}
+		vals := make([]string, len(chunk))
+		for i, k := range chunk {
+			vals[i] = "(?, ?, ?)"
+			args = append(args, k.Registry, k.Name, k.Version)
+		}
+		// Each key is a lookup on the primary key: the member's other adds, however many, are
+		// never read.
+		rows, err := s.db.QueryContext(ctx, `SELECT registry, name, version FROM mcp_catalog_added
+			WHERE tenant_id=? AND actor_id=? AND (registry, name, version) IN (VALUES `+strings.Join(vals, ", ")+`)`, args...)
+		if err != nil {
 			return nil, err
 		}
-		out = append(out, a)
+		for rows.Next() {
+			var k MCPCatalogStatusKey
+			if err := rows.Scan(&k.Registry, &k.Name, &k.Version); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[k] = true
+		}
+		err = rows.Err()
+		if cerr := rows.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
-	return out, rows.Err()
+	return out, nil
 }

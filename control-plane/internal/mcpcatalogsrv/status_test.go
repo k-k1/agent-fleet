@@ -71,22 +71,20 @@ func (rg *statusRig) check() {
 }
 
 // add does for each listed definition what the Control Plane's add does once the Agent stored
-// it: the claim (seen) and the audit row.
+// it (recordAdd): the evidence and the claim.
 func (rg *statusRig) add() {
 	rg.t.Helper()
 	ident, mv, _ := rg.cp.MemberFor(httptest.NewRecorder(), nil)
 	for _, ref := range rg.cp.refs {
-		rg.api().seen(context.Background(), mv, mcpcatalog.RegistryServer{Name: ref.Name, Version: ref.Version})
-		rg.audit(ident, mv, ref.Name, ref.Version)
+		rg.api().recordAdd(context.Background(), ident, mv, mcpcatalog.RegistryServer{Name: ref.Name, Version: ref.Version})
 	}
 }
 
-// audit writes the audit row of ident's add of name@version, as the add does.
-func (rg *statusRig) audit(ident store.Identity, mv store.MembershipView, name, version string) {
+// evidence records the caller adding key, and nothing else.
+func (rg *statusRig) evidence(key store.MCPCatalogStatusKey) {
 	rg.t.Helper()
-	if err := rg.cp.st.InsertAudit(context.Background(), store.AuditLog{ID: store.NewID(), TenantID: mv.TenantID, ActorKind: "user",
-		ActorID: ident.ID, Action: auditActionAdd, Target: name, Detail: addAuditDetail(version, 0) + " badge=official issuer=none",
-		HTTPStatus: http.StatusOK, At: rg.clock.Format(time.RFC3339)}); err != nil {
+	ident, mv, _ := rg.cp.MemberFor(httptest.NewRecorder(), nil)
+	if err := rg.cp.st.RecordMCPCatalogAdd(context.Background(), mv.TenantID, ident.ID, key, rg.clock.UnixMilli()); err != nil {
 		rg.t.Fatal(err)
 	}
 }
@@ -503,7 +501,7 @@ func TestStatusAnswersOnlyTheMembersOwnDefinitions(t *testing.T) {
 	// member asks about their own.
 	ctx := context.Background()
 	theirs := store.MCPCatalogStatusKey{Registry: mcpcatalog.DefaultRegistryURL, Name: "theirs.example/s", Version: "1.0.0"}
-	if _, _, err := rg.cp.st.ClaimMCPCatalogStatus(ctx, "m9", rg.cp.tenant.ID, []store.MCPCatalogStatusKey{theirs}, rg.clock.UnixMilli(), statusBudget); err != nil {
+	if _, _, err := rg.cp.st.ClaimMCPCatalogStatus(ctx, "m9", rg.cp.tenant.ID, []store.MCPCatalogStatusKey{theirs}, rg.clock.UnixMilli(), 0, statusBudget); err != nil {
 		t.Fatal(err)
 	}
 	for day := 0; day <= 30; day++ {
@@ -612,10 +610,10 @@ func TestStatusLeasePruneAndOtherRegistry(t *testing.T) {
 	old := store.MCPCatalogStatusKey{Registry: mcpcatalog.DefaultRegistryURL, Name: "old.example/s", Version: "1.0.0"}
 	moved := store.MCPCatalogStatusKey{Registry: "https://registry.example", Name: notionName, Version: "1.0.0"}
 	if _, _, err := rg.cp.st.ClaimMCPCatalogStatus(ctx, "m9", "t9", []store.MCPCatalogStatusKey{old},
-		rg.clock.Add(-statusClaimWindow-time.Minute).UnixMilli(), statusBudget); err != nil {
+		rg.clock.Add(-statusClaimWindow-time.Minute).UnixMilli(), 0, statusBudget); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := rg.cp.st.ClaimMCPCatalogStatus(ctx, "m9", "t9", []store.MCPCatalogStatusKey{moved}, rg.clock.UnixMilli(), statusBudget); err != nil {
+	if _, _, err := rg.cp.st.ClaimMCPCatalogStatus(ctx, "m9", "t9", []store.MCPCatalogStatusKey{moved}, rg.clock.UnixMilli(), 0, statusBudget); err != nil {
 		t.Fatal(err)
 	}
 	n := cat.versionCalls.Load()
@@ -667,7 +665,7 @@ func TestStatusReadsOverlap(t *testing.T) {
 	for i := range keys {
 		keys[i] = store.MCPCatalogStatusKey{Registry: mcpcatalog.DefaultRegistryURL, Name: fmt.Sprintf("s%d.example/s", i), Version: "1"}
 	}
-	if _, _, err := rg.cp.st.ClaimMCPCatalogStatus(context.Background(), "m9", "t9", keys, rg.clock.UnixMilli(),
+	if _, _, err := rg.cp.st.ClaimMCPCatalogStatus(context.Background(), "m9", "t9", keys, rg.clock.UnixMilli(), 0,
 		store.MCPCatalogClaimBudget{PerMembership: rows, PerTenant: rows, Rows: rows}); err != nil {
 		t.Fatal(err)
 	}
@@ -717,7 +715,7 @@ func TestStatusReadsShareOneBudget(t *testing.T) {
 	for i := range keys {
 		keys[i] = store.MCPCatalogStatusKey{Registry: mcpcatalog.DefaultRegistryURL, Name: fmt.Sprintf("w%d.example/s", i), Version: "1"}
 	}
-	if _, _, err := rg.cp.st.ClaimMCPCatalogStatus(context.Background(), "m9", "t9", keys, time.Now().UnixMilli(),
+	if _, _, err := rg.cp.st.ClaimMCPCatalogStatus(context.Background(), "m9", "t9", keys, time.Now().UnixMilli(), 0,
 		store.MCPCatalogClaimBudget{PerMembership: 99, PerTenant: 99, Rows: 99}); err != nil {
 		t.Fatal(err)
 	}
@@ -800,7 +798,7 @@ func TestAddClaimsTheVersion(t *testing.T) {
 			for i := range keys {
 				keys[i] = store.MCPCatalogStatusKey{Registry: mcpcatalog.DefaultRegistryURL, Name: fmt.Sprintf("f%d.example/s", i), Version: "1"}
 			}
-			if _, _, err := rg.cp.st.ClaimMCPCatalogStatus(context.Background(), "m1", rg.cp.tenant.ID, keys, 1, statusBudget); err != nil {
+			if _, _, err := rg.cp.st.ClaimMCPCatalogStatus(context.Background(), "m1", rg.cp.tenant.ID, keys, 1, 0, statusBudget); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -981,7 +979,7 @@ func TestStatusRestoresAClaimsRow(t *testing.T) {
 	}
 }
 
-// The add's audit row, not the claim, is the evidence: a definition whose claim lapsed after 30
+// The add's record, not the claim, is the evidence: a definition whose claim lapsed after 30
 // days unlisted is claimed again when its Agent lists it, without an add again, and checked.
 // Another member's add of the version, or the member's add of another version, is no evidence.
 func TestStatusTracksAnAddAgainAfterItsClaimLapsed(t *testing.T) {
@@ -1007,29 +1005,112 @@ func TestStatusTracksAnAddAgainAfterItsClaimLapsed(t *testing.T) {
 		t.Errorf("checked again: %+v", r)
 	}
 
-	// No evidence: another member added it, or the member added another version.
+	// No evidence: another member added it, or the member added another version, or this one
+	// from another registry.
 	other := newStatusRig(t, fresh(latestOnly("1.0.0", mcpcatalog.StatusActive, nil, notionURL)))
 	other.cp.membership = "m2"
 	other.add()
 	other.cp.membership = ""
-	ident, mv, _ := other.cp.MemberFor(httptest.NewRecorder(), nil)
-	other.audit(ident, mv, notionName, "0.9.0")
-	other.audit(ident, mv, notionName, "1.0.0x")
+	other.evidence(store.MCPCatalogStatusKey{Registry: mcpcatalog.DefaultRegistryURL, Name: notionName, Version: "0.9.0"})
+	other.evidence(store.MCPCatalogStatusKey{Registry: "https://registry.example", Name: notionName, Version: "1.0.0"})
 	if r := other.ask()[0]; r.State != refUntracked {
 		t.Errorf("without the member's own add of the version: %+v", r)
 	}
 }
 
-// The audit detail the add writes is the one the status reads back.
-func TestAddedVersionReadsTheAddsAuditDetail(t *testing.T) {
-	for _, v := range []string{"1.0.0", "2025-01-01", "1.0.0-rc.1+build"} {
-		if got, ok := addedVersion(addAuditDetail(v, 3) + " badge=official issuer=none"); !ok || got != v {
-			t.Errorf("%q: %q %v", v, got, ok)
-		}
+// The evidence names the registry. After the catalog moves to another registry, an add made
+// from the old one is no evidence for the same name and version in the new one: the Agent
+// saying the definition is from the new registry claims nothing and reads nothing.
+func TestStatusEvidenceIsBoundToTheRegistry(t *testing.T) {
+	cat := fresh(latestOnly("1.0.0", mcpcatalog.StatusActive, nil, notionURL))
+	rg := newStatusRig(t, cat)
+	rg.evidence(store.MCPCatalogStatusKey{Registry: mcpcatalog.DefaultRegistryURL, Name: notionName, Version: "1.0.0"})
+	const moved = "https://registry.example"
+	cat.registry = moved
+	ref := notionRef()
+	ref.Registry = moved
+	rg.cp.refs = []CatalogRef{ref}
+	if r := rg.ask()[0]; r.State != refUntracked {
+		t.Errorf("an add from the old registry claimed the new one's version: %+v", r)
 	}
-	for _, d := range []string{"", "version= index=0", "index=0 version=1", "version=1.0.0"} {
-		if got, ok := addedVersion(d); ok {
-			t.Errorf("%q read as %q", d, got)
-		}
+	rg.check()
+	if _, ok := rowOf(t, rg.cp.st, store.MCPCatalogStatusKey{Registry: moved, Name: notionName, Version: "1.0.0"}); ok || cat.versionCalls.Load() != 0 {
+		t.Errorf("a row (%v) or a read (%d) for the new registry's version", ok, cat.versionCalls.Load())
+	}
+	// An add from the new registry is.
+	rg.add()
+	if r := rg.ask()[0]; r.State != refPending {
+		t.Errorf("an add from the new registry: %+v", r)
+	}
+}
+
+// An old definition's add is found however many adds the member made since: the evidence is
+// looked up by key, not read from the newest few.
+func TestStatusFindsAnOldAddBehindManyNewerOnes(t *testing.T) {
+	rg := newStatusRig(t, fresh(latestOnly("1.0.0", mcpcatalog.StatusActive, nil, notionURL)))
+	rg.add()
+	rg.check()
+	for i := 0; i < 1500; i++ {
+		rg.clock = rg.clock.Add(time.Second)
+		rg.evidence(store.MCPCatalogStatusKey{Registry: mcpcatalog.DefaultRegistryURL, Name: fmt.Sprintf("n%d.example/s", i), Version: "1"})
+	}
+	rg.clock = rg.clock.Add(statusClaimWindow + 24*time.Hour)
+	rg.check()
+	if rg.claimedAt(notionName, "1.0.0") != 0 {
+		t.Fatal("the claim outlived 31 days unlisted")
+	}
+	// A reference nobody added, listed first, does not take the lookup from it.
+	forged := notionRef()
+	forged.ID, forged.Name = "mcp-x", "forged.example/s"
+	rg.cp.refs = []CatalogRef{forged, notionRef()}
+	if r := rg.ask(); r[0].State != refUntracked || r[1].State != refPending {
+		t.Errorf("the old definition after 1,500 newer adds: %+v", r)
+	}
+}
+
+// pausingStore runs onAdded once, when the status looks up the add evidence: after the list
+// was read and its claims renewed, before anything is claimed.
+type pausingStore struct {
+	store.Store
+	onAdded func()
+}
+
+func (p *pausingStore) MCPCatalogAdded(ctx context.Context, tenantID, actorID string, keys []store.MCPCatalogStatusKey) (map[store.MCPCatalogStatusKey]bool, error) {
+	if f := p.onAdded; f != nil {
+		p.onAdded = nil
+		f()
+	}
+	return p.Store.MCPCatalogAdded(ctx, tenantID, actorID, keys)
+}
+
+// A list that finishes after a newer one never claims what the newer one found gone: list A
+// saw the definition with no claim; list B, asked for later, saw it deleted and finished; A's
+// claim from the evidence then makes nothing.
+func TestStatusALateListClaimsNothingANewerOneFoundGone(t *testing.T) {
+	rg := newStatusRig(t, fresh(latestOnly("1.0.0", mcpcatalog.StatusActive, nil, notionURL)))
+	rg.add()
+	rg.clock = rg.clock.Add(statusClaimWindow + 24*time.Hour)
+	rg.check()
+	ps := &pausingStore{Store: rg.cp.st}
+	rg.cp.store = ps
+	var b []refStatusWire
+	ps.onAdded = func() {
+		refs := rg.cp.refs
+		rg.cp.refs = nil
+		rg.clock = rg.clock.Add(time.Second)
+		b = rg.ask()
+		rg.cp.refs = refs
+	}
+	a := rg.ask()
+	if len(b) != 0 || a[0].State != refUntracked {
+		t.Errorf("list A answered %+v after list B answered %+v", a, b)
+	}
+	if got := rg.claimedAt(notionName, "1.0.0"); got != 0 {
+		t.Errorf("the late list claimed the definition at %d", got)
+	}
+	// The next list that names it claims it.
+	rg.clock = rg.clock.Add(time.Second)
+	if r := rg.ask()[0]; r.State != refPending {
+		t.Errorf("a newer list naming it: %+v", r)
 	}
 }

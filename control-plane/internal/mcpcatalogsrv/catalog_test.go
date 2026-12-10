@@ -36,6 +36,8 @@ type fakeCP struct {
 	// when empty).
 	proposed    []string
 	egressState map[string]string
+	// store, when set, is the store the routes use in place of st.
+	store store.Store
 	// membership is the caller's membership id, "m1" when empty.
 	membership string
 	// refs is what the member's Agent lists (CatalogRefs); refsDown answers 409 instead.
@@ -91,7 +93,12 @@ func (f *fakeCP) ProposeEgress(_ context.Context, _ store.Identity, _ store.Memb
 	return EgressProposal{Host: host, State: state}, nil
 }
 
-func (f *fakeCP) Store() store.Store { return f.st }
+func (f *fakeCP) Store() store.Store {
+	if f.store != nil {
+		return f.store
+	}
+	return f.st
+}
 
 func (f *fakeCP) MemberFor(w http.ResponseWriter, _ *http.Request) (store.Identity, store.MembershipView, bool) {
 	if !f.member {
@@ -122,10 +129,12 @@ func (f *fakeCP) TenantAdminFor(w http.ResponseWriter, _ *http.Request, slug str
 // from servers (by name@version, ErrNotFound when absent; versionErr overrides) and origin (by
 // name; originErr overrides), counted apart.
 type fakeCatalog struct {
-	calls atomic.Int32
-	query string
-	view  mcpcatalog.SearchView
-	err   error
+	// registry is the registry the catalog reads, the default when empty.
+	registry string
+	calls    atomic.Int32
+	query    string
+	view     mcpcatalog.SearchView
+	err      error
 
 	versionCalls atomic.Int32
 	lookupCalls  atomic.Int32
@@ -180,7 +189,12 @@ func (c *fakeCatalog) Lookup(_ context.Context, name string) (mcpcatalog.OriginI
 	return o.Info, o.Entry, nil
 }
 
-func (c *fakeCatalog) Registry() string { return mcpcatalog.DefaultRegistryURL }
+func (c *fakeCatalog) Registry() string {
+	if c.registry != "" {
+		return c.registry
+	}
+	return mcpcatalog.DefaultRegistryURL
+}
 
 func (c *fakeCatalog) Search(_ context.Context, q string) (mcpcatalog.SearchView, error) {
 	c.calls.Add(1)

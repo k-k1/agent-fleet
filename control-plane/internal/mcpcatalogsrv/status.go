@@ -20,8 +20,9 @@ import (
 // definitions live only in their Agent's store, so the Control Plane keeps a row per Registry
 // version a definition was made from, and a claim per membership that holds one
 // (store.MCPCatalogStatusStore). A claim is the slot a version takes in the budgets; the
-// evidence that the member added it is the Control Plane's own record of the add, its audit row,
-// which the member does not control and which outlives any slot. Their Agent runs as the
+// evidence that the member added it is the Control Plane's own record of the add
+// (RecordMCPCatalogAdd: registry, name and version), which the member does not control and
+// which outlives any slot. Their Agent runs as the
 // workspace's user, so what it lists is never evidence: it renews or releases claims, and a
 // listed version without a claim is claimed again only on that evidence, within the budgets. A
 // member cannot make the Control Plane read a version they did not add, and a definition they
@@ -427,8 +428,8 @@ type newerWire struct {
 // status is POST /api/mcp-catalog/status: the status of the member's definitions made from the
 // catalog, as their own Agent lists them (CP.CatalogRefs). The list renews the member's claims
 // on the definitions it holds and releases the others. A listed definition without a claim is
-// claimed, within the budgets, when the audit log records the member adding its version
-// (claimAdded); otherwise it is untracked. It answers from the last checks; it never reads the
+// claimed, within the budgets, when the Control Plane recorded the member adding its registry,
+// name and version (claimAdded); otherwise it is untracked. It answers from the last checks; it never reads the
 // Registry or mcporigin itself. A new claim, or a claim's row made again, wakes the checker.
 func (a api) status(w http.ResponseWriter, r *http.Request) {
 	ident, mv, ok := a.cp.MemberFor(w, r)
@@ -460,7 +461,7 @@ func (a api) status(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if missing := unclaimed(keys, claimed); len(missing) > 0 {
-		made, err := a.claimAdded(r.Context(), ident, mv, missing, now, claimed)
+		made, err := a.claimAdded(r.Context(), ident, mv, missing, now, listedAt, claimed)
 		if err != nil {
 			writeAPIErr(w, internalErr(err))
 			return
@@ -501,26 +502,25 @@ func unclaimed(keys []store.MCPCatalogStatusKey, claimed map[store.MCPCatalogSta
 	return out
 }
 
-// statusEvidenceScan bounds the member's add audit rows one answer reads.
-const statusEvidenceScan = 1000
+// statusEvidenceKeys bounds the unclaimed keys one answer looks up evidence for, in the order
+// the Agent lists them: each is a lookup by its own key, so the member's other adds never
+// crowd one out.
+const statusEvidenceKeys = 1000
 
-// claimAdded claims the keys of missing the audit log records the member adding, within the
-// budgets, and adds them to claimed as claims with nothing read yet. The audit row is the add's
-// own record, written whether or not the add's claim was made. It names the version, not the
-// registry: a row is read as the catalog's registry, which the add read.
+// claimAdded claims the keys of missing the Control Plane recorded the member adding, within
+// the budgets, and adds them to claimed as claims with nothing read yet. The evidence names the
+// registry: an add from another registry than the catalog reads now is no evidence for this one.
+// The claims are seen at listedAt, and made only while no newer list of the member was acted
+// on, so a list that finishes late never claims what a newer one found gone.
 func (a api) claimAdded(ctx context.Context, ident store.Identity, mv store.MembershipView, missing []store.MCPCatalogStatusKey,
-	now time.Time, claimed map[store.MCPCatalogStatusKey]store.MCPCatalogClaimed) (int, error) {
+	now, listedAt time.Time, claimed map[store.MCPCatalogStatusKey]store.MCPCatalogClaimed) (int, error) {
+	if len(missing) > statusEvidenceKeys {
+		missing = missing[:statusEvidenceKeys]
+	}
 	st := a.cp.Store()
-	rows, err := st.ListAuditByActor(ctx, mv.TenantID, ident.ID, auditActionAdd, statusEvidenceScan)
+	added, err := st.MCPCatalogAdded(ctx, mv.TenantID, ident.ID, missing)
 	if err != nil {
 		return 0, err
-	}
-	added := map[store.MCPCatalogStatusKey]bool{}
-	reg := a.cat.Registry()
-	for _, row := range rows {
-		if v, ok := addedVersion(row.Detail); ok {
-			added[store.MCPCatalogStatusKey{Registry: reg, Name: row.Target, Version: v}] = true
-		}
 	}
 	var keys []store.MCPCatalogStatusKey
 	for _, k := range missing {
@@ -531,7 +531,7 @@ func (a api) claimAdded(ctx context.Context, ident store.Identity, mv store.Memb
 	if len(keys) == 0 {
 		return 0, nil
 	}
-	got, made, err := st.ClaimMCPCatalogStatus(ctx, mv.MembershipID, mv.TenantID, keys, now.UnixMilli(), statusBudget)
+	got, made, err := st.ClaimMCPCatalogStatus(ctx, mv.MembershipID, mv.TenantID, keys, now.UnixMilli(), listedAt.UnixMilli(), statusBudget)
 	if err != nil {
 		return 0, err
 	}
@@ -645,16 +645,20 @@ func issuerAgainst(ref CatalogRef, rem *checkedRemote) string {
 	return string(mcpcatalog.IssuerDifferentHost)
 }
 
-// seen claims s's version for the membership whose add made a definition of it, so it is
-// checked from now on, within the claim budgets. It runs whether or not the client or the
-// membership is still there, as the add's audit does. A failure, or a budget used up, is logged:
-// the status claims the version from the add's audit row when the member's Agent next lists it.
-func (a api) seen(ctx context.Context, mv store.MembershipView, s mcpcatalog.RegistryServer) {
+// recordAdd records that the member added s's version through the Control Plane, the evidence
+// every later claim of it rests on, then claims it, within the claim budgets, so it is checked
+// from now on. It runs whether or not the client or the membership is still there, as the add's
+// audit does. A failure is logged; a claim not made (a budget used up, or its write failing) is
+// made from the evidence when the member's Agent next lists the definition.
+func (a api) recordAdd(ctx context.Context, ident store.Identity, mv store.MembershipView, s mcpcatalog.RegistryServer) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditBudget)
 	defer cancel()
 	key := store.MCPCatalogStatusKey{Registry: a.cat.Registry(), Name: s.Name, Version: s.Version}
-	_, made, err := a.cp.Store().ClaimMCPCatalogStatus(ctx, mv.MembershipID, mv.TenantID, []store.MCPCatalogStatusKey{key},
-		a.clock().UnixMilli(), statusBudget)
+	now := a.clock().UnixMilli()
+	if err := a.cp.Store().RecordMCPCatalogAdd(ctx, mv.TenantID, ident.ID, key, now); err != nil {
+		log.Printf("mcp catalog status: record the add of %s@%s: %v", s.Name, s.Version, err)
+	}
+	_, made, err := a.cp.Store().ClaimMCPCatalogStatus(ctx, mv.MembershipID, mv.TenantID, []store.MCPCatalogStatusKey{key}, now, 0, statusBudget)
 	if err != nil {
 		log.Printf("mcp catalog status: claim the add of %s@%s: %v", s.Name, s.Version, err)
 		return
