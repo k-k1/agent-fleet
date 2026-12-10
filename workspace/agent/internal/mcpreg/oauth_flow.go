@@ -91,6 +91,8 @@ func oerr(status int, code, msg string) *OAuthError {
 var (
 	oauthNow      = time.Now
 	updateSecrets = secrets.Update
+	// completeAfterExchange runs between a code exchange and the store phase; tests only.
+	completeAfterExchange = func() {}
 	// oauthHTTP is the client for every request to an authorization server: the process's
 	// default transport (the workspace's own egress, as the probe), no redirects.
 	oauthHTTP = func() *http.Client {
@@ -163,8 +165,10 @@ type pendingAuth struct {
 	// guardedShared: the member asked for this group's sign-in by its digest. The callback must not
 	// fall back to a sign-in of this server alone (it ends in a conflict instead).
 	guardedShared bool
-	// catalog: the definition was added from the MCP catalog when the sign-in started.
-	catalog bool
+	// catalog: the definition was added from the MCP catalog when the sign-in started, and
+	// catalogGen the generation of its gate it was checked at (catalogGateT).
+	catalog    bool
+	catalogGen uint64
 }
 
 var (
@@ -705,12 +709,14 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 	}
 	var cl clientIdentity
 	var oe *OAuthError
+	var gen uint64
 	if d.CatalogRef != nil {
 		// The registration is the first request to the authorization server: checked against the
 		// definition as it is now and sent under the gate, so no confirmation or edit lands between.
 		gate := catalogGate(d.ID)
 		gate.RLock()
 		if oe = catalogStillAt(d, srv.Issuer); oe == nil {
+			gen = gate.gen
 			cl, oe = chooseClient(ctx, d, srv, req)
 		}
 		gate.RUnlock()
@@ -749,7 +755,8 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 		tokenEndpoint: srv.ep.token, revocationEndpoint: revocation, resource: rep.Resource,
 		group: group, members: members, scope: scope, redirectURI: req.RedirectURI, verifier: verifier,
 		expires: oauthNow().Add(oauthStateTTL), tenantClient: copyTenantClient(d.OAuthClient), catalog: d.CatalogRef != nil,
-		ends: endCounts(d.ID, group), guardedShared: req.GrantGroup != "" && group != "",
+		catalogGen: gen,
+		ends:       endCounts(d.ID, group), guardedShared: req.GrantGroup != "" && group != "",
 	}); e != nil {
 		return StartResult{}, e
 	}
@@ -775,6 +782,14 @@ func putPendingCurrent(state string, p *pendingAuth) *OAuthError {
 	}
 	if !pendingStillCovers(p) {
 		return oerr(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while the sign-in was being prepared; try again")
+	}
+	if p.catalog {
+		gate := catalogGate(p.serverID)
+		gate.RLock()
+		defer gate.RUnlock()
+		if !pendingGateCurrent(gate, p) {
+			return oerr(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while the sign-in was being prepared; try again")
+		}
 	}
 	return putPending(state, p)
 }
@@ -856,7 +871,7 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 			}
 		}
 	}
-	if !pendingStillCovers(p) || (p.catalog && !pendingIsCatalog(p)) {
+	if !pendingStillCovers(p) || (p.catalog && !pendingGateCurrent(catalogGate(p.serverID), p)) {
 		return fail(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while this sign-in was open; sign in again")
 	}
 	// The peers are asked for only while they are still what the sign-in was for: one the tenant
@@ -907,6 +922,7 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 		tok, terr = exchange(resources)
 	}
 	releaseGate()
+	completeAfterExchange()
 	if terr != nil {
 		if terr.code == "invalid_target" && len(resources) > 1 {
 			markNoShare(p.group)
@@ -980,6 +996,20 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	}
 	unlock := lockAll(keys)
 	defer unlock()
+	// A catalog grant is stored under its gate, at the generation the sign-in was checked at: no
+	// confirmation or edit since, and none until it is written.
+	releaseStoreGate := func() {}
+	if p.catalog {
+		gate := catalogGate(p.serverID)
+		gate.RLock()
+		if !pendingGateCurrent(gate, p) || !pendingStillCovers(p) {
+			gate.RUnlock()
+			mu.Unlock()
+			revokeUnstored(ctx, g)
+			return fail(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while this sign-in was open; sign in again")
+		}
+		releaseStoreGate = gate.RUnlock
+	}
 	if next := successorOf(&g); next != "" {
 		// The AS answered with a refresh token a renewal had already rotated while this exchange
 		// was out: that one is spent, the newest successor is the live one.
@@ -995,6 +1025,7 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 		s.MCPOAuth = append(kept, g)
 		return nil
 	})
+	releaseStoreGate()
 	if err == nil {
 		// An abandoned attempt on another registration path (a CIMD sign-in that never came back,
 		// then a DCR retry) would otherwise outlive the grant and show as a stale pending marker

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
 // confirmWhileBlocked starts a confirmation of issuer while a request to the authorization server
@@ -398,7 +399,7 @@ func TestCatalogRecordFailsClosed(t *testing.T) {
 		t.Fatal("edit succeeded on a failing store")
 	}
 	updateSecrets = real
-	if !loadCatalogIDs()[id] {
+	if !catalogListed(id) {
 		t.Fatal("a failed write removed the record")
 	}
 
@@ -420,7 +421,7 @@ func TestCatalogRecordFailsClosed(t *testing.T) {
 	if _, err := Update(id, d); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := Get(id); got.CatalogRef != nil || loadCatalogIDs()[id] {
+	if got, _ := Get(id); got.CatalogRef != nil || catalogListed(id) {
 		t.Errorf("a lost definition re-pointed on purpose still reads as %+v", got.CatalogRef)
 	}
 
@@ -438,5 +439,165 @@ func TestCatalogRecordFailsClosed(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(catalogIDsPath()); string(b) != "{not json" {
 		t.Errorf("the unreadable record was written over: %q", b)
+	}
+}
+
+func catalogListed(id string) bool {
+	ids, _ := loadCatalogIDs()
+	return ids[id]
+}
+
+// A confirmation that moves the issuer away and back while a code exchange has returned but its
+// grant is not stored yet still ends that sign-in: the issuer reads the same, the generation does
+// not.
+func TestCatalogSignInEndsOnAConfirmationRoundTrip(t *testing.T) {
+	withTempHome(t)
+	resetOAuthState(t)
+	f, g := newASFake(t, nil), newASFake(t, nil)
+	id := catalogServer(t, f, f.url(""), false)
+	req := startReq(nil)
+	mustStart(t, id, req)
+	completeAfterExchange = func() {
+		completeAfterExchange = func() {}
+		for _, as := range []*asFake{g, f} {
+			f.mu.Lock()
+			f.authServers = []string{as.url("")}
+			f.mu.Unlock()
+			if _, err := ConfirmCatalogIssuer(context.Background(), id, as.url("")); err != nil {
+				t.Errorf("confirm %s: %v", as.url(""), err)
+			}
+		}
+	}
+	t.Cleanup(func() { completeAfterExchange = func() {} })
+	_, err := CompleteOAuth(context.Background(), id, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")})
+	wantCode(t, err, OAuthErrStateMismatch)
+	if gr := currentGrant(id); gr != nil {
+		t.Errorf("a grant from before the confirmations was stored: %+v", gr)
+	}
+	f.mu.Lock()
+	revoked := len(f.revokes)
+	f.mu.Unlock()
+	if revoked != 1 {
+		t.Errorf("%d revocations of the unstored tokens, want 1", revoked)
+	}
+}
+
+// With the record unreadable, a remote definition that has no reference may be a catalog one an
+// older Agent rewrote: it is held as lost (no sign-in, no grant, not handed to a session) until
+// the record can be read.
+func TestUnreadableRecordHoldsUnreferencedRemotes(t *testing.T) {
+	up := newUpstream(t, func(w http.ResponseWriter, r *http.Request, n int) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
+	})
+	_ = newRelayEnv(t, up)
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	ref := secrets.MCPCatalogRef{Registry: "r", Name: "com.example/mcp", Version: "1", URL: f.url("/mcp"), Issuer: f.url("")}
+	d, err := create(ServerDef{Name: "rewritten", Transport: TransportHTTP, URL: f.url("/mcp"), Auth: AuthOAuth,
+		Enabled: true, Targets: Targets{Session: true}, CatalogRef: &ref})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plantGrant(t, d.ID, f.url(""), f.url("/mcp"))
+	if err := secrets.Update(func(s *secrets.Data) error {
+		for i := range s.MCP {
+			s.MCP[i].CatalogRef = nil
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(catalogIDsPath(), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Get(d.ID)
+	if err != nil || !catalogRefLost(got) {
+		t.Fatalf("get = %+v %v, want it held as lost", got.CatalogRef, err)
+	}
+	if gr := currentGrant(d.ID); gr != nil {
+		t.Errorf("a grant applies: %+v", gr)
+	}
+	_, err = StartOAuth(context.Background(), d.ID, startReq(nil))
+	wantCode(t, err, OAuthErrCatalogRefLost)
+	defs, err := ForSession(session.KindClaude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range defs {
+		if s.ID == d.ID {
+			t.Errorf("handed to a session: %+v", s)
+		}
+	}
+	if b, _ := os.ReadFile(catalogIDsPath()); string(b) != "{not json" {
+		t.Errorf("the record was written over: %q", b)
+	}
+}
+
+// legacySessionServer is a legacy server whose initialize and first tools/list answer and whose
+// later session-bound tools/list answers 401 with challenge.
+func legacySessionServer(t *testing.T, challenge func(base string) string, extra http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	var lists atomic.Int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/mcp" {
+			if extra != nil {
+				extra(w, r)
+				return
+			}
+			http.NotFound(w, r)
+			return
+		}
+		var m struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&m)
+		w.Header().Set("Content-Type", "application/json")
+		switch m.Method {
+		case "server/discover":
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":`+string(m.ID)+`,"error":{"code":-32601,"message":"Method not found"}}`)
+		case "initialize":
+			w.Header().Set("Mcp-Session-Id", "sess-1")
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":`+string(m.ID)+`,"result":{"protocolVersion":"`+ProtocolVersionLegacy+`","serverInfo":{"name":"legacy","version":"1"}}}`)
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		default:
+			if lists.Add(1) == 1 {
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":`+string(m.ID)+`,"result":{"tools":[{"name":"t"}]}}`)
+				return
+			}
+			w.Header().Set("WWW-Authenticate", challenge(srv.URL))
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// A legacy server that lists its tools once and challenges the session's later requests is
+// protected: the test reports its issuer, and a challenge it cannot read leaves OAuth unsettled
+// rather than "none".
+func TestLegacySessionChallengeAfterAFirstListing(t *testing.T) {
+	f := newASFake(t, nil)
+	var srv *httptest.Server
+	srv = legacySessionServer(t, func(base string) string { return `Bearer resource_metadata="` + base + `/meta/prm"` },
+		func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/meta/prm" {
+				writeTestJSON(w, map[string]any{"resource": srv.URL + "/mcp", "authorization_servers": []string{f.url("")}})
+				return
+			}
+			http.NotFound(w, r)
+		})
+	res := Probe(context.Background(), ServerDef{Transport: TransportHTTP, URL: srv.URL + "/mcp", Enabled: true})
+	if res.OAuthCheck != OAuthCheckIssuer || res.OAuth == nil || res.OAuth.Selected != f.url("") {
+		t.Errorf("with metadata: %q %+v", res.OAuthCheck, res.OAuth)
+	}
+
+	bare := legacySessionServer(t, func(string) string { return "Bearer" }, nil)
+	res = Probe(context.Background(), ServerDef{Transport: TransportHTTP, URL: bare.URL + "/mcp", Enabled: true})
+	if res.OAuthCheck == OAuthCheckNone {
+		t.Errorf("an unreadable session challenge settled OAuth as none: %+v", res)
 	}
 }

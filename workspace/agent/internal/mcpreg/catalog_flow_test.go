@@ -505,7 +505,7 @@ func TestCatalogRefLostUnderAnOlderAgent(t *testing.T) {
 	if err := Delete(id); err != nil {
 		t.Fatal(err)
 	}
-	if loadCatalogIDs()[id] {
+	if catalogListed(id) {
 		t.Error("removing the definition left its record")
 	}
 

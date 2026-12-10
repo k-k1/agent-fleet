@@ -222,10 +222,10 @@ func compose(s *secrets.Data, tc tenantCache, opted map[string]bool) Registry {
 		taken[strings.ToLower(d.Name)] = true
 		reg.Servers = append(reg.Servers, d)
 	}
-	catalog := loadCatalogIDs()
+	catalog, known := loadCatalogIDs()
 	for _, d := range s.MCP {
 		d.Origin = OriginUser
-		if d.CatalogRef == nil && catalog[d.ID] {
+		if d.CatalogRef == nil && (catalog[d.ID] || (!known && d.Transport == TransportHTTP)) {
 			d.CatalogRef = &secrets.MCPCatalogRef{Lost: true}
 		}
 		if taken[strings.ToLower(d.Name)] {
@@ -408,9 +408,7 @@ func nextUpdatedAt(old int64) int64 {
 // Update replaces a user-scope definition. Masked secret values keep their stored
 // counterparts. Tenant rows are read-only locally (use SetEnabled); builtin rows are read-only, period.
 func Update(id string, in ServerDef) (ServerDef, error) {
-	gate := catalogGate(id)
-	gate.Lock()
-	defer gate.Unlock()
+	defer catalogGate(id).write()()
 	var out ServerDef
 	unmark := false
 	err := editDefs("", func(s *secrets.Data) error {
@@ -462,7 +460,8 @@ func Update(id string, in ServerDef) (ServerDef, error) {
 		}
 		// Re-pointed through the URL form: a plain definition from now on, whether it still had its
 		// reference or had lost it. The record goes once the store is written (unmarkCatalogID).
-		unmark = in.URL != stored.URL && (stored.CatalogRef != nil || loadCatalogIDs()[id])
+		listed, _ := loadCatalogIDs()
+		unmark = in.URL != stored.URL && (stored.CatalogRef != nil || listed[id])
 		out = MergeSecrets(in, stored)
 		s.MCP[idx] = out
 		return nil
@@ -484,9 +483,7 @@ func Update(id string, in ServerDef) (ServerDef, error) {
 
 // Delete removes a user-scope definition. Tenant rows can only be opted out of.
 func Delete(id string) error {
-	gate := catalogGate(id)
-	gate.Lock()
-	defer gate.Unlock()
+	defer catalogGate(id).write()()
 	err := editDefs(id, func(s *secrets.Data) error {
 		for i := range s.MCP {
 			if s.MCP[i].ID == id {

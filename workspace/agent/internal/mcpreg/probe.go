@@ -843,6 +843,7 @@ func probeHTTP(ctx context.Context, d ServerDef) ProbeResult {
 		return withDetail(rejected("tools/list", ex.msg.Error.Message), tail(ex.raw))
 	}
 	first := ex
+	challenged := false
 	if stateful {
 		// Affinity diagnosis on its own, smaller budget. Only a session rejection fails the
 		// test; a timeout, a 429 or any other trouble here is inconclusive, so a healthy
@@ -856,6 +857,15 @@ func probeHTTP(ctx context.Context, d ServerDef) ProbeResult {
 				if err == nil && sessionRejected(ex) {
 					return failStatus(ex)
 				}
+				// A later request of the session challenged: the server is protected after all.
+				// Its challenge counts like any other; one that cannot be read leaves OAuth
+				// unsettled, never "none".
+				if err == nil && ex.status == http.StatusUnauthorized {
+					if res, ok := oauthFrom(ex); ok {
+						return res
+					}
+					challenged = true
+				}
 				break
 			}
 		}
@@ -863,7 +873,11 @@ func probeHTTP(ctx context.Context, d ServerDef) ProbeResult {
 	ex = first
 	res := okResult(ir.ServerInfo, ex.msg.Result)
 	res.Revision = ProtocolVersionLegacy
-	return withPublicOAuth(res, toolsListed(ex, 4))
+	res = withPublicOAuth(res, toolsListed(ex, 4))
+	if challenged && res.OAuthCheck == OAuthCheckNone {
+		res.OAuthCheck = OAuthCheckInconclusive
+	}
+	return res
 }
 
 type challengeSinkKey struct{}

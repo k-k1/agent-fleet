@@ -310,9 +310,7 @@ func ConfirmCatalogIssuer(ctx context.Context, serverID, issuer string) (ServerD
 	mu := lockFor(serverLockKey(serverID))
 	mu.Lock()
 	defer mu.Unlock()
-	gate := catalogGate(serverID)
-	gate.Lock()
-	defer gate.Unlock()
+	defer catalogGate(serverID).write()()
 	var out ServerDef
 	err = editDefs("", func(s *secrets.Data) error {
 		for i := range s.MCP {
@@ -359,23 +357,46 @@ func ConfirmCatalogIssuer(ctx context.Context, serverID, issuer string) (ServerD
 // a confirmation, an edit and a removal take the write side, so none of them can land between a
 // check and the request it allowed.
 //
+// Every write side bumps the gate's generation. A sign-in records the generation it was checked
+// at and is stored only while it is unchanged: a confirmation that went away and came back to the
+// same issuer, or an edit that kept the URL's normalised form, still ends it.
+//
 // Lock order: the server's sign-in lock, then the grant locks, then a gate; a gate is held with
-// nothing taken under it but the store. A reader releases it before taking the sign-in lock
-// (StartOAuth before putPendingCurrent, CompleteOAuth before storing the grant).
+// nothing taken under it but the store. A reader that goes on to take the sign-in lock or a grant
+// lock releases it first (StartOAuth before putPendingCurrent, CompleteOAuth before storing the
+// grant, where it takes the gate again after both).
 var (
 	catalogGatesMu sync.Mutex
-	catalogGates   = map[string]*sync.RWMutex{}
+	catalogGates   = map[string]*catalogGateT{}
 )
 
-func catalogGate(serverID string) *sync.RWMutex {
+type catalogGateT struct {
+	sync.RWMutex
+	gen uint64 // read under the read side, bumped under the write side
+}
+
+// write takes the write side and bumps the generation; the result releases it.
+func (g *catalogGateT) write() func() {
+	g.Lock()
+	g.gen++
+	return g.Unlock
+}
+
+func catalogGate(serverID string) *catalogGateT {
 	catalogGatesMu.Lock()
 	defer catalogGatesMu.Unlock()
 	g, ok := catalogGates[serverID]
 	if !ok {
-		g = &sync.RWMutex{}
+		g = &catalogGateT{}
 		catalogGates[serverID] = g
 	}
 	return g
+}
+
+// pendingGateCurrent reports whether the catalog sign-in p was prepared at gate's current
+// generation and its server is still a catalog definition. Called under gate's read side.
+func pendingGateCurrent(gate *catalogGateT, p *pendingAuth) bool {
+	return gate.gen == p.catalogGen && pendingIsCatalog(p)
 }
 
 // discoveryAnswered reports whether a sign-in discovery got the server's answer: a
@@ -448,17 +469,29 @@ func readCatalogIDs() (map[string]bool, error) {
 	return out, nil
 }
 
-// loadCatalogIDs is readCatalogIDs for the registry, which cannot fail: an unreadable record marks
-// nothing (and is logged), and no write goes through until it is readable again.
-func loadCatalogIDs() map[string]bool {
+// loadCatalogIDs is readCatalogIDs for the registry, which cannot fail. known is false when the
+// record exists and cannot be read (logged): then no definition's origin can be told, and compose
+// treats every remote user definition without a reference as lost. No write goes through until
+// the record is readable again.
+func loadCatalogIDs() (ids map[string]bool, known bool) {
 	catalogIDsMu.Lock()
 	defer catalogIDsMu.Unlock()
 	ids, err := readCatalogIDs()
 	if err != nil {
-		log.Printf("mcp catalog: %v", err)
-		return map[string]bool{}
+		log.Printf("mcp catalog: %v (%s); remote definitions without a catalog reference are held until it is readable", err, catalogIDsPath())
+		return map[string]bool{}, false
 	}
-	return ids
+	return ids, true
+}
+
+// CatalogNetFor is ctx under the catalog's network rules when d was added from the catalog. A
+// caller that goes on to act on what d left behind (revoking its grant after the definition was
+// re-pointed) passes the definition as it was, not as it is now.
+func CatalogNetFor(ctx context.Context, d ServerDef) context.Context {
+	if d.CatalogRef != nil {
+		return withCatalogNet(ctx)
+	}
+	return ctx
 }
 
 func saveCatalogIDs(ids map[string]bool) error {

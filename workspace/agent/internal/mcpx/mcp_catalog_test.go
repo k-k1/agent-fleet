@@ -5,11 +5,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin/memberorigintest"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
 
 // publicMCP answers server/discover and tools/list to anyone and publishes no OAuth metadata.
@@ -137,5 +139,55 @@ func TestCatalogHandlersRefuseWithoutAMark(t *testing.T) {
 		if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), memberorigin.CodeRequired) {
 			t.Errorf("%s: %d %s", name, w.Code, w.Body.String())
 		}
+	}
+}
+
+// Re-pointing a catalog definition through the edit form makes it plain, but the revocation of
+// the grant it had still goes out under the catalog's network rules: the endpoint was found by
+// way of a catalog entry.
+func TestCatalogURLEditRevokesUnderTheCatalogRules(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	old := mcpreg.SetCatalogAllowLocal(true)
+	t.Cleanup(func() { mcpreg.SetCatalogAllowLocal(old) })
+	signer := memberorigintest.Install(t)
+	srv := publicMCP(t)
+	w := signed(signer, HandleServerCatalogCreate, CatalogAddMaxRequest, "/mcp-servers/catalog", "", catalogBody(srv.URL+"/mcp"))
+	var added struct {
+		Server struct {
+			ID string `json:"id"`
+		} `json:"server"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &added); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("add = %d %s", w.Code, w.Body.String())
+	}
+	var revokes atomic.Int32
+	rev := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { revokes.Add(1) }))
+	t.Cleanup(rev.Close)
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.MCPOAuth = append(s.MCPOAuth, secrets.MCPOAuthGrant{ServerID: added.Server.ID, Issuer: "https://as.example.com",
+			Resource: srv.URL + "/mcp", AccessToken: "at", RefreshToken: "rt", ClientID: "c", TokenAuth: "none",
+			RevocationEndpoint: rev.URL + "/revoke"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// From here the address rule holds for loopback too: the revocation endpoint is "inside".
+	mcpreg.SetCatalogAllowLocal(false)
+	r := httptest.NewRequest(http.MethodPut, "/mcp-servers/"+added.Server.ID,
+		strings.NewReader(`{"name":"from-catalog","transport":"http","url":"`+srv.URL+`/moved","enabled":true}`))
+	r.SetPathValue("id", added.Server.ID)
+	uw := httptest.NewRecorder()
+	HandleServerUpdate(uw, r)
+	if uw.Code != http.StatusOK {
+		t.Fatalf("edit = %d %s", uw.Code, uw.Body.String())
+	}
+	if d, _ := mcpreg.Get(added.Server.ID); d.CatalogRef != nil {
+		t.Fatalf("fixture: the edit kept the reference %+v", d.CatalogRef)
+	}
+	if n := revokes.Load(); n != 0 {
+		t.Errorf("the old grant's revocation reached an address inside %d times", n)
+	}
+	if s, _ := secrets.Load(); len(s.MCPOAuth) != 0 {
+		t.Errorf("the grant outlived the edit: %+v", s.MCPOAuth)
 	}
 }

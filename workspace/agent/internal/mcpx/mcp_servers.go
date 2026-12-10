@@ -118,7 +118,9 @@ func HandleServerUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	// Whatever the authentication is now: a grant belongs to the URL it was made for.
 	if oldErr == nil && (out.URL != old.URL || (old.Auth == mcpreg.AuthOAuth && out.Auth != mcpreg.AuthOAuth)) {
-		_, _ = mcpreg.DisconnectOAuth(r.Context(), out.ID)
+		// The grant was made under the definition as it was: one added from the catalog keeps the
+		// catalog's network rules for its revocation, though the edit made it a plain definition.
+		_, _ = mcpreg.DisconnectOAuth(mcpreg.CatalogNetFor(r.Context(), old), out.ID)
 	}
 	MaterializeAll()
 	httpx.WriteJSON(w, http.StatusOK, wireMCPServer(out))
