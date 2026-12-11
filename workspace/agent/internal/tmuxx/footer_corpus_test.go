@@ -211,6 +211,21 @@ func TestRateLimitModalDismissed(t *testing.T) {
 	}
 }
 
+func TestRateLimitModalLowercaseFooter(t *testing.T) {
+	const options = "  What do you want to do?\n\n  ❯ 1. Stop and wait for limit to reset\n    2. Upgrade your plan\n\n"
+	const frame = options + "  enter to confirm · esc to cancel\n"
+	if !atRateLimitModal(frame) || dismissLimitKey(frame) != "Enter" {
+		t.Fatal("the current menu must be detected and its selected stop action must be safe to confirm")
+	}
+	const upgradeSelected = "  ❯ 1. Upgrade your plan\n    2. Stop and wait for limit to reset\n\n  enter to confirm · esc to cancel\n"
+	if !atRateLimitModal(upgradeSelected) || dismissLimitKey(upgradeSelected) != "Escape" {
+		t.Fatal("a selected upgrade must be dismissed without confirming it")
+	}
+	if atRateLimitModal(options + "  Press enter to confirm your choice.\n") {
+		t.Fatal("a transcript mention of the hint must not count as a live footer")
+	}
+}
+
 // TestRateLimitDefaultSelected pins the precondition DismissRateLimitModal checks before
 // it presses Enter. Enter confirms whatever the cursor stands on, so the guard is the
 // only thing keeping the automatic dismissal from choosing option 2 ("Ask your admin for

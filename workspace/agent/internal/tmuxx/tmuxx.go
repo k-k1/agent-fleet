@@ -948,9 +948,13 @@ func AtRateLimitModal(name string) bool {
 // (claude echoes the chosen option into the transcript, so the option text alone can
 // linger after the menu is gone — the same reason isCodexUpdateMenu needs two markers).
 func atRateLimitModal(s string) bool {
-	return strings.Contains(s, "Enter to confirm") &&
+	return rateLimitConfirmRe.MatchString(s) &&
 		(rateLimitOptionRe.MatchString(s) || currentRateLimitOptionRe.MatchString(s))
 }
+
+// The key hints are lowercase in newer panes. Match the footer line so transcript prose
+// mentioning the hint cannot keep a dismissed menu active.
+var rateLimitConfirmRe = regexp.MustCompile(`(?im)^[ \t]*enter to confirm(?:[ \t]+·[ \t]+esc to cancel)?[ \t]*$`)
 
 // rateLimitDefaultRe recognizes the selected stop action regardless of menu order.
 // Enter can otherwise spend credits or start Claude's own continuation.
@@ -988,7 +992,7 @@ func dismissLimitKey(frame string) string {
 	if rateLimitDefaultRe.MatchString(frame) {
 		return "Enter"
 	}
-	if selectedFirstLimitOption.MatchString(frame) && strings.Contains(frame, "Esc to cancel") {
+	if selectedFirstLimitOption.MatchString(frame) && strings.Contains(strings.ToLower(frame), "esc to cancel") {
 		return "Escape"
 	}
 	return ""

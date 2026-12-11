@@ -14,13 +14,15 @@
 #   reported as "not checked". Add a row here when new code starts matching on upstream
 #   text (e.g. the expired-OAuth prompt of #2180).
 #
-claude	esc to interrupt	tmuxx.go spinnerActive: the classic busy hint
+# The spinner still renders "esc to interrupt" when the hint is no longer a contiguous
+# package literal. The TUI contract checks the rendered hint and spinner.
 claude	? for shortcuts	tmuxx.go atPromptFooter: the older input-box footer
 claude	Esc to cancel	tmuxx.go modalMarkers: a dialog is up (folder trust, menus)
 claude	to approve	tmuxx.go modalMarkers: the plan-approval dialog at 80 columns
 claude	Do you want to	tmuxx.go modalMarkers: the permission prompt
 claude	Would you like to proceed	tmuxx.go modalMarkers: the plan-approval dialog
-claude	Enter to confirm	tmuxx.go atRateLimitModal: the usage-limit menu is still up
+# The usage-limit dialog's rendered "enter to confirm" footer is not a contiguous package
+# literal. TestRateLimitModalLowercaseFooter covers the captured wording.
 # Not registered: "Enter to select" and "Ready to submit" (both in tmuxx.go modalMarkers) are no longer one
 # literal run in claude's package since 2.1.327, yet the dialogs still draw the first (a live 2.1.327
 # AskUserQuestion footer reads "Enter to select", then "to navigate", then "Esc to cancel"). The byte search
