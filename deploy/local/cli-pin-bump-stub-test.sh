@@ -53,10 +53,11 @@ P_MUSE="$(pin_of MUSE_VERSION)"
 P_RTK="$(pin_of RTK_VERSION)"
 P_GH="$(pin_of GH_VERSION)"
 P_AWSCLI="$(pin_of AWSCLI_VERSION)"
+P_GCLOUD="$(pin_of GCLOUD_VERSION)"
 P_BKT="$(pin_of BKT_VERSION)"
 P_CONFLUENCE="$(pin_of CONFLUENCE_CLI_VERSION)"
 P_MCP_GRAFANA="$(pin_of MCP_GRAFANA_VERSION)"
-for v in P_CLAUDE P_CODEX P_OPENCODE P_COPILOT P_AGY P_CURSOR P_KIRO P_MUSE P_RTK P_GH P_AWSCLI P_BKT P_CONFLUENCE P_MCP_GRAFANA; do
+for v in P_CLAUDE P_CODEX P_OPENCODE P_COPILOT P_AGY P_CURSOR P_KIRO P_MUSE P_RTK P_GH P_AWSCLI P_GCLOUD P_BKT P_CONFLUENCE P_MCP_GRAFANA; do
   [ -n "${!v}" ] || fail "$v: its ARG is missing from workspace/Dockerfile"
 done
 
@@ -68,7 +69,7 @@ done
 cat > "$STUB/drift-check" <<'FAKE'
 #!/usr/bin/env bash
 rc=0
-for k in claude codex opencode copilot agy cursor kiro muse rtk gh awscli bkt confluence mcp_grafana; do
+for k in claude codex opencode copilot agy cursor kiro muse rtk gh awscli gcloud bkt confluence mcp_grafana; do
   up="$(printf '%s' "$k" | tr a-z A-Z)"
   pin_var="P_$up"; latest_var="STUB_LATEST_$up"
   case ",${STUB_FAIL:-}," in *",$k,"*) echo "latest_$k=" >> "$GITHUB_OUTPUT"; continue ;; esac
@@ -155,7 +156,7 @@ echo "$*" >> "$STUB_REPORT_LOG"
 FAKE
 chmod +x "$STUB/fragment-check" "$STUB/report"
 export STUB_FRAG_LOG="$WORK/frag.log" STUB_REPORT_LOG="$WORK/report.log"
-export P_CLAUDE P_CODEX P_OPENCODE P_COPILOT P_AGY P_CURSOR P_KIRO P_MUSE P_RTK P_GH P_AWSCLI P_BKT P_CONFLUENCE P_MCP_GRAFANA
+export P_CLAUDE P_CODEX P_OPENCODE P_COPILOT P_AGY P_CURSOR P_KIRO P_MUSE P_RTK P_GH P_AWSCLI P_GCLOUD P_BKT P_CONFLUENCE P_MCP_GRAFANA
 
 serve() { # serve <url> <file>
   cp "$2" "$WWW/$(printf '%s' "$1" | sed 's|[^A-Za-z0-9._-]|_|g')"
@@ -235,13 +236,19 @@ export STUB_LATEST_CLAUDE="$L_CLAUDE" STUB_LATEST_CODEX="$L_CODEX" STUB_LATEST_A
   STUB_LATEST_CURSOR="$L_CURSOR" STUB_LATEST_KIRO="$L_KIRO" STUB_LATEST_MUSE="$L_MUSE" \
   STUB_LATEST_RTK="$L_RTK" STUB_LATEST_GH="$L_GH"
 
-DF="$WORK/Dockerfile"
+IMAGE_ROOT="$WORK/image"
+DF="$IMAGE_ROOT/workspace/Dockerfile"
+GCLOUD_COMMANDS=workspace/agent/internal/cloudruns/gcloud_commands.txt.gz
+IMAGE_PAGES=(guide/ref/workspace-image.md guide/ref/workspace-image.ja.md)
+mkdir -p "$IMAGE_ROOT/scripts" "$IMAGE_ROOT/guide/ref" "$IMAGE_ROOT/$(dirname "$GCLOUD_COMMANDS")"
+ln -s "$ROOT/scripts/workspace-image" "$IMAGE_ROOT/scripts/workspace-image"
+for f in "$GCLOUD_COMMANDS" "${IMAGE_PAGES[@]}"; do cp "$ROOT/$f" "$IMAGE_ROOT/$f"; done
 rc=0
 run_bump() {
   : > "$WORK/out"; : > "$WORK/err"; : > "$WORK/gh_out"; : > "$WORK/body.md"
   : > "$STUB_FRAG_LOG"; : > "$STUB_REPORT_LOG"
   set +e
-  DOCKERFILE="$DF" DRIFT_CHECK="$STUB/drift-check" RELEASE_STATE="$STATE" \
+  BUMP_ROOT="$IMAGE_ROOT" DRIFT_CHECK="$STUB/drift-check" RELEASE_STATE="$STATE" \
     FRAGMENT_CHECK="$STUB/fragment-check" REPORT="$STUB/report" \
     BODY_FILE="$WORK/body.md" GITHUB_OUTPUT="$WORK/gh_out" "$BUMP" > "$WORK/out" 2> "$WORK/err"
   rc=$?
@@ -687,4 +694,78 @@ STUB_LATEST_CLAUDE="$P_CLAUDE" STUB_LATEST_CODEX="$P_CODEX" STUB_LATEST_AGY="$P_
   STUB_LATEST_RTK="$P_RTK" STUB_LATEST_GH="$G_MINOR-rc1" run_bump
 body_has "| gh | \`$P_GH\` | \`$G_MINOR-rc1\` | not a plain x.y.z, which is all a pr-gated bump takes; check the tag, the asset names and what the binary prints, and adjust the Dockerfile install and the L1 version check with \`GH_VERSION\` by hand |"
 
-echo "OK: cli-pin-bump.sh bumps only tested kinds, refuses bad checksums, and is idempotent"
+echo "== case 17: gcloud needs both archives and bumps the companion files with the pin =="
+L_GCLOUD="$(( ${P_GCLOUD%%.*} + 1 )).0.0"
+gcloud_base="https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-$L_GCLOUD-linux"
+sdk=google-cloud-sdk
+mkdir -p "$WORK/sdk/$sdk/data/cli" "$WORK/sdk/$sdk/bin"
+cat > "$WORK/sdk/$sdk/data/cli/gcloud_completions.py" <<'PY'
+raise RuntimeError("The generator must read the tree without executing the module")
+STATIC_COMPLETION_CLI_TREE = {"commands": {"test": {"commands": {"list": {}}}}}
+PY
+printf 'arm64 fixture\n' > "$WORK/sdk/$sdk/bin/gcloud"
+tar -czf "$WORK/gcloud-x86_64.tgz" -C "$WORK/sdk" "$sdk/data/cli/gcloud_completions.py"
+tar -czf "$WORK/gcloud-arm.tgz" -C "$WORK/sdk" "$sdk/bin/gcloud"
+serve "$gcloud_base-x86_64.tar.gz" "$WORK/gcloud-x86_64.tgz"
+
+run_gcloud_bump() {
+  STUB_LATEST_CLAUDE="$P_CLAUDE" STUB_LATEST_CODEX="$P_CODEX" STUB_LATEST_AGY="$P_AGY" \
+    STUB_LATEST_CURSOR="$P_CURSOR" STUB_LATEST_KIRO="$P_KIRO" STUB_LATEST_MUSE="$P_MUSE" \
+    STUB_LATEST_RTK="$P_RTK" STUB_LATEST_GH="$P_GH" STUB_LATEST_GCLOUD="$L_GCLOUD" run_bump
+}
+
+cp "$ROOT/workspace/Dockerfile" "$DF"
+for page in "${IMAGE_PAGES[@]}"; do cp "$ROOT/$page" "$IMAGE_ROOT/$page"; done
+gcloud_files=(workspace/Dockerfile "$GCLOUD_COMMANDS" "${IMAGE_PAGES[@]}")
+expect_gcloud_unchanged() {
+  for f in "${gcloud_files[@]}"; do
+    cmp -s "$ROOT/$f" "$IMAGE_ROOT/$f" || fail "a refused gcloud bump altered $f"
+  done
+}
+
+run_gcloud_bump
+code_is 0
+out_has "count=0"
+body_has "a release asset is not there yet: $gcloud_base-arm.tar.gz"
+expect_gcloud_unchanged
+
+serve "$gcloud_base-arm.tar.gz" "$WORK/gcloud-arm.tgz"
+STUB_CURL_HANG=-linux-arm run_gcloud_bump
+code_is 0
+out_has "unreadable=gcloud"
+expect_gcloud_unchanged
+
+serve "$gcloud_base-x86_64.tar.gz" "$WORK/gcloud-arm.tgz"
+run_gcloud_bump
+code_is 1
+grep -q 'could not extract the gcloud completion tree' "$WORK/err" || fail "expected an extraction error"
+expect_gcloud_unchanged
+
+serve "$gcloud_base-x86_64.tar.gz" "$WORK/gcloud-x86_64.tgz"
+run_gcloud_bump
+code_is 0
+out_has "bumped=gcloud"
+out_has "incomplete=false"
+body_has "| gcloud | \`$P_GCLOUD\` → \`$L_GCLOUD\`"
+expect_changed "+ARG GCLOUD_VERSION=$L_GCLOUD" \
+  "+ARG GCLOUD_SHA256_X64=$(sha256 "$WORK/gcloud-x86_64.tgz")" \
+  "+ARG GCLOUD_SHA256_ARM64=$(sha256 "$WORK/gcloud-arm.tgz")"
+printf '# gcloud %s\ntest list\n' "$L_GCLOUD" > "$WORK/expected-commands"
+gzip -dc "$IMAGE_ROOT/$GCLOUD_COMMANDS" > "$WORK/commands"
+cmp -s "$WORK/expected-commands" "$WORK/commands" || fail "gcloud command table differs"
+python3 "$ROOT/scripts/workspace_image.py" --check --root "$IMAGE_ROOT"
+for page in "${IMAGE_PAGES[@]}"; do
+  grep -F "Google Cloud CLI (\`gcloud\`)" "$IMAGE_ROOT/$page" > "$WORK/gcloud-row"
+  grep -Fq "| \`$L_GCLOUD\` | [Apache-2.0]($gcloud_base-x86_64.tar.gz) |" "$WORK/gcloud-row" ||
+    fail "gcloud version or license link is stale in $page"
+done
+
+for f in "${gcloud_files[@]}"; do sha256 "$IMAGE_ROOT/$f"; done > "$WORK/gcloud-before"
+STUB_CURL_HANG=google-cloud-cli run_gcloud_bump
+code_is 0
+out_has "count=0"
+out_has "unreadable="
+for f in "${gcloud_files[@]}"; do sha256 "$IMAGE_ROOT/$f"; done > "$WORK/gcloud-after"
+cmp -s "$WORK/gcloud-before" "$WORK/gcloud-after" || fail "the second gcloud run changed files"
+
+echo "OK: cli-pin-bump.sh bumps tested and eligible pr-gated kinds, refuses bad assets, and is idempotent"

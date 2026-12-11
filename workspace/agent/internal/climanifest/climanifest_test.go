@@ -81,9 +81,8 @@ func TestArgsAreInTheDockerfile(t *testing.T) {
 	}
 }
 
-// cli-pin-bump.sh rewrites only the version ARG of a pr-gated row; a tool that also pins a
-// checksum would ship a new version against the old sha256 and fail the image build.
-func TestPRGatedRowsPinOnlyTheirVersion(t *testing.T) {
+// Extra pins need an explicit bump recipe or the old checksums will reject the new release.
+func TestPRGatedRowsHaveRecipesForExtraPins(t *testing.T) {
 	b, err := os.ReadFile("../../../Dockerfile")
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +95,11 @@ func TestPRGatedRowsPinOnlyTheirVersion(t *testing.T) {
 		n++
 		prefix := strings.TrimSuffix(e.Arg, "VERSION")
 		for _, line := range strings.Split(string(b), "\n") {
-			if strings.HasPrefix(line, "ARG "+prefix) && !strings.HasPrefix(line, "ARG "+e.Arg+"=") {
+			arg, _, _ := strings.Cut(strings.TrimPrefix(line, "ARG "), "=")
+			if !strings.HasPrefix(line, "ARG "+prefix) || arg == e.Arg {
+				continue
+			}
+			if e.Name != "gcloud" || (arg != "GCLOUD_SHA256_X64" && arg != "GCLOUD_SHA256_ARM64") {
 				t.Errorf("%s is pr-gated, but the Dockerfile also pins %q, which the bump does not rewrite", e.Name, line)
 			}
 		}

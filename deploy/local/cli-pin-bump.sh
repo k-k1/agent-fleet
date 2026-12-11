@@ -27,8 +27,7 @@
 # it is listed as drifting and bumped by hand. The exception is a row flagged `pr-gated`
 # in the manifest: its pin moves to latest with no contract, and the gate is the bump PR's
 # own CI (e2e.yml's L1 checks the installed version against the pin) before a person
-# merges it. Only a row whose version is its one `ARG` qualifies: nothing here resolves a
-# checksum for it.
+# merges it. For a tool with checksum pins, the bump must resolve those too.
 #
 # ## Upstream message fragments
 #
@@ -55,6 +54,8 @@
 #           downloaded and must hash to it.
 #   cursor  upstream publishes no checksum, so both tarballs are downloaded and hashed
 #           (trust on first use, exactly as the manual procedure was).
+#   gcloud both versioned archives are downloaded and hashed. The x86_64 completion
+#          tree also supplies the command table used by cloudruns.
 # A mismatch, a manifest for another version, or a value that is not a sha256 leaves that
 # kind out; it never aborts the others. A source that could not be READ is different: it
 # says nothing about the release, so the run reports `incomplete=true` and the workflow
@@ -62,15 +63,16 @@
 #
 # ## Guarantees
 #
-# - Only the `ARG` lines of the bumped kinds change; every other byte is kept, and the
-#   edit is checked line by line against that before it replaces the file.
+# - Only the `ARG` lines of the bumped kinds change in the Dockerfile. The edit is
+#   checked line by line, and the generated files are prepared before replacing it.
 # - A second run changes nothing (the pins then equal latest).
-# - Any failure after the decision leaves the Dockerfile untouched (exit 1): the new file
-#   is built beside it and moved over it in one rename.
+# - A generation failure leaves the files untouched. The Dockerfile is published last
+#   so its new pin cannot take effect before the files that depend on it are in place.
 #
 # ## Environment
 #
-#   DOCKERFILE     file to rewrite (default: workspace/Dockerfile)
+#   BUMP_ROOT      tree to update (default: this repository)
+#   DOCKERFILE     file to rewrite (default: $BUMP_ROOT/workspace/Dockerfile)
 #   DRIFT_CHECK    the latest-version source (default: cli-drift-check.sh)
 #   RELEASE_STATE  the `tested` source (default: cli-release-state.sh)
 #   BODY_FILE      where the PR body is written (default: none)
@@ -81,7 +83,8 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
-DOCKERFILE="${DOCKERFILE:-$ROOT/workspace/Dockerfile}"
+BUMP_ROOT="${BUMP_ROOT:-$ROOT}"
+DOCKERFILE="${DOCKERFILE:-$BUMP_ROOT/workspace/Dockerfile}"
 DRIFT_CHECK="${DRIFT_CHECK:-$HERE/cli-drift-check.sh}"
 RELEASE_STATE="${RELEASE_STATE:-$HERE/cli-release-state.sh}"
 BODY_FILE="${BODY_FILE:-}"
@@ -112,7 +115,11 @@ VALUE_RE='^[0-9A-Za-z._+-]+$'
 SHA256_RE='^[0-9a-f]{64}$'
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+staged_files=() targets=()
+trap 'rm -rf "$WORK"; rm -f -- "${staged_files[@]}"' EXIT
+
+GCLOUD_COMMANDS=workspace/agent/internal/cloudruns/gcloud_commands.txt.gz
+IMAGE_PAGES=(guide/ref/workspace-image.md guide/ref/workspace-image.ja.md)
 
 die() { echo "cli-pin-bump: $*" >&2; exit 1; }
 
@@ -156,15 +163,15 @@ resolve_npm() { NEW[$1]="$2"; }
 # makes for that version answers, using the Dockerfile's own URLs. A release is often
 # published before all its assets are uploaded, and the PR's CI never fetches arm64. A
 # flagged tool with no recipe here is refused, so flagging one means writing its URLs.
-# probe <url> [file]: 0 = answers (the body goes to file, else a HEAD request), 1 = the
+# probe <url> [file] [max seconds]: 0 = answers (the body goes to file, else a HEAD request), 1 = the
 # release lacks it (404 / 410), 2 = could not tell (timeout, 5xx, network). No retry inside
 # curl and an outer timeout: a slow or rate-limiting host (Retry-After waits outside
 # --max-time) must cost this row its bump, not the 30-minute job; the next run retries.
 probe() {
-  local code rc=0
+  local code rc=0 max_time="${3:-30}"
   # `|| rc=$?`, not set +e/-e: the caller may be running with errexit off on purpose.
   if [ -n "${2:-}" ]; then
-    code="$(timeout 40 curl -sSL --connect-timeout 10 --max-time 30 -o "$2" -w '%{http_code}' "$1" 2>/dev/null)" || rc=$?
+    code="$(timeout "$((max_time + 10))" curl -sSL --connect-timeout 10 --max-time "$max_time" -o "$2" -w '%{http_code}' "$1" 2>/dev/null)" || rc=$?
   else
     code="$(timeout 40 curl -sSL --connect-timeout 10 --max-time 30 -I -o /dev/null -w '%{http_code}' "$1" 2>/dev/null)" || rc=$?
   fi
@@ -174,10 +181,13 @@ probe() {
 
 # assets_ready <kind> <version>: 0 ready, 1 refused (printed why), 2 could not tell.
 assets_ready() {
-  local kind="$1" v="$2" url urls=() a
+  local kind="$1" v="$2" url urls=() a base
   case "$kind" in
     awscli)      urls=("https://awscli.amazonaws.com/awscli-exe-linux-x86_64-$v.zip"
                        "https://awscli.amazonaws.com/awscli-exe-linux-aarch64-$v.zip") ;;
+    gcloud)      base="https://dl.google.com/dl/cloudsdk/channels/rapid/downloads"
+                 urls=("$base/google-cloud-cli-$v-linux-x86_64.tar.gz"
+                       "$base/google-cloud-cli-$v-linux-arm.tar.gz") ;;
     gh)          urls=("https://github.com/cli/cli/releases/download/v$v/gh_${v}_linux_amd64.tar.gz"
                        "https://github.com/cli/cli/releases/download/v$v/gh_${v}_linux_arm64.tar.gz") ;;
     bkt)         urls=("https://github.com/avivsinai/bitbucket-cli/releases/download/v$v/bkt_${v}_linux_x86_64.tar.gz"
@@ -189,7 +199,12 @@ assets_ready() {
   esac
   local prc
   for url in "${urls[@]}"; do
-    probe "$url" && prc=0 || prc=$?
+    if [ "$kind" = gcloud ]; then
+      # Use the same downloads for readiness, pinning and command generation.
+      probe "$url" "$WORK/${url##*/}" 180 && prc=0 || prc=$?
+    else
+      probe "$url" && prc=0 || prc=$?
+    fi
     case "$prc" in
       0) ;;
       1) echo "a release asset is not there yet: $url"; return 1 ;;
@@ -211,6 +226,20 @@ assets_ready() {
         { echo "checksums.txt has no single sha256 line for $a"; return 1; }
     done
   fi
+}
+
+resolve_gcloud() {
+  local v="$1" sdk=google-cloud-sdk member x64 arm64
+  member="$sdk/data/cli/gcloud_completions.py"
+  x64="$WORK/google-cloud-cli-$v-linux-x86_64.tar.gz"
+  arm64="$WORK/google-cloud-cli-$v-linux-arm.tar.gz"
+  mkdir -p "$WORK/$(dirname "$member")" "$WORK/$(dirname "$GCLOUD_COMMANDS")"
+  tar -xOzf "$x64" "$member" > "$WORK/$member" || die "could not extract the gcloud completion tree"
+  tar -tzf "$arm64" "$sdk/bin/gcloud" > /dev/null || die "could not read the gcloud arm64 archive"
+  python3 -I "$ROOT/$(dirname "$GCLOUD_COMMANDS")/gen_gcloud_commands.py" \
+    "$WORK/$sdk" "$v" "$WORK/$GCLOUD_COMMANDS" || die "could not generate the gcloud command table"
+  NEW[GCLOUD_SHA256_X64]="$(sha256_of "$x64")"
+  NEW[GCLOUD_SHA256_ARM64]="$(sha256_of "$arm64")"
 }
 
 resolve_agy() { # resolve_agy <version>
@@ -376,8 +405,7 @@ for row in "${KINDS[@]}"; do
   fi
 
   if [ "$workflow" = - ]; then
-    # pr-gated: the version ARG alone, and the bump PR's CI is the gate. That CI builds amd64
-    # only, so the release must already carry every architecture the Dockerfile fetches.
+    # The bump PR builds amd64 only, so check all the architectures the pin covers.
     set +e
     assets_ready "$kind" "$latest" > "$WORK/reason" 2>&1
     rrc=$?
@@ -388,9 +416,14 @@ for row in "${KINDS[@]}"; do
       [ "$rrc" != 2 ] || unreadable+=("$kind")
       continue
     fi
+    note="version only"
+    if [ "$kind" = gcloud ]; then
+      resolve_gcloud "$latest"
+      note="sha256 computed from both downloads; command table from x86_64"
+    fi
     NEW[$arg]="$latest"
     bumped+=("$kind")
-    evidence+=("| $kind | \`$pin\` → \`$latest\` | no contract; \`pr-gated\`: this PR's CI is the gate | version only |")
+    evidence+=("| $kind | \`$pin\` → \`$latest\` | no contract; \`pr-gated\`: this PR's CI is the gate | $note |")
     continue
   fi
 
@@ -470,10 +503,18 @@ for k in "${!NEW[@]}"; do
 done
 changes="$(wc -l < "$edits")"
 
+stage_file() {
+  local source="$1" target="$2" staged
+  staged="$(mktemp "$(dirname "$target")/.cli-pin-bump.XXXXXX")"
+  staged_files+=("$staged")
+  targets+=("$target")
+  cat "$source" > "$staged"
+  chmod --reference="$target" "$staged"
+}
+
 if [ "$changes" -gt 0 ]; then
-  tmp="$(mktemp "$(dirname "$DOCKERFILE")/.Dockerfile.bump.XXXXXX")"
-  # Tempfile beside the target so the final mv is a rename on one filesystem.
-  trap 'rm -rf "$WORK"; rm -f "$tmp"' EXIT
+  mkdir -p "$WORK/workspace" "$WORK/scripts" "$WORK/guide/ref"
+  tmp="$WORK/workspace/Dockerfile"
   awk -v edits="$edits" '
     BEGIN { while ((getline l < edits) > 0) { i = index(l, "="); v[substr(l, 1, i - 1)] = substr(l, i + 1) } }
     /^ARG [A-Za-z0-9_]+=/ {
@@ -492,8 +533,18 @@ if [ "$changes" -gt 0 ]; then
   if [ "$(tail -c 1 "$DOCKERFILE" | od -An -c | tr -d ' ')" != '\n' ]; then
     die "the Dockerfile does not end in a newline; refusing to rewrite it"
   fi
-  chmod --reference="$DOCKERFILE" "$tmp"
-  mv "$tmp" "$DOCKERFILE"
+  ln -s "$ROOT/scripts/workspace-image" "$WORK/scripts/workspace-image"
+  python3 "$ROOT/scripts/workspace_image.py" --root "$WORK"
+  if [ -n "${NEW[GCLOUD_VERSION]:-}" ]; then
+    stage_file "$WORK/$GCLOUD_COMMANDS" "$BUMP_ROOT/$GCLOUD_COMMANDS"
+  fi
+  for page in "${IMAGE_PAGES[@]}"; do
+    cmp -s "$WORK/$page" "$BUMP_ROOT/$page" || stage_file "$WORK/$page" "$BUMP_ROOT/$page"
+  done
+  stage_file "$tmp" "$DOCKERFILE"
+  for i in "${!targets[@]}"; do
+    mv -T "${staged_files[$i]}" "${targets[$i]}"
+  done
 fi
 
 # --- report --------------------------------------------------------------------------

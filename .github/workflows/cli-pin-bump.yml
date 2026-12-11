@@ -125,9 +125,9 @@ jobs:
           export GH_TOKEN="$TOKEN"
           # What claude-route-overrides.sh may have edited; an unedited path commits nothing.
           route_files=(workspace/agent/internal/agents/claude/route.go workspace/agent/internal/agents/claude/route_bedrock_test.go)
-          # The guide's "What's in the workspace" prints these pins; docs-check fails the PR when it is stale.
-          python3 scripts/workspace_image.py
+          # The pin script regenerates the guide and the gcloud command table.
           route_files+=(guide/ref/workspace-image.md guide/ref/workspace-image.ja.md)
+          route_files+=(workspace/agent/internal/cloudruns/gcloud_commands.txt.gz)
           # Regenerated above when awscli moved; unchanged (and so not committed) otherwise.
           route_files+=(workspace/agent/internal/cloudruns/aws_commands.txt.gz)
           remote="https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
@@ -155,7 +155,7 @@ jobs:
           } > "$RUNNER_TEMP/msg.txt"
           git commit -q -F "$RUNNER_TEMP/msg.txt" -- workspace/Dockerfile "${route_files[@]}"
 
-          # Re-push only when the Dockerfile would differ: a force-push restarts CI, and
+          # Re-push only when a bump file would differ: a force-push restarts CI, and
           # every contract completion runs this job.
           if git fetch -q "$remote" "refs/heads/$BRANCH" 2>/dev/null &&
              git diff --quiet FETCH_HEAD HEAD -- workspace/Dockerfile "${route_files[@]}"; then
