@@ -112,8 +112,11 @@ type MCPCatalogStatusStore interface {
 	// claim names nor the tenants' pool holds, and returns how many rows went.
 	PruneMCPCatalogStatus(ctx context.Context, seenBefore int64) (int64, error)
 	// TrackTenantMCPCatalogVersions admits into the tenants' pool, while it holds fewer than
-	// maxRows rows, the versions tenant definitions are pinned to (mcp_server's catalog
-	// reference) that it does not hold, oldest definition first: a row is made for each, due at
+	// maxRows rows, the versions of registry tenant definitions are pinned to (mcp_server's
+	// catalog reference) that it does not hold, oldest definition first. It first ends the
+	// admission of every other registry's rows: the checker cannot read them, so they would hold
+	// slots the configured registry's definitions need, and the prune then deletes those no claim
+	// names. a row is made for each, due at
 	// now, or a row a member's claim made is marked. Only this admits, so a member's claim on a
 	// pinned version takes no slot of the pool and leaves nothing it keeps once the claim goes: the
 	// pool never holds more than maxRows, however claims come and go. A row admitted is never
@@ -121,7 +124,7 @@ type MCPCatalogStatusStore interface {
 	// one goes, whichever tenant it is in (each tenant holds at most MaxTenantMCPServers). A tenant
 	// definition is an administrator's own write, its evidence, so no claim is made. made counts
 	// the rows admitted; full says the pool left versions out.
-	TrackTenantMCPCatalogVersions(ctx context.Context, now int64, maxRows int) (made int, full bool, err error)
+	TrackTenantMCPCatalogVersions(ctx context.Context, registry string, now int64, maxRows int) (made int, full bool, err error)
 	// RecordMCPCatalogAdd records that actor (in tenant) added key through the Control Plane, at
 	// at: the evidence a claim is made on.
 	RecordMCPCatalogAdd(ctx context.Context, tenantID, actorID string, key MCPCatalogStatusKey, at int64) error
@@ -491,7 +494,7 @@ const (
 		WHERE c.registry=mcp_catalog_status.registry AND c.name=mcp_catalog_status.name AND c.version=mcp_catalog_status.version)`
 )
 
-func (s *SQL) TrackTenantMCPCatalogVersions(ctx context.Context, now int64, maxRows int) (int, bool, error) {
+func (s *SQL) TrackTenantMCPCatalogVersions(ctx context.Context, registry string, now int64, maxRows int) (int, bool, error) {
 	// Under the lock prune takes, so a row made here is not deleted by a prune that read the
 	// definitions before this one's.
 	tx, err := s.mcpCatalogClaimLock(ctx, false)
@@ -499,6 +502,10 @@ func (s *SQL) TrackTenantMCPCatalogVersions(ctx context.Context, now int64, maxR
 		return 0, false, err
 	}
 	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE mcp_catalog_status SET tenant_admitted=0 WHERE tenant_admitted=1 AND registry <> ?`,
+		registry); err != nil {
+		return 0, false, err
+	}
 	var held int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mcp_catalog_status WHERE tenant_admitted=1`).Scan(&held); err != nil {
 		return 0, false, err
@@ -506,10 +513,10 @@ func (s *SQL) TrackTenantMCPCatalogVersions(ctx context.Context, now int64, maxR
 	room := max(maxRows-held, 0)
 	// One more than the room, to tell a full pool from one that had just enough.
 	rows, err := tx.QueryContext(ctx, `SELECT m.catalog_registry, m.catalog_name, m.catalog_version FROM mcp_server m
-		WHERE m.catalog_registry <> '' AND NOT EXISTS (SELECT 1 FROM mcp_catalog_status st
+		WHERE m.catalog_registry = ? AND NOT EXISTS (SELECT 1 FROM mcp_catalog_status st
 		  WHERE st.registry=m.catalog_registry AND st.name=m.catalog_name AND st.version=m.catalog_version AND st.tenant_admitted=1)
 		GROUP BY m.catalog_registry, m.catalog_name, m.catalog_version
-		ORDER BY MIN(m.created_at), m.catalog_registry, m.catalog_name, m.catalog_version LIMIT ?`, room+1)
+		ORDER BY MIN(m.created_at), m.catalog_name, m.catalog_version LIMIT ?`, registry, room+1)
 	if err != nil {
 		return 0, false, err
 	}

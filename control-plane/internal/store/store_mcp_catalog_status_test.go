@@ -601,7 +601,7 @@ func checkMCPCatalogTenantTracking(t *testing.T, st *SQL) {
 	}
 
 	// Two rows allowed: the two oldest definitions' versions, due at once.
-	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, 1000, 2); err != nil || made != 2 || !full {
+	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, catalogKey("").Registry, 1000, 2); err != nil || made != 2 || !full {
 		t.Fatalf("made %d, full %v: %v", made, full, err)
 	}
 	for name, want := range map[string]bool{"old": true, "mid": true, "new": false} {
@@ -610,13 +610,13 @@ func checkMCPCatalogTenantTracking(t *testing.T, st *SQL) {
 			t.Errorf("%s: row %v %+v", name, ok, r)
 		}
 	}
-	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, 2000, 2); err != nil || made != 0 || !full {
+	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, catalogKey("").Registry, 2000, 2); err != nil || made != 0 || !full {
 		t.Fatalf("past the bound: made %d, full %v: %v", made, full, err)
 	}
-	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, 2000, 10); err != nil || made != 1 || full {
+	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, catalogKey("").Registry, 2000, 10); err != nil || made != 1 || full {
 		t.Fatalf("room again: made %d, full %v: %v", made, full, err)
 	}
-	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, 2000, 3); err != nil || made != 0 || full {
+	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, catalogKey("").Registry, 2000, 3); err != nil || made != 0 || full {
 		t.Fatalf("exactly full, nothing waiting: made %d, full %v: %v", made, full, err)
 	}
 
@@ -708,7 +708,7 @@ func checkMCPCatalogTenantPoolsAreApart(t *testing.T, st *SQL) {
 	if _, made, err := st.ClaimMCPCatalogStatus(ctx, "m-1", tn.ID, []MCPCatalogStatusKey{catalogKey("b")}, 10, 0, roomy); err != nil || made != 1 {
 		t.Fatalf("the member's claim: %d %v", made, err)
 	}
-	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, 20, 1); err != nil || made != 1 || !full {
+	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, catalogKey("").Registry, 20, 1); err != nil || made != 1 || !full {
 		t.Fatalf("bound 1: made %d, full %v: %v", made, full, err)
 	}
 	if admitted() != 1 {
@@ -727,7 +727,7 @@ func checkMCPCatalogTenantPoolsAreApart(t *testing.T, st *SQL) {
 		if _, err := st.PruneMCPCatalogStatus(ctx, at+1); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := st.TrackTenantMCPCatalogVersions(ctx, at+2, 1); err != nil {
+		if _, _, err := st.TrackTenantMCPCatalogVersions(ctx, catalogKey("").Registry, at+2, 1); err != nil {
 			t.Fatal(err)
 		}
 		if admitted() != 1 || rows() != 1 {
@@ -745,7 +745,7 @@ func checkMCPCatalogTenantPoolsAreApart(t *testing.T, st *SQL) {
 	if rows() != 0 {
 		t.Fatalf("a's row outlived its definition: %d", rows())
 	}
-	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, 1000, 1); err != nil || made != 1 || !full {
+	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, catalogKey("").Registry, 1000, 1); err != nil || made != 1 || !full {
 		t.Fatalf("a slot freed: made %d, full %v: %v", made, full, err)
 	}
 	if _, ok := catalogRow(t, st, catalogKey("b")); !ok {
@@ -829,7 +829,7 @@ func checkMCPCatalogTenantAdmitsAMembersRow(t *testing.T, st *SQL) {
 	if _, made, err := st.ClaimMCPCatalogStatus(ctx, "m-1", tn.ID, []MCPCatalogStatusKey{catalogKey("x")}, 10, 0, roomy); err != nil || made != 1 {
 		t.Fatalf("the member's claim: %d %v", made, err)
 	}
-	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, 20, 1); err != nil || made != 1 || !full {
+	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, catalogKey("").Registry, 20, 1); err != nil || made != 1 || !full {
 		t.Fatalf("made %d, full %v: %v", made, full, err)
 	}
 	if r, ok := catalogRow(t, st, catalogKey("x")); !ok || r.NextAt != 10 {
@@ -843,5 +843,65 @@ func checkMCPCatalogTenantAdmitsAMembersRow(t *testing.T, st *SQL) {
 	}
 	if _, ok := catalogRow(t, st, catalogKey("x")); !ok {
 		t.Fatal("the admitted row went with the member's claim")
+	}
+}
+
+func TestMCPCatalogTenantPoolFollowsTheRegistrySQLite(t *testing.T) {
+	checkMCPCatalogTenantPoolFollowsTheRegistry(t, openCatalogStatusSQLite(t))
+}
+
+func TestMCPCatalogTenantPoolFollowsTheRegistryPostgres(t *testing.T) {
+	checkMCPCatalogTenantPoolFollowsTheRegistry(t, openCatalogStatusPostgres(t))
+}
+
+// The deployment's registry moves from A to B: the pool admits only B's versions, its A rows give
+// their slots up at once and go at the next prune, and a member's claim on an A version keeps that
+// row as it was.
+func checkMCPCatalogTenantPoolFollowsTheRegistry(t *testing.T, st *SQL) {
+	t.Helper()
+	ctx := context.Background()
+	tn, err := st.CreateTenant(ctx, "registries", "Registries")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const regA, regB = "https://a.registry.example", "https://b.registry.example"
+	key := func(reg, name string) MCPCatalogStatusKey {
+		return MCPCatalogStatusKey{Registry: reg, Name: name, Version: "1"}
+	}
+	def := func(id string, k MCPCatalogStatusKey, at string) {
+		t.Helper()
+		if err := st.CreateMCPServer(ctx, MCPServerRow{ID: id, TenantID: tn.ID, Name: id, Transport: "http",
+			URL: "https://" + id + ".example/mcp", CreatedAt: at, UpdatedAt: at, Catalog: MCPServerCatalog{Registry: k.Registry,
+				Name: k.Name, Version: k.Version, URL: "https://" + id + ".example/mcp", NoOAuth: true}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	def("a1", key(regA, "a1"), "2026-12-01T00:00:00Z")
+	def("a2", key(regA, "a2"), "2026-12-02T00:00:00Z")
+	def("b1", key(regB, "b1"), "2026-12-03T00:00:00Z")
+	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, regA, 10, 1); err != nil || made != 1 || !full {
+		t.Fatalf("under A: made %d, full %v: %v", made, full, err)
+	}
+	if _, made, err := st.ClaimMCPCatalogStatus(ctx, "m-1", tn.ID, []MCPCatalogStatusKey{key(regA, "a2")}, 20, 0, roomy); err != nil || made != 1 {
+		t.Fatalf("a member's claim on an A version: %d %v", made, err)
+	}
+	// Under B, with one slot: B's definition takes it, though A's admitted row came first.
+	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, regB, 30, 1); err != nil || made != 1 || full {
+		t.Fatalf("under B: made %d, full %v: %v", made, full, err)
+	}
+	if _, ok := catalogRow(t, st, key(regB, "b1")); !ok {
+		t.Fatal("B's definition has no row")
+	}
+	if _, err := st.PruneMCPCatalogStatus(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := catalogRow(t, st, key(regA, "a1")); ok {
+		t.Error("an A row no claim names outlived the move")
+	}
+	if r, ok := catalogRow(t, st, key(regA, "a2")); !ok || r.NextAt != 20 {
+		t.Errorf("the member's A row: %v %+v", ok, r)
+	}
+	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, regB, 40, 1); err != nil || made != 0 || full {
+		t.Fatalf("again under B: made %d, full %v: %v", made, full, err)
 	}
 }
