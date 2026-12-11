@@ -1,0 +1,405 @@
+package zabbixmcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// fakeZabbix is a Zabbix 5.0 API in memory. answer maps a method to its result; a method with
+// no answer gets an empty list.
+type fakeZabbix struct {
+	t       *testing.T
+	version string
+	mu      sync.Mutex
+	calls   []fakeZabbixCall
+	answer  map[string]any
+	// expireOnce makes the next call with a session answer "Session terminated".
+	expireOnce bool
+	logins     int
+}
+
+type fakeZabbixCall struct {
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
+	Auth   *string         `json:"auth"`
+}
+
+func newFakeZabbix(t *testing.T) (*fakeZabbix, *httptest.Server) {
+	f := &fakeZabbix{t: t, version: "5.0.9", answer: map[string]any{}}
+	srv := httptest.NewServer(http.HandlerFunc(f.serve))
+	t.Cleanup(srv.Close)
+	return f, srv
+}
+
+func (f *fakeZabbix) serve(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/zabbix/api_jsonrpc.php" {
+		http.NotFound(w, r)
+		return
+	}
+	var c fakeZabbixCall
+	if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
+		f.t.Errorf("bad request: %v", err)
+		return
+	}
+	f.mu.Lock()
+	f.calls = append(f.calls, c)
+	f.mu.Unlock()
+	reply := func(v any) { _ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": v}) }
+	fail := func(data string) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1,
+			"error": map[string]any{"code": -32602, "message": "Invalid params.", "data": data}})
+	}
+	switch c.Method {
+	case "apiinfo.version":
+		if c.Auth != nil {
+			fail("The \"apiinfo.version\" method must be called without the \"auth\" parameter.")
+			return
+		}
+		reply(f.version)
+	case "user.login":
+		var p map[string]string
+		_ = json.Unmarshal(c.Params, &p)
+		if p["user"] != "ro" || p["password"] != "pw" {
+			fail("Login name or password is incorrect.")
+			return
+		}
+		f.logins++
+		reply("sid" + string(rune('0'+f.logins)))
+	case "user.logout":
+		reply(true)
+	default:
+		if c.Auth == nil || *c.Auth == "" {
+			fail("Not authorised.")
+			return
+		}
+		if f.expireOnce {
+			f.expireOnce = false
+			fail("Session terminated, re-login, please.")
+			return
+		}
+		if a, ok := f.answer[c.Method]; ok {
+			reply(a)
+			return
+		}
+		reply([]any{})
+	}
+}
+
+func (f *fakeZabbix) methods() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, c := range f.calls {
+		out = append(out, c.Method)
+	}
+	return out
+}
+
+func (f *fakeZabbix) last(method string) fakeZabbixCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := len(f.calls) - 1; i >= 0; i-- {
+		if f.calls[i].Method == method {
+			return f.calls[i]
+		}
+	}
+	f.t.Fatalf("no %s call among %v", method, f.calls)
+	return fakeZabbixCall{}
+}
+
+func TestZabbixEndpoint(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://z.example.test/zabbix":                 "https://z.example.test/zabbix/api_jsonrpc.php",
+		"https://z.example.test/zabbix/ ":               "https://z.example.test/zabbix/api_jsonrpc.php",
+		"https://z.example.test/zabbix/api_jsonrpc.php": "https://z.example.test/zabbix/api_jsonrpc.php",
+	} {
+		if got := zabbixEndpoint(in); got != want {
+			t.Errorf("zabbixEndpoint(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A method that writes never reaches the network, whoever asks for it.
+func TestZabbixRefusesEveryNonReadMethod(t *testing.T) {
+	f, srv := newFakeZabbix(t)
+	c := newZabbixClient(srv.URL+"/zabbix", "ro", "pw")
+	ctx := context.Background()
+	for _, m := range []string{"event.acknowledge", "host.update", "maintenance.create", "user.login", "script.execute", "configuration.export", "host.get ", "Host.get", "x.get.y"} {
+		if _, err := c.Get(ctx, m, map[string]any{}); !errors.Is(err, errZabbixMethodRefused) {
+			t.Errorf("Get(%q) = %v, want refused", m, err)
+		}
+	}
+	c.mu.Lock()
+	_, err := c.rpc(ctx, "event.acknowledge", map[string]any{}, "sid")
+	c.mu.Unlock()
+	if !errors.Is(err, errZabbixMethodRefused) {
+		t.Errorf("rpc(event.acknowledge) = %v, want refused", err)
+	}
+	if got := f.methods(); len(got) != 0 {
+		t.Fatalf("refused calls reached the server: %v", got)
+	}
+}
+
+// The 5.0 dialect: the version is asked without auth, the login names `user`, and the session
+// id rides in the body of the read that follows.
+func TestZabbixLoginAndRead(t *testing.T) {
+	f, srv := newFakeZabbix(t)
+	f.answer["host.get"] = []map[string]string{{"hostid": "1"}}
+	c := newZabbixClient(srv.URL+"/zabbix/", "ro", "pw")
+	raw, err := c.Get(context.Background(), "host.get", map[string]any{"output": "extend"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"hostid":"1"`) {
+		t.Fatalf("result = %s", raw)
+	}
+	if got := strings.Join(f.methods(), ","); got != "apiinfo.version,user.login,host.get" {
+		t.Fatalf("calls = %s", got)
+	}
+	if a := f.last("host.get").Auth; a == nil || *a != "sid1" {
+		t.Fatalf("host.get auth = %v", a)
+	}
+	// A second read reuses the session.
+	if _, err := c.Get(context.Background(), "host.get", map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	if f.logins != 1 {
+		t.Fatalf("logins = %d, want 1", f.logins)
+	}
+	c.Logout(context.Background())
+	if a := f.last("user.logout").Auth; a == nil || *a != "sid1" {
+		t.Fatalf("logout auth = %v", a)
+	}
+}
+
+// A session Zabbix ended is replaced once, and the read is answered.
+func TestZabbixRelogsInOnceWhenTheSessionEnded(t *testing.T) {
+	f, srv := newFakeZabbix(t)
+	c := newZabbixClient(srv.URL+"/zabbix", "ro", "pw")
+	if _, err := c.Get(context.Background(), "host.get", map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	f.expireOnce = true
+	if _, err := c.Get(context.Background(), "host.get", map[string]any{}); err != nil {
+		t.Fatalf("after expiry: %v", err)
+	}
+	if f.logins != 2 {
+		t.Fatalf("logins = %d, want 2", f.logins)
+	}
+	if a := f.last("host.get").Auth; a == nil || *a != "sid2" {
+		t.Fatalf("retry auth = %v", a)
+	}
+}
+
+func TestZabbixRefusesAnotherVersion(t *testing.T) {
+	for _, v := range []string{"3.0.2", "5.4.0", "6.0.1"} {
+		f, srv := newFakeZabbix(t)
+		f.version = v
+		c := newZabbixClient(srv.URL+"/zabbix", "ro", "pw")
+		_, err := c.Get(context.Background(), "host.get", map[string]any{})
+		if err == nil || !strings.Contains(err.Error(), "not supported") {
+			t.Errorf("version %s: err = %v", v, err)
+		}
+		if got := strings.Join(f.methods(), ","); got != "apiinfo.version" {
+			t.Errorf("version %s: calls = %s, want the version check alone", v, got)
+		}
+	}
+}
+
+func TestZabbixWrongPasswordNamesTheUserOnly(t *testing.T) {
+	_, srv := newFakeZabbix(t)
+	c := newZabbixClient(srv.URL+"/zabbix", "ro", "wrong-secret")
+	_, err := c.Get(context.Background(), "host.get", map[string]any{})
+	if err == nil || !strings.Contains(err.Error(), `"ro"`) || strings.Contains(err.Error(), "wrong-secret") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func newTestZabbixServer(t *testing.T) (*fakeZabbix, *Server) {
+	f, srv := newFakeZabbix(t)
+	now := time.Unix(1_800_000_000, 0)
+	return f, &Server{c: newZabbixClient(srv.URL+"/zabbix", "ro", "pw"), about: "prod (z.example.test)", now: func() time.Time { return now }}
+}
+
+func callZabbixTool(t *testing.T, z *Server, name string, args any) (text string, isErr bool) {
+	t.Helper()
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+		"params": map[string]any{"name": name, "arguments": args}})
+	var resp struct {
+		Result struct {
+			IsError bool `json:"isError"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(z.dispatch(b), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Result.Content) != 1 {
+		t.Fatalf("content = %+v", resp.Result.Content)
+	}
+	return resp.Result.Content[0].Text, resp.Result.IsError
+}
+
+func TestZabbixGetToolRefusesWrites(t *testing.T) {
+	f, z := newTestZabbixServer(t)
+	text, isErr := callZabbixTool(t, z, "zabbix_get", map[string]any{"method": "event.acknowledge", "params": map[string]any{"eventids": []string{"1"}, "action": 1}})
+	if !isErr || !strings.Contains(text, "only read methods") {
+		t.Fatalf("text=%q isErr=%v", text, isErr)
+	}
+	if len(f.methods()) != 0 {
+		t.Fatalf("calls = %v", f.methods())
+	}
+	f.answer["trend.get"] = []map[string]string{{"itemid": "9"}}
+	text, isErr = callZabbixTool(t, z, "zabbix_get", map[string]any{"method": "trend.get", "params": map[string]any{"itemids": []string{"9"}}})
+	if isErr || !strings.Contains(text, `"itemid":"9"`) {
+		t.Fatalf("trend.get: text=%q isErr=%v", text, isErr)
+	}
+}
+
+// problem.get names no host: the tool asks the problems' triggers and adds their hosts, and the
+// severity's name.
+func TestZabbixProblemsAddsHostsAndSeverity(t *testing.T) {
+	f, z := newTestZabbixServer(t)
+	f.answer["host.get"] = []map[string]string{{"hostid": "10"}}
+	f.answer["problem.get"] = []map[string]any{{"eventid": "5", "objectid": "77", "severity": "4", "name": "CPU high"}}
+	f.answer["trigger.get"] = []map[string]any{{"triggerid": "77", "hosts": []map[string]string{{"host": "web01", "name": "Web 01"}}}}
+	text, isErr := callZabbixTool(t, z, "zabbix_problems", map[string]any{"severity_min": 3, "host": "web", "acknowledged": false})
+	if isErr {
+		t.Fatal(text)
+	}
+	if !strings.Contains(text, `"hosts":["Web 01"]`) || !strings.Contains(text, `"severity_name":"high"`) {
+		t.Fatalf("text = %s", text)
+	}
+	var p map[string]any
+	_ = json.Unmarshal(f.last("problem.get").Params, &p)
+	if sev, _ := json.Marshal(p["severities"]); string(sev) != "[3,4,5]" {
+		t.Errorf("severities = %s", sev)
+	}
+	if ids, _ := json.Marshal(p["hostids"]); string(ids) != `["10"]` {
+		t.Errorf("hostids = %s", ids)
+	}
+	if p["acknowledged"] != false {
+		t.Errorf("acknowledged = %v", p["acknowledged"])
+	}
+}
+
+// A host filter that matches nothing says so, rather than listing every host's problems.
+func TestZabbixProblemsUnknownHost(t *testing.T) {
+	f, z := newTestZabbixServer(t)
+	text, isErr := callZabbixTool(t, z, "zabbix_problems", map[string]any{"host": "nope"})
+	if isErr || !strings.Contains(text, "no_match") {
+		t.Fatalf("text=%q isErr=%v", text, isErr)
+	}
+	for _, m := range f.methods() {
+		if m == "problem.get" {
+			t.Fatal("problem.get was called without the host filter")
+		}
+	}
+}
+
+// history.get reads the item's own value type and the window the model asked for.
+func TestZabbixHistoryUsesTheItemValueType(t *testing.T) {
+	f, z := newTestZabbixServer(t)
+	f.answer["item.get"] = []map[string]string{{"itemid": "42", "name": "Free disk", "value_type": "3"}}
+	f.answer["history.get"] = []map[string]string{{"clock": "1799999000", "value": "12"}}
+	text, isErr := callZabbixTool(t, z, "zabbix_history", map[string]any{"itemid": "42", "from": "2h"})
+	if isErr || !strings.Contains(text, `"value":"12"`) {
+		t.Fatalf("text=%q isErr=%v", text, isErr)
+	}
+	var p map[string]any
+	_ = json.Unmarshal(f.last("history.get").Params, &p)
+	if p["history"] != float64(3) || p["time_from"] != float64(1_800_000_000-7200) || p["time_till"] != float64(1_800_000_000) {
+		t.Fatalf("history.get params = %v", p)
+	}
+	if _, isErr := callZabbixTool(t, z, "zabbix_history", map[string]any{"itemid": "42; drop"}); !isErr {
+		t.Fatal("a non-numeric item id was accepted")
+	}
+}
+
+func TestZabbixTime(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	for in, want := range map[string]int64{"30m": 1_000_000 - 1800, "1w": 1_000_000 - 604800, "123": 123, "1970-01-02T00:00:00Z": 86400} {
+		got, err := zabbixTime(in, now)
+		if err != nil || got != want {
+			t.Errorf("zabbixTime(%q) = %d, %v; want %d", in, got, err, want)
+		}
+	}
+	if _, err := zabbixTime("yesterday", now); err == nil {
+		t.Error("yesterday was accepted")
+	}
+}
+
+func TestZabbixClipCutsLongAnswers(t *testing.T) {
+	long := strings.Repeat("x", zabbixMaxText+10)
+	if got := zabbixClip(long); len(got) > zabbixMaxText+200 || !strings.Contains(got, "cut at") {
+		t.Fatalf("clip len %d", len(got))
+	}
+	if zabbixClip("short") != "short" {
+		t.Fatal("short text changed")
+	}
+}
+
+// Both protocol eras get an answer, and the tool list is the read-only one.
+func TestZabbixServerProtocol(t *testing.T) {
+	_, z := newTestZabbixServer(t)
+	var init struct {
+		Result struct {
+			ProtocolVersion string `json:"protocolVersion"`
+			Instructions    string `json:"instructions"`
+		} `json:"result"`
+	}
+	_ = json.Unmarshal(z.dispatch([]byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)), &init)
+	if init.Result.ProtocolVersion != "2025-06-18" || !strings.Contains(init.Result.Instructions, "prod (z.example.test)") {
+		t.Fatalf("initialize = %+v", init)
+	}
+	disc := string(z.dispatch([]byte(`{"jsonrpc":"2.0","id":2,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{},"io.modelcontextprotocol/clientCapabilities":{}}}}`)))
+	if !strings.Contains(disc, `"ttlMs"`) || !strings.Contains(disc, `"supportedVersions"`) {
+		t.Fatalf("discover = %s", disc)
+	}
+	var list struct {
+		Result struct {
+			Tools []struct {
+				Name        string         `json:"name"`
+				Annotations map[string]any `json:"annotations"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	_ = json.Unmarshal(z.dispatch([]byte(`{"jsonrpc":"2.0","id":3,"method":"tools/list"}`)), &list)
+	if len(list.Result.Tools) != 5 {
+		t.Fatalf("tools = %+v", list.Result.Tools)
+	}
+	for _, tl := range list.Result.Tools {
+		if tl.Annotations["readOnlyHint"] != true {
+			t.Errorf("%s is not marked read-only", tl.Name)
+		}
+	}
+	if z.dispatch([]byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)) != nil {
+		t.Fatal("a notification got an answer")
+	}
+	if _, isErr := callZabbixTool(t, z, "zabbix_nope", map[string]any{}); !isErr {
+		t.Fatal("an unknown tool was not an error")
+	}
+}
+
+// A stateless-era request with a version this server does not speak gets the spec's error, and
+// one without its required `_meta` fields is refused.
+func TestZabbixServerStatelessValidation(t *testing.T) {
+	_, z := newTestZabbixServer(t)
+	resp := string(z.dispatch([]byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"1999-01-01","io.modelcontextprotocol/clientInfo":{},"io.modelcontextprotocol/clientCapabilities":{}}}}`)))
+	if !strings.Contains(resp, "-32022") {
+		t.Fatalf("unsupported version = %s", resp)
+	}
+	resp = string(z.dispatch([]byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`)))
+	if !strings.Contains(resp, "-32602") {
+		t.Fatalf("missing _meta fields = %s", resp)
+	}
+}

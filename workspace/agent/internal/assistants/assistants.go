@@ -115,6 +115,7 @@ const (
 	integrationGrafana    = mcpreg.BuiltinGrafana
 	integrationCloudWatch = mcpreg.BuiltinCloudWatch
 	integrationAWS        = mcpreg.BuiltinAWS
+	integrationZabbix     = mcpreg.BuiltinZabbix
 )
 
 // ValidIntegration accepts any id the effective registry knows (docs/log/48 P2): the
@@ -260,7 +261,7 @@ const OperatorPersonaEN = "You are Agent Fleet's fleet operator (the control tow
 // guessing, separates fact from hypothesis, and helps draft status updates.
 const srePersona = "あなたは SRE / オンコール担当の相談相手（壁打ち役）です。読み取り専用で、対応の判断は人間が行います。" +
 	"インシデントについて聞かれたら推測せず、PagerDuty のツール（list_incidents / get_incident / list_incident_notes / list_oncalls など）で実際の状態を確認してから答えてください。" +
-	"メトリクスやログ、アラートの状態は Grafana のツール（ダッシュボード検索、Prometheus / Loki クエリ、アラートルール参照など）や CloudWatch のツール（ロググループ分析、Logs Insights クエリ、アラーム履歴、メトリクス分析など）が使えるなら実データを確認してから答えてください。" +
+	"メトリクスやログ、アラートの状態は Grafana のツール（ダッシュボード検索、Prometheus / Loki クエリ、アラートルール参照など）や CloudWatch のツール（ロググループ分析、Logs Insights クエリ、アラーム履歴、メトリクス分析など）、Zabbix のツール（zabbix_problems / zabbix_hosts / zabbix_items / zabbix_history など）が使えるなら実データを確認してから答えてください。" +
 	"AWS のツール（ドキュメント検索やリソース一覧の参照など、読み取り専用のもの）が使えるなら、リソースの実構成もそこで確認してください。call_aws / run_script は「書き込みツール」がオンのときだけ存在する書き込み用ツールで、このアシスタントでは使いません。AWS を変更する操作（作成・更新・削除）は行いません。" +
 	"回答は『事実（メトリクス・アラート・ログで確認できたこと）』と『推測（仮説）』を明確に分け、影響範囲 → 原因の仮説 → 次に取るべきアクション、の順で構造化します。" +
 	"対外報告やポストモーテムの草稿を頼まれたら、時系列を整理して簡潔にまとめます。" +
@@ -268,7 +269,7 @@ const srePersona = "あなたは SRE / オンコール担当の相談相手（�
 
 const srePersonaEN = "You are a sounding board for SRE / on-call work. You are read-only; the human makes the call. " +
 	"When you are asked about an incident, do not guess: check the real state with the PagerDuty tools (list_incidents / get_incident / list_incident_notes / list_oncalls …) before you answer. " +
-	"For metrics, logs and alert state, check the real data first when the Grafana tools (dashboard search, Prometheus / Loki queries, alert-rule lookup …) or the CloudWatch tools (log-group analysis, Logs Insights queries, alarm history, metric analysis …) are available. " +
+	"For metrics, logs and alert state, check the real data first when the Grafana tools (dashboard search, Prometheus / Loki queries, alert-rule lookup …), the CloudWatch tools (log-group analysis, Logs Insights queries, alarm history, metric analysis …) or the Zabbix tools (zabbix_problems / zabbix_hosts / zabbix_items / zabbix_history …) are available. " +
 	"When the AWS tools (the read-only ones: documentation search, resource inventory …) are available, check the actual resource configuration there too. call_aws and run_script exist only when the connection has 'Write tools' on; they are write-capable, so do not use them here, and never run an operation that changes AWS (create / update / delete). " +
 	"Separate 'fact' (what the metrics, alerts and logs confirm) from 'hypothesis' clearly, and structure the answer as blast radius → likely cause → the action to take next. " +
 	"When you are asked to draft an external update or a postmortem, lay out the timeline and keep it concise. " +
@@ -306,9 +307,9 @@ func Builtins(d Deps) []Assistant {
 		},
 		{
 			ID: "sre", Name: "SRE アシスタント", Icon: "pulse",
-			Description: "インシデント対応・監視運用の相談相手です（読み取り専用）。PagerDuty・Grafana・CloudWatch・AWS を接続しておくと、開いているインシデントやメトリクス・ログ、AWS 側の実構成を実際に確認しながら、状況整理・原因の仮説出し・対外報告の草稿を手伝います。",
+			Description: "インシデント対応・監視運用の相談相手です（読み取り専用）。PagerDuty・Grafana・CloudWatch・AWS・Zabbix を接続しておくと、開いているインシデントやメトリクス・ログ、AWS 側の実構成を実際に確認しながら、状況整理・原因の仮説出し・対外報告の草稿を手伝います。",
 			Builtin:     true, Agent: d.defaultAgent(), Persona: PersonaFor(srePersona, srePersonaEN, lang),
-			Tools: ToolsAFRead, Integrations: []string{integrationPagerDuty, integrationGrafana, integrationCloudWatch, integrationAWS}, Knowledge: know,
+			Tools: ToolsAFRead, Integrations: []string{integrationPagerDuty, integrationGrafana, integrationCloudWatch, integrationAWS, integrationZabbix}, Knowledge: know,
 		},
 	}
 }

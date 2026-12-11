@@ -8,7 +8,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
 
-// A member can hold several Grafana, CloudWatch and AWS connections (#5778), and each becomes
+// A member can hold several Grafana, CloudWatch, AWS and Zabbix connections (#5778, #6132), and each becomes
 // a server of its own, so the model picks an instance or an account by the server's name.
 //
 // With one connection the tool's server is exactly what it was before: id and name
@@ -21,7 +21,7 @@ import (
 // whichever name it has at the moment (SelectIntegrations).
 
 // opsTools are the builtins that can hold several connections.
-var opsTools = map[string]bool{BuiltinGrafana: true, BuiltinCloudWatch: true, BuiltinAWS: true}
+var opsTools = map[string]bool{BuiltinGrafana: true, BuiltinCloudWatch: true, BuiltinAWS: true, BuiltinZabbix: true}
 
 // SplitOpsConnID splits a registry id of a multi-connection tool into the tool and the
 // connection id: "grafana" gives ("grafana", "", true), "grafana:0a1b2c3d" gives ("grafana",
@@ -58,6 +58,10 @@ func opsConns(s *secrets.Data, tool string) []opsConn {
 	case BuiltinAWS:
 		for _, c := range s.AWSConns() {
 			out = append(out, opsConn{c.OpsConnMeta, c.Profile != ""})
+		}
+	case BuiltinZabbix:
+		for _, c := range s.ZabbixConns() {
+			out = append(out, opsConn{c.OpsConnMeta, c.URL != "" && c.User != "" && c.Password != ""})
 		}
 	}
 	return out

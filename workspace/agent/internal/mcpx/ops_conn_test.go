@@ -53,6 +53,7 @@ func TestParseMCPRunTarget(t *testing.T) {
 		"grafana:0a1b2c3d":   {"grafana", "0a1b2c3d"},
 		"cloudwatch:default": {"cloudwatch", "default"},
 		"aws:0a1b2c3d":       {"aws", "0a1b2c3d"},
+		"zabbix:0a1b2c3d":    {"zabbix", "0a1b2c3d"},
 	} {
 		p, id, err := parseMCPRunTarget(arg)
 		if err != nil || p != want[0] || id != want[1] {
@@ -60,7 +61,7 @@ func TestParseMCPRunTarget(t *testing.T) {
 		}
 	}
 	// An empty id must not read as "the first connection".
-	for _, arg := range []string{"grafana:", "aws:", ":", ":x", "", "pagerduty:default", "pagerduty:", "zabbix", "zabbix:x"} {
+	for _, arg := range []string{"grafana:", "aws:", ":", ":x", "", "pagerduty:default", "pagerduty:", "zabbix:", "nagios", "nagios:x"} {
 		if p, id, err := parseMCPRunTarget(arg); err == nil {
 			t.Errorf("%q accepted as %q, %q", arg, p, id)
 		}
