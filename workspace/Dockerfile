@@ -341,6 +341,22 @@ RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
     /usr/local/go/bin/go version; \
     fi
 
+# The image toolchain is independent of rustup's writable per-user toolchains.
+ARG RUST_VERSION=1.100.1
+RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) triple=x86_64-unknown-linux-gnu; sha=cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea ;; \
+      arm64) triple=aarch64-unknown-linux-gnu; sha=480fe52727ce7372f0b2597c24e462bb3f25d1dc534a05c3e003cf7254e69153 ;; \
+      *) echo "unsupported Rust architecture" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://static.rust-lang.org/dist/rust-${RUST_VERSION}-${triple}.tar.xz" -o /tmp/rust.tar.xz; \
+    echo "$sha  /tmp/rust.tar.xz" | sha256sum -c -; \
+    mkdir /tmp/rust-dist; tar -xJf /tmp/rust.tar.xz -C /tmp/rust-dist --strip-components=1; \
+    /tmp/rust-dist/install.sh --prefix=/usr/local --without=rust-docs --disable-ldconfig; \
+    rm -rf /tmp/rust-dist /tmp/rust.tar.xz; \
+    rustc --version; cargo --version; \
+    fi
+
 # AWS CLI v2 + Session Manager plugin for SSM login sessions (kind="ssm"): a member
 # opens a browser terminal that runs `aws sso login` (device-code URL surfaced in the
 # terminal) + `aws ssm start-session` against their OWN AWS account. NO AWS credentials

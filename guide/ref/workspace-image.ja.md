@@ -83,6 +83,7 @@ source_of_truth: "workspace/Dockerfile と scripts/workspace-image/ の TSV フ�
 |---|---|---|---|
 | [Node.js](https://nodejs.org/) | JavaScript のランタイム | [選択式](../user/workspace/toolchains.ja.md)（イメージのデフォルトは `24`） | [MIT](https://github.com/nodejs/node/blob/main/LICENSE) |
 | [Go](https://go.dev/) | Go のツールチェーン | [選択式](../user/workspace/toolchains.ja.md)（イメージのデフォルトは `1.27.5`） | [BSD-3-Clause](https://github.com/golang/go/blob/go1.27.5/LICENSE) |
+| [Rust](https://www.rust-lang.org/) | Rust コンパイラと Cargo | `1.100.1` | [MIT OR Apache-2.0](https://github.com/rust-lang/rust/blob/1.100.1/LICENSE-MIT) |
 | [Java (Eclipse Temurin)](https://adoptium.net/) | Eclipse Adoptium の Java 開発キット | [選択式](../user/workspace/toolchains.ja.md) | [GPL-2.0-only WITH Classpath-exception-2.0](https://adoptium.net/docs/faq/) |
 | [Java (Amazon Corretto)](https://aws.amazon.com/corretto/) | Amazon の Java 開発キット | [選択式](../user/workspace/toolchains.ja.md) | [GPL-2.0-only WITH Classpath-exception-2.0](https://github.com/corretto/corretto-21/blob/develop/LICENSE) |
 | [Python](https://www.python.org/) | Python（pip と venv を含む） | Debian 13 (trixie) のパッケージ | [PSF-2.0](https://github.com/python/cpython/blob/main/LICENSE) |

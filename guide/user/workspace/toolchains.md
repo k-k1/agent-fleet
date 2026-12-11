@@ -10,6 +10,10 @@ English | [日本語](toolchains.ja.md)
 Choose the Node.js, Java and Go versions your workspace uses, and its time zone. A version that is not installed yet
 can be installed on the spot.
 
+## Rust project toolchains
+
+The image includes Rust and Cargo 1.100.1. To use a repository's `rust-toolchain.toml`, install [rustup](https://rustup.rs/) as your unprivileged user, then put `$HOME/.cargo/bin` before `/usr/local/bin` in your shell's `PATH`. Start a new shell and run `rustup show` in the repository; rustup downloads the requested toolchain into your persistent home. The image's compiler does not interpret project pins itself.
+
 ## Settings behavior
 
 Version and time zone selections apply to sessions and shells started after you change them. Agents use the versions selected when their sessions started. **Install** and **Update to …** download the selected versions into the home volume. Sessions started after installation can use those versions. Uninstall unused versions to reclaim space in the home volume.

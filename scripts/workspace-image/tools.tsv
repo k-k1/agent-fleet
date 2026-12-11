@@ -39,6 +39,7 @@ gitleaks	util	gitleaks	gitleaks	https://github.com/gitleaks/gitleaks	MIT	https:/
 rtk	util	rtk	rtk	https://github.com/rtk-ai/rtk	Apache-2.0	https://github.com/rtk-ai/rtk/blob/v{version}/LICENSE	arg:RTK_VERSION	Shorter command output to reduce agent token usage	エージェントのトークン使用量を減らすコマンド出力の短縮
 node	runtime		Node.js	https://nodejs.org/	MIT	https://github.com/nodejs/node/blob/main/LICENSE	from:node;select	JavaScript runtime	JavaScript のランタイム
 go	runtime		Go	https://go.dev/	BSD-3-Clause	https://github.com/golang/go/blob/go{version}/LICENSE	arg:GO_VERSION;select	Go toolchain	Go のツールチェーン
+rust	runtime		Rust	https://www.rust-lang.org/	MIT OR Apache-2.0	https://github.com/rust-lang/rust/blob/{version}/LICENSE-MIT	arg:RUST_VERSION	Rust compiler and Cargo	Rust コンパイラと Cargo
 temurin	runtime		Java (Eclipse Temurin)	https://adoptium.net/	GPL-2.0-only WITH Classpath-exception-2.0	https://adoptium.net/docs/faq/	select	Java Development Kit from Eclipse Adoptium	Eclipse Adoptium の Java 開発キット
 corretto	runtime		Java (Amazon Corretto)	https://aws.amazon.com/corretto/	GPL-2.0-only WITH Classpath-exception-2.0	https://github.com/corretto/corretto-21/blob/develop/LICENSE	select	Java Development Kit from Amazon	Amazon の Java 開発キット
 python	runtime		Python	https://www.python.org/	PSF-2.0	https://github.com/python/cpython/blob/main/LICENSE	apt:python3	Python with pip and venv	Python（pip と venv を含む）
