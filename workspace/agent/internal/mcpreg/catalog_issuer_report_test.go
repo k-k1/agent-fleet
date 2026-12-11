@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // issuerReports is a Control Plane that distributes defs and records the changed-issuer reports,
@@ -53,8 +54,8 @@ func serveIssuerReports(t *testing.T, defs ...ServerDef) *issuerReports {
 	// Reports run in the caller, so the test sees them when StartOAuth returns.
 	old := catalogIssuerReportGo
 	catalogIssuerReportGo = func(f func()) { f() }
-	catalogIssuerReported.Clear()
-	t.Cleanup(func() { catalogIssuerReportGo = old; catalogIssuerReported.Clear() })
+	resetIssuerReports()
+	t.Cleanup(func() { catalogIssuerReportGo = old; resetIssuerReports() })
 	return rep
 }
 
@@ -139,5 +140,101 @@ func TestTenantIssuerReportOnlyForAPinnedOAuthDefinition(t *testing.T) {
 		&OAuthError{Code: OAuthErrCatalogIssuerChanged, Issuer: f.url("")})
 	if n := rep.count(); n != 0 {
 		t.Fatalf("%d reports, want none", n)
+	}
+}
+
+// An older Control Plane's 404 holds the report for the cooldown only: once the Control Plane is
+// upgraded, the next refusal after the cooldown reports.
+func TestTenantIssuerReportAfterTheControlPlaneUpgrades(t *testing.T) {
+	withTempHome(t)
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	rep := serveIssuerReports(t, tenantCatalogDef(f.url(""), "https://as.other.example", false))
+	if _, err := fetchTenant(); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1_800_000_000, 0)
+	old := catalogIssuerNow
+	catalogIssuerNow = func() time.Time { return now }
+	t.Cleanup(func() { catalogIssuerNow = old })
+	start := func() {
+		t.Helper()
+		if _, err := StartOAuth(context.Background(), "t-cat", startReq(nil)); err == nil {
+			t.Fatal("the sign-in started")
+		}
+	}
+	rep.status = http.StatusNotFound
+	start()
+	rep.status = http.StatusOK
+	now = now.Add(reportOldCooldown - time.Second)
+	start()
+	if n := rep.count(); n != 1 {
+		t.Fatalf("%d reports within the cooldown", n)
+	}
+	now = now.Add(2 * time.Second)
+	start()
+	start()
+	if n := rep.count(); n != 2 {
+		t.Fatalf("%d reports, want one more after the cooldown and none after it was taken", n)
+	}
+}
+
+// The report runs in the background: refusals while it is out send nothing more, and the refused
+// sign-in does not wait for it.
+func TestTenantIssuerReportInFlightAbsorbsRefusals(t *testing.T) {
+	withTempHome(t)
+	resetOAuthState(t)
+	release := make(chan struct{})
+	var mu sync.Mutex
+	posts := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		posts++
+		mu.Unlock()
+		<-release
+		_, _ = w.Write([]byte(`{"pending":true}`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("AF_CP_BASE_URL", srv.URL)
+	t.Setenv("AF_MCP_TOKEN", "tok")
+	resetIssuerReports()
+	t.Cleanup(resetIssuerReports)
+	d := tenantCatalogDef("https://mcp.example", "https://as.other.example", false)
+	e := &OAuthError{Code: OAuthErrCatalogIssuerChangedTenant, Issuer: "https://as.moved.example"}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			reportTenantIssuerChanged(d, e)
+		}()
+	}
+	wg.Wait() // every call returned while the report is held
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		mu.Lock()
+		n := posts
+		mu.Unlock()
+		if n == 1 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(release)
+	for time.Now().Before(deadline) {
+		reportsMu.Lock()
+		st, ok := reports[reportKey(d.ID, d.CatalogRef.PinGen, e.Issuer)]
+		reportsMu.Unlock()
+		if ok && !st.inFlight {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	reportTenantIssuerChanged(d, e)
+	time.Sleep(50 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if posts != 1 {
+		t.Fatalf("%d posts, want one", posts)
 	}
 }

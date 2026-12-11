@@ -11,8 +11,10 @@ package mcpreg
 //   - Best effort: the sign-in is refused whatever the report does, and nothing waits on it. A
 //     Control Plane without the route (an older one answers 404) or one that cannot be reached
 //     costs a log line.
-//   - Once per definition, pin generation and issuer in this process; a report that did not reach
-//     the Control Plane is tried again at the next refusal.
+//   - Once per definition, pin generation and issuer in this process. Refusals while a report is out
+//     send nothing more. A report that did not reach the Control Plane is tried again at the next
+//     refusal. An older Control Plane's 404 holds the key for reportOldCooldown only: the Control
+//     Plane may be upgraded while this Agent runs.
 //   - Only a tenant definition pinned to an OAuth issuer (tenantPinned) is reported: the
 //     Control Plane holds a pending issuer for no other.
 
@@ -20,6 +22,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -37,11 +40,33 @@ import (
 var (
 	// catalogIssuerReportTimeout bounds one report; a var so a test can shorten it.
 	catalogIssuerReportTimeout = 5 * time.Second
-	// catalogIssuerReported holds the reports made, by reportKey.
-	catalogIssuerReported sync.Map
+	// reportOldCooldown is how long an older Control Plane's 404 holds a key.
+	reportOldCooldown = time.Hour
+	// catalogIssuerNow is the clock of the cooldown; a test replaces it.
+	catalogIssuerNow = time.Now
 	// catalogIssuerReportGo runs a report; a test replaces it to wait for the report.
 	catalogIssuerReportGo = func(f func()) { go f() }
+
+	reportsMu sync.Mutex
+	// reports holds, by reportKey, the reports out (zero until, inFlight) or made: until is zero
+	// for one the Control Plane took, the end of the cooldown for an older Control Plane's 404.
+	reports = map[string]reportState{}
 )
+
+type reportState struct {
+	inFlight bool
+	until    time.Time
+}
+
+// errOldControlPlane is an older Control Plane's answer: it has no route for the report.
+var errOldControlPlane = errors.New("the Control Plane does not take changed-issuer reports")
+
+// resetIssuerReports forgets every report; for tests.
+func resetIssuerReports() {
+	reportsMu.Lock()
+	defer reportsMu.Unlock()
+	reports = map[string]reportState{}
+}
 
 func reportKey(id string, gen int64, issuer string) string {
 	return id + "\n" + strconv.FormatInt(gen, 10) + "\n" + issuer
@@ -55,22 +80,34 @@ func reportTenantIssuerChanged(d ServerDef, e *OAuthError) {
 	}
 	gen := d.CatalogRef.PinGen
 	key := reportKey(d.ID, gen, e.Issuer)
-	if _, done := catalogIssuerReported.LoadOrStore(key, true); done {
+	reportsMu.Lock()
+	if st, ok := reports[key]; ok && (st.inFlight || st.until.IsZero() || catalogIssuerNow().Before(st.until)) {
+		reportsMu.Unlock()
 		return
 	}
+	reports[key] = reportState{inFlight: true}
+	reportsMu.Unlock()
 	issuer := e.Issuer
 	catalogIssuerReportGo(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), catalogIssuerReportTimeout)
 		defer cancel()
-		if err := postIssuerReport(ctx, d.ID, gen, issuer); err != nil {
-			catalogIssuerReported.Delete(key)
+		err := postIssuerReport(ctx, d.ID, gen, issuer)
+		reportsMu.Lock()
+		defer reportsMu.Unlock()
+		switch {
+		case err == nil:
+			reports[key] = reportState{}
+		case errors.Is(err, errOldControlPlane):
+			reports[key] = reportState{until: catalogIssuerNow().Add(reportOldCooldown)}
+			log.Printf("mcp oauth: %s: %v; asking again in %s", d.ID, err, reportOldCooldown)
+		default:
+			delete(reports, key)
 			log.Printf("mcp oauth: %s: the changed issuer could not be reported: %v", d.ID, err)
 		}
 	})
 }
 
-// postIssuerReport sends one report. An older Control Plane's 404 is an answer, not a failure to
-// retry: it has nowhere to hold the issuer.
+// postIssuerReport sends one report. An older Control Plane's 404 (or 405) is errOldControlPlane.
 func postIssuerReport(ctx context.Context, id string, gen int64, issuer string) error {
 	base := cpurl.Request()
 	token := os.Getenv("AF_MCP_TOKEN")
@@ -95,8 +132,7 @@ func postIssuerReport(ctx context.Context, id string, gen int64, issuer string) 
 	case resp.StatusCode == http.StatusOK:
 		return nil
 	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed:
-		log.Printf("mcp oauth: %s: the Control Plane does not take changed-issuer reports (%d)", id, resp.StatusCode)
-		return nil
+		return fmt.Errorf("%w (%d)", errOldControlPlane, resp.StatusCode)
 	default:
 		return fmt.Errorf("the Control Plane answered %d", resp.StatusCode)
 	}
