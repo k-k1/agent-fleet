@@ -47,6 +47,7 @@ const (
 	codeMCPNameInvalid    = "mcp_name_invalid"
 	codeMCPNameReserved   = "mcp_name_reserved"
 	codeMCPNameTaken      = "mcp_name_taken"
+	codeMCPCatalogPinned  = "mcp_catalog_pinned"
 	codeMCPTransport      = "mcp_transport_unsupported"
 	codeMCPTenantStdio    = "mcp_tenant_stdio"
 	codeMCPURLRequired    = "mcp_url_required"
@@ -222,6 +223,32 @@ type distDef struct {
 	// that predates them ignores both: it does not limit, and reports no adopted revision.
 	DailyCallLimit int64 `json:"dailyCallLimit,omitempty"`
 	Revision       int64 `json:"revision,omitempty"`
+	// CatalogRef is the agent's ServerDef.CatalogRef (ADR 0150 decision 6): with it the Agent signs
+	// in only at the issuer it records, and stops for the administrator's confirmation of another.
+	// An Agent that predates it ignores the field.
+	CatalogRef *distCatalogRef `json:"catalogRef,omitempty"`
+}
+
+// distCatalogRef is the agent's secrets.MCPCatalogRef, as far as a tenant definition carries it.
+type distCatalogRef struct {
+	Registry    string `json:"registry"`
+	Name        string `json:"name"`
+	Version     string `json:"version"`
+	RemoteIndex int    `json:"remoteIndex"`
+	URL         string `json:"url"`
+	Issuer      string `json:"issuer,omitempty"`
+	NoOAuth     bool   `json:"noOAuth,omitempty"`
+	VerdictAt   string `json:"verdictAt,omitempty"`
+}
+
+// distCatalogRefOf is row's reference, nil for a row without one.
+func distCatalogRefOf(row store.MCPServerRow) *distCatalogRef {
+	c := row.Catalog
+	if c.Registry == "" {
+		return nil
+	}
+	return &distCatalogRef{Registry: c.Registry, Name: c.Name, Version: c.Version, RemoteIndex: c.RemoteIndex,
+		URL: c.URL, Issuer: c.Issuer, NoOAuth: c.NoOAuth, VerdictAt: c.VerdictAt}
 }
 
 // distOAuthClient is the agent's secrets.MCPTenantClient.
@@ -830,6 +857,11 @@ func (a ServerAPI) AdminUpsert(w http.ResponseWriter, r *http.Request) {
 			writeAPIErr(w, mcpNameConflict(row.Name))
 			return
 		}
+		if errors.Is(err, store.ErrMCPServerCatalogPinned) {
+			writeAPIErr(w, &APIError{http.StatusConflict, codeMCPCatalogPinned,
+				"this server was added from the MCP catalog: its URL, sign-in and issuer stay as added. Remove it and add it again to change them"})
+			return
+		}
 		writeAPIErr(w, mcpServerWriteError(err))
 		return
 	}
@@ -1069,6 +1101,7 @@ func (a ServerAPI) Distribute(w http.ResponseWriter, r *http.Request, mv store.M
 			TimeoutMS: row.TimeoutMS, UserSecret: row.UserSecret, Auth: row.Auth,
 			OAuthClient: distClientOf(row), Scopes: distScopesOf(row), Elicitation: distElicitationOf(row),
 			GroupLabel: distGroupLabelOf(row), DailyCallLimit: distLimitOf(row), Revision: row.Revision,
+			CatalogRef: distCatalogRefOf(row),
 		})
 	}
 	// The tenant switch for member-added watch sources rides on the same poll. A read that fails

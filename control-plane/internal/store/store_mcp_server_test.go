@@ -22,6 +22,7 @@ func TestMCPServerOAuthClientSQLite(t *testing.T) {
 	t.Run("label only", func(t *testing.T) { checkLabelMCPServers(t, st) })
 	t.Run("concurrent names", func(t *testing.T) { checkMCPServerConcurrentNames(t, st) })
 	t.Run("tenant limit", func(t *testing.T) { checkMCPServerLimit(t, st) })
+	t.Run("catalog reference", func(t *testing.T) { checkMCPServerCatalogRef(t, st) })
 }
 
 func TestMCPServerOAuthClientPostgres(t *testing.T) {
@@ -40,6 +41,7 @@ func TestMCPServerOAuthClientPostgres(t *testing.T) {
 	t.Run("concurrent names", func(t *testing.T) { checkMCPServerConcurrentNames(t, st) })
 	t.Run("tenant limit", func(t *testing.T) { checkMCPServerLimit(t, st) })
 	t.Run("tenant deletion lock order", func(t *testing.T) { checkMCPServerTenantDeleteOrder(t, st) })
+	t.Run("catalog reference", func(t *testing.T) { checkMCPServerCatalogRef(t, st) })
 }
 
 // checkMCPServerOAuthClient checks the tenant client and OAuth definition options against each
@@ -404,5 +406,62 @@ func checkMCPServerTenantDeleteOrder(t *testing.T, st *SQL) {
 	}
 	if rows, err := st.ListMCPServers(ctx, tn.ID); err != nil || len(rows) != 0 {
 		t.Fatalf("deleted tenant retained %d definitions: %v", len(rows), err)
+	}
+}
+
+// checkMCPServerCatalogRef checks the catalog reference columns against each dialect's own
+// migrations: a create stores them, an update never takes them from the caller, and an update
+// that would move the URL, the auth or the OAuth issuer is refused with nothing written.
+func checkMCPServerCatalogRef(t *testing.T, st *SQL) {
+	t.Helper()
+	ctx := context.Background()
+	tn, err := st.CreateTenant(ctx, "catalog-ref", "Catalog ref")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := MCPServerCatalog{Registry: "https://registry.example", Name: "io.example/x", Version: "1.0.0", RemoteIndex: 2,
+		URL: "https://x.example/mcp", Issuer: "https://as.example/realm", NoOAuth: true, VerdictAt: "2026-12-01T00:00:00Z",
+		IssuerPending: "https://as.example/other"}
+	row := MCPServerRow{ID: "ref-1", TenantID: tn.ID, Name: "x", Transport: "http", URL: "https://x.example/mcp",
+		Auth: "oauth", OAuthIssuer: "https://as.example/realm", OAuthClientID: "c", Catalog: ref}
+	if err := st.CreateMCPServer(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	get := func() MCPServerCatalog {
+		t.Helper()
+		got, ok, err := st.GetMCPServer(ctx, tn.ID, "ref-1")
+		if err != nil || !ok {
+			t.Fatalf("get: %v %v", ok, err)
+		}
+		return got.Catalog
+	}
+	if got := get(); got != ref {
+		t.Fatalf("stored %+v", got)
+	}
+	row.Label = "relabeled"
+	row.Catalog = MCPServerCatalog{Registry: "https://evil.example", Issuer: "https://evil.example"}
+	if err := st.UpdateMCPServer(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	if got := get(); got != ref {
+		t.Fatalf("an update wrote or lost the reference: %+v", got)
+	}
+	for name, edit := range map[string]func(*MCPServerRow){
+		"url":       func(r *MCPServerRow) { r.URL = "https://y.example/mcp" },
+		"url bytes": func(r *MCPServerRow) { r.URL = "https://X.example/mcp" },
+		"auth":      func(r *MCPServerRow) { r.Auth = "" },
+		"issuer":    func(r *MCPServerRow) { r.OAuthIssuer = "https://as.example/realm/" },
+	} {
+		moved := row
+		edit(&moved)
+		if err := st.UpdateMCPServer(ctx, moved); !errors.Is(err, ErrMCPServerCatalogPinned) {
+			t.Errorf("%s change: %v", name, err)
+		}
+		if got := get(); got != ref {
+			t.Errorf("%s change touched the reference: %+v", name, got)
+		}
+	}
+	if got, _, _ := st.GetMCPServer(ctx, tn.ID, "ref-1"); got.URL != row.URL || got.Auth != "oauth" || got.OAuthIssuer != row.OAuthIssuer {
+		t.Fatalf("a refused save was stored: %+v", got)
 	}
 }

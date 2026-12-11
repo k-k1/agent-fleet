@@ -15,7 +15,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -27,21 +26,8 @@ import (
 func newMCPServerAPITest(t *testing.T, withKey bool) (ServerAPI, context.Context) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	t.Cleanup(func() { st.Close() })
-	if err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	for id, slug := range map[string]string{"tenant-a": "a", "tenant-b": "b", "t": "t"} {
-		if _, err := st.DB().ExecContext(ctx,
-			`INSERT INTO tenant(id, slug, name, status, limits, isolation, created_at) VALUES(?,?,?,'active','{}','shared',?)`,
-			id, slug, slug, store.NowTS()); err != nil {
-			t.Fatalf("insert tenant: %v", err)
-		}
-	}
+	// Tenants tenant-a (slug a), tenant-b (b) and t (t), from the template.
+	st := openMigratedCopy(t, ctx)
 	cp := testCP{store: st}
 	if withKey {
 		cp.master32 = []byte("0123456789abcdef0123456789abcdef")

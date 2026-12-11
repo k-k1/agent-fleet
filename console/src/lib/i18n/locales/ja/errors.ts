@@ -229,6 +229,7 @@ export const errors = {
   "err.mcp_read_only": "このサーバーは編集できません",
   "err.mcp_not_toggleable": "組み込みサーバーは無効化・有効化できません",
   "err.mcp_name_taken": "同じ名前のサーバーがすでに登録されています",
+  "err.mcp_catalog_pinned": "MCP カタログから追加したサーバーのため、URL・サインイン方式・認可サーバーは追加時のまま変更できません。変更するには削除してから追加し直してください",
   "err.mcp_server_limit": "テナントで配布できる MCP サーバーは 500 件までです。追加する分の空きができるまで削除してください",
   "err.mcp_workspace_selection_invalid": "対応する Google Workspace サービスを 1 つ以上と、スコープのセットを選んでください。",
   "err.mcp_invalid": "MCP サーバーの定義が不正です",

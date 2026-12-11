@@ -57,9 +57,28 @@ type MCPServerRow struct {
 	Revision int64
 	// LimitRevision is the revision at which the limit in force (DailyCallLimit of an enabled OAuth
 	// row, 0 otherwise) last changed, 0 = never limited. Set by the store.
-	LimitRevision        int64
+	LimitRevision int64
+	// Catalog is the definition's MCP catalog reference (ADR 0150 decision 6), Registry "" for
+	// none. Only CreateMCPServers writes it; UpdateMCPServerSaved never takes it from the caller
+	// and refuses a save that changes the URL, the auth or the OAuth issuer of a row that has one
+	// (ErrMCPServerCatalogPinned).
+	Catalog              MCPServerCatalog
 	CreatedBy            string
 	CreatedAt, UpdatedAt string
+}
+
+// MCPServerCatalog is a tenant definition's MCP catalog reference: the Registry entry, version and
+// remote it came from, the URL that remote named, and the authorization server the administrator's
+// connection test selected (Issuer, in full) or that it found none (NoOAuth). VerdictAt is the
+// mcporigin publication the distribution judged by; IssuerPending an issuer reported as changed and
+// not yet confirmed.
+type MCPServerCatalog struct {
+	Registry, Name, Version string
+	RemoteIndex             int
+	URL, Issuer             string
+	NoOAuth                 bool
+	VerdictAt               string
+	IssuerPending           string
 }
 
 // MCPServerStore is the tenant-distributed MCP server registry (docs/log/48 P4 +
@@ -81,6 +100,10 @@ type MCPServerStore interface {
 // ErrMCPServerNameTaken means another definition in the tenant uses the name, ignoring case.
 var ErrMCPServerNameTaken = errors.New("MCP server name already exists")
 
+// ErrMCPServerCatalogPinned means the save would change the URL, the auth or the OAuth issuer of a
+// definition the MCP catalog pinned: what its reference describes. It is removed and added again.
+var ErrMCPServerCatalogPinned = errors.New("MCP server definition is pinned by the catalog")
+
 // ErrMCPTenantNotFound means the tenant disappeared before the definition could be saved.
 var ErrMCPTenantNotFound = errors.New("MCP server tenant not found")
 
@@ -101,16 +124,20 @@ var ErrMCPServerLimit = errors.New("too many MCP server definitions in the tenan
 
 const mcpServerCols = `SELECT id, tenant_id, name, label, transport, url, headers_enc, key_ref,
 	targets, kinds, timeout_ms, enabled, user_secret, auth, oauth_issuer, oauth_client_id, oauth_secret_enc, oauth_key_ref, oauth_scopes, elicitation, group_label,
-	daily_call_limit, revision, limit_revision, created_by, created_at, updated_at FROM mcp_server`
+	daily_call_limit, revision, limit_revision, catalog_registry, catalog_name, catalog_version, catalog_remote_index,
+	catalog_url, catalog_issuer, catalog_no_oauth, catalog_verdict_at, catalog_issuer_pending, created_by, created_at, updated_at FROM mcp_server`
 
 func scanMCPServer(row scanner) (MCPServerRow, error) {
 	var m MCPServerRow
-	var enabled, userSecret int
+	var enabled, userSecret, noOAuth int
+	c := &m.Catalog
 	err := row.Scan(&m.ID, &m.TenantID, &m.Name, &m.Label, &m.Transport, &m.URL, &m.HeadersEnc, &m.KeyRef,
 		&m.Targets, &m.Kinds, &m.TimeoutMS, &enabled, &userSecret, &m.Auth, &m.OAuthIssuer, &m.OAuthClientID, &m.OAuthSecretEnc, &m.OAuthKeyRef, &m.OAuthScopes,
-		&m.Elicitation, &m.GroupLabel, &m.DailyCallLimit, &m.Revision, &m.LimitRevision, &m.CreatedBy, &m.CreatedAt, &m.UpdatedAt)
+		&m.Elicitation, &m.GroupLabel, &m.DailyCallLimit, &m.Revision, &m.LimitRevision, &c.Registry, &c.Name, &c.Version, &c.RemoteIndex,
+		&c.URL, &c.Issuer, &noOAuth, &c.VerdictAt, &c.IssuerPending, &m.CreatedBy, &m.CreatedAt, &m.UpdatedAt)
 	m.Enabled = enabled != 0
 	m.UserSecret = userSecret != 0
+	c.NoOAuth = noOAuth != 0
 	return m, err
 }
 
@@ -232,13 +259,17 @@ func (s *SQL) insertMCPServer(ctx context.Context, tx *sqlTx, tenantID string, m
 	return tx.ExecContext(ctx,
 		`INSERT INTO mcp_server(id, tenant_id, name, label, transport, url, headers_enc, key_ref,
 		   targets, kinds, timeout_ms, enabled, user_secret, auth, oauth_issuer, oauth_client_id, oauth_secret_enc, oauth_key_ref, oauth_scopes,
-		   elicitation, group_label, daily_call_limit, limit_revision, created_by, created_at, updated_at)
-		 SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+		   elicitation, group_label, daily_call_limit, limit_revision, catalog_registry, catalog_name, catalog_version,
+		   catalog_remote_index, catalog_url, catalog_issuer, catalog_no_oauth, catalog_verdict_at, catalog_issuer_pending,
+		   created_by, created_at, updated_at)
+		 SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
 		 WHERE NOT EXISTS (SELECT 1 FROM mcp_server WHERE tenant_id=? AND `+s.mcpServerNameSQL()+`=?)
 		 ON CONFLICT(tenant_id, name) DO NOTHING`,
 		m.ID, tenantID, m.Name, m.Label, m.Transport, m.URL, m.HeadersEnc, m.KeyRef,
 		m.Targets, m.Kinds, m.TimeoutMS, b2i(m.Enabled), b2i(m.UserSecret), m.Auth, m.OAuthIssuer, m.OAuthClientID, m.OAuthSecretEnc, m.OAuthKeyRef, m.OAuthScopes,
-		m.Elicitation, m.GroupLabel, m.DailyCallLimit, limitRevisionAtCreate(m), m.CreatedBy, m.CreatedAt, m.UpdatedAt,
+		m.Elicitation, m.GroupLabel, m.DailyCallLimit, limitRevisionAtCreate(m), m.Catalog.Registry, m.Catalog.Name, m.Catalog.Version,
+		m.Catalog.RemoteIndex, m.Catalog.URL, m.Catalog.Issuer, b2i(m.Catalog.NoOAuth), m.Catalog.VerdictAt, m.Catalog.IssuerPending,
+		m.CreatedBy, m.CreatedAt, m.UpdatedAt,
 		tenantID, strings.ToLower(m.Name))
 }
 
@@ -337,6 +368,21 @@ func (s *SQL) UpdateMCPServerSaved(ctx context.Context, m MCPServerRow) (MCPServ
 		return saved, err
 	}
 	defer tx.Rollback()
+	// A catalog reference is never cleared here: the Agent keeps a pin when a definition arrives at
+	// the same URL without one (an older or incomplete answer), so a reference the CP dropped while
+	// the URL stayed would leave the Agent on the old pin and the bridge on the loose rules. A save
+	// that would move what the pin describes (the URL as stored, the auth, the OAuth issuer) is
+	// refused instead: the administrator removes the definition and adds it again.
+	var pinned int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM mcp_server WHERE tenant_id=? AND id=? AND catalog_registry<>''
+		   AND (url<>? OR auth<>? OR oauth_issuer<>?)`,
+		m.TenantID, m.ID, m.URL, m.Auth, m.OAuthIssuer).Scan(&pinned); err != nil {
+		return saved, err
+	}
+	if pinned != 0 {
+		return saved, ErrMCPServerCatalogPinned
+	}
 	err = tx.QueryRowContext(ctx,
 		`UPDATE mcp_server SET name=?, label=?, transport=?, url=?, headers_enc=?, key_ref=?,
 		   targets=?, kinds=?, timeout_ms=?, enabled=?, user_secret=?, auth=?,
@@ -352,7 +398,8 @@ func (s *SQL) UpdateMCPServerSaved(ctx context.Context, m MCPServerRow) (MCPServ
 		m.Name, m.Label, m.Transport, m.URL, m.HeadersEnc, m.KeyRef,
 		m.Targets, m.Kinds, m.TimeoutMS, b2i(m.Enabled), b2i(m.UserSecret), m.Auth,
 		m.OAuthIssuer, m.OAuthClientID, m.OAuthSecretEnc, m.OAuthKeyRef, m.OAuthScopes, m.Elicitation, b2i(m.KeepGroupLabel), m.GroupLabel,
-		b2i(m.KeepDailyCallLimit), m.DailyCallLimit, b2i(m.Enabled), m.Auth, b2i(m.KeepDailyCallLimit), m.DailyCallLimit, m.UpdatedAt,
+		b2i(m.KeepDailyCallLimit), m.DailyCallLimit, b2i(m.Enabled), m.Auth, b2i(m.KeepDailyCallLimit), m.DailyCallLimit,
+		m.UpdatedAt,
 		m.TenantID, m.ID, m.TenantID, m.ID, strings.ToLower(m.Name)).Scan(&saved.GroupLabel, &saved.DailyCallLimit, &saved.Revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		var exists bool

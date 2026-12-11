@@ -106,10 +106,17 @@ type asMetaEntry struct {
 
 // discoverAS reads the issuer's metadata in the MCP specification's order (RFC 8414 path
 // insertion, OIDC path insertion, OIDC appending) and keeps only a document that names the same
-// issuer with an https token endpoint.
-func discoverAS(ctx context.Context, issuer string) (asMeta, error) {
+// issuer with an https token endpoint. strict is for a row pinned by the MCP catalog: the document
+// must name the issuer exactly as catalogIssuerEquivalent compares it, so .../realm/ never stands
+// for .../realm (an earlier candidate that answers with the other one is skipped, and a later
+// exact one is used), and its entry is cached apart from the loose one.
+func discoverAS(ctx context.Context, issuer string, strict bool) (asMeta, error) {
+	key, same := issuer, sameIssuer
+	if strict {
+		key, same = "exact\n"+issuer, catalogIssuerEquivalent
+	}
 	bridgeMetaMu.Lock()
-	if e, ok := bridgeMetaCache[issuer]; ok && time.Now().Before(e.expires) {
+	if e, ok := bridgeMetaCache[key]; ok && time.Now().Before(e.expires) {
 		bridgeMetaMu.Unlock()
 		return e.meta, nil
 	}
@@ -127,14 +134,14 @@ func discoverAS(ctx context.Context, issuer string) (asMeta, error) {
 	}
 	for _, c := range candidates {
 		m, err := fetchASMeta(ctx, c)
-		if err != nil || !sameIssuer(m.Issuer, issuer) || !httpsURL(m.Token) || (m.Revocation != "" && !httpsURL(m.Revocation)) {
+		if err != nil || !same(m.Issuer, issuer) || !httpsURL(m.Token) || (m.Revocation != "" && !httpsURL(m.Revocation)) {
 			continue
 		}
 		bridgeMetaMu.Lock()
 		if len(bridgeMetaCache) >= bridgeMaxIssuer {
 			bridgeMetaCache = map[string]asMetaEntry{}
 		}
-		bridgeMetaCache[issuer] = asMetaEntry{m, time.Now().Add(bridgeMetaTTL)}
+		bridgeMetaCache[key] = asMetaEntry{m, time.Now().Add(bridgeMetaTTL)}
 		bridgeMetaMu.Unlock()
 		return m, nil
 	}
@@ -256,6 +263,12 @@ func (a ServerAPI) bridgeClient(ctx context.Context, mv store.MembershipView, id
 	if in.Get("client_id") != row.OAuthClientID || in.Get("issuer") == "" || !sameIssuer(in.Get("issuer"), row.OAuthIssuer) {
 		return store.MCPServerRow{}, "", false
 	}
+	// A row the MCP catalog pinned signs in at its recorded issuer only, compared exactly: the
+	// grant's, the client's and the pin's must be one authorization server.
+	if c := row.Catalog; c.Registry != "" && (c.NoOAuth || c.Issuer == "" ||
+		!catalogIssuerEquivalent(in.Get("issuer"), c.Issuer) || !catalogIssuerEquivalent(row.OAuthIssuer, c.Issuer)) {
+		return store.MCPServerRow{}, "", false
+	}
 	h, err := a.openHeaders(ctx, row.OAuthSecretEnc, row.OAuthKeyRef)
 	if err != nil || h[oauthSecretKey] == "" {
 		return store.MCPServerRow{}, "", false
@@ -267,7 +280,8 @@ func (a ServerAPI) bridgeClient(ctx context.Context, mv store.MembershipView, id
 // row's own URL among them, and each one the URL of an enabled OAuth row of the same tenant with
 // the same confidential client (issuer and client id). A shared grant (ADR 0146 decision 4) asks
 // for all of them at once; an unknown URL refuses the whole request rather than being dropped,
-// since the Agent would otherwise store a grant that silently covers less than it believes.
+// since the Agent would otherwise store a grant that silently covers less than it believes. A set
+// is refused outright when the row or a peer is pinned by the MCP catalog.
 func (a ServerAPI) resourcesOfClient(ctx context.Context, mv store.MembershipView, row store.MCPServerRow, resources []string) bool {
 	if len(resources) == 0 || len(resources) > bridgeMaxResources {
 		return false
@@ -286,6 +300,11 @@ func (a ServerAPI) resourcesOfClient(ctx context.Context, mv store.MembershipVie
 	if !others {
 		return true
 	}
+	// row was read before the list below, and may be gone from it (removed in between, with a
+	// plain row left at its URL): the pinned row asked through is refused on its own account.
+	if row.Catalog.Registry != "" {
+		return false
+	}
 	rows, err := a.store.ListMCPServers(ctx, mv.TenantID)
 	if err != nil {
 		return false
@@ -293,11 +312,18 @@ func (a ServerAPI) resourcesOfClient(ctx context.Context, mv store.MembershipVie
 	for _, res := range resources {
 		ok := false
 		for _, o := range rows {
-			if o.Enabled && o.Auth == mcpAuthOAuth && o.OAuthSecretEnc != "" && o.OAuthClientID == row.OAuthClientID &&
-				sameGroupIssuer(o.OAuthIssuer, row.OAuthIssuer) && sameResource(res, o.URL) {
-				ok = true
-				break
+			if o.Auth != mcpAuthOAuth || o.OAuthClientID != row.OAuthClientID || !sameGroupIssuer(o.OAuthIssuer, row.OAuthIssuer) ||
+				!sameResource(res, o.URL) {
+				continue
 			}
+			// A definition the MCP catalog pinned never shares a grant (the Agent leaves it out of
+			// every group): the URL of a pinned row with this client, the row asked through included,
+			// refuses the set, even when a plain row shares the URL, since the token would still
+			// reach the pinned server past its exact issuer.
+			if o.Catalog.Registry != "" {
+				return false
+			}
+			ok = ok || (o.Enabled && o.OAuthSecretEnc != "")
 		}
 		if !ok {
 			return false
@@ -416,7 +442,8 @@ func (a ServerAPI) OAuthToken(w http.ResponseWriter, r *http.Request, mv store.M
 		writeTokenErr(w, http.StatusBadRequest, "unsupported_grant_type")
 		return
 	}
-	meta, err := discoverAS(r.Context(), row.OAuthIssuer)
+	iss, strict := bridgeIssuer(row)
+	meta, err := discoverAS(r.Context(), iss, strict)
 	if err != nil {
 		writeTokenErr(w, http.StatusBadGateway, "temporarily_unavailable")
 		return
@@ -479,7 +506,8 @@ func (a ServerAPI) OAuthRevoke(w http.ResponseWriter, r *http.Request, mv store.
 		writeTokenErr(w, http.StatusBadRequest, "unauthorized_client")
 		return
 	}
-	meta, err := discoverAS(r.Context(), row.OAuthIssuer)
+	iss, strict := bridgeIssuer(row)
+	meta, err := discoverAS(r.Context(), iss, strict)
 	if err != nil || meta.Revocation == "" {
 		writeTokenErr(w, http.StatusBadGateway, "temporarily_unavailable")
 		return
@@ -499,4 +527,31 @@ func (a ServerAPI) OAuthRevoke(w http.ResponseWriter, r *http.Request, mv store.
 		return
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+// bridgeIssuer is the issuer row's token requests go to, and how its metadata is matched: the
+// catalog's pin, exactly, for a row that has one (bridgeClient checked the client's against it).
+func bridgeIssuer(row store.MCPServerRow) (string, bool) {
+	if row.Catalog.Registry != "" {
+		return row.Catalog.Issuer, true
+	}
+	return row.OAuthIssuer, false
+}
+
+// catalogIssuerEquivalent compares issuers the way the Agent compares a catalog pin
+// (mcpreg issuerEquivalent): equal, or differing only by the "/" of an origin with no path.
+// https://as.example/realm and https://as.example/realm/ are two issuers here.
+func catalogIssuerEquivalent(a, b string) bool {
+	if a == b {
+		return true
+	}
+	short, long := a, b
+	if len(short) > len(long) {
+		short, long = long, short
+	}
+	if long != short+"/" || strings.ContainsAny(short, "?#") {
+		return false
+	}
+	u, err := url.Parse(short)
+	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.Opaque == "" && u.Path == "" && u.RawPath == ""
 }
