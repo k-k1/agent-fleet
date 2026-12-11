@@ -61,6 +61,18 @@ func TestParsePermissionMenuMeasured(t *testing.T) {
 
 // The Bash menu's "switch to auto mode" row must never be taken for "always": it hands every
 // later prompt to a classifier, which is not what the card's button promises.
+func TestParsePermissionMenuWithTrailingCancelHint(t *testing.T) {
+	const menu = "  Do you want to proceed?\n  ❯ 1. Yes\n    2. No\n\n"
+	const footer = "  tab to amend · ctrl+x r to report unwanted prompt · esc to cancel\n"
+	parsed, ok := ParsePermissionMenu(menu + footer)
+	if !ok || len(parsed.Rows) != 2 || parsed.Rows[0].Choice != PermAllow || parsed.Rows[1].Choice != PermDeny {
+		t.Fatalf("ParsePermissionMenu = (%+v, %v), want allow and deny rows", parsed, ok)
+	}
+	if _, ok := ParsePermissionMenu(menu + "  ↑/↓ to navigate · enter to select · esc to cancel\n"); ok {
+		t.Fatal("question controls must not qualify as a permission footer")
+	}
+}
+
 func TestParsePermissionMenuAutoModeIsNotAlways(t *testing.T) {
 	m, _ := ParsePermissionMenu(readPermFixture(t, "bash_four_options.txt"))
 	if m.Rows[2].Choice != "" {

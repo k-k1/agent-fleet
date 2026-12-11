@@ -17,16 +17,17 @@
 // the same hole as the existing mocks (driver_test's mock server carries its own method
 // names, so a rename in codex goes undetected).
 //
-// No authentication is needed: every path checked here (features list, config validation, the
-// UserPromptSubmit firing) completes before any API call. Measured, UserPromptSubmit fires
-// even on a turn that ends in a 401. The Stop hook, rollout events and turn/* notifications
-// need a real turn and are out of scope for this layer (Tier 2, which costs money).
+// No real credentials are needed. The UserPromptSubmit probe uses a dummy key and a
+// loopback endpoint that rejects model requests. The Stop hook, rollout events and
+// turn/* notifications need a real turn (Tier 2, which costs money).
 package codex
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -435,10 +436,8 @@ func driftMCPServerNames(t *testing.T, cl *appClient, threadID string) map[strin
 // require (`[{hooks=[{type,command}]}]`) is undocumented — a flat array still parses
 // but never fires, so a schema change would be invisible to any fixture test.
 //
-// Credential-free: UserPromptSubmit fires before the model call (verified — it fires
-// even when the turn 401s). We poll for the probe and kill codex the moment it lands,
-// so the test costs ~seconds and never reaches the API. Stop can't be covered here (it
-// needs a turn that actually completes) — that's Tier 2.
+// Codex checks for a login before dispatching UserPromptSubmit. A fake API key gets
+// through that check, and the hook still runs when the local endpoint rejects the turn.
 func TestDriftCodexUserPromptSubmitHookFires(t *testing.T) {
 	bin := codexBin(t)
 	prog := prodProgram(t)
@@ -471,35 +470,37 @@ func TestDriftCodexUserPromptSubmitHookFires(t *testing.T) {
 	if len(bypassFlags(prog)) == 0 {
 		t.Fatal("buildProgram no longer passes --dangerously-… flags; hook trust would block the hooks")
 	}
-	args = append(args, "exec", "--skip-git-repo-check", "af drift probe")
+
+	home := t.TempDir()
+	codexHome := filepath.Join(home, ".codex")
+	if err := os.Mkdir(codexHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"),
+		[]byte(`{"auth_mode":"apikey","OPENAI_API_KEY":"sk-af-contract-test"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "contract test endpoint", http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	// Route both model discovery and model requests to the test server.
+	args = append(args, "-c", `chatgpt_base_url="`+server.URL+`/"`,
+		"-c", `openai_base_url="`+server.URL+`/v1"`,
+		"exec", "--skip-git-repo-check", "af drift probe")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
-	// Empty HOME => no credentials. The turn will fail to reach the API; we only care
-	// that the hook ran first.
-	cmd.Env = append(os.Environ(), "HOME="+t.TempDir())
+	cmd.Env = append(os.Environ(), "HOME="+home, "CODEX_HOME="+codexHome,
+		"OPENAI_API_KEY=", "CODEX_API_KEY=")
 	cmd.Dir = t.TempDir()
 	reapProcessGroup(cmd)
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start codex: %v", err)
+	output, runErr := cmd.CombinedOutput()
+	if _, err := os.Stat(probe); err != nil {
+		t.Fatalf("UserPromptSubmit hook did not write its marker (%v).\ncodex: %v\n%s", err, runErr, output)
 	}
-	defer func() {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		_ = cmd.Wait()
-	}()
-
-	deadline := time.Now().Add(75 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(probe); err == nil {
-			t.Log("ok: UserPromptSubmit hook fired with production's nesting")
-			return
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	t.Fatalf("UserPromptSubmit hook never fired for override shape emitted by buildProgram.\n"+
-		"codex's hook schema likely changed: a flat [{type,command}] array parses without "+
-		"error but never fires, so the working/idle state would silently stop updating.\nargs: %v", args)
+	t.Log("ok: UserPromptSubmit hook fired with production's nesting")
 }
 
 func keys(m map[string]string) []string {

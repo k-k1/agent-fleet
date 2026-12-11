@@ -50,9 +50,9 @@ type PermissionRow struct {
 var (
 	// permRowRe matches a numbered menu row, with or without the cursor glyph in front.
 	permRowRe = regexp.MustCompile(`^\s*(?:❯\s*)?(\d)\.\s+(\S.*?)\s*$`)
-	// permFooterRe is the dialog's footer ("Esc to cancel · Tab to amend"). It must START the
-	// line: AskUserQuestion's footer also mentions Esc, after "Enter to select".
-	permFooterRe = regexp.MustCompile(`^\s*Esc to cancel\b`)
+	// Only permission controls may precede the cancel hint. AskUserQuestion also has
+	// that hint, but follows its navigation and selection controls instead.
+	permFooterRe = regexp.MustCompile(`(?i)^\s*(?:tab to amend · )?(?:ctrl\+x r to report unwanted prompt · )?esc to cancel\b`)
 	// permLabelRuleRe is the rule claude draws under the dialog when it runs with --name, which
 	// every Agent Fleet session does: "──── [AF:<session>] <title> ─". Measured on 2.1.318 in a
 	// live session (testdata/permmenu/bash_ask_rule_af_label.txt); a bare tmux claude has none.
@@ -63,7 +63,7 @@ var (
 
 // ParsePermissionMenu reads the permission dialog at the bottom of a claude pane. It answers
 // false unless the last non-blank line (below the session's name rule, if any) is the
-// "Esc to cancel" footer, the rows right above it
+// permission footer with its cancel hint, the rows right above it
 // are numbered 1..n without a gap, and a "Do you want to" question sits above row 1: when in
 // doubt it reports no menu, because a misread menu is answered with the wrong digit.
 //

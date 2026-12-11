@@ -59,9 +59,8 @@ jobs:
     # of the hooks schema, -c config keys, and the TUI footer spec (workspace/agent's
     # `-tags contract` tests). No image build needed, so it finishes in tens of seconds.
     #
-    # Free, no auth: every verified path (features list / config validation /
-    # UserPromptSubmit firing / footer rendering) completes before any API call
-    # (measured). Things that need a real turn — the Stop hook, rollout events, turn/*
+    # No real credentials: the UserPromptSubmit probe uses a dummy key and a
+    # loopback endpoint. Things that need a real turn — the Stop hook, rollout events, turn/*
     # notifications — are covered by live-drift below (costs money).
     #
     # The matrix checks both the Dockerfile ARG pin (= baked fallback) and @latest
