@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"path"
 	"regexp"
 	"strings"
 	"sync"
@@ -29,8 +31,9 @@ type zabbixClient struct {
 	http     *http.Client
 
 	mu       sync.Mutex
-	auth     string // session id from user.login, "" while logged out
-	verified bool   // apiinfo.version answered a supported version
+	auth     string   // session id from user.login, "" while logged out
+	verified bool     // apiinfo.version answered a supported version
+	sids     []string // every session id issued, for redacting tool answers
 	nextID   int
 }
 
@@ -54,21 +57,49 @@ func zabbixMethodAllowed(method string) bool {
 	return zabbixMethodReadOnly(method) || zabbixSessionMethods[method]
 }
 
+// ZabbixFrontendURL normalizes what a member pasted into the frontend's base URL: the query
+// and fragment are dropped (a page URL's, which would otherwise swallow the API file name or
+// carry a token into the stored and displayed URL) and so is a trailing page such as
+// zabbix.php or api_jsonrpc.php, so the API path is built on a directory.
+func ZabbixFrontendURL(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "", err
+	}
+	u.RawQuery, u.Fragment, u.RawFragment, u.ForceQuery = "", "", "", false
+	p := strings.TrimRight(u.Path, "/")
+	if strings.HasSuffix(strings.ToLower(path.Base(p)), ".php") {
+		p = path.Dir(p)
+	}
+	u.Path = strings.TrimRight(p, "/")
+	u.RawPath = ""
+	return u.String(), nil
+}
+
 // zabbixEndpoint derives the API endpoint from the frontend URL the member entered.
 func zabbixEndpoint(base string) string {
-	base = strings.TrimRight(strings.TrimSpace(base), "/")
-	if strings.HasSuffix(base, "/api_jsonrpc.php") {
-		return base
+	b, err := ZabbixFrontendURL(base)
+	if err != nil {
+		b = strings.TrimRight(strings.TrimSpace(base), "/")
 	}
-	return base + "/api_jsonrpc.php"
+	return b + "/api_jsonrpc.php"
 }
+
+// errZabbixRedirect stops a redirect: following one would resend the login body (the
+// password) or the session id to wherever the frontend points, http or another host included.
+var errZabbixRedirect = errors.New("redirect refused")
 
 func newZabbixClient(url, user, password string) *zabbixClient {
 	return &zabbixClient{
 		endpoint: zabbixEndpoint(url),
 		user:     user,
 		password: password,
-		http:     &http.Client{Timeout: 60 * time.Second},
+		http: &http.Client{
+			Timeout: 60 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return errZabbixRedirect
+			},
+		},
 	}
 }
 
@@ -114,6 +145,9 @@ func (c *zabbixClient) rpc(ctx context.Context, method string, params any, auth 
 	}
 	hr.Header.Set("Content-Type", "application/json-rpc")
 	res, err := c.http.Do(hr)
+	if errors.Is(err, errZabbixRedirect) {
+		return nil, fmt.Errorf("zabbix: %s answered with a redirect, which is not followed; enter the URL the frontend redirects to", c.endpoint)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("zabbix: %w", err)
 	}
@@ -155,7 +189,7 @@ func (c *zabbixClient) login(ctx context.Context) error {
 		}
 		var v string
 		if err := json.Unmarshal(raw, &v); err != nil {
-			return fmt.Errorf("zabbix: unreadable version %s", raw)
+			return errors.New("zabbix: apiinfo.version did not answer a version string")
 		}
 		if !zabbixSupported(v) {
 			return fmt.Errorf("zabbix: server version %s is not supported; this connection supports Zabbix 5.0 and 5.2", v)
@@ -163,6 +197,12 @@ func (c *zabbixClient) login(ctx context.Context) error {
 		c.verified = true
 	}
 	raw, err := c.rpc(ctx, "user.login", map[string]string{"user": c.user, "password": c.password}, "")
+	var ae *zabbixAPIError
+	if errors.As(err, &ae) {
+		// The API's own text is not passed on: a gateway in front of Zabbix may echo the
+		// request, password included, and this text reaches the model.
+		return fmt.Errorf("zabbix: login as %q was refused (wrong user or password, a blocked or disabled user, or no API access for its group)", c.user)
+	}
 	if err != nil {
 		return fmt.Errorf("zabbix: login as %q failed: %w", c.user, err)
 	}
@@ -171,6 +211,7 @@ func (c *zabbixClient) login(ctx context.Context) error {
 		return errors.New("zabbix: login answered no session id")
 	}
 	c.auth = sid
+	c.sids = append(c.sids, sid)
 	return nil
 }
 
@@ -190,12 +231,24 @@ func (c *zabbixClient) Get(ctx context.Context, method string, params any) (json
 		}
 		raw, err := c.rpc(ctx, method, params, c.auth)
 		var ae *zabbixAPIError
-		if err != nil && attempt == 0 && errors.As(err, &ae) && ae.sessionLost() {
+		if err != nil && errors.As(err, &ae) && ae.sessionLost() {
+			// Forget the dead id every time, not only on the first try: kept, it would be sent
+			// first by the next call and again by logout.
 			c.auth = ""
-			continue
+			if attempt == 0 {
+				continue
+			}
 		}
 		return raw, err
 	}
+}
+
+// secrets returns the values a tool answer must never carry: the password and every session
+// id issued so far.
+func (c *zabbixClient) secrets() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string{c.password}, c.sids...)
 }
 
 // Logout ends the session, so idle sessions do not pile up in the Zabbix database for every

@@ -88,3 +88,17 @@ func TestZabbixEntryRelabelKeepsThePasswordOnlyForItsServer(t *testing.T) {
 		t.Fatalf("after the second add = %v", r)
 	}
 }
+
+// A page URL pasted from the browser is stored as the frontend's base, without the page, the
+// query or the fragment.
+func TestZabbixCardStoresThePageURLsBase(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	mux := zabbixMux()
+	r := opsCall(t, mux, "PUT", "/connections/zabbix", `{"url":"https://z.example.test/zabbix/zabbix.php?action=problem.view&sid=abc#top","user":"ro","password":"pw"}`, 200)
+	if r["url"] != "https://z.example.test/zabbix" {
+		t.Fatalf("status url = %v", r["url"])
+	}
+	if s, _ := secrets.Load(); s.ZabbixConns()[0].URL != "https://z.example.test/zabbix" {
+		t.Fatalf("stored = %+v", s.ZabbixConns())
+	}
+}

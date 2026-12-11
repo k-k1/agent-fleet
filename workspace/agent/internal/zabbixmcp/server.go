@@ -84,7 +84,7 @@ func zabbixTools() []map[string]any {
 		},
 		{
 			"name":        "zabbix_history",
-			"description": "Read one item's collected values over a time window, newest first.",
+			"description": "Read one item's collected values over a time window, newest first (ordered by the second; values within one second come in no set order).",
 			"inputSchema": obj(map[string]any{
 				"itemid": str("The item's id, from zabbix_items."),
 				"from":   str("Start: a duration back from now (30m, 6h, 2d, 1w), a Unix time or an RFC 3339 time. Default 1h."),
@@ -116,8 +116,10 @@ func New(url, user, password, about string) *Server {
 // Logout ends the API session, if one is open.
 func (z *Server) Logout(ctx context.Context) { z.c.Logout(ctx) }
 
-// Serve answers MCP requests on in until it closes.
-func (z *Server) Serve(in io.Reader, out io.Writer) { z.serve(in, out) }
+// Serve answers MCP requests on in until it closes, a write to out fails or ctx ends. Every
+// tool call runs under ctx, so ending it also ends the Zabbix request in flight, and Logout no
+// longer waits behind it.
+func (z *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) { z.serve(ctx, in, out) }
 
 func (z *Server) instructions() string {
 	return "Read-only access to the Zabbix server " + z.about + " (Zabbix 5.0 API). " +
@@ -125,16 +127,19 @@ func (z *Server) instructions() string {
 }
 
 // serve answers MCP requests on in until it closes, one line per message.
-func (z *Server) serve(in io.Reader, out io.Writer) {
+func (z *Server) serve(ctx context.Context, in io.Reader, out io.Writer) {
 	r := bufio.NewReaderSize(in, 1<<20)
 	w := bufio.NewWriter(out)
-	for {
+	for ctx.Err() == nil {
 		line, err := r.ReadBytes('\n')
-		if len(bytes.TrimSpace(line)) > 0 {
-			if resp := z.dispatch(line); resp != nil {
+		if len(bytes.TrimSpace(line)) > 0 && ctx.Err() == nil {
+			if resp := z.dispatch(ctx, line); resp != nil {
 				_, _ = w.Write(resp)
 				_ = w.WriteByte('\n')
-				_ = w.Flush()
+				// A client that went away is the end of the conversation, like EOF.
+				if w.Flush() != nil {
+					return
+				}
 			}
 		}
 		if err != nil {
@@ -145,7 +150,7 @@ func (z *Server) serve(in io.Reader, out io.Writer) {
 
 // dispatch speaks both protocol eras, as the af server does (mcp_stdio.go): the stateless
 // one (server/discover, `_meta` on every request) and the initialize one.
-func (z *Server) dispatch(line []byte) []byte {
+func (z *Server) dispatch(ctx context.Context, line []byte) []byte {
 	var req rpcReq
 	if err := json.Unmarshal(line, &req); err != nil {
 		return nil
@@ -169,13 +174,17 @@ func (z *Server) dispatch(line []byte) []byte {
 			"instructions":      z.instructions(),
 		})
 	case "initialize":
+		// Version negotiation: echo a version this era speaks, otherwise answer the one it
+		// is sure of, and the client decides whether to go on.
 		ver := protocolLegacy
 		var p struct {
 			ProtocolVersion string `json:"protocolVersion"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
-		if p.ProtocolVersion != "" {
-			ver = p.ProtocolVersion
+		for _, v := range initializeVersions {
+			if p.ProtocolVersion == v {
+				ver = v
+			}
 		}
 		return rpcResult(req.ID, map[string]any{
 			"protocolVersion": ver,
@@ -191,6 +200,9 @@ func (z *Server) dispatch(line []byte) []byte {
 		}
 		return rpcResult(req.ID, map[string]any{"resultType": "complete"})
 	case "tools/list":
+		if isNotif {
+			return nil
+		}
 		return rpcResult(req.ID, map[string]any{
 			"resultType": "complete",
 			"ttlMs":      60000,
@@ -202,22 +214,28 @@ func (z *Server) dispatch(line []byte) []byte {
 			Name      string          `json:"name"`
 			Arguments json.RawMessage `json:"arguments"`
 		}
+		if isNotif {
+			return nil
+		}
 		if err := json.Unmarshal(req.Params, &p); err != nil {
 			return rpcError(req.ID, errInvalidParams, "invalid params", nil)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), zabbixToolTimeout)
+		if !zabbixToolNames[p.Name] {
+			return rpcError(req.ID, errInvalidParams, "unknown tool: "+strconv.Quote(p.Name), nil)
+		}
+		ctx, cancel := context.WithTimeout(ctx, zabbixToolTimeout)
 		defer cancel()
 		text, err := z.call(ctx, p.Name, p.Arguments)
 		if err != nil {
 			return rpcResult(req.ID, map[string]any{
 				"resultType": "complete",
 				"isError":    true,
-				"content":    []map[string]any{{"type": "text", "text": err.Error()}},
+				"content":    []map[string]any{{"type": "text", "text": zabbixClip(z.redact(err.Error()))}},
 			})
 		}
 		return rpcResult(req.ID, map[string]any{
 			"resultType": "complete",
-			"content":    []map[string]any{{"type": "text", "text": zabbixClip(text)}},
+			"content":    []map[string]any{{"type": "text", "text": zabbixClip(z.redact(text))}},
 		})
 	default:
 		if isNotif {
@@ -225,6 +243,30 @@ func (z *Server) dispatch(line []byte) []byte {
 		}
 		return rpcError(req.ID, errMethodNotFound, "method not found: "+req.Method, nil)
 	}
+}
+
+// zabbixToolNames is every tool name tools/call accepts.
+var zabbixToolNames = func() map[string]bool {
+	m := map[string]bool{}
+	for _, t := range zabbixTools() {
+		m[t["name"].(string)] = true
+	}
+	return m
+}()
+
+// zabbixRedacted replaces a secret found in a tool answer.
+const zabbixRedacted = "[redacted]"
+
+// redact removes the password and the session ids from text bound for the model. Nothing
+// should put them there; this is the net under an API or a gateway in front of it that echoes
+// a request back.
+func (z *Server) redact(text string) string {
+	for _, v := range z.c.secrets() {
+		if v != "" {
+			text = strings.ReplaceAll(text, v, zabbixRedacted)
+		}
+	}
+	return text
 }
 
 func zabbixClip(s string) string {
@@ -281,16 +323,22 @@ func (z *Server) call(ctx context.Context, name string, raw json.RawMessage) (st
 			v, err = z.history(ctx, a.ItemID, a.From, a.Till, a.Limit)
 		}
 	case "zabbix_get":
+		// params stays raw: decoding it into Go values would round an integer past 2^53
+		// (history.get may filter on an unsigned 64-bit value) before it reaches Zabbix.
 		var a struct {
-			Method string         `json:"method"`
-			Params map[string]any `json:"params"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
 		}
 		if err = json.Unmarshal(raw, &a); err == nil {
-			if a.Params == nil {
-				a.Params = map[string]any{}
+			p := bytes.TrimSpace(a.Params)
+			if len(p) == 0 || string(p) == "null" {
+				p = []byte("{}")
+			}
+			if p[0] != '{' {
+				return "", errors.New("params must be an object")
 			}
 			var res json.RawMessage
-			res, err = z.c.Get(ctx, strings.TrimSpace(a.Method), a.Params)
+			res, err = z.c.Get(ctx, strings.TrimSpace(a.Method), json.RawMessage(p))
 			v = res
 		}
 	default:
@@ -328,6 +376,10 @@ func (z *Server) get(ctx context.Context, method string, params map[string]any, 
 	return nil
 }
 
+// zabbixMaxLookup bounds how many hosts or groups a name filter may resolve to. One more is
+// asked for, so a filter cut short is refused rather than silently searching part of the set.
+const zabbixMaxLookup = 1000
+
 // hostIDs resolves part of a host's technical or visible name. found=false means nothing
 // matched, which the caller reports instead of querying every host.
 func (z *Server) hostIDs(ctx context.Context, name string) (ids []string, found bool, err error) {
@@ -338,8 +390,11 @@ func (z *Server) hostIDs(ctx context.Context, name string) (ids []string, found 
 		"output":      []string{"hostid"},
 		"search":      map[string]string{"host": name, "name": name},
 		"searchByAny": true,
-		"limit":       1000,
+		"limit":       zabbixMaxLookup + 1,
 	}, &hosts)
+	if len(hosts) > zabbixMaxLookup {
+		return nil, false, fmt.Errorf("more than %d hosts have a name containing %q; use a longer part of the name", zabbixMaxLookup, name)
+	}
 	for _, h := range hosts {
 		ids = append(ids, h.HostID)
 	}
@@ -353,8 +408,11 @@ func (z *Server) groupIDs(ctx context.Context, name string) (ids []string, found
 	err = z.get(ctx, "hostgroup.get", map[string]any{
 		"output": []string{"groupid"},
 		"search": map[string]string{"name": name},
-		"limit":  1000,
+		"limit":  zabbixMaxLookup + 1,
 	}, &groups)
+	if len(groups) > zabbixMaxLookup {
+		return nil, false, fmt.Errorf("more than %d host groups have a name containing %q; use a longer part of the name", zabbixMaxLookup, name)
+	}
 	for _, g := range groups {
 		ids = append(ids, g.GroupID)
 	}
@@ -533,16 +591,30 @@ func zabbixTime(s string, now time.Time) (int64, error) {
 	s = strings.TrimSpace(s)
 	if m := zabbixDurationRe.FindStringSubmatch(s); m != nil {
 		n, _ := strconv.ParseInt(m[1], 10, 64)
-		unit := map[string]time.Duration{"s": time.Second, "m": time.Minute, "h": time.Hour, "d": 24 * time.Hour, "w": 7 * 24 * time.Hour}[m[2]]
-		return now.Add(-time.Duration(n) * unit).Unix(), nil
+		unit := map[string]int64{"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 7 * 86400}[m[2]]
+		// Checked before multiplying, so a huge count cannot overflow into a future time.
+		if n > zabbixMaxTime/unit {
+			return 0, fmt.Errorf("%q reaches back before 1970", s)
+		}
+		return zabbixTimeInRange(now.Unix() - n*unit)
 	}
 	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
-		return n, nil
+		return zabbixTimeInRange(n)
 	}
 	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		return t.Unix(), nil
+		return zabbixTimeInRange(t.Unix())
 	}
 	return 0, fmt.Errorf("cannot read %q as a time: use 30m, 6h, 2d, 1w, a Unix time or an RFC 3339 time", s)
+}
+
+// zabbixMaxTime is the largest time history.get takes: its time arguments are 32-bit.
+const zabbixMaxTime = 1<<31 - 1
+
+func zabbixTimeInRange(t int64) (int64, error) {
+	if t < 0 || t > zabbixMaxTime {
+		return 0, fmt.Errorf("time %d is outside what the Zabbix API takes (1970 to 2038)", t)
+	}
+	return t, nil
 }
 
 var zabbixIDRe = regexp.MustCompile(`^[0-9]+$`)
@@ -565,6 +637,9 @@ func (z *Server) history(ctx context.Context, itemID, from, till string, limit i
 		if tTill, err = zabbixTime(till, now); err != nil {
 			return nil, err
 		}
+	}
+	if tFrom > tTill {
+		return nil, fmt.Errorf("from (%d) is later than till (%d)", tFrom, tTill)
 	}
 	// history.get reads one value type at a time and returns nothing for the wrong one, so the
 	// item's own type is looked up first.

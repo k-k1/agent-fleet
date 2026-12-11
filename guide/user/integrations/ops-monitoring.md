@@ -53,7 +53,7 @@ Open **⚙ Settings → "Ops & monitoring"**, complete the card for each tool yo
 Connects to a Zabbix 5.0 or 5.2 server through a read-only MCP server built into Agent Fleet. Zabbix 5.0 has no API tokens, so the connection stores a Zabbix user and its password.
 
 - Ask your Zabbix administrator for a **dedicated read-only user**: user type "Zabbix User", with read permission on the host groups you want to see. The assistant and the agents see exactly what that user can see.
-- Enter the **URL** you open the Zabbix frontend at (for example `https://zabbix.example.com/zabbix`). Only `https://` is accepted, because the password is sent to it.
+- Enter the **URL** you open the Zabbix frontend at (for example `https://zabbix.example.com/zabbix`). Only `https://` is accepted, because the password is sent to it. A page address copied from the browser works too: the page, `?…` and `#…` are dropped and the base is stored.
 - The password is stored encrypted inside the workspace and used only by the MCP server to log in; the card never shows it again. The server logs out when the chat or session ends.
 - Agent Fleet calls only the API's read methods (`<object>.get`). Acknowledging or closing problems, maintenance, and any other change are refused before they reach Zabbix, whatever the user's rights.
 - Tools: `zabbix_problems` (open problems), `zabbix_hosts`, `zabbix_items` (latest values), `zabbix_history`, and `zabbix_get` for any other read method.
@@ -148,6 +148,7 @@ The tool's message says why:
 
 - `login as … failed`: the user or password is wrong, or the user is blocked. Disconnect that connection and add it again with the right password.
 - `version … is not supported`: the server is not Zabbix 5.0 or 5.2.
+- `answered with a redirect`: the frontend sends the API to another address (for example from a load balancer to its canonical host). Redirects are not followed, because the password would go with them; enter the address it redirects to.
 - `did not answer JSON-RPC`: the URL is not the Zabbix frontend's. Enter the address you open Zabbix at in a browser, including its path (often `/zabbix`).
 - A timeout or a connection error: the workspace cannot reach the server; see the reachability note under [Zabbix](#zabbix).
 

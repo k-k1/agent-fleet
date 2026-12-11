@@ -31,28 +31,24 @@ func runZabbixMCP(connID string) {
 		os.Exit(1)
 	}
 	z := zabbixmcp.New(c.URL, c.User, c.Password, zabbixAbout(c))
-	logout := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		z.Logout(ctx)
+	// A client may stop the server with a signal rather than by closing stdin. The signal ends
+	// ctx, which cancels the Zabbix request in flight, so the logout below is not stuck behind
+	// it and gets its own full timeout.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	defer stop()
+	// Without a handler a write to a closed stdout kills the process with SIGPIPE before the
+	// logout; with one the write fails and Serve returns.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+	served := make(chan struct{})
+	go func() { z.Serve(ctx, os.Stdin, os.Stdout); close(served) }()
+	select {
+	case <-served:
+	case <-ctx.Done():
 	}
-	// A client that stops the server with a signal rather than by closing stdin still gets the
-	// session closed. Logout waits for a call in flight (it takes the client's lock), so the
-	// wait is bounded here rather than by that call's timeout.
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
-	go func() {
-		<-sig
-		done := make(chan struct{})
-		go func() { logout(); close(done) }()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-		}
-		os.Exit(0)
-	}()
-	z.Serve(os.Stdin, os.Stdout)
-	logout()
+	lctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	z.Logout(lctx)
+	os.Exit(0)
 }
 
 // zabbixAbout names the connection for the model: its label and the frontend's host, never

@@ -26,6 +26,10 @@ const (
 // supportedVersions is what server/discover advertises, newest first.
 var supportedVersions = []string{"2026-07-28", "2025-11-25", protocolLegacy}
 
+// initializeVersions are the versions an initialize request may negotiate: the stateless era
+// has no initialize.
+var initializeVersions = []string{"2025-11-25", protocolLegacy}
+
 type rpcReq struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id"`
@@ -84,9 +88,15 @@ func validateMeta(req rpcReq) (resp []byte, stop bool) {
 		return fail(errUnsupportedVersion, "unsupported protocol version: "+ver,
 			map[string]any{"supported": supportedVersions, "requested": ver})
 	}
-	for _, k := range []string{metaClientInfo, metaClientCaps} {
-		if _, ok := p.Meta[k]; !ok {
-			return fail(errInvalidParams, "missing required _meta field: "+k, nil)
+	// clientCapabilities must be an object; clientInfo is optional and, when sent, an object
+	// too. Refusing a request for a missing clientInfo would hide every tool from a client
+	// that leaves it out.
+	if caps := bytes.TrimSpace(p.Meta[metaClientCaps]); len(caps) == 0 || caps[0] != '{' {
+		return fail(errInvalidParams, "_meta field "+metaClientCaps+" must be an object", nil)
+	}
+	if info, ok := p.Meta[metaClientInfo]; ok {
+		if b := bytes.TrimSpace(info); len(b) == 0 || b[0] != '{' {
+			return fail(errInvalidParams, "_meta field "+metaClientInfo+" must be an object", nil)
 		}
 	}
 	return nil, false

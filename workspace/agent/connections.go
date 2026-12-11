@@ -36,6 +36,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/zabbixmcp"
 )
 
 // Connections hold the per-user provider credentials the Workspace consumes:
@@ -689,13 +690,18 @@ type zabbixConnReq struct {
 // password goes to it. ok=false means the error response is written.
 func zabbixConnOf(w http.ResponseWriter, req zabbixConnReq) (secrets.ZabbixConn, bool) {
 	raw := strings.TrimSpace(req.URL)
-	u := strings.TrimRight(raw, "/")
+	var u string
 	if raw != "" {
-		p, err := url.Parse(u)
-		if err != nil || p.Scheme != "https" || p.Hostname() == "" || p.User != nil {
+		// Stored as the frontend's base: a page URL pasted from the browser keeps neither
+		// its page (the API path is built on it) nor its query and fragment (which may hold
+		// a token and are shown back in GET /connections).
+		norm, err := zabbixmcp.ZabbixFrontendURL(raw)
+		p, perr := url.Parse(norm)
+		if err != nil || perr != nil || p.Scheme != "https" || p.Hostname() == "" || p.User != nil {
 			httpx.WriteErr(w, http.StatusBadRequest, errCodeConnZabbixHTTPS, "the Zabbix URL must start with https:// and name a host")
 			return secrets.ZabbixConn{}, false
 		}
+		u = norm
 	}
 	// The password is kept as typed: a password may begin or end with a space.
 	return secrets.ZabbixConn{URL: u, User: strings.TrimSpace(req.User), Password: req.Password}, true
