@@ -44,6 +44,8 @@ type MCPCatalogClaimBudget struct {
 // MCPCatalogVersionUse is a tenant definition pinned to a catalog version, with its tenant's slug.
 type MCPCatalogVersionUse struct {
 	TenantID, TenantSlug, ServerID, Name, Label string
+	// Count is how many definitions of the tenant pin the version, those not listed included.
+	Count int
 }
 
 // MCPCatalogClaimed is one of a membership's claims, with its row as it stands.
@@ -65,6 +67,11 @@ type MCPCatalogCheck struct {
 	// nothing read before a member's claim is dated after it. At is when the check ended
 	// (attempt_at). NextAt is the next read.
 	StartedAt, At, NextAt int64
+	// ResetGone drops the version's gone-version deliveries (mcp_catalog_gone_notice) in the
+	// transaction that records the check: the version is offered again, so a later deletion is a
+	// new one. Both commit or neither does, or a deletion recorded as still current could be told
+	// twice, or one that follows a recorded recovery not at all.
+	ResetGone bool
 }
 
 // MCPCatalogStatusStore keeps the daily status check's rows and the claims on them. A row is
@@ -131,9 +138,9 @@ type MCPCatalogStatusStore interface {
 	// definition is an administrator's own write, its evidence, so no claim is made. made counts
 	// the rows admitted; full says the pool left versions out.
 	TrackTenantMCPCatalogVersions(ctx context.Context, registry string, now int64, maxRows int) (made int, full bool, err error)
-	// MCPCatalogVersionUses lists the tenant definitions pinned to key, of active tenants, by
-	// tenant slug then definition name.
-	MCPCatalogVersionUses(ctx context.Context, key MCPCatalogStatusKey) ([]MCPCatalogVersionUse, error)
+	// MCPCatalogVersionUses lists the definitions pinned to key of tenantIDs that are active, at
+	// most perTenant of each, by tenant slug then definition name.
+	MCPCatalogVersionUses(ctx context.Context, key MCPCatalogStatusKey, tenantIDs []string, perTenant int) ([]MCPCatalogVersionUse, error)
 	// TellMCPCatalogVersionGone tells tenantID's administrators that key is gone, each at most once
 	// for as long as the tenant pins it: in one transaction, it records a delivery
 	// (mcp_catalog_gone_notice) for every membership that is, in that same statement, an active
@@ -144,9 +151,6 @@ type MCPCatalogStatusStore interface {
 	// MCPCatalogVersionUntoldTenants lists, by slug and at most limit, the active tenants pinning key
 	// that have an active tenant_admin not told it is gone: the ones a telling still has work for.
 	MCPCatalogVersionUntoldTenants(ctx context.Context, key MCPCatalogStatusKey, limit int) ([]string, error)
-	// ForgetMCPCatalogVersionGone drops key's deliveries: the Registry offers the version again, so a
-	// later deletion is a new one.
-	ForgetMCPCatalogVersionGone(ctx context.Context, key MCPCatalogStatusKey) error
 	// RecordMCPCatalogAdd records that actor (in tenant) added key through the Control Plane, at
 	// at: the evidence a claim is made on.
 	RecordMCPCatalogAdd(ctx context.Context, tenantID, actorID string, key MCPCatalogStatusKey, at int64) error
@@ -471,6 +475,12 @@ func (s *SQL) RecordMCPCatalogCheck(ctx context.Context, key MCPCatalogStatusKey
 		` WHERE registry=? AND name=? AND version=?`, args...); err != nil {
 		return err
 	}
+	if c.ResetGone {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM mcp_catalog_gone_notice WHERE registry=? AND name=? AND version=?`,
+			key.Registry, key.Name, key.Version); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
@@ -587,11 +597,22 @@ func (s *SQL) TrackTenantMCPCatalogVersions(ctx context.Context, registry string
 	return made, full, tx.Commit()
 }
 
-func (s *SQL) MCPCatalogVersionUses(ctx context.Context, key MCPCatalogStatusKey) ([]MCPCatalogVersionUse, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT m.tenant_id, t.slug, m.id, m.name, m.label FROM mcp_server m
-		JOIN tenant t ON t.id = m.tenant_id
+func (s *SQL) MCPCatalogVersionUses(ctx context.Context, key MCPCatalogStatusKey, tenantIDs []string, perTenant int) ([]MCPCatalogVersionUse, error) {
+	if len(tenantIDs) == 0 {
+		return nil, nil
+	}
+	args := []any{key.Registry, key.Name, key.Version}
+	for _, id := range tenantIDs {
+		args = append(args, id)
+	}
+	args = append(args, perTenant)
+	rows, err := s.db.QueryContext(ctx, `SELECT tenant_id, slug, id, name, label, n FROM (
+		SELECT m.tenant_id, t.slug, m.id, m.name, m.label,
+			ROW_NUMBER() OVER (PARTITION BY m.tenant_id ORDER BY m.name, m.id) AS r, COUNT(*) OVER (PARTITION BY m.tenant_id) AS n
+		FROM mcp_server m JOIN tenant t ON t.id = m.tenant_id
 		WHERE m.catalog_registry=? AND m.catalog_name=? AND m.catalog_version=? AND t.status='active'
-		ORDER BY t.slug, m.name, m.id`, key.Registry, key.Name, key.Version)
+		  AND m.tenant_id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(tenantIDs)), ",")+`)) u
+		WHERE r <= ? ORDER BY slug, name, id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -599,7 +620,7 @@ func (s *SQL) MCPCatalogVersionUses(ctx context.Context, key MCPCatalogStatusKey
 	var out []MCPCatalogVersionUse
 	for rows.Next() {
 		var u MCPCatalogVersionUse
-		if err := rows.Scan(&u.TenantID, &u.TenantSlug, &u.ServerID, &u.Name, &u.Label); err != nil {
+		if err := rows.Scan(&u.TenantID, &u.TenantSlug, &u.ServerID, &u.Name, &u.Label, &u.Count); err != nil {
 			return nil, err
 		}
 		out = append(out, u)
@@ -616,38 +637,20 @@ func (s *SQL) TellMCPCatalogVersionGone(ctx context.Context, key MCPCatalogStatu
 	defer tx.Rollback()
 	// Who is eligible must hold until the notices commit: a demotion, an offboarding, a disabled
 	// tenant or the pin's removal is then either before the telling, and nobody is told, or after.
-	// On SQLite the INSERT below is the transaction's first statement, so it reads under the write
-	// lock, which every such change also needs. On Postgres it would read a snapshot and lock
-	// nothing, so the tenant, the pins and the admins' memberships are locked FOR SHARE first, in
-	// that order: an UPDATE or DELETE of any of them waits for this commit, and one that committed
-	// while this waited is read back (READ COMMITTED re-checks a locked row's conditions).
+	var ids []string
 	if s.dialect == "postgres" {
-		if err := lockGoneRecipients(ctx, tx, key, tenantID); err != nil {
-			return 0, err
-		}
-	}
-	rows, err := tx.QueryContext(ctx, `INSERT INTO mcp_catalog_gone_notice (registry, name, version, tenant_id, membership_id, told_at)
+		ids, err = lockGoneRecipients(ctx, tx, key, tenantID, at)
+	} else {
+		// The INSERT is the transaction's first statement: it reads under the write lock, which
+		// every such change also needs.
+		ids, err = queryIDs(ctx, tx, `INSERT INTO mcp_catalog_gone_notice (registry, name, version, tenant_id, membership_id, told_at)
 		SELECT ?, ?, ?, m.tenant_id, m.id, ? FROM membership m JOIN tenant t ON t.id = m.tenant_id
 		WHERE m.tenant_id=? AND m.role='tenant_admin' AND m.status='active' AND t.status='active'
 		  AND EXISTS (SELECT 1 FROM mcp_server p WHERE p.tenant_id=m.tenant_id AND p.catalog_registry=? AND p.catalog_name=? AND p.catalog_version=?)
 		ON CONFLICT (registry, name, version, tenant_id, membership_id) DO NOTHING
 		RETURNING membership_id`, key.Registry, key.Name, key.Version, at, tenantID, key.Registry, key.Name, key.Version)
+	}
 	if err != nil {
-		return 0, err
-	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Close(); err != nil {
-		return 0, err
-	}
-	if err := rows.Err(); err != nil {
 		return 0, err
 	}
 	var told []Notification
@@ -673,31 +676,38 @@ func (s *SQL) TellMCPCatalogVersionGone(ctx context.Context, key MCPCatalogStatu
 	return len(ids), nil
 }
 
-// lockGoneRecipients takes TellMCPCatalogVersionGone's row locks on Postgres.
-func lockGoneRecipients(ctx context.Context, tx *sqlTx, key MCPCatalogStatusKey, tenantID string) error {
-	for _, q := range []struct {
-		sql  string
-		args []any
-	}{
-		{`SELECT id FROM tenant WHERE id=? AND status='active' FOR SHARE`, []any{tenantID}},
-		{`SELECT id FROM mcp_server WHERE tenant_id=? AND catalog_registry=? AND catalog_name=? AND catalog_version=? ORDER BY id FOR SHARE`,
-			[]any{tenantID, key.Registry, key.Name, key.Version}},
-		{`SELECT id FROM membership WHERE tenant_id=? AND role='tenant_admin' AND status='active' ORDER BY id FOR SHARE`, []any{tenantID}},
-	} {
-		rows, err := tx.QueryContext(ctx, q.sql, q.args...)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
+// lockGoneRecipients records TellMCPCatalogVersionGone's deliveries on Postgres, where a statement
+// reads a snapshot and locks nothing it only reads. The tenant, the exact pins and the admins'
+// memberships are locked FOR SHARE, in that order: an UPDATE or DELETE of any of them waits for
+// this commit, and one that committed while a lock waited is read back (READ COMMITTED re-checks
+// a locked row's conditions). Only the memberships that lock returned are recorded: a later
+// statement's snapshot could see an admin made meanwhile, whose row this does not hold.
+func lockGoneRecipients(ctx context.Context, tx *sqlTx, key MCPCatalogStatusKey, tenantID string, at int64) ([]string, error) {
+	tenant, err := queryIDs(ctx, tx, `SELECT id FROM tenant WHERE id=? AND status='active' FOR SHARE`, tenantID)
+	if err != nil || len(tenant) == 0 {
+		return nil, err
 	}
-	return nil
+	pins, err := queryIDs(ctx, tx, `SELECT id FROM mcp_server WHERE tenant_id=? AND catalog_registry=? AND catalog_name=?
+		AND catalog_version=? ORDER BY id FOR SHARE`, tenantID, key.Registry, key.Name, key.Version)
+	if err != nil || len(pins) == 0 {
+		return nil, err
+	}
+	admins, err := queryIDs(ctx, tx, `SELECT id FROM membership WHERE tenant_id=? AND role='tenant_admin' AND status='active'
+		ORDER BY id FOR SHARE`, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	var told []string
+	for _, id := range admins {
+		got, err := queryIDs(ctx, tx, `INSERT INTO mcp_catalog_gone_notice (registry, name, version, tenant_id, membership_id, told_at)
+			VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (registry, name, version, tenant_id, membership_id) DO NOTHING
+			RETURNING membership_id`, key.Registry, key.Name, key.Version, tenantID, id, at)
+		if err != nil {
+			return nil, err
+		}
+		told = append(told, got...)
+	}
+	return told, nil
 }
 
 func (s *SQL) MCPCatalogVersionUntoldTenants(ctx context.Context, key MCPCatalogStatusKey, limit int) ([]string, error) {
@@ -720,12 +730,6 @@ func (s *SQL) MCPCatalogVersionUntoldTenants(ctx context.Context, key MCPCatalog
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()
-}
-
-func (s *SQL) ForgetMCPCatalogVersionGone(ctx context.Context, key MCPCatalogStatusKey) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM mcp_catalog_gone_notice WHERE registry=? AND name=? AND version=?`,
-		key.Registry, key.Name, key.Version)
-	return err
 }
 
 func (s *SQL) RecordMCPCatalogAdd(ctx context.Context, tenantID, actorID string, key MCPCatalogStatusKey, at int64) error {

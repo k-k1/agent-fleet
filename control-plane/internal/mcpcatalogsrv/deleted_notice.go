@@ -30,12 +30,14 @@ const (
 	noticeDeletedMessage = 300
 )
 
-// noticeTenants bounds the tenants one check tells: those left over are told at the retry, which
-// starts past the ones told (MCPCatalogVersionUntoldTenants lists only tenants with work left).
+// noticeTenants bounds the tenants one check tells. Those left over are told by the next check,
+// scheduled after noticeAgain rather than a day later; it starts past the tenants told, since
+// MCPCatalogVersionUntoldTenants lists only tenants with someone left to tell.
 var noticeTenants = 200
 
-// errMoreToTell fails a check that left tenants untold, so the retry comes in minutes, not a day.
-var errMoreToTell = errors.New("tenants left to tell")
+// noticeAgain is when a check that left tenants untold is made again. Leaving some is progress,
+// not a failure: it spends none of the row's retries.
+const noticeAgain = 15 * time.Minute
 
 // noticeBudget bounds one row's notices, apart from the write that records the check: a slow
 // store must not leave the check unrecorded and due again at once.
@@ -55,27 +57,22 @@ type deletedServer struct {
 }
 
 // noticeDeleted tells the administrators of each tenant pinning key that ver says it is gone,
-// those not told yet. An error means some may not have been told; the next check tries again.
-func (c *Checker) noticeDeleted(ctx context.Context, key store.MCPCatalogStatusKey, ver store.MCPCatalogVersionRead) error {
+// those not told yet, at most noticeTenants tenants; more reports tenants left over. An error
+// means some may not have been told; the check fails and its retry tries again.
+func (c *Checker) noticeDeleted(ctx context.Context, key store.MCPCatalogStatusKey, ver store.MCPCatalogVersionRead) (more bool, err error) {
 	untold, err := c.st.MCPCatalogVersionUntoldTenants(ctx, key, noticeTenants+1)
 	if err != nil || len(untold) == 0 {
-		return err
+		return false, err
 	}
-	more := len(untold) > noticeTenants
-	pending := map[string]bool{}
-	for _, tid := range untold[:min(len(untold), noticeTenants)] {
-		pending[tid] = true
-	}
-	uses, err := c.st.MCPCatalogVersionUses(ctx, key)
+	more = len(untold) > noticeTenants
+	untold = untold[:min(len(untold), noticeTenants)]
+	uses, err := c.st.MCPCatalogVersionUses(ctx, key, untold, noticeDeletedServers)
 	if err != nil {
-		return err
+		return more, err
 	}
 	byTenant := map[string][]store.MCPCatalogVersionUse{}
 	var tenants []string
 	for _, u := range uses {
-		if !pending[u.TenantID] {
-			continue
-		}
 		if _, ok := byTenant[u.TenantID]; !ok {
 			tenants = append(tenants, u.TenantID)
 		}
@@ -91,18 +88,18 @@ func (c *Checker) noticeDeleted(ctx context.Context, key store.MCPCatalogStatusK
 	var errs []error
 	for _, tid := range tenants {
 		if err := ctx.Err(); err != nil {
-			return errors.Join(append(errs, err)...)
+			return more, errors.Join(append(errs, err)...)
 		}
 		us := byTenant[tid]
-		servers := make([]deletedServer, 0, min(len(us), noticeDeletedServers))
-		for _, u := range us[:min(len(us), noticeDeletedServers)] {
+		servers := make([]deletedServer, 0, len(us))
+		for _, u := range us {
 			servers = append(servers, deletedServer{ID: u.ServerID, Name: u.Name, Label: u.Label})
 		}
 		payload, err := json.Marshal(map[string]any{
 			"tenantSlug": us[0].TenantSlug, "registry": key.Registry, "name": key.Name, "version": key.Version,
-			"status": ver.Status, "statusMessage": string(msg), "servers": servers, "serverCount": len(us)})
+			"status": ver.Status, "statusMessage": string(msg), "servers": servers, "serverCount": us[0].Count})
 		if err != nil {
-			return err
+			return more, err
 		}
 		// The delivery record decides who is told; the event id only has to be new for each telling,
 		// so a deletion told again after the version came back is not taken for the first one.
@@ -115,8 +112,5 @@ func (c *Checker) noticeDeleted(ctx context.Context, key store.MCPCatalogStatusK
 			errs = append(errs, err)
 		}
 	}
-	if more {
-		errs = append(errs, errMoreToTell)
-	}
-	return errors.Join(errs...)
+	return more, errors.Join(errs...)
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -188,22 +189,23 @@ type failingTells struct {
 	block bool
 	// before runs between the recipients' lookup and the tell.
 	before func()
-	// forgetFail refuses that many resets of a deletion.
-	forgetFail int
+	// recordFail refuses that many records of 1.0.0 offered again.
+	recordFail int
 	// tells counts the tells of 1.0.0 attempted.
 	tells int
 }
 
-func (s *failingTells) ForgetMCPCatalogVersionGone(ctx context.Context, key store.MCPCatalogStatusKey) error {
-	if s.forgetFail > 0 && key.Version == "1.0.0" {
-		s.forgetFail--
+func (s *failingTells) RecordMCPCatalogCheck(ctx context.Context, key store.MCPCatalogStatusKey, c store.MCPCatalogCheck) error {
+	// Rows are checked concurrently: only 1.0.0's check touches the counters.
+	if key.Version == "1.0.0" && c.ResetGone && s.recordFail > 0 {
+		s.recordFail--
 		return errors.New("store unavailable")
 	}
-	return s.statusStore.ForgetMCPCatalogVersionGone(ctx, key)
+	return s.statusStore.RecordMCPCatalogCheck(ctx, key, c)
 }
 
-func (s *failingTells) MCPCatalogVersionUses(ctx context.Context, key store.MCPCatalogStatusKey) ([]store.MCPCatalogVersionUse, error) {
-	uses, err := s.statusStore.MCPCatalogVersionUses(ctx, key)
+func (s *failingTells) MCPCatalogVersionUses(ctx context.Context, key store.MCPCatalogStatusKey, tenantIDs []string, perTenant int) ([]store.MCPCatalogVersionUse, error) {
+	uses, err := s.statusStore.MCPCatalogVersionUses(ctx, key, tenantIDs, perTenant)
 	if s.before != nil && key.Version == "1.0.0" {
 		s.before()
 	}
@@ -351,39 +353,41 @@ func TestDeletedVersionNoticeIgnoresMembersDefinitions(t *testing.T) {
 	}
 }
 
-// A check that reads the version back but cannot reset its deliveries is a failed check: the row
-// keeps its gone status and is read again at the retry, so the deletion that follows the reset is
-// told.
-func TestDeletedVersionNoticeAfterAFailedReset(t *testing.T) {
+// A recovery is recorded together with the reset of its deliveries. Its record failing leaves the
+// deletion current, and a gone read that follows tells no one again. Once recorded, a deletion
+// that follows is told.
+func TestDeletedVersionNoticeRecoveryIsRecordedWithItsReset(t *testing.T) {
 	sv := latestOnly("1.0.0", mcpcatalog.StatusDeleted, official(), notionURL)
 	cat := fresh(sv)
 	f := newDeletedFixture(t, cat)
 	f.rg.check()
-	failing := &failingTells{statusStore: f.rg.cp.st, forgetFail: 1}
-	f.rg.chk.st = failing
-	sv.Server.Status = mcpcatalog.StatusActive
-	*cat = *fresh(sv)
-	f.rg.clock = f.rg.clock.Add(statusCheckEvery)
-	f.rg.check()
-	if r, _ := f.rg.row(notionName, "1.0.0"); r.Status != "deleted" || r.Failures != 1 || r.NextAt != f.rg.clock.Add(statusRetry[0]).UnixMilli() {
-		t.Fatalf("after the failed reset: %+v", r)
+	set := func(st mcpcatalog.RegistryStatus, after time.Duration) {
+		sv.Server.Status = st
+		*cat = *fresh(sv)
+		f.rg.clock = f.rg.clock.Add(after)
+		f.rg.check()
 	}
-	f.rg.clock = f.rg.clock.Add(statusRetry[0])
-	f.rg.check()
-	if r, _ := f.rg.row(notionName, "1.0.0"); r.Status != "active" || r.Failures != 0 {
-		t.Fatalf("after the reset: %+v", r)
+	f.rg.chk.st = &failingTells{statusStore: f.rg.cp.st, recordFail: 1}
+	set(mcpcatalog.StatusActive, statusCheckEvery)
+	if r, _ := f.rg.row(notionName, "1.0.0"); r.Status != "deleted" {
+		t.Fatalf("after the failed record: %+v", r)
 	}
-	sv.Server.Status = mcpcatalog.StatusDeleted
-	*cat = *fresh(sv)
-	f.rg.clock = f.rg.clock.Add(statusCheckEvery)
-	f.rg.check()
+	set(mcpcatalog.StatusDeleted, statusCheckEvery)
+	if n := len(f.notices(t, "m-admin1")); n != 1 {
+		t.Fatalf("told %d times while the deletion stayed recorded", n)
+	}
+	set(mcpcatalog.StatusActive, statusCheckEvery)
+	if r, _ := f.rg.row(notionName, "1.0.0"); r.Status != "active" {
+		t.Fatalf("after the recorded recovery: %+v", r)
+	}
+	set(mcpcatalog.StatusDeleted, statusCheckEvery)
 	if n := len(f.notices(t, "m-admin1")); n != 2 {
-		t.Fatalf("told %d times, want the second deletion told too", n)
+		t.Fatalf("told %d times, want the deletion after the recovery told too", n)
 	}
 }
 
-// A check tells a bounded number of tenants and fails if some are left; the retry starts past
-// the tenants told.
+// A check tells a bounded number of tenants. Tenants left over bring the next check forward
+// without failing it, and it starts past the tenants told.
 func TestDeletedVersionNoticeIsBoundedAndAdvances(t *testing.T) {
 	sv := latestOnly("1.0.0", mcpcatalog.StatusDeleted, official(), notionURL)
 	f := newDeletedFixture(t, fresh(sv))
@@ -393,15 +397,39 @@ func TestDeletedVersionNoticeIsBoundedAndAdvances(t *testing.T) {
 	if a, b := len(f.notices(t, "m-admin1")), len(f.notices(t, f.beta)); a != 1 || b != 0 {
 		t.Fatalf("first check: acme %d, beta %d", a, b)
 	}
-	if r, _ := f.rg.row(notionName, "1.0.0"); r.Failures != 1 || r.NextAt != f.rg.clock.Add(statusRetry[0]).UnixMilli() {
+	if r, _ := f.rg.row(notionName, "1.0.0"); r.Status != "deleted" || r.Failures != 0 || r.NextAt != f.rg.clock.Add(noticeAgain).UnixMilli() {
 		t.Fatalf("a check that left tenants untold: %+v", r)
 	}
-	f.rg.clock = f.rg.clock.Add(statusRetry[0])
+	f.rg.clock = f.rg.clock.Add(noticeAgain)
 	f.rg.check()
 	if a, b := len(f.notices(t, "m-admin1")), len(f.notices(t, f.beta)); a != 1 || b != 1 {
 		t.Fatalf("the retry: acme %d, beta %d", a, b)
 	}
 	if r, _ := f.rg.row(notionName, "1.0.0"); r.Status != "deleted" || r.Failures != 0 {
 		t.Fatalf("the retry's row: %+v", r)
+	}
+}
+
+// A notice names at most noticeDeletedServers definitions and counts them all.
+func TestDeletedVersionNoticeCountsEveryDefinition(t *testing.T) {
+	sv := latestOnly("1.0.0", mcpcatalog.StatusDeleted, official(), notionURL)
+	f := newDeletedFixture(t, fresh(sv))
+	for i := 0; i < noticeDeletedServers; i++ {
+		f.def(f.betaID, fmt.Sprintf("beta-more-%02d", i), "")
+	}
+	f.rg.check()
+	ns := f.notices(t, f.beta)
+	if len(ns) != 1 {
+		t.Fatalf("beta told %d times", len(ns))
+	}
+	var p struct {
+		Servers     []deletedServer `json:"servers"`
+		ServerCount int             `json:"serverCount"`
+	}
+	if err := json.Unmarshal([]byte(ns[0].Payload), &p); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Servers) != noticeDeletedServers || p.ServerCount != noticeDeletedServers+1 {
+		t.Fatalf("%d servers named, %d counted", len(p.Servers), p.ServerCount)
 	}
 }

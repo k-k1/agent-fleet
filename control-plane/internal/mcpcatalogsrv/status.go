@@ -267,32 +267,31 @@ func (c *Checker) checkRow(ctx context.Context, row store.MCPCatalogStatus) {
 		snap, rec.Version, rec.StartedAt, err = c.read(rctx, row.Name, row.Version)
 	}
 	// Every read that finds the version gone tells the administrators not told yet (a pin made
-	// since the last check included); one that finds it offered ends the deletion. Each has its
-	// own bound, apart from the record's: the outcome is recorded whatever they did. A notice that
-	// failed fails the check, so the row is read again at the retry rather than the next day.
-	if rec.Version != nil {
+	// since the last check included), under its own bound, apart from the record's: the outcome
+	// is recorded whatever it did. A notice that failed fails the check, so the row is read again
+	// at the retry rather than the next day; tenants left over by the bound bring the next check
+	// forward without failing it. A read that finds the version offered ends the deletion, in
+	// the record's own transaction (ResetGone).
+	more := false
+	if rec.Version != nil && versionGone(rec.Version.Status) {
 		nctx, ncancel := context.WithTimeout(context.WithoutCancel(ctx), noticeBudget)
-		if versionGone(rec.Version.Status) {
-			if nerr := c.noticeDeleted(nctx, row.MCPCatalogStatusKey, *rec.Version); nerr != nil {
-				log.Printf("mcp catalog status: %s@%s: the deleted-version notice: %v", row.Name, row.Version, nerr)
-				rec.Version, snap = nil, nil
-				if err == nil {
-					err = nerr
-				}
-			}
-		} else if ferr := c.st.ForgetMCPCatalogVersionGone(nctx, row.MCPCatalogStatusKey); ferr != nil {
-			// The version is offered again only once its deliveries are gone: recorded without them,
-			// a deletion that follows would find everyone told already and tell no one.
-			log.Printf("mcp catalog status: %s@%s: forget the deletion: %v", row.Name, row.Version, ferr)
+		var nerr error
+		more, nerr = c.noticeDeleted(nctx, row.MCPCatalogStatusKey, *rec.Version)
+		ncancel()
+		if nerr != nil {
+			log.Printf("mcp catalog status: %s@%s: the deleted-version notice: %v", row.Name, row.Version, nerr)
 			rec.Version, snap = nil, nil
 			if err == nil {
-				err = ferr
+				err = nerr
 			}
 		}
-		ncancel()
 	}
+	rec.ResetGone = rec.Version != nil && !versionGone(rec.Version.Status)
 	at := c.now()
 	next := at.Add(statusCheckEvery)
+	if more {
+		next = at.Add(noticeAgain)
+	}
 	if err != nil {
 		log.Printf("mcp catalog status: %s@%s: %v", row.Name, row.Version, err)
 		if n := row.Failures; n < len(statusRetry) {

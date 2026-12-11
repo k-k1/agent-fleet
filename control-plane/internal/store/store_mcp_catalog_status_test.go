@@ -937,8 +937,10 @@ func checkMCPCatalogVersionUses(t *testing.T, st *SQL) {
 		}
 		return tn.ID
 	}
-	def("uses-b", "z", "", k)
-	def("uses-a", "y", "Y", k)
+	b := def("uses-b", "z", "", k)
+	def("uses-b", "z2", "", k)
+	def("uses-b", "z3", "", k)
+	a := def("uses-a", "y", "Y", k)
 	def("uses-a", "x", "", k)
 	def("uses-a", "other", "", catalogKey("other"))
 	def("uses-a", "near-version", "", MCPCatalogStatusKey{Registry: k.Registry, Name: k.Name, Version: "2"})
@@ -947,16 +949,27 @@ func checkMCPCatalogVersionUses(t *testing.T, st *SQL) {
 	if _, err := st.db.ExecContext(ctx, `UPDATE tenant SET status='disabled' WHERE id=?`, gone); err != nil {
 		t.Fatal(err)
 	}
-	got, err := st.MCPCatalogVersionUses(ctx, k)
-	if err != nil {
-		t.Fatal(err)
+	uses := func(tenants []string, per int) string {
+		t.Helper()
+		got, err := st.MCPCatalogVersionUses(ctx, k, tenants, per)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, u := range got {
+			ids = append(ids, fmt.Sprintf("%s/%s/%s/%d", u.TenantSlug, u.ServerID, u.Label, u.Count))
+		}
+		return strings.Join(ids, ",")
 	}
-	var ids []string
-	for _, u := range got {
-		ids = append(ids, u.TenantSlug+"/"+u.ServerID+"/"+u.Label)
+	if got := uses([]string{a, b, gone}, 2); got != "uses-a/x//2,uses-a/y/Y/2,uses-b/z//3,uses-b/z2//3" {
+		t.Fatalf("uses %v", got)
 	}
-	if strings.Join(ids, ",") != "uses-a/x/,uses-a/y/Y,uses-b/z/" {
-		t.Fatalf("uses %v", ids)
+	// Only the tenants asked for.
+	if got := uses([]string{b}, 1); got != "uses-b/z//3" {
+		t.Fatalf("uses of one tenant %v", got)
+	}
+	if got := uses(nil, 5); got != "" {
+		t.Fatalf("uses of no tenant %v", got)
 	}
 }
 
@@ -1057,11 +1070,16 @@ func checkMCPCatalogVersionGoneDelivery(t *testing.T, st *SQL) {
 	if _, err := st.PruneMCPCatalogStatus(ctx, 1<<60); err != nil {
 		t.Fatal(err)
 	}
+	if err := st.RecordMCPCatalogCheck(ctx, k, MCPCatalogCheck{Version: &MCPCatalogVersionRead{Status: "deleted"},
+		At: 1, NextAt: 2}); err != nil {
+		t.Fatal(err)
+	}
 	if to := tell(4); len(to) != 0 {
-		t.Fatalf("told again after the sweep and the prune: %v", to)
+		t.Fatalf("told again after the sweep, the prune or a record without the reset: %v", to)
 	}
 	// The version came back: a later deletion is told again.
-	if err := st.ForgetMCPCatalogVersionGone(ctx, k); err != nil {
+	if err := st.RecordMCPCatalogCheck(ctx, k, MCPCatalogCheck{Version: &MCPCatalogVersionRead{Status: "active"},
+		At: 1, NextAt: 2, ResetGone: true}); err != nil {
 		t.Fatal(err)
 	}
 	if to := tell(5); len(to) != 1 {
@@ -1093,6 +1111,7 @@ func TestMCPCatalogVersionGoneIsSerializedPostgres(t *testing.T) {
 		{"demotion", `UPDATE membership SET role='member' WHERE id=$1`},
 		{"offboarding", `DELETE FROM membership WHERE id=$1`},
 		{"pin removal", `DELETE FROM mcp_server WHERE tenant_id=(SELECT tenant_id FROM membership WHERE id=$1)`},
+		{"tenant disabled", `UPDATE tenant SET status='disabled' WHERE id=(SELECT tenant_id FROM membership WHERE id=$1)`},
 	} {
 		t.Run(change.name, func(t *testing.T) {
 			st := openCatalogStatusPostgres(t)
@@ -1170,5 +1189,87 @@ func TestMCPCatalogVersionGoneIsSerializedPostgres(t *testing.T) {
 				t.Fatalf("told %d, %d notices, after the %s committed", r.n, notices, change.name)
 			}
 		})
+	}
+}
+
+// On Postgres an admin made while the telling waits on its locks is not told: the telling records
+// only the memberships it locked, not those a later statement's snapshot sees.
+func TestMCPCatalogVersionGoneSnapshotGapPostgres(t *testing.T) {
+	st := openCatalogStatusPostgres(t)
+	ctx := context.Background()
+	tn, err := st.CreateTenant(ctx, "gap", "Gap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	join := func(key, role string) string {
+		t.Helper()
+		id, err := st.UpsertIdentity(ctx, key+"@example.com", key, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := st.EnsureMembership(ctx, id.ID, tn.ID, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.ID
+	}
+	admin, later := join("gap-admin", "tenant_admin"), join("gap-later", "member")
+	k := catalogKey("gap")
+	if err := st.CreateMCPServer(ctx, MCPServerRow{ID: "g", TenantID: tn.ID, Name: "g", Transport: "http", URL: "https://g.example/mcp",
+		CreatedAt: "2026-12-01T00:00:00Z", UpdatedAt: "2026-12-01T00:00:00Z", Catalog: MCPServerCatalog{Registry: k.Registry,
+			Name: k.Name, Version: k.Version, URL: "https://g.example/mcp", NoOAuth: true}}); err != nil {
+		t.Fatal(err)
+	}
+	raw := st.DB()
+	// Hold the existing admin's row, so the telling's membership lock waits on it.
+	hold, err := raw.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Rollback()
+	if _, err := hold.ExecContext(ctx, `UPDATE membership SET role=role WHERE id=$1`, admin); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		to  []string
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		var to []string
+		_, err := st.TellMCPCatalogVersionGone(ctx, k, tn.ID, time.Now().UnixMilli(), func(id string) Notification {
+			to = append(to, id)
+			return Notification{EventID: "gap", Kind: "k", CreatedAt: NowTS()}
+		})
+		done <- result{to, err}
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for blocked := false; !blocked && time.Now().Before(deadline); {
+		if err := raw.QueryRowContext(ctx, `SELECT count(*) > 0 FROM pg_stat_activity
+			WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%FROM membership%FOR SHARE%'`).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// Made an admin while the lock waits, committed before it is released.
+	if _, err := raw.ExecContext(ctx, `UPDATE membership SET role='tenant_admin' WHERE id=$1`, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := hold.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	r := <-done
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	if len(r.to) != 1 || r.to[0] != admin {
+		t.Fatalf("told %v, want only the admin whose row was locked (%s)", r.to, admin)
+	}
+	// The one made meanwhile is told by the next telling.
+	n, err := st.TellMCPCatalogVersionGone(ctx, k, tn.ID, time.Now().UnixMilli(), func(string) Notification {
+		return Notification{EventID: "gap-2", Kind: "k", CreatedAt: NowTS()}
+	})
+	if err != nil || n != 1 {
+		t.Fatalf("the next telling: %d %v", n, err)
 	}
 }
