@@ -1049,25 +1049,38 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 		return fail(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while this sign-in was open; sign in again")
 	}
 	releaseStoreGate := gate.RUnlock
-	if p.pinned {
-		// Under the server's lock, which a retirement takes too: it sees this record or runs first.
-		recordPinStore(g.SignInID, staleAt)
-	}
 	if next := successorOf(&g); next != "" {
 		// The AS answered with a refresh token a renewal had already rotated while this exchange
 		// was out: that one is spent, the newest successor is the live one.
 		g.RefreshToken = next
 	}
+	var replaced []string // the sign-ins this write takes out of the store
 	err := updateGrantSecrets(func(s *secrets.Data) error {
 		kept := s.MCPOAuth[:0]
+		replaced = replaced[:0]
 		for _, o := range s.MCPOAuth {
-			if !replacedBy(&o, g, ids) {
+			if replacedBy(&o, g, ids) {
+				replaced = append(replaced, o.SignInID)
+			} else {
 				kept = append(kept, o)
 			}
 		}
 		s.MCPOAuth = append(kept, g)
 		return nil
 	})
+	if err == nil {
+		if afterGrantStored != nil {
+			afterGrantStored()
+		}
+		forgetPinStores(replaced)
+		if p.pinned {
+			// Still under the server's lock, which a retirement takes too: it sees this record or
+			// runs first. Still under the gate too: a poll that sweeps this grant takes the gate's
+			// write side, so it forgets the record after it is made, never before (a record made
+			// after the sweep would name a grant no later write removes, and stay).
+			recordPinStore(g.SignInID, staleAt)
+		}
+	}
 	releaseStoreGate()
 	if err == nil {
 		// An abandoned attempt on another registration path (a CIMD sign-in that never came back,

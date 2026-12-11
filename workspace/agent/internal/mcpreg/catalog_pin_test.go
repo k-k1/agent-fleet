@@ -2,11 +2,14 @@ package mcpreg
 
 import (
 	"context"
+	"crypto/hmac"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1065,38 +1068,309 @@ func TestCatalogPinHiddenWhileTheCheckIsOutSendsNoCode(t *testing.T) {
 // hidden answer still goes.
 func TestCatalogPinLateHiddenRetirementLeavesALaterSignIn(t *testing.T) {
 	f, cp, d := pinEnv(t, 1)
-	older := currentGrant(d.ID)
-	recordPinStore(older.SignInID, pinStaleCount(d.ID, 1)) // confirmed before the hidden answer
+	older := *currentGrant(d.ID) // confirmed before the hidden answer
 	cp.set(func(c *pinCP) { c.live[d.ID] = livePinAnswer{} })
 	ended, err := catalogPinCheck(context.Background(), d, false)
 	if !errors.Is(err, ErrCatalogPinMoved) || ended == nil {
 		t.Fatalf("%v", err)
 	}
 	cp.set(func(c *pinCP) { delete(c.live, d.ID) }) // back at the same generation
-	if err := secrets.Update(func(s *secrets.Data) error {
-		for i := range s.MCPOAuth {
-			if s.MCPOAuth[i].SignInID == older.SignInID {
-				s.MCPOAuth[i].Resource = d.URL + "/older" // kept apart from the new one below
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	signInVia(t, f, d.ID)
+	signInVia(t, f, d.ID)                           // replaces the older grant in the store
 	later := currentGrant(d.ID)
 	if later == nil || later.SignInID == older.SignInID {
 		t.Fatalf("no new sign-in: %+v", later)
 	}
-	ended()
-	s, _ := secrets.Load()
-	var left []string
-	for _, g := range s.MCPOAuth {
-		if g.ServerID == d.ID {
-			left = append(left, g.SignInID)
-		}
+	// Put the older grant back next to the new one, as a store that kept both would hold them.
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.MCPOAuth = append(s.MCPOAuth, older)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
-	if len(left) != 1 || left[0] != later.SignInID {
+	ids := func() []string {
+		s, _ := secrets.Load()
+		var out []string
+		for _, g := range s.MCPOAuth {
+			if g.ServerID == d.ID {
+				out = append(out, g.SignInID)
+			}
+		}
+		return out
+	}
+	if n := len(ids()); n != 2 {
+		t.Fatalf("%d grants before the retirement, want both", n)
+	}
+	ended()
+	if left := ids(); len(left) != 1 || left[0] != later.SignInID {
 		t.Fatalf("grants left %v, want only the later sign-in %s", left, later.SignInID)
 	}
+}
+
+// The record of each sign-in's confirmation is only as large as the store: a sign-in's entry goes
+// once its grant is no longer stored.
+func TestCatalogPinStoreRecordIsPruned(t *testing.T) {
+	f, _, d := pinEnv(t, 1)
+	for i := 0; i < 5; i++ {
+		signInVia(t, f, d.ID)
+	}
+	staleMu.Lock()
+	n := len(pinStoredAt)
+	_, ok := pinStoredAt[currentGrant(d.ID).SignInID]
+	staleMu.Unlock()
+	if n != 1 || !ok {
+		t.Fatalf("%d records after six sign-ins of one grant (current recorded: %v)", n, ok)
+	}
+}
+
+// The answers the Control Plane's route writes (its test checks it writes exactly these) verify
+// here, each only for its own id, nonce and token.
+func TestCatalogPinVerifiesTheControlPlanesAnswers(t *testing.T) {
+	raw, err := os.ReadFile("testdata/catalog-pin-answers.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fx struct {
+		Token string `json:"token"`
+		Nonce string `json:"nonce"`
+		Cases []struct {
+			ID     string        `json:"id"`
+			Answer livePinAnswer `json:"answer"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &fx); err != nil || len(fx.Cases) == 0 {
+		t.Fatalf("%v %d", err, len(fx.Cases))
+	}
+	verifies := func(token, nonce, id string, a livePinAnswer) bool {
+		sig, err := base64.RawURLEncoding.DecodeString(a.Sig)
+		return err == nil && hmac.Equal(sig, catalogPinSig(token, catalogPinSigned(nonce, id, a)))
+	}
+	seen := map[string]bool{}
+	for _, c := range fx.Cases {
+		seen[c.ID] = true
+		if !verifies(fx.Token, fx.Nonce, c.ID, c.Answer) {
+			t.Errorf("%s: the Control Plane's answer does not verify", c.ID)
+		}
+		if verifies(fx.Token+"x", fx.Nonce, c.ID, c.Answer) || verifies(fx.Token, "B"+fx.Nonce[1:], c.ID, c.Answer) ||
+			verifies(fx.Token, fx.Nonce, c.ID+"x", c.Answer) {
+			t.Errorf("%s: it verifies for another token, nonce or id", c.ID)
+		}
+	}
+	for _, id := range []string{"pinned", "unpinned", "no-oauth"} {
+		if !seen[id] {
+			t.Errorf("the fixture has no %q case", id)
+		}
+	}
+	// The no-OAuth answer is read as one: a pin the cache holds with OAuth is moved by it.
+	for _, c := range fx.Cases {
+		if c.ID == "no-oauth" && (!c.Answer.Pinned || !c.Answer.NoOAuth || c.Answer.Issuer != "") {
+			t.Errorf("the no-OAuth answer decodes as %+v", c.Answer)
+		}
+	}
+}
+
+// The issuer move end to end on this side: the Control Plane confirms another issuer, or adopts a
+// version at another issuer and URL, or without OAuth, and this workspace has not polled. A sign-in
+// open in the browser is refused at its exchange and a held grant at its renewal, nothing is sent
+// to either authorization server, and the grant is retired here. A workspace that does neither
+// presents its held token until its next poll (the window), and that poll retires the grant without
+// a revocation; a grant of the old pin never serves again.
+func TestCatalogPinIssuerMoveEndToEnd(t *testing.T) {
+	moves := map[string]func(d ServerDef) (ServerDef, livePinAnswer){
+		"an issuer confirmation": func(d ServerDef) (ServerDef, livePinAnswer) {
+			n, r := d, *d.CatalogRef
+			r.Issuer, r.PinGen = "https://as.b.example", 2
+			n.CatalogRef = &r
+			return n, livePinAnswer{Pinned: true, Gen: 2, URL: n.URL, Issuer: r.Issuer}
+		},
+		"an adoption at another issuer and URL": func(d ServerDef) (ServerDef, livePinAnswer) {
+			n, r := d, *d.CatalogRef
+			n.URL = d.URL + "/v2"
+			r.URL, r.Issuer, r.Version, r.PinGen = n.URL, "https://as.b.example", "2", 2
+			n.CatalogRef = &r
+			return n, livePinAnswer{Pinned: true, Gen: 2, URL: n.URL, Issuer: r.Issuer}
+		},
+		"an adoption without OAuth": func(d ServerDef) (ServerDef, livePinAnswer) {
+			n, r := d, *d.CatalogRef
+			r.Issuer, r.NoOAuth, r.Version, r.PinGen = "", true, "2", 2
+			n.CatalogRef, n.Auth = &r, ""
+			return n, livePinAnswer{Pinned: true, Gen: 2, URL: n.URL, NoOAuth: true}
+		},
+	}
+	for name, move := range moves {
+		t.Run(name+": a stale workspace's exchange", func(t *testing.T) {
+			f, cp, d := pinEnv(t, 1)
+			req := startReq(nil)
+			mustStart(t, d.ID, req)
+			_, live := move(d)
+			cp.set(func(c *pinCP) { c.live[d.ID] = live })
+			sent, asks := tokenRequests(f), cp.askCount()
+			_, err := CompleteOAuth(context.Background(), d.ID, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")})
+			wantCode(t, err, OAuthErrCatalogPinMoved)
+			if cp.askCount() != asks+1 || tokenRequests(f) != sent || revokeCount(f) != 0 || grantsOf(t, d.ID) != 0 {
+				t.Fatalf("asks %d, token requests %d, revocations %d, grants %d",
+					cp.askCount()-asks, tokenRequests(f)-sent, revokeCount(f), grantsOf(t, d.ID))
+			}
+		})
+		t.Run(name+": a stale workspace's refresh", func(t *testing.T) {
+			f, cp, d := pinEnv(t, 1)
+			_, live := move(d)
+			cp.set(func(c *pinCP) { c.live[d.ID] = live })
+			expire(t, d.ID)
+			if grantsOf(t, d.ID) != 1 {
+				t.Fatal("no grant to renew")
+			}
+			sent, asks := tokenRequests(f), cp.askCount()
+			if _, err := AccessToken(context.Background(), d.ID); !errors.Is(err, ErrCatalogPinMoved) {
+				t.Fatalf("the renewal: %v", err)
+			}
+			if cp.askCount() != asks+1 || tokenRequests(f) != sent || revokeCount(f) != 0 || grantsOf(t, d.ID) != 0 {
+				t.Fatalf("asks %d, token requests %d, revocations %d, grants %d",
+					cp.askCount()-asks, tokenRequests(f)-sent, revokeCount(f), grantsOf(t, d.ID))
+			}
+		})
+		t.Run(name+": the poll", func(t *testing.T) {
+			f, cp, d := pinEnv(t, 1)
+			next, live := move(d)
+			cp.set(func(c *pinCP) { c.live[d.ID] = live })
+			if _, err := AccessToken(context.Background(), d.ID); err != nil {
+				t.Fatalf("the held token before the poll (the window): %v", err)
+			}
+			cp.set(func(c *pinCP) { c.defs = []ServerDef{next}; delete(c.live, d.ID) })
+			res, err := fetchTenant()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range res.EndedOAuth {
+				if err := EndTenantSignIn(context.Background(), e); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if revokeCount(f) != 0 || grantsOf(t, d.ID) != 0 {
+				t.Fatalf("revocations %d, grants %d", revokeCount(f), grantsOf(t, d.ID))
+			}
+			if _, err := AccessToken(context.Background(), d.ID); err == nil {
+				t.Fatal("a token after the poll")
+			}
+			addGrant(t, secrets.MCPOAuthGrant{ServerID: d.ID, Registration: OAuthRegDCR, ClientID: "c", TokenAuth: "none",
+				AccessToken: "at-old-pin", RefreshToken: "rt-old-pin", ExpiresAt: time.Now().Unix() + 3600, ConnectedAt: 1, CatalogPinGen: 1})
+			if g := currentGrant(d.ID); g != nil {
+				t.Fatalf("a grant of the old pin serves: %+v", g)
+			}
+		})
+	}
+}
+
+// Each field of the live pin is compared on its own: an answer that differs from the cache in only
+// one of them is a moved pin, even at the same generation.
+func TestCatalogPinComparesEveryField(t *testing.T) {
+	for name, edit := range map[string]func(a *livePinAnswer){
+		"no OAuth":   func(a *livePinAnswer) { a.NoOAuth = true },
+		"the issuer": func(a *livePinAnswer) { a.Issuer = "https://as.b.example" },
+		"the URL":    func(a *livePinAnswer) { a.URL += "/v2" },
+		"unpinned":   func(a *livePinAnswer) { a.Pinned = false },
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, cp, d := pinEnv(t, 1)
+			a := livePinFor(d, d.CatalogRef.Issuer, 1)
+			edit(&a)
+			cp.set(func(c *pinCP) { c.live[d.ID] = a })
+			if _, err := catalogPinCheck(context.Background(), d, false); !errors.Is(err, ErrCatalogPinMoved) {
+				t.Fatalf("%v", err)
+			}
+		})
+	}
+}
+
+// A sign-in's write forgets only the records of the grants it replaced. Another definition's
+// sign-in that recorded after this write read the store (under its own lock) keeps its record,
+// so a late retirement still sees it confirmed.
+func TestCatalogPinStoreRecordOfAnotherDefinitionSurvives(t *testing.T) {
+	f, _, d := pinEnv(t, 1)
+	// Definition B's sign-in stores and records between this write's read and its end; its grant
+	// is not in what this write sees.
+	recordPinStore("sign-in-of-b", 7)
+	before := currentGrant(d.ID).SignInID
+	signInVia(t, f, d.ID)
+	staleMu.Lock()
+	b, okB := pinStoredAt["sign-in-of-b"]
+	_, okOld := pinStoredAt[before]
+	staleMu.Unlock()
+	if !okB || b != 7 {
+		t.Fatal("definition B's record went with this write")
+	}
+	if okOld {
+		t.Fatal("the replaced sign-in's record is left")
+	}
+}
+
+// A poll that ends a just-stored grant cannot sweep it between the store write and its record:
+// the record is made under the gate the poll's write side waits for, so the sweep forgets it and
+// no record of a removed grant is left behind. The gate's hold is asserted directly, not inferred
+// from a poll failing to finish in some interval.
+func TestCatalogPinPollSweepAfterTheRecord(t *testing.T) {
+	f, cp, d := pinEnv(t, 1)
+	req := startReq(nil)
+	mustStart(t, d.ID, req)
+	next, _ := func() (ServerDef, livePinAnswer) {
+		n, r := d, *d.CatalogRef
+		r.Issuer, r.PinGen = "https://as.b.example", 2
+		n.CatalogRef = &r
+		return n, livePinAnswer{}
+	}()
+	var stored string
+	polled := make(chan error, 1)
+	afterGrantStored = func() {
+		afterGrantStored = nil
+		stored = currentGrantIgnoringPin(t, d.ID)
+		// Nothing else in this fixture reads or writes the gate: a free write side means the
+		// sign-in let go of it before its record.
+		if g := catalogGate(d.ID); g.TryLock() {
+			g.Unlock()
+			t.Error("the gate is free between the grant's write and its record")
+		}
+		cp.set(func(c *pinCP) { c.defs = []ServerDef{next} })
+		go func() {
+			res, err := fetchTenant()
+			if err == nil {
+				for _, e := range res.EndedOAuth {
+					if err = EndTenantSignIn(context.Background(), e); err != nil {
+						break
+					}
+				}
+			}
+			polled <- err
+		}()
+	}
+	t.Cleanup(func() { afterGrantStored = nil })
+	if _, err := CompleteOAuth(context.Background(), d.ID, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-polled; err != nil {
+		t.Fatal(err)
+	}
+	if grantsOf(t, d.ID) != 0 {
+		t.Fatal("the poll left the grant")
+	}
+	staleMu.Lock()
+	_, left := pinStoredAt[stored]
+	staleMu.Unlock()
+	if stored == "" || left {
+		t.Fatalf("a record of the swept sign-in %q is left", stored)
+	}
+}
+
+// currentGrantIgnoringPin is the SignInID of id's last stored grant, read from the store itself.
+func currentGrantIgnoringPin(t *testing.T, id string) string {
+	t.Helper()
+	s, err := secrets.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := ""
+	for _, g := range s.MCPOAuth {
+		if g.ServerID == id {
+			last = g.SignInID
+		}
+	}
+	return last
 }

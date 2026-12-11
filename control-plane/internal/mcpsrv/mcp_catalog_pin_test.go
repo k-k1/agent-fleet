@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -189,5 +191,60 @@ func TestCatalogPinHidesARowDistributeLeavesOut(t *testing.T) {
 	a.Distribute(dw, httptest.NewRequest(http.MethodGet, "/internal/mcp-servers", nil), store.MembershipView{TenantID: "tenant-a"})
 	if strings.Contains(dw.Body.String(), `"broken"`) {
 		t.Fatalf("Distribute serves the row: %s", dw.Body)
+	}
+}
+
+// agentPinAnswersPath is the answers the Agent's tests verify (catalog_pin.go there): what this
+// route writes must be those bytes' values exactly, signature included.
+const agentPinAnswersPath = "../../../workspace/agent/internal/mcpreg/testdata/catalog-pin-answers.json"
+
+func TestCatalogPinAnswersMatchTheAgentsFixture(t *testing.T) {
+	raw, err := os.ReadFile(agentPinAnswersPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fx struct {
+		Token string `json:"token"`
+		Nonce string `json:"nonce"`
+		Cases []struct {
+			ID     string         `json:"id"`
+			Answer map[string]any `json:"answer"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &fx); err != nil || len(fx.Cases) == 0 {
+		t.Fatalf("%v %d", err, len(fx.Cases))
+	}
+	if fx.Token != pinToken {
+		t.Fatalf("the fixture's token %q is not this test's %q", fx.Token, pinToken)
+	}
+	a, _ := newMCPServerAPITest(t, true)
+	pinRow(t, a, "pinned", true, true)
+	pinRow(t, a, "unpinned", false, true)
+	// A pin whose version signs in without OAuth.
+	noOAuth := store.MCPServerRow{ID: "no-oauth", TenantID: "tenant-a", Name: "no-oauth", Transport: "http",
+		URL: "https://no-oauth.example/mcp", Enabled: true, CreatedAt: store.NowTS(), UpdatedAt: store.NowTS(),
+		Catalog: store.MCPServerCatalog{Registry: "https://registry.example", Name: "io.example/no-oauth", Version: "1.0.0",
+			URL: "https://no-oauth.example/mcp", NoOAuth: true}}
+	if err := a.store.CreateMCPServer(context.Background(), noOAuth); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, c := range fx.Cases {
+		seen[c.ID] = true
+		w := pinCall(a, "m-fx", "tenant-a", c.ID, pinBody(fx.Nonce))
+		// Compared as JSON objects, key by key: a decoder matches field names without regard to
+		// case, so a struct comparison would not see a renamed key.
+		var got map[string]any
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+			t.Fatalf("%s: %d %s", c.ID, w.Code, w.Body)
+		}
+		if !reflect.DeepEqual(got, c.Answer) {
+			t.Errorf("%s: the route answers %v, the Agent's fixture %v", c.ID, got, c.Answer)
+		}
+	}
+	for _, id := range []string{"pinned", "unpinned", "no-oauth"} {
+		if !seen[id] {
+			t.Errorf("the fixture has no %q case", id)
+		}
 	}
 }

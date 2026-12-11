@@ -1,0 +1,34 @@
+{
+  "_comment": "The catalog pin answer as the Control Plane signs it (control-plane/internal/mcpsrv mcp_catalog_pin.go) and the Agent verifies it (workspace/agent/internal/mcpreg catalog_pin.go). Both modules' tests read this file; the signatures were computed independently of either.",
+  "token": "m-pin.tag",
+  "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "cases": [
+    {
+      "id": "pinned",
+      "answer": {
+        "pinned": true,
+        "gen": 1,
+        "url": "https://pinned.example/mcp",
+        "issuer": "https://as.example/realm",
+        "sig": "qBDg7BNmeipR3gqbCIAWXK6-WLM_kcnawtjwy3uQhC4"
+      }
+    },
+    {
+      "id": "unpinned",
+      "answer": {
+        "pinned": false,
+        "sig": "LAPYgQ_T3ih-4i8m-PzXFjrLPWd3Cqs-dwcKfrz8ZUQ"
+      }
+    },
+    {
+      "id": "no-oauth",
+      "answer": {
+        "pinned": true,
+        "gen": 1,
+        "url": "https://no-oauth.example/mcp",
+        "noOAuth": true,
+        "sig": "ytAh3NuzkX9RREnyI_KR8jUigHtGNxtRSqUtJZEUJxQ"
+      }
+    }
+  ]
+}

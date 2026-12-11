@@ -823,7 +823,9 @@ func registerMCPServerRoutes(mux *http.ServeMux, cfg config) {
 	// secret added here (ADR 0119 decision 9).
 	mux.HandleFunc("POST /internal/mcp-servers/{id}/oauth/token", m.WithMCPToken(m.OAuthToken))
 	mux.HandleFunc("POST /internal/mcp-servers/{id}/oauth/revoke", m.WithMCPToken(m.OAuthRevoke))
-	// The live pin of a catalog-pinned definition, asked before each use of its grant (ADR 0150
+	// The live pin of a catalog-pinned definition, asked before each operation that sends a
+	// secret to its issuer: the code exchange, the refresh, and the revocation on a member's
+	// Disconnect. Presenting a held access token to the MCP server is not one of them (ADR 0150
 	// decision 5, #6081 part 4d).
 	mux.HandleFunc("POST /internal/mcp-servers/{id}/catalog-pin", m.WithMCPToken(m.CatalogPin))
 	// The MCP catalog (ADR 0150): the member's search and the tenant's catalog policy. The

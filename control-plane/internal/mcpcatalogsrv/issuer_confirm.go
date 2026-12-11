@@ -24,19 +24,7 @@ const (
 	// codeAdoptClient: the definition's registered client is at another issuer (internal/mcpsrv
 	// answers the same code for an adoption).
 	codeAdoptClient = "mcp_catalog_adopt_client"
-	// codeIssuerConfirmClosed: moving a pin to another issuer (issuerMoveOpen) is not open yet.
-	codeIssuerConfirmClosed = "mcp_catalog_issuer_confirm_closed"
 )
-
-// issuerMoveOpen gates every write that moves a pinned tenant definition to another authorization
-// server: this confirmation, and an adoption whose test selects another issuer (or none) than the
-// pin. Closed by default and opened only in code. Moving the Control Plane's pin is not yet a
-// cutover across workspaces: each Agent keeps its cached pin, and the grants made under it, until
-// its next successful poll, and a member-registered client never passes the Control Plane's
-// bridge. Opening it before that boundary is closed would let the old and new issuers serve the
-// definition at once. A setting would make the guarantee depend on the order deployments, part 5's
-// pending writer and the Console arrive in; a constant does not. Tests open it (openIssuerMove).
-var issuerMoveOpen = false
 
 // issuerConfirmRequest is POST /api/admin/tenants/{slug}/mcp-servers/{id}/catalog-issuer.
 type issuerConfirmRequest struct {
@@ -75,16 +63,12 @@ type issuerConfirmWire struct {
 //  7. one store write that checks the role once more under a lock a demotion waits for, moves the
 //     pin, ends the pending change and writes the audit row, at the revision read in 1.
 //
-// This moves the Control Plane's pin only, so the route refuses before step 1 while
-// issuerMoveOpen is false.
+// This moves the Control Plane's pin and its generation. Each workspace's Agent follows at its
+// next successful poll; until then its live check refuses every exchange and renewal under the
+// old pin (workspace/agent internal/mcpreg/catalog_pin.go, which also states what that leaves).
 func (a api) confirmIssuer(w http.ResponseWriter, r *http.Request) {
 	ident, t, ok := a.cp.TenantAdminFor(w, r, r.PathValue("slug"))
 	if !ok {
-		return
-	}
-	if !issuerMoveOpen {
-		writeAPIErr(w, &APIError{http.StatusServiceUnavailable, codeIssuerConfirmClosed,
-			"confirming a new authorization server is not available yet: it waits for the issuer cutover across workspaces"})
 		return
 	}
 	if a.cat == nil {

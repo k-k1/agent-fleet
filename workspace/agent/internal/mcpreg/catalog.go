@@ -596,7 +596,8 @@ func ConfirmCatalogIssuer(ctx context.Context, serverID, issuer string) (ServerD
 // normalised form, still ends it; a write that failed changes nothing and ends nothing.
 //
 // Lock order: the server's sign-in lock, then the grant locks, then a gate; a gate is held with
-// nothing taken under it but the store. A reader that goes on to take the sign-in lock or a grant
+// nothing taken under it but the store and staleMu (catalog_pin.go), a leaf that takes nothing
+// itself: a sign-in makes its pin record under the gate, so a poll's sweep cannot run first. A reader that goes on to take the sign-in lock or a grant
 // lock releases it first (StartOAuth before putPendingCurrent, CompleteOAuth before storing the
 // grant, where it takes the gate again after both).
 var (
