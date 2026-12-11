@@ -129,16 +129,15 @@ func (f *wakeFirer) fire(ctx context.Context, sch store.Schedule, slot time.Time
 		return "", "", fmt.Errorf("resolve membership: %s", aerr.message)
 	}
 
+	return f.fireResolved(ctx, res, sch, slot, wakeOnly)
+}
+
+func (f *wakeFirer) fireResolved(ctx context.Context, res *resolved, sch store.Schedule, slot time.Time, wakeOnly bool) (string, string, error) {
 	// 2. wake policy vs live state.
 	state := res.rt.State(ctx)
 	shouldWake, soft := wakeDecision(state, sch.WakePolicy)
 	if soft != "" {
 		return soft, "", nil
-	}
-	if wakeOnly && !shouldWake {
-		// Already running (or starting): the engine fires the watch itself, so there is nothing
-		// to start and no reason to hold the workspace awake.
-		return statusWakeRunning, "", nil
 	}
 	// 3. keep-alive: hold a tier-2 pseudo-connection so the reaper cannot stop this
 	//    workspace while the session runs; release after the settle window (★1). The
@@ -159,6 +158,10 @@ func (f *wakeFirer) fire(ctx context.Context, sch store.Schedule, slot time.Time
 		return "", "", presenceErr
 	}
 	f.scheduleRelease(releasePresence)
+	if wakeOnly && !shouldWake {
+		// The Agent fires the timer itself; keep it alive until it has had time to do so.
+		return statusWakeRunning, "", nil
+	}
 
 	var wakeErr error
 	if shouldWake {
