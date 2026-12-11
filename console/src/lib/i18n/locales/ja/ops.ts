@@ -10,7 +10,7 @@ export const ops = {
   "ops.ws_required_hint": "API キーはコンテナ内の Agent が暗号化保存するため、ワークスペースの起動が必要です。",
   "ops.start_ws": "ワークスペースを起動",
   "ops.intro":
-    "インシデント対応・監視運用・クラウド構築の連携です。接続すると「SRE アシスタント」がこれらを読み取り専用で参照して壁打ちに使います（AWS は対話セッションからも使えます）。接続の変更は次のチャット送信・次のセッション起動から反映されます（ワークスペースの再起動は不要です）。",
+    "インシデント対応・監視運用・クラウド構築の連携です。接続すると「SRE アシスタント」がこれらを読み取り専用で参照して壁打ちに使います（AWS と Zabbix は対話セッションからも使えます）。接続の変更は次のチャット送信・次のセッション起動から反映されます（ワークスペースの再起動は不要です）。",
   "ops.cat_incident": "インシデント管理",
   "ops.cat_monitoring": "監視 / メトリクス",
   "ops.cat_cloud": "クラウド（構築・運用）",
@@ -23,6 +23,11 @@ export const ops = {
   "ops.grafana_connected_fallback": "接続設定済み",
   "ops.grafana_url_placeholder": "Grafana URL（https://grafana.example.com）",
   "ops.grafana_token_placeholder": "サービスアカウントトークン",
+  "ops.zabbix_url_placeholder": "Zabbix の URL（https://zabbix.example.com/zabbix）",
+  "ops.zabbix_user_placeholder": "Zabbix ユーザー",
+  "ops.zabbix_password_placeholder": "パスワード",
+  "ops.zabbix_hint":
+    "Zabbix 5.0 / 5.2 に対応しています。読み取り専用の専用ユーザー（ユーザータイプ「Zabbix ユーザー」、見たいホストグループに読み取り権限だけ）を作って入力してください。URL はブラウザで開く Zabbix の画面の URL で、https:// だけを受け付けます。パスワードはワークスペース内に暗号化保存され、MCP サーバーがログインに使うだけです。障害の確認・クローズや設定の変更はできません（取得系の API しか呼びません）。",
   "ops.grafana_hint":
     "Viewer 権限のサービスアカウントトークンを推奨します。トークンはワークスペース内に暗号化保存され、MCP サーバーの起動時にだけ渡されます（書き込み・管理ツールは無効にして起動されます）。Amazon Managed Grafana の場合は URL に workspace endpoint（g-xxxx.grafana-workspace.リージョン.amazonaws.com）を指定してください（トークンは最長 30 日で失効するため、失効したら貼り直します）。",
   "ops.cw_profile_select": "プロファイルを選択",

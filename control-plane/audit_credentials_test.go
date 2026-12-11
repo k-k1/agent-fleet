@@ -80,6 +80,8 @@ func TestCredentialWriteTargets(t *testing.T) {
 		{"POST", "/api/connections/grafana/entries", "/api/connections/grafana/entries", "connection.grafana.add", ""},
 		{"PUT", "/api/connections/cloudwatch/entries/{id}", "/api/connections/cloudwatch/entries/0a1b2c3d", "connection.cloudwatch.save", "0a1b2c3d"},
 		{"DELETE", "/api/connections/aws/entries/{id}", "/api/connections/aws/entries/default", "connection.aws.delete", "default"},
+		{"PUT", "/api/connections/zabbix", "/api/connections/zabbix", "connection.zabbix.save", ""},
+		{"PUT", "/api/connections/zabbix/entries/{id}", "/api/connections/zabbix/entries/0a1b2c3d", "connection.zabbix.save", "0a1b2c3d"},
 		{"DELETE", "/api/connections/grafana/entries/{id}", "/api/connections/grafana/entries/Tok_" + secret, "connection.grafana.delete", ""},
 		{"DELETE", "/api/connections/slack", "/api/connections/slack", "connection.slack.delete", ""},
 		{"PUT", "/api/connections/opencode", "/api/connections/opencode", "connection.opencode.save", ""},

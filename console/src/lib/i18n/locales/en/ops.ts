@@ -12,7 +12,7 @@ export const ops: Record<keyof typeof jaOps, string> = {
   "ops.ws_required_hint": "The API keys are stored encrypted by the agent inside the container, so the workspace has to be running.",
   "ops.start_ws": "Start workspace",
   "ops.intro":
-    "Connections for incident response, monitoring and building on the cloud. Once connected, the “SRE assistant” reads them read-only to help you think out loud (AWS is available from interactive sessions too). Connection changes take effect from the next chat message and the next session launch (no workspace restart needed).",
+    "Connections for incident response, monitoring and building on the cloud. Once connected, the “SRE assistant” reads them read-only to help you think out loud (AWS and Zabbix are available from interactive sessions too). Connection changes take effect from the next chat message and the next session launch (no workspace restart needed).",
   "ops.cat_incident": "Incident management",
   "ops.cat_monitoring": "Monitoring / metrics",
   "ops.cat_cloud": "Cloud (build / operate)",
@@ -25,6 +25,11 @@ export const ops: Record<keyof typeof jaOps, string> = {
   "ops.grafana_connected_fallback": "Connection set",
   "ops.grafana_url_placeholder": "Grafana URL (https://grafana.example.com)",
   "ops.grafana_token_placeholder": "Service-account token",
+  "ops.zabbix_url_placeholder": "Zabbix URL (https://zabbix.example.com/zabbix)",
+  "ops.zabbix_user_placeholder": "Zabbix user",
+  "ops.zabbix_password_placeholder": "Password",
+  "ops.zabbix_hint":
+    "Works with Zabbix 5.0 and 5.2. Create a dedicated read-only user (user type “Zabbix User”, read permission on the host groups you need) and enter it here. The URL is the one you open the Zabbix frontend at, and only https:// is accepted. The password is stored encrypted inside the workspace and used only by the MCP server to log in. Nothing can be acknowledged, closed or changed: only the API's read methods are called.",
   "ops.grafana_hint":
     "A Viewer-role service-account token is recommended. The token is stored encrypted inside the workspace and passed only when the MCP server starts (write/admin tools start disabled). For Amazon Managed Grafana, set the URL to the workspace endpoint (g-xxxx.grafana-workspace.<region>.amazonaws.com). Tokens expire after at most 30 days, so re-paste when they do.",
   "ops.cw_profile_select": "Select a profile…",

@@ -36,6 +36,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/zabbixmcp"
 )
 
 // Connections hold the per-user provider credentials the Workspace consumes:
@@ -73,6 +74,7 @@ func handleConnectionsGet(w http.ResponseWriter, r *http.Request) {
 		"grafana":    grafanaStatus(s),
 		"cloudwatch": cloudwatchStatus(s),
 		"aws":        awsMCPStatus(s),
+		"zabbix":     zabbixStatus(s),
 		"discord":    discordStatus(s),
 		"slack":      slackStatus(s),
 		"svn":        svnx.ConnStatus(s), // saved SVN servers (urlPrefix + username; docs/log/41)
@@ -660,6 +662,93 @@ func handleDeleteGrafanaConn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"disconnected": "grafana"})
+}
+
+// --- Zabbix (#6132) ----------------------------------------------------------------------
+
+// zabbixStatus is grafanaStatus for Zabbix: the frontend URL and the Zabbix user of each
+// connection, never the password.
+func zabbixStatus(s *secrets.Data) map[string]any {
+	conns := []map[string]any{}
+	for _, c := range s.ZabbixConns() {
+		conns = append(conns, opsConnEntry(c.OpsConnMeta, map[string]any{"url": c.URL, "user": c.User}))
+	}
+	if s.Zabbix == nil || s.Zabbix.URL == "" || s.Zabbix.User == "" || s.Zabbix.Password == "" {
+		return map[string]any{"connected": false, "connections": conns}
+	}
+	return map[string]any{"connected": true, "url": s.Zabbix.URL, "user": s.Zabbix.User, "connections": conns}
+}
+
+type zabbixConnReq struct {
+	URL      string `json:"url"`
+	User     string `json:"user"`
+	Password string `json:"password"`
+}
+
+// zabbixConnOf checks a request's fields. An empty URL is left as it is (an edit of a labelled
+// connection keeps the stored one); anything else has to be an https URL with a host, since the
+// password goes to it. ok=false means the error response is written.
+func zabbixConnOf(w http.ResponseWriter, req zabbixConnReq) (secrets.ZabbixConn, bool) {
+	raw := strings.TrimSpace(req.URL)
+	var u string
+	if raw != "" {
+		// Stored as the frontend's base: a page URL pasted from the browser keeps neither
+		// its page (the API path is built on it) nor its query and fragment (which may hold
+		// a token and are shown back in GET /connections).
+		norm, err := zabbixmcp.ZabbixFrontendURL(raw)
+		p, perr := url.Parse(norm)
+		if err != nil || perr != nil || p.Scheme != "https" || p.Hostname() == "" || p.User != nil {
+			httpx.WriteErr(w, http.StatusBadRequest, errCodeConnZabbixHTTPS, "the Zabbix URL must start with https:// and name a host")
+			return secrets.ZabbixConn{}, false
+		}
+		u = norm
+	}
+	// The password is kept as typed: a password may begin or end with a space.
+	return secrets.ZabbixConn{URL: u, User: strings.TrimSpace(req.User), Password: req.Password}, true
+}
+
+// handlePutZabbixConn stores the first Zabbix connection, as handlePutGrafanaConn does for
+// Grafana. The password is read only by `mcp-run zabbix`, which logs in with it.
+func handlePutZabbixConn(w http.ResponseWriter, r *http.Request) {
+	var req zabbixConnReq
+	if !httpx.DecodeJSON(w, r, &req) {
+		return
+	}
+	c, ok := zabbixConnOf(w, req)
+	if !ok {
+		return
+	}
+	if c.URL == "" || c.User == "" || c.Password == "" {
+		httpx.WriteErr(w, http.StatusBadRequest, errCodeConnZabbixFields, "enter the Zabbix URL, user and password")
+		return
+	}
+	var status map[string]any
+	if err := secrets.Update(func(s *secrets.Data) error {
+		if s.Zabbix != nil {
+			c.OpsConnMeta = s.Zabbix.OpsConnMeta
+			s.Zabbix = &c
+		} else if _, err := s.PutZabbixConn(c); err != nil {
+			return err
+		}
+		status = zabbixStatus(s)
+		return nil
+	}); err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, status)
+}
+
+// handleDeleteZabbixConn removes every Zabbix connection, as the card's Disconnect means.
+func handleDeleteZabbixConn(w http.ResponseWriter, r *http.Request) {
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.Zabbix, s.ZabbixMore = nil, nil
+		return nil
+	}); err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"disconnected": "zabbix"})
 }
 
 // --- llama.cpp: the member's own LAN connection (docs/log/107) ------------------------

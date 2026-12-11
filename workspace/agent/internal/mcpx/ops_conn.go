@@ -18,6 +18,7 @@ import (
 func grafanaMeta(c *secrets.GrafanaCreds) secrets.OpsConnMeta      { return c.OpsConnMeta }
 func cloudWatchMeta(c *secrets.CloudWatchConn) secrets.OpsConnMeta { return c.OpsConnMeta }
 func awsMeta(c *secrets.AWSConn) secrets.OpsConnMeta               { return c.OpsConnMeta }
+func zabbixMeta(c *secrets.ZabbixConn) secrets.OpsConnMeta         { return c.OpsConnMeta }
 
 // pickOpsConn picks the connection an `mcp-run <provider>[:<id>]` reference names (#5778):
 // the first one when id is empty, else the one with that id. first reports whether it is the

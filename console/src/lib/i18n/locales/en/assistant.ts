@@ -17,7 +17,7 @@ export const assistant: Record<keyof typeof jaAssistant, string> = {
     "The fleet's command center. I watch running sessions and, when needed, send them instructions or spin up new sessions to move work forward (including starting a task from a handoff or brainstorm). I can also review, add to, and bulk-send the memo queue. I consult other assistants for specialized calls, and I confirm before acting.",
   "assistant.sre.name": "SRE Assistant",
   "assistant.sre.desc":
-    "Your partner for incident response and monitoring ops (read-only). Connect PagerDuty, Grafana, CloudWatch, and AWS and I'll help triage the situation, hypothesize root causes, and draft external updates while looking at open incidents, metrics, and logs.",
+    "Your partner for incident response and monitoring ops (read-only). Connect PagerDuty, Grafana, CloudWatch, AWS, and Zabbix and I'll help triage the situation, hypothesize root causes, and draft external updates while looking at open incidents, metrics, and logs.",
 
   // --- assistant settings (AssistantTab) ---
   "assistant.output_language": "Reply language",

@@ -266,3 +266,34 @@ func TestOpsServerNameFitsTheLimit(t *testing.T) {
 		t.Errorf("got %q", n)
 	}
 }
+
+// Zabbix attaches to the assistant and to sessions, one server per connection, and a
+// connection without its password is not offered.
+func TestOpsZabbixConnections(t *testing.T) {
+	s := &secrets.Data{}
+	if _, err := s.PutZabbixConn(secrets.ZabbixConn{URL: "https://z.example.test", User: "ro", Password: "pw"}); err != nil {
+		t.Fatal(err)
+	}
+	defs := opsDefsOf(compose(s, tenantCache{}, nil), BuiltinZabbix)
+	if len(defs) != 1 || defs[0].ID != BuiltinZabbix || defs[0].Name != "zabbix" ||
+		!reflect.DeepEqual(defs[0].Args, []string{"mcp-run", "zabbix"}) || defs[0].Targets != (Targets{Assistant: true, Session: true}) {
+		t.Fatalf("one connection = %+v", defs)
+	}
+	s.Zabbix.Label = "prod"
+	if _, err := s.PutZabbixConn(secrets.ZabbixConn{OpsConnMeta: secrets.OpsConnMeta{Label: "stg"}, URL: "https://z2.example.test", User: "ro", Password: "pw"}); err != nil {
+		t.Fatal(err)
+	}
+	defs = opsDefsOf(compose(s, tenantCache{}, nil), BuiltinZabbix)
+	if len(defs) != 2 || defs[0].Name != "zabbix-prod" || defs[1].Name != "zabbix-stg" {
+		t.Fatalf("two connections = %+v", defs)
+	}
+	for _, d := range defs {
+		if d.Targets != (Targets{Assistant: true, Session: true}) {
+			t.Fatalf("%s targets = %+v", d.Name, d.Targets)
+		}
+	}
+	s.ZabbixMore[0].Password = ""
+	if defs = opsDefsOf(compose(s, tenantCache{}, nil), BuiltinZabbix); len(defs) != 1 || defs[0].Name != "zabbix-prod" {
+		t.Fatalf("with one lacking its password: %+v", defs)
+	}
+}

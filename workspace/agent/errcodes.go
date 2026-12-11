@@ -102,6 +102,8 @@ const (
 	errCodeConnURLScheme          = "conn_url_scheme"
 	errCodeConnAWSProfileRequired = "conn_aws_profile_required"
 	errCodeConnSSORegionMissing   = "conn_sso_region_missing"
+	errCodeConnZabbixFields       = "conn_zabbix_fields_required"
+	errCodeConnZabbixHTTPS        = "conn_zabbix_https"
 	// One of several Grafana / CloudWatch / AWS connections (connections_ops_entries.go, #5778)
 	errCodeConnOpsNotFound      = "conn_ops_not_found"
 	errCodeConnOpsLabelInvalid  = "conn_ops_label_invalid"

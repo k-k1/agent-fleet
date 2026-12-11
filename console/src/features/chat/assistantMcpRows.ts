@@ -1,6 +1,6 @@
 import type { McpServer } from "../settings/mcp/mcpWire.ts";
 
-// Grafana, CloudWatch and AWS can each hold several connections (#5778). The registry then lists
+// Grafana, CloudWatch, AWS and Zabbix can each hold several connections (#5778, #6132). The registry then lists
 // one server per connection (`grafana:<conn id>`) and none under the tool's own id, while the
 // tool's own id still means every connection of it (mcpreg.SelectIntegrations): the SRE
 // Assistant holds `grafana`, and so may a member's assistant. So for such a tool the picker adds
@@ -16,7 +16,7 @@ import type { McpServer } from "../settings/mcp/mcpWire.ts";
 // connection". A pick is called gone only when the connection list answered for its tool and
 // lacks it.
 
-const OPS_TOOL_NAMES: Record<string, string> = { grafana: "Grafana", cloudwatch: "CloudWatch", aws: "AWS" };
+const OPS_TOOL_NAMES: Record<string, string> = { grafana: "Grafana", cloudwatch: "CloudWatch", aws: "AWS", zabbix: "Zabbix" };
 
 export type McpPickRow =
   | { kind: "server"; server: McpServer; tool?: string }

@@ -30,6 +30,8 @@ Notes:
 - `svn` has no icon on purpose. The Apache Subversion mark is three diagonal stripes that
   carry nothing at 16px, where the "sv" monogram at least names the thing; compared at 1:1 in
   headless Chromium. `internal` (internal repositories) is not a brand at all.
+- `zabbix` has no icon because simple-icons has no Zabbix mark (checked against 16.40.0), so
+  the card keeps its "zb" monogram.
 - `agents/` uses each set's **product** icon, not its vendor's: `codex` rather than `openai`,
   because the agent kind says which CLI ran, not who sells the model. `providers/` is the
   other half of that distinction and holds the vendors. The one exception is

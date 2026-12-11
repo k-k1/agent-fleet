@@ -259,6 +259,17 @@ type AWSConn struct {
 	Write    bool   `json:"write,omitempty"`    // opt in to the mutating tools
 }
 
+// ZabbixConn is the user's connection to one Zabbix server (#6132). Zabbix 5.0 has no API
+// tokens (they arrived in 5.4), so the member's read-only Zabbix user and its password are
+// stored and `mcp-run zabbix` logs in with them at spawn. URL is the frontend base the member
+// opens in a browser; the API endpoint is derived from it.
+type ZabbixConn struct {
+	OpsConnMeta
+	URL      string `json:"url"`
+	User     string `json:"user"`
+	Password string `json:"password"`
+}
+
 // DiscordCreds is the user's Discord chat-bridge connection (docs/log/37 P1). Token
 // is the user's OWN bot token (private guild + bot — no central shared app,
 // docs/log/37 contract 3). Exactly one destination: ChannelID posts to a guild channel;
@@ -651,6 +662,10 @@ type Data struct {
 	GrafanaMore    []GrafanaCreds   `json:"grafanaMore,omitempty"`
 	CloudWatchMore []CloudWatchConn `json:"cloudwatchMore,omitempty"`
 	AWSMore        []AWSConn        `json:"awsMore,omitempty"`
+	// Zabbix and ZabbixMore follow the same first-plus-rest shape so the shared helpers serve
+	// them, although no release ever read a single Zabbix connection.
+	Zabbix     *ZabbixConn  `json:"zabbix,omitempty"`
+	ZabbixMore []ZabbixConn `json:"zabbixMore,omitempty"`
 }
 
 // agentSecretKey returns the 32-byte key the store is sealed with: AF_SECRET_KEY_NEXT when the
@@ -1034,7 +1049,7 @@ func (s *Data) Save() error {
 			// reads them as untouched.
 			s.mcpOAuthBase = cur.mcpOAuthBase
 		}
-		// The same for the Grafana, CloudWatch and AWS connections, one tool at a time: a caller
+		// The same for the Grafana, CloudWatch, AWS and Zabbix connections, one tool at a time: a caller
 		// that loaded, called an API and saved would otherwise put back a list another writer has
 		// since added to or removed from (#5778).
 		s.keepStoredOpsConns(cur)

@@ -12,7 +12,8 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
 
-// Grafana, CloudWatch and the Agent Toolkit for AWS can each hold several connections (#5778).
+// Grafana, CloudWatch, the Agent Toolkit for AWS and Zabbix can each hold several connections
+// (#5778, #6132).
 // The one-connection card routes (PUT / DELETE /connections/<tool>) keep editing the first one;
 // these address one connection by its id:
 //
@@ -293,6 +294,47 @@ var awsEntries = opsEntryKind[secrets.AWSConn]{
 		return nil
 	},
 	awsConns: awsAWSConns,
+}
+
+var zabbixEntries = opsEntryKind[secrets.ZabbixConn]{
+	tool:   "zabbix",
+	list:   (*secrets.Data).ZabbixConns,
+	put:    (*secrets.Data).PutZabbixConn,
+	remove: (*secrets.Data).RemoveZabbixConn,
+	meta:   func(c *secrets.ZabbixConn) *secrets.OpsConnMeta { return &c.OpsConnMeta },
+	status: zabbixStatus,
+	decode: func(w http.ResponseWriter, r *http.Request) (secrets.ZabbixConn, bool) {
+		var req struct {
+			zabbixConnReq
+			Label string `json:"label"`
+		}
+		if !httpx.DecodeJSON(w, r, &req) {
+			return secrets.ZabbixConn{}, false
+		}
+		c, ok := zabbixConnOf(w, req.zabbixConnReq)
+		c.Label = req.Label
+		return c, ok
+	},
+	// An edit may leave everything but the label out (a relabel) and keeps the stored fields.
+	// The password goes only with the URL and user it was entered for: a new URL or user without
+	// a password is refused rather than sent the stored one.
+	complete: func(c, prev *secrets.ZabbixConn) error {
+		if prev != nil {
+			if c.URL == "" {
+				c.URL = prev.URL
+			}
+			if c.User == "" {
+				c.User = prev.User
+			}
+			if c.Password == "" && c.URL == prev.URL && c.User == prev.User {
+				c.Password = prev.Password
+			}
+		}
+		if c.URL == "" || c.User == "" || c.Password == "" {
+			return opsBadRequest(errCodeConnZabbixFields, "enter the Zabbix URL, user and password")
+		}
+		return nil
+	},
 }
 
 func cloudwatchAWSConns(s *secrets.Data) []mcpx.OpsAWSConn {
