@@ -597,6 +597,8 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.catalog_issuer_changed": "This server now signs in with a different authorization server. Review it and confirm before signing in.",
   "err.catalog_issuer_changed_tenant": "This server now signs in with a different authorization server. Your administrator must review and confirm it before anyone signs in.",
   "err.catalog_issuer_stale": "The server's authorization server has changed again since you looked. Review the new one and confirm.",
+  "err.catalog_pin_unconfirmed": "Agent Fleet's server could not confirm where this server signs in now, so its sign-in is not used. Try again shortly.",
+  "err.catalog_pin_moved": "Your administrator changed where this server signs in. Refresh the tenant's servers, then sign in again.",
   "err.not_catalog_server": "This server was not added from the MCP catalog.",
   "err.catalog_ref_lost": "This server's catalog record was lost. Remove the server and add it from the catalog again.",
 };

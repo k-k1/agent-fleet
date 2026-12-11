@@ -137,6 +137,11 @@ func grantApplies(g *secrets.MCPOAuthGrant, d ServerDef) bool {
 	if r := d.CatalogRef; r != nil && (r.Lost || r.NoOAuth || !issuerEquivalent(r.Issuer, g.Issuer)) {
 		return false
 	}
+	// A tenant pin's grant serves the pin generation it was made under only, so a pin moved away
+	// and back does not bring it back (catalog_pin.go).
+	if tenantPinned(d) && g.CatalogPinGen != d.CatalogRef.PinGen {
+		return false
+	}
 	// A grant a tenant change ended serves nothing, even before it has left the store.
 	if d.Origin == OriginTenant && grantRetired(g) {
 		return false

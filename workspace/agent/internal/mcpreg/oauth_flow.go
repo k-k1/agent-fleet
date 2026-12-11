@@ -169,6 +169,10 @@ type pendingAuth struct {
 	// catalogGen the generation of its gate it was checked at (catalogGateT).
 	catalog    bool
 	catalogGen uint64
+	// pinGen is a catalog-pinned tenant definition's pin generation the sign-in was started at
+	// (pinGenOf), which the Control Plane must confirm before the code is spent; the grant
+	// records it.
+	pinGen int64
 }
 
 var (
@@ -756,8 +760,8 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 		tokenEndpoint: srv.ep.token, revocationEndpoint: revocation, resource: rep.Resource,
 		group: group, members: members, scope: scope, redirectURI: req.RedirectURI, verifier: verifier,
 		expires: oauthNow().Add(oauthStateTTL), tenantClient: copyTenantClient(d.OAuthClient), catalog: d.CatalogRef != nil,
-		catalogGen: gen,
-		ends:       endCounts(d.ID, group), guardedShared: req.GrantGroup != "" && group != "",
+		catalogGen: gen, pinGen: pinGenOf(d),
+		ends: endCounts(d.ID, group), guardedShared: req.GrantGroup != "" && group != "",
 	}); e != nil {
 		return StartResult{}, e
 	}
@@ -853,6 +857,17 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	// definition re-pointed, deleted or confirmed at another issuer while the browser was away
 	// gets no token at all. The check and the exchange run under the definition's gate, released
 	// before the sign-in lock is taken below.
+	// The code is spent only on the Control Plane's confirmation that the pin is still the one the
+	// sign-in started at; pendingStillCovers holds the cache to it from here on.
+	if d, err := Get(p.serverID); err == nil && tenantPinned(d) {
+		if pinGenOf(d) != p.pinGen {
+			return fail(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while this sign-in was open; sign in again")
+		}
+		if e := catalogPinOAuthErr(catalogPinCheck(ctx, d, true)); e != nil {
+			e.Issuer, e.Registration = p.issuer, p.registration
+			return CompleteResult{}, e
+		}
+	}
 	if p.catalog {
 		ctx = withCatalogNet(ctx)
 	}
@@ -939,6 +954,7 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 		TokenEndpoint: p.tokenEndpoint, RevocationEndpoint: p.revocationEndpoint,
 		Resource: p.resource, Scope: scope, AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken,
 		ConnectedAt: now, SignInID: newSignInID(), Group: group, TokenResources: resources,
+		CatalogPinGen: p.pinGen,
 	}
 	if tok.ExpiresIn > 0 {
 		g.ExpiresAt = now + int64(tok.ExpiresIn)

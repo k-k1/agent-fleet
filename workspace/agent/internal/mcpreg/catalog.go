@@ -350,7 +350,7 @@ func catalogIssuerCheck(d ServerDef, srvIssuer string) *OAuthError {
 func tenantCatalogRefValid(d ServerDef) bool {
 	r := d.CatalogRef
 	if r == nil || r.Lost || strings.TrimSpace(r.Registry) == "" || strings.TrimSpace(r.Name) == "" ||
-		strings.TrimSpace(r.Version) == "" || r.RemoteIndex < 0 || r.URL != d.URL {
+		strings.TrimSpace(r.Version) == "" || r.RemoteIndex < 0 || r.PinGen < 0 || r.URL != d.URL {
 		return false
 	}
 	if r.NoOAuth {
@@ -368,6 +368,10 @@ func catalogIssuerMoved(prev, next *secrets.MCPCatalogRef) bool {
 		return false
 	}
 	if prev == nil {
+		return true
+	}
+	// Another pin generation is a move even at the same issuer: the pin went elsewhere and back.
+	if prev.PinGen != next.PinGen {
 		return true
 	}
 	if prev.NoOAuth || next.NoOAuth {

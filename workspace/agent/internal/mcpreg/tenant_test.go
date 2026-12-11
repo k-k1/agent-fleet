@@ -39,6 +39,9 @@ func serveTenant(t *testing.T, body any) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		if m, ok := body.(map[string]any); ok && answerCatalogPin(w, r, m["servers"]) {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(body)
 	}))

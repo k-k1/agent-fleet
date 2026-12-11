@@ -465,7 +465,9 @@ func endingGrants(ended []EndedOAuth, next []ServerDef) (map[string][]secrets.MC
 			if _, member := grantMember(&g, e.ID); !member || g.Group != "" {
 				continue
 			}
-			if !e.IssuerMoved || !pinAllows(d, g.Issuer) {
+			// A grant of another pin generation goes even at an issuer the new pin allows: the
+			// pin moved away and back, and the grant is of the first visit (catalog_pin.go).
+			if !e.IssuerMoved || !pinAllows(d, g.Issuer) || (tenantPinned(d) && g.CatalogPinGen != d.CatalogRef.PinGen) {
 				out[e.ID] = append(out[e.ID], g)
 			}
 		}

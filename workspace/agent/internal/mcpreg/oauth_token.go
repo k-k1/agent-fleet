@@ -284,6 +284,14 @@ func refreshGrantOnce(ctx context.Context, serverID, rejected string) (token, re
 	if res, ok := usableToken(g0, d, rejected); ok && !hasPendingRefusal(g0, epoch) {
 		return g0.AccessToken, res, grantGeneration(g0), nil, false
 	}
+	// The grants a moved catalog pin ends are ended after the locks below are released (this
+	// defer runs after theirs): disconnectWhere takes the server's lock, which comes first.
+	var endPin func()
+	defer func() {
+		if endPin != nil {
+			endPin()
+		}
+	}()
 	key := grantKey(g0)
 	mu := lockFor(key)
 	mu.Lock()
@@ -352,6 +360,13 @@ func refreshGrantOnce(ctx context.Context, serverID, rejected string) (token, re
 		}
 		markSignInAgain(g, "")
 		return "", "", "", ErrSignInAgain, false
+	}
+	// The refresh token goes to the authorization server only once the Control Plane confirms the
+	// catalog pin is still the one this grant was made under (catalog_pin.go). Under the gate, so
+	// no poll moves the cached pin between the check and the renewal.
+	if ended, err := catalogPinCheck(ctx, d, false); err != nil {
+		endPin = ended
+		return "", "", "", err, false
 	}
 	// A shared grant renews for every member it still serves, so the token keeps working for all
 	// of them; a grant of its own asks for its one resource, as before.

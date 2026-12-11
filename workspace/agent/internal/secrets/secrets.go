@@ -458,6 +458,10 @@ type MCPCatalogRef struct {
 	// judged it). AddedAt is when it was added, unix seconds.
 	VerdictAt string `json:"verdictAt,omitempty"`
 	AddedAt   int64  `json:"addedAt"`
+	// PinGen is the generation of a tenant definition's pin, as the Control Plane distributed it
+	// (0 on a member's own definition and from a Control Plane that predates it). It grows each
+	// time the pin's URL or authorization server moves and never returns to an earlier value.
+	PinGen int64 `json:"pinGen,omitempty"`
 	// Lost is never stored: the registry sets it on a definition the catalog add created whose
 	// reference an older Agent dropped when it rewrote the store (mcpreg's catalog-ids record).
 	// Such a definition is neither signed in to nor handed to a session.
@@ -517,6 +521,10 @@ type MCPOAuthGrant struct {
 	// only on the sign-in it was first sent with). Empty on grants made before it existed.
 	SignInID    string `json:"signInId,omitempty"`
 	RefreshedAt int64  `json:"refreshedAt,omitempty"`
+	// CatalogPinGen is the pin generation (MCPCatalogRef.PinGen) of the catalog-pinned tenant
+	// definition the sign-in was made for. The grant serves only while the definition's pin, live
+	// at the Control Plane, still has it. Renewals keep it.
+	CatalogPinGen int64 `json:"catalogPinGen,omitempty"`
 	// SignInAgain is set when the refresh grant was refused (invalid_grant) or the access
 	// token expired with no refresh token. The tokens are dropped; nothing retries it.
 	SignInAgain bool `json:"signInAgain,omitempty"`

@@ -136,7 +136,7 @@ func pendingStillCovers(p *pendingAuth) bool {
 	}
 	// A catalog definition is signed in to at its recorded issuer only: a confirmation that moved
 	// it while the browser was away ends this sign-in.
-	if catalogIssuerCheck(d, p.issuer) != nil {
+	if catalogIssuerCheck(d, p.issuer) != nil || pinGenOf(d) != p.pinGen {
 		return false
 	}
 	return reflect.DeepEqual(d.OAuthClient, p.tenantClient)

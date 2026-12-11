@@ -327,6 +327,9 @@ func tenantAnswer(t *testing.T) (set func(defs ...ServerDef)) {
 		mu.Lock()
 		defs := append([]ServerDef(nil), cur...)
 		mu.Unlock()
+		if answerCatalogPin(w, r, defs) {
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"servers": defs})
 	}))
 	t.Cleanup(srv.Close)
@@ -590,7 +593,9 @@ func TestPinnedDefinitionSignsInAlone(t *testing.T) {
 	c := publicClient(f)
 	a := grantSetDef("t-a", f.url("/mcp"), c, "s:a")
 	a.CatalogRef = &secrets.MCPCatalogRef{Registry: "r", Name: "n", Version: "1", URL: a.URL, Issuer: f.url("")}
-	distributeSet(t, a, grantSetDef("t-b", f.url("/b/mcp"), c, "s:b"))
+	b := grantSetDef("t-b", f.url("/b/mcp"), c, "s:b")
+	distributeSet(t, a, b)
+	serveTenant(t, map[string]any{"servers": []ServerDef{a, b}}) // the live pin
 	_, q := signInVia(t, f, "t-a")
 	if got := q["resource"]; !reflect.DeepEqual(got, []string{a.URL}) {
 		t.Errorf("authorization resources = %v", got)
@@ -908,13 +913,15 @@ func TestTenantChangeBetweenTheCheckAndTheSend(t *testing.T) {
 		case <-release:
 		}
 	})
-	set(tenantCatalogDef(strings.TrimSuffix(def.URL, "/mcp"), "https://as.other.example", false))
 	polled := make(chan error, 1)
 	old := fencedSendChecked
 	fencedSendChecked = func(id string) {
 		if id != "t-cat" {
 			return
 		}
+		// The pin moves after the Control Plane confirmed it for this call, and the poll that
+		// brings the move lands between the check and the send.
+		set(tenantCatalogDef(strings.TrimSuffix(def.URL, "/mcp"), "https://as.other.example", false))
 		go func() {
 			_, err := fetchTenant()
 			polled <- err
