@@ -106,7 +106,7 @@ source_of_truth: "workspace/Dockerfile と scripts/workspace-image/ の TSV フ�
 
 | ツール | 用途 | バージョン | ライセンス |
 |---|---|---|---|
-| [Chromium](https://www.chromium.org/) | エージェントがスクリーンショットやページの確認に使うヘッドレスブラウザ | `156.0.8078.129` | [BSD-3-Clause](https://github.com/chromium/chromium/blob/156.0.8078.129/LICENSE) |
+| [Chromium](https://www.chromium.org/) | エージェントがスクリーンショットやページの確認に使うヘッドレスブラウザ | `156.0.8078.149` | [BSD-3-Clause](https://github.com/chromium/chromium/blob/156.0.8078.149/LICENSE) |
 | [Noto Sans CJK](https://github.com/notofonts/noto-cjk) | 日本語、中国語、韓国語のページ表示用フォント | Debian 13 (trixie) のパッケージ | [OFL-1.1](https://github.com/notofonts/noto-cjk/blob/main/Sans/LICENSE) |
 
 ## ライセンス

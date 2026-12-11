@@ -106,7 +106,7 @@ The tables list the tools provided by the workspace image, their versions, and t
 
 | Tool | Purpose | Version | Licence |
 |---|---|---|---|
-| [Chromium](https://www.chromium.org/) | Headless browser that agents use for screenshots and page checks | `156.0.8078.129` | [BSD-3-Clause](https://github.com/chromium/chromium/blob/156.0.8078.129/LICENSE) |
+| [Chromium](https://www.chromium.org/) | Headless browser that agents use for screenshots and page checks | `156.0.8078.149` | [BSD-3-Clause](https://github.com/chromium/chromium/blob/156.0.8078.149/LICENSE) |
 | [Noto Sans CJK](https://github.com/notofonts/noto-cjk) | Fonts for Japanese, Chinese, and Korean pages | Debian 13 (trixie) package | [OFL-1.1](https://github.com/notofonts/noto-cjk/blob/main/Sans/LICENSE) |
 
 ## Licence
