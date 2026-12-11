@@ -410,6 +410,13 @@ func TestStopPendingInputIsNotRequeuedWhenTheHostDies(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	h.mu.Lock()
+	discards := h.tq().Discards()
+	h.mu.Unlock()
+	if len(discards) != 1 || discards[0].Reason != agents.DiscardUnconfirmed ||
+		len(discards[0].Items) != 1 || discards[0].Items[0].ID != "cm-doomed" {
+		t.Fatalf("discards = %+v, want the stopped input kept after the ACK was lost", discards)
+	}
 }
 
 // A host that dies after admitting input into its own queue (disposition "queued") never ran

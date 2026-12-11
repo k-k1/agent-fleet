@@ -94,7 +94,8 @@ type threadHandle struct {
 	// history. A turn can finish before its ACK, so Head alone cannot guard a second start.
 	startDone chan struct{}
 	// unconfirmed is still the committed head until the original session's history settles it.
-	unconfirmed *unconfirmedStart
+	unconfirmed         *agents.UnconfirmedStart
+	unconfirmedReported bool
 	// Requeue creates a new Taken. Match its client message ID before reusing the MSP ID.
 	retryInput, retryCommand string
 	// parked is set while a pump refused by a move waits for lifegate.Reopen, so the pumps
@@ -150,11 +151,6 @@ type threadHandle struct {
 	// older turn. Both guarded by mu.
 	limit    *usageLimit
 	lastTurn string
-}
-
-type unconfirmedStart struct {
-	sessionID string
-	commandID string
 }
 
 // pendingAsk is the wire identity of the thing an Interaction is standing in for. Two
@@ -265,13 +261,17 @@ func (h *threadHandle) spawn(st agents.ThreadSettings) error {
 		return errors.New("muse serve exited while opening the session")
 	}
 	h.alive = true
-	h.state = agents.TurnCompleted
-	unconfirmed := h.unconfirmed != nil && !h.running
-	if unconfirmed {
-		h.state = agents.TurnFailed
+	reportUnconfirmed := false
+	if !h.running {
+		h.state = agents.TurnCompleted
+		if h.unconfirmed != nil {
+			h.state = agents.TurnFailed
+			reportUnconfirmed = !h.unconfirmedReported
+			h.unconfirmedReported = true
+		}
 	}
 	h.mu.Unlock()
-	if unconfirmed {
+	if reportUnconfirmed {
 		h.reportStartFailure(agents.ErrDeliveryUnconfirmed.Error() +
 			". The queued input is held. Stop it to continue with the rest of the queue.")
 	}
@@ -310,6 +310,11 @@ func (h *threadHandle) sessionConfig() *msp.SessionConfig {
 // start rather than leaving the slot dead — losing the history is bad, refusing to launch is
 // worse, and the old session.jsonl is still on disk either way.
 func (h *threadHandle) openSession(cl *msp.Client, st agents.ThreadSettings) error {
+	h.mu.Lock()
+	if h.unconfirmed == nil {
+		h.unconfirmed = h.tq().RestoreUnconfirmedStart()
+	}
+	h.mu.Unlock()
 	if prev, ok := readSession(h.slotSid); ok && prev.ID != "" {
 		h.holdItems()
 		defer h.releaseItems()
@@ -468,7 +473,7 @@ func (h *threadHandle) hostLost(cl *msp.Client) {
 		h.mu.Unlock() // already replaced by a newer spawn
 		return
 	}
-	wasRunning := h.running || h.starting != "" || h.unconfirmed != nil
+	wasRunning := h.running || h.starting != ""
 	// The queue stays: the next Resume respawns the host and spawn drains it, in order. The
 	// head's turn, if it had one, died with the host. A head the host admitted but never
 	// started goes back to the front for the respawn, unless a stop was waiting for it. A head
@@ -530,9 +535,10 @@ func (h *threadHandle) onNotify(method string, params json.RawMessage) {
 		// stop that found it committed left the delivery to this point.
 		stop := false
 		var run *agents.TurnInput
-		if h.unconfirmed != nil && p.SessionID == h.unconfirmed.sessionID &&
-			(p.CommandID == h.unconfirmed.commandID || p.TurnID == h.unconfirmed.commandID) {
-			h.starting = h.unconfirmed.commandID
+		if h.unconfirmed != nil && p.SessionID == h.unconfirmed.SessionID &&
+			(p.CommandID == h.unconfirmed.CommandID || p.TurnID == h.unconfirmed.CommandID) {
+			h.starting = h.unconfirmed.CommandID
+			h.tq().ResolveUnconfirmedStart(h.tq().Head())
 			h.unconfirmed = nil
 		}
 		if h.starting != "" && (p.CommandID == "" || p.CommandID == h.starting || p.TurnID == h.starting) {
@@ -919,7 +925,8 @@ func (h *threadHandle) finishTurn(p msp.TurnCompletedParams) {
 	if p.TurnID != "" && p.TurnID == h.starting {
 		h.starting = "" // ended before it was ever reported started
 	}
-	if h.unconfirmed != nil && p.SessionID == h.unconfirmed.sessionID && p.TurnID == h.unconfirmed.commandID {
+	if h.unconfirmed != nil && p.SessionID == h.unconfirmed.SessionID && p.TurnID == h.unconfirmed.CommandID {
+		h.tq().ResolveUnconfirmedStart(h.tq().Head())
 		h.unconfirmed = nil
 	}
 	h.settleHeadLocked()
@@ -1189,7 +1196,7 @@ func (h *threadHandle) commitLocked(t *agents.Taken) (string, bool) {
 	if !h.tq().Commit(t) {
 		return "", false
 	}
-	if h.retryInput == t.ID() {
+	if h.retryInput != "" && h.retryInput == t.ID() {
 		h.starting = h.retryCommand
 	} else {
 		h.starting = msp.NewCommandID()
@@ -1281,9 +1288,11 @@ func (h *threadHandle) startFailed(t *agents.Taken, id string, err error, fromPu
 		if !errors.Is(err, msp.ErrAckLost) {
 			h.tq().Requeue(t)
 		} else if h.tq().StopPending() {
-			h.tq().Settle(t)
+			h.tq().DiscardUnconfirmedStart(t, nil)
 		} else {
-			h.unconfirmed = &unconfirmedStart{sessionID: h.sid, commandID: id}
+			h.unconfirmed = &agents.UnconfirmedStart{SessionID: h.sid, CommandID: id}
+			h.unconfirmedReported = false
+			h.tq().SaveUnconfirmedStart(t, h.unconfirmed)
 		}
 		return false
 	}
@@ -1624,9 +1633,9 @@ func (h *threadHandle) interrupt(opts agents.InterruptOpts, teardown bool) (agen
 	turnID, running := h.turnID, h.running
 	out := h.tq().Interrupt(opts, running)
 	pending := out.Head == agents.HeadStopPending
-	stoppedUnconfirmed := pending && h.unconfirmed != nil && (!running || out.Result.Stop != agents.StopFirst)
+	stoppedUnconfirmed := !teardown && pending && h.unconfirmed != nil && (!running || out.Result.Stop != agents.StopFirst)
 	if stoppedUnconfirmed {
-		h.tq().Settle(h.tq().Head())
+		out.Result.Discard = h.tq().DiscardUnconfirmedStart(h.tq().Head(), out.Result.Discard)
 		h.unconfirmed = nil
 	}
 	if pending && running && out.Result.Stop == agents.StopFirst {

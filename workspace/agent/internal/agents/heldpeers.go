@@ -10,8 +10,9 @@ package agents
 // The queue writes a held entry through to disk when it accepts it, not at teardown: a crash
 // or an OOM kill runs no teardown, and those are the restarts nobody is told about. The file
 // goes when the entry is handed to the runtime (Commit), when a stop discards it and when it is
-// removed by id; teardown (DropAll) leaves it. Archive and trash drop the session's files
-// (DropHeld): a message to a folded-away session has no reader.
+// removed by id; teardown (DropAll) leaves it. An interrupted handoff can write the file back
+// with its runtime command identity so a restart has the evidence needed to reconcile it.
+// Archive and trash drop the session's files (DropHeld).
 //
 // An operator or scheduled prompt that goes without running is reported through
 // OnHeldDropped: the operator's instruction ledger still owes a report for it, and the
@@ -48,6 +49,10 @@ var heldBase = paths.AgentStateDir
 
 const heldSubdir = "held-peer"
 
+// An older Agent scans JSON files for ordinary delivery. The distinct extension keeps an
+// interrupted handoff out of that scan if an Agent rolls back during reconciliation.
+const unconfirmedStartExt = ".unconfirmed"
+
 var heldSeq atomic.Uint64
 
 // heldPeer is one held message on disk. The prompt is stored as JSON, so any text survives.
@@ -67,6 +72,9 @@ type heldPeer struct {
 	Instr    string      `json:"instr,omitempty"`
 	// Auto: see PendingPeer.Auto.
 	Auto bool `json:"auto,omitempty"`
+	// Unconfirmed is an interrupted runtime handoff. The driver must reconcile it before
+	// delivery, even after the Agent has restarted.
+	Unconfirmed *UnconfirmedStart `json:"unconfirmed,omitempty"`
 }
 
 func (hp heldPeer) origin() string {
@@ -118,6 +126,8 @@ const (
 	DropStopped   = "stopped"   // a first stop caught it before it started
 	DropRemoved   = "removed"   // the member removed it from the queue
 	DropWithdrawn = "withdrawn" // the operator's stop_session withdrew its instructions
+	// DropDeliveryUnconfirmed abandons a retry whose original delivery is still unknown.
+	DropDeliveryUnconfirmed = "delivery_unconfirmed"
 )
 
 // HeldDrop is one held operator or scheduled input that went without running.
@@ -131,11 +141,10 @@ type HeldDrop struct {
 	Reason   string
 }
 
-// OnHeldDropped is told about every held operator or scheduled input that is dropped before
-// it ran, so its instruction is reported as not run and its scheduled run recorded as not
-// executed. Set once at boot, before anything is queued; nil drops silently (this package's
-// tests). It may be called under a driver's handle lock: it must not block on the network or
-// call back into a driver.
+// OnHeldDropped accounts for held operator or scheduled input the queue will no longer
+// deliver. The reason distinguishes proven non-delivery from an abandoned uncertain retry.
+// Set once at boot. It may run under a driver's handle lock, so it must not block on the
+// network or call back into a driver.
 var OnHeldDropped func(HeldDrop)
 
 func reportDropped(d HeldDrop) {
@@ -160,16 +169,24 @@ func dropQueued(name string, in TurnInput, reason string) {
 
 // putHeld writes in's file and reports whether it did. Caller holds the driver's handle lock.
 func putHeld(name string, in TurnInput) bool {
+	return putHeldStart(name, in, nil)
+}
+
+func putHeldStart(name string, in TurnInput, start *UnconfirmedStart) bool {
 	if !heldName(name) || in.ClientMessageID == "" {
 		return false
 	}
 	b, err := json.Marshal(heldPeer{
 		ID: in.ClientMessageID, Prompt: in.Prompt, Attachments: in.Attachments,
 		From: in.Origin.From, QueuedAt: in.queuedAt, Seq: heldSeq.Add(1),
-		Origin: heldOriginField(in.Origin.Kind), Schedule: in.Schedule, Instr: in.Instr,
+		Origin: heldOriginField(in.Origin.Kind), Schedule: in.Schedule, Instr: in.Instr, Unconfirmed: start,
 	})
 	if err == nil {
-		err = writeFileAtomic(heldFile(name, in.ClientMessageID), b)
+		path := heldFile(name, in.ClientMessageID)
+		if start != nil {
+			path += unconfirmedStartExt
+		}
+		err = writeFileAtomic(path, b)
 	}
 	if err != nil {
 		// The message still runs from memory; only a restart before it starts would lose it.
@@ -191,7 +208,11 @@ func claimHeld(name, id string) bool {
 	if !heldName(name) || id == "" {
 		return true
 	}
-	err := os.Remove(heldFile(name, id))
+	path := heldFile(name, id)
+	err := os.Remove(path)
+	if os.IsNotExist(err) {
+		err = os.Remove(path + unconfirmedStartExt)
+	}
 	if err != nil && !os.IsNotExist(err) {
 		log.Printf("held peer message: %s: remove %s: %v (left for the next start)", name, id, err)
 	}
@@ -242,9 +263,8 @@ func releaseHeld(name, id string) {
 	}
 }
 
-// HeldWaiting reports whether input id of session name is still held: queued and not yet
-// handed to the runtime, in this process's queue or on disk for the next start. The report
-// reconciler reads it so an instruction that has not started is not reported as done.
+// HeldWaiting reports whether input id of session name still has a spool copy awaiting
+// delivery or reconciliation. The report reconciler keeps its instruction pending.
 func HeldWaiting(name, id string) bool { return id != "" && heldExists(name, id) }
 
 // HeldInstrs is the set of instruction rows (TurnInput.Instr) whose input session name still
@@ -263,7 +283,11 @@ func heldExists(name, id string) bool {
 	if !heldName(name) {
 		return false
 	}
-	_, err := os.Stat(heldFile(name, id))
+	path := heldFile(name, id)
+	_, err := os.Stat(path)
+	if os.IsNotExist(err) {
+		_, err = os.Stat(path + unconfirmedStartExt)
+	}
 	return err == nil
 }
 
@@ -283,7 +307,8 @@ func loadSpool(sub, name string) []heldPeer {
 	var out []heldPeer
 	for _, e := range ents {
 		n := e.Name()
-		if e.IsDir() || strings.HasPrefix(n, ".") || !strings.HasSuffix(n, ".json") {
+		unconfirmed := sub == heldSubdir && strings.HasSuffix(n, unconfirmedStartExt)
+		if e.IsDir() || strings.HasPrefix(n, ".") || !(strings.HasSuffix(n, ".json") || unconfirmed) {
 			continue
 		}
 		b, err := os.ReadFile(filepath.Join(dir, n))
@@ -291,7 +316,7 @@ func loadSpool(sub, name string) []heldPeer {
 			continue
 		}
 		var hp heldPeer
-		if json.Unmarshal(b, &hp) != nil || hp.ID == "" {
+		if json.Unmarshal(b, &hp) != nil || hp.ID == "" || (unconfirmed && hp.Unconfirmed == nil) {
 			log.Printf("%s message: %s: dropping unreadable %s", sub, name, n)
 			os.Remove(filepath.Join(dir, n))
 			continue
@@ -370,6 +395,9 @@ func DropHeldOrigin(name, kind, reason string) {
 }
 
 func heldDropOf(name string, hp heldPeer, reason string) HeldDrop {
+	if hp.Unconfirmed != nil {
+		reason = DropDeliveryUnconfirmed
+	}
 	return HeldDrop{Session: name, ID: hp.ID, Instr: hp.Instr, Origin: hp.origin(), Schedule: hp.Schedule,
 		QueuedAt: hp.QueuedAt, Reason: reason}
 }
@@ -390,6 +418,9 @@ func heldDropOf(name string, hp heldPeer, reason string) HeldDrop {
 // turn like any failed start; the rest carry on, ahead of the caller's input.
 func DeliverHeld(name string, h ThreadHandle) {
 	for _, hp := range loadHeld(name) {
+		if hp.Unconfirmed != nil {
+			continue
+		}
 		if err := h.Send(restoredInput(hp)); err != nil {
 			if heldExists(name, hp.ID) {
 				log.Printf("held peer message: %s: deliver %s: %v (kept for the next start)", name, hp.ID, err)
@@ -405,9 +436,12 @@ func DeliverHeld(name string, h ThreadHandle) {
 // only the queue time is added.
 func restoredInput(hp heldPeer) TurnInput {
 	origin := hp.origin()
-	prompt := MarkHeldEnvelope(hp.Prompt, hp.QueuedAt)
-	if origin != OriginPeer {
-		prompt = MarkHeldInstruction(hp.Prompt, hp.QueuedAt)
+	prompt := hp.Prompt
+	if hp.Unconfirmed == nil {
+		prompt = MarkHeldEnvelope(prompt, hp.QueuedAt)
+		if origin != OriginPeer {
+			prompt = MarkHeldInstruction(prompt, hp.QueuedAt)
+		}
 	}
 	return TurnInput{
 		Prompt:          prompt,

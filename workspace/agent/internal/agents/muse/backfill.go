@@ -11,15 +11,15 @@ import (
 // Only a whole history can show absence. A partial history can still prove receipt.
 func (h *threadHandle) reconcileQueuedStartLocked(sid string, items []msp.Item, whole bool, terminals ...*msp.LastTurn) {
 	start := h.unconfirmed
-	if start == nil || start.sessionID != sid {
+	if start == nil || start.SessionID != sid {
 		return
 	}
 	match := func(it msp.Item) bool {
-		return str(it.TurnID) == start.commandID ||
-			(it.Kind == msp.ItemKindUserMessage && str(it.CommandID) == start.commandID)
+		return str(it.TurnID) == start.CommandID ||
+			(it.Kind == msp.ItemKindUserMessage && str(it.CommandID) == start.CommandID)
 	}
 	received := slices.ContainsFunc(terminals, func(last *msp.LastTurn) bool {
-		return last != nil && last.TurnID == start.commandID
+		return last != nil && last.TurnID == start.CommandID
 	}) ||
 		slices.ContainsFunc(items, match) ||
 		slices.ContainsFunc(h.held, func(it heldItem) bool { return match(it.Item) })
@@ -29,10 +29,11 @@ func (h *threadHandle) reconcileQueuedStartLocked(sid string, items []msp.Item, 
 	h.unconfirmed = nil
 	t := h.tq().Head()
 	if received {
+		h.tq().ResolveUnconfirmedStart(t)
 		h.tq().Settle(t)
-	} else if h.tq().Requeue(t) {
+	} else if h.tq().RetryUnconfirmedStart(t) {
 		// MSP derives the turn ID from this idempotency key. A retry is the same command.
-		h.retryInput, h.retryCommand = t.ID(), start.commandID
+		h.retryInput, h.retryCommand = t.ID(), start.CommandID
 	}
 }
 

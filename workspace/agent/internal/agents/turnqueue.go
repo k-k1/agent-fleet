@@ -76,6 +76,8 @@ const (
 	// stopped had not reached the runtime yet, so its text would otherwise be nowhere — not in
 	// the transcript, not in the queue.
 	DiscardFirstStop = "first_stop"
+	// DiscardUnconfirmed is a stopped retry whose original delivery could not be determined.
+	DiscardUnconfirmed = "delivery_unconfirmed"
 )
 
 // Discard is what one discarding stop threw away, kept so the member can take it back
@@ -160,6 +162,12 @@ type Taken struct {
 
 // ID is the entry's id (its ClientMessageID).
 func (t *Taken) ID() string { return t.In.ClientMessageID }
+
+// UnconfirmedStart identifies a runtime command that may have received a committed input.
+type UnconfirmedStart struct {
+	SessionID string `json:"sessionId"`
+	CommandID string `json:"commandId"`
+}
 
 // TurnQueue: see the file comment. The zero value is not usable; use NewTurnQueue.
 type TurnQueue struct {
@@ -252,7 +260,9 @@ func (q *TurnQueue) acceptRestored(in TurnInput) (string, bool) {
 // order to the queue rather than to how long a guard lasts.
 func (q *TurnQueue) adoptHeld() {
 	for _, hp := range loadHeld(q.name) {
-		q.acceptRestored(restoredInput(hp))
+		if hp.Unconfirmed == nil {
+			q.acceptRestored(restoredInput(hp))
+		}
 	}
 }
 
@@ -273,7 +283,7 @@ func (q *TurnQueue) holdInput(in *TurnInput) {
 // discarded by a stop, or removed by id. False: a drop claimed it first (claimHeld), so it was
 // reported as not run already and must neither run nor be reported again.
 func (q *TurnQueue) releaseInput(in TurnInput) bool {
-	if !isHeld(in) || !in.onDisk {
+	if !in.onDisk {
 		return true
 	}
 	return claimHeld(q.name, in.ClientMessageID)
@@ -407,7 +417,65 @@ func (q *TurnQueue) Commit(t *Taken) bool {
 		return false
 	}
 	t.phase = phaseCommitted
+	t.In.onDisk = false
 	return true
+}
+
+// SaveUnconfirmedStart keeps a committed input in the spool until its driver can check history.
+func (q *TurnQueue) SaveUnconfirmedStart(t *Taken, start *UnconfirmedStart) {
+	if t != nil && t == q.head {
+		t.In.onDisk = putHeldStart(q.name, t.In, start)
+	}
+}
+
+// RestoreUnconfirmedStart restores the interrupted handoff ahead of ordinary held inputs.
+func (q *TurnQueue) RestoreUnconfirmedStart() *UnconfirmedStart {
+	if q.head != nil {
+		return nil
+	}
+	for _, hp := range loadHeld(q.name) {
+		if hp.Unconfirmed != nil {
+			q.head = &Taken{In: restoredInput(hp), phase: phaseCommitted}
+			return hp.Unconfirmed
+		}
+	}
+	return nil
+}
+
+// ResolveUnconfirmedStart releases the spool copy after there is proof of receipt.
+func (q *TurnQueue) ResolveUnconfirmedStart(t *Taken) {
+	if t != nil && t == q.head {
+		q.releaseInput(t.In)
+		t.In.onDisk = false
+	}
+}
+
+// RetryUnconfirmedStart puts the input back after the original session proves it was absent.
+func (q *TurnQueue) RetryUnconfirmedStart(t *Taken) bool {
+	if t == nil || t != q.head {
+		return false
+	}
+	if t.In.onDisk && !heldExists(q.name, t.ID()) {
+		q.Settle(t)
+		return false
+	}
+	return q.Requeue(t)
+}
+
+// DiscardUnconfirmedStart keeps the prompt available after an explicit stop abandons the retry.
+// If the stop also discarded other inputs, return a single notice in queue order.
+func (q *TurnQueue) DiscardUnconfirmedStart(t *Taken, discard *Discard) *Discard {
+	if t == nil || t != q.head {
+		return discard
+	}
+	q.Settle(t)
+	if discard == nil {
+		return q.keepDiscard(DiscardUnconfirmed, []TurnInput{t.In})
+	}
+	item := q.discardItem(t.In, DropDeliveryUnconfirmed)
+	discard.Items = append([]QueueItem{item}, discard.Items...)
+	q.discards[len(q.discards)-1] = *discard
+	return discard
 }
 
 // Received records that the runtime holds t. It returns true when a stop is pending for t: the
@@ -445,7 +513,7 @@ func (q *TurnQueue) Requeue(t *Taken) bool {
 		return false
 	}
 	q.queue = append([]TurnInput{t.In}, q.queue...)
-	if isHeld(t.In) {
+	if isHeld(t.In) && !t.In.onDisk {
 		q.queue[0].onDisk = putHeld(q.name, t.In) // Commit released it; it waits again
 	}
 	if q.at == LedgerAtTake {
@@ -514,14 +582,12 @@ func (q *TurnQueue) keepDiscard(reason string, ins []TurnInput) *Discard {
 	drop := DropDiscarded
 	if reason == DiscardFirstStop {
 		drop = DropStopped
+	} else if reason == DiscardUnconfirmed {
+		drop = DropDeliveryUnconfirmed
 	}
 	items := make([]QueueItem, 0, len(ins))
 	for _, in := range ins {
-		q.recordGone(in.ClientMessageID)
-		if q.releaseInput(in) {
-			dropQueued(q.name, in, drop)
-		}
-		items = append(items, itemOf(in, ""))
+		items = append(items, q.discardItem(in, drop))
 	}
 	d := Discard{ID: mintID("dsc_"), At: q.now().Format(time.RFC3339), Reason: reason, Items: items}
 	q.discards = append(q.discards, d)
@@ -529,6 +595,14 @@ func (q *TurnQueue) keepDiscard(reason string, ins []TurnInput) *Discard {
 		q.discards = q.discards[len(q.discards)-maxDiscards:]
 	}
 	return &d
+}
+
+func (q *TurnQueue) discardItem(in TurnInput, reason string) QueueItem {
+	q.recordGone(in.ClientMessageID)
+	if q.releaseInput(in) {
+		dropQueued(q.name, in, reason)
+	}
+	return itemOf(in, "")
 }
 
 // recordGone marks a discarded or removed id as seen on LedgerAtTake, where Take never got to
