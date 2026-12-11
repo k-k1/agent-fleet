@@ -347,6 +347,11 @@ func (a api) distribute(w http.ResponseWriter, r *http.Request) {
 		// 0150 decision 5: confirmed whatever the badge, with the old and new issuers shown.
 		// Compared exactly, as the pin is matched.
 		moved := adopt && (prev.NoOAuth != p.NoOAuth || prev.Issuer != p.Issuer)
+		if moved && !issuerMoveOpen {
+			writeAPIErr(w, &APIError{http.StatusServiceUnavailable, codeIssuerConfirmClosed,
+				"adopting a version that signs in at another authorization server is not available yet: it waits for the issuer cutover across workspaces"})
+			return
+		}
 		need, reason := confirmationFor(b, v, p, hostDiffers, moved, prev)
 		confirmed := ""
 		if need {
