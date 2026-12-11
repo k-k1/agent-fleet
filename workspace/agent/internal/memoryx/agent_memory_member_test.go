@@ -2,6 +2,7 @@ package memoryx
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -516,16 +517,38 @@ func TestAgentMemoryMemberSearchConfirmsMetadataBeyondHitLimit(t *testing.T) {
 }
 
 func TestAgentMemoryMetadataConfirmationBound(t *testing.T) {
-	var q agentMemConsoleSearch
-	entry := agentMemEntry{Name: "eligible", Scope: "user"}
-	for range agentMemMetadataMatchMax {
-		q.confirmMetadata(entry, agentMemSearchSrc{})
+	memoryTestEnv(t)
+	dir, err := agentMemCheckDir(agentMemScopeUser, true)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(q.metadataMatches) != agentMemMetadataMatchMax || q.metadataTruncated {
-		t.Fatalf("at the limit: %d entries, truncated=%t", len(q.metadataMatches), q.metadataTruncated)
+	putEntry := func(i int) {
+		t.Helper()
+		entry := agentMemEntry{
+			Name: fmt.Sprintf("eligible-%04d", i), Scope: agentMemScopeUser,
+			Description: "A published note", Body: "Checked.", Revision: 1,
+			AuthorKind: "claude", AuthorSession: "claude-main",
+			Created: "2026-10-04T09:00:00Z", Updated: "2026-10-04T09:00:00Z",
+		}
+		if err := os.WriteFile(filepath.Join(dir, entry.Name+".md"), agentMemRender(entry), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	q.confirmMetadata(entry, agentMemSearchSrc{})
-	if len(q.metadataMatches) != agentMemMetadataMatchMax || !q.metadataTruncated {
-		t.Fatalf("over the limit: %d entries, truncated=%t", len(q.metadataMatches), q.metadataTruncated)
+	check := func(truncated bool) {
+		t.Helper()
+		code, out, body := memberSearch(t, "syntax=terms&scope=user&limit=1&q=-draft")
+		hasFlag := strings.Contains(string(body), `"metadataTruncated"`)
+		if code != http.StatusOK || len(out.Hits) != 1 || len(out.MetadataMatches) != agentMemMetadataMatchMax ||
+			out.MetadataTruncated != truncated || hasFlag != truncated {
+			t.Fatalf("status=%d hits=%d confirmations=%d flag=%t present=%t, want truncated=%t", code,
+				len(out.Hits), len(out.MetadataMatches), out.MetadataTruncated, hasFlag, truncated)
+		}
 	}
+
+	for i := range agentMemMetadataMatchMax {
+		putEntry(i)
+	}
+	check(false)
+	putEntry(agentMemMetadataMatchMax)
+	check(true)
 }
