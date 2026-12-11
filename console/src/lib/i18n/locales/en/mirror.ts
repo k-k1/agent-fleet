@@ -300,6 +300,8 @@ export const mirror: Record<keyof typeof jaMirror, string> = {
   "mirror.watches_attention_one": "{count} watch needs attention.",
   "mirror.watches_attention_other": "{count} watches need attention.",
   "mirror.panel_collapse": "Collapse",
+  "mirror.user_text_more": "Read more",
+  "mirror.user_text_less": "Show less",
   "mirror.panel_expand": "Expand",
   "mirror.watch_src_pr": "Pull request",
   "mirror.watch_src_time": "Timer",

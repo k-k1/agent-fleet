@@ -323,6 +323,8 @@ export const mirror = {
   "mirror.watches_attention_one": "要確認のウォッチが {count} 件あります。",
   "mirror.watches_attention_other": "要確認のウォッチが {count} 件あります。",
   "mirror.panel_collapse": "たたむ",
+  "mirror.user_text_more": "続きを読む",
+  "mirror.user_text_less": "たたむ",
   "mirror.panel_expand": "ひらく",
   "mirror.watch_src_pr": "プルリクエスト",
   "mirror.watch_src_time": "タイマー",

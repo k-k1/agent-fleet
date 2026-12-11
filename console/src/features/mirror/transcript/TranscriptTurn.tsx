@@ -16,6 +16,7 @@ import { prettyModel } from "../../../lib/modelName.ts";
 import { t as tr, useT } from "../../../lib/i18n/index.ts";
 import { splitCommandArgs, splitPastedImages } from "../../../lib/pastedImages.ts";
 import { MarkdownView } from "../../viewer/MarkdownView.tsx";
+import { FoldedUserText } from "./FoldedUserText.tsx";
 import { textOfParts, workSplit, type WorkSplit } from "../mirrorParts.ts";
 import { looksForeign, translatableTexts, turnTranslateKey } from "../translate.ts";
 import { authResolved, footTime } from "../turnTime.ts";
@@ -632,20 +633,22 @@ function TranscriptTurnImpl({
             return (
               <>
                 {text && (
-                  <MarkdownView
-                    source={text}
-                    breaks
-                    baseDir={turn.cwd}
-                    repo={caps.repo}
-                    onOpenFile={caps.openFile}
-                    onOpenImage={caps.openImage}
-                    workItemRefs={caps.workItemRefs}
-          previewLinks={caps.previewLinks}
-                    // A user bubble renders the block's text rather than its parts, so the root
-                    // is empty on a block that folded two or more turns (see groupTurns).
-                    markRoot={caps.marks ? turn.bodyRoot : undefined}
-                    markKind=""
-                  />
+                  <FoldedUserText key={workId}>
+                    <MarkdownView
+                      source={text}
+                      breaks
+                      baseDir={turn.cwd}
+                      repo={caps.repo}
+                      onOpenFile={caps.openFile}
+                      onOpenImage={caps.openImage}
+                      workItemRefs={caps.workItemRefs}
+            previewLinks={caps.previewLinks}
+                      // A user bubble renders the block's text rather than its parts, so the root
+                      // is empty on a block that folded two or more turns (see groupTurns).
+                      markRoot={caps.marks ? turn.bodyRoot : undefined}
+                      markKind=""
+                    />
+                  </FoldedUserText>
                 )}
                 {renderAttachments(images, files)}
               </>
