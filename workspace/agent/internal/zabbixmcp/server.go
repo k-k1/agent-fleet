@@ -404,20 +404,64 @@ func redactTree(v any, secrets []string) any {
 
 // redactText takes each secret out of s, in its plain form and in the escaped forms a Go
 // %q or a JSON string would give it, since error text can carry either.
+//
+// Every match is found on the original text and overlapping matches are merged before
+// anything is replaced: replacing one secret first could break up another that overlaps it
+// (a short password inside a session id) and leave the rest of it readable.
 func redactText(s string, secrets []string) string {
+	var forms []string
 	for _, v := range secrets {
 		if v == "" {
 			continue
 		}
-		forms := []string{v, strings.Trim(strconv.Quote(v), `"`)}
+		forms = append(forms, v, unquote(strconv.Quote(v)))
 		if b, err := json.Marshal(v); err == nil {
-			forms = append(forms, strings.Trim(string(b), `"`))
-		}
-		for _, f := range forms {
-			s = strings.ReplaceAll(s, f, zabbixRedacted)
+			forms = append(forms, unquote(string(b)))
 		}
 	}
-	return s
+	type span struct{ from, to int }
+	var spans []span
+	for _, f := range forms {
+		for i := 0; i+len(f) <= len(s); {
+			j := strings.Index(s[i:], f)
+			if j < 0 {
+				break
+			}
+			spans = append(spans, span{i + j, i + j + len(f)})
+			i += j + 1
+		}
+	}
+	if len(spans) == 0 {
+		return s
+	}
+	sort.Slice(spans, func(a, b int) bool { return spans[a].from < spans[b].from })
+	var out strings.Builder
+	at, cur := 0, spans[0]
+	flush := func() {
+		out.WriteString(s[at:cur.from])
+		out.WriteString(zabbixRedacted)
+		at = cur.to
+	}
+	for _, sp := range spans[1:] {
+		if sp.from <= cur.to {
+			cur.to = max(cur.to, sp.to)
+			continue
+		}
+		flush()
+		cur = sp
+	}
+	flush()
+	out.WriteString(s[at:])
+	return out.String()
+}
+
+// unquote drops the one pair of quotes strconv.Quote or json.Marshal put around a string,
+// and nothing more: strings.Trim would also eat an escaped quote at the value's end.
+func unquote(q string) string {
+	if len(q) >= 2 {
+		return q[1 : len(q)-1]
+	}
+	return q
 }
 
 func clampLimit(n, def, max int) int {

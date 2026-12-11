@@ -95,7 +95,12 @@ func ZabbixFrontendURL(raw string) (string, error) {
 // zabbixEndpoint appends the API file to a stored frontend base. It does not normalize again:
 // the base was normalized when it was stored.
 func zabbixEndpoint(base string) string {
-	b := strings.TrimRight(strings.TrimSpace(base), "/")
+	b := strings.TrimSpace(base)
+	// A stored base ends in "/": the API file goes right after it, with the path kept as it
+	// is (/api_jsonrpc.php/ stays a directory, // stays two separators).
+	if strings.HasSuffix(b, "/") {
+		return b + "api_jsonrpc.php"
+	}
 	if strings.HasSuffix(b, "/api_jsonrpc.php") {
 		return b
 	}

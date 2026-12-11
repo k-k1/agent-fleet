@@ -136,8 +136,11 @@ func TestZabbixEndpoint(t *testing.T) {
 		"https://z.example.test/zabbix":                 "https://z.example.test/zabbix/api_jsonrpc.php",
 		"https://z.example.test/zabbix/ ":               "https://z.example.test/zabbix/api_jsonrpc.php",
 		"https://z.example.test/zabbix/api_jsonrpc.php": "https://z.example.test/zabbix/api_jsonrpc.php",
-		// A stored base is not normalized again: a directory named like a page stays.
-		"https://z.example.test/team.php": "https://z.example.test/team.php/api_jsonrpc.php",
+		// A stored base is not normalized again: a directory named like a page stays, and so
+		// do the separators.
+		"https://z.example.test/team.php/":        "https://z.example.test/team.php/api_jsonrpc.php",
+		"https://z.example.test/api_jsonrpc.php/": "https://z.example.test/api_jsonrpc.php/api_jsonrpc.php",
+		"https://z.example.test/tenant//":         "https://z.example.test/tenant//api_jsonrpc.php",
 	} {
 		if got := zabbixEndpoint(in); got != want {
 			t.Errorf("zabbixEndpoint(%q) = %q, want %q", in, got, want)
@@ -771,20 +774,16 @@ func waitFor(t *testing.T, ch <-chan struct{}, what string) {
 
 // A stop that lands during the version check sends no login after it.
 func TestZabbixNoLoginAfterAStopDuringTheVersionCheck(t *testing.T) {
-	f, _ := newFakeZabbix(t)
+	f, srv := newFakeZabbix(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		r.Body = io.NopCloser(bytes.NewReader(b))
-		r.URL.Path = "/zabbix/api_jsonrpc.php"
-		f.serve(w, r)
-		if strings.Contains(string(b), `"apiinfo.version"`) {
-			cancel() // the stop arrives as the version answer is sent
-		}
-	}))
-	t.Cleanup(front.Close)
-	c := newZabbixClient(front.URL+"/zabbix", "ro", "pw")
+	c := newZabbixClient(srv.URL+"/zabbix", "ro", "pw")
+	// The stop lands when rpc closes the version answer, after reading it whole, so the
+	// version check succeeds and only the check before the login can stop it.
+	c.http.Transport = cancelOnCloseTransport{http.DefaultTransport, "apiinfo.version", cancel}
 	_, _ = c.Get(ctx, "host.get", map[string]any{})
+	if !c.verified {
+		t.Fatal("the version check did not complete; the test did not reach the login")
+	}
 	for _, m := range f.methods() {
 		if m == "user.login" {
 			t.Fatalf("calls = %v, want no login after the stop", f.methods())
@@ -807,5 +806,52 @@ func TestZabbixRedactedKeysDoNotCollide(t *testing.T) {
 	got := redactTree(map[string]any{"sid1": 1, zabbixRedacted: 2}, []string{"sid1"}).(map[string]any)
 	if len(got) != 2 || got[zabbixRedacted] != 2 || got[zabbixRedacted+" (2)"] != 1 {
 		t.Fatalf("got %v", got)
+	}
+}
+
+// cancelOnCloseTransport calls cancel when the answer to the named method is closed.
+type cancelOnCloseTransport struct {
+	rt     http.RoundTripper
+	method string
+	cancel context.CancelFunc
+}
+
+func (t cancelOnCloseTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	b, _ := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(b))
+	res, err := t.rt.RoundTrip(r)
+	if err == nil && strings.Contains(string(b), `"`+t.method+`"`) {
+		res.Body = closeHook{res.Body, t.cancel}
+	}
+	return res, err
+}
+
+type closeHook struct {
+	io.ReadCloser
+	onClose func()
+}
+
+func (h closeHook) Close() error { err := h.ReadCloser.Close(); h.onClose(); return err }
+
+// A password that overlaps a session id does not break up the id's redaction.
+func TestZabbixRedactOverlappingSecrets(t *testing.T) {
+	sid := "0a1b2c3d4e5f"
+	got := redactText("auth "+sid+" refused", []string{"c", sid})
+	if got != "auth "+zabbixRedacted+" refused" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// A secret ending in a quote is matched in its escaped forms, and text that merely resembles
+// it is left alone.
+func TestZabbixRedactQuoteAtTheEnd(t *testing.T) {
+	pw := `ab"`
+	for _, in := range []string{"x " + strconv.Quote(pw), `x {"p":"ab\""}`} {
+		if got := redactText(in, []string{pw}); !strings.Contains(got, zabbixRedacted) || strings.Contains(got, `ab\"`) {
+			t.Errorf("redactText(%q) = %q", in, got)
+		}
+	}
+	if got := redactText(`x ab\ y`, []string{pw}); got != `x ab\ y` {
+		t.Errorf("unrelated text changed: %q", got)
 	}
 }
