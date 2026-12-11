@@ -106,10 +106,17 @@ type asMetaEntry struct {
 
 // discoverAS reads the issuer's metadata in the MCP specification's order (RFC 8414 path
 // insertion, OIDC path insertion, OIDC appending) and keeps only a document that names the same
-// issuer with an https token endpoint.
-func discoverAS(ctx context.Context, issuer string) (asMeta, error) {
+// issuer with an https token endpoint. strict is for a row pinned by the MCP catalog: the document
+// must name the issuer exactly as catalogIssuerEquivalent compares it, so .../realm/ never stands
+// for .../realm (an earlier candidate that answers with the other one is skipped, and a later
+// exact one is used), and its entry is cached apart from the loose one.
+func discoverAS(ctx context.Context, issuer string, strict bool) (asMeta, error) {
+	key, same := issuer, sameIssuer
+	if strict {
+		key, same = "exact\n"+issuer, catalogIssuerEquivalent
+	}
 	bridgeMetaMu.Lock()
-	if e, ok := bridgeMetaCache[issuer]; ok && time.Now().Before(e.expires) {
+	if e, ok := bridgeMetaCache[key]; ok && time.Now().Before(e.expires) {
 		bridgeMetaMu.Unlock()
 		return e.meta, nil
 	}
@@ -127,14 +134,14 @@ func discoverAS(ctx context.Context, issuer string) (asMeta, error) {
 	}
 	for _, c := range candidates {
 		m, err := fetchASMeta(ctx, c)
-		if err != nil || !sameIssuer(m.Issuer, issuer) || !httpsURL(m.Token) || (m.Revocation != "" && !httpsURL(m.Revocation)) {
+		if err != nil || !same(m.Issuer, issuer) || !httpsURL(m.Token) || (m.Revocation != "" && !httpsURL(m.Revocation)) {
 			continue
 		}
 		bridgeMetaMu.Lock()
 		if len(bridgeMetaCache) >= bridgeMaxIssuer {
 			bridgeMetaCache = map[string]asMetaEntry{}
 		}
-		bridgeMetaCache[issuer] = asMetaEntry{m, time.Now().Add(bridgeMetaTTL)}
+		bridgeMetaCache[key] = asMetaEntry{m, time.Now().Add(bridgeMetaTTL)}
 		bridgeMetaMu.Unlock()
 		return m, nil
 	}
@@ -254,6 +261,12 @@ func (a ServerAPI) bridgeClient(ctx context.Context, mv store.MembershipView, id
 		return store.MCPServerRow{}, "", false
 	}
 	if in.Get("client_id") != row.OAuthClientID || in.Get("issuer") == "" || !sameIssuer(in.Get("issuer"), row.OAuthIssuer) {
+		return store.MCPServerRow{}, "", false
+	}
+	// A row the MCP catalog pinned signs in at its recorded issuer only, compared exactly: the
+	// grant's, the client's and the pin's must be one authorization server.
+	if c := row.Catalog; c.Registry != "" && (c.NoOAuth || c.Issuer == "" ||
+		!catalogIssuerEquivalent(in.Get("issuer"), c.Issuer) || !catalogIssuerEquivalent(row.OAuthIssuer, c.Issuer)) {
 		return store.MCPServerRow{}, "", false
 	}
 	h, err := a.openHeaders(ctx, row.OAuthSecretEnc, row.OAuthKeyRef)
@@ -416,7 +429,8 @@ func (a ServerAPI) OAuthToken(w http.ResponseWriter, r *http.Request, mv store.M
 		writeTokenErr(w, http.StatusBadRequest, "unsupported_grant_type")
 		return
 	}
-	meta, err := discoverAS(r.Context(), row.OAuthIssuer)
+	iss, strict := bridgeIssuer(row)
+	meta, err := discoverAS(r.Context(), iss, strict)
 	if err != nil {
 		writeTokenErr(w, http.StatusBadGateway, "temporarily_unavailable")
 		return
@@ -479,7 +493,8 @@ func (a ServerAPI) OAuthRevoke(w http.ResponseWriter, r *http.Request, mv store.
 		writeTokenErr(w, http.StatusBadRequest, "unauthorized_client")
 		return
 	}
-	meta, err := discoverAS(r.Context(), row.OAuthIssuer)
+	iss, strict := bridgeIssuer(row)
+	meta, err := discoverAS(r.Context(), iss, strict)
 	if err != nil || meta.Revocation == "" {
 		writeTokenErr(w, http.StatusBadGateway, "temporarily_unavailable")
 		return
@@ -499,4 +514,31 @@ func (a ServerAPI) OAuthRevoke(w http.ResponseWriter, r *http.Request, mv store.
 		return
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+// bridgeIssuer is the issuer row's token requests go to, and how its metadata is matched: the
+// catalog's pin, exactly, for a row that has one (bridgeClient checked the client's against it).
+func bridgeIssuer(row store.MCPServerRow) (string, bool) {
+	if row.Catalog.Registry != "" {
+		return row.Catalog.Issuer, true
+	}
+	return row.OAuthIssuer, false
+}
+
+// catalogIssuerEquivalent compares issuers the way the Agent compares a catalog pin
+// (mcpreg issuerEquivalent): equal, or differing only by the "/" of an origin with no path.
+// https://as.example/realm and https://as.example/realm/ are two issuers here.
+func catalogIssuerEquivalent(a, b string) bool {
+	if a == b {
+		return true
+	}
+	short, long := a, b
+	if len(short) > len(long) {
+		short, long = long, short
+	}
+	if long != short+"/" || strings.ContainsAny(short, "?#") {
+		return false
+	}
+	u, err := url.Parse(short)
+	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.Opaque == "" && u.Path == "" && u.RawPath == ""
 }
