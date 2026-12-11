@@ -28,8 +28,10 @@ package mcpreg
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -498,21 +500,42 @@ var retiredSnap struct {
 	keys map[string]bool
 }
 
-// grantRetired reports whether the tenant cache in force lists g as retired.
+// grantRetired reports whether the tenant cache in force lists g as retired. A cache that is there
+// and cannot be read answers true and is not remembered: an empty set kept for a failed read would
+// let a retired grant serve until the next write.
 func grantRetired(g *secrets.MCPOAuthGrant) bool {
 	path := tenantCachePath()
 	st, err := os.Stat(path)
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
 		return false // no cache: no tenant definition either
+	}
+	if err != nil {
+		return true
 	}
 	retiredSnap.Lock()
 	defer retiredSnap.Unlock()
 	if f := retiredSnap.file; retiredSnap.path != path || f == nil || !os.SameFile(f, st) || !f.ModTime().Equal(st.ModTime()) || f.Size() != st.Size() {
+		b, err := os.ReadFile(path)
+		var c tenantCache
+		if err == nil {
+			err = json.Unmarshal(b, &c)
+		}
+		if err != nil {
+			retiredSnap.path, retiredSnap.file, retiredSnap.keys = "", nil, nil
+			return true
+		}
 		keys := map[string]bool{}
-		for _, k := range loadTenantCache().Retired {
+		for _, k := range c.Retired {
 			keys[k] = true
 		}
 		retiredSnap.path, retiredSnap.file, retiredSnap.keys = path, st, keys
 	}
 	return retiredSnap.keys[grantKey(g)]
+}
+
+// forgetRetiredSnap drops the remembered set; the next check reads the file.
+func forgetRetiredSnap() {
+	retiredSnap.Lock()
+	retiredSnap.path, retiredSnap.file, retiredSnap.keys = "", nil, nil
+	retiredSnap.Unlock()
 }

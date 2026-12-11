@@ -231,6 +231,18 @@ func wantCode(t *testing.T, err error, code string) {
 
 func resetOAuthState(t *testing.T) {
 	t.Helper()
+	restartInMemory()
+	oldNow, oldUpd := oauthNow, updateSecrets
+	t.Cleanup(func() { oauthNow, updateSecrets = oldNow, oldUpd })
+	_ = secrets.Update(func(s *secrets.Data) error {
+		s.MCPOAuth, s.MCPOAuthClients = nil, nil
+		return nil
+	})
+}
+
+// restartInMemory drops what a restart loses and keeps every file: the grants stay stored.
+func restartInMemory() {
+	forgetRetiredSnap()
 	pendingMu.Lock()
 	pendingAuths = map[string]*pendingAuth{}
 	pendingMu.Unlock()
@@ -240,12 +252,6 @@ func resetOAuthState(t *testing.T) {
 	refusedMu.Lock()
 	refused = map[string]map[string]bool{}
 	refusedMu.Unlock()
-	oldNow, oldUpd := oauthNow, updateSecrets
-	t.Cleanup(func() { oauthNow, updateSecrets = oldNow, oldUpd })
-	_ = secrets.Update(func(s *secrets.Data) error {
-		s.MCPOAuth, s.MCPOAuthClients = nil, nil
-		return nil
-	})
 }
 
 func TestStartBuildsTheAuthorizationRequest(t *testing.T) {

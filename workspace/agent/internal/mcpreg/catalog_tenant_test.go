@@ -621,7 +621,7 @@ func TestTenantPinOutlivesAnAbsentOrRefusedPoll(t *testing.T) {
 				t.Fatalf("refused: %+v", res)
 			}
 		}
-		resetOAuthState(t) // a restart: only the files remain
+		restartInMemory() // a restart: only the files remain
 		plain := tenantCatalogDef(f.url(""), "", false)
 		plain.CatalogRef = nil
 		pollTenant(t, plain)
@@ -690,7 +690,7 @@ func TestIssuerMoveEndsTheOriginalGrantAtOnce(t *testing.T) {
 	if g := currentGrant("t-cat"); g != nil {
 		t.Errorf("the original grant serves again after A->B->A: %+v", g)
 	}
-	resetOAuthState(t) // a restart before the cleanup ran
+	restartInMemory() // a restart before the cleanup ran
 	if g := currentGrant("t-cat"); g != nil {
 		t.Errorf("the original grant serves after a restart: %+v", g)
 	}
@@ -1117,9 +1117,33 @@ func TestRetiredGrantAtTheSamePinServesNothing(t *testing.T) {
 	if _, _, _, err := refreshGrantGen(context.Background(), "t-cat", ""); err == nil {
 		t.Error("a retired grant was renewed")
 	}
-	resetOAuthState(t) // a restart: only the files remain
+	restartInMemory() // a restart: only the files remain
+	if retiredSnap.file != nil {
+		t.Fatal("the restart kept the remembered set")
+	}
+	if s, _ := secrets.Load(); len(s.MCPOAuth) != 1 {
+		t.Fatalf("the restart lost the stored grant: %+v", s.MCPOAuth)
+	}
 	if g := currentGrant("t-cat"); g != nil {
 		t.Errorf("a retired grant serves after a restart: %+v", g)
+	}
+	// A cache that is there and cannot be read for a moment keeps the grant out, and a read
+	// that works again finds the set (an empty one was not remembered).
+	forgetRetiredSnap()
+	if err := os.Chmod(tenantCachePath(), 0); err != nil {
+		t.Fatal(err)
+	}
+	if !grantRetired(&s.MCPOAuth[0]) {
+		t.Error("an unreadable cache let the grant through")
+	}
+	if retiredSnap.file != nil {
+		t.Error("a failed read was remembered")
+	}
+	if err := os.Chmod(tenantCachePath(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !grantRetired(&s.MCPOAuth[0]) || retiredSnap.file == nil {
+		t.Error("the read that works again did not find the set")
 	}
 	pollTenant(t, def)
 	if s, _ := secrets.Load(); len(s.MCPOAuth) != 0 {
