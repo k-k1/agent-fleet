@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,47 @@ func withScheduler(t *testing.T, on bool) {
 	prev := schedulerRunning
 	schedulerRunning = on
 	t.Cleanup(func() { schedulerRunning = prev })
+}
+
+func TestRunningWakeHoldsAgainstIdleStopButNotExplicitStop(t *testing.T) {
+	ctx := context.Background()
+	_, ws, mgr := reaperLifecycleFixture(t)
+	rt := newReaperFenceRuntime(t)
+	rp := &reaper{mgr: mgr}
+	done := make(chan struct{})
+	go func() {
+		rp.stopWorkspace(ctx, rt, ws, time.Second, 0)
+		close(done)
+	}()
+	select {
+	case <-rt.fenceEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("idle stop did not reach its fence")
+	}
+	f := &wakeFirer{mgr: mgr, settle: 2 * time.Second}
+	t.Cleanup(f.waitReleases)
+	res := &resolved{ws: ws, rt: rt, mv: store.MembershipView{MembershipID: ws.MembershipID}}
+	status, session, err := f.fireResolved(ctx, res, store.Schedule{WakePolicy: "wake"}, time.Now(), true)
+	if err != nil || status != statusWakeRunning || session != "" {
+		t.Fatalf("wake = %q, %q, %v", status, session, err)
+	}
+	close(rt.fenceRelease)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("idle stop did not finish")
+	}
+	if rt.stops.Load() != 0 {
+		t.Fatal("idle stop interrupted the wake")
+	}
+	manualRT := newReaperFenceRuntime(t)
+	close(manualRT.fenceRelease)
+	res.rt = manualRT
+	rec := httptest.NewRecorder()
+	workspaceAPI{mgr: mgr}.stop(rec, httptest.NewRequest(http.MethodPost, "/stop", nil), res)
+	if rec.Code != http.StatusOK || manualRT.stops.Load() != 1 {
+		t.Fatalf("explicit stop: status=%d stops=%d body=%s", rec.Code, manualRT.stops.Load(), rec.Body.String())
+	}
 }
 
 func wakeAt(d time.Duration) string {
