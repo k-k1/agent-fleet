@@ -9,3 +9,5 @@
 # comparison as unknown (and TestReviewedRouteNamesAreLeftOut fails on main). When the CLI drops a
 # name, delete its line here too, or a later release that brings it back would pass as reviewed.
 CLAUDE_CODE_LAUNCHER_RUNS_API_KEY_HELPER	Only tells a host-managed CLI that the launcher runs the apiKeyHelper, which changes how the login is classified (launcher_credential), not where calls or the bearer go. Its siblings CLAUDE_CODE_HOST_CREDS_FILE and CLAUDE_CODE_HOST_AUTH_ENV_VAR are likewise not in routeOverrides.
+STOP_USING_API_KEY_HINT	Export alias for a UI message shown when an API key should no longer be used.
+UNUSED_API_KEY_NOTE	Export alias for a UI message about a key the CLI did not select.
