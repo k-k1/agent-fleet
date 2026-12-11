@@ -1,6 +1,6 @@
 package bridge
 
-// P2b (docs/log/37): button-drive a session's pending AskUserQuestion / permission /
+// P2b (docs/log/37): button-drive a session's pending AskUserQuestion or
 // plan approval from Discord Message Components, so the fleet can be answered
 // without the Console (composes with P2a reply-inject and the full-text bridge).
 // This file is the SEND half — turning a pending payload into action-row buttons
@@ -36,7 +36,7 @@ const (
 // custom_id scheme: pipe-joined, "af" tagged, well under Discord's 100-char cap.
 //
 //	af|q|<sid>|<qi>|<oi>|<fp>   AskUserQuestion option (qi/oi = question/option index)
-//	af|p|<allow|deny>|<sid>|<tok>  tool-permission decision, bound to the prompt by tok
+//	af|p|<allow|deny>|<sid>|<tok>  legacy tool-permission button
 //	af|pl|<approve|reject>|<sid>  plan approval decision
 //	af|op|<approve|reject>|<id>   operator destructive-action approval (P3, approval.go)
 //
@@ -84,13 +84,6 @@ func (d *discordProvider) interactive() bool {
 func (d *discordProvider) buttonMessages(m Message) []outMsg {
 	en := d.creds.Lang == "en"
 	switch m.Kind {
-	case "permission-request":
-		if m.PermissionToken == "" {
-			return nil // unbound buttons would approve whatever prompt is current
-		}
-		return []outMsg{{components: decisionRow(
-			"p", m.SessionName, "allow", label(en, "許可", "Allow"), buttonSuccess,
-			"deny", label(en, "拒否", "Deny"), buttonDanger, m.PermissionToken)}}
 	case "plan-approval":
 		return []outMsg{{components: decisionRow(
 			"pl", m.SessionName, "approve", label(en, "承認", "Approve"), buttonSuccess,
@@ -101,15 +94,13 @@ func (d *discordProvider) buttonMessages(m Message) []outMsg {
 	return nil
 }
 
-// decisionRow builds a single action row of two decision buttons (allow/deny,
-// approve/reject). kind is the custom_id tag ("p" / "pl").
-// extra is appended to both custom ids (the permission token).
-func decisionRow(kind, sid, a, aLabel string, aStyle int, b, bLabel string, bStyle int, extra ...string) []any {
+// decisionRow builds an action row of approval buttons for a plan or operator action.
+func decisionRow(kind, sid, a, aLabel string, aStyle int, b, bLabel string, bStyle int) []any {
 	return []any{map[string]any{
 		"type": compActionRow,
 		"components": []any{
-			button(customID(append([]string{kind, a, sid}, extra...)...), aLabel, aStyle),
-			button(customID(append([]string{kind, b, sid}, extra...)...), bLabel, bStyle),
+			button(customID(kind, a, sid), aLabel, aStyle),
+			button(customID(kind, b, sid), bLabel, bStyle),
 		},
 	}}
 }

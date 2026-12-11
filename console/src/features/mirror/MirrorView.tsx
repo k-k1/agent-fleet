@@ -745,6 +745,7 @@ function MirrorViewBody({
           actions={actions}
           plan={plan}
           questionInline={dedup.hidden}
+          onOpenTerminal={() => onToggleMirror(false)}
         />
         </div>
         <JumpPills

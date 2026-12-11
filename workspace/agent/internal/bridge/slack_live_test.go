@@ -58,7 +58,7 @@ func TestSlackLiveSend(t *testing.T) {
 		if os.Getenv("AF_SLACK_BUTTONS") == "1" {
 			if err := tp.Send(Message{Kind: "permission-request", SessionName: "af-live-thread",
 				DisplayName: "AF live buttons", SessionKind: "claude"}); err != nil {
-				t.Fatalf("buttons: %v", err)
+				t.Fatalf("permission notification: %v", err)
 			}
 		}
 	}

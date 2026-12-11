@@ -166,11 +166,10 @@ test("comments on a plan awaiting approval: if they do not arrive, keep the butt
 
   // --- when it does not arrive ---
   await send.click();
-  // The reason for the refusal reaches the user as-is (wording that points at the permission
-  // card). Stacking a generic "could not send" on top would bury the specific reason, so there
-  // must be exactly one toast.
+  // The permission refusal should direct the user to the terminal. A generic send failure
+  // would bury that guidance, so there must be exactly one toast.
   await expect(page.getByRole("alert")).toHaveCount(1);
-  await expect(page.getByRole("alert")).toContainText("許可の判断待ち");
+  await expect(page.getByRole("alert")).toContainText("ターミナルで許可リクエスト");
   // The point: unless the comments stay unsent and the button keeps its count, they cannot be
   // retyped.
   await expect(card.locator(".mt-plan-comment-sent")).toHaveCount(0);

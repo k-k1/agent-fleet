@@ -99,17 +99,16 @@ func TestQuestionMessagesFallbacks(t *testing.T) {
 }
 
 func TestButtonMessagesPermissionAndPlan(t *testing.T) {
-	d := &discordProvider{creds: secrets.DiscordCreds{Lang: ""}}
-	if got := d.buttonMessages(Message{Kind: "permission-request", SessionName: "sp"}); got != nil {
-		t.Fatalf("a permission event without a token must not get buttons, got %d", len(got))
+	d := &discordProvider{creds: secrets.DiscordCreds{Lang: "en"}}
+	var legacy Message
+	if err := json.Unmarshal([]byte(`{"kind":"permission-request","sessionName":"sp","permissionToken":"tok1"}`), &legacy); err != nil {
+		t.Fatal(err)
 	}
-	perm := d.buttonMessages(Message{Kind: "permission-request", SessionName: "sp", PermissionToken: "tok1"})
-	if len(perm) != 1 {
-		t.Fatalf("permission messages=%d", len(perm))
+	if got := d.buttonMessages(legacy); got != nil {
+		t.Fatalf("queued permission notification got buttons: %v", got)
 	}
-	cids := buttonCustomIDs(t, perm[0])
-	if len(cids) != 2 || cids[0] != customID("p", "allow", "sp", "tok1") || cids[1] != customID("p", "deny", "sp", "tok1") {
-		t.Fatalf("permission custom_ids=%v", cids)
+	if got := legacy.Text("en"); !strings.Contains(got, "Console terminal") {
+		t.Fatalf("missing terminal guidance: %q", got)
 	}
 	plan := d.buttonMessages(Message{Kind: "plan-approval", SessionName: "sp"})
 	pc := buttonCustomIDs(t, plan[0])

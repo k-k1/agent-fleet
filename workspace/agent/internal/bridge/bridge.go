@@ -67,13 +67,8 @@ type Message struct {
 	// Questions is the pending AskUserQuestion payload (claude's tool_input.questions
 	// array, verbatim) for P2b button rendering (docs/log/37). Populated only for the
 	// "question" kind; an interact-capable provider renders one option button per
-	// choice. Nil for every other kind (plan-approval / permission-request use fixed
-	// allow/deny buttons that need no payload).
+	// choice. Nil for every other kind.
 	Questions json.RawMessage `json:"questions,omitempty"`
-	// PermissionToken identifies the permission prompt a "permission-request" event was
-	// raised for (sessionx permissionToken). The Allow/Deny buttons carry it so a click on a
-	// prompt that has since been replaced is refused. Empty = no buttons are posted.
-	PermissionToken string `json:"permissionToken,omitempty"`
 	// Target names the one provider a message is for (a scheduled run's chosen connection,
 	// #1560). Empty = every provider that wants the event group, as for any notification.
 	Target string `json:"target,omitempty"`
