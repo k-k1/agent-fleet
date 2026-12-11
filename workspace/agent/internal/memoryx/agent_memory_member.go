@@ -123,10 +123,11 @@ func memberSearchKey(e agentMemEntry, src agentMemSearchSrc) agentMemMemberSearc
 
 // agentMemMemberSearchOut is the Console's search answer.
 type agentMemMemberSearchOut struct {
-	Syntax          string                    `json:"syntax,omitempty"`
-	Hits            []agentMemMemberHit       `json:"hits"`
-	Fallback        string                    `json:"fallback,omitempty"`
-	MetadataMatches []agentMemMemberSearchKey `json:"metadataMatches,omitempty"`
+	Syntax            string                    `json:"syntax,omitempty"`
+	Hits              []agentMemMemberHit       `json:"hits"`
+	Fallback          string                    `json:"fallback,omitempty"`
+	MetadataMatches   []agentMemMemberSearchKey `json:"metadataMatches,omitempty"`
+	MetadataTruncated bool                      `json:"metadataTruncated,omitempty"`
 }
 
 // agentMemMemberSearch ranks the memories of the user scope and every project (or the one scope
@@ -196,6 +197,7 @@ func agentMemMemberSearch(scope, project, query string, limit int, console *agen
 	out.Fallback = fallback
 	if console != nil {
 		out.MetadataMatches = console.metadataMatches
+		out.MetadataTruncated = console.metadataTruncated
 	}
 	for _, s := range found {
 		out.Hits = append(out.Hits, agentMemMemberHit{agentMemHit: agentMemHitOf(s, fallback), Project: s.src.c.Project})

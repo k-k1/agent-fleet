@@ -310,6 +310,7 @@ export interface MemorySearchKey {
 export interface MemorySearchResult {
   hits: MemorySearchHit[];
   metadataMatches: MemorySearchKey[];
+  metadataTruncated?: boolean;
 }
 
 /** One project of the store (member `entries/projects`): orphaned means its working copy is known to be gone. */

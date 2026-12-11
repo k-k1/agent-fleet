@@ -514,3 +514,18 @@ func TestAgentMemoryMemberSearchConfirmsMetadataBeyondHitLimit(t *testing.T) {
 		t.Fatalf("metadata confirmation was capped or included the draft: %s", body)
 	}
 }
+
+func TestAgentMemoryMetadataConfirmationBound(t *testing.T) {
+	var q agentMemConsoleSearch
+	entry := agentMemEntry{Name: "eligible", Scope: "user"}
+	for range agentMemMetadataMatchMax {
+		q.confirmMetadata(entry, agentMemSearchSrc{})
+	}
+	if len(q.metadataMatches) != agentMemMetadataMatchMax || q.metadataTruncated {
+		t.Fatalf("at the limit: %d entries, truncated=%t", len(q.metadataMatches), q.metadataTruncated)
+	}
+	q.confirmMetadata(entry, agentMemSearchSrc{})
+	if len(q.metadataMatches) != agentMemMetadataMatchMax || !q.metadataTruncated {
+		t.Fatalf("over the limit: %d entries, truncated=%t", len(q.metadataMatches), q.metadataTruncated)
+	}
+}

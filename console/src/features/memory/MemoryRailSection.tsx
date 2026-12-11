@@ -306,6 +306,7 @@ export function MemoryRailSection() {
         </div>
         {loadErr && <p className="memrail-note memrail-note--warn">{loadErr}</p>}
         {withheld > 0 && filter !== "forgotten" && <p className="memrail-note memrail-note--warn">{tr("mem.br_withheld", { n: withheld })}</p>}
+        {search.result.metadataTruncated && <p className="memrail-note" role="status">{tr("mem.br_search_truncated")}</p>}
         {search.error && <p className="memrail-note memrail-note--warn">{tr("mem.br_search_failed")} {search.error}</p>}
         {filter === "forgotten" ? (
           <>

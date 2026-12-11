@@ -201,12 +201,18 @@ describe("CommandPalette memory mode", () => {
       input().dispatchEvent(new Event("input", { bubbles: true }));
     });
     expect(names()).toEqual([]);
-    searchBody = { syntax: "terms", hits: [{ ...entries[2], snippets: ["commits rule"] }], metadataMatches: [{ scope: "user", name: "house-rules" }] };
+    searchBody = {
+      syntax: "terms",
+      hits: [{ ...entries[2], snippets: ["commits rule"] }],
+      metadataMatches: [{ scope: "user", name: "house-rules" }],
+      metadataTruncated: true,
+    };
     await settle(320);
     expect(names()).toEqual(["house-rules", "zebra-note"]);
     const last = new URL(asked.at(-1)!, "https://example.com");
     expect(last.searchParams.get("syntax")).toBe("terms");
     expect(last.searchParams.get("q")).toBe("commits　-draft");
+    expect(document.querySelector(".cp-talk-indexing")?.textContent).toMatch(/Memory search reached its result limit|メモリ検索の結果が上限/);
   });
 
   it("does not display an older Agent's literal minus search as an exclusion result", async () => {

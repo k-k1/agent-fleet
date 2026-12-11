@@ -683,14 +683,14 @@ export function CommandPalette() {
       clearTimeout(timer);
     };
   }, [memoryLive, q, queryActive, memRetry]);
+  const memoryResult = memAnswer?.query === q.trim() ? memAnswer.result : emptyMemorySearch;
   const memoryItems = useMemo<Item[]>(() => {
     // A list read while the workspace ran outlives it: rows hidden behind the stopped message must
     // not stay runnable, or Enter would open one.
     if (!running || !memList || !terms.length) return [];
-    const result = memAnswer?.query === q.trim() ? memAnswer.result : emptyMemorySearch;
-    const snippets = new Map(result.hits.map((h) => [keyOf(h), h.snippets?.[0]]));
-    return matchMemories(memList.entries, result, terms).map((m) => memoryItem(m, snippets.get(keyOf(m))));
-  }, [memList, memAnswer, terms, q, running, locale]);
+    const snippets = new Map(memoryResult.hits.map((h) => [keyOf(h), h.snippets?.[0]]));
+    return matchMemories(memList.entries, memoryResult, terms).map((m) => memoryItem(m, snippets.get(keyOf(m))));
+  }, [memList, memoryResult, terms, running, locale]);
 
   // The session list, ordered by the `order` frozen when the palette opened.
   //  - A session missing from `order` (born while open) goes to the foot. Slotting it into
@@ -1090,6 +1090,9 @@ export function CommandPalette() {
           <div className="cp-talk-indexing" role="status">
             {t("keys.palette.talk_indexing", { indexed: talk.indexed, total: talk.total })}
           </div>
+        )}
+        {mode === "memory" && running && queryActive && memoryResult.metadataTruncated && (
+          <div className="cp-talk-indexing" role="status">{t("mem.br_search_truncated")}</div>
         )}
         {mode === "memory" && memList && memList.withheld > 0 && (
           // Said once, as a count: a memory that failed the secret scan is never named here.

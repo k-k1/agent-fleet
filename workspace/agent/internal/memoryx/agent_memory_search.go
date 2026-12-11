@@ -133,11 +133,23 @@ func agentMemWarmSrcs(srcs []agentMemSearchSrc) {
 	}
 }
 
+// Metadata confirmations serve typeahead and need their own bound beyond the ranked hit cap.
+const agentMemMetadataMatchMax = 1000
+
 type agentMemConsoleSearch struct {
-	excluded        []string
-	memoryType      string
-	pinned          bool
-	metadataMatches []agentMemMemberSearchKey
+	excluded          []string
+	memoryType        string
+	pinned            bool
+	metadataMatches   []agentMemMemberSearchKey
+	metadataTruncated bool
+}
+
+func (q *agentMemConsoleSearch) confirmMetadata(e agentMemEntry, src agentMemSearchSrc) {
+	if len(q.metadataMatches) >= agentMemMetadataMatchMax {
+		q.metadataTruncated = true
+		return
+	}
+	q.metadataMatches = append(q.metadataMatches, memberSearchKey(e, src))
 }
 
 func (q *agentMemConsoleSearch) matches(e agentMemEntry) bool {
@@ -185,7 +197,7 @@ func agentMemRankLocked(srcs []agentMemSearchSrc, kind string, terms []string, l
 			case len(s.matched) == len(terms):
 				all = append(all, s)
 				if console != nil && len(console.excluded) > 0 && s.metadataMatch {
-					console.metadataMatches = append(console.metadataMatches, memberSearchKey(e, src))
+					console.confirmMetadata(e, src)
 				}
 			case console == nil && len(s.matched) > 0:
 				partial = append(partial, s)

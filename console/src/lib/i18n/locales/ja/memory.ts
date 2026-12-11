@@ -137,6 +137,7 @@ export const memory = {
   "mem.br_empty": "この範囲にメモリはありません。",
   "mem.br_no_match": "一致するメモリはありません。",
   "mem.br_searching": "検索中…",
+  "mem.br_search_truncated": "メモリ検索の結果が上限に達しました。検索条件を絞り込んでください。",
   "mem.br_search_failed": "メモリの本文を検索できませんでした。照合できる項目だけを表示しています。",
   "mem.br_forget_unavailable": "{name} はここから忘れさせられません。履歴に忘れさせる起点となる変更がありません。",
   "mem.br_withheld": "{n} 件のメモリは、秘密情報を含む可能性があるか読み取れないため表示していません。",

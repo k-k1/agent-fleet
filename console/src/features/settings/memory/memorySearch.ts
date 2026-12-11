@@ -18,6 +18,7 @@ export function readMemorySearchResult(data: Record<string, unknown>, query: str
   return {
     hits: Array.isArray(data.hits) ? data.hits as MemorySearchHit[] : [],
     metadataMatches: Array.isArray(data.metadataMatches) ? data.metadataMatches as MemorySearchKey[] : [],
+    metadataTruncated: data.metadataTruncated === true,
   };
 }
 
