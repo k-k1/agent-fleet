@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/jsonc"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
@@ -355,8 +356,8 @@ func TestBedrockRouteRefusesAConfigThatWidensTheProviders(t *testing.T) {
 func TestStripJSONC(t *testing.T) {
 	in := "{ \"a\": \"x // not a comment\", // c\n \"b\": [1, 2, /* d */ ], \"c\": \"/* s */,}\", }"
 	var v map[string]any
-	if err := json.Unmarshal(stripJSONC([]byte(in)), &v); err != nil {
-		t.Fatalf("%v: %s", err, stripJSONC([]byte(in)))
+	if err := json.Unmarshal(jsonc.Strip([]byte(in)), &v); err != nil {
+		t.Fatalf("%v: %s", err, jsonc.Strip([]byte(in)))
 	}
 	if v["a"] != "x // not a comment" || v["c"] != "/* s */,}" || len(v["b"].([]any)) != 2 {
 		t.Fatalf("parsed %v", v)

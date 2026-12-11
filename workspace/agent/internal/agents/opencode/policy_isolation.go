@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/jsonc"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
@@ -304,7 +305,7 @@ func pinConflict(files []string, customProvider string) (file, key string) {
 			continue
 		}
 		var top map[string]json.RawMessage
-		if json.Unmarshal(stripJSONC(b), &top) != nil {
+		if json.Unmarshal(jsonc.Strip(b), &top) != nil {
 			ks := []string{"enabled_providers", "policies"}
 			if customProvider != "" {
 				ks = append(ks, "baseURL", "baseUrl")
