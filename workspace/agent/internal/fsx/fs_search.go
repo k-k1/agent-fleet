@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/searchquery"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
 )
 
@@ -34,18 +35,25 @@ const (
 	fsSearchTimeout      = 5 * time.Second
 )
 
-// HandleSearch: GET /fs/search?path=<root>&q=<query>&limit=<n>
+// HandleSearch: GET /fs/search?path=<root>&q=<query>&limit=<n>[&syntax=terms]
 // Returns home-relative paths of files under <root> whose path (relative to the
-// root) contains <query>, case-insensitively.
+// root) contains <query>, case-insensitively. Console callers can opt in to term matching.
 func HandleSearch(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	qPath := r.URL.Query().Get("path")
+	terms := []searchquery.Term{{Text: q}}
+	if r.URL.Query().Get("syntax") == searchquery.Syntax {
+		terms = searchquery.Parse(q)
+	}
 	full, rel, ok := SafeBrowsePath(qPath)
 	if !ok || isCodexGeneratedImagesPath(full) || !fsQueryResolvedOK(qPath, full) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_path", "invalid path")
 		return
 	}
-	if q == "" {
+	for i := range terms {
+		terms[i].Text = strings.ToLower(terms[i].Text)
+	}
+	if q == "" || len(terms) == 0 {
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"results": []string{}, "truncated": false})
 		return
 	}
@@ -97,14 +105,13 @@ func HandleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ql := strings.ToLower(q)
 	results := []string{}
 	truncated := false
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {
 		line := sc.Text() // path relative to `full`, slash-separated
-		if line == "" || !strings.Contains(strings.ToLower(line), ql) {
+		if line == "" || !searchquery.Matches(terms, strings.ToLower(line)) {
 			continue
 		}
 		// home-relative path: what the tree rows and FileView use to open a file.

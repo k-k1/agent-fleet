@@ -6,6 +6,7 @@
 // session whose PR is #1662. That is also why these tokens are kept out of the free-text haystacks.
 //
 // Pure, so the node tests reach it without a store; the hook over the ledger is useRefIndex.ts.
+import type { SearchTerm } from "../../lib/searchQuery.ts";
 import type { Session } from "../../types/session.ts";
 import type { WorkItemSessionRef } from "../workitems/read.ts";
 
@@ -46,15 +47,25 @@ export function refQuery(q: string): RefQuery | null {
  * "PROJ-123"), or null. A bare number matches any repository's; a qualified one only its own. */
 export function matchSessionRef(s: Session, idx: RefIndex, rq: RefQuery | null): string | null {
   if (!rq) return null;
-  if ("key" in rq) return idx.get(s.name)?.find((k) => k.toLowerCase() === rq.key) ?? null;
-  if (s.pr && String(s.pr.number) === rq.num) {
+  if (!("key" in rq) && s.pr && String(s.pr.number) === rq.num) {
     const repo = PR_URL.exec(s.pr.url || "")?.[1]?.toLowerCase() ?? "";
     if (!rq.repo || rq.repo === repo) return "PR #" + s.pr.number;
   }
-  for (const k of idx.get(s.name) || []) {
-    const i = k.indexOf("#");
-    if (i < 0 || k.slice(i + 1) !== rq.num) continue;
-    if (!rq.repo || k.slice(0, i).toLowerCase() === rq.repo) return k;
-  }
-  return null;
+  return idx.get(s.name)?.find((key) => matchesRefKey(rq, key)) ?? null;
+}
+
+/** Text still participates when no link is known, but a literal reference in a title must
+ * keep its boundary too: searching -#12 must not exclude a row titled "Review #123". */
+export function matchesSessionTermText(text: string, term: SearchTerm, ref: RefQuery | null): boolean {
+  if (!term.excluded || !ref || !("key" in ref || term.text.includes("#"))) return text.includes(term.text);
+  const escaped = term.text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const left = term.text.startsWith("#") ? "" : "(?:^|[^a-z0-9_./-])";
+  return new RegExp(left + escaped + "(?![a-z0-9_])").test(text);
+}
+
+export function matchesRefKey(ref: RefQuery, key: string): boolean {
+  const lower = key.toLowerCase();
+  if ("key" in ref) return lower === ref.key;
+  const i = lower.indexOf("#");
+  return i >= 0 && lower.slice(i + 1) === ref.num && (!ref.repo || lower.slice(0, i) === ref.repo);
 }

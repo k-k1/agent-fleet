@@ -1,3 +1,4 @@
+import { parseSearchQuery } from "../../lib/searchQuery.ts";
 // FilesSection — the rail-bottom global file browser. The primary tree stays
 // rooted at "repos" (the working copies are the daily objects, one level deep),
 // and a separate collapsed "home" disclosure below it lazily mounts a second
@@ -51,7 +52,8 @@ export const FilesSection = memo(function FilesSection() {
       localStorage.setItem(VIEW_KEY, v);
     } catch {}
   };
-  const searchRoot = q.trim() && scope === "home" ? "" : "repos";
+  const hasQuery = parseSearchQuery(q).length > 0;
+  const searchRoot = hasQuery && scope === "home" ? "" : "repos";
 
   useEffect(() => {
     const p = reveal.path;
@@ -84,12 +86,12 @@ export const FilesSection = memo(function FilesSection() {
   // old scrollTop behind. Bring this section back to the viewport when a search
   // starts so its results do not end up below the visible area.
   useLayoutEffect(() => {
-    const searching = !!q.trim();
+    const searching = hasQuery;
     if (searching && !wasSearchingRef.current) {
       sectionBodyRef.current?.closest(".ui-section")?.scrollIntoView({ block: "start" });
     }
     wasSearchingRef.current = searching;
-  }, [q]);
+  }, [hasQuery]);
 
   return (
     <Section
@@ -130,7 +132,7 @@ export const FilesSection = memo(function FilesSection() {
       {view === "changes" ? (
         <FilesChanges />
       ) : (
-        <div ref={sectionBodyRef} className={q.trim() ? "files-search-active" : undefined}>
+        <div ref={sectionBodyRef} className={hasQuery ? "files-search-active" : undefined}>
           <div ref={filterBarRef} className="proj-filter-bar">
             <div className="proj-filter">
               <Icon name="search" />
@@ -139,6 +141,7 @@ export const FilesSection = memo(function FilesSection() {
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                   if (e.key === "Escape") setQ("");
                   // Enter hands focus to the tree (its keydown then drives selection).
                   else if (e.key === "Enter") {
@@ -148,6 +151,7 @@ export const FilesSection = memo(function FilesSection() {
                 }}
                 placeholder={tr("pj.filter_files_ph")}
                 aria-label={tr("pj.filter_files_aria")}
+                title={tr("common.search_terms")}
               />
               <span className="files-search-scope" role="group" aria-label={tr("pj.search_scope")}>
                 <button
@@ -181,7 +185,7 @@ export const FilesSection = memo(function FilesSection() {
           <ProjectFiles root={searchRoot} markRepos={searchRoot === "repos"} searchable groupByRepo={scope === "repos"} />
           {/* Browsing shortcut for home while the repos scope is selected. Lazy:
               mounted only while open and hidden during a recursive search. */}
-          {!q && (
+          {!hasQuery && (
             <>
               <button
                 type="button"

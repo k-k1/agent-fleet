@@ -1,3 +1,4 @@
+import { parseSearchQuery, matchesSearchText } from "../../lib/searchQuery.ts";
 // SpacesSection — the Sessions view's Spaces section (ADR 0142 decision 9): sessions that run
 // in a space (~/spaces/<folder>), grouped by space. Hidden while no session runs in one, like
 // Other sessions. Which sessions belong here is the Agent's answer (Session.space, decided by
@@ -15,7 +16,7 @@ import { useRepoRailContext, type RepoRailContext } from "../repos/useRepoRail.t
 import { useShownSchedules } from "..//schedules/store.ts";
 import { shellPlaceKey, spaceGroups, spaceTree, type SpaceGroup, type SpaceTreeNode } from "../../lib/project.ts";
 import { useActiveWorkingSet, sessionInSet } from "../../lib/workingSetsStore.ts";
-import { useProjectFilter, normQuery, sessionMatches } from "./filter.ts";
+import { useProjectFilter, sessionMatches } from "./filter.ts";
 import { useRefIndex } from "../sessions/useRefIndex.ts";
 import { useRailRoving } from "./useRailRoving.ts";
 import { useUnreadSessions } from "../notifications/unread.ts";
@@ -34,7 +35,7 @@ export const SpacesSection = memo(function SpacesSection() {
   const spaces = useSpaceNames(sessions);
   const ctx = useRepoRailContext();
   const actions = useSessionActions();
-  const nq = normQuery(useProjectFilter((f) => f.q));
+  const terms = parseSearchQuery(useProjectFilter((f) => f.q));
   const refs = useRefIndex();
   const rail = useRailRoving();
   // The rename dialog that is open: the space, and the workspace it was opened in. A dialog of
@@ -63,10 +64,10 @@ export const SpacesSection = memo(function SpacesSection() {
   const groups = [...base, ...shellSpaces.filter((f) => !known.has(f)).sort().map((folder) => ({ folder, sessions: [] as Session[] }))]
     .map((g) => {
       const label = spaceLabel(g.folder, spaces);
-      const byLabel = !!nq && label.toLowerCase().includes(nq);
+      const byLabel = matchesSearchText(terms, label);
       const shells = counts.get(shellPlaceKey({ kind: "space", folder: g.folder })) ?? 0;
-      const own = g.sessions.filter((s) => (!wset || sessionInSet(wset, s)) && (byLabel || sessionMatches(s, nq, refs)));
-      return { ...g, label, sessions: own, listed: own.length > 0 || (shells > 0 && (!nq || byLabel)) };
+      const own = g.sessions.filter((s) => (!wset || sessionInSet(wset, s)) && sessionMatches(s, terms, refs, label));
+      return { ...g, label, sessions: own, listed: own.length > 0 || (shells > 0 && byLabel) };
     })
     .filter((g) => g.listed);
 

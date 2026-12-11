@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -124,4 +126,35 @@ func indexOf(s, sub string) int {
 		}
 	}
 	return -1
+}
+
+func TestHandleFSSearchTermsBeforeLimit(t *testing.T) {
+	if _, err := exec.LookPath("rg"); err != nil {
+		t.Skip("rg not installed")
+	}
+	home := t.TempDir()
+	t.Setenv("AF_BROWSE_ROOT", home)
+	docs := filepath.Join(home, "repos", "docs")
+	mustMkdir(t, docs)
+	mustWrite(t, filepath.Join(docs, "a-draft-日本語-guide.md"), "x")
+	mustWrite(t, filepath.Join(docs, "b-legacy-日本語-guide.md"), "x")
+	mustWrite(t, filepath.Join(docs, "c-日本語-guide.md"), "x")
+	mustWrite(t, filepath.Join(docs, "-literal.md"), "x")
+
+	check := func(query, syntax string, want []string) {
+		t.Helper()
+		params := url.Values{"path": {"repos"}, "q": {query}, "limit": {"1"}, "syntax": {syntax}}
+		w := httptest.NewRecorder()
+		HandleSearch(w, httptest.NewRequest(http.MethodGet, "/fs/search?"+params.Encode(), nil))
+		var got struct{ Results []string }
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || !reflect.DeepEqual(got.Results, want) {
+			t.Fatalf("%q: %d %s, want %v", query, w.Code, w.Body.String(), want)
+		}
+	}
+
+	check("docs guide　日本語 -draft -legacy", "terms", []string{"repos/docs/c-日本語-guide.md"})
+	check("docs guide　日本語 -draft -legacy", "", []string{})
+	check("-guide", "terms", []string{"repos/docs/-literal.md"})
+	check(`\-literal`, "terms", []string{"repos/docs/-literal.md"})
+	check("-", "terms", []string{})
 }

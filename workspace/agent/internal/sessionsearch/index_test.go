@@ -472,3 +472,25 @@ func TestSearchFiltersByTheStoredPlace(t *testing.T) {
 		}
 	}
 }
+
+func TestConversationTermsExcludeBeforeCaps(t *testing.T) {
+	f := installFake(t)
+	f.metas = []session.Meta{{Name: "mix", Kind: "claude"}, {Name: "other", Kind: "codex"}}
+	f.turns["mix"] = []transcript.Turn{
+		say(0, "user", "draft release release 日本語"),
+		say(1, "user", "legacy release release 日本語"),
+		say(2, "user", "release 日本語 -Published"),
+	}
+	f.turns["other"] = []transcript.Turn{say(0, "user", "release draft")}
+	_ = runPass()
+	for _, q := range []string{"release　日本語 -draft -legacy", "-draft -legacy", `release \-published -draft`} {
+		res, err := Search(Query{Q: q, TermSyntax: true, Limit: 1, PerSession: 1})
+		if err != nil || len(res.Hits) != 1 || res.Hits[0].Session != "mix" || res.Hits[0].Idx != 2 {
+			t.Fatalf("%q: got %+v, err %v, want the eligible turn at index 2", q, res.Hits, err)
+		}
+	}
+	res := search(t, "release -draft")
+	if len(res.Hits) == 0 || res.Hits[0].Idx == 2 {
+		t.Fatalf("legacy -draft stopped matching draft: %+v", res.Hits)
+	}
+}

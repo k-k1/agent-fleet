@@ -24,6 +24,7 @@ export const workitems: Record<keyof typeof jaWorkitems, string> = {
   "wi.empty": "No matching items",
   "wi.filter_ph": "Find in this list",
   "wi.filter_empty": "No row matches the filter",
+  "wi.search_local_terms": "Exclusions and escaped terms filter this list. Tracker search uses its own syntax.",
   "wi.search_tracker": "Search the tracker for “{q}”",
   "wi.searching": "Searching…",
   "wi.search_head": "Matches for “{q}” in the tracker (not kept in the list)",

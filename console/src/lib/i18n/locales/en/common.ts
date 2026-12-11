@@ -71,6 +71,7 @@ export const common: Record<keyof typeof jaCommon, string> = {
   "common.save_failed": "Failed to save.",
 
   // --- common (delete/cancel) ---
+  "common.search_terms": "Separate required terms with spaces. Use -term to exclude a match.",
   "common.cancel": "Cancel",
   "common.delete": "Delete",
   "common.delete_confirm": "Delete",

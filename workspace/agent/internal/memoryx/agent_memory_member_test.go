@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -462,4 +463,30 @@ func TestAgentMemoryForgottenRestoreNeedsTheMark(t *testing.T) {
 	if err != nil || len(ch.Changes) != 1 || ch.Changes[0].AuthorKind != "member" {
 		t.Fatalf("restore change: %+v %v", ch, err)
 	}
+}
+
+func TestAgentMemoryMemberSearchTermsBeforeLimit(t *testing.T) {
+	_, _, _ = agentMemTestEnv(t)
+	c := agentMemCallerT(t, "claude-main")
+	now := time.Date(2026, 10, 4, 9, 0, 0, 0, time.UTC)
+	memSearchSave(t, c, "release-good", "production", "read the 日本語 guide", now)
+	memSearchSave(t, c, "release-new", "production", "read the 日本語 draft", now.Add(time.Minute))
+	memSearchSave(t, c, "release-partial", "production", "English only", now.Add(2*time.Minute))
+
+	check := func(query, syntax, want, fallback string) {
+		t.Helper()
+		params := url.Values{"q": {query}, "limit": {"1"}, "syntax": {syntax}}
+		code, out, body := memberSearch(t, params.Encode())
+		if code != http.StatusOK || out.Fallback != fallback {
+			t.Fatalf("%q fallback %q: %d %s", query, out.Fallback, code, body)
+		}
+		if want == "" && len(out.Hits) != 0 || want != "" && (len(out.Hits) != 1 || out.Hits[0].Name != want) {
+			t.Fatalf("%q: got %s, want %q", query, body, want)
+		}
+	}
+	check("release　日本語", "terms", "release-new", "")
+	check("release　日本語 -draft", "terms", "release-good", "")
+	check("release 日本語 missing", "terms", "", "")
+	check("release 日本語 missing", "", "release-new", "any")
+	check("-draft -English", "terms", "release-good", "")
 }

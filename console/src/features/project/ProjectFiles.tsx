@@ -1,3 +1,4 @@
+import { matchesSearchText, parseSearchQuery } from "../../lib/searchQuery.ts";
 // ProjectFiles — the rail's file tree: a focused, self-contained lazy tree rooted
 // at one folder (the FilesSection mounts it once at "repos", so the top level is
 // the working copies themselves): expand/collapse (with single-child chain
@@ -33,7 +34,6 @@ import { useReposStore } from "../repos/store.ts";
 import { openRepoLog } from "../scm/open.ts";
 import { splitRepoPath } from "../scm/svnLog.ts";
 import { useFilesFilter } from "./filesFilter.ts";
-import { normQuery } from "./filter.ts";
 import { useActiveWorkingSet, folderInSet } from "../../lib/workingSetsStore.ts";
 import { WorkingCopyLabel } from "./WorkingCopyLabel.tsx";
 import { isContextMenuKey, menuAnchor } from "./contextMenuKey.ts";
@@ -163,10 +163,10 @@ export function ProjectFiles({ root, markRepos, searchable, groupByRepo, seconda
   const tenant = useTenantStore((s) => s.tenant);
   const scopedRefresh = useFilesStore((s) => s.scoped);
   const q = useFilesFilter((s) => s.q);
-  const nq = normQuery(q);
+  const terms = useMemo(() => parseSearchQuery(q), [q]);
   // Declared here (not next to the search effect below) because the auto-refresh
   // above it stands down while a recursive search owns the rows.
-  const searchMode = !!searchable && !!nq;
+  const searchMode = !!searchable && terms.length > 0;
   const wset = useActiveWorkingSet(); // Working sets (docs/log/52) — scoping of the repos tree
   const focusInput = useFilesFilter((s) => s.focusInput);
   const focusTreeN = useFilesFilter((s) => s.focusTreeN);
@@ -621,20 +621,20 @@ export function ProjectFiles({ root, markRepos, searchable, groupByRepo, seconda
   // It filters the rows currently shown (loaded / expanded) — the same scope as
   // the repositories filter.
   const filteredRows = useMemo(() => {
-    if (!nq) return rows;
+    if (!terms.length) return rows;
     const keep = new Array<boolean>(rows.length).fill(false);
     const stack: number[] = [];
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
       while (stack.length && rows[stack[stack.length - 1]].depth >= r.depth) stack.pop();
-      if (r.name.toLowerCase().includes(nq)) {
+      if (matchesSearchText(terms, r.name)) {
         keep[i] = true;
         for (const idx of stack) keep[idx] = true;
       }
       if (r.type === "dir") stack.push(i);
     }
     return rows.filter((_, i) => keep[i]);
-  }, [rows, nq]);
+  }, [rows, terms]);
 
   // Recursive search (searchable tree + active query): fetch the whole-subtree
   // matches from the backend (debounced), turned into flat file rows. The tree
@@ -648,6 +648,8 @@ export function ProjectFiles({ root, markRepos, searchable, groupByRepo, seconda
     }
     let alive = true;
     setSearching(true);
+    setSearchRows(null);
+    setSearchTrunc(false);
     const t = setTimeout(async () => {
       const { results, truncated } = await fsSearch(root, q);
       if (!alive) return;
@@ -1159,7 +1161,7 @@ export function ProjectFiles({ root, markRepos, searchable, groupByRepo, seconda
           <EmptyState icon="loading" title={tr("chat.ph_loading")} />
         ) : entries.length === 0 ? (
           <li className="proj-sub-empty">{tr("proj.empty")}</li>
-        ) : nq && displayRows.length === 0 ? (
+        ) : terms.length > 0 && displayRows.length === 0 ? (
           <li className="proj-sub-empty">{tr("proj.no_match", { q: q.trim() })}</li>
         ) : null}
         {displayRows.map((r, i) => {

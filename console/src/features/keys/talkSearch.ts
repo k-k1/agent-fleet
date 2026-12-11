@@ -40,7 +40,7 @@ export interface SessionSearchResult {
 const LIMIT = 30;
 
 export function sessionSearchPath(q: string): string {
-  return `api/session-search?q=${encodeURIComponent(q)}&limit=${LIMIT}`;
+  return `api/session-search?q=${encodeURIComponent(q)}&limit=${LIMIT}&syntax=terms`;
 }
 
 /** Runs one search. Rejects when the search did not run — a refused or failed answer from the CP

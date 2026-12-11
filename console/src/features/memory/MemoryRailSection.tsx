@@ -1,3 +1,4 @@
+import { matchesSearchText, parseSearchQuery } from "../../lib/searchQuery.ts";
 // MemoryRailSection — the Memory view of the left pane (ADR 0141 decisions 1–3): the filter, the
 // consolidator's proposals and the memories grouped by scope. It lists; it never decides or edits.
 // A proposal opens alone in the Memory pane, where Approve and Reject live, and a memory opens in
@@ -21,7 +22,7 @@ import { Section, SoloSection } from "../../ui/Section.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/Button.tsx";
 import { useSettingsUI } from "../settings/store.ts";
-import { hasEveryWord, keyOf, matchMemoriesDetail, scopeKey } from "../settings/memory/memorySearch.ts";
+import { keyOf, matchMemories, scopeKey } from "../settings/memory/memorySearch.ts";
 import { isAdviceOnly, matchesFilter, useConsolRun } from "../settings/memory/memoryProposals.tsx";
 import { useSettings } from "../../lib/settings.ts";
 import { proposalSubject } from "../settings/memory/memoryProposalPreview.tsx";
@@ -146,11 +147,12 @@ export function MemoryRailSection() {
     rootRef.current?.querySelector(`[data-row-key="${CSS.escape(activeKey)}"]`)?.scrollIntoView({ block: "nearest" });
   }, [activeKey, shownNow, rows, forgotten.rows]);
 
-  const q = query.trim().toLowerCase();
-  const search = useMemoryBodySearch(filter === "forgotten" ? "" : q, scopeShown);
+  const terms = parseSearchQuery(query);
+  const q = terms.length ? query : "";
+  const search = useMemoryBodySearch(filter === "forgotten" ? "" : q, scopeShown, type, filter === "pinned");
 
   const inScope = (rows ?? []).filter((m) => scopeShown === ALL_SCOPES || scopeKey(m) === scopeShown);
-  const { rows: matched, partial } = matchMemoriesDetail(inScope, search.hits, q, search.fallback);
+  const matched = matchMemories(inScope, search.hits, terms);
   const shown = matched.filter((m) => (filter !== "pinned" || m.pinned) && (!type || m.type === type));
   const groups = useMemo(() => groupByScope(shown, tr("mem.af_scope_user")), [shown, tr]);
 
@@ -159,7 +161,7 @@ export function MemoryRailSection() {
   const goneShown = (forgotten.rows ?? []).filter(
     (c) =>
       (scopeShown === ALL_SCOPES || scopeKey(c) === scopeShown) &&
-      (!q || hasEveryWord(`${c.name}\n${whereOf(c)}\n${c.authorKind}\n${c.authorSession}`.toLowerCase(), q)),
+      matchesSearchText(terms, `${c.name}\n${whereOf(c)}\n${c.authorKind}\n${c.authorSession}`),
   );
 
   const props = (proposals ?? []).filter((p) => matchesFilter(p.status, allProposals ? "all" : "pending"));
@@ -273,6 +275,7 @@ export function MemoryRailSection() {
             type="search"
             aria-label={tr("mem.br_search")}
             placeholder={tr("mem.br_search")}
+            title={tr("common.search_terms")}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -304,7 +307,6 @@ export function MemoryRailSection() {
         {loadErr && <p className="memrail-note memrail-note--warn">{loadErr}</p>}
         {withheld > 0 && filter !== "forgotten" && <p className="memrail-note memrail-note--warn">{tr("mem.br_withheld", { n: withheld })}</p>}
         {search.failed && <p className="memrail-note memrail-note--warn">{tr("mem.br_search_failed")}</p>}
-        {partial && filter !== "forgotten" && <p className="memrail-note">{tr("mem.br_search_partial")}</p>}
         {filter === "forgotten" ? (
           <>
             {forgotten.err && <p className="memrail-note memrail-note--warn">{tr("mem.br_forgotten_failed")}</p>}
@@ -346,7 +348,7 @@ export function MemoryRailSection() {
         ) : rows === null ? (
           <p className="memrail-note">{tr("common.loading")}</p>
         ) : shown.length === 0 ? (
-          !loadErr && <p className="memrail-note">{tr(emptyKey)}</p>
+          !loadErr && !search.failed && <p className="memrail-note">{tr(emptyKey)}</p>
         ) : (
           groups.map(([k, label, list]) => {
             // A group that holds the open memory or a search hit is never hidden: a fold that

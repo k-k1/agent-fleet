@@ -97,8 +97,16 @@ func Terms(q string) []string {
 // "Ⅲ" and "①"). User input never reaches FTS5 syntax unquoted — an operator or a stray quote
 // would otherwise be a syntax error, or worse, a different query.
 func MatchQuery(q string) (string, error) {
+	parts := matchParts(Terms(q))
+	if len(parts) == 0 {
+		return "", errEmptyQuery
+	}
+	return strings.Join(parts, " "), nil
+}
+
+func matchParts(terms []string) []string {
 	var parts []string
-	for _, term := range Terms(q) {
+	for _, term := range terms {
 		prefix := strings.HasSuffix(term, "*")
 		term = strings.TrimRight(term, "*")
 		toks := ftsTokens(term)
@@ -114,10 +122,7 @@ func MatchQuery(q string) (string, error) {
 		}
 		parts = append(parts, phrase)
 	}
-	if len(parts) == 0 {
-		return "", errEmptyQuery
-	}
-	return strings.Join(parts, " "), nil
+	return parts
 }
 
 // ftsTokens approximates how unicode61 splits IndexText's output — its token characters are the

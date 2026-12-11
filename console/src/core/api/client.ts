@@ -1110,7 +1110,7 @@ export const fsDelete = (path: string) => fsWrite(`api/fs/delete?path=${q(path)}
 // plus `truncated` when the result cap was hit. Never rejects — a proxy/agent
 // error folds into an empty result so the tree filter degrades gracefully.
 export const fsSearch = (root: string, query: string): Promise<{ results: string[]; truncated: boolean }> =>
-  api(`api/fs/search?path=${q(root)}&q=${q(query)}`).then((r) => ({
+  api(`api/fs/search?path=${q(root)}&q=${q(query)}&syntax=terms`).then((r) => ({
     results: Array.isArray(r?.results) ? (r.results as string[]) : [],
     truncated: !!r?.truncated,
   }));

@@ -29,7 +29,7 @@ export async function loadMemoryList(signal?: AbortSignal): Promise<MemoryList> 
 }
 
 export function memorySearchPath(q: string): string {
-  return `api/agents/memory/entries/member-search?limit=${LIMIT}&q=${encodeURIComponent(q)}`;
+  return `api/agents/memory/entries/member-search?limit=${LIMIT}&q=${encodeURIComponent(q)}&syntax=terms`;
 }
 
 /** Body search over the user scope and every project (no scope parameter). */

@@ -53,7 +53,7 @@ At the top of the left pane, pick a scope, a type and a chip.
 | Chip **All**, **Pinned** or **Forgotten** | Everything, the pinned ones, or the forgotten ones |
 
 - The **Search memories** box looks at once for every word you typed (in any order) in the name, description, type and author. When you stop typing it searches the bodies too.
-- When no memory holds every word, it shows the ones that hold some, under "**No memory contains every word. Showing memories that contain some of the words only.**"
+- Use `-word` to exclude an entry, even if the word appears only in its body. For example, `release 日本語 -draft` requires both positive terms. Half-width and full-width spaces both separate terms.
 - Pinned memories come first within their scope.
 - A memory's pane shows its text (rendered as Markdown), description, type, **Author**, **Updated** and **Uses** (how often agents read it). Your own reading and searching do not count as uses.
 - A memory whose name or text looks like a secret is not listed, only counted.

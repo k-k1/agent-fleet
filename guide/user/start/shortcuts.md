@@ -52,6 +52,8 @@ Available search scopes:
 - Archived sessions cannot open directly; pressing Enter opens the archive filtered to that session for restoration. Click **Show all** to view the full archive.
 - Each Conversations result shows the session ID and branch (or folder name if none) under the title to distinguish sessions with identical titles.
 
+Separate search terms with spaces to require every term. For example, `release 日本語 -draft` finds results matching both terms and excludes matches for `draft`. Full-width spaces also separate terms. To search for a literal leading hyphen, type `\-draft`.
+
 ## Act with the leader key
 
 Press **Ctrl+K** (**⌘K** on macOS), then press the sequence letters. Pausing briefly displays the available next keys, so sequences do not need to be memorized.

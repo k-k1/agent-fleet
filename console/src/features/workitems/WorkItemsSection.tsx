@@ -1,3 +1,4 @@
+import { parseSearchQuery } from "../../lib/searchQuery.ts";
 // WorkItemsSection (docs/log/80 P0) — the left-rail inbox of external tickets (GitHub Issue
 // and PR; Jira in P1). Membership-scoped and Control-Plane persisted like the memo queue,
 // so it renders in BOTH the running and the stopped rail — picking a ticket happens
@@ -267,12 +268,14 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
   // The filter is display only and the payload is kept whole, because a stopped workspace cannot
   // be asked for more.
   const uniform = useMemo(() => uniformMeta(items), [items]);
-  const matched = useMemo(() => items.filter((i) => matchWorkItem(i, needle)), [items, needle]);
+  const terms = useMemo(() => parseSearchQuery(needle), [needle]);
+  const matched = useMemo(() => items.filter((i) => matchWorkItem(i, terms)), [items, terms]);
   const crowded = items.length > RAIL_VISIBLE;
 
   const q = needle.trim();
   const truncated = !!payload?.queries.some((x) => x.enabled && x.matchTotal !== 0);
-  const canSearch = !!q && (matched.length === 0 || truncated);
+  const localOnly = terms.some((term) => term.excluded || term.literal);
+  const canSearch = terms.length > 0 && !localOnly && (matched.length === 0 || truncated);
   const remoteRows = useMemo(() => {
     if (!remote || remote.needle !== q) return null;
     const onRail = new Set(items.map((i) => `${i.provider}:${i.key}`));
@@ -400,8 +403,10 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
                   value={needle}
                   placeholder={tr("wi.filter_ph")}
                   aria-label={tr("wi.filter_ph")}
+                  title={tr("common.search_terms")}
                   onChange={(e) => changeNeedle(e.target.value)}
                   onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                     if (e.key === "Enter") searchTracker();
                     else if (e.key === "Escape") changeNeedle("");
                   }}
@@ -442,6 +447,7 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
           {matched.length === 0 && <div className="pane-empty">{tr("wi.filter_empty")}</div>}
           {/* Past the rail's cut (#1095). Offered when the filter found nothing or a query's page
               is known to be partial; a press, never a keystroke. */}
+          {localOnly && (matched.length === 0 || truncated) && <div className="wi-trunc">{tr("wi.search_local_terms")}</div>}
           {canSearch && !remoteRows && (
             <button
               type="button"

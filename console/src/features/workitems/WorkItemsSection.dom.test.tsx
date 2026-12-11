@@ -723,6 +723,22 @@ describe("WorkItemsSection", () => {
     expect(text()).toContain(t("wi.filter_empty"));
   });
 
+  it("keeps minus queries local and ignores Enter while confirming a Japanese composition", async () => {
+    const mixed = [...jiraRows(40), item({ id: "gh", key: "acme/web#45", title: "ログイン後に一覧が空になる" })];
+    workItemList.mockResolvedValue({ items: mixed, queries: [query], sessions: [], fetchedAt: "2026-08-26T09:00:00Z", running: true });
+    await render();
+    const input = host.querySelector<HTMLInputElement>(".wi-filter input")!;
+    await act(async () => typeInto(input, "ログイン　一覧 -下書き"));
+    expect(rows()).toBe(1);
+    await act(async () => typeInto(input, "ログイン　一覧 -一覧"));
+    expect(rows()).toBe(0);
+    await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    expect(workItemSearch).not.toHaveBeenCalled();
+    await act(async () => typeInto(input, "存在しない語"));
+    await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true })));
+    expect(workItemSearch).not.toHaveBeenCalled();
+  });
+
   // #1095: a ticket past the rail's cut is found by asking the tracker, on a press only.
   it("searches the tracker when the filter finds nothing, showing only rows not on the rail", async () => {
     const rail = [...jiraRows(40), item({ id: "gh", key: "acme/web#45" })];
