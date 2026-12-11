@@ -11,7 +11,7 @@ import (
 )
 
 // migratedTemplate is a SQLite database with every migration applied and the tenant "acme" in
-// it, made once per test binary; each newFakeCP opens its own copy. Applying the migrations was
+// it and its administrator, made once per test binary; each newFakeCP opens its own copy. Applying the migrations was
 // most of each test's time (measured: the package's tests took 327 s, and a -race run of the
 // issuer confirmation alone passed 10 minutes on a shared host).
 var migratedTemplate struct {
@@ -49,7 +49,18 @@ func openMigratedCopy(t *testing.T, ctx context.Context) *store.SQL {
 		if tpl.err = st.Migrate(ctx); tpl.err != nil {
 			return
 		}
-		if _, tpl.err = st.CreateTenant(ctx, "acme", "Acme"); tpl.err != nil {
+		tn, err := st.CreateTenant(ctx, "acme", "Acme")
+		if tpl.err = err; err != nil {
+			return
+		}
+		// The fake's administrator (fakeCP.TenantAdminFor answers identity "admin1"), for the
+		// writes that check the role again in their own transaction.
+		if _, tpl.err = st.DB().ExecContext(ctx, `INSERT INTO identity(id, email, user_key, role, status, last_login_at)
+			VALUES('admin1', 'admin1@example.com', 'admin1', 'user', 'active', ?)`, store.NowTS()); tpl.err != nil {
+			return
+		}
+		if _, tpl.err = st.DB().ExecContext(ctx, `INSERT INTO membership(id, identity_id, tenant_id, role, status, created_at)
+			VALUES('m-admin1', 'admin1', ?, 'tenant_admin', 'active', ?)`, tn.ID, store.NowTS()); tpl.err != nil {
 			return
 		}
 		// Everything into the main file, so copying it alone copies the database.

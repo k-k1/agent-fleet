@@ -564,6 +564,22 @@ func checkMCPServerCatalogIssuerConfirm(t *testing.T, st *SQL) {
 	}
 	ref := MCPServerCatalog{Registry: "https://registry.example", Name: "io.example/x", Version: "1.0.0",
 		URL: "https://x.example/mcp", Issuer: "https://as.example/old", IssuerPending: "https://as.example/new"}
+	admin, err := st.UpsertIdentity(ctx, "issuer-admin@example.com", "issuer-admin", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms, err := st.EnsureMembership(ctx, admin.ID, tn.ID, "tenant_admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit := func() AuditLog {
+		return AuditLog{ID: NewID(), TenantID: tn.ID, ActorKind: "user", ActorID: admin.ID, Action: "mcp.catalog.issuer_confirm",
+			Target: ref.Name, Detail: "d", At: NowTS()}
+	}
+	confirm := func(id string, revision int64, issuer string) (int64, error) {
+		return st.ConfirmMCPServerCatalogIssuer(ctx, MCPServerIssuerConfirm{TenantID: tn.ID, ID: id, Revision: revision,
+			Issuer: issuer, ActorID: admin.ID, UpdatedAt: "t", Audit: audit()})
+	}
 	mk := func(id, set string) MCPServerRow {
 		if err := st.CreateMCPServer(ctx, MCPServerRow{ID: id, TenantID: tn.ID, Name: id, Transport: "http", URL: ref.URL,
 			Enabled: true, Auth: "oauth", DailyCallLimit: 5, Catalog: ref}); err != nil {
@@ -578,10 +594,13 @@ func checkMCPServerCatalogIssuerConfirm(t *testing.T, st *SQL) {
 		return got
 	}
 	ok := mk("ok", "")
-	rev, err := st.ConfirmMCPServerCatalogIssuer(ctx, MCPServerIssuerConfirm{TenantID: tn.ID, ID: "ok", Revision: ok.Revision,
-		Issuer: ref.IssuerPending, UpdatedAt: "t"})
+	before, _ := st.ListAuditByTenant(ctx, tn.ID, 100)
+	rev, err := confirm("ok", ok.Revision, ref.IssuerPending)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if after, _ := st.ListAuditByTenant(ctx, tn.ID, 100); len(after) != len(before)+1 || after[0].Action != "mcp.catalog.issuer_confirm" {
+		t.Fatalf("audit %d -> %d", len(before), len(after))
 	}
 	got, _, _ := st.GetMCPServer(ctx, tn.ID, "ok")
 	want := ref
@@ -611,8 +630,7 @@ func checkMCPServerCatalogIssuerConfirm(t *testing.T, st *SQL) {
 		if name == "gone" {
 			target = "none"
 		}
-		if _, err := st.ConfirmMCPServerCatalogIssuer(ctx, MCPServerIssuerConfirm{TenantID: tn.ID, ID: target, Revision: b.Revision + c.rev,
-			Issuer: c.issuer, UpdatedAt: "t"}); !errors.Is(err, c.want) {
+		if _, err := confirm(target, b.Revision+c.rev, c.issuer); !errors.Is(err, c.want) {
 			t.Errorf("%s: %v", name, err)
 		}
 		if after, _, _ := st.GetMCPServer(ctx, tn.ID, id); after.Revision != b.Revision || after.Catalog != b.Catalog {
@@ -621,11 +639,71 @@ func checkMCPServerCatalogIssuerConfirm(t *testing.T, st *SQL) {
 	}
 	// A client at exactly the new issuer stays.
 	k := mk("keep", `oauth_client_id='corp', oauth_issuer='https://as.example/new'`)
-	if _, err := st.ConfirmMCPServerCatalogIssuer(ctx, MCPServerIssuerConfirm{TenantID: tn.ID, ID: "keep", Revision: k.Revision,
-		Issuer: ref.IssuerPending, UpdatedAt: "t"}); err != nil {
+	if _, err := confirm("keep", k.Revision, ref.IssuerPending); err != nil {
 		t.Fatal(err)
 	}
 	if got, _, _ := st.GetMCPServer(ctx, tn.ID, "keep"); got.OAuthClientID != "corp" || got.Catalog.Issuer != ref.IssuerPending {
 		t.Fatalf("%+v", got)
+	}
+
+	// An audit row that cannot be written leaves the pin as it was.
+	au := mk("audit", "")
+	dup := audit()
+	if err := st.InsertAudit(ctx, dup); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ConfirmMCPServerCatalogIssuer(ctx, MCPServerIssuerConfirm{TenantID: tn.ID, ID: "audit", Revision: au.Revision,
+		Issuer: ref.IssuerPending, ActorID: admin.ID, UpdatedAt: "t", Audit: dup}); err == nil {
+		t.Fatal("confirmed with an audit row that could not be written")
+	}
+	if got, _, _ := st.GetMCPServer(ctx, tn.ID, "audit"); got.Catalog != au.Catalog || got.Revision != au.Revision {
+		t.Fatalf("the pin moved without its audit row: %+v", got)
+	}
+
+	// A demotion that commits while the confirmation waits is seen: the write is refused.
+	dm := mk("demoted", "")
+	tx, err := st.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE membership SET role='member' WHERE id=?`, ms.ID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := confirm("demoted", dm.Revision, ref.IssuerPending)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("the confirmation did not wait for the demotion: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, ErrMCPServerNotTenantAdmin) {
+		t.Fatalf("after a demotion: %v", err)
+	}
+	if got, _, _ := st.GetMCPServer(ctx, tn.ID, "demoted"); got.Catalog != dm.Catalog || got.Revision != dm.Revision {
+		t.Fatalf("a demoted administrator moved the pin: %+v", got)
+	}
+	// Removed (inactive) is no administrator either; a platform operator is one without a membership.
+	if _, err := st.DB().ExecContext(ctx, `UPDATE membership SET role='tenant_admin', status='removed' WHERE id=?`, ms.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := confirm("demoted", dm.Revision, ref.IssuerPending); !errors.Is(err, ErrMCPServerNotTenantAdmin) {
+		t.Fatalf("inactive: %v", err)
+	}
+	op, err := st.UpsertIdentity(ctx, "op@example.com", "op", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().ExecContext(ctx, `UPDATE identity SET role='super_admin' WHERE id=?`, op.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ConfirmMCPServerCatalogIssuer(ctx, MCPServerIssuerConfirm{TenantID: tn.ID, ID: "demoted", Revision: dm.Revision,
+		Issuer: ref.IssuerPending, ActorID: op.ID, UpdatedAt: "t", Audit: audit()}); err != nil {
+		t.Fatalf("platform operator: %v", err)
 	}
 }

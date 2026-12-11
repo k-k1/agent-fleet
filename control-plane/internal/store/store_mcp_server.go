@@ -136,6 +136,10 @@ var ErrMCPServerNotPinnedOAuth = errors.New("MCP server definition is not pinned
 // definition holds as reported changed, or the definition holds none.
 var ErrMCPServerIssuerNotPending = errors.New("MCP server definition's issuer change is not pending")
 
+// ErrMCPServerNotTenantAdmin means the write's actor no longer administers the tenant when the
+// write runs: demoted, removed, or no longer a platform operator.
+var ErrMCPServerNotTenantAdmin = errors.New("actor is not an administrator of the tenant")
+
 // ErrMCPTenantNotFound means the tenant disappeared before the definition could be saved.
 var ErrMCPTenantNotFound = errors.New("MCP server tenant not found")
 
@@ -529,12 +533,15 @@ func (s *SQL) AdoptMCPServerCatalog(ctx context.Context, a MCPServerAdopt) (int6
 }
 
 // MCPServerIssuerConfirm is one administrator's confirmation of a pinned definition's reported
-// issuer change: Issuer replaces the pin, at Revision, while it is still the pending one.
+// issuer change: Issuer replaces the pin, at Revision, while it is still the pending one and
+// ActorID still administers the tenant. Audit is written in the same transaction.
 type MCPServerIssuerConfirm struct {
 	TenantID, ID string
 	Revision     int64
 	Issuer       string
+	ActorID      string
 	UpdatedAt    string
+	Audit        AuditLog
 }
 
 // ConfirmMCPServerCatalogIssuer moves a pinned definition's issuer to c.Issuer and ends the pending
@@ -542,13 +549,19 @@ type MCPServerIssuerConfirm struct {
 // definition that is gone (ErrMCPServerNotFound), was saved since c.Revision (ErrMCPServerChanged),
 // is not pinned to an OAuth issuer at its own URL (ErrMCPServerNotPinnedOAuth), holds another
 // pending issuer or none (ErrMCPServerIssuerNotPending), or has a registered client at another
-// issuer than c.Issuer (ErrMCPServerAdoptClient), which the pin would then never match.
+// issuer than c.Issuer (ErrMCPServerAdoptClient), which the pin would then never match. An actor
+// who no longer administers the tenant is refused too (ErrMCPServerNotTenantAdmin): the role is
+// read here, under a lock a demotion has to wait for, so a demotion either commits first and is
+// seen, or commits after this write. The audit row commits or rolls back with the pin.
 func (s *SQL) ConfirmMCPServerCatalogIssuer(ctx context.Context, c MCPServerIssuerConfirm) (int64, error) {
 	tx, err := s.beginMCPServerWrite(ctx, c.TenantID)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
+	if err := s.tenantAdminFence(ctx, tx, c.ActorID, c.TenantID); err != nil {
+		return 0, err
+	}
 	var (
 		revision                        int64
 		registry, catURL, url, auth     string
@@ -582,5 +595,40 @@ func (s *SQL) ConfirmMCPServerCatalogIssuer(ctx context.Context, c MCPServerIssu
 	if err != nil {
 		return 0, err
 	}
+	if err := insertAuditRow(ctx, tx, c.Audit); err != nil {
+		return 0, err
+	}
 	return next, tx.Commit()
+}
+
+// tenantAdminFence refuses, inside tx, an actor who is neither a platform operator nor an active
+// administrator of the tenant. On Postgres the rows read are locked FOR SHARE, so a concurrent
+// role or status change waits for tx; SQLite's tx already holds the database writer lock.
+func (s *SQL) tenantAdminFence(ctx context.Context, tx *sqlTx, actorID, tenantID string) error {
+	lock := ""
+	if s.dialect == "postgres" {
+		lock = " FOR SHARE"
+	}
+	var role string
+	err := tx.QueryRowContext(ctx, `SELECT role FROM identity WHERE id=?`+lock, actorID).Scan(&role)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrMCPServerNotTenantAdmin
+	case err != nil:
+		return err
+	case role == "super_admin":
+		return nil
+	}
+	var mrole, status string
+	err = tx.QueryRowContext(ctx, `SELECT role, status FROM membership WHERE identity_id=? AND tenant_id=?`+lock,
+		actorID, tenantID).Scan(&mrole, &status)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrMCPServerNotTenantAdmin
+	case err != nil:
+		return err
+	case mrole != "tenant_admin" || status != "active":
+		return ErrMCPServerNotTenantAdmin
+	}
+	return nil
 }

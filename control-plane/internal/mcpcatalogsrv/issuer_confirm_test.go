@@ -8,9 +8,11 @@ package mcpcatalogsrv
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalog"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -47,8 +49,8 @@ func issuerToken(t *testing.T, cp *fakeCP, cat Catalog) string {
 	t.Helper()
 	w := serve(cp, cat, http.MethodPost, issuerPath, issuerBody(pendingIssuer, ""))
 	got := decode[confirmAnswer](t, w)
-	reason := "issuer-moved:" + reasonIssuer(oldIssuer, false) + ">" + reasonIssuer(pendingIssuer, false)
-	if w.Code != http.StatusConflict || got.Error.Code != codeConfirm || got.Confirm.Reason != reason || got.Confirm.Token == "" ||
+	moved := "issuer-moved:" + reasonIssuer(oldIssuer, false) + ">" + reasonIssuer(pendingIssuer, false)
+	if w.Code != http.StatusConflict || got.Error.Code != codeConfirm || !strings.HasSuffix(got.Confirm.Reason, moved) || got.Confirm.Token == "" ||
 		got.Issuer != pendingIssuer || got.Target.Issuer != pendingIssuer || got.Target.URL != "https://e.example/v1" ||
 		got.Pinned == nil || got.Pinned.Issuer != oldIssuer {
 		t.Fatalf("%d %s", w.Code, w.Body)
@@ -278,5 +280,126 @@ func TestIssuerConfirmStaysInTheTenant(t *testing.T) {
 	w := serve(cp, fresh(), http.MethodPost, issuerPath, issuerBody(pendingIssuer, ""))
 	if w.Code != http.StatusNotFound || len(cp.probedFor) != 0 {
 		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+}
+
+// pinnedVersion is the Registry's entry for the fixture's pin, judged as v.
+func pinnedVersion(v *mcpcatalog.Verdict) Catalog {
+	return fresh(server("e.example/s", mcpcatalog.StatusActive, v, "https://e.example/v1"))
+}
+
+// observedOn is v with an observed issuer on host.
+func observedOn(v *mcpcatalog.Verdict, host string) *mcpcatalog.Verdict {
+	v.Auth = mcpcatalog.Auth{Kind: "oauth", Issuer: "https://" + host + "/…"}
+	return v
+}
+
+// The confirmation is made against mcporigin's current verdict for the pinned remote, read fresh:
+// its badge, the observation the test is compared with, and the comparison are shown and bound to
+// the token; another host is an advisory Warning that can still be confirmed; and nothing is
+// confirmed without the evidence.
+func TestIssuerConfirmShowsTheCurrentVerdict(t *testing.T) {
+	moved := "issuer-moved:" + reasonIssuer(oldIssuer, false) + ">" + reasonIssuer(pendingIssuer, false)
+	cases := []struct {
+		name       string
+		cat        Catalog
+		agrees     *bool
+		badge      string
+		reason     string
+		comparison string
+		observed   string
+	}{
+		{"official, same host", pinnedVersion(observedOn(official(), "auth.example.com")), &yes, "official", moved, "same-host",
+			"https://auth.example.com/…"},
+		{"official, another host", pinnedVersion(observedOn(official(), "other.example")), &no, "warning",
+			"issuer-host:" + reasonIssuer(pendingIssuer, false) + ";" + moved, "different-host", "https://other.example/…"},
+		{"third party, nothing observed", pinnedVersion(thirdParty()), nil, "third-party", "third-party;" + moved, "not-compared", ""},
+		{"a warning", pinnedVersion(lookalike()), nil, "warning", "warning:issuer,lookalike;" + moved, "not-compared", ""},
+		{"the version is gone", fresh(), nil, "not-judged", "not-judged;" + moved, "not-compared", ""},
+		{"the remote moved", fresh(server("e.example/s", mcpcatalog.StatusActive, observedOn(official(), "auth.example.com"),
+			"https://e.example/elsewhere")), nil, "not-judged", "not-judged;" + moved, "not-compared", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cp := newFakeCP(t)
+			adoptFixture(t, cp)
+			cp.probe = agentAnswers(http.StatusOK, probeAnswer(pendingIssuer, c.agrees))
+			w := serve(cp, c.cat, http.MethodPost, issuerPath, issuerBody(pendingIssuer, ""))
+			got := decode[confirmAnswer](t, w)
+			if w.Code != http.StatusConflict || got.Confirm.Badge != c.badge || got.Badge.Kind != c.badge || got.Confirm.Reason != c.reason ||
+				got.IssuerCheck.Comparison != c.comparison || got.IssuerCheck.ObservedIssuer != c.observed {
+				t.Fatalf("%d %s", w.Code, w.Body)
+			}
+			var sent agentProbeRequest
+			if json.Unmarshal(cp.probeBodies[0], &sent) != nil || sent.ObservedIssuer != c.observed {
+				t.Errorf("probe sent %s", cp.probeBodies[0])
+			}
+			w = serve(cp, c.cat, http.MethodPost, issuerPath, issuerBody(pendingIssuer, got.Confirm.Token))
+			if out := decode[issuerConfirmWire](t, w); w.Code != http.StatusOK || out.Badge.Kind != c.badge || out.IssuerCheck.Comparison != c.comparison {
+				t.Fatalf("confirmed: %d %s", w.Code, w.Body)
+			}
+			if a := issuerAudit(t, cp); len(a) != 1 || !strings.Contains(a[0], "badge="+c.badge) || !strings.Contains(a[0], "comparison="+c.comparison) ||
+				!strings.Contains(a[0], "confirmed="+c.reason) {
+				t.Fatalf("audit %v", a)
+			}
+		})
+	}
+	t.Run("a verdict that moved asks again", func(t *testing.T) {
+		cp := newFakeCP(t)
+		adoptFixture(t, cp)
+		// No observed issuer: only the reading's time moves.
+		cp.probe = agentAnswers(http.StatusOK, probeAnswer(pendingIssuer, nil))
+		first := thirdParty()
+		earlier := readAt
+		first.ReadAt = &earlier
+		token := issuerToken(t, cp, pinnedVersion(first))
+		reread := thirdParty()
+		later := readAt.Add(time.Hour)
+		reread.ReadAt = &later
+		w := serve(cp, pinnedVersion(reread), http.MethodPost, issuerPath, issuerBody(pendingIssuer, token))
+		if got := decode[confirmAnswer](t, w); w.Code != http.StatusConflict || got.Confirm.Token == token {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+	})
+	t.Run("an unreadable Registry confirms nothing", func(t *testing.T) {
+		cp := newFakeCP(t)
+		adoptFixture(t, cp)
+		cp.probe = agentAnswers(http.StatusOK, probeAnswer(pendingIssuer, nil))
+		cat := fresh()
+		cat.versionErr = errors.New("down")
+		w := serve(cp, cat, http.MethodPost, issuerPath, issuerBody(pendingIssuer, ""))
+		if w.Code != http.StatusServiceUnavailable || len(cp.probedFor) != 0 {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+	})
+	t.Run("the member policy does not apply", func(t *testing.T) {
+		cp := newFakeCP(t)
+		adoptFixture(t, cp)
+		setPolicy(t, cp, string(mcpcatalog.PolicyOfficial))
+		cp.probe = agentAnswers(http.StatusOK, probeAnswer(pendingIssuer, nil))
+		cat := pinnedVersion(lookalike())
+		token := issuerToken(t, cp, cat)
+		if w := serve(cp, cat, http.MethodPost, issuerPath, issuerBody(pendingIssuer, token)); w.Code != http.StatusOK {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+	})
+}
+
+// The fake's administrator demoted in the store after the role was read in the handler: the
+// write's own check refuses, and nothing is written or audited.
+func TestIssuerConfirmTheWriteChecksTheRoleAgain(t *testing.T) {
+	cp := newFakeCP(t)
+	adoptFixture(t, cp)
+	cp.probe = agentAnswers(http.StatusOK, probeAnswer(pendingIssuer, nil))
+	token := issuerToken(t, cp, fresh())
+	if _, err := cp.st.DB().Exec(`UPDATE membership SET role='member' WHERE id='m-admin1'`); err != nil {
+		t.Fatal(err)
+	}
+	w := serve(cp, fresh(), http.MethodPost, issuerPath, issuerBody(pendingIssuer, token))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if r, _, _ := cp.st.GetMCPServer(context.Background(), cp.tenant.ID, "def-1"); r.Catalog.Issuer != oldIssuer || len(issuerAudit(t, cp)) != 0 {
+		t.Fatalf("written: %+v", r.Catalog)
 	}
 }
