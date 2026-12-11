@@ -136,11 +136,10 @@ type disconnectOpt struct {
 	// local deletes without revoking: the grants' pin moved, and a revocation would send their
 	// tokens and the client's credentials to the authorization server it left.
 	local bool
-	// byPinGen ends only the server's sign-ins opened at pin generation pinGen (0 included: a
-	// cache with no generation): the retirement of a stale pin leaves a sign-in at a newer one
-	// open, and the counter unmoved.
-	byPinGen bool
-	pinGen   int64
+	// keepSignIns ends no sign-in and leaves the counter unmoved: a catalog pin's retirement,
+	// where each open sign-in is decided by its own live check before its code is spent, and one
+	// whose exchange is already out by the pin's stale count (catalog_pin.go).
+	keepSignIns bool
 	// confirmPin, when set, is asked once the grants' locks are held, right before any
 	// revocation; false deletes without revoking (a catalog pin the Control Plane does not
 	// confirm now).
@@ -1102,8 +1101,7 @@ func disconnectWhere(ctx context.Context, serverID, group string, match func(*se
 		}
 	}
 	endSignIns := func() {
-		if o.byPinGen {
-			dropPendingPinGen(serverID, o.pinGen)
+		if o.keepSignIns {
 			return
 		}
 		if o.groupOnly {
@@ -1167,9 +1165,11 @@ func disconnectWhere(ctx context.Context, serverID, group string, match func(*se
 		res.Revoked = res.Revoked && revoked
 	}
 	// A sign-in still open in a browser tab must not bring the grant back after this.
-	if o.groupOnly {
+	switch {
+	case o.keepSignIns:
+	case o.groupOnly:
 		dropPendingGroup(group)
-	} else {
+	default:
 		dropPendingFor(serverID, group)
 	}
 	err := updateGrantSecrets(func(s *secrets.Data) error {
@@ -1243,17 +1243,6 @@ func dropPendingGroup(group string) {
 	defer pendingMu.Unlock()
 	for k, p := range pendingAuths {
 		if p.group == group {
-			delete(pendingAuths, k)
-		}
-	}
-}
-
-// dropPendingPinGen ends serverID's sign-ins in flight that were opened at pin generation gen.
-func dropPendingPinGen(serverID string, gen int64) {
-	pendingMu.Lock()
-	defer pendingMu.Unlock()
-	for k, p := range pendingAuths {
-		if p.serverID == serverID && p.pinGen == gen {
 			delete(pendingAuths, k)
 		}
 	}

@@ -28,8 +28,9 @@ package mcpreg
 //   - Every automatic cleanup of a pinned grant is local and asks nothing: the refused renewal's
 //     retirement, the poll (EndedOAuth.Pinned: an unsigned poll is no confirmation, and
 //     keepCatalogPins can fill the cached pin back into it), and a token an exchange did not
-//     store. A sign-in during which a live answer found its pin moved to another generation is not
-//     stored (pinStaleCount); a pin only hidden for a while does not stop a sign-in.
+//     store. An exchange during which a live answer found its pin not live (moved or hidden) is not
+//     stored (pinStaleCount, read before its own check); one whose check comes after the pin is
+//     back is.
 //   - "Pinned" is tenantPinned, never a generation other than 0: a cache from a Control Plane
 //     that sends no generation is pinned at 0 and checked like any other.
 //   - A grant serves only the generation it was made under (grantApplies), and a poll that
@@ -237,12 +238,7 @@ func catalogPinCheck(ctx context.Context, d ServerDef, end bool) (ended func(), 
 	}
 	log.Printf("mcp oauth: %s: the catalog pin moved (generation %d here, %d live)", d.ID, r.PinGen, a.Gen)
 	stale := r.PinGen
-	if a.Pinned && a.Gen != stale {
-		// Moved away for good: generations never repeat. A pin only hidden for now (pinned=false:
-		// the row disabled, its headers not opening) can come back at this same generation, so it
-		// refuses this operation and leaves later sign-ins alone.
-		markPinStale(d.ID, stale)
-	}
+	markPinStale(d.ID, stale)
 	tellPinMoved()
 	ended = func() {
 		own := func(g *secrets.MCPOAuthGrant) bool {
@@ -250,7 +246,7 @@ func catalogPinCheck(ctx context.Context, d ServerDef, end bool) (ended func(), 
 			return member && g.Group == "" && g.CatalogPinGen == stale
 		}
 		if _, err := disconnectWhere(context.WithoutCancel(ctx), d.ID, "", own,
-			disconnectOpt{local: true, byPinGen: true, pinGen: stale}); err != nil {
+			disconnectOpt{local: true, keepSignIns: true}); err != nil {
 			log.Printf("mcp oauth: %s: retiring the grants of the moved pin: %v", d.ID, err)
 		}
 	}
@@ -263,13 +259,14 @@ func catalogPinCheck(ctx context.Context, d ServerDef, end bool) (ended func(), 
 
 var (
 	staleMu sync.Mutex
-	// stalePin counts, per definition and pin generation, the live answers that found the pin
-	// moved to another generation. A sign-in records the count when it starts (pinStaleCount) and
-	// stores nothing if it moved: its exchange passed its check before the move was seen (the
-	// one-request straddle), and storing it would bring back what the retirement took. A sign-in
-	// started later at that generation is refused by its own check before any code is sent. A
-	// pin only hidden (pinned=false) does not count, so it never refuses a later sign-in once it
-	// is back. Memory only: across a restart the poll's generation and the next live check hold.
+	// stalePin counts, per definition and pin generation, the live answers that found the pin not
+	// live: moved to another generation, or hidden (pinned=false: the row disabled, deleted, its
+	// headers not opening). An exchange reads the count right before its own live check and
+	// stores nothing if it moved by the time it would: the answer that moved it retired this
+	// generation's grants, and storing would bring one back. Read there, not when the browser
+	// sign-in started: a pin hidden and shown again at the same generation before the exchange
+	// passes that exchange's check and stores. Memory only: across a restart the poll's
+	// generation and the next live check hold.
 	stalePin = map[string]uint64{}
 )
 

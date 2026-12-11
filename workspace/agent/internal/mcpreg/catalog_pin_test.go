@@ -944,10 +944,11 @@ func TestCatalogPinLateCallbackDoesNotStoreARetiredPin(t *testing.T) {
 	}
 }
 
-// A pin hidden for a while (the row disabled, or its headers not opening: a signed pinned=false
-// and a poll that leaves the row out) and then shown again at the same generation signs in and
-// renews again without a restart. A callback open across the hidden span stores too: same pin.
-func TestCatalogPinHiddenThenShownAgainSignsInAgain(t *testing.T) {
+// A pin hidden for a while (the row disabled, or its headers not opening: a signed pinned=false,
+// and a poll that leaves the row out) and shown again at the same generation before the exchange:
+// a sign-in opened in the browser before the hidden span exchanges, stores and renews, without a
+// restart, and so does a fresh one.
+func TestCatalogPinHiddenThenShownBeforeTheExchangeSignsIn(t *testing.T) {
 	for _, polled := range []bool{false, true} {
 		name := "disabled, not polled"
 		if polled {
@@ -956,42 +957,63 @@ func TestCatalogPinHiddenThenShownAgainSignsInAgain(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f, cp, d := pinEnv(t, 1)
 			req := startReq(nil)
-			mustStart(t, d.ID, req)
-			completeAfterExchange = func() {
-				completeAfterExchange = func() {}
-				cp.set(func(c *pinCP) { c.live[d.ID] = livePinAnswer{} })
-				expire(t, d.ID)
-				if _, err := AccessToken(context.Background(), d.ID); !errors.Is(err, ErrCatalogPinMoved) {
-					t.Errorf("the renewal while hidden: %v", err)
-				}
-				cp.set(func(c *pinCP) { delete(c.live, d.ID) })
-			}
-			t.Cleanup(func() { completeAfterExchange = func() {} })
-			if _, err := CompleteOAuth(context.Background(), d.ID, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")}); err != nil {
-				t.Fatalf("the callback across the hidden span: %v", err)
+			mustStart(t, d.ID, req) // opened in the browser before the hidden span
+			cp.set(func(c *pinCP) { c.live[d.ID] = livePinAnswer{} })
+			expire(t, d.ID)
+			if _, err := AccessToken(context.Background(), d.ID); !errors.Is(err, ErrCatalogPinMoved) {
+				t.Fatalf("the renewal while hidden: %v", err)
 			}
 			if polled {
-				cp.set(func(c *pinCP) { c.live[d.ID], c.defs = livePinAnswer{}, nil })
+				cp.set(func(c *pinCP) { c.defs = nil })
 				if _, err := fetchTenant(); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := Get(d.ID); err == nil {
 					t.Fatal("the poll kept a row the Control Plane left out")
 				}
-				cp.set(func(c *pinCP) { delete(c.live, d.ID); c.defs = []ServerDef{d} })
+				cp.set(func(c *pinCP) { c.defs = []ServerDef{d} })
 				if _, err := fetchTenant(); err != nil {
 					t.Fatal(err)
 				}
+				req = startReq(nil) // the poll ended the sign-in the row's removal covered
+				mustStart(t, d.ID, req)
 			}
-			signInVia(t, f, d.ID)
+			cp.set(func(c *pinCP) { delete(c.live, d.ID) }) // shown again, same generation
+			if _, err := CompleteOAuth(context.Background(), d.ID, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")}); err != nil {
+				t.Fatalf("the exchange after the pin came back: %v", err)
+			}
 			if g := currentGrant(d.ID); g == nil || g.CatalogPinGen != 1 {
-				t.Fatalf("the sign-in after the pin came back: %+v", g)
+				t.Fatalf("%+v", g)
 			}
 			expire(t, d.ID)
 			if _, err := AccessToken(context.Background(), d.ID); err != nil {
 				t.Fatalf("renewed after the pin came back: %v", err)
 			}
+			signInVia(t, f, d.ID)
 		})
+	}
+}
+
+// An exchange out while a live answer sees the pin hidden (the Control Plane moved it and then
+// disabled the row, so only pinned=false is visible) stores nothing when it comes back: the
+// retirement is not undone, even though the code was sent.
+func TestCatalogPinHiddenDuringTheExchangeStoresNothing(t *testing.T) {
+	f, cp, d := pinEnv(t, 1)
+	req := startReq(nil)
+	mustStart(t, d.ID, req)
+	completeAfterExchange = func() {
+		completeAfterExchange = func() {}
+		cp.set(func(c *pinCP) { c.live[d.ID] = livePinAnswer{} })
+		expire(t, d.ID)
+		if _, err := AccessToken(context.Background(), d.ID); !errors.Is(err, ErrCatalogPinMoved) {
+			t.Errorf("the renewal that sees the pin hidden: %v", err)
+		}
+	}
+	t.Cleanup(func() { completeAfterExchange = func() {} })
+	_, err := CompleteOAuth(context.Background(), d.ID, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")})
+	wantCode(t, err, OAuthErrStateMismatch)
+	if grantsOf(t, d.ID) != 0 || revokeCount(f) != 0 {
+		t.Fatalf("grants %d, revocations %d", grantsOf(t, d.ID), revokeCount(f))
 	}
 }
 

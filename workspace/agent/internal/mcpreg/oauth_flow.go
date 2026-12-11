@@ -175,8 +175,6 @@ type pendingAuth struct {
 	pinned bool
 	// pinGen is the pin generation the sign-in was started at (pinGenOf); the grant records it.
 	pinGen int64
-	// pinStale is pinStaleCount of that generation when the sign-in started.
-	pinStale uint64
 }
 
 var (
@@ -764,7 +762,7 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 		tokenEndpoint: srv.ep.token, revocationEndpoint: revocation, resource: rep.Resource,
 		group: group, members: members, scope: scope, redirectURI: req.RedirectURI, verifier: verifier,
 		expires: oauthNow().Add(oauthStateTTL), tenantClient: copyTenantClient(d.OAuthClient), catalog: d.CatalogRef != nil,
-		catalogGen: gen, pinned: tenantPinned(d), pinGen: pinGenOf(d), pinStale: pinStaleCount(d.ID, pinGenOf(d)),
+		catalogGen: gen, pinned: tenantPinned(d), pinGen: pinGenOf(d),
 		ends: endCounts(d.ID, group), guardedShared: req.GrantGroup != "" && group != "",
 	}); e != nil {
 		return StartResult{}, e
@@ -918,7 +916,11 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	// The code is spent only on the Control Plane's confirmation that the pin is still the one the
 	// sign-in started at (pendingStillCovers held the cache to it above), asked as late as it can
 	// be: right before the exchange, under the gate (catalog_pin.go says what is left).
+	// The retirements this exchange must not undo are those after its check: the count is read
+	// before it (catalog_pin.go, stalePin).
+	var staleAt uint64
 	if p.pinned {
+		staleAt = pinStaleCount(p.serverID, p.pinGen)
 		d, err := Get(p.serverID)
 		if err != nil {
 			return fail(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while this sign-in was open; sign in again")
@@ -1034,7 +1036,7 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	// The grant is stored under the gate, at the generation the sign-in was checked at: no
 	// confirmation, edit or tenant poll since, and none until it is written.
 	gate.RLock()
-	if !pendingGateCurrent(gate, p) || !pendingStillCovers(p) || (p.pinned && pinStaleCount(p.serverID, p.pinGen) != p.pinStale) {
+	if !pendingGateCurrent(gate, p) || !pendingStillCovers(p) || (p.pinned && pinStaleCount(p.serverID, p.pinGen) != staleAt) {
 		gate.RUnlock()
 		mu.Unlock()
 		dropUnstored(ctx, g)
