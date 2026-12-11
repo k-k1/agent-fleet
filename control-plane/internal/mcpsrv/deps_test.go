@@ -27,6 +27,8 @@ type testCP struct {
 	store     store.Store
 	master32  []byte
 	custodian KeyCustodian
+	// publicBase is this deployment's public base URL, "" for none.
+	publicBase string
 	// admin, when set, is the tenant every TenantAdminFor call resolves to (an admin of it).
 	admin *store.Tenant
 	// hidden is what HiddenKinds answers for every tenant; hiddenErr fails it.
@@ -82,10 +84,12 @@ func (c testCP) ScopeRank(scope string) int {
 	return 0
 }
 
-func (c testCP) ServerIdentity(context.Context) ServerIdentity { return ServerIdentity{} }
-func (c testCP) CallLog() *CallLog                             { return nil }
-func (c testCP) HashPAT(string) string                         { unwired("HashPAT"); return "" }
-func (c testCP) EgressDefaults() []string                      { unwired("EgressDefaults"); return nil }
+func (c testCP) ServerIdentity(context.Context) ServerIdentity {
+	return ServerIdentity{PublicBaseURL: c.publicBase}
+}
+func (c testCP) CallLog() *CallLog        { return nil }
+func (c testCP) HashPAT(string) string    { unwired("HashPAT"); return "" }
+func (c testCP) EgressDefaults() []string { unwired("EgressDefaults"); return nil }
 
 func (c testCP) RuntimeFor(store.Workspace, string, ...string) runtime.Runtime {
 	unwired("RuntimeFor")

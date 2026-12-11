@@ -264,8 +264,10 @@ func (a ServerAPI) bridgeClient(ctx context.Context, mv store.MembershipView, id
 		return store.MCPServerRow{}, "", false
 	}
 	// A row the MCP catalog pinned signs in at its recorded issuer only, compared exactly: the
-	// grant's, the client's and the pin's must be one authorization server.
-	if c := row.Catalog; c.Registry != "" && (c.NoOAuth || c.Issuer == "" ||
+	// grant's, the client's and the pin's must be one authorization server. A reference recorded
+	// for another URL than the row's (a Control Plane before the pin's columns saved the URL alone)
+	// is stale, and refused as the Agent refuses it (tenantCatalogRefValid).
+	if c := row.Catalog; c.Registry != "" && (c.NoOAuth || c.Issuer == "" || c.URL != row.URL ||
 		!catalogIssuerEquivalent(in.Get("issuer"), c.Issuer) || !catalogIssuerEquivalent(row.OAuthIssuer, c.Issuer)) {
 		return store.MCPServerRow{}, "", false
 	}

@@ -227,18 +227,20 @@ func TestCatalogBridgeRefusesAGrantOffThePin(t *testing.T) {
 	as.meta[candRFC8414] = realm
 	cases := []struct {
 		name, client, pin, grant string
-		noOAuth                  bool
 	}{
-		{"grant realm/", realm, realm, realm + "/", false},
-		{"client realm/", realm + "/", realm, realm, false},
-		{"pin realm/", realm, realm + "/", realm, false},
-		{"pin of no OAuth", realm, realm, realm, true},
+		{"grant realm/", realm, realm, realm + "/"},
+		{"client realm/", realm + "/", realm, realm},
+		{"pin realm/", realm, realm + "/", realm},
+		{"pin of no OAuth", realm, realm, realm},
+		// A Control Plane from before the pin's columns saved the URL alone: the reference is stale.
+		{"pin recorded for another URL", realm, realm, realm},
 	}
 	for _, c := range cases {
 		_, _ = a.cp.(testCP).store.(*store.SQL).DB().ExecContext(ctx, `DELETE FROM mcp_server`)
 		catalogBridgeRow(t, a, ctx, c.client, c.pin)
-		if c.noOAuth {
-			if _, err := a.cp.(testCP).store.(*store.SQL).DB().ExecContext(ctx, `UPDATE mcp_server SET catalog_no_oauth=1`); err != nil {
+		set := map[string]string{"pin of no OAuth": `catalog_no_oauth=1`, "pin recorded for another URL": `catalog_url='https://old.example/mcp'`}[c.name]
+		if set != "" {
+			if _, err := a.cp.(testCP).store.(*store.SQL).DB().ExecContext(ctx, `UPDATE mcp_server SET `+set); err != nil {
 				t.Fatal(err)
 			}
 		}
