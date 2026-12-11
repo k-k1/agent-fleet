@@ -88,6 +88,7 @@ var techKana = map[string]string{
 	"terraform":  "テラフォーム",
 	"ansible":    "アンシブル",
 	"grafana":    "グラファナ",
+	"zabbix":     "ザビックス",
 	"prometheus": "プロメテウス",
 	"kibana":     "キバナ",
 	"jenkins":    "ジェンキンス",
