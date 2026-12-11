@@ -207,6 +207,8 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.chat_nothing_to_compact": "Nothing to compact yet (available after the first reply).",
   "err.conn_api_key_required": "Enter an API key.",
   "err.conn_grafana_fields_required": "Enter the Grafana URL and service account token.",
+  "err.conn_zabbix_fields_required": "Enter the Zabbix URL, user and password.",
+  "err.conn_zabbix_https": "The Zabbix URL must start with https:// and name a host.",
   "err.conn_jira_fields_required": "Enter the Jira account email and API token.",
   "err.conn_url_scheme": "The URL must start with http(s)://.",
   "err.conn_lcpp_url_required": "Enter the connection URL.",

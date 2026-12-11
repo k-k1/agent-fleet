@@ -205,6 +205,8 @@ export const errors = {
   "err.chat_nothing_to_compact": "まだ圧縮できるコンテキストがありません（最初の応答の後に使えます）",
   "err.conn_api_key_required": "API キーを入力してください",
   "err.conn_grafana_fields_required": "Grafana の URL とサービスアカウントトークンを入力してください",
+  "err.conn_zabbix_fields_required": "Zabbix の URL・ユーザー・パスワードを入力してください",
+  "err.conn_zabbix_https": "Zabbix の URL は https:// で始まり、ホスト名を含めてください",
   "err.conn_jira_fields_required": "Jira のアカウントメールアドレスと API トークンを入力してください",
   "err.conn_url_scheme": "URL は http(s):// で始めてください",
   "err.conn_lcpp_url_required": "接続先の URL を入力してください",
