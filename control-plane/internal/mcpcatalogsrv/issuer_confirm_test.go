@@ -108,7 +108,7 @@ func TestIssuerConfirmMovesThePinAndEndsThePending(t *testing.T) {
 	}
 	r, _, _ := cp.st.GetMCPServer(context.Background(), cp.tenant.ID, "def-1")
 	want := before.Catalog
-	want.Issuer, want.IssuerPending = pendingIssuer, ""
+	want.Issuer, want.IssuerPending, want.PinGen = pendingIssuer, "", before.Catalog.PinGen+1
 	if r.Catalog != want || r.Revision != before.Revision+1 || r.URL != before.URL || r.Auth != "oauth" || r.Name != before.Name {
 		t.Fatalf("stored %+v", r)
 	}

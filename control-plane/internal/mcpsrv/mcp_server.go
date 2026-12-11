@@ -239,6 +239,9 @@ type distCatalogRef struct {
 	Issuer      string `json:"issuer,omitempty"`
 	NoOAuth     bool   `json:"noOAuth,omitempty"`
 	VerdictAt   string `json:"verdictAt,omitempty"`
+	// PinGen is the pin's generation, which the Agent records in a grant made under it and
+	// compares with the live one (CatalogPin) before every use of that grant.
+	PinGen int64 `json:"pinGen,omitempty"`
 }
 
 // distCatalogRefOf is row's reference, nil for a row without one.
@@ -248,7 +251,7 @@ func distCatalogRefOf(row store.MCPServerRow) *distCatalogRef {
 		return nil
 	}
 	return &distCatalogRef{Registry: c.Registry, Name: c.Name, Version: c.Version, RemoteIndex: c.RemoteIndex,
-		URL: c.URL, Issuer: c.Issuer, NoOAuth: c.NoOAuth, VerdictAt: c.VerdictAt}
+		URL: c.URL, Issuer: c.Issuer, NoOAuth: c.NoOAuth, VerdictAt: c.VerdictAt, PinGen: c.PinGen}
 }
 
 // distOAuthClient is the agent's secrets.MCPTenantClient.

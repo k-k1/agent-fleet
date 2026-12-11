@@ -39,6 +39,7 @@ var workspaceRoutes = map[string]bool{
 	"GET /internal/mcp-servers":                    true,
 	"POST /internal/mcp-servers/{id}/oauth/token":  true,
 	"POST /internal/mcp-servers/{id}/oauth/revoke": true,
+	"POST /internal/mcp-servers/{id}/catalog-pin":  true,
 	// AWS profiles (AF_AWS_PROFILES_TOKEN).
 	"GET /internal/aws-profiles": true,
 	// Google Cloud profiles (AF_GCP_PROFILES_TOKEN).

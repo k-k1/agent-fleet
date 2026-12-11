@@ -80,6 +80,9 @@ type MCPServerCatalog struct {
 	NoOAuth                 bool
 	VerdictAt               string
 	IssuerPending           string
+	// PinGen is the pin's generation (migration 0194): set by the store, never by a caller. It
+	// grows whenever the pin's URL or authorization server moves, never returns to a value it had.
+	PinGen int64
 }
 
 // MCPServerStore is the tenant-distributed MCP server registry (docs/log/48 P4 +
@@ -161,7 +164,7 @@ var ErrMCPServerLimit = errors.New("too many MCP server definitions in the tenan
 const mcpServerCols = `SELECT id, tenant_id, name, label, transport, url, headers_enc, key_ref,
 	targets, kinds, timeout_ms, enabled, user_secret, auth, oauth_issuer, oauth_client_id, oauth_secret_enc, oauth_key_ref, oauth_scopes, elicitation, group_label,
 	daily_call_limit, revision, limit_revision, catalog_registry, catalog_name, catalog_version, catalog_remote_index,
-	catalog_url, catalog_issuer, catalog_no_oauth, catalog_verdict_at, catalog_issuer_pending, created_by, created_at, updated_at FROM mcp_server`
+	catalog_url, catalog_issuer, catalog_no_oauth, catalog_verdict_at, catalog_issuer_pending, catalog_pin_gen, created_by, created_at, updated_at FROM mcp_server`
 
 func scanMCPServer(row scanner) (MCPServerRow, error) {
 	var m MCPServerRow
@@ -170,7 +173,7 @@ func scanMCPServer(row scanner) (MCPServerRow, error) {
 	err := row.Scan(&m.ID, &m.TenantID, &m.Name, &m.Label, &m.Transport, &m.URL, &m.HeadersEnc, &m.KeyRef,
 		&m.Targets, &m.Kinds, &m.TimeoutMS, &enabled, &userSecret, &m.Auth, &m.OAuthIssuer, &m.OAuthClientID, &m.OAuthSecretEnc, &m.OAuthKeyRef, &m.OAuthScopes,
 		&m.Elicitation, &m.GroupLabel, &m.DailyCallLimit, &m.Revision, &m.LimitRevision, &c.Registry, &c.Name, &c.Version, &c.RemoteIndex,
-		&c.URL, &c.Issuer, &noOAuth, &c.VerdictAt, &c.IssuerPending, &m.CreatedBy, &m.CreatedAt, &m.UpdatedAt)
+		&c.URL, &c.Issuer, &noOAuth, &c.VerdictAt, &c.IssuerPending, &c.PinGen, &m.CreatedBy, &m.CreatedAt, &m.UpdatedAt)
 	m.Enabled = enabled != 0
 	m.UserSecret = userSecret != 0
 	c.NoOAuth = noOAuth != 0
@@ -297,16 +300,24 @@ func (s *SQL) insertMCPServer(ctx context.Context, tx *sqlTx, tenantID string, m
 		   targets, kinds, timeout_ms, enabled, user_secret, auth, oauth_issuer, oauth_client_id, oauth_secret_enc, oauth_key_ref, oauth_scopes,
 		   elicitation, group_label, daily_call_limit, limit_revision, catalog_registry, catalog_name, catalog_version,
 		   catalog_remote_index, catalog_url, catalog_issuer, catalog_no_oauth, catalog_verdict_at, catalog_issuer_pending,
-		   created_by, created_at, updated_at)
-		 SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+		   catalog_pin_gen, created_by, created_at, updated_at)
+		 SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
 		 WHERE NOT EXISTS (SELECT 1 FROM mcp_server WHERE tenant_id=? AND `+s.mcpServerNameSQL()+`=?)
 		 ON CONFLICT(tenant_id, name) DO NOTHING`,
 		m.ID, tenantID, m.Name, m.Label, m.Transport, m.URL, m.HeadersEnc, m.KeyRef,
 		m.Targets, m.Kinds, m.TimeoutMS, b2i(m.Enabled), b2i(m.UserSecret), m.Auth, m.OAuthIssuer, m.OAuthClientID, m.OAuthSecretEnc, m.OAuthKeyRef, m.OAuthScopes,
 		m.Elicitation, m.GroupLabel, m.DailyCallLimit, limitRevisionAtCreate(m), m.Catalog.Registry, m.Catalog.Name, m.Catalog.Version,
 		m.Catalog.RemoteIndex, m.Catalog.URL, m.Catalog.Issuer, b2i(m.Catalog.NoOAuth), m.Catalog.VerdictAt, m.Catalog.IssuerPending,
-		m.CreatedBy, m.CreatedAt, m.UpdatedAt,
+		firstPinGen(m.Catalog), m.CreatedBy, m.CreatedAt, m.UpdatedAt,
 		tenantID, strings.ToLower(m.Name))
+}
+
+// firstPinGen is the pin generation a new row starts at: 1 with a catalog reference, 0 without.
+func firstPinGen(c MCPServerCatalog) int64 {
+	if c.Registry == "" {
+		return 0
+	}
+	return 1
 }
 
 // MCPGroupLabelTarget is one definition of a set that should be labeled, with what it must still
@@ -517,6 +528,8 @@ func (s *SQL) AdoptMCPServerCatalog(ctx context.Context, a MCPServerAdopt) (int6
 		`UPDATE mcp_server SET url=?, auth=?, oauth_issuer=?,
 		   catalog_registry=?, catalog_name=?, catalog_version=?, catalog_remote_index=?, catalog_url=?,
 		   catalog_issuer=?, catalog_no_oauth=?, catalog_verdict_at=?, catalog_issuer_pending='',
+		   catalog_pin_gen=CASE WHEN catalog_url<>? OR catalog_issuer<>? OR catalog_no_oauth<>?
+		     THEN catalog_pin_gen+1 ELSE catalog_pin_gen END,
 		   limit_revision=CASE WHEN (CASE WHEN enabled<>0 AND ?='oauth' THEN daily_call_limit ELSE 0 END)
 		     <> (CASE WHEN enabled<>0 AND auth='oauth' THEN daily_call_limit ELSE 0 END)
 		     THEN revision+1 ELSE limit_revision END,
@@ -525,6 +538,7 @@ func (s *SQL) AdoptMCPServerCatalog(ctx context.Context, a MCPServerAdopt) (int6
 		 RETURNING revision`,
 		a.URL, a.Auth, a.OAuthIssuer,
 		c.Registry, c.Name, c.Version, c.RemoteIndex, c.URL, c.Issuer, b2i(c.NoOAuth), c.VerdictAt,
+		c.URL, c.Issuer, b2i(c.NoOAuth),
 		a.Auth, a.UpdatedAt, a.TenantID, a.ID, a.Revision).Scan(&next)
 	if err != nil {
 		return 0, err
@@ -588,7 +602,8 @@ func (s *SQL) ConfirmMCPServerCatalogIssuer(ctx context.Context, c MCPServerIssu
 	}
 	var next int64
 	err = tx.QueryRowContext(ctx,
-		`UPDATE mcp_server SET catalog_issuer=?, catalog_issuer_pending='', revision=revision+1, updated_at=?
+		`UPDATE mcp_server SET catalog_issuer=?, catalog_issuer_pending='', catalog_pin_gen=catalog_pin_gen+1,
+		   revision=revision+1, updated_at=?
 		 WHERE tenant_id=? AND id=? AND revision=?
 		 RETURNING revision`,
 		c.Issuer, c.UpdatedAt, c.TenantID, c.ID, c.Revision).Scan(&next)

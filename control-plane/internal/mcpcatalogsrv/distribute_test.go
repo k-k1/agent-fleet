@@ -102,7 +102,7 @@ func TestDistributeStoresTheRegistrysRemoteWithTheProbedIssuer(t *testing.T) {
 	}
 	r := rows[0]
 	want := store.MCPServerCatalog{Registry: mcpcatalog.DefaultRegistryURL, Name: "notion.com/mcp", Version: "1.0.0",
-		URL: "https://mcp.notion.com/mcp", Issuer: issuer, VerdictAt: "2026-12-08T10:37:36Z"}
+		URL: "https://mcp.notion.com/mcp", Issuer: issuer, VerdictAt: "2026-12-08T10:37:36Z", PinGen: 1}
 	if r.Catalog != want || r.Name != "dist" || r.Label != "Notion" || r.URL != "https://mcp.notion.com/mcp" || r.Auth != "oauth" ||
 		r.Targets != "assistant,session" || r.Kinds != "claude,codex" || !r.Enabled || r.OAuthClientID != "" {
 		t.Fatalf("stored %+v", r)
