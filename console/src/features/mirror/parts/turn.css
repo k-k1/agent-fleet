@@ -257,6 +257,8 @@
 .mt-user-text-clipped {
   max-height: 12lh;
   overflow: hidden;
+}
+.mt-user-text-fade {
   mask-image: linear-gradient(to bottom, black 75%, transparent 100%);
 }
 .mirror-turn-body .mt-user-text-toggle {

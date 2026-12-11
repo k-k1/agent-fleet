@@ -81,6 +81,23 @@ const OWNER: TranscriptCaps = {
 // All a recipient gets — exactly what the shared view actually passes.
 const RECIPIENT: TranscriptCaps = { agentName: "Claude" };
 
+it("keeps prompt attachments outside the folded text", () => {
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains("mt-user-text-limit") ? 200 : 300;
+  });
+  try {
+    const path = "/home/dev/.cache/agent-fleet/pasted/k1/paste-8-notes.txt";
+    const el = render([{ role: "user", idx: 1, text: `Long prompt Open the following file(s) with the Read tool: \`${path}\`` }], OWNER);
+    const clipped = el.querySelector(".mt-user-text-clipped");
+    const attachment = el.querySelector(".mt-attach-file");
+    expect(clipped).not.toBeNull();
+    expect(attachment).not.toBeNull();
+    expect(clipped!.contains(attachment)).toBe(false);
+  } finally {
+    height.mockRestore();
+  }
+});
+
 it("keeps raw tool output independently expandable beside the diff action", () => {
   host = document.createElement("div");
   root = createRoot(host);

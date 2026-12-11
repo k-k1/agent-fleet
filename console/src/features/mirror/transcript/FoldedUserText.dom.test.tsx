@@ -7,7 +7,9 @@ import { FoldedUserText } from "./FoldedUserText.tsx";
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 it("bounds the first render before the Markdown body can be measured", () => {
-  expect(renderToStaticMarkup(<FoldedUserText><p>Prompt</p></FoldedUserText>)).toContain("mt-user-text-clipped");
+  const initial = renderToStaticMarkup(<FoldedUserText><p>Prompt</p></FoldedUserText>);
+  expect(initial).toContain("mt-user-text-clipped");
+  expect(initial).not.toContain("mt-user-text-fade");
 });
 
 it("folds long text, toggles it, and responds to width changes", () => {
@@ -27,6 +29,7 @@ it("folds long text, toggles it, and responds to width changes", () => {
   const button = host.querySelector("button")!;
   expect(button.getAttribute("aria-expanded")).toBe("false");
   expect(host.querySelector(".mt-user-text-clipped")).not.toBeNull();
+  expect(host.querySelector(".mt-user-text-fade")).not.toBeNull();
   act(() => button.click());
   expect(button.getAttribute("aria-expanded")).toBe("true");
   expect(host.querySelector(".mt-user-text-clipped")).toBeNull();

@@ -25,7 +25,7 @@ export function FoldedUserText({ children }: { children: ReactNode }) {
   return (
     <div className="mt-user-text">
       <div className="mt-user-text-limit" ref={limit} aria-hidden="true" />
-      <div id={contentId} className={long !== false && !open ? "mt-user-text-clipped" : undefined} onFocusCapture={() => setOpen(true)}>
+      <div id={contentId} className={long !== false && !open ? `mt-user-text-clipped${long ? " mt-user-text-fade" : ""}` : undefined} onFocusCapture={() => setOpen(true)}>
         <div ref={content}>{children}</div>
       </div>
       {long && (
