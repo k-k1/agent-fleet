@@ -39,6 +39,7 @@ export const NOTIFICATION_KIND_LABELS: Record<string, MsgKey> = {
   "start-deadline": "noti.kind_start_deadline",
   "agent-silent-stop": "noti.kind_agent_silent_stop",
   "image-refresh": "noti.kind_image_refresh",
+  "mcp-catalog-version-deleted": "noti.kind_mcp_catalog_version_deleted",
   "aws-login-required": "noti.kind_aws_login_required",
   "aws-sso-expiring": "noti.kind_aws_sso_expiring",
   "aws-use-confirm": "noti.kind_aws_use_confirm",
@@ -77,7 +78,7 @@ export function notificationRowSubtitle(n: NotificationWordingInput): string {
   // showing nothing but a timestamp — which is what a member saw. Clicking it opens nothing by
   // design (below), so the list of what has to be reinstalled has to be ON the row or it is
   // nowhere.
-  if (n.kind === "arch-residue" || n.kind === "start-deadline" || n.kind === "agent-silent-stop" || n.kind === "image-refresh" || n.kind === "member-home-full" || n.kind === "member-boot-install" || n.kind === "member-agent-silent" || n.kind === "memory-sync" || n.kind === "memory-review" || n.kind === "memory-consolidation") return notificationWording(n).body;
+  if (n.kind === "arch-residue" || n.kind === "start-deadline" || n.kind === "agent-silent-stop" || n.kind === "image-refresh" || n.kind === "member-home-full" || n.kind === "member-boot-install" || n.kind === "member-agent-silent" || n.kind === "mcp-catalog-version-deleted" || n.kind === "memory-sync" || n.kind === "memory-review" || n.kind === "memory-consolidation") return notificationWording(n).body;
   // The message is the point of a terminal notification; the kind label alone says nothing.
   if (n.kind === "terminal-notification") {
     const text = terminalNotificationText(n.payload);
@@ -496,6 +497,29 @@ export function notificationWording(n: NotificationWordingInput): { title: strin
       title: t("notif.member_agent_silent.title", { name }),
       body: t("notif.member_agent_silent.body", { name }),
       speech: t("notif.member_agent_silent.speech", { name }),
+    };
+  }
+  // An admin notice (ADR 0150, #6081 part 5b): the daily check found a catalog version that the
+  // tenant's definitions are pinned to deleted from the Registry, or gone ("missing"). The payload
+  // names up to 20 of those definitions and counts them all. It opens nothing yet: the row is the
+  // notice.
+  if (n.kind === "mcp-catalog-version-deleted") {
+    const entry = `${typeof n.payload.name === "string" ? n.payload.name : "?"} ${typeof n.payload.version === "string" ? n.payload.version : ""}`.trim();
+    const servers = Array.isArray(n.payload.servers)
+      ? n.payload.servers
+          .map((s: unknown) => {
+            const o = (s ?? {}) as { name?: unknown; label?: unknown };
+            return typeof o.label === "string" && o.label ? o.label : typeof o.name === "string" ? o.name : "";
+          })
+          .filter((s: string) => s)
+      : [];
+    const count = typeof n.payload.serverCount === "number" ? n.payload.serverCount : servers.length;
+    const more = count > servers.length ? t("notif.mcp_catalog_version_deleted.more", { n: count - servers.length }) : "";
+    const missing = n.payload.status === "missing";
+    return {
+      title: t(missing ? "notif.mcp_catalog_version_deleted.title_missing" : "notif.mcp_catalog_version_deleted.title", { entry }),
+      body: t("notif.mcp_catalog_version_deleted.body", { entry, servers: servers.join(", ") + more }),
+      speech: t("notif.mcp_catalog_version_deleted.speech"),
     };
   }
   // The Control Plane restarted an idle workspace onto a new image on the member's opt-in

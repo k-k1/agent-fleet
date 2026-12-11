@@ -41,6 +41,11 @@ type MCPCatalogClaimBudget struct {
 	PerMembership, PerTenant, Rows int
 }
 
+// MCPCatalogVersionUse is a tenant definition pinned to a catalog version, with its tenant's slug.
+type MCPCatalogVersionUse struct {
+	TenantID, TenantSlug, ServerID, Name, Label string
+}
+
 // MCPCatalogClaimed is one of a membership's claims, with its row as it stands.
 type MCPCatalogClaimed struct {
 	ClaimedAt int64
@@ -125,6 +130,9 @@ type MCPCatalogStatusStore interface {
 	// definition is an administrator's own write, its evidence, so no claim is made. made counts
 	// the rows admitted; full says the pool left versions out.
 	TrackTenantMCPCatalogVersions(ctx context.Context, registry string, now int64, maxRows int) (made int, full bool, err error)
+	// MCPCatalogVersionUses lists the tenant definitions pinned to key, of active tenants, by
+	// tenant slug then definition name.
+	MCPCatalogVersionUses(ctx context.Context, key MCPCatalogStatusKey) ([]MCPCatalogVersionUse, error)
 	// RecordMCPCatalogAdd records that actor (in tenant) added key through the Control Plane, at
 	// at: the evidence a claim is made on.
 	RecordMCPCatalogAdd(ctx context.Context, tenantID, actorID string, key MCPCatalogStatusKey, at int64) error
@@ -555,6 +563,26 @@ func (s *SQL) TrackTenantMCPCatalogVersions(ctx context.Context, registry string
 		}
 	}
 	return made, full, tx.Commit()
+}
+
+func (s *SQL) MCPCatalogVersionUses(ctx context.Context, key MCPCatalogStatusKey) ([]MCPCatalogVersionUse, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT m.tenant_id, t.slug, m.id, m.name, m.label FROM mcp_server m
+		JOIN tenant t ON t.id = m.tenant_id
+		WHERE m.catalog_registry=? AND m.catalog_name=? AND m.catalog_version=? AND t.status='active'
+		ORDER BY t.slug, m.name, m.id`, key.Registry, key.Name, key.Version)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MCPCatalogVersionUse
+	for rows.Next() {
+		var u MCPCatalogVersionUse
+		if err := rows.Scan(&u.TenantID, &u.TenantSlug, &u.ServerID, &u.Name, &u.Label); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
 }
 
 func (s *SQL) RecordMCPCatalogAdd(ctx context.Context, tenantID, actorID string, key MCPCatalogStatusKey, at int64) error {

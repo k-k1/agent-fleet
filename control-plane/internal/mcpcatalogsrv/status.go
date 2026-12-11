@@ -112,6 +112,9 @@ type checkedRemote struct {
 // statusStore is what the checker needs of the store.
 type statusStore interface {
 	store.MCPCatalogStatusStore
+	// The deleted-version notice's recipients and its insert (deleted_notice.go).
+	ListMembersByTenant(ctx context.Context, tenantID string) ([]store.MemberInfo, error)
+	InsertNotification(ctx context.Context, n store.Notification) error
 	AcquireCPLease(ctx context.Context, name, holder string, ttl time.Duration) (bool, error)
 }
 
@@ -266,6 +269,22 @@ func (c *Checker) checkRow(ctx context.Context, row store.MCPCatalogStatus) {
 	} else {
 		snap, rec.Version, rec.StartedAt, err = c.read(rctx, row.Name, row.Version)
 	}
+	// The outcome is recorded even when ctx ended meanwhile, or the row would be read again at
+	// once on the next tick.
+	wctx, wcancel := context.WithTimeout(context.WithoutCancel(ctx), auditBudget)
+	defer wcancel()
+	// The read that first finds the version gone tells the tenants' administrators before it is
+	// recorded: a notice that failed leaves the row's status as it was, so the retry finds the
+	// same change and tells again (the notices' event ids keep that to once a recipient).
+	if rec.Version != nil && versionGone(rec.Version.Status) && !versionGone(row.Status) {
+		if nerr := c.noticeDeleted(wctx, row.MCPCatalogStatusKey, *rec.Version); nerr != nil {
+			log.Printf("mcp catalog status: %s@%s: the deleted-version notice: %v", row.Name, row.Version, nerr)
+			rec.Version, snap = nil, nil
+			if err == nil {
+				err = nerr
+			}
+		}
+	}
 	at := c.now()
 	next := at.Add(statusCheckEvery)
 	if err != nil {
@@ -277,10 +296,6 @@ func (c *Checker) checkRow(ctx context.Context, row store.MCPCatalogStatus) {
 		rec.Snapshot = string(snap)
 	}
 	rec.At, rec.NextAt = at.UnixMilli(), next.UnixMilli()
-	// The outcome is recorded even when ctx ended meanwhile, or the row would be read again at
-	// once on the next tick.
-	wctx, wcancel := context.WithTimeout(context.WithoutCancel(ctx), auditBudget)
-	defer wcancel()
 	if err := c.st.RecordMCPCatalogCheck(wctx, row.MCPCatalogStatusKey, rec); err != nil {
 		log.Printf("mcp catalog status: record %s@%s: %v", row.Name, row.Version, err)
 	}
@@ -573,7 +588,7 @@ func refAnswer(rs *refStatusWire, ref CatalogRef, row store.MCPCatalogStatus, cl
 		at := time.UnixMilli(row.StatusAt).UTC()
 		rs.StatusAt, rs.Status, rs.StatusMessage = &at, row.Status, row.StatusMessage
 	}
-	gone := rs.Status == string(mcpcatalog.StatusDeleted) || rs.Status == statusMissing
+	gone := versionGone(rs.Status)
 	if gone {
 		b := warningBadge()
 		rs.Badge = &b

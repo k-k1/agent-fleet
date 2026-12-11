@@ -187,6 +187,23 @@ describe("notification row headings", () => {
     setLocale("ja");
   });
 
+  it("an MCP catalog deleted-version notice names the entry and the tenant's definitions", () => {
+    setLocale("en");
+    const n = {
+      kind: "mcp-catalog-version-deleted",
+      displayName: "io.example/notion 1.0.0",
+      payload: { name: "io.example/notion", version: "1.0.0", status: "deleted", servers: [{ id: "a", name: "notion", label: "Notion" }, { id: "b", name: "notion-2" }], serverCount: 3 },
+    };
+    const w = notificationWording(n);
+    expect(w.title).toBe("io.example/notion 1.0.0 was deleted from the MCP Registry");
+    expect(w.body).toContain("Notion, notion-2 and 1 more");
+    expect(notificationRowSubtitle(n)).toBe(w.body);
+    expect(notificationKindLabel("mcp-catalog-version-deleted")).toBe(en["noti.kind_mcp_catalog_version_deleted"]);
+    expect(notificationWording({ ...n, payload: { ...n.payload, status: "missing" } }).title).toBe("io.example/notion 1.0.0 is no longer in the MCP Registry");
+    setLocale("ja");
+    expect(notificationWording(n).body).toContain("Notion, notion-2 ほか 1 件");
+  });
+
   it("an agent-silent-stop names the minutes in both languages and the row carries the body", () => {
     setLocale("en");
     const n = { kind: "agent-silent-stop", displayName: "", payload: { silentMinutes: 30 } };

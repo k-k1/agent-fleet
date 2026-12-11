@@ -905,3 +905,55 @@ func checkMCPCatalogTenantPoolFollowsTheRegistry(t *testing.T, st *SQL) {
 		t.Fatalf("again under B: made %d, full %v: %v", made, full, err)
 	}
 }
+
+func TestMCPCatalogVersionUsesSQLite(t *testing.T) {
+	checkMCPCatalogVersionUses(t, openCatalogStatusSQLite(t))
+}
+
+func TestMCPCatalogVersionUsesPostgres(t *testing.T) {
+	checkMCPCatalogVersionUses(t, openCatalogStatusPostgres(t))
+}
+
+// The definitions pinned to a version, of active tenants only, by tenant slug then name.
+func checkMCPCatalogVersionUses(t *testing.T, st *SQL) {
+	t.Helper()
+	ctx := context.Background()
+	k := catalogKey("used")
+	def := func(slug, id, label string, key MCPCatalogStatusKey) string {
+		t.Helper()
+		tn, ok, err := st.GetTenantBySlug(ctx, slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ok {
+			if tn, err = st.CreateTenant(ctx, slug, slug); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := st.CreateMCPServer(ctx, MCPServerRow{ID: id, TenantID: tn.ID, Name: id, Label: label, Transport: "http",
+			URL: "https://u.example/mcp", CreatedAt: "2026-12-01T00:00:00Z", UpdatedAt: "2026-12-01T00:00:00Z",
+			Catalog: MCPServerCatalog{Registry: key.Registry, Name: key.Name, Version: key.Version, URL: "https://u.example/mcp", NoOAuth: true}}); err != nil {
+			t.Fatal(err)
+		}
+		return tn.ID
+	}
+	def("uses-b", "z", "", k)
+	def("uses-a", "y", "Y", k)
+	def("uses-a", "x", "", k)
+	def("uses-a", "other", "", catalogKey("other"))
+	gone := def("uses-c", "w", "", k)
+	if _, err := st.db.ExecContext(ctx, `UPDATE tenant SET status='disabled' WHERE id=?`, gone); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.MCPCatalogVersionUses(ctx, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, u := range got {
+		ids = append(ids, u.TenantSlug+"/"+u.ServerID+"/"+u.Label)
+	}
+	if strings.Join(ids, ",") != "uses-a/x/,uses-a/y/Y,uses-b/z/" {
+		t.Fatalf("uses %v", ids)
+	}
+}
