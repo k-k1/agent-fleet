@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { t } from "../../../lib/i18n/index.ts";
 
 export function FoldedUserText({ children }: { children: ReactNode }) {
   const content = useRef<HTMLDivElement>(null);
+  const contentId = useId();
   const limit = useRef<HTMLDivElement>(null);
-  const [long, setLong] = useState(false);
+  // Markdown fills its DOM in a passive effect; keep the height bounded until measured.
+  const [long, setLong] = useState<boolean | null>(null);
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
@@ -18,16 +20,16 @@ export function FoldedUserText({ children }: { children: ReactNode }) {
     if (content.current) observer.observe(content.current);
     if (limit.current) observer.observe(limit.current);
     return () => observer.disconnect();
-  }, [children]);
+  }, []);
 
   return (
     <div className="mt-user-text">
       <div className="mt-user-text-limit" ref={limit} aria-hidden="true" />
-      <div className={long && !open ? "mt-user-text-clipped" : undefined} onFocusCapture={() => setOpen(true)}>
+      <div id={contentId} className={long !== false && !open ? "mt-user-text-clipped" : undefined} onFocusCapture={() => setOpen(true)}>
         <div ref={content}>{children}</div>
       </div>
       {long && (
-        <button type="button" className="ghost mt-user-text-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <button type="button" className="ghost mt-user-text-toggle" aria-expanded={open} aria-controls={contentId} onClick={() => setOpen(!open)}>
           {t(open ? "mirror.user_text_less" : "mirror.user_text_more")}
         </button>
       )}

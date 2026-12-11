@@ -1,9 +1,14 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { FoldedUserText } from "./FoldedUserText.tsx";
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it("bounds the first render before the Markdown body can be measured", () => {
+  expect(renderToStaticMarkup(<FoldedUserText><p>Prompt</p></FoldedUserText>)).toContain("mt-user-text-clipped");
+});
 
 it("folds long text, toggles it, and responds to width changes", () => {
   let height = 300;
@@ -31,5 +36,35 @@ it("folds long text, toggles it, and responds to width changes", () => {
   expect(host.querySelector("button")).toBeNull();
   expect(host.querySelector(".mt-user-text-clipped")).toBeNull();
   act(() => root.unmount());
-  vi.unstubAllGlobals();
+});
+
+it("keeps short text open and disconnects the observer on unmount", () => {
+  const disconnect = vi.fn();
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect = disconnect; });
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains("mt-user-text-limit") ? 200 : 100;
+  });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  act(() => root.render(<FoldedUserText><p>Short</p></FoldedUserText>));
+  expect(host.querySelector("button")).toBeNull();
+  expect(host.querySelector(".mt-user-text-clipped")).toBeNull();
+  act(() => root.unmount());
+  expect(disconnect).toHaveBeenCalledOnce();
+});
+
+it("opens clipped text when a keyboard user focuses a link", () => {
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains("mt-user-text-limit") ? 200 : 300;
+  });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  act(() => root.render(<FoldedUserText><a href="#target">Link</a></FoldedUserText>));
+  expect(host.querySelector(".mt-user-text-clipped")).not.toBeNull();
+  act(() => host.querySelector("a")!.focus());
+  expect(host.querySelector(".mt-user-text-clipped")).toBeNull();
+  expect(host.querySelector("button")!.getAttribute("aria-expanded")).toBe("true");
+  act(() => root.unmount());
+  host.remove();
 });
