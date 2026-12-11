@@ -1163,3 +1163,40 @@ func TestStatusALateListClaimsNothingANewerOneFoundGone(t *testing.T) {
 		t.Errorf("a newer list naming it: %+v", r)
 	}
 }
+
+// A tenant definition distributed from the catalog is checked daily with no member's claim: the
+// checker makes its version's row from the definition, reads it, and drops it once no definition
+// names it. A member's Console does not see the row through it.
+func TestStatusTracksTenantDefinitions(t *testing.T) {
+	cat := fresh(version("1.0.0", mcpcatalog.StatusActive, nil, notionURL))
+	rg := newStatusRig(t, cat)
+	ctx := context.Background()
+	row := store.MCPServerRow{ID: "tenant-notion", TenantID: rg.cp.tenant.ID, Name: "notion", Transport: "http", URL: notionURL,
+		Enabled: true, CreatedAt: store.NowTS(), UpdatedAt: store.NowTS(),
+		Catalog: store.MCPServerCatalog{Registry: mcpcatalog.DefaultRegistryURL, Name: notionName, Version: "1.0.0",
+			URL: notionURL, NoOAuth: true}}
+	if err := rg.cp.st.CreateMCPServer(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	rg.check()
+	r, ok := rg.row(notionName, "1.0.0")
+	if !ok || r.CheckedAt != rg.clock.UnixMilli() || r.Status != "active" || cat.versionCalls.Load() != 1 {
+		t.Fatalf("the tenant definition's version: %+v %v, reads %d", r, ok, cat.versionCalls.Load())
+	}
+	if got := rg.ask()[0]; got.State != refUntracked {
+		t.Errorf("the member sees the tenant's row without a claim of their own: %+v", got)
+	}
+	// Past the claims' window, with no claim at all, it is still there and still read.
+	rg.clock = rg.clock.Add(statusClaimWindow + time.Hour)
+	rg.check()
+	if _, ok := rg.row(notionName, "1.0.0"); !ok || cat.versionCalls.Load() != 2 {
+		t.Fatalf("a row a tenant definition names was pruned or not read: %v, reads %d", ok, cat.versionCalls.Load())
+	}
+	if err := rg.cp.st.DeleteMCPServer(ctx, rg.cp.tenant.ID, row.ID); err != nil {
+		t.Fatal(err)
+	}
+	rg.check()
+	if _, ok := rg.row(notionName, "1.0.0"); ok {
+		t.Fatal("the row outlived the last definition naming it")
+	}
+}

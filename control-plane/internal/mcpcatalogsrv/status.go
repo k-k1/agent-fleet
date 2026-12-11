@@ -27,6 +27,9 @@ import (
 // listed version without a claim is claimed again only on that evidence, within the budgets. A
 // member cannot make the Control Plane read a version they did not add, and a definition they
 // did add is tracked again after its claim lapsed or a budget freed, without adding it again.
+// A tenant definition distributed from the catalog is the Control Plane's own row, so it needs no
+// claim: its pinned version has a row for as long as a definition names it, within a bound of its
+// own (statusTenantRows), and a member sees such a row only through a claim of their own.
 // The checker reads each row's version, the
 // Registry's latest version and mcporigin's verdicts once a day. The answer is what the
 // Console shows beside a definition: the version's status (a deleted one is a Warning), its
@@ -47,6 +50,10 @@ const (
 	statusMaxRows       = 10000
 	statusPerMembership = 100
 	statusPerTenant     = 1000
+	// statusTenantRows bounds the rows tenant definitions keep, apart from the members' rows: a
+	// tenant holds at most store.MaxTenantMCPServers definitions, but tenants are not counted.
+	// With statusMaxRows it bounds a day's reads to 60,000 at 3 a row, inside statusRate.
+	statusTenantRows = 10000
 	// statusTick is how often the checker looks for due rows. statusWakeGap is the least time
 	// between two ticks a wake starts, so a burst of adds is one tick, not one per add.
 	statusTick    = 10 * time.Minute
@@ -189,12 +196,20 @@ func (c *Checker) tick(ctx context.Context) {
 	c.checkDue(tctx)
 }
 
-// checkDue prunes the claims nobody renewed and the rows they leave, then reads the rows due at
-// its start, page by page, statusWorkers at a time, the longest overdue first.
+// checkDue prunes the claims nobody renewed and the rows they leave, makes the rows of versions
+// tenant definitions were pinned to since, then reads the rows due at its start, page by page,
+// statusWorkers at a time, the longest overdue first.
 func (c *Checker) checkDue(ctx context.Context) {
 	now := c.now()
 	if _, err := c.st.PruneMCPCatalogStatus(ctx, now.Add(-statusClaimWindow).UnixMilli()); err != nil {
 		log.Printf("mcp catalog status: prune: %v", err)
+	}
+	if _, full, err := c.st.TrackTenantMCPCatalogVersions(ctx, c.cat.Registry(), now.UnixMilli(), statusTenantRows); err != nil {
+		log.Printf("mcp catalog status: tenant definitions: %v", err)
+	} else if full {
+		// Rows admitted are never displaced: a version pinned later waits for one to go.
+		log.Printf("mcp catalog status: the tenants' %d status rows are taken; some versions tenant definitions are pinned to were not admitted",
+			statusTenantRows)
 	}
 	done := map[store.MCPCatalogStatusKey]bool{}
 	sem := make(chan struct{}, c.workers)

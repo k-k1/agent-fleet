@@ -12,6 +12,7 @@ package mcpcatalogsrv
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -203,7 +204,7 @@ func TestDistributeConfirmations(t *testing.T) {
 			var token string
 			for i, confirm := range []string{"", "v1.1.made-up", "<altered>"} {
 				if confirm == "<altered>" {
-					confirm = token[:len(token)-2] + "AA"
+					confirm = alterConfirmMAC(t, token)
 				}
 				w := try(confirm)
 				got := decode[confirmAnswer](t, w)
@@ -825,4 +826,42 @@ func TestDistributeAdoptionMovingTheIssuerIsOpen(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A stored distribution wakes the status checker, so the definition's version is checked from the
+// next tick rather than the timed one; a refused one does not.
+func TestDistributeWakesTheStatusChecker(t *testing.T) {
+	cp := newFakeCP(t)
+	cp.probe = agentAnswers(http.StatusOK, probeAnswer("https://mcp.notion.com/t/0123", &yes))
+	cat := fresh(server("notion.com/mcp", mcpcatalog.StatusActive, official(), "https://mcp.notion.com/mcp"))
+	chk := newChecker(cp.st, cat, time.Now)
+	post := func(body string) int {
+		mux := http.NewServeMux()
+		Register(mux, cp, cat, chk)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(http.MethodPost, distPath, strings.NewReader(body)))
+		return w.Code
+	}
+	if code := post(`{}`); code == http.StatusOK || woken(chk) {
+		t.Fatalf("a refused distribution: %d, woken %v", code, woken(chk))
+	}
+	if code := post(distBody("notion.com/mcp", map[string]any{"targets": map[string]any{"assistant": true}})); code != http.StatusOK {
+		t.Fatalf("%d", code)
+	}
+	if !woken(chk) {
+		t.Fatal("a stored distribution did not wake the checker")
+	}
+}
+
+// alterConfirmMAC is token with one bit of its MAC flipped: always another MAC, where replacing
+// characters could leave one that already ended in them unchanged.
+func alterConfirmMAC(t *testing.T, token string) string {
+	t.Helper()
+	i := strings.LastIndexByte(token, '.')
+	mac, err := base64.RawURLEncoding.DecodeString(token[i+1:])
+	if i < 0 || err != nil || len(mac) == 0 {
+		t.Fatalf("not a confirmation token: %q", token)
+	}
+	mac[0] ^= 1
+	return token[:i+1] + base64.RawURLEncoding.EncodeToString(mac)
 }

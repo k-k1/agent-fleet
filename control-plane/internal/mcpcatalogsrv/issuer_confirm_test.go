@@ -222,7 +222,7 @@ func TestIssuerConfirmTokenBinding(t *testing.T) {
 		adoptFixture(t, cp)
 		cp.probe = agentAnswers(http.StatusOK, probeAnswer(pendingIssuer, nil))
 		token := issuerToken(t, cp, fresh())
-		w := serve(cp, fresh(), http.MethodPost, issuerPath, issuerBody(pendingIssuer, token[:len(token)-2]+"AA"))
+		w := serve(cp, fresh(), http.MethodPost, issuerPath, issuerBody(pendingIssuer, alterConfirmMAC(t, token)))
 		if w.Code != http.StatusConflict || errCode(t, w) != codeConfirm {
 			t.Fatalf("%d %s", w.Code, w.Body)
 		}
