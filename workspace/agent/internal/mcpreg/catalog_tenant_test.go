@@ -1,6 +1,7 @@
 package mcpreg
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -659,24 +660,39 @@ func TestStartOAuthRefusesAPinMadeDuringDiscovery(t *testing.T) {
 	}
 }
 
-// The grants an issuer move ends are those it found: the original grant at A ends across A→B→A,
-// and one made at A after the poll stays.
-func TestIssuerCleanupEndsTheOriginalGrantAcrossARepin(t *testing.T) {
+// The grants an issuer move ends leave the store with the move: the original grant at A does not
+// serve again after A->B->A, before the cleanup or after a restart, and one made at A after the
+// move stays through the cleanup.
+func TestIssuerMoveEndsTheOriginalGrantAtOnce(t *testing.T) {
 	withTempHome(t)
 	resetOAuthState(t)
 	f := newASFake(t, nil)
 	pollTenant(t, tenantCatalogDef(f.url(""), f.url(""), false))
-	plantGrant(t, "t-cat", f.url(""), f.url("/mcp"))
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.MCPOAuth = append(s.MCPOAuth, secrets.MCPOAuthGrant{ServerID: "t-cat", Issuer: f.url(""), Registration: OAuthRegDCR,
+			ClientID: "c", TokenAuth: "none", TokenEndpoint: f.url("/token"), RevocationEndpoint: f.url("/revoke"),
+			Resource: f.url("/mcp"), AccessToken: "at-old", RefreshToken: "rt-old", ConnectedAt: 1})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	res := pollTenant(t, tenantCatalogDef(f.url(""), "https://as.b.example", false))
-	if len(res.EndedOAuth) != 1 || len(res.EndedOAuth[0].Obsolete) != 1 {
+	if len(res.EndedOAuth) != 1 || len(res.EndedOAuth[0].Removed) != 1 {
 		t.Fatalf("ended %+v", res.EndedOAuth)
 	}
 	queued := res.EndedOAuth[0]
 	again := pollTenant(t, tenantCatalogDef(f.url(""), f.url(""), false))
 	for _, e := range again.EndedOAuth {
-		if len(e.Obsolete) != 0 {
-			t.Errorf("the move back ends %v", e.Obsolete)
+		if len(e.Removed) != 0 {
+			t.Errorf("the move back removes %d grants", len(e.Removed))
 		}
+	}
+	if g := currentGrant("t-cat"); g != nil {
+		t.Errorf("the original grant serves again after A->B->A: %+v", g)
+	}
+	resetOAuthState(t) // a restart before the cleanup ran
+	if g := currentGrant("t-cat"); g != nil {
+		t.Errorf("the original grant serves after a restart: %+v", g)
 	}
 	if err := secrets.Update(func(s *secrets.Data) error {
 		s.MCPOAuth = append(s.MCPOAuth, secrets.MCPOAuthGrant{ServerID: "t-cat", Issuer: f.url(""), Registration: OAuthRegDCR,
@@ -692,6 +708,31 @@ func TestIssuerCleanupEndsTheOriginalGrantAcrossARepin(t *testing.T) {
 	s, _ := secrets.Load()
 	if len(s.MCPOAuth) != 1 || s.MCPOAuth[0].AccessToken != "at-new" {
 		t.Errorf("grants after the cleanup: %+v", s.MCPOAuth)
+	}
+	f.mu.Lock()
+	revoked := len(f.revokes)
+	f.mu.Unlock()
+	if revoked != 1 {
+		t.Errorf("%d revocations of the removed grant", revoked)
+	}
+}
+
+// A poll whose cache write fails puts back the grants it took out for an issuer move.
+func TestFailedPollKeepsTheGrantsItWouldEnd(t *testing.T) {
+	withTempHome(t)
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	pollTenant(t, tenantCatalogDef(f.url(""), f.url(""), false))
+	plantGrant(t, "t-cat", f.url(""), f.url("/mcp"))
+	old := tenantCacheWrite
+	tenantCacheWrite = func(string, []byte, os.FileMode) error { return errors.New("disk full") }
+	t.Cleanup(func() { tenantCacheWrite = old })
+	serveTenant(t, map[string]any{"servers": []ServerDef{tenantCatalogDef(f.url(""), "https://as.other.example", false)}})
+	if _, err := fetchTenant(); err == nil {
+		t.Fatal("the failed write was not reported")
+	}
+	if g := currentGrant("t-cat"); g == nil {
+		t.Error("the grant was lost with a poll that was not applied")
 	}
 }
 
@@ -732,32 +773,14 @@ func TestTenantPollDuringTheExchangeStoresNoGrant(t *testing.T) {
 	}
 }
 
-// The gate is held until the upstream's headers are back: a poll that pins the definition while
-// the call is at the server waits for its answer, so it cannot land between the check and the
-// bearer reaching the wire.
-func TestRelayHoldsTheGateUntilTheAnswer(t *testing.T) {
-	var polled atomic.Bool
-	var set func(defs ...ServerDef)
-	var next ServerDef
-	done := make(chan struct{})
-	up := newUpstream(t, func(w http.ResponseWriter, r *http.Request, n int) {
-		go func() {
-			defer close(done)
-			set(next)
-			_, _ = fetchTenant()
-			polled.Store(true)
-		}()
-		time.Sleep(150 * time.Millisecond)
-		if polled.Load() {
-			t.Error("the poll was applied while the call was at the server")
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
-	})
-	e := newRelayEnv(t, up)
+// relayTenantEnv is a relay with the tenant catalog definition t-cat signed in at the relay env's
+// authorization server, the tenant's answer settable with set.
+func relayTenantEnv(t *testing.T, h func(w http.ResponseWriter, r *http.Request, n int)) (e *relayEnv, up *upstream, set func(defs ...ServerDef), def ServerDef) {
+	t.Helper()
+	up = newUpstream(t, h)
+	e = newRelayEnv(t, up)
 	set = tenantAnswer(t)
-	def := tenantCatalogDef(up.srv.URL, e.as.url(""), false)
-	next = tenantCatalogDef(up.srv.URL, "https://as.other.example", false)
+	def = tenantCatalogDef(up.srv.URL, e.as.url(""), false)
 	set(def)
 	if _, err := fetchTenant(); err != nil {
 		t.Fatal(err)
@@ -771,10 +794,170 @@ func TestRelayHoldsTheGateUntilTheAnswer(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	resp := e.do(http.MethodPost, relayPathPrefix+"t-cat", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`), nil)
-	_ = readAll(t, resp)
-	<-done
-	if resp.StatusCode != http.StatusOK || !polled.Load() {
-		t.Errorf("relay answered %d, poll applied %v", resp.StatusCode, polled.Load())
+	return e, up, set, def
+}
+
+// pollWithin applies the tenant's answer, failing the test when that takes more than d.
+func pollWithin(t *testing.T, d time.Duration) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		_, err := fetchTenant()
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("poll: %v", err)
+		}
+	case <-time.After(d):
+		t.Fatal("the poll waited for a call that does not answer")
+	}
+}
+
+// A server that never answers does not hold a change of its definition: the poll that pins it
+// elsewhere cuts the call still waiting for its answer, a later tenant update goes through too,
+// and the CLI is told the sign-in changed.
+func TestTenantChangeCutsACallWaitingForItsAnswer(t *testing.T) {
+	arrived := make(chan struct{}, 1)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	e, _, set, def := relayTenantEnv(t, func(w http.ResponseWriter, r *http.Request, n int) {
+		arrived <- struct{}{}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	})
+	type answer struct {
+		code int
+		body string
+	}
+	got := make(chan answer, 1)
+	go func() {
+		resp := e.do(http.MethodPost, relayPathPrefix+"t-cat", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call"}`), nil)
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		got <- answer{resp.StatusCode, string(b)}
+	}()
+	select {
+	case <-arrived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the call did not reach the server")
+	}
+	set(tenantCatalogDef(strings.TrimSuffix(def.URL, "/mcp"), "https://as.other.example", false))
+	pollWithin(t, 3*time.Second)
+	if d, _ := Get("t-cat"); d.CatalogRef == nil || d.CatalogRef.Issuer != "https://as.other.example" {
+		t.Errorf("the pin was not applied: %+v", d.CatalogRef)
+	}
+	set(tenantCatalogDef(strings.TrimSuffix(def.URL, "/mcp"), "https://as.other.example", false), tenantDef("wiki"))
+	pollWithin(t, 3*time.Second)
+	select {
+	case a := <-got:
+		if a.code != http.StatusBadGateway || !strings.Contains(a.body, "changed") {
+			t.Errorf("the CLI was answered %d %s", a.code, a.body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the CLI was never answered")
+	}
+}
+
+// A call whose answer is already streaming is not cut by a change: the stream is read without the
+// gate.
+func TestTenantChangeLeavesAStreamingAnswer(t *testing.T) {
+	next := make(chan struct{})
+	e, _, set, def := relayTenantEnv(t, func(w http.ResponseWriter, r *http.Request, n int) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-next:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = io.WriteString(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\n")
+	})
+	resp := e.do(http.MethodPost, relayPathPrefix+"t-cat", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call"}`),
+		map[string]string{"Accept": "application/json, text/event-stream"})
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("relay answered %d", resp.StatusCode)
+	}
+	br := bufio.NewReader(resp.Body)
+	if _, err := br.ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	set(tenantCatalogDef(strings.TrimSuffix(def.URL, "/mcp"), "https://as.other.example", false))
+	pollWithin(t, 3*time.Second)
+	close(next)
+	rest, err := io.ReadAll(br)
+	if err != nil || !strings.Contains(string(rest), `"result"`) {
+		t.Errorf("the stream was cut: %q %v", rest, err)
+	}
+}
+
+// A change that starts after a send's check, before the send is registered, is not left waiting
+// for it: the send is not made.
+func TestTenantChangeBetweenTheCheckAndTheSend(t *testing.T) {
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	e, up, set, def := relayTenantEnv(t, func(w http.ResponseWriter, r *http.Request, n int) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	})
+	set(tenantCatalogDef(strings.TrimSuffix(def.URL, "/mcp"), "https://as.other.example", false))
+	polled := make(chan error, 1)
+	old := fencedSendChecked
+	fencedSendChecked = func(id string) {
+		if id != "t-cat" {
+			return
+		}
+		go func() {
+			_, err := fetchTenant()
+			polled <- err
+		}()
+		g := catalogGate(id)
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			g.sendMu.Lock()
+			w := g.writers
+			g.sendMu.Unlock()
+			if w > 0 {
+				return
+			}
+		}
+		t.Error("the poll never asked for the write side")
+	}
+	t.Cleanup(func() { fencedSendChecked = old })
+	type answer struct {
+		code int
+		body string
+	}
+	got := make(chan answer, 1)
+	go func() {
+		resp := e.do(http.MethodPost, relayPathPrefix+"t-cat", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call"}`), nil)
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		got <- answer{resp.StatusCode, string(b)}
+	}()
+	var a answer
+	select {
+	case a = <-got:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the send was made and waits for its answer")
+	}
+	fencedSendChecked = old
+	select {
+	case err := <-polled:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the poll waited for the send")
+	}
+	if up.count() != 0 || a.code != http.StatusBadGateway {
+		t.Errorf("upstream saw %d calls, relay answered %d %s", up.count(), a.code, a.body)
 	}
 }

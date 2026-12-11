@@ -151,18 +151,28 @@ func fetchTenant() (TenantFetchResult, error) {
 		gates = append(gates, gw)
 		defer gw.done()
 	}
+	// The grants an issuer move ends leave the store before the new set is written, under the
+	// gates (no grant of these definitions is stored or renewed meanwhile): once the new reference
+	// is in force none of them is there, whatever poll or restart comes before their revocation.
+	removed, err := removeObsolete(res.EndedOAuth, kept)
+	if err != nil {
+		return res, err
+	}
 	// The set and the switch go out in one write: a write that fails leaves the whole previous
-	// cache in place, so this answer is either in force or not at all.
+	// cache in place, so this answer is either in force or not at all; the grants go back then.
 	changed, err := saveTenantCache(kept, res.FetchedAt, wire.WatchSources)
 	if err != nil {
+		restoreGrants(removed)
 		return res, err
 	}
 	for _, gw := range gates {
 		gw.changed = true
 	}
-	// Chosen under the gates, after the write: no grant is stored or renewed for these
-	// definitions between the move and this read.
-	markObsolete(res.EndedOAuth, kept)
+	for i := range res.EndedOAuth {
+		e := &res.EndedOAuth[i]
+		e.Removed = removed[e.ID]
+		endEditedGrants(e.ID, e.Removed)
+	}
 	res.Changed = changed
 	tenantApplied = seq
 	tenantAppliedRes = TenantFetchResult{Servers: res.Servers, Dropped: res.Dropped, Unreadable: res.Unreadable, FetchedAt: res.FetchedAt}
@@ -223,7 +233,10 @@ type EndedOAuth struct {
 	// group's grant is not used for it any more (grantApplies) and keeps serving the group. No
 	// sign-in ends: those prepared before the poll ended with its generation (fetchTenant).
 	IssuerMoved bool
-	Obsolete    []string // grantKey of each
+	// Removed are the grants the move took out of the store, before the new set was written: they
+	// serve nothing from then on, across a later poll and a restart alike. What is left is
+	// revoking them, which is best effort.
+	Removed []secrets.MCPOAuthGrant
 }
 
 // endedOAuth lists the OAuth definitions of prev whose sign-in next no longer covers: gone,
@@ -271,14 +284,10 @@ func EndTenantSignIn(ctx context.Context, e EndedOAuth) error {
 		return member && g.Group == ""
 	}
 	if e.IssuerMoved {
-		if len(e.Obsolete) == 0 {
-			return nil
+		for _, g := range e.Removed {
+			revokeUnstored(ctx, g)
 		}
-		off := func(g *secrets.MCPOAuthGrant) bool {
-			return own(g) && containsString(e.Obsolete, grantKey(g))
-		}
-		_, err := disconnectWhere(ctx, e.ID, "", off, disconnectOpt{keepSignIns: true})
-		return err
+		return nil
 	}
 	if _, err := disconnectWhere(ctx, e.ID, "", own); err != nil {
 		return err
@@ -392,30 +401,51 @@ func normalizeDefs(in []ServerDef) []ServerDef {
 // server set does; the switch going off reaches the engine with the next poll (TenantPollInterval).
 func WatchSourcesAllowed() bool { return loadTenantCache().WatchSources }
 
-// markObsolete fills in, for each issuer move of ended, the definition's own grants its reference
-// in next does not allow. A store that cannot be read marks none: the grants then stay unused
-// (grantApplies) until a later move or a disconnect ends them.
-func markObsolete(ended []EndedOAuth, next []ServerDef) {
-	data, err := secrets.Load()
-	if err != nil {
-		return
-	}
-	for i := range ended {
-		e := &ended[i]
+// removeObsolete takes out of the store, for each issuer move of ended, the definition's own
+// grants its reference in next does not allow, and returns them by definition.
+func removeObsolete(ended []EndedOAuth, next []ServerDef) (map[string][]secrets.MCPOAuthGrant, error) {
+	pins := map[string]ServerDef{}
+	for _, e := range ended {
 		if !e.IssuerMoved {
 			continue
 		}
-		var d ServerDef
 		for _, n := range next {
 			if n.ID == e.ID {
-				d = n
-			}
-		}
-		for j := range data.MCPOAuth {
-			g := &data.MCPOAuth[j]
-			if _, member := grantMember(g, e.ID); member && g.Group == "" && !pinAllows(d, g.Issuer) {
-				e.Obsolete = append(e.Obsolete, grantKey(g))
+				pins[e.ID] = n
 			}
 		}
 	}
+	if len(pins) == 0 {
+		return nil, nil
+	}
+	var out map[string][]secrets.MCPOAuthGrant
+	err := updateGrantSecrets(func(s *secrets.Data) error {
+		out = map[string][]secrets.MCPOAuthGrant{}
+		kept := s.MCPOAuth[:0]
+		for _, g := range s.MCPOAuth {
+			if d, ok := pins[g.ServerID]; ok && g.Group == "" && !pinAllows(d, g.Issuer) {
+				if _, member := grantMember(&g, d.ID); member {
+					out[d.ID] = append(out[d.ID], g)
+					continue
+				}
+			}
+			kept = append(kept, g)
+		}
+		s.MCPOAuth = kept
+		return nil
+	})
+	return out, err
+}
+
+// restoreGrants puts back what removeObsolete took, when the set it was taken for was not written.
+func restoreGrants(removed map[string][]secrets.MCPOAuthGrant) {
+	if len(removed) == 0 {
+		return
+	}
+	_ = updateGrantSecrets(func(s *secrets.Data) error {
+		for _, gs := range removed {
+			s.MCPOAuth = append(s.MCPOAuth, gs...)
+		}
+		return nil
+	})
 }

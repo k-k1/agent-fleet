@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -20,6 +21,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/idna"
@@ -601,6 +603,14 @@ var (
 type catalogGateT struct {
 	sync.RWMutex
 	gen uint64 // read under the read side, bumped under the write side
+
+	// sends are the bearer sends (sendFenced) still waiting for their answer's headers under the
+	// read side, each with what cuts it; writers counts the write sides wanted or held. A write
+	// side cuts every such send before it waits, so one server that never answers cannot hold a
+	// change of its definition, and with it a tenant poll, for ever.
+	sendMu  sync.Mutex
+	sends   map[*int]func()
+	writers int
 }
 
 // gateWrite is a held write side. Set changed once the write it guards is made; done releases it,
@@ -615,10 +625,21 @@ func (w *gateWrite) done() {
 		w.g.gen++
 	}
 	w.g.Unlock()
+	w.g.sendMu.Lock()
+	w.g.writers--
+	w.g.sendMu.Unlock()
 }
 
-// write takes the write side.
+// write takes the write side, cutting first the bearer sends still waiting for their answer: they
+// were checked against the definition this write may change, and a send that never answers would
+// otherwise keep the write waiting with no bound. A call already streaming its answer is not cut.
 func (g *catalogGateT) write() *gateWrite {
+	g.sendMu.Lock()
+	g.writers++
+	for _, cut := range g.sends {
+		cut()
+	}
+	g.sendMu.Unlock()
 	g.Lock()
 	return &gateWrite{g: g}
 }
@@ -660,6 +681,10 @@ func discoveryAnswered(rep OAuthReport, ok bool) bool {
 // change the definition there. Production value only.
 var beforeFencedSend = func(string) {}
 
+// fencedSendChecked runs once sendFenced's check passed, before the send is registered: a seam for
+// the tests, which start a change there.
+var fencedSendChecked = func(string) {}
+
 // errGrantMoved: the sign-in a bearer belongs to no longer serves its definition as it is now.
 var errGrantMoved = errors.New("mcp oauth: the sign-in or the definition changed before the call was sent")
 
@@ -670,12 +695,11 @@ var errGrantMoved = errors.New("mcp oauth: the sign-in or the definition changed
 // error are back: the transport hands the headers to a buffer that is flushed later, and it may
 // retry on another connection, so no earlier point is known to have put the bearer on the wire.
 // A body or a stream is read without the gate. The client is the catalog one when the definition
-// read under the gate has a catalog reference. errGrantMoved when the check fails; nothing is
-// sent then.
+// read under the gate has a catalog reference.
 //
-// A change of the definition therefore waits for the calls already sent to it to answer, and calls
-// made while it waits queue behind it (RWMutex): a definition changes rarely, and the wait is the
-// one the calls take anyway.
+// A change of the definition does not wait for the answer: its write side cuts the send (write),
+// and a send that finds one wanted is not made. errGrantMoved then, as when the check fails;
+// nothing is sent after a change.
 func sendFenced(req *http.Request, serverID, gen, resource string, plain, catalog *http.Client) (*http.Response, error) {
 	beforeFencedSend(serverID)
 	gate := catalogGate(serverID)
@@ -696,7 +720,47 @@ func sendFenced(req *http.Request, serverID, gen, resource string, plain, catalo
 	if d.CatalogRef != nil {
 		client = catalog
 	}
-	return client.Do(req)
+	fencedSendChecked(serverID)
+	ctx, cancel := context.WithCancel(req.Context())
+	var cut atomic.Bool
+	key := new(int)
+	// A write side that started after the check above found nothing to cut: the send is not made.
+	gate.sendMu.Lock()
+	if gate.writers > 0 {
+		gate.sendMu.Unlock()
+		cancel()
+		return nil, errGrantMoved
+	}
+	if gate.sends == nil {
+		gate.sends = map[*int]func(){}
+	}
+	gate.sends[key] = func() { cut.Store(true); cancel() }
+	gate.sendMu.Unlock()
+	resp, err := client.Do(req.WithContext(ctx))
+	gate.sendMu.Lock()
+	delete(gate.sends, key)
+	gate.sendMu.Unlock()
+	if err != nil {
+		cancel()
+		if cut.Load() {
+			return nil, errGrantMoved
+		}
+		return nil, err
+	}
+	resp.Body = cancelOnClose{resp.Body, cancel}
+	return resp, nil
+}
+
+// cancelOnClose ends the send's context once its body is closed.
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (c cancelOnClose) Close() error {
+	err := c.ReadCloser.Close()
+	c.cancel()
+	return err
 }
 
 // catalogOpen reports whether d is a catalog definition the add found no OAuth for, reached

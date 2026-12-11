@@ -133,8 +133,6 @@ type disconnectOpt struct {
 	// groupOnly ends only the group's sign-ins (its counter and its pending ones), leaving the
 	// server's other sign-ins, such as an alone one open in another tab, untouched.
 	groupOnly bool
-	// keepSignIns removes the matched grants only: no sign-in is ended, open or to come.
-	keepSignIns bool
 }
 
 // lockAll takes the locks of keys in sorted order, each once, and returns their release.
@@ -1060,9 +1058,6 @@ func disconnectWhere(ctx context.Context, serverID, group string, match func(*se
 		}
 	}
 	endSignIns := func() {
-		if o.keepSignIns {
-			return
-		}
 		if o.groupOnly {
 			countEndGroup(group)
 			dropPendingGroup(group)
@@ -1123,11 +1118,9 @@ func disconnectWhere(ctx context.Context, serverID, group string, match func(*se
 		res.Revoked = res.Revoked && revoked
 	}
 	// A sign-in still open in a browser tab must not bring the grant back after this.
-	switch {
-	case o.keepSignIns:
-	case o.groupOnly:
+	if o.groupOnly {
 		dropPendingGroup(group)
-	default:
+	} else {
 		dropPendingFor(serverID, group)
 	}
 	err := updateGrantSecrets(func(s *secrets.Data) error {
