@@ -34,7 +34,7 @@ func TestBrowserUnavailableRunArg(t *testing.T) {
 	if args, _ := BuiltinRunArgs(BuiltinAF); !reflect.DeepEqual(args, want) {
 		t.Fatalf("args without browser features = %v, want %v", args, want)
 	}
-	if args, _ := BuiltinRunArgs(BuiltinAWS); contains(args, BrowserUnavailableFlag) {
+	if args, _ := BuiltinRunArgs(BuiltinPagerDuty); contains(args, BrowserUnavailableFlag) {
 		t.Fatalf("a non-af builtin took the flag: %v", args)
 	}
 }

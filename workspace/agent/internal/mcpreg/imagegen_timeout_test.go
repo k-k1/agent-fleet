@@ -83,7 +83,7 @@ func TestImageGenRunArg(t *testing.T) {
 	}
 
 	// Only af's own server takes it.
-	if args, _ := BuiltinRunArgs(BuiltinAWS); contains(args, "--image-gen") {
+	if args, _ := BuiltinRunArgs(BuiltinPagerDuty); contains(args, "--image-gen") {
 		t.Fatalf("a non-af builtin took the flag: %v", args)
 	}
 }

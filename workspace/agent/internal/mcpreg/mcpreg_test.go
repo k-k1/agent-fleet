@@ -327,7 +327,7 @@ func TestComposeAWSBuiltin(t *testing.T) {
 	if !aws.Targets.Session || !aws.Targets.Assistant {
 		t.Fatalf("aws targets = %+v, want session+assistant", aws.Targets)
 	}
-	if got, want := aws.Args, []string{"mcp-run", "aws"}; !reflect.DeepEqual(got, want) {
+	if got, want := aws.Args, []string{"mcp-run", "aws:" + secrets.PrimaryOpsConnID}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("aws args = %v, want %v", got, want)
 	}
 	// No profile means no credentials to reach for, so the connection is not ready (nothing

@@ -44,7 +44,7 @@ func TestOpsOneConnectionKeepsTheToolServer(t *testing.T) {
 		t.Fatalf("defs = %+v", defs)
 	}
 	d := defs[0]
-	if d.ID != BuiltinGrafana || d.Name != "grafana" || d.Label != "Grafana" || !reflect.DeepEqual(d.Args, []string{"mcp-run", "grafana"}) {
+	if d.ID != BuiltinGrafana || d.Name != "grafana" || d.Label != "Grafana" || !reflect.DeepEqual(d.Args, []string{"mcp-run", "grafana:" + s.Grafana.ID}) {
 		t.Fatalf("one connection = %+v", d)
 	}
 }
@@ -80,7 +80,8 @@ func TestOpsSeveralConnectionsAreOneServerEach(t *testing.T) {
 		}
 	}
 	// CloudWatch still has one connection and keeps its own server.
-	if cw := opsDefsOf(compose(s, tenantCache{}, nil), BuiltinCloudWatch); len(cw) != 1 || cw[0].ID != BuiltinCloudWatch {
+	if cw := opsDefsOf(compose(s, tenantCache{}, nil), BuiltinCloudWatch); len(cw) != 1 || cw[0].ID != BuiltinCloudWatch ||
+		!reflect.DeepEqual(cw[0].Args, []string{"mcp-run", "cloudwatch:" + s.CloudWatch.ID}) {
 		t.Fatalf("cloudwatch = %+v", cw)
 	}
 }
@@ -142,6 +143,14 @@ func TestSplitOpsConnID(t *testing.T) {
 	}
 	if IsBuiltin("grafana:") || IsBuiltin("pagerduty:x") {
 		t.Fatal("a malformed id is a builtin")
+	}
+}
+
+func TestBuiltinRunArgsRequiresOpsConnectionID(t *testing.T) {
+	for _, tool := range []string{BuiltinGrafana, BuiltinCloudWatch, BuiltinAWS, BuiltinZabbix} {
+		if args, ok := BuiltinRunArgs(tool); ok || args != nil {
+			t.Errorf("BuiltinRunArgs(%q) = %v, %v; want no args for an aggregate id", tool, args, ok)
+		}
 	}
 }
 
@@ -276,7 +285,7 @@ func TestOpsZabbixConnections(t *testing.T) {
 	}
 	defs := opsDefsOf(compose(s, tenantCache{}, nil), BuiltinZabbix)
 	if len(defs) != 1 || defs[0].ID != BuiltinZabbix || defs[0].Name != "zabbix" ||
-		!reflect.DeepEqual(defs[0].Args, []string{"mcp-run", "zabbix"}) || defs[0].Targets != (Targets{Assistant: true, Session: true}) {
+		!reflect.DeepEqual(defs[0].Args, []string{"mcp-run", "zabbix:" + s.Zabbix.ID}) || defs[0].Targets != (Targets{Assistant: true, Session: true}) {
 		t.Fatalf("one connection = %+v", defs)
 	}
 	s.Zabbix.Label = "prod"
