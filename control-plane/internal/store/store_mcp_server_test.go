@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,6 +25,7 @@ func TestMCPServerOAuthClientSQLite(t *testing.T) {
 	t.Run("tenant limit", func(t *testing.T) { checkMCPServerLimit(t, st) })
 	t.Run("catalog reference", func(t *testing.T) { checkMCPServerCatalogRef(t, st) })
 	t.Run("catalog adoption", func(t *testing.T) { checkMCPServerCatalogAdopt(t, st) })
+	t.Run("catalog issuer confirmation", func(t *testing.T) { checkMCPServerCatalogIssuerConfirm(t, st) })
 }
 
 func TestMCPServerOAuthClientPostgres(t *testing.T) {
@@ -44,6 +46,7 @@ func TestMCPServerOAuthClientPostgres(t *testing.T) {
 	t.Run("tenant deletion lock order", func(t *testing.T) { checkMCPServerTenantDeleteOrder(t, st) })
 	t.Run("catalog reference", func(t *testing.T) { checkMCPServerCatalogRef(t, st) })
 	t.Run("catalog adoption", func(t *testing.T) { checkMCPServerCatalogAdopt(t, st) })
+	t.Run("catalog issuer confirmation", func(t *testing.T) { checkMCPServerCatalogIssuerConfirm(t, st) })
 }
 
 // checkMCPServerOAuthClient checks the tenant client and OAuth definition options against each
@@ -545,6 +548,84 @@ func checkMCPServerCatalogAdopt(t *testing.T, st *SQL) {
 		t.Fatal(err)
 	}
 	if got, _, _ := st.GetMCPServer(ctx, tn.ID, "a2"); got.OAuthClientID != "corp" || got.Catalog != keep || got.LimitRevision != b2.LimitRevision {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// checkMCPServerCatalogIssuerConfirm checks the issuer confirmation against each dialect's own
+// migrations: the pin moves to the pending issuer and the pending ends, in one write at the
+// revision it was decided on, and every refusal writes nothing.
+func checkMCPServerCatalogIssuerConfirm(t *testing.T, st *SQL) {
+	t.Helper()
+	ctx := context.Background()
+	tn, err := st.CreateTenant(ctx, "catalog-issuer", "Catalog issuer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := MCPServerCatalog{Registry: "https://registry.example", Name: "io.example/x", Version: "1.0.0",
+		URL: "https://x.example/mcp", Issuer: "https://as.example/old", IssuerPending: "https://as.example/new"}
+	mk := func(id, set string) MCPServerRow {
+		if err := st.CreateMCPServer(ctx, MCPServerRow{ID: id, TenantID: tn.ID, Name: id, Transport: "http", URL: ref.URL,
+			Enabled: true, Auth: "oauth", DailyCallLimit: 5, Catalog: ref}); err != nil {
+			t.Fatal(err)
+		}
+		if set != "" {
+			if _, err := st.DB().ExecContext(ctx, `UPDATE mcp_server SET `+set+` WHERE id=?`, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, _, _ := st.GetMCPServer(ctx, tn.ID, id)
+		return got
+	}
+	ok := mk("ok", "")
+	rev, err := st.ConfirmMCPServerCatalogIssuer(ctx, MCPServerIssuerConfirm{TenantID: tn.ID, ID: "ok", Revision: ok.Revision,
+		Issuer: ref.IssuerPending, UpdatedAt: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _, _ := st.GetMCPServer(ctx, tn.ID, "ok")
+	want := ref
+	want.Issuer, want.IssuerPending = ref.IssuerPending, ""
+	if rev != ok.Revision+1 || got.Revision != rev || got.Catalog != want || got.URL != ref.URL || got.Auth != "oauth" ||
+		got.LimitRevision != ok.LimitRevision || got.UpdatedAt != "t" {
+		t.Fatalf("confirmed %+v (revision %d)", got, rev)
+	}
+	for name, c := range map[string]struct {
+		set    string
+		issuer string
+		rev    int64
+		want   error
+	}{
+		"gone":              {"", ref.IssuerPending, 0, ErrMCPServerNotFound},
+		"saved since":       {"", ref.IssuerPending, 1, ErrMCPServerChanged},
+		"another issuer":    {"", "https://as.example/other", 0, ErrMCPServerIssuerNotPending},
+		"nothing pending":   {`catalog_issuer_pending=''`, ref.IssuerPending, 0, ErrMCPServerIssuerNotPending},
+		"plain":             {`catalog_registry=''`, ref.IssuerPending, 0, ErrMCPServerNotPinnedOAuth},
+		"no OAuth pin":      {`catalog_no_oauth=1, auth=''`, ref.IssuerPending, 0, ErrMCPServerNotPinnedOAuth},
+		"stale reference":   {`url='https://x.example/moved'`, ref.IssuerPending, 0, ErrMCPServerNotPinnedOAuth},
+		"client old issuer": {`oauth_client_id='corp', oauth_issuer='https://as.example/old'`, ref.IssuerPending, 0, ErrMCPServerAdoptClient},
+	} {
+		id := "r-" + strings.ReplaceAll(name, " ", "-")
+		b := mk(id, c.set)
+		target := id
+		if name == "gone" {
+			target = "none"
+		}
+		if _, err := st.ConfirmMCPServerCatalogIssuer(ctx, MCPServerIssuerConfirm{TenantID: tn.ID, ID: target, Revision: b.Revision + c.rev,
+			Issuer: c.issuer, UpdatedAt: "t"}); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if after, _, _ := st.GetMCPServer(ctx, tn.ID, id); after.Revision != b.Revision || after.Catalog != b.Catalog {
+			t.Errorf("%s: a refused confirmation wrote %+v", name, after)
+		}
+	}
+	// A client at exactly the new issuer stays.
+	k := mk("keep", `oauth_client_id='corp', oauth_issuer='https://as.example/new'`)
+	if _, err := st.ConfirmMCPServerCatalogIssuer(ctx, MCPServerIssuerConfirm{TenantID: tn.ID, ID: "keep", Revision: k.Revision,
+		Issuer: ref.IssuerPending, UpdatedAt: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := st.GetMCPServer(ctx, tn.ID, "keep"); got.OAuthClientID != "corp" || got.Catalog.Issuer != ref.IssuerPending {
 		t.Fatalf("%+v", got)
 	}
 }

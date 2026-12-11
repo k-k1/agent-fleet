@@ -95,6 +95,7 @@ type MCPServerStore interface {
 	UpdateMCPServer(ctx context.Context, row MCPServerRow) error
 	UpdateMCPServerSaved(ctx context.Context, row MCPServerRow) (MCPServerSaved, error)
 	AdoptMCPServerCatalog(ctx context.Context, a MCPServerAdopt) (revision int64, err error)
+	ConfirmMCPServerCatalogIssuer(ctx context.Context, c MCPServerIssuerConfirm) (revision int64, err error)
 	LabelMCPServers(ctx context.Context, tenantID string, targets []MCPGroupLabelTarget) (ok bool, err error)
 	DeleteMCPServer(ctx context.Context, tenantID, id string) error
 }
@@ -125,6 +126,15 @@ var ErrMCPServerAdoptClient = errors.New("MCP server definition's client is regi
 // or supplied by each member: the catalog's connection test ran without them, and their values
 // were given for the old address, so they never follow the definition to a new one.
 var ErrMCPServerAdoptHeaders = errors.New("MCP server definition carries headers")
+
+// ErrMCPServerNotPinnedOAuth means an issuer confirmation names a definition that is not pinned to
+// an OAuth issuer at its own URL: one never distributed, one pinned to no OAuth, or one whose
+// reference is stale (another URL than the definition's).
+var ErrMCPServerNotPinnedOAuth = errors.New("MCP server definition is not pinned to an OAuth issuer")
+
+// ErrMCPServerIssuerNotPending means an issuer confirmation names another issuer than the one the
+// definition holds as reported changed, or the definition holds none.
+var ErrMCPServerIssuerNotPending = errors.New("MCP server definition's issuer change is not pending")
 
 // ErrMCPTenantNotFound means the tenant disappeared before the definition could be saved.
 var ErrMCPTenantNotFound = errors.New("MCP server tenant not found")
@@ -512,6 +522,63 @@ func (s *SQL) AdoptMCPServerCatalog(ctx context.Context, a MCPServerAdopt) (int6
 		a.URL, a.Auth, a.OAuthIssuer,
 		c.Registry, c.Name, c.Version, c.RemoteIndex, c.URL, c.Issuer, b2i(c.NoOAuth), c.VerdictAt,
 		a.Auth, a.UpdatedAt, a.TenantID, a.ID, a.Revision).Scan(&next)
+	if err != nil {
+		return 0, err
+	}
+	return next, tx.Commit()
+}
+
+// MCPServerIssuerConfirm is one administrator's confirmation of a pinned definition's reported
+// issuer change: Issuer replaces the pin, at Revision, while it is still the pending one.
+type MCPServerIssuerConfirm struct {
+	TenantID, ID string
+	Revision     int64
+	Issuer       string
+	UpdatedAt    string
+}
+
+// ConfirmMCPServerCatalogIssuer moves a pinned definition's issuer to c.Issuer and ends the pending
+// change, in one transaction, and answers the new revision. Refused, with nothing written: a
+// definition that is gone (ErrMCPServerNotFound), was saved since c.Revision (ErrMCPServerChanged),
+// is not pinned to an OAuth issuer at its own URL (ErrMCPServerNotPinnedOAuth), holds another
+// pending issuer or none (ErrMCPServerIssuerNotPending), or has a registered client at another
+// issuer than c.Issuer (ErrMCPServerAdoptClient), which the pin would then never match.
+func (s *SQL) ConfirmMCPServerCatalogIssuer(ctx context.Context, c MCPServerIssuerConfirm) (int64, error) {
+	tx, err := s.beginMCPServerWrite(ctx, c.TenantID)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var (
+		revision                        int64
+		registry, catURL, url, auth     string
+		noOAuth                         bool
+		pending, clientID, clientIssuer string
+	)
+	err = tx.QueryRowContext(ctx,
+		`SELECT revision, catalog_registry, catalog_url, url, auth, catalog_no_oauth<>0, catalog_issuer_pending,
+		   oauth_client_id, oauth_issuer FROM mcp_server WHERE tenant_id=? AND id=?`,
+		c.TenantID, c.ID).Scan(&revision, &registry, &catURL, &url, &auth, &noOAuth, &pending, &clientID, &clientIssuer)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return 0, ErrMCPServerNotFound
+	case err != nil:
+		return 0, err
+	case revision != c.Revision:
+		return 0, ErrMCPServerChanged
+	case registry == "" || noOAuth || auth != "oauth" || catURL != url:
+		return 0, ErrMCPServerNotPinnedOAuth
+	case pending == "" || pending != c.Issuer:
+		return 0, ErrMCPServerIssuerNotPending
+	case clientID != "" && clientIssuer != c.Issuer:
+		return 0, ErrMCPServerAdoptClient
+	}
+	var next int64
+	err = tx.QueryRowContext(ctx,
+		`UPDATE mcp_server SET catalog_issuer=?, catalog_issuer_pending='', revision=revision+1, updated_at=?
+		 WHERE tenant_id=? AND id=? AND revision=?
+		 RETURNING revision`,
+		c.Issuer, c.UpdatedAt, c.TenantID, c.ID, c.Revision).Scan(&next)
 	if err != nil {
 		return 0, err
 	}
