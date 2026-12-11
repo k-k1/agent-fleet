@@ -227,6 +227,7 @@ func TestPumpRecoversLostStartAck(t *testing.T) {
 		outcome      string
 		restarted    bool
 		acknowledged bool
+		timedOut     bool
 	}{
 		{outcome: "recorded"}, {outcome: "terminal"}, {outcome: "read terminal"},
 		{outcome: "live item"}, {outcome: "live start"}, {outcome: "live terminal"},
@@ -234,17 +235,31 @@ func TestPumpRecoversLostStartAck(t *testing.T) {
 		{outcome: "recorded", restarted: true}, {outcome: "absent", restarted: true},
 		{outcome: "recorded", acknowledged: true}, {outcome: "absent", acknowledged: true},
 		{outcome: "partial", acknowledged: true}, {outcome: "partial discard all", acknowledged: true},
+		{outcome: "recorded", acknowledged: true, restarted: true}, {outcome: "absent", timedOut: true},
 	} {
 		name := tc.outcome
 		if tc.acknowledged {
 			name += " after ACK"
 		}
+		if tc.timedOut {
+			name += " after live timeout"
+		}
 		if tc.restarted {
 			name += " after restart"
 		}
 		t.Run(name, func(t *testing.T) {
-			h, first, disconnect := blockPumpAck(t, false, tc.acknowledged, !tc.acknowledged)
-			disconnect()
+			var h *threadHandle
+			var first msp.TurnStartParams
+			if tc.timedOut {
+				var host *msptest.Host
+				h, host, first = timeoutPumpAck(t)
+				host.Close()
+				h.hostLost(h.cl)
+			} else {
+				var disconnect func()
+				h, first, disconnect = blockPumpAck(t, false, tc.acknowledged, !tc.acknowledged)
+				disconnect()
+			}
 			outcome := tc.outcome
 			if tc.restarted {
 				h = &threadHandle{name: h.name, slotSid: h.slotSid, events: make(chan agents.Event, 64)}
@@ -444,29 +459,9 @@ func TestPumpKeepsQueueWhenHostLossWinsAckRace(t *testing.T) {
 }
 
 func TestPumpHoldsLiveStartAfterAckTimeout(t *testing.T) {
-	for _, outcome := range []string{"late start", "late terminal", "stop before late start", "stop then disconnect"} {
+	for _, outcome := range []string{"late start", "late terminal", "terminal during foreign turn", "stop before late start", "stop then disconnect"} {
 		t.Run(outcome, func(t *testing.T) {
-			h := &threadHandle{startAckTimeout: 50 * time.Millisecond}
-			host := newTestHandle(t, h)
-			host.Notify(msp.NotificationTurnStarted, msp.TurnStartedParams{SessionID: h.sid, TurnID: "first"})
-			waitEvent(t, h, agents.TurnRunning)
-			for _, in := range []agents.TurnInput{memberInput("second", "cm-second"), memberInput("third", "cm-third")} {
-				if err := h.Send(in); err != nil {
-					t.Fatal(err)
-				}
-			}
-			completed(t, h, host, "first", msp.TurnTerminalCompleted, agents.TurnCompleted)
-			var first msp.TurnStartParams
-			if err := json.Unmarshal(host.WaitForMethod(msp.MethodTurnStart).Params, &first); err != nil {
-				t.Fatal(err)
-			}
-			waitEvent(t, h, agents.TurnFailed)
-			h.mu.Lock()
-			pending, head, cl := h.unconfirmed, h.tq().Head(), h.cl
-			h.mu.Unlock()
-			if pending == nil || pending.CommandID != first.CommandID || head == nil || head.In.Prompt != "second" || !h.Alive() {
-				t.Fatalf("pending = %+v, head = %+v, want the timed-out command at the live head", pending, head)
-			}
+			h, host, first := timeoutPumpAck(t)
 			starts := recordStarts(host)
 			acceptInterrupts(host)
 			if outcome == "stop before late start" || outcome == "stop then disconnect" {
@@ -477,14 +472,32 @@ func TestPumpHoldsLiveStartAfterAckTimeout(t *testing.T) {
 			// Unrelated notifications cannot prove receipt or release the timed-out start.
 			host.Notify(msp.NotificationTurnStarted, msp.TurnStartedParams{SessionID: h.sid, TurnID: "foreign"})
 			waitEvent(t, h, agents.TurnRunning)
+			if outcome == "terminal during foreign turn" {
+				h.finishTurn(msp.TurnCompletedParams{SessionID: h.sid, TurnID: first.CommandID, Terminal: msp.TurnTerminalCompleted})
+				h.mu.Lock()
+				running, turnID, pending := h.running, h.turnID, h.unconfirmed
+				h.mu.Unlock()
+				if !running || turnID != "foreign" || pending != nil {
+					t.Fatalf("turn = %q, running = %t, pending = %+v, want only the foreign turn to continue", turnID, running, pending)
+				}
+			}
+			noStart(t, starts, "the queue advanced while the foreign turn was running")
 			completed(t, h, host, "foreign", msp.TurnTerminalCompleted, agents.TurnCompleted)
+			if outcome == "terminal during foreign turn" {
+				next := nextStart(t, starts)
+				if *next.Input[0].Text != "third" {
+					t.Fatalf("next = %+v, want third after the foreign turn finished", next)
+				}
+				completed(t, h, host, next.CommandID, msp.TurnTerminalCompleted, agents.TurnCompleted)
+				return
+			}
 			noStart(t, starts, "the queue overtook a start whose ACK timed out")
 			if len(host.Received()) != 1 {
 				t.Fatalf("requests = %+v, want only the timed-out start", host.Received())
 			}
 			if outcome == "stop then disconnect" {
 				host.Close()
-				h.hostLost(cl)
+				h.hostLost(h.cl)
 				h.mu.Lock()
 				discards, left := h.tq().Discards(), h.tq().Texts()
 				h.mu.Unlock()
@@ -514,6 +527,48 @@ func TestPumpHoldsLiveStartAfterAckTimeout(t *testing.T) {
 			}
 			completed(t, h, host, next.CommandID, msp.TurnTerminalCompleted, agents.TurnCompleted)
 		})
+	}
+}
+
+func timeoutPumpAck(t *testing.T) (*threadHandle, *msptest.Host, msp.TurnStartParams) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	h := &threadHandle{name: "muse-timeout-test", startAckTimeout: 50 * time.Millisecond}
+	host := newTestHandle(t, h)
+	writeSession(h.slotSid, museSession{ID: h.sid, Path: "/tmp/muse.jsonl"})
+	host.Notify(msp.NotificationTurnStarted, msp.TurnStartedParams{SessionID: h.sid, TurnID: "first"})
+	waitEvent(t, h, agents.TurnRunning)
+	for _, in := range []agents.TurnInput{memberInput("second", "cm-second"), memberInput("third", "cm-third")} {
+		if err := h.Send(in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	completed(t, h, host, "first", msp.TurnTerminalCompleted, agents.TurnCompleted)
+	var first msp.TurnStartParams
+	if err := json.Unmarshal(host.WaitForMethod(msp.MethodTurnStart).Params, &first); err != nil {
+		t.Fatal(err)
+	}
+	waitEvent(t, h, agents.TurnFailed)
+	h.mu.Lock()
+	pending, head := h.unconfirmed, h.tq().Head()
+	h.mu.Unlock()
+	if pending == nil || pending.CommandID != first.CommandID || head == nil || head.In.Prompt != "second" || !h.Alive() {
+		t.Fatalf("pending = %+v, head = %+v, want the timed-out command at the live head", pending, head)
+	}
+	return h, host, first
+}
+
+func TestPumpKeepsLiveUnconfirmedStartOnTeardown(t *testing.T) {
+	h, host, first := timeoutPumpAck(t)
+	if err := h.interruptAll(); err != nil {
+		t.Fatal(err)
+	}
+	host.Close()
+	h.hostLost(h.cl)
+	restarted := &threadHandle{name: h.name}
+	start := restarted.tq().RestoreUnconfirmedStart()
+	if start == nil || start.CommandID != first.CommandID || restarted.tq().Head().In.Prompt != "second" {
+		t.Fatalf("restored = %+v, want the original command after teardown", start)
 	}
 }
 

@@ -1320,16 +1320,14 @@ func (h *threadHandle) startFailed(t *agents.Taken, id string, err error) (repor
 		} else if !h.running && !h.tq().StopPending() {
 			h.state = agents.TurnFailed
 			h.reportStartFailure(agents.ErrDeliveryUnconfirmed.Error() +
-				". The queue is waiting for Muse to report the turn. Restart the session to check its history.")
+				". The queue is waiting for Muse to report the turn.")
 		}
 		return false
 	}
 	delete(h.sentImages, id)
 	h.starting = ""
 	if hostGone && h.startingPumped {
-		if h.tq().Requeue(t) {
-			h.retryInput, h.retryCommand = t.ID(), id
-		}
+		h.tq().Requeue(t)
 		return false
 	}
 	h.tq().Settle(t)
