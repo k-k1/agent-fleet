@@ -400,12 +400,22 @@ func TestFeaturedAutoSwitch(t *testing.T) {
 	if w.Code != http.StatusOK || !decode[featuredAdminWire](t, w).AutoApply {
 		t.Fatalf("auto on = %d %s", w.Code, w.Body.String())
 	}
-	if d := auditDetail(t, rg.cp, "tenant.mcp_catalog_featured.auto"); d != "from=false to=true" {
-		t.Fatalf("audit %q", d)
-	}
 	if w := rg.admin(http.MethodPut, "/auto", `{"auto":false}`); w.Code != http.StatusOK || decode[featuredAdminWire](t, w).AutoApply {
 		t.Fatalf("auto off = %d %s", w.Code, w.Body.String())
 	}
+	// Each change is audited with who made it, the value it replaced and the new one; the
+	// refused attempts above left none.
+	rows := auditRows(t, rg.cp, "tenant.mcp_catalog_featured.auto")
+	if len(rows) != 2 {
+		t.Fatalf("%d auto audit rows", len(rows))
+	}
+	for _, r := range rows {
+		if r.ActorKind != "user" || r.ActorID != "admin1" || r.TenantID != rg.cp.tenant.ID || r.Target != rg.cp.tenant.Slug {
+			t.Fatalf("auto audit row %+v", r)
+		}
+	}
+	auditWith(t, rg.cp, "tenant.mcp_catalog_featured.auto", "from=false to=true")
+	auditWith(t, rg.cp, "tenant.mcp_catalog_featured.auto", "from=true to=false")
 }
 
 // TestFeaturedAutoApply: the copy is applied for a tenant that holds an older list and applies
