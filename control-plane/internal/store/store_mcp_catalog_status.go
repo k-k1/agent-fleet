@@ -35,7 +35,9 @@ type MCPCatalogStatus struct {
 // MCPCatalogClaimBudget bounds what claims may make the Control Plane read.
 type MCPCatalogClaimBudget struct {
 	// PerMembership and PerTenant bound the claims a membership and a tenant hold; Rows bounds
-	// the status rows.
+	// the status rows a claim names. A row only a tenant definition names is not counted: those
+	// have their own bound (TrackTenantMCPCatalogVersions), so a tenant's administrators cannot
+	// use up the members' rows.
 	PerMembership, PerTenant, Rows int
 }
 
@@ -105,9 +107,16 @@ type MCPCatalogStatusStore interface {
 	// due at NextAt, except after a whole check started before a claim on the key was made:
 	// that claimer cannot be shown it, so the row stays due at At.
 	RecordMCPCatalogCheck(ctx context.Context, key MCPCatalogStatusKey, c MCPCatalogCheck) error
-	// PruneMCPCatalogStatus deletes the claims last seen before seenBefore, then the rows no
-	// claim names, and returns how many rows went.
+	// PruneMCPCatalogStatus deletes the claims last seen before seenBefore, then the rows neither
+	// a claim nor a tenant definition names, and returns how many rows went.
 	PruneMCPCatalogStatus(ctx context.Context, seenBefore int64) (int64, error)
+	// TrackTenantMCPCatalogVersions makes a row, due at now, for each version a tenant definition
+	// is pinned to (mcp_server's catalog reference) that has none, while the rows tenant
+	// definitions name stay under maxRows. The versions taken first are those of the oldest
+	// definitions, so a full table never trades an old definition's checks for a new one's. A
+	// tenant definition is an administrator's own write, its evidence, so no claim is made:
+	// the row lives as long as a definition names it. made counts the rows made.
+	TrackTenantMCPCatalogVersions(ctx context.Context, now int64, maxRows int) (made int, err error)
 	// RecordMCPCatalogAdd records that actor (in tenant) added key through the Control Plane, at
 	// at: the evidence a claim is made on.
 	RecordMCPCatalogAdd(ctx context.Context, tenantID, actorID string, key MCPCatalogStatusKey, at int64) error
@@ -197,7 +206,9 @@ func (s *SQL) ClaimMCPCatalogStatus(ctx context.Context, membershipID, tenantID 
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mcp_catalog_claim WHERE tenant_id=?`, tenantID).Scan(&tenant); err != nil {
 		return nil, 0, err
 	}
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mcp_catalog_status`).Scan(&rows); err != nil {
+	// The rows a claim names: one only a tenant definition names takes no member's slot.
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mcp_catalog_status st WHERE EXISTS (SELECT 1 FROM mcp_catalog_claim c
+		WHERE c.registry=st.registry AND c.name=st.name AND c.version=st.version)`).Scan(&rows); err != nil {
 		return nil, 0, err
 	}
 	made := 0
@@ -227,6 +238,11 @@ func (s *SQL) ClaimMCPCatalogStatus(ctx context.Context, membershipID, tenantID 
 		if mine >= b.PerMembership || tenant >= b.PerTenant || rows >= b.Rows {
 			continue
 		}
+		var claimedBefore bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM mcp_catalog_claim WHERE registry=? AND name=? AND version=?)`,
+			k.Registry, k.Name, k.Version).Scan(&claimedBefore); err != nil {
+			return nil, 0, err
+		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO mcp_catalog_claim (membership_id, tenant_id, registry, name, version, claimed_at, seen_at, seen_gen)
 			 VALUES(?, ?, ?, ?, ?, ?, ?, ?)`, membershipID, tenantID, k.Registry, k.Name, k.Version, now, now, seenGen); err != nil {
@@ -236,14 +252,17 @@ func (s *SQL) ClaimMCPCatalogStatus(ctx context.Context, membershipID, tenantID 
 		if err != nil {
 			return nil, 0, err
 		}
-		if n {
+		if !claimedBefore {
 			rows++
-		} else if _, err := tx.ExecContext(ctx,
-			// Only a row with no failures is brought forward: claims must not undo the retry
-			// waits every member shares.
-			`UPDATE mcp_catalog_status SET next_at=? WHERE registry=? AND name=? AND version=? AND next_at > ? AND failures = 0`,
-			now, k.Registry, k.Name, k.Version, now); err != nil {
-			return nil, 0, err
+		}
+		if !n {
+			if _, err := tx.ExecContext(ctx,
+				// Only a row with no failures is brought forward: claims must not undo the retry
+				// waits every member shares.
+				`UPDATE mcp_catalog_status SET next_at=? WHERE registry=? AND name=? AND version=? AND next_at > ? AND failures = 0`,
+				now, k.Registry, k.Name, k.Version, now); err != nil {
+				return nil, 0, err
+			}
 		}
 		mine++
 		tenant++
@@ -441,7 +460,9 @@ func (s *SQL) PruneMCPCatalogStatus(ctx context.Context, seenBefore int64) (int6
 		return 0, err
 	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM mcp_catalog_status WHERE NOT EXISTS (SELECT 1 FROM mcp_catalog_claim c
-		WHERE c.registry=mcp_catalog_status.registry AND c.name=mcp_catalog_status.name AND c.version=mcp_catalog_status.version)`)
+		WHERE c.registry=mcp_catalog_status.registry AND c.name=mcp_catalog_status.name AND c.version=mcp_catalog_status.version)
+		AND NOT EXISTS (SELECT 1 FROM mcp_server m WHERE m.catalog_registry=mcp_catalog_status.registry
+		AND m.catalog_name=mcp_catalog_status.name AND m.catalog_version=mcp_catalog_status.version)`)
 	if err != nil {
 		return 0, err
 	}
@@ -450,6 +471,58 @@ func (s *SQL) PruneMCPCatalogStatus(ctx context.Context, seenBefore int64) (int6
 		return 0, err
 	}
 	return n, tx.Commit()
+}
+
+func (s *SQL) TrackTenantMCPCatalogVersions(ctx context.Context, now int64, maxRows int) (int, error) {
+	// Under the lock prune takes, so a row made here is not deleted by a prune that read the
+	// definitions before this one's.
+	tx, err := s.mcpCatalogClaimLock(ctx, false)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var held int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mcp_catalog_status st WHERE EXISTS (SELECT 1 FROM mcp_server m
+		WHERE m.catalog_registry=st.registry AND m.catalog_name=st.name AND m.catalog_version=st.version)`).Scan(&held); err != nil {
+		return 0, err
+	}
+	if held >= maxRows {
+		return 0, nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT m.catalog_registry, m.catalog_name, m.catalog_version FROM mcp_server m
+		WHERE m.catalog_registry <> '' AND NOT EXISTS (SELECT 1 FROM mcp_catalog_status st
+		  WHERE st.registry=m.catalog_registry AND st.name=m.catalog_name AND st.version=m.catalog_version)
+		GROUP BY m.catalog_registry, m.catalog_name, m.catalog_version
+		ORDER BY MIN(m.created_at), m.catalog_registry, m.catalog_name, m.catalog_version LIMIT ?`, maxRows-held)
+	if err != nil {
+		return 0, err
+	}
+	var keys []MCPCatalogStatusKey
+	for rows.Next() {
+		var k MCPCatalogStatusKey
+		if err := rows.Scan(&k.Registry, &k.Name, &k.Version); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		keys = append(keys, k)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	made := 0
+	for _, k := range keys {
+		n, err := ensureMCPCatalogRow(ctx, tx, k, now)
+		if err != nil {
+			return 0, err
+		}
+		if n {
+			made++
+		}
+	}
+	return made, tx.Commit()
 }
 
 func (s *SQL) RecordMCPCatalogAdd(ctx context.Context, tenantID, actorID string, key MCPCatalogStatusKey, at int64) error {

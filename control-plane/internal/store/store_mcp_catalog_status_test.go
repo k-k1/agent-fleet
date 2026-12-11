@@ -558,3 +558,99 @@ func TestMCPCatalogAddedAndListGeneration(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPCatalogTenantTrackingSQLite(t *testing.T) {
+	checkMCPCatalogTenantTracking(t, openCatalogStatusSQLite(t))
+}
+
+func TestMCPCatalogTenantTrackingPostgres(t *testing.T) {
+	checkMCPCatalogTenantTracking(t, openCatalogStatusPostgres(t))
+}
+
+// Tenant definitions keep their versions' rows without claims, within their own bound, oldest
+// definitions first; those rows take no member's slot, and go when no definition names them.
+func checkMCPCatalogTenantTracking(t *testing.T, st *SQL) {
+	t.Helper()
+	ctx := context.Background()
+	a, err := st.CreateTenant(ctx, "track-a", "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := st.CreateTenant(ctx, "track-b", "B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	def := func(tenantID, id, name, at string) {
+		t.Helper()
+		k := catalogKey(name)
+		row := MCPServerRow{ID: id, TenantID: tenantID, Name: id, Transport: "http", URL: "https://" + name + ".example/mcp",
+			CreatedAt: at, UpdatedAt: at, Catalog: MCPServerCatalog{Registry: k.Registry, Name: k.Name, Version: k.Version,
+				URL: "https://" + name + ".example/mcp", NoOAuth: true}}
+		if err := st.CreateMCPServer(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	def(a.ID, "a-old", "old", "2026-12-01T00:00:00Z")
+	def(b.ID, "b-old", "old", "2026-12-05T00:00:00Z") // the same version in another tenant
+	def(a.ID, "a-mid", "mid", "2026-12-02T00:00:00Z")
+	def(a.ID, "a-new", "new", "2026-12-03T00:00:00Z")
+	if err := st.CreateMCPServer(ctx, MCPServerRow{ID: "a-plain", TenantID: a.ID, Name: "plain", Transport: "http",
+		URL: "https://plain.example/mcp", CreatedAt: "2026-11-01T00:00:00Z", UpdatedAt: "2026-11-01T00:00:00Z"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Two rows allowed: the two oldest definitions' versions, due at once.
+	if made, err := st.TrackTenantMCPCatalogVersions(ctx, 1000, 2); err != nil || made != 2 {
+		t.Fatalf("made %d: %v", made, err)
+	}
+	for name, want := range map[string]bool{"old": true, "mid": true, "new": false} {
+		r, ok := catalogRow(t, st, catalogKey(name))
+		if ok != want || (ok && r.NextAt != 1000) {
+			t.Errorf("%s: row %v %+v", name, ok, r)
+		}
+	}
+	if made, err := st.TrackTenantMCPCatalogVersions(ctx, 2000, 2); err != nil || made != 0 {
+		t.Fatalf("past the bound: made %d: %v", made, err)
+	}
+	if made, err := st.TrackTenantMCPCatalogVersions(ctx, 2000, 10); err != nil || made != 1 {
+		t.Fatalf("room again: made %d: %v", made, err)
+	}
+
+	// Three rows only tenant definitions name: a member's one-row budget is still free.
+	tight := MCPCatalogClaimBudget{PerMembership: 10, PerTenant: 10, Rows: 1}
+	// The claim on it makes it a row a claim names, within the same call: the next key is over.
+	got, made, err := st.ClaimMCPCatalogStatus(ctx, "m-1", a.ID,
+		[]MCPCatalogStatusKey{catalogKey("old"), catalogKey("member-only")}, 3000, 0, tight)
+	if err != nil || made != 1 || got[catalogKey("old")] != 3000 {
+		t.Fatalf("a member's claim on a tenant-only row: %v %d %v", got, made, err)
+	}
+	// And in a later call too.
+	if _, made, err := st.ClaimMCPCatalogStatus(ctx, "m-1", a.ID, []MCPCatalogStatusKey{catalogKey("member-only")}, 3000, 0, tight); err != nil || made != 0 {
+		t.Fatalf("past the members' rows: made %d: %v", made, err)
+	}
+
+	// A prune keeps every row a definition names, claimed or not, whatever the claims' age.
+	if _, err := st.PruneMCPCatalogStatus(ctx, 1<<60); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"old", "mid", "new"} {
+		if _, ok := catalogRow(t, st, catalogKey(name)); !ok {
+			t.Errorf("%s: pruned while a definition names it", name)
+		}
+	}
+	// One of two definitions of a version goes: the row stays. The last goes: so does the row.
+	if err := st.DeleteMCPServer(ctx, a.ID, "a-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteMCPServer(ctx, a.ID, "a-new"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PruneMCPCatalogStatus(ctx, 1<<60); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{"old": true, "mid": true, "new": false} {
+		if _, ok := catalogRow(t, st, catalogKey(name)); ok != want {
+			t.Errorf("after the deletes, %s: row %v", name, ok)
+		}
+	}
+}

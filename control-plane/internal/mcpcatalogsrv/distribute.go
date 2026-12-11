@@ -396,6 +396,9 @@ func (a api) distribute(w http.ResponseWriter, r *http.Request) {
 			writeAPIErr(w, aerr)
 			return
 		}
+		// The checker tracks the version the definition is now pinned to from its next tick; this
+		// one's first check need not wait for the timed tick.
+		a.chk.Wake()
 		a.distributed(ctx, w, ident, mv, s, rem, shown, bw, v, judged, confirmed, adopt, row, p, check)
 	})
 }
@@ -403,7 +406,8 @@ func (a api) distribute(w http.ResponseWriter, r *http.Request) {
 // distributed files what a stored distribution leaves behind and answers it: a proposed allowlist
 // row for each host the server dials, and the audit row. It records no member's add for the
 // daily status check: a member's claim would watch a tenant definition only while that member's
-// own listing kept it, which tenant definitions are left out of. confirmed is the reason the
+// own listing kept it, which tenant definitions are left out of. The checker tracks the
+// definition's version from the definition itself (TrackTenantMCPCatalogVersions). confirmed is the
 // Control Plane computed and the administrator confirmed, "" when none was needed.
 func (a api) distributed(ctx context.Context, w http.ResponseWriter, ident store.Identity, mv store.MembershipView,
 	s mcpcatalog.RegistryServer, rem mcpcatalog.RegistryRemote, shown mcpcatalog.BadgeInfo, bw badgeWire, v *mcpcatalog.Verdict,
