@@ -242,7 +242,7 @@ describe("the catalog search", () => {
     await mount(<McpCatalog info={info} servers={[]} onAdded={() => {}} onClose={() => {}} />);
     await type(document.querySelector<HTMLInputElement>('input[type="search"]')!, "notion");
     await submit(document.querySelector<HTMLFormElement>("form.mcp-catalog-search")!);
-    expect(document.querySelector('[role="alert"]')!.textContent).toContain("Too many catalog searches");
+    expect(document.querySelector('[role="alert"]')!.textContent).toContain("The MCP catalog is busy");
   });
 });
 

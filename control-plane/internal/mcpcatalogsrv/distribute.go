@@ -101,6 +101,9 @@ type confirmSubject struct {
 	ReadAt    string `json:"readAt,omitempty"`
 	Issuer    string `json:"issuer,omitempty"`
 	NoOAuth   bool   `json:"noOAuth,omitempty"`
+	// PrevIssuer and PrevNoOAuth are an adopted definition's pin before the adoption.
+	PrevIssuer  string `json:"prevIssuer,omitempty"`
+	PrevNoOAuth bool   `json:"prevNoOAuth,omitempty"`
 }
 
 // agentProbeRequest is the Agent's POST /mcp-servers/catalog/probe (mcpreg.CatalogProbeRequest).
@@ -162,11 +165,16 @@ type distributeWire struct {
 // confirmAnswer is the 409 mcp_catalog_confirm body: the error envelope, the confirmation to
 // repeat, and what it is about.
 type confirmAnswer struct {
-	Error   errorDetail     `json:"error"`
-	Confirm confirmWire     `json:"confirm"`
-	Badge   badgeWire       `json:"badge"`
-	Issuer  string          `json:"issuer,omitempty"`
-	Probe   json.RawMessage `json:"probe,omitempty"`
+	Error   errorDetail `json:"error"`
+	Confirm confirmWire `json:"confirm"`
+	Badge   badgeWire   `json:"badge"`
+	Issuer  string      `json:"issuer,omitempty"`
+	// Target is the reference the confirmation writes, as read and tested for it: the Console
+	// shows this, not what its list showed earlier. Pinned is an adopted definition's reference
+	// now, so an issuer the adoption moves is shown from and to.
+	Target catalogRef      `json:"target"`
+	Pinned *catalogRef     `json:"pinned,omitempty"`
+	Probe  json.RawMessage `json:"probe,omitempty"`
 }
 
 // distribute is POST /api/admin/tenants/{slug}/mcp-catalog/distribute (ADR 0150 decisions 5, 6).
@@ -219,6 +227,7 @@ func (a api) distribute(w http.ResponseWriter, r *http.Request) {
 	}
 	var revision int64
 	var headers bool
+	var prev store.MCPServerCatalog
 	if adopt {
 		row, found, err := a.cp.Store().GetMCPServer(r.Context(), t.ID, in.AdoptID)
 		if err != nil {
@@ -234,7 +243,7 @@ func (a api) distribute(w http.ResponseWriter, r *http.Request) {
 				"this server was not added from the same MCP catalog entry; add the entry as a new server instead"})
 			return
 		}
-		revision, headers = row.Revision, row.HeadersEnc != "" || row.UserSecret
+		revision, headers, prev = row.Revision, row.HeadersEnc != "" || row.UserSecret, row.Catalog
 	}
 	if headers {
 		writeAPIErr(w, &APIError{http.StatusConflict, codeAdoptHeaders,
@@ -331,7 +340,11 @@ func (a api) distribute(w http.ResponseWriter, r *http.Request) {
 		}
 		bw := badgeOf(b, v)
 		bw.Kind = string(shown.Badge)
-		need, reason := confirmationFor(b, v, p, hostDiffers)
+		// An adoption that moves the pin's authorization server is the tenant issuer change of ADR
+		// 0150 decision 5: confirmed whatever the badge, with the old and new issuers shown.
+		// Compared exactly, as the pin is matched.
+		moved := adopt && (prev.NoOAuth != p.NoOAuth || prev.Issuer != p.Issuer)
+		need, reason := confirmationFor(b, v, p, hostDiffers, moved, prev)
 		confirmed := ""
 		if need {
 			subj := confirmSubject{Tenant: t.ID, Admin: ident.ID, Mode: "create", Target: in.DefName, Label: in.Label,
@@ -339,6 +352,7 @@ func (a api) distribute(w http.ResponseWriter, r *http.Request) {
 				Badge: string(shown.Badge), Reason: reason, Issuer: p.Issuer, NoOAuth: p.NoOAuth}
 			if adopt {
 				subj.Mode, subj.Target, subj.Revision = "adopt", in.AdoptID, revision
+				subj.PrevIssuer, subj.PrevNoOAuth = prev.Issuer, prev.NoOAuth
 			} else {
 				subj.Targets = targetsOf(in.Targets)
 			}
@@ -355,7 +369,9 @@ func (a api) distribute(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusConflict, confirmAnswer{
 					Error:   errorDetail{Code: codeConfirm, Message: "confirm distributing this server: send the token back"},
 					Confirm: confirmWire{Badge: string(shown.Badge), Reason: reason, Token: a.confirmToken(subj, a.clock())},
-					Badge:   bw, Issuer: p.Issuer, Probe: p.Probe})
+					Badge:   bw, Issuer: p.Issuer, Probe: p.Probe,
+					Target: catalogRef{Registry: a.cat.Registry(), Name: s.Name, Version: s.Version, RemoteIndex: rem.Index,
+						URL: rem.URL, Issuer: p.Issuer, NoOAuth: p.NoOAuth}, Pinned: pinnedOf(adopt, prev)})
 				return
 			}
 			confirmed = reason
@@ -434,10 +450,11 @@ func (a api) distributed(ctx context.Context, w http.ResponseWriter, ident store
 // confirmationFor says whether a distribution of badge b needs the administrator's confirmation,
 // and the reason it repeats. Official and Publisher's own domain need none; every other badge
 // does, as does an issuer on another host than mcporigin observed (hostDiffers), which makes the
-// entry a Warning whatever the verdict (ADR 0150 decision 5). The reason names the badge's facts
-// and, with hostDiffers, the issuer the test selected, so a confirmation given for one state of
-// the entry is not taken for another.
-func confirmationFor(b mcpcatalog.BadgeInfo, v *mcpcatalog.Verdict, p agentProbeAnswer, hostDiffers bool) (bool, string) {
+// entry a Warning whatever the verdict, and an adoption that moves the pin's issuer (moved, from
+// prev), which is a tenant issuer change (ADR 0150 decision 5). The reason names the badge's facts
+// and the issuers involved, for the administrator to read; the token binds the rest.
+func confirmationFor(b mcpcatalog.BadgeInfo, v *mcpcatalog.Verdict, p agentProbeAnswer, hostDiffers, moved bool,
+	prev store.MCPServerCatalog) (bool, string) {
 	var parts []string
 	switch b.Badge {
 	case mcpcatalog.BadgeOfficial, mcpcatalog.BadgePublisherOwnDomain:
@@ -464,7 +481,10 @@ func confirmationFor(b mcpcatalog.BadgeInfo, v *mcpcatalog.Verdict, p agentProbe
 		parts = append(parts, string(b.Badge))
 	}
 	if hostDiffers {
-		parts = append(parts, "issuer-host:"+strings.ReplaceAll(mcpcatalog.AuditIssuer(p.Issuer), " ", ","))
+		parts = append(parts, "issuer-host:"+reasonIssuer(p.Issuer, p.NoOAuth))
+	}
+	if moved {
+		parts = append(parts, "issuer-moved:"+reasonIssuer(prev.Issuer, prev.NoOAuth)+">"+reasonIssuer(p.Issuer, p.NoOAuth))
 	}
 	return len(parts) > 0, strings.Join(parts, ";")
 }
@@ -514,4 +534,21 @@ func (a api) confirmMAC(issued string, subj confirmSubject) []byte {
 	mac.Write([]byte("mcp-catalog-distribute-confirm\n" + issued + "\n"))
 	mac.Write(body)
 	return mac.Sum(nil)
+}
+
+// reasonIssuer names an issuer in a confirmation's reason as the audit does (host and hash, never
+// the path), "none" for no OAuth.
+func reasonIssuer(issuer string, noOAuth bool) string {
+	if noOAuth {
+		return "none"
+	}
+	return strings.ReplaceAll(mcpcatalog.AuditIssuer(issuer), " ", ",")
+}
+
+func pinnedOf(adopt bool, c store.MCPServerCatalog) *catalogRef {
+	if !adopt {
+		return nil
+	}
+	return &catalogRef{Registry: c.Registry, Name: c.Name, Version: c.Version, RemoteIndex: c.RemoteIndex, URL: c.URL,
+		Issuer: c.Issuer, NoOAuth: c.NoOAuth, VerdictAt: c.VerdictAt}
 }

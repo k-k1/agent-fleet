@@ -271,8 +271,11 @@ func TestDistributeConfirmationIsBoundToWhatWasShown(t *testing.T) {
 			}
 			w := serve(cp, fresh(c.sv), http.MethodPost, distPath, distBody("e.example/s", extra))
 			got := decode[confirmAnswer](t, w)
+			// The answer shows what the new token stands for, read fresh, not what was shown before.
+			rem := c.sv.Server.Remotes[0]
 			if w.Code != http.StatusConflict || got.Confirm.Badge != "third-party" || got.Confirm.Reason != "third-party" ||
-				got.Confirm.Token == token {
+				got.Confirm.Token == token || got.Target.URL != rem.URL || got.Target.Version != c.sv.Server.Version ||
+				got.Target.Issuer != c.issuer || got.Target.NoOAuth != (c.issuer == "") || got.Pinned != nil {
 				t.Fatalf("%d %s", w.Code, w.Body)
 			}
 			if len(distRows(t, cp)) != 0 || len(distAudit(t, cp)) != 0 {
@@ -526,7 +529,16 @@ func TestDistributeAdoptsInPlace(t *testing.T) {
 	const issuer = "https://auth.example.com/new"
 	cp.probe = agentAnswers(http.StatusOK, probeAnswer(issuer, &yes))
 	cat := fresh(version2("https://e.example/v2"))
+	// The pin moves from .../old to .../new: an Official entry still asks, showing both.
 	w := serve(cp, cat, http.MethodPost, distPath, adoptBody("def-1", nil))
+	got := decode[confirmAnswer](t, w)
+	wantReason := "issuer-moved:" + reasonIssuer("https://auth.example.com/old", false) + ">" + reasonIssuer(issuer, false)
+	if w.Code != http.StatusConflict || got.Confirm.Reason != wantReason || got.Confirm.Badge != "official" ||
+		got.Target != (catalogRef{Registry: mcpcatalog.DefaultRegistryURL, Name: "e.example/s", Version: "2.0.0", URL: "https://e.example/v2", Issuer: issuer}) ||
+		got.Pinned == nil || got.Pinned.Issuer != "https://auth.example.com/old" || got.Pinned.Version != "1.0.0" {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	w = serve(cp, cat, http.MethodPost, distPath, adoptBody("def-1", map[string]any{"confirm": got.Confirm.Token}))
 	if w.Code != http.StatusOK {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
@@ -590,7 +602,8 @@ func TestDistributeAdoptionRefusals(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			cp := newFakeCP(t)
 			adoptFixture(t, cp)
-			cp.probe = agentAnswers(http.StatusOK, probeAnswer("https://auth.example.com/new", &yes))
+			// The pin's own issuer: no confirmation stands between the test and the write.
+			cp.probe = agentAnswers(http.StatusOK, probeAnswer("https://auth.example.com/old", &yes))
 			if c.setup != nil {
 				c.setup(t, cp)
 			}
@@ -668,5 +681,46 @@ func TestDistributeAdoptionConfirmationIsBoundToTheRevision(t *testing.T) {
 	}
 	if got, _, _ := cp.st.GetMCPServer(context.Background(), cp.tenant.ID, "def-1"); got.Catalog.Version != "1.0.0" {
 		t.Fatalf("adopted on a confirmation for an older revision: %+v", got)
+	}
+}
+
+// The same version, remote and URL adopted again: the badge alone needs no confirmation, but a pin
+// that would move to another authorization server, on the same host or to none, does; the same
+// issuer goes through as it is.
+func TestDistributeAdoptionConfirmsAnIssuerMove(t *testing.T) {
+	sameVersion := func() mcpcatalog.ServerView {
+		return server("e.example/s", mcpcatalog.StatusActive, official(), "https://e.example/v1")
+	}
+	for name, c := range map[string]struct {
+		issuer string
+		reason string
+	}{
+		"another realm on the same host": {"https://auth.example.com/other", "issuer-moved:" + reasonIssuer("https://auth.example.com/old", false) + ">" +
+			reasonIssuer("https://auth.example.com/other", false)},
+		"no OAuth any more": {"", "issuer-moved:" + reasonIssuer("https://auth.example.com/old", false) + ">none"},
+		"a trailing slash": {"https://auth.example.com/old/", "issuer-moved:" + reasonIssuer("https://auth.example.com/old", false) + ">" +
+			reasonIssuer("https://auth.example.com/old/", false)},
+		"the same issuer": {"https://auth.example.com/old", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cp := newFakeCP(t)
+			adoptFixture(t, cp)
+			cp.probe = agentAnswers(http.StatusOK, probeAnswer(c.issuer, &yes))
+			w := serve(cp, fresh(sameVersion()), http.MethodPost, distPath, adoptBody("def-1", map[string]any{"version": "1.0.0"}))
+			if c.reason == "" {
+				if w.Code != http.StatusOK {
+					t.Fatalf("%d %s", w.Code, w.Body)
+				}
+				return
+			}
+			got := decode[confirmAnswer](t, w)
+			if w.Code != http.StatusConflict || got.Confirm.Reason != c.reason || got.Pinned == nil || got.Pinned.Issuer != "https://auth.example.com/old" ||
+				got.Target.Issuer != c.issuer || got.Target.NoOAuth != (c.issuer == "") {
+				t.Fatalf("%d %s", w.Code, w.Body)
+			}
+			if r, _, _ := cp.st.GetMCPServer(context.Background(), cp.tenant.ID, "def-1"); r.Catalog.Issuer != "https://auth.example.com/old" {
+				t.Fatalf("the pin moved unconfirmed: %+v", r.Catalog)
+			}
+		})
 	}
 }

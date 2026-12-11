@@ -574,7 +574,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.memo_queue_repo_export_size": "These settings make a file larger than a repository settings file may be (64 KiB). Shorten the instruction, then export again.",
   "err.mcp_catalog_off": "The MCP catalog is not enabled here. Add a server by its URL instead.",
   "err.mcp_catalog_query_invalid": "Enter 2 to 100 characters to search, with no control characters.",
-  "err.mcp_catalog_busy": "Too many catalog searches are running. Wait a moment, then search again.",
+  "err.mcp_catalog_busy": "The MCP catalog is busy. Wait a moment, then try again.",
   "err.mcp_catalog_registry_unavailable": "The MCP Registry could not be read. Search again in a while.",
   "err.mcp_catalog_policy_invalid": "The catalog policy must be official, own-domain or not-warning.",
   "err.mcp_catalog_refused": "The MCP Registry no longer offers this version, so it cannot be added.",
