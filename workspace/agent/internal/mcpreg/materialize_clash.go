@@ -168,7 +168,7 @@ func codexEntries() ownEntries {
 		}
 		if m := tomlHeaderRE.FindStringSubmatch(line); m != nil {
 			rootTable = false
-			inServers = strings.TrimSpace(m[1]) == "mcp_servers"
+			inServers = !strings.HasPrefix(strings.TrimSpace(line), "[[") && strings.TrimSpace(m[1]) == "mcp_servers"
 			if name := mcpServerTableName(m[1]); name != "" {
 				out.add(name, nil)
 			}
