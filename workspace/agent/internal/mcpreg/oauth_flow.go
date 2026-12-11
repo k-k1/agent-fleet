@@ -1054,26 +1054,28 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 		// was out: that one is spent, the newest successor is the live one.
 		g.RefreshToken = next
 	}
-	var stored []string // the sign-ins the store holds after this write
+	var replaced []string // the sign-ins this write takes out of the store
 	err := updateGrantSecrets(func(s *secrets.Data) error {
 		kept := s.MCPOAuth[:0]
+		replaced = replaced[:0]
 		for _, o := range s.MCPOAuth {
-			if !replacedBy(&o, g, ids) {
+			if replacedBy(&o, g, ids) {
+				replaced = append(replaced, o.SignInID)
+			} else {
 				kept = append(kept, o)
 			}
 		}
 		s.MCPOAuth = append(kept, g)
-		stored = stored[:0]
-		for i := range s.MCPOAuth {
-			stored = append(stored, s.MCPOAuth[i].SignInID)
-		}
 		return nil
 	})
 	releaseStoreGate()
-	if err == nil && p.pinned {
-		// Still under the server's lock, which a retirement takes too: it sees this record or
-		// runs first.
-		recordPinStore(g.SignInID, staleAt, stored)
+	if err == nil {
+		forgetPinStores(replaced)
+		if p.pinned {
+			// Still under the server's lock, which a retirement takes too: it sees this record or
+			// runs first.
+			recordPinStore(g.SignInID, staleAt)
+		}
 	}
 	if err == nil {
 		// An abandoned attempt on another registration path (a CIMD sign-in that never came back,

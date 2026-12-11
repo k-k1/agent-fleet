@@ -19,6 +19,16 @@
         "pinned": false,
         "sig": "LAPYgQ_T3ih-4i8m-PzXFjrLPWd3Cqs-dwcKfrz8ZUQ"
       }
+    },
+    {
+      "id": "no-oauth",
+      "answer": {
+        "pinned": true,
+        "gen": 1,
+        "url": "https://no-oauth.example/mcp",
+        "noOAuth": true,
+        "sig": "ytAh3NuzkX9RREnyI_KR8jUigHtGNxtRSqUtJZEUJxQ"
+      }
     }
   ]
 }

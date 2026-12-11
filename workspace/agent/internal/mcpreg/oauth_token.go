@@ -1172,10 +1172,14 @@ func disconnectWhere(ctx context.Context, serverID, group string, match func(*se
 	default:
 		dropPendingFor(serverID, group)
 	}
+	var removed []string
 	err := updateGrantSecrets(func(s *secrets.Data) error {
 		kept := s.MCPOAuth[:0]
+		removed = removed[:0]
 		for _, o := range s.MCPOAuth {
-			if !match(&o) {
+			if match(&o) {
+				removed = append(removed, o.SignInID)
+			} else {
 				kept = append(kept, o)
 			}
 		}
@@ -1185,6 +1189,9 @@ func disconnectWhere(ctx context.Context, serverID, group string, match func(*se
 		}
 		return nil
 	})
+	if err == nil {
+		forgetPinStores(removed)
+	}
 	return res, err
 }
 

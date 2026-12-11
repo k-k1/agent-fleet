@@ -287,22 +287,23 @@ func markPinStale(id string, gen int64) uint64 {
 // no record (stored before, or read back after a restart) is older than any answer here.
 var pinStoredAt = map[string]uint64{}
 
-// recordPinStore records signInID's count once its grant is stored, and forgets the sign-ins the
-// store no longer holds (stored: every SignInID in it after that write), so the map stays the size
-// of the grant list rather than growing with every sign-in.
-func recordPinStore(signInID string, count uint64, stored []string) {
+// recordPinStore records signInID's count once its grant is stored.
+func recordPinStore(signInID string, count uint64) {
 	staleMu.Lock()
 	defer staleMu.Unlock()
-	live := make(map[string]bool, len(stored))
-	for _, id := range stored {
-		live[id] = true
-	}
-	for id := range pinStoredAt {
-		if !live[id] {
-			delete(pinStoredAt, id)
-		}
-	}
 	pinStoredAt[signInID] = count
+}
+
+// forgetPinStores drops the records of exactly the sign-ins a write just took out of the store
+// (replaced, disconnected, retired), so the map stays the size of the grant list. Never a
+// store-wide sweep: the write holds one definition's lock, and another definition's sign-in may
+// have stored and recorded since this write read the store.
+func forgetPinStores(signInIDs []string) {
+	staleMu.Lock()
+	defer staleMu.Unlock()
+	for _, id := range signInIDs {
+		delete(pinStoredAt, id)
+	}
 }
 
 // confirmedSince reports whether g's sign-in was confirmed at count mark or later.

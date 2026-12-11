@@ -1144,13 +1144,26 @@ func TestCatalogPinVerifiesTheControlPlanesAnswers(t *testing.T) {
 		sig, err := base64.RawURLEncoding.DecodeString(a.Sig)
 		return err == nil && hmac.Equal(sig, catalogPinSig(token, catalogPinSigned(nonce, id, a)))
 	}
+	seen := map[string]bool{}
 	for _, c := range fx.Cases {
+		seen[c.ID] = true
 		if !verifies(fx.Token, fx.Nonce, c.ID, c.Answer) {
 			t.Errorf("%s: the Control Plane's answer does not verify", c.ID)
 		}
 		if verifies(fx.Token+"x", fx.Nonce, c.ID, c.Answer) || verifies(fx.Token, "B"+fx.Nonce[1:], c.ID, c.Answer) ||
 			verifies(fx.Token, fx.Nonce, c.ID+"x", c.Answer) {
 			t.Errorf("%s: it verifies for another token, nonce or id", c.ID)
+		}
+	}
+	for _, id := range []string{"pinned", "unpinned", "no-oauth"} {
+		if !seen[id] {
+			t.Errorf("the fixture has no %q case", id)
+		}
+	}
+	// The no-OAuth answer is read as one: a pin the cache holds with OAuth is moved by it.
+	for _, c := range fx.Cases {
+		if c.ID == "no-oauth" && (!c.Answer.Pinned || !c.Answer.NoOAuth || c.Answer.Issuer != "") {
+			t.Errorf("the no-OAuth answer decodes as %+v", c.Answer)
 		}
 	}
 }
@@ -1184,21 +1197,35 @@ func TestCatalogPinIssuerMoveEndToEnd(t *testing.T) {
 		},
 	}
 	for name, move := range moves {
-		t.Run(name+": a stale workspace", func(t *testing.T) {
+		t.Run(name+": a stale workspace's exchange", func(t *testing.T) {
 			f, cp, d := pinEnv(t, 1)
 			req := startReq(nil)
 			mustStart(t, d.ID, req)
 			_, live := move(d)
 			cp.set(func(c *pinCP) { c.live[d.ID] = live })
-			sent := tokenRequests(f)
+			sent, asks := tokenRequests(f), cp.askCount()
 			_, err := CompleteOAuth(context.Background(), d.ID, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")})
 			wantCode(t, err, OAuthErrCatalogPinMoved)
+			if cp.askCount() != asks+1 || tokenRequests(f) != sent || revokeCount(f) != 0 || grantsOf(t, d.ID) != 0 {
+				t.Fatalf("asks %d, token requests %d, revocations %d, grants %d",
+					cp.askCount()-asks, tokenRequests(f)-sent, revokeCount(f), grantsOf(t, d.ID))
+			}
+		})
+		t.Run(name+": a stale workspace's refresh", func(t *testing.T) {
+			f, cp, d := pinEnv(t, 1)
+			_, live := move(d)
+			cp.set(func(c *pinCP) { c.live[d.ID] = live })
 			expire(t, d.ID)
-			if _, err := AccessToken(context.Background(), d.ID); !errors.Is(err, ErrCatalogPinMoved) && !errors.Is(err, ErrNotSignedIn) {
+			if grantsOf(t, d.ID) != 1 {
+				t.Fatal("no grant to renew")
+			}
+			sent, asks := tokenRequests(f), cp.askCount()
+			if _, err := AccessToken(context.Background(), d.ID); !errors.Is(err, ErrCatalogPinMoved) {
 				t.Fatalf("the renewal: %v", err)
 			}
-			if tokenRequests(f) != sent || revokeCount(f) != 0 || grantsOf(t, d.ID) != 0 {
-				t.Fatalf("token requests %d, revocations %d, grants %d", tokenRequests(f)-sent, revokeCount(f), grantsOf(t, d.ID))
+			if cp.askCount() != asks+1 || tokenRequests(f) != sent || revokeCount(f) != 0 || grantsOf(t, d.ID) != 0 {
+				t.Fatalf("asks %d, token requests %d, revocations %d, grants %d",
+					cp.askCount()-asks, tokenRequests(f)-sent, revokeCount(f), grantsOf(t, d.ID))
 			}
 		})
 		t.Run(name+": the poll", func(t *testing.T) {
@@ -1251,5 +1278,27 @@ func TestCatalogPinComparesEveryField(t *testing.T) {
 				t.Fatalf("%v", err)
 			}
 		})
+	}
+}
+
+// A sign-in's write forgets only the records of the grants it replaced. Another definition's
+// sign-in that recorded after this write read the store (under its own lock) keeps its record,
+// so a late retirement still sees it confirmed.
+func TestCatalogPinStoreRecordOfAnotherDefinitionSurvives(t *testing.T) {
+	f, _, d := pinEnv(t, 1)
+	// Definition B's sign-in stores and records between this write's read and its end; its grant
+	// is not in what this write sees.
+	recordPinStore("sign-in-of-b", 7)
+	before := currentGrant(d.ID).SignInID
+	signInVia(t, f, d.ID)
+	staleMu.Lock()
+	b, okB := pinStoredAt["sign-in-of-b"]
+	_, okOld := pinStoredAt[before]
+	staleMu.Unlock()
+	if !okB || b != 7 {
+		t.Fatal("definition B's record went with this write")
+	}
+	if okOld {
+		t.Fatal("the replaced sign-in's record is left")
 	}
 }

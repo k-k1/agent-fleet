@@ -488,16 +488,24 @@ func sweepRetired(keys []string) error {
 	if len(keys) == 0 {
 		return nil
 	}
-	return updateGrantSecrets(func(s *secrets.Data) error {
+	var removed []string
+	err := updateGrantSecrets(func(s *secrets.Data) error {
 		kept := s.MCPOAuth[:0]
+		removed = removed[:0]
 		for _, g := range s.MCPOAuth {
-			if !containsString(keys, grantKey(&g)) {
+			if containsString(keys, grantKey(&g)) {
+				removed = append(removed, g.SignInID)
+			} else {
 				kept = append(kept, g)
 			}
 		}
 		s.MCPOAuth = kept
 		return nil
 	})
+	if err == nil {
+		forgetPinStores(removed)
+	}
+	return err
 }
 
 // retiredSnap is the tenant cache's Retired, read again whenever the file changes: every write
