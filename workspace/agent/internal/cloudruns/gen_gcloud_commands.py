@@ -23,10 +23,14 @@ from pathlib import Path
 sdk, version = sys.argv[1], sys.argv[2]
 source = Path(sdk, "data", "cli", "gcloud_completions.py").read_text(encoding="utf-8")
 # The bump workflow reads a public download; interpret its completion data without running its code.
-for statement in ast.parse(source).body:
-    if isinstance(statement, ast.Assign) and any(
-        isinstance(target, ast.Name) and target.id == "STATIC_COMPLETION_CLI_TREE" for target in statement.targets
-    ):
+for statement in reversed(ast.parse(source).body):
+    if isinstance(statement, ast.Assign):
+        targets = statement.targets
+    elif isinstance(statement, ast.AnnAssign) and statement.value is not None:
+        targets = [statement.target]
+    else:
+        continue
+    if any(isinstance(target, ast.Name) and target.id == "STATIC_COMPLETION_CLI_TREE" for target in targets):
         tree = ast.literal_eval(statement.value)
         break
 else:

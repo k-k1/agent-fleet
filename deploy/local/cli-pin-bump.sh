@@ -169,11 +169,12 @@ resolve_npm() { NEW[$1]="$2"; }
 # --max-time) must cost this row its bump, not the 30-minute job; the next run retries.
 probe() {
   local code rc=0 max_time="${3:-30}"
+  local args=(-sSL --proto '=https' --proto-redir '=https' --connect-timeout 10 -w '%{http_code}')
   # `|| rc=$?`, not set +e/-e: the caller may be running with errexit off on purpose.
   if [ -n "${2:-}" ]; then
-    code="$(timeout "$((max_time + 10))" curl -sSL --connect-timeout 10 --max-time "$max_time" -o "$2" -w '%{http_code}' "$1" 2>/dev/null)" || rc=$?
+    code="$(timeout "$((max_time + 10))" curl "${args[@]}" --max-time "$max_time" -o "$2" "$1" 2>/dev/null)" || rc=$?
   else
-    code="$(timeout 40 curl -sSL --connect-timeout 10 --max-time 30 -I -o /dev/null -w '%{http_code}' "$1" 2>/dev/null)" || rc=$?
+    code="$(timeout 40 curl "${args[@]}" --max-time 30 -I -o /dev/null "$1" 2>/dev/null)" || rc=$?
   fi
   [ "$rc" = 0 ] || return 2
   case "$code" in 2??) return 0 ;; 404|410) return 1 ;; *) return 2 ;; esac
@@ -229,17 +230,30 @@ assets_ready() {
 }
 
 resolve_gcloud() {
-  local v="$1" sdk=google-cloud-sdk member x64 arm64
+  local v="$1" sdk=google-cloud-sdk member x64 arm64 archive version x64_sha arm64_sha
   member="$sdk/data/cli/gcloud_completions.py"
   x64="$WORK/google-cloud-cli-$v-linux-x86_64.tar.gz"
   arm64="$WORK/google-cloud-cli-$v-linux-arm.tar.gz"
-  mkdir -p "$WORK/$(dirname "$member")" "$WORK/$(dirname "$GCLOUD_COMMANDS")"
-  tar -xOzf "$x64" "$member" > "$WORK/$member" || die "could not extract the gcloud completion tree"
-  tar -tzf "$arm64" "$sdk/bin/gcloud" > /dev/null || die "could not read the gcloud arm64 archive"
+  for archive in "$x64" "$arm64"; do
+    version="$(tar -xOzf "$archive" "$sdk/VERSION")" ||
+      { echo "could not read VERSION from ${archive##*/}"; return 1; }
+    [ "$version" = "$v" ] ||
+      { echo "${archive##*/} does not contain gcloud $v"; return 1; }
+  done
+  mkdir -p "$WORK/$(dirname "$member")" "$WORK/$(dirname "$GCLOUD_COMMANDS")" ||
+    { echo "could not prepare the gcloud command table directory"; return 1; }
+  tar -xOzf "$x64" "$member" > "$WORK/$member" ||
+    { echo "could not extract the gcloud completion tree"; return 1; }
   python3 -I "$ROOT/$(dirname "$GCLOUD_COMMANDS")/gen_gcloud_commands.py" \
-    "$WORK/$sdk" "$v" "$WORK/$GCLOUD_COMMANDS" || die "could not generate the gcloud command table"
-  NEW[GCLOUD_SHA256_X64]="$(sha256_of "$x64")"
-  NEW[GCLOUD_SHA256_ARM64]="$(sha256_of "$arm64")"
+    "$WORK/$sdk" "$v" "$WORK/$GCLOUD_COMMANDS" > /dev/null ||
+    { echo "could not generate the gcloud command table"; return 1; }
+  if ! x64_sha="$(sha256_of "$x64")" || ! arm64_sha="$(sha256_of "$arm64")" ||
+     ! [[ "$x64_sha" =~ $SHA256_RE && "$arm64_sha" =~ $SHA256_RE ]]; then
+    echo "could not compute both gcloud archive checksums"
+    return 1
+  fi
+  NEW[GCLOUD_SHA256_X64]="$x64_sha"
+  NEW[GCLOUD_SHA256_ARM64]="$arm64_sha"
 }
 
 resolve_agy() { # resolve_agy <version>
@@ -418,7 +432,10 @@ for row in "${KINDS[@]}"; do
     fi
     note="version only"
     if [ "$kind" = gcloud ]; then
-      resolve_gcloud "$latest"
+      if ! resolve_gcloud "$latest" > "$WORK/reason"; then
+        left+=("$kind|$pin|$latest|$(cat "$WORK/reason")")
+        continue
+      fi
       note="sha256 computed from both downloads; command table from x86_64"
     fi
     NEW[$arg]="$latest"

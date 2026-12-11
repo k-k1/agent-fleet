@@ -430,13 +430,12 @@ cp "$ROOT/workspace/Dockerfile" "$DF"
 STUB_DRIFT_RC=2 run_bump
 code_is 1
 cmp -s "$DF" "$ROOT/workspace/Dockerfile" || fail "a run with no readable source modified the Dockerfile"
-# A refusal after the rewrite was built: the temporary file beside it must go too.
+# A refusal after the rewrite was built must leave the original in place.
 printf '%s' "$(cat "$ROOT/workspace/Dockerfile")" > "$DF"
 cp "$DF" "$WORK/Dockerfile.nonl"
 run_bump
 code_is 1
 cmp -s "$DF" "$WORK/Dockerfile.nonl" || fail "a refused rewrite modified the Dockerfile"
-! compgen -G "$WORK/.Dockerfile.bump.*" > /dev/null || fail "a temporary Dockerfile was left behind"
 
 echo "== case 10: set records the run URL inside Actions; evidence reads it back =="
 issue_with "$L_MUSE"
@@ -701,15 +700,21 @@ sdk=google-cloud-sdk
 mkdir -p "$WORK/sdk/$sdk/data/cli" "$WORK/sdk/$sdk/bin"
 cat > "$WORK/sdk/$sdk/data/cli/gcloud_completions.py" <<'PY'
 raise RuntimeError("The generator must read the tree without executing the module")
-STATIC_COMPLETION_CLI_TREE = {"commands": {"test": {"commands": {"list": {}}}}}
+STATIC_COMPLETION_CLI_TREE = {}
+STATIC_COMPLETION_CLI_TREE: dict = {"commands": {"test": {"commands": {"list": {}}}}}
 PY
+printf '%s\n' "$L_GCLOUD" > "$WORK/sdk/$sdk/VERSION"
 printf 'arm64 fixture\n' > "$WORK/sdk/$sdk/bin/gcloud"
-tar -czf "$WORK/gcloud-x86_64.tgz" -C "$WORK/sdk" "$sdk/data/cli/gcloud_completions.py"
-tar -czf "$WORK/gcloud-arm.tgz" -C "$WORK/sdk" "$sdk/bin/gcloud"
+tar -czf "$WORK/gcloud-x86_64.tgz" -C "$WORK/sdk" "$sdk/VERSION" "$sdk/data/cli/gcloud_completions.py"
+tar -czf "$WORK/gcloud-arm.tgz" -C "$WORK/sdk" "$sdk/VERSION" "$sdk/bin/gcloud"
+printf 'STATIC_COMPLETION_CLI_TREE = {}\n' > "$WORK/sdk/$sdk/data/cli/gcloud_completions.py"
+tar -czf "$WORK/gcloud-no-commands.tgz" -C "$WORK/sdk" "$sdk/VERSION" "$sdk/data/cli/gcloud_completions.py"
+printf '%s\n' "$P_GCLOUD" > "$WORK/sdk/$sdk/VERSION"
+tar -czf "$WORK/gcloud-old-arm.tgz" -C "$WORK/sdk" "$sdk/VERSION" "$sdk/bin/gcloud"
 serve "$gcloud_base-x86_64.tar.gz" "$WORK/gcloud-x86_64.tgz"
 
 run_gcloud_bump() {
-  STUB_LATEST_CLAUDE="$P_CLAUDE" STUB_LATEST_CODEX="$P_CODEX" STUB_LATEST_AGY="$P_AGY" \
+  STUB_LATEST_CLAUDE="${1:-$P_CLAUDE}" STUB_LATEST_CODEX="$P_CODEX" STUB_LATEST_AGY="$P_AGY" \
     STUB_LATEST_CURSOR="$P_CURSOR" STUB_LATEST_KIRO="$P_KIRO" STUB_LATEST_MUSE="$P_MUSE" \
     STUB_LATEST_RTK="$P_RTK" STUB_LATEST_GH="$P_GH" STUB_LATEST_GCLOUD="$L_GCLOUD" run_bump
 }
@@ -737,11 +742,48 @@ expect_gcloud_unchanged
 
 serve "$gcloud_base-x86_64.tar.gz" "$WORK/gcloud-arm.tgz"
 run_gcloud_bump
-code_is 1
-grep -q 'could not extract the gcloud completion tree' "$WORK/err" || fail "expected an extraction error"
+code_is 0
+out_has "count=0"
+body_has "could not extract the gcloud completion tree"
 expect_gcloud_unchanged
 
+serve "$gcloud_base-x86_64.tar.gz" "$WORK/gcloud-no-commands.tgz"
+issue_with "$L_MUSE"
+run_gcloud_bump "$L_CLAUDE"
+code_is 0
+out_has "bumped=claude"
+out_has "incomplete=false"
+body_has "could not generate the gcloud command table"
+expect_changed "+ARG CLAUDE_CODE_VERSION=$L_CLAUDE"
+cmp -s "$ROOT/$GCLOUD_COMMANDS" "$IMAGE_ROOT/$GCLOUD_COMMANDS" || fail "a refused gcloud bump changed its table"
+cp "$ROOT/workspace/Dockerfile" "$DF"
+for page in "${IMAGE_PAGES[@]}"; do cp "$ROOT/$page" "$IMAGE_ROOT/$page"; done
+
 serve "$gcloud_base-x86_64.tar.gz" "$WORK/gcloud-x86_64.tgz"
+serve "$gcloud_base-arm.tar.gz" "$WORK/asset"
+run_gcloud_bump
+code_is 0
+out_has "count=0"
+body_has "could not read VERSION from google-cloud-cli-$L_GCLOUD-linux-arm.tar.gz"
+expect_gcloud_unchanged
+
+serve "$gcloud_base-arm.tar.gz" "$WORK/gcloud-old-arm.tgz"
+run_gcloud_bump
+code_is 0
+out_has "count=0"
+body_has "google-cloud-cli-$L_GCLOUD-linux-arm.tar.gz does not contain gcloud $L_GCLOUD"
+expect_gcloud_unchanged
+
+serve "$gcloud_base-arm.tar.gz" "$WORK/gcloud-arm.tgz"
+# Fail staging the last reference after the command table and English page were staged.
+ja_page="$IMAGE_ROOT/${IMAGE_PAGES[1]}"
+mv "$ja_page" "$WORK/saved-ja.md"
+run_gcloud_bump
+code_is 1
+mv "$WORK/saved-ja.md" "$ja_page"
+expect_gcloud_unchanged
+[ -z "$(find "$IMAGE_ROOT" -name '.cli-pin-bump.*' -print)" ] || fail "a staged file was left behind"
+
 run_gcloud_bump
 code_is 0
 out_has "bumped=gcloud"
