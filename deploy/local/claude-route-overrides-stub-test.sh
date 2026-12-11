@@ -260,6 +260,31 @@ grep -q 'no `var routeOverrides' "$WORK/err" || fail "13: no message naming the 
 unchanged 13
 rm -f "$WORK/reviewed"
 echo "ok  13 a route.go without its list stops the run"
+
+# The packed bytes join adjacent uppercase strings. Only the decoder preserves both names.
+printf '\x7fELFANTHROPIC_BASE_URLANTHROPIC_NEW_ENDPOINT_BASE_URL\0' > "$WORK/bins/4.1.0"
+printf '%s\0' $BASE_NAMES ANTHROPIC_NEW_ENDPOINT_BASE_URL > "$WORK/strings.410"
+cat > "$WORK/inspect.sh" <<EOF
+#!/bin/sh
+[ "\$1 \$2" = "build --aot-stored-strings" ] || exit 2
+cat "$WORK/strings.410"
+EOF
+chmod +x "$WORK/inspect.sh"
+setup 4.1.0 4.0.0
+BUN_INSPECTOR="$WORK/inspect.sh" run || fail "14: exit $?"
+grep -qx 'route_overrides=changed' "$WORK/out" || fail "14: not changed"
+grep -qw -- "ANTHROPIC_NEW_ENDPOINT_BASE_URL" "$WORK/body.md" || fail "14: decoded name missing"
+if grep -q 'ANTHROPIC_BASE_URLANTHROPIC' "$WORK/body.md"; then fail "14: matched a fused name"; fi
+unchanged 14
+echo "ok  14 an AOT image is compared using its decoded strings"
+
+printf '#!/bin/sh\nprintf "unsupported AOT format\\n" >&2\nexit 2\n' > "$WORK/inspect.sh"
+setup 4.1.0 4.0.0
+BUN_INSPECTOR="$WORK/inspect.sh" run || fail "15: exit $?"
+grep -qx 'route_overrides=unknown' "$WORK/out" || fail "15: not unknown"
+grep -q 'unsupported AOT format' "$WORK/err" || fail "15: missing diagnostic"
+unchanged 15
+echo "ok  15 an unreadable AOT image edits nothing"
 }
 
 echo "claude-route-overrides: all cases passed"

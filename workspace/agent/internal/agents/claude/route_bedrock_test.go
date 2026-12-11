@@ -237,11 +237,11 @@ func TestBedrockIsItsOwnCredentialAndMetered(t *testing.T) {
 }
 
 // routeOverridesFrom is the CLI version routeOverrides was taken from.
-const routeOverridesFrom = "2.1.337"
+const routeOverridesFrom = "2.1.341"
 
 // The list was read off the pinned CLI's own lists of provider switches, credentials, base URLs
-// and auth skips. A bump of the pin has to look again: run `strings` on the new binary and
-// compare its arrays naming CLAUDE_CODE_USE_*, *_BASE_URL, *_API_KEY / *_AUTH_TOKEN and
+// and auth skips. A bump of the pin has to look again: read the new binary's stored strings and
+// compare its lists naming CLAUDE_CODE_USE_*, *_BASE_URL, *_API_KEY / *_AUTH_TOKEN and
 // CLAUDE_CODE_SKIP_*_AUTH with routeOverrides, then update routeOverridesFrom.
 // deploy/local/claude-route-overrides.sh does that in the bump PR when the names are the same
 // as in routeOverridesFrom, apart from names deploy/local/claude-route-overrides.reviewed holds;

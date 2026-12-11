@@ -9,7 +9,7 @@
 # inherited variable move a route's calls elsewhere. TestRouteOverridesCoverTheCLIsLists
 # fails whenever CLAUDE_CODE_VERSION differs from routeOverridesFrom, which forces a look at
 # every bump. That look is mechanical when the CLI's names did not change, so this script
-# does it: it runs `strings` over the linux-x64 binary of the version routeOverrides was
+# does it: it reads stored strings from the linux-x64 binary of the version routeOverrides was
 # taken from and of the new pin, and compares the names matching those families.
 #
 #   same     the two name sets are identical, or differ only by names added in the new pin
@@ -45,6 +45,7 @@
 #   ROUTE_TEST   default: workspace/agent/internal/agents/claude/route_bedrock_test.go
 #   FETCH_CLAUDE command run as `$FETCH_CLAUDE <version> <dir>` that leaves the binary at
 #                <dir>/claude (default: npm pack @anthropic-ai/claude-code-linux-x64)
+#   BUN_INSPECTOR path to a Bun executable that supports the binary's AOT string format
 #   REVIEWED     reviewed names, default: claude-route-overrides.reviewed next to this script
 #   BODY_FILE    PR body to append a section to (default: none)
 #   GITHUB_OUTPUT route_overrides=same|changed|unknown|current
@@ -113,18 +114,41 @@ if [ "$pin" = "$from" ]; then
   exit 0
 fi
 
-# The families TestRouteOverridesCoverTheCLIsLists names: provider switches and auth skips,
-# base URLs and endpoints, keys and tokens (file descriptors included), and every
-# ANTHROPIC_* name, which is where scoping settings such as *_PROJECT_ID live.
-# Only the bundled source counts. The engine's identifier table (a string that is the name
-# and nothing else) and an export alias (`esr as STOP_USING_API_KEY_HINT`) name JS constants
-# as readily as variables; the CLI reads a variable somewhere in its source, so a real one
-# always turns up elsewhere too. Measured on 2.1.326: two UI-message constants read as new
-# variables without this, and every name in routeOverrides survives it.
-names() {
+legacy_strings() {
+  # Standalone identifiers in the legacy binary can come from the engine's identifier
+  # table alone. Read the source references, including the context of export aliases.
   strings -n 6 "$1" |
-    grep -vxE '[A-Z0-9_]+' |
-    grep -oE '(\bas )?\b(CLAUDE_CODE_USE_[A-Z0-9_]+|CLAUDE_CODE_SKIP_[A-Z0-9_]+_AUTH|[A-Z0-9_]*_BASE_URL|AWS_ENDPOINT_URL[A-Z0-9_]*|[A-Z0-9_]*_API_KEY[A-Z0-9_]*|[A-Z0-9_]*_AUTH_TOKEN[A-Z0-9_]*|[A-Z0-9_]*_FILE_DESCRIPTOR|ANTHROPIC_[A-Z0-9_]+|CLOUD_ML_REGION)\b' |
+    grep -vxE '[A-Z0-9_]+'
+}
+
+# Bun's AOT string storage joins adjacent strings without separators. Decode its string
+# table before matching identifiers so names are neither fused nor lost.
+bundle_strings() {
+  if ! head -c 4 "$1" | LC_ALL=C grep -aq $'^\x7fELF'; then
+    legacy_strings "$1"
+    return
+  fi
+  local inspector="${BUN_INSPECTOR:-$WORK/bun/node_modules/.bin/bun}" rc=0
+  if [ -z "${BUN_INSPECTOR:-}" ] && [ ! -x "$inspector" ]; then
+    # This decoder supports the AOT image format 5 used by Claude's Linux binary.
+    npm install --prefix "$WORK/bun" --no-audit --no-fund \
+      'bun@1.4.5-canary.20261205.1' >&2 || return 1
+  fi
+  "$inspector" build --aot-stored-strings "$1" > "$WORK/aot.strings" 2> "$WORK/aot.err" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    tr '\0' '\n' < "$WORK/aot.strings"
+  elif [ "$rc" -eq 2 ] && grep -Fxq 'the file holds no image' "$WORK/aot.err"; then
+    legacy_strings "$1"
+  else
+    cat "$WORK/aot.err" >&2
+    return 1
+  fi
+}
+
+# Provider switches and auth skips, base URLs and endpoints, keys and tokens (including
+# file descriptors), and ANTHROPIC_* scoping variables such as *_PROJECT_ID.
+names() {
+  LC_ALL=C grep -a -oE '(\bas )?\b(CLAUDE_CODE_USE_[A-Z0-9_]+|CLAUDE_CODE_SKIP_[A-Z0-9_]+_AUTH|[A-Z0-9_]*_BASE_URL|AWS_ENDPOINT_URL[A-Z0-9_]*|[A-Z0-9_]*_API_KEY[A-Z0-9_]*|[A-Z0-9_]*_AUTH_TOKEN[A-Z0-9_]*|[A-Z0-9_]*_FILE_DESCRIPTOR|ANTHROPIC_[A-Z0-9_]+|CLOUD_ML_REGION)\b' "$1" |
     grep -v '_$' | awk '$1 != "as"' | sort -u || true
 }
 
@@ -138,7 +162,13 @@ for v in "$from" "$pin"; do
     result unknown
     exit 0
   fi
-  names "$WORK/$v/claude" > "$WORK/$v.names"
+  if ! bundle_strings "$WORK/$v/claude" > "$WORK/$v.strings"; then
+    body "" "### claude routeOverrides" "" \
+      "Could not read the strings in claude $v, so the route override comparison was not trusted."
+    result unknown
+    exit 0
+  fi
+  names "$WORK/$v.strings" > "$WORK/$v.names"
 done
 
 # A binary that yields none of the names is not a CLI with no providers; it is a read that

@@ -170,6 +170,63 @@ func catalogRes(t *testing.T, env *workItemEnv, endpoint, state string) *resolve
 		ws: store.Workspace{ID: "ws1", MembershipID: ms[0].MembershipID}, ident: id, mv: ms[0]}
 }
 
+// The distribution's connection test reaches the Agent's probe route, signed for that path and
+// body as the administrator's own request; AdminMembership finds that administrator's membership
+// in the tenant and no other.
+func TestMCPCatalogProbeCallsTheAgentSigned(t *testing.T) {
+	env := newWorkItemEnv(t, "running")
+	c := cpMCPCatalog{memberAuth{env.api.mgr}}
+	var path, mark string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, mark = r.URL.Path, r.Header.Get(memberOriginHeader)
+		_, _ = w.Write([]byte(`{"probe":{},"noOAuth":true}`))
+	}))
+	defer srv.Close()
+	body := []byte(`{"url":"https://m.example/mcp"}`)
+	var got mcpcatalogsrv.AgentAnswer
+	res := catalogRes(t, env, srv.URL, "running")
+	if ok := c.agentCatalogCall(httptest.NewRecorder(), context.Background(), context.Background(), res, true,
+		func(context.Context) ([]byte, bool) { return body, true },
+		func(_ context.Context, a mcpcatalogsrv.AgentAnswer) { got = a }); !ok {
+		t.Fatal("refused")
+	}
+	pub := memberOriginKey(env.api.mgr.tokenSignMaster(), memberOriginKeyVersion()).Public().(ed25519.PublicKey)
+	cl := decodeMark(t, pub, mark)
+	sum := sha256.Sum256(body)
+	if path != "/mcp-servers/catalog/probe" || cl.Path != "/mcp-servers/catalog/probe" || cl.BodySHA256 != hex.EncodeToString(sum[:]) ||
+		cl.Membership != res.mv.MembershipID || got.Status != http.StatusOK || !got.Complete {
+		t.Fatalf("agent saw %s, claims %+v, answer %+v", path, cl, got)
+	}
+	// A membership whose workspace was never opened has none to run the test in, and finding
+	// that creates no workspace row.
+	if _, found, err := c.AdminMembership(context.Background(), res.ident, res.mv.TenantID); err != nil || found {
+		t.Fatalf("no workspace: %v %v", found, err)
+	}
+	if _, ok, _ := env.st.GetWorkspaceByMembership(context.Background(), res.mv.MembershipID); ok {
+		t.Fatal("AdminMembership created a workspace")
+	}
+	if err := env.st.CreateWorkspace(context.Background(), store.Workspace{ID: store.NewID(), TenantID: res.mv.TenantID,
+		MembershipID: res.mv.MembershipID, ContainerName: "af-wi", Network: "n", DataDir: "d", AgentPort: "1", AgentToken: "t",
+		State: "running", CreatedAt: store.NowTS()}); err != nil {
+		t.Fatal(err)
+	}
+	mv, found, err := c.AdminMembership(context.Background(), res.ident, res.mv.TenantID)
+	if err != nil || !found || mv.MembershipID != res.mv.MembershipID {
+		t.Fatalf("own tenant: %+v %v %v", mv, found, err)
+	}
+	// A member with a workspace is not an administrator for it.
+	if res.mv.Role == "tenant_admin" || c.IsTenantAdmin(context.Background(), res.ident, res.mv.TenantID) {
+		t.Errorf("IsTenantAdmin holds for role %q", res.mv.Role)
+	}
+	if k1, k2 := c.DistributeConfirmKey(), c.DistributeConfirmKey(); len(k1) != sha256.Size || string(k1) != string(k2) ||
+		string(k1) == string(env.api.mgr.tokenSignMaster()) {
+		t.Error("the confirmation key is not a stable key derived apart from the master")
+	}
+	if _, found, err := c.AdminMembership(context.Background(), res.ident, "another-tenant"); err != nil || found {
+		t.Fatalf("another tenant: %v %v", found, err)
+	}
+}
+
 // The catalog add reaches the Agent only signed as the member's own request, covering the exact
 // body sent, and only in the member's own running workspace while the membership stands. The
 // body is judged after those checks, and the answer is handed on with a context the client's
@@ -202,7 +259,7 @@ func TestMCPCatalogAddCallsTheAgentSigned(t *testing.T) {
 	kept := context.WithoutCancel(reqCtx)
 	onAgent = cancelReq
 	res := catalogRes(t, env, srv.URL, "running")
-	if ok := c.agentCatalogAdd(httptest.NewRecorder(), reqCtx, kept, res, judge, answered); !ok {
+	if ok := c.agentCatalogCall(httptest.NewRecorder(), reqCtx, kept, res, false, judge, answered); !ok {
 		t.Fatal("refused")
 	}
 	onAgent = nil
@@ -229,7 +286,7 @@ func TestMCPCatalogAddCallsTheAgentSigned(t *testing.T) {
 		"membership not the same": gone,
 	} {
 		w := httptest.NewRecorder()
-		if ok := c.agentCatalogAdd(w, context.Background(), context.Background(), res, judge, answered); ok || path != "" || judged != 0 {
+		if ok := c.agentCatalogCall(w, context.Background(), context.Background(), res, false, judge, answered); ok || path != "" || judged != 0 {
 			t.Errorf("%s: ok %v, agent reached %q, judged %d", name, ok, path, judged)
 		}
 		want := map[string]string{"stopped": "workspace_not_running", "another's workspace": "forbidden",
@@ -244,7 +301,7 @@ func TestMCPCatalogAddCallsTheAgentSigned(t *testing.T) {
 		_, _ = w.Write([]byte(strings.Repeat("x", catalogAddAnswerMax+10)))
 	}))
 	defer big.Close()
-	c.agentCatalogAdd(httptest.NewRecorder(), context.Background(), context.Background(), catalogRes(t, env, big.URL, "running"), judge, answered)
+	c.agentCatalogCall(httptest.NewRecorder(), context.Background(), context.Background(), catalogRes(t, env, big.URL, "running"), false, judge, answered)
 	if got.Status != http.StatusOK || got.Complete || len(got.Body) != catalogAddAnswerMax {
 		t.Errorf("oversized answer: %d complete %v len %d", got.Status, got.Complete, len(got.Body))
 	}
@@ -343,7 +400,7 @@ func TestMCPCatalogAddAppliesTheTenantRules(t *testing.T) {
 	add := func(provider, ip string) (string, string) {
 		r := f.req(http.MethodPost, "/api/mcp-catalog/add", "", "member@example.com", "", provider, ip)
 		w := httptest.NewRecorder()
-		c.agentCatalogAdd(w, r.Context(), context.Background(), res, judge, func(context.Context, mcpcatalogsrv.AgentAnswer) {})
+		c.agentCatalogCall(w, r.Context(), context.Background(), res, false, judge, func(context.Context, mcpcatalogsrv.AgentAnswer) {})
 		return accessErrCode(w), w.Body.String()
 	}
 	if code, body := add("entra", inOffice); code != "" || reached != 1 {
