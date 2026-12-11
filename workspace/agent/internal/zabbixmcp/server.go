@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -113,8 +114,9 @@ func New(url, user, password, about string) *Server {
 	return &Server{c: newZabbixClient(url, user, password), about: about, now: time.Now}
 }
 
-// Logout ends the API session, if one is open.
-func (z *Server) Logout(ctx context.Context) { z.c.Logout(ctx) }
+// Logout ends the API session, if one is open, waiting at most timeout for Zabbix once any
+// call in flight has let go.
+func (z *Server) Logout(timeout time.Duration) { z.c.Logout(timeout) }
 
 // Serve answers MCP requests on in until it closes, a write to out fails or ctx ends. Every
 // tool call runs under ctx, so ending it also ends the Zabbix request in flight, and Logout no
@@ -378,19 +380,41 @@ func redactTree(v any, secrets []string) any {
 		}
 		return t
 	case map[string]any:
+		keys := make([]string, 0, len(t))
+		for k := range t {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
 		out := make(map[string]any, len(t))
-		for k, x := range t {
-			out[redactText(k, secrets)] = redactTree(x, secrets)
+		for _, k := range keys {
+			// Two keys that redact to the same text are both kept, numbered in key order.
+			rk := redactText(k, secrets)
+			for n := 2; ; n++ {
+				if _, taken := out[rk]; !taken {
+					break
+				}
+				rk = redactText(k, secrets) + " (" + strconv.Itoa(n) + ")"
+			}
+			out[rk] = redactTree(t[k], secrets)
 		}
 		return out
 	}
 	return v
 }
 
+// redactText takes each secret out of s, in its plain form and in the escaped forms a Go
+// %q or a JSON string would give it, since error text can carry either.
 func redactText(s string, secrets []string) string {
 	for _, v := range secrets {
-		if v != "" {
-			s = strings.ReplaceAll(s, v, zabbixRedacted)
+		if v == "" {
+			continue
+		}
+		forms := []string{v, strings.Trim(strconv.Quote(v), `"`)}
+		if b, err := json.Marshal(v); err == nil {
+			forms = append(forms, strings.Trim(string(b), `"`))
+		}
+		for _, f := range forms {
+			s = strings.ReplaceAll(s, f, zabbixRedacted)
 		}
 	}
 	return s

@@ -53,7 +53,7 @@ Open **⚙ Settings → "Ops & monitoring"**, complete the card for each tool yo
 Connects to a Zabbix 5.0 or 5.2 server through a read-only MCP server built into Agent Fleet. Zabbix 5.0 has no API tokens, so the connection stores a Zabbix user and its password.
 
 - Ask your Zabbix administrator for a **dedicated read-only user**: user type "Zabbix User", with read permission on the host groups you want to see. The assistant and the agents see exactly what that user can see.
-- Enter the **URL** you open the Zabbix frontend at (for example `https://zabbix.example.com/zabbix`). Only `https://` is accepted, because the password is sent to it. A page address copied from the browser works too: the page, `?…` and `#…` are dropped and the base is stored.
+- Enter the **URL** you open the Zabbix frontend at (for example `https://zabbix.example.com/zabbix`). Only `https://` is accepted, because the password is sent to it. A page address copied from the browser works too: the page, `?…` and `#…` are dropped and the base is stored, ending in `/`. A last path segment ending in `.php` is read as a page; if the frontend lives in a directory with such a name, end the URL with `/`.
 - The password is stored encrypted inside the workspace and used only by the MCP server to log in; the card never shows it again. The server logs out when the chat or session ends.
 - Agent Fleet calls only the API's read methods (`<object>.get`). Acknowledging or closing problems, maintenance, and any other change are refused before they reach Zabbix, whatever the user's rights.
 - Tools: `zabbix_problems` (open problems), `zabbix_hosts`, `zabbix_items` (latest values), `zabbix_history`, and `zabbix_get` for any other read method.

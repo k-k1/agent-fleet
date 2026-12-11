@@ -45,9 +45,7 @@ func runZabbixMCP(connID string) {
 	case <-served:
 	case <-ctx.Done():
 	}
-	lctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	z.Logout(lctx)
+	z.Logout(5 * time.Second)
 	os.Exit(0)
 }
 

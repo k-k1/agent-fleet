@@ -145,22 +145,20 @@ func TestZabbixEndpoint(t *testing.T) {
 	}
 }
 
-func TestZabbixFrontendURLRefusesAmbiguousPaths(t *testing.T) {
-	if got, err := ZabbixFrontendURL("https://z.example.test/team.php/zabbix.php"); err == nil {
-		t.Fatalf("stored %q, which a second normalization would change", got)
-	}
-}
-
 // What a member pastes is stored as the frontend's base: the page, query and fragment are
-// dropped, an escaped slash stays escaped, and normalizing twice changes nothing.
+// dropped, an escaped slash stays escaped, the base ends in "/" so a directory named like a
+// page (/team.php/) survives, and normalizing twice changes nothing.
 func TestZabbixFrontendURL(t *testing.T) {
 	for in, want := range map[string]string{
-		"https://z.example.test/zabbix/zabbix.php?action=problem.view": "https://z.example.test/zabbix",
-		"https://z.example.test/zabbix/#/dash":                         "https://z.example.test/zabbix",
-		"https://z.example.test/index.php?sid=abc":                     "https://z.example.test",
-		"https://z.example.test/zabbix/api_jsonrpc.php":                "https://z.example.test/zabbix",
-		"https://z.example.test/team%2Fprod/zabbix.php":                "https://z.example.test/team%2Fprod",
-		"https://z.example.test":                                       "https://z.example.test",
+		"https://z.example.test/zabbix/zabbix.php?action=problem.view": "https://z.example.test/zabbix/",
+		"https://z.example.test/zabbix/#/dash":                         "https://z.example.test/zabbix/",
+		"https://z.example.test/index.php?sid=abc":                     "https://z.example.test/",
+		"https://z.example.test/zabbix/api_jsonrpc.php":                "https://z.example.test/zabbix/",
+		"https://z.example.test/team%2Fprod/zabbix.php":                "https://z.example.test/team%2Fprod/",
+		"https://z.example.test/team.php/zabbix.php":                   "https://z.example.test/team.php/",
+		"https://z.example.test/zabbix/index%2Ephp":                    "https://z.example.test/zabbix/",
+		"https://z.example.test/zabbix":                                "https://z.example.test/zabbix/",
+		"https://z.example.test":                                       "https://z.example.test/",
 	} {
 		got, err := ZabbixFrontendURL(in)
 		if err != nil || got != want {
@@ -220,7 +218,7 @@ func TestZabbixLoginAndRead(t *testing.T) {
 	if f.logins != 1 {
 		t.Fatalf("logins = %d, want 1", f.logins)
 	}
-	c.Logout(context.Background())
+	c.Logout(5 * time.Second)
 	if a := f.last("user.logout").Auth; a == nil || *a != "sid1" {
 		t.Fatalf("logout auth = %v", a)
 	}
@@ -260,11 +258,11 @@ func TestZabbixRefusesAnotherVersion(t *testing.T) {
 	}
 }
 
-func TestZabbixWrongPasswordNamesTheUserOnly(t *testing.T) {
+func TestZabbixWrongPasswordNamesNeitherCredential(t *testing.T) {
 	_, srv := newFakeZabbix(t)
 	c := newZabbixClient(srv.URL+"/zabbix", "ro", "wrong-secret")
 	_, err := c.Get(context.Background(), "host.get", map[string]any{})
-	if err == nil || !strings.Contains(err.Error(), `"ro"`) || strings.Contains(err.Error(), "wrong-secret") {
+	if err == nil || !strings.Contains(err.Error(), "was refused") || strings.Contains(err.Error(), "wrong-secret") || strings.Contains(err.Error(), `"ro"`) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -510,7 +508,7 @@ func TestZabbixForgetsASessionThatStaysDead(t *testing.T) {
 	if c.auth != "" {
 		t.Fatalf("auth = %q after the retry failed, want it cleared", c.auth)
 	}
-	c.Logout(context.Background())
+	c.Logout(5 * time.Second)
 	for _, m := range f.methods() {
 		if m == "user.logout" {
 			t.Fatal("logged out with a dead session")
@@ -549,14 +547,14 @@ func TestZabbixCancelEndsTheCallInFlight(t *testing.T) {
 		z.dispatch(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"zabbix_hosts","arguments":{}}}`))
 		close(done)
 	}()
-	<-arrived
+	waitFor(t, arrived, "the host.get request")
 	cancel()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the call in flight outlived its context")
 	}
-	z.Logout(context.Background())
+	z.Logout(5 * time.Second)
 	if got := f.methods(); got[len(got)-1] != "user.logout" {
 		t.Fatalf("calls = %v, want a logout last", got)
 	}
@@ -666,6 +664,7 @@ func TestZabbixLoginInFlightAtStopIsLoggedOut(t *testing.T) {
 	f, _ := newFakeZabbix(t)
 	arrived := make(chan struct{}, 1)
 	release := make(chan struct{})
+	var releaseOnce sync.Once
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		if strings.Contains(string(b), `"user.login"`) {
@@ -677,18 +676,25 @@ func TestZabbixLoginInFlightAtStopIsLoggedOut(t *testing.T) {
 		f.serve(w, r)
 	}))
 	t.Cleanup(front.Close)
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
 	c := newZabbixClient(front.URL+"/zabbix", "ro", "pw")
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { _, err := c.Get(ctx, "host.get", map[string]any{}); done <- err }()
-	<-arrived
+	waitFor(t, arrived, "the login request")
 	cancel()
 	time.Sleep(100 * time.Millisecond)
-	close(release)
-	if err := <-done; err == nil {
+	releaseOnce.Do(func() { close(release) })
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the read never returned")
+	}
+	if err == nil {
 		t.Fatal("the read ran after the stop")
 	}
-	c.Logout(context.Background())
+	c.Logout(5 * time.Second)
 	if got := f.methods(); got[len(got)-1] != "user.logout" || f.last("user.logout").Auth == nil {
 		t.Fatalf("calls = %v, want the collected session logged out", got)
 	}
@@ -749,5 +755,57 @@ func TestZabbixNoLoginAfterStop(t *testing.T) {
 	}
 	if m := f.methods(); len(m) != 0 {
 		t.Fatalf("calls after the stop: %v", m)
+	}
+}
+
+// waitFor bounds a wait on a test fake, so a regression that never sends the request fails
+// instead of hanging the test binary.
+func waitFor(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s never arrived", what)
+	}
+}
+
+// A stop that lands during the version check sends no login after it.
+func TestZabbixNoLoginAfterAStopDuringTheVersionCheck(t *testing.T) {
+	f, _ := newFakeZabbix(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(b))
+		r.URL.Path = "/zabbix/api_jsonrpc.php"
+		f.serve(w, r)
+		if strings.Contains(string(b), `"apiinfo.version"`) {
+			cancel() // the stop arrives as the version answer is sent
+		}
+	}))
+	t.Cleanup(front.Close)
+	c := newZabbixClient(front.URL+"/zabbix", "ro", "pw")
+	_, _ = c.Get(ctx, "host.get", map[string]any{})
+	for _, m := range f.methods() {
+		if m == "user.login" {
+			t.Fatalf("calls = %v, want no login after the stop", f.methods())
+		}
+	}
+}
+
+// Error text loses the escaped forms of a secret too.
+func TestZabbixRedactTextEscapedForms(t *testing.T) {
+	pw := `a"b<c`
+	for _, in := range []string{"x " + pw, "x " + strconv.Quote(pw), `x {"p":"a\"b\u003cc"}`} {
+		if got := redactText(in, []string{pw}); strings.Contains(got, "b<c") || strings.Contains(got, `b\u003cc`) || !strings.Contains(got, zabbixRedacted) {
+			t.Errorf("redactText(%q) = %q", in, got)
+		}
+	}
+}
+
+// Keys that redact to the same text are all kept, in a fixed order.
+func TestZabbixRedactedKeysDoNotCollide(t *testing.T) {
+	got := redactTree(map[string]any{"sid1": 1, zabbixRedacted: 2}, []string{"sid1"}).(map[string]any)
+	if len(got) != 2 || got[zabbixRedacted] != 2 || got[zabbixRedacted+" (2)"] != 1 {
+		t.Fatalf("got %v", got)
 	}
 }

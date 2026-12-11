@@ -60,6 +60,10 @@ func zabbixMethodAllowed(method string) bool {
 // and fragment are dropped (a page URL's, which would otherwise swallow the API file name or
 // carry a token into the stored and displayed URL) and so is a trailing page such as
 // zabbix.php or api_jsonrpc.php, so the API path is built on a directory.
+//
+// The result always ends in "/", and a path that ends in "/" is a directory whose last
+// segment is never taken for a page. That keeps normalizing a stored base a no-op, even for a
+// directory named like a page (/team.php/).
 func ZabbixFrontendURL(raw string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
@@ -68,17 +72,19 @@ func ZabbixFrontendURL(raw string) (string, error) {
 	u.RawQuery, u.Fragment, u.RawFragment, u.ForceQuery = "", "", "", false
 	// Segments are cut on the escaped path: the decoded one turns %2F into a separator, which
 	// a proxy may route to another instance.
-	segs := strings.Split(strings.TrimRight(u.EscapedPath(), "/"), "/")
-	isPage := func(seg string) bool { return strings.HasSuffix(strings.ToLower(seg), ".php") }
-	if len(segs) > 1 && isPage(segs[len(segs)-1]) {
-		segs = segs[:len(segs)-1]
+	ep := u.EscapedPath()
+	if !strings.HasSuffix(ep, "/") {
+		segs := strings.Split(ep, "/")
+		// The page test runs on the decoded segment (index%2Ephp is index.php).
+		last, err := url.PathUnescape(segs[len(segs)-1])
+		if err != nil {
+			return "", err
+		}
+		if strings.HasSuffix(strings.ToLower(last), ".php") {
+			segs = segs[:len(segs)-1]
+		}
+		ep = strings.Join(segs, "/") + "/"
 	}
-	// A base that still ends in a .php segment would lose it the next time it is normalized
-	// (an edit sends the stored URL back), so it is refused rather than stored.
-	if len(segs) > 1 && isPage(segs[len(segs)-1]) {
-		return "", errors.New("the URL's path ends in two .php segments; enter the frontend's base URL")
-	}
-	ep := strings.TrimRight(strings.Join(segs, "/"), "/")
 	if u.Path, err = url.PathUnescape(ep); err != nil {
 		return "", err
 	}
@@ -87,8 +93,7 @@ func ZabbixFrontendURL(raw string) (string, error) {
 }
 
 // zabbixEndpoint appends the API file to a stored frontend base. It does not normalize again:
-// a base is stored normalized, and cutting a second .php segment off it (/team.php) would
-// change the path.
+// the base was normalized when it was stored.
 func zabbixEndpoint(base string) string {
 	b := strings.TrimRight(strings.TrimSpace(base), "/")
 	if strings.HasSuffix(b, "/api_jsonrpc.php") {
@@ -212,6 +217,10 @@ func (c *zabbixClient) login(ctx context.Context) error {
 		}
 		c.verified = true
 	}
+	// The version check may have taken the time a stop arrived in: no login is sent after it.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// A login already sent is let finish for a short while after ctx ends: cancelled between
 	// the server's commit and the answer, it would leave a live session nobody logs out.
 	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.http.Timeout)
@@ -223,10 +232,12 @@ func (c *zabbixClient) login(ctx context.Context) error {
 	if errors.As(err, &ae) {
 		// The API's own text is not passed on: a gateway in front of Zabbix may echo the
 		// request, password included, and this text reaches the model.
-		return fmt.Errorf("zabbix: login as %q was refused (wrong user or password, a blocked or disabled user, or no API access for its group)", c.user)
+		// The user name is left out too: quoted, it would not match a redaction of the same
+		// text.
+		return errors.New("zabbix: the login was refused (wrong user or password, a blocked or disabled user, or no API access for its group)")
 	}
 	if err != nil {
-		return fmt.Errorf("zabbix: login as %q failed: %w", c.user, err)
+		return fmt.Errorf("zabbix: the login failed: %w", err)
 	}
 	var sid string
 	if err := json.Unmarshal(raw, &sid); err != nil || sid == "" {
@@ -278,13 +289,16 @@ func (c *zabbixClient) secrets() []string {
 }
 
 // Logout ends the session, so idle sessions do not pile up in the Zabbix database for every
-// conversation that used the server. Best effort.
-func (c *zabbixClient) Logout(ctx context.Context) {
+// conversation that used the server. Best effort. timeout starts once the lock is held, so a
+// login still being collected (zabbixLoginGrace) does not eat into it.
+func (c *zabbixClient) Logout(timeout time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.auth == "" {
 		return
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
 	_, _ = c.rpc(ctx, "user.logout", []any{}, c.auth)
 	c.auth = ""
 }

@@ -25,7 +25,7 @@ func TestZabbixCardStoresAndNeverAnswersThePassword(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	mux := zabbixMux()
 	r := opsCall(t, mux, "PUT", "/connections/zabbix", `{"url":"https://z.example.test/zabbix/","user":" ro ","password":" p w "}`, 200)
-	if r["connected"] != true || r["url"] != "https://z.example.test/zabbix" || r["user"] != "ro" {
+	if r["connected"] != true || r["url"] != "https://z.example.test/zabbix/" || r["user"] != "ro" {
 		t.Fatalf("status = %v", r)
 	}
 	s, _ := secrets.Load()
@@ -72,7 +72,7 @@ func TestZabbixEntryRelabelKeepsThePasswordOnlyForItsServer(t *testing.T) {
 	id, _ := r["id"].(string)
 	opsCall(t, mux, "PUT", "/connections/zabbix/entries/"+id, `{"label":"prod"}`, 200)
 	s, _ := secrets.Load()
-	if z := s.ZabbixConns(); len(z) != 1 || z[0].Label != "prod" || z[0].Password != "pw" || z[0].URL != "https://z.example.test" {
+	if z := s.ZabbixConns(); len(z) != 1 || z[0].Label != "prod" || z[0].Password != "pw" || z[0].URL != "https://z.example.test/" {
 		t.Fatalf("after relabel = %+v", z)
 	}
 	r = opsCall(t, mux, "PUT", "/connections/zabbix/entries/"+id, `{"label":"prod","url":"https://other.example.test"}`, 400)
@@ -95,10 +95,10 @@ func TestZabbixCardStoresThePageURLsBase(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	mux := zabbixMux()
 	r := opsCall(t, mux, "PUT", "/connections/zabbix", `{"url":"https://z.example.test/zabbix/zabbix.php?action=problem.view&sid=abc#top","user":"ro","password":"pw"}`, 200)
-	if r["url"] != "https://z.example.test/zabbix" {
+	if r["url"] != "https://z.example.test/zabbix/" {
 		t.Fatalf("status url = %v", r["url"])
 	}
-	if s, _ := secrets.Load(); s.ZabbixConns()[0].URL != "https://z.example.test/zabbix" {
+	if s, _ := secrets.Load(); s.ZabbixConns()[0].URL != "https://z.example.test/zabbix/" {
 		t.Fatalf("stored = %+v", s.ZabbixConns())
 	}
 }
