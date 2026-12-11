@@ -78,7 +78,7 @@ type heldPeer struct {
 }
 
 func (hp heldPeer) origin() string {
-	if hp.Origin == "" {
+	if hp.Origin == "" && hp.Unconfirmed == nil {
 		return OriginPeer
 	}
 	return hp.Origin
@@ -176,10 +176,14 @@ func putHeldStart(name string, in TurnInput, start *UnconfirmedStart) bool {
 	if !heldName(name) || in.ClientMessageID == "" {
 		return false
 	}
+	origin := in.Origin.Kind
+	if start == nil {
+		origin = heldOriginField(origin)
+	}
 	b, err := json.Marshal(heldPeer{
 		ID: in.ClientMessageID, Prompt: in.Prompt, Attachments: in.Attachments,
 		From: in.Origin.From, QueuedAt: in.queuedAt, Seq: heldSeq.Add(1),
-		Origin: heldOriginField(in.Origin.Kind), Schedule: in.Schedule, Instr: in.Instr, Unconfirmed: start,
+		Origin: origin, Schedule: in.Schedule, Instr: in.Instr, Unconfirmed: start,
 	})
 	if err == nil {
 		path := heldFile(name, in.ClientMessageID)

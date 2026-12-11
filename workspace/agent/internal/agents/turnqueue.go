@@ -434,7 +434,8 @@ func (q *TurnQueue) RestoreUnconfirmedStart() *UnconfirmedStart {
 		return nil
 	}
 	for _, hp := range loadHeld(q.name) {
-		if hp.Unconfirmed != nil {
+		// The same handle may have requeued this input before a second disconnect.
+		if hp.Unconfirmed != nil && !q.holds(hp.ID) {
 			q.head = &Taken{In: restoredInput(hp), phase: phaseCommitted}
 			return hp.Unconfirmed
 		}

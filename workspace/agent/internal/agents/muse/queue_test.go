@@ -223,9 +223,25 @@ func TestRefusedQueuedTurnFailsVisiblyAndTheQueueMovesOn(t *testing.T) {
 }
 
 func TestPumpRecoversLostStartAck(t *testing.T) {
-	for _, outcome := range []string{"recorded", "terminal", "read terminal", "live item", "live start", "live terminal", "absent", "partial", "read failed"} {
-		t.Run(outcome, func(t *testing.T) {
+	for _, tc := range []struct {
+		outcome   string
+		restarted bool
+	}{
+		{"recorded", false}, {"terminal", false}, {"read terminal", false},
+		{"live item", false}, {"live start", false}, {"live terminal", false},
+		{"absent", false}, {"partial", false}, {"read failed", false},
+		{"recorded", true}, {"absent", true},
+	} {
+		name := tc.outcome
+		if tc.restarted {
+			name += " after restart"
+		}
+		t.Run(name, func(t *testing.T) {
 			h, first := losePumpAck(t, false)
+			outcome := tc.outcome
+			if tc.restarted {
+				h = &threadHandle{name: h.name, slotSid: h.slotSid, events: make(chan agents.Event, 64)}
+			}
 
 			host2, cl2 := msptest.New(t, msp.Handler{OnNotification: h.onNotify, OnRequest: h.onRequest})
 			starts := recordStarts(host2)
@@ -283,6 +299,11 @@ func TestPumpRecoversLostStartAck(t *testing.T) {
 			h.mu.Lock()
 			h.alive = true
 			h.mu.Unlock()
+			if tc.restarted {
+				if err := h.Send(memberInput("third", "cm-after-restart")); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if outcome == "live start" {
 				completed(t, h, host2, first.CommandID, msp.TurnTerminalCompleted, agents.TurnCompleted)
 			}
