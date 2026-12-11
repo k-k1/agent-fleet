@@ -140,12 +140,15 @@ func TestSplitClashes(t *testing.T) {
 // Spellings and places a writer does not edit still hold a name.
 func TestMaterializeSeesEverySpellingOfAName(t *testing.T) {
 	for name, c := range map[string]struct{ kind, file, body string }{
-		"codex inline table":    {session.KindCodex, "config.toml", "[mcp_servers]\naws = { command = \"/usr/bin/mine\" }\n"},
-		"codex dotted keys":     {session.KindCodex, "config.toml", "mcp_servers.aws.command = \"/usr/bin/mine\"\n"},
-		"codex broken file":     {session.KindCodex, "config.toml", "[mcp_servers.aws]\ncommand = \n"},
-		"opencode other file":   {session.KindOpencode, "opencode.json", `{"mcp":{"aws":{"type":"local","command":["/usr/bin/mine"]}}}`},
-		"opencode 2.x layout":   {session.KindOpencode, "opencode.jsonc", `{"mcp":{"servers":{"aws":{"type":"local","command":["/usr/bin/mine"]}}}}`},
-		"opencode other nested": {session.KindOpencode, "opencode.json", `{"mcp":{"servers":{"aws":{"type":"local","command":["/usr/bin/mine"]}}}}`},
+		"codex broken inline":      {session.KindCodex, "config.toml", "[mcp_servers]\naws = { command = \"/usr/bin/mine\" }\nbroken = \n"},
+		"codex broken dotted":      {session.KindCodex, "config.toml", "mcp_servers.aws.command = \"/usr/bin/mine\"\nbroken = \n"},
+		"opencode commented other": {session.KindOpencode, "opencode.json", "{ // comment\n\"mcp\": {\"aws\": {\"command\": [\"/usr/bin/mine\"],},},}"},
+		"codex inline table":       {session.KindCodex, "config.toml", "[mcp_servers]\naws = { command = \"/usr/bin/mine\" }\n"},
+		"codex dotted keys":        {session.KindCodex, "config.toml", "mcp_servers.aws.command = \"/usr/bin/mine\"\n"},
+		"codex broken file":        {session.KindCodex, "config.toml", "[mcp_servers.aws]\ncommand = \n"},
+		"opencode other file":      {session.KindOpencode, "opencode.json", `{"mcp":{"aws":{"type":"local","command":["/usr/bin/mine"]}}}`},
+		"opencode 2.x layout":      {session.KindOpencode, "opencode.jsonc", `{"mcp":{"servers":{"aws":{"type":"local","command":["/usr/bin/mine"]}}}}`},
+		"opencode other nested":    {session.KindOpencode, "opencode.json", `{"mcp":{"servers":{"aws":{"type":"local","command":["/usr/bin/mine"]}}}}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			withTempCLIHomes(t)
@@ -168,5 +171,13 @@ func TestMaterializeSeesEverySpellingOfAName(t *testing.T) {
 				t.Fatalf("the user's text changed:\n%s", got)
 			}
 		})
+	}
+}
+
+func TestBrokenCodexIgnoresUnrelatedAssignments(t *testing.T) {
+	withTempCLIHomes(t)
+	writeFile(t, codexConfigPath(), "description = \"\"\"\n[mcp_servers]\naws = {}\n\"\"\"\n[other]\nmcp_servers.aws.command = \"mine\"\nbroken = \n")
+	if got := codexEntries(); len(got) != 0 {
+		t.Fatalf("unrelated assignments treated as servers: %v", got)
 	}
 }

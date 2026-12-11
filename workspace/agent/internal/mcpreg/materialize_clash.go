@@ -18,6 +18,7 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/jsonc"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 )
 
@@ -116,7 +117,11 @@ func opencodeEntries() ownEntries {
 	edited := opencodeConfigPath()
 	for _, file := range opencodeConfigNames {
 		path := filepath.Join(paths.OpencodeConfigDir(), file)
-		servers, _ := readJSONObject(path)[opencodeConfig.key].(map[string]any)
+		var root map[string]any
+		if b, err := os.ReadFile(path); err == nil {
+			_ = json.Unmarshal(jsonc.Strip(b), &root)
+		}
+		servers, _ := root[opencodeConfig.key].(map[string]any)
 		nested, _ := servers["servers"].(map[string]any)
 		for name, entry := range nested {
 			out.add(name, jsonLaunchLine(entry))
@@ -156,11 +161,35 @@ func codexEntries() ownEntries {
 	}
 	lines := strings.Split(string(b), "\n")
 	inString := tomlLinesInMultilineString(lines)
+	inServers, rootTable := false, true
 	for i, line := range lines {
-		if m := tomlHeaderRE.FindStringSubmatch(line); m != nil && !inString[i] {
+		if inString[i] {
+			continue
+		}
+		if m := tomlHeaderRE.FindStringSubmatch(line); m != nil {
+			rootTable = false
+			inServers = strings.TrimSpace(m[1]) == "mcp_servers"
 			if name := mcpServerTableName(m[1]); name != "" {
 				out.add(name, nil)
 			}
+			continue
+		}
+		if !inServers && !rootTable {
+			continue
+		}
+		key, _, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		var parsed map[string]any
+		if toml.Unmarshal([]byte(key+" = 0"), &parsed) != nil {
+			continue
+		}
+		if !inServers {
+			parsed, _ = parsed["mcp_servers"].(map[string]any)
+		}
+		for name := range parsed {
+			out.add(name, nil)
 		}
 	}
 	return out
