@@ -31,7 +31,7 @@ func TestFleetSpawnRunArg(t *testing.T) {
 	}
 
 	// Only af's own server takes it.
-	if args, _ := BuiltinRunArgs(BuiltinAWS); contains(args, "--fleet-spawn") {
+	if args, _ := BuiltinRunArgs(BuiltinPagerDuty); contains(args, "--fleet-spawn") {
 		t.Fatalf("a non-af builtin took the flag: %v", args)
 	}
 }

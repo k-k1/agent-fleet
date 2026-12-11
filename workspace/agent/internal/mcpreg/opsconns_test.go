@@ -146,6 +146,14 @@ func TestSplitOpsConnID(t *testing.T) {
 	}
 }
 
+func TestBuiltinRunArgsRequiresOpsConnectionID(t *testing.T) {
+	for _, tool := range []string{BuiltinGrafana, BuiltinCloudWatch, BuiltinAWS, BuiltinZabbix} {
+		if args, ok := BuiltinRunArgs(tool); ok || args != nil {
+			t.Errorf("BuiltinRunArgs(%q) = %v, %v; want no args for an aggregate id", tool, args, ok)
+		}
+	}
+}
+
 func idsOf(defs []ServerDef) []string {
 	var out []string
 	for _, d := range defs {

@@ -56,16 +56,14 @@ var builtinSpecs = map[string]builtinSpec{
 		ready:   func(s *secrets.Data) bool { return s.PagerDuty != nil && s.PagerDuty.APIKey != "" },
 	},
 	BuiltinGrafana: {
-		label:   "Grafana",
-		runArgs: []string{"mcp-run", "grafana"},
+		label: "Grafana",
 		ready: func(s *secrets.Data) bool {
 			return s.Grafana != nil && s.Grafana.URL != "" && s.Grafana.Token != ""
 		},
 	},
 	BuiltinCloudWatch: {
-		label:   "CloudWatch",
-		runArgs: []string{"mcp-run", "cloudwatch"},
-		ready:   func(s *secrets.Data) bool { return s.CloudWatch != nil && s.CloudWatch.Profile != "" },
+		label: "CloudWatch",
+		ready: func(s *secrets.Data) bool { return s.CloudWatch != nil && s.CloudWatch.Profile != "" },
 	},
 	// aws is the Agent Toolkit for AWS MCP server (docs/log/25 §AWS MCP). Unlike the other
 	// builtins it also attaches to interactive sessions: its tools (documentation search,
@@ -74,7 +72,6 @@ var builtinSpecs = map[string]builtinSpec{
 	// stays shut behind the connection's Write opt-in.
 	BuiltinAWS: {
 		label:   "AWS",
-		runArgs: []string{"mcp-run", "aws"},
 		ready:   func(s *secrets.Data) bool { return s.AWS != nil && s.AWS.Profile != "" },
 		targets: Targets{Assistant: true, Session: true},
 	},
@@ -83,8 +80,7 @@ var builtinSpecs = map[string]builtinSpec{
 	// to look up problems and metrics while they work, and the server has no write tool to
 	// misuse there.
 	BuiltinZabbix: {
-		label:   "Zabbix",
-		runArgs: []string{"mcp-run", "zabbix"},
+		label: "Zabbix",
 		ready: func(s *secrets.Data) bool {
 			return s.Zabbix != nil && s.Zabbix.URL != "" && s.Zabbix.User != "" && s.Zabbix.Password != ""
 		},
@@ -197,14 +193,14 @@ func builtinRunArgsFor(id string, spec builtinSpec) []string {
 	return append(args, BrowserUnavailableArgs()...)
 }
 
-// BuiltinRunArgs resolves launch args from an id alone. An aggregate ops id contains
-// no connection information. Use the registry definition's args when launching it.
+// BuiltinRunArgs resolves launch args from an id alone. An aggregate ops id needs
+// the registry definition to supply its connection-specific args.
 func BuiltinRunArgs(id string) ([]string, bool) {
 	if tool, conn, ok := SplitOpsConnID(id); ok && conn != "" {
 		return []string{"mcp-run", tool + ":" + conn}, true
 	}
 	spec, ok := builtinSpecs[id]
-	if !ok {
+	if !ok || len(spec.runArgs) == 0 {
 		return nil, false
 	}
 	return builtinRunArgsFor(id, spec), true

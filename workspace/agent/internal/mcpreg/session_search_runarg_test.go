@@ -24,7 +24,7 @@ func TestSessionSearchRunArg(t *testing.T) {
 		}
 	}
 	SessionSearchEnabled = func() bool { return true }
-	if args, _ := BuiltinRunArgs(BuiltinAWS); contains(args, "--session-search") {
+	if args, _ := BuiltinRunArgs(BuiltinPagerDuty); contains(args, "--session-search") {
 		t.Fatalf("a non-af builtin took the flag: %v", args)
 	}
 }
@@ -50,7 +50,7 @@ func TestAgentMemoryRunArg(t *testing.T) {
 		}
 	}
 	AgentMemoryEnabled = func() bool { return true }
-	if args, _ := BuiltinRunArgs(BuiltinAWS); contains(args, "--agent-memory") {
+	if args, _ := BuiltinRunArgs(BuiltinPagerDuty); contains(args, "--agent-memory") {
 		t.Fatalf("a non-af builtin took the flag: %v", args)
 	}
 }

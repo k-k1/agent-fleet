@@ -79,6 +79,10 @@ func opsConnDefs(s *secrets.Data, tool string, spec builtinSpec, others map[stri
 			continue
 		}
 		launchID := tool + ":" + c.meta.ID
+		args, ok := BuiltinRunArgs(launchID)
+		if !ok {
+			continue
+		}
 		id, name, label := tool, tool, spec.label
 		if len(conns) > 1 {
 			id = launchID
@@ -97,7 +101,7 @@ func opsConnDefs(s *secrets.Data, tool string, spec builtinSpec, others map[stri
 			Origin:    OriginBuiltin,
 			Transport: TransportStdio,
 			Command:   paths.ConfigExePath(),
-			Args:      []string{"mcp-run", launchID},
+			Args:      args,
 			Enabled:   true,
 			Targets:   builtinTargets(spec),
 		})
