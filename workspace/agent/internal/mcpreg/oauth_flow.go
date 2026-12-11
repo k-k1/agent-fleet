@@ -625,7 +625,11 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 	// What discovery was given (where the server is, how it authenticates, which client) decides which
 	// authorization server was found: if any of it changed meanwhile, that answer is about another
 	// server and no authorization URL is made from it. Scopes alone may change; the latest is used.
-	if now.Transport != TransportHTTP || now.Auth != AuthOAuth || now.URL != d.URL || !reflect.DeepEqual(now.OAuthClient, d.OAuthClient) {
+	// A catalog reference that came or went is stale too: discovery ran under the network rules of
+	// the definition it was given, and an issuer it now pins is checked against metadata read
+	// without them otherwise.
+	if now.Transport != TransportHTTP || now.Auth != AuthOAuth || now.URL != d.URL || !reflect.DeepEqual(now.OAuthClient, d.OAuthClient) ||
+		!reflect.DeepEqual(now.CatalogRef, d.CatalogRef) {
 		return StartResult{}, oerr(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while the sign-in was being prepared; try again")
 	}
 	d = now
@@ -674,9 +678,9 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 	members := []secrets.MCPOAuthGrantMember{{ServerID: d.ID, Resource: rep.Resource, Scopes: d.Scopes}}
 	group := ""
 	scope, resources := plan(members, false)
-	if _, ok := tenantClient(d, srv); ok && !(req.Alone && req.GrantGroup != "") && grantGroup(d) != "" && groupIssuer(d.OAuthClient.Issuer) == groupIssuer(srv.Issuer) &&
+	if _, ok := tenantClient(d, srv); ok && !(req.Alone && req.GrantGroup != "") && grantGroup(d) != "" && d.CatalogRef == nil && groupIssuer(d.OAuthClient.Issuer) == groupIssuer(srv.Issuer) &&
 		!sharingRefused(grantGroup(d)) && (req.Registration == "" || req.Registration == OAuthRegPreregistered) {
-		if peers, ok := groupPeers(reg, d, srv.Issuer); ok {
+		if peers, ok := groupPeers(reg, d); ok {
 			all := members
 			for _, o := range peers {
 				res, _ := canonicalResource(o.URL)
@@ -882,7 +886,7 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	}
 	members := []secrets.MCPOAuthGrantMember{p.members[0]}
 	for _, m := range p.members[1:] {
-		if memberStillValid(regNow, m, p.group, p.issuer) {
+		if memberStillValid(regNow, m, p.group) {
 			members = append(members, m)
 		}
 	}
@@ -975,7 +979,7 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	}
 	var ids []string
 	for _, m := range members {
-		if m.ServerID != p.serverID && !memberStillValid(reg, m, p.group, p.issuer) {
+		if m.ServerID != p.serverID && !memberStillValid(reg, m, p.group) {
 			continue
 		}
 		g.Members = append(g.Members, m)

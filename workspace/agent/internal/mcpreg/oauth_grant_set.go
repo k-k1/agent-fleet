@@ -137,6 +137,11 @@ func grantApplies(g *secrets.MCPOAuthGrant, d ServerDef) bool {
 	if r := d.CatalogRef; r != nil && (r.Lost || r.NoOAuth || !issuerEquivalent(r.Issuer, g.Issuer)) {
 		return false
 	}
+	// Nor is a group's grant: a peer may sign in and renew it at its own issuer, over its own
+	// network, with no gate of this definition held, so a pinned definition uses its own grants.
+	if d.CatalogRef != nil && g.Group != "" {
+		return false
+	}
 	if g.Group != "" {
 		refusedMu.Lock()
 		left := refused[grantKey(g)][d.ID]
@@ -158,6 +163,12 @@ func grantApplies(g *secrets.MCPOAuthGrant, d ServerDef) bool {
 		return true
 	}
 	c := d.OAuthClient
+	// For a catalog definition the client must be at the pinned issuer exactly, as tenantClient
+	// requires for a new sign-in: a grant made before the pin, with a client at /realm/, is not
+	// renewed for one pinned to /realm.
+	if d.CatalogRef != nil && (c == nil || !issuerEquivalent(c.Issuer, g.Issuer)) {
+		return false
+	}
 	return d.Origin == OriginTenant && c != nil && sameIssuer(c.Issuer, g.Issuer) && c.ClientID == g.ClientID &&
 		c.Confidential == (g.TokenAuth == tokenAuthCP)
 }
@@ -266,17 +277,17 @@ func sharedURL(raw string) bool {
 	return err == nil && u.Host != "" && (u.Scheme == "https" || (u.Scheme == "http" && isLoopbackHost(u.Hostname())))
 }
 
-// groupPeers are the other definitions a sign-in of d at issuer with its tenant client also asks
-// for: enabled https OAuth definitions of d's group, in registry order, whose catalog reference, if
-// any, records that issuer (a peer pinned elsewhere is neither asked for nor given the token). ok
-// is false when the group is too large for one sign-in, which then covers d alone.
-func groupPeers(reg Registry, d ServerDef, issuer string) (peers []ServerDef, ok bool) {
+// groupPeers are the other definitions a sign-in of d with its tenant client also asks for:
+// enabled https OAuth definitions of d's group without a catalog reference (a pinned one signs in
+// alone, grantApplies), in registry order. ok is false when the group is too large for one sign-in,
+// which then covers d alone.
+func groupPeers(reg Registry, d ServerDef) (peers []ServerDef, ok bool) {
 	group := grantGroup(d)
 	if group == "" {
 		return nil, true
 	}
 	for _, o := range reg.Servers {
-		if o.ID != d.ID && o.Enabled && o.Transport == TransportHTTP && grantGroup(o) == group && pinAllows(o, issuer) {
+		if o.ID != d.ID && o.Enabled && o.Transport == TransportHTTP && grantGroup(o) == group && o.CatalogRef == nil {
 			if _, canon := canonicalResource(o.URL); canon {
 				peers = append(peers, o)
 			}
@@ -288,12 +299,12 @@ func groupPeers(reg Registry, d ServerDef, issuer string) (peers []ServerDef, ok
 	return peers, true
 }
 
-// memberStillValid reports whether m is still what a sign-in for group at issuer asked for: its
-// definition is in the group, at m's URL, and its catalog reference, if any, records that issuer.
-func memberStillValid(reg Registry, m secrets.MCPOAuthGrantMember, group, issuer string) bool {
+// memberStillValid reports whether m is still what a sign-in for group asked for: its definition
+// is in the group, at m's URL, and has no catalog reference.
+func memberStillValid(reg Registry, m secrets.MCPOAuthGrantMember, group string) bool {
 	d := defIn(reg, m.ServerID)
 	u, err := url.Parse(d.URL)
-	return err == nil && grantGroup(d) == group && relayBound(m.Resource, u) && pinAllows(d, issuer)
+	return err == nil && grantGroup(d) == group && relayBound(m.Resource, u) && d.CatalogRef == nil
 }
 
 // lookupDef is the definition with that id in reg, and whether there is one (defIn returns a bare
@@ -427,7 +438,10 @@ func shareStartable(reg Registry, d ServerDef) bool {
 	if group == "" || sharingRefused(group) {
 		return false
 	}
-	peers, ok := groupPeers(reg, d, d.OAuthClient.Issuer)
+	if d.CatalogRef != nil {
+		return false
+	}
+	peers, ok := groupPeers(reg, d)
 	if !ok || len(peers) == 0 {
 		return false
 	}

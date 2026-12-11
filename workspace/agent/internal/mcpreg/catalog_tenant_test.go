@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -193,6 +194,11 @@ func TestTenantPollKeepsAPinItsAnswerLacks(t *testing.T) {
 	pollTenant(t, moved)
 	if d, err := Get("t-cat"); err != nil || d.CatalogRef != nil {
 		t.Fatalf("re-pointed: %+v %v", d.CatalogRef, err)
+	}
+	// The re-pointing ended the pin: back at the first URL, still plain.
+	pollTenant(t, plain)
+	if d, err := Get("t-cat"); err != nil || d.CatalogRef != nil {
+		t.Fatalf("back at the first URL: %+v %v", d.CatalogRef, err)
 	}
 
 	// A legacy definition with no reference before stays plain.
@@ -487,8 +493,9 @@ func TestRelayFencesTheBearerAgainstAPoll(t *testing.T) {
 	}
 }
 
-// For a catalog definition the client must be the one its reference's issuer names exactly, and a
-// peer pinned to another issuer is neither asked for nor still a member.
+// For a catalog definition the client must be the one its reference's issuer names exactly, for a
+// new sign-in and for a grant carried from before the pin; a pinned definition is never a group's
+// peer or member, and a group's grant does not serve it.
 func TestCatalogPinRulesForTenantClientsAndPeers(t *testing.T) {
 	c := &secrets.MCPTenantClient{Issuer: "https://as.example/realm/", ClientID: "c"}
 	d := tenantCatalogDef("https://mcp.example", "https://as.example/realm", false)
@@ -502,27 +509,189 @@ func TestCatalogPinRulesForTenantClientsAndPeers(t *testing.T) {
 	if _, ok := tenantClient(plain, srv); !ok {
 		t.Error("a plain definition lost its client")
 	}
+	carried := &secrets.MCPOAuthGrant{ServerID: d.ID, Issuer: "https://as.example/realm", Registration: OAuthRegTenant,
+		ClientID: "c", TokenAuth: tokenAuthCP, Resource: d.URL, Members: []secrets.MCPOAuthGrantMember{{ServerID: d.ID, Resource: d.URL}}}
+	c.Confidential = true
+	if grantApplies(carried, d) {
+		t.Error("a carried tenant grant whose client is at /realm/ serves a definition pinned to /realm")
+	}
+	if !grantApplies(carried, plain) {
+		t.Error("a plain definition lost its carried grant")
+	}
 
+	client := &secrets.MCPTenantClient{Issuer: "https://as.example", ClientID: "c"}
 	reg := Registry{Servers: []ServerDef{
-		{ID: "a", Origin: OriginTenant, Transport: TransportHTTP, URL: "https://a.example/mcp", Auth: AuthOAuth, Enabled: true,
-			OAuthClient: &secrets.MCPTenantClient{Issuer: "https://as.example", ClientID: "c"}},
-		{ID: "b", Origin: OriginTenant, Transport: TransportHTTP, URL: "https://b.example/mcp", Auth: AuthOAuth, Enabled: true,
-			OAuthClient: &secrets.MCPTenantClient{Issuer: "https://as.example", ClientID: "c"},
-			CatalogRef:  &secrets.MCPCatalogRef{Registry: "r", Name: "n", Version: "1", URL: "https://b.example/mcp", Issuer: "https://as.other.example"}},
-		{ID: "c", Origin: OriginTenant, Transport: TransportHTTP, URL: "https://c.example/mcp", Auth: AuthOAuth, Enabled: true,
-			OAuthClient: &secrets.MCPTenantClient{Issuer: "https://as.example", ClientID: "c"},
-			CatalogRef:  &secrets.MCPCatalogRef{Registry: "r", Name: "n", Version: "1", URL: "https://c.example/mcp", Issuer: "https://as.example/"}},
+		{ID: "a", Origin: OriginTenant, Transport: TransportHTTP, URL: "https://a.example/mcp", Auth: AuthOAuth, Enabled: true, OAuthClient: client},
+		{ID: "b", Origin: OriginTenant, Transport: TransportHTTP, URL: "https://b.example/mcp", Auth: AuthOAuth, Enabled: true, OAuthClient: client,
+			CatalogRef: &secrets.MCPCatalogRef{Registry: "r", Name: "n", Version: "1", URL: "https://b.example/mcp", Issuer: "https://as.example"}},
+		{ID: "c", Origin: OriginTenant, Transport: TransportHTTP, URL: "https://c.example/mcp", Auth: AuthOAuth, Enabled: true, OAuthClient: client},
 	}}
-	peers, ok := groupPeers(reg, reg.Servers[0], "https://as.example")
+	peers, ok := groupPeers(reg, reg.Servers[0])
 	if !ok || len(peers) != 1 || peers[0].ID != "c" {
 		t.Errorf("peers %+v", peers)
 	}
 	group := grantGroup(reg.Servers[0])
-	if memberStillValid(reg, secrets.MCPOAuthGrantMember{ServerID: "b", Resource: "https://b.example/mcp"}, group, "https://as.example") {
-		t.Error("a member pinned elsewhere is still valid")
+	if memberStillValid(reg, secrets.MCPOAuthGrantMember{ServerID: "b", Resource: "https://b.example/mcp"}, group) {
+		t.Error("a pinned member is still valid")
 	}
-	if !memberStillValid(reg, secrets.MCPOAuthGrantMember{ServerID: "c", Resource: "https://c.example/mcp"}, group, "https://as.example") {
-		t.Error("a member pinned to the issuer is not valid")
+	if !memberStillValid(reg, secrets.MCPOAuthGrantMember{ServerID: "c", Resource: "https://c.example/mcp"}, group) {
+		t.Error("a plain member is not valid")
+	}
+	shared := &secrets.MCPOAuthGrant{ServerID: "a", Issuer: "https://as.example", Group: group, Registration: OAuthRegTenant, ClientID: "c"}
+	if grantApplies(shared, reg.Servers[1]) || !grantApplies(shared, reg.Servers[2]) {
+		t.Error("a group's grant serves a pinned definition, or not a plain one")
+	}
+	if shareStartable(reg, reg.Servers[1]) {
+		t.Error("a pinned definition starts a shared sign-in")
+	}
+}
+
+// A peer the tenant pins while a shared sign-in is open is not in the token request, and the grant
+// does not serve it.
+func TestPeerPinnedDuringASharedSignInIsLeftOut(t *testing.T) {
+	withTempHome(t)
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	a := grantSetDef("t-a", f.url("/mcp"), c, "s:a")
+	b := grantSetDef("t-b", f.url("/b/mcp"), c, "s:b")
+	distributeSet(t, a, b)
+	req := startReq(nil)
+	_, q := mustStart(t, "t-a", req)
+	if got := sorted(q["resource"]); len(got) != 2 {
+		t.Fatalf("authorization resources = %v", got)
+	}
+	pinned := b
+	pinned.CatalogRef = &secrets.MCPCatalogRef{Registry: "r", Name: "n", Version: "1", URL: b.URL, Issuer: f.url("")}
+	distributeSet(t, a, pinned)
+	if _, err := CompleteOAuth(context.Background(), "t-a", CompleteRequest{State: req.State, Code: "c", Iss: f.url("")}); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.tokenCount(); n != 1 {
+		t.Fatalf("%d token requests", n)
+	}
+	if got := f.tokens[0]["resource"]; !reflect.DeepEqual(got, []string{a.URL}) {
+		t.Errorf("token resources = %v", got)
+	}
+	if st := statusOf(t, "t-b"); st.State == OAuthStateConnected {
+		t.Errorf("the pinned peer is served by the group's grant: %+v", st)
+	}
+	if st := statusOf(t, "t-a"); st.State != OAuthStateConnected {
+		t.Errorf("t-a: %+v", st)
+	}
+}
+
+// A pinned definition signs in alone: its sign-in asks for no peer of its group.
+func TestPinnedDefinitionSignsInAlone(t *testing.T) {
+	withTempHome(t)
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	a := grantSetDef("t-a", f.url("/mcp"), c, "s:a")
+	a.CatalogRef = &secrets.MCPCatalogRef{Registry: "r", Name: "n", Version: "1", URL: a.URL, Issuer: f.url("")}
+	distributeSet(t, a, grantSetDef("t-b", f.url("/b/mcp"), c, "s:b"))
+	_, q := signInVia(t, f, "t-a")
+	if got := q["resource"]; !reflect.DeepEqual(got, []string{a.URL}) {
+		t.Errorf("authorization resources = %v", got)
+	}
+	if got := f.tokens[0]["resource"]; !reflect.DeepEqual(got, []string{a.URL}) {
+		t.Errorf("token resources = %v", got)
+	}
+	if st := statusOf(t, "t-a"); st.State != OAuthStateConnected {
+		t.Errorf("t-a: %+v", st)
+	}
+}
+
+// A pin is kept while its definition is absent from the answer or refused, and across a restart:
+// the definition coming back at the same URL without a reference is pinned as before.
+func TestTenantPinOutlivesAnAbsentOrRefusedPoll(t *testing.T) {
+	for _, middle := range []string{"absent", "refused"} {
+		withTempHome(t)
+		resetOAuthState(t)
+		f := newASFake(t, nil)
+		pollTenant(t, tenantCatalogDef(f.url(""), "https://as.b.example", false))
+		switch middle {
+		case "absent":
+			pollTenant(t, tenantDef("wiki"))
+		case "refused":
+			bad := tenantCatalogDef(f.url(""), "https://as.b.example", false)
+			bad.CatalogRef.Version = ""
+			if res := pollTenant(t, bad); res.Dropped != 1 {
+				t.Fatalf("refused: %+v", res)
+			}
+		}
+		resetOAuthState(t) // a restart: only the files remain
+		plain := tenantCatalogDef(f.url(""), "", false)
+		plain.CatalogRef = nil
+		pollTenant(t, plain)
+		d, err := Get("t-cat")
+		if err != nil || d.CatalogRef == nil || d.CatalogRef.Issuer != "https://as.b.example" {
+			t.Fatalf("%s: restored as %+v (%v)", middle, d.CatalogRef, err)
+		}
+		plantGrant(t, "t-cat", f.url(""), d.URL)
+		if g := currentGrant("t-cat"); g != nil {
+			t.Errorf("%s: a grant at the old issuer serves the restored definition", middle)
+		}
+	}
+}
+
+// A sign-in whose discovery ran before a poll pinned the definition, at the very issuer it found,
+// is stale: nothing is registered on that attempt.
+func TestStartOAuthRefusesAPinMadeDuringDiscovery(t *testing.T) {
+	withTempHome(t)
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	plain := tenantCatalogDef(f.url(""), "", false)
+	plain.CatalogRef = nil
+	pollTenant(t, plain)
+	serveTenant(t, map[string]any{"servers": []ServerDef{tenantCatalogDef(f.url(""), f.url(""), false)}})
+	old := startDiscovered
+	startDiscovered = func() {
+		if _, err := fetchTenant(); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { startDiscovered = old })
+	_, err := StartOAuth(context.Background(), "t-cat", startReq(nil))
+	wantCode(t, err, OAuthErrStateMismatch)
+	if n := len(f.regs); n != 0 {
+		t.Errorf("%d registrations", n)
+	}
+}
+
+// The grants an issuer move ends are those it found: the original grant at A ends across A→B→A,
+// and one made at A after the poll stays.
+func TestIssuerCleanupEndsTheOriginalGrantAcrossARepin(t *testing.T) {
+	withTempHome(t)
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	pollTenant(t, tenantCatalogDef(f.url(""), f.url(""), false))
+	plantGrant(t, "t-cat", f.url(""), f.url("/mcp"))
+	res := pollTenant(t, tenantCatalogDef(f.url(""), "https://as.b.example", false))
+	if len(res.EndedOAuth) != 1 || len(res.EndedOAuth[0].Obsolete) != 1 {
+		t.Fatalf("ended %+v", res.EndedOAuth)
+	}
+	queued := res.EndedOAuth[0]
+	again := pollTenant(t, tenantCatalogDef(f.url(""), f.url(""), false))
+	for _, e := range again.EndedOAuth {
+		if len(e.Obsolete) != 0 {
+			t.Errorf("the move back ends %v", e.Obsolete)
+		}
+	}
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.MCPOAuth = append(s.MCPOAuth, secrets.MCPOAuthGrant{ServerID: "t-cat", Issuer: f.url(""), Registration: OAuthRegDCR,
+			ClientID: "c", TokenAuth: "none", TokenEndpoint: f.url("/token"), Resource: f.url("/mcp"),
+			AccessToken: "at-new", RefreshToken: "rt-new", ConnectedAt: 2})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := EndTenantSignIn(context.Background(), queued); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := secrets.Load()
+	if len(s.MCPOAuth) != 1 || s.MCPOAuth[0].AccessToken != "at-new" {
+		t.Errorf("grants after the cleanup: %+v", s.MCPOAuth)
 	}
 }
 
@@ -560,5 +729,52 @@ func TestTenantPollDuringTheExchangeStoresNoGrant(t *testing.T) {
 	}
 	if s, _ := secrets.Load(); len(s.MCPOAuth) != 0 {
 		t.Errorf("stored %+v", s.MCPOAuth)
+	}
+}
+
+// The gate is held until the upstream's headers are back: a poll that pins the definition while
+// the call is at the server waits for its answer, so it cannot land between the check and the
+// bearer reaching the wire.
+func TestRelayHoldsTheGateUntilTheAnswer(t *testing.T) {
+	var polled atomic.Bool
+	var set func(defs ...ServerDef)
+	var next ServerDef
+	done := make(chan struct{})
+	up := newUpstream(t, func(w http.ResponseWriter, r *http.Request, n int) {
+		go func() {
+			defer close(done)
+			set(next)
+			_, _ = fetchTenant()
+			polled.Store(true)
+		}()
+		time.Sleep(150 * time.Millisecond)
+		if polled.Load() {
+			t.Error("the poll was applied while the call was at the server")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
+	})
+	e := newRelayEnv(t, up)
+	set = tenantAnswer(t)
+	def := tenantCatalogDef(up.srv.URL, e.as.url(""), false)
+	next = tenantCatalogDef(up.srv.URL, "https://as.other.example", false)
+	set(def)
+	if _, err := fetchTenant(); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.MCPOAuth = append(s.MCPOAuth, secrets.MCPOAuthGrant{ServerID: "t-cat", Issuer: e.as.url(""), Registration: OAuthRegDCR,
+			ClientID: "c", TokenAuth: "none", TokenEndpoint: e.as.url("/token"), Resource: def.URL,
+			AccessToken: "tok-tenant", RefreshToken: "rt-tenant", ExpiresAt: now + 3600, ConnectedAt: now})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp := e.do(http.MethodPost, relayPathPrefix+"t-cat", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`), nil)
+	_ = readAll(t, resp)
+	<-done
+	if resp.StatusCode != http.StatusOK || !polled.Load() {
+		t.Errorf("relay answered %d, poll applied %v", resp.StatusCode, polled.Load())
 	}
 }

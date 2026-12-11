@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -395,20 +394,15 @@ func defsChanged(prev, next []ServerDef) []string {
 	return out
 }
 
-// keepCatalogPins keeps the reference of a definition the cache holds with one when the new
-// answer carries the definition at the same URL without it: the Control Plane clears a reference
-// only with a URL change, so its absence is an incomplete or older answer, and taking it as plain
-// would let grants at any issuer serve the server again. The definition is then checked with the
-// kept reference and dropped when it no longer fits (its sign-in changed); dropped counts those.
-// A definition that never had one stays plain.
-func keepCatalogPins(prev, next []ServerDef) (kept []ServerDef, dropped int) {
-	was := make(map[string]ServerDef, len(prev))
-	for _, d := range prev {
-		was[d.ID] = d
-	}
+// keepCatalogPins keeps the reference pins holds for a definition the new answer carries at the
+// same URL without one: the Control Plane clears a reference only with a URL change, so its absence
+// is an incomplete or older answer, and taking it as plain would let grants at any issuer serve
+// the server again. The definition is then checked with the kept reference and dropped when it no
+// longer fits (its sign-in changed); dropped counts those. A definition never pinned stays plain.
+func keepCatalogPins(pins map[string]secrets.MCPCatalogRef, next []ServerDef) (kept []ServerDef, dropped int) {
 	for _, n := range next {
-		if p, ok := was[n.ID]; ok && n.CatalogRef == nil && p.CatalogRef != nil && sameURL(p.URL, n.URL) {
-			ref := *p.CatalogRef
+		if p, ok := pins[n.ID]; ok && n.CatalogRef == nil && sameURL(p.URL, n.URL) {
+			ref := p
 			n.CatalogRef = &ref
 			if !tenantCatalogRefValid(n) {
 				dropped++
@@ -418,6 +412,40 @@ func keepCatalogPins(prev, next []ServerDef) (kept []ServerDef, dropped int) {
 		kept = append(kept, n)
 	}
 	return kept, dropped
+}
+
+// cachedPins are the pins c holds, with the references of its definitions (a cache written
+// before it kept pins has only those).
+func cachedPins(c tenantCache) map[string]secrets.MCPCatalogRef {
+	out := make(map[string]secrets.MCPCatalogRef, len(c.Pins)+len(c.Servers))
+	for id, r := range c.Pins {
+		out[id] = r
+	}
+	for _, d := range c.Servers {
+		if d.CatalogRef != nil {
+			out[d.ID] = *d.CatalogRef
+		}
+	}
+	return out
+}
+
+// nextPins are the pins once servers is the set in force: a definition with a reference sets its
+// pin, one at another URL than its pin clears it, and an absent one keeps it.
+func nextPins(pins map[string]secrets.MCPCatalogRef, servers []ServerDef) map[string]secrets.MCPCatalogRef {
+	for _, d := range servers {
+		switch p, ok := pins[d.ID]; {
+		case d.CatalogRef != nil:
+			r := *d.CatalogRef
+			r.Lost = false
+			pins[d.ID] = r
+		case ok && !sameURL(p.URL, d.URL):
+			delete(pins, d.ID)
+		}
+	}
+	if len(pins) == 0 {
+		return nil
+	}
+	return pins
 }
 
 // selectedEndpointsUsable reports whether the authorization server rep selected has the
@@ -638,17 +666,21 @@ var errGrantMoved = errors.New("mcp oauth: the sign-in or the definition changed
 // sendFenced sends req, which carries the bearer of serverID's sign-in gen issued for resource,
 // only while that sign-in is still the one serving the definition as it is now (a confirmation or
 // a tenant poll may have pinned it to another issuer since the token was chosen). The check and
-// the send are one step under the definition's gate, held until the request's headers, the bearer
-// with them, are written: no such change lands between. The client is the catalog one when the
-// definition read under the gate has a catalog reference. errGrantMoved when the check fails;
-// nothing is sent then.
+// the send are one step under the definition's gate, held until the response's headers or the
+// error are back: the transport hands the headers to a buffer that is flushed later, and it may
+// retry on another connection, so no earlier point is known to have put the bearer on the wire.
+// A body or a stream is read without the gate. The client is the catalog one when the definition
+// read under the gate has a catalog reference. errGrantMoved when the check fails; nothing is
+// sent then.
+//
+// A change of the definition therefore waits for the calls already sent to it to answer, and calls
+// made while it waits queue behind it (RWMutex): a definition changes rarely, and the wait is the
+// one the calls take anyway.
 func sendFenced(req *http.Request, serverID, gen, resource string, plain, catalog *http.Client) (*http.Response, error) {
 	beforeFencedSend(serverID)
 	gate := catalogGate(serverID)
 	gate.RLock()
-	var once sync.Once
-	release := func() { once.Do(gate.RUnlock) }
-	defer release()
+	defer gate.RUnlock()
 	data, _, d, err := grantLoad(serverID)
 	if err != nil {
 		return nil, errGrantMoved
@@ -664,8 +696,7 @@ func sendFenced(req *http.Request, serverID, gen, resource string, plain, catalo
 	if d.CatalogRef != nil {
 		client = catalog
 	}
-	trace := &httptrace.ClientTrace{WroteHeaders: release}
-	return client.Do(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+	return client.Do(req)
 }
 
 // catalogOpen reports whether d is a catalog definition the add found no OAuth for, reached

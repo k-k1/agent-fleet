@@ -63,6 +63,11 @@ type tenantCache struct {
 	// WatchSources is the tenant switch for member-added watch sources (ADR 0133 §8). Absent
 	// means off: a deployment whose CP predates the switch, or has no bridge, never enables it.
 	WatchSources bool `json:"watchSources,omitempty"`
+	// Pins are the catalog references the tenant gave its definitions, by id, kept while a
+	// definition is absent from the answer or refused: one that comes back at the same URL without
+	// its reference is pinned as before (keepCatalogPins), across restarts too. Only a reference the
+	// answer gives, or a definition at another URL, replaces one.
+	Pins map[string]secrets.MCPCatalogRef `json:"pins,omitempty"`
 }
 
 func loadTenantCache() tenantCache {

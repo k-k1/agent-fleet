@@ -137,8 +137,9 @@ func fetchTenant() (TenantFetchResult, error) {
 		// reports what is in force, with nothing for the caller to do again.
 		return tenantAppliedRes, nil
 	}
-	prev := loadTenantCache().Servers
-	kept, lostPins := keepCatalogPins(prev, kept)
+	cache := loadTenantCache()
+	prev := cache.Servers
+	kept, lostPins := keepCatalogPins(cachedPins(cache), kept)
 	res.Servers, res.Dropped = len(kept), res.Dropped+lostPins
 	res.EndedOAuth = endedOAuth(prev, kept)
 	// A catalog definition the answer changes or removes is written under its gate, as a member's
@@ -159,6 +160,9 @@ func fetchTenant() (TenantFetchResult, error) {
 	for _, gw := range gates {
 		gw.changed = true
 	}
+	// Chosen under the gates, after the write: no grant is stored or renewed for these
+	// definitions between the move and this read.
+	markObsolete(res.EndedOAuth, kept)
 	res.Changed = changed
 	tenantApplied = seq
 	tenantAppliedRes = TenantFetchResult{Servers: res.Servers, Dropped: res.Dropped, Unreadable: res.Unreadable, FetchedAt: res.FetchedAt}
@@ -213,11 +217,13 @@ type EndedOAuth struct {
 	// catalog's network rules.
 	Catalog bool
 	// IssuerMoved: the definition stays, and its catalog reference now names another issuer.
-	// Only its own grants its reference does not allow end, judged by the reference it has when
-	// they are removed, so a later poll's issuer is never taken for an old one; a group's grant is
-	// not used for it any more (grantApplies) and keeps serving the group. No sign-in ends: those
-	// prepared before the poll ended with its generation (fetchTenant).
+	// The grants that end are Obsolete, chosen when the poll applied the move: its own grants the
+	// new reference does not allow. Exactly those go, so a later poll that pins the old issuer
+	// again does not bring them back, and a grant stored after the poll is not taken for one. A
+	// group's grant is not used for it any more (grantApplies) and keeps serving the group. No
+	// sign-in ends: those prepared before the poll ended with its generation (fetchTenant).
 	IssuerMoved bool
+	Obsolete    []string // grantKey of each
 }
 
 // endedOAuth lists the OAuth definitions of prev whose sign-in next no longer covers: gone,
@@ -265,22 +271,13 @@ func EndTenantSignIn(ctx context.Context, e EndedOAuth) error {
 		return member && g.Group == ""
 	}
 	if e.IssuerMoved {
-		// The reference is read under the server's sign-in lock, which a grant is stored under:
-		// a grant its reference allows cannot be stored between this read and the removal.
-		var pin ServerDef
-		guard := func() error {
-			d, err := Get(e.ID)
-			if err != nil || d.CatalogRef == nil {
-				pin = ServerDef{}
-				return nil
-			}
-			pin = d
+		if len(e.Obsolete) == 0 {
 			return nil
 		}
 		off := func(g *secrets.MCPOAuthGrant) bool {
-			return pin.CatalogRef != nil && own(g) && !pinAllows(pin, g.Issuer)
+			return own(g) && containsString(e.Obsolete, grantKey(g))
 		}
-		_, err := disconnectWhere(ctx, e.ID, "", off, disconnectOpt{guard: guard, keepSignIns: true})
+		_, err := disconnectWhere(ctx, e.ID, "", off, disconnectOpt{keepSignIns: true})
 		return err
 	}
 	if _, err := disconnectWhere(ctx, e.ID, "", own); err != nil {
@@ -337,7 +334,8 @@ func writeTenantCache(servers []ServerDef, fetchedAt int64) error {
 }
 
 func writeTenantCacheWith(servers []ServerDef, fetchedAt int64, watchSources bool) error {
-	b, err := json.Marshal(tenantCache{FetchedAt: fetchedAt, Servers: servers, WatchSources: watchSources})
+	b, err := json.Marshal(tenantCache{FetchedAt: fetchedAt, Servers: servers, WatchSources: watchSources,
+		Pins: nextPins(cachedPins(loadTenantCache()), servers)})
 	if err != nil {
 		return err
 	}
@@ -393,3 +391,31 @@ func normalizeDefs(in []ServerDef) []ServerDef {
 // cache that cannot be read are all "off". An unreachable CP keeps the last answer, as the
 // server set does; the switch going off reaches the engine with the next poll (TenantPollInterval).
 func WatchSourcesAllowed() bool { return loadTenantCache().WatchSources }
+
+// markObsolete fills in, for each issuer move of ended, the definition's own grants its reference
+// in next does not allow. A store that cannot be read marks none: the grants then stay unused
+// (grantApplies) until a later move or a disconnect ends them.
+func markObsolete(ended []EndedOAuth, next []ServerDef) {
+	data, err := secrets.Load()
+	if err != nil {
+		return
+	}
+	for i := range ended {
+		e := &ended[i]
+		if !e.IssuerMoved {
+			continue
+		}
+		var d ServerDef
+		for _, n := range next {
+			if n.ID == e.ID {
+				d = n
+			}
+		}
+		for j := range data.MCPOAuth {
+			g := &data.MCPOAuth[j]
+			if _, member := grantMember(g, e.ID); member && g.Group == "" && !pinAllows(d, g.Issuer) {
+				e.Obsolete = append(e.Obsolete, grantKey(g))
+			}
+		}
+	}
+}
