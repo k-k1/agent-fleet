@@ -326,20 +326,8 @@ func (a api) distribute(w http.ResponseWriter, r *http.Request) {
 		return body, true
 	}
 	a.cp.ProbeInWorkspace(w, r, ident, mv, judge, func(ctx context.Context, ans AgentAnswer) {
-		if ans.Status < 200 || ans.Status > 299 {
-			// The Agent's refusal is the administrator's answer as it came (its code and test).
-			if !ans.Complete || !json.Valid(ans.Body) {
-				writeAPIErr(w, &APIError{http.StatusBadGateway, "agent_unreachable", "the workspace's answer could not be read"})
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(ans.Status)
-			_, _ = w.Write(ans.Body)
-			return
-		}
-		var p agentProbeAnswer
-		if !ans.Complete || json.Unmarshal(ans.Body, &p) != nil || (p.Issuer == "") != p.NoOAuth {
-			writeAPIErr(w, &APIError{http.StatusBadGateway, "agent_unreachable", "the workspace's answer could not be read"})
+		p, ok := probeAnswerOf(w, ans)
+		if !ok {
 			return
 		}
 		// The test can take a minute and a half: an administrator demoted meanwhile writes nothing.
@@ -586,4 +574,26 @@ func issuerCheckOf(v *mcpcatalog.Verdict, p agentProbeAnswer) issuerCheckWire {
 		}
 	}
 	return c
+}
+
+// probeAnswerOf reads the Agent's answer to a catalog probe. Its refusal is the administrator's
+// answer as it came (its code and test); an answer that cannot be read, or that settles neither an
+// issuer nor no OAuth, is 502. ok is false when w has been answered.
+func probeAnswerOf(w http.ResponseWriter, ans AgentAnswer) (agentProbeAnswer, bool) {
+	if ans.Status < 200 || ans.Status > 299 {
+		if !ans.Complete || !json.Valid(ans.Body) {
+			writeAPIErr(w, &APIError{http.StatusBadGateway, "agent_unreachable", "the workspace's answer could not be read"})
+			return agentProbeAnswer{}, false
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(ans.Status)
+		_, _ = w.Write(ans.Body)
+		return agentProbeAnswer{}, false
+	}
+	var p agentProbeAnswer
+	if !ans.Complete || json.Unmarshal(ans.Body, &p) != nil || (p.Issuer == "") != p.NoOAuth {
+		writeAPIErr(w, &APIError{http.StatusBadGateway, "agent_unreachable", "the workspace's answer could not be read"})
+		return agentProbeAnswer{}, false
+	}
+	return p, true
 }

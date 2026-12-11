@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -216,18 +215,11 @@ func (c *fakeCatalog) Search(_ context.Context, q string) (mcpcatalog.SearchView
 
 func newFakeCP(t *testing.T) *fakeCP {
 	t.Helper()
-	st, err := store.OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
 	ctx := context.Background()
-	if err := st.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	tn, err := st.CreateTenant(ctx, "acme", "Acme")
-	if err != nil {
-		t.Fatal(err)
+	st := openMigratedCopy(t, ctx)
+	tn, found, err := st.GetTenantBySlug(ctx, "acme")
+	if err != nil || !found {
+		t.Fatalf("tenant acme: %v %v", found, err)
 	}
 	return &fakeCP{st: st, tenant: tn, member: true, admin: true}
 }
