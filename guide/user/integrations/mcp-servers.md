@@ -206,7 +206,7 @@ Each entry displays a badge indicating who registered it:
 - Tenant distributions reach your workspace within 5 minutes. Select "**Fetch tenant set**" to pull updates immediately.
 - Personal registrations sharing a name with a tenant server are ignored. The list displays "**These personal registrations are unused because a tenant-distributed server has the same name**" followed by the affected names.
 - The **built-in** Agent Fleet server is delivered to every session automatically and provides completion reporting and handoff proposals.
-- PagerDuty, Grafana, CloudWatch, and AWS appear in this list once connected under **Ops & monitoring**.
+- PagerDuty, Grafana, CloudWatch, Zabbix, and AWS appear in this list once connected under **Ops & monitoring**.
 - A built-in server never replaces an entry of the same name that you added to an agent CLI's own settings (for example with `claude mcp add` or in codex's `config.toml`). That agent does not get the built-in one, and its row says "**Not added to …**". Rename or remove your entry to get it from the next session. A server you register on this screen, or one your tenant distributes, does take the name over.
 
 Administrator instructions are in [Distribute an MCP server to everyone](../../admin/mcp-distribute.md).
