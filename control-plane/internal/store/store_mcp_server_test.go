@@ -27,6 +27,7 @@ func TestMCPServerOAuthClientSQLite(t *testing.T) {
 	t.Run("catalog adoption", func(t *testing.T) { checkMCPServerCatalogAdopt(t, st) })
 	t.Run("catalog issuer confirmation", func(t *testing.T) { checkMCPServerCatalogIssuerConfirm(t, st) })
 	t.Run("catalog pin generation", func(t *testing.T) { checkMCPServerCatalogPinGen(t, st) })
+	t.Run("catalog issuer report", func(t *testing.T) { checkMCPServerCatalogIssuerReport(t, st) })
 }
 
 func TestMCPServerOAuthClientPostgres(t *testing.T) {
@@ -49,6 +50,7 @@ func TestMCPServerOAuthClientPostgres(t *testing.T) {
 	t.Run("catalog adoption", func(t *testing.T) { checkMCPServerCatalogAdopt(t, st) })
 	t.Run("catalog issuer confirmation", func(t *testing.T) { checkMCPServerCatalogIssuerConfirm(t, st) })
 	t.Run("catalog pin generation", func(t *testing.T) { checkMCPServerCatalogPinGen(t, st) })
+	t.Run("catalog issuer report", func(t *testing.T) { checkMCPServerCatalogIssuerReport(t, st) })
 }
 
 // checkMCPServerOAuthClient checks the tenant client and OAuth definition options against each
@@ -786,4 +788,100 @@ func checkMCPServerCatalogPinGen(t *testing.T, st *SQL) {
 		t.Fatal(err)
 	}
 	gen(7)
+}
+
+// checkMCPServerCatalogIssuerReport checks a workspace's changed-issuer report against each dialect:
+// an active member's report of another issuer, at the pin's generation, of an enabled definition
+// pinned to an OAuth issuer at its own URL, becomes the pending issuer once, with one audit row
+// whose actor is the member's identity; anything else, and the same report again, writes nothing.
+func checkMCPServerCatalogIssuerReport(t *testing.T, st *SQL) {
+	t.Helper()
+	ctx := context.Background()
+	tn, err := st.CreateTenant(ctx, "catalog-issuer-report", "Catalog issuer report")
+	if err != nil {
+		t.Fatal(err)
+	}
+	member := func(key string) (string, string) {
+		t.Helper()
+		id, err := st.UpsertIdentity(ctx, key+"@example.com", key, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := st.EnsureMembership(ctx, id.ID, tn.ID, "member")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.ID, id.ID
+	}
+	mid, identity := member("report-member")
+	removed, _ := member("report-removed")
+	if err := st.SetMembershipStatus(ctx, removed, "removed"); err != nil {
+		t.Fatal(err)
+	}
+	const pinned, moved = "https://as.example/pinned", "https://as.example/moved"
+	row := MCPServerRow{ID: "rep", TenantID: tn.ID, Name: "rep", Transport: "http", URL: "https://rep.example/mcp", Enabled: true,
+		Auth: "oauth", CreatedAt: "t0", UpdatedAt: "t0", Catalog: MCPServerCatalog{Registry: "https://registry.example",
+			Name: "io.example/rep", Version: "1", URL: "https://rep.example/mcp", Issuer: pinned}}
+	if err := st.CreateMCPServer(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	cur, _, _ := st.GetMCPServer(ctx, tn.ID, "rep")
+	n := 0
+	report := func(mid string, gen int64, issuer string) bool {
+		t.Helper()
+		n++
+		pending, err := st.ReportMCPServerCatalogIssuer(ctx, MCPServerIssuerReport{TenantID: tn.ID, ID: "rep", MembershipID: mid,
+			Gen: gen, Issuer: issuer, UpdatedAt: "t1", Audit: AuditLog{ID: fmt.Sprintf("rep-audit-%d", n), TenantID: tn.ID,
+				ActorKind: "user", Action: "mcp.catalog.issuer_reported", Target: "io.example/rep", At: "t1"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pending
+	}
+	audits := func() []string {
+		t.Helper()
+		rows, err := st.DB().QueryContext(ctx, `SELECT actor_id FROM audit_log WHERE action='mcp.catalog.issuer_reported' AND tenant_id=?`, tn.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var s string
+			_ = rows.Scan(&s)
+			out = append(out, s)
+		}
+		return out
+	}
+	if report(removed, cur.Catalog.PinGen, moved) || report(mid, cur.Catalog.PinGen+1, moved) || report(mid, cur.Catalog.PinGen, pinned) {
+		t.Fatal("a removed member, another generation or the pinned issuer was taken")
+	}
+	if _, err := st.DB().ExecContext(ctx, `UPDATE mcp_server SET enabled=0 WHERE tenant_id=? AND id='rep'`, tn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if report(mid, cur.Catalog.PinGen, moved) {
+		t.Fatal("a disabled definition was taken")
+	}
+	if _, err := st.DB().ExecContext(ctx, `UPDATE mcp_server SET enabled=1 WHERE tenant_id=? AND id='rep'`, tn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !report(mid, cur.Catalog.PinGen, moved) || !report(mid, cur.Catalog.PinGen, moved) {
+		t.Fatal("the report was not taken")
+	}
+	got, _, _ := st.GetMCPServer(ctx, tn.ID, "rep")
+	if got.Catalog.IssuerPending != moved || got.Revision != cur.Revision || got.Catalog.PinGen != cur.Catalog.PinGen || got.Catalog.Issuer != pinned {
+		t.Fatalf("after the report: %+v", got)
+	}
+	if a := audits(); len(a) != 1 || a[0] != identity {
+		t.Fatalf("audits %v, want one by %s", a, identity)
+	}
+	// Once the pin moves (a confirmation counts the generation up), a report made under the old
+	// generation is no longer taken.
+	if _, err := st.DB().ExecContext(ctx, `UPDATE mcp_server SET catalog_pin_gen=catalog_pin_gen+1, catalog_issuer_pending=''
+		WHERE tenant_id=? AND id='rep'`, tn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if report(mid, cur.Catalog.PinGen, "https://as.example/late") {
+		t.Fatal("a report of a past generation was taken")
+	}
 }

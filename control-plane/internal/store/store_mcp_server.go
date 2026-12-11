@@ -99,6 +99,7 @@ type MCPServerStore interface {
 	UpdateMCPServerSaved(ctx context.Context, row MCPServerRow) (MCPServerSaved, error)
 	AdoptMCPServerCatalog(ctx context.Context, a MCPServerAdopt) (revision int64, err error)
 	ConfirmMCPServerCatalogIssuer(ctx context.Context, c MCPServerIssuerConfirm) (revision int64, err error)
+	ReportMCPServerCatalogIssuer(ctx context.Context, r MCPServerIssuerReport) (pending bool, err error)
 	LabelMCPServers(ctx context.Context, tenantID string, targets []MCPGroupLabelTarget) (ok bool, err error)
 	DeleteMCPServer(ctx context.Context, tenantID, id string) error
 }
@@ -556,6 +557,78 @@ type MCPServerIssuerConfirm struct {
 	ActorID      string
 	UpdatedAt    string
 	Audit        AuditLog
+}
+
+// MCPServerIssuerReport is a workspace's report that a sign-in to a pinned tenant definition found
+// another issuer than the pin's: membership MembershipID of TenantID, definition ID at pin
+// generation Gen.
+type MCPServerIssuerReport struct {
+	TenantID, ID, MembershipID string
+	Gen                        int64
+	Issuer                     string
+	UpdatedAt                  string
+	// Audit is written when the report changes the pending issuer, with the reporter's identity
+	// as its actor.
+	Audit AuditLog
+}
+
+// mcpIssuerReportable is the condition on mcp_server (args: gen, issuer) under which a report
+// of issuer counts: an enabled definition pinned to an OAuth issuer at its own URL, still at the
+// generation the reporter's sign-in saw, whose pinned issuer is not issuer.
+const mcpIssuerReportable = `enabled<>0 AND catalog_registry<>'' AND catalog_no_oauth=0 AND auth='oauth'
+	AND catalog_url=url AND catalog_pin_gen=? AND catalog_issuer<>?`
+
+// ReportMCPServerCatalogIssuer records r.Issuer as the pending issuer of the definition, in one
+// transaction, when the reporter is an active member of the tenant and the definition is
+// reportable (mcpIssuerReportable); the audit row goes with a change. A report of the pending
+// issuer again changes nothing. pending answers whether the definition now holds r.Issuer as
+// pending. The revision does not move: pending is not part of what an administrator saves, and
+// a save meanwhile must not fail on it.
+func (s *SQL) ReportMCPServerCatalogIssuer(ctx context.Context, r MCPServerIssuerReport) (bool, error) {
+	tx, err := s.beginMCPServerWrite(ctx, r.TenantID)
+	if errors.Is(err, ErrMCPTenantNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	lock := ""
+	if s.dialect == "postgres" {
+		lock = " FOR SHARE"
+	}
+	var active bool
+	var identityID string
+	err = tx.QueryRowContext(ctx, `SELECT status='active', identity_id FROM membership WHERE id=? AND tenant_id=?`+lock,
+		r.MembershipID, r.TenantID).Scan(&active, &identityID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !active) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE mcp_server SET catalog_issuer_pending=?, updated_at=?
+		WHERE tenant_id=? AND id=? AND catalog_issuer_pending<>? AND `+mcpIssuerReportable,
+		r.Issuer, r.UpdatedAt, r.TenantID, r.ID, r.Issuer, r.Gen, r.Issuer)
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return false, err
+	} else if n == 1 {
+		// The member whose workspace reported, read under the fence.
+		r.Audit.ActorID = identityID
+		if err := insertAuditRow(ctx, tx, r.Audit); err != nil {
+			return false, err
+		}
+	}
+	var pending bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mcp_server WHERE tenant_id=? AND id=? AND catalog_issuer_pending=? AND `+
+		mcpIssuerReportable+`)`, r.TenantID, r.ID, r.Issuer, r.Gen, r.Issuer).Scan(&pending)
+	if err != nil {
+		return false, err
+	}
+	return pending, tx.Commit()
 }
 
 // ConfirmMCPServerCatalogIssuer moves a pinned definition's issuer to c.Issuer and ends the pending

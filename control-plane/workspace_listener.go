@@ -36,10 +36,11 @@ var workspaceRoutes = map[string]bool{
 	// Credential policy (AF_ROUTE_POLICY_TOKEN, ADR 0138 D12).
 	"GET /internal/route-policy": true,
 	// Tenant MCP registry and the OAuth relay for its servers (AF_MCP_TOKEN).
-	"GET /internal/mcp-servers":                    true,
-	"POST /internal/mcp-servers/{id}/oauth/token":  true,
-	"POST /internal/mcp-servers/{id}/oauth/revoke": true,
-	"POST /internal/mcp-servers/{id}/catalog-pin":  true,
+	"GET /internal/mcp-servers":                              true,
+	"POST /internal/mcp-servers/{id}/oauth/token":            true,
+	"POST /internal/mcp-servers/{id}/oauth/revoke":           true,
+	"POST /internal/mcp-servers/{id}/catalog-pin":            true,
+	"POST /internal/mcp-servers/{id}/catalog-issuer-changed": true,
 	// AWS profiles (AF_AWS_PROFILES_TOKEN).
 	"GET /internal/aws-profiles": true,
 	// Google Cloud profiles (AF_GCP_PROFILES_TOKEN).
