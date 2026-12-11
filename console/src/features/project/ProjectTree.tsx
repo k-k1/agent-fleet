@@ -1,3 +1,4 @@
+import { parseSearchQuery } from "../../lib/searchQuery.ts";
 // ProjectTree — the rail's main block: the repositories section (same header band
 // as assistant / files), whose body lays repos out directly (no group
 // bands). Each base clone is a top-level collapsible node and its worktrees nest
@@ -31,7 +32,7 @@ import { useLedgerWhile, useRefIndex } from "../sessions/useRefIndex.ts";
 import { useShownSchedules } from "..//schedules/store.ts";
 import { repoTree, filterRepoTree, countRepoNodes, placeByWorkingCopy, sessionsInFolder, withoutTerminals, withoutUnattended } from "../../lib/project.ts";
 import { useActiveWorkingSet, repoInSet, autoAddToActiveWorkingSet } from "../../lib/workingSetsStore.ts";
-import { useProjectFilter, normQuery, repoMatches, sessionMatches } from "./filter.ts";
+import { useProjectFilter, repoMatches, sessionMatches } from "./filter.ts";
 import { RepoNode } from "./RepoNode.tsx";
 import { useRailRoving } from "./useRailRoving.ts";
 import { useT } from "../../lib/i18n/index.ts";
@@ -75,12 +76,12 @@ export const ProjectTree = memo(function ProjectTree() {
   const jobs = useRepoJobsStore((s) => s.jobs);
   const q = useProjectFilter((f) => f.q);
   const setQ = useProjectFilter((f) => f.setQ);
-  const nq = normQuery(q);
+  const terms = parseSearchQuery(q);
   const refs = useRefIndex();
   const rail = useRailRoving();
   // Issue keys live in the work-item ledger, which nothing has loaded when the work-items
   // section is hidden; only a ticket-shaped query is worth the request.
-  useLedgerWhile(!!refQuery(nq));
+  useLedgerWhile(terms.some((term) => !!refQuery(term.text)));
 
   // Right after a WS start the agent is still unreachable and the CP answers GET /api/repos with
   // a plain-text 502. The store's refresh() treats that as a transient failure, keeps repos and
@@ -108,13 +109,13 @@ export const ProjectTree = memo(function ProjectTree() {
   // Filtering: a working copy is visible when it matches itself or hosts a
   // matching session; an ancestor also stays as the anchor of a matching descendant.
   const visible = (r: (typeof repos)[number]) =>
-    repoMatches(r, nq) || sessionsInFolder(withoutTerminals(withoutUnattended(placed, shownSchedules)), r.name).some((s) => sessionMatches(s, nq, refs));
+    repoMatches(r, terms) || sessionsInFolder(withoutTerminals(withoutUnattended(placed, shownSchedules)), r.name).some((s) => sessionMatches(s, terms, refs));
   // What stop / delete reach narrows by every session, an auto-run's included, as it always did, by the
   // stored rows: an unattended run placed by its id into a hidden copy must not bring that copy in. It
   // also holds every copy that is shown (visible), as the plan walks the tree that is drawn.
   const reaches = (r: (typeof repos)[number]) =>
-    visible(r) || sessionsInFolder(sessions, r.name).some((s) => sessionMatches(s, nq, refs));
-  const roots = nq ? filterRepoTree(scoped, visible, reaches) : scoped;
+    visible(r) || sessionsInFolder(sessions, r.name).some((s) => sessionMatches(s, terms, refs));
+  const roots = terms.length ? filterRepoTree(scoped, visible, reaches) : scoped;
 
   // The Agent-side job is the source of truth for import progress (docs/log/78). This only
   // starts it and awaits the outcome; the "importing" row is rendered from the job list by
@@ -181,6 +182,7 @@ export const ProjectTree = memo(function ProjectTree() {
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "Escape") setQ("");
               else if (e.key === "Enter") {
                 e.preventDefault();
@@ -189,6 +191,7 @@ export const ProjectTree = memo(function ProjectTree() {
             }}
             placeholder={tr("pj.filter_repos_ph")}
             aria-label={tr("pj.filter_repos_aria")}
+            title={tr("common.search_terms")}
           />
           {q && (
             <button type="button" className="proj-filter-clear" title={tr("pj.clear")} onClick={() => setQ("")}>
@@ -224,7 +227,7 @@ export const ProjectTree = memo(function ProjectTree() {
           </li>
         )}
         {roots.length === 0 && jobs.length === 0 && (
-          nq ? (
+          terms.length ? (
             <li className="proj-sub-empty">{tr("pj.no_match", { q: q.trim() })}</li>
           ) : wset && repos.length > 0 ? (
             // Empty because of the set filter, while repositories do exist: point at the row

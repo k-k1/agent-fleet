@@ -816,6 +816,15 @@ describe("AutoRunSection", () => {
       expect(runs()).toEqual(["run-a"]);
     });
 
+    it("combines a category with a child session and excludes a linked work item", async () => {
+      twoCategories();
+      await mount();
+      await type("issue-rounds　rev-a -#123");
+      expect(runs()).toEqual(["run-a"]);
+      await type("issue-rounds　rev-a -#12");
+      expect(runs()).toEqual([]);
+    });
+
     it("clears on Escape and on the × button", async () => {
       twoCategories();
       await mount();

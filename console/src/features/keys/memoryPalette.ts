@@ -3,7 +3,8 @@
 // a query is matched against at once) and the body search, which the Agent answers without
 // counting a use for the memories it finds, so searching does not move the usage ranking.
 import { api, errDetail, type ApiError } from "../../core/api/client.ts";
-import type { MemoryListed, MemorySearchHit } from "../settings/memory/memoryTypes.ts";
+import { readMemorySearchResult } from "../settings/memory/memorySearch.ts";
+import type { MemoryListed, MemorySearchResult } from "../settings/memory/memoryTypes.ts";
 
 export interface MemoryList {
   entries: MemoryListed[];
@@ -29,11 +30,11 @@ export async function loadMemoryList(signal?: AbortSignal): Promise<MemoryList> 
 }
 
 export function memorySearchPath(q: string): string {
-  return `api/agents/memory/entries/member-search?limit=${LIMIT}&q=${encodeURIComponent(q)}`;
+  return `api/agents/memory/entries/member-search?limit=${LIMIT}&q=${encodeURIComponent(q)}&syntax=terms`;
 }
 
 /** Body search over the user scope and every project (no scope parameter). */
-export async function searchMemoryBodies(q: string, signal?: AbortSignal): Promise<MemorySearchHit[]> {
+export async function searchMemoryBodies(q: string, signal?: AbortSignal): Promise<MemorySearchResult> {
   const d = answer(await api(memorySearchPath(q), { signal }));
-  return Array.isArray(d.hits) ? (d.hits as MemorySearchHit[]) : [];
+  return readMemorySearchResult(d, q);
 }

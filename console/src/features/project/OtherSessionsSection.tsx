@@ -1,3 +1,4 @@
+import { parseSearchQuery } from "../../lib/searchQuery.ts";
 // OtherSessionsSection — the catch-all for sessions that belong to no working copy
 // (a shell in home, or a session whose repo was removed). Hidden entirely when
 // there are none, so it doesn't float empty at the foot of the rail. The global
@@ -13,7 +14,7 @@ import { useRepoRailContext } from "../repos/useRepoRail.ts";
 import { useShownSchedules } from "..//schedules/store.ts";
 import { orphanSessions } from "../../lib/project.ts";
 import { useActiveWorkingSet, sessionInSet } from "../../lib/workingSetsStore.ts";
-import { useProjectFilter, normQuery, sessionMatches } from "./filter.ts";
+import { useProjectFilter, sessionMatches } from "./filter.ts";
 import { useRefIndex } from "../sessions/useRefIndex.ts";
 import { useRailRoving } from "./useRailRoving.ts";
 import { useUnreadSessions } from "../notifications/unread.ts";
@@ -25,7 +26,7 @@ export const OtherSessionsSection = memo(function OtherSessionsSection() {
   const repos = useReposStore((s) => s.repos);
   const ctx = useRepoRailContext();
   const actions = useSessionActions();
-  const nq = normQuery(useProjectFilter((f) => f.q));
+  const terms = parseSearchQuery(useProjectFilter((f) => f.q));
   const refs = useRefIndex();
   const rail = useRailRoving();
   // Working sets (docs/log/52) narrow this list — direct assignment (set.sessions) or
@@ -34,7 +35,7 @@ export const OtherSessionsSection = memo(function OtherSessionsSection() {
   const wset = useActiveWorkingSet();
   const orphans = orphanSessions(sessions, repos, false, useShownSchedules(), wset)
     .filter((s) => !wset || sessionInSet(wset, s))
-    .filter((s) => sessionMatches(s, nq, refs));
+    .filter((s) => sessionMatches(s, terms, refs));
 
   // Collapsed, the header is all that is left of these rows — roll their unread dot up.
   const unreadSessions = useUnreadSessions();

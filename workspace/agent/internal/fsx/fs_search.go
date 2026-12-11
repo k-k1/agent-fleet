@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/searchquery"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
 )
 
@@ -34,19 +35,38 @@ const (
 	fsSearchTimeout      = 5 * time.Second
 )
 
-// HandleSearch: GET /fs/search?path=<root>&q=<query>&limit=<n>
+// HandleSearch: GET /fs/search?path=<root>&q=<query>&limit=<n>[&syntax=terms]
 // Returns home-relative paths of files under <root> whose path (relative to the
-// root) contains <query>, case-insensitively.
+// root) contains <query>, case-insensitively. Console callers can opt in to term matching.
 func HandleSearch(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	qPath := r.URL.Query().Get("path")
+	terms := []searchquery.Term{{Text: q}}
+	syntax := ""
+	if r.URL.Query().Get("syntax") == searchquery.Syntax {
+		syntax = searchquery.Syntax
+		terms = searchquery.Parse(q)
+	}
+	answer := func(results []string, truncated, includeRoot bool) {
+		out := map[string]any{"results": results, "truncated": truncated}
+		if syntax != "" {
+			out["syntax"] = syntax
+		}
+		if includeRoot {
+			out["root"] = BrowseRoot()
+		}
+		httpx.WriteJSON(w, http.StatusOK, out)
+	}
 	full, rel, ok := SafeBrowsePath(qPath)
 	if !ok || isCodexGeneratedImagesPath(full) || !fsQueryResolvedOK(qPath, full) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_path", "invalid path")
 		return
 	}
-	if q == "" {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"results": []string{}, "truncated": false})
+	for i := range terms {
+		terms[i].Text = strings.ToLower(terms[i].Text)
+	}
+	if q == "" || len(terms) == 0 {
+		answer([]string{}, false, false)
 		return
 	}
 	if fi, err := os.Stat(full); err != nil || !fi.IsDir() {
@@ -88,23 +108,22 @@ func HandleSearch(w http.ResponseWriter, r *http.Request) {
 	cmd.Dir = full
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"results": []string{}, "truncated": false})
+		answer([]string{}, false, false)
 		return
 	}
 	if err := cmd.Start(); err != nil {
 		// rg missing / unstartable: degrade to an empty result rather than 500.
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"results": []string{}, "truncated": false})
+		answer([]string{}, false, false)
 		return
 	}
 
-	ql := strings.ToLower(q)
 	results := []string{}
 	truncated := false
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {
 		line := sc.Text() // path relative to `full`, slash-separated
-		if line == "" || !strings.Contains(strings.ToLower(line), ql) {
+		if line == "" || !searchquery.Matches(terms, strings.ToLower(line)) {
 			continue
 		}
 		// home-relative path: what the tree rows and FileView use to open a file.
@@ -129,5 +148,5 @@ func HandleSearch(w http.ResponseWriter, r *http.Request) {
 	cancel() // stop rg once we've collected enough / hit the timeout
 	_ = cmd.Wait()
 	sort.Strings(results)
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"results": results, "truncated": truncated, "root": BrowseRoot()})
+	answer(results, truncated, true)
 }

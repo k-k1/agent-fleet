@@ -1,7 +1,8 @@
+import { parseSearchQuery } from "../../../lib/searchQuery.ts";
 // What the Memories view and the command palette share (#2407): which listed memories a query
 // finds and in what order, and the round trip of a memory's name through a settings target.
 import { describe, it, expect } from "vitest";
-import { keyOf, matchMemories, matchMemoriesDetail, memoryTarget, parseMemoryTarget, scopeKey } from "./memorySearch.ts";
+import { keyOf, matchMemories as matchSearchResults, memoryTarget, parseMemoryTarget, scopeKey } from "./memorySearch.ts";
 import type { MemoryListed, MemorySearchHit } from "./memoryTypes.ts";
 
 const proj = { id: "app-1", root: "/r/app", vcs: "git", display: "app" };
@@ -18,6 +19,8 @@ const mem = (name: string, extra: Partial<MemoryListed> = {}): MemoryListed => (
   ...extra,
 });
 const hit = (m: MemoryListed): MemorySearchHit => ({ ...m, snippets: ["line"] });
+
+const matchMemories = (rows: MemoryListed[], hits: MemorySearchHit[], q: string) => matchSearchResults(rows, { hits, metadataMatches: [] }, parseSearchQuery(q));
 
 describe("matchMemories", () => {
   const a = mem("alpha", { description: "build steps" });
@@ -44,18 +47,15 @@ describe("matchMemories", () => {
     expect(matchMemories(rows, [], "steps alpha").map((m) => m.name)).toEqual(["alpha"]);
     expect(matchMemories(rows, [], "build gamma")).toEqual([]);
   });
-  it("shows the some-words hits only when no row matches in full, and says so", () => {
-    const some = matchMemoriesDetail(rows, [hit(c)], "build gamma", "any");
-    expect(some.rows.map((m) => m.name)).toEqual(["gamma"]);
-    expect(some.partial).toBe(true);
-    // alpha matches both words by its fields: the partial hit is dropped, no notice.
-    const exact = matchMemoriesDetail(rows, [hit(c)], "build steps", "any");
-    expect(exact.rows.map((m) => m.name)).toEqual(["alpha"]);
-    expect(exact.partial).toBe(false);
-    // Without the fallback marker body hits are full matches: kept, no notice.
-    const full = matchMemoriesDetail(rows, [hit(c)], "zzz yyy");
-    expect(full.rows.map((m) => m.name)).toEqual(["gamma"]);
-    expect(full.partial).toBe(false);
+  it("requires a body search confirmation when an exclusion could occur outside the listed fields", () => {
+    expect(matchMemories(rows, [], "build -draft")).toEqual([]);
+    expect(matchMemories(rows, [hit(a)], "build -draft")).toEqual([a]);
+    expect(matchMemories(rows, [hit(c)], "-draft")).toEqual([c]);
+  });
+  it("keeps confirmed metadata matches beyond the ranked hit cap", () => {
+    const terms = parseSearchQuery("build -draft");
+    const result = { hits: [hit(c)], metadataMatches: [{ scope: "user" as const, name: a.name }] };
+    expect(matchSearchResults(rows, result, terms)).toEqual([a, c]);
   });
   it("drops a hit that is not among the rows", () => {
     expect(matchMemories([a], [hit(b)], "zzz")).toEqual([]);

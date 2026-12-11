@@ -42,6 +42,7 @@ To populate the list, save a query first ([Connect an issue tracker](../integrat
 
 When more than 10 rows are listed, a **"Find in this list"** box appears to filter visible items by key, title, assignee, label, or repository.
 
+- Separate required terms with half-width or full-width spaces. For example, `login 日本語 -draft` requires both positive terms and excludes matches for `draft` from the list.
 - Clear the filter with `×` or `Escape`.
 - When no rows match or a query only fetched a subset of results, click **"Search the tracker for “‹query›”"** to query the tracker directly (available only while the workspace is running).
 

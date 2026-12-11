@@ -237,6 +237,15 @@ describe("command palette — ticket references (#1665)", () => {
     expect(refOf("askedFirst")).toBe("acme/app#45");
   });
 
+  it("combines fuzzy words and keeps exact exclusions and reference badges", () => {
+    mount();
+    type("bsy　#1662 -#166 -asked");
+    expect(titles()).toEqual(["busy"]);
+    expect(refOf("busy")).toBe("PR #1662");
+    type("1662　-#1662");
+    expect(titles()).toEqual(["feature1662"]);
+  });
+
   it("puts reference hits first and still fuzzy-matches the rest", () => {
     mount();
     type("1662");
@@ -621,6 +630,8 @@ describe("command palette — reverse mode chord and paging (#2412)", () => {
       const ev = pressCancelable({ key: "PageDown", isComposing: true });
       expect(ev.defaultPrevented).toBe(false);
       expect(selIndex()).toBe(0);
+      expect(pressCancelable({ key: "Enter", isComposing: true }).defaultPrevented).toBe(false);
+      expect(useKeysStore.getState().paletteOpen).toBe(true);
       pressCancelable({ ...chordP, shiftKey: true, isComposing: true });
       expect(activeTab()).toBe(tabs()[0]);
     });

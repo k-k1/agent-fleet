@@ -20,6 +20,8 @@ The **Files** view in the left pane displays the workspace contents as a tree.
 
 For details on how opened files are rendered, see [View documents and diagrams](view.md).
 
+The Files filter searches paths under the selected repositories or home scope, including collapsed folders. `docs guide -draft` requires both positive terms and excludes paths containing `draft`. Full-width spaces separate terms too.
+
 ## Right-click menu
 
 Right-click a file or folder to open its action menu. On a touch screen, long-press; on a keyboard, press the Menu key.

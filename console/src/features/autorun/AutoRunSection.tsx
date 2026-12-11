@@ -1,3 +1,4 @@
+import { parseSearchQuery } from "../../lib/searchQuery.ts";
 // The Auto-run view (ADR 0140, note of 2026-11-21): one compact row per run of a memo auto-run
 // queue, grouped by the queue's category. Unattended work is listed here and not in the
 // repository tree. A row opens the run's session; the sessions the run started (reviewers) sit
@@ -42,7 +43,7 @@ import type { Session } from "../../types/session.ts";
 import { openSessionChat } from "../sessions/open.ts";
 import { useLedgerWhile, useRefIndex } from "../sessions/useRefIndex.ts";
 import { refQuery } from "../sessions/refSearch.ts";
-import { normQuery, runMatches } from "./filter.ts";
+import { runMatches } from "./filter.ts";
 import { refreshAutoRuns, reloadAutoRuns, useAutoRunFeed, useScopedAutoRuns } from "./store.ts";
 import { buildRuns, fmtElapsed, scopeRuns, waitsForMember, type RunRow } from "./runs.ts";
 import { ancestorNames, planClearFinished, survivingDescendants, runStopScope, runWorktreeNode } from "./runActions.ts";
@@ -645,12 +646,12 @@ export const AutoRunSection = memo(function AutoRunSection() {
   };
   const [folds, setFolds] = useState<Record<string, CatFold>>({});
   const [q, setQ] = useState("");
-  const nq = normQuery(q);
+  const terms = parseSearchQuery(q);
   const refs = useRefIndex();
-  useLedgerWhile(!!refQuery(nq));
+  useLedgerWhile(terms.some((term) => !!refQuery(term.text)));
   const filterBarRef = usePublishedHeight<HTMLDivElement>("--autorun-filter-h");
   const viewRef = useRef<HTMLDivElement>(null);
-  const shownRuns = nq ? runs.filter((r) => runMatches(r, labelOf(keyOf(r.categoryId)), nq, refs)) : runs;
+  const shownRuns = terms.length ? runs.filter((r) => runMatches(r, labelOf(keyOf(r.categoryId)), terms, refs)) : runs;
   const ids = [...new Set(shownRuns.map((r) => keyOf(r.categoryId)))];
   const active = runCapacity ? `${runCapacity.open} / ${runCapacity.limit}` : allRuns.filter((r) => r.state !== "ended").length;
   const doReload = async () => {
@@ -723,6 +724,7 @@ export const AutoRunSection = memo(function AutoRunSection() {
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "Escape") setQ("");
               else if (e.key === "Enter") {
                 e.preventDefault();
@@ -731,6 +733,7 @@ export const AutoRunSection = memo(function AutoRunSection() {
             }}
             placeholder={tr("autorun.filter_ph")}
             aria-label={tr("autorun.filter_aria")}
+            title={tr("common.search_terms")}
           />
           {q && (
             <button type="button" className="proj-filter-clear" title={tr("pj.clear")} onClick={() => setQ("")}>
@@ -749,7 +752,7 @@ export const AutoRunSection = memo(function AutoRunSection() {
             categoryId={id}
             queue={queues.find((q) => q.categoryId === id)}
             runs={shownRuns.filter((r) => keyOf(r.categoryId) === id)}
-            filtering={!!nq}
+            filtering={terms.length > 0}
             fold={folds[id] ?? DEFAULT_FOLD}
             onFold={(f) => setFolds((m) => ({ ...m, [id]: f }))}
             now={now}

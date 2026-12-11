@@ -11,12 +11,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/searchquery"
 )
 
 // MemberWriteMaxRequest bounds the body memberorigin.Require buffers on the member write routes:
@@ -100,10 +102,32 @@ type agentMemMemberHit struct {
 	Project *agentMemProject `json:"project,omitempty"`
 }
 
+// agentMemMemberSearchKey identifies an entry already listed in the Console.
+type agentMemMemberSearchKey struct {
+	Name    string                    `json:"name"`
+	Scope   string                    `json:"scope"`
+	Project *agentMemMemberProjectKey `json:"project,omitempty"`
+}
+
+type agentMemMemberProjectKey struct {
+	ID string `json:"id"`
+}
+
+func memberSearchKey(e agentMemEntry, src agentMemSearchSrc) agentMemMemberSearchKey {
+	key := agentMemMemberSearchKey{Name: e.Name, Scope: e.Scope}
+	if p := src.c.Project; p != nil {
+		key.Project = &agentMemMemberProjectKey{ID: p.ID}
+	}
+	return key
+}
+
 // agentMemMemberSearchOut is the Console's search answer.
 type agentMemMemberSearchOut struct {
-	Hits     []agentMemMemberHit `json:"hits"`
-	Fallback string              `json:"fallback,omitempty"`
+	Syntax            string                    `json:"syntax,omitempty"`
+	Hits              []agentMemMemberHit       `json:"hits"`
+	Fallback          string                    `json:"fallback,omitempty"`
+	MetadataMatches   []agentMemMemberSearchKey `json:"metadataMatches,omitempty"`
+	MetadataTruncated bool                      `json:"metadataTruncated,omitempty"`
 }
 
 // agentMemMemberSearch ranks the memories of the user scope and every project (or the one scope
@@ -111,10 +135,26 @@ type agentMemMemberSearchOut struct {
 // use and is not gated by the switch. A memory whose file fails the scan is not loaded at all, so
 // neither its name nor its text can reach a hit. The kind filter is off: the Console lists every
 // memory, whatever kinds it is meant for.
-func agentMemMemberSearch(scope, project, query string, limit int) (agentMemMemberSearchOut, error) {
+func agentMemMemberSearch(scope, project, query string, limit int, console *agentMemConsoleSearch) (agentMemMemberSearchOut, error) {
 	out := agentMemMemberSearchOut{Hits: []agentMemMemberHit{}}
 	terms := agentMemSearchTerms(query)
-	if len(terms) == 0 {
+	if console != nil {
+		out.Syntax = searchquery.Syntax
+		parsed := searchquery.Parse(query)
+		if len(parsed) == 0 {
+			return out, nil
+		}
+		terms = nil
+		for _, term := range parsed {
+			lower := strings.ToLower(term.Text)
+			if term.Excluded {
+				console.excluded = append(console.excluded, lower)
+			} else if !slices.Contains(terms, lower) {
+				terms = append(terms, lower)
+			}
+		}
+	}
+	if len(terms) == 0 && console == nil {
 		return out, memoryErrf(http.StatusBadRequest, errCodeMemoryBadRequest, "query is required")
 	}
 	var srcs []agentMemSearchSrc
@@ -150,11 +190,15 @@ func agentMemMemberSearch(scope, project, query string, limit int) (agentMemMemb
 	agentMemWarmSrcs(srcs)
 	agentMemMu.RLock()
 	defer agentMemMu.RUnlock()
-	found, fallback, err := agentMemRankLocked(srcs, agentMemUnknown, terms, limit, false)
+	found, fallback, err := agentMemRankLocked(srcs, agentMemUnknown, terms, limit, false, console)
 	if err != nil {
 		return out, err
 	}
 	out.Fallback = fallback
+	if console != nil {
+		out.MetadataMatches = console.metadataMatches
+		out.MetadataTruncated = console.metadataTruncated
+	}
 	for _, s := range found {
 		out.Hits = append(out.Hits, agentMemMemberHit{agentMemHit: agentMemHitOf(s, fallback), Project: s.src.c.Project})
 	}
@@ -165,7 +209,11 @@ func agentMemMemberSearch(scope, project, query string, limit int) (agentMemMemb
 func HandleAgentMemoryMemberSearch(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
-	out, err := agentMemMemberSearch(q.Get("scope"), q.Get("project"), q.Get("q"), limit)
+	var console *agentMemConsoleSearch
+	if q.Get("syntax") == searchquery.Syntax {
+		console = &agentMemConsoleSearch{memoryType: q.Get("type"), pinned: q.Get("pinned") == "1"}
+	}
+	out, err := agentMemMemberSearch(q.Get("scope"), q.Get("project"), q.Get("q"), limit, console)
 	if err != nil {
 		agentMemWriteErr(w, err)
 		return

@@ -34,17 +34,27 @@ func agentMemSearchTerms(query string) []string {
 
 // agentMemScored is a candidate memory with what the ranking needs.
 type agentMemScored struct {
-	e       agentMemEntry
-	matched []string
-	score   int
-	src     agentMemSearchSrc
+	e             agentMemEntry
+	matched       []string
+	metadataMatch bool
+	score         int
+	src           agentMemSearchSrc
 }
 
 // agentMemScore matches the words against one entry: which words occur anywhere, and the sum of
 // each word's best field weight.
 func agentMemScore(e agentMemEntry, terms []string) agentMemScored {
+	return agentMemScoreFields(e, terms, false)
+}
+
+func agentMemScoreFields(e agentMemEntry, terms []string, console bool) agentMemScored {
 	name, desc, body := strings.ToLower(e.Name), strings.ToLower(e.Description), strings.ToLower(e.Body)
+	var metadata string
+	if console {
+		metadata = strings.ToLower(strings.Join([]string{e.Type, e.AuthorKind, e.AuthorSession}, "\n"))
+	}
 	s := agentMemScored{e: e}
+	metadataCount := 0
 	for _, t := range terms {
 		w := 0
 		switch {
@@ -52,7 +62,12 @@ func agentMemScore(e agentMemEntry, terms []string) agentMemScored {
 			w = agentMemWeightName
 		case strings.Contains(desc, t):
 			w = agentMemWeightDesc
-		case strings.Contains(body, t):
+		case strings.Contains(metadata, t):
+			w = agentMemWeightBody
+		}
+		if w > 0 {
+			metadataCount++
+		} else if strings.Contains(body, t) {
 			w = agentMemWeightBody
 		}
 		if w > 0 {
@@ -60,6 +75,7 @@ func agentMemScore(e agentMemEntry, terms []string) agentMemScored {
 			s.score += w
 		}
 	}
+	s.metadataMatch = metadataCount == len(terms)
 	return s
 }
 
@@ -88,7 +104,7 @@ func agentMemSearchRanked(c agentMemCaller, query string, limit int) (hits []age
 	agentMemWarmScan(c)
 	agentMemMu.RLock()
 	defer agentMemMu.RUnlock()
-	found, fallback, err := agentMemRankLocked(srcs, c.Kind, terms, limit, true)
+	found, fallback, err := agentMemRankLocked(srcs, c.Kind, terms, limit, true, nil)
 	if err != nil {
 		return nil, "", err
 	}
@@ -117,10 +133,44 @@ func agentMemWarmSrcs(srcs []agentMemSearchSrc) {
 	}
 }
 
-// agentMemRankLocked scores and orders the memories of srcs (the caller holds agentMemMu). It
-// only reads: counting a use is the caller's choice, so a Console search can share the ranking
-// without feeding it. Each result keeps the src it came from.
-func agentMemRankLocked(srcs []agentMemSearchSrc, kind string, terms []string, limit int, forAgent bool) (found []agentMemScored, fallback string, err error) {
+// Metadata confirmations serve typeahead and need their own bound beyond the ranked hit cap.
+const agentMemMetadataMatchMax = 1000
+
+type agentMemConsoleSearch struct {
+	excluded          []string
+	memoryType        string
+	pinned            bool
+	metadataMatches   []agentMemMemberSearchKey
+	metadataTruncated bool
+}
+
+func (q *agentMemConsoleSearch) confirmMetadata(e agentMemEntry, src agentMemSearchSrc) {
+	if len(q.metadataMatches) >= agentMemMetadataMatchMax {
+		q.metadataTruncated = true
+		return
+	}
+	q.metadataMatches = append(q.metadataMatches, memberSearchKey(e, src))
+}
+
+func (q *agentMemConsoleSearch) matches(e agentMemEntry) bool {
+	if q.memoryType != "" && e.Type != q.memoryType || q.pinned && !e.Pinned {
+		return false
+	}
+	if len(q.excluded) == 0 {
+		return true
+	}
+	text := strings.ToLower(strings.Join([]string{e.Name, e.Description, e.Type, e.AuthorKind, e.AuthorSession, e.Body}, "\n"))
+	for _, term := range q.excluded {
+		if strings.Contains(text, term) {
+			return false
+		}
+	}
+	return true
+}
+
+// agentMemRankLocked scores and orders the memories of srcs (the caller holds agentMemMu).
+// It collects metadata matches separately so the Console can keep them beyond the body-hit cap.
+func agentMemRankLocked(srcs []agentMemSearchSrc, kind string, terms []string, limit int, forAgent bool, console *agentMemConsoleSearch) (found []agentMemScored, fallback string, err error) {
 	if limit <= 0 {
 		limit = agentMemSearchDefault
 	}
@@ -138,18 +188,24 @@ func agentMemRankLocked(srcs []agentMemSearchSrc, kind string, terms []string, l
 			if !agentMemAppliesTo(e, kind) || forAgent && agentMemExcluded(e) {
 				continue
 			}
-			s := agentMemScore(e, terms)
+			if console != nil && !console.matches(e) {
+				continue
+			}
+			s := agentMemScoreFields(e, terms, console != nil)
 			s.src = src
 			switch {
 			case len(s.matched) == len(terms):
 				all = append(all, s)
-			case len(s.matched) > 0:
+				if console != nil && len(console.excluded) > 0 && s.metadataMatch {
+					console.confirmMetadata(e, src)
+				}
+			case console == nil && len(s.matched) > 0:
 				partial = append(partial, s)
 			}
 		}
 	}
 	found = all
-	if len(found) == 0 && len(terms) > 1 {
+	if console == nil && len(found) == 0 && len(terms) > 1 {
 		found, fallback = partial, agentMemFallbackAny
 	}
 	sort.SliceStable(found, func(i, j int) bool {

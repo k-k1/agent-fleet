@@ -1,18 +1,15 @@
+import { parseSearchQuery } from "../../lib/searchQuery.ts";
 import { describe, it, expect } from "vitest";
 import type { Repo } from "../repos/store.ts";
 import type { Session } from "../../types/session.ts";
-import { normQuery, repoMatches, sessionMatches } from "./filter.ts";
+import { repoMatches as matchRepo, sessionMatches as matchSession } from "./filter.ts";
 import { refIndex } from "../sessions/refSearch.ts";
 
 const repo = (name: string, extra: Partial<Repo> = {}): Repo => ({ name, ...extra });
 const sess = (name: string, extra: Partial<Session> = {}): Session => ({ name, kind: "claude", ...extra });
 
-describe("normQuery", () => {
-  it("trims and lowercases; whitespace-only means no filter", () => {
-    expect(normQuery("  Agent ")).toBe("agent");
-    expect(normQuery("   ")).toBe("");
-  });
-});
+const repoMatches = (r: Repo, q: string) => matchRepo(r, parseSearchQuery(q));
+const sessionMatches = (s: Session, q: string, refs = new Map<string, string[]>()) => matchSession(s, parseSearchQuery(q), refs);
 
 describe("repoMatches", () => {
   it("matches name and current branch, case-insensitively", () => {
@@ -54,12 +51,19 @@ describe("sessionMatches by ticket reference (#1665)", () => {
   const refs = refIndex([{ id: "1", provider: "jira", itemKey: "PROJ-7", sessionName: "s2", repo: "", branch: "", createdAt: "" }]);
   const withPR = sess("s1", { title: "改善", pr: { number: 1662, state: "open", url: "https://github.com/acme/app/pull/1662" } });
   it("finds the session by its PR number or its ledger ticket", () => {
-    expect(sessionMatches(withPR, normQuery("#1662"), refs)).toBe(true);
-    expect(sessionMatches(withPR, normQuery("1662"), refs)).toBe(true);
-    expect(sessionMatches(sess("s2", { title: "改善" }), normQuery("PROJ-7"), refs)).toBe(true);
+    expect(sessionMatches(withPR, "#1662", refs)).toBe(true);
+    expect(sessionMatches(withPR, "1662", refs)).toBe(true);
+    expect(sessionMatches(sess("s2", { title: "改善" }), "PROJ-7", refs)).toBe(true);
   });
   it("does not let a shorter number find it, and keeps free-text matching on the branch", () => {
-    expect(sessionMatches(withPR, normQuery("#166"), refs)).toBe(false);
-    expect(sessionMatches(sess("s3", { title: "改善", branch: "feature/1662-x" }), normQuery("1662"), refs)).toBe(true);
+    expect(sessionMatches(withPR, "#166", refs)).toBe(false);
+    expect(sessionMatches(sess("s3", { title: "改善", branch: "feature/1662-x" }), "1662", refs)).toBe(true);
   });
+});
+
+it("matches across fields and excludes exact linked references without matching a longer key", () => {
+  const s = sess("s9", { title: "日本語 review #123", branch: "feature/release", pr: { number: 123, state: "open", url: "https://github.com/acme/app/pull/123" } });
+  expect(sessionMatches(s, "release　日本語 -#12")).toBe(true);
+  expect(sessionMatches(s, "release　日本語 -#123")).toBe(false);
+  expect(sessionMatches(s, "release　日本語 -review")).toBe(false);
 });

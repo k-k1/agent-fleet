@@ -1,3 +1,4 @@
+import { parseSearchQuery } from "../../lib/searchQuery.ts";
 // RepoNode — one working-copy node in the project tree: a collapsible node whose
 // header is the repo row (RepoRowConnected: launch / SCM / branch / delete) and
 // whose body nests the sessions running in that folder (directly — no
@@ -26,7 +27,7 @@ import { useShownSchedules } from "..//schedules/store.ts";
 import { childNodes, placeByWorkingCopy, storedSession, sessionsActedOnInFolder, sessionsInFolder, shellPlaceKey, withoutTerminals, withoutUnattended } from "../../lib/project.ts";
 import type { RepoTreeNode } from "../../lib/project.ts";
 import { usePersistedOpen } from "../../lib/usePersistedOpen.ts";
-import { useProjectFilter, normQuery, sessionMatches } from "./filter.ts";
+import { useProjectFilter, sessionMatches } from "./filter.ts";
 import { useRefIndex } from "../sessions/useRefIndex.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { useUnreadSessions } from "../notifications/unread.ts";
@@ -56,7 +57,7 @@ export function RepoNode({ node: n, depth, ctx, actions }: RepoNodeProps) {
   const sessId = `${gid}-sessions`;
   const kidsId = `${gid}-children`;
   const sessions = useSessionsStore((s) => s.sessions);
-  const nq = normQuery(useProjectFilter((f) => f.q));
+  const terms = parseSearchQuery(useProjectFilter((f) => f.q));
   const refs = useRefIndex();
   // What the tree draws: a session an auto-run started is the Auto-run view's, and a shell or an
   // SSM login the Terminal view's, so neither is in any count, preview or match here (stop /
@@ -99,9 +100,9 @@ export function RepoNode({ node: n, depth, ctx, actions }: RepoNodeProps) {
   }, [revealN]);
   // While filtering, every visible node is forced open (the parent already
   // pruned the tree to matches) and only matching sessions render.
-  const open = nq ? true : openState.open;
+  const open = terms.length ? true : openState.open;
   const ownSessions = mine;
-  const shownSessions = nq ? ownSessions.filter((s) => sessionMatches(s, nq, refs)) : ownSessions;
+  const shownSessions = terms.length ? ownSessions.filter((s) => sessionMatches(s, terms, refs)) : ownSessions;
   // Session tally for the repo row's badge — real counts, not the filtered view:
   // own folder while open (the rows are visible right below); the whole subtree folds
   // in while collapsed, so a folded project still shows what's running inside.
