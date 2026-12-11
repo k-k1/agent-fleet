@@ -289,4 +289,11 @@ const (
 	errCodeMCPCatalogVerdictURL          = "mcp_catalog_verdict_url"
 	errCodeMCPCatalogFeaturedMoved       = "mcp_catalog_featured_moved"
 	errCodeMCPCatalogFeaturedNone        = "mcp_catalog_featured_none"
+	// The tenant distribution of a catalog entry (internal/mcpcatalogsrv distribute.go,
+	// internal/mcpsrv mcp_catalog_def.go).
+	errCodeMCPCatalogConfirm       = "mcp_catalog_confirm"
+	errCodeMCPCatalogRemoteHeaders = "mcp_catalog_remote_headers"
+	errCodeMCPCatalogNoWorkspace   = "mcp_catalog_no_workspace"
+	errCodeMCPCatalogAdoptOther    = "mcp_catalog_adopt_other"
+	errCodeMCPCatalogAdoptClient   = "mcp_catalog_adopt_client"
 )

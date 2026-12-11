@@ -119,6 +119,7 @@ func Register(mux *http.ServeMux, cp CP, cat Catalog, chk *Checker) {
 	mux.HandleFunc("POST /api/mcp-catalog/status", a.status)
 	mux.HandleFunc("GET /api/admin/tenants/{slug}/mcp-catalog-policy", a.getPolicy)
 	mux.HandleFunc("PUT /api/admin/tenants/{slug}/mcp-catalog-policy", a.putPolicy)
+	mux.HandleFunc("POST /api/admin/tenants/{slug}/mcp-catalog/distribute", a.distribute)
 }
 
 type api struct {

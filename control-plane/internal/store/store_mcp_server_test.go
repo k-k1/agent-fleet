@@ -23,6 +23,7 @@ func TestMCPServerOAuthClientSQLite(t *testing.T) {
 	t.Run("concurrent names", func(t *testing.T) { checkMCPServerConcurrentNames(t, st) })
 	t.Run("tenant limit", func(t *testing.T) { checkMCPServerLimit(t, st) })
 	t.Run("catalog reference", func(t *testing.T) { checkMCPServerCatalogRef(t, st) })
+	t.Run("catalog adoption", func(t *testing.T) { checkMCPServerCatalogAdopt(t, st) })
 }
 
 func TestMCPServerOAuthClientPostgres(t *testing.T) {
@@ -42,6 +43,7 @@ func TestMCPServerOAuthClientPostgres(t *testing.T) {
 	t.Run("tenant limit", func(t *testing.T) { checkMCPServerLimit(t, st) })
 	t.Run("tenant deletion lock order", func(t *testing.T) { checkMCPServerTenantDeleteOrder(t, st) })
 	t.Run("catalog reference", func(t *testing.T) { checkMCPServerCatalogRef(t, st) })
+	t.Run("catalog adoption", func(t *testing.T) { checkMCPServerCatalogAdopt(t, st) })
 }
 
 // checkMCPServerOAuthClient checks the tenant client and OAuth definition options against each
@@ -463,5 +465,72 @@ func checkMCPServerCatalogRef(t *testing.T, st *SQL) {
 	}
 	if got, _, _ := st.GetMCPServer(ctx, tn.ID, "ref-1"); got.URL != row.URL || got.Auth != "oauth" || got.OAuthIssuer != row.OAuthIssuer {
 		t.Fatalf("a refused save was stored: %+v", got)
+	}
+}
+
+// checkMCPServerCatalogAdopt checks an adoption in place against each dialect's own migrations:
+// one write of the URL, auth, issuer and reference at the revision it was decided on, the limit's
+// revision moved with the limit in force, and every refusal writing nothing.
+func checkMCPServerCatalogAdopt(t *testing.T, st *SQL) {
+	t.Helper()
+	ctx := context.Background()
+	tn, err := st.CreateTenant(ctx, "catalog-adopt", "Catalog adopt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := MCPServerCatalog{Registry: "https://registry.example", Name: "io.example/x", Version: "1.0.0",
+		URL: "https://x.example/v1", Issuer: "https://as.example/realm", IssuerPending: "https://as.example/p"}
+	mk := func(id, clientID string) MCPServerRow {
+		row := MCPServerRow{ID: id, TenantID: tn.ID, Name: id, Transport: "http", URL: ref.URL, Enabled: true,
+			Auth: "oauth", DailyCallLimit: 5, Catalog: ref}
+		if clientID != "" {
+			row.OAuthIssuer, row.OAuthClientID = ref.Issuer, clientID
+		}
+		if err := st.CreateMCPServer(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+		got, _, _ := st.GetMCPServer(ctx, tn.ID, id)
+		return got
+	}
+	next := MCPServerCatalog{Registry: ref.Registry, Name: ref.Name, Version: "2.0.0", RemoteIndex: 1,
+		URL: "https://x.example/v2", NoOAuth: true, VerdictAt: "2026-12-01T00:00:00Z"}
+	before := mk("a1", "")
+	rev, err := st.AdoptMCPServerCatalog(ctx, MCPServerAdopt{TenantID: tn.ID, ID: "a1", Revision: before.Revision,
+		URL: next.URL, Auth: "", Catalog: next, UpdatedAt: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _, _ := st.GetMCPServer(ctx, tn.ID, "a1")
+	if rev != before.Revision+1 || got.Revision != rev || got.URL != next.URL || got.Auth != "" || got.Catalog != next ||
+		got.LimitRevision != rev || got.UpdatedAt != "t" {
+		t.Fatalf("adopted %+v (revision %d)", got, rev)
+	}
+	b2 := mk("a2", "corp")
+	for name, c := range map[string]struct {
+		a    MCPServerAdopt
+		want error
+	}{
+		"gone":            {MCPServerAdopt{ID: "none", Revision: 1}, ErrMCPServerNotFound},
+		"saved since":     {MCPServerAdopt{ID: "a2", Revision: b2.Revision + 1, Auth: "oauth", OAuthIssuer: ref.Issuer, Catalog: ref}, ErrMCPServerChanged},
+		"another entry":   {MCPServerAdopt{ID: "a2", Revision: b2.Revision, Auth: "oauth", OAuthIssuer: ref.Issuer, Catalog: MCPServerCatalog{Registry: ref.Registry, Name: "io.example/y"}}, ErrMCPServerAdoptOther},
+		"client moved":    {MCPServerAdopt{ID: "a2", Revision: b2.Revision, Auth: "oauth", OAuthIssuer: ref.Issuer + "/", Catalog: ref}, ErrMCPServerAdoptClient},
+		"client, no auth": {MCPServerAdopt{ID: "a2", Revision: b2.Revision, Auth: "", OAuthIssuer: ref.Issuer, Catalog: ref}, ErrMCPServerAdoptClient},
+	} {
+		c.a.TenantID, c.a.URL = tn.ID, "https://x.example/v3"
+		if _, err := st.AdoptMCPServerCatalog(ctx, c.a); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if got, _, _ := st.GetMCPServer(ctx, tn.ID, "a2"); got.Revision != b2.Revision || got.URL != ref.URL || got.Catalog != ref {
+		t.Fatalf("a refused adoption wrote %+v", got)
+	}
+	// A client kept at its issuer: the reference moves, the client stays.
+	keep := MCPServerCatalog{Registry: ref.Registry, Name: ref.Name, Version: "3.0.0", URL: "https://x.example/v3", Issuer: ref.Issuer}
+	if _, err := st.AdoptMCPServerCatalog(ctx, MCPServerAdopt{TenantID: tn.ID, ID: "a2", Revision: b2.Revision,
+		URL: keep.URL, Auth: "oauth", OAuthIssuer: ref.Issuer, Catalog: keep}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := st.GetMCPServer(ctx, tn.ID, "a2"); got.OAuthClientID != "corp" || got.Catalog != keep || got.LimitRevision != b2.LimitRevision {
+		t.Fatalf("%+v", got)
 	}
 }

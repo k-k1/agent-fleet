@@ -61,7 +61,8 @@ type MCPServerRow struct {
 	// Catalog is the definition's MCP catalog reference (ADR 0150 decision 6), Registry "" for
 	// none. Only CreateMCPServers writes it; UpdateMCPServerSaved never takes it from the caller
 	// and refuses a save that changes the URL, the auth or the OAuth issuer of a row that has one
-	// (ErrMCPServerCatalogPinned).
+	// (ErrMCPServerCatalogPinned), except a client issuer set to exactly the pin's or cleared.
+	// AdoptMCPServerCatalog moves all of them at once.
 	Catalog              MCPServerCatalog
 	CreatedBy            string
 	CreatedAt, UpdatedAt string
@@ -93,6 +94,7 @@ type MCPServerStore interface {
 	CreateMCPServers(ctx context.Context, tenantID string, rows []MCPServerRow) (conflict string, err error)
 	UpdateMCPServer(ctx context.Context, row MCPServerRow) error
 	UpdateMCPServerSaved(ctx context.Context, row MCPServerRow) (MCPServerSaved, error)
+	AdoptMCPServerCatalog(ctx context.Context, a MCPServerAdopt) (revision int64, err error)
 	LabelMCPServers(ctx context.Context, tenantID string, targets []MCPGroupLabelTarget) (ok bool, err error)
 	DeleteMCPServer(ctx context.Context, tenantID, id string) error
 }
@@ -103,6 +105,21 @@ var ErrMCPServerNameTaken = errors.New("MCP server name already exists")
 // ErrMCPServerCatalogPinned means the save would change the URL, the auth or the OAuth issuer of a
 // definition the MCP catalog pinned: what its reference describes. It is removed and added again.
 var ErrMCPServerCatalogPinned = errors.New("MCP server definition is pinned by the catalog")
+
+// ErrMCPServerNotFound means the definition is not in the tenant.
+var ErrMCPServerNotFound = errors.New("MCP server definition not found")
+
+// ErrMCPServerChanged means the definition's revision is no longer the one the write was decided
+// on: another save came first.
+var ErrMCPServerChanged = errors.New("MCP server definition changed")
+
+// ErrMCPServerAdoptOther means an adoption names a definition that is not pinned to the same
+// Registry entry.
+var ErrMCPServerAdoptOther = errors.New("MCP server definition is not from this catalog entry")
+
+// ErrMCPServerAdoptClient means an adoption would move a definition with a registered client off
+// that client's issuer.
+var ErrMCPServerAdoptClient = errors.New("MCP server definition's client is registered at another issuer")
 
 // ErrMCPTenantNotFound means the tenant disappeared before the definition could be saved.
 var ErrMCPTenantNotFound = errors.New("MCP server tenant not found")
@@ -372,12 +389,14 @@ func (s *SQL) UpdateMCPServerSaved(ctx context.Context, m MCPServerRow) (MCPServ
 	// the same URL without one (an older or incomplete answer), so a reference the CP dropped while
 	// the URL stayed would leave the Agent on the old pin and the bridge on the loose rules. A save
 	// that would move what the pin describes (the URL as stored, the auth, the OAuth issuer) is
-	// refused instead: the administrator removes the definition and adds it again.
+	// refused instead: the administrator adopts another version through the catalog, or removes
+	// the definition and adds it again. A client registered at exactly the pinned issuer, or none,
+	// keeps the pin's server: the bridge serves only a client at the pin.
 	var pinned int
 	if err := tx.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM mcp_server WHERE tenant_id=? AND id=? AND catalog_registry<>''
-		   AND (url<>? OR auth<>? OR oauth_issuer<>?)`,
-		m.TenantID, m.ID, m.URL, m.Auth, m.OAuthIssuer).Scan(&pinned); err != nil {
+		   AND (url<>? OR auth<>? OR (oauth_issuer<>? AND ?<>'' AND ?<>catalog_issuer))`,
+		m.TenantID, m.ID, m.URL, m.Auth, m.OAuthIssuer, m.OAuthIssuer, m.OAuthIssuer).Scan(&pinned); err != nil {
 		return saved, err
 	}
 	if pinned != 0 {
@@ -420,4 +439,71 @@ func (s *SQL) UpdateMCPServerSaved(ctx context.Context, m MCPServerRow) (MCPServ
 func (s *SQL) DeleteMCPServer(ctx context.Context, tenantID, id string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM mcp_server WHERE tenant_id=? AND id=?`, tenantID, id)
 	return err
+}
+
+// MCPServerAdopt is an administrator's adoption of another version of a pinned definition's
+// catalog entry, in place (ADR 0150 decision 5): the URL, the auth, the client's issuer and the
+// whole reference, decided against the definition at Revision.
+type MCPServerAdopt struct {
+	TenantID, ID string
+	// Revision is the definition's revision the adoption was decided on.
+	Revision    int64
+	URL, Auth   string
+	OAuthIssuer string
+	Catalog     MCPServerCatalog
+	UpdatedAt   string
+}
+
+// AdoptMCPServerCatalog writes a in one transaction and answers the new revision. Refused, with
+// nothing written: a definition that is gone (ErrMCPServerNotFound), was saved since a.Revision
+// (ErrMCPServerChanged), is not pinned to the same Registry and name (ErrMCPServerAdoptOther), or
+// has a registered client whose issuer a would change or whose OAuth it would end
+// (ErrMCPServerAdoptClient). A pending issuer change ends with it: the new reference records what
+// the administrator's fresh test selected. The limit's revision moves as UpdateMCPServerSaved moves
+// it, when the limit in force changes with the auth.
+func (s *SQL) AdoptMCPServerCatalog(ctx context.Context, a MCPServerAdopt) (int64, error) {
+	tx, err := s.beginMCPServerWrite(ctx, a.TenantID)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var (
+		revision         int64
+		registry, name   string
+		clientID, issuer string
+	)
+	err = tx.QueryRowContext(ctx,
+		`SELECT revision, catalog_registry, catalog_name, oauth_client_id, oauth_issuer FROM mcp_server WHERE tenant_id=? AND id=?`,
+		a.TenantID, a.ID).Scan(&revision, &registry, &name, &clientID, &issuer)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return 0, ErrMCPServerNotFound
+	case err != nil:
+		return 0, err
+	case revision != a.Revision:
+		return 0, ErrMCPServerChanged
+	case registry == "" || registry != a.Catalog.Registry || name != a.Catalog.Name:
+		return 0, ErrMCPServerAdoptOther
+	case clientID != "" && (a.Auth != "oauth" || a.OAuthIssuer != issuer):
+		return 0, ErrMCPServerAdoptClient
+	}
+	c := a.Catalog
+	var next int64
+	err = tx.QueryRowContext(ctx,
+		`UPDATE mcp_server SET url=?, auth=?, oauth_issuer=?,
+		   catalog_registry=?, catalog_name=?, catalog_version=?, catalog_remote_index=?, catalog_url=?,
+		   catalog_issuer=?, catalog_no_oauth=?, catalog_verdict_at=?, catalog_issuer_pending='',
+		   limit_revision=CASE WHEN (CASE WHEN enabled<>0 AND ?='oauth' THEN daily_call_limit ELSE 0 END)
+		     <> (CASE WHEN enabled<>0 AND auth='oauth' THEN daily_call_limit ELSE 0 END)
+		     THEN revision+1 ELSE limit_revision END,
+		   revision=revision+1, updated_at=?
+		 WHERE tenant_id=? AND id=? AND revision=?
+		 RETURNING revision`,
+		a.URL, a.Auth, a.OAuthIssuer,
+		c.Registry, c.Name, c.Version, c.RemoteIndex, c.URL, c.Issuer, b2i(c.NoOAuth), c.VerdictAt,
+		a.Auth, a.UpdatedAt, a.TenantID, a.ID, a.Revision).Scan(&next)
+	if err != nil {
+		return 0, err
+	}
+	return next, tx.Commit()
 }

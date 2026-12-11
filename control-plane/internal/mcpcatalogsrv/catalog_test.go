@@ -46,6 +46,14 @@ type fakeCP struct {
 	// onRefs runs while the Agent's list is read, after its generation was issued: what it
 	// changes is newer than the list.
 	onRefs func()
+	// probe answers ProbeInWorkspace (nil: the workspace is not running); probeBodies are the
+	// bodies it was sent, probedFor the memberships. duringProbe runs while the test runs.
+	probe       func(body []byte) (int, string)
+	probeBodies [][]byte
+	probedFor   []string
+	duringProbe func()
+	// noAdminMembership makes AdminMembership find none.
+	noAdminMembership bool
 }
 
 func (f *fakeCP) CatalogRefs(w http.ResponseWriter, _ *http.Request, _ store.Identity, _ store.MembershipView) ([]CatalogRef, bool) {

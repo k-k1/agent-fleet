@@ -303,12 +303,62 @@ func (c cpMCPCatalog) AddToWorkspace(w http.ResponseWriter, r *http.Request, ide
 	// that goes away, so a definition the Agent stores is still audited.
 	ctx, kept, untrack := c.mgr.memberConns.trackBoth(r.Context(), true, mv.MembershipID)
 	defer untrack()
-	return c.agentCatalogAdd(w, ctx, kept, res, judge, answered)
+	return c.agentCatalogCall(w, ctx, kept, res, false, judge, answered)
 }
 
-// agentCatalogAdd is AddToWorkspace for the resolved workspace res. ctx ends with the request,
-// kept only with the membership's removal (or the add's return).
-func (c cpMCPCatalog) agentCatalogAdd(w http.ResponseWriter, ctx, kept context.Context, res *resolved,
+// ProbeInWorkspace is the tenant distribution's connection test (POST /mcp-servers/catalog/probe)
+// in the administrator's own workspace, signed as the administrator's request, as AddToWorkspace
+// is for the member's add: the route refuses anything else, so a session holding the Agent token
+// cannot answer for the issuer a tenant definition records.
+func (c cpMCPCatalog) ProbeInWorkspace(w http.ResponseWriter, r *http.Request, ident store.Identity, mv store.MembershipView,
+	judge func(context.Context) ([]byte, bool), answered func(context.Context, mcpcatalogsrv.AgentAnswer)) bool {
+	res, aerr := c.mgr.buildResolved(r.Context(), ident, mv)
+	if aerr != nil {
+		writeAPIErr(w, aerr)
+		return false
+	}
+	ctx, kept, untrack := c.mgr.memberConns.trackBoth(r.Context(), true, mv.MembershipID)
+	defer untrack()
+	return c.agentCatalogCall(w, ctx, kept, res, true, judge, answered)
+}
+
+// AdminMembership is ident's own membership in the tenant, active or not: the workspace checks
+// that follow refuse one that cannot run the test.
+func (c cpMCPCatalog) AdminMembership(ctx context.Context, ident store.Identity, tenantID string) (store.MembershipView, bool, error) {
+	ms, err := c.mgr.store.ListMemberships(ctx, ident.ID)
+	if err != nil {
+		return store.MembershipView{}, false, err
+	}
+	for _, m := range ms {
+		if m.TenantID == tenantID {
+			return m, true, nil
+		}
+	}
+	return store.MembershipView{}, false, nil
+}
+
+func (c cpMCPCatalog) CreateCatalogDefinition(ctx context.Context, t store.Tenant, createdBy string, d mcpcatalogsrv.TenantCatalogDef) (store.MCPServerRow, *mcpcatalogsrv.APIError) {
+	row, aerr := mcpsrv.NewServerAPI(cpDeps{c.mgr}).CreateCatalogDefinition(ctx, t, createdBy, mcpsrv.CatalogDefinition{
+		Name: d.Name, Label: d.Label, Assistant: d.Assistant, Session: d.Session, Kinds: d.Kinds, Ref: d.Ref})
+	return row, catalogDefErr(aerr)
+}
+
+func (c cpMCPCatalog) AdoptCatalogDefinition(ctx context.Context, t store.Tenant, id string, revision int64, ref store.MCPServerCatalog) (store.MCPServerRow, *mcpcatalogsrv.APIError) {
+	row, aerr := mcpsrv.NewServerAPI(cpDeps{c.mgr}).AdoptCatalogDefinition(ctx, t, id, revision, ref)
+	return row, catalogDefErr(aerr)
+}
+
+func catalogDefErr(e *mcpsrv.APIError) *mcpcatalogsrv.APIError {
+	if e == nil {
+		return nil
+	}
+	return &mcpcatalogsrv.APIError{Status: e.Status, Code: e.Code, Message: e.Message}
+}
+
+// agentCatalogCall is AddToWorkspace (probe false) or ProbeInWorkspace (probe true) for the
+// resolved workspace res. ctx ends with the request, kept only with the membership's removal (or
+// the call's return).
+func (c cpMCPCatalog) agentCatalogCall(w http.ResponseWriter, ctx, kept context.Context, res *resolved, probe bool,
 	judge func(context.Context) ([]byte, bool), answered func(context.Context, mcpcatalogsrv.AgentAnswer)) bool {
 	// Read after the filing above, so a removal committed before it is seen here and one
 	// committed after it cancels kept. The tenant's sign-in method and network rules are applied
@@ -338,7 +388,10 @@ func (c cpMCPCatalog) agentCatalogAdd(w http.ResponseWriter, ctx, kept context.C
 	if !ok {
 		return false
 	}
-	const agentPath = "/mcp-servers/catalog"
+	agentPath := "/mcp-servers/catalog"
+	if probe {
+		agentPath = "/mcp-servers/catalog/probe"
+	}
 	mark, aerr := c.mgr.memberOriginSign(res, http.MethodPost, agentPath, "", body, time.Now())
 	if aerr != nil {
 		writeAPIErr(w, aerr)

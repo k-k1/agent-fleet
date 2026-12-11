@@ -301,6 +301,9 @@ var adminWriteRouteAudits = map[string]adminWriteRouteAudit{
 	// The fetch only refreshes the deployment-wide copy of the published list, which the
 	// schedule refreshes anyway; no tenant's held list, settings or members change until an
 	// apply, and the apply is audited.
+	// The tenant distribution of a catalog entry (internal/mcpcatalogsrv distribute.go): its row is
+	// written after the definition is stored, whether or not the client is still there.
+	"POST /api/admin/tenants/{slug}/mcp-catalog/distribute":     {marker: `mcp.catalog.distribute`},
 	"POST /api/admin/tenants/{slug}/mcp-catalog-featured/fetch": {exempt: "refreshes only the deployment-wide copy of the published featured list; nothing tenant-visible changes until an apply, which is audited"},
 }
 
