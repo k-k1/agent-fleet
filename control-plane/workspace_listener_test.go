@@ -240,6 +240,8 @@ func TestWorkspaceListenerServesKnownAgentCalls(t *testing.T) {
 		{"GET", "/internal/route-policy"},
 		{"PUT", "/internal/watch-subjects"},
 		{"GET", "/internal/mcp-servers"},
+		{"POST", "/internal/mcp-servers/m1/catalog-pin"},
+		{"POST", "/internal/mcp-servers/m1/catalog-issuer-changed"},
 		{"GET", "/internal/aws-profiles"},
 		{"GET", "/internal/gcp-profiles"},
 		{"GET", "/internal/memo-queues"},

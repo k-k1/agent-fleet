@@ -92,9 +92,9 @@ func TestIssuerConfirmMovesThePinAndEndsThePending(t *testing.T) {
 		!strings.Contains(a[0], "to "+mcpcatalog.AuditIssuer(pendingIssuer)) || strings.Contains(a[0], "/p") {
 		t.Fatalf("audit %v", a)
 	}
-	// Confirmed once: the same request again finds nothing pending.
+	// Confirmed once: the same request again names the issuer now pinned.
 	w = serve(cp, cat, http.MethodPost, issuerPath, issuerBody(pendingIssuer, token))
-	if w.Code != http.StatusConflict || errCode(t, w) != codeIssuerNotPending {
+	if w.Code != http.StatusConflict || errCode(t, w) != codeIssuerUnchanged {
 		t.Fatalf("again: %d %s", w.Code, w.Body)
 	}
 }
@@ -148,8 +148,7 @@ func TestIssuerConfirmRefusalsBeforeTheProbe(t *testing.T) {
 		{"not an admin", issuerPath, pendingIssuer, func(_ *testing.T, cp *fakeCP) { cp.admin = false }, http.StatusForbidden, "forbidden"},
 		{"no issuer", issuerPath, "", nil, http.StatusBadRequest, "bad_request"},
 		{"unknown id", strings.Replace(issuerPath, "def-1", "nope", 1), pendingIssuer, nil, http.StatusNotFound, "mcp_not_found"},
-		{"another issuer than the pending one", issuerPath, "https://auth.example.com/q", nil, http.StatusConflict, codeIssuerNotPending},
-		{"nothing pending", issuerPath, pendingIssuer, sql(`UPDATE mcp_server SET catalog_issuer_pending=''`), http.StatusConflict, codeIssuerNotPending},
+		{"the pinned issuer", issuerPath, oldIssuer, nil, http.StatusConflict, codeIssuerUnchanged},
 		{"a plain definition", issuerPath, pendingIssuer, sql(`UPDATE mcp_server SET catalog_registry=''`), http.StatusConflict, codeNotPinnedOAuth},
 		{"pinned to no OAuth", issuerPath, pendingIssuer, sql(`UPDATE mcp_server SET catalog_no_oauth=1, catalog_issuer='', auth=''`),
 			http.StatusConflict, codeNotPinnedOAuth},
@@ -401,5 +400,66 @@ func TestIssuerConfirmTheWriteChecksTheRoleAgain(t *testing.T) {
 	}
 	if r, _, _ := cp.st.GetMCPServer(context.Background(), cp.tenant.ID, "def-1"); r.Catalog.Issuer != oldIssuer || len(issuerAudit(t, cp)) != 0 {
 		t.Fatalf("written: %+v", r.Catalog)
+	}
+}
+
+// The pending issuer is a member's report, a hint: the administrator's own connection test decides.
+// Nothing pending, another issuer pending, and a report that replaces the pending one while the
+// test runs (before the final transaction) all leave the confirmation of what the test selected
+// possible.
+func TestIssuerConfirmDoesNotDependOnThePendingReport(t *testing.T) {
+	for name, setup := range map[string]func(t *testing.T, cp *fakeCP){
+		"nothing pending": execStmt(`UPDATE mcp_server SET catalog_issuer_pending=''`),
+		"another pending": execStmt(`UPDATE mcp_server SET catalog_issuer_pending='https://bogus.example.net'`),
+		"replaced during the test": func(t *testing.T, cp *fakeCP) {
+			probe := cp.probe
+			cp.probe = func(body []byte) (int, string) {
+				if _, err := cp.st.DB().Exec(`UPDATE mcp_server SET catalog_issuer_pending='https://bogus.example.net'`); err != nil {
+					t.Error(err)
+				}
+				return probe(body)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cp := newFakeCP(t)
+			before := adoptFixture(t, cp)
+			cp.probe = agentAnswers(http.StatusOK, probeAnswer(pendingIssuer, nil))
+			cat := fresh()
+			setup(t, cp)
+			token := issuerToken(t, cp, cat)
+			w := serve(cp, cat, http.MethodPost, issuerPath, issuerBody(pendingIssuer, token))
+			if w.Code != http.StatusOK {
+				t.Fatalf("%d %s", w.Code, w.Body)
+			}
+			r, _, _ := cp.st.GetMCPServer(context.Background(), cp.tenant.ID, "def-1")
+			if r.Catalog.Issuer != pendingIssuer || r.Catalog.IssuerPending != "" || r.Catalog.PinGen != before.Catalog.PinGen+1 {
+				t.Fatalf("stored %+v", r.Catalog)
+			}
+		})
+	}
+}
+
+// What the administrator's test selected is what is confirmed: naming the reported issuer when the
+// test selects another is stale, whatever is pending.
+func TestIssuerConfirmNamesWhatTheTestSelected(t *testing.T) {
+	cp := newFakeCP(t)
+	before := adoptFixture(t, cp)
+	cp.probe = agentAnswers(http.StatusOK, probeAnswer("https://auth.example.com/real", nil))
+	w := serve(cp, fresh(), http.MethodPost, issuerPath, issuerBody(pendingIssuer, ""))
+	if w.Code != http.StatusConflict || errCode(t, w) != codeIssuerStale {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if r, _, _ := cp.st.GetMCPServer(context.Background(), cp.tenant.ID, "def-1"); r.Catalog != before.Catalog || r.Revision != before.Revision {
+		t.Fatalf("written: %+v", r)
+	}
+}
+
+// execStmt is a setup that runs stmt on the fake Control Plane's store.
+func execStmt(stmt string) func(*testing.T, *fakeCP) {
+	return func(t *testing.T, cp *fakeCP) {
+		if _, err := cp.st.DB().Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

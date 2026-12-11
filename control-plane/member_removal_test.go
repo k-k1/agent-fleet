@@ -133,6 +133,7 @@ func TestRemovedMemberIsRefusedOnEveryWorkspaceRoute(t *testing.T) {
 		{"POST", "/internal/mcp-servers/m1/oauth/token"},
 		{"POST", "/internal/mcp-servers/m1/oauth/revoke"},
 		{"POST", "/internal/mcp-servers/m1/catalog-pin"},
+		{"POST", "/internal/mcp-servers/m1/catalog-issuer-changed"},
 		{"GET", "/internal/aws-profiles"},
 		{"GET", "/internal/gcp-profiles"},
 		{"GET", "/internal/memo-categories"},

@@ -16,8 +16,8 @@ import (
 const (
 	// codeNotPinnedOAuth: the definition is not pinned to an OAuth issuer at its own URL.
 	codeNotPinnedOAuth = "mcp_catalog_not_pinned_oauth"
-	// codeIssuerNotPending: the issuer named is not the one the definition holds as changed.
-	codeIssuerNotPending = "mcp_catalog_issuer_not_pending"
+	// codeIssuerUnchanged: the issuer named is the one the definition is pinned to already.
+	codeIssuerUnchanged = "mcp_catalog_issuer_unchanged"
 	// codeIssuerStale: the administrator's own connection test selected another issuer than the one
 	// being confirmed (or none), so the report is not what the server does now.
 	codeIssuerStale = "mcp_catalog_issuer_stale"
@@ -28,7 +28,8 @@ const (
 
 // issuerConfirmRequest is POST /api/admin/tenants/{slug}/mcp-servers/{id}/catalog-issuer.
 type issuerConfirmRequest struct {
-	// Issuer is the full issuer being confirmed: the definition's pending one.
+	// Issuer is the full issuer being confirmed, as the Console showed it: usually the definition's
+	// pending one. The administrator's own connection test must select exactly it.
 	Issuer string `json:"issuer"`
 	// Confirm is the token a 409 mcp_catalog_confirm answered.
 	Confirm string `json:"confirm,omitempty"`
@@ -43,18 +44,25 @@ type issuerConfirmWire struct {
 }
 
 // confirmIssuer is POST /api/admin/tenants/{slug}/mcp-servers/{id}/catalog-issuer: an administrator
-// accepts the issuer a pinned tenant definition was reported to have moved to (ADR 0150 decision 5,
-// "the tenant's admin confirms the new issuer"). In order, each step refusing before the next runs:
+// accepts the issuer a pinned tenant definition moved to (ADR 0150 decision 5, "the tenant's admin
+// confirms the new issuer").
+//
+// The pending issuer is a hint, not a gate. A member's workspace reports it when a sign-in is
+// refused, and any active member can report something else first (internal/mcpsrv
+// mcp_catalog_issuer_report.go). The authority is the administrator's own connection test,
+// so whatever is pending, or nothing, never keeps an administrator from restoring sign-in.
+//
+// In order, each step refusing before the next runs:
 //
 //  1. a tenant administrator; a definition of the tenant pinned to an OAuth issuer at its own URL,
-//     holding exactly this issuer as pending, with no client registered at another issuer;
+//     not already pinned to this issuer, with no client registered at another issuer;
 //  2. the administrator's own membership with a workspace, and a slot among distributeFlights;
 //  3. the pinned version and mcporigin's verdict for its remote, read fresh (note H: the current
 //     verdict, Warning included, is what the administrator confirms against). A version the
 //     Registry no longer has, or a remote now at another URL, is shown Not judged; an unreadable
 //     Registry is 503, since nothing is confirmed without the evidence;
 //  4. the connection test in that workspace, given mcporigin's observed issuer: it must select
-//     exactly the pending issuer, or the report is stale (409, nothing written). An issuer on
+//     exactly the issuer named, or the request is stale (409, nothing written). An issuer on
 //     another host than observed shows the entry as a Warning, advisory only: the member policy
 //     does not apply and the confirmation stays possible;
 //  5. the administrator's role again, after the test;
@@ -145,7 +153,7 @@ func (a api) confirmIssuer(w http.ResponseWriter, r *http.Request) {
 				Issuer string          `json:"issuer,omitempty"`
 				Probe  json.RawMessage `json:"probe"`
 			}{errorDetail{Code: codeIssuerStale,
-				Message: "your connection test selected another authorization server than the one reported; nothing was changed"},
+				Message: "your connection test selected another authorization server than the one named; nothing was changed"},
 				p.Issuer, p.Probe})
 			return
 		}
@@ -252,9 +260,9 @@ func issuerConfirmable(row store.MCPServerRow, issuer string) *APIError {
 	case c.Registry == "" || c.NoOAuth || row.Auth != "oauth" || c.URL != row.URL:
 		return &APIError{http.StatusConflict, codeNotPinnedOAuth,
 			"this server was not added from the MCP catalog with sign-in at this address; there is no issuer to confirm"}
-	case c.IssuerPending == "" || c.IssuerPending != issuer:
-		return &APIError{http.StatusConflict, codeIssuerNotPending,
-			"this server has no change to this authorization server waiting for confirmation; read it again"}
+	case mcpcatalog.IssuerEquivalent(c.Issuer, issuer):
+		return &APIError{http.StatusConflict, codeIssuerUnchanged,
+			"this is already the server's authorization server; nothing to confirm"}
 	case row.OAuthClientID != "" && row.OAuthIssuer != issuer:
 		return &APIError{http.StatusConflict, codeAdoptClient,
 			"the server's registered client is at the old authorization server; remove the client first"}
@@ -272,8 +280,8 @@ func issuerConfirmErr(err error) *APIError {
 		return &APIError{http.StatusConflict, "mcp_changed_meanwhile", "the server was changed meanwhile; read it again and retry"}
 	case errors.Is(err, store.ErrMCPServerNotPinnedOAuth):
 		return &APIError{http.StatusConflict, codeNotPinnedOAuth, "this server has no catalog issuer to confirm"}
-	case errors.Is(err, store.ErrMCPServerIssuerNotPending):
-		return &APIError{http.StatusConflict, codeIssuerNotPending, "this server has no change to this authorization server waiting"}
+	case errors.Is(err, store.ErrMCPServerIssuerUnchanged):
+		return &APIError{http.StatusConflict, codeIssuerUnchanged, "this is already the server's authorization server"}
 	case errors.Is(err, store.ErrMCPServerNotTenantAdmin):
 		return &APIError{http.StatusForbidden, "forbidden", "tenant admin required"}
 	case errors.Is(err, store.ErrMCPServerAdoptClient):

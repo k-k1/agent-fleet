@@ -643,6 +643,8 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 	// until the member confirms the new one. Checked before chooseClient, the first request to
 	// the authorization server, and before a pending state is stored.
 	if e := catalogIssuerCheck(d, srv.Issuer); e != nil {
+		// A tenant definition's administrator confirms the new issuer: tell the Control Plane which.
+		reportTenantIssuerChanged(d, e)
 		return StartResult{}, e
 	}
 	stepUp := req.Scope
