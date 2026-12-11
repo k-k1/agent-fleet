@@ -12,6 +12,7 @@ package mcpcatalogsrv
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -203,7 +204,7 @@ func TestDistributeConfirmations(t *testing.T) {
 			var token string
 			for i, confirm := range []string{"", "v1.1.made-up", "<altered>"} {
 				if confirm == "<altered>" {
-					confirm = token[:len(token)-2] + "AA"
+					confirm = alterConfirmMAC(t, token)
 				}
 				w := try(confirm)
 				got := decode[confirmAnswer](t, w)
@@ -850,4 +851,17 @@ func TestDistributeWakesTheStatusChecker(t *testing.T) {
 	if !woken(chk) {
 		t.Fatal("a stored distribution did not wake the checker")
 	}
+}
+
+// alterConfirmMAC is token with one bit of its MAC flipped: always another MAC, where replacing
+// characters could leave one that already ended in them unchanged.
+func alterConfirmMAC(t *testing.T, token string) string {
+	t.Helper()
+	i := strings.LastIndexByte(token, '.')
+	mac, err := base64.RawURLEncoding.DecodeString(token[i+1:])
+	if i < 0 || err != nil || len(mac) == 0 {
+		t.Fatalf("not a confirmation token: %q", token)
+	}
+	mac[0] ^= 1
+	return token[:i+1] + base64.RawURLEncoding.EncodeToString(mac)
 }
