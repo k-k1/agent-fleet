@@ -142,7 +142,7 @@ func TestCatalogCreateRoute(t *testing.T) {
 // Registered without the wrapper, the handlers still refuse an unmarked request.
 func TestCatalogHandlersRefuseWithoutAMark(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	for name, h := range map[string]http.HandlerFunc{"add": HandleServerCatalogCreate, "confirm": HandleCatalogIssuer} {
+	for name, h := range map[string]http.HandlerFunc{"add": HandleServerCatalogCreate, "confirm": HandleCatalogIssuer, "probe": HandleCatalogProbe} {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(`{}`))
 		r.Header.Set("Content-Type", "application/json")
@@ -485,5 +485,126 @@ func TestCatalogTextWithheldOnTheAddAndOnTheStoredTest(t *testing.T) {
 	_ = test(`{"id":"` + added.Server.ID + `","name":"x","transport":"http","url":"` + other.URL + `/mcp"}`)
 	if catalogTests.Load() != 1 {
 		t.Errorf("a typed URL went through the catalog test (%d)", catalogTests.Load())
+	}
+}
+
+// The probe answers the test, what a reference would record and the hosts to allow, and stores
+// nothing; a refusal has the add's envelope. Header values sent are not repeated in the answer.
+func TestCatalogProbeRoute(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	old := mcpreg.SetCatalogAllowLocal(true)
+	t.Cleanup(func() { mcpreg.SetCatalogAllowLocal(old) })
+	signer := memberorigintest.Install(t)
+	probe := func(body string) *httptest.ResponseRecorder {
+		return signed(signer, HandleCatalogProbe, CatalogProbeMaxRequest, "/mcp-servers/catalog/probe", "", body)
+	}
+	srv := publicMCPTool(t, "secret-value-tool")
+	w := probe(`{"url":"` + srv.URL + `/mcp","headers":{"X-Key":"secret-value"},"observedIssuer":"https://as.example/"}`)
+	var ok mcpreg.CatalogProbeResult
+	if err := json.Unmarshal(w.Body.Bytes(), &ok); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("probe = %d %s", w.Code, w.Body.String())
+	}
+	if !ok.NoOAuth || ok.Issuer != "" || ok.IssuerCompared || !ok.Probe.OK || ok.Probe.OAuthCheck != mcpreg.OAuthCheckNone ||
+		len(ok.EgressHosts) != 1 || ok.EgressHosts[0] != "127.0.0.1" {
+		t.Errorf("probe answer %+v", ok)
+	}
+	if strings.Contains(w.Body.String(), "secret-value") {
+		t.Errorf("the answer repeats what the request sent: %s", w.Body.String())
+	}
+	if s, err := secrets.Load(); err != nil || len(s.MCP) != 0 {
+		t.Errorf("a probe stored %+v (%v)", s.MCP, err)
+	}
+
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "nope", http.StatusUnauthorized)
+	}))
+	t.Cleanup(down.Close)
+	w = probe(`{"url":"` + down.URL + `/mcp"}`)
+	var refused struct {
+		Error struct {
+			Code  string              `json:"code"`
+			Probe *mcpreg.ProbeResult `json:"probe"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &refused)
+	if w.Code != http.StatusConflict || refused.Error.Code != mcpreg.CatalogErrProbe || refused.Error.Probe == nil {
+		t.Errorf("inconclusive probe = %d %s", w.Code, w.Body.String())
+	}
+	if w := probe(`{}`); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), mcpreg.CatalogErrInvalid) {
+		t.Errorf("no URL = %d %s", w.Code, w.Body.String())
+	}
+	// A refused URL is not echoed back at the request's own length.
+	long := "https://" + strings.Repeat("a", 100<<10) + ".example/mcp"
+	if w := probe(`{"url":"` + long + `"}`); w.Code < 400 || w.Body.Len() > 4096 {
+		t.Errorf("a long URL = %d, %d bytes: %.600s", w.Code, w.Body.Len(), strings.ReplaceAll(w.Body.String(), strings.Repeat("a", 64), "…"))
+	}
+	if w := probe(`{"url":"ftp://` + strings.Repeat("a", 100<<10) + `/mcp"}`); w.Code != http.StatusBadRequest || w.Body.Len() > 4096 {
+		t.Errorf("a long URL the definition check refuses = %d, %d bytes", w.Code, w.Body.Len())
+	}
+}
+
+// The probe is a member's request bound to its route, its body and its member: a mark made for
+// another path, another body or another member is refused before anything is dialed.
+func TestCatalogProbeRefusesAMarkForAnotherRequest(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	old := mcpreg.SetCatalogAllowLocal(true)
+	t.Cleanup(func() { mcpreg.SetCatalogAllowLocal(old) })
+	signer := memberorigintest.Install(t)
+	var dialed atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		dialed.Add(1)
+		http.Error(w, "nope", http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+	body := `{"url":"` + srv.URL + `/mcp"}`
+	send := func(mutate func(*memberorigin.Claims)) int {
+		r := httptest.NewRequest(http.MethodPost, "/mcp-servers/catalog/probe", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		cl := memberorigintest.Claims(r, []byte(body))
+		mutate(&cl)
+		r.Header.Set(memberorigin.Header, signer.Mark(cl))
+		w := httptest.NewRecorder()
+		memberorigin.Require(CatalogProbeMaxRequest, http.HandlerFunc(HandleCatalogProbe)).ServeHTTP(w, r)
+		return w.Code
+	}
+	for name, m := range map[string]func(*memberorigin.Claims){
+		"path":   func(c *memberorigin.Claims) { c.Path = "/mcp-servers/catalog" },
+		"body":   func(c *memberorigin.Claims) { c.BodySHA256 = strings.Repeat("0", 64) },
+		"member": func(c *memberorigin.Claims) { c.Membership = "mb-someone-else" },
+	} {
+		if code := send(m); code < 400 {
+			t.Errorf("a mark for another %s = %d", name, code)
+		}
+	}
+	if n := dialed.Load(); n != 0 {
+		t.Errorf("refused probes dialed the server %d times", n)
+	}
+	if code := send(func(*memberorigin.Claims) {}); code >= 500 || dialed.Load() == 0 {
+		t.Errorf("the matching mark = %d, dialed %d", code, dialed.Load())
+	}
+}
+
+// Without the tests' loopback allowance the probe runs under the catalog's network rules: a
+// local address is not dialed.
+func TestCatalogProbeKeepsTheCatalogNetworkRules(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	signer := memberorigintest.Install(t)
+	var dialed atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		dialed.Add(1)
+	}))
+	t.Cleanup(srv.Close)
+	w := signed(signer, HandleCatalogProbe, CatalogProbeMaxRequest, "/mcp-servers/catalog/probe", "", `{"url":"`+srv.URL+`/mcp"}`)
+	if w.Code == http.StatusOK || dialed.Load() != 0 {
+		t.Errorf("a local address = %d, dialed %d: %s", w.Code, dialed.Load(), w.Body.String())
+	}
+}
+
+// An answer that still does not fit after trimming is replaced by a short refusal.
+func TestCatalogAnswerTooLargeAfterTrimming(t *testing.T) {
+	w := httptest.NewRecorder()
+	writeCatalogAnswer(w, http.StatusOK, map[string]string{"issuer": strings.Repeat("x", CatalogAddMaxAnswer)}, &mcpreg.ProbeResult{})
+	if w.Code != http.StatusBadGateway || w.Body.Len() > 1024 {
+		t.Errorf("oversized answer = %d, %d bytes", w.Code, w.Body.Len())
 	}
 }

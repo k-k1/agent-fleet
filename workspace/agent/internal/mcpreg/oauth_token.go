@@ -288,18 +288,19 @@ func refreshGrantOnce(ctx context.Context, serverID, rejected string) (token, re
 	mu := lockFor(key)
 	mu.Lock()
 	defer mu.Unlock()
-	if d.CatalogRef != nil {
-		// The grant is read again and renewed under the definition's gate: a confirmation that
-		// moves its issuer cannot land between that read and the renewal's request.
-		ctx = withCatalogNet(ctx)
-		gate := catalogGate(serverID)
-		gate.RLock()
-		defer gate.RUnlock()
-	}
+	// The grant is read again and renewed under the definition's gate: no confirmation, edit or
+	// tenant poll that moves its issuer lands between that read and the renewal's request. The
+	// network rules follow the definition as read under it.
+	gate := catalogGate(serverID)
+	gate.RLock()
+	defer gate.RUnlock()
 
 	epoch = refusalEpochNow()
 	if data, reg, d, lerr = grantLoad(serverID); lerr != nil {
 		return "", "", "", ErrNotSignedIn, false
+	}
+	if d.CatalogRef != nil {
+		ctx = withCatalogNet(ctx)
 	}
 	g := findGrantFor(data, d)
 	if g == nil {

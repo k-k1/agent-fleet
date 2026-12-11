@@ -625,7 +625,11 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 	// What discovery was given (where the server is, how it authenticates, which client) decides which
 	// authorization server was found: if any of it changed meanwhile, that answer is about another
 	// server and no authorization URL is made from it. Scopes alone may change; the latest is used.
-	if now.Transport != TransportHTTP || now.Auth != AuthOAuth || now.URL != d.URL || !reflect.DeepEqual(now.OAuthClient, d.OAuthClient) {
+	// A catalog reference that came or went is stale too: discovery ran under the network rules of
+	// the definition it was given, and an issuer it now pins is checked against metadata read
+	// without them otherwise.
+	if now.Transport != TransportHTTP || now.Auth != AuthOAuth || now.URL != d.URL || !reflect.DeepEqual(now.OAuthClient, d.OAuthClient) ||
+		!reflect.DeepEqual(now.CatalogRef, d.CatalogRef) {
 		return StartResult{}, oerr(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while the sign-in was being prepared; try again")
 	}
 	d = now
@@ -674,7 +678,7 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 	members := []secrets.MCPOAuthGrantMember{{ServerID: d.ID, Resource: rep.Resource, Scopes: d.Scopes}}
 	group := ""
 	scope, resources := plan(members, false)
-	if _, ok := tenantClient(d, srv); ok && !(req.Alone && req.GrantGroup != "") && grantGroup(d) != "" && groupIssuer(d.OAuthClient.Issuer) == groupIssuer(srv.Issuer) &&
+	if _, ok := tenantClient(d, srv); ok && !(req.Alone && req.GrantGroup != "") && grantGroup(d) != "" && d.CatalogRef == nil && groupIssuer(d.OAuthClient.Issuer) == groupIssuer(srv.Issuer) &&
 		!sharingRefused(grantGroup(d)) && (req.Registration == "" || req.Registration == OAuthRegPreregistered) {
 		if peers, ok := groupPeers(reg, d); ok {
 			all := members
@@ -710,19 +714,16 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 	var cl clientIdentity
 	var oe *OAuthError
 	var gen uint64
-	if d.CatalogRef != nil {
-		// The registration is the first request to the authorization server: checked against the
-		// definition as it is now and sent under the gate, so no confirmation or edit lands between.
-		gate := catalogGate(d.ID)
-		gate.RLock()
-		if oe = catalogStillAt(d, srv.Issuer); oe == nil {
-			gen = gate.gen
-			cl, oe = chooseClient(ctx, d, srv, req)
-		}
-		gate.RUnlock()
-	} else {
+	// The registration is the first request to the authorization server: checked against the
+	// definition as it is now and sent under its gate, so no confirmation, edit or tenant poll lands
+	// between. Every definition is checked so: a poll can pin a plain one to a catalog issuer.
+	gate := catalogGate(d.ID)
+	gate.RLock()
+	if oe = defStillAt(d, srv.Issuer); oe == nil {
+		gen = gate.gen
 		cl, oe = chooseClient(ctx, d, srv, req)
 	}
+	gate.RUnlock()
 	if oe != nil {
 		return StartResult{}, oe
 	}
@@ -783,13 +784,11 @@ func putPendingCurrent(state string, p *pendingAuth) *OAuthError {
 	if !pendingStillCovers(p) {
 		return oerr(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while the sign-in was being prepared; try again")
 	}
-	if p.catalog {
-		gate := catalogGate(p.serverID)
-		gate.RLock()
-		defer gate.RUnlock()
-		if !pendingGateCurrent(gate, p) {
-			return oerr(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while the sign-in was being prepared; try again")
-		}
+	gate := catalogGate(p.serverID)
+	gate.RLock()
+	defer gate.RUnlock()
+	if !pendingGateCurrent(gate, p) {
+		return oerr(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while the sign-in was being prepared; try again")
 	}
 	return putPending(state, p)
 }
@@ -852,26 +851,26 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	}
 	// Checked before the code is spent, and again under the lock before the grant is stored: a
 	// definition re-pointed, deleted or confirmed at another issuer while the browser was away
-	// gets no token at all. For a catalog definition the check and the exchange run under its gate,
-	// released before the sign-in lock is taken below.
+	// gets no token at all. The check and the exchange run under the definition's gate, released
+	// before the sign-in lock is taken below.
 	if p.catalog {
 		ctx = withCatalogNet(ctx)
-		gate := catalogGate(p.serverID)
-		gate.RLock()
-		gateHeld := true
-		defer func() {
-			if gateHeld {
-				gate.RUnlock()
-			}
-		}()
-		releaseGate = func() {
-			if gateHeld {
-				gateHeld = false
-				gate.RUnlock()
-			}
+	}
+	gate := catalogGate(p.serverID)
+	gate.RLock()
+	gateHeld := true
+	defer func() {
+		if gateHeld {
+			gate.RUnlock()
+		}
+	}()
+	releaseGate = func() {
+		if gateHeld {
+			gateHeld = false
+			gate.RUnlock()
 		}
 	}
-	if !pendingStillCovers(p) || (p.catalog && !pendingGateCurrent(catalogGate(p.serverID), p)) {
+	if !pendingStillCovers(p) || !pendingGateCurrent(gate, p) {
 		return fail(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while this sign-in was open; sign in again")
 	}
 	// The peers are asked for only while they are still what the sign-in was for: one the tenant
@@ -996,20 +995,16 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	}
 	unlock := lockAll(keys)
 	defer unlock()
-	// A catalog grant is stored under its gate, at the generation the sign-in was checked at: no
-	// confirmation or edit since, and none until it is written.
-	releaseStoreGate := func() {}
-	if p.catalog {
-		gate := catalogGate(p.serverID)
-		gate.RLock()
-		if !pendingGateCurrent(gate, p) || !pendingStillCovers(p) {
-			gate.RUnlock()
-			mu.Unlock()
-			revokeUnstored(ctx, g)
-			return fail(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while this sign-in was open; sign in again")
-		}
-		releaseStoreGate = gate.RUnlock
+	// The grant is stored under the gate, at the generation the sign-in was checked at: no
+	// confirmation, edit or tenant poll since, and none until it is written.
+	gate.RLock()
+	if !pendingGateCurrent(gate, p) || !pendingStillCovers(p) {
+		gate.RUnlock()
+		mu.Unlock()
+		revokeUnstored(ctx, g)
+		return fail(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while this sign-in was open; sign in again")
 	}
+	releaseStoreGate := gate.RUnlock
 	if next := successorOf(&g); next != "" {
 		// The AS answered with a refresh token a renewal had already rotated while this exchange
 		// was out: that one is spent, the newest successor is the live one.

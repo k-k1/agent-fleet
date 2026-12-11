@@ -28,12 +28,16 @@ package mcpreg
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -137,12 +141,59 @@ func fetchTenant() (TenantFetchResult, error) {
 		// reports what is in force, with nothing for the caller to do again.
 		return tenantAppliedRes, nil
 	}
-	res.EndedOAuth = endedOAuth(loadTenantCache().Servers, kept)
+	cache := loadTenantCache()
+	// Grants an earlier set ended and could not take out of the store go first: applying another
+	// set could make one of them serve again.
+	if err := sweepRetired(cache.Retired); err != nil {
+		return res, err
+	}
+	prev := cache.Servers
+	kept, lostPins := keepCatalogPins(cachedPins(cache), kept)
+	res.Servers, res.Dropped = len(kept), res.Dropped+lostPins
+	res.EndedOAuth = endedOAuth(prev, kept)
+	// A catalog definition the answer changes or removes is written under its gate, as a member's
+	// edit is (Update): no sign-in or renewal is between its check of the definition and the
+	// request it allowed, and the generation bump ends the sign-ins prepared before.
+	var gates []*gateWrite
+	for _, id := range defsChanged(prev, kept) {
+		gw := catalogGate(id).write()
+		gates = append(gates, gw)
+		defer gw.done()
+	}
+	// The grants a catalog change ends are chosen now, under the gates (no grant of these
+	// definitions is stored or renewed meanwhile), and written as retired with the set: a grant
+	// made after this poll is never taken for one, and ending them cannot be lost between two
+	// writes.
+	ending, err := endingGrants(res.EndedOAuth, kept)
+	if err != nil {
+		// Without the store the grants to end are not known: applying the set without them would
+		// let a later read bring them back.
+		return res, err
+	}
+	var retired []string
+	for _, gs := range ending {
+		for i := range gs {
+			retired = append(retired, grantKey(&gs[i]))
+		}
+	}
+	sort.Strings(retired)
 	// The set and the switch go out in one write: a write that fails leaves the whole previous
 	// cache in place, so this answer is either in force or not at all.
-	changed, err := saveTenantCache(kept, res.FetchedAt, wire.WatchSources)
+	changed, err := saveTenantCacheRetiring(kept, res.FetchedAt, wire.WatchSources, retired)
 	if err != nil {
 		return res, err
+	}
+	for _, gw := range gates {
+		gw.changed = true
+	}
+	if err := sweepRetired(retired); err != nil {
+		// The set that ended them is in force, so they serve nothing; the next poll removes them.
+		log.Printf("mcp tenant: %d ended grant(s) stay in the store until the next poll: %v", len(retired), err)
+	}
+	for i := range res.EndedOAuth {
+		e := &res.EndedOAuth[i]
+		e.Removed = ending[e.ID]
+		endEditedGrants(e.ID, e.Removed)
 	}
 	res.Changed = changed
 	tenantApplied = seq
@@ -170,6 +221,16 @@ func acceptTenant(in []ServerDef) (kept []ServerDef, dropped int) {
 			dropped++
 			continue
 		}
+		if d.CatalogRef != nil {
+			// A reference that does not describe the definition is dropped with it, not
+			// ignored: without it the server would be signed in to unchecked.
+			if !tenantCatalogRefValid(d) {
+				dropped++
+				continue
+			}
+			ref := *d.CatalogRef
+			d.CatalogRef = &ref
+		}
 		kept = append(kept, d)
 	}
 	return kept, dropped
@@ -184,6 +245,21 @@ type EndedOAuth struct {
 	// GroupGone: no definition of the new set is in Group. Its grant then ends with it; while one
 	// is, the grant follows the change (the definition reads as needing more permission).
 	GroupGone bool
+	// Catalog: the definition had a catalog reference, so a revocation goes out under the
+	// catalog's network rules.
+	Catalog bool
+	// IssuerMoved: the definition stays, and its catalog reference now names another issuer.
+	// The grants that end are Obsolete, chosen when the poll applied the move: its own grants the
+	// new reference does not allow. Exactly those go, so a later poll that pins the old issuer
+	// again does not bring them back, and a grant stored after the poll is not taken for one. A
+	// group's grant is not used for it any more (grantApplies) and keeps serving the group. No
+	// sign-in ends: those prepared before the poll ended with its generation (fetchTenant).
+	IssuerMoved bool
+	// Removed are, for a definition with a catalog reference before or after the change, the own
+	// grants the poll ended, chosen when it applied the change and retired with the set it wrote
+	// (tenantCache.Retired): they serve nothing from then on, across a later poll and a restart
+	// alike. What is left is revoking them, which is best effort.
+	Removed []secrets.MCPOAuthGrant
 }
 
 // endedOAuth lists the OAuth definitions of prev whose sign-in next no longer covers: gone,
@@ -204,9 +280,15 @@ func endedOAuth(prev, next []ServerDef) []EndedOAuth {
 		if p.Auth != AuthOAuth {
 			continue
 		}
-		if n, ok := now[p.ID]; !ok || n.Auth != AuthOAuth || !sameURL(n.URL, p.URL) || !reflect.DeepEqual(n.OAuthClient, p.OAuthClient) {
+		n, ok := now[p.ID]
+		if !ok || n.Auth != AuthOAuth || !sameURL(n.URL, p.URL) || !reflect.DeepEqual(n.OAuthClient, p.OAuthClient) {
 			g := grantGroup(p)
-			out = append(out, EndedOAuth{ID: p.ID, Group: g, GroupGone: g != "" && !groups[g]})
+			out = append(out, EndedOAuth{ID: p.ID, Group: g, GroupGone: g != "" && !groups[g],
+				Catalog: p.CatalogRef != nil || (ok && n.CatalogRef != nil)})
+			continue
+		}
+		if r := n.CatalogRef; r != nil && catalogIssuerMoved(p.CatalogRef, r) {
+			out = append(out, EndedOAuth{ID: p.ID, Catalog: true, IssuerMoved: true})
 		}
 	}
 	return out
@@ -218,17 +300,29 @@ func endedOAuth(prev, next []ServerDef) []EndedOAuth {
 // until then it keeps serving the group's other servers, and this one, no longer what the grant
 // was made for, reads as needing more permission.
 func EndTenantSignIn(ctx context.Context, e EndedOAuth) error {
+	if e.Catalog {
+		ctx = withCatalogNet(ctx) // the revocation goes to an endpoint a catalog entry led to
+	}
 	own := func(g *secrets.MCPOAuthGrant) bool {
 		_, member := grantMember(g, e.ID)
 		return member && g.Group == ""
 	}
-	if _, err := disconnectWhere(ctx, e.ID, "", own); err != nil {
+	if e.Catalog {
+		// The grants were chosen and taken out when the poll applied the change: a sign-in made
+		// since is the definition's new one and stays, and so does one open now.
+		for _, g := range e.Removed {
+			revokeUnstored(ctx, g)
+		}
+	} else if _, err := disconnectWhere(ctx, e.ID, "", own); err != nil {
 		return err
 	}
 	if e.Group == "" || !e.GroupGone {
 		return nil
 	}
-	_, err := disconnectWhere(ctx, e.ID, e.Group, func(g *secrets.MCPOAuthGrant) bool { return g.Group == e.Group })
+	// For a catalog change only the group's own sign-ins end with its grant: one this server
+	// opened alone since the poll is its new sign-in.
+	_, err := disconnectWhere(ctx, e.ID, e.Group, func(g *secrets.MCPOAuthGrant) bool { return g.Group == e.Group },
+		disconnectOpt{groupOnly: e.Catalog})
 	return err
 }
 
@@ -248,6 +342,11 @@ func sameURL(a, b string) bool {
 // unchanged set would make every poll look like a change and re-materialize every CLI config for
 // nothing.
 func saveTenantCache(servers []ServerDef, fetchedAt int64, watchSources bool) (bool, error) {
+	return saveTenantCacheRetiring(servers, fetchedAt, watchSources, nil)
+}
+
+// saveTenantCacheRetiring is saveTenantCache that records retired with the set (tenantCache.Retired).
+func saveTenantCacheRetiring(servers []ServerDef, fetchedAt int64, watchSources bool, retired []string) (bool, error) {
 	prev := loadTenantCache()
 	same := reflect.DeepEqual(runtimeDefs(prev.Servers), runtimeDefs(servers))
 	if same && prev.FetchedAt != 0 {
@@ -259,12 +358,12 @@ func saveTenantCache(servers []ServerDef, fetchedAt int64, watchSources bool) (b
 			// The label, the limit and the switch are read by the Console, the meter and the
 			// watch engine: a write that fails is reported, unlike the stamp below, which only
 			// keeps the set from looking stale.
-			return false, writeTenantCacheWith(servers, fetchedAt, watchSources)
+			return false, writeTenantCacheWith(servers, fetchedAt, watchSources, retired)
 		}
-		_ = writeTenantCacheWith(prev.Servers, fetchedAt, watchSources)
+		_ = writeTenantCacheWith(prev.Servers, fetchedAt, watchSources, retired)
 		return false, nil
 	}
-	if err := writeTenantCacheWith(servers, fetchedAt, watchSources); err != nil {
+	if err := writeTenantCacheWith(servers, fetchedAt, watchSources, retired); err != nil {
 		return false, err
 	}
 	return !same, nil
@@ -272,11 +371,13 @@ func saveTenantCache(servers []ServerDef, fetchedAt int64, watchSources bool) (b
 
 // writeTenantCache writes servers and keeps the tenant switch the cache holds.
 func writeTenantCache(servers []ServerDef, fetchedAt int64) error {
-	return writeTenantCacheWith(servers, fetchedAt, loadTenantCache().WatchSources)
+	c := loadTenantCache()
+	return writeTenantCacheWith(servers, fetchedAt, c.WatchSources, c.Retired)
 }
 
-func writeTenantCacheWith(servers []ServerDef, fetchedAt int64, watchSources bool) error {
-	b, err := json.Marshal(tenantCache{FetchedAt: fetchedAt, Servers: servers, WatchSources: watchSources})
+func writeTenantCacheWith(servers []ServerDef, fetchedAt int64, watchSources bool, retired []string) error {
+	b, err := json.Marshal(tenantCache{FetchedAt: fetchedAt, Servers: servers, WatchSources: watchSources,
+		Pins: nextPins(cachedPins(loadTenantCache()), servers), Retired: retired})
 	if err != nil {
 		return err
 	}
@@ -332,3 +433,109 @@ func normalizeDefs(in []ServerDef) []ServerDef {
 // cache that cannot be read are all "off". An unreachable CP keeps the last answer, as the
 // server set does; the switch going off reaches the engine with the next poll (TenantPollInterval).
 func WatchSourcesAllowed() bool { return loadTenantCache().WatchSources }
+
+// endingGrants are, by definition, the own grants (not a group's) the catalog changes of ended
+// end: for an issuer move those the new reference does not allow, for any other change of a
+// definition with a catalog reference before or after it, every one. Read from the store as it is
+// now; a store that cannot be read is an error when there is anything to choose.
+func endingGrants(ended []EndedOAuth, next []ServerDef) (map[string][]secrets.MCPOAuthGrant, error) {
+	any := false
+	for _, e := range ended {
+		any = any || e.Catalog
+	}
+	if !any {
+		return nil, nil
+	}
+	data, err := secrets.Load()
+	if err != nil {
+		return nil, fmt.Errorf("mcp tenant: the grants a change ends could not be read: %w", err)
+	}
+	out := map[string][]secrets.MCPOAuthGrant{}
+	for _, e := range ended {
+		if !e.Catalog {
+			continue
+		}
+		var d ServerDef
+		for _, n := range next {
+			if n.ID == e.ID {
+				d = n
+			}
+		}
+		for _, g := range data.MCPOAuth {
+			if _, member := grantMember(&g, e.ID); !member || g.Group != "" {
+				continue
+			}
+			if !e.IssuerMoved || !pinAllows(d, g.Issuer) {
+				out[e.ID] = append(out[e.ID], g)
+			}
+		}
+	}
+	return out, nil
+}
+
+// sweepRetired takes the grants keys names out of the store.
+func sweepRetired(keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	return updateGrantSecrets(func(s *secrets.Data) error {
+		kept := s.MCPOAuth[:0]
+		for _, g := range s.MCPOAuth {
+			if !containsString(keys, grantKey(&g)) {
+				kept = append(kept, g)
+			}
+		}
+		s.MCPOAuth = kept
+		return nil
+	})
+}
+
+// retiredSnap is the tenant cache's Retired, read again whenever the file changes: every write
+// renames a new file into place (writeFileAtomic), so a write is another file even within one
+// mtime tick. The cache is the one place a retirement is recorded, so a restart reads it too.
+var retiredSnap struct {
+	sync.Mutex
+	path string
+	file os.FileInfo
+	keys map[string]bool
+}
+
+// grantRetired reports whether the tenant cache in force lists g as retired. A cache that is there
+// and cannot be read answers true and is not remembered: an empty set kept for a failed read would
+// let a retired grant serve until the next write.
+func grantRetired(g *secrets.MCPOAuthGrant) bool {
+	path := tenantCachePath()
+	st, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false // no cache: no tenant definition either
+	}
+	if err != nil {
+		return true
+	}
+	retiredSnap.Lock()
+	defer retiredSnap.Unlock()
+	if f := retiredSnap.file; retiredSnap.path != path || f == nil || !os.SameFile(f, st) || !f.ModTime().Equal(st.ModTime()) || f.Size() != st.Size() {
+		b, err := os.ReadFile(path)
+		var c tenantCache
+		if err == nil {
+			err = json.Unmarshal(b, &c)
+		}
+		if err != nil {
+			retiredSnap.path, retiredSnap.file, retiredSnap.keys = "", nil, nil
+			return true
+		}
+		keys := map[string]bool{}
+		for _, k := range c.Retired {
+			keys[k] = true
+		}
+		retiredSnap.path, retiredSnap.file, retiredSnap.keys = path, st, keys
+	}
+	return retiredSnap.keys[grantKey(g)]
+}
+
+// forgetRetiredSnap drops the remembered set; the next check reads the file.
+func forgetRetiredSnap() {
+	retiredSnap.Lock()
+	retiredSnap.path, retiredSnap.file, retiredSnap.keys = "", nil, nil
+	retiredSnap.Unlock()
+}

@@ -479,9 +479,12 @@ func relayExchange(ctx context.Context, r *http.Request, def ServerDef, target *
 		return nil, p
 	}
 	mc.attribute()
-	resp, err := relayForward(fctx, relayClientFor(def), r, target, body, token, nil)
+	resp, err := relayForwardFenced(fctx, id, g, res, r, target, body, token)
 	if metered != nil {
 		metered(resp, err)
+	}
+	if errors.Is(err, errGrantMoved) {
+		return nil, relayChanged(id)
 	}
 	if err != nil {
 		if mc.deadlineHit() && ctx.Err() == nil {
@@ -504,7 +507,9 @@ func relayExchange(ctx context.Context, r *http.Request, def ServerDef, target *
 			return nil, p
 		}
 		// The retry shares the call's reservation: it is already counted.
-		if resp, err = relayForward(ctx, relayClientFor(def), r, target, body, next, nil); err != nil {
+		if resp, err = relayForwardFenced(ctx, id, g, res, r, target, body, next); errors.Is(err, errGrantMoved) {
+			return nil, relayChanged(id)
+		} else if err != nil {
 			return nil, relayUpstreamDown(id, err)
 		}
 		if resp.StatusCode == http.StatusUnauthorized {
@@ -728,6 +733,26 @@ var relayHTTP = &http.Client{
 // relayForward sends the CLI's request on with the bearer token, or, for a definition without
 // one, with its static headers.
 func relayForward(ctx context.Context, client *http.Client, in *http.Request, target *url.URL, body []byte, token string, static map[string]string) (*http.Response, error) {
+	req, err := relayRequest(ctx, in, target, body, token, static)
+	if err != nil {
+		return nil, err
+	}
+	return client.Do(req)
+}
+
+// relayForwardFenced is relayForward for a bearer of the sign-in gen issued for resource: it is
+// sent only while that sign-in still serves the definition as it is now, over the network the
+// definition is reached by now (sendFenced).
+func relayForwardFenced(ctx context.Context, id, gen, resource string, in *http.Request, target *url.URL, body []byte, token string) (*http.Response, error) {
+	req, err := relayRequest(ctx, in, target, body, token, nil)
+	if err != nil {
+		return nil, err
+	}
+	return sendFenced(req, id, gen, resource, relayHTTP, relayCatalogHTTP)
+}
+
+// relayRequest is the request relayForward sends.
+func relayRequest(ctx context.Context, in *http.Request, target *url.URL, body []byte, token string, static map[string]string) (*http.Request, error) {
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
@@ -755,7 +780,7 @@ func relayForward(ctx context.Context, client *http.Client, in *http.Request, ta
 	for k, v := range static {
 		req.Header.Set(k, v)
 	}
-	return client.Do(req)
+	return req, nil
 }
 
 // relayCatalogHTTP is relayHTTP under the catalog's network rules (catalog_net.go), for the

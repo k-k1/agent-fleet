@@ -787,6 +787,9 @@ func buildMux() *http.ServeMux {
 	mux.Handle("POST /mcp-servers/catalog", memberorigin.Require(mcpx.CatalogAddMaxRequest, http.HandlerFunc(mcpx.HandleServerCatalogCreate)))
 	// The definition's id travels in the body: the CP signs a relayed route by its literal path.
 	mux.Handle("POST /mcp-servers/catalog-issuer", memberorigin.Require(mcpx.CatalogIssuerMaxRequest, http.HandlerFunc(mcpx.HandleCatalogIssuer)))
+	// The connection test alone, for a definition the CP stores itself (a tenant's): signed like the
+	// add, since it dials a URL from the request with the member's network and header values.
+	mux.Handle("POST /mcp-servers/catalog/probe", memberorigin.Require(mcpx.CatalogProbeMaxRequest, http.HandlerFunc(mcpx.HandleCatalogProbe)))
 	// Calls the relay holds for a person's confirmation (ADR 0146 decision 6). The answer takes
 	// the member-origin mark (an agent must not confirm its own call), so its path is literal and
 	// the call's id is in the body.

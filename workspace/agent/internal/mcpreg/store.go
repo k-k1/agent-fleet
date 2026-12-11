@@ -63,6 +63,16 @@ type tenantCache struct {
 	// WatchSources is the tenant switch for member-added watch sources (ADR 0133 §8). Absent
 	// means off: a deployment whose CP predates the switch, or has no bridge, never enables it.
 	WatchSources bool `json:"watchSources,omitempty"`
+	// Pins are the catalog references the tenant gave its definitions, by id, kept while a
+	// definition is absent from the answer or refused: one that comes back at the same URL without
+	// its reference is pinned as before (keepCatalogPins), across restarts too. Only a reference the
+	// answer gives, or a definition at another URL, replaces one.
+	Pins map[string]secrets.MCPCatalogRef `json:"pins,omitempty"`
+	// Retired are the grants (grantKey) a catalog change this set applied has ended, written with
+	// the set so ending them is part of applying it: they leave the store right after, and a poll
+	// that finds any still there removes them before it applies anything (sweepRetired). Until
+	// then the set that ended them is in force, so none of them serves.
+	Retired []string `json:"retired,omitempty"`
 }
 
 func loadTenantCache() tenantCache {
@@ -425,7 +435,17 @@ func Update(id string, in ServerDef) (ServerDef, error) {
 // update is Update's store transaction. ended are the grants it took out of the store: those of a
 // catalog definition whose URL changed or that left OAuth.
 func update(id string, in ServerDef) (ServerDef, []secrets.MCPOAuthGrant, error) {
-	defer catalogGate(id).write()()
+	// A row this member cannot write is refused before the write side is taken: taking it cuts
+	// the calls waiting for their answer, which a refused edit has no reason to.
+	if !storedUserRow(id) {
+		if _, gerr := Get(id); gerr == nil {
+			return ServerDef{}, nil, ErrReadOnly
+		}
+		return ServerDef{}, nil, ErrNotFound
+	}
+	gw := catalogGate(id).write()
+	defer gw.done()
+	var before ServerDef
 	var out ServerDef
 	var ended []secrets.MCPOAuthGrant
 	unmark := false
@@ -442,6 +462,7 @@ func update(id string, in ServerDef) (ServerDef, []secrets.MCPOAuthGrant, error)
 			return errNotStored
 		}
 		stored := s.MCP[idx]
+		before = stored
 		in.ID = stored.ID
 		in.Origin = OriginUser
 		in.CreatedAt = stored.CreatedAt
@@ -508,6 +529,8 @@ func update(id string, in ServerDef) (ServerDef, []secrets.MCPOAuthGrant, error)
 	if err != nil {
 		return ServerDef{}, nil, err
 	}
+	// Any edit of a catalog definition ends its open sign-ins; for another, a new URL or sign-in.
+	gw.changed = before.CatalogRef != nil || before.URL != out.URL || before.Auth != out.Auth
 	if unmark {
 		unmarkCatalogID(id)
 	}
@@ -542,7 +565,14 @@ func endEditedGrants(id string, ended []secrets.MCPOAuthGrant) {
 
 // Delete removes a user-scope definition. Tenant rows can only be opted out of.
 func Delete(id string) error {
-	defer catalogGate(id).write()()
+	if !storedUserRow(id) {
+		if _, gerr := Get(id); gerr == nil {
+			return ErrReadOnly
+		}
+		return ErrNotFound
+	}
+	gw := catalogGate(id).write()
+	defer gw.done()
 	err := editDefs(id, func(s *secrets.Data) error {
 		for i := range s.MCP {
 			if s.MCP[i].ID == id {
@@ -553,6 +583,7 @@ func Delete(id string) error {
 		return errNotStored
 	})
 	if err == nil {
+		gw.changed = true
 		unmarkCatalogID(id)
 		return nil
 	}
@@ -688,4 +719,19 @@ func refuseOwnCP(d ServerDef) error {
 		return nil
 	}
 	return RefuseOwnMCP(d.URL, cpurl.All()...)
+}
+
+// storedUserRow reports whether the member's own store holds a definition with that id. A store
+// that cannot be read answers true: the edit then finds out itself, as before.
+func storedUserRow(id string) bool {
+	s, err := secrets.Load()
+	if err != nil {
+		return true
+	}
+	for _, d := range s.MCP {
+		if d.ID == id {
+			return true
+		}
+	}
+	return false
 }
