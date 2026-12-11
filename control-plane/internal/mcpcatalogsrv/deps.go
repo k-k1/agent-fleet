@@ -51,9 +51,16 @@ type CP interface {
 	// ProposeEgress requests host on the egress allowlist as POST /api/egress/propose does: a
 	// proposed row at most, never an active one, within the same cap on open requests.
 	ProposeEgress(ctx context.Context, ident store.Identity, mv store.MembershipView, host, reason string) (EgressProposal, error)
-	// AdminMembership is ident's own membership in tenant tenantID, found false when there is none
-	// (a platform operator administering a tenant they are not a member of).
+	// AdminMembership is ident's own membership in tenant tenantID with a workspace of its own,
+	// found false when there is none (a platform operator administering a tenant they are not a
+	// member of, or a member who never opened a workspace there). It creates nothing.
 	AdminMembership(ctx context.Context, ident store.Identity, tenantID string) (store.MembershipView, bool, error)
+	// IsTenantAdmin says whether ident administers tenant tenantID now, as TenantAdminFor decides
+	// it, without answering the request: a distribution asks again after its connection test.
+	IsTenantAdmin(ctx context.Context, ident store.Identity, tenantID string) bool
+	// DistributeConfirmKey is the key a distribution's confirmation tokens are signed with: the
+	// same on every replica of this Control Plane, and never sent anywhere.
+	DistributeConfirmKey() []byte
 	// ProbeInWorkspace is AddToWorkspace for the Agent's POST /mcp-servers/catalog/probe: the
 	// catalog's connection test in the workspace of membership mv of ident, storing nothing there.
 	ProbeInWorkspace(w http.ResponseWriter, r *http.Request, ident store.Identity, mv store.MembershipView,

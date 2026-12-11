@@ -165,6 +165,22 @@ func TestAdoptCatalogDefinition(t *testing.T) {
 			}
 		})
 	}
+	t.Run("headers", func(t *testing.T) {
+		for name, set := range map[string]string{"static": `headers_enc='sealed', key_ref='k'`, "each member's": `user_secret=1`} {
+			a, ctx := newMCPServerAPITest(t, true)
+			before := adoptRow(t, a, ctx, "")
+			if _, err := a.store.(*store.SQL).DB().ExecContext(ctx, `UPDATE mcp_server SET auth='', `+set+` WHERE id='s1'`); err != nil {
+				t.Fatal(err)
+			}
+			if _, aerr := a.AdoptCatalogDefinition(ctx, catTenant, "s1", before.Revision, v2Ref("", true)); aerr == nil ||
+				aerr.Code != codeMCPAdoptHeaders {
+				t.Errorf("%s: %+v", name, aerr)
+			}
+			if got, _, _ := a.store.GetMCPServer(ctx, "tenant-a", "s1"); got.URL != before.URL || got.Catalog != before.Catalog {
+				t.Errorf("%s: a refused adoption wrote %+v", name, got)
+			}
+		}
+	})
 	t.Run("own endpoint and another tenant", func(t *testing.T) {
 		a, ctx := newMCPServerAPITest(t, true)
 		cp := a.cp.(testCP)

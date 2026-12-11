@@ -8,6 +8,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
@@ -322,19 +324,38 @@ func (c cpMCPCatalog) ProbeInWorkspace(w http.ResponseWriter, r *http.Request, i
 	return c.agentCatalogCall(w, ctx, kept, res, true, judge, answered)
 }
 
-// AdminMembership is ident's own membership in the tenant, active or not: the workspace checks
-// that follow refuse one that cannot run the test.
+// AdminMembership is ident's own membership in the tenant, active or not, when it has a
+// workspace: the workspace checks that follow refuse one that cannot run the test. Without a
+// workspace row it answers none, because buildResolved would create one and the distribution
+// would answer "not running" for a workspace the administrator never opened.
 func (c cpMCPCatalog) AdminMembership(ctx context.Context, ident store.Identity, tenantID string) (store.MembershipView, bool, error) {
 	ms, err := c.mgr.store.ListMemberships(ctx, ident.ID)
 	if err != nil {
 		return store.MembershipView{}, false, err
 	}
 	for _, m := range ms {
-		if m.TenantID == tenantID {
-			return m, true, nil
+		if m.TenantID != tenantID {
+			continue
 		}
+		_, ok, err := c.mgr.store.GetWorkspaceByMembership(ctx, m.MembershipID)
+		if err != nil || !ok {
+			return store.MembershipView{}, false, err
+		}
+		return m, true, nil
 	}
 	return store.MembershipView{}, false, nil
+}
+
+func (c cpMCPCatalog) IsTenantAdmin(ctx context.Context, ident store.Identity, tenantID string) bool {
+	return c.mgr.tenantAdminFor(ctx, ident, tenantID)
+}
+
+// DistributeConfirmKey derives the confirmation key from the token-signing master, so every
+// replica signs and checks alike and the master itself never signs a confirmation.
+func (c cpMCPCatalog) DistributeConfirmKey() []byte {
+	mac := hmac.New(sha256.New, c.mgr.tokenSignMaster())
+	mac.Write([]byte("agent-fleet mcp-catalog distribute confirmation v1"))
+	return mac.Sum(nil)
 }
 
 func (c cpMCPCatalog) CreateCatalogDefinition(ctx context.Context, t store.Tenant, createdBy string, d mcpcatalogsrv.TenantCatalogDef) (store.MCPServerRow, *mcpcatalogsrv.APIError) {

@@ -235,6 +235,7 @@ export const errors = {
   "err.mcp_catalog_no_workspace": "このテナントにあるご自身のワークスペースから配布してください。接続テストはそこで実行されます",
   "err.mcp_catalog_adopt_other": "このサーバーは同じ MCP カタログのエントリから追加されたものではありません。新しいサーバーとして追加してください",
   "err.mcp_catalog_adopt_client": "このバージョンは、登録済みクライアントとは別の認可サーバーでサインインします。先にクライアントを削除してください",
+  "err.mcp_catalog_adopt_headers": "このサーバーにはヘッダーが設定されています。今の接続先のための値なので、先に削除するか、このバージョンを新しいサーバーとして追加してください",
   "err.mcp_server_limit": "テナントで配布できる MCP サーバーは 500 件までです。追加する分の空きができるまで削除してください",
   "err.mcp_workspace_selection_invalid": "対応する Google Workspace サービスを 1 つ以上と、スコープのセットを選んでください。",
   "err.mcp_invalid": "MCP サーバーの定義が不正です",

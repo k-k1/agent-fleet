@@ -2,6 +2,9 @@ package mcpcatalogsrv
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -27,6 +30,20 @@ const (
 	codeNoWorkspace = "mcp_catalog_no_workspace"
 	// codeAdoptOther: an adoption names a definition not pinned to the same Registry entry.
 	codeAdoptOther = "mcp_catalog_adopt_other"
+	// codeAdoptHeaders: an adoption names a definition that carries headers (internal/mcpsrv
+	// answers the same code from the store's own check).
+	codeAdoptHeaders = "mcp_catalog_adopt_headers"
+)
+
+const (
+	// distributeFlights bounds the distributions running at once on this Control Plane. Each one
+	// reads the Registry and mcporigin fresh and holds a connection test of up to 90 seconds that a
+	// client going away does not cancel, so an unbounded number of requests, even ones that will
+	// never be allowed to write, would be as many upstream reads and Agent calls. One past the
+	// bound is refused before any of them, not queued.
+	distributeFlights = 4
+	// confirmTTL bounds how long a confirmation token stands.
+	confirmTTL = 15 * time.Minute
 )
 
 // distributeRequest is POST /api/admin/tenants/{slug}/mcp-catalog/distribute. As in the member's
@@ -45,16 +62,45 @@ type distributeRequest struct {
 	// AdoptID moves an existing definition pinned to the same Registry entry to this version in
 	// place (ADR 0150 decision 5, "adopting it is an edit by a person").
 	AdoptID string `json:"adoptId,omitempty"`
-	// Confirm repeats what a 409 mcp_catalog_confirm answered, for an entry that needs it.
-	Confirm *confirmWire `json:"confirm,omitempty"`
+	// Confirm is the token a 409 mcp_catalog_confirm answered, for an entry that needs one.
+	Confirm string `json:"confirm,omitempty"`
 }
 
-// confirmWire is the confirmation an entry needs: its badge, and the reason, a token the
-// distribution computes from the badge's facts and the connection test. Any change to either
-// between the answer and the repeated request asks again.
+// confirmWire is the confirmation an entry needs: its badge and the reason, for the administrator
+// to read, and the token to send back. The token is the Control Plane's own signature over
+// everything the confirmation was given for (confirmSubject), so it cannot be made without the
+// 409, and a change to any of it between the answer and the repeated request asks again.
 type confirmWire struct {
 	Badge  string `json:"badge"`
 	Reason string `json:"reason"`
+	Token  string `json:"token"`
+}
+
+// confirmSubject is what one confirmation stands for: who, in which tenant, writes what, of which
+// exact remote, judged how, and signing in where. Every field the administrator was shown or the
+// write depends on is here; one that is not is not confirmed.
+type confirmSubject struct {
+	Tenant   string   `json:"tenant"`
+	Admin    string   `json:"admin"`
+	Mode     string   `json:"mode"`
+	Target   string   `json:"target"`
+	Revision int64    `json:"revision,omitempty"`
+	Label    string   `json:"label,omitempty"`
+	Targets  string   `json:"targets,omitempty"`
+	Kinds    []string `json:"kinds,omitempty"`
+	Registry string   `json:"registry"`
+	Name     string   `json:"name"`
+	Version  string   `json:"version"`
+	Index    int      `json:"index"`
+	URL      string   `json:"url"`
+	Badge    string   `json:"badge"`
+	Reason   string   `json:"reason"`
+	Reasons  []string `json:"reasons,omitempty"`
+	// VerdictAt and ReadAt are the verdict's file and reading the badge was given from.
+	VerdictAt string `json:"verdictAt,omitempty"`
+	ReadAt    string `json:"readAt,omitempty"`
+	Issuer    string `json:"issuer,omitempty"`
+	NoOAuth   bool   `json:"noOAuth,omitempty"`
 }
 
 // agentProbeRequest is the Agent's POST /mcp-servers/catalog/probe (mcpreg.CatalogProbeRequest).
@@ -126,21 +172,25 @@ type confirmAnswer struct {
 // distribute is POST /api/admin/tenants/{slug}/mcp-catalog/distribute (ADR 0150 decisions 5, 6).
 // In order, each step refusing before the next runs:
 //
-//  1. a tenant administrator, and with AdoptID a definition pinned to this Registry entry;
-//  2. the administrator's own membership in the tenant: the connection test runs in their
-//     workspace (Q4 of #6081);
-//  3. the exact version, read fresh: unreadable is 503, deleted or missing is refused;
-//  4. the remote at that index: streamable-http, no URL template, and no declared headers, since a
+//  1. a tenant administrator, and with AdoptID a definition pinned to this Registry entry that
+//     carries no headers;
+//  2. the administrator's own membership in the tenant, with a workspace: the connection test runs
+//     in it (Q4 of #6081);
+//  3. a slot among distributeFlights, before anything is read upstream;
+//  4. the exact version, read fresh: unreadable is 503, deleted or missing is refused;
+//  5. the remote at that index: streamable-http, no URL template, and no declared headers, since a
 //     tenant definition from the catalog cannot carry them yet (#6124);
-//  5. mcporigin's entry, read fresh, joined and badged as at adding. The member policy does not
+//  6. mcporigin's entry, read fresh, joined and badged as at adding. The member policy does not
 //     apply: an administrator may distribute any entry that is not deleted, Warning included;
-//  6. the connection test in the administrator's workspace (the Agent's catalog probe, signed as
+//  7. the connection test in the administrator's workspace (the Agent's catalog probe, signed as
 //     the administrator): the issuer it selects is what the definition records. An issuer on
 //     another host than mcporigin observed makes the entry a Warning;
-//  7. the confirmation: every badge but Official and Publisher's own domain, and a Warning from
-//     step 6, needs one that repeats the reason (409 with it otherwise). Nothing is stored before;
-//  8. the store: a new definition, or the adoption in place in one write;
-//  9. a proposed allowlist row for each host the server dials, never an approved one, and the
+//  8. the administrator's role again, after a test that may have taken a minute and a half;
+//  9. the confirmation: every badge but Official and Publisher's own domain, and a Warning from
+//     step 7, needs one: the token a 409 answered for exactly this write, remote, judgement and
+//     issuer (confirmSubject). Nothing is stored before;
+//  10. the store: a new definition, or the adoption in place in one write;
+//  11. a proposed allowlist row for each host the server dials, never an approved one, and the
 //     audit row, both after a client that went away too.
 func (a api) distribute(w http.ResponseWriter, r *http.Request) {
 	ident, t, ok := a.cp.TenantAdminFor(w, r, r.PathValue("slug"))
@@ -168,6 +218,7 @@ func (a api) distribute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var revision int64
+	var headers bool
 	if adopt {
 		row, found, err := a.cp.Store().GetMCPServer(r.Context(), t.ID, in.AdoptID)
 		if err != nil {
@@ -183,7 +234,12 @@ func (a api) distribute(w http.ResponseWriter, r *http.Request) {
 				"this server was not added from the same MCP catalog entry; add the entry as a new server instead"})
 			return
 		}
-		revision = row.Revision
+		revision, headers = row.Revision, row.HeadersEnc != "" || row.UserSecret
+	}
+	if headers {
+		writeAPIErr(w, &APIError{http.StatusConflict, codeAdoptHeaders,
+			"this server carries headers, which were given for its current address; remove them first, or add the version as a new server"})
+		return
 	}
 	mv, found, err := a.cp.AdminMembership(r.Context(), ident, t.ID)
 	if err != nil {
@@ -193,6 +249,13 @@ func (a api) distribute(w http.ResponseWriter, r *http.Request) {
 	if !found {
 		writeAPIErr(w, &APIError{http.StatusConflict, codeNoWorkspace,
 			"distribute from your own workspace in this tenant: the connection test runs there"})
+		return
+	}
+	select {
+	case a.distSlots <- struct{}{}:
+		defer func() { <-a.distSlots }()
+	default:
+		writeAPIErr(w, &APIError{http.StatusServiceUnavailable, codeBusy, "too many catalog distributions are running; try again shortly"})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), addDeadline)
@@ -256,6 +319,11 @@ func (a api) distribute(w http.ResponseWriter, r *http.Request) {
 			writeAPIErr(w, &APIError{http.StatusBadGateway, "agent_unreachable", "the workspace's answer could not be read"})
 			return
 		}
+		// The test can take a minute and a half: an administrator demoted meanwhile writes nothing.
+		if !a.cp.IsTenantAdmin(ctx, ident, t.ID) {
+			writeAPIErr(w, &APIError{http.StatusForbidden, "forbidden", "tenant admin required"})
+			return
+		}
 		shown := b
 		hostDiffers := p.IssuerCompared && !p.IssuerHostAgrees
 		if hostDiffers {
@@ -263,12 +331,34 @@ func (a api) distribute(w http.ResponseWriter, r *http.Request) {
 		}
 		bw := badgeOf(b, v)
 		bw.Kind = string(shown.Badge)
-		if need, reason := confirmationFor(b, v, p, hostDiffers); need &&
-			(in.Confirm == nil || in.Confirm.Badge != string(shown.Badge) || in.Confirm.Reason != reason) {
-			writeJSON(w, http.StatusConflict, confirmAnswer{
-				Error:   errorDetail{Code: codeConfirm, Message: "confirm distributing this server: repeat the badge and the reason"},
-				Confirm: confirmWire{Badge: string(shown.Badge), Reason: reason}, Badge: bw, Issuer: p.Issuer, Probe: p.Probe})
-			return
+		need, reason := confirmationFor(b, v, p, hostDiffers)
+		confirmed := ""
+		if need {
+			subj := confirmSubject{Tenant: t.ID, Admin: ident.ID, Mode: "create", Target: in.DefName, Label: in.Label,
+				Kinds: in.Kinds, Registry: a.cat.Registry(), Name: s.Name, Version: s.Version, Index: rem.Index, URL: rem.URL,
+				Badge: string(shown.Badge), Reason: reason, Issuer: p.Issuer, NoOAuth: p.NoOAuth}
+			if adopt {
+				subj.Mode, subj.Target, subj.Revision = "adopt", in.AdoptID, revision
+			} else {
+				subj.Targets = targetsOf(in.Targets)
+			}
+			if v != nil {
+				subj.Reasons = v.Reasons
+				if v.ReadAt != nil {
+					subj.ReadAt = v.ReadAt.UTC().Format(time.RFC3339Nano)
+				}
+			}
+			if judged {
+				subj.VerdictAt = info.GeneratedAt.UTC().Format(time.RFC3339Nano)
+			}
+			if !a.confirmValid(in.Confirm, subj) {
+				writeJSON(w, http.StatusConflict, confirmAnswer{
+					Error:   errorDetail{Code: codeConfirm, Message: "confirm distributing this server: send the token back"},
+					Confirm: confirmWire{Badge: string(shown.Badge), Reason: reason, Token: a.confirmToken(subj, a.clock())},
+					Badge:   bw, Issuer: p.Issuer, Probe: p.Probe})
+				return
+			}
+			confirmed = reason
 		}
 		ref := store.MCPServerCatalog{Registry: a.cat.Registry(), Name: s.Name, Version: s.Version, RemoteIndex: rem.Index,
 			URL: rem.URL, Issuer: p.Issuer, NoOAuth: p.NoOAuth}
@@ -287,16 +377,18 @@ func (a api) distribute(w http.ResponseWriter, r *http.Request) {
 			writeAPIErr(w, aerr)
 			return
 		}
-		a.distributed(ctx, w, ident, mv, s, rem, shown, bw, v, judged, in.Confirm, adopt, row, p)
+		a.distributed(ctx, w, ident, mv, s, rem, shown, bw, v, judged, confirmed, adopt, row, p)
 	})
 }
 
-// distributed files what a stored distribution leaves behind and answers it: the version's daily
-// check, a proposed allowlist row for each host the server dials, and the audit row.
+// distributed files what a stored distribution leaves behind and answers it: a proposed allowlist
+// row for each host the server dials, and the audit row. It records no member's add for the
+// daily status check: a member's claim would watch a tenant definition only while that member's
+// own listing kept it, which tenant definitions are left out of. confirmed is the reason the
+// Control Plane computed and the administrator confirmed, "" when none was needed.
 func (a api) distributed(ctx context.Context, w http.ResponseWriter, ident store.Identity, mv store.MembershipView,
 	s mcpcatalog.RegistryServer, rem mcpcatalog.RegistryRemote, shown mcpcatalog.BadgeInfo, bw badgeWire, v *mcpcatalog.Verdict,
-	judged bool, confirm *confirmWire, adopt bool, row store.MCPServerRow, p agentProbeAnswer) {
-	a.recordAdd(ctx, ident, mv, s)
+	judged bool, confirmed string, adopt bool, row store.MCPServerRow, p agentProbeAnswer) {
 	c := row.Catalog
 	out := distributeWire{Probe: p.Probe, Badge: bw, Adopted: adopt, Egress: []EgressProposal{},
 		Server: distributedServer{ID: row.ID, Name: row.Name, Revision: row.Revision, URL: row.URL, Auth: row.Auth,
@@ -326,8 +418,8 @@ func (a api) distributed(ctx context.Context, w http.ResponseWriter, ident store
 			detail += " readAt=" + v.ReadAt.UTC().Format(time.RFC3339)
 		}
 	}
-	if confirm != nil {
-		detail += " confirmed=" + confirm.Reason
+	if confirmed != "" {
+		detail += " confirmed=" + confirmed
 	}
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditBudget)
 	defer cancel()
@@ -375,4 +467,51 @@ func confirmationFor(b mcpcatalog.BadgeInfo, v *mcpcatalog.Verdict, p agentProbe
 		parts = append(parts, "issuer-host:"+strings.ReplaceAll(mcpcatalog.AuditIssuer(p.Issuer), " ", ","))
 	}
 	return len(parts) > 0, strings.Join(parts, ";")
+}
+
+func targetsOf(t *agentTargets) string {
+	var out []string
+	if t != nil && t.Assistant {
+		out = append(out, "assistant")
+	}
+	if t != nil && t.Session {
+		out = append(out, "session")
+	}
+	return strings.Join(out, ",")
+}
+
+// confirmToken signs subj as issued at: "v1.<unix seconds>.<base64url HMAC-SHA256>".
+func (a api) confirmToken(subj confirmSubject, at time.Time) string {
+	issued := strconv.FormatInt(at.Unix(), 10)
+	return "v1." + issued + "." + base64.RawURLEncoding.EncodeToString(a.confirmMAC(issued, subj))
+}
+
+// confirmValid says whether token is one confirmToken made for exactly subj within confirmTTL.
+func (a api) confirmValid(token string, subj confirmSubject) bool {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 || parts[0] != "v1" {
+		return false
+	}
+	sec, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || parts[1] != strconv.FormatInt(sec, 10) {
+		return false
+	}
+	age := a.clock().Sub(time.Unix(sec, 0))
+	if age < -time.Minute || age > confirmTTL {
+		return false
+	}
+	got, err := base64.RawURLEncoding.DecodeString(parts[2])
+	return err == nil && hmac.Equal(got, a.confirmMAC(parts[1], subj))
+}
+
+func (a api) confirmMAC(issued string, subj confirmSubject) []byte {
+	body, err := json.Marshal(subj)
+	if err != nil {
+		// A struct of strings, ints and string slices always marshals.
+		panic(err)
+	}
+	mac := hmac.New(sha256.New, a.cp.DistributeConfirmKey())
+	mac.Write([]byte("mcp-catalog-distribute-confirm\n" + issued + "\n"))
+	mac.Write(body)
+	return mac.Sum(nil)
 }

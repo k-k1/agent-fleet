@@ -15,8 +15,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalog"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -142,9 +146,22 @@ func TestDistributeRecordsNoOAuth(t *testing.T) {
 	}
 }
 
-// Every badge but Official and Publisher's own domain asks for a confirmation that repeats the
-// reason; so does an issuer on another host than mcporigin observed, which makes the entry a
-// Warning. Without it, or with another reason, nothing is stored, proposed or audited.
+// confirmToken asks for a distribution of body and answers the token its 409 gave.
+func confirmTokenFor(t *testing.T, cp *fakeCP, cat Catalog, body string) string {
+	t.Helper()
+	w := serve(cp, cat, http.MethodPost, distPath, body)
+	got := decode[confirmAnswer](t, w)
+	if w.Code != http.StatusConflict || got.Error.Code != codeConfirm || got.Confirm.Token == "" {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	return got.Confirm.Token
+}
+
+// Every badge but Official and Publisher's own domain asks for a confirmation; so does an issuer
+// on another host than mcporigin observed, which makes the entry a Warning. Only the token the
+// Control Plane answered stands for it: none, a made-up one or an altered one stores, proposes
+// and audits nothing. The audit records the reason the Control Plane computed, and only for a
+// confirmation that was needed.
 func TestDistributeConfirmations(t *testing.T) {
 	const issuer = "https://auth.example.com/realm"
 	issuerRef := "issuer-host:" + strings.ReplaceAll(mcpcatalog.AuditIssuer(issuer), " ", ",")
@@ -170,29 +187,36 @@ func TestDistributeConfirmations(t *testing.T) {
 			cp := newFakeCP(t)
 			cp.probe = agentAnswers(http.StatusOK, probeAnswer(issuer, c.agrees))
 			cat := fresh(server("e.example/s", mcpcatalog.StatusActive, c.v, "https://e.example/mcp"))
-			try := func(confirm any) *httptest.ResponseRecorder {
+			try := func(confirm string) *httptest.ResponseRecorder {
 				return serve(cp, cat, http.MethodPost, distPath, distBody("e.example/s", map[string]any{"confirm": confirm}))
 			}
 			if c.reason == "" {
-				if w := try(nil); w.Code != http.StatusOK {
+				// A confirmation sent anyway is not recorded as one.
+				if w := try("v1.1.made-up"); w.Code != http.StatusOK {
 					t.Fatalf("%d %s", w.Code, w.Body)
+				}
+				if a := distAudit(t, cp); len(a) != 1 || strings.Contains(a[0], "confirmed=") {
+					t.Fatalf("audit %v", a)
 				}
 				return
 			}
-			for _, confirm := range []any{nil,
-				map[string]any{"badge": c.badge, "reason": c.reason + "x"},
-				map[string]any{"badge": "official", "reason": c.reason}} {
+			var token string
+			for i, confirm := range []string{"", "v1.1.made-up", "<altered>"} {
+				if confirm == "<altered>" {
+					confirm = token[:len(token)-2] + "AA"
+				}
 				w := try(confirm)
 				got := decode[confirmAnswer](t, w)
-				if w.Code != http.StatusConflict || got.Error.Code != codeConfirm ||
-					got.Confirm != (confirmWire{Badge: c.badge, Reason: c.reason}) || got.Badge.Kind != c.badge || got.Issuer != issuer {
-					t.Fatalf("confirm %v: %d %s", confirm, w.Code, w.Body)
+				if w.Code != http.StatusConflict || got.Error.Code != codeConfirm || got.Confirm.Badge != c.badge ||
+					got.Confirm.Reason != c.reason || got.Confirm.Token == "" || got.Badge.Kind != c.badge || got.Issuer != issuer {
+					t.Fatalf("confirm %d: %d %s", i, w.Code, w.Body)
 				}
+				token = got.Confirm.Token
 			}
 			if rows, a := distRows(t, cp), distAudit(t, cp); len(rows) != 0 || len(a) != 0 || len(cp.proposed) != 0 {
 				t.Fatalf("an unconfirmed distribution left rows %d, audit %v, egress %v", len(rows), a, cp.proposed)
 			}
-			w := try(map[string]any{"badge": c.badge, "reason": c.reason})
+			w := try(token)
 			if w.Code != http.StatusOK || decode[distributeWire](t, w).Badge.Kind != c.badge {
 				t.Fatalf("confirmed: %d %s", w.Code, w.Body)
 			}
@@ -203,19 +227,108 @@ func TestDistributeConfirmations(t *testing.T) {
 	}
 }
 
-// A confirmation given for one state of the entry is not taken for another: mcporigin's verdict
-// moved from Third party to Warning between the answer and the repeated request.
-func TestDistributeAsksAgainWhenTheReasonMoved(t *testing.T) {
+// A confirmation stands for what it was given for. Each case keeps the badge and the reason
+// (Third party) and changes one thing between the 409 and the repeated request: the token is
+// refused, a new one answered, and nothing stored.
+func TestDistributeConfirmationIsBoundToWhatWasShown(t *testing.T) {
+	const issuer = "https://auth.example.com/realm"
+	base := func() mcpcatalog.ServerView {
+		return server("e.example/s", mcpcatalog.StatusActive, thirdParty(), "https://e.example/mcp")
+	}
+	other := func(version, url string) mcpcatalog.ServerView {
+		sv := server("e.example/s", mcpcatalog.StatusActive, thirdParty(), url)
+		sv.Server.Version, sv.Origin.Entry.Version = version, version
+		return sv
+	}
+	reread := func() mcpcatalog.ServerView {
+		sv := base()
+		later := readAt.Add(time.Hour)
+		sv.Origin.Entry.Verdicts[0].ReadAt = &later
+		return sv
+	}
+	cases := map[string]struct {
+		sv     mcpcatalog.ServerView
+		issuer string
+		extra  map[string]any
+	}{
+		"another version":                 {other("1.0.1", "https://e.example/mcp"), issuer, map[string]any{"version": "1.0.1"}},
+		"the same version at another URL": {other("1.0.0", "https://e.example/v2"), issuer, nil},
+		"another issuer on the same host": {base(), "https://auth.example.com/other", nil},
+		"no OAuth any more":               {base(), "", nil},
+		"another reading of the verdict":  {reread(), issuer, nil},
+		"another definition name":         {base(), issuer, map[string]any{"defName": "dist2"}},
+		"another placement":               {base(), issuer, map[string]any{"targets": map[string]any{"assistant": true}}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			cp := newFakeCP(t)
+			cp.probe = agentAnswers(http.StatusOK, probeAnswer(issuer, nil))
+			token := confirmTokenFor(t, cp, fresh(base()), distBody("e.example/s", nil))
+			cp.probe = agentAnswers(http.StatusOK, probeAnswer(c.issuer, nil))
+			extra := map[string]any{"confirm": token}
+			for k, v := range c.extra {
+				extra[k] = v
+			}
+			w := serve(cp, fresh(c.sv), http.MethodPost, distPath, distBody("e.example/s", extra))
+			got := decode[confirmAnswer](t, w)
+			if w.Code != http.StatusConflict || got.Confirm.Badge != "third-party" || got.Confirm.Reason != "third-party" ||
+				got.Confirm.Token == token {
+				t.Fatalf("%d %s", w.Code, w.Body)
+			}
+			if len(distRows(t, cp)) != 0 || len(distAudit(t, cp)) != 0 {
+				t.Fatal("stored on a confirmation given for something else")
+			}
+		})
+	}
+	// The unchanged request with the same token goes through.
 	cp := newFakeCP(t)
-	cp.probe = agentAnswers(http.StatusOK, probeAnswer("https://auth.example.com", nil))
-	cat := fresh(server("e.example/s", mcpcatalog.StatusActive, lookalike(), "https://e.example/mcp"))
-	w := serve(cp, cat, http.MethodPost, distPath, distBody("e.example/s", map[string]any{
-		"confirm": map[string]any{"badge": "third-party", "reason": "third-party"}}))
-	if got := decode[confirmAnswer](t, w); w.Code != http.StatusConflict || got.Confirm.Reason != "warning:issuer,lookalike" {
+	cp.probe = agentAnswers(http.StatusOK, probeAnswer(issuer, nil))
+	token := confirmTokenFor(t, cp, fresh(base()), distBody("e.example/s", nil))
+	if w := serve(cp, fresh(base()), http.MethodPost, distPath, distBody("e.example/s", map[string]any{"confirm": token})); w.Code != http.StatusOK {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
-	if len(distRows(t, cp)) != 0 {
-		t.Fatal("stored on a stale confirmation")
+}
+
+// The token covers every field of its subject, the time it was issued at, and the key; it stands
+// for confirmTTL.
+func TestConfirmTokenCoversEveryField(t *testing.T) {
+	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	cp := newFakeCP(t)
+	a := api{cp: cp, now: func() time.Time { return now }}
+	subj := confirmSubject{Tenant: "t", Admin: "a", Mode: "adopt", Target: "id", Revision: 3, Label: "l", Targets: "session",
+		Kinds: []string{"claude"}, Registry: "r", Name: "n", Version: "v", Index: 1, URL: "u", Badge: "b", Reason: "x",
+		Reasons: []string{"why"}, VerdictAt: "va", ReadAt: "ra", Issuer: "i", NoOAuth: true}
+	token := a.confirmToken(subj, now)
+	if !a.confirmValid(token, subj) {
+		t.Fatal("a fresh token is refused")
+	}
+	rv := reflect.ValueOf(&subj).Elem()
+	for i := 0; i < rv.NumField(); i++ {
+		changed := subj
+		f := reflect.ValueOf(&changed).Elem().Field(i)
+		switch f.Kind() {
+		case reflect.String:
+			f.SetString(f.String() + "!")
+		case reflect.Int, reflect.Int64:
+			f.SetInt(f.Int() + 1)
+		case reflect.Bool:
+			f.SetBool(!f.Bool())
+		case reflect.Slice:
+			f.Set(reflect.ValueOf([]string{"other"}))
+		default:
+			t.Fatalf("field %s of kind %s is not covered by this test", rv.Type().Field(i).Name, f.Kind())
+		}
+		if a.confirmValid(token, changed) {
+			t.Errorf("a token stands after %s changed", rv.Type().Field(i).Name)
+		}
+	}
+	late := api{cp: cp, now: func() time.Time { return now.Add(confirmTTL + time.Second) }}
+	if late.confirmValid(token, subj) {
+		t.Error("an expired token stands")
+	}
+	parts := strings.Split(token, ".")
+	if a.confirmValid("v1."+strconv.FormatInt(now.Unix()+1, 10)+"."+parts[2], subj) {
+		t.Error("a token stands with another issue time")
 	}
 }
 
@@ -226,10 +339,71 @@ func TestDistributeIgnoresTheMemberPolicy(t *testing.T) {
 	setPolicy(t, cp, string(mcpcatalog.PolicyOfficial))
 	cp.probe = agentAnswers(http.StatusOK, probeAnswer("https://auth.example.com", nil))
 	cat := fresh(server("e.example/s", mcpcatalog.StatusActive, thirdParty(), "https://e.example/mcp"))
-	w := serve(cp, cat, http.MethodPost, distPath, distBody("e.example/s", map[string]any{
-		"confirm": map[string]any{"badge": "third-party", "reason": "third-party"}}))
-	if w.Code != http.StatusOK {
+	token := confirmTokenFor(t, cp, cat, distBody("e.example/s", nil))
+	if w := serve(cp, cat, http.MethodPost, distPath, distBody("e.example/s", map[string]any{"confirm": token})); w.Code != http.StatusOK {
 		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+}
+
+// An administrator demoted while the connection test ran writes nothing and leaves nothing behind.
+func TestDistributeRechecksTheAdministratorAfterTheProbe(t *testing.T) {
+	cp := newFakeCP(t)
+	cp.probe = agentAnswers(http.StatusOK, probeAnswer("https://auth.example.com", &yes))
+	cp.duringProbe = func() { cp.demoted = true }
+	cat := fresh(server("ok.example/s", mcpcatalog.StatusActive, official(), "https://ok.example/mcp"))
+	w := serve(cp, cat, http.MethodPost, distPath, distBody("ok.example/s", nil))
+	if w.Code != http.StatusForbidden || len(cp.probeBodies) != 1 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if len(distRows(t, cp)) != 0 || len(distAudit(t, cp)) != 0 || len(cp.proposed) != 0 {
+		t.Fatal("a demoted administrator's distribution left something behind")
+	}
+}
+
+// Past distributeFlights distributions running, the next is refused before it reads the Registry,
+// mcporigin or the workspace; once one ends, a slot is free again.
+func TestDistributeBoundsTheRunningDistributions(t *testing.T) {
+	cp := newFakeCP(t)
+	cp.probe = agentAnswers(http.StatusOK, probeAnswer("https://auth.example.com", &yes))
+	cat := fresh(server("ok.example/s", mcpcatalog.StatusActive, official(), "https://ok.example/mcp"))
+	mux := http.NewServeMux()
+	Register(mux, cp, cat, nil)
+	call := func(name string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(http.MethodPost, distPath, strings.NewReader(distBody("ok.example/s", map[string]any{"defName": name}))))
+		return w
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	cp.duringProbe = func() { entered <- struct{}{}; <-release }
+	var wg sync.WaitGroup
+	for i := 0; i < distributeFlights; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if w := call("held" + strconv.Itoa(i)); w.Code != http.StatusOK {
+				t.Errorf("held %d: %d %s", i, w.Code, w.Body)
+			}
+		}(i)
+		<-entered
+	}
+	versions, lookups := cat.versionCalls.Load(), cat.lookupCalls.Load()
+	cp.probeMu.Lock()
+	probed := len(cp.probedFor)
+	cp.probeMu.Unlock()
+	if w := call("over"); w.Code != http.StatusServiceUnavailable || errCode(t, w) != codeBusy {
+		t.Fatalf("over the bound: %d %s", w.Code, w.Body)
+	}
+	cp.probeMu.Lock()
+	probedAfter := len(cp.probedFor)
+	cp.probeMu.Unlock()
+	if cat.versionCalls.Load() != versions || cat.lookupCalls.Load() != lookups || probedAfter != probed {
+		t.Fatal("a refused distribution read upstream or reached the workspace")
+	}
+	close(release)
+	wg.Wait()
+	cp.duringProbe = nil
+	if w := call("after"); w.Code != http.StatusOK {
+		t.Fatalf("after: %d %s", w.Code, w.Body)
 	}
 }
 
@@ -396,6 +570,12 @@ func TestDistributeAdoptionRefusals(t *testing.T) {
 		{"with naming", adoptBody("def-1", map[string]any{"defName": "x"}), nil, http.StatusBadRequest, "bad_request", false},
 		{"with targets", adoptBody("def-1", map[string]any{"targets": map[string]any{"session": true}}), nil,
 			http.StatusBadRequest, "bad_request", false},
+		{"static headers", adoptBody("def-1", nil), func(t *testing.T, cp *fakeCP) {
+			setHeaders(t, cp, "sealed", false)
+		}, http.StatusConflict, codeAdoptHeaders, false},
+		{"each member's headers", adoptBody("def-1", nil), func(t *testing.T, cp *fakeCP) {
+			setHeaders(t, cp, "", true)
+		}, http.StatusConflict, codeAdoptHeaders, false},
 		{"saved during the test", adoptBody("def-1", nil), func(t *testing.T, cp *fakeCP) {
 			cp.duringProbe = func() {
 				r, _, _ := cp.st.GetMCPServer(context.Background(), cp.tenant.ID, "def-1")
@@ -409,11 +589,12 @@ func TestDistributeAdoptionRefusals(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			cp := newFakeCP(t)
-			before := adoptFixture(t, cp)
+			adoptFixture(t, cp)
 			cp.probe = agentAnswers(http.StatusOK, probeAnswer("https://auth.example.com/new", &yes))
 			if c.setup != nil {
 				c.setup(t, cp)
 			}
+			before, _, _ := cp.st.GetMCPServer(context.Background(), cp.tenant.ID, "def-1")
 			w := serve(cp, cat, http.MethodPost, distPath, c.body)
 			if w.Code != c.status || errCode(t, w) != c.code {
 				t.Fatalf("%d %s, want %d %s", w.Code, w.Body, c.status, c.code)
@@ -452,5 +633,40 @@ func TestDistributeAdoptionStaysInTheTenant(t *testing.T) {
 	}
 	if got, _, _ := cp.st.GetMCPServer(context.Background(), other.ID, "theirs"); got.URL != row.URL || got.Catalog.Version != "1.0.0" {
 		t.Fatalf("the other tenant's definition moved: %+v", got)
+	}
+}
+
+// setHeaders makes def-1 a pinned definition without OAuth that carries headers: sealed static
+// ones, or names whose values each member supplies. The generic save allows both on such a row.
+func setHeaders(t *testing.T, cp *fakeCP, enc string, userSecret bool) {
+	t.Helper()
+	db := cp.st.DB()
+	if _, err := db.Exec(`UPDATE mcp_server SET auth='', catalog_no_oauth=1, catalog_issuer='', headers_enc=?, key_ref='k', user_secret=?
+		WHERE id='def-1'`, enc, userSecret); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An adoption's confirmation stands for the definition as it was read: one saved since asks again.
+func TestDistributeAdoptionConfirmationIsBoundToTheRevision(t *testing.T) {
+	cp := newFakeCP(t)
+	adoptFixture(t, cp)
+	cp.probe = agentAnswers(http.StatusOK, probeAnswer("https://auth.example.com/new", nil))
+	sv := version2("https://e.example/v2")
+	sv.Origin.Entry.Verdicts = []mcpcatalog.Verdict{*thirdParty()}
+	sv.Origin.Entry.Verdicts[0].Index, sv.Origin.Entry.Verdicts[0].URL = 0, "https://e.example/v2"
+	cat := fresh(sv)
+	token := confirmTokenFor(t, cp, cat, adoptBody("def-1", nil))
+	r, _, _ := cp.st.GetMCPServer(context.Background(), cp.tenant.ID, "def-1")
+	r.Label = "saved since"
+	if err := cp.st.UpdateMCPServer(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	w := serve(cp, cat, http.MethodPost, distPath, adoptBody("def-1", map[string]any{"confirm": token}))
+	if got := decode[confirmAnswer](t, w); w.Code != http.StatusConflict || got.Error.Code != codeConfirm || got.Confirm.Token == token {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if got, _, _ := cp.st.GetMCPServer(context.Background(), cp.tenant.ID, "def-1"); got.Catalog.Version != "1.0.0" {
+		t.Fatalf("adopted on a confirmation for an older revision: %+v", got)
 	}
 }

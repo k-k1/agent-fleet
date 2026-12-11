@@ -121,6 +121,11 @@ var ErrMCPServerAdoptOther = errors.New("MCP server definition is not from this 
 // that client's issuer.
 var ErrMCPServerAdoptClient = errors.New("MCP server definition's client is registered at another issuer")
 
+// ErrMCPServerAdoptHeaders means an adoption would move a definition that carries headers, static
+// or supplied by each member: the catalog's connection test ran without them, and their values
+// were given for the old address, so they never follow the definition to a new one.
+var ErrMCPServerAdoptHeaders = errors.New("MCP server definition carries headers")
+
 // ErrMCPTenantNotFound means the tenant disappeared before the definition could be saved.
 var ErrMCPTenantNotFound = errors.New("MCP server tenant not found")
 
@@ -457,8 +462,8 @@ type MCPServerAdopt struct {
 // AdoptMCPServerCatalog writes a in one transaction and answers the new revision. Refused, with
 // nothing written: a definition that is gone (ErrMCPServerNotFound), was saved since a.Revision
 // (ErrMCPServerChanged), is not pinned to the same Registry and name (ErrMCPServerAdoptOther), or
-// has a registered client whose issuer a would change or whose OAuth it would end
-// (ErrMCPServerAdoptClient). A pending issuer change ends with it: the new reference records what
+// carries headers of either kind (ErrMCPServerAdoptHeaders), or has a registered client whose
+// issuer a would change or whose OAuth it would end (ErrMCPServerAdoptClient). A pending issuer change ends with it: the new reference records what
 // the administrator's fresh test selected. The limit's revision moves as UpdateMCPServerSaved moves
 // it, when the limit in force changes with the auth.
 func (s *SQL) AdoptMCPServerCatalog(ctx context.Context, a MCPServerAdopt) (int64, error) {
@@ -471,10 +476,13 @@ func (s *SQL) AdoptMCPServerCatalog(ctx context.Context, a MCPServerAdopt) (int6
 		revision         int64
 		registry, name   string
 		clientID, issuer string
+		headersEnc       string
+		userSecret       bool
 	)
 	err = tx.QueryRowContext(ctx,
-		`SELECT revision, catalog_registry, catalog_name, oauth_client_id, oauth_issuer FROM mcp_server WHERE tenant_id=? AND id=?`,
-		a.TenantID, a.ID).Scan(&revision, &registry, &name, &clientID, &issuer)
+		`SELECT revision, catalog_registry, catalog_name, oauth_client_id, oauth_issuer, headers_enc, user_secret<>0
+		   FROM mcp_server WHERE tenant_id=? AND id=?`,
+		a.TenantID, a.ID).Scan(&revision, &registry, &name, &clientID, &issuer, &headersEnc, &userSecret)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return 0, ErrMCPServerNotFound
@@ -484,6 +492,8 @@ func (s *SQL) AdoptMCPServerCatalog(ctx context.Context, a MCPServerAdopt) (int6
 		return 0, ErrMCPServerChanged
 	case registry == "" || registry != a.Catalog.Registry || name != a.Catalog.Name:
 		return 0, ErrMCPServerAdoptOther
+	case headersEnc != "" || userSecret:
+		return 0, ErrMCPServerAdoptHeaders
 	case clientID != "" && (a.Auth != "oauth" || a.OAuthIssuer != issuer):
 		return 0, ErrMCPServerAdoptClient
 	}

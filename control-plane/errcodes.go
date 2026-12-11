@@ -296,4 +296,5 @@ const (
 	errCodeMCPCatalogNoWorkspace   = "mcp_catalog_no_workspace"
 	errCodeMCPCatalogAdoptOther    = "mcp_catalog_adopt_other"
 	errCodeMCPCatalogAdoptClient   = "mcp_catalog_adopt_client"
+	errCodeMCPCatalogAdoptHeaders  = "mcp_catalog_adopt_headers"
 )

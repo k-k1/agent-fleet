@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -52,8 +53,11 @@ type fakeCP struct {
 	probeBodies [][]byte
 	probedFor   []string
 	duringProbe func()
-	// noAdminMembership makes AdminMembership find none.
+	// noAdminMembership makes AdminMembership find none; demoted makes IsTenantAdmin answer
+	// false (TenantAdminFor still lets the request in, as it did before the test).
 	noAdminMembership bool
+	demoted           bool
+	probeMu           sync.Mutex
 }
 
 func (f *fakeCP) CatalogRefs(w http.ResponseWriter, _ *http.Request, _ store.Identity, _ store.MembershipView) ([]CatalogRef, bool) {

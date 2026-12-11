@@ -10,6 +10,14 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
+func (f *fakeCP) IsTenantAdmin(context.Context, store.Identity, string) bool {
+	f.probeMu.Lock()
+	defer f.probeMu.Unlock()
+	return !f.demoted
+}
+
+func (f *fakeCP) DistributeConfirmKey() []byte { return []byte("test confirmation key") }
+
 func (f *fakeCP) AdminMembership(_ context.Context, ident store.Identity, tenantID string) (store.MembershipView, bool, error) {
 	if f.noAdminMembership || tenantID != f.tenant.ID {
 		return store.MembershipView{}, false, nil
@@ -19,7 +27,9 @@ func (f *fakeCP) AdminMembership(_ context.Context, ident store.Identity, tenant
 
 func (f *fakeCP) ProbeInWorkspace(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView,
 	judge func(context.Context) ([]byte, bool), answered func(context.Context, AgentAnswer)) bool {
+	f.probeMu.Lock()
 	f.probedFor = append(f.probedFor, mv.MembershipID)
+	f.probeMu.Unlock()
 	if f.probe == nil {
 		writeAPIErr(w, &APIError{http.StatusConflict, "workspace_not_running", "stopped"})
 		return false
@@ -28,7 +38,9 @@ func (f *fakeCP) ProbeInWorkspace(w http.ResponseWriter, r *http.Request, _ stor
 	if !ok {
 		return false
 	}
+	f.probeMu.Lock()
 	f.probeBodies = append(f.probeBodies, body)
+	f.probeMu.Unlock()
 	if f.duringProbe != nil {
 		f.duringProbe()
 	}

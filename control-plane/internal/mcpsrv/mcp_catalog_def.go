@@ -17,6 +17,9 @@ const (
 	// codeMCPAdoptClient: an adoption would take a definition with a registered client off that
 	// client's issuer.
 	codeMCPAdoptClient = "mcp_catalog_adopt_client"
+	// codeMCPAdoptHeaders: an adoption names a definition that carries headers, static or each
+	// member's own, which were given for its old address and the connection test never used.
+	codeMCPAdoptHeaders = "mcp_catalog_adopt_headers"
 )
 
 // CatalogDefinition is a tenant definition made from an MCP catalog entry by the distribution
@@ -110,6 +113,8 @@ func (a ServerAPI) AdoptCatalogDefinition(ctx context.Context, t store.Tenant, i
 			"this server was not added from the same MCP catalog entry; add the entry as a new server instead"}
 	case errors.Is(err, store.ErrMCPServerAdoptClient):
 		return store.MCPServerRow{}, adoptClientErr()
+	case errors.Is(err, store.ErrMCPServerAdoptHeaders):
+		return store.MCPServerRow{}, adoptHeadersErr()
 	case err != nil:
 		return store.MCPServerRow{}, mcpServerWriteError(err)
 	}
@@ -120,4 +125,11 @@ func (a ServerAPI) AdoptCatalogDefinition(ctx context.Context, t store.Tenant, i
 func adoptClientErr() *APIError {
 	return &APIError{http.StatusConflict, codeMCPAdoptClient,
 		"this version signs in at another authorization server than the server's registered client; remove the client first"}
+}
+
+// adoptHeadersErr refuses adopting a definition that carries headers: remove them in the server's
+// form first, or add the version as a new server.
+func adoptHeadersErr() *APIError {
+	return &APIError{http.StatusConflict, codeMCPAdoptHeaders,
+		"this server carries headers, which were given for its current address; remove them first, or add the version as a new server"}
 }

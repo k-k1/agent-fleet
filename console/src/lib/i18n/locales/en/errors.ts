@@ -237,6 +237,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.mcp_catalog_no_workspace": "Distribute from your own workspace in this tenant: the connection test runs there.",
   "err.mcp_catalog_adopt_other": "This server was not added from the same MCP catalog entry. Add the entry as a new server instead.",
   "err.mcp_catalog_adopt_client": "This version signs in at another authorization server than the server's registered client. Remove the client first.",
+  "err.mcp_catalog_adopt_headers": "This server carries headers, which were given for its current address. Remove them first, or add the version as a new server.",
   "err.mcp_server_limit": "A tenant can distribute at most 500 MCP servers. Delete enough to make room for the ones you are adding.",
   "err.mcp_workspace_selection_invalid": "Choose at least one supported Google Workspace service and a scope bundle.",
   "err.mcp_invalid": "The MCP server definition is invalid.",

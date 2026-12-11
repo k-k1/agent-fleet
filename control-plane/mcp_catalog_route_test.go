@@ -197,9 +197,30 @@ func TestMCPCatalogProbeCallsTheAgentSigned(t *testing.T) {
 		cl.Membership != res.mv.MembershipID || got.Status != http.StatusOK || !got.Complete {
 		t.Fatalf("agent saw %s, claims %+v, answer %+v", path, cl, got)
 	}
+	// A membership whose workspace was never opened has none to run the test in, and finding
+	// that creates no workspace row.
+	if _, found, err := c.AdminMembership(context.Background(), res.ident, res.mv.TenantID); err != nil || found {
+		t.Fatalf("no workspace: %v %v", found, err)
+	}
+	if _, ok, _ := env.st.GetWorkspaceByMembership(context.Background(), res.mv.MembershipID); ok {
+		t.Fatal("AdminMembership created a workspace")
+	}
+	if err := env.st.CreateWorkspace(context.Background(), store.Workspace{ID: store.NewID(), TenantID: res.mv.TenantID,
+		MembershipID: res.mv.MembershipID, ContainerName: "af-wi", Network: "n", DataDir: "d", AgentPort: "1", AgentToken: "t",
+		State: "running", CreatedAt: store.NowTS()}); err != nil {
+		t.Fatal(err)
+	}
 	mv, found, err := c.AdminMembership(context.Background(), res.ident, res.mv.TenantID)
 	if err != nil || !found || mv.MembershipID != res.mv.MembershipID {
 		t.Fatalf("own tenant: %+v %v %v", mv, found, err)
+	}
+	// A member with a workspace is not an administrator for it.
+	if res.mv.Role == "tenant_admin" || c.IsTenantAdmin(context.Background(), res.ident, res.mv.TenantID) {
+		t.Errorf("IsTenantAdmin holds for role %q", res.mv.Role)
+	}
+	if k1, k2 := c.DistributeConfirmKey(), c.DistributeConfirmKey(); len(k1) != sha256.Size || string(k1) != string(k2) ||
+		string(k1) == string(env.api.mgr.tokenSignMaster()) {
+		t.Error("the confirmation key is not a stable key derived apart from the master")
 	}
 	if _, found, err := c.AdminMembership(context.Background(), res.ident, "another-tenant"); err != nil || found {
 		t.Fatalf("another tenant: %v %v", found, err)

@@ -524,6 +524,20 @@ func checkMCPServerCatalogAdopt(t *testing.T, st *SQL) {
 	if got, _, _ := st.GetMCPServer(ctx, tn.ID, "a2"); got.Revision != b2.Revision || got.URL != ref.URL || got.Catalog != ref {
 		t.Fatalf("a refused adoption wrote %+v", got)
 	}
+	// Headers of either kind, set for the old address, never follow the definition to a new one.
+	for id, set := range map[string]string{"h1": `headers_enc='sealed', key_ref='k'`, "h2": `user_secret=1`} {
+		h := mk(id, "")
+		if _, err := st.DB().ExecContext(ctx, `UPDATE mcp_server SET auth='', `+set+` WHERE id=?`, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.AdoptMCPServerCatalog(ctx, MCPServerAdopt{TenantID: tn.ID, ID: id, Revision: h.Revision,
+			URL: next.URL, Catalog: next, UpdatedAt: "t"}); !errors.Is(err, ErrMCPServerAdoptHeaders) {
+			t.Errorf("%s: %v", id, err)
+		}
+		if got, _, _ := st.GetMCPServer(ctx, tn.ID, id); got.URL != ref.URL || got.Catalog != ref {
+			t.Errorf("%s: a refused adoption wrote %+v", id, got)
+		}
+	}
 	// A client kept at its issuer: the reference moves, the client stays.
 	keep := MCPServerCatalog{Registry: ref.Registry, Name: ref.Name, Version: "3.0.0", URL: "https://x.example/v3", Issuer: ref.Issuer}
 	if _, err := st.AdoptMCPServerCatalog(ctx, MCPServerAdopt{TenantID: tn.ID, ID: "a2", Revision: b2.Revision,

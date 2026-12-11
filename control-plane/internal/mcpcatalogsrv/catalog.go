@@ -111,7 +111,7 @@ func FromEnv() Catalog {
 // Register adds the catalog's routes. cat nil is the catalog off; chk is the status checker of
 // cat (NewChecker), woken when a version gets its row, and run by the caller.
 func Register(mux *http.ServeMux, cp CP, cat Catalog, chk *Checker) {
-	a := api{cp: cp, cat: cat, chk: chk}
+	a := api{cp: cp, cat: cat, chk: chk, distSlots: make(chan struct{}, distributeFlights)}
 	mux.HandleFunc("GET /api/mcp-catalog", a.info)
 	mux.HandleFunc("GET /api/mcp-catalog/search", a.search)
 	mux.HandleFunc("GET /api/mcp-catalog/verdict", a.verdict)
@@ -128,6 +128,9 @@ type api struct {
 	chk *Checker
 	// now is the clock, time.Now when nil.
 	now func() time.Time
+	// distSlots holds one token per distribution running (distributeFlights); nil refuses every
+	// distribution.
+	distSlots chan struct{}
 }
 
 func (a api) clock() time.Time {
